@@ -1,0 +1,77 @@
+project(
+    'novus',
+    'c',
+    version: '0.1.0',
+    default_options: [
+        'c_std=c23',
+        'warning_level=3',
+        'werror=true',
+    ],
+)
+
+cc = meson.get_compiler('c')
+
+c23_probe = '''
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum : uint8_t {
+    PROBE_ZERO = 0,
+    PROBE_ONE = 1,
+} ProbeKind;
+
+constexpr uint32_t PROBE_CONST = 42;
+
+[[nodiscard]] static bool probe_check(void* ptr) {
+    return ptr == nullptr && PROBE_CONST == 42;
+}
+
+int main(void) {
+    ProbeKind kind = PROBE_ONE;
+    void* ptr = nullptr;
+    if (kind == PROBE_ONE && probe_check(ptr)) {
+        return 0;
+    }
+    return 1;
+}
+'''
+
+if not cc.compiles(c23_probe, args: ['-std=c23'], name: 'C23 language support')
+    error('Novus requires a C23 compiler supporting constexpr, fixed-width enums, nullptr, and [[nodiscard]] (GCC 13+ or Clang 20+).')
+endif
+
+project_c_args = cc.get_supported_arguments([
+    '-Wpedantic',
+    '-Wconversion',
+    '-Wshadow',
+]) + ['-D_POSIX_C_SOURCE=200809L']
+
+add_project_arguments(project_c_args, language: 'c')
+
+inc_src = include_directories('src')
+
+novus_core = static_library(
+    'novus_core',
+    [
+        'src/core/slice.c',
+        'src/core/arena.c',
+        'src/core/slab.c',
+    ],
+    include_directories: inc_src,
+)
+
+novus_exe = executable(
+    'novus',
+    ['src/main.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
+test_core = executable(
+    'test_core',
+    ['tests/unit/test_core.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
+test('core', test_core)
