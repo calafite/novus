@@ -56,6 +56,10 @@ novus_core = static_library(
         'src/core/slice.c',
         'src/core/arena.c',
         'src/core/slab.c',
+        'src/text/ucd_tables.c',
+        'src/text/utf8.c',
+        'src/text/grapheme.c',
+        'src/text/width.c',
     ],
     include_directories: inc_src,
 )
@@ -74,4 +78,12 @@ test_core = executable(
     include_directories: inc_src,
 )
 
+test_text = executable(
+    'test_text',
+    ['tests/unit/test_text.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
+test('text', test_text)
