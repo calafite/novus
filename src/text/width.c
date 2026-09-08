@@ -42,7 +42,7 @@ uint32_t grapheme_width(ByteSlice cluster, WidthMode mode) {
     bool has_ext_pict = first_props.is_extended_pictographic;
     uint32_t ri_count = first_props.gbp == GBP_REGIONAL_INDICATOR ? 1U : 0U;
     uint32_t max_w = first_props.base_width;
-    size_t pos = tok.byte_len;
+    uint64_t pos = tok.byte_len;
     while (pos < cluster.len && utf8_decode_next(cluster, pos, &tok)) {
         if (!tok.is_raw_byte) {
             if (tok.codepoint == CP_ZWJ) {

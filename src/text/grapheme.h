@@ -4,7 +4,6 @@
 #include "text/ucd_tables.h"
 #include "text/utf8.h"
 
-#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -18,6 +17,6 @@ typedef struct {
 
 void grapheme_state_init(GraphemeState* state);
 bool grapheme_step(GraphemeState* state, TextToken tok);
-size_t grapheme_next_break(ByteSlice slice, size_t offset);
-size_t grapheme_prev_break(ByteSlice slice, size_t offset);
-size_t grapheme_snap_boundary_floor(ByteSlice slice, size_t offset);
+uint64_t grapheme_next_break(ByteSlice slice, uint64_t offset);
+uint64_t grapheme_prev_break(ByteSlice slice, uint64_t offset);
+uint64_t grapheme_snap_boundary_floor(ByteSlice slice, uint64_t offset);

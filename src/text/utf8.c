@@ -3,7 +3,12 @@
 #include "core/types.h"
 
 #include <assert.h>
-#include <string.h>
+
+static void copy_small_bytes(uint8_t* dst, const uint8_t* src, uint8_t len) {
+    for (uint8_t i = 0; i < len; i += 1) {
+        dst[i] = src[i];
+    }
+}
 
 static bool is_cont(uint8_t b) {
     return (b & 0xC0U) == 0x80U;
@@ -68,7 +73,7 @@ static uint8_t expected_utf8_len(uint8_t b0) {
     return 1;
 }
 
-static bool is_valid_prefix(const uint8_t* bytes, size_t len) {
+static bool is_valid_prefix(const uint8_t* bytes, uint64_t len) {
     if (len == 0) {
         return false;
     }
@@ -86,7 +91,7 @@ static bool is_valid_prefix(const uint8_t* bytes, size_t len) {
     return true;
 }
 
-static TextToken decode_window(const uint8_t* p, size_t avail) {
+static TextToken decode_window(const uint8_t* p, uint64_t avail) {
     uint8_t b0 = p[0];
     if (b0 <= 0x7FU) {
         return make_cp_token((uint32_t)b0, 1);
@@ -120,7 +125,7 @@ static TextToken decode_window(const uint8_t* p, size_t avail) {
     return make_raw_token(b0);
 }
 
-bool utf8_decode_next(ByteSlice slice, size_t offset, TextToken* out) {
+bool utf8_decode_next(ByteSlice slice, uint64_t offset, TextToken* out) {
     assert(out != nullptr);
     assert(slice.ptr != nullptr || slice.len == 0);
     if (offset >= slice.len) {
@@ -130,14 +135,14 @@ bool utf8_decode_next(ByteSlice slice, size_t offset, TextToken* out) {
     return true;
 }
 
-bool utf8_decode_prev(ByteSlice slice, size_t offset, TextToken* out) {
+bool utf8_decode_prev(ByteSlice slice, uint64_t offset, TextToken* out) {
     assert(out != nullptr);
     assert(slice.ptr != nullptr || slice.len == 0);
     if (offset == 0 || slice.len == 0) {
         return false;
     }
     assert(offset <= slice.len);
-    size_t k = 1;
+    uint64_t k = 1;
     while (k < 4 && k < offset && is_cont(slice.ptr[offset - k])) {
         k += 1;
     }
@@ -150,7 +155,7 @@ bool utf8_decode_prev(ByteSlice slice, size_t offset, TextToken* out) {
     return true;
 }
 
-size_t utf8_encode(uint32_t codepoint, uint8_t out[static 4]) {
+uint8_t utf8_encode(uint32_t codepoint, uint8_t out[static 4]) {
     if (codepoint <= 0x7FU) {
         out[0] = (uint8_t)codepoint;
         return 1;
@@ -218,29 +223,23 @@ bool utf8_stream_next(
     }
     uint8_t win[4] = { 0 };
     uint8_t old_plen = dec->pending_len;
-    if (old_plen > 0) {
-        memcpy(win, dec->pending, old_plen);
-    }
-    size_t take = min_size(chunk->len, (size_t)(4U - old_plen));
-    if (take > 0) {
-        memcpy(win + old_plen, chunk->ptr, take);
-    }
-    size_t win_len = (size_t)old_plen + take;
+    copy_small_bytes(win, dec->pending, old_plen);
+    uint64_t take = min_u64(chunk->len, (uint64_t)(4U - old_plen));
+    copy_small_bytes(win + old_plen, chunk->ptr, (uint8_t)take);
+    uint64_t win_len = (uint64_t)old_plen + take;
     if (!is_eof && is_valid_prefix(win, win_len)) {
-        memcpy(dec->pending, win, win_len);
-        dec->pending_len = u8_from_size(win_len);
+        copy_small_bytes(dec->pending, win, (uint8_t)win_len);
+        dec->pending_len = u8_from_u64(win_len);
         *chunk = slice_drop(*chunk, take);
         return false;
     }
     TextToken tok = decode_window(win, win_len);
     if (tok.byte_len <= old_plen) {
         uint8_t rem = (uint8_t)(old_plen - tok.byte_len);
-        if (rem > 0) {
-            memmove(dec->pending, dec->pending + tok.byte_len, rem);
-        }
+        copy_small_bytes(dec->pending, dec->pending + tok.byte_len, rem);
         dec->pending_len = rem;
     } else {
-        size_t from_chunk = (size_t)(tok.byte_len - old_plen);
+        uint64_t from_chunk = (uint64_t)(tok.byte_len - old_plen);
         dec->pending_len = 0;
         *chunk = slice_drop(*chunk, from_chunk);
     }

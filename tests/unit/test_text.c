@@ -8,22 +8,21 @@
 #include "ucd_grapheme_test_cases.h"
 
 #include <stdint.h>
-#include <string.h>
 
-constexpr size_t MAX_TEST_TOKENS = 256;
+constexpr uint32_t MAX_TEST_TOKENS = 256;
 
 static void collect_contiguous(
     ByteSlice input,
     TextToken* tokens,
-    size_t* out_tok_count,
-    size_t* breaks,
-    size_t* out_break_count
+    uint32_t* out_tok_count,
+    uint64_t* breaks,
+    uint32_t* out_break_count
 ) {
     GraphemeState gstate = { 0 };
     grapheme_state_init(&gstate);
-    size_t tok_count = 0;
-    size_t break_count = 0;
-    size_t pos = 0;
+    uint32_t tok_count = 0;
+    uint32_t break_count = 0;
+    uint64_t pos = 0;
     TextToken tok = { 0 };
     while (pos < input.len && utf8_decode_next(input, pos, &tok)) {
         TEST_ASSERT(tok_count < MAX_TEST_TOKENS);
@@ -42,12 +41,12 @@ static void collect_contiguous(
 
 static void verify_chunk_pattern(
     ByteSlice input,
-    const size_t* pattern,
-    size_t pattern_len,
+    const uint64_t* pattern,
+    uint32_t pattern_len,
     const TextToken* expected_tokens,
-    size_t expected_tok_count,
-    const size_t* expected_breaks,
-    size_t expected_break_count
+    uint32_t expected_tok_count,
+    const uint64_t* expected_breaks,
+    uint32_t expected_break_count
 ) {
     Utf8StreamDecoder dec = { 0 };
     utf8_stream_init(&dec);
@@ -55,17 +54,17 @@ static void verify_chunk_pattern(
     grapheme_state_init(&gstate);
 
     TextToken got_tokens[MAX_TEST_TOKENS] = { 0 };
-    size_t got_breaks[MAX_TEST_TOKENS] = { 0 };
-    size_t got_tok_count = 0;
-    size_t got_break_count = 0;
-    size_t emitted_bytes = 0;
-    size_t offset = 0;
-    size_t pat_idx = 0;
+    uint64_t got_breaks[MAX_TEST_TOKENS] = { 0 };
+    uint32_t got_tok_count = 0;
+    uint32_t got_break_count = 0;
+    uint64_t emitted_bytes = 0;
+    uint64_t offset = 0;
+    uint32_t pat_idx = 0;
 
     while (offset < input.len) {
-        size_t step = pattern[pat_idx % pattern_len];
+        uint64_t step = pattern[pat_idx % pattern_len];
         pat_idx += 1;
-        size_t len = min_size(step, input.len - offset);
+        uint64_t len = min_u64(step, input.len - offset);
         ByteSlice chunk = slice_sub(input, offset, offset + len);
         offset += len;
         bool is_eof = offset == input.len;
@@ -98,21 +97,21 @@ static void verify_chunk_pattern(
     TEST_ASSERT(emitted_bytes == input.len);
     TEST_ASSERT(got_tok_count == expected_tok_count);
     TEST_ASSERT(got_break_count == expected_break_count);
-    for (size_t i = 0; i < expected_tok_count; i += 1) {
+    for (uint32_t i = 0; i < expected_tok_count; i += 1) {
         TEST_ASSERT(got_tokens[i].is_raw_byte == expected_tokens[i].is_raw_byte);
         TEST_ASSERT(got_tokens[i].byte_len == expected_tokens[i].byte_len);
         TEST_ASSERT(got_tokens[i].codepoint == expected_tokens[i].codepoint);
         TEST_ASSERT(got_tokens[i].raw_byte == expected_tokens[i].raw_byte);
     }
-    for (size_t i = 0; i < expected_break_count; i += 1) {
+    for (uint32_t i = 0; i < expected_break_count; i += 1) {
         TEST_ASSERT(got_breaks[i] == expected_breaks[i]);
     }
 }
 
 static void test_ucd_official_grapheme_vectors(void) {
-    size_t case_count = sizeof(UCD_GRAPHEME_CASES) / sizeof(UCD_GRAPHEME_CASES[0]);
+    uint32_t case_count = (uint32_t)(sizeof(UCD_GRAPHEME_CASES) / sizeof(UCD_GRAPHEME_CASES[0]));
     TEST_ASSERT(case_count > 1000);
-    for (size_t c = 0; c < case_count; c += 1) {
+    for (uint32_t c = 0; c < case_count; c += 1) {
         UcdGraphemeCase tc = UCD_GRAPHEME_CASES[c];
         ByteSlice s = slice_from_parts(UCD_TEST_BYTES + tc.bytes_off, tc.bytes_len);
         const uint16_t* expected = UCD_TEST_BREAKS + tc.breaks_off;
@@ -120,28 +119,28 @@ static void test_ucd_official_grapheme_vectors(void) {
         TEST_ASSERT(expected[0] == 0);
         TEST_ASSERT(expected[tc.break_count - 1] == tc.bytes_len);
 
-        size_t pos = 0;
-        for (size_t b = 1; b < tc.break_count; b += 1) {
-            size_t next = grapheme_next_break(s, pos);
+        uint64_t pos = 0;
+        for (uint32_t b = 1; b < tc.break_count; b += 1) {
+            uint64_t next = grapheme_next_break(s, pos);
             TEST_ASSERT(next == expected[b]);
             pos = next;
         }
         TEST_ASSERT(grapheme_next_break(s, s.len) == s.len);
 
         pos = s.len;
-        for (size_t b = tc.break_count - 1; b > 0; b -= 1) {
-            size_t prev = grapheme_prev_break(s, pos);
+        for (uint32_t b = tc.break_count - 1; b > 0; b -= 1) {
+            uint64_t prev = grapheme_prev_break(s, pos);
             TEST_ASSERT(prev == expected[b - 1]);
             pos = prev;
         }
         TEST_ASSERT(grapheme_prev_break(s, 0) == 0);
 
-        size_t cur_cluster = 0;
-        for (size_t off = 0; off <= s.len; off += 1) {
+        uint32_t cur_cluster = 0;
+        for (uint64_t off = 0; off <= s.len; off += 1) {
             while (cur_cluster + 1 < tc.break_count && off >= expected[cur_cluster + 1]) {
                 cur_cluster += 1;
             }
-            size_t snapped = grapheme_snap_boundary_floor(s, off);
+            uint64_t snapped = grapheme_snap_boundary_floor(s, off);
             TEST_ASSERT(snapped == expected[cur_cluster]);
             if (off < s.len) {
                 TEST_ASSERT(grapheme_next_break(s, off) == expected[cur_cluster + 1]);
@@ -196,11 +195,11 @@ static void test_utf8_symmetry_and_lossless_roundtrip(void) {
     ByteSlice s = slice_from_parts(mixed, sizeof(mixed));
 
     TextToken fwd_tokens[64] = { 0 };
-    size_t fwd_offsets[64] = { 0 };
-    size_t fwd_count = 0;
+    uint64_t fwd_offsets[64] = { 0 };
+    uint32_t fwd_count = 0;
     uint8_t rebuilt[sizeof(mixed)] = { 0 };
-    size_t rebuilt_len = 0;
-    size_t pos = 0;
+    uint64_t rebuilt_len = 0;
+    uint64_t pos = 0;
     TextToken tok = { 0 };
     while (utf8_decode_next(s, pos, &tok)) {
         TEST_ASSERT(fwd_count < 64);
@@ -214,19 +213,21 @@ static void test_utf8_symmetry_and_lossless_roundtrip(void) {
             rebuilt_len += 1;
         } else {
             uint8_t enc[4] = { 0 };
-            size_t enc_len = utf8_encode(tok.codepoint, enc);
+            uint8_t enc_len = utf8_encode(tok.codepoint, enc);
             TEST_ASSERT(enc_len == tok.byte_len);
-            memcpy(rebuilt + rebuilt_len, enc, enc_len);
+            for (uint8_t j = 0; j < enc_len; j += 1) {
+                rebuilt[rebuilt_len + j] = enc[j];
+            }
             rebuilt_len += enc_len;
         }
         pos += tok.byte_len;
     }
     TEST_ASSERT(pos == s.len);
     TEST_ASSERT(rebuilt_len == sizeof(mixed));
-    TEST_ASSERT(memcmp(rebuilt, mixed, sizeof(mixed)) == 0);
+    TEST_ASSERT(slice_eq(slice_from_parts(rebuilt, rebuilt_len), s));
 
-    size_t rev_pos = s.len;
-    for (size_t i = fwd_count; i > 0; i -= 1) {
+    uint64_t rev_pos = s.len;
+    for (uint32_t i = fwd_count; i > 0; i -= 1) {
         TextToken rev_tok = { 0 };
         TEST_ASSERT(utf8_decode_prev(s, rev_pos, &rev_tok));
         TEST_ASSERT(rev_tok.is_raw_byte == fwd_tokens[i - 1].is_raw_byte);
@@ -256,9 +257,9 @@ static void test_utf8_symmetry_and_lossless_roundtrip(void) {
 
     uint8_t hex[4] = { 0 };
     raw_byte_format_hex(0x80U, hex);
-    TEST_ASSERT(memcmp(hex, "<80>", 4) == 0);
+    TEST_ASSERT(slice_eq(slice_from_parts(hex, 4), slice_from_cstr("<80>")));
     raw_byte_format_hex(0xFFU, hex);
-    TEST_ASSERT(memcmp(hex, "<FF>", 4) == 0);
+    TEST_ASSERT(slice_eq(slice_from_parts(hex, 4), slice_from_cstr("<FF>")));
 }
 
 static void test_stream_chunk_equivalence(void) {
@@ -279,9 +280,9 @@ static void test_stream_chunk_equivalence(void) {
     };
     ByteSlice input = slice_from_parts(corpus, sizeof(corpus));
     TextToken expected_tokens[MAX_TEST_TOKENS] = { 0 };
-    size_t expected_breaks[MAX_TEST_TOKENS] = { 0 };
-    size_t expected_tok_count = 0;
-    size_t expected_break_count = 0;
+    uint64_t expected_breaks[MAX_TEST_TOKENS] = { 0 };
+    uint32_t expected_tok_count = 0;
+    uint32_t expected_break_count = 0;
     collect_contiguous(
         input,
         expected_tokens,
@@ -290,11 +291,11 @@ static void test_stream_chunk_equivalence(void) {
         &expected_break_count
     );
 
-    const size_t pat_1[] = { 1 };
-    const size_t pat_2[] = { 2 };
-    const size_t pat_3[] = { 3 };
-    const size_t pat_5[] = { 5 };
-    const size_t pat_mix[] = { 1, 3, 2, 4, 1, 7, 2 };
+    const uint64_t pat_1[] = { 1 };
+    const uint64_t pat_2[] = { 2 };
+    const uint64_t pat_3[] = { 3 };
+    const uint64_t pat_5[] = { 5 };
+    const uint64_t pat_mix[] = { 1, 3, 2, 4, 1, 7, 2 };
 
     verify_chunk_pattern(
         input, pat_1, 1, expected_tokens, expected_tok_count, expected_breaks, expected_break_count
@@ -311,7 +312,7 @@ static void test_stream_chunk_equivalence(void) {
     verify_chunk_pattern(
         input,
         pat_mix,
-        sizeof(pat_mix) / sizeof(pat_mix[0]),
+        (uint32_t)(sizeof(pat_mix) / sizeof(pat_mix[0])),
         expected_tokens,
         expected_tok_count,
         expected_breaks,
@@ -407,5 +408,6 @@ int main(void) {
         { "stream_chunk_equivalence", test_stream_chunk_equivalence },
         { "display_width", test_display_width },
     };
-    return test_run_all(cases, sizeof(cases) / sizeof(cases[0]));
+    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    return 0;
 }

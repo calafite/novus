@@ -2,13 +2,12 @@
 
 #include "core/types.h"
 
-#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
-    size_t elem_size;
-    size_t elem_align;
-    size_t stride;
+    uint32_t elem_size;
+    uint32_t elem_align;
+    uint32_t stride;
     uint8_t* slots;
     uint8_t* slot_live;
     uint32_t cap;
@@ -20,8 +19,8 @@ typedef struct {
 
 [[nodiscard]] ExecStatus slab_init(
     SlabPool* pool,
-    size_t elem_size,
-    size_t elem_align,
+    uint32_t elem_size,
+    uint32_t elem_align,
     uint32_t initial_cap
 );
 void slab_destroy(SlabPool* pool);

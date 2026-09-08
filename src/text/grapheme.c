@@ -21,9 +21,9 @@ static bool is_ascii_printable(uint8_t b) {
     return b >= 0x20U && b <= 0x7EU;
 }
 
-static size_t find_safe_anchor(ByteSlice slice, size_t limit) {
+static uint64_t find_safe_anchor(ByteSlice slice, uint64_t limit) {
     assert(limit <= slice.len);
-    size_t i = limit;
+    uint64_t i = limit;
     while (i > 0) {
         uint8_t b = slice.ptr[i - 1];
         if (b == 0x0AU) {
@@ -131,15 +131,15 @@ bool grapheme_step(GraphemeState* state, TextToken tok) {
     return is_break;
 }
 
-size_t grapheme_next_break(ByteSlice slice, size_t offset) {
+uint64_t grapheme_next_break(ByteSlice slice, uint64_t offset) {
     assert(slice.ptr != nullptr || slice.len == 0);
     if (offset >= slice.len) {
         return slice.len;
     }
-    size_t anchor = find_safe_anchor(slice, offset);
+    uint64_t anchor = find_safe_anchor(slice, offset);
     GraphemeState state = { 0 };
     grapheme_state_init(&state);
-    size_t pos = anchor;
+    uint64_t pos = anchor;
     TextToken tok = { 0 };
     while (pos < slice.len && utf8_decode_next(slice, pos, &tok)) {
         if (grapheme_step(&state, tok) && pos > offset) {
@@ -150,17 +150,17 @@ size_t grapheme_next_break(ByteSlice slice, size_t offset) {
     return slice.len;
 }
 
-size_t grapheme_prev_break(ByteSlice slice, size_t offset) {
+uint64_t grapheme_prev_break(ByteSlice slice, uint64_t offset) {
     assert(slice.ptr != nullptr || slice.len == 0);
     if (offset == 0 || slice.len == 0) {
         return 0;
     }
     assert(offset <= slice.len);
-    size_t anchor = find_safe_anchor(slice, offset - 1);
+    uint64_t anchor = find_safe_anchor(slice, offset - 1);
     GraphemeState state = { 0 };
     grapheme_state_init(&state);
-    size_t pos = anchor;
-    size_t last_break = anchor;
+    uint64_t pos = anchor;
+    uint64_t last_break = anchor;
     TextToken tok = { 0 };
     while (pos < offset && utf8_decode_next(slice, pos, &tok)) {
         if (grapheme_step(&state, tok)) {
@@ -171,7 +171,7 @@ size_t grapheme_prev_break(ByteSlice slice, size_t offset) {
     return last_break;
 }
 
-size_t grapheme_snap_boundary_floor(ByteSlice slice, size_t offset) {
+uint64_t grapheme_snap_boundary_floor(ByteSlice slice, uint64_t offset) {
     assert(slice.ptr != nullptr || slice.len == 0);
     if (offset == 0 || slice.len == 0) {
         return 0;
@@ -179,11 +179,11 @@ size_t grapheme_snap_boundary_floor(ByteSlice slice, size_t offset) {
     if (offset >= slice.len) {
         return slice.len;
     }
-    size_t anchor = find_safe_anchor(slice, offset);
+    uint64_t anchor = find_safe_anchor(slice, offset);
     GraphemeState state = { 0 };
     grapheme_state_init(&state);
-    size_t pos = anchor;
-    size_t last_break = anchor;
+    uint64_t pos = anchor;
+    uint64_t last_break = anchor;
     TextToken tok = { 0 };
     while (pos <= offset && utf8_decode_next(slice, pos, &tok)) {
         if (grapheme_step(&state, tok)) {

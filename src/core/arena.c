@@ -4,18 +4,19 @@
 #include "core/types.h"
 
 #include <assert.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-constexpr size_t BLOCK_HDR_ALIGN = alignof(max_align_t);
-constexpr size_t BLOCK_HDR_MASK = BLOCK_HDR_ALIGN - 1;
-constexpr size_t BLOCK_HDR_SIZE = (sizeof(ArenaBlock) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
+constexpr uint64_t BLOCK_HDR_ALIGN = (uint64_t)alignof(max_align_t);
+constexpr uint64_t BLOCK_HDR_MASK = BLOCK_HDR_ALIGN - 1;
+constexpr uint64_t BLOCK_HDR_SIZE = (sizeof(ArenaBlock) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
 
-static ArenaBlock* alloc_block(size_t cap) {
-    if (cap > SIZE_MAX - BLOCK_HDR_SIZE) {
+static ArenaBlock* alloc_block(uint64_t cap) {
+    if (cap > (uint64_t)SIZE_MAX - BLOCK_HDR_SIZE) {
         return nullptr;
     }
-    ArenaBlock* blk = malloc(BLOCK_HDR_SIZE + cap);
+    ArenaBlock* blk = malloc((size_t)(BLOCK_HDR_SIZE + cap));
     if (blk == nullptr) {
         return nullptr;
     }
@@ -26,25 +27,25 @@ static ArenaBlock* alloc_block(size_t cap) {
     return blk;
 }
 
-static bool try_alloc_in_block(ArenaBlock* block, size_t size, size_t align, void** out) {
+static bool try_alloc_in_block(ArenaBlock* block, uint64_t size, uint64_t align, void** out) {
     if (block->cap == 0 || block->base == nullptr) {
         return false;
     }
-    uintptr_t cur_addr = (uintptr_t)block->base + block->used;
+    uintptr_t cur_addr = (uintptr_t)block->base + (uintptr_t)block->used;
     uintptr_t mask = (uintptr_t)(align - 1);
-    size_t rem = (size_t)(cur_addr & mask);
-    size_t pad = rem == 0 ? 0 : align - rem;
-    size_t avail = block->cap - block->used;
+    uint64_t rem = (uint64_t)(cur_addr & mask);
+    uint64_t pad = rem == 0 ? 0 : align - rem;
+    uint64_t avail = block->cap - block->used;
     if (pad > avail || size > avail - pad) {
         return false;
     }
-    size_t offset = block->used + pad;
+    uint64_t offset = block->used + pad;
     *out = block->base + offset;
     block->used = offset + size;
     return true;
 }
 
-[[nodiscard]] ExecStatus arena_init(Arena* arena, size_t default_block_cap) {
+[[nodiscard]] ExecStatus arena_init(Arena* arena, uint64_t default_block_cap) {
     assert(arena != nullptr);
     if (default_block_cap == 0) {
         return STATUS_ERR_INVALID;
@@ -139,10 +140,10 @@ void arena_destroy(Arena* arena) {
     *arena = (Arena){ 0 };
 }
 
-[[nodiscard]] ExecStatus arena_alloc(Arena* arena, size_t size, size_t align, void** out) {
+[[nodiscard]] ExecStatus arena_alloc(Arena* arena, uint64_t size, uint64_t align, void** out) {
     assert(arena != nullptr);
     assert(out != nullptr);
-    assert(is_pow2_size(align));
+    assert(is_pow2_u64(align));
     if (size == 0) {
         *out = nullptr;
         return STATUS_OK;
@@ -168,13 +169,13 @@ void arena_destroy(Arena* arena) {
         tail = blk;
         blk = blk->next;
     }
-    size_t align_slop = align - 1;
-    if (size > SIZE_MAX - align_slop) {
+    uint64_t align_slop = align - 1;
+    if (size > UINT64_MAX - align_slop) {
         return STATUS_ERR_OVERFLOW;
     }
-    size_t needed = size + align_slop;
-    size_t new_cap = max_size(arena->default_block_cap, needed);
-    if (new_cap > SIZE_MAX - BLOCK_HDR_SIZE) {
+    uint64_t needed = size + align_slop;
+    uint64_t new_cap = max_u64(arena->default_block_cap, needed);
+    if (new_cap > (uint64_t)SIZE_MAX - BLOCK_HDR_SIZE) {
         return STATUS_ERR_OVERFLOW;
     }
     ArenaBlock* next_blk = alloc_block(new_cap);
@@ -189,13 +190,19 @@ void arena_destroy(Arena* arena) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus arena_alloc_zero(Arena* arena, size_t size, size_t align, void** out) {
+[[nodiscard]] ExecStatus arena_alloc_zero(
+    Arena* arena,
+    uint64_t size,
+    uint64_t align,
+    void** out
+) {
     ExecStatus st = arena_alloc(arena, size, align, out);
     if (st != STATUS_OK) {
         return st;
     }
     if (size > 0) {
-        memset(*out, 0, size);
+        assert(size <= (uint64_t)SIZE_MAX);
+        memset(*out, 0, (size_t)size);
     }
     return STATUS_OK;
 }
@@ -208,12 +215,15 @@ void arena_destroy(Arena* arena) {
         *out = slice_empty();
         return STATUS_OK;
     }
+    if (src.len > (uint64_t)SIZE_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
     void* mem = nullptr;
     ExecStatus st = arena_alloc(arena, src.len, 1, &mem);
     if (st != STATUS_OK) {
         return st;
     }
-    memcpy(mem, src.ptr, src.len);
+    memcpy(mem, src.ptr, (size_t)src.len);
     *out = (ByteSlice){ .ptr = (const uint8_t*)mem, .len = src.len };
     return STATUS_OK;
 }
@@ -222,10 +232,13 @@ void arena_destroy(Arena* arena) {
     assert(arena != nullptr);
     assert(out != nullptr);
     assert(src.ptr != nullptr || src.len == 0);
-    if (src.len > 0 && memchr(src.ptr, 0, src.len) != nullptr) {
+    if (src.len > (uint64_t)SIZE_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    if (src.len > 0 && memchr(src.ptr, 0, (size_t)src.len) != nullptr) {
         return STATUS_ERR_INVALID;
     }
-    if (src.len == SIZE_MAX) {
+    if (src.len == UINT64_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
     void* mem = nullptr;
@@ -235,19 +248,19 @@ void arena_destroy(Arena* arena) {
     }
     uint8_t* dst = (uint8_t*)mem;
     if (src.len > 0) {
-        memcpy(dst, src.ptr, src.len);
+        memcpy(dst, src.ptr, (size_t)src.len);
     }
     dst[src.len] = '\0';
     *out = (const char*)dst;
     return STATUS_OK;
 }
 
-size_t arena_bytes_used(const Arena* arena) {
+uint64_t arena_bytes_used(const Arena* arena) {
     assert(arena != nullptr);
     if (!arena->owns_blocks) {
         return arena->inline_block.used;
     }
-    size_t total = 0;
+    uint64_t total = 0;
     const ArenaBlock* blk = arena->head;
     while (blk != nullptr) {
         total += blk->used;

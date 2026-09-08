@@ -2,7 +2,6 @@
 
 #include "core/slice.h"
 
-#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -17,9 +16,9 @@ typedef struct {
     uint8_t pending_len;
 } Utf8StreamDecoder;
 
-bool utf8_decode_next(ByteSlice slice, size_t offset, TextToken* out);
-bool utf8_decode_prev(ByteSlice slice, size_t offset, TextToken* out);
-size_t utf8_encode(uint32_t codepoint, uint8_t out[static 4]);
+bool utf8_decode_next(ByteSlice slice, uint64_t offset, TextToken* out);
+bool utf8_decode_prev(ByteSlice slice, uint64_t offset, TextToken* out);
+uint8_t utf8_encode(uint32_t codepoint, uint8_t out[static 4]);
 void raw_byte_format_hex(uint8_t raw_byte, uint8_t out[static 4]);
 
 void utf8_stream_init(Utf8StreamDecoder* dec);

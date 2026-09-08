@@ -1,7 +1,6 @@
 #pragma once
 
 #include <assert.h>
-#include <stddef.h>
 #include <stdint.h>
 
 typedef enum : uint8_t {
@@ -12,6 +11,7 @@ typedef enum : uint8_t {
     STATUS_ERR_NOT_FOUND,
     STATUS_ERR_OVERFLOW,
     STATUS_ERR_BUSY,
+    STATUS_ERR_CONFLICT,
 } ExecStatus;
 
 typedef struct {
@@ -33,7 +33,7 @@ static inline uint8_t u8_from_u32(uint32_t v) {
     return (uint8_t)v;
 }
 
-static inline uint8_t u8_from_size(size_t v) {
+static inline uint8_t u8_from_u64(uint64_t v) {
     assert(v <= UINT8_MAX);
     return (uint8_t)v;
 }
@@ -43,7 +43,7 @@ static inline uint16_t u16_from_u32(uint32_t v) {
     return (uint16_t)v;
 }
 
-static inline uint16_t u16_from_size(size_t v) {
+static inline uint16_t u16_from_u64(uint64_t v) {
     assert(v <= UINT16_MAX);
     return (uint16_t)v;
 }
@@ -53,25 +53,24 @@ static inline uint32_t u32_from_u64(uint64_t v) {
     return (uint32_t)v;
 }
 
-static inline uint32_t u32_from_size(size_t v) {
-    assert(v <= UINT32_MAX);
-    return (uint32_t)v;
-}
-
-static inline int32_t i32_from_size(size_t v) {
-    assert(v <= (size_t)INT32_MAX);
+static inline int32_t i32_from_u64(uint64_t v) {
+    assert(v <= (uint64_t)INT32_MAX);
     return (int32_t)v;
 }
 
-static inline bool is_pow2_size(size_t x) {
+static inline bool is_pow2_u32(uint32_t x) {
     return x != 0 && (x & (x - 1)) == 0;
 }
 
-static inline size_t min_size(size_t a, size_t b) {
+static inline bool is_pow2_u64(uint64_t x) {
+    return x != 0 && (x & (x - 1)) == 0;
+}
+
+static inline uint32_t min_u32(uint32_t a, uint32_t b) {
     return a < b ? a : b;
 }
 
-static inline size_t max_size(size_t a, size_t b) {
+static inline uint32_t max_u32(uint32_t a, uint32_t b) {
     return a > b ? a : b;
 }
 

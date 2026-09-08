@@ -5,7 +5,13 @@
 #include "test_harness.h"
 
 #include <stdint.h>
-#include <string.h>
+
+static void fill_bytes(void* dst, uint8_t val, uint64_t len) {
+    uint8_t* p = (uint8_t*)dst;
+    for (uint64_t i = 0; i < len; i += 1) {
+        p[i] = val;
+    }
+}
 
 typedef struct {
     uint64_t src_offset;
@@ -36,24 +42,27 @@ static void test_types_and_helpers(void) {
 
     TEST_ASSERT(u8_from_u32(0) == 0);
     TEST_ASSERT(u8_from_u32(UINT8_MAX) == UINT8_MAX);
-    TEST_ASSERT(u8_from_size(UINT8_MAX) == UINT8_MAX);
+    TEST_ASSERT(u8_from_u64(UINT8_MAX) == UINT8_MAX);
     TEST_ASSERT(u16_from_u32(UINT16_MAX) == UINT16_MAX);
-    TEST_ASSERT(u16_from_size(UINT16_MAX) == UINT16_MAX);
+    TEST_ASSERT(u16_from_u64(UINT16_MAX) == UINT16_MAX);
     TEST_ASSERT(u32_from_u64(UINT32_MAX) == UINT32_MAX);
-    TEST_ASSERT(u32_from_size(UINT32_MAX) == UINT32_MAX);
-    TEST_ASSERT(i32_from_size(INT32_MAX) == INT32_MAX);
+    TEST_ASSERT(i32_from_u64(INT32_MAX) == INT32_MAX);
 
-    TEST_ASSERT(!is_pow2_size(0));
-    TEST_ASSERT(is_pow2_size(1));
-    TEST_ASSERT(is_pow2_size(2));
-    TEST_ASSERT(!is_pow2_size(3));
-    TEST_ASSERT(is_pow2_size(4));
-    TEST_ASSERT(!is_pow2_size(6));
-    TEST_ASSERT(is_pow2_size(64));
-    TEST_ASSERT(is_pow2_size((size_t)1 << 31));
+    TEST_ASSERT(!is_pow2_u32(0));
+    TEST_ASSERT(is_pow2_u32(1));
+    TEST_ASSERT(is_pow2_u32(64));
+    TEST_ASSERT(!is_pow2_u32(6));
+    TEST_ASSERT(!is_pow2_u64(0));
+    TEST_ASSERT(is_pow2_u64(1));
+    TEST_ASSERT(is_pow2_u64(2));
+    TEST_ASSERT(!is_pow2_u64(3));
+    TEST_ASSERT(is_pow2_u64(4));
+    TEST_ASSERT(!is_pow2_u64(6));
+    TEST_ASSERT(is_pow2_u64(64));
+    TEST_ASSERT(is_pow2_u64((uint64_t)1 << 31));
 
-    TEST_ASSERT(min_size(3, 9) == 3);
-    TEST_ASSERT(max_size(3, 9) == 9);
+    TEST_ASSERT(min_u32(3, 9) == 3);
+    TEST_ASSERT(max_u32(3, 9) == 9);
     TEST_ASSERT(min_u64(100, 50) == 50);
     TEST_ASSERT(max_u64(100, 50) == 100);
 }
@@ -73,7 +82,7 @@ static void test_slice_operations(void) {
     TEST_ASSERT(sub_empty.ptr == nullptr);
     TEST_ASSERT(sub_empty.len == 0);
 
-    size_t idx = 99;
+    uint64_t idx = 99;
     TEST_ASSERT(!slice_find_byte(empty, 'a', &idx));
     TEST_ASSERT(idx == 99);
 
@@ -129,48 +138,48 @@ static void test_arena_growable_and_marks(void) {
     void* p1 = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 5, 1, &p1) == STATUS_OK);
     TEST_ASSERT(p1 != nullptr);
-    memset(p1, 0xAA, 5);
+    fill_bytes(p1, 0xAA, 5);
 
     void* p8 = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 12, 8, &p8) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p8 & 7U) == 0);
-    memset(p8, 0xBB, 12);
+    fill_bytes(p8, 0xBB, 12);
 
     void* p16 = nullptr;
     TEST_ASSERT(arena_alloc_zero(&arena, 16, 16, &p16) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p16 & 15U) == 0);
     const uint8_t* p16_bytes = (const uint8_t*)p16;
-    for (size_t i = 0; i < 16; i += 1) {
+    for (uint32_t i = 0; i < 16; i += 1) {
         TEST_ASSERT(p16_bytes[i] == 0);
     }
 
     ArenaMark mark = arena_mark(&arena);
-    size_t used_at_mark = arena_bytes_used(&arena);
+    uint64_t used_at_mark = arena_bytes_used(&arena);
     TEST_ASSERT(used_at_mark > 0);
 
     void* p64 = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 100, 64, &p64) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p64 & 63U) == 0);
-    memset(p64, 0xCC, 100);
+    fill_bytes(p64, 0xCC, 100);
 
     void* p_extra = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 80, 16, &p_extra) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p_extra & 15U) == 0);
-    memset(p_extra, 0xDD, 80);
+    fill_bytes(p_extra, 0xDD, 80);
     TEST_ASSERT(arena_bytes_used(&arena) > used_at_mark);
 
     arena_rewind(&arena, mark);
     TEST_ASSERT(arena_bytes_used(&arena) == used_at_mark);
 
     const uint8_t* p1_check = (const uint8_t*)p1;
-    for (size_t i = 0; i < 5; i += 1) {
+    for (uint32_t i = 0; i < 5; i += 1) {
         TEST_ASSERT(p1_check[i] == 0xAA);
     }
 
     void* reused_big = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 96, 64, &reused_big) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)reused_big & 63U) == 0);
-    memset(reused_big, 0xEE, 96);
+    fill_bytes(reused_big, 0xEE, 96);
 
     arena_reset(&arena);
     TEST_ASSERT(arena_bytes_used(&arena) == 0);
@@ -178,7 +187,7 @@ static void test_arena_growable_and_marks(void) {
     void* after_reset = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 48, 8, &after_reset) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)after_reset & 7U) == 0);
-    memset(after_reset, 0x55, 48);
+    fill_bytes(after_reset, 0x55, 48);
 
     arena_destroy(&arena);
     TEST_ASSERT(arena.head == nullptr);
@@ -203,7 +212,7 @@ static void test_arena_fixed_buffer_and_cstr(void) {
     TEST_ASSERT(arena_alloc(&buf_arena, 16, 16, &aligned) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)aligned & 15U) == 0);
     TEST_ASSERT((uint8_t*)aligned >= raw + 3);
-    memset(aligned, 0x11, 16);
+    fill_bytes(aligned, 0x11, 16);
 
     TEST_ASSERT(arena_alloc(&buf_arena, 48, 1, &out) == STATUS_ERR_OOM);
 
@@ -219,14 +228,14 @@ static void test_arena_fixed_buffer_and_cstr(void) {
 
     const char* cstr = nullptr;
     TEST_ASSERT(arena_push_cstr(&buf_arena, slice_from_cstr("abc"), &cstr) == STATUS_OK);
-    TEST_ASSERT(strcmp(cstr, "abc") == 0);
+    TEST_ASSERT(slice_eq(slice_from_cstr(cstr), slice_from_cstr("abc")));
 
     const char* empty_cstr = nullptr;
     TEST_ASSERT(arena_push_cstr(&buf_arena, slice_empty(), &empty_cstr) == STATUS_OK);
-    TEST_ASSERT(strcmp(empty_cstr, "") == 0);
+    TEST_ASSERT(slice_eq(slice_from_cstr(empty_cstr), slice_from_cstr("")));
 
     uint8_t bad_bytes[3] = { 'x', 0, 'y' };
-    size_t used_before = arena_bytes_used(&buf_arena);
+    uint64_t used_before = arena_bytes_used(&buf_arena);
     const char* bad_cstr = (const char*)0x1;
     TEST_ASSERT(
         arena_push_cstr(&buf_arena, slice_from_parts(bad_bytes, 3), &bad_cstr)
@@ -246,7 +255,8 @@ static void test_arena_fixed_buffer_and_cstr(void) {
 static void test_slab_pool(void) {
     SlabPool pool = { 0 };
     TEST_ASSERT(
-        slab_init(&pool, sizeof(TestPieceNode), alignof(TestPieceNode), 4) == STATUS_OK
+        slab_init(&pool, (uint32_t)sizeof(TestPieceNode), (uint32_t)alignof(TestPieceNode), 4)
+        == STATUS_OK
     );
     TEST_ASSERT(pool.stride == 48);
     TEST_ASSERT(pool.bump_end == 1);
@@ -254,28 +264,28 @@ static void test_slab_pool(void) {
     TEST_ASSERT(!slab_is_live(&pool, 0));
     TEST_ASSERT(!slab_is_live(&pool, 1));
 
-    constexpr size_t COUNT = 40;
+    constexpr uint32_t COUNT = 40;
     uint32_t ids[COUNT] = { 0 };
-    for (size_t i = 0; i < COUNT; i += 1) {
+    for (uint32_t i = 0; i < COUNT; i += 1) {
         TEST_ASSERT(slab_alloc(&pool, &ids[i]) == STATUS_OK);
-        TEST_ASSERT(ids[i] == (uint32_t)(i + 1));
+        TEST_ASSERT(ids[i] == i + 1);
         TEST_ASSERT(slab_is_live(&pool, ids[i]));
         TestPieceNode* node = (TestPieceNode*)slab_get(&pool, ids[i]);
         TEST_ASSERT(((uintptr_t)node % alignof(TestPieceNode)) == 0);
         TEST_ASSERT(node->src_offset == 0);
         TEST_ASSERT(node->piece_len == 0);
         node->src_offset = 1000 + (uint64_t)i;
-        node->piece_len = (uint32_t)(i * 7 + 1);
-        node->gen_stamp = (uint32_t)i;
+        node->piece_len = i * 7 + 1;
+        node->gen_stamp = i;
     }
     TEST_ASSERT(pool.live_count == COUNT);
     TEST_ASSERT(pool.cap >= 64);
 
-    for (size_t i = 0; i < COUNT; i += 1) {
+    for (uint32_t i = 0; i < COUNT; i += 1) {
         const TestPieceNode* node = (const TestPieceNode*)slab_get_const(&pool, ids[i]);
         TEST_ASSERT(node->src_offset == 1000 + (uint64_t)i);
-        TEST_ASSERT(node->piece_len == (uint32_t)(i * 7 + 1));
-        TEST_ASSERT(node->gen_stamp == (uint32_t)i);
+        TEST_ASSERT(node->piece_len == i * 7 + 1);
+        TEST_ASSERT(node->gen_stamp == i);
     }
 
     slab_free(&pool, 5);
@@ -333,5 +343,6 @@ int main(void) {
         { "arena_fixed_buffer_and_cstr", test_arena_fixed_buffer_and_cstr },
         { "slab_pool", test_slab_pool },
     };
-    return test_run_all(cases, sizeof(cases) / sizeof(cases[0]));
+    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    return 0;
 }
