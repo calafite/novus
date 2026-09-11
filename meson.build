@@ -56,10 +56,12 @@ novus_core = static_library(
         'src/core/slice.c',
         'src/core/arena.c',
         'src/core/slab.c',
+        'src/core/mem.c',
         'src/text/ucd_tables.c',
         'src/text/utf8.c',
         'src/text/grapheme.c',
         'src/text/width.c',
+        'src/buffer/change.c',
     ],
     include_directories: inc_src,
 )
@@ -85,5 +87,13 @@ test_text = executable(
     include_directories: inc_src,
 )
 
+test_change = executable(
+    'test_change',
+    ['tests/unit/test_change.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
+test('change', test_change)

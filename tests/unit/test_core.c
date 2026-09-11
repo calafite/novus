@@ -1,17 +1,12 @@
 #include "core/arena.h"
+#include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "test_harness.h"
 
 #include <stdint.h>
-
-static void fill_bytes(void* dst, uint8_t val, uint64_t len) {
-    uint8_t* p = (uint8_t*)dst;
-    for (uint64_t i = 0; i < len; i += 1) {
-        p[i] = val;
-    }
-}
+#include <stdio.h>
 
 typedef struct {
     uint64_t src_offset;
@@ -138,12 +133,12 @@ static void test_arena_growable_and_marks(void) {
     void* p1 = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 5, 1, &p1) == STATUS_OK);
     TEST_ASSERT(p1 != nullptr);
-    fill_bytes(p1, 0xAA, 5);
+    core_memset(p1, 0xAA, 5);
 
     void* p8 = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 12, 8, &p8) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p8 & 7U) == 0);
-    fill_bytes(p8, 0xBB, 12);
+    core_memset(p8, 0xBB, 12);
 
     void* p16 = nullptr;
     TEST_ASSERT(arena_alloc_zero(&arena, 16, 16, &p16) == STATUS_OK);
@@ -160,12 +155,12 @@ static void test_arena_growable_and_marks(void) {
     void* p64 = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 100, 64, &p64) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p64 & 63U) == 0);
-    fill_bytes(p64, 0xCC, 100);
+    core_memset(p64, 0xCC, 100);
 
     void* p_extra = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 80, 16, &p_extra) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p_extra & 15U) == 0);
-    fill_bytes(p_extra, 0xDD, 80);
+    core_memset(p_extra, 0xDD, 80);
     TEST_ASSERT(arena_bytes_used(&arena) > used_at_mark);
 
     arena_rewind(&arena, mark);
@@ -179,7 +174,7 @@ static void test_arena_growable_and_marks(void) {
     void* reused_big = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 96, 64, &reused_big) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)reused_big & 63U) == 0);
-    fill_bytes(reused_big, 0xEE, 96);
+    core_memset(reused_big, 0xEE, 96);
 
     arena_reset(&arena);
     TEST_ASSERT(arena_bytes_used(&arena) == 0);
@@ -187,7 +182,7 @@ static void test_arena_growable_and_marks(void) {
     void* after_reset = nullptr;
     TEST_ASSERT(arena_alloc(&arena, 48, 8, &after_reset) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)after_reset & 7U) == 0);
-    fill_bytes(after_reset, 0x55, 48);
+    core_memset(after_reset, 0x55, 48);
 
     arena_destroy(&arena);
     TEST_ASSERT(arena.head == nullptr);
@@ -212,7 +207,7 @@ static void test_arena_fixed_buffer_and_cstr(void) {
     TEST_ASSERT(arena_alloc(&buf_arena, 16, 16, &aligned) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)aligned & 15U) == 0);
     TEST_ASSERT((uint8_t*)aligned >= raw + 3);
-    fill_bytes(aligned, 0x11, 16);
+    core_memset(aligned, 0x11, 16);
 
     TEST_ASSERT(arena_alloc(&buf_arena, 48, 1, &out) == STATUS_ERR_OOM);
 
@@ -335,6 +330,54 @@ static void test_slab_pool(void) {
     TEST_ASSERT(pool.live_count == 0);
 }
 
+static void test_heap_and_mapped_buf(void) {
+    HeapBuf hb = { 0 };
+    heap_buf_init(&hb);
+    TEST_ASSERT(heap_buf_append(&hb, "abc", 3) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&hb, "defg", 4) == STATUS_OK);
+    TEST_ASSERT(hb.len == 7);
+    TEST_ASSERT(slice_eq(slice_from_parts(hb.data, hb.len), slice_from_cstr("abcdefg")));
+    TEST_ASSERT(heap_buf_resize(&hb, 12) == STATUS_OK);
+    for (uint32_t i = 7; i < 12; i += 1) {
+        TEST_ASSERT(hb.data[i] == 0);
+    }
+    heap_buf_destroy(&hb);
+    TEST_ASSERT(hb.data == nullptr && hb.len == 0 && hb.cap == 0);
+
+    FILE* fp = tmpfile();
+    TEST_ASSERT(fp != nullptr);
+    uint8_t data[8192] = { 0 };
+    for (uint32_t i = 0; i < 8192; i += 1) {
+        data[i] = (uint8_t)((i * 13U + 7U) & 0xFFU);
+    }
+    TEST_ASSERT(fwrite(data, 1, 8192, fp) == 8192);
+    TEST_ASSERT(fflush(fp) == 0);
+    int32_t fd = (int32_t)fileno(fp);
+
+    MappedBuf mb = { 0 };
+    TEST_ASSERT(mapped_buf_load_fd(&mb, fd, 8192, 4096) == STATUS_OK);
+    TEST_ASSERT(mb.is_mapped);
+    TEST_ASSERT(mb.len == 8192);
+    TEST_ASSERT(slice_eq(slice_from_parts(mb.data, mb.len), slice_from_parts(data, 8192)));
+
+    TEST_ASSERT(mapped_buf_promote_to_heap(&mb) == STATUS_OK);
+    TEST_ASSERT(!mb.is_mapped);
+    TEST_ASSERT(mb.len == 8192);
+    TEST_ASSERT(slice_eq(slice_from_parts(mb.data, mb.len), slice_from_parts(data, 8192)));
+    mapped_buf_destroy(&mb);
+
+    TEST_ASSERT(mapped_buf_load_fd(&mb, fd, 64, 4096) == STATUS_OK);
+    TEST_ASSERT(!mb.is_mapped);
+    TEST_ASSERT(mb.len == 64);
+    TEST_ASSERT(slice_eq(slice_from_parts(mb.data, mb.len), slice_from_parts(data, 64)));
+    mapped_buf_destroy(&mb);
+
+    TEST_ASSERT(mapped_buf_load_fd(&mb, fd, 0, 4096) == STATUS_OK);
+    TEST_ASSERT(mb.data == nullptr && mb.len == 0 && !mb.is_mapped);
+    mapped_buf_destroy(&mb);
+    fclose(fp);
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "types_and_helpers", test_types_and_helpers },
@@ -342,6 +385,7 @@ int main(void) {
         { "arena_growable_and_marks", test_arena_growable_and_marks },
         { "arena_fixed_buffer_and_cstr", test_arena_fixed_buffer_and_cstr },
         { "slab_pool", test_slab_pool },
+        { "heap_and_mapped_buf", test_heap_and_mapped_buf },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

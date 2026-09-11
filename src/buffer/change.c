@@ -1,0 +1,280 @@
+#include "buffer/change.h"
+
+#include "core/mem.h"
+#include "core/types.h"
+
+#include <assert.h>
+
+static ExecStatus rebuild_prefix_new_pos(ChangeSet* cs) {
+    uint64_t count = change_set_count(cs);
+    ExecStatus st = heap_buf_resize(&cs->prefix_new_pos, count * (uint64_t)sizeof(uint64_t));
+    if (st != STATUS_OK) {
+        return st;
+    }
+    const Change* items = change_set_items(cs);
+    uint64_t* new_starts = (uint64_t*)cs->prefix_new_pos.data;
+    uint64_t acc_del = 0;
+    uint64_t acc_ins = 0;
+    for (uint64_t i = 0; i < count; i += 1) {
+        assert(items[i].pos >= acc_del);
+        new_starts[i] = (items[i].pos - acc_del) + acc_ins;
+        acc_del += items[i].deleted_len;
+        acc_ins += items[i].inserted_len;
+    }
+    return STATUS_OK;
+}
+
+static uint64_t map_at_index(
+    const Change* items,
+    const uint64_t* new_starts,
+    uint64_t idx,
+    uint64_t pos,
+    PosAssoc assoc
+) {
+    Change c = items[idx];
+    uint64_t new_start = new_starts[idx];
+    uint64_t c_end = c.pos + c.deleted_len;
+    if (c.deleted_len == 0 && pos == c.pos) {
+        return assoc == ASSOC_BEFORE ? new_start : new_start + c.inserted_len;
+    }
+    if (pos >= c_end) {
+        return new_start + c.inserted_len + (pos - c_end);
+    }
+    if (pos == c.pos) {
+        return new_start;
+    }
+    return assoc == ASSOC_BEFORE ? new_start : new_start + c.inserted_len;
+}
+
+void change_set_init(ChangeSet* cs) {
+    assert(cs != nullptr);
+    heap_buf_init(&cs->buf);
+    heap_buf_init(&cs->prefix_new_pos);
+}
+
+void change_set_clear(ChangeSet* cs) {
+    assert(cs != nullptr);
+    cs->buf.len = 0;
+    cs->prefix_new_pos.len = 0;
+}
+
+void change_set_destroy(ChangeSet* cs) {
+    assert(cs != nullptr);
+    heap_buf_destroy(&cs->buf);
+    heap_buf_destroy(&cs->prefix_new_pos);
+}
+
+uint64_t change_set_count(const ChangeSet* cs) {
+    assert(cs != nullptr);
+    return cs->buf.len / (uint64_t)sizeof(Change);
+}
+
+const Change* change_set_items(const ChangeSet* cs) {
+    assert(cs != nullptr);
+    return (const Change*)cs->buf.data;
+}
+
+[[nodiscard]] ExecStatus change_set_clone(const ChangeSet* src, ChangeSet* dst) {
+    assert(src != nullptr);
+    assert(dst != nullptr);
+    change_set_clear(dst);
+    ExecStatus st = heap_buf_append(&dst->buf, src->buf.data, src->buf.len);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = heap_buf_append(&dst->prefix_new_pos, src->prefix_new_pos.data, src->prefix_new_pos.len);
+    if (st != STATUS_OK) {
+        change_set_clear(dst);
+        return st;
+    }
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus change_set_record_open(
+    ChangeSet* cs,
+    uint64_t cur_pos,
+    uint64_t deleted_len,
+    uint64_t inserted_len
+) {
+    assert(cs != nullptr);
+    if (deleted_len == 0 && inserted_len == 0) {
+        return STATUS_OK;
+    }
+    uint64_t count = change_set_count(cs);
+    const Change* items = change_set_items(cs);
+    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
+    uint64_t e_start = cur_pos;
+    uint64_t e_end = cur_pos + deleted_len;
+
+    uint64_t lo = count;
+    uint64_t hi = 0;
+    bool has_overlap = false;
+    uint64_t insert_idx = count;
+    uint64_t acc_del_before = 0;
+    uint64_t acc_ins_before = 0;
+
+    for (uint64_t i = 0; i < count; i += 1) {
+        uint64_t cur_start = new_starts[i];
+        uint64_t cur_end = cur_start + items[i].inserted_len;
+        if (cur_end >= e_start && cur_start <= e_end) {
+            if (!has_overlap) {
+                lo = i;
+                has_overlap = true;
+            }
+            hi = i;
+        } else if (!has_overlap && cur_start > e_end) {
+            insert_idx = i;
+            break;
+        }
+        if (!has_overlap) {
+            acc_del_before += items[i].deleted_len;
+            acc_ins_before += items[i].inserted_len;
+        }
+    }
+
+    if (!has_overlap) {
+        uint64_t pre_pos = (e_start - acc_ins_before) + acc_del_before;
+        Change added = {
+            .pos = pre_pos,
+            .deleted_len = deleted_len,
+            .inserted_len = inserted_len,
+        };
+        ExecStatus st = heap_buf_resize(&cs->buf, (count + 1) * (uint64_t)sizeof(Change));
+        if (st != STATUS_OK) {
+            return st;
+        }
+        Change* mut = (Change*)cs->buf.data;
+        if (insert_idx < count) {
+            core_memmove(
+                mut + insert_idx + 1,
+                mut + insert_idx,
+                (count - insert_idx) * (uint64_t)sizeof(Change)
+            );
+        }
+        mut[insert_idx] = added;
+        return rebuild_prefix_new_pos(cs);
+    }
+
+    uint64_t lo_start = new_starts[lo];
+    uint64_t hi_end = new_starts[hi] + items[hi].inserted_len;
+    uint64_t orig_before = e_start < lo_start ? lo_start - e_start : 0;
+    uint64_t orig_after = e_end > hi_end ? e_end - hi_end : 0;
+    uint64_t merged_pos = items[lo].pos - orig_before;
+    uint64_t merged_del = orig_before
+        + ((items[hi].pos + items[hi].deleted_len) - items[lo].pos)
+        + orig_after;
+    uint64_t span_lo = min_u64(lo_start, e_start);
+    uint64_t span_hi = max_u64(hi_end, e_end);
+    uint64_t span_cur_len = span_hi - span_lo;
+    uint64_t merged_ins = (span_cur_len - deleted_len) + inserted_len;
+
+    uint64_t span_count = (hi - lo) + 1;
+    Change* mut = (Change*)cs->buf.data;
+    if (merged_del == 0 && merged_ins == 0) {
+        if (hi + 1 < count) {
+            core_memmove(
+                mut + lo,
+                mut + hi + 1,
+                (count - (hi + 1)) * (uint64_t)sizeof(Change)
+            );
+        }
+        cs->buf.len = (count - span_count) * (uint64_t)sizeof(Change);
+        return rebuild_prefix_new_pos(cs);
+    }
+
+    mut[lo] = (Change){
+        .pos = merged_pos,
+        .deleted_len = merged_del,
+        .inserted_len = merged_ins,
+    };
+    if (span_count > 1) {
+        if (hi + 1 < count) {
+            core_memmove(
+                mut + lo + 1,
+                mut + hi + 1,
+                (count - (hi + 1)) * (uint64_t)sizeof(Change)
+            );
+        }
+        cs->buf.len = (count - (span_count - 1)) * (uint64_t)sizeof(Change);
+    }
+    return rebuild_prefix_new_pos(cs);
+}
+
+[[nodiscard]] ExecStatus change_set_invert(const ChangeSet* cs, ChangeSet* out_inv) {
+    assert(cs != nullptr);
+    assert(out_inv != nullptr);
+    uint64_t count = change_set_count(cs);
+    ExecStatus st = heap_buf_resize(&out_inv->buf, count * (uint64_t)sizeof(Change));
+    if (st != STATUS_OK) {
+        return st;
+    }
+    const Change* src = change_set_items(cs);
+    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
+    Change* dst = (Change*)out_inv->buf.data;
+    for (uint64_t i = 0; i < count; i += 1) {
+        dst[i] = (Change){
+            .pos = new_starts[i],
+            .deleted_len = src[i].inserted_len,
+            .inserted_len = src[i].deleted_len,
+        };
+    }
+    return rebuild_prefix_new_pos(out_inv);
+}
+
+uint64_t change_map_pos(const ChangeSet* cs, uint64_t pos, PosAssoc assoc) {
+    assert(cs != nullptr);
+    uint64_t count = change_set_count(cs);
+    if (count == 0) {
+        return pos;
+    }
+    const Change* items = change_set_items(cs);
+    if (pos < items[0].pos) {
+        return pos;
+    }
+    uint64_t lo = 0;
+    uint64_t hi = count;
+    while (lo + 1 < hi) {
+        uint64_t mid = lo + (hi - lo) / 2;
+        if (items[mid].pos <= pos) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
+    return map_at_index(items, new_starts, lo, pos, assoc);
+}
+
+void change_map_positions(
+    const ChangeSet* cs,
+    uint64_t* positions,
+    uint64_t count,
+    PosAssoc assoc
+) {
+    assert(cs != nullptr);
+    assert(positions != nullptr || count == 0);
+    uint64_t change_count = change_set_count(cs);
+    if (change_count == 0 || count == 0) {
+        return;
+    }
+    const Change* items = change_set_items(cs);
+    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
+    uint64_t c_idx = 0;
+    uint64_t prev_input = 0;
+    (void)prev_input;
+    for (uint64_t i = 0; i < count; i += 1) {
+        uint64_t p = positions[i];
+        if (i > 0) {
+            assert(p >= prev_input);
+        }
+        prev_input = p;
+        while (c_idx + 1 < change_count && items[c_idx + 1].pos <= p) {
+            c_idx += 1;
+        }
+        uint64_t mapped = p < items[0].pos
+            ? p
+            : map_at_index(items, new_starts, c_idx, p, assoc);
+        assert(mapped == change_map_pos(cs, p, assoc));
+        positions[i] = mapped;
+    }
+}
