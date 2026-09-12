@@ -62,6 +62,8 @@ novus_core = static_library(
         'src/text/grapheme.c',
         'src/text/width.c',
         'src/buffer/change.c',
+        'src/buffer/store.c',
+        'src/buffer/piece_tree.c',
     ],
     include_directories: inc_src,
 )
@@ -94,6 +96,14 @@ test_change = executable(
     include_directories: inc_src,
 )
 
+test_piece_tree = executable(
+    'test_piece_tree',
+    ['tests/unit/test_piece_tree.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
+test('piece_tree', test_piece_tree)
