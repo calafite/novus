@@ -245,6 +245,36 @@ uint64_t change_map_pos(const ChangeSet* cs, uint64_t pos, PosAssoc assoc) {
     return map_at_index(items, new_starts, lo, pos, assoc);
 }
 
+uint64_t change_map_pos_inverse(const ChangeSet* cs, uint64_t pos, PosAssoc assoc) {
+    assert(cs != nullptr);
+    uint64_t count = change_set_count(cs);
+    if (count == 0) {
+        return pos;
+    }
+    const Change* items = change_set_items(cs);
+    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
+    if (pos < new_starts[0]) {
+        return pos;
+    }
+    uint64_t lo = 0;
+    uint64_t hi = count;
+    while (lo + 1 < hi) {
+        uint64_t mid = lo + (hi - lo) / 2;
+        if (new_starts[mid] <= pos) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Change inv_c = {
+        .pos = new_starts[lo],
+        .deleted_len = items[lo].inserted_len,
+        .inserted_len = items[lo].deleted_len,
+    };
+    uint64_t inv_new_start = items[lo].pos;
+    return map_at_index(&inv_c, &inv_new_start, 0, pos, assoc);
+}
+
 void change_map_positions(
     const ChangeSet* cs,
     uint64_t* positions,

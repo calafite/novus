@@ -235,8 +235,10 @@ bool utf8_stream_next(
     }
     TextToken tok = decode_window(win, win_len);
     if (tok.byte_len <= old_plen) {
-        uint8_t rem = (uint8_t)(old_plen - tok.byte_len);
-        copy_small_bytes(dec->pending, dec->pending + tok.byte_len, rem);
+        uint8_t rem = old_plen <= 3U ? (uint8_t)(old_plen - tok.byte_len) : 0U;
+        for (uint8_t i = 0; i < rem; i += 1) {
+            dec->pending[i] = dec->pending[tok.byte_len + i];
+        }
         dec->pending_len = rem;
     } else {
         uint64_t from_chunk = (uint64_t)(tok.byte_len - old_plen);

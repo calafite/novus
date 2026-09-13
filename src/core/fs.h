@@ -1,0 +1,76 @@
+#pragma once
+
+#include "core/arena.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+
+#include <stdint.h>
+
+typedef struct {
+    uint64_t dev;
+    uint64_t ino;
+    uint64_t size;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    uint64_t nlink;
+    uint32_t mode;
+    uint32_t uid;
+    uint32_t gid;
+    bool is_reg;
+    bool has_xattr;
+} FileStat;
+
+[[nodiscard]] ExecStatus fs_stat_path(Arena* scratch, ByteSlice path, FileStat* out_stat);
+[[nodiscard]] ExecStatus fs_is_symlink(Arena* scratch, ByteSlice path, bool* out_is_link);
+[[nodiscard]] ExecStatus fs_resolve_target_path(
+    Arena* scratch,
+    ByteSlice path,
+    HeapBuf* out_real_path
+);
+[[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, int32_t* out_fd);
+[[nodiscard]] ExecStatus fs_open_write_inplace(
+    Arena* scratch,
+    ByteSlice path,
+    uint32_t create_mode,
+    int32_t* out_fd
+);
+[[nodiscard]] ExecStatus fs_create_temp_sibling(
+    Arena* scratch,
+    ByteSlice target_path,
+    HeapBuf* out_tmp_path,
+    int32_t* out_fd,
+    bool* out_perm_denied
+);
+[[nodiscard]] ExecStatus fs_write_all(int32_t fd, ByteSlice data);
+[[nodiscard]] ExecStatus fs_truncate(int32_t fd, uint64_t size);
+[[nodiscard]] ExecStatus fs_sync_fd(int32_t fd);
+[[nodiscard]] ExecStatus fs_sync_parent_dir(Arena* scratch, ByteSlice target_path);
+[[nodiscard]] ExecStatus fs_copy_metadata(
+    int32_t fd,
+    const FileStat* st,
+    bool* out_owner_ok
+);
+[[nodiscard]] ExecStatus fs_rename_replace(
+    Arena* scratch,
+    ByteSlice src_path,
+    ByteSlice dst_path
+);
+[[nodiscard]] ExecStatus fs_unlink(Arena* scratch, ByteSlice path);
+void fs_close(int32_t fd);
+uint64_t fs_monotonic_ns(void);
+
+[[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, HeapBuf* out_dir_path);
+[[nodiscard]] ExecStatus fs_remove_dir(Arena* scratch, ByteSlice dir_path);
+[[nodiscard]] ExecStatus fs_create_symlink(
+    Arena* scratch,
+    ByteSlice target,
+    ByteSlice link_path
+);
+[[nodiscard]] ExecStatus fs_create_hardlink(
+    Arena* scratch,
+    ByteSlice existing_path,
+    ByteSlice link_path
+);
+[[nodiscard]] ExecStatus fs_chmod_path(Arena* scratch, ByteSlice path, uint32_t mode);
+bool fs_is_euid_root(void);

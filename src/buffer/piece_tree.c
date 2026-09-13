@@ -1220,21 +1220,13 @@ uint64_t piece_tree_snap_codepoint_ceil(const PieceTree* tree, NodeId root, uint
     return snap_codepoint_impl(tree, root, pos, true);
 }
 
-[[nodiscard]] ExecStatus piece_tree_insert(
+static ExecStatus insert_at_snapped(
     PieceTree* tree,
     NodeId* root,
     uint32_t gen,
-    uint64_t pos,
-    ByteSlice text,
-    uint64_t* out_actual_pos
+    uint64_t actual_pos,
+    ByteSlice text
 ) {
-    assert(tree != nullptr);
-    assert(root != nullptr);
-    assert(text.ptr != nullptr || text.len == 0);
-    uint64_t actual_pos = piece_tree_snap_codepoint_floor(tree, *root, pos);
-    if (out_actual_pos != nullptr) {
-        *out_actual_pos = actual_pos;
-    }
     if (text.len == 0) {
         return STATUS_OK;
     }
@@ -1258,6 +1250,24 @@ uint64_t piece_tree_snap_codepoint_ceil(const PieceTree* tree, NodeId root, uint
         return st;
     }
     return avl_join(tree, left_mid, right, gen, root);
+}
+
+[[nodiscard]] ExecStatus piece_tree_insert(
+    PieceTree* tree,
+    NodeId* root,
+    uint32_t gen,
+    uint64_t pos,
+    ByteSlice text,
+    uint64_t* out_actual_pos
+) {
+    assert(tree != nullptr);
+    assert(root != nullptr);
+    assert(text.ptr != nullptr || text.len == 0);
+    uint64_t actual_pos = piece_tree_snap_codepoint_floor(tree, *root, pos);
+    if (out_actual_pos != nullptr) {
+        *out_actual_pos = actual_pos;
+    }
+    return insert_at_snapped(tree, root, gen, actual_pos, text);
 }
 
 [[nodiscard]] ExecStatus piece_tree_delete(
@@ -1323,7 +1333,7 @@ uint64_t piece_tree_snap_codepoint_ceil(const PieceTree* tree, NodeId root, uint
         return st;
     }
     if (ins_text.len > 0) {
-        st = piece_tree_insert(tree, root, gen, actual_pos, ins_text, &actual_pos);
+        st = insert_at_snapped(tree, root, gen, actual_pos, ins_text);
         if (st != STATUS_OK) {
             return st;
         }
@@ -1425,6 +1435,11 @@ cleanup:
     heap_buf_destroy(&stack_buf);
     heap_buf_destroy(&mark_buf);
     return st;
+}
+
+void piece_tree_release_open(PieceTree* tree, NodeId root, uint32_t gen) {
+    assert(tree != nullptr);
+    release_open_subtree(tree, root, gen);
 }
 
 void piece_tree_verify_invariants(const PieceTree* tree, NodeId root) {

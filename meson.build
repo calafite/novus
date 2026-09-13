@@ -57,6 +57,7 @@ novus_core = static_library(
         'src/core/arena.c',
         'src/core/slab.c',
         'src/core/mem.c',
+        'src/core/fs.c',
         'src/text/ucd_tables.c',
         'src/text/utf8.c',
         'src/text/grapheme.c',
@@ -64,6 +65,8 @@ novus_core = static_library(
         'src/buffer/change.c',
         'src/buffer/store.c',
         'src/buffer/piece_tree.c',
+        'src/buffer/undo.c',
+        'src/buffer/buffer.c',
     ],
     include_directories: inc_src,
 )

@@ -116,6 +116,7 @@ uint64_t piece_tree_snap_codepoint_ceil(const PieceTree* tree, NodeId root, uint
 );
 
 [[nodiscard]] ExecStatus piece_tree_compact(PieceTree* tree, NodeId* roots, uint64_t root_count);
+void piece_tree_release_open(PieceTree* tree, NodeId root, uint32_t gen);
 void piece_tree_verify_invariants(const PieceTree* tree, NodeId root);
 
 void piece_cursor_seek(
