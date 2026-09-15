@@ -106,7 +106,23 @@ test_piece_tree = executable(
     include_directories: inc_src,
 )
 
+test_buffer = executable(
+    'test_buffer',
+    ['tests/unit/test_buffer.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
+fuzz_buffer = executable(
+    'fuzz_buffer',
+    ['tests/fuzz/fuzz_buffer.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
 test('piece_tree', test_piece_tree)
+test('buffer', test_buffer)
+test('fuzz_buffer', fuzz_buffer)
