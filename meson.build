@@ -58,6 +58,7 @@ novus_core = static_library(
         'src/core/slab.c',
         'src/core/mem.c',
         'src/core/fs.c',
+        'src/core/scheduler.c',
         'src/text/ucd_tables.c',
         'src/text/utf8.c',
         'src/text/grapheme.c',
@@ -67,6 +68,9 @@ novus_core = static_library(
         'src/buffer/piece_tree.c',
         'src/buffer/undo.c',
         'src/buffer/buffer.c',
+        'src/term/osc52.c',
+        'src/term/input.c',
+        'src/term/grid.c',
     ],
     include_directories: inc_src,
 )
@@ -120,9 +124,17 @@ fuzz_buffer = executable(
     include_directories: inc_src,
 )
 
+test_term = executable(
+    'test_term',
+    ['tests/unit/test_term.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
 test('piece_tree', test_piece_tree)
 test('buffer', test_buffer)
 test('fuzz_buffer', fuzz_buffer)
+test('term', test_term)
