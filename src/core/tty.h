@@ -1,0 +1,43 @@
+#pragma once
+
+#include "core/slice.h"
+#include "core/types.h"
+#include "term/input.h"
+#include "text/width.h"
+
+#include <stdint.h>
+
+constexpr uint32_t TTY_POLL_INPUT = 1U << 0;
+constexpr uint32_t TTY_POLL_RESIZED = 1U << 1;
+constexpr uint32_t TTY_POLL_RESUMED = 1U << 2;
+constexpr uint32_t TTY_POLL_TIMEOUT = 1U << 3;
+constexpr uint32_t TTY_POLL_EXTRA = 1U << 4;
+
+constexpr uint32_t TTY_MAX_EXTRA_FDS = 64;
+
+typedef struct {
+    int32_t tty_fd;
+    bool is_open;
+    bool kitty_enabled;
+    bool grapheme_mode_enabled;
+    WidthMode width_mode;
+    uint16_t rows;
+    uint16_t cols;
+} TtySession;
+
+bool tty_is_stdio_interactive(void);
+void tty_set_sigbus_path(ByteSlice path);
+[[nodiscard]] ExecStatus tty_open(TtySession* tty);
+void tty_close(TtySession* tty);
+[[nodiscard]] ExecStatus tty_write_all(TtySession* tty, ByteSlice bytes);
+[[nodiscard]] ExecStatus tty_read_input(TtySession* tty, InputParser* parser);
+[[nodiscard]] ExecStatus tty_negotiate(TtySession* tty, InputParser* parser);
+[[nodiscard]] ExecStatus tty_suspend(TtySession* tty);
+[[nodiscard]] ExecStatus tty_poll(
+    TtySession* tty,
+    const int32_t* extra_fds,
+    uint32_t extra_count,
+    int32_t timeout_ms,
+    uint32_t* out_flags,
+    bool* out_extra_ready
+);

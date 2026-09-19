@@ -59,6 +59,7 @@ novus_core = static_library(
         'src/core/mem.c',
         'src/core/fs.c',
         'src/core/scheduler.c',
+        'src/core/tty.c',
         'src/text/ucd_tables.c',
         'src/text/utf8.c',
         'src/text/grapheme.c',
