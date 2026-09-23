@@ -133,6 +133,13 @@ test_term = executable(
     include_directories: inc_src,
 )
 
+test_layout = executable(
+    'test_layout',
+    ['tests/unit/test_layout.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
@@ -140,3 +147,4 @@ test('piece_tree', test_piece_tree)
 test('buffer', test_buffer)
 test('fuzz_buffer', fuzz_buffer)
 test('term', test_term)
+test('layout', test_layout)

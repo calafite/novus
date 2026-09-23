@@ -1,0 +1,803 @@
+#include "buffer/buffer.h"
+#include "buffer/change.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "term/grid.h"
+#include "term/layout.h"
+#include "test_harness.h"
+
+#include <stdint.h>
+#include <string.h>
+
+#define FAMILY \
+    "\xF0\x9F\x91\xA8" \
+    "\xE2\x80\x8D" \
+    "\xF0\x9F\x91\xA9" \
+    "\xE2\x80\x8D" \
+    "\xF0\x9F\x91\xA7"
+
+constexpr uint64_t FAMILY_LEN = 18;
+
+typedef struct {
+    Buffer buf;
+    LayoutCache cache;
+    LayoutConfig cfg;
+} Fixture;
+
+static void fixture_init(Fixture* fx, ByteSlice text) {
+    TEST_ASSERT(buffer_init_empty(&fx->buf) == STATUS_OK);
+    if (text.len > 0) {
+        TEST_ASSERT(
+            buffer_apply_edit(&fx->buf, 0, 0, text, slice_empty(), slice_empty(), nullptr)
+            == STATUS_OK
+        );
+    }
+    layout_cache_init(&fx->cache);
+    fx->cfg = layout_config_default();
+    fx->cfg.show_line_numbers = false;
+    fx->cfg.wordwrap = false;
+}
+
+static void fixture_init_cstr(Fixture* fx, const char* text) {
+    fixture_init(fx, slice_from_cstr(text));
+}
+
+static void fixture_destroy(Fixture* fx) {
+    layout_cache_destroy(&fx->cache);
+    buffer_destroy(&fx->buf);
+}
+
+static LayoutEnv env_for(Fixture* fx, uint16_t cols) {
+    ViewRect rect = { .x = 0, .y = 0, .w = cols, .h = 10 };
+    return layout_env_make(&fx->cache, &fx->buf, &fx->cfg, rect);
+}
+
+static bool cell_is(const CellGrid* grid, uint16_t row, uint16_t col, ByteSlice expect) {
+    const Cell* cell = cell_grid_at(grid, row, col);
+    return slice_eq(cell_grid_cell_bytes(grid, cell), expect);
+}
+
+static bool cell_is_str(const CellGrid* grid, uint16_t row, uint16_t col, const char* expect) {
+    return cell_is(grid, row, col, slice_from_cstr(expect));
+}
+
+static void test_tab_expansion(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "ab\tc\t\td");
+    LayoutEnv env = env_for(&fx, 40);
+    VisualPos p = layout_byte_to_visual(&env, 0, 2);
+    TEST_ASSERT(p.row == 0 && p.col == 2);
+    p = layout_byte_to_visual(&env, 0, 3);
+    TEST_ASSERT(p.row == 0 && p.col == 4);
+    p = layout_byte_to_visual(&env, 0, 4);
+    TEST_ASSERT(p.row == 0 && p.col == 5);
+    p = layout_byte_to_visual(&env, 0, 5);
+    TEST_ASSERT(p.row == 0 && p.col == 8);
+    p = layout_byte_to_visual(&env, 0, 6);
+    TEST_ASSERT(p.row == 0 && p.col == 12);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 3) == 2);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 4) == 3);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 6) == 4);
+
+    fx.cfg.tabstop = 8;
+    env = env_for(&fx, 40);
+    p = layout_byte_to_visual(&env, 0, 3);
+    TEST_ASSERT(p.col == 8);
+
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 2, 20) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 20, .h = 2 };
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    fx.cfg.tabstop = 4;
+    env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(&grid, 0, 0, "a"));
+    TEST_ASSERT(cell_is_str(&grid, 0, 1, "b"));
+    TEST_ASSERT(cell_is_str(&grid, 0, 2, " "));
+    TEST_ASSERT(cell_is_str(&grid, 0, 3, " "));
+    TEST_ASSERT(cell_is_str(&grid, 0, 4, "c"));
+    TEST_ASSERT(cell_is_str(&grid, 0, 12, "d"));
+    TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 4);
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+}
+
+static void test_wide_and_zwj(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E");
+    LayoutEnv env = env_for(&fx, 5);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
+    VisualPos p = layout_byte_to_visual(&env, 0, 3);
+    TEST_ASSERT(p.row == 0 && p.col == 2 && p.width == 2);
+    p = layout_byte_to_visual(&env, 0, 6);
+    TEST_ASSERT(p.row == 1 && p.col == 0 && p.width == 2);
+    fixture_destroy(&fx);
+
+    fixture_init_cstr(&fx, "abcd\xE6\x97\xA5");
+    env = env_for(&fx, 5);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
+    p = layout_byte_to_visual(&env, 0, 4);
+    TEST_ASSERT(p.row == 1 && p.col == 0);
+    fixture_destroy(&fx);
+
+    fixture_init_cstr(&fx, "ab" FAMILY "c");
+    env = env_for(&fx, 3);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
+    p = layout_byte_to_visual(&env, 0, 2);
+    TEST_ASSERT(p.row == 1 && p.col == 0 && p.width == 2);
+    p = layout_byte_to_visual(&env, 0, 2 + FAMILY_LEN);
+    TEST_ASSERT(p.row == 1 && p.col == 2);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 1, 1) == 2);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 1, 2) == 2 + FAMILY_LEN);
+
+    env = env_for(&fx, 2);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 3);
+    p = layout_byte_to_visual(&env, 0, 2);
+    TEST_ASSERT(p.row == 1 && p.col == 0);
+    p = layout_byte_to_visual(&env, 0, 2 + FAMILY_LEN);
+    TEST_ASSERT(p.row == 2 && p.col == 0);
+
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 3, 2) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 2, .h = 3 };
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is(&grid, 1, 0, slice_from_parts((const uint8_t*)FAMILY, FAMILY_LEN)));
+    TEST_ASSERT(cell_grid_at(&grid, 1, 0)->width == 2);
+    TEST_ASSERT(cell_is_str(&grid, 2, 0, "c"));
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+}
+
+static void test_invalid_bytes(void) {
+    Fixture fx = { 0 };
+    uint8_t raw[] = { 'a', 0xFF, 'b', 0xC3 };
+    fixture_init(&fx, slice_from_parts(raw, 4));
+    LayoutEnv env = env_for(&fx, 20);
+    VisualPos p = layout_byte_to_visual(&env, 0, 1);
+    TEST_ASSERT(p.col == 1);
+    p = layout_byte_to_visual(&env, 0, 2);
+    TEST_ASSERT(p.col == 5);
+    p = layout_byte_to_visual(&env, 0, 3);
+    TEST_ASSERT(p.col == 6);
+    p = layout_byte_to_visual(&env, 0, 4);
+    TEST_ASSERT(p.col == 10);
+
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 1, 20) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 20, .h = 1 };
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    const char* expect = "a<FF>b<C3>";
+    for (uint16_t i = 0; i < 10U; i += 1U) {
+        char one[2] = { expect[i], 0 };
+        TEST_ASSERT(cell_is_str(&grid, 0, i, one));
+    }
+    cell_grid_destroy(&grid);
+
+    env = env_for(&fx, 6);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
+    p = layout_byte_to_visual(&env, 0, 2);
+    TEST_ASSERT(p.row == 0 && p.col == 5);
+    p = layout_byte_to_visual(&env, 0, 3);
+    TEST_ASSERT(p.row == 1 && p.col == 0);
+    fixture_destroy(&fx);
+}
+
+static void test_wrap_rows_and_wordwrap(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "xxxxxxxxxxxxxxxxxxxxxxxxx\nshort\n\n");
+    LayoutEnv env = env_for(&fx, 10);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 3);
+    TEST_ASSERT(layout_count_visual_rows(&env, 26) == 1);
+    TEST_ASSERT(layout_count_visual_rows(&env, 32) == 1);
+    VisualPos p = layout_byte_to_visual(&env, 0, 24);
+    TEST_ASSERT(p.row == 2 && p.col == 4);
+    p = layout_byte_to_visual(&env, 0, 10);
+    TEST_ASSERT(p.row == 1 && p.col == 0);
+    p = layout_byte_to_visual(&env, 0, 25);
+    TEST_ASSERT(p.row == 2 && p.col == 5);
+    fixture_destroy(&fx);
+
+    fixture_init_cstr(&fx, "aaaa bbbbbb");
+    env = env_for(&fx, 8);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
+    p = layout_byte_to_visual(&env, 0, 5);
+    TEST_ASSERT(p.row == 0 && p.col == 5);
+    p = layout_byte_to_visual(&env, 0, 8);
+    TEST_ASSERT(p.row == 1 && p.col == 0);
+
+    fx.cfg.wordwrap = true;
+    env = env_for(&fx, 8);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
+    p = layout_byte_to_visual(&env, 0, 5);
+    TEST_ASSERT(p.row == 1 && p.col == 0);
+    p = layout_byte_to_visual(&env, 0, 8);
+    TEST_ASSERT(p.row == 1 && p.col == 3);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 1, 0) == 5);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 4) == 4);
+    fixture_destroy(&fx);
+
+    fixture_init_cstr(&fx, "abcdefghijklmnop qrs");
+    fx.cfg.wordwrap = true;
+    env = env_for(&fx, 8);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 3);
+    p = layout_byte_to_visual(&env, 0, 16);
+    TEST_ASSERT(p.row == 2 && p.col == 0);
+    fixture_destroy(&fx);
+}
+
+static void test_nowrap_horizontal(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "0123456789012345678901234567890123456789\nab\n");
+    fx.cfg.wrap = false;
+    LayoutEnv env = env_for(&fx, 10);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 1);
+    VisualPos p = layout_byte_to_visual(&env, 0, 25);
+    TEST_ASSERT(p.row == 0 && p.col == 25);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 17) == 17);
+
+    ScrollAnchor anchor = { 0 };
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 25) == STATUS_OK);
+    TEST_ASSERT(anchor.horiz_col == 16);
+    TEST_ASSERT(anchor.top_line_byte == 0 && anchor.top_visual_row == 0);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 20) == STATUS_OK);
+    TEST_ASSERT(anchor.horiz_col == 16);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 3) == STATUS_OK);
+    TEST_ASSERT(anchor.horiz_col == 3);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 12) == STATUS_OK);
+    TEST_ASSERT(anchor.horiz_col == 3);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 13) == STATUS_OK);
+    TEST_ASSERT(anchor.horiz_col == 4);
+
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 3, 10) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 10, .h = 3 };
+    anchor.horiz_col = 15;
+    RenderCursor rc = { 0 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 20, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(&grid, 0, 0, "5"));
+    TEST_ASSERT(cell_is_str(&grid, 0, 9, "4"));
+    TEST_ASSERT(cell_is_str(&grid, 1, 0, " "));
+    TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 5);
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    TEST_ASSERT(!rc.visible);
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+
+    fixture_init_cstr(&fx, "a\xE6\x97\xA5" "b\xE6\x97\xA5" "c");
+    fx.cfg.wrap = false;
+    env = env_for(&fx, 4);
+    TEST_ASSERT(cell_grid_init(&grid, 1, 4) == STATUS_OK);
+    ViewRect narrow = { .x = 0, .y = 0, .w = 4, .h = 1 };
+    anchor = (ScrollAnchor){ .horiz_col = 2 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, narrow, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(&grid, 0, 0, " "));
+    TEST_ASSERT(cell_is_str(&grid, 0, 1, "b"));
+    TEST_ASSERT(cell_is_str(&grid, 0, 2, "\xE6\x97\xA5"));
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+}
+
+static void check_roundtrip(const LayoutEnv* env, const uint64_t* bounds, uint32_t n) {
+    for (uint32_t i = 0; i < n; i += 1U) {
+        VisualPos p = layout_byte_to_visual(env, 0, bounds[i]);
+        uint64_t back = layout_visual_to_byte(env, 0, p.row, p.col);
+        TEST_ASSERT(back == bounds[i]);
+    }
+}
+
+static void test_roundtrip(void) {
+    Fixture fx = { 0 };
+    fixture_init(
+        &fx,
+        slice_from_cstr("a\t\xE6\x97\xA5" "e\xCC\x81" FAMILY "x\xFF" "z\tq\xE6\x97\xA5" "end")
+    );
+    const uint64_t bounds[] = { 0,  1,  2,  5,  8,  8 + FAMILY_LEN, 9 + FAMILY_LEN,
+                                10 + FAMILY_LEN, 11 + FAMILY_LEN, 12 + FAMILY_LEN,
+                                13 + FAMILY_LEN, 16 + FAMILY_LEN, 17 + FAMILY_LEN,
+                                18 + FAMILY_LEN, 19 + FAMILY_LEN };
+    uint32_t n = (uint32_t)(sizeof(bounds) / sizeof(bounds[0]));
+    uint16_t widths[] = { 80, 12, 7, 5, 3, 2 };
+    for (uint32_t w = 0; w < 6U; w += 1U) {
+        for (uint32_t ww = 0; ww < 2U; ww += 1U) {
+            fx.cfg.wordwrap = ww == 1U;
+            LayoutEnv env = env_for(&fx, widths[w]);
+            check_roundtrip(&env, bounds, n);
+        }
+    }
+    fx.cfg.wrap = false;
+    LayoutEnv env = env_for(&fx, 10);
+    check_roundtrip(&env, bounds, n);
+    fixture_destroy(&fx);
+}
+
+static uint64_t next_ascii(const Buffer* buf, uint64_t from) {
+    uint64_t total = buffer_total_bytes(buf);
+    for (uint64_t b = from; b < total; b += 1U) {
+        uint8_t c = 0;
+        TEST_ASSERT(buffer_read(buf, b, 1, &c) == STATUS_OK);
+        if (c < 0x80U) {
+            return b;
+        }
+    }
+    return total;
+}
+
+static void compare_envs(const LayoutEnv* a, const LayoutEnv* b, uint64_t line_len) {
+    TEST_ASSERT(layout_count_visual_rows(a, 0) == layout_count_visual_rows(b, 0));
+    uint64_t rows = layout_count_visual_rows(b, 0);
+    for (uint64_t k = 0; k < 8U; k += 1U) {
+        uint64_t cand = next_ascii(a->buf, (line_len * k) / 8U);
+        if (cand >= line_len) {
+            continue;
+        }
+        VisualPos pa = layout_byte_to_visual(a, 0, cand);
+        VisualPos pb = layout_byte_to_visual(b, 0, cand);
+        TEST_ASSERT(pa.row == pb.row && pa.col == pb.col && pa.width == pb.width);
+        TEST_ASSERT(layout_visual_to_byte(a, 0, pa.row, pa.col) == cand);
+        uint64_t row = (rows * k) / 8U;
+        TEST_ASSERT(
+            layout_visual_to_byte(a, 0, row, 3) == layout_visual_to_byte(b, 0, row, 3)
+        );
+    }
+    VisualPos ea = layout_byte_to_visual(a, 0, line_len);
+    VisualPos eb = layout_byte_to_visual(b, 0, line_len);
+    TEST_ASSERT(ea.row == eb.row && ea.col == eb.col);
+    TEST_ASSERT(ea.row + 1U == rows);
+}
+
+static void run_long_line_case(uint32_t wmode, uint32_t which) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    const char* unit = "word \xE6\x97\xA5\t";
+    uint64_t unit_len = (uint64_t)strlen(unit);
+    for (uint32_t i = 0; i < 7500U; i += 1U) {
+        TEST_ASSERT(heap_buf_append(&text, unit, unit_len) == STATUS_OK);
+    }
+    uint64_t line_len = text.len;
+    TEST_ASSERT(line_len > 65536U);
+    TEST_ASSERT(heap_buf_append(&text, "\nsecond\n", 8) == STATUS_OK);
+
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    heap_buf_destroy(&text);
+    fx.cfg.wrap = wmode != 2U;
+    fx.cfg.wordwrap = wmode == 1U;
+    LayoutEnv env = env_for(&fx, u16_from_u32(wmode == 1U ? 73U : 40U));
+    compare_envs(&env, &env, line_len);
+    TEST_ASSERT(fx.cache.checkpoints.len >= 3U * sizeof(LayoutCheckpoint));
+    uint64_t before_len = fx.cache.checkpoints.len;
+
+    uint64_t pos = which == 0 ? 9U * 3U : (which == 1 ? 9U * 3500U + 5U : 9U * 7000U);
+    uint64_t del = which == 1 ? 7U : 0U;
+    ByteSlice ins = which == 1 ? slice_from_cstr("q\t") : slice_from_cstr("zz ");
+    TEST_ASSERT(buffer_begin_edit(&fx.buf, slice_empty()) == STATUS_OK);
+    TEST_ASSERT(buffer_edit_replace(&fx.buf, pos, del, ins, nullptr, nullptr) == STATUS_OK);
+    ChangeSet cs = { 0 };
+    change_set_init(&cs);
+    TEST_ASSERT(change_set_clone(&fx.buf.open_changes, &cs) == STATUS_OK);
+    TEST_ASSERT(buffer_commit_edit(&fx.buf, slice_empty(), nullptr) == STATUS_OK);
+    layout_cache_on_changes(&fx.cache, &cs);
+    change_set_destroy(&cs);
+    TEST_ASSERT(fx.cache.checkpoints.len <= before_len);
+    if (which == 2U) {
+        TEST_ASSERT(fx.cache.checkpoints.len > before_len / 2U);
+    }
+    if (which == 0U) {
+        TEST_ASSERT(fx.cache.checkpoints.len == 0);
+    }
+
+    LayoutCache fresh_cache = { 0 };
+    layout_cache_init(&fresh_cache);
+    LayoutEnv fresh = env;
+    fresh.cache = &fresh_cache;
+    uint64_t new_len = line_len + ins.len - del;
+    compare_envs(&env, &fresh, new_len);
+    layout_cache_destroy(&fresh_cache);
+    fixture_destroy(&fx);
+}
+
+static void test_long_line_wrap_before(void) {
+    run_long_line_case(0, 0);
+}
+
+static void test_long_line_wrap_inside(void) {
+    run_long_line_case(0, 1);
+}
+
+static void test_long_line_wrap_after(void) {
+    run_long_line_case(0, 2);
+}
+
+static void test_long_line_word_before(void) {
+    run_long_line_case(1, 0);
+}
+
+static void test_long_line_word_inside(void) {
+    run_long_line_case(1, 1);
+}
+
+static void test_long_line_word_after(void) {
+    run_long_line_case(1, 2);
+}
+
+static void test_long_line_nowrap_before(void) {
+    run_long_line_case(2, 0);
+}
+
+static void test_long_line_nowrap_inside(void) {
+    run_long_line_case(2, 1);
+}
+
+static void test_long_line_nowrap_after(void) {
+    run_long_line_case(2, 2);
+}
+
+static uint32_t rng_next(uint32_t* state) {
+    *state = *state * 1664525U + 1013904223U;
+    return *state >> 8;
+}
+
+static void append_random_piece(HeapBuf* out, uint32_t* rng) {
+    static const char* const pieces[] = {
+        "w", "o", "rd", " ", " ", "\t", "\xE6\x97\xA5", "e\xCC\x81", FAMILY, "\xFF",
+        "abcdefghijklmnopqrstuvwxyz", "x", "-", "\xC3",
+    };
+    uint32_t count = (uint32_t)(sizeof(pieces) / sizeof(pieces[0]));
+    const char* piece = pieces[rng_next(rng) % count];
+    TEST_ASSERT(heap_buf_append(out, piece, (uint64_t)strlen(piece)) == STATUS_OK);
+}
+
+static void check_line_consistency(const LayoutEnv* env, uint64_t line_len) {
+    uint64_t rows = layout_count_visual_rows(env, 0);
+    uint64_t step = max_u64(line_len / 16U, 1U);
+    for (uint64_t from = 0; from < line_len; from += step) {
+        uint64_t b = next_ascii(env->buf, from);
+        if (b >= line_len) {
+            break;
+        }
+        VisualPos p = layout_byte_to_visual(env, 0, b);
+        TEST_ASSERT(p.row < rows);
+        TEST_ASSERT(layout_visual_to_byte(env, 0, p.row, p.col) == b);
+    }
+}
+
+static void run_random_remap(uint32_t seed, uint32_t first_iter) {
+    static const uint16_t cols_list[8] = { 17, 80, 300, 23, 17, 700, 80, 40 };
+    static const bool wrap_list[8] = { true, true, true, false, true, true, false, true };
+    static const bool word_list[8] = { true, false, true, true, false, true, false, true };
+    static const uint8_t tab_list[8] = { 8, 4, 4, 8, 4, 8, 4, 4 };
+    uint32_t rng = seed;
+    for (uint32_t iter = first_iter; iter < first_iter + 2U; iter += 1U) {
+        HeapBuf text = { 0 };
+        heap_buf_init(&text);
+        uint32_t target = 4500U + rng_next(&rng) % 2000U;
+        while (text.len < target) {
+            append_random_piece(&text, &rng);
+        }
+        uint64_t line_len = text.len;
+        TEST_ASSERT(heap_buf_append(&text, "\ntail\n", 6) == STATUS_OK);
+        Fixture fx = { 0 };
+        fixture_init(&fx, slice_from_parts(text.data, text.len));
+        heap_buf_destroy(&text);
+        fx.cfg.wrap = wrap_list[iter];
+        fx.cfg.wordwrap = word_list[iter];
+        fx.cfg.tabstop = tab_list[iter];
+        LayoutEnv env = env_for(&fx, cols_list[iter]);
+        check_line_consistency(&env, line_len);
+
+        for (uint32_t round = 0; round < 2U; round += 1U) {
+            HeapBuf ins = { 0 };
+            heap_buf_init(&ins);
+            uint32_t pieces = 1U + rng_next(&rng) % 40U;
+            for (uint32_t k = 0; k < pieces; k += 1U) {
+                append_random_piece(&ins, &rng);
+            }
+            uint64_t pos = rng_next(&rng) % (line_len + 1U);
+            uint64_t del = rng_next(&rng) % 3U == 0U ? rng_next(&rng) % 400U : 0U;
+            del = min_u64(del, line_len - pos);
+            uint64_t actual_pos = 0;
+            uint64_t actual_del = 0;
+            TEST_ASSERT(buffer_begin_edit(&fx.buf, slice_empty()) == STATUS_OK);
+            TEST_ASSERT(
+                buffer_edit_replace(
+                    &fx.buf, pos, del, slice_from_parts(ins.data, ins.len), &actual_pos,
+                    &actual_del
+                ) == STATUS_OK
+            );
+            ChangeSet cs = { 0 };
+            change_set_init(&cs);
+            TEST_ASSERT(change_set_clone(&fx.buf.open_changes, &cs) == STATUS_OK);
+            TEST_ASSERT(buffer_commit_edit(&fx.buf, slice_empty(), nullptr) == STATUS_OK);
+            layout_cache_on_changes(&fx.cache, &cs);
+            change_set_destroy(&cs);
+            line_len = line_len - actual_del + ins.len;
+            heap_buf_destroy(&ins);
+
+            LayoutCache fresh_cache = { 0 };
+            layout_cache_init(&fresh_cache);
+            LayoutEnv fresh = env;
+            fresh.cache = &fresh_cache;
+            compare_envs(&env, &fresh, line_len);
+            check_line_consistency(&env, line_len);
+            layout_cache_destroy(&fresh_cache);
+        }
+        fixture_destroy(&fx);
+    }
+}
+
+static void test_randomized_remap_a(void) {
+    run_random_remap(12345U, 0);
+}
+
+static void test_randomized_remap_b(void) {
+    run_random_remap(777U, 2);
+}
+
+static void test_randomized_remap_c(void) {
+    run_random_remap(31337U, 4);
+}
+
+static void test_randomized_remap_d(void) {
+    run_random_remap(99U, 6);
+}
+
+static void test_cache_key_change_and_nowrap_cache(void) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    for (uint32_t i = 0; i < 10000U; i += 1U) {
+        TEST_ASSERT(heap_buf_append(&text, "ab\t", 3) == STATUS_OK);
+    }
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    fx.cfg.wrap = false;
+    LayoutEnv env = env_for(&fx, 20);
+    VisualPos p = layout_byte_to_visual(&env, 0, 30000);
+    TEST_ASSERT(p.col == 10000U * 4U);
+    TEST_ASSERT(fx.cache.checkpoints.len > 0);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 20000) == 15000);
+    fx.cfg.tabstop = 8;
+    env = env_for(&fx, 20);
+    p = layout_byte_to_visual(&env, 0, 30000);
+    TEST_ASSERT(p.col == 10000U * 8U);
+    fx.cfg.wrap = true;
+    env = env_for(&fx, 20);
+    p = layout_byte_to_visual(&env, 0, 30000);
+    uint64_t rows = layout_count_visual_rows(&env, 0);
+    LayoutCache fresh_cache = { 0 };
+    layout_cache_init(&fresh_cache);
+    LayoutEnv fresh = env;
+    fresh.cache = &fresh_cache;
+    VisualPos q = layout_byte_to_visual(&fresh, 0, 30000);
+    TEST_ASSERT(p.row == q.row && p.col == q.col);
+    TEST_ASSERT(rows == layout_count_visual_rows(&fresh, 0));
+    layout_cache_invalidate_all(&fx.cache);
+    TEST_ASSERT(fx.cache.checkpoints.len == 0);
+    p = layout_byte_to_visual(&env, 0, 30000);
+    TEST_ASSERT(p.row == q.row && p.col == q.col);
+    layout_cache_destroy(&fresh_cache);
+    fixture_destroy(&fx);
+    heap_buf_destroy(&text);
+}
+
+static void test_ensure_visible_lines(void) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    for (uint32_t i = 0; i < 100U; i += 1U) {
+        TEST_ASSERT(heap_buf_append(&text, "line\n", 5) == STATUS_OK);
+    }
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    LayoutEnv env = env_for(&fx, 20);
+    ScrollAnchor anchor = { 0 };
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 5U * 9U) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 0 && anchor.top_visual_row == 0);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 5U * 10U) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 5 && anchor.top_visual_row == 0);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 5U * 50U + 2U) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 5U * 41U);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 5U * 45U) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 5U * 41U);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 5U * 20U) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 5U * 20U && anchor.top_visual_row == 0);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 0) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 0);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 500) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 5U * 91U);
+    fixture_destroy(&fx);
+    heap_buf_destroy(&text);
+}
+
+static void test_ensure_visible_within_wrapped_line(void) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    for (uint32_t i = 0; i < 1000U; i += 1U) {
+        TEST_ASSERT(heap_buf_append(&text, "x", 1) == STATUS_OK);
+    }
+    TEST_ASSERT(heap_buf_append(&text, "\nnext\n", 6) == STATUS_OK);
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    LayoutEnv env = env_for(&fx, 10);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 100);
+    ScrollAnchor anchor = { 0 };
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 500) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 0 && anchor.top_visual_row == 46);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 480) == STATUS_OK);
+    TEST_ASSERT(anchor.top_visual_row == 46);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 100) == STATUS_OK);
+    TEST_ASSERT(anchor.top_visual_row == 10);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 999) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 0 && anchor.top_visual_row == 95);
+    TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 1001 + 2) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == 0 && anchor.top_visual_row == 96);
+
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 5, 10) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 10, .h = 5 };
+    RenderCursor rc = { 0 };
+    anchor = (ScrollAnchor){ .top_line_byte = 0, .top_visual_row = 46 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 500, &rc) == STATUS_OK);
+    TEST_ASSERT(rc.visible && rc.row == 4 && rc.col == 0);
+    TEST_ASSERT(cell_is_str(&grid, 0, 0, "x"));
+    TEST_ASSERT(cell_is_str(&grid, 4, 9, "x"));
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+    heap_buf_destroy(&text);
+}
+
+static void test_wordwrap_wide_and_tabs(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "ab " FAMILY "\xE6\x97\xA5 x\ty");
+    fx.cfg.wordwrap = true;
+    LayoutEnv env = env_for(&fx, 4);
+    VisualPos p = layout_byte_to_visual(&env, 0, 3);
+    TEST_ASSERT(p.row == 1 && p.col == 0 && p.width == 2);
+    p = layout_byte_to_visual(&env, 0, 3 + FAMILY_LEN);
+    TEST_ASSERT(p.row == 1 && p.col == 2 && p.width == 2);
+    p = layout_byte_to_visual(&env, 0, 6 + FAMILY_LEN);
+    TEST_ASSERT(p.row == 2 && p.col == 0);
+    uint64_t total = buffer_total_bytes(&fx.buf);
+    uint64_t rows = layout_count_visual_rows(&env, 0);
+    for (uint64_t b = 0; b <= total; b += 1U) {
+        uint8_t c = 0;
+        if (b < total) {
+            TEST_ASSERT(buffer_read(&fx.buf, b, 1, &c) == STATUS_OK);
+        }
+        if (c >= 0x80U) {
+            continue;
+        }
+        p = layout_byte_to_visual(&env, 0, b);
+        TEST_ASSERT(p.row < rows);
+        TEST_ASSERT(layout_visual_to_byte(&env, 0, p.row, p.col) == b);
+    }
+    fixture_destroy(&fx);
+}
+
+static void test_render_nowrap_right_clip(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "ab\xE6\x97\xA5z");
+    fx.cfg.wrap = false;
+    LayoutEnv env = env_for(&fx, 3);
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 1, 3) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 3, .h = 1 };
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(&grid, 0, 0, "a"));
+    TEST_ASSERT(cell_is_str(&grid, 0, 1, "b"));
+    TEST_ASSERT(cell_is_str(&grid, 0, 2, " "));
+    TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 0);
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+}
+
+static void test_render_gutter_and_cursor(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "one\ntwo\tx\n\xE6\x97\xA5" "b\nlast");
+    fx.cfg.show_line_numbers = true;
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 8, 30) == STATUS_OK);
+    ViewRect rect = { .x = 3, .y = 1, .w = 20, .h = 6 };
+    LayoutEnv env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_gutter_width(&fx.buf, &fx.cfg, 20) == 4);
+    TEST_ASSERT(env.text_cols == 16);
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 4U + 4U, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(&grid, 1, 5, "1"));
+    TEST_ASSERT(cell_is_str(&grid, 2, 5, "2"));
+    TEST_ASSERT(cell_is_str(&grid, 4, 5, "4"));
+    TEST_ASSERT(cell_is_str(&grid, 1, 6, " "));
+    TEST_ASSERT(cell_is_str(&grid, 1, 7, "o"));
+    TEST_ASSERT(cell_is_str(&grid, 2, 7, "t"));
+    TEST_ASSERT(cell_is_str(&grid, 2, 11, "x"));
+    TEST_ASSERT(cell_is_str(&grid, 3, 7, "\xE6\x97\xA5"));
+    TEST_ASSERT(cell_grid_at(&grid, 3, 7)->width == 2);
+    TEST_ASSERT(cell_is_str(&grid, 3, 9, "b"));
+    TEST_ASSERT(cell_is_str(&grid, 5, 7, " "));
+    TEST_ASSERT(cell_is_str(&grid, 0, 7, " "));
+    TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 11);
+
+    TEST_ASSERT(cell_grid_at(&grid, 1, 5)->attrs == CELL_ATTR_DIM);
+    TEST_ASSERT(cell_grid_at(&grid, 2, 5)->attrs == 0);
+
+    fx.cfg.relative_line_numbers = true;
+    env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 4, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(&grid, 1, 5, "1"));
+    TEST_ASSERT(cell_is_str(&grid, 2, 5, "2"));
+    TEST_ASSERT(cell_is_str(&grid, 3, 5, "1"));
+    TEST_ASSERT(cell_is_str(&grid, 4, 5, "2"));
+
+    anchor = (ScrollAnchor){ .top_line_byte = 4U };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 4, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(&grid, 1, 7, "t"));
+    TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 7);
+
+    fx.cfg.show_line_numbers = false;
+    env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    anchor = (ScrollAnchor){ 0 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(&grid, 1, 3, "o"));
+    TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 6);
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+}
+
+static void test_render_wrapped_cursor_and_end(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "abcdefghij\nz");
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 4, 4) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 4 };
+    LayoutEnv env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 9, &rc) == STATUS_OK);
+    TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 1);
+    TEST_ASSERT(cell_is_str(&grid, 2, 1, "j"));
+    TEST_ASSERT(cell_is_str(&grid, 3, 0, "z"));
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 12, &rc) == STATUS_OK);
+    TEST_ASSERT(rc.visible && rc.row == 3 && rc.col == 1);
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+}
+
+int main(void) {
+    const TestCase cases[] = {
+        { "tab_expansion", test_tab_expansion },
+        { "wide_and_zwj", test_wide_and_zwj },
+        { "invalid_bytes", test_invalid_bytes },
+        { "wrap_rows_and_wordwrap", test_wrap_rows_and_wordwrap },
+        { "nowrap_horizontal", test_nowrap_horizontal },
+        { "roundtrip", test_roundtrip },
+        { "long_line_wrap_before", test_long_line_wrap_before },
+        { "long_line_wrap_inside", test_long_line_wrap_inside },
+        { "long_line_wrap_after", test_long_line_wrap_after },
+        { "long_line_word_before", test_long_line_word_before },
+        { "long_line_word_inside", test_long_line_word_inside },
+        { "long_line_word_after", test_long_line_word_after },
+        { "long_line_nowrap_before", test_long_line_nowrap_before },
+        { "long_line_nowrap_inside", test_long_line_nowrap_inside },
+        { "long_line_nowrap_after", test_long_line_nowrap_after },
+        { "randomized_remap_a", test_randomized_remap_a },
+        { "randomized_remap_b", test_randomized_remap_b },
+        { "randomized_remap_c", test_randomized_remap_c },
+        { "randomized_remap_d", test_randomized_remap_d },
+        { "cache_key_change_and_nowrap_cache", test_cache_key_change_and_nowrap_cache },
+        { "ensure_visible_lines", test_ensure_visible_lines },
+        { "ensure_visible_within_wrapped_line", test_ensure_visible_within_wrapped_line },
+        { "wordwrap_wide_and_tabs", test_wordwrap_wide_and_tabs },
+        { "render_nowrap_right_clip", test_render_nowrap_right_clip },
+        { "render_gutter_and_cursor", test_render_gutter_and_cursor },
+        { "render_wrapped_cursor_and_end", test_render_wrapped_cursor_and_end },
+    };
+    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    return 0;
+}
