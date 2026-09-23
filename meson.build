@@ -72,6 +72,7 @@ novus_core = static_library(
         'src/term/osc52.c',
         'src/term/input.c',
         'src/term/grid.c',
+        'src/term/layout.c',
     ],
     include_directories: inc_src,
 )
