@@ -73,6 +73,7 @@ novus_core = static_library(
         'src/term/input.c',
         'src/term/grid.c',
         'src/term/layout.c',
+        'src/editor/viewer.c',
     ],
     include_directories: inc_src,
 )
