@@ -19,6 +19,7 @@ constexpr uint64_t CHECKPOINT_INTERVAL = 4096;
 constexpr uint64_t CHECKPOINT_LIMIT = 65536;
 constexpr uint64_t INVALIDATE_MARGIN = 256;
 constexpr uint64_t INVALIDATE_BYTES_PER_COL = 4;
+constexpr uint8_t RAW_TOKEN_CELLS = 4;
 constexpr uint64_t UNBOUNDED_COLS = UINT64_MAX / 2;
 constexpr uint32_t GUTTER_MIN_DIGITS = 3;
 constexpr uint8_t SPACE_GLYPH[1] = { ' ' };
@@ -27,6 +28,7 @@ typedef enum : uint8_t {
     UNIT_GLYPH = 0,
     UNIT_TAB,
     UNIT_SYNTH,
+    UNIT_RAW,
     UNIT_EOL,
 } UnitKind;
 
@@ -257,6 +259,27 @@ static void gen_glyph(WalkState* w, const WalkCtx* ctx, const Cluster* cl) {
     w->cur.break_after = w->cur.glyph_len == 1 && w->cur.glyph[0] == ' ';
 }
 
+static void gen_raw(WalkState* w, const WalkCtx* ctx, const Cluster* cl) {
+    w->cur = (Unit){
+        .byte = cl->start,
+        .byte_len = cl->byte_len,
+        .kind = UNIT_RAW,
+        .width = RAW_TOKEN_CELLS,
+        .attrs = CELL_ATTR_DIM,
+        .lead = true,
+        .glyph_len = RAW_TOKEN_CELLS,
+    };
+    if ((uint64_t)RAW_TOKEN_CELLS > ctx->wrap_cols) {
+        w->cur.kind = UNIT_GLYPH;
+        w->cur.width = 1;
+        w->cur.attrs = 0;
+        w->cur.glyph_len = 1;
+        w->cur.glyph[0] = ' ';
+        return;
+    }
+    raw_byte_format_hex(cl->first.raw_byte, w->cur.glyph);
+}
+
 static void gen_next(WalkState* w, const WalkCtx* ctx) {
     if (w->exp_idx < w->exp_total) {
         gen_expansion(w);
@@ -268,10 +291,7 @@ static void gen_next(WalkState* w, const WalkCtx* ctx) {
         return;
     }
     if (cl.first.is_raw_byte) {
-        uint8_t hex[4] = { 0 };
-        raw_byte_format_hex(cl.first.raw_byte, hex);
-        set_synth_text(w, &cl, hex, 4);
-        w->item_byte = cl.start;
+        gen_raw(w, ctx, &cl);
         return;
     }
     uint32_t cp = cl.first.codepoint;
@@ -885,6 +905,28 @@ static ExecStatus put_unit(
         return STATUS_OK;
     }
     if (col + u->width <= horiz || col >= horiz + text_cols) {
+        return STATUS_OK;
+    }
+    if (u->kind == UNIT_RAW) {
+        for (uint8_t i = 0; i < u->width; i += 1U) {
+            uint64_t cell_col = col + i;
+            if (cell_col < horiz || cell_col >= horiz + text_cols) {
+                continue;
+            }
+            ExecStatus st = cell_grid_put(
+                grid,
+                u16_from_u64((uint64_t)rect.y + y),
+                u16_from_u64((uint64_t)rect.x + gutter + (cell_col - horiz)),
+                slice_from_parts(&u->glyph[i], 1),
+                1,
+                color_default(),
+                color_default(),
+                u->attrs
+            );
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
         return STATUS_OK;
     }
     ByteSlice glyph = slice_from_parts(u->glyph, u->glyph_len);

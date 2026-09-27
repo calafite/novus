@@ -188,6 +188,140 @@ static void test_invalid_bytes(void) {
     fixture_destroy(&fx);
 }
 
+static void check_cells(const CellGrid* grid, uint16_t row, const char* expect) {
+    for (uint16_t i = 0; expect[i] != 0; i += 1U) {
+        char one[2] = { expect[i], 0 };
+        TEST_ASSERT(cell_is_str(grid, row, i, one));
+    }
+}
+
+static void check_raw_dim(const CellGrid* grid, uint16_t row, uint16_t first) {
+    for (uint16_t i = 0; i < 4U; i += 1U) {
+        TEST_ASSERT(cell_grid_at(grid, row, first + i)->attrs == CELL_ATTR_DIM);
+    }
+}
+
+static void check_raw_case(uint16_t cols, uint64_t rows, const VisualPos* expect, bool wordwrap) {
+    uint8_t raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(raw, 5));
+    fx.cfg.wordwrap = wordwrap;
+    LayoutEnv env = env_for(&fx, cols);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == rows);
+    for (uint64_t b = 0; b <= 5U; b += 1U) {
+        VisualPos p = layout_byte_to_visual(&env, 0, b);
+        TEST_ASSERT(p.row == expect[b].row && p.col == expect[b].col);
+        TEST_ASSERT(layout_visual_to_byte(&env, 0, p.row, p.col) == b);
+    }
+    fixture_destroy(&fx);
+}
+
+static void test_raw_token_wrap_atomic(void) {
+    const VisualPos w7[] = {
+        { 0, 0, 1 }, { 0, 1, 1 }, { 0, 2, 4 }, { 0, 6, 1 }, { 1, 0, 1 }, { 1, 1, 0 },
+    };
+    const VisualPos w5[] = {
+        { 0, 0, 1 }, { 0, 1, 1 }, { 1, 0, 4 }, { 1, 4, 1 }, { 2, 0, 1 }, { 2, 1, 0 },
+    };
+    const VisualPos w4[] = {
+        { 0, 0, 1 }, { 0, 1, 1 }, { 1, 0, 4 }, { 2, 0, 1 }, { 2, 1, 1 }, { 2, 2, 0 },
+    };
+    const VisualPos w3[] = {
+        { 0, 0, 1 }, { 0, 1, 1 }, { 0, 2, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 1, 2, 0 },
+    };
+    for (uint32_t ww = 0; ww < 2U; ww += 1U) {
+        check_raw_case(7, 2, w7, ww == 1U);
+        check_raw_case(5, 3, w5, ww == 1U);
+        check_raw_case(4, 3, w4, ww == 1U);
+        check_raw_case(3, 2, w3, ww == 1U);
+    }
+
+    uint8_t raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(raw, 5));
+    LayoutEnv env = env_for(&fx, 5);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 1, 0) == 2);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 1, 1) == 2);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 1, 3) == 2);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 1, 4) == 3);
+    TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 4) == 1);
+    fixture_destroy(&fx);
+}
+
+static void test_raw_token_render(void) {
+    uint8_t raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 4, 7) == STATUS_OK);
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(raw, 5));
+
+    ViewRect rect = { .x = 0, .y = 0, .w = 7, .h = 4 };
+    LayoutEnv env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    check_cells(&grid, 0, "ab<FF>c");
+    check_raw_dim(&grid, 0, 2);
+    TEST_ASSERT(cell_grid_at(&grid, 0, 0)->attrs == 0);
+    TEST_ASSERT(cell_grid_at(&grid, 0, 6)->attrs == 0);
+    check_cells(&grid, 1, "d");
+    TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 2);
+
+    rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 4 };
+    env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    check_cells(&grid, 0, "ab   ");
+    check_cells(&grid, 1, "<FF>c");
+    check_raw_dim(&grid, 1, 0);
+    check_cells(&grid, 2, "d");
+    TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
+
+    rect = (ViewRect){ .x = 0, .y = 0, .w = 4, .h = 4 };
+    env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    check_cells(&grid, 0, "ab  ");
+    check_cells(&grid, 1, "<FF>");
+    check_cells(&grid, 2, "cd  ");
+    TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 0);
+
+    rect = (ViewRect){ .x = 0, .y = 0, .w = 3, .h = 4 };
+    env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    check_cells(&grid, 0, "ab ");
+    TEST_ASSERT(cell_grid_at(&grid, 0, 2)->attrs == 0);
+    check_cells(&grid, 1, "cd ");
+    TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
+    fixture_destroy(&fx);
+
+    uint8_t twin[] = { 0xC3, 0xC3 };
+    fixture_init(&fx, slice_from_parts(twin, 2));
+    rect = (ViewRect){ .x = 0, .y = 0, .w = 7, .h = 4 };
+    env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    check_cells(&grid, 0, "<C3>   ");
+    check_cells(&grid, 1, "<C3>");
+    fixture_destroy(&fx);
+    cell_grid_destroy(&grid);
+}
+
+static void test_raw_token_nowrap_clip(void) {
+    uint8_t raw[] = { 'a', 0xFF, 'b' };
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(raw, 3));
+    fx.cfg.wrap = false;
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 1, 4) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 1 };
+    LayoutEnv env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    ScrollAnchor anchor = { .horiz_col = 3 };
+    RenderCursor rc = { 0 };
+    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    check_cells(&grid, 0, "F>b ");
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+}
+
 static void test_wrap_rows_and_wordwrap(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "xxxxxxxxxxxxxxxxxxxxxxxxx\nshort\n\n");
@@ -990,6 +1124,9 @@ int main(void) {
         { "tab_expansion", test_tab_expansion },
         { "wide_and_zwj", test_wide_and_zwj },
         { "invalid_bytes", test_invalid_bytes },
+        { "raw_token_wrap_atomic", test_raw_token_wrap_atomic },
+        { "raw_token_render", test_raw_token_render },
+        { "raw_token_nowrap_clip", test_raw_token_nowrap_clip },
         { "wrap_rows_and_wordwrap", test_wrap_rows_and_wordwrap },
         { "nowrap_horizontal", test_nowrap_horizontal },
         { "roundtrip", test_roundtrip },
