@@ -547,6 +547,222 @@ static void test_randomized_remap_d(void) {
     run_random_remap(99U, 6);
 }
 
+typedef struct {
+    uint64_t pos;
+    uint64_t del;
+    const char* ins;
+} EditSpec;
+
+static void apply_edits_and_remap(Fixture* fx, const EditSpec* edits, uint32_t n) {
+    TEST_ASSERT(buffer_begin_edit(&fx->buf, slice_empty()) == STATUS_OK);
+    for (uint32_t i = n; i > 0; i -= 1U) {
+        const EditSpec* e = &edits[i - 1U];
+        TEST_ASSERT(
+            buffer_edit_replace(&fx->buf, e->pos, e->del, slice_from_cstr(e->ins), nullptr, nullptr)
+            == STATUS_OK
+        );
+    }
+    ChangeSet cs = { 0 };
+    change_set_init(&cs);
+    TEST_ASSERT(change_set_clone(&fx->buf.open_changes, &cs) == STATUS_OK);
+    TEST_ASSERT(buffer_commit_edit(&fx->buf, slice_empty(), nullptr) == STATUS_OK);
+    TEST_ASSERT(change_set_count(&cs) == n);
+    layout_cache_on_changes(&fx->cache, &cs);
+    change_set_destroy(&cs);
+}
+
+static void compare_line_at(const LayoutEnv* a, const LayoutEnv* b, uint64_t start, uint64_t len) {
+    TEST_ASSERT(layout_count_visual_rows(a, start) == layout_count_visual_rows(b, start));
+    uint64_t rows = layout_count_visual_rows(b, start);
+    for (uint64_t k = 0; k < 12U; k += 1U) {
+        uint64_t cand = next_ascii(a->buf, start + (len * k) / 12U);
+        if (cand >= start + len) {
+            continue;
+        }
+        VisualPos pa = layout_byte_to_visual(a, start, cand);
+        VisualPos pb = layout_byte_to_visual(b, start, cand);
+        TEST_ASSERT(pa.row == pb.row && pa.col == pb.col && pa.width == pb.width);
+        TEST_ASSERT(layout_visual_to_byte(a, start, pa.row, pa.col) == cand);
+        uint64_t row = (rows * k) / 12U;
+        TEST_ASSERT(
+            layout_visual_to_byte(a, start, row, 3) == layout_visual_to_byte(b, start, row, 3)
+        );
+    }
+    VisualPos ea = layout_byte_to_visual(a, start, start + len);
+    VisualPos eb = layout_byte_to_visual(b, start, start + len);
+    TEST_ASSERT(ea.row == eb.row && ea.col == eb.col);
+    TEST_ASSERT(ea.row + 1U == rows);
+}
+
+static void compare_all_lines(const LayoutEnv* a, const LayoutEnv* b) {
+    uint64_t lines = buffer_line_count(a->buf);
+    uint64_t total = buffer_total_bytes(a->buf);
+    for (uint64_t idx = 0; idx < lines; idx += 1U) {
+        uint64_t start = 0;
+        TEST_ASSERT(buffer_line_start(a->buf, idx, &start) == STATUS_OK);
+        uint64_t end = total;
+        if (idx + 1U < lines) {
+            TEST_ASSERT(buffer_line_start(a->buf, idx + 1U, &end) == STATUS_OK);
+            end -= 1U;
+        }
+        compare_line_at(a, b, start, end - start);
+    }
+}
+
+static void warm_all_lines(const LayoutEnv* env) {
+    uint64_t lines = buffer_line_count(env->buf);
+    for (uint64_t idx = 0; idx < lines; idx += 1U) {
+        uint64_t start = 0;
+        TEST_ASSERT(buffer_line_start(env->buf, idx, &start) == STATUS_OK);
+        (void)layout_count_visual_rows(env, start);
+    }
+}
+
+static void append_repeated(HeapBuf* out, const char* unit, uint32_t reps) {
+    for (uint32_t i = 0; i < reps; i += 1U) {
+        TEST_ASSERT(heap_buf_append(out, unit, (uint64_t)strlen(unit)) == STATUS_OK);
+    }
+}
+
+constexpr uint64_t LONG_UNIT_BYTES = 9;
+constexpr uint32_t LONG_UNIT_REPS = 1500;
+constexpr uint64_t LONG_LINE_BYTES = LONG_UNIT_BYTES * LONG_UNIT_REPS;
+
+static void fixture_init_long_lines(
+    Fixture* fx,
+    const char* head,
+    const char* mid,
+    const char* tail
+) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    const char* unit = "word \xE6\x97\xA5\t";
+    TEST_ASSERT(heap_buf_append(&text, head, (uint64_t)strlen(head)) == STATUS_OK);
+    append_repeated(&text, unit, LONG_UNIT_REPS);
+    TEST_ASSERT(heap_buf_append(&text, mid, (uint64_t)strlen(mid)) == STATUS_OK);
+    append_repeated(&text, unit, LONG_UNIT_REPS);
+    TEST_ASSERT(heap_buf_append(&text, tail, (uint64_t)strlen(tail)) == STATUS_OK);
+    fixture_init(fx, slice_from_parts(text.data, text.len));
+    heap_buf_destroy(&text);
+}
+
+static void run_multi_change_case(bool wordwrap, uint32_t scenario) {
+    Fixture fx = { 0 };
+    fixture_init_long_lines(&fx, "head line zero\n", "\nmiddle\n", "\ntail end\n");
+    fx.cfg.wordwrap = wordwrap;
+    LayoutEnv env = env_for(&fx, 37);
+    warm_all_lines(&env);
+    uint64_t long1 = 15;
+    uint64_t mid = long1 + LONG_LINE_BYTES + 1U;
+    uint64_t long2 = mid + 7U;
+    uint64_t tail = long2 + LONG_LINE_BYTES + 1U;
+    TEST_ASSERT(fx.cache.checkpoints.len >= 4U * sizeof(LayoutCheckpoint));
+
+    if (scenario == 0U) {
+        const EditSpec edits[] = {
+            { 4, 0, "\n" },
+            { mid + 6U, 1, "" },
+            { tail + 2U, 2, "ZZ" },
+        };
+        apply_edits_and_remap(&fx, edits, 3);
+    } else {
+        const EditSpec edits[] = {
+            { 4, 0, "\n" },
+            { long2 + 7000U, 3, "q" },
+            { tail + 8U, 1, "" },
+        };
+        apply_edits_and_remap(&fx, edits, 3);
+        const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
+        uint64_t count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+        bool saw_long1 = false;
+        for (uint64_t i = 0; i < count; i += 1U) {
+            saw_long1 = saw_long1 || items[i].line_start == long1 + 1U;
+        }
+        TEST_ASSERT(saw_long1);
+    }
+
+    LayoutCache fresh_cache = { 0 };
+    layout_cache_init(&fresh_cache);
+    LayoutEnv fresh = env;
+    fresh.cache = &fresh_cache;
+    compare_all_lines(&env, &fresh);
+    layout_cache_destroy(&fresh_cache);
+    fixture_destroy(&fx);
+}
+
+static void test_multi_change_set_merge_split_plain(void) {
+    run_multi_change_case(false, 0);
+}
+
+static void test_multi_change_set_merge_split_word(void) {
+    run_multi_change_case(true, 0);
+}
+
+static void test_multi_change_set_retains_earlier_line_plain(void) {
+    run_multi_change_case(false, 1);
+}
+
+static void test_multi_change_set_retains_earlier_line_word(void) {
+    run_multi_change_case(true, 1);
+}
+
+static void test_cache_checkpoints_shifted(void) {
+    Fixture fx = { 0 };
+    fixture_init_long_lines(&fx, "head\n", "\n", "\ntail\n");
+    LayoutEnv env = env_for(&fx, 40);
+    warm_all_lines(&env);
+    uint64_t before_count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    TEST_ASSERT(before_count >= 6U && before_count <= 64U);
+    LayoutCheckpoint before[64] = { 0 };
+    memcpy(before, fx.cache.checkpoints.data, fx.cache.checkpoints.len);
+    TEST_ASSERT(before[0].line_start == 5U);
+
+    const EditSpec head_edit[] = { { 2, 0, "XYZ" } };
+    apply_edits_and_remap(&fx, head_edit, 1);
+    TEST_ASSERT(fx.cache.checkpoints.len / sizeof(LayoutCheckpoint) == before_count);
+    const LayoutCheckpoint* after = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
+    for (uint64_t i = 0; i < before_count; i += 1U) {
+        TEST_ASSERT(after[i].line_start == before[i].line_start + 3U);
+        TEST_ASSERT(after[i].byte_in_line == before[i].byte_in_line);
+        TEST_ASSERT(after[i].visual_row == before[i].visual_row);
+        TEST_ASSERT(after[i].visual_col == before[i].visual_col);
+    }
+
+    LayoutCache fresh_cache = { 0 };
+    layout_cache_init(&fresh_cache);
+    LayoutEnv fresh = env;
+    fresh.cache = &fresh_cache;
+    uint64_t kept_len = fx.cache.checkpoints.len;
+    compare_all_lines(&env, &fresh);
+    TEST_ASSERT(fx.cache.checkpoints.len >= kept_len);
+    layout_cache_destroy(&fresh_cache);
+
+    uint64_t long2 = 8U + LONG_LINE_BYTES + 1U;
+    uint64_t pivot = 6000;
+    const EditSpec second_edit[] = { { long2 + pivot, 1, "" } };
+    memcpy(before, fx.cache.checkpoints.data, fx.cache.checkpoints.len);
+    before_count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    apply_edits_and_remap(&fx, second_edit, 1);
+    after = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
+    uint64_t after_count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    TEST_ASSERT(after_count < before_count);
+    uint64_t long1_kept = 0;
+    uint64_t long2_kept = 0;
+    for (uint64_t i = 0; i < after_count; i += 1U) {
+        TEST_ASSERT(after[i].line_start == before[i].line_start);
+        TEST_ASSERT(after[i].byte_in_line == before[i].byte_in_line);
+        if (after[i].line_start == 8U) {
+            long1_kept += 1U;
+        } else {
+            long2_kept += 1U;
+            TEST_ASSERT(after[i].byte_in_line < pivot);
+        }
+    }
+    TEST_ASSERT(long1_kept >= 3U);
+    TEST_ASSERT(long2_kept >= 1U);
+    fixture_destroy(&fx);
+}
+
 static void test_cache_key_change_and_nowrap_cache(void) {
     HeapBuf text = { 0 };
     heap_buf_init(&text);
@@ -790,6 +1006,13 @@ int main(void) {
         { "randomized_remap_b", test_randomized_remap_b },
         { "randomized_remap_c", test_randomized_remap_c },
         { "randomized_remap_d", test_randomized_remap_d },
+        { "multi_change_set_merge_split_plain", test_multi_change_set_merge_split_plain },
+        { "multi_change_set_merge_split_word", test_multi_change_set_merge_split_word },
+        { "multi_change_set_retains_earlier_line_plain",
+          test_multi_change_set_retains_earlier_line_plain },
+        { "multi_change_set_retains_earlier_line_word",
+          test_multi_change_set_retains_earlier_line_word },
+        { "cache_checkpoints_shifted", test_cache_checkpoints_shifted },
         { "cache_key_change_and_nowrap_cache", test_cache_key_change_and_nowrap_cache },
         { "ensure_visible_lines", test_ensure_visible_lines },
         { "ensure_visible_within_wrapped_line", test_ensure_visible_within_wrapped_line },

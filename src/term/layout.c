@@ -18,6 +18,7 @@ constexpr uint32_t GLYPH_CAP = 48;
 constexpr uint64_t CHECKPOINT_INTERVAL = 4096;
 constexpr uint64_t CHECKPOINT_LIMIT = 65536;
 constexpr uint64_t INVALIDATE_MARGIN = 256;
+constexpr uint64_t INVALIDATE_BYTES_PER_COL = 4;
 constexpr uint64_t UNBOUNDED_COLS = UINT64_MAX / 2;
 constexpr uint32_t GUTTER_MIN_DIGITS = 3;
 constexpr uint8_t SPACE_GLYPH[1] = { ' ' };
@@ -595,6 +596,20 @@ void layout_cache_invalidate_all(LayoutCache* cache) {
     cache->key_valid = false;
 }
 
+static bool line_touched(const Change* items, uint64_t count, uint64_t line_start, uint64_t limit) {
+    uint64_t lo = 0;
+    uint64_t hi = count;
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2U;
+        if (items[mid].pos + items[mid].deleted_len < line_start) {
+            lo = mid + 1U;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo < count && items[lo].pos < limit;
+}
+
 void layout_cache_on_changes(LayoutCache* cache, const ChangeSet* changes) {
     assert(cache != nullptr);
     assert(changes != nullptr);
@@ -607,19 +622,33 @@ void layout_cache_on_changes(LayoutCache* cache, const ChangeSet* changes) {
     for (uint64_t i = 1; i < count; i += 1U) {
         first_changed = min_u64(first_changed, items[i].pos);
     }
-    const LayoutCheckpoint* entries = cache_items(cache);
-    uint64_t lo = 0;
-    uint64_t hi = cache_count(cache);
-    while (lo < hi) {
-        uint64_t mid = lo + (hi - lo) / 2U;
-        uint64_t abs = entries[mid].line_start + entries[mid].byte_in_line;
-        if (abs + INVALIDATE_MARGIN < first_changed) {
-            lo = mid + 1U;
-        } else {
-            hi = mid;
+    uint64_t margin = INVALIDATE_MARGIN + cache->key_cols * INVALIDATE_BYTES_PER_COL;
+    LayoutCheckpoint* entries = cache_items(cache);
+    uint64_t total = cache_count(cache);
+    uint64_t kept = 0;
+    uint64_t group = 0;
+    while (group < total) {
+        uint64_t line_start = entries[group].line_start;
+        uint64_t group_end = group;
+        while (group_end < total && entries[group_end].line_start == line_start) {
+            group_end += 1U;
         }
+        uint64_t next_line = group_end < total ? entries[group_end].line_start : UINT64_MAX;
+        bool untouched = !line_touched(items, count, line_start, next_line);
+        uint64_t mapped_start = untouched ? change_map_pos(changes, line_start, ASSOC_AFTER)
+                                          : line_start;
+        for (uint64_t i = group; i < group_end; i += 1U) {
+            LayoutCheckpoint entry = entries[i];
+            bool before = entry.line_start + entry.byte_in_line + margin < first_changed;
+            if (untouched || before) {
+                entry.line_start = mapped_start;
+                entries[kept] = entry;
+                kept += 1U;
+            }
+        }
+        group = group_end;
     }
-    cache->checkpoints.len = lo * (uint64_t)sizeof(LayoutCheckpoint);
+    cache->checkpoints.len = kept * (uint64_t)sizeof(LayoutCheckpoint);
 }
 
 static uint32_t count_digits(uint64_t value) {
