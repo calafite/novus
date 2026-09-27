@@ -1091,7 +1091,16 @@ static void begin_line(
     if (env->cfg.wrap) {
         WalkState unused = { 0 };
         bool unused_end = false;
-        seek_rows(env, &ctx, line_start, SEEK_ROW, anchor->top_visual_row, &w, &unused, &unused_end);
+        seek_rows(
+            env,
+            &ctx,
+            line_start,
+            SEEK_ROW,
+            anchor->top_visual_row,
+            &w,
+            &unused,
+            &unused_end
+        );
     } else {
         begin_line(env, &ctx, line_start, horiz, &w);
     }
