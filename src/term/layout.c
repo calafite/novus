@@ -28,15 +28,9 @@ typedef enum : uint8_t {
     UNIT_GLYPH = 0,
     UNIT_TAB,
     UNIT_SYNTH,
-    UNIT_RAW,
+    UNIT_TOKEN,
     UNIT_EOL,
 } UnitKind;
-
-typedef enum : uint8_t {
-    EXP_NONE = 0,
-    EXP_TAB,
-    EXP_TEXT,
-} ExpKind;
 
 typedef enum : uint8_t {
     SEEK_ROW = 0,
@@ -84,8 +78,6 @@ typedef struct {
 typedef struct {
     ClusterReader reader;
     Unit cur;
-    uint8_t exp_chars[4];
-    ExpKind exp_kind;
     uint8_t exp_total;
     uint8_t exp_idx;
     uint64_t item_byte;
@@ -174,59 +166,58 @@ static bool cluster_next(ClusterReader* r, Cluster* c) {
     }
 }
 
-static void set_synth_text(WalkState* w, const Cluster* cl, const uint8_t* chars, uint8_t count) {
-    assert(count >= 1 && count <= 4);
-    w->cur = (Unit){
-        .byte = cl->start,
-        .byte_len = cl->byte_len,
-        .kind = UNIT_SYNTH,
-        .width = 1,
-        .attrs = CELL_ATTR_DIM,
-        .lead = true,
-        .glyph_len = 1,
-    };
-    w->cur.glyph[0] = chars[0];
-    w->exp_kind = EXP_TEXT;
-    w->exp_total = u8_from_u32((uint32_t)count - 1U);
-    w->exp_idx = 0;
-    for (uint8_t i = 1; i < count; i += 1) {
-        w->exp_chars[i - 1] = chars[i];
-    }
-}
-
 static void gen_expansion(WalkState* w) {
-    bool is_tab = w->exp_kind == EXP_TAB;
-    uint8_t attrs = CELL_ATTR_DIM;
-    uint8_t glyph = ' ';
-    if (is_tab) {
-        attrs = 0;
-    } else {
-        glyph = w->exp_chars[w->exp_idx];
-    }
     w->exp_idx = u8_from_u32((uint32_t)w->exp_idx + 1U);
     w->cur = (Unit){
         .byte = w->item_byte,
         .kind = UNIT_SYNTH,
         .width = 1,
-        .attrs = attrs,
-        .break_after = is_tab && w->exp_idx == w->exp_total,
+        .break_after = w->exp_idx == w->exp_total,
         .glyph_len = 1,
     };
-    w->cur.glyph[0] = glyph;
+    w->cur.glyph[0] = ' ';
 }
 
 static void set_eol(WalkState* w, uint64_t byte, uint32_t len) {
     w->cur = (Unit){ .byte = byte, .byte_len = len, .kind = UNIT_EOL, .lead = true };
 }
 
-static void gen_control(WalkState* w, const Cluster* cl, uint32_t cp) {
+static void gen_token(
+    WalkState* w,
+    const WalkCtx* ctx,
+    const Cluster* cl,
+    const uint8_t* chars,
+    uint8_t count
+) {
+    assert(count >= 1 && count <= RAW_TOKEN_CELLS);
+    w->cur = (Unit){
+        .byte = cl->start,
+        .byte_len = cl->byte_len,
+        .kind = UNIT_TOKEN,
+        .width = count,
+        .attrs = CELL_ATTR_DIM,
+        .lead = true,
+        .glyph_len = count,
+    };
+    if ((uint64_t)count > ctx->wrap_cols) {
+        w->cur.kind = UNIT_GLYPH;
+        w->cur.width = 1;
+        w->cur.attrs = 0;
+        w->cur.glyph_len = 1;
+        w->cur.glyph[0] = ' ';
+        return;
+    }
+    core_memcpy(w->cur.glyph, chars, count);
+}
+
+static void gen_control(WalkState* w, const WalkCtx* ctx, const Cluster* cl, uint32_t cp) {
     uint8_t chars[4] = { '^', 0, 0, 0 };
     if (cp == 0x7FU) {
         chars[1] = '?';
-        set_synth_text(w, cl, chars, 2);
+        gen_token(w, ctx, cl, chars, 2);
     } else if (cp < 0x20U) {
         chars[1] = u8_from_u32(cp + 0x40U);
-        set_synth_text(w, cl, chars, 2);
+        gen_token(w, ctx, cl, chars, 2);
     } else {
         uint8_t hex[4] = { 0 };
         raw_byte_format_hex(u8_from_u32(cp), hex);
@@ -234,7 +225,7 @@ static void gen_control(WalkState* w, const Cluster* cl, uint32_t cp) {
         chars[1] = hex[1];
         chars[2] = hex[2];
         chars[3] = ']';
-        set_synth_text(w, cl, chars, 4);
+        gen_token(w, ctx, cl, chars, 4);
     }
 }
 
@@ -259,27 +250,6 @@ static void gen_glyph(WalkState* w, const WalkCtx* ctx, const Cluster* cl) {
     w->cur.break_after = w->cur.glyph_len == 1 && w->cur.glyph[0] == ' ';
 }
 
-static void gen_raw(WalkState* w, const WalkCtx* ctx, const Cluster* cl) {
-    w->cur = (Unit){
-        .byte = cl->start,
-        .byte_len = cl->byte_len,
-        .kind = UNIT_RAW,
-        .width = RAW_TOKEN_CELLS,
-        .attrs = CELL_ATTR_DIM,
-        .lead = true,
-        .glyph_len = RAW_TOKEN_CELLS,
-    };
-    if ((uint64_t)RAW_TOKEN_CELLS > ctx->wrap_cols) {
-        w->cur.kind = UNIT_GLYPH;
-        w->cur.width = 1;
-        w->cur.attrs = 0;
-        w->cur.glyph_len = 1;
-        w->cur.glyph[0] = ' ';
-        return;
-    }
-    raw_byte_format_hex(cl->first.raw_byte, w->cur.glyph);
-}
-
 static void gen_next(WalkState* w, const WalkCtx* ctx) {
     if (w->exp_idx < w->exp_total) {
         gen_expansion(w);
@@ -291,18 +261,19 @@ static void gen_next(WalkState* w, const WalkCtx* ctx) {
         return;
     }
     if (cl.first.is_raw_byte) {
-        gen_raw(w, ctx, &cl);
+        uint8_t hex[4] = { 0 };
+        raw_byte_format_hex(cl.first.raw_byte, hex);
+        gen_token(w, ctx, &cl, hex, RAW_TOKEN_CELLS);
         return;
     }
     uint32_t cp = cl.first.codepoint;
-    w->item_byte = cl.start;
     if (cp == '\n') {
         set_eol(w, cl.start, 1);
     } else if (cp == '\r' && cl.byte_len == 2U) {
         set_eol(w, cl.start, 2);
     } else if (cp == '\r') {
         const uint8_t chars[4] = { '^', 'M', 0, 0 };
-        set_synth_text(w, &cl, chars, 2);
+        gen_token(w, ctx, &cl, chars, 2);
     } else if (cp == '\t') {
         w->cur = (Unit){
             .byte = cl.start,
@@ -314,7 +285,7 @@ static void gen_next(WalkState* w, const WalkCtx* ctx) {
         };
         w->cur.glyph[0] = ' ';
     } else if (cp < 0x20U || (cp >= 0x7FU && cp <= 0x9FU)) {
-        gen_control(w, &cl, cp);
+        gen_control(w, ctx, &cl, cp);
     } else {
         gen_glyph(w, ctx, &cl);
     }
@@ -340,7 +311,6 @@ static bool place_current(WalkState* w, const WalkCtx* ctx) {
     bool brk = u->break_after;
     if (u->kind == UNIT_TAB) {
         uint64_t n = ctx->tabstop - (w->col % ctx->tabstop);
-        w->exp_kind = EXP_TAB;
         w->exp_total = u8_from_u64(n - 1U);
         w->exp_idx = 0;
         w->item_byte = u->byte;
@@ -907,7 +877,7 @@ static ExecStatus put_unit(
     if (col + u->width <= horiz || col >= horiz + text_cols) {
         return STATUS_OK;
     }
-    if (u->kind == UNIT_RAW) {
+    if (u->kind == UNIT_TOKEN) {
         for (uint8_t i = 0; i < u->width; i += 1U) {
             uint64_t cell_col = col + i;
             if (cell_col < horiz || cell_col >= horiz + text_cols) {
