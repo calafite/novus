@@ -696,7 +696,7 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
     change_set_init(&cs);
     TEST_ASSERT(change_set_clone(&fx.buf.open_changes, &cs) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(&fx.buf, slice_empty(), nullptr) == STATUS_OK);
-    layout_cache_on_changes(&fx.cache, &cs);
+    layout_cache_on_changes(&fx.cache, &fx.buf, &cs);
     change_set_destroy(&cs);
     TEST_ASSERT(fx.cache.checkpoints.len <= before_len);
     if (which == 2U) {
@@ -828,7 +828,7 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
             change_set_init(&cs);
             TEST_ASSERT(change_set_clone(&fx.buf.open_changes, &cs) == STATUS_OK);
             TEST_ASSERT(buffer_commit_edit(&fx.buf, slice_empty(), nullptr) == STATUS_OK);
-            layout_cache_on_changes(&fx.cache, &cs);
+            layout_cache_on_changes(&fx.cache, &fx.buf, &cs);
             change_set_destroy(&cs);
             line_len = line_len - actual_del + ins.len;
             heap_buf_destroy(&ins);
@@ -867,7 +867,7 @@ typedef struct {
     const char* ins;
 } EditSpec;
 
-static void apply_edits_and_remap(Fixture* fx, const EditSpec* edits, uint32_t n) {
+static void apply_edits_collect(Fixture* fx, const EditSpec* edits, uint32_t n, ChangeSet* cs) {
     TEST_ASSERT(buffer_begin_edit(&fx->buf, slice_empty()) == STATUS_OK);
     for (uint32_t i = n; i > 0; i -= 1U) {
         const EditSpec* e = &edits[i - 1U];
@@ -876,12 +876,16 @@ static void apply_edits_and_remap(Fixture* fx, const EditSpec* edits, uint32_t n
             == STATUS_OK
         );
     }
-    ChangeSet cs = { 0 };
-    change_set_init(&cs);
-    TEST_ASSERT(change_set_clone(&fx->buf.open_changes, &cs) == STATUS_OK);
+    change_set_init(cs);
+    TEST_ASSERT(change_set_clone(&fx->buf.open_changes, cs) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(&fx->buf, slice_empty(), nullptr) == STATUS_OK);
+    layout_cache_on_changes(&fx->cache, &fx->buf, cs);
+}
+
+static void apply_edits_and_remap(Fixture* fx, const EditSpec* edits, uint32_t n) {
+    ChangeSet cs = { 0 };
+    apply_edits_collect(fx, edits, n, &cs);
     TEST_ASSERT(change_set_count(&cs) == n);
-    layout_cache_on_changes(&fx->cache, &cs);
     change_set_destroy(&cs);
 }
 
@@ -1075,6 +1079,419 @@ static void test_cache_checkpoints_shifted(void) {
     TEST_ASSERT(long1_kept >= 3U);
     TEST_ASSERT(long2_kept >= 1U);
     fixture_destroy(&fx);
+}
+
+constexpr uint64_t RETAIN_REPS = 480;
+constexpr uint64_t RETAIN_LINE = LONG_UNIT_BYTES * RETAIN_REPS;
+constexpr uint64_t RETAIN_COLS = 40;
+constexpr uint64_t SNAP_CAP = 256;
+
+static void append_retain_line(HeapBuf* out) {
+    append_repeated(out, "word \xE6\x97\xA5\t", (uint32_t)RETAIN_REPS);
+}
+
+static void retain_fixture(Fixture* fx, const char* const* parts, uint32_t n) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    for (uint32_t i = 0; i < n; i += 1U) {
+        if (parts[i][0] == 0) {
+            continue;
+        }
+        if (parts[i][0] == '@') {
+            append_retain_line(&text);
+        } else {
+            TEST_ASSERT(heap_buf_append(&text, parts[i], (uint64_t)strlen(parts[i])) == STATUS_OK);
+        }
+    }
+    fixture_init(fx, slice_from_parts(text.data, text.len));
+    heap_buf_destroy(&text);
+    LayoutEnv env = env_for(fx, u16_from_u64(RETAIN_COLS));
+    warm_all_lines(&env);
+}
+
+static uint64_t snapshot_cache(const Fixture* fx, LayoutCheckpoint* out) {
+    uint64_t count = fx->cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    TEST_ASSERT(count <= SNAP_CAP);
+    if (count > 0) {
+        memcpy(out, fx->cache.checkpoints.data, fx->cache.checkpoints.len);
+    }
+    return count;
+}
+
+static uint64_t count_for_line(const Fixture* fx, uint64_t line_start) {
+    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx->cache.checkpoints.data;
+    uint64_t count = fx->cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    uint64_t found = 0;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        found += items[i].line_start == line_start ? 1U : 0U;
+    }
+    return found;
+}
+
+static bool has_checkpoint(const Fixture* fx, LayoutCheckpoint want) {
+    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx->cache.checkpoints.data;
+    uint64_t count = fx->cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    for (uint64_t i = 0; i < count; i += 1U) {
+        if (items[i].line_start == want.line_start && items[i].byte_in_line == want.byte_in_line
+            && items[i].visual_row == want.visual_row && items[i].visual_col == want.visual_col) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void check_cache_sound(Fixture* fx, uint16_t cols) {
+    LayoutCache fresh_cache = { 0 };
+    layout_cache_init(&fresh_cache);
+    LayoutEnv fresh = env_for(fx, cols);
+    fresh.cache = &fresh_cache;
+    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx->cache.checkpoints.data;
+    uint64_t count = fx->cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    for (uint64_t i = 0; i < count; i += 1U) {
+        uint64_t idx = 0;
+        uint64_t begin = 0;
+        TEST_ASSERT(buffer_byte_to_line(&fx->buf, items[i].line_start, &idx, &begin) == STATUS_OK);
+        TEST_ASSERT(begin == items[i].line_start);
+        VisualPos p = layout_byte_to_visual(
+            &fresh, items[i].line_start, items[i].line_start + items[i].byte_in_line
+        );
+        TEST_ASSERT(p.row == items[i].visual_row && p.col == items[i].visual_col);
+    }
+    layout_cache_destroy(&fresh_cache);
+}
+
+static void compare_lines_quick(Fixture* fx, uint16_t cols) {
+    LayoutCache fresh_cache = { 0 };
+    layout_cache_init(&fresh_cache);
+    LayoutEnv env = env_for(fx, cols);
+    LayoutEnv fresh = env;
+    fresh.cache = &fresh_cache;
+    uint64_t lines = buffer_line_count(&fx->buf);
+    for (uint64_t idx = 0; idx < lines; idx += 1U) {
+        uint64_t start = 0;
+        uint64_t end = 0;
+        TEST_ASSERT(buffer_line_range(&fx->buf, idx, &start, &end) == STATUS_OK);
+        uint64_t rows = layout_count_visual_rows(&env, start);
+        TEST_ASSERT(rows == layout_count_visual_rows(&fresh, start));
+        VisualPos a = layout_byte_to_visual(&env, start, end);
+        VisualPos b = layout_byte_to_visual(&fresh, start, end);
+        TEST_ASSERT(a.row == b.row && a.col == b.col);
+        uint64_t mid = layout_visual_to_byte(&env, start, a.row / 2U, 3);
+        TEST_ASSERT(mid == layout_visual_to_byte(&fresh, start, a.row / 2U, 3));
+    }
+    layout_cache_destroy(&fresh_cache);
+}
+
+static void check_equals_fresh(Fixture* fx) {
+    check_cache_sound(fx, u16_from_u64(RETAIN_COLS));
+    LayoutCache fresh_cache = { 0 };
+    layout_cache_init(&fresh_cache);
+    LayoutEnv env = env_for(fx, u16_from_u64(RETAIN_COLS));
+    LayoutEnv fresh = env;
+    fresh.cache = &fresh_cache;
+    compare_all_lines(&env, &fresh);
+    layout_cache_destroy(&fresh_cache);
+}
+
+static void test_cache_retains_lines_between_edits(void) {
+    const char* parts[] = { "a\n", "@", "\nmid\n", "@", "\nend\n" };
+    Fixture fx = { 0 };
+    retain_fixture(&fx, parts, 5);
+    LayoutCheckpoint before[SNAP_CAP] = { 0 };
+    uint64_t n = snapshot_cache(&fx, before);
+    uint64_t first = 2;
+    uint64_t second = first + RETAIN_LINE + 5U;
+    uint64_t end = second + RETAIN_LINE + 1U;
+    TEST_ASSERT(n == 2U);
+    TEST_ASSERT(before[0].line_start == first && before[1].line_start == second);
+
+    const EditSpec edits[] = { { 1, 0, "XY" }, { end + 1U, 1, "" } };
+    apply_edits_and_remap(&fx, edits, 2);
+    TEST_ASSERT(fx.cache.checkpoints.len / sizeof(LayoutCheckpoint) == 2U);
+    for (uint64_t i = 0; i < n; i += 1U) {
+        LayoutCheckpoint want = before[i];
+        want.line_start += 2U;
+        TEST_ASSERT(has_checkpoint(&fx, want));
+    }
+    check_equals_fresh(&fx);
+    fixture_destroy(&fx);
+}
+
+static void test_cache_lf_at_line_end_retains_line(void) {
+    const char* parts[] = { "@", "\n", "@", "\n" };
+    Fixture fx = { 0 };
+    retain_fixture(&fx, parts, 4);
+    LayoutCheckpoint before[SNAP_CAP] = { 0 };
+    uint64_t n = snapshot_cache(&fx, before);
+    TEST_ASSERT(n == 2U);
+    TEST_ASSERT(before[0].byte_in_line + 4U * RETAIN_COLS + 256U > RETAIN_LINE);
+
+    const EditSpec edits[] = { { RETAIN_LINE, 0, "\n" } };
+    apply_edits_and_remap(&fx, edits, 1);
+    TEST_ASSERT(has_checkpoint(&fx, before[0]));
+    LayoutCheckpoint moved = before[1];
+    moved.line_start += 1U;
+    TEST_ASSERT(has_checkpoint(&fx, moved));
+    TEST_ASSERT(fx.cache.checkpoints.len / sizeof(LayoutCheckpoint) == 2U);
+    check_equals_fresh(&fx);
+    fixture_destroy(&fx);
+}
+
+typedef struct {
+    const char* name;
+    uint64_t pos;
+    uint64_t del;
+    const char* ins;
+    bool keep[3];
+} BoundaryCase;
+
+constexpr uint64_t LINE_B = RETAIN_LINE + 1U;
+constexpr uint64_t LINE_B_END = LINE_B + RETAIN_LINE;
+constexpr uint64_t LINE_C = LINE_B_END + 1U;
+
+static void run_boundary_case(const BoundaryCase* bc, bool trailing_lf) {
+    const char* parts[] = { "@", "\n", "@", "\n", "@", trailing_lf ? "\n" : "" };
+    Fixture fx = { 0 };
+    retain_fixture(&fx, parts, 6);
+    LayoutCheckpoint before[SNAP_CAP] = { 0 };
+    uint64_t n = snapshot_cache(&fx, before);
+    TEST_ASSERT(n == 3U);
+    const uint64_t starts[3] = { 0, LINE_B, LINE_C };
+    EditSpec edit = { bc->pos, bc->del, bc->ins };
+    apply_edits_and_remap(&fx, &edit, 1);
+    uint64_t ins_len = (uint64_t)strlen(bc->ins);
+    for (uint32_t i = 0; i < 3U; i += 1U) {
+        bool before_edit = bc->pos + bc->del <= starts[i];
+        uint64_t shifted = before_edit ? starts[i] + ins_len - bc->del : starts[i];
+        if (bc->keep[i]) {
+            LayoutCheckpoint want = before[i];
+            want.line_start = shifted;
+            TEST_ASSERT(has_checkpoint(&fx, want));
+        } else {
+            TEST_ASSERT(count_for_line(&fx, shifted) == 0);
+        }
+    }
+    check_cache_sound(&fx, u16_from_u64(RETAIN_COLS));
+    compare_lines_quick(&fx, u16_from_u64(RETAIN_COLS));
+    fixture_destroy(&fx);
+}
+
+static void test_cache_boundary_inserts(void) {
+    const BoundaryCase cases[] = {
+        { "insert at line start", LINE_B, 0, "x", { true, false, true } },
+        { "insert at line start ending in LF", LINE_B, 0, "x\n", { true, true, true } },
+        { "insert at first line start", 0, 0, "x", { false, true, true } },
+        { "insert before LF", LINE_B_END, 0, "x", { true, false, true } },
+        { "insert before LF ending in LF", LINE_B_END, 0, "x\n", { true, false, true } },
+        { "insert LF before LF", LINE_B_END, 0, "\n", { true, true, true } },
+        { "insert LF then text before LF", LINE_B_END, 0, "\nx", { true, true, true } },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
+        run_boundary_case(&cases[i], true);
+    }
+}
+
+static void test_cache_boundary_after_lf_and_deletes(void) {
+    const BoundaryCase cases[] = {
+        { "insert right after LF", LINE_C, 0, "x", { true, true, false } },
+        { "insert right after LF ending in LF", LINE_C, 0, "x\n", { true, true, true } },
+        { "delete own LF", LINE_B_END, 1, "", { true, false, false } },
+        { "delete previous LF", LINE_B - 1U, 1, "", { false, false, true } },
+        { "delete line tail", LINE_B_END - 1U, 1, "", { true, false, true } },
+        { "insert inside line", LINE_B + 2000U, 0, "x", { true, false, true } },
+        { "split line with LF", LINE_B + 2000U, 0, "\n", { true, false, true } },
+        { "replace own LF by text", LINE_B_END, 1, "x", { true, false, false } },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
+        run_boundary_case(&cases[i], true);
+    }
+}
+
+static void test_cache_last_line_without_lf(void) {
+    const BoundaryCase cases[] = {
+        { "append LF at end", LINE_C + RETAIN_LINE, 0, "\n", { true, true, true } },
+        { "append text at end", LINE_C + RETAIN_LINE, 0, "x", { true, true, false } },
+        { "append LF then text at end", LINE_C + RETAIN_LINE, 0, "\nx", { true, true, true } },
+        { "append text then LF at end", LINE_C + RETAIN_LINE, 0, "x\n", { true, true, false } },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
+        run_boundary_case(&cases[i], false);
+    }
+}
+
+static uint64_t text_line_end(const HeapBuf* text, uint64_t start) {
+    const uint8_t* bytes = (const uint8_t*)text->data;
+    uint64_t end = start;
+    while (end < text->len && bytes[end] != '\n') {
+        end += 1U;
+    }
+    return end;
+}
+
+static bool oracle_untouched(
+    const HeapBuf* old_text,
+    const HeapBuf* new_text,
+    const Change* edits,
+    uint64_t n,
+    uint64_t start
+) {
+    uint64_t end = text_line_end(old_text, start);
+    uint64_t extent_end = end < old_text->len ? end + 1U : end;
+    uint64_t shifted = start;
+    for (uint64_t i = 0; i < n; i += 1U) {
+        const Change* e = &edits[i];
+        if (e->deleted_len > 0 && e->pos < extent_end && e->pos + e->deleted_len > start) {
+            return false;
+        }
+        if (e->deleted_len == 0 && e->pos > start && e->pos < end) {
+            return false;
+        }
+        if (e->pos + e->deleted_len <= start) {
+            shifted = shifted + e->inserted_len - e->deleted_len;
+        }
+    }
+    const uint8_t* bytes = (const uint8_t*)new_text->data;
+    if (shifted > 0 && bytes[shifted - 1U] != '\n') {
+        return false;
+    }
+    uint64_t new_end = shifted + (end - start);
+    return new_end == new_text->len || (new_end < new_text->len && bytes[new_end] == '\n');
+}
+
+static void read_all(const Buffer* buf, HeapBuf* out) {
+    uint64_t total = buffer_total_bytes(buf);
+    TEST_ASSERT(heap_buf_resize(out, total) == STATUS_OK);
+    if (total > 0) {
+        TEST_ASSERT(buffer_read(buf, 0, total, (uint8_t*)out->data) == STATUS_OK);
+    }
+}
+
+static void build_random_lines(HeapBuf* text, uint32_t* rng) {
+    uint32_t lines = 5U + rng_next(rng) % 4U;
+    for (uint32_t i = 0; i < lines; i += 1U) {
+        if (rng_next(rng) % 2U == 0U) {
+            append_repeated(text, "word \xE6\x97\xA5\t", 470U + rng_next(rng) % 20U);
+        } else {
+            uint32_t len = rng_next(rng) % 12U;
+            for (uint32_t k = 0; k < len; k += 1U) {
+                append_random_piece(text, rng);
+            }
+        }
+        if (i + 1U < lines || rng_next(rng) % 2U == 0U) {
+            TEST_ASSERT(heap_buf_append(text, "\n", 1) == STATUS_OK);
+        }
+    }
+}
+
+static uint32_t build_random_edits(
+    const HeapBuf* text,
+    uint32_t* rng,
+    EditSpec* edits,
+    uint32_t cap
+) {
+    static const char* const inserts[] = { "", "x", "\n", "x\n", "\n\n", "\nx", "ab" };
+    uint64_t picks[4] = { 0 };
+    uint32_t want = 1U + rng_next(rng) % cap;
+    for (uint32_t i = 0; i < want; i += 1U) {
+        uint64_t anchor = rng_next(rng) % (text->len + 1U);
+        uint64_t line_end = text_line_end(text, anchor);
+        uint32_t mode = rng_next(rng) % 5U;
+        uint64_t line_start = anchor;
+        while (line_start > 0 && ((const uint8_t*)text->data)[line_start - 1U] != '\n') {
+            line_start -= 1U;
+        }
+        picks[i] = mode == 0U ? line_start : (mode == 1U ? line_end : (mode == 2U
+            ? min_u64(line_end + 1U, text->len) : anchor));
+    }
+    for (uint32_t i = 1; i < want; i += 1U) {
+        for (uint32_t j = i; j > 0 && picks[j - 1U] > picks[j]; j -= 1U) {
+            uint64_t tmp = picks[j];
+            picks[j] = picks[j - 1U];
+            picks[j - 1U] = tmp;
+        }
+    }
+    uint32_t count = 0;
+    uint64_t floor = 0;
+    for (uint32_t i = 0; i < want; i += 1U) {
+        uint64_t del = rng_next(rng) % 3U == 0U ? 1U + rng_next(rng) % 3U : 0U;
+        del = min_u64(del, text->len - picks[i]);
+        const char* ins = inserts[rng_next(rng) % (sizeof(inserts) / sizeof(inserts[0]))];
+        bool fresh = count == 0 || picks[i] > floor;
+        if (fresh && (del > 0 || ins[0] != 0)) {
+            edits[count] = (EditSpec){ picks[i], del, ins };
+            floor = picks[i] + del;
+            count += 1U;
+        }
+    }
+    return count;
+}
+
+static void run_random_retention(uint32_t seed, uint32_t iterations) {
+    static const uint16_t cols_list[4] = { 40, 23, 40, 40 };
+    uint32_t rng = seed;
+    uint32_t retained_checks = 0;
+    for (uint32_t iter = 0; iter < iterations; iter += 1U) {
+        HeapBuf text = { 0 };
+        heap_buf_init(&text);
+        build_random_lines(&text, &rng);
+        Fixture fx = { 0 };
+        fixture_init(&fx, slice_from_parts(text.data, text.len));
+        fx.cfg.wrap = iter % 4U != 3U;
+        fx.cfg.wordwrap = iter % 2U == 1U;
+        LayoutEnv env = env_for(&fx, cols_list[iter % 4U]);
+        warm_all_lines(&env);
+        LayoutCheckpoint before[SNAP_CAP] = { 0 };
+        uint64_t n = snapshot_cache(&fx, before);
+
+        EditSpec edits[4] = { 0 };
+        uint32_t count = build_random_edits(&text, &rng, edits, 4);
+        ChangeSet cs = { 0 };
+        if (count > 0) {
+            apply_edits_collect(&fx, edits, count, &cs);
+        } else {
+            change_set_init(&cs);
+        }
+        const Change* actual = change_set_items(&cs);
+        uint64_t actual_count = change_set_count(&cs);
+        HeapBuf after_text = { 0 };
+        heap_buf_init(&after_text);
+        read_all(&fx.buf, &after_text);
+
+        for (uint64_t i = 0; i < n; i += 1U) {
+            uint64_t at = before[i].line_start;
+            if (actual_count == 0
+                || !oracle_untouched(&text, &after_text, actual, actual_count, at)) {
+                continue;
+            }
+            LayoutCheckpoint want = before[i];
+            for (uint64_t k = 0; k < actual_count; k += 1U) {
+                if (actual[k].pos + actual[k].deleted_len <= at) {
+                    want.line_start += actual[k].inserted_len - actual[k].deleted_len;
+                }
+            }
+            TEST_ASSERT(has_checkpoint(&fx, want));
+            retained_checks += 1U;
+        }
+        check_cache_sound(&fx, cols_list[iter % 4U]);
+        compare_lines_quick(&fx, cols_list[iter % 4U]);
+        change_set_destroy(&cs);
+        heap_buf_destroy(&after_text);
+        heap_buf_destroy(&text);
+        fixture_destroy(&fx);
+    }
+    TEST_ASSERT(retained_checks >= 5U);
+}
+
+static void test_cache_random_retention_a(void) {
+    run_random_retention(4242U, 8);
+}
+
+static void test_cache_random_retention_b(void) {
+    run_random_retention(8675309U, 8);
+}
+
+static void test_cache_random_retention_c(void) {
+    run_random_retention(271828U, 8);
 }
 
 static void test_cache_key_change_and_nowrap_cache(void) {
@@ -1333,6 +1750,14 @@ int main(void) {
         { "multi_change_set_retains_earlier_line_word",
           test_multi_change_set_retains_earlier_line_word },
         { "cache_checkpoints_shifted", test_cache_checkpoints_shifted },
+        { "cache_retains_lines_between_edits", test_cache_retains_lines_between_edits },
+        { "cache_lf_at_line_end_retains_line", test_cache_lf_at_line_end_retains_line },
+        { "cache_boundary_inserts", test_cache_boundary_inserts },
+        { "cache_boundary_after_lf_and_deletes", test_cache_boundary_after_lf_and_deletes },
+        { "cache_last_line_without_lf", test_cache_last_line_without_lf },
+        { "cache_random_retention_a", test_cache_random_retention_a },
+        { "cache_random_retention_b", test_cache_random_retention_b },
+        { "cache_random_retention_c", test_cache_random_retention_c },
         { "cache_key_change_and_nowrap_cache", test_cache_key_change_and_nowrap_cache },
         { "ensure_visible_lines", test_ensure_visible_lines },
         { "ensure_visible_within_wrapped_line", test_ensure_visible_within_wrapped_line },

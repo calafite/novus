@@ -320,7 +320,7 @@ static ExecStatus apply_edit(
         return st;
     }
     const ChangeSet* changes = &undo_tree_get_const(&v->buf.undo, id)->changes;
-    layout_cache_on_changes(&v->cache, changes);
+    layout_cache_on_changes(&v->cache, &v->buf, changes);
     v->anchor.top_line_byte = change_map_pos(changes, v->anchor.top_line_byte, ASSOC_BEFORE);
     v->cursor = post_cursor;
     return STATUS_OK;

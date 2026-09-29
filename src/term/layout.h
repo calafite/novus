@@ -72,7 +72,7 @@ LayoutConfig layout_config_default(void);
 void layout_cache_init(LayoutCache* cache);
 void layout_cache_destroy(LayoutCache* cache);
 void layout_cache_invalidate_all(LayoutCache* cache);
-void layout_cache_on_changes(LayoutCache* cache, const ChangeSet* changes);
+void layout_cache_on_changes(LayoutCache* cache, const Buffer* buf, const ChangeSet* changes);
 
 uint16_t layout_gutter_width(const Buffer* buf, const LayoutConfig* cfg, uint16_t rect_w);
 LayoutEnv layout_env_make(

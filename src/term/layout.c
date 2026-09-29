@@ -586,31 +586,104 @@ void layout_cache_invalidate_all(LayoutCache* cache) {
     cache->key_valid = false;
 }
 
-static bool line_touched(const Change* items, uint64_t count, uint64_t line_start, uint64_t limit) {
+typedef enum : uint8_t {
+    LINE_DROP = 0,
+    LINE_PREFIX,
+    LINE_KEEP,
+} LineFate;
+
+typedef struct {
+    const ChangeSet* changes;
+    const Change* items;
+    uint64_t count;
+    uint64_t old_total;
+    const Buffer* buf;
+} RemapCtx;
+
+static uint64_t first_ending_after(const Change* items, uint64_t count, uint64_t start) {
     uint64_t lo = 0;
     uint64_t hi = count;
     while (lo < hi) {
         uint64_t mid = lo + (hi - lo) / 2U;
-        if (items[mid].pos + items[mid].deleted_len < line_start) {
+        if (items[mid].pos + items[mid].deleted_len <= start) {
             lo = mid + 1U;
         } else {
             hi = mid;
         }
     }
-    return lo < count && items[lo].pos < limit;
+    return lo;
 }
 
-void layout_cache_on_changes(LayoutCache* cache, const ChangeSet* changes) {
+static bool old_byte_is_lf(const RemapCtx* r, uint64_t old_pos) {
+    uint8_t byte = 0;
+    uint64_t at = change_map_pos(r->changes, old_pos, ASSOC_AFTER);
+    return buffer_read(r->buf, at, 1, &byte) == STATUS_OK && byte == '\n';
+}
+
+static bool line_bytes_intact(const RemapCtx* r, uint64_t start, uint64_t first, uint64_t len) {
+    uint64_t end = start + len;
+    if (end > r->old_total) {
+        return false;
+    }
+    bool has_lf = end < r->old_total;
+    uint64_t extent_end = has_lf ? end + 1U : end;
+    for (uint64_t i = first; i < r->count && r->items[i].pos < extent_end; i += 1U) {
+        if (r->items[i].deleted_len > 0 || r->items[i].pos < end) {
+            return false;
+        }
+    }
+    return !has_lf || old_byte_is_lf(r, end);
+}
+
+static LineFate line_fate(
+    const RemapCtx* r,
+    uint64_t start,
+    uint64_t* out_start,
+    uint64_t* out_limit
+) {
+    uint64_t first = first_ending_after(r->items, r->count, start);
+    uint64_t mapped = change_map_pos(r->changes, start, ASSOC_AFTER);
+    *out_start = mapped;
+    *out_limit = first < r->count ? r->items[first].pos : start;
+    if (first == r->count) {
+        const Change* last = &r->items[r->count - 1U];
+        if (last->pos + last->deleted_len < start) {
+            return LINE_KEEP;
+        }
+    }
+    if (*out_limit < start) {
+        return LINE_DROP;
+    }
+    uint64_t line_idx = 0;
+    uint64_t line_begin = 0;
+    uint64_t line_end = 0;
+    if (mapped > buffer_total_bytes(r->buf)
+        || buffer_byte_to_line(r->buf, mapped, &line_idx, &line_begin) != STATUS_OK
+        || line_begin != mapped
+        || buffer_line_range(r->buf, line_idx, &line_begin, &line_end) != STATUS_OK) {
+        return LINE_DROP;
+    }
+    return line_bytes_intact(r, start, first, line_end - mapped) ? LINE_KEEP : LINE_PREFIX;
+}
+
+void layout_cache_on_changes(LayoutCache* cache, const Buffer* buf, const ChangeSet* changes) {
     assert(cache != nullptr);
+    assert(buf != nullptr);
     assert(changes != nullptr);
     uint64_t count = change_set_count(changes);
     if (count == 0) {
         return;
     }
-    const Change* items = change_set_items(changes);
-    uint64_t first_changed = items[0].pos;
-    for (uint64_t i = 1; i < count; i += 1U) {
-        first_changed = min_u64(first_changed, items[i].pos);
+    RemapCtx remap = {
+        .changes = changes,
+        .items = change_set_items(changes),
+        .count = count,
+        .old_total = buffer_total_bytes(buf),
+        .buf = buf,
+    };
+    for (uint64_t i = 0; i < count; i += 1U) {
+        remap.old_total += remap.items[i].deleted_len;
+        remap.old_total -= remap.items[i].inserted_len;
     }
     uint64_t margin = INVALIDATE_MARGIN + cache->key_cols * INVALIDATE_BYTES_PER_COL;
     LayoutCheckpoint* entries = cache_items(cache);
@@ -623,14 +696,13 @@ void layout_cache_on_changes(LayoutCache* cache, const ChangeSet* changes) {
         while (group_end < total && entries[group_end].line_start == line_start) {
             group_end += 1U;
         }
-        uint64_t next_line = group_end < total ? entries[group_end].line_start : UINT64_MAX;
-        bool untouched = !line_touched(items, count, line_start, next_line);
-        uint64_t mapped_start = untouched ? change_map_pos(changes, line_start, ASSOC_AFTER)
-                                          : line_start;
-        for (uint64_t i = group; i < group_end; i += 1U) {
+        uint64_t mapped_start = 0;
+        uint64_t limit = 0;
+        LineFate fate = line_fate(&remap, line_start, &mapped_start, &limit);
+        for (uint64_t i = group; i < group_end && fate != LINE_DROP; i += 1U) {
             LayoutCheckpoint entry = entries[i];
-            bool before = entry.line_start + entry.byte_in_line + margin < first_changed;
-            if (untouched || before) {
+            bool before = entry.line_start + entry.byte_in_line + margin < limit;
+            if (fate == LINE_KEEP || before) {
                 entry.line_start = mapped_start;
                 entries[kept] = entry;
                 kept += 1U;
