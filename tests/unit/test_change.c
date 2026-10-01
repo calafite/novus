@@ -143,10 +143,113 @@ static void test_invert_and_mapping(void) {
     change_set_destroy(&cs);
 }
 
+constexpr uint32_t MODEL_INSERTED = UINT32_MAX;
+constexpr uint64_t MODEL_LEN = 400;
+constexpr uint32_t MODEL_EDITS = 120;
+
+static uint64_t model_next(uint64_t* state) {
+    *state = *state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return *state >> 33U;
+}
+
+static void model_apply(uint32_t* model, uint64_t* len, uint64_t pos, uint64_t del, uint64_t ins) {
+    if (ins > del) {
+        for (uint64_t i = *len; i > pos + del; i -= 1) {
+            model[i - 1 - del + ins] = model[i - 1];
+        }
+    } else {
+        for (uint64_t i = pos + del; i < *len; i += 1) {
+            model[i - del + ins] = model[i];
+        }
+    }
+    for (uint64_t i = 0; i < ins; i += 1) {
+        model[pos + i] = MODEL_INSERTED;
+    }
+    *len = *len - del + ins;
+}
+
+static void verify_against_model(const ChangeSet* cs, const uint32_t* model, uint64_t model_len) {
+    uint64_t count = change_set_count(cs);
+    const Change* items = change_set_items(cs);
+    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
+    TEST_ASSERT(cs->prefix_new_pos.len == count * (uint64_t)sizeof(uint64_t));
+    uint64_t acc_del = 0;
+    uint64_t acc_ins = 0;
+    for (uint64_t i = 0; i < count; i += 1) {
+        TEST_ASSERT(items[i].deleted_len + items[i].inserted_len > 0);
+        TEST_ASSERT(new_starts[i] == items[i].pos - acc_del + acc_ins);
+        if (i > 0) {
+            TEST_ASSERT(items[i].pos > items[i - 1].pos + items[i - 1].deleted_len);
+        }
+        acc_del += items[i].deleted_len;
+        acc_ins += items[i].inserted_len;
+    }
+    TEST_ASSERT(MODEL_LEN - acc_del + acc_ins == model_len);
+
+    ChangeCursor fwd_cursor = { 0 };
+    change_cursor_init(&fwd_cursor, cs, false);
+    for (uint64_t idx = 0; idx < model_len; idx += 1) {
+        if (model[idx] == MODEL_INSERTED) {
+            continue;
+        }
+        uint64_t pre = model[idx];
+        TEST_ASSERT(change_map_pos(cs, pre, ASSOC_AFTER) == idx);
+        TEST_ASSERT(change_cursor_map(&fwd_cursor, pre, ASSOC_AFTER) == idx);
+    }
+
+    ChangeCursor inv_cursor = { 0 };
+    change_cursor_init(&inv_cursor, cs, true);
+    uint64_t expected_pre = 0;
+    for (uint64_t idx = 0; idx < model_len; idx += 1) {
+        if (model[idx] != MODEL_INSERTED) {
+            expected_pre = model[idx];
+            TEST_ASSERT(change_map_pos_inverse(cs, idx, ASSOC_AFTER) == expected_pre);
+            TEST_ASSERT(change_cursor_map(&inv_cursor, idx, ASSOC_AFTER) == expected_pre);
+        } else {
+            uint64_t via_cursor = change_cursor_map(&inv_cursor, idx, ASSOC_BEFORE);
+            TEST_ASSERT(via_cursor == change_map_pos_inverse(cs, idx, ASSOC_BEFORE));
+        }
+    }
+}
+
+static void test_record_open_ascending_fast_path(void) {
+    uint64_t state = 0x1234ABCDULL;
+    for (uint32_t round = 0; round < 40; round += 1) {
+        uint32_t model[MODEL_LEN * 2 + MODEL_EDITS * 8];
+        uint64_t len = MODEL_LEN;
+        for (uint64_t i = 0; i < len; i += 1) {
+            model[i] = u32_from_u64(i);
+        }
+        ChangeSet cs = { 0 };
+        change_set_init(&cs);
+        uint64_t cursor = 0;
+        bool ascending = round % 4U != 3U;
+        for (uint32_t e = 0; e < MODEL_EDITS; e += 1) {
+            uint64_t del = model_next(&state) % 3U == 0 ? model_next(&state) % 6U : 0;
+            uint64_t ins = model_next(&state) % 4U == 0 ? 0 : model_next(&state) % 5U;
+            uint64_t pos = 0;
+            if (ascending) {
+                cursor += model_next(&state) % 4U;
+                pos = cursor < len ? cursor : len;
+                del = del < len - pos ? del : len - pos;
+                cursor = pos + ins;
+            } else {
+                pos = model_next(&state) % (len + 1U);
+                del = del < len - pos ? del : len - pos;
+            }
+            model_apply(model, &len, pos, del, ins);
+            TEST_ASSERT(change_set_record_open(&cs, pos, del, ins) == STATUS_OK);
+        }
+        verify_against_model(&cs, model, len);
+        change_set_destroy(&cs);
+    }
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "record_open_composition", test_record_open_composition },
         { "invert_and_mapping", test_invert_and_mapping },
+        { "record_open_ascending_fast_path", test_record_open_ascending_fast_path },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

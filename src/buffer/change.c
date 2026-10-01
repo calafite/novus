@@ -46,6 +46,70 @@ static uint64_t map_at_index(
     return assoc == ASSOC_BEFORE ? new_start : new_start + c.inserted_len;
 }
 
+static uint64_t map_inverse_at(
+    const Change* items,
+    const uint64_t* new_starts,
+    uint64_t idx,
+    uint64_t pos,
+    PosAssoc assoc
+) {
+    Change inv_c = {
+        .pos = new_starts[idx],
+        .deleted_len = items[idx].inserted_len,
+        .inserted_len = items[idx].deleted_len,
+    };
+    uint64_t inv_new_start = items[idx].pos;
+    return map_at_index(&inv_c, &inv_new_start, 0, pos, assoc);
+}
+
+static ExecStatus record_at_tail(
+    ChangeSet* cs,
+    uint64_t e_start,
+    uint64_t deleted_len,
+    uint64_t inserted_len
+) {
+    uint64_t count = change_set_count(cs);
+    Change* items = (Change*)cs->buf.data;
+    uint64_t* new_starts = (uint64_t*)cs->prefix_new_pos.data;
+    Change last = items[count - 1];
+    uint64_t last_new_start = new_starts[count - 1];
+    uint64_t last_cur_end = last_new_start + last.inserted_len;
+
+    if (e_start > last_cur_end) {
+        uint64_t shift_after = (last_new_start - last.pos) + last.inserted_len - last.deleted_len;
+        ExecStatus st = heap_buf_resize(&cs->buf, (count + 1) * (uint64_t)sizeof(Change));
+        if (st != STATUS_OK) {
+            return st;
+        }
+        st = heap_buf_resize(&cs->prefix_new_pos, (count + 1) * (uint64_t)sizeof(uint64_t));
+        if (st != STATUS_OK) {
+            cs->buf.len = count * (uint64_t)sizeof(Change);
+            return st;
+        }
+        ((Change*)cs->buf.data)[count] = (Change){
+            .pos = e_start - shift_after,
+            .deleted_len = deleted_len,
+            .inserted_len = inserted_len,
+        };
+        ((uint64_t*)cs->prefix_new_pos.data)[count] = e_start;
+        return STATUS_OK;
+    }
+
+    uint64_t e_end = e_start + deleted_len;
+    uint64_t orig_after = e_end > last_cur_end ? e_end - last_cur_end : 0;
+    uint64_t span_cur_len = max_u64(last_cur_end, e_end) - last_new_start;
+    uint64_t merged_del = last.deleted_len + orig_after;
+    uint64_t merged_ins = (span_cur_len - deleted_len) + inserted_len;
+    if (merged_del == 0 && merged_ins == 0) {
+        cs->buf.len = (count - 1) * (uint64_t)sizeof(Change);
+        cs->prefix_new_pos.len = (count - 1) * (uint64_t)sizeof(uint64_t);
+        return STATUS_OK;
+    }
+    items[count - 1].deleted_len = merged_del;
+    items[count - 1].inserted_len = merged_ins;
+    return STATUS_OK;
+}
+
 void change_set_init(ChangeSet* cs) {
     assert(cs != nullptr);
     heap_buf_init(&cs->buf);
@@ -105,6 +169,9 @@ const Change* change_set_items(const ChangeSet* cs) {
     const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
     uint64_t e_start = cur_pos;
     uint64_t e_end = cur_pos + deleted_len;
+    if (count > 0 && e_start >= new_starts[count - 1]) {
+        return record_at_tail(cs, e_start, deleted_len, inserted_len);
+    }
 
     uint64_t lo = count;
     uint64_t hi = 0;
@@ -266,13 +333,7 @@ uint64_t change_map_pos_inverse(const ChangeSet* cs, uint64_t pos, PosAssoc asso
             hi = mid;
         }
     }
-    Change inv_c = {
-        .pos = new_starts[lo],
-        .deleted_len = items[lo].inserted_len,
-        .inserted_len = items[lo].deleted_len,
-    };
-    uint64_t inv_new_start = items[lo].pos;
-    return map_at_index(&inv_c, &inv_new_start, 0, pos, assoc);
+    return map_inverse_at(items, new_starts, lo, pos, assoc);
 }
 
 void change_map_positions(
@@ -307,4 +368,39 @@ void change_map_positions(
         assert(mapped == change_map_pos(cs, p, assoc));
         positions[i] = mapped;
     }
+}
+
+void change_cursor_init(ChangeCursor* cur, const ChangeSet* cs, bool inverse) {
+    assert(cur != nullptr);
+    assert(cs != nullptr);
+    *cur = (ChangeCursor){ .cs = cs, .idx = 0, .last_pos = 0, .inverse = inverse };
+}
+
+uint64_t change_cursor_map(ChangeCursor* cur, uint64_t pos, PosAssoc assoc) {
+    assert(cur != nullptr);
+    assert(pos >= cur->last_pos);
+    cur->last_pos = pos;
+    const ChangeSet* cs = cur->cs;
+    uint64_t count = change_set_count(cs);
+    if (count == 0) {
+        return pos;
+    }
+    const Change* items = change_set_items(cs);
+    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
+    if (cur->inverse) {
+        if (pos < new_starts[0]) {
+            return pos;
+        }
+        while (cur->idx + 1 < count && new_starts[cur->idx + 1] <= pos) {
+            cur->idx += 1;
+        }
+        return map_inverse_at(items, new_starts, cur->idx, pos, assoc);
+    }
+    if (pos < items[0].pos) {
+        return pos;
+    }
+    while (cur->idx + 1 < count && items[cur->idx + 1].pos <= pos) {
+        cur->idx += 1;
+    }
+    return map_at_index(items, new_starts, cur->idx, pos, assoc);
 }

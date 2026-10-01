@@ -42,3 +42,13 @@ void change_map_positions(
     uint64_t count,
     PosAssoc assoc
 );
+
+typedef struct {
+    const ChangeSet* cs;
+    uint64_t idx;
+    uint64_t last_pos;
+    bool inverse;
+} ChangeCursor;
+
+void change_cursor_init(ChangeCursor* cur, const ChangeSet* cs, bool inverse);
+uint64_t change_cursor_map(ChangeCursor* cur, uint64_t pos, PosAssoc assoc);
