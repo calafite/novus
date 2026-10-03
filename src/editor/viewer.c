@@ -6,6 +6,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "selection/selection.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/layout.h"
@@ -283,18 +284,27 @@ static ExecStatus page_up(Viewer* v, uint64_t count) {
     return STATUS_OK;
 }
 
-static void encode_cursor(uint64_t cursor, uint8_t out[static 8]) {
-    for (uint32_t i = 0; i < 8U; i += 1U) {
-        out[i] = u8_from_u64((cursor >> (8U * i)) & 0xFFU);
+static ExecStatus encode_cursor(uint64_t cursor, HeapBuf* blob) {
+    SelectionSet set = { 0 };
+    sel_set_init(&set);
+    ExecStatus st = sel_set_push(&set, sel_point(cursor));
+    if (st == STATUS_OK) {
+        st = sel_set_encode(&set, blob);
     }
+    sel_set_destroy(&set);
+    return st;
 }
 
-static uint64_t decode_cursor(const HeapBuf* sel) {
-    uint64_t cursor = 0;
-    for (uint32_t i = 0; i < 8U; i += 1U) {
-        cursor |= (uint64_t)sel->data[i] << (8U * i);
+static bool decode_cursor(const HeapBuf* blob, uint64_t* out_cursor) {
+    SelectionSet set = { 0 };
+    sel_set_init(&set);
+    bool ok = sel_set_decode(&set, slice_from_parts(blob->data, blob->len)) == STATUS_OK
+        && sel_set_count(&set) > 0;
+    if (ok) {
+        *out_cursor = sel_set_primary(&set).head;
     }
-    return cursor;
+    sel_set_destroy(&set);
+    return ok;
 }
 
 static ExecStatus apply_edit(
@@ -308,14 +318,28 @@ static ExecStatus apply_edit(
     if (del_len == 0 && ins.len == 0) {
         return STATUS_OK;
     }
-    uint8_t pre[8];
-    uint8_t post[8];
-    encode_cursor(pre_cursor, pre);
-    encode_cursor(post_cursor, post);
+    HeapBuf pre = { 0 };
+    HeapBuf post = { 0 };
+    heap_buf_init(&pre);
+    heap_buf_init(&post);
     UndoId id = UNDO_NULL;
-    ExecStatus st = buffer_apply_edit(
-        &v->buf, pos, del_len, ins, slice_from_parts(pre, 8), slice_from_parts(post, 8), &id
-    );
+    ExecStatus st = encode_cursor(pre_cursor, &pre);
+    if (st == STATUS_OK) {
+        st = encode_cursor(post_cursor, &post);
+    }
+    if (st == STATUS_OK) {
+        st = buffer_apply_edit(
+            &v->buf,
+            pos,
+            del_len,
+            ins,
+            slice_from_parts(pre.data, pre.len),
+            slice_from_parts(post.data, post.len),
+            &id
+        );
+    }
+    heap_buf_destroy(&pre);
+    heap_buf_destroy(&post);
     if (st != STATUS_OK) {
         return st;
     }
@@ -369,8 +393,9 @@ static ExecStatus history_step(Viewer* v, Arena* frame, bool redo) {
         const UndoStep* last = &steps[count - 1U];
         const UndoNode* node = undo_tree_get_const(&v->buf.undo, last->node_id);
         const HeapBuf* sel = last->is_inverse ? &node->pre_sel : &node->post_sel;
-        if (sel->len == 8U) {
-            v->cursor = decode_cursor(sel);
+        uint64_t restored = 0;
+        if (decode_cursor(sel, &restored)) {
+            v->cursor = restored;
         }
     }
     v->anchor.top_line_byte =
