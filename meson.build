@@ -138,6 +138,13 @@ test_selection = executable(
     include_directories: inc_src,
 )
 
+fuzz_selection = executable(
+    'fuzz_selection',
+    ['tests/fuzz/fuzz_selection.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test_term = executable(
     'test_term',
     ['tests/unit/test_term.c'],
@@ -166,6 +173,7 @@ test('piece_tree', test_piece_tree)
 test('buffer', test_buffer)
 test('fuzz_buffer', fuzz_buffer)
 test('selection', test_selection)
+test('fuzz_selection', fuzz_selection)
 test('term', test_term)
 test('layout', test_layout)
 test('viewer', test_viewer)
