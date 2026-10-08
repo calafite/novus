@@ -73,6 +73,7 @@ novus_core = static_library(
         'src/selection/cursor.c',
         'src/selection/edit.c',
         'src/selection/scan.c',
+        'src/selection/word.c',
         'src/term/osc52.c',
         'src/term/input.c',
         'src/term/grid.c',
