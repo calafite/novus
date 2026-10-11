@@ -158,6 +158,13 @@ test_motion = executable(
     include_directories: inc_src,
 )
 
+test_textobj = executable(
+    'test_textobj',
+    ['tests/unit/test_textobj.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test_term = executable(
     'test_term',
     ['tests/unit/test_term.c'],
@@ -188,6 +195,7 @@ test('fuzz_buffer', fuzz_buffer)
 test('selection', test_selection)
 test('fuzz_selection', fuzz_selection)
 test('motion', test_motion)
+test('textobj', test_textobj)
 test('term', test_term)
 test('layout', test_layout)
 test('viewer', test_viewer)
