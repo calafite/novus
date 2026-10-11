@@ -1,0 +1,118 @@
+#pragma once
+
+#include "buffer/buffer.h"
+#include "buffer/undo.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "selection/motion.h"
+#include "selection/selection.h"
+#include "test_harness.h"
+
+#include <stdint.h>
+#include <stdio.h>
+
+#define SELS(...) \
+    (const Selection[]){ __VA_ARGS__ }, \
+        (sizeof((const Selection[]){ __VA_ARGS__ }) / sizeof(Selection))
+
+static inline Selection fwd(uint64_t start, uint64_t end) {
+    return (Selection){ .anchor = start, .head = end };
+}
+
+static inline Selection bwd(uint64_t start, uint64_t end) {
+    return (Selection){ .anchor = end, .head = start };
+}
+
+static inline Selection pt(uint64_t pos) {
+    return sel_point(pos);
+}
+
+static inline void buf_from_bytes(Buffer* buf, ByteSlice text) {
+    TEST_ASSERT(buffer_init_empty(buf) == STATUS_OK);
+    if (text.len > 0) {
+        TEST_ASSERT(
+            buffer_apply_edit(buf, 0, 0, text, slice_empty(), slice_empty(), nullptr) == STATUS_OK
+        );
+    }
+}
+
+static inline void buf_from(Buffer* buf, const char* text) {
+    buf_from_bytes(buf, slice_from_cstr(text));
+}
+
+static inline void expect_text_at(uint32_t line, const Buffer* buf, const char* expected) {
+    ByteSlice want = slice_from_cstr(expected);
+    HeapBuf got = { 0 };
+    heap_buf_init(&got);
+    uint64_t total = buffer_total_bytes(buf);
+    TEST_ASSERT(heap_buf_resize(&got, total) == STATUS_OK);
+    TEST_ASSERT(buffer_read(buf, 0, total, got.data) == STATUS_OK);
+    bool ok = total == want.len &&
+              (want.len == 0 || slice_eq(slice_from_parts(got.data, got.len), want));
+    if (!ok) {
+        fprintf(stderr, "text mismatch at line %u: got '", line);
+        for (uint64_t i = 0; i < total; i += 1) {
+            bool plain = got.data[i] >= 0x20 && got.data[i] < 0x7F;
+            fprintf(stderr, plain ? "%c" : "\\x%02x", got.data[i]);
+        }
+        fprintf(stderr, "'\n");
+        test_fail_at(__FILE__, line, "expect_text");
+    }
+    heap_buf_destroy(&got);
+}
+
+#define expect_text(buf, expected) expect_text_at((uint32_t)__LINE__, buf, expected)
+
+static inline void set_fill(
+    SelectionSet* set,
+    const Selection* sels,
+    uint64_t count,
+    uint64_t primary
+) {
+    sel_set_init(set);
+    for (uint64_t i = 0; i < count; i += 1) {
+        TEST_ASSERT(sel_set_push(set, sels[i]) == STATUS_OK);
+    }
+    set->primary = primary;
+}
+
+static inline void expect_set_at(
+    uint32_t line,
+    const SelectionSet* set,
+    const Selection* expected,
+    uint64_t count
+) {
+    bool ok = sel_set_count(set) == count && sel_set_is_normalized(set);
+    for (uint64_t i = 0; ok && i < count; i += 1) {
+        const Selection got = sel_set_items(set)[i];
+        ok = got.anchor == expected[i].anchor && got.head == expected[i].head;
+    }
+    if (!ok) {
+        fprintf(stderr, "selection mismatch at line %u: got %llu sels:", line,
+                (unsigned long long)sel_set_count(set));
+        for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
+            fprintf(stderr, " (%llu,%llu)", (unsigned long long)sel_set_items(set)[i].anchor,
+                    (unsigned long long)sel_set_items(set)[i].head);
+        }
+        fprintf(stderr, "\n");
+        test_fail_at(__FILE__, line, "expect_set");
+    }
+}
+
+#define expect_set(set, ...) expect_set_at((uint32_t)__LINE__, set, __VA_ARGS__)
+
+static inline MotionCtx make_ctx(const Buffer* buf) {
+    return (MotionCtx){ .buf = buf, .tabstop = 4, .width_mode = WIDTH_MODE_UNICODE };
+}
+
+static inline bool restored_set(const Buffer* buf, const HeapBuf* steps, SelectionSet* out) {
+    uint64_t count = steps->len / (uint64_t)sizeof(UndoStep);
+    if (count == 0) {
+        return false;
+    }
+    const UndoStep* last = &((const UndoStep*)steps->data)[count - 1];
+    const UndoNode* node = undo_tree_get_const(&buf->undo, last->node_id);
+    const HeapBuf* blob = last->is_inverse ? &node->pre_sel : &node->post_sel;
+    return sel_set_decode(out, slice_from_parts(blob->data, blob->len)) == STATUS_OK;
+}
