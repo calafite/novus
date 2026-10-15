@@ -933,6 +933,26 @@ static ExecStatus scroll_up_to_fit(
     return scroll_up_to_fit(env, view_rows, cursor_line, cursor_start, cp.row, anchor);
 }
 
+typedef struct {
+    const LayoutSpan* spans;
+    uint64_t count;
+    uint64_t idx;
+} SpanCursor;
+
+static const LayoutSpan* span_lookup(SpanCursor* sc, uint64_t byte, bool is_eol) {
+    while (sc->idx < sc->count) {
+        const LayoutSpan* sp = &sc->spans[sc->idx];
+        bool empty = sp->start == sp->end;
+        if (sp->end < byte || (sp->end == byte && !empty)) {
+            sc->idx += 1U;
+            continue;
+        }
+        bool covers = sp->start <= byte && (byte < sp->end || (empty && is_eol));
+        return covers ? sp : nullptr;
+    }
+    return nullptr;
+}
+
 static ExecStatus put_unit(
     CellGrid* grid,
     ViewRect rect,
@@ -941,9 +961,28 @@ static ExecStatus put_unit(
     const Unit* u,
     uint64_t col,
     uint64_t horiz,
-    uint32_t text_cols
+    uint32_t text_cols,
+    const LayoutSpan* style
 ) {
-    if (u->width == 0 || u->kind == UNIT_EOL) {
+    CellColor fg = style != nullptr ? style->fg : color_default();
+    CellColor bg = style != nullptr ? style->bg : color_default();
+    uint8_t extra = style != nullptr ? style->attrs : 0;
+    if (u->kind == UNIT_EOL) {
+        if (style == nullptr || col < horiz || col >= horiz + text_cols) {
+            return STATUS_OK;
+        }
+        return cell_grid_put(
+            grid,
+            u16_from_u64((uint64_t)rect.y + y),
+            u16_from_u64((uint64_t)rect.x + gutter + (col - horiz)),
+            slice_from_parts(SPACE_GLYPH, 1),
+            1,
+            fg,
+            bg,
+            extra
+        );
+    }
+    if (u->width == 0) {
         return STATUS_OK;
     }
     if (col + u->width <= horiz || col >= horiz + text_cols) {
@@ -961,9 +1000,9 @@ static ExecStatus put_unit(
                 u16_from_u64((uint64_t)rect.x + gutter + (cell_col - horiz)),
                 slice_from_parts(&u->glyph[i], 1),
                 1,
-                color_default(),
-                color_default(),
-                u->attrs
+                fg,
+                bg,
+                u8_from_u32((uint32_t)u->attrs | extra)
             );
             if (st != STATUS_OK) {
                 return st;
@@ -986,9 +1025,9 @@ static ExecStatus put_unit(
         u16_from_u64((uint64_t)rect.x + gutter + rel),
         glyph,
         width,
-        color_default(),
-        color_default(),
-        attrs
+        fg,
+        bg,
+        u8_from_u32((uint32_t)attrs | extra)
     );
 }
 
@@ -1093,7 +1132,23 @@ static void begin_line(
     uint64_t cursor_byte,
     RenderCursor* out_cursor
 ) {
+    return layout_render_buffer_view_styled(
+        env, grid, rect, anchor, cursor_byte, nullptr, 0, out_cursor
+    );
+}
+
+[[nodiscard]] ExecStatus layout_render_buffer_view_styled(
+    const LayoutEnv* env,
+    CellGrid* grid,
+    ViewRect rect,
+    const ScrollAnchor* anchor,
+    uint64_t cursor_byte,
+    const LayoutSpan* spans,
+    uint64_t span_count,
+    RenderCursor* out_cursor
+) {
     assert(grid != nullptr);
+    assert(spans != nullptr || span_count == 0);
     assert(anchor != nullptr);
     assert(out_cursor != nullptr);
     assert(rect.w >= 1 && rect.h >= 1);
@@ -1129,6 +1184,7 @@ static void begin_line(
     uint64_t line_count = buffer_line_count(env->buf);
     uint64_t horiz = env->cfg.wrap ? 0U : anchor->horiz_col;
 
+    SpanCursor sc = { .spans = spans, .count = span_count };
     WalkState w = { 0 };
     if (env->cfg.wrap) {
         WalkState unused = { 0 };
@@ -1169,11 +1225,19 @@ static void begin_line(
         }
         while (env->cfg.wrap ? w.ord < next.ord
                              : (w.cur.kind != UNIT_EOL && w.col < horiz + env->text_cols)) {
-            st = put_unit(grid, rect, gutter, y, &w.cur, w.col, horiz, env->text_cols);
+            const LayoutSpan* style = span_lookup(&sc, w.cur.byte, w.cur.kind == UNIT_EOL);
+            st = put_unit(grid, rect, gutter, y, &w.cur, w.col, horiz, env->text_cols, style);
             if (st != STATUS_OK) {
                 return st;
             }
             (void)place_current(&w, &ctx);
+        }
+        if (!env->cfg.wrap && w.cur.kind == UNIT_EOL) {
+            const LayoutSpan* style = span_lookup(&sc, w.cur.byte, true);
+            st = put_unit(grid, rect, gutter, y, &w.cur, w.col, horiz, env->text_cols, style);
+            if (st != STATUS_OK) {
+                return st;
+            }
         }
         if (line_idx == cursor_line && (!env->cfg.wrap || cvp.row == row_idx)) {
             place_cursor(out_cursor, rect, gutter, y, cvp.col, horiz, env->text_cols);

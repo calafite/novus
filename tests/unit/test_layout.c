@@ -1697,6 +1697,59 @@ static void test_render_gutter_and_cursor(void) {
     fixture_destroy(&fx);
 }
 
+static bool cell_bg_is(const CellGrid* grid, uint16_t row, uint16_t col, CellColor bg) {
+    return color_eq(cell_grid_at(grid, row, col)->bg, bg);
+}
+
+static void test_render_styled_spans(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(&fx, "ab\tc\n\nz");
+    CellGrid grid = { 0 };
+    TEST_ASSERT(cell_grid_init(&grid, 4, 12) == STATUS_OK);
+    ViewRect rect = { .x = 0, .y = 0, .w = 12, .h = 4 };
+    LayoutEnv env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    CellColor red = color_rgb(200, 0, 0);
+    CellColor blue = color_rgb(0, 0, 200);
+    CellColor white = color_rgb(255, 255, 255);
+    LayoutSpan spans[] = {
+        { .start = 1, .end = 3, .bg = red, .attrs = CELL_ATTR_BOLD },
+        { .start = 4, .end = 5, .fg = white, .bg = blue },
+        { .start = 5, .end = 5, .bg = red },
+        { .start = 6, .end = 6, .bg = blue },
+        { .start = 7, .end = 7, .bg = blue },
+    };
+    TEST_ASSERT(
+        layout_render_buffer_view_styled(&env, &grid, rect, &anchor, 0, spans, 5, &rc) == STATUS_OK
+    );
+    TEST_ASSERT(cell_bg_is(&grid, 0, 0, color_default()));
+    TEST_ASSERT(cell_bg_is(&grid, 0, 1, red));
+    TEST_ASSERT((cell_grid_at(&grid, 0, 1)->attrs & CELL_ATTR_BOLD) != 0);
+    TEST_ASSERT(cell_bg_is(&grid, 0, 2, red));
+    TEST_ASSERT(cell_bg_is(&grid, 0, 3, red));
+    TEST_ASSERT(cell_is_str(&grid, 0, 4, "c"));
+    TEST_ASSERT(cell_bg_is(&grid, 0, 4, color_default()));
+    TEST_ASSERT(cell_bg_is(&grid, 0, 5, blue));
+    TEST_ASSERT(color_eq(cell_grid_at(&grid, 0, 5)->fg, white));
+    TEST_ASSERT(cell_bg_is(&grid, 1, 0, red));
+    TEST_ASSERT(cell_is_str(&grid, 2, 0, "z"));
+    TEST_ASSERT(cell_bg_is(&grid, 2, 0, color_default()));
+    TEST_ASSERT(cell_bg_is(&grid, 2, 1, blue));
+    TEST_ASSERT(cell_bg_is(&grid, 3, 0, color_default()));
+
+    fx.cfg.wrap = false;
+    env = layout_env_make(&fx.cache, &fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view_styled(&env, &grid, rect, &anchor, 0, spans, 5, &rc) == STATUS_OK
+    );
+    TEST_ASSERT(cell_bg_is(&grid, 0, 5, blue));
+    TEST_ASSERT(cell_bg_is(&grid, 1, 0, red));
+    TEST_ASSERT(cell_bg_is(&grid, 2, 1, blue));
+    cell_grid_destroy(&grid);
+    fixture_destroy(&fx);
+}
+
 static void test_render_wrapped_cursor_and_end(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "abcdefghij\nz");
@@ -1764,6 +1817,7 @@ int main(void) {
         { "wordwrap_wide_and_tabs", test_wordwrap_wide_and_tabs },
         { "render_nowrap_right_clip", test_render_nowrap_right_clip },
         { "render_gutter_and_cursor", test_render_gutter_and_cursor },
+        { "render_styled_spans", test_render_styled_spans },
         { "render_wrapped_cursor_and_end", test_render_wrapped_cursor_and_end },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));

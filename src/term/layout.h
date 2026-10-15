@@ -67,6 +67,14 @@ typedef struct {
     bool visible;
 } RenderCursor;
 
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+    CellColor fg;
+    CellColor bg;
+    uint8_t attrs;
+} LayoutSpan;
+
 LayoutConfig layout_config_default(void);
 
 void layout_cache_init(LayoutCache* cache);
@@ -103,5 +111,23 @@ uint64_t layout_visual_to_byte(
     ViewRect rect,
     const ScrollAnchor* anchor,
     uint64_t cursor_byte,
+    RenderCursor* out_cursor
+);
+
+/*
+ * Same as layout_render_buffer_view, additionally styling cells. spans must be sorted by start
+ * and must not overlap. A cell is styled when its source byte lies in [start, end); the
+ * terminator cell of a line (the blank cell after its last glyph) is styled when its byte lies
+ * in the span or when the span is empty and starts there. Non-default colors and attrs replace
+ * or add to the cell's own.
+ */
+[[nodiscard]] ExecStatus layout_render_buffer_view_styled(
+    const LayoutEnv* env,
+    CellGrid* grid,
+    ViewRect rect,
+    const ScrollAnchor* anchor,
+    uint64_t cursor_byte,
+    const LayoutSpan* spans,
+    uint64_t span_count,
     RenderCursor* out_cursor
 );
