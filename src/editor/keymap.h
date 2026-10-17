@@ -1,0 +1,111 @@
+#pragma once
+
+#include "core/mem.h"
+#include "core/types.h"
+#include "term/input.h"
+
+#include <stdint.h>
+
+typedef enum : uint8_t {
+    KEYMAP_NORMAL = 0,
+    KEYMAP_GOTO,
+    KEYMAP_MATCH,
+    KEYMAP_INSERT,
+} KeymapId;
+
+typedef enum : uint8_t {
+    ACT_NONE = 0,
+    ACT_MOVE_LEFT,
+    ACT_MOVE_RIGHT,
+    ACT_MOVE_UP,
+    ACT_MOVE_DOWN,
+    ACT_PAGE_UP,
+    ACT_PAGE_DOWN,
+    ACT_WORD_NEXT_START,
+    ACT_WORD_NEXT_END,
+    ACT_WORD_PREV_START,
+    ACT_LONG_WORD_NEXT_START,
+    ACT_LONG_WORD_NEXT_END,
+    ACT_LONG_WORD_PREV_START,
+    ACT_FIND_NEXT,
+    ACT_TILL_NEXT,
+    ACT_FIND_PREV,
+    ACT_TILL_PREV,
+    ACT_SELECT_LINE,
+    ACT_GOTO_LINE,
+    ACT_GOTO_LAST_LINE,
+    ACT_GOTO_LINE_START,
+    ACT_GOTO_LINE_END,
+    ACT_GOTO_FIRST_NONBLANK,
+    ACT_VISUAL_DOWN,
+    ACT_VISUAL_UP,
+    ACT_SELECT_ALL,
+    ACT_COLLAPSE,
+    ACT_KEEP_PRIMARY,
+    ACT_FLIP,
+    ACT_COPY_DOWN,
+    ACT_COPY_UP,
+    ACT_MATCH_BRACKET,
+    ACT_TEXTOBJ_INSIDE,
+    ACT_TEXTOBJ_AROUND,
+    ACT_SURROUND_ADD,
+    ACT_SURROUND_DELETE,
+    ACT_SURROUND_REPLACE,
+    ACT_DELETE,
+    ACT_CHANGE,
+    ACT_YANK,
+    ACT_PASTE_AFTER,
+    ACT_PASTE_BEFORE,
+    ACT_UNDO,
+    ACT_REDO,
+    ACT_REPLACE,
+    ACT_INDENT,
+    ACT_DEDENT,
+    ACT_INSERT,
+    ACT_APPEND,
+    ACT_INSERT_LINE_START,
+    ACT_APPEND_LINE_END,
+    ACT_OPEN_BELOW,
+    ACT_OPEN_ABOVE,
+    ACT_TOGGLE_SELECT,
+    ACT_ESCAPE,
+    ACT_PREFIX_GOTO,
+    ACT_PREFIX_MATCH,
+    ACT_SELECT_REGISTER,
+    ACT_INSERT_NEWLINE,
+    ACT_INSERT_TAB,
+    ACT_DELETE_BACKWARD,
+    ACT_DELETE_FORWARD,
+    ACT_SAVE,
+    ACT_QUIT,
+    ACT_TOGGLE_WRAP,
+} Action;
+
+typedef struct {
+    KeyCode code;
+    uint8_t mods;
+    uint32_t codepoint;
+} KeyChord;
+
+typedef struct {
+    KeymapId map;
+    KeyChord chord;
+    Action action;
+} KeyBinding;
+
+typedef struct {
+    HeapBuf bindings;
+} Keymap;
+
+/*
+ * Drops Shift from printable codepoint keys (the codepoint already carries the case) and folds
+ * Ctrl+letter to lower case, so tables are written once per physical binding.
+ */
+KeyChord keymap_chord_from_event(const InputEvent* ev);
+
+[[nodiscard]] ExecStatus keymap_init_default(Keymap* km);
+void keymap_destroy(Keymap* km);
+[[nodiscard]] ExecStatus keymap_bind(Keymap* km, KeymapId map, KeyChord chord, Action action);
+bool keymap_unbind(Keymap* km, KeymapId map, KeyChord chord);
+Action keymap_lookup(const Keymap* km, KeymapId map, KeyChord chord);
+uint64_t keymap_count(const Keymap* km);

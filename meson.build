@@ -84,6 +84,7 @@ novus_core = static_library(
         'src/term/layout.c',
         'src/editor/viewer.c',
         'src/editor/registers.c',
+        'src/editor/keymap.c',
         'src/editor/theme.c',
         'src/editor/app.c',
     ],
