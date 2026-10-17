@@ -82,7 +82,6 @@ novus_core = static_library(
         'src/term/input.c',
         'src/term/grid.c',
         'src/term/layout.c',
-        'src/editor/viewer.c',
         'src/editor/registers.c',
         'src/editor/keymap.c',
         'src/editor/theme.c',
@@ -201,13 +200,6 @@ test_layout = executable(
     include_directories: inc_src,
 )
 
-test_viewer = executable(
-    'test_viewer',
-    ['tests/unit/test_viewer.c'],
-    link_with: novus_core,
-    include_directories: inc_src,
-)
-
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
@@ -222,4 +214,3 @@ test('textobj', test_textobj)
 test('surround', test_surround)
 test('term', test_term)
 test('layout', test_layout)
-test('viewer', test_viewer)

@@ -7,7 +7,8 @@
 #include "core/slice.h"
 #include "core/tty.h"
 #include "core/types.h"
-#include "editor/viewer.h"
+#include "editor/editor.h"
+#include "editor/render.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/layout.h"
@@ -21,7 +22,7 @@ constexpr uint16_t INITIAL_COLS = 80;
 
 typedef struct {
     Arena frame;
-    Viewer viewer;
+    Editor editor;
     TtySession tty;
     InputParser parser;
     ScreenComposer comp;
@@ -41,11 +42,11 @@ static ExecStatus drain_events(App* app) {
         if (!has_event) {
             break;
         }
-        st = viewer_handle_event(&app->viewer, &ev, &app->frame);
+        st = editor_handle_event(&app->editor, &ev, fs_monotonic_ns(), &app->frame);
         if (st != STATUS_OK) {
             return st;
         }
-        if (app->viewer.quit_requested) {
+        if (app->editor.quit_requested) {
             return STATUS_OK;
         }
     }
@@ -70,32 +71,48 @@ static ExecStatus flush_pending_esc(App* app) {
     if (st != STATUS_OK || !has_event) {
         return st;
     }
-    return viewer_handle_event(&app->viewer, &ev, &app->frame);
+    return editor_handle_event(&app->editor, &ev, fs_monotonic_ns(), &app->frame);
 }
 
 static int32_t poll_timeout_ms(const App* app) {
     if (scheduler_has_active(&app->sched)) {
         return 0;
     }
-    if (app->esc_deadline_ns == 0) {
-        return -1;
-    }
     uint64_t now = fs_monotonic_ns();
-    if (now >= app->esc_deadline_ns) {
-        return 0;
+    int32_t idle_ms = editor_idle_timeout_ms(&app->editor, now);
+    if (app->esc_deadline_ns == 0) {
+        return idle_ms;
     }
-    return i32_from_u64((app->esc_deadline_ns - now + 999999ULL) / 1000000ULL);
+    int32_t esc_ms = 0;
+    if (now < app->esc_deadline_ns) {
+        esc_ms = i32_from_u64((app->esc_deadline_ns - now + 999999ULL) / 1000000ULL);
+    }
+    return idle_ms < 0 || esc_ms < idle_ms ? esc_ms : idle_ms;
+}
+
+static ExecStatus flush_editor_output(App* app) {
+    ByteSlice out = editor_output(&app->editor);
+    if (out.len == 0) {
+        return STATUS_OK;
+    }
+    ExecStatus st = tty_write_all(&app->tty, out);
+    editor_clear_output(&app->editor);
+    return st;
 }
 
 static ExecStatus render_frame(App* app) {
+    ExecStatus out_st = flush_editor_output(app);
+    if (out_st != STATUS_OK) {
+        return out_st;
+    }
     composer_begin_frame(&app->comp);
     RenderCursor cursor = { 0 };
-    ExecStatus st = viewer_render(&app->viewer, &app->comp.back, &cursor);
+    ExecStatus st = render_editor(&app->editor, &app->comp.back, &app->frame, &cursor);
     if (st != STATUS_OK) {
         return st;
     }
-    st = composer_flush(&app->comp, cursor.row, cursor.col, CURSOR_BAR_STEADY, cursor.visible,
-                        &app->ansi);
+    st = composer_flush(&app->comp, cursor.row, cursor.col, render_cursor_shape(&app->editor),
+                        cursor.visible, &app->ansi);
     if (st != STATUS_OK) {
         return st;
     }
@@ -103,14 +120,14 @@ static ExecStatus render_frame(App* app) {
 }
 
 static ExecStatus apply_resize(App* app) {
-    viewer_resize(&app->viewer, app->tty.rows, app->tty.cols);
+    editor_resize(&app->editor, app->tty.rows, app->tty.cols);
     return composer_resize(&app->comp, app->tty.rows, app->tty.cols);
 }
 
 static ExecStatus event_loop(App* app) {
     bool needs_render = true;
     ExecStatus st = drain_events(app);
-    while (st == STATUS_OK && !app->viewer.quit_requested) {
+    while (st == STATUS_OK && !app->editor.quit_requested) {
         arena_reset(&app->frame);
         if (needs_render) {
             st = render_frame(app);
@@ -139,6 +156,10 @@ static ExecStatus event_loop(App* app) {
         if (st == STATUS_OK) {
             st = flush_pending_esc(app);
         }
+        if (st == STATUS_OK && (flags & TTY_POLL_TIMEOUT) != 0) {
+            st = editor_tick(&app->editor, fs_monotonic_ns());
+            needs_render = true;
+        }
         if (st == STATUS_OK && scheduler_has_active(&app->sched)) {
             (void)scheduler_run_tick(&app->sched, DEFAULT_STEP_BUDGET_NS);
             needs_render = true;
@@ -149,7 +170,7 @@ static ExecStatus event_loop(App* app) {
 
 ExecStatus app_run(ByteSlice path) {
     App app = { 0 };
-    bool viewer_ready = false;
+    bool editor_ready = false;
     bool tty_ready = false;
     bool comp_ready = false;
 
@@ -161,11 +182,11 @@ ExecStatus app_run(ByteSlice path) {
     heap_buf_init(&app.ansi);
     scheduler_init(&app.sched);
 
-    st = viewer_open(&app.viewer, &app.frame, path, INITIAL_ROWS, INITIAL_COLS);
+    st = editor_open(&app.editor, &app.frame, path, INITIAL_ROWS, INITIAL_COLS);
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    viewer_ready = true;
+    editor_ready = true;
     arena_reset(&app.frame);
 
     st = tty_open(&app.tty);
@@ -179,8 +200,8 @@ ExecStatus app_run(ByteSlice path) {
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    viewer_set_width_mode(&app.viewer, app.tty.width_mode);
-    viewer_resize(&app.viewer, app.tty.rows, app.tty.cols);
+    editor_set_width_mode(&app.editor, app.tty.width_mode);
+    editor_resize(&app.editor, app.tty.rows, app.tty.cols);
 
     st = composer_init(&app.comp, app.tty.rows, app.tty.cols);
     if (st != STATUS_OK) {
@@ -197,8 +218,8 @@ cleanup:
     if (tty_ready) {
         tty_close(&app.tty);
     }
-    if (viewer_ready) {
-        viewer_destroy(&app.viewer);
+    if (editor_ready) {
+        editor_destroy(&app.editor);
     }
     scheduler_cancel_all(&app.sched);
     scheduler_destroy(&app.sched);
