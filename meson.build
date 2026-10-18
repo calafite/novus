@@ -207,6 +207,13 @@ test_editor = executable(
     include_directories: inc_src,
 )
 
+test_editor_insert = executable(
+    'test_editor_insert',
+    ['tests/unit/test_editor_insert.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
@@ -222,3 +229,4 @@ test('surround', test_surround)
 test('term', test_term)
 test('layout', test_layout)
 test('editor', test_editor)
+test('editor_insert', test_editor_insert)
