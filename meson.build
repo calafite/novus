@@ -200,6 +200,13 @@ test_layout = executable(
     include_directories: inc_src,
 )
 
+test_editor = executable(
+    'test_editor',
+    ['tests/unit/test_editor.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
@@ -214,3 +221,4 @@ test('textobj', test_textobj)
 test('surround', test_surround)
 test('term', test_term)
 test('layout', test_layout)
+test('editor', test_editor)

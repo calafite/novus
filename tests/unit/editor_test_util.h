@@ -1,0 +1,246 @@
+#pragma once
+
+#include "buffer/buffer.h"
+#include "core/arena.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/editor.h"
+#include "editor/render.h"
+#include "selection/selection.h"
+#include "term/grid.h"
+#include "term/input.h"
+#include "text/grapheme.h"
+#include "text/utf8.h"
+#include "selection_test_util.h"
+#include "test_harness.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+constexpr uint16_t FX_ROWS = 8;
+constexpr uint16_t FX_COLS = 40;
+constexpr uint64_t FX_SECOND_NS = 1000000000ULL;
+
+typedef struct {
+    Editor ed;
+    Arena frame;
+    CellGrid grid;
+    uint64_t now;
+    RenderCursor cursor;
+} Fx;
+
+static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
+    *fx = (Fx){ .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_init(&fx->frame, 1U << 16) == STATUS_OK);
+    TEST_ASSERT(editor_open(&fx->ed, &fx->frame, slice_empty(), rows, cols) == STATUS_OK);
+    fx->ed.cfg.show_line_numbers = false;
+    fx->ed.cfg.wordwrap = false;
+    ByteSlice src = slice_from_cstr(text);
+    if (src.len > 0) {
+        TEST_ASSERT(
+            buffer_apply_edit(&fx->ed.buf, 0, 0, src, slice_empty(), slice_empty(), nullptr)
+            == STATUS_OK
+        );
+        uint64_t first = grapheme_next_break(src, 0);
+        TEST_ASSERT(sel_set_assign_single(&fx->ed.sel, fwd(0, first)) == STATUS_OK);
+        fx->ed.buf.saved_undo_id = fx->ed.buf.undo.current;
+    }
+    TEST_ASSERT(goal_cols_reset(&fx->ed.goals, 1) == STATUS_OK);
+    TEST_ASSERT(cell_grid_init(&fx->grid, rows, cols) == STATUS_OK);
+}
+
+static inline void fx_init(Fx* fx, const char* text) {
+    fx_init_sized(fx, text, FX_ROWS, FX_COLS);
+}
+
+static inline void fx_destroy(Fx* fx) {
+    cell_grid_destroy(&fx->grid);
+    editor_destroy(&fx->ed);
+    arena_destroy(&fx->frame);
+}
+
+static inline void fx_send(Fx* fx, InputEvent ev) {
+    arena_reset(&fx->frame);
+    ExecStatus st = editor_handle_event(&fx->ed, &ev, fx->now, &fx->frame);
+    if (st != STATUS_OK) {
+        fprintf(
+            stderr, "editor_handle_event status %u (key code %u codepoint %u)\n", (unsigned)st,
+            (unsigned)ev.code, (unsigned)ev.codepoint
+        );
+    }
+    TEST_ASSERT(st == STATUS_OK);
+}
+
+static inline void fx_key(Fx* fx, KeyCode code, uint8_t mods, uint32_t codepoint) {
+    fx_send(
+        fx,
+        (InputEvent){
+            .kind = INPUT_EVENT_KEY,
+            .code = code,
+            .mods = mods,
+            .codepoint = codepoint,
+        }
+    );
+}
+
+typedef struct {
+    const char* name;
+    KeyCode code;
+    uint8_t mods;
+    uint32_t codepoint;
+} NamedKey;
+
+static inline bool fx_named_key(const char* name, uint64_t len, NamedKey* out) {
+    static const NamedKey TABLE[] = {
+        { "Esc", KEY_ESC, 0, 0 },
+        { "CR", KEY_ENTER, 0, 0 },
+        { "Tab", KEY_TAB, 0, 0 },
+        { "BS", KEY_BACKSPACE, 0, 0 },
+        { "Del", KEY_DELETE, 0, 0 },
+        { "Left", KEY_LEFT, 0, 0 },
+        { "Right", KEY_RIGHT, 0, 0 },
+        { "Up", KEY_UP, 0, 0 },
+        { "Down", KEY_DOWN, 0, 0 },
+        { "Home", KEY_HOME, 0, 0 },
+        { "End", KEY_END, 0, 0 },
+        { "PgUp", KEY_PAGE_UP, 0, 0 },
+        { "PgDn", KEY_PAGE_DOWN, 0, 0 },
+        { "F2", KEY_F2, 0, 0 },
+        { "lt", KEY_CODEPOINT, 0, '<' },
+        { "C-s", KEY_CODEPOINT, KEY_MOD_CTRL, 's' },
+        { "C-q", KEY_CODEPOINT, KEY_MOD_CTRL, 'q' },
+        { "A-;", KEY_CODEPOINT, KEY_MOD_ALT, ';' },
+        { "A-C", KEY_CODEPOINT, KEY_MOD_ALT, 'C' },
+    };
+    for (uint64_t i = 0; i < sizeof(TABLE) / sizeof(TABLE[0]); i += 1U) {
+        if (strlen(TABLE[i].name) == len && memcmp(TABLE[i].name, name, len) == 0) {
+            *out = TABLE[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Sends keys written as text; `<Name>` spells special keys (see fx_named_key). */
+static inline void keys(Fx* fx, const char* script) {
+    ByteSlice src = slice_from_cstr(script);
+    uint64_t pos = 0;
+    while (pos < src.len) {
+        if (src.ptr[pos] == '<' && pos + 1 < src.len) {
+            uint64_t close = pos + 1;
+            while (close < src.len && src.ptr[close] != '>') {
+                close += 1;
+            }
+            NamedKey named = { 0 };
+            const char* name = (const char*)src.ptr + pos + 1;
+            if (close < src.len && fx_named_key(name, close - pos - 1U, &named)) {
+                fx_key(fx, named.code, named.mods, named.codepoint);
+                pos = close + 1U;
+                continue;
+            }
+        }
+        TextToken tok = { 0 };
+        TEST_ASSERT(utf8_decode_next(src, pos, &tok));
+        fx_key(fx, KEY_CODEPOINT, 0, tok.codepoint);
+        pos += tok.byte_len;
+    }
+}
+
+static inline void fx_paste(Fx* fx, const char* text) {
+    fx_send(fx, (InputEvent){ .kind = INPUT_EVENT_PASTE_START });
+    fx_send(fx, (InputEvent){ .kind = INPUT_EVENT_PASTE_CHUNK, .data = slice_from_cstr(text) });
+    fx_send(fx, (InputEvent){ .kind = INPUT_EVENT_PASTE_END });
+}
+
+static inline void fx_set(Fx* fx, const Selection* sels, uint64_t count, uint64_t primary) {
+    sel_set_clear(&fx->ed.sel);
+    for (uint64_t i = 0; i < count; i += 1U) {
+        TEST_ASSERT(sel_set_push(&fx->ed.sel, sels[i]) == STATUS_OK);
+    }
+    fx->ed.sel.primary = primary;
+    TEST_ASSERT(sel_set_normalize(&fx->ed.sel) == STATUS_OK);
+    TEST_ASSERT(goal_cols_reset(&fx->ed.goals, count) == STATUS_OK);
+}
+
+#define FX_SET(fx, primary, ...) \
+    do { \
+        const Selection fx_sels_[] = { __VA_ARGS__ }; \
+        fx_set(fx, fx_sels_, sizeof(fx_sels_) / sizeof(Selection), primary); \
+    } while (0)
+
+static inline void fx_expect_text_at(uint32_t line, const Fx* fx, const char* expected) {
+    expect_text_at(line, &fx->ed.buf, expected);
+}
+
+#define FX_TEXT(fx, expected) fx_expect_text_at((uint32_t)__LINE__, fx, expected)
+
+#define FX_SELS(fx, ...) \
+    do { \
+        const Selection fx_want_[] = { __VA_ARGS__ }; \
+        expect_set_at( \
+            (uint32_t)__LINE__, &(fx)->ed.sel, fx_want_, sizeof(fx_want_) / sizeof(Selection) \
+        ); \
+    } while (0)
+
+static inline void fx_render(Fx* fx) {
+    arena_reset(&fx->frame);
+    TEST_ASSERT(render_editor(&fx->ed, &fx->grid, &fx->frame, &fx->cursor) == STATUS_OK);
+}
+
+static inline bool fx_cell_is(const Fx* fx, uint16_t row, uint16_t col, const char* expect) {
+    const Cell* cell = cell_grid_at(&fx->grid, row, col);
+    return slice_eq(cell_grid_cell_bytes(&fx->grid, cell), slice_from_cstr(expect));
+}
+
+static inline bool fx_row_starts_with(const Fx* fx, uint16_t row, const char* expect) {
+    ByteSlice want = slice_from_cstr(expect);
+    for (uint64_t i = 0; i < want.len; i += 1U) {
+        char one[2] = { (char)want.ptr[i], 0 };
+        if (!fx_cell_is(fx, row, u16_from_u64(i), one)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline bool fx_status_contains(const Fx* fx, const char* needle) {
+    uint8_t row[512];
+    uint64_t len = 0;
+    uint16_t last = (uint16_t)(fx->ed.rows - 1U);
+    for (uint16_t c = 0; c < fx->ed.cols; c += 1U) {
+        ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, last, c));
+        if (b.len == 1 && len < sizeof(row)) {
+            row[len] = b.ptr[0];
+            len += 1U;
+        }
+    }
+    ByteSlice hay = slice_from_parts(row, len);
+    ByteSlice want = slice_from_cstr(needle);
+    for (uint64_t i = 0; i + want.len <= hay.len; i += 1U) {
+        if (slice_eq(slice_sub(hay, i, i + want.len), want)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline bool fx_reg_is(const Fx* fx, RegId id, uint64_t index, const char* expect) {
+    if (index >= reg_count(&fx->ed.regs, id)) {
+        return false;
+    }
+    return slice_eq(reg_value(&fx->ed.regs, id, index), slice_from_cstr(expect));
+}
+
+static inline RegId fx_reg(char name) {
+    RegId id = REG_DEFAULT;
+    TEST_ASSERT(reg_from_char((uint32_t)name, &id));
+    return id;
+}
+
+static inline bool fx_message_is(const Fx* fx, const char* expect) {
+    return slice_eq(
+        slice_from_parts(fx->ed.message, fx->ed.message_len), slice_from_cstr(expect)
+    );
+}
