@@ -214,6 +214,13 @@ test_editor_insert = executable(
     include_directories: inc_src,
 )
 
+fuzz_editor = executable(
+    'fuzz_editor',
+    ['tests/fuzz/fuzz_editor.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test_editor_render = executable(
     'test_editor_render',
     ['tests/unit/test_editor_render.c'],
@@ -238,3 +245,4 @@ test('layout', test_layout)
 test('editor', test_editor)
 test('editor_insert', test_editor_insert)
 test('editor_render', test_editor_render)
+test('fuzz_editor', fuzz_editor)

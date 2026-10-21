@@ -1,0 +1,253 @@
+#include "buffer/buffer.h"
+#include "buffer/undo.h"
+#include "core/arena.h"
+#include "core/fs.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/editor.h"
+#include "editor/render.h"
+#include "selection/selection.h"
+#include "term/grid.h"
+#include "../unit/editor_test_util.h"
+#include "../unit/selection_test_util.h"
+#include "../unit/test_harness.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+constexpr uint32_t FUZZ_SEEDS = 16;
+constexpr uint32_t FUZZ_KEYS_PER_SEED = 1500;
+constexpr uint32_t UNDO_ALL_LIMIT = 100000;
+
+static const char* const TEXT_TOKENS[] = {
+    "a", "b", "foo", "bar_baz", " ", "  ", "\t", "\n", "\n", "\r\n", "\xC3\xA9", "\xE6\x97\xA5",
+    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9", "\xFF", "\xC3\x28", "(", ")", "[", "]", "{",
+    "}", "<", ">", "\"", "'", "`", ".", ",", "e\xCC\x81", "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8",
+};
+constexpr uint64_t TEXT_TOKEN_COUNT = sizeof(TEXT_TOKENS) / sizeof(TEXT_TOKENS[0]);
+
+static const char* const KEY_TOKENS[] = {
+    "h", "j", "k", "l", "h", "j", "k", "l", "w", "b", "e", "W", "B", "E", "f", "t", "F", "T", "x",
+    "x", "%", ";", ",", "C", "<A-C>", "<A-;>", "d", "d", "c", "y", "p", "P", "u", "U", "r", ">",
+    "<lt>", "v", "g", "m", "i", "a", "I", "A", "o", "O", "\"", "+", "<Esc>", "<Esc>", "<CR>",
+    "<Tab>", "<BS>", "<Del>", "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>", "<PgUp>",
+    "<PgDn>", "<F2>", "1", "2", "3", "0", "9", "a", "b", "c", "e", "g", "s", "w", "z", "(", ")",
+    "[", "]", "{", "}", "\"", "'", "`", " ", ".", "\xC3\xA9", "\xE6\x97\xA5", "\xCC\x81", "<C-s>",
+};
+constexpr uint64_t KEY_TOKEN_COUNT = sizeof(KEY_TOKENS) / sizeof(KEY_TOKENS[0]);
+
+static uint64_t splitmix64(uint64_t* state) {
+    uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
+    return bound == 0 ? 0 : splitmix64(rng) % bound;
+}
+
+static void random_text(uint64_t* rng, HeapBuf* out) {
+    uint64_t tokens = 1 + rng_range(rng, 50);
+    for (uint64_t i = 0; i < tokens; i += 1) {
+        ByteSlice s = slice_from_cstr(TEXT_TOKENS[rng_range(rng, TEXT_TOKEN_COUNT)]);
+        TEST_ASSERT(heap_buf_append(out, s.ptr, s.len) == STATUS_OK);
+    }
+    TEST_ASSERT(heap_buf_append(out, "", 1) == STATUS_OK);
+}
+
+static void read_all(const Buffer* buf, HeapBuf* out) {
+    TEST_ASSERT(heap_buf_resize(out, buffer_total_bytes(buf)) == STATUS_OK);
+    if (out->len > 0) {
+        TEST_ASSERT(buffer_read(buf, 0, out->len, out->data) == STATUS_OK);
+    }
+}
+
+static bool text_equals(const Buffer* buf, const HeapBuf* want) {
+    HeapBuf got = { 0 };
+    heap_buf_init(&got);
+    read_all(buf, &got);
+    bool same = got.len == want->len
+        && (got.len == 0 || memcmp(got.data, want->data, got.len) == 0);
+    heap_buf_destroy(&got);
+    return same;
+}
+
+static void check_editor(const Fx* fx) {
+    const Editor* ed = &fx->ed;
+    uint64_t total = buffer_total_bytes(&ed->buf);
+    TEST_ASSERT(sel_set_count(&ed->sel) >= 1);
+    TEST_ASSERT(sel_set_is_normalized(&ed->sel));
+    TEST_ASSERT(ed->sel.primary < sel_set_count(&ed->sel));
+    for (uint64_t i = 0; i < sel_set_count(&ed->sel); i += 1) {
+        Selection s = sel_set_items(&ed->sel)[i];
+        TEST_ASSERT(s.anchor <= total && s.head <= total);
+    }
+    TEST_ASSERT(ed->goals.cols.len % (uint64_t)sizeof(uint32_t) == 0);
+    TEST_ASSERT((ed->mode == MODE_INSERT) || !ed->group_open);
+    TEST_ASSERT(ed->count <= EDITOR_COUNT_MAX);
+    TEST_ASSERT(ed->pending_len <= EDITOR_PENDING_CAP);
+}
+
+typedef struct {
+    HeapBuf text;
+    SelectionSet sel;
+    uint32_t groups;
+    bool armed;
+} Snapshot;
+
+static void snapshot_take(Snapshot* snap, const Fx* fx) {
+    heap_buf_init(&snap->text);
+    sel_set_init(&snap->sel);
+    snap->armed = false;
+    const Editor* ed = &fx->ed;
+    if (ed->mode == MODE_INSERT || ed->pending != PENDING_NONE || ed->count != 0
+        || ed->reg_char != 0 || ed->group_open) {
+        return;
+    }
+    read_all(&ed->buf, &snap->text);
+    TEST_ASSERT(sel_set_clone(&ed->sel, &snap->sel) == STATUS_OK);
+    snap->groups = ed->buf.undo.group_count;
+    snap->armed = true;
+}
+
+static void snapshot_release(Snapshot* snap) {
+    heap_buf_destroy(&snap->text);
+    sel_set_destroy(&snap->sel);
+}
+
+static void roundtrip_check(Fx* fx, const Snapshot* before) {
+    HeapBuf after_text = { 0 };
+    SelectionSet after_sel = { 0 };
+    heap_buf_init(&after_text);
+    sel_set_init(&after_sel);
+    read_all(&fx->ed.buf, &after_text);
+    TEST_ASSERT(sel_set_clone(&fx->ed.sel, &after_sel) == STATUS_OK);
+
+    keys(fx, "u");
+    TEST_ASSERT(text_equals(&fx->ed.buf, &before->text));
+    TEST_ASSERT(sel_set_equal(&fx->ed.sel, &before->sel));
+    check_editor(fx);
+    keys(fx, "U");
+    TEST_ASSERT(text_equals(&fx->ed.buf, &after_text));
+    TEST_ASSERT(sel_set_equal(&fx->ed.sel, &after_sel));
+    check_editor(fx);
+
+    heap_buf_destroy(&after_text);
+    sel_set_destroy(&after_sel);
+}
+
+static void send_random_key(Fx* fx, uint64_t* rng) {
+    if (rng_range(rng, 40) == 0) {
+        HeapBuf pasted = { 0 };
+        heap_buf_init(&pasted);
+        random_text(rng, &pasted);
+        fx_paste(fx, (const char*)pasted.data);
+        heap_buf_destroy(&pasted);
+        return;
+    }
+    if (fx->ed.mode == MODE_INSERT && rng_range(rng, 4) == 0) {
+        keys(fx, "<Esc>");
+        return;
+    }
+    keys(fx, KEY_TOKENS[rng_range(rng, KEY_TOKEN_COUNT)]);
+}
+
+static void open_fixture(Fx* fx, const HeapBuf* text, const HeapBuf* path, uint16_t cols) {
+    FILE* f = fopen((const char*)path->data, "wb");
+    TEST_ASSERT(f != nullptr);
+    TEST_ASSERT(fwrite(text->data, 1, (size_t)text->len - 1U, f) == (size_t)text->len - 1U);
+    TEST_ASSERT(fclose(f) == 0);
+    *fx = (Fx){ .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_init(&fx->frame, 1U << 16) == STATUS_OK);
+    ByteSlice path_s = slice_from_parts(path->data, path->len - 1U);
+    TEST_ASSERT(editor_open(&fx->ed, &fx->frame, path_s, 6, cols) == STATUS_OK);
+    TEST_ASSERT(cell_grid_init(&fx->grid, 6, cols) == STATUS_OK);
+}
+
+static void run_seed(uint64_t seed, const HeapBuf* path) {
+    uint64_t rng = seed * 0x2545F4914F6CDD1DULL + 1U;
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    random_text(&rng, &text);
+    Fx fx = { 0 };
+    open_fixture(&fx, &text, path, (uint16_t)(8 + rng_range(&rng, 30)));
+    fx.ed.cfg.show_line_numbers = rng_range(&rng, 2) == 0;
+    fx.ed.cfg.wordwrap = rng_range(&rng, 2) == 0;
+    fx.ed.expandtab = rng_range(&rng, 3) != 0;
+    UndoId base = fx.ed.buf.undo.current;
+    TEST_ASSERT(undo_id_eq(base, fx.ed.buf.undo.root));
+    HeapBuf base_text = { 0 };
+    heap_buf_init(&base_text);
+    read_all(&fx.ed.buf, &base_text);
+
+    for (uint32_t step = 0; step < FUZZ_KEYS_PER_SEED; step += 1) {
+        Snapshot snap = { 0 };
+        snapshot_take(&snap, &fx);
+        fx.now += 1U + rng_range(&rng, 300U * 1000000ULL);
+        send_random_key(&fx, &rng);
+        check_editor(&fx);
+        if (snap.armed && fx.ed.buf.undo.group_count == snap.groups + 1U
+            && fx.ed.mode != MODE_INSERT && !fx.ed.group_open) {
+            roundtrip_check(&fx, &snap);
+        }
+        snapshot_release(&snap);
+        if (step % 5 == 0) {
+            fx_render(&fx);
+            if (fx.cursor.visible) {
+                TEST_ASSERT(fx.cursor.row < 5 && fx.cursor.col < fx.ed.cols);
+            }
+        }
+        if (step % 61 == 0) {
+            TEST_ASSERT(editor_tick(&fx.ed, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
+            check_editor(&fx);
+        }
+        editor_clear_output(&fx.ed);
+    }
+
+    keys(&fx, "<Esc><Esc><Esc>");
+    if (fx.ed.mode == MODE_INSERT) {
+        keys(&fx, "<Esc>");
+    }
+    TEST_ASSERT(fx.ed.mode != MODE_INSERT && !fx.ed.group_open);
+    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(&fx.ed.buf.undo); i += 1U) {
+        keys(&fx, "u");
+        check_editor(&fx);
+    }
+    TEST_ASSERT(undo_id_eq(fx.ed.buf.undo.current, base));
+    TEST_ASSERT(text_equals(&fx.ed.buf, &base_text));
+    heap_buf_destroy(&base_text);
+    heap_buf_destroy(&text);
+    fx_destroy(&fx);
+}
+
+static ExecStatus make_path(HeapBuf* path, const HeapBuf* dir) {
+    ExecStatus st = heap_buf_append(path, dir->data, dir->len);
+    if (st == STATUS_OK) {
+        st = heap_buf_append(path, "/fuzz.txt", 10);
+    }
+    return st;
+}
+
+int main(void) {
+    Arena scratch = { 0 };
+    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    HeapBuf dir = { 0 };
+    HeapBuf path = { 0 };
+    heap_buf_init(&dir);
+    heap_buf_init(&path);
+    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(make_path(&path, &dir) == STATUS_OK);
+    for (uint32_t seed = 1; seed <= FUZZ_SEEDS; seed += 1) {
+        run_seed(seed, &path);
+    }
+    (void)fs_unlink(&scratch, slice_from_parts(path.data, path.len - 1U));
+    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    heap_buf_destroy(&path);
+    heap_buf_destroy(&dir);
+    arena_destroy(&scratch);
+    fprintf(stdout, "Ran %u seeds x %u keys successfully.\n", FUZZ_SEEDS, FUZZ_KEYS_PER_SEED);
+    return 0;
+}
