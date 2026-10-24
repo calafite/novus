@@ -1,0 +1,1084 @@
+#include "editor/workspace.h"
+
+#include "buffer/buffer.h"
+#include "buffer/change.h"
+#include "buffer/undo.h"
+#include "core/arena.h"
+#include "core/fs.h"
+#include "core/mem.h"
+#include "core/slab.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/keymap.h"
+#include "editor/registers.h"
+#include "editor/theme.h"
+#include "selection/geometry.h"
+#include "selection/motion.h"
+#include "selection/selection.h"
+#include "term/layout.h"
+#include "text/width.h"
+
+#include <assert.h>
+#include <stdint.h>
+
+constexpr uint64_t WS_MMAP_THRESHOLD = 256ULL * 1024ULL;
+constexpr uint32_t WS_INITIAL_POOL_CAP = 8;
+
+static BufferSlot* slot_at(Workspace* ws, BufferId id) {
+    return slab_get(&ws->buffers, id.raw);
+}
+
+static const BufferSlot* slot_at_const(const Workspace* ws, BufferId id) {
+    return slab_get_const(&ws->buffers, id.raw);
+}
+
+static SplitNode* node_at(Workspace* ws, SplitId id) {
+    return slab_get(&ws->splits, id.raw);
+}
+
+static const SplitNode* node_at_const(const Workspace* ws, SplitId id) {
+    return slab_get_const(&ws->splits, id.raw);
+}
+
+BufferSlot* ws_buffer(Workspace* ws, BufferId id) {
+    assert(ws != nullptr);
+    return slot_at(ws, id);
+}
+
+const BufferSlot* ws_buffer_const(const Workspace* ws, BufferId id) {
+    assert(ws != nullptr);
+    return slot_at_const(ws, id);
+}
+
+View* ws_view(Workspace* ws, ViewId id) {
+    assert(ws != nullptr);
+    return slab_get(&ws->views, id.raw);
+}
+
+const View* ws_view_const(const Workspace* ws, ViewId id) {
+    assert(ws != nullptr);
+    return slab_get_const(&ws->views, id.raw);
+}
+
+SplitNode* ws_split_node(Workspace* ws, SplitId id) {
+    assert(ws != nullptr);
+    return node_at(ws, id);
+}
+
+const SplitNode* ws_split_node_const(const Workspace* ws, SplitId id) {
+    assert(ws != nullptr);
+    return node_at_const(ws, id);
+}
+
+View* ws_focused_view(Workspace* ws) {
+    return ws_view(ws, ws->focus);
+}
+
+const View* ws_focused_view_const(const Workspace* ws) {
+    return ws_view_const(ws, ws->focus);
+}
+
+BufferSlot* ws_focused_buffer(Workspace* ws) {
+    return slot_at(ws, ws_focused_view(ws)->buffer);
+}
+
+const BufferSlot* ws_focused_buffer_const(const Workspace* ws) {
+    return slot_at_const(ws, ws_focused_view_const(ws)->buffer);
+}
+
+static uint32_t pool_next_live(const SlabPool* pool, uint32_t after) {
+    for (uint32_t i = after + 1U; i < pool->bump_end; i += 1U) {
+        if (slab_is_live(pool, i)) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+static uint32_t pool_prev_live(const SlabPool* pool, uint32_t before) {
+    for (uint32_t i = before; i > 1U; i -= 1U) {
+        if (slab_is_live(pool, i - 1U)) {
+            return i - 1U;
+        }
+    }
+    return 0;
+}
+
+static uint32_t pool_last_live(const SlabPool* pool) {
+    return pool_prev_live(pool, pool->bump_end);
+}
+
+void ws_set_message(Workspace* ws, const char* text) {
+    ByteSlice src = slice_from_cstr(text);
+    uint64_t len = min_u64(src.len, (uint64_t)EDITOR_MESSAGE_CAP);
+    core_memcpy(ws->message, src.ptr, len);
+    ws->message_len = u16_from_u64(len);
+}
+
+void ws_reset_command_state(Workspace* ws) {
+    ws->count = 0;
+    ws->reg = REG_DEFAULT;
+    ws->reg_char = 0;
+    ws->pending = PENDING_NONE;
+    ws->pending_len = 0;
+}
+
+ByteSlice ws_output(const Workspace* ws) {
+    return slice_from_parts(ws->output.data, ws->output.len);
+}
+
+void ws_clear_output(Workspace* ws) {
+    ws->output.len = 0;
+}
+
+static uint16_t clamp_u16(uint32_t value) {
+    return u16_from_u32(min_u32(value, UINT16_MAX));
+}
+
+static ViewRect rect_zero_at(ViewRect rect) {
+    return (ViewRect){ .x = rect.x, .y = rect.y, .w = 0, .h = 0 };
+}
+
+static SplitId first_leaf_from(const Workspace* ws, SplitId id) {
+    SplitId cur = id;
+    while (node_at_const(ws, cur)->kind != SPLIT_LEAF) {
+        cur = node_at_const(ws, cur)->first;
+    }
+    return cur;
+}
+
+static SplitId preorder_next(const Workspace* ws, SplitId id) {
+    const SplitNode* node = node_at_const(ws, id);
+    if (node->kind != SPLIT_LEAF) {
+        return node->first;
+    }
+    SplitId cur = id;
+    while (!split_id_eq(cur, ws->root)) {
+        SplitId parent = node_at_const(ws, cur)->parent;
+        if (split_id_eq(node_at_const(ws, parent)->first, cur)) {
+            return node_at_const(ws, parent)->second;
+        }
+        cur = parent;
+    }
+    return SPLIT_NULL;
+}
+
+static SplitId next_leaf(const Workspace* ws, SplitId id) {
+    SplitId cur = preorder_next(ws, id);
+    while (!split_id_is_null(cur) && node_at_const(ws, cur)->kind != SPLIT_LEAF) {
+        cur = preorder_next(ws, cur);
+    }
+    return cur;
+}
+
+static void measure_node(Workspace* ws, SplitNode* node) {
+    if (node->kind == SPLIT_LEAF) {
+        node->min_w = WS_MIN_VIEW_COLS;
+        node->min_h = WS_MIN_VIEW_ROWS;
+        node->has_focus = view_id_eq(node->view, ws->focus);
+        return;
+    }
+    const SplitNode* a = node_at_const(ws, node->first);
+    const SplitNode* b = node_at_const(ws, node->second);
+    node->has_focus = a->has_focus || b->has_focus;
+    if (node->kind == SPLIT_VERTICAL) {
+        node->min_w = clamp_u16((uint32_t)a->min_w + 1U + b->min_w);
+        node->min_h = (uint16_t)max_u32(a->min_h, b->min_h);
+    } else {
+        node->min_w = (uint16_t)max_u32(a->min_w, b->min_w);
+        node->min_h = clamp_u16((uint32_t)a->min_h + b->min_h);
+    }
+}
+
+static void measure_tree(Workspace* ws) {
+    SplitId cur = first_leaf_from(ws, ws->root);
+    for (;;) {
+        SplitNode* node = node_at(ws, cur);
+        measure_node(ws, node);
+        if (split_id_eq(cur, ws->root)) {
+            return;
+        }
+        SplitId parent = node->parent;
+        if (split_id_eq(node_at_const(ws, parent)->first, cur)) {
+            cur = first_leaf_from(ws, node_at_const(ws, parent)->second);
+        } else {
+            cur = parent;
+        }
+    }
+}
+
+static void place_vertical(SplitNode* node, SplitNode* a, SplitNode* b) {
+    ViewRect r = node->rect;
+    node->has_border = false;
+    if ((uint32_t)r.w >= (uint32_t)a->min_w + 1U + b->min_w) {
+        uint32_t avail = (uint32_t)r.w - 1U;
+        uint32_t first_w = (avail * node->ratio) / WS_RATIO_DEN;
+        first_w = max_u32(first_w, a->min_w);
+        first_w = min_u32(first_w, avail - b->min_w);
+        a->rect = (ViewRect){ .x = r.x, .y = r.y, .w = u16_from_u32(first_w), .h = r.h };
+        b->rect = (ViewRect){
+            .x = u16_from_u32((uint32_t)r.x + first_w + 1U),
+            .y = r.y,
+            .w = u16_from_u32(avail - first_w),
+            .h = r.h,
+        };
+        node->has_border = true;
+        node->border_x = u16_from_u32((uint32_t)r.x + first_w);
+        return;
+    }
+    bool second_wins = b->has_focus && !a->has_focus;
+    a->rect = second_wins ? rect_zero_at(r) : r;
+    b->rect = second_wins ? r : rect_zero_at(r);
+}
+
+static void place_horizontal(SplitNode* node, SplitNode* a, SplitNode* b) {
+    ViewRect r = node->rect;
+    node->has_border = false;
+    if ((uint32_t)r.h >= (uint32_t)a->min_h + b->min_h) {
+        uint32_t first_h = ((uint32_t)r.h * node->ratio) / WS_RATIO_DEN;
+        first_h = max_u32(first_h, a->min_h);
+        first_h = min_u32(first_h, (uint32_t)r.h - b->min_h);
+        a->rect = (ViewRect){ .x = r.x, .y = r.y, .w = r.w, .h = u16_from_u32(first_h) };
+        b->rect = (ViewRect){
+            .x = r.x,
+            .y = u16_from_u32((uint32_t)r.y + first_h),
+            .w = r.w,
+            .h = u16_from_u32((uint32_t)r.h - first_h),
+        };
+        return;
+    }
+    bool second_wins = b->has_focus && !a->has_focus;
+    a->rect = second_wins ? rect_zero_at(r) : r;
+    b->rect = second_wins ? r : rect_zero_at(r);
+}
+
+static void place_node(Workspace* ws, SplitNode* node) {
+    if (node->kind == SPLIT_LEAF) {
+        ws_view(ws, node->view)->rect = node->rect;
+        return;
+    }
+    SplitNode* a = node_at(ws, node->first);
+    SplitNode* b = node_at(ws, node->second);
+    if (node->rect.w == 0 || node->rect.h == 0) {
+        node->has_border = false;
+        a->rect = rect_zero_at(node->rect);
+        b->rect = rect_zero_at(node->rect);
+        return;
+    }
+    if (node->kind == SPLIT_VERTICAL) {
+        place_vertical(node, a, b);
+    } else {
+        place_horizontal(node, a, b);
+    }
+}
+
+void ws_relayout(Workspace* ws) {
+    assert(ws != nullptr);
+    measure_tree(ws);
+    uint16_t area_h = ws->rows > ws->reserved_rows
+        ? u16_from_u32((uint32_t)ws->rows - ws->reserved_rows)
+        : 0U;
+    node_at(ws, ws->root)->rect = (ViewRect){ .x = 0, .y = 0, .w = ws->cols, .h = area_h };
+    SplitId cur = ws->root;
+    while (!split_id_is_null(cur)) {
+        place_node(ws, node_at(ws, cur));
+        cur = preorder_next(ws, cur);
+    }
+}
+
+ViewRect ws_view_text_rect(const View* view) {
+    assert(view != nullptr);
+    return (ViewRect){
+        .x = view->rect.x,
+        .y = view->rect.y,
+        .w = view->rect.w,
+        .h = view->rect.h > 0 ? u16_from_u32((uint32_t)view->rect.h - 1U) : 0U,
+    };
+}
+
+bool ws_view_visible(const View* view) {
+    assert(view != nullptr);
+    return view->rect.w > 0 && view->rect.h > 0;
+}
+
+static void invalidate_all_caches(Workspace* ws) {
+    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
+        View* view = slab_get(&ws->views, i);
+        layout_cache_invalidate_all(&view->cache);
+    }
+}
+
+void ws_resize(Workspace* ws, uint16_t rows, uint16_t cols) {
+    assert(ws != nullptr);
+    ws->rows = rows;
+    ws->cols = cols;
+    invalidate_all_caches(ws);
+    ws_relayout(ws);
+}
+
+void ws_set_reserved_rows(Workspace* ws, uint16_t reserved_rows) {
+    assert(ws != nullptr);
+    ws->reserved_rows = reserved_rows;
+    invalidate_all_caches(ws);
+    ws_relayout(ws);
+}
+
+void ws_set_width_mode(Workspace* ws, WidthMode mode) {
+    assert(ws != nullptr);
+    ws->options.layout.width_mode = mode;
+    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
+        View* view = slab_get(&ws->views, i);
+        view->cfg.width_mode = mode;
+        layout_cache_invalidate_all(&view->cache);
+    }
+}
+
+static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
+    uint32_t idx = 0;
+    ExecStatus st = slab_alloc(&ws->buffers, &idx);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    heap_buf_init(&slot_at(ws, (BufferId){ .raw = idx })->real_path);
+    *out = (BufferId){ .raw = idx };
+    return STATUS_OK;
+}
+
+static void slot_release_uninit(Workspace* ws, BufferId id) {
+    heap_buf_destroy(&slot_at(ws, id)->real_path);
+    slab_free(&ws->buffers, id.raw);
+}
+
+static void slot_destroy(Workspace* ws, BufferId id) {
+    BufferSlot* slot = slot_at(ws, id);
+    buffer_destroy(&slot->buf);
+    heap_buf_destroy(&slot->real_path);
+    slab_free(&ws->buffers, id.raw);
+}
+
+static ExecStatus resolve_real_path(Arena* scratch, ByteSlice path, HeapBuf* out) {
+    ExecStatus st = fs_resolve_target_path(scratch, path, out);
+    if (st == STATUS_OK) {
+        return st;
+    }
+    out->len = 0;
+    return heap_buf_append(out, path.ptr, path.len);
+}
+
+[[nodiscard]] ExecStatus ws_new_scratch(Workspace* ws, BufferId* out) {
+    assert(ws != nullptr);
+    assert(out != nullptr);
+    BufferId id = BUFFER_NULL;
+    ExecStatus st = slot_alloc(ws, &id);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = buffer_init_empty(&slot_at(ws, id)->buf);
+    if (st != STATUS_OK) {
+        slot_release_uninit(ws, id);
+        return st;
+    }
+    *out = id;
+    return STATUS_OK;
+}
+
+uint32_t ws_buffer_count(const Workspace* ws) {
+    assert(ws != nullptr);
+    return ws->buffers.live_count;
+}
+
+BufferId ws_buffer_next_id(const Workspace* ws, BufferId after) {
+    assert(ws != nullptr);
+    return (BufferId){ .raw = pool_next_live(&ws->buffers, after.raw) };
+}
+
+BufferId ws_buffer_cycle(const Workspace* ws, BufferId from, bool forward) {
+    assert(ws != nullptr);
+    uint32_t next = forward ? pool_next_live(&ws->buffers, from.raw)
+                            : pool_prev_live(&ws->buffers, from.raw);
+    if (next == 0) {
+        next = forward ? pool_next_live(&ws->buffers, 0) : pool_last_live(&ws->buffers);
+    }
+    return (BufferId){ .raw = next };
+}
+
+BufferId ws_buffer_find_path(const Workspace* ws, ByteSlice real_path) {
+    assert(ws != nullptr);
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        const HeapBuf* have = &slot_at_const(ws, id)->real_path;
+        if (have->len > 0 && slice_eq(slice_from_parts(have->data, have->len), real_path)) {
+            return id;
+        }
+    }
+    return BUFFER_NULL;
+}
+
+bool ws_buffer_dirty(const Workspace* ws, BufferId id) {
+    const BufferSlot* slot = slot_at_const(ws, id);
+    if (slot->group_open && change_set_count(&slot->buf.open_changes) > 0) {
+        return true;
+    }
+    return !undo_id_eq(slot->buf.undo.current, slot->buf.saved_undo_id);
+}
+
+bool ws_focused_dirty(const Workspace* ws) {
+    return ws_buffer_dirty(ws, ws_focused_view_const(ws)->buffer);
+}
+
+uint32_t ws_dirty_count(const Workspace* ws) {
+    uint32_t dirty = 0;
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        if (ws_buffer_dirty(ws, id)) {
+            dirty += 1U;
+        }
+    }
+    return dirty;
+}
+
+[[nodiscard]] ExecStatus ws_open_file(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice path,
+    BufferId* out
+) {
+    assert(ws != nullptr);
+    assert(out != nullptr);
+    if (path.len == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    ExecStatus st = resolve_real_path(scratch, path, &real);
+    if (st != STATUS_OK) {
+        heap_buf_destroy(&real);
+        return st;
+    }
+    BufferId found = ws_buffer_find_path(ws, slice_from_parts(real.data, real.len));
+    if (!buffer_id_is_null(found)) {
+        heap_buf_destroy(&real);
+        *out = found;
+        return STATUS_OK;
+    }
+    BufferId id = BUFFER_NULL;
+    st = slot_alloc(ws, &id);
+    if (st == STATUS_OK) {
+        st = buffer_open_file(&slot_at(ws, id)->buf, scratch, path, WS_MMAP_THRESHOLD);
+        if (st != STATUS_OK) {
+            slot_release_uninit(ws, id);
+        }
+    }
+    if (st != STATUS_OK) {
+        heap_buf_destroy(&real);
+        return st;
+    }
+    heap_buf_destroy(&slot_at(ws, id)->real_path);
+    slot_at(ws, id)->real_path = real;
+    *out = id;
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus ws_save_buffer(
+    Workspace* ws,
+    BufferId id,
+    Arena* scratch,
+    ByteSlice override_path,
+    bool force
+) {
+    assert(ws != nullptr);
+    BufferSlot* slot = slot_at(ws, id);
+    ExecStatus st = buffer_save(&slot->buf, scratch, override_path, force);
+    if (st != STATUS_OK || override_path.len == 0) {
+        return st;
+    }
+    return resolve_real_path(scratch, override_path, &slot->real_path);
+}
+
+static void view_teardown(View* view) {
+    sel_set_destroy(&view->sel);
+    goal_cols_destroy(&view->goals);
+    layout_cache_destroy(&view->cache);
+}
+
+static ExecStatus fresh_selection(const Buffer* buf, SelectionSet* out) {
+    sel_set_init(out);
+    ExecStatus st = sel_set_push(out, sel_point(0));
+    if (st == STATUS_OK) {
+        st = sel_collapse_to_cursor(buf, out);
+    }
+    if (st != STATUS_OK) {
+        sel_set_destroy(out);
+    }
+    return st;
+}
+
+static ExecStatus view_init_fresh(Workspace* ws, View* view, BufferId buffer) {
+    *view = (View){ .buffer = buffer, .cfg = ws->options.layout };
+    goal_cols_init(&view->goals);
+    layout_cache_init(&view->cache);
+    ExecStatus st = fresh_selection(&slot_at(ws, buffer)->buf, &view->sel);
+    if (st == STATUS_OK) {
+        st = goal_cols_reset(&view->goals, 1);
+    }
+    if (st != STATUS_OK) {
+        view_teardown(view);
+    }
+    return st;
+}
+
+static ExecStatus view_init_copy(View* view, const View* src) {
+    *view = (View){ .buffer = src->buffer, .cfg = src->cfg, .anchor = src->anchor };
+    sel_set_init(&view->sel);
+    goal_cols_init(&view->goals);
+    layout_cache_init(&view->cache);
+    ExecStatus st = sel_set_clone(&src->sel, &view->sel);
+    if (st == STATUS_OK) {
+        st = goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+    }
+    if (st != STATUS_OK) {
+        view_teardown(view);
+    }
+    return st;
+}
+
+uint32_t ws_view_count(const Workspace* ws) {
+    assert(ws != nullptr);
+    return ws->views.live_count;
+}
+
+ViewId ws_view_next_id(const Workspace* ws, ViewId after) {
+    assert(ws != nullptr);
+    return (ViewId){ .raw = pool_next_live(&ws->views, after.raw) };
+}
+
+ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
+    assert(ws != nullptr);
+    SplitId leaf = ws_view_const(ws, from)->leaf;
+    SplitId next = SPLIT_NULL;
+    if (forward) {
+        next = next_leaf(ws, leaf);
+        if (split_id_is_null(next)) {
+            next = first_leaf_from(ws, ws->root);
+        }
+        return node_at_const(ws, next)->view;
+    }
+    SplitId last = leaf;
+    for (SplitId it = next_leaf(ws, leaf); !split_id_is_null(it); it = next_leaf(ws, it)) {
+        last = it;
+    }
+    SplitId prev = SPLIT_NULL;
+    SplitId cur = first_leaf_from(ws, ws->root);
+    while (!split_id_eq(cur, leaf)) {
+        prev = cur;
+        cur = next_leaf(ws, cur);
+    }
+    next = split_id_is_null(prev) ? last : prev;
+    return node_at_const(ws, next)->view;
+}
+
+[[nodiscard]] ExecStatus ws_set_view_buffer(Workspace* ws, ViewId view, BufferId buffer) {
+    assert(ws != nullptr);
+    assert(!slot_at(ws, ws_view(ws, view)->buffer)->group_open);
+    SelectionSet fresh = { 0 };
+    GoalCols goals = { 0 };
+    goal_cols_init(&goals);
+    ExecStatus st = fresh_selection(&slot_at(ws, buffer)->buf, &fresh);
+    if (st == STATUS_OK) {
+        st = goal_cols_reset(&goals, 1);
+    }
+    if (st != STATUS_OK) {
+        sel_set_destroy(&fresh);
+        goal_cols_destroy(&goals);
+        return st;
+    }
+    View* v = ws_view(ws, view);
+    sel_set_destroy(&v->sel);
+    goal_cols_destroy(&v->goals);
+    v->sel = fresh;
+    v->goals = goals;
+    v->buffer = buffer;
+    v->anchor = (ScrollAnchor){ 0 };
+    layout_cache_invalidate_all(&v->cache);
+    if (view_id_eq(view, ws->focus)) {
+        ws_reset_command_state(ws);
+    }
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus ws_close_buffer(Workspace* ws, BufferId id, bool force) {
+    assert(ws != nullptr);
+    assert(!slot_at(ws, id)->group_open);
+    if (!force && ws_buffer_dirty(ws, id)) {
+        return STATUS_ERR_BUSY;
+    }
+    BufferId repl = ws_buffer_cycle(ws, id, true);
+    if (buffer_id_eq(repl, id)) {
+        ExecStatus st = ws_new_scratch(ws, &repl);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
+         v = ws_view_next_id(ws, v)) {
+        if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
+            ExecStatus st = ws_set_view_buffer(ws, v, repl);
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+    }
+    slot_destroy(ws, id);
+    return STATUS_OK;
+}
+
+static ExecStatus alloc_node(Workspace* ws, SplitId* out) {
+    uint32_t idx = 0;
+    ExecStatus st = slab_alloc(&ws->splits, &idx);
+    if (st == STATUS_OK) {
+        *out = (SplitId){ .raw = idx };
+    }
+    return st;
+}
+
+static void replace_child(Workspace* ws, SplitId parent, SplitId old_child, SplitId new_child) {
+    if (split_id_is_null(parent)) {
+        ws->root = new_child;
+        return;
+    }
+    SplitNode* p = node_at(ws, parent);
+    if (split_id_eq(p->first, old_child)) {
+        p->first = new_child;
+    } else {
+        p->second = new_child;
+    }
+}
+
+[[nodiscard]] ExecStatus ws_split(
+    Workspace* ws,
+    ViewId view,
+    SplitKind kind,
+    BufferId buffer,
+    ViewId* out_view
+) {
+    assert(ws != nullptr);
+    assert(kind != SPLIT_LEAF);
+    uint32_t new_view_idx = 0;
+    SplitId inner = SPLIT_NULL;
+    SplitId leaf = SPLIT_NULL;
+    ExecStatus st = slab_alloc(&ws->views, &new_view_idx);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = alloc_node(ws, &inner);
+    if (st == STATUS_OK) {
+        st = alloc_node(ws, &leaf);
+        if (st != STATUS_OK) {
+            slab_free(&ws->splits, inner.raw);
+        }
+    }
+    if (st != STATUS_OK) {
+        slab_free(&ws->views, new_view_idx);
+        return st;
+    }
+    ViewId new_id = { .raw = new_view_idx };
+    View* src = ws_view(ws, view);
+    View* dst = ws_view(ws, new_id);
+    if (buffer_id_is_null(buffer) || buffer_id_eq(buffer, src->buffer)) {
+        st = view_init_copy(dst, src);
+    } else {
+        LayoutConfig cfg = src->cfg;
+        st = view_init_fresh(ws, dst, buffer);
+        if (st == STATUS_OK) {
+            dst->cfg = cfg;
+        }
+    }
+    if (st != STATUS_OK) {
+        slab_free(&ws->views, new_view_idx);
+        slab_free(&ws->splits, inner.raw);
+        slab_free(&ws->splits, leaf.raw);
+        return st;
+    }
+    SplitId old_leaf = src->leaf;
+    SplitId parent = node_at(ws, old_leaf)->parent;
+    *node_at(ws, inner) = (SplitNode){
+        .kind = kind,
+        .ratio = WS_RATIO_HALF,
+        .parent = parent,
+        .first = old_leaf,
+        .second = leaf,
+    };
+    *node_at(ws, leaf) = (SplitNode){ .kind = SPLIT_LEAF, .parent = inner, .view = new_id };
+    replace_child(ws, parent, old_leaf, inner);
+    node_at(ws, old_leaf)->parent = inner;
+    dst->leaf = leaf;
+    if (out_view != nullptr) {
+        *out_view = new_id;
+    }
+    ws->focus = new_id;
+    ws_reset_command_state(ws);
+    ws_relayout(ws);
+    return STATUS_OK;
+}
+
+static void drop_view(Workspace* ws, ViewId view) {
+    view_teardown(ws_view(ws, view));
+    slab_free(&ws->views, view.raw);
+}
+
+[[nodiscard]] ExecStatus ws_close_view(Workspace* ws, ViewId view) {
+    assert(ws != nullptr);
+    assert(!slot_at(ws, ws_view(ws, view)->buffer)->group_open);
+    SplitId leaf = ws_view(ws, view)->leaf;
+    SplitId parent = node_at(ws, leaf)->parent;
+    if (split_id_is_null(parent)) {
+        return STATUS_ERR_BUSY;
+    }
+    const SplitNode* p = node_at_const(ws, parent);
+    SplitId sibling = split_id_eq(p->first, leaf) ? p->second : p->first;
+    SplitId grand = p->parent;
+    replace_child(ws, grand, parent, sibling);
+    node_at(ws, sibling)->parent = grand;
+    slab_free(&ws->splits, leaf.raw);
+    slab_free(&ws->splits, parent.raw);
+    drop_view(ws, view);
+    if (view_id_eq(ws->focus, view)) {
+        ws->focus = node_at_const(ws, first_leaf_from(ws, sibling))->view;
+        ws_reset_command_state(ws);
+    }
+    ws_relayout(ws);
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus ws_only(Workspace* ws, ViewId keep) {
+    assert(ws != nullptr);
+    assert(!slot_at(ws, ws_focused_view(ws)->buffer)->group_open);
+    SplitId keep_leaf = ws_view(ws, keep)->leaf;
+    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
+        if (i != keep.raw) {
+            drop_view(ws, (ViewId){ .raw = i });
+        }
+    }
+    for (uint32_t i = pool_next_live(&ws->splits, 0); i != 0; i = pool_next_live(&ws->splits, i)) {
+        if (i != keep_leaf.raw) {
+            slab_free(&ws->splits, i);
+        }
+    }
+    node_at(ws, keep_leaf)->parent = SPLIT_NULL;
+    ws->root = keep_leaf;
+    if (!view_id_eq(ws->focus, keep)) {
+        ws->focus = keep;
+        ws_reset_command_state(ws);
+    }
+    ws_relayout(ws);
+    return STATUS_OK;
+}
+
+void ws_focus_view(Workspace* ws, ViewId view) {
+    assert(ws != nullptr);
+    assert(slab_is_live(&ws->views, view.raw));
+    assert(!slot_at(ws, ws_focused_view(ws)->buffer)->group_open);
+    ws->focus = view;
+    ws_reset_command_state(ws);
+    ws_relayout(ws);
+}
+
+void ws_focus_cycle(Workspace* ws, bool forward) {
+    ws_focus_view(ws, ws_view_cycle(ws, ws->focus, forward));
+}
+
+static uint32_t span_overlap(uint32_t a_start, uint32_t a_len, uint32_t b_start, uint32_t b_len) {
+    uint32_t lo = max_u32(a_start, b_start);
+    uint32_t hi = min_u32(a_start + a_len, b_start + b_len);
+    return hi > lo ? hi - lo : 0U;
+}
+
+typedef struct {
+    bool beyond;
+    uint32_t distance;
+    uint32_t overlap;
+    uint32_t position;
+} Candidate;
+
+static Candidate candidate_for(FocusDir dir, ViewRect from, ViewRect to) {
+    uint32_t from_end_x = (uint32_t)from.x + from.w;
+    uint32_t from_end_y = (uint32_t)from.y + from.h;
+    uint32_t to_end_x = (uint32_t)to.x + to.w;
+    uint32_t to_end_y = (uint32_t)to.y + to.h;
+    switch (dir) {
+    case FOCUS_LEFT:
+        return (Candidate){
+            .beyond = to_end_x <= from.x,
+            .distance = to_end_x <= from.x ? from.x - to_end_x : 0U,
+            .overlap = span_overlap(from.y, from.h, to.y, to.h),
+            .position = to.y,
+        };
+    case FOCUS_RIGHT:
+        return (Candidate){
+            .beyond = to.x >= from_end_x,
+            .distance = to.x >= from_end_x ? to.x - from_end_x : 0U,
+            .overlap = span_overlap(from.y, from.h, to.y, to.h),
+            .position = to.y,
+        };
+    case FOCUS_UP:
+        return (Candidate){
+            .beyond = to_end_y <= from.y,
+            .distance = to_end_y <= from.y ? from.y - to_end_y : 0U,
+            .overlap = span_overlap(from.x, from.w, to.x, to.w),
+            .position = to.x,
+        };
+    case FOCUS_DOWN:
+        return (Candidate){
+            .beyond = to.y >= from_end_y,
+            .distance = to.y >= from_end_y ? to.y - from_end_y : 0U,
+            .overlap = span_overlap(from.x, from.w, to.x, to.w),
+            .position = to.x,
+        };
+    }
+    return (Candidate){ 0 };
+}
+
+static bool candidate_better(Candidate a, Candidate b) {
+    if (a.distance != b.distance) {
+        return a.distance < b.distance;
+    }
+    if (a.overlap != b.overlap) {
+        return a.overlap > b.overlap;
+    }
+    return a.position < b.position;
+}
+
+bool ws_focus_direction(Workspace* ws, FocusDir dir) {
+    assert(ws != nullptr);
+    ViewRect from = ws_focused_view_const(ws)->rect;
+    ViewId best = VIEW_NULL;
+    Candidate best_cand = { 0 };
+    for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_view_next_id(ws, id)) {
+        const View* v = ws_view_const(ws, id);
+        if (view_id_eq(id, ws->focus) || !ws_view_visible(v)) {
+            continue;
+        }
+        Candidate cand = candidate_for(dir, from, v->rect);
+        if (!cand.beyond || cand.overlap == 0) {
+            continue;
+        }
+        if (view_id_is_null(best) || candidate_better(cand, best_cand)) {
+            best = id;
+            best_cand = cand;
+        }
+    }
+    if (view_id_is_null(best)) {
+        return false;
+    }
+    ws_focus_view(ws, best);
+    return true;
+}
+
+bool ws_try_quit(Workspace* ws, bool confirmed) {
+    assert(ws != nullptr);
+    if (confirmed || ws_dirty_count(ws) == 0) {
+        ws->quit_requested = true;
+        return true;
+    }
+    return false;
+}
+
+static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes) {
+    const Buffer* buf = &slot_at(ws, view->buffer)->buf;
+    ExecStatus st = sel_set_map(&view->sel, changes, SEL_MAP_FORWARD, ASSOC_BEFORE);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    layout_cache_on_changes(&view->cache, buf, changes);
+    view->anchor.top_line_byte = change_map_pos(changes, view->anchor.top_line_byte, ASSOC_BEFORE);
+    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+}
+
+[[nodiscard]] ExecStatus ws_remap_views(
+    Workspace* ws,
+    BufferId buffer,
+    ViewId skip,
+    const ChangeSet* changes
+) {
+    assert(ws != nullptr);
+    for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_view_next_id(ws, id)) {
+        View* view = ws_view(ws, id);
+        if (view_id_eq(id, skip) || !buffer_id_eq(view->buffer, buffer)) {
+            continue;
+        }
+        ExecStatus st = remap_one(ws, view, changes);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus remap_one_steps(
+    Workspace* ws,
+    View* view,
+    const UndoStep* steps,
+    uint64_t count
+) {
+    const UndoTree* undo = &slot_at(ws, view->buffer)->buf.undo;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        const UndoNode* node = undo_tree_get_const(undo, steps[i].node_id);
+        SelMapDir dir = steps[i].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
+        ExecStatus st = sel_set_map(&view->sel, &node->changes, dir, ASSOC_BEFORE);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    view->anchor.top_line_byte =
+        undo_steps_map_pos(undo, steps, count, view->anchor.top_line_byte, ASSOC_BEFORE);
+    layout_cache_invalidate_all(&view->cache);
+    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+}
+
+[[nodiscard]] ExecStatus ws_remap_views_steps(
+    Workspace* ws,
+    BufferId buffer,
+    ViewId skip,
+    const UndoStep* steps,
+    uint64_t count
+) {
+    assert(ws != nullptr);
+    for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_view_next_id(ws, id)) {
+        View* view = ws_view(ws, id);
+        if (view_id_eq(id, skip) || !buffer_id_eq(view->buffer, buffer)) {
+            continue;
+        }
+        ExecStatus st = remap_one_steps(ws, view, steps, count);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return STATUS_OK;
+}
+
+void ws_destroy(Workspace* ws) {
+    assert(ws != nullptr);
+    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
+        view_teardown(slab_get(&ws->views, i));
+    }
+    for (uint32_t i = pool_next_live(&ws->buffers, 0); i != 0;
+         i = pool_next_live(&ws->buffers, i)) {
+        BufferSlot* slot = slab_get(&ws->buffers, i);
+        buffer_destroy(&slot->buf);
+        heap_buf_destroy(&slot->real_path);
+    }
+    slab_destroy(&ws->views);
+    slab_destroy(&ws->buffers);
+    slab_destroy(&ws->splits);
+    change_set_destroy(&ws->changes);
+    heap_buf_destroy(&ws->output);
+    heap_buf_destroy(&ws->undo_steps);
+    keymap_destroy(&ws->keymap);
+    reg_destroy(&ws->regs);
+}
+
+static ExecStatus init_pools(Workspace* ws) {
+    ExecStatus st = slab_init(
+        &ws->buffers, (uint32_t)sizeof(BufferSlot), (uint32_t)alignof(BufferSlot),
+        WS_INITIAL_POOL_CAP
+    );
+    if (st == STATUS_OK) {
+        st = slab_init(
+            &ws->views, (uint32_t)sizeof(View), (uint32_t)alignof(View), WS_INITIAL_POOL_CAP
+        );
+    }
+    if (st == STATUS_OK) {
+        st = slab_init(
+            &ws->splits, (uint32_t)sizeof(SplitNode), (uint32_t)alignof(SplitNode),
+            WS_INITIAL_POOL_CAP
+        );
+    }
+    return st;
+}
+
+static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
+    uint32_t view_idx = 0;
+    SplitId leaf = SPLIT_NULL;
+    ExecStatus st = slab_alloc(&ws->views, &view_idx);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = alloc_node(ws, &leaf);
+    if (st != STATUS_OK) {
+        slab_free(&ws->views, view_idx);
+        return st;
+    }
+    ViewId id = { .raw = view_idx };
+    st = view_init_fresh(ws, ws_view(ws, id), buffer);
+    if (st != STATUS_OK) {
+        slab_free(&ws->views, view_idx);
+        slab_free(&ws->splits, leaf.raw);
+        return st;
+    }
+    ws_view(ws, id)->leaf = leaf;
+    *node_at(ws, leaf) = (SplitNode){ .kind = SPLIT_LEAF, .view = id, .ratio = WS_RATIO_HALF };
+    ws->root = leaf;
+    ws->focus = id;
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus ws_open(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice path,
+    uint16_t rows,
+    uint16_t cols
+) {
+    assert(ws != nullptr);
+    *ws = (Workspace){ .rows = rows, .cols = cols };
+    reg_init(&ws->regs);
+    heap_buf_init(&ws->undo_steps);
+    heap_buf_init(&ws->output);
+    change_set_init(&ws->changes);
+    ws->options = (WsOptions){ .layout = layout_config_default(), .expandtab = true };
+    ws->theme = theme_default();
+    ws->reg = REG_DEFAULT;
+    ExecStatus st = keymap_init_default(&ws->keymap);
+    if (st == STATUS_OK) {
+        st = init_pools(ws);
+    }
+    BufferId first = BUFFER_NULL;
+    if (st == STATUS_OK) {
+        st = path.len == 0 ? ws_new_scratch(ws, &first) : ws_open_file(ws, scratch, path, &first);
+    }
+    if (st == STATUS_OK) {
+        st = open_first_view(ws, first);
+    }
+    if (st != STATUS_OK) {
+        ws_destroy(ws);
+        return st;
+    }
+    ws_relayout(ws);
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus ws_open_all(
+    Workspace* ws,
+    Arena* scratch,
+    const ByteSlice* paths,
+    uint32_t count,
+    uint16_t rows,
+    uint16_t cols
+) {
+    ExecStatus st = ws_open(ws, scratch, count > 0 ? paths[0] : slice_empty(), rows, cols);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    for (uint32_t i = 1; i < count; i += 1U) {
+        BufferId id = BUFFER_NULL;
+        st = ws_open_file(ws, scratch, paths[i], &id);
+        if (st != STATUS_OK) {
+            ws_destroy(ws);
+            return st;
+        }
+    }
+    return STATUS_OK;
+}

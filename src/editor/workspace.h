@@ -1,0 +1,340 @@
+#pragma once
+
+#include "buffer/buffer.h"
+#include "buffer/change.h"
+#include "buffer/undo.h"
+#include "core/arena.h"
+#include "core/mem.h"
+#include "core/slab.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/keymap.h"
+#include "editor/registers.h"
+#include "editor/theme.h"
+#include "selection/motion.h"
+#include "selection/selection.h"
+#include "term/layout.h"
+#include "text/width.h"
+
+#include <stdint.h>
+
+constexpr uint32_t EDITOR_MESSAGE_CAP = 160;
+constexpr uint32_t EDITOR_PENDING_CAP = 16;
+constexpr uint32_t EDITOR_COUNT_MAX = 100000;
+constexpr uint64_t EDITOR_IDLE_COMMIT_NS = 1000000000ULL;
+
+constexpr uint16_t WS_MIN_VIEW_COLS = 4;
+constexpr uint16_t WS_MIN_VIEW_ROWS = 2;
+constexpr uint32_t WS_RATIO_DEN = 65536;
+constexpr uint16_t WS_RATIO_HALF = 32768;
+
+typedef enum : uint8_t {
+    MODE_NORMAL = 0,
+    MODE_SELECT,
+    MODE_INSERT,
+} EditorMode;
+
+typedef enum : uint8_t {
+    PENDING_NONE = 0,
+    PENDING_GOTO,
+    PENDING_MATCH,
+    PENDING_SPACE,
+    PENDING_WINDOW,
+    PENDING_FIND_NEXT,
+    PENDING_TILL_NEXT,
+    PENDING_FIND_PREV,
+    PENDING_TILL_PREV,
+    PENDING_REPLACE,
+    PENDING_REGISTER,
+    PENDING_TEXTOBJ_INSIDE,
+    PENDING_TEXTOBJ_AROUND,
+    PENDING_SURROUND_ADD,
+    PENDING_SURROUND_DELETE,
+    PENDING_SURROUND_REPLACE_FROM,
+    PENDING_SURROUND_REPLACE_TO,
+} PendingKind;
+
+typedef struct {
+    uint32_t raw;
+} BufferId;
+
+typedef struct {
+    uint32_t raw;
+} ViewId;
+
+typedef struct {
+    uint32_t raw;
+} SplitId;
+
+constexpr BufferId BUFFER_NULL = { .raw = 0 };
+constexpr ViewId VIEW_NULL = { .raw = 0 };
+constexpr SplitId SPLIT_NULL = { .raw = 0 };
+
+static inline bool buffer_id_eq(BufferId a, BufferId b) {
+    return a.raw == b.raw;
+}
+
+static inline bool view_id_eq(ViewId a, ViewId b) {
+    return a.raw == b.raw;
+}
+
+static inline bool split_id_eq(SplitId a, SplitId b) {
+    return a.raw == b.raw;
+}
+
+static inline bool buffer_id_is_null(BufferId id) {
+    return id.raw == 0;
+}
+
+static inline bool view_id_is_null(ViewId id) {
+    return id.raw == 0;
+}
+
+static inline bool split_id_is_null(SplitId id) {
+    return id.raw == 0;
+}
+
+/* real_path is the symlink-resolved absolute path used to recognize one file opened twice. */
+typedef struct {
+    Buffer buf;
+    HeapBuf real_path;
+    bool group_open;
+} BufferSlot;
+
+/* rect includes the view's status row, which is the last row of the rectangle. */
+typedef struct {
+    BufferId buffer;
+    SelectionSet sel;
+    GoalCols goals;
+    LayoutCache cache;
+    LayoutConfig cfg;
+    ScrollAnchor anchor;
+    ViewRect rect;
+    SplitId leaf;
+} View;
+
+typedef enum : uint8_t {
+    SPLIT_LEAF = 0,
+    SPLIT_VERTICAL,
+    SPLIT_HORIZONTAL,
+} SplitKind;
+
+/*
+ * SPLIT_VERTICAL places first and second side by side with a one-column border; SPLIT_HORIZONTAL
+ * stacks them with no border row because the upper view's status row separates them. ratio is
+ * the share of the first child in 1/WS_RATIO_DEN. Everything after view is recomputed by
+ * ws_relayout.
+ */
+typedef struct {
+    SplitKind kind;
+    bool has_focus;
+    bool has_border;
+    uint16_t ratio;
+    uint16_t min_w;
+    uint16_t min_h;
+    uint16_t border_x;
+    ViewRect rect;
+    SplitId parent;
+    SplitId first;
+    SplitId second;
+    ViewId view;
+} SplitNode;
+
+typedef enum : uint8_t {
+    FOCUS_LEFT = 0,
+    FOCUS_DOWN,
+    FOCUS_UP,
+    FOCUS_RIGHT,
+} FocusDir;
+
+typedef struct {
+    LayoutConfig layout;
+    bool expandtab;
+} WsOptions;
+
+/*
+ * Owns every buffer, view and split node in 32-bit slab pools; ids stay valid until the object
+ * is closed, pointers returned by the lookup functions only until the next call that opens or
+ * closes buffers, views or splits. There is always at least one buffer, one view and a root.
+ * Modal state (mode, pending prefix, count, register) is global because only the focused view
+ * receives keys; every focus change clears the pending prefix and count.
+ */
+typedef struct {
+    SlabPool buffers;
+    SlabPool views;
+    SlabPool splits;
+    SplitId root;
+    ViewId focus;
+    Registers regs;
+    Keymap keymap;
+    Theme theme;
+    WsOptions options;
+    HeapBuf undo_steps;
+    ChangeSet changes;
+    HeapBuf output;
+    EditorMode mode;
+    PendingKind pending;
+    RegId reg;
+    uint32_t count;
+    uint32_t surround_from;
+    uint64_t last_edit_ns;
+    uint16_t rows;
+    uint16_t cols;
+    uint16_t reserved_rows;
+    uint16_t message_len;
+    uint8_t pending_len;
+    uint8_t reg_char;
+    bool quit_armed;
+    bool save_armed;
+    bool quit_requested;
+    uint8_t pending_keys[EDITOR_PENDING_CAP];
+    uint8_t message[EDITOR_MESSAGE_CAP];
+} Workspace;
+
+/*
+ * Creates a workspace with one buffer (the file at path, or an unnamed scratch buffer when path
+ * is empty; a missing file opens as an empty named buffer) shown in one focused view.
+ */
+[[nodiscard]] ExecStatus ws_open(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice path,
+    uint16_t rows,
+    uint16_t cols
+);
+
+/*
+ * ws_open for paths[0] (a scratch buffer when count is zero), then every other path as a further
+ * buffer that no view shows; duplicates of one real path share a buffer. On failure nothing is
+ * left to destroy.
+ */
+[[nodiscard]] ExecStatus ws_open_all(
+    Workspace* ws,
+    Arena* scratch,
+    const ByteSlice* paths,
+    uint32_t count,
+    uint16_t rows,
+    uint16_t cols
+);
+void ws_destroy(Workspace* ws);
+
+/* Terminal size in cells. reserved_rows at the bottom are kept out of the split tree. */
+void ws_resize(Workspace* ws, uint16_t rows, uint16_t cols);
+void ws_set_reserved_rows(Workspace* ws, uint16_t reserved_rows);
+void ws_set_width_mode(Workspace* ws, WidthMode mode);
+
+/* Recomputes every view rectangle and split border; called by every structural change. */
+void ws_relayout(Workspace* ws);
+
+void ws_set_message(Workspace* ws, const char* text);
+void ws_reset_command_state(Workspace* ws);
+ByteSlice ws_output(const Workspace* ws);
+void ws_clear_output(Workspace* ws);
+
+BufferSlot* ws_buffer(Workspace* ws, BufferId id);
+const BufferSlot* ws_buffer_const(const Workspace* ws, BufferId id);
+View* ws_view(Workspace* ws, ViewId id);
+const View* ws_view_const(const Workspace* ws, ViewId id);
+SplitNode* ws_split_node(Workspace* ws, SplitId id);
+const SplitNode* ws_split_node_const(const Workspace* ws, SplitId id);
+View* ws_focused_view(Workspace* ws);
+const View* ws_focused_view_const(const Workspace* ws);
+BufferSlot* ws_focused_buffer(Workspace* ws);
+const BufferSlot* ws_focused_buffer_const(const Workspace* ws);
+
+/*
+ * Buffers. ws_buffer_next_id walks live buffers in open order: BUFFER_NULL yields the first
+ * and the last one yields BUFFER_NULL. ws_buffer_cycle wraps around and returns from itself
+ * when it is the only buffer.
+ */
+uint32_t ws_buffer_count(const Workspace* ws);
+BufferId ws_buffer_next_id(const Workspace* ws, BufferId after);
+BufferId ws_buffer_cycle(const Workspace* ws, BufferId from, bool forward);
+BufferId ws_buffer_find_path(const Workspace* ws, ByteSlice real_path);
+bool ws_buffer_dirty(const Workspace* ws, BufferId id);
+bool ws_focused_dirty(const Workspace* ws);
+uint32_t ws_dirty_count(const Workspace* ws);
+
+/* Opens the file into a buffer, or returns the buffer already open for the same real path. */
+[[nodiscard]] ExecStatus ws_open_file(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice path,
+    BufferId* out
+);
+[[nodiscard]] ExecStatus ws_new_scratch(Workspace* ws, BufferId* out);
+
+/*
+ * Closes a buffer. A dirty buffer yields STATUS_ERR_BUSY unless force is set. Views showing it
+ * switch to the next buffer, or to a fresh scratch buffer when it was the only one. No edit
+ * group may be open.
+ */
+[[nodiscard]] ExecStatus ws_close_buffer(Workspace* ws, BufferId id, bool force);
+
+/*
+ * Saves through buffer_save: an external modification yields STATUS_ERR_CONFLICT unless force.
+ * A non-empty override_path renames the buffer on success.
+ */
+[[nodiscard]] ExecStatus ws_save_buffer(
+    Workspace* ws,
+    BufferId id,
+    Arena* scratch,
+    ByteSlice override_path,
+    bool force
+);
+
+/*
+ * Views. ws_view_next_id walks live views in creation order like ws_buffer_next_id;
+ * ws_view_cycle walks them in split-tree order (left to right, top to bottom) and wraps.
+ */
+uint32_t ws_view_count(const Workspace* ws);
+ViewId ws_view_next_id(const Workspace* ws, ViewId after);
+ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward);
+bool ws_view_visible(const View* view);
+ViewRect ws_view_text_rect(const View* view);
+
+/* Shows another buffer in the view with a fresh selection at its start. No edit group open. */
+[[nodiscard]] ExecStatus ws_set_view_buffer(Workspace* ws, ViewId view, BufferId buffer);
+
+/*
+ * Splits the view's rectangle in two (SPLIT_VERTICAL or SPLIT_HORIZONTAL); the new view goes
+ * right or below and takes focus. It shares the view's buffer with a copy of its selections and
+ * scroll position, or starts at the beginning of buffer when one is given.
+ */
+[[nodiscard]] ExecStatus ws_split(
+    Workspace* ws,
+    ViewId view,
+    SplitKind kind,
+    BufferId buffer,
+    ViewId* out_view
+);
+
+/* The last view cannot be closed (STATUS_ERR_BUSY); the caller takes the quit path instead. */
+[[nodiscard]] ExecStatus ws_close_view(Workspace* ws, ViewId view);
+[[nodiscard]] ExecStatus ws_only(Workspace* ws, ViewId keep);
+
+void ws_focus_view(Workspace* ws, ViewId view);
+bool ws_focus_direction(Workspace* ws, FocusDir dir);
+void ws_focus_cycle(Workspace* ws, bool forward);
+
+/* Quits when nothing is dirty or confirmed is set; reports whether it did. */
+bool ws_try_quit(Workspace* ws, bool confirmed);
+
+/*
+ * Maps the selections, goal columns, layout caches and scroll anchors of every view on buffer
+ * except skip through a change set already applied to the buffer. The step variant is for
+ * undo and redo, where steps come from buffer_undo and buffer_redo.
+ */
+[[nodiscard]] ExecStatus ws_remap_views(
+    Workspace* ws,
+    BufferId buffer,
+    ViewId skip,
+    const ChangeSet* changes
+);
+[[nodiscard]] ExecStatus ws_remap_views_steps(
+    Workspace* ws,
+    BufferId buffer,
+    ViewId skip,
+    const UndoStep* steps,
+    uint64_t count
+);
