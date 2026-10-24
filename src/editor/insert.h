@@ -23,16 +23,16 @@ typedef enum : uint8_t {
  * front of it, every other entry uses points. One group is open from the first edit (or from
  * the entering command itself) until Esc, a cursor movement, a save or the idle timeout.
  */
-[[nodiscard]] ExecStatus ins_enter(Editor* ed, InsertEntry entry, Arena* frame);
+[[nodiscard]] ExecStatus ins_enter(EditCtx* ed, InsertEntry entry, Arena* frame);
 
 /* Switches to Insert mode for a command (`c`) that already opened its group and edited. */
-void ins_resume(Editor* ed);
+void ins_resume(EditCtx* ed);
 
-[[nodiscard]] ExecStatus ins_text(Editor* ed, ByteSlice text);
-[[nodiscard]] ExecStatus ins_tab(Editor* ed, Arena* frame);
-[[nodiscard]] ExecStatus ins_delete(Editor* ed, bool backward);
-[[nodiscard]] ExecStatus ins_move(Editor* ed, MotionKind kind);
-[[nodiscard]] ExecStatus ins_escape(Editor* ed);
+[[nodiscard]] ExecStatus ins_text(EditCtx* ed, ByteSlice text);
+[[nodiscard]] ExecStatus ins_tab(EditCtx* ed, Arena* frame);
+[[nodiscard]] ExecStatus ins_delete(EditCtx* ed, bool backward);
+[[nodiscard]] ExecStatus ins_move(EditCtx* ed, MotionKind kind);
+[[nodiscard]] ExecStatus ins_escape(EditCtx* ed);
 
 /* Commits the open group, if any, with the current set as its post selection. */
-[[nodiscard]] ExecStatus ins_commit(Editor* ed);
+[[nodiscard]] ExecStatus ins_commit(EditCtx* ed);

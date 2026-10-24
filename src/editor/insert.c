@@ -18,11 +18,11 @@
 static const uint8_t LF_TEXT[] = { '\n' };
 static const uint8_t CRLF_TEXT[] = { '\r', '\n' };
 
-static ExecStatus align_ranges(Editor* ed, InsertEntry entry) {
+static ExecStatus align_ranges(EditCtx* ed, InsertEntry entry) {
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    Selection* items = sel_set_items_mut(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
+    scan_init(&scan, ed->buf);
+    Selection* items = sel_set_items_mut(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
         Selection sel = items[i];
         switch (entry) {
@@ -59,11 +59,11 @@ static ExecStatus align_ranges(Editor* ed, InsertEntry entry) {
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    return sel_set_normalize(&ed->sel);
+    return sel_set_normalize(&ed->view->sel);
 }
 
-static ExecStatus open_lines(Editor* ed, bool below, Arena* frame) {
-    uint64_t count = sel_set_count(&ed->sel);
+static ExecStatus open_lines(EditCtx* ed, bool below, Arena* frame) {
+    uint64_t count = sel_set_count(&ed->view->sel);
     void* raw_pos = nullptr;
     void* raw_text = nullptr;
     ExecStatus st = arena_alloc(frame, count * (uint64_t)sizeof(uint64_t), 8, &raw_pos);
@@ -78,8 +78,8 @@ static ExecStatus open_lines(Editor* ed, bool below, Arena* frame) {
     uint64_t kept = 0;
     uint64_t primary = 0;
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    const Selection* items = sel_set_items(&ed->sel);
+    scan_init(&scan, ed->buf);
+    const Selection* items = sel_set_items(&ed->view->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
         Selection sel = items[i];
         uint64_t probe = sel_start(sel);
@@ -91,12 +91,12 @@ static ExecStatus open_lines(Editor* ed, bool below, Arena* frame) {
         uint64_t at = below ? line.content_end : line.start;
         bool crlf = line.end - line.content_end == 2U;
         if (kept > 0 && pos[kept - 1U] == at) {
-            if (i == ed->sel.primary) {
+            if (i == ed->view->sel.primary) {
                 primary = kept - 1U;
             }
             continue;
         }
-        if (i == ed->sel.primary) {
+        if (i == ed->view->sel.primary) {
             primary = kept;
         }
         pos[kept] = at;
@@ -121,8 +121,8 @@ static ExecStatus open_lines(Editor* ed, bool below, Arena* frame) {
     return st;
 }
 
-[[nodiscard]] ExecStatus ins_enter(Editor* ed, InsertEntry entry, Arena* frame) {
-    assert(!ed->group_open);
+[[nodiscard]] ExecStatus ins_enter(EditCtx* ed, InsertEntry entry, Arena* frame) {
+    assert(!ed->slot->group_open);
     ExecStatus st = ed_group_begin(ed);
     if (st != STATUS_OK) {
         return st;
@@ -144,28 +144,28 @@ static ExecStatus open_lines(Editor* ed, bool below, Arena* frame) {
     if (st != STATUS_OK) {
         return st;
     }
-    ed->mode = MODE_INSERT;
+    ed->ws->mode = MODE_INSERT;
     return ed_reset_goals(ed);
 }
 
-void ins_resume(Editor* ed) {
-    assert(ed->group_open);
-    ed->mode = MODE_INSERT;
+void ins_resume(EditCtx* ed) {
+    assert(ed->slot->group_open);
+    ed->ws->mode = MODE_INSERT;
 }
 
-[[nodiscard]] ExecStatus ins_commit(Editor* ed) {
-    if (!ed->group_open) {
+[[nodiscard]] ExecStatus ins_commit(EditCtx* ed) {
+    if (!ed->slot->group_open) {
         return STATUS_OK;
     }
     return ed_group_commit(ed);
 }
 
-[[nodiscard]] ExecStatus ins_text(Editor* ed, ByteSlice text) {
-    assert(ed->mode == MODE_INSERT);
+[[nodiscard]] ExecStatus ins_text(EditCtx* ed, ByteSlice text) {
+    assert(ed->ws->mode == MODE_INSERT);
     if (text.len == 0) {
         return STATUS_OK;
     }
-    if (!ed->group_open) {
+    if (!ed->slot->group_open) {
         ExecStatus st = ed_group_begin(ed);
         if (st != STATUS_OK) {
             return st;
@@ -174,12 +174,12 @@ void ins_resume(Editor* ed) {
     return ed_sweep(ed, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP }, &text, 1);
 }
 
-[[nodiscard]] ExecStatus ins_tab(Editor* ed, Arena* frame) {
-    if (!ed->expandtab) {
+[[nodiscard]] ExecStatus ins_tab(EditCtx* ed, Arena* frame) {
+    if (!ed->ws->options.expandtab) {
         return ins_text(ed, slice_from_cstr("\t"));
     }
-    uint32_t tabstop = ed->cfg.tabstop;
-    uint64_t count = sel_set_count(&ed->sel);
+    uint32_t tabstop = ed->view->cfg.tabstop;
+    uint64_t count = sel_set_count(&ed->view->sel);
     void* raw_text = nullptr;
     void* raw_spaces = nullptr;
     ExecStatus st = arena_alloc(frame, count * (uint64_t)sizeof(ByteSlice), 8, &raw_text);
@@ -192,24 +192,24 @@ void ins_resume(Editor* ed) {
     core_memset(raw_spaces, ' ', tabstop);
     ByteSlice* text = raw_text;
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    const Selection* items = sel_set_items(&ed->sel);
+    scan_init(&scan, ed->buf);
+    const Selection* items = sel_set_items(&ed->view->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
         uint64_t line = 0;
         uint64_t line_start = 0;
-        st = buffer_byte_to_line(&ed->buf, items[i].head, &line, &line_start);
+        st = buffer_byte_to_line(ed->buf, items[i].head, &line, &line_start);
         if (st != STATUS_OK) {
             return st;
         }
         uint64_t col = scan_column_of(
-            &scan, tabstop, ed->cfg.width_mode, line_start, items[i].head
+            &scan, tabstop, ed->view->cfg.width_mode, line_start, items[i].head
         );
         text[i] = slice_from_parts(raw_spaces, tabstop - (col % tabstop));
     }
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    if (!ed->group_open) {
+    if (!ed->slot->group_open) {
         st = ed_group_begin(ed);
         if (st != STATUS_OK) {
             return st;
@@ -218,15 +218,15 @@ void ins_resume(Editor* ed) {
     return ed_sweep(ed, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP }, text, count);
 }
 
-[[nodiscard]] ExecStatus ins_delete(Editor* ed, bool backward) {
-    assert(ed->mode == MODE_INSERT);
+[[nodiscard]] ExecStatus ins_delete(EditCtx* ed, bool backward) {
+    assert(ed->ws->mode == MODE_INSERT);
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
+    scan_init(&scan, ed->buf);
     SelectionSet doomed = { 0 };
     sel_set_init(&doomed);
-    const Selection* items = sel_set_items(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
-    uint64_t total = buffer_total_bytes(&ed->buf);
+    const Selection* items = sel_set_items(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
+    uint64_t total = buffer_total_bytes(ed->buf);
     ExecStatus st = STATUS_OK;
     for (uint64_t i = 0; i < count && st == STATUS_OK; i += 1U) {
         uint64_t head = items[i].head;
@@ -243,7 +243,7 @@ void ins_resume(Editor* ed) {
         st = sel_set_normalize(&doomed);
     }
     if (st == STATUS_OK && sel_set_count(&doomed) > 0) {
-        if (!ed->group_open) {
+        if (!ed->slot->group_open) {
             st = ed_group_begin(ed);
         }
         if (st == STATUS_OK) {
@@ -259,13 +259,13 @@ void ins_resume(Editor* ed) {
     return st;
 }
 
-static ExecStatus fix_vertical_landing(Editor* ed) {
+static ExecStatus fix_vertical_landing(EditCtx* ed) {
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    Selection* items = sel_set_items_mut(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
+    scan_init(&scan, ed->buf);
+    Selection* items = sel_set_items_mut(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
-        uint64_t goal = goal_cols_get(&ed->goals, i);
+        uint64_t goal = goal_cols_get(&ed->view->goals, i);
         uint64_t pos = items[i].head;
         ScanLine line = { 0 };
         scan_line_at(&scan, scan_line_of(&scan, pos), &line);
@@ -274,9 +274,9 @@ static ExecStatus fix_vertical_landing(Editor* ed) {
             || unit.end != line.content_end) {
             continue;
         }
-        uint32_t tabstop = ed->cfg.tabstop;
-        uint64_t col = scan_column_of(&scan, tabstop, ed->cfg.width_mode, line.start, pos);
-        uint64_t width = scan_unit_width(&scan, unit, col, tabstop, ed->cfg.width_mode);
+        uint32_t tabstop = ed->view->cfg.tabstop;
+        uint64_t col = scan_column_of(&scan, tabstop, ed->view->cfg.width_mode, line.start, pos);
+        uint64_t width = scan_unit_width(&scan, unit, col, tabstop, ed->view->cfg.width_mode);
         if (goal >= col + width) {
             items[i] = sel_point(line.content_end);
         }
@@ -284,11 +284,11 @@ static ExecStatus fix_vertical_landing(Editor* ed) {
     return scan.status;
 }
 
-static ExecStatus move_to_line_end(Editor* ed) {
+static ExecStatus move_to_line_end(EditCtx* ed) {
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    Selection* items = sel_set_items_mut(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
+    scan_init(&scan, ed->buf);
+    Selection* items = sel_set_items_mut(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
         ScanLine line = { 0 };
         scan_line_at(&scan, scan_line_of(&scan, scan_cursor(&scan, items[i])), &line);
@@ -297,11 +297,11 @@ static ExecStatus move_to_line_end(Editor* ed) {
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    return sel_set_normalize(&ed->sel);
+    return sel_set_normalize(&ed->view->sel);
 }
 
-[[nodiscard]] ExecStatus ins_move(Editor* ed, MotionKind kind) {
-    assert(ed->mode == MODE_INSERT);
+[[nodiscard]] ExecStatus ins_move(EditCtx* ed, MotionKind kind) {
+    assert(ed->ws->mode == MODE_INSERT);
     ExecStatus st = ins_commit(ed);
     if (st != STATUS_OK) {
         return st;
@@ -311,12 +311,12 @@ static ExecStatus move_to_line_end(Editor* ed) {
     }
     MotionCtx ctx = editor_motion_ctx(ed);
     MotionSpec spec = { .kind = kind, .count = 1, .extend = false, .target = slice_empty() };
-    st = motion_apply(&ctx, &ed->sel, &ed->goals, spec);
+    st = motion_apply(&ctx, &ed->view->sel, &ed->view->goals, spec);
     if (st != STATUS_OK) {
         return st;
     }
-    Selection* items = sel_set_items_mut(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
+    Selection* items = sel_set_items_mut(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
         items[i] = sel_point(sel_start(items[i]));
     }
@@ -326,15 +326,15 @@ static ExecStatus move_to_line_end(Editor* ed) {
             return st;
         }
     }
-    return sel_set_normalize(&ed->sel);
+    return sel_set_normalize(&ed->view->sel);
 }
 
-[[nodiscard]] ExecStatus ins_escape(Editor* ed) {
-    assert(ed->mode == MODE_INSERT);
+[[nodiscard]] ExecStatus ins_escape(EditCtx* ed) {
+    assert(ed->ws->mode == MODE_INSERT);
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    Selection* items = sel_set_items_mut(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
+    scan_init(&scan, ed->buf);
+    Selection* items = sel_set_items_mut(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
         if (!sel_is_empty(items[i])) {
             continue;
@@ -351,11 +351,11 @@ static ExecStatus move_to_line_end(Editor* ed) {
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    ExecStatus st = sel_set_normalize(&ed->sel);
+    ExecStatus st = sel_set_normalize(&ed->view->sel);
     if (st != STATUS_OK) {
         return st;
     }
-    ed->mode = MODE_NORMAL;
+    ed->ws->mode = MODE_NORMAL;
     st = ins_commit(ed);
     if (st != STATUS_OK) {
         return st;

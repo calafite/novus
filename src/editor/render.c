@@ -3,9 +3,11 @@
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/mem.h"
+#include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
+#include "editor/workspace.h"
 #include "selection/cursor.h"
 #include "selection/scan.h"
 #include "selection/selection.h"
@@ -26,9 +28,9 @@ typedef struct {
     uint32_t len;
 } StatusLine;
 
-CursorShape render_cursor_shape(const Editor* ed) {
-    assert(ed != nullptr);
-    switch (ed->mode) {
+CursorShape render_cursor_shape(const Workspace* ws) {
+    assert(ws != nullptr);
+    switch (ws->mode) {
     case MODE_NORMAL:
     case MODE_SELECT:
         return CURSOR_BLOCK_STEADY;
@@ -38,14 +40,18 @@ CursorShape render_cursor_shape(const Editor* ed) {
     return CURSOR_BLOCK_STEADY;
 }
 
-static ExecStatus primary_cursor_byte(const Editor* ed, Arena* frame, uint64_t* out) {
-    Selection primary = sel_set_primary(&ed->sel);
-    if (ed->mode == MODE_INSERT) {
-        *out = min_u64(primary.head, buffer_total_bytes(&ed->buf));
+static bool is_focused(const EditCtx* ed) {
+    return view_id_eq(ed->view_id, ed->ws->focus);
+}
+
+static ExecStatus primary_cursor_byte(const EditCtx* ed, Arena* frame, uint64_t* out) {
+    Selection primary = sel_set_primary(&ed->view->sel);
+    if (ed->ws->mode == MODE_INSERT && is_focused(ed)) {
+        *out = min_u64(primary.head, buffer_total_bytes(ed->buf));
         return STATUS_OK;
     }
     CursorCell cell = { 0 };
-    ExecStatus st = sel_cursor_cell(&ed->buf, frame, primary, &cell);
+    ExecStatus st = sel_cursor_cell(ed->buf, frame, primary, &cell);
     *out = cell.start;
     return st;
 }
@@ -88,35 +94,35 @@ static uint64_t first_overlapping(const SelectionSet* set, uint64_t top) {
     return lo;
 }
 
-static ExecStatus visible_byte_bounds(const Editor* ed, uint64_t* out_top, uint64_t* out_bound) {
-    uint64_t total = buffer_total_bytes(&ed->buf);
+static ExecStatus visible_byte_bounds(const EditCtx* ed, uint64_t* out_top, uint64_t* out_bound) {
+    uint64_t total = buffer_total_bytes(ed->buf);
     uint64_t line = 0;
     uint64_t line_start = 0;
     ExecStatus st = buffer_byte_to_line(
-        &ed->buf, min_u64(ed->anchor.top_line_byte, total), &line, &line_start
+        ed->buf, min_u64(ed->view->anchor.top_line_byte, total), &line, &line_start
     );
     if (st != STATUS_OK) {
         return st;
     }
     *out_top = line_start;
     uint64_t end_line = line + editor_view_rows(ed);
-    if (end_line >= buffer_line_count(&ed->buf)) {
+    if (end_line >= buffer_line_count(ed->buf)) {
         *out_bound = total;
         return STATUS_OK;
     }
-    return buffer_line_start(&ed->buf, end_line, out_bound);
+    return buffer_line_start(ed->buf, end_line, out_bound);
 }
 
-static ExecStatus build_spans(Editor* ed, Arena* frame, SpanList* list) {
+static ExecStatus build_spans(EditCtx* ed, Arena* frame, SpanList* list) {
     uint64_t top = 0;
     uint64_t bound = 0;
     ExecStatus st = visible_byte_bounds(ed, &top, &bound);
     if (st != STATUS_OK) {
         return st;
     }
-    const Selection* items = sel_set_items(&ed->sel);
-    uint64_t total = sel_set_count(&ed->sel);
-    uint64_t first = first_overlapping(&ed->sel, top);
+    const Selection* items = sel_set_items(&ed->view->sel);
+    uint64_t total = sel_set_count(&ed->view->sel);
+    uint64_t first = first_overlapping(&ed->view->sel, top);
     uint64_t last = first;
     while (last < total && sel_start(items[last]) <= bound) {
         last += 1U;
@@ -128,12 +134,12 @@ static ExecStatus build_spans(Editor* ed, Arena* frame, SpanList* list) {
         return st;
     }
     *list = (SpanList){ .spans = raw };
-    const Theme* theme = &ed->theme;
+    const Theme* theme = &ed->ws->theme;
     for (uint64_t i = first; i < last; i += 1U) {
-        bool primary = i == ed->sel.primary;
+        bool primary = is_focused(ed) && i == ed->view->sel.primary;
         Selection sel = items[i];
         CursorCell cell = { 0 };
-        st = sel_cursor_cell(&ed->buf, frame, sel, &cell);
+        st = sel_cursor_cell(ed->buf, frame, sel, &cell);
         if (st != STATUS_OK) {
             return st;
         }
@@ -141,7 +147,7 @@ static ExecStatus build_spans(Editor* ed, Arena* frame, SpanList* list) {
         CellColor sel_bg = primary ? theme->selection_bg : theme->secondary_selection_bg;
         CellColor cur_fg = primary ? theme->cursor_fg : theme->secondary_cursor_fg;
         CellColor cur_bg = primary ? theme->cursor_bg : theme->secondary_cursor_bg;
-        if (primary && ed->mode == MODE_INSERT) {
+        if (primary && ed->ws->mode == MODE_INSERT) {
             span_emit(list, sel_start(sel), sel_end(sel), sel_fg, sel_bg);
             continue;
         }
@@ -180,9 +186,9 @@ static void status_append_u64(StatusLine* line, uint64_t value) {
     }
 }
 
-static void status_append_path(StatusLine* line, const Editor* ed) {
-    ByteSlice path = slice_from_parts(ed->buf.file_path.data, ed->buf.file_path.len);
-    uint64_t budget = max_u64((uint64_t)ed->cols / 3U, STATUS_PATH_MIN);
+static void status_append_path(StatusLine* line, const EditCtx* ed) {
+    ByteSlice path = slice_from_parts(ed->buf->file_path.data, ed->buf->file_path.len);
+    uint64_t budget = max_u64((uint64_t)ed->view->rect.w / 3U, STATUS_PATH_MIN);
     if (path.len <= budget) {
         status_append(line, path);
         return;
@@ -207,44 +213,44 @@ static const char* mode_label(EditorMode mode) {
     return "???";
 }
 
-static void status_append_pending(StatusLine* line, const Editor* ed) {
-    if (ed->count > 0) {
-        status_append_u64(line, ed->count);
+static void status_append_pending(StatusLine* line, const EditCtx* ed) {
+    if (ed->ws->count > 0) {
+        status_append_u64(line, ed->ws->count);
     }
-    if (ed->reg_char != 0) {
+    if (ed->ws->reg_char != 0) {
         status_append_cstr(line, "\"");
-        status_append(line, slice_from_parts(&ed->reg_char, 1));
+        status_append(line, slice_from_parts(&ed->ws->reg_char, 1));
     }
-    status_append(line, slice_from_parts(ed->pending_keys, ed->pending_len));
+    status_append(line, slice_from_parts(ed->ws->pending_keys, ed->ws->pending_len));
 }
 
-static ExecStatus build_status(
-    const Editor* ed,
-    uint64_t cursor_byte,
-    StatusLine* line
-) {
+static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLine* line) {
+    bool focused = is_focused(ed);
     uint64_t line_idx = 0;
     uint64_t line_start = 0;
-    ExecStatus st = buffer_byte_to_line(&ed->buf, cursor_byte, &line_idx, &line_start);
+    ExecStatus st = buffer_byte_to_line(ed->buf, cursor_byte, &line_idx, &line_start);
     if (st != STATUS_OK) {
         return st;
     }
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    uint64_t col = scan_column_of(&scan, ed->cfg.tabstop, ed->cfg.width_mode, line_start,
-                                  cursor_byte);
+    scan_init(&scan, ed->buf);
+    uint64_t col = scan_column_of(
+        &scan, ed->view->cfg.tabstop, ed->view->cfg.width_mode, line_start, cursor_byte
+    );
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
     status_append_cstr(line, " ");
-    status_append_cstr(line, mode_label(ed->mode));
-    status_append_cstr(line, " ");
-    if (ed->buf.file_path.len == 0) {
+    if (focused) {
+        status_append_cstr(line, mode_label(ed->ws->mode));
+        status_append_cstr(line, " ");
+    }
+    if (ed->buf->file_path.len == 0) {
         status_append_cstr(line, "[No Name]");
     } else {
         status_append_path(line, ed);
     }
-    if (editor_is_dirty(ed)) {
+    if (ws_buffer_dirty(ed->ws, ed->view->buffer)) {
         status_append_cstr(line, " [+]");
     }
     status_append_cstr(line, " | ");
@@ -252,29 +258,37 @@ static ExecStatus build_status(
     status_append_cstr(line, ":");
     status_append_u64(line, col + 1U);
     status_append_cstr(line, " | ");
-    status_append_u64(line, sel_set_count(&ed->sel));
-    status_append_cstr(line, sel_set_count(&ed->sel) == 1 ? " sel" : " sels");
-    if (ed->count > 0 || ed->reg_char != 0 || ed->pending != PENDING_NONE) {
+    status_append_u64(line, sel_set_count(&ed->view->sel));
+    status_append_cstr(line, sel_set_count(&ed->view->sel) == 1 ? " sel" : " sels");
+    if (!focused) {
+        return STATUS_OK;
+    }
+    if (ed->ws->count > 0 || ed->ws->reg_char != 0 || ed->ws->pending != PENDING_NONE) {
         status_append_cstr(line, " | ");
         status_append_pending(line, ed);
     }
-    if (!ed->cfg.wrap) {
+    if (!ed->view->cfg.wrap) {
         status_append_cstr(line, " | nowrap");
     }
-    if (ed->message_len > 0) {
+    if (ed->ws->message_len > 0) {
         status_append_cstr(line, " | ");
-        status_append(line, slice_from_parts(ed->message, ed->message_len));
+        status_append(line, slice_from_parts(ed->ws->message, ed->ws->message_len));
     }
     return STATUS_OK;
 }
 
-static ExecStatus draw_status_row(const Editor* ed, CellGrid* grid, ByteSlice text) {
-    uint16_t row = u16_from_u32((uint32_t)ed->rows - 1U);
+static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice text) {
+    bool focused = is_focused(ed);
+    const Theme* theme = &ed->ws->theme;
+    CellColor fg = focused ? theme->status_focused_fg : theme->status_unfocused_fg;
+    CellColor bg = focused ? theme->status_focused_bg : theme->status_unfocused_bg;
+    uint8_t attrs = focused ? theme->status_focused_attrs : theme->status_unfocused_attrs;
+    ViewRect rect = ed->view->rect;
+    uint16_t row = u16_from_u32((uint32_t)rect.y + rect.h - 1U);
     ByteSlice space = slice_from_cstr(" ");
-    for (uint16_t col = 0; col < ed->cols; col += 1U) {
-        ExecStatus st = cell_grid_put(
-            grid, row, col, space, 1, color_default(), color_default(), CELL_ATTR_REVERSE
-        );
+    for (uint32_t i = 0; i < rect.w; i += 1U) {
+        ExecStatus st =
+            cell_grid_put(grid, row, u16_from_u32((uint32_t)rect.x + i), space, 1, fg, bg, attrs);
         if (st != STATUS_OK) {
             return st;
         }
@@ -291,23 +305,24 @@ static ExecStatus draw_status_row(const Editor* ed, CellGrid* grid, ByteSlice te
         if (token_is_control(tok)) {
             cluster = slice_from_cstr("?");
         }
-        uint32_t width = token_is_control(tok) ? 1U : grapheme_width(cluster, ed->cfg.width_mode);
+        uint32_t width =
+            token_is_control(tok) ? 1U : grapheme_width(cluster, ed->view->cfg.width_mode);
         if (width == 0) {
             continue;
         }
         width = min_u32(width, 2U);
-        if (col + width > ed->cols) {
+        if (col + width > rect.w) {
             break;
         }
         ExecStatus st = cell_grid_put(
             grid,
             row,
-            u16_from_u64(col),
+            u16_from_u64((uint64_t)rect.x + col),
             cluster,
             u8_from_u32(width),
-            color_default(),
-            color_default(),
-            CELL_ATTR_REVERSE
+            fg,
+            bg,
+            attrs
         );
         if (st != STATUS_OK) {
             return st;
@@ -317,48 +332,107 @@ static ExecStatus draw_status_row(const Editor* ed, CellGrid* grid, ByteSlice te
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus render_editor(
-    Editor* ed,
+static ExecStatus render_view(
+    Workspace* ws,
+    ViewId id,
     CellGrid* grid,
     Arena* frame,
     RenderCursor* out_cursor
 ) {
-    assert(ed != nullptr);
-    assert(grid != nullptr);
-    assert(out_cursor != nullptr);
-    assert(grid->rows == ed->rows && grid->cols == ed->cols);
-    *out_cursor = (RenderCursor){ 0 };
-    if (ed->rows == 0 || ed->cols == 0) {
+    View* view = ws_view(ws, id);
+    if (!ws_view_visible(view)) {
         return STATUS_OK;
     }
+    BufferSlot* slot = ws_buffer(ws, view->buffer);
+    EditCtx ed = { .ws = ws, .view_id = id, .view = view, .slot = slot, .buf = &slot->buf };
     uint64_t cursor_byte = 0;
-    ExecStatus st = primary_cursor_byte(ed, frame, &cursor_byte);
+    ExecStatus st = primary_cursor_byte(&ed, frame, &cursor_byte);
     if (st != STATUS_OK) {
         return st;
     }
-    if (editor_view_rows(ed) > 0) {
-        LayoutEnv env = editor_layout_env(ed);
-        st = layout_ensure_cursor_visible(&env, editor_view_rows(ed), &ed->anchor, cursor_byte);
+    uint16_t text_rows = editor_view_rows(&ed);
+    if (text_rows > 0) {
+        LayoutEnv env = editor_layout_env(&ed);
+        st = layout_ensure_cursor_visible(&env, text_rows, &view->anchor, cursor_byte);
         if (st != STATUS_OK) {
             return st;
         }
         SpanList list = { 0 };
-        st = build_spans(ed, frame, &list);
+        st = build_spans(&ed, frame, &list);
         if (st != STATUS_OK) {
             return st;
         }
+        RenderCursor cursor = { 0 };
         st = layout_render_buffer_view_styled(
-            &env, grid, editor_view_rect(ed), &ed->anchor, cursor_byte, list.spans, list.count,
-            out_cursor
+            &env, grid, editor_view_rect(&ed), &view->anchor, cursor_byte, list.spans, list.count,
+            &cursor
         );
         if (st != STATUS_OK) {
             return st;
         }
+        if (is_focused(&ed)) {
+            *out_cursor = cursor;
+        }
     }
     StatusLine line = { 0 };
-    st = build_status(ed, cursor_byte, &line);
+    st = build_status(&ed, cursor_byte, &line);
     if (st != STATUS_OK) {
         return st;
     }
-    return draw_status_row(ed, grid, slice_from_parts(line.data, line.len));
+    return draw_status_row(&ed, grid, slice_from_parts(line.data, line.len));
+}
+
+static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
+    const Theme* theme = &ws->theme;
+    ByteSlice bar = slice_from_cstr("\xE2\x94\x82");
+    for (uint32_t i = 1; i < ws->splits.bump_end; i += 1U) {
+        if (!slab_is_live(&ws->splits, i)) {
+            continue;
+        }
+        const SplitNode* node = ws_split_node_const(ws, (SplitId){ .raw = i });
+        if (node->kind != SPLIT_VERTICAL || !node->has_border) {
+            continue;
+        }
+        for (uint32_t row = 0; row < node->rect.h; row += 1U) {
+            ExecStatus st = cell_grid_put(
+                grid,
+                u16_from_u32((uint32_t)node->rect.y + row),
+                node->border_x,
+                bar,
+                1,
+                theme->border_fg,
+                theme->border_bg,
+                0
+            );
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+    }
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus render_workspace(
+    Workspace* ws,
+    CellGrid* grid,
+    Arena* frame,
+    RenderCursor* out_cursor
+) {
+    assert(ws != nullptr);
+    assert(grid != nullptr);
+    assert(out_cursor != nullptr);
+    assert(grid->rows == ws->rows && grid->cols == ws->cols);
+    *out_cursor = (RenderCursor){ 0 };
+    cell_grid_clear(grid);
+    if (ws->rows == 0 || ws->cols == 0) {
+        return STATUS_OK;
+    }
+    for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_view_next_id(ws, id)) {
+        ExecStatus st = render_view(ws, id, grid, frame, out_cursor);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return render_borders(ws, grid);
 }

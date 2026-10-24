@@ -14,14 +14,14 @@ static void test_insert_entry_points(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
     keys(&fx, "iX");
-    TEST_ASSERT(fx.ed.mode == MODE_INSERT);
+    TEST_ASSERT(fx.ws.mode == MODE_INSERT);
     FX_TEXT(&fx, "Xhello world");
     FX_SELS(&fx, bwd(1, 2));
     keys(&fx, "Y");
     FX_TEXT(&fx, "XYhello world");
     FX_SELS(&fx, bwd(2, 3));
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     FX_SELS(&fx, bwd(2, 3));
     fx_destroy(&fx);
 
@@ -112,7 +112,7 @@ static void test_multi_cursor_insert(void) {
     keys(&fx, "<Esc>aY<Esc>");
     FX_TEXT(&fx, "XaY\nXbY\nXcY");
     FX_SELS(&fx, fwd(2, 3), fwd(6, 7), fwd(10, 11));
-    TEST_ASSERT(fx.ed.sel.primary == 2);
+    TEST_ASSERT(fx_view(&fx)->sel.primary == 2);
     fx_destroy(&fx);
 
     fx_init(&fx, "a\nb\nc");
@@ -152,7 +152,7 @@ static void test_editing_keys(void) {
     fx_destroy(&fx);
 
     fx_init(&fx, "abc");
-    fx.ed.expandtab = false;
+    fx.ws.options.expandtab = false;
     keys(&fx, "i<Tab>");
     FX_TEXT(&fx, "\tabc");
     fx_destroy(&fx);
@@ -204,9 +204,9 @@ static void test_bracketed_paste_at_every_cursor(void) {
     keys(&fx, "CCi");
     fx_paste(&fx, "xy\nz");
     FX_TEXT(&fx, "xy\nza\nxy\nzb\nxy\nzc");
-    uint32_t groups = fx.ed.buf.undo.group_count;
+    uint32_t groups = fx_buf(&fx)->undo.group_count;
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups + 1U);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 1U);
     keys(&fx, "u");
     FX_TEXT(&fx, "a\nb\nc");
     fx_destroy(&fx);
@@ -221,15 +221,15 @@ static void test_bracketed_paste_at_every_cursor(void) {
 static void test_insert_session_is_one_undo_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "base");
-    uint32_t groups = fx.ed.buf.undo.group_count;
+    uint32_t groups = fx_buf(&fx)->undo.group_count;
     keys(&fx, "ihello");
-    TEST_ASSERT(fx.ed.group_open);
-    TEST_ASSERT(editor_is_dirty(&fx.ed));
+    TEST_ASSERT(fx_slot(&fx)->group_open);
+    TEST_ASSERT(ws_focused_dirty(&fx.ws));
     keys(&fx, "<CR>world<BS>");
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups);
     keys(&fx, "<Esc>");
-    TEST_ASSERT(!fx.ed.group_open);
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups + 1U);
+    TEST_ASSERT(!fx_slot(&fx)->group_open);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 1U);
     FX_TEXT(&fx, "hello\nworlbase");
     keys(&fx, "u");
     FX_TEXT(&fx, "base");
@@ -242,38 +242,38 @@ static void test_insert_session_is_one_undo_group(void) {
 static void test_empty_insert_session_leaves_no_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
-    uint32_t groups = fx.ed.buf.undo.group_count;
+    uint32_t groups = fx_buf(&fx)->undo.group_count;
     keys(&fx, "l");
     keys(&fx, "i<Esc>");
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups);
     FX_SELS(&fx, bwd(1, 2));
-    TEST_ASSERT(!editor_is_dirty(&fx.ed));
+    TEST_ASSERT(!ws_focused_dirty(&fx.ws));
     keys(&fx, "a<Esc>");
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups);
     fx_destroy(&fx);
 }
 
 static void test_idle_timeout_commits_and_restarts_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "x");
-    uint32_t groups = fx.ed.buf.undo.group_count;
-    TEST_ASSERT(editor_idle_timeout_ms(&fx.ed, fx.now) == -1);
+    uint32_t groups = fx_buf(&fx)->undo.group_count;
+    TEST_ASSERT(editor_idle_timeout_ms(&fx.ws, fx.now) == -1);
     keys(&fx, "iab");
-    TEST_ASSERT(editor_idle_timeout_ms(&fx.ed, fx.now) == 1000);
-    TEST_ASSERT(editor_idle_timeout_ms(&fx.ed, fx.now + 400U * 1000000ULL) == 600);
-    TEST_ASSERT(editor_tick(&fx.ed, fx.now + 999U * 1000000ULL) == STATUS_OK);
-    TEST_ASSERT(fx.ed.group_open);
-    TEST_ASSERT(editor_tick(&fx.ed, fx.now + FX_SECOND_NS) == STATUS_OK);
-    TEST_ASSERT(!fx.ed.group_open);
-    TEST_ASSERT(fx.ed.mode == MODE_INSERT);
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups + 1U);
-    TEST_ASSERT(editor_idle_timeout_ms(&fx.ed, fx.now + 5U * FX_SECOND_NS) == -1);
+    TEST_ASSERT(editor_idle_timeout_ms(&fx.ws, fx.now) == 1000);
+    TEST_ASSERT(editor_idle_timeout_ms(&fx.ws, fx.now + 400U * 1000000ULL) == 600);
+    TEST_ASSERT(editor_tick(&fx.ws, fx.now + 999U * 1000000ULL) == STATUS_OK);
+    TEST_ASSERT(fx_slot(&fx)->group_open);
+    TEST_ASSERT(editor_tick(&fx.ws, fx.now + FX_SECOND_NS) == STATUS_OK);
+    TEST_ASSERT(!fx_slot(&fx)->group_open);
+    TEST_ASSERT(fx.ws.mode == MODE_INSERT);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 1U);
+    TEST_ASSERT(editor_idle_timeout_ms(&fx.ws, fx.now + 5U * FX_SECOND_NS) == -1);
 
     fx.now += 5U * FX_SECOND_NS;
     keys(&fx, "cd");
-    TEST_ASSERT(fx.ed.group_open);
-    TEST_ASSERT(editor_tick(&fx.ed, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups + 2U);
+    TEST_ASSERT(fx_slot(&fx)->group_open);
+    TEST_ASSERT(editor_tick(&fx.ws, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 2U);
     keys(&fx, "<Esc>");
     FX_TEXT(&fx, "abcdx");
     keys(&fx, "u");
@@ -286,18 +286,18 @@ static void test_idle_timeout_commits_and_restarts_group(void) {
 static void test_tick_ignores_normal_mode(void) {
     Fx fx = { 0 };
     fx_init(&fx, "x");
-    TEST_ASSERT(editor_tick(&fx.ed, fx.now + 10U * FX_SECOND_NS) == STATUS_OK);
-    TEST_ASSERT(editor_idle_timeout_ms(&fx.ed, fx.now) == -1);
+    TEST_ASSERT(editor_tick(&fx.ws, fx.now + 10U * FX_SECOND_NS) == STATUS_OK);
+    TEST_ASSERT(editor_idle_timeout_ms(&fx.ws, fx.now) == -1);
     fx_destroy(&fx);
 }
 
 static void test_cursor_movement_splits_groups(void) {
     Fx fx = { 0 };
     fx_init(&fx, "base");
-    uint32_t groups = fx.ed.buf.undo.group_count;
+    uint32_t groups = fx_buf(&fx)->undo.group_count;
     keys(&fx, "iab<Right>cd<Esc>");
     FX_TEXT(&fx, "abbcdase");
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups + 2U);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 2U);
     keys(&fx, "u");
     FX_TEXT(&fx, "abbase");
     keys(&fx, "u");
@@ -342,7 +342,7 @@ static void test_insert_from_select_returns_to_normal(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello");
     keys(&fx, "vlliX<Esc>");
-    TEST_ASSERT(fx.ed.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     FX_TEXT(&fx, "Xhello");
     fx_destroy(&fx);
 }
@@ -356,11 +356,11 @@ static void test_insert_undo_restores_multi_selections(void) {
     keys(&fx, "u");
     FX_TEXT(&fx, "one two three");
     FX_SELS(&fx, fwd(0, 3), bwd(4, 7), fwd(8, 13));
-    TEST_ASSERT(fx.ed.sel.primary == 1);
+    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
     keys(&fx, "U");
     FX_TEXT(&fx, "X X X");
     FX_SELS(&fx, fwd(0, 1), fwd(2, 3), fwd(4, 5));
-    TEST_ASSERT(fx.ed.sel.primary == 1);
+    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
     fx_destroy(&fx);
 }
 

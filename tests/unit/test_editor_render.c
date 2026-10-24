@@ -41,7 +41,7 @@ static void test_text_status_and_hardware_cursor(void) {
     TEST_ASSERT(cell_grid_at(&fx.grid, 1, 1)->width == 2);
     TEST_ASSERT(fx_cell_is(&fx, 1, 3, "z"));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 1 && fx.cursor.col == 1);
-    TEST_ASSERT(render_cursor_shape(&fx.ed) == CURSOR_BLOCK_STEADY);
+    TEST_ASSERT(render_cursor_shape(&fx.ws) == CURSOR_BLOCK_STEADY);
     TEST_ASSERT(fx_status_contains(&fx, "NOR"));
     TEST_ASSERT(fx_status_contains(&fx, "[No Name]"));
     TEST_ASSERT(fx_status_contains(&fx, "2:2"));
@@ -56,17 +56,17 @@ static void test_text_status_and_hardware_cursor(void) {
 static void test_cursor_shape_follows_mode(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
-    TEST_ASSERT(render_cursor_shape(&fx.ed) == CURSOR_BLOCK_STEADY);
+    TEST_ASSERT(render_cursor_shape(&fx.ws) == CURSOR_BLOCK_STEADY);
     keys(&fx, "v");
-    TEST_ASSERT(render_cursor_shape(&fx.ed) == CURSOR_BLOCK_STEADY);
+    TEST_ASSERT(render_cursor_shape(&fx.ws) == CURSOR_BLOCK_STEADY);
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "SEL"));
     keys(&fx, "<Esc>i");
-    TEST_ASSERT(render_cursor_shape(&fx.ed) == CURSOR_BAR_STEADY);
+    TEST_ASSERT(render_cursor_shape(&fx.ws) == CURSOR_BAR_STEADY);
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "INS"));
     keys(&fx, "<Esc>");
-    TEST_ASSERT(render_cursor_shape(&fx.ed) == CURSOR_BLOCK_STEADY);
+    TEST_ASSERT(render_cursor_shape(&fx.ws) == CURSOR_BLOCK_STEADY);
     fx_destroy(&fx);
 }
 
@@ -75,7 +75,7 @@ static void test_primary_and_secondary_selections_are_distinct(void) {
     fx_init(&fx, "hello world");
     FX_SET(&fx, 0, fwd(0, 3), fwd(6, 8));
     fx_render(&fx);
-    Theme theme = fx.ed.theme;
+    Theme theme = fx.ws.theme;
     TEST_ASSERT(bg_is(&fx, 0, 0, theme.selection_bg));
     TEST_ASSERT(bg_is(&fx, 0, 1, theme.selection_bg));
     TEST_ASSERT(bg_is(&fx, 0, 2, theme.cursor_bg));
@@ -90,7 +90,7 @@ static void test_primary_and_secondary_selections_are_distinct(void) {
     TEST_ASSERT(fx_cell_is(&fx, 0, 2, "l"));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 0 && fx.cursor.col == 2);
 
-    fx.ed.sel.primary = 1;
+    fx_view(&fx)->sel.primary = 1;
     fx_render(&fx);
     TEST_ASSERT(bg_is(&fx, 0, 0, theme.secondary_selection_bg));
     TEST_ASSERT(bg_is(&fx, 0, 2, theme.secondary_cursor_bg));
@@ -105,7 +105,7 @@ static void test_backward_selection_cursor_and_wide_cell(void) {
     fx_init(&fx, "ab\xE6\x97\xA5" "cd");
     FX_SET(&fx, 0, bwd(1, 5));
     fx_render(&fx);
-    Theme theme = fx.ed.theme;
+    Theme theme = fx.ws.theme;
     TEST_ASSERT(bg_is(&fx, 0, 0, color_default()));
     TEST_ASSERT(bg_is(&fx, 0, 1, theme.cursor_bg));
     TEST_ASSERT(bg_is(&fx, 0, 2, theme.selection_bg));
@@ -124,7 +124,7 @@ static void test_backward_selection_cursor_and_wide_cell(void) {
 static void test_newline_and_eof_cells_are_drawn(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\n\ncd");
-    Theme theme = fx.ed.theme;
+    Theme theme = fx.ws.theme;
     FX_SET(&fx, 2, fwd(2, 3), fwd(3, 4), fwd(6, 6));
     fx_render(&fx);
     TEST_ASSERT(bg_is(&fx, 0, 2, theme.secondary_cursor_bg));
@@ -137,7 +137,7 @@ static void test_newline_and_eof_cells_are_drawn(void) {
 static void test_insert_mode_draws_secondary_cursors_and_primary_range(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc\ndef");
-    Theme theme = fx.ed.theme;
+    Theme theme = fx.ws.theme;
     keys(&fx, "Ci");
     fx_render(&fx);
     TEST_ASSERT(bg_is(&fx, 0, 0, theme.secondary_cursor_bg));
@@ -162,10 +162,10 @@ static void test_selection_spans_scroll_and_wrap(void) {
     }
     text[sizeof(text) - 1U] = 0;
     fx_init_sized(&fx, text, 6, 10);
-    Theme theme = fx.ed.theme;
+    Theme theme = fx.ws.theme;
     FX_SET(&fx, 1, fwd(0, 2), fwd(100, 130));
     fx_render(&fx);
-    TEST_ASSERT(fx.ed.anchor.top_line_byte > 0 || fx.ed.anchor.top_visual_row > 0);
+    TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0 || fx_view(&fx)->anchor.top_visual_row > 0);
     TEST_ASSERT(fx.cursor.visible);
     bool saw_selection = false;
     for (uint16_t r = 0; r < 5U; r += 1U) {
@@ -239,7 +239,7 @@ static void test_raw_bytes_render(void) {
     uint8_t raw[] = { 0xFF, 'b' };
     TEST_ASSERT(
         buffer_apply_edit(
-            &fx.ed.buf, 1, 0, slice_from_parts(raw, 2), slice_empty(), slice_empty(), nullptr
+            fx_buf(&fx), 1, 0, slice_from_parts(raw, 2), slice_empty(), slice_empty(), nullptr
         ) == STATUS_OK
     );
     fx_render(&fx);
@@ -259,18 +259,18 @@ static void test_wrap_toggle_and_long_line(void) {
     fx_paste(&fx, text);
     fx_render(&fx);
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 4 && fx.cursor.col == 39);
-    TEST_ASSERT(fx.ed.anchor.top_visual_row == 75 - 5);
+    TEST_ASSERT(fx_view(&fx)->anchor.top_visual_row == 75 - 5);
 
     keys(&fx, "<F2>");
-    TEST_ASSERT(!fx.ed.cfg.wrap);
+    TEST_ASSERT(!fx_view(&fx)->cfg.wrap);
     fx_render(&fx);
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 0 && fx.cursor.col == 39);
-    TEST_ASSERT(fx.ed.anchor.horiz_col == 3000 + 1 - WIDE_COLS);
+    TEST_ASSERT(fx_view(&fx)->anchor.horiz_col == 3000 + 1 - WIDE_COLS);
 
     keys(&fx, "<Home>");
     fx_render(&fx);
     TEST_ASSERT(fx.cursor.visible && fx.cursor.col == 0);
-    TEST_ASSERT(fx.ed.anchor.horiz_col == 0);
+    TEST_ASSERT(fx_view(&fx)->anchor.horiz_col == 0);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "abcdef"));
     fx_destroy(&fx);
 }
@@ -304,7 +304,7 @@ static void test_resize_and_edit_consistency(void) {
     fx_render(&fx);
 
     cell_grid_destroy(&fx.grid);
-    editor_resize(&fx.ed, 9, 33);
+    ws_resize(&fx.ws, 9, 33);
     TEST_ASSERT(cell_grid_init(&fx.grid, 9, 33) == STATUS_OK);
     fx_render(&fx);
     RenderCursor rc = fx.cursor;
@@ -314,16 +314,16 @@ static void test_resize_and_edit_consistency(void) {
     Fx ref = { 0 };
     fx_init_sized(&ref, "", 9, 33);
     uint8_t all[512];
-    uint64_t total = buffer_total_bytes(&fx.ed.buf);
-    TEST_ASSERT(buffer_read(&fx.ed.buf, 0, total, all) == STATUS_OK);
+    uint64_t total = buffer_total_bytes(fx_buf(&fx));
+    TEST_ASSERT(buffer_read(fx_buf(&fx), 0, total, all) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
-            &ref.ed.buf, 0, 0, slice_from_parts(all, total), slice_empty(), slice_empty(), nullptr
+            fx_buf(&ref), 0, 0, slice_from_parts(all, total), slice_empty(), slice_empty(), nullptr
         ) == STATUS_OK
     );
-    ref.ed.mode = MODE_INSERT;
-    FX_SET(&ref, 0, sel_set_primary(&fx.ed.sel));
-    ref.ed.anchor = fx.ed.anchor;
+    ref.ws.mode = MODE_INSERT;
+    FX_SET(&ref, 0, sel_set_primary(&fx_view(&fx)->sel));
+    fx_view(&ref)->anchor = fx_view(&fx)->anchor;
     fx_render(&ref);
     TEST_ASSERT(ref.cursor.row == rc.row && ref.cursor.col == rc.col);
     for (uint16_t r = 0; r < 8U; r += 1U) {
@@ -336,7 +336,7 @@ static void test_resize_and_edit_consistency(void) {
     fx_destroy(&ref);
 
     cell_grid_destroy(&fx.grid);
-    editor_resize(&fx.ed, 1, 10);
+    ws_resize(&fx.ws, 1, 10);
     TEST_ASSERT(cell_grid_init(&fx.grid, 1, 10) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(!fx.cursor.visible);
@@ -347,26 +347,26 @@ static void test_quit_requires_confirmation_when_dirty(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", ROWS, COLS);
     keys(&fx, "<C-q>");
-    TEST_ASSERT(fx.ed.quit_requested);
+    TEST_ASSERT(fx.ws.quit_requested);
     fx_destroy(&fx);
 
     fx_init_sized(&fx, "", ROWS, COLS);
     keys(&fx, "ix");
     keys(&fx, "<C-q>");
-    TEST_ASSERT(!fx.ed.quit_requested);
-    TEST_ASSERT(!fx.ed.group_open);
+    TEST_ASSERT(!fx.ws.quit_requested);
+    TEST_ASSERT(!fx_slot(&fx)->group_open);
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "unsaved changes"));
     keys(&fx, "y");
     keys(&fx, "<C-q>");
-    TEST_ASSERT(!fx.ed.quit_requested);
+    TEST_ASSERT(!fx.ws.quit_requested);
     keys(&fx, "<C-q>");
-    TEST_ASSERT(fx.ed.quit_requested);
+    TEST_ASSERT(fx.ws.quit_requested);
     fx_destroy(&fx);
 
     fx_init_sized(&fx, "abc", ROWS, COLS);
     keys(&fx, "i<Esc><C-q>");
-    TEST_ASSERT(fx.ed.quit_requested);
+    TEST_ASSERT(fx.ws.quit_requested);
     fx_destroy(&fx);
 }
 
@@ -420,13 +420,13 @@ static void test_save_conflict_and_force(void) {
     Fx fx = { 0 };
     TEST_ASSERT(arena_init(&fx.frame, 1U << 16) == STATUS_OK);
     ByteSlice path_s = slice_from_parts(path.data, path.len - 1U);
-    TEST_ASSERT(editor_open(&fx.ed, &fx.frame, path_s, ROWS, 200) == STATUS_OK);
+    TEST_ASSERT(ws_open(&fx.ws, &fx.frame, path_s, ROWS, 200) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, 200) == STATUS_OK);
     fx_expect_text_at(__LINE__, &fx, "base\n");
 
     keys(&fx, "iA");
     keys(&fx, "<C-s>");
-    TEST_ASSERT(!buffer_is_dirty(&fx.ed.buf));
+    TEST_ASSERT(!buffer_is_dirty(fx_buf(&fx)));
     TEST_ASSERT(file_is(&path, "Abase\n"));
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "saved"));
@@ -435,12 +435,12 @@ static void test_save_conflict_and_force(void) {
     write_file(&path, "external change\n");
     keys(&fx, "B");
     keys(&fx, "<C-s>");
-    TEST_ASSERT(editor_is_dirty(&fx.ed));
+    TEST_ASSERT(ws_focused_dirty(&fx.ws));
     TEST_ASSERT(file_is(&path, "external change\n"));
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "changed on disk"));
     keys(&fx, "<C-s>");
-    TEST_ASSERT(!buffer_is_dirty(&fx.ed.buf));
+    TEST_ASSERT(!buffer_is_dirty(fx_buf(&fx)));
     TEST_ASSERT(file_is(&path, "ABbase\n"));
 
     fx_destroy(&fx);
@@ -455,7 +455,7 @@ static void test_save_without_name_reports_error(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", ROWS, COLS);
     keys(&fx, "ix<C-s>");
-    TEST_ASSERT(editor_is_dirty(&fx.ed));
+    TEST_ASSERT(ws_focused_dirty(&fx.ws));
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "save failed"));
     fx_destroy(&fx);
@@ -467,7 +467,7 @@ static void test_status_truncates_long_path_keeping_message(void) {
     path[113] = 0;
     Fx fx = { 0 };
     TEST_ASSERT(arena_init(&fx.frame, 1U << 16) == STATUS_OK);
-    TEST_ASSERT(editor_open(&fx.ed, &fx.frame, slice_from_cstr(path), ROWS, COLS) == STATUS_OK);
+    TEST_ASSERT(ws_open(&fx.ws, &fx.frame, slice_from_cstr(path), ROWS, COLS) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, COLS) == STATUS_OK);
     keys(&fx, "ix");
     keys(&fx, "<C-q>");
@@ -481,15 +481,15 @@ static void test_status_truncates_long_path_keeping_message(void) {
 static void test_missing_file_opens_as_new_buffer(void) {
     Arena scratch = { 0 };
     TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
-    Editor ed = { 0 };
+    Workspace ws = { 0 };
     TEST_ASSERT(
-        editor_open(&ed, &scratch, slice_from_cstr("/nonexistent-dir-novus/x.txt"), ROWS, COLS)
+        ws_open(&ws, &scratch, slice_from_cstr("/nonexistent-dir-novus/x.txt"), ROWS, COLS)
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_total_bytes(&ed.buf) == 0);
-    TEST_ASSERT(!buffer_is_dirty(&ed.buf));
-    TEST_ASSERT(sel_set_count(&ed.sel) == 1);
-    editor_destroy(&ed);
+    TEST_ASSERT(buffer_total_bytes(&ws_focused_buffer(&ws)->buf) == 0);
+    TEST_ASSERT(!buffer_is_dirty(&ws_focused_buffer(&ws)->buf));
+    TEST_ASSERT(sel_set_count(&ws_focused_view(&ws)->sel) == 1);
+    ws_destroy(&ws);
     arena_destroy(&scratch);
 }
 

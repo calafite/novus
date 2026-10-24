@@ -22,7 +22,7 @@ constexpr uint16_t INITIAL_COLS = 80;
 
 typedef struct {
     Arena frame;
-    Editor editor;
+    Workspace ws;
     TtySession tty;
     InputParser parser;
     ScreenComposer comp;
@@ -42,11 +42,11 @@ static ExecStatus drain_events(App* app) {
         if (!has_event) {
             break;
         }
-        st = editor_handle_event(&app->editor, &ev, fs_monotonic_ns(), &app->frame);
+        st = editor_handle_event(&app->ws, &ev, fs_monotonic_ns(), &app->frame);
         if (st != STATUS_OK) {
             return st;
         }
-        if (app->editor.quit_requested) {
+        if (app->ws.quit_requested) {
             return STATUS_OK;
         }
     }
@@ -71,7 +71,7 @@ static ExecStatus flush_pending_esc(App* app) {
     if (st != STATUS_OK || !has_event) {
         return st;
     }
-    return editor_handle_event(&app->editor, &ev, fs_monotonic_ns(), &app->frame);
+    return editor_handle_event(&app->ws, &ev, fs_monotonic_ns(), &app->frame);
 }
 
 static int32_t poll_timeout_ms(const App* app) {
@@ -79,7 +79,7 @@ static int32_t poll_timeout_ms(const App* app) {
         return 0;
     }
     uint64_t now = fs_monotonic_ns();
-    int32_t idle_ms = editor_idle_timeout_ms(&app->editor, now);
+    int32_t idle_ms = editor_idle_timeout_ms(&app->ws, now);
     if (app->esc_deadline_ns == 0) {
         return idle_ms;
     }
@@ -91,12 +91,12 @@ static int32_t poll_timeout_ms(const App* app) {
 }
 
 static ExecStatus flush_editor_output(App* app) {
-    ByteSlice out = editor_output(&app->editor);
+    ByteSlice out = ws_output(&app->ws);
     if (out.len == 0) {
         return STATUS_OK;
     }
     ExecStatus st = tty_write_all(&app->tty, out);
-    editor_clear_output(&app->editor);
+    ws_clear_output(&app->ws);
     return st;
 }
 
@@ -107,11 +107,11 @@ static ExecStatus render_frame(App* app) {
     }
     composer_begin_frame(&app->comp);
     RenderCursor cursor = { 0 };
-    ExecStatus st = render_editor(&app->editor, &app->comp.back, &app->frame, &cursor);
+    ExecStatus st = render_workspace(&app->ws, &app->comp.back, &app->frame, &cursor);
     if (st != STATUS_OK) {
         return st;
     }
-    st = composer_flush(&app->comp, cursor.row, cursor.col, render_cursor_shape(&app->editor),
+    st = composer_flush(&app->comp, cursor.row, cursor.col, render_cursor_shape(&app->ws),
                         cursor.visible, &app->ansi);
     if (st != STATUS_OK) {
         return st;
@@ -120,14 +120,14 @@ static ExecStatus render_frame(App* app) {
 }
 
 static ExecStatus apply_resize(App* app) {
-    editor_resize(&app->editor, app->tty.rows, app->tty.cols);
+    ws_resize(&app->ws, app->tty.rows, app->tty.cols);
     return composer_resize(&app->comp, app->tty.rows, app->tty.cols);
 }
 
 static ExecStatus event_loop(App* app) {
     bool needs_render = true;
     ExecStatus st = drain_events(app);
-    while (st == STATUS_OK && !app->editor.quit_requested) {
+    while (st == STATUS_OK && !app->ws.quit_requested) {
         arena_reset(&app->frame);
         if (needs_render) {
             st = render_frame(app);
@@ -157,7 +157,7 @@ static ExecStatus event_loop(App* app) {
             st = flush_pending_esc(app);
         }
         if (st == STATUS_OK && (flags & TTY_POLL_TIMEOUT) != 0) {
-            st = editor_tick(&app->editor, fs_monotonic_ns());
+            st = editor_tick(&app->ws, fs_monotonic_ns());
             needs_render = true;
         }
         if (st == STATUS_OK && scheduler_has_active(&app->sched)) {
@@ -168,7 +168,8 @@ static ExecStatus event_loop(App* app) {
     return st;
 }
 
-ExecStatus app_run(ByteSlice path) {
+ExecStatus app_run(const ByteSlice* paths, uint32_t count) {
+    ByteSlice first = count > 0 ? paths[0] : slice_empty();
     App app = { 0 };
     bool editor_ready = false;
     bool tty_ready = false;
@@ -182,7 +183,7 @@ ExecStatus app_run(ByteSlice path) {
     heap_buf_init(&app.ansi);
     scheduler_init(&app.sched);
 
-    st = editor_open(&app.editor, &app.frame, path, INITIAL_ROWS, INITIAL_COLS);
+    st = ws_open_all(&app.ws, &app.frame, paths, count, INITIAL_ROWS, INITIAL_COLS);
     if (st != STATUS_OK) {
         goto cleanup;
     }
@@ -194,14 +195,14 @@ ExecStatus app_run(ByteSlice path) {
         goto cleanup;
     }
     tty_ready = true;
-    tty_set_sigbus_path(path);
+    tty_set_sigbus_path(first);
 
     st = tty_negotiate(&app.tty, &app.parser);
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    editor_set_width_mode(&app.editor, app.tty.width_mode);
-    editor_resize(&app.editor, app.tty.rows, app.tty.cols);
+    ws_set_width_mode(&app.ws, app.tty.width_mode);
+    ws_resize(&app.ws, app.tty.rows, app.tty.cols);
 
     st = composer_init(&app.comp, app.tty.rows, app.tty.cols);
     if (st != STATUS_OK) {
@@ -219,7 +220,7 @@ cleanup:
         tty_close(&app.tty);
     }
     if (editor_ready) {
-        editor_destroy(&app.editor);
+        ws_destroy(&app.ws);
     }
     scheduler_cancel_all(&app.sched);
     scheduler_destroy(&app.sched);

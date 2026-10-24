@@ -25,7 +25,7 @@
 #include <stdint.h>
 
 [[nodiscard]] ExecStatus cmd_motion(
-    Editor* ed,
+    EditCtx* ed,
     MotionKind kind,
     uint32_t count,
     ByteSlice target
@@ -34,10 +34,10 @@
     MotionSpec spec = {
         .kind = kind,
         .count = max_u32(count, 1U),
-        .extend = ed->mode == MODE_SELECT,
+        .extend = ed->ws->mode == MODE_SELECT,
         .target = target,
     };
-    return motion_apply(&ctx, &ed->sel, &ed->goals, spec);
+    return motion_apply(&ctx, &ed->view->sel, &ed->view->goals, spec);
 }
 
 typedef struct {
@@ -91,25 +91,25 @@ static ExecStatus rows_up(const LayoutEnv* env, const Buffer* buf, RowPos* pos, 
     }
 }
 
-[[nodiscard]] ExecStatus cmd_visual_rows(Editor* ed, bool down, uint32_t count) {
+[[nodiscard]] ExecStatus cmd_visual_rows(EditCtx* ed, bool down, uint32_t count) {
     LayoutEnv env = editor_layout_env(ed);
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    bool extend = ed->mode == MODE_SELECT;
-    Selection* items = sel_set_items_mut(&ed->sel);
-    uint64_t total = sel_set_count(&ed->sel);
+    scan_init(&scan, ed->buf);
+    bool extend = ed->ws->mode == MODE_SELECT;
+    Selection* items = sel_set_items_mut(&ed->view->sel);
+    uint64_t total = sel_set_count(&ed->view->sel);
     ExecStatus st = STATUS_OK;
     for (uint64_t i = 0; i < total && st == STATUS_OK; i += 1U) {
         uint64_t cursor = scan_cursor(&scan, items[i]);
         RowPos pos = { 0 };
-        st = buffer_byte_to_line(&ed->buf, cursor, &pos.line, &pos.start);
+        st = buffer_byte_to_line(ed->buf, cursor, &pos.line, &pos.start);
         if (st != STATUS_OK) {
             break;
         }
         VisualPos vp = layout_byte_to_visual(&env, pos.start, cursor);
         pos.row = vp.row;
         uint64_t steps = max_u32(count, 1U);
-        st = down ? rows_down(&env, &ed->buf, &pos, steps) : rows_up(&env, &ed->buf, &pos, steps);
+        st = down ? rows_down(&env, ed->buf, &pos, steps) : rows_up(&env, ed->buf, &pos, steps);
         if (st != STATUS_OK) {
             break;
         }
@@ -130,7 +130,7 @@ static ExecStatus rows_up(const LayoutEnv* env, const Buffer* buf, RowPos* pos, 
         st = scan.status;
     }
     if (st == STATUS_OK) {
-        st = sel_set_normalize(&ed->sel);
+        st = sel_set_normalize(&ed->view->sel);
     }
     if (st == STATUS_OK) {
         st = ed_reset_goals(ed);
@@ -138,110 +138,109 @@ static ExecStatus rows_up(const LayoutEnv* env, const Buffer* buf, RowPos* pos, 
     return st;
 }
 
-[[nodiscard]] ExecStatus cmd_select_all(Editor* ed) {
-    ExecStatus st = sel_select_all(&ed->buf, &ed->sel);
+[[nodiscard]] ExecStatus cmd_select_all(EditCtx* ed) {
+    ExecStatus st = sel_select_all(ed->buf, &ed->view->sel);
     return st == STATUS_OK ? ed_reset_goals(ed) : st;
 }
 
-[[nodiscard]] ExecStatus cmd_collapse(Editor* ed) {
-    ExecStatus st = sel_collapse_to_cursor(&ed->buf, &ed->sel);
+[[nodiscard]] ExecStatus cmd_collapse(EditCtx* ed) {
+    ExecStatus st = sel_collapse_to_cursor(ed->buf, &ed->view->sel);
     return st == STATUS_OK ? ed_reset_goals(ed) : st;
 }
 
-[[nodiscard]] ExecStatus cmd_keep_primary(Editor* ed) {
-    ExecStatus st = sel_keep_primary(&ed->sel);
+[[nodiscard]] ExecStatus cmd_keep_primary(EditCtx* ed) {
+    ExecStatus st = sel_keep_primary(&ed->view->sel);
     return st == STATUS_OK ? ed_reset_goals(ed) : st;
 }
 
-[[nodiscard]] ExecStatus cmd_flip(Editor* ed) {
-    return sel_flip(&ed->sel);
+[[nodiscard]] ExecStatus cmd_flip(EditCtx* ed) {
+    return sel_flip(&ed->view->sel);
 }
 
-[[nodiscard]] ExecStatus cmd_copy_lines(Editor* ed, bool down, uint32_t count) {
+[[nodiscard]] ExecStatus cmd_copy_lines(EditCtx* ed, bool down, uint32_t count) {
     MotionCtx ctx = editor_motion_ctx(ed);
     ExecStatus st = sel_copy_to_line(
-        &ctx, &ed->sel, down ? SEL_COPY_DOWN : SEL_COPY_UP, max_u32(count, 1U)
+        &ctx, &ed->view->sel, down ? SEL_COPY_DOWN : SEL_COPY_UP, max_u32(count, 1U)
     );
     return st == STATUS_OK ? ed_reset_goals(ed) : st;
 }
 
-[[nodiscard]] ExecStatus cmd_match_bracket(Editor* ed) {
-    ExecStatus st = textobj_match_bracket(&ed->buf, &ed->sel, ed->mode == MODE_SELECT);
+[[nodiscard]] ExecStatus cmd_match_bracket(EditCtx* ed) {
+    ExecStatus st = textobj_match_bracket(ed->buf, &ed->view->sel, ed->ws->mode == MODE_SELECT);
     return st == STATUS_OK ? ed_reset_goals(ed) : st;
 }
 
-[[nodiscard]] ExecStatus cmd_textobj(Editor* ed, uint32_t key, bool around, uint32_t count) {
+[[nodiscard]] ExecStatus cmd_textobj(EditCtx* ed, uint32_t key, bool around, uint32_t count) {
     TextObjSpec spec = { 0 };
     if (!textobj_spec_from_char(key, &spec)) {
-        editor_set_message(ed, "unknown text object");
+        ws_set_message(ed->ws, "unknown text object");
         return STATUS_OK;
     }
     spec.around = around;
     spec.count = max_u32(count, 1U);
-    ExecStatus st = textobj_select(&ed->buf, &ed->sel, spec);
+    ExecStatus st = textobj_select(ed->buf, &ed->view->sel, spec);
     return st == STATUS_OK ? ed_reset_goals(ed) : st;
 }
 
-static ExecStatus finish_surround(Editor* ed, UndoId before, UndoId after, ExecStatus st) {
+static ExecStatus finish_surround(EditCtx* ed, UndoId before, UndoId after, ExecStatus st) {
     if (st == STATUS_ERR_NOT_FOUND) {
-        editor_set_message(ed, "no surrounding pair");
+        ws_set_message(ed->ws, "no surrounding pair");
         return STATUS_OK;
     }
     if (st == STATUS_ERR_INVALID) {
-        editor_set_message(ed, "surround needs an ASCII bracket or quote");
+        ws_set_message(ed->ws, "surround needs an ASCII bracket or quote");
         return STATUS_OK;
     }
     if (st != STATUS_OK) {
         return st;
     }
-    if (!undo_id_eq(before, after)) {
-        const UndoNode* node = undo_tree_get_const(&ed->buf.undo, after);
-        st = change_set_clone(&node->changes, &ed->changes);
+    if (undo_id_eq(before, after)) {
+        change_set_clear(&ed->ws->changes);
+    } else {
+        const UndoNode* node = undo_tree_get_const(&ed->buf->undo, after);
+        st = change_set_clone(&node->changes, &ed->ws->changes);
         if (st != STATUS_OK) {
             return st;
         }
-        layout_cache_on_changes(&ed->cache, &ed->buf, &ed->changes);
-        ed->anchor.top_line_byte =
-            change_map_pos(&ed->changes, ed->anchor.top_line_byte, ASSOC_BEFORE);
     }
-    return ed_reset_goals(ed);
+    return ed_changes_finish(ed, false, ASSOC_AFTER);
 }
 
-[[nodiscard]] ExecStatus cmd_surround_add(Editor* ed, uint32_t key) {
-    assert(!ed->group_open);
-    UndoId before = ed->buf.undo.current;
+[[nodiscard]] ExecStatus cmd_surround_add(EditCtx* ed, uint32_t key) {
+    assert(!ed->slot->group_open);
+    UndoId before = ed->buf->undo.current;
     UndoId after = before;
-    ExecStatus st = surround_add(&ed->buf, &ed->sel, key, &after);
+    ExecStatus st = surround_add(ed->buf, &ed->view->sel, key, &after);
     return finish_surround(ed, before, after, st);
 }
 
-[[nodiscard]] ExecStatus cmd_surround_delete(Editor* ed, uint32_t key) {
-    assert(!ed->group_open);
-    UndoId before = ed->buf.undo.current;
+[[nodiscard]] ExecStatus cmd_surround_delete(EditCtx* ed, uint32_t key) {
+    assert(!ed->slot->group_open);
+    UndoId before = ed->buf->undo.current;
     UndoId after = before;
-    ExecStatus st = surround_delete(&ed->buf, &ed->sel, key, &after);
+    ExecStatus st = surround_delete(ed->buf, &ed->view->sel, key, &after);
     return finish_surround(ed, before, after, st);
 }
 
-[[nodiscard]] ExecStatus cmd_surround_replace(Editor* ed, uint32_t from_key, uint32_t to_key) {
-    assert(!ed->group_open);
-    UndoId before = ed->buf.undo.current;
+[[nodiscard]] ExecStatus cmd_surround_replace(EditCtx* ed, uint32_t from_key, uint32_t to_key) {
+    assert(!ed->slot->group_open);
+    UndoId before = ed->buf->undo.current;
     UndoId after = before;
-    ExecStatus st = surround_replace(&ed->buf, &ed->sel, from_key, to_key, &after);
+    ExecStatus st = surround_replace(ed->buf, &ed->view->sel, from_key, to_key, &after);
     return finish_surround(ed, before, after, st);
 }
 
-static ExecStatus gather_selected_text(const Editor* ed, RegSlot* slot) {
+static ExecStatus gather_selected_text(const EditCtx* ed, RegSlot* slot) {
     HeapBuf tmp = { 0 };
     heap_buf_init(&tmp);
-    const Selection* items = sel_set_items(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
+    const Selection* items = sel_set_items(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     ExecStatus st = STATUS_OK;
     for (uint64_t i = 0; i < count && st == STATUS_OK; i += 1U) {
         uint64_t len = sel_len(items[i]);
         st = heap_buf_resize(&tmp, len);
         if (st == STATUS_OK && len > 0) {
-            st = buffer_read(&ed->buf, sel_start(items[i]), len, tmp.data);
+            st = buffer_read(ed->buf, sel_start(items[i]), len, tmp.data);
         }
         if (st == STATUS_OK) {
             st = reg_slot_push(slot, slice_from_parts(tmp.data, len));
@@ -251,7 +250,7 @@ static ExecStatus gather_selected_text(const Editor* ed, RegSlot* slot) {
     return st;
 }
 
-static ExecStatus emit_clipboard(Editor* ed, const RegSlot* slot) {
+static ExecStatus emit_clipboard(EditCtx* ed, const RegSlot* slot) {
     HeapBuf joined = { 0 };
     HeapBuf seq = { 0 };
     heap_buf_init(&joined);
@@ -269,26 +268,26 @@ static ExecStatus emit_clipboard(Editor* ed, const RegSlot* slot) {
         st = osc52_build_copy(slice_from_parts(joined.data, joined.len), &seq);
     }
     if (st == STATUS_OK) {
-        st = heap_buf_append(&ed->output, seq.data, seq.len);
+        st = heap_buf_append(&ed->ws->output, seq.data, seq.len);
     }
     heap_buf_destroy(&joined);
     heap_buf_destroy(&seq);
     return st;
 }
 
-static ExecStatus store_yank(Editor* ed, RegSlot* slot) {
+static ExecStatus store_yank(EditCtx* ed, RegSlot* slot) {
     ExecStatus st = STATUS_OK;
-    if (reg_id_eq(ed->reg, REG_CLIPBOARD)) {
+    if (reg_id_eq(ed->ws->reg, REG_CLIPBOARD)) {
         st = emit_clipboard(ed, slot);
         if (st != STATUS_OK) {
             return st;
         }
     }
-    reg_commit(&ed->regs, ed->reg, slot);
+    reg_commit(&ed->ws->regs, ed->ws->reg, slot);
     return STATUS_OK;
 }
 
-static ExecStatus yank_selections(Editor* ed) {
+static ExecStatus yank_selections(EditCtx* ed) {
     RegSlot slot = { 0 };
     reg_slot_init(&slot);
     ExecStatus st = gather_selected_text(ed, &slot);
@@ -299,16 +298,16 @@ static ExecStatus yank_selections(Editor* ed) {
     return st;
 }
 
-[[nodiscard]] ExecStatus cmd_yank(Editor* ed) {
+[[nodiscard]] ExecStatus cmd_yank(EditCtx* ed) {
     ExecStatus st = yank_selections(ed);
     if (st == STATUS_OK) {
-        editor_set_message(ed, sel_set_count(&ed->sel) == 1 ? "yanked 1 selection"
+        ws_set_message(ed->ws, sel_set_count(&ed->view->sel) == 1 ? "yanked 1 selection"
                                                             : "yanked selections");
     }
     return st;
 }
 
-[[nodiscard]] ExecStatus cmd_delete(Editor* ed) {
+[[nodiscard]] ExecStatus cmd_delete(EditCtx* ed) {
     ExecStatus st = yank_selections(ed);
     if (st == STATUS_OK) {
         st = ed_group_begin(ed);
@@ -317,7 +316,7 @@ static ExecStatus yank_selections(Editor* ed) {
         st = ed_sweep(ed, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0);
     }
     if (st == STATUS_OK) {
-        st = sel_collapse_to_cursor(&ed->buf, &ed->sel);
+        st = sel_collapse_to_cursor(ed->buf, &ed->view->sel);
     }
     if (st == STATUS_OK) {
         st = ed_group_commit(ed);
@@ -325,7 +324,7 @@ static ExecStatus yank_selections(Editor* ed) {
     return st;
 }
 
-[[nodiscard]] ExecStatus cmd_change(Editor* ed) {
+[[nodiscard]] ExecStatus cmd_change(EditCtx* ed) {
     ExecStatus st = yank_selections(ed);
     if (st == STATUS_OK) {
         st = ed_group_begin(ed);
@@ -339,11 +338,11 @@ static ExecStatus yank_selections(Editor* ed) {
     return st;
 }
 
-static ExecStatus cells_for_empty(Editor* ed) {
+static ExecStatus cells_for_empty(EditCtx* ed) {
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    Selection* items = sel_set_items_mut(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
+    scan_init(&scan, ed->buf);
+    Selection* items = sel_set_items_mut(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
         if (sel_is_empty(items[i])) {
             items[i] = scan_cell(&scan, scan_snap(&scan, items[i].head));
@@ -352,7 +351,7 @@ static ExecStatus cells_for_empty(Editor* ed) {
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    return sel_set_normalize(&ed->sel);
+    return sel_set_normalize(&ed->view->sel);
 }
 
 static bool ends_with_newline(ByteSlice value) {
@@ -367,13 +366,13 @@ typedef struct {
 } PastePlan;
 
 static ExecStatus plan_paste(
-    Editor* ed,
+    EditCtx* ed,
     bool after,
     Arena* frame,
     PastePlan* plan
 ) {
-    uint64_t sels = sel_set_count(&ed->sel);
-    uint64_t values = reg_count(&ed->regs, ed->reg);
+    uint64_t sels = sel_set_count(&ed->view->sel);
+    uint64_t values = reg_count(&ed->ws->regs, ed->ws->reg);
     void* raw_pos = nullptr;
     void* raw_text = nullptr;
     ExecStatus st = arena_alloc(frame, sels * (uint64_t)sizeof(uint64_t), 8, &raw_pos);
@@ -388,10 +387,10 @@ static ExecStatus plan_paste(
     plan->text = raw_text;
     plan->count = 0;
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    const Selection* items = sel_set_items(&ed->sel);
+    scan_init(&scan, ed->buf);
+    const Selection* items = sel_set_items(&ed->view->sel);
     for (uint64_t i = 0; i < sels && st == STATUS_OK; i += 1U) {
-        ByteSlice value = reg_value(&ed->regs, ed->reg, values == sels ? i : 0);
+        ByteSlice value = reg_value(&ed->ws->regs, ed->ws->reg, values == sels ? i : 0);
         uint64_t pos = after ? sel_end(items[i]) : sel_start(items[i]);
         if (ends_with_newline(value)) {
             uint64_t probe = after && sel_len(items[i]) > 0 ? pos - 1U : pos;
@@ -414,12 +413,12 @@ static ExecStatus plan_paste(
             pos = max_u64(pos, plan->pos[plan->count - 1U]);
         }
         if (plan->count > 0 && plan->pos[plan->count - 1U] == pos) {
-            if (i == ed->sel.primary) {
+            if (i == ed->view->sel.primary) {
                 plan->primary = plan->count - 1U;
             }
             continue;
         }
-        if (i == ed->sel.primary) {
+        if (i == ed->view->sel.primary) {
             plan->primary = plan->count;
         }
         plan->pos[plan->count] = pos;
@@ -429,9 +428,9 @@ static ExecStatus plan_paste(
     return st == STATUS_OK ? scan.status : st;
 }
 
-[[nodiscard]] ExecStatus cmd_paste(Editor* ed, bool after, Arena* frame) {
-    if (reg_count(&ed->regs, ed->reg) == 0) {
-        editor_set_message(ed, "register is empty");
+[[nodiscard]] ExecStatus cmd_paste(EditCtx* ed, bool after, Arena* frame) {
+    if (reg_count(&ed->ws->regs, ed->ws->reg) == 0) {
+        ws_set_message(ed->ws, "register is empty");
         return STATUS_OK;
     }
     PastePlan plan = { 0 };
@@ -472,16 +471,16 @@ static ExecStatus plan_paste(
 }
 
 static ExecStatus build_replacements(
-    Editor* ed,
+    EditCtx* ed,
     ByteSlice replacement,
     RegSlot* texts
 ) {
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
+    scan_init(&scan, ed->buf);
     HeapBuf tmp = { 0 };
     heap_buf_init(&tmp);
-    const Selection* items = sel_set_items(&ed->sel);
-    uint64_t count = sel_set_count(&ed->sel);
+    const Selection* items = sel_set_items(&ed->view->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     ExecStatus st = STATUS_OK;
     for (uint64_t i = 0; i < count && st == STATUS_OK; i += 1U) {
         tmp.len = 0;
@@ -504,11 +503,11 @@ static ExecStatus build_replacements(
     return st == STATUS_OK ? scan.status : st;
 }
 
-[[nodiscard]] ExecStatus cmd_replace(Editor* ed, ByteSlice replacement, Arena* frame) {
+[[nodiscard]] ExecStatus cmd_replace(EditCtx* ed, ByteSlice replacement, Arena* frame) {
     RegSlot texts = { 0 };
     reg_slot_init(&texts);
     ExecStatus st = build_replacements(ed, replacement, &texts);
-    uint64_t count = sel_set_count(&ed->sel);
+    uint64_t count = sel_set_count(&ed->view->sel);
     ByteSlice* slices = nullptr;
     if (st == STATUS_OK) {
         void* raw = nullptr;
@@ -534,17 +533,17 @@ static ExecStatus build_replacements(
 constexpr uint64_t INDENT_TEXT_CAP = 4096;
 
 static ExecStatus collect_line_edits(
-    Editor* ed,
+    EditCtx* ed,
     bool dedent,
     uint32_t count,
     SelectionSet* edits
 ) {
     Scan scan = { 0 };
-    scan_init(&scan, &ed->buf);
-    uint32_t tabstop = ed->cfg.tabstop;
+    scan_init(&scan, ed->buf);
+    uint32_t tabstop = ed->view->cfg.tabstop;
     uint64_t allowed = (uint64_t)count * tabstop;
-    const Selection* items = sel_set_items(&ed->sel);
-    uint64_t total = sel_set_count(&ed->sel);
+    const Selection* items = sel_set_items(&ed->view->sel);
+    uint64_t total = sel_set_count(&ed->view->sel);
     uint64_t next_line = 0;
     ExecStatus st = STATUS_OK;
     for (uint64_t i = 0; i < total && st == STATUS_OK; i += 1U) {
@@ -585,7 +584,7 @@ static ExecStatus collect_line_edits(
     return st == STATUS_OK ? scan.status : st;
 }
 
-[[nodiscard]] ExecStatus cmd_indent(Editor* ed, bool dedent, uint32_t count, Arena* frame) {
+[[nodiscard]] ExecStatus cmd_indent(EditCtx* ed, bool dedent, uint32_t count, Arena* frame) {
     count = max_u32(count, 1U);
     SelectionSet edits = { 0 };
     sel_set_init(&edits);
@@ -596,12 +595,12 @@ static ExecStatus collect_line_edits(
     }
     ByteSlice text = slice_empty();
     if (st == STATUS_OK && !dedent) {
-        uint64_t unit = ed->expandtab ? ed->cfg.tabstop : 1U;
+        uint64_t unit = ed->ws->options.expandtab ? ed->view->cfg.tabstop : 1U;
         uint64_t len = min_u64(unit * count, INDENT_TEXT_CAP);
         void* raw = nullptr;
         st = arena_alloc(frame, len, 1, &raw);
         if (st == STATUS_OK) {
-            core_memset(raw, ed->expandtab ? 0x20U : 0x09U, len);
+            core_memset(raw, ed->ws->options.expandtab ? 0x20U : 0x09U, len);
             text = slice_from_parts(raw, len);
         }
     }
@@ -626,6 +625,6 @@ static ExecStatus collect_line_edits(
     return st;
 }
 
-[[nodiscard]] ExecStatus cmd_history(Editor* ed, bool redo, uint32_t count) {
+[[nodiscard]] ExecStatus cmd_history(EditCtx* ed, bool redo, uint32_t count) {
     return ed_history(ed, redo, max_u32(count, 1U));
 }

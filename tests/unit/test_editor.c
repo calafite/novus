@@ -26,7 +26,7 @@ static void test_hjkl_and_arrows(void) {
     FX_SELS(&fx, fwd(0, 1));
     keys(&fx, "<Right><Down><Left><Up>");
     FX_SELS(&fx, fwd(0, 1));
-    TEST_ASSERT(fx.ed.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     fx_destroy(&fx);
 }
 
@@ -76,7 +76,7 @@ static void test_find_and_till(void) {
     FX_SELS(&fx, fwd(0, 4));
     keys(&fx, "fz");
     FX_SELS(&fx, fwd(0, 4));
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     fx_destroy(&fx);
 }
 
@@ -84,13 +84,13 @@ static void test_find_pending_state_and_escape(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a,b,c");
     keys(&fx, "f");
-    TEST_ASSERT(fx.ed.pending == PENDING_FIND_NEXT);
+    TEST_ASSERT(fx.ws.pending == PENDING_FIND_NEXT);
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     keys(&fx, "t");
-    TEST_ASSERT(fx.ed.pending == PENDING_TILL_NEXT);
+    TEST_ASSERT(fx.ws.pending == PENDING_TILL_NEXT);
     fx_key(&fx, KEY_LEFT, 0, 0);
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     FX_SELS(&fx, fwd(0, 1));
     fx_destroy(&fx);
 }
@@ -104,19 +104,19 @@ static void test_counts(void) {
     FX_SELS(&fx, fwd(13, 14));
     keys(&fx, "0");
     FX_SELS(&fx, fwd(13, 14));
-    TEST_ASSERT(fx.ed.count == 0);
+    TEST_ASSERT(fx.ws.count == 0);
     keys(&fx, "2");
-    TEST_ASSERT(fx.ed.count == 2);
+    TEST_ASSERT(fx.ws.count == 2);
     keys(&fx, "0");
-    TEST_ASSERT(fx.ed.count == 20);
+    TEST_ASSERT(fx.ws.count == 20);
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.count == 0);
+    TEST_ASSERT(fx.ws.count == 0);
     keys(&fx, "2j");
     FX_SELS(&fx, fwd(35, 36));
     keys(&fx, "2k");
     FX_SELS(&fx, fwd(13, 14));
     keys(&fx, "9999999999l");
-    TEST_ASSERT(fx.ed.count == 0);
+    TEST_ASSERT(fx.ws.count == 0);
     fx_destroy(&fx);
 }
 
@@ -124,9 +124,9 @@ static void test_goto_prefix(void) {
     Fx fx = { 0 };
     fx_init(&fx, "  one\ntwo three\nfour");
     keys(&fx, "g");
-    TEST_ASSERT(fx.ed.pending == PENDING_GOTO);
+    TEST_ASSERT(fx.ws.pending == PENDING_GOTO);
     keys(&fx, "e");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     FX_SELS(&fx, fwd(16, 17));
     keys(&fx, "gg");
     FX_SELS(&fx, fwd(0, 1));
@@ -140,10 +140,10 @@ static void test_goto_prefix(void) {
     keys(&fx, "gs");
     FX_SELS(&fx, fwd(2, 3));
     keys(&fx, "g<Esc>");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     FX_SELS(&fx, fwd(2, 3));
     keys(&fx, "gz");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     FX_SELS(&fx, fwd(2, 3));
     fx_destroy(&fx);
 }
@@ -170,22 +170,22 @@ static void test_select_mode_extends_and_escapes(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
     keys(&fx, "v");
-    TEST_ASSERT(fx.ed.mode == MODE_SELECT);
+    TEST_ASSERT(fx.ws.mode == MODE_SELECT);
     keys(&fx, "ll");
     FX_SELS(&fx, fwd(0, 3));
     keys(&fx, "h");
     FX_SELS(&fx, fwd(0, 2));
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     FX_SELS(&fx, fwd(0, 2));
     keys(&fx, "l");
     FX_SELS(&fx, fwd(2, 3));
     keys(&fx, "vv");
-    TEST_ASSERT(fx.ed.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     keys(&fx, "vwe");
     FX_SELS(&fx, fwd(2, 11));
     keys(&fx, "d");
-    TEST_ASSERT(fx.ed.mode == MODE_SELECT);
+    TEST_ASSERT(fx.ws.mode == MODE_SELECT);
     FX_TEXT(&fx, "he");
     fx_destroy(&fx);
 }
@@ -236,7 +236,7 @@ static void test_selection_commands(void) {
     fx_init(&fx, "ab\ncd\nef\ngh");
     keys(&fx, "C");
     FX_SELS(&fx, fwd(0, 1), fwd(3, 4));
-    TEST_ASSERT(fx.ed.sel.primary == 1);
+    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
     keys(&fx, "2C");
     FX_SELS(&fx, fwd(0, 1), fwd(3, 4), fwd(6, 7), fwd(9, 10));
     fx_destroy(&fx);
@@ -301,9 +301,9 @@ static void test_named_registers(void) {
     fx_init(&fx, "ab cd ef");
     keys(&fx, "\"ay");
     TEST_ASSERT(fx_reg_is(&fx, fx_reg('a'), 0, "a"));
-    TEST_ASSERT(reg_count(&fx.ed.regs, REG_DEFAULT) == 0);
+    TEST_ASSERT(reg_count(&fx.ws.regs, REG_DEFAULT) == 0);
     keys(&fx, "l\"by");
-    TEST_ASSERT(fx.ed.reg_char == 0);
+    TEST_ASSERT(fx.ws.reg_char == 0);
     keys(&fx, "\"ap");
     FX_TEXT(&fx, "aba cd ef");
     FX_SELS(&fx, fwd(2, 3));
@@ -323,21 +323,21 @@ static void test_register_prefix_state_and_errors(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     keys(&fx, "\"");
-    TEST_ASSERT(fx.ed.pending == PENDING_REGISTER);
+    TEST_ASSERT(fx.ws.pending == PENDING_REGISTER);
     keys(&fx, "a");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
-    TEST_ASSERT(fx.ed.reg_char == 'a');
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.reg_char == 'a');
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.reg_char == 0 && reg_id_eq(fx.ed.reg, REG_DEFAULT));
+    TEST_ASSERT(fx.ws.reg_char == 0 && reg_id_eq(fx.ws.reg, REG_DEFAULT));
     keys(&fx, "\"1");
     TEST_ASSERT(fx_message_is(&fx, "invalid register"));
-    TEST_ASSERT(fx.ed.reg_char == 0);
+    TEST_ASSERT(fx.ws.reg_char == 0);
     keys(&fx, "\"<Esc>");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     keys(&fx, "\"\"y");
     TEST_ASSERT(fx_reg_is(&fx, REG_DEFAULT, 0, "a"));
     keys(&fx, "\"al");
-    TEST_ASSERT(reg_id_eq(fx.ed.reg, REG_DEFAULT));
+    TEST_ASSERT(reg_id_eq(fx.ws.reg, REG_DEFAULT));
     FX_SELS(&fx, fwd(1, 2));
     fx_destroy(&fx);
 }
@@ -346,11 +346,11 @@ static void test_clipboard_register_and_fallback(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello");
     keys(&fx, "\"+y");
-    TEST_ASSERT(slice_eq(editor_output(&fx.ed), slice_from_cstr("\x1b]52;c;aA==\x07")));
+    TEST_ASSERT(slice_eq(ws_output(&fx.ws), slice_from_cstr("\x1b]52;c;aA==\x07")));
     TEST_ASSERT(fx_reg_is(&fx, REG_CLIPBOARD, 0, "h"));
-    editor_clear_output(&fx.ed);
+    ws_clear_output(&fx.ws);
     keys(&fx, "ly");
-    TEST_ASSERT(editor_output(&fx.ed).len == 0);
+    TEST_ASSERT(ws_output(&fx.ws).len == 0);
     keys(&fx, "\"+p");
     FX_TEXT(&fx, "hehllo");
     keys(&fx, "u");
@@ -363,7 +363,7 @@ static void test_clipboard_register_and_fallback(void) {
 
     fx_init(&fx, "a\nb");
     keys(&fx, "C\"+y");
-    TEST_ASSERT(slice_eq(editor_output(&fx.ed), slice_from_cstr("\x1b]52;c;YQpi\x07")));
+    TEST_ASSERT(slice_eq(ws_output(&fx.ws), slice_from_cstr("\x1b]52;c;YQpi\x07")));
     fx_destroy(&fx);
 }
 
@@ -371,11 +371,11 @@ static void test_multi_selection_paste_distribution(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a\nb\nc");
     keys(&fx, "CCy");
-    TEST_ASSERT(reg_count(&fx.ed.regs, REG_DEFAULT) == 3);
+    TEST_ASSERT(reg_count(&fx.ws.regs, REG_DEFAULT) == 3);
     keys(&fx, "p");
     FX_TEXT(&fx, "aa\nbb\ncc");
     FX_SELS(&fx, fwd(1, 2), fwd(4, 5), fwd(7, 8));
-    TEST_ASSERT(fx.ed.sel.primary == 2);
+    TEST_ASSERT(fx_view(&fx)->sel.primary == 2);
     fx_destroy(&fx);
 
     fx_init(&fx, "a\nb\nc");
@@ -425,17 +425,17 @@ static void test_linewise_paste(void) {
 static void test_change_enters_insert_in_one_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
-    uint32_t groups = fx.ed.buf.undo.group_count;
+    uint32_t groups = fx_buf(&fx)->undo.group_count;
     keys(&fx, "wc");
-    TEST_ASSERT(fx.ed.mode == MODE_INSERT);
+    TEST_ASSERT(fx.ws.mode == MODE_INSERT);
     FX_TEXT(&fx, "world");
     FX_SELS(&fx, fwd(0, 0));
     keys(&fx, "Xyz");
     FX_TEXT(&fx, "Xyzworld");
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     FX_SELS(&fx, fwd(2, 3));
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups + 1U);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 1U);
     TEST_ASSERT(fx_reg_is(&fx, REG_DEFAULT, 0, "hello "));
     keys(&fx, "u");
     FX_TEXT(&fx, "hello world");
@@ -450,7 +450,7 @@ static void test_replace_keeps_line_endings(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\ncd");
     keys(&fx, "r");
-    TEST_ASSERT(fx.ed.pending == PENDING_REPLACE);
+    TEST_ASSERT(fx.ws.pending == PENDING_REPLACE);
     keys(&fx, "z");
     FX_TEXT(&fx, "zb\ncd");
     keys(&fx, "%rx");
@@ -469,7 +469,7 @@ static void test_replace_keeps_line_endings(void) {
 
     fx_init(&fx, "ab");
     keys(&fx, "r<Esc>");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     FX_TEXT(&fx, "ab");
     fx_destroy(&fx);
 }
@@ -490,7 +490,7 @@ static void test_indent_and_dedent(void) {
     fx_destroy(&fx);
 
     fx_init(&fx, "a\nb");
-    fx.ed.expandtab = false;
+    fx.ws.options.expandtab = false;
     keys(&fx, "%>");
     FX_TEXT(&fx, "\ta\n\tb");
     keys(&fx, "<");
@@ -530,11 +530,11 @@ static void test_undo_redo_restore_selection_sets(void) {
     keys(&fx, "u");
     FX_TEXT(&fx, "abcdef ghijkl");
     FX_SELS(&fx, fwd(0, 2), bwd(3, 5), fwd(7, 9));
-    TEST_ASSERT(fx.ed.sel.primary == 1);
+    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
     keys(&fx, "U");
     FX_TEXT(&fx, "cf ijkl");
     FX_SELS(&fx, fwd(0, 1), fwd(1, 2), fwd(3, 4));
-    TEST_ASSERT(fx.ed.sel.primary == 1);
+    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
     keys(&fx, "uuu");
     TEST_ASSERT(fx_message_is(&fx, "already at oldest change"));
     keys(&fx, "UUU");
@@ -567,14 +567,14 @@ static void test_undo_counts_and_branches(void) {
 static void test_each_normal_command_is_its_own_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abcdef");
-    uint32_t groups = fx.ed.buf.undo.group_count;
+    uint32_t groups = fx_buf(&fx)->undo.group_count;
     keys(&fx, "d");
     keys(&fx, "d");
     keys(&fx, "rx");
     keys(&fx, "yp");
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups + 4U);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 4U);
     keys(&fx, "y");
-    TEST_ASSERT(fx.ed.buf.undo.group_count == groups + 4U);
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 4U);
     fx_destroy(&fx);
 }
 
@@ -600,16 +600,16 @@ static void test_match_bracket_and_text_objects(void) {
     keys(&fx, "maw");
     FX_SELS(&fx, fwd(0, 4));
     keys(&fx, "m");
-    TEST_ASSERT(fx.ed.pending == PENDING_MATCH);
+    TEST_ASSERT(fx.ws.pending == PENDING_MATCH);
     keys(&fx, "i");
-    TEST_ASSERT(fx.ed.pending == PENDING_TEXTOBJ_INSIDE);
+    TEST_ASSERT(fx.ws.pending == PENDING_TEXTOBJ_INSIDE);
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     FX_SELS(&fx, fwd(0, 4));
     keys(&fx, "mz");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     keys(&fx, "mi!");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     TEST_ASSERT(fx_message_is(&fx, "unknown text object"));
     fx_destroy(&fx);
 }
@@ -659,16 +659,16 @@ static void test_surround_pending_states(void) {
     Fx fx = { 0 };
     fx_init(&fx, "(ab)");
     keys(&fx, "mr");
-    TEST_ASSERT(fx.ed.pending == PENDING_SURROUND_REPLACE_FROM);
+    TEST_ASSERT(fx.ws.pending == PENDING_SURROUND_REPLACE_FROM);
     keys(&fx, "(");
-    TEST_ASSERT(fx.ed.pending == PENDING_SURROUND_REPLACE_TO);
+    TEST_ASSERT(fx.ws.pending == PENDING_SURROUND_REPLACE_TO);
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     FX_TEXT(&fx, "(ab)");
     keys(&fx, "ms");
-    TEST_ASSERT(fx.ed.pending == PENDING_SURROUND_ADD);
+    TEST_ASSERT(fx.ws.pending == PENDING_SURROUND_ADD);
     fx_key(&fx, KEY_UP, 0, 0);
-    TEST_ASSERT(fx.ed.pending == PENDING_NONE);
+    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     FX_TEXT(&fx, "(ab)");
     fx_destroy(&fx);
 }
@@ -678,7 +678,7 @@ static void test_paste_event_ignored_outside_insert(void) {
     fx_init(&fx, "abc");
     fx_paste(&fx, "xyz");
     FX_TEXT(&fx, "abc");
-    TEST_ASSERT(fx.ed.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     fx_destroy(&fx);
 }
 
@@ -686,9 +686,9 @@ static void test_unbound_key_clears_pending_count(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     keys(&fx, "3Z");
-    TEST_ASSERT(fx.ed.count == 0);
+    TEST_ASSERT(fx.ws.count == 0);
     keys(&fx, "\"aZ");
-    TEST_ASSERT(fx.ed.reg_char == 0);
+    TEST_ASSERT(fx.ws.reg_char == 0);
     FX_SELS(&fx, fwd(0, 1));
     fx_destroy(&fx);
 }
@@ -697,19 +697,19 @@ static void test_keymap_is_rebindable(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     KeyChord z = { .code = KEY_CODEPOINT, .mods = 0, .codepoint = 'z' };
-    uint64_t before = keymap_count(&fx.ed.keymap);
-    TEST_ASSERT(keymap_lookup(&fx.ed.keymap, KEYMAP_NORMAL, z) == ACT_NONE);
-    TEST_ASSERT(keymap_bind(&fx.ed.keymap, KEYMAP_NORMAL, z, ACT_MOVE_RIGHT) == STATUS_OK);
-    TEST_ASSERT(keymap_count(&fx.ed.keymap) == before + 1U);
+    uint64_t before = keymap_count(&fx.ws.keymap);
+    TEST_ASSERT(keymap_lookup(&fx.ws.keymap, KEYMAP_NORMAL, z) == ACT_NONE);
+    TEST_ASSERT(keymap_bind(&fx.ws.keymap, KEYMAP_NORMAL, z, ACT_MOVE_RIGHT) == STATUS_OK);
+    TEST_ASSERT(keymap_count(&fx.ws.keymap) == before + 1U);
     keys(&fx, "z");
     FX_SELS(&fx, fwd(1, 2));
     KeyChord l = { .code = KEY_CODEPOINT, .mods = 0, .codepoint = 'l' };
-    TEST_ASSERT(keymap_bind(&fx.ed.keymap, KEYMAP_NORMAL, l, ACT_DELETE) == STATUS_OK);
-    TEST_ASSERT(keymap_count(&fx.ed.keymap) == before + 1U);
+    TEST_ASSERT(keymap_bind(&fx.ws.keymap, KEYMAP_NORMAL, l, ACT_DELETE) == STATUS_OK);
+    TEST_ASSERT(keymap_count(&fx.ws.keymap) == before + 1U);
     keys(&fx, "l");
     FX_TEXT(&fx, "ac");
-    TEST_ASSERT(keymap_unbind(&fx.ed.keymap, KEYMAP_NORMAL, z));
-    TEST_ASSERT(!keymap_unbind(&fx.ed.keymap, KEYMAP_NORMAL, z));
+    TEST_ASSERT(keymap_unbind(&fx.ws.keymap, KEYMAP_NORMAL, z));
+    TEST_ASSERT(!keymap_unbind(&fx.ws.keymap, KEYMAP_NORMAL, z));
     keys(&fx, "z");
     FX_TEXT(&fx, "ac");
     fx_destroy(&fx);

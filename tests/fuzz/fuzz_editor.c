@@ -76,19 +76,20 @@ static bool text_equals(const Buffer* buf, const HeapBuf* want) {
 }
 
 static void check_editor(const Fx* fx) {
-    const Editor* ed = &fx->ed;
-    uint64_t total = buffer_total_bytes(&ed->buf);
-    TEST_ASSERT(sel_set_count(&ed->sel) >= 1);
-    TEST_ASSERT(sel_set_is_normalized(&ed->sel));
-    TEST_ASSERT(ed->sel.primary < sel_set_count(&ed->sel));
-    for (uint64_t i = 0; i < sel_set_count(&ed->sel); i += 1) {
-        Selection s = sel_set_items(&ed->sel)[i];
+    const Workspace* ws = &fx->ws;
+    const View* view = fx_view_c(fx);
+    uint64_t total = buffer_total_bytes(fx_buf_c(fx));
+    TEST_ASSERT(sel_set_count(&view->sel) >= 1);
+    TEST_ASSERT(sel_set_is_normalized(&view->sel));
+    TEST_ASSERT(view->sel.primary < sel_set_count(&view->sel));
+    for (uint64_t i = 0; i < sel_set_count(&view->sel); i += 1) {
+        Selection s = sel_set_items(&view->sel)[i];
         TEST_ASSERT(s.anchor <= total && s.head <= total);
     }
-    TEST_ASSERT(ed->goals.cols.len % (uint64_t)sizeof(uint32_t) == 0);
-    TEST_ASSERT((ed->mode == MODE_INSERT) || !ed->group_open);
-    TEST_ASSERT(ed->count <= EDITOR_COUNT_MAX);
-    TEST_ASSERT(ed->pending_len <= EDITOR_PENDING_CAP);
+    TEST_ASSERT(view->goals.cols.len % (uint64_t)sizeof(uint32_t) == 0);
+    TEST_ASSERT((ws->mode == MODE_INSERT) || !ws_focused_buffer_const(ws)->group_open);
+    TEST_ASSERT(ws->count <= EDITOR_COUNT_MAX);
+    TEST_ASSERT(ws->pending_len <= EDITOR_PENDING_CAP);
 }
 
 typedef struct {
@@ -102,14 +103,14 @@ static void snapshot_take(Snapshot* snap, const Fx* fx) {
     heap_buf_init(&snap->text);
     sel_set_init(&snap->sel);
     snap->armed = false;
-    const Editor* ed = &fx->ed;
-    if (ed->mode == MODE_INSERT || ed->pending != PENDING_NONE || ed->count != 0
-        || ed->reg_char != 0 || ed->group_open) {
+    const Workspace* ws = &fx->ws;
+    if (ws->mode == MODE_INSERT || ws->pending != PENDING_NONE || ws->count != 0
+        || ws->reg_char != 0 || ws_focused_buffer_const(ws)->group_open) {
         return;
     }
-    read_all(&ed->buf, &snap->text);
-    TEST_ASSERT(sel_set_clone(&ed->sel, &snap->sel) == STATUS_OK);
-    snap->groups = ed->buf.undo.group_count;
+    read_all(fx_buf_c(fx), &snap->text);
+    TEST_ASSERT(sel_set_clone(&fx_view_c(fx)->sel, &snap->sel) == STATUS_OK);
+    snap->groups = fx_buf_c(fx)->undo.group_count;
     snap->armed = true;
 }
 
@@ -123,16 +124,16 @@ static void roundtrip_check(Fx* fx, const Snapshot* before) {
     SelectionSet after_sel = { 0 };
     heap_buf_init(&after_text);
     sel_set_init(&after_sel);
-    read_all(&fx->ed.buf, &after_text);
-    TEST_ASSERT(sel_set_clone(&fx->ed.sel, &after_sel) == STATUS_OK);
+    read_all(fx_buf(fx), &after_text);
+    TEST_ASSERT(sel_set_clone(&fx_view(fx)->sel, &after_sel) == STATUS_OK);
 
     keys(fx, "u");
-    TEST_ASSERT(text_equals(&fx->ed.buf, &before->text));
-    TEST_ASSERT(sel_set_equal(&fx->ed.sel, &before->sel));
+    TEST_ASSERT(text_equals(fx_buf(fx), &before->text));
+    TEST_ASSERT(sel_set_equal(&fx_view(fx)->sel, &before->sel));
     check_editor(fx);
     keys(fx, "U");
-    TEST_ASSERT(text_equals(&fx->ed.buf, &after_text));
-    TEST_ASSERT(sel_set_equal(&fx->ed.sel, &after_sel));
+    TEST_ASSERT(text_equals(fx_buf(fx), &after_text));
+    TEST_ASSERT(sel_set_equal(&fx_view(fx)->sel, &after_sel));
     check_editor(fx);
 
     heap_buf_destroy(&after_text);
@@ -148,7 +149,7 @@ static void send_random_key(Fx* fx, uint64_t* rng) {
         heap_buf_destroy(&pasted);
         return;
     }
-    if (fx->ed.mode == MODE_INSERT && rng_range(rng, 4) == 0) {
+    if (fx->ws.mode == MODE_INSERT && rng_range(rng, 4) == 0) {
         keys(fx, "<Esc>");
         return;
     }
@@ -163,7 +164,7 @@ static void open_fixture(Fx* fx, const HeapBuf* text, const HeapBuf* path, uint1
     *fx = (Fx){ .now = FX_SECOND_NS };
     TEST_ASSERT(arena_init(&fx->frame, 1U << 16) == STATUS_OK);
     ByteSlice path_s = slice_from_parts(path->data, path->len - 1U);
-    TEST_ASSERT(editor_open(&fx->ed, &fx->frame, path_s, 6, cols) == STATUS_OK);
+    TEST_ASSERT(ws_open(&fx->ws, &fx->frame, path_s, 6, cols) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx->grid, 6, cols) == STATUS_OK);
 }
 
@@ -174,14 +175,14 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     random_text(&rng, &text);
     Fx fx = { 0 };
     open_fixture(&fx, &text, path, (uint16_t)(8 + rng_range(&rng, 30)));
-    fx.ed.cfg.show_line_numbers = rng_range(&rng, 2) == 0;
-    fx.ed.cfg.wordwrap = rng_range(&rng, 2) == 0;
-    fx.ed.expandtab = rng_range(&rng, 3) != 0;
-    UndoId base = fx.ed.buf.undo.current;
-    TEST_ASSERT(undo_id_eq(base, fx.ed.buf.undo.root));
+    fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
+    fx_view(&fx)->cfg.wordwrap = rng_range(&rng, 2) == 0;
+    fx.ws.options.expandtab = rng_range(&rng, 3) != 0;
+    UndoId base = fx_buf(&fx)->undo.current;
+    TEST_ASSERT(undo_id_eq(base, fx_buf(&fx)->undo.root));
     HeapBuf base_text = { 0 };
     heap_buf_init(&base_text);
-    read_all(&fx.ed.buf, &base_text);
+    read_all(fx_buf(&fx), &base_text);
 
     for (uint32_t step = 0; step < FUZZ_KEYS_PER_SEED; step += 1) {
         Snapshot snap = { 0 };
@@ -189,35 +190,35 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
         fx.now += 1U + rng_range(&rng, 300U * 1000000ULL);
         send_random_key(&fx, &rng);
         check_editor(&fx);
-        if (snap.armed && fx.ed.buf.undo.group_count == snap.groups + 1U
-            && fx.ed.mode != MODE_INSERT && !fx.ed.group_open) {
+        if (snap.armed && fx_buf(&fx)->undo.group_count == snap.groups + 1U
+            && fx.ws.mode != MODE_INSERT && !fx_slot(&fx)->group_open) {
             roundtrip_check(&fx, &snap);
         }
         snapshot_release(&snap);
         if (step % 5 == 0) {
             fx_render(&fx);
             if (fx.cursor.visible) {
-                TEST_ASSERT(fx.cursor.row < 5 && fx.cursor.col < fx.ed.cols);
+                TEST_ASSERT(fx.cursor.row < 5 && fx.cursor.col < fx.ws.cols);
             }
         }
         if (step % 61 == 0) {
-            TEST_ASSERT(editor_tick(&fx.ed, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
+            TEST_ASSERT(editor_tick(&fx.ws, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
             check_editor(&fx);
         }
-        editor_clear_output(&fx.ed);
+        ws_clear_output(&fx.ws);
     }
 
     keys(&fx, "<Esc><Esc><Esc>");
-    if (fx.ed.mode == MODE_INSERT) {
+    if (fx.ws.mode == MODE_INSERT) {
         keys(&fx, "<Esc>");
     }
-    TEST_ASSERT(fx.ed.mode != MODE_INSERT && !fx.ed.group_open);
-    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(&fx.ed.buf.undo); i += 1U) {
+    TEST_ASSERT(fx.ws.mode != MODE_INSERT && !fx_slot(&fx)->group_open);
+    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(&fx_buf(&fx)->undo); i += 1U) {
         keys(&fx, "u");
         check_editor(&fx);
     }
-    TEST_ASSERT(undo_id_eq(fx.ed.buf.undo.current, base));
-    TEST_ASSERT(text_equals(&fx.ed.buf, &base_text));
+    TEST_ASSERT(undo_id_eq(fx_buf(&fx)->undo.current, base));
+    TEST_ASSERT(text_equals(fx_buf(&fx), &base_text));
     heap_buf_destroy(&base_text);
     heap_buf_destroy(&text);
     fx_destroy(&fx);

@@ -2,24 +2,25 @@
 
 #include "core/arena.h"
 #include "core/types.h"
-#include "editor/editor.h"
+#include "editor/workspace.h"
 #include "term/grid.h"
 #include "term/layout.h"
 
 #include <stdint.h>
 
 /*
- * Draws the buffer view (primary and secondary selections and cursors in theme colors) and the
- * status row into grid, which must be ed->rows by ed->cols. Scrolls so the primary cursor is
- * visible. out_cursor is the hardware cursor position on the primary head. frame is scratch
- * memory for this call only.
+ * Draws every visible view (text, selections, status row) and the vertical split borders into
+ * grid, which must be ws->rows by ws->cols. Each view scrolls so its own primary cursor is
+ * visible. Only the focused view shows primary-style selections and the mode label, and only
+ * it places out_cursor; other views draw all selections in the secondary theme colors. frame is
+ * scratch memory for this call only.
  */
-[[nodiscard]] ExecStatus render_editor(
-    Editor* ed,
+[[nodiscard]] ExecStatus render_workspace(
+    Workspace* ws,
     CellGrid* grid,
     Arena* frame,
     RenderCursor* out_cursor
 );
 
 /* Block in Normal and Select mode, bar in Insert mode. */
-CursorShape render_cursor_shape(const Editor* ed);
+CursorShape render_cursor_shape(const Workspace* ws);

@@ -7,6 +7,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/render.h"
+#include "editor/workspace.h"
 #include "selection/selection.h"
 #include "term/grid.h"
 #include "term/input.h"
@@ -24,30 +25,50 @@ constexpr uint16_t FX_COLS = 40;
 constexpr uint64_t FX_SECOND_NS = 1000000000ULL;
 
 typedef struct {
-    Editor ed;
+    Workspace ws;
     Arena frame;
     CellGrid grid;
     uint64_t now;
     RenderCursor cursor;
 } Fx;
 
+static inline View* fx_view(Fx* fx) {
+    return ws_focused_view(&fx->ws);
+}
+
+static inline const View* fx_view_c(const Fx* fx) {
+    return ws_focused_view_const(&fx->ws);
+}
+
+static inline BufferSlot* fx_slot(Fx* fx) {
+    return ws_focused_buffer(&fx->ws);
+}
+
+static inline Buffer* fx_buf(Fx* fx) {
+    return &ws_focused_buffer(&fx->ws)->buf;
+}
+
+static inline const Buffer* fx_buf_c(const Fx* fx) {
+    return &ws_focused_buffer_const(&fx->ws)->buf;
+}
+
 static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
     *fx = (Fx){ .now = FX_SECOND_NS };
     TEST_ASSERT(arena_init(&fx->frame, 1U << 16) == STATUS_OK);
-    TEST_ASSERT(editor_open(&fx->ed, &fx->frame, slice_empty(), rows, cols) == STATUS_OK);
-    fx->ed.cfg.show_line_numbers = false;
-    fx->ed.cfg.wordwrap = false;
+    TEST_ASSERT(ws_open(&fx->ws, &fx->frame, slice_empty(), rows, cols) == STATUS_OK);
+    fx_view(fx)->cfg.show_line_numbers = false;
+    fx_view(fx)->cfg.wordwrap = false;
     ByteSlice src = slice_from_cstr(text);
     if (src.len > 0) {
         TEST_ASSERT(
-            buffer_apply_edit(&fx->ed.buf, 0, 0, src, slice_empty(), slice_empty(), nullptr)
+            buffer_apply_edit(fx_buf(fx), 0, 0, src, slice_empty(), slice_empty(), nullptr)
             == STATUS_OK
         );
         uint64_t first = grapheme_next_break(src, 0);
-        TEST_ASSERT(sel_set_assign_single(&fx->ed.sel, fwd(0, first)) == STATUS_OK);
-        fx->ed.buf.saved_undo_id = fx->ed.buf.undo.current;
+        TEST_ASSERT(sel_set_assign_single(&fx_view(fx)->sel, fwd(0, first)) == STATUS_OK);
+        fx_buf(fx)->saved_undo_id = fx_buf(fx)->undo.current;
     }
-    TEST_ASSERT(goal_cols_reset(&fx->ed.goals, 1) == STATUS_OK);
+    TEST_ASSERT(goal_cols_reset(&fx_view(fx)->goals, 1) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx->grid, rows, cols) == STATUS_OK);
 }
 
@@ -57,13 +78,13 @@ static inline void fx_init(Fx* fx, const char* text) {
 
 static inline void fx_destroy(Fx* fx) {
     cell_grid_destroy(&fx->grid);
-    editor_destroy(&fx->ed);
+    ws_destroy(&fx->ws);
     arena_destroy(&fx->frame);
 }
 
 static inline void fx_send(Fx* fx, InputEvent ev) {
     arena_reset(&fx->frame);
-    ExecStatus st = editor_handle_event(&fx->ed, &ev, fx->now, &fx->frame);
+    ExecStatus st = editor_handle_event(&fx->ws, &ev, fx->now, &fx->frame);
     if (st != STATUS_OK) {
         fprintf(
             stderr, "editor_handle_event status %u (key code %u codepoint %u)\n", (unsigned)st,
@@ -111,6 +132,8 @@ static inline bool fx_named_key(const char* name, uint64_t len, NamedKey* out) {
         { "lt", KEY_CODEPOINT, 0, '<' },
         { "C-s", KEY_CODEPOINT, KEY_MOD_CTRL, 's' },
         { "C-q", KEY_CODEPOINT, KEY_MOD_CTRL, 'q' },
+        { "C-w", KEY_CODEPOINT, KEY_MOD_CTRL, 'w' },
+        { "C-v", KEY_CODEPOINT, KEY_MOD_CTRL, 'v' },
         { "A-;", KEY_CODEPOINT, KEY_MOD_ALT, ';' },
         { "A-C", KEY_CODEPOINT, KEY_MOD_ALT, 'C' },
     };
@@ -155,13 +178,13 @@ static inline void fx_paste(Fx* fx, const char* text) {
 }
 
 static inline void fx_set(Fx* fx, const Selection* sels, uint64_t count, uint64_t primary) {
-    sel_set_clear(&fx->ed.sel);
+    sel_set_clear(&fx_view(fx)->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
-        TEST_ASSERT(sel_set_push(&fx->ed.sel, sels[i]) == STATUS_OK);
+        TEST_ASSERT(sel_set_push(&fx_view(fx)->sel, sels[i]) == STATUS_OK);
     }
-    fx->ed.sel.primary = primary;
-    TEST_ASSERT(sel_set_normalize(&fx->ed.sel) == STATUS_OK);
-    TEST_ASSERT(goal_cols_reset(&fx->ed.goals, count) == STATUS_OK);
+    fx_view(fx)->sel.primary = primary;
+    TEST_ASSERT(sel_set_normalize(&fx_view(fx)->sel) == STATUS_OK);
+    TEST_ASSERT(goal_cols_reset(&fx_view(fx)->goals, count) == STATUS_OK);
 }
 
 #define FX_SET(fx, primary, ...) \
@@ -171,7 +194,7 @@ static inline void fx_set(Fx* fx, const Selection* sels, uint64_t count, uint64_
     } while (0)
 
 static inline void fx_expect_text_at(uint32_t line, const Fx* fx, const char* expected) {
-    expect_text_at(line, &fx->ed.buf, expected);
+    expect_text_at(line, fx_buf_c(fx), expected);
 }
 
 #define FX_TEXT(fx, expected) fx_expect_text_at((uint32_t)__LINE__, fx, expected)
@@ -180,13 +203,14 @@ static inline void fx_expect_text_at(uint32_t line, const Fx* fx, const char* ex
     do { \
         const Selection fx_want_[] = { __VA_ARGS__ }; \
         expect_set_at( \
-            (uint32_t)__LINE__, &(fx)->ed.sel, fx_want_, sizeof(fx_want_) / sizeof(Selection) \
+            (uint32_t)__LINE__, &fx_view_c(fx)->sel, fx_want_, \
+            sizeof(fx_want_) / sizeof(Selection) \
         ); \
     } while (0)
 
 static inline void fx_render(Fx* fx) {
     arena_reset(&fx->frame);
-    TEST_ASSERT(render_editor(&fx->ed, &fx->grid, &fx->frame, &fx->cursor) == STATUS_OK);
+    TEST_ASSERT(render_workspace(&fx->ws, &fx->grid, &fx->frame, &fx->cursor) == STATUS_OK);
 }
 
 static inline bool fx_cell_is(const Fx* fx, uint16_t row, uint16_t col, const char* expect) {
@@ -208,8 +232,8 @@ static inline bool fx_row_starts_with(const Fx* fx, uint16_t row, const char* ex
 static inline bool fx_status_contains(const Fx* fx, const char* needle) {
     uint8_t row[512];
     uint64_t len = 0;
-    uint16_t last = (uint16_t)(fx->ed.rows - 1U);
-    for (uint16_t c = 0; c < fx->ed.cols; c += 1U) {
+    uint16_t last = (uint16_t)(fx->ws.rows - 1U);
+    for (uint16_t c = 0; c < fx->ws.cols; c += 1U) {
         ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, last, c));
         if (b.len == 1 && len < sizeof(row)) {
             row[len] = b.ptr[0];
@@ -227,10 +251,10 @@ static inline bool fx_status_contains(const Fx* fx, const char* needle) {
 }
 
 static inline bool fx_reg_is(const Fx* fx, RegId id, uint64_t index, const char* expect) {
-    if (index >= reg_count(&fx->ed.regs, id)) {
+    if (index >= reg_count(&fx->ws.regs, id)) {
         return false;
     }
-    return slice_eq(reg_value(&fx->ed.regs, id, index), slice_from_cstr(expect));
+    return slice_eq(reg_value(&fx->ws.regs, id, index), slice_from_cstr(expect));
 }
 
 static inline RegId fx_reg(char name) {
@@ -241,6 +265,6 @@ static inline RegId fx_reg(char name) {
 
 static inline bool fx_message_is(const Fx* fx, const char* expect) {
     return slice_eq(
-        slice_from_parts(fx->ed.message, fx->ed.message_len), slice_from_cstr(expect)
+        slice_from_parts(fx->ws.message, fx->ws.message_len), slice_from_cstr(expect)
     );
 }
