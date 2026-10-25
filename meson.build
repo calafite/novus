@@ -222,6 +222,13 @@ test_workspace = executable(
     include_directories: inc_src,
 )
 
+test_workspace_ui = executable(
+    'test_workspace_ui',
+    ['tests/unit/test_workspace_ui.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 fuzz_editor = executable(
     'fuzz_editor',
     ['tests/fuzz/fuzz_editor.c'],
@@ -254,4 +261,5 @@ test('editor', test_editor)
 test('editor_insert', test_editor_insert)
 test('editor_render', test_editor_render)
 test('workspace', test_workspace)
+test('workspace_ui', test_workspace_ui)
 test('fuzz_editor', fuzz_editor)
