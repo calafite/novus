@@ -1,0 +1,288 @@
+#include "buffer/buffer.h"
+#include "buffer/undo.h"
+#include "core/arena.h"
+#include "core/mem.h"
+#include "core/slab.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/editor.h"
+#include "editor/render.h"
+#include "editor/workspace.h"
+#include "selection/selection.h"
+#include "term/grid.h"
+#include "../unit/editor_test_util.h"
+#include "../unit/selection_test_util.h"
+#include "../unit/test_harness.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+constexpr uint32_t FUZZ_SEEDS = 12;
+constexpr uint32_t FUZZ_STEPS_PER_SEED = 1200;
+constexpr uint32_t UNDO_ALL_LIMIT = 100000;
+constexpr uint32_t MAX_VIEWS = 8;
+constexpr uint32_t MAX_BUFFERS = 3;
+
+static const char* const TEXT_TOKENS[] = {
+    "a", "b", "foo", "bar_baz", " ", "  ", "\t", "\n", "\n", "\r\n", "\xC3\xA9", "\xE6\x97\xA5",
+    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9", "\xFF", "(", ")", "[", "]", "\"", ".", ",",
+    "e\xCC\x81",
+};
+constexpr uint64_t TEXT_TOKEN_COUNT = sizeof(TEXT_TOKENS) / sizeof(TEXT_TOKENS[0]);
+
+static const char* const KEY_TOKENS[] = {
+    "h", "j", "k", "l", "w", "b", "e", "W", "B", "E", "f", "t", "x", "x", "%", ";", ",", "C", "d",
+    "d", "c", "y", "p", "P", "u", "U", "r", ">", "<lt>", "v", "g", "m", "i", "a", "I", "A", "o",
+    "O", "\"", "<Esc>", "<Esc>", "<CR>", "<Tab>", "<BS>", "<Del>", "<Left>", "<Right>", "<Up>",
+    "<Down>", "<PgDn>", "1", "2", "3", "a", "b", "e", "s", "(", ")", "\xC3\xA9", "foo", "bar",
+    "i", "i", "iab<Esc>", "ofoo<Esc>", "dd", "xd", "u", "u", "U",
+};
+constexpr uint64_t KEY_TOKEN_COUNT = sizeof(KEY_TOKENS) / sizeof(KEY_TOKENS[0]);
+
+static const char* const SPLIT_TOKENS[] = {
+    "<C-w>v", "<C-w>s", " wv", " ws", "<C-w>v", "<C-w>s",
+};
+constexpr uint64_t SPLIT_TOKEN_COUNT = sizeof(SPLIT_TOKENS) / sizeof(SPLIT_TOKENS[0]);
+
+static const char* const WINDOW_TOKENS[] = {
+    "<C-w>h", "<C-w>j", "<C-w>k", "<C-w>l", "<C-w>w", "<C-w>q", "<C-w>o", " wh", " wj", " wk",
+    " wl", " ww", " wq", "<C-w>h", "<C-w>l", "<C-w>w", "<C-w>w", "<C-w>q", "<C-w>q", "<C-w>q",
+};
+constexpr uint64_t WINDOW_TOKEN_COUNT = sizeof(WINDOW_TOKENS) / sizeof(WINDOW_TOKENS[0]);
+
+static uint64_t splitmix64(uint64_t* state) {
+    uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
+    return bound == 0 ? 0 : splitmix64(rng) % bound;
+}
+
+static void random_text(uint64_t* rng, HeapBuf* out) {
+    uint64_t tokens = 4 + rng_range(rng, 70);
+    for (uint64_t i = 0; i < tokens; i += 1) {
+        ByteSlice s = slice_from_cstr(TEXT_TOKENS[rng_range(rng, TEXT_TOKEN_COUNT)]);
+        TEST_ASSERT(heap_buf_append(out, s.ptr, s.len) == STATUS_OK);
+    }
+    TEST_ASSERT(heap_buf_append(out, "", 1) == STATUS_OK);
+}
+
+static void read_all(const Buffer* buf, HeapBuf* out) {
+    TEST_ASSERT(heap_buf_resize(out, buffer_total_bytes(buf)) == STATUS_OK);
+    if (out->len > 0) {
+        TEST_ASSERT(buffer_read(buf, 0, out->len, out->data) == STATUS_OK);
+    }
+}
+
+static bool text_equals(const Buffer* buf, const HeapBuf* want) {
+    HeapBuf got = { 0 };
+    heap_buf_init(&got);
+    read_all(buf, &got);
+    bool same = got.len == want->len
+        && (got.len == 0 || memcmp(got.data, want->data, got.len) == 0);
+    heap_buf_destroy(&got);
+    return same;
+}
+
+static void check_workspace(const Workspace* ws) {
+    uint32_t views = ws_view_count(ws);
+    TEST_ASSERT(views >= 1 && views <= MAX_VIEWS);
+    TEST_ASSERT(ws->splits.live_count == 2U * views - 1U);
+    TEST_ASSERT(slab_is_live(&ws->views, ws->focus.raw));
+    TEST_ASSERT(ws_buffer_count(ws) >= 1);
+    uint16_t area_h = ws->rows > ws->reserved_rows ? (uint16_t)(ws->rows - ws->reserved_rows) : 0;
+    uint32_t group_buffers = 0;
+    for (BufferId b = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(b);
+         b = ws_buffer_next_id(ws, b)) {
+        if (ws_buffer_const(ws, b)->group_open) {
+            group_buffers += 1U;
+            TEST_ASSERT(buffer_id_eq(b, ws_focused_view_const(ws)->buffer));
+            TEST_ASSERT(ws->mode == MODE_INSERT);
+        }
+    }
+    TEST_ASSERT(group_buffers <= 1);
+    TEST_ASSERT(ws->mode != MODE_INSERT || group_buffers <= 1);
+    for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_view_next_id(ws, id)) {
+        const View* v = ws_view_const(ws, id);
+        uint64_t total = buffer_total_bytes(&ws_buffer_const(ws, v->buffer)->buf);
+        const SelectionSet* set = &v->sel;
+        TEST_ASSERT(sel_set_count(set) >= 1);
+        TEST_ASSERT(sel_set_is_normalized(set));
+        TEST_ASSERT(set->primary < sel_set_count(set));
+        for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
+            Selection s = sel_set_items(set)[i];
+            TEST_ASSERT(s.anchor <= total && s.head <= total);
+        }
+        TEST_ASSERT(v->goals.cols.len == sel_set_count(set) * (uint64_t)sizeof(uint32_t));
+        TEST_ASSERT(v->anchor.top_line_byte <= total);
+        TEST_ASSERT((uint32_t)v->rect.x + v->rect.w <= ws->cols);
+        TEST_ASSERT((uint32_t)v->rect.y + v->rect.h <= area_h);
+        TEST_ASSERT(slab_is_live(&ws->splits, v->leaf.raw));
+        TEST_ASSERT(view_id_eq(ws_split_node_const(ws, v->leaf)->view, id));
+    }
+    TEST_ASSERT(ws->count <= EDITOR_COUNT_MAX);
+    TEST_ASSERT(ws->pending_len <= EDITOR_PENDING_CAP);
+    if (ws->cols > 0 && area_h > 0) {
+        TEST_ASSERT(ws_view_visible(ws_focused_view_const(ws)));
+    }
+}
+
+static void resize_grid(Fx* fx, uint16_t rows, uint16_t cols) {
+    cell_grid_destroy(&fx->grid);
+    ws_resize(&fx->ws, rows, cols);
+    TEST_ASSERT(cell_grid_init(&fx->grid, rows, cols) == STATUS_OK);
+}
+
+static void leave_insert(Fx* fx) {
+    keys(fx, "<Esc>");
+    if (fx->ws.mode == MODE_INSERT) {
+        keys(fx, "<Esc>");
+    }
+    TEST_ASSERT(fx->ws.mode != MODE_INSERT);
+    keys(fx, "<Esc>");
+}
+
+static void add_buffer_view(Fx* fx, uint64_t* rng) {
+    BufferId other = BUFFER_NULL;
+    TEST_ASSERT(ws_new_scratch(&fx->ws, &other) == STATUS_OK);
+    ViewId v = VIEW_NULL;
+    SplitKind kind = rng_range(rng, 2) == 0 ? SPLIT_VERTICAL : SPLIT_HORIZONTAL;
+    TEST_ASSERT(ws_split(&fx->ws, fx->ws.focus, kind, other, &v) == STATUS_OK);
+}
+
+static void pick_focus(Fx* fx, uint64_t* rng) {
+    uint32_t views = ws_view_count(&fx->ws);
+    uint64_t target = rng_range(rng, views);
+    ViewId id = ws_view_next_id(&fx->ws, VIEW_NULL);
+    for (uint64_t i = 0; i < target; i += 1U) {
+        id = ws_view_next_id(&fx->ws, id);
+    }
+    ws_focus_view(&fx->ws, id);
+}
+
+static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
+    Workspace* ws = &fx->ws;
+    uint64_t roll = rng_range(rng, 100);
+    bool inserting = ws->mode == MODE_INSERT;
+    if (roll < 7 && !inserting) {
+        if (ws_view_count(ws) < MAX_VIEWS) {
+            keys(fx, SPLIT_TOKENS[rng_range(rng, SPLIT_TOKEN_COUNT)]);
+        }
+    } else if (roll < 30 && !inserting) {
+        keys(fx, WINDOW_TOKENS[rng_range(rng, WINDOW_TOKEN_COUNT)]);
+        ws->quit_requested = false;
+    } else if (roll < 33 && !inserting) {
+        pick_focus(fx, rng);
+    } else if (roll < 35 && !inserting && ws_buffer_count(ws) < MAX_BUFFERS
+               && ws_view_count(ws) < MAX_VIEWS) {
+        add_buffer_view(fx, rng);
+    } else if (roll < 38) {
+        uint16_t rows = (uint16_t)rng_range(rng, 26);
+        uint16_t cols = (uint16_t)rng_range(rng, 70);
+        resize_grid(fx, rows, cols);
+    } else if (roll < 42 && inserting) {
+        keys(fx, "<Esc>");
+    } else {
+        keys(fx, KEY_TOKENS[rng_range(rng, KEY_TOKEN_COUNT)]);
+    }
+    if (step % 3 == 0 && ws->rows > 0 && ws->cols > 0) {
+        fx_render(fx);
+        if (fx->cursor.visible) {
+            TEST_ASSERT(fx->cursor.row < ws->rows && fx->cursor.col < ws->cols);
+        }
+    }
+}
+
+static void undo_everything(Fx* fx, const HeapBuf* base_text, UndoId base, BufferId id) {
+    Workspace* ws = &fx->ws;
+    ViewId target = VIEW_NULL;
+    for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
+         v = ws_view_next_id(ws, v)) {
+        if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
+            target = v;
+        }
+    }
+    if (view_id_is_null(target)) {
+        TEST_ASSERT(ws_set_view_buffer(ws, ws->focus, id) == STATUS_OK);
+        target = ws->focus;
+    }
+    ws_focus_view(ws, target);
+    Buffer* buf = &ws_buffer(ws, id)->buf;
+    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(&buf->undo); i += 1U) {
+        keys(fx, "u");
+        check_workspace(ws);
+    }
+    TEST_ASSERT(undo_id_eq(buf->undo.current, base));
+    TEST_ASSERT(text_equals(buf, base_text));
+}
+
+typedef struct {
+    BufferId id;
+    UndoId base;
+    HeapBuf text;
+} BaseState;
+
+static void run_seed(uint64_t seed) {
+    uint64_t rng = seed * 0x2545F4914F6CDD1DULL + 7U;
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    random_text(&rng, &text);
+    Fx fx = { 0 };
+    uint16_t rows = (uint16_t)(6 + rng_range(&rng, 14));
+    uint16_t cols = (uint16_t)(20 + rng_range(&rng, 50));
+    fx_init_sized(&fx, (const char*)text.data, rows, cols);
+    fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
+    fx.ws.options.layout.show_line_numbers = fx_view(&fx)->cfg.show_line_numbers;
+    fx.ws.options.expandtab = rng_range(&rng, 3) != 0;
+
+    BaseState bases[MAX_BUFFERS] = { 0 };
+    uint32_t base_count = 0;
+    bases[0].id = fx_view(&fx)->buffer;
+    bases[0].base = fx_buf(&fx)->undo.root;
+    heap_buf_init(&bases[0].text);
+    base_count = 1;
+
+    for (uint32_t step = 0; step < FUZZ_STEPS_PER_SEED; step += 1) {
+        fx.now += 1U + rng_range(&rng, 300U * 1000000ULL);
+        uint32_t before = ws_buffer_count(&fx.ws);
+        random_step(&fx, &rng, step);
+        if (ws_buffer_count(&fx.ws) > before) {
+            BufferId added = ws_view_const(&fx.ws, fx.ws.focus)->buffer;
+            bases[base_count].id = added;
+            bases[base_count].base = ws_buffer(&fx.ws, added)->buf.undo.root;
+            heap_buf_init(&bases[base_count].text);
+            base_count += 1U;
+        }
+        check_workspace(&fx.ws);
+        if (step % 61 == 0) {
+            TEST_ASSERT(editor_tick(&fx.ws, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
+            check_workspace(&fx.ws);
+        }
+        fx.ws.quit_requested = false;
+        ws_clear_output(&fx.ws);
+    }
+
+    leave_insert(&fx);
+    resize_grid(&fx, 14, 60);
+    for (uint32_t i = 0; i < base_count; i += 1U) {
+        undo_everything(&fx, &bases[i].text, bases[i].base, bases[i].id);
+        heap_buf_destroy(&bases[i].text);
+    }
+    check_workspace(&fx.ws);
+    fx_render(&fx);
+    heap_buf_destroy(&text);
+    fx_destroy(&fx);
+}
+
+int main(void) {
+    for (uint32_t seed = 1; seed <= FUZZ_SEEDS; seed += 1) {
+        run_seed(seed);
+    }
+    fprintf(stdout, "Ran %u seeds x %u steps successfully.\n", FUZZ_SEEDS, FUZZ_STEPS_PER_SEED);
+    return 0;
+}
