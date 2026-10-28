@@ -23,7 +23,6 @@ constexpr uint32_t TTY_SIGBUS_PATH_CAP = 4096;
 static volatile sig_atomic_t g_winch_pending = 0;
 static volatile sig_atomic_t g_tstp_pending = 0;
 static volatile sig_atomic_t g_cont_pending = 0;
-static volatile sig_atomic_t g_resume_done = 0;
 static volatile sig_atomic_t g_crash_armed = 0;
 
 static int32_t g_sig_pipe[2] = { -1, -1 };
@@ -47,7 +46,7 @@ static void write_raw(int32_t fd, const uint8_t* bytes, uint32_t len) {
         if (n == 0) {
             return;
         }
-        off += (uint32_t)n;
+        off += u32_from_u64((uint64_t)n);
     }
 }
 
@@ -92,7 +91,7 @@ static void on_crash_signal(int32_t sig) {
 }
 
 static void append_restore(const char* text) {
-    uint32_t len = (uint32_t)strlen(text);
+    uint32_t len = u32_from_u64((uint64_t)strlen(text));
     assert(g_restore_len + len <= TTY_RESTORE_CAP);
     memcpy(g_restore_bytes + g_restore_len, text, (size_t)len);
     g_restore_len += len;
@@ -264,7 +263,7 @@ bool tty_is_stdio_interactive(void) {
 
 void tty_set_sigbus_path(ByteSlice path) {
     assert(path.ptr != nullptr || path.len == 0);
-    uint32_t len = (uint32_t)min_u64(path.len, (uint64_t)TTY_SIGBUS_PATH_CAP);
+    uint32_t len = u32_from_u64(min_u64(path.len, (uint64_t)TTY_SIGBUS_PATH_CAP));
     if (len > 0) {
         memcpy(g_sigbus_path, path.ptr, (size_t)len);
     }
@@ -303,7 +302,6 @@ void tty_set_sigbus_path(ByteSlice path) {
     g_winch_pending = 0;
     g_tstp_pending = 0;
     g_cont_pending = 0;
-    g_resume_done = 0;
 
     st = install_handlers();
     if (st != STATUS_OK) {
@@ -439,7 +437,7 @@ static ExecStatus await_da1(TtySession* tty, InputParser* parser, Replies* repli
         }
         uint64_t remaining_ms = (deadline - now + 999999ULL) / 1000000ULL;
         struct pollfd pfd = { .fd = tty->tty_fd, .events = POLLIN };
-        int32_t ready = poll(&pfd, 1, (int32_t)remaining_ms);
+        int32_t ready = poll(&pfd, 1, i32_from_u64(remaining_ms));
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -516,7 +514,7 @@ static ExecStatus await_da1(TtySession* tty, InputParser* parser, Replies* repli
     reset_handler(SIGTSTP);
     raise(SIGTSTP);
     ExecStatus st = resume_terminal(tty);
-    g_resume_done = 1;
+    tty->resume_done = true;
     return st;
 }
 
@@ -529,10 +527,10 @@ static ExecStatus collect_signals(TtySession* tty, uint32_t* flags) {
             return st;
         }
     }
-    if (g_cont_pending != 0 || g_resume_done != 0) {
-        bool already_resumed = g_resume_done != 0;
+    if (g_cont_pending != 0 || tty->resume_done) {
+        bool already_resumed = tty->resume_done;
         g_cont_pending = 0;
-        g_resume_done = 0;
+        tty->resume_done = false;
         if (!already_resumed) {
             ExecStatus st = resume_terminal(tty);
             if (st != STATUS_OK) {

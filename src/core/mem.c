@@ -21,7 +21,7 @@ static ExecStatus read_fd_into_heap(int32_t fd, uint64_t size, uint8_t** out_buf
     }
     uint64_t total = 0;
     while (total < size) {
-        ssize_t n = pread((int)fd, buf + total, (size_t)(size - total), (off_t)total);
+        int64_t n = (int64_t)pread((int)fd, buf + total, (size_t)(size - total), (off_t)total);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;

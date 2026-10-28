@@ -13,12 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
-
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/xattr.h>
 #endif
+#include <time.h>
+#include <unistd.h>
 
 #ifdef PATH_MAX
 constexpr uint64_t FS_PATH_BUF_CAP = (uint64_t)PATH_MAX;
@@ -30,10 +29,10 @@ constexpr uint32_t FS_MAX_SYMLINK_HOPS = 32;
 
 static bool path_has_xattr(const char* cpath) {
 #if defined(__linux__)
-    ssize_t n = listxattr(cpath, nullptr, 0);
+    int64_t n = (int64_t)listxattr(cpath, nullptr, 0);
     return n > 0;
 #elif defined(__APPLE__)
-    ssize_t n = listxattr(cpath, nullptr, 0, 0);
+    int64_t n = (int64_t)listxattr(cpath, nullptr, 0, 0);
     return n > 0;
 #else
     (void)cpath;
@@ -255,7 +254,7 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
                     goto cleanup;
                 }
                 char link_buf[FS_PATH_BUF_CAP] = { 0 };
-                ssize_t rlen = readlink(cur_c, link_buf, sizeof(link_buf) - 1);
+                int64_t rlen = (int64_t)readlink(cur_c, link_buf, sizeof(link_buf) - 1);
                 arena_rewind(scratch, mark);
                 if (rlen <= 0) {
                     st = STATUS_ERR_IO;
@@ -280,17 +279,15 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
                 } else {
                     out_real_path->len = saved_len;
                 }
-                rem.len = 0;
-                st = heap_buf_append(&rem, next_rem.data, next_rem.len);
-                if (st != STATUS_OK) {
-                    goto cleanup;
-                }
+                HeapBuf tmp = rem;
+                rem = next_rem;
+                next_rem = tmp;
                 pos = 0;
             } else {
                 arena_rewind(scratch, mark);
             }
         } else {
-            int saved_err = errno;
+            int32_t saved_err = (int32_t)errno;
             arena_rewind(scratch, mark);
             if (saved_err == ENOENT) {
                 if (pos < rem.len) {
@@ -328,11 +325,11 @@ cleanup:
     if (st != STATUS_OK) {
         return st;
     }
-    int fd = open(cpath, O_RDONLY | O_CLOEXEC);
+    int32_t fd = (int32_t)open(cpath, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
     }
-    *out_fd = (int32_t)fd;
+    *out_fd = fd;
     return STATUS_OK;
 }
 
@@ -349,11 +346,15 @@ cleanup:
     if (st != STATUS_OK) {
         return st;
     }
-    int fd = open(cpath, O_WRONLY | O_CREAT | O_CLOEXEC, (mode_t)(create_mode & 07777U));
+    int32_t fd = (int32_t)open(
+        cpath,
+        O_WRONLY | O_CREAT | O_CLOEXEC,
+        (mode_t)(create_mode & 07777U)
+    );
     if (fd < 0) {
         return STATUS_ERR_IO;
     }
-    *out_fd = (int32_t)fd;
+    *out_fd = fd;
     return STATUS_OK;
 }
 
@@ -384,7 +385,7 @@ cleanup:
     if (st != STATUS_OK) {
         return st;
     }
-    int fd = mkstemp((char*)out_tmp_path->data);
+    int32_t fd = (int32_t)mkstemp((char*)out_tmp_path->data);
     if (fd < 0) {
         if (out_perm_denied != nullptr) {
             *out_perm_denied = errno == EACCES || errno == EPERM || errno == EROFS;
@@ -392,9 +393,9 @@ cleanup:
         out_tmp_path->len = 0;
         return STATUS_ERR_IO;
     }
-    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    (void)fcntl((int)fd, F_SETFD, FD_CLOEXEC);
     out_tmp_path->len -= 1;
-    *out_fd = (int32_t)fd;
+    *out_fd = fd;
     return STATUS_OK;
 }
 
@@ -406,7 +407,7 @@ cleanup:
     uint64_t written = 0;
     while (written < data.len) {
         uint64_t rem = min_u64(data.len - written, (uint64_t)SIZE_MAX);
-        ssize_t n = write((int)fd, data.ptr + written, (size_t)rem);
+        int64_t n = (int64_t)write((int)fd, data.ptr + written, (size_t)rem);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -455,12 +456,12 @@ cleanup:
     if (st != STATUS_OK) {
         return st;
     }
-    int dir_fd = open(dir_cstr, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int32_t dir_fd = (int32_t)open(dir_cstr, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir_fd < 0) {
         return STATUS_ERR_IO;
     }
     ExecStatus res = STATUS_OK;
-    while (fsync(dir_fd) != 0) {
+    while (fsync((int)dir_fd) != 0) {
         if (errno == EINTR) {
             continue;
         }
@@ -470,7 +471,7 @@ cleanup:
         res = STATUS_ERR_IO;
         break;
     }
-    close(dir_fd);
+    close((int)dir_fd);
     return res;
 }
 

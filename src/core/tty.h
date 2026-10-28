@@ -2,10 +2,11 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "term/input.h"
 #include "text/width.h"
 
 #include <stdint.h>
+
+typedef struct InputParser InputParser;
 
 constexpr uint32_t TTY_POLL_INPUT = 1U << 0;
 constexpr uint32_t TTY_POLL_RESIZED = 1U << 1;
@@ -20,6 +21,7 @@ typedef struct {
     bool is_open;
     bool kitty_enabled;
     bool grapheme_mode_enabled;
+    bool resume_done;
     WidthMode width_mode;
     uint16_t rows;
     uint16_t cols;

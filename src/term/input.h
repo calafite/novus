@@ -64,7 +64,7 @@ typedef struct {
     ByteSlice data;
 } InputEvent;
 
-typedef struct {
+typedef struct InputParser {
     HeapBuf buf;
     HeapBuf payload;
     uint64_t pos;
