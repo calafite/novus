@@ -152,15 +152,21 @@ static bool is_sorted(const Selection* items, uint64_t count) {
 
 static ExecStatus stable_sort(SelectionSet* set) {
     uint64_t count = sel_set_count(set);
+    constexpr uint64_t INLINE_COUNT = 32;
+    SortEntry inline_buf[INLINE_COUNT * 2] = { 0 };
     HeapBuf scratch = { 0 };
     heap_buf_init(&scratch);
-    ExecStatus st = heap_buf_resize(&scratch, 2 * count * (uint64_t)sizeof(SortEntry));
-    if (st != STATUS_OK) {
-        heap_buf_destroy(&scratch);
-        return st;
+    SortEntry* src = inline_buf;
+    SortEntry* dst = inline_buf + count;
+    if (count > INLINE_COUNT) {
+        ExecStatus st = heap_buf_resize(&scratch, 2 * count * (uint64_t)sizeof(SortEntry));
+        if (st != STATUS_OK) {
+            heap_buf_destroy(&scratch);
+            return st;
+        }
+        src = (SortEntry*)scratch.data;
+        dst = src + count;
     }
-    SortEntry* src = (SortEntry*)scratch.data;
-    SortEntry* dst = src + count;
     Selection* items = sel_set_items_mut(set);
     for (uint64_t i = 0; i < count; i += 1) {
         src[i] = (SortEntry){ .sel = items[i], .order = i };

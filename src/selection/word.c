@@ -35,6 +35,22 @@ static bool is_ascii_word(uint32_t cp) {
            cp == '_';
 }
 
+static bool is_non_word_cp(uint32_t cp) {
+    uint64_t lo = 0;
+    uint64_t hi = sizeof(NON_WORD_RANGES) / sizeof(NON_WORD_RANGES[0]);
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2;
+        if (cp > NON_WORD_RANGES[mid].hi) {
+            lo = mid + 1;
+        } else if (cp < NON_WORD_RANGES[mid].lo) {
+            hi = mid;
+        } else {
+            return true;
+        }
+    }
+    return false;
+}
+
 WordCat word_category(ScanUnit unit) {
     if (unit.is_raw) {
         return WORD_CAT_OTHER;
@@ -55,12 +71,7 @@ WordCat word_category(ScanUnit unit) {
     if (cp >= 0x80 && cp <= 0x9F) {
         return WORD_CAT_OTHER;
     }
-    for (uint64_t i = 0; i < sizeof(NON_WORD_RANGES) / sizeof(NON_WORD_RANGES[0]); i += 1) {
-        if (cp >= NON_WORD_RANGES[i].lo && cp <= NON_WORD_RANGES[i].hi) {
-            return WORD_CAT_PUNCT;
-        }
-    }
-    return WORD_CAT_WORD;
+    return is_non_word_cp(cp) ? WORD_CAT_PUNCT : WORD_CAT_WORD;
 }
 
 bool word_cat_is_space(WordCat cat) {

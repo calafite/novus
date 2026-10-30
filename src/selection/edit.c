@@ -123,16 +123,14 @@ static Selection landed(
 ) {
     assert(buf != nullptr);
     assert(set != nullptr);
-    HeapBuf pre = { 0 };
-    HeapBuf post = { 0 };
-    heap_buf_init(&pre);
-    heap_buf_init(&post);
+    HeapBuf scratch = { 0 };
+    heap_buf_init(&scratch);
 
-    ExecStatus st = sel_set_encode(set, &pre);
+    ExecStatus st = sel_set_encode(set, &scratch);
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    st = buffer_begin_edit(buf, slice_from_parts(pre.data, pre.len));
+    st = buffer_begin_edit(buf, slice_from_parts(scratch.data, scratch.len));
     if (st != STATUS_OK) {
         goto cleanup;
     }
@@ -140,14 +138,14 @@ static Selection landed(
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    st = sel_set_encode(set, &post);
+    scratch.len = 0;
+    st = sel_set_encode(set, &scratch);
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    st = buffer_commit_edit(buf, slice_from_parts(post.data, post.len), out_undo_id);
+    st = buffer_commit_edit(buf, slice_from_parts(scratch.data, scratch.len), out_undo_id);
 
 cleanup:
-    heap_buf_destroy(&pre);
-    heap_buf_destroy(&post);
+    heap_buf_destroy(&scratch);
     return st;
 }

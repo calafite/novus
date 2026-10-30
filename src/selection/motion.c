@@ -95,10 +95,10 @@ static Selection move_vertical(
 ) {
     uint64_t c = scan_cursor(s, sel);
     uint64_t line = scan_line_of(s, c);
-    ScanLine from = { 0 };
-    scan_line_at(s, line, &from);
     uint64_t goal_col = *goal;
     if (*goal == GOAL_COL_NONE) {
+        ScanLine from = { 0 };
+        scan_line_at(s, line, &from);
         goal_col = scan_column_of(s, ctx->tabstop, ctx->width_mode, from.start, c);
     }
     uint64_t target = line;
@@ -242,24 +242,29 @@ static Selection select_line(Scan* s, MotionSpec spec, Selection sel) {
     return (Selection){ .anchor = start, .head = scan_line_start_or_total(s, reach) };
 }
 
-static Selection goto_line(Scan* s, MotionSpec spec, Selection sel) {
+static uint64_t goto_fixed_line_start(Scan* s, MotionSpec spec) {
+    ScanLine line = { 0 };
+    if (spec.kind == MOTION_GOTO_LINE) {
+        scan_line_at(s, min_u64(scan_last_line(s), (uint64_t)spec.count - 1), &line);
+        return line.start;
+    }
+    uint64_t last = scan_last_line(s);
+    scan_line_at(s, last, &line);
+    if (last > 0 && line.start == s->total) {
+        scan_line_at(s, last - 1, &line);
+    }
+    return line.start;
+}
+
+static Selection goto_line(Scan* s, MotionSpec spec, Selection sel, uint64_t fixed_pos) {
     uint64_t c = scan_cursor(s, sel);
     ScanLine line = { 0 };
     uint64_t pos = c;
     switch (spec.kind) {
     case MOTION_GOTO_LINE:
-        scan_line_at(s, min_u64(scan_last_line(s), (uint64_t)spec.count - 1), &line);
-        pos = line.start;
+    case MOTION_GOTO_LAST_LINE:
+        pos = fixed_pos;
         break;
-    case MOTION_GOTO_LAST_LINE: {
-        uint64_t last = scan_last_line(s);
-        scan_line_at(s, last, &line);
-        if (last > 0 && line.start == s->total) {
-            scan_line_at(s, last - 1, &line);
-        }
-        pos = line.start;
-        break;
-    }
     case MOTION_GOTO_LINE_START:
         scan_line_at(s, scan_line_of(s, c), &line);
         pos = line.start;
@@ -293,7 +298,8 @@ static Selection apply_one(
     Scan* s,
     MotionSpec spec,
     Selection sel,
-    uint32_t* goal
+    uint32_t* goal,
+    uint64_t fixed_pos
 ) {
     switch (spec.kind) {
     case MOTION_LEFT:
@@ -321,7 +327,7 @@ static Selection apply_one(
     case MOTION_GOTO_LINE_START:
     case MOTION_GOTO_LINE_END:
     case MOTION_GOTO_FIRST_NONBLANK:
-        return goto_line(s, spec, sel);
+        return goto_line(s, spec, sel, fixed_pos);
     }
     return sel;
 }
@@ -435,6 +441,10 @@ static ExecStatus finish_with_goals(SelectionSet* set, GoalCols* goals) {
     bool vertical = spec.kind == MOTION_UP || spec.kind == MOTION_DOWN;
     Scan scan = { 0 };
     scan_init(&scan, ctx->buf);
+    uint64_t fixed_pos = 0;
+    if (spec.kind == MOTION_GOTO_LINE || spec.kind == MOTION_GOTO_LAST_LINE) {
+        fixed_pos = goto_fixed_line_start(&scan, spec);
+    }
     uint32_t scratch_goal = GOAL_COL_NONE;
     Selection* items = sel_set_items_mut(set);
     for (uint64_t i = 0; i < count; i += 1) {
@@ -448,7 +458,7 @@ static ExecStatus finish_with_goals(SelectionSet* set, GoalCols* goals) {
         Selection sel = items[i];
         sel.anchor = scan_snap(&scan, sel.anchor);
         sel.head = scan_snap(&scan, sel.head);
-        items[i] = apply_one(ctx, &scan, spec, sel, goal);
+        items[i] = apply_one(ctx, &scan, spec, sel, goal, fixed_pos);
         scratch_goal = GOAL_COL_NONE;
     }
     if (scan.status != STATUS_OK) {
