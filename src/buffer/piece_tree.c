@@ -126,7 +126,7 @@ static void refresh_node(PieceTree* tree, NodeId id) {
     uint64_t rb = node_bytes(tree, n->right);
     uint64_t ll = node_lines(tree, n->left);
     uint64_t rl = node_lines(tree, n->right);
-    n->height = (uint8_t)((lh > rh ? lh : rh) + 1U);
+    n->height = u8_from_u32((uint32_t)(lh > rh ? lh : rh) + 1U);
     n->subtree_bytes = lb + (uint64_t)n->piece_len + rb;
     n->subtree_lines = ll + (uint64_t)n->piece_lines + rl;
 }
@@ -280,11 +280,11 @@ static ExecStatus avl_join_pivot(
     uint8_t h_left = node_height(tree, left);
     uint8_t h_right = node_height(tree, right);
 
-    if (h_left > (uint8_t)(h_right + 1U)) {
+    if (h_left > u8_from_u32((uint32_t)h_right + 1U)) {
         NodeId path[AVL_MAX_DEPTH] = { 0 };
         uint32_t depth = 0;
         NodeId cur = left;
-        while (node_height(tree, cur) > (uint8_t)(h_right + 1U)) {
+        while (node_height(tree, cur) > u8_from_u32((uint32_t)h_right + 1U)) {
             assert(depth < AVL_MAX_DEPTH);
             ExecStatus st = ensure_mutable(tree, cur, gen, &cur);
             if (st != STATUS_OK) {
@@ -312,11 +312,11 @@ static ExecStatus avl_join_pivot(
         return STATUS_OK;
     }
 
-    if (h_right > (uint8_t)(h_left + 1U)) {
+    if (h_right > u8_from_u32((uint32_t)h_left + 1U)) {
         NodeId path[AVL_MAX_DEPTH] = { 0 };
         uint32_t depth = 0;
         NodeId cur = right;
-        while (node_height(tree, cur) > (uint8_t)(h_left + 1U)) {
+        while (node_height(tree, cur) > u8_from_u32((uint32_t)h_left + 1U)) {
             assert(depth < AVL_MAX_DEPTH);
             ExecStatus st = ensure_mutable(tree, cur, gen, &cur);
             if (st != STATUS_OK) {
@@ -748,58 +748,81 @@ static bool try_coalesce_insert(
     return false;
 }
 
+static void free_node_ids(PieceTree* tree, const NodeId* ids, uint64_t count) {
+    for (uint64_t i = 0; i < count; i += 1) {
+        slab_free(&tree->nodes, ids[i].raw);
+    }
+}
+
 static ExecStatus build_add_pieces_tree(
     PieceTree* tree,
     uint32_t gen,
     ByteSlice text,
     NodeId* out_mid
 ) {
+    constexpr uint64_t INLINE_CAP = 16;
+    NodeId inline_ids[INLINE_CAP] = { 0 };
+    uint64_t inline_count = 0;
     HeapBuf ids_buf = { 0 };
     heap_buf_init(&ids_buf);
+    bool use_heap = false;
     uint64_t pos = 0;
+    ExecStatus st = STATUS_OK;
     while (pos < text.len) {
         ByteSlice rem = slice_sub(text, pos, text.len);
         uint32_t chunk_len = choose_piece_chunk_len(rem);
         ByteSlice chunk = slice_take(rem, (uint64_t)chunk_len);
         uint64_t src_off = 0;
-        ExecStatus st = add_store_append(tree->add, chunk, &src_off);
+        st = add_store_append(tree->add, chunk, &src_off);
         if (st != STATUS_OK) {
-            const NodeId* built = (const NodeId*)ids_buf.data;
-            uint64_t built_count = ids_buf.len / (uint64_t)sizeof(NodeId);
-            for (uint64_t i = 0; i < built_count; i += 1) {
-                slab_free(&tree->nodes, built[i].raw);
-            }
-            heap_buf_destroy(&ids_buf);
-            return st;
+            goto fail;
         }
         NodeId id = NODE_NULL;
         st = alloc_piece_node(tree, PIECE_SRC_ADD, src_off, chunk_len, count_lf(chunk), gen, &id);
         if (st != STATUS_OK) {
-            const NodeId* built = (const NodeId*)ids_buf.data;
-            uint64_t built_count = ids_buf.len / (uint64_t)sizeof(NodeId);
-            for (uint64_t i = 0; i < built_count; i += 1) {
-                slab_free(&tree->nodes, built[i].raw);
-            }
-            heap_buf_destroy(&ids_buf);
-            return st;
+            goto fail;
         }
-        st = heap_buf_append(&ids_buf, &id, (uint64_t)sizeof(NodeId));
-        if (st != STATUS_OK) {
-            slab_free(&tree->nodes, id.raw);
-            const NodeId* built = (const NodeId*)ids_buf.data;
-            uint64_t built_count = ids_buf.len / (uint64_t)sizeof(NodeId);
-            for (uint64_t i = 0; i < built_count; i += 1) {
-                slab_free(&tree->nodes, built[i].raw);
+        if (!use_heap && inline_count < INLINE_CAP) {
+            inline_ids[inline_count] = id;
+            inline_count += 1;
+        } else {
+            if (!use_heap) {
+                st = heap_buf_append(&ids_buf, inline_ids, (uint64_t)sizeof(inline_ids));
+                if (st != STATUS_OK) {
+                    slab_free(&tree->nodes, id.raw);
+                    goto fail;
+                }
+                use_heap = true;
             }
-            heap_buf_destroy(&ids_buf);
-            return st;
+            st = heap_buf_append(&ids_buf, &id, (uint64_t)sizeof(NodeId));
+            if (st != STATUS_OK) {
+                slab_free(&tree->nodes, id.raw);
+                goto fail;
+            }
         }
         pos += (uint64_t)chunk_len;
     }
-    uint64_t count = ids_buf.len / (uint64_t)sizeof(NodeId);
-    *out_mid = build_balanced_from_ids(tree, (const NodeId*)ids_buf.data, count);
+    if (!use_heap) {
+        *out_mid = build_balanced_from_ids(tree, inline_ids, inline_count);
+    } else {
+        uint64_t count = ids_buf.len / (uint64_t)sizeof(NodeId);
+        *out_mid = build_balanced_from_ids(tree, (const NodeId*)ids_buf.data, count);
+    }
     heap_buf_destroy(&ids_buf);
     return STATUS_OK;
+
+fail:
+    if (use_heap) {
+        free_node_ids(
+            tree,
+            (const NodeId*)ids_buf.data,
+            ids_buf.len / (uint64_t)sizeof(NodeId)
+        );
+    } else {
+        free_node_ids(tree, inline_ids, inline_count);
+    }
+    heap_buf_destroy(&ids_buf);
+    return st;
 }
 
 static uint64_t snap_codepoint_impl(
@@ -1270,6 +1293,52 @@ static ExecStatus insert_at_snapped(
     return insert_at_snapped(tree, root, gen, actual_pos, text);
 }
 
+static void snap_delete_span(
+    const PieceTree* tree,
+    NodeId root,
+    uint64_t pos,
+    uint64_t len,
+    uint64_t* out_start,
+    uint64_t* out_actual_len
+) {
+    uint64_t total = piece_tree_total_bytes(tree, root);
+    uint64_t clamped_start = min_u64(pos, total);
+    uint64_t clamped_end = clamped_start + min_u64(len, total - clamped_start);
+    uint64_t start = piece_tree_snap_codepoint_floor(tree, root, clamped_start);
+    uint64_t end = clamped_end == clamped_start
+        ? start
+        : piece_tree_snap_codepoint_ceil(tree, root, clamped_end);
+    *out_start = start;
+    *out_actual_len = end - start;
+}
+
+static ExecStatus split_delete_span(
+    PieceTree* tree,
+    NodeId root,
+    uint32_t gen,
+    uint64_t start,
+    uint64_t actual_len,
+    NodeId* out_left,
+    NodeId* out_right
+) {
+    NodeId left = NODE_NULL;
+    NodeId mid_right = NODE_NULL;
+    ExecStatus st = avl_split(tree, root, gen, start, &left, &mid_right);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    NodeId deleted = NODE_NULL;
+    NodeId right = NODE_NULL;
+    st = avl_split(tree, mid_right, gen, actual_len, &deleted, &right);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    release_open_subtree(tree, deleted, gen);
+    *out_left = left;
+    *out_right = right;
+    return STATUS_OK;
+}
+
 [[nodiscard]] ExecStatus piece_tree_delete(
     PieceTree* tree,
     NodeId* root,
@@ -1281,14 +1350,9 @@ static ExecStatus insert_at_snapped(
 ) {
     assert(tree != nullptr);
     assert(root != nullptr);
-    uint64_t total = piece_tree_total_bytes(tree, *root);
-    uint64_t clamped_start = min_u64(pos, total);
-    uint64_t clamped_end = clamped_start + min_u64(len, total - clamped_start);
-    uint64_t start = piece_tree_snap_codepoint_floor(tree, *root, clamped_start);
-    uint64_t end = clamped_end == clamped_start
-        ? start
-        : piece_tree_snap_codepoint_ceil(tree, *root, clamped_end);
-    uint64_t actual_len = end - start;
+    uint64_t start = 0;
+    uint64_t actual_len = 0;
+    snap_delete_span(tree, *root, pos, len, &start, &actual_len);
     if (out_actual_pos != nullptr) {
         *out_actual_pos = start;
     }
@@ -1299,18 +1363,11 @@ static ExecStatus insert_at_snapped(
         return STATUS_OK;
     }
     NodeId left = NODE_NULL;
-    NodeId mid_right = NODE_NULL;
-    ExecStatus st = avl_split(tree, *root, gen, start, &left, &mid_right);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    NodeId deleted = NODE_NULL;
     NodeId right = NODE_NULL;
-    st = avl_split(tree, mid_right, gen, actual_len, &deleted, &right);
+    ExecStatus st = split_delete_span(tree, *root, gen, start, actual_len, &left, &right);
     if (st != STATUS_OK) {
         return st;
     }
-    release_open_subtree(tree, deleted, gen);
     return avl_join(tree, left, right, gen, root);
 }
 
@@ -1326,25 +1383,39 @@ static ExecStatus insert_at_snapped(
 ) {
     assert(tree != nullptr);
     assert(root != nullptr);
+    assert(ins_text.ptr != nullptr || ins_text.len == 0);
     uint64_t actual_pos = 0;
     uint64_t actual_del = 0;
-    ExecStatus st = piece_tree_delete(tree, root, gen, pos, del_len, &actual_pos, &actual_del);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    if (ins_text.len > 0) {
-        st = insert_at_snapped(tree, root, gen, actual_pos, ins_text);
-        if (st != STATUS_OK) {
-            return st;
-        }
-    }
+    snap_delete_span(tree, *root, pos, del_len, &actual_pos, &actual_del);
     if (out_actual_pos != nullptr) {
         *out_actual_pos = actual_pos;
     }
     if (out_actual_del_len != nullptr) {
         *out_actual_del_len = actual_del;
     }
-    return STATUS_OK;
+    if (actual_del == 0) {
+        return insert_at_snapped(tree, root, gen, actual_pos, ins_text);
+    }
+    NodeId left = NODE_NULL;
+    NodeId right = NODE_NULL;
+    ExecStatus st = split_delete_span(tree, *root, gen, actual_pos, actual_del, &left, &right);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (ins_text.len == 0) {
+        return avl_join(tree, left, right, gen, root);
+    }
+    NodeId mid = NODE_NULL;
+    st = build_add_pieces_tree(tree, gen, ins_text, &mid);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    NodeId left_mid = NODE_NULL;
+    st = avl_join(tree, left, mid, gen, &left_mid);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return avl_join(tree, left_mid, right, gen, root);
 }
 
 [[nodiscard]] ExecStatus piece_tree_compact(PieceTree* tree, NodeId* roots, uint64_t root_count) {
@@ -1466,7 +1537,7 @@ void piece_tree_verify_invariants(const PieceTree* tree, NodeId root) {
 
         uint8_t lh = node_height(tree, n->left);
         uint8_t rh = node_height(tree, n->right);
-        uint8_t expected_h = (uint8_t)((lh > rh ? lh : rh) + 1U);
+        uint8_t expected_h = u8_from_u32((uint32_t)(lh > rh ? lh : rh) + 1U);
         assert(n->height == expected_h);
         assert(lh <= rh + 1U && rh <= lh + 1U);
 

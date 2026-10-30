@@ -5,23 +5,34 @@
 
 #include <assert.h>
 
-static ExecStatus rebuild_prefix_new_pos(ChangeSet* cs) {
+static ExecStatus rebuild_prefix_new_pos_from(ChangeSet* cs, uint64_t start_idx) {
     uint64_t count = change_set_count(cs);
     ExecStatus st = heap_buf_resize(&cs->prefix_new_pos, count * (uint64_t)sizeof(uint64_t));
     if (st != STATUS_OK) {
         return st;
     }
+    if (start_idx >= count) {
+        return STATUS_OK;
+    }
     const Change* items = change_set_items(cs);
     uint64_t* new_starts = (uint64_t*)cs->prefix_new_pos.data;
-    uint64_t acc_del = 0;
-    uint64_t acc_ins = 0;
-    for (uint64_t i = 0; i < count; i += 1) {
-        assert(items[i].pos >= acc_del);
-        new_starts[i] = (items[i].pos - acc_del) + acc_ins;
-        acc_del += items[i].deleted_len;
-        acc_ins += items[i].inserted_len;
+    uint64_t i = start_idx;
+    if (i == 0) {
+        new_starts[0] = items[0].pos;
+        i = 1;
+    }
+    for (; i < count; i += 1) {
+        uint64_t prev_old_end = items[i - 1].pos + items[i - 1].deleted_len;
+        assert(items[i].pos >= prev_old_end);
+        new_starts[i] = new_starts[i - 1]
+            + items[i - 1].inserted_len
+            + (items[i].pos - prev_old_end);
     }
     return STATUS_OK;
+}
+
+static ExecStatus rebuild_prefix_new_pos(ChangeSet* cs) {
+    return rebuild_prefix_new_pos_from(cs, 0);
 }
 
 static uint64_t map_at_index(
@@ -173,34 +184,28 @@ const Change* change_set_items(const ChangeSet* cs) {
         return record_at_tail(cs, e_start, deleted_len, inserted_len);
     }
 
-    uint64_t lo = count;
-    uint64_t hi = 0;
-    bool has_overlap = false;
-    uint64_t insert_idx = count;
-    uint64_t acc_del_before = 0;
-    uint64_t acc_ins_before = 0;
-
-    for (uint64_t i = 0; i < count; i += 1) {
-        uint64_t cur_start = new_starts[i];
-        uint64_t cur_end = cur_start + items[i].inserted_len;
-        if (cur_end >= e_start && cur_start <= e_end) {
-            if (!has_overlap) {
-                lo = i;
-                has_overlap = true;
-            }
-            hi = i;
-        } else if (!has_overlap && cur_start > e_end) {
-            insert_idx = i;
-            break;
-        }
-        if (!has_overlap) {
-            acc_del_before += items[i].deleted_len;
-            acc_ins_before += items[i].inserted_len;
+    uint64_t left = 0;
+    uint64_t right = count;
+    while (left < right) {
+        uint64_t mid = left + (right - left) / 2;
+        if (new_starts[mid] + items[mid].inserted_len < e_start) {
+            left = mid + 1;
+        } else {
+            right = mid;
         }
     }
 
+    bool has_overlap = left < count && new_starts[left] <= e_end;
     if (!has_overlap) {
-        uint64_t pre_pos = (e_start - acc_ins_before) + acc_del_before;
+        uint64_t insert_idx = left;
+        uint64_t pre_pos = e_start;
+        if (insert_idx > 0) {
+            uint64_t prev = insert_idx - 1;
+            uint64_t prev_new_end = new_starts[prev] + items[prev].inserted_len;
+            uint64_t prev_old_end = items[prev].pos + items[prev].deleted_len;
+            assert(e_start >= prev_new_end);
+            pre_pos = prev_old_end + (e_start - prev_new_end);
+        }
         Change added = {
             .pos = pre_pos,
             .deleted_len = deleted_len,
@@ -219,8 +224,21 @@ const Change* change_set_items(const ChangeSet* cs) {
             );
         }
         mut[insert_idx] = added;
-        return rebuild_prefix_new_pos(cs);
+        return rebuild_prefix_new_pos_from(cs, insert_idx);
     }
+
+    uint64_t lo = left;
+    uint64_t hi_lo = lo;
+    uint64_t hi_hi = count;
+    while (hi_lo + 1 < hi_hi) {
+        uint64_t mid = hi_lo + (hi_hi - hi_lo) / 2;
+        if (new_starts[mid] <= e_end) {
+            hi_lo = mid;
+        } else {
+            hi_hi = mid;
+        }
+    }
+    uint64_t hi = hi_lo;
 
     uint64_t lo_start = new_starts[lo];
     uint64_t hi_end = new_starts[hi] + items[hi].inserted_len;
@@ -246,7 +264,7 @@ const Change* change_set_items(const ChangeSet* cs) {
             );
         }
         cs->buf.len = (count - span_count) * (uint64_t)sizeof(Change);
-        return rebuild_prefix_new_pos(cs);
+        return rebuild_prefix_new_pos_from(cs, lo);
     }
 
     mut[lo] = (Change){
@@ -264,7 +282,7 @@ const Change* change_set_items(const ChangeSet* cs) {
         }
         cs->buf.len = (count - (span_count - 1)) * (uint64_t)sizeof(Change);
     }
-    return rebuild_prefix_new_pos(cs);
+    return rebuild_prefix_new_pos_from(cs, lo);
 }
 
 [[nodiscard]] ExecStatus change_set_invert(const ChangeSet* cs, ChangeSet* out_inv) {

@@ -225,17 +225,19 @@ bool utf8_stream_next(
     uint8_t old_plen = dec->pending_len;
     copy_small_bytes(win, dec->pending, old_plen);
     uint64_t take = min_u64(chunk->len, (uint64_t)(4U - old_plen));
-    copy_small_bytes(win + old_plen, chunk->ptr, (uint8_t)take);
+    copy_small_bytes(win + old_plen, chunk->ptr, u8_from_u64(take));
     uint64_t win_len = (uint64_t)old_plen + take;
     if (!is_eof && is_valid_prefix(win, win_len)) {
-        copy_small_bytes(dec->pending, win, (uint8_t)win_len);
+        copy_small_bytes(dec->pending, win, u8_from_u64(win_len));
         dec->pending_len = u8_from_u64(win_len);
         *chunk = slice_drop(*chunk, take);
         return false;
     }
     TextToken tok = decode_window(win, win_len);
     if (tok.byte_len <= old_plen) {
-        uint8_t rem = old_plen <= 3U ? (uint8_t)(old_plen - tok.byte_len) : 0U;
+        uint8_t rem = old_plen <= 3U
+            ? u8_from_u32((uint32_t)old_plen - (uint32_t)tok.byte_len)
+            : 0U;
         for (uint8_t i = 0; i < rem; i += 1) {
             dec->pending[i] = dec->pending[tok.byte_len + i];
         }

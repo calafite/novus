@@ -21,6 +21,14 @@ static bool is_ascii_printable(uint8_t b) {
     return b >= 0x20U && b <= 0x7EU;
 }
 
+static bool is_ascii_break_after_printable(uint8_t b) {
+    return is_ascii_printable(b) || b == '\n' || b == '\r' || b == '\t';
+}
+
+static bool is_ascii_non_prepend_prev(uint8_t b) {
+    return b < 0x80U && b != '\r';
+}
+
 static uint64_t find_safe_anchor(ByteSlice slice, uint64_t limit) {
     assert(limit <= slice.len);
     uint64_t i = limit;
@@ -136,6 +144,14 @@ uint64_t grapheme_next_break(ByteSlice slice, uint64_t offset) {
     if (offset >= slice.len) {
         return slice.len;
     }
+    if (is_ascii_printable(slice.ptr[offset])) {
+        if (
+            offset + 1ULL >= slice.len
+            || is_ascii_break_after_printable(slice.ptr[offset + 1ULL])
+        ) {
+            return offset + 1ULL;
+        }
+    }
     uint64_t anchor = find_safe_anchor(slice, offset);
     GraphemeState state = { 0 };
     grapheme_state_init(&state);
@@ -156,6 +172,11 @@ uint64_t grapheme_prev_break(ByteSlice slice, uint64_t offset) {
         return 0;
     }
     assert(offset <= slice.len);
+    if (is_ascii_printable(slice.ptr[offset - 1ULL])) {
+        if (offset == 1ULL || is_ascii_non_prepend_prev(slice.ptr[offset - 2ULL])) {
+            return offset - 1ULL;
+        }
+    }
     uint64_t anchor = find_safe_anchor(slice, offset - 1);
     GraphemeState state = { 0 };
     grapheme_state_init(&state);
@@ -178,6 +199,12 @@ uint64_t grapheme_snap_boundary_floor(ByteSlice slice, uint64_t offset) {
     }
     if (offset >= slice.len) {
         return slice.len;
+    }
+    if (
+        is_ascii_printable(slice.ptr[offset])
+        && is_ascii_non_prepend_prev(slice.ptr[offset - 1ULL])
+    ) {
+        return offset;
     }
     uint64_t anchor = find_safe_anchor(slice, offset);
     GraphemeState state = { 0 };
