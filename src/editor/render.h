@@ -22,5 +22,4 @@
     RenderCursor* out_cursor
 );
 
-/* Block in Normal and Select mode, bar in Insert mode. */
 CursorShape render_cursor_shape(const Workspace* ws);

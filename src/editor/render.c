@@ -44,15 +44,22 @@ static bool is_focused(const EditCtx* ed) {
     return view_id_eq(ed->view_id, ed->ws->focus);
 }
 
-static ExecStatus primary_cursor_byte(const EditCtx* ed, Arena* frame, uint64_t* out) {
+static ExecStatus resolve_primary_cursor(
+    const EditCtx* ed,
+    Arena* frame,
+    uint64_t* out_byte,
+    CursorCell* out_cell,
+    bool* out_has_cell
+) {
     Selection primary = sel_set_primary(&ed->view->sel);
     if (ed->ws->mode == MODE_INSERT && is_focused(ed)) {
-        *out = min_u64(primary.head, buffer_total_bytes(ed->buf));
+        *out_byte = min_u64(primary.head, buffer_total_bytes(ed->buf));
+        *out_has_cell = false;
         return STATUS_OK;
     }
-    CursorCell cell = { 0 };
-    ExecStatus st = sel_cursor_cell(ed->buf, frame, primary, &cell);
-    *out = cell.start;
+    ExecStatus st = sel_cursor_cell(ed->buf, frame, primary, out_cell);
+    *out_byte = out_cell->start;
+    *out_has_cell = true;
     return st;
 }
 
@@ -113,7 +120,12 @@ static ExecStatus visible_byte_bounds(const EditCtx* ed, uint64_t* out_top, uint
     return buffer_line_start(ed->buf, end_line, out_bound);
 }
 
-static ExecStatus build_spans(EditCtx* ed, Arena* frame, SpanList* list) {
+static ExecStatus build_spans(
+    EditCtx* ed,
+    Arena* frame,
+    const CursorCell* primary_cell,
+    SpanList* list
+) {
     uint64_t top = 0;
     uint64_t bound = 0;
     ExecStatus st = visible_byte_bounds(ed, &top, &bound);
@@ -138,11 +150,6 @@ static ExecStatus build_spans(EditCtx* ed, Arena* frame, SpanList* list) {
     for (uint64_t i = first; i < last; i += 1U) {
         bool primary = is_focused(ed) && i == ed->view->sel.primary;
         Selection sel = items[i];
-        CursorCell cell = { 0 };
-        st = sel_cursor_cell(ed->buf, frame, sel, &cell);
-        if (st != STATUS_OK) {
-            return st;
-        }
         CellColor sel_fg = primary ? theme->selection_fg : theme->secondary_selection_fg;
         CellColor sel_bg = primary ? theme->selection_bg : theme->secondary_selection_bg;
         CellColor cur_fg = primary ? theme->cursor_fg : theme->secondary_cursor_fg;
@@ -150,6 +157,15 @@ static ExecStatus build_spans(EditCtx* ed, Arena* frame, SpanList* list) {
         if (primary && ed->ws->mode == MODE_INSERT) {
             span_emit(list, sel_start(sel), sel_end(sel), sel_fg, sel_bg);
             continue;
+        }
+        CursorCell cell = { 0 };
+        if (i == ed->view->sel.primary && primary_cell != nullptr) {
+            cell = *primary_cell;
+        } else {
+            st = sel_cursor_cell(ed->buf, frame, sel, &cell);
+            if (st != STATUS_OK) {
+                return st;
+            }
         }
         if (cell.start > sel_start(sel)) {
             span_emit(list, sel_start(sel), cell.start, sel_fg, sel_bg);
@@ -258,8 +274,9 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
     status_append_cstr(line, ":");
     status_append_u64(line, col + 1U);
     status_append_cstr(line, " | ");
-    status_append_u64(line, sel_set_count(&ed->view->sel));
-    status_append_cstr(line, sel_set_count(&ed->view->sel) == 1 ? " sel" : " sels");
+    uint64_t sel_count = sel_set_count(&ed->view->sel);
+    status_append_u64(line, sel_count);
+    status_append_cstr(line, sel_count == 1 ? " sel" : " sels");
     if (!focused) {
         return STATUS_OK;
     }
@@ -285,14 +302,6 @@ static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice t
     uint8_t attrs = focused ? theme->status_focused_attrs : theme->status_unfocused_attrs;
     ViewRect rect = ed->view->rect;
     uint16_t row = u16_from_u32((uint32_t)rect.y + rect.h - 1U);
-    ByteSlice space = slice_from_cstr(" ");
-    for (uint32_t i = 0; i < rect.w; i += 1U) {
-        ExecStatus st =
-            cell_grid_put(grid, row, u16_from_u32((uint32_t)rect.x + i), space, 1, fg, bg, attrs);
-        if (st != STATUS_OK) {
-            return st;
-        }
-    }
     uint64_t col = 0;
     uint64_t off = 0;
     while (off < text.len) {
@@ -329,6 +338,14 @@ static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice t
         }
         col += width;
     }
+    ByteSlice space = slice_from_cstr(" ");
+    for (uint32_t c = u32_from_u64(col); c < rect.w; c += 1U) {
+        ExecStatus st =
+            cell_grid_put(grid, row, u16_from_u32((uint32_t)rect.x + c), space, 1, fg, bg, attrs);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
     return STATUS_OK;
 }
 
@@ -346,7 +363,10 @@ static ExecStatus render_view(
     BufferSlot* slot = ws_buffer(ws, view->buffer);
     EditCtx ed = { .ws = ws, .view_id = id, .view = view, .slot = slot, .buf = &slot->buf };
     uint64_t cursor_byte = 0;
-    ExecStatus st = primary_cursor_byte(&ed, frame, &cursor_byte);
+    CursorCell primary_cell = { 0 };
+    bool have_primary_cell = false;
+    ExecStatus st =
+        resolve_primary_cursor(&ed, frame, &cursor_byte, &primary_cell, &have_primary_cell);
     if (st != STATUS_OK) {
         return st;
     }
@@ -358,7 +378,7 @@ static ExecStatus render_view(
             return st;
         }
         SpanList list = { 0 };
-        st = build_spans(&ed, frame, &list);
+        st = build_spans(&ed, frame, have_primary_cell ? &primary_cell : nullptr, &list);
         if (st != STATUS_OK) {
             return st;
         }

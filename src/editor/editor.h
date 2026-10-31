@@ -36,7 +36,6 @@ EditCtx editor_focus(Workspace* ws);
     Arena* frame
 );
 
-/* Commits the open insert group once the insert session has been idle for the threshold. */
 [[nodiscard]] ExecStatus editor_tick(Workspace* ws, uint64_t now_ns);
 
 /* Milliseconds until editor_tick would commit, or -1 when no group is open. */

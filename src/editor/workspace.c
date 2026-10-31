@@ -171,6 +171,26 @@ static SplitId next_leaf(const Workspace* ws, SplitId id) {
     return cur;
 }
 
+static SplitId last_leaf_from(const Workspace* ws, SplitId id) {
+    SplitId cur = id;
+    while (node_at_const(ws, cur)->kind != SPLIT_LEAF) {
+        cur = node_at_const(ws, cur)->second;
+    }
+    return cur;
+}
+
+static SplitId prev_leaf(const Workspace* ws, SplitId id) {
+    SplitId cur = id;
+    while (!split_id_eq(cur, ws->root)) {
+        SplitId parent = node_at_const(ws, cur)->parent;
+        if (split_id_eq(node_at_const(ws, parent)->second, cur)) {
+            return last_leaf_from(ws, node_at_const(ws, parent)->first);
+        }
+        cur = parent;
+    }
+    return SPLIT_NULL;
+}
+
 static void measure_node(Workspace* ws, SplitNode* node) {
     if (node->kind == SPLIT_LEAF) {
         node->min_w = WS_MIN_VIEW_COLS;
@@ -183,9 +203,9 @@ static void measure_node(Workspace* ws, SplitNode* node) {
     node->has_focus = a->has_focus || b->has_focus;
     if (node->kind == SPLIT_VERTICAL) {
         node->min_w = clamp_u16((uint32_t)a->min_w + 1U + b->min_w);
-        node->min_h = (uint16_t)max_u32(a->min_h, b->min_h);
+        node->min_h = u16_from_u32(max_u32(a->min_h, b->min_h));
     } else {
-        node->min_w = (uint16_t)max_u32(a->min_w, b->min_w);
+        node->min_w = u16_from_u32(max_u32(a->min_w, b->min_w));
         node->min_h = clamp_u16((uint32_t)a->min_h + b->min_h);
     }
 }
@@ -555,25 +575,10 @@ ViewId ws_view_next_id(const Workspace* ws, ViewId after) {
 ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     assert(ws != nullptr);
     SplitId leaf = ws_view_const(ws, from)->leaf;
-    SplitId next = SPLIT_NULL;
-    if (forward) {
-        next = next_leaf(ws, leaf);
-        if (split_id_is_null(next)) {
-            next = first_leaf_from(ws, ws->root);
-        }
-        return node_at_const(ws, next)->view;
+    SplitId next = forward ? next_leaf(ws, leaf) : prev_leaf(ws, leaf);
+    if (split_id_is_null(next)) {
+        next = forward ? first_leaf_from(ws, ws->root) : last_leaf_from(ws, ws->root);
     }
-    SplitId last = leaf;
-    for (SplitId it = next_leaf(ws, leaf); !split_id_is_null(it); it = next_leaf(ws, it)) {
-        last = it;
-    }
-    SplitId prev = SPLIT_NULL;
-    SplitId cur = first_leaf_from(ws, ws->root);
-    while (!split_id_eq(cur, leaf)) {
-        prev = cur;
-        cur = next_leaf(ws, cur);
-    }
-    next = split_id_is_null(prev) ? last : prev;
     return node_at_const(ws, next)->view;
 }
 
@@ -974,6 +979,7 @@ void ws_destroy(Workspace* ws) {
     slab_destroy(&ws->buffers);
     slab_destroy(&ws->splits);
     change_set_destroy(&ws->changes);
+    heap_buf_destroy(&ws->scratch_buf);
     heap_buf_destroy(&ws->output);
     heap_buf_destroy(&ws->undo_steps);
     keymap_destroy(&ws->keymap);
@@ -1037,6 +1043,7 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     reg_init(&ws->regs);
     heap_buf_init(&ws->undo_steps);
     heap_buf_init(&ws->output);
+    heap_buf_init(&ws->scratch_buf);
     change_set_init(&ws->changes);
     ws->options = (WsOptions){ .layout = layout_config_default(), .expandtab = true };
     ws->theme = theme_default();

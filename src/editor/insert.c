@@ -160,16 +160,21 @@ void ins_resume(EditCtx* ed) {
     return ed_group_commit(ed);
 }
 
+static ExecStatus ensure_open_group(EditCtx* ed) {
+    if (ed->slot->group_open) {
+        return STATUS_OK;
+    }
+    return ed_group_begin(ed);
+}
+
 [[nodiscard]] ExecStatus ins_text(EditCtx* ed, ByteSlice text) {
     assert(ed->ws->mode == MODE_INSERT);
     if (text.len == 0) {
         return STATUS_OK;
     }
-    if (!ed->slot->group_open) {
-        ExecStatus st = ed_group_begin(ed);
-        if (st != STATUS_OK) {
-            return st;
-        }
+    ExecStatus st = ensure_open_group(ed);
+    if (st != STATUS_OK) {
+        return st;
     }
     return ed_sweep(ed, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP }, &text, 1);
 }
@@ -209,11 +214,9 @@ void ins_resume(EditCtx* ed) {
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    if (!ed->slot->group_open) {
-        st = ed_group_begin(ed);
-        if (st != STATUS_OK) {
-            return st;
-        }
+    st = ensure_open_group(ed);
+    if (st != STATUS_OK) {
+        return st;
     }
     return ed_sweep(ed, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP }, text, count);
 }
@@ -243,9 +246,7 @@ void ins_resume(EditCtx* ed) {
         st = sel_set_normalize(&doomed);
     }
     if (st == STATUS_OK && sel_set_count(&doomed) > 0) {
-        if (!ed->slot->group_open) {
-            st = ed_group_begin(ed);
-        }
+        st = ensure_open_group(ed);
         if (st == STATUS_OK) {
             st = ed_sweep_other(
                 ed, &doomed, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0

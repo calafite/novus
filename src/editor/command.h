@@ -5,15 +5,10 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "selection/motion.h"
-#include "selection/textobj.h"
 
 #include <stdint.h>
 
-/*
- * Normal and Select mode commands. Each one is a single undo group (or a selection-only change)
- * and leaves ed->view->sel normalized with goal columns aligned to it. Select mode is the `extend`
- * flavour of the motions; every other command behaves the same in both modes.
- */
+/* Every command leaves ed->view->sel normalized with goal columns aligned to it. */
 [[nodiscard]] ExecStatus cmd_motion(EditCtx* ed, MotionKind kind, uint32_t count, ByteSlice target);
 [[nodiscard]] ExecStatus cmd_visual_rows(EditCtx* ed, bool down, uint32_t count);
 [[nodiscard]] ExecStatus cmd_select_all(EditCtx* ed);

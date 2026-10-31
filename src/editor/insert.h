@@ -25,7 +25,7 @@ typedef enum : uint8_t {
  */
 [[nodiscard]] ExecStatus ins_enter(EditCtx* ed, InsertEntry entry, Arena* frame);
 
-/* Switches to Insert mode for a command (`c`) that already opened its group and edited. */
+/* Precondition: ed->slot->group_open is already true. */
 void ins_resume(EditCtx* ed);
 
 [[nodiscard]] ExecStatus ins_text(EditCtx* ed, ByteSlice text);
@@ -33,6 +33,4 @@ void ins_resume(EditCtx* ed);
 [[nodiscard]] ExecStatus ins_delete(EditCtx* ed, bool backward);
 [[nodiscard]] ExecStatus ins_move(EditCtx* ed, MotionKind kind);
 [[nodiscard]] ExecStatus ins_escape(EditCtx* ed);
-
-/* Commits the open group, if any, with the current set as its post selection. */
 [[nodiscard]] ExecStatus ins_commit(EditCtx* ed);

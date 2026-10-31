@@ -17,7 +17,6 @@
 [[nodiscard]] ExecStatus ed_group_begin(EditCtx* ed);
 [[nodiscard]] ExecStatus ed_group_commit(EditCtx* ed);
 
-/* Sweeps ed->view->sel inside the open group and remaps layout, scroll anchor and goal columns. */
 [[nodiscard]] ExecStatus ed_sweep(
     EditCtx* ed,
     SelEditSpec spec,
@@ -39,10 +38,6 @@
 );
 [[nodiscard]] ExecStatus ed_changes_finish(EditCtx* ed, bool map_sel, PosAssoc point_assoc);
 
-/*
- * Undo or redo count times, restoring the selection set stored in the traversed node. Reports
- * through the status message when there is nothing left to undo or redo.
- */
 [[nodiscard]] ExecStatus ed_history(EditCtx* ed, bool redo, uint32_t count);
 
 [[nodiscard]] ExecStatus ed_reset_goals(EditCtx* ed);

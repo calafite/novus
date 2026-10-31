@@ -172,6 +172,7 @@ typedef struct {
     HeapBuf undo_steps;
     ChangeSet changes;
     HeapBuf output;
+    HeapBuf scratch_buf;
     EditorMode mode;
     PendingKind pending;
     RegId reg;
@@ -191,10 +192,6 @@ typedef struct {
     uint8_t message[EDITOR_MESSAGE_CAP];
 } Workspace;
 
-/*
- * Creates a workspace with one buffer (the file at path, or an unnamed scratch buffer when path
- * is empty; a missing file opens as an empty named buffer) shown in one focused view.
- */
 [[nodiscard]] ExecStatus ws_open(
     Workspace* ws,
     Arena* scratch,
@@ -203,11 +200,7 @@ typedef struct {
     uint16_t cols
 );
 
-/*
- * ws_open for paths[0] (a scratch buffer when count is zero), then every other path as a further
- * buffer that no view shows; duplicates of one real path share a buffer. On failure nothing is
- * left to destroy.
- */
+/* On failure nothing is left to destroy; duplicate real paths share one buffer. */
 [[nodiscard]] ExecStatus ws_open_all(
     Workspace* ws,
     Arena* scratch,
@@ -223,7 +216,6 @@ void ws_resize(Workspace* ws, uint16_t rows, uint16_t cols);
 void ws_set_reserved_rows(Workspace* ws, uint16_t reserved_rows);
 void ws_set_width_mode(Workspace* ws, WidthMode mode);
 
-/* Recomputes every view rectangle and split border; called by every structural change. */
 void ws_relayout(Workspace* ws);
 
 void ws_set_message(Workspace* ws, const char* text);
@@ -255,7 +247,6 @@ bool ws_buffer_dirty(const Workspace* ws, BufferId id);
 bool ws_focused_dirty(const Workspace* ws);
 uint32_t ws_dirty_count(const Workspace* ws);
 
-/* Opens the file into a buffer, or returns the buffer already open for the same real path. */
 [[nodiscard]] ExecStatus ws_open_file(
     Workspace* ws,
     Arena* scratch,
@@ -296,11 +287,6 @@ ViewRect ws_view_text_rect(const View* view);
 /* Shows another buffer in the view with a fresh selection at its start. No edit group open. */
 [[nodiscard]] ExecStatus ws_set_view_buffer(Workspace* ws, ViewId view, BufferId buffer);
 
-/*
- * Splits the view's rectangle in two (SPLIT_VERTICAL or SPLIT_HORIZONTAL); the new view goes
- * right or below and takes focus. It shares the view's buffer with a copy of its selections and
- * scroll position, or starts at the beginning of buffer when one is given.
- */
 [[nodiscard]] ExecStatus ws_split(
     Workspace* ws,
     ViewId view,
@@ -317,14 +303,8 @@ void ws_focus_view(Workspace* ws, ViewId view);
 bool ws_focus_direction(Workspace* ws, FocusDir dir);
 void ws_focus_cycle(Workspace* ws, bool forward);
 
-/* Quits when nothing is dirty or confirmed is set; reports whether it did. */
 bool ws_try_quit(Workspace* ws, bool confirmed);
 
-/*
- * Maps the selections, goal columns, layout caches and scroll anchors of every view on buffer
- * except skip through a change set already applied to the buffer. The step variant is for
- * undo and redo, where steps come from buffer_undo and buffer_redo.
- */
 [[nodiscard]] ExecStatus ws_remap_views(
     Workspace* ws,
     BufferId buffer,

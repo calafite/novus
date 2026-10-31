@@ -37,10 +37,9 @@ ByteSlice reg_slot_value(const RegSlot* slot, uint64_t index);
 void reg_init(Registers* regs);
 void reg_destroy(Registers* regs);
 
-/* `"` is the default register, a-z are named, `+` is the system clipboard. */
 bool reg_from_char(uint32_t ch, RegId* out);
 
-/* Moves the slot's contents into the register and records it as the last yank. */
+/* Transfers ownership of slot's contents into id and updates last_yank. */
 void reg_commit(Registers* regs, RegId id, RegSlot* slot);
 
 /*

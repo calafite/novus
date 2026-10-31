@@ -23,13 +23,12 @@
 [[nodiscard]] ExecStatus ed_group_begin(EditCtx* ed) {
     assert(ed != nullptr);
     assert(!ed->slot->group_open);
-    HeapBuf blob = { 0 };
-    heap_buf_init(&blob);
-    ExecStatus st = sel_set_encode(&ed->view->sel, &blob);
+    HeapBuf* blob = &ed->ws->scratch_buf;
+    blob->len = 0;
+    ExecStatus st = sel_set_encode(&ed->view->sel, blob);
     if (st == STATUS_OK) {
-        st = buffer_begin_edit(ed->buf, slice_from_parts(blob.data, blob.len));
+        st = buffer_begin_edit(ed->buf, slice_from_parts(blob->data, blob->len));
     }
-    heap_buf_destroy(&blob);
     if (st == STATUS_OK) {
         ed->slot->group_open = true;
     }
@@ -39,13 +38,12 @@
 [[nodiscard]] ExecStatus ed_group_commit(EditCtx* ed) {
     assert(ed != nullptr);
     assert(ed->slot->group_open);
-    HeapBuf blob = { 0 };
-    heap_buf_init(&blob);
-    ExecStatus st = sel_set_encode(&ed->view->sel, &blob);
+    HeapBuf* blob = &ed->ws->scratch_buf;
+    blob->len = 0;
+    ExecStatus st = sel_set_encode(&ed->view->sel, blob);
     if (st == STATUS_OK) {
-        st = buffer_commit_edit(ed->buf, slice_from_parts(blob.data, blob.len), nullptr);
+        st = buffer_commit_edit(ed->buf, slice_from_parts(blob->data, blob->len), nullptr);
     }
-    heap_buf_destroy(&blob);
     if (st == STATUS_OK) {
         ed->slot->group_open = false;
     }

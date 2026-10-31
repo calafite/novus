@@ -157,18 +157,22 @@ static ExecStatus event_loop(App* app) {
             st = flush_pending_esc(app);
         }
         if (st == STATUS_OK && (flags & TTY_POLL_TIMEOUT) != 0) {
+            bool was_open = ws_focused_buffer_const(&app->ws)->group_open;
             st = editor_tick(&app->ws, fs_monotonic_ns());
-            needs_render = true;
+            if (st == STATUS_OK && was_open && !ws_focused_buffer_const(&app->ws)->group_open) {
+                needs_render = true;
+            }
         }
         if (st == STATUS_OK && scheduler_has_active(&app->sched)) {
-            (void)scheduler_run_tick(&app->sched, DEFAULT_STEP_BUDGET_NS);
-            needs_render = true;
+            if (scheduler_run_tick(&app->sched, DEFAULT_STEP_BUDGET_NS) > 0) {
+                needs_render = true;
+            }
         }
     }
     return st;
 }
 
-ExecStatus app_run(const ByteSlice* paths, uint32_t count) {
+[[nodiscard]] ExecStatus app_run(const ByteSlice* paths, uint32_t count) {
     ByteSlice first = count > 0 ? paths[0] : slice_empty();
     App app = { 0 };
     bool editor_ready = false;

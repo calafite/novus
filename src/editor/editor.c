@@ -210,6 +210,59 @@ static ExecStatus action_escape(EditCtx* ed) {
     return STATUS_OK;
 }
 
+static PendingKind pending_for_action(Action action) {
+    typedef struct {
+        Action action;
+        PendingKind kind;
+    } PendingEntry;
+    constexpr PendingEntry TABLE[] = {
+        { ACT_FIND_NEXT, PENDING_FIND_NEXT },
+        { ACT_TILL_NEXT, PENDING_TILL_NEXT },
+        { ACT_FIND_PREV, PENDING_FIND_PREV },
+        { ACT_TILL_PREV, PENDING_TILL_PREV },
+        { ACT_TEXTOBJ_INSIDE, PENDING_TEXTOBJ_INSIDE },
+        { ACT_TEXTOBJ_AROUND, PENDING_TEXTOBJ_AROUND },
+        { ACT_SURROUND_ADD, PENDING_SURROUND_ADD },
+        { ACT_SURROUND_DELETE, PENDING_SURROUND_DELETE },
+        { ACT_SURROUND_REPLACE, PENDING_SURROUND_REPLACE_FROM },
+        { ACT_REPLACE, PENDING_REPLACE },
+        { ACT_PREFIX_GOTO, PENDING_GOTO },
+        { ACT_PREFIX_MATCH, PENDING_MATCH },
+        { ACT_PREFIX_SPACE, PENDING_SPACE },
+        { ACT_PREFIX_WINDOW, PENDING_WINDOW },
+        { ACT_SELECT_REGISTER, PENDING_REGISTER },
+    };
+    for (uint64_t i = 0; i < sizeof(TABLE) / sizeof(TABLE[0]); i += 1U) {
+        if (TABLE[i].action == action) {
+            return TABLE[i].kind;
+        }
+    }
+    assert(false);
+    return PENDING_NONE;
+}
+
+static MotionKind motion_for_pending(PendingKind kind) {
+    constexpr MotionKind TABLE[] = {
+        [PENDING_FIND_NEXT - PENDING_FIND_NEXT] = MOTION_FIND_NEXT,
+        [PENDING_TILL_NEXT - PENDING_FIND_NEXT] = MOTION_TILL_NEXT,
+        [PENDING_FIND_PREV - PENDING_FIND_NEXT] = MOTION_FIND_PREV,
+        [PENDING_TILL_PREV - PENDING_FIND_NEXT] = MOTION_TILL_PREV,
+    };
+    assert(kind >= PENDING_FIND_NEXT && kind <= PENDING_TILL_PREV);
+    return TABLE[kind - PENDING_FIND_NEXT];
+}
+
+static KeymapId keymap_for_pending(PendingKind kind) {
+    constexpr KeymapId TABLE[] = {
+        [PENDING_GOTO - PENDING_GOTO] = KEYMAP_GOTO,
+        [PENDING_MATCH - PENDING_GOTO] = KEYMAP_MATCH,
+        [PENDING_SPACE - PENDING_GOTO] = KEYMAP_SPACE,
+        [PENDING_WINDOW - PENDING_GOTO] = KEYMAP_WINDOW,
+    };
+    assert(kind >= PENDING_GOTO && kind <= PENDING_WINDOW);
+    return TABLE[kind - PENDING_GOTO];
+}
+
 static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
     switch (action) {
     case ACT_NONE:
@@ -239,16 +292,21 @@ static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
     case ACT_LONG_WORD_PREV_START:
         return action_motion(ed, MOTION_LONG_WORD_PREV_START);
     case ACT_FIND_NEXT:
-        set_pending(ed, PENDING_FIND_NEXT, d->key);
-        return STATUS_OK;
     case ACT_TILL_NEXT:
-        set_pending(ed, PENDING_TILL_NEXT, d->key);
-        return STATUS_OK;
     case ACT_FIND_PREV:
-        set_pending(ed, PENDING_FIND_PREV, d->key);
-        return STATUS_OK;
     case ACT_TILL_PREV:
-        set_pending(ed, PENDING_TILL_PREV, d->key);
+    case ACT_TEXTOBJ_INSIDE:
+    case ACT_TEXTOBJ_AROUND:
+    case ACT_SURROUND_ADD:
+    case ACT_SURROUND_DELETE:
+    case ACT_SURROUND_REPLACE:
+    case ACT_REPLACE:
+    case ACT_PREFIX_GOTO:
+    case ACT_PREFIX_MATCH:
+    case ACT_PREFIX_SPACE:
+    case ACT_PREFIX_WINDOW:
+    case ACT_SELECT_REGISTER:
+        set_pending(ed, pending_for_action(action), d->key);
         return STATUS_OK;
     case ACT_SELECT_LINE:
         return action_motion(ed, MOTION_SELECT_LINE);
@@ -280,21 +338,6 @@ static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
         return cmd_copy_lines(ed, false, ed->ws->count);
     case ACT_MATCH_BRACKET:
         return cmd_match_bracket(ed);
-    case ACT_TEXTOBJ_INSIDE:
-        set_pending(ed, PENDING_TEXTOBJ_INSIDE, d->key);
-        return STATUS_OK;
-    case ACT_TEXTOBJ_AROUND:
-        set_pending(ed, PENDING_TEXTOBJ_AROUND, d->key);
-        return STATUS_OK;
-    case ACT_SURROUND_ADD:
-        set_pending(ed, PENDING_SURROUND_ADD, d->key);
-        return STATUS_OK;
-    case ACT_SURROUND_DELETE:
-        set_pending(ed, PENDING_SURROUND_DELETE, d->key);
-        return STATUS_OK;
-    case ACT_SURROUND_REPLACE:
-        set_pending(ed, PENDING_SURROUND_REPLACE_FROM, d->key);
-        return STATUS_OK;
     case ACT_DELETE:
         return cmd_delete(ed);
     case ACT_CHANGE:
@@ -309,9 +352,6 @@ static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
         return cmd_history(ed, false, ed->ws->count);
     case ACT_REDO:
         return cmd_history(ed, true, ed->ws->count);
-    case ACT_REPLACE:
-        set_pending(ed, PENDING_REPLACE, d->key);
-        return STATUS_OK;
     case ACT_INDENT:
         return cmd_indent(ed, false, ed->ws->count, d->frame);
     case ACT_DEDENT:
@@ -333,18 +373,6 @@ static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
         return STATUS_OK;
     case ACT_ESCAPE:
         return action_escape(ed);
-    case ACT_PREFIX_GOTO:
-        set_pending(ed, PENDING_GOTO, d->key);
-        return STATUS_OK;
-    case ACT_PREFIX_MATCH:
-        set_pending(ed, PENDING_MATCH, d->key);
-        return STATUS_OK;
-    case ACT_PREFIX_SPACE:
-        set_pending(ed, PENDING_SPACE, d->key);
-        return STATUS_OK;
-    case ACT_PREFIX_WINDOW:
-        set_pending(ed, PENDING_WINDOW, d->key);
-        return STATUS_OK;
     case ACT_WIN_VSPLIT:
         return action_window_split(ed, SPLIT_VERTICAL);
     case ACT_WIN_HSPLIT:
@@ -363,9 +391,6 @@ static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
         return action_window_close(ed, d);
     case ACT_WIN_ONLY:
         return action_window_only(ed);
-    case ACT_SELECT_REGISTER:
-        set_pending(ed, PENDING_REGISTER, d->key);
-        return STATUS_OK;
     case ACT_INSERT_NEWLINE:
         return ins_text(ed, slice_from_cstr("\n"));
     case ACT_INSERT_TAB:
@@ -479,25 +504,17 @@ static ExecStatus char_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
     uint32_t count = ed->ws->count;
     switch (kind) {
     case PENDING_FIND_NEXT:
-        st = cmd_motion(ed, MOTION_FIND_NEXT, count, target);
-        break;
     case PENDING_TILL_NEXT:
-        st = cmd_motion(ed, MOTION_TILL_NEXT, count, target);
-        break;
     case PENDING_FIND_PREV:
-        st = cmd_motion(ed, MOTION_FIND_PREV, count, target);
-        break;
     case PENDING_TILL_PREV:
-        st = cmd_motion(ed, MOTION_TILL_PREV, count, target);
+        st = cmd_motion(ed, motion_for_pending(kind), count, target);
         break;
     case PENDING_REPLACE:
         st = cmd_replace(ed, target, d->frame);
         break;
     case PENDING_TEXTOBJ_INSIDE:
-        st = cmd_textobj(ed, cp, false, count);
-        break;
     case PENDING_TEXTOBJ_AROUND:
-        st = cmd_textobj(ed, cp, true, count);
+        st = cmd_textobj(ed, cp, kind == PENDING_TEXTOBJ_AROUND, count);
         break;
     case PENDING_SURROUND_ADD:
         st = cmd_surround_add(ed, cp);
@@ -533,13 +550,10 @@ static ExecStatus pending_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
     case PENDING_NONE:
         return STATUS_OK;
     case PENDING_GOTO:
-        return prefix_key(ed, KEYMAP_GOTO, chord, d);
     case PENDING_MATCH:
-        return prefix_key(ed, KEYMAP_MATCH, chord, d);
     case PENDING_SPACE:
-        return prefix_key(ed, KEYMAP_SPACE, chord, d);
     case PENDING_WINDOW:
-        return prefix_key(ed, KEYMAP_WINDOW, chord, d);
+        return prefix_key(ed, keymap_for_pending(ed->ws->pending), chord, d);
     case PENDING_REGISTER:
         return register_key(ed, chord);
     case PENDING_FIND_NEXT:
