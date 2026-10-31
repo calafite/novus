@@ -11,13 +11,13 @@ constexpr uint8_t B64_ALPHABET[65] =
 
 static uint8_t b64_decode_char(uint8_t ch) {
     if (ch >= 'A' && ch <= 'Z') {
-        return (uint8_t)(ch - 'A');
+        return u8_from_u32((uint32_t)(ch - 'A'));
     }
     if (ch >= 'a' && ch <= 'z') {
-        return (uint8_t)(26U + (ch - 'a'));
+        return u8_from_u32(26U + (uint32_t)(ch - 'a'));
     }
     if (ch >= '0' && ch <= '9') {
-        return (uint8_t)(52U + (ch - '0'));
+        return u8_from_u32(52U + (uint32_t)(ch - '0'));
     }
     if (ch == '+') {
         return 62U;
@@ -32,18 +32,18 @@ static bool is_ascii_ws(uint8_t ch) {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
 }
 
-[[nodiscard]] ExecStatus base64_encode(ByteSlice src, HeapBuf* out) {
-    assert(out != nullptr);
-    assert(src.ptr != nullptr || src.len == 0);
-    out->len = 0;
+static ExecStatus base64_append(ByteSlice src, HeapBuf* out) {
     if (src.len == 0) {
         return STATUS_OK;
     }
     if (src.len > (UINT64_MAX - 2ULL) / 4ULL * 3ULL) {
         return STATUS_ERR_OVERFLOW;
     }
-    uint64_t out_len = ((src.len + 2ULL) / 3ULL) * 4ULL;
-    ExecStatus st = heap_buf_reserve(out, out_len);
+    uint64_t enc_len = ((src.len + 2ULL) / 3ULL) * 4ULL;
+    if (out->len > UINT64_MAX - enc_len) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    ExecStatus st = heap_buf_reserve(out, out->len + enc_len);
     if (st != STATUS_OK) {
         return st;
     }
@@ -77,6 +77,13 @@ static bool is_ascii_ws(uint8_t ch) {
         out->len += 4ULL;
     }
     return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus base64_encode(ByteSlice src, HeapBuf* out) {
+    assert(out != nullptr);
+    assert(src.ptr != nullptr || src.len == 0);
+    out->len = 0;
+    return base64_append(src, out);
 }
 
 [[nodiscard]] ExecStatus base64_decode(ByteSlice src, HeapBuf* out) {
@@ -163,27 +170,17 @@ static bool is_ascii_ws(uint8_t ch) {
 
 [[nodiscard]] ExecStatus osc52_build_copy(ByteSlice text, HeapBuf* out_seq) {
     assert(out_seq != nullptr);
+    assert(text.ptr != nullptr || text.len == 0);
     out_seq->len = 0;
-    HeapBuf b64 = { 0 };
-    heap_buf_init(&b64);
-    ExecStatus st = base64_encode(text, &b64);
-    if (st != STATUS_OK) {
-        goto cleanup;
-    }
     ByteSlice prefix = slice_from_cstr("\x1b]52;c;");
-    st = heap_buf_append(out_seq, prefix.ptr, prefix.len);
-    if (st != STATUS_OK) {
-        goto cleanup;
+    ExecStatus st = heap_buf_append(out_seq, prefix.ptr, prefix.len);
+    if (st == STATUS_OK) {
+        st = base64_append(text, out_seq);
     }
-    st = heap_buf_append(out_seq, b64.data, b64.len);
-    if (st != STATUS_OK) {
-        goto cleanup;
+    if (st == STATUS_OK) {
+        uint8_t bel = 0x07U;
+        st = heap_buf_append(out_seq, &bel, 1ULL);
     }
-    uint8_t bel = 0x07U;
-    st = heap_buf_append(out_seq, &bel, 1ULL);
-
-cleanup:
-    heap_buf_destroy(&b64);
     if (st != STATUS_OK) {
         out_seq->len = 0;
     }

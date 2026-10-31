@@ -49,7 +49,7 @@ static uint8_t decode_csi_mods(uint32_t mods_raw) {
     if (mods_raw <= 1U) {
         return 0;
     }
-    return (uint8_t)((mods_raw - 1U) & 0x0FU);
+    return u8_from_u32((mods_raw - 1U) & 0x0FU);
 }
 
 static bool is_valid_utf8_prefix_len(const uint8_t* p, uint64_t avail, uint8_t* out_need) {
@@ -340,15 +340,15 @@ static void parse_csi_fields(const uint8_t* body, uint64_t body_len, uint8_t fin
     while (i < param_end) {
         uint8_t ch = body[i];
         if (ch >= '0' && ch <= '9') {
-            uint8_t pi = (uint8_t)(out->param_count - 1U);
-            uint8_t si = (uint8_t)(out->sub_count[pi] - 1U);
+            uint8_t pi = u8_from_u32((uint32_t)out->param_count - 1U);
+            uint8_t si = u8_from_u32((uint32_t)out->sub_count[pi] - 1U);
             uint32_t cur = out->params[pi][si];
             uint32_t digit = (uint32_t)(ch - '0');
             if (cur <= (UINT32_MAX - digit) / 10U) {
                 out->params[pi][si] = cur * 10U + digit;
             }
         } else if (ch == ':') {
-            uint8_t pi = (uint8_t)(out->param_count - 1U);
+            uint8_t pi = u8_from_u32((uint32_t)out->param_count - 1U);
             if (out->sub_count[pi] < 4U) {
                 out->sub_count[pi] += 1U;
             }
@@ -383,7 +383,7 @@ static bool dispatch_csi(
         uint32_t val = seq->param_count > 1 ? seq->params[1][0] : 0U;
         *out_event = (InputEvent){
             .kind = INPUT_EVENT_DEC_MODE_REPORT,
-            .mode_value = (uint8_t)min_u32(val, 255U),
+            .mode_value = u8_from_u32(min_u32(val, 255U)),
             .param_a = mode,
         };
         return true;
@@ -451,7 +451,11 @@ static bool dispatch_csi(
         if (ev_type == 3U) {
             return false;
         }
-        *out_event = make_key_event(kc, 0U, (uint8_t)(decode_csi_mods(mods_raw) | extra_mods));
+        *out_event = make_key_event(
+            kc,
+            0U,
+            u8_from_u32((uint32_t)decode_csi_mods(mods_raw) | (uint32_t)extra_mods)
+        );
         return true;
     }
     return false;

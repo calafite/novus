@@ -901,6 +901,20 @@ static ExecStatus scroll_up_to_fit(
         return st;
     }
     anchor->top_line_byte = anchor_start;
+
+    if (!env->cfg.wrap) {
+        anchor->top_visual_row = 0;
+        if (cursor_line < anchor_line) {
+            anchor->top_line_byte = cursor_start;
+            return STATUS_OK;
+        }
+        if (cursor_line - anchor_line < view_rows) {
+            return STATUS_OK;
+        }
+        uint64_t top_line = cursor_line - ((uint64_t)view_rows - 1U);
+        return buffer_line_start(env->buf, top_line, &anchor->top_line_byte);
+    }
+
     uint64_t anchor_rows = layout_count_visual_rows(env, anchor_start);
     anchor->top_visual_row = min_u64(anchor->top_visual_row, anchor_rows - 1U);
 
@@ -1066,12 +1080,26 @@ static ExecStatus put_line_number(
 }
 
 static ExecStatus fill_blank(CellGrid* grid, ViewRect rect) {
+    if (rect.w == 0U || rect.h == 0U) {
+        return STATUS_OK;
+    }
+    Cell blank = {
+        .fg = color_default(),
+        .bg = color_default(),
+        .attrs = 0,
+        .width = 1,
+        .len_tag = 1,
+    };
+    blank.cluster.inline_bytes[0] = ' ';
+    Cell* cells = (Cell*)grid->cells.data;
+    uint16_t right_col = u16_from_u32((uint32_t)rect.x + rect.w - 1U);
     for (uint16_t dy = 0; dy < rect.h; dy += 1U) {
-        for (uint16_t dx = 0; dx < rect.w; dx += 1U) {
+        uint16_t r = u16_from_u32((uint32_t)rect.y + dy);
+        if (rect.x > 0U && cell_grid_at(grid, r, rect.x)->width == 0U) {
             ExecStatus st = cell_grid_put(
                 grid,
-                u16_from_u32((uint32_t)rect.y + dy),
-                u16_from_u32((uint32_t)rect.x + dx),
+                r,
+                rect.x,
                 slice_from_parts(SPACE_GLYPH, 1),
                 1,
                 color_default(),
@@ -1081,6 +1109,28 @@ static ExecStatus fill_blank(CellGrid* grid, ViewRect rect) {
             if (st != STATUS_OK) {
                 return st;
             }
+        }
+        if (
+            (uint32_t)right_col + 1U < grid->cols
+            && cell_grid_at(grid, r, right_col)->width == 2U
+        ) {
+            ExecStatus st = cell_grid_put(
+                grid,
+                r,
+                right_col,
+                slice_from_parts(SPACE_GLYPH, 1),
+                1,
+                color_default(),
+                color_default(),
+                0
+            );
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+        Cell* row = cells + (uint64_t)r * (uint64_t)grid->cols + (uint64_t)rect.x;
+        for (uint16_t dx = 0; dx < rect.w; dx += 1U) {
+            row[dx] = blank;
         }
     }
     return STATUS_OK;
@@ -1250,9 +1300,15 @@ static void begin_line(
         if (line_idx >= line_count) {
             break;
         }
-        st = buffer_line_start(env->buf, line_idx, &line_start);
-        if (st != STATUS_OK) {
-            return st;
+        if (env->cfg.wrap) {
+            line_start = w.consumed_end;
+        } else if (w.cur.kind == UNIT_EOL) {
+            line_start = w.cur.byte + w.cur.byte_len;
+        } else {
+            st = buffer_line_start(env->buf, line_idx, &line_start);
+            if (st != STATUS_OK) {
+                return st;
+            }
         }
         begin_line(env, &ctx, line_start, horiz, &w);
     }

@@ -5,6 +5,7 @@
 #include "core/types.h"
 
 #include <assert.h>
+#include <string.h>
 
 static Cell make_blank_cell(void) {
     Cell c = {
@@ -37,6 +38,13 @@ static bool cell_equals(
     ) {
         return false;
     }
+    if (a->len_tag != CELL_LEN_OVERFLOW && b->len_tag != CELL_LEN_OVERFLOW) {
+        if (a->len_tag != b->len_tag) {
+            return false;
+        }
+        return a->len_tag == 0U
+            || memcmp(a->cluster.inline_bytes, b->cluster.inline_bytes, (size_t)a->len_tag) == 0;
+    }
     return slice_eq(cell_grid_cell_bytes(ga, a), cell_grid_cell_bytes(gb, b));
 }
 
@@ -49,7 +57,7 @@ static ExecStatus append_u32(HeapBuf* out, uint32_t v) {
     uint8_t buf[10] = { 0 };
     uint32_t n = 0;
     do {
-        buf[n] = (uint8_t)('0' + (v % 10U));
+        buf[n] = u8_from_u32('0' + (v % 10U));
         v /= 10U;
         n += 1U;
     } while (v > 0);
@@ -124,7 +132,7 @@ static ExecStatus emit_sgr_diff(
         *cur_fg = color_default();
         *cur_bg = color_default();
     }
-    uint8_t add_attrs = (uint8_t)(attrs & (uint8_t)~(*cur_attrs));
+    uint8_t add_attrs = u8_from_u32((uint32_t)attrs & (uint32_t)(uint8_t)~(*cur_attrs));
     if ((add_attrs & CELL_ATTR_BOLD) != 0U) {
         st = append_sgr_code(out, &first, 1U);
         if (st != STATUS_OK) {
@@ -272,12 +280,12 @@ void cell_grid_clear(CellGrid* grid) {
     }
     Cell* target = mut_cell_at(grid, row, col);
     if (target->width == 0U && col > 0U) {
-        Cell* left = mut_cell_at(grid, row, (uint16_t)(col - 1U));
+        Cell* left = mut_cell_at(grid, row, u16_from_u32((uint32_t)col - 1U));
         if (left->width == 2U) {
             *left = make_blank_cell();
         }
     } else if (target->width == 2U && (uint32_t)col + 1U < grid->cols) {
-        Cell* right = mut_cell_at(grid, row, (uint16_t)(col + 1U));
+        Cell* right = mut_cell_at(grid, row, u16_from_u32((uint32_t)col + 1U));
         if (right->width == 0U) {
             *right = make_blank_cell();
         }
@@ -302,7 +310,7 @@ void cell_grid_clear(CellGrid* grid) {
         next.len_tag = 1U;
         next.cluster.inline_bytes[0] = ' ';
     } else if (cluster.len <= (uint64_t)CELL_INLINE_CAP) {
-        next.len_tag = (uint8_t)cluster.len;
+        next.len_tag = u8_from_u64(cluster.len);
         core_memcpy(next.cluster.inline_bytes, cluster.ptr, cluster.len);
     } else {
         if (grid->overflow_pool.len > UINT32_MAX || cluster.len > UINT32_MAX) {
@@ -320,9 +328,9 @@ void cell_grid_clear(CellGrid* grid) {
     }
 
     if (norm_width == 2U) {
-        Cell* right = mut_cell_at(grid, row, (uint16_t)(col + 1U));
+        Cell* right = mut_cell_at(grid, row, u16_from_u32((uint32_t)col + 1U));
         if (right->width == 2U && (uint32_t)col + 2U < grid->cols) {
-            Cell* right_trail = mut_cell_at(grid, row, (uint16_t)(col + 2U));
+            Cell* right_trail = mut_cell_at(grid, row, u16_from_u32((uint32_t)col + 2U));
             if (right_trail->width == 0U) {
                 *right_trail = make_blank_cell();
             }
@@ -481,7 +489,7 @@ void composer_begin_frame(ScreenComposer* comp) {
             if (st != STATUS_OK) {
                 return st;
             }
-            hw_col = (uint16_t)(hw_col + bcell->width);
+            hw_col = u16_from_u32((uint32_t)hw_col + bcell->width);
         }
     }
 
@@ -505,8 +513,12 @@ void composer_begin_frame(ScreenComposer* comp) {
         return st;
     }
     if (comp->rows > 0U && comp->cols > 0U) {
-        uint16_t clamped_r = cursor_row < comp->rows ? cursor_row : (uint16_t)(comp->rows - 1U);
-        uint16_t clamped_c = cursor_col < comp->cols ? cursor_col : (uint16_t)(comp->cols - 1U);
+        uint16_t clamped_r = cursor_row < comp->rows
+            ? cursor_row
+            : u16_from_u32((uint32_t)comp->rows - 1U);
+        uint16_t clamped_c = cursor_col < comp->cols
+            ? cursor_col
+            : u16_from_u32((uint32_t)comp->cols - 1U);
         st = emit_cursor_move(out_ansi, clamped_r, clamped_c);
         if (st != STATUS_OK) {
             return st;
