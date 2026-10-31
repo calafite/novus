@@ -1,3 +1,4 @@
+#include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/piece_tree.h"
@@ -5,7 +6,6 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "../unit/test_harness.h"
 
 #include <stdint.h>
 
@@ -90,27 +90,11 @@ static uint64_t flat_map_changes_forward(const ChangeSet* cs, uint64_t p, PosAss
 }
 
 static uint64_t flat_map_changes_inverse(const ChangeSet* cs, uint64_t p, PosAssoc assoc) {
-    uint64_t count = change_set_count(cs);
-    const Change* items = change_set_items(cs);
     ChangeSet inv = { 0 };
     change_set_init(&inv);
     TEST_ASSERT(change_set_invert(cs, &inv) == STATUS_OK);
     uint64_t direct = change_map_pos(&inv, p, assoc);
     change_set_destroy(&inv);
-
-    uint64_t cur = p;
-    uint64_t i = count;
-    while (i > 0) {
-        i -= 1;
-        cur = flat_map_single_edit(
-            cur,
-            items[i].pos,
-            items[i].inserted_len,
-            items[i].deleted_len,
-            assoc
-        );
-    }
-    (void)cur;
     return direct;
 }
 
@@ -361,7 +345,7 @@ static void run_seed(uint64_t seed) {
         } else if (action < 84ULL) {
             uint32_t cc = undo_tree_child_count(&buf.undo, buf.undo.current);
             if (cc > 1U) {
-                uint32_t branch = (uint32_t)rng_range(&rng, (uint64_t)cc);
+                uint32_t branch = u32_from_u64(rng_range(&rng, (uint64_t)cc));
                 TEST_ASSERT(undo_tree_select_branch(&buf.undo, branch) == STATUS_OK);
             }
             uint64_t start_len = ref_text.len;
@@ -395,7 +379,7 @@ static void run_seed(uint64_t seed) {
                 }
             }
         } else {
-            uint32_t limit = (uint32_t)(5U + rng_range(&rng, 40ULL));
+            uint32_t limit = u32_from_u64(5U + rng_range(&rng, 40ULL));
             TEST_ASSERT(buffer_set_undo_limit(&buf, limit) == STATUS_OK);
             sync_snapshots_alive(&buf, &snaps);
             if (rng_range(&rng, 2ULL) == 0) {
@@ -429,6 +413,6 @@ int main(void) {
     const TestCase cases[] = {
         { "fuzz_buffer_seeds", test_fuzz_buffer_seeds },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

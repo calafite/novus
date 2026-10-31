@@ -1,3 +1,6 @@
+#include "../unit/editor_test_util.h"
+#include "../unit/selection_test_util.h"
+#include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
 #include "core/arena.h"
@@ -9,9 +12,6 @@
 #include "editor/render.h"
 #include "selection/selection.h"
 #include "term/grid.h"
-#include "../unit/editor_test_util.h"
-#include "../unit/selection_test_util.h"
-#include "../unit/test_harness.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -174,7 +174,7 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     heap_buf_init(&text);
     random_text(&rng, &text);
     Fx fx = { 0 };
-    open_fixture(&fx, &text, path, (uint16_t)(8 + rng_range(&rng, 30)));
+    open_fixture(&fx, &text, path, u16_from_u64(8ULL + rng_range(&rng, 30)));
     fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
     fx_view(&fx)->cfg.wordwrap = rng_range(&rng, 2) == 0;
     fx.ws.options.expandtab = rng_range(&rng, 3) != 0;

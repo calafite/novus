@@ -16,6 +16,7 @@
 #include "selection_test_util.h"
 #include "test_harness.h"
 
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -87,8 +88,9 @@ static inline void fx_send(Fx* fx, InputEvent ev) {
     ExecStatus st = editor_handle_event(&fx->ws, &ev, fx->now, &fx->frame);
     if (st != STATUS_OK) {
         fprintf(
-            stderr, "editor_handle_event status %u (key code %u codepoint %u)\n", (unsigned)st,
-            (unsigned)ev.code, (unsigned)ev.codepoint
+            stderr,
+            "editor_handle_event status %" PRIu32 " (key code %" PRIu32 " codepoint %" PRIu32 ")\n",
+            (uint32_t)st, (uint32_t)ev.code, ev.codepoint
         );
     }
     TEST_ASSERT(st == STATUS_OK);
@@ -232,7 +234,7 @@ static inline bool fx_row_starts_with(const Fx* fx, uint16_t row, const char* ex
 static inline bool fx_status_contains(const Fx* fx, const char* needle) {
     uint8_t row[512];
     uint64_t len = 0;
-    uint16_t last = (uint16_t)(fx->ws.rows - 1U);
+    uint16_t last = u16_from_u32((uint32_t)fx->ws.rows - 1U);
     for (uint16_t c = 0; c < fx->ws.cols; c += 1U) {
         ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, last, c));
         if (b.len == 1 && len < sizeof(row)) {

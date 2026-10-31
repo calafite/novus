@@ -1,3 +1,6 @@
+#include "../unit/editor_test_util.h"
+#include "../unit/selection_test_util.h"
+#include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
 #include "core/arena.h"
@@ -10,9 +13,6 @@
 #include "editor/workspace.h"
 #include "selection/selection.h"
 #include "term/grid.h"
-#include "../unit/editor_test_util.h"
-#include "../unit/selection_test_util.h"
-#include "../unit/test_harness.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -94,7 +94,8 @@ static void check_workspace(const Workspace* ws) {
     TEST_ASSERT(ws->splits.live_count == 2U * views - 1U);
     TEST_ASSERT(slab_is_live(&ws->views, ws->focus.raw));
     TEST_ASSERT(ws_buffer_count(ws) >= 1);
-    uint16_t area_h = ws->rows > ws->reserved_rows ? (uint16_t)(ws->rows - ws->reserved_rows) : 0;
+    uint16_t area_h =
+        ws->rows > ws->reserved_rows ? u16_from_u32((uint32_t)ws->rows - ws->reserved_rows) : 0;
     uint32_t group_buffers = 0;
     for (BufferId b = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(b);
          b = ws_buffer_next_id(ws, b)) {
@@ -182,8 +183,8 @@ static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
                && ws_view_count(ws) < MAX_VIEWS) {
         add_buffer_view(fx, rng);
     } else if (roll < 38) {
-        uint16_t rows = (uint16_t)rng_range(rng, 26);
-        uint16_t cols = (uint16_t)rng_range(rng, 70);
+        uint16_t rows = u16_from_u64(rng_range(rng, 26));
+        uint16_t cols = u16_from_u64(rng_range(rng, 70));
         resize_grid(fx, rows, cols);
     } else if (roll < 42 && inserting) {
         keys(fx, "<Esc>");
@@ -233,8 +234,8 @@ static void run_seed(uint64_t seed) {
     heap_buf_init(&text);
     random_text(&rng, &text);
     Fx fx = { 0 };
-    uint16_t rows = (uint16_t)(6 + rng_range(&rng, 14));
-    uint16_t cols = (uint16_t)(20 + rng_range(&rng, 50));
+    uint16_t rows = u16_from_u64(6ULL + rng_range(&rng, 14));
+    uint16_t cols = u16_from_u64(20ULL + rng_range(&rng, 50));
     fx_init_sized(&fx, (const char*)text.data, rows, cols);
     fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
     fx.ws.options.layout.show_line_numbers = fx_view(&fx)->cfg.show_line_numbers;

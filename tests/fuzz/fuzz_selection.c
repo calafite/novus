@@ -1,3 +1,4 @@
+#include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/piece_tree.h"
@@ -10,7 +11,6 @@
 #include "selection/edit.h"
 #include "selection/selection.h"
 #include "text/grapheme.h"
-#include "../unit/test_harness.h"
 
 #include <stdint.h>
 

@@ -113,7 +113,8 @@ static void check_workspace(const Workspace* ws) {
         }
     }
     TEST_ASSERT(leaves == views);
-    uint16_t area_h = ws->rows > ws->reserved_rows ? (uint16_t)(ws->rows - ws->reserved_rows) : 0;
+    uint16_t area_h =
+        ws->rows > ws->reserved_rows ? u16_from_u32((uint32_t)ws->rows - ws->reserved_rows) : 0;
     for (ViewId a = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(a);
          a = ws_view_next_id(ws, a)) {
         const View* va = ws_view_const(ws, a);
@@ -917,6 +918,6 @@ int main(void) {
         { "save_buffer_keeps_conflict_refusal", test_save_buffer_keeps_conflict_refusal },
         { "quit_check_counts_every_buffer", test_quit_check_counts_every_buffer },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

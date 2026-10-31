@@ -1,3 +1,5 @@
+#include "../unit/selection_test_util.h"
+#include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
 #include "core/mem.h"
@@ -11,8 +13,6 @@
 #include "selection/surround.h"
 #include "selection/textobj.h"
 #include "text/grapheme.h"
-#include "../unit/selection_test_util.h"
-#include "../unit/test_harness.h"
 
 #include <stdint.h>
 
