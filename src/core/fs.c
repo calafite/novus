@@ -6,6 +6,7 @@
 #include "core/types.h"
 
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -635,4 +636,227 @@ uint64_t fs_monotonic_ns(void) {
 
 bool fs_is_euid_root(void) {
     return geteuid() == 0;
+}
+
+[[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, HeapBuf* out_data) {
+    assert(scratch != nullptr);
+    assert(out_data != nullptr);
+    if (path.len == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    ArenaMark mark = arena_mark(scratch);
+    const char* cpath = nullptr;
+    ExecStatus st = arena_push_cstr(scratch, path, &cpath);
+    if (st != STATUS_OK) {
+        arena_rewind(scratch, mark);
+        return st;
+    }
+    int32_t fd = (int32_t)open(cpath, O_RDONLY | O_CLOEXEC);
+    arena_rewind(scratch, mark);
+    if (fd < 0) {
+        return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
+    }
+    struct stat sb = { 0 };
+    if (fstat((int)fd, &sb) != 0) {
+        fs_close(fd);
+        return STATUS_ERR_IO;
+    }
+    if (!S_ISREG(sb.st_mode)) {
+        fs_close(fd);
+        return STATUS_ERR_INVALID;
+    }
+    out_data->len = 0;
+    if (sb.st_size > 0) {
+        st = heap_buf_reserve(out_data, (uint64_t)sb.st_size);
+        if (st != STATUS_OK) {
+            fs_close(fd);
+            return st;
+        }
+    }
+    uint8_t buf[8192];
+    for (;;) {
+        int64_t n = (int64_t)read((int)fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            fs_close(fd);
+            return STATUS_ERR_IO;
+        }
+        if (n == 0) {
+            break;
+        }
+        st = heap_buf_append(out_data, buf, (uint64_t)n);
+        if (st != STATUS_OK) {
+            fs_close(fd);
+            return st;
+        }
+    }
+    fs_close(fd);
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus fs_default_rc_path(HeapBuf* out_path) {
+    assert(out_path != nullptr);
+    out_path->len = 0;
+    const char* xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg != nullptr && xdg[0] != '\0') {
+        return join_dir_and_base(
+            out_path,
+            slice_from_cstr(xdg),
+            slice_from_cstr("novus/rc")
+        );
+    }
+    const char* home = getenv("HOME");
+    if (home == nullptr || home[0] == '\0') {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    return join_dir_and_base(
+        out_path,
+        slice_from_cstr(home),
+        slice_from_cstr(".config/novus/rc")
+    );
+}
+
+static int32_t cmp_dir_entry(const uint8_t* names, FsDirEntry a, FsDirEntry b) {
+    uint32_t min_len = min_u32(a.name_len, b.name_len);
+    for (uint32_t i = 0; i < min_len; i += 1U) {
+        uint8_t ca = names[a.name_off + i];
+        uint8_t cb = names[b.name_off + i];
+        if (ca != cb) {
+            return ca < cb ? -1 : 1;
+        }
+    }
+    if (a.name_len == b.name_len) {
+        return 0;
+    }
+    return a.name_len < b.name_len ? -1 : 1;
+}
+
+static void sift_down_dir_entry(
+    const uint8_t* names,
+    FsDirEntry* entries,
+    uint64_t start,
+    uint64_t end
+) {
+    uint64_t root = start;
+    while (root * 2U + 1U < end) {
+        uint64_t child = root * 2U + 1U;
+        if (child + 1U < end && cmp_dir_entry(names, entries[child], entries[child + 1U]) < 0) {
+            child += 1U;
+        }
+        if (cmp_dir_entry(names, entries[root], entries[child]) >= 0) {
+            return;
+        }
+        FsDirEntry tmp = entries[root];
+        entries[root] = entries[child];
+        entries[child] = tmp;
+        root = child;
+    }
+}
+
+static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t count) {
+    if (count < 2U) {
+        return;
+    }
+    for (uint64_t start = count / 2U; start > 0; start -= 1U) {
+        sift_down_dir_entry(names, entries, start - 1U, count);
+    }
+    for (uint64_t end = count; end > 1U; end -= 1U) {
+        FsDirEntry tmp = entries[0];
+        entries[0] = entries[end - 1U];
+        entries[end - 1U] = tmp;
+        sift_down_dir_entry(names, entries, 0, end - 1U);
+    }
+}
+
+[[nodiscard]] ExecStatus fs_list_dir(
+    Arena* scratch,
+    ByteSlice dir_path,
+    HeapBuf* out_names,
+    HeapBuf* out_entries
+) {
+    assert(scratch != nullptr);
+    assert(out_names != nullptr);
+    assert(out_entries != nullptr);
+    out_names->len = 0;
+    out_entries->len = 0;
+    if (dir_path.len == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    ArenaMark mark = arena_mark(scratch);
+    const char* cpath = nullptr;
+    ExecStatus st = arena_push_cstr(scratch, dir_path, &cpath);
+    if (st != STATUS_OK) {
+        arena_rewind(scratch, mark);
+        return st;
+    }
+    DIR* dir = opendir(cpath);
+    arena_rewind(scratch, mark);
+    if (dir == nullptr) {
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        if (errno == ENOTDIR) {
+            return STATUS_ERR_INVALID;
+        }
+        return STATUS_ERR_IO;
+    }
+    for (;;) {
+        errno = 0;
+        struct dirent* ent = readdir(dir);
+        if (ent == nullptr) {
+            if (errno != 0) {
+                st = STATUS_ERR_IO;
+            }
+            break;
+        }
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        uint64_t name_len = (uint64_t)strlen(ent->d_name);
+        if (name_len > UINT32_MAX || out_names->len > (uint64_t)UINT32_MAX - name_len) {
+            st = STATUS_ERR_OVERFLOW;
+            break;
+        }
+        bool is_dir = false;
+        bool need_stat = true;
+#ifdef DT_DIR
+        if (ent->d_type == DT_DIR) {
+            is_dir = true;
+            need_stat = false;
+        } else if (ent->d_type != DT_UNKNOWN && ent->d_type != DT_LNK) {
+            need_stat = false;
+        }
+#endif
+        if (need_stat) {
+            struct stat sb = { 0 };
+            if (fstatat(dirfd(dir), ent->d_name, &sb, 0) == 0 && S_ISDIR(sb.st_mode)) {
+                is_dir = true;
+            }
+        }
+        uint32_t name_off = u32_from_u64(out_names->len);
+        st = heap_buf_append(out_names, ent->d_name, name_len);
+        if (st != STATUS_OK) {
+            break;
+        }
+        FsDirEntry rec = {
+            .name_off = name_off,
+            .name_len = u32_from_u64(name_len),
+            .is_dir = is_dir,
+        };
+        st = heap_buf_append(out_entries, &rec, (uint64_t)sizeof(rec));
+        if (st != STATUS_OK) {
+            break;
+        }
+    }
+    closedir(dir);
+    if (st != STATUS_OK) {
+        out_names->len = 0;
+        out_entries->len = 0;
+        return st;
+    }
+    uint64_t count = out_entries->len / (uint64_t)sizeof(FsDirEntry);
+    sort_dir_entries(out_names->data, (FsDirEntry*)out_entries->data, count);
+    return STATUS_OK;
 }

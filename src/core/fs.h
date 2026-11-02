@@ -21,6 +21,12 @@ typedef struct {
     bool has_xattr;
 } FileStat;
 
+typedef struct {
+    uint32_t name_off;
+    uint32_t name_len;
+    bool is_dir;
+} FsDirEntry;
+
 [[nodiscard]] ExecStatus fs_stat_path(Arena* scratch, ByteSlice path, FileStat* out_stat);
 [[nodiscard]] ExecStatus fs_is_symlink(Arena* scratch, ByteSlice path, bool* out_is_link);
 [[nodiscard]] ExecStatus fs_resolve_target_path(
@@ -74,3 +80,11 @@ uint64_t fs_monotonic_ns(void);
 );
 [[nodiscard]] ExecStatus fs_chmod_path(Arena* scratch, ByteSlice path, uint32_t mode);
 bool fs_is_euid_root(void);
+[[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, HeapBuf* out_data);
+[[nodiscard]] ExecStatus fs_default_rc_path(HeapBuf* out_path);
+[[nodiscard]] ExecStatus fs_list_dir(
+    Arena* scratch,
+    ByteSlice dir_path,
+    HeapBuf* out_names,
+    HeapBuf* out_entries
+);
