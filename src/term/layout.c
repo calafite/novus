@@ -749,6 +749,11 @@ LayoutEnv layout_env_make(
         .buf = buf,
         .cfg = *cfg,
         .text_cols = (uint32_t)rect.w - gutter,
+        .fg = color_default(),
+        .bg = color_default(),
+        .gutter_fg = color_default(),
+        .gutter_bg = color_default(),
+        .gutter_active_fg = color_default(),
     };
 }
 
@@ -976,10 +981,12 @@ static ExecStatus put_unit(
     uint64_t col,
     uint64_t horiz,
     uint32_t text_cols,
+    CellColor base_fg,
+    CellColor base_bg,
     const LayoutSpan* style
 ) {
-    CellColor fg = style != nullptr ? style->fg : color_default();
-    CellColor bg = style != nullptr ? style->bg : color_default();
+    CellColor fg = style != nullptr && !color_is_default(style->fg) ? style->fg : base_fg;
+    CellColor bg = style != nullptr && !color_is_default(style->bg) ? style->bg : base_bg;
     uint8_t extra = style != nullptr ? style->attrs : 0;
     if (u->kind == UNIT_EOL) {
         if (style == nullptr || col < horiz || col >= horiz + text_cols) {
@@ -1051,6 +1058,8 @@ static ExecStatus put_line_number(
     uint16_t gutter,
     uint16_t y,
     uint64_t number,
+    CellColor fg,
+    CellColor bg,
     uint8_t attrs
 ) {
     uint8_t digits[20] = { 0 };
@@ -1068,8 +1077,8 @@ static ExecStatus put_line_number(
             u16_from_u32((uint32_t)rect.x + field - 1U - i),
             slice_from_parts(&digits[i], 1),
             1,
-            color_default(),
-            color_default(),
+            fg,
+            bg,
             attrs
         );
         if (st != STATUS_OK) {
@@ -1079,13 +1088,13 @@ static ExecStatus put_line_number(
     return STATUS_OK;
 }
 
-static ExecStatus fill_blank(CellGrid* grid, ViewRect rect) {
+static ExecStatus fill_blank(CellGrid* grid, ViewRect rect, CellColor fg, CellColor bg) {
     if (rect.w == 0U || rect.h == 0U) {
         return STATUS_OK;
     }
     Cell blank = {
-        .fg = color_default(),
-        .bg = color_default(),
+        .fg = fg,
+        .bg = bg,
         .attrs = 0,
         .width = 1,
         .len_tag = 1,
@@ -1102,8 +1111,8 @@ static ExecStatus fill_blank(CellGrid* grid, ViewRect rect) {
                 rect.x,
                 slice_from_parts(SPACE_GLYPH, 1),
                 1,
-                color_default(),
-                color_default(),
+                fg,
+                bg,
                 0
             );
             if (st != STATUS_OK) {
@@ -1120,8 +1129,8 @@ static ExecStatus fill_blank(CellGrid* grid, ViewRect rect) {
                 right_col,
                 slice_from_parts(SPACE_GLYPH, 1),
                 1,
-                color_default(),
-                color_default(),
+                fg,
+                bg,
                 0
             );
             if (st != STATUS_OK) {
@@ -1131,6 +1140,37 @@ static ExecStatus fill_blank(CellGrid* grid, ViewRect rect) {
         Cell* row = cells + (uint64_t)r * (uint64_t)grid->cols + (uint64_t)rect.x;
         for (uint16_t dx = 0; dx < rect.w; dx += 1U) {
             row[dx] = blank;
+        }
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus fill_gutter_bg(
+    CellGrid* grid,
+    ViewRect rect,
+    uint16_t gutter,
+    CellColor fg,
+    CellColor bg
+) {
+    if (gutter == 0U || color_is_default(bg)) {
+        return STATUS_OK;
+    }
+    for (uint16_t dy = 0; dy < rect.h; dy += 1U) {
+        uint16_t r = u16_from_u32((uint32_t)rect.y + dy);
+        for (uint16_t dx = 0; dx < gutter; dx += 1U) {
+            ExecStatus st = cell_grid_put(
+                grid,
+                r,
+                u16_from_u32((uint32_t)rect.x + dx),
+                slice_from_parts(SPACE_GLYPH, 1),
+                1,
+                fg,
+                bg,
+                0
+            );
+            if (st != STATUS_OK) {
+                return st;
+            }
         }
     }
     return STATUS_OK;
@@ -1208,7 +1248,13 @@ static void begin_line(
     assert(env->text_cols == (uint32_t)rect.w - gutter);
 
     *out_cursor = (RenderCursor){ 0 };
-    ExecStatus st = fill_blank(grid, rect);
+    ExecStatus st = fill_blank(grid, rect, env->fg, env->bg);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    CellColor g_fg_base = color_is_default(env->gutter_fg) ? env->fg : env->gutter_fg;
+    CellColor g_bg = color_is_default(env->gutter_bg) ? env->bg : env->gutter_bg;
+    st = fill_gutter_bg(grid, rect, gutter, g_fg_base, env->gutter_bg);
     if (st != STATUS_OK) {
         return st;
     }
@@ -1268,7 +1314,10 @@ static void begin_line(
                 number = line_idx > cursor_line ? line_idx - cursor_line : cursor_line - line_idx;
             }
             uint8_t attrs = is_cursor ? 0 : CELL_ATTR_DIM;
-            st = put_line_number(grid, rect, gutter, y, number, attrs);
+            CellColor g_fg = is_cursor && !color_is_default(env->gutter_active_fg)
+                ? env->gutter_active_fg
+                : g_fg_base;
+            st = put_line_number(grid, rect, gutter, y, number, g_fg, g_bg, attrs);
             if (st != STATUS_OK) {
                 return st;
             }
@@ -1276,7 +1325,19 @@ static void begin_line(
         while (env->cfg.wrap ? w.ord < next.ord
                              : (w.cur.kind != UNIT_EOL && w.col < horiz + env->text_cols)) {
             const LayoutSpan* style = span_lookup(&sc, w.cur.byte, w.cur.kind == UNIT_EOL);
-            st = put_unit(grid, rect, gutter, y, &w.cur, w.col, horiz, env->text_cols, style);
+            st = put_unit(
+                grid,
+                rect,
+                gutter,
+                y,
+                &w.cur,
+                w.col,
+                horiz,
+                env->text_cols,
+                env->fg,
+                env->bg,
+                style
+            );
             if (st != STATUS_OK) {
                 return st;
             }
@@ -1284,7 +1345,19 @@ static void begin_line(
         }
         if (!env->cfg.wrap && w.cur.kind == UNIT_EOL) {
             const LayoutSpan* style = span_lookup(&sc, w.cur.byte, true);
-            st = put_unit(grid, rect, gutter, y, &w.cur, w.col, horiz, env->text_cols, style);
+            st = put_unit(
+                grid,
+                rect,
+                gutter,
+                y,
+                &w.cur,
+                w.col,
+                horiz,
+                env->text_cols,
+                env->fg,
+                env->bg,
+                style
+            );
             if (st != STATUS_OK) {
                 return st;
             }

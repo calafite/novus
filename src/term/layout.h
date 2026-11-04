@@ -53,6 +53,11 @@ typedef struct {
     const Buffer* buf;
     LayoutConfig cfg;
     uint32_t text_cols;
+    CellColor fg;
+    CellColor bg;
+    CellColor gutter_fg;
+    CellColor gutter_bg;
+    CellColor gutter_active_fg;
 } LayoutEnv;
 
 typedef struct {
