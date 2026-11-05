@@ -6,3 +6,9 @@
 #include <stdint.h>
 
 [[nodiscard]] ExecStatus app_run(const ByteSlice* paths, uint32_t count);
+[[nodiscard]] ExecStatus app_run_with_config(
+    const ByteSlice* paths,
+    uint32_t count,
+    ByteSlice rc_path,
+    bool skip_rc
+);

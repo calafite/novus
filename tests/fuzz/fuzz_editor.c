@@ -104,8 +104,8 @@ static void snapshot_take(Snapshot* snap, const Fx* fx) {
     sel_set_init(&snap->sel);
     snap->armed = false;
     const Workspace* ws = &fx->ws;
-    if (ws->mode == MODE_INSERT || ws->pending != PENDING_NONE || ws->count != 0
-        || ws->reg_char != 0 || ws_focused_buffer_const(ws)->group_open) {
+    if (ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND || ws->pending != PENDING_NONE
+        || ws->count != 0 || ws->reg_char != 0 || ws_focused_buffer_const(ws)->group_open) {
         return;
     }
     read_all(fx_buf_c(fx), &snap->text);
@@ -191,7 +191,8 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
         send_random_key(&fx, &rng);
         check_editor(&fx);
         if (snap.armed && fx_buf(&fx)->undo.group_count == snap.groups + 1U
-            && fx.ws.mode != MODE_INSERT && !fx_slot(&fx)->group_open) {
+            && fx.ws.mode != MODE_INSERT && fx.ws.mode != MODE_COMMAND
+            && !fx_slot(&fx)->group_open) {
             roundtrip_check(&fx, &snap);
         }
         snapshot_release(&snap);
@@ -209,10 +210,11 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     }
 
     keys(&fx, "<Esc><Esc><Esc>");
-    if (fx.ws.mode == MODE_INSERT) {
+    if (fx.ws.mode == MODE_INSERT || fx.ws.mode == MODE_COMMAND) {
         keys(&fx, "<Esc>");
     }
-    TEST_ASSERT(fx.ws.mode != MODE_INSERT && !fx_slot(&fx)->group_open);
+    TEST_ASSERT(fx.ws.mode != MODE_INSERT && fx.ws.mode != MODE_COMMAND
+                && !fx_slot(&fx)->group_open);
     for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(&fx_buf(&fx)->undo); i += 1U) {
         keys(&fx, "u");
         check_editor(&fx);

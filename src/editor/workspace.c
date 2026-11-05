@@ -353,6 +353,12 @@ void ws_set_width_mode(Workspace* ws, WidthMode mode) {
     }
 }
 
+void ws_override_width_mode(Workspace* ws, WidthMode mode) {
+    assert(ws != nullptr);
+    ws->options.width_mode_overridden = true;
+    ws_set_width_mode(ws, mode);
+}
+
 static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     uint32_t idx = 0;
     ExecStatus st = slab_alloc(&ws->buffers, &idx);
@@ -397,6 +403,13 @@ static ExecStatus resolve_real_path(Arena* scratch, ByteSlice path, HeapBuf* out
     if (st != STATUS_OK) {
         slot_release_uninit(ws, id);
         return st;
+    }
+    if (ws->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
+        st = buffer_set_undo_limit(&slot_at(ws, id)->buf, ws->options.undo_limit);
+        if (st != STATUS_OK) {
+            slot_destroy(ws, id);
+            return st;
+        }
     }
     *out = id;
     return STATUS_OK;
@@ -493,6 +506,14 @@ uint32_t ws_dirty_count(const Workspace* ws) {
         heap_buf_destroy(&real);
         return st;
     }
+    if (ws->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
+        st = buffer_set_undo_limit(&slot_at(ws, id)->buf, ws->options.undo_limit);
+        if (st != STATUS_OK) {
+            slot_destroy(ws, id);
+            heap_buf_destroy(&real);
+            return st;
+        }
+    }
     heap_buf_destroy(&slot_at(ws, id)->real_path);
     slot_at(ws, id)->real_path = real;
     *out = id;
@@ -513,6 +534,69 @@ uint32_t ws_dirty_count(const Workspace* ws) {
         return st;
     }
     return resolve_real_path(scratch, override_path, &slot->real_path);
+}
+
+[[nodiscard]] ExecStatus ws_reload_buffer(
+    Workspace* ws,
+    BufferId id,
+    Arena* scratch,
+    bool force
+) {
+    assert(ws != nullptr);
+    assert(scratch != nullptr);
+    BufferSlot* slot = slot_at(ws, id);
+    assert(!slot->group_open);
+    if (slot->buf.file_path.len == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    if (!force && ws_buffer_dirty(ws, id)) {
+        return STATUS_ERR_BUSY;
+    }
+    ByteSlice path_copy = slice_empty();
+    ExecStatus st = arena_copy_slice(
+        scratch,
+        slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len),
+        &path_copy
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+    Buffer next = { 0 };
+    st = buffer_open_file(&next, scratch, path_copy, WS_MMAP_THRESHOLD);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (ws->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
+        st = buffer_set_undo_limit(&next, ws->options.undo_limit);
+        if (st != STATUS_OK) {
+            buffer_destroy(&next);
+            return st;
+        }
+    }
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    st = resolve_real_path(scratch, path_copy, &real);
+    if (st != STATUS_OK) {
+        heap_buf_destroy(&real);
+        buffer_destroy(&next);
+        return st;
+    }
+    buffer_destroy(&slot->buf);
+    heap_buf_destroy(&slot->real_path);
+    slot->buf = next;
+    slot->buf.pieces.orig = &slot->buf.orig;
+    slot->buf.pieces.add = &slot->buf.add;
+    slot->real_path = real;
+    for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
+         v = ws_view_next_id(ws, v)) {
+        if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
+            st = ws_set_view_buffer(ws, v, id);
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+    }
+    return STATUS_OK;
 }
 
 static void view_teardown(View* view) {
@@ -979,6 +1063,8 @@ void ws_destroy(Workspace* ws) {
     slab_destroy(&ws->buffers);
     slab_destroy(&ws->splits);
     change_set_destroy(&ws->changes);
+    heap_buf_destroy(&ws->prompt.seed);
+    heap_buf_destroy(&ws->prompt.text);
     heap_buf_destroy(&ws->scratch_buf);
     heap_buf_destroy(&ws->output);
     heap_buf_destroy(&ws->undo_steps);
@@ -1044,8 +1130,15 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     heap_buf_init(&ws->undo_steps);
     heap_buf_init(&ws->output);
     heap_buf_init(&ws->scratch_buf);
+    heap_buf_init(&ws->prompt.text);
+    heap_buf_init(&ws->prompt.seed);
     change_set_init(&ws->changes);
-    ws->options = (WsOptions){ .layout = layout_config_default(), .expandtab = true };
+    ws->options = (WsOptions){
+        .layout = layout_config_default(),
+        .undo_limit = UNDO_LIMIT_UNLIMITED,
+        .expandtab = true,
+        .width_mode_overridden = false,
+    };
     ws->theme = theme_default();
     ws->reg = REG_DEFAULT;
     ExecStatus st = keymap_init_default(&ws->keymap);

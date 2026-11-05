@@ -1,0 +1,1694 @@
+#include "editor/ex.h"
+
+#include "buffer/buffer.h"
+#include "core/arena.h"
+#include "core/fs.h"
+#include "core/mem.h"
+#include "core/slab.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/keymap.h"
+#include "editor/theme.h"
+#include "editor/workspace.h"
+#include "term/grid.h"
+#include "term/input.h"
+#include "term/layout.h"
+#include "text/grapheme.h"
+#include "text/utf8.h"
+#include "text/width.h"
+
+#include <assert.h>
+#include <stdint.h>
+
+constexpr uint32_t EX_MAX_ARGS = 16;
+constexpr uint32_t EX_TABSTOP_MIN = 1;
+constexpr uint32_t EX_TABSTOP_MAX = 32;
+constexpr uint32_t MAX_SCALAR = 0x10FFFFU;
+
+static const char* const COMMAND_NAMES[] = {
+    "b",
+    "bd",
+    "bdelete",
+    "bn",
+    "bnext",
+    "bp",
+    "bprev",
+    "buffer",
+    "e",
+    "edit",
+    "enew",
+    "map",
+    "only",
+    "palette",
+    "q",
+    "qa",
+    "qall",
+    "quit",
+    "set",
+    "sp",
+    "split",
+    "theme",
+    "unmap",
+    "vs",
+    "vsplit",
+    "w",
+    "wa",
+    "wall",
+    "wq",
+    "wqa",
+    "write",
+    "x",
+    "xa",
+};
+
+constexpr uint32_t COMMAND_NAME_COUNT =
+    (uint32_t)(sizeof(COMMAND_NAMES) / sizeof(COMMAND_NAMES[0]));
+
+static const char* const SET_OPTIONS[] = {
+    "expandtab",
+    "noexpandtab",
+    "nonumber",
+    "norelativenumber",
+    "nowordwrap",
+    "nowrap",
+    "number",
+    "relativenumber",
+    "tabstop",
+    "undolimit",
+    "width_mode",
+    "wordwrap",
+    "wrap",
+};
+
+constexpr uint32_t SET_OPTION_COUNT =
+    (uint32_t)(sizeof(SET_OPTIONS) / sizeof(SET_OPTIONS[0]));
+
+static bool is_space_byte(uint8_t ch) {
+    return ch == ' ' || ch == '\t';
+}
+
+static bool parse_u64(ByteSlice text, uint64_t* out) {
+    if (text.len == 0) {
+        return false;
+    }
+    uint64_t val = 0;
+    for (uint64_t i = 0; i < text.len; i += 1U) {
+        uint8_t ch = text.ptr[i];
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        uint64_t digit = (uint64_t)(ch - '0');
+        if (val > (UINT64_MAX - digit) / 10U) {
+            return false;
+        }
+        val = val * 10U + digit;
+    }
+    *out = val;
+    return true;
+}
+
+static bool parse_bool_val(ByteSlice text, bool* out) {
+    if (slice_eq(text, slice_from_cstr("true")) || slice_eq(text, slice_from_cstr("on"))
+        || slice_eq(text, slice_from_cstr("1"))) {
+        *out = true;
+        return true;
+    }
+    if (slice_eq(text, slice_from_cstr("false")) || slice_eq(text, slice_from_cstr("off"))
+        || slice_eq(text, slice_from_cstr("0"))) {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+static ByteSlice path_basename(ByteSlice path) {
+    uint64_t last_slash = UINT64_MAX;
+    for (uint64_t i = path.len; i > 0; i -= 1U) {
+        if (path.ptr[i - 1U] == '/') {
+            last_slash = i - 1U;
+            break;
+        }
+    }
+    if (last_slash == UINT64_MAX) {
+        return path;
+    }
+    return slice_drop(path, last_slash + 1U);
+}
+
+static bool slice_contains(ByteSlice hay, ByteSlice needle) {
+    if (needle.len == 0) {
+        return true;
+    }
+    if (needle.len > hay.len) {
+        return false;
+    }
+    for (uint64_t i = 0; i + needle.len <= hay.len; i += 1U) {
+        if (slice_eq(slice_sub(hay, i, i + needle.len), needle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void report_save_error(Workspace* ws, ExecStatus st, bool is_write_all) {
+    switch (st) {
+    case STATUS_OK:
+        ws_set_message(ws, is_write_all ? "all saved" : "written");
+        break;
+    case STATUS_ERR_CONFLICT:
+        ws_set_message(ws, "file changed on disk: use :w! to overwrite");
+        break;
+    case STATUS_ERR_INVALID:
+        ws_set_message(ws, "no file name");
+        break;
+    case STATUS_ERR_NOT_FOUND:
+        ws_set_message(ws, "save failed: path not found");
+        break;
+    case STATUS_ERR_OOM:
+        ws_set_message(ws, "out of memory");
+        break;
+    case STATUS_ERR_IO:
+    case STATUS_ERR_OVERFLOW:
+    case STATUS_ERR_BUSY:
+        ws_set_message(ws, "save failed: I/O error");
+        break;
+    }
+}
+
+static ExecStatus check_write_collision(
+    Workspace* ws,
+    Arena* scratch,
+    BufferId cur_id,
+    ByteSlice path
+) {
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    ExecStatus st = fs_resolve_target_path(scratch, path, &real);
+    ByteSlice key = st == STATUS_OK ? slice_from_parts(real.data, real.len) : path;
+    BufferId other = ws_buffer_find_path(ws, key);
+    heap_buf_destroy(&real);
+    if (!buffer_id_is_null(other) && !buffer_id_eq(other, cur_id)) {
+        ws_set_message(ws, "file already open in another buffer");
+        return STATUS_ERR_CONFLICT;
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus exec_write(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice path,
+    bool has_path,
+    bool bang
+) {
+    BufferId cur_id = ws_focused_view_const(ws)->buffer;
+    if (has_path) {
+        if (path.len == 0) {
+            ws_set_message(ws, "no file name");
+            return STATUS_ERR_INVALID;
+        }
+        ExecStatus col_st = check_write_collision(ws, scratch, cur_id, path);
+        if (col_st != STATUS_OK) {
+            return col_st;
+        }
+    }
+    ExecStatus st = ws_save_buffer(ws, cur_id, scratch, has_path ? path : slice_empty(), bang);
+    report_save_error(ws, st, false);
+    return st;
+}
+
+static ExecStatus exec_write_all(Workspace* ws, Arena* scratch, bool bang) {
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        const BufferSlot* slot = ws_buffer_const(ws, id);
+        if (ws_buffer_dirty(ws, id) && slot->buf.file_path.len > 0) {
+            ExecStatus st = ws_save_buffer(ws, id, scratch, slice_empty(), bang);
+            if (st != STATUS_OK) {
+                report_save_error(ws, st, true);
+                return st;
+            }
+        }
+    }
+    ws_set_message(ws, "all saved");
+    return STATUS_OK;
+}
+
+static ExecStatus exec_quit(Workspace* ws, bool bang) {
+    if (ws_view_count(ws) > 1U) {
+        return ws_close_view(ws, ws->focus);
+    }
+    if (!ws_try_quit(ws, bang)) {
+        ws_set_message(ws, "unsaved changes: use :q! to quit");
+        return STATUS_ERR_BUSY;
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus resolve_buffer_target(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice target,
+    BufferId* out
+) {
+    if (target.len == 0) {
+        ws_set_message(ws, "buffer not found");
+        return STATUS_ERR_NOT_FOUND;
+    }
+    uint64_t num = 0;
+    if (parse_u64(target, &num) && num > 0 && num <= UINT32_MAX) {
+        uint32_t raw_id = u32_from_u64(num);
+        if (slab_is_live(&ws->buffers, raw_id)) {
+            *out = (BufferId){ .raw = raw_id };
+            return STATUS_OK;
+        }
+        uint64_t ord = 1;
+        for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+             id = ws_buffer_next_id(ws, id)) {
+            if (ord == num) {
+                *out = id;
+                return STATUS_OK;
+            }
+            ord += 1U;
+        }
+    }
+
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    bool have_real = fs_resolve_target_path(scratch, target, &real) == STATUS_OK;
+    ByteSlice resolved = have_real ? slice_from_parts(real.data, real.len) : slice_empty();
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        const BufferSlot* slot = ws_buffer_const(ws, id);
+        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        ByteSlice rp = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        if ((fp.len > 0 && slice_eq(fp, target)) || (rp.len > 0 && slice_eq(rp, target))
+            || (have_real && rp.len > 0 && slice_eq(rp, resolved))) {
+            heap_buf_destroy(&real);
+            *out = id;
+            return STATUS_OK;
+        }
+    }
+    heap_buf_destroy(&real);
+
+    BufferId base_match = BUFFER_NULL;
+    uint32_t base_count = 0;
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        const BufferSlot* slot = ws_buffer_const(ws, id);
+        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        if (fp.len > 0 && slice_eq(path_basename(fp), target)) {
+            base_match = id;
+            base_count += 1U;
+        }
+    }
+    if (base_count == 1U) {
+        *out = base_match;
+        return STATUS_OK;
+    }
+    if (base_count > 1U) {
+        ws_set_message(ws, "ambiguous buffer match");
+        return STATUS_ERR_CONFLICT;
+    }
+
+    BufferId sub_match = BUFFER_NULL;
+    uint32_t sub_count = 0;
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        const BufferSlot* slot = ws_buffer_const(ws, id);
+        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        ByteSlice rp = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        ByteSlice hay = fp.len > 0 ? fp : rp;
+        if (hay.len > 0 && slice_contains(hay, target)) {
+            sub_match = id;
+            sub_count += 1U;
+        }
+    }
+    if (sub_count == 1U) {
+        *out = sub_match;
+        return STATUS_OK;
+    }
+    if (sub_count > 1U) {
+        ws_set_message(ws, "ambiguous buffer match");
+        return STATUS_ERR_CONFLICT;
+    }
+    ws_set_message(ws, "buffer not found");
+    return STATUS_ERR_NOT_FOUND;
+}
+
+static void apply_layout_to_views(Workspace* ws, bool reset_scroll) {
+    for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_view_next_id(ws, id)) {
+        View* view = ws_view(ws, id);
+        view->cfg = ws->options.layout;
+        if (reset_scroll) {
+            view->anchor.top_visual_row = 0;
+            view->anchor.horiz_col = 0;
+        }
+        layout_cache_invalidate_all(&view->cache);
+    }
+}
+
+static ExecStatus exec_set_bool(
+    Workspace* ws,
+    ByteSlice val,
+    bool has_val,
+    bool forced_val,
+    bool* target_opt,
+    bool affects_layout,
+    bool reset_scroll
+) {
+    bool v = forced_val;
+    if (has_val && !parse_bool_val(val, &v)) {
+        ws_set_message(ws, "invalid boolean value");
+        return STATUS_ERR_INVALID;
+    }
+    *target_opt = v;
+    if (affects_layout) {
+        apply_layout_to_views(ws, reset_scroll);
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    if (argc < 1U || argc > 2U) {
+        ws_set_message(ws, "usage: :set <option> [value]");
+        return STATUS_ERR_INVALID;
+    }
+    ByteSlice opt = args[0];
+    bool has_val = argc == 2U;
+    ByteSlice val = has_val ? args[1] : slice_empty();
+
+    if (slice_eq(opt, slice_from_cstr("tabstop"))) {
+        uint64_t n = 0;
+        if (!has_val || !parse_u64(val, &n) || n < EX_TABSTOP_MIN || n > EX_TABSTOP_MAX) {
+            ws_set_message(ws, "tabstop must be between 1 and 32");
+            return STATUS_ERR_INVALID;
+        }
+        ws->options.layout.tabstop = u8_from_u64(n);
+        apply_layout_to_views(ws, false);
+        return STATUS_OK;
+    }
+    if (slice_eq(opt, slice_from_cstr("expandtab"))) {
+        return exec_set_bool(ws, val, has_val, true, &ws->options.expandtab, false, false);
+    }
+    if (slice_eq(opt, slice_from_cstr("noexpandtab")) && !has_val) {
+        return exec_set_bool(ws, val, false, false, &ws->options.expandtab, false, false);
+    }
+    if (slice_eq(opt, slice_from_cstr("wrap"))) {
+        return exec_set_bool(ws, val, has_val, true, &ws->options.layout.wrap, true, true);
+    }
+    if (slice_eq(opt, slice_from_cstr("nowrap")) && !has_val) {
+        return exec_set_bool(ws, val, false, false, &ws->options.layout.wrap, true, true);
+    }
+    if (slice_eq(opt, slice_from_cstr("wordwrap"))) {
+        return exec_set_bool(ws, val, has_val, true, &ws->options.layout.wordwrap, true, false);
+    }
+    if (slice_eq(opt, slice_from_cstr("nowordwrap")) && !has_val) {
+        return exec_set_bool(ws, val, false, false, &ws->options.layout.wordwrap, true, false);
+    }
+    if (slice_eq(opt, slice_from_cstr("number"))) {
+        return exec_set_bool(
+            ws, val, has_val, true, &ws->options.layout.show_line_numbers, true, false
+        );
+    }
+    if (slice_eq(opt, slice_from_cstr("nonumber")) && !has_val) {
+        return exec_set_bool(
+            ws, val, false, false, &ws->options.layout.show_line_numbers, true, false
+        );
+    }
+    if (slice_eq(opt, slice_from_cstr("relativenumber"))) {
+        return exec_set_bool(
+            ws, val, has_val, true, &ws->options.layout.relative_line_numbers, true, false
+        );
+    }
+    if (slice_eq(opt, slice_from_cstr("norelativenumber")) && !has_val) {
+        return exec_set_bool(
+            ws, val, false, false, &ws->options.layout.relative_line_numbers, true, false
+        );
+    }
+    if (slice_eq(opt, slice_from_cstr("width_mode"))) {
+        if (!has_val) {
+            ws_set_message(ws, "width_mode requires unicode or legacy");
+            return STATUS_ERR_INVALID;
+        }
+        if (slice_eq(val, slice_from_cstr("unicode"))) {
+            ws_override_width_mode(ws, WIDTH_MODE_UNICODE);
+            return STATUS_OK;
+        }
+        if (slice_eq(val, slice_from_cstr("legacy"))) {
+            ws_override_width_mode(ws, WIDTH_MODE_LEGACY);
+            return STATUS_OK;
+        }
+        ws_set_message(ws, "width_mode must be unicode or legacy");
+        return STATUS_ERR_INVALID;
+    }
+    if (slice_eq(opt, slice_from_cstr("undolimit"))) {
+        if (!has_val) {
+            ws_set_message(ws, "undolimit requires a number or unlimited");
+            return STATUS_ERR_INVALID;
+        }
+        uint32_t limit = UNDO_LIMIT_UNLIMITED;
+        if (!slice_eq(val, slice_from_cstr("unlimited"))) {
+            uint64_t n = 0;
+            if (!parse_u64(val, &n) || n >= UNDO_LIMIT_UNLIMITED) {
+                ws_set_message(ws, "invalid undolimit");
+                return STATUS_ERR_INVALID;
+            }
+            if (n > 0) {
+                limit = u32_from_u64(n);
+            }
+        }
+        ws->options.undo_limit = limit;
+        for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+             id = ws_buffer_next_id(ws, id)) {
+            ExecStatus st = buffer_set_undo_limit(&ws_buffer(ws, id)->buf, limit);
+            if (st != STATUS_OK) {
+                ws_set_message(ws, "failed to update undolimit");
+                return st;
+            }
+        }
+        return STATUS_OK;
+    }
+    ws_set_message(ws, "unknown option");
+    return STATUS_ERR_INVALID;
+}
+
+static ExecStatus exec_map(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    if (argc != 3U) {
+        ws_set_message(ws, "usage: :map <mode> <lhs> <rhs>");
+        return STATUS_ERR_INVALID;
+    }
+    KeymapId base_map = KEYMAP_NORMAL;
+    if (!keymap_id_from_name(args[0], &base_map)) {
+        ws_set_message(ws, "unknown keymap mode");
+        return STATUS_ERR_INVALID;
+    }
+    KeymapId target_map = KEYMAP_NORMAL;
+    KeyChord chord = { 0 };
+    if (!keymap_parse_lhs(base_map, args[1], &target_map, &chord)) {
+        ws_set_message(ws, "invalid key binding");
+        return STATUS_ERR_INVALID;
+    }
+    if (args[2].len > 0 && args[2].ptr[0] == ':') {
+        return keymap_bind_command(&ws->keymap, target_map, chord, args[2]);
+    }
+    Action act = ACT_NONE;
+    if (!keymap_action_from_name(args[2], &act)) {
+        ws_set_message(ws, "unknown action");
+        return STATUS_ERR_INVALID;
+    }
+    return keymap_bind(&ws->keymap, target_map, chord, act);
+}
+
+static ExecStatus exec_unmap(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    if (argc != 2U) {
+        ws_set_message(ws, "usage: :unmap <mode> <lhs>");
+        return STATUS_ERR_INVALID;
+    }
+    KeymapId base_map = KEYMAP_NORMAL;
+    if (!keymap_id_from_name(args[0], &base_map)) {
+        ws_set_message(ws, "unknown keymap mode");
+        return STATUS_ERR_INVALID;
+    }
+    KeymapId target_map = KEYMAP_NORMAL;
+    KeyChord chord = { 0 };
+    if (!keymap_parse_lhs(base_map, args[1], &target_map, &chord)) {
+        ws_set_message(ws, "invalid key binding");
+        return STATUS_ERR_INVALID;
+    }
+    if (!keymap_unbind(&ws->keymap, target_map, chord)) {
+        ws_set_message(ws, "mapping not found");
+        return STATUS_ERR_NOT_FOUND;
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus exec_palette(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    if (argc < 1U || argc > 2U) {
+        ws_set_message(ws, "usage: :palette <slot> <color> or :palette <preset>");
+        return STATUS_ERR_INVALID;
+    }
+    if (argc == 1U) {
+        Theme t = { 0 };
+        if (!theme_preset(args[0], &t)) {
+            ws_set_message(ws, "unknown theme preset");
+            return STATUS_ERR_INVALID;
+        }
+        ws->theme = t;
+        return STATUS_OK;
+    }
+    CellColor color = color_default();
+    if (!theme_parse_color(args[1], &color)) {
+        ws_set_message(ws, "invalid color (expected #RRGGBB or default)");
+        return STATUS_ERR_INVALID;
+    }
+    if (!theme_set_slot(&ws->theme, args[0], color)) {
+        ws_set_message(ws, "unknown palette slot");
+        return STATUS_ERR_INVALID;
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus exec_theme(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    if (argc != 1U) {
+        ws_set_message(ws, "usage: :theme <preset>");
+        return STATUS_ERR_INVALID;
+    }
+    Theme t = { 0 };
+    if (!theme_preset(args[0], &t)) {
+        ws_set_message(ws, "unknown theme");
+        return STATUS_ERR_INVALID;
+    }
+    ws->theme = t;
+    return STATUS_OK;
+}
+
+static ExecStatus dispatch_command(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice cmd,
+    bool bang,
+    const ByteSlice* args,
+    uint32_t argc
+) {
+    if (slice_eq(cmd, slice_from_cstr("e")) || slice_eq(cmd, slice_from_cstr("edit"))) {
+        if (argc > 1U) {
+            ws_set_message(ws, "usage: :e[!] [path]");
+            return STATUS_ERR_INVALID;
+        }
+        if (argc == 0) {
+            BufferId cur_id = ws_focused_view_const(ws)->buffer;
+            ExecStatus st = ws_reload_buffer(ws, cur_id, scratch, bang);
+            if (st == STATUS_ERR_INVALID) {
+                ws_set_message(ws, "no file name");
+            } else if (st == STATUS_ERR_BUSY) {
+                ws_set_message(ws, "unsaved changes: use :e! to reload");
+            } else if (st == STATUS_ERR_NOT_FOUND) {
+                ws_set_message(ws, "file not found");
+            } else if (st != STATUS_OK) {
+                ws_set_message(ws, "reload failed");
+            } else {
+                ws_set_message(ws, "reloaded");
+            }
+            return st;
+        }
+        if (args[0].len == 0) {
+            ws_set_message(ws, "invalid file name");
+            return STATUS_ERR_INVALID;
+        }
+        BufferId id = BUFFER_NULL;
+        ExecStatus st = ws_open_file(ws, scratch, args[0], &id);
+        if (st != STATUS_OK) {
+            ws_set_message(ws, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed");
+            return st;
+        }
+        return ws_set_view_buffer(ws, ws->focus, id);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("enew"))) {
+        if (bang || argc != 0) {
+            ws_set_message(ws, "usage: :enew");
+            return STATUS_ERR_INVALID;
+        }
+        BufferId id = BUFFER_NULL;
+        ExecStatus st = ws_new_scratch(ws, &id);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return ws_set_view_buffer(ws, ws->focus, id);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("w")) || slice_eq(cmd, slice_from_cstr("write"))) {
+        if (argc > 1U) {
+            ws_set_message(ws, "usage: :w[!] [path]");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_write(ws, scratch, argc == 1U ? args[0] : slice_empty(), argc == 1U, bang);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("wa")) || slice_eq(cmd, slice_from_cstr("wall"))) {
+        if (argc != 0) {
+            ws_set_message(ws, "usage: :wa[!]");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_write_all(ws, scratch, bang);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("q")) || slice_eq(cmd, slice_from_cstr("quit"))) {
+        if (argc != 0) {
+            ws_set_message(ws, "usage: :q[!]");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_quit(ws, bang);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("qa")) || slice_eq(cmd, slice_from_cstr("qall"))) {
+        if (argc != 0) {
+            ws_set_message(ws, "usage: :qa[!]");
+            return STATUS_ERR_INVALID;
+        }
+        if (!ws_try_quit(ws, bang)) {
+            ws_set_message(ws, "unsaved changes: use :qa! to quit");
+            return STATUS_ERR_BUSY;
+        }
+        return STATUS_OK;
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("wq")) || slice_eq(cmd, slice_from_cstr("x"))) {
+        if (argc > 1U) {
+            ws_set_message(ws, "usage: :wq[!] [path]");
+            return STATUS_ERR_INVALID;
+        }
+        ExecStatus st = exec_write(
+            ws, scratch, argc == 1U ? args[0] : slice_empty(), argc == 1U, bang
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return exec_quit(ws, bang);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("wqa")) || slice_eq(cmd, slice_from_cstr("xa"))) {
+        if (argc != 0) {
+            ws_set_message(ws, "usage: :wqa[!]");
+            return STATUS_ERR_INVALID;
+        }
+        ExecStatus st = exec_write_all(ws, scratch, bang);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        if (!ws_try_quit(ws, bang)) {
+            ws_set_message(ws, "unsaved changes: use :wqa! to quit");
+            return STATUS_ERR_BUSY;
+        }
+        return STATUS_OK;
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("b")) || slice_eq(cmd, slice_from_cstr("buffer"))) {
+        if (bang || argc > 1U) {
+            ws_set_message(ws, "usage: :b [target]");
+            return STATUS_ERR_INVALID;
+        }
+        if (argc == 0) {
+            return STATUS_OK;
+        }
+        BufferId target = BUFFER_NULL;
+        ExecStatus st = resolve_buffer_target(ws, scratch, args[0], &target);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return ws_set_view_buffer(ws, ws->focus, target);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("bn")) || slice_eq(cmd, slice_from_cstr("bnext"))) {
+        if (bang || argc != 0) {
+            ws_set_message(ws, "usage: :bn");
+            return STATUS_ERR_INVALID;
+        }
+        BufferId cur = ws_focused_view_const(ws)->buffer;
+        return ws_set_view_buffer(ws, ws->focus, ws_buffer_cycle(ws, cur, true));
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("bp")) || slice_eq(cmd, slice_from_cstr("bprev"))) {
+        if (bang || argc != 0) {
+            ws_set_message(ws, "usage: :bp");
+            return STATUS_ERR_INVALID;
+        }
+        BufferId cur = ws_focused_view_const(ws)->buffer;
+        return ws_set_view_buffer(ws, ws->focus, ws_buffer_cycle(ws, cur, false));
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("bd")) || slice_eq(cmd, slice_from_cstr("bdelete"))) {
+        if (argc > 1U) {
+            ws_set_message(ws, "usage: :bd[!] [target]");
+            return STATUS_ERR_INVALID;
+        }
+        BufferId target = ws_focused_view_const(ws)->buffer;
+        if (argc == 1U) {
+            ExecStatus rst = resolve_buffer_target(ws, scratch, args[0], &target);
+            if (rst != STATUS_OK) {
+                return rst;
+            }
+        }
+        ExecStatus st = ws_close_buffer(ws, target, bang);
+        if (st == STATUS_ERR_BUSY) {
+            ws_set_message(ws, "unsaved changes: use :bd! to force");
+        }
+        return st;
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("vs")) || slice_eq(cmd, slice_from_cstr("vsplit"))
+        || slice_eq(cmd, slice_from_cstr("sp")) || slice_eq(cmd, slice_from_cstr("split"))) {
+        if (bang || argc > 1U) {
+            ws_set_message(ws, "usage: :vs [path] / :sp [path]");
+            return STATUS_ERR_INVALID;
+        }
+        bool vsplit =
+            slice_eq(cmd, slice_from_cstr("vs")) || slice_eq(cmd, slice_from_cstr("vsplit"));
+        BufferId target = BUFFER_NULL;
+        if (argc == 1U) {
+            if (args[0].len == 0) {
+                ws_set_message(ws, "invalid file name");
+                return STATUS_ERR_INVALID;
+            }
+            ExecStatus st = ws_open_file(ws, scratch, args[0], &target);
+            if (st != STATUS_OK) {
+                ws_set_message(ws, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed");
+                return st;
+            }
+        }
+        return ws_split(
+            ws, ws->focus, vsplit ? SPLIT_VERTICAL : SPLIT_HORIZONTAL, target, nullptr
+        );
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("only"))) {
+        if (bang || argc != 0) {
+            ws_set_message(ws, "usage: :only");
+            return STATUS_ERR_INVALID;
+        }
+        return ws_only(ws, ws->focus);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("set"))) {
+        if (bang) {
+            ws_set_message(ws, "usage: :set <option> [value]");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_set(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("map"))) {
+        if (bang) {
+            ws_set_message(ws, "usage: :map <mode> <lhs> <rhs>");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_map(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("unmap"))) {
+        if (bang) {
+            ws_set_message(ws, "usage: :unmap <mode> <lhs>");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_unmap(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("palette"))) {
+        if (bang) {
+            ws_set_message(ws, "usage: :palette <slot> <color> or :palette <preset>");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_palette(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("theme"))) {
+        if (bang) {
+            ws_set_message(ws, "usage: :theme <preset>");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_theme(ws, args, argc);
+    }
+
+    ws_set_message(ws, "unknown command");
+    return STATUS_ERR_INVALID;
+}
+
+static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) {
+    uint64_t end = line.len;
+    if (end > 0 && line.ptr[end - 1U] == '\r') {
+        end -= 1U;
+    }
+    uint64_t pos = 0;
+    while (pos < end && is_space_byte(line.ptr[pos])) {
+        pos += 1U;
+    }
+    if (pos >= end || line.ptr[pos] == '#') {
+        return STATUS_OK;
+    }
+    if (line.ptr[pos] == ':') {
+        pos += 1U;
+        while (pos < end && is_space_byte(line.ptr[pos])) {
+            pos += 1U;
+        }
+        if (pos >= end || line.ptr[pos] == '#') {
+            return STATUS_OK;
+        }
+    }
+
+    uint64_t cmd_start = pos;
+    while (pos < end && !is_space_byte(line.ptr[pos]) && line.ptr[pos] != '!') {
+        pos += 1U;
+    }
+    if (pos == cmd_start) {
+        ws_set_message(ws, "invalid command");
+        return STATUS_ERR_INVALID;
+    }
+    ByteSlice cmd = slice_sub(line, cmd_start, pos);
+    bool bang = false;
+    if (pos < end && line.ptr[pos] == '!') {
+        bang = true;
+        pos += 1U;
+    }
+    if (pos < end && !is_space_byte(line.ptr[pos])) {
+        ws_set_message(ws, "invalid command");
+        return STATUS_ERR_INVALID;
+    }
+
+    void* raw_buf = nullptr;
+    ExecStatus st = arena_alloc(scratch, end + 1U, 1, &raw_buf);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint8_t* tok_buf = raw_buf;
+    uint64_t tok_used = 0;
+    ByteSlice args[EX_MAX_ARGS] = { 0 };
+    uint32_t argc = 0;
+    bool is_map = slice_eq(cmd, slice_from_cstr("map"));
+
+    while (pos < end) {
+        while (pos < end && is_space_byte(line.ptr[pos])) {
+            pos += 1U;
+        }
+        if (pos >= end) {
+            break;
+        }
+        if (argc >= EX_MAX_ARGS) {
+            ws_set_message(ws, "too many arguments");
+            return STATUS_ERR_INVALID;
+        }
+        if (is_map && argc == 2U && line.ptr[pos] == ':') {
+            uint64_t rem_end = end;
+            while (rem_end > pos && is_space_byte(line.ptr[rem_end - 1U])) {
+                rem_end -= 1U;
+            }
+            args[argc] = slice_sub(line, pos, rem_end);
+            argc += 1U;
+            break;
+        }
+        uint64_t arg_start = tok_used;
+        bool in_single = false;
+        bool in_double = false;
+        while (pos < end) {
+            uint8_t ch = line.ptr[pos];
+            if (!in_single && !in_double) {
+                if (is_space_byte(ch)) {
+                    break;
+                }
+                if (ch == '\'') {
+                    in_single = true;
+                    pos += 1U;
+                    continue;
+                }
+                if (ch == '"') {
+                    in_double = true;
+                    pos += 1U;
+                    continue;
+                }
+                if (ch == '\\') {
+                    if (pos + 1U >= end) {
+                        ws_set_message(ws, "trailing backslash");
+                        return STATUS_ERR_INVALID;
+                    }
+                    tok_buf[tok_used] = line.ptr[pos + 1U];
+                    tok_used += 1U;
+                    pos += 2U;
+                    continue;
+                }
+                tok_buf[tok_used] = ch;
+                tok_used += 1U;
+                pos += 1U;
+            } else if (in_single) {
+                if (ch == '\'') {
+                    in_single = false;
+                    pos += 1U;
+                    continue;
+                }
+                tok_buf[tok_used] = ch;
+                tok_used += 1U;
+                pos += 1U;
+            } else {
+                if (ch == '"') {
+                    in_double = false;
+                    pos += 1U;
+                    continue;
+                }
+                if (ch == '\\') {
+                    if (pos + 1U >= end) {
+                        ws_set_message(ws, "unclosed quote");
+                        return STATUS_ERR_INVALID;
+                    }
+                    uint8_t esc = line.ptr[pos + 1U];
+                    if (esc == 'n') {
+                        esc = '\n';
+                    } else if (esc == 't') {
+                        esc = '\t';
+                    } else if (esc == 'r') {
+                        esc = '\r';
+                    }
+                    tok_buf[tok_used] = esc;
+                    tok_used += 1U;
+                    pos += 2U;
+                    continue;
+                }
+                tok_buf[tok_used] = ch;
+                tok_used += 1U;
+                pos += 1U;
+            }
+        }
+        if (in_single || in_double) {
+            ws_set_message(ws, "unclosed quote");
+            return STATUS_ERR_INVALID;
+        }
+        args[argc] = slice_from_parts(tok_buf + arg_start, tok_used - arg_start);
+        argc += 1U;
+    }
+
+    return dispatch_command(ws, scratch, cmd, bang, args, argc);
+}
+
+[[nodiscard]] ExecStatus ex_exec_line(Workspace* ws, Arena* scratch, ByteSlice line) {
+    assert(ws != nullptr);
+    assert(scratch != nullptr);
+    ArenaMark mark = arena_mark(scratch);
+    ExecStatus st = parse_and_exec(ws, scratch, line);
+    arena_rewind(scratch, mark);
+    return st;
+}
+
+[[nodiscard]] ExecStatus ex_source_text(Workspace* ws, Arena* scratch, ByteSlice text) {
+    assert(ws != nullptr);
+    assert(scratch != nullptr);
+    uint64_t pos = 0;
+    while (pos < text.len) {
+        uint64_t nl = pos;
+        while (nl < text.len && text.ptr[nl] != '\n') {
+            nl += 1U;
+        }
+        ByteSlice line = slice_sub(text, pos, nl);
+        ExecStatus st = ex_exec_line(ws, scratch, line);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        pos = nl < text.len ? nl + 1U : nl;
+    }
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus ex_load_rc(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice custom_path,
+    bool skip_rc
+) {
+    assert(ws != nullptr);
+    assert(scratch != nullptr);
+    if (skip_rc) {
+        return STATUS_OK;
+    }
+    HeapBuf path = { 0 };
+    HeapBuf data = { 0 };
+    heap_buf_init(&path);
+    heap_buf_init(&data);
+    ExecStatus st = STATUS_OK;
+    bool is_custom = custom_path.len > 0;
+    ByteSlice target = custom_path;
+    if (!is_custom) {
+        st = fs_default_rc_path(&path);
+        if (st == STATUS_ERR_NOT_FOUND) {
+            st = STATUS_OK;
+            goto cleanup;
+        }
+        if (st != STATUS_OK) {
+            goto cleanup;
+        }
+        target = slice_from_parts(path.data, path.len);
+    }
+    st = fs_read_file(scratch, target, &data);
+    if (st == STATUS_ERR_NOT_FOUND && !is_custom) {
+        st = STATUS_OK;
+        goto cleanup;
+    }
+    if (st != STATUS_OK) {
+        if (is_custom) {
+            ws_set_message(ws, "failed to load rc file");
+        }
+        goto cleanup;
+    }
+    st = ex_source_text(ws, scratch, slice_from_parts(data.data, data.len));
+
+cleanup:
+    heap_buf_destroy(&data);
+    heap_buf_destroy(&path);
+    return st;
+}
+
+static void reset_completion(Workspace* ws) {
+    ws->prompt.completing = false;
+    ws->prompt.seed.len = 0;
+    ws->prompt.match_idx = 0;
+}
+
+[[nodiscard]] ExecStatus ex_prompt_open(Workspace* ws) {
+    assert(ws != nullptr);
+    ws_reset_command_state(ws);
+    ws->prompt.text.len = 0;
+    ws->prompt.cursor = 0;
+    reset_completion(ws);
+    ws->mode = MODE_COMMAND;
+    ws_set_reserved_rows(ws, 1);
+    return STATUS_OK;
+}
+
+void ex_prompt_cancel(Workspace* ws) {
+    assert(ws != nullptr);
+    ws->prompt.text.len = 0;
+    ws->prompt.cursor = 0;
+    reset_completion(ws);
+    ws->mode = MODE_NORMAL;
+    ws_set_reserved_rows(ws, 0);
+}
+
+typedef struct {
+    ByteSlice* items;
+    uint32_t count;
+    uint32_t cap;
+} CandList;
+
+static ExecStatus cand_push_copy(CandList* list, Arena* arena, ByteSlice text) {
+    if (list->count >= list->cap) {
+        return STATUS_OK;
+    }
+    ByteSlice copy = slice_empty();
+    ExecStatus st = arena_copy_slice(arena, text, &copy);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    list->items[list->count] = copy;
+    list->count += 1U;
+    return STATUS_OK;
+}
+
+static ExecStatus cand_push_joined(
+    CandList* list,
+    Arena* arena,
+    ByteSlice a,
+    ByteSlice b,
+    ByteSlice c
+) {
+    if (list->count >= list->cap) {
+        return STATUS_OK;
+    }
+    uint64_t total = a.len + b.len + c.len;
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(arena, total > 0 ? total : 1U, 1, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint8_t* dst = raw;
+    if (a.len > 0) {
+        core_memcpy(dst, a.ptr, a.len);
+    }
+    if (b.len > 0) {
+        core_memcpy(dst + a.len, b.ptr, b.len);
+    }
+    if (c.len > 0) {
+        core_memcpy(dst + a.len + b.len, c.ptr, c.len);
+    }
+    list->items[list->count] = slice_from_parts(dst, total);
+    list->count += 1U;
+    return STATUS_OK;
+}
+
+static int32_t cmp_slice(ByteSlice a, ByteSlice b) {
+    uint64_t min_len = min_u64(a.len, b.len);
+    for (uint64_t i = 0; i < min_len; i += 1U) {
+        if (a.ptr[i] != b.ptr[i]) {
+            return a.ptr[i] < b.ptr[i] ? -1 : 1;
+        }
+    }
+    if (a.len == b.len) {
+        return 0;
+    }
+    return a.len < b.len ? -1 : 1;
+}
+
+static void sift_down_slice(ByteSlice* items, uint32_t start, uint32_t end) {
+    uint32_t root = start;
+    while (root * 2U + 1U < end) {
+        uint32_t child = root * 2U + 1U;
+        if (child + 1U < end && cmp_slice(items[child], items[child + 1U]) < 0) {
+            child += 1U;
+        }
+        if (cmp_slice(items[root], items[child]) >= 0) {
+            return;
+        }
+        ByteSlice tmp = items[root];
+        items[root] = items[child];
+        items[child] = tmp;
+        root = child;
+    }
+}
+
+static void sort_slices(ByteSlice* items, uint32_t count) {
+    if (count < 2U) {
+        return;
+    }
+    for (uint32_t start = count / 2U; start > 0; start -= 1U) {
+        sift_down_slice(items, start - 1U, count);
+    }
+    for (uint32_t end = count; end > 1U; end -= 1U) {
+        ByteSlice tmp = items[0];
+        items[0] = items[end - 1U];
+        items[end - 1U] = tmp;
+        sift_down_slice(items, 0, end - 1U);
+    }
+}
+
+static ExecStatus complete_paths(CandList* list, Arena* frame, ByteSlice prefix) {
+    uint64_t last_slash = UINT64_MAX;
+    for (uint64_t i = prefix.len; i > 0; i -= 1U) {
+        if (prefix.ptr[i - 1U] == '/') {
+            last_slash = i - 1U;
+            break;
+        }
+    }
+    ByteSlice dir_part = slice_empty();
+    ByteSlice dir_to_open = slice_from_cstr(".");
+    ByteSlice name_prefix = prefix;
+    if (last_slash != UINT64_MAX) {
+        dir_part = slice_sub(prefix, 0, last_slash + 1U);
+        dir_to_open = last_slash == 0 ? slice_from_cstr("/") : slice_sub(prefix, 0, last_slash);
+        name_prefix = slice_drop(prefix, last_slash + 1U);
+    }
+    HeapBuf names = { 0 };
+    HeapBuf entries = { 0 };
+    heap_buf_init(&names);
+    heap_buf_init(&entries);
+    ExecStatus st = fs_list_dir(frame, dir_to_open, &names, &entries);
+    if (st == STATUS_OK) {
+        uint64_t count = entries.len / (uint64_t)sizeof(FsDirEntry);
+        const FsDirEntry* recs = (const FsDirEntry*)entries.data;
+        for (uint64_t i = 0; i < count; i += 1U) {
+            ByteSlice name = slice_from_parts(names.data + recs[i].name_off, recs[i].name_len);
+            if (slice_starts_with(name, name_prefix)) {
+                ByteSlice suffix = recs[i].is_dir ? slice_from_cstr("/") : slice_empty();
+                st = cand_push_joined(list, frame, dir_part, name, suffix);
+                if (st != STATUS_OK) {
+                    break;
+                }
+            }
+        }
+    } else if (st != STATUS_ERR_OOM) {
+        st = STATUS_OK;
+    }
+    heap_buf_destroy(&entries);
+    heap_buf_destroy(&names);
+    return st;
+}
+
+static ExecStatus complete_buffers(
+    const Workspace* ws,
+    CandList* list,
+    Arena* frame,
+    ByteSlice prefix
+) {
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        const BufferSlot* slot = ws_buffer_const(ws, id);
+        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        if (fp.len > 0) {
+            if (slice_starts_with(fp, prefix) || slice_starts_with(path_basename(fp), prefix)) {
+                ExecStatus st = cand_push_copy(list, frame, fp);
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        } else {
+            uint8_t digits[16];
+            uint32_t dlen = 0;
+            uint32_t v = id.raw;
+            do {
+                digits[dlen] = u8_from_u32('0' + v % 10U);
+                dlen += 1U;
+                v /= 10U;
+            } while (v > 0);
+            uint8_t rev[16];
+            for (uint32_t i = 0; i < dlen; i += 1U) {
+                rev[i] = digits[dlen - 1U - i];
+            }
+            ByteSlice num_s = slice_from_parts(rev, dlen);
+            if (slice_starts_with(num_s, prefix)) {
+                ExecStatus st = cand_push_copy(list, frame, num_s);
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus gather_candidates(
+    const Workspace* ws,
+    Arena* frame,
+    ByteSlice seed,
+    uint64_t* out_token_start,
+    CandList* list
+) {
+    uint64_t pos = 0;
+    while (pos < seed.len && is_space_byte(seed.ptr[pos])) {
+        pos += 1U;
+    }
+    if (pos < seed.len && seed.ptr[pos] == ':') {
+        pos += 1U;
+        while (pos < seed.len && is_space_byte(seed.ptr[pos])) {
+            pos += 1U;
+        }
+    }
+
+    ByteSlice tokens[4] = { 0 };
+    uint32_t tok_count = 0;
+    uint64_t last_start = pos;
+    bool trailing_space = pos >= seed.len;
+
+    while (pos < seed.len) {
+        while (pos < seed.len && is_space_byte(seed.ptr[pos])) {
+            pos += 1U;
+        }
+        if (pos >= seed.len) {
+            trailing_space = true;
+            break;
+        }
+        trailing_space = false;
+        uint64_t t_start = pos;
+        while (pos < seed.len && !is_space_byte(seed.ptr[pos])) {
+            pos += 1U;
+        }
+        last_start = t_start;
+        if (tok_count < 4U) {
+            tokens[tok_count] = slice_sub(seed, t_start, pos);
+            tok_count += 1U;
+        }
+    }
+
+    uint32_t token_idx = 0;
+    ByteSlice prefix = slice_empty();
+    if (trailing_space) {
+        token_idx = tok_count;
+        *out_token_start = seed.len;
+    } else {
+        token_idx = tok_count > 0 ? tok_count - 1U : 0;
+        prefix = tok_count > 0 ? tokens[tok_count - 1U] : slice_empty();
+        *out_token_start = last_start;
+    }
+
+    if (token_idx == 0) {
+        for (uint32_t i = 0; i < COMMAND_NAME_COUNT; i += 1U) {
+            ByteSlice name = slice_from_cstr(COMMAND_NAMES[i]);
+            if (slice_starts_with(name, prefix)) {
+                ExecStatus st = cand_push_copy(list, frame, name);
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+        return STATUS_OK;
+    }
+
+    ByteSlice cmd = tokens[0];
+    if (cmd.len > 0 && cmd.ptr[cmd.len - 1U] == '!') {
+        cmd = slice_take(cmd, cmd.len - 1U);
+    }
+
+    if (token_idx == 1U
+        && (slice_eq(cmd, slice_from_cstr("e")) || slice_eq(cmd, slice_from_cstr("edit"))
+            || slice_eq(cmd, slice_from_cstr("w")) || slice_eq(cmd, slice_from_cstr("write"))
+            || slice_eq(cmd, slice_from_cstr("vs")) || slice_eq(cmd, slice_from_cstr("vsplit"))
+            || slice_eq(cmd, slice_from_cstr("sp")) || slice_eq(cmd, slice_from_cstr("split")))) {
+        return complete_paths(list, frame, prefix);
+    }
+
+    if (token_idx == 1U
+        && (slice_eq(cmd, slice_from_cstr("b")) || slice_eq(cmd, slice_from_cstr("buffer"))
+            || slice_eq(cmd, slice_from_cstr("bd")) || slice_eq(cmd, slice_from_cstr("bdelete")))) {
+        return complete_buffers(ws, list, frame, prefix);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("set"))) {
+        if (token_idx == 1U) {
+            for (uint32_t i = 0; i < SET_OPTION_COUNT; i += 1U) {
+                ByteSlice name = slice_from_cstr(SET_OPTIONS[i]);
+                if (slice_starts_with(name, prefix)) {
+                    ExecStatus st = cand_push_copy(list, frame, name);
+                    if (st != STATUS_OK) {
+                        return st;
+                    }
+                }
+            }
+            return STATUS_OK;
+        }
+        if (token_idx == 2U && tok_count >= 2U) {
+            ByteSlice opt = tokens[1];
+            if (slice_eq(opt, slice_from_cstr("expandtab"))
+                || slice_eq(opt, slice_from_cstr("wrap"))
+                || slice_eq(opt, slice_from_cstr("wordwrap"))
+                || slice_eq(opt, slice_from_cstr("number"))
+                || slice_eq(opt, slice_from_cstr("relativenumber"))) {
+                static const char* const BOOLS[] = { "false", "true" };
+                for (uint32_t i = 0; i < 2U; i += 1U) {
+                    ByteSlice v = slice_from_cstr(BOOLS[i]);
+                    if (slice_starts_with(v, prefix)) {
+                        ExecStatus st = cand_push_copy(list, frame, v);
+                        if (st != STATUS_OK) {
+                            return st;
+                        }
+                    }
+                }
+            } else if (slice_eq(opt, slice_from_cstr("width_mode"))) {
+                static const char* const MODES[] = { "legacy", "unicode" };
+                for (uint32_t i = 0; i < 2U; i += 1U) {
+                    ByteSlice v = slice_from_cstr(MODES[i]);
+                    if (slice_starts_with(v, prefix)) {
+                        ExecStatus st = cand_push_copy(list, frame, v);
+                        if (st != STATUS_OK) {
+                            return st;
+                        }
+                    }
+                }
+            } else if (slice_eq(opt, slice_from_cstr("undolimit"))) {
+                ByteSlice v = slice_from_cstr("unlimited");
+                if (slice_starts_with(v, prefix)) {
+                    return cand_push_copy(list, frame, v);
+                }
+            }
+        }
+        return STATUS_OK;
+    }
+
+    if (token_idx == 1U
+        && (slice_eq(cmd, slice_from_cstr("map")) || slice_eq(cmd, slice_from_cstr("unmap")))) {
+        uint32_t count = keymap_id_count();
+        for (uint32_t i = 0; i < count; i += 1U) {
+            ByteSlice name = keymap_id_name(i);
+            if (slice_starts_with(name, prefix)) {
+                ExecStatus st = cand_push_copy(list, frame, name);
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+        return STATUS_OK;
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("palette"))) {
+        if (token_idx == 1U) {
+            uint32_t scount = theme_slot_count();
+            for (uint32_t i = 0; i < scount; i += 1U) {
+                ByteSlice name = theme_slot_name(i);
+                if (slice_starts_with(name, prefix)) {
+                    ExecStatus st = cand_push_copy(list, frame, name);
+                    if (st != STATUS_OK) {
+                        return st;
+                    }
+                }
+            }
+            uint32_t pcount = theme_preset_count();
+            for (uint32_t i = 0; i < pcount; i += 1U) {
+                ByteSlice name = theme_preset_name(i);
+                if (slice_starts_with(name, prefix)) {
+                    ExecStatus st = cand_push_copy(list, frame, name);
+                    if (st != STATUS_OK) {
+                        return st;
+                    }
+                }
+            }
+            sort_slices(list->items, list->count);
+            return STATUS_OK;
+        }
+        if (token_idx == 2U) {
+            ByteSlice def = slice_from_cstr("default");
+            if (slice_starts_with(def, prefix)) {
+                return cand_push_copy(list, frame, def);
+            }
+        }
+        return STATUS_OK;
+    }
+
+    if (token_idx == 1U && slice_eq(cmd, slice_from_cstr("theme"))) {
+        uint32_t pcount = theme_preset_count();
+        for (uint32_t i = 0; i < pcount; i += 1U) {
+            ByteSlice name = theme_preset_name(i);
+            if (slice_starts_with(name, prefix)) {
+                ExecStatus st = cand_push_copy(list, frame, name);
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+        return STATUS_OK;
+    }
+
+    return STATUS_OK;
+}
+
+static ExecStatus prompt_complete(Workspace* ws, Arena* frame, bool backward) {
+    bool was_completing = ws->prompt.completing;
+    if (!was_completing) {
+        ws->prompt.seed.len = 0;
+        if (ws->prompt.cursor > 0) {
+            ExecStatus st = heap_buf_append(
+                &ws->prompt.seed, ws->prompt.text.data, ws->prompt.cursor
+            );
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+        ws->prompt.match_idx = 0;
+    }
+
+    ArenaMark mark = arena_mark(frame);
+    constexpr uint32_t CAND_CAP = 512;
+    void* raw_cands = nullptr;
+    ExecStatus st = arena_alloc(frame, CAND_CAP * (uint64_t)sizeof(ByteSlice), 8, &raw_cands);
+    if (st != STATUS_OK) {
+        arena_rewind(frame, mark);
+        return st;
+    }
+    CandList list = { .items = raw_cands, .count = 0, .cap = CAND_CAP };
+    uint64_t token_start = 0;
+    ByteSlice seed = slice_from_parts(ws->prompt.seed.data, ws->prompt.seed.len);
+    st = gather_candidates(ws, frame, seed, &token_start, &list);
+    if (st != STATUS_OK || list.count == 0) {
+        if (!was_completing) {
+            reset_completion(ws);
+        }
+        arena_rewind(frame, mark);
+        return st;
+    }
+
+    uint32_t next_idx = 0;
+    if (!was_completing) {
+        next_idx = backward ? list.count - 1U : 0;
+    } else if (backward) {
+        next_idx = (ws->prompt.match_idx % list.count + list.count - 1U) % list.count;
+    } else {
+        next_idx = (ws->prompt.match_idx + 1U) % list.count;
+    }
+    ws->prompt.match_idx = next_idx;
+    ws->prompt.completing = true;
+
+    ByteSlice chosen = list.items[next_idx];
+    uint64_t tail_len = ws->prompt.text.len - ws->prompt.cursor;
+    ByteSlice tail = slice_empty();
+    if (tail_len > 0) {
+        st = arena_copy_slice(
+            frame,
+            slice_from_parts(ws->prompt.text.data + ws->prompt.cursor, tail_len),
+            &tail
+        );
+        if (st != STATUS_OK) {
+            arena_rewind(frame, mark);
+            return st;
+        }
+    }
+
+    ws->prompt.text.len = token_start;
+    if (chosen.len > 0) {
+        st = heap_buf_append(&ws->prompt.text, chosen.ptr, chosen.len);
+        if (st != STATUS_OK) {
+            arena_rewind(frame, mark);
+            return st;
+        }
+    }
+    uint32_t new_cursor = u32_from_u64(ws->prompt.text.len);
+    if (tail.len > 0) {
+        st = heap_buf_append(&ws->prompt.text, tail.ptr, tail.len);
+        if (st != STATUS_OK) {
+            arena_rewind(frame, mark);
+            return st;
+        }
+    }
+    ws->prompt.cursor = new_cursor;
+    arena_rewind(frame, mark);
+    return STATUS_OK;
+}
+
+static bool is_prompt_text_key(const KeyChord* chord) {
+    constexpr uint8_t BLOCKING_MODS = KEY_MOD_CTRL | KEY_MOD_ALT | KEY_MOD_SUPER;
+    if (chord->code != KEY_CODEPOINT || (chord->mods & BLOCKING_MODS) != 0) {
+        return false;
+    }
+    uint32_t cp = chord->codepoint;
+    return cp >= 0x20U && !(cp >= 0x7FU && cp <= 0x9FU) && !(cp >= 0xD800U && cp <= 0xDFFFU)
+        && cp <= MAX_SCALAR;
+}
+
+static ExecStatus prompt_insert(Workspace* ws, ByteSlice bytes) {
+    uint64_t old_len = ws->prompt.text.len;
+    uint32_t cur = ws->prompt.cursor;
+    ExecStatus st = heap_buf_resize(&ws->prompt.text, old_len + bytes.len);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (cur < old_len) {
+        core_memmove(
+            ws->prompt.text.data + cur + bytes.len,
+            ws->prompt.text.data + cur,
+            old_len - cur
+        );
+    }
+    core_memcpy(ws->prompt.text.data + cur, bytes.ptr, bytes.len);
+    ws->prompt.cursor = u32_from_u64((uint64_t)cur + bytes.len);
+    return STATUS_OK;
+}
+
+static void prompt_erase_span(Workspace* ws, uint32_t start, uint32_t end) {
+    assert(start <= end && end <= ws->prompt.text.len);
+    uint64_t len = ws->prompt.text.len;
+    if (end < len) {
+        core_memmove(ws->prompt.text.data + start, ws->prompt.text.data + end, len - end);
+    }
+    ws->prompt.text.len -= (uint64_t)(end - start);
+    ws->prompt.cursor = start;
+}
+
+[[nodiscard]] ExecStatus ex_prompt_handle_key(
+    Workspace* ws,
+    Arena* frame,
+    const InputEvent* ev
+) {
+    assert(ws != nullptr);
+    assert(frame != nullptr);
+    assert(ev != nullptr);
+    if (ev->kind != INPUT_EVENT_KEY) {
+        return STATUS_OK;
+    }
+
+    KeyChord chord = keymap_chord_from_event(ev);
+    if (chord.code == KEY_TAB && (chord.mods == 0 || chord.mods == KEY_MOD_SHIFT)) {
+        return prompt_complete(ws, frame, (chord.mods & KEY_MOD_SHIFT) != 0);
+    }
+    reset_completion(ws);
+
+    if (chord.code == KEY_ESC
+        || (chord.code == KEY_CODEPOINT && chord.mods == KEY_MOD_CTRL && chord.codepoint == 'c')) {
+        ex_prompt_cancel(ws);
+        return STATUS_OK;
+    }
+
+    if (chord.code == KEY_ENTER) {
+        ByteSlice cmd = slice_empty();
+        if (ws->prompt.text.len > 0) {
+            ExecStatus st = arena_copy_slice(
+                frame,
+                slice_from_parts(ws->prompt.text.data, ws->prompt.text.len),
+                &cmd
+            );
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+        ex_prompt_cancel(ws);
+        if (cmd.len == 0) {
+            return STATUS_OK;
+        }
+        ExecStatus st = ex_exec_line(ws, frame, cmd);
+        return st == STATUS_ERR_OOM ? st : STATUS_OK;
+    }
+
+    ByteSlice text = slice_from_parts(ws->prompt.text.data, ws->prompt.text.len);
+    uint32_t cur = ws->prompt.cursor;
+
+    if (chord.code == KEY_BACKSPACE
+        || (chord.code == KEY_CODEPOINT && chord.mods == KEY_MOD_CTRL && chord.codepoint == 'h')) {
+        if (cur > 0) {
+            uint32_t prev = u32_from_u64(grapheme_prev_break(text, cur));
+            prompt_erase_span(ws, prev, cur);
+        }
+        return STATUS_OK;
+    }
+
+    if (chord.code == KEY_DELETE) {
+        if (cur < text.len) {
+            uint32_t next = u32_from_u64(grapheme_next_break(text, cur));
+            prompt_erase_span(ws, cur, next);
+        }
+        return STATUS_OK;
+    }
+
+    if (chord.code == KEY_LEFT) {
+        if (cur > 0) {
+            ws->prompt.cursor = u32_from_u64(grapheme_prev_break(text, cur));
+        }
+        return STATUS_OK;
+    }
+
+    if (chord.code == KEY_RIGHT) {
+        if (cur < text.len) {
+            ws->prompt.cursor = u32_from_u64(grapheme_next_break(text, cur));
+        }
+        return STATUS_OK;
+    }
+
+    if (chord.code == KEY_HOME
+        || (chord.code == KEY_CODEPOINT && chord.mods == KEY_MOD_CTRL && chord.codepoint == 'a')) {
+        ws->prompt.cursor = 0;
+        return STATUS_OK;
+    }
+
+    if (chord.code == KEY_END
+        || (chord.code == KEY_CODEPOINT && chord.mods == KEY_MOD_CTRL && chord.codepoint == 'e')) {
+        ws->prompt.cursor = u32_from_u64(text.len);
+        return STATUS_OK;
+    }
+
+    if (chord.code == KEY_CODEPOINT && chord.mods == KEY_MOD_CTRL && chord.codepoint == 'u') {
+        if (cur > 0) {
+            prompt_erase_span(ws, 0, cur);
+        }
+        return STATUS_OK;
+    }
+
+    if (chord.code == KEY_CODEPOINT && chord.mods == KEY_MOD_CTRL && chord.codepoint == 'w') {
+        uint32_t start = cur;
+        while (start > 0 && is_space_byte(text.ptr[start - 1U])) {
+            start -= 1U;
+        }
+        while (start > 0 && !is_space_byte(text.ptr[start - 1U])) {
+            start -= 1U;
+        }
+        if (start < cur) {
+            prompt_erase_span(ws, start, cur);
+        }
+        return STATUS_OK;
+    }
+
+    if (is_prompt_text_key(&chord)) {
+        uint8_t bytes[4];
+        uint8_t n = utf8_encode(chord.codepoint, bytes);
+        return prompt_insert(ws, slice_from_parts(bytes, n));
+    }
+
+    return STATUS_OK;
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/mem.h"
+#include "core/slice.h"
 #include "core/types.h"
 #include "term/input.h"
 
@@ -8,6 +9,7 @@
 
 typedef enum : uint8_t {
     KEYMAP_NORMAL = 0,
+    KEYMAP_SELECT,
     KEYMAP_GOTO,
     KEYMAP_MATCH,
     KEYMAP_SPACE,
@@ -92,6 +94,8 @@ typedef enum : uint8_t {
     ACT_SAVE,
     ACT_QUIT,
     ACT_TOGGLE_WRAP,
+    ACT_ENTER_COMMAND,
+    ACT_EX_COMMAND,
 } Action;
 
 typedef struct {
@@ -104,11 +108,19 @@ typedef struct {
     KeymapId map;
     KeyChord chord;
     Action action;
+    uint32_t cmd_off;
+    uint32_t cmd_len;
 } KeyBinding;
 
 typedef struct {
     HeapBuf bindings;
+    HeapBuf cmd_pool;
 } Keymap;
+
+typedef struct {
+    Action action;
+    ByteSlice command;
+} KeyLookupResult;
 
 /*
  * Drops Shift from printable codepoint keys (the codepoint already carries the case) and folds
@@ -119,6 +131,24 @@ KeyChord keymap_chord_from_event(const InputEvent* ev);
 [[nodiscard]] ExecStatus keymap_init_default(Keymap* km);
 void keymap_destroy(Keymap* km);
 [[nodiscard]] ExecStatus keymap_bind(Keymap* km, KeymapId map, KeyChord chord, Action action);
+[[nodiscard]] ExecStatus keymap_bind_command(
+    Keymap* km,
+    KeymapId map,
+    KeyChord chord,
+    ByteSlice command
+);
 bool keymap_unbind(Keymap* km, KeymapId map, KeyChord chord);
 Action keymap_lookup(const Keymap* km, KeymapId map, KeyChord chord);
+KeyLookupResult keymap_lookup_binding(const Keymap* km, KeymapId map, KeyChord chord);
 uint64_t keymap_count(const Keymap* km);
+
+bool keymap_id_from_name(ByteSlice name, KeymapId* out);
+uint32_t keymap_id_count(void);
+ByteSlice keymap_id_name(uint32_t index);
+bool keymap_action_from_name(ByteSlice name, Action* out);
+bool keymap_parse_lhs(
+    KeymapId base_map,
+    ByteSlice spec,
+    KeymapId* out_map,
+    KeyChord* out_chord
+);

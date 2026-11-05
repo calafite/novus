@@ -8,6 +8,7 @@
 #include "core/types.h"
 #include "editor/command.h"
 #include "editor/edit_ops.h"
+#include "editor/ex.h"
 #include "editor/insert.h"
 #include "editor/keymap.h"
 #include "editor/registers.h"
@@ -70,7 +71,16 @@ ViewRect editor_view_rect(const EditCtx* ed) {
 }
 
 LayoutEnv editor_layout_env(EditCtx* ed) {
-    return layout_env_make(&ed->view->cache, ed->buf, &ed->view->cfg, editor_view_rect(ed));
+    LayoutEnv env = layout_env_make(
+        &ed->view->cache, ed->buf, &ed->view->cfg, editor_view_rect(ed)
+    );
+    const Theme* theme = &ed->ws->theme;
+    env.fg = theme->fg;
+    env.bg = theme->bg;
+    env.gutter_fg = theme->gutter_fg;
+    env.gutter_bg = theme->gutter_bg;
+    env.gutter_active_fg = theme->gutter_active_fg;
+    return env;
 }
 
 static void toggle_wrap(EditCtx* ed) {
@@ -204,6 +214,9 @@ static ExecStatus action_escape(EditCtx* ed) {
     case MODE_SELECT:
         ed->ws->mode = MODE_NORMAL;
         return STATUS_OK;
+    case MODE_COMMAND:
+        ex_prompt_cancel(ed->ws);
+        return STATUS_OK;
     case MODE_NORMAL:
         return STATUS_OK;
     }
@@ -263,8 +276,8 @@ static KeymapId keymap_for_pending(PendingKind kind) {
     return TABLE[kind - PENDING_GOTO];
 }
 
-static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
-    switch (action) {
+static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d) {
+    switch (res.action) {
     case ACT_NONE:
         return STATUS_OK;
     case ACT_MOVE_LEFT:
@@ -306,7 +319,7 @@ static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
     case ACT_PREFIX_SPACE:
     case ACT_PREFIX_WINDOW:
     case ACT_SELECT_REGISTER:
-        set_pending(ed, pending_for_action(action), d->key);
+        set_pending(ed, pending_for_action(res.action), d->key);
         return STATUS_OK;
     case ACT_SELECT_LINE:
         return action_motion(ed, MOTION_SELECT_LINE);
@@ -406,6 +419,21 @@ static ExecStatus run_action(EditCtx* ed, Action action, const Dispatch* d) {
     case ACT_TOGGLE_WRAP:
         toggle_wrap(ed);
         return STATUS_OK;
+    case ACT_ENTER_COMMAND: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return ex_prompt_open(ed->ws);
+    }
+    case ACT_EX_COMMAND: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        st = ex_exec_line(ed->ws, d->frame, res.command);
+        return st == STATUS_ERR_OOM ? st : STATUS_OK;
+    }
     }
     return STATUS_OK;
 }
@@ -421,9 +449,9 @@ static bool is_scalar_text(uint32_t cp) {
 }
 
 static ExecStatus insert_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
-    Action action = keymap_lookup(&ed->ws->keymap, KEYMAP_INSERT, *chord);
-    if (action != ACT_NONE) {
-        return run_action(ed, action, d);
+    KeyLookupResult res = keymap_lookup_binding(&ed->ws->keymap, KEYMAP_INSERT, *chord);
+    if (res.action != ACT_NONE) {
+        return run_action(ed, res, d);
     }
     if (!is_text_key(chord) || !is_scalar_text(chord->codepoint)) {
         return STATUS_OK;
@@ -440,9 +468,15 @@ static ExecStatus base_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
         ed->ws->count = min_u32(next, EDITOR_COUNT_MAX);
         return STATUS_OK;
     }
-    Action action = keymap_lookup(&ed->ws->keymap, KEYMAP_NORMAL, *chord);
+    KeyLookupResult res = { 0 };
+    if (ed->ws->mode == MODE_SELECT) {
+        res = keymap_lookup_binding(&ed->ws->keymap, KEYMAP_SELECT, *chord);
+    }
+    if (res.action == ACT_NONE) {
+        res = keymap_lookup_binding(&ed->ws->keymap, KEYMAP_NORMAL, *chord);
+    }
     d->key = chord->codepoint;
-    ExecStatus st = run_action(ed, action, d);
+    ExecStatus st = run_action(ed, res, d);
     if (ed->ws->pending == PENDING_NONE) {
         ws_reset_command_state(ed->ws);
     }
@@ -450,10 +484,10 @@ static ExecStatus base_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
 }
 
 static ExecStatus prefix_key(EditCtx* ed, KeymapId map, const KeyChord* chord, Dispatch* d) {
-    Action action = keymap_lookup(&ed->ws->keymap, map, *chord);
+    KeyLookupResult res = keymap_lookup_binding(&ed->ws->keymap, map, *chord);
     ed->ws->pending = PENDING_NONE;
     d->key = chord->codepoint;
-    ExecStatus st = run_action(ed, action, d);
+    ExecStatus st = run_action(ed, res, d);
     if (ed->ws->pending == PENDING_NONE) {
         ws_reset_command_state(ed->ws);
     }
@@ -593,6 +627,9 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
     ws->quit_armed = false;
     ws->save_armed = false;
     ws->message_len = 0;
+    if (ws->mode == MODE_COMMAND) {
+        return ex_prompt_handle_key(ws, frame, ev);
+    }
     KeyChord chord = keymap_chord_from_event(ev);
     ExecStatus st = dispatch_key(ed, &chord, &d);
     if (st == STATUS_OK && ws->pending != PENDING_NONE) {

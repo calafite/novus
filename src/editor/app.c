@@ -8,6 +8,7 @@
 #include "core/tty.h"
 #include "core/types.h"
 #include "editor/editor.h"
+#include "editor/ex.h"
 #include "editor/render.h"
 #include "term/grid.h"
 #include "term/input.h"
@@ -172,7 +173,12 @@ static ExecStatus event_loop(App* app) {
     return st;
 }
 
-[[nodiscard]] ExecStatus app_run(const ByteSlice* paths, uint32_t count) {
+[[nodiscard]] ExecStatus app_run_with_config(
+    const ByteSlice* paths,
+    uint32_t count,
+    ByteSlice rc_path,
+    bool skip_rc
+) {
     ByteSlice first = count > 0 ? paths[0] : slice_empty();
     App app = { 0 };
     bool editor_ready = false;
@@ -194,6 +200,14 @@ static ExecStatus event_loop(App* app) {
     editor_ready = true;
     arena_reset(&app.frame);
 
+    st = ex_load_rc(&app.ws, &app.frame, rc_path, skip_rc);
+    if (st == STATUS_ERR_OOM
+        || (rc_path.len > 0 && (st == STATUS_ERR_NOT_FOUND || st == STATUS_ERR_IO))) {
+        goto cleanup;
+    }
+    st = STATUS_OK;
+    arena_reset(&app.frame);
+
     st = tty_open(&app.tty);
     if (st != STATUS_OK) {
         goto cleanup;
@@ -205,7 +219,9 @@ static ExecStatus event_loop(App* app) {
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    ws_set_width_mode(&app.ws, app.tty.width_mode);
+    if (!app.ws.options.width_mode_overridden) {
+        ws_set_width_mode(&app.ws, app.tty.width_mode);
+    }
     ws_resize(&app.ws, app.tty.rows, app.tty.cols);
 
     st = composer_init(&app.comp, app.tty.rows, app.tty.cols);
@@ -232,4 +248,8 @@ cleanup:
     input_parser_destroy(&app.parser);
     arena_destroy(&app.frame);
     return st;
+}
+
+[[nodiscard]] ExecStatus app_run(const ByteSlice* paths, uint32_t count) {
+    return app_run_with_config(paths, count, slice_empty(), false);
 }

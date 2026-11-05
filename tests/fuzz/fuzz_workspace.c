@@ -141,10 +141,10 @@ static void resize_grid(Fx* fx, uint16_t rows, uint16_t cols) {
 
 static void leave_insert(Fx* fx) {
     keys(fx, "<Esc>");
-    if (fx->ws.mode == MODE_INSERT) {
+    if (fx->ws.mode == MODE_INSERT || fx->ws.mode == MODE_COMMAND) {
         keys(fx, "<Esc>");
     }
-    TEST_ASSERT(fx->ws.mode != MODE_INSERT);
+    TEST_ASSERT(fx->ws.mode != MODE_INSERT && fx->ws.mode != MODE_COMMAND);
     keys(fx, "<Esc>");
 }
 
@@ -169,7 +169,7 @@ static void pick_focus(Fx* fx, uint64_t* rng) {
 static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
     Workspace* ws = &fx->ws;
     uint64_t roll = rng_range(rng, 100);
-    bool inserting = ws->mode == MODE_INSERT;
+    bool inserting = ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND;
     if (roll < 7 && !inserting) {
         if (ws_view_count(ws) < MAX_VIEWS) {
             keys(fx, SPLIT_TOKENS[rng_range(rng, SPLIT_TOKEN_COUNT)]);

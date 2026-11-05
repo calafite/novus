@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 constexpr uint64_t ARGS_MIN_BLOCK = 4096;
 
@@ -36,8 +37,8 @@ int main(int argc, char** argv) {
         fputs("novus: stdin and stdout must be a terminal\n", stderr);
         return 1;
     }
-    uint32_t count = argc > 1 ? (uint32_t)(argc - 1) : 0U;
-    uint64_t bytes = (uint64_t)count * (uint64_t)sizeof(ByteSlice);
+    uint32_t max_paths = argc > 1 ? (uint32_t)(argc - 1) : 0U;
+    uint64_t bytes = (uint64_t)max_paths * (uint64_t)sizeof(ByteSlice);
     Arena args = { 0 };
     void* raw = nullptr;
     if (arena_init(&args, ARGS_MIN_BLOCK + bytes) != STATUS_OK
@@ -47,10 +48,35 @@ int main(int argc, char** argv) {
         return 1;
     }
     ByteSlice* paths = raw;
-    for (uint32_t i = 0; i < count; i += 1U) {
-        paths[i] = slice_from_cstr(argv[i + 1U]);
+    uint32_t path_count = 0;
+    ByteSlice rc_path = slice_empty();
+    bool skip_rc = false;
+    bool end_of_flags = false;
+    for (int i = 1; i < argc; i += 1) {
+        if (!end_of_flags && strcmp(argv[i], "--") == 0) {
+            end_of_flags = true;
+            continue;
+        }
+        if (!end_of_flags && strcmp(argv[i], "-u") == 0) {
+            if (i + 1 >= argc) {
+                arena_destroy(&args);
+                fputs("novus: -u requires an argument\n", stderr);
+                return 1;
+            }
+            i += 1;
+            if (strcmp(argv[i], "NONE") == 0) {
+                skip_rc = true;
+                rc_path = slice_empty();
+            } else {
+                skip_rc = false;
+                rc_path = slice_from_cstr(argv[i]);
+            }
+            continue;
+        }
+        paths[path_count] = slice_from_cstr(argv[i]);
+        path_count += 1U;
     }
-    ExecStatus st = app_run(paths, count);
+    ExecStatus st = app_run_with_config(paths, path_count, rc_path, skip_rc);
     arena_destroy(&args);
     if (st != STATUS_OK) {
         fprintf(stderr, "novus: %s\n", status_text(st));

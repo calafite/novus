@@ -32,6 +32,7 @@ typedef enum : uint8_t {
     MODE_NORMAL = 0,
     MODE_SELECT,
     MODE_INSERT,
+    MODE_COMMAND,
 } EditorMode;
 
 typedef enum : uint8_t {
@@ -149,8 +150,18 @@ typedef enum : uint8_t {
 
 typedef struct {
     LayoutConfig layout;
+    uint32_t undo_limit;
     bool expandtab;
+    bool width_mode_overridden;
 } WsOptions;
+
+typedef struct {
+    HeapBuf text;
+    uint32_t cursor;
+    HeapBuf seed;
+    uint32_t match_idx;
+    bool completing;
+} CommandPrompt;
 
 /*
  * Owns every buffer, view and split node in 32-bit slab pools; ids stay valid until the object
@@ -173,6 +184,7 @@ typedef struct {
     ChangeSet changes;
     HeapBuf output;
     HeapBuf scratch_buf;
+    CommandPrompt prompt;
     EditorMode mode;
     PendingKind pending;
     RegId reg;
@@ -215,6 +227,7 @@ void ws_destroy(Workspace* ws);
 void ws_resize(Workspace* ws, uint16_t rows, uint16_t cols);
 void ws_set_reserved_rows(Workspace* ws, uint16_t reserved_rows);
 void ws_set_width_mode(Workspace* ws, WidthMode mode);
+void ws_override_width_mode(Workspace* ws, WidthMode mode);
 
 void ws_relayout(Workspace* ws);
 
@@ -271,6 +284,12 @@ uint32_t ws_dirty_count(const Workspace* ws);
     BufferId id,
     Arena* scratch,
     ByteSlice override_path,
+    bool force
+);
+[[nodiscard]] ExecStatus ws_reload_buffer(
+    Workspace* ws,
+    BufferId id,
+    Arena* scratch,
     bool force
 );
 

@@ -35,6 +35,7 @@ CursorShape render_cursor_shape(const Workspace* ws) {
     case MODE_SELECT:
         return CURSOR_BLOCK_STEADY;
     case MODE_INSERT:
+    case MODE_COMMAND:
         return CURSOR_BAR_STEADY;
     }
     return CURSOR_BLOCK_STEADY;
@@ -225,6 +226,8 @@ static const char* mode_label(EditorMode mode) {
         return "SEL";
     case MODE_INSERT:
         return "INS";
+    case MODE_COMMAND:
+        return "CMD";
     }
     return "???";
 }
@@ -404,6 +407,7 @@ static ExecStatus render_view(
 
 static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
     const Theme* theme = &ws->theme;
+    CellColor border_bg = color_is_default(theme->border_bg) ? theme->bg : theme->border_bg;
     ByteSlice bar = slice_from_cstr("\xE2\x94\x82");
     for (uint32_t i = 1; i < ws->splits.bump_end; i += 1U) {
         if (!slab_is_live(&ws->splits, i)) {
@@ -421,7 +425,7 @@ static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
                 bar,
                 1,
                 theme->border_fg,
-                theme->border_bg,
+                border_bg,
                 0
             );
             if (st != STATUS_OK) {
@@ -429,6 +433,118 @@ static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
             }
         }
     }
+    return STATUS_OK;
+}
+
+static uint64_t prompt_visual_cols(ByteSlice text, WidthMode width_mode) {
+    uint64_t col = 0;
+    uint64_t off = 0;
+    while (off < text.len) {
+        uint64_t next = grapheme_next_break(text, off);
+        ByteSlice cluster = slice_sub(text, off, next);
+        TextToken tok = { 0 };
+        bool decoded = utf8_decode_next(cluster, 0, &tok);
+        assert(decoded);
+        off = next;
+        uint32_t width = token_is_control(tok) ? 1U : grapheme_width(cluster, width_mode);
+        if (width == 0) {
+            continue;
+        }
+        col += min_u32(width, 2U);
+    }
+    return col;
+}
+
+static ExecStatus render_command_bar(
+    const Workspace* ws,
+    CellGrid* grid,
+    RenderCursor* out_cursor
+) {
+    uint16_t row = u16_from_u32((uint32_t)ws->rows - 1U);
+    const Theme* theme = &ws->theme;
+    CellColor fg = color_is_default(theme->command_fg) ? theme->fg : theme->command_fg;
+    CellColor bg = color_is_default(theme->command_bg) ? theme->bg : theme->command_bg;
+    ByteSlice space = slice_from_cstr(" ");
+    for (uint16_t c = 0; c < ws->cols; c += 1U) {
+        ExecStatus st = cell_grid_put(grid, row, c, space, 1, fg, bg, 0);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    ExecStatus st = cell_grid_put(grid, row, 0, slice_from_cstr(":"), 1, fg, bg, 0);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (ws->cols <= 1U) {
+        *out_cursor = (RenderCursor){ .row = row, .col = 0, .visible = true };
+        return STATUS_OK;
+    }
+
+    WidthMode width_mode = ws->options.layout.width_mode;
+    ByteSlice full = slice_from_parts(ws->prompt.text.data, ws->prompt.text.len);
+    uint64_t cur_bytes = min_u64(ws->prompt.cursor, full.len);
+    uint64_t cursor_vis = prompt_visual_cols(slice_take(full, cur_bytes), width_mode);
+    uint64_t text_avail = (uint64_t)ws->cols - 1U;
+    uint64_t scroll_col = cursor_vis >= text_avail ? cursor_vis + 1U - text_avail : 0U;
+
+    uint64_t vcol = 0;
+    uint64_t off = 0;
+    while (off < full.len) {
+        uint64_t next = grapheme_next_break(full, off);
+        ByteSlice cluster = slice_sub(full, off, next);
+        TextToken tok = { 0 };
+        bool decoded = utf8_decode_next(cluster, 0, &tok);
+        assert(decoded);
+        off = next;
+        if (token_is_control(tok)) {
+            cluster = slice_from_cstr("?");
+        }
+        uint32_t width = token_is_control(tok) ? 1U : grapheme_width(cluster, width_mode);
+        if (width == 0) {
+            continue;
+        }
+        width = min_u32(width, 2U);
+        if (vcol + width <= scroll_col) {
+            vcol += width;
+            continue;
+        }
+        if (vcol < scroll_col) {
+            st = cell_grid_put(grid, row, 1, space, 1, fg, bg, 0);
+            if (st != STATUS_OK) {
+                return st;
+            }
+            vcol += width;
+            continue;
+        }
+        uint64_t screen_col = 1U + (vcol - scroll_col);
+        if (screen_col >= ws->cols) {
+            break;
+        }
+        if (screen_col + width > ws->cols) {
+            st = cell_grid_put(grid, row, u16_from_u64(screen_col), space, 1, fg, bg, 0);
+            if (st != STATUS_OK) {
+                return st;
+            }
+            break;
+        }
+        st = cell_grid_put(
+            grid,
+            row,
+            u16_from_u64(screen_col),
+            cluster,
+            u8_from_u32(width),
+            fg,
+            bg,
+            0
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+        vcol += width;
+    }
+
+    uint16_t prompt_col = u16_from_u64(min_u64(1U + (cursor_vis - scroll_col), text_avail));
+    *out_cursor = (RenderCursor){ .row = row, .col = prompt_col, .visible = true };
     return STATUS_OK;
 }
 
@@ -454,5 +570,12 @@ static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
             return st;
         }
     }
-    return render_borders(ws, grid);
+    ExecStatus st = render_borders(ws, grid);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (ws->mode == MODE_COMMAND) {
+        return render_command_bar(ws, grid, out_cursor);
+    }
+    return STATUS_OK;
 }

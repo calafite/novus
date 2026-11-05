@@ -1,122 +1,275 @@
 #include "editor/keymap.h"
 
 #include "core/mem.h"
+#include "core/slice.h"
 #include "core/types.h"
 #include "term/input.h"
+#include "text/utf8.h"
 
 #include <assert.h>
 #include <stdint.h>
 
 static const KeyBinding DEFAULT_BINDINGS[] = {
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'h' }, ACT_MOVE_LEFT },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'j' }, ACT_MOVE_DOWN },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'k' }, ACT_MOVE_UP },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'l' }, ACT_MOVE_RIGHT },
-    { KEYMAP_NORMAL, { KEY_LEFT, 0, 0 }, ACT_MOVE_LEFT },
-    { KEYMAP_NORMAL, { KEY_DOWN, 0, 0 }, ACT_MOVE_DOWN },
-    { KEYMAP_NORMAL, { KEY_UP, 0, 0 }, ACT_MOVE_UP },
-    { KEYMAP_NORMAL, { KEY_RIGHT, 0, 0 }, ACT_MOVE_RIGHT },
-    { KEYMAP_NORMAL, { KEY_PAGE_UP, 0, 0 }, ACT_PAGE_UP },
-    { KEYMAP_NORMAL, { KEY_PAGE_DOWN, 0, 0 }, ACT_PAGE_DOWN },
-    { KEYMAP_NORMAL, { KEY_HOME, 0, 0 }, ACT_GOTO_LINE_START },
-    { KEYMAP_NORMAL, { KEY_END, 0, 0 }, ACT_GOTO_LINE_END },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'w' }, ACT_WORD_NEXT_START },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'e' }, ACT_WORD_NEXT_END },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'b' }, ACT_WORD_PREV_START },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'W' }, ACT_LONG_WORD_NEXT_START },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'E' }, ACT_LONG_WORD_NEXT_END },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'B' }, ACT_LONG_WORD_PREV_START },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'f' }, ACT_FIND_NEXT },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 't' }, ACT_TILL_NEXT },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'F' }, ACT_FIND_PREV },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'T' }, ACT_TILL_PREV },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'x' }, ACT_SELECT_LINE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '%' }, ACT_SELECT_ALL },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ';' }, ACT_COLLAPSE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, ';' }, ACT_FLIP },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ',' }, ACT_KEEP_PRIMARY },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'C' }, ACT_COPY_DOWN },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, 'C' }, ACT_COPY_UP },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'd' }, ACT_DELETE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'c' }, ACT_CHANGE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'y' }, ACT_YANK },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'p' }, ACT_PASTE_AFTER },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'P' }, ACT_PASTE_BEFORE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'u' }, ACT_UNDO },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'U' }, ACT_REDO },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'r' }, ACT_REPLACE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '>' }, ACT_INDENT },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '<' }, ACT_DEDENT },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'i' }, ACT_INSERT },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'a' }, ACT_APPEND },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'I' }, ACT_INSERT_LINE_START },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'A' }, ACT_APPEND_LINE_END },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'o' }, ACT_OPEN_BELOW },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'O' }, ACT_OPEN_ABOVE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'v' }, ACT_TOGGLE_SELECT },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'g' }, ACT_PREFIX_GOTO },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'm' }, ACT_PREFIX_MATCH },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '"' }, ACT_SELECT_REGISTER },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ' ' }, ACT_PREFIX_SPACE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'w' }, ACT_PREFIX_WINDOW },
-    { KEYMAP_NORMAL, { KEY_ESC, 0, 0 }, ACT_ESCAPE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 's' }, ACT_SAVE },
-    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'q' }, ACT_QUIT },
-    { KEYMAP_NORMAL, { KEY_F2, 0, 0 }, ACT_TOGGLE_WRAP },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'h' }, ACT_MOVE_LEFT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'j' }, ACT_MOVE_DOWN, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'k' }, ACT_MOVE_UP, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'l' }, ACT_MOVE_RIGHT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_LEFT, 0, 0 }, ACT_MOVE_LEFT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_DOWN, 0, 0 }, ACT_MOVE_DOWN, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_UP, 0, 0 }, ACT_MOVE_UP, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_RIGHT, 0, 0 }, ACT_MOVE_RIGHT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_PAGE_UP, 0, 0 }, ACT_PAGE_UP, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_PAGE_DOWN, 0, 0 }, ACT_PAGE_DOWN, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_HOME, 0, 0 }, ACT_GOTO_LINE_START, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_END, 0, 0 }, ACT_GOTO_LINE_END, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'w' }, ACT_WORD_NEXT_START, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'e' }, ACT_WORD_NEXT_END, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'b' }, ACT_WORD_PREV_START, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'W' }, ACT_LONG_WORD_NEXT_START, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'E' }, ACT_LONG_WORD_NEXT_END, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'B' }, ACT_LONG_WORD_PREV_START, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'f' }, ACT_FIND_NEXT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 't' }, ACT_TILL_NEXT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'F' }, ACT_FIND_PREV, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'T' }, ACT_TILL_PREV, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'x' }, ACT_SELECT_LINE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '%' }, ACT_SELECT_ALL, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ';' }, ACT_COLLAPSE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, ';' }, ACT_FLIP, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ',' }, ACT_KEEP_PRIMARY, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'C' }, ACT_COPY_DOWN, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, 'C' }, ACT_COPY_UP, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'd' }, ACT_DELETE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'c' }, ACT_CHANGE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'y' }, ACT_YANK, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'p' }, ACT_PASTE_AFTER, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'P' }, ACT_PASTE_BEFORE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'u' }, ACT_UNDO, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'U' }, ACT_REDO, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'r' }, ACT_REPLACE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '>' }, ACT_INDENT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '<' }, ACT_DEDENT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'i' }, ACT_INSERT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'a' }, ACT_APPEND, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'I' }, ACT_INSERT_LINE_START, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'A' }, ACT_APPEND_LINE_END, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'o' }, ACT_OPEN_BELOW, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'O' }, ACT_OPEN_ABOVE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'v' }, ACT_TOGGLE_SELECT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'g' }, ACT_PREFIX_GOTO, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'm' }, ACT_PREFIX_MATCH, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '"' }, ACT_SELECT_REGISTER, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ' ' }, ACT_PREFIX_SPACE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'w' }, ACT_PREFIX_WINDOW, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_ESC, 0, 0 }, ACT_ESCAPE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 's' }, ACT_SAVE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'q' }, ACT_QUIT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_F2, 0, 0 }, ACT_TOGGLE_WRAP, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ':' }, ACT_ENTER_COMMAND, 0, 0 },
 
-    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'g' }, ACT_GOTO_LINE },
-    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'e' }, ACT_GOTO_LAST_LINE },
-    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'h' }, ACT_GOTO_LINE_START },
-    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'l' }, ACT_GOTO_LINE_END },
-    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 's' }, ACT_GOTO_FIRST_NONBLANK },
-    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'j' }, ACT_VISUAL_DOWN },
-    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'k' }, ACT_VISUAL_UP },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'g' }, ACT_GOTO_LINE, 0, 0 },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'e' }, ACT_GOTO_LAST_LINE, 0, 0 },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'h' }, ACT_GOTO_LINE_START, 0, 0 },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'l' }, ACT_GOTO_LINE_END, 0, 0 },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 's' }, ACT_GOTO_FIRST_NONBLANK, 0, 0 },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'j' }, ACT_VISUAL_DOWN, 0, 0 },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'k' }, ACT_VISUAL_UP, 0, 0 },
 
-    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'm' }, ACT_MATCH_BRACKET },
-    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'i' }, ACT_TEXTOBJ_INSIDE },
-    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'a' }, ACT_TEXTOBJ_AROUND },
-    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 's' }, ACT_SURROUND_ADD },
-    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'd' }, ACT_SURROUND_DELETE },
-    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'r' }, ACT_SURROUND_REPLACE },
+    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'm' }, ACT_MATCH_BRACKET, 0, 0 },
+    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'i' }, ACT_TEXTOBJ_INSIDE, 0, 0 },
+    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'a' }, ACT_TEXTOBJ_AROUND, 0, 0 },
+    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 's' }, ACT_SURROUND_ADD, 0, 0 },
+    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'd' }, ACT_SURROUND_DELETE, 0, 0 },
+    { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'r' }, ACT_SURROUND_REPLACE, 0, 0 },
 
-    { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'w' }, ACT_PREFIX_WINDOW },
+    { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'w' }, ACT_PREFIX_WINDOW, 0, 0 },
 
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'v' }, ACT_WIN_VSPLIT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'v' }, ACT_WIN_VSPLIT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 's' }, ACT_WIN_HSPLIT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 's' }, ACT_WIN_HSPLIT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'h' }, ACT_WIN_LEFT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'h' }, ACT_WIN_LEFT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'j' }, ACT_WIN_DOWN },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'j' }, ACT_WIN_DOWN },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'k' }, ACT_WIN_UP },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'k' }, ACT_WIN_UP },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'l' }, ACT_WIN_RIGHT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'l' }, ACT_WIN_RIGHT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'w' }, ACT_WIN_NEXT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'w' }, ACT_WIN_NEXT },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'q' }, ACT_WIN_CLOSE },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'q' }, ACT_WIN_CLOSE },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'o' }, ACT_WIN_ONLY },
-    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'o' }, ACT_WIN_ONLY },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'v' }, ACT_WIN_VSPLIT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'v' }, ACT_WIN_VSPLIT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 's' }, ACT_WIN_HSPLIT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 's' }, ACT_WIN_HSPLIT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'h' }, ACT_WIN_LEFT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'h' }, ACT_WIN_LEFT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'j' }, ACT_WIN_DOWN, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'j' }, ACT_WIN_DOWN, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'k' }, ACT_WIN_UP, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'k' }, ACT_WIN_UP, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'l' }, ACT_WIN_RIGHT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'l' }, ACT_WIN_RIGHT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'w' }, ACT_WIN_NEXT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'w' }, ACT_WIN_NEXT, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'q' }, ACT_WIN_CLOSE, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'q' }, ACT_WIN_CLOSE, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'o' }, ACT_WIN_ONLY, 0, 0 },
+    { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'o' }, ACT_WIN_ONLY, 0, 0 },
 
-    { KEYMAP_INSERT, { KEY_ESC, 0, 0 }, ACT_ESCAPE },
-    { KEYMAP_INSERT, { KEY_ENTER, 0, 0 }, ACT_INSERT_NEWLINE },
-    { KEYMAP_INSERT, { KEY_TAB, 0, 0 }, ACT_INSERT_TAB },
-    { KEYMAP_INSERT, { KEY_BACKSPACE, 0, 0 }, ACT_DELETE_BACKWARD },
-    { KEYMAP_INSERT, { KEY_DELETE, 0, 0 }, ACT_DELETE_FORWARD },
-    { KEYMAP_INSERT, { KEY_LEFT, 0, 0 }, ACT_MOVE_LEFT },
-    { KEYMAP_INSERT, { KEY_RIGHT, 0, 0 }, ACT_MOVE_RIGHT },
-    { KEYMAP_INSERT, { KEY_UP, 0, 0 }, ACT_MOVE_UP },
-    { KEYMAP_INSERT, { KEY_DOWN, 0, 0 }, ACT_MOVE_DOWN },
-    { KEYMAP_INSERT, { KEY_HOME, 0, 0 }, ACT_GOTO_LINE_START },
-    { KEYMAP_INSERT, { KEY_END, 0, 0 }, ACT_GOTO_LINE_END },
-    { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, 's' }, ACT_SAVE },
-    { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, 'q' }, ACT_QUIT },
-    { KEYMAP_INSERT, { KEY_F2, 0, 0 }, ACT_TOGGLE_WRAP },
+    { KEYMAP_INSERT, { KEY_ESC, 0, 0 }, ACT_ESCAPE, 0, 0 },
+    { KEYMAP_INSERT, { KEY_ENTER, 0, 0 }, ACT_INSERT_NEWLINE, 0, 0 },
+    { KEYMAP_INSERT, { KEY_TAB, 0, 0 }, ACT_INSERT_TAB, 0, 0 },
+    { KEYMAP_INSERT, { KEY_BACKSPACE, 0, 0 }, ACT_DELETE_BACKWARD, 0, 0 },
+    { KEYMAP_INSERT, { KEY_DELETE, 0, 0 }, ACT_DELETE_FORWARD, 0, 0 },
+    { KEYMAP_INSERT, { KEY_LEFT, 0, 0 }, ACT_MOVE_LEFT, 0, 0 },
+    { KEYMAP_INSERT, { KEY_RIGHT, 0, 0 }, ACT_MOVE_RIGHT, 0, 0 },
+    { KEYMAP_INSERT, { KEY_UP, 0, 0 }, ACT_MOVE_UP, 0, 0 },
+    { KEYMAP_INSERT, { KEY_DOWN, 0, 0 }, ACT_MOVE_DOWN, 0, 0 },
+    { KEYMAP_INSERT, { KEY_HOME, 0, 0 }, ACT_GOTO_LINE_START, 0, 0 },
+    { KEYMAP_INSERT, { KEY_END, 0, 0 }, ACT_GOTO_LINE_END, 0, 0 },
+    { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, 's' }, ACT_SAVE, 0, 0 },
+    { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, 'q' }, ACT_QUIT, 0, 0 },
+    { KEYMAP_INSERT, { KEY_F2, 0, 0 }, ACT_TOGGLE_WRAP, 0, 0 },
 };
 
 constexpr uint64_t DEFAULT_BINDING_COUNT = sizeof(DEFAULT_BINDINGS) / sizeof(DEFAULT_BINDINGS[0]);
+
+typedef struct {
+    const char* name;
+    KeymapId id;
+} KeymapIdEntry;
+
+static const KeymapIdEntry KEYMAP_ID_TABLE[] = {
+    { "goto", KEYMAP_GOTO },
+    { "insert", KEYMAP_INSERT },
+    { "match", KEYMAP_MATCH },
+    { "normal", KEYMAP_NORMAL },
+    { "select", KEYMAP_SELECT },
+    { "space", KEYMAP_SPACE },
+    { "window", KEYMAP_WINDOW },
+};
+
+constexpr uint32_t KEYMAP_ID_COUNT =
+    (uint32_t)(sizeof(KEYMAP_ID_TABLE) / sizeof(KEYMAP_ID_TABLE[0]));
+
+typedef struct {
+    const char* name;
+    Action action;
+} ActionNameEntry;
+
+static const ActionNameEntry ACTION_NAME_TABLE[] = {
+    { "move_left", ACT_MOVE_LEFT },
+    { "move_right", ACT_MOVE_RIGHT },
+    { "move_up", ACT_MOVE_UP },
+    { "move_down", ACT_MOVE_DOWN },
+    { "page_up", ACT_PAGE_UP },
+    { "page_down", ACT_PAGE_DOWN },
+    { "word_next_start", ACT_WORD_NEXT_START },
+    { "word_next_end", ACT_WORD_NEXT_END },
+    { "word_prev_start", ACT_WORD_PREV_START },
+    { "long_word_next_start", ACT_LONG_WORD_NEXT_START },
+    { "long_word_next_end", ACT_LONG_WORD_NEXT_END },
+    { "long_word_prev_start", ACT_LONG_WORD_PREV_START },
+    { "find_next", ACT_FIND_NEXT },
+    { "till_next", ACT_TILL_NEXT },
+    { "find_prev", ACT_FIND_PREV },
+    { "till_prev", ACT_TILL_PREV },
+    { "select_line", ACT_SELECT_LINE },
+    { "goto_line", ACT_GOTO_LINE },
+    { "goto_last_line", ACT_GOTO_LAST_LINE },
+    { "goto_line_start", ACT_GOTO_LINE_START },
+    { "goto_line_end", ACT_GOTO_LINE_END },
+    { "goto_first_nonblank", ACT_GOTO_FIRST_NONBLANK },
+    { "visual_down", ACT_VISUAL_DOWN },
+    { "visual_up", ACT_VISUAL_UP },
+    { "select_all", ACT_SELECT_ALL },
+    { "collapse", ACT_COLLAPSE },
+    { "keep_primary", ACT_KEEP_PRIMARY },
+    { "flip", ACT_FLIP },
+    { "copy_down", ACT_COPY_DOWN },
+    { "copy_up", ACT_COPY_UP },
+    { "match_bracket", ACT_MATCH_BRACKET },
+    { "textobj_inside", ACT_TEXTOBJ_INSIDE },
+    { "textobj_around", ACT_TEXTOBJ_AROUND },
+    { "surround_add", ACT_SURROUND_ADD },
+    { "surround_delete", ACT_SURROUND_DELETE },
+    { "surround_replace", ACT_SURROUND_REPLACE },
+    { "delete", ACT_DELETE },
+    { "change", ACT_CHANGE },
+    { "yank", ACT_YANK },
+    { "paste_after", ACT_PASTE_AFTER },
+    { "paste_before", ACT_PASTE_BEFORE },
+    { "undo", ACT_UNDO },
+    { "redo", ACT_REDO },
+    { "replace", ACT_REPLACE },
+    { "indent", ACT_INDENT },
+    { "dedent", ACT_DEDENT },
+    { "insert", ACT_INSERT },
+    { "append", ACT_APPEND },
+    { "insert_line_start", ACT_INSERT_LINE_START },
+    { "append_line_end", ACT_APPEND_LINE_END },
+    { "open_below", ACT_OPEN_BELOW },
+    { "open_above", ACT_OPEN_ABOVE },
+    { "toggle_select", ACT_TOGGLE_SELECT },
+    { "escape", ACT_ESCAPE },
+    { "prefix_goto", ACT_PREFIX_GOTO },
+    { "prefix_match", ACT_PREFIX_MATCH },
+    { "prefix_space", ACT_PREFIX_SPACE },
+    { "prefix_window", ACT_PREFIX_WINDOW },
+    { "win_vsplit", ACT_WIN_VSPLIT },
+    { "win_hsplit", ACT_WIN_HSPLIT },
+    { "win_left", ACT_WIN_LEFT },
+    { "win_down", ACT_WIN_DOWN },
+    { "win_up", ACT_WIN_UP },
+    { "win_right", ACT_WIN_RIGHT },
+    { "win_next", ACT_WIN_NEXT },
+    { "win_close", ACT_WIN_CLOSE },
+    { "win_only", ACT_WIN_ONLY },
+    { "select_register", ACT_SELECT_REGISTER },
+    { "insert_newline", ACT_INSERT_NEWLINE },
+    { "insert_tab", ACT_INSERT_TAB },
+    { "delete_backward", ACT_DELETE_BACKWARD },
+    { "delete_forward", ACT_DELETE_FORWARD },
+    { "save", ACT_SAVE },
+    { "quit", ACT_QUIT },
+    { "toggle_wrap", ACT_TOGGLE_WRAP },
+    { "enter_command", ACT_ENTER_COMMAND },
+};
+
+constexpr uint64_t ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);
+
+typedef struct {
+    const char* name;
+    KeyCode code;
+    uint32_t codepoint;
+} NamedKeySpec;
+
+static const NamedKeySpec NAMED_KEY_TABLE[] = {
+    { "space", KEY_CODEPOINT, ' ' },
+    { "esc", KEY_ESC, 0 },
+    { "escape", KEY_ESC, 0 },
+    { "cr", KEY_ENTER, 0 },
+    { "enter", KEY_ENTER, 0 },
+    { "tab", KEY_TAB, 0 },
+    { "bs", KEY_BACKSPACE, 0 },
+    { "backspace", KEY_BACKSPACE, 0 },
+    { "del", KEY_DELETE, 0 },
+    { "delete", KEY_DELETE, 0 },
+    { "ins", KEY_INSERT, 0 },
+    { "insert", KEY_INSERT, 0 },
+    { "up", KEY_UP, 0 },
+    { "down", KEY_DOWN, 0 },
+    { "left", KEY_LEFT, 0 },
+    { "right", KEY_RIGHT, 0 },
+    { "home", KEY_HOME, 0 },
+    { "end", KEY_END, 0 },
+    { "pgup", KEY_PAGE_UP, 0 },
+    { "pageup", KEY_PAGE_UP, 0 },
+    { "pgdn", KEY_PAGE_DOWN, 0 },
+    { "pagedown", KEY_PAGE_DOWN, 0 },
+    { "f1", KEY_F1, 0 },
+    { "f2", KEY_F2, 0 },
+    { "f3", KEY_F3, 0 },
+    { "f4", KEY_F4, 0 },
+    { "f5", KEY_F5, 0 },
+    { "f6", KEY_F6, 0 },
+    { "f7", KEY_F7, 0 },
+    { "f8", KEY_F8, 0 },
+    { "f9", KEY_F9, 0 },
+    { "f10", KEY_F10, 0 },
+    { "f11", KEY_F11, 0 },
+    { "f12", KEY_F12, 0 },
+    { "lt", KEY_CODEPOINT, '<' },
+};
+
+constexpr uint64_t NAMED_KEY_COUNT = sizeof(NAMED_KEY_TABLE) / sizeof(NAMED_KEY_TABLE[0]);
 
 static bool chord_eq(KeyChord a, KeyChord b) {
     return a.code == b.code && a.mods == b.mods && a.codepoint == b.codepoint;
@@ -142,6 +295,23 @@ static const KeyBinding* find_binding(const Keymap* km, KeymapId map, KeyChord c
     return nullptr;
 }
 
+static KeyChord normalize_chord(KeyChord chord) {
+    if (chord.code != KEY_CODEPOINT) {
+        return chord;
+    }
+    constexpr uint8_t OTHER_MODS = KEY_MOD_CTRL | KEY_MOD_ALT | KEY_MOD_SUPER;
+    if ((chord.mods & KEY_MOD_CTRL) != 0 && chord.codepoint >= 'A' && chord.codepoint <= 'Z') {
+        chord.codepoint += 'a' - 'A';
+    }
+    if ((chord.mods & OTHER_MODS) == 0 && chord.codepoint > ' ') {
+        if ((chord.mods & KEY_MOD_SHIFT) != 0 && chord.codepoint >= 'a' && chord.codepoint <= 'z') {
+            chord.codepoint -= 'a' - 'A';
+        }
+        chord.mods = u8_from_u32((uint32_t)chord.mods & ~(uint32_t)KEY_MOD_SHIFT);
+    }
+    return chord;
+}
+
 KeyChord keymap_chord_from_event(const InputEvent* ev) {
     assert(ev != nullptr);
     KeyChord chord = { .code = ev->code, .mods = ev->mods };
@@ -162,11 +332,13 @@ KeyChord keymap_chord_from_event(const InputEvent* ev) {
 [[nodiscard]] ExecStatus keymap_init_default(Keymap* km) {
     assert(km != nullptr);
     heap_buf_init(&km->bindings);
+    heap_buf_init(&km->cmd_pool);
     ExecStatus st = heap_buf_append(
         &km->bindings, DEFAULT_BINDINGS, DEFAULT_BINDING_COUNT * (uint64_t)sizeof(KeyBinding)
     );
     if (st != STATUS_OK) {
         heap_buf_destroy(&km->bindings);
+        heap_buf_destroy(&km->cmd_pool);
     }
     return st;
 }
@@ -174,6 +346,7 @@ KeyChord keymap_chord_from_event(const InputEvent* ev) {
 void keymap_destroy(Keymap* km) {
     assert(km != nullptr);
     heap_buf_destroy(&km->bindings);
+    heap_buf_destroy(&km->cmd_pool);
 }
 
 [[nodiscard]] ExecStatus keymap_bind(Keymap* km, KeymapId map, KeyChord chord, Action action) {
@@ -181,10 +354,50 @@ void keymap_destroy(Keymap* km) {
     const KeyBinding* found = find_binding(km, map, chord);
     if (found != nullptr) {
         KeyBinding* items = bindings_mut(km);
-        items[(uint64_t)(found - items)].action = action;
+        uint64_t idx = (uint64_t)(found - items);
+        items[idx].action = action;
+        items[idx].cmd_off = 0;
+        items[idx].cmd_len = 0;
         return STATUS_OK;
     }
     KeyBinding binding = { .map = map, .chord = chord, .action = action };
+    return heap_buf_append(&km->bindings, &binding, (uint64_t)sizeof(binding));
+}
+
+[[nodiscard]] ExecStatus keymap_bind_command(
+    Keymap* km,
+    KeymapId map,
+    KeyChord chord,
+    ByteSlice command
+) {
+    assert(km != nullptr);
+    if (command.len > UINT32_MAX || km->cmd_pool.len > (uint64_t)UINT32_MAX - command.len) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    uint32_t off = u32_from_u64(km->cmd_pool.len);
+    uint32_t len = u32_from_u64(command.len);
+    if (command.len > 0) {
+        ExecStatus st = heap_buf_append(&km->cmd_pool, command.ptr, command.len);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    const KeyBinding* found = find_binding(km, map, chord);
+    if (found != nullptr) {
+        KeyBinding* items = bindings_mut(km);
+        uint64_t idx = (uint64_t)(found - items);
+        items[idx].action = ACT_EX_COMMAND;
+        items[idx].cmd_off = off;
+        items[idx].cmd_len = len;
+        return STATUS_OK;
+    }
+    KeyBinding binding = {
+        .map = map,
+        .chord = chord,
+        .action = ACT_EX_COMMAND,
+        .cmd_off = off,
+        .cmd_len = len,
+    };
     return heap_buf_append(&km->bindings, &binding, (uint64_t)sizeof(binding));
 }
 
@@ -206,4 +419,180 @@ Action keymap_lookup(const Keymap* km, KeymapId map, KeyChord chord) {
     assert(km != nullptr);
     const KeyBinding* found = find_binding(km, map, chord);
     return found != nullptr ? found->action : ACT_NONE;
+}
+
+KeyLookupResult keymap_lookup_binding(const Keymap* km, KeymapId map, KeyChord chord) {
+    assert(km != nullptr);
+    const KeyBinding* found = find_binding(km, map, chord);
+    if (found == nullptr) {
+        return (KeyLookupResult){ .action = ACT_NONE, .command = slice_empty() };
+    }
+    if (found->action == ACT_EX_COMMAND) {
+        ByteSlice cmd = slice_from_parts(km->cmd_pool.data + found->cmd_off, found->cmd_len);
+        return (KeyLookupResult){ .action = ACT_EX_COMMAND, .command = cmd };
+    }
+    return (KeyLookupResult){ .action = found->action, .command = slice_empty() };
+}
+
+bool keymap_id_from_name(ByteSlice name, KeymapId* out) {
+    assert(out != nullptr);
+    for (uint32_t i = 0; i < KEYMAP_ID_COUNT; i += 1U) {
+        if (slice_eq(name, slice_from_cstr(KEYMAP_ID_TABLE[i].name))) {
+            *out = KEYMAP_ID_TABLE[i].id;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t keymap_id_count(void) {
+    return KEYMAP_ID_COUNT;
+}
+
+ByteSlice keymap_id_name(uint32_t index) {
+    assert(index < KEYMAP_ID_COUNT);
+    return slice_from_cstr(KEYMAP_ID_TABLE[index].name);
+}
+
+bool keymap_action_from_name(ByteSlice name, Action* out) {
+    assert(out != nullptr);
+    for (uint64_t i = 0; i < ACTION_NAME_COUNT; i += 1U) {
+        if (slice_eq(name, slice_from_cstr(ACTION_NAME_TABLE[i].name))) {
+            *out = ACTION_NAME_TABLE[i].action;
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint8_t ascii_lower(uint8_t ch) {
+    if (ch >= 'A' && ch <= 'Z') {
+        return u8_from_u32((uint32_t)ch + ('a' - 'A'));
+    }
+    return ch;
+}
+
+static bool ascii_ieq(ByteSlice a, const char* b) {
+    ByteSlice sb = slice_from_cstr(b);
+    if (a.len != sb.len) {
+        return false;
+    }
+    for (uint64_t i = 0; i < a.len; i += 1U) {
+        if (ascii_lower(a.ptr[i]) != ascii_lower(sb.ptr[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool parse_bracketed_chord(ByteSlice inner, KeyChord* out) {
+    uint8_t mods = 0;
+    while (inner.len >= 2U && inner.ptr[1] == '-') {
+        uint8_t m = ascii_lower(inner.ptr[0]);
+        if (m == 'c') {
+            mods = u8_from_u32((uint32_t)mods | KEY_MOD_CTRL);
+        } else if (m == 'a') {
+            mods = u8_from_u32((uint32_t)mods | KEY_MOD_ALT);
+        } else if (m == 's') {
+            mods = u8_from_u32((uint32_t)mods | KEY_MOD_SHIFT);
+        } else {
+            return false;
+        }
+        inner = slice_drop(inner, 2);
+    }
+    if (inner.len == 0) {
+        return false;
+    }
+    for (uint64_t i = 0; i < NAMED_KEY_COUNT; i += 1U) {
+        if (ascii_ieq(inner, NAMED_KEY_TABLE[i].name)) {
+            *out = normalize_chord((KeyChord){
+                .code = NAMED_KEY_TABLE[i].code,
+                .mods = mods,
+                .codepoint = NAMED_KEY_TABLE[i].codepoint,
+            });
+            return true;
+        }
+    }
+    TextToken tok = { 0 };
+    if (!utf8_decode_next(inner, 0, &tok) || tok.is_raw_byte || tok.byte_len != inner.len) {
+        return false;
+    }
+    *out = normalize_chord((KeyChord){
+        .code = KEY_CODEPOINT,
+        .mods = mods,
+        .codepoint = tok.codepoint,
+    });
+    return true;
+}
+
+static bool parse_one_chord(ByteSlice spec, uint64_t* pos, KeyChord* out) {
+    if (*pos >= spec.len) {
+        return false;
+    }
+    if (spec.ptr[*pos] == '<') {
+        uint64_t close = *pos + 1U;
+        while (close < spec.len && spec.ptr[close] != '>') {
+            close += 1U;
+        }
+        if (close >= spec.len || close == *pos + 1U) {
+            return false;
+        }
+        ByteSlice inner = slice_sub(spec, *pos + 1U, close);
+        if (!parse_bracketed_chord(inner, out)) {
+            return false;
+        }
+        *pos = close + 1U;
+        return true;
+    }
+    TextToken tok = { 0 };
+    if (!utf8_decode_next(spec, *pos, &tok) || tok.is_raw_byte) {
+        return false;
+    }
+    *out = normalize_chord((KeyChord){
+        .code = KEY_CODEPOINT,
+        .mods = 0,
+        .codepoint = tok.codepoint,
+    });
+    *pos += tok.byte_len;
+    return true;
+}
+
+bool keymap_parse_lhs(
+    KeymapId base_map,
+    ByteSlice spec,
+    KeymapId* out_map,
+    KeyChord* out_chord
+) {
+    assert(out_map != nullptr);
+    assert(out_chord != nullptr);
+    uint64_t pos = 0;
+    KeyChord first = { 0 };
+    if (!parse_one_chord(spec, &pos, &first)) {
+        return false;
+    }
+    if (pos == spec.len) {
+        *out_map = base_map;
+        *out_chord = first;
+        return true;
+    }
+    if (base_map != KEYMAP_NORMAL && base_map != KEYMAP_SELECT) {
+        return false;
+    }
+    KeyChord second = { 0 };
+    if (!parse_one_chord(spec, &pos, &second) || pos != spec.len) {
+        return false;
+    }
+    if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, ' ' })) {
+        *out_map = KEYMAP_SPACE;
+    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, 'g' })) {
+        *out_map = KEYMAP_GOTO;
+    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, 'm' })) {
+        *out_map = KEYMAP_MATCH;
+    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, KEY_MOD_CTRL, 'w' })) {
+        *out_map = KEYMAP_WINDOW;
+    } else {
+        return false;
+    }
+    *out_chord = second;
+    return true;
 }
