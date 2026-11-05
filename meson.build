@@ -251,6 +251,13 @@ test_editor_render = executable(
     include_directories: inc_src,
 )
 
+test_command_lang = executable(
+    'test_command_lang',
+    ['tests/unit/test_command_lang.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
@@ -270,5 +277,6 @@ test('editor_insert', test_editor_insert)
 test('editor_render', test_editor_render)
 test('workspace', test_workspace)
 test('workspace_ui', test_workspace_ui)
+test('command_lang', test_command_lang)
 test('fuzz_editor', fuzz_editor)
 test('fuzz_workspace', fuzz_workspace)
