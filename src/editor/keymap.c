@@ -82,6 +82,8 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'd' }, ACT_SURROUND_DELETE, 0, 0 },
     { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'r' }, ACT_SURROUND_REPLACE, 0, 0 },
 
+    { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'f' }, ACT_PICKER_FILES, 0, 0 },
+    { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'b' }, ACT_PICKER_BUFFERS, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'w' }, ACT_PREFIX_WINDOW, 0, 0 },
 
     { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'v' }, ACT_WIN_VSPLIT, 0, 0 },
@@ -221,6 +223,8 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "quit", ACT_QUIT },
     { "toggle_wrap", ACT_TOGGLE_WRAP },
     { "enter_command", ACT_ENTER_COMMAND },
+    { "picker_files", ACT_PICKER_FILES },
+    { "picker_buffers", ACT_PICKER_BUFFERS },
 };
 
 constexpr uint64_t ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);

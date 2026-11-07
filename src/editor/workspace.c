@@ -10,6 +10,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/keymap.h"
+#include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
 #include "selection/geometry.h"
@@ -1063,6 +1064,7 @@ void ws_destroy(Workspace* ws) {
     slab_destroy(&ws->buffers);
     slab_destroy(&ws->splits);
     change_set_destroy(&ws->changes);
+    picker_destroy(&ws->picker);
     heap_buf_destroy(&ws->prompt.seed);
     heap_buf_destroy(&ws->prompt.text);
     heap_buf_destroy(&ws->scratch_buf);
@@ -1132,6 +1134,7 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     heap_buf_init(&ws->scratch_buf);
     heap_buf_init(&ws->prompt.text);
     heap_buf_init(&ws->prompt.seed);
+    picker_init(&ws->picker);
     change_set_init(&ws->changes);
     ws->options = (WsOptions){
         .layout = layout_config_default(),

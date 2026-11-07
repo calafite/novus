@@ -9,6 +9,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/keymap.h"
+#include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
 #include "selection/motion.h"
@@ -33,6 +34,7 @@ typedef enum : uint8_t {
     MODE_SELECT,
     MODE_INSERT,
     MODE_COMMAND,
+    MODE_PICKER,
 } EditorMode;
 
 typedef enum : uint8_t {
@@ -170,7 +172,7 @@ typedef struct {
  * Modal state (mode, pending prefix, count, register) is global because only the focused view
  * receives keys; every focus change clears the pending prefix and count.
  */
-typedef struct {
+typedef struct Workspace {
     SlabPool buffers;
     SlabPool views;
     SlabPool splits;
@@ -185,6 +187,7 @@ typedef struct {
     HeapBuf output;
     HeapBuf scratch_buf;
     CommandPrompt prompt;
+    PickerState picker;
     EditorMode mode;
     PendingKind pending;
     RegId reg;

@@ -47,7 +47,7 @@ constexpr uint64_t SPLIT_TOKEN_COUNT = sizeof(SPLIT_TOKENS) / sizeof(SPLIT_TOKEN
 
 static const char* const WINDOW_TOKENS[] = {
     "<C-w>h", "<C-w>j", "<C-w>k", "<C-w>l", "<C-w>w", "<C-w>q", "<C-w>o", " wh", " wj", " wk",
-    " wl", " ww", " wq", "<C-w>h", "<C-w>l", "<C-w>w", "<C-w>w", "<C-w>q", "<C-w>q", "<C-w>q",
+    " wl", " ww", " wq", " b", "<C-w>h", "<C-w>l", "<C-w>w", "<C-w>w", "<C-w>q", "<C-w>q", "<C-w>q",
 };
 constexpr uint64_t WINDOW_TOKEN_COUNT = sizeof(WINDOW_TOKENS) / sizeof(WINDOW_TOKENS[0]);
 
@@ -141,10 +141,14 @@ static void resize_grid(Fx* fx, uint16_t rows, uint16_t cols) {
 
 static void leave_insert(Fx* fx) {
     keys(fx, "<Esc>");
-    if (fx->ws.mode == MODE_INSERT || fx->ws.mode == MODE_COMMAND) {
+    if (fx->ws.mode == MODE_INSERT || fx->ws.mode == MODE_COMMAND
+        || fx->ws.mode == MODE_PICKER) {
         keys(fx, "<Esc>");
     }
-    TEST_ASSERT(fx->ws.mode != MODE_INSERT && fx->ws.mode != MODE_COMMAND);
+    TEST_ASSERT(
+        fx->ws.mode != MODE_INSERT && fx->ws.mode != MODE_COMMAND
+        && fx->ws.mode != MODE_PICKER
+    );
     keys(fx, "<Esc>");
 }
 
@@ -169,24 +173,25 @@ static void pick_focus(Fx* fx, uint64_t* rng) {
 static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
     Workspace* ws = &fx->ws;
     uint64_t roll = rng_range(rng, 100);
-    bool inserting = ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND;
-    if (roll < 7 && !inserting) {
+    bool modal = ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND
+        || ws->mode == MODE_PICKER;
+    if (roll < 7 && !modal) {
         if (ws_view_count(ws) < MAX_VIEWS) {
             keys(fx, SPLIT_TOKENS[rng_range(rng, SPLIT_TOKEN_COUNT)]);
         }
-    } else if (roll < 30 && !inserting) {
+    } else if (roll < 30 && !modal) {
         keys(fx, WINDOW_TOKENS[rng_range(rng, WINDOW_TOKEN_COUNT)]);
         ws->quit_requested = false;
-    } else if (roll < 33 && !inserting) {
+    } else if (roll < 33 && !modal) {
         pick_focus(fx, rng);
-    } else if (roll < 35 && !inserting && ws_buffer_count(ws) < MAX_BUFFERS
+    } else if (roll < 35 && !modal && ws_buffer_count(ws) < MAX_BUFFERS
                && ws_view_count(ws) < MAX_VIEWS) {
         add_buffer_view(fx, rng);
     } else if (roll < 38) {
         uint16_t rows = u16_from_u64(rng_range(rng, 26));
         uint16_t cols = u16_from_u64(rng_range(rng, 70));
         resize_grid(fx, rows, cols);
-    } else if (roll < 42 && inserting) {
+    } else if (roll < 42 && modal) {
         keys(fx, "<Esc>");
     } else {
         keys(fx, KEY_TOKENS[rng_range(rng, KEY_TOKEN_COUNT)]);

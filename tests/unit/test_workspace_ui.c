@@ -60,8 +60,8 @@ static void test_default_bindings_reserve_picker_keys(void) {
     KeyChord f = { KEY_CODEPOINT, 0, 'f' };
     KeyChord b = { KEY_CODEPOINT, 0, 'b' };
     KeyChord w = { KEY_CODEPOINT, 0, 'w' };
-    TEST_ASSERT(keymap_lookup(km, KEYMAP_SPACE, f) == ACT_NONE);
-    TEST_ASSERT(keymap_lookup(km, KEYMAP_SPACE, b) == ACT_NONE);
+    TEST_ASSERT(keymap_lookup(km, KEYMAP_SPACE, f) == ACT_PICKER_FILES);
+    TEST_ASSERT(keymap_lookup(km, KEYMAP_SPACE, b) == ACT_PICKER_BUFFERS);
     TEST_ASSERT(keymap_lookup(km, KEYMAP_SPACE, w) == ACT_PREFIX_WINDOW);
     TEST_ASSERT(keymap_lookup(km, KEYMAP_WINDOW, w) == ACT_WIN_NEXT);
     fx_destroy(&fx);
@@ -178,10 +178,8 @@ static void test_closing_last_view_uses_dirty_confirmation(void) {
 static void test_unbound_and_cancelled_prefixes_leave_no_state(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, COLS);
-    keys(&fx, " f");
+    keys(&fx, " z");
     TEST_ASSERT(fx.ws.pending == PENDING_NONE && view_count(&fx) == 1);
-    keys(&fx, " b");
-    TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     keys(&fx, " <Esc>");
     TEST_ASSERT(fx.ws.pending == PENDING_NONE);
     keys(&fx, "<C-w>z");

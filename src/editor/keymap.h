@@ -96,6 +96,8 @@ typedef enum : uint8_t {
     ACT_TOGGLE_WRAP,
     ACT_ENTER_COMMAND,
     ACT_EX_COMMAND,
+    ACT_PICKER_FILES,
+    ACT_PICKER_BUFFERS,
 } Action;
 
 typedef struct {

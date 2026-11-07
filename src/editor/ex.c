@@ -8,6 +8,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/keymap.h"
+#include "editor/picker.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "term/grid.h"
@@ -34,9 +35,12 @@ static const char* const COMMAND_NAMES[] = {
     "bp",
     "bprev",
     "buffer",
+    "buffers",
     "e",
     "edit",
     "enew",
+    "files",
+    "ls",
     "map",
     "only",
     "palette",
@@ -810,6 +814,33 @@ static ExecStatus dispatch_command(
         return exec_theme(ws, args, argc);
     }
 
+    if (slice_eq(cmd, slice_from_cstr("files"))) {
+        if (bang || argc > 1U) {
+            ws_set_message(ws, "usage: :files [dir]");
+            return STATUS_ERR_INVALID;
+        }
+        if (argc == 1U && args[0].len == 0) {
+            ws_set_message(ws, "invalid directory");
+            return STATUS_ERR_INVALID;
+        }
+        ExecStatus st = picker_open_files(ws, scratch, argc == 1U ? args[0] : slice_empty());
+        if (st != STATUS_OK && st != STATUS_ERR_OOM) {
+            ws_set_message(
+                ws,
+                st == STATUS_ERR_NOT_FOUND ? "directory not found" : "cannot open directory"
+            );
+        }
+        return st;
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("buffers")) || slice_eq(cmd, slice_from_cstr("ls"))) {
+        if (bang || argc != 0) {
+            ws_set_message(ws, "usage: :buffers");
+            return STATUS_ERR_INVALID;
+        }
+        return picker_open_buffers(ws);
+    }
+
     ws_set_message(ws, "unknown command");
     return STATUS_ERR_INVALID;
 }
@@ -1325,7 +1356,8 @@ static ExecStatus gather_candidates(
         && (slice_eq(cmd, slice_from_cstr("e")) || slice_eq(cmd, slice_from_cstr("edit"))
             || slice_eq(cmd, slice_from_cstr("w")) || slice_eq(cmd, slice_from_cstr("write"))
             || slice_eq(cmd, slice_from_cstr("vs")) || slice_eq(cmd, slice_from_cstr("vsplit"))
-            || slice_eq(cmd, slice_from_cstr("sp")) || slice_eq(cmd, slice_from_cstr("split")))) {
+            || slice_eq(cmd, slice_from_cstr("sp")) || slice_eq(cmd, slice_from_cstr("split"))
+            || slice_eq(cmd, slice_from_cstr("files")))) {
         return complete_paths(list, frame, prefix);
     }
 
@@ -1573,6 +1605,40 @@ static void prompt_erase_span(Workspace* ws, uint32_t start, uint32_t end) {
     ws->prompt.cursor = start;
 }
 
+static bool is_scalar_printable(uint32_t cp) {
+    return cp >= 0x20U && !(cp >= 0x7FU && cp <= 0x9FU) && !(cp >= 0xD800U && cp <= 0xDFFFU)
+        && cp <= MAX_SCALAR;
+}
+
+static ExecStatus prompt_paste_chunk(Workspace* ws, Arena* frame, ByteSlice data) {
+    ArenaMark mark = arena_mark(frame);
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(frame, data.len > 0 ? data.len : 1U, 1, &raw);
+    if (st != STATUS_OK) {
+        arena_rewind(frame, mark);
+        return st;
+    }
+    uint8_t* dst = raw;
+    uint64_t out_len = 0;
+    uint64_t pos = 0;
+    while (pos < data.len) {
+        TextToken tok = { 0 };
+        if (!utf8_decode_next(data, pos, &tok)) {
+            break;
+        }
+        pos += tok.byte_len;
+        if (!tok.is_raw_byte && is_scalar_printable(tok.codepoint)) {
+            core_memcpy(dst + out_len, data.ptr + pos - tok.byte_len, tok.byte_len);
+            out_len += tok.byte_len;
+        }
+    }
+    if (out_len > 0) {
+        st = prompt_insert(ws, slice_from_parts(dst, out_len));
+    }
+    arena_rewind(frame, mark);
+    return st;
+}
+
 [[nodiscard]] ExecStatus ex_prompt_handle_key(
     Workspace* ws,
     Arena* frame,
@@ -1581,6 +1647,10 @@ static void prompt_erase_span(Workspace* ws, uint32_t start, uint32_t end) {
     assert(ws != nullptr);
     assert(frame != nullptr);
     assert(ev != nullptr);
+    if (ev->kind == INPUT_EVENT_PASTE_CHUNK) {
+        reset_completion(ws);
+        return prompt_paste_chunk(ws, frame, ev->data);
+    }
     if (ev->kind != INPUT_EVENT_KEY) {
         return STATUS_OK;
     }

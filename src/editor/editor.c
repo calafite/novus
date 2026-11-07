@@ -11,6 +11,7 @@
 #include "editor/ex.h"
 #include "editor/insert.h"
 #include "editor/keymap.h"
+#include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
@@ -216,6 +217,9 @@ static ExecStatus action_escape(EditCtx* ed) {
         return STATUS_OK;
     case MODE_COMMAND:
         ex_prompt_cancel(ed->ws);
+        return STATUS_OK;
+    case MODE_PICKER:
+        picker_close(ed->ws);
         return STATUS_OK;
     case MODE_NORMAL:
         return STATUS_OK;
@@ -434,6 +438,25 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
         st = ex_exec_line(ed->ws, d->frame, res.command);
         return st == STATUS_ERR_OOM ? st : STATUS_OK;
     }
+    case ACT_PICKER_FILES: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        st = picker_open_files(ed->ws, d->frame, slice_empty());
+        if (st != STATUS_OK && st != STATUS_ERR_OOM) {
+            ws_set_message(ed->ws, "cannot open directory");
+            return STATUS_OK;
+        }
+        return st;
+    }
+    case ACT_PICKER_BUFFERS: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return picker_open_buffers(ed->ws);
+    }
     }
     return STATUS_OK;
 }
@@ -630,6 +653,9 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
     if (ws->mode == MODE_COMMAND) {
         return ex_prompt_handle_key(ws, frame, ev);
     }
+    if (ws->mode == MODE_PICKER) {
+        return picker_handle_key(ws, frame, ev);
+    }
     KeyChord chord = keymap_chord_from_event(ev);
     ExecStatus st = dispatch_key(ed, &chord, &d);
     if (st == STATUS_OK && ws->pending != PENDING_NONE) {
@@ -654,6 +680,12 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
         ws->last_edit_ns = now_ns;
         return handle_key(&ed, ev, frame);
     case INPUT_EVENT_PASTE_CHUNK:
+        if (ws->mode == MODE_COMMAND) {
+            return ex_prompt_handle_key(ws, frame, ev);
+        }
+        if (ws->mode == MODE_PICKER) {
+            return picker_handle_key(ws, frame, ev);
+        }
         if (ws->mode != MODE_INSERT) {
             ws_set_message(ws, "paste ignored outside insert mode");
             return STATUS_OK;

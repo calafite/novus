@@ -7,6 +7,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
+#include "editor/picker.h"
 #include "editor/workspace.h"
 #include "selection/cursor.h"
 #include "selection/scan.h"
@@ -36,6 +37,7 @@ CursorShape render_cursor_shape(const Workspace* ws) {
         return CURSOR_BLOCK_STEADY;
     case MODE_INSERT:
     case MODE_COMMAND:
+    case MODE_PICKER:
         return CURSOR_BAR_STEADY;
     }
     return CURSOR_BLOCK_STEADY;
@@ -228,6 +230,8 @@ static const char* mode_label(EditorMode mode) {
         return "INS";
     case MODE_COMMAND:
         return "CMD";
+    case MODE_PICKER:
+        return "PCK";
     }
     return "???";
 }
@@ -548,6 +552,496 @@ static ExecStatus render_command_bar(
     return STATUS_OK;
 }
 
+static uint32_t format_u32_str(uint32_t val, uint8_t* out) {
+    uint8_t rev[16];
+    uint32_t n = 0U;
+    do {
+        rev[n] = u8_from_u32('0' + (val % 10U));
+        n += 1U;
+        val /= 10U;
+    } while (val > 0U);
+    for (uint32_t i = 0U; i < n; i += 1U) {
+        out[i] = rev[n - 1U - i];
+    }
+    return n;
+}
+
+static ExecStatus draw_picker_query_text(
+    CellGrid* grid,
+    uint16_t row,
+    uint16_t start_col,
+    uint16_t avail,
+    ByteSlice query,
+    uint32_t cursor_bytes,
+    WidthMode width_mode,
+    CellColor fg,
+    CellColor bg,
+    RenderCursor* out_cursor
+) {
+    if (avail == 0U) {
+        *out_cursor = (RenderCursor){
+            .row = row,
+            .col = start_col > 0U ? u16_from_u32((uint32_t)start_col - 1U) : 0U,
+            .visible = true,
+        };
+        return STATUS_OK;
+    }
+    ByteSlice space = slice_from_cstr(" ");
+    uint64_t cur_bytes = min_u64(cursor_bytes, query.len);
+    uint64_t cursor_vis = prompt_visual_cols(slice_take(query, cur_bytes), width_mode);
+    uint64_t scroll_col = cursor_vis >= avail ? cursor_vis + 1U - avail : 0U;
+
+    uint64_t vcol = 0;
+    uint64_t off = 0;
+    while (off < query.len) {
+        uint64_t next = grapheme_next_break(query, off);
+        ByteSlice cluster = slice_sub(query, off, next);
+        TextToken tok = { 0 };
+        bool decoded = utf8_decode_next(cluster, 0, &tok);
+        assert(decoded);
+        off = next;
+        if (token_is_control(tok)) {
+            cluster = slice_from_cstr("?");
+        }
+        uint32_t width = token_is_control(tok) ? 1U : grapheme_width(cluster, width_mode);
+        if (width == 0U) {
+            continue;
+        }
+        width = min_u32(width, 2U);
+        if (vcol + width <= scroll_col) {
+            vcol += width;
+            continue;
+        }
+        if (vcol < scroll_col) {
+            ExecStatus st = cell_grid_put(grid, row, start_col, space, 1, fg, bg, 0);
+            if (st != STATUS_OK) {
+                return st;
+            }
+            vcol += width;
+            continue;
+        }
+        uint64_t rel = vcol - scroll_col;
+        if (rel >= avail) {
+            break;
+        }
+        uint16_t screen_col = u16_from_u64((uint64_t)start_col + rel);
+        if (rel + width > avail) {
+            ExecStatus st = cell_grid_put(grid, row, screen_col, space, 1, fg, bg, 0);
+            if (st != STATUS_OK) {
+                return st;
+            }
+            break;
+        }
+        ExecStatus st = cell_grid_put(
+            grid, row, screen_col, cluster, u8_from_u32(width), fg, bg, 0
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+        vcol += width;
+    }
+
+    uint64_t cursor_rel = min_u64(cursor_vis - scroll_col, (uint64_t)avail - 1U);
+    *out_cursor = (RenderCursor){
+        .row = row,
+        .col = u16_from_u64((uint64_t)start_col + cursor_rel),
+        .visible = true,
+    };
+    return STATUS_OK;
+}
+
+static ExecStatus draw_picker_item_row(
+    CellGrid* grid,
+    uint16_t row,
+    uint16_t start_col,
+    uint16_t width,
+    ByteSlice label,
+    ByteSlice query,
+    bool is_selected,
+    WidthMode width_mode,
+    const Theme* theme
+) {
+    CellColor row_fg = is_selected ? theme->picker_sel_fg : theme->picker_fg;
+    CellColor row_bg = is_selected ? theme->picker_sel_bg : theme->picker_bg;
+    ByteSlice space = slice_from_cstr(" ");
+    for (uint16_t c = 0U; c < width; c += 1U) {
+        ExecStatus st = cell_grid_put(
+            grid, row, u16_from_u32((uint32_t)start_col + c), space, 1, row_fg, row_bg, 0
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+
+    uint16_t text_col = start_col;
+    uint16_t text_w = width;
+    if (width >= 4U) {
+        ByteSlice mark = is_selected ? slice_from_cstr(">") : space;
+        ExecStatus st = cell_grid_put(grid, row, start_col, mark, 1, row_fg, row_bg, 0);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        text_col = u16_from_u32((uint32_t)start_col + 2U);
+        text_w = u16_from_u32((uint32_t)width - 2U);
+    }
+
+    constexpr uint32_t MATCH_POS_CAP = 64U;
+    uint32_t match_pos[MATCH_POS_CAP];
+    uint32_t match_total = picker_match_positions(label, query, match_pos, MATCH_POS_CAP);
+    uint32_t mp = 0U;
+    uint32_t col = 0U;
+    uint64_t off = 0U;
+    while (off < label.len) {
+        uint64_t next = grapheme_next_break(label, off);
+        ByteSlice cluster = slice_sub(label, off, next);
+        TextToken tok = { 0 };
+        bool decoded = utf8_decode_next(cluster, 0, &tok);
+        assert(decoded);
+        if (token_is_control(tok)) {
+            cluster = slice_from_cstr("?");
+        }
+        uint32_t w = token_is_control(tok) ? 1U : grapheme_width(cluster, width_mode);
+        if (w == 0U) {
+            off = next;
+            continue;
+        }
+        w = min_u32(w, 2U);
+        if (col + w > text_w) {
+            break;
+        }
+        while (mp < match_total && match_pos[mp] < off) {
+            mp += 1U;
+        }
+        bool matched = mp < match_total && match_pos[mp] >= off && match_pos[mp] < next;
+        CellColor fg = matched ? theme->picker_match_fg : row_fg;
+        uint8_t attrs = matched ? CELL_ATTR_BOLD : 0U;
+        ExecStatus st = cell_grid_put(
+            grid,
+            row,
+            u16_from_u32((uint32_t)text_col + col),
+            cluster,
+            u8_from_u32(w),
+            fg,
+            row_bg,
+            attrs
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+        col += w;
+        off = next;
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus draw_picker_hline(
+    CellGrid* grid,
+    uint16_t row,
+    uint16_t box_x,
+    uint16_t box_w,
+    const char* left_glyph,
+    const char* right_glyph,
+    CellColor fg,
+    CellColor bg
+) {
+    ByteSlice hbar = slice_from_cstr("\xE2\x94\x80");
+    ExecStatus st = cell_grid_put(grid, row, box_x, slice_from_cstr(left_glyph), 1, fg, bg, 0);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    for (uint16_t c = 1U; c + 1U < box_w; c += 1U) {
+        st = cell_grid_put(grid, row, u16_from_u32((uint32_t)box_x + c), hbar, 1, fg, bg, 0);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return cell_grid_put(
+        grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), slice_from_cstr(right_glyph), 1,
+        fg, bg, 0
+    );
+}
+
+static ExecStatus draw_picker_top_border(
+    CellGrid* grid,
+    uint16_t row,
+    uint16_t box_x,
+    uint16_t box_w,
+    const PickerState* p,
+    uint32_t match_count,
+    const Theme* theme
+) {
+    CellColor fg = theme->picker_border_fg;
+    CellColor bg = theme->picker_bg;
+    ExecStatus st = draw_picker_hline(
+        grid, row, box_x, box_w, "\xE2\x94\x8C", "\xE2\x94\x90", fg, bg
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+
+    uint8_t title[64];
+    uint32_t tlen = 0U;
+    ByteSlice kind_name = p->kind == PICKER_FILES
+        ? slice_from_cstr(" Files (")
+        : slice_from_cstr(" Buffers (");
+    core_memcpy(title + tlen, kind_name.ptr, kind_name.len);
+    tlen += u32_from_u64(kind_name.len);
+    tlen += format_u32_str(match_count, title + tlen);
+    title[tlen] = '/';
+    tlen += 1U;
+    tlen += format_u32_str(picker_item_count(p), title + tlen);
+    title[tlen] = ')';
+    tlen += 1U;
+    title[tlen] = ' ';
+    tlen += 1U;
+
+    uint16_t col = u16_from_u32((uint32_t)box_x + 2U);
+    uint16_t limit = u16_from_u32((uint32_t)box_x + box_w - 1U);
+    for (uint32_t i = 0U; i < tlen && col < limit; i += 1U) {
+        st = cell_grid_put(grid, row, col, slice_from_parts(&title[i], 1U), 1, fg, bg, 0);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        col = u16_from_u32((uint32_t)col + 1U);
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus render_picker_compact(
+    Workspace* ws,
+    CellGrid* grid,
+    RenderCursor* out_cursor
+) {
+    const PickerState* p = &ws->picker;
+    const Theme* theme = &ws->theme;
+    WidthMode width_mode = ws->options.layout.width_mode;
+    ByteSlice query = slice_from_parts(p->query.data, p->query.len);
+    ByteSlice space = slice_from_cstr(" ");
+
+    for (uint16_t c = 0U; c < ws->cols; c += 1U) {
+        ExecStatus st = cell_grid_put(
+            grid, 0, c, space, 1, theme->picker_fg, theme->picker_bg, 0
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    ExecStatus st = cell_grid_put(
+        grid, 0, 0, slice_from_cstr(">"), 1, theme->picker_fg, theme->picker_bg, 0
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (ws->cols < 3U) {
+        *out_cursor = (RenderCursor){
+            .row = 0,
+            .col = u16_from_u32((uint32_t)ws->cols - 1U),
+            .visible = true,
+        };
+    } else {
+        st = draw_picker_query_text(
+            grid,
+            0,
+            2,
+            u16_from_u32((uint32_t)ws->cols - 2U),
+            query,
+            p->cursor,
+            width_mode,
+            theme->picker_fg,
+            theme->picker_bg,
+            out_cursor
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+
+    uint32_t match_count = picker_match_count(p);
+    for (uint16_t r = 1U; r < ws->rows; r += 1U) {
+        uint32_t idx = p->scroll_top + (uint32_t)(r - 1U);
+        if (idx < match_count) {
+            const PickerMatch* m = picker_match_at(p, idx);
+            ByteSlice label = picker_item_label(p, picker_item_at(p, m->item_idx));
+            st = draw_picker_item_row(
+                grid, r, 0, ws->cols, label, query, idx == p->selected, width_mode, theme
+            );
+        } else {
+            for (uint16_t c = 0U; c < ws->cols; c += 1U) {
+                st = cell_grid_put(
+                    grid, r, c, space, 1, theme->picker_fg, theme->picker_bg, 0
+                );
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus render_picker_overlay(
+    Workspace* ws,
+    CellGrid* grid,
+    RenderCursor* out_cursor
+) {
+    PickerState* p = &ws->picker;
+    uint32_t match_count = picker_match_count(p);
+    uint32_t list_rows = picker_visible_list_rows(ws->rows, ws->cols);
+    if (match_count == 0U) {
+        p->selected = 0U;
+        p->scroll_top = 0U;
+    } else {
+        if (p->selected >= match_count) {
+            p->selected = match_count - 1U;
+        }
+        if (p->selected < p->scroll_top) {
+            p->scroll_top = p->selected;
+        } else if (list_rows > 0U && p->selected >= p->scroll_top + list_rows) {
+            p->scroll_top = p->selected - list_rows + 1U;
+        }
+    }
+
+    if (ws->rows < 5U || ws->cols < 12U) {
+        return render_picker_compact(ws, grid, out_cursor);
+    }
+
+    uint16_t box_w = u16_from_u32(max_u32(12U, min_u32(ws->cols, ((uint32_t)ws->cols * 4U) / 5U)));
+    uint16_t box_h = u16_from_u32(max_u32(5U, min_u32(ws->rows, ((uint32_t)ws->rows * 4U) / 5U)));
+    uint16_t box_x = u16_from_u32(((uint32_t)ws->cols - box_w) / 2U);
+    uint16_t box_y = u16_from_u32(((uint32_t)ws->rows - box_h) / 2U);
+    uint16_t inner_w = u16_from_u32((uint32_t)box_w - 2U);
+    const Theme* theme = &ws->theme;
+    WidthMode width_mode = ws->options.layout.width_mode;
+    ByteSlice query = slice_from_parts(p->query.data, p->query.len);
+    ByteSlice vbar = slice_from_cstr("\xE2\x94\x82");
+    ByteSlice space = slice_from_cstr(" ");
+
+    ExecStatus st = draw_picker_top_border(grid, box_y, box_x, box_w, p, match_count, theme);
+    if (st != STATUS_OK) {
+        return st;
+    }
+
+    uint16_t qrow = u16_from_u32((uint32_t)box_y + 1U);
+    st = cell_grid_put(
+        grid, qrow, box_x, vbar, 1, theme->picker_border_fg, theme->picker_bg, 0
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+    for (uint16_t c = 0U; c < inner_w; c += 1U) {
+        st = cell_grid_put(
+            grid, qrow, u16_from_u32((uint32_t)box_x + 1U + c), space, 1,
+            theme->picker_fg, theme->picker_bg, 0
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    st = cell_grid_put(
+        grid, qrow, u16_from_u32((uint32_t)box_x + 1U), slice_from_cstr(">"), 1,
+        theme->picker_fg, theme->picker_bg, 0
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = draw_picker_query_text(
+        grid,
+        qrow,
+        u16_from_u32((uint32_t)box_x + 3U),
+        u16_from_u32((uint32_t)inner_w - 2U),
+        query,
+        p->cursor,
+        width_mode,
+        theme->picker_fg,
+        theme->picker_bg,
+        out_cursor
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = cell_grid_put(
+        grid, qrow, u16_from_u32((uint32_t)box_x + box_w - 1U), vbar, 1,
+        theme->picker_border_fg, theme->picker_bg, 0
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+
+    st = draw_picker_hline(
+        grid,
+        u16_from_u32((uint32_t)box_y + 2U),
+        box_x,
+        box_w,
+        "\xE2\x94\x9C",
+        "\xE2\x94\xA4",
+        theme->picker_border_fg,
+        theme->picker_bg
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+
+    for (uint32_t r = 0U; r < list_rows; r += 1U) {
+        uint16_t row = u16_from_u32((uint32_t)box_y + 3U + r);
+        st = cell_grid_put(
+            grid, row, box_x, vbar, 1, theme->picker_border_fg, theme->picker_bg, 0
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+        uint32_t idx = p->scroll_top + r;
+        if (idx < match_count) {
+            const PickerMatch* m = picker_match_at(p, idx);
+            ByteSlice label = picker_item_label(p, picker_item_at(p, m->item_idx));
+            st = draw_picker_item_row(
+                grid,
+                row,
+                u16_from_u32((uint32_t)box_x + 1U),
+                inner_w,
+                label,
+                query,
+                idx == p->selected,
+                width_mode,
+                theme
+            );
+        } else {
+            for (uint16_t c = 0U; c < inner_w; c += 1U) {
+                st = cell_grid_put(
+                    grid, row, u16_from_u32((uint32_t)box_x + 1U + c), space, 1,
+                    theme->picker_fg, theme->picker_bg, 0
+                );
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+        if (st != STATUS_OK) {
+            return st;
+        }
+        st = cell_grid_put(
+            grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), vbar, 1,
+            theme->picker_border_fg, theme->picker_bg, 0
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+
+    return draw_picker_hline(
+        grid,
+        u16_from_u32((uint32_t)box_y + box_h - 1U),
+        box_x,
+        box_w,
+        "\xE2\x94\x94",
+        "\xE2\x94\x98",
+        theme->picker_border_fg,
+        theme->picker_bg
+    );
+}
+
 [[nodiscard]] ExecStatus render_workspace(
     Workspace* ws,
     CellGrid* grid,
@@ -576,6 +1070,9 @@ static ExecStatus render_command_bar(
     }
     if (ws->mode == MODE_COMMAND) {
         return render_command_bar(ws, grid, out_cursor);
+    }
+    if (ws->mode == MODE_PICKER) {
+        return render_picker_overlay(ws, grid, out_cursor);
     }
     return STATUS_OK;
 }
