@@ -270,6 +270,20 @@ test_picker = executable(
     include_directories: inc_src,
 )
 
+test_regex = executable(
+    'test_regex',
+    ['tests/unit/test_regex.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
+fuzz_regex = executable(
+    'fuzz_regex',
+    ['tests/fuzz/fuzz_regex.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test('core', test_core)
 test('text', test_text)
 test('change', test_change)
@@ -293,3 +307,5 @@ test('command_lang', test_command_lang)
 test('picker', test_picker)
 test('fuzz_editor', fuzz_editor)
 test('fuzz_workspace', fuzz_workspace)
+test('regex', test_regex)
+test('fuzz_regex', fuzz_regex)
