@@ -12,6 +12,7 @@
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
+#include "regex/regex.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
 #include "term/layout.h"
@@ -23,6 +24,8 @@ constexpr uint32_t EDITOR_MESSAGE_CAP = 160;
 constexpr uint32_t EDITOR_PENDING_CAP = 16;
 constexpr uint32_t EDITOR_COUNT_MAX = 100000;
 constexpr uint64_t EDITOR_IDLE_COMMIT_NS = 1000000000ULL;
+
+constexpr uint64_t JOB_BYTES_UNLIMITED = UINT64_MAX;
 
 constexpr uint16_t WS_MIN_VIEW_COLS = 4;
 constexpr uint16_t WS_MIN_VIEW_ROWS = 2;
@@ -157,20 +160,89 @@ typedef struct {
     bool width_mode_overridden;
 } WsOptions;
 
+typedef enum : uint8_t {
+    PROMPT_COMMAND = 0,
+    PROMPT_SEARCH_FWD,
+    PROMPT_SEARCH_BWD,
+} PromptKind;
+
+/*
+ * The search kinds keep the state a cancel must restore: the selections and scroll anchor of
+ * the view the prompt was opened from, and the mode to return to. edit_gen counts text
+ * mutations so the search can re-run only when the pattern changed.
+ */
 typedef struct {
     HeapBuf text;
     uint32_t cursor;
     HeapBuf seed;
     uint32_t match_idx;
     bool completing;
+    PromptKind kind;
+    EditorMode return_mode;
+    uint32_t count;
+    uint32_t edit_gen;
+    SelectionSet orig_sel;
+    ScrollAnchor orig_anchor;
 } CommandPrompt;
+
+typedef struct {
+    HeapBuf pattern;
+    RegexDir dir;
+    bool has_pattern;
+} LastSearch;
+
+typedef enum : uint8_t {
+    JOB_NONE = 0,
+    JOB_SEARCH,
+} JobKind;
+
+typedef enum : uint8_t {
+    SEARCH_PREVIEW = 0,
+    SEARCH_CONFIRM,
+    SEARCH_REPEAT,
+} SearchPurpose;
+
+/*
+ * Resumable state of a search for `remaining` more matches. hits holds the matches found so far
+ * as Selections. origin is where pass one of the current match began; the second pass (wrap)
+ * covers the whole buffer. skip_empty_at rejects an empty match at that position so a repeated
+ * search always advances.
+ */
+typedef struct {
+    Regex re;
+    RegexSearch search;
+    HeapBuf hits;
+    uint64_t origin;
+    uint64_t skip_empty_at;
+    uint64_t pass_len;
+    uint32_t remaining;
+    RegexDir dir;
+    SearchPurpose purpose;
+    bool extend;
+    bool pass2;
+    bool wrapped;
+} SearchJob;
+
+/*
+ * At most one long-running operation exists. It names the buffer and view it belongs to, which
+ * cancel it when closed, and every change set committed to the buffer remaps it.
+ */
+typedef struct {
+    JobKind kind;
+    BufferId buffer;
+    ViewId view;
+    SearchJob search;
+} Job;
 
 /*
  * Owns every buffer, view and split node in 32-bit slab pools; ids stay valid until the object
  * is closed, pointers returned by the lookup functions only until the next call that opens or
  * closes buffers, views or splits. There is always at least one buffer, one view and a root.
  * Modal state (mode, pending prefix, count, register) is global because only the focused view
- * receives keys; every focus change clears the pending prefix and count.
+ * receives keys; every focus change clears the pending prefix and count. job_step_bytes caps
+ * the bytes one job slice scans (JOB_BYTES_UNLIMITED for no cap) and job_immediate_ns is the
+ * time budget of the first slice that runs inside the keypress starting a job (UINT64_MAX for
+ * none); both exist so tests can make slice boundaries deterministic.
  */
 typedef struct Workspace {
     SlabPool buffers;
@@ -187,6 +259,8 @@ typedef struct Workspace {
     HeapBuf output;
     HeapBuf scratch_buf;
     CommandPrompt prompt;
+    LastSearch last_search;
+    Job job;
     PickerState picker;
     EditorMode mode;
     PendingKind pending;
@@ -194,6 +268,8 @@ typedef struct Workspace {
     uint32_t count;
     uint32_t surround_from;
     uint64_t last_edit_ns;
+    uint64_t job_step_bytes;
+    uint64_t job_immediate_ns;
     uint16_t rows;
     uint16_t cols;
     uint16_t reserved_rows;
@@ -235,6 +311,7 @@ void ws_override_width_mode(Workspace* ws, WidthMode mode);
 void ws_relayout(Workspace* ws);
 
 void ws_set_message(Workspace* ws, const char* text);
+void ws_set_message_bytes(Workspace* ws, ByteSlice text);
 void ws_reset_command_state(Workspace* ws);
 ByteSlice ws_output(const Workspace* ws);
 void ws_clear_output(Workspace* ws);

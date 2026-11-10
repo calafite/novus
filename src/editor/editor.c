@@ -10,9 +10,11 @@
 #include "editor/edit_ops.h"
 #include "editor/ex.h"
 #include "editor/insert.h"
+#include "editor/job.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
+#include "editor/search.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "selection/geometry.h"
@@ -208,6 +210,21 @@ static ExecStatus action_page(EditCtx* ed, bool down) {
     return cmd_motion(ed, down ? MOTION_DOWN : MOTION_UP, count, slice_empty());
 }
 
+static ExecStatus action_search_open(EditCtx* ed, RegexDir dir) {
+    ExecStatus st = ins_commit(ed);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return search_prompt_open(ed->ws, dir, ed->ws->count);
+}
+
+static void action_cancel(EditCtx* ed) {
+    if (editor_has_jobs(ed->ws)) {
+        job_cancel(ed->ws);
+        ws_set_message(ed->ws, "cancelled");
+    }
+}
+
 static ExecStatus action_escape(EditCtx* ed) {
     switch (ed->ws->mode) {
     case MODE_INSERT:
@@ -216,8 +233,7 @@ static ExecStatus action_escape(EditCtx* ed) {
         ed->ws->mode = MODE_NORMAL;
         return STATUS_OK;
     case MODE_COMMAND:
-        ex_prompt_cancel(ed->ws);
-        return STATUS_OK;
+        return ex_prompt_cancel(ed->ws);
     case MODE_PICKER:
         picker_close(ed->ws);
         return STATUS_OK;
@@ -428,8 +444,21 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
         if (st != STATUS_OK) {
             return st;
         }
-        return ex_prompt_open(ed->ws);
+        return ex_prompt_open(ed->ws, PROMPT_COMMAND);
     }
+    case ACT_SEARCH_FORWARD:
+        return action_search_open(ed, REGEX_DIR_FORWARD);
+    case ACT_SEARCH_BACKWARD:
+        return action_search_open(ed, REGEX_DIR_BACKWARD);
+    case ACT_SEARCH_NEXT:
+        return search_repeat(ed, false, max_u32(ed->ws->count, 1U));
+    case ACT_SEARCH_PREV:
+        return search_repeat(ed, true, max_u32(ed->ws->count, 1U));
+    case ACT_SEARCH_SELECTION:
+        return search_selection(ed, d->frame);
+    case ACT_CANCEL:
+        action_cancel(ed);
+        return STATUS_OK;
     case ACT_EX_COMMAND: {
         ExecStatus st = ins_commit(ed);
         if (st != STATUS_OK) {

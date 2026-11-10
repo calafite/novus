@@ -98,6 +98,12 @@ typedef enum : uint8_t {
     ACT_EX_COMMAND,
     ACT_PICKER_FILES,
     ACT_PICKER_BUFFERS,
+    ACT_SEARCH_FORWARD,
+    ACT_SEARCH_BACKWARD,
+    ACT_SEARCH_NEXT,
+    ACT_SEARCH_PREV,
+    ACT_SEARCH_SELECTION,
+    ACT_CANCEL,
 } Action;
 
 typedef struct {

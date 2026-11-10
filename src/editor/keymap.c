@@ -66,6 +66,12 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'q' }, ACT_QUIT, 0, 0 },
     { KEYMAP_NORMAL, { KEY_F2, 0, 0 }, ACT_TOGGLE_WRAP, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ':' }, ACT_ENTER_COMMAND, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '/' }, ACT_SEARCH_FORWARD, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '?' }, ACT_SEARCH_BACKWARD, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'n' }, ACT_SEARCH_NEXT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'N' }, ACT_SEARCH_PREV, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '*' }, ACT_SEARCH_SELECTION, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'c' }, ACT_CANCEL, 0, 0 },
 
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'g' }, ACT_GOTO_LINE, 0, 0 },
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'e' }, ACT_GOTO_LAST_LINE, 0, 0 },
@@ -225,6 +231,12 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "enter_command", ACT_ENTER_COMMAND },
     { "picker_files", ACT_PICKER_FILES },
     { "picker_buffers", ACT_PICKER_BUFFERS },
+    { "search_forward", ACT_SEARCH_FORWARD },
+    { "search_backward", ACT_SEARCH_BACKWARD },
+    { "search_next", ACT_SEARCH_NEXT },
+    { "search_prev", ACT_SEARCH_PREV },
+    { "search_selection", ACT_SEARCH_SELECTION },
+    { "cancel", ACT_CANCEL },
 };
 
 constexpr uint64_t ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);

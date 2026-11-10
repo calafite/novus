@@ -6,9 +6,11 @@
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
+#include "core/scheduler.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/job.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
@@ -109,11 +111,14 @@ static uint32_t pool_last_live(const SlabPool* pool) {
     return pool_prev_live(pool, pool->bump_end);
 }
 
-void ws_set_message(Workspace* ws, const char* text) {
-    ByteSlice src = slice_from_cstr(text);
-    uint64_t len = min_u64(src.len, (uint64_t)EDITOR_MESSAGE_CAP);
-    core_memcpy(ws->message, src.ptr, len);
+void ws_set_message_bytes(Workspace* ws, ByteSlice text) {
+    uint64_t len = min_u64(text.len, (uint64_t)EDITOR_MESSAGE_CAP);
+    core_memcpy(ws->message, text.ptr, len);
     ws->message_len = u16_from_u64(len);
+}
+
+void ws_set_message(Workspace* ws, const char* text) {
+    ws_set_message_bytes(ws, slice_from_cstr(text));
 }
 
 void ws_reset_command_state(Workspace* ws) {
@@ -377,6 +382,7 @@ static void slot_release_uninit(Workspace* ws, BufferId id) {
 }
 
 static void slot_destroy(Workspace* ws, BufferId id) {
+    job_cancel_buffer(ws, id);
     BufferSlot* slot = slot_at(ws, id);
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
@@ -582,6 +588,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
         buffer_destroy(&next);
         return st;
     }
+    job_cancel_buffer(ws, id);
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
     slot->buf = next;
@@ -673,6 +680,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     SelectionSet fresh = { 0 };
     GoalCols goals = { 0 };
     goal_cols_init(&goals);
+    job_cancel_view(ws, view);
     ExecStatus st = fresh_selection(&slot_at(ws, buffer)->buf, &fresh);
     if (st == STATUS_OK) {
         st = goal_cols_reset(&goals, 1);
@@ -812,6 +820,7 @@ static void replace_child(Workspace* ws, SplitId parent, SplitId old_child, Spli
 }
 
 static void drop_view(Workspace* ws, ViewId view) {
+    job_cancel_view(ws, view);
     view_teardown(ws_view(ws, view));
     slab_free(&ws->views, view.raw);
 }
@@ -992,6 +1001,10 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     const ChangeSet* changes
 ) {
     assert(ws != nullptr);
+    ExecStatus job_st = job_remap_changes(ws, buffer, changes);
+    if (job_st != STATUS_OK) {
+        return job_st;
+    }
     for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_view_next_id(ws, id)) {
         View* view = ws_view(ws, id);
@@ -1035,6 +1048,10 @@ static ExecStatus remap_one_steps(
     uint64_t count
 ) {
     assert(ws != nullptr);
+    ExecStatus job_st = job_remap_steps(ws, buffer, steps, count);
+    if (job_st != STATUS_OK) {
+        return job_st;
+    }
     for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_view_next_id(ws, id)) {
         View* view = ws_view(ws, id);
@@ -1060,11 +1077,15 @@ void ws_destroy(Workspace* ws) {
         buffer_destroy(&slot->buf);
         heap_buf_destroy(&slot->real_path);
     }
+    job_cancel(ws);
     slab_destroy(&ws->views);
     slab_destroy(&ws->buffers);
     slab_destroy(&ws->splits);
     change_set_destroy(&ws->changes);
     picker_destroy(&ws->picker);
+    heap_buf_destroy(&ws->job.search.hits);
+    heap_buf_destroy(&ws->last_search.pattern);
+    sel_set_destroy(&ws->prompt.orig_sel);
     heap_buf_destroy(&ws->prompt.seed);
     heap_buf_destroy(&ws->prompt.text);
     heap_buf_destroy(&ws->scratch_buf);
@@ -1134,6 +1155,11 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     heap_buf_init(&ws->scratch_buf);
     heap_buf_init(&ws->prompt.text);
     heap_buf_init(&ws->prompt.seed);
+    sel_set_init(&ws->prompt.orig_sel);
+    heap_buf_init(&ws->last_search.pattern);
+    heap_buf_init(&ws->job.search.hits);
+    ws->job_step_bytes = JOB_BYTES_UNLIMITED;
+    ws->job_immediate_ns = DEFAULT_STEP_BUDGET_NS;
     picker_init(&ws->picker);
     change_set_init(&ws->changes);
     ws->options = (WsOptions){

@@ -69,6 +69,10 @@ bool reg_from_char(uint32_t ch, RegId* out) {
         *out = REG_CLIPBOARD;
         return true;
     }
+    if (ch == '/') {
+        *out = REG_SEARCH;
+        return true;
+    }
     if (ch >= 'a' && ch <= 'z') {
         *out = (RegId){ .raw = u8_from_u32(ch - 'a' + 1U) };
         return true;

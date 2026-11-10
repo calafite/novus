@@ -14,8 +14,13 @@
     ByteSlice custom_path,
     bool skip_rc
 );
-[[nodiscard]] ExecStatus ex_prompt_open(Workspace* ws);
-void ex_prompt_cancel(Workspace* ws);
+[[nodiscard]] ExecStatus ex_prompt_open(Workspace* ws, PromptKind kind);
+
+/* Closes the prompt and returns to the mode it was opened from, restoring nothing else. */
+void ex_prompt_close(Workspace* ws);
+
+/* Closes the prompt; a search prompt first restores the selections and scroll it replaced. */
+[[nodiscard]] ExecStatus ex_prompt_cancel(Workspace* ws);
 [[nodiscard]] ExecStatus ex_prompt_handle_key(
     Workspace* ws,
     Arena* frame,

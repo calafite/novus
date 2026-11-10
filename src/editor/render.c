@@ -7,6 +7,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
+#include "editor/job.h"
 #include "editor/picker.h"
 #include "editor/workspace.h"
 #include "selection/cursor.h"
@@ -247,6 +248,16 @@ static void status_append_pending(StatusLine* line, const EditCtx* ed) {
     status_append(line, slice_from_parts(ed->ws->pending_keys, ed->ws->pending_len));
 }
 
+static const char* job_label(JobKind kind) {
+    switch (kind) {
+    case JOB_NONE:
+        return "";
+    case JOB_SEARCH:
+        return " | searching ";
+    }
+    return "";
+}
+
 static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLine* line) {
     bool focused = is_focused(ed);
     uint64_t line_idx = 0;
@@ -293,6 +304,11 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
     }
     if (!ed->view->cfg.wrap) {
         status_append_cstr(line, " | nowrap");
+    }
+    if (editor_has_jobs(ed->ws) && view_id_eq(ed->ws->job.view, ed->view_id)) {
+        status_append_cstr(line, job_label(ed->ws->job.kind));
+        status_append_u64(line, job_progress_percent(ed->ws));
+        status_append_cstr(line, "%");
     }
     if (ed->ws->message_len > 0) {
         status_append_cstr(line, " | ");
@@ -459,6 +475,18 @@ static uint64_t prompt_visual_cols(ByteSlice text, WidthMode width_mode) {
     return col;
 }
 
+static ByteSlice prompt_glyph(PromptKind kind) {
+    switch (kind) {
+    case PROMPT_COMMAND:
+        return slice_from_cstr(":");
+    case PROMPT_SEARCH_FWD:
+        return slice_from_cstr("/");
+    case PROMPT_SEARCH_BWD:
+        return slice_from_cstr("?");
+    }
+    return slice_from_cstr(":");
+}
+
 static ExecStatus render_command_bar(
     const Workspace* ws,
     CellGrid* grid,
@@ -475,7 +503,7 @@ static ExecStatus render_command_bar(
             return st;
         }
     }
-    ExecStatus st = cell_grid_put(grid, row, 0, slice_from_cstr(":"), 1, fg, bg, 0);
+    ExecStatus st = cell_grid_put(grid, row, 0, prompt_glyph(ws->prompt.kind), 1, fg, bg, 0);
     if (st != STATUS_OK) {
         return st;
     }

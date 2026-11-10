@@ -9,6 +9,7 @@
 #include "core/types.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
+#include "editor/search.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "term/grid.h"
@@ -1080,24 +1081,39 @@ static void reset_completion(Workspace* ws) {
     ws->prompt.match_idx = 0;
 }
 
-[[nodiscard]] ExecStatus ex_prompt_open(Workspace* ws) {
+[[nodiscard]] ExecStatus ex_prompt_open(Workspace* ws, PromptKind kind) {
     assert(ws != nullptr);
     ws_reset_command_state(ws);
     ws->prompt.text.len = 0;
     ws->prompt.cursor = 0;
+    ws->prompt.edit_gen = 0;
+    ws->prompt.kind = kind;
+    ws->prompt.return_mode =
+        kind == PROMPT_COMMAND || ws->mode == MODE_INSERT ? MODE_NORMAL : ws->mode;
     reset_completion(ws);
     ws->mode = MODE_COMMAND;
     ws_set_reserved_rows(ws, 1);
     return STATUS_OK;
 }
 
-void ex_prompt_cancel(Workspace* ws) {
+void ex_prompt_close(Workspace* ws) {
     assert(ws != nullptr);
     ws->prompt.text.len = 0;
     ws->prompt.cursor = 0;
     reset_completion(ws);
-    ws->mode = MODE_NORMAL;
+    ws->mode = ws->prompt.return_mode;
+    ws->prompt.kind = PROMPT_COMMAND;
+    ws->prompt.return_mode = MODE_NORMAL;
     ws_set_reserved_rows(ws, 0);
+}
+
+[[nodiscard]] ExecStatus ex_prompt_cancel(Workspace* ws) {
+    assert(ws != nullptr);
+    if (ws->prompt.kind != PROMPT_COMMAND) {
+        return search_prompt_cancel(ws);
+    }
+    ex_prompt_close(ws);
+    return STATUS_OK;
 }
 
 typedef struct {
@@ -1592,6 +1608,7 @@ static ExecStatus prompt_insert(Workspace* ws, ByteSlice bytes) {
     }
     core_memcpy(ws->prompt.text.data + cur, bytes.ptr, bytes.len);
     ws->prompt.cursor = u32_from_u64((uint64_t)cur + bytes.len);
+    ws->prompt.edit_gen += 1U;
     return STATUS_OK;
 }
 
@@ -1603,6 +1620,7 @@ static void prompt_erase_span(Workspace* ws, uint32_t start, uint32_t end) {
     }
     ws->prompt.text.len -= (uint64_t)(end - start);
     ws->prompt.cursor = start;
+    ws->prompt.edit_gen += 1U;
 }
 
 static bool is_scalar_printable(uint32_t cp) {
@@ -1639,14 +1657,7 @@ static ExecStatus prompt_paste_chunk(Workspace* ws, Arena* frame, ByteSlice data
     return st;
 }
 
-[[nodiscard]] ExecStatus ex_prompt_handle_key(
-    Workspace* ws,
-    Arena* frame,
-    const InputEvent* ev
-) {
-    assert(ws != nullptr);
-    assert(frame != nullptr);
-    assert(ev != nullptr);
+static ExecStatus prompt_handle_input(Workspace* ws, Arena* frame, const InputEvent* ev) {
     if (ev->kind == INPUT_EVENT_PASTE_CHUNK) {
         reset_completion(ws);
         return prompt_paste_chunk(ws, frame, ev->data);
@@ -1656,15 +1667,19 @@ static ExecStatus prompt_paste_chunk(Workspace* ws, Arena* frame, ByteSlice data
     }
 
     KeyChord chord = keymap_chord_from_event(ev);
-    if (chord.code == KEY_TAB && (chord.mods == 0 || chord.mods == KEY_MOD_SHIFT)) {
+    bool completes = ws->prompt.kind == PROMPT_COMMAND;
+    if (completes && chord.code == KEY_TAB && (chord.mods == 0 || chord.mods == KEY_MOD_SHIFT)) {
         return prompt_complete(ws, frame, (chord.mods & KEY_MOD_SHIFT) != 0);
     }
     reset_completion(ws);
 
     if (chord.code == KEY_ESC
         || (chord.code == KEY_CODEPOINT && chord.mods == KEY_MOD_CTRL && chord.codepoint == 'c')) {
-        ex_prompt_cancel(ws);
-        return STATUS_OK;
+        return ex_prompt_cancel(ws);
+    }
+
+    if (chord.code == KEY_ENTER && ws->prompt.kind != PROMPT_COMMAND) {
+        return search_prompt_confirm(ws);
     }
 
     if (chord.code == KEY_ENTER) {
@@ -1679,7 +1694,7 @@ static ExecStatus prompt_paste_chunk(Workspace* ws, Arena* frame, ByteSlice data
                 return st;
             }
         }
-        ex_prompt_cancel(ws);
+        ex_prompt_close(ws);
         if (cmd.len == 0) {
             return STATUS_OK;
         }
@@ -1761,4 +1776,21 @@ static ExecStatus prompt_paste_chunk(Workspace* ws, Arena* frame, ByteSlice data
     }
 
     return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus ex_prompt_handle_key(
+    Workspace* ws,
+    Arena* frame,
+    const InputEvent* ev
+) {
+    assert(ws != nullptr);
+    assert(frame != nullptr);
+    assert(ev != nullptr);
+    uint32_t gen = ws->prompt.edit_gen;
+    ExecStatus st = prompt_handle_input(ws, frame, ev);
+    bool searching = ws->mode == MODE_COMMAND && ws->prompt.kind != PROMPT_COMMAND;
+    if (st == STATUS_OK && searching && ws->prompt.edit_gen != gen) {
+        return search_prompt_changed(ws);
+    }
+    return st;
 }

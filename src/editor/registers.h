@@ -12,7 +12,8 @@ typedef struct {
 
 constexpr RegId REG_DEFAULT = { .raw = 0 };
 constexpr RegId REG_CLIPBOARD = { .raw = 27 };
-constexpr uint8_t REG_COUNT = 28;
+constexpr RegId REG_SEARCH = { .raw = 28 };
+constexpr uint8_t REG_COUNT = 29;
 
 typedef struct {
     HeapBuf bytes;
