@@ -132,6 +132,7 @@ static inline bool fx_named_key(const char* name, uint64_t len, NamedKey* out) {
         { "PgDn", KEY_PAGE_DOWN, 0, 0 },
         { "F2", KEY_F2, 0, 0 },
         { "lt", KEY_CODEPOINT, 0, '<' },
+        { "C-c", KEY_CODEPOINT, KEY_MOD_CTRL, 'c' },
         { "C-s", KEY_CODEPOINT, KEY_MOD_CTRL, 's' },
         { "C-q", KEY_CODEPOINT, KEY_MOD_CTRL, 'q' },
         { "C-w", KEY_CODEPOINT, KEY_MOD_CTRL, 'w' },

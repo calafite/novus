@@ -9,6 +9,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
+#include "editor/job.h"
 #include "editor/render.h"
 #include "selection/selection.h"
 #include "term/grid.h"
@@ -33,7 +34,9 @@ static const char* const KEY_TOKENS[] = {
     "x", "%", ";", ",", "C", "<A-C>", "<A-;>", "d", "d", "c", "y", "p", "P", "u", "U", "r", ">",
     "<lt>", "v", "g", "m", "i", "a", "I", "A", "o", "O", "\"", "+", "<Esc>", "<Esc>", "<CR>",
     "<Tab>", "<BS>", "<Del>", "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>", "<PgUp>",
-    "<PgDn>", "<F2>", "1", "2", "3", "0", "9", "a", "b", "c", "e", "g", "s", "w", "z", "(", ")",
+    "<PgDn>", "<F2>", "/", "?", "/", "n", "N", "n", "*", "<C-c>", "/a<CR>", "/b+<CR>", "?e<CR>",
+    "/.<CR>", "/x*<CR>", "/(<CR>", "/\\xFF<CR>", "/^<CR>", "/$<CR>", "|", "+", "1", "2", "3", "0",
+    "9", "a", "b", "c", "e", "g", "s", "w", "z", "(", ")",
     "[", "]", "{", "}", "\"", "'", "`", " ", ".", "\xC3\xA9", "\xE6\x97\xA5", "\xCC\x81", "<C-s>",
 };
 constexpr uint64_t KEY_TOKEN_COUNT = sizeof(KEY_TOKENS) / sizeof(KEY_TOKENS[0]);
@@ -90,6 +93,14 @@ static void check_editor(const Fx* fx) {
     TEST_ASSERT((ws->mode == MODE_INSERT) || !ws_focused_buffer_const(ws)->group_open);
     TEST_ASSERT(ws->count <= EDITOR_COUNT_MAX);
     TEST_ASSERT(ws->pending_len <= EDITOR_PENDING_CAP);
+    TEST_ASSERT(ws->mode != MODE_COMMAND || ws->reserved_rows == 1);
+    if (editor_has_jobs(ws)) {
+        const View* job_view = ws_view_const(ws, ws->job.view);
+        TEST_ASSERT(buffer_id_eq(job_view->buffer, ws->job.buffer));
+        TEST_ASSERT(ws->job.search.remaining > 0);
+        TEST_ASSERT(ws->job.search.origin <= buffer_total_bytes(fx_buf_c(fx)));
+        TEST_ASSERT(job_progress_percent(ws) <= 99U);
+    }
 }
 
 typedef struct {
@@ -105,6 +116,7 @@ static void snapshot_take(Snapshot* snap, const Fx* fx) {
     snap->armed = false;
     const Workspace* ws = &fx->ws;
     if (ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND || ws->pending != PENDING_NONE
+        || editor_has_jobs(ws)
         || ws->count != 0 || ws->reg_char != 0 || ws_focused_buffer_const(ws)->group_open) {
         return;
     }
@@ -178,6 +190,8 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
     fx_view(&fx)->cfg.wordwrap = rng_range(&rng, 2) == 0;
     fx.ws.options.expandtab = rng_range(&rng, 3) != 0;
+    fx.ws.job_immediate_ns = UINT64_MAX;
+    fx.ws.job_step_bytes = rng_range(&rng, 3) == 0 ? JOB_BYTES_UNLIMITED : 1U + rng_range(&rng, 24);
     UndoId base = fx_buf(&fx)->undo.current;
     TEST_ASSERT(undo_id_eq(base, fx_buf(&fx)->undo.root));
     HeapBuf base_text = { 0 };
@@ -199,8 +213,15 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
         if (step % 5 == 0) {
             fx_render(&fx);
             if (fx.cursor.visible) {
-                TEST_ASSERT(fx.cursor.row < 5 && fx.cursor.col < fx.ws.cols);
+                TEST_ASSERT(fx.cursor.row < fx.ws.rows && fx.cursor.col < fx.ws.cols);
             }
+        }
+        if (rng_range(&rng, 3) == 0) {
+            uint64_t slices = 1U + rng_range(&rng, 4);
+            for (uint64_t i = 0; i < slices; i += 1U) {
+                TEST_ASSERT(editor_run_jobs(&fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
+            }
+            check_editor(&fx);
         }
         if (step % 61 == 0) {
             TEST_ASSERT(editor_tick(&fx.ws, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
@@ -213,6 +234,8 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     if (fx.ws.mode == MODE_INSERT || fx.ws.mode == MODE_COMMAND) {
         keys(&fx, "<Esc>");
     }
+    keys(&fx, "<C-c>");
+    TEST_ASSERT(!editor_has_jobs(&fx.ws));
     TEST_ASSERT(fx.ws.mode != MODE_INSERT && fx.ws.mode != MODE_COMMAND
                 && !fx_slot(&fx)->group_open);
     for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(&fx_buf(&fx)->undo); i += 1U) {

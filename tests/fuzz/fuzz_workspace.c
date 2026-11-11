@@ -9,6 +9,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
+#include "editor/job.h"
 #include "editor/render.h"
 #include "editor/workspace.h"
 #include "selection/selection.h"
@@ -36,7 +37,8 @@ static const char* const KEY_TOKENS[] = {
     "d", "c", "y", "p", "P", "u", "U", "r", ">", "<lt>", "v", "g", "m", "i", "a", "I", "A", "o",
     "O", "\"", "<Esc>", "<Esc>", "<CR>", "<Tab>", "<BS>", "<Del>", "<Left>", "<Right>", "<Up>",
     "<Down>", "<PgDn>", "1", "2", "3", "a", "b", "e", "s", "(", ")", "\xC3\xA9", "foo", "bar",
-    "i", "i", "iab<Esc>", "ofoo<Esc>", "dd", "xd", "u", "u", "U",
+    "i", "i", "iab<Esc>", "ofoo<Esc>", "dd", "xd", "u", "u", "U", "/", "?", "n", "N", "*",
+    "<C-c>", "/o<CR>", "/a+<CR>", "?b<CR>", "/x*<CR>", "/(<CR>",
 };
 constexpr uint64_t KEY_TOKEN_COUNT = sizeof(KEY_TOKENS) / sizeof(KEY_TOKENS[0]);
 
@@ -128,6 +130,12 @@ static void check_workspace(const Workspace* ws) {
     }
     TEST_ASSERT(ws->count <= EDITOR_COUNT_MAX);
     TEST_ASSERT(ws->pending_len <= EDITOR_PENDING_CAP);
+    TEST_ASSERT(ws->mode != MODE_COMMAND || ws->reserved_rows == 1);
+    if (editor_has_jobs(ws)) {
+        TEST_ASSERT(slab_is_live(&ws->views, ws->job.view.raw));
+        TEST_ASSERT(buffer_id_eq(ws_view_const(ws, ws->job.view)->buffer, ws->job.buffer));
+        TEST_ASSERT(slab_is_live(&ws->buffers, ws->job.buffer.raw));
+    }
     if (ws->cols > 0 && area_h > 0) {
         TEST_ASSERT(ws_view_visible(ws_focused_view_const(ws)));
     }
@@ -245,6 +253,8 @@ static void run_seed(uint64_t seed) {
     fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
     fx.ws.options.layout.show_line_numbers = fx_view(&fx)->cfg.show_line_numbers;
     fx.ws.options.expandtab = rng_range(&rng, 3) != 0;
+    fx.ws.job_immediate_ns = UINT64_MAX;
+    fx.ws.job_step_bytes = rng_range(&rng, 3) == 0 ? JOB_BYTES_UNLIMITED : 1U + rng_range(&rng, 24);
 
     BaseState bases[MAX_BUFFERS] = { 0 };
     uint32_t base_count = 0;
@@ -265,6 +275,13 @@ static void run_seed(uint64_t seed) {
             base_count += 1U;
         }
         check_workspace(&fx.ws);
+        if (rng_range(&rng, 3) == 0) {
+            uint64_t slices = 1U + rng_range(&rng, 4);
+            for (uint64_t i = 0; i < slices; i += 1U) {
+                TEST_ASSERT(editor_run_jobs(&fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
+            }
+            check_workspace(&fx.ws);
+        }
         if (step % 61 == 0) {
             TEST_ASSERT(editor_tick(&fx.ws, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
             check_workspace(&fx.ws);
@@ -274,6 +291,8 @@ static void run_seed(uint64_t seed) {
     }
 
     leave_insert(&fx);
+    keys(&fx, "<C-c>");
+    TEST_ASSERT(!editor_has_jobs(&fx.ws));
     resize_grid(&fx, 14, 60);
     for (uint32_t i = 0; i < base_count; i += 1U) {
         undo_everything(&fx, &bases[i].text, bases[i].base, bases[i].id);
