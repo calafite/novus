@@ -157,8 +157,10 @@ static ExecStatus stable_sort(SelectionSet* set) {
     HeapBuf scratch = { 0 };
     heap_buf_init(&scratch);
     SortEntry* src = inline_buf;
-    SortEntry* dst = inline_buf + count;
-    if (count > INLINE_COUNT) {
+    SortEntry* dst = nullptr;
+    if (count <= INLINE_COUNT) {
+        dst = inline_buf + count;
+    } else {
         ExecStatus st = heap_buf_resize(&scratch, 2 * count * (uint64_t)sizeof(SortEntry));
         if (st != STATUS_OK) {
             heap_buf_destroy(&scratch);
