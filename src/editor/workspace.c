@@ -1084,6 +1084,11 @@ void ws_destroy(Workspace* ws) {
     change_set_destroy(&ws->changes);
     picker_destroy(&ws->picker);
     heap_buf_destroy(&ws->job.search.hits);
+    sel_set_destroy(&ws->job.structural.src);
+    heap_buf_destroy(&ws->job.structural.hits);
+    heap_buf_destroy(&ws->job.structural.text);
+    heap_buf_destroy(&ws->job.structural.tmpl);
+    heap_buf_destroy(&ws->job.structural.slices);
     heap_buf_destroy(&ws->last_search.pattern);
     sel_set_destroy(&ws->prompt.orig_sel);
     heap_buf_destroy(&ws->prompt.seed);
@@ -1158,6 +1163,11 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     sel_set_init(&ws->prompt.orig_sel);
     heap_buf_init(&ws->last_search.pattern);
     heap_buf_init(&ws->job.search.hits);
+    sel_set_init(&ws->job.structural.src);
+    heap_buf_init(&ws->job.structural.hits);
+    heap_buf_init(&ws->job.structural.text);
+    heap_buf_init(&ws->job.structural.tmpl);
+    heap_buf_init(&ws->job.structural.slices);
     ws->job_step_bytes = JOB_BYTES_UNLIMITED;
     ws->job_immediate_ns = DEFAULT_STEP_BUDGET_NS;
     picker_init(&ws->picker);

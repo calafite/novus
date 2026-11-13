@@ -71,6 +71,10 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'n' }, ACT_SEARCH_NEXT, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'N' }, ACT_SEARCH_PREV, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '*' }, ACT_SEARCH_SELECTION, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 's' }, ACT_SELECT_REGEX, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'S' }, ACT_SPLIT_REGEX, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'K' }, ACT_KEEP_MATCHING, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, 'K' }, ACT_REMOVE_MATCHING, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'c' }, ACT_CANCEL, 0, 0 },
 
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'g' }, ACT_GOTO_LINE, 0, 0 },
@@ -236,6 +240,10 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "search_next", ACT_SEARCH_NEXT },
     { "search_prev", ACT_SEARCH_PREV },
     { "search_selection", ACT_SEARCH_SELECTION },
+    { "select_regex", ACT_SELECT_REGEX },
+    { "split_regex", ACT_SPLIT_REGEX },
+    { "keep_matching", ACT_KEEP_MATCHING },
+    { "remove_matching", ACT_REMOVE_MATCHING },
     { "cancel", ACT_CANCEL },
 };
 

@@ -6,8 +6,10 @@
 #include "core/mem.h"
 #include "core/types.h"
 #include "editor/search.h"
+#include "editor/structural.h"
 #include "editor/workspace.h"
 #include "regex/regex.h"
+#include "selection/selection.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -36,6 +38,8 @@ static RegexBudget slice_budget(const Workspace* ws, uint64_t now_ns, uint64_t b
         return STATUS_OK;
     case JOB_SEARCH:
         return search_job_run(ws, budget);
+    case JOB_STRUCTURAL:
+        return structural_job_run(ws, budget);
     }
     return STATUS_OK;
 }
@@ -54,6 +58,9 @@ void job_cancel(Workspace* ws) {
         return;
     case JOB_SEARCH:
         search_job_release(&ws->job.search);
+        break;
+    case JOB_STRUCTURAL:
+        structural_job_release(&ws->job.structural);
         break;
     }
     ws->job.kind = JOB_NONE;
@@ -81,6 +88,23 @@ uint64_t pos_map_apply(const PosMap* map, uint64_t pos, PosAssoc assoc) {
     return undo_steps_map_pos(map->undo, map->steps, map->step_count, pos, assoc);
 }
 
+[[nodiscard]] ExecStatus pos_map_selections(const PosMap* map, SelectionSet* set) {
+    assert(map != nullptr);
+    assert(set != nullptr);
+    if (map->changes != nullptr) {
+        return sel_set_map(set, map->changes, SEL_MAP_FORWARD, ASSOC_BEFORE);
+    }
+    for (uint64_t i = 0; i < map->step_count; i += 1U) {
+        const UndoNode* node = undo_tree_get_const(map->undo, map->steps[i].node_id);
+        SelMapDir dir = map->steps[i].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
+        ExecStatus st = sel_set_map(set, &node->changes, dir, ASSOC_BEFORE);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return STATUS_OK;
+}
+
 uint32_t job_progress_percent(const Workspace* ws) {
     assert(ws != nullptr);
     switch (ws->job.kind) {
@@ -88,6 +112,8 @@ uint32_t job_progress_percent(const Workspace* ws) {
         return 0;
     case JOB_SEARCH:
         return search_job_progress_percent(ws);
+    case JOB_STRUCTURAL:
+        return structural_job_progress_percent(ws);
     }
     return 0;
 }
@@ -107,6 +133,8 @@ uint32_t job_progress_percent(const Workspace* ws) {
         return STATUS_OK;
     case JOB_SEARCH:
         return search_job_remap(ws, &map);
+    case JOB_STRUCTURAL:
+        return structural_job_remap(ws, &map);
     }
     return STATUS_OK;
 }
@@ -132,6 +160,8 @@ uint32_t job_progress_percent(const Workspace* ws) {
         return STATUS_OK;
     case JOB_SEARCH:
         return search_job_remap(ws, &map);
+    case JOB_STRUCTURAL:
+        return structural_job_remap(ws, &map);
     }
     return STATUS_OK;
 }

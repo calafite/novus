@@ -164,12 +164,17 @@ typedef enum : uint8_t {
     PROMPT_COMMAND = 0,
     PROMPT_SEARCH_FWD,
     PROMPT_SEARCH_BWD,
+    PROMPT_SELECT,
+    PROMPT_SPLIT,
+    PROMPT_KEEP,
+    PROMPT_REMOVE,
 } PromptKind;
 
 /*
- * The search kinds keep the state a cancel must restore: the selections and scroll anchor of
- * the view the prompt was opened from, and the mode to return to. edit_gen counts text
- * mutations so the search can re-run only when the pattern changed.
+ * Every kind but PROMPT_COMMAND is a pattern prompt and keeps the state a cancel must restore:
+ * the selections and scroll anchor of the view the prompt was opened from, and the mode to
+ * return to. edit_gen counts text mutations so the operation can re-run only when the pattern
+ * changed.
  */
 typedef struct {
     HeapBuf text;
@@ -194,6 +199,7 @@ typedef struct {
 typedef enum : uint8_t {
     JOB_NONE = 0,
     JOB_SEARCH,
+    JOB_STRUCTURAL,
 } JobKind;
 
 typedef enum : uint8_t {
@@ -223,6 +229,55 @@ typedef struct {
     bool wrapped;
 } SearchJob;
 
+typedef enum : uint8_t {
+    STRUCT_SELECT = 0,
+    STRUCT_SPLIT,
+    STRUCT_KEEP,
+    STRUCT_REMOVE,
+    STRUCT_SUBSTITUTE,
+} StructOp;
+
+typedef enum : uint8_t {
+    STRUCT_PREVIEW = 0,
+    STRUCT_CONFIRM,
+} StructPurpose;
+
+/* One replacement of the bytes [start, end) by text[text_off, text_off + text_len). */
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+    uint64_t text_off;
+    uint64_t text_len;
+} SubstEdit;
+
+/*
+ * Resumable state of a regex operation over a snapshot of selections (src). Sources are scanned
+ * in order; hits collects the result, Selections for the selection operations and SubstEdits
+ * (with their expanded replacement text in text) for STRUCT_SUBSTITUTE, which is applied as one
+ * edit group once every source is scanned. primary_hit is the number of hits produced before
+ * the primary source, which becomes the primary index of the result. Any change committed to
+ * the buffer maps src and restarts the scan, so no collected position can go stale.
+ */
+typedef struct {
+    Regex re;
+    RegexIter iter;
+    SelectionSet src;
+    HeapBuf hits;
+    HeapBuf text;
+    HeapBuf tmpl;
+    HeapBuf slices;
+    uint64_t cur;
+    uint64_t piece_from;
+    uint64_t done_bytes;
+    uint64_t total_bytes;
+    uint64_t primary_hit;
+    uint64_t match_total;
+    StructOp op;
+    StructPurpose purpose;
+    bool global;
+    bool iter_live;
+} StructJob;
+
 /*
  * At most one long-running operation exists. It names the buffer and view it belongs to, which
  * cancel it when closed, and every change set committed to the buffer remaps it.
@@ -232,6 +287,7 @@ typedef struct {
     BufferId buffer;
     ViewId view;
     SearchJob search;
+    StructJob structural;
 } Job;
 
 /*

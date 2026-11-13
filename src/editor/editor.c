@@ -15,6 +15,7 @@
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/search.h"
+#include "editor/structural.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "selection/geometry.h"
@@ -216,6 +217,14 @@ static ExecStatus action_search_open(EditCtx* ed, RegexDir dir) {
         return st;
     }
     return search_prompt_open(ed->ws, dir, ed->ws->count);
+}
+
+static ExecStatus action_structural_open(EditCtx* ed, PromptKind kind) {
+    ExecStatus st = ins_commit(ed);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return structural_prompt_open(ed->ws, kind);
 }
 
 static void action_cancel(EditCtx* ed) {
@@ -456,6 +465,14 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
         return search_repeat(ed, true, max_u32(ed->ws->count, 1U));
     case ACT_SEARCH_SELECTION:
         return search_selection(ed, d->frame);
+    case ACT_SELECT_REGEX:
+        return action_structural_open(ed, PROMPT_SELECT);
+    case ACT_SPLIT_REGEX:
+        return action_structural_open(ed, PROMPT_SPLIT);
+    case ACT_KEEP_MATCHING:
+        return action_structural_open(ed, PROMPT_KEEP);
+    case ACT_REMOVE_MATCHING:
+        return action_structural_open(ed, PROMPT_REMOVE);
     case ACT_CANCEL:
         action_cancel(ed);
         return STATUS_OK;

@@ -10,6 +10,7 @@
 #include "editor/keymap.h"
 #include "editor/picker.h"
 #include "editor/search.h"
+#include "editor/structural.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "term/grid.h"
@@ -49,9 +50,11 @@ static const char* const COMMAND_NAMES[] = {
     "qa",
     "qall",
     "quit",
+    "s",
     "set",
     "sp",
     "split",
+    "substitute",
     "theme",
     "unmap",
     "vs",
@@ -846,6 +849,112 @@ static ExecStatus dispatch_command(
     return STATUS_ERR_INVALID;
 }
 
+static bool is_substitute_delim(uint8_t ch) {
+    bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    return !alnum && !is_space_byte(ch) && ch != '\\' && ch < 0x80U;
+}
+
+static bool match_substitute_name(ByteSlice line, uint64_t pos, uint64_t* delim_pos) {
+    ByteSlice rest = slice_sub(line, pos, line.len);
+    uint64_t name_len = 0;
+    if (rest.len >= 10U && slice_eq(slice_take(rest, 10U), slice_from_cstr("substitute"))) {
+        name_len = 10U;
+    } else if (rest.len >= 1U && rest.ptr[0] == 's') {
+        name_len = 1U;
+    } else {
+        return false;
+    }
+    uint64_t at = pos + name_len;
+    while (at < line.len && is_space_byte(line.ptr[at])) {
+        at += 1U;
+    }
+    if (at >= line.len || !is_substitute_delim(line.ptr[at])) {
+        return false;
+    }
+    *delim_pos = at;
+    return true;
+}
+
+typedef enum : uint8_t {
+    SUBST_PART_PATTERN = 0,
+    SUBST_PART_REPLACEMENT,
+} SubstPart;
+
+static uint64_t read_substitute_part(
+    ByteSlice line,
+    uint64_t pos,
+    uint8_t delim,
+    SubstPart part,
+    uint8_t* out,
+    uint64_t* out_len
+) {
+    uint64_t len = 0;
+    while (pos < line.len && line.ptr[pos] != delim) {
+        uint8_t ch = line.ptr[pos];
+        if (ch == '\\' && pos + 1U < line.len) {
+            uint8_t next = line.ptr[pos + 1U];
+            pos += 2U;
+            if (next == delim) {
+                out[len] = delim;
+                len += 1U;
+            } else if (part == SUBST_PART_REPLACEMENT && next == 'n') {
+                out[len] = '\n';
+                len += 1U;
+            } else if (part == SUBST_PART_REPLACEMENT && next == 't') {
+                out[len] = '\t';
+                len += 1U;
+            } else if (part == SUBST_PART_REPLACEMENT && next == '\\') {
+                out[len] = '\\';
+                len += 1U;
+            } else {
+                out[len] = ch;
+                out[len + 1U] = next;
+                len += 2U;
+            }
+            continue;
+        }
+        out[len] = ch;
+        len += 1U;
+        pos += 1U;
+    }
+    *out_len = len;
+    return pos < line.len ? pos + 1U : pos;
+}
+
+static ExecStatus exec_substitute(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice line,
+    uint64_t delim_pos
+) {
+    uint8_t delim = line.ptr[delim_pos];
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(scratch, 2U * line.len + 1U, 1, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint8_t* pat_buf = raw;
+    uint8_t* rep_buf = pat_buf + line.len;
+    uint64_t pat_len = 0;
+    uint64_t rep_len = 0;
+    uint64_t pos = read_substitute_part(
+        line, delim_pos + 1U, delim, SUBST_PART_PATTERN, pat_buf, &pat_len
+    );
+    pos = read_substitute_part(line, pos, delim, SUBST_PART_REPLACEMENT, rep_buf, &rep_len);
+    bool global = false;
+    for (; pos < line.len; pos += 1U) {
+        if (line.ptr[pos] == 'g') {
+            global = true;
+        } else if (!is_space_byte(line.ptr[pos])) {
+            ws_set_message(ws, "unknown substitute flag");
+            return STATUS_ERR_INVALID;
+        }
+    }
+    return structural_substitute(
+        ws, slice_from_parts(pat_buf, pat_len), slice_from_parts(rep_buf, rep_len), global
+    );
+}
+
 static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) {
     uint64_t end = line.len;
     if (end > 0 && line.ptr[end - 1U] == '\r') {
@@ -866,6 +975,11 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
         if (pos >= end || line.ptr[pos] == '#') {
             return STATUS_OK;
         }
+    }
+
+    uint64_t delim_pos = 0;
+    if (match_substitute_name(slice_take(line, end), pos, &delim_pos)) {
+        return exec_substitute(ws, scratch, slice_take(line, end), delim_pos);
     }
 
     uint64_t cmd_start = pos;
@@ -1657,6 +1771,38 @@ static ExecStatus prompt_paste_chunk(Workspace* ws, Arena* frame, ByteSlice data
     return st;
 }
 
+static ExecStatus pattern_prompt_confirm(Workspace* ws) {
+    switch (ws->prompt.kind) {
+    case PROMPT_SEARCH_FWD:
+    case PROMPT_SEARCH_BWD:
+        return search_prompt_confirm(ws);
+    case PROMPT_SELECT:
+    case PROMPT_SPLIT:
+    case PROMPT_KEEP:
+    case PROMPT_REMOVE:
+        return structural_prompt_confirm(ws);
+    case PROMPT_COMMAND:
+        return STATUS_OK;
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus pattern_prompt_changed(Workspace* ws) {
+    switch (ws->prompt.kind) {
+    case PROMPT_SEARCH_FWD:
+    case PROMPT_SEARCH_BWD:
+        return search_prompt_changed(ws);
+    case PROMPT_SELECT:
+    case PROMPT_SPLIT:
+    case PROMPT_KEEP:
+    case PROMPT_REMOVE:
+        return structural_prompt_changed(ws);
+    case PROMPT_COMMAND:
+        return STATUS_OK;
+    }
+    return STATUS_OK;
+}
+
 static ExecStatus prompt_handle_input(Workspace* ws, Arena* frame, const InputEvent* ev) {
     if (ev->kind == INPUT_EVENT_PASTE_CHUNK) {
         reset_completion(ws);
@@ -1679,7 +1825,7 @@ static ExecStatus prompt_handle_input(Workspace* ws, Arena* frame, const InputEv
     }
 
     if (chord.code == KEY_ENTER && ws->prompt.kind != PROMPT_COMMAND) {
-        return search_prompt_confirm(ws);
+        return pattern_prompt_confirm(ws);
     }
 
     if (chord.code == KEY_ENTER) {
@@ -1790,7 +1936,7 @@ static ExecStatus prompt_handle_input(Workspace* ws, Arena* frame, const InputEv
     ExecStatus st = prompt_handle_input(ws, frame, ev);
     bool searching = ws->mode == MODE_COMMAND && ws->prompt.kind != PROMPT_COMMAND;
     if (st == STATUS_OK && searching && ws->prompt.edit_gen != gen) {
-        return search_prompt_changed(ws);
+        return pattern_prompt_changed(ws);
     }
     return st;
 }

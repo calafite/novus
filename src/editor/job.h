@@ -4,6 +4,7 @@
 #include "buffer/undo.h"
 #include "core/types.h"
 #include "editor/workspace.h"
+#include "selection/selection.h"
 
 #include <stdint.h>
 
@@ -30,6 +31,9 @@ typedef struct {
 } PosMap;
 
 uint64_t pos_map_apply(const PosMap* map, uint64_t pos, PosAssoc assoc);
+
+/* Maps a normalized selection set through the same changes with the semantics of sel_set_map. */
+[[nodiscard]] ExecStatus pos_map_selections(const PosMap* map, SelectionSet* set);
 
 /* Progress of the active job in whole percent, 0 when there is none. */
 uint32_t job_progress_percent(const Workspace* ws);

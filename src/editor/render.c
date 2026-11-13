@@ -248,12 +248,29 @@ static void status_append_pending(StatusLine* line, const EditCtx* ed) {
     status_append(line, slice_from_parts(ed->ws->pending_keys, ed->ws->pending_len));
 }
 
-static const char* job_label(JobKind kind) {
-    switch (kind) {
+static const char* structural_label(StructOp op) {
+    switch (op) {
+    case STRUCT_SELECT:
+        return " | selecting ";
+    case STRUCT_SPLIT:
+        return " | splitting ";
+    case STRUCT_KEEP:
+    case STRUCT_REMOVE:
+        return " | filtering ";
+    case STRUCT_SUBSTITUTE:
+        return " | substituting ";
+    }
+    return "";
+}
+
+static const char* job_label(const Job* job) {
+    switch (job->kind) {
     case JOB_NONE:
         return "";
     case JOB_SEARCH:
         return " | searching ";
+    case JOB_STRUCTURAL:
+        return structural_label(job->structural.op);
     }
     return "";
 }
@@ -306,7 +323,7 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
         status_append_cstr(line, " | nowrap");
     }
     if (editor_has_jobs(ed->ws) && view_id_eq(ed->ws->job.view, ed->view_id)) {
-        status_append_cstr(line, job_label(ed->ws->job.kind));
+        status_append_cstr(line, job_label(&ed->ws->job));
         status_append_u64(line, job_progress_percent(ed->ws));
         status_append_cstr(line, "%");
     }
@@ -475,7 +492,7 @@ static uint64_t prompt_visual_cols(ByteSlice text, WidthMode width_mode) {
     return col;
 }
 
-static ByteSlice prompt_glyph(PromptKind kind) {
+static ByteSlice prompt_label(PromptKind kind) {
     switch (kind) {
     case PROMPT_COMMAND:
         return slice_from_cstr(":");
@@ -483,6 +500,14 @@ static ByteSlice prompt_glyph(PromptKind kind) {
         return slice_from_cstr("/");
     case PROMPT_SEARCH_BWD:
         return slice_from_cstr("?");
+    case PROMPT_SELECT:
+        return slice_from_cstr("select:");
+    case PROMPT_SPLIT:
+        return slice_from_cstr("split:");
+    case PROMPT_KEEP:
+        return slice_from_cstr("keep:");
+    case PROMPT_REMOVE:
+        return slice_from_cstr("remove:");
     }
     return slice_from_cstr(":");
 }
@@ -503,11 +528,18 @@ static ExecStatus render_command_bar(
             return st;
         }
     }
-    ExecStatus st = cell_grid_put(grid, row, 0, prompt_glyph(ws->prompt.kind), 1, fg, bg, 0);
-    if (st != STATUS_OK) {
-        return st;
+    ByteSlice label = prompt_label(ws->prompt.kind);
+    uint64_t label_cols = min_u64(label.len, ws->cols);
+    for (uint64_t i = 0; i < label_cols; i += 1U) {
+        ExecStatus put = cell_grid_put(
+            grid, row, u16_from_u64(i), slice_sub(label, i, i + 1U), 1, fg, bg, 0
+        );
+        if (put != STATUS_OK) {
+            return put;
+        }
     }
-    if (ws->cols <= 1U) {
+    ExecStatus st = STATUS_OK;
+    if (ws->cols <= label.len) {
         *out_cursor = (RenderCursor){ .row = row, .col = 0, .visible = true };
         return STATUS_OK;
     }
@@ -516,7 +548,7 @@ static ExecStatus render_command_bar(
     ByteSlice full = slice_from_parts(ws->prompt.text.data, ws->prompt.text.len);
     uint64_t cur_bytes = min_u64(ws->prompt.cursor, full.len);
     uint64_t cursor_vis = prompt_visual_cols(slice_take(full, cur_bytes), width_mode);
-    uint64_t text_avail = (uint64_t)ws->cols - 1U;
+    uint64_t text_avail = (uint64_t)ws->cols - label.len;
     uint64_t scroll_col = cursor_vis >= text_avail ? cursor_vis + 1U - text_avail : 0U;
 
     uint64_t vcol = 0;
@@ -541,14 +573,14 @@ static ExecStatus render_command_bar(
             continue;
         }
         if (vcol < scroll_col) {
-            st = cell_grid_put(grid, row, 1, space, 1, fg, bg, 0);
+            st = cell_grid_put(grid, row, u16_from_u64(label.len), space, 1, fg, bg, 0);
             if (st != STATUS_OK) {
                 return st;
             }
             vcol += width;
             continue;
         }
-        uint64_t screen_col = 1U + (vcol - scroll_col);
+        uint64_t screen_col = label.len + (vcol - scroll_col);
         if (screen_col >= ws->cols) {
             break;
         }
@@ -575,7 +607,8 @@ static ExecStatus render_command_bar(
         vcol += width;
     }
 
-    uint16_t prompt_col = u16_from_u64(min_u64(1U + (cursor_vis - scroll_col), text_avail));
+    uint64_t cursor_col = min_u64(label.len + (cursor_vis - scroll_col), (uint64_t)ws->cols - 1U);
+    uint16_t prompt_col = u16_from_u64(cursor_col);
     *out_cursor = (RenderCursor){ .row = row, .col = prompt_col, .visible = true };
     return STATUS_OK;
 }
