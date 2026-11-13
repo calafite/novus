@@ -10,6 +10,7 @@
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/job.h"
+#include "editor/msgbuf.h"
 #include "editor/registers.h"
 #include "editor/workspace.h"
 #include "regex/regex.h"
@@ -35,50 +36,17 @@ typedef struct {
     uint64_t from;
 } SearchSpec;
 
-typedef struct {
-    uint8_t data[EDITOR_MESSAGE_CAP];
-    uint32_t len;
-} MsgBuf;
-
-static void msg_append(MsgBuf* msg, ByteSlice text) {
-    uint64_t room = (uint64_t)EDITOR_MESSAGE_CAP - msg->len;
-    uint64_t take = min_u64(text.len, room);
-    if (take > 0) {
-        core_memcpy(msg->data + msg->len, text.ptr, take);
-    }
-    msg->len += u32_from_u64(take);
-}
-
-static void msg_append_u64(MsgBuf* msg, uint64_t value) {
-    uint8_t rev[20];
-    uint32_t n = 0;
-    do {
-        rev[n] = u8_from_u64('0' + value % 10U);
-        n += 1U;
-        value /= 10U;
-    } while (value > 0);
-    uint8_t digits[20];
-    for (uint32_t i = 0; i < n; i += 1U) {
-        digits[i] = rev[n - 1U - i];
-    }
-    msg_append(msg, slice_from_parts(digits, n));
-}
-
-static void msg_publish(Workspace* ws, const MsgBuf* msg) {
-    ws_set_message_bytes(ws, slice_from_parts(msg->data, msg->len));
-}
-
-static void report_invalid_pattern(Workspace* ws, RegexError err) {
+void search_report_invalid_pattern(Workspace* ws, RegexError err) {
     MsgBuf msg = { .len = 0 };
-    msg_append(&msg, slice_from_cstr("invalid pattern: "));
-    msg_append(&msg, regex_error_message(err.kind));
-    msg_append(&msg, slice_from_cstr(" (at byte "));
-    msg_append_u64(&msg, err.offset);
-    msg_append(&msg, slice_from_cstr(")"));
-    msg_publish(ws, &msg);
+    msgbuf_append(&msg, slice_from_cstr("invalid pattern: "));
+    msgbuf_append(&msg, regex_error_message(err.kind));
+    msgbuf_append(&msg, slice_from_cstr(" (at byte "));
+    msgbuf_append_u64(&msg, err.offset);
+    msgbuf_append(&msg, slice_from_cstr(")"));
+    msgbuf_publish(ws, &msg);
 }
 
-static uint64_t snap_cp(const Buffer* buf, uint64_t pos) {
+uint64_t search_snap_cp(const Buffer* buf, uint64_t pos) {
     uint64_t total = buffer_total_bytes(buf);
     if (pos >= total) {
         return total;
@@ -115,7 +83,7 @@ static uint64_t next_cp(const Buffer* buf, uint64_t pos) {
 }
 
 static uint64_t prev_cp(const Buffer* buf, uint64_t pos) {
-    return pos == 0 ? 0 : snap_cp(buf, pos - 1U);
+    return pos == 0 ? 0 : search_snap_cp(buf, pos - 1U);
 }
 
 static uint64_t pass_bound(RegexDir dir, uint64_t total) {
@@ -200,7 +168,7 @@ static ExecStatus install_clone(Workspace* ws, View* view, const SelectionSet* s
     return st;
 }
 
-static ExecStatus restore_original(Workspace* ws, View* view) {
+[[nodiscard]] ExecStatus search_restore_origin(Workspace* ws, View* view) {
     view->anchor = ws->prompt.orig_anchor;
     return install_clone(ws, view, &ws->prompt.orig_sel);
 }
@@ -208,7 +176,7 @@ static ExecStatus restore_original(Workspace* ws, View* view) {
 static ExecStatus apply_hits(Workspace* ws, View* view, const SearchJob* sj) {
     uint64_t count = sj->hits.len / (uint64_t)sizeof(Selection);
     if (count == 0) {
-        return sj->purpose == SEARCH_PREVIEW ? restore_original(ws, view) : STATUS_OK;
+        return sj->purpose == SEARCH_PREVIEW ? search_restore_origin(ws, view) : STATUS_OK;
     }
     const Selection* hits = (const Selection*)sj->hits.data;
     ExecStatus st = STATUS_OK;
@@ -341,7 +309,7 @@ void search_job_release(SearchJob* job) {
         hits[i].anchor = min_u64(pos_map_apply(map, hits[i].anchor, ASSOC_BEFORE), total);
         hits[i].head = min_u64(pos_map_apply(map, hits[i].head, ASSOC_BEFORE), total);
     }
-    uint64_t origin = snap_cp(buf, pos_map_apply(map, sj->origin, ASSOC_BEFORE));
+    uint64_t origin = search_snap_cp(buf, pos_map_apply(map, sj->origin, ASSOC_BEFORE));
     bool second = sj->pass2;
     begin_iteration(sj, total, origin, REGEX_NO_POS);
     if (second) {
@@ -377,7 +345,7 @@ static ExecStatus search_begin(Workspace* ws, const SearchSpec* spec, RegexError
     }
     const Buffer* buf = &ws_buffer_const(ws, ws_view_const(ws, spec->view)->buffer)->buf;
     uint64_t total = buffer_total_bytes(buf);
-    uint64_t from = snap_cp(buf, spec->from);
+    uint64_t from = search_snap_cp(buf, spec->from);
     uint64_t bound = pass_bound(spec->dir, total);
     st = regex_search_init(&sj->search, &sj->re, spec->dir, from, bound);
     if (st != STATUS_OK) {
@@ -403,7 +371,11 @@ static uint64_t spec_origin(Selection primary, RegexDir dir) {
     return dir == REGEX_DIR_FORWARD ? sel_end(primary) : sel_start(primary);
 }
 
-static ExecStatus commit_last_search(Workspace* ws, ByteSlice pattern, RegexDir dir) {
+[[nodiscard]] ExecStatus search_commit_last_pattern(
+    Workspace* ws,
+    ByteSlice pattern,
+    RegexDir dir
+) {
     ExecStatus st = heap_buf_resize(&ws->last_search.pattern, pattern.len);
     if (st != STATUS_OK) {
         ws->last_search.has_pattern = false;
@@ -447,7 +419,7 @@ static RegexDir prompt_dir(const Workspace* ws) {
 [[nodiscard]] ExecStatus search_prompt_cancel(Workspace* ws) {
     assert(ws != nullptr);
     job_cancel(ws);
-    ExecStatus st = restore_original(ws, ws_focused_view(ws));
+    ExecStatus st = search_restore_origin(ws, ws_focused_view(ws));
     ex_prompt_close(ws);
     return st;
 }
@@ -457,7 +429,7 @@ static RegexDir prompt_dir(const Workspace* ws) {
     job_cancel(ws);
     View* view = ws_focused_view(ws);
     if (ws->prompt.text.len == 0) {
-        return restore_original(ws, view);
+        return search_restore_origin(ws, view);
     }
     RegexDir dir = prompt_dir(ws);
     Selection primary = sel_set_primary(&ws->prompt.orig_sel);
@@ -474,7 +446,7 @@ static RegexDir prompt_dir(const Workspace* ws) {
     RegexError err = { 0 };
     ExecStatus st = search_begin(ws, &spec, &err);
     if (st == STATUS_ERR_INVALID) {
-        return restore_original(ws, view);
+        return search_restore_origin(ws, view);
     }
     if (st != STATUS_OK) {
         return st;
@@ -488,7 +460,7 @@ static RegexDir prompt_dir(const Workspace* ws) {
     View* view = ws_focused_view(ws);
     RegexDir dir = prompt_dir(ws);
     bool typed = ws->prompt.text.len > 0;
-    ExecStatus st = restore_original(ws, view);
+    ExecStatus st = search_restore_origin(ws, view);
     if (st != STATUS_OK) {
         ex_prompt_close(ws);
         return st;
@@ -516,14 +488,14 @@ static RegexDir prompt_dir(const Workspace* ws) {
     st = search_begin(ws, &spec, &err);
     if (st == STATUS_ERR_INVALID) {
         ex_prompt_close(ws);
-        report_invalid_pattern(ws, err);
+        search_report_invalid_pattern(ws, err);
         return STATUS_OK;
     }
     if (st != STATUS_OK) {
         ex_prompt_close(ws);
         return st;
     }
-    st = typed ? commit_last_search(ws, pattern, dir) : STATUS_OK;
+    st = typed ? search_commit_last_pattern(ws, pattern, dir) : STATUS_OK;
     ws->last_search.dir = dir;
     ex_prompt_close(ws);
     if (st != STATUS_OK) {
@@ -555,7 +527,7 @@ static RegexDir prompt_dir(const Workspace* ws) {
     RegexError err = { 0 };
     ExecStatus st = search_begin(ws, &spec, &err);
     if (st == STATUS_ERR_INVALID) {
-        report_invalid_pattern(ws, err);
+        search_report_invalid_pattern(ws, err);
         return STATUS_OK;
     }
     if (st != STATUS_OK) {
@@ -630,13 +602,13 @@ static uint64_t escape_pattern(ByteSlice text, uint8_t* out) {
     }
     uint64_t escaped_len = escape_pattern(slice_from_parts(source, len), escaped);
     ByteSlice pattern = slice_from_parts(escaped, escaped_len);
-    st = commit_last_search(ws, pattern, REGEX_DIR_FORWARD);
+    st = search_commit_last_pattern(ws, pattern, REGEX_DIR_FORWARD);
     if (st != STATUS_OK) {
         return st;
     }
     MsgBuf msg = { .len = 0 };
-    msg_append(&msg, slice_from_cstr("/"));
-    msg_append(&msg, pattern);
-    msg_publish(ws, &msg);
+    msgbuf_append(&msg, slice_from_cstr("/"));
+    msgbuf_append(&msg, pattern);
+    msgbuf_publish(ws, &msg);
     return STATUS_OK;
 }

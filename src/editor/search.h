@@ -1,6 +1,8 @@
 #pragma once
 
+#include "buffer/buffer.h"
 #include "core/arena.h"
+#include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/job.h"
@@ -27,6 +29,19 @@
 
 /* Makes the escaped text of the primary selection the last search, going forward. */
 [[nodiscard]] ExecStatus search_selection(EditCtx* ed, Arena* frame);
+
+void search_report_invalid_pattern(Workspace* ws, RegexError err);
+[[nodiscard]] ExecStatus search_commit_last_pattern(
+    Workspace* ws,
+    ByteSlice pattern,
+    RegexDir dir
+);
+
+/* Reinstalls the selections and scroll anchor the open prompt replaced into view. */
+[[nodiscard]] ExecStatus search_restore_origin(Workspace* ws, View* view);
+
+/* Moves pos back to the start of the codepoint it falls inside, if any. */
+uint64_t search_snap_cp(const Buffer* buf, uint64_t pos);
 
 void search_job_release(SearchJob* job);
 [[nodiscard]] ExecStatus search_job_run(Workspace* ws, RegexBudget budget);
