@@ -39,6 +39,8 @@ static const char* const KEY_TOKENS[] = {
     "<Down>", "<PgDn>", "1", "2", "3", "a", "b", "e", "s", "(", ")", "\xC3\xA9", "foo", "bar",
     "i", "i", "iab<Esc>", "ofoo<Esc>", "dd", "xd", "u", "u", "U", "/", "?", "n", "N", "*",
     "<C-c>", "/o<CR>", "/a+<CR>", "?b<CR>", "/x*<CR>", "/(<CR>",
+    "s", "S", "K", "<A-K>", "s\\w+<CR>", "S,<CR>", "Ka<CR>", "<A-K>b<CR>", "%s.<CR>",
+    ":s/a/[$0]/g<CR>", ":s/(b)(.)?/$2$1<CR>",
 };
 constexpr uint64_t KEY_TOKEN_COUNT = sizeof(KEY_TOKENS) / sizeof(KEY_TOKENS[0]);
 

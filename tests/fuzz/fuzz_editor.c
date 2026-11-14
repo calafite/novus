@@ -35,7 +35,8 @@ static const char* const KEY_TOKENS[] = {
     "<lt>", "v", "g", "m", "i", "a", "I", "A", "o", "O", "\"", "+", "<Esc>", "<Esc>", "<CR>",
     "<Tab>", "<BS>", "<Del>", "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>", "<PgUp>",
     "<PgDn>", "<F2>", "/", "?", "/", "n", "N", "n", "*", "<C-c>", "/a<CR>", "/b+<CR>", "?e<CR>",
-    "/.<CR>", "/x*<CR>", "/(<CR>", "/\\xFF<CR>", "/^<CR>", "/$<CR>", "|", "+", "1", "2", "3", "0",
+    "s", "S", "K", "<A-K>", "s\\w+<CR>", "S,<CR>", "Ka<CR>", "<A-K>b<CR>", "s<CR>",
+    ":s/a/[$0]/g<CR>", ":s/(b)(.)?/$2$1<CR>", "/.<CR>", "/x*<CR>", "/(<CR>", "/\\xFF<CR>", "/^<CR>", "/$<CR>", "|", "+", "1", "2", "3", "0",
     "9", "a", "b", "c", "e", "g", "s", "w", "z", "(", ")",
     "[", "]", "{", "}", "\"", "'", "`", " ", ".", "\xC3\xA9", "\xE6\x97\xA5", "\xCC\x81", "<C-s>",
 };
@@ -97,8 +98,14 @@ static void check_editor(const Fx* fx) {
     if (editor_has_jobs(ws)) {
         const View* job_view = ws_view_const(ws, ws->job.view);
         TEST_ASSERT(buffer_id_eq(job_view->buffer, ws->job.buffer));
-        TEST_ASSERT(ws->job.search.remaining > 0);
-        TEST_ASSERT(ws->job.search.origin <= buffer_total_bytes(fx_buf_c(fx)));
+        if (ws->job.kind == JOB_SEARCH) {
+            TEST_ASSERT(ws->job.search.remaining > 0);
+            TEST_ASSERT(ws->job.search.origin <= buffer_total_bytes(fx_buf_c(fx)));
+        } else {
+            const StructJob* sj = &ws->job.structural;
+            TEST_ASSERT(sj->cur <= sel_set_count(&sj->src));
+            TEST_ASSERT(sel_set_is_normalized(&sj->src));
+        }
         TEST_ASSERT(job_progress_percent(ws) <= 99U);
     }
 }

@@ -281,6 +281,13 @@ test_search = executable(
     include_directories: inc_src,
 )
 
+test_structural = executable(
+    'test_structural',
+    ['tests/unit/test_structural.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test_regex = executable(
     'test_regex',
     ['tests/unit/test_regex.c'],
@@ -317,6 +324,7 @@ test('workspace_ui', test_workspace_ui)
 test('command_lang', test_command_lang)
 test('picker', test_picker)
 test('search', test_search)
+test('structural', test_structural)
 test('fuzz_editor', fuzz_editor)
 test('fuzz_workspace', fuzz_workspace)
 test('regex', test_regex)

@@ -139,6 +139,7 @@ static inline bool fx_named_key(const char* name, uint64_t len, NamedKey* out) {
         { "C-v", KEY_CODEPOINT, KEY_MOD_CTRL, 'v' },
         { "A-;", KEY_CODEPOINT, KEY_MOD_ALT, ';' },
         { "A-C", KEY_CODEPOINT, KEY_MOD_ALT, 'C' },
+        { "A-K", KEY_CODEPOINT, KEY_MOD_ALT, 'K' },
     };
     for (uint64_t i = 0; i < sizeof(TABLE) / sizeof(TABLE[0]); i += 1U) {
         if (strlen(TABLE[i].name) == len && memcmp(TABLE[i].name, name, len) == 0) {
