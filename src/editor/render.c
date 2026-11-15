@@ -2,6 +2,7 @@
 
 #include "buffer/buffer.h"
 #include "core/arena.h"
+#include "core/fs.h"
 #include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
@@ -13,6 +14,8 @@
 #include "selection/cursor.h"
 #include "selection/scan.h"
 #include "selection/selection.h"
+#include "syntax/lex.h"
+#include "syntax/syntax.h"
 #include "term/grid.h"
 #include "term/layout.h"
 #include "text/grapheme.h"
@@ -179,6 +182,161 @@ static ExecStatus build_spans(
             span_emit(list, cell.end, sel_end(sel), sel_fg, sel_bg);
         }
     }
+    return STATUS_OK;
+}
+
+static ExecStatus build_syntax_spans(EditCtx* ed, Arena* frame, SpanList* list) {
+    *list = (SpanList){ 0 };
+    SyntaxCache* cache = &ed->slot->syntax;
+    if (cache->kind == LEXER_PLAIN) {
+        return STATUS_OK;
+    }
+    uint64_t top = 0;
+    uint64_t bound = 0;
+    ExecStatus st = visible_byte_bounds(ed, &top, &bound);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint64_t render_ns = ed->ws->syntax_render_ns;
+    SyntaxBudget budget = {
+        .max_lines = ed->ws->syntax_step_lines,
+        .deadline_ns = render_ns == UINT64_MAX ? 0 : fs_monotonic_ns() + render_ns,
+    };
+    syntax_want(cache, bound);
+    st = syntax_advance(cache, ed->buf, budget);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    const SyntaxSpan* found = nullptr;
+    uint64_t count = 0;
+    st = syntax_collect(cache, ed->buf, top, bound, &found, &count);
+    if (st != STATUS_OK || count == 0) {
+        return st;
+    }
+    void* raw = nullptr;
+    st = arena_alloc(frame, count * (uint64_t)sizeof(LayoutSpan), 8, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    LayoutSpan* spans = raw;
+    const Theme* theme = &ed->ws->theme;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        spans[i] = (LayoutSpan){
+            .start = found[i].start,
+            .end = found[i].end,
+            .fg = theme_token_color(theme, found[i].kind),
+            .bg = color_default(),
+            .attrs = 0,
+        };
+    }
+    *list = (SpanList){ .spans = spans, .count = count, .last_end = found[count - 1U].end };
+    return STATUS_OK;
+}
+
+typedef struct {
+    const LayoutSpan* items;
+    uint64_t count;
+    uint64_t idx;
+    uint64_t lo;
+} SyntaxCursor;
+
+static void merged_push(SpanList* out, uint64_t start, uint64_t end, const LayoutSpan* style) {
+    out->spans[out->count] = (LayoutSpan){
+        .start = start,
+        .end = end,
+        .fg = style->fg,
+        .bg = style->bg,
+        .attrs = style->attrs,
+    };
+    out->count += 1U;
+}
+
+static void merged_push_over(
+    SpanList* out,
+    uint64_t start,
+    uint64_t end,
+    const LayoutSpan* under,
+    const LayoutSpan* over
+) {
+    LayoutSpan style = {
+        .fg = color_is_default(over->fg) ? under->fg : over->fg,
+        .bg = color_is_default(over->bg) ? under->bg : over->bg,
+        .attrs = u8_from_u32((uint32_t)under->attrs | over->attrs),
+    };
+    merged_push(out, start, end, &style);
+}
+
+static void syntax_flush_before(SpanList* out, SyntaxCursor* sc, uint64_t limit) {
+    while (sc->idx < sc->count) {
+        const LayoutSpan* under = &sc->items[sc->idx];
+        uint64_t lo = max_u64(sc->lo, under->start);
+        if (lo >= under->end) {
+            sc->idx += 1U;
+        } else if (under->end <= limit) {
+            merged_push(out, lo, under->end, under);
+            sc->idx += 1U;
+        } else {
+            if (lo < limit) {
+                merged_push(out, lo, limit, under);
+                sc->lo = limit;
+            }
+            return;
+        }
+    }
+}
+
+static void merge_one_over(SpanList* out, SyntaxCursor* sc, const LayoutSpan* over) {
+    syntax_flush_before(out, sc, over->start);
+    if (over->start == over->end) {
+        merged_push(out, over->start, over->end, over);
+        return;
+    }
+    uint64_t cur = over->start;
+    while (cur < over->end) {
+        while (sc->idx < sc->count && sc->items[sc->idx].end <= cur) {
+            sc->idx += 1U;
+        }
+        if (sc->idx < sc->count) {
+            const LayoutSpan* under = &sc->items[sc->idx];
+            uint64_t lo = max_u64(max_u64(sc->lo, under->start), cur);
+            if (lo < over->end) {
+                if (lo > cur) {
+                    merged_push(out, cur, lo, over);
+                }
+                uint64_t hi = min_u64(under->end, over->end);
+                merged_push_over(out, lo, hi, under, over);
+                cur = hi;
+                sc->lo = hi;
+                continue;
+            }
+        }
+        merged_push(out, cur, over->end, over);
+        cur = over->end;
+    }
+}
+
+static ExecStatus merge_spans(
+    Arena* frame,
+    const SpanList* syntax,
+    const SpanList* over,
+    SpanList* out
+) {
+    if (syntax->count == 0 || over->count == 0) {
+        *out = syntax->count == 0 ? *over : *syntax;
+        return STATUS_OK;
+    }
+    uint64_t cap = 3U * (syntax->count + over->count) + 4U;
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(frame, cap * (uint64_t)sizeof(LayoutSpan), 8, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    *out = (SpanList){ .spans = raw };
+    SyntaxCursor sc = { .items = syntax->spans, .count = syntax->count };
+    for (uint64_t i = 0; i < over->count; i += 1U) {
+        merge_one_over(out, &sc, &over->spans[i]);
+    }
+    syntax_flush_before(out, &sc, UINT64_MAX);
     return STATUS_OK;
 }
 
@@ -422,10 +580,20 @@ static ExecStatus render_view(
         if (st != STATUS_OK) {
             return st;
         }
+        SpanList syntax_list = { 0 };
+        st = build_syntax_spans(&ed, frame, &syntax_list);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        SpanList merged = { 0 };
+        st = merge_spans(frame, &syntax_list, &list, &merged);
+        if (st != STATUS_OK) {
+            return st;
+        }
         RenderCursor cursor = { 0 };
         st = layout_render_buffer_view_styled(
-            &env, grid, editor_view_rect(&ed), &view->anchor, cursor_byte, list.spans, list.count,
-            &cursor
+            &env, grid, editor_view_rect(&ed), &view->anchor, cursor_byte, merged.spans,
+            merged.count, &cursor
         );
         if (st != STATUS_OK) {
             return st;

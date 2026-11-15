@@ -228,6 +228,31 @@ Theme theme_default(void) {
     };
 }
 
+CellColor theme_token_color(const Theme* theme, TokenKind kind) {
+    assert(theme != nullptr);
+    switch (kind) {
+    case TOKEN_PLAIN:
+        return color_default();
+    case TOKEN_KEYWORD:
+        return theme->syn_keyword;
+    case TOKEN_TYPE:
+        return theme->syn_type;
+    case TOKEN_FUNCTION:
+        return theme->syn_function;
+    case TOKEN_STRING:
+        return theme->syn_string;
+    case TOKEN_NUMBER:
+        return theme->syn_number;
+    case TOKEN_COMMENT:
+        return theme->syn_comment;
+    case TOKEN_OPERATOR:
+        return theme->syn_operator;
+    case TOKEN_CONSTANT:
+        return theme->syn_constant;
+    }
+    return color_default();
+}
+
 bool theme_parse_color(ByteSlice text, CellColor* out) {
     assert(out != nullptr);
     if (slice_eq(text, slice_from_cstr("default"))) {

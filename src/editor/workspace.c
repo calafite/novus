@@ -18,6 +18,8 @@
 #include "selection/geometry.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
+#include "syntax/lex.h"
+#include "syntax/syntax.h"
 #include "term/layout.h"
 #include "text/width.h"
 
@@ -371,13 +373,16 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     if (st != STATUS_OK) {
         return st;
     }
-    heap_buf_init(&slot_at(ws, (BufferId){ .raw = idx })->real_path);
+    BufferSlot* slot = slot_at(ws, (BufferId){ .raw = idx });
+    heap_buf_init(&slot->real_path);
+    syntax_cache_init(&slot->syntax, LEXER_PLAIN);
     *out = (BufferId){ .raw = idx };
     return STATUS_OK;
 }
 
 static void slot_release_uninit(Workspace* ws, BufferId id) {
     heap_buf_destroy(&slot_at(ws, id)->real_path);
+    syntax_cache_destroy(&slot_at(ws, id)->syntax);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -386,6 +391,7 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     BufferSlot* slot = slot_at(ws, id);
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
+    syntax_cache_destroy(&slot->syntax);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -523,6 +529,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     }
     heap_buf_destroy(&slot_at(ws, id)->real_path);
     slot_at(ws, id)->real_path = real;
+    syntax_cache_set_kind(&slot_at(ws, id)->syntax, lexer_detect(path));
     *out = id;
     return STATUS_OK;
 }
@@ -539,6 +546,12 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     ExecStatus st = buffer_save(&slot->buf, scratch, override_path, force);
     if (st != STATUS_OK || override_path.len == 0) {
         return st;
+    }
+    if (!slot->syntax_overridden) {
+        LexerKind kind = lexer_detect(override_path);
+        if (kind != slot->syntax.kind) {
+            syntax_cache_set_kind(&slot->syntax, kind);
+        }
     }
     return resolve_real_path(scratch, override_path, &slot->real_path);
 }
@@ -595,6 +608,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     slot->buf.pieces.orig = &slot->buf.orig;
     slot->buf.pieces.add = &slot->buf.add;
     slot->real_path = real;
+    syntax_cache_reset(&slot->syntax);
     for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
          v = ws_view_next_id(ws, v)) {
         if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
@@ -1001,6 +1015,11 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     const ChangeSet* changes
 ) {
     assert(ws != nullptr);
+    BufferSlot* slot = slot_at(ws, buffer);
+    ExecStatus syntax_st = syntax_on_changes(&slot->syntax, &slot->buf, changes);
+    if (syntax_st != STATUS_OK) {
+        return syntax_st;
+    }
     ExecStatus job_st = job_remap_changes(ws, buffer, changes);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1048,6 +1067,11 @@ static ExecStatus remap_one_steps(
     uint64_t count
 ) {
     assert(ws != nullptr);
+    BufferSlot* slot = slot_at(ws, buffer);
+    ExecStatus syntax_st = syntax_on_undo_steps(&slot->syntax, &slot->buf, steps, count);
+    if (syntax_st != STATUS_OK) {
+        return syntax_st;
+    }
     ExecStatus job_st = job_remap_steps(ws, buffer, steps, count);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1076,6 +1100,7 @@ void ws_destroy(Workspace* ws) {
         BufferSlot* slot = slab_get(&ws->buffers, i);
         buffer_destroy(&slot->buf);
         heap_buf_destroy(&slot->real_path);
+        syntax_cache_destroy(&slot->syntax);
     }
     job_cancel(ws);
     slab_destroy(&ws->views);
@@ -1170,6 +1195,8 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     heap_buf_init(&ws->job.structural.slices);
     ws->job_step_bytes = JOB_BYTES_UNLIMITED;
     ws->job_immediate_ns = DEFAULT_STEP_BUDGET_NS;
+    ws->syntax_step_lines = SYNTAX_LINES_UNLIMITED;
+    ws->syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
     picker_init(&ws->picker);
     change_set_init(&ws->changes);
     ws->options = (WsOptions){

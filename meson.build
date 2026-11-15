@@ -98,6 +98,7 @@ novus_core = static_library(
         'src/editor/insert.c',
         'src/editor/workspace.c',
         'src/editor/job.c',
+        'src/editor/relex.c',
         'src/editor/search.c',
         'src/editor/structural.c',
         'src/editor/msgbuf.c',

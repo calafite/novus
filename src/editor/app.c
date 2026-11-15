@@ -10,6 +10,7 @@
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/job.h"
+#include "editor/relex.h"
 #include "editor/render.h"
 #include "term/grid.h"
 #include "term/input.h"
@@ -77,7 +78,8 @@ static ExecStatus flush_pending_esc(App* app) {
 }
 
 static int32_t poll_timeout_ms(const App* app) {
-    if (scheduler_has_active(&app->sched) || editor_has_jobs(&app->ws)) {
+    if (scheduler_has_active(&app->sched) || editor_has_jobs(&app->ws)
+        || editor_has_syntax_work(&app->ws)) {
         return 0;
     }
     uint64_t now = fs_monotonic_ns();
@@ -167,6 +169,10 @@ static ExecStatus event_loop(App* app) {
         }
         if (st == STATUS_OK && editor_has_jobs(&app->ws)) {
             st = editor_run_jobs(&app->ws, fs_monotonic_ns(), DEFAULT_STEP_BUDGET_NS);
+            needs_render = true;
+        }
+        if (st == STATUS_OK && editor_has_syntax_work(&app->ws)) {
+            st = editor_run_syntax(&app->ws, fs_monotonic_ns(), DEFAULT_STEP_BUDGET_NS);
             needs_render = true;
         }
         if (st == STATUS_OK && scheduler_has_active(&app->sched)) {

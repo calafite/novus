@@ -15,6 +15,7 @@
 #include "regex/regex.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
+#include "syntax/syntax.h"
 #include "term/layout.h"
 #include "text/width.h"
 
@@ -100,10 +101,16 @@ static inline bool split_id_is_null(SplitId id) {
     return id.raw == 0;
 }
 
-/* real_path is the symlink-resolved absolute path used to recognize one file opened twice. */
+/*
+ * real_path is the symlink-resolved absolute path used to recognize one file opened twice.
+ * syntax is the lexer cache every view of the buffer shares; syntax_overridden stops a rename
+ * from re-detecting the lexer after :set syntax picked one.
+ */
 typedef struct {
     Buffer buf;
     HeapBuf real_path;
+    SyntaxCache syntax;
+    bool syntax_overridden;
     bool group_open;
 } BufferSlot;
 
@@ -298,7 +305,9 @@ typedef struct {
  * receives keys; every focus change clears the pending prefix and count. job_step_bytes caps
  * the bytes one job slice scans (JOB_BYTES_UNLIMITED for no cap) and job_immediate_ns is the
  * time budget of the first slice that runs inside the keypress starting a job (UINT64_MAX for
- * none); both exist so tests can make slice boundaries deterministic.
+ * none); both exist so tests can make slice boundaries deterministic. The same holds for
+ * syntax_step_lines, the cap on lines one re-lex step lexes anew, and syntax_render_ns, the time
+ * the render of one view may spend catching its lexer cache up (UINT64_MAX for none).
  */
 typedef struct Workspace {
     SlabPool buffers;
@@ -326,6 +335,8 @@ typedef struct Workspace {
     uint64_t last_edit_ns;
     uint64_t job_step_bytes;
     uint64_t job_immediate_ns;
+    uint64_t syntax_step_lines;
+    uint64_t syntax_render_ns;
     uint16_t rows;
     uint16_t cols;
     uint16_t reserved_rows;

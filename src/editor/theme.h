@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/slice.h"
+#include "syntax/lex.h"
 #include "term/grid.h"
 
 #include <stdint.h>
@@ -46,6 +47,9 @@ typedef struct {
 } Theme;
 
 Theme theme_default(void);
+
+/* The foreground a token kind is drawn in; TOKEN_PLAIN yields the default color (no override). */
+CellColor theme_token_color(const Theme* theme, TokenKind kind);
 bool theme_parse_color(ByteSlice text, CellColor* out);
 bool theme_set_slot(Theme* theme, ByteSlice slot, CellColor color);
 bool theme_preset(ByteSlice name, Theme* out);

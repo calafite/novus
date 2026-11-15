@@ -13,6 +13,8 @@
 #include "editor/structural.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
+#include "syntax/lex.h"
+#include "syntax/syntax.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/layout.h"
@@ -81,12 +83,15 @@ static const char* const SET_OPTIONS[] = {
     "nowrap",
     "number",
     "relativenumber",
+    "syntax",
     "tabstop",
     "undolimit",
     "width_mode",
     "wordwrap",
     "wrap",
 };
+
+constexpr uint32_t EX_SYNTAX_MESSAGE_CAP = 32;
 
 constexpr uint32_t SET_OPTION_COUNT =
     (uint32_t)(sizeof(SET_OPTIONS) / sizeof(SET_OPTIONS[0]));
@@ -377,6 +382,33 @@ static ExecStatus exec_set_bool(
     return STATUS_OK;
 }
 
+static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
+    BufferSlot* slot = ws_focused_buffer(ws);
+    if (!has_val) {
+        uint8_t msg[EX_SYNTAX_MESSAGE_CAP];
+        ByteSlice label = slice_from_cstr("syntax: ");
+        ByteSlice name = lexer_name(slot->syntax.kind);
+        core_memcpy(msg, label.ptr, label.len);
+        core_memcpy(msg + label.len, name.ptr, name.len);
+        ws_set_message_bytes(ws, slice_from_parts(msg, label.len + name.len));
+        return STATUS_OK;
+    }
+    LexerKind kind = LEXER_PLAIN;
+    if (slice_eq(val, slice_from_cstr("auto"))) {
+        kind = lexer_detect(slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len));
+        slot->syntax_overridden = false;
+    } else if (slice_eq(val, slice_from_cstr("off"))) {
+        slot->syntax_overridden = true;
+    } else if (lexer_from_name(val, &kind)) {
+        slot->syntax_overridden = true;
+    } else {
+        ws_set_message(ws, "unknown syntax");
+        return STATUS_ERR_INVALID;
+    }
+    syntax_cache_set_kind(&slot->syntax, kind);
+    return STATUS_OK;
+}
+
 static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) {
     if (argc < 1U || argc > 2U) {
         ws_set_message(ws, "usage: :set <option> [value]");
@@ -449,6 +481,9 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
         }
         ws_set_message(ws, "width_mode must be unicode or legacy");
         return STATUS_ERR_INVALID;
+    }
+    if (slice_eq(opt, slice_from_cstr("syntax"))) {
+        return exec_set_syntax(ws, val, has_val);
     }
     if (slice_eq(opt, slice_from_cstr("undolimit"))) {
         if (!has_val) {
@@ -1368,6 +1403,28 @@ static ExecStatus complete_paths(CandList* list, Arena* frame, ByteSlice prefix)
     return st;
 }
 
+static ExecStatus complete_syntax_names(CandList* list, Arena* frame, ByteSlice prefix) {
+    ByteSlice extras[] = { slice_from_cstr("auto"), slice_from_cstr("off") };
+    for (uint32_t i = 0; i < 2U; i += 1U) {
+        if (slice_starts_with(extras[i], prefix)) {
+            ExecStatus st = cand_push_copy(list, frame, extras[i]);
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < lexer_selectable_count(); i += 1U) {
+        ByteSlice name = lexer_name(lexer_selectable(i));
+        if (slice_starts_with(name, prefix)) {
+            ExecStatus st = cand_push_copy(list, frame, name);
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+    }
+    return STATUS_OK;
+}
+
 static ExecStatus complete_buffers(
     const Workspace* ws,
     CandList* list,
@@ -1537,6 +1594,11 @@ static ExecStatus gather_candidates(
                             return st;
                         }
                     }
+                }
+            } else if (slice_eq(opt, slice_from_cstr("syntax"))) {
+                ExecStatus st = complete_syntax_names(list, frame, prefix);
+                if (st != STATUS_OK) {
+                    return st;
                 }
             } else if (slice_eq(opt, slice_from_cstr("undolimit"))) {
                 ByteSlice v = slice_from_cstr("unlimited");
