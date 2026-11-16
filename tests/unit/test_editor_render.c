@@ -5,9 +5,13 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
+#include "editor/ex.h"
+#include "editor/relex.h"
 #include "editor/render.h"
 #include "editor/theme.h"
 #include "selection/selection.h"
+#include "syntax/lex.h"
+#include "syntax/syntax.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/layout.h"
@@ -493,6 +497,152 @@ static void test_missing_file_opens_as_new_buffer(void) {
     arena_destroy(&scratch);
 }
 
+static void fx_init_c(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
+    fx_init_sized(fx, text, rows, cols);
+    syntax_cache_set_kind(&fx_slot(fx)->syntax, LEXER_C);
+}
+
+static void test_c_snippet_gets_theme_colors(void) {
+    Fx fx = { 0 };
+    fx_init_c(&fx, "int x = 42; // hi\nif (f(1)) \"s\";\n#include <a.h>\nNULL", ROWS, WIDE_COLS);
+    fx_render(&fx);
+    Theme theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 1, theme.syn_type));
+    TEST_ASSERT(fg_is(&fx, 0, 2, theme.syn_type));
+    TEST_ASSERT(fg_is(&fx, 0, 4, theme.fg));
+    TEST_ASSERT(fg_is(&fx, 0, 6, theme.syn_operator));
+    TEST_ASSERT(fg_is(&fx, 0, 8, theme.syn_number));
+    TEST_ASSERT(fg_is(&fx, 0, 9, theme.syn_number));
+    TEST_ASSERT(fg_is(&fx, 0, 10, theme.fg));
+    TEST_ASSERT(fg_is(&fx, 0, 12, theme.syn_comment));
+    TEST_ASSERT(fg_is(&fx, 0, 16, theme.syn_comment));
+    TEST_ASSERT(fg_is(&fx, 1, 0, theme.syn_keyword));
+    TEST_ASSERT(fg_is(&fx, 1, 1, theme.syn_keyword));
+    TEST_ASSERT(fg_is(&fx, 1, 4, theme.syn_function));
+    TEST_ASSERT(fg_is(&fx, 1, 6, theme.syn_number));
+    TEST_ASSERT(fg_is(&fx, 1, 10, theme.syn_string));
+    TEST_ASSERT(fg_is(&fx, 1, 12, theme.syn_string));
+    TEST_ASSERT(fg_is(&fx, 2, 0, theme.syn_keyword));
+    TEST_ASSERT(fg_is(&fx, 2, 9, theme.syn_string));
+    TEST_ASSERT(fg_is(&fx, 3, 0, theme.syn_constant));
+    TEST_ASSERT(bg_is(&fx, 0, 4, theme.bg));
+    fx_destroy(&fx);
+}
+
+static void test_palette_changes_syntax_colors(void) {
+    Fx fx = { 0 };
+    fx_init_c(&fx, "return 1;\n", ROWS, WIDE_COLS);
+    TEST_ASSERT(
+        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("palette keyword #102030")) == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("palette number #405060")) == STATUS_OK
+    );
+    fx_render(&fx);
+    TEST_ASSERT(fg_is(&fx, 0, 1, color_rgb(0x10, 0x20, 0x30)));
+    TEST_ASSERT(fg_is(&fx, 0, 7, color_rgb(0x40, 0x50, 0x60)));
+    TEST_ASSERT(
+        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("set syntax off")) == STATUS_OK
+    );
+    fx_render(&fx);
+    TEST_ASSERT(fg_is(&fx, 0, 1, fx.ws.theme.fg));
+    TEST_ASSERT(fg_is(&fx, 0, 7, fx.ws.theme.fg));
+    fx_destroy(&fx);
+}
+
+static void test_selection_overrides_syntax_but_keeps_its_color(void) {
+    Fx fx = { 0 };
+    fx_init_c(&fx, "int value = 1;", ROWS, WIDE_COLS);
+    FX_SET(&fx, 0, fwd(2, 8));
+    fx_render(&fx);
+    Theme theme = fx.ws.theme;
+    TEST_ASSERT(bg_is(&fx, 0, 3, theme.selection_bg));
+    CellColor under_selection =
+        color_is_default(theme.selection_fg) ? theme.fg : theme.selection_fg;
+    TEST_ASSERT(fg_is(&fx, 0, 3, under_selection));
+    TEST_ASSERT(bg_is(&fx, 0, 6, theme.selection_bg));
+    TEST_ASSERT(bg_is(&fx, 0, 7, theme.cursor_bg));
+    TEST_ASSERT(fg_is(&fx, 0, 10, theme.syn_operator));
+    TEST_ASSERT(bg_is(&fx, 0, 10, theme.bg));
+    TEST_ASSERT(fg_is(&fx, 0, 12, theme.syn_number));
+    TEST_ASSERT(fg_is(&fx, 0, 0, theme.syn_type));
+    TEST_ASSERT(bg_is(&fx, 0, 0, theme.bg));
+    fx_destroy(&fx);
+}
+
+static void test_viewport_inside_block_comment_is_colored(void) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    TEST_ASSERT(heap_buf_append(&text, "/* start\n", 9) == STATUS_OK);
+    for (uint32_t i = 0; i < 40U; i += 1U) {
+        TEST_ASSERT(heap_buf_append(&text, "int inside;\n", 12) == STATUS_OK);
+    }
+    TEST_ASSERT(heap_buf_append(&text, "*/ int out;\n", 12) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&text, "", 1) == STATUS_OK);
+    Fx fx = { 0 };
+    fx_init_c(&fx, (const char*)text.data, ROWS, WIDE_COLS);
+    keys(&fx, "30j");
+    fx_render(&fx);
+    Theme theme = fx.ws.theme;
+    TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0);
+    for (uint16_t row = 0; row < ROWS - 2U; row += 1U) {
+        TEST_ASSERT(fg_is(&fx, row, 5, theme.syn_comment));
+    }
+    keys(&fx, "12j");
+    fx_render(&fx);
+    bool found_close = false;
+    for (uint16_t row = 0; row < ROWS - 1U; row += 1U) {
+        if (fx_cell_is(&fx, row, 0, "*") && fx_cell_is(&fx, row, 1, "/")) {
+            found_close = true;
+            TEST_ASSERT(fg_is(&fx, row, 1, theme.syn_comment));
+            TEST_ASSERT(fg_is(&fx, row, 4, theme.syn_type));
+        }
+    }
+    TEST_ASSERT(found_close);
+    fx_destroy(&fx);
+    heap_buf_destroy(&text);
+}
+
+static void test_stale_states_render_while_relex_catches_up(void) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    for (uint32_t i = 0; i < 400U; i += 1U) {
+        TEST_ASSERT(heap_buf_append(&text, "int a;\n", 7) == STATUS_OK);
+    }
+    TEST_ASSERT(heap_buf_append(&text, "", 1) == STATUS_OK);
+    Fx fx = { 0 };
+    fx_init_c(&fx, (const char*)text.data, ROWS, WIDE_COLS);
+    fx.ws.syntax_step_lines = 50;
+    fx.ws.syntax_render_ns = UINT64_MAX;
+    syntax_want_all(&fx_slot(&fx)->syntax);
+    while (editor_has_syntax_work(&fx.ws)) {
+        TEST_ASSERT(editor_run_syntax(&fx.ws, 0, UINT64_MAX) == STATUS_OK);
+    }
+    TEST_ASSERT(syntax_is_clean(&fx_slot(&fx)->syntax));
+    keys(&fx, "ggi/*<Esc>");
+    keys(&fx, "300j");
+    TEST_ASSERT(editor_has_syntax_work(&fx.ws));
+    fx_render(&fx);
+    Theme theme = fx.ws.theme;
+    TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0);
+    TEST_ASSERT(editor_has_syntax_work(&fx.ws));
+    TEST_ASSERT(fg_is(&fx, 1, 1, theme.syn_type));
+    uint32_t steps = 0;
+    while (editor_has_syntax_work(&fx.ws)) {
+        TEST_ASSERT(editor_run_syntax(&fx.ws, 0, UINT64_MAX) == STATUS_OK);
+        steps += 1U;
+        TEST_ASSERT(steps < 100);
+    }
+    TEST_ASSERT(steps >= 4);
+    fx_render(&fx);
+    for (uint16_t row = 0; row < ROWS - 1U; row += 1U) {
+        TEST_ASSERT(fg_is(&fx, row, 1, theme.syn_comment));
+    }
+    TEST_ASSERT(fg_is(&fx, 1, 1, theme.syn_comment));
+    fx_destroy(&fx);
+    heap_buf_destroy(&text);
+}
+
 int main(void) {
     static const TestCase cases[] = {
         { "text_status_and_hardware_cursor", test_text_status_and_hardware_cursor },
@@ -507,6 +657,14 @@ int main(void) {
         { "selection_spans_scroll_and_wrap", test_selection_spans_scroll_and_wrap },
         { "status_row_reports_pending_state", test_status_row_reports_pending_state },
         { "dirty_flag_tracks_open_insert_group", test_dirty_flag_tracks_open_insert_group },
+        { "c_snippet_gets_theme_colors", test_c_snippet_gets_theme_colors },
+        { "palette_changes_syntax_colors", test_palette_changes_syntax_colors },
+        { "selection_overrides_syntax_but_keeps_its_color",
+          test_selection_overrides_syntax_but_keeps_its_color },
+        { "viewport_inside_block_comment_is_colored",
+          test_viewport_inside_block_comment_is_colored },
+        { "stale_states_render_while_relex_catches_up",
+          test_stale_states_render_while_relex_catches_up },
         { "status_column_counts_display_columns", test_status_column_counts_display_columns },
         { "raw_bytes_render", test_raw_bytes_render },
         { "wrap_toggle_and_long_line", test_wrap_toggle_and_long_line },

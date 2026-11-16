@@ -293,6 +293,20 @@ test_structural = executable(
     include_directories: inc_src,
 )
 
+test_syntax = executable(
+    'test_syntax',
+    ['tests/unit/test_syntax.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
+fuzz_syntax = executable(
+    'fuzz_syntax',
+    ['tests/fuzz/fuzz_syntax.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test_regex = executable(
     'test_regex',
     ['tests/unit/test_regex.c'],
@@ -332,5 +346,7 @@ test('search', test_search)
 test('structural', test_structural)
 test('fuzz_editor', fuzz_editor)
 test('fuzz_workspace', fuzz_workspace)
+test('syntax', test_syntax)
+test('fuzz_syntax', fuzz_syntax)
 test('regex', test_regex)
 test('fuzz_regex', fuzz_regex)
