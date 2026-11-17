@@ -42,6 +42,17 @@ typedef struct {
     CellColor syn_comment;
     CellColor syn_operator;
     CellColor syn_constant;
+    CellColor syn_variable;
+    CellColor syn_property;
+    CellColor syn_heading;
+    CellColor syn_emphasis;
+    CellColor syn_strong;
+    CellColor syn_link;
+    CellColor syn_code;
+    CellColor syn_diff_add;
+    CellColor syn_diff_del;
+    CellColor syn_diff_hunk;
+    CellColor syn_diff_header;
     uint8_t status_focused_attrs;
     uint8_t status_unfocused_attrs;
 } Theme;

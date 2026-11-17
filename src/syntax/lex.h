@@ -22,8 +22,11 @@ typedef enum : uint8_t {
     LEXER_SHELL,
     LEXER_MARKDOWN,
     LEXER_DIFF,
-    LEXER_DATA,
+    LEXER_JSON,
+    LEXER_TOML,
 } LexerKind;
+
+constexpr uint8_t LEXER_KIND_LAST = LEXER_TOML;
 
 /* Each kind maps to one palette slot through theme_token_color. */
 typedef enum : uint8_t {
@@ -36,6 +39,17 @@ typedef enum : uint8_t {
     TOKEN_COMMENT,
     TOKEN_OPERATOR,
     TOKEN_CONSTANT,
+    TOKEN_VARIABLE,
+    TOKEN_PROPERTY,
+    TOKEN_HEADING,
+    TOKEN_EMPHASIS,
+    TOKEN_STRONG,
+    TOKEN_LINK,
+    TOKEN_CODE,
+    TOKEN_DIFF_ADD,
+    TOKEN_DIFF_DEL,
+    TOKEN_DIFF_HUNK,
+    TOKEN_DIFF_HEADER,
 } TokenKind;
 
 /* Byte offsets into the lexed line; spans are sorted, non-empty and never overlap. */
@@ -67,8 +81,11 @@ typedef struct {
 /* Appends a span, merging it into the previous one when adjacent and of the same kind. */
 void lex_out_push(LexOut* out, uint32_t start, uint32_t end, TokenKind kind);
 
-/* Picks a lexer from the file name alone; unknown names yield LEXER_PLAIN. */
-LexerKind lexer_detect(ByteSlice path);
+/*
+ * Picks a lexer from the file name (extension, then well-known names), and for names that
+ * yield nothing from a "#!" interpreter on first_line. Unknown files yield LEXER_PLAIN.
+ */
+LexerKind lexer_detect(ByteSlice path, ByteSlice first_line);
 
 /* The lexers a user may select with :set syntax, in menu order. */
 uint32_t lexer_selectable_count(void);

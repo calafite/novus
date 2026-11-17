@@ -395,7 +395,9 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
     }
     LexerKind kind = LEXER_PLAIN;
     if (slice_eq(val, slice_from_cstr("auto"))) {
-        kind = lexer_detect(slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len));
+        kind = syntax_detect(
+            &slot->buf, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len)
+        );
         slot->syntax_overridden = false;
     } else if (slice_eq(val, slice_from_cstr("off"))) {
         slot->syntax_overridden = true;

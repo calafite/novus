@@ -10,6 +10,7 @@
 #include "syntax/state_table.h"
 #include "syntax/syntax.h"
 #include "editor_test_util.h"
+#include "lex_test_util.h"
 #include "syntax_test_util.h"
 #include "test_harness.h"
 
@@ -19,81 +20,6 @@
 #include <string.h>
 
 constexpr uint32_t BIG_LINES = 20000;
-
-static char kind_letter(TokenKind kind) {
-    switch (kind) {
-    case TOKEN_PLAIN:
-        return 'P';
-    case TOKEN_KEYWORD:
-        return 'K';
-    case TOKEN_TYPE:
-        return 'T';
-    case TOKEN_FUNCTION:
-        return 'F';
-    case TOKEN_STRING:
-        return 'S';
-    case TOKEN_NUMBER:
-        return 'N';
-    case TOKEN_COMMENT:
-        return 'C';
-    case TOKEN_OPERATOR:
-        return 'O';
-    case TOKEN_CONSTANT:
-        return 'X';
-    }
-    return '?';
-}
-
-typedef struct {
-    StateTable table;
-    LineState state;
-    char spans[512];
-} LexFx;
-
-static void lexfx_init(LexFx* fx) {
-    *fx = (LexFx){ 0 };
-    state_table_init(&fx->table);
-}
-
-static void lexfx_destroy(LexFx* fx) {
-    state_table_destroy(&fx->table);
-}
-
-static const char* lexfx_line_bytes(LexFx* fx, ByteSlice line) {
-    TokenSpan spans[LEX_SPANS_MAX];
-    LexOut out = { .spans = spans, .cap = LEX_SPANS_MAX };
-    TEST_ASSERT(lex_line(LEXER_C, &fx->table, fx->state, line, &out) == STATUS_OK);
-    fx->state = out.state;
-    uint64_t len = 0;
-    fx->spans[0] = 0;
-    for (uint32_t i = 0; i < out.count; i += 1U) {
-        TEST_ASSERT(out.spans[i].start < out.spans[i].end);
-        TEST_ASSERT(out.spans[i].end <= line.len);
-        if (i > 0) {
-            TEST_ASSERT(out.spans[i - 1U].end <= out.spans[i].start);
-        }
-        int32_t written = snprintf(
-            fx->spans + len, sizeof(fx->spans) - len, "%s%c%u-%u", i > 0 ? " " : "",
-            kind_letter(out.spans[i].kind), out.spans[i].start, out.spans[i].end
-        );
-        TEST_ASSERT(written > 0);
-        len += (uint64_t)written;
-    }
-    return fx->spans;
-}
-
-static const char* lexfx_line(LexFx* fx, const char* text) {
-    return lexfx_line_bytes(fx, slice_from_cstr(text));
-}
-
-#define EXPECT_LINE(fx, text, expected) \
-    do { \
-        const char* got_ = lexfx_line(fx, text); \
-        if (strcmp(got_, expected) != 0) { \
-            fprintf(stderr, "line '%s': got '%s' want '%s'\n", text, got_, expected); \
-        } \
-        TEST_ASSERT(strcmp(got_, expected) == 0); \
-    } while (0)
 
 static void test_state_table_interning(void) {
     StateTable table = { 0 };
@@ -169,40 +95,23 @@ static void test_state_table_growth_and_limits(void) {
 }
 
 static void test_lexer_detection_and_names(void) {
-    TEST_ASSERT(lexer_detect(slice_from_cstr("main.c")) == LEXER_C);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("/a/b/x.h")) == LEXER_C);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("x.cc")) == LEXER_C);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("x.cpp")) == LEXER_C);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("x.cxx")) == LEXER_C);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("x.hpp")) == LEXER_C);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("x.hh")) == LEXER_C);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("x.txt")) == LEXER_PLAIN);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("Makefile")) == LEXER_PLAIN);
-    TEST_ASSERT(lexer_detect(slice_from_cstr(".c")) == LEXER_PLAIN);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("dir.c/readme")) == LEXER_PLAIN);
-    TEST_ASSERT(lexer_detect(slice_empty()) == LEXER_PLAIN);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("main.c"), slice_empty()) == LEXER_C);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("/a/b/x.h"), slice_empty()) == LEXER_C);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("x.cc"), slice_empty()) == LEXER_C);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("x.cpp"), slice_empty()) == LEXER_C);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("x.cxx"), slice_empty()) == LEXER_C);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("x.hpp"), slice_empty()) == LEXER_C);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("x.hh"), slice_empty()) == LEXER_C);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("x.txt"), slice_empty()) == LEXER_PLAIN);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("Makefile"), slice_empty()) == LEXER_PLAIN);
+    TEST_ASSERT(lexer_detect(slice_from_cstr(".c"), slice_empty()) == LEXER_PLAIN);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("dir.c/readme"), slice_empty()) == LEXER_PLAIN);
+    TEST_ASSERT(lexer_detect(slice_empty(), slice_empty()) == LEXER_PLAIN);
     LexerKind kind = LEXER_PLAIN;
     TEST_ASSERT(lexer_from_name(slice_from_cstr("c"), &kind) && kind == LEXER_C);
     TEST_ASSERT(lexer_from_name(slice_from_cstr("cpp"), &kind) && kind == LEXER_C);
     TEST_ASSERT(lexer_from_name(slice_from_cstr("plain"), &kind) && kind == LEXER_PLAIN);
     TEST_ASSERT(!lexer_from_name(slice_from_cstr("cobol"), &kind));
-}
-
-static void test_unimplemented_lexers_are_plain(void) {
-    StateTable table = { 0 };
-    state_table_init(&table);
-    TokenSpan spans[8];
-    LexOut out = { .spans = spans, .cap = 8 };
-    LexerKind kinds[] = { LEXER_PLAIN, LEXER_SHELL, LEXER_MARKDOWN, LEXER_DIFF, LEXER_DATA };
-    for (uint32_t i = 0; i < 5U; i += 1U) {
-        TEST_ASSERT(
-            lex_line(kinds[i], &table, LINE_STATE_DEFAULT, slice_from_cstr("int x = 1; // c"),
-                     &out) == STATUS_OK
-        );
-        TEST_ASSERT(out.count == 0);
-        TEST_ASSERT(line_state_eq(out.state, LINE_STATE_DEFAULT));
-    }
-    state_table_destroy(&table);
 }
 
 static void test_c_words(void) {
@@ -231,7 +140,7 @@ static void test_c_words(void) {
 
 static void test_c_basic_tokens(void) {
     LexFx fx = { 0 };
-    lexfx_init(&fx);
+    lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "int main(void) { return 0; }", "T0-3 F4-8 T9-13 K17-23 N24-25");
     EXPECT_LINE(&fx, "if (x) foo(1);", "K0-2 F7-10 N11-12");
     EXPECT_LINE(&fx, "NULL", "X0-4");
@@ -254,7 +163,7 @@ static void test_c_basic_tokens(void) {
 
 static void test_c_numbers(void) {
     LexFx fx = { 0 };
-    lexfx_init(&fx);
+    lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(
         &fx, "0x1F 0b101 1'000 3.14e-2f 1e+5 .5 42ull",
         "N0-4 N5-10 N11-16 N17-25 N26-30 N31-33 N34-39"
@@ -267,7 +176,7 @@ static void test_c_numbers(void) {
 
 static void test_c_strings_and_chars(void) {
     LexFx fx = { 0 };
-    lexfx_init(&fx);
+    lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "\"a\\\"b\" 'c' L\"w\" u8\"x\"", "S0-6 S7-10 S11-15 S16-21");
     EXPECT_LINE(&fx, "'\\'' '\\\\' U'y' u\"z\"", "S0-4 S5-9 S10-14 S15-19");
     EXPECT_LINE(&fx, "\"unterminated", "S0-13");
@@ -279,7 +188,7 @@ static void test_c_strings_and_chars(void) {
 
 static void test_c_comments(void) {
     LexFx fx = { 0 };
-    lexfx_init(&fx);
+    lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "x // c", "C2-6");
     EXPECT_LINE(&fx, "/* a */ y", "C0-7");
     EXPECT_LINE(&fx, "a /* b */ c /* d */ e", "C2-9 C12-19");
@@ -293,7 +202,7 @@ static void test_c_comments(void) {
 
 static void test_c_block_comment_spans_lines(void) {
     LexFx fx = { 0 };
-    lexfx_init(&fx);
+    lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "a /* start", "C2-10");
     LineState inside = fx.state;
     TEST_ASSERT(!line_state_eq(inside, LINE_STATE_DEFAULT));
@@ -310,7 +219,7 @@ static void test_c_block_comment_spans_lines(void) {
 
 static void test_c_raw_strings(void) {
     LexFx fx = { 0 };
-    lexfx_init(&fx);
+    lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "R\"(a)\" + 1", "S0-6 O7-8 N9-10");
     TEST_ASSERT(line_state_eq(fx.state, LINE_STATE_DEFAULT));
     EXPECT_LINE(&fx, "x = R\"x(hello", "O2-3 S4-13");
@@ -345,7 +254,7 @@ static void test_c_raw_strings(void) {
 
 static void test_c_preprocessor_and_continuations(void) {
     LexFx fx = { 0 };
-    lexfx_init(&fx);
+    lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "#include <stdio.h>", "K0-8 S9-18");
     EXPECT_LINE(&fx, "#include \"a.h\"", "K0-8 S9-14");
     EXPECT_LINE(&fx, "# define X 1", "K0-8 N11-12");
@@ -384,7 +293,7 @@ static void test_c_preprocessor_and_continuations(void) {
 
 static void test_c_crlf_and_binary(void) {
     LexFx fx = { 0 };
-    lexfx_init(&fx);
+    lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "int x; // c\r", "T0-3 C7-12");
     TEST_ASSERT(line_state_eq(fx.state, LINE_STATE_DEFAULT));
     EXPECT_LINE(&fx, "#define A \\\r", "K0-7");
@@ -1012,7 +921,6 @@ static const TestCase CASES[] = {
     { "state_table_interning", test_state_table_interning },
     { "state_table_growth_and_limits", test_state_table_growth_and_limits },
     { "lexer_detection_and_names", test_lexer_detection_and_names },
-    { "unimplemented_lexers_are_plain", test_unimplemented_lexers_are_plain },
     { "c_words", test_c_words },
     { "c_basic_tokens", test_c_basic_tokens },
     { "c_numbers", test_c_numbers },

@@ -12,6 +12,7 @@
 
 constexpr uint64_t SYNTAX_CHECKPOINT_LINES = 64;
 constexpr uint64_t SYNTAX_LOOKBACK_LINES = 512;
+constexpr uint64_t SYNTAX_SHEBANG_MAX = 128;
 constexpr uint64_t SYNTAX_CLEAN = UINT64_MAX;
 constexpr uint64_t SYNTAX_LINES_UNLIMITED = UINT64_MAX;
 constexpr uint32_t SYNTAX_CP_VERIFY = 1U << 0;
@@ -72,6 +73,9 @@ void syntax_cache_destroy(SyntaxCache* cache);
 /* Drops every state and checkpoint; the next lex starts from the top of the buffer. */
 void syntax_cache_reset(SyntaxCache* cache);
 void syntax_cache_set_kind(SyntaxCache* cache, LexerKind kind);
+
+/* lexer_detect with the first line of buf (at most SYNTAX_SHEBANG_MAX bytes) as the shebang. */
+LexerKind syntax_detect(const Buffer* buf, ByteSlice path);
 
 /*
  * A change set, or a chain of undo steps, has been applied to the buffer that buf now shows.
