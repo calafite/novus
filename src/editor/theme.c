@@ -32,6 +32,17 @@ constexpr uint32_t THEME_SYN_NUMBER = 0xD19A66;
 constexpr uint32_t THEME_SYN_COMMENT = 0x6C7380;
 constexpr uint32_t THEME_SYN_OPERATOR = 0x56B6C2;
 constexpr uint32_t THEME_SYN_CONSTANT = 0xE06C75;
+constexpr uint32_t THEME_SYN_VARIABLE = 0xD7BA7D;
+constexpr uint32_t THEME_SYN_PROPERTY = 0x7FB4E0;
+constexpr uint32_t THEME_SYN_HEADING = 0xF0A860;
+constexpr uint32_t THEME_SYN_EMPHASIS = 0xC8A2C8;
+constexpr uint32_t THEME_SYN_STRONG = 0xE9967A;
+constexpr uint32_t THEME_SYN_LINK = 0x4FA6ED;
+constexpr uint32_t THEME_SYN_CODE = 0x8FBC8F;
+constexpr uint32_t THEME_SYN_DIFF_ADD = 0x98C379;
+constexpr uint32_t THEME_SYN_DIFF_DEL = 0xE06C75;
+constexpr uint32_t THEME_SYN_DIFF_HUNK = 0x56B6C2;
+constexpr uint32_t THEME_SYN_DIFF_HEADER = 0xC678DD;
 
 typedef enum : uint8_t {
     SLOT_BG = 0,
@@ -76,6 +87,17 @@ typedef enum : uint8_t {
     SLOT_COMMENT,
     SLOT_OPERATOR,
     SLOT_CONSTANT,
+    SLOT_VARIABLE,
+    SLOT_PROPERTY,
+    SLOT_HEADING,
+    SLOT_EMPHASIS,
+    SLOT_STRONG,
+    SLOT_LINK,
+    SLOT_CODE,
+    SLOT_DIFF_ADD,
+    SLOT_DIFF_DEL,
+    SLOT_DIFF_HUNK,
+    SLOT_DIFF_HEADER,
 } ThemeSlotId;
 
 typedef struct {
@@ -88,6 +110,7 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "border", SLOT_BORDER },
     { "border_bg", SLOT_BORDER_BG },
     { "border_fg", SLOT_BORDER_FG },
+    { "code", SLOT_CODE },
     { "command_bg", SLOT_COMMAND_BG },
     { "command_fg", SLOT_COMMAND_FG },
     { "comment", SLOT_COMMENT },
@@ -96,12 +119,19 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "cursor_bg", SLOT_CURSOR_BG },
     { "cursor_fg", SLOT_CURSOR_FG },
     { "cursor_secondary", SLOT_CURSOR_SECONDARY },
+    { "diff_add", SLOT_DIFF_ADD },
+    { "diff_del", SLOT_DIFF_DEL },
+    { "diff_header", SLOT_DIFF_HEADER },
+    { "diff_hunk", SLOT_DIFF_HUNK },
+    { "emphasis", SLOT_EMPHASIS },
     { "fg", SLOT_FG },
     { "function", SLOT_FUNCTION },
     { "gutter_active_fg", SLOT_GUTTER_ACTIVE_FG },
     { "gutter_bg", SLOT_GUTTER_BG },
     { "gutter_fg", SLOT_GUTTER_FG },
+    { "heading", SLOT_HEADING },
     { "keyword", SLOT_KEYWORD },
+    { "link", SLOT_LINK },
     { "number", SLOT_NUMBER },
     { "operator", SLOT_OPERATOR },
     { "picker_bg", SLOT_PICKER_BG },
@@ -110,6 +140,7 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "picker_match_fg", SLOT_PICKER_MATCH_FG },
     { "picker_sel_bg", SLOT_PICKER_SEL_BG },
     { "picker_sel_fg", SLOT_PICKER_SEL_FG },
+    { "property", SLOT_PROPERTY },
     { "secondary_cursor_bg", SLOT_SECONDARY_CURSOR_BG },
     { "secondary_cursor_fg", SLOT_SECONDARY_CURSOR_FG },
     { "secondary_selection_bg", SLOT_SECONDARY_SELECTION_BG },
@@ -125,7 +156,9 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "status_unfocused_bg", SLOT_STATUS_UNFOCUSED_BG },
     { "status_unfocused_fg", SLOT_STATUS_UNFOCUSED_FG },
     { "string", SLOT_STRING },
+    { "strong", SLOT_STRONG },
     { "type", SLOT_TYPE },
+    { "variable", SLOT_VARIABLE },
 };
 
 constexpr uint32_t SLOT_COUNT = (uint32_t)(sizeof(SLOT_TABLE) / sizeof(SLOT_TABLE[0]));
@@ -223,6 +256,17 @@ Theme theme_default(void) {
         .syn_comment = rgb_from_hex(THEME_SYN_COMMENT),
         .syn_operator = rgb_from_hex(THEME_SYN_OPERATOR),
         .syn_constant = rgb_from_hex(THEME_SYN_CONSTANT),
+        .syn_variable = rgb_from_hex(THEME_SYN_VARIABLE),
+        .syn_property = rgb_from_hex(THEME_SYN_PROPERTY),
+        .syn_heading = rgb_from_hex(THEME_SYN_HEADING),
+        .syn_emphasis = rgb_from_hex(THEME_SYN_EMPHASIS),
+        .syn_strong = rgb_from_hex(THEME_SYN_STRONG),
+        .syn_link = rgb_from_hex(THEME_SYN_LINK),
+        .syn_code = rgb_from_hex(THEME_SYN_CODE),
+        .syn_diff_add = rgb_from_hex(THEME_SYN_DIFF_ADD),
+        .syn_diff_del = rgb_from_hex(THEME_SYN_DIFF_DEL),
+        .syn_diff_hunk = rgb_from_hex(THEME_SYN_DIFF_HUNK),
+        .syn_diff_header = rgb_from_hex(THEME_SYN_DIFF_HEADER),
         .status_focused_attrs = CELL_ATTR_REVERSE,
         .status_unfocused_attrs = 0,
     };
@@ -249,6 +293,28 @@ CellColor theme_token_color(const Theme* theme, TokenKind kind) {
         return theme->syn_operator;
     case TOKEN_CONSTANT:
         return theme->syn_constant;
+    case TOKEN_VARIABLE:
+        return theme->syn_variable;
+    case TOKEN_PROPERTY:
+        return theme->syn_property;
+    case TOKEN_HEADING:
+        return theme->syn_heading;
+    case TOKEN_EMPHASIS:
+        return theme->syn_emphasis;
+    case TOKEN_STRONG:
+        return theme->syn_strong;
+    case TOKEN_LINK:
+        return theme->syn_link;
+    case TOKEN_CODE:
+        return theme->syn_code;
+    case TOKEN_DIFF_ADD:
+        return theme->syn_diff_add;
+    case TOKEN_DIFF_DEL:
+        return theme->syn_diff_del;
+    case TOKEN_DIFF_HUNK:
+        return theme->syn_diff_hunk;
+    case TOKEN_DIFF_HEADER:
+        return theme->syn_diff_header;
     }
     return color_default();
 }
@@ -404,6 +470,39 @@ bool theme_set_slot(Theme* theme, ByteSlice slot, CellColor color) {
         case SLOT_CONSTANT:
             theme->syn_constant = color;
             return true;
+        case SLOT_VARIABLE:
+            theme->syn_variable = color;
+            return true;
+        case SLOT_PROPERTY:
+            theme->syn_property = color;
+            return true;
+        case SLOT_HEADING:
+            theme->syn_heading = color;
+            return true;
+        case SLOT_EMPHASIS:
+            theme->syn_emphasis = color;
+            return true;
+        case SLOT_STRONG:
+            theme->syn_strong = color;
+            return true;
+        case SLOT_LINK:
+            theme->syn_link = color;
+            return true;
+        case SLOT_CODE:
+            theme->syn_code = color;
+            return true;
+        case SLOT_DIFF_ADD:
+            theme->syn_diff_add = color;
+            return true;
+        case SLOT_DIFF_DEL:
+            theme->syn_diff_del = color;
+            return true;
+        case SLOT_DIFF_HUNK:
+            theme->syn_diff_hunk = color;
+            return true;
+        case SLOT_DIFF_HEADER:
+            theme->syn_diff_header = color;
+            return true;
         }
     }
     return false;
@@ -470,6 +569,17 @@ static Theme preset_gruvbox(void) {
     t.syn_comment = rgb_from_hex(0x928374);
     t.syn_operator = rgb_from_hex(0x8EC07C);
     t.syn_constant = rgb_from_hex(0xD3869B);
+    t.syn_variable = rgb_from_hex(0xFE8019);
+    t.syn_property = rgb_from_hex(0x83A598);
+    t.syn_heading = rgb_from_hex(0xFABD2F);
+    t.syn_emphasis = rgb_from_hex(0xD3869B);
+    t.syn_strong = rgb_from_hex(0xFE8019);
+    t.syn_link = rgb_from_hex(0x83A598);
+    t.syn_code = rgb_from_hex(0xB8BB26);
+    t.syn_diff_add = rgb_from_hex(0xB8BB26);
+    t.syn_diff_del = rgb_from_hex(0xFB4934);
+    t.syn_diff_hunk = rgb_from_hex(0x8EC07C);
+    t.syn_diff_header = rgb_from_hex(0xD3869B);
     return t;
 }
 
@@ -509,6 +619,17 @@ static Theme preset_nord(void) {
     t.syn_comment = rgb_from_hex(0x616E88);
     t.syn_operator = rgb_from_hex(0x81A1C1);
     t.syn_constant = rgb_from_hex(0xB48EAD);
+    t.syn_variable = rgb_from_hex(0xD08770);
+    t.syn_property = rgb_from_hex(0x88C0D0);
+    t.syn_heading = rgb_from_hex(0xEBCB8B);
+    t.syn_emphasis = rgb_from_hex(0xB48EAD);
+    t.syn_strong = rgb_from_hex(0xD08770);
+    t.syn_link = rgb_from_hex(0x81A1C1);
+    t.syn_code = rgb_from_hex(0xA3BE8C);
+    t.syn_diff_add = rgb_from_hex(0xA3BE8C);
+    t.syn_diff_del = rgb_from_hex(0xBF616A);
+    t.syn_diff_hunk = rgb_from_hex(0x88C0D0);
+    t.syn_diff_header = rgb_from_hex(0xB48EAD);
     return t;
 }
 
@@ -548,6 +669,17 @@ static Theme preset_light(void) {
     t.syn_comment = rgb_from_hex(0x64748B);
     t.syn_operator = rgb_from_hex(0x0891B2);
     t.syn_constant = rgb_from_hex(0xDC2626);
+    t.syn_variable = rgb_from_hex(0xBE185D);
+    t.syn_property = rgb_from_hex(0x1D4ED8);
+    t.syn_heading = rgb_from_hex(0x9A3412);
+    t.syn_emphasis = rgb_from_hex(0x6D28D9);
+    t.syn_strong = rgb_from_hex(0xC2410C);
+    t.syn_link = rgb_from_hex(0x2563EB);
+    t.syn_code = rgb_from_hex(0x15803D);
+    t.syn_diff_add = rgb_from_hex(0x15803D);
+    t.syn_diff_del = rgb_from_hex(0xDC2626);
+    t.syn_diff_hunk = rgb_from_hex(0x0891B2);
+    t.syn_diff_header = rgb_from_hex(0x7C3AED);
     return t;
 }
 

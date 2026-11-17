@@ -3,30 +3,81 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex_c.h"
+#include "syntax/lex_diff.h"
+#include "syntax/lex_json.h"
+#include "syntax/lex_markdown.h"
+#include "syntax/lex_shell.h"
+#include "syntax/lex_toml.h"
 #include "syntax/state_table.h"
 
 #include <assert.h>
 #include <stdint.h>
 
 typedef struct {
-    const char* ext;
+    const char* name;
     LexerKind kind;
-} ExtEntry;
+} NameEntry;
 
-static const ExtEntry EXTENSIONS[] = {
+static const NameEntry EXTENSIONS[] = {
+    { "bash", LEXER_SHELL },
     { "c", LEXER_C },
     { "cc", LEXER_C },
     { "cpp", LEXER_C },
     { "cxx", LEXER_C },
+    { "diff", LEXER_DIFF },
     { "h", LEXER_C },
     { "hh", LEXER_C },
     { "hpp", LEXER_C },
     { "hxx", LEXER_C },
+    { "json", LEXER_JSON },
+    { "jsonc", LEXER_JSON },
+    { "ksh", LEXER_SHELL },
+    { "markdown", LEXER_MARKDOWN },
+    { "md", LEXER_MARKDOWN },
+    { "patch", LEXER_DIFF },
+    { "sh", LEXER_SHELL },
+    { "toml", LEXER_TOML },
+    { "zsh", LEXER_SHELL },
 };
 
 constexpr uint32_t EXTENSION_COUNT = (uint32_t)(sizeof(EXTENSIONS) / sizeof(EXTENSIONS[0]));
 
-static const LexerKind SELECTABLE[] = { LEXER_PLAIN, LEXER_C };
+static const NameEntry FILE_NAMES[] = {
+    { ".bash_aliases", LEXER_SHELL },
+    { ".bash_login", LEXER_SHELL },
+    { ".bash_logout", LEXER_SHELL },
+    { ".bash_profile", LEXER_SHELL },
+    { ".bashrc", LEXER_SHELL },
+    { ".envrc", LEXER_SHELL },
+    { ".kshrc", LEXER_SHELL },
+    { ".profile", LEXER_SHELL },
+    { ".zlogin", LEXER_SHELL },
+    { ".zprofile", LEXER_SHELL },
+    { ".zshenv", LEXER_SHELL },
+    { ".zshrc", LEXER_SHELL },
+    { "APKBUILD", LEXER_SHELL },
+    { "PKGBUILD", LEXER_SHELL },
+};
+
+constexpr uint32_t FILE_NAME_COUNT = (uint32_t)(sizeof(FILE_NAMES) / sizeof(FILE_NAMES[0]));
+
+static const NameEntry ALIASES[] = {
+    { "bash", LEXER_SHELL },
+    { "c++", LEXER_C },
+    { "cpp", LEXER_C },
+    { "jsonc", LEXER_JSON },
+    { "ksh", LEXER_SHELL },
+    { "md", LEXER_MARKDOWN },
+    { "patch", LEXER_DIFF },
+    { "sh", LEXER_SHELL },
+    { "zsh", LEXER_SHELL },
+};
+
+constexpr uint32_t ALIAS_COUNT = (uint32_t)(sizeof(ALIASES) / sizeof(ALIASES[0]));
+
+static const LexerKind SELECTABLE[] = {
+    LEXER_PLAIN, LEXER_C, LEXER_SHELL, LEXER_MARKDOWN, LEXER_DIFF, LEXER_JSON, LEXER_TOML,
+};
 
 constexpr uint32_t SELECTABLE_COUNT = (uint32_t)(sizeof(SELECTABLE) / sizeof(SELECTABLE[0]));
 
@@ -65,22 +116,25 @@ void lex_out_push(LexOut* out, uint32_t start, uint32_t end, TokenKind kind) {
     case LEXER_C:
         return lex_c_line(table, in, line, out);
     case LEXER_SHELL:
+        return lex_shell_line(table, in, line, out);
     case LEXER_MARKDOWN:
+        return lex_markdown_line(table, in, line, out);
     case LEXER_DIFF:
-    case LEXER_DATA:
-        return STATUS_OK;
+        return lex_diff_line(table, in, line, out);
+    case LEXER_JSON:
+        return lex_json_line(table, in, line, out);
+    case LEXER_TOML:
+        return lex_toml_line(table, in, line, out);
     }
     return STATUS_OK;
 }
 
-LexerKind lexer_detect(ByteSlice path) {
-    uint64_t base = 0;
-    for (uint64_t i = 0; i < path.len; i += 1U) {
-        if (path.ptr[i] == '/') {
-            base = i + 1U;
+static LexerKind detect_by_name(ByteSlice name) {
+    for (uint32_t i = 0; i < FILE_NAME_COUNT; i += 1U) {
+        if (slice_eq(name, slice_from_cstr(FILE_NAMES[i].name))) {
+            return FILE_NAMES[i].kind;
         }
     }
-    ByteSlice name = slice_drop(path, base);
     uint64_t dot = name.len;
     for (uint64_t i = 0; i < name.len; i += 1U) {
         if (name.ptr[i] == '.') {
@@ -92,9 +146,26 @@ LexerKind lexer_detect(ByteSlice path) {
     }
     ByteSlice ext = slice_drop(name, dot + 1U);
     for (uint32_t i = 0; i < EXTENSION_COUNT; i += 1U) {
-        if (slice_eq(ext, slice_from_cstr(EXTENSIONS[i].ext))) {
+        if (slice_eq(ext, slice_from_cstr(EXTENSIONS[i].name))) {
             return EXTENSIONS[i].kind;
         }
+    }
+    return LEXER_PLAIN;
+}
+
+LexerKind lexer_detect(ByteSlice path, ByteSlice first_line) {
+    uint64_t base = 0;
+    for (uint64_t i = 0; i < path.len; i += 1U) {
+        if (path.ptr[i] == '/') {
+            base = i + 1U;
+        }
+    }
+    LexerKind kind = detect_by_name(slice_drop(path, base));
+    if (kind != LEXER_PLAIN) {
+        return kind;
+    }
+    if (lex_shell_is_interpreter(lex_shell_interpreter(first_line))) {
+        return LEXER_SHELL;
     }
     return LEXER_PLAIN;
 }
@@ -111,8 +182,10 @@ ByteSlice lexer_name(LexerKind kind) {
         return slice_from_cstr("markdown");
     case LEXER_DIFF:
         return slice_from_cstr("diff");
-    case LEXER_DATA:
-        return slice_from_cstr("data");
+    case LEXER_JSON:
+        return slice_from_cstr("json");
+    case LEXER_TOML:
+        return slice_from_cstr("toml");
     }
     return slice_from_cstr("plain");
 }
@@ -128,9 +201,11 @@ LexerKind lexer_selectable(uint32_t index) {
 
 bool lexer_from_name(ByteSlice name, LexerKind* out) {
     assert(out != nullptr);
-    if (slice_eq(name, slice_from_cstr("cpp")) || slice_eq(name, slice_from_cstr("c++"))) {
-        *out = LEXER_C;
-        return true;
+    for (uint32_t i = 0; i < ALIAS_COUNT; i += 1U) {
+        if (slice_eq(name, slice_from_cstr(ALIASES[i].name))) {
+            *out = ALIASES[i].kind;
+            return true;
+        }
     }
     for (uint32_t i = 0; i < SELECTABLE_COUNT; i += 1U) {
         if (slice_eq(name, lexer_name(SELECTABLE[i]))) {

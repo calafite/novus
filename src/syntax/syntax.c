@@ -123,6 +123,20 @@ void syntax_cache_set_kind(SyntaxCache* cache, LexerKind kind) {
     syntax_cache_reset(cache);
 }
 
+LexerKind syntax_detect(const Buffer* buf, ByteSlice path) {
+    assert(buf != nullptr);
+    uint8_t head[SYNTAX_SHEBANG_MAX];
+    uint64_t len = min_u64(buffer_total_bytes(buf), SYNTAX_SHEBANG_MAX);
+    if (len == 0 || buffer_read(buf, 0, len, head) != STATUS_OK) {
+        return lexer_detect(path, slice_empty());
+    }
+    uint64_t end = 0;
+    while (end < len && head[end] != '\n') {
+        end += 1U;
+    }
+    return lexer_detect(path, slice_from_parts(head, end));
+}
+
 void syntax_want(SyntaxCache* cache, uint64_t bound) {
     assert(cache != nullptr);
     cache->want = max_u64(cache->want, bound);

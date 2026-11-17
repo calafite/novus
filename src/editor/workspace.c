@@ -529,7 +529,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     }
     heap_buf_destroy(&slot_at(ws, id)->real_path);
     slot_at(ws, id)->real_path = real;
-    syntax_cache_set_kind(&slot_at(ws, id)->syntax, lexer_detect(path));
+    syntax_cache_set_kind(&slot_at(ws, id)->syntax, syntax_detect(&slot_at(ws, id)->buf, path));
     *out = id;
     return STATUS_OK;
 }
@@ -548,7 +548,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
         return st;
     }
     if (!slot->syntax_overridden) {
-        LexerKind kind = lexer_detect(override_path);
+        LexerKind kind = syntax_detect(&slot->buf, override_path);
         if (kind != slot->syntax.kind) {
             syntax_cache_set_kind(&slot->syntax, kind);
         }
