@@ -529,6 +529,72 @@ static void test_c_snippet_gets_theme_colors(void) {
     fx_destroy(&fx);
 }
 
+static void fx_init_kind(Fx* fx, const char* text, LexerKind kind) {
+    fx_init_sized(fx, text, ROWS, WIDE_COLS);
+    syntax_cache_set_kind(&fx_slot(fx)->syntax, kind);
+}
+
+static void test_diff_gets_theme_colors(void) {
+    Fx fx = { 0 };
+    fx_init_kind(&fx, "@@ -1 +1 @@ fn\n-old\n+new\n ctx\n\\ none", LEXER_DIFF);
+    fx_render(&fx);
+    Theme theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 1, theme.syn_diff_hunk));
+    TEST_ASSERT(fg_is(&fx, 0, 10, theme.syn_diff_hunk));
+    TEST_ASSERT(fg_is(&fx, 0, 12, theme.syn_function));
+    TEST_ASSERT(fg_is(&fx, 1, 0, theme.syn_diff_del));
+    TEST_ASSERT(fg_is(&fx, 1, 3, theme.syn_diff_del));
+    TEST_ASSERT(fg_is(&fx, 2, 0, theme.syn_diff_add));
+    TEST_ASSERT(fg_is(&fx, 3, 1, theme.fg));
+    TEST_ASSERT(fg_is(&fx, 4, 0, theme.syn_comment));
+    TEST_ASSERT(!color_eq(theme.syn_diff_add, theme.syn_diff_del));
+    TEST_ASSERT(
+        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("palette diff_add #102030")) == STATUS_OK
+    );
+    fx_render(&fx);
+    TEST_ASSERT(fg_is(&fx, 2, 2, color_rgb(0x10, 0x20, 0x30)));
+    TEST_ASSERT(fg_is(&fx, 1, 2, fx.ws.theme.syn_diff_del));
+    fx_destroy(&fx);
+}
+
+static void test_markdown_with_embedded_fence_gets_theme_colors(void) {
+    Fx fx = { 0 };
+    fx_init_kind(&fx, "# Head\n```c\nint x;\n```\n`c` **b** *e* [l](u)", LEXER_MARKDOWN);
+    fx_render(&fx);
+    Theme theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 3, theme.syn_heading));
+    TEST_ASSERT(fg_is(&fx, 1, 0, theme.syn_operator));
+    TEST_ASSERT(fg_is(&fx, 1, 3, theme.syn_constant));
+    TEST_ASSERT(fg_is(&fx, 2, 1, theme.syn_type));
+    TEST_ASSERT(fg_is(&fx, 2, 4, theme.fg));
+    TEST_ASSERT(fg_is(&fx, 4, 1, theme.syn_code));
+    TEST_ASSERT(fg_is(&fx, 4, 6, theme.syn_strong));
+    TEST_ASSERT(fg_is(&fx, 4, 12, theme.syn_emphasis));
+    TEST_ASSERT(fg_is(&fx, 4, 16, theme.syn_link));
+    TEST_ASSERT(fg_is(&fx, 4, 18, theme.syn_string));
+    fx_destroy(&fx);
+}
+
+static void test_shell_and_data_lexers_get_theme_colors(void) {
+    Fx fx = { 0 };
+    fx_init_kind(&fx, "echo $HOME <<EOF\nraw\nEOF", LEXER_SHELL);
+    fx_render(&fx);
+    Theme theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 1, theme.syn_function));
+    TEST_ASSERT(fg_is(&fx, 0, 6, theme.syn_variable));
+    TEST_ASSERT(fg_is(&fx, 0, 12, theme.syn_operator));
+    TEST_ASSERT(fg_is(&fx, 1, 1, theme.syn_string));
+    TEST_ASSERT(fg_is(&fx, 2, 1, theme.syn_constant));
+    fx_destroy(&fx);
+
+    fx_init_kind(&fx, "{\"k\": true}", LEXER_JSON);
+    fx_render(&fx);
+    theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 2, theme.syn_property));
+    TEST_ASSERT(fg_is(&fx, 0, 7, theme.syn_constant));
+    fx_destroy(&fx);
+}
+
 static void test_palette_changes_syntax_colors(void) {
     Fx fx = { 0 };
     fx_init_c(&fx, "return 1;\n", ROWS, WIDE_COLS);
@@ -658,6 +724,10 @@ int main(void) {
         { "status_row_reports_pending_state", test_status_row_reports_pending_state },
         { "dirty_flag_tracks_open_insert_group", test_dirty_flag_tracks_open_insert_group },
         { "c_snippet_gets_theme_colors", test_c_snippet_gets_theme_colors },
+        { "diff_gets_theme_colors", test_diff_gets_theme_colors },
+        { "markdown_with_embedded_fence_gets_theme_colors",
+          test_markdown_with_embedded_fence_gets_theme_colors },
+        { "shell_and_data_lexers_get_theme_colors", test_shell_and_data_lexers_get_theme_colors },
         { "palette_changes_syntax_colors", test_palette_changes_syntax_colors },
         { "selection_overrides_syntax_but_keeps_its_color",
           test_selection_overrides_syntax_but_keeps_its_color },
