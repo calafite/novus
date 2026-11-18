@@ -305,6 +305,13 @@ test_syntax = executable(
     include_directories: inc_src,
 )
 
+test_lexers = executable(
+    'test_lexers',
+    ['tests/unit/test_lexers.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 fuzz_syntax = executable(
     'fuzz_syntax',
     ['tests/fuzz/fuzz_syntax.c'],
@@ -352,6 +359,7 @@ test('structural', test_structural)
 test('fuzz_editor', fuzz_editor)
 test('fuzz_workspace', fuzz_workspace)
 test('syntax', test_syntax)
+test('lexers', test_lexers)
 test('fuzz_syntax', fuzz_syntax)
 test('regex', test_regex)
 test('fuzz_regex', fuzz_regex)
