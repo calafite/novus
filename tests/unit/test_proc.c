@@ -1,0 +1,304 @@
+#include "core/fs.h"
+#include "core/mem.h"
+#include "core/pages.h"
+#include "core/proc.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "test_harness.h"
+
+#include <signal.h>
+#include <stdint.h>
+#include <string.h>
+#include <time.h>
+
+constexpr uint64_t PROC_TEST_GUARD_NS = 10ULL * 1000000000ULL;
+constexpr uint64_t PROC_TEST_CHUNK = 65536;
+
+typedef struct {
+    PageList out;
+    PageList err;
+    ByteSlice input;
+    uint64_t sent;
+    bool stdin_closed_by_child;
+    ProcExit exit;
+} Run;
+
+static void run_init(Run* run, ByteSlice input) {
+    *run = (Run){ .input = input };
+}
+
+static void run_destroy(Run* run) {
+    page_list_destroy(&run->out);
+    page_list_destroy(&run->err);
+}
+
+static void drain(Proc* proc, ProcStream stream, PageList* sink) {
+    for (;;) {
+        MutByteSlice room = { 0 };
+        TEST_ASSERT(page_list_tail(sink, &room) == STATUS_OK);
+        ProcIo io = proc_read(proc, stream, room.ptr, room.len);
+        if (io.status == PROC_IO_OK) {
+            page_list_commit(sink, io.count);
+            continue;
+        }
+        if (io.status == PROC_IO_CLOSED) {
+            proc_close_stream(proc, stream);
+        }
+        TEST_ASSERT(io.status != PROC_IO_ERROR);
+        return;
+    }
+}
+
+static void feed(Proc* proc, Run* run) {
+    while (proc->fds[PROC_STDIN] >= 0) {
+        if (run->sent == run->input.len) {
+            proc_close_stream(proc, PROC_STDIN);
+            return;
+        }
+        uint64_t take = min_u64(run->input.len - run->sent, PROC_TEST_CHUNK);
+        ProcIo io = proc_write(proc, slice_from_parts(run->input.ptr + run->sent, take));
+        if (io.status == PROC_IO_OK) {
+            run->sent += io.count;
+            continue;
+        }
+        if (io.status == PROC_IO_CLOSED) {
+            run->stdin_closed_by_child = true;
+            proc_close_stream(proc, PROC_STDIN);
+        }
+        TEST_ASSERT(io.status != PROC_IO_ERROR);
+        return;
+    }
+}
+
+static void run_to_exit(Proc* proc, Run* run) {
+    uint64_t start = fs_monotonic_ns();
+    feed(proc, run);
+    while (!proc->reaped) {
+        TEST_ASSERT(fs_monotonic_ns() - start < PROC_TEST_GUARD_NS);
+        PollEntry entries[PROC_STREAM_COUNT];
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < PROC_STREAM_COUNT; i += 1U) {
+            if (proc->fds[i] >= 0) {
+                entries[count] = (PollEntry){
+                    .fd = proc->fds[i],
+                    .events = i == (uint32_t)PROC_STDIN ? PROC_POLL_OUT : PROC_POLL_IN,
+                    .tag = i,
+                };
+                count += 1U;
+            }
+        }
+        bool expired = false;
+        TEST_ASSERT(poll_wait(entries, count, count == 0 ? 2 : 1000, &expired) == STATUS_OK);
+        for (uint32_t i = 0; i < count; i += 1U) {
+            if (entries[i].revents == 0) {
+                continue;
+            }
+            if (entries[i].tag == (uint32_t)PROC_STDIN) {
+                feed(proc, run);
+            } else if (entries[i].tag == (uint32_t)PROC_STDOUT) {
+                drain(proc, PROC_STDOUT, &run->out);
+            } else {
+                drain(proc, PROC_STDERR, &run->err);
+            }
+        }
+        if (proc->fds[PROC_STDOUT] < 0 && proc->fds[PROC_STDERR] < 0) {
+            (void)proc_poll_exit(proc);
+        }
+    }
+    run->exit = proc->exit;
+    proc_close_all(proc);
+}
+
+static void run_command(const char* cmd, ByteSlice input, Run* run) {
+    run_init(run, input);
+    Proc proc = { 0 };
+    TEST_ASSERT(proc_spawn(&proc, slice_from_cstr(cmd)) == STATUS_OK);
+    run_to_exit(&proc, run);
+}
+
+static bool page_eq(const PageList* list, const char* text) {
+    HeapBuf flat = { 0 };
+    heap_buf_init(&flat);
+    TEST_ASSERT(page_list_flatten(list, &flat) == STATUS_OK);
+    bool same = slice_eq(slice_from_parts(flat.data, flat.len), slice_from_cstr(text));
+    heap_buf_destroy(&flat);
+    return same;
+}
+
+static void test_page_list(void) {
+    PageList list = { 0 };
+    page_list_init(&list);
+    HeapBuf want = { 0 };
+    heap_buf_init(&want);
+    uint8_t chunk[1000];
+    for (uint32_t round = 0; round < 200U; round += 1U) {
+        for (uint32_t i = 0; i < sizeof(chunk); i += 1U) {
+            chunk[i] = u8_from_u32((round * 7U + i) & 0xFFU);
+        }
+        TEST_ASSERT(page_list_append(&list, slice_from_parts(chunk, sizeof(chunk))) == STATUS_OK);
+        TEST_ASSERT(heap_buf_append(&want, chunk, sizeof(chunk)) == STATUS_OK);
+    }
+    TEST_ASSERT(list.len == want.len);
+    TEST_ASSERT(list.len > 3U * PAGE_LIST_MAX_PAGE_BYTES);
+    HeapBuf flat = { 0 };
+    heap_buf_init(&flat);
+    TEST_ASSERT(page_list_flatten(&list, &flat) == STATUS_OK);
+    TEST_ASSERT(flat.len == want.len && memcmp(flat.data, want.data, (size_t)want.len) == 0);
+    page_list_clear(&list);
+    TEST_ASSERT(list.len == 0);
+    TEST_ASSERT(page_list_append(&list, slice_from_cstr("x")) == STATUS_OK);
+    TEST_ASSERT(page_eq(&list, "x"));
+    heap_buf_destroy(&flat);
+    heap_buf_destroy(&want);
+    page_list_destroy(&list);
+}
+
+static void test_cat_round_trip(void) {
+    Run run;
+    run_command("cat", slice_from_cstr("hello\nworld\n"), &run);
+    TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
+    TEST_ASSERT(page_eq(&run.out, "hello\nworld\n"));
+    TEST_ASSERT(run.err.len == 0);
+    run_destroy(&run);
+}
+
+static void test_printf_ignores_stdin(void) {
+    Run run;
+    run_command("printf 'abc'", slice_empty(), &run);
+    TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
+    TEST_ASSERT(page_eq(&run.out, "abc"));
+    run_destroy(&run);
+}
+
+static void test_exit_status(void) {
+    Run run;
+    run_command("exit 3", slice_empty(), &run);
+    TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 3);
+    run_destroy(&run);
+
+    run_command("kill -9 $$", slice_empty(), &run);
+    TEST_ASSERT(run.exit.kind == PROC_EXIT_SIGNALED && run.exit.value == SIGKILL);
+    run_destroy(&run);
+}
+
+static void test_stderr_capture(void) {
+    Run run;
+    run_command("echo oops >&2; echo fine; exit 1", slice_empty(), &run);
+    TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 1);
+    TEST_ASSERT(page_eq(&run.err, "oops\n"));
+    TEST_ASSERT(page_eq(&run.out, "fine\n"));
+    run_destroy(&run);
+}
+
+static void test_child_never_reads_large_stdin(void) {
+    HeapBuf input = { 0 };
+    heap_buf_init(&input);
+    TEST_ASSERT(heap_buf_resize(&input, 4U * 1024U * 1024U) == STATUS_OK);
+    Run run;
+    run_command("true", slice_from_parts(input.data, input.len), &run);
+    TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
+    TEST_ASSERT(run.stdin_closed_by_child);
+    TEST_ASSERT(run.sent < input.len);
+    run_destroy(&run);
+    heap_buf_destroy(&input);
+}
+
+static void test_large_output(void) {
+    Run run;
+    run_command("yes | head -n 200000", slice_empty(), &run);
+    TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
+    TEST_ASSERT(run.out.len == 400000U);
+    run_destroy(&run);
+
+    run_command("head -c 5000000 /dev/zero | tr '\\0' 'a'", slice_empty(), &run);
+    TEST_ASSERT(run.out.len == 5000000U);
+    run_destroy(&run);
+}
+
+static void test_large_bidirectional_cat(void) {
+    HeapBuf input = { 0 };
+    heap_buf_init(&input);
+    TEST_ASSERT(heap_buf_resize(&input, 3U * 1024U * 1024U) == STATUS_OK);
+    for (uint64_t i = 0; i < input.len; i += 1U) {
+        input.data[i] = u8_from_u64('a' + i % 26U);
+    }
+    Run run;
+    run_command("cat", slice_from_parts(input.data, input.len), &run);
+    TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
+    HeapBuf flat = { 0 };
+    heap_buf_init(&flat);
+    TEST_ASSERT(page_list_flatten(&run.out, &flat) == STATUS_OK);
+    TEST_ASSERT(flat.len == input.len && memcmp(flat.data, input.data, (size_t)input.len) == 0);
+    heap_buf_destroy(&flat);
+    run_destroy(&run);
+    heap_buf_destroy(&input);
+}
+
+static void test_kill_sleeping_child(void) {
+    Proc proc = { 0 };
+    TEST_ASSERT(proc_spawn(&proc, slice_from_cstr("sleep 10")) == STATUS_OK);
+    TEST_ASSERT(!proc_poll_exit(&proc));
+    uint64_t start = fs_monotonic_ns();
+    proc_kill_and_reap(&proc);
+    TEST_ASSERT(fs_monotonic_ns() - start < PROC_TEST_GUARD_NS);
+    TEST_ASSERT(proc.reaped);
+    TEST_ASSERT(proc.exit.kind == PROC_EXIT_SIGNALED && proc.exit.value == SIGTERM);
+    TEST_ASSERT(proc.fds[PROC_STDIN] < 0 && proc.fds[PROC_STDOUT] < 0);
+    proc_kill_and_reap(&proc);
+}
+
+static void test_kill_term_ignoring_child(void) {
+    Proc proc = { 0 };
+    TEST_ASSERT(proc_spawn(&proc, slice_from_cstr("trap '' TERM; sleep 10")) == STATUS_OK);
+    struct timespec settle = { .tv_sec = 0, .tv_nsec = 100000000L };
+    nanosleep(&settle, nullptr);
+    proc_kill_and_reap(&proc);
+    TEST_ASSERT(proc.reaped);
+    TEST_ASSERT(proc.exit.kind == PROC_EXIT_SIGNALED);
+}
+
+static void test_epipe_is_reported_not_fatal(void) {
+    Proc proc = { 0 };
+    TEST_ASSERT(proc_spawn(&proc, slice_from_cstr("exec 0<&-; sleep 0.2")) == STATUS_OK);
+    uint8_t byte = 'x';
+    ProcIoStatus status = PROC_IO_OK;
+    uint64_t start = fs_monotonic_ns();
+    while (status == PROC_IO_OK || status == PROC_IO_AGAIN) {
+        TEST_ASSERT(fs_monotonic_ns() - start < PROC_TEST_GUARD_NS);
+        status = proc_write(&proc, slice_from_parts(&byte, 1)).status;
+    }
+    TEST_ASSERT(status == PROC_IO_CLOSED);
+    proc_kill_and_reap(&proc);
+}
+
+static void test_environment_and_group(void) {
+    Run run;
+    run_command("test \"$$\" = \"$(ps -o pgid= -p $$ | tr -d ' ')\" && echo leader", slice_empty(),
+                &run);
+    TEST_ASSERT(page_eq(&run.out, "leader\n"));
+    run_destroy(&run);
+}
+
+static void test_online_cpus(void) {
+    TEST_ASSERT(proc_online_cpus() >= 1U);
+}
+
+int main(void) {
+    const TestCase cases[] = {
+        { "page_list", test_page_list },
+        { "cat_round_trip", test_cat_round_trip },
+        { "printf_ignores_stdin", test_printf_ignores_stdin },
+        { "exit_status", test_exit_status },
+        { "stderr_capture", test_stderr_capture },
+        { "child_never_reads_large_stdin", test_child_never_reads_large_stdin },
+        { "large_output", test_large_output },
+        { "large_bidirectional_cat", test_large_bidirectional_cat },
+        { "kill_sleeping_child", test_kill_sleeping_child },
+        { "kill_term_ignoring_child", test_kill_term_ignoring_child },
+        { "epipe_is_reported_not_fatal", test_epipe_is_reported_not_fatal },
+        { "environment_and_group", test_environment_and_group },
+        { "online_cpus", test_online_cpus },
+    };
+    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    return 0;
+}

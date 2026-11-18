@@ -60,6 +60,8 @@ novus_core = static_library(
         'src/core/fs.c',
         'src/core/scheduler.c',
         'src/core/tty.c',
+        'src/core/pages.c',
+        'src/core/proc.c',
         'src/text/ucd_tables.c',
         'src/text/utf8.c',
         'src/text/grapheme.c',
@@ -126,6 +128,13 @@ novus_exe = executable(
 test_core = executable(
     'test_core',
     ['tests/unit/test_core.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
+test_proc = executable(
+    'test_proc',
+    ['tests/unit/test_proc.c'],
     link_with: novus_core,
     include_directories: inc_src,
 )
@@ -334,6 +343,7 @@ fuzz_regex = executable(
 )
 
 test('core', test_core)
+test('proc', test_proc, timeout: 60)
 test('text', test_text)
 test('change', test_change)
 test('piece_tree', test_piece_tree)

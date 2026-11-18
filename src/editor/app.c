@@ -141,7 +141,7 @@ static ExecStatus event_loop(App* app) {
             needs_render = false;
         }
         uint32_t flags = 0;
-        st = tty_poll(&app->tty, nullptr, 0, poll_timeout_ms(app), &flags, nullptr);
+        st = tty_poll(&app->tty, nullptr, 0, poll_timeout_ms(app), &flags);
         if (st != STATUS_OK) {
             break;
         }

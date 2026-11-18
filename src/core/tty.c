@@ -549,21 +549,20 @@ static ExecStatus collect_signals(TtySession* tty, uint32_t* flags) {
 
 [[nodiscard]] ExecStatus tty_poll(
     TtySession* tty,
-    const int32_t* extra_fds,
+    PollEntry* extra,
     uint32_t extra_count,
     int32_t timeout_ms,
-    uint32_t* out_flags,
-    bool* out_extra_ready
+    uint32_t* out_flags
 ) {
     assert(tty != nullptr);
     assert(tty->is_open);
     assert(out_flags != nullptr);
-    assert(extra_count <= TTY_MAX_EXTRA_FDS);
-    assert(extra_count == 0 || (extra_fds != nullptr && out_extra_ready != nullptr));
+    assert(extra_count <= PROC_POLL_MAX - 2U);
+    assert(extra_count == 0 || extra != nullptr);
 
     *out_flags = 0;
     for (uint32_t i = 0; i < extra_count; i += 1U) {
-        out_extra_ready[i] = false;
+        extra[i].revents = 0;
     }
 
     ExecStatus st = collect_signals(tty, out_flags);
@@ -571,37 +570,35 @@ static ExecStatus collect_signals(TtySession* tty, uint32_t* flags) {
         return st;
     }
 
-    struct pollfd pfds[2U + TTY_MAX_EXTRA_FDS];
-    pfds[0] = (struct pollfd){ .fd = tty->tty_fd, .events = POLLIN };
-    pfds[1] = (struct pollfd){ .fd = g_sig_pipe[0], .events = POLLIN };
+    PollEntry entries[PROC_POLL_MAX];
+    entries[0] = (PollEntry){ .fd = tty->tty_fd, .events = PROC_POLL_IN };
+    entries[1] = (PollEntry){ .fd = g_sig_pipe[0], .events = PROC_POLL_IN };
     for (uint32_t i = 0; i < extra_count; i += 1U) {
-        pfds[2U + i] = (struct pollfd){ .fd = extra_fds[i], .events = POLLIN };
+        entries[2U + i] = extra[i];
     }
 
-    int32_t ready = poll(pfds, (nfds_t)(2U + extra_count), timeout_ms);
-    if (ready < 0 && errno != EINTR) {
-        return STATUS_ERR_IO;
+    bool expired = false;
+    st = poll_wait(entries, 2U + extra_count, timeout_ms, &expired);
+    if (st != STATUS_OK) {
+        return st;
     }
-    if (ready == 0) {
+    if (expired) {
         *out_flags |= TTY_POLL_TIMEOUT;
         return STATUS_OK;
+    }
+    for (uint32_t i = 0; i < extra_count; i += 1U) {
+        extra[i].revents = entries[2U + i].revents;
+        if (extra[i].revents != 0) {
+            *out_flags |= TTY_POLL_EXTRA;
+        }
     }
 
     st = collect_signals(tty, out_flags);
     if (st != STATUS_OK) {
         return st;
     }
-    if (ready < 0) {
-        return STATUS_OK;
-    }
-    if ((pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+    if (entries[0].revents != 0) {
         *out_flags |= TTY_POLL_INPUT;
-    }
-    for (uint32_t i = 0; i < extra_count; i += 1U) {
-        if ((pfds[2U + i].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
-            out_extra_ready[i] = true;
-            *out_flags |= TTY_POLL_EXTRA;
-        }
     }
     return STATUS_OK;
 }

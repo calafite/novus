@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "text/width.h"
@@ -13,8 +14,6 @@ constexpr uint32_t TTY_POLL_RESIZED = 1U << 1;
 constexpr uint32_t TTY_POLL_RESUMED = 1U << 2;
 constexpr uint32_t TTY_POLL_TIMEOUT = 1U << 3;
 constexpr uint32_t TTY_POLL_EXTRA = 1U << 4;
-
-constexpr uint32_t TTY_MAX_EXTRA_FDS = 64;
 
 typedef struct {
     int32_t tty_fd;
@@ -35,11 +34,15 @@ void tty_close(TtySession* tty);
 [[nodiscard]] ExecStatus tty_read_input(TtySession* tty, InputParser* parser);
 [[nodiscard]] ExecStatus tty_negotiate(TtySession* tty, InputParser* parser);
 [[nodiscard]] ExecStatus tty_suspend(TtySession* tty);
+
+/*
+ * Waits for terminal input, signals or any extra entry. Extra entries are polled alongside the
+ * terminal and get their revents filled; TTY_POLL_EXTRA is set when any of them is ready.
+ */
 [[nodiscard]] ExecStatus tty_poll(
     TtySession* tty,
-    const int32_t* extra_fds,
+    PollEntry* extra,
     uint32_t extra_count,
     int32_t timeout_ms,
-    uint32_t* out_flags,
-    bool* out_extra_ready
+    uint32_t* out_flags
 );
