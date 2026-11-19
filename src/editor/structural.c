@@ -485,6 +485,9 @@ static StructOp op_for_prompt(PromptKind kind) {
     case PROMPT_SEARCH_FWD:
     case PROMPT_SEARCH_BWD:
     case PROMPT_SELECT:
+    case PROMPT_PIPE:
+    case PROMPT_INSERT_OUTPUT:
+    case PROMPT_APPEND_OUTPUT:
         return STRUCT_SELECT;
     }
     return STRUCT_SELECT;

@@ -10,6 +10,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/filter.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
@@ -388,6 +389,7 @@ static void slot_release_uninit(Workspace* ws, BufferId id) {
 
 static void slot_destroy(Workspace* ws, BufferId id) {
     job_cancel_buffer(ws, id);
+    filter_cancel_buffer(ws, id);
     BufferSlot* slot = slot_at(ws, id);
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
@@ -602,6 +604,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
         return st;
     }
     job_cancel_buffer(ws, id);
+    filter_cancel_buffer(ws, id);
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
     slot->buf = next;
@@ -695,6 +698,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     GoalCols goals = { 0 };
     goal_cols_init(&goals);
     job_cancel_view(ws, view);
+    filter_view_gone(ws, view);
     ExecStatus st = fresh_selection(&slot_at(ws, buffer)->buf, &fresh);
     if (st == STATUS_OK) {
         st = goal_cols_reset(&goals, 1);
@@ -835,6 +839,7 @@ static void replace_child(Workspace* ws, SplitId parent, SplitId old_child, Spli
 
 static void drop_view(Workspace* ws, ViewId view) {
     job_cancel_view(ws, view);
+    filter_view_gone(ws, view);
     view_teardown(ws_view(ws, view));
     slab_free(&ws->views, view.raw);
 }
@@ -1024,6 +1029,10 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (job_st != STATUS_OK) {
         return job_st;
     }
+    ExecStatus filter_st = filter_remap_changes(ws, buffer, changes);
+    if (filter_st != STATUS_OK) {
+        return filter_st;
+    }
     for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_view_next_id(ws, id)) {
         View* view = ws_view(ws, id);
@@ -1076,6 +1085,10 @@ static ExecStatus remap_one_steps(
     if (job_st != STATUS_OK) {
         return job_st;
     }
+    ExecStatus filter_st = filter_remap_steps(ws, buffer, steps, count);
+    if (filter_st != STATUS_OK) {
+        return filter_st;
+    }
     for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_view_next_id(ws, id)) {
         View* view = ws_view(ws, id);
@@ -1103,6 +1116,7 @@ void ws_destroy(Workspace* ws) {
         syntax_cache_destroy(&slot->syntax);
     }
     job_cancel(ws);
+    filter_destroy(ws);
     slab_destroy(&ws->views);
     slab_destroy(&ws->buffers);
     slab_destroy(&ws->splits);
@@ -1202,6 +1216,7 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     ws->options = (WsOptions){
         .layout = layout_config_default(),
         .undo_limit = UNDO_LIMIT_UNLIMITED,
+        .filter_jobs = min_u32(proc_online_cpus(), FILTER_JOBS_MAX),
         .expandtab = true,
         .width_mode_overridden = false,
     };

@@ -5,6 +5,8 @@
 #include "buffer/undo.h"
 #include "core/arena.h"
 #include "core/mem.h"
+#include "core/pages.h"
+#include "core/proc.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -163,6 +165,7 @@ typedef enum : uint8_t {
 typedef struct {
     LayoutConfig layout;
     uint32_t undo_limit;
+    uint32_t filter_jobs;
     bool expandtab;
     bool width_mode_overridden;
 } WsOptions;
@@ -175,10 +178,32 @@ typedef enum : uint8_t {
     PROMPT_SPLIT,
     PROMPT_KEEP,
     PROMPT_REMOVE,
+    PROMPT_PIPE,
+    PROMPT_INSERT_OUTPUT,
+    PROMPT_APPEND_OUTPUT,
 } PromptKind;
 
+static inline bool prompt_kind_is_filter(PromptKind kind) {
+    switch (kind) {
+    case PROMPT_PIPE:
+    case PROMPT_INSERT_OUTPUT:
+    case PROMPT_APPEND_OUTPUT:
+        return true;
+    case PROMPT_COMMAND:
+    case PROMPT_SEARCH_FWD:
+    case PROMPT_SEARCH_BWD:
+    case PROMPT_SELECT:
+    case PROMPT_SPLIT:
+    case PROMPT_KEEP:
+    case PROMPT_REMOVE:
+        return false;
+    }
+    return false;
+}
+
 /*
- * Every kind but PROMPT_COMMAND is a pattern prompt and keeps the state a cancel must restore:
+ * The filter kinds take a shell command and keep no restore state. Every other kind but
+ * PROMPT_COMMAND is a pattern prompt and keeps the state a cancel must restore:
  * the selections and scroll anchor of the view the prompt was opened from, and the mode to
  * return to. edit_gen counts text mutations so the operation can re-run only when the pattern
  * changed.
@@ -297,6 +322,69 @@ typedef struct {
     StructJob structural;
 } Job;
 
+typedef enum : uint8_t {
+    FILTER_IDLE = 0,
+    FILTER_RUNNING,
+    FILTER_READY,
+} FilterPhase;
+
+typedef enum : uint8_t {
+    FILTER_PIPE = 0,
+    FILTER_INSERT_OUTPUT,
+    FILTER_APPEND_OUTPUT,
+} FilterKind;
+
+typedef enum : uint8_t {
+    FILTER_TARGET_QUEUED = 0,
+    FILTER_TARGET_RUNNING,
+    FILTER_TARGET_DONE,
+    FILTER_TARGET_DROPPED,
+} FilterTargetState;
+
+/*
+ * One selection of a filter batch. [start, end) is its range in the buffer, remapped through
+ * every change committed since the batch began. The bytes the child reads were copied out of
+ * the buffer when the batch began: input_len bytes at input_off in the batch's input, of which
+ * input_sent were written. out collects stdout; err keeps only the first bytes of stderr. A
+ * dropped target may still own a child that has not been reaped yet.
+ */
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+    uint64_t input_off;
+    uint64_t input_len;
+    uint64_t input_sent;
+    Proc proc;
+    PageList out;
+    HeapBuf err;
+    FilterTargetState state;
+} FilterTarget;
+
+/*
+ * At most one filter batch exists. It names the buffer it edits and the view that issued it
+ * (VIEW_NULL once that view is closed or shows another buffer) and, like jobs, is remapped by
+ * every change committed to that buffer. Targets start in selection order, at most
+ * options.filter_jobs live children at a time; `next` is the first target not yet started and
+ * `live` counts children not yet reaped. FILTER_READY means every child exited successfully and
+ * only the application of the outputs is pending, which waits while an insert group is open on
+ * the buffer. primary is the index of the target that came from the primary selection.
+ */
+typedef struct {
+    FilterPhase phase;
+    FilterKind kind;
+    BufferId buffer;
+    ViewId view;
+    HeapBuf targets;
+    HeapBuf input;
+    HeapBuf command;
+    uint64_t next;
+    uint64_t live;
+    uint64_t finished;
+    uint64_t dropped;
+    uint64_t out_bytes;
+    uint64_t primary;
+} FilterBatch;
+
 /*
  * Owns every buffer, view and split node in 32-bit slab pools; ids stay valid until the object
  * is closed, pointers returned by the lookup functions only until the next call that opens or
@@ -326,6 +414,7 @@ typedef struct Workspace {
     CommandPrompt prompt;
     LastSearch last_search;
     Job job;
+    FilterBatch filter;
     PickerState picker;
     EditorMode mode;
     PendingKind pending;

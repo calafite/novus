@@ -8,7 +8,9 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "core/proc.h"
 #include "editor/editor.h"
+#include "editor/filter.h"
 #include "editor/job.h"
 #include "editor/render.h"
 #include "selection/selection.h"
@@ -21,6 +23,9 @@
 constexpr uint32_t FUZZ_SEEDS = 16;
 constexpr uint32_t FUZZ_KEYS_PER_SEED = 1500;
 constexpr uint32_t UNDO_ALL_LIMIT = 100000;
+constexpr uint64_t FILTER_GUARD_NS = 10ULL * 1000000000ULL;
+constexpr uint32_t FILTER_POLL_CAP = 3U * FILTER_JOBS_MAX;
+constexpr uint32_t FILTER_FUZZ_JOBS = 4;
 
 static const char* const TEXT_TOKENS[] = {
     "a", "b", "foo", "bar_baz", " ", "  ", "\t", "\n", "\n", "\r\n", "\xC3\xA9", "\xE6\x97\xA5",
@@ -36,7 +41,7 @@ static const char* const KEY_TOKENS[] = {
     "<Tab>", "<BS>", "<Del>", "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>", "<PgUp>",
     "<PgDn>", "<F2>", "/", "?", "/", "n", "N", "n", "*", "<C-c>", "/a<CR>", "/b+<CR>", "?e<CR>",
     "s", "S", "K", "<A-K>", "s\\w+<CR>", "S,<CR>", "Ka<CR>", "<A-K>b<CR>", "s<CR>",
-    ":s/a/[$0]/g<CR>", ":s/(b)(.)?/$2$1<CR>", "/.<CR>", "/x*<CR>", "/(<CR>", "/\\xFF<CR>", "/^<CR>", "/$<CR>", "|", "+", "1", "2", "3", "0",
+    ":s/a/[$0]/g<CR>", ":s/(b)(.)?/$2$1<CR>", "/.<CR>", "/x*<CR>", "/(<CR>", "/\\xFF<CR>", "/^<CR>", "/$<CR>", "|cat<CR>", "+", "1", "2", "3", "0",
     "9", "a", "b", "c", "e", "g", "s", "w", "z", "(", ")",
     "[", "]", "{", "}", "\"", "'", "`", " ", ".", "\xC3\xA9", "\xE6\x97\xA5", "\xCC\x81", "<C-s>",
 };
@@ -159,6 +164,20 @@ static void roundtrip_check(Fx* fx, const Snapshot* before) {
     sel_set_destroy(&after_sel);
 }
 
+static void drain_filter(Fx* fx) {
+    uint64_t start = fs_monotonic_ns();
+    while (editor_has_filter(&fx->ws)) {
+        TEST_ASSERT(fs_monotonic_ns() - start < FILTER_GUARD_NS);
+        PollEntry fds[FILTER_POLL_CAP];
+        uint32_t count = editor_poll_fds(&fx->ws, fds, FILTER_POLL_CAP);
+        int32_t timeout = editor_poll_timeout_ms(&fx->ws);
+        bool expired = false;
+        TEST_ASSERT(poll_wait(fds, count, timeout < 0 ? 20 : timeout, &expired) == STATUS_OK);
+        bool changed = false;
+        TEST_ASSERT(editor_handle_poll(&fx->ws, fds, count, &changed) == STATUS_OK);
+    }
+}
+
 static void send_random_key(Fx* fx, uint64_t* rng) {
     if (rng_range(rng, 40) == 0) {
         HeapBuf pasted = { 0 };
@@ -173,6 +192,7 @@ static void send_random_key(Fx* fx, uint64_t* rng) {
         return;
     }
     keys(fx, KEY_TOKENS[rng_range(rng, KEY_TOKEN_COUNT)]);
+    drain_filter(fx);
 }
 
 static void open_fixture(Fx* fx, const HeapBuf* text, const HeapBuf* path, uint16_t cols) {
@@ -197,6 +217,7 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
     fx_view(&fx)->cfg.wordwrap = rng_range(&rng, 2) == 0;
     fx.ws.options.expandtab = rng_range(&rng, 3) != 0;
+    fx.ws.options.filter_jobs = FILTER_FUZZ_JOBS;
     fx.ws.job_immediate_ns = UINT64_MAX;
     fx.ws.job_step_bytes = rng_range(&rng, 3) == 0 ? JOB_BYTES_UNLIMITED : 1U + rng_range(&rng, 24);
     UndoId base = fx_buf(&fx)->undo.current;

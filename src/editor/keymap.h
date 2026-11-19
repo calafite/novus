@@ -108,6 +108,9 @@ typedef enum : uint8_t {
     ACT_KEEP_MATCHING,
     ACT_REMOVE_MATCHING,
     ACT_CANCEL,
+    ACT_PIPE,
+    ACT_INSERT_OUTPUT,
+    ACT_APPEND_OUTPUT,
 } Action;
 
 typedef struct {

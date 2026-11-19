@@ -8,6 +8,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
+#include "editor/filter.h"
 #include "editor/job.h"
 #include "editor/picker.h"
 #include "editor/workspace.h"
@@ -485,6 +486,16 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
         status_append_u64(line, job_progress_percent(ed->ws));
         status_append_cstr(line, "%");
     }
+    if (editor_has_filter(ed->ws)) {
+        uint64_t done = 0;
+        uint64_t total = 0;
+        filter_progress(ed->ws, &done, &total);
+        bool pending = ed->ws->filter.phase == FILTER_READY;
+        status_append_cstr(line, pending ? " | filter pending " : " | filtering ");
+        status_append_u64(line, done);
+        status_append_cstr(line, "/");
+        status_append_u64(line, total);
+    }
     if (ed->ws->message_len > 0) {
         status_append_cstr(line, " | ");
         status_append(line, slice_from_parts(ed->ws->message, ed->ws->message_len));
@@ -676,6 +687,12 @@ static ByteSlice prompt_label(PromptKind kind) {
         return slice_from_cstr("keep:");
     case PROMPT_REMOVE:
         return slice_from_cstr("remove:");
+    case PROMPT_PIPE:
+        return slice_from_cstr("pipe:");
+    case PROMPT_INSERT_OUTPUT:
+        return slice_from_cstr("insert-output:");
+    case PROMPT_APPEND_OUTPUT:
+        return slice_from_cstr("append-output:");
     }
     return slice_from_cstr(":");
 }

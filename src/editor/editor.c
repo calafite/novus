@@ -9,6 +9,7 @@
 #include "editor/command.h"
 #include "editor/edit_ops.h"
 #include "editor/ex.h"
+#include "editor/filter.h"
 #include "editor/insert.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
@@ -227,9 +228,23 @@ static ExecStatus action_structural_open(EditCtx* ed, PromptKind kind) {
     return structural_prompt_open(ed->ws, kind);
 }
 
+static ExecStatus action_filter_open(EditCtx* ed, PromptKind kind) {
+    ExecStatus st = ins_commit(ed);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return filter_prompt_open(ed->ws, kind);
+}
+
 static void action_cancel(EditCtx* ed) {
+    bool had_work = editor_has_jobs(ed->ws) || editor_has_filter(ed->ws);
     if (editor_has_jobs(ed->ws)) {
         job_cancel(ed->ws);
+    }
+    if (editor_has_filter(ed->ws)) {
+        filter_cancel(ed->ws);
+    }
+    if (had_work) {
         ws_set_message(ed->ws, "cancelled");
     }
 }
@@ -476,6 +491,12 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
     case ACT_CANCEL:
         action_cancel(ed);
         return STATUS_OK;
+    case ACT_PIPE:
+        return action_filter_open(ed, PROMPT_PIPE);
+    case ACT_INSERT_OUTPUT:
+        return action_filter_open(ed, PROMPT_INSERT_OUTPUT);
+    case ACT_APPEND_OUTPUT:
+        return action_filter_open(ed, PROMPT_APPEND_OUTPUT);
     case ACT_EX_COMMAND: {
         ExecStatus st = ins_commit(ed);
         if (st != STATUS_OK) {

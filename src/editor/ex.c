@@ -7,6 +7,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/filter.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
 #include "editor/search.h"
@@ -31,6 +32,7 @@ constexpr uint32_t EX_TABSTOP_MAX = 32;
 constexpr uint32_t MAX_SCALAR = 0x10FFFFU;
 
 static const char* const COMMAND_NAMES[] = {
+    "append-output",
     "b",
     "bd",
     "bdelete",
@@ -44,10 +46,12 @@ static const char* const COMMAND_NAMES[] = {
     "edit",
     "enew",
     "files",
+    "insert-output",
     "ls",
     "map",
     "only",
     "palette",
+    "pipe",
     "q",
     "qa",
     "qall",
@@ -76,6 +80,7 @@ constexpr uint32_t COMMAND_NAME_COUNT =
 
 static const char* const SET_OPTIONS[] = {
     "expandtab",
+    "filter_jobs",
     "noexpandtab",
     "nonumber",
     "norelativenumber",
@@ -486,6 +491,15 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
     }
     if (slice_eq(opt, slice_from_cstr("syntax"))) {
         return exec_set_syntax(ws, val, has_val);
+    }
+    if (slice_eq(opt, slice_from_cstr("filter_jobs"))) {
+        uint64_t n = 0;
+        if (!has_val || !parse_u64(val, &n) || n < 1U || n > FILTER_JOBS_MAX) {
+            ws_set_message(ws, "filter_jobs must be between 1 and 128");
+            return STATUS_ERR_INVALID;
+        }
+        ws->options.filter_jobs = u32_from_u64(n);
+        return STATUS_OK;
     }
     if (slice_eq(opt, slice_from_cstr("undolimit"))) {
         if (!has_val) {
@@ -992,6 +1006,22 @@ static ExecStatus exec_substitute(
     );
 }
 
+static bool filter_kind_from_name(ByteSlice name, FilterKind* out) {
+    if (slice_eq(name, slice_from_cstr("pipe"))) {
+        *out = FILTER_PIPE;
+        return true;
+    }
+    if (slice_eq(name, slice_from_cstr("insert-output"))) {
+        *out = FILTER_INSERT_OUTPUT;
+        return true;
+    }
+    if (slice_eq(name, slice_from_cstr("append-output"))) {
+        *out = FILTER_APPEND_OUTPUT;
+        return true;
+    }
+    return false;
+}
+
 static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) {
     uint64_t end = line.len;
     if (end > 0 && line.ptr[end - 1U] == '\r') {
@@ -1036,6 +1066,14 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
     if (pos < end && !is_space_byte(line.ptr[pos])) {
         ws_set_message(ws, "invalid command");
         return STATUS_ERR_INVALID;
+    }
+
+    FilterKind filter_kind = FILTER_PIPE;
+    if (filter_kind_from_name(cmd, &filter_kind)) {
+        while (pos < end && is_space_byte(line.ptr[pos])) {
+            pos += 1U;
+        }
+        return filter_start(ws, filter_kind, slice_sub(line, pos, end));
     }
 
     void* raw_buf = nullptr;
@@ -1260,7 +1298,7 @@ void ex_prompt_close(Workspace* ws) {
 
 [[nodiscard]] ExecStatus ex_prompt_cancel(Workspace* ws) {
     assert(ws != nullptr);
-    if (ws->prompt.kind != PROMPT_COMMAND) {
+    if (ws->prompt.kind != PROMPT_COMMAND && !prompt_kind_is_filter(ws->prompt.kind)) {
         return search_prompt_cancel(ws);
     }
     ex_prompt_close(ws);
@@ -1845,6 +1883,10 @@ static ExecStatus pattern_prompt_confirm(Workspace* ws) {
     case PROMPT_KEEP:
     case PROMPT_REMOVE:
         return structural_prompt_confirm(ws);
+    case PROMPT_PIPE:
+    case PROMPT_INSERT_OUTPUT:
+    case PROMPT_APPEND_OUTPUT:
+        return filter_prompt_confirm(ws);
     case PROMPT_COMMAND:
         return STATUS_OK;
     }
@@ -1861,6 +1903,9 @@ static ExecStatus pattern_prompt_changed(Workspace* ws) {
     case PROMPT_KEEP:
     case PROMPT_REMOVE:
         return structural_prompt_changed(ws);
+    case PROMPT_PIPE:
+    case PROMPT_INSERT_OUTPUT:
+    case PROMPT_APPEND_OUTPUT:
     case PROMPT_COMMAND:
         return STATUS_OK;
     }

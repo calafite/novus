@@ -76,6 +76,9 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'K' }, ACT_KEEP_MATCHING, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, 'K' }, ACT_REMOVE_MATCHING, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'c' }, ACT_CANCEL, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '|' }, ACT_PIPE, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '!' }, ACT_INSERT_OUTPUT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, '!' }, ACT_APPEND_OUTPUT, 0, 0 },
 
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'g' }, ACT_GOTO_LINE, 0, 0 },
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'e' }, ACT_GOTO_LAST_LINE, 0, 0 },
@@ -245,6 +248,9 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "keep_matching", ACT_KEEP_MATCHING },
     { "remove_matching", ACT_REMOVE_MATCHING },
     { "cancel", ACT_CANCEL },
+    { "pipe", ACT_PIPE },
+    { "insert_output", ACT_INSERT_OUTPUT },
+    { "append_output", ACT_APPEND_OUTPUT },
 };
 
 constexpr uint64_t ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);
