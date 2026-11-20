@@ -3,12 +3,14 @@
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
+#include "core/proc.h"
 #include "core/scheduler.h"
 #include "core/slice.h"
 #include "core/tty.h"
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/ex.h"
+#include "editor/filter.h"
 #include "editor/job.h"
 #include "editor/relex.h"
 #include "editor/render.h"
@@ -22,6 +24,7 @@ constexpr uint64_t FRAME_ARENA_BLOCK = 1ULL << 20;
 constexpr uint64_t ESC_TIMEOUT_NS = 30ULL * 1000000ULL;
 constexpr uint16_t INITIAL_ROWS = 24;
 constexpr uint16_t INITIAL_COLS = 80;
+constexpr uint32_t FILTER_POLL_CAP = 3U * FILTER_JOBS_MAX;
 
 typedef struct {
     Arena frame;
@@ -77,13 +80,24 @@ static ExecStatus flush_pending_esc(App* app) {
     return editor_handle_event(&app->ws, &ev, fs_monotonic_ns(), &app->frame);
 }
 
+static int32_t earliest_timeout(int32_t a, int32_t b) {
+    if (a < 0) {
+        return b;
+    }
+    if (b < 0) {
+        return a;
+    }
+    return a < b ? a : b;
+}
+
 static int32_t poll_timeout_ms(const App* app) {
+    int32_t filter_ms = editor_poll_timeout_ms(&app->ws);
     if (scheduler_has_active(&app->sched) || editor_has_jobs(&app->ws)
         || editor_has_syntax_work(&app->ws)) {
         return 0;
     }
     uint64_t now = fs_monotonic_ns();
-    int32_t idle_ms = editor_idle_timeout_ms(&app->ws, now);
+    int32_t idle_ms = earliest_timeout(editor_idle_timeout_ms(&app->ws, now), filter_ms);
     if (app->esc_deadline_ns == 0) {
         return idle_ms;
     }
@@ -140,10 +154,20 @@ static ExecStatus event_loop(App* app) {
             }
             needs_render = false;
         }
+        PollEntry filter_fds[FILTER_POLL_CAP];
+        uint32_t filter_count = editor_poll_fds(&app->ws, filter_fds, FILTER_POLL_CAP);
         uint32_t flags = 0;
-        st = tty_poll(&app->tty, nullptr, 0, poll_timeout_ms(app), &flags);
+        st = tty_poll(&app->tty, filter_fds, filter_count, poll_timeout_ms(app), &flags);
         if (st != STATUS_OK) {
             break;
+        }
+        if (editor_has_filter(&app->ws)) {
+            bool filter_changed = false;
+            st = editor_handle_poll(&app->ws, filter_fds, filter_count, &filter_changed);
+            needs_render = needs_render || filter_changed;
+            if (st != STATUS_OK) {
+                break;
+            }
         }
         if ((flags & TTY_POLL_RESIZED) != 0) {
             st = apply_resize(app);
