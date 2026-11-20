@@ -308,6 +308,13 @@ test_structural = executable(
     include_directories: inc_src,
 )
 
+test_filter = executable(
+    'test_filter',
+    ['tests/unit/test_filter.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test_syntax = executable(
     'test_syntax',
     ['tests/unit/test_syntax.c'],
@@ -367,6 +374,7 @@ test('command_lang', test_command_lang)
 test('picker', test_picker)
 test('search', test_search)
 test('structural', test_structural)
+test('filter', test_filter, timeout: 120)
 test('fuzz_editor', fuzz_editor)
 test('fuzz_workspace', fuzz_workspace)
 test('syntax', test_syntax)
