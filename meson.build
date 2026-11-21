@@ -62,6 +62,7 @@ novus_core = static_library(
         'src/core/tty.c',
         'src/core/pages.c',
         'src/core/proc.c',
+        'src/core/dl.c',
         'src/text/ucd_tables.c',
         'src/text/utf8.c',
         'src/text/grapheme.c',

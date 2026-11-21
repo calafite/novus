@@ -718,6 +718,36 @@ bool fs_is_euid_root(void) {
     );
 }
 
+[[nodiscard]] ExecStatus fs_config_dir(HeapBuf* out_dir) {
+    assert(out_dir != nullptr);
+    ExecStatus st = fs_default_rc_path(out_dir);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    assert(out_dir->len >= 2);
+    out_dir->len -= 2;
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus fs_expand_home(ByteSlice path, HeapBuf* out_path) {
+    assert(out_path != nullptr);
+    out_path->len = 0;
+    bool tilde = path.len > 0 && path.ptr[0] == '~' && (path.len == 1 || path.ptr[1] == '/');
+    if (!tilde) {
+        return heap_buf_append(out_path, path.ptr, path.len);
+    }
+    const char* home = getenv("HOME");
+    if (home == nullptr || home[0] == '\0') {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    ByteSlice home_text = slice_from_cstr(home);
+    ExecStatus st = heap_buf_append(out_path, home_text.ptr, home_text.len);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return heap_buf_append(out_path, path.ptr + 1, path.len - 1U);
+}
+
 static int32_t cmp_dir_entry(const uint8_t* names, FsDirEntry a, FsDirEntry b) {
     uint32_t min_len = min_u32(a.name_len, b.name_len);
     for (uint32_t i = 0; i < min_len; i += 1U) {

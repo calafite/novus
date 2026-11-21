@@ -39,6 +39,31 @@ static ExecStatus read_fd_into_heap(int32_t fd, uint64_t size, uint8_t** out_buf
     return STATUS_OK;
 }
 
+[[nodiscard]] void* core_alloc(uint64_t len) {
+    if (len > (uint64_t)SIZE_MAX) {
+        return nullptr;
+    }
+    return malloc((size_t)len);
+}
+
+[[nodiscard]] void* core_calloc(uint64_t count, uint64_t size) {
+    if (count > (uint64_t)SIZE_MAX || size > (uint64_t)SIZE_MAX) {
+        return nullptr;
+    }
+    return calloc((size_t)count, (size_t)size);
+}
+
+[[nodiscard]] void* core_realloc(void* ptr, uint64_t len) {
+    if (len > (uint64_t)SIZE_MAX) {
+        return nullptr;
+    }
+    return realloc(ptr, (size_t)len);
+}
+
+void core_free(void* ptr) {
+    free(ptr);
+}
+
 void core_memcpy(void* dst, const void* src, uint64_t len) {
     if (len == 0) {
         return;

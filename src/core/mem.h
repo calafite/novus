@@ -17,6 +17,11 @@ typedef struct {
     bool is_mapped;
 } MappedBuf;
 
+[[nodiscard]] void* core_alloc(uint64_t len);
+[[nodiscard]] void* core_calloc(uint64_t count, uint64_t size);
+[[nodiscard]] void* core_realloc(void* ptr, uint64_t len);
+void core_free(void* ptr);
+
 void core_memcpy(void* dst, const void* src, uint64_t len);
 void core_memmove(void* dst, const void* src, uint64_t len);
 void core_memset(void* dst, uint8_t val, uint64_t len);
