@@ -1,0 +1,6 @@
+option(
+    'treesitter',
+    type: 'feature',
+    value: 'enabled',
+    description: 'User-configured tree-sitter grammars',
+)

@@ -12,6 +12,7 @@
 #include "editor/job.h"
 #include "editor/picker.h"
 #include "editor/workspace.h"
+#include "grammar/parse.h"
 #include "selection/cursor.h"
 #include "selection/scan.h"
 #include "selection/selection.h"
@@ -186,10 +187,48 @@ static ExecStatus build_spans(
     return STATUS_OK;
 }
 
+static ExecStatus collect_lexer_spans(
+    EditCtx* ed,
+    uint64_t top,
+    uint64_t bound,
+    const SyntaxSpan** found,
+    uint64_t* count
+) {
+    SyntaxCache* cache = &ed->slot->syntax;
+    uint64_t render_ns = ed->ws->syntax_render_ns;
+    SyntaxBudget budget = {
+        .max_lines = ed->ws->syntax_step_lines,
+        .deadline_ns = render_ns == UINT64_MAX ? 0 : fs_monotonic_ns() + render_ns,
+    };
+    syntax_want(cache, bound);
+    ExecStatus st = syntax_advance(cache, ed->buf, budget);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return syntax_collect(cache, ed->buf, top, bound, found, count);
+}
+
+static ExecStatus collect_grammar_spans(
+    EditCtx* ed,
+    uint64_t top,
+    uint64_t bound,
+    const SyntaxSpan** found,
+    uint64_t* count
+) {
+    GrammarParse* parse = &ed->slot->gparse;
+    uint64_t render_ns = ed->ws->syntax_render_ns;
+    uint64_t deadline = render_ns == UINT64_MAX ? 0 : fs_monotonic_ns() + render_ns;
+    ExecStatus st = gparse_advance(parse, ed->buf, deadline);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return gparse_collect(parse, &ed->ws->grammars, ed->buf, top, bound, found, count);
+}
+
 static ExecStatus build_syntax_spans(EditCtx* ed, Arena* frame, SpanList* list) {
     *list = (SpanList){ 0 };
-    SyntaxCache* cache = &ed->slot->syntax;
-    if (cache->kind == LEXER_PLAIN) {
+    bool grammar = gparse_active(&ed->slot->gparse);
+    if (!grammar && ed->slot->syntax.kind == LEXER_PLAIN) {
         return STATUS_OK;
     }
     uint64_t top = 0;
@@ -198,19 +237,10 @@ static ExecStatus build_syntax_spans(EditCtx* ed, Arena* frame, SpanList* list) 
     if (st != STATUS_OK) {
         return st;
     }
-    uint64_t render_ns = ed->ws->syntax_render_ns;
-    SyntaxBudget budget = {
-        .max_lines = ed->ws->syntax_step_lines,
-        .deadline_ns = render_ns == UINT64_MAX ? 0 : fs_monotonic_ns() + render_ns,
-    };
-    syntax_want(cache, bound);
-    st = syntax_advance(cache, ed->buf, budget);
-    if (st != STATUS_OK) {
-        return st;
-    }
     const SyntaxSpan* found = nullptr;
     uint64_t count = 0;
-    st = syntax_collect(cache, ed->buf, top, bound, &found, &count);
+    st = grammar ? collect_grammar_spans(ed, top, bound, &found, &count)
+                 : collect_lexer_spans(ed, top, bound, &found, &count);
     if (st != STATUS_OK || count == 0) {
         return st;
     }

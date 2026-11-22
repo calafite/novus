@@ -3,6 +3,7 @@
 #include "core/fs.h"
 #include "core/types.h"
 #include "editor/workspace.h"
+#include "grammar/parse.h"
 #include "syntax/syntax.h"
 
 #include <assert.h>
@@ -12,7 +13,8 @@ bool editor_has_syntax_work(const Workspace* ws) {
     assert(ws != nullptr);
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
-        if (syntax_has_work(&ws_buffer_const(ws, id)->syntax)) {
+        const BufferSlot* slot = ws_buffer_const(ws, id);
+        if (syntax_has_work(&slot->syntax) || gparse_has_work(&slot->gparse)) {
             return true;
         }
     }
@@ -29,10 +31,13 @@ bool editor_has_syntax_work(const Workspace* ws) {
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
         BufferSlot* slot = ws_buffer(ws, id);
-        if (!syntax_has_work(&slot->syntax)) {
+        if (!syntax_has_work(&slot->syntax) && !gparse_has_work(&slot->gparse)) {
             continue;
         }
         ExecStatus st = syntax_advance(&slot->syntax, &slot->buf, budget);
+        if (st == STATUS_OK) {
+            st = gparse_advance(&slot->gparse, &slot->buf, deadline);
+        }
         if (st != STATUS_OK) {
             return st;
         }

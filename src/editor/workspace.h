@@ -14,6 +14,8 @@
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
+#include "grammar/grammar.h"
+#include "grammar/parse.h"
 #include "regex/regex.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
@@ -106,12 +108,15 @@ static inline bool split_id_is_null(SplitId id) {
 /*
  * real_path is the symlink-resolved absolute path used to recognize one file opened twice.
  * syntax is the lexer cache every view of the buffer shares; syntax_overridden stops a rename
- * from re-detecting the lexer after :set syntax picked one.
+ * from re-detecting the lexer after :set syntax picked one. gparse is the tree-sitter state of a
+ * buffer whose language is a user grammar; such a buffer keeps its lexer cache at LEXER_PLAIN
+ * and is highlighted from the tree instead.
  */
 typedef struct {
     Buffer buf;
     HeapBuf real_path;
     SyntaxCache syntax;
+    GrammarParse gparse;
     bool syntax_overridden;
     bool group_open;
 } BufferSlot;
@@ -406,6 +411,7 @@ typedef struct Workspace {
     Registers regs;
     Keymap keymap;
     Theme theme;
+    GrammarRegistry grammars;
     WsOptions options;
     HeapBuf undo_steps;
     ChangeSet changes;
@@ -559,6 +565,20 @@ bool ws_focus_direction(Workspace* ws, FocusDir dir);
 void ws_focus_cycle(Workspace* ws, bool forward);
 
 bool ws_try_quit(Workspace* ws, bool confirmed);
+
+/*
+ * Re-runs filetype detection on every buffer that was not given :set syntax, after the set of
+ * user languages changed. A user language with a loaded grammar wins over the built-in lexers.
+ */
+[[nodiscard]] ExecStatus ws_redetect_syntax(Workspace* ws);
+
+/* Sets the buffer's highlighting to a user language, or to a built-in lexer when lang is null. */
+[[nodiscard]] ExecStatus ws_set_buffer_language(
+    Workspace* ws,
+    BufferSlot* slot,
+    GrammarId lang,
+    LexerKind kind
+);
 
 [[nodiscard]] ExecStatus ws_remap_views(
     Workspace* ws,

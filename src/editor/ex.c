@@ -8,12 +8,14 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/filter.h"
+#include "editor/grammar_cmd.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
+#include "grammar/grammar.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
 #include "term/grid.h"
@@ -26,7 +28,7 @@
 #include <assert.h>
 #include <stdint.h>
 
-constexpr uint32_t EX_MAX_ARGS = 16;
+constexpr uint32_t EX_MAX_ARGS = 32;
 constexpr uint32_t EX_TABSTOP_MIN = 1;
 constexpr uint32_t EX_TABSTOP_MAX = 32;
 constexpr uint32_t MAX_SCALAR = 0x10FFFFU;
@@ -46,7 +48,10 @@ static const char* const COMMAND_NAMES[] = {
     "edit",
     "enew",
     "files",
+    "grammar",
+    "highlights",
     "insert-output",
+    "language",
     "ls",
     "map",
     "only",
@@ -393,17 +398,25 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
         uint8_t msg[EX_SYNTAX_MESSAGE_CAP];
         ByteSlice label = slice_from_cstr("syntax: ");
         ByteSlice name = lexer_name(slot->syntax.kind);
+        if (gparse_active(&slot->gparse)) {
+            name = grammar_name(&ws->grammars, slot->gparse.lang);
+        }
+        name = slice_take(name, EX_SYNTAX_MESSAGE_CAP - label.len);
         core_memcpy(msg, label.ptr, label.len);
         core_memcpy(msg + label.len, name.ptr, name.len);
         ws_set_message_bytes(ws, slice_from_parts(msg, label.len + name.len));
         return STATUS_OK;
     }
     LexerKind kind = LEXER_PLAIN;
-    if (slice_eq(val, slice_from_cstr("auto"))) {
-        kind = syntax_detect(
-            &slot->buf, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len)
-        );
+    GrammarId lang = grammar_find(&ws->grammars, val);
+    if (!grammar_id_is_null(lang) && !grammar_lang(&ws->grammars, lang)->loaded) {
+        lang = GRAMMAR_NULL;
+    }
+    if (!grammar_id_is_null(lang)) {
+        slot->syntax_overridden = true;
+    } else if (slice_eq(val, slice_from_cstr("auto"))) {
         slot->syntax_overridden = false;
+        return ws_redetect_syntax(ws);
     } else if (slice_eq(val, slice_from_cstr("off"))) {
         slot->syntax_overridden = true;
     } else if (lexer_from_name(val, &kind)) {
@@ -412,8 +425,7 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
         ws_set_message(ws, "unknown syntax");
         return STATUS_ERR_INVALID;
     }
-    syntax_cache_set_kind(&slot->syntax, kind);
-    return STATUS_OK;
+    return ws_set_buffer_language(ws, slot, lang, kind);
 }
 
 static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) {
@@ -662,6 +674,18 @@ static ExecStatus dispatch_command(
             return st;
         }
         return ws_set_view_buffer(ws, ws->focus, id);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("language"))) {
+        return gcmd_language(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("grammar"))) {
+        return gcmd_grammar(ws, scratch, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("highlights"))) {
+        return gcmd_highlights(ws, scratch, args, argc);
     }
 
     if (slice_eq(cmd, slice_from_cstr("enew"))) {
@@ -1443,7 +1467,45 @@ static ExecStatus complete_paths(CandList* list, Arena* frame, ByteSlice prefix)
     return st;
 }
 
-static ExecStatus complete_syntax_names(CandList* list, Arena* frame, ByteSlice prefix) {
+static bool is_builtin_lexer_name(ByteSlice name) {
+    for (uint32_t i = 0; i < lexer_selectable_count(); i += 1U) {
+        if (slice_eq(name, lexer_name(lexer_selectable(i)))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static ExecStatus complete_language_names(
+    const Workspace* ws,
+    CandList* list,
+    Arena* frame,
+    ByteSlice prefix,
+    bool syntax_names
+) {
+    for (GrammarId id = grammar_next_id(&ws->grammars, GRAMMAR_NULL); !grammar_id_is_null(id);
+         id = grammar_next_id(&ws->grammars, id)) {
+        ByteSlice name = grammar_name(&ws->grammars, id);
+        if (syntax_names
+            && (!grammar_lang(&ws->grammars, id)->loaded || is_builtin_lexer_name(name))) {
+            continue;
+        }
+        if (slice_starts_with(name, prefix)) {
+            ExecStatus st = cand_push_copy(list, frame, name);
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus complete_syntax_names(
+    const Workspace* ws,
+    CandList* list,
+    Arena* frame,
+    ByteSlice prefix
+) {
     ByteSlice extras[] = { slice_from_cstr("auto"), slice_from_cstr("off") };
     for (uint32_t i = 0; i < 2U; i += 1U) {
         if (slice_starts_with(extras[i], prefix)) {
@@ -1462,7 +1524,7 @@ static ExecStatus complete_syntax_names(CandList* list, Arena* frame, ByteSlice 
             }
         }
     }
-    return STATUS_OK;
+    return complete_language_names(ws, list, frame, prefix, true);
 }
 
 static ExecStatus complete_buffers(
@@ -1589,6 +1651,32 @@ static ExecStatus gather_candidates(
     }
 
     if (token_idx == 1U
+        && (slice_eq(cmd, slice_from_cstr("grammar"))
+            || slice_eq(cmd, slice_from_cstr("highlights")))) {
+        return complete_language_names(ws, list, frame, prefix, false);
+    }
+
+    if (token_idx == 2U
+        && (slice_eq(cmd, slice_from_cstr("grammar"))
+            || slice_eq(cmd, slice_from_cstr("highlights")))) {
+        return complete_paths(list, frame, prefix);
+    }
+
+    if (token_idx == 2U && slice_eq(cmd, slice_from_cstr("language"))) {
+        static const char* const KEYWORDS[] = { "ext", "name", "shebang" };
+        for (uint32_t i = 0; i < 3U; i += 1U) {
+            ByteSlice word = slice_from_cstr(KEYWORDS[i]);
+            if (slice_starts_with(word, prefix)) {
+                ExecStatus st = cand_push_copy(list, frame, word);
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+        return STATUS_OK;
+    }
+
+    if (token_idx == 1U
         && (slice_eq(cmd, slice_from_cstr("b")) || slice_eq(cmd, slice_from_cstr("buffer"))
             || slice_eq(cmd, slice_from_cstr("bd")) || slice_eq(cmd, slice_from_cstr("bdelete")))) {
         return complete_buffers(ws, list, frame, prefix);
@@ -1636,7 +1724,7 @@ static ExecStatus gather_candidates(
                     }
                 }
             } else if (slice_eq(opt, slice_from_cstr("syntax"))) {
-                ExecStatus st = complete_syntax_names(list, frame, prefix);
+                ExecStatus st = complete_syntax_names(ws, list, frame, prefix);
                 if (st != STATUS_OK) {
                     return st;
                 }

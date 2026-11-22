@@ -3,6 +3,7 @@
 #include "core/tty.h"
 #include "core/types.h"
 #include "editor/app.h"
+#include "grammar/grammar.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -37,6 +38,7 @@ int main(int argc, char** argv) {
         fputs("novus: stdin and stdout must be a terminal\n", stderr);
         return 1;
     }
+    grammar_runtime_init();
     uint32_t max_paths = argc > 1 ? (uint32_t)(argc - 1) : 0U;
     uint64_t bytes = (uint64_t)max_paths * (uint64_t)sizeof(ByteSlice);
     Arena args = { 0 };

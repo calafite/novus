@@ -368,6 +368,69 @@ void ws_override_width_mode(Workspace* ws, WidthMode mode) {
     ws_set_width_mode(ws, mode);
 }
 
+[[nodiscard]] ExecStatus ws_set_buffer_language(
+    Workspace* ws,
+    BufferSlot* slot,
+    GrammarId lang,
+    LexerKind kind
+) {
+    assert(ws != nullptr);
+    assert(slot != nullptr);
+    if (grammar_id_is_null(lang)) {
+        if (gparse_active(&slot->gparse)) {
+            ExecStatus st = gparse_attach(&slot->gparse, &ws->grammars, GRAMMAR_NULL);
+            if (st != STATUS_OK) {
+                return st;
+            }
+            syntax_cache_reset(&slot->syntax);
+        }
+        if (kind != slot->syntax.kind) {
+            syntax_cache_set_kind(&slot->syntax, kind);
+        }
+        return STATUS_OK;
+    }
+    if (slot->gparse.lang.raw != lang.raw) {
+        ExecStatus st = gparse_attach(&slot->gparse, &ws->grammars, lang);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    syntax_cache_set_kind(&slot->syntax, LEXER_PLAIN);
+    return STATUS_OK;
+}
+
+static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path) {
+    uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
+    uint64_t len = min_u64(buffer_total_bytes(&slot->buf), GRAMMAR_SHEBANG_LINE_MAX);
+    uint64_t end = 0;
+    if (len > 0 && buffer_read(&slot->buf, 0, len, head) == STATUS_OK) {
+        while (end < len && head[end] != '\n') {
+            end += 1U;
+        }
+    }
+    GrammarId lang = grammar_detect(&ws->grammars, path, slice_from_parts(head, end));
+    LexerKind kind = grammar_id_is_null(lang) ? syntax_detect(&slot->buf, path) : LEXER_PLAIN;
+    return ws_set_buffer_language(ws, slot, lang, kind);
+}
+
+[[nodiscard]] ExecStatus ws_redetect_syntax(Workspace* ws) {
+    assert(ws != nullptr);
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        BufferSlot* slot = slot_at(ws, id);
+        if (slot->syntax_overridden) {
+            continue;
+        }
+        ExecStatus st = detect_syntax(
+            ws, slot, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len)
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return STATUS_OK;
+}
+
 static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     uint32_t idx = 0;
     ExecStatus st = slab_alloc(&ws->buffers, &idx);
@@ -377,6 +440,7 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     BufferSlot* slot = slot_at(ws, (BufferId){ .raw = idx });
     heap_buf_init(&slot->real_path);
     syntax_cache_init(&slot->syntax, LEXER_PLAIN);
+    gparse_init(&slot->gparse);
     *out = (BufferId){ .raw = idx };
     return STATUS_OK;
 }
@@ -384,6 +448,7 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
 static void slot_release_uninit(Workspace* ws, BufferId id) {
     heap_buf_destroy(&slot_at(ws, id)->real_path);
     syntax_cache_destroy(&slot_at(ws, id)->syntax);
+    gparse_destroy(&slot_at(ws, id)->gparse);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -394,6 +459,7 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
     syntax_cache_destroy(&slot->syntax);
+    gparse_destroy(&slot->gparse);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -531,7 +597,11 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     }
     heap_buf_destroy(&slot_at(ws, id)->real_path);
     slot_at(ws, id)->real_path = real;
-    syntax_cache_set_kind(&slot_at(ws, id)->syntax, syntax_detect(&slot_at(ws, id)->buf, path));
+    st = detect_syntax(ws, slot_at(ws, id), path);
+    if (st != STATUS_OK) {
+        slot_destroy(ws, id);
+        return st;
+    }
     *out = id;
     return STATUS_OK;
 }
@@ -550,9 +620,9 @@ uint32_t ws_dirty_count(const Workspace* ws) {
         return st;
     }
     if (!slot->syntax_overridden) {
-        LexerKind kind = syntax_detect(&slot->buf, override_path);
-        if (kind != slot->syntax.kind) {
-            syntax_cache_set_kind(&slot->syntax, kind);
+        st = detect_syntax(ws, slot, override_path);
+        if (st != STATUS_OK) {
+            return st;
         }
     }
     return resolve_real_path(scratch, override_path, &slot->real_path);
@@ -612,6 +682,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     slot->buf.pieces.add = &slot->buf.add;
     slot->real_path = real;
     syntax_cache_reset(&slot->syntax);
+    gparse_reset(&slot->gparse);
     for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
          v = ws_view_next_id(ws, v)) {
         if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
@@ -1025,6 +1096,10 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
+    syntax_st = gparse_on_changes(&slot->gparse, &slot->buf, changes);
+    if (syntax_st != STATUS_OK) {
+        return syntax_st;
+    }
     ExecStatus job_st = job_remap_changes(ws, buffer, changes);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1081,6 +1156,10 @@ static ExecStatus remap_one_steps(
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
+    syntax_st = gparse_on_undo_steps(&slot->gparse, &slot->buf, steps, count);
+    if (syntax_st != STATUS_OK) {
+        return syntax_st;
+    }
     ExecStatus job_st = job_remap_steps(ws, buffer, steps, count);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1114,7 +1193,9 @@ void ws_destroy(Workspace* ws) {
         buffer_destroy(&slot->buf);
         heap_buf_destroy(&slot->real_path);
         syntax_cache_destroy(&slot->syntax);
+        gparse_destroy(&slot->gparse);
     }
+    grammar_registry_destroy(&ws->grammars);
     job_cancel(ws);
     filter_destroy(ws);
     slab_destroy(&ws->views);
@@ -1194,6 +1275,7 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     assert(ws != nullptr);
     *ws = (Workspace){ .rows = rows, .cols = cols };
     reg_init(&ws->regs);
+    grammar_registry_init(&ws->grammars);
     heap_buf_init(&ws->undo_steps);
     heap_buf_init(&ws->output);
     heap_buf_init(&ws->scratch_buf);

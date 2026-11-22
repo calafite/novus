@@ -2,6 +2,7 @@ project(
     'novus',
     'c',
     version: '0.1.0',
+    meson_version: '>=1.1',
     default_options: [
         'c_std=c23',
         'warning_level=3',
@@ -49,6 +50,25 @@ project_c_args = cc.get_supported_arguments([
 add_project_arguments(project_c_args, language: 'c')
 
 inc_src = include_directories('src')
+
+dl_dep = cc.find_library('dl', required: false)
+
+ts_feature = get_option('treesitter')
+ts_sub = subproject('tree-sitter', required: ts_feature)
+ts_dep = ts_sub.found() ? ts_sub.get_variable('tree_sitter_dep') : dependency('', required: false)
+
+grammar_sources = [
+    'src/grammar/registry.c',
+]
+if ts_dep.found()
+    grammar_sources += [
+        'src/grammar/highlight.c',
+        'src/grammar/load.c',
+        'src/grammar/parse.c',
+    ]
+else
+    grammar_sources += ['src/grammar/stub.c']
+endif
 
 novus_core = static_library(
     'novus_core',
@@ -111,20 +131,25 @@ novus_core = static_library(
         'src/editor/search.c',
         'src/editor/structural.c',
         'src/editor/msgbuf.c',
+        'src/editor/grammar_cmd.c',
         'src/editor/ex.c',
         'src/editor/editor.c',
         'src/editor/picker.c',
         'src/editor/render.c',
         'src/editor/app.c',
-    ],
+    ] + grammar_sources,
     include_directories: inc_src,
+    dependencies: [ts_dep, dl_dep],
 )
+
+novus_core_dep = declare_dependency(link_with: novus_core, dependencies: [ts_dep, dl_dep])
 
 novus_exe = executable(
     'novus',
     ['src/main.c'],
     link_with: novus_core,
     include_directories: inc_src,
+    dependencies: [ts_dep, dl_dep],
 )
 
 test_core = executable(
@@ -383,3 +408,4 @@ test('lexers', test_lexers)
 test('fuzz_syntax', fuzz_syntax)
 test('regex', test_regex)
 test('fuzz_regex', fuzz_regex)
+
