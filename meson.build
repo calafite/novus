@@ -409,3 +409,66 @@ test('fuzz_syntax', fuzz_syntax)
 test('regex', test_regex)
 test('fuzz_regex', fuzz_regex)
 
+if ts_dep.found()
+    ts_json = subproject('tree-sitter-json')
+    json_module = ts_json.get_variable('json_module')
+
+    abi_fixture = shared_module(
+        'abi_fixture',
+        ['tests/fixtures/abi_fixture.c'],
+        name_prefix: '',
+    )
+
+    alias_fixture = shared_module(
+        'alias_fixture',
+        ts_json.get_variable('json_parser_source'),
+        include_directories: ts_json.get_variable('json_parser_inc'),
+        c_args: ['-Dtree_sitter_json=tree_sitter_jsonalt', '-w'],
+        name_prefix: '',
+    )
+
+    test_grammar = executable(
+        'test_grammar',
+        ['tests/unit/test_grammar.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [ts_dep, dl_dep],
+    )
+
+    fuzz_grammar = executable(
+        'fuzz_grammar',
+        ['tests/fuzz/fuzz_grammar.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [ts_dep, dl_dep],
+    )
+
+    grammar_test_args = [
+        json_module,
+        files('tests/fixtures/json-highlights.scm'),
+    ]
+
+    test(
+        'grammar',
+        test_grammar,
+        args: grammar_test_args + [abi_fixture, alias_fixture],
+        depends: [json_module, abi_fixture, alias_fixture],
+        timeout: 120,
+    )
+    test(
+        'fuzz_grammar',
+        fuzz_grammar,
+        args: grammar_test_args,
+        depends: [json_module],
+        timeout: 300,
+    )
+else
+    test_grammar_off = executable(
+        'test_grammar_off',
+        ['tests/unit/test_grammar_off.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [dl_dep],
+    )
+    test('grammar_off', test_grammar_off)
+endif
