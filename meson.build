@@ -70,6 +70,10 @@ else
     grammar_sources += ['src/grammar/stub.c']
 endif
 
+lsp_feature = get_option('lsp')
+yy_sub = subproject('yyjson', required: lsp_feature)
+yy_dep = yy_sub.found() ? yy_sub.get_variable('yyjson_dep') : dependency('', required: false)
+
 novus_core = static_library(
     'novus_core',
     [
@@ -139,17 +143,17 @@ novus_core = static_library(
         'src/editor/app.c',
     ] + grammar_sources,
     include_directories: inc_src,
-    dependencies: [ts_dep, dl_dep],
+    dependencies: [ts_dep, yy_dep, dl_dep],
 )
 
-novus_core_dep = declare_dependency(link_with: novus_core, dependencies: [ts_dep, dl_dep])
+novus_core_dep = declare_dependency(link_with: novus_core, dependencies: [ts_dep, yy_dep, dl_dep])
 
 novus_exe = executable(
     'novus',
     ['src/main.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [ts_dep, dl_dep],
+    dependencies: [ts_dep, yy_dep, dl_dep],
 )
 
 test_core = executable(

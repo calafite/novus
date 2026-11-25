@@ -4,3 +4,9 @@ option(
     value: 'enabled',
     description: 'User-configured tree-sitter grammars',
 )
+option(
+    'lsp',
+    type: 'feature',
+    value: 'enabled',
+    description: 'Language Server Protocol client',
+)
