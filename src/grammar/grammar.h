@@ -183,6 +183,16 @@ bool grammar_name_valid(ByteSlice name);
 );
 
 /*
+ * Like grammar_detect, but a language takes part once declared, loaded or not. The language
+ * server client names a buffer's language with it, because a server needs no grammar.
+ */
+GrammarId grammar_detect_declared(
+    const GrammarRegistry* reg,
+    ByteSlice path,
+    ByteSlice first_line
+);
+
+/*
  * User rules win over the built-in tables: the base name against name rules, then the extension
  * after the last dot against extension rules, then the "#!" interpreter on first_line. Only
  * languages with a loaded grammar take part. Returns GRAMMAR_NULL when nothing matches.

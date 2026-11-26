@@ -35,3 +35,9 @@ void page_list_commit(PageList* list, uint64_t count);
 
 /* Appends the whole content of the list to dst contiguously. */
 [[nodiscard]] ExecStatus page_list_flatten(const PageList* list, HeapBuf* dst);
+
+/* The longest contiguous run of stored bytes starting at off; empty at or past the end. */
+ByteSlice page_list_chunk(const PageList* list, uint64_t off);
+
+/* Copies len bytes starting at off, which must lie within the list, to dst. */
+void page_list_read(const PageList* list, uint64_t off, uint8_t* dst, uint64_t len);

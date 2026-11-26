@@ -114,3 +114,30 @@ void page_list_commit(PageList* list, uint64_t count) {
     }
     return st;
 }
+
+ByteSlice page_list_chunk(const PageList* list, uint64_t off) {
+    assert(list != nullptr);
+    uint64_t base = 0;
+    uint64_t count = page_count(list);
+    for (uint64_t i = 0; i < count; i += 1U) {
+        const HeapBuf* page = page_at(list, i);
+        if (off < base + page->len) {
+            return slice_from_parts(page->data + (off - base), page->len - (off - base));
+        }
+        base += page->len;
+    }
+    return slice_empty();
+}
+
+void page_list_read(const PageList* list, uint64_t off, uint8_t* dst, uint64_t len) {
+    assert(list != nullptr);
+    assert(off <= list->len && len <= list->len - off);
+    uint64_t done = 0;
+    while (done < len) {
+        ByteSlice chunk = page_list_chunk(list, off + done);
+        assert(chunk.len > 0);
+        uint64_t take = min_u64(chunk.len, len - done);
+        core_memcpy(dst + done, chunk.ptr, take);
+        done += take;
+    }
+}

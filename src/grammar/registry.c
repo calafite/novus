@@ -166,11 +166,12 @@ static bool lang_usable(const GrammarRegistry* reg, GrammarId id) {
 static GrammarId find_rule(
     const GrammarRegistry* reg,
     GrammarRuleKind kind,
-    ByteSlice text
+    ByteSlice text,
+    bool need_loaded
 ) {
     for (uint32_t i = 0; i < rule_count(reg); i += 1U) {
         const GrammarRule* rule = &rules_of(reg)[i];
-        if (rule->kind == kind && lang_usable(reg, rule->lang)
+        if (rule->kind == kind && (!need_loaded || lang_usable(reg, rule->lang))
             && slice_eq(slice_from_parts(rule->text, rule->len), text)) {
             return rule->lang;
         }
@@ -217,10 +218,15 @@ static ByteSlice shebang_interpreter(ByteSlice line) {
     }
 }
 
-GrammarId grammar_detect(const GrammarRegistry* reg, ByteSlice path, ByteSlice first_line) {
+static GrammarId detect_rules(
+    const GrammarRegistry* reg,
+    ByteSlice path,
+    ByteSlice first_line,
+    bool need_loaded
+) {
     assert(reg != nullptr);
     ByteSlice name = base_name(path);
-    GrammarId id = find_rule(reg, GRAMMAR_RULE_NAME, name);
+    GrammarId id = find_rule(reg, GRAMMAR_RULE_NAME, name, need_loaded);
     if (!grammar_id_is_null(id)) {
         return id;
     }
@@ -231,7 +237,7 @@ GrammarId grammar_detect(const GrammarRegistry* reg, ByteSlice path, ByteSlice f
         }
     }
     if (dot < name.len && dot > 0) {
-        id = find_rule(reg, GRAMMAR_RULE_EXT, slice_drop(name, dot + 1U));
+        id = find_rule(reg, GRAMMAR_RULE_EXT, slice_drop(name, dot + 1U), need_loaded);
         if (!grammar_id_is_null(id)) {
             return id;
         }
@@ -240,5 +246,17 @@ GrammarId grammar_detect(const GrammarRegistry* reg, ByteSlice path, ByteSlice f
     if (interp.len == 0) {
         return GRAMMAR_NULL;
     }
-    return find_rule(reg, GRAMMAR_RULE_SHEBANG, interp);
+    return find_rule(reg, GRAMMAR_RULE_SHEBANG, interp, need_loaded);
+}
+
+GrammarId grammar_detect(const GrammarRegistry* reg, ByteSlice path, ByteSlice first_line) {
+    return detect_rules(reg, path, first_line, true);
+}
+
+GrammarId grammar_detect_declared(
+    const GrammarRegistry* reg,
+    ByteSlice path,
+    ByteSlice first_line
+) {
+    return detect_rules(reg, path, first_line, false);
 }
