@@ -1,0 +1,44 @@
+#include "core/arena.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/ex.h"
+#include "editor/workspace.h"
+#include "lsp/host.h"
+#include "lsp/lsp.h"
+#include "test_harness.h"
+
+#include <stdint.h>
+#include <stdio.h>
+
+static bool message_is(const Workspace* ws, const char* expect) {
+    return slice_eq(slice_from_parts(ws->message, ws->message_len), slice_from_cstr(expect));
+}
+
+static void test_directives_report_missing_support(void) {
+    TEST_ASSERT(!lsp_supported());
+    Arena frame = { 0 };
+    TEST_ASSERT(arena_init(&frame, 1U << 16) == STATUS_OK);
+    Workspace ws = { 0 };
+    TEST_ASSERT(ws_open(&ws, &frame, slice_empty(), 8, 40) == STATUS_OK);
+    TEST_ASSERT(
+        ex_exec_line(&ws, &frame, slice_from_cstr("lsp rust rust-analyzer")) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(message_is(&ws, "lsp support not built"));
+    TEST_ASSERT(
+        ex_exec_line(&ws, &frame, slice_from_cstr("lsp_root rust Cargo.toml")) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(message_is(&ws, "lsp support not built"));
+    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("lsp-restart")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("lsp-stop")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("lsp-info")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(!lsp_has_servers(&ws));
+    lsp_shutdown_all(&ws, 10);
+    ws_destroy(&ws);
+    arena_destroy(&frame);
+}
+
+int main(void) {
+    test_directives_report_missing_support();
+    fprintf(stdout, "PASS directives_report_missing_support\n");
+    return 0;
+}

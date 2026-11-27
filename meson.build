@@ -432,6 +432,41 @@ test('fuzz_syntax', fuzz_syntax)
 test('regex', test_regex)
 test('fuzz_regex', fuzz_regex)
 
+if yy_dep.found()
+    test_lsp_proto = executable(
+        'test_lsp_proto',
+        ['tests/unit/test_lsp_proto.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [yy_dep, dl_dep],
+    )
+    test('lsp_proto', test_lsp_proto)
+
+    fake_lsp = executable(
+        'fake_lsp',
+        ['tests/fixtures/fake_lsp.c'],
+        dependencies: [yy_dep],
+    )
+
+    test_lsp = executable(
+        'test_lsp',
+        ['tests/unit/test_lsp.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [ts_dep, yy_dep, dl_dep],
+    )
+    test('lsp', test_lsp, args: [fake_lsp], depends: [fake_lsp], timeout: 180)
+else
+    test_lsp_off = executable(
+        'test_lsp_off',
+        ['tests/unit/test_lsp_off.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [dl_dep],
+    )
+    test('lsp_off', test_lsp_off)
+endif
+
 if ts_dep.found()
     ts_json = subproject('tree-sitter-json')
     json_module = ts_json.get_variable('json_module')
