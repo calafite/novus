@@ -80,6 +80,17 @@ typedef struct {
     uint8_t attrs;
 } LayoutSpan;
 
+/*
+ * A gutter mark: the glyph is drawn in the separator column of the line that contains byte, in
+ * fg. Of several marks on one line the lowest rank wins. Marks must be sorted by byte.
+ */
+typedef struct {
+    uint64_t byte;
+    CellColor fg;
+    uint8_t glyph;
+    uint8_t rank;
+} LayoutMark;
+
 LayoutConfig layout_config_default(void);
 
 void layout_cache_init(LayoutCache* cache);
@@ -134,5 +145,19 @@ uint64_t layout_visual_to_byte(
     uint64_t cursor_byte,
     const LayoutSpan* spans,
     uint64_t span_count,
+    RenderCursor* out_cursor
+);
+
+/* Same as layout_render_buffer_view_styled, additionally drawing gutter marks. */
+[[nodiscard]] ExecStatus layout_render_buffer_view_marked(
+    const LayoutEnv* env,
+    CellGrid* grid,
+    ViewRect rect,
+    const ScrollAnchor* anchor,
+    uint64_t cursor_byte,
+    const LayoutSpan* spans,
+    uint64_t span_count,
+    const LayoutMark* marks,
+    uint64_t mark_count,
     RenderCursor* out_cursor
 );

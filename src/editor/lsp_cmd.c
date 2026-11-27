@@ -1,0 +1,263 @@
+#include "editor/lsp_cmd.h"
+
+#include "buffer/buffer.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/msgbuf.h"
+#include "editor/workspace.h"
+#include "lsp/diag.h"
+#include "lsp/host.h"
+#include "lsp/lsp.h"
+#include "selection/selection.h"
+
+#include <assert.h>
+#include <stdint.h>
+
+static ExecStatus join_command(const ByteSlice* args, uint32_t argc, HeapBuf* out) {
+    ExecStatus st = STATUS_OK;
+    for (uint32_t i = 0; st == STATUS_OK && i < argc; i += 1U) {
+        if (i > 0) {
+            st = heap_buf_append(out, " ", 1);
+        }
+        if (st == STATUS_OK) {
+            st = heap_buf_append(out, args[i].ptr, args[i].len);
+        }
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus lcmd_lsp(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    assert(ws != nullptr);
+    if (argc < 2U) {
+        ws_set_message(ws, "usage: lsp <language> <command...>");
+        return STATUS_ERR_INVALID;
+    }
+    if (!lsp_supported()) {
+        ws_set_message(ws, "lsp support not built");
+        return STATUS_ERR_INVALID;
+    }
+    HeapBuf command = { 0 };
+    heap_buf_init(&command);
+    ExecStatus st = join_command(args + 1, argc - 1U, &command);
+    if (st == STATUS_OK) {
+        st = lsp_set_server(ws, args[0], slice_from_parts(command.data, command.len));
+    }
+    heap_buf_destroy(&command);
+    return st;
+}
+
+[[nodiscard]] ExecStatus lcmd_lsp_root(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    assert(ws != nullptr);
+    if (argc < 2U) {
+        ws_set_message(ws, "usage: lsp_root <language> <marker...>");
+        return STATUS_ERR_INVALID;
+    }
+    if (!lsp_supported()) {
+        ws_set_message(ws, "lsp support not built");
+        return STATUS_ERR_INVALID;
+    }
+    return lsp_set_root_markers(ws, args[0], args + 1, argc - 1U);
+}
+
+[[nodiscard]] ExecStatus lcmd_restart(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    assert(ws != nullptr);
+    if (argc > 1U) {
+        ws_set_message(ws, "usage: :lsp-restart [language]");
+        return STATUS_ERR_INVALID;
+    }
+    if (!lsp_supported()) {
+        ws_set_message(ws, "lsp support not built");
+        return STATUS_ERR_INVALID;
+    }
+    return lsp_restart(ws, argc == 1U ? args[0] : slice_empty());
+}
+
+[[nodiscard]] ExecStatus lcmd_stop(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    assert(ws != nullptr);
+    if (argc > 1U) {
+        ws_set_message(ws, "usage: :lsp-stop [language]");
+        return STATUS_ERR_INVALID;
+    }
+    if (!lsp_supported()) {
+        ws_set_message(ws, "lsp support not built");
+        return STATUS_ERR_INVALID;
+    }
+    lsp_stop(ws, argc == 1U ? args[0] : slice_empty());
+    return STATUS_OK;
+}
+
+static ExecStatus put(HeapBuf* out, ByteSlice text) {
+    return heap_buf_append(out, text.ptr, text.len);
+}
+
+static ExecStatus put_cstr(HeapBuf* out, const char* text) {
+    return put(out, slice_from_cstr(text));
+}
+
+static ExecStatus put_u64(HeapBuf* out, uint64_t value) {
+    uint8_t digits[20];
+    uint32_t n = 0;
+    do {
+        digits[n] = u8_from_u64('0' + value % 10U);
+        value /= 10U;
+        n += 1U;
+    } while (value > 0);
+    ExecStatus st = STATUS_OK;
+    while (st == STATUS_OK && n > 0) {
+        n -= 1U;
+        st = heap_buf_append(out, &digits[n], 1);
+    }
+    return st;
+}
+
+static const char* state_name(LspServerState state) {
+    switch (state) {
+    case LSP_SRV_FREE:
+        return "free";
+    case LSP_SRV_STARTING:
+        return "starting";
+    case LSP_SRV_RUNNING:
+        return "running";
+    case LSP_SRV_STOPPING:
+        return "stopping";
+    }
+    return "?";
+}
+
+static ExecStatus report_server(const Workspace* ws, uint32_t idx, HeapBuf* out) {
+    const LspServer* srv = &ws->lsp.servers[idx];
+    const LspConfig* cfg = &ws->lsp.configs[srv->config];
+    ExecStatus st = put(out, slice_from_parts(cfg->lang, cfg->lang_len));
+    if (st == STATUS_OK) {
+        st = put_cstr(out, ": ");
+        st = st == STATUS_OK ? put_cstr(out, state_name(srv->state)) : st;
+    }
+    if (st == STATUS_OK && srv->name.len > 0) {
+        st = put_cstr(out, " (");
+        st = st == STATUS_OK ? put(out, slice_from_parts(srv->name.data, srv->name.len)) : st;
+        st = st == STATUS_OK ? put_cstr(out, ")") : st;
+    }
+    if (st == STATUS_OK) {
+        st = put_cstr(out, "\n  root: ");
+        st = st == STATUS_OK ? put(out, slice_from_parts(srv->root.data, srv->root.len)) : st;
+        st = st == STATUS_OK ? put_cstr(out, "\n  command: ") : st;
+        st = st == STATUS_OK ? put(out, slice_from_parts(srv->command.data, srv->command.len))
+                             : st;
+        st = st == STATUS_OK ? put_cstr(out, "\n  encoding: ") : st;
+        st = st == STATUS_OK ? put(out, lsp_encoding_name(srv->enc)) : st;
+        st = st == STATUS_OK ? put_cstr(out, "\n  pending requests: ") : st;
+        st = st == STATUS_OK ? put_u64(out, srv->pending.len / (uint64_t)sizeof(LspPending)) : st;
+        st = st == STATUS_OK ? put_cstr(out, "\n") : st;
+    }
+    if (st == STATUS_OK && srv->log.len > 0) {
+        st = put_cstr(out, "  log:\n");
+        st = st == STATUS_OK ? put(out, slice_from_parts(srv->log.data, srv->log.len)) : st;
+        if (st == STATUS_OK && srv->log.data[srv->log.len - 1U] != '\n') {
+            st = put_cstr(out, "\n");
+        }
+    }
+    return st;
+}
+
+static ExecStatus build_report(const Workspace* ws, HeapBuf* out) {
+    ExecStatus st = STATUS_OK;
+    uint32_t shown = 0;
+    for (uint32_t i = 0; st == STATUS_OK && i < LSP_CONFIGS_MAX; i += 1U) {
+        const LspConfig* cfg = &ws->lsp.configs[i];
+        if (!cfg->used) {
+            continue;
+        }
+        st = put_cstr(out, "configured ");
+        st = st == STATUS_OK ? put(out, slice_from_parts(cfg->lang, cfg->lang_len)) : st;
+        st = st == STATUS_OK ? put_cstr(out, ": ") : st;
+        st = st == STATUS_OK ? put(out, slice_from_parts(cfg->command.data, cfg->command.len))
+                             : st;
+        if (st == STATUS_OK && cfg->crashes > 0) {
+            st = put_cstr(out, " (crashes: ");
+            st = st == STATUS_OK ? put_u64(out, cfg->crashes) : st;
+            st = st == STATUS_OK ? put_cstr(out, ")") : st;
+        }
+        st = st == STATUS_OK ? put_cstr(out, "\n") : st;
+        shown += 1U;
+    }
+    if (st == STATUS_OK && shown == 0) {
+        st = put_cstr(out, "no language servers configured; see the lsp directive\n");
+    }
+    for (uint32_t i = 0; st == STATUS_OK && i < LSP_SERVERS_MAX; i += 1U) {
+        if (ws->lsp.servers[i].state != LSP_SRV_FREE) {
+            st = put_cstr(out, "\n");
+            st = st == STATUS_OK ? report_server(ws, i, out) : st;
+        }
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus lcmd_info(Workspace* ws, const ByteSlice* args, uint32_t argc) {
+    assert(ws != nullptr);
+    (void)args;
+    if (argc != 0) {
+        ws_set_message(ws, "usage: :lsp-info");
+        return STATUS_ERR_INVALID;
+    }
+    if (!lsp_supported()) {
+        ws_set_message(ws, "lsp support not built");
+        return STATUS_ERR_INVALID;
+    }
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    ExecStatus st = build_report(ws, &text);
+    BufferId id = BUFFER_NULL;
+    if (st == STATUS_OK) {
+        st = ws_new_scratch(ws, &id);
+    }
+    if (st == STATUS_OK) {
+        st = buffer_apply_edit(
+            &ws_buffer(ws, id)->buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(),
+            slice_empty(), nullptr
+        );
+    }
+    heap_buf_destroy(&text);
+    if (st == STATUS_OK) {
+        st = ws_set_view_buffer(ws, ws->focus, id);
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus lcmd_jump_to(Workspace* ws, uint64_t pos) {
+    View* view = ws_focused_view(ws);
+    uint64_t total = buffer_total_bytes(&ws_buffer(ws, view->buffer)->buf);
+    ExecStatus st = sel_set_assign_single(&view->sel, sel_point(min_u64(pos, total)));
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+}
+
+[[nodiscard]] ExecStatus lcmd_diag_goto(Workspace* ws, bool forward) {
+    assert(ws != nullptr);
+    const View* view = ws_focused_view_const(ws);
+    const LspDiagSet* set = &ws_buffer_const(ws, view->buffer)->lsp.diags;
+    if (lsp_diags_count(set) == 0) {
+        ws_set_message(ws, "no diagnostics");
+        return STATUS_OK;
+    }
+    uint64_t head = sel_set_primary(&view->sel).head;
+    uint64_t idx = lsp_diags_neighbor(set, head, forward);
+    if (idx == UINT64_MAX) {
+        return STATUS_OK;
+    }
+    const LspDiag* diag = &lsp_diags_items(set)[idx];
+    ExecStatus st = lcmd_jump_to(ws, diag->start);
+    if (st == STATUS_OK) {
+        MsgBuf msg = { 0 };
+        msgbuf_append(&msg, lsp_severity_name(diag->severity));
+        msgbuf_append(&msg, slice_from_cstr(": "));
+        ByteSlice text = lsp_diag_message(set, diag);
+        uint64_t eol = text.len;
+        (void)slice_find_byte(text, '\n', &eol);
+        msgbuf_append(&msg, slice_take(text, eol));
+        msgbuf_publish(ws, &msg);
+    }
+    return st;
+}

@@ -74,6 +74,24 @@ lsp_feature = get_option('lsp')
 yy_sub = subproject('yyjson', required: lsp_feature)
 yy_dep = yy_sub.found() ? yy_sub.get_variable('yyjson_dep') : dependency('', required: false)
 
+lsp_sources = [
+    'src/lsp/encoding.c',
+    'src/lsp/jsonw.c',
+    'src/lsp/frame.c',
+    'src/lsp/mirror.c',
+    'src/lsp/diag.c',
+    'src/lsp/doc.c',
+]
+if yy_dep.found()
+    lsp_sources += [
+        'src/lsp/json.c',
+        'src/lsp/server.c',
+        'src/lsp/host.c',
+    ]
+else
+    lsp_sources += ['src/lsp/stub.c']
+endif
+
 novus_core = static_library(
     'novus_core',
     [
@@ -136,12 +154,13 @@ novus_core = static_library(
         'src/editor/structural.c',
         'src/editor/msgbuf.c',
         'src/editor/grammar_cmd.c',
+        'src/editor/lsp_cmd.c',
         'src/editor/ex.c',
         'src/editor/editor.c',
         'src/editor/picker.c',
         'src/editor/render.c',
         'src/editor/app.c',
-    ] + grammar_sources,
+    ] + grammar_sources + lsp_sources,
     include_directories: inc_src,
     dependencies: [ts_dep, yy_dep, dl_dep],
 )

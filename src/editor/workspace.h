@@ -16,6 +16,7 @@
 #include "editor/theme.h"
 #include "grammar/grammar.h"
 #include "grammar/parse.h"
+#include "lsp/lsp.h"
 #include "regex/regex.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
@@ -110,13 +111,14 @@ static inline bool split_id_is_null(SplitId id) {
  * syntax is the lexer cache every view of the buffer shares; syntax_overridden stops a rename
  * from re-detecting the lexer after :set syntax picked one. gparse is the tree-sitter state of a
  * buffer whose language is a user grammar; such a buffer keeps its lexer cache at LEXER_PLAIN
- * and is highlighted from the tree instead.
+ * and is highlighted from the tree instead. lsp is the buffer's language server state.
  */
 typedef struct {
     Buffer buf;
     HeapBuf real_path;
     SyntaxCache syntax;
     GrammarParse gparse;
+    LspDoc lsp;
     bool syntax_overridden;
     bool group_open;
 } BufferSlot;
@@ -412,6 +414,7 @@ typedef struct Workspace {
     Keymap keymap;
     Theme theme;
     GrammarRegistry grammars;
+    Lsp lsp;
     WsOptions options;
     HeapBuf undo_steps;
     ChangeSet changes;

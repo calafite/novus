@@ -111,6 +111,9 @@ typedef enum : uint8_t {
     ACT_PIPE,
     ACT_INSERT_OUTPUT,
     ACT_APPEND_OUTPUT,
+    ACT_DIAG_NEXT,
+    ACT_DIAG_PREV,
+    ACT_PICKER_DIAGNOSTICS,
 } Action;
 
 typedef struct {

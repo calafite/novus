@@ -6,7 +6,9 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/keymap.h"
+#include "editor/lsp_cmd.h"
 #include "editor/workspace.h"
+#include "lsp/diag.h"
 #include "term/input.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
@@ -837,6 +839,110 @@ static ExecStatus push_work_dir(
     return st;
 }
 
+static ExecStatus diag_label(
+    const Buffer* buf,
+    const LspDiagSet* set,
+    const LspDiag* diag,
+    HeapBuf* out
+) {
+    uint64_t line = 0;
+    uint64_t line_start = 0;
+    ExecStatus st = buffer_byte_to_line(buf, min_u64(diag->start, buffer_total_bytes(buf)), &line,
+                                        &line_start);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint8_t digits[20];
+    uint32_t count = 0;
+    uint64_t value = line + 1U;
+    do {
+        digits[count] = u8_from_u64('0' + value % 10U);
+        count += 1U;
+        value /= 10U;
+    } while (value > 0);
+    out->len = 0;
+    while (st == STATUS_OK && count > 0) {
+        count -= 1U;
+        st = heap_buf_append(out, &digits[count], 1);
+    }
+    ByteSlice name = lsp_severity_name(diag->severity);
+    ByteSlice text = lsp_diag_message(set, diag);
+    uint64_t eol = text.len;
+    (void)slice_find_byte(text, '\n', &eol);
+    if (st == STATUS_OK) {
+        st = heap_buf_append(out, " ", 1);
+    }
+    if (st == STATUS_OK) {
+        st = heap_buf_append(out, name.ptr, name.len);
+    }
+    if (st == STATUS_OK) {
+        st = heap_buf_append(out, ": ", 2);
+    }
+    if (st == STATUS_OK) {
+        st = heap_buf_append(out, text.ptr, eol);
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus picker_open_diagnostics(Workspace* ws) {
+    assert(ws != nullptr);
+    BufferId id = ws_focused_view_const(ws)->buffer;
+    const BufferSlot* slot = ws_buffer_const(ws, id);
+    const LspDiagSet* set = &slot->lsp.diags;
+    if (lsp_diags_count(set) == 0) {
+        ws_set_message(ws, "no diagnostics");
+        return STATUS_OK;
+    }
+    HeapBuf strings = { 0 };
+    HeapBuf items = { 0 };
+    HeapBuf label_buf = { 0 };
+    heap_buf_init(&strings);
+    heap_buf_init(&items);
+    heap_buf_init(&label_buf);
+    ExecStatus st = STATUS_OK;
+    const LspDiag* all = lsp_diags_items(set);
+    for (uint64_t i = 0; st == STATUS_OK && i < lsp_diags_count(set); i += 1U) {
+        st = diag_label(&slot->buf, set, &all[i], &label_buf);
+        if (st == STATUS_OK
+            && (label_buf.len > UINT32_MAX || strings.len > (uint64_t)UINT32_MAX - label_buf.len)) {
+            st = STATUS_ERR_OVERFLOW;
+        }
+        if (st != STATUS_OK) {
+            break;
+        }
+        PickerItem item = {
+            .label_off = u32_from_u64(strings.len),
+            .label_len = u32_from_u64(label_buf.len),
+            .path_off = 0,
+            .path_len = 0,
+            .buffer_id = id.raw,
+            .pos = all[i].start,
+        };
+        st = heap_buf_append(&strings, label_buf.data, label_buf.len);
+        if (st == STATUS_OK) {
+            st = heap_buf_append(&items, &item, (uint64_t)sizeof(item));
+        }
+    }
+    heap_buf_destroy(&label_buf);
+    if (st != STATUS_OK) {
+        heap_buf_destroy(&items);
+        heap_buf_destroy(&strings);
+        return st;
+    }
+    picker_reset_contents(&ws->picker);
+    heap_buf_destroy(&ws->picker.strings);
+    heap_buf_destroy(&ws->picker.items);
+    ws->picker.strings = strings;
+    ws->picker.items = items;
+    ws->picker.kind = PICKER_DIAGNOSTICS;
+    ws->mode = MODE_PICKER;
+    st = picker_refilter(&ws->picker);
+    if (st != STATUS_OK) {
+        picker_close(ws);
+    }
+    return st;
+}
+
 static ExecStatus query_insert(PickerState* p, ByteSlice bytes) {
     uint64_t old_len = p->query.len;
     uint32_t cur = p->cursor;
@@ -917,6 +1023,15 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
             return ws_split(ws, ws->focus, kind, buf_id, nullptr);
         }
         return ws_set_view_buffer(ws, ws->focus, buf_id);
+    }
+
+    if (p->kind == PICKER_DIAGNOSTICS) {
+        BufferId buf_id = { .raw = item->buffer_id };
+        uint64_t pos = item->pos;
+        picker_close(ws);
+        ExecStatus split_st = open_split ? ws_split(ws, ws->focus, kind, buf_id, nullptr)
+                                         : STATUS_OK;
+        return split_st == STATUS_OK ? lcmd_jump_to(ws, pos) : split_st;
     }
 
     ByteSlice path = picker_item_path(p, item);

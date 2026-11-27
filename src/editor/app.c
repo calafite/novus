@@ -14,6 +14,8 @@
 #include "editor/job.h"
 #include "editor/relex.h"
 #include "editor/render.h"
+#include "lsp/host.h"
+#include "lsp/lsp.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/layout.h"
@@ -25,6 +27,9 @@ constexpr uint64_t ESC_TIMEOUT_NS = 30ULL * 1000000ULL;
 constexpr uint16_t INITIAL_ROWS = 24;
 constexpr uint16_t INITIAL_COLS = 80;
 constexpr uint32_t FILTER_POLL_CAP = 3U * FILTER_JOBS_MAX;
+constexpr uint32_t APP_POLL_CAP = FILTER_POLL_CAP + LSP_POLL_CAP;
+
+static_assert(APP_POLL_CAP <= PROC_POLL_MAX - 2U, "filter and lsp descriptors must fit one poll");
 
 typedef struct {
     Arena frame;
@@ -97,6 +102,7 @@ static int32_t poll_timeout_ms(const App* app) {
         return 0;
     }
     uint64_t now = fs_monotonic_ns();
+    filter_ms = earliest_timeout(filter_ms, lsp_poll_timeout_ms(&app->ws));
     int32_t idle_ms = earliest_timeout(editor_idle_timeout_ms(&app->ws, now), filter_ms);
     if (app->esc_deadline_ns == 0) {
         return idle_ms;
@@ -154,10 +160,12 @@ static ExecStatus event_loop(App* app) {
             }
             needs_render = false;
         }
-        PollEntry filter_fds[FILTER_POLL_CAP];
+        PollEntry filter_fds[APP_POLL_CAP];
         uint32_t filter_count = editor_poll_fds(&app->ws, filter_fds, FILTER_POLL_CAP);
+        uint32_t poll_count =
+            filter_count + lsp_poll_fds(&app->ws, filter_fds + filter_count, LSP_POLL_CAP);
         uint32_t flags = 0;
-        st = tty_poll(&app->tty, filter_fds, filter_count, poll_timeout_ms(app), &flags);
+        st = tty_poll(&app->tty, filter_fds, poll_count, poll_timeout_ms(app), &flags);
         if (st != STATUS_OK) {
             break;
         }
@@ -165,6 +173,14 @@ static ExecStatus event_loop(App* app) {
             bool filter_changed = false;
             st = editor_handle_poll(&app->ws, filter_fds, filter_count, &filter_changed);
             needs_render = needs_render || filter_changed;
+            if (st != STATUS_OK) {
+                break;
+            }
+        }
+        if (lsp_has_servers(&app->ws)) {
+            bool lsp_changed = false;
+            st = lsp_handle_poll(&app->ws, &lsp_changed);
+            needs_render = needs_render || lsp_changed;
             if (st != STATUS_OK) {
                 break;
             }
@@ -275,6 +291,7 @@ cleanup:
         tty_close(&app.tty);
     }
     if (editor_ready) {
+        lsp_shutdown_all(&app.ws, LSP_SHUTDOWN_MS);
         ws_destroy(&app.ws);
     }
     scheduler_cancel_all(&app.sched);

@@ -43,6 +43,10 @@ constexpr uint32_t THEME_SYN_DIFF_ADD = 0x98C379;
 constexpr uint32_t THEME_SYN_DIFF_DEL = 0xE06C75;
 constexpr uint32_t THEME_SYN_DIFF_HUNK = 0x56B6C2;
 constexpr uint32_t THEME_SYN_DIFF_HEADER = 0xC678DD;
+constexpr uint32_t THEME_DIAG_ERROR = 0xF7768E;
+constexpr uint32_t THEME_DIAG_WARNING = 0xE0AF68;
+constexpr uint32_t THEME_DIAG_INFO = 0x7DCFFF;
+constexpr uint32_t THEME_DIAG_HINT = 0x9ECE6A;
 
 typedef enum : uint8_t {
     SLOT_BG = 0,
@@ -98,6 +102,10 @@ typedef enum : uint8_t {
     SLOT_DIFF_DEL,
     SLOT_DIFF_HUNK,
     SLOT_DIFF_HEADER,
+    SLOT_DIAG_ERROR,
+    SLOT_DIAG_WARNING,
+    SLOT_DIAG_INFO,
+    SLOT_DIAG_HINT,
 } ThemeSlotId;
 
 typedef struct {
@@ -119,6 +127,10 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "cursor_bg", SLOT_CURSOR_BG },
     { "cursor_fg", SLOT_CURSOR_FG },
     { "cursor_secondary", SLOT_CURSOR_SECONDARY },
+    { "diag_error", SLOT_DIAG_ERROR },
+    { "diag_hint", SLOT_DIAG_HINT },
+    { "diag_info", SLOT_DIAG_INFO },
+    { "diag_warning", SLOT_DIAG_WARNING },
     { "diff_add", SLOT_DIFF_ADD },
     { "diff_del", SLOT_DIFF_DEL },
     { "diff_header", SLOT_DIFF_HEADER },
@@ -267,6 +279,10 @@ Theme theme_default(void) {
         .syn_diff_del = rgb_from_hex(THEME_SYN_DIFF_DEL),
         .syn_diff_hunk = rgb_from_hex(THEME_SYN_DIFF_HUNK),
         .syn_diff_header = rgb_from_hex(THEME_SYN_DIFF_HEADER),
+        .diag_error = rgb_from_hex(THEME_DIAG_ERROR),
+        .diag_warning = rgb_from_hex(THEME_DIAG_WARNING),
+        .diag_info = rgb_from_hex(THEME_DIAG_INFO),
+        .diag_hint = rgb_from_hex(THEME_DIAG_HINT),
         .status_focused_attrs = CELL_ATTR_REVERSE,
         .status_unfocused_attrs = 0,
     };
@@ -503,6 +519,18 @@ bool theme_set_slot(Theme* theme, ByteSlice slot, CellColor color) {
         case SLOT_DIFF_HEADER:
             theme->syn_diff_header = color;
             return true;
+        case SLOT_DIAG_ERROR:
+            theme->diag_error = color;
+            return true;
+        case SLOT_DIAG_WARNING:
+            theme->diag_warning = color;
+            return true;
+        case SLOT_DIAG_INFO:
+            theme->diag_info = color;
+            return true;
+        case SLOT_DIAG_HINT:
+            theme->diag_hint = color;
+            return true;
         }
     }
     return false;
@@ -680,6 +708,10 @@ static Theme preset_light(void) {
     t.syn_diff_del = rgb_from_hex(0xDC2626);
     t.syn_diff_hunk = rgb_from_hex(0x0891B2);
     t.syn_diff_header = rgb_from_hex(0x7C3AED);
+    t.diag_error = rgb_from_hex(0xDC2626);
+    t.diag_warning = rgb_from_hex(0xB45309);
+    t.diag_info = rgb_from_hex(0x0369A1);
+    t.diag_hint = rgb_from_hex(0x15803D);
     return t;
 }
 

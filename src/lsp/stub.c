@@ -1,0 +1,147 @@
+#include "lsp/host.h"
+
+#include "core/arena.h"
+#include "core/proc.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/workspace.h"
+#include "lsp/lsp.h"
+
+#include <assert.h>
+#include <stdint.h>
+
+bool lsp_supported(void) {
+    return false;
+}
+
+void lsp_init(Lsp* lsp) {
+    assert(lsp != nullptr);
+    *lsp = (Lsp){ 0 };
+}
+
+void lsp_destroy(Lsp* lsp) {
+    (void)lsp;
+}
+
+[[nodiscard]] ExecStatus lsp_set_server(Workspace* ws, ByteSlice lang, ByteSlice command) {
+    (void)lang;
+    (void)command;
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_ERR_INVALID;
+}
+
+[[nodiscard]] ExecStatus lsp_set_root_markers(
+    Workspace* ws,
+    ByteSlice lang,
+    const ByteSlice* markers,
+    uint32_t count
+) {
+    (void)lang;
+    (void)markers;
+    (void)count;
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_ERR_INVALID;
+}
+
+uint32_t lsp_config_find(const Lsp* lsp, ByteSlice lang) {
+    (void)lsp;
+    (void)lang;
+    return LSP_CONFIG_NONE;
+}
+
+bool lsp_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_lang) {
+    (void)ws;
+    (void)slot;
+    (void)out_lang;
+    return false;
+}
+
+[[nodiscard]] ExecStatus lsp_find_root(
+    Arena* scratch,
+    ByteSlice file_path,
+    const LspConfig* cfg,
+    HeapBuf* out_root
+) {
+    (void)scratch;
+    (void)file_path;
+    (void)cfg;
+    out_root->len = 0;
+    return STATUS_ERR_INVALID;
+}
+
+[[nodiscard]] ExecStatus lsp_sync_buffer(Workspace* ws, BufferId buffer) {
+    (void)ws;
+    (void)buffer;
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lsp_sync_all(Workspace* ws) {
+    (void)ws;
+    return STATUS_OK;
+}
+
+void lsp_detach_buffer(Workspace* ws, BufferId buffer) {
+    (void)ws;
+    (void)buffer;
+}
+
+[[nodiscard]] ExecStatus lsp_restart(Workspace* ws, ByteSlice lang) {
+    (void)lang;
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_ERR_INVALID;
+}
+
+void lsp_stop(Workspace* ws, ByteSlice lang) {
+    (void)lang;
+    ws_set_message(ws, "lsp support not built");
+}
+
+[[nodiscard]] ExecStatus lsp_on_changes(Workspace* ws, BufferId buffer, const ChangeSet* changes) {
+    BufferSlot* slot = ws_buffer(ws, buffer);
+    lsp_diags_map(&slot->lsp.diags, changes);
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lsp_on_undo_steps(
+    Workspace* ws,
+    BufferId buffer,
+    const UndoStep* steps,
+    uint64_t count
+) {
+    BufferSlot* slot = ws_buffer(ws, buffer);
+    lsp_diags_map_steps(&slot->lsp.diags, &slot->buf.undo, steps, count);
+    return STATUS_OK;
+}
+
+void lsp_on_saved(Workspace* ws, BufferId buffer) {
+    (void)ws;
+    (void)buffer;
+}
+
+bool lsp_has_servers(const Workspace* ws) {
+    (void)ws;
+    return false;
+}
+
+uint32_t lsp_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
+    (void)ws;
+    (void)out;
+    (void)cap;
+    return 0;
+}
+
+int32_t lsp_poll_timeout_ms(const Workspace* ws) {
+    (void)ws;
+    return -1;
+}
+
+[[nodiscard]] ExecStatus lsp_handle_poll(Workspace* ws, bool* out_changed) {
+    (void)ws;
+    (void)out_changed;
+    return STATUS_OK;
+}
+
+void lsp_shutdown_all(Workspace* ws, uint32_t budget_ms) {
+    (void)ws;
+    (void)budget_ms;
+}

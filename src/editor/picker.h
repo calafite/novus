@@ -13,6 +13,7 @@ typedef struct Workspace Workspace;
 typedef enum : uint8_t {
     PICKER_FILES = 0,
     PICKER_BUFFERS,
+    PICKER_DIAGNOSTICS,
 } PickerKind;
 
 typedef struct {
@@ -21,6 +22,7 @@ typedef struct {
     uint32_t path_off;
     uint32_t path_len;
     uint32_t buffer_id;
+    uint64_t pos;
 } PickerItem;
 
 typedef struct {
@@ -45,6 +47,9 @@ void picker_close(Workspace* ws);
 
 [[nodiscard]] ExecStatus picker_open_files(Workspace* ws, Arena* scratch, ByteSlice root_dir);
 [[nodiscard]] ExecStatus picker_open_buffers(Workspace* ws);
+
+/* The focused buffer's diagnostics; accepting one moves the cursor there. */
+[[nodiscard]] ExecStatus picker_open_diagnostics(Workspace* ws);
 [[nodiscard]] ExecStatus picker_handle_key(
     Workspace* ws,
     Arena* frame,

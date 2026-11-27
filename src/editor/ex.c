@@ -10,12 +10,14 @@
 #include "editor/filter.h"
 #include "editor/grammar_cmd.h"
 #include "editor/keymap.h"
+#include "editor/lsp_cmd.h"
 #include "editor/picker.h"
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "grammar/grammar.h"
+#include "lsp/host.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
 #include "term/grid.h"
@@ -53,6 +55,11 @@ static const char* const COMMAND_NAMES[] = {
     "insert-output",
     "language",
     "ls",
+    "lsp",
+    "lsp-info",
+    "lsp-restart",
+    "lsp-stop",
+    "lsp_root",
     "map",
     "only",
     "palette",
@@ -425,7 +432,11 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
         ws_set_message(ws, "unknown syntax");
         return STATUS_ERR_INVALID;
     }
-    return ws_set_buffer_language(ws, slot, lang, kind);
+    ExecStatus st = ws_set_buffer_language(ws, slot, lang, kind);
+    if (st == STATUS_OK) {
+        st = lsp_sync_buffer(ws, ws_focused_view_const(ws)->buffer);
+    }
+    return st;
 }
 
 static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) {
@@ -686,6 +697,26 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("highlights"))) {
         return gcmd_highlights(ws, scratch, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("lsp"))) {
+        return lcmd_lsp(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("lsp_root"))) {
+        return lcmd_lsp_root(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("lsp-restart"))) {
+        return lcmd_restart(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("lsp-stop"))) {
+        return lcmd_stop(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("lsp-info"))) {
+        return lcmd_info(ws, args, argc);
     }
 
     if (slice_eq(cmd, slice_from_cstr("enew"))) {
@@ -1674,6 +1705,13 @@ static ExecStatus gather_candidates(
             }
         }
         return STATUS_OK;
+    }
+
+    if (token_idx == 1U
+        && (slice_eq(cmd, slice_from_cstr("lsp")) || slice_eq(cmd, slice_from_cstr("lsp_root"))
+            || slice_eq(cmd, slice_from_cstr("lsp-restart"))
+            || slice_eq(cmd, slice_from_cstr("lsp-stop")))) {
+        return complete_language_names(ws, list, frame, prefix, false);
     }
 
     if (token_idx == 1U

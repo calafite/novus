@@ -87,6 +87,8 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 's' }, ACT_GOTO_FIRST_NONBLANK, 0, 0 },
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'j' }, ACT_VISUAL_DOWN, 0, 0 },
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'k' }, ACT_VISUAL_UP, 0, 0 },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'n' }, ACT_DIAG_NEXT, 0, 0 },
+    { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'p' }, ACT_DIAG_PREV, 0, 0 },
 
     { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'm' }, ACT_MATCH_BRACKET, 0, 0 },
     { KEYMAP_MATCH, { KEY_CODEPOINT, 0, 'i' }, ACT_TEXTOBJ_INSIDE, 0, 0 },
@@ -97,6 +99,7 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
 
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'f' }, ACT_PICKER_FILES, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'b' }, ACT_PICKER_BUFFERS, 0, 0 },
+    { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'd' }, ACT_PICKER_DIAGNOSTICS, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'w' }, ACT_PREFIX_WINDOW, 0, 0 },
 
     { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'v' }, ACT_WIN_VSPLIT, 0, 0 },
@@ -238,6 +241,9 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "enter_command", ACT_ENTER_COMMAND },
     { "picker_files", ACT_PICKER_FILES },
     { "picker_buffers", ACT_PICKER_BUFFERS },
+    { "picker_diagnostics", ACT_PICKER_DIAGNOSTICS },
+    { "diag_next", ACT_DIAG_NEXT },
+    { "diag_prev", ACT_DIAG_PREV },
     { "search_forward", ACT_SEARCH_FORWARD },
     { "search_backward", ACT_SEARCH_BACKWARD },
     { "search_next", ACT_SEARCH_NEXT },

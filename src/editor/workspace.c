@@ -16,6 +16,7 @@
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
+#include "lsp/host.h"
 #include "selection/geometry.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
@@ -424,6 +425,9 @@ static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path)
         ExecStatus st = detect_syntax(
             ws, slot, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len)
         );
+        if (st == STATUS_OK) {
+            st = lsp_sync_buffer(ws, id);
+        }
         if (st != STATUS_OK) {
             return st;
         }
@@ -441,6 +445,7 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     heap_buf_init(&slot->real_path);
     syntax_cache_init(&slot->syntax, LEXER_PLAIN);
     gparse_init(&slot->gparse);
+    lsp_doc_init(&slot->lsp);
     *out = (BufferId){ .raw = idx };
     return STATUS_OK;
 }
@@ -449,17 +454,20 @@ static void slot_release_uninit(Workspace* ws, BufferId id) {
     heap_buf_destroy(&slot_at(ws, id)->real_path);
     syntax_cache_destroy(&slot_at(ws, id)->syntax);
     gparse_destroy(&slot_at(ws, id)->gparse);
+    lsp_doc_destroy(&slot_at(ws, id)->lsp);
     slab_free(&ws->buffers, id.raw);
 }
 
 static void slot_destroy(Workspace* ws, BufferId id) {
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
+    lsp_detach_buffer(ws, id);
     BufferSlot* slot = slot_at(ws, id);
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
     syntax_cache_destroy(&slot->syntax);
     gparse_destroy(&slot->gparse);
+    lsp_doc_destroy(&slot->lsp);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -598,6 +606,9 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     heap_buf_destroy(&slot_at(ws, id)->real_path);
     slot_at(ws, id)->real_path = real;
     st = detect_syntax(ws, slot_at(ws, id), path);
+    if (st == STATUS_OK) {
+        st = lsp_sync_buffer(ws, id);
+    }
     if (st != STATUS_OK) {
         slot_destroy(ws, id);
         return st;
@@ -616,16 +627,25 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     assert(ws != nullptr);
     BufferSlot* slot = slot_at(ws, id);
     ExecStatus st = buffer_save(&slot->buf, scratch, override_path, force);
-    if (st != STATUS_OK || override_path.len == 0) {
+    if (st != STATUS_OK) {
         return st;
     }
+    if (override_path.len == 0) {
+        lsp_on_saved(ws, id);
+        return STATUS_OK;
+    }
+    lsp_detach_buffer(ws, id);
     if (!slot->syntax_overridden) {
         st = detect_syntax(ws, slot, override_path);
         if (st != STATUS_OK) {
             return st;
         }
     }
-    return resolve_real_path(scratch, override_path, &slot->real_path);
+    st = resolve_real_path(scratch, override_path, &slot->real_path);
+    if (st == STATUS_OK) {
+        st = lsp_sync_buffer(ws, id);
+    }
+    return st;
 }
 
 [[nodiscard]] ExecStatus ws_reload_buffer(
@@ -675,6 +695,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     }
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
+    lsp_detach_buffer(ws, id);
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
     slot->buf = next;
@@ -692,7 +713,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
             }
         }
     }
-    return STATUS_OK;
+    return lsp_sync_buffer(ws, id);
 }
 
 static void view_teardown(View* view) {
@@ -1100,6 +1121,10 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
+    syntax_st = lsp_on_changes(ws, buffer, changes);
+    if (syntax_st != STATUS_OK) {
+        return syntax_st;
+    }
     ExecStatus job_st = job_remap_changes(ws, buffer, changes);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1160,6 +1185,10 @@ static ExecStatus remap_one_steps(
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
+    syntax_st = lsp_on_undo_steps(ws, buffer, steps, count);
+    if (syntax_st != STATUS_OK) {
+        return syntax_st;
+    }
     ExecStatus job_st = job_remap_steps(ws, buffer, steps, count);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1194,7 +1223,9 @@ void ws_destroy(Workspace* ws) {
         heap_buf_destroy(&slot->real_path);
         syntax_cache_destroy(&slot->syntax);
         gparse_destroy(&slot->gparse);
+        lsp_doc_destroy(&slot->lsp);
     }
+    lsp_destroy(&ws->lsp);
     grammar_registry_destroy(&ws->grammars);
     job_cancel(ws);
     filter_destroy(ws);
@@ -1276,6 +1307,7 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     *ws = (Workspace){ .rows = rows, .cols = cols };
     reg_init(&ws->regs);
     grammar_registry_init(&ws->grammars);
+    lsp_init(&ws->lsp);
     heap_buf_init(&ws->undo_steps);
     heap_buf_init(&ws->output);
     heap_buf_init(&ws->scratch_buf);

@@ -1237,8 +1237,72 @@ static void begin_line(
     uint64_t span_count,
     RenderCursor* out_cursor
 ) {
+    return layout_render_buffer_view_marked(
+        env, grid, rect, anchor, cursor_byte, spans, span_count, nullptr, 0, out_cursor
+    );
+}
+
+static ExecStatus put_mark(
+    CellGrid* grid,
+    ViewRect rect,
+    uint16_t gutter,
+    uint16_t y,
+    const LayoutMark* mark,
+    CellColor bg
+) {
+    return cell_grid_put(
+        grid,
+        u16_from_u64((uint64_t)rect.y + y),
+        u16_from_u32((uint32_t)rect.x + (uint32_t)gutter - 1U),
+        slice_from_parts(&mark->glyph, 1),
+        1,
+        mark->fg,
+        bg,
+        0
+    );
+}
+
+/* Advances *cursor past marks before line_start and returns the winner inside the line. */
+static const LayoutMark* mark_for_line(
+    const LayoutEnv* env,
+    const LayoutMark* marks,
+    uint64_t count,
+    uint64_t* cursor,
+    uint64_t line_idx,
+    uint64_t line_start
+) {
+    while (*cursor < count && marks[*cursor].byte < line_start) {
+        *cursor += 1U;
+    }
+    uint64_t line_end = UINT64_MAX;
+    if (line_idx + 1U < buffer_line_count(env->buf)
+        && buffer_line_start(env->buf, line_idx + 1U, &line_end) != STATUS_OK) {
+        return nullptr;
+    }
+    const LayoutMark* best = nullptr;
+    for (uint64_t i = *cursor; i < count && marks[i].byte < line_end; i += 1U) {
+        if (best == nullptr || marks[i].rank < best->rank) {
+            best = &marks[i];
+        }
+    }
+    return best;
+}
+
+[[nodiscard]] ExecStatus layout_render_buffer_view_marked(
+    const LayoutEnv* env,
+    CellGrid* grid,
+    ViewRect rect,
+    const ScrollAnchor* anchor,
+    uint64_t cursor_byte,
+    const LayoutSpan* spans,
+    uint64_t span_count,
+    const LayoutMark* marks,
+    uint64_t mark_count,
+    RenderCursor* out_cursor
+) {
     assert(grid != nullptr);
     assert(spans != nullptr || span_count == 0);
+    assert(marks != nullptr || mark_count == 0);
     assert(anchor != nullptr);
     assert(out_cursor != nullptr);
     assert(rect.w >= 1 && rect.h >= 1);
@@ -1281,6 +1345,7 @@ static void begin_line(
     uint64_t horiz = env->cfg.wrap ? 0U : anchor->horiz_col;
 
     SpanCursor sc = { .spans = spans, .count = span_count };
+    uint64_t mark_cursor = 0;
     WalkState w = { 0 };
     if (env->cfg.wrap) {
         WalkState unused = { 0 };
@@ -1320,6 +1385,14 @@ static void begin_line(
             st = put_line_number(grid, rect, gutter, y, number, g_fg, g_bg, attrs);
             if (st != STATUS_OK) {
                 return st;
+            }
+            const LayoutMark* mark =
+                mark_for_line(env, marks, mark_count, &mark_cursor, line_idx, line_start);
+            if (mark != nullptr) {
+                st = put_mark(grid, rect, gutter, y, mark, g_bg);
+                if (st != STATUS_OK) {
+                    return st;
+                }
             }
         }
         while (env->cfg.wrap ? w.ord < next.ord

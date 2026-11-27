@@ -53,6 +53,10 @@ typedef struct {
     CellColor syn_diff_del;
     CellColor syn_diff_hunk;
     CellColor syn_diff_header;
+    CellColor diag_error;
+    CellColor diag_warning;
+    CellColor diag_info;
+    CellColor diag_hint;
     uint8_t status_focused_attrs;
     uint8_t status_unfocused_attrs;
 } Theme;

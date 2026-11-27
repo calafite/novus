@@ -13,6 +13,7 @@
 #include "editor/insert.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
+#include "editor/lsp_cmd.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/search.h"
@@ -523,6 +524,21 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
             return st;
         }
         return picker_open_buffers(ed->ws);
+    }
+    case ACT_PICKER_DIAGNOSTICS: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return picker_open_diagnostics(ed->ws);
+    }
+    case ACT_DIAG_NEXT:
+    case ACT_DIAG_PREV: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return lcmd_diag_goto(ed->ws, res.action == ACT_DIAG_NEXT);
     }
     }
     return STATUS_OK;

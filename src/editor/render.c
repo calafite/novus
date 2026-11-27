@@ -16,6 +16,7 @@
 #include "selection/cursor.h"
 #include "selection/scan.h"
 #include "selection/selection.h"
+#include "lsp/diag.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
 #include "term/grid.h"
@@ -346,6 +347,120 @@ static void merge_one_over(SpanList* out, SyntaxCursor* sc, const LayoutSpan* ov
     }
 }
 
+constexpr uint64_t DIAG_BACKSCAN_MAX = 64;
+
+static CellColor diag_color(const Theme* theme, LspSeverity severity) {
+    switch (severity) {
+    case LSP_SEV_ERROR:
+        return theme->diag_error;
+    case LSP_SEV_WARNING:
+        return theme->diag_warning;
+    case LSP_SEV_INFO:
+        return theme->diag_info;
+    case LSP_SEV_HINT:
+        return theme->diag_hint;
+    }
+    return color_default();
+}
+
+static uint8_t diag_glyph(LspSeverity severity) {
+    switch (severity) {
+    case LSP_SEV_ERROR:
+        return 'E';
+    case LSP_SEV_WARNING:
+        return 'W';
+    case LSP_SEV_INFO:
+        return 'I';
+    case LSP_SEV_HINT:
+        return 'H';
+    }
+    return '?';
+}
+
+typedef struct {
+    LayoutMark* marks;
+    uint64_t mark_count;
+} MarkList;
+
+static uint64_t diag_first_visible(const LspDiagSet* set, uint64_t top) {
+    const LspDiag* items = lsp_diags_items(set);
+    uint64_t lo = 0;
+    uint64_t hi = lsp_diags_count(set);
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2U;
+        if (items[mid].start < top) {
+            lo = mid + 1U;
+        } else {
+            hi = mid;
+        }
+    }
+    uint64_t first = lo;
+    for (uint64_t back = 1; back <= DIAG_BACKSCAN_MAX && back <= lo; back += 1U) {
+        if (lsp_diag_cover_end(&items[lo - back]) > top) {
+            first = lo - back;
+        }
+    }
+    return first;
+}
+
+static ExecStatus build_diag_spans(
+    const EditCtx* ed,
+    Arena* frame,
+    SpanList* list,
+    MarkList* marks
+) {
+    *list = (SpanList){ 0 };
+    *marks = (MarkList){ 0 };
+    const LspDiagSet* set = &ed->slot->lsp.diags;
+    uint64_t total = lsp_diags_count(set);
+    if (total == 0) {
+        return STATUS_OK;
+    }
+    uint64_t top = 0;
+    uint64_t bound = 0;
+    ExecStatus st = visible_byte_bounds(ed, &top, &bound);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    const LspDiag* items = lsp_diags_items(set);
+    uint64_t first = diag_first_visible(set, top);
+    uint64_t last = first;
+    while (last < total && items[last].start < bound) {
+        last += 1U;
+    }
+    void* raw_spans = nullptr;
+    void* raw_marks = nullptr;
+    uint64_t room = (last - first) + 1U;
+    st = arena_alloc(frame, room * (uint64_t)sizeof(LayoutSpan), 8, &raw_spans);
+    if (st == STATUS_OK) {
+        st = arena_alloc(frame, room * (uint64_t)sizeof(LayoutMark), 8, &raw_marks);
+    }
+    if (st != STATUS_OK) {
+        return st;
+    }
+    list->spans = raw_spans;
+    marks->marks = raw_marks;
+    const Theme* theme = &ed->ws->theme;
+    for (uint64_t i = first; i < last; i += 1U) {
+        CellColor color = diag_color(theme, items[i].severity);
+        if (items[i].start >= top) {
+            marks->marks[marks->mark_count] = (LayoutMark){
+                .byte = items[i].start,
+                .fg = color,
+                .glyph = diag_glyph(items[i].severity),
+                .rank = (uint8_t)items[i].severity,
+            };
+            marks->mark_count += 1U;
+        }
+        uint64_t before = list->count;
+        span_emit(list, items[i].start, lsp_diag_cover_end(&items[i]), color, color_default());
+        if (list->count > before) {
+            list->spans[list->count - 1U].attrs = CELL_ATTR_UNDERLINE;
+        }
+    }
+    return STATUS_OK;
+}
+
 static ExecStatus merge_spans(
     Arena* frame,
     const SpanList* syntax,
@@ -464,6 +579,32 @@ static const char* job_label(const Job* job) {
     return "";
 }
 
+static void status_append_diag_counts(StatusLine* line, const LspDiagSet* set) {
+    static const char LETTERS[] = "EWIH";
+    bool first = true;
+    for (uint32_t sev = LSP_SEV_ERROR; sev <= (uint32_t)LSP_SEV_HINT; sev += 1U) {
+        if (set->counts[sev] == 0) {
+            continue;
+        }
+        status_append_cstr(line, first ? " | " : " ");
+        first = false;
+        status_append(line, slice_from_parts((const uint8_t*)&LETTERS[sev - 1U], 1));
+        status_append_u64(line, set->counts[sev]);
+    }
+}
+
+static void status_append_diag_message(StatusLine* line, const LspDiagSet* set, uint64_t pos) {
+    uint64_t idx = lsp_diags_at(set, pos);
+    if (idx == UINT64_MAX) {
+        return;
+    }
+    ByteSlice text = lsp_diag_message(set, &lsp_diags_items(set)[idx]);
+    uint64_t eol = text.len;
+    (void)slice_find_byte(text, '\n', &eol);
+    status_append_cstr(line, " | ");
+    status_append(line, slice_take(text, eol));
+}
+
 static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLine* line) {
     bool focused = is_focused(ed);
     uint64_t line_idx = 0;
@@ -501,6 +642,7 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
     uint64_t sel_count = sel_set_count(&ed->view->sel);
     status_append_u64(line, sel_count);
     status_append_cstr(line, sel_count == 1 ? " sel" : " sels");
+    status_append_diag_counts(line, &ed->slot->lsp.diags);
     if (!focused) {
         return STATUS_OK;
     }
@@ -529,6 +671,8 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
     if (ed->ws->message_len > 0) {
         status_append_cstr(line, " | ");
         status_append(line, slice_from_parts(ed->ws->message, ed->ws->message_len));
+    } else {
+        status_append_diag_message(line, &ed->slot->lsp.diags, cursor_byte);
     }
     return STATUS_OK;
 }
@@ -626,15 +770,26 @@ static ExecStatus render_view(
         if (st != STATUS_OK) {
             return st;
         }
+        SpanList diag_list = { 0 };
+        MarkList marks = { 0 };
+        st = build_diag_spans(&ed, frame, &diag_list, &marks);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        SpanList under = { 0 };
+        st = merge_spans(frame, &syntax_list, &diag_list, &under);
+        if (st != STATUS_OK) {
+            return st;
+        }
         SpanList merged = { 0 };
-        st = merge_spans(frame, &syntax_list, &list, &merged);
+        st = merge_spans(frame, &under, &list, &merged);
         if (st != STATUS_OK) {
             return st;
         }
         RenderCursor cursor = { 0 };
-        st = layout_render_buffer_view_styled(
+        st = layout_render_buffer_view_marked(
             &env, grid, editor_view_rect(&ed), &view->anchor, cursor_byte, merged.spans,
-            merged.count, &cursor
+            merged.count, marks.marks, marks.mark_count, &cursor
         );
         if (st != STATUS_OK) {
             return st;
@@ -1037,6 +1192,18 @@ static ExecStatus draw_picker_hline(
     );
 }
 
+static ByteSlice picker_title(PickerKind kind) {
+    switch (kind) {
+    case PICKER_FILES:
+        return slice_from_cstr(" Files (");
+    case PICKER_BUFFERS:
+        return slice_from_cstr(" Buffers (");
+    case PICKER_DIAGNOSTICS:
+        return slice_from_cstr(" Diagnostics (");
+    }
+    return slice_empty();
+}
+
 static ExecStatus draw_picker_top_border(
     CellGrid* grid,
     uint16_t row,
@@ -1057,9 +1224,7 @@ static ExecStatus draw_picker_top_border(
 
     uint8_t title[64];
     uint32_t tlen = 0U;
-    ByteSlice kind_name = p->kind == PICKER_FILES
-        ? slice_from_cstr(" Files (")
-        : slice_from_cstr(" Buffers (");
+    ByteSlice kind_name = picker_title(p->kind);
     core_memcpy(title + tlen, kind_name.ptr, kind_name.len);
     tlen += u32_from_u64(kind_name.len);
     tlen += format_u32_str(match_count, title + tlen);
