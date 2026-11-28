@@ -16,6 +16,7 @@
 #include "grammar/grammar.h"
 #include "lsp/diag.h"
 #include "lsp/encoding.h"
+#include "lsp/feature_internal.h"
 #include "lsp/frame.h"
 #include "lsp/json.h"
 #include "lsp/jsonw.h"
@@ -23,6 +24,7 @@
 #include "lsp/mirror.h"
 #include "lsp/request.h"
 #include "lsp/server.h"
+#include "lsp/uri.h"
 #include "syntax/lex.h"
 
 #include <assert.h>
@@ -32,6 +34,7 @@
 
 constexpr uint32_t MESSAGES_PER_PASS = 128;
 constexpr uint32_t CONFIG_ITEMS_MAX = 256;
+constexpr uint32_t TRIGGER_CHARS_MAX = 64;
 constexpr uint32_t STOPPING_POLL_MS = 20;
 constexpr uint32_t PATH_SCRATCH_BYTES = 16384;
 constexpr int32_t RPC_METHOD_NOT_FOUND = -32601;
@@ -329,64 +332,6 @@ static bool nearest_marker_dir(
     return heap_buf_append(out_root, root.ptr, root.len);
 }
 
-static bool is_unreserved(uint8_t ch) {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-        || ch == '-' || ch == '.' || ch == '_' || ch == '~' || ch == '/';
-}
-
-static ExecStatus make_file_uri(ByteSlice path, HeapBuf* out) {
-    static const uint8_t HEX[] = "0123456789ABCDEF";
-    out->len = 0;
-    ExecStatus st = heap_buf_append(out, "file://", 7);
-    for (uint64_t i = 0; st == STATUS_OK && i < path.len; i += 1U) {
-        uint8_t ch = path.ptr[i];
-        if (is_unreserved(ch)) {
-            st = heap_buf_append(out, &ch, 1);
-        } else {
-            uint8_t esc[3] = { '%', HEX[ch >> 4], HEX[ch & 0xFU] };
-            st = heap_buf_append(out, esc, 3);
-        }
-    }
-    return st;
-}
-
-static bool hex_value(uint8_t ch, uint8_t* out) {
-    if (ch >= '0' && ch <= '9') {
-        *out = u8_from_u32((uint32_t)(ch - '0'));
-    } else if (ch >= 'a' && ch <= 'f') {
-        *out = u8_from_u32((uint32_t)(ch - 'a' + 10));
-    } else if (ch >= 'A' && ch <= 'F') {
-        *out = u8_from_u32((uint32_t)(ch - 'A' + 10));
-    } else {
-        return false;
-    }
-    return true;
-}
-
-static uint8_t uri_next(ByteSlice uri, uint64_t* pos) {
-    uint8_t hi = 0;
-    uint8_t lo = 0;
-    if (uri.ptr[*pos] == '%' && *pos + 2U < uri.len + 0U && hex_value(uri.ptr[*pos + 1U], &hi)
-        && hex_value(uri.ptr[*pos + 2U], &lo)) {
-        *pos += 3U;
-        return u8_from_u32(((uint32_t)hi << 4) | lo);
-    }
-    uint8_t ch = uri.ptr[*pos];
-    *pos += 1U;
-    return ch;
-}
-
-static bool uri_equal(ByteSlice a, ByteSlice b) {
-    uint64_t i = 0;
-    uint64_t j = 0;
-    while (i < a.len && j < b.len) {
-        if (uri_next(a, &i) != uri_next(b, &j)) {
-            return false;
-        }
-    }
-    return i == a.len && j == b.len;
-}
-
 static LspDoc* doc_of(Workspace* ws, BufferId id) {
     return &ws_buffer(ws, id)->lsp;
 }
@@ -517,14 +462,64 @@ void lsp_detach_buffer(Workspace* ws, BufferId buffer) {
     unbind_doc(doc, false);
 }
 
+static void add_dynamic_off(yyjson_mut_doc* d, yyjson_mut_val* parent, const char* key) {
+    yyjson_mut_val* obj = yyjson_mut_obj_add_obj(d, parent, key);
+    yyjson_mut_obj_add_bool(d, obj, "dynamicRegistration", false);
+}
+
+static void add_feature_capabilities(yyjson_mut_doc* d, yyjson_mut_val* text) {
+    yyjson_mut_val* hover = yyjson_mut_obj_add_obj(d, text, "hover");
+    yyjson_mut_obj_add_bool(d, hover, "dynamicRegistration", false);
+    yyjson_mut_val* formats = yyjson_mut_obj_add_arr(d, hover, "contentFormat");
+    yyjson_mut_arr_add_str(d, formats, "plaintext");
+    static const char* const LINKED[] = {
+        "definition", "declaration", "typeDefinition", "implementation",
+    };
+    for (uint32_t i = 0; i < sizeof(LINKED) / sizeof(LINKED[0]); i += 1U) {
+        yyjson_mut_val* nav = yyjson_mut_obj_add_obj(d, text, LINKED[i]);
+        yyjson_mut_obj_add_bool(d, nav, "dynamicRegistration", false);
+        yyjson_mut_obj_add_bool(d, nav, "linkSupport", true);
+    }
+    add_dynamic_off(d, text, "references");
+    yyjson_mut_val* comp = yyjson_mut_obj_add_obj(d, text, "completion");
+    yyjson_mut_obj_add_bool(d, comp, "dynamicRegistration", false);
+    yyjson_mut_val* item = yyjson_mut_obj_add_obj(d, comp, "completionItem");
+    yyjson_mut_obj_add_bool(d, item, "snippetSupport", false);
+    yyjson_mut_val* item_formats = yyjson_mut_obj_add_arr(d, item, "documentationFormat");
+    yyjson_mut_arr_add_str(d, item_formats, "plaintext");
+    yyjson_mut_val* sig = yyjson_mut_obj_add_obj(d, text, "signatureHelp");
+    yyjson_mut_obj_add_bool(d, sig, "dynamicRegistration", false);
+    yyjson_mut_val* sig_info = yyjson_mut_obj_add_obj(d, sig, "signatureInformation");
+    yyjson_mut_val* sig_formats = yyjson_mut_obj_add_arr(d, sig_info, "documentationFormat");
+    yyjson_mut_arr_add_str(d, sig_formats, "plaintext");
+    yyjson_mut_val* params = yyjson_mut_obj_add_obj(d, sig_info, "parameterInformation");
+    yyjson_mut_obj_add_bool(d, params, "labelOffsetSupport", true);
+    add_dynamic_off(d, text, "formatting");
+    add_dynamic_off(d, text, "rangeFormatting");
+    yyjson_mut_val* rename = yyjson_mut_obj_add_obj(d, text, "rename");
+    yyjson_mut_obj_add_bool(d, rename, "dynamicRegistration", false);
+    yyjson_mut_obj_add_bool(d, rename, "prepareSupport", false);
+    yyjson_mut_val* action = yyjson_mut_obj_add_obj(d, text, "codeAction");
+    yyjson_mut_obj_add_bool(d, action, "dynamicRegistration", false);
+    yyjson_mut_val* literal = yyjson_mut_obj_add_obj(d, action, "codeActionLiteralSupport");
+    yyjson_mut_val* kinds = yyjson_mut_obj_add_obj(d, literal, "codeActionKind");
+    yyjson_mut_val* values = yyjson_mut_obj_add_arr(d, kinds, "valueSet");
+    static const char* const ACTION_KINDS[] = {
+        "quickfix", "refactor", "source",
+    };
+    for (uint32_t i = 0; i < sizeof(ACTION_KINDS) / sizeof(ACTION_KINDS[0]); i += 1U) {
+        yyjson_mut_arr_add_str(d, values, ACTION_KINDS[i]);
+    }
+}
+
 static ExecStatus send_initialize(Workspace* ws, uint32_t idx) {
     LspServer* srv = server_at(ws, idx);
     HeapBuf root_uri = { 0 };
     heap_buf_init(&root_uri);
-    ExecStatus st = make_file_uri(heap_slice(&srv->root), &root_uri);
+    ExecStatus st = lsp_uri_from_path(heap_slice(&srv->root), &root_uri);
     uint64_t id = 0;
     if (st == STATUS_OK) {
-        st = lsp_server_add_pending(srv, LSP_REQ_INITIALIZE, 0, 0, &id);
+        st = lsp_server_add_pending(srv, LSP_REQ_INITIALIZE, 0, 0, 0, &id);
     }
     LspJson msg = { 0 };
     yyjson_mut_val* p = nullptr;
@@ -563,12 +558,16 @@ static ExecStatus send_initialize(Workspace* ws, uint32_t idx) {
     yyjson_mut_val* workspace = yyjson_mut_obj_add_obj(d, caps, "workspace");
     yyjson_mut_obj_add_bool(d, workspace, "workspaceFolders", true);
     yyjson_mut_obj_add_bool(d, workspace, "configuration", true);
+    yyjson_mut_obj_add_bool(d, workspace, "applyEdit", true);
+    yyjson_mut_val* wedit = yyjson_mut_obj_add_obj(d, workspace, "workspaceEdit");
+    yyjson_mut_obj_add_bool(d, wedit, "documentChanges", true);
     yyjson_mut_val* text = yyjson_mut_obj_add_obj(d, caps, "textDocument");
     yyjson_mut_val* sync = yyjson_mut_obj_add_obj(d, text, "synchronization");
     yyjson_mut_obj_add_bool(d, sync, "dynamicRegistration", false);
     yyjson_mut_obj_add_bool(d, sync, "willSave", false);
     yyjson_mut_obj_add_bool(d, sync, "willSaveWaitUntil", false);
     yyjson_mut_obj_add_bool(d, sync, "didSave", true);
+    add_feature_capabilities(d, text);
     yyjson_mut_val* diag = yyjson_mut_obj_add_obj(d, text, "publishDiagnostics");
     yyjson_mut_obj_add_bool(d, diag, "relatedInformation", false);
     yyjson_mut_obj_add_bool(d, diag, "versionSupport", true);
@@ -670,7 +669,7 @@ static uint32_t find_server(const Workspace* ws, uint32_t cfg_idx, ByteSlice roo
     ExecStatus st = lsp_find_root(&scratch, heap_slice(&slot->real_path), &ws->lsp.configs[cfg_idx],
                                   &root);
     if (st == STATUS_OK) {
-        st = make_file_uri(heap_slice(&slot->real_path), &uri);
+        st = lsp_uri_from_path(heap_slice(&slot->real_path), &uri);
     }
     if (st != STATUS_OK) {
         goto cleanup;
@@ -779,6 +778,7 @@ static void server_gone(Workspace* ws, uint32_t idx, DeathKind kind) {
         }
         msgbuf_publish(ws, &msg);
     }
+    lfeat_server_gone(ws, idx);
     unbind_all(ws, idx, !expected);
     lsp_server_release(srv);
 }
@@ -790,10 +790,14 @@ static uint32_t counted_caps(yyjson_val* caps) {
     } PROVIDERS[] = {
         { "hoverProvider", LSP_CAP_HOVER },
         { "definitionProvider", LSP_CAP_DEFINITION },
+        { "declarationProvider", LSP_CAP_DECLARATION },
+        { "typeDefinitionProvider", LSP_CAP_TYPE_DEFINITION },
+        { "implementationProvider", LSP_CAP_IMPLEMENTATION },
         { "referencesProvider", LSP_CAP_REFERENCES },
         { "completionProvider", LSP_CAP_COMPLETION },
         { "signatureHelpProvider", LSP_CAP_SIGNATURE },
         { "documentFormattingProvider", LSP_CAP_FORMATTING },
+        { "documentRangeFormattingProvider", LSP_CAP_RANGE_FORMATTING },
         { "renameProvider", LSP_CAP_RENAME },
         { "codeActionProvider", LSP_CAP_CODE_ACTION },
     };
@@ -833,6 +837,30 @@ static bool read_sync(LspServer* srv, yyjson_val* caps) {
     return true;
 }
 
+static ExecStatus read_triggers(HeapBuf* out, yyjson_val* list) {
+    out->len = 0;
+    if (!yyjson_is_arr(list)) {
+        return STATUS_OK;
+    }
+    yyjson_arr_iter iter = yyjson_arr_iter_with(list);
+    yyjson_val* item = nullptr;
+    ExecStatus st = STATUS_OK;
+    uint32_t taken = 0;
+    while (st == STATUS_OK && taken < TRIGGER_CHARS_MAX && (item = yyjson_arr_iter_next(&iter))) {
+        ByteSlice text = lsp_json_slice(item);
+        if (text.len == 0 || text.len > 4U) {
+            continue;
+        }
+        uint8_t len = (uint8_t)text.len;
+        st = heap_buf_append(out, &len, 1);
+        if (st == STATUS_OK) {
+            st = heap_buf_append(out, text.ptr, text.len);
+        }
+        taken += 1U;
+    }
+    return st;
+}
+
 static bool read_capabilities(LspServer* srv, yyjson_val* result) {
     yyjson_val* caps = lsp_json_get(result, "capabilities");
     srv->enc = LSP_ENC_UTF16;
@@ -848,6 +876,14 @@ static bool read_capabilities(LspServer* srv, yyjson_val* result) {
         return false;
     }
     srv->caps = counted_caps(caps);
+    yyjson_val* comp = lsp_json_get(caps, "completionProvider");
+    yyjson_val* sig = lsp_json_get(caps, "signatureHelpProvider");
+    if (read_triggers(&srv->completion_triggers, lsp_json_get(comp, "triggerCharacters"))
+            != STATUS_OK
+        || read_triggers(&srv->signature_triggers, lsp_json_get(sig, "triggerCharacters"))
+            != STATUS_OK) {
+        return false;
+    }
     ByteSlice name = lsp_json_slice(lsp_json_get(lsp_json_get(result, "serverInfo"), "name"));
     srv->name.len = 0;
     return heap_buf_append(&srv->name, name.ptr, min_u64(name.len, 64U)) == STATUS_OK;
@@ -927,7 +963,7 @@ static ExecStatus begin_stop(Workspace* ws, uint32_t idx, uint64_t deadline_ns) 
         return STATUS_OK;
     }
     uint64_t id = 0;
-    ExecStatus st = lsp_server_add_pending(srv, LSP_REQ_SHUTDOWN, 0, 0, &id);
+    ExecStatus st = lsp_server_add_pending(srv, LSP_REQ_SHUTDOWN, 0, 0, 0, &id);
     LspJson msg = { 0 };
     yyjson_mut_val* params = nullptr;
     if (st == STATUS_OK) {
@@ -960,12 +996,43 @@ static void on_response(Workspace* ws, uint32_t idx, yyjson_val* root) {
     case LSP_REQ_SHUTDOWN:
         (void)send_exit(srv);
         break;
+    case LSP_REQ_HOVER:
+    case LSP_REQ_DEFINITION:
+    case LSP_REQ_DECLARATION:
+    case LSP_REQ_TYPE_DEFINITION:
+    case LSP_REQ_REFERENCES:
+    case LSP_REQ_IMPLEMENTATION:
+    case LSP_REQ_COMPLETION:
+    case LSP_REQ_SIGNATURE:
+    case LSP_REQ_FORMATTING:
+    case LSP_REQ_RENAME:
+    case LSP_REQ_CODE_ACTION:
+    case LSP_REQ_EXECUTE_COMMAND:
+        lfeat_on_response(ws, idx, &pending, root);
+        break;
     }
 }
 
 static ExecStatus reply(LspServer* srv, LspJson* msg) {
     ExecStatus st = lsp_server_send(srv, msg);
     lsp_json_free(msg);
+    return st;
+}
+
+static ExecStatus answer_apply_edit(Workspace* ws, uint32_t idx, yyjson_val* root, LspJson* msg) {
+    bool applied = false;
+    HeapBuf reason = { 0 };
+    heap_buf_init(&reason);
+    lfeat_apply_edit_request(ws, idx, lsp_json_get(root, "params"), &applied, &reason);
+    yyjson_mut_val* out = yyjson_mut_obj(msg->doc);
+    yyjson_mut_obj_add_bool(msg->doc, out, "applied", applied);
+    ExecStatus st = STATUS_OK;
+    if (!applied && reason.len > 0) {
+        st = lsp_json_obj_add_str(msg, out, "failureReason", heap_slice(&reason));
+    }
+    heap_buf_destroy(&reason);
+    (void)yyjson_mut_obj_remove_key(msg->root, "result");
+    (void)yyjson_mut_obj_add_val(msg->doc, msg->root, "result", out);
     return st;
 }
 
@@ -995,7 +1062,7 @@ static ExecStatus answer_request(
     } else if (slice_eq(method, slice_from_cstr("workspace/workspaceFolders"))) {
         HeapBuf uri = { 0 };
         heap_buf_init(&uri);
-        st = make_file_uri(heap_slice(&srv->root), &uri);
+        st = lsp_uri_from_path(heap_slice(&srv->root), &uri);
         yyjson_mut_val* out = yyjson_mut_arr(d);
         yyjson_mut_val* folder = yyjson_mut_arr_add_obj(d, out);
         if (st == STATUS_OK) {
@@ -1004,6 +1071,8 @@ static ExecStatus answer_request(
         heap_buf_destroy(&uri);
         (void)yyjson_mut_obj_remove_key(msg.root, "result");
         (void)yyjson_mut_obj_add_val(d, msg.root, "result", out);
+    } else if (slice_eq(method, slice_from_cstr("workspace/applyEdit"))) {
+        st = answer_apply_edit(ws, idx, root, &msg);
     } else if (slice_eq(method, slice_from_cstr("window/workDoneProgress/create"))
                || slice_eq(method, slice_from_cstr("client/registerCapability"))
                || slice_eq(method, slice_from_cstr("client/unregisterCapability"))
@@ -1039,7 +1108,7 @@ static BufferId find_doc_by_uri(Workspace* ws, uint32_t idx, ByteSlice uri) {
          id = ws_buffer_next_id(ws, id)) {
         const LspDoc* doc = doc_of(ws, id);
         if (doc_on(ws, doc, idx) && doc->state == LSP_DOC_OPEN
-            && uri_equal(heap_slice(&doc->uri), uri)) {
+            && lsp_uri_equal(heap_slice(&doc->uri), uri)) {
             return id;
         }
     }
@@ -1669,6 +1738,7 @@ LspServer* lsp_server_of(Workspace* ws, BufferId buffer) {
     BufferId buffer,
     LspReqKind kind,
     ByteSlice method,
+    uint64_t aux,
     LspRequest* req,
     yyjson_mut_val** out_params
 ) {
@@ -1679,7 +1749,7 @@ LspServer* lsp_server_of(Workspace* ws, BufferId buffer) {
     if (srv == nullptr || doc->state != LSP_DOC_OPEN) {
         return STATUS_ERR_NOT_FOUND;
     }
-    ExecStatus st = lsp_server_add_pending(srv, kind, buffer.raw, doc->version, &req->id);
+    ExecStatus st = lsp_server_add_pending(srv, kind, buffer.raw, doc->version, aux, &req->id);
     if (st == STATUS_OK) {
         st = lsp_json_begin_request(&req->json, req->id, method, out_params);
     }

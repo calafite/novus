@@ -3,6 +3,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/workspace.h"
+#include "lsp/host.h"
 #include "lsp/json.h"
 #include "lsp/lsp.h"
 
@@ -11,7 +12,7 @@
 
 /*
  * Requests. lsp_request_begin allocates the id, records the document version the request is
- * issued against and returns the params object to fill with yyjson_mut_* calls on
+ * issued against, keeps aux for the answer and returns the params object to fill with yyjson_mut_* calls on
  * req->json.doc. lsp_request_send queues it and releases the message; lsp_request_abort
  * releases it unsent and forgets the id. The answer arrives in the response switch of
  * host.c routed by kind; lsp_response_current says whether the buffer still holds the version
@@ -29,6 +30,7 @@ typedef struct {
     BufferId buffer,
     LspReqKind kind,
     ByteSlice method,
+    uint64_t aux,
     LspRequest* req,
     yyjson_mut_val** out_params
 );
@@ -36,6 +38,3 @@ typedef struct {
 void lsp_request_abort(Workspace* ws, LspRequest* req);
 [[nodiscard]] ExecStatus lsp_request_cancel(Workspace* ws, BufferId buffer, uint64_t id);
 bool lsp_response_current(const Workspace* ws, const LspPending* pending);
-
-/* The server a buffer is bound to and that has finished its handshake, or null. */
-LspServer* lsp_server_of(Workspace* ws, BufferId buffer);

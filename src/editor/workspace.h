@@ -10,6 +10,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/jump.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
@@ -17,6 +18,7 @@
 #include "grammar/grammar.h"
 #include "grammar/parse.h"
 #include "lsp/lsp.h"
+#include "lsp/ui.h"
 #include "regex/regex.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
@@ -188,6 +190,7 @@ typedef enum : uint8_t {
     PROMPT_PIPE,
     PROMPT_INSERT_OUTPUT,
     PROMPT_APPEND_OUTPUT,
+    PROMPT_RENAME,
 } PromptKind;
 
 static inline bool prompt_kind_is_filter(PromptKind kind) {
@@ -196,6 +199,7 @@ static inline bool prompt_kind_is_filter(PromptKind kind) {
     case PROMPT_INSERT_OUTPUT:
     case PROMPT_APPEND_OUTPUT:
         return true;
+    case PROMPT_RENAME:
     case PROMPT_COMMAND:
     case PROMPT_SEARCH_FWD:
     case PROMPT_SEARCH_BWD:
@@ -206,6 +210,11 @@ static inline bool prompt_kind_is_filter(PromptKind kind) {
         return false;
     }
     return false;
+}
+
+/* The kinds that hold plain text and keep no restore state: the filter kinds and rename. */
+static inline bool prompt_kind_is_text(PromptKind kind) {
+    return kind == PROMPT_RENAME || prompt_kind_is_filter(kind);
 }
 
 /*
@@ -415,6 +424,8 @@ typedef struct Workspace {
     Theme theme;
     GrammarRegistry grammars;
     Lsp lsp;
+    LspUi lspui;
+    JumpList jumps;
     WsOptions options;
     HeapBuf undo_steps;
     ChangeSet changes;

@@ -81,12 +81,18 @@ lsp_sources = [
     'src/lsp/mirror.c',
     'src/lsp/diag.c',
     'src/lsp/doc.c',
+    'src/lsp/uri.c',
+    'src/lsp/ui.c',
 ]
 if yy_dep.found()
     lsp_sources += [
         'src/lsp/json.c',
         'src/lsp/server.c',
         'src/lsp/host.c',
+        'src/lsp/feature.c',
+        'src/lsp/feature_nav.c',
+        'src/lsp/feature_complete.c',
+        'src/lsp/feature_edit.c',
     ]
 else
     lsp_sources += ['src/lsp/stub.c']
@@ -155,6 +161,10 @@ novus_core = static_library(
         'src/editor/msgbuf.c',
         'src/editor/grammar_cmd.c',
         'src/editor/lsp_cmd.c',
+        'src/editor/jump.c',
+        'src/editor/textedit.c',
+        'src/editor/complete.c',
+        'src/editor/popup.c',
         'src/editor/ex.c',
         'src/editor/editor.c',
         'src/editor/picker.c',
@@ -456,6 +466,7 @@ if yy_dep.found()
         dependencies: [ts_dep, yy_dep, dl_dep],
     )
     test('lsp', test_lsp, args: [fake_lsp], depends: [fake_lsp], timeout: 180)
+
 else
     test_lsp_off = executable(
         'test_lsp_off',

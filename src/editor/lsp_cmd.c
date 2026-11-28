@@ -1,9 +1,11 @@
 #include "editor/lsp_cmd.h"
 
 #include "buffer/buffer.h"
+#include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/jump.h"
 #include "editor/msgbuf.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
@@ -260,4 +262,62 @@ static ExecStatus build_report(const Workspace* ws, HeapBuf* out) {
         msgbuf_publish(ws, &msg);
     }
     return st;
+}
+
+static JumpEntry jump_here(const Workspace* ws) {
+    const View* view = ws_focused_view_const(ws);
+    return (JumpEntry){ .pos = sel_set_primary(&view->sel).head, .buffer = view->buffer.raw };
+}
+
+static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
+    View* view = ws_focused_view(ws);
+    if (!buffer_id_eq(view->buffer, buffer)) {
+        ExecStatus st = ws_set_view_buffer(ws, ws->focus, buffer);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return lcmd_jump_to(ws, pos);
+}
+
+[[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos) {
+    assert(ws != nullptr);
+    if (ws_focused_buffer(ws)->group_open) {
+        ws_set_message(ws, "cannot jump while an edit is open");
+        return STATUS_OK;
+    }
+    uint64_t total = buffer_total_bytes(&ws_buffer(ws, buffer)->buf);
+    JumpEntry to = { .pos = min_u64(pos, total), .buffer = buffer.raw };
+    ExecStatus st = jumps_leave(&ws->jumps, jump_here(ws), to);
+    if (st == STATUS_OK) {
+        st = jump_move(ws, buffer, to.pos);
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus lcmd_jump_path(Workspace* ws, Arena* frame, ByteSlice path, uint64_t pos) {
+    BufferId buffer = BUFFER_NULL;
+    ExecStatus st = ws_open_file(ws, frame, path, &buffer);
+    if (st != STATUS_OK) {
+        if (st != STATUS_ERR_OOM) {
+            ws_set_message(ws, "open failed");
+            return STATUS_OK;
+        }
+        return st;
+    }
+    return lcmd_jump_buffer(ws, buffer, pos);
+}
+
+[[nodiscard]] ExecStatus lcmd_jump_step(Workspace* ws, bool forward) {
+    assert(ws != nullptr);
+    if (ws_focused_buffer(ws)->group_open) {
+        return STATUS_OK;
+    }
+    JumpEntry target = { 0 };
+    if (!jumps_step(&ws->jumps, forward, jump_here(ws), &target)) {
+        ws_set_message(ws, forward ? "no newer jump" : "no older jump");
+        return STATUS_OK;
+    }
+    BufferId buffer = { .raw = target.buffer };
+    return jump_move(ws, buffer, target.pos);
 }

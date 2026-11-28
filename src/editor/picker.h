@@ -14,6 +14,8 @@ typedef enum : uint8_t {
     PICKER_FILES = 0,
     PICKER_BUFFERS,
     PICKER_DIAGNOSTICS,
+    PICKER_LOCATIONS,
+    PICKER_ACTIONS,
 } PickerKind;
 
 typedef struct {
@@ -50,6 +52,31 @@ void picker_close(Workspace* ws);
 
 /* The focused buffer's diagnostics; accepting one moves the cursor there. */
 [[nodiscard]] ExecStatus picker_open_diagnostics(Workspace* ws);
+
+/*
+ * Opens a picker over a list built by the caller, which hands over both buffers: the label and
+ * path bytes of every item, and the PickerItems that index them. A LOCATIONS item names a file
+ * by path and a byte offset in it; an ACTIONS item carries its index in pos.
+ */
+[[nodiscard]] ExecStatus picker_open_list(
+    Workspace* ws,
+    PickerKind kind,
+    HeapBuf* strings,
+    HeapBuf* items
+);
+
+/* Appends one item; label and path are copied into strings. */
+[[nodiscard]] ExecStatus picker_list_push(
+    HeapBuf* strings,
+    HeapBuf* items,
+    ByteSlice label,
+    ByteSlice path,
+    uint32_t buffer_id,
+    uint64_t pos
+);
+
+/* The picker's fuzzy score of query against label; false when query does not match. */
+bool picker_fuzzy_score(ByteSlice label, ByteSlice query, int32_t* out_score);
 [[nodiscard]] ExecStatus picker_handle_key(
     Workspace* ws,
     Arena* frame,

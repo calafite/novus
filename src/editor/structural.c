@@ -488,6 +488,7 @@ static StructOp op_for_prompt(PromptKind kind) {
     case PROMPT_PIPE:
     case PROMPT_INSERT_OUTPUT:
     case PROMPT_APPEND_OUTPUT:
+    case PROMPT_RENAME:
         return STRUCT_SELECT;
     }
     return STRUCT_SELECT;

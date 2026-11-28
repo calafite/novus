@@ -53,6 +53,9 @@ bool lsp_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice*
 [[nodiscard]] ExecStatus lsp_sync_buffer(Workspace* ws, BufferId buffer);
 [[nodiscard]] ExecStatus lsp_sync_all(Workspace* ws);
 
+/* The server a buffer is bound to and that has finished its handshake, or null. */
+LspServer* lsp_server_of(Workspace* ws, BufferId buffer);
+
 /* Sends didClose and forgets the server; the buffer keeps no diagnostics. */
 void lsp_detach_buffer(Workspace* ws, BufferId buffer);
 

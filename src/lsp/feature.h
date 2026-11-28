@@ -1,0 +1,45 @@
+#pragma once
+
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/workspace.h"
+
+#include <stdint.h>
+
+typedef enum : uint8_t {
+    LFEAT_NAV_DEFINITION = 0,
+    LFEAT_NAV_DECLARATION,
+    LFEAT_NAV_TYPE_DEFINITION,
+    LFEAT_NAV_REFERENCES,
+    LFEAT_NAV_IMPLEMENTATION,
+} LfeatNav;
+
+/*
+ * The editor-facing language server features. Each acts on the focused view and buffer, sends
+ * its request and returns at once; the answer is applied from the host's poll loop. Problems the
+ * user can act on (no server, unsupported by it, nothing found, an error answer) become status
+ * messages and the call still returns STATUS_OK; only STATUS_ERR_OOM is an error. Without client
+ * support each call only says so.
+ */
+[[nodiscard]] ExecStatus lfeat_hover(Workspace* ws);
+[[nodiscard]] ExecStatus lfeat_navigate(Workspace* ws, LfeatNav kind);
+
+/* manual is the explicit Ctrl-x request, the other the server's trigger character. */
+[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws, bool manual);
+[[nodiscard]] ExecStatus lfeat_signature(Workspace* ws);
+
+/*
+ * Insert-mode hooks, called after text was typed (one scalar) or deleted at the cursors. They
+ * cancel a completion request the edit superseded, narrow or close the popups and issue the
+ * requests the server's trigger characters ask for.
+ */
+[[nodiscard]] ExecStatus lfeat_text_typed(Workspace* ws, uint32_t scalar);
+[[nodiscard]] ExecStatus lfeat_text_deleted(Workspace* ws);
+
+[[nodiscard]] ExecStatus lfeat_format(Workspace* ws);
+[[nodiscard]] ExecStatus lfeat_rename(Workspace* ws, ByteSlice new_name);
+[[nodiscard]] ExecStatus lfeat_code_actions(Workspace* ws);
+[[nodiscard]] ExecStatus lfeat_action_accept(Workspace* ws, uint64_t index);
+
+/* Opens the rename prompt, prefilled with the identifier under the cursor. */
+[[nodiscard]] ExecStatus lfeat_rename_prompt(Workspace* ws);

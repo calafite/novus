@@ -65,6 +65,18 @@ typedef enum : uint8_t {
 typedef enum : uint8_t {
     LSP_REQ_INITIALIZE = 0,
     LSP_REQ_SHUTDOWN,
+    LSP_REQ_HOVER,
+    LSP_REQ_DEFINITION,
+    LSP_REQ_DECLARATION,
+    LSP_REQ_TYPE_DEFINITION,
+    LSP_REQ_REFERENCES,
+    LSP_REQ_IMPLEMENTATION,
+    LSP_REQ_COMPLETION,
+    LSP_REQ_SIGNATURE,
+    LSP_REQ_FORMATTING,
+    LSP_REQ_RENAME,
+    LSP_REQ_CODE_ACTION,
+    LSP_REQ_EXECUTE_COMMAND,
 } LspReqKind;
 
 constexpr uint32_t LSP_CAP_HOVER = 1U << 0;
@@ -75,14 +87,20 @@ constexpr uint32_t LSP_CAP_SIGNATURE = 1U << 4;
 constexpr uint32_t LSP_CAP_FORMATTING = 1U << 5;
 constexpr uint32_t LSP_CAP_RENAME = 1U << 6;
 constexpr uint32_t LSP_CAP_CODE_ACTION = 1U << 7;
+constexpr uint32_t LSP_CAP_DECLARATION = 1U << 8;
+constexpr uint32_t LSP_CAP_TYPE_DEFINITION = 1U << 9;
+constexpr uint32_t LSP_CAP_IMPLEMENTATION = 1U << 10;
+constexpr uint32_t LSP_CAP_RANGE_FORMATTING = 1U << 11;
 
 /*
  * A request awaiting its response. buffer is a BufferId's raw value and doc_version the
- * document version the request was issued against. A cancelled entry stays until the server
- * answers so the late answer is dropped.
+ * document version the request was issued against. aux is whatever the feature that issued the
+ * request needs back with the answer, such as the byte offset it was made at. A cancelled entry
+ * stays until the server answers so the late answer is dropped.
  */
 typedef struct {
     uint64_t id;
+    uint64_t aux;
     uint32_t buffer;
     uint32_t doc_version;
     LspReqKind kind;
@@ -102,6 +120,8 @@ typedef struct {
     uint64_t out_off;
     HeapBuf log;
     HeapBuf pending;
+    HeapBuf completion_triggers;
+    HeapBuf signature_triggers;
     uint64_t next_id;
     uint64_t started_ns;
     uint64_t deadline_ns;

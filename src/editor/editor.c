@@ -14,12 +14,15 @@
 #include "editor/job.h"
 #include "editor/keymap.h"
 #include "editor/lsp_cmd.h"
+#include "editor/popup.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
+#include "lsp/feature.h"
+#include "lsp/ui.h"
 #include "selection/geometry.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
@@ -540,6 +543,56 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
         }
         return lcmd_diag_goto(ed->ws, res.action == ACT_DIAG_NEXT);
     }
+    case ACT_LSP_HOVER: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_hover(ed->ws);
+    }
+    case ACT_LSP_DEFINITION: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_navigate(ed->ws, LFEAT_NAV_DEFINITION);
+    }
+    case ACT_LSP_DECLARATION: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_navigate(ed->ws, LFEAT_NAV_DECLARATION);
+    }
+    case ACT_LSP_TYPE_DEFINITION: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_navigate(ed->ws, LFEAT_NAV_TYPE_DEFINITION);
+    }
+    case ACT_LSP_REFERENCES: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_navigate(ed->ws, LFEAT_NAV_REFERENCES);
+    }
+    case ACT_LSP_IMPLEMENTATION: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_navigate(ed->ws, LFEAT_NAV_IMPLEMENTATION);
+    }
+    case ACT_LSP_SIGNATURE: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_signature(ed->ws);
+    }
+    case ACT_LSP_FORMAT: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_format(ed->ws);
+    }
+    case ACT_LSP_RENAME: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_rename_prompt(ed->ws);
+    }
+    case ACT_LSP_CODE_ACTION: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lfeat_code_actions(ed->ws);
+    }
+    case ACT_JUMP_BACK: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lcmd_jump_step(ed->ws, false);
+    }
+    case ACT_JUMP_FORWARD: {
+        ExecStatus st = ins_commit(ed);
+        return st != STATUS_OK ? st : lcmd_jump_step(ed->ws, true);
+    }
+    case ACT_LSP_COMPLETE:
+        return lfeat_complete(ed->ws, true);
     }
     return STATUS_OK;
 }
@@ -554,17 +607,35 @@ static bool is_scalar_text(uint32_t cp) {
         && cp <= MAX_SCALAR;
 }
 
+static ExecStatus insert_action(EditCtx* ed, KeyLookupResult res, Dispatch* d) {
+    ExecStatus st = run_action(ed, res, d);
+    if (st != STATUS_OK || ed->ws->mode != MODE_INSERT) {
+        return st;
+    }
+    Action action = res.action;
+    if (action == ACT_DELETE_BACKWARD || action == ACT_DELETE_FORWARD) {
+        return lfeat_text_deleted(ed->ws);
+    }
+    if (action == ACT_INSERT_NEWLINE || action == ACT_INSERT_TAB || action == ACT_MOVE_LEFT
+        || action == ACT_MOVE_RIGHT || action == ACT_MOVE_UP || action == ACT_MOVE_DOWN
+        || action == ACT_GOTO_LINE_START || action == ACT_GOTO_LINE_END) {
+        lsp_ui_close_all(&ed->ws->lspui);
+    }
+    return STATUS_OK;
+}
+
 static ExecStatus insert_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
     KeyLookupResult res = keymap_lookup_binding(&ed->ws->keymap, KEYMAP_INSERT, *chord);
     if (res.action != ACT_NONE) {
-        return run_action(ed, res, d);
+        return insert_action(ed, res, d);
     }
     if (!is_text_key(chord) || !is_scalar_text(chord->codepoint)) {
         return STATUS_OK;
     }
     uint8_t bytes[4];
     uint8_t len = utf8_encode(chord->codepoint, bytes);
-    return ins_text(ed, slice_from_parts(bytes, len));
+    ExecStatus st = ins_text(ed, slice_from_parts(bytes, len));
+    return st == STATUS_OK ? lfeat_text_typed(ed->ws, chord->codepoint) : st;
 }
 
 static ExecStatus base_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
@@ -740,6 +811,10 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
         return picker_handle_key(ws, frame, ev);
     }
     KeyChord chord = keymap_chord_from_event(ev);
+    ExecStatus popup_st = STATUS_OK;
+    if (popup_key(ed, &chord, &popup_st)) {
+        return popup_st;
+    }
     ExecStatus st = dispatch_key(ed, &chord, &d);
     if (st == STATUS_OK && ws->pending != PENDING_NONE) {
         ws->quit_armed = d.quit_was;
@@ -774,6 +849,7 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
             return STATUS_OK;
         }
         ws->last_edit_ns = now_ns;
+        lsp_ui_close_all(&ws->lspui);
         return ins_text(&ed, ev->data);
     case INPUT_EVENT_PASTE_START:
     case INPUT_EVENT_PASTE_END:

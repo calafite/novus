@@ -16,6 +16,7 @@
 #include "editor/structural.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
+#include "lsp/feature.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "syntax/lex.h"
@@ -50,6 +51,8 @@ static const char* const COMMAND_NAMES[] = {
     "edit",
     "enew",
     "files",
+    "fmt",
+    "format",
     "grammar",
     "highlights",
     "insert-output",
@@ -715,6 +718,9 @@ static ExecStatus dispatch_command(
         return lcmd_stop(ws, args, argc);
     }
 
+    if (slice_eq(cmd, slice_from_cstr("format")) || slice_eq(cmd, slice_from_cstr("fmt"))) {
+        return lfeat_format(ws);
+    }
     if (slice_eq(cmd, slice_from_cstr("lsp-info"))) {
         return lcmd_info(ws, args, argc);
     }
@@ -1353,7 +1359,7 @@ void ex_prompt_close(Workspace* ws) {
 
 [[nodiscard]] ExecStatus ex_prompt_cancel(Workspace* ws) {
     assert(ws != nullptr);
-    if (ws->prompt.kind != PROMPT_COMMAND && !prompt_kind_is_filter(ws->prompt.kind)) {
+    if (ws->prompt.kind != PROMPT_COMMAND && !prompt_kind_is_text(ws->prompt.kind)) {
         return search_prompt_cancel(ws);
     }
     ex_prompt_close(ws);
@@ -1999,6 +2005,18 @@ static ExecStatus prompt_paste_chunk(Workspace* ws, Arena* frame, ByteSlice data
     return st;
 }
 
+static ExecStatus rename_prompt_confirm(Workspace* ws) {
+    HeapBuf name = { 0 };
+    heap_buf_init(&name);
+    ExecStatus st = heap_buf_append(&name, ws->prompt.text.data, ws->prompt.text.len);
+    ex_prompt_close(ws);
+    if (st == STATUS_OK && name.len > 0) {
+        st = lfeat_rename(ws, slice_from_parts(name.data, name.len));
+    }
+    heap_buf_destroy(&name);
+    return st;
+}
+
 static ExecStatus pattern_prompt_confirm(Workspace* ws) {
     switch (ws->prompt.kind) {
     case PROMPT_SEARCH_FWD:
@@ -2013,6 +2031,8 @@ static ExecStatus pattern_prompt_confirm(Workspace* ws) {
     case PROMPT_INSERT_OUTPUT:
     case PROMPT_APPEND_OUTPUT:
         return filter_prompt_confirm(ws);
+    case PROMPT_RENAME:
+        return rename_prompt_confirm(ws);
     case PROMPT_COMMAND:
         return STATUS_OK;
     }
@@ -2032,6 +2052,7 @@ static ExecStatus pattern_prompt_changed(Workspace* ws) {
     case PROMPT_PIPE:
     case PROMPT_INSERT_OUTPUT:
     case PROMPT_APPEND_OUTPUT:
+    case PROMPT_RENAME:
     case PROMPT_COMMAND:
         return STATUS_OK;
     }

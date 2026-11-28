@@ -1,0 +1,21 @@
+#pragma once
+
+#include "core/arena.h"
+#include "core/types.h"
+#include "editor/editor.h"
+#include "editor/keymap.h"
+#include "editor/workspace.h"
+#include "term/grid.h"
+#include "term/layout.h"
+
+#include <stdint.h>
+
+/*
+ * Keys while a hover or completion popup is open. Returns true, with the outcome in *st, when
+ * the popup took the key: the hover scrolls or closes on Esc and closes on any other key, which
+ * then goes on to its usual meaning; the completion popup moves, accepts or dismisses.
+ */
+bool popup_key(EditCtx* ed, const KeyChord* chord, ExecStatus* st);
+
+/* Draws the open hover, completion and signature popups next to the cursor cell. */
+[[nodiscard]] ExecStatus popup_render(const Workspace* ws, CellGrid* grid, RenderCursor cursor);

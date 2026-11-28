@@ -5,6 +5,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/workspace.h"
+#include "lsp/feature.h"
 #include "lsp/lsp.h"
 
 #include <assert.h>
@@ -144,4 +145,64 @@ int32_t lsp_poll_timeout_ms(const Workspace* ws) {
 void lsp_shutdown_all(Workspace* ws, uint32_t budget_ms) {
     (void)ws;
     (void)budget_ms;
+}
+
+[[nodiscard]] ExecStatus lfeat_hover(Workspace* ws) {
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_navigate(Workspace* ws, LfeatNav kind) {
+    (void)kind;
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws, bool manual) {
+    (void)manual;
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_signature(Workspace* ws) {
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_text_typed(Workspace* ws, uint32_t scalar) {
+    (void)ws;
+    (void)scalar;
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_text_deleted(Workspace* ws) {
+    (void)ws;
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_format(Workspace* ws) {
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_rename(Workspace* ws, ByteSlice new_name) {
+    (void)new_name;
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_rename_prompt(Workspace* ws) {
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_code_actions(Workspace* ws) {
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lfeat_action_accept(Workspace* ws, uint64_t index) {
+    (void)index;
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
 }

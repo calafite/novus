@@ -61,8 +61,12 @@ void lsp_message_free(LspMessage* msg);
     LspReqKind kind,
     uint32_t buffer,
     uint32_t doc_version,
+    uint64_t aux,
     uint64_t* out_id
 );
+
+/* Copies the entry for id; false when there is none or it was cancelled. */
+bool lsp_server_find_pending(const LspServer* s, uint64_t id, LspPending* out);
 
 /* Removes the entry for id; false when there is none (an unsolicited or repeated response). */
 bool lsp_server_take_pending(LspServer* s, uint64_t id, LspPending* out);

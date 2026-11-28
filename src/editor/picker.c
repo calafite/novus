@@ -9,6 +9,7 @@
 #include "editor/lsp_cmd.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
+#include "lsp/feature.h"
 #include "term/input.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
@@ -428,6 +429,10 @@ uint32_t picker_match_positions(
         return 0U;
     }
     return written;
+}
+
+bool picker_fuzzy_score(ByteSlice label, ByteSlice query, int32_t* out_score) {
+    return fuzzy_match_dp(label, query, out_score, nullptr, 0, nullptr);
 }
 
 static int32_t cmp_match(const PickerItem* items, PickerMatch a, PickerMatch b) {
@@ -943,6 +948,59 @@ static ExecStatus diag_label(
     return st;
 }
 
+[[nodiscard]] ExecStatus picker_list_push(
+    HeapBuf* strings,
+    HeapBuf* items,
+    ByteSlice label,
+    ByteSlice path,
+    uint32_t buffer_id,
+    uint64_t pos
+) {
+    if (label.len > UINT32_MAX || path.len > UINT32_MAX
+        || strings->len > (uint64_t)UINT32_MAX - label.len - path.len) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    PickerItem item = {
+        .label_off = u32_from_u64(strings->len),
+        .label_len = u32_from_u64(label.len),
+        .path_off = u32_from_u64(strings->len + label.len),
+        .path_len = u32_from_u64(path.len),
+        .buffer_id = buffer_id,
+        .pos = pos,
+    };
+    ExecStatus st = heap_buf_append(strings, label.ptr, label.len);
+    if (st == STATUS_OK) {
+        st = heap_buf_append(strings, path.ptr, path.len);
+    }
+    if (st == STATUS_OK) {
+        st = heap_buf_append(items, &item, (uint64_t)sizeof(item));
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus picker_open_list(
+    Workspace* ws,
+    PickerKind kind,
+    HeapBuf* strings,
+    HeapBuf* items
+) {
+    assert(ws != nullptr);
+    picker_reset_contents(&ws->picker);
+    heap_buf_destroy(&ws->picker.strings);
+    heap_buf_destroy(&ws->picker.items);
+    ws->picker.strings = *strings;
+    ws->picker.items = *items;
+    *strings = (HeapBuf){ 0 };
+    *items = (HeapBuf){ 0 };
+    ws->picker.kind = kind;
+    ws->mode = MODE_PICKER;
+    ExecStatus st = picker_refilter(&ws->picker);
+    if (st != STATUS_OK) {
+        picker_close(ws);
+    }
+    return st;
+}
+
 static ExecStatus query_insert(PickerState* p, ByteSlice bytes) {
     uint64_t old_len = p->query.len;
     uint32_t cur = p->cursor;
@@ -1034,7 +1092,25 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
         return split_st == STATUS_OK ? lcmd_jump_to(ws, pos) : split_st;
     }
 
+    if (p->kind == PICKER_ACTIONS) {
+        uint64_t index = item->pos;
+        picker_close(ws);
+        return lfeat_action_accept(ws, index);
+    }
+
     ByteSlice path = picker_item_path(p, item);
+    if (p->kind == PICKER_LOCATIONS) {
+        uint64_t pos = item->pos;
+        ArenaMark loc_mark = arena_mark(frame);
+        ByteSlice loc_path = slice_empty();
+        ExecStatus loc_st = arena_copy_slice(frame, path, &loc_path);
+        picker_close(ws);
+        if (loc_st == STATUS_OK) {
+            loc_st = lcmd_jump_path(ws, frame, loc_path, pos);
+        }
+        arena_rewind(frame, loc_mark);
+        return loc_st;
+    }
     ArenaMark mark = arena_mark(frame);
     ByteSlice path_copy = slice_empty();
     ExecStatus st = arena_copy_slice(frame, path, &path_copy);

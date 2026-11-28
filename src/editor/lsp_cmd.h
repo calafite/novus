@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/workspace.h"
@@ -28,3 +29,13 @@
 
 /* Sets the cursor of the focused view to pos and clears the other selections. */
 [[nodiscard]] ExecStatus lcmd_jump_to(Workspace* ws, uint64_t pos);
+
+/*
+ * Jumps for navigation: each records where it left from so Ctrl-o returns. lcmd_jump_path opens
+ * the file when needed. A jump is refused while an insert group is open.
+ */
+[[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos);
+[[nodiscard]] ExecStatus lcmd_jump_path(Workspace* ws, Arena* frame, ByteSlice path, uint64_t pos);
+
+/* Ctrl-o and Ctrl-i: the previous or next place in the jump list, remapped through edits. */
+[[nodiscard]] ExecStatus lcmd_jump_step(Workspace* ws, bool forward);

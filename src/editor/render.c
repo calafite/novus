@@ -11,6 +11,7 @@
 #include "editor/filter.h"
 #include "editor/job.h"
 #include "editor/picker.h"
+#include "editor/popup.h"
 #include "editor/workspace.h"
 #include "grammar/parse.h"
 #include "selection/cursor.h"
@@ -878,6 +879,8 @@ static ByteSlice prompt_label(PromptKind kind) {
         return slice_from_cstr("insert-output:");
     case PROMPT_APPEND_OUTPUT:
         return slice_from_cstr("append-output:");
+    case PROMPT_RENAME:
+        return slice_from_cstr("rename:");
     }
     return slice_from_cstr(":");
 }
@@ -1200,6 +1203,10 @@ static ByteSlice picker_title(PickerKind kind) {
         return slice_from_cstr(" Buffers (");
     case PICKER_DIAGNOSTICS:
         return slice_from_cstr(" Diagnostics (");
+    case PICKER_LOCATIONS:
+        return slice_from_cstr(" Locations (");
+    case PICKER_ACTIONS:
+        return slice_from_cstr(" Code actions (");
     }
     return slice_empty();
 }
@@ -1515,5 +1522,5 @@ static ExecStatus render_picker_overlay(
     if (ws->mode == MODE_PICKER) {
         return render_picker_overlay(ws, grid, out_cursor);
     }
-    return STATUS_OK;
+    return popup_render(ws, grid, *out_cursor);
 }

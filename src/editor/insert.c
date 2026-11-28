@@ -7,6 +7,7 @@
 #include "core/types.h"
 #include "editor/edit_ops.h"
 #include "editor/editor.h"
+#include "lsp/ui.h"
 #include "selection/edit.h"
 #include "selection/motion.h"
 #include "selection/scan.h"
@@ -357,6 +358,7 @@ static ExecStatus move_to_line_end(EditCtx* ed) {
         return st;
     }
     ed->ws->mode = MODE_NORMAL;
+    lsp_ui_close_all(&ed->ws->lspui);
     st = ins_commit(ed);
     if (st != STATUS_OK) {
         return st;

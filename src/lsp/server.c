@@ -32,6 +32,8 @@ static void server_init(LspServer* s) {
     heap_buf_init(&s->name);
     heap_buf_init(&s->log);
     heap_buf_init(&s->pending);
+    heap_buf_init(&s->completion_triggers);
+    heap_buf_init(&s->signature_triggers);
     page_list_init(&s->in);
     page_list_init(&s->out);
     s->proc = (Proc){ .pid = -1, .fds = { -1, -1, -1 } };
@@ -91,6 +93,8 @@ void lsp_server_release(LspServer* s) {
     heap_buf_destroy(&s->name);
     heap_buf_destroy(&s->log);
     heap_buf_destroy(&s->pending);
+    heap_buf_destroy(&s->completion_triggers);
+    heap_buf_destroy(&s->signature_triggers);
     page_list_destroy(&s->in);
     page_list_destroy(&s->out);
     *s = (LspServer){ 0 };
@@ -294,6 +298,7 @@ void lsp_message_free(LspMessage* msg) {
     LspReqKind kind,
     uint32_t buffer,
     uint32_t doc_version,
+    uint64_t aux,
     uint64_t* out_id
 ) {
     if (lsp_server_pending_count(s) >= LSP_PENDING_MAX) {
@@ -303,6 +308,7 @@ void lsp_message_free(LspMessage* msg) {
         .id = s->next_id,
         .buffer = buffer,
         .doc_version = doc_version,
+        .aux = aux,
         .kind = kind,
         .cancelled = false,
     };
@@ -312,6 +318,18 @@ void lsp_message_free(LspMessage* msg) {
         *out_id = entry.id;
     }
     return st;
+}
+
+bool lsp_server_find_pending(const LspServer* s, uint64_t id, LspPending* out) {
+    const LspPending* items = (const LspPending*)s->pending.data;
+    uint64_t count = lsp_server_pending_count(s);
+    for (uint64_t i = 0; i < count; i += 1U) {
+        if (items[i].id == id) {
+            *out = items[i];
+            return !items[i].cancelled;
+        }
+    }
+    return false;
 }
 
 bool lsp_server_take_pending(LspServer* s, uint64_t id, LspPending* out) {

@@ -462,6 +462,8 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
     lsp_detach_buffer(ws, id);
+    lsp_ui_close_all(&ws->lspui);
+    jumps_forget(&ws->jumps, id.raw);
     BufferSlot* slot = slot_at(ws, id);
     buffer_destroy(&slot->buf);
     heap_buf_destroy(&slot->real_path);
@@ -1125,6 +1127,12 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
+    jumps_map(&ws->jumps, buffer.raw, changes);
+    lsp_ui_close_hover(&ws->lspui);
+    if (ws->lspui.comp.open && ws->lspui.comp.buffer == buffer.raw) {
+        ws->lspui.comp.line_start =
+            change_map_pos(changes, ws->lspui.comp.line_start, ASSOC_BEFORE);
+    }
     ExecStatus job_st = job_remap_changes(ws, buffer, changes);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1189,6 +1197,8 @@ static ExecStatus remap_one_steps(
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
+    jumps_map_steps(&ws->jumps, buffer.raw, &slot->buf.undo, steps, count);
+    lsp_ui_close_all(&ws->lspui);
     ExecStatus job_st = job_remap_steps(ws, buffer, steps, count);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1226,6 +1236,8 @@ void ws_destroy(Workspace* ws) {
         lsp_doc_destroy(&slot->lsp);
     }
     lsp_destroy(&ws->lsp);
+    lsp_ui_destroy(&ws->lspui);
+    jumps_destroy(&ws->jumps);
     grammar_registry_destroy(&ws->grammars);
     job_cancel(ws);
     filter_destroy(ws);
@@ -1308,6 +1320,8 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     reg_init(&ws->regs);
     grammar_registry_init(&ws->grammars);
     lsp_init(&ws->lsp);
+    lsp_ui_init(&ws->lspui);
+    jumps_init(&ws->jumps);
     heap_buf_init(&ws->undo_steps);
     heap_buf_init(&ws->output);
     heap_buf_init(&ws->scratch_buf);
