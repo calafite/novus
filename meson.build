@@ -467,6 +467,20 @@ if yy_dep.found()
     )
     test('lsp', test_lsp, args: [fake_lsp], depends: [fake_lsp], timeout: 180)
 
+    test_lsp_features = executable(
+        'test_lsp_features',
+        ['tests/unit/test_lsp_features.c'],
+        include_directories: inc_src,
+        link_with: novus_core,
+        dependencies: [ts_dep, yy_dep, dl_dep],
+    )
+    test(
+        'lsp_features',
+        test_lsp_features,
+        args: [fake_lsp],
+        depends: [fake_lsp],
+        timeout: 180,
+    )
 else
     test_lsp_off = executable(
         'test_lsp_off',

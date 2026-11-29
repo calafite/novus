@@ -13,6 +13,16 @@
  *                     crash | delay MS | split | coalesce | exit-now
  *   --init-delay=MS delays the initialize answer
  *   --ignore-shutdown never answers shutdown
+ *   --caps=LIST     features to advertise: all, or a comma list of hover definition declaration
+ *                   typedef impl references completion signature format rangeformat rename
+ *                   codeaction (default: hover only)
+ *   --trigger=CHARS  completion trigger characters, one per character
+ *   --sigtrigger=CHARS  signature help trigger characters
+ *   --resp=DIR      scripted answers: a request for METHOD is answered with the content of
+ *                   DIR/METHOD (slashes become underscores), re-read every time, or null
+ *                   without that file. Leading lines of the file may be "#delay MS" and
+ *                   "#error MESSAGE"; the rest is the result JSON, in which @URI@ stands for
+ *                   the document's URI.
  */
 #include <poll.h>
 #include <stdint.h>
@@ -53,6 +63,18 @@ static const char* g_docpath;
 static const char* g_ctl;
 static uint32_t g_init_delay_ms;
 static uint32_t g_diag_count;
+static const char* g_caps;
+static const char* g_trigger;
+static const char* g_sigtrigger;
+static const char* g_resp;
+
+typedef struct {
+    uint64_t due_ns;
+    Bytes body;
+    bool used;
+} Delayed;
+
+static Delayed g_delayed[16];
 
 static void bytes_add(Bytes* b, const void* src, size_t len) {
     if (b->len + len + 1U > b->cap) {
@@ -215,6 +237,69 @@ static void reply_result(yyjson_val* id, yyjson_mut_val* (*fill)(yyjson_mut_doc*
     send_json(d);
 }
 
+static bool has_cap(const char* name) {
+    if (g_caps == nullptr) {
+        return strcmp(name, "hover") == 0;
+    }
+    if (strcmp(g_caps, "all") == 0) {
+        return true;
+    }
+    size_t n = strlen(name);
+    for (const char* at = g_caps; *at != 0;) {
+        const char* end = strchr(at, ',');
+        size_t len = end != nullptr ? (size_t)(end - at) : strlen(at);
+        if (len == n && strncmp(at, name, n) == 0) {
+            return true;
+        }
+        at = end != nullptr ? end + 1 : at + len;
+    }
+    return false;
+}
+
+static yyjson_mut_val* chars_array(yyjson_mut_doc* d, const char* chars) {
+    yyjson_mut_val* arr = yyjson_mut_arr(d);
+    for (const char* c = chars; *c != 0; c += 1) {
+        char one[2] = { *c, 0 };
+        yyjson_mut_arr_add_strcpy(d, arr, one);
+    }
+    return arr;
+}
+
+static void add_feature_caps(yyjson_mut_doc* d, yyjson_mut_val* caps) {
+    static const struct {
+        const char* name;
+        const char* key;
+    } PLAIN[] = {
+        { "hover", "hoverProvider" },
+        { "definition", "definitionProvider" },
+        { "declaration", "declarationProvider" },
+        { "typedef", "typeDefinitionProvider" },
+        { "impl", "implementationProvider" },
+        { "references", "referencesProvider" },
+        { "format", "documentFormattingProvider" },
+        { "rangeformat", "documentRangeFormattingProvider" },
+        { "rename", "renameProvider" },
+        { "codeaction", "codeActionProvider" },
+    };
+    for (size_t i = 0; i < sizeof(PLAIN) / sizeof(PLAIN[0]); i += 1U) {
+        if (has_cap(PLAIN[i].name)) {
+            yyjson_mut_obj_add_bool(d, caps, PLAIN[i].key, true);
+        }
+    }
+    if (has_cap("completion")) {
+        yyjson_mut_val* c = yyjson_mut_obj_add_obj(d, caps, "completionProvider");
+        if (g_trigger != nullptr) {
+            yyjson_mut_obj_add_val(d, c, "triggerCharacters", chars_array(d, g_trigger));
+        }
+    }
+    if (has_cap("signature")) {
+        yyjson_mut_val* c = yyjson_mut_obj_add_obj(d, caps, "signatureHelpProvider");
+        if (g_sigtrigger != nullptr) {
+            yyjson_mut_obj_add_val(d, c, "triggerCharacters", chars_array(d, g_sigtrigger));
+        }
+    }
+}
+
 static yyjson_mut_val* init_result(yyjson_mut_doc* d) {
     yyjson_mut_val* res = yyjson_mut_obj(d);
     yyjson_mut_val* caps = yyjson_mut_obj_add_obj(d, res, "capabilities");
@@ -231,10 +316,120 @@ static yyjson_mut_val* init_result(yyjson_mut_doc* d) {
         yyjson_mut_val* save = yyjson_mut_obj_add_obj(d, sync, "save");
         yyjson_mut_obj_add_bool(d, save, "includeText", false);
     }
-    yyjson_mut_obj_add_bool(d, caps, "hoverProvider", true);
+    add_feature_caps(d, caps);
     yyjson_mut_val* info = yyjson_mut_obj_add_obj(d, res, "serverInfo");
     yyjson_mut_obj_add_str(d, info, "name", "fake-lsp");
     return res;
+}
+
+static uint64_t now_ns(void) {
+    struct timespec ts = { 0 };
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void replace_uri(Bytes* out, const char* text) {
+    for (const char* at = text; *at != 0;) {
+        if (strncmp(at, "@URI@", 5) == 0) {
+            bytes_add(out, g_uri, strlen(g_uri));
+            at += 5;
+        } else {
+            bytes_add(out, at, 1U);
+            at += 1;
+        }
+    }
+}
+
+static void queue_delayed(uint32_t ms, const char* body, size_t len) {
+    for (size_t i = 0; i < sizeof(g_delayed) / sizeof(g_delayed[0]); i += 1U) {
+        if (!g_delayed[i].used) {
+            g_delayed[i].used = true;
+            g_delayed[i].due_ns = now_ns() + (uint64_t)ms * 1000000ULL;
+            g_delayed[i].body.len = 0;
+            bytes_add(&g_delayed[i].body, body, len);
+            return;
+        }
+    }
+}
+
+static void flush_delayed(void) {
+    uint64_t now = now_ns();
+    for (size_t i = 0; i < sizeof(g_delayed) / sizeof(g_delayed[0]); i += 1U) {
+        if (g_delayed[i].used && g_delayed[i].due_ns <= now) {
+            g_delayed[i].used = false;
+            send_body(g_delayed[i].body.data, g_delayed[i].body.len);
+        }
+    }
+}
+
+static void reply_scripted(const char* method, yyjson_val* id) {
+    Bytes result = { 0 };
+    uint32_t delay_ms = 0;
+    char* error = nullptr;
+    if (g_resp != nullptr) {
+        char path[4200];
+        int n = snprintf(path, sizeof(path), "%s/", g_resp);
+        for (const char* c = method; *c != 0 && (size_t)n < sizeof(path) - 2U; c += 1) {
+            path[n++] = *c == '/' ? '_' : *c;
+        }
+        path[n] = 0;
+        FILE* f = fopen(path, "rb");
+        if (f != nullptr) {
+            Bytes raw = { 0 };
+            char chunk[4096];
+            size_t got = 0;
+            while ((got = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+                bytes_add(&raw, chunk, got);
+            }
+            fclose(f);
+            char* at = raw.data != nullptr ? raw.data : "";
+            while (*at == '#') {
+                char* nl = strchr(at, '\n');
+                if (nl != nullptr) {
+                    *nl = 0;
+                }
+                if (strncmp(at, "#delay ", 7) == 0) {
+                    delay_ms = (uint32_t)strtoul(at + 7, nullptr, 10);
+                } else if (strncmp(at, "#error ", 7) == 0) {
+                    error = strdup(at + 7);
+                }
+                at = nl != nullptr ? nl + 1 : at + strlen(at);
+            }
+            replace_uri(&result, at);
+            free(raw.data);
+        }
+    }
+    Bytes body = { 0 };
+    char head[128];
+    char* idtext = yyjson_val_write(id, 0, nullptr);
+    int hn = snprintf(head, sizeof(head), "{\"jsonrpc\":\"2.0\",\"id\":");
+    bytes_add(&body, head, (size_t)hn);
+    bytes_add(&body, idtext, strlen(idtext));
+    free(idtext);
+    if (error != nullptr) {
+        {
+            const char* lead = ",\"error\":{\"code\":-32803,\"message\":\"";
+            bytes_add(&body, lead, strlen(lead));
+        }
+        bytes_add(&body, error, strlen(error));
+        bytes_add(&body, "\"}}", 3U);
+        free(error);
+    } else {
+        bytes_add(&body, ",\"result\":", 10U);
+        if (result.len == 0) {
+            bytes_add(&body, "null", 4U);
+        } else {
+            bytes_add(&body, result.data, result.len);
+        }
+        bytes_add(&body, "}", 1U);
+    }
+    if (delay_ms > 0) {
+        queue_delayed(delay_ms, body.data, body.len);
+    } else {
+        send_body(body.data, body.len);
+    }
+    free(body.data);
+    free(result.data);
 }
 
 static void handle(const char* body, size_t len) {
@@ -282,7 +477,7 @@ static void handle(const char* body, size_t len) {
     } else if (strcmp(method, "textDocument/didClose") == 0) {
         g_uri[0] = 0;
     } else if (id != nullptr) {
-        reply_result(id, nullptr);
+        reply_scripted(method, id);
     }
     yyjson_doc_free(doc);
 }
@@ -449,6 +644,14 @@ int main(int argc, char** argv) {
             g_ctl = v;
         } else if (option(argv[i], "--init-delay", &v)) {
             g_init_delay_ms = (uint32_t)strtoul(v, nullptr, 10);
+        } else if (option(argv[i], "--caps", &v)) {
+            g_caps = v;
+        } else if (option(argv[i], "--trigger", &v)) {
+            g_trigger = v;
+        } else if (option(argv[i], "--sigtrigger", &v)) {
+            g_sigtrigger = v;
+        } else if (option(argv[i], "--resp", &v)) {
+            g_resp = v;
         } else if (strcmp(argv[i], "--sync-number") == 0) {
             g_sync_number = true;
         } else if (strcmp(argv[i], "--ignore-shutdown") == 0) {
@@ -468,5 +671,6 @@ int main(int argc, char** argv) {
             drain_input();
         }
         run_control();
+        flush_delayed();
     }
 }

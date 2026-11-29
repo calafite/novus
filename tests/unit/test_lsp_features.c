@@ -1,0 +1,660 @@
+#include "buffer/buffer.h"
+#include "core/arena.h"
+#include "core/fs.h"
+#include "core/mem.h"
+#include "core/proc.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/editor.h"
+#include "editor/ex.h"
+#include "editor/keymap.h"
+#include "editor/picker.h"
+#include "editor/workspace.h"
+#include "lsp/diag.h"
+#include "lsp/host.h"
+#include "lsp/lsp.h"
+#include "lsp/ui.h"
+#include "selection/selection.h"
+#include "editor_test_util.h"
+#include "test_harness.h"
+
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+constexpr uint64_t GUARD_NS = 15ULL * 1000000000ULL;
+constexpr int32_t PUMP_MS = 10;
+
+static char g_fake_path[1024];
+
+typedef struct {
+    Fx fx;
+    char dir[256];
+    char file[300];
+    char log[300];
+    char doc[300];
+    char ctl[300];
+} T;
+
+static void pump(T* t) {
+    PollEntry fds[LSP_POLL_CAP];
+    uint32_t count = lsp_poll_fds(&t->fx.ws, fds, LSP_POLL_CAP);
+    int32_t timeout = lsp_poll_timeout_ms(&t->fx.ws);
+    bool expired = false;
+    TEST_ASSERT(
+        poll_wait(fds, count, timeout < 0 || timeout > PUMP_MS ? PUMP_MS : timeout, &expired)
+        == STATUS_OK
+    );
+    bool changed = false;
+    TEST_ASSERT(lsp_handle_poll(&t->fx.ws, &changed) == STATUS_OK);
+}
+
+static void dump_state(T* t) {
+    fprintf(stderr, "message: %.*s\n", (int)t->fx.ws.message_len, (const char*)t->fx.ws.message);
+    for (uint32_t i = 0; i < LSP_SERVERS_MAX; i += 1U) {
+        const LspServer* s = &t->fx.ws.lsp.servers[i];
+        if (s->state != LSP_SRV_FREE) {
+            fprintf(stderr, "server %u state %u pending %llu io_dead %d log: %.*s\n", i,
+                    (unsigned)s->state, (unsigned long long)(s->pending.len / sizeof(LspPending)),
+                    (int)s->io_dead, (int)s->log.len, (const char*)s->log.data);
+        }
+    }
+    fprintf(stderr, "doc state %u version %u\n", (unsigned)fx_slot(&t->fx)->lsp.state,
+            fx_slot(&t->fx)->lsp.version);
+}
+
+#define WAIT_UNTIL(t, cond) \
+    do { \
+        uint64_t wait_start_ = fs_monotonic_ns(); \
+        while (!(cond)) { \
+            if (fs_monotonic_ns() - wait_start_ >= GUARD_NS) { \
+                dump_state(t); \
+                test_fail_at(__FILE__, (uint32_t)__LINE__, "timed out: " #cond); \
+            } \
+            pump(t); \
+        } \
+    } while (0)
+
+static void read_file(const char* path, HeapBuf* out) {
+    heap_buf_init(out);
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) {
+        return;
+    }
+    uint8_t chunk[4096];
+    size_t n = 0;
+    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+        TEST_ASSERT(heap_buf_append(out, chunk, n) == STATUS_OK);
+    }
+    fclose(f);
+}
+
+static void write_file(const char* path, const char* text) {
+    FILE* f = fopen(path, "wb");
+    TEST_ASSERT(f != nullptr);
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+}
+
+static uint64_t count_sub(const char* path, const char* needle) {
+    HeapBuf data = { 0 };
+    read_file(path, &data);
+    uint64_t found = 0;
+    uint64_t n = strlen(needle);
+    for (uint64_t i = 0; i + n <= data.len; i += 1U) {
+        if (memcmp(data.data + i, needle, n) == 0) {
+            found += 1U;
+        }
+    }
+    heap_buf_destroy(&data);
+    return found;
+}
+
+static bool line_has_both(const char* path, const char* a, const char* b) {
+    HeapBuf data = { 0 };
+    read_file(path, &data);
+    bool hit = false;
+    uint64_t start = 0;
+    for (uint64_t i = 0; i <= data.len && !hit; i += 1U) {
+        if (i == data.len || data.data[i] == '\n') {
+            char* line = malloc(i - start + 1U);
+            TEST_ASSERT(line != nullptr);
+            memcpy(line, data.data + start, i - start);
+            line[i - start] = 0;
+            hit = strstr(line, a) != nullptr && strstr(line, b) != nullptr;
+            free(line);
+            start = i + 1U;
+        }
+    }
+    heap_buf_destroy(&data);
+    return hit;
+}
+
+static bool doc_matches(T* t) {
+    HeapBuf doc = { 0 };
+    read_file(t->doc, &doc);
+    const Buffer* buf = fx_buf_c(&t->fx);
+    uint64_t total = buffer_total_bytes(buf);
+    bool same = doc.len == total;
+    if (same && total > 0) {
+        HeapBuf text = { 0 };
+        heap_buf_init(&text);
+        TEST_ASSERT(heap_buf_resize(&text, total) == STATUS_OK);
+        TEST_ASSERT(buffer_read(buf, 0, total, text.data) == STATUS_OK);
+        same = memcmp(text.data, doc.data, total) == 0;
+        heap_buf_destroy(&text);
+    }
+    heap_buf_destroy(&doc);
+    return same;
+}
+
+static ExecStatus ex(T* t, const char* line) {
+    arena_reset(&t->fx.frame);
+    return ex_exec_line(&t->fx.ws, &t->fx.frame, slice_from_cstr(line));
+}
+
+static void exf(T* t, const char* fmt, const char* a, const char* b) {
+    char line[2048];
+    int32_t n = snprintf(line, sizeof(line), fmt, a, b);
+    TEST_ASSERT(n > 0 && (size_t)n < sizeof(line));
+    TEST_ASSERT(ex(t, line) == STATUS_OK);
+}
+
+static void ctl(T* t, const char* script) {
+    char tmp[320];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", t->ctl);
+    write_file(tmp, script);
+    TEST_ASSERT(rename(tmp, t->ctl) == 0);
+}
+
+static void t_init_with(T* t, const char* flags, bool configure) {
+    *t = (T){ 0 };
+    char tmpl[] = "/tmp/novus_lsp_XXXXXX";
+    TEST_ASSERT(mkdtemp(tmpl) != nullptr);
+    Arena scratch = { 0 };
+    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    TEST_ASSERT(fs_resolve_target_path(&scratch, slice_from_cstr(tmpl), &real) == STATUS_OK);
+    TEST_ASSERT(real.len < sizeof(t->dir));
+    memcpy(t->dir, real.data, real.len);
+    t->dir[real.len] = 0;
+    heap_buf_destroy(&real);
+    arena_destroy(&scratch);
+    snprintf(t->log, sizeof(t->log), "%s/log", t->dir);
+    snprintf(t->doc, sizeof(t->doc), "%s/doc", t->dir);
+    snprintf(t->ctl, sizeof(t->ctl), "%s/ctl", t->dir);
+    char mk[400];
+    snprintf(mk, sizeof(mk), "mkdir -p '%s/resp'", t->dir);
+    TEST_ASSERT(system(mk) == 0);
+    fx_init_sized(&t->fx, "", 8, 120);
+    TEST_ASSERT(ex(t, "language fake ext fk") == STATUS_OK);
+    if (configure) {
+        char line[2048];
+        snprintf(line, sizeof(line), "lsp fake %s --log=%s --doc=%s --ctl=%s --resp=%s/resp %s",
+                 g_fake_path, t->log, t->doc, t->ctl, t->dir, flags);
+        TEST_ASSERT(ex(t, line) == STATUS_OK);
+    }
+}
+
+static void t_init(T* t, const char* flags) {
+    t_init_with(t, flags, true);
+}
+
+static void t_open(T* t, const char* name, const char* content) {
+    snprintf(t->file, sizeof(t->file), "%s/%s", t->dir, name);
+    write_file(t->file, content);
+    exf(t, "e %s%s", t->file, "");
+    fx_view(&t->fx)->cfg.show_line_numbers = false;
+    fx_view(&t->fx)->cfg.wordwrap = false;
+}
+
+static void t_destroy(T* t) {
+    lsp_shutdown_all(&t->fx.ws, 500);
+    fx_destroy(&t->fx);
+    char cmd[400];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
+    TEST_ASSERT(system(cmd) == 0);
+}
+
+static LspDoc* cur_doc(T* t) {
+    return &fx_slot(&t->fx)->lsp;
+}
+
+static void wait_open(T* t) {
+    WAIT_UNTIL(t, cur_doc(t)->state == LSP_DOC_OPEN && doc_matches(t));
+}
+
+static bool message_has(T* t, const char* needle) {
+    ByteSlice msg = slice_from_parts(t->fx.ws.message, t->fx.ws.message_len);
+    ByteSlice want = slice_from_cstr(needle);
+    for (uint64_t i = 0; i + want.len <= msg.len; i += 1U) {
+        if (slice_eq(slice_sub(msg, i, i + want.len), want)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+static void publish(T* t, const char* script) {
+    ctl(t, script);
+}
+
+static void resp(T* t, const char* method, const char* body) {
+    char path[400];
+    snprintf(path, sizeof(path), "%s/resp/%s", t->dir, method);
+    write_file(path, body);
+}
+
+static uint64_t head_of(T* t) {
+    return sel_set_primary(&fx_view(&t->fx)->sel).head;
+}
+
+static void at(T* t, uint64_t pos) {
+    FX_SET(&t->fx, 0, sel_point(pos));
+}
+
+static uint64_t log_count(T* t, const char* needle) {
+    return count_sub(t->log, needle);
+}
+
+static const char* const ENCS[] = { "utf-8", "utf-16" };
+
+static void start(T* t, const char* enc, const char* extra, const char* text) {
+    char flags[512];
+    snprintf(flags, sizeof(flags), "--enc=%s --caps=all --trigger=. --sigtrigger=@ %s", enc, extra);
+    t_init(t, flags);
+    t_open(t, "a.fk", text);
+    wait_open(t);
+}
+
+static uint32_t ecol(const char* enc, uint32_t utf16_col) {
+    return strcmp(enc, "utf-8") == 0 ? utf16_col + 1U : utf16_col;
+}
+
+static void loc_json(char* out, size_t cap, const char* uri, uint32_t line, uint32_t col) {
+    snprintf(out, cap,
+             "{\"uri\":\"%s\",\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
+             "\"line\":%u,\"character\":%u}}}",
+             uri, line, col, line, col + 1U);
+}
+
+static const char TEXT[] = "h\xc3\xa9llo world\nfoo(bar)\nlast line\n";
+
+static void hover_case(const char* enc) {
+    T t = { 0 };
+    start(&t, enc, "", TEXT);
+    resp(&t, "textDocument_hover", "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```c\\nint x\\n```\\ndoc\"}}");
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(count_sub(t.log, "textDocument/hover") == 1U);
+    TEST_ASSERT(slice_eq(slice_from_parts(t.fx.ws.lspui.hover.text.data, t.fx.ws.lspui.hover.text.len),
+                         slice_from_cstr("int x\ndoc")));
+    keys(&t.fx, "<Down>");
+    TEST_ASSERT(t.fx.ws.lspui.hover.open);
+    keys(&t.fx, "<Esc>");
+    TEST_ASSERT(!t.fx.ws.lspui.hover.open);
+    resp(&t, "textDocument_hover", "null");
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, message_has(&t, "no hover"));
+    t_destroy(&t);
+}
+
+static void test_hover(void) {
+    for (uint32_t i = 0; i < 2U; i += 1U) {
+        hover_case(ENCS[i]);
+    }
+}
+
+static void def_case(const char* enc) {
+    T t = { 0 };
+    start(&t, enc, "", TEXT);
+    char uri[400];
+    char body[1200];
+    snprintf(uri, sizeof(uri), "file://%s", t.file);
+    loc_json(body, sizeof(body), uri, 0, ecol(enc, 6));
+    resp(&t, "textDocument_definition", body);
+    at(&t, 14);
+    keys(&t.fx, "gd");
+    WAIT_UNTIL(&t, head_of(&t) == 7U);
+    keys(&t.fx, "<C-o>");
+    TEST_ASSERT(head_of(&t) == 14U);
+    keys(&t.fx, "<Tab>");
+    TEST_ASSERT(head_of(&t) == 7U);
+    keys(&t.fx, "<C-o>");
+    at(&t, 0);
+    keys(&t.fx, "izz<Esc>");
+    keys(&t.fx, "<Tab>");
+    TEST_ASSERT(head_of(&t) == 9U);
+    resp(&t, "textDocument_definition", "null");
+    keys(&t.fx, "gd");
+    WAIT_UNTIL(&t, message_has(&t, "no definition"));
+    resp(&t, "textDocument_definition", "{\"x\":1}");
+    keys(&t.fx, "gD");
+    t_destroy(&t);
+}
+
+static void test_definition_and_jumps(void) {
+    for (uint32_t i = 0; i < 2U; i += 1U) {
+        def_case(ENCS[i]);
+    }
+}
+
+static void multi_case(const char* enc) {
+    T t = { 0 };
+    start(&t, enc, "", TEXT);
+    char uri[400];
+    char other[400];
+    char a[600];
+    char b[600];
+    char c[600];
+    char body[2400];
+    snprintf(uri, sizeof(uri), "file://%s", t.file);
+    snprintf(other, sizeof(other), "file://%s/b.fk", t.dir);
+    char bpath[400];
+    snprintf(bpath, sizeof(bpath), "%s/b.fk", t.dir);
+    write_file(bpath, "x\nsecond \xc3\xa9 target\n");
+    loc_json(a, sizeof(a), uri, 1, 4);
+    loc_json(b, sizeof(b), other, 1, ecol(enc, 9));
+    snprintf(body, sizeof(body), "[%s,%s]", a, b);
+    resp(&t, "textDocument_references", body);
+    keys(&t.fx, "gr");
+    WAIT_UNTIL(&t, t.fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(t.fx.ws.picker.kind == PICKER_LOCATIONS);
+    TEST_ASSERT(picker_match_count(&t.fx.ws.picker) == 2U);
+    TEST_ASSERT(log_count(&t, "\"includeDeclaration\"") == 1U);
+    keys(&t.fx, "<Down><CR>");
+    TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx_buf_c(&t.fx) != nullptr && buffer_total_bytes(fx_buf_c(&t.fx)) == 19U);
+    TEST_ASSERT(head_of(&t) == 12U);
+    keys(&t.fx, "<C-o>");
+    TEST_ASSERT(buffer_total_bytes(fx_buf_c(&t.fx)) == strlen(TEXT));
+    snprintf(body, sizeof(body), "[{\"targetUri\":\"%s\",\"targetRange\":{\"start\":{\"line\":0,"
+             "\"character\":0},\"end\":{\"line\":2,\"character\":0}},\"targetSelectionRange\":{"
+             "\"start\":{\"line\":2,\"character\":5},\"end\":{\"line\":2,\"character\":6}}}]",
+             uri);
+    snprintf(c, sizeof(c), "%s", body);
+    resp(&t, "textDocument_typeDefinition", c);
+    keys(&t.fx, "gy");
+    WAIT_UNTIL(&t, head_of(&t) == 13U + 9U + 5U);
+    t_destroy(&t);
+}
+
+static void test_references_and_cross_file(void) {
+    for (uint32_t i = 0; i < 2U; i += 1U) {
+        multi_case(ENCS[i]);
+    }
+}
+
+static void comp_case(const char* enc) {
+    T t = { 0 };
+    start(&t, enc, "", "ab\nzz\nab");
+    char body[1200];
+    snprintf(body, sizeof(body),
+             "{\"isIncomplete\":false,\"items\":[{\"label\":\"abc\",\"kind\":3,\"detail\":\"d\","
+             "\"textEdit\":{\"newText\":\"abc\",\"range\":{\"start\":{\"line\":2,\"character\":0},"
+             "\"end\":{\"line\":2,\"character\":2}}},\"additionalTextEdits\":[{\"range\":{\"start\":"
+             "{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":0}},\"newText\":"
+             "\"// \"}]},{\"label\":\"zeta\"},{\"label\":\"abacus\",\"insertText\":\"abacus\"}]}");
+    resp(&t, "textDocument_completion", body);
+    FX_SET(&t.fx, 1, sel_point(2), sel_point(8));
+    keys(&t.fx, "i");
+    keys(&t.fx, "<C-x>");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.comp.open);
+    TEST_ASSERT(lsp_comp_match_count(&t.fx.ws.lspui.comp) == 2U);
+    keys(&t.fx, "<C-n><C-p><CR>");
+    TEST_ASSERT(!t.fx.ws.lspui.comp.open);
+    keys(&t.fx, "<Esc>");
+    FX_TEXT(&t.fx, "abc\n// zz\nabc");
+    keys(&t.fx, "u");
+    FX_TEXT(&t.fx, "ab\nzz\nab");
+    t_destroy(&t);
+}
+
+static void test_completion_multi_cursor(void) {
+    for (uint32_t i = 0; i < 2U; i += 1U) {
+        comp_case(ENCS[i]);
+    }
+}
+
+static void test_completion_filter_snippet_incomplete(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "\n");
+    resp(&t, "textDocument_completion",
+         "{\"isIncomplete\":true,\"items\":[{\"label\":\"alpha\"},{\"label\":\"beta\"},"
+         "{\"label\":\"call\",\"insertText\":\"call(${1:arg}, $2)$0\",\"insertTextFormat\":2},"
+         "{\"label\":\"all\"}]}");
+    at(&t, 0);
+    keys(&t.fx, "i");
+    keys(&t.fx, "<C-x>");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.comp.open);
+    TEST_ASSERT(lsp_comp_match_count(&t.fx.ws.lspui.comp) == 4U);
+    keys(&t.fx, "c");
+    TEST_ASSERT(t.fx.ws.lspui.comp.open);
+    WAIT_UNTIL(&t, log_count(&t, "textDocument/completion") == 2U);
+    WAIT_UNTIL(&t, lsp_comp_match_count(&t.fx.ws.lspui.comp) >= 1U && t.fx.ws.lspui.comp.open);
+    keys(&t.fx, "<Tab>");
+    FX_TEXT(&t.fx, "call(arg, )\n");
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
+static void test_completion_stale_discarded(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "x\n");
+    resp(&t, "textDocument_completion", "#delay 300\n[{\"label\":\"late\"}]");
+    at(&t, 1);
+    keys(&t.fx, "i");
+    keys(&t.fx, "<C-x>");
+    keys(&t.fx, "q");
+    WAIT_UNTIL(&t, log_count(&t, "$/cancelRequest") == 1U);
+    for (uint32_t i = 0; i < 50U; i += 1U) {
+        pump(&t);
+    }
+    TEST_ASSERT(!t.fx.ws.lspui.comp.open);
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
+static void test_trigger_and_signature(void) {
+    T t = { 0 };
+    start(&t, "utf-8", "", "x\n");
+    resp(&t, "textDocument_completion", "[{\"label\":\"member\"}]");
+    resp(&t, "textDocument_signatureHelp",
+         "{\"signatures\":[{\"label\":\"f(a, bb)\",\"parameters\":[{\"label\":[2,3]},"
+         "{\"label\":\"bb\"}]}],\"activeSignature\":0,\"activeParameter\":0}");
+    at(&t, 1);
+    keys(&t.fx, "i");
+    keys(&t.fx, ".");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.comp.open);
+    TEST_ASSERT(log_count(&t, "\"triggerKind\":2") == 1U);
+    keys(&t.fx, "<Esc>");
+    TEST_ASSERT(!t.fx.ws.lspui.comp.open && t.fx.ws.mode == MODE_INSERT);
+    keys(&t.fx, "@");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.sig.open);
+    TEST_ASSERT(t.fx.ws.lspui.sig.hl_start == 2U && t.fx.ws.lspui.sig.hl_end == 3U);
+    keys(&t.fx, ")");
+    TEST_ASSERT(!t.fx.ws.lspui.sig.open);
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
+static void format_case(const char* enc) {
+    T t = { 0 };
+    start(&t, enc, "", "a  b\n  c\n");
+    resp(&t, "textDocument_formatting",
+         "[{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,"
+         "\"character\":3}},\"newText\":\" \"},{\"range\":{\"start\":{\"line\":1,\"character\":0},"
+         "\"end\":{\"line\":1,\"character\":2}},\"newText\":\"\"}]");
+    TEST_ASSERT(ex(&t, "format") == STATUS_OK);
+    WAIT_UNTIL(&t, buffer_total_bytes(fx_buf_c(&t.fx)) == 6U);
+    FX_TEXT(&t.fx, "a b\nc\n");
+    keys(&t.fx, "u");
+    FX_TEXT(&t.fx, "a  b\n  c\n");
+    resp(&t, "textDocument_formatting",
+         "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,"
+         "\"character\":3}},\"newText\":\"x\"},{\"range\":{\"start\":{\"line\":0,\"character\":2},"
+         "\"end\":{\"line\":0,\"character\":4}},\"newText\":\"y\"}]");
+    TEST_ASSERT(ex(&t, "fmt") == STATUS_OK);
+    WAIT_UNTIL(&t, message_has(&t, "rejected"));
+    FX_TEXT(&t.fx, "a  b\n  c\n");
+    resp(&t, "textDocument_formatting", "#delay 200\n[{\"range\":{\"start\":{\"line\":0,"
+         "\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"Q\"}]");
+    TEST_ASSERT(ex(&t, "format") == STATUS_OK);
+    keys(&t.fx, "iz<Esc>");
+    WAIT_UNTIL(&t, message_has(&t, "discarded"));
+    t_destroy(&t);
+}
+
+static void test_format(void) {
+    for (uint32_t i = 0; i < 2U; i += 1U) {
+        format_case(ENCS[i]);
+    }
+}
+
+static void rename_case(const char* enc) {
+    T t = { 0 };
+    start(&t, enc, "", "foo bar\nfoo\n");
+    char bpath[400];
+    snprintf(bpath, sizeof(bpath), "%s/b.fk", t.dir);
+    write_file(bpath, "foo\n");
+    char body[1500];
+    snprintf(body, sizeof(body),
+             "{\"changes\":{\"file://%s\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
+             "\"end\":{\"line\":0,\"character\":3}},\"newText\":\"qux\"},{\"range\":{\"start\":"
+             "{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":3}},\"newText\":"
+             "\"qux\"}],\"file://%s\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":"
+             "{\"line\":0,\"character\":3}},\"newText\":\"qux\"}]}}",
+             t.file, bpath);
+    resp(&t, "textDocument_rename", body);
+    at(&t, 1);
+    keys(&t.fx, " r");
+    TEST_ASSERT(t.fx.ws.mode == MODE_COMMAND && t.fx.ws.prompt.kind == PROMPT_RENAME);
+    TEST_ASSERT(slice_eq(slice_from_parts(t.fx.ws.prompt.text.data, t.fx.ws.prompt.text.len),
+                         slice_from_cstr("foo")));
+    keys(&t.fx, "<BS><BS><BS>qux<CR>");
+    WAIT_UNTIL(&t, buffer_total_bytes(fx_buf_c(&t.fx)) == 12U && message_has(&t, "unsaved"));
+    FX_TEXT(&t.fx, "qux bar\nqux\n");
+    TEST_ASSERT(message_has(&t, "2 files changed"));
+    arena_reset(&t.fx.frame);
+    BufferId other = ws_buffer_find_path(&t.fx.ws, slice_from_cstr(bpath));
+    TEST_ASSERT(!buffer_id_is_null(other) && ws_buffer_dirty(&t.fx.ws, other));
+    keys(&t.fx, "u");
+    FX_TEXT(&t.fx, "foo bar\nfoo\n");
+    snprintf(body, sizeof(body),
+             "{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file://%s\",\"version\":999},"
+             "\"edits\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,"
+             "\"character\":3}},\"newText\":\"zzz\"}]}]}",
+             t.file);
+    resp(&t, "textDocument_rename", body);
+    keys(&t.fx, " r<CR>");
+    WAIT_UNTIL(&t, message_has(&t, "aborted"));
+    FX_TEXT(&t.fx, "foo bar\nfoo\n");
+    t_destroy(&t);
+}
+
+static void test_rename(void) {
+    for (uint32_t i = 0; i < 2U; i += 1U) {
+        rename_case(ENCS[i]);
+    }
+}
+
+static void test_code_action_and_apply_edit(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "foo\nbar\n");
+    char body[1500];
+    snprintf(body, sizeof(body),
+             "[{\"title\":\"Fix it\",\"edit\":{\"changes\":{\"file://%s\":[{\"range\":{\"start\":"
+             "{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"newText\":"
+             "\"FOO\"}]}},\"command\":{\"title\":\"c\",\"command\":\"do.it\",\"arguments\":[1]}},"
+             "{\"title\":\"Other\",\"disabled\":{\"reason\":\"no\"}}]",
+             t.file);
+    resp(&t, "textDocument_codeAction", body);
+    publish(&t, "diag 0 0 0 3 1 bad\npublish cur\n");
+    WAIT_UNTIL(&t, lsp_diags_count(&cur_doc(&t)->diags) == 1U);
+    keys(&t.fx, " a");
+    WAIT_UNTIL(&t, t.fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(t.fx.ws.picker.kind == PICKER_ACTIONS);
+    TEST_ASSERT(picker_match_count(&t.fx.ws.picker) == 1U);
+    TEST_ASSERT(log_count(&t, "\"diagnostics\":[{") == 1U);
+    keys(&t.fx, "<CR>");
+    FX_TEXT(&t.fx, "FOO\nbar\n");
+    WAIT_UNTIL(&t, log_count(&t, "workspace/executeCommand") == 1U);
+    TEST_ASSERT(log_count(&t, "\"arguments\":[1]") == 1U);
+    char script[1400];
+    snprintf(script, sizeof(script),
+             "request workspace/applyEdit {\"edit\":{\"changes\":{\"file://%s\":[{\"range\":{"
+             "\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":3}},"
+             "\"newText\":\"BAR\"}]}}}\n",
+             t.file);
+    ctl(&t, script);
+    WAIT_UNTIL(&t, line_has_both(t.log, "\"id\":\"s1\"", "\"applied\":true"));
+    FX_TEXT(&t.fx, "FOO\nBAR\n");
+    snprintf(script, sizeof(script),
+             "request workspace/applyEdit {\"edit\":{\"documentChanges\":[{\"textDocument\":{"
+             "\"uri\":\"file://%s\",\"version\":777},\"edits\":[]}]}}\n",
+             t.file);
+    ctl(&t, script);
+    WAIT_UNTIL(&t, line_has_both(t.log, "\"id\":\"s1\"", "\"applied\":false"));
+    FX_TEXT(&t.fx, "FOO\nBAR\n");
+    t_destroy(&t);
+}
+
+static void test_errors_and_cancel(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "--caps=hover", "foo\n");
+    keys(&t.fx, "gd");
+    TEST_ASSERT(message_has(&t, "not supported"));
+    resp(&t, "textDocument_hover", "#error boom\n");
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, message_has(&t, "boom"));
+    resp(&t, "textDocument_hover", "#delay 400\n{\"contents\":\"slow\"}");
+    keys(&t.fx, " k");
+    keys(&t.fx, "<Esc> k");
+    WAIT_UNTIL(&t, log_count(&t, "$/cancelRequest") == 1U);
+    t_destroy(&t);
+    T plain = { 0 };
+    t_init_with(&plain, "", false);
+    t_open(&plain, "a.fk", "x\n");
+    keys(&plain.fx, " k");
+    TEST_ASSERT(message_has(&plain, "no language server"));
+    t_destroy(&plain);
+}
+
+static const TestCase CASES[] = {
+    { "hover", test_hover },
+    { "definition_and_jumps", test_definition_and_jumps },
+    { "references_and_cross_file", test_references_and_cross_file },
+    { "completion_multi_cursor", test_completion_multi_cursor },
+    { "completion_filter_snippet_incomplete", test_completion_filter_snippet_incomplete },
+    { "completion_stale_discarded", test_completion_stale_discarded },
+    { "trigger_and_signature", test_trigger_and_signature },
+    { "format", test_format },
+    { "rename", test_rename },
+    { "code_action_and_apply_edit", test_code_action_and_apply_edit },
+    { "errors_and_cancel", test_errors_and_cancel },
+};
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: test_lsp_features <fake_lsp>\n");
+        return 2;
+    }
+    Arena scratch = { 0 };
+    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    TEST_ASSERT(fs_resolve_target_path(&scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
+    TEST_ASSERT(real.len < sizeof(g_fake_path));
+    memcpy(g_fake_path, real.data, real.len);
+    g_fake_path[real.len] = 0;
+    heap_buf_destroy(&real);
+    arena_destroy(&scratch);
+    test_run_all(CASES, (uint32_t)(sizeof(CASES) / sizeof(CASES[0])));
+    return 0;
+}
