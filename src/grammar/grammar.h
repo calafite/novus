@@ -182,6 +182,9 @@ bool grammar_name_valid(ByteSlice name);
     uint32_t count
 );
 
+/* Forgets every detection rule, keeping the declared languages and what is loaded. */
+void grammar_clear_rules(GrammarRegistry* reg);
+
 /*
  * Like grammar_detect, but a language takes part once declared, loaded or not. The language
  * server client names a buffer's language with it, because a server needs no grammar.

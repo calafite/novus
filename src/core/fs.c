@@ -718,6 +718,28 @@ bool fs_is_euid_root(void) {
     );
 }
 
+[[nodiscard]] ExecStatus fs_default_languages_path(HeapBuf* out_path) {
+    assert(out_path != nullptr);
+    out_path->len = 0;
+    const char* xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg != nullptr && xdg[0] != '\0') {
+        return join_dir_and_base(
+            out_path,
+            slice_from_cstr(xdg),
+            slice_from_cstr("novus/languages.toml")
+        );
+    }
+    const char* home = getenv("HOME");
+    if (home == nullptr || home[0] == '\0') {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    return join_dir_and_base(
+        out_path,
+        slice_from_cstr(home),
+        slice_from_cstr(".config/novus/languages.toml")
+    );
+}
+
 [[nodiscard]] ExecStatus fs_config_dir(HeapBuf* out_dir) {
     assert(out_dir != nullptr);
     ExecStatus st = fs_default_rc_path(out_dir);

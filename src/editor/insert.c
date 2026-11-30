@@ -181,21 +181,22 @@ static ExecStatus ensure_open_group(EditCtx* ed) {
 }
 
 [[nodiscard]] ExecStatus ins_tab(EditCtx* ed, Arena* frame) {
-    if (!ed->ws->options.expandtab) {
+    if (!ws_buffer_expandtab(ed->ws, ed->slot)) {
         return ins_text(ed, slice_from_cstr("\t"));
     }
     uint32_t tabstop = ed->view->cfg.tabstop;
+    uint32_t width = ws_buffer_indent_width(ed->ws, ed->slot, tabstop);
     uint64_t count = sel_set_count(&ed->view->sel);
     void* raw_text = nullptr;
     void* raw_spaces = nullptr;
     ExecStatus st = arena_alloc(frame, count * (uint64_t)sizeof(ByteSlice), 8, &raw_text);
     if (st == STATUS_OK) {
-        st = arena_alloc(frame, tabstop, 1, &raw_spaces);
+        st = arena_alloc(frame, width, 1, &raw_spaces);
     }
     if (st != STATUS_OK) {
         return st;
     }
-    core_memset(raw_spaces, ' ', tabstop);
+    core_memset(raw_spaces, ' ', width);
     ByteSlice* text = raw_text;
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
@@ -210,7 +211,7 @@ static ExecStatus ensure_open_group(EditCtx* ed) {
         uint64_t col = scan_column_of(
             &scan, tabstop, ed->view->cfg.width_mode, line_start, items[i].head
         );
-        text[i] = slice_from_parts(raw_spaces, tabstop - (col % tabstop));
+        text[i] = slice_from_parts(raw_spaces, width - (col % width));
     }
     if (scan.status != STATUS_OK) {
         return scan.status;

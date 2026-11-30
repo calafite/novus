@@ -7,6 +7,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "config/config.h"
 #include "editor/filter.h"
 #include "editor/grammar_cmd.h"
 #include "editor/keymap.h"
@@ -47,6 +48,8 @@ static const char* const COMMAND_NAMES[] = {
     "bprev",
     "buffer",
     "buffers",
+    "config-errors",
+    "config-reload",
     "e",
     "edit",
     "enew",
@@ -232,9 +235,20 @@ static ExecStatus exec_write(
     Arena* scratch,
     ByteSlice path,
     bool has_path,
-    bool bang
+    bool bang,
+    bool then_quit,
+    bool* out_deferred
 ) {
+    *out_deferred = false;
     BufferId cur_id = ws_focused_view_const(ws)->buffer;
+    if (!has_path) {
+        bool deferred = false;
+        ExecStatus fst = config_write(ws, bang, then_quit, &deferred);
+        if (fst != STATUS_OK || deferred) {
+            *out_deferred = deferred;
+            return fst;
+        }
+    }
     if (has_path) {
         if (path.len == 0) {
             ws_set_message(ws, "no file name");
@@ -372,7 +386,7 @@ static void apply_layout_to_views(Workspace* ws, bool reset_scroll) {
     for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_view_next_id(ws, id)) {
         View* view = ws_view(ws, id);
-        view->cfg = ws->options.layout;
+        view->cfg = ws_buffer_layout(ws, ws_buffer_const(ws, view->buffer));
         if (reset_scroll) {
             view->anchor.top_visual_row = 0;
             view->anchor.horiz_col = 0;
@@ -458,14 +472,21 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
             return STATUS_ERR_INVALID;
         }
         ws->options.layout.tabstop = u8_from_u64(n);
+        ws_focused_buffer(ws)->indent = (LangIndent){ 0 };
         apply_layout_to_views(ws, false);
         return STATUS_OK;
     }
-    if (slice_eq(opt, slice_from_cstr("expandtab"))) {
-        return exec_set_bool(ws, val, has_val, true, &ws->options.expandtab, false, false);
-    }
-    if (slice_eq(opt, slice_from_cstr("noexpandtab")) && !has_val) {
-        return exec_set_bool(ws, val, false, false, &ws->options.expandtab, false, false);
+    if (slice_eq(opt, slice_from_cstr("expandtab"))
+        || (slice_eq(opt, slice_from_cstr("noexpandtab")) && !has_val)) {
+        bool negated = slice_eq(opt, slice_from_cstr("noexpandtab"));
+        ExecStatus st = exec_set_bool(
+            ws, val, has_val, !negated, &ws->options.expandtab, false, false
+        );
+        if (st == STATUS_OK) {
+            ws_focused_buffer(ws)->indent = (LangIndent){ 0 };
+            apply_layout_to_views(ws, false);
+        }
+        return st;
     }
     if (slice_eq(opt, slice_from_cstr("wrap"))) {
         return exec_set_bool(ws, val, has_val, true, &ws->options.layout.wrap, true, true);
@@ -719,7 +740,23 @@ static ExecStatus dispatch_command(
     }
 
     if (slice_eq(cmd, slice_from_cstr("format")) || slice_eq(cmd, slice_from_cstr("fmt"))) {
-        return lfeat_format(ws);
+        return config_format(ws);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("config-reload"))) {
+        if (bang || argc != 0) {
+            ws_set_message(ws, "usage: :config-reload");
+            return STATUS_ERR_INVALID;
+        }
+        return config_reload(ws, scratch);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("config-errors"))) {
+        if (bang || argc != 0) {
+            ws_set_message(ws, "usage: :config-errors");
+            return STATUS_ERR_INVALID;
+        }
+        return config_show_errors(ws);
     }
     if (slice_eq(cmd, slice_from_cstr("lsp-info"))) {
         return lcmd_info(ws, args, argc);
@@ -743,7 +780,10 @@ static ExecStatus dispatch_command(
             ws_set_message(ws, "usage: :w[!] [path]");
             return STATUS_ERR_INVALID;
         }
-        return exec_write(ws, scratch, argc == 1U ? args[0] : slice_empty(), argc == 1U, bang);
+        bool deferred = false;
+        return exec_write(
+            ws, scratch, argc == 1U ? args[0] : slice_empty(), argc == 1U, bang, false, &deferred
+        );
     }
 
     if (slice_eq(cmd, slice_from_cstr("wa")) || slice_eq(cmd, slice_from_cstr("wall"))) {
@@ -779,10 +819,11 @@ static ExecStatus dispatch_command(
             ws_set_message(ws, "usage: :wq[!] [path]");
             return STATUS_ERR_INVALID;
         }
+        bool deferred = false;
         ExecStatus st = exec_write(
-            ws, scratch, argc == 1U ? args[0] : slice_empty(), argc == 1U, bang
+            ws, scratch, argc == 1U ? args[0] : slice_empty(), argc == 1U, bang, true, &deferred
         );
-        if (st != STATUS_OK) {
+        if (st != STATUS_OK || deferred) {
             return st;
         }
         return exec_quit(ws, bang);

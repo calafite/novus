@@ -38,7 +38,8 @@ static bool is_plain(const KeyChord* chord, KeyCode code) {
 }
 
 static bool is_ctrl(const KeyChord* chord, uint32_t letter) {
-    return chord->code == KEY_CODEPOINT && chord->mods == KEY_MOD_CTRL && chord->codepoint == letter;
+    return chord->code == KEY_CODEPOINT && chord->mods == KEY_MOD_CTRL
+        && chord->codepoint == letter;
 }
 
 static bool hover_key(Workspace* ws, const KeyChord* chord) {
@@ -136,8 +137,8 @@ static uint32_t put_text(
             break;
         }
         *st = cell_grid_put(
-            pen->grid, row, u16_from_u32((uint32_t)col + used), cluster, u8_from_u32(w), fg, pen->bg,
-            attrs
+            pen->grid, row, u16_from_u32((uint32_t)col + used), cluster, u8_from_u32(w), fg,
+            pen->bg, attrs
         );
         used += w;
     }
@@ -276,7 +277,8 @@ static ExecStatus render_completion(const Workspace* ws, const Pen* pen, RenderC
         uint8_t glyph_text[1] = { glyph };
         (void)put_text(&row_pen, row, left, 1, slice_from_parts(glyph_text, 1), fg, 0, &st);
         uint32_t used = put_text(
-            &row_pen, row, u16_from_u32((uint32_t)left + 2U), min_u32(COMP_LABEL_COLS_MAX, width - 2U),
+            &row_pen, row, u16_from_u32((uint32_t)left + 2U),
+            min_u32(COMP_LABEL_COLS_MAX, width - 2U),
             lsp_comp_string(comp, item->label_off, item->label_len), fg, 0, &st
         );
         if (st == STATUS_OK && item->detail_len > 0 && used + 4U < width) {

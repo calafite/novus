@@ -30,6 +30,7 @@ static void server_init(LspServer* s) {
     heap_buf_init(&s->root);
     heap_buf_init(&s->command);
     heap_buf_init(&s->name);
+    heap_buf_init(&s->settings);
     heap_buf_init(&s->log);
     heap_buf_init(&s->pending);
     heap_buf_init(&s->completion_triggers);
@@ -91,6 +92,7 @@ void lsp_server_release(LspServer* s) {
     heap_buf_destroy(&s->root);
     heap_buf_destroy(&s->command);
     heap_buf_destroy(&s->name);
+    heap_buf_destroy(&s->settings);
     heap_buf_destroy(&s->log);
     heap_buf_destroy(&s->pending);
     heap_buf_destroy(&s->completion_triggers);

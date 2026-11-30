@@ -37,6 +37,16 @@ typedef enum : uint8_t {
 [[nodiscard]] ExecStatus lfeat_text_deleted(Workspace* ws);
 
 [[nodiscard]] ExecStatus lfeat_format(Workspace* ws);
+
+/* True when the focused buffer has a ready language server that can format it. */
+bool lfeat_can_format(Workspace* ws);
+
+/*
+ * Like lfeat_format, and reports the id of the request it sent (0 when none was sent) so that
+ * the caller can wait for or cancel it.
+ */
+[[nodiscard]] ExecStatus lfeat_format_request(Workspace* ws, uint64_t* out_id);
+void lfeat_format_cancel(Workspace* ws, BufferId buffer, uint64_t id);
 [[nodiscard]] ExecStatus lfeat_rename(Workspace* ws, ByteSlice new_name);
 [[nodiscard]] ExecStatus lfeat_code_actions(Workspace* ws);
 [[nodiscard]] ExecStatus lfeat_action_accept(Workspace* ws, uint64_t index);

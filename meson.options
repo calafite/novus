@@ -10,3 +10,9 @@ option(
     value: 'enabled',
     description: 'Language Server Protocol client',
 )
+option(
+    'languages_toml',
+    type: 'feature',
+    value: 'enabled',
+    description: 'languages.toml language configuration file',
+)

@@ -3,6 +3,8 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "config/format.h"
+#include "config/langconf.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/pages.h"
@@ -113,7 +115,9 @@ static inline bool split_id_is_null(SplitId id) {
  * syntax is the lexer cache every view of the buffer shares; syntax_overridden stops a rename
  * from re-detecting the lexer after :set syntax picked one. gparse is the tree-sitter state of a
  * buffer whose language is a user grammar; such a buffer keeps its lexer cache at LEXER_PLAIN
- * and is highlighted from the tree instead. lsp is the buffer's language server state.
+ * and is highlighted from the tree instead. lsp is the buffer's language server state. indent is
+ * what the buffer's language asks for (see LangIndent) and overrides the global tabstop and
+ * expandtab for this buffer.
  */
 typedef struct {
     Buffer buf;
@@ -121,6 +125,7 @@ typedef struct {
     SyntaxCache syntax;
     GrammarParse gparse;
     LspDoc lsp;
+    LangIndent indent;
     bool syntax_overridden;
     bool group_open;
 } BufferSlot;
@@ -348,6 +353,7 @@ typedef enum : uint8_t {
     FILTER_PIPE = 0,
     FILTER_INSERT_OUTPUT,
     FILTER_APPEND_OUTPUT,
+    FILTER_FORMAT,
 } FilterKind;
 
 typedef enum : uint8_t {
@@ -384,6 +390,10 @@ typedef struct {
  * `live` counts children not yet reaped. FILTER_READY means every child exited successfully and
  * only the application of the outputs is pending, which waits while an insert group is open on
  * the buffer. primary is the index of the target that came from the primary selection.
+ *
+ * FILTER_FORMAT is the formatter run: one target covering the whole buffer, applied as the
+ * minimal replacement between the common prefix and suffix of the old and new text. Any change
+ * committed meanwhile marks it stale and the result is discarded.
  */
 typedef struct {
     FilterPhase phase;
@@ -399,6 +409,8 @@ typedef struct {
     uint64_t dropped;
     uint64_t out_bytes;
     uint64_t primary;
+    bool stale;
+    bool format_ok;
 } FilterBatch;
 
 /*
@@ -425,6 +437,8 @@ typedef struct Workspace {
     GrammarRegistry grammars;
     Lsp lsp;
     LspUi lspui;
+    LangConf langconf;
+    FormatSave fmtsave;
     JumpList jumps;
     WsOptions options;
     HeapBuf undo_steps;
@@ -593,6 +607,24 @@ bool ws_try_quit(Workspace* ws, bool confirmed);
     GrammarId lang,
     LexerKind kind
 );
+
+/*
+ * The name the buffer's language goes by in the configuration: a user grammar's name, else the
+ * name of the built-in lexer, else a declared language whose rules match the file. False for
+ * plain text.
+ */
+bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_name);
+
+/*
+ * Re-reads the indentation of every buffer from the language configuration and applies it to
+ * the views showing them. Called after the configuration changed.
+ */
+void ws_refresh_language_options(Workspace* ws);
+
+/* The layout, expandtab and Tab width in effect for a buffer: its language's indent first. */
+LayoutConfig ws_buffer_layout(const Workspace* ws, const BufferSlot* slot);
+bool ws_buffer_expandtab(const Workspace* ws, const BufferSlot* slot);
+uint32_t ws_buffer_indent_width(const Workspace* ws, const BufferSlot* slot, uint32_t tabstop);
 
 [[nodiscard]] ExecStatus ws_remap_views(
     Workspace* ws,

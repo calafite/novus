@@ -3,6 +3,7 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "config/langconf.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -369,6 +370,57 @@ void ws_override_width_mode(Workspace* ws, WidthMode mode) {
     ws_set_width_mode(ws, mode);
 }
 
+LayoutConfig ws_buffer_layout(const Workspace* ws, const BufferSlot* slot) {
+    assert(ws != nullptr);
+    LayoutConfig cfg = ws->options.layout;
+    if (slot->indent.set) {
+        cfg.tabstop = slot->indent.tab_width;
+    }
+    return cfg;
+}
+
+static void sync_view_cfgs(Workspace* ws, const BufferSlot* slot) {
+    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
+        View* view = slab_get(&ws->views, i);
+        if (slot_at(ws, view->buffer) == slot) {
+            view->cfg.tabstop = ws_buffer_layout(ws, slot).tabstop;
+            layout_cache_invalidate_all(&view->cache);
+        }
+    }
+}
+
+static void apply_language_options(Workspace* ws, BufferSlot* slot) {
+    ByteSlice name = slice_empty();
+    const LangEntry* entry = nullptr;
+    if (ws_buffer_language(ws, slot, &name)) {
+        entry = langconf_find(&ws->langconf, name);
+    }
+    LangIndent indent = entry != nullptr ? entry->indent : (LangIndent){ 0 };
+    slot->indent = indent;
+    sync_view_cfgs(ws, slot);
+}
+
+void ws_refresh_language_options(Workspace* ws) {
+    assert(ws != nullptr);
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        apply_language_options(ws, slot_at(ws, id));
+    }
+}
+
+bool ws_buffer_expandtab(const Workspace* ws, const BufferSlot* slot) {
+    assert(ws != nullptr);
+    return slot->indent.set ? slot->indent.expandtab : ws->options.expandtab;
+}
+
+uint32_t ws_buffer_indent_width(const Workspace* ws, const BufferSlot* slot, uint32_t tabstop) {
+    assert(ws != nullptr);
+    if (slot->indent.set && slot->indent.expandtab) {
+        return slot->indent.unit_len;
+    }
+    return tabstop;
+}
+
 [[nodiscard]] ExecStatus ws_set_buffer_language(
     Workspace* ws,
     BufferSlot* slot,
@@ -388,6 +440,7 @@ void ws_override_width_mode(Workspace* ws, WidthMode mode) {
         if (kind != slot->syntax.kind) {
             syntax_cache_set_kind(&slot->syntax, kind);
         }
+        apply_language_options(ws, slot);
         return STATUS_OK;
     }
     if (slot->gparse.lang.raw != lang.raw) {
@@ -397,19 +450,50 @@ void ws_override_width_mode(Workspace* ws, WidthMode mode) {
         }
     }
     syntax_cache_set_kind(&slot->syntax, LEXER_PLAIN);
+    apply_language_options(ws, slot);
     return STATUS_OK;
 }
 
-static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path) {
-    uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
-    uint64_t len = min_u64(buffer_total_bytes(&slot->buf), GRAMMAR_SHEBANG_LINE_MAX);
+static ByteSlice first_line_of(const Buffer* buf, uint8_t* head) {
+    uint64_t len = min_u64(buffer_total_bytes(buf), GRAMMAR_SHEBANG_LINE_MAX);
     uint64_t end = 0;
-    if (len > 0 && buffer_read(&slot->buf, 0, len, head) == STATUS_OK) {
+    if (len > 0 && buffer_read(buf, 0, len, head) == STATUS_OK) {
         while (end < len && head[end] != '\n') {
             end += 1U;
         }
     }
-    GrammarId lang = grammar_detect(&ws->grammars, path, slice_from_parts(head, end));
+    return slice_from_parts(head, end);
+}
+
+bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_name) {
+    assert(ws != nullptr);
+    if (gparse_active(&slot->gparse)) {
+        *out_name = grammar_name(&ws->grammars, slot->gparse.lang);
+        return true;
+    }
+    if (!slot->syntax_overridden && slot->buf.file_path.len > 0) {
+        uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
+        ByteSlice line = first_line_of(&slot->buf, head);
+        GrammarId id = grammar_detect_declared(
+            &ws->grammars, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len),
+            line
+        );
+        if (!grammar_id_is_null(id)) {
+            *out_name = grammar_name(&ws->grammars, id);
+            return true;
+        }
+    }
+    if (slot->syntax.kind != LEXER_PLAIN) {
+        *out_name = lexer_name(slot->syntax.kind);
+        return true;
+    }
+    return false;
+}
+
+static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path) {
+    uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
+    ByteSlice line = first_line_of(&slot->buf, head);
+    GrammarId lang = grammar_detect(&ws->grammars, path, line);
     LexerKind kind = grammar_id_is_null(lang) ? syntax_detect(&slot->buf, path) : LEXER_PLAIN;
     return ws_set_buffer_language(ws, slot, lang, kind);
 }
@@ -737,7 +821,7 @@ static ExecStatus fresh_selection(const Buffer* buf, SelectionSet* out) {
 }
 
 static ExecStatus view_init_fresh(Workspace* ws, View* view, BufferId buffer) {
-    *view = (View){ .buffer = buffer, .cfg = ws->options.layout };
+    *view = (View){ .buffer = buffer, .cfg = ws_buffer_layout(ws, slot_at(ws, buffer)) };
     goal_cols_init(&view->goals);
     layout_cache_init(&view->cache);
     ExecStatus st = fresh_selection(&slot_at(ws, buffer)->buf, &view->sel);
@@ -808,6 +892,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     v->sel = fresh;
     v->goals = goals;
     v->buffer = buffer;
+    v->cfg.tabstop = ws_buffer_layout(ws, slot_at(ws, buffer)).tabstop;
     v->anchor = (ScrollAnchor){ 0 };
     layout_cache_invalidate_all(&v->cache);
     if (view_id_eq(view, ws->focus)) {
@@ -901,6 +986,7 @@ static void replace_child(Workspace* ws, SplitId parent, SplitId old_child, Spli
         st = view_init_fresh(ws, dst, buffer);
         if (st == STATUS_OK) {
             dst->cfg = cfg;
+            dst->cfg.tabstop = ws_buffer_layout(ws, slot_at(ws, buffer)).tabstop;
         }
     }
     if (st != STATUS_OK) {
@@ -1237,6 +1323,7 @@ void ws_destroy(Workspace* ws) {
     }
     lsp_destroy(&ws->lsp);
     lsp_ui_destroy(&ws->lspui);
+    langconf_destroy(&ws->langconf);
     jumps_destroy(&ws->jumps);
     grammar_registry_destroy(&ws->grammars);
     job_cancel(ws);
@@ -1321,6 +1408,7 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     grammar_registry_init(&ws->grammars);
     lsp_init(&ws->lsp);
     lsp_ui_init(&ws->lspui);
+    langconf_init(&ws->langconf);
     jumps_init(&ws->jumps);
     heap_buf_init(&ws->undo_steps);
     heap_buf_init(&ws->output);

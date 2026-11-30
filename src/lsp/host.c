@@ -167,6 +167,29 @@ static ExecStatus config_slot(Workspace* ws, ByteSlice lang, uint32_t* out) {
     return lsp_sync_all(ws);
 }
 
+[[nodiscard]] ExecStatus lsp_set_settings(Workspace* ws, ByteSlice lang, ByteSlice json) {
+    assert(ws != nullptr);
+    uint32_t idx = 0;
+    ExecStatus st = config_slot(ws, lang, &idx);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    LspConfig* cfg = &ws->lsp.configs[idx];
+    cfg->settings.len = 0;
+    return heap_buf_append(&cfg->settings, json.ptr, json.len);
+}
+
+void lsp_clear_configs(Workspace* ws) {
+    assert(ws != nullptr);
+    for (uint32_t i = 0; i < LSP_CONFIGS_MAX; i += 1U) {
+        LspConfig* cfg = &ws->lsp.configs[i];
+        cfg->command.len = 0;
+        cfg->markers.len = 0;
+        cfg->settings.len = 0;
+        cfg->crashes = 0;
+    }
+}
+
 static const char* const LANGUAGE_IDS[][2] = {
     { "shell", "shellscript" },
     { "plain", "plaintext" },
@@ -207,36 +230,7 @@ static ByteSlice language_id(ByteSlice lang, ByteSlice path) {
 }
 
 bool lsp_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_lang) {
-    if (slot->buf.file_path.len == 0) {
-        return false;
-    }
-    if (gparse_active(&slot->gparse)) {
-        *out_lang = grammar_name(&ws->grammars, slot->gparse.lang);
-        return true;
-    }
-    if (slot->syntax.kind != LEXER_PLAIN) {
-        *out_lang = lexer_name(slot->syntax.kind);
-        return true;
-    }
-    if (slot->syntax_overridden) {
-        return false;
-    }
-    uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
-    uint64_t len = min_u64(buffer_total_bytes(&slot->buf), GRAMMAR_SHEBANG_LINE_MAX);
-    uint64_t end = 0;
-    if (len > 0 && buffer_read(&slot->buf, 0, len, head) == STATUS_OK) {
-        while (end < len && head[end] != '\n') {
-            end += 1U;
-        }
-    }
-    GrammarId id = grammar_detect_declared(
-        &ws->grammars, heap_slice(&slot->buf.file_path), slice_from_parts(head, end)
-    );
-    if (grammar_id_is_null(id)) {
-        return false;
-    }
-    *out_lang = grammar_name(&ws->grammars, id);
-    return true;
+    return slot->buf.file_path.len > 0 && ws_buffer_language(ws, slot, out_lang);
 }
 
 static bool path_has(Arena* scratch, ByteSlice dir, ByteSlice name) {
@@ -512,6 +506,23 @@ static void add_feature_capabilities(yyjson_mut_doc* d, yyjson_mut_val* text) {
     }
 }
 
+static ExecStatus add_init_options(LspJson* msg, yyjson_mut_val* params, HeapBuf* settings) {
+    if (settings->len == 0) {
+        return STATUS_OK;
+    }
+    yyjson_doc* doc = yyjson_read_opts(
+        (char*)settings->data, (size_t)settings->len, YYJSON_READ_NOFLAG, lsp_json_alc(), nullptr
+    );
+    if (doc == nullptr) {
+        return STATUS_OK;
+    }
+    yyjson_mut_val* copy = yyjson_val_mut_copy(msg->doc, yyjson_doc_get_root(doc));
+    yyjson_doc_free(doc);
+    bool ok = copy != nullptr
+        && yyjson_mut_obj_add_val(msg->doc, params, "initializationOptions", copy);
+    return ok ? STATUS_OK : STATUS_ERR_OOM;
+}
+
 static ExecStatus send_initialize(Workspace* ws, uint32_t idx) {
     LspServer* srv = server_at(ws, idx);
     HeapBuf root_uri = { 0 };
@@ -573,6 +584,9 @@ static ExecStatus send_initialize(Workspace* ws, uint32_t idx) {
     yyjson_mut_obj_add_bool(d, diag, "versionSupport", true);
     yyjson_mut_obj_add_str(d, p, "trace", "off");
     if (st == STATUS_OK) {
+        st = add_init_options(&msg, p, &srv->settings);
+    }
+    if (st == STATUS_OK) {
         st = lsp_server_send(srv, &msg);
     }
     lsp_json_free(&msg);
@@ -607,6 +621,9 @@ static ExecStatus start_server(Workspace* ws, uint32_t cfg_idx, ByteSlice root, 
     st = heap_buf_append(&srv->root, root.ptr, root.len);
     if (st == STATUS_OK) {
         st = heap_buf_append(&srv->command, cfg->command.data, cfg->command.len);
+    }
+    if (st == STATUS_OK) {
+        st = heap_buf_append(&srv->settings, cfg->settings.data, cfg->settings.len);
     }
     if (st == STATUS_OK) {
         srv->started_ns = fs_monotonic_ns();
@@ -644,6 +661,9 @@ static uint32_t find_server(const Workspace* ws, uint32_t cfg_idx, ByteSlice roo
 
 [[nodiscard]] ExecStatus lsp_sync_buffer(Workspace* ws, BufferId buffer) {
     assert(ws != nullptr);
+    if (ws->lsp.defer_sync) {
+        return STATUS_OK;
+    }
     BufferSlot* slot = ws_buffer(ws, buffer);
     LspDoc* doc = &slot->lsp;
     ByteSlice lang = slice_empty();
@@ -1019,6 +1039,55 @@ static ExecStatus reply(LspServer* srv, LspJson* msg) {
     return st;
 }
 
+static yyjson_val* section_value(yyjson_val* root, ByteSlice section) {
+    yyjson_val* cur = root;
+    uint64_t pos = 0;
+    while (cur != nullptr && pos < section.len) {
+        uint64_t dot = section.len;
+        (void)slice_find_byte(slice_drop(section, pos), '.', &dot);
+        uint64_t end = dot == section.len ? section.len : pos + dot;
+        cur = yyjson_is_obj(cur)
+            ? yyjson_obj_getn(cur, (const char*)section.ptr + pos, (size_t)(end - pos))
+            : nullptr;
+        pos = end + 1U;
+    }
+    return cur;
+}
+
+static ExecStatus answer_configuration(
+    LspServer* srv,
+    yyjson_val* items,
+    LspJson* msg
+) {
+    yyjson_doc* settings = nullptr;
+    if (srv->settings.len > 0) {
+        settings = yyjson_read_opts(
+            (char*)srv->settings.data, (size_t)srv->settings.len, YYJSON_READ_NOFLAG,
+            lsp_json_alc(), nullptr
+        );
+    }
+    yyjson_val* root = settings != nullptr ? yyjson_doc_get_root(settings) : nullptr;
+    uint64_t count = yyjson_is_arr(items) ? (uint64_t)yyjson_arr_size(items) : 0;
+    yyjson_mut_val* out = yyjson_mut_arr(msg->doc);
+    ExecStatus st = out != nullptr ? STATUS_OK : STATUS_ERR_OOM;
+    for (uint64_t i = 0; st == STATUS_OK && i < min_u64(count, CONFIG_ITEMS_MAX); i += 1U) {
+        yyjson_val* item = yyjson_arr_get(items, (size_t)i);
+        ByteSlice section = lsp_json_slice(lsp_json_get(item, "section"));
+        yyjson_val* found = section.len == 0 ? root : section_value(root, section);
+        yyjson_mut_val* copy =
+            found != nullptr ? yyjson_val_mut_copy(msg->doc, found) : yyjson_mut_null(msg->doc);
+        if (copy == nullptr || !yyjson_mut_arr_add_val(out, copy)) {
+            st = STATUS_ERR_OOM;
+        }
+    }
+    yyjson_doc_free(settings);
+    if (st == STATUS_OK) {
+        (void)yyjson_mut_obj_remove_key(msg->root, "result");
+        (void)yyjson_mut_obj_add_val(msg->doc, msg->root, "result", out);
+    }
+    return st;
+}
+
 static ExecStatus answer_apply_edit(Workspace* ws, uint32_t idx, yyjson_val* root, LspJson* msg) {
     bool applied = false;
     HeapBuf reason = { 0 };
@@ -1051,14 +1120,7 @@ static ExecStatus answer_request(
     }
     yyjson_mut_doc* d = msg.doc;
     if (slice_eq(method, slice_from_cstr("workspace/configuration"))) {
-        yyjson_val* items = lsp_json_get(lsp_json_get(root, "params"), "items");
-        uint64_t count = yyjson_is_arr(items) ? (uint64_t)yyjson_arr_size(items) : 0;
-        yyjson_mut_val* out = yyjson_mut_arr(d);
-        for (uint64_t i = 0; i < min_u64(count, CONFIG_ITEMS_MAX); i += 1U) {
-            yyjson_mut_arr_add_null(d, out);
-        }
-        (void)yyjson_mut_obj_remove_key(msg.root, "result");
-        (void)yyjson_mut_obj_add_val(d, msg.root, "result", out);
+        st = answer_configuration(srv, lsp_json_get(lsp_json_get(root, "params"), "items"), &msg);
     } else if (slice_eq(method, slice_from_cstr("workspace/workspaceFolders"))) {
         HeapBuf uri = { 0 };
         heap_buf_init(&uri);
@@ -1398,6 +1460,24 @@ void lsp_stop(Workspace* ws, ByteSlice lang) {
     return lsp_sync_all(ws);
 }
 
+[[nodiscard]] ExecStatus lsp_restart_changed(Workspace* ws) {
+    assert(ws != nullptr);
+    uint64_t deadline = fs_monotonic_ns() + (uint64_t)LSP_SHUTDOWN_MS * NS_PER_MS;
+    for (uint32_t i = 0; i < LSP_SERVERS_MAX; i += 1U) {
+        const LspServer* srv = &ws->lsp.servers[i];
+        if (srv->state == LSP_SRV_FREE || srv->state == LSP_SRV_STOPPING) {
+            continue;
+        }
+        const LspConfig* cfg = &ws->lsp.configs[srv->config];
+        bool same = slice_eq(heap_slice(&srv->command), heap_slice(&cfg->command))
+            && slice_eq(heap_slice(&srv->settings), heap_slice(&cfg->settings));
+        if (!same) {
+            (void)begin_stop(ws, i, deadline);
+        }
+    }
+    return lsp_sync_all(ws);
+}
+
 void lsp_shutdown_all(Workspace* ws, uint32_t budget_ms) {
     assert(ws != nullptr);
     uint64_t start = fs_monotonic_ns();
@@ -1434,6 +1514,7 @@ void lsp_init(Lsp* lsp) {
     for (uint32_t i = 0; i < LSP_CONFIGS_MAX; i += 1U) {
         heap_buf_init(&lsp->configs[i].command);
         heap_buf_init(&lsp->configs[i].markers);
+        heap_buf_init(&lsp->configs[i].settings);
     }
 }
 
@@ -1447,6 +1528,7 @@ void lsp_destroy(Lsp* lsp) {
     for (uint32_t i = 0; i < LSP_CONFIGS_MAX; i += 1U) {
         heap_buf_destroy(&lsp->configs[i].command);
         heap_buf_destroy(&lsp->configs[i].markers);
+        heap_buf_destroy(&lsp->configs[i].settings);
     }
 }
 

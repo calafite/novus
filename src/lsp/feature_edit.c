@@ -17,6 +17,7 @@
 #include "lsp/json.h"
 #include "lsp/lsp.h"
 #include "lsp/mirror.h"
+#include "lsp/server.h"
 #include "lsp/ui.h"
 #include "lsp/uri.h"
 #include "selection/selection.h"
@@ -143,7 +144,9 @@ static ExecStatus doc_text(EditCtx_* ctx, EditDoc* doc, ByteSlice path, const Ls
     return st;
 }
 
-static ExecStatus gather_doc(EditCtx_* ctx, yyjson_val* uri, yyjson_val* version, yyjson_val* edits) {
+static ExecStatus gather_doc(
+    EditCtx_* ctx, yyjson_val* uri, yyjson_val* version, yyjson_val* edits
+) {
     HeapBuf path = { 0 };
     heap_buf_init(&path);
     ExecStatus st = lsp_uri_to_path(lsp_json_slice(uri), &path);
@@ -182,8 +185,10 @@ static ExecStatus gather_doc(EditCtx_* ctx, yyjson_val* uri, yyjson_val* version
     }
     uint32_t want = 0;
     if (st == STATUS_OK && version != nullptr && !yyjson_is_null(version)) {
-        const LspDoc* ld = buffer_id_is_null(doc->buffer) ? nullptr
-                                                          : &ws_buffer_const(ctx->ws, doc->buffer)->lsp;
+        const LspDoc* ld = nullptr;
+        if (!buffer_id_is_null(doc->buffer)) {
+            ld = &ws_buffer_const(ctx->ws, doc->buffer)->lsp;
+        }
         bool synced = ld != nullptr && ld->state == LSP_DOC_OPEN && ld->server == ctx->srv_idx + 1U;
         if (!lsp_json_u32(version, &want) || !synced || ld->version != want) {
             st = fail(ctx, "the edit is for another version of a document");
@@ -267,7 +272,9 @@ static ExecStatus gather_document_changes(EditCtx_* ctx, yyjson_val* array) {
             continue;
         }
         if (buffer_id_is_null(doc->buffer)) {
-            st = ws_open_file(ws, &ctx.arena, slice_from_parts(doc->path.data, doc->path.len), &doc->buffer);
+            st = ws_open_file(
+                ws, &ctx.arena, slice_from_parts(doc->path.data, doc->path.len), &doc->buffer
+            );
             if (st == STATUS_OK) {
                 out_stats->opened += 1U;
             } else if (st != STATUS_ERR_OOM) {
@@ -335,7 +342,8 @@ void lfeat_apply_edit_request(
     HeapBuf* reason
 ) {
     LfEditStats stats = { 0 };
-    ExecStatus st = lfeat_apply_workspace_edit(ws, srv_idx, lsp_json_get(params, "edit"), &stats, reason);
+    ExecStatus st =
+        lfeat_apply_workspace_edit(ws, srv_idx, lsp_json_get(params, "edit"), &stats, reason);
     *out_applied = st == STATUS_OK;
     if (st == STATUS_OK) {
         report_edit(ws, "server edit", &stats);
@@ -356,7 +364,28 @@ static bool selection_spans_text(const BufferSlot* slot, Selection sel) {
     return grapheme_next_break(slice_from_parts(bytes, take), 0) < hi - lo;
 }
 
+bool lfeat_can_format(Workspace* ws) {
+    const LspServer* srv = lsp_server_of(ws, ws_focused_view_const(ws)->buffer);
+    return srv != nullptr && ws_focused_buffer_const(ws)->lsp.state == LSP_DOC_OPEN
+        && (srv->caps & LSP_CAP_FORMATTING) != 0;
+}
+
+void lfeat_format_cancel(Workspace* ws, BufferId buffer, uint64_t id) {
+    LspServer* srv = lsp_server_of(ws, buffer);
+    LspPending pending = { 0 };
+    if (srv != nullptr && lsp_server_find_pending(srv, id, &pending)
+        && pending.kind == LSP_REQ_FORMATTING) {
+        (void)lsp_request_cancel(ws, buffer, id);
+    }
+}
+
 [[nodiscard]] ExecStatus lfeat_format(Workspace* ws) {
+    uint64_t id = 0;
+    return lfeat_format_request(ws, &id);
+}
+
+[[nodiscard]] ExecStatus lfeat_format_request(Workspace* ws, uint64_t* out_id) {
+    *out_id = 0;
     LfCtx ctx = { 0 };
     if (!lfeat_context(ws, LSP_CAP_FORMATTING, "formatting", &ctx)) {
         return STATUS_OK;
@@ -375,10 +404,16 @@ static bool selection_spans_text(const BufferSlot* slot, Selection sel) {
     if (!lfeat_begin(ws, &ctx, LSP_REQ_FORMATTING, method, 0, &req, &params)) {
         return STATUS_OK;
     }
+    const BufferSlot* fmt_slot = ws_buffer_const(ws, ctx.buffer);
     yyjson_mut_val* options = yyjson_mut_obj_add_obj(req.json.doc, params, "options");
     bool ok = options != nullptr
-        && yyjson_mut_obj_add_uint(req.json.doc, options, "tabSize", ws->options.layout.tabstop)
-        && yyjson_mut_obj_add_bool(req.json.doc, options, "insertSpaces", ws->options.expandtab);
+        && yyjson_mut_obj_add_uint(
+            req.json.doc, options, "tabSize",
+            ws_buffer_indent_width(ws, fmt_slot, ws_buffer_layout(ws, fmt_slot).tabstop)
+        )
+        && yyjson_mut_obj_add_bool(
+            req.json.doc, options, "insertSpaces", ws_buffer_expandtab(ws, fmt_slot)
+        );
     if (ok && range) {
         yyjson_mut_val* r = yyjson_mut_obj_add_obj(req.json.doc, params, "range");
         ok = r != nullptr
@@ -390,10 +425,18 @@ static bool selection_spans_text(const BufferSlot* slot, Selection sel) {
         ws_set_message(ws, "cannot build the request");
         return STATUS_OK;
     }
-    return lfeat_send(ws, &ctx, &req, nullptr, LSP_REQ_FORMATTING);
+    uint64_t sent_id = req.id;
+    ExecStatus sent = lfeat_send(ws, &ctx, &req, nullptr, LSP_REQ_FORMATTING);
+    LspPending pending = { 0 };
+    if (sent == STATUS_OK && lsp_server_find_pending(ctx.srv, sent_id, &pending)) {
+        *out_id = sent_id;
+    }
+    return sent;
 }
 
-void lfeat_on_format(Workspace* ws, uint32_t srv_idx, const LspPending* pending, yyjson_val* result) {
+void lfeat_on_format(
+    Workspace* ws, uint32_t srv_idx, const LspPending* pending, yyjson_val* result
+) {
     if (!lsp_response_current(ws, pending)) {
         ws_set_message(ws, "format discarded: the buffer changed meanwhile");
         return;
@@ -410,7 +453,8 @@ void lfeat_on_format(Workspace* ws, uint32_t srv_idx, const LspPending* pending,
     }
     TextEditList list = { 0 };
     tedit_init(&list);
-    ExecStatus st = lfeat_parse_text_edits(result, &slot->lsp.mirror, ws->lsp.servers[srv_idx].enc, &list);
+    ExecStatus st =
+        lfeat_parse_text_edits(result, &slot->lsp.mirror, ws->lsp.servers[srv_idx].enc, &list);
     if (st == STATUS_OK) {
         st = tedit_apply(ws, buffer, &list);
     }
@@ -447,7 +491,9 @@ void lfeat_on_format(Workspace* ws, uint32_t srv_idx, const LspPending* pending,
     return lfeat_send(ws, &ctx, &req, nullptr, LSP_REQ_RENAME);
 }
 
-void lfeat_on_rename(Workspace* ws, uint32_t srv_idx, const LspPending* pending, yyjson_val* result) {
+void lfeat_on_rename(
+    Workspace* ws, uint32_t srv_idx, const LspPending* pending, yyjson_val* result
+) {
     if (!lsp_response_current(ws, pending)) {
         ws_set_message(ws, "rename discarded: the buffer changed meanwhile");
         return;
@@ -514,7 +560,8 @@ static ExecStatus add_diagnostics(
             continue;
         }
         yyjson_mut_val* obj = yyjson_mut_arr_add_obj(req->json.doc, arr);
-        yyjson_mut_val* range = obj == nullptr ? nullptr : yyjson_mut_obj_add_obj(req->json.doc, obj, "range");
+        yyjson_mut_val* range =
+            obj == nullptr ? nullptr : yyjson_mut_obj_add_obj(req->json.doc, obj, "range");
         if (range == nullptr || !lfeat_add_position(req, range, "start", ctx, d->start)
             || !lfeat_add_position(req, range, "end", ctx, d->end)
             || !yyjson_mut_obj_add_uint(req->json.doc, obj, "severity", d->severity)) {
@@ -539,12 +586,15 @@ static ExecStatus add_diagnostics(
     uint64_t hi = max_u64(primary.head, primary.anchor);
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(ws, &ctx, LSP_REQ_CODE_ACTION, "textDocument/codeAction", ctx.head, &req, &params)) {
+    if (!lfeat_begin(
+            ws, &ctx, LSP_REQ_CODE_ACTION, "textDocument/codeAction", ctx.head, &req, &params
+        )) {
         return STATUS_OK;
     }
     yyjson_mut_val* range = yyjson_mut_obj_add_obj(req.json.doc, params, "range");
     yyjson_mut_val* context = yyjson_mut_obj_add_obj(req.json.doc, params, "context");
-    bool ok = range != nullptr && context != nullptr && lfeat_add_position(&req, range, "start", &ctx, lo)
+    bool ok = range != nullptr && context != nullptr
+        && lfeat_add_position(&req, range, "start", &ctx, lo)
         && lfeat_add_position(&req, range, "end", &ctx, hi)
         && add_diagnostics(&ctx, &req, context, lo, hi) == STATUS_OK;
     if (!ok) {
@@ -600,7 +650,9 @@ void lfeat_on_code_actions(
         }
         st = keep_action(acts, one);
         if (st == STATUS_OK) {
-            st = picker_list_push(&strings, &items, slice_take(title, ACTION_TITLE_MAX), slice_empty(), 0, kept);
+            st = picker_list_push(
+                &strings, &items, slice_take(title, ACTION_TITLE_MAX), slice_empty(), 0, kept
+            );
             kept += 1U;
         }
     }
@@ -655,7 +707,8 @@ static ExecStatus run_command(Workspace* ws, const LfCtx* ctx, yyjson_val* cmd) 
     LspActions* acts = &ws->lspui.actions;
     uint64_t count = acts->spans.len / (2U * sizeof(uint32_t));
     LfCtx ctx = { 0 };
-    if (!acts->valid || index >= count || !lfeat_context(ws, LSP_CAP_CODE_ACTION, "code actions", &ctx)) {
+    if (!acts->valid || index >= count
+        || !lfeat_context(ws, LSP_CAP_CODE_ACTION, "code actions", &ctx)) {
         return STATUS_OK;
     }
     if (ctx.buffer.raw != acts->buffer || ctx.doc->version != acts->doc_version) {

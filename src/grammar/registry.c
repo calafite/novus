@@ -159,6 +159,11 @@ bool grammar_name_valid(ByteSlice name) {
     return STATUS_OK;
 }
 
+void grammar_clear_rules(GrammarRegistry* reg) {
+    assert(reg != nullptr);
+    reg->rules.len = 0;
+}
+
 static bool lang_usable(const GrammarRegistry* reg, GrammarId id) {
     return langs_of(reg)[id.raw - 1U].loaded;
 }

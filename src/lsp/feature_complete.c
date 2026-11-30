@@ -125,7 +125,8 @@ static bool is_trigger(const HeapBuf* triggers, uint32_t scalar) {
     uint64_t off = 0;
     while (off < triggers->len) {
         uint64_t n = triggers->data[off];
-        if (n == len && slice_eq(slice_from_parts(triggers->data + off + 1U, n), slice_from_parts(enc, len))) {
+        ByteSlice entry = slice_from_parts(triggers->data + off + 1U, n);
+        if (n == len && slice_eq(entry, slice_from_parts(enc, len))) {
             return true;
         }
         off += n + 1U;
@@ -133,7 +134,9 @@ static bool is_trigger(const HeapBuf* triggers, uint32_t scalar) {
     return false;
 }
 
-static ExecStatus comp_store(LspCompletion* comp, ByteSlice text, bool snippet, uint32_t* off, uint32_t* len) {
+static ExecStatus comp_store(
+    LspCompletion* comp, ByteSlice text, bool snippet, uint32_t* off, uint32_t* len
+) {
     if (comp->strings.len + text.len > LSP_COMPLETION_MAX_STRING_BYTES) {
         return STATUS_ERR_OVERFLOW;
     }
@@ -161,7 +164,9 @@ typedef struct {
     uint64_t line_end;
 } CompReq;
 
-static bool range_on_request_line(const CompReq* rq, yyjson_val* range, uint64_t* out_s, uint64_t* out_e) {
+static bool range_on_request_line(
+    const CompReq* rq, yyjson_val* range, uint64_t* out_s, uint64_t* out_e
+) {
     LfRange r = { 0 };
     if (!lfeat_read_range(range, &r) || r.start.line != r.end.line
         || r.start.line >= lsp_mirror_line_count(&rq->doc->mirror)) {
@@ -198,7 +203,10 @@ static ExecStatus add_extras(
         }
         (void)rq;
         LspCompExtra extra = { .start = r.start, .end = r.end };
-        st = comp_store(comp, lsp_json_slice(lsp_json_get(e, "newText")), false, &extra.text_off, &extra.text_len);
+        st = comp_store(
+            comp, lsp_json_slice(lsp_json_get(e, "newText")), false, &extra.text_off,
+            &extra.text_len
+        );
         if (st == STATUS_OK) {
             st = heap_buf_append(&comp->extras, &extra, (uint64_t)sizeof(extra));
             item->extra_count += 1U;
@@ -207,7 +215,9 @@ static ExecStatus add_extras(
     return st;
 }
 
-static ExecStatus add_item(LspCompletion* comp, yyjson_val* in, const CompReq* rq, uint32_t word_back) {
+static ExecStatus add_item(
+    LspCompletion* comp, yyjson_val* in, const CompReq* rq, uint32_t word_back
+) {
     ByteSlice label = lsp_json_slice(lsp_json_get(in, "label"));
     if (label.len == 0) {
         return STATUS_OK;
@@ -297,7 +307,8 @@ void lfeat_on_completion(
     if (yyjson_is_arr(list)) {
         yyjson_arr_iter iter = yyjson_arr_iter_with(list);
         yyjson_val* item = nullptr;
-        while (st == STATUS_OK && comp->items.len / (uint64_t)sizeof(LspCompItem) < LSP_COMPLETION_MAX_ITEMS
+        while (st == STATUS_OK
+               && comp->items.len / (uint64_t)sizeof(LspCompItem) < LSP_COMPLETION_MAX_ITEMS
                && (item = yyjson_arr_iter_next(&iter)) != nullptr) {
             st = add_item(comp, item, &rq, cur.word_back);
         }
@@ -305,7 +316,9 @@ void lfeat_on_completion(
     if (st != STATUS_OK) {
         comp_clear(comp);
         lsp_ui_close_completion(&ws->lspui);
-        ws_set_message(ws, st == STATUS_ERR_OVERFLOW ? "completion list too large" : "out of memory");
+        ws_set_message(
+            ws, st == STATUS_ERR_OVERFLOW ? "completion list too large" : "out of memory"
+        );
         return;
     }
     comp->buffer = ed.view->buffer.raw;
@@ -331,7 +344,9 @@ static ExecStatus request_completion(Workspace* ws, uint32_t trigger_kind, uint3
     lfeat_supersede(ws, &ws->lspui.comp_req);
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(ws, &ctx, LSP_REQ_COMPLETION, "textDocument/completion", ctx.head, &req, &params)) {
+    if (!lfeat_begin(
+            ws, &ctx, LSP_REQ_COMPLETION, "textDocument/completion", ctx.head, &req, &params
+        )) {
         return STATUS_OK;
     }
     yyjson_mut_val* context = yyjson_mut_obj_add_obj(req.json.doc, params, "context");
@@ -340,7 +355,9 @@ static ExecStatus request_completion(Workspace* ws, uint32_t trigger_kind, uint3
     if (ok && trigger_kind == TRIGGER_KIND_CHARACTER) {
         uint8_t enc[4];
         uint8_t len = utf8_encode(scalar, enc);
-        ok = lsp_json_obj_add_str(&req.json, context, "triggerCharacter", slice_from_parts(enc, len))
+        ok = lsp_json_obj_add_str(
+                 &req.json, context, "triggerCharacter", slice_from_parts(enc, len)
+             )
             == STATUS_OK;
     }
     if (!ok) {
@@ -374,7 +391,9 @@ static uint32_t utf8_from_utf16_off(ByteSlice text, uint32_t units) {
     return u32_from_u64(pos);
 }
 
-static void sig_highlight(LspSignature* sig, yyjson_val* label_obj, yyjson_val* param, ByteSlice label) {
+static void sig_highlight(
+    LspSignature* sig, yyjson_val* label_obj, yyjson_val* param, ByteSlice label
+) {
     yyjson_val* pl = lsp_json_get(param, "label");
     sig->hl_start = 0;
     sig->hl_end = 0;
@@ -421,7 +440,8 @@ void lfeat_on_signature(
         active = 0;
     }
     yyjson_val* one = yyjson_arr_get(sigs, active);
-    ByteSlice label = slice_take(lsp_json_slice(lsp_json_get(one, "label")), LSP_SIGNATURE_MAX_BYTES);
+    ByteSlice label =
+        slice_take(lsp_json_slice(lsp_json_get(one, "label")), LSP_SIGNATURE_MAX_BYTES);
     uint32_t param_idx = 0;
     if (!lsp_json_u32(lsp_json_get(one, "activeParameter"), &param_idx)
         && !lsp_json_u32(lsp_json_get(result, "activeParameter"), &param_idx)) {
@@ -449,7 +469,9 @@ void lfeat_on_signature(
     lfeat_supersede(ws, &ws->lspui.sig_req);
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(ws, &ctx, LSP_REQ_SIGNATURE, "textDocument/signatureHelp", ctx.head, &req, &params)) {
+    if (!lfeat_begin(
+            ws, &ctx, LSP_REQ_SIGNATURE, "textDocument/signatureHelp", ctx.head, &req, &params
+        )) {
         return STATUS_OK;
     }
     if (!lfeat_add_position(&req, params, "position", &ctx, ctx.head)) {

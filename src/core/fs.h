@@ -82,6 +82,7 @@ uint64_t fs_monotonic_ns(void);
 bool fs_is_euid_root(void);
 [[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, HeapBuf* out_data);
 [[nodiscard]] ExecStatus fs_default_rc_path(HeapBuf* out_path);
+[[nodiscard]] ExecStatus fs_default_languages_path(HeapBuf* out_path);
 
 /* The directory of the rc file, with a trailing slash, from XDG_CONFIG_HOME or HOME. */
 [[nodiscard]] ExecStatus fs_config_dir(HeapBuf* out_dir);

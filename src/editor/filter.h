@@ -39,6 +39,15 @@ static_assert(3U * FILTER_JOBS_MAX <= PROC_POLL_MAX - 2U);
 /* Starts a batch over the focused view's selections. */
 [[nodiscard]] ExecStatus filter_start(Workspace* ws, FilterKind kind, ByteSlice command);
 
+/*
+ * Formats the whole focused buffer through `/bin/sh -c command`: the text goes to stdin and
+ * stdout replaces it, as the smallest edit that changes it, when the child exits with zero and
+ * the buffer did not change meanwhile. *out_started is false (with STATUS_OK) when nothing was
+ * started: no command, a filter already running, an empty buffer or an open insert group.
+ * config_format_done reports the end of the run.
+ */
+[[nodiscard]] ExecStatus filter_start_format(Workspace* ws, ByteSlice command, bool* out_started);
+
 /* Kills and reaps every child and discards the batch. */
 void filter_cancel(Workspace* ws);
 void filter_cancel_buffer(Workspace* ws, BufferId buffer);

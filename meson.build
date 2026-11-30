@@ -70,6 +70,22 @@ else
     grammar_sources += ['src/grammar/stub.c']
 endif
 
+toml_feature = get_option('languages_toml')
+toml_sub = subproject('tomlc17', required: toml_feature)
+toml_dep = toml_sub.found() ? toml_sub.get_variable('tomlc17_dep') : dependency('', required: false)
+
+config_sources = [
+    'src/config/toml_doc.c',
+    'src/config/langconf.c',
+    'src/config/config.c',
+    'src/config/format.c',
+]
+if toml_dep.found()
+    config_sources += ['src/config/toml_lib.c']
+else
+    config_sources += ['src/config/toml_stub.c']
+endif
+
 lsp_feature = get_option('lsp')
 yy_sub = subproject('yyjson', required: lsp_feature)
 yy_dep = yy_sub.found() ? yy_sub.get_variable('yyjson_dep') : dependency('', required: false)
@@ -170,19 +186,22 @@ novus_core = static_library(
         'src/editor/picker.c',
         'src/editor/render.c',
         'src/editor/app.c',
-    ] + grammar_sources + lsp_sources,
+    ] + grammar_sources + lsp_sources + config_sources,
     include_directories: inc_src,
-    dependencies: [ts_dep, yy_dep, dl_dep],
+    dependencies: [ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
-novus_core_dep = declare_dependency(link_with: novus_core, dependencies: [ts_dep, yy_dep, dl_dep])
+novus_core_dep = declare_dependency(
+    link_with: novus_core,
+    dependencies: [ts_dep, yy_dep, toml_dep, dl_dep],
+)
 
 novus_exe = executable(
     'novus',
     ['src/main.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [ts_dep, yy_dep, dl_dep],
+    dependencies: [ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
 test_core = executable(

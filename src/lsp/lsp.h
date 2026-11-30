@@ -113,6 +113,7 @@ typedef struct {
     HeapBuf root;
     HeapBuf command;
     HeapBuf name;
+    HeapBuf settings;
     Proc proc;
     PageList in;
     uint64_t in_off;
@@ -143,12 +144,20 @@ typedef struct {
     uint8_t lang[GRAMMAR_NAME_MAX];
     HeapBuf command;
     HeapBuf markers;
+    HeapBuf settings;
     uint64_t last_start_ns;
 } LspConfig;
 
+/*
+ * settings is the JSON text of a language's server configuration (empty for none): it is sent
+ * as initializationOptions and answers workspace/configuration. A server keeps the copy it was
+ * started with. While defer_sync is set, configuration changes do not bind or unbind buffers;
+ * the party that set it syncs once when done.
+ */
 typedef struct {
     LspConfig configs[LSP_CONFIGS_MAX];
     LspServer servers[LSP_SERVERS_MAX];
+    bool defer_sync;
 } Lsp;
 
 void lsp_init(Lsp* lsp);

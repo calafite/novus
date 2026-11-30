@@ -5,6 +5,7 @@
 #include "core/pages.h"
 #include "core/proc.h"
 #include "core/slice.h"
+#include "config/config.h"
 #include "core/types.h"
 #include "editor/edit_ops.h"
 #include "editor/editor.h"
@@ -58,7 +59,11 @@ static void target_release(FilterTarget* target) {
     heap_buf_destroy(&target->err);
 }
 
-static void reset_batch(FilterBatch* batch) {
+static void reset_batch(Workspace* ws) {
+    FilterBatch* batch = &ws->filter;
+    bool was_format = batch->kind == FILTER_FORMAT;
+    uint32_t format_buffer = batch->buffer.raw;
+    bool format_ok = batch->format_ok;
     uint64_t count = target_count(batch);
     for (uint64_t i = 0; i < count; i += 1U) {
         target_release(target_at(batch, i));
@@ -75,6 +80,12 @@ static void reset_batch(FilterBatch* batch) {
     batch->dropped = 0;
     batch->out_bytes = 0;
     batch->primary = 0;
+    batch->stale = false;
+    batch->format_ok = false;
+    batch->kind = FILTER_PIPE;
+    if (was_format) {
+        config_format_done(ws, format_buffer, format_ok);
+    }
 }
 
 void filter_cancel(Workspace* ws) {
@@ -84,7 +95,7 @@ void filter_cancel(Workspace* ws) {
     for (uint64_t i = 0; i < count; i += 1U) {
         proc_signal_term(&target_at(batch, i)->proc);
     }
-    reset_batch(batch);
+    reset_batch(ws);
 }
 
 void filter_cancel_buffer(Workspace* ws, BufferId buffer) {
@@ -370,6 +381,7 @@ static ExecStatus byte_range_snapshot(
 static SelEditKind edit_kind_for(FilterKind kind) {
     switch (kind) {
     case FILTER_PIPE:
+    case FILTER_FORMAT:
         return SEL_EDIT_REPLACE;
     case FILTER_INSERT_OUTPUT:
         return SEL_EDIT_INSERT_BEFORE;
@@ -485,6 +497,9 @@ static void publish_result(Workspace* ws, FilterKind kind, uint64_t applied, uin
     case FILTER_APPEND_OUTPUT:
         msgbuf_append(&msg, slice_from_cstr("appended output at "));
         break;
+    case FILTER_FORMAT:
+        msgbuf_append(&msg, slice_from_cstr("formatted "));
+        break;
     }
     msgbuf_append_u64(&msg, applied);
     msgbuf_append(&msg, slice_from_cstr(applied == 1U ? " selection" : " selections"));
@@ -529,6 +544,65 @@ static ExecStatus apply_plan(Workspace* ws, ApplyPlan* plan, ViewId view_id, boo
     return st;
 }
 
+static bool is_continuation(uint8_t byte) {
+    return (byte & 0xC0U) == 0x80U;
+}
+
+static ExecStatus apply_format(Workspace* ws, ViewId view_id) {
+    FilterBatch* batch = &ws->filter;
+    if (batch->stale) {
+        ws_set_message(ws, "format discarded: the buffer changed meanwhile");
+        return STATUS_OK;
+    }
+    ApplyPlan plan;
+    plan_init(&plan);
+    FilterTarget* target = target_at(batch, 0);
+    ExecStatus st = page_list_flatten(&target->out, &plan.text);
+    const uint8_t* old = batch->input.data;
+    uint64_t old_len = batch->input.len;
+    const uint8_t* fresh = plan.text.data;
+    uint64_t new_len = plan.text.len;
+    uint64_t limit = min_u64(old_len, new_len);
+    uint64_t prefix = 0;
+    while (st == STATUS_OK && prefix < limit && old[prefix] == fresh[prefix]) {
+        prefix += 1U;
+    }
+    while (prefix > 0 && prefix < old_len && is_continuation(old[prefix])) {
+        prefix -= 1U;
+    }
+    uint64_t suffix = 0;
+    while (st == STATUS_OK && suffix < limit - prefix
+           && old[old_len - 1U - suffix] == fresh[new_len - 1U - suffix]) {
+        suffix += 1U;
+    }
+    while (suffix > 0 && is_continuation(old[old_len - suffix])) {
+        suffix -= 1U;
+    }
+    if (st == STATUS_OK && prefix == old_len && old_len == new_len) {
+        batch->format_ok = true;
+        ws_set_message(ws, "already formatted");
+    } else if (st == STATUS_OK) {
+        ByteSlice middle = slice_sub(
+            slice_from_parts(fresh, new_len), prefix, new_len - suffix
+        );
+        st = sel_set_push(&plan.edits, sel_from_range(prefix, old_len - suffix, true));
+        if (st == STATUS_OK) {
+            st = heap_buf_append(&plan.slices, &middle, (uint64_t)sizeof(middle));
+        }
+        plan.kept = 1;
+        plan.primary = 0;
+        if (st == STATUS_OK) {
+            st = apply_plan(ws, &plan, view_id, false);
+        }
+        if (st == STATUS_OK) {
+            batch->format_ok = true;
+            ws_set_message(ws, "formatted");
+        }
+    }
+    plan_destroy(&plan);
+    return st;
+}
+
 static ExecStatus try_apply(Workspace* ws) {
     FilterBatch* batch = &ws->filter;
     assert(batch->phase == FILTER_READY);
@@ -544,6 +618,11 @@ static ExecStatus try_apply(Workspace* ws) {
         return STATUS_OK;
     }
     batch->phase = FILTER_IDLE;
+    if (kind == FILTER_FORMAT) {
+        ExecStatus fst = apply_format(ws, view_id);
+        reset_batch(ws);
+        return fst;
+    }
     uint64_t dropped = batch->dropped;
     ApplyPlan plan;
     plan_init(&plan);
@@ -557,7 +636,7 @@ static ExecStatus try_apply(Workspace* ws) {
         }
     }
     plan_destroy(&plan);
-    reset_batch(batch);
+    reset_batch(ws);
     return st;
 }
 
@@ -711,7 +790,7 @@ int32_t editor_poll_timeout_ms(const Workspace* ws) {
     }
     if (st != STATUS_OK) {
         batch->targets.len = 0;
-        reset_batch(batch);
+        reset_batch(ws);
         return st;
     }
     const Selection* items = sel_set_items(&view->sel);
@@ -722,10 +801,54 @@ int32_t editor_poll_timeout_ms(const Workspace* ws) {
         st = byte_range_snapshot(&slot->buf, &view->sel, &batch->input, batch);
     }
     if (st != STATUS_OK) {
-        reset_batch(batch);
+        reset_batch(ws);
         return st;
     }
     batch->phase = FILTER_RUNNING;
+    bool changed = false;
+    st = advance(ws, &changed);
+    if (st != STATUS_OK) {
+        filter_cancel(ws);
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus filter_start_format(Workspace* ws, ByteSlice command, bool* out_started) {
+    assert(ws != nullptr);
+    assert(out_started != nullptr);
+    FilterBatch* batch = &ws->filter;
+    *out_started = false;
+    if (command.len == 0 || batch->phase != FILTER_IDLE) {
+        return STATUS_OK;
+    }
+    BufferSlot* slot = ws_focused_buffer(ws);
+    uint64_t total = buffer_total_bytes(&slot->buf);
+    if (total == 0 || slot->group_open) {
+        return STATUS_OK;
+    }
+    batch->kind = FILTER_FORMAT;
+    batch->buffer = ws_focused_view_const(ws)->buffer;
+    batch->view = ws->focus;
+    ExecStatus st = heap_buf_append(&batch->command, command.ptr, command.len);
+    if (st == STATUS_OK) {
+        st = heap_buf_resize(&batch->targets, (uint64_t)sizeof(FilterTarget));
+    }
+    if (st == STATUS_OK) {
+        target_init(target_at(batch, 0), 0, total);
+        target_at(batch, 0)->input_len = total;
+        st = heap_buf_resize(&batch->input, total);
+    }
+    if (st == STATUS_OK) {
+        st = buffer_read(&slot->buf, 0, total, batch->input.data);
+    }
+    if (st != STATUS_OK) {
+        batch->targets.len = 0;
+        batch->kind = FILTER_PIPE;
+        reset_batch(ws);
+        return st;
+    }
+    batch->phase = FILTER_RUNNING;
+    *out_started = true;
     bool changed = false;
     st = advance(ws, &changed);
     if (st != STATUS_OK) {
@@ -790,6 +913,7 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
 
 static ExecStatus remap_with(Workspace* ws, const PosMap* map) {
     FilterBatch* batch = &ws->filter;
+    batch->stale = true;
     const Buffer* buf = &ws_buffer_const(ws, batch->buffer)->buf;
     uint64_t total = buffer_total_bytes(buf);
     uint64_t count = target_count(batch);

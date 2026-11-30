@@ -1,5 +1,6 @@
 #include "lsp/feature.h"
 
+#include "config/config.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -148,7 +149,9 @@ bool lfeat_add_position(
     }
     yyjson_mut_val* td = yyjson_mut_obj_add_obj(req->json.doc, *out_params, "textDocument");
     if (td == nullptr
-        || lsp_json_obj_add_str(&req->json, td, "uri", slice_from_parts(ctx->doc->uri.data, ctx->doc->uri.len))
+        || lsp_json_obj_add_str(
+               &req->json, td, "uri", slice_from_parts(ctx->doc->uri.data, ctx->doc->uri.len)
+           )
             != STATUS_OK) {
         lsp_request_abort(ws, req);
         ws_set_message(ws, "out of memory");
@@ -211,7 +214,7 @@ static void clear_slot(LspInflight* slot, const LspPending* pending) {
     }
 }
 
-void lfeat_on_response(
+static bool dispatch_response(
     Workspace* ws,
     uint32_t srv_idx,
     const LspPending* pending,
@@ -227,7 +230,7 @@ void lfeat_on_response(
         if (pending->kind != LSP_REQ_COMPLETION && pending->kind != LSP_REQ_SIGNATURE) {
             lfeat_report_error(ws, srv_idx, error);
         }
-        return;
+        return false;
     }
     yyjson_val* result = lsp_json_get(root, "result");
     switch (pending->kind) {
@@ -263,6 +266,19 @@ void lfeat_on_response(
     case LSP_REQ_EXECUTE_COMMAND:
         break;
     }
+    return true;
+}
+
+void lfeat_on_response(
+    Workspace* ws,
+    uint32_t srv_idx,
+    const LspPending* pending,
+    yyjson_val* root
+) {
+    bool ok = dispatch_response(ws, srv_idx, pending, root);
+    if (pending->kind == LSP_REQ_FORMATTING) {
+        config_format_lsp_done(ws, pending->buffer, ok);
+    }
 }
 
 void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
@@ -277,6 +293,12 @@ void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
     }
     lsp_ui_close_completion(ui);
     lsp_ui_close_signature(ui);
+    const FormatSave* save = &ws->fmtsave;
+    BufferId waiting = { .raw = save->buffer };
+    if (save->phase == FMTSAVE_WAITING && save->lsp_route && slab_is_live(&ws->buffers, waiting.raw)
+        && ws_buffer_const(ws, waiting)->lsp.server == srv_idx + 1U) {
+        config_format_lsp_done(ws, save->buffer, false);
+    }
 }
 
 static ExecStatus append_char(HeapBuf* out, uint8_t ch) {
@@ -343,7 +365,9 @@ static ExecStatus build_hover_text(yyjson_val* contents, HeapBuf* out) {
     return st;
 }
 
-void lfeat_on_hover(Workspace* ws, uint32_t srv_idx, const LspPending* pending, yyjson_val* result) {
+void lfeat_on_hover(
+    Workspace* ws, uint32_t srv_idx, const LspPending* pending, yyjson_val* result
+) {
     if (!lfeat_answer_in_place(ws, pending)) {
         return;
     }

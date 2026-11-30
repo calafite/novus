@@ -536,12 +536,13 @@ static ExecStatus collect_line_edits(
     EditCtx* ed,
     bool dedent,
     uint32_t count,
-    SelectionSet* edits
+    SelectionSet* edits,
+    HeapBuf* overshoot
 ) {
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
     uint32_t tabstop = ed->view->cfg.tabstop;
-    uint64_t allowed = (uint64_t)count * tabstop;
+    uint64_t allowed = (uint64_t)count * ws_buffer_indent_width(ed->ws, ed->slot, tabstop);
     const Selection* items = sel_set_items(&ed->view->sel);
     uint64_t total = sel_set_count(&ed->view->sel);
     uint64_t next_line = 0;
@@ -563,9 +564,17 @@ static ExecStatus collect_line_edits(
                 uint64_t col = 0;
                 uint64_t pos = line.start;
                 uint8_t byte = 0;
+                uint8_t over = 0;
                 while (pos < line.content_end && scan_byte(&scan, pos, &byte)) {
                     uint64_t advance = byte == ' ' ? 1U : tabstop - (col % tabstop);
-                    if ((byte != ' ' && byte != '\t') || col + advance > allowed) {
+                    if (byte != ' ' && byte != '\t') {
+                        break;
+                    }
+                    if (col + advance > allowed) {
+                        if (byte == '\t' && col < allowed) {
+                            over = u8_from_u64(col + advance - allowed);
+                            pos += 1U;
+                        }
                         break;
                     }
                     col += advance;
@@ -573,6 +582,9 @@ static ExecStatus collect_line_edits(
                 }
                 if (pos > line.start) {
                     st = sel_set_push(edits, sel_from_range(line.start, pos, true));
+                    if (st == STATUS_OK) {
+                        st = heap_buf_append(overshoot, &over, 1);
+                    }
                 }
             }
             if (st != STATUS_OK) {
@@ -587,20 +599,49 @@ static ExecStatus collect_line_edits(
 [[nodiscard]] ExecStatus cmd_indent(EditCtx* ed, bool dedent, uint32_t count, Arena* frame) {
     count = max_u32(count, 1U);
     SelectionSet edits = { 0 };
+    HeapBuf overshoot = { 0 };
     sel_set_init(&edits);
-    ExecStatus st = collect_line_edits(ed, dedent, count, &edits);
+    heap_buf_init(&overshoot);
+    ExecStatus st = collect_line_edits(ed, dedent, count, &edits, &overshoot);
     if (st == STATUS_OK && sel_set_count(&edits) == 0) {
         sel_set_destroy(&edits);
+        heap_buf_destroy(&overshoot);
         return STATUS_OK;
     }
     ByteSlice text = slice_empty();
+    ByteSlice* dedent_texts = nullptr;
+    uint64_t dedent_count = 0;
+    if (st == STATUS_OK && dedent) {
+        dedent_count = sel_set_count(&edits);
+        bool any = false;
+        for (uint64_t i = 0; i < dedent_count; i += 1U) {
+            any = any || overshoot.data[i] > 0;
+        }
+        void* raw_texts = nullptr;
+        void* raw_spaces = nullptr;
+        if (any) {
+            st = arena_alloc(frame, dedent_count * (uint64_t)sizeof(ByteSlice), 8, &raw_texts);
+        }
+        if (any && st == STATUS_OK) {
+            st = arena_alloc(frame, 256, 1, &raw_spaces);
+        }
+        if (any && st == STATUS_OK) {
+            core_memset(raw_spaces, ' ', 256);
+            dedent_texts = raw_texts;
+            for (uint64_t i = 0; i < dedent_count; i += 1U) {
+                dedent_texts[i] = slice_from_parts(raw_spaces, overshoot.data[i]);
+            }
+        }
+    }
     if (st == STATUS_OK && !dedent) {
-        uint64_t unit = ed->ws->options.expandtab ? ed->view->cfg.tabstop : 1U;
+        bool expand = ws_buffer_expandtab(ed->ws, ed->slot);
+        uint32_t tabstop = ed->view->cfg.tabstop;
+        uint64_t unit = expand ? ws_buffer_indent_width(ed->ws, ed->slot, tabstop) : 1U;
         uint64_t len = min_u64(unit * count, INDENT_TEXT_CAP);
         void* raw = nullptr;
         st = arena_alloc(frame, len, 1, &raw);
         if (st == STATUS_OK) {
-            core_memset(raw, ed->ws->options.expandtab ? 0x20U : 0x09U, len);
+            core_memset(raw, expand ? 0x20U : 0x09U, len);
             text = slice_from_parts(raw, len);
         }
     }
@@ -610,12 +651,18 @@ static ExecStatus collect_line_edits(
     if (st == STATUS_OK) {
         SelEditSpec spec = dedent ? (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }
                                   : (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP };
-        st = ed_sweep_other(ed, &edits, spec, &text, dedent ? 0U : 1U);
+        if (dedent) {
+            uint64_t n = dedent_texts != nullptr ? dedent_count : 0U;
+            st = ed_sweep_other(ed, &edits, spec, dedent_texts, n);
+        } else {
+            st = ed_sweep_other(ed, &edits, spec, &text, 1U);
+        }
     }
     if (st == STATUS_OK) {
         st = ed_changes_finish(ed, true, ASSOC_AFTER);
     }
     sel_set_destroy(&edits);
+    heap_buf_destroy(&overshoot);
     if (st == STATUS_OK) {
         st = cells_for_empty(ed);
     }

@@ -1,5 +1,6 @@
 #include "editor/app.h"
 
+#include "config/config.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -103,6 +104,7 @@ static int32_t poll_timeout_ms(const App* app) {
     }
     uint64_t now = fs_monotonic_ns();
     filter_ms = earliest_timeout(filter_ms, lsp_poll_timeout_ms(&app->ws));
+    filter_ms = earliest_timeout(filter_ms, config_format_timeout_ms(&app->ws, now));
     int32_t idle_ms = earliest_timeout(editor_idle_timeout_ms(&app->ws, now), filter_ms);
     if (app->esc_deadline_ns == 0) {
         return idle_ms;
@@ -185,6 +187,10 @@ static ExecStatus event_loop(App* app) {
                 break;
             }
         }
+        if (st == STATUS_OK && app->ws.fmtsave.phase != FMTSAVE_IDLE) {
+            st = config_format_service(&app->ws, &app->frame, fs_monotonic_ns());
+            needs_render = needs_render || app->ws.fmtsave.phase == FMTSAVE_IDLE;
+        }
         if ((flags & TTY_POLL_RESIZED) != 0) {
             st = apply_resize(app);
             needs_render = true;
@@ -228,6 +234,7 @@ static ExecStatus event_loop(App* app) {
     const ByteSlice* paths,
     uint32_t count,
     ByteSlice rc_path,
+    ByteSlice languages_path,
     bool skip_rc
 ) {
     ByteSlice first = count > 0 ? paths[0] : slice_empty();
@@ -251,7 +258,7 @@ static ExecStatus event_loop(App* app) {
     editor_ready = true;
     arena_reset(&app.frame);
 
-    st = ex_load_rc(&app.ws, &app.frame, rc_path, skip_rc);
+    st = config_load(&app.ws, &app.frame, languages_path, rc_path, skip_rc);
     if (st == STATUS_ERR_OOM
         || (rc_path.len > 0 && (st == STATUS_ERR_NOT_FOUND || st == STATUS_ERR_IO))) {
         goto cleanup;
@@ -303,5 +310,5 @@ cleanup:
 }
 
 [[nodiscard]] ExecStatus app_run(const ByteSlice* paths, uint32_t count) {
-    return app_run_with_config(paths, count, slice_empty(), false);
+    return app_run_with_config(paths, count, slice_empty(), slice_empty(), false);
 }

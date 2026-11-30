@@ -37,6 +37,22 @@ constexpr uint32_t LSP_CONFIG_NONE = UINT32_MAX;
 uint32_t lsp_config_find(const Lsp* lsp, ByteSlice lang);
 
 /*
+ * Sets the server configuration of a language as JSON text (it must be one JSON value): sent as
+ * initializationOptions and answered to workspace/configuration requests by section path. It
+ * binds no buffer; running servers keep what they started with.
+ */
+[[nodiscard]] ExecStatus lsp_set_settings(Workspace* ws, ByteSlice lang, ByteSlice json);
+
+/* Forgets every configured command, root marker and setting, keeping the running servers. */
+void lsp_clear_configs(Workspace* ws);
+
+/*
+ * Stops the running servers whose command or settings differ from the configuration and binds
+ * buffers again, which starts a fresh server where one is still configured.
+ */
+[[nodiscard]] ExecStatus lsp_restart_changed(Workspace* ws);
+
+/*
  * The name a buffer's language server is configured under: a user language's name, else the
  * name of the built-in lexer; false for plain text and unsaved buffers.
  */

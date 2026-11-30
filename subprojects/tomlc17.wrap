@@ -1,0 +1,9 @@
+[wrap-file]
+directory = tomlc17-R261116
+source_url = https://github.com/cktan/tomlc17/archive/refs/tags/R261116.tar.gz
+source_filename = tomlc17-R261116.tar.gz
+source_hash = 0a9fd8636cf79a08a01e75cb04a1a62b7e0e689576c2407cc1d571e92df7df4b
+patch_directory = tomlc17
+
+[provide]
+dependency_names = tomlc17

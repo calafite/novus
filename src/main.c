@@ -1,3 +1,4 @@
+#include "config/toml_doc.h"
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/tty.h"
@@ -39,6 +40,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     grammar_runtime_init();
+    toml_runtime_init();
     uint32_t max_paths = argc > 1 ? (uint32_t)(argc - 1) : 0U;
     uint64_t bytes = (uint64_t)max_paths * (uint64_t)sizeof(ByteSlice);
     Arena args = { 0 };
@@ -52,6 +54,7 @@ int main(int argc, char** argv) {
     ByteSlice* paths = raw;
     uint32_t path_count = 0;
     ByteSlice rc_path = slice_empty();
+    ByteSlice languages_path = slice_empty();
     bool skip_rc = false;
     bool end_of_flags = false;
     for (int i = 1; i < argc; i += 1) {
@@ -75,10 +78,20 @@ int main(int argc, char** argv) {
             }
             continue;
         }
+        if (!end_of_flags && (strcmp(argv[i], "-L") == 0 || strcmp(argv[i], "--languages") == 0)) {
+            if (i + 1 >= argc) {
+                arena_destroy(&args);
+                fputs("novus: -L requires an argument\n", stderr);
+                return 1;
+            }
+            i += 1;
+            languages_path = slice_from_cstr(argv[i]);
+            continue;
+        }
         paths[path_count] = slice_from_cstr(argv[i]);
         path_count += 1U;
     }
-    ExecStatus st = app_run_with_config(paths, path_count, rc_path, skip_rc);
+    ExecStatus st = app_run_with_config(paths, path_count, rc_path, languages_path, skip_rc);
     arena_destroy(&args);
     if (st != STATUS_OK) {
         fprintf(stderr, "novus: %s\n", status_text(st));

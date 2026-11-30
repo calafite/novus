@@ -50,6 +50,22 @@ uint32_t lsp_config_find(const Lsp* lsp, ByteSlice lang) {
     return LSP_CONFIG_NONE;
 }
 
+[[nodiscard]] ExecStatus lsp_set_settings(Workspace* ws, ByteSlice lang, ByteSlice json) {
+    (void)ws;
+    (void)lang;
+    (void)json;
+    return STATUS_OK;
+}
+
+void lsp_clear_configs(Workspace* ws) {
+    (void)ws;
+}
+
+[[nodiscard]] ExecStatus lsp_restart_changed(Workspace* ws) {
+    (void)ws;
+    return STATUS_OK;
+}
+
 bool lsp_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_lang) {
     (void)ws;
     (void)slot;
@@ -183,6 +199,23 @@ void lsp_shutdown_all(Workspace* ws, uint32_t budget_ms) {
 [[nodiscard]] ExecStatus lfeat_format(Workspace* ws) {
     ws_set_message(ws, "lsp support not built");
     return STATUS_OK;
+}
+
+bool lfeat_can_format(Workspace* ws) {
+    (void)ws;
+    return false;
+}
+
+[[nodiscard]] ExecStatus lfeat_format_request(Workspace* ws, uint64_t* out_id) {
+    *out_id = 0;
+    ws_set_message(ws, "lsp support not built");
+    return STATUS_OK;
+}
+
+void lfeat_format_cancel(Workspace* ws, BufferId buffer, uint64_t id) {
+    (void)ws;
+    (void)buffer;
+    (void)id;
 }
 
 [[nodiscard]] ExecStatus lfeat_rename(Workspace* ws, ByteSlice new_name) {
