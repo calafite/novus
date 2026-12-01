@@ -525,6 +525,13 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     if (st != STATUS_OK) {
         return st;
     }
+    for (uint32_t i = 1; i < ws->buffers.bump_end; i += 1U) {
+        if (i != idx && slab_is_live(&ws->buffers, i)) {
+            BufferSlot* moved = slot_at(ws, (BufferId){ .raw = i });
+            moved->buf.pieces.orig = &moved->buf.orig;
+            moved->buf.pieces.add = &moved->buf.add;
+        }
+    }
     BufferSlot* slot = slot_at(ws, (BufferId){ .raw = idx });
     heap_buf_init(&slot->real_path);
     syntax_cache_init(&slot->syntax, LEXER_PLAIN);
