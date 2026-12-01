@@ -1,0 +1,819 @@
+#include "buffer/buffer.h"
+#include "config/config.h"
+#include "config/langconf.h"
+#include "config/toml_doc.h"
+#include "core/arena.h"
+#include "core/fs.h"
+#include "core/mem.h"
+#include "core/proc.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/editor.h"
+#include "editor/ex.h"
+#include "editor/filter.h"
+#include "editor/keymap.h"
+#include "editor/workspace.h"
+#include "grammar/grammar.h"
+#include "lsp/host.h"
+#include "lsp/lsp.h"
+#include "selection/selection.h"
+#include "editor_test_util.h"
+#include "test_harness.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+constexpr uint64_t GUARD_NS = 15ULL * 1000000000ULL;
+constexpr int32_t PUMP_MS = 10;
+constexpr uint32_t POLL_CAP = LSP_POLL_CAP + 3U * FILTER_JOBS_MAX;
+
+static char g_fake_path[1024];
+
+typedef struct {
+    Fx fx;
+    char dir[256];
+    char toml[300];
+    char rc[300];
+    char log[300];
+    char doc[300];
+    char ctl[300];
+} T;
+
+static void write_file(const char* path, const char* text) {
+    FILE* f = fopen(path, "wb");
+    TEST_ASSERT(f != nullptr);
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+}
+
+static void read_file(const char* path, HeapBuf* out) {
+    heap_buf_init(out);
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) {
+        return;
+    }
+    uint8_t chunk[4096];
+    size_t n = 0;
+    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+        TEST_ASSERT(heap_buf_append(out, chunk, n) == STATUS_OK);
+    }
+    fclose(f);
+}
+
+static bool file_is(const char* path, const char* expect) {
+    HeapBuf data = {0};
+    read_file(path, &data);
+    bool same = slice_eq(slice_from_parts(data.data, data.len), slice_from_cstr(expect));
+    heap_buf_destroy(&data);
+    return same;
+}
+
+static uint64_t count_sub(const char* path, const char* needle) {
+    HeapBuf data = {0};
+    read_file(path, &data);
+    uint64_t found = 0;
+    uint64_t n = strlen(needle);
+    for (uint64_t i = 0; i + n <= data.len; i += 1U) {
+        if (memcmp(data.data + i, needle, n) == 0) {
+            found += 1U;
+        }
+    }
+    heap_buf_destroy(&data);
+    return found;
+}
+
+static bool message_has(const T* t, const char* needle) {
+    ByteSlice msg = slice_from_parts(t->fx.ws.message, t->fx.ws.message_len);
+    ByteSlice want = slice_from_cstr(needle);
+    for (uint64_t i = 0; i + want.len <= msg.len; i += 1U) {
+        if (slice_eq(slice_sub(msg, i, i + want.len), want)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void pump(T* t) {
+    PollEntry fds[POLL_CAP];
+    uint32_t editor_count = editor_poll_fds(&t->fx.ws, fds, POLL_CAP);
+    uint32_t count = editor_count;
+    count += lsp_poll_fds(&t->fx.ws, fds + count, POLL_CAP - count);
+    int32_t timeout = PUMP_MS;
+    int32_t fmt = config_format_timeout_ms(&t->fx.ws, fs_monotonic_ns());
+    if (fmt >= 0 && fmt < timeout) {
+        timeout = fmt;
+    }
+    bool expired = false;
+    TEST_ASSERT(poll_wait(fds, count, timeout, &expired) == STATUS_OK);
+    bool changed = false;
+    TEST_ASSERT(editor_handle_poll(&t->fx.ws, fds, editor_count, &changed) == STATUS_OK);
+    TEST_ASSERT(lsp_handle_poll(&t->fx.ws, &changed) == STATUS_OK);
+    arena_reset(&t->fx.frame);
+    TEST_ASSERT(config_format_service(&t->fx.ws, &t->fx.frame, fs_monotonic_ns()) == STATUS_OK);
+}
+
+#define WAIT_UNTIL(t, cond)                                                                        \
+    do {                                                                                           \
+        uint64_t wait_start_ = fs_monotonic_ns();                                                  \
+        while (!(cond)) {                                                                          \
+            if (fs_monotonic_ns() - wait_start_ >= GUARD_NS) {                                     \
+                fprintf(                                                                           \
+                    stderr,                                                                        \
+                    "message: %.*s\n",                                                             \
+                    (int)(t)->fx.ws.message_len,                                                   \
+                    (const char*)(t)->fx.ws.message                                                \
+                );                                                                                 \
+                test_fail_at(__FILE__, (uint32_t)__LINE__, "timed out: " #cond);                   \
+            }                                                                                      \
+            pump(t);                                                                               \
+        }                                                                                          \
+    } while (0)
+
+static ExecStatus ex(T* t, const char* line) {
+    arena_reset(&t->fx.frame);
+    return ex_exec_line(&t->fx.ws, &t->fx.frame, slice_from_cstr(line));
+}
+
+static void exf(T* t, const char* fmt, const char* a) {
+    char line[2048];
+    int32_t n = snprintf(line, sizeof(line), fmt, a);
+    TEST_ASSERT(n > 0 && (size_t)n < sizeof(line));
+    TEST_ASSERT(ex(t, line) == STATUS_OK);
+}
+
+static void path_in(T* t, char* out, size_t cap, const char* name) {
+    int32_t n = snprintf(out, cap, "%s/%s", t->dir, name);
+    TEST_ASSERT(n > 0 && (size_t)n < cap);
+}
+
+static ExecStatus load(T* t, bool skip) {
+    arena_reset(&t->fx.frame);
+    return config_load(
+        &t->fx.ws, &t->fx.frame, slice_from_cstr(t->toml), slice_from_cstr(t->rc), skip
+    );
+}
+
+static void t_init(T* t, const char* toml, const char* rc) {
+    *t = (T){0};
+    char tmpl[] = "/tmp/novus_lang_XXXXXX";
+    TEST_ASSERT(mkdtemp(tmpl) != nullptr);
+    TEST_ASSERT(strlen(tmpl) < sizeof(t->dir));
+    strcpy(t->dir, tmpl);
+    path_in(t, t->toml, sizeof(t->toml), "languages.toml");
+    path_in(t, t->rc, sizeof(t->rc), "rc");
+    path_in(t, t->log, sizeof(t->log), "log");
+    path_in(t, t->doc, sizeof(t->doc), "doc");
+    path_in(t, t->ctl, sizeof(t->ctl), "ctl");
+    char mk[400];
+    snprintf(mk, sizeof(mk), "mkdir -p '%s/resp'", t->dir);
+    TEST_ASSERT(system(mk) == 0);
+    write_file(t->toml, toml);
+    write_file(t->rc, rc);
+    fx_init_sized(&t->fx, "", 8, 120);
+    TEST_ASSERT(load(t, false) == STATUS_OK);
+}
+
+static void t_destroy(T* t) {
+    lsp_shutdown_all(&t->fx.ws, 500);
+    fx_destroy(&t->fx);
+    char cmd[400];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
+    TEST_ASSERT(system(cmd) == 0);
+}
+
+static void t_open(T* t, const char* name, const char* content) {
+    char path[400];
+    path_in(t, path, sizeof(path), name);
+    write_file(path, content);
+    exf(t, "e %s", path);
+    fx_view(&t->fx)->cfg.show_line_numbers = false;
+    fx_view(&t->fx)->cfg.wordwrap = false;
+}
+
+static const LangEntry* entry(T* t, const char* name) {
+    return langconf_find(&t->fx.ws.langconf, slice_from_cstr(name));
+}
+
+static bool errors_have(T* t, const char* needle) {
+    ByteSlice all = langconf_errors(&t->fx.ws.langconf);
+    ByteSlice want = slice_from_cstr(needle);
+    for (uint64_t i = 0; i + want.len <= all.len; i += 1U) {
+        if (slice_eq(slice_sub(all, i, i + want.len), want)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void test_schema_parses(void) {
+    T t;
+    t_init(
+        &t,
+        "[language_server.fake]\n"
+        "command = \"srv\"\n"
+        "args = [\"--stdio\", \"it's\"]\n"
+        "[language_server.fake.config]\n"
+        "level = 3\n"
+        "[[language]]\n"
+        "name = \"zlang\"\n"
+        "extensions = [\".zz\", \"zy\"]\n"
+        "filenames = [\"Zfile\"]\n"
+        "shebangs = [\"zrun\"]\n"
+        "roots = [\"z.toml\"]\n"
+        "comment = \"//\"\n"
+        "indent = { tab_width = 2, unit = \"  \" }\n"
+        "language_servers = [\"fake\"]\n"
+        "formatter = { command = \"fmt\", args = [\"-w\"] }\n"
+        "format_on_save = true\n",
+        ""
+    );
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 0);
+    const LangEntry* e = entry(&t, "zlang");
+    TEST_ASSERT(e != nullptr);
+    TEST_ASSERT(e->comment_len == 2 && memcmp(e->comment, "//", 2) == 0);
+    TEST_ASSERT(e->indent.set && e->indent.tab_width == 2 && e->indent.unit_len == 2);
+    TEST_ASSERT(e->indent.expandtab);
+    TEST_ASSERT(e->format_on_save);
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(e->formatter.data, e->formatter.len), slice_from_cstr("'fmt' '-w'")
+    ));
+    const LangServerDef* def = langconf_server_find(&t.fx.ws.langconf, slice_from_cstr("fake"));
+    TEST_ASSERT(def != nullptr);
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(def->command.data, def->command.len),
+        slice_from_cstr("'srv' '--stdio' 'it'\\''s'")
+    ));
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(def->config_json.data, def->config_json.len),
+        slice_from_cstr("{\"level\":3}")
+    ));
+    const GrammarRegistry* reg = &t.fx.ws.grammars;
+    TEST_ASSERT(
+        !grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("/x/a.zz"), slice_empty()))
+    );
+    TEST_ASSERT(
+        !grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("/x/a.zy"), slice_empty()))
+    );
+    TEST_ASSERT(!grammar_id_is_null(
+        grammar_detect_declared(reg, slice_from_cstr("/x/Zfile"), slice_empty())
+    ));
+    TEST_ASSERT(!grammar_id_is_null(grammar_detect_declared(
+        reg, slice_from_cstr("/x/q"), slice_from_cstr("#!/usr/bin/env zrun")
+    )));
+    uint32_t cfg = lsp_config_find(&t.fx.ws.lsp, slice_from_cstr("zlang"));
+    TEST_ASSERT(cfg != LSP_CONFIG_NONE);
+    t_destroy(&t);
+}
+
+static void test_errors_skip_entry_and_report_lines(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\n"
+        "name = \"bad\"\n"
+        "extensions = [\"bd\"]\n"
+        "indent = { tab_width = 99 }\n"
+        "[[language]]\n"
+        "name = \"worse\"\n"
+        "comment = 5\n"
+        "[[language]]\n"
+        "name = \"good\"\n"
+        "extensions = [\"gd\"]\n"
+        "comment = \"#\"\n"
+        "[[language]]\n"
+        "name = \"typo\"\n"
+        "indnt = 1\n"
+        "[[language]]\n"
+        "extensions = [\"nn\"]\n"
+        "[language_server.s]\n"
+        "args = []\n",
+        ""
+    );
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 5);
+    TEST_ASSERT(errors_have(&t, "languages.toml:4: language.bad.indent.tab_width"));
+    TEST_ASSERT(errors_have(&t, "languages.toml:7: language.worse.comment"));
+    TEST_ASSERT(errors_have(&t, "languages.toml:14: language.typo.indnt: unknown key"));
+    TEST_ASSERT(errors_have(&t, "language[5]"));
+    TEST_ASSERT(errors_have(&t, "language_server.s"));
+    TEST_ASSERT(entry(&t, "bad") == nullptr);
+    TEST_ASSERT(entry(&t, "worse") == nullptr);
+    TEST_ASSERT(entry(&t, "good") != nullptr);
+    TEST_ASSERT(!grammar_id_is_null(
+        grammar_detect_declared(&t.fx.ws.grammars, slice_from_cstr("a.gd"), slice_empty())
+    ));
+    TEST_ASSERT(grammar_id_is_null(
+        grammar_detect_declared(&t.fx.ws.grammars, slice_from_cstr("a.bd"), slice_empty())
+    ));
+    TEST_ASSERT(message_has(&t, "config: 5 errors"));
+    TEST_ASSERT(message_has(&t, "languages.toml:17:"));
+    uint32_t buffers = 0;
+    for (BufferId id = ws_buffer_next_id(&t.fx.ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(&t.fx.ws, id)) {
+        buffers += 1U;
+    }
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    ByteSlice all = langconf_errors(&t.fx.ws.langconf);
+    TEST_ASSERT(buffer_total_bytes(fx_buf_c(&t.fx)) == all.len);
+    TEST_ASSERT(buffers >= 1U);
+    t_destroy(&t);
+}
+
+static void test_syntax_error_has_line(void) {
+    T t;
+    t_init(&t, "[[language]]\nname = \"a\"\nextensions = [\n", "");
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 1);
+    TEST_ASSERT(errors_have(&t, "languages.toml:"));
+    TEST_ASSERT(message_has(&t, "languages.toml:"));
+    t_destroy(&t);
+}
+
+static void test_missing_file_is_silent_and_skip_ignores_it(void) {
+    T t;
+    t_init(&t, "", "");
+    TEST_ASSERT(unlink(t.toml) == 0);
+    TEST_ASSERT(load(&t, false) == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 1);
+    write_file(t.toml, "[[language]]\nname = \"zlang\"\ncomment = \"#\"\n");
+    TEST_ASSERT(load(&t, true) == STATUS_OK);
+    TEST_ASSERT(entry(&t, "zlang") == nullptr);
+    TEST_ASSERT(load(&t, false) == STATUS_OK);
+    TEST_ASSERT(entry(&t, "zlang") != nullptr);
+    t_destroy(&t);
+}
+
+static void test_merge_precedence(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nroots = [\"toml.marker\"]\n"
+        "language_servers = [\"one\"]\n"
+        "[language_server.one]\ncommand = \"from-toml\"\n",
+        "language zlang ext qq\nlsp zlang from-rc\n"
+    );
+    const GrammarRegistry* reg = &t.fx.ws.grammars;
+    TEST_ASSERT(
+        grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("a.zz"), slice_empty()))
+    );
+    TEST_ASSERT(
+        !grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("a.qq"), slice_empty()))
+    );
+    uint32_t cfg = lsp_config_find(&t.fx.ws.lsp, slice_from_cstr("zlang"));
+    TEST_ASSERT(cfg != LSP_CONFIG_NONE);
+    const HeapBuf* cmd = &t.fx.ws.lsp.configs[cfg].command;
+    TEST_ASSERT(slice_eq(slice_from_parts(cmd->data, cmd->len), slice_from_cstr("from-rc")));
+    const HeapBuf* markers = &t.fx.ws.lsp.configs[cfg].markers;
+    TEST_ASSERT(markers->len > 0);
+    t_destroy(&t);
+}
+
+static void test_toml_overrides_builtin_detection(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"mine\"\nextensions = [\"c\"]\nindent = { tab_width = 3, unit = \"  "
+        " \" }\n",
+        ""
+    );
+    t_open(&t, "a.c", "int x;\n");
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(&t.fx.ws, fx_slot(&t.fx), &name));
+    TEST_ASSERT(slice_eq(name, slice_from_cstr("mine")));
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 3);
+    t_destroy(&t);
+}
+
+static void test_declared_alias_name_stays_authoritative(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"cpp\"\nextensions = [\"cc\"]\nindent = { tab_width = 2, unit = \"  "
+        "\" }\n",
+        ""
+    );
+    t_open(&t, "a.cc", "int x;\n");
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(&t.fx.ws, fx_slot(&t.fx), &name));
+    TEST_ASSERT(slice_eq(name, slice_from_cstr("cpp")));
+    TEST_ASSERT(fx_slot(&t.fx)->indent.set);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
+    t_destroy(&t);
+}
+
+static void test_indent_applied_to_tab_and_indent_commands(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nindent = { tab_width = 2, unit = "
+        "\"  \" }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "a\n");
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
+    keys(&t.fx, "i<Tab>x<Esc>");
+    FX_TEXT(&t.fx, "  xa\n");
+    keys(&t.fx, "0>");
+    FX_TEXT(&t.fx, "    xa\n");
+    keys(&t.fx, "<");
+    FX_TEXT(&t.fx, "  xa\n");
+    t_destroy(&t);
+}
+
+static void test_tab_unit_language(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nindent = { tab_width = 8, unit = "
+        "\"\\t\" }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "a\n");
+    keys(&t.fx, "i<Tab><Esc>");
+    FX_TEXT(&t.fx, "\ta\n");
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 8);
+    t_destroy(&t);
+}
+
+static void test_dedent_always_progresses_across_tab(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nindent = { tab_width = 2, unit = "
+        "\"  \" }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "\tx\n");
+    keys(&t.fx, "<");
+    FX_TEXT(&t.fx, "x\n");
+    t_destroy(&t);
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nindent = { tab_width = 4, unit = "
+        "\"    \" }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "\t\tx\n");
+    keys(&t.fx, "<");
+    FX_TEXT(&t.fx, "\tx\n");
+    t_destroy(&t);
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nindent = { tab_width = 4, unit = "
+        "\"    \" }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "  \tx\n");
+    keys(&t.fx, "<");
+    FX_TEXT(&t.fx, "x\n");
+    t_destroy(&t);
+}
+
+static void test_split_takes_tabstop_from_new_buffer(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nindent = { tab_width = 2, unit = "
+        "\"  \" }\n",
+        ""
+    );
+    t_open(&t, "plain.txt", "p\n");
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == t.fx.ws.options.layout.tabstop);
+    exf(&t, "vsplit %s", t.toml);
+    char path[400];
+    path_in(&t, path, sizeof(path), "b.zz");
+    write_file(path, "b\n");
+    exf(&t, "e %s", path);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
+    t_destroy(&t);
+}
+
+static void test_language_apply_keeps_view_cfg(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nindent = { tab_width = 2, unit = "
+        "\"  \" }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "a\n");
+    fx_view(&t.fx)->cfg.wordwrap = true;
+    fx_view(&t.fx)->cfg.show_line_numbers = true;
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.wordwrap);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.show_line_numbers);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
+    t_destroy(&t);
+}
+
+static void test_set_overrides_language_indent(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nindent = { tab_width = 2, unit = "
+        "\"  \" }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "a\n");
+    TEST_ASSERT(ex(&t, "set tabstop 6") == STATUS_OK);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 6);
+    TEST_ASSERT(!fx_slot(&t.fx)->indent.set);
+    keys(&t.fx, "i<Tab><Esc>");
+    FX_TEXT(&t.fx, "      a\n");
+    TEST_ASSERT(ex(&t, "set noexpandtab") == STATUS_OK);
+    keys(&t.fx, "0i<Tab><Esc>");
+    FX_TEXT(&t.fx, "      \ta\n");
+    t_destroy(&t);
+}
+
+static void test_formatter_runs_through_filter(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\n"
+        "formatter = { command = \"tr\", args = [\"a-z\", \"A-Z\"] }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "hello\nworld\n");
+    TEST_ASSERT(ex(&t, "format") == STATUS_OK);
+    WAIT_UNTIL(&t, !editor_has_filter(&t.fx.ws));
+    FX_TEXT(&t.fx, "HELLO\nWORLD\n");
+    keys(&t.fx, "u");
+    FX_TEXT(&t.fx, "hello\nworld\n");
+    t_destroy(&t);
+}
+
+static void test_format_on_save_external(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nformat_on_save = true\n"
+        "formatter = { command = \"tr\", args = [\"a-z\", \"A-Z\"] }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "hello\n");
+    char path[400];
+    path_in(&t, path, sizeof(path), "a.zz");
+    keys(&t.fx, "ix<Esc>");
+    TEST_ASSERT(ex(&t, "w") == STATUS_OK);
+    WAIT_UNTIL(&t, file_is(path, "XHELLO\n"));
+    FX_TEXT(&t.fx, "XHELLO\n");
+    WAIT_UNTIL(&t, t.fx.ws.fmtsave.phase == FMTSAVE_IDLE);
+    t_destroy(&t);
+}
+
+static void test_format_on_save_failing_formatter_still_saves(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nformat_on_save = true\n"
+        "formatter = { command = \"false\" }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "hello\n");
+    char path[400];
+    path_in(&t, path, sizeof(path), "a.zz");
+    keys(&t.fx, "ix<Esc>");
+    TEST_ASSERT(ex(&t, "w") == STATUS_OK);
+    WAIT_UNTIL(&t, file_is(path, "xhello\n"));
+    t_destroy(&t);
+}
+
+static void test_format_on_save_timeout_is_bounded(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nformat_on_save = true\n"
+        "formatter = { command = \"sleep\", args = [\"30\"] }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "hello\n");
+    char path[400];
+    path_in(&t, path, sizeof(path), "a.zz");
+    keys(&t.fx, "ix<Esc>");
+    TEST_ASSERT(ex(&t, "w") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.fmtsave.phase == FMTSAVE_WAITING);
+    t.fx.ws.fmtsave.deadline_ns = fs_monotonic_ns();
+    WAIT_UNTIL(&t, file_is(path, "xhello\n"));
+    TEST_ASSERT(message_has(&t, "timed out"));
+    t_destroy(&t);
+}
+
+static void test_format_on_save_wq_quits_after_write(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\nformat_on_save = true\n"
+        "formatter = { command = \"tr\", args = [\"a-z\", \"A-Z\"] }\n",
+        ""
+    );
+    t_open(&t, "a.zz", "hello\n");
+    char path[400];
+    path_in(&t, path, sizeof(path), "a.zz");
+    TEST_ASSERT(ex(&t, "wq") == STATUS_OK);
+    TEST_ASSERT(!t.fx.ws.quit_requested);
+    WAIT_UNTIL(&t, t.fx.ws.quit_requested);
+    TEST_ASSERT(file_is(path, "HELLO\n"));
+    t_destroy(&t);
+}
+
+static void write_server_toml(T* t, const char* extra_config, const char* extra_lang) {
+    char text[4096];
+    snprintf(
+        text,
+        sizeof(text),
+        "[language_server.fake]\n"
+        "command = \"%s\"\n"
+        "args = [\"--log=%s\", \"--doc=%s\", \"--ctl=%s\", \"--resp=%s/resp\", \"--caps=all\","
+        " \"--enc=utf-8\"]\n"
+        "[language_server.fake.config]\n"
+        "%s\n"
+        "[[language]]\n"
+        "name = \"fk\"\n"
+        "extensions = [\"fk\"]\n"
+        "language_servers = [\"fake\"]\n"
+        "indent = { tab_width = 2, unit = \"  \" }\n"
+        "%s\n",
+        g_fake_path,
+        t->log,
+        t->doc,
+        t->ctl,
+        t->dir,
+        extra_config,
+        extra_lang
+    );
+    write_file(t->toml, text);
+}
+
+static bool doc_open(T* t) {
+    return fx_slot(&t->fx)->lsp.state == LSP_DOC_OPEN;
+}
+
+static void test_server_config_reaches_initialize_and_configuration(void) {
+    T t;
+    t_init(&t, "", "");
+    write_server_toml(&t, "alpha = { beta = 7 }\nname = \"x\"", "");
+    TEST_ASSERT(load(&t, false) == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 0);
+    t_open(&t, "a.fk", "x\n");
+    WAIT_UNTIL(&t, doc_open(&t));
+    TEST_ASSERT(
+        count_sub(t.log, "\"initializationOptions\":{\"alpha\":{\"beta\":7},\"name\":\"x\"}") == 1U
+    );
+    write_file(
+        t.ctl,
+        "request workspace/configuration {\"items\":[{\"section\":\"alpha.beta\"},"
+        "{\"section\":\"name\"},{\"section\":\"missing\"}]}\n"
+    );
+    WAIT_UNTIL(&t, count_sub(t.log, "\"result\":[7,\"x\",null]") == 1U);
+    t_destroy(&t);
+}
+
+static void test_lsp_format_sends_language_indent(void) {
+    T t;
+    t_init(&t, "", "");
+    write_server_toml(&t, "", "");
+    TEST_ASSERT(load(&t, false) == STATUS_OK);
+    t_open(&t, "a.fk", "a  b\n");
+    WAIT_UNTIL(&t, doc_open(&t));
+    char resp[400];
+    path_in(&t, resp, sizeof(resp), "resp/textDocument_formatting");
+    write_file(
+        resp,
+        "[{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,"
+        "\"character\":3}},\"newText\":\" \"}]"
+    );
+    TEST_ASSERT(ex(&t, "format") == STATUS_OK);
+    WAIT_UNTIL(&t, buffer_total_bytes(fx_buf_c(&t.fx)) == 4U);
+    FX_TEXT(&t.fx, "a b\n");
+    TEST_ASSERT(count_sub(t.log, "\"tabSize\":2") == 1U);
+    TEST_ASSERT(count_sub(t.log, "\"insertSpaces\":true") == 1U);
+    t_destroy(&t);
+}
+
+static void test_format_on_save_via_lsp(void) {
+    T t;
+    t_init(&t, "", "");
+    write_server_toml(&t, "", "format_on_save = true");
+    TEST_ASSERT(load(&t, false) == STATUS_OK);
+    t_open(&t, "a.fk", "a  b\n");
+    WAIT_UNTIL(&t, doc_open(&t));
+    char resp[400];
+    path_in(&t, resp, sizeof(resp), "resp/textDocument_formatting");
+    write_file(
+        resp,
+        "[{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,"
+        "\"character\":3}},\"newText\":\" \"}]"
+    );
+    char path[400];
+    path_in(&t, path, sizeof(path), "a.fk");
+    TEST_ASSERT(ex(&t, "w") == STATUS_OK);
+    WAIT_UNTIL(&t, file_is(path, "a b\n"));
+    t_destroy(&t);
+}
+
+static void test_prefer_formatter_over_lsp(void) {
+    T t;
+    t_init(&t, "", "");
+    write_server_toml(
+        &t,
+        "",
+        "prefer_formatter = true\nformatter = { command = \"tr\", args = [\"a-z\", \"A-Z\"] }"
+    );
+    TEST_ASSERT(load(&t, false) == STATUS_OK);
+    t_open(&t, "a.fk", "abc\n");
+    WAIT_UNTIL(&t, doc_open(&t));
+    TEST_ASSERT(ex(&t, "format") == STATUS_OK);
+    WAIT_UNTIL(&t, !editor_has_filter(&t.fx.ws));
+    FX_TEXT(&t.fx, "ABC\n");
+    TEST_ASSERT(count_sub(t.log, "textDocument/formatting") == 0U);
+    t_destroy(&t);
+}
+
+static void test_reload_reapplies_everything(void) {
+    T t;
+    t_init(&t, "", "map normal Q \":set tabstop 9\"\nset tabstop 7\n");
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 7);
+    keys(&t.fx, "Q");
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 9);
+    write_server_toml(&t, "v = 1", "");
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    t_open(&t, "a.fk", "x\n");
+    WAIT_UNTIL(&t, doc_open(&t));
+    TEST_ASSERT(count_sub(t.log, "\"method\":\"initialize\"") == 1U);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
+
+    write_file(t.rc, "set tabstop 3\n");
+    write_server_toml(&t, "v = 1", "");
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 3);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
+    TEST_ASSERT(count_sub(t.log, "\"method\":\"initialize\"") == 1U);
+
+    write_server_toml(&t, "v = 2", "");
+    write_file(t.rc, "");
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 4);
+    keys(&t.fx, "Q");
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 4);
+    WAIT_UNTIL(&t, count_sub(t.log, "\"method\":\"initialize\"") == 2U);
+    WAIT_UNTIL(&t, doc_open(&t));
+    TEST_ASSERT(count_sub(t.log, "\"initializationOptions\":{\"v\":2}") == 1U);
+
+    write_file(
+        t.toml,
+        "[[language]]\nname = \"fk\"\nextensions = [\"fk\"]\nindent = { tab_width = 5, unit = \"   "
+        "  \" }\nbogus = 1\n"
+    );
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 4);
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 1);
+    t_destroy(&t);
+}
+
+static const TestCase CASES[] = {
+    {"schema_parses", test_schema_parses},
+    {"errors_skip_entry_and_report_lines", test_errors_skip_entry_and_report_lines},
+    {"syntax_error_has_line", test_syntax_error_has_line},
+    {"missing_file_and_skip", test_missing_file_is_silent_and_skip_ignores_it},
+    {"merge_precedence", test_merge_precedence},
+    {"toml_overrides_builtin_detection", test_toml_overrides_builtin_detection},
+    {"declared_alias_name_authoritative", test_declared_alias_name_stays_authoritative},
+    {"indent_applied", test_indent_applied_to_tab_and_indent_commands},
+    {"tab_unit_language", test_tab_unit_language},
+    {"dedent_progress_across_tab", test_dedent_always_progresses_across_tab},
+    {"split_tabstop", test_split_takes_tabstop_from_new_buffer},
+    {"language_apply_keeps_view_cfg", test_language_apply_keeps_view_cfg},
+    {"set_overrides_language_indent", test_set_overrides_language_indent},
+    {"formatter_through_filter", test_formatter_runs_through_filter},
+    {"format_on_save_external", test_format_on_save_external},
+    {"format_on_save_failing_formatter", test_format_on_save_failing_formatter_still_saves},
+    {"format_on_save_timeout", test_format_on_save_timeout_is_bounded},
+    {"format_on_save_wq", test_format_on_save_wq_quits_after_write},
+    {"server_config", test_server_config_reaches_initialize_and_configuration},
+    {"lsp_format_indent", test_lsp_format_sends_language_indent},
+    {"format_on_save_lsp", test_format_on_save_via_lsp},
+    {"prefer_formatter", test_prefer_formatter_over_lsp},
+    {"reload", test_reload_reapplies_everything},
+};
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: test_languages_toml <fake_lsp>\n");
+        return 2;
+    }
+    Arena scratch = {0};
+    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    HeapBuf real = {0};
+    heap_buf_init(&real);
+    TEST_ASSERT(fs_resolve_target_path(&scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
+    TEST_ASSERT(real.len < sizeof(g_fake_path));
+    memcpy(g_fake_path, real.data, real.len);
+    g_fake_path[real.len] = 0;
+    heap_buf_destroy(&real);
+    arena_destroy(&scratch);
+    toml_runtime_init();
+    test_run_all(CASES, (uint32_t)(sizeof(CASES) / sizeof(CASES[0])));
+    return 0;
+}

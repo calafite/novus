@@ -500,6 +500,23 @@ if yy_dep.found()
         depends: [fake_lsp],
         timeout: 180,
     )
+
+    if toml_dep.found()
+        test_languages_toml = executable(
+            'test_languages_toml',
+            ['tests/unit/test_languages_toml.c'],
+            include_directories: inc_src,
+            link_with: novus_core,
+            dependencies: [ts_dep, yy_dep, toml_dep, dl_dep],
+        )
+        test(
+            'languages_toml',
+            test_languages_toml,
+            args: [fake_lsp],
+            depends: [fake_lsp],
+            timeout: 180,
+        )
+    endif
 else
     test_lsp_off = executable(
         'test_lsp_off',
@@ -573,4 +590,15 @@ else
         dependencies: [dl_dep],
     )
     test('grammar_off', test_grammar_off)
+endif
+
+if not toml_dep.found()
+    test_languages_toml_off = executable(
+        'test_languages_toml_off',
+        ['tests/unit/test_languages_toml_off.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [ts_dep, yy_dep, dl_dep],
+    )
+    test('languages_toml_off', test_languages_toml_off)
 endif
