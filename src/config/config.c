@@ -760,13 +760,8 @@ static ExecStatus reset_defaults(Workspace* ws) {
         return st;
     }
     WsOptions old = ws->options;
-    ws->options = (WsOptions){
-        .layout = layout_config_default(),
-        .undo_limit = UNDO_LIMIT_UNLIMITED,
-        .filter_jobs = min_u32(proc_online_cpus(), FILTER_JOBS_MAX),
-        .expandtab = true,
-        .width_mode_overridden = old.width_mode_overridden,
-    };
+    ws->options = ws_options_default();
+    ws->options.width_mode_overridden = old.width_mode_overridden;
     ws->options.layout.width_mode = old.layout.width_mode;
     ws->theme = theme_default();
     ws_reset_command_state(ws);

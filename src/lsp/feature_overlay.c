@@ -1,0 +1,304 @@
+#include "lsp/feature.h"
+
+#include "buffer/buffer.h"
+#include "core/fs.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/workspace.h"
+#include "lsp/feature_internal.h"
+#include "lsp/host.h"
+#include "lsp/json.h"
+#include "lsp/lsp.h"
+#include "lsp/mirror.h"
+#include "lsp/overlay.h"
+#include "lsp/ui.h"
+
+#include <assert.h>
+#include <stdint.h>
+#include <yyjson.h>
+
+constexpr uint64_t NS_PER_MS = 1000000ULL;
+constexpr uint64_t HINT_DEBOUNCE_MS = 150;
+constexpr uint64_t SYMBOL_DEBOUNCE_MS = 400;
+constexpr uint32_t SYMBOL_DEPTH_MAX = 16;
+constexpr uint32_t HINT_LABEL_CAP = LSP_HINT_TEXT_MAX + 8;
+
+static bool overlay_ctx(Workspace* ws, uint32_t cap, LfCtx* out) {
+    View* view = ws_focused_view(ws);
+    BufferId id = view->buffer;
+    LspDoc* doc = &ws_buffer(ws, id)->lsp;
+    LspServer* srv = lsp_server_of(ws, id);
+    if (srv == nullptr || doc->state != LSP_DOC_OPEN || (srv->caps & cap) != cap) {
+        return false;
+    }
+    *out = (LfCtx){
+        .buffer = id,
+        .doc = doc,
+        .srv = srv,
+        .srv_idx = (uint32_t)(doc->server - 1U),
+        .head = 0,
+    };
+    return true;
+}
+
+static uint64_t ms_until(uint64_t due, uint64_t now) {
+    return due > now ? (due - now) / NS_PER_MS + 1U : 0U;
+}
+
+static ExecStatus send_quiet(Workspace* ws, const LfCtx* ctx, LspRequest* req, LspInflight* slot,
+                             LspReqKind kind) {
+    uint64_t id = req->id;
+    ExecStatus st = lsp_request_send(ws, req);
+    if (st != STATUS_OK) {
+        return st == STATUS_ERR_OOM ? st : STATUS_OK;
+    }
+    *slot = (LspInflight){ .id = id, .buffer = ctx->buffer.raw, .kind = kind };
+    return STATUS_OK;
+}
+
+static ExecStatus request_hints(Workspace* ws, const LfCtx* ctx, uint32_t lo, uint32_t hi) {
+    LspHints* hints = &ctx->doc->hints;
+    LspRequest req = { 0 };
+    yyjson_mut_val* params = nullptr;
+    uint64_t aux = ((uint64_t)lo << 32) | hi;
+    lfeat_supersede(ws, &ws->lspui.hint_req);
+    if (!lfeat_begin(ws, ctx, LSP_REQ_INLAY_HINT, "textDocument/inlayHint", aux, &req, &params)) {
+        return STATUS_OK;
+    }
+    yyjson_mut_doc* d = req.json.doc;
+    yyjson_mut_val* range = yyjson_mut_obj_add_obj(d, params, "range");
+    yyjson_mut_val* start = range == nullptr ? nullptr : yyjson_mut_obj_add_obj(d, range, "start");
+    yyjson_mut_val* end = range == nullptr ? nullptr : yyjson_mut_obj_add_obj(d, range, "end");
+    if (start == nullptr || end == nullptr || !yyjson_mut_obj_add_uint(d, start, "line", lo)
+        || !yyjson_mut_obj_add_uint(d, start, "character", 0)
+        || !yyjson_mut_obj_add_uint(d, end, "line", hi)
+        || !yyjson_mut_obj_add_uint(d, end, "character", 0)) {
+        lsp_request_abort(ws, &req);
+        return STATUS_OK;
+    }
+    hints->stale = false;
+    hints->have_range = true;
+    hints->lo_line = lo;
+    hints->hi_line = hi;
+    return send_quiet(ws, ctx, &req, &ws->lspui.hint_req, LSP_REQ_INLAY_HINT);
+}
+
+static ExecStatus tick_hints(Workspace* ws, uint64_t now) {
+    LfCtx ctx = { 0 };
+    if (!ws->options.ui.inlay_hints || !overlay_ctx(ws, LSP_CAP_INLAY_HINT, &ctx)) {
+        return STATUS_OK;
+    }
+    const View* view = ws_focused_view_const(ws);
+    const Buffer* buf = &ws_buffer_const(ws, ctx.buffer)->buf;
+    uint64_t line = 0;
+    uint64_t line_start = 0;
+    if (buffer_byte_to_line(buf, view->anchor.top_line_byte, &line, &line_start) != STATUS_OK) {
+        return STATUS_OK;
+    }
+    uint32_t lo = u32_from_u64(min_u64(line, UINT32_MAX - UINT16_MAX));
+    uint32_t hi = lo + (uint32_t)view->rect.h + 1U;
+    LspHints* hints = &ctx.doc->hints;
+    bool moved = !hints->have_range || hints->lo_line != lo || hints->hi_line != hi;
+    if (!hints->stale && !moved) {
+        hints->due_ns = 0;
+        return STATUS_OK;
+    }
+    if (hints->due_ns == 0) {
+        hints->due_ns = now + HINT_DEBOUNCE_MS * NS_PER_MS;
+        return STATUS_OK;
+    }
+    if (now < hints->due_ns) {
+        return STATUS_OK;
+    }
+    hints->due_ns = 0;
+    return request_hints(ws, &ctx, lo, hi);
+}
+
+static ExecStatus tick_symbols(Workspace* ws, uint64_t now) {
+    LfCtx ctx = { 0 };
+    if (!ws->options.ui.powerline || !overlay_ctx(ws, LSP_CAP_DOCUMENT_SYMBOL, &ctx)) {
+        return STATUS_OK;
+    }
+    LspSymbols* symbols = &ctx.doc->symbols;
+    if (!symbols->stale) {
+        symbols->due_ns = 0;
+        return STATUS_OK;
+    }
+    if (symbols->due_ns == 0) {
+        symbols->due_ns = now + SYMBOL_DEBOUNCE_MS * NS_PER_MS;
+        return STATUS_OK;
+    }
+    if (now < symbols->due_ns) {
+        return STATUS_OK;
+    }
+    symbols->due_ns = 0;
+    LspRequest req = { 0 };
+    yyjson_mut_val* params = nullptr;
+    lfeat_supersede(ws, &ws->lspui.sym_req);
+    if (!lfeat_begin(
+            ws, &ctx, LSP_REQ_DOCUMENT_SYMBOL, "textDocument/documentSymbol", 0, &req, &params
+        )) {
+        return STATUS_OK;
+    }
+    symbols->stale = false;
+    return send_quiet(ws, &ctx, &req, &ws->lspui.sym_req, LSP_REQ_DOCUMENT_SYMBOL);
+}
+
+ExecStatus lfeat_overlay_tick(Workspace* ws) {
+    assert(ws != nullptr);
+    uint64_t now = fs_monotonic_ns();
+    ExecStatus st = tick_hints(ws, now);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return tick_symbols(ws, now);
+}
+
+int32_t lfeat_overlay_timeout_ms(const Workspace* ws) {
+    const View* view = ws_focused_view_const(ws);
+    const LspDoc* doc = &ws_buffer_const(ws, view->buffer)->lsp;
+    uint64_t now = fs_monotonic_ns();
+    uint64_t best = UINT64_MAX;
+    if (doc->hints.due_ns != 0) {
+        best = min_u64(best, ms_until(doc->hints.due_ns, now));
+    }
+    if (doc->symbols.due_ns != 0) {
+        best = min_u64(best, ms_until(doc->symbols.due_ns, now));
+    }
+    return best == UINT64_MAX ? -1 : i32_from_u64(min_u64(best, (uint64_t)INT32_MAX));
+}
+
+static void label_append(uint8_t* buf, uint32_t* len, ByteSlice text) {
+    uint32_t room = HINT_LABEL_CAP - *len;
+    uint32_t take = u32_from_u64(min_u64(text.len, room));
+    core_memcpy(buf + *len, text.ptr, take);
+    *len += take;
+}
+
+static uint32_t read_label(yyjson_val* hint, uint8_t* buf) {
+    uint32_t len = 0;
+    if (yyjson_get_bool(lsp_json_get(hint, "paddingLeft"))) {
+        label_append(buf, &len, slice_from_cstr(" "));
+    }
+    yyjson_val* label = lsp_json_get(hint, "label");
+    if (yyjson_is_str(label)) {
+        label_append(buf, &len, lsp_json_slice(label));
+    } else if (yyjson_is_arr(label)) {
+        yyjson_arr_iter iter = yyjson_arr_iter_with(label);
+        yyjson_val* part = nullptr;
+        while ((part = yyjson_arr_iter_next(&iter)) != nullptr) {
+            label_append(buf, &len, lsp_json_slice(lsp_json_get(part, "value")));
+        }
+    }
+    if (yyjson_get_bool(lsp_json_get(hint, "paddingRight"))) {
+        label_append(buf, &len, slice_from_cstr(" "));
+    }
+    return len;
+}
+
+void lfeat_on_inlay_hints(
+    Workspace* ws,
+    uint32_t srv_idx,
+    const LspPending* pending,
+    yyjson_val* result
+) {
+    (void)srv_idx;
+    BufferId id = { .raw = pending->buffer };
+    if (!slab_is_live(&ws->buffers, id.raw)) {
+        return;
+    }
+    LspDoc* doc = &ws_buffer(ws, id)->lsp;
+    LspServer* srv = lsp_server_of(ws, id);
+    if (srv == nullptr) {
+        return;
+    }
+    if (!lsp_response_current(ws, pending)) {
+        doc->hints.stale = true;
+        return;
+    }
+    lsp_hints_clear(&doc->hints);
+    doc->hints.have_range = true;
+    doc->hints.lo_line = u32_from_u64(pending->aux >> 32);
+    doc->hints.hi_line = u32_from_u64(pending->aux & UINT32_MAX);
+    doc->hints.stale = false;
+    if (yyjson_is_arr(result)) {
+        yyjson_arr_iter iter = yyjson_arr_iter_with(result);
+        yyjson_val* item = nullptr;
+        while ((item = yyjson_arr_iter_next(&iter)) != nullptr
+               && lsp_hints_count(&doc->hints) < LSP_HINTS_MAX) {
+            LspPos pos = { 0 };
+            if (!lfeat_read_pos(lsp_json_get(item, "position"), &pos)) {
+                continue;
+            }
+            uint8_t label[HINT_LABEL_CAP];
+            uint32_t len = read_label(item, label);
+            if (len == 0) {
+                continue;
+            }
+            uint64_t byte = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, pos);
+            if (lsp_hints_push(&doc->hints, byte, slice_from_parts(label, len)) != STATUS_OK) {
+                break;
+            }
+        }
+    }
+    lsp_hints_finish(&doc->hints, &ws->lspui.virt_epoch);
+}
+
+void lfeat_on_symbols(
+    Workspace* ws,
+    uint32_t srv_idx,
+    const LspPending* pending,
+    yyjson_val* result
+) {
+    (void)srv_idx;
+    BufferId id = { .raw = pending->buffer };
+    if (!slab_is_live(&ws->buffers, id.raw)) {
+        return;
+    }
+    LspDoc* doc = &ws_buffer(ws, id)->lsp;
+    LspServer* srv = lsp_server_of(ws, id);
+    if (srv == nullptr) {
+        return;
+    }
+    if (!lsp_response_current(ws, pending)) {
+        doc->symbols.stale = true;
+        return;
+    }
+    lsp_symbols_clear(&doc->symbols);
+    doc->symbols.stale = false;
+    if (!yyjson_is_arr(result)) {
+        return;
+    }
+    yyjson_arr_iter stack[SYMBOL_DEPTH_MAX];
+    uint32_t top = 0;
+    stack[0] = yyjson_arr_iter_with(result);
+    while (lsp_symbols_count(&doc->symbols) < LSP_SYMBOLS_MAX) {
+        yyjson_val* item = yyjson_arr_iter_next(&stack[top]);
+        if (item == nullptr) {
+            if (top == 0) {
+                break;
+            }
+            top -= 1U;
+            continue;
+        }
+        yyjson_val* range = lsp_json_get(item, "range");
+        if (range == nullptr) {
+            range = lsp_json_get(lsp_json_get(item, "location"), "range");
+        }
+        LfRange r = { 0 };
+        ByteSlice name = lsp_json_slice(lsp_json_get(item, "name"));
+        if (lfeat_read_range(range, &r) && name.len > 0) {
+            uint64_t start = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, r.start);
+            uint64_t end = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, r.end);
+            if (lsp_symbols_push(&doc->symbols, start, end, top, name) != STATUS_OK) {
+                break;
+            }
+        }
+        yyjson_val* kids = lsp_json_get(item, "children");
+        if (yyjson_is_arr(kids) && yyjson_arr_size(kids) > 0 && top + 1U < SYMBOL_DEPTH_MAX) {
+            top += 1U;
+            stack[top] = yyjson_arr_iter_with(kids);
+        }
+    }
+}

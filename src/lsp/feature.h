@@ -53,3 +53,12 @@ void lfeat_format_cancel(Workspace* ws, BufferId buffer, uint64_t id);
 
 /* Opens the rename prompt, prefilled with the identifier under the cursor. */
 [[nodiscard]] ExecStatus lfeat_rename_prompt(Workspace* ws);
+
+/*
+ * Keeps the focused buffer's inlay hints and symbol outline current: arms a debounce when the
+ * text changed or the view moved and sends the request once it has passed. Requests are silent
+ * and a server without the capability costs nothing. lfeat_overlay_timeout_ms is how long the
+ * host may sleep before a debounce falls due (-1 for as long as it likes).
+ */
+[[nodiscard]] ExecStatus lfeat_overlay_tick(Workspace* ws);
+int32_t lfeat_overlay_timeout_ms(const Workspace* ws);

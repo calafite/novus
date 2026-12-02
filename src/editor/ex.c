@@ -8,10 +8,12 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "config/config.h"
+#include "editor/feedback.h"
 #include "editor/filter.h"
 #include "editor/grammar_cmd.h"
 #include "editor/keymap.h"
 #include "editor/lsp_cmd.h"
+#include "editor/msgbuf.h"
 #include "editor/picker.h"
 #include "editor/search.h"
 #include "editor/structural.h"
@@ -28,6 +30,7 @@
 #include "text/grapheme.h"
 #include "text/utf8.h"
 #include "text/width.h"
+#include "ui/ui_options.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -97,22 +100,72 @@ constexpr uint32_t COMMAND_NAME_COUNT =
     (uint32_t)(sizeof(COMMAND_NAMES) / sizeof(COMMAND_NAMES[0]));
 
 static const char* const SET_OPTIONS[] = {
+    "clock",
+    "cursorline",
     "expandtab",
     "filter_jobs",
+    "icons",
+    "indent_guides",
+    "inlay_hints",
+    "noclock",
+    "nocursorline",
     "noexpandtab",
+    "noicons",
+    "noindent_guides",
+    "noinlay_hints",
     "nonumber",
     "norelativenumber",
     "nowordwrap",
     "nowrap",
     "number",
     "relativenumber",
+    "statusline",
     "syntax",
+    "tabline",
     "tabstop",
     "undolimit",
     "width_mode",
     "wordwrap",
     "wrap",
 };
+
+typedef enum : uint8_t {
+    UIOPT_CURSORLINE = 0,
+    UIOPT_INDENT_GUIDES,
+    UIOPT_INLAY_HINTS,
+    UIOPT_ICONS,
+    UIOPT_CLOCK,
+} UiBoolOption;
+
+typedef struct {
+    const char* name;
+    const char* negated;
+    UiBoolOption id;
+} UiBoolEntry;
+
+static const UiBoolEntry UI_BOOL_OPTIONS[] = {
+    { "cursorline", "nocursorline", UIOPT_CURSORLINE },
+    { "indent_guides", "noindent_guides", UIOPT_INDENT_GUIDES },
+    { "inlay_hints", "noinlay_hints", UIOPT_INLAY_HINTS },
+    { "icons", "noicons", UIOPT_ICONS },
+    { "clock", "noclock", UIOPT_CLOCK },
+};
+
+static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
+    switch (id) {
+    case UIOPT_CURSORLINE:
+        return &options->ui.cursorline;
+    case UIOPT_INDENT_GUIDES:
+        return &options->ui.indent_guides;
+    case UIOPT_INLAY_HINTS:
+        return &options->ui.inlay_hints;
+    case UIOPT_ICONS:
+        return &options->ui.icons;
+    case UIOPT_CLOCK:
+        return &options->ui.clock;
+    }
+    return &options->ui.icons;
+}
 
 constexpr uint32_t EX_SYNTAX_MESSAGE_CAP = 32;
 
@@ -186,27 +239,26 @@ static bool slice_contains(ByteSlice hay, ByteSlice needle) {
     return false;
 }
 
-static void report_save_error(Workspace* ws, ExecStatus st, bool is_write_all) {
+static void report_save_error(Workspace* ws, ExecStatus st) {
     switch (st) {
     case STATUS_OK:
-        ws_set_message(ws, is_write_all ? "all saved" : "written");
         break;
     case STATUS_ERR_CONFLICT:
-        ws_set_message(ws, "file changed on disk: use :w! to overwrite");
+        ws_set_error(ws, "file changed on disk: use :w! to overwrite");
         break;
     case STATUS_ERR_INVALID:
-        ws_set_message(ws, "no file name");
+        ws_set_error(ws, "no file name");
         break;
     case STATUS_ERR_NOT_FOUND:
-        ws_set_message(ws, "save failed: path not found");
+        ws_set_error(ws, "save failed: path not found");
         break;
     case STATUS_ERR_OOM:
-        ws_set_message(ws, "out of memory");
+        ws_set_error(ws, "out of memory");
         break;
     case STATUS_ERR_IO:
     case STATUS_ERR_OVERFLOW:
     case STATUS_ERR_BUSY:
-        ws_set_message(ws, "save failed: I/O error");
+        ws_set_error(ws, "save failed: I/O error");
         break;
     }
 }
@@ -224,7 +276,7 @@ static ExecStatus check_write_collision(
     BufferId other = ws_buffer_find_path(ws, key);
     heap_buf_destroy(&real);
     if (!buffer_id_is_null(other) && !buffer_id_eq(other, cur_id)) {
-        ws_set_message(ws, "file already open in another buffer");
+        ws_set_error(ws, "file already open in another buffer");
         return STATUS_ERR_CONFLICT;
     }
     return STATUS_OK;
@@ -251,7 +303,7 @@ static ExecStatus exec_write(
     }
     if (has_path) {
         if (path.len == 0) {
-            ws_set_message(ws, "no file name");
+            ws_set_error(ws, "no file name");
             return STATUS_ERR_INVALID;
         }
         ExecStatus col_st = check_write_collision(ws, scratch, cur_id, path);
@@ -260,7 +312,10 @@ static ExecStatus exec_write(
         }
     }
     ExecStatus st = ws_save_buffer(ws, cur_id, scratch, has_path ? path : slice_empty(), bang);
-    report_save_error(ws, st, false);
+    report_save_error(ws, st);
+    if (st == STATUS_OK) {
+        feedback_file(ws, cur_id, "written");
+    }
     return st;
 }
 
@@ -271,7 +326,7 @@ static ExecStatus exec_write_all(Workspace* ws, Arena* scratch, bool bang) {
         if (ws_buffer_dirty(ws, id) && slot->buf.file_path.len > 0) {
             ExecStatus st = ws_save_buffer(ws, id, scratch, slice_empty(), bang);
             if (st != STATUS_OK) {
-                report_save_error(ws, st, true);
+                report_save_error(ws, st);
                 return st;
             }
         }
@@ -285,7 +340,7 @@ static ExecStatus exec_quit(Workspace* ws, bool bang) {
         return ws_close_view(ws, ws->focus);
     }
     if (!ws_try_quit(ws, bang)) {
-        ws_set_message(ws, "unsaved changes: use :q! to quit");
+        ws_set_error(ws, "unsaved changes: use :q! to quit");
         return STATUS_ERR_BUSY;
     }
     return STATUS_OK;
@@ -298,7 +353,7 @@ static ExecStatus resolve_buffer_target(
     BufferId* out
 ) {
     if (target.len == 0) {
-        ws_set_message(ws, "buffer not found");
+        ws_set_error(ws, "buffer not found");
         return STATUS_ERR_NOT_FOUND;
     }
     uint64_t num = 0;
@@ -353,7 +408,7 @@ static ExecStatus resolve_buffer_target(
         return STATUS_OK;
     }
     if (base_count > 1U) {
-        ws_set_message(ws, "ambiguous buffer match");
+        ws_set_error(ws, "ambiguous buffer match");
         return STATUS_ERR_CONFLICT;
     }
 
@@ -375,10 +430,10 @@ static ExecStatus resolve_buffer_target(
         return STATUS_OK;
     }
     if (sub_count > 1U) {
-        ws_set_message(ws, "ambiguous buffer match");
+        ws_set_error(ws, "ambiguous buffer match");
         return STATUS_ERR_CONFLICT;
     }
-    ws_set_message(ws, "buffer not found");
+    ws_set_error(ws, "buffer not found");
     return STATUS_ERR_NOT_FOUND;
 }
 
@@ -406,7 +461,7 @@ static ExecStatus exec_set_bool(
 ) {
     bool v = forced_val;
     if (has_val && !parse_bool_val(val, &v)) {
-        ws_set_message(ws, "invalid boolean value");
+        ws_set_error(ws, "invalid boolean value");
         return STATUS_ERR_INVALID;
     }
     *target_opt = v;
@@ -446,7 +501,7 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
     } else if (lexer_from_name(val, &kind)) {
         slot->syntax_overridden = true;
     } else {
-        ws_set_message(ws, "unknown syntax");
+        ws_set_error(ws, "unknown syntax");
         return STATUS_ERR_INVALID;
     }
     ExecStatus st = ws_set_buffer_language(ws, slot, lang, kind);
@@ -458,7 +513,7 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
 
 static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) {
     if (argc < 1U || argc > 2U) {
-        ws_set_message(ws, "usage: :set <option> [value]");
+        ws_set_error(ws, "usage: :set <option> [value]");
         return STATUS_ERR_INVALID;
     }
     ByteSlice opt = args[0];
@@ -468,7 +523,7 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
     if (slice_eq(opt, slice_from_cstr("tabstop"))) {
         uint64_t n = 0;
         if (!has_val || !parse_u64(val, &n) || n < EX_TABSTOP_MIN || n > EX_TABSTOP_MAX) {
-            ws_set_message(ws, "tabstop must be between 1 and 32");
+            ws_set_error(ws, "tabstop must be between 1 and 32");
             return STATUS_ERR_INVALID;
         }
         ws->options.layout.tabstop = u8_from_u64(n);
@@ -522,7 +577,7 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
     }
     if (slice_eq(opt, slice_from_cstr("width_mode"))) {
         if (!has_val) {
-            ws_set_message(ws, "width_mode requires unicode or legacy");
+            ws_set_error(ws, "width_mode requires unicode or legacy");
             return STATUS_ERR_INVALID;
         }
         if (slice_eq(val, slice_from_cstr("unicode"))) {
@@ -533,7 +588,7 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
             ws_override_width_mode(ws, WIDTH_MODE_LEGACY);
             return STATUS_OK;
         }
-        ws_set_message(ws, "width_mode must be unicode or legacy");
+        ws_set_error(ws, "width_mode must be unicode or legacy");
         return STATUS_ERR_INVALID;
     }
     if (slice_eq(opt, slice_from_cstr("syntax"))) {
@@ -542,7 +597,7 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
     if (slice_eq(opt, slice_from_cstr("filter_jobs"))) {
         uint64_t n = 0;
         if (!has_val || !parse_u64(val, &n) || n < 1U || n > FILTER_JOBS_MAX) {
-            ws_set_message(ws, "filter_jobs must be between 1 and 128");
+            ws_set_error(ws, "filter_jobs must be between 1 and 128");
             return STATUS_ERR_INVALID;
         }
         ws->options.filter_jobs = u32_from_u64(n);
@@ -550,14 +605,14 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
     }
     if (slice_eq(opt, slice_from_cstr("undolimit"))) {
         if (!has_val) {
-            ws_set_message(ws, "undolimit requires a number or unlimited");
+            ws_set_error(ws, "undolimit requires a number or unlimited");
             return STATUS_ERR_INVALID;
         }
         uint32_t limit = UNDO_LIMIT_UNLIMITED;
         if (!slice_eq(val, slice_from_cstr("unlimited"))) {
             uint64_t n = 0;
             if (!parse_u64(val, &n) || n >= UNDO_LIMIT_UNLIMITED) {
-                ws_set_message(ws, "invalid undolimit");
+                ws_set_error(ws, "invalid undolimit");
                 return STATUS_ERR_INVALID;
             }
             if (n > 0) {
@@ -569,30 +624,59 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
              id = ws_buffer_next_id(ws, id)) {
             ExecStatus st = buffer_set_undo_limit(&ws_buffer(ws, id)->buf, limit);
             if (st != STATUS_OK) {
-                ws_set_message(ws, "failed to update undolimit");
+                ws_set_error(ws, "failed to update undolimit");
                 return st;
             }
         }
         return STATUS_OK;
     }
-    ws_set_message(ws, "unknown option");
+    for (uint32_t i = 0; i < sizeof(UI_BOOL_OPTIONS) / sizeof(UI_BOOL_OPTIONS[0]); i += 1U) {
+        const UiBoolEntry* entry = &UI_BOOL_OPTIONS[i];
+        bool positive = slice_eq(opt, slice_from_cstr(entry->name));
+        bool negative = slice_eq(opt, slice_from_cstr(entry->negated)) && !has_val;
+        if (positive || negative) {
+            return exec_set_bool(
+                ws, val, has_val, positive, ui_bool_option(&ws->options, entry->id), true, false
+            );
+        }
+    }
+    if (slice_eq(opt, slice_from_cstr("tabline"))) {
+        TablineMode mode = TABLINE_MULTIPLE;
+        if (!has_val || !tabline_mode_from_name(val, &mode)) {
+            ws_set_error(ws, "tabline must be always, multiple or never");
+            return STATUS_ERR_INVALID;
+        }
+        ws->options.ui.tabline = mode;
+        ws_relayout(ws);
+        return STATUS_OK;
+    }
+    if (slice_eq(opt, slice_from_cstr("statusline"))) {
+        bool powerline = slice_eq(val, slice_from_cstr("powerline"));
+        if (!has_val || (!powerline && !slice_eq(val, slice_from_cstr("plain")))) {
+            ws_set_error(ws, "statusline must be powerline or plain");
+            return STATUS_ERR_INVALID;
+        }
+        ws->options.ui.powerline = powerline;
+        return STATUS_OK;
+    }
+    ws_set_error(ws, "unknown option");
     return STATUS_ERR_INVALID;
 }
 
 static ExecStatus exec_map(Workspace* ws, const ByteSlice* args, uint32_t argc) {
     if (argc != 3U) {
-        ws_set_message(ws, "usage: :map <mode> <lhs> <rhs>");
+        ws_set_error(ws, "usage: :map <mode> <lhs> <rhs>");
         return STATUS_ERR_INVALID;
     }
     KeymapId base_map = KEYMAP_NORMAL;
     if (!keymap_id_from_name(args[0], &base_map)) {
-        ws_set_message(ws, "unknown keymap mode");
+        ws_set_error(ws, "unknown keymap mode");
         return STATUS_ERR_INVALID;
     }
     KeymapId target_map = KEYMAP_NORMAL;
     KeyChord chord = { 0 };
     if (!keymap_parse_lhs(base_map, args[1], &target_map, &chord)) {
-        ws_set_message(ws, "invalid key binding");
+        ws_set_error(ws, "invalid key binding");
         return STATUS_ERR_INVALID;
     }
     if (args[2].len > 0 && args[2].ptr[0] == ':') {
@@ -600,7 +684,7 @@ static ExecStatus exec_map(Workspace* ws, const ByteSlice* args, uint32_t argc) 
     }
     Action act = ACT_NONE;
     if (!keymap_action_from_name(args[2], &act)) {
-        ws_set_message(ws, "unknown action");
+        ws_set_error(ws, "unknown action");
         return STATUS_ERR_INVALID;
     }
     return keymap_bind(&ws->keymap, target_map, chord, act);
@@ -608,22 +692,22 @@ static ExecStatus exec_map(Workspace* ws, const ByteSlice* args, uint32_t argc) 
 
 static ExecStatus exec_unmap(Workspace* ws, const ByteSlice* args, uint32_t argc) {
     if (argc != 2U) {
-        ws_set_message(ws, "usage: :unmap <mode> <lhs>");
+        ws_set_error(ws, "usage: :unmap <mode> <lhs>");
         return STATUS_ERR_INVALID;
     }
     KeymapId base_map = KEYMAP_NORMAL;
     if (!keymap_id_from_name(args[0], &base_map)) {
-        ws_set_message(ws, "unknown keymap mode");
+        ws_set_error(ws, "unknown keymap mode");
         return STATUS_ERR_INVALID;
     }
     KeymapId target_map = KEYMAP_NORMAL;
     KeyChord chord = { 0 };
     if (!keymap_parse_lhs(base_map, args[1], &target_map, &chord)) {
-        ws_set_message(ws, "invalid key binding");
+        ws_set_error(ws, "invalid key binding");
         return STATUS_ERR_INVALID;
     }
     if (!keymap_unbind(&ws->keymap, target_map, chord)) {
-        ws_set_message(ws, "mapping not found");
+        ws_set_error(ws, "mapping not found");
         return STATUS_ERR_NOT_FOUND;
     }
     return STATUS_OK;
@@ -631,13 +715,13 @@ static ExecStatus exec_unmap(Workspace* ws, const ByteSlice* args, uint32_t argc
 
 static ExecStatus exec_palette(Workspace* ws, const ByteSlice* args, uint32_t argc) {
     if (argc < 1U || argc > 2U) {
-        ws_set_message(ws, "usage: :palette <slot> <color> or :palette <preset>");
+        ws_set_error(ws, "usage: :palette <slot> <color> or :palette <preset>");
         return STATUS_ERR_INVALID;
     }
     if (argc == 1U) {
         Theme t = { 0 };
         if (!theme_preset(args[0], &t)) {
-            ws_set_message(ws, "unknown theme preset");
+            ws_set_error(ws, "unknown theme preset");
             return STATUS_ERR_INVALID;
         }
         ws->theme = t;
@@ -645,11 +729,11 @@ static ExecStatus exec_palette(Workspace* ws, const ByteSlice* args, uint32_t ar
     }
     CellColor color = color_default();
     if (!theme_parse_color(args[1], &color)) {
-        ws_set_message(ws, "invalid color (expected #RRGGBB or default)");
+        ws_set_error(ws, "invalid color (expected #RRGGBB or default)");
         return STATUS_ERR_INVALID;
     }
     if (!theme_set_slot(&ws->theme, args[0], color)) {
-        ws_set_message(ws, "unknown palette slot");
+        ws_set_error(ws, "unknown palette slot");
         return STATUS_ERR_INVALID;
     }
     return STATUS_OK;
@@ -657,16 +741,29 @@ static ExecStatus exec_palette(Workspace* ws, const ByteSlice* args, uint32_t ar
 
 static ExecStatus exec_theme(Workspace* ws, const ByteSlice* args, uint32_t argc) {
     if (argc != 1U) {
-        ws_set_message(ws, "usage: :theme <preset>");
+        ws_set_error(ws, "usage: :theme <preset>");
         return STATUS_ERR_INVALID;
     }
     Theme t = { 0 };
     if (!theme_preset(args[0], &t)) {
-        ws_set_message(ws, "unknown theme");
+        ws_set_error(ws, "unknown theme");
         return STATUS_ERR_INVALID;
     }
     ws->theme = t;
     return STATUS_OK;
+}
+
+static void report_opened(Workspace* ws, BufferId id) {
+    if (ws_buffer_const(ws, id)->buf.has_disk_stat) {
+        feedback_file(ws, id, "opened");
+        return;
+    }
+    MsgBuf msg = { 0 };
+    const Buffer* buf = &ws_buffer_const(ws, id)->buf;
+    msgbuf_append(&msg, slice_from_cstr("\""));
+    msgbuf_append(&msg, slice_from_parts(buf->file_path.data, buf->file_path.len));
+    msgbuf_append(&msg, slice_from_cstr("\" [New]"));
+    msgbuf_publish(ws, &msg);
 }
 
 static ExecStatus dispatch_command(
@@ -679,36 +776,40 @@ static ExecStatus dispatch_command(
 ) {
     if (slice_eq(cmd, slice_from_cstr("e")) || slice_eq(cmd, slice_from_cstr("edit"))) {
         if (argc > 1U) {
-            ws_set_message(ws, "usage: :e[!] [path]");
+            ws_set_error(ws, "usage: :e[!] [path]");
             return STATUS_ERR_INVALID;
         }
         if (argc == 0) {
             BufferId cur_id = ws_focused_view_const(ws)->buffer;
             ExecStatus st = ws_reload_buffer(ws, cur_id, scratch, bang);
             if (st == STATUS_ERR_INVALID) {
-                ws_set_message(ws, "no file name");
+                ws_set_error(ws, "no file name");
             } else if (st == STATUS_ERR_BUSY) {
-                ws_set_message(ws, "unsaved changes: use :e! to reload");
+                ws_set_error(ws, "unsaved changes: use :e! to reload");
             } else if (st == STATUS_ERR_NOT_FOUND) {
-                ws_set_message(ws, "file not found");
+                ws_set_error(ws, "file not found");
             } else if (st != STATUS_OK) {
-                ws_set_message(ws, "reload failed");
+                ws_set_error(ws, "reload failed");
             } else {
-                ws_set_message(ws, "reloaded");
+                feedback_file(ws, cur_id, "reloaded");
             }
             return st;
         }
         if (args[0].len == 0) {
-            ws_set_message(ws, "invalid file name");
+            ws_set_error(ws, "invalid file name");
             return STATUS_ERR_INVALID;
         }
         BufferId id = BUFFER_NULL;
         ExecStatus st = ws_open_file(ws, scratch, args[0], &id);
         if (st != STATUS_OK) {
-            ws_set_message(ws, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed");
+            ws_set_error(ws, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed");
             return st;
         }
-        return ws_set_view_buffer(ws, ws->focus, id);
+        st = ws_set_view_buffer(ws, ws->focus, id);
+        if (st == STATUS_OK) {
+            report_opened(ws, id);
+        }
+        return st;
     }
 
     if (slice_eq(cmd, slice_from_cstr("language"))) {
@@ -745,7 +846,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("config-reload"))) {
         if (bang || argc != 0) {
-            ws_set_message(ws, "usage: :config-reload");
+            ws_set_error(ws, "usage: :config-reload");
             return STATUS_ERR_INVALID;
         }
         return config_reload(ws, scratch);
@@ -753,7 +854,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("config-errors"))) {
         if (bang || argc != 0) {
-            ws_set_message(ws, "usage: :config-errors");
+            ws_set_error(ws, "usage: :config-errors");
             return STATUS_ERR_INVALID;
         }
         return config_show_errors(ws);
@@ -764,7 +865,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("enew"))) {
         if (bang || argc != 0) {
-            ws_set_message(ws, "usage: :enew");
+            ws_set_error(ws, "usage: :enew");
             return STATUS_ERR_INVALID;
         }
         BufferId id = BUFFER_NULL;
@@ -777,7 +878,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("w")) || slice_eq(cmd, slice_from_cstr("write"))) {
         if (argc > 1U) {
-            ws_set_message(ws, "usage: :w[!] [path]");
+            ws_set_error(ws, "usage: :w[!] [path]");
             return STATUS_ERR_INVALID;
         }
         bool deferred = false;
@@ -788,7 +889,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("wa")) || slice_eq(cmd, slice_from_cstr("wall"))) {
         if (argc != 0) {
-            ws_set_message(ws, "usage: :wa[!]");
+            ws_set_error(ws, "usage: :wa[!]");
             return STATUS_ERR_INVALID;
         }
         return exec_write_all(ws, scratch, bang);
@@ -796,7 +897,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("q")) || slice_eq(cmd, slice_from_cstr("quit"))) {
         if (argc != 0) {
-            ws_set_message(ws, "usage: :q[!]");
+            ws_set_error(ws, "usage: :q[!]");
             return STATUS_ERR_INVALID;
         }
         return exec_quit(ws, bang);
@@ -804,11 +905,11 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("qa")) || slice_eq(cmd, slice_from_cstr("qall"))) {
         if (argc != 0) {
-            ws_set_message(ws, "usage: :qa[!]");
+            ws_set_error(ws, "usage: :qa[!]");
             return STATUS_ERR_INVALID;
         }
         if (!ws_try_quit(ws, bang)) {
-            ws_set_message(ws, "unsaved changes: use :qa! to quit");
+            ws_set_error(ws, "unsaved changes: use :qa! to quit");
             return STATUS_ERR_BUSY;
         }
         return STATUS_OK;
@@ -816,7 +917,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("wq")) || slice_eq(cmd, slice_from_cstr("x"))) {
         if (argc > 1U) {
-            ws_set_message(ws, "usage: :wq[!] [path]");
+            ws_set_error(ws, "usage: :wq[!] [path]");
             return STATUS_ERR_INVALID;
         }
         bool deferred = false;
@@ -831,7 +932,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("wqa")) || slice_eq(cmd, slice_from_cstr("xa"))) {
         if (argc != 0) {
-            ws_set_message(ws, "usage: :wqa[!]");
+            ws_set_error(ws, "usage: :wqa[!]");
             return STATUS_ERR_INVALID;
         }
         ExecStatus st = exec_write_all(ws, scratch, bang);
@@ -839,7 +940,7 @@ static ExecStatus dispatch_command(
             return st;
         }
         if (!ws_try_quit(ws, bang)) {
-            ws_set_message(ws, "unsaved changes: use :wqa! to quit");
+            ws_set_error(ws, "unsaved changes: use :wqa! to quit");
             return STATUS_ERR_BUSY;
         }
         return STATUS_OK;
@@ -847,7 +948,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("b")) || slice_eq(cmd, slice_from_cstr("buffer"))) {
         if (bang || argc > 1U) {
-            ws_set_message(ws, "usage: :b [target]");
+            ws_set_error(ws, "usage: :b [target]");
             return STATUS_ERR_INVALID;
         }
         if (argc == 0) {
@@ -863,7 +964,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("bn")) || slice_eq(cmd, slice_from_cstr("bnext"))) {
         if (bang || argc != 0) {
-            ws_set_message(ws, "usage: :bn");
+            ws_set_error(ws, "usage: :bn");
             return STATUS_ERR_INVALID;
         }
         BufferId cur = ws_focused_view_const(ws)->buffer;
@@ -872,7 +973,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("bp")) || slice_eq(cmd, slice_from_cstr("bprev"))) {
         if (bang || argc != 0) {
-            ws_set_message(ws, "usage: :bp");
+            ws_set_error(ws, "usage: :bp");
             return STATUS_ERR_INVALID;
         }
         BufferId cur = ws_focused_view_const(ws)->buffer;
@@ -881,7 +982,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("bd")) || slice_eq(cmd, slice_from_cstr("bdelete"))) {
         if (argc > 1U) {
-            ws_set_message(ws, "usage: :bd[!] [target]");
+            ws_set_error(ws, "usage: :bd[!] [target]");
             return STATUS_ERR_INVALID;
         }
         BufferId target = ws_focused_view_const(ws)->buffer;
@@ -893,7 +994,7 @@ static ExecStatus dispatch_command(
         }
         ExecStatus st = ws_close_buffer(ws, target, bang);
         if (st == STATUS_ERR_BUSY) {
-            ws_set_message(ws, "unsaved changes: use :bd! to force");
+            ws_set_error(ws, "unsaved changes: use :bd! to force");
         }
         return st;
     }
@@ -901,7 +1002,7 @@ static ExecStatus dispatch_command(
     if (slice_eq(cmd, slice_from_cstr("vs")) || slice_eq(cmd, slice_from_cstr("vsplit"))
         || slice_eq(cmd, slice_from_cstr("sp")) || slice_eq(cmd, slice_from_cstr("split"))) {
         if (bang || argc > 1U) {
-            ws_set_message(ws, "usage: :vs [path] / :sp [path]");
+            ws_set_error(ws, "usage: :vs [path] / :sp [path]");
             return STATUS_ERR_INVALID;
         }
         bool vsplit =
@@ -909,12 +1010,12 @@ static ExecStatus dispatch_command(
         BufferId target = BUFFER_NULL;
         if (argc == 1U) {
             if (args[0].len == 0) {
-                ws_set_message(ws, "invalid file name");
+                ws_set_error(ws, "invalid file name");
                 return STATUS_ERR_INVALID;
             }
             ExecStatus st = ws_open_file(ws, scratch, args[0], &target);
             if (st != STATUS_OK) {
-                ws_set_message(ws, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed");
+                ws_set_error(ws, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed");
                 return st;
             }
         }
@@ -925,7 +1026,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("only"))) {
         if (bang || argc != 0) {
-            ws_set_message(ws, "usage: :only");
+            ws_set_error(ws, "usage: :only");
             return STATUS_ERR_INVALID;
         }
         return ws_only(ws, ws->focus);
@@ -933,7 +1034,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("set"))) {
         if (bang) {
-            ws_set_message(ws, "usage: :set <option> [value]");
+            ws_set_error(ws, "usage: :set <option> [value]");
             return STATUS_ERR_INVALID;
         }
         return exec_set(ws, args, argc);
@@ -941,7 +1042,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("map"))) {
         if (bang) {
-            ws_set_message(ws, "usage: :map <mode> <lhs> <rhs>");
+            ws_set_error(ws, "usage: :map <mode> <lhs> <rhs>");
             return STATUS_ERR_INVALID;
         }
         return exec_map(ws, args, argc);
@@ -949,7 +1050,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("unmap"))) {
         if (bang) {
-            ws_set_message(ws, "usage: :unmap <mode> <lhs>");
+            ws_set_error(ws, "usage: :unmap <mode> <lhs>");
             return STATUS_ERR_INVALID;
         }
         return exec_unmap(ws, args, argc);
@@ -957,7 +1058,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("palette"))) {
         if (bang) {
-            ws_set_message(ws, "usage: :palette <slot> <color> or :palette <preset>");
+            ws_set_error(ws, "usage: :palette <slot> <color> or :palette <preset>");
             return STATUS_ERR_INVALID;
         }
         return exec_palette(ws, args, argc);
@@ -965,7 +1066,7 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("theme"))) {
         if (bang) {
-            ws_set_message(ws, "usage: :theme <preset>");
+            ws_set_error(ws, "usage: :theme <preset>");
             return STATUS_ERR_INVALID;
         }
         return exec_theme(ws, args, argc);
@@ -973,18 +1074,17 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("files"))) {
         if (bang || argc > 1U) {
-            ws_set_message(ws, "usage: :files [dir]");
+            ws_set_error(ws, "usage: :files [dir]");
             return STATUS_ERR_INVALID;
         }
         if (argc == 1U && args[0].len == 0) {
-            ws_set_message(ws, "invalid directory");
+            ws_set_error(ws, "invalid directory");
             return STATUS_ERR_INVALID;
         }
         ExecStatus st = picker_open_files(ws, scratch, argc == 1U ? args[0] : slice_empty());
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-            ws_set_message(
-                ws,
-                st == STATUS_ERR_NOT_FOUND ? "directory not found" : "cannot open directory"
+            ws_set_error(
+                ws, st == STATUS_ERR_NOT_FOUND ? "directory not found" : "cannot open directory"
             );
         }
         return st;
@@ -992,13 +1092,13 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("buffers")) || slice_eq(cmd, slice_from_cstr("ls"))) {
         if (bang || argc != 0) {
-            ws_set_message(ws, "usage: :buffers");
+            ws_set_error(ws, "usage: :buffers");
             return STATUS_ERR_INVALID;
         }
         return picker_open_buffers(ws);
     }
 
-    ws_set_message(ws, "unknown command");
+    ws_set_error(ws, "unknown command");
     return STATUS_ERR_INVALID;
 }
 
@@ -1099,7 +1199,7 @@ static ExecStatus exec_substitute(
         if (line.ptr[pos] == 'g') {
             global = true;
         } else if (!is_space_byte(line.ptr[pos])) {
-            ws_set_message(ws, "unknown substitute flag");
+            ws_set_error(ws, "unknown substitute flag");
             return STATUS_ERR_INVALID;
         }
     }
@@ -1156,7 +1256,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
         pos += 1U;
     }
     if (pos == cmd_start) {
-        ws_set_message(ws, "invalid command");
+        ws_set_error(ws, "invalid command");
         return STATUS_ERR_INVALID;
     }
     ByteSlice cmd = slice_sub(line, cmd_start, pos);
@@ -1166,7 +1266,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
         pos += 1U;
     }
     if (pos < end && !is_space_byte(line.ptr[pos])) {
-        ws_set_message(ws, "invalid command");
+        ws_set_error(ws, "invalid command");
         return STATUS_ERR_INVALID;
     }
 
@@ -1197,7 +1297,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
             break;
         }
         if (argc >= EX_MAX_ARGS) {
-            ws_set_message(ws, "too many arguments");
+            ws_set_error(ws, "too many arguments");
             return STATUS_ERR_INVALID;
         }
         if (is_map && argc == 2U && line.ptr[pos] == ':') {
@@ -1230,7 +1330,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
                 }
                 if (ch == '\\') {
                     if (pos + 1U >= end) {
-                        ws_set_message(ws, "trailing backslash");
+                        ws_set_error(ws, "trailing backslash");
                         return STATUS_ERR_INVALID;
                     }
                     tok_buf[tok_used] = line.ptr[pos + 1U];
@@ -1258,7 +1358,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
                 }
                 if (ch == '\\') {
                     if (pos + 1U >= end) {
-                        ws_set_message(ws, "unclosed quote");
+                        ws_set_error(ws, "unclosed quote");
                         return STATUS_ERR_INVALID;
                     }
                     uint8_t esc = line.ptr[pos + 1U];
@@ -1280,14 +1380,23 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
             }
         }
         if (in_single || in_double) {
-            ws_set_message(ws, "unclosed quote");
+            ws_set_error(ws, "unclosed quote");
             return STATUS_ERR_INVALID;
         }
         args[argc] = slice_from_parts(tok_buf + arg_start, tok_used - arg_start);
         argc += 1U;
     }
 
-    return dispatch_command(ws, scratch, cmd, bang, args, argc);
+    ws->message_len = 0;
+    st = dispatch_command(ws, scratch, cmd, bang, args, argc);
+    if (ws->message_len == 0) {
+        if (st == STATUS_OK) {
+            feedback_command_ok(ws, cmd, args, argc);
+        } else if (st != STATUS_ERR_OOM) {
+            ws_set_error(ws, "command failed");
+        }
+    }
+    return st;
 }
 
 [[nodiscard]] ExecStatus ex_exec_line(Workspace* ws, Arena* scratch, ByteSlice line) {
@@ -1354,7 +1463,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
     }
     if (st != STATUS_OK) {
         if (is_custom) {
-            ws_set_message(ws, "failed to load rc file");
+            ws_set_error(ws, "failed to load rc file");
         }
         goto cleanup;
     }
@@ -1782,7 +1891,33 @@ static ExecStatus gather_candidates(
         }
         if (token_idx == 2U && tok_count >= 2U) {
             ByteSlice opt = tokens[1];
-            if (slice_eq(opt, slice_from_cstr("expandtab"))
+            bool ui_bool = false;
+            for (uint32_t b = 0; b < sizeof(UI_BOOL_OPTIONS) / sizeof(UI_BOOL_OPTIONS[0]);
+                 b += 1U) {
+                ui_bool = ui_bool || slice_eq(opt, slice_from_cstr(UI_BOOL_OPTIONS[b].name));
+            }
+            if (slice_eq(opt, slice_from_cstr("tabline"))) {
+                for (uint32_t m = 0; m < tabline_mode_count(); m += 1U) {
+                    ByteSlice v = tabline_mode_name((TablineMode)m);
+                    if (slice_starts_with(v, prefix)) {
+                        ExecStatus st = cand_push_copy(list, frame, v);
+                        if (st != STATUS_OK) {
+                            return st;
+                        }
+                    }
+                }
+            } else if (slice_eq(opt, slice_from_cstr("statusline"))) {
+                static const char* const STYLES[] = { "plain", "powerline" };
+                for (uint32_t i = 0; i < 2U; i += 1U) {
+                    ByteSlice v = slice_from_cstr(STYLES[i]);
+                    if (slice_starts_with(v, prefix)) {
+                        ExecStatus st = cand_push_copy(list, frame, v);
+                        if (st != STATUS_OK) {
+                            return st;
+                        }
+                    }
+                }
+            } else if (ui_bool || slice_eq(opt, slice_from_cstr("expandtab"))
                 || slice_eq(opt, slice_from_cstr("wrap"))
                 || slice_eq(opt, slice_from_cstr("wordwrap"))
                 || slice_eq(opt, slice_from_cstr("number"))

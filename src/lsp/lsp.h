@@ -9,6 +9,7 @@
 #include "lsp/diag.h"
 #include "lsp/encoding.h"
 #include "lsp/mirror.h"
+#include "lsp/overlay.h"
 
 #include <stdint.h>
 
@@ -38,6 +39,8 @@ typedef enum : uint8_t {
 typedef struct {
     LspMirror mirror;
     LspDiagSet diags;
+    LspHints hints;
+    LspSymbols symbols;
     HeapBuf uri;
     uint32_t version;
     uint8_t server;
@@ -77,6 +80,8 @@ typedef enum : uint8_t {
     LSP_REQ_RENAME,
     LSP_REQ_CODE_ACTION,
     LSP_REQ_EXECUTE_COMMAND,
+    LSP_REQ_INLAY_HINT,
+    LSP_REQ_DOCUMENT_SYMBOL,
 } LspReqKind;
 
 constexpr uint32_t LSP_CAP_HOVER = 1U << 0;
@@ -91,6 +96,8 @@ constexpr uint32_t LSP_CAP_DECLARATION = 1U << 8;
 constexpr uint32_t LSP_CAP_TYPE_DEFINITION = 1U << 9;
 constexpr uint32_t LSP_CAP_IMPLEMENTATION = 1U << 10;
 constexpr uint32_t LSP_CAP_RANGE_FORMATTING = 1U << 11;
+constexpr uint32_t LSP_CAP_INLAY_HINT = 1U << 12;
+constexpr uint32_t LSP_CAP_DOCUMENT_SYMBOL = 1U << 13;
 
 /*
  * A request awaiting its response. buffer is a BufferId's raw value and doc_version the

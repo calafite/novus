@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,17 @@
             test_fail_at(__FILE__, (uint32_t)__LINE__, #cond); \
         } \
     } while (0)
+
+[[gnu::format(printf, 3, 4)]] static inline void test_fmt(char* buf, uint64_t cap, const char* fmt,
+                                                           ...) {
+    va_list args;
+    va_start(args, fmt);
+    int32_t written = vsnprintf(buf, (size_t)cap, fmt, args);
+    va_end(args);
+    if (written < 0 || (uint64_t)written >= cap) {
+        test_fail_at(__FILE__, (uint32_t)__LINE__, "test_fmt output exceeds buffer");
+    }
+}
 
 typedef void (*TestFn)(void);
 

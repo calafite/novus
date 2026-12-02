@@ -173,7 +173,7 @@ static ExecStatus rows_up(const LayoutEnv* env, const Buffer* buf, RowPos* pos, 
 [[nodiscard]] ExecStatus cmd_textobj(EditCtx* ed, uint32_t key, bool around, uint32_t count) {
     TextObjSpec spec = { 0 };
     if (!textobj_spec_from_char(key, &spec)) {
-        ws_set_message(ed->ws, "unknown text object");
+        ws_set_error(ed->ws, "unknown text object");
         return STATUS_OK;
     }
     spec.around = around;
@@ -184,11 +184,11 @@ static ExecStatus rows_up(const LayoutEnv* env, const Buffer* buf, RowPos* pos, 
 
 static ExecStatus finish_surround(EditCtx* ed, UndoId before, UndoId after, ExecStatus st) {
     if (st == STATUS_ERR_NOT_FOUND) {
-        ws_set_message(ed->ws, "no surrounding pair");
+        ws_set_error(ed->ws, "no surrounding pair");
         return STATUS_OK;
     }
     if (st == STATUS_ERR_INVALID) {
-        ws_set_message(ed->ws, "surround needs an ASCII bracket or quote");
+        ws_set_error(ed->ws, "surround needs an ASCII bracket or quote");
         return STATUS_OK;
     }
     if (st != STATUS_OK) {
@@ -430,7 +430,7 @@ static ExecStatus plan_paste(
 
 [[nodiscard]] ExecStatus cmd_paste(EditCtx* ed, bool after, Arena* frame) {
     if (reg_count(&ed->ws->regs, ed->ws->reg) == 0) {
-        ws_set_message(ed->ws, "register is empty");
+        ws_set_error(ed->ws, "register is empty");
         return STATUS_OK;
     }
     PastePlan plan = { 0 };

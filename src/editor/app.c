@@ -2,6 +2,7 @@
 
 #include "config/config.h"
 #include "core/arena.h"
+#include "core/clock.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/proc.h"
@@ -96,6 +97,20 @@ static int32_t earliest_timeout(int32_t a, int32_t b) {
     return a < b ? a : b;
 }
 
+static bool clock_visible(const Workspace* ws) {
+    return ws->options.ui.clock && ws->options.ui.powerline;
+}
+
+static bool refresh_clock(Workspace* ws) {
+    uint16_t minute = 0;
+    if (!clock_visible(ws) || clock_local_minute_of_day(&minute) != STATUS_OK
+        || (int32_t)minute == ws->clock_minute) {
+        return false;
+    }
+    ws->clock_minute = (int32_t)minute;
+    return true;
+}
+
 static int32_t poll_timeout_ms(const App* app) {
     int32_t filter_ms = editor_poll_timeout_ms(&app->ws);
     if (scheduler_has_active(&app->sched) || editor_has_jobs(&app->ws)
@@ -105,6 +120,9 @@ static int32_t poll_timeout_ms(const App* app) {
     uint64_t now = fs_monotonic_ns();
     filter_ms = earliest_timeout(filter_ms, lsp_poll_timeout_ms(&app->ws));
     filter_ms = earliest_timeout(filter_ms, config_format_timeout_ms(&app->ws, now));
+    if (clock_visible(&app->ws)) {
+        filter_ms = earliest_timeout(filter_ms, i32_from_u64(clock_ms_until_next_minute()));
+    }
     int32_t idle_ms = earliest_timeout(editor_idle_timeout_ms(&app->ws, now), filter_ms);
     if (app->esc_deadline_ns == 0) {
         return idle_ms;
@@ -155,12 +173,19 @@ static ExecStatus event_loop(App* app) {
     ExecStatus st = drain_events(app);
     while (st == STATUS_OK && !app->ws.quit_requested) {
         arena_reset(&app->frame);
+        needs_render = refresh_clock(&app->ws) || needs_render;
         if (needs_render) {
             st = render_frame(app);
             if (st != STATUS_OK) {
                 break;
             }
             needs_render = false;
+            if (lsp_has_servers(&app->ws)) {
+                st = lsp_tick(&app->ws);
+                if (st != STATUS_OK) {
+                    break;
+                }
+            }
         }
         PollEntry filter_fds[APP_POLL_CAP];
         uint32_t filter_count = editor_poll_fds(&app->ws, filter_fds, FILTER_POLL_CAP);

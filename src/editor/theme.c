@@ -17,6 +17,9 @@ constexpr uint32_t THEME_STATUS_UNFOCUSED_FG = 0x8A8AA0;
 constexpr uint32_t THEME_STATUS_UNFOCUSED_BG = 0x23232E;
 constexpr uint32_t THEME_BORDER_FG = 0x5A5A70;
 
+constexpr uint32_t THEME_WARM_BG = 0x1B1511;
+constexpr uint32_t THEME_WARM_FG = 0xD6C7B0;
+
 constexpr uint32_t THEME_PICKER_FG = 0xE4E4EF;
 constexpr uint32_t THEME_PICKER_BG = 0x1C1C26;
 constexpr uint32_t THEME_PICKER_BORDER_FG = 0x5A5A70;
@@ -106,6 +109,30 @@ typedef enum : uint8_t {
     SLOT_DIAG_WARNING,
     SLOT_DIAG_INFO,
     SLOT_DIAG_HINT,
+    SLOT_TABLINE_BG,
+    SLOT_TABLINE_FG,
+    SLOT_TAB_ACTIVE_FG,
+    SLOT_TAB_ACTIVE_BG,
+    SLOT_TAB_INACTIVE_FG,
+    SLOT_TAB_INACTIVE_BG,
+    SLOT_TAB_MODIFIED,
+    SLOT_TAB_CLOSE,
+    SLOT_CURSORLINE_BG,
+    SLOT_INDENT_GUIDE,
+    SLOT_INLAY_HINT_FG,
+    SLOT_INLAY_HINT_BG,
+    SLOT_MODE_NORMAL,
+    SLOT_MODE_INSERT,
+    SLOT_MODE_SELECT,
+    SLOT_MODE_COMMAND,
+    SLOT_MODE_FG,
+    SLOT_STATUS_MID_BG,
+    SLOT_STATUS_MID_FG,
+    SLOT_STATUS_GIT,
+    SLOT_STATUS_SYMBOL,
+    SLOT_STATUS_CLOCK_FG,
+    SLOT_STATUS_CLOCK_BG,
+    SLOT_MESSAGE_ERROR,
 } ThemeSlotId;
 
 typedef struct {
@@ -127,6 +154,7 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "cursor_bg", SLOT_CURSOR_BG },
     { "cursor_fg", SLOT_CURSOR_FG },
     { "cursor_secondary", SLOT_CURSOR_SECONDARY },
+    { "cursorline_bg", SLOT_CURSORLINE_BG },
     { "diag_error", SLOT_DIAG_ERROR },
     { "diag_hint", SLOT_DIAG_HINT },
     { "diag_info", SLOT_DIAG_INFO },
@@ -142,8 +170,17 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "gutter_bg", SLOT_GUTTER_BG },
     { "gutter_fg", SLOT_GUTTER_FG },
     { "heading", SLOT_HEADING },
+    { "indent_guide", SLOT_INDENT_GUIDE },
+    { "inlay_hint_bg", SLOT_INLAY_HINT_BG },
+    { "inlay_hint_fg", SLOT_INLAY_HINT_FG },
     { "keyword", SLOT_KEYWORD },
     { "link", SLOT_LINK },
+    { "message_error", SLOT_MESSAGE_ERROR },
+    { "mode_command", SLOT_MODE_COMMAND },
+    { "mode_fg", SLOT_MODE_FG },
+    { "mode_insert", SLOT_MODE_INSERT },
+    { "mode_normal", SLOT_MODE_NORMAL },
+    { "mode_select", SLOT_MODE_SELECT },
     { "number", SLOT_NUMBER },
     { "operator", SLOT_OPERATOR },
     { "picker_bg", SLOT_PICKER_BG },
@@ -162,13 +199,27 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "selection_bg", SLOT_SELECTION_BG },
     { "selection_fg", SLOT_SELECTION_FG },
     { "status_bg", SLOT_STATUS_BG },
+    { "status_clock_bg", SLOT_STATUS_CLOCK_BG },
+    { "status_clock_fg", SLOT_STATUS_CLOCK_FG },
     { "status_fg", SLOT_STATUS_FG },
     { "status_focused_bg", SLOT_STATUS_FOCUSED_BG },
     { "status_focused_fg", SLOT_STATUS_FOCUSED_FG },
+    { "status_git", SLOT_STATUS_GIT },
+    { "status_mid_bg", SLOT_STATUS_MID_BG },
+    { "status_mid_fg", SLOT_STATUS_MID_FG },
+    { "status_symbol", SLOT_STATUS_SYMBOL },
     { "status_unfocused_bg", SLOT_STATUS_UNFOCUSED_BG },
     { "status_unfocused_fg", SLOT_STATUS_UNFOCUSED_FG },
     { "string", SLOT_STRING },
     { "strong", SLOT_STRONG },
+    { "tab_active_bg", SLOT_TAB_ACTIVE_BG },
+    { "tab_active_fg", SLOT_TAB_ACTIVE_FG },
+    { "tab_close", SLOT_TAB_CLOSE },
+    { "tab_inactive_bg", SLOT_TAB_INACTIVE_BG },
+    { "tab_inactive_fg", SLOT_TAB_INACTIVE_FG },
+    { "tab_modified", SLOT_TAB_MODIFIED },
+    { "tabline_bg", SLOT_TABLINE_BG },
+    { "tabline_fg", SLOT_TABLINE_FG },
     { "type", SLOT_TYPE },
     { "variable", SLOT_VARIABLE },
 };
@@ -181,6 +232,7 @@ typedef enum : uint8_t {
     PRESET_GRUVBOX,
     PRESET_LIGHT,
     PRESET_NORD,
+    PRESET_TERMINAL,
 } ThemePresetId;
 
 typedef struct {
@@ -194,6 +246,7 @@ static const ThemePresetEntry PRESET_TABLE[] = {
     { "gruvbox", PRESET_GRUVBOX },
     { "light", PRESET_LIGHT },
     { "nord", PRESET_NORD },
+    { "terminal", PRESET_TERMINAL },
 };
 
 constexpr uint32_t PRESET_COUNT = (uint32_t)(sizeof(PRESET_TABLE) / sizeof(PRESET_TABLE[0]));
@@ -231,7 +284,7 @@ static void update_status_focused_attrs(Theme* theme) {
     }
 }
 
-Theme theme_default(void) {
+static Theme base_terminal(void) {
     return (Theme){
         .fg = color_default(),
         .bg = color_default(),
@@ -531,13 +584,118 @@ bool theme_set_slot(Theme* theme, ByteSlice slot, CellColor color) {
         case SLOT_DIAG_HINT:
             theme->diag_hint = color;
             return true;
+        case SLOT_TABLINE_BG:
+            theme->tabline_bg = color;
+            return true;
+        case SLOT_TABLINE_FG:
+            theme->tabline_fg = color;
+            return true;
+        case SLOT_TAB_ACTIVE_FG:
+            theme->tab_active_fg = color;
+            return true;
+        case SLOT_TAB_ACTIVE_BG:
+            theme->tab_active_bg = color;
+            return true;
+        case SLOT_TAB_INACTIVE_FG:
+            theme->tab_inactive_fg = color;
+            return true;
+        case SLOT_TAB_INACTIVE_BG:
+            theme->tab_inactive_bg = color;
+            return true;
+        case SLOT_TAB_MODIFIED:
+            theme->tab_modified = color;
+            return true;
+        case SLOT_TAB_CLOSE:
+            theme->tab_close = color;
+            return true;
+        case SLOT_CURSORLINE_BG:
+            theme->cursorline_bg = color;
+            return true;
+        case SLOT_INDENT_GUIDE:
+            theme->indent_guide_fg = color;
+            return true;
+        case SLOT_INLAY_HINT_FG:
+            theme->inlay_hint_fg = color;
+            return true;
+        case SLOT_INLAY_HINT_BG:
+            theme->inlay_hint_bg = color;
+            return true;
+        case SLOT_MODE_NORMAL:
+            theme->mode_normal_bg = color;
+            return true;
+        case SLOT_MODE_INSERT:
+            theme->mode_insert_bg = color;
+            return true;
+        case SLOT_MODE_SELECT:
+            theme->mode_select_bg = color;
+            return true;
+        case SLOT_MODE_COMMAND:
+            theme->mode_command_bg = color;
+            return true;
+        case SLOT_MODE_FG:
+            theme->mode_fg = color;
+            return true;
+        case SLOT_STATUS_MID_BG:
+            theme->status_mid_bg = color;
+            return true;
+        case SLOT_STATUS_MID_FG:
+            theme->status_mid_fg = color;
+            return true;
+        case SLOT_STATUS_GIT:
+            theme->status_git_fg = color;
+            return true;
+        case SLOT_STATUS_SYMBOL:
+            theme->status_symbol_fg = color;
+            return true;
+        case SLOT_STATUS_CLOCK_FG:
+            theme->status_clock_fg = color;
+            return true;
+        case SLOT_STATUS_CLOCK_BG:
+            theme->status_clock_bg = color;
+            return true;
+        case SLOT_MESSAGE_ERROR:
+            theme->message_error_fg = color;
+            return true;
         }
     }
     return false;
 }
 
+static void derive_ui_slots(Theme* t) {
+    t->tabline_bg = t->status_unfocused_bg;
+    t->tabline_fg = t->status_unfocused_fg;
+    t->tab_active_fg = t->fg;
+    t->tab_active_bg = t->bg;
+    t->tab_inactive_fg = t->status_unfocused_fg;
+    t->tab_inactive_bg = t->status_unfocused_bg;
+    t->tab_modified = t->diag_warning;
+    t->tab_close = t->status_unfocused_fg;
+    t->cursorline_bg = t->secondary_selection_bg;
+    t->indent_guide_fg = t->border_fg;
+    t->inlay_hint_fg = t->syn_comment;
+    t->inlay_hint_bg = color_default();
+    t->mode_normal_bg = t->syn_function;
+    t->mode_insert_bg = t->syn_string;
+    t->mode_select_bg = t->syn_keyword;
+    t->mode_command_bg = t->syn_type;
+    t->mode_fg = t->cursor_fg;
+    t->status_mid_bg = t->status_unfocused_bg;
+    t->status_mid_fg = t->status_unfocused_fg;
+    t->status_git_fg = t->syn_keyword;
+    t->status_symbol_fg = t->syn_function;
+    t->status_clock_fg = t->cursor_fg;
+    t->status_clock_bg = t->syn_function;
+    t->message_error_fg = t->diag_error;
+}
+
+Theme theme_terminal(void) {
+    Theme t = base_terminal();
+    derive_ui_slots(&t);
+    return t;
+}
+
 static Theme preset_dark(void) {
-    Theme t = theme_default();
+    Theme t = base_terminal();
     t.fg = rgb_from_hex(0xE4E4E7);
     t.bg = rgb_from_hex(0x18181B);
     t.gutter_fg = rgb_from_hex(0x71717A);
@@ -558,11 +716,12 @@ static Theme preset_dark(void) {
     t.border_bg = rgb_from_hex(0x18181B);
     t.command_fg = rgb_from_hex(0xF4F4F5);
     t.command_bg = rgb_from_hex(0x18181B);
+    derive_ui_slots(&t);
     return t;
 }
 
 static Theme preset_gruvbox(void) {
-    Theme t = theme_default();
+    Theme t = base_terminal();
     t.fg = rgb_from_hex(0xEBDBB2);
     t.bg = rgb_from_hex(0x282828);
     t.gutter_fg = rgb_from_hex(0x7C6F64);
@@ -608,11 +767,12 @@ static Theme preset_gruvbox(void) {
     t.syn_diff_del = rgb_from_hex(0xFB4934);
     t.syn_diff_hunk = rgb_from_hex(0x8EC07C);
     t.syn_diff_header = rgb_from_hex(0xD3869B);
+    derive_ui_slots(&t);
     return t;
 }
 
 static Theme preset_nord(void) {
-    Theme t = theme_default();
+    Theme t = base_terminal();
     t.fg = rgb_from_hex(0xECEFF4);
     t.bg = rgb_from_hex(0x2E3440);
     t.gutter_fg = rgb_from_hex(0x616E88);
@@ -658,11 +818,12 @@ static Theme preset_nord(void) {
     t.syn_diff_del = rgb_from_hex(0xBF616A);
     t.syn_diff_hunk = rgb_from_hex(0x88C0D0);
     t.syn_diff_header = rgb_from_hex(0xB48EAD);
+    derive_ui_slots(&t);
     return t;
 }
 
 static Theme preset_light(void) {
-    Theme t = theme_default();
+    Theme t = base_terminal();
     t.fg = rgb_from_hex(0x1E293B);
     t.bg = rgb_from_hex(0xF8FAFC);
     t.gutter_fg = rgb_from_hex(0x94A3B8);
@@ -712,7 +873,90 @@ static Theme preset_light(void) {
     t.diag_warning = rgb_from_hex(0xB45309);
     t.diag_info = rgb_from_hex(0x0369A1);
     t.diag_hint = rgb_from_hex(0x15803D);
+    derive_ui_slots(&t);
     return t;
+}
+
+static Theme theme_warm(void) {
+    Theme t = base_terminal();
+    t.fg = rgb_from_hex(THEME_WARM_FG);
+    t.bg = rgb_from_hex(THEME_WARM_BG);
+    t.gutter_fg = rgb_from_hex(0x6B5B4D);
+    t.gutter_bg = rgb_from_hex(THEME_WARM_BG);
+    t.gutter_active_fg = rgb_from_hex(0xF0A050);
+    t.selection_bg = rgb_from_hex(0x45352A);
+    t.secondary_selection_bg = rgb_from_hex(0x33281F);
+    t.cursor_fg = rgb_from_hex(THEME_WARM_BG);
+    t.cursor_bg = rgb_from_hex(0xE8933F);
+    t.secondary_cursor_fg = rgb_from_hex(THEME_WARM_BG);
+    t.secondary_cursor_bg = rgb_from_hex(0xC9A66B);
+    t.status_focused_fg = rgb_from_hex(THEME_WARM_FG);
+    t.status_focused_bg = rgb_from_hex(0x1F1814);
+    t.status_unfocused_fg = rgb_from_hex(0x7D6C5C);
+    t.status_unfocused_bg = rgb_from_hex(0x181210);
+    t.status_focused_attrs = 0;
+    t.border_fg = rgb_from_hex(0x3A2E25);
+    t.border_bg = rgb_from_hex(THEME_WARM_BG);
+    t.command_fg = rgb_from_hex(THEME_WARM_FG);
+    t.command_bg = rgb_from_hex(THEME_WARM_BG);
+    t.picker_fg = rgb_from_hex(THEME_WARM_FG);
+    t.picker_bg = rgb_from_hex(0x241C16);
+    t.picker_border_fg = rgb_from_hex(0x5A4A3C);
+    t.picker_sel_fg = rgb_from_hex(0xFFF1DC);
+    t.picker_sel_bg = rgb_from_hex(0x45352A);
+    t.picker_match_fg = rgb_from_hex(0xF0A050);
+    t.syn_keyword = rgb_from_hex(0xE5833E);
+    t.syn_type = rgb_from_hex(0x8CA9C4);
+    t.syn_function = rgb_from_hex(0xE8D5B5);
+    t.syn_string = rgb_from_hex(0xD9A66B);
+    t.syn_number = rgb_from_hex(0xE58F4A);
+    t.syn_comment = rgb_from_hex(0x7C6B5C);
+    t.syn_operator = rgb_from_hex(0xC49A6C);
+    t.syn_constant = rgb_from_hex(0xE5A15C);
+    t.syn_variable = rgb_from_hex(THEME_WARM_FG);
+    t.syn_property = rgb_from_hex(0xC8B28C);
+    t.syn_heading = rgb_from_hex(0xF0A050);
+    t.syn_emphasis = rgb_from_hex(0xD4A5A5);
+    t.syn_strong = rgb_from_hex(0xE9967A);
+    t.syn_link = rgb_from_hex(0x7AA2C8);
+    t.syn_code = rgb_from_hex(0xA8B58A);
+    t.syn_diff_add = rgb_from_hex(0x9CB36B);
+    t.syn_diff_del = rgb_from_hex(0xD9654F);
+    t.syn_diff_hunk = rgb_from_hex(0x7AA2C8);
+    t.syn_diff_header = rgb_from_hex(0xE5833E);
+    t.diag_error = rgb_from_hex(0xE06C5A);
+    t.diag_warning = rgb_from_hex(0xE5A53E);
+    t.diag_info = rgb_from_hex(0x7AA2C8);
+    t.diag_hint = rgb_from_hex(0x9CB36B);
+    t.tabline_bg = rgb_from_hex(0x15100D);
+    t.tabline_fg = rgb_from_hex(0x7D6C5C);
+    t.tab_active_fg = rgb_from_hex(0xF2B46E);
+    t.tab_active_bg = rgb_from_hex(THEME_WARM_BG);
+    t.tab_inactive_fg = rgb_from_hex(0x7D6C5C);
+    t.tab_inactive_bg = rgb_from_hex(0x15100D);
+    t.tab_modified = rgb_from_hex(0xE5A53E);
+    t.tab_close = rgb_from_hex(0xE5833E);
+    t.cursorline_bg = rgb_from_hex(0x261D17);
+    t.indent_guide_fg = rgb_from_hex(0x3B2F25);
+    t.inlay_hint_fg = rgb_from_hex(0x7A6A5B);
+    t.inlay_hint_bg = color_default();
+    t.mode_normal_bg = rgb_from_hex(0xE5833E);
+    t.mode_insert_bg = rgb_from_hex(0x9CB36B);
+    t.mode_select_bg = rgb_from_hex(0x8CA9C4);
+    t.mode_command_bg = rgb_from_hex(0xD9A66B);
+    t.mode_fg = rgb_from_hex(THEME_WARM_BG);
+    t.status_mid_bg = rgb_from_hex(0x2C221B);
+    t.status_mid_fg = rgb_from_hex(0xC9B79C);
+    t.status_git_fg = rgb_from_hex(0xE5833E);
+    t.status_symbol_fg = rgb_from_hex(0xE8D5B5);
+    t.status_clock_fg = rgb_from_hex(THEME_WARM_BG);
+    t.status_clock_bg = rgb_from_hex(0x8CA9C4);
+    t.message_error_fg = rgb_from_hex(0xF07A66);
+    return t;
+}
+
+Theme theme_default(void) {
+    return theme_warm();
 }
 
 bool theme_preset(ByteSlice name, Theme* out) {
@@ -724,6 +968,9 @@ bool theme_preset(ByteSlice name, Theme* out) {
         switch (PRESET_TABLE[i].id) {
         case PRESET_DEFAULT:
             *out = theme_default();
+            return true;
+        case PRESET_TERMINAL:
+            *out = theme_terminal();
             return true;
         case PRESET_DARK:
             *out = preset_dark();

@@ -1,0 +1,59 @@
+#include "ui/ui_options.h"
+
+#include "core/slice.h"
+
+#include <assert.h>
+#include <stdint.h>
+
+UiOptions ui_options_default(void) {
+    return (UiOptions){
+        .tabline = TABLINE_MULTIPLE,
+        .cursorline = true,
+        .indent_guides = true,
+        .inlay_hints = true,
+        .icons = true,
+        .clock = true,
+        .powerline = true,
+    };
+}
+
+UiOptions ui_options_classic(void) {
+    return (UiOptions){
+        .tabline = TABLINE_NEVER,
+        .cursorline = false,
+        .indent_guides = false,
+        .inlay_hints = false,
+        .icons = false,
+        .clock = false,
+        .powerline = false,
+    };
+}
+
+static const char* const TABLINE_NAMES[] = { "always", "multiple", "never" };
+
+uint32_t tabline_mode_count(void) {
+    return (uint32_t)(sizeof(TABLINE_NAMES) / sizeof(TABLINE_NAMES[0]));
+}
+
+bool tabline_mode_from_name(ByteSlice name, TablineMode* out) {
+    assert(out != nullptr);
+    for (uint32_t i = 0; i < tabline_mode_count(); i += 1U) {
+        if (slice_eq(name, slice_from_cstr(TABLINE_NAMES[i]))) {
+            *out = (TablineMode)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+ByteSlice tabline_mode_name(TablineMode mode) {
+    switch (mode) {
+    case TABLINE_MULTIPLE:
+        return slice_from_cstr("multiple");
+    case TABLINE_ALWAYS:
+        return slice_from_cstr("always");
+    case TABLINE_NEVER:
+        return slice_from_cstr("never");
+    }
+    return slice_from_cstr("multiple");
+}

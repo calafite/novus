@@ -27,6 +27,8 @@
 #include "syntax/syntax.h"
 #include "term/layout.h"
 #include "text/width.h"
+#include "ui/githead.h"
+#include "ui/ui_options.h"
 
 #include <stdint.h>
 
@@ -117,7 +119,9 @@ static inline bool split_id_is_null(SplitId id) {
  * buffer whose language is a user grammar; such a buffer keeps its lexer cache at LEXER_PLAIN
  * and is highlighted from the tree instead. lsp is the buffer's language server state. indent is
  * what the buffer's language asks for (see LangIndent) and overrides the global tabstop and
- * expandtab for this buffer.
+ * expandtab for this buffer. git is the repository HEAD read for the statusline; it is stale
+ * (git_fresh false) after the buffer gained focus, was saved or reloaded, and the renderer reads
+ * it again then.
  */
 typedef struct {
     Buffer buf;
@@ -126,6 +130,8 @@ typedef struct {
     GrammarParse gparse;
     LspDoc lsp;
     LangIndent indent;
+    GitHead git;
+    bool git_fresh;
     bool syntax_overridden;
     bool group_open;
 } BufferSlot;
@@ -178,6 +184,7 @@ typedef enum : uint8_t {
 
 typedef struct {
     LayoutConfig layout;
+    UiOptions ui;
     uint32_t undo_limit;
     uint32_t filter_jobs;
     bool expandtab;
@@ -460,18 +467,24 @@ typedef struct Workspace {
     uint64_t job_immediate_ns;
     uint64_t syntax_step_lines;
     uint64_t syntax_render_ns;
+    int32_t clock_minute;
     uint16_t rows;
     uint16_t cols;
     uint16_t reserved_rows;
+    uint16_t top_rows;
     uint16_t message_len;
     uint8_t pending_len;
     uint8_t reg_char;
     bool quit_armed;
     bool save_armed;
     bool quit_requested;
+    bool message_is_error;
     uint8_t pending_keys[EDITOR_PENDING_CAP];
     uint8_t message[EDITOR_MESSAGE_CAP];
 } Workspace;
+
+/* The options a fresh workspace starts with, and a configuration reload returns to. */
+WsOptions ws_options_default(void);
 
 [[nodiscard]] ExecStatus ws_open(
     Workspace* ws,
@@ -502,6 +515,9 @@ void ws_relayout(Workspace* ws);
 
 void ws_set_message(Workspace* ws, const char* text);
 void ws_set_message_bytes(Workspace* ws, ByteSlice text);
+
+/* Like ws_set_message, drawn in the message_error face until the next message replaces it. */
+void ws_set_error(Workspace* ws, const char* text);
 void ws_reset_command_state(Workspace* ws);
 ByteSlice ws_output(const Workspace* ws);
 void ws_clear_output(Workspace* ws);

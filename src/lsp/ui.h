@@ -121,6 +121,9 @@ typedef struct {
     LspInflight nav_req;
     LspInflight comp_req;
     LspInflight sig_req;
+    LspInflight hint_req;
+    LspInflight sym_req;
+    uint64_t virt_epoch;
     bool comp_manual;
 } LspUi;
 

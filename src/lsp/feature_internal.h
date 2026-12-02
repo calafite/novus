@@ -131,6 +131,19 @@ void lfeat_on_code_actions(
     yyjson_val* result
 );
 
+void lfeat_on_inlay_hints(
+    Workspace* ws,
+    uint32_t srv_idx,
+    const LspPending* pending,
+    yyjson_val* result
+);
+void lfeat_on_symbols(
+    Workspace* ws,
+    uint32_t srv_idx,
+    const LspPending* pending,
+    yyjson_val* result
+);
+
 /*
  * workspace/applyEdit from the server. *out_applied says whether the edit went in whole; when
  * it did not, reason holds a short explanation.

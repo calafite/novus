@@ -108,6 +108,12 @@ int32_t lsp_poll_timeout_ms(const Workspace* ws);
 [[nodiscard]] ExecStatus lsp_handle_poll(Workspace* ws, bool* out_changed);
 
 /*
+ * Runs the debounced background requests (inlay hints, the symbol outline) that the editor's
+ * current view calls for; the host calls it after each render so a scroll arms its debounce.
+ */
+[[nodiscard]] ExecStatus lsp_tick(Workspace* ws);
+
+/*
  * Asks every server to shut down and services them until all are gone or budget_ms has
  * passed in total, then kills what is left. This blocks for at most the budget.
  */

@@ -472,6 +472,7 @@ static void test_status_truncates_long_path_keeping_message(void) {
     Fx fx = { 0 };
     TEST_ASSERT(arena_init(&fx.frame, 1U << 16) == STATUS_OK);
     TEST_ASSERT(ws_open(&fx.ws, &fx.frame, slice_from_cstr(path), ROWS, COLS) == STATUS_OK);
+    fx_pin_classic_look(&fx.ws);
     TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, COLS) == STATUS_OK);
     keys(&fx, "ix");
     keys(&fx, "<C-q>");

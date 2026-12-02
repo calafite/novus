@@ -7,12 +7,14 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/render.h"
+#include "editor/theme.h"
 #include "editor/workspace.h"
 #include "selection/selection.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
+#include "ui/ui_options.h"
 #include "selection_test_util.h"
 #include "test_harness.h"
 
@@ -53,10 +55,19 @@ static inline const Buffer* fx_buf_c(const Fx* fx) {
     return &ws_focused_buffer_const(&fx->ws)->buf;
 }
 
+/* The plain look the editor had before the modern presentation, which most tests pin. */
+static inline void fx_pin_classic_look(Workspace* ws) {
+    ws->options.ui = ui_options_classic();
+    ws->options.layout.relative_line_numbers = false;
+    ws->theme = theme_terminal();
+    ws_relayout(ws);
+}
+
 static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
     *fx = (Fx){ .now = FX_SECOND_NS };
     TEST_ASSERT(arena_init(&fx->frame, 1U << 16) == STATUS_OK);
     TEST_ASSERT(ws_open(&fx->ws, &fx->frame, slice_empty(), rows, cols) == STATUS_OK);
+    fx_pin_classic_look(&fx->ws);
     fx_view(fx)->cfg.show_line_numbers = false;
     fx_view(fx)->cfg.wordwrap = false;
     ByteSlice src = slice_from_cstr(text);

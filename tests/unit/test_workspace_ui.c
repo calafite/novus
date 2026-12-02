@@ -381,6 +381,7 @@ static void test_multiple_files_open_as_buffers(void) {
     Fx fx = { 0 };
     TEST_ASSERT(arena_init(&fx.frame, 1U << 16) == STATUS_OK);
     TEST_ASSERT(ws_open_all(&fx.ws, &scratch, slices, 2, ROWS, 60) == STATUS_OK);
+    fx_pin_classic_look(&fx.ws);
     TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, 60) == STATUS_OK);
     fx.ws.options.layout.show_line_numbers = false;
     fx_view(&fx)->cfg.show_line_numbers = false;

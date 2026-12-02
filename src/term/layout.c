@@ -23,6 +23,7 @@ constexpr uint8_t RAW_TOKEN_CELLS = 4;
 constexpr uint64_t UNBOUNDED_COLS = UINT64_MAX / 2;
 constexpr uint32_t GUTTER_MIN_DIGITS = 3;
 constexpr uint8_t SPACE_GLYPH[1] = { ' ' };
+constexpr uint64_t INDENT_SCAN_MAX = 256;
 
 typedef enum : uint8_t {
     UNIT_GLYPH = 0,
@@ -30,6 +31,7 @@ typedef enum : uint8_t {
     UNIT_SYNTH,
     UNIT_TOKEN,
     UNIT_EOL,
+    UNIT_VIRT,
 } UnitKind;
 
 typedef enum : uint8_t {
@@ -85,6 +87,8 @@ typedef struct {
     uint64_t col;
     uint64_t ord;
     uint64_t consumed_end;
+    uint64_t virt_idx;
+    uint64_t virt_off;
     bool finished;
 } WalkState;
 
@@ -92,7 +96,11 @@ typedef struct {
     uint64_t tabstop;
     uint64_t wrap_cols;
     WidthMode width_mode;
+    const LayoutVirtual* virt;
+    const uint8_t* virt_text;
+    uint64_t virt_count;
     bool wordwrap;
+    bool cursor_before_virt;
 } WalkCtx;
 
 static void stream_init(TokenStream* s, const Buffer* buf, uint64_t byte) {
@@ -250,9 +258,51 @@ static void gen_glyph(WalkState* w, const WalkCtx* ctx, const Cluster* cl) {
     w->cur.break_after = w->cur.glyph_len == 1 && w->cur.glyph[0] == ' ';
 }
 
+static uint64_t next_cluster_start(const WalkState* w) {
+    return w->reader.has_look ? w->reader.look_start : w->reader.stream.pos;
+}
+
+static bool gen_virtual(WalkState* w, const WalkCtx* ctx) {
+    while (w->virt_idx < ctx->virt_count) {
+        const LayoutVirtual* item = &ctx->virt[w->virt_idx];
+        if (item->byte > next_cluster_start(w)) {
+            return false;
+        }
+        ByteSlice text = slice_from_parts(ctx->virt_text + item->text_off, item->text_len);
+        if (w->virt_off >= text.len) {
+            w->virt_idx += 1U;
+            w->virt_off = 0;
+            continue;
+        }
+        uint64_t next = grapheme_next_break(text, w->virt_off);
+        ByteSlice cluster = slice_sub(text, w->virt_off, next);
+        w->virt_off = next;
+        uint32_t width = min_u32(grapheme_width(cluster, ctx->width_mode), 2U);
+        w->cur = (Unit){
+            .byte = item->byte,
+            .kind = UNIT_VIRT,
+            .width = u8_from_u32(width),
+            .glyph_len = u8_from_u64(min_u64(cluster.len, GLYPH_CAP)),
+        };
+        if ((uint64_t)width > ctx->wrap_cols) {
+            w->cur.width = 1;
+            w->cur.glyph_len = 1;
+            w->cur.glyph[0] = ' ';
+        } else {
+            core_memcpy(w->cur.glyph, cluster.ptr, w->cur.glyph_len);
+        }
+        w->cur.break_after = w->cur.glyph_len == 1 && w->cur.glyph[0] == ' ';
+        return true;
+    }
+    return false;
+}
+
 static void gen_next(WalkState* w, const WalkCtx* ctx) {
     if (w->exp_idx < w->exp_total) {
         gen_expansion(w);
+        return;
+    }
+    if (gen_virtual(w, ctx)) {
         return;
     }
     Cluster cl = { 0 };
@@ -291,15 +341,36 @@ static void gen_next(WalkState* w, const WalkCtx* ctx) {
     }
 }
 
+static uint64_t virt_first_at(const WalkCtx* ctx, uint64_t byte, bool after) {
+    uint64_t lo = 0;
+    uint64_t hi = ctx->virt_count;
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2U;
+        bool before = after ? ctx->virt[mid].byte <= byte : ctx->virt[mid].byte < byte;
+        if (before) {
+            lo = mid + 1U;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+static bool virt_in_range(const WalkCtx* ctx, uint64_t lo, uint64_t hi) {
+    uint64_t idx = virt_first_at(ctx, lo, false);
+    return idx < ctx->virt_count && ctx->virt[idx].byte <= hi;
+}
+
 static void walk_init(
     WalkState* w,
     const WalkCtx* ctx,
     const Buffer* buf,
     uint64_t byte,
     uint64_t row,
-    uint64_t col
+    uint64_t col,
+    bool resumed
 ) {
-    *w = (WalkState){ .row = row, .col = col };
+    *w = (WalkState){ .row = row, .col = col, .virt_idx = virt_first_at(ctx, byte, resumed) };
     stream_init(&w->reader.stream, buf, byte);
     grapheme_state_init(&w->reader.gs);
     w->consumed_end = w->reader.stream.pos;
@@ -445,12 +516,15 @@ static void cache_sync(const LayoutEnv* env) {
     LayoutCache* cache = env->cache;
     uint64_t cols = env->cfg.wrap ? env->text_cols : 0U;
     if (cache->key_valid && cache->key_cols == cols && cache->key_tabstop == env->cfg.tabstop
+        && cache->key_virt_epoch == env->virt_epoch && cache->key_virt_count == env->virt_count
         && cache->key_width_mode == env->cfg.width_mode && cache->key_wrap == env->cfg.wrap
         && cache->key_wordwrap == env->cfg.wordwrap) {
         return;
     }
     cache->checkpoints.len = 0;
     cache->key_cols = cols;
+    cache->key_virt_epoch = env->virt_epoch;
+    cache->key_virt_count = env->virt_count;
     cache->key_tabstop = env->cfg.tabstop;
     cache->key_width_mode = env->cfg.width_mode;
     cache->key_wrap = env->cfg.wrap;
@@ -468,7 +542,11 @@ static WalkCtx ctx_make(const LayoutEnv* env) {
         .tabstop = max_u32(env->cfg.tabstop, 1U),
         .wrap_cols = env->cfg.wrap ? (uint64_t)env->text_cols : UNBOUNDED_COLS,
         .width_mode = env->cfg.width_mode,
+        .virt = env->virt,
+        .virt_text = env->virt_text,
+        .virt_count = env->virt_count,
         .wordwrap = env->cfg.wrap && env->cfg.wordwrap,
+        .cursor_before_virt = env->virt_cursor_before,
     };
 }
 
@@ -487,7 +565,7 @@ static void seek_rows(
     bool found = cache_find(env->cache, line_start, kind, rel_target, &cp);
     uint64_t base = found ? cp.byte_in_line : 0U;
     WalkState w = { 0 };
-    walk_init(&w, ctx, env->buf, line_start + base, found ? cp.visual_row : 0U, 0U);
+    walk_init(&w, ctx, env->buf, line_start + base, found ? cp.visual_row : 0U, 0U, found);
     uint64_t next_cp = base + CHECKPOINT_INTERVAL;
     for (;;) {
         WalkState next = w;
@@ -501,7 +579,8 @@ static void seek_rows(
             return;
         }
         w = next;
-        if (w.cur.lead && w.cur.byte - line_start >= next_cp) {
+        if (w.cur.lead && w.cur.byte - line_start >= next_cp
+            && !virt_in_range(ctx, line_start, w.cur.byte)) {
             cache_record(
                 env->cache,
                 (LayoutCheckpoint){
@@ -529,7 +608,7 @@ static void nowrap_seek(
     uint64_t rel_target = kind == SEEK_BYTE ? target - line_start : target;
     bool found = cache_find(env->cache, line_start, kind, rel_target, &cp);
     uint64_t base = found ? cp.byte_in_line : 0U;
-    walk_init(out, ctx, env->buf, line_start + base, 0U, found ? cp.visual_col : 0U);
+    walk_init(out, ctx, env->buf, line_start + base, 0U, found ? cp.visual_col : 0U, found);
     uint64_t next_cp = base + CHECKPOINT_INTERVAL;
     for (;;) {
         const Unit* u = &out->cur;
@@ -538,11 +617,14 @@ static void nowrap_seek(
         }
         bool stop = kind == SEEK_BYTE ? u->byte + u->byte_len > target
                                       : out->col + u->width > target;
+        stop = stop || (kind == SEEK_BYTE && ctx->cursor_before_virt && u->kind == UNIT_VIRT
+                        && u->byte >= target);
         if (stop) {
             return;
         }
         (void)place_current(out, ctx);
-        if (out->cur.lead && out->cur.byte - line_start >= next_cp) {
+        if (out->cur.lead && out->cur.byte - line_start >= next_cp
+            && !virt_in_range(ctx, line_start, out->cur.byte)) {
             cache_record(
                 env->cache,
                 (LayoutCheckpoint){
@@ -754,6 +836,11 @@ LayoutEnv layout_env_make(
         .gutter_fg = color_default(),
         .gutter_bg = color_default(),
         .gutter_active_fg = color_default(),
+        .gutter_active_attrs = 0,
+        .cursorline_bg = color_default(),
+        .guide_fg = color_default(),
+        .virt_fg = color_default(),
+        .virt_bg = color_default(),
     };
 }
 
@@ -784,6 +871,9 @@ VisualPos layout_byte_to_visual(const LayoutEnv* env, uint64_t line_start, uint6
     WalkState w = start;
     while (w.ord < next.ord) {
         if (w.cur.kind == UNIT_EOL || w.cur.byte + w.cur.byte_len > byte) {
+            break;
+        }
+        if (ctx.cursor_before_virt && w.cur.kind == UNIT_VIRT && w.cur.byte >= byte) {
             break;
         }
         (void)place_current(&w, &ctx);
@@ -1176,6 +1266,33 @@ static ExecStatus fill_gutter_bg(
     return STATUS_OK;
 }
 
+static ExecStatus fill_text_row(
+    CellGrid* grid,
+    ViewRect rect,
+    uint16_t gutter,
+    uint16_t y,
+    uint32_t text_cols,
+    CellColor fg,
+    CellColor bg
+) {
+    for (uint32_t c = 0; c < text_cols; c += 1U) {
+        ExecStatus st = cell_grid_put(
+            grid,
+            u16_from_u64((uint64_t)rect.y + y),
+            u16_from_u32((uint32_t)rect.x + gutter + c),
+            slice_from_parts(SPACE_GLYPH, 1),
+            1,
+            fg,
+            bg,
+            0
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return STATUS_OK;
+}
+
 static void place_cursor(
     RenderCursor* out,
     ViewRect rect,
@@ -1208,10 +1325,49 @@ static void begin_line(
     WalkState* w
 ) {
     if (env->cfg.wrap) {
-        walk_init(w, ctx, env->buf, line_start, 0, 0);
+        walk_init(w, ctx, env->buf, line_start, 0, 0, false);
     } else {
         nowrap_seek(env, ctx, line_start, SEEK_COL, horiz, w);
     }
+}
+
+/* The columns of a line's leading blanks and whether anything but a line break follows them. */
+static uint64_t leading_indent(const LayoutEnv* env, uint64_t line_start, bool* out_has_text) {
+    uint8_t chunk[INDENT_SCAN_MAX];
+    uint64_t total = buffer_total_bytes(env->buf);
+    uint64_t want = min_u64(INDENT_SCAN_MAX, total - min_u64(line_start, total));
+    *out_has_text = false;
+    if (want == 0 || buffer_read(env->buf, line_start, want, chunk) != STATUS_OK) {
+        return 0;
+    }
+    uint64_t tabstop = max_u32(env->cfg.tabstop, 1U);
+    uint64_t col = 0;
+    for (uint64_t i = 0; i < want; i += 1U) {
+        if (chunk[i] == ' ') {
+            col += 1U;
+        } else if (chunk[i] == '\t') {
+            col += tabstop - col % tabstop;
+        } else {
+            *out_has_text = chunk[i] != '\n' && chunk[i] != '\r';
+            return col;
+        }
+    }
+    *out_has_text = want == INDENT_SCAN_MAX;
+    return col;
+}
+
+static bool is_blank_unit(const Unit* u) {
+    if (u->kind == UNIT_TAB || u->kind == UNIT_SYNTH) {
+        return true;
+    }
+    return u->kind == UNIT_GLYPH && u->glyph_len == 1 && u->glyph[0] == ' ';
+}
+
+static Unit guide_unit(const LayoutEnv* env) {
+    ByteSlice glyph = slice_from_cstr(env->guide_ascii ? "|" : "\xE2\x94\x82");
+    Unit u = { .kind = UNIT_GLYPH, .width = 1, .glyph_len = u8_from_u64(glyph.len) };
+    core_memcpy(u.glyph, glyph.ptr, glyph.len);
+    return u;
 }
 
 [[nodiscard]] ExecStatus layout_render_buffer_view(
@@ -1364,6 +1520,14 @@ static const LayoutMark* mark_for_line(
         begin_line(env, &ctx, line_start, horiz, &w);
     }
 
+    Unit guide = guide_unit(env);
+    LayoutSpan guide_style = {
+        .fg = env->guide_fg,
+        .attrs = color_is_default(env->guide_fg) ? CELL_ATTR_DIM : 0U,
+    };
+    LayoutSpan virt_style = { .fg = env->virt_fg, .bg = env->virt_bg, .attrs = env->virt_attrs };
+    uint64_t guide_cols = 0;
+
     for (uint16_t y = 0; y < rect.h; y += 1U) {
         bool at_line_top = !env->cfg.wrap || w.row == 0;
         uint64_t row_idx = w.row;
@@ -1372,13 +1536,27 @@ static const LayoutMark* mark_for_line(
         if (env->cfg.wrap) {
             line_end = row_advance(&next, &ctx);
         }
+        if (env->guide_width > 0) {
+            bool has_text = false;
+            guide_cols = at_line_top ? leading_indent(env, line_start, &has_text) : 0U;
+            guide_cols = has_text ? guide_cols : 0U;
+        }
+        CellColor row_bg = env->bg;
+        if (!color_is_default(env->cursorline_bg) && line_idx == cursor_line
+            && (!env->cfg.wrap || cvp.row == row_idx)) {
+            row_bg = env->cursorline_bg;
+            st = fill_text_row(grid, rect, gutter, y, env->text_cols, env->fg, row_bg);
+            if (st != STATUS_OK) {
+                return st;
+            }
+        }
         if (gutter > 0 && at_line_top) {
             bool is_cursor = line_idx == cursor_line;
             uint64_t number = line_idx + 1U;
             if (env->cfg.relative_line_numbers && !is_cursor) {
                 number = line_idx > cursor_line ? line_idx - cursor_line : cursor_line - line_idx;
             }
-            uint8_t attrs = is_cursor ? 0 : CELL_ATTR_DIM;
+            uint8_t attrs = is_cursor ? env->gutter_active_attrs : CELL_ATTR_DIM;
             CellColor g_fg = is_cursor && !color_is_default(env->gutter_active_fg)
                 ? env->gutter_active_fg
                 : g_fg_base;
@@ -1397,18 +1575,30 @@ static const LayoutMark* mark_for_line(
         }
         while (env->cfg.wrap ? w.ord < next.ord
                              : (w.cur.kind != UNIT_EOL && w.col < horiz + env->text_cols)) {
-            const LayoutSpan* style = span_lookup(&sc, w.cur.byte, w.cur.kind == UNIT_EOL);
+            const Unit* unit = &w.cur;
+            const LayoutSpan* style = nullptr;
+            if (w.cur.kind == UNIT_VIRT) {
+                style = &virt_style;
+            } else {
+                style = span_lookup(&sc, w.cur.byte, w.cur.kind == UNIT_EOL);
+                bool plain_bg = style == nullptr || color_is_default(style->bg);
+                if (w.col < guide_cols && w.col % env->guide_width == 0 && plain_bg
+                    && is_blank_unit(&w.cur)) {
+                    unit = &guide;
+                    style = &guide_style;
+                }
+            }
             st = put_unit(
                 grid,
                 rect,
                 gutter,
                 y,
-                &w.cur,
+                unit,
                 w.col,
                 horiz,
                 env->text_cols,
                 env->fg,
-                env->bg,
+                row_bg,
                 style
             );
             if (st != STATUS_OK) {
@@ -1428,7 +1618,7 @@ static const LayoutMark* mark_for_line(
                 horiz,
                 env->text_cols,
                 env->fg,
-                env->bg,
+                row_bg,
                 style
             );
             if (st != STATUS_OK) {

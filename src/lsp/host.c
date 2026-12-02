@@ -16,6 +16,7 @@
 #include "grammar/grammar.h"
 #include "lsp/diag.h"
 #include "lsp/encoding.h"
+#include "lsp/feature.h"
 #include "lsp/feature_internal.h"
 #include "lsp/frame.h"
 #include "lsp/json.h"
@@ -399,6 +400,8 @@ static void unbind_doc(LspDoc* doc, bool crashed) {
     doc->server = 0;
     doc->crashed = crashed;
     lsp_diags_clear(&doc->diags);
+    lsp_hints_clear(&doc->hints);
+    lsp_symbols_clear(&doc->symbols);
     lsp_mirror_clear(&doc->mirror);
 }
 
@@ -475,6 +478,10 @@ static void add_feature_capabilities(yyjson_mut_doc* d, yyjson_mut_val* text) {
         yyjson_mut_obj_add_bool(d, nav, "linkSupport", true);
     }
     add_dynamic_off(d, text, "references");
+    add_dynamic_off(d, text, "inlayHint");
+    yyjson_mut_val* symbol = yyjson_mut_obj_add_obj(d, text, "documentSymbol");
+    yyjson_mut_obj_add_bool(d, symbol, "dynamicRegistration", false);
+    yyjson_mut_obj_add_bool(d, symbol, "hierarchicalDocumentSymbolSupport", true);
     yyjson_mut_val* comp = yyjson_mut_obj_add_obj(d, text, "completion");
     yyjson_mut_obj_add_bool(d, comp, "dynamicRegistration", false);
     yyjson_mut_val* item = yyjson_mut_obj_add_obj(d, comp, "completionItem");
@@ -820,6 +827,8 @@ static uint32_t counted_caps(yyjson_val* caps) {
         { "documentRangeFormattingProvider", LSP_CAP_RANGE_FORMATTING },
         { "renameProvider", LSP_CAP_RENAME },
         { "codeActionProvider", LSP_CAP_CODE_ACTION },
+        { "inlayHintProvider", LSP_CAP_INLAY_HINT },
+        { "documentSymbolProvider", LSP_CAP_DOCUMENT_SYMBOL },
     };
     uint32_t bits = 0;
     for (uint32_t i = 0; i < sizeof(PROVIDERS) / sizeof(PROVIDERS[0]); i += 1U) {
@@ -1028,6 +1037,8 @@ static void on_response(Workspace* ws, uint32_t idx, yyjson_val* root) {
     case LSP_REQ_RENAME:
     case LSP_REQ_CODE_ACTION:
     case LSP_REQ_EXECUTE_COMMAND:
+    case LSP_REQ_INLAY_HINT:
+    case LSP_REQ_DOCUMENT_SYMBOL:
         lfeat_on_response(ws, idx, &pending, root);
         break;
     }
@@ -1416,6 +1427,10 @@ int32_t lsp_poll_timeout_ms(const Workspace* ws) {
             best = ms;
         }
     }
+    int32_t overlay = lfeat_overlay_timeout_ms(ws);
+    if (overlay >= 0 && (best < 0 || overlay < best)) {
+        best = overlay;
+    }
     return best;
 }
 
@@ -1428,7 +1443,12 @@ int32_t lsp_poll_timeout_ms(const Workspace* ws) {
             return st;
         }
     }
-    return STATUS_OK;
+    return lfeat_overlay_tick(ws);
+}
+
+[[nodiscard]] ExecStatus lsp_tick(Workspace* ws) {
+    assert(ws != nullptr);
+    return lfeat_overlay_tick(ws);
 }
 
 void lsp_stop(Workspace* ws, ByteSlice lang) {
@@ -1697,6 +1717,8 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     assert(ws != nullptr);
     LspDoc* doc = doc_of(ws, buffer);
     lsp_diags_map(&doc->diags, changes);
+    lsp_hints_map(&doc->hints, changes, &ws->lspui.virt_epoch);
+    lsp_symbols_map(&doc->symbols, changes);
     if (!doc_live(ws, buffer)) {
         return revive_if_crashed(ws, buffer);
     }
@@ -1734,6 +1756,8 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     LspDoc* doc = doc_of(ws, buffer);
     const Buffer* buf = &ws_buffer_const(ws, buffer)->buf;
     lsp_diags_map_steps(&doc->diags, &buf->undo, steps, count);
+    lsp_hints_map_steps(&doc->hints, &buf->undo, steps, count, &ws->lspui.virt_epoch);
+    lsp_symbols_map_steps(&doc->symbols, &buf->undo, steps, count);
     if (!doc_live(ws, buffer)) {
         return revive_if_crashed(ws, buffer);
     }

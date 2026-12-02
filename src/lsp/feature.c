@@ -225,9 +225,13 @@ static bool dispatch_response(
     clear_slot(&ui->nav_req, pending);
     clear_slot(&ui->comp_req, pending);
     clear_slot(&ui->sig_req, pending);
+    clear_slot(&ui->hint_req, pending);
+    clear_slot(&ui->sym_req, pending);
     yyjson_val* error = lsp_json_get(root, "error");
     if (error != nullptr) {
-        if (pending->kind != LSP_REQ_COMPLETION && pending->kind != LSP_REQ_SIGNATURE) {
+        bool quiet = pending->kind == LSP_REQ_COMPLETION || pending->kind == LSP_REQ_SIGNATURE
+            || pending->kind == LSP_REQ_INLAY_HINT || pending->kind == LSP_REQ_DOCUMENT_SYMBOL;
+        if (!quiet) {
             lfeat_report_error(ws, srv_idx, error);
         }
         return false;
@@ -265,6 +269,12 @@ static bool dispatch_response(
         break;
     case LSP_REQ_EXECUTE_COMMAND:
         break;
+    case LSP_REQ_INLAY_HINT:
+        lfeat_on_inlay_hints(ws, srv_idx, pending, result);
+        break;
+    case LSP_REQ_DOCUMENT_SYMBOL:
+        lfeat_on_symbols(ws, srv_idx, pending, result);
+        break;
     }
     return true;
 }
@@ -283,7 +293,9 @@ void lfeat_on_response(
 
 void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
     LspUi* ui = &ws->lspui;
-    LspInflight* slots[] = { &ui->hover_req, &ui->nav_req, &ui->comp_req, &ui->sig_req };
+    LspInflight* slots[] = {
+        &ui->hover_req, &ui->nav_req, &ui->comp_req, &ui->sig_req, &ui->hint_req, &ui->sym_req,
+    };
     for (uint32_t i = 0; i < sizeof(slots) / sizeof(slots[0]); i += 1U) {
         BufferId buffer = { .raw = slots[i]->buffer };
         if (slots[i]->id != 0 && slab_is_live(&ws->buffers, buffer.raw)

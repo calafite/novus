@@ -24,12 +24,17 @@
 #include "term/layout.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
+#include "ui/githead.h"
+#include "ui/icons.h"
+#include "ui/statusline.h"
+#include "ui/tabline.h"
 
 #include <assert.h>
 #include <stdint.h>
 
 constexpr uint32_t STATUS_LINE_CAP = 1024;
 constexpr uint64_t STATUS_PATH_MIN = 12;
+constexpr uint64_t STATUS_TAIL_LEAD = 3;
 constexpr uint64_t SPANS_PER_SELECTION = 3;
 
 typedef struct {
@@ -606,47 +611,7 @@ static void status_append_diag_message(StatusLine* line, const LspDiagSet* set, 
     status_append(line, slice_take(text, eol));
 }
 
-static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLine* line) {
-    bool focused = is_focused(ed);
-    uint64_t line_idx = 0;
-    uint64_t line_start = 0;
-    ExecStatus st = buffer_byte_to_line(ed->buf, cursor_byte, &line_idx, &line_start);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    Scan scan = { 0 };
-    scan_init(&scan, ed->buf);
-    uint64_t col = scan_column_of(
-        &scan, ed->view->cfg.tabstop, ed->view->cfg.width_mode, line_start, cursor_byte
-    );
-    if (scan.status != STATUS_OK) {
-        return scan.status;
-    }
-    status_append_cstr(line, " ");
-    if (focused) {
-        status_append_cstr(line, mode_label(ed->ws->mode));
-        status_append_cstr(line, " ");
-    }
-    if (ed->buf->file_path.len == 0) {
-        status_append_cstr(line, "[No Name]");
-    } else {
-        status_append_path(line, ed);
-    }
-    if (ws_buffer_dirty(ed->ws, ed->view->buffer)) {
-        status_append_cstr(line, " [+]");
-    }
-    status_append_cstr(line, " | ");
-    status_append_u64(line, line_idx + 1U);
-    status_append_cstr(line, ":");
-    status_append_u64(line, col + 1U);
-    status_append_cstr(line, " | ");
-    uint64_t sel_count = sel_set_count(&ed->view->sel);
-    status_append_u64(line, sel_count);
-    status_append_cstr(line, sel_count == 1 ? " sel" : " sels");
-    status_append_diag_counts(line, &ed->slot->lsp.diags);
-    if (!focused) {
-        return STATUS_OK;
-    }
+static void status_append_tail(StatusLine* line, const EditCtx* ed, uint64_t cursor_byte) {
     if (ed->ws->count > 0 || ed->ws->reg_char != 0 || ed->ws->pending != PENDING_NONE) {
         status_append_cstr(line, " | ");
         status_append_pending(line, ed);
@@ -675,7 +640,139 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
     } else {
         status_append_diag_message(line, &ed->slot->lsp.diags, cursor_byte);
     }
+}
+
+static ExecStatus cursor_position(
+    const EditCtx* ed,
+    uint64_t cursor_byte,
+    uint64_t* out_line,
+    uint64_t* out_col
+) {
+    uint64_t line_start = 0;
+    ExecStatus st = buffer_byte_to_line(ed->buf, cursor_byte, out_line, &line_start);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    Scan scan = { 0 };
+    scan_init(&scan, ed->buf);
+    *out_col = scan_column_of(
+        &scan, ed->view->cfg.tabstop, ed->view->cfg.width_mode, line_start, cursor_byte
+    );
+    return scan.status;
+}
+
+static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLine* line) {
+    bool focused = is_focused(ed);
+    uint64_t line_idx = 0;
+    uint64_t col = 0;
+    ExecStatus st = cursor_position(ed, cursor_byte, &line_idx, &col);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    status_append_cstr(line, " ");
+    if (focused) {
+        status_append_cstr(line, mode_label(ed->ws->mode));
+        status_append_cstr(line, " ");
+    }
+    if (ed->buf->file_path.len == 0) {
+        status_append_cstr(line, "[No Name]");
+    } else {
+        status_append_path(line, ed);
+    }
+    if (ws_buffer_dirty(ed->ws, ed->view->buffer)) {
+        status_append_cstr(line, " [+]");
+    }
+    status_append_cstr(line, " | ");
+    status_append_u64(line, line_idx + 1U);
+    status_append_cstr(line, ":");
+    status_append_u64(line, col + 1U);
+    status_append_cstr(line, " | ");
+    uint64_t sel_count = sel_set_count(&ed->view->sel);
+    status_append_u64(line, sel_count);
+    status_append_cstr(line, sel_count == 1 ? " sel" : " sels");
+    status_append_diag_counts(line, &ed->slot->lsp.diags);
+    if (!focused) {
+        return STATUS_OK;
+    }
+    status_append_tail(line, ed, cursor_byte);
     return STATUS_OK;
+}
+
+static StatusMode status_mode(const EditCtx* ed) {
+    if (!is_focused(ed)) {
+        return STATUS_MODE_NORMAL;
+    }
+    switch (ed->ws->mode) {
+    case MODE_NORMAL:
+    case MODE_PICKER:
+        return STATUS_MODE_NORMAL;
+    case MODE_INSERT:
+        return STATUS_MODE_INSERT;
+    case MODE_SELECT:
+        return STATUS_MODE_SELECT;
+    case MODE_COMMAND:
+        return STATUS_MODE_COMMAND;
+    }
+    return STATUS_MODE_NORMAL;
+}
+
+static ExecStatus draw_powerline(
+    const EditCtx* ed,
+    CellGrid* grid,
+    Arena* frame,
+    uint64_t cursor_byte
+) {
+    Workspace* ws = ed->ws;
+    BufferSlot* slot = ed->slot;
+    uint64_t line_idx = 0;
+    uint64_t col = 0;
+    ExecStatus st = cursor_position(ed, cursor_byte, &line_idx, &col);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    ByteSlice path = slice_from_parts(ed->buf->file_path.data, ed->buf->file_path.len);
+    if (!slot->git_fresh) {
+        st = git_head_read(frame, path, &slot->git);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        slot->git_fresh = true;
+    }
+    StatusLine tail = { 0 };
+    if (is_focused(ed)) {
+        status_append_tail(&tail, ed, cursor_byte);
+    }
+    ByteSlice extra = slice_from_parts(tail.data, tail.len);
+    extra = extra.len >= STATUS_TAIL_LEAD ? slice_drop(extra, STATUS_TAIL_LEAD) : extra;
+    ByteSlice language = slice_empty();
+    bool has_language = ws_buffer_language(ws, slot, &language);
+    uint64_t lines = buffer_line_count(ed->buf);
+    StatusInfo info = {
+        .mode = status_mode(ed),
+        .focused = is_focused(ed),
+        .git = slot->git,
+        .errors = slot->lsp.diags.counts[LSP_SEV_ERROR],
+        .warnings = slot->lsp.diags.counts[LSP_SEV_WARNING],
+        .path = path.len == 0 ? slice_from_cstr("[No Name]") : path,
+        .symbol = slot->lsp.state == LSP_DOC_OPEN ? lsp_symbol_at(&slot->lsp.symbols, cursor_byte)
+                                                  : slice_empty(),
+        .language = has_language ? language : slice_empty(),
+        .language_icon = has_language ? icon_for_language(language) : ICON_FILE_GENERIC,
+        .file_icon = path.len == 0 ? ICON_FILE_GENERIC : icon_for_path(path),
+        .selections = sel_set_count(&ed->view->sel),
+        .percent = u32_from_u64(lines == 0 ? 0U : (line_idx + 1U) * 100U / lines),
+        .line = line_idx + 1U,
+        .col = col + 1U,
+        .clock_minute = ws->options.ui.clock ? ws->clock_minute : -1,
+        .extra = extra,
+        .extra_error = is_focused(ed) && ws->message_len > 0 && ws->message_is_error,
+        .dirty = ws_buffer_dirty(ws, ed->view->buffer),
+    };
+    ViewRect rect = ed->view->rect;
+    return statusline_draw(
+        grid, u16_from_u32((uint32_t)rect.y + rect.h - 1U), rect.x, rect.w, &info, &ws->theme,
+        ws->options.ui.icons, ed->view->cfg.width_mode
+    );
 }
 
 static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice text) {
@@ -798,6 +895,9 @@ static ExecStatus render_view(
         if (is_focused(&ed)) {
             *out_cursor = cursor;
         }
+    }
+    if (ws->options.ui.powerline) {
+        return draw_powerline(&ed, grid, frame, cursor_byte);
     }
     StatusLine line = { 0 };
     st = build_status(&ed, cursor_byte, &line);
@@ -1504,6 +1604,10 @@ static ExecStatus render_picker_overlay(
     cell_grid_clear(grid);
     if (ws->rows == 0 || ws->cols == 0) {
         return STATUS_OK;
+    }
+    ExecStatus tab_st = tabline_render(ws, grid, frame);
+    if (tab_st != STATUS_OK) {
+        return tab_st;
     }
     for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_view_next_id(ws, id)) {

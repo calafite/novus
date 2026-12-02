@@ -212,7 +212,7 @@ static ExecStatus finish_search(Workspace* ws) {
     ExecStatus st = apply_hits(ws, view, sj);
     if (sj->purpose != SEARCH_PREVIEW && st == STATUS_OK) {
         if (!found) {
-            ws_set_message(ws, "no match");
+            ws_set_error(ws, "no match");
         } else if (sj->wrapped) {
             ws_set_message(ws, "search wrapped");
         }
@@ -467,7 +467,7 @@ static RegexDir prompt_dir(const Workspace* ws) {
     }
     if (!typed && !ws->last_search.has_pattern) {
         ex_prompt_close(ws);
-        ws_set_message(ws, "no previous search pattern");
+        ws_set_error(ws, "no previous search pattern");
         return STATUS_OK;
     }
     Selection primary = sel_set_primary(&view->sel);
@@ -508,7 +508,7 @@ static RegexDir prompt_dir(const Workspace* ws) {
     assert(ed != nullptr);
     Workspace* ws = ed->ws;
     if (!ws->last_search.has_pattern) {
-        ws_set_message(ws, "no previous search pattern");
+        ws_set_error(ws, "no previous search pattern");
         return STATUS_OK;
     }
     bool last_forward = ws->last_search.dir == REGEX_DIR_FORWARD;
@@ -582,11 +582,11 @@ static uint64_t escape_pattern(ByteSlice text, uint8_t* out) {
     Selection primary = sel_set_primary(&ed->view->sel);
     uint64_t len = sel_len(primary);
     if (len == 0) {
-        ws_set_message(ws, "no selection to search for");
+        ws_set_error(ws, "no selection to search for");
         return STATUS_OK;
     }
     if (len > SEARCH_SELECTION_MAX) {
-        ws_set_message(ws, "selection too long to search for");
+        ws_set_error(ws, "selection too long to search for");
         return STATUS_OK;
     }
     void* raw = nullptr;

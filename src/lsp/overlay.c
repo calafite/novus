@@ -1,0 +1,235 @@
+#include "lsp/overlay.h"
+
+#include "buffer/change.h"
+#include "buffer/undo.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+
+#include <assert.h>
+#include <stdint.h>
+
+void lsp_hints_init(LspHints* hints) {
+    assert(hints != nullptr);
+    *hints = (LspHints){ 0 };
+    heap_buf_init(&hints->items);
+    heap_buf_init(&hints->text);
+    hints->stale = true;
+}
+
+void lsp_hints_destroy(LspHints* hints) {
+    assert(hints != nullptr);
+    heap_buf_destroy(&hints->items);
+    heap_buf_destroy(&hints->text);
+}
+
+void lsp_hints_clear(LspHints* hints) {
+    assert(hints != nullptr);
+    hints->items.len = 0;
+    hints->text.len = 0;
+    hints->due_ns = 0;
+    hints->have_range = false;
+    hints->stale = true;
+}
+
+uint64_t lsp_hints_count(const LspHints* hints) {
+    return hints->items.len / (uint64_t)sizeof(LspHint);
+}
+
+const LspHint* lsp_hints_items(const LspHints* hints) {
+    return (const LspHint*)hints->items.data;
+}
+
+static LspHint* hints_mut(LspHints* hints) {
+    return (LspHint*)hints->items.data;
+}
+
+[[nodiscard]] ExecStatus lsp_hints_push(LspHints* hints, uint64_t byte, ByteSlice text) {
+    assert(hints != nullptr);
+    if (lsp_hints_count(hints) >= LSP_HINTS_MAX) {
+        return STATUS_OK;
+    }
+    uint64_t take = min_u64(text.len, LSP_HINT_TEXT_MAX);
+    while (take < text.len && take > 0 && (text.ptr[take] & 0xC0U) == 0x80U) {
+        take -= 1U;
+    }
+    LspHint hint = {
+        .byte = byte,
+        .text_off = u32_from_u64(hints->text.len),
+        .text_len = u32_from_u64(take),
+    };
+    ExecStatus st = heap_buf_append(&hints->text, text.ptr, take);
+    if (st == STATUS_OK) {
+        st = heap_buf_append(&hints->items, &hint, sizeof(hint));
+    }
+    return st;
+}
+
+void lsp_hints_finish(LspHints* hints, uint64_t* epoch_counter) {
+    LspHint* items = hints_mut(hints);
+    uint64_t count = lsp_hints_count(hints);
+    for (uint64_t i = 1; i < count; i += 1U) {
+        LspHint cur = items[i];
+        uint64_t j = i;
+        while (j > 0 && items[j - 1U].byte > cur.byte) {
+            items[j] = items[j - 1U];
+            j -= 1U;
+        }
+        items[j] = cur;
+    }
+    *epoch_counter += 1U;
+    hints->epoch = *epoch_counter;
+}
+
+static void hints_changed(LspHints* hints, uint64_t* epoch_counter) {
+    *epoch_counter += 1U;
+    hints->epoch = *epoch_counter;
+    hints->stale = true;
+    hints->due_ns = 0;
+}
+
+void lsp_hints_map(LspHints* hints, const ChangeSet* changes, uint64_t* epoch_counter) {
+    assert(hints != nullptr);
+    if (change_set_count(changes) == 0) {
+        return;
+    }
+    LspHint* items = hints_mut(hints);
+    uint64_t count = lsp_hints_count(hints);
+    for (uint64_t i = 0; i < count; i += 1U) {
+        items[i].byte = change_map_pos(changes, items[i].byte, ASSOC_AFTER);
+    }
+    hints_changed(hints, epoch_counter);
+}
+
+void lsp_hints_map_steps(
+    LspHints* hints,
+    const UndoTree* undo,
+    const UndoStep* steps,
+    uint64_t count,
+    uint64_t* epoch_counter
+) {
+    assert(hints != nullptr);
+    if (count == 0) {
+        return;
+    }
+    LspHint* items = hints_mut(hints);
+    uint64_t total = lsp_hints_count(hints);
+    for (uint64_t i = 0; i < total; i += 1U) {
+        items[i].byte = undo_steps_map_pos(undo, steps, count, items[i].byte, ASSOC_AFTER);
+    }
+    hints_changed(hints, epoch_counter);
+}
+
+void lsp_symbols_init(LspSymbols* symbols) {
+    assert(symbols != nullptr);
+    *symbols = (LspSymbols){ 0 };
+    heap_buf_init(&symbols->items);
+    heap_buf_init(&symbols->names);
+    symbols->stale = true;
+}
+
+void lsp_symbols_destroy(LspSymbols* symbols) {
+    assert(symbols != nullptr);
+    heap_buf_destroy(&symbols->items);
+    heap_buf_destroy(&symbols->names);
+}
+
+void lsp_symbols_clear(LspSymbols* symbols) {
+    assert(symbols != nullptr);
+    symbols->items.len = 0;
+    symbols->names.len = 0;
+    symbols->due_ns = 0;
+    symbols->stale = true;
+}
+
+uint64_t lsp_symbols_count(const LspSymbols* symbols) {
+    return symbols->items.len / (uint64_t)sizeof(LspSymbol);
+}
+
+[[nodiscard]] ExecStatus lsp_symbols_push(
+    LspSymbols* symbols,
+    uint64_t start,
+    uint64_t end,
+    uint32_t depth,
+    ByteSlice name
+) {
+    assert(symbols != nullptr);
+    if (lsp_symbols_count(symbols) >= LSP_SYMBOLS_MAX) {
+        return STATUS_OK;
+    }
+    uint64_t take = min_u64(name.len, LSP_SYMBOL_NAME_MAX);
+    while (take < name.len && take > 0 && (name.ptr[take] & 0xC0U) == 0x80U) {
+        take -= 1U;
+    }
+    LspSymbol sym = {
+        .start = start,
+        .end = end,
+        .name_off = u32_from_u64(symbols->names.len),
+        .name_len = u32_from_u64(take),
+        .depth = depth,
+    };
+    ExecStatus st = heap_buf_append(&symbols->names, name.ptr, take);
+    if (st == STATUS_OK) {
+        st = heap_buf_append(&symbols->items, &sym, sizeof(sym));
+    }
+    return st;
+}
+
+static LspSymbol* symbols_mut(LspSymbols* symbols) {
+    return (LspSymbol*)symbols->items.data;
+}
+
+void lsp_symbols_map(LspSymbols* symbols, const ChangeSet* changes) {
+    assert(symbols != nullptr);
+    if (change_set_count(changes) == 0) {
+        return;
+    }
+    LspSymbol* items = symbols_mut(symbols);
+    uint64_t count = lsp_symbols_count(symbols);
+    for (uint64_t i = 0; i < count; i += 1U) {
+        items[i].start = change_map_pos(changes, items[i].start, ASSOC_AFTER);
+        items[i].end = max_u64(
+            items[i].start, change_map_pos(changes, items[i].end, ASSOC_BEFORE)
+        );
+    }
+    symbols->stale = true;
+    symbols->due_ns = 0;
+}
+
+void lsp_symbols_map_steps(
+    LspSymbols* symbols,
+    const UndoTree* undo,
+    const UndoStep* steps,
+    uint64_t count
+) {
+    assert(symbols != nullptr);
+    if (count == 0) {
+        return;
+    }
+    LspSymbol* items = symbols_mut(symbols);
+    uint64_t total = lsp_symbols_count(symbols);
+    for (uint64_t i = 0; i < total; i += 1U) {
+        items[i].start = undo_steps_map_pos(undo, steps, count, items[i].start, ASSOC_AFTER);
+        items[i].end = max_u64(
+            items[i].start, undo_steps_map_pos(undo, steps, count, items[i].end, ASSOC_BEFORE)
+        );
+    }
+    symbols->stale = true;
+    symbols->due_ns = 0;
+}
+
+ByteSlice lsp_symbol_at(const LspSymbols* symbols, uint64_t pos) {
+    const LspSymbol* items = (const LspSymbol*)symbols->items.data;
+    uint64_t count = lsp_symbols_count(symbols);
+    const LspSymbol* best = nullptr;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        if (items[i].start <= pos && pos < items[i].end
+            && (best == nullptr || items[i].depth >= best->depth)) {
+            best = &items[i];
+        }
+    }
+    if (best == nullptr) {
+        return slice_empty();
+    }
+    return slice_from_parts(symbols->names.data + best->name_off, best->name_len);
+}

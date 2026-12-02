@@ -57,11 +57,39 @@ typedef struct {
     CellColor diag_warning;
     CellColor diag_info;
     CellColor diag_hint;
+    CellColor tabline_bg;
+    CellColor tabline_fg;
+    CellColor tab_active_fg;
+    CellColor tab_active_bg;
+    CellColor tab_inactive_fg;
+    CellColor tab_inactive_bg;
+    CellColor tab_modified;
+    CellColor tab_close;
+    CellColor cursorline_bg;
+    CellColor indent_guide_fg;
+    CellColor inlay_hint_fg;
+    CellColor inlay_hint_bg;
+    CellColor mode_normal_bg;
+    CellColor mode_insert_bg;
+    CellColor mode_select_bg;
+    CellColor mode_command_bg;
+    CellColor mode_fg;
+    CellColor status_mid_bg;
+    CellColor status_mid_fg;
+    CellColor status_git_fg;
+    CellColor status_symbol_fg;
+    CellColor status_clock_fg;
+    CellColor status_clock_bg;
+    CellColor message_error_fg;
     uint8_t status_focused_attrs;
     uint8_t status_unfocused_attrs;
 } Theme;
 
+/* The warm dark theme Novus starts with; every presentation element has a slot in it. */
 Theme theme_default(void);
+
+/* Draws everything in the terminal's own foreground and background, with accents on top. */
+Theme theme_terminal(void);
 
 /* The foreground a token kind is drawn in; TOKEN_PLAIN yields the default color (no override). */
 CellColor theme_token_color(const Theme* theme, TokenKind kind);

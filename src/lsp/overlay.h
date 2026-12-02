@@ -1,0 +1,96 @@
+#pragma once
+
+#include "buffer/change.h"
+#include "buffer/undo.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "term/layout.h"
+
+#include <stdint.h>
+
+constexpr uint32_t LSP_HINTS_MAX = 2000;
+constexpr uint32_t LSP_HINT_TEXT_MAX = 96;
+constexpr uint32_t LSP_SYMBOLS_MAX = 4000;
+constexpr uint32_t LSP_SYMBOL_NAME_MAX = 64;
+
+/* A hint shown before the buffer byte it names; text_off is an offset into LspHints.text. */
+typedef LayoutVirtual LspHint;
+
+/*
+ * The inlay hints a server answered for the lines lo_line to hi_line, sorted by byte and kept
+ * current through every change until a newer answer replaces them. stale says the text changed
+ * or the view moved since, so the next tick asks again once due_ns has passed (0 = not armed).
+ * epoch identifies the set for the layout's caches and changes whenever the set does.
+ */
+typedef struct {
+    HeapBuf items;
+    HeapBuf text;
+    uint64_t epoch;
+    uint64_t due_ns;
+    uint32_t lo_line;
+    uint32_t hi_line;
+    bool have_range;
+    bool stale;
+} LspHints;
+
+void lsp_hints_init(LspHints* hints);
+void lsp_hints_destroy(LspHints* hints);
+void lsp_hints_clear(LspHints* hints);
+uint64_t lsp_hints_count(const LspHints* hints);
+const LspHint* lsp_hints_items(const LspHints* hints);
+
+/* Entries past LSP_HINTS_MAX are dropped, long text truncated at a byte boundary. */
+[[nodiscard]] ExecStatus lsp_hints_push(LspHints* hints, uint64_t byte, ByteSlice text);
+
+/* Sorts by byte (stable) and takes a fresh epoch. */
+void lsp_hints_finish(LspHints* hints, uint64_t* epoch_counter);
+
+void lsp_hints_map(LspHints* hints, const ChangeSet* changes, uint64_t* epoch_counter);
+void lsp_hints_map_steps(
+    LspHints* hints,
+    const UndoTree* undo,
+    const UndoStep* steps,
+    uint64_t count,
+    uint64_t* epoch_counter
+);
+
+/* One entry of a document's symbol outline; ranges are buffer bytes. */
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+    uint32_t name_off;
+    uint32_t name_len;
+    uint32_t depth;
+} LspSymbol;
+
+/* The outline of a document in source order, parents before their children. */
+typedef struct {
+    HeapBuf items;
+    HeapBuf names;
+    uint64_t due_ns;
+    bool stale;
+} LspSymbols;
+
+void lsp_symbols_init(LspSymbols* symbols);
+void lsp_symbols_destroy(LspSymbols* symbols);
+void lsp_symbols_clear(LspSymbols* symbols);
+uint64_t lsp_symbols_count(const LspSymbols* symbols);
+
+[[nodiscard]] ExecStatus lsp_symbols_push(
+    LspSymbols* symbols,
+    uint64_t start,
+    uint64_t end,
+    uint32_t depth,
+    ByteSlice name
+);
+void lsp_symbols_map(LspSymbols* symbols, const ChangeSet* changes);
+void lsp_symbols_map_steps(
+    LspSymbols* symbols,
+    const UndoTree* undo,
+    const UndoStep* steps,
+    uint64_t count
+);
+
+/* The name of the deepest symbol whose range holds pos; empty when none does. */
+ByteSlice lsp_symbol_at(const LspSymbols* symbols, uint64_t pos);

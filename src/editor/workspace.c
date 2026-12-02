@@ -120,6 +120,12 @@ void ws_set_message_bytes(Workspace* ws, ByteSlice text) {
     uint64_t len = min_u64(text.len, (uint64_t)EDITOR_MESSAGE_CAP);
     core_memcpy(ws->message, text.ptr, len);
     ws->message_len = u16_from_u64(len);
+    ws->message_is_error = false;
+}
+
+void ws_set_error(Workspace* ws, const char* text) {
+    ws_set_message_bytes(ws, slice_from_cstr(text));
+    ws->message_is_error = true;
 }
 
 void ws_set_message(Workspace* ws, const char* text) {
@@ -303,17 +309,40 @@ static void place_node(Workspace* ws, SplitNode* node) {
     }
 }
 
+static uint16_t tabline_rows(const Workspace* ws) {
+    uint32_t fixed = (uint32_t)ws->reserved_rows + 1U + WS_MIN_VIEW_ROWS;
+    if (ws->rows < fixed) {
+        return 0;
+    }
+    switch (ws->options.ui.tabline) {
+    case TABLINE_ALWAYS:
+        return 1;
+    case TABLINE_NEVER:
+        return 0;
+    case TABLINE_MULTIPLE:
+        return ws_buffer_count(ws) > 1U ? 1U : 0U;
+    }
+    return 0;
+}
+
 void ws_relayout(Workspace* ws) {
     assert(ws != nullptr);
     measure_tree(ws);
-    uint16_t area_h = ws->rows > ws->reserved_rows
-        ? u16_from_u32((uint32_t)ws->rows - ws->reserved_rows)
-        : 0U;
-    node_at(ws, ws->root)->rect = (ViewRect){ .x = 0, .y = 0, .w = ws->cols, .h = area_h };
+    ws->top_rows = tabline_rows(ws);
+    uint32_t taken = (uint32_t)ws->reserved_rows + ws->top_rows;
+    uint16_t area_h = ws->rows > taken ? u16_from_u32((uint32_t)ws->rows - taken) : 0U;
+    node_at(ws, ws->root)->rect =
+        (ViewRect){ .x = 0, .y = ws->top_rows, .w = ws->cols, .h = area_h };
     SplitId cur = ws->root;
     while (!split_id_is_null(cur)) {
         place_node(ws, node_at(ws, cur));
         cur = preorder_next(ws, cur);
+    }
+}
+
+static void sync_tabline_rows(Workspace* ws) {
+    if (!split_id_is_null(ws->root) && tabline_rows(ws) != ws->top_rows) {
+        ws_relayout(ws);
     }
 }
 
@@ -594,6 +623,7 @@ static ExecStatus resolve_real_path(Arena* scratch, ByteSlice path, HeapBuf* out
         }
     }
     *out = id;
+    sync_tabline_rows(ws);
     return STATUS_OK;
 }
 
@@ -707,6 +737,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
         return st;
     }
     *out = id;
+    sync_tabline_rows(ws);
     return STATUS_OK;
 }
 
@@ -723,6 +754,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     if (st != STATUS_OK) {
         return st;
     }
+    slot->git_fresh = false;
     if (override_path.len == 0) {
         lsp_on_saved(ws, id);
         return STATUS_OK;
@@ -899,6 +931,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     v->sel = fresh;
     v->goals = goals;
     v->buffer = buffer;
+    slot_at(ws, buffer)->git_fresh = false;
     v->cfg.tabstop = ws_buffer_layout(ws, slot_at(ws, buffer)).tabstop;
     v->anchor = (ScrollAnchor){ 0 };
     layout_cache_invalidate_all(&v->cache);
@@ -931,6 +964,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
         }
     }
     slot_destroy(ws, id);
+    sync_tabline_rows(ws);
     return STATUS_OK;
 }
 
@@ -1084,6 +1118,7 @@ void ws_focus_view(Workspace* ws, ViewId view) {
     assert(slab_is_live(&ws->views, view.raw));
     assert(!slot_at(ws, ws_focused_view(ws)->buffer)->group_open);
     ws->focus = view;
+    slot_at(ws, ws_view_const(ws, view)->buffer)->git_fresh = false;
     ws_reset_command_state(ws);
     ws_relayout(ws);
 }
@@ -1402,6 +1437,19 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     return STATUS_OK;
 }
 
+WsOptions ws_options_default(void) {
+    WsOptions options = {
+        .layout = layout_config_default(),
+        .ui = ui_options_default(),
+        .undo_limit = UNDO_LIMIT_UNLIMITED,
+        .filter_jobs = min_u32(proc_online_cpus(), FILTER_JOBS_MAX),
+        .expandtab = true,
+        .width_mode_overridden = false,
+    };
+    options.layout.relative_line_numbers = true;
+    return options;
+}
+
 [[nodiscard]] ExecStatus ws_open(
     Workspace* ws,
     Arena* scratch,
@@ -1436,13 +1484,8 @@ static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     ws->syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
     picker_init(&ws->picker);
     change_set_init(&ws->changes);
-    ws->options = (WsOptions){
-        .layout = layout_config_default(),
-        .undo_limit = UNDO_LIMIT_UNLIMITED,
-        .filter_jobs = min_u32(proc_online_cpus(), FILTER_JOBS_MAX),
-        .expandtab = true,
-        .width_mode_overridden = false,
-    };
+    ws->options = ws_options_default();
+    ws->clock_minute = -1;
     ws->theme = theme_default();
     ws->reg = REG_DEFAULT;
     ExecStatus st = keymap_init_default(&ws->keymap);

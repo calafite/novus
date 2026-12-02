@@ -316,6 +316,8 @@ static const char* none_message(LspReqKind kind) {
     case LSP_REQ_RENAME:
     case LSP_REQ_CODE_ACTION:
     case LSP_REQ_EXECUTE_COMMAND:
+    case LSP_REQ_INLAY_HINT:
+    case LSP_REQ_DOCUMENT_SYMBOL:
         break;
     }
     return "no results";

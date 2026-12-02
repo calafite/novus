@@ -9,6 +9,7 @@
 #include "editor/command.h"
 #include "editor/edit_ops.h"
 #include "editor/ex.h"
+#include "editor/feedback.h"
 #include "editor/filter.h"
 #include "editor/insert.h"
 #include "editor/job.h"
@@ -79,6 +80,8 @@ ViewRect editor_view_rect(const EditCtx* ed) {
     };
 }
 
+constexpr uint32_t EDITOR_GUIDE_WIDTH_MAX = 32;
+
 LayoutEnv editor_layout_env(EditCtx* ed) {
     LayoutEnv env = layout_env_make(
         &ed->view->cache, ed->buf, &ed->view->cfg, editor_view_rect(ed)
@@ -89,6 +92,28 @@ LayoutEnv editor_layout_env(EditCtx* ed) {
     env.gutter_fg = theme->gutter_fg;
     env.gutter_bg = theme->gutter_bg;
     env.gutter_active_fg = theme->gutter_active_fg;
+    env.gutter_active_attrs = CELL_ATTR_BOLD;
+    const UiOptions* ui = &ed->ws->options.ui;
+    if (ui->cursorline && view_id_eq(ed->view_id, ed->ws->focus)) {
+        env.cursorline_bg = theme->cursorline_bg;
+    }
+    if (ui->inlay_hints) {
+        const LspHints* hints = &ed->slot->lsp.hints;
+        env.virt = lsp_hints_items(hints);
+        env.virt_text = hints->text.data;
+        env.virt_count = lsp_hints_count(hints);
+        env.virt_epoch = hints->epoch;
+        env.virt_fg = theme->inlay_hint_fg;
+        env.virt_bg = theme->inlay_hint_bg;
+        env.virt_attrs = CELL_ATTR_ITALIC;
+        env.virt_cursor_before = ed->ws->mode == MODE_INSERT;
+    }
+    if (ui->indent_guides) {
+        uint32_t width = ws_buffer_indent_width(ed->ws, ed->slot, ed->view->cfg.tabstop);
+        env.guide_width = u8_from_u32(min_u32(max_u32(width, 1U), EDITOR_GUIDE_WIDTH_MAX));
+        env.guide_fg = theme->indent_guide_fg;
+        env.guide_ascii = !ui->icons;
+    }
     return env;
 }
 
@@ -112,25 +137,25 @@ static void set_pending(EditCtx* ed, PendingKind kind, uint32_t key) {
 static void report_save(EditCtx* ed, ExecStatus st, bool forced) {
     switch (st) {
     case STATUS_OK:
-        ws_set_message(ed->ws, "saved");
+        feedback_file(ed->ws, ed->view->buffer, "saved");
         break;
     case STATUS_ERR_CONFLICT:
-        ws_set_message(ed->ws, "file changed on disk: Ctrl-S again to overwrite");
+        ws_set_error(ed->ws, "file changed on disk: Ctrl-S again to overwrite");
         ed->ws->save_armed = !forced;
         break;
     case STATUS_ERR_INVALID:
-        ws_set_message(ed->ws, "save failed: no usable file name");
+        ws_set_error(ed->ws, "save failed: no usable file name");
         break;
     case STATUS_ERR_NOT_FOUND:
-        ws_set_message(ed->ws, "save failed: path not found");
+        ws_set_error(ed->ws, "save failed: path not found");
         break;
     case STATUS_ERR_OOM:
-        ws_set_message(ed->ws, "save failed: out of memory");
+        ws_set_error(ed->ws, "save failed: out of memory");
         break;
     case STATUS_ERR_IO:
     case STATUS_ERR_OVERFLOW:
     case STATUS_ERR_BUSY:
-        ws_set_message(ed->ws, "save failed: I/O error");
+        ws_set_error(ed->ws, "save failed: I/O error");
         break;
     }
 }

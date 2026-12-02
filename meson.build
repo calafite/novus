@@ -96,6 +96,7 @@ lsp_sources = [
     'src/lsp/frame.c',
     'src/lsp/mirror.c',
     'src/lsp/diag.c',
+    'src/lsp/overlay.c',
     'src/lsp/doc.c',
     'src/lsp/uri.c',
     'src/lsp/ui.c',
@@ -109,6 +110,7 @@ if yy_dep.found()
         'src/lsp/feature_nav.c',
         'src/lsp/feature_complete.c',
         'src/lsp/feature_edit.c',
+        'src/lsp/feature_overlay.c',
     ]
 else
     lsp_sources += ['src/lsp/stub.c']
@@ -122,6 +124,7 @@ novus_core = static_library(
         'src/core/slab.c',
         'src/core/mem.c',
         'src/core/fs.c',
+        'src/core/clock.c',
         'src/core/scheduler.c',
         'src/core/tty.c',
         'src/core/pages.c',
@@ -162,6 +165,12 @@ novus_core = static_library(
         'src/term/input.c',
         'src/term/grid.c',
         'src/term/layout.c',
+        'src/ui/ui_options.c',
+        'src/ui/icons.c',
+        'src/ui/paint.c',
+        'src/ui/githead.c',
+        'src/ui/tabline.c',
+        'src/ui/statusline.c',
         'src/editor/registers.c',
         'src/editor/keymap.c',
         'src/editor/theme.c',
@@ -175,6 +184,7 @@ novus_core = static_library(
         'src/editor/search.c',
         'src/editor/structural.c',
         'src/editor/msgbuf.c',
+        'src/editor/feedback.c',
         'src/editor/grammar_cmd.c',
         'src/editor/lsp_cmd.c',
         'src/editor/jump.c',
@@ -364,6 +374,7 @@ test_command_lang = executable(
     link_with: novus_core,
     include_directories: inc_src,
 )
+
 
 test_picker = executable(
     'test_picker',

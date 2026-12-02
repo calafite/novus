@@ -41,6 +41,8 @@ typedef struct {
 typedef struct {
     HeapBuf checkpoints;
     uint64_t key_cols;
+    uint64_t key_virt_epoch;
+    uint64_t key_virt_count;
     uint8_t key_tabstop;
     WidthMode key_width_mode;
     bool key_wrap;
@@ -48,6 +50,27 @@ typedef struct {
     bool key_valid;
 } LayoutCache;
 
+/*
+ * Virtual text: text shown in the layout that is not in the buffer. It sits before the buffer
+ * byte it names (a byte past the line's last grapheme sits before the line break), takes layout
+ * columns, wraps with the line and is never part of a selection or a byte offset. text points at
+ * the bytes of every item back to back. Items are sorted by byte; epoch changes whenever the set
+ * does, so cached checkpoints made with another set are dropped.
+ */
+typedef struct {
+    uint64_t byte;
+    uint32_t text_off;
+    uint32_t text_len;
+} LayoutVirtual;
+
+/*
+ * The colors of the environment, plus the extras a view can switch on. cursorline_bg, when not
+ * default, fills the text area of the row holding the cursor. guide_width, when not zero, draws
+ * a guide glyph in every blank cell of a line's leading whitespace whose column is a multiple of
+ * it and lies inside that whitespace, never over a cell a span gave a background. The virtual
+ * text uses virt_fg, virt_bg and virt_attrs; with virt_cursor_before a cursor at the byte a hint
+ * sits before is placed before the hint, which is where typed text goes.
+ */
 typedef struct {
     LayoutCache* cache;
     const Buffer* buf;
@@ -58,6 +81,19 @@ typedef struct {
     CellColor gutter_fg;
     CellColor gutter_bg;
     CellColor gutter_active_fg;
+    uint8_t gutter_active_attrs;
+    CellColor cursorline_bg;
+    CellColor guide_fg;
+    uint8_t guide_width;
+    bool guide_ascii;
+    const LayoutVirtual* virt;
+    const uint8_t* virt_text;
+    uint64_t virt_count;
+    uint64_t virt_epoch;
+    CellColor virt_fg;
+    CellColor virt_bg;
+    uint8_t virt_attrs;
+    bool virt_cursor_before;
 } LayoutEnv;
 
 typedef struct {

@@ -162,6 +162,7 @@ static ExecStatus restore_after_step(EditCtx* ed) {
             return st;
         }
     }
+    ws_set_message(ed->ws, redo ? "redo" : "undo");
     return STATUS_OK;
 }
 

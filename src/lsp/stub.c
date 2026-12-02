@@ -116,6 +116,8 @@ void lsp_stop(Workspace* ws, ByteSlice lang) {
 [[nodiscard]] ExecStatus lsp_on_changes(Workspace* ws, BufferId buffer, const ChangeSet* changes) {
     BufferSlot* slot = ws_buffer(ws, buffer);
     lsp_diags_map(&slot->lsp.diags, changes);
+    lsp_hints_map(&slot->lsp.hints, changes, &ws->lspui.virt_epoch);
+    lsp_symbols_map(&slot->lsp.symbols, changes);
     return STATUS_OK;
 }
 
@@ -127,6 +129,8 @@ void lsp_stop(Workspace* ws, ByteSlice lang) {
 ) {
     BufferSlot* slot = ws_buffer(ws, buffer);
     lsp_diags_map_steps(&slot->lsp.diags, &slot->buf.undo, steps, count);
+    lsp_hints_map_steps(&slot->lsp.hints, &slot->buf.undo, steps, count, &ws->lspui.virt_epoch);
+    lsp_symbols_map_steps(&slot->lsp.symbols, &slot->buf.undo, steps, count);
     return STATUS_OK;
 }
 
@@ -155,6 +159,11 @@ int32_t lsp_poll_timeout_ms(const Workspace* ws) {
 [[nodiscard]] ExecStatus lsp_handle_poll(Workspace* ws, bool* out_changed) {
     (void)ws;
     (void)out_changed;
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus lsp_tick(Workspace* ws) {
+    (void)ws;
     return STATUS_OK;
 }
 

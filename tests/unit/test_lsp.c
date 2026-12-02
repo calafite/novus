@@ -160,14 +160,13 @@ static ExecStatus ex(T* t, const char* line) {
 
 static void exf(T* t, const char* fmt, const char* a, const char* b) {
     char line[2048];
-    int32_t n = snprintf(line, sizeof(line), fmt, a, b);
-    TEST_ASSERT(n > 0 && (size_t)n < sizeof(line));
+    test_fmt(line, sizeof(line), fmt, a, b);
     TEST_ASSERT(ex(t, line) == STATUS_OK);
 }
 
 static void ctl(T* t, const char* script) {
     char tmp[320];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", t->ctl);
+    test_fmt(tmp, sizeof(tmp), "%s.tmp", t->ctl);
     write_file(tmp, script);
     TEST_ASSERT(rename(tmp, t->ctl) == 0);
 }
@@ -186,14 +185,14 @@ static void t_init_with(T* t, const char* flags, bool configure) {
     t->dir[real.len] = 0;
     heap_buf_destroy(&real);
     arena_destroy(&scratch);
-    snprintf(t->log, sizeof(t->log), "%s/log", t->dir);
-    snprintf(t->doc, sizeof(t->doc), "%s/doc", t->dir);
-    snprintf(t->ctl, sizeof(t->ctl), "%s/ctl", t->dir);
+    test_fmt(t->log, sizeof(t->log), "%s/log", t->dir);
+    test_fmt(t->doc, sizeof(t->doc), "%s/doc", t->dir);
+    test_fmt(t->ctl, sizeof(t->ctl), "%s/ctl", t->dir);
     fx_init_sized(&t->fx, "", 8, 120);
     TEST_ASSERT(ex(t, "language fake ext fk") == STATUS_OK);
     if (configure) {
         char line[2048];
-        snprintf(line, sizeof(line), "lsp fake %s --log=%s --doc=%s --ctl=%s %s", g_fake_path,
+        test_fmt(line, sizeof(line), "lsp fake %s --log=%s --doc=%s --ctl=%s %s", g_fake_path,
                  t->log, t->doc, t->ctl, flags);
         TEST_ASSERT(ex(t, line) == STATUS_OK);
     }
@@ -204,9 +203,10 @@ static void t_init(T* t, const char* flags) {
 }
 
 static void t_open(T* t, const char* name, const char* content) {
-    snprintf(t->file, sizeof(t->file), "%s/%s", t->dir, name);
+    test_fmt(t->file, sizeof(t->file), "%s/%s", t->dir, name);
     write_file(t->file, content);
     exf(t, "e %s%s", t->file, "");
+    t->fx.ws.message_len = 0;
     fx_view(&t->fx)->cfg.show_line_numbers = false;
     fx_view(&t->fx)->cfg.wordwrap = false;
 }
@@ -215,7 +215,7 @@ static void t_destroy(T* t) {
     lsp_shutdown_all(&t->fx.ws, 500);
     fx_destroy(&t->fx);
     char cmd[400];
-    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
+    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
     TEST_ASSERT(system(cmd) == 0);
 }
 
@@ -262,7 +262,7 @@ static void test_config_and_lazy_start(void) {
     TEST_ASSERT(ex(&t, "lsp_root fake") == STATUS_ERR_INVALID);
     TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
     char line[1024];
-    snprintf(line, sizeof(line), "lsp fake %s --doc=%s", g_fake_path, t.doc);
+    test_fmt(line, sizeof(line), "lsp fake %s --doc=%s", g_fake_path, t.doc);
     TEST_ASSERT(ex(&t, line) == STATUS_OK);
     TEST_ASSERT(lsp_has_servers(&t.fx.ws));
     TEST_ASSERT(cur_doc(&t)->state == LSP_DOC_PENDING);
@@ -287,7 +287,7 @@ static void test_root_detection(void) {
     t_init_with(&t, "", false);
     char path[600];
     char cmd[900];
-    snprintf(cmd, sizeof(cmd),
+    test_fmt(cmd, sizeof(cmd),
              "mkdir -p '%s/proj/src' '%s/g/.git' '%s/g/x' '%s/n' && touch '%s/proj/Cargo.toml'",
              t.dir, t.dir, t.dir, t.dir, t.dir);
     TEST_ASSERT(system(cmd) == 0);
@@ -299,35 +299,35 @@ static void test_root_detection(void) {
     TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
     HeapBuf root = { 0 };
     heap_buf_init(&root);
-    snprintf(path, sizeof(path), "%s/proj/src/a.fk", t.dir);
+    test_fmt(path, sizeof(path), "%s/proj/src/a.fk", t.dir);
     TEST_ASSERT(lsp_find_root(&scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
-    snprintf(cmd, sizeof(cmd), "%s/proj", t.dir);
+    test_fmt(cmd, sizeof(cmd), "%s/proj", t.dir);
     TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
-    snprintf(path, sizeof(path), "%s/g/x/b.fk", t.dir);
+    test_fmt(path, sizeof(path), "%s/g/x/b.fk", t.dir);
     TEST_ASSERT(lsp_find_root(&scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
-    snprintf(cmd, sizeof(cmd), "%s/g", t.dir);
+    test_fmt(cmd, sizeof(cmd), "%s/g", t.dir);
     TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
-    snprintf(path, sizeof(path), "%s/n/c.fk", t.dir);
+    test_fmt(path, sizeof(path), "%s/n/c.fk", t.dir);
     TEST_ASSERT(lsp_find_root(&scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
-    snprintf(cmd, sizeof(cmd), "%s/n", t.dir);
+    test_fmt(cmd, sizeof(cmd), "%s/n", t.dir);
     TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
     heap_buf_destroy(&root);
     arena_destroy(&scratch);
 
     char line[1500];
-    snprintf(line, sizeof(line), "lsp fake %s", g_fake_path);
+    test_fmt(line, sizeof(line), "lsp fake %s", g_fake_path);
     TEST_ASSERT(ex(&t, line) == STATUS_OK);
-    snprintf(path, sizeof(path), "%s/proj/src/a.fk", t.dir);
+    test_fmt(path, sizeof(path), "%s/proj/src/a.fk", t.dir);
     write_file(path, "x\n");
     exf(&t, "e %s%s", path, "");
-    snprintf(path, sizeof(path), "%s/proj/src/b.fk", t.dir);
+    test_fmt(path, sizeof(path), "%s/proj/src/b.fk", t.dir);
     write_file(path, "y\n");
     exf(&t, "e %s%s", path, "");
     TEST_ASSERT(server_count(&t) == 1U);
-    snprintf(cmd, sizeof(cmd), "%s/proj", t.dir);
+    test_fmt(cmd, sizeof(cmd), "%s/proj", t.dir);
     TEST_ASSERT(slice_eq(slice_from_parts(server0(&t)->root.data, server0(&t)->root.len),
                          slice_from_cstr(cmd)));
-    snprintf(path, sizeof(path), "%s/n/c.fk", t.dir);
+    test_fmt(path, sizeof(path), "%s/n/c.fk", t.dir);
     write_file(path, "z\n");
     exf(&t, "e %s%s", path, "");
     TEST_ASSERT(server_count(&t) == 2U);
@@ -493,13 +493,13 @@ static void publish(T* t, const char* script) {
 static void diag_case(const char* enc, const char* z_col_start, const char* z_col_end) {
     T t = { 0 };
     char flags[64];
-    snprintf(flags, sizeof(flags), "--enc=%s", enc);
+    test_fmt(flags, sizeof(flags), "--enc=%s", enc);
     t_init(&t, flags);
     t_open(&t, "a.fk", DIAG_TEXT);
     wait_open(&t);
     fx_view(&t.fx)->cfg.show_line_numbers = true;
     char script[512];
-    snprintf(script, sizeof(script),
+    test_fmt(script, sizeof(script),
              "diag 0 4 0 5 1 unused x\ndiag 1 %s 1 %s 2 undefined z\npublish cur\n", z_col_start,
              z_col_end);
     publish(&t, script);
@@ -541,7 +541,7 @@ static void diag_case(const char* enc, const char* z_col_start, const char* z_co
 
     uint32_t stale = cur_doc(&t)->version - 1U;
     char stale_script[256];
-    snprintf(stale_script, sizeof(stale_script), "publish %u\n", stale);
+    test_fmt(stale_script, sizeof(stale_script), "publish %u\n", stale);
     publish(&t, stale_script);
     for (uint32_t i = 0; i < 6U; i += 1U) {
         pump(&t);

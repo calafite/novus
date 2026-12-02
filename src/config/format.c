@@ -148,21 +148,21 @@ static void say_save(Workspace* ws, ExecStatus st, bool formatted, bool timed_ou
         }
         break;
     case STATUS_ERR_CONFLICT:
-        ws_set_message(ws, "file changed on disk: use :w! to overwrite");
+        ws_set_error(ws, "file changed on disk: use :w! to overwrite");
         break;
     case STATUS_ERR_INVALID:
-        ws_set_message(ws, "no file name");
+        ws_set_error(ws, "no file name");
         break;
     case STATUS_ERR_NOT_FOUND:
-        ws_set_message(ws, "save failed: path not found");
+        ws_set_error(ws, "save failed: path not found");
         break;
     case STATUS_ERR_OOM:
-        ws_set_message(ws, "out of memory");
+        ws_set_error(ws, "out of memory");
         break;
     case STATUS_ERR_IO:
     case STATUS_ERR_OVERFLOW:
     case STATUS_ERR_BUSY:
-        ws_set_message(ws, "save failed: I/O error");
+        ws_set_error(ws, "save failed: I/O error");
         break;
     }
 }

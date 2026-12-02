@@ -506,6 +506,9 @@ static void test_palette_and_themes(void) {
     keys(&fx, ":theme dark<CR>");
     TEST_ASSERT(color_eq(fx.ws.theme.bg, color_rgb(0x18, 0x18, 0x1B)));
     keys(&fx, ":theme default<CR>");
+    TEST_ASSERT(color_eq(fx.ws.theme.bg, theme_default().bg));
+    TEST_ASSERT(!color_is_default(fx.ws.theme.bg));
+    keys(&fx, ":theme terminal<CR>");
     TEST_ASSERT(color_is_default(fx.ws.theme.bg));
 
     keys(&fx, ":set number true<CR>");
@@ -634,8 +637,13 @@ static void test_prompt_editing_scroll_and_completion(void) {
     keys(&fx, "<CR>");
     TEST_ASSERT(!fx.ws.options.layout.wrap);
 
-    keys(&fx, ":set tab<Tab>");
+    keys(&fx, ":set tabs<Tab>");
     TEST_ASSERT(prompt_text_is(&fx, "set tabstop"));
+    keys(&fx, "<Esc>");
+    keys(&fx, ":set tabl<Tab>");
+    TEST_ASSERT(prompt_text_is(&fx, "set tabline"));
+    keys(&fx, " <Tab>");
+    TEST_ASSERT(prompt_text_is(&fx, "set tabline always"));
     keys(&fx, "<Esc>");
 
     keys(&fx, ":map n<Tab>");
