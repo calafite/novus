@@ -9,12 +9,15 @@
 #include "editor/ex.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
+#include "editor/theme.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"
+#include "lsp/overlay.h"
 #include "lsp/ui.h"
 #include "selection/selection.h"
+#include "ui/ui_options.h"
 #include "editor_test_util.h"
 #include "test_harness.h"
 
@@ -159,14 +162,13 @@ static ExecStatus ex(T* t, const char* line) {
 
 static void exf(T* t, const char* fmt, const char* a, const char* b) {
     char line[2048];
-    int32_t n = snprintf(line, sizeof(line), fmt, a, b);
-    TEST_ASSERT(n > 0 && (size_t)n < sizeof(line));
+    test_fmt(line, sizeof(line), fmt, a, b);
     TEST_ASSERT(ex(t, line) == STATUS_OK);
 }
 
 static void ctl(T* t, const char* script) {
     char tmp[320];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", t->ctl);
+    test_fmt(tmp, sizeof(tmp), "%s.tmp", t->ctl);
     write_file(tmp, script);
     TEST_ASSERT(rename(tmp, t->ctl) == 0);
 }
@@ -185,17 +187,17 @@ static void t_init_with(T* t, const char* flags, bool configure) {
     t->dir[real.len] = 0;
     heap_buf_destroy(&real);
     arena_destroy(&scratch);
-    snprintf(t->log, sizeof(t->log), "%s/log", t->dir);
-    snprintf(t->doc, sizeof(t->doc), "%s/doc", t->dir);
-    snprintf(t->ctl, sizeof(t->ctl), "%s/ctl", t->dir);
+    test_fmt(t->log, sizeof(t->log), "%s/log", t->dir);
+    test_fmt(t->doc, sizeof(t->doc), "%s/doc", t->dir);
+    test_fmt(t->ctl, sizeof(t->ctl), "%s/ctl", t->dir);
     char mk[400];
-    snprintf(mk, sizeof(mk), "mkdir -p '%s/resp'", t->dir);
+    test_fmt(mk, sizeof(mk), "mkdir -p '%s/resp'", t->dir);
     TEST_ASSERT(system(mk) == 0);
     fx_init_sized(&t->fx, "", 8, 120);
     TEST_ASSERT(ex(t, "language fake ext fk") == STATUS_OK);
     if (configure) {
         char line[2048];
-        snprintf(line, sizeof(line), "lsp fake %s --log=%s --doc=%s --ctl=%s --resp=%s/resp %s",
+        test_fmt(line, sizeof(line), "lsp fake %s --log=%s --doc=%s --ctl=%s --resp=%s/resp %s",
                  g_fake_path, t->log, t->doc, t->ctl, t->dir, flags);
         TEST_ASSERT(ex(t, line) == STATUS_OK);
     }
@@ -206,7 +208,7 @@ static void t_init(T* t, const char* flags) {
 }
 
 static void t_open(T* t, const char* name, const char* content) {
-    snprintf(t->file, sizeof(t->file), "%s/%s", t->dir, name);
+    test_fmt(t->file, sizeof(t->file), "%s/%s", t->dir, name);
     write_file(t->file, content);
     exf(t, "e %s%s", t->file, "");
     fx_view(&t->fx)->cfg.show_line_numbers = false;
@@ -217,7 +219,7 @@ static void t_destroy(T* t) {
     lsp_shutdown_all(&t->fx.ws, 500);
     fx_destroy(&t->fx);
     char cmd[400];
-    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
+    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
     TEST_ASSERT(system(cmd) == 0);
 }
 
@@ -247,7 +249,7 @@ static void publish(T* t, const char* script) {
 
 static void resp(T* t, const char* method, const char* body) {
     char path[400];
-    snprintf(path, sizeof(path), "%s/resp/%s", t->dir, method);
+    test_fmt(path, sizeof(path), "%s/resp/%s", t->dir, method);
     write_file(path, body);
 }
 
@@ -267,7 +269,7 @@ static const char* const ENCS[] = { "utf-8", "utf-16" };
 
 static void start(T* t, const char* enc, const char* extra, const char* text) {
     char flags[512];
-    snprintf(flags, sizeof(flags), "--enc=%s --caps=all --trigger=. --sigtrigger=@ %s", enc, extra);
+    test_fmt(flags, sizeof(flags), "--enc=%s --caps=all --trigger=. --sigtrigger=@ %s", enc, extra);
     t_init(t, flags);
     t_open(t, "a.fk", text);
     wait_open(t);
@@ -278,7 +280,7 @@ static uint32_t ecol(const char* enc, uint32_t utf16_col) {
 }
 
 static void loc_json(char* out, size_t cap, const char* uri, uint32_t line, uint32_t col) {
-    snprintf(out, cap,
+    test_fmt(out, cap,
              "{\"uri\":\"%s\",\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
              "\"line\":%u,\"character\":%u}}}",
              uri, line, col, line, col + 1U);
@@ -316,7 +318,7 @@ static void def_case(const char* enc) {
     start(&t, enc, "", TEXT);
     char uri[400];
     char body[1200];
-    snprintf(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
     loc_json(body, sizeof(body), uri, 0, ecol(enc, 6));
     resp(&t, "textDocument_definition", body);
     at(&t, 14);
@@ -354,14 +356,14 @@ static void multi_case(const char* enc) {
     char b[600];
     char c[600];
     char body[2400];
-    snprintf(uri, sizeof(uri), "file://%s", t.file);
-    snprintf(other, sizeof(other), "file://%s/b.fk", t.dir);
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(other, sizeof(other), "file://%s/b.fk", t.dir);
     char bpath[400];
-    snprintf(bpath, sizeof(bpath), "%s/b.fk", t.dir);
+    test_fmt(bpath, sizeof(bpath), "%s/b.fk", t.dir);
     write_file(bpath, "x\nsecond \xc3\xa9 target\n");
     loc_json(a, sizeof(a), uri, 1, 4);
     loc_json(b, sizeof(b), other, 1, ecol(enc, 9));
-    snprintf(body, sizeof(body), "[%s,%s]", a, b);
+    test_fmt(body, sizeof(body), "[%s,%s]", a, b);
     resp(&t, "textDocument_references", body);
     keys(&t.fx, "gr");
     WAIT_UNTIL(&t, t.fx.ws.mode == MODE_PICKER);
@@ -374,11 +376,11 @@ static void multi_case(const char* enc) {
     TEST_ASSERT(head_of(&t) == 12U);
     keys(&t.fx, "<C-o>");
     TEST_ASSERT(buffer_total_bytes(fx_buf_c(&t.fx)) == strlen(TEXT));
-    snprintf(body, sizeof(body), "[{\"targetUri\":\"%s\",\"targetRange\":{\"start\":{\"line\":0,"
+    test_fmt(body, sizeof(body), "[{\"targetUri\":\"%s\",\"targetRange\":{\"start\":{\"line\":0,"
              "\"character\":0},\"end\":{\"line\":2,\"character\":0}},\"targetSelectionRange\":{"
              "\"start\":{\"line\":2,\"character\":5},\"end\":{\"line\":2,\"character\":6}}}]",
              uri);
-    snprintf(c, sizeof(c), "%s", body);
+    test_fmt(c, sizeof(c), "%s", body);
     resp(&t, "textDocument_typeDefinition", c);
     keys(&t.fx, "gy");
     WAIT_UNTIL(&t, head_of(&t) == 13U + 9U + 5U);
@@ -395,7 +397,7 @@ static void comp_case(const char* enc) {
     T t = { 0 };
     start(&t, enc, "", "ab\nzz\nab");
     char body[1200];
-    snprintf(body, sizeof(body),
+    test_fmt(body, sizeof(body),
              "{\"isIncomplete\":false,\"items\":[{\"label\":\"abc\",\"kind\":3,\"detail\":\"d\","
              "\"textEdit\":{\"newText\":\"abc\",\"range\":{\"start\":{\"line\":2,\"character\":0},"
              "\"end\":{\"line\":2,\"character\":2}}},\"additionalTextEdits\":[{\"range\":{\"start\":"
@@ -521,10 +523,10 @@ static void rename_case(const char* enc) {
     T t = { 0 };
     start(&t, enc, "", "foo bar\nfoo\n");
     char bpath[400];
-    snprintf(bpath, sizeof(bpath), "%s/b.fk", t.dir);
+    test_fmt(bpath, sizeof(bpath), "%s/b.fk", t.dir);
     write_file(bpath, "foo\n");
     char body[1500];
-    snprintf(body, sizeof(body),
+    test_fmt(body, sizeof(body),
              "{\"changes\":{\"file://%s\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
              "\"end\":{\"line\":0,\"character\":3}},\"newText\":\"qux\"},{\"range\":{\"start\":"
              "{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":3}},\"newText\":"
@@ -546,7 +548,7 @@ static void rename_case(const char* enc) {
     TEST_ASSERT(!buffer_id_is_null(other) && ws_buffer_dirty(&t.fx.ws, other));
     keys(&t.fx, "u");
     FX_TEXT(&t.fx, "foo bar\nfoo\n");
-    snprintf(body, sizeof(body),
+    test_fmt(body, sizeof(body),
              "{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file://%s\",\"version\":999},"
              "\"edits\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,"
              "\"character\":3}},\"newText\":\"zzz\"}]}]}",
@@ -568,7 +570,7 @@ static void test_code_action_and_apply_edit(void) {
     T t = { 0 };
     start(&t, "utf-16", "", "foo\nbar\n");
     char body[1500];
-    snprintf(body, sizeof(body),
+    test_fmt(body, sizeof(body),
              "[{\"title\":\"Fix it\",\"edit\":{\"changes\":{\"file://%s\":[{\"range\":{\"start\":"
              "{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"newText\":"
              "\"FOO\"}]}},\"command\":{\"title\":\"c\",\"command\":\"do.it\",\"arguments\":[1]}},"
@@ -587,7 +589,7 @@ static void test_code_action_and_apply_edit(void) {
     WAIT_UNTIL(&t, log_count(&t, "workspace/executeCommand") == 1U);
     TEST_ASSERT(log_count(&t, "\"arguments\":[1]") == 1U);
     char script[1400];
-    snprintf(script, sizeof(script),
+    test_fmt(script, sizeof(script),
              "request workspace/applyEdit {\"edit\":{\"changes\":{\"file://%s\":[{\"range\":{"
              "\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":3}},"
              "\"newText\":\"BAR\"}]}}}\n",
@@ -595,7 +597,7 @@ static void test_code_action_and_apply_edit(void) {
     ctl(&t, script);
     WAIT_UNTIL(&t, line_has_both(t.log, "\"id\":\"s1\"", "\"applied\":true"));
     FX_TEXT(&t.fx, "FOO\nBAR\n");
-    snprintf(script, sizeof(script),
+    test_fmt(script, sizeof(script),
              "request workspace/applyEdit {\"edit\":{\"documentChanges\":[{\"textDocument\":{"
              "\"uri\":\"file://%s\",\"version\":777},\"edits\":[]}]}}\n",
              t.file);
@@ -626,6 +628,97 @@ static void test_errors_and_cancel(void) {
     t_destroy(&plain);
 }
 
+static void modern_ui(T* t) {
+    t->fx.ws.options.ui = ui_options_default();
+    t->fx.ws.options.ui.icons = false;
+    t->fx.ws.options.ui.tabline = TABLINE_NEVER;
+    t->fx.ws.options.ui.cursorline = false;
+    t->fx.ws.options.ui.indent_guides = false;
+    t->fx.ws.options.layout.relative_line_numbers = false;
+    t->fx.ws.theme = theme_default();
+    ws_relayout(&t->fx.ws);
+    fx_view(&t->fx)->cfg.show_line_numbers = false;
+}
+
+static void test_inlay_hints_from_server(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\nfn main() {}\n");
+    modern_ui(&t);
+    resp(&t, "textDocument_inlayHint",
+         "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\"},"
+         "{\"position\":{\"line\":1,\"character\":7},\"label\":[{\"value\":\"a\"},"
+         "{\"value\":\"b\"}],\"paddingLeft\":true}]");
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 2U);
+    TEST_ASSERT(log_count(&t, "textDocument/inlayHint") == 1U);
+    TEST_ASSERT(!cur_doc(&t)->hints.stale);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_row_starts_with(&t.fx, 0, "let x: i32 = 1;"));
+    TEST_ASSERT(fx_row_starts_with(&t.fx, 1, "fn main ab() {}"));
+    FX_TEXT(&t.fx, "let x = 1;\nfn main() {}\n");
+    resp(&t, "textDocument_inlayHint",
+         "[{\"position\":{\"line\":0,\"character\":7},\"label\":\": u8\"}]");
+    keys(&t.fx, "ggiZ<Esc>");
+    TEST_ASSERT(lsp_hints_items(&cur_doc(&t)->hints)[0].byte == 6U);
+    TEST_ASSERT(cur_doc(&t)->hints.stale);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_row_starts_with(&t.fx, 0, "Zlet x: i32 = 1;"));
+    WAIT_UNTIL(&t, log_count(&t, "textDocument/inlayHint") == 2U);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U
+                       && lsp_hints_items(&cur_doc(&t)->hints)[0].byte == 7U);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_row_starts_with(&t.fx, 0, "Zlet x : u8= 1;"));
+    t.fx.ws.options.ui.inlay_hints = false;
+    uint64_t before = log_count(&t, "textDocument/inlayHint");
+    keys(&t.fx, "ix<Esc>");
+    for (uint32_t i = 0; i < 40U; i += 1U) {
+        pump(&t);
+    }
+    TEST_ASSERT(log_count(&t, "textDocument/inlayHint") == before);
+    t_destroy(&t);
+}
+
+static void test_breadcrumb_symbols(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "mod m {\n    fn inner() {}\n}\nfn other() {}\n");
+    modern_ui(&t);
+    t.fx.ws.options.ui.clock = false;
+    resp(&t, "textDocument_documentSymbol",
+         "[{\"name\":\"m\",\"kind\":2,\"range\":{\"start\":{\"line\":0,\"character\":0},"
+         "\"end\":{\"line\":2,\"character\":1}},\"selectionRange\":{\"start\":{\"line\":0,"
+         "\"character\":4},\"end\":{\"line\":0,\"character\":5}},\"children\":[{\"name\":"
+         "\"inner\",\"kind\":12,\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":"
+         "{\"line\":1,\"character\":17}},\"selectionRange\":{\"start\":{\"line\":1,"
+         "\"character\":7},\"end\":{\"line\":1,\"character\":12}}}]},{\"name\":\"other\","
+         "\"kind\":12,\"range\":{\"start\":{\"line\":3,\"character\":0},\"end\":{\"line\":3,"
+         "\"character\":14}},\"selectionRange\":{\"start\":{\"line\":3,\"character\":3},"
+         "\"end\":{\"line\":3,\"character\":8}}}]");
+    WAIT_UNTIL(&t, lsp_symbols_count(&cur_doc(&t)->symbols) == 3U);
+    t.fx.ws.message_len = 0;
+    at(&t, 12);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_status_contains(&t.fx, "a.fk > inner") || fx_status_contains(&t.fx, "> inner"));
+    at(&t, 1);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_status_contains(&t.fx, "> m"));
+    TEST_ASSERT(!fx_status_contains(&t.fx, "inner"));
+    at(&t, 40);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_status_contains(&t.fx, "> other"));
+    keys(&t.fx, "ggO<Esc>");
+    at(&t, 0);
+    fx_render(&t.fx);
+    TEST_ASSERT(cur_doc(&t)->symbols.stale);
+    WAIT_UNTIL(&t, log_count(&t, "textDocument/documentSymbol") == 2U);
+    t_destroy(&t);
+    T plain = { 0 };
+    t_init_with(&plain, "", false);
+    t_open(&plain, "a.fk", "x\n");
+    modern_ui(&plain);
+    fx_render(&plain.fx);
+    TEST_ASSERT(!fx_status_contains(&plain.fx, ">  "));
+    t_destroy(&plain);
+}
+
 static const TestCase CASES[] = {
     { "hover", test_hover },
     { "definition_and_jumps", test_definition_and_jumps },
@@ -638,6 +731,8 @@ static const TestCase CASES[] = {
     { "rename", test_rename },
     { "code_action_and_apply_edit", test_code_action_and_apply_edit },
     { "errors_and_cancel", test_errors_and_cancel },
+    { "inlay_hints_from_server", test_inlay_hints_from_server },
+    { "breadcrumb_symbols", test_breadcrumb_symbols },
 };
 
 int main(int argc, char** argv) {

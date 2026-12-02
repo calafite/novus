@@ -1,0 +1,670 @@
+#include "buffer/buffer.h"
+#include "core/arena.h"
+#include "core/mem.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/editor.h"
+#include "editor/render.h"
+#include "editor/theme.h"
+#include "editor/workspace.h"
+#include "lsp/diag.h"
+#include "lsp/overlay.h"
+#include "selection/selection.h"
+#include "term/grid.h"
+#include "ui/githead.h"
+#include "ui/icons.h"
+#include "ui/paint.h"
+#include "ui/statusline.h"
+#include "ui/ui_options.h"
+#include "editor_test_util.h"
+#include "test_harness.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+constexpr uint16_t TALL = 12;
+constexpr uint32_t WIDTHS[] = { 40, 80, 140 };
+constexpr uint32_t WIDTH_COUNT = 3;
+
+typedef struct {
+    char dir[128];
+} TmpDir;
+
+static void tmp_make(TmpDir* t) {
+    test_fmt(t->dir, sizeof(t->dir), "/tmp/novus-ui-XXXXXX");
+    TEST_ASSERT(mkdtemp(t->dir) != nullptr);
+}
+
+static void tmp_remove(const TmpDir* t) {
+    char cmd[300];
+    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
+    TEST_ASSERT(system(cmd) == 0);
+}
+
+static void tmp_write(const TmpDir* t, const char* name, const char* text) {
+    char path[300];
+    test_fmt(path, sizeof(path), "%s/%s", t->dir, name);
+    FILE* f = fopen(path, "wb");
+    TEST_ASSERT(f != nullptr);
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+}
+
+static void modern_look(Fx* fx, bool icons) {
+    fx->ws.options.ui = ui_options_default();
+    fx->ws.options.ui.icons = icons;
+    fx->ws.options.ui.inlay_hints = true;
+    fx->ws.options.layout.relative_line_numbers = true;
+    fx->ws.theme = theme_default();
+    fx->ws.clock_minute = 9 * 60 + 5;
+    ws_relayout(&fx->ws);
+    fx_view(fx)->cfg.show_line_numbers = true;
+}
+
+static uint64_t row_text(const Fx* fx, uint16_t row, char* out, uint64_t cap) {
+    uint64_t len = 0;
+    for (uint16_t c = 0; c < fx->grid.cols; c += 1U) {
+        ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, row, c));
+        for (uint64_t i = 0; i < b.len && len + 1U < cap; i += 1U) {
+            out[len] = (char)b.ptr[i];
+            len += 1U;
+        }
+    }
+    out[len] = 0;
+    return len;
+}
+
+static bool row_has(const Fx* fx, uint16_t row, const char* needle) {
+    char buf[1024];
+    (void)row_text(fx, row, buf, sizeof(buf));
+    return strstr(buf, needle) != nullptr;
+}
+
+static int32_t find_col(const Fx* fx, uint16_t row, const char* needle) {
+    uint64_t n = strlen(needle);
+    for (uint16_t c = 0; (uint32_t)c + n <= fx->grid.cols; c += 1U) {
+        bool hit = true;
+        for (uint64_t i = 0; i < n && hit; i += 1U) {
+            char one[2] = { needle[i], 0 };
+            hit = fx_cell_is(fx, row, u16_from_u64(c + i), one);
+        }
+        if (hit) {
+            return (int32_t)c;
+        }
+    }
+    return -1;
+}
+
+static void open_in(Fx* fx, const TmpDir* t, const char* name) {
+    char cmd[400];
+    test_fmt(cmd, sizeof(cmd), ":e %s/%s<CR>", t->dir, name);
+    keys(fx, cmd);
+}
+
+static void tabs_fixture(Fx* fx, const TmpDir* t, uint32_t cols, bool icons) {
+    tmp_make((TmpDir*)t);
+    tmp_write(t, "main.rs", "fn main() {}\n");
+    tmp_write(t, "lib.rs", "pub fn x() {}\n");
+    tmp_write(t, "notes.md", "# notes\n");
+    fx_init_sized(fx, "", TALL, u16_from_u32(cols));
+    modern_look(fx, icons);
+    open_in(fx, t, "main.rs");
+    open_in(fx, t, "lib.rs");
+    open_in(fx, t, "notes.md");
+    open_in(fx, t, "main.rs");
+    fx_render(fx);
+}
+
+static void test_tabline_active_inactive_and_modified(void) {
+    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
+        for (uint32_t icons = 0; icons < 2U; icons += 1U) {
+            Fx fx = { 0 };
+            TmpDir t = { 0 };
+            tabs_fixture(&fx, &t, WIDTHS[w], icons != 0);
+            TEST_ASSERT(fx.ws.top_rows == 1U);
+            char row[1024];
+            (void)row_text(&fx, 0, row, sizeof(row));
+            TEST_ASSERT(strstr(row, "main.rs") != nullptr);
+            int32_t col = find_col(&fx, 0, "main.rs");
+            TEST_ASSERT(col >= 0);
+            const Cell* a = cell_grid_at(&fx.grid, 0, u16_from_u32((uint32_t)col));
+            TEST_ASSERT((a->attrs & CELL_ATTR_BOLD) != 0 && (a->attrs & CELL_ATTR_ITALIC) != 0);
+            TEST_ASSERT(color_eq(a->fg, fx.ws.theme.tab_active_fg));
+            if (WIDTHS[w] >= 80U) {
+                int32_t icol = find_col(&fx, 0, "lib.rs");
+                TEST_ASSERT(icol >= 0 && find_col(&fx, 0, "notes.md") >= 0);
+                const Cell* ic = cell_grid_at(&fx.grid, 0, u16_from_u32((uint32_t)icol));
+                TEST_ASSERT((ic->attrs & CELL_ATTR_BOLD) == 0);
+                TEST_ASSERT(color_eq(ic->fg, fx.ws.theme.tab_inactive_fg));
+            }
+            TEST_ASSERT(!row_has(&fx, 0, "\xE2\x97\x8F") && !row_has(&fx, 0, " + "));
+            keys(&fx, "ix<Esc>");
+            fx_render(&fx);
+            TEST_ASSERT(row_has(&fx, 0, icons != 0 ? "\xE2\x97\x8F" : "+"));
+            fx_destroy(&fx);
+            tmp_remove(&t);
+        }
+    }
+}
+
+static void test_tabline_modes_and_diagnostics(void) {
+    Fx fx = { 0 };
+    TmpDir t = { 0 };
+    tabs_fixture(&fx, &t, 80, false);
+    BufferSlot* slot = fx_slot(&fx);
+    ByteSlice msg = slice_from_cstr("w");
+    TEST_ASSERT(lsp_diags_push(&slot->lsp.diags, 0, 2, LSP_SEV_WARNING, msg) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_push(&slot->lsp.diags, 3, 4, LSP_SEV_WARNING, msg) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_finish(&slot->lsp.diags) == STATUS_OK);
+    fx_render(&fx);
+    TEST_ASSERT(row_has(&fx, 0, "main.rs W 2"));
+
+    fx.ws.options.ui.tabline = TABLINE_NEVER;
+    ws_relayout(&fx.ws);
+    fx_render(&fx);
+    TEST_ASSERT(fx.ws.top_rows == 0);
+    TEST_ASSERT(!row_has(&fx, 0, "notes.md"));
+
+    fx.ws.options.ui.tabline = TABLINE_ALWAYS;
+    ws_relayout(&fx.ws);
+    TEST_ASSERT(fx.ws.top_rows == 1U);
+    fx_destroy(&fx);
+    tmp_remove(&t);
+
+    Fx single = { 0 };
+    fx_init_sized(&single, "x\n", TALL, 40);
+    modern_look(&single, false);
+    TEST_ASSERT(single.ws.top_rows == 0);
+    single.ws.options.ui.tabline = TABLINE_ALWAYS;
+    ws_relayout(&single.ws);
+    TEST_ASSERT(single.ws.top_rows == 1U);
+    fx_destroy(&single);
+}
+
+static void test_tabline_overflow_keeps_active_visible(void) {
+    Fx fx = { 0 };
+    TmpDir t = { 0 };
+    tmp_make(&t);
+    char name[64];
+    fx_init_sized(&fx, "", TALL, 40);
+    modern_look(&fx, false);
+    for (uint32_t i = 0; i < 8U; i += 1U) {
+        test_fmt(name, sizeof(name), "module_number_%u.rs", i);
+        tmp_write(&t, name, "x\n");
+        open_in(&fx, &t, name);
+    }
+    fx_render(&fx);
+    TEST_ASSERT(row_has(&fx, 0, "module_number_7.rs"));
+    TEST_ASSERT(!row_has(&fx, 0, "module_number_0.rs"));
+    TEST_ASSERT(row_has(&fx, 0, "<"));
+    keys(&fx, ":b 1<CR>");
+    fx_render(&fx);
+    TEST_ASSERT(row_has(&fx, 0, "module_number_0.rs"));
+    TEST_ASSERT(!row_has(&fx, 0, "module_number_7.rs"));
+    TEST_ASSERT(row_has(&fx, 0, ">"));
+    fx_destroy(&fx);
+    tmp_remove(&t);
+}
+
+static void test_gutter_relative_numbers_and_cursorline(void) {
+    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
+        Fx fx = { 0 };
+        fx_init_sized(&fx, "a\nb\nc\nd\ne\n", TALL, u16_from_u32(WIDTHS[w]));
+        modern_look(&fx, true);
+        fx.ws.options.ui.tabline = TABLINE_NEVER;
+        ws_relayout(&fx.ws);
+        keys(&fx, "jj");
+        fx_render(&fx);
+        char r2[256];
+        (void)row_text(&fx, 2, r2, sizeof(r2));
+        TEST_ASSERT(strstr(r2, "3") != nullptr);
+        char r0[256];
+        (void)row_text(&fx, 0, r0, sizeof(r0));
+        TEST_ASSERT(strstr(r0, "2") != nullptr && strstr(r0, "1") == nullptr);
+        char r4[256];
+        (void)row_text(&fx, 4, r4, sizeof(r4));
+        TEST_ASSERT(strstr(r4, "2") != nullptr);
+        const Cell* cur = nullptr;
+        for (uint16_t c = 0; c < 6U; c += 1U) {
+            const Cell* cell = cell_grid_at(&fx.grid, 2, c);
+            ByteSlice b = cell_grid_cell_bytes(&fx.grid, cell);
+            if (b.len == 1 && b.ptr[0] == '3') {
+                cur = cell;
+            }
+        }
+        TEST_ASSERT(cur != nullptr);
+        TEST_ASSERT((cur->attrs & CELL_ATTR_BOLD) != 0 && (cur->attrs & CELL_ATTR_DIM) == 0);
+        const Cell* other = nullptr;
+        for (uint16_t c = 0; c < 6U; c += 1U) {
+            const Cell* cell = cell_grid_at(&fx.grid, 0, c);
+            ByteSlice b = cell_grid_cell_bytes(&fx.grid, cell);
+            if (b.len == 1 && b.ptr[0] == '2') {
+                other = cell;
+            }
+        }
+        TEST_ASSERT(other != nullptr && (other->attrs & CELL_ATTR_DIM) != 0);
+        uint16_t last = u16_from_u32(WIDTHS[w] - 1U);
+        TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 2, last)->bg, fx.ws.theme.cursorline_bg));
+        TEST_ASSERT(!color_eq(cell_grid_at(&fx.grid, 1, last)->bg, fx.ws.theme.cursorline_bg));
+        fx.ws.options.ui.cursorline = false;
+        fx_render(&fx);
+        TEST_ASSERT(!color_eq(cell_grid_at(&fx.grid, 2, last)->bg, fx.ws.theme.cursorline_bg));
+        fx_destroy(&fx);
+    }
+}
+
+static bool cell_text_is(const Fx* fx, uint16_t row, uint16_t col, const char* text) {
+    return fx_cell_is(fx, row, col, text);
+}
+
+static void test_indent_guides(void) {
+    for (uint32_t icons = 0; icons < 2U; icons += 1U) {
+        Fx fx = { 0 };
+        fx_init_sized(&fx, "fn f() {\n        x\n\ty\n  \t z\n\n   w\n}\n", TALL, 40);
+        modern_look(&fx, icons != 0);
+        fx.ws.options.ui.tabline = TABLINE_NEVER;
+        fx.ws.options.ui.cursorline = false;
+        ws_relayout(&fx.ws);
+        fx_view(&fx)->cfg.show_line_numbers = false;
+        fx_view(&fx)->cfg.tabstop = 4;
+        keys(&fx, "gg");
+        fx_render(&fx);
+        const char* bar = icons != 0 ? "\xE2\x94\x82" : "|";
+        TEST_ASSERT(cell_text_is(&fx, 1, 0, bar));
+        TEST_ASSERT(cell_text_is(&fx, 1, 4, bar));
+        TEST_ASSERT(cell_text_is(&fx, 1, 1, " "));
+        TEST_ASSERT(cell_text_is(&fx, 1, 8, "x"));
+        TEST_ASSERT(cell_text_is(&fx, 2, 0, bar));
+        TEST_ASSERT(cell_text_is(&fx, 2, 4, "y"));
+        TEST_ASSERT(cell_text_is(&fx, 3, 0, bar));
+        TEST_ASSERT(cell_text_is(&fx, 3, 4, bar));
+        TEST_ASSERT(cell_text_is(&fx, 3, 5, "z"));
+        TEST_ASSERT(!cell_text_is(&fx, 4, 0, bar));
+        TEST_ASSERT(cell_text_is(&fx, 5, 0, bar));
+        TEST_ASSERT(cell_text_is(&fx, 5, 3, "w"));
+        TEST_ASSERT(cell_text_is(&fx, 0, 0, "f"));
+        TEST_ASSERT(cell_text_is(&fx, 6, 0, "}"));
+        TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 1, 4)->fg, fx.ws.theme.indent_guide_fg));
+        FX_TEXT(&fx, "fn f() {\n        x\n\ty\n  \t z\n\n   w\n}\n");
+
+        const Selection sel = fwd(9, 18);
+        FX_SET(&fx, 0, sel);
+        fx_render(&fx);
+        TEST_ASSERT(!cell_text_is(&fx, 1, 0, bar));
+        TEST_ASSERT(!cell_text_is(&fx, 1, 4, bar));
+        fx.ws.options.ui.indent_guides = false;
+        fx_render(&fx);
+        TEST_ASSERT(cell_text_is(&fx, 1, 0, " "));
+        fx_destroy(&fx);
+    }
+}
+
+static void test_statusline_segment_drop_order(void) {
+    StatusInfo info = {
+        .mode = STATUS_MODE_NORMAL,
+        .focused = true,
+        .git = git_head_parse(slice_from_cstr("ref: refs/heads/feature\n")),
+        .errors = 1,
+        .warnings = 2,
+        .path = slice_from_cstr("src/main.rs"),
+        .symbol = slice_from_cstr("main"),
+        .language = slice_from_cstr("rust"),
+        .language_icon = ICON_FILE_RUST,
+        .file_icon = ICON_FILE_RUST,
+        .selections = 1,
+        .percent = 42,
+        .line = 12,
+        .col = 7,
+        .clock_minute = 125,
+    };
+    uint32_t all = (1U << STATUS_SEG_COUNT) - 1U;
+    TEST_ASSERT(statusline_plan(&info, 200, false, WIDTH_MODE_UNICODE) == all);
+    uint32_t prev = all;
+    uint32_t order_seen = 0;
+    for (uint32_t cols = 200; cols > 10U; cols -= 1U) {
+        uint32_t plan = statusline_plan(&info, cols, false, WIDTH_MODE_UNICODE);
+        TEST_ASSERT((plan & ~prev) == 0);
+        uint32_t dropped = prev & ~plan;
+        if (dropped != 0) {
+            TEST_ASSERT((dropped & (dropped - 1U)) == 0);
+            TEST_ASSERT(dropped == (1U << order_seen));
+            order_seen += 1U;
+        }
+        prev = plan;
+    }
+    TEST_ASSERT(order_seen == STATUS_SEG_COUNT);
+    TEST_ASSERT(statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE) != all);
+    TEST_ASSERT((statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE) & STATUS_SEG_CLOCK) != 0);
+}
+
+static void test_statusline_render_all_widths(void) {
+    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
+        for (uint32_t icons = 0; icons < 2U; icons += 1U) {
+            Fx fx = { 0 };
+            fx_init_sized(&fx, "hello\nworld\n", TALL, u16_from_u32(WIDTHS[w]));
+            modern_look(&fx, icons != 0);
+            fx_render(&fx);
+            uint16_t last = TALL - 1U;
+            TEST_ASSERT(row_has(&fx, last, "NORMAL"));
+            TEST_ASSERT(row_has(&fx, last, "1:1"));
+            TEST_ASSERT(row_has(&fx, last, "09:05"));
+            TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, last, 1)->bg, fx.ws.theme.mode_normal_bg));
+            keys(&fx, "i");
+            fx_render(&fx);
+            TEST_ASSERT(row_has(&fx, last, "INSERT"));
+            TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, last, 1)->bg, fx.ws.theme.mode_insert_bg));
+            keys(&fx, "<Esc>v");
+            fx_render(&fx);
+            TEST_ASSERT(row_has(&fx, last, "SELECT"));
+            TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, last, 1)->bg, fx.ws.theme.mode_select_bg));
+            fx.ws.options.ui.clock = false;
+            fx_render(&fx);
+            TEST_ASSERT(!row_has(&fx, last, "09:05"));
+            fx.ws.options.ui.powerline = false;
+            fx_render(&fx);
+            TEST_ASSERT(!row_has(&fx, last, "SELECT") && row_has(&fx, last, "SEL"));
+            fx_destroy(&fx);
+        }
+    }
+}
+
+static void test_clock_is_injected(void) {
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "x\n", TALL, 80);
+    modern_look(&fx, false);
+    fx.ws.clock_minute = 23 * 60 + 59;
+    fx_render(&fx);
+    TEST_ASSERT(row_has(&fx, TALL - 1U, "23:59"));
+    fx.ws.clock_minute = 0;
+    fx_render(&fx);
+    TEST_ASSERT(row_has(&fx, TALL - 1U, "00:00"));
+    fx.ws.clock_minute = -1;
+    fx_render(&fx);
+    TEST_ASSERT(!row_has(&fx, TALL - 1U, ":0"));
+    fx_destroy(&fx);
+}
+
+static void test_git_head_variants(void) {
+    TmpDir t = { 0 };
+    tmp_make(&t);
+    char cmd[600];
+    test_fmt(cmd, sizeof(cmd),
+             "mkdir -p '%s/a/.git' '%s/a/src/deep' '%s/b/src' '%s/real.git' '%s/c' && "
+             "printf 'ref: refs/heads/main\\n' > '%s/a/.git/HEAD' && "
+             "printf '0123456789abcdef0123456789abcdef01234567\\n' > '%s/c/HEAD' && "
+             "printf 'ref: refs/heads/wt-branch\\n' > '%s/real.git/HEAD' && "
+             "printf 'gitdir: %s/real.git\\n' > '%s/b/.git' && "
+             "mkdir -p '%s/c/.git' && cp '%s/c/HEAD' '%s/c/.git/HEAD'",
+             t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir,
+             t.dir);
+    TEST_ASSERT(system(cmd) == 0);
+    tmp_write(&t, "a/src/deep/f.c", "x\n");
+    tmp_write(&t, "b/src/g.c", "x\n");
+    tmp_write(&t, "c/h.c", "x\n");
+    Arena scratch = { 0 };
+    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    char path[400];
+    GitHead head = { 0 };
+
+    test_fmt(path, sizeof(path), "%s/a/src/deep/f.c", t.dir);
+    TEST_ASSERT(git_head_read(&scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(head.kind == GIT_HEAD_BRANCH);
+    TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("main")));
+
+    test_fmt(path, sizeof(path), "%s/b/src/g.c", t.dir);
+    TEST_ASSERT(git_head_read(&scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(head.kind == GIT_HEAD_BRANCH);
+    TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("wt-branch")));
+
+    test_fmt(path, sizeof(path), "%s/c/h.c", t.dir);
+    TEST_ASSERT(git_head_read(&scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(head.kind == GIT_HEAD_DETACHED);
+    TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("0123456")));
+
+    ByteSlice nowhere = slice_from_cstr("/nonexistent-novus/x.c");
+    TEST_ASSERT(git_head_read(&scratch, nowhere, &head) == STATUS_OK);
+    TEST_ASSERT(head.kind == GIT_HEAD_NONE);
+    TEST_ASSERT(git_head_read(&scratch, slice_empty(), &head) == STATUS_OK);
+    TEST_ASSERT(head.kind == GIT_HEAD_NONE);
+    TEST_ASSERT(git_head_parse(slice_from_cstr("garbage")).kind == GIT_HEAD_NONE);
+    arena_destroy(&scratch);
+
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", TALL, 140);
+    modern_look(&fx, false);
+    open_in(&fx, &t, "a/src/deep/f.c");
+    fx.ws.message_len = 0;
+    fx_render(&fx);
+    TEST_ASSERT(row_has(&fx, TALL - 1U, "git main"));
+    char hp[300];
+    test_fmt(hp, sizeof(hp), "printf 'ref: refs/heads/other\\n' > '%s/a/.git/HEAD'", t.dir);
+    TEST_ASSERT(system(hp) == 0);
+    fx_render(&fx);
+    TEST_ASSERT(row_has(&fx, TALL - 1U, "git main"));
+    keys(&fx, ":w<CR>");
+    fx.ws.message_len = 0;
+    fx_render(&fx);
+    TEST_ASSERT(row_has(&fx, TALL - 1U, "git other"));
+    fx_destroy(&fx);
+    tmp_remove(&t);
+}
+
+static void test_command_feedback(void) {
+    TmpDir t = { 0 };
+    tmp_make(&t);
+    tmp_write(&t, "one.txt", "line one\nline two\n");
+    tmp_write(&t, "two.txt", "x\n");
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", TALL, 80);
+    modern_look(&fx, true);
+    open_in(&fx, &t, "one.txt");
+    char want[300];
+    test_fmt(want, sizeof(want), "\"%s/one.txt\" 2L, 18B opened", t.dir);
+    TEST_ASSERT(fx_message_is(&fx, want));
+    keys(&fx, "ix<Esc>:w<CR>");
+    test_fmt(want, sizeof(want), "\"%s/one.txt\" 2L, 19B written", t.dir);
+    TEST_ASSERT(fx_message_is(&fx, want));
+    TEST_ASSERT(!fx.ws.message_is_error);
+    open_in(&fx, &t, "two.txt");
+    keys(&fx, ":b one<CR>");
+    test_fmt(want, sizeof(want), "buffer 2/3: \"%s/one.txt\"", t.dir);
+    TEST_ASSERT(fx_message_is(&fx, want));
+    keys(&fx, ":bn<CR>");
+    test_fmt(want, sizeof(want), "buffer 3/3: \"%s/two.txt\"", t.dir);
+    TEST_ASSERT(fx_message_is(&fx, want));
+    keys(&fx, ":set tabstop 2<CR>");
+    TEST_ASSERT(fx_message_is(&fx, "tabstop = 2"));
+    keys(&fx, ":set cursorline false<CR>");
+    TEST_ASSERT(fx_message_is(&fx, "cursorline = false"));
+    keys(&fx, ":map normal H goto_line_start<CR>");
+    TEST_ASSERT(fx.ws.message_len > 0 && !fx.ws.message_is_error);
+    keys(&fx, ":set nosuch 1<CR>");
+    TEST_ASSERT(fx_message_is(&fx, "unknown option") && fx.ws.message_is_error);
+    fx_render(&fx);
+    bool found_error_face = false;
+    for (uint16_t c = 0; c < fx.grid.cols; c += 1U) {
+        if (color_eq(cell_grid_at(&fx.grid, TALL - 1U, c)->fg, fx.ws.theme.message_error_fg)) {
+            found_error_face = true;
+        }
+    }
+    TEST_ASSERT(found_error_face);
+    keys(&fx, "ix<Esc>:q<CR>");
+    TEST_ASSERT(fx.ws.message_is_error && fx.ws.message_len > 0);
+    keys(&fx, ":e<CR>");
+    TEST_ASSERT(fx.ws.message_is_error);
+    keys(&fx, ":e!<CR>");
+    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(fx_message_is(&fx, "\"x\" ") == false && fx.ws.message_len > 0);
+    keys(&fx, "u");
+    TEST_ASSERT(fx_message_is(&fx, "already at oldest change") || fx_message_is(&fx, "undo"));
+    keys(&fx, "yy");
+    TEST_ASSERT(fx_message_is(&fx, "yanked 1 selection"));
+    fx_destroy(&fx);
+    tmp_remove(&t);
+}
+
+static void add_hint(Fx* fx, uint64_t byte, const char* text) {
+    LspHints* h = &fx_slot(fx)->lsp.hints;
+    TEST_ASSERT(lsp_hints_push(h, byte, slice_from_cstr(text)) == STATUS_OK);
+}
+
+static void finish_hints(Fx* fx) {
+    lsp_hints_finish(&fx_slot(fx)->lsp.hints, &fx->ws.lspui.virt_epoch);
+}
+
+static void hints_fixture(Fx* fx, const char* text, uint32_t cols) {
+    fx_init_sized(fx, text, TALL, u16_from_u32(cols));
+    modern_look(fx, true);
+    fx->ws.options.ui.tabline = TABLINE_NEVER;
+    fx->ws.options.ui.cursorline = false;
+    fx->ws.options.ui.indent_guides = false;
+    ws_relayout(&fx->ws);
+    fx_view(fx)->cfg.show_line_numbers = false;
+}
+
+static void test_inlay_hint_layout_and_cursor(void) {
+    Fx fx = { 0 };
+    hints_fixture(&fx, "let x = 1;\n", 40);
+    add_hint(&fx, 5, ": i32");
+    finish_hints(&fx);
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "let x: i32 = 1;"));
+    const Cell* hint = cell_grid_at(&fx.grid, 0, 5);
+    TEST_ASSERT((hint->attrs & CELL_ATTR_ITALIC) != 0);
+    TEST_ASSERT(color_eq(hint->fg, fx.ws.theme.inlay_hint_fg));
+    FX_TEXT(&fx, "let x = 1;\n");
+
+    FX_SET(&fx, 0, fwd(4, 5));
+    fx_render(&fx);
+    TEST_ASSERT(fx.cursor.col == 4U);
+    FX_SET(&fx, 0, fwd(5, 6));
+    fx_render(&fx);
+    TEST_ASSERT(fx.cursor.col == 10U);
+    keys(&fx, "h");
+    fx_render(&fx);
+    FX_SELS(&fx, fwd(4, 5));
+    keys(&fx, "l");
+    FX_SELS(&fx, fwd(5, 6));
+    keys(&fx, "l");
+    FX_SELS(&fx, fwd(6, 7));
+    FX_SET(&fx, 0, fwd(4, 7));
+    keys(&fx, "y");
+    TEST_ASSERT(fx_reg_is(&fx, fx_reg('"'), 0, "x ="));
+    fx_destroy(&fx);
+}
+
+static void test_inlay_hint_wrap_and_insert_cursor(void) {
+    Fx fx = { 0 };
+    hints_fixture(&fx, "abcdefgh\n", 8);
+    fx_view(&fx)->cfg.wrap = true;
+    add_hint(&fx, 4, "XY");
+    finish_hints(&fx);
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "abcdXYef"));
+    TEST_ASSERT(fx_row_starts_with(&fx, 1, "gh"));
+    FX_SET(&fx, 0, fwd(6, 7));
+    fx_render(&fx);
+    TEST_ASSERT(fx.cursor.row == 1U && fx.cursor.col == 0U);
+    FX_SET(&fx, 0, fwd(4, 5));
+    keys(&fx, "i");
+    fx_render(&fx);
+    TEST_ASSERT(fx.cursor.row == 0U && fx.cursor.col == 4U);
+    keys(&fx, "Q");
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "abcdQXYe"));
+    fx_destroy(&fx);
+}
+
+static void test_inlay_hint_remap_and_refresh(void) {
+    Fx fx = { 0 };
+    hints_fixture(&fx, "ab = 1;\n", 40);
+    add_hint(&fx, 2, ": T");
+    finish_hints(&fx);
+    LspHints* h = &fx_slot(&fx)->lsp.hints;
+    h->stale = false;
+    uint64_t epoch = h->epoch;
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab: T = 1;"));
+    FX_SET(&fx, 0, fwd(0, 1));
+    keys(&fx, "iZZ<Esc>");
+    TEST_ASSERT(lsp_hints_items(h)[0].byte == 4U);
+    TEST_ASSERT(h->stale);
+    TEST_ASSERT(h->epoch != epoch);
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "ZZab: T = 1;"));
+    keys(&fx, "u");
+    TEST_ASSERT(lsp_hints_items(h)[0].byte == 2U);
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab: T = 1;"));
+
+    lsp_hints_clear(h);
+    lsp_hints_finish(h, &fx.ws.lspui.virt_epoch);
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab = 1;"));
+    fx.ws.options.ui.inlay_hints = false;
+    add_hint(&fx, 2, ": T");
+    finish_hints(&fx);
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab = 1;"));
+    fx_destroy(&fx);
+}
+
+static void test_ui_options_roundtrip(void) {
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "x\n", TALL, 60);
+    keys(&fx, ":set tabline always<CR>");
+    TEST_ASSERT(fx.ws.options.ui.tabline == TABLINE_ALWAYS && fx.ws.top_rows == 1U);
+    keys(&fx, ":set tabline never<CR>");
+    TEST_ASSERT(fx.ws.top_rows == 0);
+    keys(&fx, ":set tabline sometimes<CR>");
+    TEST_ASSERT(fx.ws.message_is_error);
+    keys(&fx, ":set cursorline<CR>");
+    keys(&fx, ":set indent_guides true<CR>");
+    TEST_ASSERT(fx.ws.options.ui.indent_guides);
+    keys(&fx, ":set inlay_hints false<CR>");
+    TEST_ASSERT(!fx.ws.options.ui.inlay_hints);
+    keys(&fx, ":set icons false<CR>");
+    TEST_ASSERT(!fx.ws.options.ui.icons);
+    keys(&fx, ":set clock true<CR>");
+    TEST_ASSERT(fx.ws.options.ui.clock);
+    keys(&fx, ":set relativenumber true<CR>");
+    TEST_ASSERT(fx.ws.options.layout.relative_line_numbers);
+    keys(&fx, ":set statusline plain<CR>");
+    TEST_ASSERT(!fx.ws.options.ui.powerline);
+    fx_destroy(&fx);
+}
+
+static void test_icons_are_one_cell(void) {
+    for (uint32_t id = 0; id <= (uint32_t)ICON_GUIDE; id += 1U) {
+        TEST_ASSERT(icon_cells((IconId)id, true) == 1U);
+        TEST_ASSERT(icon_slot_cells((IconId)id, true) == 2U);
+        TEST_ASSERT(icon_text((IconId)id, false).len == icon_cells((IconId)id, false));
+    }
+    TEST_ASSERT(icon_for_path(slice_from_cstr("a/b.rs")) == ICON_FILE_RUST);
+    TEST_ASSERT(icon_for_path(slice_from_cstr("Makefile")) == ICON_FILE_GENERIC);
+    TEST_ASSERT(icon_for_language(slice_from_cstr("python")) == ICON_FILE_PYTHON);
+}
+
+int main(void) {
+    static const TestCase CASES[] = {
+        { "tabline_active_inactive_modified", test_tabline_active_inactive_and_modified },
+        { "tabline_modes_diagnostics", test_tabline_modes_and_diagnostics },
+        { "tabline_overflow", test_tabline_overflow_keeps_active_visible },
+        { "gutter_relative_cursorline", test_gutter_relative_numbers_and_cursorline },
+        { "indent_guides", test_indent_guides },
+        { "statusline_drop_order", test_statusline_segment_drop_order },
+        { "statusline_render", test_statusline_render_all_widths },
+        { "clock_injected", test_clock_is_injected },
+        { "git_head", test_git_head_variants },
+        { "command_feedback", test_command_feedback },
+        { "inlay_layout_cursor", test_inlay_hint_layout_and_cursor },
+        { "inlay_wrap_insert", test_inlay_hint_wrap_and_insert_cursor },
+        { "inlay_remap_refresh", test_inlay_hint_remap_and_refresh },
+        { "ui_options", test_ui_options_roundtrip },
+        { "icons_one_cell", test_icons_are_one_cell },
+    };
+    test_run_all(CASES, sizeof(CASES) / sizeof(CASES[0]));
+    return 0;
+}

@@ -280,6 +280,8 @@ static void add_feature_caps(yyjson_mut_doc* d, yyjson_mut_val* caps) {
         { "rangeformat", "documentRangeFormattingProvider" },
         { "rename", "renameProvider" },
         { "codeaction", "codeActionProvider" },
+        { "inlay", "inlayHintProvider" },
+        { "symbol", "documentSymbolProvider" },
     };
     for (size_t i = 0; i < sizeof(PLAIN) / sizeof(PLAIN[0]); i += 1U) {
         if (has_cap(PLAIN[i].name)) {

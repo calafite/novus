@@ -375,6 +375,12 @@ test_command_lang = executable(
     include_directories: inc_src,
 )
 
+test_ui_render = executable(
+    'test_ui_render',
+    ['tests/unit/test_ui_render.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
 
 test_picker = executable(
     'test_picker',
@@ -460,6 +466,7 @@ test('editor_render', test_editor_render)
 test('workspace', test_workspace)
 test('workspace_ui', test_workspace_ui)
 test('command_lang', test_command_lang)
+test('ui_render', test_ui_render)
 test('picker', test_picker)
 test('search', test_search)
 test('structural', test_structural)
