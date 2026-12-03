@@ -89,6 +89,35 @@ bool fs_is_euid_root(void);
 
 /* A leading "~" or "~/" becomes $HOME; STATUS_ERR_NOT_FOUND when that is needed but unset. */
 [[nodiscard]] ExecStatus fs_expand_home(ByteSlice path, HeapBuf* out_path);
+typedef enum : uint8_t {
+    FS_KIND_NONE = 0,
+    FS_KIND_FILE,
+    FS_KIND_DIR,
+    FS_KIND_SYMLINK,
+    FS_KIND_OTHER,
+} FsKind;
+
+/* What the path itself is, without following a final symlink; FS_KIND_NONE when it is absent. */
+[[nodiscard]] ExecStatus fs_path_kind(Arena* scratch, ByteSlice path, FsKind* out_kind);
+
+/* The current directory with symlinks resolved, without a trailing slash (except for "/"). */
+[[nodiscard]] ExecStatus fs_getcwd(HeapBuf* out_path);
+
+/* STATUS_ERR_CONFLICT when the path exists, STATUS_ERR_NOT_FOUND when its parent is missing. */
+[[nodiscard]] ExecStatus fs_mkdir(Arena* scratch, ByteSlice path, uint32_t mode);
+
+/* Creates an empty regular file; STATUS_ERR_CONFLICT when the path exists. */
+[[nodiscard]] ExecStatus fs_create_empty_file(Arena* scratch, ByteSlice path, uint32_t mode);
+
+/*
+ * Moves src to dst without ever replacing an existing dst (STATUS_ERR_CONFLICT). The existence
+ * check and the rename are separate calls, so a path created in between is still replaced.
+ */
+[[nodiscard]] ExecStatus fs_rename(Arena* scratch, ByteSlice src_path, ByteSlice dst_path);
+
+/* Removes an empty directory. */
+[[nodiscard]] ExecStatus fs_rmdir(Arena* scratch, ByteSlice dir_path);
+
 [[nodiscard]] ExecStatus fs_list_dir(
     Arena* scratch,
     ByteSlice dir_path,

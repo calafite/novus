@@ -912,3 +912,117 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
     sort_dir_entries(out_names->data, (FsDirEntry*)out_entries->data, count);
     return STATUS_OK;
 }
+
+[[nodiscard]] ExecStatus fs_path_kind(Arena* scratch, ByteSlice path, FsKind* out_kind) {
+    assert(scratch != nullptr);
+    assert(out_kind != nullptr);
+    *out_kind = FS_KIND_NONE;
+    ArenaMark mark = arena_mark(scratch);
+    const char* cpath = nullptr;
+    ExecStatus st = arena_push_cstr(scratch, path, &cpath);
+    if (st != STATUS_OK) {
+        arena_rewind(scratch, mark);
+        return st;
+    }
+    struct stat sb = { 0 };
+    int32_t rc = (int32_t)lstat(cpath, &sb);
+    int32_t err = errno;
+    arena_rewind(scratch, mark);
+    if (rc != 0) {
+        return err == ENOENT || err == ENOTDIR ? STATUS_OK : STATUS_ERR_IO;
+    }
+    if (S_ISREG(sb.st_mode)) {
+        *out_kind = FS_KIND_FILE;
+    } else if (S_ISDIR(sb.st_mode)) {
+        *out_kind = FS_KIND_DIR;
+    } else if (S_ISLNK(sb.st_mode)) {
+        *out_kind = FS_KIND_SYMLINK;
+    } else {
+        *out_kind = FS_KIND_OTHER;
+    }
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus fs_getcwd(HeapBuf* out_path) {
+    assert(out_path != nullptr);
+    char cwd[FS_PATH_BUF_CAP] = { 0 };
+    if (getcwd(cwd, sizeof(cwd)) == nullptr) {
+        return STATUS_ERR_IO;
+    }
+    out_path->len = 0;
+    uint64_t len = (uint64_t)strlen(cwd);
+    while (len > 1U && cwd[len - 1U] == '/') {
+        len -= 1U;
+    }
+    return heap_buf_append(out_path, cwd, len);
+}
+
+static ExecStatus create_status(int32_t err) {
+    switch (err) {
+    case EEXIST:
+        return STATUS_ERR_CONFLICT;
+    case ENOENT:
+    case ENOTDIR:
+        return STATUS_ERR_NOT_FOUND;
+    default:
+        return STATUS_ERR_IO;
+    }
+}
+
+[[nodiscard]] ExecStatus fs_mkdir(Arena* scratch, ByteSlice path, uint32_t mode) {
+    assert(scratch != nullptr);
+    const char* cpath = nullptr;
+    ExecStatus st = arena_push_cstr(scratch, path, &cpath);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (mkdir(cpath, (mode_t)mode) != 0) {
+        return create_status((int32_t)errno);
+    }
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus fs_create_empty_file(Arena* scratch, ByteSlice path, uint32_t mode) {
+    assert(scratch != nullptr);
+    const char* cpath = nullptr;
+    ExecStatus st = arena_push_cstr(scratch, path, &cpath);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    int32_t fd = (int32_t)open(cpath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (mode_t)mode);
+    if (fd < 0) {
+        return create_status((int32_t)errno);
+    }
+    fs_close(fd);
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus fs_rename(Arena* scratch, ByteSlice src_path, ByteSlice dst_path) {
+    assert(scratch != nullptr);
+    FsKind kind = FS_KIND_NONE;
+    ExecStatus st = fs_path_kind(scratch, dst_path, &kind);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (kind != FS_KIND_NONE) {
+        return STATUS_ERR_CONFLICT;
+    }
+    const char* src_c = nullptr;
+    const char* dst_c = nullptr;
+    st = arena_push_cstr(scratch, src_path, &src_c);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = arena_push_cstr(scratch, dst_path, &dst_c);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (rename(src_c, dst_c) != 0) {
+        return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
+    }
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus fs_rmdir(Arena* scratch, ByteSlice dir_path) {
+    return fs_remove_dir(scratch, dir_path);
+}
