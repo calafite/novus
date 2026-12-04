@@ -12,6 +12,7 @@
 #include "editor/job.h"
 #include "editor/picker.h"
 #include "editor/popup.h"
+#include "editor/tree.h"
 #include "editor/workspace.h"
 #include "grammar/parse.h"
 #include "selection/cursor.h"
@@ -28,6 +29,7 @@
 #include "ui/icons.h"
 #include "ui/statusline.h"
 #include "ui/tabline.h"
+#include "ui/tree_view.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -957,7 +959,7 @@ static uint64_t prompt_visual_cols(ByteSlice text, WidthMode width_mode) {
     return col;
 }
 
-static ByteSlice prompt_label(PromptKind kind) {
+static ByteSlice prompt_label(const Workspace* ws, PromptKind kind) {
     switch (kind) {
     case PROMPT_COMMAND:
         return slice_from_cstr(":");
@@ -981,6 +983,12 @@ static ByteSlice prompt_label(PromptKind kind) {
         return slice_from_cstr("append-output:");
     case PROMPT_RENAME:
         return slice_from_cstr("rename:");
+    case PROMPT_TREE_ADD:
+        return slice_from_cstr("add:");
+    case PROMPT_TREE_RENAME:
+        return slice_from_cstr("rename to:");
+    case PROMPT_TREE_DELETE:
+        return tree_prompt_label(ws);
     }
     return slice_from_cstr(":");
 }
@@ -1001,7 +1009,7 @@ static ExecStatus render_command_bar(
             return st;
         }
     }
-    ByteSlice label = prompt_label(ws->prompt.kind);
+    ByteSlice label = prompt_label(ws, ws->prompt.kind);
     uint64_t label_cols = min_u64(label.len, ws->cols);
     for (uint64_t i = 0; i < label_cols; i += 1U) {
         ExecStatus put = cell_grid_put(
@@ -1617,8 +1625,14 @@ static ExecStatus render_picker_overlay(
         }
     }
     ExecStatus st = render_borders(ws, grid);
+    if (st == STATUS_OK) {
+        st = tree_view_render(ws, grid, frame);
+    }
     if (st != STATUS_OK) {
         return st;
+    }
+    if (ws->tree.focused && ws->mode != MODE_COMMAND) {
+        out_cursor->visible = false;
     }
     if (ws->mode == MODE_COMMAND) {
         return render_command_bar(ws, grid, out_cursor);

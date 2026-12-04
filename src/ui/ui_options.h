@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+constexpr uint16_t UI_TREE_WIDTH_DEFAULT = 30;
+
 typedef enum : uint8_t {
     TABLINE_ALWAYS = 0,
     TABLINE_MULTIPLE,
@@ -15,9 +17,14 @@ typedef enum : uint8_t {
  * is the plain look the editor had before the tabline, powerline statusline and virtual text
  * existed, which the rendering tests pin so they keep checking exactly what they always did.
  * icons selects Nerd Font glyphs over ASCII fallbacks. clock shows the time in the statusline.
+ * tree_width is the width asked for the file tree sidebar, tree_hidden lists dotfiles and files
+ * the .gitignore files exclude, and tree_follow makes the tree reveal the focused buffer.
  */
 typedef struct {
     TablineMode tabline;
+    uint16_t tree_width;
+    bool tree_hidden;
+    bool tree_follow;
     bool cursorline;
     bool indent_guides;
     bool inlay_hints;

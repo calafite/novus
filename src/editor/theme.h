@@ -81,6 +81,18 @@ typedef struct {
     CellColor status_clock_fg;
     CellColor status_clock_bg;
     CellColor message_error_fg;
+    CellColor tree_bg;
+    CellColor tree_fg;
+    CellColor tree_dir_fg;
+    CellColor tree_file_fg;
+    CellColor tree_selected_bg;
+    CellColor tree_selected_fg;
+    CellColor tree_open_fg;
+    CellColor tree_current_fg;
+    CellColor tree_modified_fg;
+    CellColor tree_error_fg;
+    CellColor tree_warning_fg;
+    CellColor tree_guide_fg;
     uint8_t status_focused_attrs;
     uint8_t status_unfocused_attrs;
 } Theme;

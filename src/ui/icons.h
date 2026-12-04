@@ -44,6 +44,8 @@ typedef enum : uint8_t {
     ICON_SELECTION,
     ICON_ELLIPSIS,
     ICON_GUIDE,
+    ICON_FOLDER_CLOSED,
+    ICON_FOLDER_OPEN,
 } IconId;
 
 ByteSlice icon_text(IconId id, bool nerd);

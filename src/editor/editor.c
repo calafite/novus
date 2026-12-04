@@ -21,6 +21,7 @@
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/theme.h"
+#include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/feature.h"
 #include "lsp/ui.h"
@@ -534,6 +535,8 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
         st = ex_exec_line(ed->ws, d->frame, res.command);
         return st == STATUS_ERR_OOM ? st : STATUS_OK;
     }
+    case ACT_TREE_FOCUS:
+        return tree_space_e(ed->ws, d->frame);
     case ACT_PICKER_FILES: {
         ExecStatus st = ins_commit(ed);
         if (st != STATUS_OK) {
@@ -835,6 +838,9 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
     if (ws->mode == MODE_PICKER) {
         return picker_handle_key(ws, frame, ev);
     }
+    if (ws->tree.focused) {
+        return tree_handle_key(ws, frame, ev);
+    }
     KeyChord chord = keymap_chord_from_event(ev);
     ExecStatus popup_st = STATUS_OK;
     if (popup_key(ed, &chord, &popup_st)) {
@@ -848,15 +854,12 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
     return st;
 }
 
-[[nodiscard]] ExecStatus editor_handle_event(
+static ExecStatus handle_event(
     Workspace* ws,
     const InputEvent* ev,
     uint64_t now_ns,
     Arena* frame
 ) {
-    assert(ws != nullptr);
-    assert(ev != nullptr);
-    assert(frame != nullptr);
     EditCtx ed = editor_focus(ws);
     switch (ev->kind) {
     case INPUT_EVENT_KEY:
@@ -886,6 +889,22 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
         return STATUS_OK;
     }
     return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus editor_handle_event(
+    Workspace* ws,
+    const InputEvent* ev,
+    uint64_t now_ns,
+    Arena* frame
+) {
+    assert(ws != nullptr);
+    assert(ev != nullptr);
+    assert(frame != nullptr);
+    ExecStatus st = handle_event(ws, ev, now_ns, frame);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return tree_sync(ws, frame);
 }
 
 [[nodiscard]] ExecStatus editor_tick(Workspace* ws, uint64_t now_ns) {

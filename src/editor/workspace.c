@@ -17,6 +17,7 @@
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
+#include "editor/tree.h"
 #include "lsp/host.h"
 #include "selection/geometry.h"
 #include "selection/motion.h"
@@ -125,6 +126,11 @@ void ws_set_message_bytes(Workspace* ws, ByteSlice text) {
 
 void ws_set_error(Workspace* ws, const char* text) {
     ws_set_message_bytes(ws, slice_from_cstr(text));
+    ws->message_is_error = true;
+}
+
+void ws_set_error_bytes(Workspace* ws, ByteSlice text) {
+    ws_set_message_bytes(ws, text);
     ws->message_is_error = true;
 }
 
@@ -331,8 +337,17 @@ void ws_relayout(Workspace* ws) {
     ws->top_rows = tabline_rows(ws);
     uint32_t taken = (uint32_t)ws->reserved_rows + ws->top_rows;
     uint16_t area_h = ws->rows > taken ? u16_from_u32((uint32_t)ws->rows - taken) : 0U;
-    node_at(ws, ws->root)->rect =
-        (ViewRect){ .x = 0, .y = ws->top_rows, .w = ws->cols, .h = area_h };
+    ws->tree_cols = tree_effective_cols(ws);
+    if (ws->tree_cols == 0) {
+        ws->tree.focused = false;
+    }
+    uint16_t left = ws->tree_cols > 0 ? u16_from_u32((uint32_t)ws->tree_cols + 1U) : 0U;
+    node_at(ws, ws->root)->rect = (ViewRect){
+        .x = left,
+        .y = ws->top_rows,
+        .w = u16_from_u32((uint32_t)ws->cols - left),
+        .h = area_h,
+    };
     SplitId cur = ws->root;
     while (!split_id_is_null(cur)) {
         place_node(ws, node_at(ws, cur));
@@ -941,6 +956,64 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     return STATUS_OK;
 }
 
+static bool pristine_scratch(const Workspace* ws, BufferId id) {
+    const BufferSlot* slot = slot_at_const(ws, id);
+    if (slot->buf.file_path.len > 0 || slot->group_open || ws_buffer_dirty(ws, id)
+        || buffer_total_bytes(&slot->buf) > 0) {
+        return false;
+    }
+    for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
+         v = ws_view_next_id(ws, v)) {
+        if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] ExecStatus ws_show_opened_buffer(Workspace* ws, ViewId view, BufferId buffer) {
+    assert(ws != nullptr);
+    BufferId old = ws_view_const(ws, view)->buffer;
+    ExecStatus st = ws_set_view_buffer(ws, view, buffer);
+    if (st != STATUS_OK || buffer_id_eq(old, buffer) || !pristine_scratch(ws, old)) {
+        return st;
+    }
+    return ws_close_buffer(ws, old, false);
+}
+
+[[nodiscard]] ExecStatus ws_buffer_moved(
+    Workspace* ws,
+    BufferId id,
+    Arena* scratch,
+    ByteSlice new_path
+) {
+    assert(ws != nullptr);
+    assert(new_path.len > 0);
+    BufferSlot* slot = slot_at(ws, id);
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    ExecStatus st = resolve_real_path(scratch, new_path, &real);
+    if (st == STATUS_OK) {
+        slot->buf.file_path.len = 0;
+        st = heap_buf_append(&slot->buf.file_path, new_path.ptr, new_path.len);
+    }
+    if (st != STATUS_OK) {
+        heap_buf_destroy(&real);
+        return st;
+    }
+    heap_buf_destroy(&slot->real_path);
+    slot->real_path = real;
+    slot->git_fresh = false;
+    lsp_detach_buffer(ws, id);
+    if (!slot->syntax_overridden) {
+        st = detect_syntax(ws, slot, new_path);
+    }
+    if (st == STATUS_OK) {
+        st = lsp_sync_buffer(ws, id);
+    }
+    return st;
+}
+
 [[nodiscard]] ExecStatus ws_close_buffer(Workspace* ws, BufferId id, bool force) {
     assert(ws != nullptr);
     assert(!slot_at(ws, id)->group_open);
@@ -1375,6 +1448,7 @@ void ws_destroy(Workspace* ws) {
     slab_destroy(&ws->splits);
     change_set_destroy(&ws->changes);
     picker_destroy(&ws->picker);
+    tree_state_destroy(&ws->tree);
     heap_buf_destroy(&ws->job.search.hits);
     sel_set_destroy(&ws->job.structural.src);
     heap_buf_destroy(&ws->job.structural.hits);
@@ -1483,6 +1557,7 @@ WsOptions ws_options_default(void) {
     ws->syntax_step_lines = SYNTAX_LINES_UNLIMITED;
     ws->syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
     picker_init(&ws->picker);
+    tree_state_init(&ws->tree);
     change_set_init(&ws->changes);
     ws->options = ws_options_default();
     ws->clock_minute = -1;

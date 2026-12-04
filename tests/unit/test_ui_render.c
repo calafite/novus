@@ -199,7 +199,7 @@ static void test_tabline_overflow_keeps_active_visible(void) {
     TEST_ASSERT(row_has(&fx, 0, "module_number_7.rs"));
     TEST_ASSERT(!row_has(&fx, 0, "module_number_0.rs"));
     TEST_ASSERT(row_has(&fx, 0, "<"));
-    keys(&fx, ":b 1<CR>");
+    keys(&fx, ":b 0<CR>");
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, 0, "module_number_0.rs"));
     TEST_ASSERT(!row_has(&fx, 0, "module_number_7.rs"));
@@ -469,10 +469,10 @@ static void test_command_feedback(void) {
     TEST_ASSERT(!fx.ws.message_is_error);
     open_in(&fx, &t, "two.txt");
     keys(&fx, ":b one<CR>");
-    test_fmt(want, sizeof(want), "buffer 2/3: \"%s/one.txt\"", t.dir);
+    test_fmt(want, sizeof(want), "buffer 2/2: \"%s/one.txt\"", t.dir);
     TEST_ASSERT(fx_message_is(&fx, want));
     keys(&fx, ":bn<CR>");
-    test_fmt(want, sizeof(want), "buffer 3/3: \"%s/two.txt\"", t.dir);
+    test_fmt(want, sizeof(want), "buffer 1/2: \"%s/two.txt\"", t.dir);
     TEST_ASSERT(fx_message_is(&fx, want));
     keys(&fx, ":set tabstop 2<CR>");
     TEST_ASSERT(fx_message_is(&fx, "tabstop = 2"));
@@ -637,7 +637,7 @@ static void test_ui_options_roundtrip(void) {
 }
 
 static void test_icons_are_one_cell(void) {
-    for (uint32_t id = 0; id <= (uint32_t)ICON_GUIDE; id += 1U) {
+    for (uint32_t id = 0; id <= (uint32_t)ICON_FOLDER_OPEN; id += 1U) {
         TEST_ASSERT(icon_cells((IconId)id, true) == 1U);
         TEST_ASSERT(icon_slot_cells((IconId)id, true) == 2U);
         TEST_ASSERT(icon_text((IconId)id, false).len == icon_cells((IconId)id, false));

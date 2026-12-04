@@ -133,6 +133,18 @@ typedef enum : uint8_t {
     SLOT_STATUS_CLOCK_FG,
     SLOT_STATUS_CLOCK_BG,
     SLOT_MESSAGE_ERROR,
+    SLOT_TREE_BG,
+    SLOT_TREE_FG,
+    SLOT_TREE_DIR_FG,
+    SLOT_TREE_FILE_FG,
+    SLOT_TREE_SELECTED_BG,
+    SLOT_TREE_SELECTED_FG,
+    SLOT_TREE_OPEN_FG,
+    SLOT_TREE_CURRENT_FG,
+    SLOT_TREE_MODIFIED_FG,
+    SLOT_TREE_ERROR_FG,
+    SLOT_TREE_WARNING_FG,
+    SLOT_TREE_GUIDE_FG,
 } ThemeSlotId;
 
 typedef struct {
@@ -220,6 +232,18 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "tab_modified", SLOT_TAB_MODIFIED },
     { "tabline_bg", SLOT_TABLINE_BG },
     { "tabline_fg", SLOT_TABLINE_FG },
+    { "tree_bg", SLOT_TREE_BG },
+    { "tree_fg", SLOT_TREE_FG },
+    { "tree_dir_fg", SLOT_TREE_DIR_FG },
+    { "tree_file_fg", SLOT_TREE_FILE_FG },
+    { "tree_selected_bg", SLOT_TREE_SELECTED_BG },
+    { "tree_selected_fg", SLOT_TREE_SELECTED_FG },
+    { "tree_open_fg", SLOT_TREE_OPEN_FG },
+    { "tree_current_fg", SLOT_TREE_CURRENT_FG },
+    { "tree_modified_fg", SLOT_TREE_MODIFIED_FG },
+    { "tree_error_fg", SLOT_TREE_ERROR_FG },
+    { "tree_warning_fg", SLOT_TREE_WARNING_FG },
+    { "tree_guide_fg", SLOT_TREE_GUIDE_FG },
     { "type", SLOT_TYPE },
     { "variable", SLOT_VARIABLE },
 };
@@ -656,6 +680,42 @@ bool theme_set_slot(Theme* theme, ByteSlice slot, CellColor color) {
         case SLOT_MESSAGE_ERROR:
             theme->message_error_fg = color;
             return true;
+        case SLOT_TREE_BG:
+            theme->tree_bg = color;
+            return true;
+        case SLOT_TREE_FG:
+            theme->tree_fg = color;
+            return true;
+        case SLOT_TREE_DIR_FG:
+            theme->tree_dir_fg = color;
+            return true;
+        case SLOT_TREE_FILE_FG:
+            theme->tree_file_fg = color;
+            return true;
+        case SLOT_TREE_SELECTED_BG:
+            theme->tree_selected_bg = color;
+            return true;
+        case SLOT_TREE_SELECTED_FG:
+            theme->tree_selected_fg = color;
+            return true;
+        case SLOT_TREE_OPEN_FG:
+            theme->tree_open_fg = color;
+            return true;
+        case SLOT_TREE_CURRENT_FG:
+            theme->tree_current_fg = color;
+            return true;
+        case SLOT_TREE_MODIFIED_FG:
+            theme->tree_modified_fg = color;
+            return true;
+        case SLOT_TREE_ERROR_FG:
+            theme->tree_error_fg = color;
+            return true;
+        case SLOT_TREE_WARNING_FG:
+            theme->tree_warning_fg = color;
+            return true;
+        case SLOT_TREE_GUIDE_FG:
+            theme->tree_guide_fg = color;
+            return true;
         }
     }
     return false;
@@ -686,6 +746,18 @@ static void derive_ui_slots(Theme* t) {
     t->status_clock_fg = t->cursor_fg;
     t->status_clock_bg = t->syn_function;
     t->message_error_fg = t->diag_error;
+    t->tree_bg = t->bg;
+    t->tree_fg = t->fg;
+    t->tree_dir_fg = t->syn_type;
+    t->tree_file_fg = t->fg;
+    t->tree_selected_bg = t->selection_bg;
+    t->tree_selected_fg = t->fg;
+    t->tree_open_fg = t->syn_string;
+    t->tree_current_fg = t->syn_function;
+    t->tree_modified_fg = t->diag_warning;
+    t->tree_error_fg = t->diag_error;
+    t->tree_warning_fg = t->diag_warning;
+    t->tree_guide_fg = t->border_fg;
 }
 
 Theme theme_terminal(void) {
@@ -952,6 +1024,18 @@ static Theme theme_warm(void) {
     t.status_clock_fg = rgb_from_hex(THEME_WARM_BG);
     t.status_clock_bg = rgb_from_hex(0x8CA9C4);
     t.message_error_fg = rgb_from_hex(0xF07A66);
+    t.tree_bg = rgb_from_hex(0x181210);
+    t.tree_fg = rgb_from_hex(0xC9B79C);
+    t.tree_dir_fg = rgb_from_hex(0x8CA9C4);
+    t.tree_file_fg = rgb_from_hex(0xC9B79C);
+    t.tree_selected_bg = rgb_from_hex(0x33281F);
+    t.tree_selected_fg = rgb_from_hex(0xFFF1DC);
+    t.tree_open_fg = rgb_from_hex(0xD9A66B);
+    t.tree_current_fg = rgb_from_hex(0xF2B46E);
+    t.tree_modified_fg = rgb_from_hex(0xE5A53E);
+    t.tree_error_fg = rgb_from_hex(0xE06C5A);
+    t.tree_warning_fg = rgb_from_hex(0xE5A53E);
+    t.tree_guide_fg = rgb_from_hex(0x3B2F25);
     return t;
 }
 

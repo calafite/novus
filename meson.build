@@ -171,6 +171,9 @@ novus_core = static_library(
         'src/ui/githead.c',
         'src/ui/tabline.c',
         'src/ui/statusline.c',
+        'src/ui/gitignore.c',
+        'src/ui/file_tree.c',
+        'src/ui/tree_view.c',
         'src/editor/registers.c',
         'src/editor/keymap.c',
         'src/editor/theme.c',
@@ -191,6 +194,7 @@ novus_core = static_library(
         'src/editor/textedit.c',
         'src/editor/complete.c',
         'src/editor/popup.c',
+        'src/editor/tree.c',
         'src/editor/ex.c',
         'src/editor/editor.c',
         'src/editor/picker.c',
@@ -381,6 +385,7 @@ test_ui_render = executable(
     link_with: novus_core,
     include_directories: inc_src,
 )
+
 
 test_picker = executable(
     'test_picker',

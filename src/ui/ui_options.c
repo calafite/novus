@@ -8,6 +8,9 @@
 UiOptions ui_options_default(void) {
     return (UiOptions){
         .tabline = TABLINE_MULTIPLE,
+        .tree_width = UI_TREE_WIDTH_DEFAULT,
+        .tree_hidden = false,
+        .tree_follow = true,
         .cursorline = true,
         .indent_guides = true,
         .inlay_hints = true,
@@ -20,6 +23,9 @@ UiOptions ui_options_default(void) {
 UiOptions ui_options_classic(void) {
     return (UiOptions){
         .tabline = TABLINE_NEVER,
+        .tree_width = UI_TREE_WIDTH_DEFAULT,
+        .tree_hidden = false,
+        .tree_follow = true,
         .cursorline = false,
         .indent_guides = false,
         .inlay_hints = false,

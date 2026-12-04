@@ -17,6 +17,7 @@
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
+#include "editor/tree.h"
 #include "grammar/grammar.h"
 #include "grammar/parse.h"
 #include "lsp/lsp.h"
@@ -203,6 +204,9 @@ typedef enum : uint8_t {
     PROMPT_INSERT_OUTPUT,
     PROMPT_APPEND_OUTPUT,
     PROMPT_RENAME,
+    PROMPT_TREE_ADD,
+    PROMPT_TREE_RENAME,
+    PROMPT_TREE_DELETE,
 } PromptKind;
 
 static inline bool prompt_kind_is_filter(PromptKind kind) {
@@ -212,6 +216,9 @@ static inline bool prompt_kind_is_filter(PromptKind kind) {
     case PROMPT_APPEND_OUTPUT:
         return true;
     case PROMPT_RENAME:
+    case PROMPT_TREE_ADD:
+    case PROMPT_TREE_RENAME:
+    case PROMPT_TREE_DELETE:
     case PROMPT_COMMAND:
     case PROMPT_SEARCH_FWD:
     case PROMPT_SEARCH_BWD:
@@ -224,9 +231,13 @@ static inline bool prompt_kind_is_filter(PromptKind kind) {
     return false;
 }
 
-/* The kinds that hold plain text and keep no restore state: the filter kinds and rename. */
+/*
+ * The kinds that hold plain text and keep no restore state: the filter kinds, rename and the
+ * file tree prompts.
+ */
 static inline bool prompt_kind_is_text(PromptKind kind) {
-    return kind == PROMPT_RENAME || prompt_kind_is_filter(kind);
+    return kind == PROMPT_RENAME || kind == PROMPT_TREE_ADD || kind == PROMPT_TREE_RENAME
+        || kind == PROMPT_TREE_DELETE || prompt_kind_is_filter(kind);
 }
 
 /*
@@ -457,6 +468,7 @@ typedef struct Workspace {
     Job job;
     FilterBatch filter;
     PickerState picker;
+    TreeState tree;
     EditorMode mode;
     PendingKind pending;
     RegId reg;
@@ -472,6 +484,7 @@ typedef struct Workspace {
     uint16_t cols;
     uint16_t reserved_rows;
     uint16_t top_rows;
+    uint16_t tree_cols;
     uint16_t message_len;
     uint8_t pending_len;
     uint8_t reg_char;
@@ -518,6 +531,7 @@ void ws_set_message_bytes(Workspace* ws, ByteSlice text);
 
 /* Like ws_set_message, drawn in the message_error face until the next message replaces it. */
 void ws_set_error(Workspace* ws, const char* text);
+void ws_set_error_bytes(Workspace* ws, ByteSlice text);
 void ws_reset_command_state(Workspace* ws);
 ByteSlice ws_output(const Workspace* ws);
 void ws_clear_output(Workspace* ws);
@@ -553,6 +567,21 @@ uint32_t ws_dirty_count(const Workspace* ws);
     BufferId* out
 );
 [[nodiscard]] ExecStatus ws_new_scratch(Workspace* ws, BufferId* out);
+
+/*
+ * Shows a buffer that was just opened from a file in a view. The buffer the view showed is
+ * closed when it is an unnamed, unmodified, empty scratch buffer no other view shows, which is
+ * how the buffer a session starts with gives way to the first file. No edit group open.
+ */
+[[nodiscard]] ExecStatus ws_show_opened_buffer(Workspace* ws, ViewId view, BufferId buffer);
+
+/* Points a buffer at the path its file moved to; the buffer's text and history stay. */
+[[nodiscard]] ExecStatus ws_buffer_moved(
+    Workspace* ws,
+    BufferId id,
+    Arena* scratch,
+    ByteSlice new_path
+);
 
 /*
  * Closes a buffer. A dirty buffer yields STATUS_ERR_BUSY unless force is set. Views showing it

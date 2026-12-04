@@ -272,7 +272,7 @@ static JumpEntry jump_here(const Workspace* ws) {
 static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
     View* view = ws_focused_view(ws);
     if (!buffer_id_eq(view->buffer, buffer)) {
-        ExecStatus st = ws_set_view_buffer(ws, ws->focus, buffer);
+        ExecStatus st = ws_show_opened_buffer(ws, ws->focus, buffer);
         if (st != STATUS_OK) {
             return st;
         }

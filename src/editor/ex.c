@@ -18,6 +18,7 @@
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/theme.h"
+#include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/feature.h"
 #include "grammar/grammar.h"
@@ -83,6 +84,10 @@ static const char* const COMMAND_NAMES[] = {
     "split",
     "substitute",
     "theme",
+    "tree",
+    "tree-focus",
+    "tree-refresh",
+    "tree-toggle",
     "unmap",
     "vs",
     "vsplit",
@@ -115,6 +120,8 @@ static const char* const SET_OPTIONS[] = {
     "noinlay_hints",
     "nonumber",
     "norelativenumber",
+    "notree_follow",
+    "notree_hidden",
     "nowordwrap",
     "nowrap",
     "number",
@@ -123,6 +130,9 @@ static const char* const SET_OPTIONS[] = {
     "syntax",
     "tabline",
     "tabstop",
+    "tree_follow",
+    "tree_hidden",
+    "tree_width",
     "undolimit",
     "width_mode",
     "wordwrap",
@@ -135,6 +145,8 @@ typedef enum : uint8_t {
     UIOPT_INLAY_HINTS,
     UIOPT_ICONS,
     UIOPT_CLOCK,
+    UIOPT_TREE_HIDDEN,
+    UIOPT_TREE_FOLLOW,
 } UiBoolOption;
 
 typedef struct {
@@ -149,6 +161,8 @@ static const UiBoolEntry UI_BOOL_OPTIONS[] = {
     { "inlay_hints", "noinlay_hints", UIOPT_INLAY_HINTS },
     { "icons", "noicons", UIOPT_ICONS },
     { "clock", "noclock", UIOPT_CLOCK },
+    { "tree_hidden", "notree_hidden", UIOPT_TREE_HIDDEN },
+    { "tree_follow", "notree_follow", UIOPT_TREE_FOLLOW },
 };
 
 static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
@@ -163,6 +177,10 @@ static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
         return &options->ui.icons;
     case UIOPT_CLOCK:
         return &options->ui.clock;
+    case UIOPT_TREE_HIDDEN:
+        return &options->ui.tree_hidden;
+    case UIOPT_TREE_FOLLOW:
+        return &options->ui.tree_follow;
     }
     return &options->ui.icons;
 }
@@ -635,10 +653,22 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
         bool positive = slice_eq(opt, slice_from_cstr(entry->name));
         bool negative = slice_eq(opt, slice_from_cstr(entry->negated)) && !has_val;
         if (positive || negative) {
-            return exec_set_bool(
+            ExecStatus bool_st = exec_set_bool(
                 ws, val, has_val, positive, ui_bool_option(&ws->options, entry->id), true, false
             );
+            ws->tree.stale = ws->tree.stale || entry->id == UIOPT_TREE_HIDDEN;
+            return bool_st;
         }
+    }
+    if (slice_eq(opt, slice_from_cstr("tree_width"))) {
+        uint64_t n = 0;
+        if (!has_val || !parse_u64(val, &n) || n < TREE_WIDTH_MIN || n > TREE_WIDTH_MAX) {
+            ws_set_error(ws, "tree_width must be between 12 and 80");
+            return STATUS_ERR_INVALID;
+        }
+        ws->options.ui.tree_width = u16_from_u64(n);
+        ws_resize(ws, ws->rows, ws->cols);
+        return STATUS_OK;
     }
     if (slice_eq(opt, slice_from_cstr("tabline"))) {
         TablineMode mode = TABLINE_MULTIPLE;
@@ -805,7 +835,7 @@ static ExecStatus dispatch_command(
             ws_set_error(ws, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed");
             return st;
         }
-        st = ws_set_view_buffer(ws, ws->focus, id);
+        st = ws_show_opened_buffer(ws, ws->focus, id);
         if (st == STATUS_OK) {
             report_opened(ws, id);
         }
@@ -1070,6 +1100,14 @@ static ExecStatus dispatch_command(
             return STATUS_ERR_INVALID;
         }
         return exec_theme(ws, args, argc);
+    }
+
+    if (tree_is_command(cmd)) {
+        if (bang) {
+            ws_set_error(ws, "usage: :tree [dir], :tree-toggle, :tree-focus, :tree-refresh");
+            return STATUS_ERR_INVALID;
+        }
+        return tree_command(ws, scratch, cmd, args, argc);
     }
 
     if (slice_eq(cmd, slice_from_cstr("files"))) {
@@ -1833,7 +1871,7 @@ static ExecStatus gather_candidates(
             || slice_eq(cmd, slice_from_cstr("w")) || slice_eq(cmd, slice_from_cstr("write"))
             || slice_eq(cmd, slice_from_cstr("vs")) || slice_eq(cmd, slice_from_cstr("vsplit"))
             || slice_eq(cmd, slice_from_cstr("sp")) || slice_eq(cmd, slice_from_cstr("split"))
-            || slice_eq(cmd, slice_from_cstr("files")))) {
+            || slice_eq(cmd, slice_from_cstr("files")) || slice_eq(cmd, slice_from_cstr("tree")))) {
         return complete_paths(list, frame, prefix);
     }
 
@@ -2193,7 +2231,7 @@ static ExecStatus rename_prompt_confirm(Workspace* ws) {
     return st;
 }
 
-static ExecStatus pattern_prompt_confirm(Workspace* ws) {
+static ExecStatus pattern_prompt_confirm(Workspace* ws, Arena* frame) {
     switch (ws->prompt.kind) {
     case PROMPT_SEARCH_FWD:
     case PROMPT_SEARCH_BWD:
@@ -2209,6 +2247,10 @@ static ExecStatus pattern_prompt_confirm(Workspace* ws) {
         return filter_prompt_confirm(ws);
     case PROMPT_RENAME:
         return rename_prompt_confirm(ws);
+    case PROMPT_TREE_ADD:
+    case PROMPT_TREE_RENAME:
+    case PROMPT_TREE_DELETE:
+        return tree_prompt_confirm(ws, frame);
     case PROMPT_COMMAND:
         return STATUS_OK;
     }
@@ -2229,6 +2271,9 @@ static ExecStatus pattern_prompt_changed(Workspace* ws) {
     case PROMPT_INSERT_OUTPUT:
     case PROMPT_APPEND_OUTPUT:
     case PROMPT_RENAME:
+    case PROMPT_TREE_ADD:
+    case PROMPT_TREE_RENAME:
+    case PROMPT_TREE_DELETE:
     case PROMPT_COMMAND:
         return STATUS_OK;
     }
@@ -2242,6 +2287,9 @@ static ExecStatus prompt_handle_input(Workspace* ws, Arena* frame, const InputEv
     }
     if (ev->kind != INPUT_EVENT_KEY) {
         return STATUS_OK;
+    }
+    if (ws->prompt.kind == PROMPT_TREE_DELETE) {
+        return tree_delete_key(ws, frame, ev);
     }
 
     KeyChord chord = keymap_chord_from_event(ev);
@@ -2257,7 +2305,7 @@ static ExecStatus prompt_handle_input(Workspace* ws, Arena* frame, const InputEv
     }
 
     if (chord.code == KEY_ENTER && ws->prompt.kind != PROMPT_COMMAND) {
-        return pattern_prompt_confirm(ws);
+        return pattern_prompt_confirm(ws, frame);
     }
 
     if (chord.code == KEY_ENTER) {

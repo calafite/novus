@@ -1132,7 +1132,7 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
     if (open_split) {
         return ws_split(ws, ws->focus, kind, buf_id, nullptr);
     }
-    return ws_set_view_buffer(ws, ws->focus, buf_id);
+    return ws_show_opened_buffer(ws, ws->focus, buf_id);
 }
 
 static ExecStatus handle_paste_chunk(PickerState* p, Arena* frame, ByteSlice data) {

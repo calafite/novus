@@ -72,6 +72,10 @@ static IconEntry icon_entry(IconId id) {
         return (IconEntry){ "\xE2\x80\xA6", "~" };
     case ICON_GUIDE:
         return (IconEntry){ "\xE2\x94\x82", "|" };
+    case ICON_FOLDER_CLOSED:
+        return (IconEntry){ "\xEF\x81\xBB", ">" };
+    case ICON_FOLDER_OPEN:
+        return (IconEntry){ "\xEF\x81\xBC", "v" };
     }
     return (IconEntry){ "?", "?" };
 }

@@ -875,6 +875,9 @@ static FilterKind kind_for_prompt(PromptKind kind) {
         return FILTER_APPEND_OUTPUT;
     case PROMPT_PIPE:
     case PROMPT_RENAME:
+    case PROMPT_TREE_ADD:
+    case PROMPT_TREE_RENAME:
+    case PROMPT_TREE_DELETE:
     case PROMPT_COMMAND:
     case PROMPT_SEARCH_FWD:
     case PROMPT_SEARCH_BWD:

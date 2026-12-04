@@ -127,6 +127,7 @@ typedef enum : uint8_t {
     ACT_LSP_CODE_ACTION,
     ACT_JUMP_BACK,
     ACT_JUMP_FORWARD,
+    ACT_TREE_FOCUS,
 } Action;
 
 typedef struct {
