@@ -385,8 +385,28 @@ test_command_lang = executable(
     include_directories: inc_src,
 )
 
+test_mouse = executable(
+    'test_mouse',
+    ['tests/unit/test_mouse.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+    c_args: ['-D_XOPEN_SOURCE=600'],
+    dependencies: [ts_dep, yy_dep, toml_dep, dl_dep],
+)
 
+test_keyhelp = executable(
+    'test_keyhelp',
+    ['tests/unit/test_keyhelp.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
 
+test_encoding = executable(
+    'test_encoding',
+    ['tests/unit/test_encoding.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
 
 test_ui_render = executable(
     'test_ui_render',
@@ -502,6 +522,9 @@ test('editor_render', test_editor_render)
 test('workspace', test_workspace)
 test('workspace_ui', test_workspace_ui)
 test('command_lang', test_command_lang)
+test('mouse', test_mouse)
+test('keyhelp', test_keyhelp)
+test('encoding', test_encoding)
 test('ui_render', test_ui_render)
 test('file_tree', test_file_tree)
 test('autopairs', test_autopairs)

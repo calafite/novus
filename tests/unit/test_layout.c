@@ -716,6 +716,100 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
     fixture_destroy(&fx);
 }
 
+
+static void run_hinted_long_line_case(uint32_t wmode) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    const char* unit = "word \xE6\x97\xA5\t";
+    uint64_t unit_len = (uint64_t)strlen(unit);
+    for (uint32_t i = 0; i < 7500U; i += 1U) {
+        TEST_ASSERT(heap_buf_append(&text, unit, unit_len) == STATUS_OK);
+    }
+    uint64_t line_len = text.len;
+    TEST_ASSERT(heap_buf_append(&text, "\nsecond\n", 8) == STATUS_OK);
+
+    constexpr uint32_t HINTS = 60;
+    LayoutVirtual virt[HINTS];
+    uint8_t virt_text[HINTS * 4U];
+    for (uint32_t i = 0; i < HINTS; i += 1U) {
+        virt[i] = (LayoutVirtual){
+            .byte = (uint64_t)i * 9U * 120U, .text_off = i * 4U, .text_len = 4U,
+        };
+        memcpy(virt_text + i * 4U, ": ab", 4);
+    }
+
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    heap_buf_destroy(&text);
+    fx.cfg.wrap = wmode != 2U;
+    fx.cfg.wordwrap = wmode == 1U;
+    LayoutEnv env = env_for(&fx, u16_from_u32(wmode == 1U ? 73U : 40U));
+    env.virt = virt;
+    env.virt_text = virt_text;
+    env.virt_count = HINTS;
+    env.virt_epoch = 7;
+
+    LayoutCache fresh_cache = { 0 };
+    layout_cache_init(&fresh_cache);
+    LayoutEnv fresh = env;
+    fresh.cache = &fresh_cache;
+    compare_envs(&env, &env, line_len);
+    TEST_ASSERT(fx.cache.checkpoints.len >= 3U * sizeof(LayoutCheckpoint));
+
+    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
+    uint64_t count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    bool past_hints = false;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        past_hints = past_hints || items[i].byte_in_line > (uint64_t)HINTS * 9U * 120U / 2U;
+    }
+    TEST_ASSERT(past_hints);
+
+    compare_envs(&env, &fresh, line_len);
+    uint64_t late = 9U * 7400U;
+    VisualPos cached = layout_byte_to_visual(&env, 0, late);
+    VisualPos plain = layout_byte_to_visual(&fresh, 0, late);
+    TEST_ASSERT(cached.row == plain.row && cached.col == plain.col);
+    layout_cache_destroy(&fresh_cache);
+    fixture_destroy(&fx);
+}
+
+static void test_hinted_long_line_uses_checkpoints(void) {
+    run_hinted_long_line_case(0);
+    run_hinted_long_line_case(1);
+    run_hinted_long_line_case(2);
+}
+
+static void test_hinted_line_seek_is_bounded_by_the_checkpoint_gap(void) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    for (uint32_t i = 0; i < 20000U; i += 1U) {
+        TEST_ASSERT(heap_buf_append(&text, "abcdefgh", 8) == STATUS_OK);
+    }
+    TEST_ASSERT(heap_buf_append(&text, "\n", 1) == STATUS_OK);
+    LayoutVirtual virt[2] = {
+        { .byte = 100, .text_off = 0, .text_len = 3 },
+        { .byte = 150000, .text_off = 3, .text_len = 3 },
+    };
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    heap_buf_destroy(&text);
+    LayoutEnv env = env_for(&fx, 50);
+    env.virt = virt;
+    env.virt_text = (const uint8_t*)": x: y";
+    env.virt_count = 2;
+    env.virt_epoch = 3;
+    (void)layout_byte_to_visual(&env, 0, 159000);
+    uint64_t count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    TEST_ASSERT(count >= 30U);
+    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
+    uint64_t newest = 0;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        newest = max_u64(newest, items[i].byte_in_line);
+    }
+    TEST_ASSERT(newest + 2U * 4096U + 64U > 159000U);
+    fixture_destroy(&fx);
+}
+
 static void test_long_line_wrap_before(void) {
     run_long_line_case(0, 0);
 }
@@ -1783,6 +1877,8 @@ int main(void) {
         { "wrap_rows_and_wordwrap", test_wrap_rows_and_wordwrap },
         { "nowrap_horizontal", test_nowrap_horizontal },
         { "roundtrip", test_roundtrip },
+        { "hinted_long_line_checkpoints", test_hinted_long_line_uses_checkpoints },
+        { "hinted_seek_bounded", test_hinted_line_seek_is_bounded_by_the_checkpoint_gap },
         { "long_line_wrap_before", test_long_line_wrap_before },
         { "long_line_wrap_inside", test_long_line_wrap_inside },
         { "long_line_wrap_after", test_long_line_wrap_after },

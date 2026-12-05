@@ -677,6 +677,47 @@ static void test_inlay_hints_from_server(void) {
     t_destroy(&t);
 }
 
+
+static void test_inlay_hints_rerequest_when_the_view_scrolls(void) {
+    T t = { 0 };
+    char text[1200] = { 0 };
+    for (uint32_t i = 0; i < 80U; i += 1U) {
+        char line[24];
+        test_fmt(line, sizeof(line), "let v%u = 1;\n", i);
+        strcat(text, line);
+    }
+    start(&t, "utf-16", "", text);
+    modern_ui(&t);
+    resp(&t, "textDocument_inlayHint",
+         "[{\"position\":{\"line\":0,\"character\":6},\"label\":\": i32\"}]");
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    TEST_ASSERT(log_count(&t, "textDocument/inlayHint") == 1U);
+    TEST_ASSERT(cur_doc(&t)->hints.lo_line == 0U);
+    for (uint32_t i = 0; i < 40U; i += 1U) {
+        pump(&t);
+    }
+    TEST_ASSERT(log_count(&t, "textDocument/inlayHint") == 1U);
+    TEST_ASSERT(!cur_doc(&t)->hints.stale);
+
+    resp(&t, "textDocument_inlayHint",
+         "[{\"position\":{\"line\":60,\"character\":7},\"label\":\": u8\"}]");
+    keys(&t.fx, "60j");
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_view(&t.fx)->anchor.top_line_byte > 0U);
+    WAIT_UNTIL(&t, log_count(&t, "textDocument/inlayHint") == 2U);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U
+                       && lsp_hints_items(&cur_doc(&t)->hints)[0].byte > 0U);
+    TEST_ASSERT(cur_doc(&t)->hints.lo_line > 0U);
+    TEST_ASSERT(cur_doc(&t)->hints.hi_line > cur_doc(&t)->hints.lo_line);
+    TEST_ASSERT(!cur_doc(&t)->hints.stale);
+    uint64_t settled = log_count(&t, "textDocument/inlayHint");
+    for (uint32_t i = 0; i < 40U; i += 1U) {
+        pump(&t);
+    }
+    TEST_ASSERT(log_count(&t, "textDocument/inlayHint") == settled);
+    t_destroy(&t);
+}
+
 static void test_breadcrumb_symbols(void) {
     T t = { 0 };
     start(&t, "utf-16", "", "mod m {\n    fn inner() {}\n}\nfn other() {}\n");
@@ -719,6 +760,60 @@ static void test_breadcrumb_symbols(void) {
     t_destroy(&plain);
 }
 
+
+#define LOC(l0, c0, l1, c1) \
+    "\"location\":{\"uri\":\"file:///x\",\"range\":{\"start\":{\"line\":" #l0 ",\"character\":" #c0 \
+    "},\"end\":{\"line\":" #l1 ",\"character\":" #c1 "}}}"
+
+static void test_breadcrumb_chain_from_flat_symbol_information(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "mod m {\nimpl S {\nfn run() {}\n}\n}\nfn other() {}\n");
+    modern_ui(&t);
+    t.fx.ws.options.ui.clock = false;
+    resp(&t, "textDocument_documentSymbol",
+         "[{\"name\":\"run\",\"kind\":12," LOC(2, 0, 2, 11) "},"
+         "{\"name\":\"S\",\"kind\":5," LOC(1, 0, 3, 1) "},"
+         "{\"name\":\"m\",\"kind\":2," LOC(0, 0, 4, 1) "},"
+         "{\"name\":\"other\",\"kind\":12," LOC(5, 0, 5, 13) "}]");
+    WAIT_UNTIL(&t, lsp_symbols_count(&cur_doc(&t)->symbols) == 4U);
+    t.fx.ws.message_len = 0;
+    at(&t, 20);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_status_contains(&t.fx, "m > S > run"));
+    at(&t, 10);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_status_contains(&t.fx, "m > S"));
+    TEST_ASSERT(!fx_status_contains(&t.fx, "run"));
+    at(&t, 1);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_status_contains(&t.fx, "> m"));
+    TEST_ASSERT(!fx_status_contains(&t.fx, "m > S"));
+    at(&t, 33);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_status_contains(&t.fx, "> other"));
+    TEST_ASSERT(!fx_status_contains(&t.fx, "m > S"));
+    t_destroy(&t);
+}
+
+static void test_breadcrumb_chain_truncates_from_the_left(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "mod outer_module_name {\nimpl InnerImplName {\nfn function_name() {}\n}\n}\n");
+    modern_ui(&t);
+    t.fx.ws.options.ui.clock = false;
+    resp(&t, "textDocument_documentSymbol",
+         "[{\"name\":\"outer_module_name\",\"kind\":2," LOC(0, 0, 4, 1) "},"
+         "{\"name\":\"InnerImplName\",\"kind\":5," LOC(1, 0, 3, 1) "},"
+         "{\"name\":\"function_name\",\"kind\":12," LOC(2, 0, 2, 21) "}]");
+    WAIT_UNTIL(&t, lsp_symbols_count(&cur_doc(&t)->symbols) == 3U);
+    t.fx.ws.message_len = 0;
+    at(&t, 50);
+    fx_render(&t.fx);
+    TEST_ASSERT(fx_status_contains(&t.fx, "function_name"));
+    TEST_ASSERT(!fx_status_contains(&t.fx, "outer_module_name"));
+    TEST_ASSERT(fx_status_contains(&t.fx, " > function_name"));
+    t_destroy(&t);
+}
+
 static const TestCase CASES[] = {
     { "hover", test_hover },
     { "definition_and_jumps", test_definition_and_jumps },
@@ -732,7 +827,10 @@ static const TestCase CASES[] = {
     { "code_action_and_apply_edit", test_code_action_and_apply_edit },
     { "errors_and_cancel", test_errors_and_cancel },
     { "inlay_hints_from_server", test_inlay_hints_from_server },
+    { "inlay_hints_scroll_rerequest", test_inlay_hints_rerequest_when_the_view_scrolls },
     { "breadcrumb_symbols", test_breadcrumb_symbols },
+    { "breadcrumb_chain_flat", test_breadcrumb_chain_from_flat_symbol_information },
+    { "breadcrumb_chain_truncates", test_breadcrumb_chain_truncates_from_the_left },
 };
 
 int main(int argc, char** argv) {
