@@ -69,6 +69,15 @@ void tree_leave_focus(Workspace* ws);
 /* Keys while the tree has focus; a prompt it opened handles its own keys. */
 [[nodiscard]] ExecStatus tree_handle_key(Workspace* ws, Arena* scratch, const InputEvent* ev);
 
+/*
+ * A click on entry index: focuses the tree, selects the entry and activates it like Enter, so a
+ * file opens in the focused view and a directory expands or collapses.
+ */
+[[nodiscard]] ExecStatus tree_click(Workspace* ws, Arena* scratch, uint32_t index);
+
+/* Scrolls the entry list by rows (negative scrolls up); the selection stays inside the list. */
+void tree_scroll_rows(Workspace* ws, int32_t rows);
+
 /* Reveals the focused buffer's file when the focused buffer changed; refreshes a stale tree. */
 [[nodiscard]] ExecStatus tree_sync(Workspace* ws, Arena* scratch);
 

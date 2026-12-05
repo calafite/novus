@@ -5,6 +5,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/keyhelp.h"
 #include "editor/keymap.h"
 #include "editor/lsp_cmd.h"
 #include "editor/workspace.h"
@@ -1098,6 +1099,12 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
         return lfeat_action_accept(ws, index);
     }
 
+    if (p->kind == PICKER_KEYHELP) {
+        KeyHelpAction act = keyhelp_item_action(p, item);
+        picker_close(ws);
+        return keyhelp_run(ws, frame, &act);
+    }
+
     ByteSlice path = picker_item_path(p, item);
     if (p->kind == PICKER_LOCATIONS) {
         uint64_t pos = item->pos;
@@ -1133,6 +1140,22 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
         return ws_split(ws, ws->focus, kind, buf_id, nullptr);
     }
     return ws_show_opened_buffer(ws, ws->focus, buf_id);
+}
+
+[[nodiscard]] ExecStatus picker_click(Workspace* ws, Arena* frame, uint32_t index, bool accept) {
+    assert(ws != nullptr);
+    PickerState* p = &ws->picker;
+    if (index >= picker_match_count(p)) {
+        return STATUS_OK;
+    }
+    p->selected = index;
+    sync_scroll(ws);
+    return accept ? accept_selection(ws, frame, false, SPLIT_VERTICAL) : STATUS_OK;
+}
+
+void picker_wheel(Workspace* ws, bool down) {
+    assert(ws != nullptr);
+    move_selection(ws, down, 1U);
 }
 
 static ExecStatus handle_paste_chunk(PickerState* p, Arena* frame, ByteSlice data) {

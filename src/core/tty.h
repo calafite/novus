@@ -20,6 +20,7 @@ typedef struct {
     bool is_open;
     bool kitty_enabled;
     bool grapheme_mode_enabled;
+    bool mouse_enabled;
     bool resume_done;
     WidthMode width_mode;
     uint16_t rows;
@@ -34,6 +35,12 @@ void tty_close(TtySession* tty);
 [[nodiscard]] ExecStatus tty_read_input(TtySession* tty, InputParser* parser);
 [[nodiscard]] ExecStatus tty_negotiate(TtySession* tty, InputParser* parser);
 [[nodiscard]] ExecStatus tty_suspend(TtySession* tty);
+
+/*
+ * Switches SGR mouse reporting (modes 1000, 1002 and 1006) on or off. While on, the restore
+ * sequence used on exit, suspension and crashes turns it off again and a resume turns it back on.
+ */
+[[nodiscard]] ExecStatus tty_set_mouse(TtySession* tty, bool enabled);
 
 /*
  * Waits for terminal input, signals or any extra entry. Extra entries are polled alongside the

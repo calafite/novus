@@ -29,7 +29,22 @@ typedef struct {
     HeapBuf open_pre_sel;
     uint32_t undo_limit;
     UndoId saved_undo_id;
+    bool bom;
+    bool crlf;
+    bool format_dirty;
 } Buffer;
+
+/*
+ * File encoding state. The buffer text is always LF-separated and BOM-free, so change sets,
+ * selections and LSP offsets never see a CR that the file only uses as half of a line ending.
+ * buffer_open_file detects a UTF-8 BOM and the line ending: CRLF when the file has more CRLF
+ * than bare LF line ends (a tie follows the first line), LF otherwise. A CRLF file is stored
+ * with CRLF folded to LF; an LF file is stored as it is, stray CRs included. buffer_save writes
+ * the BOM first and expands every LF to CRLF when crlf is set, so files that use one ending
+ * round-trip byte for byte; a CRLF file with some bare LF lines is saved with all CRLF.
+ */
+void buffer_set_crlf(Buffer* buf, bool crlf);
+void buffer_set_bom(Buffer* buf, bool bom);
 
 [[nodiscard]] ExecStatus buffer_init_empty(Buffer* buf);
 [[nodiscard]] ExecStatus buffer_open_file(

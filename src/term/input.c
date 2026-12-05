@@ -18,6 +18,7 @@ typedef struct {
     uint8_t intermediate;
     uint8_t final;
     uint8_t param_count;
+    bool stray;
     uint8_t sub_count[8];
     uint32_t params[8][4];
 } CsiSeq;
@@ -357,9 +358,69 @@ static void parse_csi_fields(const uint8_t* body, uint64_t body_len, uint8_t fin
                 out->param_count += 1U;
                 out->sub_count[out->param_count - 1U] = 1U;
             }
+        } else {
+            out->stray = true;
         }
         i += 1ULL;
     }
+}
+
+constexpr uint32_t SGR_BUTTON_MASK = 3U;
+constexpr uint32_t SGR_SHIFT = 4U;
+constexpr uint32_t SGR_ALT = 8U;
+constexpr uint32_t SGR_CTRL = 16U;
+constexpr uint32_t SGR_MOTION = 32U;
+constexpr uint32_t SGR_WHEEL = 64U;
+constexpr uint32_t SGR_EXTRA_BUTTONS = 128U;
+constexpr uint32_t SGR_KNOWN_BITS = 255U;
+
+static bool decode_sgr_mouse(const CsiSeq* seq, InputEvent* out_event) {
+    if (seq->stray || seq->param_count != 3U || seq->sub_count[0] != 1U || seq->sub_count[1] != 1U
+        || seq->sub_count[2] != 1U || (seq->final != 'M' && seq->final != 'm')) {
+        return false;
+    }
+    uint32_t code = seq->params[0][0];
+    uint32_t col = seq->params[1][0];
+    uint32_t row = seq->params[2][0];
+    if (col < 1U || row < 1U || col > MOUSE_COORD_MAX + 1U || row > MOUSE_COORD_MAX + 1U
+        || code > SGR_KNOWN_BITS || (code & SGR_EXTRA_BUTTONS) != 0) {
+        return false;
+    }
+    uint8_t mods = 0;
+    mods |= (code & SGR_SHIFT) != 0 ? KEY_MOD_SHIFT : 0U;
+    mods |= (code & SGR_ALT) != 0 ? KEY_MOD_ALT : 0U;
+    mods |= (code & SGR_CTRL) != 0 ? KEY_MOD_CTRL : 0U;
+    InputEvent ev = {
+        .kind = INPUT_EVENT_MOUSE,
+        .mods = mods,
+        .param_a = col - 1U,
+        .param_b = row - 1U,
+    };
+    uint32_t low = code & SGR_BUTTON_MASK;
+    if ((code & SGR_WHEEL) != 0) {
+        if (seq->final == 'm') {
+            return false;
+        }
+        static const MouseAction WHEEL[] = {
+            MOUSE_WHEEL_UP, MOUSE_WHEEL_DOWN, MOUSE_WHEEL_LEFT, MOUSE_WHEEL_RIGHT,
+        };
+        ev.mouse_action = WHEEL[low];
+        ev.mouse_button = MOUSE_BUTTON_NONE;
+        *out_event = ev;
+        return true;
+    }
+    ev.mouse_button = low == 3U ? MOUSE_BUTTON_NONE : (MouseButton)low;
+    if ((code & SGR_MOTION) != 0) {
+        ev.mouse_action = low == 3U ? MOUSE_MOVE : MOUSE_DRAG;
+    } else if (seq->final == 'm') {
+        ev.mouse_action = MOUSE_RELEASE;
+    } else if (low == 3U) {
+        return false;
+    } else {
+        ev.mouse_action = MOUSE_PRESS;
+    }
+    *out_event = ev;
+    return true;
 }
 
 static bool dispatch_csi(
@@ -367,6 +428,9 @@ static bool dispatch_csi(
     const CsiSeq* seq,
     InputEvent* out_event
 ) {
+    if (seq->prefix == '<' && seq->intermediate == 0) {
+        return decode_sgr_mouse(seq, out_event);
+    }
     if (seq->prefix == '?' && seq->intermediate == 0 && seq->final == 'u') {
         *out_event = (InputEvent){
             .kind = INPUT_EVENT_KITTY_CAPS,

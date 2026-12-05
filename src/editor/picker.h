@@ -16,6 +16,7 @@ typedef enum : uint8_t {
     PICKER_DIAGNOSTICS,
     PICKER_LOCATIONS,
     PICKER_ACTIONS,
+    PICKER_KEYHELP,
 } PickerKind;
 
 typedef struct {
@@ -82,6 +83,15 @@ bool picker_fuzzy_score(ByteSlice label, ByteSlice query, int32_t* out_score);
     Arena* frame,
     const InputEvent* ev
 );
+
+/*
+ * A click on the match at index: selects it, and accepts it like Enter when accept is set. An
+ * index past the last match is ignored.
+ */
+[[nodiscard]] ExecStatus picker_click(Workspace* ws, Arena* frame, uint32_t index, bool accept);
+
+/* The wheel: moves the selection by one match. */
+void picker_wheel(Workspace* ws, bool down);
 
 uint32_t picker_item_count(const PickerState* p);
 uint32_t picker_match_count(const PickerState* p);

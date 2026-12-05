@@ -173,6 +173,10 @@ static ExecStatus event_loop(App* app) {
     ExecStatus st = drain_events(app);
     while (st == STATUS_OK && !app->ws.quit_requested) {
         arena_reset(&app->frame);
+        st = tty_set_mouse(&app->tty, app->ws.options.ui.mouse);
+        if (st != STATUS_OK) {
+            break;
+        }
         needs_render = refresh_clock(&app->ws) || needs_render;
         if (needs_render) {
             st = render_frame(app);

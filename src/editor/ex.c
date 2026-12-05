@@ -11,6 +11,7 @@
 #include "editor/feedback.h"
 #include "editor/filter.h"
 #include "editor/grammar_cmd.h"
+#include "editor/keyhelp.h"
 #include "editor/keymap.h"
 #include "editor/lsp_cmd.h"
 #include "editor/msgbuf.h"
@@ -42,6 +43,7 @@ constexpr uint32_t EX_TABSTOP_MAX = 32;
 constexpr uint32_t MAX_SCALAR = 0x10FFFFU;
 
 static const char* const COMMAND_NAMES[] = {
+    "?",
     "append-output",
     "b",
     "bd",
@@ -107,23 +109,28 @@ constexpr uint32_t COMMAND_NAME_COUNT =
 static const char* const SET_OPTIONS[] = {
     "auto_completion",
     "auto_pairs",
+    "bom",
     "clock",
     "completion_delay",
     "completion_min_chars",
     "cursorline",
     "expandtab",
+    "fileformat",
     "filter_jobs",
     "icons",
     "indent_guides",
     "inlay_hints",
+    "mouse",
     "noauto_completion",
     "noauto_pairs",
+    "nobom",
     "noclock",
     "nocursorline",
     "noexpandtab",
     "noicons",
     "noindent_guides",
     "noinlay_hints",
+    "nomouse",
     "nonumber",
     "norelativenumber",
     "notree_follow",
@@ -155,6 +162,7 @@ typedef enum : uint8_t {
     UIOPT_TREE_FOLLOW,
     UIOPT_AUTO_PAIRS,
     UIOPT_AUTO_COMPLETION,
+    UIOPT_MOUSE,
 } UiBoolOption;
 
 typedef struct {
@@ -173,6 +181,7 @@ static const UiBoolEntry UI_BOOL_OPTIONS[] = {
     { "tree_follow", "notree_follow", UIOPT_TREE_FOLLOW },
     { "auto_pairs", "noauto_pairs", UIOPT_AUTO_PAIRS },
     { "auto_completion", "noauto_completion", UIOPT_AUTO_COMPLETION },
+    { "mouse", "nomouse", UIOPT_MOUSE },
 };
 
 static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
@@ -195,6 +204,8 @@ static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
         return &options->auto_pairs;
     case UIOPT_AUTO_COMPLETION:
         return &options->auto_completion;
+    case UIOPT_MOUSE:
+        return &options->ui.mouse;
     }
     return &options->ui.icons;
 }
@@ -565,6 +576,24 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
         apply_layout_to_views(ws, false);
         return STATUS_OK;
     }
+    if (slice_eq(opt, slice_from_cstr("fileformat")) || slice_eq(opt, slice_from_cstr("ff"))) {
+        bool dos = slice_eq(val, slice_from_cstr("dos"));
+        if (!has_val || (!dos && !slice_eq(val, slice_from_cstr("unix")))) {
+            ws_set_error(ws, "fileformat must be unix or dos");
+            return STATUS_ERR_INVALID;
+        }
+        buffer_set_crlf(&ws_focused_buffer(ws)->buf, dos);
+        return STATUS_OK;
+    }
+    if (slice_eq(opt, slice_from_cstr("bom")) || slice_eq(opt, slice_from_cstr("nobom"))) {
+        bool on = slice_eq(opt, slice_from_cstr("bom"));
+        if (has_val && !parse_bool_val(val, &on)) {
+            ws_set_error(ws, "invalid boolean value");
+            return STATUS_ERR_INVALID;
+        }
+        buffer_set_bom(&ws_focused_buffer(ws)->buf, on);
+        return STATUS_OK;
+    }
     if (slice_eq(opt, slice_from_cstr("expandtab"))
         || (slice_eq(opt, slice_from_cstr("noexpandtab")) && !has_val)) {
         bool negated = slice_eq(opt, slice_from_cstr("noexpandtab"));
@@ -874,6 +903,14 @@ static ExecStatus dispatch_command(
             report_opened(ws, id);
         }
         return st;
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("?"))) {
+        if (bang || argc != 0) {
+            ws_set_error(ws, "usage: :?");
+            return STATUS_ERR_INVALID;
+        }
+        return keyhelp_open(ws);
     }
 
     if (slice_eq(cmd, slice_from_cstr("language"))) {
@@ -1572,6 +1609,16 @@ static void reset_completion(Workspace* ws) {
     return STATUS_OK;
 }
 
+[[nodiscard]] ExecStatus ex_prompt_prefill(Workspace* ws, ByteSlice text) {
+    assert(ws != nullptr);
+    ExecStatus st = ex_prompt_open(ws, PROMPT_COMMAND);
+    if (st == STATUS_OK && text.len > 0) {
+        st = heap_buf_append(&ws->prompt.text, text.ptr, text.len);
+        ws->prompt.cursor = u32_from_u64(ws->prompt.text.len);
+    }
+    return st;
+}
+
 void ex_prompt_close(Workspace* ws) {
     assert(ws != nullptr);
     ws->prompt.text.len = 0;
@@ -1984,6 +2031,17 @@ static ExecStatus gather_candidates(
                         }
                     }
                 }
+            } else if (slice_eq(opt, slice_from_cstr("fileformat"))) {
+                static const char* const FORMATS[] = { "dos", "unix" };
+                for (uint32_t i = 0; i < 2U; i += 1U) {
+                    ByteSlice v = slice_from_cstr(FORMATS[i]);
+                    if (slice_starts_with(v, prefix)) {
+                        ExecStatus st = cand_push_copy(list, frame, v);
+                        if (st != STATUS_OK) {
+                            return st;
+                        }
+                    }
+                }
             } else if (slice_eq(opt, slice_from_cstr("statusline"))) {
                 static const char* const STYLES[] = { "plain", "powerline" };
                 for (uint32_t i = 0; i < 2U; i += 1U) {
@@ -2281,6 +2339,29 @@ static ExecStatus prompt_accept_highlight(Workspace* ws, Arena* frame) {
     reset_completion(ws);
     ws->prompt.popup_hidden = true;
     return st;
+}
+
+[[nodiscard]] ExecStatus ex_prompt_click_candidate(
+    Workspace* ws,
+    Arena* frame,
+    uint32_t index,
+    bool accept
+) {
+    assert(ws != nullptr);
+    if (!ex_prompt_popup_visible(ws) || index >= ws->prompt.cand_count) {
+        return STATUS_OK;
+    }
+    if (!ws->prompt.completing) {
+        ExecStatus st = capture_seed(ws);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        ws->prompt.completing = true;
+        ws->prompt.filled = false;
+    }
+    ws->prompt.match_idx = index;
+    ws->prompt.popup_hidden = false;
+    return accept ? prompt_accept_highlight(ws, frame) : STATUS_OK;
 }
 
 static bool is_prompt_text_key(const KeyChord* chord) {

@@ -184,3 +184,22 @@ bool keymap_parse_lhs(
     KeymapId* out_map,
     KeyChord* out_chord
 );
+
+/*
+ * The name and one-line description of an action, from the table :map resolves names with. The
+ * name is empty for ACT_NONE and "ex_command" for a binding to a `:` command.
+ */
+ByteSlice keymap_action_name(Action action);
+ByteSlice keymap_action_desc(Action action);
+uint32_t keymap_action_table_count(void);
+Action keymap_action_table_at(uint32_t index);
+
+/* The binding at index in table order (defaults first, then additions and rebinds). */
+bool keymap_binding_at(const Keymap* km, uint64_t index, KeyBinding* out);
+ByteSlice keymap_binding_command(const Keymap* km, const KeyBinding* binding);
+
+/*
+ * Writes a chord the way the help screen shows it ("h", "Space", "Ctrl-w", "Alt-;", "Esc")
+ * and returns the byte count; the text is cut at cap.
+ */
+uint32_t keymap_format_chord(KeyChord chord, uint8_t* out, uint32_t cap);

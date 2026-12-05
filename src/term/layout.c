@@ -356,9 +356,9 @@ static uint64_t virt_first_at(const WalkCtx* ctx, uint64_t byte, bool after) {
     return lo;
 }
 
-static bool virt_in_range(const WalkCtx* ctx, uint64_t lo, uint64_t hi) {
-    uint64_t idx = virt_first_at(ctx, lo, false);
-    return idx < ctx->virt_count && ctx->virt[idx].byte <= hi;
+static bool virt_at(const WalkCtx* ctx, uint64_t byte) {
+    uint64_t idx = virt_first_at(ctx, byte, false);
+    return idx < ctx->virt_count && ctx->virt[idx].byte == byte;
 }
 
 static void walk_init(
@@ -579,8 +579,7 @@ static void seek_rows(
             return;
         }
         w = next;
-        if (w.cur.lead && w.cur.byte - line_start >= next_cp
-            && !virt_in_range(ctx, line_start, w.cur.byte)) {
+        if (w.cur.lead && w.cur.byte - line_start >= next_cp && !virt_at(ctx, w.cur.byte)) {
             cache_record(
                 env->cache,
                 (LayoutCheckpoint){
@@ -624,7 +623,7 @@ static void nowrap_seek(
         }
         (void)place_current(out, ctx);
         if (out->cur.lead && out->cur.byte - line_start >= next_cp
-            && !virt_in_range(ctx, line_start, out->cur.byte)) {
+            && !virt_at(ctx, out->cur.byte)) {
             cache_record(
                 env->cache,
                 (LayoutCheckpoint){
@@ -923,6 +922,52 @@ static ExecStatus line_of_byte(
 ) {
     uint64_t clamped = min_u64(byte, buffer_total_bytes(env->buf));
     return buffer_byte_to_line(env->buf, clamped, out_idx, out_start);
+}
+
+[[nodiscard]] ExecStatus layout_hit_test(
+    const LayoutEnv* env,
+    ViewRect rect,
+    const ScrollAnchor* anchor,
+    uint16_t cell_col,
+    uint16_t cell_row,
+    uint64_t* out_byte
+) {
+    assert(anchor != nullptr);
+    assert(out_byte != nullptr);
+    assert(cell_col >= rect.x && cell_col < (uint32_t)rect.x + rect.w);
+    assert(cell_row >= rect.y && cell_row < (uint32_t)rect.y + rect.h);
+    uint16_t gutter = layout_gutter_width(env->buf, &env->cfg, rect.w);
+    uint64_t rel_col = (uint64_t)cell_col - rect.x;
+    uint64_t col = rel_col > gutter ? rel_col - gutter : 0U;
+    col += env->cfg.wrap ? 0U : anchor->horiz_col;
+    uint64_t remaining = (uint64_t)cell_row - rect.y;
+    uint64_t line_idx = 0;
+    uint64_t line_start = 0;
+    ExecStatus st = line_of_byte(env, anchor->top_line_byte, &line_idx, &line_start);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint64_t line_count = buffer_line_count(env->buf);
+    uint64_t row_in_line = env->cfg.wrap ? anchor->top_visual_row : 0U;
+    for (;;) {
+        uint64_t rows = env->cfg.wrap ? layout_count_visual_rows(env, line_start) : 1U;
+        uint64_t left = rows > row_in_line ? rows - row_in_line : 1U;
+        if (remaining < left) {
+            *out_byte = layout_visual_to_byte(env, line_start, row_in_line + remaining, col);
+            return STATUS_OK;
+        }
+        remaining -= left;
+        row_in_line = 0;
+        line_idx += 1U;
+        if (line_idx >= line_count) {
+            *out_byte = buffer_total_bytes(env->buf);
+            return STATUS_OK;
+        }
+        st = buffer_line_start(env->buf, line_idx, &line_start);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
 }
 
 static ExecStatus scroll_up_to_fit(

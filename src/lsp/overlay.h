@@ -94,3 +94,18 @@ void lsp_symbols_map_steps(
 
 /* The name of the deepest symbol whose range holds pos; empty when none does. */
 ByteSlice lsp_symbol_at(const LspSymbols* symbols, uint64_t pos);
+
+constexpr uint32_t LSP_SYMBOL_CHAIN_MAX = 16;
+
+/*
+ * The symbols whose range holds pos, outermost first, at most LSP_SYMBOL_CHAIN_MAX (the
+ * innermost ones when there are more). Nesting comes from range containment, not from depth, so
+ * a flat SymbolInformation list gives the same chain as a hierarchical DocumentSymbol tree:
+ * ranges are ordered by size, larger first, and equal ranges keep source order. Returns the count
+ * written to out_names.
+ */
+uint32_t lsp_symbol_chain(
+    const LspSymbols* symbols,
+    uint64_t pos,
+    ByteSlice out_names[static LSP_SYMBOL_CHAIN_MAX]
+);

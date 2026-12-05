@@ -4,6 +4,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/keymap.h"
+#include "editor/mouse.h"
 #include "editor/workspace.h"
 #include "term/grid.h"
 #include "term/layout.h"
@@ -17,8 +18,16 @@
  */
 bool popup_key(EditCtx* ed, const KeyChord* chord, ExecStatus* st);
 
-/* Draws the open hover, completion and signature popups next to the cursor cell. */
-[[nodiscard]] ExecStatus popup_render(const Workspace* ws, CellGrid* grid, RenderCursor cursor);
+/*
+ * Draws the open hover, completion and signature popups next to the cursor cell. Each list row
+ * drawn pushes a HIT_POPUP_ITEM or HIT_PROMPT_ITEM region whose index is the match position.
+ */
+[[nodiscard]] ExecStatus popup_render(
+    const Workspace* ws,
+    CellGrid* grid,
+    RenderCursor cursor,
+    HitMap* hits
+);
 
 /* Draws the command prompt's completion popup in the rows above the prompt, when it is shown. */
-[[nodiscard]] ExecStatus popup_render_prompt(const Workspace* ws, CellGrid* grid);
+[[nodiscard]] ExecStatus popup_render_prompt(const Workspace* ws, CellGrid* grid, HitMap* hits);

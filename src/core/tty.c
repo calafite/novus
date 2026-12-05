@@ -19,6 +19,8 @@
 constexpr uint32_t TTY_NEGOTIATE_TIMEOUT_MS = 100;
 constexpr uint32_t TTY_RESTORE_CAP = 128;
 constexpr uint32_t TTY_SIGBUS_PATH_CAP = 4096;
+static const char MOUSE_ENABLE[] = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+static const char MOUSE_DISABLE[] = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 
 static volatile sig_atomic_t g_winch_pending = 0;
 static volatile sig_atomic_t g_tstp_pending = 0;
@@ -99,6 +101,9 @@ static void append_restore(const char* text) {
 
 static void rebuild_restore_sequence(const TtySession* tty) {
     g_restore_len = 0;
+    if (tty->mouse_enabled) {
+        append_restore(MOUSE_DISABLE);
+    }
     if (tty->kitty_enabled) {
         append_restore("\x1b[<u");
     }
@@ -200,6 +205,9 @@ static ExecStatus emit_enter_sequences(TtySession* tty) {
         if (st != STATUS_OK) {
             return st;
         }
+    }
+    if (tty->mouse_enabled) {
+        return tty_write_all(tty, slice_from_cstr(MOUSE_ENABLE));
     }
     return STATUS_OK;
 }
@@ -419,6 +427,7 @@ static ExecStatus absorb_events(InputParser* parser, Replies* replies) {
         case INPUT_EVENT_PASTE_CHUNK:
         case INPUT_EVENT_PASTE_END:
         case INPUT_EVENT_OSC52_CLIPBOARD:
+        case INPUT_EVENT_MOUSE:
             break;
         }
     }
@@ -502,6 +511,23 @@ static ExecStatus await_da1(TtySession* tty, InputParser* parser, Replies* repli
         }
         tty->kitty_enabled = true;
     }
+    rebuild_restore_sequence(tty);
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus tty_set_mouse(TtySession* tty, bool enabled) {
+    assert(tty != nullptr);
+    assert(tty->is_open);
+    if (tty->mouse_enabled == enabled) {
+        return STATUS_OK;
+    }
+    ExecStatus st = tty_write_all(
+        tty, slice_from_cstr(enabled ? MOUSE_ENABLE : MOUSE_DISABLE)
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+    tty->mouse_enabled = enabled;
     rebuild_restore_sequence(tty);
     return STATUS_OK;
 }

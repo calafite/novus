@@ -891,6 +891,8 @@ static ExecStatus handle_event(
     case INPUT_EVENT_CURSOR_POS:
     case INPUT_EVENT_OSC52_CLIPBOARD:
         return STATUS_OK;
+    case INPUT_EVENT_MOUSE:
+        return mouse_handle(ws, ev, now_ns, frame);
     }
     return STATUS_OK;
 }
@@ -909,6 +911,24 @@ static ExecStatus handle_event(
         return st;
     }
     return tree_sync(ws, frame);
+}
+
+[[nodiscard]] ExecStatus editor_run_action(
+    Workspace* ws,
+    Arena* frame,
+    Action action,
+    ByteSlice command
+) {
+    assert(ws != nullptr);
+    assert(frame != nullptr);
+    EditCtx ed = editor_focus(ws);
+    Dispatch d = { .frame = frame, .key = 0, .quit_was = false, .save_was = false };
+    KeyLookupResult res = { .action = action, .command = command };
+    ExecStatus st = run_action(&ed, res, &d);
+    if (ws->pending == PENDING_NONE) {
+        ws_reset_command_state(ws);
+    }
+    return st;
 }
 
 [[nodiscard]] ExecStatus editor_tick(Workspace* ws, uint64_t now_ns) {

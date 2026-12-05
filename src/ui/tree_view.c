@@ -291,6 +291,30 @@ static ExecStatus draw_empty(const Pane* pane, const Workspace* ws, uint16_t at)
     return st;
 }
 
+static uint16_t list_first_row(const Workspace* ws) {
+    uint32_t taken = (uint32_t)ws->reserved_rows + ws->top_rows;
+    uint32_t height = ws->rows > taken ? (uint32_t)ws->rows - taken : 0U;
+    return u16_from_u32((uint32_t)ws->top_rows + (height >= TREE_MIN_ROWS ? 1U : 0U));
+}
+
+bool tree_view_row_at(const Workspace* ws, uint16_t col, uint16_t row, uint32_t* out_index) {
+    assert(ws != nullptr);
+    assert(out_index != nullptr);
+    if (ws->tree_cols == 0 || col >= ws->tree_cols || !ftree_has_root(&ws->tree.model)) {
+        return false;
+    }
+    uint16_t first = list_first_row(ws);
+    if (row < first || (uint32_t)row - first >= tree_list_rows(ws)) {
+        return false;
+    }
+    uint32_t index = ws->tree.model.scroll_top + ((uint32_t)row - first);
+    if (index >= ftree_count(&ws->tree.model)) {
+        return false;
+    }
+    *out_index = index;
+    return true;
+}
+
 [[nodiscard]] ExecStatus tree_view_render(Workspace* ws, CellGrid* grid, Arena* frame) {
     assert(ws != nullptr);
     if (ws->tree_cols == 0 || !ftree_has_root(&ws->tree.model)) {
@@ -324,7 +348,7 @@ static ExecStatus draw_empty(const Pane* pane, const Workspace* ws, uint16_t at)
     tree_scroll_selected_into_view(ws);
     FileTree* tree = &ws->tree.model;
     uint32_t list_rows = tree_list_rows(ws);
-    uint16_t first_row = u16_from_u32((uint32_t)pane.y + (pane.chrome ? 1U : 0U));
+    uint16_t first_row = list_first_row(ws);
     uint32_t count = ftree_count(tree);
     if (count == 0) {
         return list_rows > 0 ? draw_empty(&pane, ws, first_row) : STATUS_OK;

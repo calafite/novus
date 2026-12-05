@@ -202,6 +202,8 @@ novus_core = static_library(
         'src/editor/ex.c',
         'src/editor/editor.c',
         'src/editor/picker.c',
+        'src/editor/keyhelp.c',
+        'src/editor/mouse.c',
         'src/editor/render.c',
         'src/editor/app.c',
     ] + grammar_sources + lsp_sources + config_sources,
@@ -382,6 +384,9 @@ test_command_lang = executable(
     link_with: novus_core,
     include_directories: inc_src,
 )
+
+
+
 
 test_ui_render = executable(
     'test_ui_render',

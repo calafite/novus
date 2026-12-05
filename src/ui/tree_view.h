@@ -15,3 +15,9 @@
  * show the state of everything below them. The selection is kept inside the list.
  */
 [[nodiscard]] ExecStatus tree_view_render(Workspace* ws, CellGrid* grid, Arena* frame);
+
+/*
+ * The entry whose row the cell shows, using the same first row and scroll position the renderer
+ * draws with. False for the header, the footer, the border and rows below the last entry.
+ */
+bool tree_view_row_at(const Workspace* ws, uint16_t col, uint16_t row, uint32_t* out_index);

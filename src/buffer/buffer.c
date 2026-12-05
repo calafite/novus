@@ -12,17 +12,125 @@
 
 #include <assert.h>
 
-static ExecStatus write_tree_to_fd(const Buffer* buf, int32_t fd) {
+constexpr uint64_t WRITE_BLOCK = 8192;
+constexpr uint64_t BOM_LEN = 3;
+static const uint8_t BOM_BYTES[BOM_LEN] = { 0xEF, 0xBB, 0xBF };
+
+typedef struct {
+    int32_t fd;
+    uint8_t block[WRITE_BLOCK];
+    uint64_t len;
+    uint64_t written;
+} Writer;
+
+static ExecStatus writer_flush(Writer* w) {
+    ExecStatus st = fs_write_all(w->fd, slice_from_parts(w->block, w->len));
+    w->written += w->len;
+    w->len = 0;
+    return st;
+}
+
+static ExecStatus writer_put(Writer* w, uint8_t byte) {
+    w->block[w->len] = byte;
+    w->len += 1U;
+    return w->len + 2U > WRITE_BLOCK ? writer_flush(w) : STATUS_OK;
+}
+
+static ExecStatus write_tree_to_fd(const Buffer* buf, int32_t fd, uint64_t* out_written) {
+    Writer* w = &(Writer){ .fd = fd };
+    ExecStatus st = STATUS_OK;
+    for (uint64_t i = 0; buf->bom && i < BOM_LEN && st == STATUS_OK; i += 1U) {
+        st = writer_put(w, BOM_BYTES[i]);
+    }
     PieceCursor cur = { 0 };
     piece_cursor_seek(&cur, &buf->pieces, buf->active_root, 0);
     ByteSlice chunk = slice_empty();
-    while (piece_cursor_next_chunk(&cur, &chunk)) {
-        ExecStatus st = fs_write_all(fd, chunk);
-        if (st != STATUS_OK) {
-            return st;
+    while (st == STATUS_OK && piece_cursor_next_chunk(&cur, &chunk)) {
+        if (!buf->crlf) {
+            st = writer_flush(w);
+            if (st == STATUS_OK) {
+                st = fs_write_all(fd, chunk);
+                w->written += chunk.len;
+            }
+            continue;
+        }
+        for (uint64_t i = 0; i < chunk.len && st == STATUS_OK; i += 1U) {
+            if (chunk.ptr[i] == '\n') {
+                st = writer_put(w, '\r');
+            }
+            if (st == STATUS_OK) {
+                st = writer_put(w, chunk.ptr[i]);
+            }
         }
     }
-    return STATUS_OK;
+    if (st == STATUS_OK) {
+        st = writer_flush(w);
+    }
+    *out_written = w->written;
+    return st;
+}
+
+void buffer_set_crlf(Buffer* buf, bool crlf) {
+    assert(buf != nullptr);
+    if (buf->crlf != crlf) {
+        buf->crlf = crlf;
+        buf->format_dirty = true;
+    }
+}
+
+void buffer_set_bom(Buffer* buf, bool bom) {
+    assert(buf != nullptr);
+    if (buf->bom != bom) {
+        buf->bom = bom;
+        buf->format_dirty = true;
+    }
+}
+
+static bool has_bom(ByteSlice text) {
+    return text.len >= BOM_LEN && text.ptr[0] == BOM_BYTES[0] && text.ptr[1] == BOM_BYTES[1]
+        && text.ptr[2] == BOM_BYTES[2];
+}
+
+static bool prefers_crlf(ByteSlice text) {
+    uint64_t crlf = 0;
+    uint64_t bare = 0;
+    int32_t first = -1;
+    for (uint64_t i = 0; i < text.len; i += 1U) {
+        if (text.ptr[i] != '\n') {
+            continue;
+        }
+        bool is_crlf = i > 0 && text.ptr[i - 1U] == '\r';
+        crlf += is_crlf ? 1U : 0U;
+        bare += is_crlf ? 0U : 1U;
+        first = first < 0 ? (is_crlf ? 1 : 0) : first;
+    }
+    return crlf > bare || (crlf == bare && first == 1);
+}
+
+static ExecStatus normalize_loaded(Buffer* buf) {
+    ByteSlice raw = slice_from_parts(buf->orig.backing.data, buf->orig.backing.len);
+    buf->bom = has_bom(raw);
+    buf->crlf = prefers_crlf(raw);
+    if (!buf->bom && !buf->crlf) {
+        return STATUS_OK;
+    }
+    uint64_t skip = buf->bom ? BOM_LEN : 0U;
+    HeapBuf clean;
+    heap_buf_init(&clean);
+    ExecStatus st = heap_buf_resize(&clean, raw.len - skip);
+    uint64_t n = 0;
+    for (uint64_t i = skip; st == STATUS_OK && i < raw.len; i += 1U) {
+        bool fold = buf->crlf && raw.ptr[i] == '\r' && i + 1U < raw.len && raw.ptr[i + 1U] == '\n';
+        if (!fold) {
+            clean.data[n] = raw.ptr[i];
+            n += 1U;
+        }
+    }
+    if (st == STATUS_OK) {
+        st = orig_store_from_slice(&buf->orig, slice_from_parts(clean.data, n));
+    }
+    heap_buf_destroy(&clean);
+    return st;
 }
 
 static bool stat_matches_disk(const FileStat* a, const FileStat* b) {
@@ -123,6 +231,10 @@ fail:
         goto fail;
     }
 
+    st = normalize_loaded(buf);
+    if (st != STATUS_OK) {
+        goto fail;
+    }
     st = piece_tree_init(&buf->pieces, &buf->orig, &buf->add, 16);
     if (st != STATUS_OK) {
         goto fail;
@@ -169,7 +281,8 @@ void buffer_destroy(Buffer* buf) {
 
 bool buffer_is_dirty(const Buffer* buf) {
     assert(buf != nullptr);
-    return buf->open_gen != 0 || !undo_id_eq(buf->undo.current, buf->saved_undo_id);
+    return buf->open_gen != 0 || buf->format_dirty
+        || !undo_id_eq(buf->undo.current, buf->saved_undo_id);
 }
 
 uint64_t buffer_total_bytes(const Buffer* buf) {
@@ -504,7 +617,8 @@ uint64_t buffer_line_count(const Buffer* buf) {
         st = fs_create_temp_sibling(scratch, resolved_s, &tmp_path, &tmp_fd, &perm_denied);
         if (st == STATUS_OK) {
             ByteSlice tmp_s = slice_from_parts(tmp_path.data, tmp_path.len);
-            st = write_tree_to_fd(buf, tmp_fd);
+            uint64_t written = 0;
+            st = write_tree_to_fd(buf, tmp_fd, &written);
             if (st == STATUS_OK) {
                 st = fs_sync_fd(tmp_fd);
             }
@@ -544,9 +658,10 @@ uint64_t buffer_line_count(const Buffer* buf) {
         if (st != STATUS_OK) {
             goto cleanup;
         }
-        st = write_tree_to_fd(buf, out_fd);
+        uint64_t written = 0;
+        st = write_tree_to_fd(buf, out_fd, &written);
         if (st == STATUS_OK && (!target_exists || target_stat.is_reg)) {
-            st = fs_truncate(out_fd, piece_tree_total_bytes(&buf->pieces, buf->active_root));
+            st = fs_truncate(out_fd, written);
         }
         if (st == STATUS_OK) {
             st = fs_sync_fd(out_fd);
@@ -570,6 +685,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     }
     buf->has_disk_stat = true;
     buf->saved_undo_id = buf->undo.current;
+    buf->format_dirty = false;
 
 cleanup:
     heap_buf_destroy(&tmp_path);

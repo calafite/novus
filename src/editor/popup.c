@@ -269,6 +269,8 @@ typedef struct {
     uint32_t total;
     uint32_t scroll;
     uint32_t selected;
+    HitMap* hits;
+    HitKind hit_kind;
     bool nerd;
 } PopupBox;
 
@@ -327,6 +329,10 @@ static ExecStatus draw_rows(
         uint16_t row = u16_from_u32((uint32_t)box->top + r);
         st = fill_row(&row_pen, row, box->left, box->width);
         if (st == STATUS_OK) {
+            ViewRect cells = { .x = box->left, .y = row, .w = u16_from_u32(box->width), .h = 1 };
+            st = hit_map_push(box->hits, cells, box->hit_kind, box->scroll + r);
+        }
+        if (st == STATUS_OK) {
             st = put_icon(&row_pen, row, u16_from_u32((uint32_t)box->left + 1U), rows[r].icon,
                           box->nerd);
         }
@@ -365,7 +371,12 @@ static IconId item_icon(const CompState* comp, const CompItem* item, bool nerd) 
     return ICON_COMP_TEXT;
 }
 
-static ExecStatus render_completion(const Workspace* ws, const Pen* pen, RenderCursor cursor) {
+static ExecStatus render_completion(
+    const Workspace* ws,
+    const Pen* pen,
+    RenderCursor cursor,
+    HitMap* hits
+) {
     const CompState* comp = &ws->comp;
     uint64_t total = comp_match_count(comp);
     uint32_t count = u32_from_u64(min_u64(total, COMP_ROWS));
@@ -385,6 +396,8 @@ static ExecStatus render_completion(const Workspace* ws, const Pen* pen, RenderC
         .total = u32_from_u64(total),
         .scroll = comp->scroll,
         .selected = comp->selected,
+        .hits = hits,
+        .hit_kind = HIT_POPUP_ITEM,
         .nerd = nerd,
     };
     PopupRow rows[COMP_ROWS];
@@ -460,7 +473,7 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
     return ICON_COMP_TEXT;
 }
 
-[[nodiscard]] ExecStatus popup_render_prompt(const Workspace* ws, CellGrid* grid) {
+[[nodiscard]] ExecStatus popup_render_prompt(const Workspace* ws, CellGrid* grid, HitMap* hits) {
     if (!ex_prompt_popup_visible(ws) || grid->rows < 2U) {
         return STATUS_OK;
     }
@@ -502,12 +515,19 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
         .total = total,
         .scroll = scroll,
         .selected = selected,
+        .hits = hits,
+        .hit_kind = HIT_PROMPT_ITEM,
         .nerd = nerd,
     };
     return draw_rows(ws, &pen, &box, rows, count);
 }
 
-[[nodiscard]] ExecStatus popup_render(const Workspace* ws, CellGrid* grid, RenderCursor cursor) {
+[[nodiscard]] ExecStatus popup_render(
+    const Workspace* ws,
+    CellGrid* grid,
+    RenderCursor cursor,
+    HitMap* hits
+) {
     if (!cursor.visible || ws->mode == MODE_PICKER || ws->mode == MODE_COMMAND) {
         return STATUS_OK;
     }
@@ -523,7 +543,7 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
         st = render_signature(ws, &pen, cursor);
     }
     if (st == STATUS_OK && ws->comp.open && ws->mode == MODE_INSERT) {
-        st = render_completion(ws, &pen, cursor);
+        st = render_completion(ws, &pen, cursor, hits);
     }
     if (st == STATUS_OK && ws->lspui.hover.open) {
         st = render_hover(ws, &pen, cursor);

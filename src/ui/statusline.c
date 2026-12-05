@@ -85,6 +85,8 @@ static uint32_t seg_cells(
         return info->language.len == 0
             ? 0U
             : icon_slot_cells(info->language_icon, nerd) + ui_text_cols(info->language, wm) + 1U;
+    case STATUS_SEG_ENCODING:
+        return info->encoding.len == 0 ? 0U : ui_text_cols(info->encoding, wm) + 1U;
     case STATUS_SEG_DIAG:
         return diag_cells(info, nerd);
     case STATUS_SEG_SEL:
@@ -148,7 +150,8 @@ static ExecStatus draw_left(
     const StatusInfo* info,
     const Theme* theme,
     uint32_t shown,
-    CellColor mode_bg
+    CellColor mode_bg,
+    StatusSpans* spans
 ) {
     CellColor bg = theme->status_mid_bg;
     CellColor fg = theme->status_mid_fg;
@@ -178,6 +181,7 @@ static ExecStatus draw_left(
         }
     }
     if (st == STATUS_OK && (shown & STATUS_SEG_DIAG) != 0 && diag_cells(info, row->nerd) > 0) {
+        uint32_t diag_start = (uint32_t)row->used;
         st = ui_row_spaces(row, 1, fg, bg, 0);
         if (st == STATUS_OK && info->errors > 0) {
             st = ui_row_icon(row, ICON_ERROR, theme->diag_error, bg, 0);
@@ -197,6 +201,8 @@ static ExecStatus draw_left(
                 st = ui_row_spaces(row, 1, fg, bg, 0);
             }
         }
+        spans->diag_x = u16_from_u32(diag_start);
+        spans->diag_w = u16_from_u32((uint32_t)row->used - diag_start);
     }
     if (st == STATUS_OK && (shown & STATUS_SEG_PATH) != 0) {
         st = ui_row_spaces(row, 1, fg, bg, 0);
@@ -235,7 +241,13 @@ static ExecStatus draw_right(
     CellColor bg = theme->status_mid_bg;
     CellColor fg = theme->status_mid_fg;
     ExecStatus st = STATUS_OK;
-    if ((shown & STATUS_SEG_LANG) != 0) {
+    if ((shown & STATUS_SEG_ENCODING) != 0) {
+        st = ui_row_text(row, info->encoding, fg, bg, 0);
+        if (st == STATUS_OK) {
+            st = ui_row_spaces(row, 1, fg, bg, 0);
+        }
+    }
+    if (st == STATUS_OK && (shown & STATUS_SEG_LANG) != 0) {
         st = ui_row_icon(row, info->language_icon, fg, bg, 0);
         if (st == STATUS_OK) {
             st = ui_row_text(row, info->language, fg, bg, 0);
@@ -309,10 +321,13 @@ ExecStatus statusline_draw(
     const StatusInfo* info,
     const Theme* theme,
     bool nerd,
-    WidthMode wm
+    WidthMode wm,
+    StatusSpans* out_spans
 ) {
     assert(grid != nullptr);
     assert(info != nullptr);
+    assert(out_spans != nullptr);
+    *out_spans = (StatusSpans){ 0 };
     CellColor mode_bg = mode_color(theme, info->mode);
     if (!info->focused) {
         mode_bg = theme->status_unfocused_bg;
@@ -323,7 +338,7 @@ ExecStatus statusline_draw(
     if (st != STATUS_OK) {
         return st;
     }
-    st = draw_left(&row, info, theme, shown, mode_bg);
+    st = draw_left(&row, info, theme, shown, mode_bg, out_spans);
     if (st != STATUS_OK) {
         return st;
     }
@@ -331,7 +346,7 @@ ExecStatus statusline_draw(
     uint32_t right_cells = icon_cells(ICON_SEP_LEFT, nerd) + pos_cells(info);
     for (uint32_t i = 0; i < STATUS_SEG_COUNT; i += 1U) {
         StatusSeg seg = (StatusSeg)(1U << i);
-        bool is_right = seg == STATUS_SEG_LANG || seg == STATUS_SEG_SEL
+        bool is_right = seg == STATUS_SEG_ENCODING || seg == STATUS_SEG_LANG || seg == STATUS_SEG_SEL
             || seg == STATUS_SEG_PERCENT || seg == STATUS_SEG_CLOCK;
         if (is_right && (shown & (uint32_t)seg) != 0) {
             right_cells += seg_cells(seg, info, nerd, wm);

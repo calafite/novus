@@ -17,6 +17,7 @@ UiOptions ui_options_default(void) {
         .icons = true,
         .clock = true,
         .powerline = true,
+        .mouse = true,
     };
 }
 
@@ -32,6 +33,7 @@ UiOptions ui_options_classic(void) {
         .icons = false,
         .clock = false,
         .powerline = false,
+        .mouse = false,
     };
 }
 

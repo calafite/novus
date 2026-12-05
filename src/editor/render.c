@@ -27,6 +27,7 @@
 #include "text/utf8.h"
 #include "ui/githead.h"
 #include "ui/icons.h"
+#include "ui/paint.h"
 #include "ui/statusline.h"
 #include "ui/tabline.h"
 #include "ui/tree_view.h"
@@ -613,6 +614,86 @@ static void status_append_diag_message(StatusLine* line, const LspDiagSet* set, 
     status_append(line, slice_take(text, eol));
 }
 
+constexpr uint32_t CRUMB_MIN_CELLS = 12;
+constexpr uint32_t CRUMB_ELLIPSIS_CELLS = 1;
+
+/*
+ * "mod > impl > fn" for the symbols around pos, cut from the left to fit budget cells: outer names
+ * go first and an ellipsis marks the cut; when even the innermost name is too long it is cut on
+ * the right instead.
+ */
+static ExecStatus breadcrumb_text(
+    Arena* frame,
+    const LspSymbols* symbols,
+    uint64_t pos,
+    uint32_t budget,
+    WidthMode wm,
+    ByteSlice* out
+) {
+    ByteSlice names[LSP_SYMBOL_CHAIN_MAX];
+    uint32_t n = lsp_symbol_chain(symbols, pos, names);
+    *out = slice_empty();
+    if (n == 0) {
+        return STATUS_OK;
+    }
+    static const char SEP[] = " > ";
+    constexpr uint32_t SEP_CELLS = 3;
+    uint32_t first = 0;
+    uint32_t used = 0;
+    for (uint32_t i = n; i > 0; i -= 1U) {
+        uint32_t add = ui_text_cols(names[i - 1U], wm) + (i < n ? SEP_CELLS : 0U);
+        uint32_t cut_marker = i > 1U ? CRUMB_ELLIPSIS_CELLS + SEP_CELLS : 0U;
+        if (used + add + cut_marker > budget && i < n) {
+            break;
+        }
+        used += add;
+        first = i - 1U;
+    }
+    uint64_t total = 0;
+    for (uint32_t i = first; i < n; i += 1U) {
+        total += names[i].len + (i > first ? 3U : 0U);
+    }
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(frame, total + 8U, 1, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint8_t* dst = raw;
+    uint64_t len = 0;
+    if (first > 0) {
+        static const uint8_t DOTS[] = { 0xE2, 0x80, 0xA6 };
+        for (uint32_t k = 0; k < 3U; k += 1U) {
+            dst[len] = DOTS[k];
+            len += 1U;
+        }
+    }
+    for (uint32_t i = first; i < n; i += 1U) {
+        if (i > first || first > 0) {
+            for (uint32_t k = 0; k < 3U; k += 1U) {
+                dst[len] = (uint8_t)SEP[k];
+                len += 1U;
+            }
+        }
+        ByteSlice name = names[i];
+        if (i + 1U == n && first + 1U == n) {
+            name = ui_text_fit(name, max_u32(budget, 1U), wm);
+        }
+        for (uint64_t k = 0; k < name.len; k += 1U) {
+            dst[len] = name.ptr[k];
+            len += 1U;
+        }
+    }
+    *out = slice_from_parts(dst, len);
+    return STATUS_OK;
+}
+
+static ByteSlice encoding_label(const Buffer* buf) {
+    if (buf->bom) {
+        return slice_from_cstr(buf->crlf ? "BOM CRLF" : "BOM");
+    }
+    return buf->crlf ? slice_from_cstr("CRLF") : slice_empty();
+}
+
 static void status_append_tail(StatusLine* line, const EditCtx* ed, uint64_t cursor_byte) {
     if (ed->ws->count > 0 || ed->ws->reg_char != 0 || ed->ws->pending != PENDING_NONE) {
         status_append_cstr(line, " | ");
@@ -620,6 +701,11 @@ static void status_append_tail(StatusLine* line, const EditCtx* ed, uint64_t cur
     }
     if (!ed->view->cfg.wrap) {
         status_append_cstr(line, " | nowrap");
+    }
+    ByteSlice encoding = encoding_label(ed->buf);
+    if (!ed->ws->options.ui.powerline && encoding.len > 0) {
+        status_append_cstr(line, " | ");
+        status_append(line, encoding);
     }
     if (editor_has_jobs(ed->ws) && view_id_eq(ed->ws->job.view, ed->view_id)) {
         status_append_cstr(line, job_label(&ed->ws->job));
@@ -749,6 +835,16 @@ static ExecStatus draw_powerline(
     ByteSlice language = slice_empty();
     bool has_language = ws_buffer_language(ws, slot, &language);
     uint64_t lines = buffer_line_count(ed->buf);
+    ByteSlice symbol = slice_empty();
+    if (slot->lsp.state == LSP_DOC_OPEN) {
+        uint32_t budget = max_u32(CRUMB_MIN_CELLS, ed->view->rect.w / 3U);
+        st = breadcrumb_text(
+            frame, &slot->lsp.symbols, cursor_byte, budget, ed->view->cfg.width_mode, &symbol
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
     StatusInfo info = {
         .mode = status_mode(ed),
         .focused = is_focused(ed),
@@ -756,9 +852,9 @@ static ExecStatus draw_powerline(
         .errors = slot->lsp.diags.counts[LSP_SEV_ERROR],
         .warnings = slot->lsp.diags.counts[LSP_SEV_WARNING],
         .path = path.len == 0 ? slice_from_cstr("[No Name]") : path,
-        .symbol = slot->lsp.state == LSP_DOC_OPEN ? lsp_symbol_at(&slot->lsp.symbols, cursor_byte)
-                                                  : slice_empty(),
+        .symbol = symbol,
         .language = has_language ? language : slice_empty(),
+        .encoding = encoding_label(ed->buf),
         .language_icon = has_language ? icon_for_language(language) : ICON_FILE_GENERIC,
         .file_icon = path.len == 0 ? ICON_FILE_GENERIC : icon_for_path(path),
         .selections = sel_set_count(&ed->view->sel),
@@ -771,10 +867,22 @@ static ExecStatus draw_powerline(
         .dirty = ws_buffer_dirty(ws, ed->view->buffer),
     };
     ViewRect rect = ed->view->rect;
-    return statusline_draw(
-        grid, u16_from_u32((uint32_t)rect.y + rect.h - 1U), rect.x, rect.w, &info, &ws->theme,
-        ws->options.ui.icons, ed->view->cfg.width_mode
+    uint16_t row = u16_from_u32((uint32_t)rect.y + rect.h - 1U);
+    StatusSpans spans = { 0 };
+    st = statusline_draw(
+        grid, row, rect.x, rect.w, &info, &ws->theme, ws->options.ui.icons,
+        ed->view->cfg.width_mode, &spans
     );
+    if (st != STATUS_OK || spans.diag_w == 0) {
+        return st;
+    }
+    ViewRect diag = {
+        .x = u16_from_u32((uint32_t)rect.x + spans.diag_x),
+        .y = row,
+        .w = spans.diag_w,
+        .h = 1,
+    };
+    return hit_map_push(&ws->mouse.hits, diag, HIT_STATUS_DIAG, ed->view_id.raw);
 }
 
 static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice text) {
@@ -1315,6 +1423,8 @@ static ByteSlice picker_title(PickerKind kind) {
         return slice_from_cstr(" Locations (");
     case PICKER_ACTIONS:
         return slice_from_cstr(" Code actions (");
+    case PICKER_KEYHELP:
+        return slice_from_cstr(" Keys (");
     }
     return slice_empty();
 }
@@ -1421,6 +1531,10 @@ static ExecStatus render_picker_compact(
             st = draw_picker_item_row(
                 grid, r, 0, ws->cols, label, query, idx == p->selected, width_mode, theme
             );
+            if (st == STATUS_OK) {
+                ViewRect cells = { .x = 0, .y = r, .w = ws->cols, .h = 1 };
+                st = hit_map_push(&ws->mouse.hits, cells, HIT_PICKER_ITEM, idx);
+            }
         } else {
             for (uint16_t c = 0U; c < ws->cols; c += 1U) {
                 st = cell_grid_put(
@@ -1563,6 +1677,15 @@ static ExecStatus render_picker_overlay(
                 width_mode,
                 theme
             );
+            if (st == STATUS_OK) {
+                ViewRect cells = {
+                    .x = u16_from_u32((uint32_t)box_x + 1U),
+                    .y = row,
+                    .w = inner_w,
+                    .h = 1,
+                };
+                st = hit_map_push(&ws->mouse.hits, cells, HIT_PICKER_ITEM, idx);
+            }
         } else {
             for (uint16_t c = 0U; c < inner_w; c += 1U) {
                 st = cell_grid_put(
@@ -1610,10 +1733,11 @@ static ExecStatus render_picker_overlay(
     assert(grid->rows == ws->rows && grid->cols == ws->cols);
     *out_cursor = (RenderCursor){ 0 };
     cell_grid_clear(grid);
+    hit_map_clear(&ws->mouse.hits);
     if (ws->rows == 0 || ws->cols == 0) {
         return STATUS_OK;
     }
-    ExecStatus tab_st = tabline_render(ws, grid, frame);
+    ExecStatus tab_st = tabline_render(ws, grid, frame, &ws->mouse.hits);
     if (tab_st != STATUS_OK) {
         return tab_st;
     }
@@ -1636,10 +1760,10 @@ static ExecStatus render_picker_overlay(
     }
     if (ws->mode == MODE_COMMAND) {
         st = render_command_bar(ws, grid, out_cursor);
-        return st == STATUS_OK ? popup_render_prompt(ws, grid) : st;
+        return st == STATUS_OK ? popup_render_prompt(ws, grid, &ws->mouse.hits) : st;
     }
     if (ws->mode == MODE_PICKER) {
         return render_picker_overlay(ws, grid, out_cursor);
     }
-    return popup_render(ws, grid, *out_cursor);
+    return popup_render(ws, grid, *out_cursor, &ws->mouse.hits);
 }

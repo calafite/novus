@@ -151,6 +151,22 @@ uint64_t layout_visual_to_byte(
     uint64_t col
 );
 
+/*
+ * Resolves a screen cell of a view drawn with layout_render_buffer_view* to a byte offset, by
+ * walking the rows from anchor exactly as the renderer does. rect is the rectangle the view was
+ * drawn into (gutter included) and the cell must lie inside it. A cell in the gutter or past the
+ * end of a line resolves to the line's start or its line break; a hint cell resolves to the byte
+ * the hint sits before; a cell below the last line resolves to the end of the buffer.
+ */
+[[nodiscard]] ExecStatus layout_hit_test(
+    const LayoutEnv* env,
+    ViewRect rect,
+    const ScrollAnchor* anchor,
+    uint16_t cell_col,
+    uint16_t cell_row,
+    uint64_t* out_byte
+);
+
 [[nodiscard]] ExecStatus layout_ensure_cursor_visible(
     const LayoutEnv* env,
     uint16_t view_rows,

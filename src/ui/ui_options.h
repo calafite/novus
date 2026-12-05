@@ -18,7 +18,8 @@ typedef enum : uint8_t {
  * existed, which the rendering tests pin so they keep checking exactly what they always did.
  * icons selects Nerd Font glyphs over ASCII fallbacks. clock shows the time in the statusline.
  * tree_width is the width asked for the file tree sidebar, tree_hidden lists dotfiles and files
- * the .gitignore files exclude, and tree_follow makes the tree reveal the focused buffer.
+ * the .gitignore files exclude, and tree_follow makes the tree reveal the focused buffer. mouse
+ * turns terminal mouse reporting on; the classic look leaves it off.
  */
 typedef struct {
     TablineMode tabline;
@@ -31,6 +32,7 @@ typedef struct {
     bool icons;
     bool clock;
     bool powerline;
+    bool mouse;
 } UiOptions;
 
 UiOptions ui_options_default(void);

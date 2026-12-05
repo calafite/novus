@@ -17,6 +17,8 @@
 [[nodiscard]] ExecStatus ex_prompt_open(Workspace* ws, PromptKind kind);
 
 /* Closes the prompt and returns to the mode it was opened from, restoring nothing else. */
+/* Opens the command prompt with text already typed and the cursor after it. */
+[[nodiscard]] ExecStatus ex_prompt_prefill(Workspace* ws, ByteSlice text);
 void ex_prompt_close(Workspace* ws);
 
 /* Closes the prompt; a search prompt first restores the selections and scroll it replaced. */
@@ -33,3 +35,14 @@ void ex_prompt_close(Workspace* ws);
  * The candidates are ws->prompt.cands; match_idx is highlighted while ws->prompt.completing.
  */
 bool ex_prompt_popup_visible(const Workspace* ws);
+
+/*
+ * A click on candidate index of the command prompt's popup: highlights it, and with accept
+ * fills it into the prompt like Enter on a highlighted candidate.
+ */
+[[nodiscard]] ExecStatus ex_prompt_click_candidate(
+    Workspace* ws,
+    Arena* frame,
+    uint32_t index,
+    bool accept
+);

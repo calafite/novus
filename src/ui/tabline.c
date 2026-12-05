@@ -19,6 +19,7 @@ constexpr uint16_t TAB_GAP = 1;
 constexpr uint16_t TAB_MIN_VISIBLE = 4;
 
 typedef struct {
+    BufferId id;
     ByteSlice name;
     uint32_t name_cols;
     IconId file_icon;
@@ -44,6 +45,7 @@ static TabInfo tab_info(const Workspace* ws, BufferId id) {
     WidthMode wm = ws->options.layout.width_mode;
     ByteSlice path = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
     TabInfo info = {
+        .id = id,
         .name = path.len == 0 ? slice_from_cstr("[No Name]") : base_name(path),
         .file_icon = path.len == 0 ? ICON_FILE_GENERIC : icon_for_path(path),
         .dirty = ws_buffer_dirty(ws, id),
@@ -140,7 +142,33 @@ static ExecStatus draw_tab(UiRow* row, const Workspace* ws, const TabInfo* info)
     return st;
 }
 
-[[nodiscard]] ExecStatus tabline_render(const Workspace* ws, CellGrid* grid, Arena* frame) {
+static ExecStatus record_tab_hits(
+    const Workspace* ws,
+    HitMap* hits,
+    const TabInfo* info,
+    uint32_t x,
+    uint32_t need,
+    uint32_t shown
+) {
+    ViewRect tab = { .x = u16_from_u32(x), .y = 0, .w = u16_from_u32(shown), .h = 1 };
+    ExecStatus st = hit_map_push(hits, tab, HIT_TAB, info->id.raw);
+    uint32_t close_w = icon_cells(ICON_CLOSE, ws->options.ui.icons);
+    uint32_t close_at = x + need - 1U - close_w;
+    if (st == STATUS_OK && need >= close_w + 2U && close_at + close_w + 1U <= x + shown) {
+        ViewRect close = {
+            .x = u16_from_u32(close_at), .y = 0, .w = u16_from_u32(close_w + 1U), .h = 1,
+        };
+        st = hit_map_push(hits, close, HIT_TAB_CLOSE, info->id.raw);
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus tabline_render(
+    const Workspace* ws,
+    CellGrid* grid,
+    Arena* frame,
+    HitMap* hits
+) {
     assert(ws != nullptr);
     assert(grid != nullptr);
     if (ws->top_rows == 0 || ws->cols == 0) {
@@ -198,6 +226,10 @@ static ExecStatus draw_tab(UiRow* row, const Workspace* ws, const TabInfo* info)
             ws->options.layout.width_mode, nerd
         );
         st = draw_tab(&span, ws, &tabs[i]);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        st = record_tab_hits(ws, hits, &tabs[i], x, need, min_u32(need, room));
         if (st != STATUS_OK) {
             return st;
         }

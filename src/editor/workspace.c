@@ -685,7 +685,8 @@ bool ws_buffer_dirty(const Workspace* ws, BufferId id) {
     if (slot->group_open && change_set_count(&slot->buf.open_changes) > 0) {
         return true;
     }
-    return !undo_id_eq(slot->buf.undo.current, slot->buf.saved_undo_id);
+    return slot->buf.format_dirty
+        || !undo_id_eq(slot->buf.undo.current, slot->buf.saved_undo_id);
 }
 
 bool ws_focused_dirty(const Workspace* ws) {
@@ -1464,6 +1465,7 @@ void ws_destroy(Workspace* ws) {
     change_set_destroy(&ws->changes);
     picker_destroy(&ws->picker);
     tree_state_destroy(&ws->tree);
+    mouse_state_destroy(&ws->mouse);
     heap_buf_destroy(&ws->job.search.hits);
     sel_set_destroy(&ws->job.structural.src);
     heap_buf_destroy(&ws->job.structural.hits);
@@ -1580,6 +1582,7 @@ WsOptions ws_options_default(void) {
     ws->syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
     picker_init(&ws->picker);
     tree_state_init(&ws->tree);
+    mouse_state_init(&ws->mouse);
     change_set_init(&ws->changes);
     ws->options = ws_options_default();
     ws->clock_minute = -1;

@@ -390,6 +390,34 @@ static ExecStatus activate(Workspace* ws, Arena* scratch, bool enter) {
     return STATUS_OK;
 }
 
+[[nodiscard]] ExecStatus tree_click(Workspace* ws, Arena* scratch, uint32_t index) {
+    assert(ws != nullptr);
+    FileTree* tree = &ws->tree.model;
+    if (index >= ftree_count(tree)) {
+        return STATUS_OK;
+    }
+    ws->tree.focused = true;
+    ws->tree.pending = TREE_PENDING_NONE;
+    ws->tree.count = 0;
+    tree->selected = index;
+    return activate(ws, scratch, true);
+}
+
+void tree_scroll_rows(Workspace* ws, int32_t rows) {
+    assert(ws != nullptr);
+    FileTree* tree = &ws->tree.model;
+    uint32_t count = ftree_count(tree);
+    uint32_t visible = tree_list_rows(ws);
+    uint32_t max_top = count > visible ? count - visible : 0U;
+    int64_t top = (int64_t)tree->scroll_top + rows;
+    top = top < 0 ? 0 : top;
+    tree->scroll_top = min_u32(u32_from_u64((uint64_t)top), max_top);
+    if (visible > 0 && count > 0) {
+        tree->selected = max_u32(tree->selected, tree->scroll_top);
+        tree->selected = min_u32(tree->selected, tree->scroll_top + visible - 1U);
+    }
+}
+
 static void go_left(Workspace* ws) {
     FileTree* tree = &ws->tree.model;
     if (ftree_count(tree) == 0) {

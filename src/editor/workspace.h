@@ -15,6 +15,7 @@
 #include "editor/comp_types.h"
 #include "editor/jump.h"
 #include "editor/keymap.h"
+#include "editor/mouse.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
@@ -489,6 +490,7 @@ typedef struct Workspace {
     FilterBatch filter;
     PickerState picker;
     TreeState tree;
+    MouseState mouse;
     EditorMode mode;
     PendingKind pending;
     RegId reg;

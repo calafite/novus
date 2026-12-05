@@ -36,6 +36,14 @@ EditCtx editor_focus(Workspace* ws);
     Arena* frame
 );
 
+/* Runs one action as if its key had been pressed; a `:` binding passes its command text. */
+[[nodiscard]] ExecStatus editor_run_action(
+    Workspace* ws,
+    Arena* frame,
+    Action action,
+    ByteSlice command
+);
+
 [[nodiscard]] ExecStatus editor_tick(Workspace* ws, uint64_t now_ns);
 
 /* Milliseconds until editor_tick would commit, or -1 when no group is open. */

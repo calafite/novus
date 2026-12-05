@@ -233,3 +233,49 @@ ByteSlice lsp_symbol_at(const LspSymbols* symbols, uint64_t pos) {
     }
     return slice_from_parts(symbols->names.data + best->name_off, best->name_len);
 }
+
+static bool symbol_outer(const LspSymbol* a, const LspSymbol* b) {
+    return (a->end - a->start) > (b->end - b->start);
+}
+
+uint32_t lsp_symbol_chain(
+    const LspSymbols* symbols,
+    uint64_t pos,
+    ByteSlice out_names[static LSP_SYMBOL_CHAIN_MAX]
+) {
+    assert(symbols != nullptr);
+    const LspSymbol* items = (const LspSymbol*)symbols->items.data;
+    uint64_t count = lsp_symbols_count(symbols);
+    const LspSymbol* chain[LSP_SYMBOL_CHAIN_MAX];
+    uint32_t n = 0;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        const LspSymbol* sym = &items[i];
+        if (sym->start > pos || pos >= sym->end) {
+            continue;
+        }
+        uint32_t at = n;
+        while (at > 0 && symbol_outer(sym, chain[at - 1U])) {
+            at -= 1U;
+        }
+        if (n == LSP_SYMBOL_CHAIN_MAX) {
+            if (at == 0) {
+                continue;
+            }
+            for (uint32_t k = 1; k < at; k += 1U) {
+                chain[k - 1U] = chain[k];
+            }
+            at -= 1U;
+            chain[at] = sym;
+            continue;
+        }
+        for (uint32_t k = n; k > at; k -= 1U) {
+            chain[k] = chain[k - 1U];
+        }
+        chain[at] = sym;
+        n += 1U;
+    }
+    for (uint32_t k = 0; k < n; k += 1U) {
+        out_names[k] = slice_from_parts(symbols->names.data + chain[k]->name_off, chain[k]->name_len);
+    }
+    return n;
+}

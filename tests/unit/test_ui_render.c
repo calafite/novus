@@ -311,6 +311,7 @@ static void test_statusline_segment_drop_order(void) {
         .path = slice_from_cstr("src/main.rs"),
         .symbol = slice_from_cstr("main"),
         .language = slice_from_cstr("rust"),
+        .encoding = slice_from_cstr("BOM CRLF"),
         .language_icon = ICON_FILE_RUST,
         .file_icon = ICON_FILE_RUST,
         .selections = 1,
