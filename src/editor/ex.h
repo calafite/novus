@@ -26,3 +26,10 @@ void ex_prompt_close(Workspace* ws);
     Arena* frame,
     const InputEvent* ev
 );
+
+/*
+ * True while the command prompt shows its completion popup: auto_completion is on, candidates
+ * exist for the token at the cursor, and Esc has not hidden them since the text last changed.
+ * The candidates are ws->prompt.cands; match_idx is highlighted while ws->prompt.completing.
+ */
+bool ex_prompt_popup_visible(const Workspace* ws);

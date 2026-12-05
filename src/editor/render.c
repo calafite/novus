@@ -1635,7 +1635,8 @@ static ExecStatus render_picker_overlay(
         out_cursor->visible = false;
     }
     if (ws->mode == MODE_COMMAND) {
-        return render_command_bar(ws, grid, out_cursor);
+        st = render_command_bar(ws, grid, out_cursor);
+        return st == STATUS_OK ? popup_render_prompt(ws, grid) : st;
     }
     if (ws->mode == MODE_PICKER) {
         return render_picker_overlay(ws, grid, out_cursor);

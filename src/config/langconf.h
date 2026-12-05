@@ -16,6 +16,7 @@ constexpr uint32_t LANGCONF_TAB_WIDTH_MIN = 1;
 constexpr uint32_t LANGCONF_TAB_WIDTH_MAX = 32;
 constexpr uint32_t LANGCONF_LIST_MAX = 32;
 constexpr uint32_t LANGCONF_COMMAND_MAX = 4096;
+constexpr uint32_t LANGCONF_PAIRS_MAX = 16;
 
 /*
  * The indentation a language asks for. unit is the text of one indent level; expandtab says
@@ -31,6 +32,18 @@ typedef struct {
 } LangIndent;
 
 /*
+ * The auto-pairs a language asks for, as ASCII openers with their closers. set is false when
+ * the language does not list pairs, in which case the defaults apply. An opener equal to its
+ * closer is a quote.
+ */
+typedef struct {
+    bool set;
+    uint8_t count;
+    uint8_t open[LANGCONF_PAIRS_MAX];
+    uint8_t close[LANGCONF_PAIRS_MAX];
+} LangPairs;
+
+/*
  * Everything languages.toml says about one language besides detection, grammar and server
  * wiring, which live in the grammar and language server registries. formatter is the shell
  * command line (already quoted) the formatter runs as, empty when there is none.
@@ -41,6 +54,7 @@ typedef struct {
     uint8_t comment_len;
     uint8_t comment[LANGCONF_COMMENT_MAX];
     LangIndent indent;
+    LangPairs pairs;
     bool format_on_save;
     bool prefer_formatter;
     HeapBuf formatter;
@@ -104,6 +118,9 @@ const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
 );
 
 ByteSlice langconf_errors(const LangConf* conf);
+
+/* Appends a pair; false when it is not two ASCII graphic bytes or the list is full. */
+bool langconf_pairs_add(LangPairs* pairs, uint8_t open, uint8_t close);
 
 /* Builds an indentation from a tab width and a unit of spaces or one tab; false when invalid. */
 bool langconf_indent_make(LangIndent* out, uint32_t tab_width, ByteSlice unit);

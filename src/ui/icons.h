@@ -46,6 +46,16 @@ typedef enum : uint8_t {
     ICON_GUIDE,
     ICON_FOLDER_CLOSED,
     ICON_FOLDER_OPEN,
+    ICON_COMP_TEXT,
+    ICON_COMP_FUNCTION,
+    ICON_COMP_VARIABLE,
+    ICON_COMP_FIELD,
+    ICON_COMP_CLASS,
+    ICON_COMP_MODULE,
+    ICON_COMP_KEYWORD,
+    ICON_COMP_CONSTANT,
+    ICON_SCROLL_TRACK,
+    ICON_SCROLL_THUMB,
 } IconId;
 
 ByteSlice icon_text(IconId id, bool nerd);

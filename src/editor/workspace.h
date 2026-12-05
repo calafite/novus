@@ -12,12 +12,14 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/comp_types.h"
 #include "editor/jump.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
 #include "editor/tree.h"
+#include "editor/words.h"
 #include "grammar/grammar.h"
 #include "grammar/parse.h"
 #include "lsp/lsp.h"
@@ -120,7 +122,8 @@ static inline bool split_id_is_null(SplitId id) {
  * buffer whose language is a user grammar; such a buffer keeps its lexer cache at LEXER_PLAIN
  * and is highlighted from the tree instead. lsp is the buffer's language server state. indent is
  * what the buffer's language asks for (see LangIndent) and overrides the global tabstop and
- * expandtab for this buffer. git is the repository HEAD read for the statusline; it is stale
+ * expandtab for this buffer. pairs is its language's auto-pair list (see LangPairs) and words the
+ * index of its words that completion draws on. git is the repository HEAD read for the statusline; it is stale
  * (git_fresh false) after the buffer gained focus, was saved or reloaded, and the renderer reads
  * it again then.
  */
@@ -131,6 +134,8 @@ typedef struct {
     GrammarParse gparse;
     LspDoc lsp;
     LangIndent indent;
+    LangPairs pairs;
+    WordIndex words;
     GitHead git;
     bool git_fresh;
     bool syntax_overridden;
@@ -188,7 +193,11 @@ typedef struct {
     UiOptions ui;
     uint32_t undo_limit;
     uint32_t filter_jobs;
+    uint32_t completion_delay_ms;
+    uint32_t completion_min_chars;
     bool expandtab;
+    bool auto_pairs;
+    bool auto_completion;
     bool width_mode_overridden;
 } WsOptions;
 
@@ -245,7 +254,10 @@ static inline bool prompt_kind_is_text(PromptKind kind) {
  * PROMPT_COMMAND is a pattern prompt and keeps the state a cancel must restore:
  * the selections and scroll anchor of the view the prompt was opened from, and the mode to
  * return to. edit_gen counts text mutations so the operation can re-run only when the pattern
- * changed.
+ * changed. The command prompt's completion popup lists cands, cand_count entries, each a uint32_t
+ * length followed by that many bytes, for the token of text that starts at cand_token; match_idx marks the
+ * highlighted one while completing, filled says its text is already in the prompt, and
+ * popup_hidden is an Esc that hid the popup until the text changes.
  */
 typedef struct {
     HeapBuf text;
@@ -257,6 +269,11 @@ typedef struct {
     EditorMode return_mode;
     uint32_t count;
     uint32_t edit_gen;
+    HeapBuf cands;
+    uint32_t cand_count;
+    uint32_t cand_token;
+    bool popup_hidden;
+    bool filled;
     SelectionSet orig_sel;
     ScrollAnchor orig_anchor;
 } CommandPrompt;
@@ -442,6 +459,8 @@ typedef struct {
  * none); both exist so tests can make slice boundaries deterministic. The same holds for
  * syntax_step_lines, the cap on lines one re-lex step lexes anew, and syntax_render_ns, the time
  * the render of one view may spend catching its lexer cache up (UINT64_MAX for none).
+ * insert_from_select says the Insert session began in Select mode, so its selections are ranges
+ * the user chose and an opener typed over them surrounds them.
  */
 typedef struct Workspace {
     SlabPool buffers;
@@ -455,6 +474,7 @@ typedef struct Workspace {
     GrammarRegistry grammars;
     Lsp lsp;
     LspUi lspui;
+    CompState comp;
     LangConf langconf;
     FormatSave fmtsave;
     JumpList jumps;
@@ -488,6 +508,7 @@ typedef struct Workspace {
     uint16_t message_len;
     uint8_t pending_len;
     uint8_t reg_char;
+    bool insert_from_select;
     bool quit_armed;
     bool save_armed;
     bool quit_requested;

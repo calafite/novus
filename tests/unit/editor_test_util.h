@@ -60,6 +60,8 @@ static inline void fx_pin_classic_look(Workspace* ws) {
     ws->options.ui = ui_options_classic();
     ws->options.layout.relative_line_numbers = false;
     ws->theme = theme_terminal();
+    ws->options.auto_pairs = false;
+    ws->options.auto_completion = false;
     ws_relayout(ws);
 }
 

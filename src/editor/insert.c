@@ -5,9 +5,10 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/autopair.h"
+#include "editor/complete.h"
 #include "editor/edit_ops.h"
 #include "editor/editor.h"
-#include "lsp/ui.h"
 #include "selection/edit.h"
 #include "selection/motion.h"
 #include "selection/scan.h"
@@ -124,6 +125,7 @@ static ExecStatus open_lines(EditCtx* ed, bool below, Arena* frame) {
 
 [[nodiscard]] ExecStatus ins_enter(EditCtx* ed, InsertEntry entry, Arena* frame) {
     assert(!ed->slot->group_open);
+    bool from_select = ed->ws->mode == MODE_SELECT;
     ExecStatus st = ed_group_begin(ed);
     if (st != STATUS_OK) {
         return st;
@@ -146,6 +148,7 @@ static ExecStatus open_lines(EditCtx* ed, bool below, Arena* frame) {
         return st;
     }
     ed->ws->mode = MODE_INSERT;
+    ed->ws->insert_from_select = from_select;
     return ed_reset_goals(ed);
 }
 
@@ -235,7 +238,9 @@ static ExecStatus ensure_open_group(EditCtx* ed) {
     ExecStatus st = STATUS_OK;
     for (uint64_t i = 0; i < count && st == STATUS_OK; i += 1U) {
         uint64_t head = items[i].head;
-        if (backward && head > 0) {
+        if (backward && head > 0 && head < total && autopair_enclosed(ed, head)) {
+            st = sel_set_push(&doomed, sel_from_range(head - 1U, head + 1U, true));
+        } else if (backward && head > 0) {
             st = sel_set_push(&doomed, sel_from_range(scan_prev_boundary(&scan, head), head, true));
         } else if (!backward && head < total) {
             st = sel_set_push(&doomed, sel_from_range(head, scan_next_boundary(&scan, head), true));
@@ -359,7 +364,8 @@ static ExecStatus move_to_line_end(EditCtx* ed) {
         return st;
     }
     ed->ws->mode = MODE_NORMAL;
-    lsp_ui_close_all(&ed->ws->lspui);
+    ed->ws->insert_from_select = false;
+    comp_close_popups(ed->ws);
     st = ins_commit(ed);
     if (st != STATUS_OK) {
         return st;

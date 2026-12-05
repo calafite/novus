@@ -6,11 +6,11 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/complete.h"
 #include "editor/ex.h"
 #include "editor/msgbuf.h"
 #include "editor/picker.h"
 #include "editor/textedit.h"
+#include "editor/words.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
 #include "lsp/feature_internal.h"
@@ -524,10 +524,10 @@ void lfeat_on_rename(
     uint64_t at = ctx.head - from;
     uint64_t lo = at;
     uint64_t hi = at;
-    while (lo > 0 && comp_is_word_byte(bytes[lo - 1U])) {
+    while (lo > 0 && word_is_byte(bytes[lo - 1U])) {
         lo -= 1U;
     }
-    while (hi < to - from && comp_is_word_byte(bytes[hi])) {
+    while (hi < to - from && word_is_byte(bytes[hi])) {
         hi += 1U;
     }
     st = ex_prompt_open(ws, PROMPT_RENAME);

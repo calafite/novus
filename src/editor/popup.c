@@ -3,11 +3,14 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/comp_types.h"
 #include "editor/complete.h"
 #include "editor/editor.h"
+#include "editor/ex.h"
 #include "editor/keymap.h"
 #include "editor/workspace.h"
 #include "lsp/ui.h"
+#include "ui/icons.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/layout.h"
@@ -22,8 +25,17 @@ constexpr uint32_t HOVER_ROWS_MAX = 12;
 constexpr uint32_t HOVER_COLS_MAX = 80;
 constexpr uint32_t COMP_COLS_MAX = 60;
 constexpr uint32_t COMP_LABEL_COLS_MAX = 36;
+constexpr uint32_t PROMPT_POPUP_COLS_MIN = 16;
 
-static const uint8_t KIND_GLYPHS[] = "?tmfcfvciMpuvekscFrdeCSeoT";
+static const IconId KIND_ICONS[] = {
+    ICON_COMP_TEXT,     ICON_COMP_TEXT,     ICON_COMP_FUNCTION, ICON_COMP_FUNCTION,
+    ICON_COMP_FUNCTION, ICON_COMP_FIELD,    ICON_COMP_VARIABLE, ICON_COMP_CLASS,
+    ICON_COMP_CLASS,    ICON_COMP_MODULE,   ICON_COMP_FIELD,    ICON_COMP_CONSTANT,
+    ICON_COMP_VARIABLE, ICON_COMP_CLASS,    ICON_COMP_KEYWORD,  ICON_COMP_KEYWORD,
+    ICON_COMP_TEXT,     ICON_FILE_GENERIC,  ICON_COMP_TEXT,     ICON_FOLDER_CLOSED,
+    ICON_COMP_CONSTANT, ICON_COMP_CONSTANT, ICON_COMP_CLASS,    ICON_COMP_FUNCTION,
+    ICON_COMP_KEYWORD,  ICON_COMP_CLASS,
+};
 
 static uint32_t line_count(const HeapBuf* text) {
     uint32_t lines = 1;
@@ -70,14 +82,14 @@ static bool completion_key(EditCtx* ed, const KeyChord* chord, ExecStatus* st) {
     Workspace* ws = ed->ws;
     *st = STATUS_OK;
     if (chord->code == KEY_ESC) {
-        lsp_ui_close_completion(&ws->lspui);
+        comp_close(ws);
     } else if (is_ctrl(chord, 'n') || is_plain(chord, KEY_DOWN)) {
         comp_move(ws, true);
     } else if (is_ctrl(chord, 'p') || is_plain(chord, KEY_UP)) {
         comp_move(ws, false);
     } else if (is_plain(chord, KEY_TAB) || is_plain(chord, KEY_ENTER)) {
-        if (lsp_comp_match_count(&ws->lspui.comp) == 0) {
-            lsp_ui_close_completion(&ws->lspui);
+        if (comp_match_count(&ws->comp) == 0) {
+            comp_close(ws);
             return false;
         }
         *st = comp_accept(ws);
@@ -93,7 +105,7 @@ bool popup_key(EditCtx* ed, const KeyChord* chord, ExecStatus* st) {
     if (ws->lspui.hover.open && hover_key(ws, chord)) {
         return true;
     }
-    if (ws->mode == MODE_INSERT && ws->lspui.comp.open) {
+    if (ws->mode == MODE_INSERT && ws->comp.open) {
         return completion_key(ed, chord, st);
     }
     return false;
@@ -244,52 +256,149 @@ static ExecStatus render_hover(const Workspace* ws, const Pen* pen, RenderCursor
     return st;
 }
 
-static ExecStatus render_completion(const Workspace* ws, const Pen* pen, RenderCursor cursor) {
-    const LspCompletion* comp = &ws->lspui.comp;
-    uint64_t total = lsp_comp_match_count(comp);
-    uint32_t rows = u32_from_u64(min_u64(total, LSP_COMPLETION_ROWS));
-    uint16_t top = 0;
-    if (rows == 0 || !place_rows(pen->grid, cursor.row, rows, &top)) {
+typedef struct {
+    ByteSlice label;
+    ByteSlice detail;
+    IconId icon;
+} PopupRow;
+
+typedef struct {
+    uint16_t top;
+    uint16_t left;
+    uint32_t width;
+    uint32_t total;
+    uint32_t scroll;
+    uint32_t selected;
+    bool nerd;
+} PopupBox;
+
+static ExecStatus put_icon(const Pen* pen, uint16_t row, uint16_t col, IconId icon, bool nerd) {
+    ByteSlice text = icon_text(icon, nerd);
+    if (nerd) {
+        return cell_grid_put(pen->grid, row, col, text, 1, pen->fg, pen->bg, 0);
+    }
+    ExecStatus st = STATUS_OK;
+    (void)put_text(pen, row, col, 2, text, pen->fg, 0, &st);
+    return st;
+}
+
+static ExecStatus draw_scrollbar(
+    const Workspace* ws,
+    const Pen* pen,
+    const PopupBox* box,
+    uint32_t rows
+) {
+    if (box->total <= rows) {
         return STATUS_OK;
     }
-    uint32_t width = min_u32(COMP_COLS_MAX, pen->grid->cols);
-    uint16_t left = place_col(pen->grid, cursor.col, width);
-    const LspCompItem* items = lsp_comp_items(comp);
-    const LspCompMatch* matches = lsp_comp_matches(comp);
+    uint32_t thumb = max_u32(1U, rows * rows / box->total);
+    uint32_t span = rows - thumb;
+    uint32_t last_scroll = box->total - rows;
+    uint32_t thumb_top = span == 0 ? 0U : (uint32_t)((uint64_t)box->scroll * span / last_scroll);
+    uint16_t col = u16_from_u32((uint32_t)box->left + box->width - 1U);
     ExecStatus st = STATUS_OK;
     for (uint32_t r = 0; st == STATUS_OK && r < rows; r += 1U) {
-        uint32_t idx = comp->scroll + r;
-        if (idx >= total) {
-            break;
-        }
-        const LspCompItem* item = &items[matches[idx].item];
-        bool selected = idx == comp->selected;
-        Pen row_pen = *pen;
-        CellColor fg = selected ? ws->theme.picker_sel_fg : ws->theme.picker_fg;
-        row_pen.fg = fg;
-        row_pen.bg = selected ? ws->theme.picker_sel_bg : ws->theme.picker_bg;
-        uint16_t row = u16_from_u32((uint32_t)top + r);
-        st = fill_row(&row_pen, row, left, width);
-        if (st != STATUS_OK) {
-            break;
-        }
-        uint8_t glyph = item->kind < sizeof(KIND_GLYPHS) - 1U ? KIND_GLYPHS[item->kind] : '?';
-        uint8_t glyph_text[1] = { glyph };
-        (void)put_text(&row_pen, row, left, 1, slice_from_parts(glyph_text, 1), fg, 0, &st);
-        uint32_t used = put_text(
-            &row_pen, row, u16_from_u32((uint32_t)left + 2U),
-            min_u32(COMP_LABEL_COLS_MAX, width - 2U),
-            lsp_comp_string(comp, item->label_off, item->label_len), fg, 0, &st
+        bool on_thumb = r >= thumb_top && r < thumb_top + thumb;
+        Pen cell = *pen;
+        cell.fg = on_thumb ? ws->theme.picker_match_fg : ws->theme.picker_border_fg;
+        ByteSlice glyph = icon_text(on_thumb ? ICON_SCROLL_THUMB : ICON_SCROLL_TRACK, box->nerd);
+        st = cell_grid_put(
+            pen->grid, u16_from_u32((uint32_t)box->top + r), col, glyph, 1, cell.fg, cell.bg, 0
         );
-        if (st == STATUS_OK && item->detail_len > 0 && used + 4U < width) {
-            uint32_t at = 2U + used + 1U;
+    }
+    return st;
+}
+
+static ExecStatus draw_rows(
+    const Workspace* ws,
+    const Pen* pen,
+    const PopupBox* box,
+    const PopupRow* rows,
+    uint32_t count
+) {
+    bool bar = box->total > count;
+    uint32_t inner = box->width - 3U - (bar ? 1U : 0U);
+    ExecStatus st = STATUS_OK;
+    for (uint32_t r = 0; st == STATUS_OK && r < count; r += 1U) {
+        bool selected = box->scroll + r == box->selected;
+        Pen row_pen = *pen;
+        row_pen.fg = selected ? ws->theme.picker_sel_fg : ws->theme.picker_fg;
+        row_pen.bg = selected ? ws->theme.picker_sel_bg : ws->theme.picker_bg;
+        uint16_t row = u16_from_u32((uint32_t)box->top + r);
+        st = fill_row(&row_pen, row, box->left, box->width);
+        if (st == STATUS_OK) {
+            st = put_icon(&row_pen, row, u16_from_u32((uint32_t)box->left + 1U), rows[r].icon,
+                          box->nerd);
+        }
+        uint32_t used = 0;
+        if (st == STATUS_OK) {
+            used = put_text(
+                &row_pen, row, u16_from_u32((uint32_t)box->left + 3U),
+                min_u32(COMP_LABEL_COLS_MAX, inner), rows[r].label, row_pen.fg, 0, &st
+            );
+        }
+        if (st == STATUS_OK && rows[r].detail.len > 0 && used + 4U < inner) {
+            uint32_t at = 3U + used + 1U;
             (void)put_text(
-                &row_pen, row, u16_from_u32((uint32_t)left + at), width - at,
-                lsp_comp_string(comp, item->detail_off, item->detail_len), fg, CELL_ATTR_DIM, &st
+                &row_pen, row, u16_from_u32((uint32_t)box->left + at), inner - used - 1U,
+                rows[r].detail, row_pen.fg, CELL_ATTR_DIM, &st
             );
         }
     }
-    return st;
+    return st == STATUS_OK ? draw_scrollbar(ws, pen, box, count) : st;
+}
+
+static IconId item_icon(const CompState* comp, const CompItem* item, bool nerd) {
+    switch (item->source) {
+    case COMP_SRC_WORD:
+        return ICON_COMP_TEXT;
+    case COMP_SRC_PATH:
+        if ((item->flags & COMP_FLAG_DIR) != 0) {
+            return ICON_FOLDER_CLOSED;
+        }
+        return nerd ? icon_for_path(comp_string(comp, item->filter_off, item->filter_len))
+                    : ICON_FILE_GENERIC;
+    case COMP_SRC_LSP:
+        return item->kind < sizeof(KIND_ICONS) / sizeof(KIND_ICONS[0]) ? KIND_ICONS[item->kind]
+                                                                       : ICON_COMP_TEXT;
+    }
+    return ICON_COMP_TEXT;
+}
+
+static ExecStatus render_completion(const Workspace* ws, const Pen* pen, RenderCursor cursor) {
+    const CompState* comp = &ws->comp;
+    uint64_t total = comp_match_count(comp);
+    uint32_t count = u32_from_u64(min_u64(total, COMP_ROWS));
+    uint16_t top = 0;
+    if (count == 0 || !place_rows(pen->grid, cursor.row, count, &top)) {
+        return STATUS_OK;
+    }
+    uint32_t width = min_u32(COMP_COLS_MAX, pen->grid->cols);
+    if (width < 8U) {
+        return STATUS_OK;
+    }
+    bool nerd = ws->options.ui.icons;
+    PopupBox box = {
+        .top = top,
+        .left = place_col(pen->grid, cursor.col, width),
+        .width = width,
+        .total = u32_from_u64(total),
+        .scroll = comp->scroll,
+        .selected = comp->selected,
+        .nerd = nerd,
+    };
+    PopupRow rows[COMP_ROWS];
+    const CompItem* items = comp_items(comp);
+    const CompMatch* matches = comp_matches(comp);
+    for (uint32_t r = 0; r < count; r += 1U) {
+        const CompItem* item = &items[matches[comp->scroll + r].item];
+        rows[r] = (PopupRow){
+            .label = comp_string(comp, item->label_off, item->label_len),
+            .detail = comp_string(comp, item->detail_off, item->detail_len),
+            .icon = item_icon(comp, item, nerd),
+        };
+    }
+    return draw_rows(ws, pen, &box, rows, count);
 }
 
 static ExecStatus render_signature(const Workspace* ws, const Pen* pen, RenderCursor cursor) {
@@ -322,6 +431,82 @@ static ExecStatus render_signature(const Workspace* ws, const Pen* pen, RenderCu
     return st;
 }
 
+static ByteSlice prompt_candidate(const HeapBuf* cands, uint32_t index) {
+    uint64_t off = 0;
+    for (uint32_t i = 0;; i += 1U) {
+        uint32_t len = 0;
+        core_memcpy(&len, cands->data + off, (uint64_t)sizeof(len));
+        off += sizeof(len);
+        if (i == index) {
+            return slice_from_parts(cands->data + off, len);
+        }
+        off += len;
+    }
+}
+
+static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
+    if (command) {
+        return ICON_COMP_FUNCTION;
+    }
+    if (text.len > 0 && text.ptr[text.len - 1U] == '/') {
+        return ICON_FOLDER_CLOSED;
+    }
+    uint64_t dot = 0;
+    bool has_dot = slice_find_byte(text, '.', &dot) && dot > 0;
+    bool has_slash = slice_find_byte(text, '/', &dot);
+    if (has_dot || has_slash) {
+        return nerd ? icon_for_path(text) : ICON_FILE_GENERIC;
+    }
+    return ICON_COMP_TEXT;
+}
+
+[[nodiscard]] ExecStatus popup_render_prompt(const Workspace* ws, CellGrid* grid) {
+    if (!ex_prompt_popup_visible(ws) || grid->rows < 2U) {
+        return STATUS_OK;
+    }
+    uint32_t total = ws->prompt.cand_count;
+    uint32_t prompt_row = (uint32_t)grid->rows - 1U;
+    uint32_t count = min_u32(min_u32(total, COMP_ROWS), prompt_row);
+    uint32_t selected = ws->prompt.completing ? ws->prompt.match_idx : UINT32_MAX;
+    uint32_t scroll = selected != UINT32_MAX && selected >= count ? selected + 1U - count : 0U;
+    Pen pen = {
+        .grid = grid,
+        .fg = ws->theme.picker_fg,
+        .bg = ws->theme.picker_bg,
+        .width_mode = ws_focused_view_const(ws)->cfg.width_mode,
+    };
+    bool nerd = ws->options.ui.icons;
+    ByteSlice typed = slice_from_parts(ws->prompt.text.data, ws->prompt.cand_token);
+    bool command = true;
+    for (uint64_t i = 0; i < typed.len; i += 1U) {
+        command = command && (typed.ptr[i] == ' ' || typed.ptr[i] == '\t' || typed.ptr[i] == ':');
+    }
+    PopupRow rows[COMP_ROWS];
+    uint32_t widest = 0;
+    for (uint32_t r = 0; r < count; r += 1U) {
+        ByteSlice text = prompt_candidate(&ws->prompt.cands, scroll + r);
+        rows[r] = (PopupRow){ .label = text, .icon = prompt_icon(text, command, nerd) };
+        widest = max_u32(widest, text_cols(&pen, text));
+    }
+    bool bar = total > count;
+    uint32_t width = widest + 4U + (bar ? 1U : 0U);
+    width = min_u32(max_u32(width, PROMPT_POPUP_COLS_MIN), min_u32(COMP_COLS_MAX, grid->cols));
+    if (width < 8U) {
+        return STATUS_OK;
+    }
+    PopupBox box = {
+        .top = u16_from_u32(prompt_row - count),
+        .left = place_col(grid, u16_from_u32(min_u32(1U + ws->prompt.cand_token, UINT16_MAX)),
+                          width),
+        .width = width,
+        .total = total,
+        .scroll = scroll,
+        .selected = selected,
+        .nerd = nerd,
+    };
+    return draw_rows(ws, &pen, &box, rows, count);
+}
+
 [[nodiscard]] ExecStatus popup_render(const Workspace* ws, CellGrid* grid, RenderCursor cursor) {
     if (!cursor.visible || ws->mode == MODE_PICKER || ws->mode == MODE_COMMAND) {
         return STATUS_OK;
@@ -337,7 +522,7 @@ static ExecStatus render_signature(const Workspace* ws, const Pen* pen, RenderCu
     if (ws->lspui.sig.open && ws->mode == MODE_INSERT) {
         st = render_signature(ws, &pen, cursor);
     }
-    if (st == STATUS_OK && ws->lspui.comp.open && ws->mode == MODE_INSERT) {
+    if (st == STATUS_OK && ws->comp.open && ws->mode == MODE_INSERT) {
         st = render_completion(ws, &pen, cursor);
     }
     if (st == STATUS_OK && ws->lspui.hover.open) {

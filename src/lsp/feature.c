@@ -7,6 +7,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/complete.h"
 #include "editor/msgbuf.h"
 #include "editor/workspace.h"
 #include "lsp/feature_internal.h"
@@ -303,7 +304,7 @@ void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
             slots[i]->id = 0;
         }
     }
-    lsp_ui_close_completion(ui);
+    comp_close(ws);
     lsp_ui_close_signature(ui);
     const FormatSave* save = &ws->fmtsave;
     BufferId waiting = { .raw = save->buffer };

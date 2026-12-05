@@ -105,13 +105,19 @@ constexpr uint32_t COMMAND_NAME_COUNT =
     (uint32_t)(sizeof(COMMAND_NAMES) / sizeof(COMMAND_NAMES[0]));
 
 static const char* const SET_OPTIONS[] = {
+    "auto_completion",
+    "auto_pairs",
     "clock",
+    "completion_delay",
+    "completion_min_chars",
     "cursorline",
     "expandtab",
     "filter_jobs",
     "icons",
     "indent_guides",
     "inlay_hints",
+    "noauto_completion",
+    "noauto_pairs",
     "noclock",
     "nocursorline",
     "noexpandtab",
@@ -147,6 +153,8 @@ typedef enum : uint8_t {
     UIOPT_CLOCK,
     UIOPT_TREE_HIDDEN,
     UIOPT_TREE_FOLLOW,
+    UIOPT_AUTO_PAIRS,
+    UIOPT_AUTO_COMPLETION,
 } UiBoolOption;
 
 typedef struct {
@@ -163,6 +171,8 @@ static const UiBoolEntry UI_BOOL_OPTIONS[] = {
     { "clock", "noclock", UIOPT_CLOCK },
     { "tree_hidden", "notree_hidden", UIOPT_TREE_HIDDEN },
     { "tree_follow", "notree_follow", UIOPT_TREE_FOLLOW },
+    { "auto_pairs", "noauto_pairs", UIOPT_AUTO_PAIRS },
+    { "auto_completion", "noauto_completion", UIOPT_AUTO_COMPLETION },
 };
 
 static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
@@ -181,11 +191,17 @@ static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
         return &options->ui.tree_hidden;
     case UIOPT_TREE_FOLLOW:
         return &options->ui.tree_follow;
+    case UIOPT_AUTO_PAIRS:
+        return &options->auto_pairs;
+    case UIOPT_AUTO_COMPLETION:
+        return &options->auto_completion;
     }
     return &options->ui.icons;
 }
 
 constexpr uint32_t EX_SYNTAX_MESSAGE_CAP = 32;
+constexpr uint32_t COMPLETION_DELAY_MAX_MS = 5000;
+constexpr uint32_t COMPLETION_MIN_CHARS_MAX = 32;
 
 constexpr uint32_t SET_OPTION_COUNT =
     (uint32_t)(sizeof(SET_OPTIONS) / sizeof(SET_OPTIONS[0]));
@@ -659,6 +675,24 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
             ws->tree.stale = ws->tree.stale || entry->id == UIOPT_TREE_HIDDEN;
             return bool_st;
         }
+    }
+    if (slice_eq(opt, slice_from_cstr("completion_delay"))) {
+        uint64_t n = 0;
+        if (!has_val || !parse_u64(val, &n) || n > COMPLETION_DELAY_MAX_MS) {
+            ws_set_error(ws, "completion_delay must be between 0 and 5000 milliseconds");
+            return STATUS_ERR_INVALID;
+        }
+        ws->options.completion_delay_ms = u32_from_u64(n);
+        return STATUS_OK;
+    }
+    if (slice_eq(opt, slice_from_cstr("completion_min_chars"))) {
+        uint64_t n = 0;
+        if (!has_val || !parse_u64(val, &n) || n > COMPLETION_MIN_CHARS_MAX) {
+            ws_set_error(ws, "completion_min_chars must be between 0 and 32");
+            return STATUS_ERR_INVALID;
+        }
+        ws->options.completion_min_chars = u32_from_u64(n);
+        return STATUS_OK;
     }
     if (slice_eq(opt, slice_from_cstr("tree_width"))) {
         uint64_t n = 0;
@@ -1515,6 +1549,7 @@ cleanup:
 
 static void reset_completion(Workspace* ws) {
     ws->prompt.completing = false;
+    ws->prompt.filled = false;
     ws->prompt.seed.len = 0;
     ws->prompt.match_idx = 0;
 }
@@ -1529,6 +1564,9 @@ static void reset_completion(Workspace* ws) {
     ws->prompt.return_mode =
         kind == PROMPT_COMMAND || ws->mode == MODE_INSERT ? MODE_NORMAL : ws->mode;
     reset_completion(ws);
+    ws->prompt.cands.len = 0;
+    ws->prompt.cand_count = 0;
+    ws->prompt.popup_hidden = false;
     ws->mode = MODE_COMMAND;
     ws_set_reserved_rows(ws, 1);
     return STATUS_OK;
@@ -1539,6 +1577,8 @@ void ex_prompt_close(Workspace* ws) {
     ws->prompt.text.len = 0;
     ws->prompt.cursor = 0;
     reset_completion(ws);
+    ws->prompt.cands.len = 0;
+    ws->prompt.cand_count = 0;
     ws->mode = ws->prompt.return_mode;
     ws->prompt.kind = PROMPT_COMMAND;
     ws->prompt.return_mode = MODE_NORMAL;
@@ -2062,33 +2102,111 @@ static ExecStatus gather_candidates(
     return STATUS_OK;
 }
 
-static ExecStatus prompt_complete(Workspace* ws, Arena* frame, bool backward) {
-    bool was_completing = ws->prompt.completing;
-    if (!was_completing) {
-        ws->prompt.seed.len = 0;
-        if (ws->prompt.cursor > 0) {
-            ExecStatus st = heap_buf_append(
-                &ws->prompt.seed, ws->prompt.text.data, ws->prompt.cursor
-            );
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-        ws->prompt.match_idx = 0;
+static ExecStatus capture_seed(Workspace* ws) {
+    ws->prompt.seed.len = 0;
+    if (ws->prompt.cursor == 0) {
+        return STATUS_OK;
     }
+    return heap_buf_append(&ws->prompt.seed, ws->prompt.text.data, ws->prompt.cursor);
+}
 
-    ArenaMark mark = arena_mark(frame);
-    constexpr uint32_t CAND_CAP = 512;
+constexpr uint32_t CAND_CAP = 512;
+
+static ExecStatus gather_for_seed(
+    const Workspace* ws,
+    Arena* frame,
+    CandList* list,
+    uint64_t* out_token_start
+) {
     void* raw_cands = nullptr;
     ExecStatus st = arena_alloc(frame, CAND_CAP * (uint64_t)sizeof(ByteSlice), 8, &raw_cands);
     if (st != STATUS_OK) {
-        arena_rewind(frame, mark);
         return st;
     }
-    CandList list = { .items = raw_cands, .count = 0, .cap = CAND_CAP };
-    uint64_t token_start = 0;
+    *list = (CandList){ .items = raw_cands, .count = 0, .cap = CAND_CAP };
     ByteSlice seed = slice_from_parts(ws->prompt.seed.data, ws->prompt.seed.len);
-    st = gather_candidates(ws, frame, seed, &token_start, &list);
+    return gather_candidates(ws, frame, seed, out_token_start, list);
+}
+
+static ExecStatus cache_store(Workspace* ws, const CandList* list, uint64_t token_start) {
+    ws->prompt.cands.len = 0;
+    ws->prompt.cand_count = 0;
+    ws->prompt.cand_token = u32_from_u64(token_start);
+    for (uint32_t i = 0; i < list->count; i += 1U) {
+        uint32_t len = u32_from_u64(list->items[i].len);
+        ExecStatus st = heap_buf_append(&ws->prompt.cands, &len, (uint64_t)sizeof(len));
+        if (st == STATUS_OK && len > 0) {
+            st = heap_buf_append(&ws->prompt.cands, list->items[i].ptr, len);
+        }
+        if (st != STATUS_OK) {
+            ws->prompt.cands.len = 0;
+            ws->prompt.cand_count = 0;
+            return st;
+        }
+        ws->prompt.cand_count += 1U;
+    }
+    return STATUS_OK;
+}
+
+static ExecStatus cache_refresh(Workspace* ws, Arena* frame) {
+    ExecStatus st = capture_seed(ws);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    ArenaMark mark = arena_mark(frame);
+    CandList list = { 0 };
+    uint64_t token_start = 0;
+    st = gather_for_seed(ws, frame, &list, &token_start);
+    if (st == STATUS_OK) {
+        st = cache_store(ws, &list, token_start);
+    }
+    arena_rewind(frame, mark);
+    return st;
+}
+
+static ExecStatus fill_candidate(Workspace* ws, Arena* frame, const CandList* list,
+                                 uint64_t token_start, uint32_t index) {
+    ByteSlice chosen = list->items[index];
+    uint64_t tail_len = ws->prompt.text.len - ws->prompt.cursor;
+    ByteSlice tail = slice_empty();
+    if (tail_len > 0) {
+        ExecStatus st = arena_copy_slice(
+            frame, slice_from_parts(ws->prompt.text.data + ws->prompt.cursor, tail_len), &tail
+        );
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    ws->prompt.text.len = token_start;
+    ExecStatus st = chosen.len > 0 ? heap_buf_append(&ws->prompt.text, chosen.ptr, chosen.len)
+                                   : STATUS_OK;
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint32_t new_cursor = u32_from_u64(ws->prompt.text.len);
+    if (tail.len > 0) {
+        st = heap_buf_append(&ws->prompt.text, tail.ptr, tail.len);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    ws->prompt.cursor = new_cursor;
+    return STATUS_OK;
+}
+
+static ExecStatus prompt_complete(Workspace* ws, Arena* frame, bool backward) {
+    bool was_completing = ws->prompt.completing;
+    if (!was_completing) {
+        ExecStatus seed_st = capture_seed(ws);
+        if (seed_st != STATUS_OK) {
+            return seed_st;
+        }
+        ws->prompt.match_idx = 0;
+    }
+    ArenaMark mark = arena_mark(frame);
+    CandList list = { 0 };
+    uint64_t token_start = 0;
+    ExecStatus st = gather_for_seed(ws, frame, &list, &token_start);
     if (st != STATUS_OK || list.count == 0) {
         if (!was_completing) {
             reset_completion(ws);
@@ -2096,7 +2214,6 @@ static ExecStatus prompt_complete(Workspace* ws, Arena* frame, bool backward) {
         arena_rewind(frame, mark);
         return st;
     }
-
     uint32_t next_idx = 0;
     if (!was_completing) {
         next_idx = backward ? list.count - 1U : 0;
@@ -2107,41 +2224,63 @@ static ExecStatus prompt_complete(Workspace* ws, Arena* frame, bool backward) {
     }
     ws->prompt.match_idx = next_idx;
     ws->prompt.completing = true;
-
-    ByteSlice chosen = list.items[next_idx];
-    uint64_t tail_len = ws->prompt.text.len - ws->prompt.cursor;
-    ByteSlice tail = slice_empty();
-    if (tail_len > 0) {
-        st = arena_copy_slice(
-            frame,
-            slice_from_parts(ws->prompt.text.data + ws->prompt.cursor, tail_len),
-            &tail
-        );
-        if (st != STATUS_OK) {
-            arena_rewind(frame, mark);
-            return st;
-        }
+    ws->prompt.filled = true;
+    ws->prompt.popup_hidden = false;
+    if (!was_completing) {
+        st = cache_store(ws, &list, token_start);
     }
-
-    ws->prompt.text.len = token_start;
-    if (chosen.len > 0) {
-        st = heap_buf_append(&ws->prompt.text, chosen.ptr, chosen.len);
-        if (st != STATUS_OK) {
-            arena_rewind(frame, mark);
-            return st;
-        }
+    if (st == STATUS_OK) {
+        st = fill_candidate(ws, frame, &list, token_start, next_idx);
     }
-    uint32_t new_cursor = u32_from_u64(ws->prompt.text.len);
-    if (tail.len > 0) {
-        st = heap_buf_append(&ws->prompt.text, tail.ptr, tail.len);
-        if (st != STATUS_OK) {
-            arena_rewind(frame, mark);
-            return st;
-        }
-    }
-    ws->prompt.cursor = new_cursor;
     arena_rewind(frame, mark);
+    return st;
+}
+
+static bool popup_enabled(const Workspace* ws) {
+    return ws->mode == MODE_COMMAND && ws->prompt.kind == PROMPT_COMMAND
+        && ws->options.auto_completion;
+}
+
+bool ex_prompt_popup_visible(const Workspace* ws) {
+    assert(ws != nullptr);
+    return popup_enabled(ws) && ws->prompt.cand_count > 0 && !ws->prompt.popup_hidden
+        && (ws->prompt.text.len > 0 || ws->prompt.completing);
+}
+
+static ExecStatus prompt_highlight(Workspace* ws, bool backward) {
+    uint32_t count = ws->prompt.cand_count;
+    if (count == 0) {
+        return STATUS_OK;
+    }
+    if (!ws->prompt.completing) {
+        ExecStatus st = capture_seed(ws);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        ws->prompt.completing = true;
+        ws->prompt.filled = false;
+        ws->prompt.match_idx = backward ? count - 1U : 0;
+    } else if (backward) {
+        ws->prompt.match_idx = (ws->prompt.match_idx % count + count - 1U) % count;
+    } else {
+        ws->prompt.match_idx = (ws->prompt.match_idx + 1U) % count;
+    }
+    ws->prompt.popup_hidden = false;
     return STATUS_OK;
+}
+
+static ExecStatus prompt_accept_highlight(Workspace* ws, Arena* frame) {
+    ArenaMark mark = arena_mark(frame);
+    CandList list = { 0 };
+    uint64_t token_start = 0;
+    ExecStatus st = gather_for_seed(ws, frame, &list, &token_start);
+    if (st == STATUS_OK && ws->prompt.match_idx < list.count) {
+        st = fill_candidate(ws, frame, &list, token_start, ws->prompt.match_idx);
+    }
+    arena_rewind(frame, mark);
+    reset_completion(ws);
+    ws->prompt.popup_hidden = true;
+    return st;
 }
 
 static bool is_prompt_text_key(const KeyChord* chord) {
@@ -2297,6 +2436,21 @@ static ExecStatus prompt_handle_input(Workspace* ws, Arena* frame, const InputEv
     if (completes && chord.code == KEY_TAB && (chord.mods == 0 || chord.mods == KEY_MOD_SHIFT)) {
         return prompt_complete(ws, frame, (chord.mods & KEY_MOD_SHIFT) != 0);
     }
+    bool shown = ex_prompt_popup_visible(ws);
+    bool ctrl = chord.code == KEY_CODEPOINT && chord.mods == KEY_MOD_CTRL;
+    bool ctrl_n = ctrl && chord.codepoint == 'n';
+    bool ctrl_p = ctrl && chord.codepoint == 'p';
+    if (popup_enabled(ws) && (ctrl_n || ctrl_p)) {
+        return prompt_highlight(ws, ctrl_p);
+    }
+    if (shown && chord.code == KEY_ENTER && ws->prompt.completing && !ws->prompt.filled) {
+        return prompt_accept_highlight(ws, frame);
+    }
+    if (shown && chord.code == KEY_ESC) {
+        reset_completion(ws);
+        ws->prompt.popup_hidden = true;
+        return STATUS_OK;
+    }
     reset_completion(ws);
 
     if (chord.code == KEY_ESC
@@ -2414,6 +2568,10 @@ static ExecStatus prompt_handle_input(Workspace* ws, Arena* frame, const InputEv
     assert(ev != nullptr);
     uint32_t gen = ws->prompt.edit_gen;
     ExecStatus st = prompt_handle_input(ws, frame, ev);
+    if (st == STATUS_OK && popup_enabled(ws) && !ws->prompt.completing) {
+        ws->prompt.popup_hidden = ws->prompt.popup_hidden && ws->prompt.edit_gen == gen;
+        st = cache_refresh(ws, frame);
+    }
     bool searching = ws->mode == MODE_COMMAND && ws->prompt.kind != PROMPT_COMMAND;
     if (st == STATUS_OK && searching && ws->prompt.edit_gen != gen) {
         return pattern_prompt_changed(ws);

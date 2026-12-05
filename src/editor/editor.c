@@ -6,7 +6,9 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/autopair.h"
 #include "editor/command.h"
+#include "editor/complete.h"
 #include "editor/edit_ops.h"
 #include "editor/ex.h"
 #include "editor/feedback.h"
@@ -479,7 +481,7 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
     case ACT_WIN_ONLY:
         return action_window_only(ed);
     case ACT_INSERT_NEWLINE:
-        return ins_text(ed, slice_from_cstr("\n"));
+        return autopair_newline(ed);
     case ACT_INSERT_TAB:
         return ins_tab(ed, d->frame);
     case ACT_DELETE_BACKWARD:
@@ -620,7 +622,7 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
         return st != STATUS_OK ? st : lcmd_jump_step(ed->ws, true);
     }
     case ACT_LSP_COMPLETE:
-        return lfeat_complete(ed->ws, true);
+        return comp_open(ed->ws, true);
     }
     return STATUS_OK;
 }
@@ -642,12 +644,13 @@ static ExecStatus insert_action(EditCtx* ed, KeyLookupResult res, Dispatch* d) {
     }
     Action action = res.action;
     if (action == ACT_DELETE_BACKWARD || action == ACT_DELETE_FORWARD) {
-        return lfeat_text_deleted(ed->ws);
+        st = comp_on_deleted(ed->ws);
+        return st == STATUS_OK ? lfeat_text_deleted(ed->ws) : st;
     }
     if (action == ACT_INSERT_NEWLINE || action == ACT_INSERT_TAB || action == ACT_MOVE_LEFT
         || action == ACT_MOVE_RIGHT || action == ACT_MOVE_UP || action == ACT_MOVE_DOWN
         || action == ACT_GOTO_LINE_START || action == ACT_GOTO_LINE_END) {
-        lsp_ui_close_all(&ed->ws->lspui);
+        comp_close_popups(ed->ws);
     }
     return STATUS_OK;
 }
@@ -660,9 +663,10 @@ static ExecStatus insert_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
     if (!is_text_key(chord) || !is_scalar_text(chord->codepoint)) {
         return STATUS_OK;
     }
-    uint8_t bytes[4];
-    uint8_t len = utf8_encode(chord->codepoint, bytes);
-    ExecStatus st = ins_text(ed, slice_from_parts(bytes, len));
+    ExecStatus st = autopair_type(ed, chord->codepoint);
+    if (st == STATUS_OK) {
+        st = comp_on_typed(ed->ws, chord->codepoint);
+    }
     return st == STATUS_OK ? lfeat_text_typed(ed->ws, chord->codepoint) : st;
 }
 
@@ -877,7 +881,7 @@ static ExecStatus handle_event(
             return STATUS_OK;
         }
         ws->last_edit_ns = now_ns;
-        lsp_ui_close_all(&ws->lspui);
+        comp_close_popups(ws);
         return ins_text(&ed, ev->data);
     case INPUT_EVENT_PASTE_START:
     case INPUT_EVENT_PASTE_END:
@@ -909,6 +913,10 @@ static ExecStatus handle_event(
 
 [[nodiscard]] ExecStatus editor_tick(Workspace* ws, uint64_t now_ns) {
     assert(ws != nullptr);
+    ExecStatus comp_st = comp_tick(ws, now_ns);
+    if (comp_st != STATUS_OK) {
+        return comp_st;
+    }
     EditCtx ed = editor_focus(ws);
     if (ws->mode != MODE_INSERT || !ed.slot->group_open) {
         return STATUS_OK;
@@ -921,12 +929,14 @@ static ExecStatus handle_event(
 
 int32_t editor_idle_timeout_ms(const Workspace* ws, uint64_t now_ns) {
     assert(ws != nullptr);
+    int32_t comp_ms = comp_timeout_ms(ws, now_ns);
     if (ws->mode != MODE_INSERT || !ws_focused_buffer_const(ws)->group_open) {
-        return -1;
+        return comp_ms;
     }
     uint64_t deadline = ws->last_edit_ns + EDITOR_IDLE_COMMIT_NS;
-    if (now_ns >= deadline) {
-        return 0;
+    int32_t commit_ms = 0;
+    if (now_ns < deadline) {
+        commit_ms = i32_from_u64((deadline - now_ns + NS_PER_MS - 1U) / NS_PER_MS);
     }
-    return i32_from_u64((deadline - now_ns + NS_PER_MS - 1U) / NS_PER_MS);
+    return comp_ms >= 0 && comp_ms < commit_ms ? comp_ms : commit_ms;
 }

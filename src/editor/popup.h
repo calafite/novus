@@ -19,3 +19,6 @@ bool popup_key(EditCtx* ed, const KeyChord* chord, ExecStatus* st);
 
 /* Draws the open hover, completion and signature popups next to the cursor cell. */
 [[nodiscard]] ExecStatus popup_render(const Workspace* ws, CellGrid* grid, RenderCursor cursor);
+
+/* Draws the command prompt's completion popup in the rows above the prompt, when it is shown. */
+[[nodiscard]] ExecStatus popup_render_prompt(const Workspace* ws, CellGrid* grid);

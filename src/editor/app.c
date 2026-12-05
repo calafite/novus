@@ -233,8 +233,11 @@ static ExecStatus event_loop(App* app) {
         }
         if (st == STATUS_OK && (flags & TTY_POLL_TIMEOUT) != 0) {
             bool was_open = ws_focused_buffer_const(&app->ws)->group_open;
+            bool was_popup = app->ws.comp.open;
             st = editor_tick(&app->ws, fs_monotonic_ns());
-            if (st == STATUS_OK && was_open && !ws_focused_buffer_const(&app->ws)->group_open) {
+            bool closed_group =
+                was_open && !ws_focused_buffer_const(&app->ws)->group_open;
+            if (st == STATUS_OK && (closed_group || was_popup != app->ws.comp.open)) {
                 needs_render = true;
             }
         }

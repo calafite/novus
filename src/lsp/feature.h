@@ -24,14 +24,16 @@ typedef enum : uint8_t {
 [[nodiscard]] ExecStatus lfeat_hover(Workspace* ws);
 [[nodiscard]] ExecStatus lfeat_navigate(Workspace* ws, LfeatNav kind);
 
-/* manual is the explicit Ctrl-x request, the other the server's trigger character. */
-[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws, bool manual);
+/* Requests completion at the primary cursor; the answer joins the popup (see comp_lsp_finish). */
+[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws);
+/* True when the focused buffer has a ready language server that offers completion. */
+[[nodiscard]] bool lfeat_can_complete(Workspace* ws);
 [[nodiscard]] ExecStatus lfeat_signature(Workspace* ws);
 
 /*
  * Insert-mode hooks, called after text was typed (one scalar) or deleted at the cursors. They
- * cancel a completion request the edit superseded, narrow or close the popups and issue the
- * requests the server's trigger characters ask for.
+ * cancel a completion request the edit superseded and issue the requests the server's trigger
+ * characters ask for; the popup itself is the completion engine's (see comp_on_typed).
  */
 [[nodiscard]] ExecStatus lfeat_text_typed(Workspace* ws, uint32_t scalar);
 [[nodiscard]] ExecStatus lfeat_text_deleted(Workspace* ws);

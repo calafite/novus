@@ -183,10 +183,14 @@ void lsp_shutdown_all(Workspace* ws, uint32_t budget_ms) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws, bool manual) {
-    (void)manual;
-    ws_set_message(ws, "lsp support not built");
+[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws) {
+    (void)ws;
     return STATUS_OK;
+}
+
+bool lfeat_can_complete(Workspace* ws) {
+    (void)ws;
+    return false;
 }
 
 [[nodiscard]] ExecStatus lfeat_signature(Workspace* ws) {

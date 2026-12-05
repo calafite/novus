@@ -51,6 +51,7 @@ typedef struct {
     bool has_highlights;
     bool has_comment;
     bool has_indent;
+    bool has_pairs;
     bool has_formatter;
     bool has_format_on_save;
     bool has_prefer;
@@ -73,6 +74,7 @@ typedef struct {
     ByteSlice comment;
     ByteSlice formatter;
     LangIndent indent;
+    LangPairs pairs;
 } Pending;
 
 static ByteSlice cstr(const char* text) {
@@ -254,6 +256,31 @@ static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
     return st;
 }
 
+static ExecStatus read_pairs(Scope* sc, const TomlNode* node, Pending* out) {
+    if (node->kind != TOML_NODE_TABLE) {
+        return expect(sc, node, "a table of opener = closer strings");
+    }
+    out->pairs = (LangPairs){ .set = true };
+    ExecStatus st = STATUS_OK;
+    for (uint32_t at = node->first_child; st == STATUS_OK && at != TOML_NODE_NONE;
+         at = node_of(sc->load, at)->next) {
+        const TomlNode* item = node_of(sc->load, at);
+        ByteSlice open = key_of(sc->load, item);
+        ByteSlice close = item->kind == TOML_NODE_STRING ? toml_text(sc->load->doc, item)
+                                                         : slice_empty();
+        bool single = open.len == 1U && close.len == 1U;
+        if (item->kind != TOML_NODE_STRING) {
+            st = expect(sc, item, "a one-character string");
+        } else if (!single || !langconf_pairs_add(&out->pairs, open.ptr[0], close.ptr[0])) {
+            st = report(
+                sc, item->line, open,
+                cstr("expected distinct ASCII graphic characters, at most 16 pairs")
+            );
+        }
+    }
+    return st;
+}
+
 static ExecStatus read_formatter(Scope* sc, const TomlNode* node, Pending* out) {
     if (node->kind != TOML_NODE_TABLE) {
         return expect(sc, node, "a table");
@@ -337,6 +364,9 @@ static ExecStatus read_language(
         } else if (is(load, item, "indent")) {
             st = read_indent(&sc, item, out);
             out->has_indent = true;
+        } else if (is(load, item, "auto_pairs")) {
+            st = read_pairs(&sc, item, out);
+            out->has_pairs = true;
         } else if (is(load, item, "grammar")) {
             st = read_string(&sc, item, &out->grammar, LANGCONF_COMMAND_MAX, false);
             out->has_grammar = true;
@@ -558,6 +588,9 @@ static ExecStatus apply_entry(Scope* sc, const Pending* p) {
         }
         if (p->has_indent) {
             entry->indent = p->indent;
+        }
+        if (p->has_pairs) {
+            entry->pairs = p->pairs;
         }
         if (p->has_format_on_save) {
             entry->format_on_save = p->format_on_save;

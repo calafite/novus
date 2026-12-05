@@ -11,6 +11,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/complete.h"
 #include "editor/filter.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
@@ -18,6 +19,7 @@
 #include "editor/registers.h"
 #include "editor/theme.h"
 #include "editor/tree.h"
+#include "editor/words.h"
 #include "lsp/host.h"
 #include "selection/geometry.h"
 #include "selection/motion.h"
@@ -441,6 +443,7 @@ static void apply_language_options(Workspace* ws, BufferSlot* slot) {
     }
     LangIndent indent = entry != nullptr ? entry->indent : (LangIndent){ 0 };
     slot->indent = indent;
+    slot->pairs = entry != nullptr ? entry->pairs : (LangPairs){ 0 };
     sync_view_cfgs(ws, slot);
 }
 
@@ -581,6 +584,7 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     syntax_cache_init(&slot->syntax, LEXER_PLAIN);
     gparse_init(&slot->gparse);
     lsp_doc_init(&slot->lsp);
+    words_init(&slot->words);
     *out = (BufferId){ .raw = idx };
     return STATUS_OK;
 }
@@ -590,6 +594,7 @@ static void slot_release_uninit(Workspace* ws, BufferId id) {
     syntax_cache_destroy(&slot_at(ws, id)->syntax);
     gparse_destroy(&slot_at(ws, id)->gparse);
     lsp_doc_destroy(&slot_at(ws, id)->lsp);
+    words_destroy(&slot_at(ws, id)->words);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -597,7 +602,7 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
     lsp_detach_buffer(ws, id);
-    lsp_ui_close_all(&ws->lspui);
+    comp_close_popups(ws);
     jumps_forget(&ws->jumps, id.raw);
     BufferSlot* slot = slot_at(ws, id);
     buffer_destroy(&slot->buf);
@@ -605,6 +610,7 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     syntax_cache_destroy(&slot->syntax);
     gparse_destroy(&slot->gparse);
     lsp_doc_destroy(&slot->lsp);
+    words_destroy(&slot->words);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -1328,11 +1334,14 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
+    syntax_st = words_on_changes(&slot->words, &slot->buf, changes);
+    if (syntax_st != STATUS_OK) {
+        return syntax_st;
+    }
     jumps_map(&ws->jumps, buffer.raw, changes);
     lsp_ui_close_hover(&ws->lspui);
-    if (ws->lspui.comp.open && ws->lspui.comp.buffer == buffer.raw) {
-        ws->lspui.comp.line_start =
-            change_map_pos(changes, ws->lspui.comp.line_start, ASSOC_BEFORE);
+    if (ws->comp.open && ws->comp.buffer == buffer.raw) {
+        ws->comp.line_start = change_map_pos(changes, ws->comp.line_start, ASSOC_BEFORE);
     }
     ExecStatus job_st = job_remap_changes(ws, buffer, changes);
     if (job_st != STATUS_OK) {
@@ -1398,8 +1407,12 @@ static ExecStatus remap_one_steps(
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
+    syntax_st = words_on_steps(&slot->words, &slot->buf, steps, count);
+    if (syntax_st != STATUS_OK) {
+        return syntax_st;
+    }
     jumps_map_steps(&ws->jumps, buffer.raw, &slot->buf.undo, steps, count);
-    lsp_ui_close_all(&ws->lspui);
+    comp_close_popups(ws);
     ExecStatus job_st = job_remap_steps(ws, buffer, steps, count);
     if (job_st != STATUS_OK) {
         return job_st;
@@ -1435,9 +1448,11 @@ void ws_destroy(Workspace* ws) {
         syntax_cache_destroy(&slot->syntax);
         gparse_destroy(&slot->gparse);
         lsp_doc_destroy(&slot->lsp);
+        words_destroy(&slot->words);
     }
     lsp_destroy(&ws->lsp);
     lsp_ui_destroy(&ws->lspui);
+    comp_state_destroy(&ws->comp);
     langconf_destroy(&ws->langconf);
     jumps_destroy(&ws->jumps);
     grammar_registry_destroy(&ws->grammars);
@@ -1458,6 +1473,7 @@ void ws_destroy(Workspace* ws) {
     heap_buf_destroy(&ws->last_search.pattern);
     sel_set_destroy(&ws->prompt.orig_sel);
     heap_buf_destroy(&ws->prompt.seed);
+    heap_buf_destroy(&ws->prompt.cands);
     heap_buf_destroy(&ws->prompt.text);
     heap_buf_destroy(&ws->scratch_buf);
     heap_buf_destroy(&ws->output);
@@ -1517,7 +1533,11 @@ WsOptions ws_options_default(void) {
         .ui = ui_options_default(),
         .undo_limit = UNDO_LIMIT_UNLIMITED,
         .filter_jobs = min_u32(proc_online_cpus(), FILTER_JOBS_MAX),
+        .completion_delay_ms = 150,
+        .completion_min_chars = 2,
         .expandtab = true,
+        .auto_pairs = true,
+        .auto_completion = true,
         .width_mode_overridden = false,
     };
     options.layout.relative_line_numbers = true;
@@ -1537,6 +1557,7 @@ WsOptions ws_options_default(void) {
     grammar_registry_init(&ws->grammars);
     lsp_init(&ws->lsp);
     lsp_ui_init(&ws->lspui);
+    comp_state_init(&ws->comp);
     langconf_init(&ws->langconf);
     jumps_init(&ws->jumps);
     heap_buf_init(&ws->undo_steps);
@@ -1544,6 +1565,7 @@ WsOptions ws_options_default(void) {
     heap_buf_init(&ws->scratch_buf);
     heap_buf_init(&ws->prompt.text);
     heap_buf_init(&ws->prompt.seed);
+    heap_buf_init(&ws->prompt.cands);
     sel_set_init(&ws->prompt.orig_sel);
     heap_buf_init(&ws->last_search.pattern);
     heap_buf_init(&ws->job.search.hits);

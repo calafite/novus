@@ -223,3 +223,20 @@ bool langconf_indent_make(LangIndent* out, uint32_t tab_width, ByteSlice unit) {
     core_memcpy(out->unit, unit.ptr, unit.len);
     return true;
 }
+
+bool langconf_pairs_add(LangPairs* pairs, uint8_t open, uint8_t close) {
+    bool graphic = open > ' ' && open < 0x7FU && close > ' ' && close < 0x7FU;
+    if (!graphic || pairs->count >= LANGCONF_PAIRS_MAX) {
+        return false;
+    }
+    for (uint8_t i = 0; i < pairs->count; i += 1U) {
+        if (pairs->open[i] == open) {
+            return false;
+        }
+    }
+    pairs->open[pairs->count] = open;
+    pairs->close[pairs->count] = close;
+    pairs->count += 1U;
+    pairs->set = true;
+    return true;
+}

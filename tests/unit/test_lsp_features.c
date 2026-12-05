@@ -407,10 +407,10 @@ static void comp_case(const char* enc) {
     FX_SET(&t.fx, 1, sel_point(2), sel_point(8));
     keys(&t.fx, "i");
     keys(&t.fx, "<C-x>");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.comp.open);
-    TEST_ASSERT(lsp_comp_match_count(&t.fx.ws.lspui.comp) == 2U);
+    WAIT_UNTIL(&t, t.fx.ws.comp.open);
+    TEST_ASSERT(comp_match_count(&t.fx.ws.comp) == 2U);
     keys(&t.fx, "<C-n><C-p><CR>");
-    TEST_ASSERT(!t.fx.ws.lspui.comp.open);
+    TEST_ASSERT(!t.fx.ws.comp.open);
     keys(&t.fx, "<Esc>");
     FX_TEXT(&t.fx, "abc\n// zz\nabc");
     keys(&t.fx, "u");
@@ -434,12 +434,12 @@ static void test_completion_filter_snippet_incomplete(void) {
     at(&t, 0);
     keys(&t.fx, "i");
     keys(&t.fx, "<C-x>");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.comp.open);
-    TEST_ASSERT(lsp_comp_match_count(&t.fx.ws.lspui.comp) == 4U);
+    WAIT_UNTIL(&t, t.fx.ws.comp.open);
+    TEST_ASSERT(comp_match_count(&t.fx.ws.comp) == 4U);
     keys(&t.fx, "c");
-    TEST_ASSERT(t.fx.ws.lspui.comp.open);
+    TEST_ASSERT(t.fx.ws.comp.open);
     WAIT_UNTIL(&t, log_count(&t, "textDocument/completion") == 2U);
-    WAIT_UNTIL(&t, lsp_comp_match_count(&t.fx.ws.lspui.comp) >= 1U && t.fx.ws.lspui.comp.open);
+    WAIT_UNTIL(&t, comp_match_count(&t.fx.ws.comp) >= 1U && t.fx.ws.comp.open);
     keys(&t.fx, "<Tab>");
     FX_TEXT(&t.fx, "call(arg, )\n");
     keys(&t.fx, "<Esc>");
@@ -458,7 +458,7 @@ static void test_completion_stale_discarded(void) {
     for (uint32_t i = 0; i < 50U; i += 1U) {
         pump(&t);
     }
-    TEST_ASSERT(!t.fx.ws.lspui.comp.open);
+    TEST_ASSERT(!t.fx.ws.comp.open);
     keys(&t.fx, "<Esc>");
     t_destroy(&t);
 }
@@ -473,10 +473,10 @@ static void test_trigger_and_signature(void) {
     at(&t, 1);
     keys(&t.fx, "i");
     keys(&t.fx, ".");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.comp.open);
+    WAIT_UNTIL(&t, t.fx.ws.comp.open);
     TEST_ASSERT(log_count(&t, "\"triggerKind\":2") == 1U);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!t.fx.ws.lspui.comp.open && t.fx.ws.mode == MODE_INSERT);
+    TEST_ASSERT(!t.fx.ws.comp.open && t.fx.ws.mode == MODE_INSERT);
     keys(&t.fx, "@");
     WAIT_UNTIL(&t, t.fx.ws.lspui.sig.open);
     TEST_ASSERT(t.fx.ws.lspui.sig.hl_start == 2U && t.fx.ws.lspui.sig.hl_end == 3U);

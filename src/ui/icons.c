@@ -76,6 +76,26 @@ static IconEntry icon_entry(IconId id) {
         return (IconEntry){ "\xEF\x81\xBB", ">" };
     case ICON_FOLDER_OPEN:
         return (IconEntry){ "\xEF\x81\xBC", "v" };
+    case ICON_COMP_TEXT:
+        return (IconEntry){ "\xEF\x80\xB6", "w" };
+    case ICON_COMP_FUNCTION:
+        return (IconEntry){ "\xEF\x86\xB2", "f" };
+    case ICON_COMP_VARIABLE:
+        return (IconEntry){ "\xEF\x80\xAB", "v" };
+    case ICON_COMP_FIELD:
+        return (IconEntry){ "\xEF\x82\xAD", "p" };
+    case ICON_COMP_CLASS:
+        return (IconEntry){ "\xEF\x83\xA8", "c" };
+    case ICON_COMP_MODULE:
+        return (IconEntry){ "\xEF\x86\x87", "M" };
+    case ICON_COMP_KEYWORD:
+        return (IconEntry){ "\xEF\x82\x84", "k" };
+    case ICON_COMP_CONSTANT:
+        return (IconEntry){ "\xEF\x80\xA3", "C" };
+    case ICON_SCROLL_TRACK:
+        return (IconEntry){ "\xE2\x94\x82", "|" };
+    case ICON_SCROLL_THUMB:
+        return (IconEntry){ "\xE2\x96\x88", "#" };
     }
     return (IconEntry){ "?", "?" };
 }

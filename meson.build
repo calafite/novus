@@ -192,7 +192,11 @@ novus_core = static_library(
         'src/editor/lsp_cmd.c',
         'src/editor/jump.c',
         'src/editor/textedit.c',
+        'src/editor/comp_types.c',
+        'src/editor/comp_paths.c',
+        'src/editor/words.c',
         'src/editor/complete.c',
+        'src/editor/autopair.c',
         'src/editor/popup.c',
         'src/editor/tree.c',
         'src/editor/ex.c',
@@ -392,6 +396,8 @@ test_file_tree = executable(
     link_with: novus_core,
     include_directories: inc_src,
 )
+
+
 
 test_picker = executable(
     'test_picker',
