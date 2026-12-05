@@ -199,7 +199,7 @@ static void test_tabline_overflow_keeps_active_visible(void) {
     TEST_ASSERT(row_has(&fx, 0, "module_number_7.rs"));
     TEST_ASSERT(!row_has(&fx, 0, "module_number_0.rs"));
     TEST_ASSERT(row_has(&fx, 0, "<"));
-    keys(&fx, ":b 0<CR>");
+    keys(&fx, ":b module_number_0.rs<CR>");
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, 0, "module_number_0.rs"));
     TEST_ASSERT(!row_has(&fx, 0, "module_number_7.rs"));
