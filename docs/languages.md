@@ -182,7 +182,7 @@ Notes:
 ```toml
 [language_server.rust-analyzer]
 command = "rust-analyzer"
-config = { checkOnSave = { command = "clippy" }, cargo = { allFeatures = true } }
+config = { check = { command = "clippy" }, cargo = { allFeatures = true } }
 
 [[language]]
 name = "rust"
