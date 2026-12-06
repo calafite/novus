@@ -168,6 +168,11 @@ static int32_t find_col(const Fx* fx, uint16_t row, const char* needle) {
     return at == nullptr ? -1 : (int32_t)(at - buf);
 }
 
+static bool file_path_ends_with(Fx* fx, const char* suffix) {
+    const HeapBuf* path = &fx_buf(fx)->file_path;
+    return slice_ends_with(slice_from_parts(path->data, path->len), slice_from_cstr(suffix));
+}
+
 static Selection primary_sel(const Fx* fx) {
     return sel_set_primary(&fx_view_c(fx)->sel);
 }
@@ -587,7 +592,7 @@ static void test_picker_click_selects_and_double_click_accepts(void) {
         TEST_ASSERT(fx.ws.mode == MODE_PICKER && fx.ws.picker.selected == 1U);
         double_click_at(&fx, u16_from_u32((uint32_t)at + 2U), target_row);
         TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-        TEST_ASSERT(strstr((const char*)fx_buf(&fx)->file_path.data, "beta.txt") != nullptr);
+        TEST_ASSERT(file_path_ends_with(&fx, "beta.txt"));
         fx_destroy(&fx);
     }
     tmp_remove(&t);
@@ -613,10 +618,10 @@ static void test_tabline_click_focus_and_close(void) {
                 int32_t col = find_col(&fx, 0, "one.rs");
                 TEST_ASSERT(col >= 0);
                 click_at(&fx, 0, u16_from_u32((uint32_t)col + 1U), 0);
-                TEST_ASSERT(strstr((const char*)fx_buf(&fx)->file_path.data, "one.rs") != nullptr);
+                TEST_ASSERT(file_path_ends_with(&fx, "one.rs"));
                 col = find_col(&fx, 0, "two.rs");
                 click_at(&fx, 0, u16_from_u32((uint32_t)col + 1U), 0);
-                TEST_ASSERT(strstr((const char*)fx_buf(&fx)->file_path.data, "two.rs") != nullptr);
+                TEST_ASSERT(file_path_ends_with(&fx, "two.rs"));
             }
             uint32_t before = ws_buffer_count(&fx.ws);
             const HitRegion* items = (const HitRegion*)fx.ws.mouse.hits.regions.data;
@@ -682,7 +687,7 @@ static void test_tree_click_selects_and_opens(void) {
     }
     TEST_ASSERT(inner_row == sub_row + 1);
     click_at(&fx, 0, 4, u16_from_u32((uint32_t)inner_row));
-    TEST_ASSERT(strstr((const char*)fx_buf(&fx)->file_path.data, "inner.txt") != nullptr);
+    TEST_ASSERT(file_path_ends_with(&fx, "inner.txt"));
     TEST_ASSERT(!fx.ws.tree.focused);
     wheel_at(&fx, true, 3, 5);
     click_at(&fx, 0, 50, 3);
