@@ -1,5 +1,12 @@
 # Novus
 
+[![CI](https://github.com/calafite/novus/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/calafite/novus/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/calafite/novus?include_prereleases&style=flat-square)](https://github.com/calafite/novus/releases)
+[![License: MIT](https://img.shields.io/github/license/calafite/novus?style=flat-square)](LICENSE)
+[![C23](https://img.shields.io/badge/C-23-blue?style=flat-square)](https://en.cppreference.com/w/c/23)
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey?style=flat-square)](#requirements)
+[![Built with Meson](https://img.shields.io/badge/built%20with-Meson-39207f?style=flat-square)](https://mesonbuild.com)
+
 Novus is a modal terminal text editor written in C23. It follows the Helix model: you select first and then act, with many selections at once. It has a piece-table buffer with branching undo, a regex engine of its own, built-in lexers, optional tree-sitter highlighting from grammars you supply, and a language server client.
 
 ![Novus editing a Rust file, with the file tree, relative line numbers and the powerline status bar](docs/images/screenshot.png)
@@ -15,7 +22,7 @@ Highlights:
 
 ## Requirements
 
-* GCC 13 or newer, or Clang 20 or newer (C23)
+* GCC 14 or newer, or Clang 20 or newer (C23)
 * [Meson](https://mesonbuild.com) 1.1 or newer, and Ninja
 * A POSIX system (Linux) and a terminal with true colour. A [Nerd Font](https://www.nerdfonts.com) is optional (`set noicons` works without one).
 
@@ -50,7 +57,16 @@ meson compile -C build-release
 
 Do not add `-Db_ndebug=true`: warnings are errors, and it leaves variables unused. Assertions stay on in a release build.
 
-There is no `meson install`: the project defines no install target. Copy `build/novus` somewhere on your `PATH`, for example `install -m755 build/novus ~/.local/bin/`.
+## Install
+
+```sh
+meson setup build --buildtype=release --prefix=$HOME/.local
+meson install -C build
+```
+
+This installs `bin/novus`, the man page (`man novus`) and the documentation under
+`share/doc/novus`. Use `--destdir` to stage the files for packaging. Prebuilt Linux x86_64
+tarballs with checksums are attached to each [release](https://github.com/calafite/novus/releases).
 
 ## Run
 
@@ -130,3 +146,12 @@ map normal <C-d> :w
 ```sh
 meson test -C build
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for building, testing and coding conventions. Report
+security issues privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+Novus is released under the [MIT License](LICENSE).
