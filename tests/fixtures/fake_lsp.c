@@ -459,7 +459,8 @@ static void handle(const char* body, size_t len) {
         exit(0);
     } else if (strcmp(method, "textDocument/didOpen") == 0) {
         yyjson_val* td = yyjson_obj_get(params, "textDocument");
-        snprintf(g_uri, sizeof(g_uri), "%s", yyjson_get_str(yyjson_obj_get(td, "uri")));
+        const char* uri = yyjson_get_str(yyjson_obj_get(td, "uri"));
+        snprintf(g_uri, sizeof(g_uri), "%s", uri != nullptr ? uri : "");
         g_version = (uint32_t)yyjson_get_uint(yyjson_obj_get(td, "version"));
         yyjson_val* text = yyjson_obj_get(td, "text");
         g_doc.len = 0;
