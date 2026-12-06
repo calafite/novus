@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  MESON_VERSION: "1.9.2"
+  NINJA_VERSION: "1.13.0"
+  TERM: xterm-256color
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      CC: gcc-14
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache wrap downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: subprojects/packagecache
+          key: packagecache-${{ hashFiles('subprojects/*.wrap') }}
+
+      - name: Install GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-14
+
+      - name: Install Meson and Ninja
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check \
+            "meson==${MESON_VERSION}" "ninja==${NINJA_VERSION}"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Check tag matches project version
+        run: |
+          version="$(meson introspect --projectinfo meson.build | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "tag ${TAG} does not match meson.build version ${version}" >&2
+            exit 1
+          fi
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: meson setup build --buildtype=release -Dstrip=true
+
+      - name: Build
+        run: meson compile -C build
+
+      - name: Test
+        run: meson test -C build --print-errorlogs --num-processes 4
+
+      - name: Package
+        run: |
+          name="novus-${VERSION}-linux-x86_64"
+          mkdir -p "dist/${name}"
+          cp build/novus README.md LICENSE "dist/${name}/"
+          cp -r docs "dist/${name}/docs"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          echo "ARCHIVE=dist/${name}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [[ "${TAG}" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "${TAG}" \
+            "${ARCHIVE}" "${ARCHIVE}.sha256" \
+            --title "Novus ${VERSION}" \
+            --generate-notes \
+            --verify-tag \
+            "${prerelease[@]}"
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-logs
+          path: |
+            build/meson-logs/testlog.txt
+            build/meson-logs/meson-log.txt
+          if-no-files-found: ignore
+          retention-days: 14
