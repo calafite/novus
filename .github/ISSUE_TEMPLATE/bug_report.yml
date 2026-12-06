@@ -1,0 +1,41 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Keys pressed or commands run, ideally from `novus -u NONE` and a small file.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Novus version or commit
+      placeholder: v0.1.0 or a commit hash
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Compiler and build options
+      placeholder: gcc 14.2, default options
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal and OS
+      placeholder: kitty 0.35 on Arch Linux, TERM=xterm-kitty
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant configuration
+      description: Contents of your `rc` or `languages.toml`, if they matter.
+      render: text
