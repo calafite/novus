@@ -2,6 +2,8 @@
 
 Novus is a modal terminal text editor written in C23. It follows the Helix model: you select first and then act, with many selections at once. It has a piece-table buffer with branching undo, a regex engine of its own, built-in lexers, optional tree-sitter highlighting from grammars you supply, and a language server client.
 
+![Novus editing a Rust file, with the file tree, relative line numbers and the powerline status bar](docs/images/screenshot.png)
+
 Highlights:
 
 * Selection-first editing with multiple selections, text objects, surround and register support.
