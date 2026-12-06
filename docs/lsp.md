@@ -1,0 +1,65 @@
+# Language servers
+
+Novus speaks the Language Server Protocol to give diagnostics, hover, navigation, completion, signature help, rename, code actions, formatting, inlay hints and a symbol breadcrumb. It is optional at build time (`-Dlsp=enabled`, the default).
+
+Servers are declared in [`languages.toml`](languages.md#language-servers) (or with the `:lsp` command). A working setup is, for C:
+
+```toml
+[language_server.clangd]
+command = "clangd"
+args = ["--background-index"]
+
+[[language]]
+name = "c"
+extensions = ["c", "h"]
+roots = ["compile_commands.json", ".git"]
+language_servers = ["clangd"]
+```
+
+## Lifecycle
+
+* A server starts when a buffer with a file name (an absolute path) of a configured language is opened. There is one server per language and project root, up to 8 at once (`lsp: too many running servers`).
+* The root is the nearest parent directory holding one of the language's `roots` markers, else the nearest `.git`, else the file's directory.
+* Start-up gets 60 seconds to finish the handshake. A crashed server is restarted after 2 seconds, at most 3 times. Quitting Novus asks servers to shut down and waits up to 1.5 seconds.
+* Buffers up to 64 MiB are synchronised; a bigger one says `lsp: buffer too large to sync (over 64 MiB)`.
+* Novus negotiates the position encoding with each server (`:lsp-info` shows it) and talks to all servers from a single thread, so a slow server never blocks typing, but its answers arrive when they arrive.
+
+Commands:
+
+| Command | Effect |
+|---|---|
+| `:lsp-info` | Scratch buffer: configured servers, running state, root, command, encoding, pending requests and the last 16 KiB of the server's standard error |
+| `:lsp-restart [lang]` | Restart |
+| `:lsp-stop [lang]` | Stop |
+
+Start with `:lsp-info` whenever something does not work.
+
+## Features and keys
+
+| Feature | Key | Notes |
+|---|---|---|
+| Diagnostics | gutter and text marks; `Space d` list; `gn` next; `gp` previous | The status line shows a count (click it to open the list). Messages: `no diagnostics`. |
+| Hover | `Space k` | Scroll with arrows and page keys; `Esc` closes. `no hover information` if none. |
+| Go to definition / declaration / type / implementation | `gd` `gD` `gy` `gi` | One result jumps (recorded in the jump list, `Ctrl-o` goes back); several open a picker. `no usable locations`. |
+| References | `gr` | Picker of locations. |
+| Completion | automatic, or `Ctrl-x` / `Ctrl-Space` | See [Completion](completion.md). |
+| Signature help | opens by itself when you type a trigger character such as `(` or `,` | Shows the active parameter. The `lsp_signature` action has no default key; bind it with `:map` if you want it on demand. |
+| Rename | `Space r` | Prompt `rename:` with the current name. `rename: nothing to rename here`. |
+| Code actions | `Space a` | Picker. `no code actions`. Actions that need a second round-trip are refused: `code action needs resolving, which is not supported`. |
+| Format | `Space =` or `:fmt` | Leave Insert mode first (`leave insert mode before formatting`). `nothing to format`. Overlapping edits are rejected. |
+| Inlay hints | shown inline, dimmed | `set noinlay_hints` turns them off. |
+| Breadcrumb | status line | Symbol chain at the cursor from `documentSymbol`. |
+
+Edits from a server (rename, code actions, formatting) apply as one undo step.
+
+## Diagnostics display
+
+Errors, warnings, information and hints get their own colours (`diag_error`, `diag_warning`, `diag_info`, `diag_hint`, see [Appearance](appearance.md#palette-slots)) and a mark in the gutter. The status line shows the number of problems in the buffer.
+
+## Messages
+
+Messages from servers and from Novus are prefixed with `lsp <language>:`, for example `lsp c: cannot start the server process`.
+
+## Troubleshooting
+
+See [Troubleshooting](troubleshooting.md#language-servers).
