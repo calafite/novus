@@ -38,7 +38,7 @@ int main(void) {
 '''
 
 if not cc.compiles(c23_probe, args: ['-std=c23'], name: 'C23 language support')
-    error('Novus requires a C23 compiler supporting constexpr, fixed-width enums, nullptr, and [[nodiscard]] (GCC 13+ or Clang 20+).')
+    error('Novus requires a C23 compiler supporting constexpr, fixed-width enums, nullptr, and [[nodiscard]] (GCC 14+ or Clang 20+).')
 endif
 
 project_c_args = cc.get_supported_arguments([
@@ -222,7 +222,13 @@ novus_exe = executable(
     link_with: novus_core,
     include_directories: inc_src,
     dependencies: [ts_dep, yy_dep, toml_dep, dl_dep],
+    install: true,
 )
+
+docdir = get_option('datadir') / 'doc' / 'novus'
+install_man('docs/novus.1')
+install_data('README.md', 'LICENSE', install_dir: docdir)
+install_subdir('docs', install_dir: docdir, exclude_files: ['novus.1'])
 
 test_core = executable(
     'test_core',

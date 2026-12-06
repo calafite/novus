@@ -1,0 +1,55 @@
+.TH NOVUS 1 "" "novus 0.1.0" "User Commands"
+.SH NAME
+novus \- modal terminal text editor
+.SH SYNOPSIS
+.B novus
+.RB [ \-u
+.IR rc | NONE ]
+.RB [ \-L
+.IR languages.toml ]
+.RB [ \-\- ]
+.RI [ file ...]
+.SH DESCRIPTION
+.B novus
+is a modal terminal text editor that follows the select-first, then act model,
+with multiple selections, a piece-table buffer with branching undo, built-in
+lexers, optional tree-sitter highlighting and a language server client.
+.PP
+Both standard input and standard output must be a terminal.
+.SH OPTIONS
+.TP
+.BI \-u " rc"
+Read the given
+.B rc
+file instead of the default one.
+.TP
+.B \-u NONE
+Read neither the
+.B rc
+file nor
+.BR languages.toml .
+.TP
+.BR \-L ", " \-\-languages " \fIfile\fR"
+Use the given languages file instead of the default
+.BR languages.toml .
+.TP
+.B \-\-
+Treat every remaining argument as a file name.
+.SH FILES
+.TP
+.I ~/.config/novus/rc
+Options, key maps and theme, as ex commands one per line.
+.TP
+.I ~/.config/novus/languages.toml
+Languages, language servers, formatters and grammars.
+.PP
+If
+.B XDG_CONFIG_HOME
+is set it replaces
+.IR ~/.config .
+.SH SEE ALSO
+The user documentation is installed under
+.IR share/doc/novus .
+Inside the editor,
+.B :?
+lists key bindings and commands.
