@@ -72,6 +72,7 @@ static ExecStatus find_break(
 ) {
     uint64_t total = buffer_total_bytes(buf);
     assert(pos <= total);
+    (void)total;
     ArenaMark mark = arena_mark(scratch);
     uint64_t half = WINDOW_HALF_INITIAL;
     ExecStatus st = STATUS_OK;

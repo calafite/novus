@@ -901,6 +901,7 @@ static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice t
         TextToken tok = { 0 };
         bool decoded = utf8_decode_next(cluster, 0, &tok);
         assert(decoded);
+        (void)decoded;
         off = next;
         if (token_is_control(tok)) {
             cluster = slice_from_cstr("?");
@@ -1057,6 +1058,7 @@ static uint64_t prompt_visual_cols(ByteSlice text, WidthMode width_mode) {
         TextToken tok = { 0 };
         bool decoded = utf8_decode_next(cluster, 0, &tok);
         assert(decoded);
+        (void)decoded;
         off = next;
         uint32_t width = token_is_control(tok) ? 1U : grapheme_width(cluster, width_mode);
         if (width == 0) {
@@ -1148,6 +1150,7 @@ static ExecStatus render_command_bar(
         TextToken tok = { 0 };
         bool decoded = utf8_decode_next(cluster, 0, &tok);
         assert(decoded);
+        (void)decoded;
         off = next;
         if (token_is_control(tok)) {
             cluster = slice_from_cstr("?");
@@ -1249,6 +1252,7 @@ static ExecStatus draw_picker_query_text(
         TextToken tok = { 0 };
         bool decoded = utf8_decode_next(cluster, 0, &tok);
         assert(decoded);
+        (void)decoded;
         off = next;
         if (token_is_control(tok)) {
             cluster = slice_from_cstr("?");
@@ -1347,6 +1351,7 @@ static ExecStatus draw_picker_item_row(
         TextToken tok = { 0 };
         bool decoded = utf8_decode_next(cluster, 0, &tok);
         assert(decoded);
+        (void)decoded;
         if (token_is_control(tok)) {
             cluster = slice_from_cstr("?");
         }

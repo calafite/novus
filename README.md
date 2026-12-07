@@ -51,11 +51,11 @@ meson setup build-min -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disa
 Release build:
 
 ```sh
-meson setup build-release --buildtype=release
+meson setup build-release --buildtype=release -Db_ndebug=true
 meson compile -C build-release
 ```
 
-Do not add `-Db_ndebug=true`: warnings are errors, and it leaves variables unused. Assertions stay on in a release build.
+Pass `-Db_ndebug=true` to compile out `assert` checks, or omit it to keep assertions active in release builds.
 
 ## Install
 

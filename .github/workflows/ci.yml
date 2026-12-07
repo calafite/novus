@@ -45,7 +45,7 @@ jobs:
             timeout_multiplier: 4
           - name: gcc-14 release
             cc: gcc-14
-            setup_args: --buildtype=release
+            setup_args: --buildtype=release -Db_ndebug=true
             timeout_multiplier: 1
           - name: gcc-14 minimal (no optional features)
             cc: gcc-14

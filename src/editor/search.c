@@ -556,6 +556,7 @@ static uint64_t escape_pattern(ByteSlice text, uint8_t* out) {
         TextToken tok = { 0 };
         bool decoded = utf8_decode_next(text, pos, &tok);
         assert(decoded);
+        (void)decoded;
         if (tok.is_raw_byte) {
             out[len] = '\\';
             out[len + 1U] = 'x';

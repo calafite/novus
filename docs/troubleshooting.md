@@ -54,5 +54,4 @@ Contents: [Start-up](#start-up) | [Configuration](#configuration) | [Language se
 ## Building
 
 * `meson install` does nothing: the project defines no install target. Copy `build/novus` yourself.
-* `-Db_ndebug=true` fails to compile: warnings are errors and some variables are only used in assertions. Do not pass it; `--buildtype=release` works (assertions remain on).
 * Missing compiler: GCC 14 or newer, or Clang 20 or newer, is required (C23).

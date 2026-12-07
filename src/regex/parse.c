@@ -252,6 +252,7 @@ static ExecStatus parse_class_item(Parser* p, HeapBuf* tmp, ClassItem* item) {
     TextToken t = { 0 };
     bool ok = utf8_decode_next(p->pat, p->i, &t);
     assert(ok);
+    (void)ok;
     p->i += t.byte_len;
     item->is_set = false;
     if (t.is_raw_byte) {
@@ -267,6 +268,7 @@ static ExecStatus parse_class_item(Parser* p, HeapBuf* tmp, ClassItem* item) {
     TextToken e = { 0 };
     ok = utf8_decode_next(p->pat, p->i, &e);
     assert(ok);
+    (void)ok;
     p->i += e.byte_len;
     if (e.is_raw_byte) {
         return fail(p, REGEX_ERR_RAW_IN_CLASS, start);
@@ -388,6 +390,7 @@ static ExecStatus parse_escape(Parser* p, uint64_t at, uint32_t* out_atom) {
     TextToken e = { 0 };
     bool ok = utf8_decode_next(p->pat, p->i, &e);
     assert(ok);
+    (void)ok;
     p->i += e.byte_len;
     if (e.is_raw_byte) {
         return make_node(p, RXN_RAW, e.raw_byte, 0, out_atom);
@@ -666,6 +669,7 @@ ExecStatus rx_parse(RxAst* ast, ByteSlice pat, RegexError* err) {
         TextToken t = { 0 };
         bool ok = utf8_decode_next(pat, p->i, &t);
         assert(ok);
+        (void)ok;
         uint64_t at = p->i;
         p->i += t.byte_len;
         uint32_t atom = RX_NONE;

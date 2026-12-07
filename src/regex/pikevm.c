@@ -95,6 +95,7 @@ static void load_forward(Reader* r, uint64_t pos) {
         ok = piece_cursor_next_chunk(&r->cur, &r->chunk);
     }
     assert(ok);
+    (void)ok;
     r->base = pos;
     r->loaded = LOAD_FORWARD;
 }
@@ -112,6 +113,7 @@ static void load_backward(Reader* r, uint64_t pos) {
         ok = piece_cursor_prev_chunk(&r->cur, &r->chunk);
     }
     assert(ok);
+    (void)ok;
     r->base = pos - r->chunk.len;
     r->loaded = LOAD_BACKWARD;
 }
@@ -140,6 +142,7 @@ static Tok decode_forward(Reader* r, uint64_t pos) {
     TextToken tt = { 0 };
     bool ok = utf8_decode_next(src, off, &tt);
     assert(ok);
+    (void)ok;
     return make_tok(&tt, src, off);
 }
 
@@ -157,6 +160,7 @@ static Tok decode_backward(Reader* r, uint64_t pos) {
     TextToken tt = { 0 };
     bool ok = utf8_decode_prev(src, off, &tt);
     assert(ok);
+    (void)ok;
     return make_tok(&tt, src, off - tt.byte_len);
 }
 

@@ -462,6 +462,7 @@ bool ws_buffer_expandtab(const Workspace* ws, const BufferSlot* slot) {
 
 uint32_t ws_buffer_indent_width(const Workspace* ws, const BufferSlot* slot, uint32_t tabstop) {
     assert(ws != nullptr);
+    (void)ws;
     if (slot->indent.set && slot->indent.expandtab) {
         return slot->indent.unit_len;
     }

@@ -136,6 +136,7 @@ static uint32_t put_text(
         TextToken tok = { 0 };
         bool decoded = utf8_decode_next(cluster, 0, &tok);
         assert(decoded);
+        (void)decoded;
         bool control = tok.is_raw_byte || tok.codepoint < 0x20U || tok.codepoint == 0x7FU;
         if (control) {
             cluster = slice_from_cstr("?");
@@ -177,6 +178,7 @@ static uint32_t text_cols(const Pen* pen, ByteSlice text) {
         TextToken tok = { 0 };
         bool decoded = utf8_decode_next(cluster, 0, &tok);
         assert(decoded);
+        (void)decoded;
         bool control = tok.is_raw_byte || tok.codepoint < 0x20U || tok.codepoint == 0x7FU;
         cols += control ? 1U : min_u32(grapheme_width(cluster, pen->width_mode), 2U);
         off = next;

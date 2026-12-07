@@ -92,6 +92,7 @@ static uint32_t cluster_cells(ByteSlice cluster, WidthMode width_mode, bool* out
     TextToken tok = { 0 };
     bool decoded = utf8_decode_next(cluster, 0, &tok);
     assert(decoded);
+    (void)decoded;
     *out_control = token_is_control(tok);
     if (*out_control) {
         return 1;

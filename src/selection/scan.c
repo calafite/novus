@@ -69,6 +69,7 @@ bool scan_unit_at(Scan* s, uint64_t pos, ScanUnit* out) {
     TextToken tok = { 0 };
     bool decoded = utf8_decode_next(win, rel, &tok);
     assert(decoded);
+    (void)decoded;
     *out = (ScanUnit){
         .start = pos,
         .end = s->base + next,
@@ -88,6 +89,7 @@ bool scan_unit_before(Scan* s, uint64_t pos, ScanUnit* out) {
     TextToken tok = { 0 };
     bool decoded = utf8_decode_next(win, prev, &tok);
     assert(decoded);
+    (void)decoded;
     *out = (ScanUnit){
         .start = s->base + prev,
         .end = pos,
