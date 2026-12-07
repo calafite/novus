@@ -41,6 +41,7 @@ static const ExHelp EX_HELP[] = {
     { "files", "", " [dir]", "Open the file picker" },
     { "fmt", "format", "", "Format the buffer" },
     { "grammar", "", " <lang> <path>", "Register a tree-sitter grammar library" },
+    { "grammar-install", "", " [lang]", "Install a grammar from the built-in catalog" },
     { "highlights", "", " <lang> <path>", "Register a highlight query" },
     { "insert-output", "", " <cmd>", "Run a shell command and insert its output before the selection" },
     { "language", "", " <name> ext <ext...>", "Register a language" },

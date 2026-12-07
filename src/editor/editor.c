@@ -13,6 +13,7 @@
 #include "editor/ex.h"
 #include "editor/feedback.h"
 #include "editor/filter.h"
+#include "editor/grammar_install.h"
 #include "editor/insert.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
@@ -269,12 +270,16 @@ static ExecStatus action_filter_open(EditCtx* ed, PromptKind kind) {
 }
 
 static void action_cancel(EditCtx* ed) {
-    bool had_work = editor_has_jobs(ed->ws) || editor_has_filter(ed->ws);
+    bool had_work = editor_has_jobs(ed->ws) || editor_has_filter(ed->ws)
+        || ginst_has_active(ed->ws);
     if (editor_has_jobs(ed->ws)) {
         job_cancel(ed->ws);
     }
     if (editor_has_filter(ed->ws)) {
         filter_cancel(ed->ws);
+    }
+    if (ginst_has_active(ed->ws)) {
+        ginst_cancel(ed->ws);
     }
     if (had_work) {
         ws_set_message(ed->ws, "cancelled");

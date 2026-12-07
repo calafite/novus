@@ -13,6 +13,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/comp_types.h"
+#include "editor/grammar_install.h"
 #include "editor/jump.h"
 #include "editor/keymap.h"
 #include "editor/mouse.h"
@@ -475,6 +476,7 @@ typedef struct Workspace {
     Keymap keymap;
     Theme theme;
     GrammarRegistry grammars;
+    GrammarInstall ginst;
     Lsp lsp;
     LspUi lspui;
     CompState comp;

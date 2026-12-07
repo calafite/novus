@@ -4,6 +4,8 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/workspace.h"
+#include "grammar/catalog.h"
+#include "grammar/grammar.h"
 
 #include <stdint.h>
 
@@ -33,4 +35,17 @@
     Arena* scratch,
     const ByteSlice* args,
     uint32_t argc
+);
+[[nodiscard]] ExecStatus gcmd_apply_spec_rules(
+    Workspace* ws,
+    GrammarId id,
+    const GrammarSpec* spec
+);
+[[nodiscard]] ExecStatus gcmd_load_installed(
+    Workspace* ws,
+    Arena* scratch,
+    GrammarId id,
+    ByteSlice so_path,
+    ByteSlice default_hl_path,
+    bool report_warnings
 );

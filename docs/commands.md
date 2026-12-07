@@ -153,6 +153,7 @@ Examples:
 |---|---|---|
 | `:language` | `<name> ext <ext...> [name <file...>] [shebang <interp...>]` | Declare a language and its detection rules. `ext` takes extensions with or without the leading dot. |
 | `:grammar` | `<lang> <path>` | Load a tree-sitter grammar library (`.so`) for *lang*. `~/` is expanded. |
+| `:grammar-install` | `[lang]` | List the built-in catalog grammars (`css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, `yaml`), or asynchronously download, verify, compile and load *lang* into `~/.config/novus/grammars/`. `Ctrl-c` cancels a running install. |
 | `:highlights` | `<lang> <path>` | Set the highlight query file for *lang*. |
 | `:lsp` | `<lang> <command...>` | Register the language server command for *lang*. |
 | `:lsp_root` | `<lang> <marker...>` | Set up to 8 root marker file names for *lang*'s server. |

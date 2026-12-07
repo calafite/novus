@@ -31,6 +31,19 @@ static void test_directives_report_missing_support(void) {
     TEST_ASSERT(
         ex_exec_line(&ws, &frame, slice_from_cstr("set syntax rust")) == STATUS_ERR_INVALID
     );
+    TEST_ASSERT(
+        ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install")) == STATUS_OK
+    );
+    TEST_ASSERT(
+        message_is(
+            &ws,
+            "known grammars: css, go, html, javascript, lua, python, rust, tsx, typescript, yaml"
+        )
+    );
+    TEST_ASSERT(
+        ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install rust")) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(message_is(&ws, "tree-sitter support not built"));
     ws_destroy(&ws);
     arena_destroy(&frame);
 }

@@ -120,18 +120,31 @@ With `format_on_save = true`, **`:w`** (and `:wq`) formats first and saves when 
 
 ## Tree-sitter grammars
 
-For accurate highlighting you can load a compiled tree-sitter grammar. Novus does not build or download grammars; you provide a shared library named like the language.
+For accurate highlighting you can install a grammar from the built-in catalog or load a compiled shared library yourself.
 
-1. Obtain or build the grammar as a shared object that exports `tree_sitter_<name>` where `<name>` is the language name with `-` replaced by `_`. For a typical grammar repository: `cc -shared -fPIC -O2 -I src -o rust.so src/parser.c src/scanner.c` (include the scanner file if the grammar has one; use `c++` for `scanner.cc`).
+### Built-in catalog (`:grammar-install`)
+
+Novus ships a pinned catalog of ten grammars: `css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, and `yaml`.
+
+* Run `:grammar-install` with no arguments to list the catalog names.
+* Run `:grammar-install <lang>` to fetch the pinned source tarball (`curl` or `wget`), verify its SHA-256 checksum, compile it with `${CC:-cc}`, install the shared library into `~/.config/novus/grammars/<lang>.so` and the query into `~/.config/novus/queries/<lang>/highlights.scm`, and start highlighting open buffers right away. While running, the status line shows `installing <lang>`, and `Ctrl-c` cancels it.
+
+Installed catalog grammars are loaded automatically at startup (unless `-u NONE` is passed without `-L`) with their default extensions and shebangs. If `languages.toml` or `rc` already declares detection rules or a `highlights` path for that language, those settings are kept.
+
+### Manual installation
+
+For languages outside the catalog, you provide a shared library named like the language:
+
+1. Obtain or build the grammar as a shared object that exports `tree_sitter_<name>` where `<name>` is the language name with `-` replaced by `_`. For a typical grammar repository: `cc -shared -fPIC -O2 -I src -o zig.so src/parser.c src/scanner.c` (include the scanner file if the grammar has one; use `c++` for `scanner.cc`).
 2. Get the highlight query: `highlights.scm` from the grammar or editor-support repositories. Put it at `~/.config/novus/queries/<name>/highlights.scm`, or point at it with `highlights = "..."`.
 3. Add the language:
 
 ```toml
 [[language]]
-name = "rust"
-extensions = ["rs"]
-grammar = "~/.config/novus/grammars/rust.so"
-# highlights defaults to ~/.config/novus/queries/rust/highlights.scm
+name = "zig"
+extensions = ["zig"]
+grammar = "~/.config/novus/grammars/zig.so"
+# highlights defaults to ~/.config/novus/queries/zig/highlights.scm
 ```
 
 A grammar built for a newer or older tree-sitter ABI than the one linked into Novus is rejected with a message such as `ABI version 15 outside supported 13..14`. A missing library says `no such file <path>`; a library without the symbol says `missing symbol tree_sitter_<name>`; a query error says `... at offset N (line L, column C)`. These appear in `:config-errors` (when loaded from `languages.toml`) or on the message line.

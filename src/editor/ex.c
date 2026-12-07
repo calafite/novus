@@ -12,6 +12,7 @@
 #include "editor/feedback.h"
 #include "editor/filter.h"
 #include "editor/grammar_cmd.h"
+#include "editor/grammar_install.h"
 #include "editor/keyhelp.h"
 #include "editor/keymap.h"
 #include "editor/lsp_cmd.h"
@@ -23,6 +24,7 @@
 #include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/feature.h"
+#include "grammar/catalog.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "syntax/lex.h"
@@ -64,6 +66,7 @@ static const char* const COMMAND_NAMES[] = {
     "fmt",
     "format",
     "grammar",
+    "grammar-install",
     "highlights",
     "insert-output",
     "language",
@@ -920,6 +923,14 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("grammar"))) {
         return gcmd_grammar(ws, scratch, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("grammar-install"))) {
+        if (bang) {
+            ws_set_error(ws, "usage: :grammar-install [lang]");
+            return STATUS_ERR_INVALID;
+        }
+        return ginst_command(ws, scratch, args, argc);
     }
 
     if (slice_eq(cmd, slice_from_cstr("highlights"))) {
@@ -2010,6 +2021,20 @@ static ExecStatus gather_candidates(
         && (slice_eq(cmd, slice_from_cstr("grammar"))
             || slice_eq(cmd, slice_from_cstr("highlights")))) {
         return complete_language_names(ws, list, frame, prefix, false);
+    }
+
+    if (token_idx == 1U && slice_eq(cmd, slice_from_cstr("grammar-install"))) {
+        uint32_t count = grammar_catalog_count();
+        for (uint32_t i = 0; i < count; i += 1U) {
+            ByteSlice name = slice_from_cstr(grammar_catalog_at(i)->name);
+            if (slice_starts_with(name, prefix)) {
+                ExecStatus st = cand_push_copy(list, frame, name);
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+        return STATUS_OK;
     }
 
     if (token_idx == 2U

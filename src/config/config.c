@@ -17,6 +17,7 @@
 #include "editor/msgbuf.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
+#include "grammar/catalog.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"
@@ -732,6 +733,126 @@ static void summarize(Workspace* ws) {
     ws_set_error_bytes(ws, slice_from_parts(msg.data, msg.len));
 }
 
+static ExecStatus build_cfg_subpath(
+    HeapBuf* out,
+    ByteSlice cfg_dir,
+    const char* prefix,
+    ByteSlice name,
+    const char* suffix
+) {
+    out->len = 0;
+    ExecStatus st = heap_buf_append(out, cfg_dir.ptr, cfg_dir.len);
+    if (st == STATUS_OK) {
+        ByteSlice p = slice_from_cstr(prefix);
+        st = heap_buf_append(out, p.ptr, p.len);
+    }
+    if (st == STATUS_OK) {
+        st = heap_buf_append(out, name.ptr, name.len);
+    }
+    if (st == STATUS_OK) {
+        ByteSlice s = slice_from_cstr(suffix);
+        st = heap_buf_append(out, s.ptr, s.len);
+    }
+    return st;
+}
+
+static ExecStatus load_installed_catalog_grammars(Workspace* ws, Arena* scratch) {
+    HeapBuf cfg_dir = { 0 };
+    HeapBuf so_path = { 0 };
+    HeapBuf hl_path = { 0 };
+    heap_buf_init(&cfg_dir);
+    heap_buf_init(&so_path);
+    heap_buf_init(&hl_path);
+
+    ExecStatus st = fs_config_dir(&cfg_dir);
+    if (st == STATUS_ERR_NOT_FOUND) {
+        st = STATUS_OK;
+        goto cleanup;
+    }
+    if (st != STATUS_OK) {
+        goto cleanup;
+    }
+
+    ByteSlice cfg = slice_from_parts(cfg_dir.data, cfg_dir.len);
+    uint32_t count = grammar_catalog_count();
+    for (uint32_t i = 0; st == STATUS_OK && i < count; i += 1U) {
+        const GrammarSpec* spec = grammar_catalog_at(i);
+        ByteSlice name = slice_from_cstr(spec->name);
+        GrammarId existing = grammar_find(&ws->grammars, name);
+        if (!grammar_id_is_null(existing) && grammar_lang(&ws->grammars, existing)->loaded) {
+            continue;
+        }
+        st = build_cfg_subpath(&so_path, cfg, "grammars/", name, ".so");
+        if (st != STATUS_OK) {
+            break;
+        }
+        ByteSlice so = slice_from_parts(so_path.data, so_path.len);
+        ArenaMark mark = arena_mark(scratch);
+        FileStat fst = { 0 };
+        ExecStatus stat_st = fs_stat_path(scratch, so, &fst);
+        if (stat_st == STATUS_ERR_OOM) {
+            arena_rewind(scratch, mark);
+            st = STATUS_ERR_OOM;
+            break;
+        }
+        if (stat_st != STATUS_OK || !fst.is_reg) {
+            arena_rewind(scratch, mark);
+            continue;
+        }
+        GrammarId id = GRAMMAR_NULL;
+        ExecStatus dec_st = grammar_declare(&ws->grammars, name, &id);
+        if (dec_st == STATUS_ERR_OOM) {
+            arena_rewind(scratch, mark);
+            st = STATUS_ERR_OOM;
+            break;
+        }
+        if (dec_st != STATUS_OK) {
+            st = langconf_add_error(&ws->langconf, so, 0, name, cstr("too many languages"));
+            arena_rewind(scratch, mark);
+            break;
+        }
+        ExecStatus rule_st = gcmd_apply_spec_rules(ws, id, spec);
+        if (rule_st == STATUS_ERR_OOM) {
+            arena_rewind(scratch, mark);
+            st = STATUS_ERR_OOM;
+            break;
+        }
+        if (rule_st != STATUS_OK) {
+            st = langconf_add_error(&ws->langconf, so, 0, name, cstr("too many detection rules"));
+            arena_rewind(scratch, mark);
+            if (st != STATUS_OK) {
+                break;
+            }
+        }
+        st = build_cfg_subpath(&hl_path, cfg, "queries/", name, "/highlights.scm");
+        if (st != STATUS_OK) {
+            arena_rewind(scratch, mark);
+            break;
+        }
+        ByteSlice hl = slice_from_parts(hl_path.data, hl_path.len);
+        ExecStatus load_st = gcmd_load_installed(ws, scratch, id, so, hl, false);
+        arena_rewind(scratch, mark);
+        if (load_st == STATUS_ERR_OOM) {
+            st = STATUS_ERR_OOM;
+            break;
+        }
+        if (load_st != STATUS_OK) {
+            ByteSlice err = ws->message_len > 0
+                ? slice_from_parts(ws->message, ws->message_len)
+                : cstr("cannot load grammar");
+            st = langconf_add_error(&ws->langconf, so, 0, name, err);
+            ws->message_len = 0;
+            ws->message_is_error = false;
+        }
+    }
+
+cleanup:
+    heap_buf_destroy(&hl_path);
+    heap_buf_destroy(&so_path);
+    heap_buf_destroy(&cfg_dir);
+    return st;
+}
+
 static ExecStatus apply_files(Workspace* ws, Arena* scratch) {
     ws->lsp.defer_sync = true;
     ExecStatus st = languages_file(ws, scratch);
@@ -741,6 +862,10 @@ static ExecStatus apply_files(Workspace* ws, Arena* scratch) {
             ws, scratch, slice_from_parts(ws->langconf.rc_path.data, ws->langconf.rc_path.len),
             ws->langconf.skip_rc
         );
+    }
+    if (st == STATUS_OK && rc_st != STATUS_ERR_OOM && grammar_supported()
+        && !(ws->langconf.skip_rc && ws->langconf.skip_languages)) {
+        st = load_installed_catalog_grammars(ws, scratch);
     }
     ws->lsp.defer_sync = false;
     if (st == STATUS_OK && rc_st != STATUS_ERR_OOM) {

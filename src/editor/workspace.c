@@ -13,6 +13,7 @@
 #include "core/types.h"
 #include "editor/complete.h"
 #include "editor/filter.h"
+#include "editor/grammar_install.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
@@ -1460,6 +1461,7 @@ void ws_destroy(Workspace* ws) {
     grammar_registry_destroy(&ws->grammars);
     job_cancel(ws);
     filter_destroy(ws);
+    ginst_destroy(&ws->ginst);
     slab_destroy(&ws->views);
     slab_destroy(&ws->buffers);
     slab_destroy(&ws->splits);
@@ -1558,6 +1560,7 @@ WsOptions ws_options_default(void) {
     *ws = (Workspace){ .rows = rows, .cols = cols };
     reg_init(&ws->regs);
     grammar_registry_init(&ws->grammars);
+    ginst_init(&ws->ginst);
     lsp_init(&ws->lsp);
     lsp_ui_init(&ws->lspui);
     comp_state_init(&ws->comp);

@@ -58,6 +58,7 @@ ts_sub = subproject('tree-sitter', required: ts_feature)
 ts_dep = ts_sub.found() ? ts_sub.get_variable('tree_sitter_dep') : dependency('', required: false)
 
 grammar_sources = [
+    'src/grammar/catalog.c',
     'src/grammar/registry.c',
 ]
 if ts_dep.found()
@@ -189,6 +190,7 @@ novus_core = static_library(
         'src/editor/msgbuf.c',
         'src/editor/feedback.c',
         'src/editor/grammar_cmd.c',
+        'src/editor/grammar_install.c',
         'src/editor/lsp_cmd.c',
         'src/editor/jump.c',
         'src/editor/textedit.c',
@@ -632,9 +634,25 @@ if ts_dep.found()
         name_prefix: '',
     )
 
+    go_fixture = shared_module(
+        'go_fixture',
+        ts_json.get_variable('json_parser_source'),
+        include_directories: ts_json.get_variable('json_parser_inc'),
+        c_args: ['-Dtree_sitter_json=tree_sitter_go', '-w'],
+        name_prefix: '',
+    )
+
     test_grammar = executable(
         'test_grammar',
         ['tests/unit/test_grammar.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [ts_dep, dl_dep],
+    )
+
+    test_grammar_install = executable(
+        'test_grammar_install',
+        ['tests/unit/test_grammar_install.c'],
         link_with: novus_core,
         include_directories: inc_src,
         dependencies: [ts_dep, dl_dep],
@@ -658,6 +676,17 @@ if ts_dep.found()
         test_grammar,
         args: grammar_test_args + [abi_fixture, alias_fixture],
         depends: [json_module, abi_fixture, alias_fixture],
+        timeout: 120,
+    )
+    test(
+        'grammar_install',
+        test_grammar_install,
+        args: [
+            ts_json.get_variable('json_parser_source'),
+            files('tests/fixtures/json-highlights.scm'),
+            go_fixture,
+        ],
+        depends: [go_fixture],
         timeout: 120,
     )
     test(

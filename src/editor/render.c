@@ -9,6 +9,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/filter.h"
+#include "editor/grammar_install.h"
 #include "editor/job.h"
 #include "editor/picker.h"
 #include "editor/popup.h"
@@ -721,6 +722,10 @@ static void status_append_tail(StatusLine* line, const EditCtx* ed, uint64_t cur
         status_append_u64(line, done);
         status_append_cstr(line, "/");
         status_append_u64(line, total);
+    }
+    if (ginst_has_active(ed->ws)) {
+        status_append_cstr(line, " | installing ");
+        status_append_cstr(line, ed->ws->ginst.spec.name);
     }
     if (ed->ws->message_len > 0) {
         status_append_cstr(line, " | ");

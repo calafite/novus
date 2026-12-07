@@ -164,6 +164,19 @@ void grammar_clear_rules(GrammarRegistry* reg) {
     reg->rules.len = 0;
 }
 
+bool grammar_has_rules(const GrammarRegistry* reg, GrammarId lang, GrammarRuleKind kind) {
+    assert(reg != nullptr);
+    assert(!grammar_id_is_null(lang));
+    const GrammarRule* rules = rules_of(reg);
+    uint32_t count = rule_count(reg);
+    for (uint32_t i = 0; i < count; i += 1U) {
+        if (grammar_id_eq(rules[i].lang, lang) && rules[i].kind == kind) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool lang_usable(const GrammarRegistry* reg, GrammarId id) {
     return langs_of(reg)[id.raw - 1U].loaded;
 }

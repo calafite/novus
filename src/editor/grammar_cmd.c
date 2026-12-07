@@ -7,6 +7,7 @@
 #include "core/types.h"
 #include "editor/msgbuf.h"
 #include "editor/workspace.h"
+#include "grammar/catalog.h"
 #include "grammar/grammar.h"
 
 #include <assert.h>
@@ -227,7 +228,8 @@ static ExecStatus compile_file(
     Arena* scratch,
     GrammarId id,
     ByteSlice path,
-    bool quiet_if_missing
+    bool quiet_if_missing,
+    bool report_warnings
 ) {
     ByteSlice lang_name = grammar_name(&ws->grammars, id);
     HeapBuf data = { 0 };
@@ -255,13 +257,18 @@ static ExecStatus compile_file(
         report_failure(ws, "highlights", lang_name, path, &rep);
         return STATUS_ERR_INVALID;
     }
-    if (st == STATUS_OK) {
+    if (st == STATUS_OK && report_warnings) {
         report_ignored(ws, lang_name, &rep);
     }
     return st;
 }
 
-static ExecStatus load_default_highlights(Workspace* ws, Arena* scratch, GrammarId id) {
+static ExecStatus load_default_highlights(
+    Workspace* ws,
+    Arena* scratch,
+    GrammarId id,
+    bool report_warnings
+) {
     HeapBuf path = { 0 };
     heap_buf_init(&path);
     ExecStatus st = fs_config_dir(&path);
@@ -282,10 +289,35 @@ static ExecStatus load_default_highlights(Workspace* ws, Arena* scratch, Grammar
         }
     }
     if (st == STATUS_OK) {
-        st = compile_file(ws, scratch, id, slice_from_parts(path.data, path.len), true);
+        st = compile_file(
+            ws, scratch, id, slice_from_parts(path.data, path.len), true, report_warnings
+        );
     }
     heap_buf_destroy(&path);
     return st;
+}
+
+static ExecStatus load_highlights_for(
+    Workspace* ws,
+    Arena* scratch,
+    GrammarId id,
+    ByteSlice default_hl_path,
+    bool use_config_default,
+    bool report_warnings
+) {
+    const GrammarLang* lang = grammar_lang(&ws->grammars, id);
+    if (lang->highlights_path.len > 0) {
+        ByteSlice explicit_path =
+            slice_from_parts(lang->highlights_path.data, lang->highlights_path.len);
+        return compile_file(ws, scratch, id, explicit_path, false, report_warnings);
+    }
+    if (use_config_default) {
+        return load_default_highlights(ws, scratch, id, report_warnings);
+    }
+    if (default_hl_path.len > 0) {
+        return compile_file(ws, scratch, id, default_hl_path, true, report_warnings);
+    }
+    return STATUS_OK;
 }
 
 [[nodiscard]] ExecStatus gcmd_grammar(
@@ -334,14 +366,7 @@ static ExecStatus load_default_highlights(Workspace* ws, Arena* scratch, Grammar
     if (st != STATUS_OK) {
         return st;
     }
-    const GrammarLang* lang = grammar_lang(&ws->grammars, id);
-    if (lang->highlights_path.len > 0) {
-        ByteSlice explicit_path =
-            slice_from_parts(lang->highlights_path.data, lang->highlights_path.len);
-        st = compile_file(ws, scratch, id, explicit_path, false);
-    } else {
-        st = load_default_highlights(ws, scratch, id);
-    }
+    st = load_highlights_for(ws, scratch, id, slice_empty(), true, true);
     if (st != STATUS_OK && st != STATUS_ERR_INVALID) {
         return st;
     }
@@ -378,8 +403,59 @@ static ExecStatus load_default_highlights(Workspace* ws, Arena* scratch, Grammar
         st = heap_buf_append(&lang->highlights_path, path.data, path.len);
     }
     if (st == STATUS_OK && grammar_lang(&ws->grammars, id)->loaded) {
-        st = compile_file(ws, scratch, id, slice_from_parts(path.data, path.len), false);
+        st = compile_file(ws, scratch, id, slice_from_parts(path.data, path.len), false, true);
     }
     heap_buf_destroy(&path);
     return st;
+}
+
+[[nodiscard]] ExecStatus gcmd_apply_spec_rules(
+    Workspace* ws,
+    GrammarId id,
+    const GrammarSpec* spec
+) {
+    assert(ws != nullptr);
+    assert(spec != nullptr);
+    ByteSlice items[LANGUAGE_ITEMS_MAX];
+    if (spec->ext_count > 0
+        && !grammar_has_rules(&ws->grammars, id, GRAMMAR_RULE_EXT)) {
+        uint32_t n = min_u32(spec->ext_count, LANGUAGE_ITEMS_MAX);
+        for (uint32_t i = 0; i < n; i += 1U) {
+            items[i] = slice_from_cstr(spec->exts[i]);
+        }
+        ExecStatus st = grammar_set_rules(&ws->grammars, id, GRAMMAR_RULE_EXT, items, n);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    if (spec->shebang_count > 0
+        && !grammar_has_rules(&ws->grammars, id, GRAMMAR_RULE_SHEBANG)) {
+        uint32_t n = min_u32(spec->shebang_count, LANGUAGE_ITEMS_MAX);
+        for (uint32_t i = 0; i < n; i += 1U) {
+            items[i] = slice_from_cstr(spec->shebangs[i]);
+        }
+        return grammar_set_rules(&ws->grammars, id, GRAMMAR_RULE_SHEBANG, items, n);
+    }
+    return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus gcmd_load_installed(
+    Workspace* ws,
+    Arena* scratch,
+    GrammarId id,
+    ByteSlice so_path,
+    ByteSlice default_hl_path,
+    bool report_warnings
+) {
+    assert(ws != nullptr);
+    assert(scratch != nullptr);
+    GrammarReport rep = { 0 };
+    ExecStatus st = grammar_load_library(&ws->grammars, id, scratch, so_path, &rep);
+    if (st == STATUS_ERR_INVALID) {
+        report_failure(ws, "grammar", grammar_name(&ws->grammars, id), so_path, &rep);
+    }
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return load_highlights_for(ws, scratch, id, default_hl_path, false, report_warnings);
 }

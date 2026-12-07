@@ -13,6 +13,7 @@
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/filter.h"
+#include "editor/grammar_install.h"
 #include "editor/job.h"
 #include "editor/relex.h"
 #include "editor/render.h"
@@ -29,7 +30,7 @@ constexpr uint64_t ESC_TIMEOUT_NS = 30ULL * 1000000ULL;
 constexpr uint16_t INITIAL_ROWS = 24;
 constexpr uint16_t INITIAL_COLS = 80;
 constexpr uint32_t FILTER_POLL_CAP = 3U * FILTER_JOBS_MAX;
-constexpr uint32_t APP_POLL_CAP = FILTER_POLL_CAP + LSP_POLL_CAP;
+constexpr uint32_t APP_POLL_CAP = FILTER_POLL_CAP + LSP_POLL_CAP + GINST_POLL_CAP;
 
 static_assert(APP_POLL_CAP <= PROC_POLL_MAX - 2U, "filter and lsp descriptors must fit one poll");
 
@@ -119,6 +120,7 @@ static int32_t poll_timeout_ms(const App* app) {
     }
     uint64_t now = fs_monotonic_ns();
     filter_ms = earliest_timeout(filter_ms, lsp_poll_timeout_ms(&app->ws));
+    filter_ms = earliest_timeout(filter_ms, ginst_poll_timeout_ms(&app->ws));
     filter_ms = earliest_timeout(filter_ms, config_format_timeout_ms(&app->ws, now));
     if (clock_visible(&app->ws)) {
         filter_ms = earliest_timeout(filter_ms, i32_from_u64(clock_ms_until_next_minute()));
@@ -195,6 +197,7 @@ static ExecStatus event_loop(App* app) {
         uint32_t filter_count = editor_poll_fds(&app->ws, filter_fds, FILTER_POLL_CAP);
         uint32_t poll_count =
             filter_count + lsp_poll_fds(&app->ws, filter_fds + filter_count, LSP_POLL_CAP);
+        poll_count += ginst_poll_fds(&app->ws, filter_fds + poll_count, GINST_POLL_CAP);
         uint32_t flags = 0;
         st = tty_poll(&app->tty, filter_fds, poll_count, poll_timeout_ms(app), &flags);
         if (st != STATUS_OK) {
@@ -204,6 +207,14 @@ static ExecStatus event_loop(App* app) {
             bool filter_changed = false;
             st = editor_handle_poll(&app->ws, filter_fds, filter_count, &filter_changed);
             needs_render = needs_render || filter_changed;
+            if (st != STATUS_OK) {
+                break;
+            }
+        }
+        if (ginst_has_active(&app->ws)) {
+            bool ginst_changed = false;
+            st = ginst_handle_poll(&app->ws, &app->frame, &ginst_changed);
+            needs_render = needs_render || ginst_changed;
             if (st != STATUS_OK) {
                 break;
             }
