@@ -19,6 +19,7 @@ UiOptions ui_options_default(void) {
         .clock = true,
         .powerline = true,
         .mouse = true,
+        .which_key = true,
     };
 }
 
@@ -36,6 +37,7 @@ UiOptions ui_options_classic(void) {
         .clock = false,
         .powerline = false,
         .mouse = false,
+        .which_key = false,
     };
 }
 

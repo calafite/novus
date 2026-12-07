@@ -113,12 +113,13 @@ An invalid value leaves the option unchanged and reports why. Bad option names r
 | `tree_hidden` | boolean | `false` | List dotfiles and files ignored by `.gitignore` in the tree. |
 | `tree_follow` | boolean | `true` | The tree reveals and selects the focused buffer's file. |
 | `mouse` | boolean | `true` | React to mouse events, see [Mouse](mouse.md). |
+| `which_key` | boolean | `true` | Show a floating popup listing available keys or registers when a prefix (`g`, `m`, `Space`, `Ctrl-w`, `]`, `[`, `"`) is pending. |
 
 Notes:
 
 * `fileformat` and `bom` describe the buffer, not a global preference; set them after opening the file.
 * The `no` prefix form takes no value: `set nowrap false` is an error.
-* The presentation options (`cursorline`, `indent_guides`, `inlay_hints`, `semantic_tokens`, `icons`, `clock`, `tabline`, `statusline`, `tree_*`, `mouse`) are described in [Appearance](appearance.md).
+* The presentation options (`cursorline`, `indent_guides`, `inlay_hints`, `semantic_tokens`, `icons`, `clock`, `tabline`, `statusline`, `tree_*`, `mouse`, `which_key`) are described in [Appearance](appearance.md).
 
 ## Key remapping
 
@@ -227,6 +228,7 @@ set tree_width 34
 set tree_hidden false
 set tree_follow true
 set mouse true
+set which_key true
 
 # --- completion ----------------------------------------------------------
 set auto_completion true

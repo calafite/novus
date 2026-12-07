@@ -107,3 +107,33 @@ ByteSlice reg_value(const Registers* regs, RegId id, uint64_t index) {
     assert(regs != nullptr);
     return reg_slot_value(resolve(regs, id), index);
 }
+
+uint8_t reg_to_char(RegId id) {
+    assert(id.raw < REG_COUNT);
+    if (reg_id_eq(id, REG_DEFAULT)) {
+        return '"';
+    }
+    if (reg_id_eq(id, REG_CLIPBOARD)) {
+        return '+';
+    }
+    if (reg_id_eq(id, REG_SEARCH)) {
+        return '/';
+    }
+    return u8_from_u32((uint32_t)'a' + (id.raw - 1U));
+}
+
+bool reg_is_populated(const Registers* regs, RegId id) {
+    assert(regs != nullptr);
+    assert(id.raw < REG_COUNT);
+    return reg_slot_count(&regs->slots[id.raw]) > 0;
+}
+
+ByteSlice reg_slot_preview(const Registers* regs, RegId id) {
+    assert(regs != nullptr);
+    assert(id.raw < REG_COUNT);
+    const RegSlot* slot = &regs->slots[id.raw];
+    if (reg_slot_count(slot) == 0) {
+        return slice_empty();
+    }
+    return reg_slot_value(slot, 0);
+}

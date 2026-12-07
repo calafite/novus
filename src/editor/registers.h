@@ -49,3 +49,8 @@ void reg_commit(Registers* regs, RegId id, RegSlot* slot);
  */
 uint64_t reg_count(const Registers* regs, RegId id);
 ByteSlice reg_value(const Registers* regs, RegId id, uint64_t index);
+
+/* Direct (non-fallback) inspection of a register slot and its key character. */
+uint8_t reg_to_char(RegId id);
+bool reg_is_populated(const Registers* regs, RegId id);
+ByteSlice reg_slot_preview(const Registers* regs, RegId id);

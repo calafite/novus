@@ -31,3 +31,10 @@ bool popup_key(EditCtx* ed, const KeyChord* chord, ExecStatus* st);
 
 /* Draws the command prompt's completion popup in the rows above the prompt, when it is shown. */
 [[nodiscard]] ExecStatus popup_render_prompt(const Workspace* ws, CellGrid* grid, HitMap* hits);
+
+/* Draws the which-key prefix or register preview popup when a prefix or `"` is pending. */
+[[nodiscard]] ExecStatus popup_render_which_key(
+    const Workspace* ws,
+    CellGrid* grid,
+    Arena* scratch
+);

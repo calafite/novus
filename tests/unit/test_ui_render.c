@@ -640,6 +640,12 @@ static void test_ui_options_roundtrip(void) {
     TEST_ASSERT(!fx.ws.options.ui.icons);
     keys(&fx, ":set clock true<CR>");
     TEST_ASSERT(fx.ws.options.ui.clock);
+    keys(&fx, ":set nowhich_key<CR>");
+    TEST_ASSERT(!fx.ws.options.ui.which_key);
+    keys(&fx, ":set which_key<CR>");
+    TEST_ASSERT(fx.ws.options.ui.which_key);
+    keys(&fx, ":set which_key false<CR>");
+    TEST_ASSERT(!fx.ws.options.ui.which_key);
     keys(&fx, ":set relativenumber true<CR>");
     TEST_ASSERT(fx.ws.options.layout.relative_line_numbers);
     keys(&fx, ":set statusline plain<CR>");
@@ -656,6 +662,106 @@ static void test_icons_are_one_cell(void) {
     TEST_ASSERT(icon_for_path(slice_from_cstr("a/b.rs")) == ICON_FILE_RUST);
     TEST_ASSERT(icon_for_path(slice_from_cstr("Makefile")) == ICON_FILE_GENERIC);
     TEST_ASSERT(icon_for_language(slice_from_cstr("python")) == ICON_FILE_PYTHON);
+}
+
+static bool grid_has(const Fx* fx, const char* needle) {
+    for (uint16_t r = 0; r < fx->grid.rows; r += 1U) {
+        if (row_has(fx, r, needle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void test_which_key_prefix_menus_and_remap(void) {
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "hello\n", TALL, 80);
+    modern_look(&fx, true);
+
+    keys(&fx, "g");
+    fx_render(&fx);
+    TEST_ASSERT(grid_has(&fx, "goto"));
+    TEST_ASSERT(grid_has(&fx, "definition"));
+    TEST_ASSERT(grid_has(&fx, "declaration"));
+
+    keys(&fx, "<Esc>");
+    fx_render(&fx);
+    TEST_ASSERT(!grid_has(&fx, "definition"));
+
+    keys(&fx, " ");
+    fx_render(&fx);
+    TEST_ASSERT(grid_has(&fx, "space"));
+    TEST_ASSERT(grid_has(&fx, "file picker"));
+    keys(&fx, "<Esc>");
+
+    keys(&fx, ":map space x :quit<CR>");
+    keys(&fx, ":map space z quit<CR>");
+    keys(&fx, " ");
+    fx_render(&fx);
+    TEST_ASSERT(grid_has(&fx, ":quit"));
+    TEST_ASSERT(grid_has(&fx, "Quit"));
+    keys(&fx, "<Esc>");
+
+    keys(&fx, "<C-w>");
+    fx_render(&fx);
+    TEST_ASSERT(grid_has(&fx, "window"));
+    TEST_ASSERT(grid_has(&fx, "v/C-v"));
+    TEST_ASSERT(grid_has(&fx, "Split the window vertically"));
+    keys(&fx, "<Esc>");
+
+    fx_destroy(&fx);
+
+    Fx narrow = { 0 };
+    fx_init_sized(&narrow, "hello\n", 8, 40);
+    modern_look(&narrow, true);
+    keys(&narrow, "g");
+    fx_render(&narrow);
+    TEST_ASSERT(grid_has(&narrow, "goto"));
+    keys(&narrow, "<Esc>");
+    fx_destroy(&narrow);
+}
+
+static void test_which_key_registers_and_suppression(void) {
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "alpha\nbeta\n", TALL, 80);
+    modern_look(&fx, true);
+
+    keys(&fx, "\"");
+    fx_render(&fx);
+    TEST_ASSERT(grid_has(&fx, "registers"));
+    TEST_ASSERT(grid_has(&fx, "(no registers populated)"));
+
+    keys(&fx, "<Esc>");
+    fx_render(&fx);
+    TEST_ASSERT(!grid_has(&fx, "(no registers populated)"));
+
+    keys(&fx, "xy");
+    keys(&fx, "jx\"ay");
+    keys(&fx, "\"");
+    fx_render(&fx);
+    TEST_ASSERT(grid_has(&fx, "registers"));
+    TEST_ASSERT(grid_has(&fx, "alpha\\n"));
+    TEST_ASSERT(grid_has(&fx, "beta\\n"));
+
+    keys(&fx, "<Esc>");
+    fx_render(&fx);
+    TEST_ASSERT(!grid_has(&fx, "registers"));
+
+    keys(&fx, ":set nowhich_key<CR>");
+    TEST_ASSERT(!fx.ws.options.ui.which_key);
+    keys(&fx, "g");
+    fx_render(&fx);
+    TEST_ASSERT(!grid_has(&fx, "definition"));
+    keys(&fx, "<Esc>");
+
+    fx.ws.options.ui = ui_options_classic();
+    TEST_ASSERT(!fx.ws.options.ui.which_key);
+    keys(&fx, "\"");
+    fx_render(&fx);
+    TEST_ASSERT(!grid_has(&fx, "registers"));
+    keys(&fx, "<Esc>");
+
+    fx_destroy(&fx);
 }
 
 int main(void) {
@@ -675,6 +781,8 @@ int main(void) {
         { "inlay_remap_refresh", test_inlay_hint_remap_and_refresh },
         { "ui_options", test_ui_options_roundtrip },
         { "icons_one_cell", test_icons_are_one_cell },
+        { "which_key_prefix_menus", test_which_key_prefix_menus_and_remap },
+        { "which_key_registers", test_which_key_registers_and_suppression },
     };
     test_run_all(CASES, sizeof(CASES) / sizeof(CASES[0]));
     return 0;

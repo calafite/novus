@@ -17,6 +17,7 @@ All are set with `:set` ([Configuration](configuration.md#options)).
 | `wrap`, `wordwrap` | on, on | Soft wrapping, breaking at word boundaries |
 | `icons` | on | Nerd Font glyphs; off uses ASCII |
 | `clock` | on | Time in the status line |
+| `which_key` | on | Floating popup for pending prefix keys and registers |
 | `tabline` | `multiple` | `always`, `multiple` (only with two or more buffers), `never` |
 | `statusline` | `powerline` | `powerline` or `plain` |
 | `tree_width` | 30 | File tree width, 12 to 80 |

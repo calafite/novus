@@ -1,5 +1,6 @@
 #include "editor/popup.h"
 
+#include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -8,15 +9,16 @@
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/keymap.h"
+#include "editor/registers.h"
 #include "editor/workspace.h"
 #include "lsp/ui.h"
-#include "ui/icons.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/layout.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
 #include "text/width.h"
+#include "ui/icons.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -26,6 +28,11 @@ constexpr uint32_t HOVER_COLS_MAX = 80;
 constexpr uint32_t COMP_COLS_MAX = 60;
 constexpr uint32_t COMP_LABEL_COLS_MAX = 36;
 constexpr uint32_t PROMPT_POPUP_COLS_MIN = 16;
+constexpr uint32_t WK_CHORD_MAX = 24;
+constexpr uint32_t WK_KEY_COLS_MAX = 14;
+constexpr uint32_t WK_DESC_COLS_MAX = 44;
+constexpr uint32_t WK_REG_PREVIEW_BYTES = 128;
+constexpr uint32_t WK_COLS_MAX = 3;
 
 static const IconId KIND_ICONS[] = {
     ICON_COMP_TEXT,     ICON_COMP_TEXT,     ICON_COMP_FUNCTION, ICON_COMP_FUNCTION,
@@ -556,5 +563,521 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
     if (st == STATUS_OK && ws->lspui.hover.open) {
         st = render_hover(ws, &pen, cursor);
     }
+    return st;
+}
+
+typedef struct {
+    ByteSlice key;
+    ByteSlice desc;
+    KeyChord chord;
+    Action action;
+    bool combined;
+} WhichKeyEntry;
+
+static uint32_t put_text_ellipsis(
+    const Pen* pen,
+    uint16_t row,
+    uint16_t col,
+    uint32_t max_cols,
+    ByteSlice text,
+    CellColor fg,
+    uint8_t attrs,
+    ExecStatus* st
+) {
+    if (max_cols == 0 || *st != STATUS_OK) {
+        return 0;
+    }
+    if (text_cols(pen, text) <= max_cols) {
+        return put_text(pen, row, col, max_cols, text, fg, attrs, st);
+    }
+    ByteSlice dots = slice_from_cstr("\xE2\x80\xA6");
+    if (max_cols == 1U) {
+        *st = cell_grid_put(pen->grid, row, col, dots, 1, fg, pen->bg, attrs);
+        return 1U;
+    }
+    uint32_t used = put_text(pen, row, col, max_cols - 1U, text, fg, attrs, st);
+    if (*st == STATUS_OK) {
+        *st = cell_grid_put(
+            pen->grid, row, u16_from_u32((uint32_t)col + used), dots, 1, fg, pen->bg, attrs
+        );
+        used += 1U;
+    }
+    return used;
+}
+
+static bool which_key_prefix_info(PendingKind kind, KeymapId* out_map, ByteSlice* out_title) {
+    switch (kind) {
+    case PENDING_GOTO:
+        *out_map = KEYMAP_GOTO;
+        *out_title = slice_from_cstr("goto");
+        return true;
+    case PENDING_MATCH:
+        *out_map = KEYMAP_MATCH;
+        *out_title = slice_from_cstr("match");
+        return true;
+    case PENDING_SPACE:
+        *out_map = KEYMAP_SPACE;
+        *out_title = slice_from_cstr("space");
+        return true;
+    case PENDING_WINDOW:
+        *out_map = KEYMAP_WINDOW;
+        *out_title = slice_from_cstr("window");
+        return true;
+    case PENDING_NEXT:
+        *out_map = KEYMAP_NEXT;
+        *out_title = slice_from_cstr("next");
+        return true;
+    case PENDING_PREV:
+        *out_map = KEYMAP_PREV;
+        *out_title = slice_from_cstr("prev");
+        return true;
+    case PENDING_NONE:
+    case PENDING_FIND_NEXT:
+    case PENDING_TILL_NEXT:
+    case PENDING_FIND_PREV:
+    case PENDING_TILL_PREV:
+    case PENDING_REPLACE:
+    case PENDING_REGISTER:
+    case PENDING_TEXTOBJ_INSIDE:
+    case PENDING_TEXTOBJ_AROUND:
+    case PENDING_SURROUND_ADD:
+    case PENDING_SURROUND_DELETE:
+    case PENDING_SURROUND_REPLACE_FROM:
+    case PENDING_SURROUND_REPLACE_TO:
+        return false;
+    }
+    return false;
+}
+
+static ExecStatus format_binding_desc(
+    const Keymap* km,
+    const KeyBinding* b,
+    Arena* scratch,
+    ByteSlice* out
+) {
+    if (b->action != ACT_EX_COMMAND) {
+        *out = keymap_action_desc(b->action);
+        return STATUS_OK;
+    }
+    ByteSlice cmd = keymap_binding_command(km, b);
+    if (cmd.len > 0 && cmd.ptr[0] == ':') {
+        *out = cmd;
+        return STATUS_OK;
+    }
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(scratch, cmd.len + 1U, 1, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint8_t* dst = raw;
+    dst[0] = ':';
+    if (cmd.len > 0) {
+        core_memcpy(dst + 1U, cmd.ptr, cmd.len);
+    }
+    *out = slice_from_parts(dst, cmd.len + 1U);
+    return STATUS_OK;
+}
+
+static ExecStatus format_chord_pair(KeyChord plain, Arena* scratch, ByteSlice* out) {
+    uint8_t buf[WK_CHORD_MAX * 2U + 4U];
+    uint32_t len = keymap_format_chord(plain, buf, WK_CHORD_MAX);
+    ByteSlice sep = slice_from_cstr("/C-");
+    if (len + sep.len <= (uint32_t)sizeof(buf)) {
+        core_memcpy(buf + len, sep.ptr, sep.len);
+        len += u32_from_u64(sep.len);
+    }
+    len += keymap_format_chord(plain, buf + len, (uint32_t)sizeof(buf) - len);
+    return arena_copy_slice(scratch, slice_from_parts(buf, len), out);
+}
+
+static bool same_binding_target(const WhichKeyEntry* a, const KeyBinding* b, ByteSlice b_desc) {
+    if (a->action != b->action) {
+        return false;
+    }
+    if (b->action == ACT_EX_COMMAND) {
+        return slice_eq(a->desc, b_desc);
+    }
+    return true;
+}
+
+static ExecStatus collect_prefix_entries(
+    const Workspace* ws,
+    KeymapId map,
+    Arena* scratch,
+    WhichKeyEntry** out_entries,
+    uint32_t* out_count
+) {
+    *out_entries = nullptr;
+    *out_count = 0;
+    uint64_t total = keymap_count(&ws->keymap);
+    uint32_t cap = 0;
+    for (uint64_t i = 0; i < total; i += 1U) {
+        KeyBinding b = { 0 };
+        if (keymap_binding_at(&ws->keymap, i, &b) && b.map == map && b.action != ACT_NONE) {
+            cap += 1U;
+        }
+    }
+    if (cap == 0) {
+        return STATUS_OK;
+    }
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(scratch, (uint64_t)cap * (uint64_t)sizeof(WhichKeyEntry), 8, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    WhichKeyEntry* entries = raw;
+    uint32_t count = 0;
+    for (uint64_t i = 0; i < total; i += 1U) {
+        KeyBinding b = { 0 };
+        if (!keymap_binding_at(&ws->keymap, i, &b) || b.map != map || b.action == ACT_NONE) {
+            continue;
+        }
+        ByteSlice desc = slice_empty();
+        st = format_binding_desc(&ws->keymap, &b, scratch, &desc);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        uint32_t dup = UINT32_MAX;
+        for (uint32_t j = 0; j < count; j += 1U) {
+            if (same_binding_target(&entries[j], &b, desc)) {
+                dup = j;
+                break;
+            }
+        }
+        if (dup != UINT32_MAX) {
+            WhichKeyEntry* existing = &entries[dup];
+            bool same_cp = !existing->combined && existing->chord.code == KEY_CODEPOINT
+                && b.chord.code == KEY_CODEPOINT && existing->chord.codepoint == b.chord.codepoint;
+            if (same_cp && existing->chord.mods == 0 && b.chord.mods == KEY_MOD_CTRL) {
+                st = format_chord_pair(existing->chord, scratch, &existing->key);
+                existing->combined = true;
+            } else if (same_cp && existing->chord.mods == KEY_MOD_CTRL && b.chord.mods == 0) {
+                st = format_chord_pair(b.chord, scratch, &existing->key);
+                existing->chord = b.chord;
+                existing->combined = true;
+            } else if (!existing->combined && existing->chord.mods != 0 && b.chord.mods == 0) {
+                uint8_t buf[WK_CHORD_MAX];
+                uint32_t n = keymap_format_chord(b.chord, buf, WK_CHORD_MAX);
+                st = arena_copy_slice(scratch, slice_from_parts(buf, n), &existing->key);
+                existing->chord = b.chord;
+            }
+            if (st != STATUS_OK) {
+                return st;
+            }
+            continue;
+        }
+        uint8_t buf[WK_CHORD_MAX];
+        uint32_t n = keymap_format_chord(b.chord, buf, WK_CHORD_MAX);
+        ByteSlice key = slice_empty();
+        st = arena_copy_slice(scratch, slice_from_parts(buf, n), &key);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        entries[count] = (WhichKeyEntry){
+            .key = key,
+            .desc = desc,
+            .chord = b.chord,
+            .action = b.action,
+            .combined = false,
+        };
+        count += 1U;
+    }
+    *out_entries = entries;
+    *out_count = count;
+    return STATUS_OK;
+}
+
+static ExecStatus escape_reg_preview(ByteSlice raw, Arena* scratch, ByteSlice* out) {
+    uint8_t buf[WK_REG_PREVIEW_BYTES];
+    uint32_t len = 0;
+    uint64_t off = 0;
+    while (off < raw.len && len < WK_REG_PREVIEW_BYTES) {
+        TextToken tok = { 0 };
+        bool ok = utf8_decode_next(raw, off, &tok);
+        assert(ok);
+        (void)ok;
+        if (tok.is_raw_byte) {
+            buf[len] = '?';
+            len += 1U;
+        } else if (tok.codepoint == '\n' || tok.codepoint == '\t' || tok.codepoint == '\r') {
+            if (len + 2U > WK_REG_PREVIEW_BYTES) {
+                break;
+            }
+            buf[len] = '\\';
+            buf[len + 1U] = tok.codepoint == '\n' ? 'n' : (tok.codepoint == '\t' ? 't' : 'r');
+            len += 2U;
+        } else if (tok.codepoint < 0x20U || tok.codepoint == 0x7FU) {
+            buf[len] = '?';
+            len += 1U;
+        } else {
+            if (len + tok.byte_len > WK_REG_PREVIEW_BYTES) {
+                break;
+            }
+            core_memcpy(buf + len, raw.ptr + off, tok.byte_len);
+            len += tok.byte_len;
+        }
+        off += tok.byte_len;
+    }
+    return arena_copy_slice(scratch, slice_from_parts(buf, len), out);
+}
+
+static ExecStatus collect_register_entries(
+    const Workspace* ws,
+    Arena* scratch,
+    WhichKeyEntry** out_entries,
+    uint32_t* out_count
+) {
+    *out_entries = nullptr;
+    *out_count = 0;
+    void* raw = nullptr;
+    ExecStatus st =
+        arena_alloc(scratch, (uint64_t)REG_COUNT * (uint64_t)sizeof(WhichKeyEntry), 8, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    WhichKeyEntry* entries = raw;
+    RegId order[REG_COUNT];
+    order[0] = REG_DEFAULT;
+    order[1] = REG_CLIPBOARD;
+    order[2] = REG_SEARCH;
+    for (uint8_t i = 1U; i <= 26U; i += 1U) {
+        order[2U + i] = (RegId){ .raw = i };
+    }
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < REG_COUNT; i += 1U) {
+        RegId id = order[i];
+        if (!reg_is_populated(&ws->regs, id)) {
+            continue;
+        }
+        uint8_t ch = reg_to_char(id);
+        ByteSlice key = slice_empty();
+        st = arena_copy_slice(scratch, slice_from_parts(&ch, 1U), &key);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        ByteSlice desc = slice_empty();
+        st = escape_reg_preview(reg_slot_preview(&ws->regs, id), scratch, &desc);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        entries[count] = (WhichKeyEntry){ .key = key, .desc = desc };
+        count += 1U;
+    }
+    *out_entries = entries;
+    *out_count = count;
+    return STATUS_OK;
+}
+
+static ExecStatus draw_box_hline(
+    CellGrid* grid,
+    uint16_t row,
+    uint16_t box_x,
+    uint32_t box_w,
+    const char* left,
+    const char* right,
+    CellColor fg,
+    CellColor bg
+) {
+    ByteSlice hbar = slice_from_cstr("\xE2\x94\x80");
+    ExecStatus st = cell_grid_put(grid, row, box_x, slice_from_cstr(left), 1, fg, bg, 0);
+    for (uint32_t c = 1U; st == STATUS_OK && c + 1U < box_w; c += 1U) {
+        st = cell_grid_put(grid, row, u16_from_u32((uint32_t)box_x + c), hbar, 1, fg, bg, 0);
+    }
+    if (st == STATUS_OK) {
+        st = cell_grid_put(
+            grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), slice_from_cstr(right), 1,
+            fg, bg, 0
+        );
+    }
+    return st;
+}
+
+static uint32_t choose_which_key_cols(uint32_t count, uint32_t max_rows, uint32_t avail_w) {
+    uint32_t min_cols = 1U;
+    if (count > max_rows) {
+        min_cols = min_u32((count + max_rows - 1U) / max_rows, WK_COLS_MAX);
+    }
+    if (count > 12U && avail_w >= 86U) {
+        return WK_COLS_MAX;
+    }
+    if (count > 6U && avail_w >= 54U && min_cols < 2U) {
+        return 2U;
+    }
+    return min_cols;
+}
+
+static ExecStatus render_which_key_box(
+    const Workspace* ws,
+    const Pen* pen,
+    ByteSlice title,
+    const WhichKeyEntry* entries,
+    uint32_t count,
+    ByteSlice empty_hint
+) {
+    uint32_t reserved = ws->reserved_rows;
+    uint32_t bottom_limit =
+        pen->grid->rows > reserved + 1U ? (uint32_t)pen->grid->rows - reserved - 1U : 0U;
+    uint32_t top_limit = ws->top_rows < bottom_limit ? (uint32_t)ws->top_rows : 0U;
+    uint32_t avail_h = bottom_limit > top_limit ? bottom_limit - top_limit : 0U;
+    uint32_t margin_x = pen->grid->cols >= 44U ? 1U : 0U;
+    uint32_t avail_w =
+        pen->grid->cols > margin_x * 2U ? (uint32_t)pen->grid->cols - margin_x * 2U : 0U;
+    if (avail_h < 3U || avail_w < 10U) {
+        return STATUS_OK;
+    }
+    if (count == 0 && empty_hint.len == 0) {
+        return STATUS_OK;
+    }
+
+    uint32_t title_cols = text_cols(pen, title);
+    uint32_t min_box_w = min_u32(avail_w, max_u32(title_cols + 6U, 16U));
+    uint32_t max_rows = avail_h - 2U;
+    uint32_t num_cols = 1U;
+    uint32_t rows_n = 1U;
+    uint32_t max_key = 0;
+    uint32_t col_w = 0;
+    uint32_t box_w = min_box_w;
+
+    if (count == 0) {
+        uint32_t hint_cols = text_cols(pen, empty_hint);
+        box_w = min_u32(avail_w, max_u32(min_box_w, hint_cols + 4U));
+    } else {
+        uint32_t max_desc = 0;
+        for (uint32_t i = 0; i < count; i += 1U) {
+            max_key = max_u32(max_key, min_u32(text_cols(pen, entries[i].key), WK_KEY_COLS_MAX));
+            max_desc =
+                max_u32(max_desc, min_u32(text_cols(pen, entries[i].desc), WK_DESC_COLS_MAX));
+        }
+        num_cols = choose_which_key_cols(count, max_rows, avail_w);
+        rows_n = min_u32((count + num_cols - 1U) / num_cols, max_rows);
+        uint32_t overhead = 4U + (num_cols - 1U) * 2U;
+        uint32_t max_cw = avail_w > overhead ? (avail_w - overhead) / num_cols : 1U;
+        uint32_t nat_cw = max_key + 2U + max_desc;
+        col_w = min_u32(nat_cw, max_cw);
+        box_w = min_u32(avail_w, max_u32(min_box_w, overhead + num_cols * col_w));
+    }
+
+    uint32_t box_h = rows_n + 2U;
+    uint16_t box_y = u16_from_u32(bottom_limit - box_h);
+    uint16_t right_edge = u16_from_u32((uint32_t)pen->grid->cols - margin_x);
+    uint16_t box_x = right_edge >= box_w ? u16_from_u32((uint32_t)right_edge - box_w) : 0U;
+
+    CellColor border_fg = ws->theme.picker_border_fg;
+    CellColor key_fg = ws->theme.picker_match_fg;
+    CellColor vbar_fg = border_fg;
+    ByteSlice vbar = slice_from_cstr("\xE2\x94\x82");
+    ByteSlice space = slice_from_cstr(" ");
+
+    ExecStatus st = draw_box_hline(
+        pen->grid, box_y, box_x, box_w, "\xE2\x94\x8C", "\xE2\x94\x90", border_fg, pen->bg
+    );
+    if (st == STATUS_OK && box_w >= 6U && title.len > 0) {
+        st = cell_grid_put(
+            pen->grid, box_y, u16_from_u32((uint32_t)box_x + 2U), space, 1, key_fg, pen->bg, 0
+        );
+        uint32_t used = put_text(
+            pen, box_y, u16_from_u32((uint32_t)box_x + 3U), box_w - 6U, title, key_fg,
+            CELL_ATTR_BOLD, &st
+        );
+        if (st == STATUS_OK && 3U + used + 1U < box_w) {
+            st = cell_grid_put(
+                pen->grid, box_y, u16_from_u32((uint32_t)box_x + 3U + used), space, 1, key_fg,
+                pen->bg, 0
+            );
+        }
+    }
+
+    for (uint32_t r = 0; st == STATUS_OK && r < rows_n; r += 1U) {
+        uint16_t row = u16_from_u32((uint32_t)box_y + 1U + r);
+        st = cell_grid_put(pen->grid, row, box_x, vbar, 1, vbar_fg, pen->bg, 0);
+        if (st == STATUS_OK) {
+            st = fill_row(pen, row, u16_from_u32((uint32_t)box_x + 1U), box_w - 2U);
+        }
+        if (st == STATUS_OK && count == 0) {
+            (void)put_text_ellipsis(
+                pen, row, u16_from_u32((uint32_t)box_x + 2U), box_w - 4U, empty_hint, pen->fg,
+                CELL_ATTR_DIM, &st
+            );
+        }
+        for (uint32_t c = 0; st == STATUS_OK && count > 0 && c < num_cols; c += 1U) {
+            uint32_t idx = r * num_cols + c;
+            if (idx >= count) {
+                break;
+            }
+            uint16_t cx = u16_from_u32((uint32_t)box_x + 2U + c * (col_w + 2U));
+            (void)put_text_ellipsis(
+                pen, row, cx, min_u32(max_key, col_w), entries[idx].key, key_fg, CELL_ATTR_BOLD,
+                &st
+            );
+            uint32_t desc_off = max_key + 2U;
+            if (st == STATUS_OK && col_w > desc_off) {
+                (void)put_text_ellipsis(
+                    pen, row, u16_from_u32((uint32_t)cx + desc_off), col_w - desc_off,
+                    entries[idx].desc, pen->fg, 0, &st
+                );
+            }
+        }
+        if (st == STATUS_OK) {
+            st = cell_grid_put(
+                pen->grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), vbar, 1, vbar_fg,
+                pen->bg, 0
+            );
+        }
+    }
+
+    if (st == STATUS_OK) {
+        st = draw_box_hline(
+            pen->grid, u16_from_u32((uint32_t)box_y + box_h - 1U), box_x, box_w,
+            "\xE2\x94\x94", "\xE2\x94\x98", border_fg, pen->bg
+        );
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus popup_render_which_key(
+    const Workspace* ws,
+    CellGrid* grid,
+    Arena* scratch
+) {
+    assert(ws != nullptr);
+    assert(grid != nullptr);
+    assert(scratch != nullptr);
+    if (!ws->options.ui.which_key || ws->tree.focused || ws->lspui.hover.open) {
+        return STATUS_OK;
+    }
+    if (ws->mode != MODE_NORMAL && ws->mode != MODE_SELECT) {
+        return STATUS_OK;
+    }
+    const View* view = ws_focused_view_const(ws);
+    Pen pen = {
+        .grid = grid,
+        .fg = ws->theme.picker_fg,
+        .bg = ws->theme.picker_bg,
+        .width_mode = view->cfg.width_mode,
+    };
+    ArenaMark mark = arena_mark(scratch);
+    WhichKeyEntry* entries = nullptr;
+    uint32_t count = 0;
+    ExecStatus st = STATUS_OK;
+    if (ws->pending == PENDING_REGISTER) {
+        st = collect_register_entries(ws, scratch, &entries, &count);
+        if (st == STATUS_OK) {
+            st = render_which_key_box(
+                ws, &pen, slice_from_cstr("registers"), entries, count,
+                slice_from_cstr("(no registers populated)")
+            );
+        }
+        arena_rewind(scratch, mark);
+        return st;
+    }
+    KeymapId map = KEYMAP_NORMAL;
+    ByteSlice title = slice_empty();
+    if (which_key_prefix_info(ws->pending, &map, &title)) {
+        st = collect_prefix_entries(ws, map, scratch, &entries, &count);
+        if (st == STATUS_OK) {
+            st = render_which_key_box(ws, &pen, title, entries, count, slice_empty());
+        }
+    }
+    arena_rewind(scratch, mark);
     return st;
 }

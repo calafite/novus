@@ -141,6 +141,7 @@ static const char* const SET_OPTIONS[] = {
     "nosemantic_tokens",
     "notree_follow",
     "notree_hidden",
+    "nowhich_key",
     "nowordwrap",
     "nowrap",
     "number",
@@ -154,6 +155,7 @@ static const char* const SET_OPTIONS[] = {
     "tree_hidden",
     "tree_width",
     "undolimit",
+    "which_key",
     "width_mode",
     "wordwrap",
     "wrap",
@@ -171,6 +173,7 @@ typedef enum : uint8_t {
     UIOPT_AUTO_PAIRS,
     UIOPT_AUTO_COMPLETION,
     UIOPT_MOUSE,
+    UIOPT_WHICH_KEY,
 } UiBoolOption;
 
 typedef struct {
@@ -191,6 +194,7 @@ static const UiBoolEntry UI_BOOL_OPTIONS[] = {
     { "auto_pairs", "noauto_pairs", UIOPT_AUTO_PAIRS },
     { "auto_completion", "noauto_completion", UIOPT_AUTO_COMPLETION },
     { "mouse", "nomouse", UIOPT_MOUSE },
+    { "which_key", "nowhich_key", UIOPT_WHICH_KEY },
 };
 
 static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
@@ -217,6 +221,8 @@ static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
         return &options->auto_completion;
     case UIOPT_MOUSE:
         return &options->ui.mouse;
+    case UIOPT_WHICH_KEY:
+        return &options->ui.which_key;
     }
     return &options->ui.icons;
 }

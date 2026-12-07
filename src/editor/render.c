@@ -1864,5 +1864,9 @@ static ExecStatus render_picker_overlay(
     if (ws->mode == MODE_PICKER) {
         return render_picker_overlay(ws, grid, out_cursor);
     }
-    return popup_render(ws, grid, *out_cursor, &ws->mouse.hits);
+    st = popup_render(ws, grid, *out_cursor, &ws->mouse.hits);
+    if (st == STATUS_OK) {
+        st = popup_render_which_key(ws, grid, frame);
+    }
+    return st;
 }
