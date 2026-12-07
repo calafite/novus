@@ -49,10 +49,12 @@ At start-up (and on `:config-reload`) Novus:
 
 Because `rc` runs last, language commands in it (`:language`, `:grammar`, `:highlights`, `:lsp`, `:lsp_root`) override the same settings from `languages.toml`.
 
-Errors are handled differently in the two files:
+Both files skip failing items and continue loading the rest of the file. Every problem is recorded (up to 64 total across both files) for `:config-errors`:
 
-* **`languages.toml`**: a broken entry is skipped and the rest of the file still loads. Every problem is recorded with file, line and key path, for example `/home/me/.config/novus/languages.toml:17: language.bogus.extentions: unknown key`. When there are errors the start-up message says `config: 1 error, :config-errors; first: ...`. Run `:config-errors` to see them all (up to 64) in a scratch buffer.
-* **`rc`**: the first line that fails stops the rest of the file from being read. The failing command's message is shown (for example `unknown option`), without a line number, and nothing is added to `:config-errors`. Lines before the failure have already taken effect. To find the bad line, run the file's commands by hand or bisect.
+* **`languages.toml`**: a broken entry is skipped and the rest of the file still loads. Each error includes file, line and key path, for example `/home/me/.config/novus/languages.toml:17: language.bogus.extentions: unknown key`.
+* **`rc`**: a failing line is skipped and the rest of the file continues to run. Each error includes file and line number, for example `/home/me/.config/novus/rc:12: unknown option`.
+
+When there are errors in either file, the start-up message says `config: 1 error, :config-errors; first: ...`. Run `:config-errors` to see them all in a scratch buffer.
 
 Messages produced by successful `rc` commands (such as `unmapped normal <F2>`) may be visible when the editor starts, which is harmless.
 
@@ -185,7 +187,7 @@ A preset replaces the whole theme, so put `palette` overrides after the `theme` 
 | Command | Effect |
 |---|---|
 | `:config-reload` | Resets options, key bindings, theme, language and server configuration to the built-in defaults, then re-reads `languages.toml` and `rc`. Running language servers whose configuration changed are restarted. |
-| `:config-errors` | Shows the `languages.toml` errors in a scratch buffer. |
+| `:config-errors` | Shows configuration errors from `languages.toml` and `rc` in a scratch buffer. |
 
 The width mode override and the loaded tree-sitter grammars survive a reload.
 
@@ -197,7 +199,7 @@ This file sets every option once and shows the main kinds of commands. It was lo
 # ~/.config/novus/rc
 #
 # One ex command per line. Blank lines and lines starting with # are ignored.
-# The first failing line stops the rest of the file from being read.
+# Failing lines are recorded in :config-errors and the rest of the file still runs.
 # There are no trailing comments: put a comment on a line of its own.
 
 # --- editing -------------------------------------------------------------

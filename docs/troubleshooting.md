@@ -8,11 +8,11 @@ Contents: [Start-up](#start-up) | [Configuration](#configuration) | [Language se
 |---|---|
 | `novus: stdin and stdout must be a terminal` | Novus needs a real terminal; do not pipe or redirect it. |
 | `novus: not found` | The file given to `-u` does not exist. |
-| Starts with a message `config: N errors, :config-errors; first: ...` | `languages.toml` has errors. Run `:config-errors`. |
+| Starts with a message `config: N errors, :config-errors; first: ...` | `languages.toml` or `rc` has errors. Run `:config-errors`. |
 
 ## Configuration
 
-* **My `rc` stops half way.** The first failing line ends the file, and its message (`unknown option`, `unknown action`, `invalid key binding`, ...) is shown without a line number. It is not listed in `:config-errors`. Check the lines in order; `:unmap` of a key that has no binding also fails with `mapping not found`.
+* **Lines in `rc` failed.** A failing line is skipped and the rest of `rc` continues to load. Each failure (`unknown option`, `unknown action`, `invalid key binding`, `mapping not found`, ...) is recorded with its file and line number in `:config-errors`.
 * **A trailing `# comment` breaks a line.** Comments must be on their own line.
 * **`-u myrc` still reads `languages.toml`.** Use `-L NONE` to skip `languages.toml`, or `-L <path>` to choose another file. `-u NONE` skips `rc` and the default `languages.toml` unless `-L <path>` is also passed.
 * **Settings from `languages.toml` are ignored.** An entry with an error is skipped as a whole; `:config-errors` says why. Typical: misspelt key (`extentions`), unknown server name, a grammar file that does not exist.

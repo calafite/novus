@@ -1,4 +1,5 @@
 #include "buffer/buffer.h"
+#include "config/langconf.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -814,6 +815,81 @@ static void test_rc_sourcing_and_skip(void) {
     TEST_ASSERT(fx_message_is(&fx, "failed to load rc file"));
     fx_destroy(&fx);
 
+    HeapBuf bad_rc = { 0 };
+    heap_buf_init(&bad_rc);
+    join_path(&bad_rc, &dir, "bad.rc");
+    write_file_bytes(
+        cstr_from_buf(&bad_rc),
+        "set tabstop 2\n"
+        "set bogus_opt 1\n"
+        "# comment on line 3\n"
+        "set number false\n"
+        "unknown_cmd\n"
+    );
+    fx_init(&fx, "hello\n");
+    TEST_ASSERT(
+        ex_load_rc(&fx.ws, &fx.frame, slice_from_parts(bad_rc.data, bad_rc.len), false)
+        == STATUS_OK
+    );
+    TEST_ASSERT(fx.ws.options.layout.tabstop == 2U);
+    TEST_ASSERT(!fx.ws.options.layout.show_line_numbers);
+    TEST_ASSERT(fx.ws.langconf.error_count == 2U);
+    HeapBuf expect_errs = { 0 };
+    heap_buf_init(&expect_errs);
+    TEST_ASSERT(heap_buf_append(&expect_errs, bad_rc.data, bad_rc.len) == STATUS_OK);
+    TEST_ASSERT(
+        heap_buf_append(&expect_errs, ":2: unknown option\n", 19) == STATUS_OK
+    );
+    TEST_ASSERT(heap_buf_append(&expect_errs, bad_rc.data, bad_rc.len) == STATUS_OK);
+    TEST_ASSERT(
+        heap_buf_append(&expect_errs, ":5: unknown command\n", 20) == STATUS_OK
+    );
+    TEST_ASSERT(slice_eq(
+        langconf_errors(&fx.ws.langconf), slice_from_parts(expect_errs.data, expect_errs.len)
+    ));
+    TEST_ASSERT(fx.ws.message_is_error);
+    HeapBuf expect_summary = { 0 };
+    heap_buf_init(&expect_summary);
+    TEST_ASSERT(
+        heap_buf_append(&expect_summary, "config: 2 errors, :config-errors; first: ", 41)
+        == STATUS_OK
+    );
+    TEST_ASSERT(heap_buf_append(&expect_summary, bad_rc.data, bad_rc.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect_summary, ":2: unknown option", 18) == STATUS_OK);
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(fx.ws.message, fx.ws.message_len),
+        slice_from_parts(expect_summary.data, expect_summary.len)
+    ));
+    heap_buf_destroy(&expect_summary);
+    heap_buf_destroy(&expect_errs);
+    fx_destroy(&fx);
+
+    fx_init(&fx, "hello\n");
+    TEST_ASSERT(
+        ex_source_text(
+            &fx.ws,
+            &fx.frame,
+            slice_from_cstr(
+                "set tabstop 6\n"
+                "set \"unclosed\n"
+                "set nowrap\n"
+            )
+        ) == STATUS_OK
+    );
+    TEST_ASSERT(fx.ws.options.layout.tabstop == 6U);
+    TEST_ASSERT(!fx.ws.options.layout.wrap);
+    TEST_ASSERT(fx.ws.langconf.error_count == 1U);
+    TEST_ASSERT(slice_eq(
+        langconf_errors(&fx.ws.langconf), slice_from_cstr("<rc>:2: unclosed quote\n")
+    ));
+    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(
+        fx_message_is(&fx, "config: 1 error, :config-errors; first: <rc>:2: unclosed quote")
+    );
+    fx_destroy(&fx);
+
+    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(bad_rc.data, bad_rc.len)) == STATUS_OK);
+    heap_buf_destroy(&bad_rc);
     TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(rc.data, rc.len)) == STATUS_OK);
     TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&rc);

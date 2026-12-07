@@ -729,7 +729,7 @@ static void summarize(Workspace* ws) {
     msgbuf_append(&msg, cstr(conf->error_count == 1U ? " error, " : " errors, "));
     msgbuf_append(&msg, cstr(":config-errors; first: "));
     msgbuf_append(&msg, slice_take(all, eol));
-    msgbuf_publish(ws, &msg);
+    ws_set_error_bytes(ws, slice_from_parts(msg.data, msg.len));
 }
 
 static ExecStatus apply_files(Workspace* ws, Arena* scratch) {

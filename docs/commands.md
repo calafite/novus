@@ -173,9 +173,9 @@ Most people declare languages in [`languages.toml`](languages.md) instead; these
 | Command | Effect |
 |---|---|
 | `:config-reload` | Reset options, key map, theme, language and server configuration to the built-in defaults and read `languages.toml` and the `rc` file again. Message: `config reloaded`, or the count of errors. |
-| `:config-errors` | Open a scratch buffer listing the errors found in `languages.toml` (`no configuration errors` when there are none). |
+| `:config-errors` | Open a scratch buffer listing the configuration errors found in `languages.toml` and `rc` (`no configuration errors` when there are none). |
 
-Errors in the `rc` file are not collected there: the first failing line shows its message and stops the rest of the file. See [Configuration](configuration.md#load-order-and-errors).
+Failing lines in `rc` are recorded with file and line number and loading continues through the rest of the file. See [Configuration](configuration.md#load-order-and-errors).
 
 ## Help
 

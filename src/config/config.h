@@ -11,9 +11,9 @@
  * Startup and reload of the configuration. languages.toml is read first and merged into the
  * grammar registry, the language server configuration and the language table; the rc file
  * follows, so its directives (language, grammar, highlights, lsp, lsp_root) override the same
- * keys. A problem in the language file is recorded with its file, line and key path, the
- * offending entry is skipped, and loading goes on: only STATUS_ERR_OOM is returned for it.
- * The status is the rc file's, as ex_load_rc reports it.
+ * keys. Problems in either file are recorded for :config-errors (with file and line, plus key
+ * path in languages.toml), the offending entry or line is skipped, and loading continues.
+ * STATUS_ERR_OOM is propagated, and an unreadable explicit rc_path returns ex_load_rc's error.
  *
  * languages_path and rc_path name explicit files (empty for the default under
  * XDG_CONFIG_HOME); skip_rc and skip_languages leave the respective file unread. The paths

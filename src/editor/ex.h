@@ -8,6 +8,12 @@
 
 [[nodiscard]] ExecStatus ex_exec_line(Workspace* ws, Arena* scratch, ByteSlice line);
 [[nodiscard]] ExecStatus ex_source_text(Workspace* ws, Arena* scratch, ByteSlice text);
+[[nodiscard]] ExecStatus ex_source_file_text(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice file,
+    ByteSlice text
+);
 [[nodiscard]] ExecStatus ex_load_rc(
     Workspace* ws,
     Arena* scratch,

@@ -8,6 +8,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "config/config.h"
+#include "config/langconf.h"
 #include "editor/feedback.h"
 #include "editor/filter.h"
 #include "editor/grammar_cmd.h"
@@ -1517,23 +1518,66 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
     return st;
 }
 
-[[nodiscard]] ExecStatus ex_source_text(Workspace* ws, Arena* scratch, ByteSlice text) {
+[[nodiscard]] ExecStatus ex_source_file_text(
+    Workspace* ws,
+    Arena* scratch,
+    ByteSlice file,
+    ByteSlice text
+) {
     assert(ws != nullptr);
     assert(scratch != nullptr);
     uint64_t pos = 0;
+    uint32_t line_num = 1;
+    uint32_t local_errors = 0;
+    uint64_t first_err_off = ws->langconf.errors.len;
     while (pos < text.len) {
         uint64_t nl = pos;
         while (nl < text.len && text.ptr[nl] != '\n') {
             nl += 1U;
         }
         ByteSlice line = slice_sub(text, pos, nl);
-        ExecStatus st = ex_exec_line(ws, scratch, line);
-        if (st != STATUS_OK) {
-            return st;
+        ws->message_len = 0;
+        ws->message_is_error = false;
+        ExecStatus line_st = ex_exec_line(ws, scratch, line);
+        if (line_st == STATUS_ERR_OOM) {
+            return STATUS_ERR_OOM;
+        }
+        if (line_st != STATUS_OK) {
+            ByteSlice msg = ws->message_len > 0
+                ? slice_from_parts(ws->message, ws->message_len)
+                : slice_from_cstr("command failed");
+            ExecStatus err_st =
+                langconf_add_error(&ws->langconf, file, line_num, slice_empty(), msg);
+            if (err_st == STATUS_ERR_OOM) {
+                return STATUS_ERR_OOM;
+            }
+            local_errors += 1U;
         }
         pos = nl < text.len ? nl + 1U : nl;
+        if (line_num < UINT32_MAX) {
+            line_num += 1U;
+        }
+    }
+    if (local_errors > 0) {
+        ByteSlice added = slice_drop(langconf_errors(&ws->langconf), first_err_off);
+        MsgBuf msg = { 0 };
+        msgbuf_append(&msg, slice_from_cstr("config: "));
+        msgbuf_append_u64(&msg, local_errors);
+        msgbuf_append(&msg, slice_from_cstr(local_errors == 1U ? " error, " : " errors, "));
+        msgbuf_append(&msg, slice_from_cstr(":config-errors"));
+        if (added.len > 0) {
+            uint64_t eol = added.len;
+            (void)slice_find_byte(added, '\n', &eol);
+            msgbuf_append(&msg, slice_from_cstr("; first: "));
+            msgbuf_append(&msg, slice_take(added, eol));
+        }
+        ws_set_error_bytes(ws, slice_from_parts(msg.data, msg.len));
     }
     return STATUS_OK;
+}
+
+[[nodiscard]] ExecStatus ex_source_text(Workspace* ws, Arena* scratch, ByteSlice text) {
+    return ex_source_file_text(ws, scratch, slice_from_cstr("<rc>"), text);
 }
 
 [[nodiscard]] ExecStatus ex_load_rc(
@@ -1576,7 +1620,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
         }
         goto cleanup;
     }
-    st = ex_source_text(ws, scratch, slice_from_parts(data.data, data.len));
+    st = ex_source_file_text(ws, scratch, target, slice_from_parts(data.data, data.len));
 
 cleanup:
     heap_buf_destroy(&data);

@@ -806,6 +806,82 @@ static void test_orthogonal_skip_flags(void) {
     t_destroy(&t);
 }
 
+static void test_rc_errors_combine_and_reload(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"bad\"\ncomment = 5\n",
+        "set tabstop 2\n"
+        "set bogus_option 1\n"
+        "# comment on line 3\n"
+        "set relativenumber false\n"
+    );
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 2U);
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 2U);
+    TEST_ASSERT(!t.fx.ws.options.layout.relative_line_numbers);
+    TEST_ASSERT(t.fx.ws.message_is_error);
+    TEST_ASSERT(message_has(&t, "config: 2 errors, :config-errors; first: "));
+    TEST_ASSERT(message_has(&t, "languages.toml:3: language.bad.comment"));
+
+    char expect[1024];
+    int32_t n = snprintf(
+        expect,
+        sizeof(expect),
+        "%s:3: language.bad.comment: expected a string\n"
+        "%s:2: unknown option\n",
+        t.toml,
+        t.rc
+    );
+    TEST_ASSERT(n > 0 && (size_t)n < sizeof(expect));
+    TEST_ASSERT(slice_eq(langconf_errors(&t.fx.ws.langconf), slice_from_cstr(expect)));
+
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    uint64_t total = buffer_total_bytes(fx_buf_c(&t.fx));
+    TEST_ASSERT(total == (uint64_t)n);
+    uint8_t buf_text[1024];
+    TEST_ASSERT(buffer_read(fx_buf_c(&t.fx), 0, total, buf_text) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_parts(buf_text, total), slice_from_cstr(expect)));
+
+    write_file(t.toml, "");
+    write_file(
+        t.rc,
+        "set tabstop 6\n"
+        "unknown_command\n"
+        "set nowrap\n"
+    );
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 1U);
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 6U);
+    TEST_ASSERT(!t.fx.ws.options.layout.wrap);
+    TEST_ASSERT(!message_has(&t, "config reloaded"));
+    TEST_ASSERT(t.fx.ws.message_is_error);
+    TEST_ASSERT(message_has(&t, "config: 1 error, :config-errors; first: "));
+    TEST_ASSERT(message_has(&t, ":2: unknown command"));
+
+    n = snprintf(expect, sizeof(expect), "%s:2: unknown command\n", t.rc);
+    TEST_ASSERT(n > 0 && (size_t)n < sizeof(expect));
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    total = buffer_total_bytes(fx_buf_c(&t.fx));
+    TEST_ASSERT(total == (uint64_t)n);
+    TEST_ASSERT(buffer_read(fx_buf_c(&t.fx), 0, total, buf_text) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_parts(buf_text, total), slice_from_cstr(expect)));
+
+    write_file(
+        t.rc,
+        "set tabstop 6\n"
+        "set nowrap\n"
+    );
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.langconf.error_count == 0U);
+    TEST_ASSERT(langconf_errors(&t.fx.ws.langconf).len == 0U);
+    TEST_ASSERT(message_has(&t, "config reloaded"));
+    TEST_ASSERT(!t.fx.ws.message_is_error);
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    TEST_ASSERT(message_has(&t, "no configuration errors"));
+
+    t_destroy(&t);
+}
+
 static const TestCase CASES[] = {
     {"schema_parses", test_schema_parses},
     {"errors_skip_entry_and_report_lines", test_errors_skip_entry_and_report_lines},
@@ -831,6 +907,7 @@ static const TestCase CASES[] = {
     {"prefer_formatter", test_prefer_formatter_over_lsp},
     {"reload", test_reload_reapplies_everything},
     {"orthogonal_skip_flags", test_orthogonal_skip_flags},
+    {"rc_errors_combine_and_reload", test_rc_errors_combine_and_reload},
 };
 
 int main(int argc, char** argv) {
