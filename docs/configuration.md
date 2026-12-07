@@ -25,14 +25,15 @@ Neither file is required. If neither `$XDG_CONFIG_HOME` nor `$HOME` is set, no d
 ## Command line
 
 ```text
-novus [-u <rc>|NONE] [-L <languages.toml>] [--] [file...]
+novus [-u <rc>|NONE] [-L <languages.toml>|NONE] [--] [file...]
 ```
 
 | Flag | Effect |
 |---|---|
 | `-u <path>` | Read this file instead of the default `rc`. A missing file is a fatal error: `novus: not found`. |
-| `-u NONE` | Read no `rc` **and** no `languages.toml` (a clean start with built-in defaults). |
-| `-L <path>`, `--languages <path>` | Read this file instead of the default `languages.toml`. A file that cannot be read is reported through [`:config-errors`](#reloading). Ignored with `-u NONE`. |
+| `-u NONE` | Read no `rc`, and skip the default `languages.toml` unless `-L <path>` is also passed. |
+| `-L <path>`, `--languages <path>` | Read this file instead of the default `languages.toml`, even when combined with `-u NONE`. A file that cannot be read is reported through [`:config-errors`](#reloading). |
+| `-L NONE`, `--languages NONE` | Read no `languages.toml`. |
 | `--` | End of flags: every later argument is a file name, even if it starts with `-`. |
 | `file...` | Files to open, one buffer each. The first is shown. |
 
@@ -123,10 +124,10 @@ Notes:
 :unmap <mode> <lhs>
 ```
 
-**Modes** (the name of a key map): `normal`, `select`, `insert`, `goto`, `match`, `space`, `window`.
+**Modes** (the name of a key map): `normal`, `select`, `insert`, `goto`, `match`, `space`, `window`, `next`, `prev`.
 
 * `normal` bindings apply in Normal mode and, because Select mode falls back to them, in Select mode too. A `select` binding wins over a `normal` one while in Select mode.
-* `goto`, `match`, `space` and `window` are the menus opened by `g`, `m`, `Space` and `Ctrl-w`. Their *lhs* is the single key pressed after the prefix.
+* `goto`, `match`, `space`, `window`, `next` and `prev` are the menus opened by `g`, `m`, `Space`, `Ctrl-w`, `]` and `[`. Their *lhs* is the single key pressed after the prefix.
 * `insert` bindings apply in Insert mode.
 
 **Left-hand side** (*lhs*):
@@ -143,7 +144,7 @@ Notes:
 | `<f1>` to `<f12>` | Function keys |
 | `<lt>` | The `<` character |
 
-Names are case-insensitive. A two-key *lhs* in the `normal` or `select` mode is a shortcut for a binding in a menu: `gz` means "`z` in the goto menu", `<space>f` means "`f` in the space menu", `mm`, and `<C-w>v` work the same way. Only the prefixes `g`, `m`, `Space` and `Ctrl-w` are accepted, and the second key must be a single key. A bad lhs reports `invalid key binding`.
+Names are case-insensitive. A two-key *lhs* in the `normal` or `select` mode is a shortcut for a binding in a menu: `gz` means "`z` in the goto menu", `<space>f` means "`f` in the space menu", `mm`, `<C-w>v`, `]b` and `[b` work the same way. Only the prefixes `g`, `m`, `Space`, `Ctrl-w`, `]` and `[` are accepted, and the second key must be a single key. A bad lhs reports `invalid key binding`.
 
 **Right-hand side** (*rhs*):
 

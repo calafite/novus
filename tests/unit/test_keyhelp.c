@@ -51,10 +51,17 @@ static void test_screen_lists_groups_and_ex_commands(void) {
     TEST_ASSERT(any_label_has(&fx, "Match"));
     TEST_ASSERT(any_label_has(&fx, "Space"));
     TEST_ASSERT(any_label_has(&fx, "Window"));
+    TEST_ASSERT(any_label_has(&fx, "Next"));
+    TEST_ASSERT(any_label_has(&fx, "Prev"));
     TEST_ASSERT(any_label_has(&fx, "Tree"));
     TEST_ASSERT(any_label_has(&fx, "move_left"));
     TEST_ASSERT(any_label_has(&fx, "alias :bdelete"));
     TEST_ASSERT(any_label_has(&fx, ":wq"));
+    TEST_ASSERT(any_label_has(&fx, "Format the buffer"));
+    TEST_ASSERT(any_label_has(&fx, "Ctrl-k"));
+    TEST_ASSERT(any_label_has(&fx, "Space K"));
+    TEST_ASSERT(any_label_has(&fx, "] b"));
+    TEST_ASSERT(any_label_has(&fx, "[ b"));
     fx_render(&fx);
     keys(&fx, "<Esc>");
     TEST_ASSERT(fx.ws.mode == MODE_NORMAL);

@@ -149,11 +149,16 @@ static void path_in(T* t, char* out, size_t cap, const char* name) {
     TEST_ASSERT(n > 0 && (size_t)n < cap);
 }
 
-static ExecStatus load(T* t, bool skip) {
+static ExecStatus load_flags(T* t, bool skip_rc, bool skip_languages) {
     arena_reset(&t->fx.frame);
     return config_load(
-        &t->fx.ws, &t->fx.frame, slice_from_cstr(t->toml), slice_from_cstr(t->rc), skip
+        &t->fx.ws, &t->fx.frame, slice_from_cstr(t->toml), slice_from_cstr(t->rc), skip_rc,
+        skip_languages
     );
+}
+
+static ExecStatus load(T* t, bool skip) {
+    return load_flags(t, skip, skip);
 }
 
 static void t_init(T* t, const char* toml, const char* rc) {
@@ -501,6 +506,7 @@ static void test_language_apply_keeps_view_cfg(void) {
     fx_view(&t.fx)->cfg.wordwrap = true;
     fx_view(&t.fx)->cfg.show_line_numbers = true;
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(message_has(&t, "config reloaded"));
     TEST_ASSERT(fx_view(&t.fx)->cfg.wordwrap);
     TEST_ASSERT(fx_view(&t.fx)->cfg.show_line_numbers);
     TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
@@ -739,6 +745,7 @@ static void test_reload_reapplies_everything(void) {
     TEST_ASSERT(t.fx.ws.options.layout.tabstop == 9);
     write_server_toml(&t, "v = 1", "");
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(message_has(&t, "config reloaded"));
     t_open(&t, "a.fk", "x\n");
     WAIT_UNTIL(&t, doc_open(&t));
     TEST_ASSERT(count_sub(t.log, "\"method\":\"initialize\"") == 1U);
@@ -747,6 +754,7 @@ static void test_reload_reapplies_everything(void) {
     write_file(t.rc, "set tabstop 3\n");
     write_server_toml(&t, "v = 1", "");
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(message_has(&t, "config reloaded"));
     TEST_ASSERT(t.fx.ws.options.layout.tabstop == 3);
     TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
     TEST_ASSERT(count_sub(t.log, "\"method\":\"initialize\"") == 1U);
@@ -754,6 +762,7 @@ static void test_reload_reapplies_everything(void) {
     write_server_toml(&t, "v = 2", "");
     write_file(t.rc, "");
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(message_has(&t, "config reloaded"));
     TEST_ASSERT(t.fx.ws.options.layout.tabstop == 4);
     keys(&t.fx, "Q");
     TEST_ASSERT(t.fx.ws.options.layout.tabstop == 4);
@@ -767,8 +776,33 @@ static void test_reload_reapplies_everything(void) {
         "  \" }\nbogus = 1\n"
     );
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(message_has(&t, "config: 1 error"));
     TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 4);
     TEST_ASSERT(t.fx.ws.langconf.error_count == 1);
+    t_destroy(&t);
+}
+
+static void test_orthogonal_skip_flags(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\n",
+        "set tabstop 7\n"
+    );
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 7);
+    TEST_ASSERT(entry(&t, "zlang") != nullptr);
+
+    TEST_ASSERT(load_flags(&t, true, false) == STATUS_OK);
+    t.fx.ws.options.layout.tabstop = 4;
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 4);
+    TEST_ASSERT(entry(&t, "zlang") != nullptr);
+
+    TEST_ASSERT(load_flags(&t, false, true) == STATUS_OK);
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.options.layout.tabstop == 7);
+    TEST_ASSERT(entry(&t, "zlang") == nullptr);
+
     t_destroy(&t);
 }
 
@@ -796,6 +830,7 @@ static const TestCase CASES[] = {
     {"format_on_save_lsp", test_format_on_save_via_lsp},
     {"prefer_formatter", test_prefer_formatter_over_lsp},
     {"reload", test_reload_reapplies_everything},
+    {"orthogonal_skip_flags", test_orthogonal_skip_flags},
 };
 
 int main(int argc, char** argv) {

@@ -16,14 +16,16 @@
  * The status is the rc file's, as ex_load_rc reports it.
  *
  * languages_path and rc_path name explicit files (empty for the default under
- * XDG_CONFIG_HOME); skip leaves both unread, for -u NONE. The paths are remembered for reload.
+ * XDG_CONFIG_HOME); skip_rc and skip_languages leave the respective file unread. The paths
+ * and skip flags are remembered for reload.
  */
 [[nodiscard]] ExecStatus config_load(
     Workspace* ws,
     Arena* scratch,
     ByteSlice languages_path,
     ByteSlice rc_path,
-    bool skip
+    bool skip_rc,
+    bool skip_languages
 );
 
 /*

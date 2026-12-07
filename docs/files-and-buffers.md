@@ -13,7 +13,7 @@ Files named on the command line each get a buffer; the first one is shown. Insid
 | `:e <path>` | Open a file (opening a name that does not exist starts a new file: `"x" [New]`) |
 | `Space e` | The [file tree](file-tree.md) |
 
-The file picker lists files under the working directory (or the given directory), up to 32 levels deep and 65536 files. It skips `.git`, `.cache` and symlinked directories. It does **not** read `.gitignore`: ignored files are listed. Matching is fuzzy; a query with an uppercase letter is case-sensitive, otherwise case is ignored. The title shows `Files (shown/total)`.
+The file picker lists files under the working directory (or the given directory), up to 32 levels deep and 65536 files. It skips `.git`, `.cache`, symlinked directories and entries excluded by `.gitignore` files (each directory's `.gitignore` applies below it). Matching is fuzzy; a query with an uppercase letter is case-sensitive, otherwise case is ignored. The title shows `Files (shown/total)`.
 
 Opening a file that is already open switches to that buffer. Bytes that are not valid UTF-8 are kept as they are and written back unchanged.
 
@@ -41,7 +41,7 @@ A buffer is an open file (or scratch text). Windows show buffers; closing a wind
 | Key / command | Effect |
 |---|---|
 | `Space b`, `:ls` | Pick a buffer |
-| `:bn`, `:bp` | Next, previous |
+| `:bn`, `:bp`, `]b`, `[b` | Next, previous |
 | `:b <n or name>` | Go to a buffer by number or by part of its name |
 | `:bd`, `:bd!` | Close the buffer (`!` discards changes) |
 | `:e!` | Reload the current file, discarding changes |

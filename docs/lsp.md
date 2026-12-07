@@ -38,12 +38,12 @@ Start with `:lsp-info` whenever something does not work.
 
 | Feature | Key | Notes |
 |---|---|---|
-| Diagnostics | gutter and text marks; `Space d` list; `gn` next; `gp` previous | The status line shows a count (click it to open the list). Messages: `no diagnostics`. |
+| Diagnostics | gutter and text marks; `Space d` list; `gn`, `]d` next; `gp`, `[d` previous | The status line shows a count (click it to open the list). Messages: `no diagnostics`. |
 | Hover | `Space k` | Scroll with arrows and page keys; `Esc` closes. `no hover information` if none. |
 | Go to definition / declaration / type / implementation | `gd` `gD` `gy` `gi` | One result jumps (recorded in the jump list, `Ctrl-o` goes back); several open a picker. `no usable locations`. |
 | References | `gr` | Picker of locations. |
 | Completion | automatic, or `Ctrl-x` / `Ctrl-Space` | See [Completion](completion.md). |
-| Signature help | opens by itself when you type a trigger character such as `(` or `,` | Shows the active parameter. The `lsp_signature` action has no default key; bind it with `:map` if you want it on demand. |
+| Signature help | `Ctrl-k` (Insert), `Space K` (Normal), or automatic on trigger characters such as `(` or `,` | Shows the active parameter. |
 | Rename | `Space r` | Prompt `rename:` with the current name. `rename: nothing to rename here`. |
 | Code actions | `Space a` | Picker. `no code actions`. Actions that need a second round-trip are refused: `code action needs resolving, which is not supported`. |
 | Format | `Space =` or `:fmt` | Leave Insert mode first (`leave insert mode before formatting`). `nothing to format`. Overlapping edits are rejected. |

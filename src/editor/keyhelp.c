@@ -39,7 +39,7 @@ static const ExHelp EX_HELP[] = {
     { "e", "edit", "[!] [path]", "Open a file, or reload the current one" },
     { "enew", "", "", "Open an empty buffer" },
     { "files", "", " [dir]", "Open the file picker" },
-    { "fmt", "format", "", "Reformat the config file" },
+    { "fmt", "format", "", "Format the buffer" },
     { "grammar", "", " <lang> <path>", "Register a tree-sitter grammar library" },
     { "highlights", "", " <lang> <path>", "Register a highlight query" },
     { "insert-output", "", " <cmd>", "Run a shell command and insert its output before the selection" },
@@ -132,6 +132,10 @@ static const char* group_name(KeymapId map) {
         return "Space";
     case KEYMAP_WINDOW:
         return "Window";
+    case KEYMAP_NEXT:
+        return "Next";
+    case KEYMAP_PREV:
+        return "Prev";
     case KEYMAP_INSERT:
         return "Insert";
     }
@@ -148,6 +152,10 @@ static const char* prefix_text(KeymapId map) {
         return "Space ";
     case KEYMAP_WINDOW:
         return "Ctrl-w ";
+    case KEYMAP_NEXT:
+        return "] ";
+    case KEYMAP_PREV:
+        return "[ ";
     case KEYMAP_NORMAL:
     case KEYMAP_SELECT:
     case KEYMAP_INSERT:
@@ -156,10 +164,10 @@ static const char* prefix_text(KeymapId map) {
     return "";
 }
 
-constexpr uint32_t GROUP_COUNT = 7;
+constexpr uint32_t GROUP_COUNT = 9;
 static const KeymapId RANK_TO_MAP[GROUP_COUNT] = {
-    KEYMAP_NORMAL, KEYMAP_SELECT, KEYMAP_INSERT, KEYMAP_GOTO,
-    KEYMAP_MATCH,  KEYMAP_SPACE,  KEYMAP_WINDOW,
+    KEYMAP_NORMAL, KEYMAP_SELECT, KEYMAP_INSERT, KEYMAP_GOTO, KEYMAP_MATCH,
+    KEYMAP_SPACE,  KEYMAP_WINDOW, KEYMAP_NEXT,   KEYMAP_PREV,
 };
 
 static ExecStatus push_binding(Workspace* ws, HeapBuf* strings, HeapBuf* items, const KeyBinding* b) {

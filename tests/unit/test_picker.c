@@ -242,6 +242,85 @@ static void test_file_discovery_skips_git_cache_and_symlink_cycles(void) {
     arena_destroy(&scratch);
 }
 
+static void test_file_discovery_respects_gitignore(void) {
+    Arena scratch = { 0 };
+    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    HeapBuf dir = { 0 };
+    HeapBuf build_dir = { 0 };
+    HeapBuf sub = { 0 };
+    HeapBuf git_dir = { 0 };
+    HeapBuf files[10];
+    heap_buf_init(&dir);
+    heap_buf_init(&build_dir);
+    heap_buf_init(&sub);
+    heap_buf_init(&git_dir);
+    for (uint32_t i = 0; i < 10U; i += 1U) {
+        heap_buf_init(&files[i]);
+    }
+
+    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    make_subdir(&scratch, &dir, "build", &build_dir);
+    make_subdir(&scratch, &dir, "sub", &sub);
+    make_subdir(&scratch, &dir, ".git", &git_dir);
+
+    join_cstr(&files[0], &dir, ".gitignore");
+    join_cstr(&files[1], &dir, "main.c");
+    join_cstr(&files[2], &dir, "debug.log");
+    join_cstr(&files[3], &dir, "keep.log");
+    join_cstr(&files[4], &build_dir, "out.txt");
+    join_cstr(&files[5], &sub, ".gitignore");
+    join_cstr(&files[6], &sub, "app.c");
+    join_cstr(&files[7], &sub, "secret.txt");
+    join_cstr(&files[8], &sub, "subkeep.log");
+    join_cstr(&files[9], &git_dir, "HEAD");
+
+    write_file_bytes((const char*)files[0].data, "*.log\nbuild/\n!keep.log\n");
+    write_file_bytes((const char*)files[1].data, "int main(void) { return 0; }\n");
+    write_file_bytes((const char*)files[2].data, "ignored\n");
+    write_file_bytes((const char*)files[3].data, "kept\n");
+    write_file_bytes((const char*)files[4].data, "ignored build\n");
+    write_file_bytes((const char*)files[5].data, "secret.txt\n!subkeep.log\n");
+    write_file_bytes((const char*)files[6].data, "int app(void) { return 1; }\n");
+    write_file_bytes((const char*)files[7].data, "secret\n");
+    write_file_bytes((const char*)files[8].data, "subkept\n");
+    write_file_bytes((const char*)files[9].data, "ref: refs/heads/main\n");
+
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 16, 60);
+    TEST_ASSERT(
+        picker_open_files(&fx.ws, &fx.frame, slice_from_parts(dir.data, dir.len)) == STATUS_OK
+    );
+    TEST_ASSERT(picker_has_label(&fx.ws.picker, ".gitignore"));
+    TEST_ASSERT(picker_has_label(&fx.ws.picker, "main.c"));
+    TEST_ASSERT(picker_has_label(&fx.ws.picker, "keep.log"));
+    TEST_ASSERT(picker_has_label(&fx.ws.picker, "sub/.gitignore"));
+    TEST_ASSERT(picker_has_label(&fx.ws.picker, "sub/app.c"));
+    TEST_ASSERT(picker_has_label(&fx.ws.picker, "sub/subkeep.log"));
+    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "debug.log"));
+    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "build/out.txt"));
+    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "sub/secret.txt"));
+    TEST_ASSERT(!picker_has_label(&fx.ws.picker, ".git/HEAD"));
+    TEST_ASSERT(picker_item_count(&fx.ws.picker) == 6U);
+
+    keys(&fx, "<Esc>");
+    fx_destroy(&fx);
+    for (uint32_t i = 0; i < 10U; i += 1U) {
+        TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(files[i].data, files[i].len))
+                    == STATUS_OK);
+        heap_buf_destroy(&files[i]);
+    }
+    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(git_dir.data, git_dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(build_dir.data, build_dir.len))
+                == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    heap_buf_destroy(&git_dir);
+    heap_buf_destroy(&sub);
+    heap_buf_destroy(&build_dir);
+    heap_buf_destroy(&dir);
+    arena_destroy(&scratch);
+}
+
 static void test_fuzzy_matching_and_ranking(void) {
     Arena scratch = { 0 };
     TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
@@ -622,6 +701,7 @@ int main(void) {
     static const TestCase cases[] = {
         { "file_discovery_skips_git_cache_and_symlink_cycles",
           test_file_discovery_skips_git_cache_and_symlink_cycles },
+        { "file_discovery_respects_gitignore", test_file_discovery_respects_gitignore },
         { "fuzzy_matching_and_ranking", test_fuzzy_matching_and_ranking },
         { "file_picker_interactive_open_split_and_cancel",
           test_file_picker_interactive_open_split_and_cancel },

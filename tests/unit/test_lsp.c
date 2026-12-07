@@ -529,6 +529,10 @@ static void diag_case(const char* enc, const char* z_col_start, const char* z_co
     TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 4U);
     keys(&t.fx, "gp");
     TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 28U);
+    keys(&t.fx, "]d");
+    TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 4U);
+    keys(&t.fx, "[d");
+    TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 28U);
 
     FX_SET(&t.fx, 0, pt(0));
     keys(&t.fx, "iAB<Esc>");

@@ -757,7 +757,13 @@ static ExecStatus apply_files(Workspace* ws, Arena* scratch) {
     return rc_st;
 }
 
-static ExecStatus remember(Workspace* ws, ByteSlice languages_path, ByteSlice rc_path, bool skip) {
+static ExecStatus remember(
+    Workspace* ws,
+    ByteSlice languages_path,
+    ByteSlice rc_path,
+    bool skip_rc,
+    bool skip_languages
+) {
     LangConf* conf = &ws->langconf;
     conf->languages_path.len = 0;
     conf->rc_path.len = 0;
@@ -765,8 +771,8 @@ static ExecStatus remember(Workspace* ws, ByteSlice languages_path, ByteSlice rc
     if (st == STATUS_OK) {
         st = heap_buf_append(&conf->rc_path, rc_path.ptr, rc_path.len);
     }
-    conf->skip_rc = skip;
-    conf->skip_languages = skip;
+    conf->skip_rc = skip_rc;
+    conf->skip_languages = skip_languages;
     return st;
 }
 
@@ -775,10 +781,11 @@ static ExecStatus remember(Workspace* ws, ByteSlice languages_path, ByteSlice rc
     Arena* scratch,
     ByteSlice languages_path,
     ByteSlice rc_path,
-    bool skip
+    bool skip_rc,
+    bool skip_languages
 ) {
     assert(ws != nullptr);
-    ExecStatus st = remember(ws, languages_path, rc_path, skip);
+    ExecStatus st = remember(ws, languages_path, rc_path, skip_rc, skip_languages);
     if (st != STATUS_OK) {
         return st;
     }

@@ -61,6 +61,8 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '"' }, ACT_SELECT_REGISTER, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ' ' }, ACT_PREFIX_SPACE, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'w' }, ACT_PREFIX_WINDOW, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, ']' }, ACT_PREFIX_NEXT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '[' }, ACT_PREFIX_PREV, 0, 0 },
     { KEYMAP_NORMAL, { KEY_ESC, 0, 0 }, ACT_ESCAPE, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 's' }, ACT_SAVE, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_CTRL, 'q' }, ACT_QUIT, 0, 0 },
@@ -111,6 +113,7 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'e' }, ACT_TREE_FOCUS, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'w' }, ACT_PREFIX_WINDOW, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'k' }, ACT_LSP_HOVER, 0, 0 },
+    { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'K' }, ACT_LSP_SIGNATURE, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'r' }, ACT_LSP_RENAME, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'a' }, ACT_LSP_CODE_ACTION, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, '=' }, ACT_LSP_FORMAT, 0, 0 },
@@ -134,6 +137,12 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_WINDOW, { KEY_CODEPOINT, 0, 'o' }, ACT_WIN_ONLY, 0, 0 },
     { KEYMAP_WINDOW, { KEY_CODEPOINT, KEY_MOD_CTRL, 'o' }, ACT_WIN_ONLY, 0, 0 },
 
+    { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'b' }, ACT_BUFFER_NEXT, 0, 0 },
+    { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'd' }, ACT_DIAG_NEXT, 0, 0 },
+
+    { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'b' }, ACT_BUFFER_PREV, 0, 0 },
+    { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'd' }, ACT_DIAG_PREV, 0, 0 },
+
     { KEYMAP_INSERT, { KEY_ESC, 0, 0 }, ACT_ESCAPE, 0, 0 },
     { KEYMAP_INSERT, { KEY_ENTER, 0, 0 }, ACT_INSERT_NEWLINE, 0, 0 },
     { KEYMAP_INSERT, { KEY_TAB, 0, 0 }, ACT_INSERT_TAB, 0, 0 },
@@ -150,6 +159,7 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_INSERT, { KEY_F2, 0, 0 }, ACT_TOGGLE_WRAP, 0, 0 },
     { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, 'x' }, ACT_LSP_COMPLETE, 0, 0 },
     { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, ' ' }, ACT_LSP_COMPLETE, 0, 0 },
+    { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, 'k' }, ACT_LSP_SIGNATURE, 0, 0 },
 };
 
 constexpr uint64_t DEFAULT_BINDING_COUNT = sizeof(DEFAULT_BINDINGS) / sizeof(DEFAULT_BINDINGS[0]);
@@ -163,7 +173,9 @@ static const KeymapIdEntry KEYMAP_ID_TABLE[] = {
     { "goto", KEYMAP_GOTO },
     { "insert", KEYMAP_INSERT },
     { "match", KEYMAP_MATCH },
+    { "next", KEYMAP_NEXT },
     { "normal", KEYMAP_NORMAL },
+    { "prev", KEYMAP_PREV },
     { "select", KEYMAP_SELECT },
     { "space", KEYMAP_SPACE },
     { "window", KEYMAP_WINDOW },
@@ -237,6 +249,10 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "prefix_match", ACT_PREFIX_MATCH, "Open the match menu" },
     { "prefix_space", ACT_PREFIX_SPACE, "Open the space menu" },
     { "prefix_window", ACT_PREFIX_WINDOW, "Open the window menu" },
+    { "prefix_next", ACT_PREFIX_NEXT, "Open the next menu" },
+    { "prefix_prev", ACT_PREFIX_PREV, "Open the previous menu" },
+    { "buffer_next", ACT_BUFFER_NEXT, "Go to the next buffer" },
+    { "buffer_prev", ACT_BUFFER_PREV, "Go to the previous buffer" },
     { "win_vsplit", ACT_WIN_VSPLIT, "Split the window vertically" },
     { "win_hsplit", ACT_WIN_HSPLIT, "Split the window horizontally" },
     { "win_left", ACT_WIN_LEFT, "Focus the window to the left" },
@@ -757,6 +773,10 @@ bool keymap_parse_lhs(
         *out_map = KEYMAP_MATCH;
     } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, KEY_MOD_CTRL, 'w' })) {
         *out_map = KEYMAP_WINDOW;
+    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, ']' })) {
+        *out_map = KEYMAP_NEXT;
+    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, '[' })) {
+        *out_map = KEYMAP_PREV;
     } else {
         return false;
     }

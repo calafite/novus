@@ -425,7 +425,10 @@ void lfeat_on_signature(
     yyjson_val* result
 ) {
     (void)srv_idx;
-    if (ws->mode != MODE_INSERT || !lsp_response_current(ws, pending)) {
+    if (!lsp_response_current(ws, pending) || !lfeat_focus_is(ws, pending->buffer)) {
+        return;
+    }
+    if (ws->mode != MODE_INSERT && ws->mode != MODE_NORMAL && ws->mode != MODE_SELECT) {
         return;
     }
     LspSignature* sig = &ws->lspui.sig;
@@ -463,7 +466,7 @@ void lfeat_on_signature(
 
 [[nodiscard]] ExecStatus lfeat_signature(Workspace* ws) {
     LfCtx ctx = { 0 };
-    if (ws->mode != MODE_INSERT || !lfeat_context(ws, LSP_CAP_SIGNATURE, "signature help", &ctx)) {
+    if (!lfeat_context(ws, LSP_CAP_SIGNATURE, "signature help", &ctx)) {
         return STATUS_OK;
     }
     lfeat_supersede(ws, &ws->lspui.sig_req);

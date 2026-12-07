@@ -105,6 +105,12 @@ bool popup_key(EditCtx* ed, const KeyChord* chord, ExecStatus* st) {
     if (ws->lspui.hover.open && hover_key(ws, chord)) {
         return true;
     }
+    if (ws->mode != MODE_INSERT && ws->lspui.sig.open) {
+        lsp_ui_close_signature(&ws->lspui);
+        if (chord->code == KEY_ESC) {
+            return true;
+        }
+    }
     if (ws->mode == MODE_INSERT && ws->comp.open) {
         return completion_key(ed, chord, st);
     }
@@ -541,7 +547,7 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
         .width_mode = view->cfg.width_mode,
     };
     ExecStatus st = STATUS_OK;
-    if (ws->lspui.sig.open && ws->mode == MODE_INSERT) {
+    if (ws->lspui.sig.open) {
         st = render_signature(ws, &pen, cursor);
     }
     if (st == STATUS_OK && ws->comp.open && ws->mode == MODE_INSERT) {

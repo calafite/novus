@@ -267,7 +267,8 @@ static ExecStatus event_loop(App* app) {
     uint32_t count,
     ByteSlice rc_path,
     ByteSlice languages_path,
-    bool skip_rc
+    bool skip_rc,
+    bool skip_languages
 ) {
     ByteSlice first = count > 0 ? paths[0] : slice_empty();
     App app = { 0 };
@@ -290,7 +291,7 @@ static ExecStatus event_loop(App* app) {
     editor_ready = true;
     arena_reset(&app.frame);
 
-    st = config_load(&app.ws, &app.frame, languages_path, rc_path, skip_rc);
+    st = config_load(&app.ws, &app.frame, languages_path, rc_path, skip_rc, skip_languages);
     if (st == STATUS_ERR_OOM
         || (rc_path.len > 0 && (st == STATUS_ERR_NOT_FOUND || st == STATUS_ERR_IO))) {
         goto cleanup;
@@ -342,5 +343,5 @@ cleanup:
 }
 
 [[nodiscard]] ExecStatus app_run(const ByteSlice* paths, uint32_t count) {
-    return app_run_with_config(paths, count, slice_empty(), slice_empty(), false);
+    return app_run_with_config(paths, count, slice_empty(), slice_empty(), false, false);
 }

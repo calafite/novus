@@ -133,7 +133,5 @@ void feedback_command_ok(Workspace* ws, ByteSlice cmd, const ByteSlice* args, ui
         ws_set_message(ws, "window closed");
     } else if (is_cmd(cmd, "enew", nullptr)) {
         ws_set_message(ws, "new buffer");
-    } else if (is_cmd(cmd, "config-reload", nullptr)) {
-        ws_set_message(ws, "configuration reloaded");
     }
 }

@@ -11,5 +11,6 @@
     uint32_t count,
     ByteSlice rc_path,
     ByteSlice languages_path,
-    bool skip_rc
+    bool skip_rc,
+    bool skip_languages
 );

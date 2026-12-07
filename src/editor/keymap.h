@@ -14,6 +14,8 @@ typedef enum : uint8_t {
     KEYMAP_MATCH,
     KEYMAP_SPACE,
     KEYMAP_WINDOW,
+    KEYMAP_NEXT,
+    KEYMAP_PREV,
     KEYMAP_INSERT,
 } KeymapId;
 
@@ -77,6 +79,10 @@ typedef enum : uint8_t {
     ACT_PREFIX_MATCH,
     ACT_PREFIX_SPACE,
     ACT_PREFIX_WINDOW,
+    ACT_PREFIX_NEXT,
+    ACT_PREFIX_PREV,
+    ACT_BUFFER_NEXT,
+    ACT_BUFFER_PREV,
     ACT_WIN_VSPLIT,
     ACT_WIN_HSPLIT,
     ACT_WIN_LEFT,

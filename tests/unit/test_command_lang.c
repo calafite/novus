@@ -329,6 +329,10 @@ static void test_buffer_commands(void) {
     FX_TEXT(&fx, "three");
     keys(&fx, ":bp<CR>");
     FX_TEXT(&fx, "two");
+    keys(&fx, "]b");
+    FX_TEXT(&fx, "three");
+    keys(&fx, "[b");
+    FX_TEXT(&fx, "two");
     keys(&fx, ":b 1<CR>");
     FX_TEXT(&fx, "");
     keys(&fx, ":b second.c<CR>");
@@ -440,12 +444,19 @@ static void test_map_and_unmap(void) {
     keys(&fx, ":map normal <space>w :write<CR>");
     keys(&fx, ":map normal <space>t :set tabstop 8<CR>");
     keys(&fx, ":map normal H goto_line_start<CR>");
+    keys(&fx, ":map normal ]z goto_line_end<CR>");
+    keys(&fx, ":map normal [z goto_line_start<CR>");
     keys(&fx, ":map select j move_up<CR>");
 
     keys(&fx, "iZ<Esc> w");
     read_file_expect(&scratch, cstr_from_buf(&p), "Zabc\n");
     keys(&fx, " t");
     TEST_ASSERT(fx.ws.options.layout.tabstop == 8U);
+
+    keys(&fx, "]z");
+    FX_SELS(&fx, fwd(3, 4));
+    keys(&fx, "[z");
+    FX_SELS(&fx, fwd(0, 1));
 
     keys(&fx, "$");
     keys(&fx, "lH");
@@ -647,6 +658,8 @@ static void test_prompt_editing_scroll_and_completion(void) {
     keys(&fx, "<Esc>");
 
     keys(&fx, ":map n<Tab>");
+    TEST_ASSERT(prompt_text_is(&fx, "map next"));
+    keys(&fx, "<Tab>");
     TEST_ASSERT(prompt_text_is(&fx, "map normal"));
     keys(&fx, "<Esc>");
 

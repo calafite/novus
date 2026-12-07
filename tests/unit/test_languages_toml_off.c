@@ -34,7 +34,8 @@ static void test_languages_file_reports_missing_support(void) {
     Workspace ws = {0};
     TEST_ASSERT(ws_open(&ws, &frame, slice_empty(), 8, 40) == STATUS_OK);
     TEST_ASSERT(
-        config_load(&ws, &frame, slice_from_cstr(toml), slice_from_cstr(rc), false) == STATUS_OK
+        config_load(&ws, &frame, slice_from_cstr(toml), slice_from_cstr(rc), false, false)
+        == STATUS_OK
     );
     TEST_ASSERT(ws.langconf.error_count == 1);
     TEST_ASSERT(langconf_entry_count(&ws.langconf) == 0);

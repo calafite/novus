@@ -319,6 +319,8 @@ static PendingKind pending_for_action(Action action) {
         { ACT_PREFIX_MATCH, PENDING_MATCH },
         { ACT_PREFIX_SPACE, PENDING_SPACE },
         { ACT_PREFIX_WINDOW, PENDING_WINDOW },
+        { ACT_PREFIX_NEXT, PENDING_NEXT },
+        { ACT_PREFIX_PREV, PENDING_PREV },
         { ACT_SELECT_REGISTER, PENDING_REGISTER },
     };
     for (uint64_t i = 0; i < sizeof(TABLE) / sizeof(TABLE[0]); i += 1U) {
@@ -347,8 +349,10 @@ static KeymapId keymap_for_pending(PendingKind kind) {
         [PENDING_MATCH - PENDING_GOTO] = KEYMAP_MATCH,
         [PENDING_SPACE - PENDING_GOTO] = KEYMAP_SPACE,
         [PENDING_WINDOW - PENDING_GOTO] = KEYMAP_WINDOW,
+        [PENDING_NEXT - PENDING_GOTO] = KEYMAP_NEXT,
+        [PENDING_PREV - PENDING_GOTO] = KEYMAP_PREV,
     };
-    assert(kind >= PENDING_GOTO && kind <= PENDING_WINDOW);
+    assert(kind >= PENDING_GOTO && kind <= PENDING_PREV);
     return TABLE[kind - PENDING_GOTO];
 }
 
@@ -394,6 +398,8 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
     case ACT_PREFIX_MATCH:
     case ACT_PREFIX_SPACE:
     case ACT_PREFIX_WINDOW:
+    case ACT_PREFIX_NEXT:
+    case ACT_PREFIX_PREV:
     case ACT_SELECT_REGISTER:
         set_pending(ed, pending_for_action(res.action), d->key);
         return STATUS_OK;
@@ -480,6 +486,19 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
         return action_window_close(ed, d);
     case ACT_WIN_ONLY:
         return action_window_only(ed);
+    case ACT_BUFFER_NEXT:
+    case ACT_BUFFER_PREV: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        BufferId next = ws_buffer_cycle(ed->ws, ed->view->buffer, res.action == ACT_BUFFER_NEXT);
+        st = ws_set_view_buffer(ed->ws, ed->view_id, next);
+        if (st == STATUS_OK) {
+            feedback_buffer_switched(ed->ws);
+        }
+        return st;
+    }
     case ACT_INSERT_NEWLINE:
         return autopair_newline(ed);
     case ACT_INSERT_TAB:
@@ -777,6 +796,8 @@ static ExecStatus char_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
     case PENDING_MATCH:
     case PENDING_SPACE:
     case PENDING_WINDOW:
+    case PENDING_NEXT:
+    case PENDING_PREV:
     case PENDING_REGISTER:
         break;
     }
@@ -796,6 +817,8 @@ static ExecStatus pending_key(EditCtx* ed, const KeyChord* chord, Dispatch* d) {
     case PENDING_MATCH:
     case PENDING_SPACE:
     case PENDING_WINDOW:
+    case PENDING_NEXT:
+    case PENDING_PREV:
         return prefix_key(ed, keymap_for_pending(ed->ws->pending), chord, d);
     case PENDING_REGISTER:
         return register_key(ed, chord);

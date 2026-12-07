@@ -467,7 +467,7 @@ static void cfg_load(Fx* fx, const Cfg* cfg) {
     arena_reset(&fx->frame);
     TEST_ASSERT(
         config_load(
-            &fx->ws, &fx->frame, slice_from_cstr(cfg->toml), slice_from_cstr(cfg->rc), false
+            &fx->ws, &fx->frame, slice_from_cstr(cfg->toml), slice_from_cstr(cfg->rc), false, false
         ) == STATUS_OK
     );
 }

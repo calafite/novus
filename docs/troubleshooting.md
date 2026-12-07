@@ -14,7 +14,7 @@ Contents: [Start-up](#start-up) | [Configuration](#configuration) | [Language se
 
 * **My `rc` stops half way.** The first failing line ends the file, and its message (`unknown option`, `unknown action`, `invalid key binding`, ...) is shown without a line number. It is not listed in `:config-errors`. Check the lines in order; `:unmap` of a key that has no binding also fails with `mapping not found`.
 * **A trailing `# comment` breaks a line.** Comments must be on their own line.
-* **`-u myrc` still reads `languages.toml`.** Only `-u NONE` skips both files; use `-L` to choose another languages file.
+* **`-u myrc` still reads `languages.toml`.** Use `-L NONE` to skip `languages.toml`, or `-L <path>` to choose another file. `-u NONE` skips `rc` and the default `languages.toml` unless `-L <path>` is also passed.
 * **Settings from `languages.toml` are ignored.** An entry with an error is skipped as a whole; `:config-errors` says why. Typical: misspelt key (`extentions`), unknown server name, a grammar file that does not exist.
 * **I changed the config.** Run `:config-reload`. A changed tree-sitter grammar path needs a restart.
 * **Where is the config?** `$XDG_CONFIG_HOME/novus/` or `~/.config/novus/`.
@@ -53,5 +53,4 @@ Contents: [Start-up](#start-up) | [Configuration](#configuration) | [Language se
 
 ## Building
 
-* `meson install` does nothing: the project defines no install target. Copy `build/novus` yourself.
 * Missing compiler: GCC 14 or newer, or Clang 20 or newer, is required (C23).

@@ -56,6 +56,8 @@ int main(int argc, char** argv) {
     ByteSlice rc_path = slice_empty();
     ByteSlice languages_path = slice_empty();
     bool skip_rc = false;
+    bool has_languages_flag = false;
+    bool skip_languages_flag = false;
     bool end_of_flags = false;
     for (int i = 1; i < argc; i += 1) {
         if (!end_of_flags && strcmp(argv[i], "--") == 0) {
@@ -85,13 +87,23 @@ int main(int argc, char** argv) {
                 return 1;
             }
             i += 1;
-            languages_path = slice_from_cstr(argv[i]);
+            has_languages_flag = true;
+            if (strcmp(argv[i], "NONE") == 0) {
+                skip_languages_flag = true;
+                languages_path = slice_empty();
+            } else {
+                skip_languages_flag = false;
+                languages_path = slice_from_cstr(argv[i]);
+            }
             continue;
         }
         paths[path_count] = slice_from_cstr(argv[i]);
         path_count += 1U;
     }
-    ExecStatus st = app_run_with_config(paths, path_count, rc_path, languages_path, skip_rc);
+    bool skip_languages = has_languages_flag ? skip_languages_flag : skip_rc;
+    ExecStatus st = app_run_with_config(
+        paths, path_count, rc_path, languages_path, skip_rc, skip_languages
+    );
     arena_destroy(&args);
     if (st != STATUS_OK) {
         fprintf(stderr, "novus: %s\n", status_text(st));

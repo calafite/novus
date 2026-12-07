@@ -482,7 +482,16 @@ static void test_trigger_and_signature(void) {
     TEST_ASSERT(t.fx.ws.lspui.sig.hl_start == 2U && t.fx.ws.lspui.sig.hl_end == 3U);
     keys(&t.fx, ")");
     TEST_ASSERT(!t.fx.ws.lspui.sig.open);
+    fx_key(&t.fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'k');
+    WAIT_UNTIL(&t, t.fx.ws.lspui.sig.open);
+    TEST_ASSERT(t.fx.ws.lspui.sig.hl_start == 2U && t.fx.ws.lspui.sig.hl_end == 3U);
     keys(&t.fx, "<Esc>");
+    TEST_ASSERT(!t.fx.ws.lspui.sig.open && t.fx.ws.mode == MODE_NORMAL);
+    keys(&t.fx, " K");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.sig.open);
+    fx_render(&t.fx);
+    keys(&t.fx, "<Esc>");
+    TEST_ASSERT(!t.fx.ws.lspui.sig.open);
     t_destroy(&t);
 }
 

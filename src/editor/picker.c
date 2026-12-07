@@ -14,12 +14,14 @@
 #include "term/input.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
+#include "ui/gitignore.h"
 
 #include <assert.h>
 #include <stdint.h>
 
 constexpr uint32_t PICKER_MAX_DEPTH = 32;
 constexpr uint32_t PICKER_MAX_FILES = 65536;
+constexpr uint64_t PICKER_GITIGNORE_MAX = 1ULL << 20;
 constexpr uint32_t PICKER_MAX_QUERY_CPS = 64;
 constexpr uint32_t PICKER_MAX_LABEL_DP_CPS = 256;
 constexpr uint32_t MAX_SCALAR = 0x10FFFFU;
@@ -601,6 +603,63 @@ static ExecStatus push_work_dir(
     return heap_buf_append(work_stack, &w, (uint64_t)sizeof(w));
 }
 
+static ExecStatus load_level_gitignore(
+    IgnoreSet* set,
+    Arena* scratch,
+    ByteSlice dir_path,
+    HeapBuf* gi_path,
+    HeapBuf* gi_data
+) {
+    ExecStatus st = join_path_parts(gi_path, dir_path, slice_from_cstr(".gitignore"));
+    if (st != STATUS_OK) {
+        return st;
+    }
+    ByteSlice path_slice = slice_from_parts(gi_path->data, gi_path->len);
+    ArenaMark mark = arena_mark(scratch);
+    FileStat fst = { 0 };
+    ExecStatus stat_st = fs_stat_path(scratch, path_slice, &fst);
+    arena_rewind(scratch, mark);
+    if (stat_st == STATUS_ERR_OOM) {
+        return stat_st;
+    }
+    if (stat_st != STATUS_OK || !fst.is_reg || fst.size > PICKER_GITIGNORE_MAX) {
+        return STATUS_OK;
+    }
+    gi_data->len = 0;
+    ArenaMark read_mark = arena_mark(scratch);
+    ExecStatus read_st = fs_read_file(scratch, path_slice, gi_data);
+    arena_rewind(scratch, read_mark);
+    if (read_st == STATUS_ERR_OOM) {
+        return read_st;
+    }
+    if (read_st != STATUS_OK) {
+        return STATUS_OK;
+    }
+    return ignore_set_parse(set, slice_from_parts(gi_data->data, gi_data->len));
+}
+
+static bool is_gitignored(
+    const IgnoreSet* level_sets,
+    const uint32_t* prefix_lens,
+    uint32_t max_level,
+    ByteSlice rel_path,
+    bool is_dir
+) {
+    IgnoreVerdict verdict = IGNORE_UNSET;
+    for (uint32_t level = 0; level <= max_level; level += 1U) {
+        const IgnoreSet* set = &level_sets[level];
+        if (ignore_set_count(set) == 0U) {
+            continue;
+        }
+        ByteSlice sub = slice_drop(rel_path, prefix_lens[level]);
+        IgnoreVerdict got = ignore_set_match(set, sub, is_dir);
+        if (got != IGNORE_UNSET) {
+            verdict = got;
+        }
+    }
+    return verdict == IGNORE_EXCLUDED;
+}
+
 [[nodiscard]] ExecStatus picker_open_files(Workspace* ws, Arena* scratch, ByteSlice root_dir) {
     assert(ws != nullptr);
     assert(scratch != nullptr);
@@ -622,6 +681,8 @@ static ExecStatus push_work_dir(
     HeapBuf cur_rel_buf = { 0 };
     HeapBuf rel_buf = { 0 };
     HeapBuf open_buf = { 0 };
+    HeapBuf gi_path = { 0 };
+    HeapBuf gi_data = { 0 };
     heap_buf_init(&strings);
     heap_buf_init(&items);
     heap_buf_init(&work_str);
@@ -633,6 +694,12 @@ static ExecStatus push_work_dir(
     heap_buf_init(&cur_rel_buf);
     heap_buf_init(&rel_buf);
     heap_buf_init(&open_buf);
+    heap_buf_init(&gi_path);
+    heap_buf_init(&gi_data);
+
+    IgnoreSet level_sets[PICKER_MAX_DEPTH + 1U] = { 0 };
+    uint32_t level_prefix_len[PICKER_MAX_DEPTH + 1U] = { 0 };
+    uint32_t active_levels = 0U;
 
     ExecStatus st = push_work_dir(&work_str, &work_stack, slice_empty(), 0);
     uint32_t file_count = 0;
@@ -642,6 +709,10 @@ static ExecStatus push_work_dir(
         DirWorkItem cur = ((const DirWorkItem*)work_stack.data)[
             work_stack.len / (uint64_t)sizeof(DirWorkItem)
         ];
+        while (active_levels > cur.depth) {
+            active_levels -= 1U;
+            ignore_set_destroy(&level_sets[active_levels]);
+        }
         cur_rel_buf.len = 0;
         if (cur.rel_len > 0) {
             st = heap_buf_append(&cur_rel_buf, work_str.data + cur.rel_off, cur.rel_len);
@@ -674,6 +745,18 @@ static ExecStatus push_work_dir(
             continue;
         }
 
+        assert(cur.depth == active_levels);
+        assert(cur.depth <= PICKER_MAX_DEPTH);
+        ignore_set_init(&level_sets[cur.depth]);
+        level_prefix_len[cur.depth] = cur_rel.len == 0 ? 0U : u32_from_u64(cur_rel.len + 1U);
+        active_levels += 1U;
+        st = load_level_gitignore(
+            &level_sets[cur.depth], scratch, dir_path, &gi_path, &gi_data
+        );
+        if (st != STATUS_OK) {
+            break;
+        }
+
         pending_dirs.len = 0;
         uint64_t count = entries.len / (uint64_t)sizeof(FsDirEntry);
         const FsDirEntry* recs = (const FsDirEntry*)entries.data;
@@ -698,6 +781,9 @@ static ExecStatus push_work_dir(
                     || slice_eq(name, slice_from_cstr(".cache"))) {
                     continue;
                 }
+                if (is_gitignored(level_sets, level_prefix_len, cur.depth, rel_slice, true)) {
+                    continue;
+                }
                 if (cur.depth >= PICKER_MAX_DEPTH) {
                     continue;
                 }
@@ -717,6 +803,9 @@ static ExecStatus push_work_dir(
                     break;
                 }
             } else {
+                if (is_gitignored(level_sets, level_prefix_len, cur.depth, rel_slice, false)) {
+                    continue;
+                }
                 ArenaMark stat_mark = arena_mark(scratch);
                 FileStat fst = { 0 };
                 ExecStatus stat_st = fs_stat_path(scratch, open_slice, &fst);
@@ -748,6 +837,12 @@ static ExecStatus push_work_dir(
         }
     }
 
+    while (active_levels > 0U) {
+        active_levels -= 1U;
+        ignore_set_destroy(&level_sets[active_levels]);
+    }
+    heap_buf_destroy(&gi_data);
+    heap_buf_destroy(&gi_path);
     heap_buf_destroy(&open_buf);
     heap_buf_destroy(&rel_buf);
     heap_buf_destroy(&cur_rel_buf);

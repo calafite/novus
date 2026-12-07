@@ -71,14 +71,15 @@ tarballs with checksums are attached to each [release](https://github.com/calafi
 ## Run
 
 ```text
-novus [-u <rc>|NONE] [-L <languages.toml>] [--] [file...]
+novus [-u <rc>|NONE] [-L <languages.toml>|NONE] [--] [file...]
 ```
 
 | Flag | Effect |
 |---|---|
 | `-u <rc>` | Use this `rc` file instead of the default |
-| `-u NONE` | Read neither `rc` nor `languages.toml` |
-| `-L <file>`, `--languages <file>` | Use this languages file |
+| `-u NONE` | Skip `rc`, and skip the default `languages.toml` unless `-L <file>` is also passed |
+| `-L <file>`, `--languages <file>` | Use this languages file (works with `-u NONE`) |
+| `-L NONE`, `--languages NONE` | Skip `languages.toml` |
 | `--` | The rest are file names |
 
 Novus must run in a terminal.

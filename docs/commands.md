@@ -63,8 +63,8 @@ Details of saving are in [Files and buffers](files-and-buffers.md#saving).
 | Command | Aliases | Arguments | Effect |
 |---|---|---|---|
 | `:b` | `:buffer` | `[target]` | Switch the window to a buffer. *target* is a buffer number (as shown by `:ls` and the tabline order) or part of a file name. Without an argument nothing happens. |
-| `:bn` | `:bnext` | | Next buffer. |
-| `:bp` | `:bprev` | | Previous buffer. |
+| `:bn` | `:bnext` | | Next buffer (`]b`). |
+| `:bp` | `:bprev` | | Previous buffer (`[b`). |
 | `:bd[!]` | `:bdelete` | `[target]` | Close a buffer (the focused one by default). Refuses a modified buffer unless `!`. Message: `buffer closed`. |
 | `:buffers` | `:ls` | | Open the buffer picker. |
 
@@ -116,7 +116,7 @@ Details in [Languages](languages.md#formatting). `Space =` formats through the l
 
 | Command | Arguments | Effect |
 |---|---|---|
-| `:files` | `[dir]` | Open the file picker, optionally rooted at *dir* (`directory not found` if missing). |
+| `:files` | `[dir]` | Open the file picker, optionally rooted at *dir*, respecting `.gitignore` (`directory not found` if missing). |
 | `:tree` | `[dir]` | Show and focus the file tree. With *dir* the tree is rooted there. |
 | `:tree-toggle` | | Show or hide the tree (`tree closed`). |
 | `:tree-focus` | | Show and focus the tree. |

@@ -6,7 +6,7 @@ Inside the editor, `:?` opens the same information as a searchable list: every k
 
 Notation: `Ctrl-x` is Control plus x, `Alt-x` is Alt (Meta) plus x, `Space` is the space bar. Digits typed in Normal or Select mode are a [count](editing.md#counts) and are not bindings.
 
-Contents: [Normal](#normal-mode) | [Goto](#goto-menu-g) | [Match](#match-menu-m) | [Space](#space-menu) | [Window](#window-menu-ctrl-w) | [Insert](#insert-mode) | [Completion popup](#completion-popup) | [Hover popup](#hover-popup) | [Command line](#command-line-and-prompts) | [Picker](#picker) | [File tree](#file-tree) | [Actions with no default key](#actions-without-a-default-key)
+Contents: [Normal](#normal-mode) | [Goto](#goto-menu-g) | [Match](#match-menu-m) | [Space](#space-menu) | [Window](#window-menu-ctrl-w) | [Next](#next-menu) | [Prev](#prev-menu) | [Insert](#insert-mode) | [Completion popup](#completion-popup) | [Hover popup](#hover-popup) | [Command line](#command-line-and-prompts) | [Picker](#picker) | [File tree](#file-tree)
 
 ## Normal mode
 
@@ -98,6 +98,8 @@ Select mode (toggled with `v`) uses the same bindings: Novus looks a key up in t
 | `m` | `prefix_match` | Open the match menu |
 | `Space` | `prefix_space` | Open the space menu |
 | `Ctrl-w` | `prefix_window` | Open the window menu |
+| `]` | `prefix_next` | Open the next menu |
+| `[` | `prefix_prev` | Open the previous menu |
 | `Ctrl-s` | `save` | Save the buffer |
 | `Ctrl-q` | `quit` | Quit the editor, asking about unsaved changes |
 | `F2` | `toggle_wrap` | Toggle soft wrapping in this view |
@@ -150,6 +152,7 @@ Text objects and surround characters are listed in [Editing](editing.md#text-obj
 | `e` | `tree_focus` | Show and focus the file tree, or return focus |
 | `w` | `prefix_window` | Open the window menu |
 | `k` | `lsp_hover` | Show hover information |
+| `K` | `lsp_signature` | Show the signature help |
 | `r` | `lsp_rename` | Rename the symbol |
 | `a` | `lsp_code_action` | List the code actions |
 | `=` | `lsp_format` | Format the buffer |
@@ -170,6 +173,24 @@ Reachable as `Ctrl-w` or `Space w`. Each key works plain or with Ctrl held, so `
 | `q`, `Ctrl-q` | `win_close` | Close the window |
 | `o`, `Ctrl-o` | `win_only` | Close every other window |
 
+## Next menu
+
+Press `]`, then one of these keys.
+
+| Key | Action | Description |
+|---|---|---|
+| `b` | `buffer_next` | Go to the next buffer |
+| `d` | `diag_next` | Go to the next diagnostic |
+
+## Prev menu
+
+Press `[`, then one of these keys.
+
+| Key | Action | Description |
+|---|---|---|
+| `b` | `buffer_prev` | Go to the previous buffer |
+| `d` | `diag_prev` | Go to the previous diagnostic |
+
 ## Insert mode
 
 | Key | Action | Description |
@@ -185,6 +206,7 @@ Reachable as `Ctrl-w` or `Space w`. Each key works plain or with Ctrl held, so `
 | `Ctrl-q` | `quit` | Quit the editor, asking about unsaved changes |
 | `F2` | `toggle_wrap` | Toggle soft wrapping in this view |
 | `Ctrl-x`, `Ctrl-Space` | `lsp_complete` | Open the completion popup |
+| `Ctrl-k` | `lsp_signature` | Show the signature help |
 
 Any other printable key inserts itself. Pasting from the terminal (bracketed paste) inserts the text literally, without auto-pairs. Pasting outside Insert mode is ignored with the message `paste ignored outside insert mode`.
 
@@ -284,18 +306,10 @@ Keys apply while the tree has focus (`Space e`, `:tree`). A count may precede `j
 
 See [File tree](file-tree.md) for details.
 
-## Actions without a default key
-
-These actions exist and can be bound with `:map` but have no default key:
-
-| Action | Description |
-|---|---|
-| `lsp_signature` | Show the signature help (it also opens by itself when you type a trigger character such as `(`) |
-
 ## Full action list
 
 Every name accepted as the right-hand side of `:map`, in table order:
 
-`move_left`, `move_right`, `move_up`, `move_down`, `page_up`, `page_down`, `word_next_start`, `word_next_end`, `word_prev_start`, `long_word_next_start`, `long_word_next_end`, `long_word_prev_start`, `find_next`, `till_next`, `find_prev`, `till_prev`, `select_line`, `goto_line`, `goto_last_line`, `goto_line_start`, `goto_line_end`, `goto_first_nonblank`, `visual_down`, `visual_up`, `select_all`, `collapse`, `keep_primary`, `flip`, `copy_down`, `copy_up`, `match_bracket`, `textobj_inside`, `textobj_around`, `surround_add`, `surround_delete`, `surround_replace`, `delete`, `change`, `yank`, `paste_after`, `paste_before`, `undo`, `redo`, `replace`, `indent`, `dedent`, `insert`, `append`, `insert_line_start`, `append_line_end`, `open_below`, `open_above`, `toggle_select`, `escape`, `prefix_goto`, `prefix_match`, `prefix_space`, `prefix_window`, `win_vsplit`, `win_hsplit`, `win_left`, `win_down`, `win_up`, `win_right`, `win_next`, `win_close`, `win_only`, `select_register`, `insert_newline`, `insert_tab`, `delete_backward`, `delete_forward`, `save`, `quit`, `toggle_wrap`, `enter_command`, `picker_files`, `picker_buffers`, `picker_diagnostics`, `diag_next`, `diag_prev`, `lsp_hover`, `lsp_definition`, `lsp_declaration`, `lsp_type_definition`, `lsp_references`, `lsp_implementation`, `lsp_complete`, `lsp_signature`, `lsp_format`, `lsp_rename`, `lsp_code_action`, `jump_back`, `jump_forward`, `tree_focus`, `search_forward`, `search_backward`, `search_next`, `search_prev`, `search_selection`, `select_regex`, `split_regex`, `keep_matching`, `remove_matching`, `cancel`, `pipe`, `insert_output`, `append_output`.
+`move_left`, `move_right`, `move_up`, `move_down`, `page_up`, `page_down`, `word_next_start`, `word_next_end`, `word_prev_start`, `long_word_next_start`, `long_word_next_end`, `long_word_prev_start`, `find_next`, `till_next`, `find_prev`, `till_prev`, `select_line`, `goto_line`, `goto_last_line`, `goto_line_start`, `goto_line_end`, `goto_first_nonblank`, `visual_down`, `visual_up`, `select_all`, `collapse`, `keep_primary`, `flip`, `copy_down`, `copy_up`, `match_bracket`, `textobj_inside`, `textobj_around`, `surround_add`, `surround_delete`, `surround_replace`, `delete`, `change`, `yank`, `paste_after`, `paste_before`, `undo`, `redo`, `replace`, `indent`, `dedent`, `insert`, `append`, `insert_line_start`, `append_line_end`, `open_below`, `open_above`, `toggle_select`, `escape`, `prefix_goto`, `prefix_match`, `prefix_space`, `prefix_window`, `prefix_next`, `prefix_prev`, `buffer_next`, `buffer_prev`, `win_vsplit`, `win_hsplit`, `win_left`, `win_down`, `win_up`, `win_right`, `win_next`, `win_close`, `win_only`, `select_register`, `insert_newline`, `insert_tab`, `delete_backward`, `delete_forward`, `save`, `quit`, `toggle_wrap`, `enter_command`, `picker_files`, `picker_buffers`, `picker_diagnostics`, `diag_next`, `diag_prev`, `lsp_hover`, `lsp_definition`, `lsp_declaration`, `lsp_type_definition`, `lsp_references`, `lsp_implementation`, `lsp_complete`, `lsp_signature`, `lsp_format`, `lsp_rename`, `lsp_code_action`, `jump_back`, `jump_forward`, `tree_focus`, `search_forward`, `search_backward`, `search_next`, `search_prev`, `search_selection`, `select_regex`, `split_regex`, `keep_matching`, `remove_matching`, `cancel`, `pipe`, `insert_output`, `append_output`.
 
 A binding can also run an ex command: `:map normal <C-d> :w` (see [Configuration](configuration.md#key-remapping)).

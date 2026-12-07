@@ -6,7 +6,7 @@ novus \- modal terminal text editor
 .RB [ \-u
 .IR rc | NONE ]
 .RB [ \-L
-.IR languages.toml ]
+.IR languages.toml | NONE ]
 .RB [ \-\- ]
 .RI [ file ...]
 .SH DESCRIPTION
@@ -24,14 +24,25 @@ Read the given
 file instead of the default one.
 .TP
 .B \-u NONE
-Read neither the
+Skip the
 .B rc
-file nor
-.BR languages.toml .
+file, and skip the default
+.B languages.toml
+unless
+.B \-L
+or
+.B \-\-languages
+is also given with a file path.
 .TP
-.BR \-L ", " \-\-languages " \fIfile\fR"
+.BR \-L ", " \-\-languages " \fIfile\fR|NONE"
 Use the given languages file instead of the default
-.BR languages.toml .
+.BR languages.toml
+(even when combined with
+.BR "\-u NONE" ),
+or skip
+.B languages.toml
+with
+.BR NONE .
 .TP
 .B \-\-
 Treat every remaining argument as a file name.
