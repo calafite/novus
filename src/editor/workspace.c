@@ -16,11 +16,13 @@
 #include "editor/grammar_install.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
+#include "editor/msgbuf.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
 #include "editor/theme.h"
 #include "editor/tree.h"
 #include "editor/words.h"
+#include "grammar/catalog.h"
 #include "lsp/host.h"
 #include "selection/geometry.h"
 #include "selection/motion.h"
@@ -120,21 +122,45 @@ static uint32_t pool_last_live(const SlabPool* pool) {
     return pool_prev_live(pool, pool->bump_end);
 }
 
-void ws_set_message_bytes(Workspace* ws, ByteSlice text) {
+static void record_message(Workspace* ws, ByteSlice text, bool is_error) {
+    if (text.len == 0) {
+        return;
+    }
     uint64_t len = min_u64(text.len, (uint64_t)EDITOR_MESSAGE_CAP);
-    core_memcpy(ws->message, text.ptr, len);
+    uint32_t idx = (ws->msg_history_head + ws->msg_history_count) % EDITOR_MSG_HISTORY_CAP;
+    if (ws->msg_history_count < EDITOR_MSG_HISTORY_CAP) {
+        ws->msg_history_count += 1U;
+    } else {
+        idx = ws->msg_history_head;
+        ws->msg_history_head = (ws->msg_history_head + 1U) % EDITOR_MSG_HISTORY_CAP;
+    }
+    MsgHistoryEntry* entry = &ws->msg_history[idx];
+    core_memcpy(entry->text, text.ptr, len);
+    entry->len = u16_from_u64(len);
+    entry->is_error = is_error;
+}
+
+static void set_message_impl(Workspace* ws, ByteSlice text, bool is_error) {
+    assert(ws != nullptr);
+    uint64_t len = min_u64(text.len, (uint64_t)EDITOR_MESSAGE_CAP);
+    if (len > 0) {
+        core_memcpy(ws->message, text.ptr, len);
+    }
     ws->message_len = u16_from_u64(len);
-    ws->message_is_error = false;
+    ws->message_is_error = is_error;
+    record_message(ws, slice_from_parts(ws->message, len), is_error);
+}
+
+void ws_set_message_bytes(Workspace* ws, ByteSlice text) {
+    set_message_impl(ws, text, false);
 }
 
 void ws_set_error(Workspace* ws, const char* text) {
-    ws_set_message_bytes(ws, slice_from_cstr(text));
-    ws->message_is_error = true;
+    ws_set_error_bytes(ws, slice_from_cstr(text));
 }
 
 void ws_set_error_bytes(Workspace* ws, ByteSlice text) {
-    ws_set_message_bytes(ws, text);
-    ws->message_is_error = true;
+    set_message_impl(ws, text, true);
 }
 
 void ws_set_message(Workspace* ws, const char* text) {
@@ -565,6 +591,14 @@ static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path)
             return st;
         }
     }
+    if (ws->message_len > 0 && !view_id_is_null(ws->focus)
+        && slice_starts_with(
+            slice_from_parts(ws->message, ws->message_len), slice_from_cstr("no grammar for ")
+        )
+        && gparse_active(&ws_focused_buffer_const(ws)->gparse)) {
+        ws->message_len = 0;
+        ws->message_is_error = false;
+    }
     return STATUS_OK;
 }
 
@@ -601,6 +635,9 @@ static void slot_release_uninit(Workspace* ws, BufferId id) {
 }
 
 static void slot_destroy(Workspace* ws, BufferId id) {
+    if (buffer_id_eq(ws->messages_buffer, id)) {
+        ws->messages_buffer = BUFFER_NULL;
+    }
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
     lsp_detach_buffer(ws, id);
@@ -706,6 +743,34 @@ uint32_t ws_dirty_count(const Workspace* ws) {
     return dirty;
 }
 
+static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlice path) {
+    if (!grammar_supported() || gparse_active(&slot->gparse)
+        || slot->syntax.kind != LEXER_PLAIN) {
+        return;
+    }
+    uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
+    ByteSlice line = first_line_of(&slot->buf, head);
+    const GrammarSpec* spec = grammar_catalog_match(path, line);
+    if (spec == nullptr) {
+        return;
+    }
+    ByteSlice name = slice_from_cstr(spec->name);
+    GrammarId gid = grammar_find(&ws->grammars, name);
+    if (!grammar_id_is_null(gid) && grammar_lang(&ws->grammars, gid)->loaded) {
+        return;
+    }
+    GrammarId declared = grammar_detect_declared(&ws->grammars, path, line);
+    if (!grammar_id_is_null(declared) && grammar_lang(&ws->grammars, declared)->loaded) {
+        return;
+    }
+    MsgBuf msg = { 0 };
+    msgbuf_append(&msg, slice_from_cstr("no grammar for "));
+    msgbuf_append(&msg, name);
+    msgbuf_append(&msg, slice_from_cstr("; run :grammar-install "));
+    msgbuf_append(&msg, name);
+    msgbuf_publish(ws, &msg);
+}
+
 [[nodiscard]] ExecStatus ws_open_file(
     Workspace* ws,
     Arena* scratch,
@@ -760,6 +825,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
         slot_destroy(ws, id);
         return st;
     }
+    hint_missing_grammar(ws, slot_at_const(ws, id), path);
     *out = id;
     sync_tabline_rows(ws);
     return STATUS_OK;

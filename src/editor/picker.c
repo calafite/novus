@@ -5,10 +5,14 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/grammar_install.h"
 #include "editor/keyhelp.h"
 #include "editor/keymap.h"
 #include "editor/lsp_cmd.h"
+#include "editor/msgbuf.h"
 #include "editor/workspace.h"
+#include "grammar/catalog.h"
+#include "grammar/grammar.h"
 #include "lsp/diag.h"
 #include "lsp/feature.h"
 #include "term/input.h"
@@ -1044,6 +1048,117 @@ static ExecStatus diag_label(
     return st;
 }
 
+static ExecStatus format_grammar_label(
+    HeapBuf* out,
+    const GrammarSpec* spec,
+    const char* status
+) {
+    out->len = 0;
+    ByteSlice name = slice_from_cstr(spec->name);
+    ExecStatus st = heap_buf_append(out, name.ptr, name.len);
+    for (uint64_t col = name.len; st == STATUS_OK && col < 12U; col += 1U) {
+        st = heap_buf_append(out, " ", 1U);
+    }
+    if (st == STATUS_OK) {
+        ByteSlice st_slice = slice_from_cstr(status);
+        st = heap_buf_append(out, st_slice.ptr, st_slice.len);
+        for (uint64_t col = st_slice.len; st == STATUS_OK && col < 11U; col += 1U) {
+            st = heap_buf_append(out, " ", 1U);
+        }
+    }
+    for (uint32_t j = 0; st == STATUS_OK && j < spec->ext_count; j += 1U) {
+        if (j > 0) {
+            st = heap_buf_append(out, ", ", 2U);
+        }
+        if (st == STATUS_OK) {
+            st = heap_buf_append(out, ".", 1U);
+        }
+        if (st == STATUS_OK) {
+            ByteSlice ext = slice_from_cstr(spec->exts[j]);
+            st = heap_buf_append(out, ext.ptr, ext.len);
+        }
+    }
+    return st;
+}
+
+[[nodiscard]] ExecStatus picker_open_grammars(Workspace* ws, Arena* scratch) {
+    assert(ws != nullptr);
+    assert(scratch != nullptr);
+    HeapBuf cfg_dir = { 0 };
+    HeapBuf so_path = { 0 };
+    HeapBuf label_buf = { 0 };
+    HeapBuf strings = { 0 };
+    HeapBuf items = { 0 };
+    heap_buf_init(&cfg_dir);
+    heap_buf_init(&so_path);
+    heap_buf_init(&label_buf);
+    heap_buf_init(&strings);
+    heap_buf_init(&items);
+
+    ExecStatus cfg_st = fs_config_dir(&cfg_dir);
+    bool have_cfg = cfg_st == STATUS_OK;
+    ExecStatus st = (cfg_st == STATUS_OK || cfg_st == STATUS_ERR_NOT_FOUND) ? STATUS_OK : cfg_st;
+
+    uint32_t count = grammar_catalog_count();
+    for (uint32_t i = 0; st == STATUS_OK && i < count; i += 1U) {
+        const GrammarSpec* spec = grammar_catalog_at(i);
+        ByteSlice name = slice_from_cstr(spec->name);
+        const char* status = "available";
+        GrammarId gid = grammar_find(&ws->grammars, name);
+        if (!grammar_id_is_null(gid) && grammar_lang(&ws->grammars, gid)->loaded) {
+            status = "loaded";
+        } else if (have_cfg) {
+            so_path.len = 0;
+            st = heap_buf_append(&so_path, cfg_dir.data, cfg_dir.len);
+            if (st == STATUS_OK && so_path.len > 0 && so_path.data[so_path.len - 1U] != '/') {
+                st = heap_buf_append(&so_path, "/", 1U);
+            }
+            if (st == STATUS_OK) {
+                st = heap_buf_append(&so_path, "grammars/", 9U);
+            }
+            if (st == STATUS_OK) {
+                st = heap_buf_append(&so_path, name.ptr, name.len);
+            }
+            if (st == STATUS_OK) {
+                st = heap_buf_append(&so_path, ".so", 3U);
+            }
+            if (st == STATUS_OK) {
+                ArenaMark mark = arena_mark(scratch);
+                FileStat fst = { 0 };
+                ExecStatus stat_st = fs_stat_path(
+                    scratch, slice_from_parts(so_path.data, so_path.len), &fst
+                );
+                arena_rewind(scratch, mark);
+                if (stat_st == STATUS_ERR_OOM) {
+                    st = STATUS_ERR_OOM;
+                } else if (stat_st == STATUS_OK && fst.is_reg) {
+                    status = "installed";
+                }
+            }
+        }
+        if (st == STATUS_OK) {
+            st = format_grammar_label(&label_buf, spec, status);
+        }
+        if (st == STATUS_OK) {
+            st = picker_list_push(
+                &strings, &items, slice_from_parts(label_buf.data, label_buf.len), name, 0U,
+                (uint64_t)i
+            );
+        }
+    }
+
+    heap_buf_destroy(&label_buf);
+    heap_buf_destroy(&so_path);
+    heap_buf_destroy(&cfg_dir);
+
+    if (st != STATUS_OK) {
+        heap_buf_destroy(&items);
+        heap_buf_destroy(&strings);
+        return st;
+    }
+    return picker_open_list(ws, PICKER_GRAMMARS, &strings, &items);
+}
+
 [[nodiscard]] ExecStatus picker_list_push(
     HeapBuf* strings,
     HeapBuf* items,
@@ -1198,6 +1313,22 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
         KeyHelpAction act = keyhelp_item_action(p, item);
         picker_close(ws);
         return keyhelp_run(ws, frame, &act);
+    }
+
+    if (p->kind == PICKER_GRAMMARS) {
+        assert(item->pos < grammar_catalog_count());
+        ByteSlice name = slice_from_cstr(grammar_catalog_at((uint32_t)item->pos)->name);
+        picker_close(ws);
+        GrammarId gid = grammar_find(&ws->grammars, name);
+        if (!grammar_id_is_null(gid) && grammar_lang(&ws->grammars, gid)->loaded) {
+            MsgBuf msg = { 0 };
+            msgbuf_append(&msg, name);
+            msgbuf_append(&msg, slice_from_cstr(": grammar already loaded"));
+            msgbuf_publish(ws, &msg);
+            return STATUS_OK;
+        }
+        ExecStatus st = ginst_command(ws, frame, &name, 1U);
+        return st == STATUS_ERR_OOM ? st : STATUS_OK;
     }
 
     ByteSlice path = picker_item_path(p, item);

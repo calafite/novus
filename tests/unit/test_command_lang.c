@@ -897,6 +897,101 @@ static void test_rc_sourcing_and_skip(void) {
     arena_destroy(&scratch);
 }
 
+static void test_messages_command(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "hello\n");
+
+    TEST_ASSERT(
+        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages!")) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(fx_message_is(&fx, "usage: :messages"));
+
+    fx_destroy(&fx);
+    fx_init(&fx, "hello\n");
+
+    TEST_ASSERT(fx.ws.msg_history_count == 0);
+    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(fx_message_is(&fx, "no messages"));
+    uint32_t after_empty = fx.ws.msg_history_count;
+
+    ws_set_message(&fx.ws, "");
+    TEST_ASSERT(fx.ws.msg_history_count == after_empty);
+
+    ws_set_message(&fx.ws, "info 1");
+    ws_set_error(&fx.ws, "err 1");
+    ws_set_message_bytes(&fx.ws, slice_from_cstr("info 2"));
+    ws_set_error_bytes(&fx.ws, slice_from_cstr("err 2"));
+    TEST_ASSERT(fx.ws.msg_history_count == after_empty + 4U);
+
+    TEST_ASSERT(
+        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages arg")) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(fx_message_is(&fx, "usage: :messages"));
+
+    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    BufferId msg_buf = fx.ws.messages_buffer;
+    TEST_ASSERT(!buffer_id_is_null(msg_buf));
+    TEST_ASSERT(buffer_id_eq(fx_view(&fx)->buffer, msg_buf));
+    TEST_ASSERT(!ws_focused_dirty(&fx.ws));
+    FX_TEXT(
+        &fx,
+        "no messages\n"
+        "info 1\n"
+        "error: err 1\n"
+        "info 2\n"
+        "error: err 2\n"
+        "error: usage: :messages\n"
+    );
+
+    uint32_t buf_count = ws_buffer_count(&fx.ws);
+    ws_set_message(&fx.ws, "info 3");
+    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(ws_buffer_count(&fx.ws) == buf_count);
+    TEST_ASSERT(buffer_id_eq(fx.ws.messages_buffer, msg_buf));
+    FX_TEXT(
+        &fx,
+        "no messages\n"
+        "info 1\n"
+        "error: err 1\n"
+        "info 2\n"
+        "error: err 2\n"
+        "error: usage: :messages\n"
+        "info 3\n"
+    );
+
+    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("bd")) == STATUS_OK);
+    TEST_ASSERT(buffer_id_is_null(fx.ws.messages_buffer));
+    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(!buffer_id_is_null(fx.ws.messages_buffer));
+
+    fx_destroy(&fx);
+    fx_init(&fx, "hello\n");
+    for (uint32_t i = 0; i < 70U; i += 1U) {
+        char buf[32];
+        test_fmt(buf, sizeof(buf), "msg %u", i);
+        if ((i % 2U) == 0U) {
+            ws_set_message(&fx.ws, buf);
+        } else {
+            ws_set_error(&fx.ws, buf);
+        }
+    }
+    TEST_ASSERT(fx.ws.msg_history_count == EDITOR_MSG_HISTORY_CAP);
+    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    HeapBuf expected = { 0 };
+    heap_buf_init(&expected);
+    for (uint32_t i = 6U; i < 70U; i += 1U) {
+        char line[64];
+        test_fmt(line, sizeof(line), "%smsg %u\n", (i % 2U) != 0U ? "error: " : "", i);
+        TEST_ASSERT(heap_buf_append(&expected, line, strlen(line)) == STATUS_OK);
+    }
+    TEST_ASSERT(heap_buf_append(&expected, "", 1U) == STATUS_OK);
+    FX_TEXT(&fx, (const char*)expected.data);
+    heap_buf_destroy(&expected);
+    fx_destroy(&fx);
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "fs_helpers", test_fs_helpers },
@@ -907,6 +1002,7 @@ int main(void) {
         { "palette_and_themes", test_palette_and_themes },
         { "prompt_editing_scroll_and_completion", test_prompt_editing_scroll_and_completion },
         { "rc_sourcing_and_skip", test_rc_sourcing_and_skip },
+        { "messages_command", test_messages_command },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

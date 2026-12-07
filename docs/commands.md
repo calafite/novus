@@ -153,7 +153,7 @@ Examples:
 |---|---|---|
 | `:language` | `<name> ext <ext...> [name <file...>] [shebang <interp...>]` | Declare a language and its detection rules. `ext` takes extensions with or without the leading dot. |
 | `:grammar` | `<lang> <path>` | Load a tree-sitter grammar library (`.so`) for *lang*. `~/` is expanded. |
-| `:grammar-install` | `[lang]` | List the built-in catalog grammars (`css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, `yaml`), or asynchronously download, verify, compile and load *lang* into `~/.config/novus/grammars/`. `Ctrl-c` cancels a running install. |
+| `:grammar-install` | `[lang]` | With no argument, open a picker listing the built-in catalog grammars (`css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, `yaml`) and their status (`loaded`, `installed`, or `available`); `Enter` installs the selected grammar. With *lang*, asynchronously download, verify, compile and load it into `~/.config/novus/grammars/`. `Ctrl-c` cancels a running install. When tree-sitter support is not built, `:grammar-install` prints the catalog names. |
 | `:highlights` | `<lang> <path>` | Set the highlight query file for *lang*. |
 | `:lsp` | `<lang> <command...>` | Register the language server command for *lang*. |
 | `:lsp_root` | `<lang> <marker...>` | Set up to 8 root marker file names for *lang*'s server. |
@@ -183,3 +183,4 @@ Failing lines in `rc` are recorded with file and line number and loading continu
 | Command | Effect |
 |---|---|
 | `:?` | Open the key and command reference picker: every key binding, every ex command and the tree keys. `Enter` on a binding runs it; `Enter` on a command pre-fills the `:` prompt. |
+| `:messages` | Open a scratch buffer showing up to the last 64 status and error messages in chronological order, prefixing errors with `error: ` (`no messages` when empty). |

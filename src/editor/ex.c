@@ -77,6 +77,7 @@ static const char* const COMMAND_NAMES[] = {
     "lsp-stop",
     "lsp_root",
     "map",
+    "messages",
     "only",
     "palette",
     "pipe",
@@ -869,6 +870,61 @@ static void report_opened(Workspace* ws, BufferId id) {
     msgbuf_publish(ws, &msg);
 }
 
+static ExecStatus exec_messages(Workspace* ws) {
+    if (ws->msg_history_count == 0) {
+        ws_set_message(ws, "no messages");
+        return STATUS_OK;
+    }
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    ExecStatus st = STATUS_OK;
+    for (uint32_t i = 0; st == STATUS_OK && i < ws->msg_history_count; i += 1U) {
+        uint32_t idx = (ws->msg_history_head + i) % EDITOR_MSG_HISTORY_CAP;
+        const MsgHistoryEntry* entry = &ws->msg_history[idx];
+        if (entry->is_error) {
+            st = heap_buf_append(&text, "error: ", 7U);
+        }
+        if (st == STATUS_OK && entry->len > 0) {
+            st = heap_buf_append(&text, entry->text, entry->len);
+        }
+        if (st == STATUS_OK) {
+            st = heap_buf_append(&text, "\n", 1U);
+        }
+    }
+    BufferId id = ws->messages_buffer;
+    if (st == STATUS_OK && (buffer_id_is_null(id) || !slab_is_live(&ws->buffers, id.raw))) {
+        st = ws_new_scratch(ws, &id);
+        if (st == STATUS_OK) {
+            ws->messages_buffer = id;
+        }
+    }
+    if (st == STATUS_OK) {
+        BufferSlot* slot = ws_buffer(ws, id);
+        uint64_t old_len = buffer_total_bytes(&slot->buf);
+        st = buffer_apply_edit(
+            &slot->buf, 0, old_len, slice_from_parts(text.data, text.len), slice_empty(),
+            slice_empty(), nullptr
+        );
+        if (st == STATUS_OK) {
+            slot->buf.saved_undo_id = slot->buf.undo.current;
+        }
+    }
+    heap_buf_destroy(&text);
+    if (st == STATUS_OK) {
+        for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
+             v = ws_view_next_id(ws, v)) {
+            if (!view_id_eq(v, ws->focus) && buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
+                st = ws_set_view_buffer(ws, v, id);
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
+        }
+        st = ws_show_opened_buffer(ws, ws->focus, id);
+    }
+    return st;
+}
+
 static ExecStatus dispatch_command(
     Workspace* ws,
     Arena* scratch,
@@ -909,10 +965,18 @@ static ExecStatus dispatch_command(
             return st;
         }
         st = ws_show_opened_buffer(ws, ws->focus, id);
-        if (st == STATUS_OK) {
+        if (st == STATUS_OK && ws->message_len == 0) {
             report_opened(ws, id);
         }
         return st;
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("messages"))) {
+        if (bang || argc != 0) {
+            ws_set_error(ws, "usage: :messages");
+            return STATUS_ERR_INVALID;
+        }
+        return exec_messages(ws);
     }
 
     if (slice_eq(cmd, slice_from_cstr("?"))) {

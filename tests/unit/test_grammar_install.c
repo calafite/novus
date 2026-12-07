@@ -7,6 +7,7 @@
 #include "config/config.h"
 #include "editor/ex.h"
 #include "editor/grammar_install.h"
+#include "editor/picker.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "grammar/catalog.h"
@@ -160,21 +161,46 @@ static void test_catalog_entries(const InstallArgs* args) {
     TEST_ASSERT(grammar_catalog_find(slice_from_cstr("unknown")) == nullptr);
 }
 
+static bool picker_label_has(const Fx* fx, uint32_t match_idx, const char* needle) {
+    const PickerState* p = &fx->ws.picker;
+    const PickerItem* item = picker_item_at(p, picker_match_at(p, match_idx)->item_idx);
+    ByteSlice label = picker_item_label(p, item);
+    size_t nlen = strlen(needle);
+    for (uint64_t i = 0; i + nlen <= label.len; i += 1U) {
+        if (memcmp(label.ptr + i, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void test_command_and_completion(const InstallArgs* args) {
     (void)args;
+    Arena scratch = { 0 };
+    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    char xdg[256];
+    make_temp_dir(&scratch, xdg, sizeof(xdg));
+    TEST_ASSERT(setenv("XDG_CONFIG_HOME", xdg, 1) == 0);
+
     Fx fx = { 0 };
     fx_init(&fx, "");
 
     TEST_ASSERT(
         ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("grammar-install")) == STATUS_OK
     );
-    TEST_ASSERT(!fx.ws.message_is_error);
-    TEST_ASSERT(
-        fx_message_is(
-            &fx,
-            "known grammars: css, go, html, javascript, lua, python, rust, tsx, typescript, yaml"
-        )
-    );
+    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(fx.ws.picker.kind == PICKER_GRAMMARS);
+    TEST_ASSERT(picker_item_count(&fx.ws.picker) == grammar_catalog_count());
+    TEST_ASSERT(picker_label_has(&fx, 0, "css"));
+    TEST_ASSERT(picker_label_has(&fx, 0, "available"));
+    TEST_ASSERT(picker_label_has(&fx, 0, ".css"));
+    fx_render(&fx);
+    keys(&fx, "rust");
+    TEST_ASSERT(picker_match_count(&fx.ws.picker) >= 1U);
+    TEST_ASSERT(picker_label_has(&fx, 0, "rust"));
+    TEST_ASSERT(picker_label_has(&fx, 0, ".rs"));
+    keys(&fx, "<Esc>");
+    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
 
     TEST_ASSERT(
         ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("grammar-install unknown"))
@@ -208,6 +234,9 @@ static void test_command_and_completion(const InstallArgs* args) {
     keys(&fx, "<Esc>");
 
     fx_destroy(&fx);
+    TEST_ASSERT(unsetenv("XDG_CONFIG_HOME") == 0);
+    remove_tree(xdg);
+    arena_destroy(&scratch);
 }
 
 static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
@@ -451,6 +480,28 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         Theme theme = fx.ws.theme;
         TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 1)->fg, theme.syn_property));
         TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 6)->fg, theme.syn_number));
+
+        keys(&fx, ":grammar-install<CR>");
+        TEST_ASSERT(fx.ws.mode == MODE_PICKER && fx.ws.picker.kind == PICKER_GRAMMARS);
+        keys(&fx, "go");
+        TEST_ASSERT(picker_label_has(&fx, 0, "go"));
+        TEST_ASSERT(picker_label_has(&fx, 0, "loaded"));
+        keys(&fx, "<CR>");
+        TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+        TEST_ASSERT(fx_message_is(&fx, "go: grammar already loaded"));
+
+        fx_destroy(&fx);
+    }
+
+    {
+        Fx fx = { 0 };
+        fx_init_sized(&fx, "", 8, 60);
+        keys(&fx, ":grammar-install<CR>");
+        TEST_ASSERT(fx.ws.mode == MODE_PICKER && fx.ws.picker.kind == PICKER_GRAMMARS);
+        keys(&fx, "go");
+        TEST_ASSERT(picker_label_has(&fx, 0, "go"));
+        TEST_ASSERT(picker_label_has(&fx, 0, "installed"));
+        keys(&fx, "<Esc>");
         fx_destroy(&fx);
     }
 
@@ -479,6 +530,83 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
     arena_destroy(&scratch);
 }
 
+static void write_text_file(const char* path, const char* text) {
+    FILE* f = fopen(path, "wb");
+    TEST_ASSERT(f != nullptr);
+    TEST_ASSERT(fputs(text, f) >= 0);
+    TEST_ASSERT(fclose(f) == 0);
+}
+
+static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
+    Arena scratch = { 0 };
+    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    char work_dir[256];
+    make_temp_dir(&scratch, work_dir, sizeof(work_dir));
+
+    char rs_path[512];
+    char py_path[512];
+    char txt_path[512];
+    char c_path[512];
+    char go_path[512];
+    char rs2_path[512];
+    TEST_ASSERT(snprintf(rs_path, sizeof(rs_path), "%s/main.rs", work_dir) > 0);
+    TEST_ASSERT(snprintf(py_path, sizeof(py_path), "%s/run_script", work_dir) > 0);
+    TEST_ASSERT(snprintf(txt_path, sizeof(txt_path), "%s/notes.txt", work_dir) > 0);
+    TEST_ASSERT(snprintf(c_path, sizeof(c_path), "%s/main.c", work_dir) > 0);
+    TEST_ASSERT(snprintf(go_path, sizeof(go_path), "%s/main.go", work_dir) > 0);
+    TEST_ASSERT(snprintf(rs2_path, sizeof(rs2_path), "%s/lib.rs", work_dir) > 0);
+    write_text_file(rs_path, "fn main() {}\n");
+    write_text_file(py_path, "#!/usr/bin/env python3\nprint(1)\n");
+    write_text_file(txt_path, "hello\n");
+    write_text_file(c_path, "int main(void) { return 0; }\n");
+    write_text_file(go_path, "{\"k\": 1}\n");
+    write_text_file(rs2_path, "pub fn x() {}\n");
+
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 8, 80);
+
+    BufferId id = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(txt_path), &id) == STATUS_OK);
+    TEST_ASSERT(fx.ws.message_len == 0);
+
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(c_path), &id) == STATUS_OK);
+    TEST_ASSERT(fx.ws.message_len == 0);
+
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(rs_path), &id) == STATUS_OK);
+    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(fx_message_is(&fx, "no grammar for rust; run :grammar-install rust"));
+
+    fx.ws.message_len = 0;
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(py_path), &id) == STATUS_OK);
+    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(fx_message_is(&fx, "no grammar for python; run :grammar-install python"));
+
+    char cmd[600];
+    TEST_ASSERT(snprintf(cmd, sizeof(cmd), ":e %s<CR>", rs2_path) > 0);
+    keys(&fx, cmd);
+    TEST_ASSERT(fx_message_is(&fx, "no grammar for rust; run :grammar-install rust"));
+
+    TEST_ASSERT(
+        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("language go ext go")) == STATUS_OK
+    );
+    GrammarId go_id = grammar_find(&fx.ws.grammars, slice_from_cstr("go"));
+    TEST_ASSERT(!grammar_id_is_null(go_id));
+    GrammarReport rep = { 0 };
+    TEST_ASSERT(
+        grammar_load_library(&fx.ws.grammars, go_id, &fx.frame, slice_from_cstr(args->go_fixture),
+                             &rep)
+        == STATUS_OK
+    );
+    fx.ws.message_len = 0;
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(go_path), &id) == STATUS_OK);
+    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(fx.ws.message_len == 0);
+
+    fx_destroy(&fx);
+    remove_tree(work_dir);
+    arena_destroy(&scratch);
+}
+
 typedef void (*InstallCaseFn)(const InstallArgs*);
 
 typedef struct {
@@ -493,6 +621,7 @@ static const InstallCase CASES[] = {
     { "valid_install_loads_redetects_and_highlights",
       test_valid_install_loads_redetects_and_highlights },
     { "autoload_installed_catalog_grammars", test_autoload_installed_catalog_grammars },
+    { "open_file_grammar_onboarding_hint", test_open_file_grammar_onboarding_hint },
 };
 
 int main(int argc, char** argv) {

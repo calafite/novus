@@ -18,14 +18,14 @@ typedef enum : uint8_t {
 } StatusMode;
 
 typedef enum : uint32_t {
-    STATUS_SEG_SYMBOL = 1U << 0,
-    STATUS_SEG_PATH = 1U << 1,
-    STATUS_SEG_GIT = 1U << 2,
+    STATUS_SEG_CLOCK = 1U << 0,
+    STATUS_SEG_PERCENT = 1U << 1,
+    STATUS_SEG_SYMBOL = 1U << 2,
     STATUS_SEG_LANG = 1U << 3,
-    STATUS_SEG_DIAG = 1U << 4,
-    STATUS_SEG_SEL = 1U << 5,
-    STATUS_SEG_PERCENT = 1U << 6,
-    STATUS_SEG_CLOCK = 1U << 7,
+    STATUS_SEG_SEL = 1U << 4,
+    STATUS_SEG_GIT = 1U << 5,
+    STATUS_SEG_DIAG = 1U << 6,
+    STATUS_SEG_PATH = 1U << 7,
     STATUS_SEG_ENCODING = 1U << 8,
 } StatusSeg;
 
@@ -33,13 +33,13 @@ constexpr uint32_t STATUS_SEG_COUNT = 9;
 
 /*
  * Everything the powerline status row shows, already resolved by the caller. The mode block and
- * the line:col block are always drawn. The other segments are dropped from the middle outward
- * while the row is too narrow, in the order of StatusSeg: the breadcrumb symbol, the breadcrumb
- * path, the git branch, the language, the diagnostics, the selection count, the scroll percent
- * and the clock. The encoding segment ("BOM", "CRLF" or both) is empty for plain UTF-8 with
- * LF endings and then takes no room; it is dropped last because it only appears when the file
- * differs from the default. extra is the message and pending-state text; it takes the room that is left,
- * at most half the row, and is dropped only after every segment above.
+ * the line:col block are always drawn. The other segments are dropped from least to most
+ * important while the row is too narrow, in the order of StatusSeg: the clock, the scroll
+ * percent, the breadcrumb symbol, the language, the selection count, the git branch, the
+ * diagnostics and the breadcrumb path. The encoding segment ("BOM", "CRLF" or both) is empty for
+ * plain UTF-8 with LF endings and then takes no room; it is dropped last because it only appears
+ * when the file differs from the default. extra is the message and pending-state text; it takes
+ * the room that is left, at most half the row, and is dropped only after every segment above.
  */
 typedef struct {
     StatusMode mode;

@@ -336,8 +336,15 @@ static void test_statusline_segment_drop_order(void) {
         prev = plan;
     }
     TEST_ASSERT(order_seen == STATUS_SEG_COUNT);
-    TEST_ASSERT(statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE) != all);
-    TEST_ASSERT((statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE) & STATUS_SEG_CLOCK) != 0);
+    uint32_t plan40 = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
+    TEST_ASSERT(plan40 != all);
+    TEST_ASSERT((plan40 & STATUS_SEG_PATH) != 0);
+    TEST_ASSERT((plan40 & STATUS_SEG_CLOCK) == 0);
+    info.encoding = slice_empty();
+    uint32_t plan40_plain = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
+    TEST_ASSERT((plan40_plain & (STATUS_SEG_PATH | STATUS_SEG_DIAG))
+                == (STATUS_SEG_PATH | STATUS_SEG_DIAG));
+    TEST_ASSERT((plan40_plain & STATUS_SEG_CLOCK) == 0);
 }
 
 static void test_statusline_render_all_widths(void) {
@@ -350,7 +357,10 @@ static void test_statusline_render_all_widths(void) {
             uint16_t last = TALL - 1U;
             TEST_ASSERT(row_has(&fx, last, "NORMAL"));
             TEST_ASSERT(row_has(&fx, last, "1:1"));
-            TEST_ASSERT(row_has(&fx, last, "09:05"));
+            TEST_ASSERT(row_has(&fx, last, "[No Name]"));
+            if (WIDTHS[w] >= 80U) {
+                TEST_ASSERT(row_has(&fx, last, "09:05"));
+            }
             TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, last, 1)->bg, fx.ws.theme.mode_normal_bg));
             keys(&fx, "i");
             fx_render(&fx);

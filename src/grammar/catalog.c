@@ -167,3 +167,74 @@ const GrammarSpec* grammar_catalog_find(ByteSlice name) {
     }
     return nullptr;
 }
+
+static ByteSlice base_name(ByteSlice path) {
+    uint64_t base = 0;
+    for (uint64_t i = 0; i < path.len; i += 1U) {
+        if (path.ptr[i] == '/') {
+            base = i + 1U;
+        }
+    }
+    return slice_drop(path, base);
+}
+
+static ByteSlice next_word(ByteSlice text, uint64_t* pos) {
+    while (*pos < text.len && (text.ptr[*pos] == ' ' || text.ptr[*pos] == '\t')) {
+        *pos += 1U;
+    }
+    uint64_t start = *pos;
+    while (*pos < text.len && text.ptr[*pos] != ' ' && text.ptr[*pos] != '\t'
+           && text.ptr[*pos] != '\r') {
+        *pos += 1U;
+    }
+    return slice_sub(text, start, *pos);
+}
+
+static ByteSlice shebang_interpreter(ByteSlice line) {
+    if (line.len < 2U || line.ptr[0] != '#' || line.ptr[1] != '!') {
+        return slice_empty();
+    }
+    uint64_t pos = 2;
+    ByteSlice word = base_name(next_word(line, &pos));
+    if (!slice_eq(word, slice_from_cstr("env"))) {
+        return word;
+    }
+    for (;;) {
+        word = next_word(line, &pos);
+        if (word.len == 0 || word.ptr[0] != '-') {
+            return base_name(word);
+        }
+    }
+}
+
+const GrammarSpec* grammar_catalog_match(ByteSlice path, ByteSlice first_line) {
+    ByteSlice name = base_name(path);
+    uint64_t dot = name.len;
+    for (uint64_t i = 0; i < name.len; i += 1U) {
+        if (name.ptr[i] == '.') {
+            dot = i;
+        }
+    }
+    if (dot < name.len && dot > 0) {
+        ByteSlice ext = slice_drop(name, dot + 1U);
+        for (uint32_t i = 0; i < CATALOG_COUNT; i += 1U) {
+            for (uint32_t j = 0; j < CATALOG[i].ext_count; j += 1U) {
+                if (slice_eq(ext, slice_from_cstr(CATALOG[i].exts[j]))) {
+                    return &CATALOG[i];
+                }
+            }
+        }
+    }
+    ByteSlice interp = shebang_interpreter(first_line);
+    if (interp.len == 0) {
+        return nullptr;
+    }
+    for (uint32_t i = 0; i < CATALOG_COUNT; i += 1U) {
+        for (uint32_t j = 0; j < CATALOG[i].shebang_count; j += 1U) {
+            if (slice_eq(interp, slice_from_cstr(CATALOG[i].shebangs[j]))) {
+                return &CATALOG[i];
+            }
+        }
+    }
+    return nullptr;
+}

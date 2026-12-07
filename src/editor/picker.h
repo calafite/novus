@@ -17,6 +17,7 @@ typedef enum : uint8_t {
     PICKER_LOCATIONS,
     PICKER_ACTIONS,
     PICKER_KEYHELP,
+    PICKER_GRAMMARS,
 } PickerKind;
 
 typedef struct {
@@ -53,6 +54,7 @@ void picker_close(Workspace* ws);
 
 /* The focused buffer's diagnostics; accepting one moves the cursor there. */
 [[nodiscard]] ExecStatus picker_open_diagnostics(Workspace* ws);
+[[nodiscard]] ExecStatus picker_open_grammars(Workspace* ws, Arena* scratch);
 
 /*
  * Opens a picker over a list built by the caller, which hands over both buffers: the label and

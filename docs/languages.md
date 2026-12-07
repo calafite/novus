@@ -126,7 +126,7 @@ For accurate highlighting you can install a grammar from the built-in catalog or
 
 Novus ships a pinned catalog of ten grammars: `css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, and `yaml`.
 
-* Run `:grammar-install` with no arguments to list the catalog names.
+* Run `:grammar-install` with no arguments to open the catalog picker (or list the catalog names when tree-sitter support is not built).
 * Run `:grammar-install <lang>` to fetch the pinned source tarball (`curl` or `wget`), verify its SHA-256 checksum, compile it with `${CC:-cc}`, install the shared library into `~/.config/novus/grammars/<lang>.so` and the query into `~/.config/novus/queries/<lang>/highlights.scm`, and start highlighting open buffers right away. While running, the status line shows `installing <lang>`, and `Ctrl-c` cancels it.
 
 Installed catalog grammars are loaded automatically at startup (unless `-u NONE` is passed without `-L`) with their default extensions and shebangs. If `languages.toml` or `rc` already declares detection rules or a `highlights` path for that language, those settings are kept.

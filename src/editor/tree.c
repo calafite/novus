@@ -350,6 +350,8 @@ static ExecStatus open_selected(Workspace* ws, Arena* scratch) {
     if (st != STATUS_OK) {
         return soft_error(ws, st, "path too deep");
     }
+    ws->message_len = 0;
+    ws->message_is_error = false;
     BufferId id = BUFFER_NULL;
     st = ws_open_file(ws, scratch, path, &id);
     if (st != STATUS_OK) {
@@ -364,7 +366,7 @@ static ExecStatus open_selected(Workspace* ws, Arena* scratch) {
         }
     }
     tree_leave_focus(ws);
-    if (ws_buffer_const(ws, id)->buf.has_disk_stat) {
+    if (ws->message_len == 0 && ws_buffer_const(ws, id)->buf.has_disk_stat) {
         feedback_file(ws, id, "opened");
     }
     return STATUS_OK;

@@ -38,6 +38,7 @@
 #include <stdint.h>
 
 constexpr uint32_t EDITOR_MESSAGE_CAP = 160;
+constexpr uint32_t EDITOR_MSG_HISTORY_CAP = 64;
 constexpr uint32_t EDITOR_PENDING_CAP = 16;
 constexpr uint32_t EDITOR_COUNT_MAX = 100000;
 constexpr uint64_t EDITOR_IDLE_COMMIT_NS = 1000000000ULL;
@@ -452,6 +453,12 @@ typedef struct {
     bool format_ok;
 } FilterBatch;
 
+typedef struct {
+    uint8_t text[EDITOR_MESSAGE_CAP];
+    uint16_t len;
+    bool is_error;
+} MsgHistoryEntry;
+
 /*
  * Owns every buffer, view and split node in 32-bit slab pools; ids stay valid until the object
  * is closed, pointers returned by the lookup functions only until the next call that opens or
@@ -521,6 +528,10 @@ typedef struct Workspace {
     bool message_is_error;
     uint8_t pending_keys[EDITOR_PENDING_CAP];
     uint8_t message[EDITOR_MESSAGE_CAP];
+    BufferId messages_buffer;
+    uint32_t msg_history_head;
+    uint32_t msg_history_count;
+    MsgHistoryEntry msg_history[EDITOR_MSG_HISTORY_CAP];
 } Workspace;
 
 /* The options a fresh workspace starts with, and a configuration reload returns to. */

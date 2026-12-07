@@ -39,7 +39,7 @@ Each window has a status row. The focused one is highlighted. The powerline styl
 * the message line text (errors in red) or the pending keys, using the room that is left, at most half the row;
 * the language, the number of selections, the scroll percentage, `line:col`, the clock, and `CRLF` / `BOM` when the file has them.
 
-On a narrow window segments are dropped from the middle outward, in this order: breadcrumb symbol, path, git branch, language, diagnostics, selection count, scroll percentage, clock, and last the encoding marker. The mode block and `line:col` always stay.
+On a narrow window segments are dropped from least to most important, in this order: clock, scroll percentage, breadcrumb symbol, language, selection count, git branch, diagnostics, path, and last the encoding marker. The mode block and `line:col` always stay.
 
 `set statusline plain` gives a single-colour row without separators:
 

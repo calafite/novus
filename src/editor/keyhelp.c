@@ -51,6 +51,7 @@ static const ExHelp EX_HELP[] = {
     { "lsp-stop", "", " [language]", "Stop a language server" },
     { "lsp_root", "", " <lang> <marker...>", "Set the root markers of a language server" },
     { "map", "", " <mode> <lhs> <rhs>", "Bind a key" },
+    { "messages", "", "", "Show recent status and error messages" },
     { "only", "", "", "Close every other window" },
     { "palette", "", " <slot> <color>", "Set a theme color or load a preset" },
     { "pipe", "", " <cmd>", "Replace the selection with a shell command's output" },

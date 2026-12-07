@@ -21,3 +21,4 @@ typedef struct {
 uint32_t grammar_catalog_count(void);
 const GrammarSpec* grammar_catalog_at(uint32_t index);
 const GrammarSpec* grammar_catalog_find(ByteSlice name);
+const GrammarSpec* grammar_catalog_match(ByteSlice path, ByteSlice first_line);

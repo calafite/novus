@@ -1522,6 +1522,8 @@ static ByteSlice picker_title(PickerKind kind) {
         return slice_from_cstr(" Code actions (");
     case PICKER_KEYHELP:
         return slice_from_cstr(" Keys (");
+    case PICKER_GRAMMARS:
+        return slice_from_cstr(" Grammars (");
     }
     return slice_empty();
 }

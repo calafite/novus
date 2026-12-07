@@ -8,6 +8,7 @@
 #include "core/types.h"
 #include "editor/grammar_cmd.h"
 #include "editor/msgbuf.h"
+#include "editor/picker.h"
 #include "editor/workspace.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
@@ -316,10 +317,12 @@ static void list_known_grammars(Workspace* ws) {
     uint32_t argc
 ) {
     assert(ws != nullptr);
-    (void)scratch;
     if (argc == 0) {
-        list_known_grammars(ws);
-        return STATUS_OK;
+        if (!grammar_supported()) {
+            list_known_grammars(ws);
+            return STATUS_OK;
+        }
+        return picker_open_grammars(ws, scratch);
     }
     if (argc != 1U) {
         ws_set_error(ws, "usage: :grammar-install [lang]");
