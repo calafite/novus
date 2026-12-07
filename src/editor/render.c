@@ -20,6 +20,7 @@
 #include "selection/scan.h"
 #include "selection/selection.h"
 #include "lsp/diag.h"
+#include "lsp/overlay.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
 #include "term/grid.h"
@@ -272,6 +273,82 @@ static ExecStatus build_syntax_spans(EditCtx* ed, Arena* frame, SpanList* list) 
         };
     }
     *list = (SpanList){ .spans = spans, .count = count, .last_end = found[count - 1U].end };
+    return STATUS_OK;
+}
+
+static ExecStatus build_semantic_spans(EditCtx* ed, Arena* frame, SpanList* list) {
+    *list = (SpanList){ 0 };
+    if (!ed->ws->options.ui.semantic_tokens) {
+        return STATUS_OK;
+    }
+    bool grammar = gparse_active(&ed->slot->gparse);
+    if (ed->slot->syntax_overridden && !grammar && ed->slot->syntax.kind == LEXER_PLAIN) {
+        return STATUS_OK;
+    }
+    const LspSemanticTokens* sem = &ed->slot->lsp.sem_tokens;
+    uint64_t total = lsp_sem_count(sem);
+    if (total == 0) {
+        return STATUS_OK;
+    }
+    uint64_t top = 0;
+    uint64_t bound = 0;
+    ExecStatus st = visible_byte_bounds(ed, &top, &bound);
+    if (st != STATUS_OK || top >= bound) {
+        return st;
+    }
+    const SyntaxSpan* items = lsp_sem_items(sem);
+    uint64_t lo = 0;
+    uint64_t hi = total;
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2U;
+        if (items[mid].end <= top) {
+            lo = mid + 1U;
+        } else {
+            hi = mid;
+        }
+    }
+    uint64_t first = lo;
+    uint64_t last = first;
+    while (last < total && items[last].start < bound) {
+        last += 1U;
+    }
+    if (first == last) {
+        return STATUS_OK;
+    }
+    void* raw = nullptr;
+    st = arena_alloc(frame, (last - first) * (uint64_t)sizeof(LayoutSpan), 8, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    LayoutSpan* spans = raw;
+    const Theme* theme = &ed->ws->theme;
+    uint64_t out_count = 0;
+    for (uint64_t i = first; i < last; i += 1U) {
+        uint64_t start = max_u64(items[i].start, top);
+        uint64_t end = min_u64(items[i].end, bound);
+        if (start >= end) {
+            continue;
+        }
+        CellColor fg = theme_token_color(theme, items[i].kind);
+        if (color_is_default(fg)) {
+            continue;
+        }
+        spans[out_count] = (LayoutSpan){
+            .start = start,
+            .end = end,
+            .fg = fg,
+            .bg = color_default(),
+            .attrs = 0,
+        };
+        out_count += 1U;
+    }
+    if (out_count > 0) {
+        *list = (SpanList){
+            .spans = spans,
+            .count = out_count,
+            .last_end = spans[out_count - 1U].end,
+        };
+    }
     return STATUS_OK;
 }
 
@@ -984,6 +1061,16 @@ static ExecStatus render_view(
         if (st != STATUS_OK) {
             return st;
         }
+        SpanList sem_list = { 0 };
+        st = build_semantic_spans(&ed, frame, &sem_list);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        SpanList highlighted = { 0 };
+        st = merge_spans(frame, &syntax_list, &sem_list, &highlighted);
+        if (st != STATUS_OK) {
+            return st;
+        }
         SpanList diag_list = { 0 };
         MarkList marks = { 0 };
         st = build_diag_spans(&ed, frame, &diag_list, &marks);
@@ -991,7 +1078,7 @@ static ExecStatus render_view(
             return st;
         }
         SpanList under = { 0 };
-        st = merge_spans(frame, &syntax_list, &diag_list, &under);
+        st = merge_spans(frame, &highlighted, &diag_list, &under);
         if (st != STATUS_OK) {
             return st;
         }

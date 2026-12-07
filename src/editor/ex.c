@@ -137,12 +137,14 @@ static const char* const SET_OPTIONS[] = {
     "nomouse",
     "nonumber",
     "norelativenumber",
+    "nosemantic_tokens",
     "notree_follow",
     "notree_hidden",
     "nowordwrap",
     "nowrap",
     "number",
     "relativenumber",
+    "semantic_tokens",
     "statusline",
     "syntax",
     "tabline",
@@ -160,6 +162,7 @@ typedef enum : uint8_t {
     UIOPT_CURSORLINE = 0,
     UIOPT_INDENT_GUIDES,
     UIOPT_INLAY_HINTS,
+    UIOPT_SEMANTIC_TOKENS,
     UIOPT_ICONS,
     UIOPT_CLOCK,
     UIOPT_TREE_HIDDEN,
@@ -179,6 +182,7 @@ static const UiBoolEntry UI_BOOL_OPTIONS[] = {
     { "cursorline", "nocursorline", UIOPT_CURSORLINE },
     { "indent_guides", "noindent_guides", UIOPT_INDENT_GUIDES },
     { "inlay_hints", "noinlay_hints", UIOPT_INLAY_HINTS },
+    { "semantic_tokens", "nosemantic_tokens", UIOPT_SEMANTIC_TOKENS },
     { "icons", "noicons", UIOPT_ICONS },
     { "clock", "noclock", UIOPT_CLOCK },
     { "tree_hidden", "notree_hidden", UIOPT_TREE_HIDDEN },
@@ -196,6 +200,8 @@ static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
         return &options->ui.indent_guides;
     case UIOPT_INLAY_HINTS:
         return &options->ui.inlay_hints;
+    case UIOPT_SEMANTIC_TOKENS:
+        return &options->ui.semantic_tokens;
     case UIOPT_ICONS:
         return &options->ui.icons;
     case UIOPT_CLOCK:

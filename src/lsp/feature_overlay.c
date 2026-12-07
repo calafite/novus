@@ -21,6 +21,7 @@
 constexpr uint64_t NS_PER_MS = 1000000ULL;
 constexpr uint64_t HINT_DEBOUNCE_MS = 150;
 constexpr uint64_t SYMBOL_DEBOUNCE_MS = 400;
+constexpr uint64_t SEM_DEBOUNCE_MS = 150;
 constexpr uint32_t SYMBOL_DEPTH_MAX = 16;
 constexpr uint32_t HINT_LABEL_CAP = LSP_HINT_TEXT_MAX + 8;
 
@@ -145,14 +146,48 @@ static ExecStatus tick_symbols(Workspace* ws, uint64_t now) {
     return send_quiet(ws, &ctx, &req, &ws->lspui.sym_req, LSP_REQ_DOCUMENT_SYMBOL);
 }
 
+static ExecStatus tick_semantic_tokens(Workspace* ws, uint64_t now) {
+    LfCtx ctx = { 0 };
+    if (!ws->options.ui.semantic_tokens || !overlay_ctx(ws, LSP_CAP_SEMANTIC_TOKENS, &ctx)) {
+        return STATUS_OK;
+    }
+    LspSemanticTokens* sem = &ctx.doc->sem_tokens;
+    if (!sem->stale) {
+        sem->due_ns = 0;
+        return STATUS_OK;
+    }
+    if (sem->due_ns == 0) {
+        sem->due_ns = now + SEM_DEBOUNCE_MS * NS_PER_MS;
+        return STATUS_OK;
+    }
+    if (now < sem->due_ns) {
+        return STATUS_OK;
+    }
+    sem->due_ns = 0;
+    LspRequest req = { 0 };
+    yyjson_mut_val* params = nullptr;
+    lfeat_supersede(ws, &ws->lspui.sem_req);
+    if (!lfeat_begin(
+            ws, &ctx, LSP_REQ_SEMANTIC_TOKENS, "textDocument/semanticTokens/full", 0, &req,
+            &params
+        )) {
+        return STATUS_OK;
+    }
+    sem->stale = false;
+    return send_quiet(ws, &ctx, &req, &ws->lspui.sem_req, LSP_REQ_SEMANTIC_TOKENS);
+}
+
 ExecStatus lfeat_overlay_tick(Workspace* ws) {
     assert(ws != nullptr);
     uint64_t now = fs_monotonic_ns();
     ExecStatus st = tick_hints(ws, now);
-    if (st != STATUS_OK) {
-        return st;
+    if (st == STATUS_OK) {
+        st = tick_symbols(ws, now);
     }
-    return tick_symbols(ws, now);
+    if (st == STATUS_OK) {
+        st = tick_semantic_tokens(ws, now);
+    }
+    return st;
 }
 
 int32_t lfeat_overlay_timeout_ms(const Workspace* ws) {
@@ -165,6 +200,9 @@ int32_t lfeat_overlay_timeout_ms(const Workspace* ws) {
     }
     if (doc->symbols.due_ns != 0) {
         best = min_u64(best, ms_until(doc->symbols.due_ns, now));
+    }
+    if (doc->sem_tokens.due_ns != 0) {
+        best = min_u64(best, ms_until(doc->sem_tokens.due_ns, now));
     }
     return best == UINT64_MAX ? -1 : i32_from_u64(min_u64(best, (uint64_t)INT32_MAX));
 }
@@ -299,6 +337,88 @@ void lfeat_on_symbols(
         if (yyjson_is_arr(kids) && yyjson_arr_size(kids) > 0 && top + 1U < SYMBOL_DEPTH_MAX) {
             top += 1U;
             stack[top] = yyjson_arr_iter_with(kids);
+        }
+    }
+}
+
+void lfeat_on_semantic_tokens(
+    Workspace* ws,
+    uint32_t srv_idx,
+    const LspPending* pending,
+    yyjson_val* result
+) {
+    (void)srv_idx;
+    BufferId id = { .raw = pending->buffer };
+    if (!slab_is_live(&ws->buffers, id.raw)) {
+        return;
+    }
+    LspDoc* doc = &ws_buffer(ws, id)->lsp;
+    LspServer* srv = lsp_server_of(ws, id);
+    if (srv == nullptr) {
+        return;
+    }
+    if (!lsp_response_current(ws, pending)) {
+        doc->sem_tokens.stale = true;
+        return;
+    }
+    lsp_sem_clear(&doc->sem_tokens);
+    doc->sem_tokens.stale = false;
+    yyjson_val* data = lsp_json_get(result, "data");
+    if (!yyjson_is_arr(data)) {
+        return;
+    }
+    yyjson_arr_iter iter = yyjson_arr_iter_with(data);
+    uint32_t cur_line = 0;
+    uint32_t cur_char = 0;
+    while (lsp_sem_count(&doc->sem_tokens) < LSP_SEM_TOKENS_MAX) {
+        yyjson_val* v0 = yyjson_arr_iter_next(&iter);
+        yyjson_val* v1 = v0 != nullptr ? yyjson_arr_iter_next(&iter) : nullptr;
+        yyjson_val* v2 = v1 != nullptr ? yyjson_arr_iter_next(&iter) : nullptr;
+        yyjson_val* v3 = v2 != nullptr ? yyjson_arr_iter_next(&iter) : nullptr;
+        yyjson_val* v4 = v3 != nullptr ? yyjson_arr_iter_next(&iter) : nullptr;
+        if (v4 == nullptr) {
+            break;
+        }
+        uint32_t delta_line = 0;
+        uint32_t delta_start = 0;
+        uint32_t length = 0;
+        uint32_t tok_type = 0;
+        if (!lsp_json_u32(v0, &delta_line) || !lsp_json_u32(v1, &delta_start)
+            || !lsp_json_u32(v2, &length) || !lsp_json_u32(v3, &tok_type)
+            || !yyjson_is_uint(v4)) {
+            break;
+        }
+        uint64_t tok_mods = yyjson_get_uint(v4);
+        (void)tok_mods;
+        if (delta_line > UINT32_MAX - cur_line) {
+            break;
+        }
+        cur_line += delta_line;
+        if (delta_line > 0) {
+            cur_char = delta_start;
+        } else {
+            if (delta_start > UINT32_MAX - cur_char) {
+                break;
+            }
+            cur_char += delta_start;
+        }
+        if (length == 0 || length > UINT32_MAX - cur_char) {
+            continue;
+        }
+        TokenKind kind = tok_type < srv->sem_legend_len
+            ? (TokenKind)srv->sem_legend[tok_type]
+            : TOKEN_PLAIN;
+        if (kind == TOKEN_PLAIN) {
+            continue;
+        }
+        LspPos start_pos = { .line = cur_line, .character = cur_char };
+        LspPos end_pos = { .line = cur_line, .character = cur_char + length };
+        uint64_t start_byte = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, start_pos);
+        uint64_t end_byte = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, end_pos);
+        if (start_byte < end_byte) {
+            if (lsp_sem_push(&doc->sem_tokens, start_byte, end_byte, kind) != STATUS_OK) {
+                break;
+            }
         }
     }
 }

@@ -402,6 +402,7 @@ static void unbind_doc(LspDoc* doc, bool crashed) {
     lsp_diags_clear(&doc->diags);
     lsp_hints_clear(&doc->hints);
     lsp_symbols_clear(&doc->symbols);
+    lsp_sem_clear(&doc->sem_tokens);
     lsp_mirror_clear(&doc->mirror);
 }
 
@@ -511,6 +512,27 @@ static void add_feature_capabilities(yyjson_mut_doc* d, yyjson_mut_val* text) {
     for (uint32_t i = 0; i < sizeof(ACTION_KINDS) / sizeof(ACTION_KINDS[0]); i += 1U) {
         yyjson_mut_arr_add_str(d, values, ACTION_KINDS[i]);
     }
+    yyjson_mut_val* sem = yyjson_mut_obj_add_obj(d, text, "semanticTokens");
+    yyjson_mut_obj_add_bool(d, sem, "dynamicRegistration", false);
+    yyjson_mut_val* reqs = yyjson_mut_obj_add_obj(d, sem, "requests");
+    yyjson_mut_obj_add_bool(d, reqs, "full", true);
+    yyjson_mut_val* tok_types = yyjson_mut_arr(d);
+    yyjson_mut_obj_add_val(d, sem, "tokenTypes", tok_types);
+    static const char* const SEM_TYPES[] = {
+        "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+        "parameter", "variable", "property", "enumMember", "event", "function", "method",
+        "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator",
+        "decorator",
+    };
+    for (uint32_t i = 0; i < sizeof(SEM_TYPES) / sizeof(SEM_TYPES[0]); i += 1U) {
+        yyjson_mut_arr_add_str(d, tok_types, SEM_TYPES[i]);
+    }
+    yyjson_mut_obj_add_arr(d, sem, "tokenModifiers");
+    yyjson_mut_val* sem_formats = yyjson_mut_arr(d);
+    yyjson_mut_obj_add_val(d, sem, "formats", sem_formats);
+    yyjson_mut_arr_add_str(d, sem_formats, "relative");
+    yyjson_mut_obj_add_bool(d, sem, "overlappingTokenSupport", false);
+    yyjson_mut_obj_add_bool(d, sem, "multilineTokenSupport", false);
 }
 
 static ExecStatus add_init_options(LspJson* msg, yyjson_mut_val* params, HeapBuf* settings) {
@@ -890,10 +912,86 @@ static ExecStatus read_triggers(HeapBuf* out, yyjson_val* list) {
     return st;
 }
 
+static TokenKind sem_token_kind(ByteSlice name) {
+    static const struct {
+        const char* name;
+        TokenKind kind;
+    } MAP[] = {
+        { "comment", TOKEN_COMMENT },
+        { "string", TOKEN_STRING },
+        { "character", TOKEN_STRING },
+        { "regexp", TOKEN_STRING },
+        { "escapeSequence", TOKEN_STRING },
+        { "formatSpecifier", TOKEN_STRING },
+        { "number", TOKEN_NUMBER },
+        { "keyword", TOKEN_KEYWORD },
+        { "modifier", TOKEN_KEYWORD },
+        { "selfKeyword", TOKEN_KEYWORD },
+        { "lifetime", TOKEN_KEYWORD },
+        { "type", TOKEN_TYPE },
+        { "class", TOKEN_TYPE },
+        { "enum", TOKEN_TYPE },
+        { "interface", TOKEN_TYPE },
+        { "struct", TOKEN_TYPE },
+        { "typeParameter", TOKEN_TYPE },
+        { "namespace", TOKEN_TYPE },
+        { "builtinType", TOKEN_TYPE },
+        { "typeAlias", TOKEN_TYPE },
+        { "union", TOKEN_TYPE },
+        { "selfTypeKeyword", TOKEN_TYPE },
+        { "function", TOKEN_FUNCTION },
+        { "method", TOKEN_FUNCTION },
+        { "macro", TOKEN_FUNCTION },
+        { "variable", TOKEN_VARIABLE },
+        { "parameter", TOKEN_VARIABLE },
+        { "constParameter", TOKEN_VARIABLE },
+        { "property", TOKEN_PROPERTY },
+        { "enumMember", TOKEN_PROPERTY },
+        { "event", TOKEN_PROPERTY },
+        { "decorator", TOKEN_PROPERTY },
+        { "attribute", TOKEN_PROPERTY },
+        { "operator", TOKEN_OPERATOR },
+        { "arithmetic", TOKEN_OPERATOR },
+        { "bitwise", TOKEN_OPERATOR },
+        { "comparison", TOKEN_OPERATOR },
+        { "logical", TOKEN_OPERATOR },
+        { "boolean", TOKEN_CONSTANT },
+        { "label", TOKEN_CONSTANT },
+    };
+    for (uint32_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i += 1U) {
+        if (slice_eq(name, slice_from_cstr(MAP[i].name))) {
+            return MAP[i].kind;
+        }
+    }
+    return TOKEN_PLAIN;
+}
+
+static void read_semantic_tokens(LspServer* srv, yyjson_val* caps) {
+    srv->sem_legend_len = 0;
+    yyjson_val* sem = lsp_json_get(caps, "semanticTokensProvider");
+    yyjson_val* full = lsp_json_get(sem, "full");
+    if (!yyjson_is_obj(full) && !(yyjson_is_bool(full) && yyjson_get_bool(full))) {
+        return;
+    }
+    srv->caps |= LSP_CAP_SEMANTIC_TOKENS;
+    yyjson_val* types = lsp_json_get(lsp_json_get(sem, "legend"), "tokenTypes");
+    if (!yyjson_is_arr(types)) {
+        return;
+    }
+    yyjson_arr_iter iter = yyjson_arr_iter_with(types);
+    yyjson_val* item = nullptr;
+    while (srv->sem_legend_len < LSP_SEM_LEGEND_MAX
+           && (item = yyjson_arr_iter_next(&iter)) != nullptr) {
+        srv->sem_legend[srv->sem_legend_len] = (uint8_t)sem_token_kind(lsp_json_slice(item));
+        srv->sem_legend_len += 1U;
+    }
+}
+
 static bool read_capabilities(LspServer* srv, yyjson_val* result) {
     yyjson_val* caps = lsp_json_get(result, "capabilities");
     srv->enc = LSP_ENC_UTF16;
     srv->caps = 0;
+    srv->sem_legend_len = 0;
     if (!yyjson_is_obj(caps)) {
         return false;
     }
@@ -905,6 +1003,7 @@ static bool read_capabilities(LspServer* srv, yyjson_val* result) {
         return false;
     }
     srv->caps = counted_caps(caps);
+    read_semantic_tokens(srv, caps);
     yyjson_val* comp = lsp_json_get(caps, "completionProvider");
     yyjson_val* sig = lsp_json_get(caps, "signatureHelpProvider");
     if (read_triggers(&srv->completion_triggers, lsp_json_get(comp, "triggerCharacters"))
@@ -1039,6 +1138,7 @@ static void on_response(Workspace* ws, uint32_t idx, yyjson_val* root) {
     case LSP_REQ_EXECUTE_COMMAND:
     case LSP_REQ_INLAY_HINT:
     case LSP_REQ_DOCUMENT_SYMBOL:
+    case LSP_REQ_SEMANTIC_TOKENS:
         lfeat_on_response(ws, idx, &pending, root);
         break;
     }
@@ -1146,6 +1246,16 @@ static ExecStatus answer_request(
         (void)yyjson_mut_obj_add_val(d, msg.root, "result", out);
     } else if (slice_eq(method, slice_from_cstr("workspace/applyEdit"))) {
         st = answer_apply_edit(ws, idx, root, &msg);
+    } else if (slice_eq(method, slice_from_cstr("workspace/semanticTokens/refresh"))) {
+        for (BufferId buf_id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(buf_id);
+             buf_id = ws_buffer_next_id(ws, buf_id)) {
+            LspDoc* doc = doc_of(ws, buf_id);
+            if (doc_on(ws, doc, idx) && doc->state == LSP_DOC_OPEN) {
+                doc->sem_tokens.stale = true;
+                doc->sem_tokens.due_ns = 0;
+            }
+        }
+        st = STATUS_OK;
     } else if (slice_eq(method, slice_from_cstr("window/workDoneProgress/create"))
                || slice_eq(method, slice_from_cstr("client/registerCapability"))
                || slice_eq(method, slice_from_cstr("client/unregisterCapability"))
@@ -1719,6 +1829,7 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     lsp_diags_map(&doc->diags, changes);
     lsp_hints_map(&doc->hints, changes, &ws->lspui.virt_epoch);
     lsp_symbols_map(&doc->symbols, changes);
+    lsp_sem_map(&doc->sem_tokens, changes);
     if (!doc_live(ws, buffer)) {
         return revive_if_crashed(ws, buffer);
     }
@@ -1758,6 +1869,7 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     lsp_diags_map_steps(&doc->diags, &buf->undo, steps, count);
     lsp_hints_map_steps(&doc->hints, &buf->undo, steps, count, &ws->lspui.virt_epoch);
     lsp_symbols_map_steps(&doc->symbols, &buf->undo, steps, count);
+    lsp_sem_map_steps(&doc->sem_tokens, &buf->undo, steps, count);
     if (!doc_live(ws, buffer)) {
         return revive_if_crashed(ws, buffer);
     }

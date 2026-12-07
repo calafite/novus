@@ -300,6 +300,21 @@ static void add_feature_caps(yyjson_mut_doc* d, yyjson_mut_val* caps) {
             yyjson_mut_obj_add_val(d, c, "triggerCharacters", chars_array(d, g_sigtrigger));
         }
     }
+    if (has_cap("semantictokens")) {
+        yyjson_mut_val* sem = yyjson_mut_obj_add_obj(d, caps, "semanticTokensProvider");
+        yyjson_mut_val* legend = yyjson_mut_obj_add_obj(d, sem, "legend");
+        yyjson_mut_val* types = yyjson_mut_arr(d);
+        yyjson_mut_obj_add_val(d, legend, "tokenTypes", types);
+        static const char* const SEM_TYPES[] = {
+            "keyword", "function", "variable", "string", "number", "comment", "type",
+            "unknownType",
+        };
+        for (size_t i = 0; i < sizeof(SEM_TYPES) / sizeof(SEM_TYPES[0]); i += 1U) {
+            yyjson_mut_arr_add_str(d, types, SEM_TYPES[i]);
+        }
+        yyjson_mut_obj_add_arr(d, legend, "tokenModifiers");
+        yyjson_mut_obj_add_bool(d, sem, "full", true);
+    }
 }
 
 static yyjson_mut_val* init_result(yyjson_mut_doc* d) {

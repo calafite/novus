@@ -1,6 +1,6 @@
 # Language servers
 
-Novus speaks the Language Server Protocol to give diagnostics, hover, navigation, completion, signature help, rename, code actions, formatting, inlay hints and a symbol breadcrumb. It is optional at build time (`-Dlsp=enabled`, the default).
+Novus speaks the Language Server Protocol to give diagnostics, hover, navigation, completion, signature help, rename, code actions, formatting, inlay hints, semantic token highlighting and a symbol breadcrumb. It is optional at build time (`-Dlsp=enabled`, the default).
 
 Servers are declared in [`languages.toml`](languages.md#language-servers) (or with the `:lsp` command). A working setup is, for C:
 
@@ -48,6 +48,7 @@ Start with `:lsp-info` whenever something does not work.
 | Code actions | `Space a` | Picker. `no code actions`. Actions that need a second round-trip are refused: `code action needs resolving, which is not supported`. |
 | Format | `Space =` or `:fmt` | Leave Insert mode first (`leave insert mode before formatting`). `nothing to format`. Overlapping edits are rejected. |
 | Inlay hints | shown inline, dimmed | `set noinlay_hints` turns them off. |
+| Semantic tokens | token highlighting | `set nosemantic_tokens` turns them off. |
 | Breadcrumb | status line | Symbol chain at the cursor from `documentSymbol`. |
 
 Edits from a server (rename, code actions, formatting) apply as one undo step.

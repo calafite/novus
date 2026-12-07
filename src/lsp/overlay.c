@@ -279,3 +279,117 @@ uint32_t lsp_symbol_chain(
     }
     return n;
 }
+
+void lsp_sem_init(LspSemanticTokens* sem) {
+    assert(sem != nullptr);
+    *sem = (LspSemanticTokens){ 0 };
+    heap_buf_init(&sem->spans);
+    sem->stale = true;
+}
+
+void lsp_sem_destroy(LspSemanticTokens* sem) {
+    assert(sem != nullptr);
+    heap_buf_destroy(&sem->spans);
+}
+
+void lsp_sem_clear(LspSemanticTokens* sem) {
+    assert(sem != nullptr);
+    sem->spans.len = 0;
+    sem->due_ns = 0;
+    sem->stale = true;
+}
+
+uint64_t lsp_sem_count(const LspSemanticTokens* sem) {
+    return sem->spans.len / (uint64_t)sizeof(SyntaxSpan);
+}
+
+const SyntaxSpan* lsp_sem_items(const LspSemanticTokens* sem) {
+    return (const SyntaxSpan*)sem->spans.data;
+}
+
+[[nodiscard]] ExecStatus lsp_sem_push(
+    LspSemanticTokens* sem,
+    uint64_t start,
+    uint64_t end,
+    TokenKind kind
+) {
+    assert(sem != nullptr);
+    if (start >= end) {
+        return STATUS_OK;
+    }
+    uint64_t count = lsp_sem_count(sem);
+    if (count > 0) {
+        SyntaxSpan* prev = &((SyntaxSpan*)sem->spans.data)[count - 1U];
+        if (start < prev->end) {
+            return STATUS_OK;
+        }
+        if (start == prev->end && prev->kind == kind) {
+            prev->end = end;
+            return STATUS_OK;
+        }
+    }
+    if (count >= LSP_SEM_TOKENS_MAX) {
+        return STATUS_OK;
+    }
+    SyntaxSpan span = {
+        .start = start,
+        .end = end,
+        .kind = kind,
+    };
+    return heap_buf_append(&sem->spans, &span, sizeof(span));
+}
+
+void lsp_sem_map(LspSemanticTokens* sem, const ChangeSet* changes) {
+    assert(sem != nullptr);
+    if (change_set_count(changes) == 0) {
+        return;
+    }
+    SyntaxSpan* items = (SyntaxSpan*)sem->spans.data;
+    uint64_t count = lsp_sem_count(sem);
+    uint64_t out = 0;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        uint64_t start = change_map_pos(changes, items[i].start, ASSOC_AFTER);
+        uint64_t end = change_map_pos(changes, items[i].end, ASSOC_BEFORE);
+        if (start < end) {
+            items[out] = (SyntaxSpan){
+                .start = start,
+                .end = end,
+                .kind = items[i].kind,
+            };
+            out += 1U;
+        }
+    }
+    sem->spans.len = out * (uint64_t)sizeof(SyntaxSpan);
+    sem->stale = true;
+    sem->due_ns = 0;
+}
+
+void lsp_sem_map_steps(
+    LspSemanticTokens* sem,
+    const UndoTree* undo,
+    const UndoStep* steps,
+    uint64_t count
+) {
+    assert(sem != nullptr);
+    if (count == 0) {
+        return;
+    }
+    SyntaxSpan* items = (SyntaxSpan*)sem->spans.data;
+    uint64_t total = lsp_sem_count(sem);
+    uint64_t out = 0;
+    for (uint64_t i = 0; i < total; i += 1U) {
+        uint64_t start = undo_steps_map_pos(undo, steps, count, items[i].start, ASSOC_AFTER);
+        uint64_t end = undo_steps_map_pos(undo, steps, count, items[i].end, ASSOC_BEFORE);
+        if (start < end) {
+            items[out] = (SyntaxSpan){
+                .start = start,
+                .end = end,
+                .kind = items[i].kind,
+            };
+            out += 1U;
+        }
+    }
+    sem->spans.len = out * (uint64_t)sizeof(SyntaxSpan);
+    sem->stale = true;
+    sem->due_ns = 0;
+}

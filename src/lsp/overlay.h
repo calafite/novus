@@ -5,6 +5,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "syntax/syntax.h"
 #include "term/layout.h"
 
 #include <stdint.h>
@@ -13,6 +14,7 @@ constexpr uint32_t LSP_HINTS_MAX = 2000;
 constexpr uint32_t LSP_HINT_TEXT_MAX = 96;
 constexpr uint32_t LSP_SYMBOLS_MAX = 4000;
 constexpr uint32_t LSP_SYMBOL_NAME_MAX = 64;
+constexpr uint32_t LSP_SEM_TOKENS_MAX = 32768;
 
 /* A hint shown before the buffer byte it names; text_off is an offset into LspHints.text. */
 typedef LayoutVirtual LspHint;
@@ -108,4 +110,30 @@ uint32_t lsp_symbol_chain(
     const LspSymbols* symbols,
     uint64_t pos,
     ByteSlice out_names[static LSP_SYMBOL_CHAIN_MAX]
+);
+
+typedef struct {
+    HeapBuf spans;
+    uint64_t due_ns;
+    bool stale;
+} LspSemanticTokens;
+
+void lsp_sem_init(LspSemanticTokens* sem);
+void lsp_sem_destroy(LspSemanticTokens* sem);
+void lsp_sem_clear(LspSemanticTokens* sem);
+uint64_t lsp_sem_count(const LspSemanticTokens* sem);
+const SyntaxSpan* lsp_sem_items(const LspSemanticTokens* sem);
+
+[[nodiscard]] ExecStatus lsp_sem_push(
+    LspSemanticTokens* sem,
+    uint64_t start,
+    uint64_t end,
+    TokenKind kind
+);
+void lsp_sem_map(LspSemanticTokens* sem, const ChangeSet* changes);
+void lsp_sem_map_steps(
+    LspSemanticTokens* sem,
+    const UndoTree* undo,
+    const UndoStep* steps,
+    uint64_t count
 );

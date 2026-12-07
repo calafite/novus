@@ -104,6 +104,7 @@ An invalid value leaves the option unchanged and reports why. Bad option names r
 | `cursorline` | boolean | `true` | Highlight the line of the primary cursor. |
 | `indent_guides` | boolean | `true` | Draw vertical guides in leading whitespace. |
 | `inlay_hints` | boolean | `true` | Show type and parameter hints from the language server. |
+| `semantic_tokens` | boolean | `true` | Highlight tokens using semantic tokens from the language server. |
 | `icons` | boolean | `true` | Use Nerd Font glyphs. `false` switches every glyph to an ASCII stand-in. |
 | `clock` | boolean | `true` | Show the time in the status line. |
 | `tabline` | `always`, `multiple`, `never` | `multiple` | When the tab bar is shown: always, only with two or more buffers, or never. |
@@ -117,7 +118,7 @@ Notes:
 
 * `fileformat` and `bom` describe the buffer, not a global preference; set them after opening the file.
 * The `no` prefix form takes no value: `set nowrap false` is an error.
-* The presentation options (`cursorline`, `indent_guides`, `inlay_hints`, `icons`, `clock`, `tabline`, `statusline`, `tree_*`, `mouse`) are described in [Appearance](appearance.md).
+* The presentation options (`cursorline`, `indent_guides`, `inlay_hints`, `semantic_tokens`, `icons`, `clock`, `tabline`, `statusline`, `tree_*`, `mouse`) are described in [Appearance](appearance.md).
 
 ## Key remapping
 
@@ -217,6 +218,7 @@ set wordwrap true
 set cursorline true
 set indent_guides true
 set inlay_hints true
+set semantic_tokens true
 set tabline multiple
 set statusline powerline
 set clock false

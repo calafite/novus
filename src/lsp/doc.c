@@ -14,6 +14,7 @@ void lsp_doc_init(LspDoc* doc) {
     lsp_diags_init(&doc->diags);
     lsp_hints_init(&doc->hints);
     lsp_symbols_init(&doc->symbols);
+    lsp_sem_init(&doc->sem_tokens);
     heap_buf_init(&doc->uri);
 }
 
@@ -23,5 +24,6 @@ void lsp_doc_destroy(LspDoc* doc) {
     lsp_diags_destroy(&doc->diags);
     lsp_hints_destroy(&doc->hints);
     lsp_symbols_destroy(&doc->symbols);
+    lsp_sem_destroy(&doc->sem_tokens);
     heap_buf_destroy(&doc->uri);
 }

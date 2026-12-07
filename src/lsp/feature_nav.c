@@ -318,6 +318,7 @@ static const char* none_message(LspReqKind kind) {
     case LSP_REQ_EXECUTE_COMMAND:
     case LSP_REQ_INLAY_HINT:
     case LSP_REQ_DOCUMENT_SYMBOL:
+    case LSP_REQ_SEMANTIC_TOKENS:
         break;
     }
     return "no results";

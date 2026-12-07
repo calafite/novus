@@ -13,6 +13,7 @@ All are set with `:set` ([Configuration](configuration.md#options)).
 | `cursorline` | on | Highlight the cursor's line |
 | `indent_guides` | on | Vertical guides in leading whitespace |
 | `inlay_hints` | on | Language server hints, dimmed |
+| `semantic_tokens` | on | Language server semantic token highlighting |
 | `wrap`, `wordwrap` | on, on | Soft wrapping, breaking at word boundaries |
 | `icons` | on | Nerd Font glyphs; off uses ASCII |
 | `clock` | on | Time in the status line |
@@ -52,7 +53,7 @@ One tab per buffer: icon, name (at most 24 cells, shortened with an ellipsis), d
 
 ## Gutter and text
 
-The gutter shows line numbers, and a letter for the worst diagnostic on a line (`E` for errors). Wrapped lines continue on screen rows without a number. Selections are drawn with the selection colours; the primary cursor and the other cursors have separate colours. Highlighting colours come from the language ([Languages](languages.md)).
+The gutter shows line numbers, and a letter for the worst diagnostic on a line (`E` for errors). Wrapped lines continue on screen rows without a number. Selections are drawn with the selection colours; the primary cursor and the other cursors have separate colours. Highlighting colours come from the language ([Languages](languages.md)) and, when enabled, semantic tokens from a language server.
 
 ## Themes
 

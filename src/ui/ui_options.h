@@ -29,6 +29,7 @@ typedef struct {
     bool cursorline;
     bool indent_guides;
     bool inlay_hints;
+    bool semantic_tokens;
     bool icons;
     bool clock;
     bool powerline;

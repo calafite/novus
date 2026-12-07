@@ -118,6 +118,7 @@ void lsp_stop(Workspace* ws, ByteSlice lang) {
     lsp_diags_map(&slot->lsp.diags, changes);
     lsp_hints_map(&slot->lsp.hints, changes, &ws->lspui.virt_epoch);
     lsp_symbols_map(&slot->lsp.symbols, changes);
+    lsp_sem_map(&slot->lsp.sem_tokens, changes);
     return STATUS_OK;
 }
 
@@ -131,6 +132,7 @@ void lsp_stop(Workspace* ws, ByteSlice lang) {
     lsp_diags_map_steps(&slot->lsp.diags, &slot->buf.undo, steps, count);
     lsp_hints_map_steps(&slot->lsp.hints, &slot->buf.undo, steps, count, &ws->lspui.virt_epoch);
     lsp_symbols_map_steps(&slot->lsp.symbols, &slot->buf.undo, steps, count);
+    lsp_sem_map_steps(&slot->lsp.sem_tokens, &slot->buf.undo, steps, count);
     return STATUS_OK;
 }
 

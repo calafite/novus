@@ -64,6 +64,7 @@ typedef struct {
     LspInflight sig_req;
     LspInflight hint_req;
     LspInflight sym_req;
+    LspInflight sem_req;
     uint64_t virt_epoch;
 } LspUi;
 

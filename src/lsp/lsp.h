@@ -21,6 +21,7 @@ constexpr uint32_t LSP_STDERR_LOG_CAP = 16384;
 constexpr uint32_t LSP_MARKER_MAX = 64;
 constexpr uint32_t LSP_MARKERS_MAX = 8;
 constexpr uint32_t LSP_CRASH_RETRY_MAX = 3;
+constexpr uint32_t LSP_SEM_LEGEND_MAX = 128;
 constexpr uint64_t LSP_RESTART_BACKOFF_NS = 2ULL * 1000000000ULL;
 constexpr uint64_t LSP_OUT_MAX_BYTES = 256ULL * 1024ULL * 1024ULL;
 
@@ -41,6 +42,7 @@ typedef struct {
     LspDiagSet diags;
     LspHints hints;
     LspSymbols symbols;
+    LspSemanticTokens sem_tokens;
     HeapBuf uri;
     uint32_t version;
     uint8_t server;
@@ -82,6 +84,7 @@ typedef enum : uint8_t {
     LSP_REQ_EXECUTE_COMMAND,
     LSP_REQ_INLAY_HINT,
     LSP_REQ_DOCUMENT_SYMBOL,
+    LSP_REQ_SEMANTIC_TOKENS,
 } LspReqKind;
 
 constexpr uint32_t LSP_CAP_HOVER = 1U << 0;
@@ -98,6 +101,7 @@ constexpr uint32_t LSP_CAP_IMPLEMENTATION = 1U << 10;
 constexpr uint32_t LSP_CAP_RANGE_FORMATTING = 1U << 11;
 constexpr uint32_t LSP_CAP_INLAY_HINT = 1U << 12;
 constexpr uint32_t LSP_CAP_DOCUMENT_SYMBOL = 1U << 13;
+constexpr uint32_t LSP_CAP_SEMANTIC_TOKENS = 1U << 14;
 
 /*
  * A request awaiting its response. buffer is a BufferId's raw value and doc_version the
@@ -134,6 +138,8 @@ typedef struct {
     uint64_t started_ns;
     uint64_t deadline_ns;
     uint32_t caps;
+    uint32_t sem_legend_len;
+    uint8_t sem_legend[LSP_SEM_LEGEND_MAX];
     LspEncoding enc;
     LspSyncKind sync;
     bool save_notify;
