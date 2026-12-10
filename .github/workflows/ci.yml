@@ -17,9 +17,67 @@ env:
   MESON_VERSION: "1.9.2"
   NINJA_VERSION: "1.13.0"
   LLVM_VERSION: "20"
+  CLANG_FORMAT_VERSION: "21"
   TERM: xterm-256color
 
 jobs:
+  format:
+    name: clang-format (changed files)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install clang-format ${{ env.CLANG_FORMAT_VERSION }}
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-${CLANG_FORMAT_VERSION} main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "clang-format-${CLANG_FORMAT_VERSION}"
+
+      - name: Check formatting of changed sources
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          clang_format="clang-format-${CLANG_FORMAT_VERSION}"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$BASE_SHA"
+          else
+            base="$BEFORE_SHA"
+          fi
+          # a brand-new branch or force push reports an empty or all-zero base;
+          # fall back to the parent of HEAD so there is always a valid range.
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            base="$(git rev-parse "${HEAD_SHA}^" 2>/dev/null || true)"
+          fi
+          if [ -z "$base" ]; then
+            echo "no base commit to diff against; skipping"
+            exit 0
+          fi
+          mapfile -t files < <(
+            git diff --name-only --diff-filter=ACMR "$base" "$HEAD_SHA" \
+              -- 'src/*.c' 'src/*.h' 'tests/*.c' 'tests/*.h' \
+              | while read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no changed c sources to check"
+            exit 0
+          fi
+          printf 'checking:\n'
+          printf '  %s\n' "${files[@]}"
+          "$clang_format" --dry-run -Werror "${files[@]}"
+
   build:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04

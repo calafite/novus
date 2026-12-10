@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# pre-commit hook: formats staged c sources with clang-format before each commit.
+#
+# novus adopts clang-format gradually: a file is reformatted in full the first
+# time it is touched, so touched files converge on the house style without a
+# tree-wide reformat. generated files listed in .clang-format-ignore are skipped
+# automatically.
+#
+# install once from the repo root:
+#   git config core.hooksPath tools/git-hooks
+
+set -euo pipefail
+
+clang_format="${CLANG_FORMAT:-clang-format}"
+if ! command -v "$clang_format" >/dev/null 2>&1; then
+    echo "pre-commit: $clang_format not found; skipping format check" >&2
+    exit 0
+fi
+
+mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACM -- 'src/*.c' 'src/*.h' 'tests/*.c' 'tests/*.h')
+if [ "${#staged[@]}" -eq 0 ]; then
+    exit 0
+fi
+
+dirty=0
+formatted=0
+for file in "${staged[@]}"; do
+    [ -f "$file" ] || continue
+    # refuse to touch a file that also has unstaged changes, to avoid staging
+    # edits the author did not intend to commit.
+    if ! git diff --quiet -- "$file"; then
+        echo "pre-commit: $file has unstaged changes; stage or stash them first" >&2
+        dirty=1
+        continue
+    fi
+    before="$(git hash-object "$file")"
+    "$clang_format" -i "$file"
+    after="$(git hash-object "$file")"
+    if [ "$before" != "$after" ]; then
+        git add -- "$file"
+        formatted=$((formatted + 1))
+        echo "pre-commit: reformatted $file" >&2
+    fi
+done
+
+if [ "$dirty" -ne 0 ]; then
+    exit 1
+fi
+if [ "$formatted" -ne 0 ]; then
+    echo "pre-commit: $formatted file(s) reformatted and re-staged" >&2
+fi
+exit 0
