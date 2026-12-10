@@ -14,6 +14,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/filter.h"
+#include "editor/gitsigns.h"
 #include "editor/grammar_install.h"
 #include "editor/job.h"
 #include "editor/picker.h"
@@ -554,6 +555,146 @@ static ExecStatus build_diag_spans(
     return STATUS_OK;
 }
 
+constexpr uint8_t GIT_MARK_RANK = 8;
+
+/*
+ * picks the one-byte gutter glyph of a region kind. plain ASCII is used because a gutter mark
+ * is a single byte wide.
+ */
+static uint8_t git_glyph(GitHunkKind kind) {
+    switch (kind) {
+    case GIT_HUNK_ADDED:
+        return '+';
+    case GIT_HUNK_MODIFIED:
+        return '~';
+    case GIT_HUNK_REMOVED:
+        return '_';
+    }
+    return '?';
+}
+
+/* picks the theme color of a region kind. */
+static CellColor git_color(const Theme* theme, GitHunkKind kind) {
+    switch (kind) {
+    case GIT_HUNK_ADDED:
+        return theme->git_add;
+    case GIT_HUNK_MODIFIED:
+        return theme->git_change;
+    case GIT_HUNK_REMOVED:
+        return theme->git_delete;
+    }
+    return color_default();
+}
+
+/*
+ * appends one mark per visible line a changed region covers, in line order. a removed region
+ * covers no lines, so it marks the line it sits on. the room limit keeps regions that touch the
+ * same line from overflowing the array. fails only when a line cannot be located.
+ */
+static ExecStatus push_hunk_marks(
+    const EditCtx* ed,
+    const GitHunk* hunk,
+    uint64_t top_line,
+    uint64_t end_line,
+    uint64_t room,
+    MarkList* marks
+) {
+    uint64_t first = (uint64_t)hunk->start_line - 1U;
+    uint64_t last = first + (hunk->line_count == 0 ? 1U : (uint64_t)hunk->line_count);
+    first = first < top_line ? top_line : first;
+    last = min_u64(last, end_line);
+    CellColor color = git_color(&ed->ws->theme, hunk->kind);
+    for (uint64_t line = first; line < last && marks->mark_count < room; line += 1U) {
+        uint64_t byte = 0;
+        ExecStatus st = buffer_line_start(ed->buf, line, &byte);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        marks->marks[marks->mark_count] = (LayoutMark){
+            .byte = byte,
+            .fg = color,
+            .glyph = git_glyph(hunk->kind),
+            .rank = GIT_MARK_RANK,
+        };
+        marks->mark_count += 1U;
+    }
+    return STATUS_OK;
+}
+
+/*
+ * builds the gutter marks of the buffer's git regions for the visible lines only. nothing is
+ * built when the option is off or the buffer has no regions. the marks come out sorted by
+ * position because the regions are sorted and are walked in order. memory comes from the
+ * frame arena.
+ */
+static ExecStatus build_git_marks(const EditCtx* ed, Arena* frame, MarkList* marks) {
+    *marks = (MarkList){ 0 };
+    const GitSignSlot* signs = &ed->slot->signs;
+    if (!ed->ws->options.ui.git_signs || signs->count == 0) {
+        return STATUS_OK;
+    }
+    uint64_t total = buffer_total_bytes(ed->buf);
+    uint64_t top_line = 0;
+    uint64_t top_start = 0;
+    ExecStatus st = buffer_byte_to_line(
+        ed->buf, min_u64(ed->view->anchor.top_line_byte, total), &top_line, &top_start
+    );
+    if (st != STATUS_OK) {
+        return st;
+    }
+    uint64_t end_line = min_u64(top_line + editor_view_rows(ed), buffer_line_count(ed->buf));
+    uint64_t room = end_line - top_line;
+    if (room == 0) {
+        return STATUS_OK;
+    }
+    void* raw = nullptr;
+    st = arena_alloc(frame, room * (uint64_t)sizeof(LayoutMark), 8, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    marks->marks = raw;
+    GitHunkList list = gsign_slot_list(signs);
+    for (uint32_t i = 0; i < list.count; i += 1U) {
+        if ((uint64_t)list.items[i].start_line > end_line) {
+            break;
+        }
+        st = push_hunk_marks(ed, &list.items[i], top_line, end_line, room, marks);
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return STATUS_OK;
+}
+
+/*
+ * merges two mark lists that are each sorted by position into one sorted list. on equal
+ * positions the first list goes first. when one list is empty the other is used as is.
+ */
+static ExecStatus merge_marks(Arena* frame, MarkList first, MarkList second, MarkList* out) {
+    if (second.mark_count == 0 || first.mark_count == 0) {
+        *out = first.mark_count == 0 ? second : first;
+        return STATUS_OK;
+    }
+    uint64_t total = first.mark_count + second.mark_count;
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(frame, total * (uint64_t)sizeof(LayoutMark), 8, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    *out = (MarkList){ .marks = raw };
+    uint64_t a = 0;
+    uint64_t b = 0;
+    while (a < first.mark_count || b < second.mark_count) {
+        bool take_first = b == second.mark_count
+                          || (a < first.mark_count && first.marks[a].byte <= second.marks[b].byte);
+        out->marks[out->mark_count] = take_first ? first.marks[a] : second.marks[b];
+        out->mark_count += 1U;
+        a += take_first ? 1U : 0U;
+        b += take_first ? 0U : 1U;
+    }
+    return STATUS_OK;
+}
+
 static ExecStatus merge_spans(
     Arena* frame,
     const SpanList* syntax,
@@ -1072,8 +1213,18 @@ static ExecStatus render_view(
             return st;
         }
         SpanList diag_list = { 0 };
+        MarkList diag_marks = { 0 };
+        st = build_diag_spans(&ed, frame, &diag_list, &diag_marks);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        MarkList git_marks = { 0 };
+        st = build_git_marks(&ed, frame, &git_marks);
+        if (st != STATUS_OK) {
+            return st;
+        }
         MarkList marks = { 0 };
-        st = build_diag_spans(&ed, frame, &diag_list, &marks);
+        st = merge_marks(frame, diag_marks, git_marks, &marks);
         if (st != STATUS_OK) {
             return st;
         }
