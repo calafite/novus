@@ -1,0 +1,93 @@
+# Glossary
+
+Domain terms as Novus uses them. Each entry is a short definition with a pointer to the place that explains it; the glossary does not restate the design. See DESIGN.md for the architecture and [arc42-map.md](architecture/arc42-map.md) for where each concern lives.
+
+**Add-buffer page.** A fixed-size block (such as 64 KiB) that receives newly typed or pasted text. Pages never move, so byte slices stay valid. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
+
+**Anchor / head.** The two byte offsets of a selection. The head is the end motions move; the anchor stays fixed in Select mode. Both are gap positions between bytes. See [editing](editing.md).
+
+**Arena.** A bump allocator whose contents are released all at once. Novus has a per-frame scratch arena that resets after rendering. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
+
+**Buffer.** The text of one file or scratch document: piece storage, the current tree root, undo history, file metadata and lexer checkpoints. Distinct from a *view*. See [files-and-buffers](files-and-buffers.md).
+
+**Change set.** The ordered `(pos, deleted_len, inserted_len)` triples of one committed transaction, used to remap every stored position. See [ADR-0002](adr/0002-change-sets-and-position-mapping.md).
+
+**Checkpoint.** See *lexer checkpoint*.
+
+**Command line.** The `:` prompt. The same command parser reads the `rc` file. See [commands](commands.md) and [configuration](configuration.md).
+
+**Completion popup.** The overlay that lists candidates from LSP, buffer words and paths in Insert mode, and commands and paths on the command line. See [completion](completion.md).
+
+**Diagnostic.** An error or warning published by a language server, shown as an underline and gutter mark. See [lsp](lsp.md).
+
+**Event loop.** The single-threaded `poll` loop that services terminal input, signals and child-process pipes. See [ADR-0007](adr/0007-single-threaded-event-loop-and-lsp-client.md).
+
+**Filter.** An external command run on each selection through `|` (or inserted with `!`), as an asynchronous child process. See [commands](commands.md).
+
+**Frame arena.** The scratch arena of one event-loop iteration. Nothing allocated in it may outlive the frame.
+
+**Generation.** A monotonically increasing stamp on undo groups. Nodes of the open generation mutate in place; older nodes are path-copied. See [ADR-0001](adr/0001-piece-table-and-branching-undo.md).
+
+**Grammar.** A compiled tree-sitter parser (shared object) for one language, loaded with `dlopen`, plus its highlight query. See [languages](languages.md) and [ADR-0005](adr/0005-tree-sitter-optional-via-dlopen.md).
+
+**Grapheme cluster.** A user-perceived character, which may be several codepoints (emoji sequences, combining marks). Cursor motion moves by grapheme. See DESIGN.md, "Lossless UTF-8 & Embedded Unicode Tables".
+
+**Highlight query.** A tree-sitter query file (`highlights.scm`) whose captures are mapped to theme faces.
+
+**Jump list.** The history of positions visited by jumps such as go-to-definition, remapped through change sets.
+
+**Lexer.** A built-in, hand-written state machine that highlights one language line by line. See [ADR-0006](adr/0006-builtin-lexers-and-treesitter-highlighting.md).
+
+**Lexer checkpoint.** A stored line state at a periodic line interval (for example every 64 lines). Re-lexing resumes from the nearest valid checkpoint and stops early when a recomputed state equals the stored one (*convergence*).
+
+**Line state.** A 32-bit handle into a per-buffer intern table describing the lexer context at the end of a line.
+
+**LSP.** Language Server Protocol: JSON-RPC between the editor and a language server process. See [lsp](lsp.md) and [ADR-0007](adr/0007-single-threaded-event-loop-and-lsp-client.md).
+
+**Mark.** A saved position that is remapped through change sets.
+
+**Mode.** The current interpretation of keys: Normal, Select, Insert, Command, Picker, or a prefix menu. See [editing](editing.md).
+
+**Multi-selection.** A view's sorted set of non-overlapping selections, all acted on by the same command. See [editing](editing.md).
+
+**Nerd Font.** A patched font with icon glyphs. Novus uses them by default and has an ASCII fallback (`set noicons`). See [appearance](appearance.md).
+
+**OSC 52.** The terminal escape sequence used to write to (and try to read from) the system clipboard. See [troubleshooting](troubleshooting.md).
+
+**Picker.** The fuzzy-search overlay for files, buffers and LSP results. See [files-and-buffers](files-and-buffers.md).
+
+**Piece table.** A text representation as a sequence of pieces, each a slice of the immutable original store or an add-buffer page. See [ADR-0001](adr/0001-piece-table-and-branching-undo.md).
+
+**PikeVM.** The lockstep NFA interpreter used by Novus's regex engine, with `O(m * n)` worst-case time. See DESIGN.md.
+
+**Powerline.** The status bar style made of colored, separated segments (mode, branch, diagnostics, breadcrumb, position). See [appearance](appearance.md).
+
+**Prefix menu.** A key that opens a menu of follow-up keys: `g` (goto), `m` (match), `Space` (leader), `Ctrl-w` (window).
+
+**Primary selection.** The selection that carries the hardware cursor and that single-valued operations use.
+
+**rc.** The startup file of ex commands (`~/.config/novus/rc`). See [configuration](configuration.md).
+
+**Register.** A named store for yanked text; `+` uses the system clipboard through OSC 52. See [editing](editing.md).
+
+**Resumable step function.** A long operation (search, re-lexing, re-parsing) that does a time-budgeted amount of work per loop iteration and can be cancelled with `Ctrl+c`.
+
+**Revision / undo group.** The set of edits between two commit points (leaving Insert mode, or one Normal-mode command), stored as one node of the undo tree.
+
+**Selection.** A half-open byte range `[min(anchor, head), max(anchor, head))` on which commands act. Novus selects first and then acts. See [editing](editing.md).
+
+**Slab.** A contiguous growable array of fixed-size nodes addressed by 32-bit index, where `0` is the null sentinel. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
+
+**Text object.** A structural span chosen with `i`/`a` after `m` (word, brackets, quotes, ...). See [editing](editing.md).
+
+**Tree-sitter.** The incremental parsing library used for user-configured grammars. See [ADR-0005](adr/0005-tree-sitter-optional-via-dlopen.md).
+
+**Undo tree.** The branching history of frozen tree roots and change sets; undoing and then editing starts a new branch.
+
+**View.** A scroll viewport plus a selection set onto a buffer. Several views can show one buffer. Views are arranged in a binary split tree. See [files-and-buffers](files-and-buffers.md).
+
+**Width mode.** How the terminal's display width of emoji and ZWJ sequences is treated (`unicode` or `legacy`), probed at startup and settable with `set width_mode`. See [troubleshooting](troubleshooting.md).
+
+**`<XX>` raw byte.** How an invalid UTF-8 byte is shown: four cells wide, one byte in the buffer, written back unchanged on save.
+
+**Workspace.** The process-wide session: open buffers, the split tree of views, and settings.

@@ -1,0 +1,127 @@
+# Testing
+
+How Novus is tested and how to run the tests. For the rules a new test must follow, see [CONTRIBUTING.md](../CONTRIBUTING.md) ("Running the tests"). For the testing conventions in the coding guide, see DEVELOPMENT.md.
+
+## Strategy
+
+| Layer | What it checks | Where |
+| :--- | :--- | :--- |
+| Unit tests | Deterministic behaviour of one subsystem | `tests/unit/test_*.c` |
+| Randomized fuzzers | Seeded property tests that compare an implementation with a simple reference (for example the piece table with a flat byte array) | `tests/fuzz/fuzz_*.c` |
+| Scripted-server tests | The LSP client against a fake language server | `tests/unit/test_lsp*.c` with `tests/fixtures/fake_lsp.c` |
+| Fixtures | Helpers built only for tests, such as the `abi_fixture` and JSON grammar shared modules | `tests/fixtures/` |
+| Build matrix (CI) | Sanitizers, two compilers, release mode, and every optional feature switched off | `.github/workflows/ci.yml` |
+
+The design reasoning behind property-testing against a flat reference is in the milestone descriptions of DESIGN.md.
+
+## The unit harness
+
+Each unit test is its own executable declared in `meson.build`. There is no external test framework: `tests/unit/test_harness.h` provides
+
+- `TEST_ASSERT(cond)`, which prints `FAIL file:line: expr` and aborts;
+- `TestCase` (a name and a `void (*)(void)` function) and `test_run_all(cases, count)`, which runs each case, prints `PASS <name>`, and ends with `Ran N tests successfully.`;
+- `test_fmt`, a bounds-checked `snprintf` wrapper.
+
+Per-subsystem helper headers sit next to it (`editor_test_util.h`, `grammar_test_util.h`, `lex_test_util.h`, `regex_test_util.h`, `selection_test_util.h`, `syntax_test_util.h`). A test is a plain `main` that builds a `TestCase` array and calls `test_run_all`. A failing assertion aborts the process, so under a sanitizer build the failure and any sanitizer report appear together.
+
+To add a test, create `tests/unit/test_<name>.c`, then add an `executable(...)` and a `test(...)` entry in `meson.build` next to its neighbours. Heavy tests carry an explicit `timeout:` on the `test(...)` line.
+
+## Fuzzers
+
+The fuzzers are ordinary Meson tests, not libFuzzer targets. They run a fixed number of cases from seeds that are constants in the source (for example `FUZZ_SEEDS` and `FUZZ_CASES_PER_SEED`), so a run is reproducible and a failure reproduces on the next run.
+
+| Test name | Source | Subject |
+| :--- | :--- | :--- |
+| `fuzz_buffer` | `tests/fuzz/fuzz_buffer.c` | Piece tree, undo and change sets against a flat buffer |
+| `fuzz_selection` | `tests/fuzz/fuzz_selection.c` | Selection normalization, change-set position mapping, UTF-8 decoding of garbage, and selection edits with undo |
+| `fuzz_motion` | `tests/fuzz/fuzz_motion.c` | Random motion sequences |
+| `fuzz_editor` | `tests/fuzz/fuzz_editor.c` | Editor behaviour under random input |
+| `fuzz_workspace` | `tests/fuzz/fuzz_workspace.c` | Workspace (buffers, views, splits) under random operations |
+| `fuzz_syntax` | `tests/fuzz/fuzz_syntax.c` | Syntax lexing |
+| `fuzz_regex` | `tests/fuzz/fuzz_regex.c` | Regex engine, with a reference instruction set in the test |
+| `fuzz_grammar` | `tests/fuzz/fuzz_grammar.c` | Tree-sitter grammar integration (built only when tree-sitter is enabled) |
+
+Run one:
+
+```sh
+meson test -C build fuzz_buffer --print-errorlogs
+```
+
+Each has a 300-second timeout in `meson.build`. On a slow or loaded machine, raise `--timeout-multiplier` instead of disabling the test.
+
+To reproduce a failure, rerun the same test. The seeds are constants in the fuzzer source (for example `FUZZ_SEEDS` and `FUZZ_CASES_PER_SEED`), so the failing seed and case are deterministic; change those constants locally to narrow a failure, and do not commit the change.
+
+## The fake language server fixture
+
+`tests/fixtures/fake_lsp.c` is a scripted language server. It speaks `Content-Length` framed JSON-RPC on stdio, rebuilds the document from what it receives, and can be steered by command-line options and a control file. The LSP tests (`lsp`, `lsp_features`, `languages_toml`) receive its path as an argument and start it as the server, then compare its copy of the document, its log of received messages, and the answers it was scripted to give with what the editor did.
+
+Useful options (the complete list is in the comment at the top of the file):
+
+| Option | Effect |
+| :--- | :--- |
+| `--enc=utf-8\|utf-16\|none` | Position encoding to advertise |
+| `--sync=full\|incremental\|none` | Document sync mode to advertise |
+| `--log=PATH` | Append every received body, one per line |
+| `--doc=PATH` | Rewrite the reconstructed document after every change |
+| `--ctl=PATH` | A script of commands (`diag`, `publish`, `request`, `crash`, `delay`, ...), run and deleted when it appears |
+| `--resp=DIR` | Answer a request for METHOD with the content of `DIR/METHOD` |
+| `--caps=LIST` | Features to advertise |
+
+The fixture needs yyjson, so it exists only when `-Dlsp` is enabled. It also works as a manual debugging aid: configure a language with `fake_lsp` as the server and read the `--log` file ([debugging](debugging.md)).
+
+## Running the tests
+
+```sh
+meson setup build
+meson compile -C build
+meson test -C build --print-errorlogs
+```
+
+Useful variants:
+
+| Goal | Command |
+| :--- | :--- |
+| List every test | `meson test -C build --list` |
+| Run named tests | `meson test -C build buffer piece_tree` |
+| Run in parallel | `meson test -C build --num-processes 4` |
+| Give slow machines more time | `meson test -C build --timeout-multiplier 4` |
+| See output of passing tests | `meson test -C build -v` |
+| Logs | `build/meson-logs/testlog.txt` |
+
+Tests set the terminal type through the environment in CI (`TERM=xterm-256color`). Set it yourself if a render test depends on it.
+
+## Sanitizers
+
+Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sending code changes:
+
+```sh
+CC=clang meson setup build-asan -Db_sanitize=address,undefined -Db_lundef=false
+meson test -C build-asan --print-errorlogs --timeout-multiplier 4
+```
+
+CI sets these options for the sanitizer job:
+
+```sh
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=0:strict_string_checks=1
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+```
+
+See [debugging](debugging.md) for reading sanitizer reports.
+
+## CI build matrix
+
+Defined in `.github/workflows/ci.yml`. All build jobs run `meson setup`, `meson compile`, then `meson test --print-errorlogs --num-processes 4` with a per-job `--timeout-multiplier`.
+
+| Job | Compiler | Configure arguments | Timeout multiplier |
+| :--- | :--- | :--- | :--- |
+| gcc-14 debug | GCC 14 | `--buildtype=debug` | 1 |
+| clang-20 debug | Clang 20 | `--buildtype=debug` | 1 |
+| clang-20 asan+ubsan | Clang 20 | `--buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false` | 4 |
+| gcc-14 release | GCC 14 | `--buildtype=release -Db_ndebug=true` | 1 |
+| gcc-14 minimal (no optional features) | GCC 14 | `--buildtype=debug -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled` | 1 |
+
+A separate `format` job runs `clang-format` on changed C sources.
+
+The minimal job matters because disabled features compile stub sources and swap some tests: with `-Dlsp=disabled`, `lsp_off` replaces the LSP tests; with `-Dtreesitter=disabled`, `grammar_off` replaces the grammar tests; with `-Dlanguages_toml=disabled`, `languages_toml_off` is built. All stubs and their tests must keep building ([ADR-0008](adr/0008-third-party-dependency-admission.md)). Wraps are cached in CI under `subprojects/packagecache`.
+
+The build options themselves are described in [building](building.md).
