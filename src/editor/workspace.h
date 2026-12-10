@@ -18,6 +18,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/comp_types.h"
+#include "editor/gitsigns.h"
 #include "editor/grammar_install.h"
 #include "editor/jump.h"
 #include "editor/keymap.h"
@@ -135,7 +136,9 @@ static inline bool split_id_is_null(SplitId id) {
  * expandtab for this buffer. pairs is its language's auto-pair list (see LangPairs) and words the
  * index of its words that completion draws on. git is the repository HEAD read for the statusline;
  * it is stale (git_fresh false) after the buffer gained focus, was saved or reloaded, and the
- * renderer reads it again then.
+ * renderer reads it again then. the diff signs hold the changed regions found by the last git diff
+ * of the file, drawn in the gutter. they are refreshed in the background whenever the head above
+ * goes stale.
  */
 typedef struct {
     Buffer buf;
@@ -148,6 +151,7 @@ typedef struct {
     WordIndex words;
     GitHead git;
     bool git_fresh;
+    GitSignSlot signs;
     bool syntax_overridden;
     bool group_open;
 } BufferSlot;
@@ -506,6 +510,7 @@ typedef struct Workspace {
     Theme theme;
     GrammarRegistry grammars;
     GrammarInstall ginst;
+    GitSigns gsigns;
     Lsp lsp;
     LspUi lspui;
     CompState comp;

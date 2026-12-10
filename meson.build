@@ -193,6 +193,7 @@ novus_core = static_library(
         'src/editor/grammar_cmd.c',
         'src/editor/grammar_install.c',
         'src/editor/lsp_cmd.c',
+        'src/editor/gitsigns.c',
         'src/editor/jump.c',
         'src/editor/textedit.c',
         'src/editor/comp_types.c',
