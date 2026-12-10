@@ -62,7 +62,7 @@ Hover text is rendered from the server's markdown instead of being flattened to 
 - `#` headings in bold and underlined;
 - `-`, `*` and `+` bullet lists (shown as `•`) and numbered lists, with wrapped lines aligned under the text.
 
-Prose is wrapped at 78 columns. Other markdown (links, tables, block quotes, HTML) is shown as written, and unbalanced markers stay literal. Legacy `MarkedString` entries and `plaintext` content are accepted too; plain text is not interpreted. Output is capped at 400 lines and 16 KiB, and the popup still scrolls 12 rows at a time. Completion and signature documentation are not formatted yet.
+Prose is wrapped at 78 columns. Other markdown (links, tables, block quotes, HTML) is shown as written, and unbalanced markers stay literal. Legacy `MarkedString` entries and `plaintext` content are accepted too; plain text is not interpreted. Wrapping keeps grapheme clusters whole and counts wide characters as two columns. Fences follow CommonMark: a backtick fence cannot have a backtick in its info string, and a closing fence may have up to three spaces of indent and trailing blanks. Tabs are shown as spaces. Output is capped at 400 lines and 16 KiB, separators included; when anything is cut the hover ends with a `[truncated]` line. The popup still scrolls 12 rows at a time. Completion and signature documentation are not formatted yet.
 
 ## Diagnostics display
 
