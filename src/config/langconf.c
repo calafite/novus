@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-10
+ */
+
 #include "config/langconf.h"
 
 #include "core/mem.h"
@@ -197,8 +203,8 @@ static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_
 }
 
 /*
- * Stores one issue: its text goes to the pool, its record to the issue array and its rendered
- * line to the text cache. A failure part way leaves the pool and text cache as they were.
+ * stores one issue: its text goes to the pool, its record to the issue array and its rendered
+ * line to the text cache. a failure part way leaves the pool and text cache as they were.
  */
 [[nodiscard]] ExecStatus langconf_add_issue(
     LangConf* conf,
