@@ -9,6 +9,7 @@
 void lsp_ui_init(LspUi* ui) {
     *ui = (LspUi){ 0 };
     heap_buf_init(&ui->hover.text);
+    heap_buf_init(&ui->hover.styles);
     heap_buf_init(&ui->sig.text);
     heap_buf_init(&ui->actions.json);
     heap_buf_init(&ui->actions.spans);
@@ -16,6 +17,7 @@ void lsp_ui_init(LspUi* ui) {
 
 void lsp_ui_destroy(LspUi* ui) {
     heap_buf_destroy(&ui->hover.text);
+    heap_buf_destroy(&ui->hover.styles);
     heap_buf_destroy(&ui->sig.text);
     heap_buf_destroy(&ui->actions.json);
     heap_buf_destroy(&ui->actions.spans);
@@ -25,6 +27,7 @@ void lsp_ui_close_hover(LspUi* ui) {
     ui->hover.open = false;
     ui->hover.scroll = 0;
     ui->hover.text.len = 0;
+    ui->hover.styles.len = 0;
 }
 
 void lsp_ui_close_signature(LspUi* ui) {

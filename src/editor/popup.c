@@ -11,6 +11,7 @@
 #include "editor/keymap.h"
 #include "editor/registers.h"
 #include "editor/workspace.h"
+#include "lsp/markup.h"
 #include "lsp/ui.h"
 #include "term/grid.h"
 #include "term/input.h"
@@ -24,7 +25,7 @@
 #include <stdint.h>
 
 constexpr uint32_t HOVER_ROWS_MAX = 12;
-constexpr uint32_t HOVER_COLS_MAX = 80;
+constexpr uint32_t HOVER_COLS_MAX = LSP_HOVER_WRAP_COLS + 2U;
 constexpr uint32_t COMP_COLS_MAX = 60;
 constexpr uint32_t COMP_LABEL_COLS_MAX = 36;
 constexpr uint32_t PROMPT_POPUP_COLS_MIN = 16;
@@ -224,9 +225,69 @@ static uint16_t place_col(const CellGrid* grid, uint16_t want, uint32_t width) {
     return grid->cols > width ? u16_from_u32((uint32_t)grid->cols - width) : 0U;
 }
 
+/* Cell colour and attributes for the markup style bits of one hover run. */
+static void hover_look(
+    const Workspace* ws,
+    const Pen* pen,
+    uint8_t style,
+    CellColor* fg,
+    uint8_t* attrs
+) {
+    *fg = pen->fg;
+    *attrs = 0;
+    if ((style & MARKUP_BOLD) != 0) {
+        *attrs |= CELL_ATTR_BOLD;
+    }
+    if ((style & MARKUP_ITALIC) != 0) {
+        *attrs |= CELL_ATTR_ITALIC;
+    }
+    if ((style & MARKUP_HEADING) != 0) {
+        *attrs |= CELL_ATTR_BOLD | CELL_ATTR_UNDERLINE;
+    }
+    if ((style & MARKUP_CODE) != 0) {
+        *fg = ws->theme.picker_match_fg;
+    }
+}
+
+/*
+ * Draws one hover line, split into runs of equal style, clipped to max_cols columns. styles holds
+ * one style byte for each byte of text.
+ */
+static ExecStatus put_styled(
+    const Workspace* ws,
+    const Pen* pen,
+    uint16_t row,
+    uint16_t col,
+    uint32_t max_cols,
+    ByteSlice text,
+    ByteSlice styles
+) {
+    assert(text.len == styles.len);
+    ExecStatus st = STATUS_OK;
+    uint32_t used = 0;
+    uint64_t start = 0;
+    while (st == STATUS_OK && start < text.len && used < max_cols) {
+        uint64_t end = start + 1U;
+        while (end < text.len && styles.ptr[end] == styles.ptr[start]) {
+            end += 1U;
+        }
+        CellColor fg = pen->fg;
+        uint8_t attrs = 0;
+        hover_look(ws, pen, styles.ptr[start], &fg, &attrs);
+        used += put_text(
+            pen, row, u16_from_u32((uint32_t)col + used), max_cols - used,
+            slice_sub(text, start, end), fg, attrs, &st
+        );
+        start = end;
+    }
+    return st;
+}
+
 static ExecStatus render_hover(const Workspace* ws, const Pen* pen, RenderCursor cursor) {
     const LspHover* hover = &ws->lspui.hover;
     ByteSlice text = slice_from_parts(hover->text.data, hover->text.len);
+    ByteSlice styles = slice_from_parts(hover->styles.data, hover->styles.len);
+    assert(text.len == styles.len);
     uint32_t lines = line_count(&hover->text);
     uint32_t rows = min_u32(lines, HOVER_ROWS_MAX);
     uint32_t width = 0;
@@ -259,9 +320,9 @@ static ExecStatus render_hover(const Workspace* ws, const Pen* pen, RenderCursor
             uint16_t row = u16_from_u32((uint32_t)top + (line_no - hover->scroll));
             st = fill_row(pen, row, left, width);
             if (st == STATUS_OK) {
-                (void)put_text(
-                    pen, row, u16_from_u32((uint32_t)left + 1U), width - 2U,
-                    slice_sub(text, pos, end), pen->fg, 0, &st
+                st = put_styled(
+                    ws, pen, row, u16_from_u32((uint32_t)left + 1U), width - 2U,
+                    slice_sub(text, pos, end), slice_sub(styles, pos, end)
                 );
             }
         }

@@ -14,6 +14,7 @@
 #include "lsp/host.h"
 #include "lsp/json.h"
 #include "lsp/lsp.h"
+#include "lsp/markup.h"
 #include "lsp/mirror.h"
 #include "lsp/request.h"
 #include "lsp/server.h"
@@ -24,7 +25,7 @@
 #include <stdint.h>
 #include <yyjson.h>
 
-constexpr uint32_t HOVER_TAB_COLUMNS = 4;
+constexpr uint32_t HOVER_ARENA_BYTES = 1U << 16;
 
 ByteSlice lfeat_lang(const Workspace* ws, uint32_t srv_idx) {
     const LspConfig* cfg = &ws->lsp.configs[ws->lsp.servers[srv_idx].config];
@@ -318,67 +319,113 @@ void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
     }
 }
 
-static ExecStatus append_char(HeapBuf* out, uint8_t ch) {
-    return heap_buf_append(out, &ch, 1);
+/* Appends bytes and their style bytes to the hover. text and styles must have len bytes. */
+static ExecStatus hover_push(
+    LspHover* hover,
+    const uint8_t* text,
+    const uint8_t* styles,
+    uint64_t len
+) {
+    ExecStatus st = heap_buf_append(&hover->text, text, len);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return heap_buf_append(&hover->styles, styles, len);
 }
 
-/* Appends text as plain lines: CRLF folded, tabs expanded, markdown fence lines dropped. */
-static ExecStatus append_plain(HeapBuf* out, ByteSlice text) {
-    uint64_t pos = 0;
+/*
+ * Appends the lines of doc to the hover, joined by newlines. Content that follows earlier
+ * content is set apart from it by one blank line.
+ */
+static ExecStatus append_doc(LspHover* hover, const MarkupDoc* doc) {
+    static const uint8_t NEWLINES[] = { '\n', '\n' };
+    static const uint8_t PLAIN[] = { 0, 0 };
     ExecStatus st = STATUS_OK;
-    while (st == STATUS_OK && pos < text.len && out->len < LSP_HOVER_MAX_BYTES) {
-        uint64_t eol = text.len;
-        (void)slice_find_byte(slice_drop(text, pos), '\n', &eol);
-        uint64_t end = eol == text.len ? text.len : pos + eol;
-        ByteSlice line = slice_sub(text, pos, end);
-        pos = end < text.len ? end + 1U : text.len;
-        if (line.len > 0 && line.ptr[line.len - 1U] == '\r') {
-            line = slice_take(line, line.len - 1U);
-        }
-        if (slice_starts_with(line, slice_from_cstr("```"))) {
-            continue;
-        }
-        for (uint64_t i = 0; st == STATUS_OK && i < line.len; i += 1U) {
-            if (line.ptr[i] == '\t') {
-                for (uint32_t k = 0; st == STATUS_OK && k < HOVER_TAB_COLUMNS; k += 1U) {
-                    st = append_char(out, ' ');
-                }
-            } else {
-                st = append_char(out, line.ptr[i]);
-            }
+    for (uint32_t i = 0; st == STATUS_OK && i < doc->count; i += 1U) {
+        const MarkupLine* line = &doc->lines[i];
+        if (hover->text.len > 0) {
+            st = hover_push(hover, NEWLINES, PLAIN, i == 0 ? 2U : 1U);
         }
         if (st == STATUS_OK) {
-            st = append_char(out, '\n');
+            st = hover_push(hover, line->text.ptr, line->styles.ptr, line->text.len);
         }
     }
     return st;
 }
 
-static ExecStatus append_content(HeapBuf* out, yyjson_val* val) {
-    if (yyjson_is_str(val)) {
-        return append_plain(out, lsp_json_slice(val));
+/* Renders one markdown or plain text value and appends it to the hover. */
+static ExecStatus append_markup(Arena* arena, LspHover* hover, ByteSlice text, bool literal) {
+    if (hover->text.len >= LSP_HOVER_MAX_BYTES) {
+        return STATUS_OK;
     }
-    if (yyjson_is_obj(val)) {
-        return append_plain(out, lsp_json_slice(lsp_json_get(val, "value")));
+    ArenaMark mark = arena_mark(arena);
+    MarkupOptions options = {
+        .width = LSP_HOVER_WRAP_COLS,
+        .max_lines = LSP_HOVER_MAX_LINES,
+        .max_bytes = LSP_HOVER_MAX_BYTES - (uint32_t)hover->text.len,
+        .literal = literal,
+    };
+    MarkupDoc doc = { 0 };
+    ExecStatus st = markup_render(arena, text, options, &doc);
+    if (st == STATUS_OK) {
+        st = append_doc(hover, &doc);
     }
-    return STATUS_OK;
+    arena_rewind(arena, mark);
+    return st;
 }
 
-static ExecStatus build_hover_text(yyjson_val* contents, HeapBuf* out) {
-    if (!yyjson_is_arr(contents)) {
-        return append_content(out, contents);
+/* Renders a legacy MarkedString code value by putting it in a fence that it cannot close. */
+static ExecStatus append_code(Arena* arena, LspHover* hover, ByteSlice code) {
+    static const uint8_t FENCE[] = "~~~~~~~~~~\n";
+    constexpr uint64_t FENCE_LEN = sizeof(FENCE) - 1U;
+    ArenaMark mark = arena_mark(arena);
+    void* mem = nullptr;
+    ExecStatus st = arena_alloc(arena, code.len + 2U * FENCE_LEN + 1U, 1, &mem);
+    if (st != STATUS_OK) {
+        return st;
     }
-    yyjson_arr_iter iter = yyjson_arr_iter_with(contents);
-    yyjson_val* item = nullptr;
-    ExecStatus st = STATUS_OK;
-    while (st == STATUS_OK && (item = yyjson_arr_iter_next(&iter)) != nullptr) {
-        if (out->len > 0) {
-            st = append_char(out, '\n');
-        }
-        if (st == STATUS_OK) {
-            st = append_content(out, item);
-        }
+    uint8_t* out = mem;
+    core_memcpy(out, FENCE, FENCE_LEN);
+    core_memcpy(out + FENCE_LEN, code.ptr, code.len);
+    out[FENCE_LEN + code.len] = '\n';
+    core_memcpy(out + FENCE_LEN + code.len + 1U, FENCE, FENCE_LEN);
+    st = append_markup(arena, hover, slice_from_parts(out, code.len + 2U * FENCE_LEN + 1U), false);
+    arena_rewind(arena, mark);
+    return st;
+}
+
+static ExecStatus append_content(Arena* arena, LspHover* hover, yyjson_val* val) {
+    if (yyjson_is_str(val)) {
+        return append_markup(arena, hover, lsp_json_slice(val), false);
     }
+    if (!yyjson_is_obj(val)) {
+        return STATUS_OK;
+    }
+    ByteSlice value = lsp_json_slice(lsp_json_get(val, "value"));
+    if (yyjson_is_str(lsp_json_get(val, "language"))) {
+        return append_code(arena, hover, value);
+    }
+    ByteSlice kind = lsp_json_slice(lsp_json_get(val, "kind"));
+    return append_markup(arena, hover, value, slice_eq(kind, slice_from_cstr("plaintext")));
+}
+
+/* Builds the styled hover lines from the contents field of a hover result. */
+static ExecStatus build_hover(yyjson_val* contents, LspHover* hover) {
+    Arena arena = { 0 };
+    ExecStatus st = arena_init(&arena, HOVER_ARENA_BYTES);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (yyjson_is_arr(contents)) {
+        yyjson_arr_iter iter = yyjson_arr_iter_with(contents);
+        yyjson_val* item = nullptr;
+        while (st == STATUS_OK && (item = yyjson_arr_iter_next(&iter)) != nullptr) {
+            st = append_content(&arena, hover, item);
+        }
+    } else {
+        st = append_content(&arena, hover, contents);
+    }
+    arena_destroy(&arena);
     return st;
 }
 
@@ -393,9 +440,11 @@ void lfeat_on_hover(
     }
     LspHover* hover = &ws->lspui.hover;
     hover->text.len = 0;
-    ExecStatus st = build_hover_text(lsp_json_get(result, "contents"), &hover->text);
+    hover->styles.len = 0;
+    ExecStatus st = build_hover(lsp_json_get(result, "contents"), hover);
     while (hover->text.len > 0 && hover->text.data[hover->text.len - 1U] == '\n') {
         hover->text.len -= 1U;
+        hover->styles.len -= 1U;
     }
     if (st != STATUS_OK) {
         lsp_ui_close_hover(&ws->lspui);

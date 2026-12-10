@@ -8,6 +8,8 @@
 #include <stdint.h>
 
 constexpr uint32_t LSP_HOVER_MAX_BYTES = 16384;
+constexpr uint32_t LSP_HOVER_MAX_LINES = 400;
+constexpr uint32_t LSP_HOVER_WRAP_COLS = 78;
 constexpr uint32_t LSP_SIGNATURE_MAX_BYTES = 512;
 constexpr uint32_t LSP_NAV_MAX_TARGETS = 1000;
 constexpr uint32_t LSP_EDITS_MAX = 100000;
@@ -26,6 +28,7 @@ typedef struct {
 
 typedef struct {
     HeapBuf text;
+    HeapBuf styles;
     uint32_t scroll;
     bool open;
 } LspHover;
