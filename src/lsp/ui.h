@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-10
+ */
+
 #pragma once
 
 #include "core/mem.h"
@@ -40,7 +46,7 @@ typedef struct {
     bool open;
 } LspSignature;
 
-/* The code actions of the last request, each kept as serialized JSON. */
+/* the code actions of the last request, each kept as serialized JSON. */
 typedef struct {
     HeapBuf json;
     HeapBuf spans;
