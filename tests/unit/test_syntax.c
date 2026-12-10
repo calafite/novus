@@ -113,7 +113,8 @@ static void test_lexer_detection_and_names(void) {
     TEST_ASSERT(lexer_detect(slice_from_cstr("x.hpp"), slice_empty()) == LEXER_C);
     TEST_ASSERT(lexer_detect(slice_from_cstr("x.hh"), slice_empty()) == LEXER_C);
     TEST_ASSERT(lexer_detect(slice_from_cstr("x.txt"), slice_empty()) == LEXER_PLAIN);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("Makefile"), slice_empty()) == LEXER_PLAIN);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("Makefile"), slice_empty()) == LEXER_MAKEFILE);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("LICENSE"), slice_empty()) == LEXER_PLAIN);
     TEST_ASSERT(lexer_detect(slice_from_cstr(".c"), slice_empty()) == LEXER_PLAIN);
     TEST_ASSERT(lexer_detect(slice_from_cstr("dir.c/readme"), slice_empty()) == LEXER_PLAIN);
     TEST_ASSERT(lexer_detect(slice_empty(), slice_empty()) == LEXER_PLAIN);

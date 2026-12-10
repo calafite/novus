@@ -412,6 +412,46 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
     (void)rmdir(dir);
 }
 
+/*
+ * a language that only the generic lexer covers keeps its lexer until a grammar for it is
+ * loaded. the grammar then wins, and the lexer returns once the grammar no longer claims the
+ * file. the same holds for a forced syntax name, so the generic lexer never outranks a grammar.
+ */
+static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
+    Fx fx = { 0 };
+    fx_init(&fx, "");
+    char path[96];
+    (void)snprintf(path, sizeof(path), "/tmp/novus-grammar-generic-%d.py", (int)getpid());
+    FILE* f = fopen(path, "wb");
+    TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
+
+    BufferId id = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+
+    TEST_ASSERT(run_line(&fx, "language json ext py") == STATUS_OK);
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
+    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
+
+    TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
+    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+
+    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
+    TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
+    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(run_line(&fx, "set syntax python") == STATUS_OK);
+    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+
+    fx_destroy(&fx);
+    (void)remove(path);
+}
+
 static void test_directive_errors(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
@@ -615,7 +655,7 @@ static void test_completion_lists_user_languages(const GrammarArgs* args) {
     TEST_ASSERT(prompt_is(&fx, "set syntax jsonalt"));
     keys(&fx, "<Esc>");
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
-    keys(&fx, ":set syntax j<Tab>");
+    keys(&fx, ":set syntax js<Tab>");
     bool first_is_json = prompt_is(&fx, "set syntax json");
     TEST_ASSERT(first_is_json || prompt_is(&fx, "set syntax jsonalt"));
     keys(&fx, "<Tab>");
@@ -670,6 +710,7 @@ static const GrammarCase CASES[] = {
     { "undo_chain_in_one_step_list", test_undo_chain_in_one_step_list },
     { "desync_drops_tree_and_recovers", test_desync_drops_tree_and_recovers },
     { "registry_detection_precedence", test_registry_detection_precedence },
+    { "generic_lexer_yields_to_grammar", test_generic_lexer_yields_to_grammar },
     { "directive_errors", test_directive_errors },
     { "query_errors_and_ignored_predicates", test_query_errors_and_ignored_predicates },
     { "rendering_colors_and_stale_tree", test_rendering_colors_and_stale_tree },

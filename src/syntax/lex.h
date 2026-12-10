@@ -29,9 +29,18 @@ typedef enum : uint8_t {
     LEXER_DIFF,
     LEXER_JSON,
     LEXER_TOML,
+    LEXER_PYTHON,
+    LEXER_RUST,
+    LEXER_GO,
+    LEXER_JAVASCRIPT,
+    LEXER_TYPESCRIPT,
+    LEXER_YAML,
+    LEXER_LUA,
+    LEXER_MAKEFILE,
+    LEXER_SQL,
 } LexerKind;
 
-constexpr uint8_t LEXER_KIND_LAST = LEXER_TOML;
+constexpr uint8_t LEXER_KIND_LAST = LEXER_SQL;
 
 /* each kind maps to one palette slot of the theme. */
 typedef enum : uint8_t {

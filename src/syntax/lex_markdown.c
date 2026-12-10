@@ -11,6 +11,7 @@
 #include "syntax/lex.h"
 #include "syntax/lex_c.h"
 #include "syntax/lex_diff.h"
+#include "syntax/lex_generic.h"
 #include "syntax/lex_json.h"
 #include "syntax/lex_shell.h"
 #include "syntax/lex_toml.h"
@@ -116,6 +117,16 @@ static ExecStatus lex_embedded(
         return lex_json_line(table, in, line, out);
     case LEXER_TOML:
         return lex_toml_line(table, in, line, out);
+    case LEXER_PYTHON:
+    case LEXER_RUST:
+    case LEXER_GO:
+    case LEXER_JAVASCRIPT:
+    case LEXER_TYPESCRIPT:
+    case LEXER_YAML:
+    case LEXER_LUA:
+    case LEXER_MAKEFILE:
+    case LEXER_SQL:
+        return lex_generic_line(kind, table, in, line, out);
     }
     return STATUS_OK;
 }

@@ -23,10 +23,12 @@
 #include <stdio.h>
 #include <string.h>
 
-constexpr uint32_t ALL_KIND_COUNT = 7;
+constexpr uint32_t ALL_KIND_COUNT = 16;
 
 static const LexerKind ALL_KINDS[ALL_KIND_COUNT] = {
-    LEXER_PLAIN, LEXER_C, LEXER_SHELL, LEXER_MARKDOWN, LEXER_DIFF, LEXER_JSON, LEXER_TOML,
+    LEXER_PLAIN, LEXER_C,      LEXER_SHELL,    LEXER_MARKDOWN, LEXER_DIFF,       LEXER_JSON,
+    LEXER_TOML,  LEXER_PYTHON, LEXER_RUST,     LEXER_GO,       LEXER_JAVASCRIPT, LEXER_TYPESCRIPT,
+    LEXER_YAML,  LEXER_LUA,    LEXER_MAKEFILE, LEXER_SQL,
 };
 
 static bool state_is(const LexFx* fx, const char* bytes, uint64_t len) {
@@ -645,8 +647,8 @@ static void test_detection_by_extension_name_and_shebang(void) {
     expect_detect("run", "#!/usr/bin/env bash", LEXER_SHELL);
     expect_detect("run", "#!/usr/bin/env -S zsh -f", LEXER_SHELL);
     expect_detect("run", "#! /bin/dash\r", LEXER_SHELL);
-    expect_detect("run", "#!/usr/bin/python3", LEXER_PLAIN);
-    expect_detect("run", "#!/usr/bin/env python", LEXER_PLAIN);
+    expect_detect("run", "#!/usr/bin/python3", LEXER_PYTHON);
+    expect_detect("run", "#!/usr/bin/env python", LEXER_PYTHON);
     expect_detect("run", "#!/bin/shell-not", LEXER_PLAIN);
     expect_detect("run", "echo hi", LEXER_PLAIN);
     expect_detect("", "#!/bin/sh", LEXER_SHELL);
@@ -689,7 +691,7 @@ static void test_open_and_set_syntax_use_the_shebang(void) {
     TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(sh_path), &sh_id) == STATUS_OK);
     TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, sh_id)->syntax.kind == LEXER_SHELL);
-    TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_PYTHON);
     ByteSlice md_path = slice_from_cstr("/tmp/novus-lexers-4343-x.md");
     TEST_ASSERT(ws_save_buffer(&fx.ws, py_id, &fx.frame, md_path, true) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_MARKDOWN);
@@ -998,6 +1000,475 @@ static void test_engine_state_table_stays_small_for_repeated_states(void) {
     syn_fx_destroy(&fx);
 }
 
+static void test_generic_python(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_PYTHON);
+    EXPECT_LINE(&fx, "def foo(x): return x + 1  # hi", "K0-3 F4-7 K12-18 N23-24 C26-30");
+    EXPECT_LINE(
+        &fx, "x = None if isinstance(y, int) else True", "X4-8 K9-11 F12-22 T26-29 K31-35 X36-40"
+    );
+    EXPECT_LINE(&fx, "class Foo(Base): MAX_N = 3", "K0-5 T6-9 T10-14 X17-22 N25-26");
+    EXPECT_LINE(&fx, "0xFF 1_000 3.14e-2 .5 1j", "N0-4 N5-10 N11-18 N19-21 N22-24");
+    EXPECT_LINE(&fx, "a @ b", "");
+    EXPECT_LINE(&fx, "@app.route(\"/x\")", "R0-10 S11-15");
+    EXPECT_LINE(&fx, "    @dec", "R4-8");
+    EXPECT_LINE(&fx, "s = f\"a\\\"b\" + 'c'", "S4-11 S14-17");
+    EXPECT_LINE(&fx, "r\"\\d\" b'x' rb\"y\"", "S0-5 S6-10 S11-16");
+    EXPECT_LINE(&fx, "x = 'abc", "S4-8");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_python_multiline_state(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_PYTHON);
+    EXPECT_LINE(&fx, "x = \"\"\"abc", "S4-10");
+    TEST_ASSERT(state_is(&fx, "\x03\"\x00", 3));
+    EXPECT_LINE(&fx, "middle def 1", "S0-12");
+    TEST_ASSERT(state_is(&fx, "\x03\"\x00", 3));
+    EXPECT_LINE(&fx, "", "");
+    EXPECT_LINE(&fx, "end\"\"\" + 1", "S0-6 N9-10");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "y = '''a \\''' b", "S4-15");
+    TEST_ASSERT(state_is(&fx, "\x03'\x00", 3));
+    EXPECT_LINE(&fx, "'''", "S0-3");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "s = 'abc\\", "S4-9");
+    TEST_ASSERT(state_is(&fx, "\x02'\x00", 3));
+    EXPECT_LINE(&fx, "def'", "S0-4");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_rust(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_RUST);
+    EXPECT_LINE(
+        &fx, "fn main() { let x: u32 = 0x1F; // c", "K0-2 F3-7 K12-15 T19-22 N25-29 C31-35"
+    );
+    EXPECT_LINE(&fx, "println!(\"hi {}\", x);", "F0-7 S9-16");
+    EXPECT_LINE(&fx, "a != b", "");
+    EXPECT_LINE(&fx, "#[derive(Debug, Clone)]", "R0-23");
+    EXPECT_LINE(&fx, "#![allow(dead_code)]", "R0-20");
+    EXPECT_LINE(&fx, "let c = 'a'; fn f<'a>(x: &'a str) {}", "K0-3 S8-11 K13-15 T29-32");
+    EXPECT_LINE(&fx, "let q = '\\''; let n = '\\n';", "K0-3 S8-12 K14-17 S22-26");
+    EXPECT_LINE(&fx, "b\"x\" b'y'", "S0-4 S5-9");
+    EXPECT_LINE(&fx, "Some(Vec::new())", "X0-4 T5-8 F10-13");
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_rust_multiline_state(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_RUST);
+    EXPECT_LINE(&fx, "/* a /* b */ c", "C0-14");
+    TEST_ASSERT(state_is(&fx, "\x01\x01\x00", 3));
+    EXPECT_LINE(&fx, "end */ let", "C0-6 K7-10");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "/* /*", "C0-5");
+    TEST_ASSERT(state_is(&fx, "\x01\x02\x00", 3));
+    EXPECT_LINE(&fx, "*/ still */ fn", "C0-11 K12-14");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "let s = r#\"a \"b\" c\"#;", "K0-3 S8-20");
+    EXPECT_LINE(&fx, "let s = r##\"abc", "K0-3 S8-15");
+    TEST_ASSERT(state_is(&fx, "\x06\x02\x00", 3));
+    EXPECT_LINE(&fx, "\"# still \"##;", "S0-12");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "let s = \"abc", "K0-3 S8-12");
+    TEST_ASSERT(state_is(&fx, "\x02\"\x00", 3));
+    EXPECT_LINE(&fx, "def\";", "S0-4");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_go(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_GO);
+    EXPECT_LINE(&fx, "package main // c", "K0-7 C13-17");
+    EXPECT_LINE(
+        &fx, "func (s *T) Run(n int) error { return nil }",
+        "K0-4 F12-15 T18-21 T23-28 K31-37 X38-41"
+    );
+    EXPECT_LINE(&fx, "n := len(xs) + cap(xs)", "F5-8 F15-18");
+    EXPECT_LINE(&fx, "r := '\\x41' + 'b'", "S5-11 S14-17");
+    EXPECT_LINE(&fx, "s := \"a\\\"b\"", "S5-11");
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_go_multiline_state(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_GO);
+    EXPECT_LINE(&fx, "x := `ab", "S5-8");
+    TEST_ASSERT(state_is(&fx, "\x02`\x00", 3));
+    EXPECT_LINE(&fx, "cd\\e`;", "S0-5");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "/* a /* b", "C0-9");
+    TEST_ASSERT(state_is(&fx, "\x01\x01\x00", 3));
+    EXPECT_LINE(&fx, " c */ x := 1", "C0-5 N11-12");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_javascript(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_JAVASCRIPT);
+    EXPECT_LINE(&fx, "console.log(\"hi\", 42);", "V0-7 F8-11 S12-16 N18-20");
+    EXPECT_LINE(
+        &fx, "@Component({a: 1}) class Foo extends Bar {}",
+        "R0-10 N15-16 K19-24 T25-28 K29-36 T37-40"
+    );
+    EXPECT_LINE(&fx, "const $a = null", "K0-5 X11-15");
+    EXPECT_LINE(&fx, "x = `tpl`; y = 'it\\'s' // c", "S4-9 S15-22 C23-27");
+    EXPECT_LINE(&fx, "interface Foo", "T10-13");
+    EXPECT_LINE(&fx, "let n: number", "K0-3");
+    EXPECT_LINE(&fx, "x = `abc", "S4-8");
+    TEST_ASSERT(state_is(&fx, "\x02`\x00", 3));
+    EXPECT_LINE(&fx, "${a} `;", "S0-6");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "/* open", "C0-7");
+    EXPECT_LINE(&fx, "* mid", "C0-5");
+    EXPECT_LINE(&fx, "*/ return", "C0-2 K3-9");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_typescript(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_TYPESCRIPT);
+    EXPECT_LINE(
+        &fx, "interface Foo { x: number; readonly y?: string }", "K0-9 T10-13 T19-25 K27-35 T40-46"
+    );
+    EXPECT_LINE(&fx, "export type A = unknown // c", "K0-6 K7-11 T12-13 T16-23 C24-28");
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_yaml(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_YAML);
+    EXPECT_LINE(&fx, "---", "O0-3");
+    EXPECT_LINE(&fx, "name: value # c", "R0-4 O4-5 C12-15");
+    EXPECT_LINE(&fx, "- item: true", "O0-1 R2-6 O6-7 X8-12");
+    EXPECT_LINE(&fx, "url: http://x.com/#frag", "R0-3 O3-4");
+    EXPECT_LINE(&fx, "key: \"a b\"", "R0-3 O3-4 S5-10");
+    EXPECT_LINE(&fx, "key: 'it''s'", "R0-3 O3-4 S5-12");
+    EXPECT_LINE(&fx, "msg: don't stop", "R0-3 O3-4");
+    EXPECT_LINE(&fx, "port: 8080", "R0-4 O4-5 N6-10");
+    EXPECT_LINE(&fx, "\"a b\": 1", "R0-5 O5-6 N7-8");
+    EXPECT_LINE(&fx, "a: &anc 1", "R0-1 O1-2 V3-7 N8-9");
+    EXPECT_LINE(&fx, "b: *anc", "R0-1 O1-2 V3-7");
+    EXPECT_LINE(&fx, "c: !!str 5", "R0-1 O1-2 T3-8 N9-10");
+    EXPECT_LINE(&fx, "list: [a, \"b\", 3]", "R0-4 O4-5 S10-13 N15-16");
+    EXPECT_LINE(&fx, "# hi", "C0-4");
+    EXPECT_LINE(&fx, "  # hi", "C2-6");
+    EXPECT_LINE(&fx, "no-op: false", "R0-5 O5-6 X7-12");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_yaml_block_scalars_and_strings(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_YAML);
+    EXPECT_LINE(&fx, "desc: |", "R0-4 O4-5 O6-7");
+    TEST_ASSERT(state_is(&fx, "\x07\x00\x00", 3));
+    EXPECT_LINE(&fx, "  hello: world", "S2-14");
+    EXPECT_LINE(&fx, "", "");
+    EXPECT_LINE(&fx, "    more # not a comment", "S4-24");
+    TEST_ASSERT(state_is(&fx, "\x07\x00\x00", 3));
+    EXPECT_LINE(&fx, "other: 1", "R0-5 O5-6 N7-8");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "- k: >-", "O0-1 R2-3 O3-4 O5-7");
+    TEST_ASSERT(state_is(&fx, "\x07\x02\x00", 3));
+    EXPECT_LINE(&fx, "    text", "S4-8");
+    EXPECT_LINE(&fx, "  next: 2", "R2-6 O6-7 N8-9");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "- |", "O0-1 O2-3");
+    EXPECT_LINE(&fx, "  text", "S2-6");
+    EXPECT_LINE(&fx, "- b", "O0-1");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "q: \"open", "R0-1 O1-2 S3-8");
+    TEST_ASSERT(state_is(&fx, "\x02\"\x00", 3));
+    EXPECT_LINE(&fx, "close\" # c", "S0-6 C7-10");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_lua(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_LUA);
+    EXPECT_LINE(
+        &fx, "local function f(a) return a end -- c", "K0-5 K6-14 F15-16 K20-26 K29-32 C33-37"
+    );
+    EXPECT_LINE(&fx, "print(\"a\\\"b\", 0x10, nil)", "F0-5 S6-12 N14-18 X20-23");
+    EXPECT_LINE(&fx, "a[1] = t[i]", "N2-3");
+    EXPECT_LINE(&fx, "--[ not long", "C0-12");
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_lua_long_brackets(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_LUA);
+    EXPECT_LINE(&fx, "--[[ a", "C0-6");
+    TEST_ASSERT(state_is(&fx, "\x04\x00\x00", 3));
+    EXPECT_LINE(&fx, "b ]] x = 1", "C0-4 N9-10");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "--[==[ x", "C0-8");
+    TEST_ASSERT(state_is(&fx, "\x04\x02\x00", 3));
+    EXPECT_LINE(&fx, "]] still", "C0-8");
+    TEST_ASSERT(state_is(&fx, "\x04\x02\x00", 3));
+    EXPECT_LINE(&fx, "]==] done", "C0-4");
+    TEST_ASSERT(state_is_default(&fx));
+    EXPECT_LINE(&fx, "local s = [[a", "K0-5 S10-13");
+    TEST_ASSERT(state_is(&fx, "\x05\x00\x00", 3));
+    EXPECT_LINE(&fx, "b]] .. \"x\"", "S0-3 S7-10");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_makefile(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_MAKEFILE);
+    EXPECT_LINE(&fx, "CC := gcc", "V0-2 O3-5");
+    EXPECT_LINE(&fx, "CFLAGS += -O2 -Wall", "V0-6 O7-9");
+    EXPECT_LINE(&fx, "A = $(B) x", "V0-1 O2-3 V4-8");
+    EXPECT_LINE(&fx, "all: build test # c", "F0-3 O3-4 C16-19");
+    EXPECT_LINE(&fx, "$(OBJ): %.o: %.c", "V0-6 O6-7");
+    EXPECT_LINE(&fx, ".PHONY: all clean", "F0-6 O6-7");
+    EXPECT_LINE(&fx, "\t$(CC) -o $@ $<", "V1-6 V10-12 V13-15");
+    EXPECT_LINE(&fx, "\t# x", "C1-4");
+    EXPECT_LINE(&fx, "\tinclude x", "");
+    EXPECT_LINE(&fx, "ifeq ($(X),y)", "K0-4 V6-10");
+    EXPECT_LINE(&fx, "include foo.mk", "K0-7");
+    EXPECT_LINE(&fx, "-include foo.mk", "K1-8");
+    EXPECT_LINE(&fx, "define VAR", "K0-6");
+    EXPECT_LINE(&fx, "# comment", "C0-9");
+    EXPECT_LINE(&fx, "echo hi", "");
+    EXPECT_LINE(&fx, "x = 1 # include", "V0-1 O2-3 C6-15");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_sql(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_SQL);
+    EXPECT_LINE(
+        &fx, "SELECT name, COUNT(*) FROM t WHERE id = 10 -- c",
+        "K0-6 F13-18 K22-26 K29-34 N40-42 C43-47"
+    );
+    EXPECT_LINE(&fx, "select 'a''b' from x", "K0-6 S7-13 K14-18");
+    EXPECT_LINE(&fx, "Select NULL, varchar", "K0-6 X7-11 T13-20");
+    EXPECT_LINE(&fx, "/* c */ select \"my col\"", "C0-7 K8-14 S15-23");
+    EXPECT_LINE(&fx, "insert into t values ('abc", "K0-6 K7-11 K14-20 S22-26");
+    TEST_ASSERT(state_is(&fx, "\x02'\x00", 3));
+    EXPECT_LINE(&fx, "tail', 1)", "S0-5 N7-8");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_markdown_fence_uses_generic_lexers(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_MARKDOWN);
+    EXPECT_LINE(&fx, "```python", "O0-3 X3-9");
+    EXPECT_LINE(&fx, "def f(): pass", "K0-3 F4-5 K9-13");
+    EXPECT_LINE(&fx, "x = \"\"\"doc", "S4-10");
+    EXPECT_LINE(&fx, "still doc", "S0-9");
+    EXPECT_LINE(&fx, "\"\"\"", "S0-3");
+    EXPECT_LINE(&fx, "```", "O0-3");
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+/* a record that belongs to another language, or is malformed, decodes to plain text. */
+static void expect_foreign_record(
+    LexerKind kind,
+    const uint8_t* rec,
+    const char* text,
+    const char* want
+) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, kind);
+    TEST_ASSERT(state_table_intern(&fx.table, slice_from_parts(rec, 3), &fx.state) == STATUS_OK);
+    EXPECT_LINE(&fx, text, want);
+    TEST_ASSERT(state_is_default(&fx));
+    lexfx_destroy(&fx);
+}
+
+static void test_generic_foreign_state_records_decode_to_plain(void) {
+    const uint8_t triple[3] = { 3, '"', 0 };
+    const uint8_t quote_x[3] = { 2, 'x', 0 };
+    const uint8_t block_zero[3] = { 1, 0, 0 };
+    const uint8_t block_deep[3] = { 1, 2, 0 };
+    const uint8_t long_comment[3] = { 4, 0, 0 };
+    const uint8_t raw[3] = { 6, 1, 0 };
+    const uint8_t scalar[3] = { 7, 0, 0 };
+    const uint8_t beyond[3] = { 8, 0, 0 };
+    const uint8_t level_big[3] = { 5, 251, 0 };
+    const uint8_t spare_set[3] = { 1, 1, 7 };
+    expect_foreign_record(LEXER_RUST, triple, "fn x() {}", "K0-2 F3-4");
+    expect_foreign_record(LEXER_RUST, quote_x, "fn x() {}", "K0-2 F3-4");
+    expect_foreign_record(LEXER_RUST, block_zero, "fn x() {}", "K0-2 F3-4");
+    expect_foreign_record(LEXER_RUST, long_comment, "fn x() {}", "K0-2 F3-4");
+    expect_foreign_record(LEXER_RUST, scalar, "fn x() {}", "K0-2 F3-4");
+    expect_foreign_record(LEXER_RUST, beyond, "fn x() {}", "K0-2 F3-4");
+    expect_foreign_record(LEXER_RUST, level_big, "fn x() {}", "K0-2 F3-4");
+    expect_foreign_record(LEXER_RUST, spare_set, "fn x() {}", "K0-2 F3-4");
+    expect_foreign_record(LEXER_GO, block_deep, "var x = 1", "K0-3 N8-9");
+    expect_foreign_record(LEXER_GO, raw, "var x = 1", "K0-3 N8-9");
+    expect_foreign_record(LEXER_MAKEFILE, block_zero, "A = 1", "V0-1 O2-3");
+    expect_foreign_record(LEXER_SQL, scalar, "select 1", "K0-6 N7-8");
+    expect_foreign_record(LEXER_JAVASCRIPT, raw, "let x = 1", "K0-3 N8-9");
+    expect_foreign_record(LEXER_PYTHON, long_comment, "pass", "K0-4");
+    expect_foreign_record(LEXER_YAML, triple, "a: 1", "R0-1 O1-2 N3-4");
+}
+
+static void test_generic_precedence_and_detection(void) {
+    ByteSlice none = slice_empty();
+    expect_detect("a.py", "", LEXER_PYTHON);
+    expect_detect("a.pyi", "", LEXER_PYTHON);
+    expect_detect("SConstruct", "", LEXER_PYTHON);
+    expect_detect("a.rs", "", LEXER_RUST);
+    expect_detect("a.go", "", LEXER_GO);
+    expect_detect("a.js", "", LEXER_JAVASCRIPT);
+    expect_detect("a.mjs", "", LEXER_JAVASCRIPT);
+    expect_detect("a.jsx", "", LEXER_JAVASCRIPT);
+    expect_detect("a.ts", "", LEXER_TYPESCRIPT);
+    expect_detect("a.tsx", "", LEXER_TYPESCRIPT);
+    expect_detect("a.yaml", "", LEXER_YAML);
+    expect_detect("/x/a.yml", "", LEXER_YAML);
+    expect_detect("a.lua", "", LEXER_LUA);
+    expect_detect("Makefile", "", LEXER_MAKEFILE);
+    expect_detect("/p/GNUmakefile", "", LEXER_MAKEFILE);
+    expect_detect("makefile", "", LEXER_MAKEFILE);
+    expect_detect("rules.mk", "", LEXER_MAKEFILE);
+    expect_detect("a.sql", "", LEXER_SQL);
+    expect_detect("run", "#!/usr/bin/python3.12", LEXER_PYTHON);
+    expect_detect("run", "#!/usr/bin/env python3", LEXER_PYTHON);
+    expect_detect("run", "#!/usr/bin/env -S node --flag", LEXER_JAVASCRIPT);
+    expect_detect("run", "#!/usr/bin/env deno", LEXER_JAVASCRIPT);
+    expect_detect("run", "#!/usr/bin/env tsx", LEXER_TYPESCRIPT);
+    expect_detect("run", "#!/usr/bin/lua5.4", LEXER_LUA);
+    expect_detect("run", "#!/usr/bin/env luajit", LEXER_LUA);
+    expect_detect("run", "#!/usr/bin/pythonista", LEXER_PLAIN);
+    expect_detect("run", "#!/usr/bin/nodemon", LEXER_PLAIN);
+    expect_detect("a.txt", "#!/usr/bin/env python3", LEXER_PYTHON);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("noext"), none) == LEXER_PLAIN);
+
+    /* dedicated lexers outrank the generic ones, by name and by shebang. */
+    expect_detect("a.c", "#!/usr/bin/env python3", LEXER_C);
+    expect_detect("a.sh", "#!/usr/bin/env python3", LEXER_SHELL);
+    expect_detect("a.json", "#!/usr/bin/env node", LEXER_JSON);
+    expect_detect("a.toml", "#!/usr/bin/env python3", LEXER_TOML);
+    expect_detect("a.md", "#!/usr/bin/env python3", LEXER_MARKDOWN);
+    expect_detect("run", "#!/bin/bash", LEXER_SHELL);
+    expect_detect("a.py", "#!/bin/sh", LEXER_PYTHON);
+
+    LexerKind kind = LEXER_PLAIN;
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("python"), &kind) && kind == LEXER_PYTHON);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("py"), &kind) && kind == LEXER_PYTHON);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("rust"), &kind) && kind == LEXER_RUST);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("rs"), &kind) && kind == LEXER_RUST);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("go"), &kind) && kind == LEXER_GO);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("javascript"), &kind) && kind == LEXER_JAVASCRIPT);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("js"), &kind) && kind == LEXER_JAVASCRIPT);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("typescript"), &kind) && kind == LEXER_TYPESCRIPT);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("ts"), &kind) && kind == LEXER_TYPESCRIPT);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("yaml"), &kind) && kind == LEXER_YAML);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("yml"), &kind) && kind == LEXER_YAML);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("lua"), &kind) && kind == LEXER_LUA);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("makefile"), &kind) && kind == LEXER_MAKEFILE);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("make"), &kind) && kind == LEXER_MAKEFILE);
+    TEST_ASSERT(lexer_from_name(slice_from_cstr("sql"), &kind) && kind == LEXER_SQL);
+}
+
+static void test_generic_opened_files_pick_the_generic_lexer(void) {
+    char py_path[64];
+    char make_path[64];
+    (void)snprintf(py_path, sizeof(py_path), "/tmp/novus-lexers-%d-gen.py", 4343);
+    (void)snprintf(make_path, sizeof(make_path), "/tmp/novus-lexers-%d-gen.mk", 4343);
+    write_file(py_path, "x = 1\n");
+    write_file(make_path, "all:\n");
+    Fx fx = { 0 };
+    fx_init(&fx, "");
+    BufferId py_id = BUFFER_NULL;
+    BufferId make_id = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(make_path), &make_id) == STATUS_OK);
+    TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(ws_buffer(&fx.ws, make_id)->syntax.kind == LEXER_MAKEFILE);
+    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, py_id)->gparse));
+    fx_destroy(&fx);
+    (void)remove(py_path);
+    (void)remove(make_path);
+}
+
+static const char* const GENERIC_LINE_FORMATS[] = {
+    "def f%u(): return %u  # c\n",
+    "let v%u = %u; /* c */\n",
+    "x%u := %u // c\n",
+    "const v%u = %u; // c\n",
+    "const v%u: number = %u; // c\n",
+    "k%u: %u # c\n",
+    "local v%u = %u -- c\n",
+    "T%u: d%u # c\n",
+    "select %u, %u -- c\n",
+};
+
+static const LexerKind GENERIC_LINE_KINDS[] = {
+    LEXER_PYTHON, LEXER_RUST, LEXER_GO,       LEXER_JAVASCRIPT, LEXER_TYPESCRIPT,
+    LEXER_YAML,   LEXER_LUA,  LEXER_MAKEFILE, LEXER_SQL,
+};
+
+static void test_engine_generic_edits_converge(void) {
+    for (uint32_t k = 0; k < 9U; k += 1U) {
+        HeapBuf text = { 0 };
+        heap_buf_init(&text);
+        append_numbered(&text, 1000, GENERIC_LINE_FORMATS[k]);
+        SynFx fx = { 0 };
+        fx_from_heap(&fx, GENERIC_LINE_KINDS[k], &text);
+        syn_finish(&fx);
+        uint64_t before = fx.cache.lines_lexed;
+        syn_apply(&fx, line_start_of(&fx, 300) + 1, 0, "zz");
+        syn_finish(&fx);
+        uint64_t relexed = fx.cache.lines_lexed - before;
+        TEST_ASSERT(relexed >= 1);
+        TEST_ASSERT(relexed <= 2U * SYNTAX_CHECKPOINT_LINES);
+        syn_check_against_reference(&fx, 37);
+        syn_fx_destroy(&fx);
+    }
+}
+
+static void test_engine_generic_multiline_state_across_checkpoints(void) {
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    for (uint32_t i = 0; i < 30U; i += 1U) {
+        append_text(&text, "x = \"\"\"\n");
+        append_numbered(&text, 40, "line %u %u\n");
+        append_text(&text, "\"\"\"\n");
+    }
+    SynFx fx = { 0 };
+    fx_from_heap(&fx, LEXER_PYTHON, &text);
+    syn_finish(&fx);
+    TEST_ASSERT(state_table_count(&fx.cache.states) <= 4);
+    syn_apply(&fx, line_start_of(&fx, 100), 0, "\"\"\"\n");
+    syn_finish(&fx);
+    syn_check_against_reference(&fx, 29);
+    syn_fx_destroy(&fx);
+
+    HeapBuf nested = { 0 };
+    heap_buf_init(&nested);
+    for (uint32_t i = 0; i < 20U; i += 1U) {
+        append_text(&nested, "/* a /* b\n");
+        append_numbered(&nested, 50, "inner %u %u\n");
+        append_text(&nested, "*/ */\n");
+    }
+    SynFx rust = { 0 };
+    fx_from_heap(&rust, LEXER_RUST, &nested);
+    syn_finish(&rust);
+    TEST_ASSERT(state_table_count(&rust.cache.states) <= 4);
+    syn_apply(&rust, line_start_of(&rust, 70), 0, "*/\n");
+    syn_finish(&rust);
+    syn_check_against_reference(&rust, 31);
+    syn_fx_destroy(&rust);
+}
+
 static const TestCase CASES[] = {
     { "shell_words_and_comments", test_shell_words_and_comments },
     { "shell_quotes", test_shell_quotes },
@@ -1041,6 +1512,30 @@ static const TestCase CASES[] = {
       test_engine_stateless_edits_converge_for_every_lexer },
     { "engine_state_table_stays_small_for_repeated_states",
       test_engine_state_table_stays_small_for_repeated_states },
+    { "generic_python", test_generic_python },
+    { "generic_python_multiline_state", test_generic_python_multiline_state },
+    { "generic_rust", test_generic_rust },
+    { "generic_rust_multiline_state", test_generic_rust_multiline_state },
+    { "generic_go", test_generic_go },
+    { "generic_go_multiline_state", test_generic_go_multiline_state },
+    { "generic_javascript", test_generic_javascript },
+    { "generic_typescript", test_generic_typescript },
+    { "generic_yaml", test_generic_yaml },
+    { "generic_yaml_block_scalars_and_strings", test_generic_yaml_block_scalars_and_strings },
+    { "generic_lua", test_generic_lua },
+    { "generic_lua_long_brackets", test_generic_lua_long_brackets },
+    { "generic_makefile", test_generic_makefile },
+    { "generic_sql", test_generic_sql },
+    { "generic_markdown_fence_uses_generic_lexers",
+      test_generic_markdown_fence_uses_generic_lexers },
+    { "generic_foreign_state_records_decode_to_plain",
+      test_generic_foreign_state_records_decode_to_plain },
+    { "generic_precedence_and_detection", test_generic_precedence_and_detection },
+    { "generic_opened_files_pick_the_generic_lexer",
+      test_generic_opened_files_pick_the_generic_lexer },
+    { "engine_generic_edits_converge", test_engine_generic_edits_converge },
+    { "engine_generic_multiline_state_across_checkpoints",
+      test_engine_generic_multiline_state_across_checkpoints },
 };
 
 int main(void) {

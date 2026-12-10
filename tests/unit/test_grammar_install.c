@@ -520,12 +520,12 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
     char c_path[512];
     char go_path[512];
     char rs2_path[512];
-    TEST_ASSERT(snprintf(rs_path, sizeof(rs_path), "%s/main.rs", work_dir) > 0);
+    TEST_ASSERT(snprintf(rs_path, sizeof(rs_path), "%s/main.css", work_dir) > 0);
     TEST_ASSERT(snprintf(py_path, sizeof(py_path), "%s/run_script", work_dir) > 0);
     TEST_ASSERT(snprintf(txt_path, sizeof(txt_path), "%s/notes.txt", work_dir) > 0);
     TEST_ASSERT(snprintf(c_path, sizeof(c_path), "%s/main.c", work_dir) > 0);
     TEST_ASSERT(snprintf(go_path, sizeof(go_path), "%s/main.go", work_dir) > 0);
-    TEST_ASSERT(snprintf(rs2_path, sizeof(rs2_path), "%s/lib.rs", work_dir) > 0);
+    TEST_ASSERT(snprintf(rs2_path, sizeof(rs2_path), "%s/lib.html", work_dir) > 0);
     write_text_file(rs_path, "fn main() {}\n");
     write_text_file(py_path, "#!/usr/bin/env python3\nprint(1)\n");
     write_text_file(txt_path, "hello\n");
@@ -545,17 +545,17 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
 
     TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(rs_path), &id) == STATUS_OK);
     TEST_ASSERT(!fx.ws.message_is_error);
-    TEST_ASSERT(fx_message_is(&fx, "no grammar for rust; run :grammar-install rust"));
+    TEST_ASSERT(fx_message_is(&fx, "no grammar for css; run :grammar-install css"));
 
     fx.ws.message_len = 0;
     TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(py_path), &id) == STATUS_OK);
-    TEST_ASSERT(!fx.ws.message_is_error);
-    TEST_ASSERT(fx_message_is(&fx, "no grammar for python; run :grammar-install python"));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(fx.ws.message_len == 0);
 
     char cmd[600];
     TEST_ASSERT(snprintf(cmd, sizeof(cmd), ":e %s<CR>", rs2_path) > 0);
     keys(&fx, cmd);
-    TEST_ASSERT(fx_message_is(&fx, "no grammar for rust; run :grammar-install rust"));
+    TEST_ASSERT(fx_message_is(&fx, "no grammar for html; run :grammar-install html"));
 
     TEST_ASSERT(
         ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("language go ext go")) == STATUS_OK
@@ -572,6 +572,7 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
     fx.ws.message_len = 0;
     TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(go_path), &id) == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
     TEST_ASSERT(fx.ws.message_len == 0);
 
     fx_destroy(&fx);
