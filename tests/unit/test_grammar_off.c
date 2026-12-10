@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-23
+ * modified: 2026-12-10
+ */
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -31,15 +36,10 @@ static void test_directives_report_missing_support(void) {
     TEST_ASSERT(
         ex_exec_line(&ws, &frame, slice_from_cstr("set syntax rust")) == STATUS_ERR_INVALID
     );
-    TEST_ASSERT(
-        ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install")) == STATUS_OK
-    );
-    TEST_ASSERT(
-        message_is(
-            &ws,
-            "known grammars: css, go, html, javascript, lua, python, rust, tsx, typescript, yaml"
-        )
-    );
+    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install")) == STATUS_OK);
+    TEST_ASSERT(message_is(
+        &ws, "known grammars: css, go, html, javascript, lua, python, rust, tsx, typescript, yaml"
+    ));
     TEST_ASSERT(
         ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install rust")) == STATUS_ERR_INVALID
     );
