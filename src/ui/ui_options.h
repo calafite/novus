@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-10
+ */
 #pragma once
 
 #include "core/slice.h"
@@ -13,7 +18,7 @@ typedef enum : uint8_t {
 } TablineMode;
 
 /*
- * The presentation switches of the workspace. The default is the modern look; ui_options_classic
+ * the presentation switches of the workspace. the default is the modern look; ui_options_classic
  * is the plain look the editor had before the tabline, powerline statusline and virtual text
  * existed, which the rendering tests pin so they keep checking exactly what they always did.
  * icons selects Nerd Font glyphs over ASCII fallbacks. clock shows the time in the statusline.
