@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-04
+ * modified: 2026-12-10
+ */
 #include "editor/ex.h"
 
 #include "buffer/buffer.h"
@@ -231,8 +236,7 @@ constexpr uint32_t EX_SYNTAX_MESSAGE_CAP = 32;
 constexpr uint32_t COMPLETION_DELAY_MAX_MS = 5000;
 constexpr uint32_t COMPLETION_MIN_CHARS_MAX = 32;
 
-constexpr uint32_t SET_OPTION_COUNT =
-    (uint32_t)(sizeof(SET_OPTIONS) / sizeof(SET_OPTIONS[0]));
+constexpr uint32_t SET_OPTION_COUNT = (uint32_t)(sizeof(SET_OPTIONS) / sizeof(SET_OPTIONS[0]));
 
 static bool is_space_byte(uint8_t ch) {
     return ch == ' ' || ch == '\t';
@@ -614,9 +618,8 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
     if (slice_eq(opt, slice_from_cstr("expandtab"))
         || (slice_eq(opt, slice_from_cstr("noexpandtab")) && !has_val)) {
         bool negated = slice_eq(opt, slice_from_cstr("noexpandtab"));
-        ExecStatus st = exec_set_bool(
-            ws, val, has_val, !negated, &ws->options.expandtab, false, false
-        );
+        ExecStatus st =
+            exec_set_bool(ws, val, has_val, !negated, &ws->options.expandtab, false, false);
         if (st == STATUS_OK) {
             ws_focused_buffer(ws)->indent = (LangIndent){ 0 };
             apply_layout_to_views(ws, false);
@@ -1208,9 +1211,7 @@ static ExecStatus dispatch_command(
                 return st;
             }
         }
-        return ws_split(
-            ws, ws->focus, vsplit ? SPLIT_VERTICAL : SPLIT_HORIZONTAL, target, nullptr
-        );
+        return ws_split(ws, ws->focus, vsplit ? SPLIT_VERTICAL : SPLIT_HORIZONTAL, target, nullptr);
     }
 
     if (slice_eq(cmd, slice_from_cstr("only"))) {
@@ -1387,9 +1388,8 @@ static ExecStatus exec_substitute(
     uint8_t* rep_buf = pat_buf + line.len;
     uint64_t pat_len = 0;
     uint64_t rep_len = 0;
-    uint64_t pos = read_substitute_part(
-        line, delim_pos + 1U, delim, SUBST_PART_PATTERN, pat_buf, &pat_len
-    );
+    uint64_t pos =
+        read_substitute_part(line, delim_pos + 1U, delim, SUBST_PART_PATTERN, pat_buf, &pat_len);
     pos = read_substitute_part(line, pos, delim, SUBST_PART_REPLACEMENT, rep_buf, &rep_len);
     bool global = false;
     for (; pos < line.len; pos += 1U) {
@@ -1630,9 +1630,8 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
             return STATUS_ERR_OOM;
         }
         if (line_st != STATUS_OK) {
-            ByteSlice msg = ws->message_len > 0
-                ? slice_from_parts(ws->message, ws->message_len)
-                : slice_from_cstr("command failed");
+            ByteSlice msg = ws->message_len > 0 ? slice_from_parts(ws->message, ws->message_len)
+                                                : slice_from_cstr("command failed");
             ExecStatus err_st =
                 langconf_add_error(&ws->langconf, file, line_num, slice_empty(), msg);
             if (err_st == STATUS_ERR_OOM) {
@@ -2310,10 +2309,10 @@ static ExecStatus gather_candidates(
                     }
                 }
             } else if (ui_bool || slice_eq(opt, slice_from_cstr("expandtab"))
-                || slice_eq(opt, slice_from_cstr("wrap"))
-                || slice_eq(opt, slice_from_cstr("wordwrap"))
-                || slice_eq(opt, slice_from_cstr("number"))
-                || slice_eq(opt, slice_from_cstr("relativenumber"))) {
+                       || slice_eq(opt, slice_from_cstr("wrap"))
+                       || slice_eq(opt, slice_from_cstr("wordwrap"))
+                       || slice_eq(opt, slice_from_cstr("number"))
+                       || slice_eq(opt, slice_from_cstr("relativenumber"))) {
                 static const char* const BOOLS[] = { "false", "true" };
                 for (uint32_t i = 0; i < 2U; i += 1U) {
                     ByteSlice v = slice_from_cstr(BOOLS[i]);
@@ -2554,8 +2553,13 @@ static ExecStatus append_candidate_bytes(HeapBuf* dst, ByteSlice chosen, uint8_t
     return st;
 }
 
-static ExecStatus fill_candidate(Workspace* ws, Arena* frame, const CandList* list,
-                                 CandContext ctx, uint32_t index) {
+static ExecStatus fill_candidate(
+    Workspace* ws,
+    Arena* frame,
+    const CandList* list,
+    CandContext ctx,
+    uint32_t index
+) {
     ByteSlice chosen = list->items[index];
     uint64_t tail_len = ws->prompt.text.len - ws->prompt.cursor;
     ByteSlice tail = slice_empty();
@@ -2627,13 +2631,13 @@ static ExecStatus prompt_complete(Workspace* ws, Arena* frame, bool backward) {
 
 static bool popup_enabled(const Workspace* ws) {
     return ws->mode == MODE_COMMAND && ws->prompt.kind == PROMPT_COMMAND
-        && ws->options.auto_completion;
+           && ws->options.auto_completion;
 }
 
 bool ex_prompt_popup_visible(const Workspace* ws) {
     assert(ws != nullptr);
     return popup_enabled(ws) && ws->prompt.cand_count > 0 && !ws->prompt.popup_hidden
-        && (ws->prompt.text.len > 0 || ws->prompt.completing);
+           && (ws->prompt.text.len > 0 || ws->prompt.completing);
 }
 
 static ExecStatus prompt_highlight(Workspace* ws, bool backward) {
@@ -2702,7 +2706,7 @@ static bool is_prompt_text_key(const KeyChord* chord) {
     }
     uint32_t cp = chord->codepoint;
     return cp >= 0x20U && !(cp >= 0x7FU && cp <= 0x9FU) && !(cp >= 0xD800U && cp <= 0xDFFFU)
-        && cp <= MAX_SCALAR;
+           && cp <= MAX_SCALAR;
 }
 
 static ExecStatus prompt_insert(Workspace* ws, ByteSlice bytes) {
@@ -2714,9 +2718,7 @@ static ExecStatus prompt_insert(Workspace* ws, ByteSlice bytes) {
     }
     if (cur < old_len) {
         core_memmove(
-            ws->prompt.text.data + cur + bytes.len,
-            ws->prompt.text.data + cur,
-            old_len - cur
+            ws->prompt.text.data + cur + bytes.len, ws->prompt.text.data + cur, old_len - cur
         );
     }
     core_memcpy(ws->prompt.text.data + cur, bytes.ptr, bytes.len);
@@ -2738,7 +2740,7 @@ static void prompt_erase_span(Workspace* ws, uint32_t start, uint32_t end) {
 
 static bool is_scalar_printable(uint32_t cp) {
     return cp >= 0x20U && !(cp >= 0x7FU && cp <= 0x9FU) && !(cp >= 0xD800U && cp <= 0xDFFFU)
-        && cp <= MAX_SCALAR;
+           && cp <= MAX_SCALAR;
 }
 
 static ExecStatus prompt_paste_chunk(Workspace* ws, Arena* frame, ByteSlice data) {
@@ -2889,8 +2891,8 @@ static ExecStatus prompt_history_push(Workspace* ws, PromptKind kind, ByteSlice 
 
 static ExecStatus set_prompt_text(Workspace* ws, ByteSlice text) {
     ws->prompt.text.len = 0;
-    ExecStatus st = text.len > 0 ? heap_buf_append(&ws->prompt.text, text.ptr, text.len)
-                                 : STATUS_OK;
+    ExecStatus st =
+        text.len > 0 ? heap_buf_append(&ws->prompt.text, text.ptr, text.len) : STATUS_OK;
     if (st != STATUS_OK) {
         return st;
     }
@@ -2916,9 +2918,8 @@ static ExecStatus prompt_history_step(Workspace* ws, bool up) {
         if (ws->prompt.hist_cursor < 0) {
             ws->prompt.draft.len = 0;
             if (ws->prompt.text.len > 0) {
-                ExecStatus st = heap_buf_append(
-                    &ws->prompt.draft, ws->prompt.text.data, ws->prompt.text.len
-                );
+                ExecStatus st =
+                    heap_buf_append(&ws->prompt.draft, ws->prompt.text.data, ws->prompt.text.len);
                 if (st != STATUS_OK) {
                     return st;
                 }
@@ -3012,9 +3013,7 @@ static ExecStatus prompt_handle_input(
         ByteSlice cmd = slice_empty();
         if (ws->prompt.text.len > 0) {
             ExecStatus st = arena_copy_slice(
-                frame,
-                slice_from_parts(ws->prompt.text.data, ws->prompt.text.len),
-                &cmd
+                frame, slice_from_parts(ws->prompt.text.data, ws->prompt.text.len), &cmd
             );
             if (st != STATUS_OK) {
                 return st;
@@ -3108,11 +3107,7 @@ static ExecStatus prompt_handle_input(
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus ex_prompt_handle_key(
-    Workspace* ws,
-    Arena* frame,
-    const InputEvent* ev
-) {
+[[nodiscard]] ExecStatus ex_prompt_handle_key(Workspace* ws, Arena* frame, const InputEvent* ev) {
     assert(ws != nullptr);
     assert(frame != nullptr);
     assert(ev != nullptr);
