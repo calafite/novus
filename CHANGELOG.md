@@ -46,7 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`-Dlanguages_toml`), with reload without restarting.
 - `:config-errors` jumps to the line and column of a `languages.toml` problem and marks each
   entry with a severity glyph (`✗` error, `▲` warning). Misspelled `languages.toml` keys now
-  suggest the closest known key (`unknown key; did you mean indent?`).
+  suggest the closest known key (`unknown key; did you mean indent?`). Errors and warnings are
+  counted separately in the start-up message, warnings alone no longer read as errors, the
+  list ends with `... and N more` when it is capped, and `set noicons` shows `E` and `W`.
 
 #### Project
 
