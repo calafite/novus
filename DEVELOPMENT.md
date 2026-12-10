@@ -170,7 +170,7 @@ Every target must compile cleanly with zero warnings under strict C23 compiler f
 -std=c23 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror
 ```
 
-The minimum toolchain is GCC 13 or Clang 20, the first releases with C23 `constexpr` and enums with a fixed underlying type. Vendor compilers such as Apple Clang track upstream with a lag, so `meson.build` verifies these features with probe compiles (`cc.compiles`) and fails configuration with a clear message, rather than trusting version strings.
+The minimum toolchain is GCC 14 or Clang 20, the first releases with C23 `constexpr` and enums with a fixed underlying type. Vendor compilers such as Apple Clang track upstream with a lag, so `meson.build` verifies these features with probe compiles (`cc.compiles`) and fails configuration with a clear message, rather than trusting version strings.
 
 All unit tests and randomized property fuzzers run routinely under AddressSanitizer and UndefinedBehaviorSanitizer (`-Db_sanitize=address,undefined`). Warnings or sanitizer findings block progress until fixed at their root cause; pragmas never suppress them.
 
