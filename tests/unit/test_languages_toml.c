@@ -333,6 +333,87 @@ static void test_errors_skip_entry_and_report_lines(void) {
     t_destroy(&t);
 }
 
+static bool slice_is(ByteSlice got, const char* want) {
+    return slice_eq(got, slice_from_cstr(want));
+}
+
+static void test_issue_fields_and_column_jump(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\n"
+        "name = \"bad\"\n"
+        "indent = { tab_width = 99 }\n",
+        ""
+    );
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(langconf_issue_count(conf) == 1U);
+    ConfigIssue issue = langconf_issue_at(conf, 0U);
+    TEST_ASSERT(slice_is(issue.path, t.toml));
+    TEST_ASSERT(issue.line == 3U);
+    TEST_ASSERT(issue.col > 1U);
+    TEST_ASSERT(issue.severity == CONFIG_SEVERITY_ERROR);
+    TEST_ASSERT(slice_is(issue.key, "language.bad.indent.tab_width"));
+    TEST_ASSERT(slice_is(issue.message, "expected an integer from 1 to 32"));
+    TEST_ASSERT(errors_have(&t, "languages.toml:3: language.bad.indent.tab_width: expected"));
+
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
+    keys(&t.fx, "<CR>");
+    TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
+    uint64_t line_idx = 0;
+    uint64_t line_start = 0;
+    uint64_t head = sel_set_primary(&fx_view_c(&t.fx)->sel).head;
+    TEST_ASSERT(buffer_byte_to_line(fx_buf_c(&t.fx), head, &line_idx, &line_start) == STATUS_OK);
+    TEST_ASSERT(line_idx == 2U);
+    TEST_ASSERT(head - line_start == (uint64_t)issue.col - 1U);
+    t_destroy(&t);
+}
+
+static void test_rc_issue_has_no_column(void) {
+    T t;
+    t_init(&t, "", "set tabstop 6\nunknown_command\n");
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(langconf_issue_count(conf) == 1U);
+    ConfigIssue issue = langconf_issue_at(conf, 0U);
+    TEST_ASSERT(issue.line == 2U);
+    TEST_ASSERT(issue.col == 0U);
+    TEST_ASSERT(issue.severity == CONFIG_SEVERITY_ERROR);
+    TEST_ASSERT(issue.key.len == 0);
+    TEST_ASSERT(slice_is(issue.message, "unknown command"));
+    t_destroy(&t);
+}
+
+static void test_warning_has_severity_and_glyph(void) {
+    if (!lsp_supported()) {
+        return;
+    }
+    T t;
+    t_init(
+        &t,
+        "[language_server.a]\n"
+        "command = \"x\"\n"
+        "[language_server.b]\n"
+        "command = \"y\"\n"
+        "[[language]]\n"
+        "name = \"multi\"\n"
+        "language_servers = [\"a\", \"b\"]\n",
+        ""
+    );
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(langconf_issue_count(conf) == 1U);
+    ConfigIssue issue = langconf_issue_at(conf, 0U);
+    TEST_ASSERT(issue.severity == CONFIG_SEVERITY_WARNING);
+    TEST_ASSERT(slice_is(issue.message, "only the first language server is used"));
+    TEST_ASSERT(entry(&t, "multi") != nullptr);
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == 1U);
+    ByteSlice label = picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, 0U));
+    TEST_ASSERT(slice_starts_with(label, slice_from_cstr("\xE2\x96\xB2 ")));
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
 static void test_syntax_error_has_line(void) {
     T t;
     t_init(&t, "[[language]]\nname = \"a\"\nextensions = [\n", "");
@@ -826,9 +907,10 @@ static void test_rc_errors_combine_and_reload(void) {
 
     char line0[512];
     char line1[512];
-    int32_t n0 =
-        snprintf(line0, sizeof(line0), "%s:3: language.bad.comment: expected a string", t.toml);
-    int32_t n1 = snprintf(line1, sizeof(line1), "%s:2: unknown option", t.rc);
+    int32_t n0 = snprintf(
+        line0, sizeof(line0), "\xE2\x9C\x97 %s:3: language.bad.comment: expected a string", t.toml
+    );
+    int32_t n1 = snprintf(line1, sizeof(line1), "\xE2\x9C\x97 %s:2: unknown option", t.rc);
     TEST_ASSERT(n0 > 0 && (size_t)n0 < sizeof(line0));
     TEST_ASSERT(n1 > 0 && (size_t)n1 < sizeof(line1));
 
@@ -892,7 +974,7 @@ static void test_rc_errors_combine_and_reload(void) {
     TEST_ASSERT(message_has(&t, "config: 1 error, :config-errors; first: "));
     TEST_ASSERT(message_has(&t, ":2: unknown command"));
 
-    n = snprintf(expect, sizeof(expect), "%s:2: unknown command", t.rc);
+    n = snprintf(expect, sizeof(expect), "\xE2\x9C\x97 %s:2: unknown command", t.rc);
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(expect));
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
     TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
@@ -932,6 +1014,9 @@ static const TestCase CASES[] = {
     { "schema_parses", test_schema_parses },
     { "errors_skip_entry_and_report_lines", test_errors_skip_entry_and_report_lines },
     { "syntax_error_has_line", test_syntax_error_has_line },
+    { "issue_fields_and_column_jump", test_issue_fields_and_column_jump },
+    { "rc_issue_has_no_column", test_rc_issue_has_no_column },
+    { "warning_has_severity_and_glyph", test_warning_has_severity_and_glyph },
     { "missing_file_and_skip", test_missing_file_is_silent_and_skip_ignores_it },
     { "merge_precedence", test_merge_precedence },
     { "toml_overrides_builtin_detection", test_toml_overrides_builtin_detection },

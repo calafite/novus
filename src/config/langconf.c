@@ -169,27 +169,22 @@ static ExecStatus append_slice(HeapBuf* out, ByteSlice text) {
     return heap_buf_append(out, text.ptr, text.len);
 }
 
-static ExecStatus render_issue(
-    HeapBuf* out,
-    ByteSlice file,
-    uint32_t line,
-    ByteSlice key,
-    ByteSlice message
-) {
-    ExecStatus st = append_slice(out, file);
-    if (st == STATUS_OK && line > 0) {
+[[nodiscard]] ExecStatus langconf_issue_format(HeapBuf* out, const ConfigIssue* issue) {
+    assert(out != nullptr);
+    assert(issue != nullptr);
+    ExecStatus st = append_slice(out, issue->path);
+    if (st == STATUS_OK && issue->line > 0) {
         st = append_slice(out, slice_from_cstr(":"));
-        st = st == STATUS_OK ? append_u64(out, line) : st;
+        st = st == STATUS_OK ? append_u64(out, issue->line) : st;
     }
     if (st == STATUS_OK) {
         st = append_slice(out, slice_from_cstr(": "));
     }
-    if (st == STATUS_OK && key.len > 0) {
-        st = append_slice(out, key);
+    if (st == STATUS_OK && issue->key.len > 0) {
+        st = append_slice(out, issue->key);
         st = st == STATUS_OK ? append_slice(out, slice_from_cstr(": ")) : st;
     }
-    st = st == STATUS_OK ? append_slice(out, message) : st;
-    return st == STATUS_OK ? append_slice(out, slice_from_cstr("\n")) : st;
+    return st == STATUS_OK ? append_slice(out, issue->message) : st;
 }
 
 static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_t* len) {
@@ -228,7 +223,9 @@ static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_
     st = st == STATUS_OK ? pool_put(&conf->issue_text, key, &rec.key_off, &rec.key_len) : st;
     st = st == STATUS_OK ? pool_put(&conf->issue_text, message, &rec.message_off, &rec.message_len)
                          : st;
-    st = st == STATUS_OK ? render_issue(&conf->errors, file, line, key, message) : st;
+    ConfigIssue shown = { .path = file, .line = line, .key = key, .message = message };
+    st = st == STATUS_OK ? langconf_issue_format(&conf->errors, &shown) : st;
+    st = st == STATUS_OK ? append_slice(&conf->errors, slice_from_cstr("\n")) : st;
     st = st == STATUS_OK ? heap_buf_append(&conf->issues, &rec, (uint64_t)sizeof(rec)) : st;
     if (st != STATUS_OK) {
         conf->issue_text.len = pool_len;

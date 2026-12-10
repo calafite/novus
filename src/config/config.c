@@ -986,44 +986,6 @@ static ExecStatus reset_defaults(Workspace* ws) {
     return st;
 }
 
-static bool parse_error_location(ByteSlice line, ByteSlice* out_path, uint32_t* out_line) {
-    for (uint64_t i = 0; i < line.len; i += 1U) {
-        if (line.ptr[i] != ':') {
-            continue;
-        }
-        uint64_t j = i + 1U;
-        if (j >= line.len || line.ptr[j] < '0' || line.ptr[j] > '9') {
-            continue;
-        }
-        uint64_t val = 0;
-        bool overflow = false;
-        while (j < line.len && line.ptr[j] >= '0' && line.ptr[j] <= '9') {
-            uint64_t d = (uint64_t)(line.ptr[j] - '0');
-            if (val > (UINT32_MAX - d) / 10U) {
-                overflow = true;
-                break;
-            }
-            val = val * 10U + d;
-            j += 1U;
-        }
-        if (!overflow && j + 1U < line.len && line.ptr[j] == ':' && line.ptr[j + 1U] == ' ') {
-            *out_path = slice_take(line, i);
-            *out_line = u32_from_u64(val);
-            return true;
-        }
-    }
-    for (uint64_t i = 0; i + 1U < line.len; i += 1U) {
-        if (line.ptr[i] == ':' && line.ptr[i + 1U] == ' ') {
-            *out_path = slice_take(line, i);
-            *out_line = 0;
-            return true;
-        }
-    }
-    *out_path = slice_empty();
-    *out_line = 0;
-    return false;
-}
-
 static uint64_t line_byte_offset(ByteSlice data, uint32_t line_one_based) {
     if (line_one_based <= 1U) {
         return 0;
@@ -1040,78 +1002,120 @@ static uint64_t line_byte_offset(ByteSlice data, uint32_t line_one_based) {
     return data.len;
 }
 
+/*
+ * The byte offset in data of a 1-based line and column. A line or column of 0 or 1 means the
+ * start of that line. The column never moves past the end of its line, so a stale column from an
+ * edited file still lands on the right line.
+ */
+static uint64_t jump_offset(ByteSlice data, uint32_t line, uint32_t col) {
+    uint64_t at = line_byte_offset(data, line);
+    uint64_t end = at;
+    while (end < data.len && data.ptr[end] != '\n') {
+        end += 1U;
+    }
+    uint64_t skip = col > 1U ? (uint64_t)col - 1U : 0U;
+    return skip < end - at ? at + skip : end;
+}
+
+/* The glyph shown before an issue so errors and warnings can be told apart at a glance. */
+static ByteSlice severity_glyph(ConfigSeverity severity) {
+    switch (severity) {
+    case CONFIG_SEVERITY_ERROR:
+        return cstr("\xE2\x9C\x97 ");
+    case CONFIG_SEVERITY_WARNING:
+        return cstr("\xE2\x96\xB2 ");
+    }
+    assert(false);
+    return slice_empty();
+}
+
+/* Appends the picker label of an issue: its severity glyph, then the usual text line. */
+static ExecStatus issue_label(HeapBuf* out, const ConfigIssue* issue) {
+    out->len = 0;
+    ByteSlice glyph = severity_glyph(issue->severity);
+    ExecStatus st = heap_buf_append(out, glyph.ptr, glyph.len);
+    return st == STATUS_OK ? langconf_issue_format(out, issue) : st;
+}
+
+/*
+ * Loads the file an issue points at into data unless it is already the cached one. A file that
+ * cannot be read is not an error: its issues still get listed, jumping to the start. Only memory
+ * exhaustion fails.
+ */
+static ExecStatus issue_file(
+    Arena* scratch,
+    ByteSlice path,
+    HeapBuf* cached_path,
+    HeapBuf* cached_data,
+    bool* cached_ok
+) {
+    ByteSlice current = slice_from_parts(cached_path->data, cached_path->len);
+    if (cached_path->len > 0 && slice_eq(current, path)) {
+        return STATUS_OK;
+    }
+    cached_path->len = 0;
+    cached_data->len = 0;
+    *cached_ok = false;
+    ExecStatus st = heap_buf_append(cached_path, path.ptr, path.len);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    ArenaMark mark = arena_mark(scratch);
+    ExecStatus read_st = fs_read_file(scratch, path, cached_data);
+    arena_rewind(scratch, mark);
+    if (read_st == STATUS_ERR_OOM) {
+        return STATUS_ERR_OOM;
+    }
+    *cached_ok = read_st == STATUS_OK;
+    return STATUS_OK;
+}
+
 [[nodiscard]] ExecStatus config_show_errors(Workspace* ws, Arena* scratch) {
     assert(ws != nullptr);
     assert(scratch != nullptr);
-    ByteSlice errors = langconf_errors(&ws->langconf);
-    if (errors.len == 0) {
+    const LangConf* conf = &ws->langconf;
+    uint32_t count = langconf_issue_count(conf);
+    if (count == 0) {
         ws_set_message(ws, "no configuration errors");
         return STATUS_OK;
     }
 
     HeapBuf strings = { 0 };
     HeapBuf items = { 0 };
+    HeapBuf label = { 0 };
     HeapBuf cached_path = { 0 };
     HeapBuf cached_data = { 0 };
     heap_buf_init(&strings);
     heap_buf_init(&items);
+    heap_buf_init(&label);
     heap_buf_init(&cached_path);
     heap_buf_init(&cached_data);
 
     bool cached_ok = false;
     ExecStatus st = STATUS_OK;
-    uint64_t pos = 0;
-    while (st == STATUS_OK && pos < errors.len) {
-        uint64_t nl = pos;
-        while (nl < errors.len && errors.ptr[nl] != '\n') {
-            nl += 1U;
-        }
-        ByteSlice line = slice_sub(errors, pos, nl);
-        pos = nl < errors.len ? nl + 1U : nl;
-        if (line.len == 0) {
-            continue;
-        }
-        ByteSlice path = slice_empty();
-        uint32_t line_num = 0;
-        (void)parse_error_location(line, &path, &line_num);
+    for (uint32_t i = 0; st == STATUS_OK && i < count; i += 1U) {
+        ConfigIssue issue = langconf_issue_at(conf, i);
         uint64_t byte_off = 0;
-        if (path.len > 0 && line_num > 1U) {
-            ByteSlice cur_cached = slice_from_parts(cached_path.data, cached_path.len);
-            if (cached_path.len == 0 || !slice_eq(cur_cached, path)) {
-                cached_path.len = 0;
-                cached_data.len = 0;
-                cached_ok = false;
-                st = heap_buf_append(&cached_path, path.ptr, path.len);
-                if (st == STATUS_OK) {
-                    ArenaMark mark = arena_mark(scratch);
-                    ExecStatus rst = fs_read_file(scratch, path, &cached_data);
-                    arena_rewind(scratch, mark);
-                    if (rst == STATUS_ERR_OOM) {
-                        st = STATUS_ERR_OOM;
-                    } else {
-                        cached_ok = (rst == STATUS_OK);
-                    }
-                }
-            }
+        if (issue.path.len > 0 && (issue.line > 1U || issue.col > 1U)) {
+            st = issue_file(scratch, issue.path, &cached_path, &cached_data, &cached_ok);
             if (st == STATUS_OK && cached_ok) {
-                byte_off =
-                    line_byte_offset(slice_from_parts(cached_data.data, cached_data.len), line_num);
+                ByteSlice data = slice_from_parts(cached_data.data, cached_data.len);
+                byte_off = jump_offset(data, issue.line, issue.col);
             }
         }
         if (st == STATUS_OK) {
-            st = picker_list_push(&strings, &items, line, path, 0U, byte_off);
+            st = issue_label(&label, &issue);
+        }
+        if (st == STATUS_OK) {
+            ByteSlice text = slice_from_parts(label.data, label.len);
+            st = picker_list_push(&strings, &items, text, issue.path, 0U, byte_off);
         }
     }
 
+    heap_buf_destroy(&label);
     heap_buf_destroy(&cached_data);
     heap_buf_destroy(&cached_path);
 
-    if (st == STATUS_OK && items.len == 0) {
-        heap_buf_destroy(&items);
-        heap_buf_destroy(&strings);
-        ws_set_message(ws, "no configuration errors");
-        return STATUS_OK;
-    }
     if (st == STATUS_OK) {
         st = picker_open_list(ws, PICKER_LOCATIONS, &strings, &items);
     } else {

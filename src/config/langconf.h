@@ -174,6 +174,12 @@ uint32_t langconf_issue_count(const LangConf* conf);
 /* The stored issue at index, which must be below langconf_issue_count. */
 ConfigIssue langconf_issue_at(const LangConf* conf, uint32_t index);
 
+/*
+ * Appends one issue as "file:line: key: message" to out, without a trailing newline. The line
+ * is omitted when 0 and so is the key when empty; the column is not part of the text.
+ */
+[[nodiscard]] ExecStatus langconf_issue_format(HeapBuf* out, const ConfigIssue* issue);
+
 /* The stored issues rendered one text line each. */
 ByteSlice langconf_errors(const LangConf* conf);
 
