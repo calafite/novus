@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-15
+ * modified: 2026-12-10
+ */
 #include "syntax/lex.h"
 
 #include "core/slice.h"
@@ -19,58 +24,36 @@ typedef struct {
 } NameEntry;
 
 static const NameEntry EXTENSIONS[] = {
-    { "bash", LEXER_SHELL },
-    { "c", LEXER_C },
-    { "cc", LEXER_C },
-    { "cpp", LEXER_C },
-    { "cxx", LEXER_C },
-    { "diff", LEXER_DIFF },
-    { "h", LEXER_C },
-    { "hh", LEXER_C },
-    { "hpp", LEXER_C },
-    { "hxx", LEXER_C },
-    { "json", LEXER_JSON },
-    { "jsonc", LEXER_JSON },
-    { "ksh", LEXER_SHELL },
-    { "markdown", LEXER_MARKDOWN },
-    { "md", LEXER_MARKDOWN },
-    { "patch", LEXER_DIFF },
-    { "sh", LEXER_SHELL },
-    { "toml", LEXER_TOML },
+    { "bash", LEXER_SHELL },  { "c", LEXER_C },
+    { "cc", LEXER_C },        { "cpp", LEXER_C },
+    { "cxx", LEXER_C },       { "diff", LEXER_DIFF },
+    { "h", LEXER_C },         { "hh", LEXER_C },
+    { "hpp", LEXER_C },       { "hxx", LEXER_C },
+    { "json", LEXER_JSON },   { "jsonc", LEXER_JSON },
+    { "ksh", LEXER_SHELL },   { "markdown", LEXER_MARKDOWN },
+    { "md", LEXER_MARKDOWN }, { "patch", LEXER_DIFF },
+    { "sh", LEXER_SHELL },    { "toml", LEXER_TOML },
     { "zsh", LEXER_SHELL },
 };
 
 constexpr uint32_t EXTENSION_COUNT = (uint32_t)(sizeof(EXTENSIONS) / sizeof(EXTENSIONS[0]));
 
 static const NameEntry FILE_NAMES[] = {
-    { ".bash_aliases", LEXER_SHELL },
-    { ".bash_login", LEXER_SHELL },
-    { ".bash_logout", LEXER_SHELL },
-    { ".bash_profile", LEXER_SHELL },
-    { ".bashrc", LEXER_SHELL },
-    { ".envrc", LEXER_SHELL },
-    { ".kshrc", LEXER_SHELL },
-    { ".profile", LEXER_SHELL },
-    { ".zlogin", LEXER_SHELL },
-    { ".zprofile", LEXER_SHELL },
-    { ".zshenv", LEXER_SHELL },
-    { ".zshrc", LEXER_SHELL },
-    { "APKBUILD", LEXER_SHELL },
-    { "PKGBUILD", LEXER_SHELL },
+    { ".bash_aliases", LEXER_SHELL }, { ".bash_login", LEXER_SHELL },
+    { ".bash_logout", LEXER_SHELL },  { ".bash_profile", LEXER_SHELL },
+    { ".bashrc", LEXER_SHELL },       { ".envrc", LEXER_SHELL },
+    { ".kshrc", LEXER_SHELL },        { ".profile", LEXER_SHELL },
+    { ".zlogin", LEXER_SHELL },       { ".zprofile", LEXER_SHELL },
+    { ".zshenv", LEXER_SHELL },       { ".zshrc", LEXER_SHELL },
+    { "APKBUILD", LEXER_SHELL },      { "PKGBUILD", LEXER_SHELL },
 };
 
 constexpr uint32_t FILE_NAME_COUNT = (uint32_t)(sizeof(FILE_NAMES) / sizeof(FILE_NAMES[0]));
 
 static const NameEntry ALIASES[] = {
-    { "bash", LEXER_SHELL },
-    { "c++", LEXER_C },
-    { "cpp", LEXER_C },
-    { "jsonc", LEXER_JSON },
-    { "ksh", LEXER_SHELL },
-    { "md", LEXER_MARKDOWN },
-    { "patch", LEXER_DIFF },
-    { "sh", LEXER_SHELL },
-    { "zsh", LEXER_SHELL },
+    { "bash", LEXER_SHELL }, { "c++", LEXER_C },     { "cpp", LEXER_C },
+    { "jsonc", LEXER_JSON }, { "ksh", LEXER_SHELL }, { "md", LEXER_MARKDOWN },
+    { "patch", LEXER_DIFF }, { "sh", LEXER_SHELL },  { "zsh", LEXER_SHELL },
 };
 
 constexpr uint32_t ALIAS_COUNT = (uint32_t)(sizeof(ALIASES) / sizeof(ALIASES[0]));
