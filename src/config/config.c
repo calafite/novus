@@ -15,6 +15,7 @@
 #include "editor/grammar_cmd.h"
 #include "editor/keymap.h"
 #include "editor/msgbuf.h"
+#include "editor/picker.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "grammar/catalog.h"
@@ -955,22 +956,138 @@ static ExecStatus reset_defaults(Workspace* ws) {
     return st;
 }
 
-[[nodiscard]] ExecStatus config_show_errors(Workspace* ws) {
+static bool parse_error_location(ByteSlice line, ByteSlice* out_path, uint32_t* out_line) {
+    for (uint64_t i = 0; i < line.len; i += 1U) {
+        if (line.ptr[i] != ':') {
+            continue;
+        }
+        uint64_t j = i + 1U;
+        if (j >= line.len || line.ptr[j] < '0' || line.ptr[j] > '9') {
+            continue;
+        }
+        uint64_t val = 0;
+        bool overflow = false;
+        while (j < line.len && line.ptr[j] >= '0' && line.ptr[j] <= '9') {
+            uint64_t d = (uint64_t)(line.ptr[j] - '0');
+            if (val > (UINT32_MAX - d) / 10U) {
+                overflow = true;
+                break;
+            }
+            val = val * 10U + d;
+            j += 1U;
+        }
+        if (!overflow && j + 1U < line.len && line.ptr[j] == ':' && line.ptr[j + 1U] == ' ') {
+            *out_path = slice_take(line, i);
+            *out_line = u32_from_u64(val);
+            return true;
+        }
+    }
+    for (uint64_t i = 0; i + 1U < line.len; i += 1U) {
+        if (line.ptr[i] == ':' && line.ptr[i + 1U] == ' ') {
+            *out_path = slice_take(line, i);
+            *out_line = 0;
+            return true;
+        }
+    }
+    *out_path = slice_empty();
+    *out_line = 0;
+    return false;
+}
+
+static uint64_t line_byte_offset(ByteSlice data, uint32_t line_one_based) {
+    if (line_one_based <= 1U) {
+        return 0;
+    }
+    uint32_t cur_line = 1U;
+    for (uint64_t i = 0; i < data.len; i += 1U) {
+        if (data.ptr[i] == '\n') {
+            cur_line += 1U;
+            if (cur_line == line_one_based) {
+                return i + 1U;
+            }
+        }
+    }
+    return data.len;
+}
+
+[[nodiscard]] ExecStatus config_show_errors(Workspace* ws, Arena* scratch) {
     assert(ws != nullptr);
+    assert(scratch != nullptr);
     ByteSlice errors = langconf_errors(&ws->langconf);
     if (errors.len == 0) {
         ws_set_message(ws, "no configuration errors");
         return STATUS_OK;
     }
-    BufferId id = BUFFER_NULL;
-    ExecStatus st = ws_new_scratch(ws, &id);
-    if (st == STATUS_OK) {
-        st = buffer_apply_edit(
-            &ws_buffer(ws, id)->buf, 0, 0, errors, slice_empty(), slice_empty(), nullptr
-        );
+
+    HeapBuf strings = { 0 };
+    HeapBuf items = { 0 };
+    HeapBuf cached_path = { 0 };
+    HeapBuf cached_data = { 0 };
+    heap_buf_init(&strings);
+    heap_buf_init(&items);
+    heap_buf_init(&cached_path);
+    heap_buf_init(&cached_data);
+
+    bool cached_ok = false;
+    ExecStatus st = STATUS_OK;
+    uint64_t pos = 0;
+    while (st == STATUS_OK && pos < errors.len) {
+        uint64_t nl = pos;
+        while (nl < errors.len && errors.ptr[nl] != '\n') {
+            nl += 1U;
+        }
+        ByteSlice line = slice_sub(errors, pos, nl);
+        pos = nl < errors.len ? nl + 1U : nl;
+        if (line.len == 0) {
+            continue;
+        }
+        ByteSlice path = slice_empty();
+        uint32_t line_num = 0;
+        (void)parse_error_location(line, &path, &line_num);
+        uint64_t byte_off = 0;
+        if (path.len > 0 && line_num > 1U) {
+            ByteSlice cur_cached = slice_from_parts(cached_path.data, cached_path.len);
+            if (cached_path.len == 0 || !slice_eq(cur_cached, path)) {
+                cached_path.len = 0;
+                cached_data.len = 0;
+                cached_ok = false;
+                st = heap_buf_append(&cached_path, path.ptr, path.len);
+                if (st == STATUS_OK) {
+                    ArenaMark mark = arena_mark(scratch);
+                    ExecStatus rst = fs_read_file(scratch, path, &cached_data);
+                    arena_rewind(scratch, mark);
+                    if (rst == STATUS_ERR_OOM) {
+                        st = STATUS_ERR_OOM;
+                    } else {
+                        cached_ok = (rst == STATUS_OK);
+                    }
+                }
+            }
+            if (st == STATUS_OK && cached_ok) {
+                byte_off = line_byte_offset(
+                    slice_from_parts(cached_data.data, cached_data.len), line_num
+                );
+            }
+        }
+        if (st == STATUS_OK) {
+            st = picker_list_push(&strings, &items, line, path, 0U, byte_off);
+        }
+    }
+
+    heap_buf_destroy(&cached_data);
+    heap_buf_destroy(&cached_path);
+
+    if (st == STATUS_OK && items.len == 0) {
+        heap_buf_destroy(&items);
+        heap_buf_destroy(&strings);
+        ws_set_message(ws, "no configuration errors");
+        return STATUS_OK;
     }
     if (st == STATUS_OK) {
-        st = ws_set_view_buffer(ws, ws->focus, id);
+        st = picker_open_list(ws, PICKER_LOCATIONS, &strings, &items);
+    } else {
+        heap_buf_destroy(&items);
+        heap_buf_destroy(&strings);
     }
     return st;
 }

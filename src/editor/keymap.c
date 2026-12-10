@@ -534,6 +534,15 @@ ByteSlice keymap_action_desc(Action action) {
     return action == ACT_EX_COMMAND ? slice_from_cstr("Run a command") : slice_empty();
 }
 
+uint32_t keymap_action_count(void) {
+    return (uint32_t)ACTION_NAME_COUNT;
+}
+
+ByteSlice keymap_action_name_at(uint32_t index) {
+    assert(index < ACTION_NAME_COUNT);
+    return slice_from_cstr(ACTION_NAME_TABLE[index].name);
+}
+
 uint32_t keymap_action_table_count(void) {
     return (uint32_t)ACTION_NAME_COUNT;
 }

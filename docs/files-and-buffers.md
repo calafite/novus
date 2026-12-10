@@ -85,4 +85,4 @@ Matching is leftmost-first like Perl, and case-sensitive. Not supported: back-re
 
 ## Scratch buffers
 
-`:enew` opens an empty buffer with no file name. `:config-errors` and `:lsp-info` show their output in scratch buffers too. Give one a name with `:w <path>` to keep its text.
+`:enew` opens an empty buffer with no file name. `:lsp-info` and `:messages` show their output in scratch buffers too. Give one a name with `:w <path>` to keep its text.

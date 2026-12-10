@@ -12,6 +12,7 @@
 #include "editor/ex.h"
 #include "editor/filter.h"
 #include "editor/keymap.h"
+#include "editor/picker.h"
 #include "editor/workspace.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
@@ -314,15 +315,24 @@ static void test_errors_skip_entry_and_report_lines(void) {
     ));
     TEST_ASSERT(message_has(&t, "config: 5 errors"));
     TEST_ASSERT(message_has(&t, "languages.toml:17:"));
-    uint32_t buffers = 0;
-    for (BufferId id = ws_buffer_next_id(&t.fx.ws, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(&t.fx.ws, id)) {
-        buffers += 1U;
-    }
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
-    ByteSlice all = langconf_errors(&t.fx.ws.langconf);
-    TEST_ASSERT(buffer_total_bytes(fx_buf_c(&t.fx)) == all.len);
-    TEST_ASSERT(buffers >= 1U);
+    TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(t.fx.ws.picker.kind == PICKER_LOCATIONS);
+    TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == 5U);
+    const PickerItem* first_item = picker_item_at(&t.fx.ws.picker, 0U);
+    TEST_ASSERT(slice_eq(
+        picker_item_path(&t.fx.ws.picker, first_item), slice_from_cstr(t.toml)
+    ));
+    keys(&t.fx, "<Down><CR>");
+    TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
+    uint64_t line_idx = 0;
+    uint64_t line_start = 0;
+    TEST_ASSERT(
+        buffer_byte_to_line(
+            fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &line_idx, &line_start
+        ) == STATUS_OK
+    );
+    TEST_ASSERT(line_idx == 3U);
     t_destroy(&t);
 }
 
@@ -835,12 +845,59 @@ static void test_rc_errors_combine_and_reload(void) {
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(expect));
     TEST_ASSERT(slice_eq(langconf_errors(&t.fx.ws.langconf), slice_from_cstr(expect)));
 
+    char line0[512];
+    char line1[512];
+    int32_t n0 = snprintf(
+        line0, sizeof(line0), "%s:3: language.bad.comment: expected a string", t.toml
+    );
+    int32_t n1 = snprintf(line1, sizeof(line1), "%s:2: unknown option", t.rc);
+    TEST_ASSERT(n0 > 0 && (size_t)n0 < sizeof(line0));
+    TEST_ASSERT(n1 > 0 && (size_t)n1 < sizeof(line1));
+
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
-    uint64_t total = buffer_total_bytes(fx_buf_c(&t.fx));
-    TEST_ASSERT(total == (uint64_t)n);
-    uint8_t buf_text[1024];
-    TEST_ASSERT(buffer_read(fx_buf_c(&t.fx), 0, total, buf_text) == STATUS_OK);
-    TEST_ASSERT(slice_eq(slice_from_parts(buf_text, total), slice_from_cstr(expect)));
+    TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(t.fx.ws.picker.kind == PICKER_LOCATIONS);
+    TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == 2U);
+    TEST_ASSERT(slice_eq(
+        picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, 0U)),
+        slice_from_cstr(line0)
+    ));
+    TEST_ASSERT(slice_eq(
+        picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, 1U)),
+        slice_from_cstr(line1)
+    ));
+    keys(&t.fx, "<Down><CR>");
+    TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(fx_buf_c(&t.fx)->file_path.data, fx_buf_c(&t.fx)->file_path.len),
+        slice_from_cstr(t.rc)
+    ));
+    uint64_t jump_line = 0;
+    uint64_t jump_start = 0;
+    TEST_ASSERT(
+        buffer_byte_to_line(
+            fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &jump_line,
+            &jump_start
+        ) == STATUS_OK
+    );
+    TEST_ASSERT(jump_line == 1U);
+
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    keys(&t.fx, "<C-v>");
+    TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(ws_view_count(&t.fx.ws) == 2U);
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(fx_buf_c(&t.fx)->file_path.data, fx_buf_c(&t.fx)->file_path.len),
+        slice_from_cstr(t.toml)
+    ));
+    TEST_ASSERT(
+        buffer_byte_to_line(
+            fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &jump_line,
+            &jump_start
+        ) == STATUS_OK
+    );
+    TEST_ASSERT(jump_line == 2U);
+    TEST_ASSERT(ex(&t, "only") == STATUS_OK);
 
     write_file(t.toml, "");
     write_file(
@@ -858,13 +915,25 @@ static void test_rc_errors_combine_and_reload(void) {
     TEST_ASSERT(message_has(&t, "config: 1 error, :config-errors; first: "));
     TEST_ASSERT(message_has(&t, ":2: unknown command"));
 
-    n = snprintf(expect, sizeof(expect), "%s:2: unknown command\n", t.rc);
+    n = snprintf(expect, sizeof(expect), "%s:2: unknown command", t.rc);
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(expect));
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
-    total = buffer_total_bytes(fx_buf_c(&t.fx));
-    TEST_ASSERT(total == (uint64_t)n);
-    TEST_ASSERT(buffer_read(fx_buf_c(&t.fx), 0, total, buf_text) == STATUS_OK);
-    TEST_ASSERT(slice_eq(slice_from_parts(buf_text, total), slice_from_cstr(expect)));
+    TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(t.fx.ws.picker.kind == PICKER_LOCATIONS);
+    TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == 1U);
+    TEST_ASSERT(slice_eq(
+        picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, 0U)),
+        slice_from_cstr(expect)
+    ));
+    keys(&t.fx, "<CR>");
+    TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(
+        buffer_byte_to_line(
+            fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &jump_line,
+            &jump_start
+        ) == STATUS_OK
+    );
+    TEST_ASSERT(jump_line == 1U);
 
     write_file(
         t.rc,
@@ -877,6 +946,7 @@ static void test_rc_errors_combine_and_reload(void) {
     TEST_ASSERT(message_has(&t, "config reloaded"));
     TEST_ASSERT(!t.fx.ws.message_is_error);
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
     TEST_ASSERT(message_has(&t, "no configuration errors"));
 
     t_destroy(&t);

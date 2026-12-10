@@ -197,6 +197,8 @@ bool keymap_parse_lhs(
  */
 ByteSlice keymap_action_name(Action action);
 ByteSlice keymap_action_desc(Action action);
+uint32_t keymap_action_count(void);
+ByteSlice keymap_action_name_at(uint32_t index);
 uint32_t keymap_action_table_count(void);
 Action keymap_action_table_at(uint32_t index);
 

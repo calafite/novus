@@ -251,6 +251,7 @@ The `:` prompt and the other single-line prompts (`/`, `?`, `s`, `S`, `K`, `Alt-
 | `End`, `Ctrl-e` | End of the line |
 | `Ctrl-u` | Delete from the cursor back to the start |
 | `Ctrl-w` | Delete the word before the cursor |
+| `Up`, `Down` | Step through recent entries in command, search/regex, and filter prompts (restoring the draft when returning past the newest entry) |
 
 Only in the `:` prompt:
 
@@ -261,7 +262,7 @@ Only in the `:` prompt:
 | `Ctrl-n`, `Ctrl-p` | Move the highlight in the candidate popup |
 | `Enter` | With a highlighted candidate, accept it; otherwise run the line |
 
-The prompt has no history. Search prompts preview the match while you type and restore the selections on `Esc`.
+Command, search/regex, and filter prompts each keep up to 32 recent entries. Search prompts preview the match while you type and restore the selections on `Esc`.
 
 ## Picker
 

@@ -1545,7 +1545,13 @@ void ws_destroy(Workspace* ws) {
     sel_set_destroy(&ws->prompt.orig_sel);
     heap_buf_destroy(&ws->prompt.seed);
     heap_buf_destroy(&ws->prompt.cands);
+    heap_buf_destroy(&ws->prompt.draft);
     heap_buf_destroy(&ws->prompt.text);
+    for (uint32_t k = 0; k < PROMPT_HIST_COUNT; k += 1U) {
+        for (uint32_t i = 0; i < PROMPT_HIST_CAP; i += 1U) {
+            heap_buf_destroy(&ws->prompt_hist[k].entries[i]);
+        }
+    }
     heap_buf_destroy(&ws->scratch_buf);
     heap_buf_destroy(&ws->output);
     heap_buf_destroy(&ws->undo_steps);
@@ -1636,9 +1642,16 @@ WsOptions ws_options_default(void) {
     heap_buf_init(&ws->output);
     heap_buf_init(&ws->scratch_buf);
     heap_buf_init(&ws->prompt.text);
+    heap_buf_init(&ws->prompt.draft);
+    ws->prompt.hist_cursor = -1;
     heap_buf_init(&ws->prompt.seed);
     heap_buf_init(&ws->prompt.cands);
     sel_set_init(&ws->prompt.orig_sel);
+    for (uint32_t k = 0; k < PROMPT_HIST_COUNT; k += 1U) {
+        for (uint32_t i = 0; i < PROMPT_HIST_CAP; i += 1U) {
+            heap_buf_init(&ws->prompt_hist[k].entries[i]);
+        }
+    }
     heap_buf_init(&ws->last_search.pattern);
     heap_buf_init(&ws->job.search.hits);
     sel_set_init(&ws->job.structural.src);

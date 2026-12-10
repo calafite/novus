@@ -264,9 +264,26 @@ static inline bool prompt_kind_is_text(PromptKind kind) {
  * highlighted one while completing, filled says its text is already in the prompt, and
  * popup_hidden is an Esc that hid the popup until the text changes.
  */
+constexpr uint32_t PROMPT_HIST_CAP = 32;
+
+typedef enum : uint8_t {
+    PROMPT_HIST_COMMAND = 0,
+    PROMPT_HIST_SEARCH,
+    PROMPT_HIST_FILTER,
+    PROMPT_HIST_COUNT,
+} PromptHistKind;
+
+typedef struct {
+    HeapBuf entries[PROMPT_HIST_CAP];
+    uint32_t head;
+    uint32_t count;
+} PromptHistory;
+
 typedef struct {
     HeapBuf text;
     uint32_t cursor;
+    HeapBuf draft;
+    int32_t hist_cursor;
     HeapBuf seed;
     uint32_t match_idx;
     bool completing;
@@ -496,6 +513,7 @@ typedef struct Workspace {
     HeapBuf output;
     HeapBuf scratch_buf;
     CommandPrompt prompt;
+    PromptHistory prompt_hist[PROMPT_HIST_COUNT];
     LastSearch last_search;
     Job job;
     FilterBatch filter;

@@ -992,6 +992,259 @@ static void test_messages_command(void) {
     fx_destroy(&fx);
 }
 
+static void test_prompt_history_categories_and_draft(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "alpha beta gamma alpha\n");
+    fx.ws.options.auto_completion = true;
+
+    keys(&fx, ":<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, ""));
+    TEST_ASSERT(fx.ws.prompt.hist_cursor == -1);
+    keys(&fx, "<Esc>");
+
+    keys(&fx, ":set tabstop 2<CR>");
+    keys(&fx, ":set tabstop 2<CR>");
+    keys(&fx, ":set nowrap<CR>");
+    TEST_ASSERT(fx.ws.prompt_hist[PROMPT_HIST_COMMAND].count == 2U);
+
+    keys(&fx, ":draft_cmd");
+    keys(&fx, "<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
+    TEST_ASSERT(fx.ws.prompt.cursor == 10U);
+    TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
+    keys(&fx, "<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "set tabstop 2"));
+    keys(&fx, "<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "set tabstop 2"));
+    keys(&fx, "<Down>");
+    TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
+    keys(&fx, "<Down>");
+    TEST_ASSERT(prompt_text_is(&fx, "draft_cmd"));
+    TEST_ASSERT(fx.ws.prompt.hist_cursor == -1);
+    keys(&fx, "<Down>");
+    TEST_ASSERT(prompt_text_is(&fx, "draft_cmd"));
+    keys(&fx, "<Esc>");
+
+    keys(&fx, ":<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
+    keys(&fx, "<BS><BS><BS><BS><BS><BS>t<Tab>");
+    TEST_ASSERT(prompt_text_is(&fx, "set tabline"));
+    keys(&fx, "<Esc><Esc>");
+
+    keys(&fx, "/beta<CR>");
+    keys(&fx, "/gamma<CR>");
+    FX_SELS(&fx, fwd(11, 16));
+    keys(&fx, "gg");
+    FX_SELS(&fx, fwd(0, 1));
+
+    keys(&fx, "/al");
+    FX_SELS(&fx, fwd(17, 19));
+    keys(&fx, "<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "gamma"));
+    FX_SELS(&fx, fwd(11, 16));
+    keys(&fx, "<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "beta"));
+    FX_SELS(&fx, fwd(6, 10));
+    keys(&fx, "<Down>");
+    TEST_ASSERT(prompt_text_is(&fx, "gamma"));
+    keys(&fx, "<Down>");
+    TEST_ASSERT(prompt_text_is(&fx, "al"));
+    FX_SELS(&fx, fwd(17, 19));
+    keys(&fx, "<Esc>");
+    FX_SELS(&fx, fwd(0, 1));
+
+    keys(&fx, "salpha<CR>");
+    keys(&fx, "s<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "alpha"));
+    keys(&fx, "<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "gamma"));
+    keys(&fx, "<Esc>");
+
+    keys(&fx, "|tr a-z A-Z<CR>");
+    keys(&fx, "<C-c>");
+    TEST_ASSERT(fx.ws.filter.phase == FILTER_IDLE);
+    keys(&fx, "!<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "tr a-z A-Z"));
+    keys(&fx, "<Esc>");
+
+    keys(&fx, ":<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
+    keys(&fx, "<Esc>");
+
+    TEST_ASSERT(ex_prompt_open(&fx.ws, PROMPT_TREE_ADD) == STATUS_OK);
+    keys(&fx, "new_file<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "new_file"));
+    ex_prompt_close(&fx.ws);
+    keys(&fx, ":<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
+    keys(&fx, "<Esc>");
+
+    for (uint32_t i = 0; i < 40U; i += 1U) {
+        char cmd[32];
+        test_fmt(cmd, sizeof(cmd), ":set tabstop %u<CR>", (i % 8U) + 1U);
+        keys(&fx, cmd);
+    }
+    TEST_ASSERT(fx.ws.prompt_hist[PROMPT_HIST_COMMAND].count == PROMPT_HIST_CAP);
+    keys(&fx, ":<Up>");
+    TEST_ASSERT(prompt_text_is(&fx, "set tabstop 8"));
+    for (uint32_t i = 0; i < PROMPT_HIST_CAP; i += 1U) {
+        keys(&fx, "<Up>");
+    }
+    TEST_ASSERT(prompt_text_is(&fx, "set tabstop 1"));
+    keys(&fx, "<Esc>");
+
+    fx_destroy(&fx);
+}
+
+static void make_dir(Arena* scratch, const HeapBuf* parent, const char* name, HeapBuf* out) {
+    join_path(out, parent, name);
+    HeapBuf tmp = { 0 };
+    heap_buf_init(&tmp);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &tmp) == STATUS_OK);
+    TEST_ASSERT(
+        fs_rename_replace(
+            scratch, slice_from_parts(tmp.data, tmp.len), slice_from_parts(out->data, out->len)
+        ) == STATUS_OK
+    );
+    heap_buf_destroy(&tmp);
+}
+
+static void test_quote_aware_and_map_action_completion(void) {
+    Arena scratch = { 0 };
+    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    HeapBuf dir = { 0 };
+    HeapBuf sub = { 0 };
+    HeapBuf nested = { 0 };
+    HeapBuf fa = { 0 };
+    HeapBuf fb = { 0 };
+    HeapBuf fc = { 0 };
+    heap_buf_init(&dir);
+    heap_buf_init(&sub);
+    heap_buf_init(&nested);
+    heap_buf_init(&fa);
+    heap_buf_init(&fb);
+    heap_buf_init(&fc);
+
+    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    make_dir(&scratch, &dir, "sub dir", &sub);
+    make_dir(&scratch, &sub, "nested dir", &nested);
+    join_path(&fa, &sub, "alpha file.txt");
+    join_path(&fb, &sub, "apricot.txt");
+    join_path(&fc, &nested, "inside.txt");
+    write_file_bytes(cstr_from_buf(&fa), "alpha space");
+    write_file_bytes(cstr_from_buf(&fb), "apricot");
+    write_file_bytes(cstr_from_buf(&fc), "inside nested");
+
+    Fx fx = { 0 };
+    fx_init(&fx, "start\n");
+
+    HeapBuf cmd = { 0 };
+    HeapBuf expect = { 0 };
+    heap_buf_init(&cmd);
+    heap_buf_init(&expect);
+
+    TEST_ASSERT(heap_buf_append(&cmd, ":e \"", 4U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, sub.data, sub.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, "/a", 2U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, "", 1U) == STATUS_OK);
+    keys(&fx, (const char*)cmd.data);
+    keys(&fx, "<Tab>");
+
+    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, fa.data, fa.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "\"", 1U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
+    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+
+    keys(&fx, "<Tab>");
+    expect.len = 0;
+    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, fb.data, fb.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "\"", 1U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
+    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    keys(&fx, "<CR>");
+    FX_TEXT(&fx, "apricot");
+
+    cmd.len = 0;
+    expect.len = 0;
+    TEST_ASSERT(heap_buf_append(&cmd, ":e '", 4U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, sub.data, sub.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, "/a", 2U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, "", 1U) == STATUS_OK);
+    keys(&fx, (const char*)cmd.data);
+    keys(&fx, "<Tab>");
+    TEST_ASSERT(heap_buf_append(&expect, "e '", 3U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, fa.data, fa.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "'", 1U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
+    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    keys(&fx, "<CR>");
+    FX_TEXT(&fx, "alpha space");
+
+    cmd.len = 0;
+    expect.len = 0;
+    TEST_ASSERT(heap_buf_append(&cmd, ":e ", 3U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, dir.data, dir.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, "/s", 2U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&cmd, "", 1U) == STATUS_OK);
+    keys(&fx, (const char*)cmd.data);
+    keys(&fx, "<Tab>");
+    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, sub.data, sub.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "/", 1U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
+    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+
+    keys(&fx, "n<Tab>");
+    expect.len = 0;
+    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, nested.data, nested.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "/", 1U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
+    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+
+    keys(&fx, "in<Tab>");
+    expect.len = 0;
+    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, fc.data, fc.len) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "\"", 1U) == STATUS_OK);
+    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
+    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    keys(&fx, "<CR>");
+    FX_TEXT(&fx, "inside nested");
+
+    keys(&fx, ":map normal H goto_<Tab>");
+    TEST_ASSERT(prompt_text_is(&fx, "map normal H goto_line"));
+    keys(&fx, "<Tab>");
+    TEST_ASSERT(prompt_text_is(&fx, "map normal H goto_last_line"));
+    keys(&fx, "<Esc>");
+
+    keys(&fx, ":map normal H goto_line_e<Tab><CR>");
+    keys(&fx, "$");
+    keys(&fx, "l");
+    keys(&fx, "ggH");
+    FX_SELS(&fx, fwd(12, 13));
+
+    heap_buf_destroy(&expect);
+    heap_buf_destroy(&cmd);
+    fx_destroy(&fx);
+
+    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fc.data, fc.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(nested.data, nested.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fa.data, fa.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fb.data, fb.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    heap_buf_destroy(&fc);
+    heap_buf_destroy(&fb);
+    heap_buf_destroy(&fa);
+    heap_buf_destroy(&nested);
+    heap_buf_destroy(&sub);
+    heap_buf_destroy(&dir);
+    arena_destroy(&scratch);
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "fs_helpers", test_fs_helpers },
@@ -1003,6 +1256,8 @@ int main(void) {
         { "prompt_editing_scroll_and_completion", test_prompt_editing_scroll_and_completion },
         { "rc_sourcing_and_skip", test_rc_sourcing_and_skip },
         { "messages_command", test_messages_command },
+        { "prompt_history_categories_and_draft", test_prompt_history_categories_and_draft },
+        { "quote_aware_and_map_action_completion", test_quote_aware_and_map_action_completion },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

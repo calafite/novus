@@ -1338,8 +1338,24 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
         ByteSlice loc_path = slice_empty();
         ExecStatus loc_st = arena_copy_slice(frame, path, &loc_path);
         picker_close(ws);
-        if (loc_st == STATUS_OK) {
-            loc_st = lcmd_jump_path(ws, frame, loc_path, pos);
+        if (loc_st == STATUS_OK && loc_path.len > 0) {
+            if (open_split) {
+                BufferId buf_id = BUFFER_NULL;
+                loc_st = ws_open_file(ws, frame, loc_path, &buf_id);
+                if (loc_st != STATUS_OK) {
+                    if (loc_st != STATUS_ERR_OOM) {
+                        ws_set_message(ws, "open failed");
+                        loc_st = STATUS_OK;
+                    }
+                } else {
+                    loc_st = ws_split(ws, ws->focus, kind, buf_id, nullptr);
+                    if (loc_st == STATUS_OK) {
+                        loc_st = lcmd_jump_to(ws, pos);
+                    }
+                }
+            } else {
+                loc_st = lcmd_jump_path(ws, frame, loc_path, pos);
+            }
         }
         arena_rewind(frame, loc_mark);
         return loc_st;

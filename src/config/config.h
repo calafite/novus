@@ -36,8 +36,8 @@
  */
 [[nodiscard]] ExecStatus config_reload(Workspace* ws, Arena* scratch);
 
-/* Opens a scratch buffer listing the problems of the last load, or says there are none. */
-[[nodiscard]] ExecStatus config_show_errors(Workspace* ws);
+/* Opens a location picker listing the problems of the last load, or says there are none. */
+[[nodiscard]] ExecStatus config_show_errors(Workspace* ws, Arena* scratch);
 
 /*
  * Formatting. config_format runs the focused language's external formatter through the filter

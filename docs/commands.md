@@ -18,7 +18,8 @@ Contents: [Syntax](#syntax) | [Files and quitting](#files-and-quitting) | [Buffe
   * `"double quotes"` understand the escapes `\n`, `\t`, `\r`, `\"` and `\\`.
   * Outside quotes a backslash makes the next character literal (`\ ` for a space).
   * An unterminated quote reports `unclosed quote`.
-* There are no line ranges, no `:12` line jumps (use `12gg`) and no command history.
+* There are no line ranges and no `:12` line jumps (use `12gg`).
+* `Up` and `Down` recall up to 32 recent entries per prompt category (commands, search/regex, and shell filters), keeping the current unsent draft when stepping back down.
 * `:s` is parsed separately, see [`:s`](#s).
 
 Press `Tab` in the prompt to complete command names, option names and values, key map modes, action names, palette slots, theme presets, language names, buffers and file paths; a candidate popup opens above the prompt as you type. See [Key bindings](keybindings.md#command-line-and-prompts).
@@ -174,7 +175,7 @@ Most people declare languages in [`languages.toml`](languages.md) instead; these
 | Command | Effect |
 |---|---|
 | `:config-reload` | Reset options, key map, theme, language and server configuration to the built-in defaults and read `languages.toml` and the `rc` file again. Message: `config reloaded`, or the count of errors. |
-| `:config-errors` | Open a scratch buffer listing the configuration errors found in `languages.toml` and `rc` (`no configuration errors` when there are none). |
+| `:config-errors` | Open a location picker listing the configuration errors found in `languages.toml` and `rc` (`no configuration errors` when there are none). `Enter` jumps to the file and line; `Ctrl-v` and `Ctrl-s` open it in a split. |
 
 Failing lines in `rc` are recorded with file and line number and loading continues through the rest of the file. See [Configuration](configuration.md#load-order-and-errors).
 
