@@ -218,6 +218,7 @@ static bool errors_have(T* t, const char* needle) {
     return false;
 }
 
+/* checks the case: schema parses. */
 static void test_schema_parses(void) {
     T t;
     t_init(
@@ -278,6 +279,7 @@ static void test_schema_parses(void) {
     t_destroy(&t);
 }
 
+/* checks the case: errors skip entry and report lines. */
 static void test_errors_skip_entry_and_report_lines(void) {
     T t;
     t_init(
@@ -343,6 +345,7 @@ static bool slice_is(ByteSlice got, const char* want) {
     return slice_eq(got, slice_from_cstr(want));
 }
 
+/* checks the case: issue fields and column jump. */
 static void test_issue_fields_and_column_jump(void) {
     T t;
     t_init(
@@ -376,6 +379,7 @@ static void test_issue_fields_and_column_jump(void) {
     t_destroy(&t);
 }
 
+/* checks the case: rc issue has no column. */
 static void test_rc_issue_has_no_column(void) {
     T t;
     t_init(&t, "", "set tabstop 6\nunknown_command\n");
@@ -390,6 +394,7 @@ static void test_rc_issue_has_no_column(void) {
     t_destroy(&t);
 }
 
+/* checks the case: warning has severity and glyph. */
 static void test_warning_has_severity_and_glyph(void) {
     if (!lsp_supported()) {
         return;
@@ -412,6 +417,7 @@ static void test_warning_has_severity_and_glyph(void) {
     TEST_ASSERT(issue.severity == CONFIG_SEVERITY_WARNING);
     TEST_ASSERT(slice_is(issue.message, "only the first language server is used"));
     TEST_ASSERT(entry(&t, "multi") != nullptr);
+    t.fx.ws.options.ui.icons = true;
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
     TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == 1U);
     ByteSlice label = picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, 0U));
@@ -420,6 +426,7 @@ static void test_warning_has_severity_and_glyph(void) {
     t_destroy(&t);
 }
 
+/* checks the case: edit distance is bounded. */
 static void test_edit_distance_is_bounded(void) {
     ByteSlice abc = slice_from_cstr("abc");
     TEST_ASSERT(langconf_edit_distance(abc, abc, 2U) == 0U);
@@ -435,6 +442,7 @@ static void test_edit_distance_is_bounded(void) {
     TEST_ASSERT(langconf_edit_distance(big, big, 2U) == 3U);
 }
 
+/* checks the case: suggest picks closest and is capped. */
 static void test_suggest_picks_closest_and_is_capped(void) {
     ByteSlice known[] = { slice_from_cstr("indent"), slice_from_cstr("indents"),
                           slice_from_cstr("comment") };
@@ -456,6 +464,7 @@ static void test_suggest_picks_closest_and_is_capped(void) {
     ));
 }
 
+/* checks the case: unknown key suggests known key. */
 static void test_unknown_key_suggests_known_key(void) {
     T t;
     t_init(
@@ -483,6 +492,7 @@ static void test_unknown_key_suggests_known_key(void) {
     t_destroy(&t);
 }
 
+/* checks the case: unknown key far from all has no hint. */
 static void test_unknown_key_far_from_all_has_no_hint(void) {
     T t;
     t_init(&t, "[[language]]\nname = \"far\"\nunrelated_setting = 2\n", "");
@@ -492,6 +502,7 @@ static void test_unknown_key_far_from_all_has_no_hint(void) {
     t_destroy(&t);
 }
 
+/* checks the case: syntax error has line. */
 static void test_syntax_error_has_line(void) {
     T t;
     t_init(&t, "[[language]]\nname = \"a\"\nextensions = [\n", "");
@@ -501,6 +512,7 @@ static void test_syntax_error_has_line(void) {
     t_destroy(&t);
 }
 
+/* checks the case: missing file is silent and skip ignores it. */
 static void test_missing_file_is_silent_and_skip_ignores_it(void) {
     T t;
     t_init(&t, "", "");
@@ -515,6 +527,7 @@ static void test_missing_file_is_silent_and_skip_ignores_it(void) {
     t_destroy(&t);
 }
 
+/* checks the case: merge precedence. */
 static void test_merge_precedence(void) {
     T t;
     t_init(
@@ -540,6 +553,7 @@ static void test_merge_precedence(void) {
     t_destroy(&t);
 }
 
+/* checks the case: toml overrides builtin detection. */
 static void test_toml_overrides_builtin_detection(void) {
     T t;
     t_init(
@@ -556,6 +570,7 @@ static void test_toml_overrides_builtin_detection(void) {
     t_destroy(&t);
 }
 
+/* checks the case: declared alias name stays authoritative. */
 static void test_declared_alias_name_stays_authoritative(void) {
     T t;
     t_init(
@@ -573,6 +588,7 @@ static void test_declared_alias_name_stays_authoritative(void) {
     t_destroy(&t);
 }
 
+/* checks the case: indent applied to tab and indent commands. */
 static void test_indent_applied_to_tab_and_indent_commands(void) {
     T t;
     t_init(
@@ -592,6 +608,7 @@ static void test_indent_applied_to_tab_and_indent_commands(void) {
     t_destroy(&t);
 }
 
+/* checks the case: tab unit language. */
 static void test_tab_unit_language(void) {
     T t;
     t_init(
@@ -607,6 +624,7 @@ static void test_tab_unit_language(void) {
     t_destroy(&t);
 }
 
+/* checks the case: dedent always progresses across tab. */
 static void test_dedent_always_progresses_across_tab(void) {
     T t;
     t_init(
@@ -641,6 +659,7 @@ static void test_dedent_always_progresses_across_tab(void) {
     t_destroy(&t);
 }
 
+/* checks the case: split takes tabstop from new buffer. */
 static void test_split_takes_tabstop_from_new_buffer(void) {
     T t;
     t_init(
@@ -660,6 +679,7 @@ static void test_split_takes_tabstop_from_new_buffer(void) {
     t_destroy(&t);
 }
 
+/* checks the case: language apply keeps view cfg. */
 static void test_language_apply_keeps_view_cfg(void) {
     T t;
     t_init(
@@ -679,6 +699,7 @@ static void test_language_apply_keeps_view_cfg(void) {
     t_destroy(&t);
 }
 
+/* checks the case: set overrides language indent. */
 static void test_set_overrides_language_indent(void) {
     T t;
     t_init(
@@ -699,6 +720,7 @@ static void test_set_overrides_language_indent(void) {
     t_destroy(&t);
 }
 
+/* checks the case: formatter runs through filter. */
 static void test_formatter_runs_through_filter(void) {
     T t;
     t_init(
@@ -716,6 +738,7 @@ static void test_formatter_runs_through_filter(void) {
     t_destroy(&t);
 }
 
+/* checks the case: format on save external. */
 static void test_format_on_save_external(void) {
     T t;
     t_init(
@@ -735,6 +758,7 @@ static void test_format_on_save_external(void) {
     t_destroy(&t);
 }
 
+/* checks the case: format on save failing formatter still saves. */
 static void test_format_on_save_failing_formatter_still_saves(void) {
     T t;
     t_init(
@@ -752,6 +776,7 @@ static void test_format_on_save_failing_formatter_still_saves(void) {
     t_destroy(&t);
 }
 
+/* checks the case: format on save timeout is bounded. */
 static void test_format_on_save_timeout_is_bounded(void) {
     T t;
     t_init(
@@ -772,6 +797,7 @@ static void test_format_on_save_timeout_is_bounded(void) {
     t_destroy(&t);
 }
 
+/* checks the case: format on save wq quits after write. */
 static void test_format_on_save_wq_quits_after_write(void) {
     T t;
     t_init(
@@ -815,6 +841,7 @@ static bool doc_open(T* t) {
     return fx_slot(&t->fx)->lsp.state == LSP_DOC_OPEN;
 }
 
+/* checks the case: server config reaches initialize and configuration. */
 static void test_server_config_reaches_initialize_and_configuration(void) {
     T t;
     t_init(&t, "", "");
@@ -834,6 +861,7 @@ static void test_server_config_reaches_initialize_and_configuration(void) {
     t_destroy(&t);
 }
 
+/* checks the case: lsp format sends language indent. */
 static void test_lsp_format_sends_language_indent(void) {
     T t;
     t_init(&t, "", "");
@@ -855,6 +883,7 @@ static void test_lsp_format_sends_language_indent(void) {
     t_destroy(&t);
 }
 
+/* checks the case: format on save via lsp. */
 static void test_format_on_save_via_lsp(void) {
     T t;
     t_init(&t, "", "");
@@ -875,6 +904,7 @@ static void test_format_on_save_via_lsp(void) {
     t_destroy(&t);
 }
 
+/* checks the case: prefer formatter over lsp. */
 static void test_prefer_formatter_over_lsp(void) {
     T t;
     t_init(&t, "", "");
@@ -892,6 +922,7 @@ static void test_prefer_formatter_over_lsp(void) {
     t_destroy(&t);
 }
 
+/* checks the case: reload reapplies everything. */
 static void test_reload_reapplies_everything(void) {
     T t;
     t_init(&t, "", "map normal Q \":set tabstop 9\"\nset tabstop 7\n");
@@ -937,6 +968,7 @@ static void test_reload_reapplies_everything(void) {
     t_destroy(&t);
 }
 
+/* checks the case: orthogonal skip flags. */
 static void test_orthogonal_skip_flags(void) {
     T t;
     t_init(&t, "[[language]]\nname = \"zlang\"\nextensions = [\"zz\"]\n", "set tabstop 7\n");
@@ -957,6 +989,7 @@ static void test_orthogonal_skip_flags(void) {
     t_destroy(&t);
 }
 
+/* checks the case: rc errors combine and reload. */
 static void test_rc_errors_combine_and_reload(void) {
     T t;
     t_init(
@@ -992,6 +1025,7 @@ static void test_rc_errors_combine_and_reload(void) {
     TEST_ASSERT(n0 > 0 && (size_t)n0 < sizeof(line0));
     TEST_ASSERT(n1 > 0 && (size_t)n1 < sizeof(line1));
 
+    t.fx.ws.options.ui.icons = true;
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
     TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
     TEST_ASSERT(t.fx.ws.picker.kind == PICKER_LOCATIONS);
@@ -1054,6 +1088,7 @@ static void test_rc_errors_combine_and_reload(void) {
 
     n = snprintf(expect, sizeof(expect), "\xE2\x9C\x97 %s:2: unknown command", t.rc);
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(expect));
+    t.fx.ws.options.ui.icons = true;
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
     TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
     TEST_ASSERT(t.fx.ws.picker.kind == PICKER_LOCATIONS);
@@ -1088,6 +1123,328 @@ static void test_rc_errors_combine_and_reload(void) {
     t_destroy(&t);
 }
 
+/* counts the newline bytes of a text, which is the number of lines it holds. */
+static uint32_t count_lines(ByteSlice text) {
+    uint32_t n = 0;
+    for (uint64_t i = 0; i < text.len; i += 1U) {
+        n += text.ptr[i] == '\n' ? 1U : 0U;
+    }
+    return n;
+}
+
+/* tells whether a text ends with the given bytes. */
+static bool ends_with_line(ByteSlice text, const char* tail) {
+    ByteSlice want = slice_from_cstr(tail);
+    return text.len >= want.len && slice_eq(slice_drop(text, text.len - want.len), want);
+}
+
+#define WARN_TOML \
+    "[language_server.a]\n" \
+    "command = \"x\"\n" \
+    "[language_server.b]\n" \
+    "command = \"y\"\n" \
+    "[[language]]\n" \
+    "name = \"multi\"\n" \
+    "language_servers = [\"a\", \"b\"]\n"
+
+/* checks the case: warning only counts as warning. */
+static void test_warning_only_counts_as_warning(void) {
+    if (!lsp_supported()) {
+        return;
+    }
+    T t;
+    t_init(&t, WARN_TOML, "");
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(conf->error_count == 0U);
+    TEST_ASSERT(conf->warning_count == 1U);
+    TEST_ASSERT(langconf_problem_count(conf) == 1U);
+    TEST_ASSERT(!t.fx.ws.message_is_error);
+    TEST_ASSERT(message_has(&t, "config: 1 warning, :config-errors; first: "));
+    TEST_ASSERT(!message_has(&t, " error"));
+    TEST_ASSERT(message_has(&t, "only the first language server is used"));
+
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(conf->error_count == 0U);
+    TEST_ASSERT(conf->warning_count == 1U);
+    TEST_ASSERT(!t.fx.ws.message_is_error);
+    TEST_ASSERT(message_has(&t, "config reloaded, 1 warning, :config-errors"));
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == 1U);
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
+/* checks the case: error only has no warning. */
+static void test_error_only_has_no_warning(void) {
+    T t;
+    t_init(&t, "", "unknown_command\nbogus_command\n");
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(conf->error_count == 2U);
+    TEST_ASSERT(conf->warning_count == 0U);
+    TEST_ASSERT(t.fx.ws.message_is_error);
+    TEST_ASSERT(message_has(&t, "config: 2 errors, :config-errors; first: "));
+    TEST_ASSERT(!message_has(&t, "warning"));
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.message_is_error);
+    TEST_ASSERT(!message_has(&t, "config reloaded"));
+    t_destroy(&t);
+}
+
+/* checks the case: mixed reports both as error. */
+static void test_mixed_reports_both_as_error(void) {
+    if (!lsp_supported()) {
+        return;
+    }
+    T t;
+    t_init(&t, WARN_TOML, "unknown_command\n");
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(conf->error_count == 1U);
+    TEST_ASSERT(conf->warning_count == 1U);
+    TEST_ASSERT(langconf_problem_count(conf) == 2U);
+    TEST_ASSERT(langconf_issue_count(conf) == 2U);
+    TEST_ASSERT(t.fx.ws.message_is_error);
+    TEST_ASSERT(message_has(&t, "config: 1 error, 1 warning, :config-errors; first: "));
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.message_is_error);
+    TEST_ASSERT(!message_has(&t, "config reloaded"));
+    t_destroy(&t);
+}
+
+/* checks the case: no problems stays quiet. */
+static void test_no_problems_stays_quiet(void) {
+    T t;
+    t_init(&t, "", "set tabstop 6\n");
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(langconf_problem_count(conf) == 0U);
+    TEST_ASSERT(langconf_unlisted_count(conf) == 0U);
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(message_has(&t, "config reloaded"));
+    TEST_ASSERT(!message_has(&t, "warning"));
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    TEST_ASSERT(message_has(&t, "no configuration errors"));
+    t_destroy(&t);
+}
+
+/* checks the case: issue overflow is reported. */
+static void test_issue_overflow_is_reported(void) {
+    enum {
+        EXTRA = 6
+    };
+    char rc[(LANGCONF_ERRORS_MAX + EXTRA) * 16U + 1U];
+    size_t used = 0;
+    for (uint32_t i = 0; i < LANGCONF_ERRORS_MAX + EXTRA; i += 1U) {
+        int n = snprintf(rc + used, sizeof(rc) - used, "bogus_command\n");
+        TEST_ASSERT(n > 0);
+        used += (size_t)n;
+    }
+    T t;
+    t_init(&t, "", rc);
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(conf->error_count == LANGCONF_ERRORS_MAX + EXTRA);
+    TEST_ASSERT(langconf_issue_count(conf) == LANGCONF_ERRORS_MAX);
+    TEST_ASSERT(langconf_unlisted_count(conf) == EXTRA);
+    TEST_ASSERT(message_has(&t, "config: 70 errors, :config-errors; first: "));
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    TEST_ASSERT(t.fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == LANGCONF_ERRORS_MAX + 1U);
+    uint32_t last = LANGCONF_ERRORS_MAX;
+    TEST_ASSERT(slice_eq(
+        picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, last)),
+        slice_from_cstr("... and 6 more")
+    ));
+    keys(&t.fx, "<Esc>");
+    TEST_ASSERT(ends_with_line(langconf_errors(conf), "... and 6 more\n"));
+    TEST_ASSERT(count_lines(langconf_errors(conf)) == LANGCONF_ERRORS_MAX + 1U);
+    t_destroy(&t);
+}
+
+/* checks the case: issue cap exact has no overflow row. */
+static void test_issue_cap_exact_has_no_overflow_row(void) {
+    char rc[LANGCONF_ERRORS_MAX * 16U + 1U];
+    size_t used = 0;
+    for (uint32_t i = 0; i < LANGCONF_ERRORS_MAX; i += 1U) {
+        int n = snprintf(rc + used, sizeof(rc) - used, "bogus_command\n");
+        TEST_ASSERT(n > 0);
+        used += (size_t)n;
+    }
+    T t;
+    t_init(&t, "", rc);
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(langconf_issue_count(conf) == LANGCONF_ERRORS_MAX);
+    TEST_ASSERT(langconf_unlisted_count(conf) == 0U);
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == LANGCONF_ERRORS_MAX);
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
+/* checks the case: edit distance length bounds. */
+static void test_edit_distance_length_bounds(void) {
+    char longer[LANGCONF_SUGGEST_LEN_MAX + 2U];
+    memset(longer, 'a', sizeof(longer));
+    ByteSlice max_len = slice_from_parts((const uint8_t*)longer, LANGCONF_SUGGEST_LEN_MAX);
+    ByteSlice over_len = slice_from_parts((const uint8_t*)longer, LANGCONF_SUGGEST_LEN_MAX + 1U);
+    TEST_ASSERT(langconf_edit_distance(max_len, max_len, 2U) == 0U);
+    TEST_ASSERT(langconf_edit_distance(over_len, over_len, 2U) == 3U);
+    TEST_ASSERT(langconf_edit_distance(max_len, slice_empty(), 2U) == 3U);
+    TEST_ASSERT(langconf_edit_distance(slice_empty(), slice_empty(), 0U) == 0U);
+    TEST_ASSERT(langconf_edit_distance(slice_from_cstr("a"), slice_empty(), 0U) == 1U);
+}
+
+/* checks the case: reload does not keep stale issue text. */
+static void test_reload_does_not_keep_stale_issue_text(void) {
+    T t;
+    t_init(&t, "", "bogus_command\n");
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(langconf_issue_count(conf) == 1U);
+    write_file(t.rc, "set tabstop 6\nfirst_bad\nsecond_bad\n");
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(langconf_issue_count(conf) == 2U);
+    ConfigIssue issue = langconf_issue_at(conf, 0U);
+    TEST_ASSERT(issue.line == 2U);
+    TEST_ASSERT(slice_is(issue.message, "unknown command"));
+    TEST_ASSERT(slice_starts_with(issue.path, slice_from_cstr(t.rc)));
+    write_file(t.rc, "set tabstop 6\n");
+    TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
+    TEST_ASSERT(langconf_issue_count(conf) == 0U);
+    TEST_ASSERT(langconf_problem_count(conf) == 0U);
+    TEST_ASSERT(langconf_errors(conf).len == 0U);
+    t_destroy(&t);
+}
+
+/* adds many warnings and then errors straight to the store; the cap must keep room for errors. */
+static void test_warnings_cannot_crowd_out_errors(void) {
+    LangConf conf = { 0 };
+    langconf_init(&conf);
+    ByteSlice file = slice_from_cstr("f");
+    for (uint32_t i = 0; i < 60U; i += 1U) {
+        TEST_ASSERT(
+            langconf_add_issue(
+                &conf, CONFIG_SEVERITY_WARNING, file, i + 1U, 0U, slice_empty(),
+                slice_from_cstr("w")
+            )
+            == STATUS_OK
+        );
+    }
+    TEST_ASSERT(langconf_issue_count(&conf) == LANGCONF_WARNINGS_MAX);
+    for (uint32_t i = 0; i < 10U; i += 1U) {
+        TEST_ASSERT(
+            langconf_add_error(&conf, file, i + 1U, slice_empty(), slice_from_cstr("e"))
+            == STATUS_OK
+        );
+    }
+    TEST_ASSERT(conf.warning_count == 60U);
+    TEST_ASSERT(conf.error_count == 10U);
+    TEST_ASSERT(langconf_problem_count(&conf) == 70U);
+    TEST_ASSERT(langconf_issue_count(&conf) == LANGCONF_WARNINGS_MAX + 10U);
+    TEST_ASSERT(langconf_unlisted_count(&conf) == 12U);
+    uint32_t errors = 0;
+    for (uint32_t i = 0; i < langconf_issue_count(&conf); i += 1U) {
+        errors += langconf_issue_at(&conf, i).severity == CONFIG_SEVERITY_ERROR ? 1U : 0U;
+    }
+    TEST_ASSERT(errors == 10U);
+    TEST_ASSERT(ends_with_line(langconf_errors(&conf), "... and 12 more\n"));
+    TEST_ASSERT(count_lines(langconf_errors(&conf)) == langconf_issue_count(&conf) + 1U);
+    langconf_destroy(&conf);
+}
+
+/* a failed store keeps the earlier issues intact and reports the lost one as left out. */
+static void test_failed_store_rolls_back(void) {
+    LangConf conf = { 0 };
+    langconf_init(&conf);
+    ByteSlice file = slice_from_cstr("file");
+    TEST_ASSERT(
+        langconf_add_error(&conf, file, 1U, slice_empty(), slice_from_cstr("first")) == STATUS_OK
+    );
+    uint64_t pool_before = conf.issue_text.len;
+    uint64_t text_before = conf.errors.len;
+    conf.issue_text.len = (uint64_t)UINT32_MAX - 2U;
+    ExecStatus st = langconf_add_error(&conf, file, 2U, slice_empty(), slice_from_cstr("second"));
+    TEST_ASSERT(st == STATUS_ERR_OVERFLOW);
+    TEST_ASSERT(conf.issue_text.len == (uint64_t)UINT32_MAX - 2U);
+    conf.issue_text.len = pool_before;
+    TEST_ASSERT(langconf_issue_count(&conf) == 1U);
+    TEST_ASSERT(conf.error_count == 2U);
+    TEST_ASSERT(langconf_unlisted_count(&conf) == 1U);
+    TEST_ASSERT(conf.errors_body_len == text_before);
+    TEST_ASSERT(ends_with_line(langconf_errors(&conf), "... and 1 more\n"));
+    TEST_ASSERT(slice_is(langconf_issue_at(&conf, 0U).message, "first"));
+    TEST_ASSERT(
+        langconf_add_error(&conf, file, 3U, slice_empty(), slice_from_cstr("third")) == STATUS_OK
+    );
+    TEST_ASSERT(langconf_issue_count(&conf) == 2U);
+    TEST_ASSERT(ends_with_line(langconf_errors(&conf), "... and 1 more\n"));
+    TEST_ASSERT(count_lines(langconf_errors(&conf)) == 3U);
+    langconf_destroy(&conf);
+}
+
+/* the severity marker is a symbol with icons on and a plain letter with icons off. */
+static void test_glyph_follows_icons_setting(void) {
+    T t;
+    t_init(&t, "", "bogus_command\n");
+    t.fx.ws.options.ui.icons = false;
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    ByteSlice plain = picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, 0U));
+    TEST_ASSERT(slice_starts_with(plain, slice_from_cstr("E ")));
+    keys(&t.fx, "<Esc>");
+    t.fx.ws.options.ui.icons = true;
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    ByteSlice fancy = picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, 0U));
+    TEST_ASSERT(slice_starts_with(fancy, slice_from_cstr("\xE2\x9C\x97 ")));
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
+/* a warning gets the letter W when icons are off. */
+static void test_warning_glyph_without_icons(void) {
+    if (!lsp_supported()) {
+        return;
+    }
+    T t;
+    t_init(&t, WARN_TOML, "");
+    t.fx.ws.options.ui.icons = false;
+    TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
+    ByteSlice label = picker_item_label(&t.fx.ws.picker, picker_item_at(&t.fx.ws.picker, 0U));
+    TEST_ASSERT(slice_starts_with(label, slice_from_cstr("W ")));
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
+/* every key a table lists is accepted by its reader, so the suggestions never name a dead key. */
+static void check_keys_accepted(const char* header, const char* const* names, uint32_t count) {
+    for (uint32_t i = 0; i < count; i += 1U) {
+        char toml[256];
+        int n = snprintf(toml, sizeof(toml), "%s%s = 1\n", header, names[i]);
+        TEST_ASSERT(n > 0 && (size_t)n < sizeof(toml));
+        T t;
+        t_init(&t, toml, "");
+        LangConf* conf = &t.fx.ws.langconf;
+        for (uint32_t k = 0; k < langconf_issue_count(conf); k += 1U) {
+            ConfigIssue issue = langconf_issue_at(conf, k);
+            TEST_ASSERT(!slice_starts_with(issue.message, slice_from_cstr("unknown key")));
+        }
+        t_destroy(&t);
+    }
+}
+
+/* checks the case: listed keys are accepted. */
+static void test_listed_keys_are_accepted(void) {
+    const char* const language[] = {
+        "name",           "extensions",      "filenames",        "shebangs",
+        "roots",          "comment",         "indent",           "auto_pairs",
+        "grammar",        "highlights",      "language_servers", "formatter",
+        "format_on_save", "prefer_formatter"
+    };
+    check_keys_accepted("[[language]]\nname = \"x\"\n", language, 14U);
+    const char* const indent[] = { "tab_width", "unit" };
+    check_keys_accepted("[[language]]\nname = \"x\"\n[language.indent]\n", indent, 2U);
+    const char* const formatter[] = { "command", "args" };
+    check_keys_accepted("[[language]]\nname = \"x\"\n[language.formatter]\n", formatter, 2U);
+    const char* const server[] = { "command", "args", "config" };
+    check_keys_accepted("[language_server.s]\n", server, 3U);
+}
+
 static const TestCase CASES[] = {
     { "schema_parses", test_schema_parses },
     { "errors_skip_entry_and_report_lines", test_errors_skip_entry_and_report_lines },
@@ -1099,6 +1456,19 @@ static const TestCase CASES[] = {
     { "issue_fields_and_column_jump", test_issue_fields_and_column_jump },
     { "rc_issue_has_no_column", test_rc_issue_has_no_column },
     { "warning_has_severity_and_glyph", test_warning_has_severity_and_glyph },
+    { "warning_only_counts_as_warning", test_warning_only_counts_as_warning },
+    { "error_only_has_no_warning", test_error_only_has_no_warning },
+    { "mixed_reports_both_as_error", test_mixed_reports_both_as_error },
+    { "no_problems_stays_quiet", test_no_problems_stays_quiet },
+    { "issue_overflow_is_reported", test_issue_overflow_is_reported },
+    { "issue_cap_exact_no_overflow_row", test_issue_cap_exact_has_no_overflow_row },
+    { "edit_distance_length_bounds", test_edit_distance_length_bounds },
+    { "reload_no_stale_issue_text", test_reload_does_not_keep_stale_issue_text },
+    { "warnings_cannot_crowd_out_errors", test_warnings_cannot_crowd_out_errors },
+    { "failed_store_rolls_back", test_failed_store_rolls_back },
+    { "glyph_follows_icons_setting", test_glyph_follows_icons_setting },
+    { "warning_glyph_without_icons", test_warning_glyph_without_icons },
+    { "listed_keys_are_accepted", test_listed_keys_are_accepted },
     { "missing_file_and_skip", test_missing_file_is_silent_and_skip_ignores_it },
     { "merge_precedence", test_merge_precedence },
     { "toml_overrides_builtin_detection", test_toml_overrides_builtin_detection },

@@ -1617,7 +1617,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
     uint64_t pos = 0;
     uint32_t line_num = 1;
     uint32_t local_errors = 0;
-    uint64_t first_err_off = ws->langconf.errors.len;
+    uint64_t first_err_off = ws->langconf.errors_body_len;
     while (pos < text.len) {
         uint64_t nl = pos;
         while (nl < text.len && text.ptr[nl] != '\n') {

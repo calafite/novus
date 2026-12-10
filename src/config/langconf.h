@@ -18,6 +18,7 @@ constexpr uint32_t LANGCONF_UNIT_MAX = 8;
 constexpr uint32_t LANGCONF_ENTRIES_MAX = 96;
 constexpr uint32_t LANGCONF_SERVERS_MAX = 64;
 constexpr uint32_t LANGCONF_ERRORS_MAX = 64;
+constexpr uint32_t LANGCONF_WARNINGS_MAX = 48;
 constexpr uint32_t LANGCONF_TAB_WIDTH_MIN = 1;
 constexpr uint32_t LANGCONF_TAB_WIDTH_MAX = 32;
 constexpr uint32_t LANGCONF_LIST_MAX = 32;
@@ -84,7 +85,8 @@ typedef enum : uint8_t {
 
 /*
  * one problem found while loading the configuration. path is the file, line and col are
- * 1-based and 0 when unknown, key is the dotted key path (empty when there is none). the
+ * 1-based and 0 when unknown, key is the dotted key path (empty when there is none). col is
+ * byte based and points at the value of the key, not at the key itself. the
  * slices point into the LangConf that returned the issue and stay valid until the next call
  * that adds an issue or clears the configuration.
  */
@@ -113,9 +115,11 @@ typedef struct {
 /*
  * the state of the language configuration file. issues holds the first LANGCONF_ERRORS_MAX
  * problems as LangIssue records over issue_text; errors is the same list rendered one line per
- * problem, as "file:line: key.path: message", for langconf_errors. error_count counts every
- * problem, including those beyond the cap. languages_path and rc_path are what the last load
- * used, so :config-reload reads the same files.
+ * problem, as "file:line: key.path: message", for langconf_errors, followed by one line "... and N
+ * more" when problems were left out. errors_body_len is the length of errors without that last
+ * line, and warning_stored is how many stored issues are warnings. error_count and warning_count
+ * count every problem of that severity, including those beyond the cap. languages_path and rc_path
+ * are what the last load used, so :config-reload reads the same files.
  */
 typedef struct {
     HeapBuf entries;
@@ -123,7 +127,10 @@ typedef struct {
     HeapBuf issues;
     HeapBuf issue_text;
     HeapBuf errors;
+    uint64_t errors_body_len;
+    uint32_t warning_stored;
     uint32_t error_count;
+    uint32_t warning_count;
     HeapBuf languages_path;
     HeapBuf rc_path;
     bool skip_rc;
@@ -155,8 +162,12 @@ const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
 [[nodiscard]] ExecStatus langconf_server_put(LangConf* conf, LangServerDef* def);
 
 /*
- * records one issue. beyond LANGCONF_ERRORS_MAX issues it only counts. the rendered text line is
- * "file:line: key: message" (line 0 omits the number); the column is not part of the text.
+ * records one issue. beyond LANGCONF_ERRORS_MAX issues it only counts, by severity, so the
+ * overflow can be reported. warnings may fill only LANGCONF_WARNINGS_MAX slots, so the rest of
+ * the list stays free for errors. a failure leaves the stored issues as they were; the problem
+ * is still counted and shows up as left out. the slices are copied, so they must not point into
+ * conf itself. the rendered text line is "file:line: key: message" (line 0 omits the number); the
+ * column is not part of the text.
  */
 [[nodiscard]] ExecStatus langconf_add_issue(
     LangConf* conf,
@@ -177,6 +188,12 @@ const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
     ByteSlice message
 );
 
+/* the number of problems of any severity, including those beyond the cap. saturates. */
+uint32_t langconf_problem_count(const LangConf* conf);
+
+/* the number of problems counted but not stored, because a cap was reached or storing failed. */
+uint32_t langconf_unlisted_count(const LangConf* conf);
+
 /* the number of stored issues, at most LANGCONF_ERRORS_MAX. */
 uint32_t langconf_issue_count(const LangConf* conf);
 
@@ -189,7 +206,7 @@ ConfigIssue langconf_issue_at(const LangConf* conf, uint32_t index);
  */
 [[nodiscard]] ExecStatus langconf_issue_format(HeapBuf* out, const ConfigIssue* issue);
 
-/* the stored issues rendered one text line each. */
+/* the stored issues rendered one text line each, then "... and N more" when some were left out. */
 ByteSlice langconf_errors(const LangConf* conf);
 
 /*

@@ -46,7 +46,10 @@ static void release_contents(LangConf* conf) {
     conf->issues.len = 0;
     conf->issue_text.len = 0;
     conf->errors.len = 0;
+    conf->errors_body_len = 0;
+    conf->warning_stored = 0;
     conf->error_count = 0;
+    conf->warning_count = 0;
 }
 
 void langconf_clear(LangConf* conf) {
@@ -155,6 +158,10 @@ const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name) 
     return st;
 }
 
+/*
+ * appends the decimal digits of a number. digits are produced least significant first into a
+ * small buffer and written back in order. fails only when the buffer cannot grow.
+ */
 static ExecStatus append_u64(HeapBuf* out, uint64_t value) {
     uint8_t digits[20];
     uint32_t n = 0;
@@ -171,6 +178,7 @@ static ExecStatus append_u64(HeapBuf* out, uint64_t value) {
     return st;
 }
 
+/* appends the bytes of a slice to a buffer. fails only when the buffer cannot grow. */
 static ExecStatus append_slice(HeapBuf* out, ByteSlice text) {
     return heap_buf_append(out, text.ptr, text.len);
 }
@@ -193,7 +201,16 @@ static ExecStatus append_slice(HeapBuf* out, ByteSlice text) {
     return st == STATUS_OK ? append_slice(out, issue->message) : st;
 }
 
-static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_t* len) {
+/*
+ * appends text to the pool and reports where it landed as an offset and a length. fails with
+ * an overflow status when the pool would outgrow 32-bit offsets, leaving the pool untouched.
+ */
+[[nodiscard]] static ExecStatus pool_put(
+    HeapBuf* pool,
+    ByteSlice text,
+    uint32_t* off,
+    uint32_t* len
+) {
     if (pool->len + text.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
@@ -203,10 +220,50 @@ static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_
 }
 
 /*
+ * counts one issue under its severity. both counters saturate instead of wrapping, so a flood
+ * of problems can never make the totals look small.
+ */
+static void count_issue(LangConf* conf, ConfigSeverity severity) {
+    switch (severity) {
+    case CONFIG_SEVERITY_ERROR:
+        if (conf->error_count < UINT32_MAX) {
+            conf->error_count += 1U;
+        }
+        return;
+    case CONFIG_SEVERITY_WARNING:
+        if (conf->warning_count < UINT32_MAX) {
+            conf->warning_count += 1U;
+        }
+        return;
+    }
+    assert(false);
+}
+
+/*
+ * tells whether another issue of this severity may be stored. the list holds at most
+ * LANGCONF_ERRORS_MAX issues and warnings may use only LANGCONF_WARNINGS_MAX of them, so a
+ * flood of warnings can never push errors out.
+ */
+static bool has_room(const LangConf* conf, ConfigSeverity severity) {
+    if (langconf_issue_count(conf) >= LANGCONF_ERRORS_MAX) {
+        return false;
+    }
+    switch (severity) {
+    case CONFIG_SEVERITY_ERROR:
+        return true;
+    case CONFIG_SEVERITY_WARNING:
+        return conf->warning_stored < LANGCONF_WARNINGS_MAX;
+    }
+    assert(false);
+    return false;
+}
+
+/*
  * stores one issue: its text goes to the pool, its record to the issue array and its rendered
  * line to the text cache. a failure part way leaves the pool and text cache as they were.
+ * the line of left out problems is not part of the cache while this runs.
  */
-[[nodiscard]] ExecStatus langconf_add_issue(
+static ExecStatus store_issue(
     LangConf* conf,
     ConfigSeverity severity,
     ByteSlice file,
@@ -215,13 +272,7 @@ static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_
     ByteSlice key,
     ByteSlice message
 ) {
-    assert(conf != nullptr);
-    if (conf->error_count < UINT32_MAX) {
-        conf->error_count += 1U;
-    }
-    if (langconf_issue_count(conf) >= LANGCONF_ERRORS_MAX) {
-        return STATUS_OK;
-    }
+    conf->errors.len = conf->errors_body_len;
     uint64_t pool_len = conf->issue_text.len;
     uint64_t text_len = conf->errors.len;
     LangIssue rec = { .line = line, .col = col, .severity = severity };
@@ -236,8 +287,50 @@ static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_
     if (st != STATUS_OK) {
         conf->issue_text.len = pool_len;
         conf->errors.len = text_len;
+        return st;
+    }
+    conf->errors_body_len = conf->errors.len;
+    conf->warning_stored += severity == CONFIG_SEVERITY_WARNING ? 1U : 0U;
+    return STATUS_OK;
+}
+
+/*
+ * makes the text cache end with the line "... and N more" exactly when problems were left
+ * out, replacing any older version of that line. the body of the cache is never touched, so a
+ * failure only loses the last line.
+ */
+static ExecStatus sync_more_line(LangConf* conf) {
+    conf->errors.len = conf->errors_body_len;
+    uint32_t unlisted = langconf_unlisted_count(conf);
+    if (unlisted == 0) {
+        return STATUS_OK;
+    }
+    ExecStatus st = append_slice(&conf->errors, slice_from_cstr("... and "));
+    st = st == STATUS_OK ? append_u64(&conf->errors, unlisted) : st;
+    st = st == STATUS_OK ? append_slice(&conf->errors, slice_from_cstr(" more\n")) : st;
+    if (st != STATUS_OK) {
+        conf->errors.len = conf->errors_body_len;
     }
     return st;
+}
+
+[[nodiscard]] ExecStatus langconf_add_issue(
+    LangConf* conf,
+    ConfigSeverity severity,
+    ByteSlice file,
+    uint32_t line,
+    uint32_t col,
+    ByteSlice key,
+    ByteSlice message
+) {
+    assert(conf != nullptr);
+    count_issue(conf, severity);
+    ExecStatus st = STATUS_OK;
+    if (has_room(conf, severity)) {
+        st = store_issue(conf, severity, file, line, col, key, message);
+    }
+    ExecStatus more_st = sync_more_line(conf);
+    return st != STATUS_OK ? st : more_st;
 }
 
 [[nodiscard]] ExecStatus langconf_add_error(
@@ -250,11 +343,38 @@ static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_
     return langconf_add_issue(conf, CONFIG_SEVERITY_ERROR, file, line, 0, key, message);
 }
 
+/*
+ * the number of problems of every severity. the sum is taken in 64 bits and clamped, so two
+ * saturated counters do not wrap.
+ */
+uint32_t langconf_problem_count(const LangConf* conf) {
+    assert(conf != nullptr);
+    uint64_t total = (uint64_t)conf->error_count + (uint64_t)conf->warning_count;
+    return total > UINT32_MAX ? UINT32_MAX : (uint32_t)total;
+}
+
+/*
+ * the problems that did not fit in the issue list. it is never negative: every stored issue
+ * was counted first.
+ */
+uint32_t langconf_unlisted_count(const LangConf* conf) {
+    assert(conf != nullptr);
+    uint32_t total = langconf_problem_count(conf);
+    uint32_t stored = langconf_issue_count(conf);
+    assert(stored <= total || total == UINT32_MAX);
+    return total > stored ? total - stored : 0U;
+}
+
 uint32_t langconf_issue_count(const LangConf* conf) {
     assert(conf != nullptr);
     return u32_from_u64(conf->issues.len / (uint64_t)sizeof(LangIssue));
 }
 
+/*
+ * the text stored in the pool at an offset and length. an empty text is the empty slice, so
+ * the pool is never indexed for it. the slice points into the pool and is only valid until the
+ * next call that adds an issue or clears the configuration.
+ */
 static ByteSlice pool_slice(const LangConf* conf, uint32_t off, uint32_t len) {
     if (len == 0) {
         return slice_empty();
@@ -306,6 +426,7 @@ bool langconf_indent_make(LangIndent* out, uint32_t tab_width, ByteSlice unit) {
 }
 
 uint32_t langconf_edit_distance(ByteSlice a, ByteSlice b, uint32_t limit) {
+    assert(limit < UINT32_MAX);
     uint32_t over = limit + 1U;
     if (a.len > LANGCONF_SUGGEST_LEN_MAX || b.len > LANGCONF_SUGGEST_LEN_MAX) {
         return over;
