@@ -259,7 +259,7 @@ static void hover_look(
  * draws one hover line, split into runs of equal style, clipped to max_cols columns. styles holds
  * one style byte for each byte of text.
  */
-static ExecStatus put_styled(
+[[nodiscard]] static ExecStatus put_styled(
     const Workspace* ws,
     const Pen* pen,
     uint16_t row,
