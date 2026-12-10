@@ -1,0 +1,38 @@
+# clang-format configuration for novus.
+# codifies the existing style: 4-space indent, 100-column lines, pointers bound
+# to the type, and block-indented argument lists with the closing paren on its
+# own line. keep this in sync with .editorconfig.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+IndentWidth: 4
+ContinuationIndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+PointerAlignment: Left
+ReferenceAlignment: Left
+DerivePointerAlignment: false
+AlignAfterOpenBracket: BlockIndent
+BreakBeforeBraces: Attach
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+IndentCaseLabels: false
+SpaceAfterCStyleCast: false
+AlignEscapedNewlines: DontAlign
+BreakBeforeBinaryOperators: NonAssignment
+InsertNewlineAtEOF: true
+MaxEmptyLinesToKeep: 1
+KeepEmptyLines:
+  AtStartOfBlock: false
+SortIncludes: Never
+IncludeBlocks: Preserve
+Cpp11BracedListStyle: false
+PenaltyReturnTypeOnItsOwnLine: 1000000
+BinPackParameters: false
+BinPackArguments: true
+AllowAllParametersOfDeclarationOnNextLine: false

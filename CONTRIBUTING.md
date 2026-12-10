@@ -80,6 +80,21 @@ Novus is data-oriented C23 with a deliberately small language subset. In short:
 - Comment only non-obvious invariants, protocol edge cases or complexity guarantees. Do not
   restate what the code does and do not leave commented-out code.
 
+These rules are encoded in `.clang-format` (tested with clang-format 21). Formatting is being
+adopted gradually: rather than reformatting the whole tree at once, a file is formatted in full
+the first time it is touched, so edited files converge on the style without a disruptive sweep.
+Generated tables in `.clang-format-ignore` are left alone. Install the pre-commit hook once so
+touched files are formatted automatically, and use the helper to format or check by hand:
+
+```sh
+git config core.hooksPath tools/git-hooks   # format staged sources on commit
+tools/format.sh path/to/file.c              # format specific files
+tools/format.sh --check                      # report unformatted tracked sources
+```
+
+CI checks only the sources a change touches, so new and edited files must be formatted, while
+untouched files stay as they are until a later change reaches them.
+
 **Data and memory**
 
 - Define structs openly in headers. Pass small value types by value and stateful subsystems as
