@@ -68,14 +68,51 @@ typedef struct {
     HeapBuf config_json;
 } LangServerDef;
 
+typedef enum : uint8_t {
+    CONFIG_SEVERITY_ERROR = 0,
+    CONFIG_SEVERITY_WARNING,
+} ConfigSeverity;
+
 /*
- * The state of the language configuration file. errors holds one line per problem, as
- * "file:line: key.path: message", for :config-errors; languages_path and rc_path are what the
- * last load used, so :config-reload reads the same files.
+ * One problem found while loading the configuration. path is the file, line and col are
+ * 1-based and 0 when unknown, key is the dotted key path (empty when there is none). The
+ * slices point into the LangConf that returned the issue and stay valid until the next call
+ * that adds an issue or clears the configuration.
+ */
+typedef struct {
+    ByteSlice path;
+    uint32_t line;
+    uint32_t col;
+    ConfigSeverity severity;
+    ByteSlice key;
+    ByteSlice message;
+} ConfigIssue;
+
+/* The stored form of a ConfigIssue: text lives in the pool of the LangConf as offsets. */
+typedef struct {
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t key_off;
+    uint32_t key_len;
+    uint32_t message_off;
+    uint32_t message_len;
+    uint32_t line;
+    uint32_t col;
+    ConfigSeverity severity;
+} LangIssue;
+
+/*
+ * The state of the language configuration file. issues holds the first LANGCONF_ERRORS_MAX
+ * problems as LangIssue records over issue_text; errors is the same list rendered one line per
+ * problem, as "file:line: key.path: message", for langconf_errors. error_count counts every
+ * problem, including those beyond the cap. languages_path and rc_path are what the last load
+ * used, so :config-reload reads the same files.
  */
 typedef struct {
     HeapBuf entries;
     HeapBuf servers;
+    HeapBuf issues;
+    HeapBuf issue_text;
     HeapBuf errors;
     uint32_t error_count;
     HeapBuf languages_path;
@@ -108,7 +145,21 @@ const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
 /* Replaces or adds the definition; the HeapBufs of def move into the table. */
 [[nodiscard]] ExecStatus langconf_server_put(LangConf* conf, LangServerDef* def);
 
-/* Appends "file:line: key: message" (line 0 omits the number). Beyond the cap it only counts. */
+/*
+ * Records one issue. Beyond LANGCONF_ERRORS_MAX issues it only counts. The rendered text line is
+ * "file:line: key: message" (line 0 omits the number); the column is not part of the text.
+ */
+[[nodiscard]] ExecStatus langconf_add_issue(
+    LangConf* conf,
+    ConfigSeverity severity,
+    ByteSlice file,
+    uint32_t line,
+    uint32_t col,
+    ByteSlice key,
+    ByteSlice message
+);
+
+/* Records an error without a column. */
 [[nodiscard]] ExecStatus langconf_add_error(
     LangConf* conf,
     ByteSlice file,
@@ -117,6 +168,13 @@ const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
     ByteSlice message
 );
 
+/* The number of stored issues, at most LANGCONF_ERRORS_MAX. */
+uint32_t langconf_issue_count(const LangConf* conf);
+
+/* The stored issue at index, which must be below langconf_issue_count. */
+ConfigIssue langconf_issue_at(const LangConf* conf, uint32_t index);
+
+/* The stored issues rendered one text line each. */
 ByteSlice langconf_errors(const LangConf* conf);
 
 /* Appends a pair; false when it is not two ASCII graphic bytes or the list is full. */

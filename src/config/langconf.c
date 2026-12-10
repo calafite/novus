@@ -20,6 +20,8 @@ void langconf_init(LangConf* conf) {
     *conf = (LangConf){ 0 };
     heap_buf_init(&conf->entries);
     heap_buf_init(&conf->servers);
+    heap_buf_init(&conf->issues);
+    heap_buf_init(&conf->issue_text);
     heap_buf_init(&conf->errors);
     heap_buf_init(&conf->languages_path);
     heap_buf_init(&conf->rc_path);
@@ -35,6 +37,8 @@ static void release_contents(LangConf* conf) {
     }
     conf->entries.len = 0;
     conf->servers.len = 0;
+    conf->issues.len = 0;
+    conf->issue_text.len = 0;
     conf->errors.len = 0;
     conf->error_count = 0;
 }
@@ -49,6 +53,8 @@ void langconf_destroy(LangConf* conf) {
     release_contents(conf);
     heap_buf_destroy(&conf->entries);
     heap_buf_destroy(&conf->servers);
+    heap_buf_destroy(&conf->issues);
+    heap_buf_destroy(&conf->issue_text);
     heap_buf_destroy(&conf->errors);
     heap_buf_destroy(&conf->languages_path);
     heap_buf_destroy(&conf->rc_path);
@@ -163,10 +169,48 @@ static ExecStatus append_slice(HeapBuf* out, ByteSlice text) {
     return heap_buf_append(out, text.ptr, text.len);
 }
 
-[[nodiscard]] ExecStatus langconf_add_error(
-    LangConf* conf,
+static ExecStatus render_issue(
+    HeapBuf* out,
     ByteSlice file,
     uint32_t line,
+    ByteSlice key,
+    ByteSlice message
+) {
+    ExecStatus st = append_slice(out, file);
+    if (st == STATUS_OK && line > 0) {
+        st = append_slice(out, slice_from_cstr(":"));
+        st = st == STATUS_OK ? append_u64(out, line) : st;
+    }
+    if (st == STATUS_OK) {
+        st = append_slice(out, slice_from_cstr(": "));
+    }
+    if (st == STATUS_OK && key.len > 0) {
+        st = append_slice(out, key);
+        st = st == STATUS_OK ? append_slice(out, slice_from_cstr(": ")) : st;
+    }
+    st = st == STATUS_OK ? append_slice(out, message) : st;
+    return st == STATUS_OK ? append_slice(out, slice_from_cstr("\n")) : st;
+}
+
+static ExecStatus pool_put(HeapBuf* pool, ByteSlice text, uint32_t* off, uint32_t* len) {
+    if (pool->len + text.len > UINT32_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    *off = u32_from_u64(pool->len);
+    *len = u32_from_u64(text.len);
+    return heap_buf_append(pool, text.ptr, text.len);
+}
+
+/*
+ * Stores one issue: its text goes to the pool, its record to the issue array and its rendered
+ * line to the text cache. A failure part way leaves the pool and text cache as they were.
+ */
+[[nodiscard]] ExecStatus langconf_add_issue(
+    LangConf* conf,
+    ConfigSeverity severity,
+    ByteSlice file,
+    uint32_t line,
+    uint32_t col,
     ByteSlice key,
     ByteSlice message
 ) {
@@ -174,24 +218,58 @@ static ExecStatus append_slice(HeapBuf* out, ByteSlice text) {
     if (conf->error_count < UINT32_MAX) {
         conf->error_count += 1U;
     }
-    if (conf->error_count > LANGCONF_ERRORS_MAX) {
+    if (langconf_issue_count(conf) >= LANGCONF_ERRORS_MAX) {
         return STATUS_OK;
     }
-    ExecStatus st = append_slice(&conf->errors, file);
-    if (st == STATUS_OK && line > 0) {
-        st = append_slice(&conf->errors, slice_from_cstr(":"));
-        st = st == STATUS_OK ? append_u64(&conf->errors, line) : st;
+    uint64_t pool_len = conf->issue_text.len;
+    uint64_t text_len = conf->errors.len;
+    LangIssue rec = { .line = line, .col = col, .severity = severity };
+    ExecStatus st = pool_put(&conf->issue_text, file, &rec.path_off, &rec.path_len);
+    st = st == STATUS_OK ? pool_put(&conf->issue_text, key, &rec.key_off, &rec.key_len) : st;
+    st = st == STATUS_OK ? pool_put(&conf->issue_text, message, &rec.message_off, &rec.message_len)
+                         : st;
+    st = st == STATUS_OK ? render_issue(&conf->errors, file, line, key, message) : st;
+    st = st == STATUS_OK ? heap_buf_append(&conf->issues, &rec, (uint64_t)sizeof(rec)) : st;
+    if (st != STATUS_OK) {
+        conf->issue_text.len = pool_len;
+        conf->errors.len = text_len;
     }
-    if (st == STATUS_OK) {
-        st = append_slice(&conf->errors, slice_from_cstr(": "));
-    }
-    if (st == STATUS_OK && key.len > 0) {
-        st = append_slice(&conf->errors, key);
-        st = st == STATUS_OK ? append_slice(&conf->errors, slice_from_cstr(": ")) : st;
-    }
-    st = st == STATUS_OK ? append_slice(&conf->errors, message) : st;
-    st = st == STATUS_OK ? append_slice(&conf->errors, slice_from_cstr("\n")) : st;
     return st;
+}
+
+[[nodiscard]] ExecStatus langconf_add_error(
+    LangConf* conf,
+    ByteSlice file,
+    uint32_t line,
+    ByteSlice key,
+    ByteSlice message
+) {
+    return langconf_add_issue(conf, CONFIG_SEVERITY_ERROR, file, line, 0, key, message);
+}
+
+uint32_t langconf_issue_count(const LangConf* conf) {
+    assert(conf != nullptr);
+    return u32_from_u64(conf->issues.len / (uint64_t)sizeof(LangIssue));
+}
+
+static ByteSlice pool_slice(const LangConf* conf, uint32_t off, uint32_t len) {
+    if (len == 0) {
+        return slice_empty();
+    }
+    return slice_from_parts(&conf->issue_text.data[off], len);
+}
+
+ConfigIssue langconf_issue_at(const LangConf* conf, uint32_t index) {
+    assert(index < langconf_issue_count(conf));
+    const LangIssue* rec = &((const LangIssue*)conf->issues.data)[index];
+    return (ConfigIssue){
+        .path = pool_slice(conf, rec->path_off, rec->path_len),
+        .line = rec->line,
+        .col = rec->col,
+        .severity = rec->severity,
+        .key = pool_slice(conf, rec->key_off, rec->key_len),
+        .message = pool_slice(conf, rec->message_off, rec->message_len),
+    };
 }
 
 ByteSlice langconf_errors(const LangConf* conf) {
