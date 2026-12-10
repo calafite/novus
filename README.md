@@ -142,6 +142,18 @@ map normal <C-d> :w
 | [Files and buffers](docs/files-and-buffers.md) | Opening, saving, buffers, splits, encodings, regular expressions |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems |
 
+### Knowledge base for contributors
+
+| Page | Contents |
+|---|---|
+| [Architecture decision records](docs/adr/README.md) | Why the design is the way it is, with rejected alternatives |
+| [C4 diagrams](docs/architecture/c4.md) | System context, containers and components as Mermaid |
+| [arc42 map](docs/architecture/arc42-map.md) | Where each architecture concern is documented |
+| [Building](docs/building.md) | Meson options, wraps, debug and release builds, install |
+| [Testing](docs/testing.md) | Unit tests, fuzzers, the fake language server, sanitizer and CI matrix |
+| [Debugging](docs/debugging.md) | `:messages`, `:lsp-info`, sanitizers, reproducing terminal issues |
+| [Glossary](docs/glossary.md) | Domain terms |
+
 ## Tests
 
 ```sh
