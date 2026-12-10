@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-24
+ * modified: 2026-12-10
+ */
 #include "editor/workspace.h"
 
 #include "buffer/buffer.h"
@@ -550,8 +555,7 @@ bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* 
         uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
         ByteSlice line = first_line_of(&slot->buf, head);
         GrammarId id = grammar_detect_declared(
-            &ws->grammars, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len),
-            line
+            &ws->grammars, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len), line
         );
         if (!grammar_id_is_null(id)) {
             *out_name = grammar_name(&ws->grammars, id);
@@ -699,8 +703,8 @@ BufferId ws_buffer_next_id(const Workspace* ws, BufferId after) {
 
 BufferId ws_buffer_cycle(const Workspace* ws, BufferId from, bool forward) {
     assert(ws != nullptr);
-    uint32_t next = forward ? pool_next_live(&ws->buffers, from.raw)
-                            : pool_prev_live(&ws->buffers, from.raw);
+    uint32_t next =
+        forward ? pool_next_live(&ws->buffers, from.raw) : pool_prev_live(&ws->buffers, from.raw);
     if (next == 0) {
         next = forward ? pool_next_live(&ws->buffers, 0) : pool_last_live(&ws->buffers);
     }
@@ -724,8 +728,7 @@ bool ws_buffer_dirty(const Workspace* ws, BufferId id) {
     if (slot->group_open && change_set_count(&slot->buf.open_changes) > 0) {
         return true;
     }
-    return slot->buf.format_dirty
-        || !undo_id_eq(slot->buf.undo.current, slot->buf.saved_undo_id);
+    return slot->buf.format_dirty || !undo_id_eq(slot->buf.undo.current, slot->buf.saved_undo_id);
 }
 
 bool ws_focused_dirty(const Workspace* ws) {
@@ -744,8 +747,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
 }
 
 static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlice path) {
-    if (!grammar_supported() || gparse_active(&slot->gparse)
-        || slot->syntax.kind != LEXER_PLAIN) {
+    if (!grammar_supported() || gparse_active(&slot->gparse) || slot->syntax.kind != LEXER_PLAIN) {
         return;
     }
     uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
@@ -863,12 +865,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     return st;
 }
 
-[[nodiscard]] ExecStatus ws_reload_buffer(
-    Workspace* ws,
-    BufferId id,
-    Arena* scratch,
-    bool force
-) {
+[[nodiscard]] ExecStatus ws_reload_buffer(Workspace* ws, BufferId id, Arena* scratch, bool force) {
     assert(ws != nullptr);
     assert(scratch != nullptr);
     BufferSlot* slot = slot_at(ws, id);
@@ -881,9 +878,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     }
     ByteSlice path_copy = slice_empty();
     ExecStatus st = arena_copy_slice(
-        scratch,
-        slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len),
-        &path_copy
+        scratch, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len), &path_copy
     );
     if (st != STATUS_OK) {
         return st;
