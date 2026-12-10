@@ -78,6 +78,81 @@ jobs:
           printf '  %s\n' "${files[@]}"
           "$clang_format" --dry-run -Werror "${files[@]}"
 
+  tidy:
+    name: clang-tidy (changed files)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Cache wrap downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: subprojects/packagecache
+          key: packagecache-${{ hashFiles('subprojects/*.wrap') }}
+
+      - name: Install clang-tidy ${{ env.CLANG_FORMAT_VERSION }}
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-${CLANG_FORMAT_VERSION} main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "clang-tidy-${CLANG_FORMAT_VERSION}" gcc-14
+
+      - name: Install Meson and Ninja
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check \
+            "meson==${MESON_VERSION}" "ninja==${NINJA_VERSION}"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Configure (compile_commands.json)
+        env:
+          CC: gcc-14
+        run: meson setup build --buildtype=debug
+
+      - name: Run clang-tidy on changed sources
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          clang_tidy="clang-tidy-${CLANG_FORMAT_VERSION}"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$BASE_SHA"
+          else
+            base="$BEFORE_SHA"
+          fi
+          # a brand-new branch or force push reports an empty or all-zero base;
+          # fall back to the parent of HEAD so there is always a valid range.
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            base="$(git rev-parse "${HEAD_SHA}^" 2>/dev/null || true)"
+          fi
+          if [ -z "$base" ]; then
+            echo "no base commit to diff against; skipping"
+            exit 0
+          fi
+          mapfile -t files < <(
+            git diff --name-only --diff-filter=ACMR "$base" "$HEAD_SHA" -- 'src/*.c' \
+              | while read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no changed c sources to check"
+            exit 0
+          fi
+          printf 'checking:\n'
+          printf '  %s\n' "${files[@]}"
+          "$clang_tidy" -p build --quiet "${files[@]}"
+
   build:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
