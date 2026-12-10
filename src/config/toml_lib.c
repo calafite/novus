@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-10
+ */
+
 #include "config/toml_doc.h"
 
 #include "core/mem.h"
@@ -63,8 +69,17 @@ static void set_library_error(TomlError* err, const char* message) {
     set_error(err, TOML_ERR_SYNTAX, line, text);
 }
 
+/* the 1-based source line of a parsed value, or 0 when the library did not record one. */
 static uint32_t line_of(const toml_datum_t* datum) {
     return datum->lineno > 0 ? (uint32_t)datum->lineno : 0U;
+}
+
+/*
+ * the 1-based byte column of a parsed value, or 0 when the library did not record one. the
+ * column is where the value starts, not the key.
+ */
+static uint32_t col_of(const toml_datum_t* datum) {
+    return datum->colno > 0 ? (uint32_t)datum->colno : 0U;
 }
 
 static ExecStatus pool_add(TomlDoc* doc, const void* data, uint64_t len, uint32_t* out_off) {
@@ -137,7 +152,7 @@ static ExecStatus add_node(
     if (count >= TOML_NODES_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    TomlNode fresh = { .line = line_of(datum) };
+    TomlNode fresh = { .line = line_of(datum), .col = col_of(datum) };
     if (key != nullptr) {
         uint64_t len = key_len < 0 ? 0U : (uint64_t)key_len;
         ExecStatus kst = pool_add(doc, key, len, &fresh.key_off);

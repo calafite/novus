@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-10
+ */
+
 #include "config/config.h"
 
 #include "buffer/buffer.h"
@@ -34,7 +40,7 @@ typedef struct {
     ByteSlice file;
 } Load;
 
-/* One entry of a table being validated; prefix is its key path as reported. */
+/* one entry of a table being validated; prefix is its key path as reported. */
 typedef struct {
     Load* load;
     MsgBuf prefix;
@@ -44,6 +50,7 @@ typedef struct {
 typedef struct {
     ByteSlice name;
     uint32_t line;
+    uint32_t col;
     bool has_ext;
     bool has_files;
     bool has_shebangs;
@@ -83,17 +90,39 @@ static ByteSlice cstr(const char* text) {
     return slice_from_cstr(text);
 }
 
-static ExecStatus report(Scope* sc, uint32_t line, ByteSlice key, ByteSlice message) {
-    sc->bad = true;
+/*
+ * records a problem at line and col under the scope's key path. an error marks the scope bad
+ * so its entry is skipped; a warning is only noted and leaves the entry usable.
+ */
+[[nodiscard]] static ExecStatus report_as(
+    Scope* sc,
+    ConfigSeverity severity,
+    uint32_t line,
+    uint32_t col,
+    ByteSlice key,
+    ByteSlice message
+) {
+    sc->bad = sc->bad || severity == CONFIG_SEVERITY_ERROR;
     MsgBuf path = sc->prefix;
     if (key.len > 0) {
         msgbuf_append(&path, cstr("."));
         msgbuf_append(&path, key);
     }
-    return langconf_add_error(
-        &sc->load->ws->langconf, sc->load->file, line, slice_from_parts(path.data, path.len),
-        message
+    return langconf_add_issue(
+        &sc->load->ws->langconf, severity, sc->load->file, line, col,
+        slice_from_parts(path.data, path.len), message
     );
+}
+
+/* records an error, which marks the scope bad so its entry is skipped. see the general form. */
+[[nodiscard]] static ExecStatus report(
+    Scope* sc,
+    uint32_t line,
+    uint32_t col,
+    ByteSlice key,
+    ByteSlice message
+) {
+    return report_as(sc, CONFIG_SEVERITY_ERROR, line, col, key, message);
 }
 
 static void scope_open(Scope* sc, Load* load, const char* kind, ByteSlice name, uint32_t ordinal) {
@@ -144,7 +173,62 @@ static ByteSlice key_of(const Load* load, const TomlNode* node) {
     return toml_key(load->doc, node);
 }
 
-static bool is(const Load* load, const TomlNode* node, const char* key) {
+/*
+ * the keys a table accepts. this is the one list behind both the readers and the suggestion
+ * of a fix for a misspelled key, so the two cannot drift apart: a reader may only ask about
+ * keys listed here.
+ */
+typedef struct {
+    const char* const* names;
+    uint32_t count;
+} KeySet;
+
+static const char* const LANGUAGE_KEYS[] = {
+    "name",           "extensions",       "filenames",        "shebangs",
+    "roots",          "comment",          "indent",           "auto_pairs",
+    "grammar",        "highlights",       "language_servers", "formatter",
+    "format_on_save", "prefer_formatter",
+};
+static const char* const INDENT_KEYS[] = { "tab_width", "unit" };
+static const char* const FORMATTER_KEYS[] = { "command", "args" };
+static const char* const SERVER_KEYS[] = { "command", "args", "config" };
+static const char* const TOP_KEYS[] = { "language", "language_server" };
+
+constexpr uint32_t LANGUAGE_KEY_COUNT = 14;
+constexpr uint32_t INDENT_KEY_COUNT = 2;
+constexpr uint32_t FORMATTER_KEY_COUNT = 2;
+constexpr uint32_t SERVER_KEY_COUNT = 3;
+constexpr uint32_t TOP_KEY_COUNT = 2;
+
+static_assert(sizeof(LANGUAGE_KEYS) / sizeof(LANGUAGE_KEYS[0]) == LANGUAGE_KEY_COUNT);
+static_assert(sizeof(INDENT_KEYS) / sizeof(INDENT_KEYS[0]) == INDENT_KEY_COUNT);
+static_assert(sizeof(FORMATTER_KEYS) / sizeof(FORMATTER_KEYS[0]) == FORMATTER_KEY_COUNT);
+static_assert(sizeof(SERVER_KEYS) / sizeof(SERVER_KEYS[0]) == SERVER_KEY_COUNT);
+static_assert(sizeof(TOP_KEYS) / sizeof(TOP_KEYS[0]) == TOP_KEY_COUNT);
+
+static const KeySet KEYS_LANGUAGE = { LANGUAGE_KEYS, LANGUAGE_KEY_COUNT };
+static const KeySet KEYS_INDENT = { INDENT_KEYS, INDENT_KEY_COUNT };
+static const KeySet KEYS_FORMATTER = { FORMATTER_KEYS, FORMATTER_KEY_COUNT };
+static const KeySet KEYS_SERVER = { SERVER_KEYS, SERVER_KEY_COUNT };
+static const KeySet KEYS_TOP = { TOP_KEYS, TOP_KEY_COUNT };
+
+/* tells whether a name is one of the keys of a table. */
+static bool key_listed(const KeySet* keys, const char* name) {
+    for (uint32_t i = 0; i < keys->count; i += 1U) {
+        if (slice_eq(cstr(keys->names[i]), cstr(name))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * tells whether a node has the given key. the key must be one the table accepts; asking about
+ * any other name is a bug in the reader and trips the check, which keeps the accepted keys and
+ * the suggestions in step.
+ */
+static bool is(const Load* load, const TomlNode* node, const KeySet* keys, const char* key) {
+    assert(key_listed(keys, key));
     return slice_eq(key_of(load, node), cstr(key));
 }
 
@@ -152,7 +236,9 @@ static ExecStatus expect(Scope* sc, const TomlNode* node, const char* what) {
     MsgBuf msg = { 0 };
     msgbuf_append(&msg, cstr("expected "));
     msgbuf_append(&msg, cstr(what));
-    return report(sc, node->line, key_of(sc->load, node), slice_from_parts(msg.data, msg.len));
+    return report(
+        sc, node->line, node->col, key_of(sc->load, node), slice_from_parts(msg.data, msg.len)
+    );
 }
 
 static ExecStatus read_string(
@@ -167,7 +253,9 @@ static ExecStatus read_string(
     }
     ByteSlice text = toml_text(sc->load->doc, node);
     if ((text.len == 0 && !allow_empty) || text.len > max_len) {
-        return report(sc, node->line, key_of(sc->load, node), cstr("string is empty or too long"));
+        return report(
+            sc, node->line, node->col, key_of(sc->load, node), cstr("string is empty or too long")
+        );
     }
     *out = text;
     return STATUS_OK;
@@ -193,7 +281,7 @@ static ExecStatus read_list(
         return expect(sc, node, "an array of strings");
     }
     if (node->count > LANGCONF_LIST_MAX) {
-        return report(sc, node->line, key_of(sc->load, node), cstr("too many items"));
+        return report(sc, node->line, node->col, key_of(sc->load, node), cstr("too many items"));
     }
     uint32_t n = 0;
     ExecStatus st = STATUS_OK;
@@ -208,7 +296,9 @@ static ExecStatus read_list(
             text = slice_drop(text, 1);
         }
         if (text.len == 0 || text.len > max_len) {
-            return report(sc, item->line, key_of(sc->load, node), cstr("empty or too long item"));
+            return report(
+                sc, item->line, item->col, key_of(sc->load, node), cstr("empty or too long item")
+            );
         }
         items[n] = text;
         n += 1U;
@@ -217,8 +307,28 @@ static ExecStatus read_list(
     return st;
 }
 
-static ExecStatus unknown_key(Scope* sc, const TomlNode* node) {
-    return report(sc, node->line, key_of(sc->load, node), cstr("unknown key"));
+/*
+ * reports a key the table does not accept. when a known key is a few edits away the message
+ * says so, so a typo is fixed without reading the docs.
+ */
+static ExecStatus unknown_key(Scope* sc, const TomlNode* node, const KeySet* keys) {
+    ByteSlice known[LANGCONF_SUGGEST_CANDIDATES_MAX];
+    uint32_t n = keys->count < LANGCONF_SUGGEST_CANDIDATES_MAX ? keys->count
+                                                               : LANGCONF_SUGGEST_CANDIDATES_MAX;
+    for (uint32_t i = 0; i < n; i += 1U) {
+        known[i] = cstr(keys->names[i]);
+    }
+    MsgBuf msg = { 0 };
+    msgbuf_append(&msg, cstr("unknown key"));
+    ByteSlice hint = slice_empty();
+    if (langconf_suggest(key_of(sc->load, node), known, n, &hint)) {
+        msgbuf_append(&msg, cstr("; did you mean "));
+        msgbuf_append(&msg, hint);
+        msgbuf_append(&msg, cstr("?"));
+    }
+    return report(
+        sc, node->line, node->col, key_of(sc->load, node), slice_from_parts(msg.data, msg.len)
+    );
 }
 
 static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
@@ -233,26 +343,28 @@ static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
         const TomlNode* item = node_of(sc->load, at);
         MsgBuf saved = sc->prefix;
         msgbuf_append(&sc->prefix, cstr(".indent"));
-        if (is(sc->load, item, "tab_width")) {
+        if (is(sc->load, item, &KEYS_INDENT, "tab_width")) {
             bool in_range = item->kind == TOML_NODE_INT && item->int_val >= LANGCONF_TAB_WIDTH_MIN
-                && item->int_val <= LANGCONF_TAB_WIDTH_MAX;
+                            && item->int_val <= LANGCONF_TAB_WIDTH_MAX;
             if (!in_range) {
                 st = report(
-                    sc, item->line, cstr("tab_width"), cstr("expected an integer from 1 to 32")
+                    sc, item->line, item->col, cstr("tab_width"),
+                    cstr("expected an integer from 1 to 32")
                 );
             } else {
                 tab_width = (uint32_t)item->int_val;
             }
-        } else if (is(sc->load, item, "unit")) {
+        } else if (is(sc->load, item, &KEYS_INDENT, "unit")) {
             st = read_string(sc, item, &unit, LANGCONF_UNIT_MAX, false);
         } else {
-            st = unknown_key(sc, item);
+            st = unknown_key(sc, item, &KEYS_INDENT);
         }
         sc->prefix = saved;
     }
     if (st == STATUS_OK && !sc->bad && !langconf_indent_make(&out->indent, tab_width, unit)) {
         st = report(
-            sc, node->line, cstr("indent.unit"), cstr("expected up to 8 spaces or one tab")
+            sc, node->line, node->col, cstr("indent.unit"),
+            cstr("expected up to 8 spaces or one tab")
         );
     }
     return st;
@@ -268,14 +380,14 @@ static ExecStatus read_pairs(Scope* sc, const TomlNode* node, Pending* out) {
          at = node_of(sc->load, at)->next) {
         const TomlNode* item = node_of(sc->load, at);
         ByteSlice open = key_of(sc->load, item);
-        ByteSlice close = item->kind == TOML_NODE_STRING ? toml_text(sc->load->doc, item)
-                                                         : slice_empty();
+        ByteSlice close =
+            item->kind == TOML_NODE_STRING ? toml_text(sc->load->doc, item) : slice_empty();
         bool single = open.len == 1U && close.len == 1U;
         if (item->kind != TOML_NODE_STRING) {
             st = expect(sc, item, "a one-character string");
         } else if (!single || !langconf_pairs_add(&out->pairs, open.ptr[0], close.ptr[0])) {
             st = report(
-                sc, item->line, open,
+                sc, item->line, item->col, open,
                 cstr("expected distinct ASCII graphic characters, at most 16 pairs")
             );
         }
@@ -294,18 +406,18 @@ static ExecStatus read_formatter(Scope* sc, const TomlNode* node, Pending* out) 
         const TomlNode* item = node_of(sc->load, at);
         MsgBuf saved = sc->prefix;
         msgbuf_append(&sc->prefix, cstr(".formatter"));
-        if (is(sc->load, item, "command")) {
+        if (is(sc->load, item, &KEYS_FORMATTER, "command")) {
             st = read_string(sc, item, &out->formatter, LANGCONF_COMMAND_MAX, false);
             have_command = !sc->bad;
-        } else if (is(sc->load, item, "args")) {
+        } else if (is(sc->load, item, &KEYS_FORMATTER, "args")) {
             st = read_list(sc, item, out->args, &out->n_args, LANGCONF_COMMAND_MAX, false);
         } else {
-            st = unknown_key(sc, item);
+            st = unknown_key(sc, item, &KEYS_FORMATTER);
         }
         sc->prefix = saved;
     }
     if (st == STATUS_OK && !have_command && !sc->bad) {
-        st = report(sc, node->line, cstr("formatter"), cstr("missing command"));
+        st = report(sc, node->line, node->col, cstr("formatter"), cstr("missing command"));
     }
     return st;
 }
@@ -318,23 +430,23 @@ static ExecStatus read_language(
     bool* ok
 ) {
     const TomlNode* table = node_of(load, index);
-    *out = (Pending){ .line = table->line };
+    *out = (Pending){ .line = table->line, .col = table->col };
     uint32_t name_idx = toml_find(load->doc, index, cstr("name"));
     ByteSlice shown = slice_empty();
     if (name_idx != TOML_NODE_NONE) {
         const TomlNode* name_node = node_of(load, name_idx);
-        ByteSlice text = name_node->kind == TOML_NODE_STRING ? toml_text(load->doc, name_node)
-                                                             : slice_empty();
+        ByteSlice text =
+            name_node->kind == TOML_NODE_STRING ? toml_text(load->doc, name_node) : slice_empty();
         shown = grammar_name_valid(text) ? text : slice_empty();
     }
     Scope sc = { 0 };
     scope_open(&sc, load, "language", shown, ordinal);
     ExecStatus st = STATUS_OK;
     if (table->kind != TOML_NODE_TABLE) {
-        st = report(&sc, table->line, slice_empty(), cstr("expected a table"));
+        st = report(&sc, table->line, table->col, slice_empty(), cstr("expected a table"));
     } else if (shown.len == 0) {
         st = report(
-            &sc, table->line, cstr("name"),
+            &sc, table->line, table->col, cstr("name"),
             cstr("missing or invalid name (1-32 letters, digits, '-' or '_')")
         );
     }
@@ -342,53 +454,53 @@ static ExecStatus read_language(
     for (uint32_t at = table->first_child; st == STATUS_OK && at != TOML_NODE_NONE;
          at = node_of(load, at)->next) {
         const TomlNode* item = node_of(load, at);
-        if (is(load, item, "name")) {
+        if (is(load, item, &KEYS_LANGUAGE, "name")) {
             continue;
         }
-        if (is(load, item, "extensions")) {
+        if (is(load, item, &KEYS_LANGUAGE, "extensions")) {
             st = read_list(&sc, item, out->ext, &out->n_ext, GRAMMAR_RULE_MAX, true);
             out->has_ext = true;
-        } else if (is(load, item, "filenames")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "filenames")) {
             st = read_list(&sc, item, out->files, &out->n_files, GRAMMAR_RULE_MAX, false);
             out->has_files = true;
-        } else if (is(load, item, "shebangs")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "shebangs")) {
             st = read_list(&sc, item, out->shebangs, &out->n_shebangs, GRAMMAR_RULE_MAX, false);
             out->has_shebangs = true;
-        } else if (is(load, item, "roots")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "roots")) {
             st = read_list(&sc, item, out->roots, &out->n_roots, LSP_MARKER_MAX, false);
             out->has_roots = true;
             if (st == STATUS_OK && out->n_roots > LSP_MARKERS_MAX) {
-                st = report(&sc, item->line, cstr("roots"), cstr("at most 8 markers"));
+                st = report(&sc, item->line, item->col, cstr("roots"), cstr("at most 8 markers"));
             }
-        } else if (is(load, item, "comment")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "comment")) {
             st = read_string(&sc, item, &out->comment, LANGCONF_COMMENT_MAX, true);
             out->has_comment = true;
-        } else if (is(load, item, "indent")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "indent")) {
             st = read_indent(&sc, item, out);
             out->has_indent = true;
-        } else if (is(load, item, "auto_pairs")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "auto_pairs")) {
             st = read_pairs(&sc, item, out);
             out->has_pairs = true;
-        } else if (is(load, item, "grammar")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "grammar")) {
             st = read_string(&sc, item, &out->grammar, LANGCONF_COMMAND_MAX, false);
             out->has_grammar = true;
-        } else if (is(load, item, "highlights")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "highlights")) {
             st = read_string(&sc, item, &out->highlights, LANGCONF_COMMAND_MAX, false);
             out->has_highlights = true;
-        } else if (is(load, item, "language_servers")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "language_servers")) {
             st = read_list(&sc, item, out->servers, &out->n_servers, LANGCONF_NAME_MAX, false);
             out->has_servers = true;
-        } else if (is(load, item, "formatter")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "formatter")) {
             st = read_formatter(&sc, item, out);
             out->has_formatter = true;
-        } else if (is(load, item, "format_on_save")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "format_on_save")) {
             st = read_bool(&sc, item, &out->format_on_save);
             out->has_format_on_save = true;
-        } else if (is(load, item, "prefer_formatter")) {
+        } else if (is(load, item, &KEYS_LANGUAGE, "prefer_formatter")) {
             st = read_bool(&sc, item, &out->prefer_formatter);
             out->has_prefer = true;
         } else {
-            st = unknown_key(&sc, item);
+            st = unknown_key(&sc, item, &KEYS_LANGUAGE);
         }
     }
     for (uint32_t i = 0; st == STATUS_OK && i < out->n_servers; i += 1U) {
@@ -397,7 +509,8 @@ static ExecStatus read_language(
             msgbuf_append(&msg, cstr("unknown language server "));
             msgbuf_append(&msg, out->servers[i]);
             st = report(
-                &sc, out->line, cstr("language_servers"), slice_from_parts(msg.data, msg.len)
+                &sc, out->line, out->col, cstr("language_servers"),
+                slice_from_parts(msg.data, msg.len)
             );
         }
     }
@@ -414,22 +527,22 @@ static ExecStatus read_server(Load* load, const TomlNode* node, Scope* sc, LangS
     for (uint32_t at = node->first_child; st == STATUS_OK && at != TOML_NODE_NONE;
          at = node_of(load, at)->next) {
         const TomlNode* item = node_of(load, at);
-        if (is(load, item, "command")) {
+        if (is(load, item, &KEYS_SERVER, "command")) {
             st = read_string(sc, item, &command, LANGCONF_COMMAND_MAX, false);
-        } else if (is(load, item, "args")) {
+        } else if (is(load, item, &KEYS_SERVER, "args")) {
             st = read_list(sc, item, args, &n_args, LANGCONF_COMMAND_MAX, false);
-        } else if (is(load, item, "config")) {
+        } else if (is(load, item, &KEYS_SERVER, "config")) {
             if (item->kind == TOML_NODE_TABLE) {
                 config_node = at;
             } else {
                 st = expect(sc, item, "a table");
             }
         } else {
-            st = unknown_key(sc, item);
+            st = unknown_key(sc, item, &KEYS_SERVER);
         }
     }
     if (st == STATUS_OK && !sc->bad && command.len == 0) {
-        st = report(sc, node->line, cstr("command"), cstr("missing command"));
+        st = report(sc, node->line, node->col, cstr("command"), cstr("missing command"));
     }
     if (st != STATUS_OK || sc->bad) {
         return st;
@@ -438,7 +551,7 @@ static ExecStatus read_server(Load* load, const TomlNode* node, Scope* sc, LangS
     if (st == STATUS_OK && config_node != TOML_NODE_NONE) {
         st = toml_to_json(load->doc, config_node, &def->config_json);
         if (st == STATUS_ERR_OVERFLOW) {
-            st = report(sc, node->line, cstr("config"), cstr("nested too deeply"));
+            st = report(sc, node->line, node->col, cstr("config"), cstr("nested too deeply"));
         }
     }
     return st;
@@ -449,7 +562,9 @@ static ExecStatus load_servers(Load* load, uint32_t index) {
     Scope top = { 0 };
     scope_open(&top, load, "language_server", slice_empty(), 0);
     if (table->kind != TOML_NODE_TABLE) {
-        return report(&top, table->line, slice_empty(), cstr("expected a table of servers"));
+        return report(
+            &top, table->line, table->col, slice_empty(), cstr("expected a table of servers")
+        );
     }
     ExecStatus st = STATUS_OK;
     for (uint32_t at = table->first_child; st == STATUS_OK && at != TOML_NODE_NONE;
@@ -459,11 +574,11 @@ static ExecStatus load_servers(Load* load, uint32_t index) {
         Scope sc = { 0 };
         scope_open(&sc, load, "language_server", name, 0);
         if (!grammar_name_valid(name)) {
-            st = report(&sc, node->line, slice_empty(), cstr("invalid server name"));
+            st = report(&sc, node->line, node->col, slice_empty(), cstr("invalid server name"));
             continue;
         }
         if (node->kind != TOML_NODE_TABLE) {
-            st = report(&sc, node->line, slice_empty(), cstr("expected a table"));
+            st = report(&sc, node->line, node->col, slice_empty(), cstr("expected a table"));
             continue;
         }
         LangServerDef def = { .name_len = u8_from_u64(name.len) };
@@ -474,7 +589,9 @@ static ExecStatus load_servers(Load* load, uint32_t index) {
         if (st == STATUS_OK && !sc.bad) {
             st = langconf_server_put(&load->ws->langconf, &def);
             if (st == STATUS_ERR_OVERFLOW) {
-                st = report(&sc, node->line, slice_empty(), cstr("too many language servers"));
+                st = report(
+                    &sc, node->line, node->col, slice_empty(), cstr("too many language servers")
+                );
             }
         }
         heap_buf_destroy(&def.command);
@@ -483,9 +600,13 @@ static ExecStatus load_servers(Load* load, uint32_t index) {
     return st;
 }
 
-static ExecStatus report_ws_message(Scope* sc, uint32_t line, const char* key) {
+/*
+ * reports the message the workspace just set as an error on one key, so a failure inside a
+ * shared helper is attributed to the key that caused it.
+ */
+[[nodiscard]] static ExecStatus report_ws_message(Scope* sc, const Pending* p, const char* key) {
     const Workspace* ws = sc->load->ws;
-    return report(sc, line, cstr(key), slice_from_parts(ws->message, ws->message_len));
+    return report(sc, p->line, p->col, cstr(key), slice_from_parts(ws->message, ws->message_len));
 }
 
 static ExecStatus apply_rules(Scope* sc, const Pending* p, GrammarId lang) {
@@ -503,7 +624,7 @@ static ExecStatus apply_rules(Scope* sc, const Pending* p, GrammarId lang) {
         );
     }
     if (st == STATUS_ERR_OVERFLOW) {
-        return report(sc, p->line, slice_empty(), cstr("too many detection rules"));
+        return report(sc, p->line, p->col, slice_empty(), cstr("too many detection rules"));
     }
     return st;
 }
@@ -513,7 +634,7 @@ static ExecStatus apply_servers(Scope* sc, const Pending* p) {
     if (p->has_roots && p->n_roots > 0 && lsp_supported()) {
         ExecStatus st = lsp_set_root_markers(ws, p->name, p->roots, p->n_roots);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-            return report_ws_message(sc, p->line, "roots");
+            return report_ws_message(sc, p, "roots");
         }
         if (st != STATUS_OK) {
             return st;
@@ -523,7 +644,7 @@ static ExecStatus apply_servers(Scope* sc, const Pending* p) {
         return STATUS_OK;
     }
     if (!lsp_supported()) {
-        return report(sc, p->line, cstr("language_servers"), cstr("lsp support not built"));
+        return report(sc, p->line, p->col, cstr("language_servers"), cstr("lsp support not built"));
     }
     const LangServerDef* def = langconf_server_find(&ws->langconf, p->servers[0]);
     assert(def != nullptr);
@@ -535,11 +656,12 @@ static ExecStatus apply_servers(Scope* sc, const Pending* p) {
         );
     }
     if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-        return report_ws_message(sc, p->line, "language_servers");
+        return report_ws_message(sc, p, "language_servers");
     }
     if (st == STATUS_OK && p->n_servers > 1U) {
-        st = report(
-            sc, p->line, cstr("language_servers"), cstr("only the first language server is used")
+        st = report_as(
+            sc, CONFIG_SEVERITY_WARNING, p->line, p->col, cstr("language_servers"),
+            cstr("only the first language server is used")
         );
     }
     return st;
@@ -552,7 +674,7 @@ static ExecStatus apply_grammar(Scope* sc, const Pending* p) {
         ByteSlice args[2] = { p->name, p->highlights };
         st = gcmd_highlights(ws, sc->load->scratch, args, 2);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-            st = report_ws_message(sc, p->line, "highlights");
+            st = report_ws_message(sc, p, "highlights");
         }
     }
     GrammarId id = grammar_find(&ws->grammars, p->name);
@@ -560,7 +682,7 @@ static ExecStatus apply_grammar(Scope* sc, const Pending* p) {
         ByteSlice args[2] = { p->name, p->grammar };
         st = gcmd_grammar(ws, sc->load->scratch, args, 2);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-            st = report_ws_message(sc, p->line, "grammar");
+            st = report_ws_message(sc, p, "grammar");
         }
     }
     return st;
@@ -571,7 +693,7 @@ static ExecStatus apply_entry(Scope* sc, const Pending* p) {
     GrammarId lang = GRAMMAR_NULL;
     ExecStatus st = grammar_declare(&ws->grammars, p->name, &lang);
     if (st == STATUS_ERR_OVERFLOW) {
-        return report(sc, p->line, slice_empty(), cstr("too many languages"));
+        return report(sc, p->line, p->col, slice_empty(), cstr("too many languages"));
     }
     if (st == STATUS_OK) {
         st = apply_rules(sc, p, lang);
@@ -580,7 +702,7 @@ static ExecStatus apply_entry(Scope* sc, const Pending* p) {
     if (st == STATUS_OK) {
         st = langconf_entry(&ws->langconf, p->name, &entry);
         if (st == STATUS_ERR_OVERFLOW) {
-            return report(sc, p->line, slice_empty(), cstr("too many languages"));
+            return report(sc, p->line, p->col, slice_empty(), cstr("too many languages"));
         }
     }
     if (st == STATUS_OK) {
@@ -619,7 +741,8 @@ static ExecStatus load_languages(Load* load, uint32_t index) {
     scope_open(&top, load, "language", slice_empty(), 0);
     if (array->kind != TOML_NODE_ARRAY) {
         return report(
-            &top, array->line, slice_empty(), cstr("expected an array of tables ([[language]])")
+            &top, array->line, array->col, slice_empty(),
+            cstr("expected an array of tables ([[language]])")
         );
     }
     Pending pending;
@@ -654,8 +777,9 @@ static ExecStatus load_document(Load* load) {
     for (uint32_t at = root->first_child; st == STATUS_OK && at != TOML_NODE_NONE;
          at = node_of(load, at)->next) {
         const TomlNode* item = node_of(load, at);
-        if (!is(load, item, "language") && !is(load, item, "language_server")) {
-            st = unknown_key(&top, item);
+        if (!is(load, item, &KEYS_TOP, "language")
+            && !is(load, item, &KEYS_TOP, "language_server")) {
+            st = unknown_key(&top, item, &KEYS_TOP);
         }
     }
     return st;
@@ -717,9 +841,40 @@ cleanup:
     return st;
 }
 
+/*
+ * appends a count with its noun, such as "2 errors" or "1 warning". the noun is plural unless
+ * the count is exactly one.
+ */
+static void append_counted(MsgBuf* msg, uint32_t count, const char* singular, const char* plural) {
+    msgbuf_append_u64(msg, count);
+    msgbuf_append(msg, cstr(" "));
+    msgbuf_append(msg, cstr(count == 1U ? singular : plural));
+}
+
+/*
+ * appends the counts of errors and warnings in that order, skipping a kind that has none and
+ * separating the two with a comma. warnings alone read as "1 warning", never as an error.
+ */
+static void append_counts(MsgBuf* msg, const LangConf* conf) {
+    if (conf->error_count > 0) {
+        append_counted(msg, conf->error_count, "error", "errors");
+    }
+    if (conf->warning_count > 0) {
+        if (conf->error_count > 0) {
+            msgbuf_append(msg, cstr(", "));
+        }
+        append_counted(msg, conf->warning_count, "warning", "warnings");
+    }
+}
+
+/*
+ * tells the user how many problems loading found. nothing is said when there are none. any
+ * error makes the message an error; a config with only warnings gets a plain message, since
+ * everything in it still loaded.
+ */
 static void summarize(Workspace* ws) {
     const LangConf* conf = &ws->langconf;
-    if (conf->error_count == 0) {
+    if (langconf_problem_count(conf) == 0) {
         return;
     }
     ByteSlice all = langconf_errors(conf);
@@ -727,11 +882,34 @@ static void summarize(Workspace* ws) {
     (void)slice_find_byte(all, '\n', &eol);
     MsgBuf msg = { 0 };
     msgbuf_append(&msg, cstr("config: "));
-    msgbuf_append_u64(&msg, conf->error_count);
-    msgbuf_append(&msg, cstr(conf->error_count == 1U ? " error, " : " errors, "));
-    msgbuf_append(&msg, cstr(":config-errors; first: "));
+    append_counts(&msg, conf);
+    msgbuf_append(&msg, cstr(", :config-errors; first: "));
     msgbuf_append(&msg, slice_take(all, eol));
-    ws_set_error_bytes(ws, slice_from_parts(msg.data, msg.len));
+    ByteSlice text = slice_from_parts(msg.data, msg.len);
+    if (conf->error_count > 0) {
+        ws_set_error_bytes(ws, text);
+    } else {
+        ws_set_message_bytes(ws, text);
+    }
+}
+
+/*
+ * says the reload worked. a config with only warnings still reloaded, so the warnings are
+ * added to the success message instead of replacing it; errors leave the error summary alone.
+ */
+static void announce_reload(Workspace* ws) {
+    const LangConf* conf = &ws->langconf;
+    if (conf->error_count > 0) {
+        return;
+    }
+    MsgBuf msg = { 0 };
+    msgbuf_append(&msg, cstr("config reloaded"));
+    if (conf->warning_count > 0) {
+        msgbuf_append(&msg, cstr(", "));
+        append_counts(&msg, conf);
+        msgbuf_append(&msg, cstr(", :config-errors"));
+    }
+    ws_set_message_bytes(ws, slice_from_parts(msg.data, msg.len));
 }
 
 static ExecStatus build_cfg_subpath(
@@ -838,9 +1016,8 @@ static ExecStatus load_installed_catalog_grammars(Workspace* ws, Arena* scratch)
             break;
         }
         if (load_st != STATUS_OK) {
-            ByteSlice err = ws->message_len > 0
-                ? slice_from_parts(ws->message, ws->message_len)
-                : cstr("cannot load grammar");
+            ByteSlice err = ws->message_len > 0 ? slice_from_parts(ws->message, ws->message_len)
+                                                : cstr("cannot load grammar");
             st = langconf_add_error(&ws->langconf, so, 0, name, err);
             ws->message_len = 0;
             ws->message_is_error = false;
@@ -950,50 +1127,16 @@ static ExecStatus reset_defaults(Workspace* ws) {
     grammar_clear_rules(&ws->grammars);
     lsp_clear_configs(ws);
     st = apply_files(ws, scratch);
-    if (st == STATUS_OK && ws->langconf.error_count == 0) {
-        ws_set_message(ws, "config reloaded");
+    if (st == STATUS_OK) {
+        announce_reload(ws);
     }
     return st;
 }
 
-static bool parse_error_location(ByteSlice line, ByteSlice* out_path, uint32_t* out_line) {
-    for (uint64_t i = 0; i < line.len; i += 1U) {
-        if (line.ptr[i] != ':') {
-            continue;
-        }
-        uint64_t j = i + 1U;
-        if (j >= line.len || line.ptr[j] < '0' || line.ptr[j] > '9') {
-            continue;
-        }
-        uint64_t val = 0;
-        bool overflow = false;
-        while (j < line.len && line.ptr[j] >= '0' && line.ptr[j] <= '9') {
-            uint64_t d = (uint64_t)(line.ptr[j] - '0');
-            if (val > (UINT32_MAX - d) / 10U) {
-                overflow = true;
-                break;
-            }
-            val = val * 10U + d;
-            j += 1U;
-        }
-        if (!overflow && j + 1U < line.len && line.ptr[j] == ':' && line.ptr[j + 1U] == ' ') {
-            *out_path = slice_take(line, i);
-            *out_line = u32_from_u64(val);
-            return true;
-        }
-    }
-    for (uint64_t i = 0; i + 1U < line.len; i += 1U) {
-        if (line.ptr[i] == ':' && line.ptr[i + 1U] == ' ') {
-            *out_path = slice_take(line, i);
-            *out_line = 0;
-            return true;
-        }
-    }
-    *out_path = slice_empty();
-    *out_line = 0;
-    return false;
-}
-
+/*
+ * the byte offset in data where a 1-based line starts. a line of 0 or 1 is the start of the
+ * data and a line past the end is the end of the data. lines end at a newline byte.
+ */
 static uint64_t line_byte_offset(ByteSlice data, uint32_t line_one_based) {
     if (line_one_based <= 1U) {
         return 0;
@@ -1010,78 +1153,142 @@ static uint64_t line_byte_offset(ByteSlice data, uint32_t line_one_based) {
     return data.len;
 }
 
+/*
+ * the byte offset in data of a 1-based line and column. a line or column of 0 or 1 means the
+ * start of that line. the column never moves past the end of its line, so a stale column from an
+ * edited file still lands on the right line.
+ */
+static uint64_t jump_offset(ByteSlice data, uint32_t line, uint32_t col) {
+    uint64_t at = line_byte_offset(data, line);
+    uint64_t end = at;
+    while (end < data.len && data.ptr[end] != '\n') {
+        end += 1U;
+    }
+    uint64_t skip = col > 1U ? (uint64_t)col - 1U : 0U;
+    return skip < end - at ? at + skip : end;
+}
+
+/*
+ * the marker shown before an issue so errors and warnings can be told apart at a glance. with
+ * icons on it is a symbol; with icons off it is a plain ASCII letter, safe on any terminal.
+ */
+static ByteSlice severity_glyph(ConfigSeverity severity, bool icons) {
+    switch (severity) {
+    case CONFIG_SEVERITY_ERROR:
+        return cstr(icons ? "\xE2\x9C\x97 " : "E ");
+    case CONFIG_SEVERITY_WARNING:
+        return cstr(icons ? "\xE2\x96\xB2 " : "W ");
+    }
+    assert(false);
+    return slice_empty();
+}
+
+/* appends the picker label of an issue: its severity glyph, then the usual text line. */
+[[nodiscard]] static ExecStatus issue_label(HeapBuf* out, const ConfigIssue* issue, bool icons) {
+    out->len = 0;
+    ByteSlice glyph = severity_glyph(issue->severity, icons);
+    ExecStatus st = heap_buf_append(out, glyph.ptr, glyph.len);
+    return st == STATUS_OK ? langconf_issue_format(out, issue) : st;
+}
+
+/*
+ * loads the file an issue points at into data unless it is already the cached one. a file that
+ * cannot be read is not an error: its issues still get listed, jumping to the start. only memory
+ * exhaustion fails.
+ */
+[[nodiscard]] static ExecStatus issue_file(
+    Arena* scratch,
+    ByteSlice path,
+    HeapBuf* cached_path,
+    HeapBuf* cached_data,
+    bool* cached_ok
+) {
+    ByteSlice current = slice_from_parts(cached_path->data, cached_path->len);
+    if (cached_path->len > 0 && slice_eq(current, path)) {
+        return STATUS_OK;
+    }
+    cached_path->len = 0;
+    cached_data->len = 0;
+    *cached_ok = false;
+    ExecStatus st = heap_buf_append(cached_path, path.ptr, path.len);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    ArenaMark mark = arena_mark(scratch);
+    ExecStatus read_st = fs_read_file(scratch, path, cached_data);
+    arena_rewind(scratch, mark);
+    if (read_st == STATUS_ERR_OOM) {
+        return STATUS_ERR_OOM;
+    }
+    *cached_ok = read_st == STATUS_OK;
+    return STATUS_OK;
+}
+
+/*
+ * adds a last picker row saying how many problems were left out of the list, so a capped list
+ * is never mistaken for the whole story. it has no file, so accepting it only closes the picker.
+ * nothing is added when no problem was left out.
+ */
+static ExecStatus push_unlisted(HeapBuf* strings, HeapBuf* items, uint32_t unlisted) {
+    if (unlisted == 0) {
+        return STATUS_OK;
+    }
+    MsgBuf msg = { 0 };
+    msgbuf_append(&msg, cstr("... and "));
+    msgbuf_append_u64(&msg, unlisted);
+    msgbuf_append(&msg, cstr(" more"));
+    ByteSlice text = slice_from_parts(msg.data, msg.len);
+    return picker_list_push(strings, items, text, slice_empty(), 0U, 0U);
+}
+
 [[nodiscard]] ExecStatus config_show_errors(Workspace* ws, Arena* scratch) {
     assert(ws != nullptr);
     assert(scratch != nullptr);
-    ByteSlice errors = langconf_errors(&ws->langconf);
-    if (errors.len == 0) {
+    const LangConf* conf = &ws->langconf;
+    uint32_t count = langconf_issue_count(conf);
+    if (langconf_problem_count(conf) == 0) {
         ws_set_message(ws, "no configuration errors");
         return STATUS_OK;
     }
 
     HeapBuf strings = { 0 };
     HeapBuf items = { 0 };
+    HeapBuf label = { 0 };
     HeapBuf cached_path = { 0 };
     HeapBuf cached_data = { 0 };
     heap_buf_init(&strings);
     heap_buf_init(&items);
+    heap_buf_init(&label);
     heap_buf_init(&cached_path);
     heap_buf_init(&cached_data);
 
     bool cached_ok = false;
     ExecStatus st = STATUS_OK;
-    uint64_t pos = 0;
-    while (st == STATUS_OK && pos < errors.len) {
-        uint64_t nl = pos;
-        while (nl < errors.len && errors.ptr[nl] != '\n') {
-            nl += 1U;
-        }
-        ByteSlice line = slice_sub(errors, pos, nl);
-        pos = nl < errors.len ? nl + 1U : nl;
-        if (line.len == 0) {
-            continue;
-        }
-        ByteSlice path = slice_empty();
-        uint32_t line_num = 0;
-        (void)parse_error_location(line, &path, &line_num);
+    for (uint32_t i = 0; st == STATUS_OK && i < count; i += 1U) {
+        ConfigIssue issue = langconf_issue_at(conf, i);
         uint64_t byte_off = 0;
-        if (path.len > 0 && line_num > 1U) {
-            ByteSlice cur_cached = slice_from_parts(cached_path.data, cached_path.len);
-            if (cached_path.len == 0 || !slice_eq(cur_cached, path)) {
-                cached_path.len = 0;
-                cached_data.len = 0;
-                cached_ok = false;
-                st = heap_buf_append(&cached_path, path.ptr, path.len);
-                if (st == STATUS_OK) {
-                    ArenaMark mark = arena_mark(scratch);
-                    ExecStatus rst = fs_read_file(scratch, path, &cached_data);
-                    arena_rewind(scratch, mark);
-                    if (rst == STATUS_ERR_OOM) {
-                        st = STATUS_ERR_OOM;
-                    } else {
-                        cached_ok = (rst == STATUS_OK);
-                    }
-                }
-            }
+        if (issue.path.len > 0 && (issue.line > 1U || issue.col > 1U)) {
+            st = issue_file(scratch, issue.path, &cached_path, &cached_data, &cached_ok);
             if (st == STATUS_OK && cached_ok) {
-                byte_off = line_byte_offset(
-                    slice_from_parts(cached_data.data, cached_data.len), line_num
-                );
+                ByteSlice data = slice_from_parts(cached_data.data, cached_data.len);
+                byte_off = jump_offset(data, issue.line, issue.col);
             }
         }
         if (st == STATUS_OK) {
-            st = picker_list_push(&strings, &items, line, path, 0U, byte_off);
+            st = issue_label(&label, &issue, ws->options.ui.icons);
+        }
+        if (st == STATUS_OK) {
+            ByteSlice text = slice_from_parts(label.data, label.len);
+            st = picker_list_push(&strings, &items, text, issue.path, 0U, byte_off);
         }
     }
 
+    heap_buf_destroy(&label);
     heap_buf_destroy(&cached_data);
     heap_buf_destroy(&cached_path);
 
-    if (st == STATUS_OK && items.len == 0) {
-        heap_buf_destroy(&items);
-        heap_buf_destroy(&strings);
-        ws_set_message(ws, "no configuration errors");
-        return STATUS_OK;
+    if (st == STATUS_OK) {
+        st = push_unlisted(&strings, &items, langconf_unlisted_count(conf));
     }
     if (st == STATUS_OK) {
         st = picker_open_list(ws, PICKER_LOCATIONS, &strings, &items);
