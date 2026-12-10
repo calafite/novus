@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-17
+ * modified: 2026-12-10
+ */
 #include "buffer/buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -38,8 +43,7 @@ static void test_shell_words_and_comments(void) {
     lexfx_init(&fx, LEXER_SHELL);
     EXPECT_LINE(&fx, "#!/bin/sh", "C0-9");
     EXPECT_LINE(
-        &fx,
-        "if [ -f x ]; then echo hi; fi # c",
+        &fx, "if [ -f x ]; then echo hi; fi # c",
         "K0-2 F3-4 F10-11 O11-12 K13-17 F18-22 O25-26 K27-29 C30-33"
     );
     EXPECT_LINE(&fx, "echo a#b # c", "F0-4 C9-12");
@@ -62,8 +66,7 @@ static void test_shell_quotes(void) {
     EXPECT_LINE(&fx, "end' done", "S0-4");
     TEST_ASSERT(state_is_default(&fx));
     EXPECT_LINE(
-        &fx,
-        "echo \"a $b ${c:-d} $(e f) `g` $1 $@ $?\" x",
+        &fx, "echo \"a $b ${c:-d} $(e f) `g` $1 $@ $?\" x",
         "F0-4 S5-8 V8-10 S10-11 V11-18 S18-19 V19-25 S25-26 V26-29 S29-30 V30-32 S32-33 V33-35 "
         "S35-36 V36-38 S38-39"
     );
@@ -84,16 +87,14 @@ static void test_shell_variables_assignments_functions(void) {
     EXPECT_LINE(&fx, "X=\"q\" echo", "V0-1 O1-2 S2-5 F6-10");
     EXPECT_LINE(&fx, "function f { :; }", "K0-8 F9-10 K11-12 F13-14 O14-15 K16-17");
     EXPECT_LINE(
-        &fx,
-        "g () { echo $$ $! $# $0; }",
+        &fx, "g () { echo $$ $! $# $0; }",
         "F0-1 O2-4 K5-6 F7-11 V12-14 V15-17 V18-20 V21-23 O23-24 K25-26"
     );
     EXPECT_LINE(&fx, "for i in a b; do", "K0-3 K6-8 O12-13 K14-16");
     EXPECT_LINE(&fx, "case $x in a|b) ;; esac", "K0-4 V5-7 K8-10 O12-13 O14-15 O16-18 K19-23");
     EXPECT_LINE(&fx, "select s in x; do", "K0-6 K9-11 O13-14 K15-17");
     EXPECT_LINE(
-        &fx,
-        "echo $((1 + (2 * 3))) $(( $(x) ))",
+        &fx, "echo $((1 + (2 * 3))) $(( $(x) ))",
         "F0-4 O5-8 N8-9 O12-13 N13-14 N17-18 O18-21 O22-25 O26-28 O29-30 O31-33"
     );
     lexfx_destroy(&fx);
@@ -111,13 +112,23 @@ static void test_shell_heredoc_bare_and_carried_state(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_SHELL);
     EXPECT_LINE(&fx, "cat <<EOF | grep x", "O4-6 X6-9 O10-11");
-    TEST_ASSERT(state_is(&fx, "\x03\x00" "EOF", 5));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x00"
+        "EOF",
+        5
+    ));
     EXPECT_LINE(&fx, "plain $name and ${other} \"q\" 'r' # no", "S0-6 V6-11 S11-16 V16-24 S24-37");
     EXPECT_LINE(&fx, "", "");
     EXPECT_LINE(&fx, "  EOF", "S0-5");
     EXPECT_LINE(&fx, "EOF ", "S0-4");
     EXPECT_LINE(&fx, "EOFX", "S0-4");
-    TEST_ASSERT(state_is(&fx, "\x03\x00" "EOF", 5));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x00"
+        "EOF",
+        5
+    ));
     EXPECT_LINE(&fx, "EOF", "X0-3");
     TEST_ASSERT(state_is_default(&fx));
     EXPECT_LINE(&fx, "EOF", "");
@@ -128,32 +139,62 @@ static void test_shell_heredoc_quoting_forms(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_SHELL);
     EXPECT_LINE(&fx, "cat <<-EOF", "O4-7 X7-10");
-    TEST_ASSERT(state_is(&fx, "\x03\x01" "EOF", 5));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x01"
+        "EOF",
+        5
+    ));
     EXPECT_LINE(&fx, "\t\tbody $x", "S0-7 V7-9");
     EXPECT_LINE(&fx, "\t\tEOF", "X2-5");
     TEST_ASSERT(state_is_default(&fx));
 
     EXPECT_LINE(&fx, "cat <<'RAW'", "O4-6 X6-11");
-    TEST_ASSERT(state_is(&fx, "\x03\x02" "RAW", 5));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x02"
+        "RAW",
+        5
+    ));
     EXPECT_LINE(&fx, "no $expansion `here`", "S0-20");
     EXPECT_LINE(&fx, "RAW", "X0-3");
     TEST_ASSERT(state_is_default(&fx));
 
     EXPECT_LINE(&fx, "cat <<\"Q T\"", "O4-6 X6-11");
-    TEST_ASSERT(state_is(&fx, "\x03\x02" "Q T", 5));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x02"
+        "Q T",
+        5
+    ));
     EXPECT_LINE(&fx, "Q T", "X0-3");
 
     EXPECT_LINE(&fx, "cat <<\\E", "O4-6 X6-8");
-    TEST_ASSERT(state_is(&fx, "\x03\x02" "E", 3));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x02"
+        "E",
+        3
+    ));
     EXPECT_LINE(&fx, "E", "X0-1");
 
     EXPECT_LINE(&fx, "cat <<-'X'Y", "O4-7 X7-11");
-    TEST_ASSERT(state_is(&fx, "\x03\x03" "XY", 4));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x03"
+        "XY",
+        4
+    ));
     EXPECT_LINE(&fx, "\tXY", "X1-3");
     TEST_ASSERT(state_is_default(&fx));
 
     EXPECT_LINE(&fx, "cat << EOF", "O4-6 X7-10");
-    TEST_ASSERT(state_is(&fx, "\x03\x00" "EOF", 5));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x00"
+        "EOF",
+        5
+    ));
     EXPECT_LINE(&fx, "EOF\r", "X0-3");
     TEST_ASSERT(state_is_default(&fx));
     lexfx_destroy(&fx);
@@ -163,7 +204,12 @@ static void test_shell_heredoc_limits(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_SHELL);
     EXPECT_LINE(&fx, "cat <<A <<B", "O4-6 X6-7 O8-10 X10-11");
-    TEST_ASSERT(state_is(&fx, "\x03\x00" "A", 3));
+    TEST_ASSERT(state_is(
+        &fx,
+        "\x03\x00"
+        "A",
+        3
+    ));
     EXPECT_LINE(&fx, "A", "X0-1");
     TEST_ASSERT(state_is_default(&fx));
 
@@ -242,9 +288,7 @@ static void test_markdown_inline(void) {
     EXPECT_LINE(&fx, "``a`b`` and `c` and `open", "Q0-7 Q12-15");
     EXPECT_LINE(&fx, "\\*esc\\* *y*", "E8-11");
     EXPECT_LINE(
-        &fx,
-        "[t](http://u 'x') [r][id] [plain] ![i](p)",
-        "L0-3 S3-17 L18-21 S21-25 L34-38 S38-41"
+        &fx, "[t](http://u 'x') [r][id] [plain] ![i](p)", "L0-3 S3-17 L18-21 S21-25 L34-38 S38-41"
     );
     EXPECT_LINE(&fx, "[ref]: http://x.y", "L0-5 S7-17");
     EXPECT_LINE(&fx, "<http://a.b> <me@x.y> <notlink> 1 < 2", "L0-12 L13-21");
@@ -370,8 +414,7 @@ static void test_json_tokens(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_JSON);
     EXPECT_LINE(
-        &fx,
-        "{ \"k\": \"v\", \"n\" : -1.5e+3, \"a\": [true,false,null,0] }",
+        &fx, "{ \"k\": \"v\", \"n\" : -1.5e+3, \"a\": [true,false,null,0] }",
         "O0-1 R2-5 O5-6 S7-10 O10-11 R12-15 O16-17 N18-25 O25-26 R27-30 O30-31 O32-33 X33-37 "
         "O37-38 X38-43 O43-44 X44-48 O48-49 N49-50 O50-51 O52-53"
     );
@@ -400,24 +443,20 @@ static void test_toml_keys_tables_and_values(void) {
     EXPECT_LINE(&fx, "'lit key' = 'v\\n'", "R0-9 O10-11 S12-17");
     EXPECT_LINE(&fx, "a.b.\"c\" = true", "R0-1 R2-3 R4-7 O8-9 X10-14");
     EXPECT_LINE(
-        &fx,
-        "n = [1, 0x1F, 0o7, 0b1, 1_000, +1.5e3, -3]",
+        &fx, "n = [1, 0x1F, 0o7, 0b1, 1_000, +1.5e3, -3]",
         "R0-1 O2-3 O4-5 N5-6 O6-7 N8-12 O12-13 N14-17 O17-18 N19-22 O22-23 N24-29 O29-30 N31-37 "
         "O37-38 N39-41 O41-42"
     );
     EXPECT_LINE(&fx, "x = inf", "R0-1 O2-3 N4-7");
     EXPECT_LINE(
-        &fx,
-        "x = [-inf, +nan, nan]",
-        "R0-1 O2-3 O4-5 N5-9 O9-10 N11-15 O15-16 N17-20 O20-21"
+        &fx, "x = [-inf, +nan, nan]", "R0-1 O2-3 O4-5 N5-9 O9-10 N11-15 O15-16 N17-20 O20-21"
     );
     EXPECT_LINE(&fx, "d = 1979-05-27T07:32:00Z", "R0-1 O2-3 N4-24");
     EXPECT_LINE(&fx, "d = 1979-05-27 07:32:00.5-08:00 # c", "R0-1 O2-3 N4-31 C32-35");
     EXPECT_LINE(&fx, "t = 07:32:00", "R0-1 O2-3 N4-12");
     EXPECT_LINE(&fx, "bad = bare", "R0-3 O4-5");
     EXPECT_LINE(
-        &fx,
-        "i = { a = 1, 'b' = [1, 2], c = { d = false } }",
+        &fx, "i = { a = 1, 'b' = [1, 2], c = { d = false } }",
         "R0-1 O2-3 O4-5 R6-7 O8-9 N10-11 O11-12 R13-16 O17-18 O19-20 N20-21 O21-22 N23-24 O24-26 "
         "R27-28 O29-30 O31-32 R33-34 O35-36 X37-42 O43-44 O45-46"
     );
@@ -917,12 +956,8 @@ static void test_engine_diff_hunk_counts_across_checkpoints(void) {
 }
 
 static const char* const KIND_LINE_FORMATS[] = {
-    "int v%u = %u; /* c */\n",
-    "echo \"v%u\" $x%u # c\n",
-    "- item %u *e* %u `c`\n",
-    "+added %u %u\n",
-    "{ \"k%u\": [%u, null] }\n",
-    "k%u = [%u, 2] # c\n",
+    "int v%u = %u; /* c */\n", "echo \"v%u\" $x%u # c\n",   "- item %u *e* %u `c`\n",
+    "+added %u %u\n",          "{ \"k%u\": [%u, null] }\n", "k%u = [%u, 2] # c\n",
 };
 
 static const LexerKind KIND_LINE_KINDS[] = {
