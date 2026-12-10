@@ -369,11 +369,11 @@ static void test_utf8_hard_wrap(void) {
 
 static void test_malformed_utf8_keeps_space(void) {
     Arena arena = { 0 };
-    MarkupDoc doc = render(&arena, "\xe2\x82 ab", 3);
+    MarkupDoc doc = render(&arena, "\xe2\x82 ab", 8);
     TEST_ASSERT(doc.count == 2U);
     TEST_ASSERT(line_is(&doc, 0, "\xe2\x82") && line_is(&doc, 1, "ab"));
     arena_destroy(&arena);
-    doc = render(&arena, "ab\xe2", 5);
+    doc = render(&arena, "ab\xe2", 6);
     TEST_ASSERT(doc.count == 1U && line_is(&doc, 0, "ab\xe2"));
     arena_destroy(&arena);
 }
@@ -409,6 +409,63 @@ static void test_tabs(void) {
     arena_destroy(&arena);
 }
 
+static void test_wrap_keeps_clusters(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(
+        &arena,
+        "abcde\xcc\x81"
+        "f",
+        5
+    );
+    TEST_ASSERT(doc.count == 2U);
+    TEST_ASSERT(line_is(&doc, 0, "abcde\xcc\x81") && line_is(&doc, 1, "f"));
+    arena_destroy(&arena);
+    doc = render(&arena, "```\nabcd\xe4\xb8\xad\n```", 5);
+    TEST_ASSERT(doc.count == 2U);
+    TEST_ASSERT(line_is(&doc, 0, "abcd") && line_is(&doc, 1, "\xe4\xb8\xad"));
+    arena_destroy(&arena);
+    doc = render(&arena, "abcd\xe4\xb8\xad", 6);
+    TEST_ASSERT(doc.count == 1U);
+    arena_destroy(&arena);
+    doc = render(&arena, "\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad", 4);
+    TEST_ASSERT(doc.count == 2U && line_is(&doc, 1, "\xe4\xb8\xad"));
+    arena_destroy(&arena);
+    doc = render(
+        &arena,
+        "\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9",
+        2
+    );
+    TEST_ASSERT(doc.count == 2U);
+    TEST_ASSERT(doc.lines[0].text.len == 11U && doc.lines[1].text.len == 11U);
+    arena_destroy(&arena);
+}
+
+static void test_literal_wrap(void) {
+    Arena arena = { 0 };
+    TEST_ASSERT(arena_init(&arena, 1U << 16) == STATUS_OK);
+    MarkupOptions options = { .width = 6, .max_lines = 16, .max_bytes = 1024, .literal = true };
+    MarkupDoc doc = { 0 };
+    ByteSlice input = slice_from_cstr("  *a* `b`\tc  \n\n\n  d eeeeeeee");
+    TEST_ASSERT(markup_render(&arena, input, options, &doc) == STATUS_OK);
+    TEST_ASSERT(doc.count == 6U);
+    TEST_ASSERT(line_is(&doc, 0, "*a*") && line_is(&doc, 1, "`b` c") && line_is(&doc, 2, ""));
+    TEST_ASSERT(line_is(&doc, 3, "d") && line_is(&doc, 4, "eeeeee") && line_is(&doc, 5, "ee"));
+    for (uint32_t i = 0; i < doc.count; i += 1U) {
+        TEST_ASSERT(all_style(&doc, i, 0));
+    }
+    arena_destroy(&arena);
+}
+
+static void test_fence_trailing_spaces(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```  \nabc   \n", WIDE);
+    TEST_ASSERT(doc.count == 1U && line_is(&doc, 0, "abc   ") && all_style(&doc, 0, MARKUP_CODE));
+    arena_destroy(&arena);
+    doc = render(&arena, "``` \n``` \nx", WIDE);
+    TEST_ASSERT(doc.count == 1U && line_is(&doc, 0, "x") && all_style(&doc, 0, 0));
+    arena_destroy(&arena);
+}
+
 static const TestCase CASES[] = {
     { "plain_text", test_plain_text },
     { "empty_input", test_empty_input },
@@ -437,6 +494,9 @@ static const TestCase CASES[] = {
     { "malformed_utf8_keeps_space", test_malformed_utf8_keeps_space },
     { "input_cut_on_char_boundary", test_input_cut_on_char_boundary },
     { "tabs", test_tabs },
+    { "wrap_keeps_clusters", test_wrap_keeps_clusters },
+    { "literal_wrap", test_literal_wrap },
+    { "fence_trailing_spaces", test_fence_trailing_spaces },
 };
 
 int main(void) {

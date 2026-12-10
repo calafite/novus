@@ -9,6 +9,8 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "text/grapheme.h"
+#include "text/width.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -41,39 +43,12 @@ typedef struct {
     uint32_t cols;
 } Prefix;
 
+/* true for a space or a tab, the only blank bytes markdown cares about here. */
 static bool is_space(uint8_t ch) {
     return ch == ' ' || ch == '\t';
 }
 
-static uint64_t char_len(uint8_t lead) {
-    if (lead >= 0xF0U) {
-        return 4U;
-    }
-    if (lead >= 0xE0U) {
-        return 3U;
-    }
-    if (lead >= 0xC0U) {
-        return 2U;
-    }
-    return 1U;
-}
-
-/*
- * Byte length of the code point that starts at pos, never reaching past len.
- *
- * The lead byte gives the expected length. Only continuation bytes that are really present are
- * taken, so a truncated or malformed sequence never swallows an unrelated byte such as a space.
- * Always at least 1 for pos below len.
- */
-static uint64_t char_span(const uint8_t* text, uint64_t pos, uint64_t len) {
-    uint64_t want = char_len(text[pos]);
-    uint64_t n = 1;
-    while (n < want && pos + n < len && (text[pos + n] & 0xC0U) == 0x80U) {
-        n += 1U;
-    }
-    return n;
-}
-
+/* true when text holds nothing but spaces and tabs, including when it is empty. */
 static bool only_space(ByteSlice text) {
     for (uint64_t i = 0; i < text.len; i += 1U) {
         if (!is_space(text.ptr[i])) {
@@ -83,13 +58,20 @@ static bool only_space(ByteSlice text) {
     return true;
 }
 
+/* true for ascii punctuation, the bytes a backslash may escape. */
 static bool is_punct(uint8_t ch) {
     return (ch >= '!' && ch <= '/') || (ch >= ':' && ch <= '@') || (ch >= '[' && ch <= '`')
            || (ch >= '{' && ch <= '~');
 }
 
-/* stores one line in the arena, or marks the render full when a limit would be passed. */
-static ExecStatus emit_line(
+/*
+ * stores one display line in the arena, with the prefix placed before the text.
+ *
+ * invariants: the style bytes of the prefix are zero and text and styles hold len bytes. a line
+ * that would pass the line or byte limit is not stored and marks the render full instead.
+ * failure: returns the arena status when the allocation fails.
+ */
+[[nodiscard]] static ExecStatus emit_line(
     Render* r,
     ByteSlice prefix,
     const uint8_t* text,
@@ -127,7 +109,12 @@ static ExecStatus emit_line(
     return STATUS_OK;
 }
 
-static ExecStatus flush_blank(Render* r) {
+/*
+ * emits the blank line that a gap in the source asked for, once content follows it.
+ *
+ * a blank line is never emitted before the first line, so leading gaps vanish.
+ */
+[[nodiscard]] static ExecStatus flush_blank(Render* r) {
     if (!r->pending_blank) {
         return STATUS_OK;
     }
@@ -138,6 +125,7 @@ static ExecStatus flush_blank(Render* r) {
     return emit_line(r, slice_empty(), nullptr, nullptr, 0);
 }
 
+/* appends one byte and its style to the scratch run. the caller guarantees the run has room. */
 static void put_byte(Render* r, uint8_t ch, uint8_t style) {
     r->text[r->run_len] = ch;
     r->styles[r->run_len] = style;
@@ -149,7 +137,7 @@ static void put_byte(Render* r, uint8_t ch, uint8_t style) {
  * that fits and falls back to a hard break inside a long word. code always breaks hard. the
  * first line gets the first prefix and the following ones the rest prefix.
  */
-static ExecStatus wrap_run(Render* r, const Prefix* prefix, bool soft) {
+[[nodiscard]] static ExecStatus wrap_run(Render* r, const Prefix* prefix, bool soft) {
     uint32_t avail = r->options.width > prefix->cols ? r->options.width - prefix->cols : 1U;
     uint64_t len = r->run_len;
     uint64_t pos = 0;
@@ -159,12 +147,19 @@ static ExecStatus wrap_run(Render* r, const Prefix* prefix, bool soft) {
         uint64_t i = pos;
         uint64_t last_space = len;
         uint32_t cols = 0;
-        while (i < len && cols < avail) {
+        ByteSlice all = slice_from_parts(r->text, len);
+        while (i < len) {
+            uint64_t stop = grapheme_next_break(all, i);
+            stop = stop > i && stop <= len ? stop : i + 1U;
+            uint32_t width = grapheme_width(slice_sub(all, i, stop), WIDTH_MODE_UNICODE);
+            if (i > pos && cols + width > avail) {
+                break;
+            }
             if (soft && r->text[i] == ' ' && i > pos) {
                 last_space = i;
             }
-            i += char_span(r->text, i, len);
-            cols += 1U;
+            i = stop;
+            cols += width;
         }
         uint64_t end = i;
         uint64_t next = i;
@@ -191,7 +186,8 @@ static ExecStatus wrap_run(Render* r, const Prefix* prefix, bool soft) {
     return st;
 }
 
-/* true when a run of exactly run stars starts at or after from, skipping escapes. */
+/* true when a run of exactly the given number of stars starts at or after from, skipping escaped
+ * bytes. */
 static bool has_closer(ByteSlice line, uint64_t from, uint32_t run) {
     uint64_t i = from;
     while (i < line.len) {
@@ -218,6 +214,7 @@ typedef struct {
     bool italic;
 } InlineState;
 
+/* combines the base style with the bold and italic state of the open spans. */
 static uint8_t inline_style(const InlineState* state, uint8_t base) {
     uint8_t style = base;
     style |= state->bold ? MARKUP_BOLD : 0U;
@@ -255,7 +252,12 @@ static uint64_t inline_stars(Render* r, ByteSlice line, uint64_t i, uint8_t base
     return run;
 }
 
-/* handles a backtick run at i. returns the number of bytes consumed. */
+/*
+ * handles a backtick run at i and returns the number of bytes consumed.
+ *
+ * a run closed by a run of the same length becomes a code span, with one space trimmed on each
+ * side when both exist and tabs shown as spaces. an unmatched run is kept as literal backticks.
+ */
 static uint64_t inline_code(Render* r, ByteSlice line, uint64_t i, uint8_t base, InlineState* s) {
     uint64_t run = 0;
     while (i + run < line.len && line.ptr[i + run] == '`') {
@@ -288,7 +290,11 @@ static uint64_t inline_code(Render* r, ByteSlice line, uint64_t i, uint8_t base,
     return run;
 }
 
-/* converts the inline markup of one line into the scratch run, one style byte per text byte. */
+/*
+ * converts the inline markup of one line into the scratch run.
+ *
+ * the run gets one style byte per text byte. escapes, code spans and emphasis are resolved here.
+ */
 static void inline_run(Render* r, ByteSlice line, uint8_t base) {
     InlineState state = { 0 };
     uint64_t i = 0;
@@ -315,7 +321,13 @@ typedef struct {
     bool open;
 } Fence;
 
-/* length of the fence marker that starts line, or 0. */
+/*
+ * returns the length of the fence marker that starts line, or 0 when it is not one.
+ *
+ * a marker is a run of at least three backticks or tildes. an opening backtick fence may not
+ * have a backtick in its info string, so such a line is ordinary text. the marker byte is stored
+ * in mark.
+ */
 static uint32_t fence_run(ByteSlice line, uint8_t* mark) {
     if (line.len == 0 || (line.ptr[0] != '`' && line.ptr[0] != '~')) {
         return 0;
@@ -338,7 +350,12 @@ static uint32_t fence_run(ByteSlice line, uint8_t* mark) {
     return (uint32_t)n;
 }
 
-static ExecStatus code_line(Render* r, ByteSlice line) {
+/*
+ * renders one line of fenced code with the code style.
+ *
+ * tabs become spaces, blank lines are kept as they are and long lines are broken hard.
+ */
+[[nodiscard]] static ExecStatus code_line(Render* r, ByteSlice line) {
     r->run_len = 0;
     for (uint64_t i = 0; i < line.len; i += 1U) {
         if (line.ptr[i] == '\t') {
@@ -360,7 +377,8 @@ static ExecStatus code_line(Render* r, ByteSlice line) {
     return wrap_run(r, &none, false);
 }
 
-/* length of a heading marker such as "## " at the start of line, or 0. */
+/* returns the length of a heading marker such as the hashes and space at the start of line, or 0.
+ */
 static uint64_t heading_marker(ByteSlice line) {
     uint64_t n = 0;
     while (n < line.len && line.ptr[n] == '#') {
@@ -372,7 +390,8 @@ static uint64_t heading_marker(ByteSlice line) {
     return n < line.len ? n + 1U : n;
 }
 
-/* length of a list marker such as "- " or "12. " at the start of line, or 0. */
+/* returns the length of a list marker such as a dash or a number and dot at the start of line, or
+ * 0. ordered tells which kind was found. */
 static uint64_t list_marker(ByteSlice line, bool* ordered) {
     *ordered = false;
     if (line.len >= 2U && (line.ptr[0] == '-' || line.ptr[0] == '*' || line.ptr[0] == '+')
@@ -391,7 +410,13 @@ static uint64_t list_marker(ByteSlice line, bool* ordered) {
     return 0;
 }
 
-static ExecStatus prose_line(Render* r, ByteSlice line, uint32_t indent) {
+/*
+ * renders one line of prose, which may be a heading or a list item.
+ *
+ * headings drop their marker and closing hashes. list items get a bullet or their number and a
+ * hanging indent for wrapped lines. indent is the source indent in bytes, capped for display.
+ */
+[[nodiscard]] static ExecStatus prose_line(Render* r, ByteSlice line, uint32_t indent) {
     ExecStatus st = flush_blank(r);
     if (st != STATUS_OK || r->full) {
         return st;
@@ -444,7 +469,7 @@ static ExecStatus prose_line(Render* r, ByteSlice line, uint32_t indent) {
 }
 
 /* handles one line of plain text input: no markup, only wrapping and blank line collapsing. */
-static ExecStatus literal_line(Render* r, ByteSlice line) {
+[[nodiscard]] static ExecStatus literal_line(Render* r, ByteSlice line) {
     uint64_t start = 0;
     while (start < line.len && is_space(line.ptr[start])) {
         start += 1U;
@@ -465,8 +490,14 @@ static ExecStatus literal_line(Render* r, ByteSlice line) {
     return wrap_run(r, &none, true);
 }
 
-/* handles one source line, updating the fence state. */
-static ExecStatus render_line(Render* r, ByteSlice line, Fence* fence) {
+/*
+ * handles one source line and updates the fence state.
+ *
+ * a fence closes on a line with at most three columns of indent, a run of the same marker at
+ * least as long as the opening one, and only blanks after it. an unterminated fence runs to the
+ * end of the input.
+ */
+[[nodiscard]] static ExecStatus render_line(Render* r, ByteSlice line, Fence* fence) {
     if (r->options.literal) {
         return literal_line(r, line);
     }
@@ -503,6 +534,10 @@ static ExecStatus render_line(Render* r, ByteSlice line, Fence* fence) {
     return prose_line(r, slice_take(body, trimmed), (uint32_t)indent);
 }
 
+/*
+ * see the header. the input is cut at the size cap on a code point boundary, trailing blank
+ * lines are dropped and the doc stays valid even when the arena runs out part way.
+ */
 ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options, MarkupDoc* out) {
     assert(arena != nullptr && out != nullptr);
     assert(options.width >= 1U && options.max_lines >= 1U);
