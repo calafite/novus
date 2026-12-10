@@ -19,6 +19,7 @@ constexpr uint32_t LIST_INDENT_MAX = 8;
 constexpr uint32_t PREFIX_BYTES_MAX = 32;
 constexpr uint32_t HEADING_LEVEL_MAX = 6;
 constexpr uint32_t FENCE_MIN = 3;
+constexpr uint64_t FENCE_INDENT_MAX = 3;
 constexpr uint32_t STAR_RUN_MAX = 3;
 
 typedef struct {
@@ -55,6 +56,31 @@ static uint64_t char_len(uint8_t lead) {
         return 2U;
     }
     return 1U;
+}
+
+/*
+ * Byte length of the code point that starts at pos, never reaching past len.
+ *
+ * The lead byte gives the expected length. Only continuation bytes that are really present are
+ * taken, so a truncated or malformed sequence never swallows an unrelated byte such as a space.
+ * Always at least 1 for pos below len.
+ */
+static uint64_t char_span(const uint8_t* text, uint64_t pos, uint64_t len) {
+    uint64_t want = char_len(text[pos]);
+    uint64_t n = 1;
+    while (n < want && pos + n < len && (text[pos + n] & 0xC0U) == 0x80U) {
+        n += 1U;
+    }
+    return n;
+}
+
+static bool only_space(ByteSlice text) {
+    for (uint64_t i = 0; i < text.len; i += 1U) {
+        if (!is_space(text.ptr[i])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool is_punct(uint8_t ch) {
@@ -137,11 +163,8 @@ static ExecStatus wrap_run(Render* r, const Prefix* prefix, bool soft) {
             if (soft && r->text[i] == ' ' && i > pos) {
                 last_space = i;
             }
-            i += char_len(r->text[i]);
+            i += char_span(r->text, i, len);
             cols += 1U;
-        }
-        if (i > len) {
-            i = len;
         }
         uint64_t end = i;
         uint64_t next = i;
@@ -252,7 +275,8 @@ static uint64_t inline_code(Render* r, ByteSlice line, uint64_t i, uint8_t base,
                 to -= 1U;
             }
             for (uint64_t p = from; p < to; p += 1U) {
-                put_byte(r, line.ptr[p], inline_style(s, base) | MARKUP_CODE);
+                uint8_t byte = line.ptr[p] == '\t' ? ' ' : line.ptr[p];
+                put_byte(r, byte, inline_style(s, base) | MARKUP_CODE);
             }
             return k - i;
         }
@@ -301,7 +325,17 @@ static uint32_t fence_run(ByteSlice line, uint8_t* mark) {
         n += 1U;
     }
     *mark = line.ptr[0];
-    return n >= FENCE_MIN ? (uint32_t)n : 0U;
+    if (n < FENCE_MIN) {
+        return 0;
+    }
+    if (line.ptr[0] == '`') {
+        for (uint64_t k = n; k < line.len; k += 1U) {
+            if (line.ptr[k] == '`') {
+                return 0;
+            }
+        }
+    }
+    return (uint32_t)n;
 }
 
 static ExecStatus code_line(Render* r, ByteSlice line) {
@@ -437,14 +471,17 @@ static ExecStatus render_line(Render* r, ByteSlice line, Fence* fence) {
         return literal_line(r, line);
     }
     uint64_t indent = 0;
+    uint64_t indent_cols = 0;
     while (indent < line.len && is_space(line.ptr[indent])) {
+        indent_cols += line.ptr[indent] == '\t' ? CODE_TAB_COLUMNS : 1U;
         indent += 1U;
     }
     ByteSlice body = slice_drop(line, indent);
     uint8_t mark = 0;
     uint32_t run = fence_run(body, &mark);
     if (fence->open) {
-        bool closes = run >= fence->len && mark == fence->mark && run == body.len;
+        bool closes = indent_cols <= FENCE_INDENT_MAX && run >= fence->len && mark == fence->mark
+                      && only_space(slice_drop(body, run));
         if (closes) {
             fence->open = false;
             return STATUS_OK;
@@ -471,7 +508,11 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
     assert(options.width >= 1U && options.max_lines >= 1U);
     *out = (MarkupDoc){ 0 };
     if (markdown.len > INPUT_BYTES_MAX) {
-        markdown = slice_take(markdown, INPUT_BYTES_MAX);
+        uint64_t keep = INPUT_BYTES_MAX;
+        while (keep > 0 && (markdown.ptr[keep] & 0xC0U) == 0x80U) {
+            keep -= 1U;
+        }
+        markdown = slice_take(markdown, keep);
     }
     Render r = { .arena = arena, .options = options };
     void* mem = nullptr;

@@ -58,6 +58,36 @@ static bool span_style(const MarkupDoc* doc, uint32_t index, const char* want, u
     return false;
 }
 
+/* true when every line of the document is well formed UTF-8 and holds at most width code points. */
+static bool lines_valid(const MarkupDoc* doc, uint32_t width) {
+    for (uint32_t i = 0; i < doc->count; i += 1U) {
+        const ByteSlice text = doc->lines[i].text;
+        uint32_t points = 0;
+        uint64_t at = 0;
+        while (at < text.len) {
+            uint8_t lead = text.ptr[at];
+            uint64_t n = lead >= 0xF0U ? 4U : lead >= 0xE0U ? 3U : lead >= 0xC0U ? 2U : 1U;
+            if (lead >= 0x80U && lead < 0xC0U) {
+                return false;
+            }
+            if (at + n > text.len) {
+                return false;
+            }
+            for (uint64_t k = 1; k < n; k += 1U) {
+                if ((text.ptr[at + k] & 0xC0U) != 0x80U) {
+                    return false;
+                }
+            }
+            at += n;
+            points += 1U;
+        }
+        if (points > width) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void test_plain_text(void) {
     Arena arena = { 0 };
     MarkupDoc doc = render(&arena, "first\r\nsecond\n\n\n\nthird\n\n", WIDE);
@@ -261,6 +291,124 @@ static void test_mixed_document(void) {
     arena_destroy(&arena);
 }
 
+static void test_fence_info_with_backtick(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```code```\nnext **b**", WIDE);
+    TEST_ASSERT(doc.count == 2U);
+    TEST_ASSERT(line_is(&doc, 0, "code") && all_style(&doc, 0, MARKUP_CODE));
+    TEST_ASSERT(line_is(&doc, 1, "next b") && span_style(&doc, 1, "next ", 0));
+    arena_destroy(&arena);
+    doc = render(&arena, "```a`b\nplain", WIDE);
+    TEST_ASSERT(doc.count == 2U && line_is(&doc, 0, "```a`b") && all_style(&doc, 1, 0));
+    arena_destroy(&arena);
+    doc = render(&arena, "~~~ a`b\n**x**\n~~~\nafter", WIDE);
+    TEST_ASSERT(doc.count == 2U && line_is(&doc, 0, "**x**") && all_style(&doc, 0, MARKUP_CODE));
+    TEST_ASSERT(line_is(&doc, 1, "after") && all_style(&doc, 1, 0));
+    arena_destroy(&arena);
+}
+
+static void test_fence_close_trailing_space(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```\ncode\n``` \nafter", WIDE);
+    TEST_ASSERT(doc.count == 2U && line_is(&doc, 0, "code") && line_is(&doc, 1, "after"));
+    TEST_ASSERT(all_style(&doc, 0, MARKUP_CODE) && all_style(&doc, 1, 0));
+    arena_destroy(&arena);
+    doc = render(&arena, "```\ncode\n````\t \nafter", WIDE);
+    TEST_ASSERT(doc.count == 2U && line_is(&doc, 1, "after") && all_style(&doc, 1, 0));
+    arena_destroy(&arena);
+    doc = render(&arena, "~~~\ncode\n   ~~~  \r\nafter", WIDE);
+    TEST_ASSERT(doc.count == 2U && line_is(&doc, 1, "after") && all_style(&doc, 1, 0));
+    arena_destroy(&arena);
+}
+
+static void test_fence_close_rules(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```\ncode\n    ```\nstill", WIDE);
+    TEST_ASSERT(doc.count == 3U && line_is(&doc, 1, "    ```") && all_style(&doc, 2, MARKUP_CODE));
+    arena_destroy(&arena);
+    doc = render(&arena, "```\ncode\n\t```\nstill", WIDE);
+    TEST_ASSERT(doc.count == 3U && all_style(&doc, 2, MARKUP_CODE));
+    arena_destroy(&arena);
+    doc = render(&arena, "````\ncode\n```\n``` x\n~~~~\nstill", WIDE);
+    TEST_ASSERT(doc.count == 5U && all_style(&doc, 4, MARKUP_CODE));
+    arena_destroy(&arena);
+    doc = render(&arena, "```\ncode\n``` x\nstill", WIDE);
+    TEST_ASSERT(doc.count == 3U && all_style(&doc, 2, MARKUP_CODE));
+    arena_destroy(&arena);
+}
+
+static void test_fence_empty_and_unterminated(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```", WIDE);
+    TEST_ASSERT(doc.count == 0U);
+    arena_destroy(&arena);
+    doc = render(&arena, "text\n```\n", WIDE);
+    TEST_ASSERT(doc.count == 1U && line_is(&doc, 0, "text"));
+    arena_destroy(&arena);
+    doc = render(&arena, "```\n\n\ncode", WIDE);
+    TEST_ASSERT(doc.count == 3U && line_is(&doc, 0, "") && line_is(&doc, 2, "code"));
+    arena_destroy(&arena);
+}
+
+static void test_utf8_hard_wrap(void) {
+    static const char* const SAMPLES[] = {
+        "```\n\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xc3\xa9\xf0\x9f\x98\x80\xf0\x9f\x98\x80x\n```",
+        "\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xc3\xa9\xc3\xa9",
+        "`\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac` \xc3\xa9\xc3\xa9 \xc3\xa9",
+    };
+    for (uint32_t width = 1; width <= 7U; width += 1U) {
+        for (uint32_t i = 0; i < sizeof(SAMPLES) / sizeof(SAMPLES[0]); i += 1U) {
+            Arena arena = { 0 };
+            MarkupDoc doc = render(&arena, SAMPLES[i], width);
+            TEST_ASSERT(doc.count > 0U);
+            TEST_ASSERT(lines_valid(&doc, width));
+            arena_destroy(&arena);
+        }
+    }
+}
+
+static void test_malformed_utf8_keeps_space(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "\xe2\x82 ab", 3);
+    TEST_ASSERT(doc.count == 2U);
+    TEST_ASSERT(line_is(&doc, 0, "\xe2\x82") && line_is(&doc, 1, "ab"));
+    arena_destroy(&arena);
+    doc = render(&arena, "ab\xe2", 5);
+    TEST_ASSERT(doc.count == 1U && line_is(&doc, 0, "ab\xe2"));
+    arena_destroy(&arena);
+}
+
+static void test_input_cut_on_char_boundary(void) {
+    constexpr uint64_t CUT = 1U << 20;
+    Arena arena = { 0 };
+    TEST_ASSERT(arena_init(&arena, 1U << 25) == STATUS_OK);
+    void* mem = nullptr;
+    TEST_ASSERT(arena_alloc(&arena, CUT + 2U, 1, &mem) == STATUS_OK);
+    uint8_t* input = mem;
+    memset(input, 'a', CUT + 2U);
+    input[CUT - 1U] = 0xE2U;
+    input[CUT] = 0x82U;
+    input[CUT + 1U] = 0xACU;
+    MarkupOptions options = { .width = 80, .max_lines = 20000, .max_bytes = 1U << 21 };
+    MarkupDoc doc = { 0 };
+    TEST_ASSERT(
+        markup_render(&arena, slice_from_parts(input, CUT + 2U), options, &doc) == STATUS_OK
+    );
+    TEST_ASSERT(doc.count > 0U && lines_valid(&doc, 80));
+    arena_destroy(&arena);
+}
+
+static void test_tabs(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "a\tb `c\td`", WIDE);
+    TEST_ASSERT(doc.count == 1U && line_is(&doc, 0, "a b c d"));
+    TEST_ASSERT(span_style(&doc, 0, "c d", MARKUP_CODE));
+    arena_destroy(&arena);
+    doc = render(&arena, "```\n\t\tx\n```", 6);
+    TEST_ASSERT(doc.count == 2U && line_is(&doc, 0, "      ") && line_is(&doc, 1, "  x"));
+    arena_destroy(&arena);
+}
+
 static const TestCase CASES[] = {
     { "plain_text", test_plain_text },
     { "empty_input", test_empty_input },
@@ -281,6 +429,14 @@ static const TestCase CASES[] = {
     { "width_one", test_width_one },
     { "limits", test_limits },
     { "mixed_document", test_mixed_document },
+    { "fence_info_with_backtick", test_fence_info_with_backtick },
+    { "fence_close_trailing_space", test_fence_close_trailing_space },
+    { "fence_close_rules", test_fence_close_rules },
+    { "fence_empty_and_unterminated", test_fence_empty_and_unterminated },
+    { "utf8_hard_wrap", test_utf8_hard_wrap },
+    { "malformed_utf8_keeps_space", test_malformed_utf8_keeps_space },
+    { "input_cut_on_char_boundary", test_input_cut_on_char_boundary },
+    { "tabs", test_tabs },
 };
 
 int main(void) {
