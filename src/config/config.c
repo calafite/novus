@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-10
+ */
+
 #include "config/config.h"
 
 #include "buffer/buffer.h"
@@ -34,7 +40,7 @@ typedef struct {
     ByteSlice file;
 } Load;
 
-/* One entry of a table being validated; prefix is its key path as reported. */
+/* one entry of a table being validated; prefix is its key path as reported. */
 typedef struct {
     Load* load;
     MsgBuf prefix;
@@ -85,7 +91,7 @@ static ByteSlice cstr(const char* text) {
 }
 
 /*
- * Records a problem at line and col under the scope's key path. An error marks the scope bad
+ * records a problem at line and col under the scope's key path. an error marks the scope bad
  * so its entry is skipped; a warning is only noted and leaves the entry usable.
  */
 static ExecStatus report_as(
@@ -239,7 +245,7 @@ static ExecStatus read_list(
     return st;
 }
 
-/* The keys a table accepts, for suggesting a fix when one is misspelled. */
+/* the keys a table accepts, for suggesting a fix when one is misspelled. */
 typedef struct {
     const char* const* names;
     uint32_t count;
@@ -275,7 +281,7 @@ static const KeySet KEYS_SERVER = { SERVER_KEYS, SERVER_KEY_COUNT };
 static const KeySet KEYS_TOP = { TOP_KEYS, TOP_KEY_COUNT };
 
 /*
- * Reports a key the table does not accept. When a known key is a few edits away the message
+ * reports a key the table does not accept. when a known key is a few edits away the message
  * says so, so a typo is fixed without reading the docs.
  */
 static ExecStatus unknown_key(Scope* sc, const TomlNode* node, const KeySet* keys) {
@@ -1058,8 +1064,8 @@ static uint64_t line_byte_offset(ByteSlice data, uint32_t line_one_based) {
 }
 
 /*
- * The byte offset in data of a 1-based line and column. A line or column of 0 or 1 means the
- * start of that line. The column never moves past the end of its line, so a stale column from an
+ * the byte offset in data of a 1-based line and column. a line or column of 0 or 1 means the
+ * start of that line. the column never moves past the end of its line, so a stale column from an
  * edited file still lands on the right line.
  */
 static uint64_t jump_offset(ByteSlice data, uint32_t line, uint32_t col) {
@@ -1072,7 +1078,7 @@ static uint64_t jump_offset(ByteSlice data, uint32_t line, uint32_t col) {
     return skip < end - at ? at + skip : end;
 }
 
-/* The glyph shown before an issue so errors and warnings can be told apart at a glance. */
+/* the glyph shown before an issue so errors and warnings can be told apart at a glance. */
 static ByteSlice severity_glyph(ConfigSeverity severity) {
     switch (severity) {
     case CONFIG_SEVERITY_ERROR:
@@ -1084,7 +1090,7 @@ static ByteSlice severity_glyph(ConfigSeverity severity) {
     return slice_empty();
 }
 
-/* Appends the picker label of an issue: its severity glyph, then the usual text line. */
+/* appends the picker label of an issue: its severity glyph, then the usual text line. */
 static ExecStatus issue_label(HeapBuf* out, const ConfigIssue* issue) {
     out->len = 0;
     ByteSlice glyph = severity_glyph(issue->severity);
@@ -1093,8 +1099,8 @@ static ExecStatus issue_label(HeapBuf* out, const ConfigIssue* issue) {
 }
 
 /*
- * Loads the file an issue points at into data unless it is already the cached one. A file that
- * cannot be read is not an error: its issues still get listed, jumping to the start. Only memory
+ * loads the file an issue points at into data unless it is already the cached one. a file that
+ * cannot be read is not an error: its issues still get listed, jumping to the start. only memory
  * exhaustion fails.
  */
 static ExecStatus issue_file(
