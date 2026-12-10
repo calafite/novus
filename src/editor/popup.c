@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-10
+ */
+
 #include "editor/popup.h"
 
 #include "core/arena.h"
@@ -205,7 +211,7 @@ typedef struct {
     uint16_t col;
 } Anchor;
 
-/* The first row for a box of height rows: below the cursor line when it fits, else above. */
+/* the first row for a box of height rows: below the cursor line when it fits, else above. */
 static bool place_rows(const CellGrid* grid, uint16_t cursor_row, uint32_t rows, uint16_t* out) {
     if ((uint32_t)cursor_row + 1U + rows <= grid->rows) {
         *out = u16_from_u32((uint32_t)cursor_row + 1U);
@@ -225,7 +231,7 @@ static uint16_t place_col(const CellGrid* grid, uint16_t want, uint32_t width) {
     return grid->cols > width ? u16_from_u32((uint32_t)grid->cols - width) : 0U;
 }
 
-/* Cell colour and attributes for the markup style bits of one hover run. */
+/* cell colour and attributes for the markup style bits of one hover run. */
 static void hover_look(
     const Workspace* ws,
     const Pen* pen,
@@ -250,7 +256,7 @@ static void hover_look(
 }
 
 /*
- * Draws one hover line, split into runs of equal style, clipped to max_cols columns. styles holds
+ * draws one hover line, split into runs of equal style, clipped to max_cols columns. styles holds
  * one style byte for each byte of text.
  */
 static ExecStatus put_styled(
