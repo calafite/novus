@@ -75,4 +75,3 @@ void lsp_ui_close_hover(LspUi* ui);
 void lsp_ui_close_signature(LspUi* ui);
 void lsp_ui_close_all(LspUi* ui);
 bool lsp_ui_any_open(const LspUi* ui);
-
