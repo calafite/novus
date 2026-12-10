@@ -235,7 +235,7 @@ static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
         msgbuf_append(&sc->prefix, cstr(".indent"));
         if (is(sc->load, item, "tab_width")) {
             bool in_range = item->kind == TOML_NODE_INT && item->int_val >= LANGCONF_TAB_WIDTH_MIN
-                && item->int_val <= LANGCONF_TAB_WIDTH_MAX;
+                            && item->int_val <= LANGCONF_TAB_WIDTH_MAX;
             if (!in_range) {
                 st = report(
                     sc, item->line, cstr("tab_width"), cstr("expected an integer from 1 to 32")
@@ -251,9 +251,8 @@ static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
         sc->prefix = saved;
     }
     if (st == STATUS_OK && !sc->bad && !langconf_indent_make(&out->indent, tab_width, unit)) {
-        st = report(
-            sc, node->line, cstr("indent.unit"), cstr("expected up to 8 spaces or one tab")
-        );
+        st =
+            report(sc, node->line, cstr("indent.unit"), cstr("expected up to 8 spaces or one tab"));
     }
     return st;
 }
@@ -268,8 +267,8 @@ static ExecStatus read_pairs(Scope* sc, const TomlNode* node, Pending* out) {
          at = node_of(sc->load, at)->next) {
         const TomlNode* item = node_of(sc->load, at);
         ByteSlice open = key_of(sc->load, item);
-        ByteSlice close = item->kind == TOML_NODE_STRING ? toml_text(sc->load->doc, item)
-                                                         : slice_empty();
+        ByteSlice close =
+            item->kind == TOML_NODE_STRING ? toml_text(sc->load->doc, item) : slice_empty();
         bool single = open.len == 1U && close.len == 1U;
         if (item->kind != TOML_NODE_STRING) {
             st = expect(sc, item, "a one-character string");
@@ -323,8 +322,8 @@ static ExecStatus read_language(
     ByteSlice shown = slice_empty();
     if (name_idx != TOML_NODE_NONE) {
         const TomlNode* name_node = node_of(load, name_idx);
-        ByteSlice text = name_node->kind == TOML_NODE_STRING ? toml_text(load->doc, name_node)
-                                                             : slice_empty();
+        ByteSlice text =
+            name_node->kind == TOML_NODE_STRING ? toml_text(load->doc, name_node) : slice_empty();
         shown = grammar_name_valid(text) ? text : slice_empty();
     }
     Scope sc = { 0 };
@@ -838,9 +837,8 @@ static ExecStatus load_installed_catalog_grammars(Workspace* ws, Arena* scratch)
             break;
         }
         if (load_st != STATUS_OK) {
-            ByteSlice err = ws->message_len > 0
-                ? slice_from_parts(ws->message, ws->message_len)
-                : cstr("cannot load grammar");
+            ByteSlice err = ws->message_len > 0 ? slice_from_parts(ws->message, ws->message_len)
+                                                : cstr("cannot load grammar");
             st = langconf_add_error(&ws->langconf, so, 0, name, err);
             ws->message_len = 0;
             ws->message_is_error = false;
@@ -1064,9 +1062,8 @@ static uint64_t line_byte_offset(ByteSlice data, uint32_t line_one_based) {
                 }
             }
             if (st == STATUS_OK && cached_ok) {
-                byte_off = line_byte_offset(
-                    slice_from_parts(cached_data.data, cached_data.len), line_num
-                );
+                byte_off =
+                    line_byte_offset(slice_from_parts(cached_data.data, cached_data.len), line_num);
             }
         }
         if (st == STATUS_OK) {
