@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-16
+ * modified: 2026-12-10
+ */
 #include "editor/theme.h"
 
 #include "core/slice.h"
@@ -265,21 +270,15 @@ typedef struct {
 } ThemePresetEntry;
 
 static const ThemePresetEntry PRESET_TABLE[] = {
-    { "dark", PRESET_DARK },
-    { "default", PRESET_DEFAULT },
-    { "gruvbox", PRESET_GRUVBOX },
-    { "light", PRESET_LIGHT },
-    { "nord", PRESET_NORD },
-    { "terminal", PRESET_TERMINAL },
+    { "dark", PRESET_DARK },   { "default", PRESET_DEFAULT }, { "gruvbox", PRESET_GRUVBOX },
+    { "light", PRESET_LIGHT }, { "nord", PRESET_NORD },       { "terminal", PRESET_TERMINAL },
 };
 
 constexpr uint32_t PRESET_COUNT = (uint32_t)(sizeof(PRESET_TABLE) / sizeof(PRESET_TABLE[0]));
 
 static CellColor rgb_from_hex(uint32_t hex) {
     return color_rgb(
-        u8_from_u32((hex >> 16) & 0xFFU),
-        u8_from_u32((hex >> 8) & 0xFFU),
-        u8_from_u32(hex & 0xFFU)
+        u8_from_u32((hex >> 16) & 0xFFU), u8_from_u32((hex >> 8) & 0xFFU), u8_from_u32(hex & 0xFFU)
     );
 }
 
@@ -300,8 +299,7 @@ static bool hex_nibble(uint8_t ch, uint8_t* out) {
 }
 
 static void update_status_focused_attrs(Theme* theme) {
-    if (color_is_default(theme->status_focused_fg)
-        && color_is_default(theme->status_focused_bg)) {
+    if (color_is_default(theme->status_focused_fg) && color_is_default(theme->status_focused_bg)) {
         theme->status_focused_attrs = CELL_ATTR_REVERSE;
     } else {
         theme->status_focused_attrs = 0;
