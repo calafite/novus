@@ -241,6 +241,13 @@ test_core = executable(
     include_directories: inc_src,
 )
 
+test_git = executable(
+    'test_git',
+    ['tests/unit/test_git.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
 test_proc = executable(
     'test_proc',
     ['tests/unit/test_proc.c'],
@@ -513,6 +520,7 @@ fuzz_regex = executable(
 
 test('core', test_core)
 test('proc', test_proc, timeout: 60)
+test('git', test_git)
 test('text', test_text)
 test('change', test_change)
 test('piece_tree', test_piece_tree)
