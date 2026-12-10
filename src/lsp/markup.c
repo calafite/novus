@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-10
+ * modified: 2026-12-10
+ */
+
 #include "lsp/markup.h"
 
 #include "core/arena.h"
@@ -56,7 +62,7 @@ static bool is_punct(uint8_t ch) {
            || (ch >= '{' && ch <= '~');
 }
 
-/* Stores one line in the arena, or marks the render full when a limit would be passed. */
+/* stores one line in the arena, or marks the render full when a limit would be passed. */
 static ExecStatus emit_line(
     Render* r,
     ByteSlice prefix,
@@ -113,8 +119,8 @@ static void put_byte(Render* r, uint8_t ch, uint8_t style) {
 }
 
 /*
- * Breaks the scratch run into lines of at most the render width. Prose breaks at the last space
- * that fits and falls back to a hard break inside a long word. Code always breaks hard. The
+ * breaks the scratch run into lines of at most the render width. prose breaks at the last space
+ * that fits and falls back to a hard break inside a long word. code always breaks hard. the
  * first line gets the first prefix and the following ones the rest prefix.
  */
 static ExecStatus wrap_run(Render* r, const Prefix* prefix, bool soft) {
@@ -162,7 +168,7 @@ static ExecStatus wrap_run(Render* r, const Prefix* prefix, bool soft) {
     return st;
 }
 
-/* True when a run of exactly run stars starts at or after from, skipping escapes. */
+/* true when a run of exactly run stars starts at or after from, skipping escapes. */
 static bool has_closer(ByteSlice line, uint64_t from, uint32_t run) {
     uint64_t i = from;
     while (i < line.len) {
@@ -197,8 +203,8 @@ static uint8_t inline_style(const InlineState* state, uint8_t base) {
 }
 
 /*
- * Handles a run of stars at i. Toggles bold or italic when it opens a span that has a closer on
- * the line or closes an open one, and otherwise keeps the stars as text. Returns the run length.
+ * handles a run of stars at i. toggles bold or italic when it opens a span that has a closer on
+ * the line or closes an open one, and otherwise keeps the stars as text. returns the run length.
  */
 static uint64_t inline_stars(Render* r, ByteSlice line, uint64_t i, uint8_t base, InlineState* s) {
     uint64_t end = i;
@@ -226,7 +232,7 @@ static uint64_t inline_stars(Render* r, ByteSlice line, uint64_t i, uint8_t base
     return run;
 }
 
-/* Handles a backtick run at i. Returns the number of bytes consumed. */
+/* handles a backtick run at i. returns the number of bytes consumed. */
 static uint64_t inline_code(Render* r, ByteSlice line, uint64_t i, uint8_t base, InlineState* s) {
     uint64_t run = 0;
     while (i + run < line.len && line.ptr[i + run] == '`') {
@@ -258,7 +264,7 @@ static uint64_t inline_code(Render* r, ByteSlice line, uint64_t i, uint8_t base,
     return run;
 }
 
-/* Converts the inline markup of one line into the scratch run, one style byte per text byte. */
+/* converts the inline markup of one line into the scratch run, one style byte per text byte. */
 static void inline_run(Render* r, ByteSlice line, uint8_t base) {
     InlineState state = { 0 };
     uint64_t i = 0;
@@ -285,7 +291,7 @@ typedef struct {
     bool open;
 } Fence;
 
-/* Length of the fence marker that starts line, or 0. */
+/* length of the fence marker that starts line, or 0. */
 static uint32_t fence_run(ByteSlice line, uint8_t* mark) {
     if (line.len == 0 || (line.ptr[0] != '`' && line.ptr[0] != '~')) {
         return 0;
@@ -320,7 +326,7 @@ static ExecStatus code_line(Render* r, ByteSlice line) {
     return wrap_run(r, &none, false);
 }
 
-/* Length of a heading marker such as "## " at the start of line, or 0. */
+/* length of a heading marker such as "## " at the start of line, or 0. */
 static uint64_t heading_marker(ByteSlice line) {
     uint64_t n = 0;
     while (n < line.len && line.ptr[n] == '#') {
@@ -332,7 +338,7 @@ static uint64_t heading_marker(ByteSlice line) {
     return n < line.len ? n + 1U : n;
 }
 
-/* Length of a list marker such as "- " or "12. " at the start of line, or 0. */
+/* length of a list marker such as "- " or "12. " at the start of line, or 0. */
 static uint64_t list_marker(ByteSlice line, bool* ordered) {
     *ordered = false;
     if (line.len >= 2U && (line.ptr[0] == '-' || line.ptr[0] == '*' || line.ptr[0] == '+')
@@ -403,7 +409,7 @@ static ExecStatus prose_line(Render* r, ByteSlice line, uint32_t indent) {
     return wrap_run(r, &prefix, true);
 }
 
-/* Handles one line of plain text input: no markup, only wrapping and blank line collapsing. */
+/* handles one line of plain text input: no markup, only wrapping and blank line collapsing. */
 static ExecStatus literal_line(Render* r, ByteSlice line) {
     uint64_t start = 0;
     while (start < line.len && is_space(line.ptr[start])) {
@@ -425,7 +431,7 @@ static ExecStatus literal_line(Render* r, ByteSlice line) {
     return wrap_run(r, &none, true);
 }
 
-/* Handles one source line, updating the fence state. */
+/* handles one source line, updating the fence state. */
 static ExecStatus render_line(Render* r, ByteSlice line, Fence* fence) {
     if (r->options.literal) {
         return literal_line(r, line);
