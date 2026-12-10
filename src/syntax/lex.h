@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-15
+ * modified: 2026-12-10
+ */
 #pragma once
 
 #include "core/slice.h"
@@ -7,11 +12,11 @@
 #include <stdint.h>
 
 /*
- * Lexers are byte oriented and see one line at a time without its terminating LF; a CR before
- * the LF stays part of the line. Lines longer than LEX_LINE_MAX are cut back to a UTF-8
+ * lexers are byte oriented and see one line at a time without its terminating LF; a CR before
+ * the LF stays part of the line. lines longer than the line limit are cut back to a UTF-8
  * boundary: the lexer sees only that prefix, the rest of the line is unstyled and the outgoing
- * state is the one reached at the cut. A lexer never emits a span boundary inside a multibyte
- * sequence it can recognize, and drops spans past LEX_SPANS_MAX while still tracking state.
+ * state is the one reached at the cut. a lexer never emits a span boundary inside a multibyte
+ * sequence it can recognize, and drops spans past the span limit while still tracking state.
  */
 constexpr uint32_t LEX_LINE_MAX = 16384;
 constexpr uint32_t LEX_SPANS_MAX = 4096;
@@ -28,7 +33,7 @@ typedef enum : uint8_t {
 
 constexpr uint8_t LEXER_KIND_LAST = LEXER_TOML;
 
-/* Each kind maps to one palette slot through theme_token_color. */
+/* each kind maps to one palette slot of the theme. */
 typedef enum : uint8_t {
     TOKEN_PLAIN = 0,
     TOKEN_KEYWORD,
@@ -52,7 +57,7 @@ typedef enum : uint8_t {
     TOKEN_DIFF_HEADER,
 } TokenKind;
 
-/* Byte offsets into the lexed line; spans are sorted, non-empty and never overlap. */
+/* byte offsets into the lexed line; spans are sorted, non-empty and never overlap. */
 typedef struct {
     uint32_t start;
     uint32_t end;
@@ -67,8 +72,9 @@ typedef struct {
 } LexOut;
 
 /*
- * Lexes one line. in is the state at the start of the line; out->state receives the state at
- * its end and out->spans (capacity out->cap) the styled spans. Only STATUS_ERR_OOM can fail.
+ * lexes one line. the incoming state is the one at the start of the line; the output receives
+ * the state at its end and the styled spans, up to its capacity. only an out of memory status
+ * can fail.
  */
 [[nodiscard]] ExecStatus lex_line(
     LexerKind kind,
@@ -78,16 +84,17 @@ typedef struct {
     LexOut* out
 );
 
-/* Appends a span, merging it into the previous one when adjacent and of the same kind. */
+/* appends a span, merging it into the previous one when adjacent and of the same kind. */
 void lex_out_push(LexOut* out, uint32_t start, uint32_t end, TokenKind kind);
 
 /*
- * Picks a lexer from the file name (extension, then well-known names), and for names that
- * yield nothing from a "#!" interpreter on first_line. Unknown files yield LEXER_PLAIN.
+ * picks a lexer from the file name (well-known names, then the extension), and for names that
+ * yield nothing from the "#!" interpreter on the first line. dedicated lexers are tried before
+ * the generic ones. unknown files get the plain lexer.
  */
 LexerKind lexer_detect(ByteSlice path, ByteSlice first_line);
 
-/* The lexers a user may select with :set syntax, in menu order. */
+/* the lexers a user may select with :set syntax, in menu order. */
 uint32_t lexer_selectable_count(void);
 LexerKind lexer_selectable(uint32_t index);
 bool lexer_from_name(ByteSlice name, LexerKind* out);
