@@ -44,6 +44,7 @@ typedef struct {
 typedef struct {
     ByteSlice name;
     uint32_t line;
+    uint32_t col;
     bool has_ext;
     bool has_files;
     bool has_shebangs;
@@ -83,17 +84,32 @@ static ByteSlice cstr(const char* text) {
     return slice_from_cstr(text);
 }
 
-static ExecStatus report(Scope* sc, uint32_t line, ByteSlice key, ByteSlice message) {
-    sc->bad = true;
+/*
+ * Records a problem at line and col under the scope's key path. An error marks the scope bad
+ * so its entry is skipped; a warning is only noted and leaves the entry usable.
+ */
+static ExecStatus report_as(
+    Scope* sc,
+    ConfigSeverity severity,
+    uint32_t line,
+    uint32_t col,
+    ByteSlice key,
+    ByteSlice message
+) {
+    sc->bad = sc->bad || severity == CONFIG_SEVERITY_ERROR;
     MsgBuf path = sc->prefix;
     if (key.len > 0) {
         msgbuf_append(&path, cstr("."));
         msgbuf_append(&path, key);
     }
-    return langconf_add_error(
-        &sc->load->ws->langconf, sc->load->file, line, slice_from_parts(path.data, path.len),
-        message
+    return langconf_add_issue(
+        &sc->load->ws->langconf, severity, sc->load->file, line, col,
+        slice_from_parts(path.data, path.len), message
     );
+}
+
+static ExecStatus report(Scope* sc, uint32_t line, uint32_t col, ByteSlice key, ByteSlice message) {
+    return report_as(sc, CONFIG_SEVERITY_ERROR, line, col, key, message);
 }
 
 static void scope_open(Scope* sc, Load* load, const char* kind, ByteSlice name, uint32_t ordinal) {
@@ -152,7 +168,9 @@ static ExecStatus expect(Scope* sc, const TomlNode* node, const char* what) {
     MsgBuf msg = { 0 };
     msgbuf_append(&msg, cstr("expected "));
     msgbuf_append(&msg, cstr(what));
-    return report(sc, node->line, key_of(sc->load, node), slice_from_parts(msg.data, msg.len));
+    return report(
+        sc, node->line, node->col, key_of(sc->load, node), slice_from_parts(msg.data, msg.len)
+    );
 }
 
 static ExecStatus read_string(
@@ -167,7 +185,9 @@ static ExecStatus read_string(
     }
     ByteSlice text = toml_text(sc->load->doc, node);
     if ((text.len == 0 && !allow_empty) || text.len > max_len) {
-        return report(sc, node->line, key_of(sc->load, node), cstr("string is empty or too long"));
+        return report(
+            sc, node->line, node->col, key_of(sc->load, node), cstr("string is empty or too long")
+        );
     }
     *out = text;
     return STATUS_OK;
@@ -193,7 +213,7 @@ static ExecStatus read_list(
         return expect(sc, node, "an array of strings");
     }
     if (node->count > LANGCONF_LIST_MAX) {
-        return report(sc, node->line, key_of(sc->load, node), cstr("too many items"));
+        return report(sc, node->line, node->col, key_of(sc->load, node), cstr("too many items"));
     }
     uint32_t n = 0;
     ExecStatus st = STATUS_OK;
@@ -208,7 +228,9 @@ static ExecStatus read_list(
             text = slice_drop(text, 1);
         }
         if (text.len == 0 || text.len > max_len) {
-            return report(sc, item->line, key_of(sc->load, node), cstr("empty or too long item"));
+            return report(
+                sc, item->line, item->col, key_of(sc->load, node), cstr("empty or too long item")
+            );
         }
         items[n] = text;
         n += 1U;
@@ -218,7 +240,7 @@ static ExecStatus read_list(
 }
 
 static ExecStatus unknown_key(Scope* sc, const TomlNode* node) {
-    return report(sc, node->line, key_of(sc->load, node), cstr("unknown key"));
+    return report(sc, node->line, node->col, key_of(sc->load, node), cstr("unknown key"));
 }
 
 static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
@@ -238,7 +260,8 @@ static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
                             && item->int_val <= LANGCONF_TAB_WIDTH_MAX;
             if (!in_range) {
                 st = report(
-                    sc, item->line, cstr("tab_width"), cstr("expected an integer from 1 to 32")
+                    sc, item->line, item->col, cstr("tab_width"),
+                    cstr("expected an integer from 1 to 32")
                 );
             } else {
                 tab_width = (uint32_t)item->int_val;
@@ -251,8 +274,10 @@ static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
         sc->prefix = saved;
     }
     if (st == STATUS_OK && !sc->bad && !langconf_indent_make(&out->indent, tab_width, unit)) {
-        st =
-            report(sc, node->line, cstr("indent.unit"), cstr("expected up to 8 spaces or one tab"));
+        st = report(
+            sc, node->line, node->col, cstr("indent.unit"),
+            cstr("expected up to 8 spaces or one tab")
+        );
     }
     return st;
 }
@@ -274,7 +299,7 @@ static ExecStatus read_pairs(Scope* sc, const TomlNode* node, Pending* out) {
             st = expect(sc, item, "a one-character string");
         } else if (!single || !langconf_pairs_add(&out->pairs, open.ptr[0], close.ptr[0])) {
             st = report(
-                sc, item->line, open,
+                sc, item->line, item->col, open,
                 cstr("expected distinct ASCII graphic characters, at most 16 pairs")
             );
         }
@@ -304,7 +329,7 @@ static ExecStatus read_formatter(Scope* sc, const TomlNode* node, Pending* out) 
         sc->prefix = saved;
     }
     if (st == STATUS_OK && !have_command && !sc->bad) {
-        st = report(sc, node->line, cstr("formatter"), cstr("missing command"));
+        st = report(sc, node->line, node->col, cstr("formatter"), cstr("missing command"));
     }
     return st;
 }
@@ -317,7 +342,7 @@ static ExecStatus read_language(
     bool* ok
 ) {
     const TomlNode* table = node_of(load, index);
-    *out = (Pending){ .line = table->line };
+    *out = (Pending){ .line = table->line, .col = table->col };
     uint32_t name_idx = toml_find(load->doc, index, cstr("name"));
     ByteSlice shown = slice_empty();
     if (name_idx != TOML_NODE_NONE) {
@@ -330,10 +355,10 @@ static ExecStatus read_language(
     scope_open(&sc, load, "language", shown, ordinal);
     ExecStatus st = STATUS_OK;
     if (table->kind != TOML_NODE_TABLE) {
-        st = report(&sc, table->line, slice_empty(), cstr("expected a table"));
+        st = report(&sc, table->line, table->col, slice_empty(), cstr("expected a table"));
     } else if (shown.len == 0) {
         st = report(
-            &sc, table->line, cstr("name"),
+            &sc, table->line, table->col, cstr("name"),
             cstr("missing or invalid name (1-32 letters, digits, '-' or '_')")
         );
     }
@@ -357,7 +382,7 @@ static ExecStatus read_language(
             st = read_list(&sc, item, out->roots, &out->n_roots, LSP_MARKER_MAX, false);
             out->has_roots = true;
             if (st == STATUS_OK && out->n_roots > LSP_MARKERS_MAX) {
-                st = report(&sc, item->line, cstr("roots"), cstr("at most 8 markers"));
+                st = report(&sc, item->line, item->col, cstr("roots"), cstr("at most 8 markers"));
             }
         } else if (is(load, item, "comment")) {
             st = read_string(&sc, item, &out->comment, LANGCONF_COMMENT_MAX, true);
@@ -396,7 +421,8 @@ static ExecStatus read_language(
             msgbuf_append(&msg, cstr("unknown language server "));
             msgbuf_append(&msg, out->servers[i]);
             st = report(
-                &sc, out->line, cstr("language_servers"), slice_from_parts(msg.data, msg.len)
+                &sc, out->line, out->col, cstr("language_servers"),
+                slice_from_parts(msg.data, msg.len)
             );
         }
     }
@@ -428,7 +454,7 @@ static ExecStatus read_server(Load* load, const TomlNode* node, Scope* sc, LangS
         }
     }
     if (st == STATUS_OK && !sc->bad && command.len == 0) {
-        st = report(sc, node->line, cstr("command"), cstr("missing command"));
+        st = report(sc, node->line, node->col, cstr("command"), cstr("missing command"));
     }
     if (st != STATUS_OK || sc->bad) {
         return st;
@@ -437,7 +463,7 @@ static ExecStatus read_server(Load* load, const TomlNode* node, Scope* sc, LangS
     if (st == STATUS_OK && config_node != TOML_NODE_NONE) {
         st = toml_to_json(load->doc, config_node, &def->config_json);
         if (st == STATUS_ERR_OVERFLOW) {
-            st = report(sc, node->line, cstr("config"), cstr("nested too deeply"));
+            st = report(sc, node->line, node->col, cstr("config"), cstr("nested too deeply"));
         }
     }
     return st;
@@ -448,7 +474,9 @@ static ExecStatus load_servers(Load* load, uint32_t index) {
     Scope top = { 0 };
     scope_open(&top, load, "language_server", slice_empty(), 0);
     if (table->kind != TOML_NODE_TABLE) {
-        return report(&top, table->line, slice_empty(), cstr("expected a table of servers"));
+        return report(
+            &top, table->line, table->col, slice_empty(), cstr("expected a table of servers")
+        );
     }
     ExecStatus st = STATUS_OK;
     for (uint32_t at = table->first_child; st == STATUS_OK && at != TOML_NODE_NONE;
@@ -458,11 +486,11 @@ static ExecStatus load_servers(Load* load, uint32_t index) {
         Scope sc = { 0 };
         scope_open(&sc, load, "language_server", name, 0);
         if (!grammar_name_valid(name)) {
-            st = report(&sc, node->line, slice_empty(), cstr("invalid server name"));
+            st = report(&sc, node->line, node->col, slice_empty(), cstr("invalid server name"));
             continue;
         }
         if (node->kind != TOML_NODE_TABLE) {
-            st = report(&sc, node->line, slice_empty(), cstr("expected a table"));
+            st = report(&sc, node->line, node->col, slice_empty(), cstr("expected a table"));
             continue;
         }
         LangServerDef def = { .name_len = u8_from_u64(name.len) };
@@ -473,7 +501,9 @@ static ExecStatus load_servers(Load* load, uint32_t index) {
         if (st == STATUS_OK && !sc.bad) {
             st = langconf_server_put(&load->ws->langconf, &def);
             if (st == STATUS_ERR_OVERFLOW) {
-                st = report(&sc, node->line, slice_empty(), cstr("too many language servers"));
+                st = report(
+                    &sc, node->line, node->col, slice_empty(), cstr("too many language servers")
+                );
             }
         }
         heap_buf_destroy(&def.command);
@@ -482,9 +512,9 @@ static ExecStatus load_servers(Load* load, uint32_t index) {
     return st;
 }
 
-static ExecStatus report_ws_message(Scope* sc, uint32_t line, const char* key) {
+static ExecStatus report_ws_message(Scope* sc, const Pending* p, const char* key) {
     const Workspace* ws = sc->load->ws;
-    return report(sc, line, cstr(key), slice_from_parts(ws->message, ws->message_len));
+    return report(sc, p->line, p->col, cstr(key), slice_from_parts(ws->message, ws->message_len));
 }
 
 static ExecStatus apply_rules(Scope* sc, const Pending* p, GrammarId lang) {
@@ -502,7 +532,7 @@ static ExecStatus apply_rules(Scope* sc, const Pending* p, GrammarId lang) {
         );
     }
     if (st == STATUS_ERR_OVERFLOW) {
-        return report(sc, p->line, slice_empty(), cstr("too many detection rules"));
+        return report(sc, p->line, p->col, slice_empty(), cstr("too many detection rules"));
     }
     return st;
 }
@@ -512,7 +542,7 @@ static ExecStatus apply_servers(Scope* sc, const Pending* p) {
     if (p->has_roots && p->n_roots > 0 && lsp_supported()) {
         ExecStatus st = lsp_set_root_markers(ws, p->name, p->roots, p->n_roots);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-            return report_ws_message(sc, p->line, "roots");
+            return report_ws_message(sc, p, "roots");
         }
         if (st != STATUS_OK) {
             return st;
@@ -522,7 +552,7 @@ static ExecStatus apply_servers(Scope* sc, const Pending* p) {
         return STATUS_OK;
     }
     if (!lsp_supported()) {
-        return report(sc, p->line, cstr("language_servers"), cstr("lsp support not built"));
+        return report(sc, p->line, p->col, cstr("language_servers"), cstr("lsp support not built"));
     }
     const LangServerDef* def = langconf_server_find(&ws->langconf, p->servers[0]);
     assert(def != nullptr);
@@ -534,11 +564,12 @@ static ExecStatus apply_servers(Scope* sc, const Pending* p) {
         );
     }
     if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-        return report_ws_message(sc, p->line, "language_servers");
+        return report_ws_message(sc, p, "language_servers");
     }
     if (st == STATUS_OK && p->n_servers > 1U) {
-        st = report(
-            sc, p->line, cstr("language_servers"), cstr("only the first language server is used")
+        st = report_as(
+            sc, CONFIG_SEVERITY_WARNING, p->line, p->col, cstr("language_servers"),
+            cstr("only the first language server is used")
         );
     }
     return st;
@@ -551,7 +582,7 @@ static ExecStatus apply_grammar(Scope* sc, const Pending* p) {
         ByteSlice args[2] = { p->name, p->highlights };
         st = gcmd_highlights(ws, sc->load->scratch, args, 2);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-            st = report_ws_message(sc, p->line, "highlights");
+            st = report_ws_message(sc, p, "highlights");
         }
     }
     GrammarId id = grammar_find(&ws->grammars, p->name);
@@ -559,7 +590,7 @@ static ExecStatus apply_grammar(Scope* sc, const Pending* p) {
         ByteSlice args[2] = { p->name, p->grammar };
         st = gcmd_grammar(ws, sc->load->scratch, args, 2);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-            st = report_ws_message(sc, p->line, "grammar");
+            st = report_ws_message(sc, p, "grammar");
         }
     }
     return st;
@@ -570,7 +601,7 @@ static ExecStatus apply_entry(Scope* sc, const Pending* p) {
     GrammarId lang = GRAMMAR_NULL;
     ExecStatus st = grammar_declare(&ws->grammars, p->name, &lang);
     if (st == STATUS_ERR_OVERFLOW) {
-        return report(sc, p->line, slice_empty(), cstr("too many languages"));
+        return report(sc, p->line, p->col, slice_empty(), cstr("too many languages"));
     }
     if (st == STATUS_OK) {
         st = apply_rules(sc, p, lang);
@@ -579,7 +610,7 @@ static ExecStatus apply_entry(Scope* sc, const Pending* p) {
     if (st == STATUS_OK) {
         st = langconf_entry(&ws->langconf, p->name, &entry);
         if (st == STATUS_ERR_OVERFLOW) {
-            return report(sc, p->line, slice_empty(), cstr("too many languages"));
+            return report(sc, p->line, p->col, slice_empty(), cstr("too many languages"));
         }
     }
     if (st == STATUS_OK) {
@@ -618,7 +649,8 @@ static ExecStatus load_languages(Load* load, uint32_t index) {
     scope_open(&top, load, "language", slice_empty(), 0);
     if (array->kind != TOML_NODE_ARRAY) {
         return report(
-            &top, array->line, slice_empty(), cstr("expected an array of tables ([[language]])")
+            &top, array->line, array->col, slice_empty(),
+            cstr("expected an array of tables ([[language]])")
         );
     }
     Pending pending;

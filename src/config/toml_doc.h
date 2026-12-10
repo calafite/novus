@@ -35,11 +35,12 @@ typedef enum : uint8_t {
  * for links, since nothing links to the root. A table's or array's children form a list through
  * first_child and next, in source order. key names a table member and text holds a string's
  * bytes or a float's literal, both offsets into the document's pool. line is the 1-based source
- * line of the value.
+ * line of the value and col its 1-based column, both 0 when the library does not know them.
  */
 typedef struct {
     int64_t int_val;
     uint32_t line;
+    uint32_t col;
     uint32_t key_off;
     uint32_t key_len;
     uint32_t text_off;

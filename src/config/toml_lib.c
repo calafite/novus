@@ -67,6 +67,10 @@ static uint32_t line_of(const toml_datum_t* datum) {
     return datum->lineno > 0 ? (uint32_t)datum->lineno : 0U;
 }
 
+static uint32_t col_of(const toml_datum_t* datum) {
+    return datum->colno > 0 ? (uint32_t)datum->colno : 0U;
+}
+
 static ExecStatus pool_add(TomlDoc* doc, const void* data, uint64_t len, uint32_t* out_off) {
     if (doc->pool.len + len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
@@ -137,7 +141,7 @@ static ExecStatus add_node(
     if (count >= TOML_NODES_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    TomlNode fresh = { .line = line_of(datum) };
+    TomlNode fresh = { .line = line_of(datum), .col = col_of(datum) };
     if (key != nullptr) {
         uint64_t len = key_len < 0 ? 0U : (uint64_t)key_len;
         ExecStatus kst = pool_add(doc, key, len, &fresh.key_off);
