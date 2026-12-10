@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 constexpr uint64_t INPUT_BYTES_MAX = 1U << 20;
+constexpr uint64_t LINE_BYTES_MAX = 1U << 14;
 constexpr uint32_t CODE_TAB_COLUMNS = 4;
 constexpr uint32_t LIST_INDENT_MAX = 8;
 constexpr uint32_t PREFIX_BYTES_MAX = 32;
@@ -535,6 +536,36 @@ static uint64_t list_marker(ByteSlice line, bool* ordered) {
 }
 
 /*
+ * cuts text to at most max bytes without splitting a multi-byte sequence.
+ *
+ * when the cut would land inside a sequence the whole sequence is dropped. text that already
+ * fits is returned unchanged.
+ */
+static ByteSlice cut_boundary(ByteSlice text, uint64_t max) {
+    if (text.len <= max) {
+        return text;
+    }
+    uint64_t keep = max;
+    while (keep > 0 && (text.ptr[keep] & 0xC0U) == 0x80U) {
+        keep -= 1U;
+    }
+    return slice_take(text, keep);
+}
+
+/* length in bytes of the longest line of text, capped at the line limit. */
+static uint64_t longest_line(ByteSlice text) {
+    uint64_t best = 0;
+    uint64_t pos = 0;
+    while (pos < text.len) {
+        uint64_t eol = text.len - pos;
+        (void)slice_find_byte(slice_drop(text, pos), '\n', &eol);
+        best = eol > best ? eol : best;
+        pos += eol + 1U;
+    }
+    return best > LINE_BYTES_MAX ? LINE_BYTES_MAX : best;
+}
+
+/*
  * see the header. the input is cut at the size cap on a code point boundary, trailing blank
  * lines are dropped and the doc stays valid even when the arena runs out part way.
  */
@@ -542,13 +573,8 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
     assert(arena != nullptr && out != nullptr);
     assert(options.width >= 1U && options.max_lines >= 1U);
     *out = (MarkupDoc){ 0 };
-    if (markdown.len > INPUT_BYTES_MAX) {
-        uint64_t keep = INPUT_BYTES_MAX;
-        while (keep > 0 && (markdown.ptr[keep] & 0xC0U) == 0x80U) {
-            keep -= 1U;
-        }
-        markdown = slice_take(markdown, keep);
-    }
+    bool cut = markdown.len > INPUT_BYTES_MAX;
+    markdown = cut_boundary(markdown, INPUT_BYTES_MAX);
     Render r = { .arena = arena, .options = options };
     void* mem = nullptr;
     ExecStatus st = arena_alloc(arena, (uint64_t)options.max_lines * sizeof(MarkupLine), 8, &mem);
@@ -556,7 +582,7 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
         return st;
     }
     r.lines = mem;
-    uint64_t scratch = markdown.len * CODE_TAB_COLUMNS + CODE_TAB_COLUMNS;
+    uint64_t scratch = (longest_line(markdown) * CODE_TAB_COLUMNS) + CODE_TAB_COLUMNS;
     st = arena_alloc(arena, scratch * 2U, 1, &mem);
     if (st != STATUS_OK) {
         return st;
@@ -573,6 +599,8 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
         if (line.len > 0 && line.ptr[line.len - 1U] == '\r') {
             line = slice_take(line, line.len - 1U);
         }
+        cut = cut || line.len > LINE_BYTES_MAX;
+        line = cut_boundary(line, LINE_BYTES_MAX);
         st = render_line(&r, line, &fence);
     }
     while (r.count > 0 && r.lines[r.count - 1U].text.len == 0) {
@@ -580,5 +608,6 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
     }
     out->lines = r.lines;
     out->count = r.count;
+    out->truncated = cut || r.full;
     return st;
 }

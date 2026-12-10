@@ -24,9 +24,11 @@ typedef struct {
     ByteSlice styles;
 } MarkupLine;
 
+/* the rendered lines. truncated is set when a limit cut the input or the output short. */
 typedef struct {
     MarkupLine* lines;
     uint32_t count;
+    bool truncated;
 } MarkupDoc;
 
 /*
