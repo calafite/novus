@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-23
+ * modified: 2026-12-10
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -79,8 +84,10 @@ static void expect_kind_at(uint32_t line, GFx* fx, uint64_t byte, TokenKind kind
     bool styled = false;
     TokenKind got = kind_at(spans, count, byte, &styled);
     if (!(styled && got == kind)) {
-        fprintf(stderr, "line %u byte %lu want %d got %d styled %d\n", line, (unsigned long)byte,
-                kind, got, styled);
+        fprintf(
+            stderr, "line %u byte %lu want %d got %d styled %d\n", line, (unsigned long)byte, kind,
+            got, styled
+        );
     }
     TEST_ASSERT(styled && got == kind);
 }
@@ -206,7 +213,8 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
             buffer_apply_edit(
                 &fx.buf, pos, 0, slice_from_cstr(pieces[(seed >> 20) % 8U]), slice_empty(),
                 slice_empty(), nullptr
-            ) == STATUS_OK
+            )
+            == STATUS_OK
         );
     }
     TEST_ASSERT(fx.buf.pieces.nodes.bump_end > 100);
@@ -305,7 +313,8 @@ static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
         gparse_on_undo_steps(
             &fx.parse, &fx.buf, (const UndoStep*)fx.steps.data,
             fx.steps.len / (uint64_t)sizeof(UndoStep)
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     gfx_check_equals_fresh(&fx);
     gfx_destroy(&fx);
@@ -315,8 +324,12 @@ static void test_desync_drops_tree_and_recovers(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[1, 2, 3]");
     gfx_finish(&fx);
-    TEST_ASSERT(buffer_apply_edit(&fx.buf, 1, 0, slice_from_cstr("0"), slice_empty(), slice_empty(),
-                                  nullptr) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(
+            &fx.buf, 1, 0, slice_from_cstr("0"), slice_empty(), slice_empty(), nullptr
+        )
+        == STATUS_OK
+    );
     gfx_edit_one(&fx, 0, 0, " ");
     TEST_ASSERT(fx.parse.tree == nullptr);
     gfx_check_equals_fresh(&fx);
@@ -470,11 +483,10 @@ static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
     TEST_ASSERT(run_linef(&fx, "highlights json %s%s", path, "") == STATUS_ERR_INVALID);
 
     write_text(
-        path,
-        "(number) @number\n"
-        "((string) @comment (#lua-match? @comment \"^a\"))\n"
-        "((string) @type (#match? @type \"(\"))\n"
-        "((null) @keyword (#set! priority 105) (#is-not? local))\n"
+        path, "(number) @number\n"
+              "((string) @comment (#lua-match? @comment \"^a\"))\n"
+              "((string) @type (#match? @type \"(\"))\n"
+              "((null) @keyword (#set! priority 105) (#is-not? local))\n"
     );
     TEST_ASSERT(run_linef(&fx, "highlights json %s%s", path, "") == STATUS_OK);
     TEST_ASSERT(message_has(&fx, "2 pattern(s) ignored"));
@@ -672,7 +684,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     grammar_runtime_init();
-    GrammarArgs args = { .module_path = argv[1], .highlights_path = argv[2], .abi_path = argv[3],
+    GrammarArgs args = { .module_path = argv[1],
+                         .highlights_path = argv[2],
+                         .abi_path = argv[3],
                          .alias_path = argv[4] };
     uint32_t count = (uint32_t)(sizeof(CASES) / sizeof(CASES[0]));
     for (uint32_t i = 0; i < count; i += 1U) {
