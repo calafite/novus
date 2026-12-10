@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-26
+ * modified: 2026-12-10
+ */
 #include "editor/app.h"
 
 #include "config/config.h"
@@ -157,8 +162,10 @@ static ExecStatus render_frame(App* app) {
     if (st != STATUS_OK) {
         return st;
     }
-    st = composer_flush(&app->comp, cursor.row, cursor.col, render_cursor_shape(&app->ws),
-                        cursor.visible, &app->ansi);
+    st = composer_flush(
+        &app->comp, cursor.row, cursor.col, render_cursor_shape(&app->ws), cursor.visible,
+        &app->ansi
+    );
     if (st != STATUS_OK) {
         return st;
     }
@@ -250,8 +257,7 @@ static ExecStatus event_loop(App* app) {
             bool was_open = ws_focused_buffer_const(&app->ws)->group_open;
             bool was_popup = app->ws.comp.open;
             st = editor_tick(&app->ws, fs_monotonic_ns());
-            bool closed_group =
-                was_open && !ws_focused_buffer_const(&app->ws)->group_open;
+            bool closed_group = was_open && !ws_focused_buffer_const(&app->ws)->group_open;
             if (st == STATUS_OK && (closed_group || was_popup != app->ws.comp.open)) {
                 needs_render = true;
             }
