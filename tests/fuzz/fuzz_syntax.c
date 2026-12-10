@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-16
+ * modified: 2026-12-10
+ */
 #include "../unit/syntax_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
@@ -55,7 +60,6 @@ static const char* const C_SNIPPETS[] = {
     "static size_t n",
 };
 
-
 static const char* const SHELL_SNIPPETS[] = {
     "\n",
     "\n",
@@ -101,52 +105,13 @@ static const char* const SHELL_SNIPPETS[] = {
 };
 
 static const char* const MARKDOWN_SNIPPETS[] = {
-    "\n",
-    "\n",
-    "\n",
-    "\n\n",
-    " ",
-    "\t",
-    "\r",
-    "\xC3\xA9",
-    "\xE5\xA4\x89",
-    "\xFF\x80",
-    "# H",
-    "## sub",
-    "```c",
-    "```sh",
-    "```json",
-    "```toml",
-    "```diff",
-    "```",
-    "~~~",
-    "~~~~sh",
-    "```unknown",
-    "int x; /* c",
-    "*/",
-    "cat <<EOF",
-    "EOF",
-    "*em*",
-    "**st**",
-    "`code`",
-    "[l](u)",
-    "[r]: u",
-    "<!--",
-    "-->",
-    "> q",
-    "- item",
-    "1. n",
-    "---",
-    "***",
-    "===",
-    "<http://a.b>",
-    "_u_",
-    "\\*",
-    "/* a",
-    "\"s",
-    "{ \"k\": 1",
-    "[t]",
-    "@@ -1 +1 @@",
+    "\n",          "\n",           "\n",        "\n\n",         " ",      "\t",     "\r",
+    "\xC3\xA9",    "\xE5\xA4\x89", "\xFF\x80",  "# H",          "## sub", "```c",   "```sh",
+    "```json",     "```toml",      "```diff",   "```",          "~~~",    "~~~~sh", "```unknown",
+    "int x; /* c", "*/",           "cat <<EOF", "EOF",          "*em*",   "**st**", "`code`",
+    "[l](u)",      "[r]: u",       "<!--",      "-->",          "> q",    "- item", "1. n",
+    "---",         "***",          "===",       "<http://a.b>", "_u_",    "\\*",    "/* a",
+    "\"s",         "{ \"k\": 1",   "[t]",       "@@ -1 +1 @@",
 };
 
 static const char* const DIFF_SNIPPETS[] = {
@@ -296,12 +261,7 @@ static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
     return bound == 0 ? 0 : splitmix64(rng) % bound;
 }
 
-static void random_text(
-    const FuzzTarget* target,
-    uint64_t* rng,
-    uint32_t pieces,
-    HeapBuf* out
-) {
+static void random_text(const FuzzTarget* target, uint64_t* rng, uint32_t pieces, HeapBuf* out) {
     heap_buf_init(out);
     for (uint32_t i = 0; i < pieces; i += 1U) {
         const char* snippet = target->items[rng_range(rng, target->count)];
@@ -319,8 +279,8 @@ static void random_edit(const FuzzTarget* target, SynFx* fx, uint64_t* rng) {
     uint64_t del = rng_range(rng, 3) == 0 ? rng_range(rng, 24) : 0;
     del = min_u64(del, total - pos);
     const char* ins = total > TEXT_SOFT_CAP || rng_range(rng, 4) == 0
-        ? ""
-        : target->items[rng_range(rng, target->count)];
+                          ? ""
+                          : target->items[rng_range(rng, target->count)];
     if (del == 0 && ins[0] == 0) {
         return;
     }
