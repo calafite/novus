@@ -1,0 +1,75 @@
+# Building
+
+Build options, dependencies and install layout. The shortest build instructions are in [README.md](../README.md) and the contributor workflow is in [CONTRIBUTING.md](../CONTRIBUTING.md); this page explains the options behind them. How CI uses them is in [testing](testing.md).
+
+## Requirements
+
+GCC 14 or newer, or Clang 20 or newer; [Meson](https://mesonbuild.com) 1.1 or newer; Ninja; a POSIX system. `meson.build` checks that the compiler supports C23 `constexpr`, fixed-width enums, `nullptr` and `[[nodiscard]]` with a probe compile and stops with a clear message if not, instead of trusting version strings.
+
+Defaults set in `meson.build`: `c_std=c23`, `warning_level=3`, `werror=true`, plus `-Wpedantic -Wconversion -Wshadow` where supported. A change must build without warnings.
+
+## Feature options
+
+Defined in `meson.options`. All are Meson `feature` options, default `enabled`, so each also accepts `auto` and `disabled`.
+
+| Option | Controls | Dependency pulled in | When disabled |
+| :--- | :--- | :--- | :--- |
+| `-Dtreesitter` | Tree-sitter grammar loading | tree-sitter runtime | `src/grammar/stub.c` is built; the `language`, `grammar` and `highlights` directives report that support was not built |
+| `-Dlsp` | Language server client | yyjson | `src/lsp/stub.c` is built; no LSP features |
+| `-Dlanguages_toml` | The `languages.toml` file | tomlc17 | `src/config/toml_stub.c` is built; `languages.toml` is not read |
+
+`enabled` makes configuration fail if the dependency cannot be built; `auto` degrades to the disabled behaviour. Disabled features still compile: the stubs keep the rest of the code unchanged ([ADR-0005](adr/0005-tree-sitter-optional-via-dlopen.md), [ADR-0008](adr/0008-third-party-dependency-admission.md)).
+
+```sh
+meson setup build-min -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled
+```
+
+Reconfigure an existing build directory with `meson configure build -Dlsp=disabled`.
+
+## Dependencies are Meson wraps
+
+The dependencies are not system packages. `subprojects/` holds pinned wrap files, fetched and verified by hash on the first `meson setup`, which therefore needs network access once:
+
+| Wrap | Version | Used for |
+| :--- | :--- | :--- |
+| `tree-sitter.wrap` | 0.25.9 | Grammar runtime |
+| `yyjson.wrap` | 0.13.0 | JSON for the LSP client |
+| `tomlc17.wrap` | R261116 | `languages.toml` |
+| `tree-sitter-json.wrap` | 0.24.8 | Test fixture only (a grammar built as a shared module for the grammar tests) |
+
+Each wrap has a `patch_directory` under `subprojects/packagefiles/` that supplies a `meson.build` for the upstream source. Downloads are cached in `subprojects/packagecache`; copy that directory to build offline. To bump a dependency, change the wrap's URL and hash together and re-run the tests; a new dependency must pass the gates in [ADR-0008](adr/0008-third-party-dependency-admission.md).
+
+The Unicode tables in `src/text/ucd_tables.c` are generated data; the generator is `tools/gen_ucd.py` ([DESIGN.md](../DESIGN.md), "Lossless UTF-8 & Embedded Unicode Tables").
+
+## Debug and release builds
+
+```sh
+meson setup build                                          # debug, assertions on
+meson setup build-release --buildtype=release -Db_ndebug=true
+meson compile -C build-release
+```
+
+| | Debug (default) | Release |
+| :--- | :--- | :--- |
+| Symbols and low optimisation | yes | no |
+| `assert` | active | compiled out only with `-Db_ndebug=true`; omit it to keep assertions in a release build |
+| Intended use | development, tests, sanitizers | installed binary |
+
+Sanitizer builds: `-Db_sanitize=address,undefined -Db_lundef=false` (see [debugging](debugging.md)).
+
+## Install
+
+```sh
+meson setup build --buildtype=release --prefix=$HOME/.local
+meson install -C build
+```
+
+Installed under the prefix:
+
+| Path | Content |
+| :--- | :--- |
+| `bin/novus` | The executable |
+| `share/man/man1/novus.1` | The man page (`man novus`) |
+| `share/doc/novus/` | `README.md`, `LICENSE` and the `docs/` tree (without `novus.1`) |
+
+Use `--destdir` (`meson install -C build --destdir /tmp/stage`) to stage files for packaging. Tagged releases publish Linux x86_64 tarballs with checksums from `.github/workflows/release.yml`.
