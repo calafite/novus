@@ -42,9 +42,16 @@ disabling a test. New behavior needs a test, and a bug fix needs a test that fai
 ## Commits and pull requests
 
 - One logical change per commit, and every commit must build and pass the tests.
-- Message format: `type: short description`, where type is one of `feat`, `fix`, `refactor`,
-  `chore`, `style`, `test` (or `ci` for workflow changes). Use lowercase, imperative mood and
-  no trailing period.
+- Messages follow [Conventional Commits](https://www.conventionalcommits.org):
+  `type(domain): short description`. The scope in parentheses is optional but encouraged; use a
+  lowercase module or area name such as `lsp`, `ui`, `config` or `ci` (`feat(lsp): add rename`,
+  `fix: clamp empty selection`). Allowed types: `feat`, `fix`, `refactor`, `chore`, `style`,
+  `test`, `ci`, `docs`, `perf`, `build`. Use lowercase, imperative mood and no trailing period.
+- The `commit-msg` hook in `tools/git-hooks/` rejects messages that do not match. It is active
+  once `core.hooksPath` is set (see Formatting below).
+- CI runs clang-tidy (`.clang-tidy`) on the changed `src/*.c` files only. `bugprone-*` and
+  `clang-analyzer-*` findings fail the build; run it locally with
+  `clang-tidy -p build path/to/file.c` after `meson setup build`.
 - Keep pull requests focused. Update the documentation under `docs/` and `CHANGELOG.md` when
   behavior changes.
 
