@@ -144,9 +144,11 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
 
     { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'b' }, ACT_BUFFER_NEXT, 0, 0 },
     { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'd' }, ACT_DIAG_NEXT, 0, 0 },
+    { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'g' }, ACT_GIT_HUNK_NEXT, 0, 0 },
 
     { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'b' }, ACT_BUFFER_PREV, 0, 0 },
     { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'd' }, ACT_DIAG_PREV, 0, 0 },
+    { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'g' }, ACT_GIT_HUNK_PREV, 0, 0 },
 
     { KEYMAP_INSERT, { KEY_ESC, 0, 0 }, ACT_ESCAPE, 0, 0 },
     { KEYMAP_INSERT, { KEY_ENTER, 0, 0 }, ACT_INSERT_NEWLINE, 0, 0 },
@@ -277,6 +279,8 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "picker_diagnostics", ACT_PICKER_DIAGNOSTICS, "Open the diagnostics picker" },
     { "diag_next", ACT_DIAG_NEXT, "Go to the next diagnostic" },
     { "diag_prev", ACT_DIAG_PREV, "Go to the previous diagnostic" },
+    { "git_hunk_next", ACT_GIT_HUNK_NEXT, "Go to the next changed hunk" },
+    { "git_hunk_prev", ACT_GIT_HUNK_PREV, "Go to the previous changed hunk" },
     { "lsp_hover", ACT_LSP_HOVER, "Show hover information" },
     { "lsp_definition", ACT_LSP_DEFINITION, "Go to the definition" },
     { "lsp_declaration", ACT_LSP_DECLARATION, "Go to the declaration" },

@@ -18,6 +18,7 @@
 #include "editor/ex.h"
 #include "editor/feedback.h"
 #include "editor/filter.h"
+#include "editor/gitsigns.h"
 #include "editor/grammar_install.h"
 #include "editor/insert.h"
 #include "editor/job.h"
@@ -600,6 +601,14 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
             return st;
         }
         return lcmd_diag_goto(ed->ws, res.action == ACT_DIAG_NEXT);
+    }
+    case ACT_GIT_HUNK_NEXT:
+    case ACT_GIT_HUNK_PREV: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return gsigns_goto(ed->ws, res.action == ACT_GIT_HUNK_NEXT);
     }
     case ACT_LSP_HOVER: {
         ExecStatus st = ins_commit(ed);
