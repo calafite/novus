@@ -1,6 +1,6 @@
 # Testing
 
-How Novus is tested and how to run the tests. For the rules a new test must follow, see [CONTRIBUTING.md](../CONTRIBUTING.md) ("Running the tests"). For the testing conventions in the coding guide, see DEVELOPMENT.md.
+How Novus is tested and how to run the tests. For the rules a new test must follow, see [CONTRIBUTING.md](../CONTRIBUTING.md) ("Running the tests"). For the testing conventions in the coding guide, see [DEVELOPMENT.md](../DEVELOPMENT.md).
 
 ## Strategy
 
@@ -12,7 +12,7 @@ How Novus is tested and how to run the tests. For the rules a new test must foll
 | Fixtures | Helpers built only for tests, such as the `abi_fixture` and JSON grammar shared modules | `tests/fixtures/` |
 | Build matrix (CI) | Sanitizers, two compilers, release mode, and every optional feature switched off | `.github/workflows/ci.yml` |
 
-The design reasoning behind property-testing against a flat reference is in the milestone descriptions of DESIGN.md.
+The design reasoning behind property-testing against a flat reference is in the milestone descriptions of [DESIGN.md](../DESIGN.md).
 
 ## The unit harness
 

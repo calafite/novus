@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
+- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
 
 ## Context
 
-An editor buffer needs `O(log n)` edits and line lookups on very large files, cheap undo that survives multi-selection edits, and storage that never invalidates byte slices already handed out. See the "Text Buffer & Undo" row of the Architectural Decisions Summary and the "Hybrid-Persistent AVL Piece Table & Undo Tree" section of DESIGN.md.
+An editor buffer needs `O(log n)` edits and line lookups on very large files, cheap undo that survives multi-selection edits, and storage that never invalidates byte slices already handed out. See the "Text Buffer & Undo" row of the Architectural Decisions Summary and the "Hybrid-Persistent AVL Piece Table & Undo Tree" section of [DESIGN.md](../../DESIGN.md).
 
 ## Decision
 
@@ -14,7 +14,7 @@ Buffer text is a piece table: pieces point into an immutable original store or i
 
 ## Rejected alternatives
 
-Both are named in DESIGN.md:
+Both are named in [DESIGN.md](../../DESIGN.md):
 
 - Purely functional (fully persistent) tree: allocates `O(log n)` path-copied nodes for every character typed in insert mode.
 - Purely mutable tree plus an inverse-operation log: inverse-operation logs become error-prone under multi-selection edits.
@@ -22,12 +22,12 @@ Both are named in DESIGN.md:
 ## Consequences
 
 - Easier: `O(log n)` offset and line lookups, minimal node churn while typing, `O(1)` timeline switching, a non-destructive branching history.
-- Harder: superseded nodes cannot be freed individually because a frozen root may still reach them. Reclamation uses open-generation free lists and, with `set undolimit N`, an iterative mark-compact pass (DESIGN.md, "Node Reclamation").
+- Harder: superseded nodes cannot be freed individually because a frozen root may still reach them. Reclamation uses open-generation free lists and, with `set undolimit N`, an iterative mark-compact pass ([DESIGN.md](../../DESIGN.md), "Node Reclamation").
 - Piece boundaries are not decoding boundaries, so the UTF-8 decoder, grapheme iterator and regex engine must read through a piece-spanning cursor.
 - A memory-mapped original store that another process truncates raises `SIGBUS`. That case is handled only by the crash-restore path.
 
 ## References
 
-- DESIGN.md (maintainers' design notes, kept outside the repository): "Hybrid-Persistent AVL Piece Table & Undo Tree", "Node Reclamation"
+- [DESIGN.md](../../DESIGN.md) (maintainers' design notes): "Hybrid-Persistent AVL Piece Table & Undo Tree", "Node Reclamation"
 - [ADR-0003](0003-arena-slab-paged-memory-model.md)
 - Code: `src/buffer/`

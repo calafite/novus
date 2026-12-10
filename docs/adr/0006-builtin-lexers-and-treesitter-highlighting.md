@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
+- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
 
 ## Context
 
-Highlighting must be cheap on every keystroke for common languages, while arbitrary other languages need correct parsing. See the "Syntax Highlighting" row of the summary and "Checkpointed Incremental Lexers" in DESIGN.md.
+Highlighting must be cheap on every keystroke for common languages, while arbitrary other languages need correct parsing. See the "Syntax Highlighting" row of the summary and "Checkpointed Incremental Lexers" in [DESIGN.md](../../DESIGN.md).
 
 ## Decision
 
@@ -14,8 +14,8 @@ Languages shipped with Novus (C/C++, POSIX shell, Markdown, diff, JSON and TOML)
 
 ## Rejected alternatives
 
-- Hand-maintained rule lists for every language: replaced by tree-sitter for non-built-in languages (DESIGN.md: "a real incremental parser is more correct than a hand-maintained rule list").
-- Tree-sitter for the built-in languages too: DESIGN.md keeps built-in lexers first-party for "microsecond re-lexing" and records no further reason.
+- Hand-maintained rule lists for every language: replaced by tree-sitter for non-built-in languages ([DESIGN.md](../../DESIGN.md): "a real incremental parser is more correct than a hand-maintained rule list").
+- Tree-sitter for the built-in languages too: [DESIGN.md](../../DESIGN.md) keeps built-in lexers first-party for "microsecond re-lexing" and records no further reason.
 
 ## Consequences
 
@@ -24,6 +24,6 @@ Languages shipped with Novus (C/C++, POSIX shell, Markdown, diff, JSON and TOML)
 
 ## References
 
-- DESIGN.md (maintainers' design notes, kept outside the repository): "Checkpointed Incremental Lexers", "User-Configured Grammars (Tree-sitter)"
+- [DESIGN.md](../../DESIGN.md) (maintainers' design notes): "Checkpointed Incremental Lexers", "User-Configured Grammars (Tree-sitter)"
 - [languages](../languages.md)
 - Code: `src/syntax/`

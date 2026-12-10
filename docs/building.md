@@ -39,7 +39,7 @@ The dependencies are not system packages. `subprojects/` holds pinned wrap files
 
 Each wrap has a `patch_directory` under `subprojects/packagefiles/` that supplies a `meson.build` for the upstream source. Downloads are cached in `subprojects/packagecache`; copy that directory to build offline. To bump a dependency, change the wrap's URL and hash together and re-run the tests; a new dependency must pass the gates in [ADR-0008](adr/0008-third-party-dependency-admission.md).
 
-The Unicode tables in `src/text/ucd_tables.c` are generated data; the generator is `tools/gen_ucd.py` (DESIGN.md, "Lossless UTF-8 & Embedded Unicode Tables").
+The Unicode tables in `src/text/ucd_tables.c` are generated data; the generator is `tools/gen_ucd.py` ([DESIGN.md](../DESIGN.md), "Lossless UTF-8 & Embedded Unicode Tables").
 
 ## Debug and release builds
 

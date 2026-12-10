@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
+- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
 
 ## Context
 
-Tree nodes, text storage and per-frame temporaries have very different lifetimes. DESIGN.md states the goal as letting "every subsystem match its allocator to the actual lifetime of its data" instead of scattering general-purpose heap allocations. See "Memory Model" in DESIGN.md and the allocation rule in section 5 of DEVELOPMENT.md.
+Tree nodes, text storage and per-frame temporaries have very different lifetimes. [DESIGN.md](../../DESIGN.md) states the goal as letting "every subsystem match its allocator to the actual lifetime of its data" instead of scattering general-purpose heap allocations. See "Memory Model" in [DESIGN.md](../../DESIGN.md) and the allocation rule in section 5 of [DEVELOPMENT.md](../../DEVELOPMENT.md).
 
 ## Decision
 
@@ -17,7 +17,7 @@ Tree nodes, text storage and per-frame temporaries have very different lifetimes
 
 ## Rejected alternatives
 
-- 64-bit pointers for tree links: replaced by 32-bit indices, which trim 8 bytes from every tree node and keep siblings packed in cache lines (DESIGN.md, "Memory Model").
+- 64-bit pointers for tree links: replaced by 32-bit indices, which trim 8 bytes from every tree node and keep siblings packed in cache lines ([DESIGN.md](../../DESIGN.md), "Memory Model").
 - General-purpose heap allocation per node or temporary string: the "scattering" the model is meant to avoid.
 
 ## Consequences
@@ -27,6 +27,6 @@ Tree nodes, text storage and per-frame temporaries have very different lifetimes
 
 ## References
 
-- DESIGN.md (maintainers' design notes, kept outside the repository): "Memory Model"
-- DEVELOPMENT.md (maintainers' coding notes, kept outside the repository): section 4 Struct Design, section 5 Acceptable vs Forbidden C23 Constructs
+- [DESIGN.md](../../DESIGN.md) (maintainers' design notes): "Memory Model"
+- [DEVELOPMENT.md](../../DEVELOPMENT.md) (maintainers' coding notes): section 4 Struct Design, section 5 Acceptable vs Forbidden C23 Constructs
 - Code: `src/core/arena.c`, `slab.c`, `pages.c`, `mem.c`

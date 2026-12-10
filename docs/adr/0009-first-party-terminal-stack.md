@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from DESIGN.md and DEVELOPMENT.md)
+- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md) and [DEVELOPMENT.md](../../DEVELOPMENT.md))
 
 ## Context
 
-Terminal input decoding, `CSI u` disambiguation, synchronized output framing and 24-bit cell diffing are core editor mechanics. See the "Terminal Stack" row of the summary and "Terminal Rendering & Input Protocols" in DESIGN.md, and section 7 of DEVELOPMENT.md.
+Terminal input decoding, `CSI u` disambiguation, synchronized output framing and 24-bit cell diffing are core editor mechanics. See the "Terminal Stack" row of the summary and "Terminal Rendering & Input Protocols" in [DESIGN.md](../../DESIGN.md), and section 7 of [DEVELOPMENT.md](../../DEVELOPMENT.md).
 
 ## Decision
 
@@ -14,7 +14,7 @@ Novus implements its own terminal layer: raw `termios`, a `CSI u` + legacy VT in
 
 ## Rejected alternatives
 
-- `ncurses` and other general terminal libraries: delegating protocol handling "surrenders control over protocol sequences, adds global hidden state, and creates impedance mismatches with Novus's frame arena and double-buffered cell grid" (DEVELOPMENT.md section 7).
+- `ncurses` and other general terminal libraries: delegating protocol handling "surrenders control over protocol sequences, adds global hidden state, and creates impedance mismatches with Novus's frame arena and double-buffered cell grid" ([DEVELOPMENT.md](../../DEVELOPMENT.md) section 7).
 
 ## Consequences
 
@@ -23,7 +23,7 @@ Novus implements its own terminal layer: raw `termios`, a `CSI u` + legacy VT in
 
 ## References
 
-- DESIGN.md (maintainers' design notes, kept outside the repository): "Terminal Rendering & Input Protocols", "Terminal Restoration"
-- DEVELOPMENT.md (maintainers' coding notes, kept outside the repository): section 5 (shared state), section 7
+- [DESIGN.md](../../DESIGN.md) (maintainers' design notes): "Terminal Rendering & Input Protocols", "Terminal Restoration"
+- [DEVELOPMENT.md](../../DEVELOPMENT.md) (maintainers' coding notes): section 5 (shared state), section 7
 - [ADR-0003](0003-arena-slab-paged-memory-model.md)
 - Code: `src/term/`, `src/core/tty.c`
