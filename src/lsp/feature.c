@@ -31,7 +31,7 @@
 #include <stdint.h>
 #include <yyjson.h>
 
-constexpr uint32_t HOVER_ARENA_BYTES = 1U << 16;
+constexpr uint32_t HOVER_ARENA_BYTES = 1U << 18;
 
 ByteSlice lfeat_lang(const Workspace* ws, uint32_t srv_idx) {
     const LspConfig* cfg = &ws->lsp.configs[ws->lsp.servers[srv_idx].config];
@@ -325,13 +325,30 @@ void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
     }
 }
 
-/* appends bytes and their style bytes to the hover. text and styles must have len bytes. */
-static ExecStatus hover_push(
+/* separator bytes written between hover blocks and lines, and their plain styles. */
+static const uint8_t HOVER_NEWLINES[] = { '\n', '\n' };
+static const uint8_t HOVER_PLAIN[] = { 0, 0 };
+static const uint8_t HOVER_MARKER[] = "[truncated]";
+constexpr uint64_t HOVER_MARKER_LEN = sizeof(HOVER_MARKER) - 1U;
+constexpr uint64_t HOVER_RESERVE = HOVER_MARKER_LEN + 2U;
+constexpr uint64_t FENCE_TILDES_MIN = 3;
+
+/*
+ * appends bytes and their style bytes to the hover.
+ *
+ * text and styles must each hold len bytes. a zero len is a valid no-op.
+ * failure: returns the allocation status and may leave the text and styles partly appended, so
+ * the caller must drop the hover on failure.
+ */
+[[nodiscard]] static ExecStatus hover_push(
     LspHover* hover,
     const uint8_t* text,
     const uint8_t* styles,
     uint64_t len
 ) {
+    if (len == 0) {
+        return STATUS_OK;
+    }
     ExecStatus st = heap_buf_append(&hover->text, text, len);
     if (st != STATUS_OK) {
         return st;
@@ -340,35 +357,83 @@ static ExecStatus hover_push(
 }
 
 /*
- * appends the lines of doc to the hover, joined by newlines. content that follows earlier
- * content is set apart from it by one blank line.
+ * appends the visible truncation marker as its own line, once per hover.
+ *
+ * the marker is italic so it reads as a note. room for it is always kept free by the callers.
  */
-static ExecStatus append_doc(LspHover* hover, const MarkupDoc* doc) {
-    static const uint8_t NEWLINES[] = { '\n', '\n' };
-    static const uint8_t PLAIN[] = { 0, 0 };
+[[nodiscard]] static ExecStatus append_marker(LspHover* hover) {
+    if (hover->truncated) {
+        return STATUS_OK;
+    }
+    hover->truncated = true;
+    uint8_t styles[sizeof(HOVER_MARKER)];
+    for (uint64_t i = 0; i < HOVER_MARKER_LEN; i += 1U) {
+        styles[i] = MARKUP_ITALIC;
+    }
+    uint64_t gap = hover->text.len > 0 ? 1U : 0U;
+    ExecStatus st = hover_push(hover, HOVER_NEWLINES, HOVER_PLAIN, gap);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return hover_push(hover, HOVER_MARKER, styles, HOVER_MARKER_LEN);
+}
+
+/*
+ * appends the lines of doc to the hover, joined by newlines.
+ *
+ * content that follows earlier content is set apart from it by one blank line. every byte, the
+ * separators included, counts against the hover limit, and room for the truncation marker is
+ * always kept. when a line does not fit or the doc was cut short the marker line is added and
+ * the rest is dropped.
+ * failure: returns the allocation status.
+ */
+[[nodiscard]] static ExecStatus append_doc(LspHover* hover, const MarkupDoc* doc) {
     ExecStatus st = STATUS_OK;
-    for (uint32_t i = 0; st == STATUS_OK && i < doc->count; i += 1U) {
+    bool cut = false;
+    for (uint32_t i = 0; st == STATUS_OK && !cut && i < doc->count; i += 1U) {
         const MarkupLine* line = &doc->lines[i];
+        uint64_t gap = 0;
         if (hover->text.len > 0) {
-            st = hover_push(hover, NEWLINES, PLAIN, i == 0 ? 2U : 1U);
+            gap = i == 0 ? 2U : 1U;
         }
+        if (hover->text.len + gap + line->text.len + HOVER_RESERVE > LSP_HOVER_MAX_BYTES) {
+            cut = true;
+            break;
+        }
+        st = hover_push(hover, HOVER_NEWLINES, HOVER_PLAIN, gap);
         if (st == STATUS_OK) {
             st = hover_push(hover, line->text.ptr, line->styles.ptr, line->text.len);
         }
     }
+    if (st == STATUS_OK && (cut || doc->truncated)) {
+        st = append_marker(hover);
+    }
     return st;
 }
 
-/* renders one markdown or plain text value and appends it to the hover. */
-static ExecStatus append_markup(Arena* arena, LspHover* hover, ByteSlice text, bool literal) {
-    if (hover->text.len >= LSP_HOVER_MAX_BYTES) {
+/*
+ * renders one markdown or plain text value and appends it to the hover.
+ *
+ * the render budget leaves room for the truncation marker. once the hover is full, or already
+ * marked, nothing more is added.
+ */
+[[nodiscard]] static ExecStatus append_markup(
+    Arena* arena,
+    LspHover* hover,
+    ByteSlice text,
+    bool literal
+) {
+    if (hover->truncated || text.len == 0) {
         return STATUS_OK;
+    }
+    if (hover->text.len + HOVER_RESERVE >= LSP_HOVER_MAX_BYTES) {
+        return append_marker(hover);
     }
     ArenaMark mark = arena_mark(arena);
     MarkupOptions options = {
         .width = LSP_HOVER_WRAP_COLS,
         .max_lines = LSP_HOVER_MAX_LINES,
-        .max_bytes = LSP_HOVER_MAX_BYTES - (uint32_t)hover->text.len,
+        .max_bytes = LSP_HOVER_MAX_BYTES - (uint32_t)hover->text.len - (uint32_t)HOVER_RESERVE,
         .literal = literal,
     };
     MarkupDoc doc = { 0 };
@@ -380,27 +445,61 @@ static ExecStatus append_markup(Arena* arena, LspHover* hover, ByteSlice text, b
     return st;
 }
 
-/* renders a legacy MarkedString code value by putting it in a fence that it cannot close. */
-static ExecStatus append_code(Arena* arena, LspHover* hover, ByteSlice code) {
-    static const uint8_t FENCE[] = "~~~~~~~~~~\n";
-    constexpr uint64_t FENCE_LEN = sizeof(FENCE) - 1U;
+/* length of the longest run of tildes in text. */
+static uint64_t tilde_run(ByteSlice text) {
+    uint64_t best = 0;
+    uint64_t run = 0;
+    for (uint64_t i = 0; i < text.len; i += 1U) {
+        run = text.ptr[i] == '~' ? run + 1U : 0U;
+        best = run > best ? run : best;
+    }
+    return best;
+}
+
+/*
+ * renders a legacy MarkedString code value by putting it in a tilde fence that it cannot close.
+ *
+ * the fence is one tilde longer than the longest tilde run in the code, and at least three.
+ * failure: returns the allocation status.
+ */
+[[nodiscard]] static ExecStatus append_code(Arena* arena, LspHover* hover, ByteSlice code) {
+    uint64_t fence = tilde_run(code) + 1U;
+    fence = fence < FENCE_TILDES_MIN ? FENCE_TILDES_MIN : fence;
+    uint64_t total = (2U * fence) + 2U + code.len;
     ArenaMark mark = arena_mark(arena);
     void* mem = nullptr;
-    ExecStatus st = arena_alloc(arena, code.len + 2U * FENCE_LEN + 1U, 1, &mem);
+    ExecStatus st = arena_alloc(arena, total, 1, &mem);
     if (st != STATUS_OK) {
         return st;
     }
     uint8_t* out = mem;
-    core_memcpy(out, FENCE, FENCE_LEN);
-    core_memcpy(out + FENCE_LEN, code.ptr, code.len);
-    out[FENCE_LEN + code.len] = '\n';
-    core_memcpy(out + FENCE_LEN + code.len + 1U, FENCE, FENCE_LEN);
-    st = append_markup(arena, hover, slice_from_parts(out, code.len + 2U * FENCE_LEN + 1U), false);
+    uint64_t at = 0;
+    for (uint64_t i = 0; i < fence; i += 1U) {
+        out[at + i] = '~';
+    }
+    at += fence;
+    out[at] = '\n';
+    at += 1U;
+    if (code.len > 0) {
+        core_memcpy(out + at, code.ptr, code.len);
+        at += code.len;
+    }
+    out[at] = '\n';
+    at += 1U;
+    for (uint64_t i = 0; i < fence; i += 1U) {
+        out[at + i] = '~';
+    }
+    st = append_markup(arena, hover, slice_from_parts(out, total), false);
     arena_rewind(arena, mark);
     return st;
 }
 
-static ExecStatus append_content(Arena* arena, LspHover* hover, yyjson_val* val) {
+/*
+ * appends one entry of a hover contents field: a markdown string, a legacy code object or a
+ * markup content object. other values are ignored.
+ * failure: returns the allocation status.
+ */
+[[nodiscard]] static ExecStatus append_content(Arena* arena, LspHover* hover, yyjson_val* val) {
     if (yyjson_is_str(val)) {
         return append_markup(arena, hover, lsp_json_slice(val), false);
     }
@@ -416,7 +515,7 @@ static ExecStatus append_content(Arena* arena, LspHover* hover, yyjson_val* val)
 }
 
 /* builds the styled hover lines from the contents field of a hover result. */
-static ExecStatus build_hover(yyjson_val* contents, LspHover* hover) {
+[[nodiscard]] static ExecStatus build_hover(yyjson_val* contents, LspHover* hover) {
     Arena arena = { 0 };
     ExecStatus st = arena_init(&arena, HOVER_ARENA_BYTES);
     if (st != STATUS_OK) {
@@ -447,15 +546,16 @@ void lfeat_on_hover(
     LspHover* hover = &ws->lspui.hover;
     hover->text.len = 0;
     hover->styles.len = 0;
+    hover->truncated = false;
     ExecStatus st = build_hover(lsp_json_get(result, "contents"), hover);
-    while (hover->text.len > 0 && hover->text.data[hover->text.len - 1U] == '\n') {
-        hover->text.len -= 1U;
-        hover->styles.len -= 1U;
-    }
     if (st != STATUS_OK) {
         lsp_ui_close_hover(&ws->lspui);
         ws_set_message(ws, "out of memory");
         return;
+    }
+    while (hover->text.len > 0 && hover->text.data[hover->text.len - 1U] == '\n') {
+        hover->text.len -= 1U;
+        hover->styles.len -= 1U;
     }
     if (hover->text.len == 0) {
         lsp_ui_close_hover(&ws->lspui);

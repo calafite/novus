@@ -37,6 +37,7 @@ typedef struct {
     HeapBuf styles;
     uint32_t scroll;
     bool open;
+    bool truncated;
 } LspHover;
 
 typedef struct {

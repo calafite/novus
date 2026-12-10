@@ -326,10 +326,12 @@ static void hover_case(const char* enc) {
     t_destroy(&t);
 }
 
+/* the text of the open hover as a slice. */
 static ByteSlice hover_text(const T* t) {
     return slice_from_parts(t->fx.ws.lspui.hover.text.data, t->fx.ws.lspui.hover.text.len);
 }
 
+/* answers the next hover request with json, triggers it and waits until the hover is open. */
 static void hover_show(T* t, const char* json) {
     resp(t, "textDocument_hover", json);
     keys(&t->fx, " k");
@@ -337,6 +339,7 @@ static void hover_show(T* t, const char* json) {
     TEST_ASSERT(t->fx.ws.lspui.hover.styles.len == t->fx.ws.lspui.hover.text.len);
 }
 
+/* regression test for hover markdown. */
 static void test_hover_markdown(void) {
     T t = { 0 };
     start(&t, "utf-16", "", TEXT);
@@ -374,6 +377,7 @@ static void test_hover_markdown(void) {
     t_destroy(&t);
 }
 
+/* regression test for hover wrap. */
 static void test_hover_wrap(void) {
     T t = { 0 };
     start(&t, "utf-16", "", TEXT);
@@ -391,6 +395,56 @@ static void test_hover_wrap(void) {
         TEST_ASSERT(line_len <= LSP_HOVER_WRAP_COLS);
     }
     TEST_ASSERT(lines == 2U);
+    t_destroy(&t);
+}
+
+/* a legacy code value holding long tilde runs stays one code block and never closes early. */
+static void test_hover_code_fence_length(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", TEXT);
+    hover_show(&t, "{\"contents\":[{\"language\":\"c\",\"value\":\"a\\n~~~~~~~~~~~~\\n**b**\"}]}");
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("a\n~~~~~~~~~~~~\n**b**")));
+    const uint8_t* styles = t.fx.ws.lspui.hover.styles.data;
+    for (uint64_t i = 0; i < t.fx.ws.lspui.hover.styles.len; i += 1U) {
+        TEST_ASSERT(styles[i] == MARKUP_CODE || hover_text(&t).ptr[i] == '\n');
+    }
+    keys(&t.fx, "<Esc>");
+    hover_show(&t, "{\"contents\":[{\"language\":\"c\",\"value\":\"x\"}]}");
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("x")));
+    keys(&t.fx, "<Esc>");
+    resp(&t, "textDocument_hover", "{\"contents\":[{\"language\":\"c\",\"value\":\"\"}]}");
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, message_has(&t, "no hover"));
+    t_destroy(&t);
+}
+
+/* a hover longer than the limit is cut within the limit and ends with a visible marker line. */
+static void test_hover_truncation_marker(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", TEXT);
+    char json[40000];
+    uint64_t at = 0;
+    const char HEAD[] = "{\"contents\":\"";
+    memcpy(json, HEAD, sizeof(HEAD) - 1U);
+    at = sizeof(HEAD) - 1U;
+    for (uint32_t i = 0; i < 3000U; i += 1U) {
+        memcpy(json + at, "abcdefg ", 8);
+        at += 8U;
+    }
+    memcpy(json + at, "\"}", 3);
+    resp(&t, "textDocument_hover", json);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    ByteSlice text = hover_text(&t);
+    TEST_ASSERT(text.len <= LSP_HOVER_MAX_BYTES);
+    ByteSlice marker = slice_from_cstr("[truncated]");
+    TEST_ASSERT(text.len > marker.len + 1U);
+    TEST_ASSERT(slice_eq(slice_drop(text, text.len - marker.len), marker));
+    TEST_ASSERT(text.ptr[text.len - marker.len - 1U] == '\n');
+    TEST_ASSERT(t.fx.ws.lspui.hover.styles.data[text.len - 1U] == MARKUP_ITALIC);
+    keys(&t.fx, "<Esc>");
+    hover_show(&t, "{\"contents\":\"short\"}");
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("short")));
     t_destroy(&t);
 }
 
@@ -1065,6 +1119,8 @@ static const TestCase CASES[] = {
     { "hover", test_hover },
     { "hover_markdown", test_hover_markdown },
     { "hover_wrap", test_hover_wrap },
+    { "hover_code_fence_length", test_hover_code_fence_length },
+    { "hover_truncation_marker", test_hover_truncation_marker },
     { "definition_and_jumps", test_definition_and_jumps },
     { "references_and_cross_file", test_references_and_cross_file },
     { "completion_multi_cursor", test_completion_multi_cursor },
