@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-10
+ */
+
 #include "buffer/buffer.h"
 #include "config/config.h"
 #include "config/langconf.h"
