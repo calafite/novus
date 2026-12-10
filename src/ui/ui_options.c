@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-10
+ */
 #include "ui/ui_options.h"
 
 #include "core/slice.h"
