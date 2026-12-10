@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
+- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
 
 ## Context
 
-Tree nodes, text storage and per-frame temporaries have very different lifetimes. DESIGN.md states the goal as letting "every subsystem match its allocator to the actual lifetime of its data" instead of scattering general-purpose heap allocations. See "Memory Model" in [DESIGN.md](../../DESIGN.md) and the allocation rule in section 5 of [DEVELOPMENT.md](../../DEVELOPMENT.md).
+Tree nodes, text storage and per-frame temporaries have very different lifetimes. DESIGN.md states the goal as letting "every subsystem match its allocator to the actual lifetime of its data" instead of scattering general-purpose heap allocations. See "Memory Model" in DESIGN.md and the allocation rule in section 5 of DEVELOPMENT.md.
 
 ## Decision
 
@@ -27,6 +27,6 @@ Tree nodes, text storage and per-frame temporaries have very different lifetimes
 
 ## References
 
-- [DESIGN.md](../../DESIGN.md): "Memory Model"
-- [DEVELOPMENT.md](../../DEVELOPMENT.md): section 4 Struct Design, section 5 Acceptable vs Forbidden C23 Constructs
+- DESIGN.md (maintainers' design notes, kept outside the repository): "Memory Model"
+- DEVELOPMENT.md (maintainers' coding notes, kept outside the repository): section 4 Struct Design, section 5 Acceptable vs Forbidden C23 Constructs
 - Code: `src/core/arena.c`, `slab.c`, `pages.c`, `mem.c`

@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
+- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
 
 ## Context
 
-Diagnostics, navigation, completion and formatting should be available from any language server without freezing the UI. DESIGN.md also requires no background-thread locking. See "System Architecture & Event Pipeline" and "Language Server Client" in [DESIGN.md](../../DESIGN.md).
+Diagnostics, navigation, completion and formatting should be available from any language server without freezing the UI. DESIGN.md also requires no background-thread locking. See "System Architecture & Event Pipeline" and "Language Server Client" in DESIGN.md.
 
 ## Decision
 
@@ -23,6 +23,6 @@ DESIGN.md names no rejected threaded design. It states the single-threaded loop 
 
 ## References
 
-- [DESIGN.md](../../DESIGN.md): "System Architecture & Event Pipeline", "Long-Running Operations", "Language Server Client"
+- DESIGN.md (maintainers' design notes, kept outside the repository): "System Architecture & Event Pipeline", "Long-Running Operations", "Language Server Client"
 - [lsp](../lsp.md), [debugging](../debugging.md)
 - Code: `src/lsp/`, `src/core/proc.c`, `src/core/scheduler.c`

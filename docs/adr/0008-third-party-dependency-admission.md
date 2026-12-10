@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from [DEVELOPMENT.md](../../DEVELOPMENT.md))
+- deciders: Novus maintainers (recorded retroactively from DEVELOPMENT.md)
 
 ## Context
 
-Core editor mechanics stay first-party, but reinventing commodity formats is wasteful. DEVELOPMENT.md section 7 draws the boundary: libraries are for *interpreting data*, not *displaying text*. See "External Library & Dependency Policy" in [DEVELOPMENT.md](../../DEVELOPMENT.md).
+Core editor mechanics stay first-party, but reinventing commodity formats is wasteful. DEVELOPMENT.md section 7 draws the boundary: libraries are for *interpreting data*, not *displaying text*. See "External Library & Dependency Policy" in DEVELOPMENT.md.
 
 ## Decision
 
@@ -40,7 +40,7 @@ Each is a pinned Meson wrap behind a feature option (`-Dtreesitter`, `-Dlsp`, `-
 
 ## References
 
-- [DEVELOPMENT.md](../../DEVELOPMENT.md): section 7
-- [DESIGN.md](../../DESIGN.md): "User-Configured Grammars (Tree-sitter)", "Language Server Client", "Language Configuration File (`languages.toml`)"
+- DEVELOPMENT.md (maintainers' coding notes, kept outside the repository): section 7
+- DESIGN.md (maintainers' design notes, kept outside the repository): "User-Configured Grammars (Tree-sitter)", "Language Server Client", "Language Configuration File (`languages.toml`)"
 - [building](../building.md)
 - Code: `subprojects/*.wrap`, `meson.options`

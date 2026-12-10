@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
+- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
 
 ## Context
 
-Hand-maintaining highlighting rules for every language is not viable, and an established incremental-parser and grammar ecosystem already exists. See "User-Configured Grammars (Tree-sitter)" in [DESIGN.md](../../DESIGN.md).
+Hand-maintaining highlighting rules for every language is not viable, and an established incremental-parser and grammar ecosystem already exists. See "User-Configured Grammars (Tree-sitter)" in DESIGN.md.
 
 ## Decision
 
@@ -23,8 +23,8 @@ DESIGN.md explains why a real parser is used (it is more correct than a hand-mai
 
 ## References
 
-- [DESIGN.md](../../DESIGN.md): "User-Configured Grammars (Tree-sitter)"
-- [DEVELOPMENT.md](../../DEVELOPMENT.md): section 7 (the one deliberate exception to first-party core logic)
+- DESIGN.md (maintainers' design notes, kept outside the repository): "User-Configured Grammars (Tree-sitter)"
+- DEVELOPMENT.md (maintainers' coding notes, kept outside the repository): section 7 (the one deliberate exception to first-party core logic)
 - [ADR-0006](0006-builtin-lexers-and-treesitter-highlighting.md), [ADR-0008](0008-third-party-dependency-admission.md)
 - [languages](../languages.md), [building](../building.md)
 - Code: `src/grammar/`, `src/core/dl.c`

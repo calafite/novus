@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
+- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
 
 ## Context
 
-An editor buffer needs `O(log n)` edits and line lookups on very large files, cheap undo that survives multi-selection edits, and storage that never invalidates byte slices already handed out. See the "Text Buffer & Undo" row of the Architectural Decisions Summary and the "Hybrid-Persistent AVL Piece Table & Undo Tree" section of [DESIGN.md](../../DESIGN.md).
+An editor buffer needs `O(log n)` edits and line lookups on very large files, cheap undo that survives multi-selection edits, and storage that never invalidates byte slices already handed out. See the "Text Buffer & Undo" row of the Architectural Decisions Summary and the "Hybrid-Persistent AVL Piece Table & Undo Tree" section of DESIGN.md.
 
 ## Decision
 
@@ -28,6 +28,6 @@ Both are named in DESIGN.md:
 
 ## References
 
-- [DESIGN.md](../../DESIGN.md): "Hybrid-Persistent AVL Piece Table & Undo Tree", "Node Reclamation"
+- DESIGN.md (maintainers' design notes, kept outside the repository): "Hybrid-Persistent AVL Piece Table & Undo Tree", "Node Reclamation"
 - [ADR-0003](0003-arena-slab-paged-memory-model.md)
 - Code: `src/buffer/`

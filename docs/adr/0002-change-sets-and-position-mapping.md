@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
+- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
 
 ## Context
 
-Several subsystems hold byte positions into a buffer they do not own: other views, lexer checkpoints, pending async filter targets, marks, jump lists, layout caches and LSP diagnostics. A root swap alone records nothing about *what* changed. See "Change Sets & Position Mapping" in [DESIGN.md](../../DESIGN.md).
+Several subsystems hold byte positions into a buffer they do not own: other views, lexer checkpoints, pending async filter targets, marks, jump lists, layout caches and LSP diagnostics. A root swap alone records nothing about *what* changed. See "Change Sets & Position Mapping" in DESIGN.md.
 
 ## Decision
 
@@ -23,6 +23,6 @@ DESIGN.md records no specific rejected alternative. It contrasts the approach wi
 
 ## References
 
-- [DESIGN.md](../../DESIGN.md): "Change Sets & Position Mapping"
+- DESIGN.md (maintainers' design notes, kept outside the repository): "Change Sets & Position Mapping"
 - [ADR-0001](0001-piece-table-and-branching-undo.md)
 - Code: `src/buffer/change.c`

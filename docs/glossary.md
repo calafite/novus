@@ -1,6 +1,6 @@
 # Glossary
 
-Domain terms as Novus uses them. Each entry is a short definition with a pointer to the place that explains it; the glossary does not restate the design. See [DESIGN.md](../DESIGN.md) for the architecture and [arc42-map.md](architecture/arc42-map.md) for where each concern lives.
+Domain terms as Novus uses them. Each entry is a short definition with a pointer to the place that explains it; the glossary does not restate the design. See DESIGN.md for the architecture and [arc42-map.md](architecture/arc42-map.md) for where each concern lives.
 
 **Add-buffer page.** A fixed-size block (such as 64 KiB) that receives newly typed or pasted text. Pages never move, so byte slices stay valid. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
 
@@ -30,7 +30,7 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **Grammar.** A compiled tree-sitter parser (shared object) for one language, loaded with `dlopen`, plus its highlight query. See [languages](languages.md) and [ADR-0005](adr/0005-tree-sitter-optional-via-dlopen.md).
 
-**Grapheme cluster.** A user-perceived character, which may be several codepoints (emoji sequences, combining marks). Cursor motion moves by grapheme. See [DESIGN.md](../DESIGN.md), "Lossless UTF-8 & Embedded Unicode Tables".
+**Grapheme cluster.** A user-perceived character, which may be several codepoints (emoji sequences, combining marks). Cursor motion moves by grapheme. See DESIGN.md, "Lossless UTF-8 & Embedded Unicode Tables".
 
 **Highlight query.** A tree-sitter query file (`highlights.scm`) whose captures are mapped to theme faces.
 
@@ -58,7 +58,7 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **Piece table.** A text representation as a sequence of pieces, each a slice of the immutable original store or an add-buffer page. See [ADR-0001](adr/0001-piece-table-and-branching-undo.md).
 
-**PikeVM.** The lockstep NFA interpreter used by Novus's regex engine, with `O(m * n)` worst-case time. See [DESIGN.md](../DESIGN.md).
+**PikeVM.** The lockstep NFA interpreter used by Novus's regex engine, with `O(m * n)` worst-case time. See DESIGN.md.
 
 **Powerline.** The status bar style made of colored, separated segments (mode, branch, diagnostics, breadcrumb, position). See [appearance](appearance.md).
 

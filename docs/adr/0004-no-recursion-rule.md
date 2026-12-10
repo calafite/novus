@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from [DEVELOPMENT.md](../../DEVELOPMENT.md))
+- deciders: Novus maintainers (recorded retroactively from DEVELOPMENT.md)
 
 ## Context
 
-Tree balancing, regex compilation and NFA execution must not depend on call-stack depth, and the editor must not crash on adversarial input. See sections 5 and 6 of [DEVELOPMENT.md](../../DEVELOPMENT.md) and "Streaming PikeVM Regular Expression Engine" in [DESIGN.md](../../DESIGN.md).
+Tree balancing, regex compilation and NFA execution must not depend on call-stack depth, and the editor must not crash on adversarial input. See sections 5 and 6 of DEVELOPMENT.md and "Streaming PikeVM Regular Expression Engine" in DESIGN.md.
 
 ## Decision
 
@@ -23,6 +23,6 @@ Unbounded call-stack recursion is forbidden, including recursive-descent parsing
 
 ## References
 
-- [DEVELOPMENT.md](../../DEVELOPMENT.md): section 5
-- [DESIGN.md](../../DESIGN.md): "Streaming PikeVM Regular Expression Engine"
+- DEVELOPMENT.md (maintainers' coding notes, kept outside the repository): section 5
+- DESIGN.md (maintainers' design notes, kept outside the repository): "Streaming PikeVM Regular Expression Engine"
 - Code: `src/regex/regex.h` (`REGEX_MAX_NEST`, `REGEX_MAX_INSTS`)

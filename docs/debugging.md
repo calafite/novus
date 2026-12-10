@@ -49,8 +49,8 @@ export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
 
 - `halt_on_error=1` stops at the first undefined-behaviour report instead of continuing, and `print_stacktrace=1` prints where.
 - Novus draws on the terminal, so sanitizer output written to stderr is hidden or corrupts the screen. Send reports to files with the sanitizer's own option, for example `ASAN_OPTIONS=...:log_path=/tmp/novus-asan` and `UBSAN_OPTIONS=...:log_path=/tmp/novus-ubsan`; each report goes to `<log_path>.<pid>`.
-- Crashes are caught by a handler that restores the terminal and re-raises the signal (see "Terminal Restoration" in [DESIGN.md](../DESIGN.md)), so an `assert` failure or `SIGSEGV` leaves a usable shell. A debugger still sees the original signal.
-- Warnings and sanitizer findings block a change until fixed at the root cause; do not suppress them ([DEVELOPMENT.md](../DEVELOPMENT.md) section 6).
+- Crashes are caught by a handler that restores the terminal and re-raises the signal (see "Terminal Restoration" in DESIGN.md), so an `assert` failure or `SIGSEGV` leaves a usable shell. A debugger still sees the original signal.
+- Warnings and sanitizer findings block a change until fixed at the root cause; do not suppress them (DEVELOPMENT.md section 6).
 
 In a debug build, `assert` checks are active and encode the structural invariants: AVL subtree counts, slice bounds, normalized selections. A failed assert names the invariant that broke. A release build with `-Db_ndebug=true` compiles them out ([building](building.md)).
 
@@ -79,7 +79,7 @@ Most terminal bugs depend on the terminal, the multiplexer and the font, not on 
 
 1. The terminal and version, whether tmux or screen is in between, and `echo $TERM`.
 2. Whether it reproduces outside the multiplexer and with `-u NONE -L NONE`.
-3. Which of these Novus negotiates at startup: grapheme-cluster mode (`DECRQM ?2027`), a cursor-position width probe (`CSI 6n`), and the Kitty keyboard protocol (`CSI ? u`) ([DESIGN.md](../DESIGN.md), "Display Width Agreement" and "Terminal Rendering & Input Protocols").
+3. Which of these Novus negotiates at startup: grapheme-cluster mode (`DECRQM ?2027`), a cursor-position width probe (`CSI 6n`), and the Kitty keyboard protocol (`CSI ? u`) (DESIGN.md, "Display Width Agreement" and "Terminal Rendering & Input Protocols").
 
 Checks by symptom:
 

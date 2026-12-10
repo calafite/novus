@@ -2,11 +2,11 @@
 
 - status: accepted
 - date: 2026-12-10
-- deciders: Novus maintainers (recorded retroactively from [DESIGN.md](../../DESIGN.md))
+- deciders: Novus maintainers (recorded retroactively from DESIGN.md)
 
 ## Context
 
-Highlighting must be cheap on every keystroke for common languages, while arbitrary other languages need correct parsing. See the "Syntax Highlighting" row of the summary and "Checkpointed Incremental Lexers" in [DESIGN.md](../../DESIGN.md).
+Highlighting must be cheap on every keystroke for common languages, while arbitrary other languages need correct parsing. See the "Syntax Highlighting" row of the summary and "Checkpointed Incremental Lexers" in DESIGN.md.
 
 ## Decision
 
@@ -24,6 +24,6 @@ Languages shipped with Novus (C/C++, POSIX shell, Markdown, diff, JSON and TOML)
 
 ## References
 
-- [DESIGN.md](../../DESIGN.md): "Checkpointed Incremental Lexers", "User-Configured Grammars (Tree-sitter)"
+- DESIGN.md (maintainers' design notes, kept outside the repository): "Checkpointed Incremental Lexers", "User-Configured Grammars (Tree-sitter)"
 - [languages](../languages.md)
 - Code: `src/syntax/`
