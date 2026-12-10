@@ -170,6 +170,7 @@ novus_core = static_library(
         'src/ui/icons.c',
         'src/ui/paint.c',
         'src/ui/githead.c',
+        'src/git/gitdiff.c',
         'src/ui/tabline.c',
         'src/ui/statusline.c',
         'src/ui/gitignore.c',
