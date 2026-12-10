@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hover text ends with a `[truncated]` line when it is cut at the size limit.
 - `languages.toml` configuration for languages, servers, formatters and indentation
   (`-Dlanguages_toml`), with reload without restarting.
+- `:config-errors` jumps to the line and column of a `languages.toml` problem and marks each
+  entry with a severity glyph (`✗` error, `▲` warning). Misspelled `languages.toml` keys now
+  suggest the closest known key (`unknown key; did you mean indent?`).
 
 #### Project
 

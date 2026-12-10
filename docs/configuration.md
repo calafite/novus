@@ -51,8 +51,10 @@ Because `rc` runs last, language commands in it (`:language`, `:grammar`, `:high
 
 Both files skip failing items and continue loading the rest of the file. Every problem is recorded (up to 64 total across both files) for `:config-errors`:
 
-* **`languages.toml`**: a broken entry is skipped and the rest of the file still loads. Each error includes file, line and key path, for example `/home/me/.config/novus/languages.toml:17: language.bogus.extentions: unknown key`.
-* **`rc`**: a failing line is skipped and the rest of the file continues to run. Each error includes file and line number, for example `/home/me/.config/novus/rc:12: unknown option`.
+* **`languages.toml`**: a broken entry is skipped and the rest of the file still loads. Each error includes file, line and key path, for example `/home/me/.config/novus/languages.toml:17: language.bogus.extentions: unknown key; did you mean extensions?`. A misspelled key suggests the closest known key when one is at most two edits away; nothing is suggested for keys further off. The column of the value is recorded too, so `:config-errors` can jump straight to it.
+* **`rc`**: a failing line is skipped and the rest of the file continues to run. Each error includes file and line number, for example `/home/me/.config/novus/rc:12: unknown option`. rc errors have no column, so they jump to the start of the line.
+
+Each problem is either an error or a warning. A warning (for example, listing several language servers for one language, where only the first is used) does not skip the entry. In `:config-errors` an error is prefixed with `✗` and a warning with `▲`.
 
 When there are errors in either file, the start-up message says `config: 1 error, :config-errors; first: ...`. Run `:config-errors` to open them in a jumpable location picker.
 
@@ -189,7 +191,7 @@ A preset replaces the whole theme, so put `palette` overrides after the `theme` 
 | Command | Effect |
 |---|---|
 | `:config-reload` | Resets options, key bindings, theme, language and server configuration to the built-in defaults, then re-reads `languages.toml` and `rc`. Running language servers whose configuration changed are restarted. |
-| `:config-errors` | Opens a location picker listing configuration errors from `languages.toml` and `rc` so `Enter` jumps to the file and line. |
+| `:config-errors` | Opens a location picker listing configuration errors from `languages.toml` and `rc` so `Enter` jumps to the file, line and column (`Ctrl-v` and `Ctrl-s` open it in a split). Each item starts with a severity glyph. |
 
 The width mode override and the loaded tree-sitter grammars survive a reload.
 
