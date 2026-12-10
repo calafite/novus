@@ -62,6 +62,9 @@ typedef struct {
     CellColor diag_warning;
     CellColor diag_info;
     CellColor diag_hint;
+    CellColor git_add;
+    CellColor git_change;
+    CellColor git_delete;
     CellColor tabline_bg;
     CellColor tabline_fg;
     CellColor tab_active_fg;

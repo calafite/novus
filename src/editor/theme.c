@@ -114,6 +114,9 @@ typedef enum : uint8_t {
     SLOT_DIAG_WARNING,
     SLOT_DIAG_INFO,
     SLOT_DIAG_HINT,
+    SLOT_GIT_ADD,
+    SLOT_GIT_CHANGE,
+    SLOT_GIT_DELETE,
     SLOT_TABLINE_BG,
     SLOT_TABLINE_FG,
     SLOT_TAB_ACTIVE_FG,
@@ -183,6 +186,9 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "emphasis", SLOT_EMPHASIS },
     { "fg", SLOT_FG },
     { "function", SLOT_FUNCTION },
+    { "git_add", SLOT_GIT_ADD },
+    { "git_change", SLOT_GIT_CHANGE },
+    { "git_delete", SLOT_GIT_DELETE },
     { "gutter_active_fg", SLOT_GUTTER_ACTIVE_FG },
     { "gutter_bg", SLOT_GUTTER_BG },
     { "gutter_fg", SLOT_GUTTER_FG },
@@ -606,6 +612,15 @@ bool theme_set_slot(Theme* theme, ByteSlice slot, CellColor color) {
         case SLOT_DIAG_HINT:
             theme->diag_hint = color;
             return true;
+        case SLOT_GIT_ADD:
+            theme->git_add = color;
+            return true;
+        case SLOT_GIT_CHANGE:
+            theme->git_change = color;
+            return true;
+        case SLOT_GIT_DELETE:
+            theme->git_delete = color;
+            return true;
         case SLOT_TABLINE_BG:
             theme->tabline_bg = color;
             return true;
@@ -744,6 +759,9 @@ static void derive_ui_slots(Theme* t) {
     t->status_clock_fg = t->cursor_fg;
     t->status_clock_bg = t->syn_function;
     t->message_error_fg = t->diag_error;
+    t->git_add = t->syn_diff_add;
+    t->git_change = t->syn_diff_hunk;
+    t->git_delete = t->syn_diff_del;
     t->tree_bg = t->bg;
     t->tree_fg = t->fg;
     t->tree_dir_fg = t->syn_type;
@@ -1034,6 +1052,9 @@ static Theme theme_warm(void) {
     t.tree_error_fg = rgb_from_hex(0xE06C5A);
     t.tree_warning_fg = rgb_from_hex(0xE5A53E);
     t.tree_guide_fg = rgb_from_hex(0x3B2F25);
+    t.git_add = rgb_from_hex(0x9CB36B);
+    t.git_change = rgb_from_hex(0x7AA2C8);
+    t.git_delete = rgb_from_hex(0xD9654F);
     return t;
 }
 
