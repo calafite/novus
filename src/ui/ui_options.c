@@ -25,6 +25,7 @@ UiOptions ui_options_default(void) {
         .powerline = true,
         .mouse = true,
         .which_key = true,
+        .git_signs = true,
     };
 }
 
@@ -43,6 +44,7 @@ UiOptions ui_options_classic(void) {
         .powerline = false,
         .mouse = false,
         .which_key = false,
+        .git_signs = false,
     };
 }
 

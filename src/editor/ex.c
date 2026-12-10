@@ -127,6 +127,7 @@ static const char* const SET_OPTIONS[] = {
     "expandtab",
     "fileformat",
     "filter_jobs",
+    "git_signs",
     "icons",
     "indent_guides",
     "inlay_hints",
@@ -137,6 +138,7 @@ static const char* const SET_OPTIONS[] = {
     "noclock",
     "nocursorline",
     "noexpandtab",
+    "nogit_signs",
     "noicons",
     "noindent_guides",
     "noinlay_hints",
@@ -179,6 +181,7 @@ typedef enum : uint8_t {
     UIOPT_AUTO_COMPLETION,
     UIOPT_MOUSE,
     UIOPT_WHICH_KEY,
+    UIOPT_GIT_SIGNS,
 } UiBoolOption;
 
 typedef struct {
@@ -200,6 +203,7 @@ static const UiBoolEntry UI_BOOL_OPTIONS[] = {
     { "auto_completion", "noauto_completion", UIOPT_AUTO_COMPLETION },
     { "mouse", "nomouse", UIOPT_MOUSE },
     { "which_key", "nowhich_key", UIOPT_WHICH_KEY },
+    { "git_signs", "nogit_signs", UIOPT_GIT_SIGNS },
 };
 
 static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
@@ -228,6 +232,8 @@ static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
         return &options->ui.mouse;
     case UIOPT_WHICH_KEY:
         return &options->ui.which_key;
+    case UIOPT_GIT_SIGNS:
+        return &options->ui.git_signs;
     }
     return &options->ui.icons;
 }

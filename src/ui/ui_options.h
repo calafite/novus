@@ -25,7 +25,8 @@ typedef enum : uint8_t {
  * tree_width is the width asked for the file tree sidebar, tree_hidden lists dotfiles and files
  * the .gitignore files exclude, and tree_follow makes the tree reveal the focused buffer. mouse
  * turns terminal mouse reporting on and which_key shows pending prefix and register popups; the
- * classic look leaves both off.
+ * classic look leaves both off. the git sign switch draws the added, modified and removed marks of
+ * the git diff in the gutter; the classic look leaves it off.
  */
 typedef struct {
     TablineMode tabline;
@@ -41,6 +42,7 @@ typedef struct {
     bool powerline;
     bool mouse;
     bool which_key;
+    bool git_signs;
 } UiOptions;
 
 UiOptions ui_options_default(void);
