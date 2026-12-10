@@ -239,8 +239,63 @@ static ExecStatus read_list(
     return st;
 }
 
-static ExecStatus unknown_key(Scope* sc, const TomlNode* node) {
-    return report(sc, node->line, node->col, key_of(sc->load, node), cstr("unknown key"));
+/* The keys a table accepts, for suggesting a fix when one is misspelled. */
+typedef struct {
+    const char* const* names;
+    uint32_t count;
+} KeySet;
+
+static const char* const LANGUAGE_KEYS[] = {
+    "name",           "extensions",       "filenames",        "shebangs",
+    "roots",          "comment",          "indent",           "auto_pairs",
+    "grammar",        "highlights",       "language_servers", "formatter",
+    "format_on_save", "prefer_formatter",
+};
+static const char* const INDENT_KEYS[] = { "tab_width", "unit" };
+static const char* const FORMATTER_KEYS[] = { "command", "args" };
+static const char* const SERVER_KEYS[] = { "command", "args", "config" };
+static const char* const TOP_KEYS[] = { "language", "language_server" };
+
+constexpr uint32_t LANGUAGE_KEY_COUNT = 14;
+constexpr uint32_t INDENT_KEY_COUNT = 2;
+constexpr uint32_t FORMATTER_KEY_COUNT = 2;
+constexpr uint32_t SERVER_KEY_COUNT = 3;
+constexpr uint32_t TOP_KEY_COUNT = 2;
+
+static_assert(sizeof(LANGUAGE_KEYS) / sizeof(LANGUAGE_KEYS[0]) == LANGUAGE_KEY_COUNT);
+static_assert(sizeof(INDENT_KEYS) / sizeof(INDENT_KEYS[0]) == INDENT_KEY_COUNT);
+static_assert(sizeof(FORMATTER_KEYS) / sizeof(FORMATTER_KEYS[0]) == FORMATTER_KEY_COUNT);
+static_assert(sizeof(SERVER_KEYS) / sizeof(SERVER_KEYS[0]) == SERVER_KEY_COUNT);
+static_assert(sizeof(TOP_KEYS) / sizeof(TOP_KEYS[0]) == TOP_KEY_COUNT);
+
+static const KeySet KEYS_LANGUAGE = { LANGUAGE_KEYS, LANGUAGE_KEY_COUNT };
+static const KeySet KEYS_INDENT = { INDENT_KEYS, INDENT_KEY_COUNT };
+static const KeySet KEYS_FORMATTER = { FORMATTER_KEYS, FORMATTER_KEY_COUNT };
+static const KeySet KEYS_SERVER = { SERVER_KEYS, SERVER_KEY_COUNT };
+static const KeySet KEYS_TOP = { TOP_KEYS, TOP_KEY_COUNT };
+
+/*
+ * Reports a key the table does not accept. When a known key is a few edits away the message
+ * says so, so a typo is fixed without reading the docs.
+ */
+static ExecStatus unknown_key(Scope* sc, const TomlNode* node, const KeySet* keys) {
+    ByteSlice known[LANGCONF_SUGGEST_CANDIDATES_MAX];
+    uint32_t n = keys->count < LANGCONF_SUGGEST_CANDIDATES_MAX ? keys->count
+                                                               : LANGCONF_SUGGEST_CANDIDATES_MAX;
+    for (uint32_t i = 0; i < n; i += 1U) {
+        known[i] = cstr(keys->names[i]);
+    }
+    MsgBuf msg = { 0 };
+    msgbuf_append(&msg, cstr("unknown key"));
+    ByteSlice hint = slice_empty();
+    if (langconf_suggest(key_of(sc->load, node), known, n, &hint)) {
+        msgbuf_append(&msg, cstr("; did you mean "));
+        msgbuf_append(&msg, hint);
+        msgbuf_append(&msg, cstr("?"));
+    }
+    return report(
+        sc, node->line, node->col, key_of(sc->load, node), slice_from_parts(msg.data, msg.len)
+    );
 }
 
 static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
@@ -269,7 +324,7 @@ static ExecStatus read_indent(Scope* sc, const TomlNode* node, Pending* out) {
         } else if (is(sc->load, item, "unit")) {
             st = read_string(sc, item, &unit, LANGCONF_UNIT_MAX, false);
         } else {
-            st = unknown_key(sc, item);
+            st = unknown_key(sc, item, &KEYS_INDENT);
         }
         sc->prefix = saved;
     }
@@ -324,7 +379,7 @@ static ExecStatus read_formatter(Scope* sc, const TomlNode* node, Pending* out) 
         } else if (is(sc->load, item, "args")) {
             st = read_list(sc, item, out->args, &out->n_args, LANGCONF_COMMAND_MAX, false);
         } else {
-            st = unknown_key(sc, item);
+            st = unknown_key(sc, item, &KEYS_FORMATTER);
         }
         sc->prefix = saved;
     }
@@ -412,7 +467,7 @@ static ExecStatus read_language(
             st = read_bool(&sc, item, &out->prefer_formatter);
             out->has_prefer = true;
         } else {
-            st = unknown_key(&sc, item);
+            st = unknown_key(&sc, item, &KEYS_LANGUAGE);
         }
     }
     for (uint32_t i = 0; st == STATUS_OK && i < out->n_servers; i += 1U) {
@@ -450,7 +505,7 @@ static ExecStatus read_server(Load* load, const TomlNode* node, Scope* sc, LangS
                 st = expect(sc, item, "a table");
             }
         } else {
-            st = unknown_key(sc, item);
+            st = unknown_key(sc, item, &KEYS_SERVER);
         }
     }
     if (st == STATUS_OK && !sc->bad && command.len == 0) {
@@ -686,7 +741,7 @@ static ExecStatus load_document(Load* load) {
          at = node_of(load, at)->next) {
         const TomlNode* item = node_of(load, at);
         if (!is(load, item, "language") && !is(load, item, "language_server")) {
-            st = unknown_key(&top, item);
+            st = unknown_key(&top, item, &KEYS_TOP);
         }
     }
     return st;

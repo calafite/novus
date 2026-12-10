@@ -299,6 +299,65 @@ bool langconf_indent_make(LangIndent* out, uint32_t tab_width, ByteSlice unit) {
     return true;
 }
 
+uint32_t langconf_edit_distance(ByteSlice a, ByteSlice b, uint32_t limit) {
+    uint32_t over = limit + 1U;
+    if (a.len > LANGCONF_SUGGEST_LEN_MAX || b.len > LANGCONF_SUGGEST_LEN_MAX) {
+        return over;
+    }
+    uint32_t la = u32_from_u64(a.len);
+    uint32_t lb = u32_from_u64(b.len);
+    if ((la > lb ? la - lb : lb - la) > limit) {
+        return over;
+    }
+    uint32_t prev[LANGCONF_SUGGEST_LEN_MAX + 1U];
+    uint32_t cur[LANGCONF_SUGGEST_LEN_MAX + 1U];
+    for (uint32_t j = 0; j <= lb; j += 1U) {
+        prev[j] = j;
+    }
+    for (uint32_t i = 1; i <= la; i += 1U) {
+        cur[0] = i;
+        uint32_t best = cur[0];
+        for (uint32_t j = 1; j <= lb; j += 1U) {
+            uint32_t cost = a.ptr[i - 1U] == b.ptr[j - 1U] ? 0U : 1U;
+            uint32_t sub = prev[j - 1U] + cost;
+            uint32_t del = prev[j] + 1U;
+            uint32_t ins = cur[j - 1U] + 1U;
+            uint32_t low = sub < del ? sub : del;
+            cur[j] = low < ins ? low : ins;
+            best = cur[j] < best ? cur[j] : best;
+        }
+        if (best > limit) {
+            return over;
+        }
+        for (uint32_t j = 0; j <= lb; j += 1U) {
+            prev[j] = cur[j];
+        }
+    }
+    return prev[lb] < over ? prev[lb] : over;
+}
+
+bool langconf_suggest(ByteSlice key, const ByteSlice* known, uint32_t count, ByteSlice* out) {
+    assert(out != nullptr);
+    assert(count == 0 || known != nullptr);
+    uint32_t seen =
+        count < LANGCONF_SUGGEST_CANDIDATES_MAX ? count : LANGCONF_SUGGEST_CANDIDATES_MAX;
+    uint32_t best = LANGCONF_SUGGEST_DISTANCE_MAX + 1U;
+    bool found = false;
+    for (uint32_t i = 0; i < seen; i += 1U) {
+        uint32_t limit = best - 1U;
+        uint32_t dist = langconf_edit_distance(key, known[i], limit);
+        if (dist == 0) {
+            return false;
+        }
+        if (dist <= limit) {
+            best = dist;
+            *out = known[i];
+            found = true;
+        }
+    }
+    return found;
+}
+
 bool langconf_pairs_add(LangPairs* pairs, uint8_t open, uint8_t close) {
     bool graphic = open > ' ' && open < 0x7FU && close > ' ' && close < 0x7FU;
     if (!graphic || pairs->count >= LANGCONF_PAIRS_MAX) {

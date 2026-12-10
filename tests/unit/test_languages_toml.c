@@ -414,6 +414,78 @@ static void test_warning_has_severity_and_glyph(void) {
     t_destroy(&t);
 }
 
+static void test_edit_distance_is_bounded(void) {
+    ByteSlice abc = slice_from_cstr("abc");
+    TEST_ASSERT(langconf_edit_distance(abc, abc, 2U) == 0U);
+    TEST_ASSERT(langconf_edit_distance(abc, slice_from_cstr("abd"), 2U) == 1U);
+    TEST_ASSERT(langconf_edit_distance(abc, slice_from_cstr("ab"), 2U) == 1U);
+    TEST_ASSERT(langconf_edit_distance(abc, slice_from_cstr("xbcz"), 2U) == 2U);
+    TEST_ASSERT(langconf_edit_distance(abc, slice_from_cstr("xyz"), 2U) == 3U);
+    TEST_ASSERT(langconf_edit_distance(slice_empty(), abc, 3U) == 3U);
+    TEST_ASSERT(langconf_edit_distance(abc, slice_from_cstr("abcdef"), 2U) == 3U);
+    char long_text[64];
+    memset(long_text, 'a', sizeof(long_text));
+    ByteSlice big = slice_from_parts((const uint8_t*)long_text, sizeof(long_text));
+    TEST_ASSERT(langconf_edit_distance(big, big, 2U) == 3U);
+}
+
+static void test_suggest_picks_closest_and_is_capped(void) {
+    ByteSlice known[] = { slice_from_cstr("indent"), slice_from_cstr("indents"),
+                          slice_from_cstr("comment") };
+    ByteSlice hint = slice_empty();
+    TEST_ASSERT(langconf_suggest(slice_from_cstr("indnt"), known, 3U, &hint));
+    TEST_ASSERT(slice_is(hint, "indent"));
+    TEST_ASSERT(langconf_suggest(slice_from_cstr("indentss"), known, 3U, &hint));
+    TEST_ASSERT(slice_is(hint, "indents"));
+    TEST_ASSERT(!langconf_suggest(slice_from_cstr("zzzzzz"), known, 3U, &hint));
+    TEST_ASSERT(!langconf_suggest(slice_from_cstr("indent"), known, 3U, &hint));
+
+    ByteSlice many[LANGCONF_SUGGEST_CANDIDATES_MAX + 1U];
+    for (uint32_t i = 0; i < LANGCONF_SUGGEST_CANDIDATES_MAX; i += 1U) {
+        many[i] = slice_from_cstr("qqqqqqqq");
+    }
+    many[LANGCONF_SUGGEST_CANDIDATES_MAX] = slice_from_cstr("indent");
+    TEST_ASSERT(!langconf_suggest(
+        slice_from_cstr("indnt"), many, LANGCONF_SUGGEST_CANDIDATES_MAX + 1U, &hint
+    ));
+}
+
+static void test_unknown_key_suggests_known_key(void) {
+    T t;
+    t_init(
+        &t,
+        "[[language]]\n"
+        "name = \"typo\"\n"
+        "indnt = 1\n"
+        "[[language]]\n"
+        "name = \"nest\"\n"
+        "indent = { tab_widht = 2 }\n"
+        "[languag_server.x]\n"
+        "command = \"c\"\n",
+        ""
+    );
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(langconf_issue_count(conf) == 3U);
+    TEST_ASSERT(slice_is(langconf_issue_at(conf, 0U).message, "unknown key; did you mean indent?"));
+    TEST_ASSERT(
+        slice_is(langconf_issue_at(conf, 1U).message, "unknown key; did you mean tab_width?")
+    );
+    TEST_ASSERT(
+        slice_is(langconf_issue_at(conf, 2U).message, "unknown key; did you mean language_server?")
+    );
+    TEST_ASSERT(errors_have(&t, "language.typo.indnt: unknown key; did you mean indent?"));
+    t_destroy(&t);
+}
+
+static void test_unknown_key_far_from_all_has_no_hint(void) {
+    T t;
+    t_init(&t, "[[language]]\nname = \"far\"\nunrelated_setting = 2\n", "");
+    LangConf* conf = &t.fx.ws.langconf;
+    TEST_ASSERT(langconf_issue_count(conf) == 1U);
+    TEST_ASSERT(slice_is(langconf_issue_at(conf, 0U).message, "unknown key"));
+    t_destroy(&t);
+}
+
 static void test_syntax_error_has_line(void) {
     T t;
     t_init(&t, "[[language]]\nname = \"a\"\nextensions = [\n", "");
@@ -1014,6 +1086,10 @@ static const TestCase CASES[] = {
     { "schema_parses", test_schema_parses },
     { "errors_skip_entry_and_report_lines", test_errors_skip_entry_and_report_lines },
     { "syntax_error_has_line", test_syntax_error_has_line },
+    { "edit_distance_is_bounded", test_edit_distance_is_bounded },
+    { "suggest_picks_closest_and_is_capped", test_suggest_picks_closest_and_is_capped },
+    { "unknown_key_suggests_known_key", test_unknown_key_suggests_known_key },
+    { "unknown_key_far_has_no_hint", test_unknown_key_far_from_all_has_no_hint },
     { "issue_fields_and_column_jump", test_issue_fields_and_column_jump },
     { "rc_issue_has_no_column", test_rc_issue_has_no_column },
     { "warning_has_severity_and_glyph", test_warning_has_severity_and_glyph },

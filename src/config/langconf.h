@@ -17,6 +17,9 @@ constexpr uint32_t LANGCONF_TAB_WIDTH_MAX = 32;
 constexpr uint32_t LANGCONF_LIST_MAX = 32;
 constexpr uint32_t LANGCONF_COMMAND_MAX = 4096;
 constexpr uint32_t LANGCONF_PAIRS_MAX = 16;
+constexpr uint32_t LANGCONF_SUGGEST_DISTANCE_MAX = 2;
+constexpr uint32_t LANGCONF_SUGGEST_CANDIDATES_MAX = 32;
+constexpr uint32_t LANGCONF_SUGGEST_LEN_MAX = 32;
 
 /*
  * The indentation a language asks for. unit is the text of one indent level; expandtab says
@@ -182,6 +185,20 @@ ConfigIssue langconf_issue_at(const LangConf* conf, uint32_t index);
 
 /* The stored issues rendered one text line each. */
 ByteSlice langconf_errors(const LangConf* conf);
+
+/*
+ * The edit distance between a and b when it is at most limit, else limit + 1. Insertions,
+ * deletions and substitutions cost 1. It is iterative over two rows and bounded: texts longer
+ * than LANGCONF_SUGGEST_LEN_MAX are never within the limit.
+ */
+uint32_t langconf_edit_distance(ByteSlice a, ByteSlice b, uint32_t limit);
+
+/*
+ * Picks the known name closest to key, at most LANGCONF_SUGGEST_DISTANCE_MAX edits away, looking
+ * at no more than LANGCONF_SUGGEST_CANDIDATES_MAX names. The first of equally close names wins.
+ * Returns false, leaving out untouched, when nothing is close enough or key is an exact match.
+ */
+bool langconf_suggest(ByteSlice key, const ByteSlice* known, uint32_t count, ByteSlice* out);
 
 /* Appends a pair; false when it is not two ASCII graphic bytes or the list is full. */
 bool langconf_pairs_add(LangPairs* pairs, uint8_t open, uint8_t close);
