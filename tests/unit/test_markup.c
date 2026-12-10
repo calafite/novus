@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-10
+ * modified: 2026-12-10
+ */
+
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -34,7 +40,7 @@ static bool all_style(const MarkupDoc* doc, uint32_t index, uint8_t style) {
     return true;
 }
 
-/* True when the bytes of want inside line index carry exactly style. */
+/* true when the bytes of want inside line index carry exactly style. */
 static bool span_style(const MarkupDoc* doc, uint32_t index, const char* want, uint8_t style) {
     const MarkupLine* line = &doc->lines[index];
     uint64_t n = strlen(want);
