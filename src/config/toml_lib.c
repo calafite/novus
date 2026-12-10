@@ -69,10 +69,15 @@ static void set_library_error(TomlError* err, const char* message) {
     set_error(err, TOML_ERR_SYNTAX, line, text);
 }
 
+/* the 1-based source line of a parsed value, or 0 when the library did not record one. */
 static uint32_t line_of(const toml_datum_t* datum) {
     return datum->lineno > 0 ? (uint32_t)datum->lineno : 0U;
 }
 
+/*
+ * the 1-based byte column of a parsed value, or 0 when the library did not record one. the
+ * column is where the value starts, not the key.
+ */
 static uint32_t col_of(const toml_datum_t* datum) {
     return datum->colno > 0 ? (uint32_t)datum->colno : 0U;
 }
