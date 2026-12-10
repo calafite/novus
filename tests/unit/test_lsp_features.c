@@ -14,6 +14,7 @@
 #include "lsp/diag.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"
+#include "lsp/markup.h"
 #include "lsp/overlay.h"
 #include "lsp/ui.h"
 #include "selection/selection.h"
@@ -316,6 +317,74 @@ static void hover_case(const char* enc) {
     resp(&t, "textDocument_hover", "null");
     keys(&t.fx, " k");
     WAIT_UNTIL(&t, message_has(&t, "no hover"));
+    t_destroy(&t);
+}
+
+static ByteSlice hover_text(const T* t) {
+    return slice_from_parts(t->fx.ws.lspui.hover.text.data, t->fx.ws.lspui.hover.text.len);
+}
+
+static void hover_show(T* t, const char* json) {
+    resp(t, "textDocument_hover", json);
+    keys(&t->fx, " k");
+    WAIT_UNTIL(t, t->fx.ws.lspui.hover.open);
+    TEST_ASSERT(t->fx.ws.lspui.hover.styles.len == t->fx.ws.lspui.hover.text.len);
+}
+
+static void test_hover_markdown(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", TEXT);
+    hover_show(
+        &t, "{\"contents\":{\"kind\":\"markdown\",\"value\":\"# Title\\n\\nSome **bold** and "
+            "`code` "
+            "words.\\n\\n- one\\n- two\"}}"
+    );
+    const uint8_t* styles = t.fx.ws.lspui.hover.styles.data;
+    TEST_ASSERT(slice_eq(
+        hover_text(&t),
+        slice_from_cstr("Title\n\nSome bold and code words.\n\n\xe2\x80\xa2 one\n\xe2\x80\xa2 two")
+    ));
+    TEST_ASSERT(styles[0] == MARKUP_HEADING && styles[4] == MARKUP_HEADING);
+    TEST_ASSERT(styles[7] == 0 && styles[12] == MARKUP_BOLD && styles[15] == MARKUP_BOLD);
+    TEST_ASSERT(styles[16] == 0 && styles[21] == MARKUP_CODE && styles[24] == MARKUP_CODE);
+    keys(&t.fx, "<Esc>");
+    TEST_ASSERT(!t.fx.ws.lspui.hover.open && t.fx.ws.lspui.hover.styles.len == 0);
+
+    hover_show(
+        &t, "{\"contents\":[{\"language\":\"c\",\"value\":\"int f(void)\"},\"plain **x**\"]}"
+    );
+    styles = t.fx.ws.lspui.hover.styles.data;
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("int f(void)\n\nplain x")));
+    TEST_ASSERT(styles[0] == MARKUP_CODE && styles[10] == MARKUP_CODE);
+    TEST_ASSERT(styles[19] == MARKUP_BOLD);
+    keys(&t.fx, "<Esc>");
+
+    hover_show(&t, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"*lit* `raw`\"}}");
+    styles = t.fx.ws.lspui.hover.styles.data;
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("*lit* `raw`")));
+    TEST_ASSERT(styles[0] == 0);
+    keys(&t.fx, "<Esc>");
+
+    t_destroy(&t);
+}
+
+static void test_hover_wrap(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", TEXT);
+    hover_show(
+        &t,
+        "{\"contents\":{\"kind\":\"markdown\",\"value\":\"alpha beta gamma delta epsilon zeta eta "
+        "theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega\"}}"
+    );
+    ByteSlice text = hover_text(&t);
+    uint64_t line_len = 0;
+    uint64_t lines = 1;
+    for (uint64_t i = 0; i < text.len; i += 1U) {
+        line_len = text.ptr[i] == '\n' ? 0U : line_len + 1U;
+        lines += text.ptr[i] == '\n' ? 1U : 0U;
+        TEST_ASSERT(line_len <= LSP_HOVER_WRAP_COLS);
+    }
+    TEST_ASSERT(lines == 2U);
     t_destroy(&t);
 }
 
@@ -988,6 +1057,8 @@ static void test_semantic_tokens_refresh_request(void) {
 
 static const TestCase CASES[] = {
     { "hover", test_hover },
+    { "hover_markdown", test_hover_markdown },
+    { "hover_wrap", test_hover_wrap },
     { "definition_and_jumps", test_definition_and_jumps },
     { "references_and_cross_file", test_references_and_cross_file },
     { "completion_multi_cursor", test_completion_multi_cursor },
