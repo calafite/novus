@@ -58,7 +58,7 @@ static bool is_plain(const KeyChord* chord, KeyCode code) {
 
 static bool is_ctrl(const KeyChord* chord, uint32_t letter) {
     return chord->code == KEY_CODEPOINT && chord->mods == KEY_MOD_CTRL
-        && chord->codepoint == letter;
+           && chord->codepoint == letter;
 }
 
 static bool hover_key(Workspace* ws, const KeyChord* chord) {
@@ -348,8 +348,9 @@ static ExecStatus draw_rows(
             st = hit_map_push(box->hits, cells, box->hit_kind, box->scroll + r);
         }
         if (st == STATUS_OK) {
-            st = put_icon(&row_pen, row, u16_from_u32((uint32_t)box->left + 1U), rows[r].icon,
-                          box->nerd);
+            st = put_icon(
+                &row_pen, row, u16_from_u32((uint32_t)box->left + 1U), rows[r].icon, box->nerd
+            );
         }
         uint32_t used = 0;
         if (st == STATUS_OK) {
@@ -524,8 +525,8 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
     }
     PopupBox box = {
         .top = u16_from_u32(prompt_row - count),
-        .left = place_col(grid, u16_from_u32(min_u32(1U + ws->prompt.cand_token, UINT16_MAX)),
-                          width),
+        .left =
+            place_col(grid, u16_from_u32(min_u32(1U + ws->prompt.cand_token, UINT16_MAX)), width),
         .width = width,
         .total = total,
         .scroll = scroll,
@@ -747,7 +748,8 @@ static ExecStatus collect_prefix_entries(
         if (dup != UINT32_MAX) {
             WhichKeyEntry* existing = &entries[dup];
             bool same_cp = !existing->combined && existing->chord.code == KEY_CODEPOINT
-                && b.chord.code == KEY_CODEPOINT && existing->chord.codepoint == b.chord.codepoint;
+                           && b.chord.code == KEY_CODEPOINT
+                           && existing->chord.codepoint == b.chord.codepoint;
             if (same_cp && existing->chord.mods == 0 && b.chord.mods == KEY_MOD_CTRL) {
                 st = format_chord_pair(existing->chord, scratch, &existing->key);
                 existing->combined = true;
@@ -885,8 +887,8 @@ static ExecStatus draw_box_hline(
     }
     if (st == STATUS_OK) {
         st = cell_grid_put(
-            grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), slice_from_cstr(right), 1,
-            fg, bg, 0
+            grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), slice_from_cstr(right), 1, fg,
+            bg, 0
         );
     }
     return st;
@@ -1006,8 +1008,7 @@ static ExecStatus render_which_key_box(
             }
             uint16_t cx = u16_from_u32((uint32_t)box_x + 2U + c * (col_w + 2U));
             (void)put_text_ellipsis(
-                pen, row, cx, min_u32(max_key, col_w), entries[idx].key, key_fg, CELL_ATTR_BOLD,
-                &st
+                pen, row, cx, min_u32(max_key, col_w), entries[idx].key, key_fg, CELL_ATTR_BOLD, &st
             );
             uint32_t desc_off = max_key + 2U;
             if (st == STATUS_OK && col_w > desc_off) {
@@ -1027,8 +1028,8 @@ static ExecStatus render_which_key_box(
 
     if (st == STATUS_OK) {
         st = draw_box_hline(
-            pen->grid, u16_from_u32((uint32_t)box_y + box_h - 1U), box_x, box_w,
-            "\xE2\x94\x94", "\xE2\x94\x98", border_fg, pen->bg
+            pen->grid, u16_from_u32((uint32_t)box_y + box_h - 1U), box_x, box_w, "\xE2\x94\x94",
+            "\xE2\x94\x98", border_fg, pen->bg
         );
     }
     return st;
