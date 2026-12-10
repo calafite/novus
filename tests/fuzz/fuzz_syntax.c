@@ -221,6 +221,36 @@ static const char* const TOML_SNIPPETS[] = {
     ".",
 };
 
+static const char* const GENERIC_SNIPPETS[] = {
+    "\n",          "\n",
+    "\n",          "\n\n",
+    " ",           "    ",
+    "\t",          "\r",
+    "\xC3\xA9",    "\xE5\xA4\x89",
+    "\xFF\x80",    "x = 1",
+    "name: value", "- item",
+    "key: |",      "key: >-",
+    "&a *a !!str", "---",
+    "# c",         "// c",
+    "-- c",        "/*",
+    "*/",          "/* /*",
+    "\"\"\"",      "'''",
+    "\"",          "'",
+    "`",           "\\",
+    "r#\"",        "\"#",
+    "[[",          "]]",
+    "[==[",        "]==]",
+    "--[[",        "#[derive(X)]",
+    "@decor",      "$(VAR)",
+    "$@",          "all: dep",
+    "A := b",      "\tcmd",
+    "'a'",         "'\\n'",
+    "0x1F",        "1_000.5e-3",
+    "fn f() {}",   "def f():",
+    "select 1;",   ".",
+    ",",           ":",
+};
+
 typedef struct {
     LexerKind kind;
     const char* const* items;
@@ -239,6 +269,9 @@ constexpr uint32_t JSON_SNIPPET_COUNT =
 constexpr uint32_t TOML_SNIPPET_COUNT =
     (uint32_t)(sizeof(TOML_SNIPPETS) / sizeof(TOML_SNIPPETS[0]));
 
+constexpr uint32_t GENERIC_SNIPPET_COUNT =
+    (uint32_t)(sizeof(GENERIC_SNIPPETS) / sizeof(GENERIC_SNIPPETS[0]));
+
 static const FuzzTarget TARGETS[] = {
     { LEXER_C, C_SNIPPETS, C_SNIPPET_COUNT },
     { LEXER_SHELL, SHELL_SNIPPETS, SHELL_SNIPPET_COUNT },
@@ -246,6 +279,15 @@ static const FuzzTarget TARGETS[] = {
     { LEXER_DIFF, DIFF_SNIPPETS, DIFF_SNIPPET_COUNT },
     { LEXER_JSON, JSON_SNIPPETS, JSON_SNIPPET_COUNT },
     { LEXER_TOML, TOML_SNIPPETS, TOML_SNIPPET_COUNT },
+    { LEXER_PYTHON, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_RUST, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_GO, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_JAVASCRIPT, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_TYPESCRIPT, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_YAML, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_LUA, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_MAKEFILE, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_SQL, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
 };
 
 constexpr uint32_t TARGET_COUNT = (uint32_t)(sizeof(TARGETS) / sizeof(TARGETS[0]));
