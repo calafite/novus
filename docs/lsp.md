@@ -53,6 +53,17 @@ Start with `:lsp-info` whenever something does not work.
 
 Edits from a server (rename, code actions, formatting) apply as one undo step.
 
+## Hover formatting
+
+Hover text is rendered from the server's markdown instead of being flattened to plain text. The popup shows:
+
+- fenced code blocks (the language tag is not used for highlighting), drawn in the accent colour and broken hard at the popup width;
+- `inline code` in the accent colour, `**bold**` and `*italic*`;
+- `#` headings in bold and underlined;
+- `-`, `*` and `+` bullet lists (shown as `•`) and numbered lists, with wrapped lines aligned under the text.
+
+Prose is wrapped at 78 columns. Other markdown (links, tables, block quotes, HTML) is shown as written, and unbalanced markers stay literal. Legacy `MarkedString` entries and `plaintext` content are accepted too; plain text is not interpreted. Wrapping keeps grapheme clusters whole and counts wide characters as two columns. Fences follow CommonMark: a backtick fence cannot have a backtick in its info string, and a closing fence may have up to three spaces of indent and trailing blanks. Tabs are shown as spaces. Output is capped at 400 lines and 16 KiB, separators included; when anything is cut the hover ends with a `[truncated]` line. The popup still scrolls 12 rows at a time. Completion and signature documentation are not formatted yet.
+
 ## Diagnostics display
 
 Errors, warnings, information and hints get their own colours (`diag_error`, `diag_warning`, `diag_info`, `diag_hint`, see [Appearance](appearance.md#palette-slots)) and a mark in the gutter. The status line shows the number of problems in the buffer.

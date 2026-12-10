@@ -107,6 +107,7 @@ if yy_dep.found()
         'src/lsp/json.c',
         'src/lsp/server.c',
         'src/lsp/host.c',
+        'src/lsp/markup.c',
         'src/lsp/feature.c',
         'src/lsp/feature_nav.c',
         'src/lsp/feature_complete.c',
@@ -558,6 +559,15 @@ if yy_dep.found()
         dependencies: [yy_dep, dl_dep],
     )
     test('lsp_proto', test_lsp_proto)
+
+    test_markup = executable(
+        'test_markup',
+        ['tests/unit/test_markup.c'],
+        link_with: novus_core,
+        include_directories: inc_src,
+        dependencies: [dl_dep],
+    )
+    test('markup', test_markup)
 
     fake_lsp = executable(
         'fake_lsp',

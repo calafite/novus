@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-10
+ */
+
 #pragma once
 
 #include "core/mem.h"
@@ -8,6 +14,8 @@
 #include <stdint.h>
 
 constexpr uint32_t LSP_HOVER_MAX_BYTES = 16384;
+constexpr uint32_t LSP_HOVER_MAX_LINES = 400;
+constexpr uint32_t LSP_HOVER_WRAP_COLS = 78;
 constexpr uint32_t LSP_SIGNATURE_MAX_BYTES = 512;
 constexpr uint32_t LSP_NAV_MAX_TARGETS = 1000;
 constexpr uint32_t LSP_EDITS_MAX = 100000;
@@ -26,8 +34,10 @@ typedef struct {
 
 typedef struct {
     HeapBuf text;
+    HeapBuf styles;
     uint32_t scroll;
     bool open;
+    bool truncated;
 } LspHover;
 
 typedef struct {
@@ -37,7 +47,7 @@ typedef struct {
     bool open;
 } LspSignature;
 
-/* The code actions of the last request, each kept as serialized JSON. */
+/* the code actions of the last request, each kept as serialized JSON. */
 typedef struct {
     HeapBuf json;
     HeapBuf spans;
@@ -75,4 +85,3 @@ void lsp_ui_close_hover(LspUi* ui);
 void lsp_ui_close_signature(LspUi* ui);
 void lsp_ui_close_all(LspUi* ui);
 bool lsp_ui_any_open(const LspUi* ui);
-

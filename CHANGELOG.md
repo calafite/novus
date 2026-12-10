@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional tree-sitter highlighting from user-supplied grammars (`-Dtreesitter`).
 - Language server client (`-Dlsp`): diagnostics, hover, navigation, completion, signature help,
   formatting, rename, code actions and inlay hints.
+- Hover popup renders the server's markdown: fenced code, inline code, headings, bold, italic and
+  lists, wrapped to the popup width.
+- Hover text ends with a `[truncated]` line when it is cut at the size limit.
 - `languages.toml` configuration for languages, servers, formatters and indentation
   (`-Dlanguages_toml`), with reload without restarting.
 
