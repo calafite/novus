@@ -101,7 +101,7 @@ bool lfeat_context(Workspace* ws, uint32_t caps, const char* what, LfCtx* out) {
 
 bool lfeat_read_pos(yyjson_val* pos, LspPos* out) {
     return yyjson_is_obj(pos) && lsp_json_u32(lsp_json_get(pos, "line"), &out->line)
-        && lsp_json_u32(lsp_json_get(pos, "character"), &out->character);
+           && lsp_json_u32(lsp_json_get(pos, "character"), &out->character);
 }
 
 bool lfeat_read_range(yyjson_val* range, LfRange* out) {
@@ -110,7 +110,7 @@ bool lfeat_read_range(yyjson_val* range, LfRange* out) {
         return false;
     }
     return out->start.line < out->end.line
-        || (out->start.line == out->end.line && out->start.character <= out->end.character);
+           || (out->start.line == out->end.line && out->start.character <= out->end.character);
 }
 
 bool lfeat_add_position(
@@ -126,7 +126,7 @@ bool lfeat_add_position(
     }
     yyjson_mut_val* p = yyjson_mut_obj_add_obj(req->json.doc, obj, key);
     return p != nullptr && yyjson_mut_obj_add_uint(req->json.doc, p, "line", pos.line)
-        && yyjson_mut_obj_add_uint(req->json.doc, p, "character", pos.character);
+           && yyjson_mut_obj_add_uint(req->json.doc, p, "character", pos.character);
 }
 
 [[nodiscard]] bool lfeat_begin(
@@ -138,9 +138,8 @@ bool lfeat_add_position(
     LspRequest* req,
     yyjson_mut_val** out_params
 ) {
-    ExecStatus st = lsp_request_begin(
-        ws, ctx->buffer, kind, slice_from_cstr(method), aux, req, out_params
-    );
+    ExecStatus st =
+        lsp_request_begin(ws, ctx->buffer, kind, slice_from_cstr(method), aux, req, out_params);
     if (st != STATUS_OK) {
         ws_set_message(
             ws, st == STATUS_ERR_BUSY ? "language server has too many pending requests"
@@ -152,8 +151,7 @@ bool lfeat_add_position(
     if (td == nullptr
         || lsp_json_obj_add_str(
                &req->json, td, "uri", slice_from_parts(ctx->doc->uri.data, ctx->doc->uri.len)
-           )
-            != STATUS_OK) {
+           ) != STATUS_OK) {
         lsp_request_abort(ws, req);
         ws_set_message(ws, "out of memory");
         return false;
@@ -201,8 +199,7 @@ bool lfeat_answer_in_place(const Workspace* ws, const LspPending* pending) {
         return false;
     }
     const View* view = ws_focused_view_const(ws);
-    return view->buffer.raw == pending->buffer
-        && sel_set_primary(&view->sel).head == pending->aux;
+    return view->buffer.raw == pending->buffer && sel_set_primary(&view->sel).head == pending->aux;
 }
 
 bool lfeat_focus_is(const Workspace* ws, uint32_t buffer) {
@@ -232,8 +229,9 @@ static bool dispatch_response(
     yyjson_val* error = lsp_json_get(root, "error");
     if (error != nullptr) {
         bool quiet = pending->kind == LSP_REQ_COMPLETION || pending->kind == LSP_REQ_SIGNATURE
-            || pending->kind == LSP_REQ_INLAY_HINT || pending->kind == LSP_REQ_DOCUMENT_SYMBOL
-            || pending->kind == LSP_REQ_SEMANTIC_TOKENS;
+                     || pending->kind == LSP_REQ_INLAY_HINT
+                     || pending->kind == LSP_REQ_DOCUMENT_SYMBOL
+                     || pending->kind == LSP_REQ_SEMANTIC_TOKENS;
         if (!quiet) {
             lfeat_report_error(ws, srv_idx, error);
         }
@@ -300,8 +298,8 @@ void lfeat_on_response(
 void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
     LspUi* ui = &ws->lspui;
     LspInflight* slots[] = {
-        &ui->hover_req, &ui->nav_req, &ui->comp_req, &ui->sig_req, &ui->hint_req, &ui->sym_req,
-        &ui->sem_req,
+        &ui->hover_req, &ui->nav_req, &ui->comp_req, &ui->sig_req,
+        &ui->hint_req,  &ui->sym_req, &ui->sem_req,
     };
     for (uint32_t i = 0; i < sizeof(slots) / sizeof(slots[0]); i += 1U) {
         BufferId buffer = { .raw = slots[i]->buffer };
@@ -385,7 +383,10 @@ static ExecStatus build_hover_text(yyjson_val* contents, HeapBuf* out) {
 }
 
 void lfeat_on_hover(
-    Workspace* ws, uint32_t srv_idx, const LspPending* pending, yyjson_val* result
+    Workspace* ws,
+    uint32_t srv_idx,
+    const LspPending* pending,
+    yyjson_val* result
 ) {
     if (!lfeat_answer_in_place(ws, pending)) {
         return;
