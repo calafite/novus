@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-10
+ */
+
 #include "lsp/feature.h"
 
 #include "config/config.h"
@@ -319,7 +325,7 @@ void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
     }
 }
 
-/* Appends bytes and their style bytes to the hover. text and styles must have len bytes. */
+/* appends bytes and their style bytes to the hover. text and styles must have len bytes. */
 static ExecStatus hover_push(
     LspHover* hover,
     const uint8_t* text,
@@ -334,7 +340,7 @@ static ExecStatus hover_push(
 }
 
 /*
- * Appends the lines of doc to the hover, joined by newlines. Content that follows earlier
+ * appends the lines of doc to the hover, joined by newlines. content that follows earlier
  * content is set apart from it by one blank line.
  */
 static ExecStatus append_doc(LspHover* hover, const MarkupDoc* doc) {
@@ -353,7 +359,7 @@ static ExecStatus append_doc(LspHover* hover, const MarkupDoc* doc) {
     return st;
 }
 
-/* Renders one markdown or plain text value and appends it to the hover. */
+/* renders one markdown or plain text value and appends it to the hover. */
 static ExecStatus append_markup(Arena* arena, LspHover* hover, ByteSlice text, bool literal) {
     if (hover->text.len >= LSP_HOVER_MAX_BYTES) {
         return STATUS_OK;
@@ -374,7 +380,7 @@ static ExecStatus append_markup(Arena* arena, LspHover* hover, ByteSlice text, b
     return st;
 }
 
-/* Renders a legacy MarkedString code value by putting it in a fence that it cannot close. */
+/* renders a legacy MarkedString code value by putting it in a fence that it cannot close. */
 static ExecStatus append_code(Arena* arena, LspHover* hover, ByteSlice code) {
     static const uint8_t FENCE[] = "~~~~~~~~~~\n";
     constexpr uint64_t FENCE_LEN = sizeof(FENCE) - 1U;
@@ -409,7 +415,7 @@ static ExecStatus append_content(Arena* arena, LspHover* hover, yyjson_val* val)
     return append_markup(arena, hover, value, slice_eq(kind, slice_from_cstr("plaintext")));
 }
 
-/* Builds the styled hover lines from the contents field of a hover result. */
+/* builds the styled hover lines from the contents field of a hover result. */
 static ExecStatus build_hover(yyjson_val* contents, LspHover* hover) {
     Arena arena = { 0 };
     ExecStatus st = arena_init(&arena, HOVER_ARENA_BYTES);
