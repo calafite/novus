@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-17
+ * modified: 2026-12-10
+ */
 #include "editor/keymap.h"
 
 #include "core/mem.h"
@@ -170,15 +175,9 @@ typedef struct {
 } KeymapIdEntry;
 
 static const KeymapIdEntry KEYMAP_ID_TABLE[] = {
-    { "goto", KEYMAP_GOTO },
-    { "insert", KEYMAP_INSERT },
-    { "match", KEYMAP_MATCH },
-    { "next", KEYMAP_NEXT },
-    { "normal", KEYMAP_NORMAL },
-    { "prev", KEYMAP_PREV },
-    { "select", KEYMAP_SELECT },
-    { "space", KEYMAP_SPACE },
-    { "window", KEYMAP_WINDOW },
+    { "goto", KEYMAP_GOTO },     { "insert", KEYMAP_INSERT }, { "match", KEYMAP_MATCH },
+    { "next", KEYMAP_NEXT },     { "normal", KEYMAP_NORMAL }, { "prev", KEYMAP_PREV },
+    { "select", KEYMAP_SELECT }, { "space", KEYMAP_SPACE },   { "window", KEYMAP_WINDOW },
 };
 
 constexpr uint32_t KEYMAP_ID_COUNT =
@@ -202,7 +201,8 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "word_prev_start", ACT_WORD_PREV_START, "Select back to the start of the previous word" },
     { "long_word_next_start", ACT_LONG_WORD_NEXT_START, "Select to the start of the next WORD" },
     { "long_word_next_end", ACT_LONG_WORD_NEXT_END, "Select to the end of the next WORD" },
-    { "long_word_prev_start", ACT_LONG_WORD_PREV_START, "Select back to the start of the previous WORD" },
+    { "long_word_prev_start", ACT_LONG_WORD_PREV_START,
+      "Select back to the start of the previous WORD" },
     { "find_next", ACT_FIND_NEXT, "Select up to and including the next typed character" },
     { "till_next", ACT_TILL_NEXT, "Select up to the next typed character" },
     { "find_prev", ACT_FIND_PREV, "Select back to and including the previous typed character" },
@@ -212,7 +212,8 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "goto_last_line", ACT_GOTO_LAST_LINE, "Go to the last line" },
     { "goto_line_start", ACT_GOTO_LINE_START, "Go to the start of the line" },
     { "goto_line_end", ACT_GOTO_LINE_END, "Go to the end of the line" },
-    { "goto_first_nonblank", ACT_GOTO_FIRST_NONBLANK, "Go to the first non-blank character of the line" },
+    { "goto_first_nonblank", ACT_GOTO_FIRST_NONBLANK,
+      "Go to the first non-blank character of the line" },
     { "visual_down", ACT_VISUAL_DOWN, "Move down by one visual row" },
     { "visual_up", ACT_VISUAL_UP, "Move up by one visual row" },
     { "select_all", ACT_SELECT_ALL, "Select the whole buffer" },
@@ -576,15 +577,15 @@ typedef struct {
 } KeyDisplay;
 
 static const KeyDisplay KEY_DISPLAY_TABLE[] = {
-    { KEY_ESC, "Esc" },       { KEY_ENTER, "Enter" },    { KEY_TAB, "Tab" },
-    { KEY_BACKSPACE, "BS" },  { KEY_DELETE, "Del" },     { KEY_INSERT, "Ins" },
-    { KEY_UP, "Up" },         { KEY_DOWN, "Down" },      { KEY_LEFT, "Left" },
-    { KEY_RIGHT, "Right" },   { KEY_HOME, "Home" },      { KEY_END, "End" },
-    { KEY_PAGE_UP, "PgUp" },  { KEY_PAGE_DOWN, "PgDn" }, { KEY_F1, "F1" },
-    { KEY_F2, "F2" },         { KEY_F3, "F3" },          { KEY_F4, "F4" },
-    { KEY_F5, "F5" },         { KEY_F6, "F6" },          { KEY_F7, "F7" },
-    { KEY_F8, "F8" },         { KEY_F9, "F9" },          { KEY_F10, "F10" },
-    { KEY_F11, "F11" },       { KEY_F12, "F12" },
+    { KEY_ESC, "Esc" },      { KEY_ENTER, "Enter" },    { KEY_TAB, "Tab" },
+    { KEY_BACKSPACE, "BS" }, { KEY_DELETE, "Del" },     { KEY_INSERT, "Ins" },
+    { KEY_UP, "Up" },        { KEY_DOWN, "Down" },      { KEY_LEFT, "Left" },
+    { KEY_RIGHT, "Right" },  { KEY_HOME, "Home" },      { KEY_END, "End" },
+    { KEY_PAGE_UP, "PgUp" }, { KEY_PAGE_DOWN, "PgDn" }, { KEY_F1, "F1" },
+    { KEY_F2, "F2" },        { KEY_F3, "F3" },          { KEY_F4, "F4" },
+    { KEY_F5, "F5" },        { KEY_F6, "F6" },          { KEY_F7, "F7" },
+    { KEY_F8, "F8" },        { KEY_F9, "F9" },          { KEY_F10, "F10" },
+    { KEY_F11, "F11" },      { KEY_F12, "F12" },
 };
 
 static uint32_t put_text(uint8_t* out, uint32_t cap, uint32_t len, ByteSlice text) {
@@ -749,12 +750,7 @@ static bool parse_one_chord(ByteSlice spec, uint64_t* pos, KeyChord* out) {
     return true;
 }
 
-bool keymap_parse_lhs(
-    KeymapId base_map,
-    ByteSlice spec,
-    KeymapId* out_map,
-    KeyChord* out_chord
-) {
+bool keymap_parse_lhs(KeymapId base_map, ByteSlice spec, KeymapId* out_map, KeyChord* out_chord) {
     assert(out_map != nullptr);
     assert(out_chord != nullptr);
     uint64_t pos = 0;
