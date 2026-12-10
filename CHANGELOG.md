@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Built-in checkpointed incremental lexers for C, shell, Markdown, diff, JSON and TOML, with
   shebang detection.
+- Table-driven generic lexer that highlights Python, Rust, Go, JavaScript, TypeScript, YAML,
+  Lua, Makefile and SQL out of the box, with multi-line comments and strings carried across
+  lines. An installed tree-sitter grammar and the dedicated lexers still take precedence.
 - Optional tree-sitter highlighting from user-supplied grammars (`-Dtreesitter`).
 - Language server client (`-Dlsp`): diagnostics, hover, navigation, completion, signature help,
   formatting, rename, code actions and inlay hints.

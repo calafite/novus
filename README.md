@@ -15,7 +15,7 @@ Highlights:
 
 * Selection-first editing with multiple selections, text objects, surround and register support.
 * Splits, tabs, a fuzzy file picker, a file tree, a command line with completion, and mouse support.
-* Highlighting for C, shell, Markdown, diff, JSON and TOML out of the box; `:grammar-install` for built-in catalog grammars (`css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, `yaml`) and custom tree-sitter grammars for the rest.
+* Highlighting for C, shell, Markdown, diff, JSON, TOML, Python, Rust, Go, JavaScript, TypeScript, YAML, Lua, Makefile and SQL out of the box; `:grammar-install` for built-in catalog grammars (`css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, `yaml`) and custom tree-sitter grammars for the rest.
 * Language servers: diagnostics, hover, go-to, completion, rename, code actions, formatting, inlay hints, semantic tokens.
 * Atomic saves, CRLF and BOM preservation, conflict detection.
 * A text configuration (`rc`, `languages.toml`) that reloads without restarting.

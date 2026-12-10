@@ -1,6 +1,6 @@
 # Languages
 
-Language support is data, not code. Novus ships six small built-in lexers; everything else (more precise highlighting, language servers, formatters, indentation, auto-pairs) is described in `languages.toml`, next to the [`rc` file](configuration.md#locations):
+Language support is data, not code. Novus ships small built-in lexers for fifteen languages; everything else (more precise highlighting, language servers, formatters, indentation, auto-pairs) is described in `languages.toml`, next to the [`rc` file](configuration.md#locations):
 
 ```text
 ~/.config/novus/languages.toml        (or $XDG_CONFIG_HOME/novus/languages.toml)
@@ -10,7 +10,7 @@ Contents: [Built-in languages](#built-in-languages) | [Schema](#schema) | [Limit
 
 ## Built-in languages
 
-These highlight without any configuration, using small incremental lexers:
+These highlight without any configuration, using small incremental lexers. The first six have a dedicated lexer; the rest share one table-driven generic lexer that covers keywords, builtins and constants, comments (including nested and multi-line ones), strings (including triple-quoted, raw and multi-line ones), numbers, and decorators or attributes:
 
 | Name | Detected by |
 |---|---|
@@ -20,9 +20,20 @@ These highlight without any configuration, using small incremental lexers:
 | `diff` | extensions `diff` `patch` |
 | `json` | extensions `json` `jsonc` |
 | `toml` | extension `toml` |
+| `python` | extensions `py` `pyi` `pyw`; name `SConstruct` `SConscript`; a `#!` line naming `python`, `python3`, `python3.12`, `pypy` |
+| `rust` | extension `rs` |
+| `go` | extension `go` |
+| `javascript` | extensions `js` `mjs` `cjs` `jsx`; a `#!` line naming `node`, `nodejs`, `deno` `bun` |
+| `typescript` | extensions `ts` `mts` `cts` `tsx`; a `#!` line naming `ts-node` `tsx` |
+| `yaml` | extensions `yaml` `yml` |
+| `lua` | extension `lua`; a `#!` line naming `lua`, `lua5.4`, `luajit` |
+| `makefile` | extensions `mk` `mak`; names `Makefile` `makefile` `GNUmakefile` |
+| `sql` | extension `sql` |
 | `plain` | everything else (no highlighting) |
 
-Unknown files are `plain`. Force one for the focused buffer with `:set syntax <name>`. Besides the names above, `:set syntax` accepts the aliases `bash`, `c++`, `cpp`, `jsonc`, `ksh`, `md`, `patch`, `sh` and `zsh`; `:set syntax auto` returns to detection and `:set syntax off` disables highlighting.
+Unknown files are `plain`. Force one for the focused buffer with `:set syntax <name>`. Besides the names above, `:set syntax` accepts the aliases `bash`, `c++`, `cpp`, `jsonc`, `js`, `ksh`, `make`, `md`, `patch`, `py`, `rs`, `sh`, `ts`, `yml` and `zsh`; `:set syntax auto` returns to detection and `:set syntax off` disables highlighting.
+
+The generic lexer is a stand-in, not a parser: it highlights line by line (a regular expression literal in JavaScript or a `${}` hole in a template string is not understood). It never competes with the better options: an installed tree-sitter grammar for the file wins over it, and the dedicated lexers (C, shell, Markdown, diff, JSON, TOML) are tried before it, by name, extension and `#!` line. A grammar installed with `:grammar-install` therefore replaces the generic highlighting of that language as soon as it loads.
 
 The built-in names are also language names for `languages.toml`: an entry named `c` attaches a language server, formatter or indentation to the built-in C lexer.
 
@@ -84,7 +95,7 @@ For a file name `path`, Novus tests, in order:
 1. **File name**: an exact match with a `filenames` entry.
 2. **Extension**: the text after the last dot of the file name (a name that only has a leading dot has no extension) against `extensions`.
 3. **Shebang**: if the first line starts with `#!`, the interpreter's base name (after `env` and its options) against `shebangs`.
-4. Otherwise the built-in lexer tables above, and finally `plain`.
+4. Otherwise the built-in lexer tables above (dedicated lexers first, then the generic ones), and finally `plain`.
 
 Two things are decided separately:
 
@@ -231,7 +242,7 @@ formatter = { command = "black", args = ["-q", "-"] }
 prefer_formatter = true
 ```
 
-Python has no built-in lexer, so without a `grammar` there is no highlighting; add `grammar` and `highlights` for colour. Replace pyright by `pylsp` (`command = "pylsp"`) or `ruff` (`command = "ruff"`, `args = ["server"]`) if you prefer. `black -q -` reads standard input and writes standard output, which is what a formatter must do; `ruff format -` and `autopep8 -` work the same way.
+Python is highlighted by the generic lexer until you add a `grammar` and `highlights`, which take over for more accurate colour. Replace pyright by `pylsp` (`command = "pylsp"`) or `ruff` (`command = "ruff"`, `args = ["server"]`) if you prefer. `black -q -` reads standard input and writes standard output, which is what a formatter must do; `ruff format -` and `autopep8 -` work the same way.
 
 ### Go with gopls
 
