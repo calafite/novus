@@ -47,6 +47,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - User documentation under `docs/` and a README.
 - `meson install` support for the binary, man page and documentation.
 - Continuous integration and release workflows, contribution guide and security policy.
+- clang-format configuration with gradual, changed-files-only adoption tooling and CI check.
+- clang-tidy configuration with a changed-files CI job, and a `commit-msg` hook enforcing
+  Conventional Commits.
+
+#### Recent additions
+
+- Command, search and filter prompts keep a history of recent entries, recalled with Up and Down.
+- Which-key popup listing the continuations of a pending key prefix, and a register preview.
+- `:messages` command to review past status messages.
+- LSP semantic token highlighting.
+- `:grammar-install` command and a built-in grammar catalog for tree-sitter onboarding.
+- `:config-errors` opens a location picker; Enter jumps to the offending file and line.
+- Quote-aware command-line completion, and `:map` completes action names.
+
+### Changed
+
+- Errors in the rc file are reported with line numbers, and loading continues past them.
+- The statusline prioritizes the file path and diagnostics when space is short.
+- The file picker respects `.gitignore`.
 
 ### Fixed
 
