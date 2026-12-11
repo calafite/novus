@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-17
+ * modified: 2026-12-10
+ */
 #include "syntax/lex_markdown.h"
 
 #include "core/mem.h"
@@ -6,6 +11,7 @@
 #include "syntax/lex.h"
 #include "syntax/lex_c.h"
 #include "syntax/lex_diff.h"
+#include "syntax/lex_generic.h"
 #include "syntax/lex_json.h"
 #include "syntax/lex_shell.h"
 #include "syntax/lex_toml.h"
@@ -58,7 +64,7 @@ static MdState decode_state(const StateTable* table, LineState in) {
         return st;
     }
     bool valid = (rec.ptr[2] == '`' || rec.ptr[2] == '~') && rec.ptr[3] >= MD_FENCE_MIN
-        && rec.ptr[4] <= LEXER_KIND_LAST && rec.ptr[4] != LEXER_MARKDOWN;
+                 && rec.ptr[4] <= LEXER_KIND_LAST && rec.ptr[4] != LEXER_MARKDOWN;
     if (!valid) {
         return st;
     }
@@ -111,6 +117,16 @@ static ExecStatus lex_embedded(
         return lex_json_line(table, in, line, out);
     case LEXER_TOML:
         return lex_toml_line(table, in, line, out);
+    case LEXER_PYTHON:
+    case LEXER_RUST:
+    case LEXER_GO:
+    case LEXER_JAVASCRIPT:
+    case LEXER_TYPESCRIPT:
+    case LEXER_YAML:
+    case LEXER_LUA:
+    case LEXER_MAKEFILE:
+    case LEXER_SQL:
+        return lex_generic_line(kind, table, in, line, out);
     }
     return STATUS_OK;
 }
@@ -381,7 +397,7 @@ static uint32_t lex_html_comment(MdCtx* cx, uint32_t start, uint32_t from) {
 
 static bool starts_html_comment(ByteSlice line, uint32_t n, uint32_t i) {
     return i + 3U < n && line.ptr[i + 1U] == '!' && line.ptr[i + 2U] == '-'
-        && line.ptr[i + 3U] == '-';
+           && line.ptr[i + 3U] == '-';
 }
 
 static void lex_inline(MdCtx* cx, uint32_t from, bool at_line_start) {

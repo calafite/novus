@@ -1,9 +1,15 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-15
+ * modified: 2026-12-10
+ */
 #include "syntax/lex.h"
 
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex_c.h"
 #include "syntax/lex_diff.h"
+#include "syntax/lex_generic.h"
 #include "syntax/lex_json.h"
 #include "syntax/lex_markdown.h"
 #include "syntax/lex_shell.h"
@@ -38,45 +44,58 @@ static const NameEntry EXTENSIONS[] = {
     { "sh", LEXER_SHELL },
     { "toml", LEXER_TOML },
     { "zsh", LEXER_SHELL },
+    { "cjs", LEXER_JAVASCRIPT },
+    { "cts", LEXER_TYPESCRIPT },
+    { "go", LEXER_GO },
+    { "js", LEXER_JAVASCRIPT },
+    { "jsx", LEXER_JAVASCRIPT },
+    { "lua", LEXER_LUA },
+    { "mak", LEXER_MAKEFILE },
+    { "mjs", LEXER_JAVASCRIPT },
+    { "mk", LEXER_MAKEFILE },
+    { "mts", LEXER_TYPESCRIPT },
+    { "py", LEXER_PYTHON },
+    { "pyi", LEXER_PYTHON },
+    { "pyw", LEXER_PYTHON },
+    { "rs", LEXER_RUST },
+    { "sql", LEXER_SQL },
+    { "ts", LEXER_TYPESCRIPT },
+    { "tsx", LEXER_TYPESCRIPT },
+    { "yaml", LEXER_YAML },
+    { "yml", LEXER_YAML },
 };
 
 constexpr uint32_t EXTENSION_COUNT = (uint32_t)(sizeof(EXTENSIONS) / sizeof(EXTENSIONS[0]));
 
 static const NameEntry FILE_NAMES[] = {
-    { ".bash_aliases", LEXER_SHELL },
-    { ".bash_login", LEXER_SHELL },
-    { ".bash_logout", LEXER_SHELL },
-    { ".bash_profile", LEXER_SHELL },
-    { ".bashrc", LEXER_SHELL },
-    { ".envrc", LEXER_SHELL },
-    { ".kshrc", LEXER_SHELL },
-    { ".profile", LEXER_SHELL },
-    { ".zlogin", LEXER_SHELL },
-    { ".zprofile", LEXER_SHELL },
-    { ".zshenv", LEXER_SHELL },
-    { ".zshrc", LEXER_SHELL },
-    { "APKBUILD", LEXER_SHELL },
-    { "PKGBUILD", LEXER_SHELL },
+    { ".bash_aliases", LEXER_SHELL },  { ".bash_login", LEXER_SHELL },
+    { ".bash_logout", LEXER_SHELL },   { ".bash_profile", LEXER_SHELL },
+    { ".bashrc", LEXER_SHELL },        { ".envrc", LEXER_SHELL },
+    { ".kshrc", LEXER_SHELL },         { ".profile", LEXER_SHELL },
+    { ".zlogin", LEXER_SHELL },        { ".zprofile", LEXER_SHELL },
+    { ".zshenv", LEXER_SHELL },        { ".zshrc", LEXER_SHELL },
+    { "APKBUILD", LEXER_SHELL },       { "PKGBUILD", LEXER_SHELL },
+    { "GNUmakefile", LEXER_MAKEFILE }, { "Makefile", LEXER_MAKEFILE },
+    { "SConscript", LEXER_PYTHON },    { "SConstruct", LEXER_PYTHON },
+    { "makefile", LEXER_MAKEFILE },
 };
 
 constexpr uint32_t FILE_NAME_COUNT = (uint32_t)(sizeof(FILE_NAMES) / sizeof(FILE_NAMES[0]));
 
 static const NameEntry ALIASES[] = {
-    { "bash", LEXER_SHELL },
-    { "c++", LEXER_C },
-    { "cpp", LEXER_C },
-    { "jsonc", LEXER_JSON },
-    { "ksh", LEXER_SHELL },
-    { "md", LEXER_MARKDOWN },
-    { "patch", LEXER_DIFF },
-    { "sh", LEXER_SHELL },
-    { "zsh", LEXER_SHELL },
+    { "bash", LEXER_SHELL },    { "c++", LEXER_C },         { "cpp", LEXER_C },
+    { "jsonc", LEXER_JSON },    { "ksh", LEXER_SHELL },     { "md", LEXER_MARKDOWN },
+    { "patch", LEXER_DIFF },    { "sh", LEXER_SHELL },      { "zsh", LEXER_SHELL },
+    { "js", LEXER_JAVASCRIPT }, { "make", LEXER_MAKEFILE }, { "py", LEXER_PYTHON },
+    { "rs", LEXER_RUST },       { "ts", LEXER_TYPESCRIPT }, { "yml", LEXER_YAML },
 };
 
 constexpr uint32_t ALIAS_COUNT = (uint32_t)(sizeof(ALIASES) / sizeof(ALIASES[0]));
 
 static const LexerKind SELECTABLE[] = {
-    LEXER_PLAIN, LEXER_C, LEXER_SHELL, LEXER_MARKDOWN, LEXER_DIFF, LEXER_JSON, LEXER_TOML,
+    LEXER_PLAIN, LEXER_C,      LEXER_SHELL,    LEXER_MARKDOWN, LEXER_DIFF,       LEXER_JSON,
+    LEXER_TOML,  LEXER_PYTHON, LEXER_RUST,     LEXER_GO,       LEXER_JAVASCRIPT, LEXER_TYPESCRIPT,
+    LEXER_YAML,  LEXER_LUA,    LEXER_MAKEFILE, LEXER_SQL,
 };
 
 constexpr uint32_t SELECTABLE_COUNT = (uint32_t)(sizeof(SELECTABLE) / sizeof(SELECTABLE[0]));
@@ -125,6 +144,16 @@ void lex_out_push(LexOut* out, uint32_t start, uint32_t end, TokenKind kind) {
         return lex_json_line(table, in, line, out);
     case LEXER_TOML:
         return lex_toml_line(table, in, line, out);
+    case LEXER_PYTHON:
+    case LEXER_RUST:
+    case LEXER_GO:
+    case LEXER_JAVASCRIPT:
+    case LEXER_TYPESCRIPT:
+    case LEXER_YAML:
+    case LEXER_LUA:
+    case LEXER_MAKEFILE:
+    case LEXER_SQL:
+        return lex_generic_line(kind, table, in, line, out);
     }
     return STATUS_OK;
 }
@@ -167,7 +196,7 @@ LexerKind lexer_detect(ByteSlice path, ByteSlice first_line) {
     if (lex_shell_is_interpreter(lex_shell_interpreter(first_line))) {
         return LEXER_SHELL;
     }
-    return LEXER_PLAIN;
+    return lex_generic_from_interpreter(lex_shell_interpreter(first_line));
 }
 
 ByteSlice lexer_name(LexerKind kind) {
@@ -186,6 +215,24 @@ ByteSlice lexer_name(LexerKind kind) {
         return slice_from_cstr("json");
     case LEXER_TOML:
         return slice_from_cstr("toml");
+    case LEXER_PYTHON:
+        return slice_from_cstr("python");
+    case LEXER_RUST:
+        return slice_from_cstr("rust");
+    case LEXER_GO:
+        return slice_from_cstr("go");
+    case LEXER_JAVASCRIPT:
+        return slice_from_cstr("javascript");
+    case LEXER_TYPESCRIPT:
+        return slice_from_cstr("typescript");
+    case LEXER_YAML:
+        return slice_from_cstr("yaml");
+    case LEXER_LUA:
+        return slice_from_cstr("lua");
+    case LEXER_MAKEFILE:
+        return slice_from_cstr("makefile");
+    case LEXER_SQL:
+        return slice_from_cstr("sql");
     }
     return slice_from_cstr("plain");
 }

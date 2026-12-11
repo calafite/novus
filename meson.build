@@ -158,6 +158,8 @@ novus_core = static_library(
         'src/syntax/lex.c',
         'src/syntax/lex_c.c',
         'src/syntax/lex_diff.c',
+        'src/syntax/lex_generic.c',
+        'src/syntax/lex_generic_langs.c',
         'src/syntax/lex_json.c',
         'src/syntax/lex_markdown.c',
         'src/syntax/lex_shell.c',

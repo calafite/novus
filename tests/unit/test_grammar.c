@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-23
+ * modified: 2026-12-10
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -79,8 +84,10 @@ static void expect_kind_at(uint32_t line, GFx* fx, uint64_t byte, TokenKind kind
     bool styled = false;
     TokenKind got = kind_at(spans, count, byte, &styled);
     if (!(styled && got == kind)) {
-        fprintf(stderr, "line %u byte %lu want %d got %d styled %d\n", line, (unsigned long)byte,
-                kind, got, styled);
+        fprintf(
+            stderr, "line %u byte %lu want %d got %d styled %d\n", line, (unsigned long)byte, kind,
+            got, styled
+        );
     }
     TEST_ASSERT(styled && got == kind);
 }
@@ -206,7 +213,8 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
             buffer_apply_edit(
                 &fx.buf, pos, 0, slice_from_cstr(pieces[(seed >> 20) % 8U]), slice_empty(),
                 slice_empty(), nullptr
-            ) == STATUS_OK
+            )
+            == STATUS_OK
         );
     }
     TEST_ASSERT(fx.buf.pieces.nodes.bump_end > 100);
@@ -305,7 +313,8 @@ static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
         gparse_on_undo_steps(
             &fx.parse, &fx.buf, (const UndoStep*)fx.steps.data,
             fx.steps.len / (uint64_t)sizeof(UndoStep)
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     gfx_check_equals_fresh(&fx);
     gfx_destroy(&fx);
@@ -315,8 +324,12 @@ static void test_desync_drops_tree_and_recovers(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[1, 2, 3]");
     gfx_finish(&fx);
-    TEST_ASSERT(buffer_apply_edit(&fx.buf, 1, 0, slice_from_cstr("0"), slice_empty(), slice_empty(),
-                                  nullptr) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(
+            &fx.buf, 1, 0, slice_from_cstr("0"), slice_empty(), slice_empty(), nullptr
+        )
+        == STATUS_OK
+    );
     gfx_edit_one(&fx, 0, 0, " ");
     TEST_ASSERT(fx.parse.tree == nullptr);
     gfx_check_equals_fresh(&fx);
@@ -399,6 +412,46 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
     (void)rmdir(dir);
 }
 
+/*
+ * a language that only the generic lexer covers keeps its lexer until a grammar for it is
+ * loaded. the grammar then wins, and the lexer returns once the grammar no longer claims the
+ * file. the same holds for a forced syntax name, so the generic lexer never outranks a grammar.
+ */
+static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
+    Fx fx = { 0 };
+    fx_init(&fx, "");
+    char path[96];
+    (void)snprintf(path, sizeof(path), "/tmp/novus-grammar-generic-%d.py", (int)getpid());
+    FILE* f = fopen(path, "wb");
+    TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
+
+    BufferId id = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+
+    TEST_ASSERT(run_line(&fx, "language json ext py") == STATUS_OK);
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
+    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
+
+    TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
+    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+
+    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
+    TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
+    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(run_line(&fx, "set syntax python") == STATUS_OK);
+    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+
+    fx_destroy(&fx);
+    (void)remove(path);
+}
+
 static void test_directive_errors(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
@@ -470,11 +523,10 @@ static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
     TEST_ASSERT(run_linef(&fx, "highlights json %s%s", path, "") == STATUS_ERR_INVALID);
 
     write_text(
-        path,
-        "(number) @number\n"
-        "((string) @comment (#lua-match? @comment \"^a\"))\n"
-        "((string) @type (#match? @type \"(\"))\n"
-        "((null) @keyword (#set! priority 105) (#is-not? local))\n"
+        path, "(number) @number\n"
+              "((string) @comment (#lua-match? @comment \"^a\"))\n"
+              "((string) @type (#match? @type \"(\"))\n"
+              "((null) @keyword (#set! priority 105) (#is-not? local))\n"
     );
     TEST_ASSERT(run_linef(&fx, "highlights json %s%s", path, "") == STATUS_OK);
     TEST_ASSERT(message_has(&fx, "2 pattern(s) ignored"));
@@ -603,7 +655,7 @@ static void test_completion_lists_user_languages(const GrammarArgs* args) {
     TEST_ASSERT(prompt_is(&fx, "set syntax jsonalt"));
     keys(&fx, "<Esc>");
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
-    keys(&fx, ":set syntax j<Tab>");
+    keys(&fx, ":set syntax js<Tab>");
     bool first_is_json = prompt_is(&fx, "set syntax json");
     TEST_ASSERT(first_is_json || prompt_is(&fx, "set syntax jsonalt"));
     keys(&fx, "<Tab>");
@@ -658,6 +710,7 @@ static const GrammarCase CASES[] = {
     { "undo_chain_in_one_step_list", test_undo_chain_in_one_step_list },
     { "desync_drops_tree_and_recovers", test_desync_drops_tree_and_recovers },
     { "registry_detection_precedence", test_registry_detection_precedence },
+    { "generic_lexer_yields_to_grammar", test_generic_lexer_yields_to_grammar },
     { "directive_errors", test_directive_errors },
     { "query_errors_and_ignored_predicates", test_query_errors_and_ignored_predicates },
     { "rendering_colors_and_stale_tree", test_rendering_colors_and_stale_tree },
@@ -672,7 +725,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     grammar_runtime_init();
-    GrammarArgs args = { .module_path = argv[1], .highlights_path = argv[2], .abi_path = argv[3],
+    GrammarArgs args = { .module_path = argv[1],
+                         .highlights_path = argv[2],
+                         .abi_path = argv[3],
                          .alias_path = argv[4] };
     uint32_t count = (uint32_t)(sizeof(CASES) / sizeof(CASES[0]));
     for (uint32_t i = 0; i < count; i += 1U) {

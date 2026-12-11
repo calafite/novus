@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-07
+ * modified: 2026-12-10
+ */
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -34,8 +39,7 @@ typedef struct {
 
 static bool prompt_is(const Fx* fx, const char* expect) {
     return slice_eq(
-        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len),
-        slice_from_cstr(expect)
+        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len), slice_from_cstr(expect)
     );
 }
 
@@ -111,19 +115,12 @@ static void build_test_tarball(
 
     char cmd[2048];
     n = snprintf(
-        cmd,
-        sizeof(cmd),
+        cmd, sizeof(cmd),
         "mkdir -p '%s/pkg/tree-sitter-json/queries' && "
         "cp -R '%s' '%s/pkg/tree-sitter-json/src' && "
         "cp '%s' '%s/pkg/tree-sitter-json/queries/highlights.scm' && "
         "tar -czf '%s' -C '%s/pkg' tree-sitter-json",
-        work_dir,
-        src_dir,
-        work_dir,
-        args->highlights,
-        work_dir,
-        tgz_path,
-        work_dir
+        work_dir, src_dir, work_dir, args->highlights, work_dir, tgz_path, work_dir
     );
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(cmd));
     run_shell_ok(cmd);
@@ -133,8 +130,7 @@ static void build_test_tarball(
 static void test_catalog_entries(const InstallArgs* args) {
     (void)args;
     static const char* const EXPECTED[] = {
-        "css", "go", "html", "javascript", "lua",
-        "python", "rust", "tsx", "typescript", "yaml",
+        "css", "go", "html", "javascript", "lua", "python", "rust", "tsx", "typescript", "yaml",
     };
     uint32_t expected_count = (uint32_t)(sizeof(EXPECTED) / sizeof(EXPECTED[0]));
     TEST_ASSERT(grammar_catalog_count() == expected_count);
@@ -185,9 +181,7 @@ static void test_command_and_completion(const InstallArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
 
-    TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("grammar-install")) == STATUS_OK
-    );
+    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("grammar-install")) == STATUS_OK);
     TEST_ASSERT(fx.ws.mode == MODE_PICKER);
     TEST_ASSERT(fx.ws.picker.kind == PICKER_GRAMMARS);
     TEST_ASSERT(picker_item_count(&fx.ws.picker) == grammar_catalog_count());
@@ -207,9 +201,7 @@ static void test_command_and_completion(const InstallArgs* args) {
         == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx.ws.message_is_error);
-    TEST_ASSERT(
-        fx_message_is(&fx, "unknown grammar: run :grammar-install to list known grammars")
-    );
+    TEST_ASSERT(fx_message_is(&fx, "unknown grammar: run :grammar-install to list known grammars"));
 
     TEST_ASSERT(
         ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("grammar-install css extra"))
@@ -218,8 +210,7 @@ static void test_command_and_completion(const InstallArgs* args) {
     TEST_ASSERT(fx.ws.message_is_error);
 
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("grammar-install!"))
-        == STATUS_ERR_INVALID
+        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("grammar-install!")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx.ws.message_is_error);
 
@@ -270,9 +261,7 @@ static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
 
     Fx fx = { 0 };
     fx_init(&fx, "");
-    TEST_ASSERT(
-        ginst_start_spec(&fx.ws, &bad_spec, slice_from_cstr(cfg_dir)) == STATUS_OK
-    );
+    TEST_ASSERT(ginst_start_spec(&fx.ws, &bad_spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
     TEST_ASSERT(ginst_has_active(&fx.ws));
     TEST_ASSERT(
         ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("grammar-install rust"))
@@ -290,14 +279,10 @@ static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
     n = snprintf(so_path, sizeof(so_path), "%s/grammars/json.so", cfg_dir);
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(so_path));
     FileStat fst = { 0 };
-    TEST_ASSERT(
-        fs_stat_path(&scratch, slice_from_cstr(so_path), &fst) == STATUS_ERR_NOT_FOUND
-    );
+    TEST_ASSERT(fs_stat_path(&scratch, slice_from_cstr(so_path), &fst) == STATUS_ERR_NOT_FOUND);
 
     bad_spec.sha256 = real_sha;
-    TEST_ASSERT(
-        ginst_start_spec(&fx.ws, &bad_spec, slice_from_cstr(cfg_dir)) == STATUS_OK
-    );
+    TEST_ASSERT(ginst_start_spec(&fx.ws, &bad_spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
     TEST_ASSERT(ginst_has_active(&fx.ws));
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'c');
     TEST_ASSERT(!ginst_has_active(&fx.ws));
@@ -349,9 +334,7 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 8, 60);
     BufferId bid = BUFFER_NULL;
-    TEST_ASSERT(
-        ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(json_file), &bid) == STATUS_OK
-    );
+    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(json_file), &bid) == STATUS_OK);
     TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, bid)->gparse));
     TEST_ASSERT(ws_buffer(&fx.ws, bid)->syntax.kind == LEXER_JSON);
@@ -408,17 +391,11 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
 
     char cmd[2048];
     int32_t n = snprintf(
-        cmd,
-        sizeof(cmd),
+        cmd, sizeof(cmd),
         "mkdir -p '%s/novus/grammars' '%s/novus/queries/go' && "
         "cp '%s' '%s/novus/grammars/go.so' && "
         "cp '%s' '%s/novus/queries/go/highlights.scm'",
-        xdg,
-        xdg,
-        args->go_fixture,
-        xdg,
-        args->highlights,
-        xdg
+        xdg, xdg, args->go_fixture, xdg, args->highlights, xdg
     );
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(cmd));
     run_shell_ok(cmd);
@@ -463,13 +440,10 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "", 8, 60);
         BufferId bid = BUFFER_NULL;
-        TEST_ASSERT(
-            ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(go_file), &bid) == STATUS_OK
-        );
+        TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(go_file), &bid) == STATUS_OK);
         TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
         TEST_ASSERT(
-            config_load(&fx.ws, &fx.frame, slice_empty(), slice_empty(), false, false)
-            == STATUS_OK
+            config_load(&fx.ws, &fx.frame, slice_empty(), slice_empty(), false, false) == STATUS_OK
         );
         GrammarId gid = grammar_find(&fx.ws.grammars, slice_from_cstr("go"));
         TEST_ASSERT(!grammar_id_is_null(gid));
@@ -509,14 +483,11 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "", 8, 60);
         BufferId bid = BUFFER_NULL;
-        TEST_ASSERT(
-            ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(gosh_file), &bid) == STATUS_OK
-        );
+        TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(gosh_file), &bid) == STATUS_OK);
         TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
         TEST_ASSERT(
-            config_load(
-                &fx.ws, &fx.frame, slice_from_cstr(toml_file), slice_empty(), false, false
-            ) == STATUS_OK
+            config_load(&fx.ws, &fx.frame, slice_from_cstr(toml_file), slice_empty(), false, false)
+            == STATUS_OK
         );
         GrammarId gid = grammar_find(&fx.ws.grammars, slice_from_cstr("go"));
         TEST_ASSERT(!grammar_id_is_null(gid));
@@ -549,12 +520,12 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
     char c_path[512];
     char go_path[512];
     char rs2_path[512];
-    TEST_ASSERT(snprintf(rs_path, sizeof(rs_path), "%s/main.rs", work_dir) > 0);
+    TEST_ASSERT(snprintf(rs_path, sizeof(rs_path), "%s/main.css", work_dir) > 0);
     TEST_ASSERT(snprintf(py_path, sizeof(py_path), "%s/run_script", work_dir) > 0);
     TEST_ASSERT(snprintf(txt_path, sizeof(txt_path), "%s/notes.txt", work_dir) > 0);
     TEST_ASSERT(snprintf(c_path, sizeof(c_path), "%s/main.c", work_dir) > 0);
     TEST_ASSERT(snprintf(go_path, sizeof(go_path), "%s/main.go", work_dir) > 0);
-    TEST_ASSERT(snprintf(rs2_path, sizeof(rs2_path), "%s/lib.rs", work_dir) > 0);
+    TEST_ASSERT(snprintf(rs2_path, sizeof(rs2_path), "%s/lib.html", work_dir) > 0);
     write_text_file(rs_path, "fn main() {}\n");
     write_text_file(py_path, "#!/usr/bin/env python3\nprint(1)\n");
     write_text_file(txt_path, "hello\n");
@@ -574,17 +545,17 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
 
     TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(rs_path), &id) == STATUS_OK);
     TEST_ASSERT(!fx.ws.message_is_error);
-    TEST_ASSERT(fx_message_is(&fx, "no grammar for rust; run :grammar-install rust"));
+    TEST_ASSERT(fx_message_is(&fx, "no grammar for css; run :grammar-install css"));
 
     fx.ws.message_len = 0;
     TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(py_path), &id) == STATUS_OK);
-    TEST_ASSERT(!fx.ws.message_is_error);
-    TEST_ASSERT(fx_message_is(&fx, "no grammar for python; run :grammar-install python"));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(fx.ws.message_len == 0);
 
     char cmd[600];
     TEST_ASSERT(snprintf(cmd, sizeof(cmd), ":e %s<CR>", rs2_path) > 0);
     keys(&fx, cmd);
-    TEST_ASSERT(fx_message_is(&fx, "no grammar for rust; run :grammar-install rust"));
+    TEST_ASSERT(fx_message_is(&fx, "no grammar for html; run :grammar-install html"));
 
     TEST_ASSERT(
         ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("language go ext go")) == STATUS_OK
@@ -593,13 +564,15 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
     TEST_ASSERT(!grammar_id_is_null(go_id));
     GrammarReport rep = { 0 };
     TEST_ASSERT(
-        grammar_load_library(&fx.ws.grammars, go_id, &fx.frame, slice_from_cstr(args->go_fixture),
-                             &rep)
+        grammar_load_library(
+            &fx.ws.grammars, go_id, &fx.frame, slice_from_cstr(args->go_fixture), &rep
+        )
         == STATUS_OK
     );
     fx.ws.message_len = 0;
     TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(go_path), &id) == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
     TEST_ASSERT(fx.ws.message_len == 0);
 
     fx_destroy(&fx);
@@ -626,10 +599,7 @@ static const InstallCase CASES[] = {
 
 int main(int argc, char** argv) {
     if (argc != 4) {
-        fprintf(
-            stderr,
-            "usage: test_grammar_install <parser.c> <highlights.scm> <go_fixture>\n"
-        );
+        fprintf(stderr, "usage: test_grammar_install <parser.c> <highlights.scm> <go_fixture>\n");
         return 2;
     }
     grammar_runtime_init();
