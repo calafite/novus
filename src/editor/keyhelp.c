@@ -1,7 +1,14 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-05
+ * modified: 2026-12-10
+ */
 #include "editor/keyhelp.h"
 
+#include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
+#include "core/types.h"
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/keymap.h"
@@ -13,6 +20,9 @@
 
 constexpr uint32_t CHORD_TEXT_MAX = 24;
 constexpr uint32_t ROW_TEXT_MAX = 256;
+constexpr uint32_t GROUP_COLUMN_WIDTH = 9;
+constexpr uint32_t NAME_COLUMN_WIDTH = 24;
+constexpr uint32_t DESC_COLUMN_WIDTH = 48;
 
 typedef struct {
     const char* name;
@@ -28,7 +38,8 @@ typedef struct {
 
 static const ExHelp EX_HELP[] = {
     { "?", "", "", "Show this key and command help" },
-    { "append-output", "", " <cmd>", "Run a shell command and insert its output after the selection" },
+    { "append-output", "", " <cmd>",
+      "Run a shell command and insert its output after the selection" },
     { "b", "buffer", " [target]", "Switch to a buffer by number or name" },
     { "bd", "bdelete", "[!] [target]", "Close a buffer" },
     { "bn", "bnext", "", "Go to the next buffer" },
@@ -43,7 +54,8 @@ static const ExHelp EX_HELP[] = {
     { "grammar", "", " <lang> <path>", "Register a tree-sitter grammar library" },
     { "grammar-install", "", " [lang]", "Install a grammar from the built-in catalog" },
     { "highlights", "", " <lang> <path>", "Register a highlight query" },
-    { "insert-output", "", " <cmd>", "Run a shell command and insert its output before the selection" },
+    { "insert-output", "", " <cmd>",
+      "Run a shell command and insert its output before the selection" },
     { "language", "", " <name> ext <ext...>", "Register a language" },
     { "lsp", "", " <lang> <cmd...>", "Register a language server" },
     { "lsp-info", "", "", "Show the language server state" },
@@ -89,38 +101,70 @@ static const TreeHelp TREE_HELP[] = {
     { "Esc", "Return focus to the editor" },
 };
 
-uint32_t keyhelp_ex_count(void) {
-    return (uint32_t)(sizeof(EX_HELP) / sizeof(EX_HELP[0]));
-}
-
-uint32_t keyhelp_tree_count(void) {
-    return (uint32_t)(sizeof(TREE_HELP) / sizeof(TREE_HELP[0]));
-}
+constexpr uint32_t GROUP_COUNT = 9;
+static const KeymapId RANK_TO_MAP[GROUP_COUNT] = {
+    KEYMAP_NORMAL, KEYMAP_SELECT, KEYMAP_INSERT, KEYMAP_GOTO, KEYMAP_MATCH,
+    KEYMAP_SPACE,  KEYMAP_WINDOW, KEYMAP_NEXT,   KEYMAP_PREV,
+};
 
 typedef struct {
     uint8_t bytes[ROW_TEXT_MAX];
     uint32_t len;
 } Row;
 
+/**
+ * appends a byte slice to a fixed-capacity help row, truncating at the row
+ * buffer limit.
+ *
+ * @param row target row buffer, must not be null.
+ * @param text source text slice to append.
+ */
 static void row_put(Row* row, ByteSlice text) {
-    for (uint64_t i = 0; i < text.len && row->len < ROW_TEXT_MAX; i += 1U) {
-        row->bytes[row->len] = text.ptr[i];
+    assert(row != nullptr);
+    assert(text.len == 0 || text.ptr != nullptr);
+
+    for (uint64_t index = 0; index < text.len && row->len < ROW_TEXT_MAX; index += 1U) {
+        row->bytes[row->len] = text.ptr[index];
         row->len += 1U;
     }
 }
 
+/**
+ * appends a NUL-terminated string literal to a help row.
+ *
+ * @param row target row buffer, must not be null.
+ * @param text NUL-terminated string literal, must not be null.
+ */
 static void row_cstr(Row* row, const char* text) {
+    assert(row != nullptr);
+    assert(text != nullptr);
+
     row_put(row, slice_from_cstr(text));
 }
 
+/**
+ * writes at least a two-space separator and pads the help row with spaces up to
+ * the target column width.
+ *
+ * @param row target row buffer, must not be null.
+ * @param width target column width before the next field starts.
+ */
 static void row_pad(Row* row, uint32_t width) {
+    assert(row != nullptr);
+
     row_cstr(row, "  ");
     while (row->len < width) {
         row_cstr(row, " ");
     }
 }
 
-static const char* group_name(KeymapId map) {
+/**
+ * returns the display group label for a keymap table.
+ *
+ * @param map keymap identifier to label.
+ * @return static display name for the keymap group.
+ */
+[[nodiscard]] static const char* group_name(KeymapId map) {
     switch (map) {
     case KEYMAP_NORMAL:
         return "Normal";
@@ -144,7 +188,14 @@ static const char* group_name(KeymapId map) {
     return "";
 }
 
-static const char* prefix_text(KeymapId map) {
+/**
+ * returns the leading key prefix notation shown before chords belonging to a
+ * submenu keymap.
+ *
+ * @param map keymap identifier to inspect.
+ * @return static prefix string, or an empty string for top-level keymaps.
+ */
+[[nodiscard]] static const char* prefix_text(KeymapId map) {
     switch (map) {
     case KEYMAP_GOTO:
         return "g ";
@@ -166,142 +217,306 @@ static const char* prefix_text(KeymapId map) {
     return "";
 }
 
-constexpr uint32_t GROUP_COUNT = 9;
-static const KeymapId RANK_TO_MAP[GROUP_COUNT] = {
-    KEYMAP_NORMAL, KEYMAP_SELECT, KEYMAP_INSERT, KEYMAP_GOTO, KEYMAP_MATCH,
-    KEYMAP_SPACE,  KEYMAP_WINDOW, KEYMAP_NEXT,   KEYMAP_PREV,
-};
+/**
+ * formats and appends a single keymap binding row into the picker item buffers.
+ *
+ * @param keymap live keymap providing bound ex command strings, must not be null.
+ * @param strings destination string storage for picker labels and paths, must not be null.
+ * @param items destination picker item array, must not be null.
+ * @param binding key binding entry to format, must not be null.
+ * @return success on append, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus push_binding(
+    const Keymap* keymap,
+    HeapBuf* strings,
+    HeapBuf* items,
+    const KeyBinding* binding
+) {
+    assert(keymap != nullptr);
+    assert(strings != nullptr);
+    assert(items != nullptr);
+    assert(binding != nullptr);
 
-static ExecStatus push_binding(Workspace* ws, HeapBuf* strings, HeapBuf* items, const KeyBinding* b) {
     uint8_t chord[CHORD_TEXT_MAX];
-    uint32_t chord_len = keymap_format_chord(b->chord, chord, CHORD_TEXT_MAX);
+    const uint32_t chord_len = keymap_format_chord(binding->chord, chord, CHORD_TEXT_MAX);
     Row row = { 0 };
-    row_cstr(&row, group_name(b->map));
-    row_pad(&row, 9);
-    row_cstr(&row, prefix_text(b->map));
+    row_cstr(&row, group_name(binding->map));
+    row_pad(&row, GROUP_COLUMN_WIDTH);
+    row_cstr(&row, prefix_text(binding->map));
     row_put(&row, slice_from_parts(chord, chord_len));
-    row_pad(&row, 24);
-    bool is_cmd = b->action == ACT_EX_COMMAND;
-    ByteSlice command = keymap_binding_command(&ws->keymap, b);
-    if (is_cmd) {
+    row_pad(&row, NAME_COLUMN_WIDTH);
+
+    const bool is_command = binding->action == ACT_EX_COMMAND;
+    const ByteSlice command = keymap_binding_command(keymap, binding);
+    if (is_command) {
         row_cstr(&row, ":");
         row_put(&row, command);
     } else {
-        row_put(&row, keymap_action_name(b->action));
+        row_put(&row, keymap_action_name(binding->action));
     }
-    row_pad(&row, 48);
-    row_put(&row, keymap_action_desc(b->action));
+    row_pad(&row, DESC_COLUMN_WIDTH);
+    row_put(&row, keymap_action_desc(binding->action));
+
+    const uint32_t action_kind =
+        is_command ? (uint32_t)KEYHELP_RUN_COMMAND : (uint32_t)KEYHELP_RUN_ACTION;
     return picker_list_push(
-        strings, items, slice_from_parts(row.bytes, row.len), is_cmd ? command : slice_empty(),
-        is_cmd ? (uint32_t)KEYHELP_RUN_COMMAND : (uint32_t)KEYHELP_RUN_ACTION, (uint64_t)b->action
+        strings, items, slice_from_parts(row.bytes, row.len), is_command ? command : slice_empty(),
+        action_kind, (uint64_t)binding->action
     );
 }
 
-static ExecStatus push_ex(HeapBuf* strings, HeapBuf* items, const ExHelp* h) {
+/**
+ * formats and appends a single ex command reference row into the picker item
+ * buffers.
+ *
+ * @param strings destination string storage for picker labels and paths, must not be null.
+ * @param items destination picker item array, must not be null.
+ * @param entry ex help entry to format, must not be null.
+ * @return success on append, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus push_ex(HeapBuf* strings, HeapBuf* items, const ExHelp* entry) {
+    assert(strings != nullptr);
+    assert(items != nullptr);
+    assert(entry != nullptr);
+
     Row row = { 0 };
     row_cstr(&row, "Ex");
-    row_pad(&row, 9);
+    row_pad(&row, GROUP_COLUMN_WIDTH);
     row_cstr(&row, ":");
-    row_cstr(&row, h->name);
-    row_cstr(&row, h->usage);
-    row_pad(&row, 24);
-    if (h->aliases[0] != 0) {
+    row_cstr(&row, entry->name);
+    row_cstr(&row, entry->usage);
+    row_pad(&row, NAME_COLUMN_WIDTH);
+    if (entry->aliases[0] != 0) {
         row_cstr(&row, "alias :");
-        row_cstr(&row, h->aliases);
+        row_cstr(&row, entry->aliases);
     }
-    row_pad(&row, 48);
-    row_cstr(&row, h->desc);
+    row_pad(&row, DESC_COLUMN_WIDTH);
+    row_cstr(&row, entry->desc);
     return picker_list_push(
-        strings, items, slice_from_parts(row.bytes, row.len), slice_from_cstr(h->name),
+        strings, items, slice_from_parts(row.bytes, row.len), slice_from_cstr(entry->name),
         (uint32_t)KEYHELP_PREFILL_COMMAND, 0
     );
 }
 
-static ExecStatus push_tree(HeapBuf* strings, HeapBuf* items, const TreeHelp* h) {
+/**
+ * formats and appends a single file tree key reference row into the picker item
+ * buffers.
+ *
+ * @param strings destination string storage for picker labels and paths, must not be null.
+ * @param items destination picker item array, must not be null.
+ * @param entry tree help entry to format, must not be null.
+ * @return success on append, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus push_tree(HeapBuf* strings, HeapBuf* items, const TreeHelp* entry) {
+    assert(strings != nullptr);
+    assert(items != nullptr);
+    assert(entry != nullptr);
+
     Row row = { 0 };
     row_cstr(&row, "Tree");
-    row_pad(&row, 9);
-    row_cstr(&row, h->chord);
-    row_pad(&row, 48);
-    row_cstr(&row, h->desc);
+    row_pad(&row, GROUP_COLUMN_WIDTH);
+    row_cstr(&row, entry->chord);
+    row_pad(&row, DESC_COLUMN_WIDTH);
+    row_cstr(&row, entry->desc);
     return picker_list_push(
-        strings, items, slice_from_parts(row.bytes, row.len), slice_empty(),
-        (uint32_t)KEYHELP_INFO, 0
+        strings, items, slice_from_parts(row.bytes, row.len), slice_empty(), (uint32_t)KEYHELP_INFO,
+        0
     );
 }
 
-[[nodiscard]] ExecStatus keyhelp_open(Workspace* ws) {
-    assert(ws != nullptr);
-    HeapBuf strings;
-    HeapBuf items;
-    heap_buf_init(&strings);
-    heap_buf_init(&items);
-    ExecStatus st = STATUS_OK;
-    uint64_t count = keymap_count(&ws->keymap);
-    for (uint32_t rank = 0; rank < GROUP_COUNT && st == STATUS_OK; rank += 1U) {
-        for (uint64_t i = 0; i < count && st == STATUS_OK; i += 1U) {
-            KeyBinding b = { 0 };
-            if (keymap_binding_at(&ws->keymap, i, &b) && b.map == RANK_TO_MAP[rank]) {
-                st = push_binding(ws, &strings, &items, &b);
+/**
+ * appends all live keymap bindings ordered by display group rank into the
+ * picker item buffers.
+ *
+ * @param keymap live keymap to enumerate, must not be null.
+ * @param strings destination string storage, must not be null.
+ * @param items destination picker item array, must not be null.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus populate_bindings(
+    const Keymap* keymap,
+    HeapBuf* strings,
+    HeapBuf* items
+) {
+    assert(keymap != nullptr);
+    assert(strings != nullptr);
+    assert(items != nullptr);
+
+    const uint64_t count = keymap_count(keymap);
+    for (uint32_t rank = 0; rank < GROUP_COUNT; rank += 1U) {
+        const KeymapId target_map = RANK_TO_MAP[rank];
+        for (uint64_t index = 0; index < count; index += 1U) {
+            KeyBinding binding = { 0 };
+            if (keymap_binding_at(keymap, index, &binding) && binding.map == target_map) {
+                const ExecStatus status = push_binding(keymap, strings, items, &binding);
+                if (status != STATUS_OK) {
+                    return status;
+                }
             }
         }
     }
-    for (uint32_t i = 0; i < keyhelp_ex_count() && st == STATUS_OK; i += 1U) {
-        st = push_ex(&strings, &items, &EX_HELP[i]);
+    return STATUS_OK;
+}
+
+/**
+ * appends all built-in ex command entries and file tree key entries into the
+ * picker item buffers.
+ *
+ * @param workspace active workspace owning the live keymap, must not be null.
+ * @param strings destination string storage, must not be null.
+ * @param items destination picker item array, must not be null.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus populate_items(
+    const Workspace* workspace,
+    HeapBuf* strings,
+    HeapBuf* items
+) {
+    assert(workspace != nullptr);
+    assert(strings != nullptr);
+    assert(items != nullptr);
+
+    ExecStatus status = populate_bindings(&workspace->keymap, strings, items);
+    if (status != STATUS_OK) {
+        return status;
     }
-    for (uint32_t i = 0; i < keyhelp_tree_count() && st == STATUS_OK; i += 1U) {
-        st = push_tree(&strings, &items, &TREE_HELP[i]);
+
+    const uint32_t ex_count = keyhelp_ex_count();
+    for (uint32_t index = 0; index < ex_count; index += 1U) {
+        status = push_ex(strings, items, &EX_HELP[index]);
+        if (status != STATUS_OK) {
+            return status;
+        }
     }
-    if (st == STATUS_OK) {
-        st = picker_open_list(ws, PICKER_KEYHELP, &strings, &items);
+
+    const uint32_t tree_count = keyhelp_tree_count();
+    for (uint32_t index = 0; index < tree_count; index += 1U) {
+        status = push_tree(strings, items, &TREE_HELP[index]);
+        if (status != STATUS_OK) {
+            return status;
+        }
     }
+    return STATUS_OK;
+}
+
+/**
+ * returns the number of ex command entries in the static help table.
+ *
+ * @return count of documented ex commands.
+ */
+[[nodiscard]] uint32_t keyhelp_ex_count(void) {
+    return (uint32_t)(sizeof(EX_HELP) / sizeof(EX_HELP[0]));
+}
+
+/**
+ * returns the number of file tree key entries in the static help table.
+ *
+ * @return count of documented file tree bindings.
+ */
+[[nodiscard]] uint32_t keyhelp_tree_count(void) {
+    return (uint32_t)(sizeof(TREE_HELP) / sizeof(TREE_HELP[0]));
+}
+
+/**
+ * opens the interactive key and command help picker populated from the live
+ * keymap, the ex command table, and the file tree key reference.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success when the picker opens, or an allocation or picker error.
+ */
+[[nodiscard]] ExecStatus keyhelp_open(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    HeapBuf strings = { 0 };
+    HeapBuf items = { 0 };
+    heap_buf_init(&strings);
+    heap_buf_init(&items);
+
+    ExecStatus status = populate_items(workspace, &strings, &items);
+    if (status == STATUS_OK) {
+        status = picker_open_list(workspace, PICKER_KEYHELP, &strings, &items);
+    }
+
     heap_buf_destroy(&items);
     heap_buf_destroy(&strings);
-    return st;
+    return status;
 }
 
-KeyHelpAction keyhelp_item_action(const PickerState* p, const PickerItem* item) {
-    KeyHelpAction act = { .kind = KEYHELP_INFO, .action = ACT_NONE, .command = slice_empty() };
-    switch (item->buffer_id) {
+/**
+ * extracts the execution behavior for a chosen key help picker item.
+ *
+ * @param picker active picker state holding string storage, must not be null.
+ * @param item selected picker item, must not be null.
+ * @return resolved help action descriptor for the item.
+ */
+[[nodiscard]] KeyHelpAction keyhelp_item_action(const PickerState* picker, const PickerItem* item) {
+    assert(picker != nullptr);
+    assert(item != nullptr);
+
+    KeyHelpAction help_action = {
+        .kind = KEYHELP_INFO,
+        .action = ACT_NONE,
+        .command = slice_empty(),
+    };
+    if (item->buffer_id > KEYHELP_INFO) {
+        return help_action;
+    }
+    switch ((KeyHelpKind)item->buffer_id) {
     case KEYHELP_RUN_ACTION:
-        act.kind = KEYHELP_RUN_ACTION;
-        act.action = (Action)item->pos;
+        help_action.kind = KEYHELP_RUN_ACTION;
+        help_action.action = (Action)item->pos;
         break;
     case KEYHELP_RUN_COMMAND:
-        act.kind = KEYHELP_RUN_COMMAND;
-        act.action = ACT_EX_COMMAND;
-        act.command = picker_item_path(p, item);
+        help_action.kind = KEYHELP_RUN_COMMAND;
+        help_action.action = ACT_EX_COMMAND;
+        help_action.command = picker_item_path(picker, item);
         break;
     case KEYHELP_PREFILL_COMMAND:
-        act.kind = KEYHELP_PREFILL_COMMAND;
-        act.command = picker_item_path(p, item);
+        help_action.kind = KEYHELP_PREFILL_COMMAND;
+        help_action.command = picker_item_path(picker, item);
         break;
-    default:
+    case KEYHELP_INFO:
         break;
     }
-    return act;
+    return help_action;
 }
 
-[[nodiscard]] ExecStatus keyhelp_run(Workspace* ws, Arena* frame, const KeyHelpAction* act) {
-    assert(ws != nullptr);
-    assert(act != nullptr);
-    switch (act->kind) {
+/**
+ * executes an accepted key help action by running a bound editor action or
+ * command, prefilling the command prompt for an ex command, or doing nothing
+ * for informational entries.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param frame per-frame scratch arena for temporary command copies, must not be null.
+ * @param help_action resolved help action to perform, must not be null.
+ * @return success on completion, or an allocation or dispatch error.
+ */
+[[nodiscard]] ExecStatus keyhelp_run(
+    Workspace* workspace,
+    Arena* frame,
+    const KeyHelpAction* help_action
+) {
+    assert(workspace != nullptr);
+    assert(frame != nullptr);
+    assert(help_action != nullptr);
+
+    switch (help_action->kind) {
     case KEYHELP_RUN_ACTION:
     case KEYHELP_RUN_COMMAND: {
         ByteSlice command = slice_empty();
-        ExecStatus st = arena_copy_slice(frame, act->command, &command);
-        if (st != STATUS_OK) {
-            return st;
+        const ExecStatus status = arena_copy_slice(frame, help_action->command, &command);
+        if (status != STATUS_OK) {
+            return status;
         }
-        return editor_run_action(ws, frame, act->action, command);
+        return editor_run_action(workspace, frame, help_action->action, command);
     }
     case KEYHELP_PREFILL_COMMAND: {
         ByteSlice text = slice_empty();
-        ExecStatus st = arena_copy_slice(frame, act->command, &text);
-        if (st != STATUS_OK) {
-            return st;
+        const ExecStatus status = arena_copy_slice(frame, help_action->command, &text);
+        if (status != STATUS_OK) {
+            return status;
         }
-        return ex_prompt_prefill(ws, text);
+        return ex_prompt_prefill(workspace, text);
     }
     case KEYHELP_INFO:
         return STATUS_OK;

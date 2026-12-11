@@ -358,223 +358,6 @@ static const NamedKeySpec NAMED_KEY_TABLE[] = {
 
 constexpr uint64_t NAMED_KEY_COUNT = sizeof(NAMED_KEY_TABLE) / sizeof(NAMED_KEY_TABLE[0]);
 
-static bool chord_eq(KeyChord a, KeyChord b) {
-    return a.code == b.code && a.mods == b.mods && a.codepoint == b.codepoint;
-}
-
-static KeyBinding* bindings_mut(Keymap* km) {
-    return (KeyBinding*)km->bindings.data;
-}
-
-uint64_t keymap_count(const Keymap* km) {
-    assert(km != nullptr);
-    return km->bindings.len / (uint64_t)sizeof(KeyBinding);
-}
-
-static const KeyBinding* find_binding(const Keymap* km, KeymapId map, KeyChord chord) {
-    const KeyBinding* items = (const KeyBinding*)km->bindings.data;
-    uint64_t count = keymap_count(km);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        if (items[i].map == map && chord_eq(items[i].chord, chord)) {
-            return &items[i];
-        }
-    }
-    return nullptr;
-}
-
-static KeyChord normalize_chord(KeyChord chord) {
-    if (chord.code != KEY_CODEPOINT) {
-        return chord;
-    }
-    constexpr uint8_t OTHER_MODS = KEY_MOD_CTRL | KEY_MOD_ALT | KEY_MOD_SUPER;
-    if ((chord.mods & KEY_MOD_CTRL) != 0 && chord.codepoint >= 'A' && chord.codepoint <= 'Z') {
-        chord.codepoint += 'a' - 'A';
-    }
-    if ((chord.mods & OTHER_MODS) == 0 && chord.codepoint > ' ') {
-        if ((chord.mods & KEY_MOD_SHIFT) != 0 && chord.codepoint >= 'a' && chord.codepoint <= 'z') {
-            chord.codepoint -= 'a' - 'A';
-        }
-        chord.mods = u8_from_u32((uint32_t)chord.mods & ~(uint32_t)KEY_MOD_SHIFT);
-    }
-    return chord;
-}
-
-KeyChord keymap_chord_from_event(const InputEvent* ev) {
-    assert(ev != nullptr);
-    KeyChord chord = { .code = ev->code, .mods = ev->mods };
-    if (ev->code != KEY_CODEPOINT) {
-        return chord;
-    }
-    chord.codepoint = ev->codepoint;
-    constexpr uint8_t OTHER_MODS = KEY_MOD_CTRL | KEY_MOD_ALT | KEY_MOD_SUPER;
-    if ((chord.mods & OTHER_MODS) == 0 && ev->codepoint > ' ') {
-        chord.mods = u8_from_u32((uint32_t)chord.mods & ~(uint32_t)KEY_MOD_SHIFT);
-    }
-    if ((chord.mods & KEY_MOD_CTRL) != 0 && chord.codepoint >= 'A' && chord.codepoint <= 'Z') {
-        chord.codepoint += 'a' - 'A';
-    }
-    return chord;
-}
-
-[[nodiscard]] ExecStatus keymap_init_default(Keymap* km) {
-    assert(km != nullptr);
-    heap_buf_init(&km->bindings);
-    heap_buf_init(&km->cmd_pool);
-    ExecStatus st = heap_buf_append(
-        &km->bindings, DEFAULT_BINDINGS, DEFAULT_BINDING_COUNT * (uint64_t)sizeof(KeyBinding)
-    );
-    if (st != STATUS_OK) {
-        heap_buf_destroy(&km->bindings);
-        heap_buf_destroy(&km->cmd_pool);
-    }
-    return st;
-}
-
-void keymap_destroy(Keymap* km) {
-    assert(km != nullptr);
-    heap_buf_destroy(&km->bindings);
-    heap_buf_destroy(&km->cmd_pool);
-}
-
-[[nodiscard]] ExecStatus keymap_bind(Keymap* km, KeymapId map, KeyChord chord, Action action) {
-    assert(km != nullptr);
-    const KeyBinding* found = find_binding(km, map, chord);
-    if (found != nullptr) {
-        KeyBinding* items = bindings_mut(km);
-        uint64_t idx = (uint64_t)(found - items);
-        items[idx].action = action;
-        items[idx].cmd_off = 0;
-        items[idx].cmd_len = 0;
-        return STATUS_OK;
-    }
-    KeyBinding binding = { .map = map, .chord = chord, .action = action };
-    return heap_buf_append(&km->bindings, &binding, (uint64_t)sizeof(binding));
-}
-
-[[nodiscard]] ExecStatus keymap_bind_command(
-    Keymap* km,
-    KeymapId map,
-    KeyChord chord,
-    ByteSlice command
-) {
-    assert(km != nullptr);
-    if (command.len > UINT32_MAX || km->cmd_pool.len > (uint64_t)UINT32_MAX - command.len) {
-        return STATUS_ERR_OVERFLOW;
-    }
-    uint32_t off = u32_from_u64(km->cmd_pool.len);
-    uint32_t len = u32_from_u64(command.len);
-    if (command.len > 0) {
-        ExecStatus st = heap_buf_append(&km->cmd_pool, command.ptr, command.len);
-        if (st != STATUS_OK) {
-            return st;
-        }
-    }
-    const KeyBinding* found = find_binding(km, map, chord);
-    if (found != nullptr) {
-        KeyBinding* items = bindings_mut(km);
-        uint64_t idx = (uint64_t)(found - items);
-        items[idx].action = ACT_EX_COMMAND;
-        items[idx].cmd_off = off;
-        items[idx].cmd_len = len;
-        return STATUS_OK;
-    }
-    KeyBinding binding = {
-        .map = map,
-        .chord = chord,
-        .action = ACT_EX_COMMAND,
-        .cmd_off = off,
-        .cmd_len = len,
-    };
-    return heap_buf_append(&km->bindings, &binding, (uint64_t)sizeof(binding));
-}
-
-bool keymap_unbind(Keymap* km, KeymapId map, KeyChord chord) {
-    assert(km != nullptr);
-    const KeyBinding* found = find_binding(km, map, chord);
-    if (found == nullptr) {
-        return false;
-    }
-    KeyBinding* items = bindings_mut(km);
-    uint64_t idx = (uint64_t)(found - items);
-    uint64_t count = keymap_count(km);
-    core_memmove(&items[idx], &items[idx + 1U], (count - idx - 1U) * (uint64_t)sizeof(KeyBinding));
-    km->bindings.len -= (uint64_t)sizeof(KeyBinding);
-    return true;
-}
-
-Action keymap_lookup(const Keymap* km, KeymapId map, KeyChord chord) {
-    assert(km != nullptr);
-    const KeyBinding* found = find_binding(km, map, chord);
-    return found != nullptr ? found->action : ACT_NONE;
-}
-
-KeyLookupResult keymap_lookup_binding(const Keymap* km, KeymapId map, KeyChord chord) {
-    assert(km != nullptr);
-    const KeyBinding* found = find_binding(km, map, chord);
-    if (found == nullptr) {
-        return (KeyLookupResult){ .action = ACT_NONE, .command = slice_empty() };
-    }
-    if (found->action == ACT_EX_COMMAND) {
-        ByteSlice cmd = slice_from_parts(km->cmd_pool.data + found->cmd_off, found->cmd_len);
-        return (KeyLookupResult){ .action = ACT_EX_COMMAND, .command = cmd };
-    }
-    return (KeyLookupResult){ .action = found->action, .command = slice_empty() };
-}
-
-ByteSlice keymap_action_name(Action action) {
-    for (uint64_t i = 0; i < ACTION_NAME_COUNT; i += 1U) {
-        if (ACTION_NAME_TABLE[i].action == action) {
-            return slice_from_cstr(ACTION_NAME_TABLE[i].name);
-        }
-    }
-    return action == ACT_EX_COMMAND ? slice_from_cstr("ex_command") : slice_empty();
-}
-
-ByteSlice keymap_action_desc(Action action) {
-    for (uint64_t i = 0; i < ACTION_NAME_COUNT; i += 1U) {
-        if (ACTION_NAME_TABLE[i].action == action) {
-            return slice_from_cstr(ACTION_NAME_TABLE[i].desc);
-        }
-    }
-    return action == ACT_EX_COMMAND ? slice_from_cstr("Run a command") : slice_empty();
-}
-
-uint32_t keymap_action_count(void) {
-    return (uint32_t)ACTION_NAME_COUNT;
-}
-
-ByteSlice keymap_action_name_at(uint32_t index) {
-    assert(index < ACTION_NAME_COUNT);
-    return slice_from_cstr(ACTION_NAME_TABLE[index].name);
-}
-
-uint32_t keymap_action_table_count(void) {
-    return (uint32_t)ACTION_NAME_COUNT;
-}
-
-Action keymap_action_table_at(uint32_t index) {
-    assert(index < ACTION_NAME_COUNT);
-    return ACTION_NAME_TABLE[index].action;
-}
-
-bool keymap_binding_at(const Keymap* km, uint64_t index, KeyBinding* out) {
-    assert(km != nullptr);
-    assert(out != nullptr);
-    if (index >= keymap_count(km)) {
-        return false;
-    }
-    *out = ((const KeyBinding*)km->bindings.data)[index];
-    return true;
-}
-
-ByteSlice keymap_binding_command(const Keymap* km, const KeyBinding* binding) {
-    assert(km != nullptr);
-    if (binding->action != ACT_EX_COMMAND) {
-        return slice_empty();
-    }
-    return slice_from_parts(km->cmd_pool.data + binding->cmd_off, binding->cmd_len);
-}
-
 typedef struct {
     KeyCode code;
     const char* name;
@@ -592,107 +375,263 @@ static const KeyDisplay KEY_DISPLAY_TABLE[] = {
     { KEY_F11, "F11" },      { KEY_F12, "F12" },
 };
 
-static uint32_t put_text(uint8_t* out, uint32_t cap, uint32_t len, ByteSlice text) {
-    for (uint64_t i = 0; i < text.len && len < cap; i += 1U) {
-        out[len] = text.ptr[i];
-        len += 1U;
-    }
-    return len;
+constexpr uint64_t KEY_DISPLAY_COUNT = sizeof(KEY_DISPLAY_TABLE) / sizeof(KEY_DISPLAY_TABLE[0]);
+
+typedef struct {
+    uint8_t flag;
+    const char* prefix;
+} ModDisplay;
+
+static const ModDisplay MOD_DISPLAY_TABLE[] = {
+    { KEY_MOD_CTRL, "Ctrl-" },
+    { KEY_MOD_ALT, "Alt-" },
+    { KEY_MOD_SHIFT, "Shift-" },
+    { KEY_MOD_SUPER, "Super-" },
+};
+
+constexpr uint64_t MOD_DISPLAY_COUNT = sizeof(MOD_DISPLAY_TABLE) / sizeof(MOD_DISPLAY_TABLE[0]);
+
+typedef struct {
+    KeyChord chord;
+    KeymapId map;
+} PrefixMapEntry;
+
+static const PrefixMapEntry PREFIX_MAP_TABLE[] = {
+    { { KEY_CODEPOINT, 0, ' ' }, KEYMAP_SPACE },
+    { { KEY_CODEPOINT, 0, 'g' }, KEYMAP_GOTO },
+    { { KEY_CODEPOINT, 0, 'm' }, KEYMAP_MATCH },
+    { { KEY_CODEPOINT, KEY_MOD_CTRL, 'w' }, KEYMAP_WINDOW },
+    { { KEY_CODEPOINT, 0, ']' }, KEYMAP_NEXT },
+    { { KEY_CODEPOINT, 0, '[' }, KEYMAP_PREV },
+};
+
+constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TABLE[0]);
+
+/**
+ * reports whether two key chords have identical key codes, modifier masks, and
+ * codepoints.
+ *
+ * @param first first key chord to compare.
+ * @param second second key chord to compare.
+ * @return true when all chord fields match.
+ */
+[[nodiscard]] static bool chord_eq(KeyChord first, KeyChord second) {
+    return first.code == second.code && first.mods == second.mods
+           && first.codepoint == second.codepoint;
 }
 
-uint32_t keymap_format_chord(KeyChord chord, uint8_t* out, uint32_t cap) {
-    assert(out != nullptr);
-    uint32_t len = 0;
-    if ((chord.mods & KEY_MOD_CTRL) != 0) {
-        len = put_text(out, cap, len, slice_from_cstr("Ctrl-"));
-    }
-    if ((chord.mods & KEY_MOD_ALT) != 0) {
-        len = put_text(out, cap, len, slice_from_cstr("Alt-"));
-    }
-    if ((chord.mods & KEY_MOD_SHIFT) != 0) {
-        len = put_text(out, cap, len, slice_from_cstr("Shift-"));
-    }
-    if ((chord.mods & KEY_MOD_SUPER) != 0) {
-        len = put_text(out, cap, len, slice_from_cstr("Super-"));
-    }
-    if (chord.code == KEY_CODEPOINT) {
-        if (chord.codepoint == ' ') {
-            return put_text(out, cap, len, slice_from_cstr("Space"));
+/**
+ * returns a mutable pointer to the contiguous array of key bindings stored in
+ * the keymap.
+ *
+ * @param keymap keymap instance to access, must not be null.
+ * @return mutable pointer to the first binding entry.
+ */
+[[nodiscard]] static KeyBinding* bindings_mut(Keymap* keymap) {
+    assert(keymap != nullptr);
+
+    return (KeyBinding*)keymap->bindings.data;
+}
+
+/**
+ * finds an existing binding matching the given map and key chord.
+ *
+ * @param keymap keymap to search, must not be null.
+ * @param map keymap mode or prefix table to match.
+ * @param chord normalized key chord to match.
+ * @return pointer to the matching binding, or null when not present.
+ */
+[[nodiscard]] static const KeyBinding* find_binding(
+    const Keymap* keymap,
+    KeymapId map,
+    KeyChord chord
+) {
+    assert(keymap != nullptr);
+
+    const KeyBinding* items = (const KeyBinding*)keymap->bindings.data;
+    const uint64_t count = keymap_count(keymap);
+    for (uint64_t index = 0; index < count; index += 1U) {
+        if (items[index].map == map && chord_eq(items[index].chord, chord)) {
+            return &items[index];
         }
-        uint8_t bytes[4];
-        uint8_t n = utf8_encode(chord.codepoint, bytes);
-        return put_text(out, cap, len, slice_from_parts(bytes, n));
     }
-    for (uint64_t i = 0; i < sizeof(KEY_DISPLAY_TABLE) / sizeof(KEY_DISPLAY_TABLE[0]); i += 1U) {
-        if (KEY_DISPLAY_TABLE[i].code == chord.code) {
-            return put_text(out, cap, len, slice_from_cstr(KEY_DISPLAY_TABLE[i].name));
+    return nullptr;
+}
+
+/**
+ * canonicalizes a key chord by folding control uppercase ASCII letters to
+ * lowercase and dropping redundant shift modifiers from printable codepoints.
+ *
+ * @param chord raw key chord to normalize.
+ * @param uppercase_shifted true when shift should also uppercase lowercase ASCII letters.
+ * @return canonicalized key chord.
+ */
+[[nodiscard]] static KeyChord normalize_chord(KeyChord chord, bool uppercase_shifted) {
+    if (chord.code != KEY_CODEPOINT) {
+        return chord;
+    }
+
+    constexpr uint8_t OTHER_MODS = KEY_MOD_CTRL | KEY_MOD_ALT | KEY_MOD_SUPER;
+    const bool ctrl_upper =
+        (chord.mods & KEY_MOD_CTRL) != 0 && chord.codepoint >= 'A' && chord.codepoint <= 'Z';
+    if (ctrl_upper) {
+        chord.codepoint += 'a' - 'A';
+    }
+
+    const bool strip_shift = (chord.mods & OTHER_MODS) == 0 && chord.codepoint > ' ';
+    if (strip_shift) {
+        const bool lower_shifted = uppercase_shifted && (chord.mods & KEY_MOD_SHIFT) != 0
+                                   && chord.codepoint >= 'a' && chord.codepoint <= 'z';
+        if (lower_shifted) {
+            chord.codepoint -= 'a' - 'A';
+        }
+        chord.mods = u8_from_u32((uint32_t)chord.mods & ~(uint32_t)KEY_MOD_SHIFT);
+    }
+    return chord;
+}
+
+/**
+ * inserts or updates a binding entry in the keymap table.
+ *
+ * @param keymap keymap to update, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to bind.
+ * @param action action identifier to store.
+ * @param cmd_off byte offset of the ex command in the command pool.
+ * @param cmd_len byte length of the ex command in the command pool.
+ * @return success on update or append, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus upsert_binding(
+    Keymap* keymap,
+    KeymapId map,
+    KeyChord chord,
+    Action action,
+    uint32_t cmd_off,
+    uint32_t cmd_len
+) {
+    assert(keymap != nullptr);
+
+    const KeyBinding* found = find_binding(keymap, map, chord);
+    if (found != nullptr) {
+        KeyBinding* items = bindings_mut(keymap);
+        const uint64_t index = (uint64_t)(found - items);
+        items[index].action = action;
+        items[index].cmd_off = cmd_off;
+        items[index].cmd_len = cmd_len;
+        return STATUS_OK;
+    }
+
+    const KeyBinding binding = {
+        .map = map,
+        .chord = chord,
+        .action = action,
+        .cmd_off = cmd_off,
+        .cmd_len = cmd_len,
+    };
+    return heap_buf_append(&keymap->bindings, &binding, (uint64_t)sizeof(binding));
+}
+
+/**
+ * locates the metadata entry for a named editor action.
+ *
+ * @param action action identifier to look up.
+ * @return matching action table entry, or null when the action has no table entry.
+ */
+[[nodiscard]] static const ActionNameEntry* find_action_entry(Action action) {
+    for (uint64_t index = 0; index < ACTION_NAME_COUNT; index += 1U) {
+        if (ACTION_NAME_TABLE[index].action == action) {
+            return &ACTION_NAME_TABLE[index];
         }
     }
-    return len;
+    return nullptr;
 }
 
-bool keymap_id_from_name(ByteSlice name, KeymapId* out) {
-    assert(out != nullptr);
-    for (uint32_t i = 0; i < KEYMAP_ID_COUNT; i += 1U) {
-        if (slice_eq(name, slice_from_cstr(KEYMAP_ID_TABLE[i].name))) {
-            *out = KEYMAP_ID_TABLE[i].id;
-            return true;
-        }
+/**
+ * appends a slice into a fixed-capacity destination buffer without overflowing.
+ *
+ * @param output destination buffer, must not be null.
+ * @param capacity total byte capacity of the destination buffer.
+ * @param length current byte offset in the destination buffer.
+ * @param text source slice to copy.
+ * @return updated byte length written to the destination buffer.
+ */
+[[nodiscard]] static uint32_t put_text(
+    uint8_t* output,
+    uint32_t capacity,
+    uint32_t length,
+    ByteSlice text
+) {
+    assert(output != nullptr);
+    assert(text.len == 0 || text.ptr != nullptr);
+
+    for (uint64_t index = 0; index < text.len && length < capacity; index += 1U) {
+        output[length] = text.ptr[index];
+        length += 1U;
     }
-    return false;
+    return length;
 }
 
-uint32_t keymap_id_count(void) {
-    return KEYMAP_ID_COUNT;
-}
-
-ByteSlice keymap_id_name(uint32_t index) {
-    assert(index < KEYMAP_ID_COUNT);
-    return slice_from_cstr(KEYMAP_ID_TABLE[index].name);
-}
-
-bool keymap_action_from_name(ByteSlice name, Action* out) {
-    assert(out != nullptr);
-    for (uint64_t i = 0; i < ACTION_NAME_COUNT; i += 1U) {
-        if (slice_eq(name, slice_from_cstr(ACTION_NAME_TABLE[i].name))) {
-            *out = ACTION_NAME_TABLE[i].action;
-            return true;
-        }
+/**
+ * converts an uppercase ASCII byte to lowercase and leaves other bytes
+ * unchanged.
+ *
+ * @param byte input byte to convert.
+ * @return lowercase ASCII byte when uppercase, otherwise the original byte.
+ */
+[[nodiscard]] static uint8_t ascii_lower(uint8_t byte) {
+    if (byte >= 'A' && byte <= 'Z') {
+        return u8_from_u32((uint32_t)byte + ('a' - 'A'));
     }
-    return false;
+    return byte;
 }
 
-static uint8_t ascii_lower(uint8_t ch) {
-    if (ch >= 'A' && ch <= 'Z') {
-        return u8_from_u32((uint32_t)ch + ('a' - 'A'));
-    }
-    return ch;
-}
+/**
+ * compares a byte slice against an ASCII string literal case-insensitively.
+ *
+ * @param slice input byte slice to compare.
+ * @param literal NUL-terminated ASCII string literal, must not be null.
+ * @return true when both strings have equal length and ASCII case-folded bytes.
+ */
+[[nodiscard]] static bool ascii_ieq(ByteSlice slice, const char* literal) {
+    assert(literal != nullptr);
 
-static bool ascii_ieq(ByteSlice a, const char* b) {
-    ByteSlice sb = slice_from_cstr(b);
-    if (a.len != sb.len) {
+    const ByteSlice other = slice_from_cstr(literal);
+    if (slice.len != other.len) {
         return false;
     }
-    for (uint64_t i = 0; i < a.len; i += 1U) {
-        if (ascii_lower(a.ptr[i]) != ascii_lower(sb.ptr[i])) {
+    for (uint64_t index = 0; index < slice.len; index += 1U) {
+        if (ascii_lower(slice.ptr[index]) != ascii_lower(other.ptr[index])) {
             return false;
         }
     }
     return true;
 }
 
-static bool parse_bracketed_chord(ByteSlice inner, KeyChord* out) {
+/**
+ * parses the contents inside an angle-bracket key specification into a
+ * normalized key chord.
+ *
+ * @param inner slice between the opening and closing angle brackets.
+ * @param out_chord destination for the parsed key chord, must not be null.
+ * @return true when the modifiers and key name or scalar are valid.
+ */
+[[nodiscard]] static bool parse_bracketed_chord(ByteSlice inner, KeyChord* out_chord) {
+    assert(out_chord != nullptr);
+
     uint8_t mods = 0;
     while (inner.len >= 2U && inner.ptr[1] == '-') {
-        uint8_t m = ascii_lower(inner.ptr[0]);
-        if (m == 'c') {
+        const uint8_t mod_char = ascii_lower(inner.ptr[0]);
+        switch (mod_char) {
+        case 'c':
             mods = u8_from_u32((uint32_t)mods | KEY_MOD_CTRL);
-        } else if (m == 'a') {
+            break;
+        case 'a':
             mods = u8_from_u32((uint32_t)mods | KEY_MOD_ALT);
-        } else if (m == 's') {
+            break;
+        case 's':
             mods = u8_from_u32((uint32_t)mods | KEY_MOD_SHIFT);
-        } else {
+            break;
+        default:
             return false;
         }
         inner = slice_drop(inner, 2);
@@ -700,95 +639,529 @@ static bool parse_bracketed_chord(ByteSlice inner, KeyChord* out) {
     if (inner.len == 0) {
         return false;
     }
-    for (uint64_t i = 0; i < NAMED_KEY_COUNT; i += 1U) {
-        if (ascii_ieq(inner, NAMED_KEY_TABLE[i].name)) {
-            *out = normalize_chord((KeyChord){
-                .code = NAMED_KEY_TABLE[i].code,
+
+    for (uint64_t index = 0; index < NAMED_KEY_COUNT; index += 1U) {
+        if (ascii_ieq(inner, NAMED_KEY_TABLE[index].name)) {
+            const KeyChord raw = {
+                .code = NAMED_KEY_TABLE[index].code,
                 .mods = mods,
-                .codepoint = NAMED_KEY_TABLE[i].codepoint,
-            });
+                .codepoint = NAMED_KEY_TABLE[index].codepoint,
+            };
+            *out_chord = normalize_chord(raw, true);
             return true;
         }
     }
-    TextToken tok = { 0 };
-    if (!utf8_decode_next(inner, 0, &tok) || tok.is_raw_byte || tok.byte_len != inner.len) {
+
+    TextToken token = { 0 };
+    const bool decoded =
+        utf8_decode_next(inner, 0, &token) && !token.is_raw_byte && token.byte_len == inner.len;
+    if (!decoded) {
         return false;
     }
-    *out = normalize_chord((KeyChord){
+    const KeyChord raw = {
         .code = KEY_CODEPOINT,
         .mods = mods,
-        .codepoint = tok.codepoint,
-    });
+        .codepoint = token.codepoint,
+    };
+    *out_chord = normalize_chord(raw, true);
     return true;
 }
 
-static bool parse_one_chord(ByteSlice spec, uint64_t* pos, KeyChord* out) {
-    if (*pos >= spec.len) {
+/**
+ * parses one key chord from a specification string starting at the current
+ * byte offset and advances that offset past the parsed token.
+ *
+ * @param spec full key specification slice.
+ * @param offset current byte offset into the specification, must not be null.
+ * @param out_chord destination for the parsed key chord, must not be null.
+ * @return true when a valid chord was parsed at the current offset.
+ */
+[[nodiscard]] static bool parse_one_chord(ByteSlice spec, uint64_t* offset, KeyChord* out_chord) {
+    assert(offset != nullptr);
+    assert(out_chord != nullptr);
+
+    if (*offset >= spec.len) {
         return false;
     }
-    if (spec.ptr[*pos] == '<') {
-        uint64_t close = *pos + 1U;
+    if (spec.ptr[*offset] == '<') {
+        uint64_t close = *offset + 1U;
         while (close < spec.len && spec.ptr[close] != '>') {
             close += 1U;
         }
-        if (close >= spec.len || close == *pos + 1U) {
+        if (close >= spec.len || close == *offset + 1U) {
             return false;
         }
-        ByteSlice inner = slice_sub(spec, *pos + 1U, close);
-        if (!parse_bracketed_chord(inner, out)) {
+        const ByteSlice inner = slice_sub(spec, *offset + 1U, close);
+        if (!parse_bracketed_chord(inner, out_chord)) {
             return false;
         }
-        *pos = close + 1U;
+        *offset = close + 1U;
         return true;
     }
-    TextToken tok = { 0 };
-    if (!utf8_decode_next(spec, *pos, &tok) || tok.is_raw_byte) {
+
+    TextToken token = { 0 };
+    if (!utf8_decode_next(spec, *offset, &token) || token.is_raw_byte) {
         return false;
     }
-    *out = normalize_chord((KeyChord){
+    const KeyChord raw = {
         .code = KEY_CODEPOINT,
         .mods = 0,
-        .codepoint = tok.codepoint,
-    });
-    *pos += tok.byte_len;
+        .codepoint = token.codepoint,
+    };
+    *out_chord = normalize_chord(raw, true);
+    *offset += token.byte_len;
     return true;
 }
 
-bool keymap_parse_lhs(KeymapId base_map, ByteSlice spec, KeymapId* out_map, KeyChord* out_chord) {
+/**
+ * resolves a leading prefix key chord to the corresponding submenu keymap.
+ *
+ * @param prefix normalized first key chord in a two-key sequence.
+ * @param out_map destination for the resolved submenu keymap, must not be null.
+ * @return true when the prefix chord corresponds to a known prefix keymap.
+ */
+[[nodiscard]] static bool resolve_prefix_map(KeyChord prefix, KeymapId* out_map) {
     assert(out_map != nullptr);
-    assert(out_chord != nullptr);
-    uint64_t pos = 0;
-    KeyChord first = { 0 };
-    if (!parse_one_chord(spec, &pos, &first)) {
+
+    for (uint64_t index = 0; index < PREFIX_MAP_COUNT; index += 1U) {
+        if (chord_eq(prefix, PREFIX_MAP_TABLE[index].chord)) {
+            *out_map = PREFIX_MAP_TABLE[index].map;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * returns the total number of bindings currently stored in a keymap.
+ *
+ * @param keymap keymap to inspect, must not be null.
+ * @return number of stored key bindings.
+ */
+[[nodiscard]] uint64_t keymap_count(const Keymap* keymap) {
+    assert(keymap != nullptr);
+
+    return keymap->bindings.len / (uint64_t)sizeof(KeyBinding);
+}
+
+/**
+ * converts an input event into a canonical key chord by dropping shift from
+ * printable codepoints whose case already encodes it and folding control
+ * uppercase ASCII letters to lowercase.
+ *
+ * @param event input key event to convert, must not be null.
+ * @return normalized key chord for lookup and binding.
+ */
+[[nodiscard]] KeyChord keymap_chord_from_event(const InputEvent* event) {
+    assert(event != nullptr);
+
+    const KeyChord raw = {
+        .code = event->code,
+        .mods = event->mods,
+        .codepoint = event->code == KEY_CODEPOINT ? event->codepoint : 0U,
+    };
+    return normalize_chord(raw, false);
+}
+
+/**
+ * initializes a keymap with the built-in default bindings across all modes.
+ *
+ * @param keymap keymap instance to initialize, must not be null.
+ * @return success on initialization, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus keymap_init_default(Keymap* keymap) {
+    assert(keymap != nullptr);
+
+    heap_buf_init(&keymap->bindings);
+    heap_buf_init(&keymap->cmd_pool);
+    const ExecStatus status = heap_buf_append(
+        &keymap->bindings, DEFAULT_BINDINGS, DEFAULT_BINDING_COUNT * (uint64_t)sizeof(KeyBinding)
+    );
+    if (status != STATUS_OK) {
+        heap_buf_destroy(&keymap->bindings);
+        heap_buf_destroy(&keymap->cmd_pool);
+    }
+    return status;
+}
+
+/**
+ * releases all heap storage owned by a keymap.
+ *
+ * @param keymap keymap instance to destroy, must not be null.
+ */
+void keymap_destroy(Keymap* keymap) {
+    assert(keymap != nullptr);
+
+    heap_buf_destroy(&keymap->bindings);
+    heap_buf_destroy(&keymap->cmd_pool);
+}
+
+/**
+ * binds or replaces a key chord in the target map with a built-in action.
+ *
+ * @param keymap active keymap to update, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to bind.
+ * @param action built-in action to associate with the chord.
+ * @return success on update or append, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus keymap_bind(Keymap* keymap, KeymapId map, KeyChord chord, Action action) {
+    assert(keymap != nullptr);
+
+    return upsert_binding(keymap, map, chord, action, 0U, 0U);
+}
+
+/**
+ * binds or replaces a key chord in the target map with an ex command string.
+ *
+ * @param keymap active keymap to update, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to bind.
+ * @param command ex command text copied into the keymap command pool.
+ * @return success on update or append, overflow if the pool exceeds range, or
+ * an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus keymap_bind_command(
+    Keymap* keymap,
+    KeymapId map,
+    KeyChord chord,
+    ByteSlice command
+) {
+    assert(keymap != nullptr);
+    assert(command.len == 0 || command.ptr != nullptr);
+
+    if (command.len > UINT32_MAX || keymap->cmd_pool.len > (uint64_t)UINT32_MAX - command.len) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    const uint32_t cmd_off = u32_from_u64(keymap->cmd_pool.len);
+    const uint32_t cmd_len = u32_from_u64(command.len);
+    if (command.len > 0) {
+        const ExecStatus status = heap_buf_append(&keymap->cmd_pool, command.ptr, command.len);
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
+    return upsert_binding(keymap, map, chord, ACT_EX_COMMAND, cmd_off, cmd_len);
+}
+
+/**
+ * removes an existing binding from the target keymap if present.
+ *
+ * @param keymap active keymap to update, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to unbind.
+ * @return true when a matching binding was found and removed.
+ */
+[[nodiscard]] bool keymap_unbind(Keymap* keymap, KeymapId map, KeyChord chord) {
+    assert(keymap != nullptr);
+
+    const KeyBinding* found = find_binding(keymap, map, chord);
+    if (found == nullptr) {
         return false;
     }
-    if (pos == spec.len) {
+    KeyBinding* items = bindings_mut(keymap);
+    const uint64_t index = (uint64_t)(found - items);
+    const uint64_t count = keymap_count(keymap);
+    const uint64_t tail_bytes = (count - index - 1U) * (uint64_t)sizeof(KeyBinding);
+    core_memmove(&items[index], &items[index + 1U], tail_bytes);
+    keymap->bindings.len -= (uint64_t)sizeof(KeyBinding);
+    return true;
+}
+
+/**
+ * looks up the action bound to a key chord in the given keymap.
+ *
+ * @param keymap keymap to search, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to look up.
+ * @return bound action, or the none action when unbound.
+ */
+[[nodiscard]] Action keymap_lookup(const Keymap* keymap, KeymapId map, KeyChord chord) {
+    assert(keymap != nullptr);
+
+    const KeyBinding* found = find_binding(keymap, map, chord);
+    return found != nullptr ? found->action : ACT_NONE;
+}
+
+/**
+ * looks up both the action and any pooled ex command bound to a key chord.
+ *
+ * @param keymap keymap to search, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to look up.
+ * @return lookup result containing the action and any bound command slice.
+ */
+[[nodiscard]] KeyLookupResult keymap_lookup_binding(
+    const Keymap* keymap,
+    KeymapId map,
+    KeyChord chord
+) {
+    assert(keymap != nullptr);
+
+    const KeyBinding* found = find_binding(keymap, map, chord);
+    if (found == nullptr) {
+        return (KeyLookupResult){ .action = ACT_NONE, .command = slice_empty() };
+    }
+    return (KeyLookupResult){
+        .action = found->action,
+        .command = keymap_binding_command(keymap, found),
+    };
+}
+
+/**
+ * returns the canonical name of an action, an ex command label for command
+ * bindings, or an empty slice for the none action.
+ *
+ * @param action action value to inspect.
+ * @return canonical action name slice.
+ */
+[[nodiscard]] ByteSlice keymap_action_name(Action action) {
+    const ActionNameEntry* entry = find_action_entry(action);
+    if (entry != nullptr) {
+        return slice_from_cstr(entry->name);
+    }
+    return action == ACT_EX_COMMAND ? slice_from_cstr("ex_command") : slice_empty();
+}
+
+/**
+ * returns the one-line help description for an action, or an empty slice when
+ * the action has no entry.
+ *
+ * @param action action value to describe.
+ * @return human-readable description slice.
+ */
+[[nodiscard]] ByteSlice keymap_action_desc(Action action) {
+    const ActionNameEntry* entry = find_action_entry(action);
+    if (entry != nullptr) {
+        return slice_from_cstr(entry->desc);
+    }
+    return action == ACT_EX_COMMAND ? slice_from_cstr("Run a command") : slice_empty();
+}
+
+/**
+ * returns the number of named actions exposed for completion and configuration.
+ *
+ * @return number of entries in the named action table.
+ */
+[[nodiscard]] uint32_t keymap_action_count(void) {
+    return (uint32_t)ACTION_NAME_COUNT;
+}
+
+/**
+ * returns the action name at a given index in the named action table.
+ *
+ * @param index zero-based index into the named action table.
+ * @return action name slice at the requested index.
+ */
+[[nodiscard]] ByteSlice keymap_action_name_at(uint32_t index) {
+    assert(index < ACTION_NAME_COUNT);
+
+    return slice_from_cstr(ACTION_NAME_TABLE[index].name);
+}
+
+/**
+ * returns the number of entries in the named action table.
+ *
+ * @return count of entries in the named action table.
+ */
+[[nodiscard]] uint32_t keymap_action_table_count(void) {
+    return (uint32_t)ACTION_NAME_COUNT;
+}
+
+/**
+ * returns the action enum value at a given index in the named action table.
+ *
+ * @param index zero-based index into the named action table.
+ * @return action value at the requested index.
+ */
+[[nodiscard]] Action keymap_action_table_at(uint32_t index) {
+    assert(index < ACTION_NAME_COUNT);
+
+    return ACTION_NAME_TABLE[index].action;
+}
+
+/**
+ * copies the binding at a given table index in insertion order.
+ *
+ * @param keymap keymap to inspect, must not be null.
+ * @param index zero-based binding index.
+ * @param out_binding destination for the copied binding, must not be null.
+ * @return true when the index is within range.
+ */
+[[nodiscard]] bool keymap_binding_at(
+    const Keymap* keymap,
+    uint64_t index,
+    KeyBinding* out_binding
+) {
+    assert(keymap != nullptr);
+    assert(out_binding != nullptr);
+
+    if (index >= keymap_count(keymap)) {
+        return false;
+    }
+    *out_binding = ((const KeyBinding*)keymap->bindings.data)[index];
+    return true;
+}
+
+/**
+ * returns the ex command slice associated with a binding, or an empty slice if
+ * the binding targets a built-in action.
+ *
+ * @param keymap keymap owning the command pool, must not be null.
+ * @param binding binding entry to inspect, must not be null.
+ * @return command text slice from the keymap pool.
+ */
+[[nodiscard]] ByteSlice keymap_binding_command(const Keymap* keymap, const KeyBinding* binding) {
+    assert(keymap != nullptr);
+    assert(binding != nullptr);
+
+    if (binding->action != ACT_EX_COMMAND) {
+        return slice_empty();
+    }
+    assert((uint64_t)binding->cmd_off + binding->cmd_len <= keymap->cmd_pool.len);
+    return slice_from_parts(keymap->cmd_pool.data + binding->cmd_off, binding->cmd_len);
+}
+
+/**
+ * formats a key chord in display notation for help screens and menus,
+ * truncating output at the destination capacity.
+ *
+ * @param chord key chord to format.
+ * @param output destination byte buffer, must not be null.
+ * @param capacity maximum number of bytes to write into output.
+ * @return number of bytes written to the destination buffer.
+ */
+[[nodiscard]] uint32_t keymap_format_chord(KeyChord chord, uint8_t* output, uint32_t capacity) {
+    assert(output != nullptr);
+
+    uint32_t length = 0;
+    for (uint64_t index = 0; index < MOD_DISPLAY_COUNT; index += 1U) {
+        if ((chord.mods & MOD_DISPLAY_TABLE[index].flag) != 0) {
+            length = put_text(
+                output, capacity, length, slice_from_cstr(MOD_DISPLAY_TABLE[index].prefix)
+            );
+        }
+    }
+    if (chord.code == KEY_CODEPOINT) {
+        if (chord.codepoint == ' ') {
+            return put_text(output, capacity, length, slice_from_cstr("Space"));
+        }
+        uint8_t bytes[4];
+        const uint8_t byte_count = utf8_encode(chord.codepoint, bytes);
+        return put_text(output, capacity, length, slice_from_parts(bytes, byte_count));
+    }
+    for (uint64_t index = 0; index < KEY_DISPLAY_COUNT; index += 1U) {
+        if (KEY_DISPLAY_TABLE[index].code == chord.code) {
+            return put_text(
+                output, capacity, length, slice_from_cstr(KEY_DISPLAY_TABLE[index].name)
+            );
+        }
+    }
+    return length;
+}
+
+/**
+ * resolves a lowercase keymap mode name to its keymap identifier.
+ *
+ * @param name candidate keymap mode name.
+ * @param out_id destination for the matched identifier, must not be null.
+ * @return true when the name matches a known keymap mode.
+ */
+[[nodiscard]] bool keymap_id_from_name(ByteSlice name, KeymapId* out_id) {
+    assert(out_id != nullptr);
+
+    for (uint32_t index = 0; index < KEYMAP_ID_COUNT; index += 1U) {
+        if (slice_eq(name, slice_from_cstr(KEYMAP_ID_TABLE[index].name))) {
+            *out_id = KEYMAP_ID_TABLE[index].id;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * returns the number of named keymap modes in the mode table.
+ *
+ * @return count of named keymap modes.
+ */
+[[nodiscard]] uint32_t keymap_id_count(void) {
+    return KEYMAP_ID_COUNT;
+}
+
+/**
+ * returns the name of the keymap mode at a given table index.
+ *
+ * @param index zero-based index into the keymap mode table.
+ * @return keymap mode name as a byte slice.
+ */
+[[nodiscard]] ByteSlice keymap_id_name(uint32_t index) {
+    assert(index < KEYMAP_ID_COUNT);
+
+    return slice_from_cstr(KEYMAP_ID_TABLE[index].name);
+}
+
+/**
+ * resolves a named editor action to its action enum value.
+ *
+ * @param name candidate action name.
+ * @param out_action destination for the matched action, must not be null.
+ * @return true when the name matches a known action.
+ */
+[[nodiscard]] bool keymap_action_from_name(ByteSlice name, Action* out_action) {
+    assert(out_action != nullptr);
+
+    for (uint64_t index = 0; index < ACTION_NAME_COUNT; index += 1U) {
+        if (slice_eq(name, slice_from_cstr(ACTION_NAME_TABLE[index].name))) {
+            *out_action = ACTION_NAME_TABLE[index].action;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * parses a one-chord or prefix-plus-chord key binding specification into a
+ * target keymap and normalized key chord.
+ *
+ * @param base_map starting keymap mode for the binding specification.
+ * @param spec key specification text to parse.
+ * @param out_map destination for the resolved target keymap, must not be null.
+ * @param out_chord destination for the resolved key chord, must not be null.
+ * @return true when the specification is valid and fully consumed.
+ */
+[[nodiscard]] bool keymap_parse_lhs(
+    KeymapId base_map,
+    ByteSlice spec,
+    KeymapId* out_map,
+    KeyChord* out_chord
+) {
+    assert(out_map != nullptr);
+    assert(out_chord != nullptr);
+
+    uint64_t offset = 0;
+    KeyChord first = { 0 };
+    if (!parse_one_chord(spec, &offset, &first)) {
+        return false;
+    }
+    if (offset == spec.len) {
         *out_map = base_map;
         *out_chord = first;
         return true;
     }
-    if (base_map != KEYMAP_NORMAL && base_map != KEYMAP_SELECT) {
+
+    const bool allows_prefix = base_map == KEYMAP_NORMAL || base_map == KEYMAP_SELECT;
+    if (!allows_prefix) {
         return false;
     }
     KeyChord second = { 0 };
-    if (!parse_one_chord(spec, &pos, &second) || pos != spec.len) {
+    if (!parse_one_chord(spec, &offset, &second) || offset != spec.len) {
         return false;
     }
-    if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, ' ' })) {
-        *out_map = KEYMAP_SPACE;
-    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, 'g' })) {
-        *out_map = KEYMAP_GOTO;
-    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, 'm' })) {
-        *out_map = KEYMAP_MATCH;
-    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, KEY_MOD_CTRL, 'w' })) {
-        *out_map = KEYMAP_WINDOW;
-    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, ']' })) {
-        *out_map = KEYMAP_NEXT;
-    } else if (chord_eq(first, (KeyChord){ KEY_CODEPOINT, 0, '[' })) {
-        *out_map = KEYMAP_PREV;
-    } else {
+    KeymapId resolved_map = base_map;
+    if (!resolve_prefix_map(first, &resolved_map)) {
         return false;
     }
+    *out_map = resolved_map;
     *out_chord = second;
     return true;
 }

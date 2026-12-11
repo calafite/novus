@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-05
+ * modified: 2026-12-10
+ */
 #pragma once
 
 #include "core/arena.h"
@@ -10,6 +15,9 @@
 
 typedef struct Workspace Workspace;
 
+/**
+ * identifies the interactive UI element represented by a recorded hit region.
+ */
 typedef enum : uint8_t {
     HIT_TAB = 0,
     HIT_TAB_CLOSE,
@@ -19,12 +27,11 @@ typedef enum : uint8_t {
     HIT_PROMPT_ITEM,
 } HitKind;
 
-/*
- * A clickable area the last frame drew. The renderer records the rectangle of every interactive
- * element while it draws it, so the mouse resolves a click against the cells that were shown
- * rather than against a second layout computation. index is the buffer id of a tab, the view id
- * of a status row, or the position of a list item among all matches (not among the visible
- * ones). Regions pushed later were drawn later, so they lie on top.
+/**
+ * describes a clickable rectangle recorded during the last rendered frame.
+ * the index holds a buffer identifier for tab items, a view identifier for
+ * status diagnostics, or a match index for list overlays. regions appended later
+ * sit on top in paint order.
  */
 typedef struct {
     ViewRect rect;
@@ -32,18 +39,58 @@ typedef struct {
     uint32_t index;
 } HitRegion;
 
+/**
+ * stores the ordered list of clickable regions drawn in the most recent frame.
+ */
 typedef struct {
     HeapBuf regions;
 } HitMap;
 
+/**
+ * initializes an empty hit map.
+ *
+ * @param map hit map to initialize, must not be null.
+ */
 void hit_map_init(HitMap* map);
+
+/**
+ * releases heap storage owned by a hit map.
+ *
+ * @param map hit map to destroy, must not be null.
+ */
 void hit_map_destroy(HitMap* map);
+
+/**
+ * clears all recorded hit regions without releasing underlying capacity.
+ *
+ * @param map hit map to reset, must not be null.
+ */
 void hit_map_clear(HitMap* map);
+
+/**
+ * appends a clickable region to the hit map in paint order.
+ *
+ * @param map hit map to update, must not be null.
+ * @param rect screen-space cell rectangle of the interactive element.
+ * @param kind interactive element category.
+ * @param index element-specific target identifier or list index.
+ * @return success on append, or an out-of-memory error.
+ */
 [[nodiscard]] ExecStatus hit_map_push(HitMap* map, ViewRect rect, HitKind kind, uint32_t index);
 
-/* The topmost region containing the cell, or nullptr. */
-const HitRegion* hit_map_find(const HitMap* map, uint16_t col, uint16_t row);
+/**
+ * finds the topmost recorded hit region containing a terminal cell.
+ *
+ * @param map hit map to query, must not be null.
+ * @param col zero-based terminal column.
+ * @param row zero-based terminal row.
+ * @return topmost matching hit region, or null when no region contains the cell.
+ */
+[[nodiscard]] const HitRegion* hit_map_find(const HitMap* map, uint16_t col, uint16_t row);
 
+/**
+ * tracks which drag interaction is currently active across mouse move events.
+ */
 typedef enum : uint8_t {
     DRAG_NONE = 0,
     DRAG_TEXT,
@@ -53,12 +100,9 @@ typedef enum : uint8_t {
 constexpr uint64_t MOUSE_DOUBLE_CLICK_NS = 400000000ULL;
 constexpr uint32_t MOUSE_WHEEL_ROWS = 3;
 
-/*
- * drag_view and drag_split are ids (zero when unset). anchor is the byte the drag began on;
- * border_vertical says which way a border drag resizes. The last press is remembered with its
- * cell and time so a second press on the same cell within MOUSE_DOUBLE_CLICK_NS counts as a
- * double click. armed_close is the buffer whose dirty tab the last click on its close mark
- * refused to close; clicking that close mark again discards the changes.
+/**
+ * tracks per-frame hit regions, active drag state, double-click timing, and
+ * dirty-tab close confirmation across mouse events.
  */
 typedef struct {
     HitMap hits;
@@ -74,18 +118,33 @@ typedef struct {
     bool border_vertical;
 } MouseState;
 
+/**
+ * initializes mouse interaction state and its underlying hit map.
+ *
+ * @param mouse mouse state to initialize, must not be null.
+ */
 void mouse_state_init(MouseState* mouse);
+
+/**
+ * releases resources owned by mouse interaction state.
+ *
+ * @param mouse mouse state to destroy, must not be null.
+ */
 void mouse_state_destroy(MouseState* mouse);
 
-/*
- * Applies a mouse event to the workspace. Ignored while `set mouse` is off. A press acts on
- * whatever the last rendered frame drew under the pointer: the picker, a completion popup, the
- * tabline, the file tree, a status row, a split border or the text of a view. Coordinates come
- * from the terminal and are range-checked against the grid here.
+/**
+ * applies a decoded terminal mouse event to the workspace when mouse support is
+ * enabled and the coordinates lie within the terminal grid.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param event mouse input event to process, must not be null.
+ * @param now_ns monotonic timestamp in nanoseconds for double-click detection.
+ * @param frame per-frame scratch arena for cursor cell calculations, must not be null.
+ * @return success when ignored or handled, or an editor state update error.
  */
 [[nodiscard]] ExecStatus mouse_handle(
-    Workspace* ws,
-    const InputEvent* ev,
+    Workspace* workspace,
+    const InputEvent* event,
     uint64_t now_ns,
     Arena* frame
 );

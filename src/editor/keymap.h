@@ -12,6 +12,9 @@
 
 #include <stdint.h>
 
+/**
+ * identifies which modal or prefix binding table a key binding belongs to.
+ */
 typedef enum : uint8_t {
     KEYMAP_NORMAL = 0,
     KEYMAP_SELECT,
@@ -24,6 +27,9 @@ typedef enum : uint8_t {
     KEYMAP_INSERT,
 } KeymapId;
 
+/**
+ * identifies the editor command or motion triggered by a key binding.
+ */
 typedef enum : uint8_t {
     ACT_NONE = 0,
     ACT_MOVE_LEFT,
@@ -143,12 +149,20 @@ typedef enum : uint8_t {
     ACT_TREE_FOCUS,
 } Action;
 
+/**
+ * represents a normalized single key press with modifier flags and optional
+ * unicode scalar value for printable keys.
+ */
 typedef struct {
     KeyCode code;
     uint8_t mods;
     uint32_t codepoint;
 } KeyChord;
 
+/**
+ * associates a keymap identifier and chord with either a built-in action or
+ * an ex command stored in the keymap command pool.
+ */
 typedef struct {
     KeymapId map;
     KeyChord chord;
@@ -157,59 +171,242 @@ typedef struct {
     uint32_t cmd_len;
 } KeyBinding;
 
+/**
+ * stores the active bindings table and pooled command strings for ex bindings.
+ */
 typedef struct {
     HeapBuf bindings;
     HeapBuf cmd_pool;
 } Keymap;
 
+/**
+ * holds the resolved action and optional command slice from a keymap lookup.
+ */
 typedef struct {
     Action action;
     ByteSlice command;
 } KeyLookupResult;
 
-/*
- * drops shift from printable codepoint keys (the codepoint already carries the case) and folds
- * ctrl+letter to lower case, so tables are written once per physical binding.
+/**
+ * converts an input event into a canonical key chord by dropping shift from
+ * printable codepoints whose case already encodes it and folding control
+ * uppercase ASCII letters to lowercase.
+ *
+ * @param event input key event to convert, must not be null.
+ * @return normalized key chord for lookup and binding.
  */
-KeyChord keymap_chord_from_event(const InputEvent* ev);
+[[nodiscard]] KeyChord keymap_chord_from_event(const InputEvent* event);
 
-[[nodiscard]] ExecStatus keymap_init_default(Keymap* km);
-void keymap_destroy(Keymap* km);
-[[nodiscard]] ExecStatus keymap_bind(Keymap* km, KeymapId map, KeyChord chord, Action action);
+/**
+ * initializes a keymap with the built-in default bindings across all modes.
+ *
+ * @param keymap keymap instance to initialize, must not be null.
+ * @return success on initialization, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus keymap_init_default(Keymap* keymap);
+
+/**
+ * releases all heap storage owned by a keymap.
+ *
+ * @param keymap keymap instance to destroy, must not be null.
+ */
+void keymap_destroy(Keymap* keymap);
+
+/**
+ * binds or replaces a key chord in the target map with a built-in action.
+ *
+ * @param keymap active keymap to update, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to bind.
+ * @param action built-in action to associate with the chord.
+ * @return success on update or append, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus keymap_bind(Keymap* keymap, KeymapId map, KeyChord chord, Action action);
+
+/**
+ * binds or replaces a key chord in the target map with an ex command string.
+ *
+ * @param keymap active keymap to update, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to bind.
+ * @param command ex command text copied into the keymap command pool.
+ * @return success on update or append, overflow if the pool exceeds range, or
+ * an out-of-memory error.
+ */
 [[nodiscard]] ExecStatus keymap_bind_command(
-    Keymap* km,
+    Keymap* keymap,
     KeymapId map,
     KeyChord chord,
     ByteSlice command
 );
-bool keymap_unbind(Keymap* km, KeymapId map, KeyChord chord);
-Action keymap_lookup(const Keymap* km, KeymapId map, KeyChord chord);
-KeyLookupResult keymap_lookup_binding(const Keymap* km, KeymapId map, KeyChord chord);
-uint64_t keymap_count(const Keymap* km);
 
-bool keymap_id_from_name(ByteSlice name, KeymapId* out);
-uint32_t keymap_id_count(void);
-ByteSlice keymap_id_name(uint32_t index);
-bool keymap_action_from_name(ByteSlice name, Action* out);
-bool keymap_parse_lhs(KeymapId base_map, ByteSlice spec, KeymapId* out_map, KeyChord* out_chord);
-
-/*
- * the name and one-line description of an action, from the table :map resolves names with. the
- * name is empty for ACT_NONE and "ex_command" for a binding to a `:` command.
+/**
+ * removes an existing binding from the target keymap if present.
+ *
+ * @param keymap active keymap to update, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to unbind.
+ * @return true when a matching binding was found and removed.
  */
-ByteSlice keymap_action_name(Action action);
-ByteSlice keymap_action_desc(Action action);
-uint32_t keymap_action_count(void);
-ByteSlice keymap_action_name_at(uint32_t index);
-uint32_t keymap_action_table_count(void);
-Action keymap_action_table_at(uint32_t index);
+[[nodiscard]] bool keymap_unbind(Keymap* keymap, KeymapId map, KeyChord chord);
 
-/* the binding at index in table order (defaults first, then additions and rebinds). */
-bool keymap_binding_at(const Keymap* km, uint64_t index, KeyBinding* out);
-ByteSlice keymap_binding_command(const Keymap* km, const KeyBinding* binding);
-
-/*
- * writes a chord the way the help screen shows it ("h", "space", "ctrl-w", "alt-;", "esc")
- * and returns the byte count; the text is cut at cap.
+/**
+ * looks up the action bound to a key chord in the given keymap.
+ *
+ * @param keymap keymap to search, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to look up.
+ * @return bound action, or the none action when unbound.
  */
-uint32_t keymap_format_chord(KeyChord chord, uint8_t* out, uint32_t cap);
+[[nodiscard]] Action keymap_lookup(const Keymap* keymap, KeymapId map, KeyChord chord);
+
+/**
+ * looks up both the action and any pooled ex command bound to a key chord.
+ *
+ * @param keymap keymap to search, must not be null.
+ * @param map target keymap mode or prefix table.
+ * @param chord normalized key chord to look up.
+ * @return lookup result containing the action and any bound command slice.
+ */
+[[nodiscard]] KeyLookupResult keymap_lookup_binding(
+    const Keymap* keymap,
+    KeymapId map,
+    KeyChord chord
+);
+
+/**
+ * returns the total number of bindings currently stored in a keymap.
+ *
+ * @param keymap keymap to inspect, must not be null.
+ * @return number of stored key bindings.
+ */
+[[nodiscard]] uint64_t keymap_count(const Keymap* keymap);
+
+/**
+ * resolves a lowercase keymap mode name to its keymap identifier.
+ *
+ * @param name candidate keymap mode name.
+ * @param out_id destination for the matched identifier, must not be null.
+ * @return true when the name matches a known keymap mode.
+ */
+[[nodiscard]] bool keymap_id_from_name(ByteSlice name, KeymapId* out_id);
+
+/**
+ * returns the number of named keymap modes in the mode table.
+ *
+ * @return count of named keymap modes.
+ */
+[[nodiscard]] uint32_t keymap_id_count(void);
+
+/**
+ * returns the name of the keymap mode at a given table index.
+ *
+ * @param index zero-based index into the keymap mode table.
+ * @return keymap mode name as a byte slice.
+ */
+[[nodiscard]] ByteSlice keymap_id_name(uint32_t index);
+
+/**
+ * resolves a named editor action to its action enum value.
+ *
+ * @param name candidate action name.
+ * @param out_action destination for the matched action, must not be null.
+ * @return true when the name matches a known action.
+ */
+[[nodiscard]] bool keymap_action_from_name(ByteSlice name, Action* out_action);
+
+/**
+ * parses a one-chord or prefix-plus-chord key binding specification into a
+ * target keymap and normalized key chord.
+ *
+ * @param base_map starting keymap mode for the binding specification.
+ * @param spec key specification text to parse.
+ * @param out_map destination for the resolved target keymap, must not be null.
+ * @param out_chord destination for the resolved key chord, must not be null.
+ * @return true when the specification is valid and fully consumed.
+ */
+[[nodiscard]] bool keymap_parse_lhs(
+    KeymapId base_map,
+    ByteSlice spec,
+    KeymapId* out_map,
+    KeyChord* out_chord
+);
+
+/**
+ * returns the canonical name of an action, an ex command label for command
+ * bindings, or an empty slice for the none action.
+ *
+ * @param action action value to inspect.
+ * @return canonical action name slice.
+ */
+[[nodiscard]] ByteSlice keymap_action_name(Action action);
+
+/**
+ * returns the one-line help description for an action, or an empty slice when
+ * the action has no entry.
+ *
+ * @param action action value to describe.
+ * @return human-readable description slice.
+ */
+[[nodiscard]] ByteSlice keymap_action_desc(Action action);
+
+/**
+ * returns the number of named actions exposed for completion and configuration.
+ *
+ * @return number of entries in the named action table.
+ */
+[[nodiscard]] uint32_t keymap_action_count(void);
+
+/**
+ * returns the action name at a given index in the named action table.
+ *
+ * @param index zero-based index into the named action table.
+ * @return action name slice at the requested index.
+ */
+[[nodiscard]] ByteSlice keymap_action_name_at(uint32_t index);
+
+/**
+ * returns the number of entries in the named action table.
+ *
+ * @return count of entries in the named action table.
+ */
+[[nodiscard]] uint32_t keymap_action_table_count(void);
+
+/**
+ * returns the action enum value at a given index in the named action table.
+ *
+ * @param index zero-based index into the named action table.
+ * @return action value at the requested index.
+ */
+[[nodiscard]] Action keymap_action_table_at(uint32_t index);
+
+/**
+ * copies the binding at a given table index in insertion order.
+ *
+ * @param keymap keymap to inspect, must not be null.
+ * @param index zero-based binding index.
+ * @param out_binding destination for the copied binding, must not be null.
+ * @return true when the index is within range.
+ */
+[[nodiscard]] bool keymap_binding_at(const Keymap* keymap, uint64_t index, KeyBinding* out_binding);
+
+/**
+ * returns the ex command slice associated with a binding, or an empty slice if
+ * the binding targets a built-in action.
+ *
+ * @param keymap keymap owning the command pool, must not be null.
+ * @param binding binding entry to inspect, must not be null.
+ * @return command text slice from the keymap pool.
+ */
+[[nodiscard]] ByteSlice keymap_binding_command(const Keymap* keymap, const KeyBinding* binding);
+
+/**
+ * formats a key chord in display notation for help screens and menus,
+ * truncating output at the destination capacity.
+ *
+ * @param chord key chord to format.
+ * @param output destination byte buffer, must not be null.
+ * @param capacity maximum number of bytes to write into output.
+ * @return number of bytes written to the destination buffer.
+ */
+[[nodiscard]] uint32_t keymap_format_chord(KeyChord chord, uint8_t* output, uint32_t capacity);
