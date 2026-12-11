@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-26
+ * modified: 2026-12-10
+ */
 #include "editor/app.h"
 
 #include "config/config.h"
@@ -13,6 +18,7 @@
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/filter.h"
+#include "editor/gitsigns.h"
 #include "editor/grammar_install.h"
 #include "editor/job.h"
 #include "editor/relex.h"
@@ -30,7 +36,7 @@ constexpr uint64_t ESC_TIMEOUT_NS = 30ULL * 1000000ULL;
 constexpr uint16_t INITIAL_ROWS = 24;
 constexpr uint16_t INITIAL_COLS = 80;
 constexpr uint32_t FILTER_POLL_CAP = 3U * FILTER_JOBS_MAX;
-constexpr uint32_t APP_POLL_CAP = FILTER_POLL_CAP + LSP_POLL_CAP + GINST_POLL_CAP;
+constexpr uint32_t APP_POLL_CAP = FILTER_POLL_CAP + LSP_POLL_CAP + GINST_POLL_CAP + GSIGNS_POLL_CAP;
 
 static_assert(APP_POLL_CAP <= PROC_POLL_MAX - 2U, "filter and lsp descriptors must fit one poll");
 
@@ -121,6 +127,7 @@ static int32_t poll_timeout_ms(const App* app) {
     uint64_t now = fs_monotonic_ns();
     filter_ms = earliest_timeout(filter_ms, lsp_poll_timeout_ms(&app->ws));
     filter_ms = earliest_timeout(filter_ms, ginst_poll_timeout_ms(&app->ws));
+    filter_ms = earliest_timeout(filter_ms, gsigns_poll_timeout_ms(&app->ws, now));
     filter_ms = earliest_timeout(filter_ms, config_format_timeout_ms(&app->ws, now));
     if (clock_visible(&app->ws)) {
         filter_ms = earliest_timeout(filter_ms, i32_from_u64(clock_ms_until_next_minute()));
@@ -157,8 +164,10 @@ static ExecStatus render_frame(App* app) {
     if (st != STATUS_OK) {
         return st;
     }
-    st = composer_flush(&app->comp, cursor.row, cursor.col, render_cursor_shape(&app->ws),
-                        cursor.visible, &app->ansi);
+    st = composer_flush(
+        &app->comp, cursor.row, cursor.col, render_cursor_shape(&app->ws), cursor.visible,
+        &app->ansi
+    );
     if (st != STATUS_OK) {
         return st;
     }
@@ -198,6 +207,7 @@ static ExecStatus event_loop(App* app) {
         uint32_t poll_count =
             filter_count + lsp_poll_fds(&app->ws, filter_fds + filter_count, LSP_POLL_CAP);
         poll_count += ginst_poll_fds(&app->ws, filter_fds + poll_count, GINST_POLL_CAP);
+        poll_count += gsigns_poll_fds(&app->ws, filter_fds + poll_count, GSIGNS_POLL_CAP);
         uint32_t flags = 0;
         st = tty_poll(&app->tty, filter_fds, poll_count, poll_timeout_ms(app), &flags);
         if (st != STATUS_OK) {
@@ -227,6 +237,12 @@ static ExecStatus event_loop(App* app) {
                 break;
             }
         }
+        bool signs_changed = false;
+        st = gsigns_service(&app->ws, &app->frame, fs_monotonic_ns(), &signs_changed);
+        needs_render = needs_render || signs_changed;
+        if (st != STATUS_OK) {
+            break;
+        }
         if (st == STATUS_OK && app->ws.fmtsave.phase != FMTSAVE_IDLE) {
             st = config_format_service(&app->ws, &app->frame, fs_monotonic_ns());
             needs_render = needs_render || app->ws.fmtsave.phase == FMTSAVE_IDLE;
@@ -250,8 +266,7 @@ static ExecStatus event_loop(App* app) {
             bool was_open = ws_focused_buffer_const(&app->ws)->group_open;
             bool was_popup = app->ws.comp.open;
             st = editor_tick(&app->ws, fs_monotonic_ns());
-            bool closed_group =
-                was_open && !ws_focused_buffer_const(&app->ws)->group_open;
+            bool closed_group = was_open && !ws_focused_buffer_const(&app->ws)->group_open;
             if (st == STATUS_OK && (closed_group || was_popup != app->ws.comp.open)) {
                 needs_render = true;
             }

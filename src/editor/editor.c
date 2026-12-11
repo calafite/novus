@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-17
+ * modified: 2026-12-10
+ */
 #include "editor/editor.h"
 
 #include "buffer/buffer.h"
@@ -13,6 +18,7 @@
 #include "editor/ex.h"
 #include "editor/feedback.h"
 #include "editor/filter.h"
+#include "editor/gitsigns.h"
 #include "editor/grammar_install.h"
 #include "editor/insert.h"
 #include "editor/job.h"
@@ -87,9 +93,8 @@ ViewRect editor_view_rect(const EditCtx* ed) {
 constexpr uint32_t EDITOR_GUIDE_WIDTH_MAX = 32;
 
 LayoutEnv editor_layout_env(EditCtx* ed) {
-    LayoutEnv env = layout_env_make(
-        &ed->view->cache, ed->buf, &ed->view->cfg, editor_view_rect(ed)
-    );
+    LayoutEnv env =
+        layout_env_make(&ed->view->cache, ed->buf, &ed->view->cfg, editor_view_rect(ed));
     const Theme* theme = &ed->ws->theme;
     env.fg = theme->fg;
     env.bg = theme->bg;
@@ -270,8 +275,8 @@ static ExecStatus action_filter_open(EditCtx* ed, PromptKind kind) {
 }
 
 static void action_cancel(EditCtx* ed) {
-    bool had_work = editor_has_jobs(ed->ws) || editor_has_filter(ed->ws)
-        || ginst_has_active(ed->ws);
+    bool had_work =
+        editor_has_jobs(ed->ws) || editor_has_filter(ed->ws) || ginst_has_active(ed->ws);
     if (editor_has_jobs(ed->ws)) {
         job_cancel(ed->ws);
     }
@@ -597,6 +602,14 @@ static ExecStatus run_action(EditCtx* ed, KeyLookupResult res, const Dispatch* d
         }
         return lcmd_diag_goto(ed->ws, res.action == ACT_DIAG_NEXT);
     }
+    case ACT_GIT_HUNK_NEXT:
+    case ACT_GIT_HUNK_PREV: {
+        ExecStatus st = ins_commit(ed);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return gsigns_goto(ed->ws, res.action == ACT_GIT_HUNK_NEXT);
+    }
     case ACT_LSP_HOVER: {
         ExecStatus st = ins_commit(ed);
         return st != STATUS_OK ? st : lfeat_hover(ed->ws);
@@ -658,7 +671,7 @@ static bool is_text_key(const KeyChord* chord) {
 
 static bool is_scalar_text(uint32_t cp) {
     return cp >= 0x20U && !(cp >= 0x7FU && cp <= 0x9FU) && !(cp >= 0xD800U && cp <= 0xDFFFU)
-        && cp <= MAX_SCALAR;
+           && cp <= MAX_SCALAR;
 }
 
 static ExecStatus insert_action(EditCtx* ed, KeyLookupResult res, Dispatch* d) {
@@ -886,12 +899,7 @@ static ExecStatus handle_key(EditCtx* ed, const InputEvent* ev, Arena* frame) {
     return st;
 }
 
-static ExecStatus handle_event(
-    Workspace* ws,
-    const InputEvent* ev,
-    uint64_t now_ns,
-    Arena* frame
-) {
+static ExecStatus handle_event(Workspace* ws, const InputEvent* ev, uint64_t now_ns, Arena* frame) {
     EditCtx ed = editor_focus(ws);
     switch (ev->kind) {
     case INPUT_EVENT_KEY:

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-17
+ * modified: 2026-12-10
+ */
 #pragma once
 
 #include "core/mem.h"
@@ -119,6 +124,8 @@ typedef enum : uint8_t {
     ACT_APPEND_OUTPUT,
     ACT_DIAG_NEXT,
     ACT_DIAG_PREV,
+    ACT_GIT_HUNK_NEXT,
+    ACT_GIT_HUNK_PREV,
     ACT_PICKER_DIAGNOSTICS,
     ACT_LSP_HOVER,
     ACT_LSP_DEFINITION,
@@ -161,8 +168,8 @@ typedef struct {
 } KeyLookupResult;
 
 /*
- * Drops Shift from printable codepoint keys (the codepoint already carries the case) and folds
- * Ctrl+letter to lower case, so tables are written once per physical binding.
+ * drops shift from printable codepoint keys (the codepoint already carries the case) and folds
+ * ctrl+letter to lower case, so tables are written once per physical binding.
  */
 KeyChord keymap_chord_from_event(const InputEvent* ev);
 
@@ -184,15 +191,10 @@ bool keymap_id_from_name(ByteSlice name, KeymapId* out);
 uint32_t keymap_id_count(void);
 ByteSlice keymap_id_name(uint32_t index);
 bool keymap_action_from_name(ByteSlice name, Action* out);
-bool keymap_parse_lhs(
-    KeymapId base_map,
-    ByteSlice spec,
-    KeymapId* out_map,
-    KeyChord* out_chord
-);
+bool keymap_parse_lhs(KeymapId base_map, ByteSlice spec, KeymapId* out_map, KeyChord* out_chord);
 
 /*
- * The name and one-line description of an action, from the table :map resolves names with. The
+ * the name and one-line description of an action, from the table :map resolves names with. the
  * name is empty for ACT_NONE and "ex_command" for a binding to a `:` command.
  */
 ByteSlice keymap_action_name(Action action);
@@ -202,12 +204,12 @@ ByteSlice keymap_action_name_at(uint32_t index);
 uint32_t keymap_action_table_count(void);
 Action keymap_action_table_at(uint32_t index);
 
-/* The binding at index in table order (defaults first, then additions and rebinds). */
+/* the binding at index in table order (defaults first, then additions and rebinds). */
 bool keymap_binding_at(const Keymap* km, uint64_t index, KeyBinding* out);
 ByteSlice keymap_binding_command(const Keymap* km, const KeyBinding* binding);
 
 /*
- * Writes a chord the way the help screen shows it ("h", "Space", "Ctrl-w", "Alt-;", "Esc")
+ * writes a chord the way the help screen shows it ("h", "space", "ctrl-w", "alt-;", "esc")
  * and returns the byte count; the text is cut at cap.
  */
 uint32_t keymap_format_chord(KeyChord chord, uint8_t* out, uint32_t cap);

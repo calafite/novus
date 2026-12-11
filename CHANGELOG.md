@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keep and remove, and capture substitution.
 - Atomic saves with conflict detection, CRLF and BOM preservation.
 - Async shell filter pipes.
+- Git diff gutter signs (added, modified, removed lines) computed in the background, with the `git_signs` option, `git_add`, `git_change` and `git_delete` theme slots, and `]g` and `[g` hunk navigation.
 
 #### Interface
 
