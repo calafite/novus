@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-10
+ * modified: 2026-12-10
+ */
 #include "editor/search.h"
 
 #include "buffer/buffer.h"
@@ -24,6 +29,7 @@
 
 constexpr uint64_t SEARCH_SELECTION_MAX = 16384;
 constexpr uint64_t SEARCH_PROGRESS_CAP = 99;
+constexpr uint64_t SEARCH_ESCAPE_FACTOR = 5;
 
 typedef struct {
     ByteSlice pattern;
@@ -36,253 +42,472 @@ typedef struct {
     uint64_t from;
 } SearchSpec;
 
-void search_report_invalid_pattern(Workspace* ws, RegexError err) {
-    MsgBuf msg = { .len = 0 };
-    msgbuf_append(&msg, slice_from_cstr("invalid pattern: "));
-    msgbuf_append(&msg, regex_error_message(err.kind));
-    msgbuf_append(&msg, slice_from_cstr(" (at byte "));
-    msgbuf_append_u64(&msg, err.offset);
-    msgbuf_append(&msg, slice_from_cstr(")"));
-    msgbuf_publish(ws, &msg);
-}
-
-uint64_t search_snap_cp(const Buffer* buf, uint64_t pos) {
-    uint64_t total = buffer_total_bytes(buf);
-    if (pos >= total) {
-        return total;
-    }
-    for (uint64_t back = 1; back <= 3U && back <= pos; back += 1U) {
-        uint8_t bytes[4];
-        uint64_t start = pos - back;
-        uint64_t avail = min_u64(4U, total - start);
-        TextToken tok = { 0 };
-        if (buffer_read(buf, start, avail, bytes) != STATUS_OK
-            || !utf8_decode_next(slice_from_parts(bytes, avail), 0, &tok)) {
-            return pos;
-        }
-        if (!tok.is_raw_byte && tok.byte_len > back) {
-            return start;
-        }
-    }
-    return pos;
-}
-
-static uint64_t next_cp(const Buffer* buf, uint64_t pos) {
-    uint64_t total = buffer_total_bytes(buf);
-    if (pos >= total) {
-        return total;
-    }
-    uint8_t bytes[4];
-    uint64_t avail = min_u64(4U, total - pos);
-    TextToken tok = { 0 };
-    if (buffer_read(buf, pos, avail, bytes) != STATUS_OK
-        || !utf8_decode_next(slice_from_parts(bytes, avail), 0, &tok)) {
-        return pos + 1U;
-    }
-    return pos + tok.byte_len;
-}
-
-static uint64_t prev_cp(const Buffer* buf, uint64_t pos) {
-    return pos == 0 ? 0 : search_snap_cp(buf, pos - 1U);
-}
-
-static uint64_t pass_bound(RegexDir dir, uint64_t total) {
-    return dir == REGEX_DIR_FORWARD ? total : 0;
-}
-
-static uint64_t span_between(uint64_t a, uint64_t b) {
-    return a > b ? a - b : b - a;
-}
-
-static const Buffer* job_buffer(const Workspace* ws) {
-    return &ws_buffer_const(ws, ws->job.buffer)->buf;
-}
-
-static void begin_iteration(SearchJob* sj, uint64_t total, uint64_t from, uint64_t skip) {
-    sj->origin = from;
-    sj->skip_empty_at = skip;
-    sj->pass2 = false;
-    uint64_t bound = pass_bound(sj->dir, total);
-    sj->pass_len = span_between(bound, from);
-    regex_search_reset(&sj->search, sj->dir, from, bound);
-}
-
-static bool begin_second_pass(SearchJob* sj, uint64_t total) {
-    bool needed = sj->dir == REGEX_DIR_FORWARD ? sj->origin > 0 : sj->origin < total;
-    if (sj->pass2 || !needed) {
-        return false;
-    }
-    sj->pass2 = true;
-    sj->wrapped = true;
-    sj->skip_empty_at = REGEX_NO_POS;
-    uint64_t from = sj->dir == REGEX_DIR_FORWARD ? 0 : total;
-    regex_search_reset(&sj->search, sj->dir, from, pass_bound(sj->dir, total));
-    return true;
-}
-
-static bool skip_past_origin(SearchJob* sj, const Buffer* buf, uint64_t total) {
-    uint64_t from = 0;
-    if (sj->dir == REGEX_DIR_FORWARD) {
-        if (sj->origin >= total) {
-            return false;
-        }
-        from = next_cp(buf, sj->origin);
-    } else {
-        if (sj->origin == 0) {
-            return false;
-        }
-        from = prev_cp(buf, sj->origin);
-    }
-    sj->skip_empty_at = REGEX_NO_POS;
-    regex_search_reset(&sj->search, sj->dir, from, pass_bound(sj->dir, total));
-    return true;
-}
-
-static Selection hit_selection(const Buffer* buf, RegexSpan span, RegexDir dir) {
-    bool forward = dir == REGEX_DIR_FORWARD;
-    if (span.start != span.end) {
-        return sel_from_range(span.start, span.end, forward);
-    }
-    if (span.start >= buffer_total_bytes(buf)) {
-        return sel_point(span.start);
-    }
-    Scan scan = { 0 };
-    scan_init(&scan, buf);
-    return sel_from_range(span.start, scan_next_boundary(&scan, span.start), forward);
-}
-
-static ExecStatus install_clone(Workspace* ws, View* view, const SelectionSet* source) {
-    SelectionSet fresh = { 0 };
-    sel_set_init(&fresh);
-    ExecStatus st = sel_set_clone(source, &fresh);
-    if (st == STATUS_OK) {
-        st = sel_set_clamp(&fresh, buffer_total_bytes(&ws_buffer_const(ws, view->buffer)->buf));
-    }
-    if (st == STATUS_OK) {
-        SelectionSet old = view->sel;
-        view->sel = fresh;
-        fresh = old;
-        st = goal_cols_reset(&view->goals, sel_set_count(&view->sel));
-    }
-    sel_set_destroy(&fresh);
-    return st;
-}
-
-[[nodiscard]] ExecStatus search_restore_origin(Workspace* ws, View* view) {
-    view->anchor = ws->prompt.orig_anchor;
-    return install_clone(ws, view, &ws->prompt.orig_sel);
-}
-
-static ExecStatus apply_hits(Workspace* ws, View* view, const SearchJob* sj) {
-    uint64_t count = sj->hits.len / (uint64_t)sizeof(Selection);
-    if (count == 0) {
-        return sj->purpose == SEARCH_PREVIEW ? search_restore_origin(ws, view) : STATUS_OK;
-    }
-    const Selection* hits = (const Selection*)sj->hits.data;
-    ExecStatus st = STATUS_OK;
-    if (sj->purpose == SEARCH_PREVIEW) {
-        st = install_clone(ws, view, &ws->prompt.orig_sel);
-    }
-    if (st != STATUS_OK) {
-        return st;
-    }
-    if (!sj->extend) {
-        st = sel_set_assign_single(&view->sel, hits[count - 1U]);
-    } else {
-        for (uint64_t i = 0; i < count && st == STATUS_OK; i += 1U) {
-            st = sel_set_push(&view->sel, hits[i]);
-        }
-        if (st == STATUS_OK) {
-            sel_set_set_primary(&view->sel, sel_set_count(&view->sel) - 1U);
-            st = sel_set_normalize(&view->sel);
-        }
-    }
-    if (st != STATUS_OK) {
-        return st;
-    }
-    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
-}
-
-static ExecStatus finish_search(Workspace* ws) {
-    Job* job = &ws->job;
-    const SearchJob* sj = &job->search;
-    View* view = ws_view(ws, job->view);
-    assert(buffer_id_eq(view->buffer, job->buffer));
-    bool found = sj->hits.len > 0;
-    ExecStatus st = apply_hits(ws, view, sj);
-    if (sj->purpose != SEARCH_PREVIEW && st == STATUS_OK) {
-        if (!found) {
-            ws_set_error(ws, "no match");
-        } else if (sj->wrapped) {
-            ws_set_message(ws, "search wrapped");
-        }
-    }
-    job_cancel(ws);
-    return st;
-}
-
 typedef enum : uint8_t {
     NEXT_RUN = 0,
     NEXT_DONE,
 } NextStep;
 
-static ExecStatus record_hit(Workspace* ws, RegexSpan span, NextStep* next) {
-    SearchJob* sj = &ws->job.search;
-    const Buffer* buf = job_buffer(ws);
-    uint64_t total = buffer_total_bytes(buf);
-    *next = NEXT_RUN;
-    if (span.start == span.end && span.start == sj->skip_empty_at) {
-        if (skip_past_origin(sj, buf, total) || begin_second_pass(sj, total)) {
-            return STATUS_OK;
+/**
+ * publishes a diagnostic message describing a regular expression compilation
+ * failure and the byte offset where parsing failed.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param error regular expression error kind and failing offset.
+ */
+void search_report_invalid_pattern(Workspace* workspace, RegexError error) {
+    assert(workspace != nullptr);
+
+    MsgBuf message = { .len = 0 };
+    msgbuf_append(&message, slice_from_cstr("invalid pattern: "));
+    msgbuf_append(&message, regex_error_message(error.kind));
+    msgbuf_append(&message, slice_from_cstr(" (at byte "));
+    msgbuf_append_u64(&message, error.offset);
+    msgbuf_append(&message, slice_from_cstr(")"));
+    msgbuf_publish(workspace, &message);
+}
+
+/**
+ * aligns a byte offset backward to the start of the UTF-8 codepoint containing
+ * it, clamping to the end of the buffer when out of range.
+ *
+ * @param buffer source text buffer, must not be null.
+ * @param offset candidate byte offset to align.
+ * @return codepoint-aligned byte offset within the buffer.
+ */
+[[nodiscard]] uint64_t search_snap_cp(const Buffer* buffer, uint64_t offset) {
+    assert(buffer != nullptr);
+
+    const uint64_t total = buffer_total_bytes(buffer);
+    if (offset >= total) {
+        return total;
+    }
+    for (uint64_t back = 1; back <= 3U && back <= offset; back += 1U) {
+        uint8_t bytes[4];
+        const uint64_t start = offset - back;
+        const uint64_t available = min_u64(4U, total - start);
+        TextToken token = { 0 };
+        const bool decoded = buffer_read(buffer, start, available, bytes) == STATUS_OK
+                             && utf8_decode_next(slice_from_parts(bytes, available), 0, &token);
+        if (!decoded) {
+            return offset;
         }
+        if (!token.is_raw_byte && token.byte_len > back) {
+            return start;
+        }
+    }
+    return offset;
+}
+
+/**
+ * advances one UTF-8 codepoint or raw byte forward from the given offset,
+ * clamping at the buffer end.
+ *
+ * @param buffer source text buffer, must not be null.
+ * @param offset starting byte offset.
+ * @return byte offset immediately following the codepoint at offset.
+ */
+[[nodiscard]] static uint64_t next_codepoint(const Buffer* buffer, uint64_t offset) {
+    assert(buffer != nullptr);
+
+    const uint64_t total = buffer_total_bytes(buffer);
+    if (offset >= total) {
+        return total;
+    }
+    uint8_t bytes[4];
+    const uint64_t available = min_u64(4U, total - offset);
+    TextToken token = { 0 };
+    const bool decoded = buffer_read(buffer, offset, available, bytes) == STATUS_OK
+                         && utf8_decode_next(slice_from_parts(bytes, available), 0, &token);
+    if (!decoded) {
+        return offset + 1U;
+    }
+    return offset + token.byte_len;
+}
+
+/**
+ * moves one UTF-8 codepoint backward from the given offset, clamping at zero.
+ *
+ * @param buffer source text buffer, must not be null.
+ * @param offset starting byte offset.
+ * @return starting byte offset of the preceding codepoint, or zero.
+ */
+[[nodiscard]] static uint64_t prev_codepoint(const Buffer* buffer, uint64_t offset) {
+    assert(buffer != nullptr);
+
+    return offset == 0 ? 0 : search_snap_cp(buffer, offset - 1U);
+}
+
+/**
+ * returns the exclusive boundary offset for a search pass in the given
+ * direction.
+ *
+ * @param dir search direction.
+ * @param total total byte length of the target buffer.
+ * @return buffer end for forward search, or zero for backward search.
+ */
+[[nodiscard]] static uint64_t pass_bound(RegexDir dir, uint64_t total) {
+    switch (dir) {
+    case REGEX_DIR_FORWARD:
+        return total;
+    case REGEX_DIR_BACKWARD:
+        return 0;
+    }
+    return 0;
+}
+
+/**
+ * computes the absolute byte distance between two buffer offsets.
+ *
+ * @param first first byte offset.
+ * @param second second byte offset.
+ * @return unsigned difference between the two offsets.
+ */
+[[nodiscard]] static uint64_t span_between(uint64_t first, uint64_t second) {
+    return first > second ? first - second : second - first;
+}
+
+/**
+ * returns the buffer targeted by the workspace's active background job.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return read-only pointer to the active job's buffer.
+ */
+[[nodiscard]] static const Buffer* job_buffer(const Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    return &ws_buffer_const(workspace, workspace->job.buffer)->buf;
+}
+
+/**
+ * initializes a single search iteration from the given starting offset to the
+ * directional buffer boundary.
+ *
+ * @param job active search job state, must not be null.
+ * @param total total byte length of the buffer.
+ * @param from starting byte offset for this pass.
+ * @param skip empty-match offset to suppress once, or sentinel if none.
+ */
+static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint64_t skip) {
+    assert(job != nullptr);
+
+    job->origin = from;
+    job->skip_empty_at = skip;
+    job->pass2 = false;
+    const uint64_t bound = pass_bound(job->dir, total);
+    job->pass_len = span_between(bound, from);
+    regex_search_reset(&job->search, job->dir, from, bound);
+}
+
+/**
+ * wraps the search around to the opposite end of the buffer for a second pass
+ * when the first pass did not start at the directional edge.
+ *
+ * @param job active search job state, must not be null.
+ * @param total total byte length of the buffer.
+ * @return true if a second pass was started, or false if wrapping is unneeded.
+ */
+[[nodiscard]] static bool begin_second_pass(SearchJob* job, uint64_t total) {
+    assert(job != nullptr);
+
+    const bool needed = job->dir == REGEX_DIR_FORWARD ? job->origin > 0 : job->origin < total;
+    if (job->pass2 || !needed) {
+        return false;
+    }
+    job->pass2 = true;
+    job->wrapped = true;
+    job->skip_empty_at = REGEX_NO_POS;
+    const uint64_t from = job->dir == REGEX_DIR_FORWARD ? 0 : total;
+    regex_search_reset(&job->search, job->dir, from, pass_bound(job->dir, total));
+    return true;
+}
+
+/**
+ * advances past a suppressed zero-width match at the search origin so repeated
+ * searches do not stall on the same empty position.
+ *
+ * @param job active search job state, must not be null.
+ * @param buffer source text buffer, must not be null.
+ * @param total total byte length of the buffer.
+ * @return true if the search advanced within the current pass, or false at edge.
+ */
+[[nodiscard]] static bool skip_past_origin(SearchJob* job, const Buffer* buffer, uint64_t total) {
+    assert(job != nullptr);
+    assert(buffer != nullptr);
+
+    uint64_t from = 0;
+    switch (job->dir) {
+    case REGEX_DIR_FORWARD:
+        if (job->origin >= total) {
+            return false;
+        }
+        from = next_codepoint(buffer, job->origin);
+        break;
+    case REGEX_DIR_BACKWARD:
+        if (job->origin == 0) {
+            return false;
+        }
+        from = prev_codepoint(buffer, job->origin);
+        break;
+    }
+    job->skip_empty_at = REGEX_NO_POS;
+    regex_search_reset(&job->search, job->dir, from, pass_bound(job->dir, total));
+    return true;
+}
+
+/**
+ * converts a matched regex byte span into an oriented selection, expanding
+ * zero-width matches before buffer end to cover one grapheme cluster.
+ *
+ * @param buffer source text buffer, must not be null.
+ * @param span matched byte span.
+ * @param dir search direction determining selection orientation.
+ * @return selection covering the match.
+ */
+[[nodiscard]] static Selection hit_selection(const Buffer* buffer, RegexSpan span, RegexDir dir) {
+    assert(buffer != nullptr);
+
+    const bool forward = dir == REGEX_DIR_FORWARD;
+    if (span.start != span.end) {
+        return sel_from_range(span.start, span.end, forward);
+    }
+    if (span.start >= buffer_total_bytes(buffer)) {
+        return sel_point(span.start);
+    }
+    Scan scan = { 0 };
+    scan_init(&scan, buffer);
+    return sel_from_range(span.start, scan_next_boundary(&scan, span.start), forward);
+}
+
+/**
+ * clones a saved selection set into the view, clamping offsets to the current
+ * buffer size and resetting goal columns.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param view target view to update, must not be null.
+ * @param source selection set to clone, must not be null.
+ * @return success on completion, or an allocation or normalization error.
+ */
+[[nodiscard]] static ExecStatus install_clone(
+    Workspace* workspace,
+    View* view,
+    const SelectionSet* source
+) {
+    assert(workspace != nullptr);
+    assert(view != nullptr);
+    assert(source != nullptr);
+
+    SelectionSet fresh = { 0 };
+    sel_set_init(&fresh);
+    ExecStatus status = sel_set_clone(source, &fresh);
+    if (status == STATUS_OK) {
+        const uint64_t total = buffer_total_bytes(&ws_buffer_const(workspace, view->buffer)->buf);
+        status = sel_set_clamp(&fresh, total);
+    }
+    if (status == STATUS_OK) {
+        const SelectionSet previous = view->sel;
+        view->sel = fresh;
+        fresh = previous;
+        status = goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+    }
+    sel_set_destroy(&fresh);
+    return status;
+}
+
+/**
+ * restores the scroll anchor and clamped origin selections saved when the
+ * interactive prompt opened.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param view target view to update, must not be null.
+ * @return success on completion, or an allocation or normalization error.
+ */
+[[nodiscard]] ExecStatus search_restore_origin(Workspace* workspace, View* view) {
+    assert(workspace != nullptr);
+    assert(view != nullptr);
+
+    view->anchor = workspace->prompt.orig_anchor;
+    return install_clone(workspace, view, &workspace->prompt.orig_sel);
+}
+
+/**
+ * appends matched selections onto the view's existing set, marks the final
+ * match as primary, and normalizes the resulting selection set.
+ *
+ * @param view target view to update, must not be null.
+ * @param hits matched selections array, must not be null when count is nonzero.
+ * @param count number of matched selections.
+ * @return success on completion, or an allocation or normalization error.
+ */
+[[nodiscard]] static ExecStatus push_hit_selections(
+    View* view,
+    const Selection* hits,
+    uint64_t count
+) {
+    assert(view != nullptr);
+    assert(count == 0 || hits != nullptr);
+
+    for (uint64_t index = 0; index < count; index += 1U) {
+        const ExecStatus status = sel_set_push(&view->sel, hits[index]);
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
+    sel_set_set_primary(&view->sel, sel_set_count(&view->sel) - 1U);
+    return sel_set_normalize(&view->sel);
+}
+
+/**
+ * installs matched search selections into the view, either replacing all
+ * selections or extending the existing set in select mode.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param view target view to update, must not be null.
+ * @param job completed search job holding matched hits, must not be null.
+ * @return success on completion, or an allocation or normalization error.
+ */
+[[nodiscard]] static ExecStatus apply_hits(Workspace* workspace, View* view, const SearchJob* job) {
+    assert(workspace != nullptr);
+    assert(view != nullptr);
+    assert(job != nullptr);
+
+    const uint64_t count = job->hits.len / (uint64_t)sizeof(Selection);
+    const bool is_preview = job->purpose == SEARCH_PREVIEW;
+    if (count == 0) {
+        return is_preview ? search_restore_origin(workspace, view) : STATUS_OK;
+    }
+
+    const Selection* hits = (const Selection*)job->hits.data;
+    ExecStatus status = STATUS_OK;
+    if (is_preview) {
+        status = install_clone(workspace, view, &workspace->prompt.orig_sel);
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
+
+    if (!job->extend) {
+        status = sel_set_assign_single(&view->sel, hits[count - 1U]);
+    } else {
+        status = push_hit_selections(view, hits, count);
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+}
+
+/**
+ * applies final search results to the target view, reports status messages for
+ * missed or wrapped confirmed searches, and clears the active job.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or an allocation or normalization error.
+ */
+[[nodiscard]] static ExecStatus finish_search(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    const Job* job = &workspace->job;
+    const SearchJob* search_job = &job->search;
+    View* view = ws_view(workspace, job->view);
+    assert(buffer_id_eq(view->buffer, job->buffer));
+
+    const bool found = search_job->hits.len > 0;
+    const ExecStatus status = apply_hits(workspace, view, search_job);
+    const bool report_status = search_job->purpose != SEARCH_PREVIEW && status == STATUS_OK;
+    if (report_status) {
+        if (!found) {
+            ws_set_error(workspace, "no match");
+        } else if (search_job->wrapped) {
+            ws_set_message(workspace, "search wrapped");
+        }
+    }
+    job_cancel(workspace);
+    return status;
+}
+
+/**
+ * processes a single regex match during a search job, skipping suppressed
+ * empty matches at the origin and starting subsequent count iterations.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param span matched byte span.
+ * @param next output control step indicating whether scanning should continue.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus record_hit(Workspace* workspace, RegexSpan span, NextStep* next) {
+    assert(workspace != nullptr);
+    assert(next != nullptr);
+
+    SearchJob* job = &workspace->job.search;
+    const Buffer* buffer = job_buffer(workspace);
+    const uint64_t total = buffer_total_bytes(buffer);
+    *next = NEXT_RUN;
+
+    const bool skip_empty = span.start == span.end && span.start == job->skip_empty_at;
+    if (skip_empty) {
+        const bool continued =
+            skip_past_origin(job, buffer, total) || begin_second_pass(job, total);
+        if (!continued) {
+            *next = NEXT_DONE;
+        }
+        return STATUS_OK;
+    }
+
+    const Selection hit = hit_selection(buffer, span, job->dir);
+    const ExecStatus status = heap_buf_append(&job->hits, &hit, (uint64_t)sizeof(hit));
+    if (status != STATUS_OK) {
+        return status;
+    }
+    job->remaining -= 1U;
+    if (job->remaining == 0) {
         *next = NEXT_DONE;
         return STATUS_OK;
     }
-    Selection hit = hit_selection(buf, span, sj->dir);
-    ExecStatus st = heap_buf_append(&sj->hits, &hit, (uint64_t)sizeof(hit));
-    if (st != STATUS_OK) {
-        return st;
-    }
-    sj->remaining -= 1U;
-    if (sj->remaining == 0) {
-        *next = NEXT_DONE;
-        return STATUS_OK;
-    }
-    bool forward = sj->dir == REGEX_DIR_FORWARD;
-    uint64_t from = forward ? sel_end(hit) : sel_start(hit);
-    uint64_t skip = (!forward || sel_is_empty(hit)) ? from : REGEX_NO_POS;
-    begin_iteration(sj, total, from, skip);
+
+    const bool forward = job->dir == REGEX_DIR_FORWARD;
+    const uint64_t from = forward ? sel_end(hit) : sel_start(hit);
+    const uint64_t skip = (!forward || sel_is_empty(hit)) ? from : REGEX_NO_POS;
+    begin_iteration(job, total, from, skip);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus search_job_run(Workspace* ws, RegexBudget budget) {
-    assert(ws != nullptr);
-    assert(ws->job.kind == JOB_SEARCH);
-    SearchJob* sj = &ws->job.search;
-    for (;;) {
-        const Buffer* buf = job_buffer(ws);
-        RegexText text = { .tree = &buf->pieces, .root = buf->active_root };
-        RegexStep step = regex_search_step(&sj->search, text, budget);
+/**
+ * advances the active search job within the provided budget, wrapping once
+ * around buffer boundaries and applying matched selections upon completion.
+ *
+ * @param workspace active workspace with a running search job, must not be null.
+ * @param budget execution budget limiting bytes and wall time per slice.
+ * @return success on slice completion or job finish, or a runtime error.
+ */
+[[nodiscard]] ExecStatus search_job_run(Workspace* workspace, RegexBudget budget) {
+    assert(workspace != nullptr);
+    assert(workspace->job.kind == JOB_SEARCH);
+
+    SearchJob* job = &workspace->job.search;
+    while (true) {
+        const Buffer* buffer = job_buffer(workspace);
+        const RegexText text = { .tree = &buffer->pieces, .root = buffer->active_root };
+        const RegexStep step = regex_search_step(&job->search, text, budget);
         NextStep next = NEXT_RUN;
         switch (step) {
         case REGEX_STEP_MORE:
             return STATUS_OK;
         case REGEX_STEP_NOT_FOUND:
-            if (!begin_second_pass(sj, buffer_total_bytes(buf))) {
+            if (!begin_second_pass(job, buffer_total_bytes(buffer))) {
                 next = NEXT_DONE;
             }
             break;
         case REGEX_STEP_FOUND: {
-            RegexSpan span = regex_search_match(&sj->search).group[0];
-            ExecStatus st = record_hit(ws, span, &next);
-            if (st != STATUS_OK) {
-                return st;
+            const RegexSpan span = regex_search_match(&job->search).group[0];
+            const ExecStatus status = record_hit(workspace, span, &next);
+            if (status != STATUS_OK) {
+                return status;
             }
             break;
         }
         }
         if (next == NEXT_DONE) {
-            return finish_search(ws);
+            return finish_search(workspace);
         }
         if (budget.deadline_ns != 0 && fs_monotonic_ns() >= budget.deadline_ns) {
             return STATUS_OK;
@@ -290,326 +515,502 @@ static ExecStatus record_hit(Workspace* ws, RegexSpan span, NextStep* next) {
     }
 }
 
+/**
+ * destroys compiled pattern and search state owned by a search job while
+ * keeping its reusable hit buffer capacity.
+ *
+ * @param job search job to release, must not be null.
+ */
 void search_job_release(SearchJob* job) {
     assert(job != nullptr);
+
     regex_search_destroy(&job->search);
     regex_destroy(&job->re);
     job->hits.len = 0;
 }
 
-[[nodiscard]] ExecStatus search_job_remap(Workspace* ws, const PosMap* map) {
-    assert(ws != nullptr);
-    assert(ws->job.kind == JOB_SEARCH);
-    SearchJob* sj = &ws->job.search;
-    const Buffer* buf = job_buffer(ws);
-    uint64_t total = buffer_total_bytes(buf);
-    uint64_t count = sj->hits.len / (uint64_t)sizeof(Selection);
-    Selection* hits = (Selection*)sj->hits.data;
-    for (uint64_t i = 0; i < count; i += 1U) {
-        hits[i].anchor = min_u64(pos_map_apply(map, hits[i].anchor, ASSOC_BEFORE), total);
-        hits[i].head = min_u64(pos_map_apply(map, hits[i].head, ASSOC_BEFORE), total);
+/**
+ * remaps accumulated search hits and the active search origin through a
+ * position map after buffer edits or undo steps.
+ *
+ * @param workspace active workspace with a running search job, must not be null.
+ * @param map position mapping describing the buffer edits, must not be null.
+ * @return success after remapping the job state.
+ */
+[[nodiscard]] ExecStatus search_job_remap(Workspace* workspace, const PosMap* map) {
+    assert(workspace != nullptr);
+    assert(workspace->job.kind == JOB_SEARCH);
+    assert(map != nullptr);
+
+    SearchJob* job = &workspace->job.search;
+    const Buffer* buffer = job_buffer(workspace);
+    const uint64_t total = buffer_total_bytes(buffer);
+    const uint64_t count = job->hits.len / (uint64_t)sizeof(Selection);
+    Selection* hits = (Selection*)job->hits.data;
+    for (uint64_t index = 0; index < count; index += 1U) {
+        hits[index].anchor = min_u64(pos_map_apply(map, hits[index].anchor, ASSOC_BEFORE), total);
+        hits[index].head = min_u64(pos_map_apply(map, hits[index].head, ASSOC_BEFORE), total);
     }
-    uint64_t origin = search_snap_cp(buf, pos_map_apply(map, sj->origin, ASSOC_BEFORE));
-    bool second = sj->pass2;
-    begin_iteration(sj, total, origin, REGEX_NO_POS);
-    if (second) {
-        (void)begin_second_pass(sj, total);
+
+    const uint64_t origin = search_snap_cp(buffer, pos_map_apply(map, job->origin, ASSOC_BEFORE));
+    const bool on_second_pass = job->pass2;
+    begin_iteration(job, total, origin, REGEX_NO_POS);
+    if (on_second_pass) {
+        (void)begin_second_pass(job, total);
     }
     return STATUS_OK;
 }
 
-uint32_t search_job_progress_percent(const Workspace* ws) {
-    assert(ws != nullptr);
-    const SearchJob* sj = &ws->job.search;
-    uint64_t total = buffer_total_bytes(job_buffer(ws));
+/**
+ * computes the active search job's completion progress as a whole percentage
+ * capped below one hundred until the job finishes.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return completion percentage in the range zero through ninety-nine.
+ */
+[[nodiscard]] uint32_t search_job_progress_percent(const Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    const SearchJob* job = &workspace->job.search;
+    const uint64_t total = buffer_total_bytes(job_buffer(workspace));
     if (total == 0) {
         return 0;
     }
-    bool forward = sj->dir == REGEX_DIR_FORWARD;
-    uint64_t pass_from = sj->origin;
+
+    const bool forward = job->dir == REGEX_DIR_FORWARD;
+    uint64_t pass_from = job->origin;
     uint64_t done = 0;
-    if (sj->pass2) {
+    if (job->pass2) {
         pass_from = forward ? 0 : total;
-        done = sj->pass_len;
+        done = job->pass_len;
     }
-    done += span_between(sj->search.pos, pass_from);
+    done += span_between(job->search.pos, pass_from);
     return u32_from_u64(min_u64(done * 100U / total, SEARCH_PROGRESS_CAP));
 }
 
-static ExecStatus search_begin(Workspace* ws, const SearchSpec* spec, RegexError* err) {
-    job_cancel(ws);
-    SearchJob* sj = &ws->job.search;
-    ExecStatus st = regex_compile(&sj->re, spec->pattern, err);
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * compiles the search pattern, initializes the search cursor on the target
+ * view's buffer, and installs the job into the workspace job slot.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param spec parameters describing pattern, direction, origin, and mode, must not be null.
+ * @param error output details when pattern compilation fails, must not be null.
+ * @return success on startup, or a compilation or initialization error.
+ */
+[[nodiscard]] static ExecStatus search_begin(
+    Workspace* workspace,
+    const SearchSpec* spec,
+    RegexError* error
+) {
+    assert(workspace != nullptr);
+    assert(spec != nullptr);
+    assert(error != nullptr);
+
+    job_cancel(workspace);
+    SearchJob* job = &workspace->job.search;
+    ExecStatus status = regex_compile(&job->re, spec->pattern, error);
+    if (status != STATUS_OK) {
+        return status;
     }
-    const Buffer* buf = &ws_buffer_const(ws, ws_view_const(ws, spec->view)->buffer)->buf;
-    uint64_t total = buffer_total_bytes(buf);
-    uint64_t from = search_snap_cp(buf, spec->from);
-    uint64_t bound = pass_bound(spec->dir, total);
-    st = regex_search_init(&sj->search, &sj->re, spec->dir, from, bound);
-    if (st != STATUS_OK) {
-        regex_destroy(&sj->re);
-        return st;
+
+    const BufferId buffer_id = ws_view_const(workspace, spec->view)->buffer;
+    const Buffer* buffer = &ws_buffer_const(workspace, buffer_id)->buf;
+    const uint64_t total = buffer_total_bytes(buffer);
+    const uint64_t from = search_snap_cp(buffer, spec->from);
+    const uint64_t bound = pass_bound(spec->dir, total);
+    status = regex_search_init(&job->search, &job->re, spec->dir, from, bound);
+    if (status != STATUS_OK) {
+        regex_destroy(&job->re);
+        return status;
     }
-    bool forward = spec->dir == REGEX_DIR_FORWARD;
-    sj->hits.len = 0;
-    sj->remaining = max_u32(spec->count, 1U);
-    sj->dir = spec->dir;
-    sj->purpose = spec->purpose;
-    sj->extend = spec->extend;
-    sj->wrapped = false;
-    uint64_t skip = (!forward || spec->from_is_point) ? from : REGEX_NO_POS;
-    begin_iteration(sj, total, from, skip);
-    ws->job.view = spec->view;
-    ws->job.buffer = ws_view_const(ws, spec->view)->buffer;
-    ws->job.kind = JOB_SEARCH;
+
+    const bool forward = spec->dir == REGEX_DIR_FORWARD;
+    job->hits.len = 0;
+    job->remaining = max_u32(spec->count, 1U);
+    job->dir = spec->dir;
+    job->purpose = spec->purpose;
+    job->extend = spec->extend;
+    job->wrapped = false;
+    const uint64_t skip = (!forward || spec->from_is_point) ? from : REGEX_NO_POS;
+    begin_iteration(job, total, from, skip);
+
+    workspace->job.view = spec->view;
+    workspace->job.buffer = buffer_id;
+    workspace->job.kind = JOB_SEARCH;
     return STATUS_OK;
 }
 
-static uint64_t spec_origin(Selection primary, RegexDir dir) {
-    return dir == REGEX_DIR_FORWARD ? sel_end(primary) : sel_start(primary);
+/**
+ * chooses the starting byte offset of a search relative to a selection in the
+ * requested direction so the search begins past or at the selection edge.
+ *
+ * @param primary primary selection to search from.
+ * @param dir search direction.
+ * @return selection end for forward searches, or selection start for backward.
+ */
+[[nodiscard]] static uint64_t spec_origin(Selection primary, RegexDir dir) {
+    switch (dir) {
+    case REGEX_DIR_FORWARD:
+        return sel_end(primary);
+    case REGEX_DIR_BACKWARD:
+        return sel_start(primary);
+    }
+    return 0;
 }
 
+/**
+ * stores the given pattern and direction as the workspace's last search and
+ * updates the search register without disturbing the last yank register.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param pattern regular expression pattern bytes to store.
+ * @param dir associated search direction.
+ * @return success on completion, or an out-of-memory error.
+ */
 [[nodiscard]] ExecStatus search_commit_last_pattern(
-    Workspace* ws,
+    Workspace* workspace,
     ByteSlice pattern,
     RegexDir dir
 ) {
-    ExecStatus st = heap_buf_resize(&ws->last_search.pattern, pattern.len);
-    if (st != STATUS_OK) {
-        ws->last_search.has_pattern = false;
-        return st;
+    assert(workspace != nullptr);
+
+    ExecStatus status = heap_buf_resize(&workspace->last_search.pattern, pattern.len);
+    if (status != STATUS_OK) {
+        workspace->last_search.has_pattern = false;
+        return status;
     }
     if (pattern.len > 0) {
-        core_memcpy(ws->last_search.pattern.data, pattern.ptr, pattern.len);
+        core_memcpy(workspace->last_search.pattern.data, pattern.ptr, pattern.len);
     }
-    ws->last_search.dir = dir;
-    ws->last_search.has_pattern = true;
+    workspace->last_search.dir = dir;
+    workspace->last_search.has_pattern = true;
 
     RegSlot slot = { 0 };
     reg_slot_init(&slot);
-    st = reg_slot_push(&slot, pattern);
-    if (st == STATUS_OK) {
-        RegId previous = ws->regs.last_yank;
-        reg_commit(&ws->regs, REG_SEARCH, &slot);
-        ws->regs.last_yank = previous;
+    status = reg_slot_push(&slot, pattern);
+    if (status == STATUS_OK) {
+        const RegId previous = workspace->regs.last_yank;
+        reg_commit(&workspace->regs, REG_SEARCH, &slot);
+        workspace->regs.last_yank = previous;
     }
     reg_slot_destroy(&slot);
-    return st;
+    return status;
 }
 
-static RegexDir prompt_dir(const Workspace* ws) {
-    return ws->prompt.kind == PROMPT_SEARCH_BWD ? REGEX_DIR_BACKWARD : REGEX_DIR_FORWARD;
+/**
+ * derives the search direction from the currently active search prompt kind.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return backward direction for backward search prompts, otherwise forward.
+ */
+[[nodiscard]] static RegexDir prompt_dir(const Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    return workspace->prompt.kind == PROMPT_SEARCH_BWD ? REGEX_DIR_BACKWARD : REGEX_DIR_FORWARD;
 }
 
-[[nodiscard]] ExecStatus search_prompt_open(Workspace* ws, RegexDir dir, uint32_t count) {
-    assert(ws != nullptr);
-    job_cancel(ws);
-    View* view = ws_focused_view(ws);
-    ExecStatus st = sel_set_clone(&view->sel, &ws->prompt.orig_sel);
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * opens the interactive search prompt in the requested direction and saves the
+ * focused view's current selections and scroll anchor for live preview
+ * restoration.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param dir initial search direction.
+ * @param count repeat count applied when the search is confirmed.
+ * @return success on completion, or an allocation or prompt open error.
+ */
+[[nodiscard]] ExecStatus search_prompt_open(Workspace* workspace, RegexDir dir, uint32_t count) {
+    assert(workspace != nullptr);
+
+    job_cancel(workspace);
+    View* view = ws_focused_view(workspace);
+    const ExecStatus status = sel_set_clone(&view->sel, &workspace->prompt.orig_sel);
+    if (status != STATUS_OK) {
+        return status;
     }
-    ws->prompt.orig_anchor = view->anchor;
-    ws->prompt.count = max_u32(count, 1U);
-    return ex_prompt_open(ws, dir == REGEX_DIR_FORWARD ? PROMPT_SEARCH_FWD : PROMPT_SEARCH_BWD);
-}
+    workspace->prompt.orig_anchor = view->anchor;
+    workspace->prompt.count = max_u32(count, 1U);
 
-[[nodiscard]] ExecStatus search_prompt_cancel(Workspace* ws) {
-    assert(ws != nullptr);
-    job_cancel(ws);
-    ExecStatus st = search_restore_origin(ws, ws_focused_view(ws));
-    ex_prompt_close(ws);
-    return st;
-}
-
-[[nodiscard]] ExecStatus search_prompt_changed(Workspace* ws) {
-    assert(ws != nullptr);
-    job_cancel(ws);
-    View* view = ws_focused_view(ws);
-    if (ws->prompt.text.len == 0) {
-        return search_restore_origin(ws, view);
+    PromptKind kind = PROMPT_SEARCH_FWD;
+    switch (dir) {
+    case REGEX_DIR_FORWARD:
+        kind = PROMPT_SEARCH_FWD;
+        break;
+    case REGEX_DIR_BACKWARD:
+        kind = PROMPT_SEARCH_BWD;
+        break;
     }
-    RegexDir dir = prompt_dir(ws);
-    Selection primary = sel_set_primary(&ws->prompt.orig_sel);
-    SearchSpec spec = {
-        .pattern = slice_from_parts(ws->prompt.text.data, ws->prompt.text.len),
-        .view = ws->focus,
+    return ex_prompt_open(workspace, kind);
+}
+
+/**
+ * cancels any active search job, restores the selections and scroll anchor
+ * captured when the prompt opened, and closes the prompt.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or a selection restoration error.
+ */
+[[nodiscard]] ExecStatus search_prompt_cancel(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    job_cancel(workspace);
+    const ExecStatus status = search_restore_origin(workspace, ws_focused_view(workspace));
+    ex_prompt_close(workspace);
+    return status;
+}
+
+/**
+ * updates incremental search preview from the current prompt text, restarting
+ * the preview search from the selections saved when the prompt opened.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or an allocation or restoration error.
+ */
+[[nodiscard]] ExecStatus search_prompt_changed(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    job_cancel(workspace);
+    View* view = ws_focused_view(workspace);
+    if (workspace->prompt.text.len == 0) {
+        return search_restore_origin(workspace, view);
+    }
+
+    const RegexDir dir = prompt_dir(workspace);
+    const Selection primary = sel_set_primary(&workspace->prompt.orig_sel);
+    const SearchSpec spec = {
+        .pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len),
+        .view = workspace->focus,
         .dir = dir,
         .purpose = SEARCH_PREVIEW,
-        .extend = ws->prompt.return_mode == MODE_SELECT,
+        .extend = workspace->prompt.return_mode == MODE_SELECT,
         .from_is_point = sel_is_empty(primary),
         .count = 1,
         .from = spec_origin(primary, dir),
     };
-    RegexError err = { 0 };
-    ExecStatus st = search_begin(ws, &spec, &err);
-    if (st == STATUS_ERR_INVALID) {
-        return search_restore_origin(ws, view);
+    RegexError error = { 0 };
+    const ExecStatus status = search_begin(workspace, &spec, &error);
+    if (status == STATUS_ERR_INVALID) {
+        return search_restore_origin(workspace, view);
     }
-    if (st != STATUS_OK) {
-        return st;
+    if (status != STATUS_OK) {
+        return status;
     }
-    return job_run_first_slice(ws);
+    return job_run_first_slice(workspace);
 }
 
-[[nodiscard]] ExecStatus search_prompt_confirm(Workspace* ws) {
-    assert(ws != nullptr);
-    job_cancel(ws);
-    View* view = ws_focused_view(ws);
-    RegexDir dir = prompt_dir(ws);
-    bool typed = ws->prompt.text.len > 0;
-    ExecStatus st = search_restore_origin(ws, view);
-    if (st != STATUS_OK) {
-        ex_prompt_close(ws);
-        return st;
+/**
+ * restores the saved origin state, validates and stores the search pattern,
+ * closes the prompt, and starts the confirmed search job.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or an allocation or selection error.
+ */
+[[nodiscard]] ExecStatus search_prompt_confirm(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    job_cancel(workspace);
+    View* view = ws_focused_view(workspace);
+    const RegexDir dir = prompt_dir(workspace);
+    const bool has_typed = workspace->prompt.text.len > 0;
+    ExecStatus status = search_restore_origin(workspace, view);
+    if (status != STATUS_OK) {
+        ex_prompt_close(workspace);
+        return status;
     }
-    if (!typed && !ws->last_search.has_pattern) {
-        ex_prompt_close(ws);
-        ws_set_error(ws, "no previous search pattern");
+    if (!has_typed && !workspace->last_search.has_pattern) {
+        ex_prompt_close(workspace);
+        ws_set_error(workspace, "no previous search pattern");
         return STATUS_OK;
     }
-    Selection primary = sel_set_primary(&view->sel);
-    ByteSlice pattern = typed
-        ? slice_from_parts(ws->prompt.text.data, ws->prompt.text.len)
-        : slice_from_parts(ws->last_search.pattern.data, ws->last_search.pattern.len);
-    SearchSpec spec = {
+
+    const Selection primary = sel_set_primary(&view->sel);
+    const ByteSlice pattern =
+        has_typed ? slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len)
+                  : slice_from_parts(
+                        workspace->last_search.pattern.data, workspace->last_search.pattern.len
+                    );
+    const SearchSpec spec = {
         .pattern = pattern,
-        .view = ws->focus,
+        .view = workspace->focus,
         .dir = dir,
         .purpose = SEARCH_CONFIRM,
-        .extend = ws->prompt.return_mode == MODE_SELECT,
+        .extend = workspace->prompt.return_mode == MODE_SELECT,
         .from_is_point = sel_is_empty(primary),
-        .count = ws->prompt.count,
+        .count = workspace->prompt.count,
         .from = spec_origin(primary, dir),
     };
-    RegexError err = { 0 };
-    st = search_begin(ws, &spec, &err);
-    if (st == STATUS_ERR_INVALID) {
-        ex_prompt_close(ws);
-        search_report_invalid_pattern(ws, err);
+    RegexError error = { 0 };
+    status = search_begin(workspace, &spec, &error);
+    if (status == STATUS_ERR_INVALID) {
+        ex_prompt_close(workspace);
+        search_report_invalid_pattern(workspace, error);
         return STATUS_OK;
     }
-    if (st != STATUS_OK) {
-        ex_prompt_close(ws);
-        return st;
+    if (status != STATUS_OK) {
+        ex_prompt_close(workspace);
+        return status;
     }
-    st = typed ? search_commit_last_pattern(ws, pattern, dir) : STATUS_OK;
-    ws->last_search.dir = dir;
-    ex_prompt_close(ws);
-    if (st != STATUS_OK) {
-        return st;
+
+    status = has_typed ? search_commit_last_pattern(workspace, pattern, dir) : STATUS_OK;
+    workspace->last_search.dir = dir;
+    ex_prompt_close(workspace);
+    if (status != STATUS_OK) {
+        return status;
     }
-    return job_run_first_slice(ws);
+    return job_run_first_slice(workspace);
 }
 
-[[nodiscard]] ExecStatus search_repeat(EditCtx* ed, bool reverse, uint32_t count) {
-    assert(ed != nullptr);
-    Workspace* ws = ed->ws;
-    if (!ws->last_search.has_pattern) {
-        ws_set_error(ws, "no previous search pattern");
+/**
+ * repeats the last committed search pattern in its stored direction, or in
+ * the opposite direction when reversed.
+ *
+ * @param edit active edit context, must not be null.
+ * @param reverse true to invert the last search direction.
+ * @param count number of matches to advance across.
+ * @return success on completion, or an allocation or search startup error.
+ */
+[[nodiscard]] ExecStatus search_repeat(EditCtx* edit, bool reverse, uint32_t count) {
+    assert(edit != nullptr);
+
+    Workspace* workspace = edit->ws;
+    if (!workspace->last_search.has_pattern) {
+        ws_set_error(workspace, "no previous search pattern");
         return STATUS_OK;
     }
-    bool last_forward = ws->last_search.dir == REGEX_DIR_FORWARD;
-    RegexDir dir = last_forward != reverse ? REGEX_DIR_FORWARD : REGEX_DIR_BACKWARD;
-    Selection primary = sel_set_primary(&ed->view->sel);
-    SearchSpec spec = {
-        .pattern = slice_from_parts(ws->last_search.pattern.data, ws->last_search.pattern.len),
-        .view = ed->view_id,
+
+    const bool last_forward = workspace->last_search.dir == REGEX_DIR_FORWARD;
+    const RegexDir dir = last_forward != reverse ? REGEX_DIR_FORWARD : REGEX_DIR_BACKWARD;
+    const Selection primary = sel_set_primary(&edit->view->sel);
+    const SearchSpec spec = {
+        .pattern = slice_from_parts(
+            workspace->last_search.pattern.data, workspace->last_search.pattern.len
+        ),
+        .view = edit->view_id,
         .dir = dir,
         .purpose = SEARCH_REPEAT,
-        .extend = ws->mode == MODE_SELECT,
+        .extend = workspace->mode == MODE_SELECT,
         .from_is_point = sel_is_empty(primary),
         .count = count,
         .from = spec_origin(primary, dir),
     };
-    RegexError err = { 0 };
-    ExecStatus st = search_begin(ws, &spec, &err);
-    if (st == STATUS_ERR_INVALID) {
-        search_report_invalid_pattern(ws, err);
+    RegexError error = { 0 };
+    const ExecStatus status = search_begin(workspace, &spec, &error);
+    if (status == STATUS_ERR_INVALID) {
+        search_report_invalid_pattern(workspace, error);
         return STATUS_OK;
     }
-    if (st != STATUS_OK) {
-        return st;
+    if (status != STATUS_OK) {
+        return status;
     }
-    return job_run_first_slice(ws);
+    return job_run_first_slice(workspace);
 }
 
-static bool is_regex_meta(uint8_t byte) {
+/**
+ * reports whether an ASCII byte has special meaning in regular expressions and
+ * must be backslash-escaped to match literally.
+ *
+ * @param byte ASCII byte to classify.
+ * @return true if the byte is a regex metacharacter.
+ */
+[[nodiscard]] static bool is_regex_meta(uint8_t byte) {
     constexpr uint8_t META[] = {
         '\\', '.', '+', '*', '?', '(', ')', '[', ']', '{', '}', '|', '^', '$',
     };
-    for (uint64_t i = 0; i < sizeof(META); i += 1U) {
-        if (META[i] == byte) {
+    for (uint64_t index = 0; index < sizeof(META); index += 1U) {
+        if (META[index] == byte) {
             return true;
         }
     }
     return false;
 }
 
-static uint64_t escape_pattern(ByteSlice text, uint8_t* out) {
+/**
+ * escapes literal text into a valid regular expression pattern, encoding raw
+ * invalid bytes as hex escapes and escaping regex metacharacters. caller must
+ * ensure the output buffer holds at least five bytes per input byte.
+ *
+ * @param text raw literal bytes to escape.
+ * @param output destination buffer for escaped pattern bytes, must not be null when text is
+ * non-empty.
+ * @return byte length written to the output buffer.
+ */
+[[nodiscard]] static uint64_t escape_pattern(ByteSlice text, uint8_t* output) {
+    assert(text.len == 0 || output != nullptr);
+
     constexpr uint8_t HEX[] = "0123456789ABCDEF";
-    uint64_t len = 0;
-    uint64_t pos = 0;
-    while (pos < text.len) {
-        TextToken tok = { 0 };
-        bool decoded = utf8_decode_next(text, pos, &tok);
+    uint64_t length = 0;
+    uint64_t offset = 0;
+    while (offset < text.len) {
+        TextToken token = { 0 };
+        const bool decoded = utf8_decode_next(text, offset, &token);
         assert(decoded);
         (void)decoded;
-        if (tok.is_raw_byte) {
-            out[len] = '\\';
-            out[len + 1U] = 'x';
-            out[len + 2U] = HEX[tok.raw_byte >> 4U];
-            out[len + 3U] = HEX[tok.raw_byte & 0x0FU];
-            len += 4U;
+        if (token.is_raw_byte) {
+            output[length] = '\\';
+            output[length + 1U] = 'x';
+            output[length + 2U] = HEX[token.raw_byte >> 4U];
+            output[length + 3U] = HEX[token.raw_byte & 0x0FU];
+            length += 4U;
         } else {
-            if (tok.byte_len == 1U && is_regex_meta(text.ptr[pos])) {
-                out[len] = '\\';
-                len += 1U;
+            const bool escape_meta = token.byte_len == 1U && is_regex_meta(text.ptr[offset]);
+            if (escape_meta) {
+                output[length] = '\\';
+                length += 1U;
             }
-            core_memcpy(out + len, text.ptr + pos, tok.byte_len);
-            len += tok.byte_len;
+            core_memcpy(output + length, text.ptr + offset, token.byte_len);
+            length += token.byte_len;
         }
-        pos += tok.byte_len;
+        offset += token.byte_len;
     }
-    return len;
+    return length;
 }
 
-[[nodiscard]] ExecStatus search_selection(EditCtx* ed, Arena* frame) {
-    assert(ed != nullptr);
+/**
+ * escapes the primary selection's bytes into a literal regular expression and
+ * commits it as the last forward search pattern.
+ *
+ * @param edit active edit context, must not be null.
+ * @param frame scratch arena used for escaping, must not be null.
+ * @return success on completion, or an allocation or buffer read error.
+ */
+[[nodiscard]] ExecStatus search_selection(EditCtx* edit, Arena* frame) {
+    assert(edit != nullptr);
     assert(frame != nullptr);
-    Workspace* ws = ed->ws;
-    Selection primary = sel_set_primary(&ed->view->sel);
-    uint64_t len = sel_len(primary);
-    if (len == 0) {
-        ws_set_error(ws, "no selection to search for");
+
+    Workspace* workspace = edit->ws;
+    const Selection primary = sel_set_primary(&edit->view->sel);
+    const uint64_t length = sel_len(primary);
+    if (length == 0) {
+        ws_set_error(workspace, "no selection to search for");
         return STATUS_OK;
     }
-    if (len > SEARCH_SELECTION_MAX) {
-        ws_set_error(ws, "selection too long to search for");
+    if (length > SEARCH_SELECTION_MAX) {
+        ws_set_error(workspace, "selection too long to search for");
         return STATUS_OK;
     }
+
     void* raw = nullptr;
-    ExecStatus st = arena_alloc(frame, len * 5U, 1, &raw);
-    if (st != STATUS_OK) {
-        return st;
+    ExecStatus status = arena_alloc(frame, length * SEARCH_ESCAPE_FACTOR, 1, &raw);
+    if (status != STATUS_OK) {
+        return status;
     }
     uint8_t* source = raw;
-    uint8_t* escaped = source + len;
-    st = buffer_read(ed->buf, sel_start(primary), len, source);
-    if (st != STATUS_OK) {
-        return st;
+    uint8_t* escaped = source + length;
+    status = buffer_read(edit->buf, sel_start(primary), length, source);
+    if (status != STATUS_OK) {
+        return status;
     }
-    uint64_t escaped_len = escape_pattern(slice_from_parts(source, len), escaped);
-    ByteSlice pattern = slice_from_parts(escaped, escaped_len);
-    st = search_commit_last_pattern(ws, pattern, REGEX_DIR_FORWARD);
-    if (st != STATUS_OK) {
-        return st;
+
+    const uint64_t escaped_length = escape_pattern(slice_from_parts(source, length), escaped);
+    const ByteSlice pattern = slice_from_parts(escaped, escaped_length);
+    status = search_commit_last_pattern(workspace, pattern, REGEX_DIR_FORWARD);
+    if (status != STATUS_OK) {
+        return status;
     }
-    MsgBuf msg = { .len = 0 };
-    msgbuf_append(&msg, slice_from_cstr("/"));
-    msgbuf_append(&msg, pattern);
-    msgbuf_publish(ws, &msg);
+
+    MsgBuf message = { .len = 0 };
+    msgbuf_append(&message, slice_from_cstr("/"));
+    msgbuf_append(&message, pattern);
+    msgbuf_publish(workspace, &message);
     return STATUS_OK;
 }

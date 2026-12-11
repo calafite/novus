@@ -1,6 +1,12 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-13
+ * modified: 2026-12-10
+ */
 #include "editor/structural.h"
 
 #include "buffer/buffer.h"
+#include "buffer/change.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -13,9 +19,8 @@
 #include "editor/search.h"
 #include "editor/workspace.h"
 #include "regex/regex.h"
-#include "selection/edit.h"
+#include "selection/motion.h"
 #include "selection/selection.h"
-#include "term/layout.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -24,188 +29,326 @@ constexpr uint64_t STRUCT_PROGRESS_CAP = 99;
 
 typedef struct {
     ByteSlice pattern;
-    ByteSlice tmpl;
-    const SelectionSet* src;
+    ByteSlice replacement;
+    const SelectionSet* source;
     ViewId view;
     StructOp op;
     StructPurpose purpose;
     bool global;
 } StructSpec;
 
-static const Buffer* job_buffer(const Workspace* ws) {
-    return &ws_buffer_const(ws, ws->job.buffer)->buf;
+/**
+ * returns the buffer targeted by the workspace's active structural job.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return read-only pointer to the active job's buffer.
+ */
+[[nodiscard]] static const Buffer* job_buffer(const Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    return &ws_buffer_const(workspace, workspace->job.buffer)->buf;
 }
 
-static uint64_t selection_hits(const StructJob* sj) {
-    return sj->hits.len / (uint64_t)sizeof(Selection);
+/**
+ * returns the number of selection entries recorded in the structural job's
+ * hit buffer.
+ *
+ * @param job structural job to inspect, must not be null.
+ * @return count of accumulated selections.
+ */
+[[nodiscard]] static uint64_t selection_hits(const StructJob* job) {
+    assert(job != nullptr);
+
+    return job->hits.len / (uint64_t)sizeof(Selection);
 }
 
-static uint64_t edit_hits(const StructJob* sj) {
-    return sj->hits.len / (uint64_t)sizeof(SubstEdit);
+/**
+ * returns the number of substitution edit entries recorded in the structural
+ * job's hit buffer.
+ *
+ * @param job structural job to inspect, must not be null.
+ * @return count of accumulated substitution edits.
+ */
+[[nodiscard]] static uint64_t edit_hits(const StructJob* job) {
+    assert(job != nullptr);
+
+    return job->hits.len / (uint64_t)sizeof(SubstEdit);
 }
 
-static uint64_t total_len(const SelectionSet* set) {
+/**
+ * computes the sum of byte lengths across all selections in a selection set.
+ *
+ * @param set selection set to measure, must not be null.
+ * @return total byte span covered by all selections.
+ */
+[[nodiscard]] static uint64_t total_selection_bytes(const SelectionSet* set) {
+    assert(set != nullptr);
+
     uint64_t total = 0;
-    uint64_t count = sel_set_count(set);
+    const uint64_t count = sel_set_count(set);
     const Selection* items = sel_set_items(set);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        total += sel_len(items[i]);
+    for (uint64_t index = 0; index < count; index += 1U) {
+        total += sel_len(items[index]);
     }
     return total;
 }
 
-static void reset_scan(StructJob* sj) {
-    if (sj->iter_live) {
-        regex_iter_destroy(&sj->iter);
-        sj->iter_live = false;
+/**
+ * resets scan progress, iterator state, and output accumulators so a
+ * structural job can scan its source selection set from the beginning.
+ *
+ * @param job structural job to reset, must not be null.
+ */
+static void reset_scan(StructJob* job) {
+    assert(job != nullptr);
+
+    if (job->iter_live) {
+        regex_iter_destroy(&job->iter);
+        job->iter_live = false;
     }
-    sj->hits.len = 0;
-    sj->text.len = 0;
-    sj->slices.len = 0;
-    sj->cur = 0;
-    sj->piece_from = 0;
-    sj->done_bytes = 0;
-    sj->total_bytes = total_len(&sj->src);
-    sj->primary_hit = 0;
-    sj->match_total = 0;
+    job->hits.len = 0;
+    job->text.len = 0;
+    job->slices.len = 0;
+    job->cur = 0;
+    job->piece_from = 0;
+    job->done_bytes = 0;
+    job->total_bytes = total_selection_bytes(&job->src);
+    job->primary_hit = 0;
+    job->match_total = 0;
 }
 
-static ExecStatus push_selection(StructJob* sj, Selection sel) {
-    return heap_buf_append(&sj->hits, &sel, (uint64_t)sizeof(sel));
+/**
+ * appends a result selection to the structural job's hit buffer.
+ *
+ * @param job structural job to update, must not be null.
+ * @param selection selection to record.
+ * @return success on append, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus push_selection(StructJob* job, Selection selection) {
+    assert(job != nullptr);
+
+    return heap_buf_append(&job->hits, &selection, (uint64_t)sizeof(selection));
 }
 
-static ExecStatus begin_source(StructJob* sj, const SelectionSet* src, bool* scan) {
-    Selection sel = sel_set_items(src)[sj->cur];
-    *scan = true;
-    if (sj->cur == src->primary) {
-        sj->primary_hit = selection_hits(sj);
+/**
+ * initializes scanning for the current source selection, recording the primary
+ * hit index and passing empty split selections through unchanged.
+ *
+ * @param job structural job state, must not be null.
+ * @param source source selection set being scanned, must not be null.
+ * @param should_scan output flag set to false when the selection needs no regex scan.
+ * @return success on completion, or an allocation or iterator initialization error.
+ */
+[[nodiscard]] static ExecStatus begin_source(
+    StructJob* job,
+    const SelectionSet* source,
+    bool* should_scan
+) {
+    assert(job != nullptr);
+    assert(source != nullptr);
+    assert(should_scan != nullptr);
+
+    const Selection selection = sel_set_items(source)[job->cur];
+    *should_scan = true;
+    if (job->cur == source->primary) {
+        job->primary_hit = selection_hits(job);
     }
-    sj->piece_from = sel_start(sel);
-    if (sj->op == STRUCT_SPLIT && sel_is_empty(sel)) {
-        *scan = false;
-        return push_selection(sj, sel);
+    job->piece_from = sel_start(selection);
+
+    const bool keep_empty_split = job->op == STRUCT_SPLIT && sel_is_empty(selection);
+    if (keep_empty_split) {
+        *should_scan = false;
+        return push_selection(job, selection);
     }
-    ExecStatus st = regex_iter_init(&sj->iter, &sj->re, sel_start(sel), sel_end(sel));
-    if (st == STATUS_OK) {
-        sj->iter_live = true;
+
+    const ExecStatus status =
+        regex_iter_init(&job->iter, &job->re, sel_start(selection), sel_end(selection));
+    if (status == STATUS_OK) {
+        job->iter_live = true;
     }
-    return st;
+    return status;
 }
 
-static ExecStatus end_source(StructJob* sj, bool found) {
-    Selection sel = sel_set_items(&sj->src)[sj->cur];
-    if (sj->iter_live) {
-        regex_iter_destroy(&sj->iter);
-        sj->iter_live = false;
+/**
+ * finalizes the current source selection after matching finishes, emitting any
+ * trailing split piece or keeping/removing the source selection as configured.
+ *
+ * @param job structural job state, must not be null.
+ * @param found true if at least one match was observed inside this selection.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus end_source(StructJob* job, bool found) {
+    assert(job != nullptr);
+
+    const Selection selection = sel_set_items(&job->src)[job->cur];
+    if (job->iter_live) {
+        regex_iter_destroy(&job->iter);
+        job->iter_live = false;
     }
-    ExecStatus st = STATUS_OK;
-    switch (sj->op) {
+
+    ExecStatus status = STATUS_OK;
+    switch (job->op) {
     case STRUCT_SPLIT:
-        if (sj->piece_from < sel_end(sel)) {
-            st = push_selection(sj, sel_from_range(sj->piece_from, sel_end(sel), true));
+        if (job->piece_from < sel_end(selection)) {
+            status = push_selection(job, sel_from_range(job->piece_from, sel_end(selection), true));
         }
         break;
     case STRUCT_KEEP:
         if (found) {
-            st = push_selection(sj, sel);
+            status = push_selection(job, selection);
         }
         break;
     case STRUCT_REMOVE:
         if (!found) {
-            st = push_selection(sj, sel);
+            status = push_selection(job, selection);
         }
         break;
     case STRUCT_SELECT:
     case STRUCT_SUBSTITUTE:
         break;
     }
-    sj->done_bytes += sel_len(sel);
-    sj->cur += 1U;
-    return st;
+
+    job->done_bytes += sel_len(selection);
+    job->cur += 1U;
+    return status;
 }
 
-static ExecStatus record_substitution(
-    StructJob* sj,
+/**
+ * records one regex match replacement into the job's edit and expansion text
+ * buffers, deduplicating adjacent zero-width matches at the same byte offset.
+ *
+ * @param job structural job state, must not be null.
+ * @param match matched regular expression result, must not be null.
+ * @param text piece-tree text snapshot used to resolve capture references.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus record_substitution(
+    StructJob* job,
     const RegexMatch* match,
     RegexText text
 ) {
-    RegexSpan span = match->group[0];
-    uint64_t count = edit_hits(sj);
-    if (span.start == span.end && count > 0) {
-        const SubstEdit* last = &((const SubstEdit*)sj->hits.data)[count - 1U];
-        if (last->start == last->end && last->end == span.start) {
+    assert(job != nullptr);
+    assert(match != nullptr);
+
+    const RegexSpan span = match->group[0];
+    const uint64_t count = edit_hits(job);
+    const bool is_empty_match = span.start == span.end;
+    if (is_empty_match && count > 0) {
+        const SubstEdit* previous = &((const SubstEdit*)job->hits.data)[count - 1U];
+        const bool same_empty = previous->start == previous->end && previous->end == span.start;
+        if (same_empty) {
             return STATUS_OK;
         }
     }
+
     SubstEdit edit = {
         .start = span.start,
         .end = span.end,
-        .text_off = sj->text.len,
+        .text_off = job->text.len,
         .text_len = 0,
     };
-    ExecStatus st = regex_expand(
-        &sj->text, slice_from_parts(sj->tmpl.data, sj->tmpl.len), match, text
-    );
-    if (st != STATUS_OK) {
-        return st;
+    const ByteSlice template_slice = slice_from_parts(job->tmpl.data, job->tmpl.len);
+    const ExecStatus status = regex_expand(&job->text, template_slice, match, text);
+    if (status != STATUS_OK) {
+        return status;
     }
-    edit.text_len = sj->text.len - edit.text_off;
-    return heap_buf_append(&sj->hits, &edit, (uint64_t)sizeof(edit));
+    edit.text_len = job->text.len - edit.text_off;
+    return heap_buf_append(&job->hits, &edit, (uint64_t)sizeof(edit));
 }
 
-static ExecStatus on_match(StructJob* sj, const RegexMatch* match, RegexText text, bool* done) {
-    RegexSpan span = match->group[0];
-    bool empty = span.start == span.end;
+/**
+ * applies the active structural operation to a single regex match within the
+ * current source selection and reports whether scanning that selection can stop.
+ *
+ * @param job structural job state, must not be null.
+ * @param match matched regular expression result, must not be null.
+ * @param text piece-tree text snapshot used for substitution capture expansion.
+ * @param done output flag set to true when no further matches are needed for this source.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus on_match(
+    StructJob* job,
+    const RegexMatch* match,
+    RegexText text,
+    bool* done
+) {
+    assert(job != nullptr);
+    assert(match != nullptr);
+    assert(done != nullptr);
+
+    const RegexSpan span = match->group[0];
+    const bool is_empty = span.start == span.end;
     *done = false;
-    switch (sj->op) {
+    switch (job->op) {
     case STRUCT_SELECT:
-        if (empty) {
+        if (is_empty) {
             return STATUS_OK;
         }
-        sj->match_total += 1U;
-        return push_selection(sj, sel_from_range(span.start, span.end, true));
+        job->match_total += 1U;
+        return push_selection(job, sel_from_range(span.start, span.end, true));
     case STRUCT_SPLIT: {
-        if (empty) {
+        if (is_empty) {
             return STATUS_OK;
         }
-        sj->match_total += 1U;
-        ExecStatus st = push_selection(sj, sel_from_range(sj->piece_from, span.start, true));
-        sj->piece_from = span.end;
-        return st;
+        job->match_total += 1U;
+        const ExecStatus status =
+            push_selection(job, sel_from_range(job->piece_from, span.start, true));
+        job->piece_from = span.end;
+        return status;
     }
     case STRUCT_KEEP:
     case STRUCT_REMOVE:
-        sj->match_total += 1U;
+        job->match_total += 1U;
         *done = true;
         return STATUS_OK;
     case STRUCT_SUBSTITUTE:
-        sj->match_total += 1U;
-        *done = !sj->global;
-        return record_substitution(sj, match, text);
+        job->match_total += 1U;
+        *done = !job->global;
+        return record_substitution(job, match, text);
     }
     return STATUS_OK;
 }
 
-static ExecStatus install_hits(View* view, const StructJob* sj) {
-    uint64_t count = selection_hits(sj);
+/**
+ * installs the accumulated selection results into the target view, selecting
+ * the derived primary index, normalizing the set, and resetting goal columns.
+ *
+ * @param view target view to update, must not be null.
+ * @param job completed structural job with at least one selection hit, must not be null.
+ * @return success on completion, or an allocation or normalization error.
+ */
+[[nodiscard]] static ExecStatus install_hits(View* view, const StructJob* job) {
+    assert(view != nullptr);
+    assert(job != nullptr);
+
+    const uint64_t count = selection_hits(job);
+    assert(count > 0);
+
     SelectionSet fresh = { 0 };
     sel_set_init(&fresh);
-    ExecStatus st = heap_buf_append(&fresh.items, sj->hits.data, sj->hits.len);
-    if (st == STATUS_OK) {
-        sel_set_set_primary(&fresh, min_u64(sj->primary_hit, count - 1U));
-        st = sel_set_normalize(&fresh);
+    ExecStatus status = heap_buf_append(&fresh.items, job->hits.data, job->hits.len);
+    if (status == STATUS_OK) {
+        sel_set_set_primary(&fresh, min_u64(job->primary_hit, count - 1U));
+        status = sel_set_normalize(&fresh);
     }
-    if (st == STATUS_OK) {
-        SelectionSet old = view->sel;
+    if (status == STATUS_OK) {
+        const SelectionSet previous = view->sel;
         view->sel = fresh;
-        fresh = old;
-        st = goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+        fresh = previous;
+        status = goal_cols_reset(&view->goals, sel_set_count(&view->sel));
     }
     sel_set_destroy(&fresh);
-    return st;
+    return status;
 }
 
-static const char* empty_result_message(StructOp op) {
+/**
+ * returns the status message shown when a confirmed structural operation
+ * produces an empty result set.
+ *
+ * @param op structural operation kind.
+ * @return static diagnostic message string.
+ */
+[[nodiscard]] static const char* empty_result_message(StructOp op) {
     switch (op) {
     case STRUCT_SELECT:
     case STRUCT_SPLIT:
@@ -218,171 +361,294 @@ static const char* empty_result_message(StructOp op) {
     return "no matches";
 }
 
-static ExecStatus build_edit_set(const StructJob* sj, SelectionSet* edits) {
-    uint64_t count = edit_hits(sj);
-    const SubstEdit* items = (const SubstEdit*)sj->hits.data;
-    for (uint64_t i = 0; i < count; i += 1U) {
-        ExecStatus st = sel_set_push(edits, sel_from_range(items[i].start, items[i].end, true));
-        if (st != STATUS_OK) {
-            return st;
+/**
+ * populates a selection set containing the byte spans targeted by recorded
+ * substitution edits.
+ *
+ * @param job completed substitution job, must not be null.
+ * @param edits destination selection set, must not be null.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus build_edit_set(const StructJob* job, SelectionSet* edits) {
+    assert(job != nullptr);
+    assert(edits != nullptr);
+
+    const uint64_t count = edit_hits(job);
+    const SubstEdit* items = (const SubstEdit*)job->hits.data;
+    for (uint64_t index = 0; index < count; index += 1U) {
+        const ExecStatus status =
+            sel_set_push(edits, sel_from_range(items[index].start, items[index].end, true));
+        if (status != STATUS_OK) {
+            return status;
         }
     }
     return STATUS_OK;
 }
 
-static ExecStatus build_slices(StructJob* sj) {
-    uint64_t count = edit_hits(sj);
-    ExecStatus st = heap_buf_resize(&sj->slices, count * (uint64_t)sizeof(ByteSlice));
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * materializes byte slices referencing each expanded replacement string inside
+ * the structural job's contiguous text buffer.
+ *
+ * @param job completed substitution job, must not be null.
+ * @return success on allocation, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus build_slices(StructJob* job) {
+    assert(job != nullptr);
+
+    const uint64_t count = edit_hits(job);
+    const ExecStatus status = heap_buf_resize(&job->slices, count * (uint64_t)sizeof(ByteSlice));
+    if (status != STATUS_OK) {
+        return status;
     }
-    ByteSlice* slices = (ByteSlice*)sj->slices.data;
-    const SubstEdit* items = (const SubstEdit*)sj->hits.data;
-    for (uint64_t i = 0; i < count; i += 1U) {
-        slices[i] = items[i].text_len == 0
-            ? slice_empty()
-            : slice_from_parts(sj->text.data + items[i].text_off, items[i].text_len);
+
+    ByteSlice* slices = (ByteSlice*)job->slices.data;
+    const SubstEdit* items = (const SubstEdit*)job->hits.data;
+    for (uint64_t index = 0; index < count; index += 1U) {
+        slices[index] =
+            items[index].text_len == 0
+                ? slice_empty()
+                : slice_from_parts(job->text.data + items[index].text_off, items[index].text_len);
     }
     return STATUS_OK;
 }
 
-static void publish_count(Workspace* ws, uint64_t count) {
-    MsgBuf msg = { .len = 0 };
-    msgbuf_append_u64(&msg, count);
-    msgbuf_append(&msg, slice_from_cstr(count == 1U ? " substitution" : " substitutions"));
-    msgbuf_publish(ws, &msg);
+/**
+ * publishes a status summary reporting how many substitutions were applied.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param count number of applied substitution edits.
+ */
+static void publish_count(Workspace* workspace, uint64_t count) {
+    assert(workspace != nullptr);
+
+    MsgBuf message = { .len = 0 };
+    msgbuf_append_u64(&message, count);
+    msgbuf_append(&message, slice_from_cstr(count == 1U ? " substitution" : " substitutions"));
+    msgbuf_publish(workspace, &message);
 }
 
-static ExecStatus apply_substitution(Workspace* ws) {
-    StructJob* sj = &ws->job.structural;
-    ViewId view_id = ws->job.view;
-    BufferSlot* slot = ws_buffer(ws, ws->job.buffer);
-    View* view = ws_view(ws, view_id);
-    ExecStatus st = STATUS_OK;
+/**
+ * executes all substitution edits inside a single undo group and updates
+ * buffer views and change mappings.
+ *
+ * @param edit active edit context for the target view and buffer, must not be null.
+ * @param edits normalized selection set of substitution spans, must not be null.
+ * @param slices replacement byte slices aligned with edits, must not be null.
+ * @param count number of substitution edits.
+ * @return success on commit, or the first group, sweep, or mapping error.
+ */
+[[nodiscard]] static ExecStatus commit_substitution_edits(
+    EditCtx* edit,
+    SelectionSet* edits,
+    const ByteSlice* slices,
+    uint64_t count
+) {
+    assert(edit != nullptr);
+    assert(edits != nullptr);
+    assert(count == 0 || slices != nullptr);
+
+    ExecStatus status = ed_group_begin(edit);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = ed_sweep_other(
+        edit, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, slices, count
+    );
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = ed_changes_finish(edit, true, ASSOC_AFTER);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    return ed_group_commit(edit);
+}
+
+/**
+ * finalizes a substitution job by building edit spans and replacement slices,
+ * applying them in one undo group unless an insert group is open, and releasing
+ * job resources.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or the first allocation or edit error.
+ */
+[[nodiscard]] static ExecStatus apply_substitution(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    StructJob* job = &workspace->job.structural;
+    const ViewId view_id = workspace->job.view;
+    BufferSlot* slot = ws_buffer(workspace, workspace->job.buffer);
+    View* view = ws_view(workspace, view_id);
+    ExecStatus status = STATUS_OK;
     SelectionSet edits = { 0 };
     sel_set_init(&edits);
-    uint64_t count = edit_hits(sj);
-    EditCtx ed = {
-        .ws = ws,
+
+    const uint64_t count = edit_hits(job);
+    EditCtx edit = {
+        .ws = workspace,
         .view_id = view_id,
         .view = view,
         .slot = slot,
         .buf = &slot->buf,
     };
-    ws->job.kind = JOB_NONE;
+    workspace->job.kind = JOB_NONE;
     if (count == 0) {
-        ws_set_message(ws, empty_result_message(STRUCT_SUBSTITUTE));
+        ws_set_message(workspace, empty_result_message(STRUCT_SUBSTITUTE));
         goto cleanup;
     }
     if (slot->group_open) {
-        ws_set_message(ws, "substitute cancelled: buffer is being edited");
+        ws_set_message(workspace, "substitute cancelled: buffer is being edited");
         goto cleanup;
     }
-    st = build_edit_set(sj, &edits);
-    if (st == STATUS_OK) {
-        st = build_slices(sj);
+
+    status = build_edit_set(job, &edits);
+    if (status == STATUS_OK) {
+        status = build_slices(job);
     }
-    if (st != STATUS_OK) {
+    if (status != STATUS_OK) {
         goto cleanup;
     }
-    st = ed_group_begin(&ed);
-    if (st == STATUS_OK) {
-        st = ed_sweep_other(
-            &ed,
-            &edits,
-            (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
-            (const ByteSlice*)sj->slices.data,
-            count
-        );
-    }
-    if (st == STATUS_OK) {
-        st = ed_changes_finish(&ed, true, ASSOC_AFTER);
-    }
-    if (st == STATUS_OK) {
-        st = ed_group_commit(&ed);
-    }
-    if (st == STATUS_OK) {
-        publish_count(ws, count);
+
+    status = commit_substitution_edits(&edit, &edits, (const ByteSlice*)job->slices.data, count);
+    if (status == STATUS_OK) {
+        publish_count(workspace, count);
     }
 
 cleanup:
     sel_set_destroy(&edits);
-    structural_job_release(sj);
-    return st;
+    structural_job_release(job);
+    return status;
 }
 
-static ExecStatus finish_selection_op(Workspace* ws) {
-    StructJob* sj = &ws->job.structural;
-    View* view = ws_view(ws, ws->job.view);
-    assert(buffer_id_eq(view->buffer, ws->job.buffer));
-    bool preview = sj->purpose == STRUCT_PREVIEW;
-    uint64_t count = selection_hits(sj);
-    bool matched = sj->op == STRUCT_KEEP || sj->op == STRUCT_REMOVE || sj->match_total > 0;
-    ExecStatus st = STATUS_OK;
+/**
+ * completes a selection-based structural job by either installing its resulting
+ * selections or discarding empty results and restoring preview origin state.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or an allocation or normalization error.
+ */
+[[nodiscard]] static ExecStatus finish_selection_op(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    const StructJob* job = &workspace->job.structural;
+    View* view = ws_view(workspace, workspace->job.view);
+    assert(buffer_id_eq(view->buffer, workspace->job.buffer));
+
+    const bool is_preview = job->purpose == STRUCT_PREVIEW;
+    const uint64_t count = selection_hits(job);
+    const bool matched = job->op == STRUCT_KEEP || job->op == STRUCT_REMOVE || job->match_total > 0;
+    ExecStatus status = STATUS_OK;
     if (count == 0 || !matched) {
-        if (preview) {
-            st = search_restore_origin(ws, view);
+        if (is_preview) {
+            status = search_restore_origin(workspace, view);
         } else {
-            ws_set_message(ws, empty_result_message(sj->op));
+            ws_set_message(workspace, empty_result_message(job->op));
         }
     } else {
-        st = install_hits(view, sj);
+        status = install_hits(view, job);
     }
-    job_cancel(ws);
-    return st;
+    job_cancel(workspace);
+    return status;
 }
 
-static ExecStatus finish_job(Workspace* ws) {
-    if (ws->job.structural.op == STRUCT_SUBSTITUTE) {
-        return apply_substitution(ws);
+/**
+ * dispatches finalization when all source selections in a structural job have
+ * been processed.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or the first finalization error.
+ */
+[[nodiscard]] static ExecStatus finish_job(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    switch (workspace->job.structural.op) {
+    case STRUCT_SUBSTITUTE:
+        return apply_substitution(workspace);
+    case STRUCT_SELECT:
+    case STRUCT_SPLIT:
+    case STRUCT_KEEP:
+    case STRUCT_REMOVE:
+        return finish_selection_op(workspace);
     }
-    return finish_selection_op(ws);
+    return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus structural_job_run(Workspace* ws, RegexBudget budget) {
-    assert(ws != nullptr);
-    assert(ws->job.kind == JOB_STRUCTURAL);
-    StructJob* sj = &ws->job.structural;
-    for (;;) {
-        if (sj->cur >= sel_set_count(&sj->src)) {
-            return finish_job(ws);
+/**
+ * advances the regex iterator for the current source selection by one step,
+ * initializing the iterator on demand and handling match or completion events.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param job active structural job, must not be null.
+ * @param budget execution budget limiting bytes and wall time.
+ * @param should_yield output flag set to true when the slice budget is exhausted.
+ * @return success on step completion, or an allocation or match error.
+ */
+[[nodiscard]] static ExecStatus step_current_source(
+    const Workspace* workspace,
+    StructJob* job,
+    RegexBudget budget,
+    bool* should_yield
+) {
+    assert(workspace != nullptr);
+    assert(job != nullptr);
+    assert(should_yield != nullptr);
+
+    *should_yield = false;
+    if (!job->iter_live) {
+        bool should_scan = true;
+        const ExecStatus init_status = begin_source(job, &job->src, &should_scan);
+        if (init_status != STATUS_OK) {
+            return init_status;
         }
-        if (!sj->iter_live) {
-            bool scan = true;
-            ExecStatus st = begin_source(sj, &sj->src, &scan);
-            if (st != STATUS_OK) {
-                return st;
-            }
-            if (!scan) {
-                st = end_source(sj, false);
-                if (st != STATUS_OK) {
-                    return st;
-                }
-                continue;
-            }
+        if (!should_scan) {
+            return end_source(job, false);
         }
-        const Buffer* buf = job_buffer(ws);
-        RegexText text = { .tree = &buf->pieces, .root = buf->active_root };
-        RegexMatch match = { 0 };
-        RegexStep step = regex_iter_next(&sj->iter, text, budget, &match);
-        ExecStatus st = STATUS_OK;
-        switch (step) {
-        case REGEX_STEP_MORE:
-            return STATUS_OK;
-        case REGEX_STEP_NOT_FOUND:
-            st = end_source(sj, false);
-            break;
-        case REGEX_STEP_FOUND: {
-            bool done = false;
-            st = on_match(sj, &match, text, &done);
-            if (st == STATUS_OK && done) {
-                st = end_source(sj, true);
-            }
-            break;
+    }
+
+    const Buffer* buffer = job_buffer(workspace);
+    const RegexText text = { .tree = &buffer->pieces, .root = buffer->active_root };
+    RegexMatch match = { 0 };
+    const RegexStep step = regex_iter_next(&job->iter, text, budget, &match);
+    switch (step) {
+    case REGEX_STEP_MORE:
+        *should_yield = true;
+        return STATUS_OK;
+    case REGEX_STEP_NOT_FOUND:
+        return end_source(job, false);
+    case REGEX_STEP_FOUND: {
+        bool done = false;
+        const ExecStatus match_status = on_match(job, &match, text, &done);
+        if (match_status != STATUS_OK || !done) {
+            return match_status;
         }
+        return end_source(job, true);
+    }
+    }
+    return STATUS_OK;
+}
+
+/**
+ * advances the active structural job within the provided budget across source
+ * selections, applying selection updates or substitution edits on completion.
+ *
+ * @param workspace active workspace with a running structural job, must not be null.
+ * @param budget execution budget limiting bytes and wall time per slice.
+ * @return success on slice completion or job finish, or a runtime error.
+ */
+[[nodiscard]] ExecStatus structural_job_run(Workspace* workspace, RegexBudget budget) {
+    assert(workspace != nullptr);
+    assert(workspace->job.kind == JOB_STRUCTURAL);
+
+    StructJob* job = &workspace->job.structural;
+    while (true) {
+        if (job->cur >= sel_set_count(&job->src)) {
+            return finish_job(workspace);
         }
-        if (st != STATUS_OK) {
-            return st;
+
+        bool should_yield = false;
+        const ExecStatus status = step_current_source(workspace, job, budget, &should_yield);
+        if (status != STATUS_OK || should_yield) {
+            return status;
         }
         if (budget.deadline_ns != 0 && fs_monotonic_ns() >= budget.deadline_ns) {
             return STATUS_OK;
@@ -390,8 +656,15 @@ static ExecStatus finish_job(Workspace* ws) {
     }
 }
 
+/**
+ * destroys compiled pattern, iterator, and scratch buffer state owned by a
+ * structural job while keeping reusable buffer capacity.
+ *
+ * @param job structural job to release, must not be null.
+ */
 void structural_job_release(StructJob* job) {
     assert(job != nullptr);
+
     if (job->iter_live) {
         regex_iter_destroy(&job->iter);
         job->iter_live = false;
@@ -402,78 +675,127 @@ void structural_job_release(StructJob* job) {
     job->slices.len = 0;
 }
 
-[[nodiscard]] ExecStatus structural_job_remap(Workspace* ws, const PosMap* map) {
-    assert(ws != nullptr);
-    assert(ws->job.kind == JOB_STRUCTURAL);
-    StructJob* sj = &ws->job.structural;
-    const Buffer* buf = job_buffer(ws);
-    ExecStatus st = pos_map_selections(map, &sj->src);
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * remaps source selections across a position map after buffer edits or undo
+ * steps and restarts the structural scan from the mapped selections.
+ *
+ * @param workspace active workspace with a running structural job, must not be null.
+ * @param map position mapping describing the buffer edits, must not be null.
+ * @return success on completion, or an allocation or normalization error.
+ */
+[[nodiscard]] ExecStatus structural_job_remap(Workspace* workspace, const PosMap* map) {
+    assert(workspace != nullptr);
+    assert(workspace->job.kind == JOB_STRUCTURAL);
+    assert(map != nullptr);
+
+    StructJob* job = &workspace->job.structural;
+    const Buffer* buffer = job_buffer(workspace);
+    ExecStatus status = pos_map_selections(map, &job->src);
+    if (status != STATUS_OK) {
+        return status;
     }
-    uint64_t total = buffer_total_bytes(buf);
-    st = sel_set_clamp(&sj->src, total);
-    if (st != STATUS_OK) {
-        return st;
+
+    const uint64_t total = buffer_total_bytes(buffer);
+    status = sel_set_clamp(&job->src, total);
+    if (status != STATUS_OK) {
+        return status;
     }
-    uint64_t count = sel_set_count(&sj->src);
-    Selection* items = sel_set_items_mut(&sj->src);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        items[i].anchor = search_snap_cp(buf, items[i].anchor);
-        items[i].head = search_snap_cp(buf, items[i].head);
+
+    const uint64_t count = sel_set_count(&job->src);
+    Selection* items = sel_set_items_mut(&job->src);
+    for (uint64_t index = 0; index < count; index += 1U) {
+        items[index].anchor = search_snap_cp(buffer, items[index].anchor);
+        items[index].head = search_snap_cp(buffer, items[index].head);
     }
-    st = sel_set_normalize(&sj->src);
-    if (st != STATUS_OK) {
-        return st;
+
+    status = sel_set_normalize(&job->src);
+    if (status != STATUS_OK) {
+        return status;
     }
-    reset_scan(sj);
+    reset_scan(job);
     return STATUS_OK;
 }
 
-uint32_t structural_job_progress_percent(const Workspace* ws) {
-    assert(ws != nullptr);
-    const StructJob* sj = &ws->job.structural;
-    if (sj->total_bytes == 0) {
+/**
+ * computes the active structural job's completion progress as a whole
+ * percentage capped below one hundred until the job finishes.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return completion percentage in the range zero through ninety-nine.
+ */
+[[nodiscard]] uint32_t structural_job_progress_percent(const Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    const StructJob* job = &workspace->job.structural;
+    if (job->total_bytes == 0) {
         return 0;
     }
-    uint64_t done = sj->done_bytes;
-    if (sj->iter_live && sj->cur < sel_set_count(&sj->src)) {
-        Selection sel = sel_set_items(&sj->src)[sj->cur];
-        uint64_t pos = min_u64(max_u64(sj->iter.search.pos, sel_start(sel)), sel_end(sel));
-        done += pos - sel_start(sel);
+
+    uint64_t done = job->done_bytes;
+    const bool has_active_source = job->iter_live && job->cur < sel_set_count(&job->src);
+    if (has_active_source) {
+        const Selection selection = sel_set_items(&job->src)[job->cur];
+        const uint64_t offset =
+            min_u64(max_u64(job->iter.search.pos, sel_start(selection)), sel_end(selection));
+        done += offset - sel_start(selection);
     }
-    return u32_from_u64(min_u64(done * 100U / sj->total_bytes, STRUCT_PROGRESS_CAP));
+    return u32_from_u64(min_u64(done * 100U / job->total_bytes, STRUCT_PROGRESS_CAP));
 }
 
-static ExecStatus structural_begin(Workspace* ws, const StructSpec* spec, RegexError* err) {
-    job_cancel(ws);
-    StructJob* sj = &ws->job.structural;
-    ExecStatus st = regex_compile(&sj->re, spec->pattern, err);
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * compiles the structural pattern, clones source selections and replacement
+ * template, and installs the job into the workspace job slot.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param spec structural operation parameters, must not be null.
+ * @param error output error details when pattern compilation fails, must not be null.
+ * @return success on startup, or a compilation or allocation error.
+ */
+[[nodiscard]] static ExecStatus structural_begin(
+    Workspace* workspace,
+    const StructSpec* spec,
+    RegexError* error
+) {
+    assert(workspace != nullptr);
+    assert(spec != nullptr);
+    assert(error != nullptr);
+
+    job_cancel(workspace);
+    StructJob* job = &workspace->job.structural;
+    ExecStatus status = regex_compile(&job->re, spec->pattern, error);
+    if (status != STATUS_OK) {
+        return status;
     }
-    st = sel_set_clone(spec->src, &sj->src);
-    if (st == STATUS_OK) {
-        st = heap_buf_resize(&sj->tmpl, spec->tmpl.len);
+
+    status = sel_set_clone(spec->source, &job->src);
+    if (status == STATUS_OK) {
+        status = heap_buf_resize(&job->tmpl, spec->replacement.len);
     }
-    if (st != STATUS_OK) {
-        regex_destroy(&sj->re);
-        return st;
+    if (status != STATUS_OK) {
+        regex_destroy(&job->re);
+        return status;
     }
-    if (spec->tmpl.len > 0) {
-        core_memcpy(sj->tmpl.data, spec->tmpl.ptr, spec->tmpl.len);
+    if (spec->replacement.len > 0) {
+        core_memcpy(job->tmpl.data, spec->replacement.ptr, spec->replacement.len);
     }
-    reset_scan(sj);
-    sj->op = spec->op;
-    sj->purpose = spec->purpose;
-    sj->global = spec->global;
-    ws->job.view = spec->view;
-    ws->job.buffer = ws_view_const(ws, spec->view)->buffer;
-    ws->job.kind = JOB_STRUCTURAL;
+
+    reset_scan(job);
+    job->op = spec->op;
+    job->purpose = spec->purpose;
+    job->global = spec->global;
+    workspace->job.view = spec->view;
+    workspace->job.buffer = ws_view_const(workspace, spec->view)->buffer;
+    workspace->job.kind = JOB_STRUCTURAL;
     return STATUS_OK;
 }
 
-static StructOp op_for_prompt(PromptKind kind) {
+/**
+ * maps a prompt kind to the corresponding structural selection operation.
+ *
+ * @param kind prompt kind from the command line.
+ * @return structural operation matching the prompt kind.
+ */
+[[nodiscard]] static StructOp op_for_prompt(PromptKind kind) {
     switch (kind) {
     case PROMPT_SPLIT:
         return STRUCT_SPLIT;
@@ -497,136 +819,195 @@ static StructOp op_for_prompt(PromptKind kind) {
     return STRUCT_SELECT;
 }
 
-static RegexDir last_dir(const Workspace* ws) {
-    return ws->last_search.has_pattern ? ws->last_search.dir : REGEX_DIR_FORWARD;
+/**
+ * returns the direction recorded on the last search pattern, defaulting to
+ * forward when no prior pattern is stored.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return search direction to preserve when committing a pattern.
+ */
+[[nodiscard]] static RegexDir last_dir(const Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    return workspace->last_search.has_pattern ? workspace->last_search.dir : REGEX_DIR_FORWARD;
 }
 
-[[nodiscard]] ExecStatus structural_prompt_open(Workspace* ws, PromptKind kind) {
-    assert(ws != nullptr);
-    job_cancel(ws);
-    View* view = ws_focused_view(ws);
-    ExecStatus st = sel_set_clone(&view->sel, &ws->prompt.orig_sel);
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * opens a structural selection prompt, cancelling any active background job and
+ * capturing the focused view's current selections and scroll anchor for live
+ * preview restoration.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param kind structural prompt variant determining the operation.
+ * @return success on completion, or an allocation or prompt open error.
+ */
+[[nodiscard]] ExecStatus structural_prompt_open(Workspace* workspace, PromptKind kind) {
+    assert(workspace != nullptr);
+
+    job_cancel(workspace);
+    View* view = ws_focused_view(workspace);
+    const ExecStatus status = sel_set_clone(&view->sel, &workspace->prompt.orig_sel);
+    if (status != STATUS_OK) {
+        return status;
     }
-    ws->prompt.orig_anchor = view->anchor;
-    ws->prompt.count = 1;
-    return ex_prompt_open(ws, kind);
+    workspace->prompt.orig_anchor = view->anchor;
+    workspace->prompt.count = 1;
+    return ex_prompt_open(workspace, kind);
 }
 
-[[nodiscard]] ExecStatus structural_prompt_changed(Workspace* ws) {
-    assert(ws != nullptr);
-    job_cancel(ws);
-    View* view = ws_focused_view(ws);
-    if (ws->prompt.text.len == 0) {
-        return search_restore_origin(ws, view);
+/**
+ * restarts a preview structural selection job over the saved origin
+ * selections whenever the prompt pattern changes, restoring the origin state
+ * when the pattern is empty or invalid.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or an allocation or restoration error.
+ */
+[[nodiscard]] ExecStatus structural_prompt_changed(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    job_cancel(workspace);
+    View* view = ws_focused_view(workspace);
+    if (workspace->prompt.text.len == 0) {
+        return search_restore_origin(workspace, view);
     }
-    StructSpec spec = {
-        .pattern = slice_from_parts(ws->prompt.text.data, ws->prompt.text.len),
-        .tmpl = slice_empty(),
-        .src = &ws->prompt.orig_sel,
-        .view = ws->focus,
-        .op = op_for_prompt(ws->prompt.kind),
+
+    const StructSpec spec = {
+        .pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len),
+        .replacement = slice_empty(),
+        .source = &workspace->prompt.orig_sel,
+        .view = workspace->focus,
+        .op = op_for_prompt(workspace->prompt.kind),
         .purpose = STRUCT_PREVIEW,
         .global = true,
     };
-    RegexError err = { 0 };
-    ExecStatus st = structural_begin(ws, &spec, &err);
-    if (st == STATUS_ERR_INVALID) {
-        return search_restore_origin(ws, view);
+    RegexError error = { 0 };
+    const ExecStatus status = structural_begin(workspace, &spec, &error);
+    if (status == STATUS_ERR_INVALID) {
+        return search_restore_origin(workspace, view);
     }
-    if (st != STATUS_OK) {
-        return st;
+    if (status != STATUS_OK) {
+        return status;
     }
-    return job_run_first_slice(ws);
+    return job_run_first_slice(workspace);
 }
 
-[[nodiscard]] ExecStatus structural_prompt_confirm(Workspace* ws) {
-    assert(ws != nullptr);
-    job_cancel(ws);
-    View* view = ws_focused_view(ws);
-    bool typed = ws->prompt.text.len > 0;
-    PromptKind kind = ws->prompt.kind;
-    ExecStatus st = search_restore_origin(ws, view);
-    if (st != STATUS_OK) {
-        ex_prompt_close(ws);
-        return st;
+/**
+ * restores the saved origin selections, validates and stores the pattern,
+ * closes the prompt, and starts the confirmed structural selection job.
+ * results that would leave zero selections are discarded.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return success on completion, or an allocation or selection error.
+ */
+[[nodiscard]] ExecStatus structural_prompt_confirm(Workspace* workspace) {
+    assert(workspace != nullptr);
+
+    job_cancel(workspace);
+    View* view = ws_focused_view(workspace);
+    const bool has_typed = workspace->prompt.text.len > 0;
+    const PromptKind kind = workspace->prompt.kind;
+    ExecStatus status = search_restore_origin(workspace, view);
+    if (status != STATUS_OK) {
+        ex_prompt_close(workspace);
+        return status;
     }
-    if (!typed && !ws->last_search.has_pattern) {
-        ex_prompt_close(ws);
-        ws_set_message(ws, "no previous search pattern");
+    if (!has_typed && !workspace->last_search.has_pattern) {
+        ex_prompt_close(workspace);
+        ws_set_message(workspace, "no previous search pattern");
         return STATUS_OK;
     }
-    ByteSlice pattern = typed
-        ? slice_from_parts(ws->prompt.text.data, ws->prompt.text.len)
-        : slice_from_parts(ws->last_search.pattern.data, ws->last_search.pattern.len);
-    StructSpec spec = {
+
+    const ByteSlice pattern =
+        has_typed ? slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len)
+                  : slice_from_parts(
+                        workspace->last_search.pattern.data, workspace->last_search.pattern.len
+                    );
+    const StructSpec spec = {
         .pattern = pattern,
-        .tmpl = slice_empty(),
-        .src = &view->sel,
-        .view = ws->focus,
+        .replacement = slice_empty(),
+        .source = &view->sel,
+        .view = workspace->focus,
         .op = op_for_prompt(kind),
         .purpose = STRUCT_CONFIRM,
         .global = true,
     };
-    RegexError err = { 0 };
-    st = structural_begin(ws, &spec, &err);
-    if (st == STATUS_ERR_INVALID) {
-        ex_prompt_close(ws);
-        search_report_invalid_pattern(ws, err);
+    RegexError error = { 0 };
+    status = structural_begin(workspace, &spec, &error);
+    if (status == STATUS_ERR_INVALID) {
+        ex_prompt_close(workspace);
+        search_report_invalid_pattern(workspace, error);
         return STATUS_OK;
     }
-    if (st != STATUS_OK) {
-        ex_prompt_close(ws);
-        return st;
+    if (status != STATUS_OK) {
+        ex_prompt_close(workspace);
+        return status;
     }
-    st = typed ? search_commit_last_pattern(ws, pattern, last_dir(ws)) : STATUS_OK;
-    ex_prompt_close(ws);
-    if (st != STATUS_OK) {
-        return st;
+
+    status =
+        has_typed ? search_commit_last_pattern(workspace, pattern, last_dir(workspace)) : STATUS_OK;
+    ex_prompt_close(workspace);
+    if (status != STATUS_OK) {
+        return status;
     }
-    return job_run_first_slice(ws);
+    return job_run_first_slice(workspace);
 }
 
+/**
+ * replaces the first match, or every match when global is true, inside each
+ * selection of the focused view using template expansion, committing all edits
+ * in a single undo group once scanning finishes. an empty pattern reuses the
+ * last committed search pattern.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param pattern regular expression pattern bytes, or empty to reuse last search.
+ * @param replacement expansion template applied to each match.
+ * @param global true to replace every match inside each selection.
+ * @return success on job start, invalid status on unusable pattern, or an error.
+ */
 [[nodiscard]] ExecStatus structural_substitute(
-    Workspace* ws,
+    Workspace* workspace,
     ByteSlice pattern,
     ByteSlice replacement,
     bool global
 ) {
-    assert(ws != nullptr);
-    bool typed = pattern.len > 0;
-    if (!typed) {
-        if (!ws->last_search.has_pattern) {
-            ws_set_message(ws, "no previous search pattern");
+    assert(workspace != nullptr);
+
+    const bool has_typed = pattern.len > 0;
+    if (!has_typed) {
+        if (!workspace->last_search.has_pattern) {
+            ws_set_message(workspace, "no previous search pattern");
             return STATUS_ERR_INVALID;
         }
-        pattern = slice_from_parts(ws->last_search.pattern.data, ws->last_search.pattern.len);
+        pattern = slice_from_parts(
+            workspace->last_search.pattern.data, workspace->last_search.pattern.len
+        );
     }
-    View* view = ws_focused_view(ws);
-    StructSpec spec = {
+
+    View* view = ws_focused_view(workspace);
+    const StructSpec spec = {
         .pattern = pattern,
-        .tmpl = replacement,
-        .src = &view->sel,
-        .view = ws->focus,
+        .replacement = replacement,
+        .source = &view->sel,
+        .view = workspace->focus,
         .op = STRUCT_SUBSTITUTE,
         .purpose = STRUCT_CONFIRM,
         .global = global,
     };
-    RegexError err = { 0 };
-    ExecStatus st = structural_begin(ws, &spec, &err);
-    if (st == STATUS_ERR_INVALID) {
-        search_report_invalid_pattern(ws, err);
+    RegexError error = { 0 };
+    ExecStatus status = structural_begin(workspace, &spec, &error);
+    if (status == STATUS_ERR_INVALID) {
+        search_report_invalid_pattern(workspace, error);
         return STATUS_ERR_INVALID;
     }
-    if (st != STATUS_OK) {
-        return st;
+    if (status != STATUS_OK) {
+        return status;
     }
-    if (typed) {
-        st = search_commit_last_pattern(ws, pattern, last_dir(ws));
-        if (st != STATUS_OK) {
-            return st;
+    if (has_typed) {
+        status = search_commit_last_pattern(workspace, pattern, last_dir(workspace));
+        if (status != STATUS_OK) {
+            return status;
         }
     }
-    return job_run_first_slice(ws);
+    return job_run_first_slice(workspace);
 }
