@@ -14,6 +14,7 @@
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/keymap.h"
+#include "editor/lsp_cmd.h"
 #include "editor/picker.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
@@ -913,10 +914,14 @@ static void test_inlay_hint_definition_falls_back_during_edit_group(void) {
     at(&t, 5);
     keys(&t.fx, "i");
     TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
+    ws_set_message(&t.fx.ws, "keep this message");
     TEST_ASSERT(lfeat_navigate(&t.fx.ws, LFEAT_NAV_DEFINITION) == STATUS_OK);
     TEST_ASSERT(head_of(&t) == 5U);
+    TEST_ASSERT(fx_message_is(&t.fx, "keep this message"));
     WAIT_UNTIL(&t, log_count(&t, "textDocument/definition") == 1U);
     TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
+    TEST_ASSERT(lcmd_jump_buffer(&t.fx.ws, ws_focused_view(&t.fx.ws)->buffer, 7U) == STATUS_OK);
+    TEST_ASSERT(fx_message_is(&t.fx, "cannot jump while an edit is open"));
     keys(&t.fx, "<Esc>");
     t_destroy(&t);
 }

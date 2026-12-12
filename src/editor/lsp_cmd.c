@@ -299,6 +299,7 @@ static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
  * @param ws active workspace, must not be null.
  * @param buffer destination buffer.
  * @param pos requested byte position, clamped to the buffer length.
+ * @param notify whether a refused jump should publish its ordinary status message.
  * @param out_jumped receives true only after the destination move completes.
  * @return the usual navigation status; handled no-ops return success.
  */
@@ -306,13 +307,16 @@ static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
     Workspace* ws,
     BufferId buffer,
     uint64_t pos,
+    bool notify,
     bool* out_jumped
 ) {
     assert(ws != nullptr);
     assert(out_jumped != nullptr);
     *out_jumped = false;
     if (ws_focused_buffer(ws)->group_open) {
-        ws_set_message(ws, "cannot jump while an edit is open");
+        if (notify) {
+            ws_set_message(ws, "cannot jump while an edit is open");
+        }
         return STATUS_OK;
     }
     uint64_t total = buffer_total_bytes(&ws_buffer(ws, buffer)->buf);
@@ -337,7 +341,7 @@ static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
  */
 [[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos) {
     bool jumped = false;
-    return lcmd_jump_buffer_result(ws, buffer, pos, &jumped);
+    return lcmd_jump_buffer_result(ws, buffer, pos, true, &jumped);
 }
 
 [[nodiscard]] ExecStatus lcmd_jump_path(Workspace* ws, Arena* frame, ByteSlice path, uint64_t pos) {

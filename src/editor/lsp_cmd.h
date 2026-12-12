@@ -38,12 +38,14 @@
 
 /*
  * jumps for navigation: each records where it left from so ctrl-o returns. lcmd_jump_path opens
- * the file when needed. a jump is refused while an insert group is open.
+ * the file when needed. a jump is refused while an insert group is open. callers may suppress the
+ * status message for speculative navigation.
  */
 [[nodiscard]] ExecStatus lcmd_jump_buffer_result(
     Workspace* ws,
     BufferId buffer,
     uint64_t pos,
+    bool notify,
     bool* out_jumped
 );
 [[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos);
