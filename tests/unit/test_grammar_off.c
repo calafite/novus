@@ -82,6 +82,13 @@ static void test_directives_report_missing_support(void) {
     arena_destroy(&frame);
 }
 
+/**
+ * runs the tree-sitter-disabled behavior test.
+ *
+ * initializes the grammar runtime before the workspace checks.
+ *
+ * returns zero when the test succeeds.
+ */
 int main(void) {
     grammar_runtime_init();
     test_directives_report_missing_support();
