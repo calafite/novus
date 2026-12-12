@@ -90,6 +90,10 @@ static void dump_state(T* t) {
         } \
     } while (0)
 
+/*
+ * reads a file into an initialized buffer. read or allocation failures fail the test rather than
+ * returning incomplete fixture data.
+ */
 static void read_file(const char* path, HeapBuf* out) {
     heap_buf_init(out);
     FILE* f = fopen(path, "rb");
@@ -98,9 +102,14 @@ static void read_file(const char* path, HeapBuf* out) {
     }
     uint8_t chunk[4096];
     size_t n = 0;
-    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+    while (!feof(f) && !ferror(f)) {
+        n = fread(chunk, 1, sizeof(chunk), f);
+        if (n == 0) {
+            break;
+        }
         TEST_ASSERT(heap_buf_append(out, chunk, n) == STATUS_OK);
     }
+    TEST_ASSERT(!ferror(f));
     fclose(f);
 }
 
