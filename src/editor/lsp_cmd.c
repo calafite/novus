@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-26
+ * modified: 2026-12-12
+ */
+
 #include "editor/lsp_cmd.h"
 
 #include "buffer/buffer.h"
@@ -144,8 +150,7 @@ static ExecStatus report_server(const Workspace* ws, uint32_t idx, HeapBuf* out)
         st = put_cstr(out, "\n  root: ");
         st = st == STATUS_OK ? put(out, slice_from_parts(srv->root.data, srv->root.len)) : st;
         st = st == STATUS_OK ? put_cstr(out, "\n  command: ") : st;
-        st = st == STATUS_OK ? put(out, slice_from_parts(srv->command.data, srv->command.len))
-                             : st;
+        st = st == STATUS_OK ? put(out, slice_from_parts(srv->command.data, srv->command.len)) : st;
         st = st == STATUS_OK ? put_cstr(out, "\n  encoding: ") : st;
         st = st == STATUS_OK ? put(out, lsp_encoding_name(srv->enc)) : st;
         st = st == STATUS_OK ? put_cstr(out, "\n  pending requests: ") : st;
@@ -173,8 +178,7 @@ static ExecStatus build_report(const Workspace* ws, HeapBuf* out) {
         st = put_cstr(out, "configured ");
         st = st == STATUS_OK ? put(out, slice_from_parts(cfg->lang, cfg->lang_len)) : st;
         st = st == STATUS_OK ? put_cstr(out, ": ") : st;
-        st = st == STATUS_OK ? put(out, slice_from_parts(cfg->command.data, cfg->command.len))
-                             : st;
+        st = st == STATUS_OK ? put(out, slice_from_parts(cfg->command.data, cfg->command.len)) : st;
         if (st == STATUS_OK && cfg->crashes > 0) {
             st = put_cstr(out, " (crashes: ");
             st = st == STATUS_OK ? put_u64(out, cfg->crashes) : st;
