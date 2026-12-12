@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-18
+ * modified: 2026-12-12
+ */
 #include "buffer/buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -422,6 +427,114 @@ static void test_linewise_paste(void) {
     fx_destroy(&fx);
 }
 
+/*
+ * verifies the ex command toggles a line comment on the selected source line.
+ * the fixture begins with an unconfigured c language and expects its stock prefix.
+ */
+static void test_toggle_comment_adds_prefix(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "alpha");
+    keys(&fx, ":set syntax c<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "// alpha");
+    fx_destroy(&fx);
+}
+
+/*
+ * keeps a blank CRLF line unchanged when toggling its comment state.
+ * the raw fixture verifies that buffer line ranges preserve carriage returns.
+ */
+static void test_toggle_comment_blank_crlf_line(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "alpha\r\n\r\n    \r\nbeta");
+    keys(&fx, ":set syntax c<CR>");
+    FX_SET(&fx, 0, fwd(7, 11));
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "alpha\r\n\r\n    \r\nbeta");
+    fx_destroy(&fx);
+}
+
+/*
+ * excludes a line when the selection ends at its first byte.
+ * the endpoint is the start of the next logical line.
+ */
+static void test_toggle_comment_exclusive_next_line(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "alpha\nbeta\ngamma");
+    keys(&fx, ":set syntax c<CR>");
+    FX_SET(&fx, 0, fwd(0, 6));
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "// alpha\nbeta\ngamma");
+    fx_destroy(&fx);
+}
+
+/*
+ * preserves a bare carriage return as content rather than treating it as a line ending.
+ * only a carriage return immediately before line feed is excluded from comment handling.
+ */
+static void test_toggle_comment_preserves_bare_cr(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "alpha\rbeta");
+    keys(&fx, ":set syntax c<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "// alpha\rbeta");
+    fx_destroy(&fx);
+}
+
+/*
+ * checks overlapping selections, backwards ranges, blank-line skipping, and one-step undo.
+ * the two selections touch the same content line but it is edited only once.
+ */
+static void test_toggle_comment_multiselect_undo(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "alpha\n\n beta\ngamma");
+    keys(&fx, ":set syntax c<CR>");
+    FX_SET(&fx, 0, fwd(0, 13), bwd(12, 7));
+    const uint32_t groups = fx_buf(&fx)->undo.group_count;
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "// alpha\n\n // beta\ngamma");
+    TEST_ASSERT(fx_buf(&fx)->undo.group_count == groups + 1U);
+    keys(&fx, "u");
+    FX_TEXT(&fx, "alpha\n\n beta\ngamma");
+    keys(&fx, "U");
+    FX_TEXT(&fx, "// alpha\n\n // beta\ngamma");
+    fx_destroy(&fx);
+}
+
+/*
+ * checks that custom prefixes override stock syntax and explicit empty prefixes disable it.
+ */
+static void test_toggle_comment_custom_and_disabled_prefix(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "alpha");
+    keys(&fx, ":set syntax c<CR>");
+    LangEntry* entry = nullptr;
+    TEST_ASSERT(langconf_entry(&fx.ws.langconf, slice_from_cstr("c"), &entry) == STATUS_OK);
+    entry->has_comment = true;
+    entry->comment_len = 2;
+    entry->comment[0] = ';';
+    entry->comment[1] = ';';
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, ";; alpha");
+    entry->comment_len = 0;
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, ";; alpha");
+    fx_destroy(&fx);
+}
+
+/*
+ * verifies unsupported formats remain unchanged and report the missing prefix.
+ */
+static void test_toggle_comment_without_prefix(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "{\"key\": true}");
+    keys(&fx, ":set syntax json<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "{\"key\": true}");
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(fx.ws.message, fx.ws.message_len),
+        slice_from_cstr("no line comment prefix for language")
+    ));
+    fx_destroy(&fx);
+}
+
 static void test_change_enters_insert_in_one_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
@@ -795,6 +908,14 @@ int main(void) {
         { "selection_commands", test_selection_commands },
         { "multi_selection_motion", test_multi_selection_motion },
         { "delete_yank_paste", test_delete_yank_paste },
+        { "toggle_comment_adds_prefix", test_toggle_comment_adds_prefix },
+        { "toggle_comment_blank_crlf_line", test_toggle_comment_blank_crlf_line },
+        { "toggle_comment_exclusive_next_line", test_toggle_comment_exclusive_next_line },
+        { "toggle_comment_preserves_bare_cr", test_toggle_comment_preserves_bare_cr },
+        { "toggle_comment_multiselect_undo", test_toggle_comment_multiselect_undo },
+        { "toggle_comment_custom_and_disabled_prefix",
+          test_toggle_comment_custom_and_disabled_prefix },
+        { "toggle_comment_without_prefix", test_toggle_comment_without_prefix },
         { "delete_at_end_and_empty_buffer", test_delete_at_end_and_empty_buffer },
         { "named_registers", test_named_registers },
         { "register_prefix_state_and_errors", test_register_prefix_state_and_errors },

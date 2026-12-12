@@ -60,7 +60,7 @@ The built-in names are also language names for `languages.toml`: an entry named 
 | `filenames` | array of strings | Exact file names, such as `Makefile` or `go.mod`. |
 | `shebangs` | array of strings | Interpreter names matched against a `#!` first line (`python3` matches `#!/usr/bin/env python3`). |
 | `roots` | array of strings | Project root marker files for the language server, see [Roots](#roots). |
-| `comment` | string, 0 to 15 bytes | Comment prefix such as `"//"`. It is accepted and stored but no command uses it yet. |
+| `comment` | string, 0 to 15 bytes | Line-comment prefix such as `"//"`. When omitted, C, Rust, Python and shell use their stock prefix. An explicit empty string disables `:toggle-comment`; JSON and other unsupported formats have no inferred prefix. |
 | `indent` | table | `tab_width` (integer 1 to 32, default 4) and `unit` (a string of 1 to 8 spaces, or one tab `"\t"`). Sets how `Tab`, `>` and `<` indent this language; a tab unit means tab characters. `tab_width` is the display width of a tab. |
 | `auto_pairs` | table | `opener = "closer"` pairs, each a single ASCII graphic character, distinct openers, at most 16. Replaces the default pair list for this language. A quote pair has the same character on both sides. |
 | `grammar` | string | Path to a compiled tree-sitter grammar (`.so`). `~/` is expanded. |

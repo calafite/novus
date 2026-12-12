@@ -199,6 +199,7 @@ novus_core = static_library(
         'src/editor/gitsigns.c',
         'src/editor/jump.c',
         'src/editor/textedit.c',
+        'src/editor/toggle_comment.c',
         'src/editor/comp_types.c',
         'src/editor/comp_paths.c',
         'src/editor/words.c',

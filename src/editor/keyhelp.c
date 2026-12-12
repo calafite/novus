@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 #include "editor/keyhelp.h"
 
@@ -73,6 +73,7 @@ static const ExHelp EX_HELP[] = {
     { "set", "", " <option> [value]", "Set an option" },
     { "sp", "split", " [path]", "Split the window horizontally" },
     { "theme", "", " <preset>", "Switch the theme" },
+    { "toggle-comment", "", "", "Toggle line comments in selected lines" },
     { "tree", "", " [dir]", "Open the file tree" },
     { "tree-focus", "", "", "Focus the file tree" },
     { "tree-refresh", "", "", "Rescan the file tree" },

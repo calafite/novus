@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-12
+ */
 #pragma once
 
 #include "core/mem.h"
@@ -19,7 +24,7 @@ constexpr uint32_t LANGCONF_COMMAND_MAX = 4096;
 constexpr uint32_t LANGCONF_PAIRS_MAX = 16;
 
 /*
- * The indentation a language asks for. unit is the text of one indent level; expandtab says
+ * the indentation a language asks for. unit is the text of one indent level; expandtab says
  * it is made of spaces, and then unit_len is also the width a Tab inserts. set is false when
  * the language does not configure indentation, in which case the global options apply.
  */
@@ -32,8 +37,8 @@ typedef struct {
 } LangIndent;
 
 /*
- * The auto-pairs a language asks for, as ASCII openers with their closers. set is false when
- * the language does not list pairs, in which case the defaults apply. An opener equal to its
+ * the auto-pairs a language asks for, as ASCII openers with their closers. set is false when
+ * the language does not list pairs, in which case the defaults apply. an opener equal to its
  * closer is a quote.
  */
 typedef struct {
@@ -44,7 +49,7 @@ typedef struct {
 } LangPairs;
 
 /*
- * Everything languages.toml says about one language besides detection, grammar and server
+ * everything languages.toml says about one language besides detection, grammar and server
  * wiring, which live in the grammar and language server registries. formatter is the shell
  * command line (already quoted) the formatter runs as, empty when there is none.
  */
@@ -53,6 +58,7 @@ typedef struct {
     uint8_t name_len;
     uint8_t comment_len;
     uint8_t comment[LANGCONF_COMMENT_MAX];
+    bool has_comment;
     LangIndent indent;
     LangPairs pairs;
     bool format_on_save;
@@ -60,7 +66,7 @@ typedef struct {
     HeapBuf formatter;
 } LangEntry;
 
-/* A [language_server.NAME] table: the quoted command line and the config as JSON text. */
+/* a [language_server.NAME] table: the quoted command line and the config as JSON text. */
 typedef struct {
     uint8_t name[LANGCONF_NAME_MAX];
     uint8_t name_len;
@@ -69,7 +75,7 @@ typedef struct {
 } LangServerDef;
 
 /*
- * The state of the language configuration file. errors holds one line per problem, as
+ * the state of the language configuration file. errors holds one line per problem, as
  * "file:line: key.path: message", for :config-errors; languages_path and rc_path are what the
  * last load used, so :config-reload reads the same files.
  */
@@ -87,17 +93,17 @@ typedef struct {
 void langconf_init(LangConf* conf);
 void langconf_destroy(LangConf* conf);
 
-/* Forgets entries, servers and errors, keeping the remembered paths. */
+/* forgets entries, servers and errors, keeping the remembered paths. */
 void langconf_clear(LangConf* conf);
 
 uint32_t langconf_entry_count(const LangConf* conf);
 const LangEntry* langconf_entry_at(const LangConf* conf, uint32_t index);
 
-/* The entry of a language, or null when the file does not mention it. */
+/* the entry of a language, or null when the file does not mention it. */
 const LangEntry* langconf_find(const LangConf* conf, ByteSlice name);
 
 /*
- * Finds or creates the entry; STATUS_ERR_OVERFLOW once LANGCONF_ENTRIES_MAX exist. The pointer
+ * finds or creates the entry; STATUS_ERR_OVERFLOW once LANGCONF_ENTRIES_MAX exist. the pointer
  * is valid until the next call that creates an entry.
  */
 [[nodiscard]] ExecStatus langconf_entry(LangConf* conf, ByteSlice name, LangEntry** out);
@@ -105,10 +111,10 @@ const LangEntry* langconf_find(const LangConf* conf, ByteSlice name);
 uint32_t langconf_server_count(const LangConf* conf);
 const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
 
-/* Replaces or adds the definition; the HeapBufs of def move into the table. */
+/* replaces or adds the definition; the HeapBufs of def move into the table. */
 [[nodiscard]] ExecStatus langconf_server_put(LangConf* conf, LangServerDef* def);
 
-/* Appends "file:line: key: message" (line 0 omits the number). Beyond the cap it only counts. */
+/* appends "file:line: key: message" (line 0 omits the number). beyond the cap it only counts. */
 [[nodiscard]] ExecStatus langconf_add_error(
     LangConf* conf,
     ByteSlice file,
@@ -119,8 +125,8 @@ const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
 
 ByteSlice langconf_errors(const LangConf* conf);
 
-/* Appends a pair; false when it is not two ASCII graphic bytes or the list is full. */
+/* appends a pair; false when it is not two ASCII graphic bytes or the list is full. */
 bool langconf_pairs_add(LangPairs* pairs, uint8_t open, uint8_t close);
 
-/* Builds an indentation from a tab width and a unit of spaces or one tab; false when invalid. */
+/* builds an indentation from a tab width and a unit of spaces or one tab; false when invalid. */
 bool langconf_indent_make(LangIndent* out, uint32_t tab_width, ByteSlice unit);
