@@ -35,6 +35,14 @@ typedef struct {
     bool literal;
 } LspHintTooltip;
 
+typedef struct {
+    uint64_t byte;
+    uint32_t uri_off;
+    uint32_t uri_len;
+    uint32_t line;
+    uint32_t character;
+} LspHintLocation;
+
 /*
  * the inlay hints a server answered for the lines lo_line to hi_line, sorted by byte and kept
  * current through every change until a newer answer replaces them. stale says the text changed
@@ -46,6 +54,8 @@ typedef struct {
     HeapBuf text;
     HeapBuf tooltips;
     HeapBuf tooltip_text;
+    HeapBuf locations;
+    HeapBuf location_uris;
     uint64_t epoch;
     uint64_t due_ns;
     uint32_t lo_line;
@@ -73,6 +83,26 @@ const LspHint* lsp_hints_items(const LspHints* hints);
 
 /* returns the last tooltip at an exact byte anchor, or an empty slice when none exists. */
 ByteSlice lsp_hint_tooltip_at(const LspHints* hints, uint64_t byte, bool* literal);
+
+/* stores bounded file-uri location metadata in label-part display order. */
+[[nodiscard]] ExecStatus lsp_hint_location_push(
+    LspHints* hints,
+    uint64_t byte,
+    ByteSlice uri,
+    uint32_t line,
+    uint32_t character
+);
+/* counts the locations at an exact anchor, returning zero when none are stored. */
+uint64_t lsp_hint_location_count_at(const LspHints* hints, uint64_t byte);
+/* returns the indexed location in display order, or false when the index is out of range. */
+bool lsp_hint_location_at(
+    const LspHints* hints,
+    uint64_t byte,
+    uint64_t index,
+    ByteSlice* uri,
+    uint32_t* line,
+    uint32_t* character
+);
 
 /* sorts by byte (stable) and takes a fresh epoch. */
 void lsp_hints_finish(LspHints* hints, uint64_t* epoch_counter);

@@ -224,7 +224,19 @@ static void label_append(uint8_t* buf, uint32_t* len, ByteSlice text) {
     *len += take;
 }
 
-static uint32_t read_label(yyjson_val* hint, uint8_t* buf) {
+/*
+ * reads the visible label and records valid location metadata in part order.
+ *
+ * editor commands are never interpreted. malformed locations are ignored, and allocation failure
+ * is returned to the response handler.
+ */
+[[nodiscard]] static ExecStatus read_label(
+    yyjson_val* hint,
+    uint64_t byte,
+    LspHints* hints,
+    uint8_t* buf,
+    uint32_t* out_len
+) {
     uint32_t len = 0;
     if (yyjson_get_bool(lsp_json_get(hint, "paddingLeft"))) {
         label_append(buf, &len, slice_from_cstr(" "));
@@ -237,12 +249,24 @@ static uint32_t read_label(yyjson_val* hint, uint8_t* buf) {
         yyjson_val* part = nullptr;
         while ((part = yyjson_arr_iter_next(&iter)) != nullptr) {
             label_append(buf, &len, lsp_json_slice(lsp_json_get(part, "value")));
+            yyjson_val* location = lsp_json_get(part, "location");
+            yyjson_val* uri = lsp_json_get(location, "uri");
+            LfRange range = { 0 };
+            if (yyjson_is_str(uri) && lfeat_read_range(lsp_json_get(location, "range"), &range)) {
+                ExecStatus st = lsp_hint_location_push(
+                    hints, byte, lsp_json_slice(uri), range.start.line, range.start.character
+                );
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
         }
     }
     if (yyjson_get_bool(lsp_json_get(hint, "paddingRight"))) {
         label_append(buf, &len, slice_from_cstr(" "));
     }
-    return len;
+    *out_len = len;
+    return STATUS_OK;
 }
 
 /*
@@ -311,9 +335,14 @@ void lfeat_on_inlay_hints(
             }
             uint64_t byte = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, pos);
             uint8_t label[HINT_LABEL_CAP];
-            uint32_t len = read_label(item, label);
+            uint32_t len = 0;
+            if (read_label(item, byte, &doc->hints, label, &len) != STATUS_OK) {
+                ws_set_message(ws, "out of memory");
+                break;
+            }
             if (len > 0
                 && lsp_hints_push(&doc->hints, byte, slice_from_parts(label, len)) != STATUS_OK) {
+                ws_set_message(ws, "out of memory");
                 break;
             }
             bool literal = false;

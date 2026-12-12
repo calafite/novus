@@ -23,6 +23,8 @@ void lsp_hints_init(LspHints* hints) {
     heap_buf_init(&hints->text);
     heap_buf_init(&hints->tooltips);
     heap_buf_init(&hints->tooltip_text);
+    heap_buf_init(&hints->locations);
+    heap_buf_init(&hints->location_uris);
     hints->stale = true;
 }
 
@@ -33,6 +35,8 @@ void lsp_hints_destroy(LspHints* hints) {
     heap_buf_destroy(&hints->text);
     heap_buf_destroy(&hints->tooltips);
     heap_buf_destroy(&hints->tooltip_text);
+    heap_buf_destroy(&hints->locations);
+    heap_buf_destroy(&hints->location_uris);
 }
 
 /* clears the current response and invalidates its range and tooltip data. */
@@ -42,6 +46,8 @@ void lsp_hints_clear(LspHints* hints) {
     hints->text.len = 0;
     hints->tooltips.len = 0;
     hints->tooltip_text.len = 0;
+    hints->locations.len = 0;
+    hints->location_uris.len = 0;
     hints->due_ns = 0;
     hints->have_range = false;
     hints->stale = true;
@@ -148,6 +154,87 @@ ByteSlice lsp_hint_tooltip_at(const LspHints* hints, uint64_t byte, bool* litera
     return slice_from_parts(hints->tooltip_text.data + found->text_off, found->text_len);
 }
 
+/*
+ * stores one bounded location from a label part.
+ *
+ * locations and their uri bytes share the current hint response lifetime. entries beyond the
+ * tooltip record and byte caps are omitted. failure returns an allocation status without
+ * publishing a partial record.
+ */
+[[nodiscard]] ExecStatus lsp_hint_location_push(
+    LspHints* hints,
+    uint64_t byte,
+    ByteSlice uri,
+    uint32_t line,
+    uint32_t character
+) {
+    assert(hints != nullptr);
+    uint64_t count = hints->locations.len / (uint64_t)sizeof(LspHintLocation);
+    if (count >= LSP_HINT_TOOLTIPS_MAX || uri.len == 0 || uri.len > LSP_HINT_TOOLTIP_TEXT_MAX
+        || hints->location_uris.len > LSP_HINT_TOOLTIP_BYTES_MAX - uri.len) {
+        return STATUS_OK;
+    }
+    LspHintLocation item = {
+        .byte = byte,
+        .uri_off = u32_from_u64(hints->location_uris.len),
+        .uri_len = u32_from_u64(uri.len),
+        .line = line,
+        .character = character,
+    };
+    ExecStatus st = heap_buf_append(&hints->location_uris, uri.ptr, uri.len);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = heap_buf_append(&hints->locations, &item, sizeof(item));
+    if (st != STATUS_OK) {
+        hints->location_uris.len = item.uri_off;
+    }
+    return st;
+}
+
+/* counts locations belonging to one exact source byte. */
+uint64_t lsp_hint_location_count_at(const LspHints* hints, uint64_t byte) {
+    assert(hints != nullptr);
+    const LspHintLocation* items = (const LspHintLocation*)hints->locations.data;
+    uint64_t count = hints->locations.len / (uint64_t)sizeof(LspHintLocation);
+    uint64_t found = 0;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        found += items[i].byte == byte ? 1U : 0U;
+    }
+    return found;
+}
+
+/* returns one location at an exact anchor in original label-part order. */
+bool lsp_hint_location_at(
+    const LspHints* hints,
+    uint64_t byte,
+    uint64_t index,
+    ByteSlice* uri,
+    uint32_t* line,
+    uint32_t* character
+) {
+    assert(hints != nullptr);
+    assert(uri != nullptr);
+    assert(line != nullptr);
+    assert(character != nullptr);
+    const LspHintLocation* items = (const LspHintLocation*)hints->locations.data;
+    uint64_t count = hints->locations.len / (uint64_t)sizeof(LspHintLocation);
+    uint64_t found = 0;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        if (items[i].byte != byte) {
+            continue;
+        }
+        if (found == index) {
+            *uri = slice_from_parts(hints->location_uris.data + items[i].uri_off, items[i].uri_len);
+            *line = items[i].line;
+            *character = items[i].character;
+            return true;
+        }
+        found += 1U;
+    }
+    return false;
+}
+
 void lsp_hints_finish(LspHints* hints, uint64_t* epoch_counter) {
     LspHint* items = hints_mut(hints);
     uint64_t count = lsp_hints_count(hints);
@@ -184,6 +271,8 @@ void lsp_hints_map(LspHints* hints, const ChangeSet* changes, uint64_t* epoch_co
     hints_changed(hints, epoch_counter);
     hints->tooltips.len = 0;
     hints->tooltip_text.len = 0;
+    hints->locations.len = 0;
+    hints->location_uris.len = 0;
 }
 
 void lsp_hints_map_steps(
@@ -205,6 +294,8 @@ void lsp_hints_map_steps(
     hints_changed(hints, epoch_counter);
     hints->tooltips.len = 0;
     hints->tooltip_text.len = 0;
+    hints->locations.len = 0;
+    hints->location_uris.len = 0;
 }
 
 void lsp_symbols_init(LspSymbols* symbols) {

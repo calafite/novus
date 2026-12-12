@@ -860,6 +860,100 @@ static void test_inlay_hints_from_server(void) {
     t_destroy(&t);
 }
 
+/* verifies that a hint label location takes precedence over definition requests. */
+static void test_inlay_hint_definition_exact_anchor(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char uri[400];
+    char hint[1200];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(
+        hint, sizeof(hint),
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":[{\"value\":\": i32\","
+        "\"location\":{\"uri\":\"%s\",\"range\":{\"start\":{\"line\":0,"
+        "\"character\":7},\"end\":{\"line\":0,\"character\":8}}}},"
+        "{\"value\":\" = i32\",\"location\":{\"uri\":\"%s\",\"range\":{\"start\":{"
+        "\"line\":0,\"character\":9},\"end\":{\"line\":0,\"character\":10}}}}]}]",
+        uri, uri
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    keys(&t.fx, "gd");
+    TEST_ASSERT(head_of(&t) == 7U);
+    TEST_ASSERT(log_count(&t, "textDocument/definition") == 0U);
+    keys(&t.fx, "<C-o>");
+    TEST_ASSERT(head_of(&t) == 5U);
+    t_destroy(&t);
+}
+
+/*
+ * confirms ordinary definition navigation runs when an inlay location cannot be used.
+ *
+ * optional editing invalidates the response metadata before navigation. the fake server supplies
+ * a normal definition and the test verifies its jump and request.
+ */
+static void hint_fallback_case(const char* part, bool edit) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char hint[1600];
+    char label_part[900];
+    char uri[400];
+    char definition_uri[400];
+    char definition[800];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(definition_uri, sizeof(definition_uri), "file://%s", t.file);
+    test_fmt(label_part, sizeof(label_part), part, uri);
+    test_fmt(
+        hint, sizeof(hint), "[{\"position\":{\"line\":0,\"character\":5},\"label\":[%s]}]",
+        label_part
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    if (edit) {
+        keys(&t.fx, "ggix<Esc>");
+        at(&t, 6);
+    } else {
+        at(&t, 5);
+    }
+    loc_json(definition, sizeof(definition), definition_uri, 0, 7);
+    resp(&t, "textDocument_definition", definition);
+    keys(&t.fx, "gd");
+    WAIT_UNTIL(&t, head_of(&t) == 7U);
+    TEST_ASSERT(log_count(&t, "textDocument/definition") == 1U);
+    t_destroy(&t);
+}
+
+/* verifies fallback for absent, malformed, non-file and stale locations. */
+static void test_inlay_hint_definition_fallbacks(void) {
+    hint_fallback_case("{\"value\":\"label\"}", false);
+    hint_fallback_case(
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
+        "\"range\":{\"start\":{},\"end\":{}}}}",
+        false
+    );
+    hint_fallback_case(
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":99},"
+        "\"end\":{\"line\":0,\"character\":100}}}}",
+        false
+    );
+    hint_fallback_case(
+        "{\"value\":\"label\",\"location\":{\"uri\":\"https://example.test/a\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}}",
+        false
+    );
+    hint_fallback_case(
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}}",
+        true
+    );
+}
+
 /* verifies markup tooltip rendering without sending a hover request. */
 static void test_inlay_hint_tooltip_exact_anchor(void) {
     T t = { 0 };
@@ -1238,6 +1332,8 @@ static const TestCase CASES[] = {
     { "code_action_and_apply_edit", test_code_action_and_apply_edit },
     { "errors_and_cancel", test_errors_and_cancel },
     { "inlay_hints_from_server", test_inlay_hints_from_server },
+    { "inlay_hint_definition_exact_anchor", test_inlay_hint_definition_exact_anchor },
+    { "inlay_hint_definition_fallbacks", test_inlay_hint_definition_fallbacks },
     { "inlay_hint_tooltip_exact_anchor", test_inlay_hint_tooltip_exact_anchor },
     { "inlay_hint_tooltip_string", test_inlay_hint_tooltip_string },
     { "inlay_hint_tooltip_nonmatch_fallback", test_inlay_hint_tooltip_nonmatch_falls_back },
