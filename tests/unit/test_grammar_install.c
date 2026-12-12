@@ -205,7 +205,8 @@ static void build_test_tarball(
 static void test_catalog_entries(const InstallArgs* args) {
     (void)args;
     static const char* const EXPECTED[] = {
-        "css", "go", "html", "javascript", "lua", "python", "rust", "tsx", "typescript", "yaml",
+        "css",    "go",   "html", "java", "javascript", "lua",
+        "python", "ruby", "rust", "tsx",  "typescript", "yaml",
     };
     uint32_t expected_count = (uint32_t)(sizeof(EXPECTED) / sizeof(EXPECTED[0]));
     TEST_ASSERT(grammar_catalog_count() == expected_count);
@@ -230,6 +231,61 @@ static void test_catalog_entries(const InstallArgs* args) {
         TEST_ASSERT(grammar_catalog_find(slice_from_cstr(spec->name)) == spec);
     }
     TEST_ASSERT(grammar_catalog_find(slice_from_cstr("unknown")) == nullptr);
+
+    const GrammarSpec* java = grammar_catalog_find(slice_from_cstr("java"));
+    TEST_ASSERT(java != nullptr);
+    TEST_ASSERT(strcmp(java->version, "v0.23.5") == 0);
+    TEST_ASSERT(
+        strcmp(
+            java->url, "https://github.com/tree-sitter/tree-sitter-java/archive/"
+                       "94703d5a6bed02b98e438d7cad1136c01a60ba2c.tar.gz"
+        )
+        == 0
+    );
+    TEST_ASSERT(
+        strcmp(java->sha256, "39dea56cc3bb5fb1658f79b195a92b6f08885886bca636adf2dc6243af641c47")
+        == 0
+    );
+    TEST_ASSERT(!java->has_scanner);
+    TEST_ASSERT(java->ext_count == 1U);
+    TEST_ASSERT(strcmp(java->exts[0], "java") == 0);
+    TEST_ASSERT(java->shebang_count == 0U);
+    TEST_ASSERT(grammar_catalog_match(slice_from_cstr("Main.java"), slice_empty()) == java);
+
+    const GrammarSpec* ruby = grammar_catalog_find(slice_from_cstr("ruby"));
+    TEST_ASSERT(ruby != nullptr);
+    TEST_ASSERT(strcmp(ruby->version, "v0.23.1") == 0);
+    TEST_ASSERT(
+        strcmp(
+            ruby->url, "https://github.com/tree-sitter/tree-sitter-ruby/archive/"
+                       "71bd32fb7607035768799732addba884a37a6210.tar.gz"
+        )
+        == 0
+    );
+    TEST_ASSERT(
+        strcmp(ruby->sha256, "e520d4cda2805db82b5a44ec84ba048e30d91770851b4a173490e0d45e4cb555")
+        == 0
+    );
+    TEST_ASSERT(ruby->has_scanner);
+    TEST_ASSERT(ruby->ext_count == 1U);
+    TEST_ASSERT(strcmp(ruby->exts[0], "rb") == 0);
+    TEST_ASSERT(ruby->shebang_count == 1U);
+    TEST_ASSERT(strcmp(ruby->shebangs[0], "ruby") == 0);
+    TEST_ASSERT(grammar_catalog_match(slice_from_cstr("script.rb"), slice_empty()) == ruby);
+    TEST_ASSERT(
+        grammar_catalog_match(
+            slice_from_cstr("script"), slice_from_cstr("#!/usr/bin/env ruby --disable-gems")
+        )
+        == ruby
+    );
+    TEST_ASSERT(
+        grammar_catalog_match(slice_from_cstr("Main.java"), slice_from_cstr("#!/usr/bin/env ruby"))
+        == java
+    );
+    TEST_ASSERT(
+        grammar_catalog_match(slice_from_cstr("script.txt"), slice_from_cstr("#!/usr/bin/env perl"))
+        == nullptr
+    );
 }
 
 /**
@@ -307,7 +363,7 @@ static void test_command_and_completion(const InstallArgs* args) {
 
     keys(&fx, ":grammar-i<Tab>");
     TEST_ASSERT(prompt_is(&fx, "grammar-install"));
-    keys(&fx, " r<Tab>");
+    keys(&fx, " rust<Tab>");
     TEST_ASSERT(prompt_is(&fx, "grammar-install rust"));
     keys(&fx, "<Esc>:grammar-install t<Tab>");
     TEST_ASSERT(prompt_is(&fx, "grammar-install tsx"));

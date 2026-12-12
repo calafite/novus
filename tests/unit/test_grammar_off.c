@@ -72,7 +72,8 @@ static void test_directives_report_missing_support(void) {
     TEST_ASSERT(message_is(&ws, "usage: :languages"));
     TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install")) == STATUS_OK);
     TEST_ASSERT(message_is(
-        &ws, "known grammars: css, go, html, javascript, lua, python, rust, tsx, typescript, yaml"
+        &ws, "known grammars: css, go, html, java, javascript, lua, python, ruby, rust, tsx, "
+             "typescript, yaml"
     ));
     TEST_ASSERT(
         ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install rust")) == STATUS_ERR_INVALID
