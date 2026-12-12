@@ -228,8 +228,9 @@ static bool key_listed(const KeySet* keys, const char* name) {
  * the suggestions in step.
  */
 static bool is(const Load* load, const TomlNode* node, const KeySet* keys, const char* key) {
-    assert(key_listed(keys, key));
-    return slice_eq(key_of(load, node), cstr(key));
+    bool listed = key_listed(keys, key);
+    assert(listed);
+    return listed && slice_eq(key_of(load, node), cstr(key));
 }
 
 static ExecStatus expect(Scope* sc, const TomlNode* node, const char* what) {
