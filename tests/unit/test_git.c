@@ -504,6 +504,7 @@ static void test_service_baseline_comparisons(void) {
         &temp, command, sizeof(command), "printf 'one\\nTWO\\nthree\\nfour\\nfive\\n' > f.txt"
     );
     keys(&editor, ":set git_sign_baseline head<CR>");
+    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_HEAD);
     settle(&editor);
     GitHunkList hunks = gsign_slot_list(&fx_slot(&editor)->signs);
     TEST_ASSERT(hunks.count == 1);
