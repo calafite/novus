@@ -8,6 +8,16 @@ Language support is data, not code. Novus ships small built-in lexers for fiftee
 
 Contents: [Built-in languages](#built-in-languages) | [Schema](#schema) | [Limits](#limits) | [Detection](#how-a-file-gets-its-language) | [Language servers](#language-servers) | [Formatting](#formatting) | [Tree-sitter grammars](#tree-sitter-grammars) | [Examples](#examples) | [Pitfalls](#pitfalls) | [Command form](#the-same-thing-as-commands)
 
+## First-run language discovery
+
+Run `:languages` to open a read-only report of every selectable built-in lexer and every grammar
+in the built-in Tree-sitter catalog. Entries available in both places appear once and identify
+the built-in lexer as a fallback. Catalog entries point to `:grammar-install <name>`. When
+Tree-sitter support was disabled at build time, the report still lists all built-in lexers and
+catalog entries and says the optional support is disabled. The report reads built-in metadata
+only: it does not inspect installed grammar files, load shared libraries, download sources, or
+write configuration.
+
 ## Built-in languages
 
 These highlight without any configuration, using small incremental lexers. The first six have a dedicated lexer; the rest share one table-driven generic lexer that covers keywords, builtins and constants, comments (including nested and multi-line ones), strings (including triple-quoted, raw and multi-line ones), numbers, and decorators or attributes:
