@@ -47,7 +47,7 @@ Start with `:lsp-info` whenever something does not work.
 | Rename | `Space r` | Prompt `rename:` with the current name. `rename: nothing to rename here`. |
 | Code actions | `Space a` | Picker. `no code actions`. Actions that need a second round-trip are refused: `code action needs resolving, which is not supported`. |
 | Format | `Space =` or `:fmt` | Leave Insert mode first (`leave insert mode before formatting`). `nothing to format`. Overlapping edits are rejected. |
-| Inlay hints | shown inline, dimmed | `set noinlay_hints` turns them off. |
+| Inlay hints | shown inline, italic | Type and parameter labels use the theme's `type` and `variable` foregrounds; an unset semantic color falls back to `inlay_hint_fg`. The `inlay_hint_bg` background and italic styling still apply. Other or missing kinds keep `inlay_hint_fg`. `set noinlay_hints` turns them off. The displayed label is informational; `Space k` on the exact hint anchor shows a server-provided tooltip when present. Hint actions are not executed. At an exact hint anchor, normal `gd` follows the first usable label-part location in display order; otherwise it requests ordinary definition. |
 | Semantic tokens | token highlighting | `set nosemantic_tokens` turns them off. |
 | Breadcrumb | status line | Symbol chain at the cursor from `documentSymbol`. |
 
@@ -57,12 +57,12 @@ Edits from a server (rename, code actions, formatting) apply as one undo step.
 
 Hover text is rendered from the server's markdown instead of being flattened to plain text. The popup shows:
 
-- fenced code blocks (the language tag is not used for highlighting), drawn in the accent colour and broken hard at the popup width;
+- fenced code blocks in languages recognized by Novus's built-in lexers, with token colors from the active theme, broken hard at the popup width;
 - `inline code` in the accent colour, `**bold**` and `*italic*`;
 - `#` headings in bold and underlined;
 - `-`, `*` and `+` bullet lists (shown as `•`) and numbered lists, with wrapped lines aligned under the text.
 
-Prose is wrapped at 78 columns. Other markdown (links, tables, block quotes, HTML) is shown as written, and unbalanced markers stay literal. Legacy `MarkedString` entries and `plaintext` content are accepted too; plain text is not interpreted. Wrapping keeps grapheme clusters whole and counts wide characters as two columns. Fences follow CommonMark: a backtick fence cannot have a backtick in its info string, and a closing fence may have up to three spaces of indent and trailing blanks. Tabs are shown as spaces. Output is capped at 400 lines and 16 KiB, separators included; when anything is cut the hover ends with a `[truncated]` line. The popup still scrolls 12 rows at a time. Completion and signature documentation are not formatted yet.
+Prose is wrapped at 78 columns. Untagged fences, `plaintext`, and unrecognized language tags keep the existing code accent color. Inline code and inlay labels are not syntax-tokenized. Other markdown (links, tables, block quotes, HTML) is shown as written, and unbalanced markers stay literal. Legacy `MarkedString` entries and `plaintext` content are accepted too; plain text is not interpreted. Wrapping keeps grapheme clusters whole and counts wide characters as two columns. Fences follow CommonMark: a backtick fence cannot have a backtick in its info string, and a closing fence may have up to three spaces of indent and trailing blanks. Tabs are shown as spaces. Code syntax follows the bounded source line, so tab expansion does not skip lexing or strand multiline state; text past the source line limit remains unhighlighted. Output is capped at 400 lines and 16 KiB, separators included; when anything is cut the hover ends with a `[truncated]` line. The popup still scrolls 12 rows at a time. Completion and signature documentation are not formatted yet.
 
 ## Diagnostics display
 

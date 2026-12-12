@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 #include "editor/editor.h"
 
@@ -170,6 +170,8 @@ typedef enum : uint8_t {
         env.virt_epoch = hints->epoch;
         env.virt_fg = theme->inlay_hint_fg;
         env.virt_bg = theme->inlay_hint_bg;
+        env.virt_type_fg = theme->syn_type;
+        env.virt_parameter_fg = theme->syn_variable;
         env.virt_attrs = CELL_ATTR_ITALIC;
         env.virt_cursor_before = ed->ws->mode == MODE_INSERT;
     }
