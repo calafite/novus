@@ -10,7 +10,6 @@ import re
 import subprocess
 import sys
 
-
 HEADER = re.compile(
     rb"\A/\*\n"
     rb" \* author: ([^\r\n]+)\n"
@@ -28,9 +27,7 @@ class CheckError(Exception):
 
 def run_git(arguments, *, check=True):
     """Run git without a shell and report failures instead of accepting empty output."""
-    result = subprocess.run(
-        ["git", *arguments], check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
+    result = subprocess.run(["git", *arguments], check=False, capture_output=True)
     if check and result.returncode:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
         raise CheckError(detail or "git command failed")
@@ -39,7 +36,10 @@ def run_git(arguments, *, check=True):
 
 def resolve_commit(revision):
     """Resolve one full commit identifier, rejecting unknown and non-commit revisions."""
-    result = run_git(["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"], check=False)
+    result = run_git(
+        ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
+        check=False,
+    )
     if result.returncode:
         raise CheckError(f"invalid git revision: {revision}")
     return result.stdout.strip().decode("ascii")
@@ -52,7 +52,11 @@ def generated_paths(root):
         lines = config.read_text(encoding="utf-8").splitlines()
     except OSError as error:
         raise CheckError(f"cannot read .clang-format-ignore: {error}") from error
-    return {line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")}
+    return {
+        line.strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
+    }
 
 
 def source_path(path):
@@ -64,14 +68,28 @@ def changed_sources(base, head, excluded):
     """Return extant changed C and header paths, excluding deletions and generated files."""
     pathspecs = ["src/*.c", "src/*.h", "tests/*.c", "tests/*.h"]
     result = run_git(
-        ["diff", "--name-only", "-z", "--diff-filter=ACMR", base, head, "--", *pathspecs],
+        [
+            "diff",
+            "--name-only",
+            "-z",
+            "--diff-filter=ACMR",
+            base,
+            head,
+            "--",
+            *pathspecs,
+        ],
         check=False,
     )
     if result.returncode:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
         raise CheckError(f"git diff failed: {detail or 'unknown error'}")
-    candidates = [pathlib.PurePosixPath(value.decode("utf-8", errors="surrogateescape")).as_posix()
-                  for value in result.stdout.split(b"\0") if value]
+    candidates = [
+        pathlib.PurePosixPath(
+            value.decode("utf-8", errors="surrogateescape")
+        ).as_posix()
+        for value in result.stdout.split(b"\0")
+        if value
+    ]
     selected = []
     for path in candidates:
         if path.startswith("/") or ".." in pathlib.PurePosixPath(path).parts:
@@ -79,9 +97,14 @@ def changed_sources(base, head, excluded):
         if not source_path(path) or path in excluded:
             continue
         try:
-            exists = run_git(["cat-file", "-e", f"{head}:{path}"], check=False).returncode == 0
+            exists = (
+                run_git(["cat-file", "-e", f"{head}:{path}"], check=False).returncode
+                == 0
+            )
         except OSError as error:
-            raise CheckError(f"cannot inspect changed path {path!r}: {error}") from error
+            raise CheckError(
+                f"cannot inspect changed path {path!r}: {error}"
+            ) from error
         if exists:
             selected.append(path)
     return sorted(set(selected))
@@ -122,7 +145,9 @@ def main(arguments):
         print("usage: check_source_headers.py BASE_COMMIT HEAD_COMMIT", file=sys.stderr)
         return 2
     try:
-        root = pathlib.Path(run_git(["rev-parse", "--show-toplevel"]).stdout.decode().strip())
+        root = pathlib.Path(
+            run_git(["rev-parse", "--show-toplevel"]).stdout.decode().strip()
+        )
         base = resolve_commit(arguments[0])
         head = resolve_commit(arguments[1])
         excluded = generated_paths(root)

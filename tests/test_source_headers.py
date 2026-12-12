@@ -10,7 +10,6 @@ import subprocess
 import tempfile
 import unittest
 
-
 TOOL = pathlib.Path(__file__).parents[1] / "tools" / "check_source_headers.py"
 EXCLUDES = "src/generated.c\ntests/generated.h\n"
 
@@ -109,7 +108,10 @@ class SourceHeaderCheckTest(unittest.TestCase):
         self.commit("baseline fixtures")
         before = self.git("rev-parse", "HEAD")
         (self.root / "src" / "remove.c").unlink()
-        self.add_file("src/changed.c", "/*\n * author: A\n * created: 2024-01-01\n * modified: 2024-01-01\n */\n")
+        self.add_file(
+            "src/changed.c",
+            "/*\n * author: A\n * created: 2024-01-01\n * modified: 2024-01-01\n */\n",
+        )
         result = self.check(before, self.commit("mixed files"))
         self.assertEqual(result.returncode, 0, result.stderr)
 
