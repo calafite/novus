@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - clang-format configuration with gradual, changed-files-only adoption tooling and CI check.
 - clang-tidy configuration with a changed-files CI job, and a `commit-msg` hook enforcing
   Conventional Commits.
+- Changed-source C and header files are checked in CI for valid metadata headers and dates.
 
 #### Recent additions
 
