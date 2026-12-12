@@ -102,6 +102,17 @@ tools/format.sh --check                      # report unformatted tracked source
 CI checks only the sources a change touches, so new and edited files must be formatted, while
 untouched files stay as they are until a later change reaches them.
 
+**Source headers**
+
+CI validates headers only for added, copied, modified, or renamed `.c` and `.h` files under
+`src/` and `tests/`. Deleted and untouched files are not checked. A header must start at byte zero
+and contain non-empty `author`, `created`, and `modified` fields in the established block-comment
+format. Both dates must be real `YYYY-MM-DD` calendar dates, and `modified` cannot precede
+`created`. CI does not require today's date or a single author across existing files. Generated
+files listed in `.clang-format-ignore` are excluded from this check as well as formatting. The
+check uses the same changed-file scope as the formatting job; to reproduce a run locally, use
+`python3 tools/check_source_headers.py <base-commit> <head-commit>`.
+
 **Data and memory**
 
 - Define structs openly in headers. Pass small value types by value and stateful subsystems as
