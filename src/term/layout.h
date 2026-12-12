@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-22
+ * modified: 2026-12-12
+ */
+
 #pragma once
 
 #include "buffer/buffer.h"
@@ -38,6 +44,12 @@ typedef struct {
     uint64_t visual_col;
 } LayoutCheckpoint;
 
+typedef enum : uint8_t {
+    LAYOUT_VIRT_STYLE_DEFAULT = 0,
+    LAYOUT_VIRT_STYLE_TYPE,
+    LAYOUT_VIRT_STYLE_PARAMETER,
+} LayoutVirtualStyle;
+
 typedef struct {
     HeapBuf checkpoints;
     uint64_t key_cols;
@@ -51,7 +63,7 @@ typedef struct {
 } LayoutCache;
 
 /*
- * Virtual text: text shown in the layout that is not in the buffer. It sits before the buffer
+ * virtual text: text shown in the layout that is not in the buffer. it sits before the buffer
  * byte it names (a byte past the line's last grapheme sits before the line break), takes layout
  * columns, wraps with the line and is never part of a selection or a byte offset. text points at
  * the bytes of every item back to back. Items are sorted by byte; epoch changes whenever the set
@@ -61,10 +73,11 @@ typedef struct {
     uint64_t byte;
     uint32_t text_off;
     uint32_t text_len;
+    LayoutVirtualStyle style;
 } LayoutVirtual;
 
 /*
- * The colors of the environment, plus the extras a view can switch on. cursorline_bg, when not
+ * the colors of the environment, plus the extras a view can switch on. cursorline_bg, when not
  * default, fills the text area of the row holding the cursor. guide_width, when not zero, draws
  * a guide glyph in every blank cell of a line's leading whitespace whose column is a multiple of
  * it and lies inside that whitespace, never over a cell a span gave a background. The virtual
@@ -93,6 +106,8 @@ typedef struct {
     CellColor virt_fg;
     CellColor virt_bg;
     uint8_t virt_attrs;
+    CellColor virt_type_fg;
+    CellColor virt_parameter_fg;
     bool virt_cursor_before;
 } LayoutEnv;
 
@@ -117,7 +132,7 @@ typedef struct {
 } LayoutSpan;
 
 /*
- * A gutter mark: the glyph is drawn in the separator column of the line that contains byte, in
+ * a gutter mark: the glyph is drawn in the separator column of the line that contains byte, in
  * fg. Of several marks on one line the lowest rank wins. Marks must be sorted by byte.
  */
 typedef struct {
@@ -152,7 +167,7 @@ uint64_t layout_visual_to_byte(
 );
 
 /*
- * Resolves a screen cell of a view drawn with layout_render_buffer_view* to a byte offset, by
+ * resolves a screen cell of a view drawn with layout_render_buffer_view* to a byte offset, by
  * walking the rows from anchor exactly as the renderer does. rect is the rectangle the view was
  * drawn into (gutter included) and the cell must lie inside it. A cell in the gutter or past the
  * end of a line resolves to the line's start or its line break; a hint cell resolves to the byte
@@ -183,7 +198,7 @@ uint64_t layout_visual_to_byte(
 );
 
 /*
- * Same as layout_render_buffer_view, additionally styling cells. spans must be sorted by start
+ * same as layout_render_buffer_view, additionally styling cells. spans must be sorted by start
  * and must not overlap. A cell is styled when its source byte lies in [start, end); the
  * terminator cell of a line (the blank cell after its last glyph) is styled when its byte lies
  * in the span or when the span is empty and starts there. Non-default colors and attrs replace
@@ -200,7 +215,7 @@ uint64_t layout_visual_to_byte(
     RenderCursor* out_cursor
 );
 
-/* Same as layout_render_buffer_view_styled, additionally drawing gutter marks. */
+/* same as layout_render_buffer_view_styled, additionally drawing gutter marks. */
 [[nodiscard]] ExecStatus layout_render_buffer_view_marked(
     const LayoutEnv* env,
     CellGrid* grid,

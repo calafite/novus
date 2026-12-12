@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-10
+ */
 #pragma once
 
 #include "core/mem.h"
@@ -8,10 +13,9 @@
 
 #include <stdint.h>
 
-/*
- * A batch of replacements of one buffer, every range in coordinates of the text before any of
- * them applies, which is what a language server sends. tag is the caller's label for an edit
- * and survives sorting; 0 means none.
+/**
+ * single replacement within a batch of non-overlapping edits targeting the
+ * original buffer coordinates before any edit applies.
  */
 typedef struct {
     uint64_t start;
@@ -22,18 +26,73 @@ typedef struct {
     uint32_t tag;
 } TextEdit;
 
+/**
+ * staged collection of text edits pairing edit metadata with a contiguous
+ * replacement text blob.
+ */
 typedef struct {
     HeapBuf edits;
     HeapBuf text;
 } TextEditList;
 
+/**
+ * initializes an empty text edit list.
+ *
+ * @param list edit list to initialize, must not be null.
+ */
 void tedit_init(TextEditList* list);
-void tedit_destroy(TextEditList* list);
-void tedit_clear(TextEditList* list);
-uint64_t tedit_count(const TextEditList* list);
-const TextEdit* tedit_items(const TextEditList* list);
-ByteSlice tedit_text(const TextEditList* list, const TextEdit* edit);
 
+/**
+ * releases all heap buffers owned by a text edit list.
+ *
+ * @param list edit list to destroy, must not be null.
+ */
+void tedit_destroy(TextEditList* list);
+
+/**
+ * resets a text edit list to empty while retaining allocated buffer capacity.
+ *
+ * @param list edit list to clear, must not be null.
+ */
+void tedit_clear(TextEditList* list);
+
+/**
+ * returns the number of edits currently stored in a text edit list.
+ *
+ * @param list edit list to inspect, must not be null.
+ * @return number of staged text edits.
+ */
+[[nodiscard]] uint64_t tedit_count(const TextEditList* list);
+
+/**
+ * returns a read-only pointer to the contiguous array of staged text edits.
+ *
+ * @param list edit list to inspect, must not be null.
+ * @return pointer to staged edit entries, or null when empty.
+ */
+[[nodiscard]] const TextEdit* tedit_items(const TextEditList* list);
+
+/**
+ * returns the replacement text slice associated with an edit in the list.
+ *
+ * @param list edit list owning the text payload, must not be null.
+ * @param edit edit descriptor belonging to the list, must not be null.
+ * @return byte slice pointing into the list text storage.
+ */
+[[nodiscard]] ByteSlice tedit_text(const TextEditList* list, const TextEdit* edit);
+
+/**
+ * appends a replacement edit covering a byte range in pre-edit coordinates,
+ * preserving insertion order and caller tag across sorting.
+ *
+ * @param list destination edit list, must not be null.
+ * @param start inclusive start byte offset of the replaced range.
+ * @param end exclusive end byte offset of the replaced range.
+ * @param text replacement bytes; pointer must be valid when non-empty.
+ * @param tag caller-defined label preserved across sorting, or zero for none.
+ * @return success on append, overflow if edit capacity is exceeded, or an
+ * out-of-memory error.
+ */
 [[nodiscard]] ExecStatus tedit_push(
     TextEditList* list,
     uint64_t start,
@@ -42,25 +101,44 @@ ByteSlice tedit_text(const TextEditList* list, const TextEdit* edit);
     uint32_t tag
 );
 
-/*
- * Orders the edits (equal starts keep their insertion order) and checks them against a buffer
- * of total bytes: STATUS_ERR_INVALID for a range past the end, an inverted range or two edits
- * that overlap. Touching edits where either is an insertion merge into one when merge_touching
- * is set, which keeps the sweep's selections apart; otherwise they stay as they are.
+/**
+ * sorts staged edits in buffer order while preserving insertion order for
+ * equal starts, validates all ranges against the buffer byte length, and
+ * optionally merges adjacent edits when either is a pure insertion.
+ *
+ * @param list edit list to sort and validate, must not be null.
+ * @param total total byte length of the target buffer.
+ * @param merge_touching true to merge touching insertion edits for sweep safety.
+ * @return success when valid, or an invalid-range or out-of-memory error.
  */
 [[nodiscard]] ExecStatus tedit_prepare(TextEditList* list, uint64_t total, bool merge_touching);
 
-/* Builds the sweep inputs for a prepared list: one selection and one text per edit. */
+/**
+ * converts a prepared edit list into a normalized selection set and matching
+ * array of replacement slices suitable for a sweep edit.
+ *
+ * @param list prepared edit list to convert, must not be null.
+ * @param out_set destination selection set, must not be null.
+ * @param out_texts destination byte buffer receiving replacement slices, must
+ * not be null.
+ * @return success on conversion, invalid if edits collapse during
+ * normalization, or an out-of-memory error.
+ */
 [[nodiscard]] ExecStatus tedit_to_set(
     const TextEditList* list,
     SelectionSet* out_set,
     HeapBuf* out_texts
 );
 
-/*
- * Applies a list to a buffer as one undo group with the sweep every selection edit uses and
- * remaps every view of it. The buffer's group must not be open. The group's selection blobs
- * are the focused view's when it shows the buffer, else the edited ranges. STATUS_ERR_INVALID
- * (nothing changed) when the list does not fit the buffer.
+/**
+ * prepares and applies a text edit list to a buffer as a single undo group,
+ * remapping all views of the buffer. leaves the buffer unchanged if any edit
+ * range is invalid. the buffer must not already have an open edit group.
+ *
+ * @param ws workspace owning the target buffer, must not be null.
+ * @param buffer target buffer identifier.
+ * @param list staged edit list sorted and applied in place, must not be null.
+ * @return success on commit or empty list, invalid if ranges fail validation,
+ * or a sweep or out-of-memory error.
  */
 [[nodiscard]] ExecStatus tedit_apply(Workspace* ws, BufferId buffer, TextEditList* list);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #pragma once
@@ -63,6 +63,7 @@ typedef struct {
     uint8_t name_len;
     uint8_t comment_len;
     uint8_t comment[LANGCONF_COMMENT_MAX];
+    bool has_comment;
     LangIndent indent;
     LangPairs pairs;
     bool format_on_save;

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-04
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #include "editor/ex.h"
@@ -27,6 +27,7 @@
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/theme.h"
+#include "editor/toggle_comment.h"
 #include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/feature.h"
@@ -76,6 +77,7 @@ static const char* const COMMAND_NAMES[] = {
     "highlights",
     "insert-output",
     "language",
+    "languages",
     "ls",
     "lsp",
     "lsp-info",
@@ -97,6 +99,7 @@ static const char* const COMMAND_NAMES[] = {
     "split",
     "substitute",
     "theme",
+    "toggle-comment",
     "tree",
     "tree-focus",
     "tree-refresh",
@@ -128,6 +131,8 @@ static const char* const SET_OPTIONS[] = {
     "expandtab",
     "fileformat",
     "filter_jobs",
+    "git_sign_baseline",
+    "git_signs",
     "icons",
     "indent_guides",
     "inlay_hints",
@@ -138,6 +143,7 @@ static const char* const SET_OPTIONS[] = {
     "noclock",
     "nocursorline",
     "noexpandtab",
+    "nogit_signs",
     "noicons",
     "noindent_guides",
     "noinlay_hints",
@@ -180,6 +186,7 @@ typedef enum : uint8_t {
     UIOPT_AUTO_COMPLETION,
     UIOPT_MOUSE,
     UIOPT_WHICH_KEY,
+    UIOPT_GIT_SIGNS,
 } UiBoolOption;
 
 typedef struct {
@@ -201,6 +208,7 @@ static const UiBoolEntry UI_BOOL_OPTIONS[] = {
     { "auto_completion", "noauto_completion", UIOPT_AUTO_COMPLETION },
     { "mouse", "nomouse", UIOPT_MOUSE },
     { "which_key", "nowhich_key", UIOPT_WHICH_KEY },
+    { "git_signs", "nogit_signs", UIOPT_GIT_SIGNS },
 };
 
 static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
@@ -229,6 +237,8 @@ static bool* ui_bool_option(WsOptions* options, UiBoolOption id) {
         return &options->ui.mouse;
     case UIOPT_WHICH_KEY:
         return &options->ui.which_key;
+    case UIOPT_GIT_SIGNS:
+        return &options->ui.git_signs;
     }
     return &options->ui.icons;
 }
@@ -578,6 +588,10 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
     return st;
 }
 
+/*
+ * applies one option from the command line. values are validated before updating workspace
+ * state, and invalid names or values leave the prior setting unchanged.
+ */
 static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) {
     if (argc < 1U || argc > 2U) {
         ws_set_error(ws, "usage: :set <option> [value]");
@@ -658,6 +672,22 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
         return exec_set_bool(
             ws, val, false, false, &ws->options.layout.relative_line_numbers, true, false
         );
+    }
+    if (slice_eq(opt, slice_from_cstr("git_sign_baseline"))) {
+        if (!has_val) {
+            ws_set_error(ws, "git_sign_baseline requires index or head");
+            return STATUS_ERR_INVALID;
+        }
+        if (slice_eq(val, slice_from_cstr("index"))) {
+            ws->options.ui.git_sign_baseline = GIT_SIGN_BASELINE_INDEX;
+            return STATUS_OK;
+        }
+        if (slice_eq(val, slice_from_cstr("head"))) {
+            ws->options.ui.git_sign_baseline = GIT_SIGN_BASELINE_HEAD;
+            return STATUS_OK;
+        }
+        ws_set_error(ws, "git_sign_baseline must be index or head");
+        return STATUS_ERR_INVALID;
     }
     if (slice_eq(opt, slice_from_cstr("width_mode"))) {
         if (!has_val) {
@@ -935,6 +965,13 @@ static ExecStatus exec_messages(Workspace* ws) {
     return st;
 }
 
+/*
+ * purpose: execute one parsed ex command in the active workspace.
+ * invariants: command arguments remain borrowed from the command frame.
+ * algorithm: match the command name to a handler, validate usage, and return its status.
+ * params: ws and scratch own command state; cmd, bang, args, and argc describe the parsed input.
+ * returns: the selected handler status or a recoverable invalid-command status.
+ */
 static ExecStatus dispatch_command(
     Workspace* ws,
     Arena* scratch,
@@ -1001,6 +1038,14 @@ static ExecStatus dispatch_command(
         return gcmd_language(ws, args, argc);
     }
 
+    if (slice_eq(cmd, slice_from_cstr("languages"))) {
+        if (bang || argc != 0U) {
+            ws_set_error(ws, "usage: :languages");
+            return STATUS_ERR_INVALID;
+        }
+        return gcmd_languages(ws);
+    }
+
     if (slice_eq(cmd, slice_from_cstr("grammar"))) {
         return gcmd_grammar(ws, scratch, args, argc);
     }
@@ -1031,6 +1076,14 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("lsp-stop"))) {
         return lcmd_stop(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("toggle-comment"))) {
+        if (bang || argc != 0U) {
+            ws_set_error(ws, "usage: :toggle-comment");
+            return STATUS_ERR_INVALID;
+        }
+        return toggle_comment(ws);
     }
 
     if (slice_eq(cmd, slice_from_cstr("format")) || slice_eq(cmd, slice_from_cstr("fmt"))) {

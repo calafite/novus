@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-16
+ * modified: 2026-12-10
+ */
 #include "buffer/buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -61,8 +66,10 @@ static void test_state_table_growth_and_limits(void) {
         int32_t len = snprintf(text, sizeof(text), "record-%u", i);
         TEST_ASSERT(len > 0);
         TEST_ASSERT(
-            state_table_intern(&table, slice_from_parts((const uint8_t*)text, (uint64_t)len),
-                               &first[i]) == STATUS_OK
+            state_table_intern(
+                &table, slice_from_parts((const uint8_t*)text, (uint64_t)len), &first[i]
+            )
+            == STATUS_OK
         );
     }
     TEST_ASSERT(state_table_count(&table) == 2000);
@@ -71,12 +78,15 @@ static void test_state_table_growth_and_limits(void) {
         int32_t len = snprintf(text, sizeof(text), "record-%u", i);
         LineState again = LINE_STATE_DEFAULT;
         TEST_ASSERT(
-            state_table_intern(&table, slice_from_parts((const uint8_t*)text, (uint64_t)len),
-                               &again) == STATUS_OK
+            state_table_intern(
+                &table, slice_from_parts((const uint8_t*)text, (uint64_t)len), &again
+            )
+            == STATUS_OK
         );
         TEST_ASSERT(line_state_eq(again, first[i]));
-        TEST_ASSERT(slice_eq(state_table_get(&table, again),
-                             slice_from_parts((const uint8_t*)text, (uint64_t)len)));
+        TEST_ASSERT(slice_eq(
+            state_table_get(&table, again), slice_from_parts((const uint8_t*)text, (uint64_t)len)
+        ));
     }
     uint8_t too_long[STATE_RECORD_MAX + 1U];
     core_memset(too_long, 'q', sizeof(too_long));
@@ -103,7 +113,8 @@ static void test_lexer_detection_and_names(void) {
     TEST_ASSERT(lexer_detect(slice_from_cstr("x.hpp"), slice_empty()) == LEXER_C);
     TEST_ASSERT(lexer_detect(slice_from_cstr("x.hh"), slice_empty()) == LEXER_C);
     TEST_ASSERT(lexer_detect(slice_from_cstr("x.txt"), slice_empty()) == LEXER_PLAIN);
-    TEST_ASSERT(lexer_detect(slice_from_cstr("Makefile"), slice_empty()) == LEXER_PLAIN);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("Makefile"), slice_empty()) == LEXER_MAKEFILE);
+    TEST_ASSERT(lexer_detect(slice_from_cstr("LICENSE"), slice_empty()) == LEXER_PLAIN);
     TEST_ASSERT(lexer_detect(slice_from_cstr(".c"), slice_empty()) == LEXER_PLAIN);
     TEST_ASSERT(lexer_detect(slice_from_cstr("dir.c/readme"), slice_empty()) == LEXER_PLAIN);
     TEST_ASSERT(lexer_detect(slice_empty(), slice_empty()) == LEXER_PLAIN);
@@ -304,8 +315,8 @@ static void test_c_crlf_and_binary(void) {
     EXPECT_LINE(&fx, "b */\r", "C0-4");
     TEST_ASSERT(line_state_eq(fx.state, LINE_STATE_DEFAULT));
 
-    const uint8_t junk[] = { 0xFF, 0xFE, ' ', 'x', ' ', '"', 0x80, '"', ' ', 0xC3, 0xA9, '=', ' ',
-                             '1', 0x00, 0x01, '/', '*' };
+    const uint8_t junk[] = { 0xFF, 0xFE, ' ', 'x', ' ', '"',  0x80, '"', ' ',
+                             0xC3, 0xA9, '=', ' ', '1', 0x00, 0x01, '/', '*' };
     const char* got = lexfx_line_bytes(&fx, slice_from_parts(junk, sizeof(junk)));
     TEST_ASSERT(got[0] != 0);
     TEST_ASSERT(!line_state_eq(fx.state, LINE_STATE_DEFAULT));
@@ -379,18 +390,17 @@ static const SyntaxCheckpoint* cp_at(const SynFx* fx, uint64_t i) {
 }
 
 static void test_engine_matches_reference_on_mixed_text(void) {
-    const char* text =
-        "#include <stdio.h>\n"
-        "#define M(x) \\\n"
-        "    ((x) + 1)\n"
-        "/* block\n"
-        "   comment */ int a = 0x1F;\n"
-        "const char* s = R\"d(raw\n"
-        "text)\" \"d\" + 1;\n"
-        "// line \\\n"
-        "continued\n"
-        "static inline void f(void) { return; }\r\n"
-        "last line no newline";
+    const char* text = "#include <stdio.h>\n"
+                       "#define M(x) \\\n"
+                       "    ((x) + 1)\n"
+                       "/* block\n"
+                       "   comment */ int a = 0x1F;\n"
+                       "const char* s = R\"d(raw\n"
+                       "text)\" \"d\" + 1;\n"
+                       "// line \\\n"
+                       "continued\n"
+                       "static inline void f(void) { return; }\r\n"
+                       "last line no newline";
     SynFx fx = { 0 };
     syn_fx_init(&fx, LEXER_C, text);
     syn_check_clean(&fx, 1);
@@ -597,8 +607,10 @@ static void test_engine_viewport_far_from_checkpoints_is_unstyled(void) {
     const SyntaxSpan* spans = nullptr;
     uint64_t count = 1;
     TEST_ASSERT(
-        syntax_collect(&fx.cache, &fx.buf, line_start_of(&fx, 2500), line_start_of(&fx, 2510),
-                       &spans, &count) == STATUS_OK
+        syntax_collect(
+            &fx.cache, &fx.buf, line_start_of(&fx, 2500), line_start_of(&fx, 2510), &spans, &count
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(count == 0);
     syn_fx_destroy(&fx);
@@ -744,8 +756,7 @@ static void test_engine_reset_and_kind_change(void) {
 static void test_engine_raw_string_states_use_the_intern_table(void) {
     SynFx fx = { 0 };
     syn_fx_init(
-        &fx, LEXER_C,
-        "R\"a(one\ntwo)a\"\nR\"b(three\nfour)b\"\nR\"a(five\nsix)a\"\nint x;\n"
+        &fx, LEXER_C, "R\"a(one\ntwo)a\"\nR\"b(three\nfour)b\"\nR\"a(five\nsix)a\"\nint x;\n"
     );
     syn_finish(&fx);
     TEST_ASSERT(state_table_count(&fx.cache.states) == 2);

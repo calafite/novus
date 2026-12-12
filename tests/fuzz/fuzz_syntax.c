@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-16
+ * modified: 2026-12-10
+ */
 #include "../unit/syntax_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
@@ -55,7 +60,6 @@ static const char* const C_SNIPPETS[] = {
     "static size_t n",
 };
 
-
 static const char* const SHELL_SNIPPETS[] = {
     "\n",
     "\n",
@@ -101,52 +105,13 @@ static const char* const SHELL_SNIPPETS[] = {
 };
 
 static const char* const MARKDOWN_SNIPPETS[] = {
-    "\n",
-    "\n",
-    "\n",
-    "\n\n",
-    " ",
-    "\t",
-    "\r",
-    "\xC3\xA9",
-    "\xE5\xA4\x89",
-    "\xFF\x80",
-    "# H",
-    "## sub",
-    "```c",
-    "```sh",
-    "```json",
-    "```toml",
-    "```diff",
-    "```",
-    "~~~",
-    "~~~~sh",
-    "```unknown",
-    "int x; /* c",
-    "*/",
-    "cat <<EOF",
-    "EOF",
-    "*em*",
-    "**st**",
-    "`code`",
-    "[l](u)",
-    "[r]: u",
-    "<!--",
-    "-->",
-    "> q",
-    "- item",
-    "1. n",
-    "---",
-    "***",
-    "===",
-    "<http://a.b>",
-    "_u_",
-    "\\*",
-    "/* a",
-    "\"s",
-    "{ \"k\": 1",
-    "[t]",
-    "@@ -1 +1 @@",
+    "\n",          "\n",           "\n",        "\n\n",         " ",      "\t",     "\r",
+    "\xC3\xA9",    "\xE5\xA4\x89", "\xFF\x80",  "# H",          "## sub", "```c",   "```sh",
+    "```json",     "```toml",      "```diff",   "```",          "~~~",    "~~~~sh", "```unknown",
+    "int x; /* c", "*/",           "cat <<EOF", "EOF",          "*em*",   "**st**", "`code`",
+    "[l](u)",      "[r]: u",       "<!--",      "-->",          "> q",    "- item", "1. n",
+    "---",         "***",          "===",       "<http://a.b>", "_u_",    "\\*",    "/* a",
+    "\"s",         "{ \"k\": 1",   "[t]",       "@@ -1 +1 @@",
 };
 
 static const char* const DIFF_SNIPPETS[] = {
@@ -256,6 +221,36 @@ static const char* const TOML_SNIPPETS[] = {
     ".",
 };
 
+static const char* const GENERIC_SNIPPETS[] = {
+    "\n",          "\n",
+    "\n",          "\n\n",
+    " ",           "    ",
+    "\t",          "\r",
+    "\xC3\xA9",    "\xE5\xA4\x89",
+    "\xFF\x80",    "x = 1",
+    "name: value", "- item",
+    "key: |",      "key: >-",
+    "&a *a !!str", "---",
+    "# c",         "// c",
+    "-- c",        "/*",
+    "*/",          "/* /*",
+    "\"\"\"",      "'''",
+    "\"",          "'",
+    "`",           "\\",
+    "r#\"",        "\"#",
+    "[[",          "]]",
+    "[==[",        "]==]",
+    "--[[",        "#[derive(X)]",
+    "@decor",      "$(VAR)",
+    "$@",          "all: dep",
+    "A := b",      "\tcmd",
+    "'a'",         "'\\n'",
+    "0x1F",        "1_000.5e-3",
+    "fn f() {}",   "def f():",
+    "select 1;",   ".",
+    ",",           ":",
+};
+
 typedef struct {
     LexerKind kind;
     const char* const* items;
@@ -274,6 +269,9 @@ constexpr uint32_t JSON_SNIPPET_COUNT =
 constexpr uint32_t TOML_SNIPPET_COUNT =
     (uint32_t)(sizeof(TOML_SNIPPETS) / sizeof(TOML_SNIPPETS[0]));
 
+constexpr uint32_t GENERIC_SNIPPET_COUNT =
+    (uint32_t)(sizeof(GENERIC_SNIPPETS) / sizeof(GENERIC_SNIPPETS[0]));
+
 static const FuzzTarget TARGETS[] = {
     { LEXER_C, C_SNIPPETS, C_SNIPPET_COUNT },
     { LEXER_SHELL, SHELL_SNIPPETS, SHELL_SNIPPET_COUNT },
@@ -281,6 +279,15 @@ static const FuzzTarget TARGETS[] = {
     { LEXER_DIFF, DIFF_SNIPPETS, DIFF_SNIPPET_COUNT },
     { LEXER_JSON, JSON_SNIPPETS, JSON_SNIPPET_COUNT },
     { LEXER_TOML, TOML_SNIPPETS, TOML_SNIPPET_COUNT },
+    { LEXER_PYTHON, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_RUST, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_GO, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_JAVASCRIPT, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_TYPESCRIPT, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_YAML, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_LUA, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_MAKEFILE, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
+    { LEXER_SQL, GENERIC_SNIPPETS, GENERIC_SNIPPET_COUNT },
 };
 
 constexpr uint32_t TARGET_COUNT = (uint32_t)(sizeof(TARGETS) / sizeof(TARGETS[0]));
@@ -296,12 +303,7 @@ static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
     return bound == 0 ? 0 : splitmix64(rng) % bound;
 }
 
-static void random_text(
-    const FuzzTarget* target,
-    uint64_t* rng,
-    uint32_t pieces,
-    HeapBuf* out
-) {
+static void random_text(const FuzzTarget* target, uint64_t* rng, uint32_t pieces, HeapBuf* out) {
     heap_buf_init(out);
     for (uint32_t i = 0; i < pieces; i += 1U) {
         const char* snippet = target->items[rng_range(rng, target->count)];
@@ -319,8 +321,8 @@ static void random_edit(const FuzzTarget* target, SynFx* fx, uint64_t* rng) {
     uint64_t del = rng_range(rng, 3) == 0 ? rng_range(rng, 24) : 0;
     del = min_u64(del, total - pos);
     const char* ins = total > TEXT_SOFT_CAP || rng_range(rng, 4) == 0
-        ? ""
-        : target->items[rng_range(rng, target->count)];
+                          ? ""
+                          : target->items[rng_range(rng, target->count)];
     if (del == 0 && ins[0] == 0) {
         return;
     }

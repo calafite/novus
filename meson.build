@@ -158,6 +158,8 @@ novus_core = static_library(
         'src/syntax/lex.c',
         'src/syntax/lex_c.c',
         'src/syntax/lex_diff.c',
+        'src/syntax/lex_generic.c',
+        'src/syntax/lex_generic_langs.c',
         'src/syntax/lex_json.c',
         'src/syntax/lex_markdown.c',
         'src/syntax/lex_shell.c',
@@ -171,6 +173,7 @@ novus_core = static_library(
         'src/ui/icons.c',
         'src/ui/paint.c',
         'src/ui/githead.c',
+        'src/git/gitdiff.c',
         'src/ui/tabline.c',
         'src/ui/statusline.c',
         'src/ui/gitignore.c',
@@ -193,8 +196,10 @@ novus_core = static_library(
         'src/editor/grammar_cmd.c',
         'src/editor/grammar_install.c',
         'src/editor/lsp_cmd.c',
+        'src/editor/gitsigns.c',
         'src/editor/jump.c',
         'src/editor/textedit.c',
+        'src/editor/toggle_comment.c',
         'src/editor/comp_types.c',
         'src/editor/comp_paths.c',
         'src/editor/words.c',
@@ -236,6 +241,13 @@ install_subdir('docs', install_dir: docdir, exclude_files: ['novus.1'])
 test_core = executable(
     'test_core',
     ['tests/unit/test_core.c'],
+    link_with: novus_core,
+    include_directories: inc_src,
+)
+
+test_git = executable(
+    'test_git',
+    ['tests/unit/test_git.c'],
     link_with: novus_core,
     include_directories: inc_src,
 )
@@ -512,6 +524,7 @@ fuzz_regex = executable(
 
 test('core', test_core)
 test('proc', test_proc, timeout: 60)
+test('git', test_git)
 test('text', test_text)
 test('change', test_change)
 test('piece_tree', test_piece_tree)

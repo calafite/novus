@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-16
+ * modified: 2026-12-10
+ */
 #pragma once
 
 #include "core/slice.h"
@@ -57,6 +62,9 @@ typedef struct {
     CellColor diag_warning;
     CellColor diag_info;
     CellColor diag_hint;
+    CellColor git_add;
+    CellColor git_change;
+    CellColor git_delete;
     CellColor tabline_bg;
     CellColor tabline_fg;
     CellColor tab_active_fg;
@@ -97,13 +105,13 @@ typedef struct {
     uint8_t status_unfocused_attrs;
 } Theme;
 
-/* The warm dark theme Novus starts with; every presentation element has a slot in it. */
+/* the warm dark theme Novus starts with; every presentation element has a slot in it. */
 Theme theme_default(void);
 
-/* Draws everything in the terminal's own foreground and background, with accents on top. */
+/* draws everything in the terminal's own foreground and background, with accents on top. */
 Theme theme_terminal(void);
 
-/* The foreground a token kind is drawn in; TOKEN_PLAIN yields the default color (no override). */
+/* the foreground a token kind is drawn in; TOKEN_PLAIN yields the default color (no override). */
 CellColor theme_token_color(const Theme* theme, TokenKind kind);
 bool theme_parse_color(ByteSlice text, CellColor* out);
 bool theme_set_slot(Theme* theme, ByteSlice slot, CellColor color);

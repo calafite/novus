@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-15
+ * modified: 2026-12-10
+ */
 #include "editor/relex.h"
 
 #include "core/fs.h"
@@ -9,39 +14,85 @@
 #include <assert.h>
 #include <stdint.h>
 
-bool editor_has_syntax_work(const Workspace* ws) {
+/**
+ * reports whether a buffer slot has pending incremental syntax lexing or
+ * Tree-sitter parsing work.
+ *
+ * @param slot buffer slot to inspect, must not be null.
+ * @return true when either syntax or grammar work remains.
+ */
+[[nodiscard]] static bool slot_has_work(const BufferSlot* slot) {
+    assert(slot != nullptr);
+
+    return syntax_has_work(&slot->syntax) || gparse_has_work(&slot->gparse);
+}
+
+/**
+ * computes an absolute monotonic deadline from a relative time budget,
+ * returning zero when no deadline applies.
+ *
+ * @param now_ns current monotonic timestamp in nanoseconds.
+ * @param budget_ns relative budget in nanoseconds, or maximum unsigned value
+ * for no deadline.
+ * @return absolute monotonic deadline in nanoseconds, or zero if unbounded.
+ */
+[[nodiscard]] static uint64_t compute_deadline(uint64_t now_ns, uint64_t budget_ns) {
+    if (budget_ns == UINT64_MAX) {
+        return 0;
+    }
+    return budget_ns > UINT64_MAX - now_ns ? UINT64_MAX : now_ns + budget_ns;
+}
+
+/**
+ * reports whether any open buffer has pending incremental lexing or Tree-sitter
+ * parse work.
+ *
+ * @param ws workspace to inspect, must not be null.
+ * @return true when at least one buffer needs syntax or grammar work.
+ */
+[[nodiscard]] bool editor_has_syntax_work(const Workspace* ws) {
     assert(ws != nullptr);
+
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
-        const BufferSlot* slot = ws_buffer_const(ws, id);
-        if (syntax_has_work(&slot->syntax) || gparse_has_work(&slot->gparse)) {
+        if (slot_has_work(ws_buffer_const(ws, id))) {
             return true;
         }
     }
     return false;
 }
 
+/**
+ * advances incremental lexing and Tree-sitter parsing across open buffers
+ * until all pending work finishes or the time budget expires.
+ *
+ * @param ws workspace owning the open buffers, must not be null.
+ * @param now_ns current monotonic timestamp in nanoseconds.
+ * @param budget_ns time budget in nanoseconds, or maximum unsigned value for
+ * no deadline.
+ * @return success on completion, or the first syntax or parse error.
+ */
 [[nodiscard]] ExecStatus editor_run_syntax(Workspace* ws, uint64_t now_ns, uint64_t budget_ns) {
     assert(ws != nullptr);
-    uint64_t deadline = 0;
-    if (budget_ns != UINT64_MAX) {
-        deadline = budget_ns > UINT64_MAX - now_ns ? UINT64_MAX : now_ns + budget_ns;
-    }
-    SyntaxBudget budget = { .max_lines = ws->syntax_step_lines, .deadline_ns = deadline };
+
+    const uint64_t deadline = compute_deadline(now_ns, budget_ns);
+    const SyntaxBudget budget = { .max_lines = ws->syntax_step_lines, .deadline_ns = deadline };
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
         BufferSlot* slot = ws_buffer(ws, id);
-        if (!syntax_has_work(&slot->syntax) && !gparse_has_work(&slot->gparse)) {
+        if (!slot_has_work(slot)) {
             continue;
         }
-        ExecStatus st = syntax_advance(&slot->syntax, &slot->buf, budget);
-        if (st == STATUS_OK) {
-            st = gparse_advance(&slot->gparse, &slot->buf, deadline);
+        ExecStatus status = syntax_advance(&slot->syntax, &slot->buf, budget);
+        if (status != STATUS_OK) {
+            return status;
         }
-        if (st != STATUS_OK) {
-            return st;
+        status = gparse_advance(&slot->gparse, &slot->buf, deadline);
+        if (status != STATUS_OK) {
+            return status;
         }
-        if (deadline != 0 && fs_monotonic_ns() >= deadline) {
+        const bool budget_spent = deadline != 0 && fs_monotonic_ns() >= deadline;
+        if (budget_spent) {
             break;
         }
     }

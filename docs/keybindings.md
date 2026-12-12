@@ -181,6 +181,7 @@ Press `]`, then one of these keys.
 |---|---|---|
 | `b` | `buffer_next` | Go to the next buffer |
 | `d` | `diag_next` | Go to the next diagnostic |
+| `g` | `git_hunk_next` | Go to the next changed hunk |
 
 ## Prev menu
 
@@ -190,6 +191,7 @@ Press `[`, then one of these keys.
 |---|---|---|
 | `b` | `buffer_prev` | Go to the previous buffer |
 | `d` | `diag_prev` | Go to the previous diagnostic |
+| `g` | `git_hunk_prev` | Go to the previous changed hunk |
 
 ## Insert mode
 
@@ -311,6 +313,6 @@ See [File tree](file-tree.md) for details.
 
 Every name accepted as the right-hand side of `:map`, in table order:
 
-`move_left`, `move_right`, `move_up`, `move_down`, `page_up`, `page_down`, `word_next_start`, `word_next_end`, `word_prev_start`, `long_word_next_start`, `long_word_next_end`, `long_word_prev_start`, `find_next`, `till_next`, `find_prev`, `till_prev`, `select_line`, `goto_line`, `goto_last_line`, `goto_line_start`, `goto_line_end`, `goto_first_nonblank`, `visual_down`, `visual_up`, `select_all`, `collapse`, `keep_primary`, `flip`, `copy_down`, `copy_up`, `match_bracket`, `textobj_inside`, `textobj_around`, `surround_add`, `surround_delete`, `surround_replace`, `delete`, `change`, `yank`, `paste_after`, `paste_before`, `undo`, `redo`, `replace`, `indent`, `dedent`, `insert`, `append`, `insert_line_start`, `append_line_end`, `open_below`, `open_above`, `toggle_select`, `escape`, `prefix_goto`, `prefix_match`, `prefix_space`, `prefix_window`, `prefix_next`, `prefix_prev`, `buffer_next`, `buffer_prev`, `win_vsplit`, `win_hsplit`, `win_left`, `win_down`, `win_up`, `win_right`, `win_next`, `win_close`, `win_only`, `select_register`, `insert_newline`, `insert_tab`, `delete_backward`, `delete_forward`, `save`, `quit`, `toggle_wrap`, `enter_command`, `picker_files`, `picker_buffers`, `picker_diagnostics`, `diag_next`, `diag_prev`, `lsp_hover`, `lsp_definition`, `lsp_declaration`, `lsp_type_definition`, `lsp_references`, `lsp_implementation`, `lsp_complete`, `lsp_signature`, `lsp_format`, `lsp_rename`, `lsp_code_action`, `jump_back`, `jump_forward`, `tree_focus`, `search_forward`, `search_backward`, `search_next`, `search_prev`, `search_selection`, `select_regex`, `split_regex`, `keep_matching`, `remove_matching`, `cancel`, `pipe`, `insert_output`, `append_output`.
+`move_left`, `move_right`, `move_up`, `move_down`, `page_up`, `page_down`, `word_next_start`, `word_next_end`, `word_prev_start`, `long_word_next_start`, `long_word_next_end`, `long_word_prev_start`, `find_next`, `till_next`, `find_prev`, `till_prev`, `select_line`, `goto_line`, `goto_last_line`, `goto_line_start`, `goto_line_end`, `goto_first_nonblank`, `visual_down`, `visual_up`, `select_all`, `collapse`, `keep_primary`, `flip`, `copy_down`, `copy_up`, `match_bracket`, `textobj_inside`, `textobj_around`, `surround_add`, `surround_delete`, `surround_replace`, `delete`, `change`, `yank`, `paste_after`, `paste_before`, `undo`, `redo`, `replace`, `indent`, `dedent`, `insert`, `append`, `insert_line_start`, `append_line_end`, `open_below`, `open_above`, `toggle_select`, `escape`, `prefix_goto`, `prefix_match`, `prefix_space`, `prefix_window`, `prefix_next`, `prefix_prev`, `buffer_next`, `buffer_prev`, `win_vsplit`, `win_hsplit`, `win_left`, `win_down`, `win_up`, `win_right`, `win_next`, `win_close`, `win_only`, `select_register`, `insert_newline`, `insert_tab`, `delete_backward`, `delete_forward`, `save`, `quit`, `toggle_wrap`, `enter_command`, `picker_files`, `picker_buffers`, `picker_diagnostics`, `diag_next`, `diag_prev`, `git_hunk_next`, `git_hunk_prev`, `lsp_hover`, `lsp_definition`, `lsp_declaration`, `lsp_type_definition`, `lsp_references`, `lsp_implementation`, `lsp_complete`, `lsp_signature`, `lsp_format`, `lsp_rename`, `lsp_code_action`, `jump_back`, `jump_forward`, `tree_focus`, `search_forward`, `search_backward`, `search_next`, `search_prev`, `search_selection`, `select_regex`, `split_regex`, `keep_matching`, `remove_matching`, `cancel`, `pipe`, `insert_output`, `append_output`.
 
 A binding can also run an ex command: `:map normal <C-d> :w` (see [Configuration](configuration.md#key-remapping)).

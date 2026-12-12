@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-15
+ * modified: 2026-12-10
+ */
 #include "editor/registers.h"
 
 #include "core/mem.h"
@@ -7,109 +12,216 @@
 #include <assert.h>
 #include <stdint.h>
 
-void reg_slot_init(RegSlot* slot) {
-    assert(slot != nullptr);
-    heap_buf_init(&slot->bytes);
-    heap_buf_init(&slot->spans);
-}
-
-void reg_slot_destroy(RegSlot* slot) {
-    assert(slot != nullptr);
-    heap_buf_destroy(&slot->bytes);
-    heap_buf_destroy(&slot->spans);
-}
-
-[[nodiscard]] ExecStatus reg_slot_push(RegSlot* slot, ByteSlice value) {
-    assert(slot != nullptr);
-    ByteSpan span = { .off = slot->bytes.len, .len = value.len };
-    ExecStatus st = heap_buf_append(&slot->bytes, value.ptr, value.len);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    st = heap_buf_append(&slot->spans, &span, (uint64_t)sizeof(span));
-    if (st != STATUS_OK) {
-        slot->bytes.len = span.off;
-    }
-    return st;
-}
-
-uint64_t reg_slot_count(const RegSlot* slot) {
-    assert(slot != nullptr);
-    return slot->spans.len / (uint64_t)sizeof(ByteSpan);
-}
-
-ByteSlice reg_slot_value(const RegSlot* slot, uint64_t index) {
-    assert(index < reg_slot_count(slot));
-    ByteSpan span = ((const ByteSpan*)slot->spans.data)[index];
-    return slice_from_parts(slot->bytes.data + span.off, span.len);
-}
-
-void reg_init(Registers* regs) {
-    assert(regs != nullptr);
-    for (uint8_t i = 0; i < REG_COUNT; i += 1U) {
-        reg_slot_init(&regs->slots[i]);
-    }
-    regs->last_yank = REG_DEFAULT;
-}
-
-void reg_destroy(Registers* regs) {
-    assert(regs != nullptr);
-    for (uint8_t i = 0; i < REG_COUNT; i += 1U) {
-        reg_slot_destroy(&regs->slots[i]);
-    }
-}
-
-bool reg_from_char(uint32_t ch, RegId* out) {
-    assert(out != nullptr);
-    if (ch == '"') {
-        *out = REG_DEFAULT;
-        return true;
-    }
-    if (ch == '+') {
-        *out = REG_CLIPBOARD;
-        return true;
-    }
-    if (ch == '/') {
-        *out = REG_SEARCH;
-        return true;
-    }
-    if (ch >= 'a' && ch <= 'z') {
-        *out = (RegId){ .raw = u8_from_u32(ch - 'a' + 1U) };
-        return true;
-    }
-    return false;
-}
-
-void reg_commit(Registers* regs, RegId id, RegSlot* slot) {
+/**
+ * resolves reads against a register identifier, falling back from an empty
+ * clipboard register to the most recently written register.
+ *
+ * @param regs register bank to query, must not be null.
+ * @param id target register identifier within bounds.
+ * @return pointer to the resolved register slot.
+ */
+[[nodiscard]] static const RegSlot* resolve_slot(const Registers* regs, RegId id) {
     assert(regs != nullptr);
     assert(id.raw < REG_COUNT);
-    RegSlot old = regs->slots[id.raw];
-    regs->slots[id.raw] = *slot;
-    *slot = old;
-    regs->last_yank = id;
-}
 
-static const RegSlot* resolve(const Registers* regs, RegId id) {
-    assert(id.raw < REG_COUNT);
     const RegSlot* slot = &regs->slots[id.raw];
-    if (reg_id_eq(id, REG_CLIPBOARD) && reg_slot_count(slot) == 0) {
+    const bool use_fallback = reg_id_eq(id, REG_CLIPBOARD) && reg_slot_count(slot) == 0;
+    if (use_fallback) {
+        assert(regs->last_yank.raw < REG_COUNT);
         return &regs->slots[regs->last_yank.raw];
     }
     return slot;
 }
 
-uint64_t reg_count(const Registers* regs, RegId id) {
-    assert(regs != nullptr);
-    return reg_slot_count(resolve(regs, id));
+/**
+ * initializes an empty register slot ready to accept pushed entries.
+ *
+ * @param slot register slot to initialize, must not be null.
+ */
+void reg_slot_init(RegSlot* slot) {
+    assert(slot != nullptr);
+
+    heap_buf_init(&slot->bytes);
+    heap_buf_init(&slot->spans);
 }
 
-ByteSlice reg_value(const Registers* regs, RegId id, uint64_t index) {
-    assert(regs != nullptr);
-    return reg_slot_value(resolve(regs, id), index);
+/**
+ * releases all heap memory owned by a register slot.
+ *
+ * @param slot register slot to destroy, must not be null.
+ */
+void reg_slot_destroy(RegSlot* slot) {
+    assert(slot != nullptr);
+
+    heap_buf_destroy(&slot->bytes);
+    heap_buf_destroy(&slot->spans);
 }
 
-uint8_t reg_to_char(RegId id) {
+/**
+ * appends a text entry to a register slot, rolling back the payload length if
+ * recording the span fails.
+ *
+ * @param slot target register slot, must not be null.
+ * @param value byte slice to append; pointer must be valid when non-empty.
+ * @return success on append, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus reg_slot_push(RegSlot* slot, ByteSlice value) {
+    assert(slot != nullptr);
+    assert(value.len == 0 || value.ptr != nullptr);
+
+    const ByteSpan span = { .off = slot->bytes.len, .len = value.len };
+    ExecStatus status = heap_buf_append(&slot->bytes, value.ptr, value.len);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = heap_buf_append(&slot->spans, &span, (uint64_t)sizeof(span));
+    if (status != STATUS_OK) {
+        slot->bytes.len = span.off;
+    }
+    return status;
+}
+
+/**
+ * returns the number of text entries stored in a register slot.
+ *
+ * @param slot register slot to inspect, must not be null.
+ * @return entry count held by the slot.
+ */
+[[nodiscard]] uint64_t reg_slot_count(const RegSlot* slot) {
+    assert(slot != nullptr);
+
+    return slot->spans.len / (uint64_t)sizeof(ByteSpan);
+}
+
+/**
+ * returns the byte slice for a single entry in a register slot.
+ *
+ * @param slot register slot to read, must not be null.
+ * @param index zero-based entry index, must be less than the slot entry count.
+ * @return byte slice pointing into the slot storage.
+ */
+[[nodiscard]] ByteSlice reg_slot_value(const RegSlot* slot, uint64_t index) {
+    assert(slot != nullptr);
+    assert(index < reg_slot_count(slot));
+
+    const ByteSpan span = ((const ByteSpan*)slot->spans.data)[index];
+    return slice_from_parts(slot->bytes.data + span.off, span.len);
+}
+
+/**
+ * initializes all register slots in a bank and sets the last yank register to
+ * the default slot.
+ *
+ * @param regs register bank to initialize, must not be null.
+ */
+void reg_init(Registers* regs) {
+    assert(regs != nullptr);
+
+    for (uint8_t index = 0; index < REG_COUNT; index += 1U) {
+        reg_slot_init(&regs->slots[index]);
+    }
+    regs->last_yank = REG_DEFAULT;
+}
+
+/**
+ * releases all register slots owned by a register bank.
+ *
+ * @param regs register bank to destroy, must not be null.
+ */
+void reg_destroy(Registers* regs) {
+    assert(regs != nullptr);
+
+    for (uint8_t index = 0; index < REG_COUNT; index += 1U) {
+        reg_slot_destroy(&regs->slots[index]);
+    }
+}
+
+/**
+ * maps a register key codepoint to its register identifier.
+ *
+ * @param codepoint unicode scalar value identifying a register.
+ * @param out destination receiving the resolved identifier, must not be null.
+ * @return true when the codepoint names a valid register, false otherwise.
+ */
+[[nodiscard]] bool reg_from_char(uint32_t codepoint, RegId* out) {
+    assert(out != nullptr);
+
+    switch (codepoint) {
+    case '"':
+        *out = REG_DEFAULT;
+        return true;
+    case '+':
+        *out = REG_CLIPBOARD;
+        return true;
+    case '/':
+        *out = REG_SEARCH;
+        return true;
+    default:
+        if (codepoint >= 'a' && codepoint <= 'z') {
+            *out = (RegId){ .raw = u8_from_u32(codepoint - 'a' + 1U) };
+            return true;
+        }
+        return false;
+    }
+}
+
+/**
+ * transfers ownership of a staged slot into the target register and updates
+ * the last yank fallback register.
+ *
+ * @param regs register bank to update, must not be null.
+ * @param id target register identifier within bounds.
+ * @param slot staged slot whose contents are committed, must not be null.
+ */
+void reg_commit(Registers* regs, RegId id, RegSlot* slot) {
+    assert(regs != nullptr);
     assert(id.raw < REG_COUNT);
+    assert(slot != nullptr);
+
+    const RegSlot previous = regs->slots[id.raw];
+    regs->slots[id.raw] = *slot;
+    *slot = previous;
+    regs->last_yank = id;
+}
+
+/**
+ * returns the entry count for a register, applying clipboard fallback when
+ * needed.
+ *
+ * @param regs register bank to query, must not be null.
+ * @param id target register identifier within bounds.
+ * @return number of entries available when reading the register.
+ */
+[[nodiscard]] uint64_t reg_count(const Registers* regs, RegId id) {
+    assert(regs != nullptr);
+
+    return reg_slot_count(resolve_slot(regs, id));
+}
+
+/**
+ * returns a stored entry from a register, applying clipboard fallback when
+ * needed.
+ *
+ * @param regs register bank to query, must not be null.
+ * @param id target register identifier within bounds.
+ * @param index zero-based entry index within the resolved slot.
+ * @return byte slice for the requested entry.
+ */
+[[nodiscard]] ByteSlice reg_value(const Registers* regs, RegId id, uint64_t index) {
+    assert(regs != nullptr);
+
+    return reg_slot_value(resolve_slot(regs, id), index);
+}
+
+/**
+ * converts a valid register identifier back to its single-byte key character.
+ *
+ * @param id register identifier within bounds.
+ * @return ASCII character representing the register.
+ */
+[[nodiscard]] uint8_t reg_to_char(RegId id) {
+    assert(id.raw < REG_COUNT);
+
     if (reg_id_eq(id, REG_DEFAULT)) {
         return '"';
     }
@@ -122,15 +234,33 @@ uint8_t reg_to_char(RegId id) {
     return u8_from_u32((uint32_t)'a' + (id.raw - 1U));
 }
 
-bool reg_is_populated(const Registers* regs, RegId id) {
+/**
+ * reports whether a register slot directly contains at least one entry without
+ * applying clipboard fallback.
+ *
+ * @param regs register bank to inspect, must not be null.
+ * @param id target register identifier within bounds.
+ * @return true when the register slot itself is non-empty.
+ */
+[[nodiscard]] bool reg_is_populated(const Registers* regs, RegId id) {
     assert(regs != nullptr);
     assert(id.raw < REG_COUNT);
+
     return reg_slot_count(&regs->slots[id.raw]) > 0;
 }
 
-ByteSlice reg_slot_preview(const Registers* regs, RegId id) {
+/**
+ * returns the first entry directly stored in a register slot for previewing,
+ * or an empty slice when the slot has no entries.
+ *
+ * @param regs register bank to inspect, must not be null.
+ * @param id target register identifier within bounds.
+ * @return first stored entry, or an empty slice when unpopulated.
+ */
+[[nodiscard]] ByteSlice reg_slot_preview(const Registers* regs, RegId id) {
     assert(regs != nullptr);
     assert(id.raw < REG_COUNT);
+
     const RegSlot* slot = &regs->slots[id.raw];
     if (reg_slot_count(slot) == 0) {
         return slice_empty();

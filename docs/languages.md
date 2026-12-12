@@ -1,6 +1,6 @@
 # Languages
 
-Language support is data, not code. Novus ships six small built-in lexers; everything else (more precise highlighting, language servers, formatters, indentation, auto-pairs) is described in `languages.toml`, next to the [`rc` file](configuration.md#locations):
+Language support is data, not code. Novus ships small built-in lexers for fifteen languages; everything else (more precise highlighting, language servers, formatters, indentation, auto-pairs) is described in `languages.toml`, next to the [`rc` file](configuration.md#locations):
 
 ```text
 ~/.config/novus/languages.toml        (or $XDG_CONFIG_HOME/novus/languages.toml)
@@ -8,9 +8,19 @@ Language support is data, not code. Novus ships six small built-in lexers; every
 
 Contents: [Built-in languages](#built-in-languages) | [Schema](#schema) | [Limits](#limits) | [Detection](#how-a-file-gets-its-language) | [Language servers](#language-servers) | [Formatting](#formatting) | [Tree-sitter grammars](#tree-sitter-grammars) | [Examples](#examples) | [Pitfalls](#pitfalls) | [Command form](#the-same-thing-as-commands)
 
+## First-run language discovery
+
+Run `:languages` to open a read-only report of every selectable built-in lexer and every grammar
+in the built-in Tree-sitter catalog. Entries available in both places appear once and identify
+the built-in lexer as a fallback. Catalog entries point to `:grammar-install <name>`. When
+Tree-sitter support was disabled at build time, the report still lists all built-in lexers and
+catalog entries and says the optional support is disabled. The report reads built-in metadata
+only: it does not inspect installed grammar files, load shared libraries, download sources, or
+write configuration.
+
 ## Built-in languages
 
-These highlight without any configuration, using small incremental lexers:
+These highlight without any configuration, using small incremental lexers. The first six have a dedicated lexer; the rest share one table-driven generic lexer that covers keywords, builtins and constants, comments (including nested and multi-line ones), strings (including triple-quoted, raw and multi-line ones), numbers, and decorators or attributes:
 
 | Name | Detected by |
 |---|---|
@@ -20,9 +30,20 @@ These highlight without any configuration, using small incremental lexers:
 | `diff` | extensions `diff` `patch` |
 | `json` | extensions `json` `jsonc` |
 | `toml` | extension `toml` |
+| `python` | extensions `py` `pyi` `pyw`; name `SConstruct` `SConscript`; a `#!` line naming `python`, `python3`, `python3.12`, `pypy` |
+| `rust` | extension `rs` |
+| `go` | extension `go` |
+| `javascript` | extensions `js` `mjs` `cjs` `jsx`; a `#!` line naming `node`, `nodejs`, `deno` `bun` |
+| `typescript` | extensions `ts` `mts` `cts` `tsx`; a `#!` line naming `ts-node` `tsx` |
+| `yaml` | extensions `yaml` `yml` |
+| `lua` | extension `lua`; a `#!` line naming `lua`, `lua5.4`, `luajit` |
+| `makefile` | extensions `mk` `mak`; names `Makefile` `makefile` `GNUmakefile` |
+| `sql` | extension `sql` |
 | `plain` | everything else (no highlighting) |
 
-Unknown files are `plain`. Force one for the focused buffer with `:set syntax <name>`. Besides the names above, `:set syntax` accepts the aliases `bash`, `c++`, `cpp`, `jsonc`, `ksh`, `md`, `patch`, `sh` and `zsh`; `:set syntax auto` returns to detection and `:set syntax off` disables highlighting.
+Unknown files are `plain`. Force one for the focused buffer with `:set syntax <name>`. Besides the names above, `:set syntax` accepts the aliases `bash`, `c++`, `cpp`, `jsonc`, `js`, `ksh`, `make`, `md`, `patch`, `py`, `rs`, `sh`, `ts`, `yml` and `zsh`; `:set syntax auto` returns to detection and `:set syntax off` disables highlighting.
+
+The generic lexer is a stand-in, not a parser: it highlights line by line (a regular expression literal in JavaScript or a `${}` hole in a template string is not understood). It never competes with the better options: an installed tree-sitter grammar for the file wins over it, and the dedicated lexers (C, shell, Markdown, diff, JSON, TOML) are tried before it, by name, extension and `#!` line. A grammar installed with `:grammar-install` therefore replaces the generic highlighting of that language as soon as it loads.
 
 The built-in names are also language names for `languages.toml`: an entry named `c` attaches a language server, formatter or indentation to the built-in C lexer.
 
@@ -39,7 +60,7 @@ The built-in names are also language names for `languages.toml`: an entry named 
 | `filenames` | array of strings | Exact file names, such as `Makefile` or `go.mod`. |
 | `shebangs` | array of strings | Interpreter names matched against a `#!` first line (`python3` matches `#!/usr/bin/env python3`). |
 | `roots` | array of strings | Project root marker files for the language server, see [Roots](#roots). |
-| `comment` | string, 0 to 15 bytes | Comment prefix such as `"//"`. It is accepted and stored but no command uses it yet. |
+| `comment` | string, 0 to 15 bytes | Line-comment prefix such as `"//"`. When omitted, C, Rust, Python and shell use their stock prefix. An explicit empty string disables `:toggle-comment`; JSON and other unsupported formats have no inferred prefix. |
 | `indent` | table | `tab_width` (integer 1 to 32, default 4) and `unit` (a string of 1 to 8 spaces, or one tab `"\t"`). Sets how `Tab`, `>` and `<` indent this language; a tab unit means tab characters. `tab_width` is the display width of a tab. |
 | `auto_pairs` | table | `opener = "closer"` pairs, each a single ASCII graphic character, distinct openers, at most 16. Replaces the default pair list for this language. A quote pair has the same character on both sides. |
 | `grammar` | string | Path to a compiled tree-sitter grammar (`.so`). `~/` is expanded. |
@@ -84,7 +105,7 @@ For a file name `path`, Novus tests, in order:
 1. **File name**: an exact match with a `filenames` entry.
 2. **Extension**: the text after the last dot of the file name (a name that only has a leading dot has no extension) against `extensions`.
 3. **Shebang**: if the first line starts with `#!`, the interpreter's base name (after `env` and its options) against `shebangs`.
-4. Otherwise the built-in lexer tables above, and finally `plain`.
+4. Otherwise the built-in lexer tables above (dedicated lexers first, then the generic ones), and finally `plain`.
 
 Two things are decided separately:
 
@@ -124,7 +145,7 @@ For accurate highlighting you can install a grammar from the built-in catalog or
 
 ### Built-in catalog (`:grammar-install`)
 
-Novus ships a pinned catalog of ten grammars: `css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, and `yaml`.
+Novus ships a pinned catalog of twelve grammars: `css`, `go`, `html`, `java`, `javascript`, `lua`, `python`, `ruby`, `rust`, `tsx`, `typescript`, and `yaml`.
 
 * Run `:grammar-install` with no arguments to open the catalog picker (or list the catalog names when tree-sitter support is not built).
 * Run `:grammar-install <lang>` to fetch the pinned source tarball (`curl` or `wget`), verify its SHA-256 checksum, compile it with `${CC:-cc}`, install the shared library into `~/.config/novus/grammars/<lang>.so` and the query into `~/.config/novus/queries/<lang>/highlights.scm`, and start highlighting open buffers right away. While running, the status line shows `installing <lang>`, and `Ctrl-c` cancels it.
@@ -231,7 +252,7 @@ formatter = { command = "black", args = ["-q", "-"] }
 prefer_formatter = true
 ```
 
-Python has no built-in lexer, so without a `grammar` there is no highlighting; add `grammar` and `highlights` for colour. Replace pyright by `pylsp` (`command = "pylsp"`) or `ruff` (`command = "ruff"`, `args = ["server"]`) if you prefer. `black -q -` reads standard input and writes standard output, which is what a formatter must do; `ruff format -` and `autopep8 -` work the same way.
+Python is highlighted by the generic lexer until you add a `grammar` and `highlights`, which take over for more accurate colour. Replace pyright by `pylsp` (`command = "pylsp"`) or `ruff` (`command = "ruff"`, `args = ["server"]`) if you prefer. `black -q -` reads standard input and writes standard output, which is what a formatter must do; `ruff format -` and `autopep8 -` work the same way.
 
 ### Go with gopls
 

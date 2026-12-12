@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-24
+ * modified: 2026-12-10
+ */
 #pragma once
 
 #include "buffer/buffer.h"
@@ -13,6 +18,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/comp_types.h"
+#include "editor/gitsigns.h"
 #include "editor/grammar_install.h"
 #include "editor/jump.h"
 #include "editor/keymap.h"
@@ -128,9 +134,11 @@ static inline bool split_id_is_null(SplitId id) {
  * and is highlighted from the tree instead. lsp is the buffer's language server state. indent is
  * what the buffer's language asks for (see LangIndent) and overrides the global tabstop and
  * expandtab for this buffer. pairs is its language's auto-pair list (see LangPairs) and words the
- * index of its words that completion draws on. git is the repository HEAD read for the statusline; it is stale
- * (git_fresh false) after the buffer gained focus, was saved or reloaded, and the renderer reads
- * it again then.
+ * index of its words that completion draws on. git is the repository HEAD read for the statusline;
+ * it is stale (git_fresh false) after the buffer gained focus, was saved or reloaded, and the
+ * renderer reads it again then. the diff signs hold the changed regions found by the last git diff
+ * of the file, drawn in the gutter. they are refreshed in the background whenever the head above
+ * goes stale.
  */
 typedef struct {
     Buffer buf;
@@ -143,6 +151,7 @@ typedef struct {
     WordIndex words;
     GitHead git;
     bool git_fresh;
+    GitSignSlot signs;
     bool syntax_overridden;
     bool group_open;
 } BufferSlot;
@@ -168,7 +177,7 @@ typedef enum : uint8_t {
 /*
  * SPLIT_VERTICAL places first and second side by side with a one-column border; SPLIT_HORIZONTAL
  * stacks them with no border row because the upper view's status row separates them. ratio is
- * the share of the first child in 1/WS_RATIO_DEN. Everything after view is recomputed by
+ * the share of the first child in 1/WS_RATIO_DEN. everything after view is recomputed by
  * ws_relayout.
  */
 typedef struct {
@@ -246,23 +255,23 @@ static inline bool prompt_kind_is_filter(PromptKind kind) {
 }
 
 /*
- * The kinds that hold plain text and keep no restore state: the filter kinds, rename and the
+ * the kinds that hold plain text and keep no restore state: the filter kinds, rename and the
  * file tree prompts.
  */
 static inline bool prompt_kind_is_text(PromptKind kind) {
     return kind == PROMPT_RENAME || kind == PROMPT_TREE_ADD || kind == PROMPT_TREE_RENAME
-        || kind == PROMPT_TREE_DELETE || prompt_kind_is_filter(kind);
+           || kind == PROMPT_TREE_DELETE || prompt_kind_is_filter(kind);
 }
 
 /*
- * The filter kinds take a shell command and keep no restore state. Every other kind but
+ * the filter kinds take a shell command and keep no restore state. every other kind but
  * PROMPT_COMMAND is a pattern prompt and keeps the state a cancel must restore:
  * the selections and scroll anchor of the view the prompt was opened from, and the mode to
  * return to. edit_gen counts text mutations so the operation can re-run only when the pattern
- * changed. The command prompt's completion popup lists cands, cand_count entries, each a uint32_t
- * length followed by that many bytes, for the token of text that starts at cand_token; match_idx marks the
- * highlighted one while completing, filled says its text is already in the prompt, and
- * popup_hidden is an Esc that hid the popup until the text changes.
+ * changed. the command prompt's completion popup lists cands, cand_count entries, each a uint32_t
+ * length followed by that many bytes, for the token of text that starts at cand_token; match_idx
+ * marks the highlighted one while completing, filled says its text is already in the prompt, and
+ * popup_hidden is an esc that hid the popup until the text changes.
  */
 constexpr uint32_t PROMPT_HIST_CAP = 32;
 
@@ -319,8 +328,8 @@ typedef enum : uint8_t {
 } SearchPurpose;
 
 /*
- * Resumable state of a search for `remaining` more matches. hits holds the matches found so far
- * as Selections. origin is where pass one of the current match began; the second pass (wrap)
+ * resumable state of a search for `remaining` more matches. hits holds the matches found so far
+ * as selections. origin is where pass one of the current match began; the second pass (wrap)
  * covers the whole buffer. skip_empty_at rejects an empty match at that position so a repeated
  * search always advances.
  */
@@ -352,7 +361,7 @@ typedef enum : uint8_t {
     STRUCT_CONFIRM,
 } StructPurpose;
 
-/* One replacement of the bytes [start, end) by text[text_off, text_off + text_len). */
+/* one replacement of the bytes [start, end) by text[text_off, text_off + text_len). */
 typedef struct {
     uint64_t start;
     uint64_t end;
@@ -361,11 +370,11 @@ typedef struct {
 } SubstEdit;
 
 /*
- * Resumable state of a regex operation over a snapshot of selections (src). Sources are scanned
- * in order; hits collects the result, Selections for the selection operations and SubstEdits
+ * resumable state of a regex operation over a snapshot of selections (src). sources are scanned
+ * in order; hits collects the result, selections for the selection operations and SubstEdits
  * (with their expanded replacement text in text) for STRUCT_SUBSTITUTE, which is applied as one
  * edit group once every source is scanned. primary_hit is the number of hits produced before
- * the primary source, which becomes the primary index of the result. Any change committed to
+ * the primary source, which becomes the primary index of the result. any change committed to
  * the buffer maps src and restarts the scan, so no collected position can go stale.
  */
 typedef struct {
@@ -389,7 +398,7 @@ typedef struct {
 } StructJob;
 
 /*
- * At most one long-running operation exists. It names the buffer and view it belongs to, which
+ * at most one long-running operation exists. it names the buffer and view it belongs to, which
  * cancel it when closed, and every change set committed to the buffer remaps it.
  */
 typedef struct {
@@ -421,8 +430,8 @@ typedef enum : uint8_t {
 } FilterTargetState;
 
 /*
- * One selection of a filter batch. [start, end) is its range in the buffer, remapped through
- * every change committed since the batch began. The bytes the child reads were copied out of
+ * one selection of a filter batch. [start, end) is its range in the buffer, remapped through
+ * every change committed since the batch began. the bytes the child reads were copied out of
  * the buffer when the batch began: input_len bytes at input_off in the batch's input, of which
  * input_sent were written. out collects stdout; err keeps only the first bytes of stderr. A
  * dropped target may still own a child that has not been reaped yet.
@@ -440,16 +449,16 @@ typedef struct {
 } FilterTarget;
 
 /*
- * At most one filter batch exists. It names the buffer it edits and the view that issued it
+ * at most one filter batch exists. it names the buffer it edits and the view that issued it
  * (VIEW_NULL once that view is closed or shows another buffer) and, like jobs, is remapped by
- * every change committed to that buffer. Targets start in selection order, at most
+ * every change committed to that buffer. targets start in selection order, at most
  * options.filter_jobs live children at a time; `next` is the first target not yet started and
  * `live` counts children not yet reaped. FILTER_READY means every child exited successfully and
  * only the application of the outputs is pending, which waits while an insert group is open on
  * the buffer. primary is the index of the target that came from the primary selection.
  *
  * FILTER_FORMAT is the formatter run: one target covering the whole buffer, applied as the
- * minimal replacement between the common prefix and suffix of the old and new text. Any change
+ * minimal replacement between the common prefix and suffix of the old and new text. any change
  * committed meanwhile marks it stale and the result is discarded.
  */
 typedef struct {
@@ -477,17 +486,17 @@ typedef struct {
 } MsgHistoryEntry;
 
 /*
- * Owns every buffer, view and split node in 32-bit slab pools; ids stay valid until the object
+ * owns every buffer, view and split node in 32-bit slab pools; ids stay valid until the object
  * is closed, pointers returned by the lookup functions only until the next call that opens or
- * closes buffers, views or splits. There is always at least one buffer, one view and a root.
- * Modal state (mode, pending prefix, count, register) is global because only the focused view
+ * closes buffers, views or splits. there is always at least one buffer, one view and a root.
+ * modal state (mode, pending prefix, count, register) is global because only the focused view
  * receives keys; every focus change clears the pending prefix and count. job_step_bytes caps
  * the bytes one job slice scans (JOB_BYTES_UNLIMITED for no cap) and job_immediate_ns is the
  * time budget of the first slice that runs inside the keypress starting a job (UINT64_MAX for
- * none); both exist so tests can make slice boundaries deterministic. The same holds for
+ * none); both exist so tests can make slice boundaries deterministic. the same holds for
  * syntax_step_lines, the cap on lines one re-lex step lexes anew, and syntax_render_ns, the time
  * the render of one view may spend catching its lexer cache up (UINT64_MAX for none).
- * insert_from_select says the Insert session began in Select mode, so its selections are ranges
+ * insert_from_select says the insert session began in select mode, so its selections are ranges
  * the user chose and an opener typed over them surrounds them.
  */
 typedef struct Workspace {
@@ -501,6 +510,7 @@ typedef struct Workspace {
     Theme theme;
     GrammarRegistry grammars;
     GrammarInstall ginst;
+    GitSigns gsigns;
     Lsp lsp;
     LspUi lspui;
     CompState comp;
@@ -552,7 +562,7 @@ typedef struct Workspace {
     MsgHistoryEntry msg_history[EDITOR_MSG_HISTORY_CAP];
 } Workspace;
 
-/* The options a fresh workspace starts with, and a configuration reload returns to. */
+/* the options a fresh workspace starts with, and a configuration reload returns to. */
 WsOptions ws_options_default(void);
 
 [[nodiscard]] ExecStatus ws_open(
@@ -563,7 +573,7 @@ WsOptions ws_options_default(void);
     uint16_t cols
 );
 
-/* On failure nothing is left to destroy; duplicate real paths share one buffer. */
+/* on failure nothing is left to destroy; duplicate real paths share one buffer. */
 [[nodiscard]] ExecStatus ws_open_all(
     Workspace* ws,
     Arena* scratch,
@@ -574,7 +584,7 @@ WsOptions ws_options_default(void);
 );
 void ws_destroy(Workspace* ws);
 
-/* Terminal size in cells. reserved_rows at the bottom are kept out of the split tree. */
+/* terminal size in cells. reserved_rows at the bottom are kept out of the split tree. */
 void ws_resize(Workspace* ws, uint16_t rows, uint16_t cols);
 void ws_set_reserved_rows(Workspace* ws, uint16_t reserved_rows);
 void ws_set_width_mode(Workspace* ws, WidthMode mode);
@@ -585,7 +595,7 @@ void ws_relayout(Workspace* ws);
 void ws_set_message(Workspace* ws, const char* text);
 void ws_set_message_bytes(Workspace* ws, ByteSlice text);
 
-/* Like ws_set_message, drawn in the message_error face until the next message replaces it. */
+/* like ws_set_message, drawn in the message_error face until the next message replaces it. */
 void ws_set_error(Workspace* ws, const char* text);
 void ws_set_error_bytes(Workspace* ws, ByteSlice text);
 void ws_reset_command_state(Workspace* ws);
@@ -604,7 +614,7 @@ BufferSlot* ws_focused_buffer(Workspace* ws);
 const BufferSlot* ws_focused_buffer_const(const Workspace* ws);
 
 /*
- * Buffers. ws_buffer_next_id walks live buffers in open order: BUFFER_NULL yields the first
+ * buffers. ws_buffer_next_id walks live buffers in open order: BUFFER_NULL yields the first
  * and the last one yields BUFFER_NULL. ws_buffer_cycle wraps around and returns from itself
  * when it is the only buffer.
  */
@@ -616,22 +626,17 @@ bool ws_buffer_dirty(const Workspace* ws, BufferId id);
 bool ws_focused_dirty(const Workspace* ws);
 uint32_t ws_dirty_count(const Workspace* ws);
 
-[[nodiscard]] ExecStatus ws_open_file(
-    Workspace* ws,
-    Arena* scratch,
-    ByteSlice path,
-    BufferId* out
-);
+[[nodiscard]] ExecStatus ws_open_file(Workspace* ws, Arena* scratch, ByteSlice path, BufferId* out);
 [[nodiscard]] ExecStatus ws_new_scratch(Workspace* ws, BufferId* out);
 
 /*
- * Shows a buffer that was just opened from a file in a view. The buffer the view showed is
+ * shows a buffer that was just opened from a file in a view. the buffer the view showed is
  * closed when it is an unnamed, unmodified, empty scratch buffer no other view shows, which is
- * how the buffer a session starts with gives way to the first file. No edit group open.
+ * how the buffer a session starts with gives way to the first file. no edit group open.
  */
 [[nodiscard]] ExecStatus ws_show_opened_buffer(Workspace* ws, ViewId view, BufferId buffer);
 
-/* Points a buffer at the path its file moved to; the buffer's text and history stay. */
+/* points a buffer at the path its file moved to; the buffer's text and history stay. */
 [[nodiscard]] ExecStatus ws_buffer_moved(
     Workspace* ws,
     BufferId id,
@@ -640,14 +645,14 @@ uint32_t ws_dirty_count(const Workspace* ws);
 );
 
 /*
- * Closes a buffer. A dirty buffer yields STATUS_ERR_BUSY unless force is set. Views showing it
- * switch to the next buffer, or to a fresh scratch buffer when it was the only one. No edit
+ * closes a buffer. A dirty buffer yields STATUS_ERR_BUSY unless force is set. views showing it
+ * switch to the next buffer, or to a fresh scratch buffer when it was the only one. no edit
  * group may be open.
  */
 [[nodiscard]] ExecStatus ws_close_buffer(Workspace* ws, BufferId id, bool force);
 
 /*
- * Saves through buffer_save: an external modification yields STATUS_ERR_CONFLICT unless force.
+ * saves through buffer_save: an external modification yields STATUS_ERR_CONFLICT unless force.
  * A non-empty override_path renames the buffer on success.
  */
 [[nodiscard]] ExecStatus ws_save_buffer(
@@ -657,15 +662,10 @@ uint32_t ws_dirty_count(const Workspace* ws);
     ByteSlice override_path,
     bool force
 );
-[[nodiscard]] ExecStatus ws_reload_buffer(
-    Workspace* ws,
-    BufferId id,
-    Arena* scratch,
-    bool force
-);
+[[nodiscard]] ExecStatus ws_reload_buffer(Workspace* ws, BufferId id, Arena* scratch, bool force);
 
 /*
- * Views. ws_view_next_id walks live views in creation order like ws_buffer_next_id;
+ * views. ws_view_next_id walks live views in creation order like ws_buffer_next_id;
  * ws_view_cycle walks them in split-tree order (left to right, top to bottom) and wraps.
  */
 uint32_t ws_view_count(const Workspace* ws);
@@ -674,7 +674,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward);
 bool ws_view_visible(const View* view);
 ViewRect ws_view_text_rect(const View* view);
 
-/* Shows another buffer in the view with a fresh selection at its start. No edit group open. */
+/* shows another buffer in the view with a fresh selection at its start. no edit group open. */
 [[nodiscard]] ExecStatus ws_set_view_buffer(Workspace* ws, ViewId view, BufferId buffer);
 
 [[nodiscard]] ExecStatus ws_split(
@@ -685,7 +685,7 @@ ViewRect ws_view_text_rect(const View* view);
     ViewId* out_view
 );
 
-/* The last view cannot be closed (STATUS_ERR_BUSY); the caller takes the quit path instead. */
+/* the last view cannot be closed (STATUS_ERR_BUSY); the caller takes the quit path instead. */
 [[nodiscard]] ExecStatus ws_close_view(Workspace* ws, ViewId view);
 [[nodiscard]] ExecStatus ws_only(Workspace* ws, ViewId keep);
 
@@ -696,12 +696,12 @@ void ws_focus_cycle(Workspace* ws, bool forward);
 bool ws_try_quit(Workspace* ws, bool confirmed);
 
 /*
- * Re-runs filetype detection on every buffer that was not given :set syntax, after the set of
+ * re-runs filetype detection on every buffer that was not given :set syntax, after the set of
  * user languages changed. A user language with a loaded grammar wins over the built-in lexers.
  */
 [[nodiscard]] ExecStatus ws_redetect_syntax(Workspace* ws);
 
-/* Sets the buffer's highlighting to a user language, or to a built-in lexer when lang is null. */
+/* sets the buffer's highlighting to a user language, or to a built-in lexer when lang is null. */
 [[nodiscard]] ExecStatus ws_set_buffer_language(
     Workspace* ws,
     BufferSlot* slot,
@@ -710,19 +710,19 @@ bool ws_try_quit(Workspace* ws, bool confirmed);
 );
 
 /*
- * The name the buffer's language goes by in the configuration: a user grammar's name, else the
- * name of the built-in lexer, else a declared language whose rules match the file. False for
+ * the name the buffer's language goes by in the configuration: a user grammar's name, else the
+ * name of the built-in lexer, else a declared language whose rules match the file. false for
  * plain text.
  */
 bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_name);
 
 /*
- * Re-reads the indentation of every buffer from the language configuration and applies it to
- * the views showing them. Called after the configuration changed.
+ * re-reads the indentation of every buffer from the language configuration and applies it to
+ * the views showing them. called after the configuration changed.
  */
 void ws_refresh_language_options(Workspace* ws);
 
-/* The layout, expandtab and Tab width in effect for a buffer: its language's indent first. */
+/* the layout, expandtab and tab width in effect for a buffer: its language's indent first. */
 LayoutConfig ws_buffer_layout(const Workspace* ws, const BufferSlot* slot);
 bool ws_buffer_expandtab(const Workspace* ws, const BufferSlot* slot);
 uint32_t ws_buffer_indent_width(const Workspace* ws, const BufferSlot* slot, uint32_t tabstop);

@@ -105,6 +105,14 @@ Results: `N substitutions` (or `1 substitution`), `no matches`, `invalid pattern
 
 The rest of the line is the shell command, taken literally (no quote processing). These are the commands behind `|`, `!` and `Alt-!`. Messages: `no command`, `filter already running: Ctrl-c cancels it`, `filter failed (exit N): <first line of stderr>`. See [Editing](editing.md#shell-filters).
 
+### Line comments
+
+| Command | Effect |
+|---|---|
+| `:toggle-comment` | Add the active language's line-comment prefix to selected nonblank lines, or remove it when every selected nonblank line is already commented. One undo step covers all selections. |
+
+`:toggle-comment` uses configured `comment` prefixes first, including custom overrides. When a language has no explicit prefix, built-in C and Rust use `//`, and Python and shell use `#`. A configured empty string disables the command; other languages without a configured prefix report `no line comment prefix for language`. Blank lines are skipped. Selection endpoints are line-aware, and the operation creates one undo step.
+
 ### Formatting
 
 | Command | Aliases | Effect |
@@ -153,8 +161,9 @@ Examples:
 | Command | Arguments | Effect |
 |---|---|---|
 | `:language` | `<name> ext <ext...> [name <file...>] [shebang <interp...>]` | Declare a language and its detection rules. `ext` takes extensions with or without the leading dot. |
+| `:languages` | | Open a read-only report of built-in lexers and the optional Tree-sitter grammar catalog. Shared names appear once; catalog entries link to `:grammar-install <lang>`. The report does not inspect or load installed grammars. |
 | `:grammar` | `<lang> <path>` | Load a tree-sitter grammar library (`.so`) for *lang*. `~/` is expanded. |
-| `:grammar-install` | `[lang]` | With no argument, open a picker listing the built-in catalog grammars (`css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, `yaml`) and their status (`loaded`, `installed`, or `available`); `Enter` installs the selected grammar. With *lang*, asynchronously download, verify, compile and load it into `~/.config/novus/grammars/`. `Ctrl-c` cancels a running install. When tree-sitter support is not built, `:grammar-install` prints the catalog names. |
+| `:grammar-install` | `[lang]` | With no argument, open a picker listing the [built-in catalog grammars](languages.md#built-in-catalog-grammar-install) and their status (`loaded`, `installed`, or `available`); `Enter` installs the selected grammar. With *lang*, asynchronously download, verify, compile and load it into `~/.config/novus/grammars/`. `Ctrl-c` cancels a running install. When tree-sitter support is not built, `:grammar-install` prints the catalog names. |
 | `:highlights` | `<lang> <path>` | Set the highlight query file for *lang*. |
 | `:lsp` | `<lang> <command...>` | Register the language server command for *lang*. |
 | `:lsp_root` | `<lang> <marker...>` | Set up to 8 root marker file names for *lang*'s server. |

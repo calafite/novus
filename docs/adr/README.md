@@ -2,7 +2,7 @@
 
 An ADR records one significant decision: its context, the choice, the alternatives that were rejected and the consequences. ADRs are numbered sequentially and are append-only. To change a decision, add a new ADR and mark the old one `superseded by ADR-NNNN`; do not rewrite history. Start from [0000-template.md](0000-template.md).
 
-ADRs 0001-0009 were recorded retroactively from the "Architectural Decisions Summary" and surrounding sections of DESIGN.md and from DEVELOPMENT.md. They summarize those documents, which are the maintainers' private notes kept outside the repository. Where DESIGN.md names no rejected alternative, the ADR says so rather than inventing one.
+ADRs 0001-0009 were recorded retroactively from the "Architectural Decisions Summary" and surrounding sections of [DESIGN.md](../../DESIGN.md) and from [DEVELOPMENT.md](../../DEVELOPMENT.md). They summarize those documents, which are the maintainers' design and coding notes. Where [DESIGN.md](../../DESIGN.md) names no rejected alternative, the ADR says so rather than inventing one.
 
 | ADR | Title | Status |
 | :--- | :--- | :--- |

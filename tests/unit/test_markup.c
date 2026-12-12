@@ -1,13 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "lsp/markup.h"
+#include "syntax/lex.h"
 #include "test_harness.h"
 
 #include <stdint.h>
@@ -54,6 +55,24 @@ static bool span_style(const MarkupDoc* doc, uint32_t index, const char* want, u
         }
         for (uint64_t i = 0; i < n; i += 1U) {
             if (line->styles.ptr[at + i] != style) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+/* true when every byte of a matching span decodes to the requested syntax token. */
+static bool span_token(const MarkupDoc* doc, uint32_t index, const char* want, TokenKind kind) {
+    const MarkupLine* line = &doc->lines[index];
+    uint64_t n = strlen(want);
+    for (uint64_t at = 0; at + n <= line->text.len; at += 1U) {
+        if (memcmp(line->text.ptr + at, want, n) != 0) {
+            continue;
+        }
+        for (uint64_t byte = 0; byte < n; byte += 1U) {
+            if (markup_token_kind(line->styles.ptr[at + byte]) != kind) {
                 return false;
             }
         }
@@ -117,12 +136,111 @@ static void test_empty_input(void) {
 /* regression test for fenced code. */
 static void test_fenced_code(void) {
     Arena arena = { 0 };
-    MarkupDoc doc = render(&arena, "```c\nint x;\n\n\tif (x) {}\n```\nafter", WIDE);
+    MarkupDoc doc = render(&arena, "```\nint x;\n\n\tif (x) {}\n```\nafter", WIDE);
     TEST_ASSERT(doc.count == 4U);
     TEST_ASSERT(line_is(&doc, 0, "int x;") && all_style(&doc, 0, MARKUP_CODE));
     TEST_ASSERT(line_is(&doc, 1, ""));
     TEST_ASSERT(line_is(&doc, 2, "    if (x) {}") && all_style(&doc, 2, MARKUP_CODE));
     TEST_ASSERT(line_is(&doc, 3, "after") && all_style(&doc, 3, 0));
+    arena_destroy(&arena);
+}
+
+/* syntax tags language-aware fenced code while retaining the code marker. */
+static void test_fenced_syntax_tokens(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```c\nconst int answer = 42; // note\n```\n", WIDE);
+    TEST_ASSERT(span_token(&doc, 0, "const", TOKEN_KEYWORD));
+    TEST_ASSERT(span_token(&doc, 0, "42", TOKEN_NUMBER));
+    TEST_ASSERT(span_token(&doc, 0, "// note", TOKEN_COMMENT));
+    TEST_ASSERT((doc.lines[0].styles.ptr[0] & MARKUP_CODE) != 0);
+    arena_destroy(&arena);
+
+    doc = render(&arena, "```c\n/* \xe4\xb8\xad\xe6\x96\x87 */\n```", 5);
+    TEST_ASSERT(doc.count > 1U && lines_valid(&doc, 5));
+    for (uint32_t line = 0; line < doc.count; line += 1U) {
+        TEST_ASSERT(doc.lines[line].text.len == doc.lines[line].styles.len);
+        for (uint64_t byte = 0; byte < doc.lines[line].styles.len; byte += 1U) {
+            TEST_ASSERT(markup_token_kind(doc.lines[line].styles.ptr[byte]) == TOKEN_COMMENT);
+        }
+    }
+    arena_destroy(&arena);
+}
+
+/* verifies lexer state recovers when tab expansion exceeds the lexer line bound. */
+static void test_fenced_tabs_over_lexer_limit(void) {
+    uint8_t input[20000];
+    const char* const prefix = "```c\n/* open\n*/";
+    const char* const suffix = "\nint value;\n```";
+    uint64_t len = strlen(prefix);
+    memcpy(input, prefix, len);
+    for (uint32_t index = 0; index < 4096U; index += 1U) {
+        input[len] = '\t';
+        len += 1U;
+    }
+    memcpy(input + len, suffix, strlen(suffix));
+    len += strlen(suffix);
+    input[len] = 0;
+
+    Arena arena = { 0 };
+    TEST_ASSERT(arena_init(&arena, 1U << 20) == STATUS_OK);
+    MarkupOptions options = { .width = WIDE, .max_lines = 512, .max_bytes = 1U << 18 };
+    MarkupDoc doc = { 0 };
+    TEST_ASSERT(markup_render(&arena, slice_from_parts(input, len), options, &doc) == STATUS_OK);
+    bool found_type = false;
+    for (uint32_t line = 0; line < doc.count; line += 1U) {
+        if (span_token(&doc, line, "int", TOKEN_TYPE)) {
+            found_type = true;
+        }
+    }
+    TEST_ASSERT(found_type);
+    arena_destroy(&arena);
+
+    len = strlen(prefix);
+    memcpy(input, prefix, len);
+    for (uint32_t index = 0; index < 16500U; index += 1U) {
+        input[len] = '\t';
+        len += 1U;
+    }
+    memcpy(input + len, suffix, strlen(suffix));
+    len += strlen(suffix);
+    input[len] = 0;
+    TEST_ASSERT(arena_init(&arena, 1U << 22) == STATUS_OK);
+    options.max_lines = 1024;
+    options.max_bytes = 1U << 20;
+    TEST_ASSERT(markup_render(&arena, slice_from_parts(input, len), options, &doc) == STATUS_OK);
+    found_type = false;
+    for (uint32_t line = 0; line < doc.count; line += 1U) {
+        if (span_token(&doc, line, "int", TOKEN_TYPE)) {
+            found_type = true;
+        }
+    }
+    TEST_ASSERT(found_type && doc.truncated);
+    arena_destroy(&arena);
+}
+
+/* lexer state crosses lines and resets for a later fence. */
+static void test_fenced_syntax_state_and_fallback(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```c\n/* open\ninside */\n```\n```c\nint value;\n```\n", WIDE);
+    TEST_ASSERT(doc.count == 3U);
+    TEST_ASSERT(span_token(&doc, 1, "inside", TOKEN_COMMENT));
+    TEST_ASSERT(span_token(&doc, 2, "int", TOKEN_TYPE));
+    arena_destroy(&arena);
+
+    doc = render(&arena, "```cobol\nIF VALUE\n```", WIDE);
+    TEST_ASSERT(doc.count == 1U && all_style(&doc, 0, MARKUP_CODE));
+    arena_destroy(&arena);
+    doc = render(&arena, "```plaintext\nconst x = 1;\n```", WIDE);
+    TEST_ASSERT(doc.count == 1U && all_style(&doc, 0, MARKUP_CODE));
+    arena_destroy(&arena);
+
+    TEST_ASSERT(arena_init(&arena, 1U << 16) == STATUS_OK);
+    MarkupOptions options = { .width = WIDE, .max_lines = 64, .max_bytes = 4096, .literal = true };
+    TEST_ASSERT(
+        markup_render(&arena, slice_from_cstr("```c\nconst x = 1;\n```"), options, &doc)
+        == STATUS_OK
+    );
+    TEST_ASSERT(doc.count == 3U && all_style(&doc, 1, 0));
     arena_destroy(&arena);
 }
 
@@ -480,6 +598,10 @@ static void test_tabs(void) {
     doc = render(&arena, "```\n\t\tx\n```", 6);
     TEST_ASSERT(doc.count == 2U && line_is(&doc, 0, "      ") && line_is(&doc, 1, "  x"));
     arena_destroy(&arena);
+    doc = render(&arena, "```c\n\tconst \xe4\xb8\xad;\n```", WIDE);
+    TEST_ASSERT(doc.count == 1U && line_is(&doc, 0, "    const \xe4\xb8\xad;"));
+    TEST_ASSERT(span_token(&doc, 0, "const", TOKEN_KEYWORD));
+    arena_destroy(&arena);
 }
 
 /* regression test for wrap keeps clusters. */
@@ -546,6 +668,9 @@ static const TestCase CASES[] = {
     { "plain_text", test_plain_text },
     { "empty_input", test_empty_input },
     { "fenced_code", test_fenced_code },
+    { "fenced_syntax_tokens", test_fenced_syntax_tokens },
+    { "fenced_tabs_over_lexer_limit", test_fenced_tabs_over_lexer_limit },
+    { "fenced_syntax_state_fallback", test_fenced_syntax_state_and_fallback },
     { "fence_ignores_markdown", test_fence_ignores_markdown },
     { "unterminated_fence", test_unterminated_fence },
     { "code_hard_wrap", test_code_hard_wrap },

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-10
+ */
 #include "editor/jump.h"
 
 #include "buffer/change.h"
@@ -5,112 +10,219 @@
 #include "core/mem.h"
 #include "core/types.h"
 
+#include <assert.h>
 #include <stdint.h>
 
-static JumpEntry* entries_mut(JumpList* jl) {
-    return (JumpEntry*)jl->entries.data;
+/**
+ * returns a mutable pointer to the jump list entry array.
+ *
+ * @param list jump list to access, must not be null.
+ * @return mutable pointer to stored jump entries.
+ */
+[[nodiscard]] static JumpEntry* entries_mut(JumpList* list) {
+    assert(list != nullptr);
+
+    return (JumpEntry*)list->entries.data;
 }
 
-void jumps_init(JumpList* jl) {
-    *jl = (JumpList){ 0 };
-    heap_buf_init(&jl->entries);
+/**
+ * initializes an empty jump history list.
+ *
+ * @param list jump list to initialize, must not be null.
+ */
+void jumps_init(JumpList* list) {
+    assert(list != nullptr);
+
+    *list = (JumpList){ 0 };
+    heap_buf_init(&list->entries);
 }
 
-void jumps_destroy(JumpList* jl) {
-    heap_buf_destroy(&jl->entries);
-    jl->cur = 0;
+/**
+ * releases all heap storage owned by a jump history list and resets its cursor
+ * index.
+ *
+ * @param list jump list to destroy, must not be null.
+ */
+void jumps_destroy(JumpList* list) {
+    assert(list != nullptr);
+
+    heap_buf_destroy(&list->entries);
+    list->cur = 0;
 }
 
-uint64_t jumps_count(const JumpList* jl) {
-    return jl->entries.len / (uint64_t)sizeof(JumpEntry);
+/**
+ * returns the number of entries currently stored in a jump history list.
+ *
+ * @param list jump list to inspect, must not be null.
+ * @return number of stored jump entries.
+ */
+[[nodiscard]] uint64_t jumps_count(const JumpList* list) {
+    assert(list != nullptr);
+
+    return list->entries.len / (uint64_t)sizeof(JumpEntry);
 }
 
-const JumpEntry* jumps_items(const JumpList* jl) {
-    return (const JumpEntry*)jl->entries.data;
+/**
+ * returns a read-only pointer to the contiguous array of stored jump entries.
+ *
+ * @param list jump list to inspect, must not be null.
+ * @return pointer to the jump entry array, or null when empty.
+ */
+[[nodiscard]] const JumpEntry* jumps_items(const JumpList* list) {
+    assert(list != nullptr);
+
+    return (const JumpEntry*)list->entries.data;
 }
 
-[[nodiscard]] ExecStatus jumps_leave(JumpList* jl, JumpEntry from, JumpEntry to) {
-    uint64_t count = jumps_count(jl);
+/**
+ * records a jump from an origin location to a destination location, truncating
+ * any forward history past the current index and evicting the oldest entry if
+ * the list exceeds its capacity.
+ *
+ * @param list jump list to update, must not be null.
+ * @param from location left by the cursor.
+ * @param to destination location reached by the cursor.
+ * @return success on update, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus jumps_leave(JumpList* list, JumpEntry from, JumpEntry to) {
+    assert(list != nullptr);
+
+    const uint64_t entry_size = (uint64_t)sizeof(JumpEntry);
+    const uint64_t count = jumps_count(list);
     if (count == 0) {
-        ExecStatus st = heap_buf_append(&jl->entries, &from, (uint64_t)sizeof(from));
-        if (st != STATUS_OK) {
-            return st;
+        const ExecStatus status = heap_buf_append(&list->entries, &from, entry_size);
+        if (status != STATUS_OK) {
+            return status;
         }
-        jl->cur = 0;
+        list->cur = 0;
     } else {
-        entries_mut(jl)[jl->cur] = from;
-        jl->entries.len = (jl->cur + 1U) * (uint64_t)sizeof(JumpEntry);
+        assert(list->cur < count);
+        entries_mut(list)[list->cur] = from;
+        list->entries.len = (list->cur + 1U) * entry_size;
     }
-    ExecStatus st = heap_buf_append(&jl->entries, &to, (uint64_t)sizeof(to));
-    if (st != STATUS_OK) {
-        return st;
+
+    const ExecStatus status = heap_buf_append(&list->entries, &to, entry_size);
+    if (status != STATUS_OK) {
+        return status;
     }
-    jl->cur = jumps_count(jl) - 1U;
-    if (jumps_count(jl) > JUMPS_MAX) {
+
+    const uint64_t updated_count = jumps_count(list);
+    list->cur = updated_count - 1U;
+    if (updated_count > JUMPS_MAX) {
         core_memmove(
-            jl->entries.data, jl->entries.data + sizeof(JumpEntry),
-            (jumps_count(jl) - 1U) * (uint64_t)sizeof(JumpEntry)
+            list->entries.data, list->entries.data + entry_size, (updated_count - 1U) * entry_size
         );
-        jl->entries.len -= (uint64_t)sizeof(JumpEntry);
-        jl->cur -= 1U;
+        list->entries.len -= entry_size;
+        list->cur -= 1U;
     }
     return STATUS_OK;
 }
 
-bool jumps_step(JumpList* jl, bool forward, JumpEntry current, JumpEntry* out) {
-    uint64_t count = jumps_count(jl);
+/**
+ * moves one entry backward or forward in the jump history, updating the entry
+ * being left with the current cursor location.
+ *
+ * @param list jump list to step through, must not be null.
+ * @param forward true to step forward toward newer jumps, false to step backward.
+ * @param current current cursor location saved into the departed entry.
+ * @param out destination receiving the target jump entry, must not be null.
+ * @return true if a step succeeded, or false if the list is empty or at the end.
+ */
+[[nodiscard]] bool jumps_step(JumpList* list, bool forward, JumpEntry current, JumpEntry* out) {
+    assert(list != nullptr);
+    assert(out != nullptr);
+
+    const uint64_t count = jumps_count(list);
     if (count == 0) {
         return false;
     }
-    if (forward ? jl->cur + 1U >= count : jl->cur == 0) {
+    assert(list->cur < count);
+    const bool at_limit = forward ? list->cur + 1U >= count : list->cur == 0;
+    if (at_limit) {
         return false;
     }
-    entries_mut(jl)[jl->cur] = current;
-    jl->cur = forward ? jl->cur + 1U : jl->cur - 1U;
-    *out = entries_mut(jl)[jl->cur];
+
+    JumpEntry* items = entries_mut(list);
+    items[list->cur] = current;
+    list->cur = forward ? list->cur + 1U : list->cur - 1U;
+    *out = items[list->cur];
     return true;
 }
 
-void jumps_map(JumpList* jl, uint32_t buffer, const ChangeSet* changes) {
-    JumpEntry* items = entries_mut(jl);
-    uint64_t count = jumps_count(jl);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        if (items[i].buffer == buffer) {
-            items[i].pos = change_map_pos(changes, items[i].pos, ASSOC_BEFORE);
+/**
+ * remaps all jump entries belonging to a buffer through a committed change set.
+ *
+ * @param list jump list to update, must not be null.
+ * @param buffer raw identifier of the edited buffer.
+ * @param changes committed change set to map through, must not be null.
+ */
+void jumps_map(JumpList* list, uint32_t buffer, const ChangeSet* changes) {
+    assert(list != nullptr);
+    assert(changes != nullptr);
+
+    JumpEntry* items = entries_mut(list);
+    const uint64_t count = jumps_count(list);
+    for (uint64_t index = 0; index < count; index += 1U) {
+        if (items[index].buffer == buffer) {
+            items[index].pos = change_map_pos(changes, items[index].pos, ASSOC_BEFORE);
         }
     }
 }
 
+/**
+ * remaps all jump entries belonging to a buffer through a chain of undo or
+ * redo steps.
+ *
+ * @param list jump list to update, must not be null.
+ * @param buffer raw identifier of the edited buffer.
+ * @param undo undo tree owning the step nodes, must not be null.
+ * @param steps array of undo steps to apply, required when count is nonzero.
+ * @param count number of entries in the undo step array.
+ */
 void jumps_map_steps(
-    JumpList* jl,
+    JumpList* list,
     uint32_t buffer,
     const UndoTree* undo,
     const UndoStep* steps,
     uint64_t count
 ) {
-    JumpEntry* items = entries_mut(jl);
-    uint64_t total = jumps_count(jl);
-    for (uint64_t i = 0; i < total; i += 1U) {
-        if (items[i].buffer == buffer) {
-            items[i].pos = undo_steps_map_pos(undo, steps, count, items[i].pos, ASSOC_BEFORE);
+    assert(list != nullptr);
+    assert(undo != nullptr);
+    assert(count == 0 || steps != nullptr);
+
+    JumpEntry* items = entries_mut(list);
+    const uint64_t total = jumps_count(list);
+    for (uint64_t index = 0; index < total; index += 1U) {
+        if (items[index].buffer == buffer) {
+            items[index].pos =
+                undo_steps_map_pos(undo, steps, count, items[index].pos, ASSOC_BEFORE);
         }
     }
 }
 
-void jumps_forget(JumpList* jl, uint32_t buffer) {
-    JumpEntry* items = entries_mut(jl);
-    uint64_t total = jumps_count(jl);
+/**
+ * removes all jump entries referencing a closed buffer and keeps the current
+ * index valid within the remaining entries.
+ *
+ * @param list jump list to prune, must not be null.
+ * @param buffer raw identifier of the removed buffer.
+ */
+void jumps_forget(JumpList* list, uint32_t buffer) {
+    assert(list != nullptr);
+
+    JumpEntry* items = entries_mut(list);
+    const uint64_t total = jumps_count(list);
     uint64_t kept = 0;
-    uint64_t new_cur = 0;
-    for (uint64_t i = 0; i < total; i += 1U) {
-        if (i == jl->cur) {
-            new_cur = kept;
+    uint64_t updated_cur = 0;
+    for (uint64_t index = 0; index < total; index += 1U) {
+        if (index == list->cur) {
+            updated_cur = kept;
         }
-        if (items[i].buffer != buffer) {
-            items[kept] = items[i];
+        if (items[index].buffer != buffer) {
+            items[kept] = items[index];
             kept += 1U;
         }
     }
-    jl->entries.len = kept * (uint64_t)sizeof(JumpEntry);
-    jl->cur = kept == 0 ? 0 : min_u64(new_cur, kept - 1U);
+    list->entries.len = kept * (uint64_t)sizeof(JumpEntry);
+    list->cur = kept == 0 ? 0 : min_u64(updated_cur, kept - 1U);
 }

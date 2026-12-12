@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-24
+ * modified: 2026-12-10
+ */
 #include "editor/workspace.h"
 
 #include "buffer/buffer.h"
@@ -13,6 +18,7 @@
 #include "core/types.h"
 #include "editor/complete.h"
 #include "editor/filter.h"
+#include "editor/gitsigns.h"
 #include "editor/grammar_install.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
@@ -550,8 +556,7 @@ bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* 
         uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
         ByteSlice line = first_line_of(&slot->buf, head);
         GrammarId id = grammar_detect_declared(
-            &ws->grammars, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len),
-            line
+            &ws->grammars, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len), line
         );
         if (!grammar_id_is_null(id)) {
             *out_name = grammar_name(&ws->grammars, id);
@@ -621,6 +626,7 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     gparse_init(&slot->gparse);
     lsp_doc_init(&slot->lsp);
     words_init(&slot->words);
+    gsign_slot_init(&slot->signs);
     *out = (BufferId){ .raw = idx };
     return STATUS_OK;
 }
@@ -631,6 +637,7 @@ static void slot_release_uninit(Workspace* ws, BufferId id) {
     gparse_destroy(&slot_at(ws, id)->gparse);
     lsp_doc_destroy(&slot_at(ws, id)->lsp);
     words_destroy(&slot_at(ws, id)->words);
+    gsign_slot_destroy(&slot_at(ws, id)->signs);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -640,6 +647,7 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     }
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
+    gsigns_cancel_buffer(ws, id.raw);
     lsp_detach_buffer(ws, id);
     comp_close_popups(ws);
     jumps_forget(&ws->jumps, id.raw);
@@ -650,6 +658,7 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     gparse_destroy(&slot->gparse);
     lsp_doc_destroy(&slot->lsp);
     words_destroy(&slot->words);
+    gsign_slot_destroy(&slot->signs);
     slab_free(&ws->buffers, id.raw);
 }
 
@@ -699,8 +708,8 @@ BufferId ws_buffer_next_id(const Workspace* ws, BufferId after) {
 
 BufferId ws_buffer_cycle(const Workspace* ws, BufferId from, bool forward) {
     assert(ws != nullptr);
-    uint32_t next = forward ? pool_next_live(&ws->buffers, from.raw)
-                            : pool_prev_live(&ws->buffers, from.raw);
+    uint32_t next =
+        forward ? pool_next_live(&ws->buffers, from.raw) : pool_prev_live(&ws->buffers, from.raw);
     if (next == 0) {
         next = forward ? pool_next_live(&ws->buffers, 0) : pool_last_live(&ws->buffers);
     }
@@ -724,8 +733,7 @@ bool ws_buffer_dirty(const Workspace* ws, BufferId id) {
     if (slot->group_open && change_set_count(&slot->buf.open_changes) > 0) {
         return true;
     }
-    return slot->buf.format_dirty
-        || !undo_id_eq(slot->buf.undo.current, slot->buf.saved_undo_id);
+    return slot->buf.format_dirty || !undo_id_eq(slot->buf.undo.current, slot->buf.saved_undo_id);
 }
 
 bool ws_focused_dirty(const Workspace* ws) {
@@ -744,8 +752,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
 }
 
 static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlice path) {
-    if (!grammar_supported() || gparse_active(&slot->gparse)
-        || slot->syntax.kind != LEXER_PLAIN) {
+    if (!grammar_supported() || gparse_active(&slot->gparse) || slot->syntax.kind != LEXER_PLAIN) {
         return;
     }
     uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
@@ -845,6 +852,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
         return st;
     }
     slot->git_fresh = false;
+    gsign_slot_mark_stale(&slot->signs);
     if (override_path.len == 0) {
         lsp_on_saved(ws, id);
         return STATUS_OK;
@@ -863,12 +871,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     return st;
 }
 
-[[nodiscard]] ExecStatus ws_reload_buffer(
-    Workspace* ws,
-    BufferId id,
-    Arena* scratch,
-    bool force
-) {
+[[nodiscard]] ExecStatus ws_reload_buffer(Workspace* ws, BufferId id, Arena* scratch, bool force) {
     assert(ws != nullptr);
     assert(scratch != nullptr);
     BufferSlot* slot = slot_at(ws, id);
@@ -881,9 +884,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     }
     ByteSlice path_copy = slice_empty();
     ExecStatus st = arena_copy_slice(
-        scratch,
-        slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len),
-        &path_copy
+        scratch, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len), &path_copy
     );
     if (st != STATUS_OK) {
         return st;
@@ -918,6 +919,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     slot->buf.pieces.add = &slot->buf.add;
     slot->real_path = real;
     syntax_cache_reset(&slot->syntax);
+    gsign_slot_mark_stale(&slot->signs);
     gparse_reset(&slot->gparse);
     for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
          v = ws_view_next_id(ws, v)) {
@@ -1022,6 +1024,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     v->goals = goals;
     v->buffer = buffer;
     slot_at(ws, buffer)->git_fresh = false;
+    gsign_slot_mark_stale(&slot_at(ws, buffer)->signs);
     v->cfg.tabstop = ws_buffer_layout(ws, slot_at(ws, buffer)).tabstop;
     v->anchor = (ScrollAnchor){ 0 };
     layout_cache_invalidate_all(&v->cache);
@@ -1079,6 +1082,7 @@ static bool pristine_scratch(const Workspace* ws, BufferId id) {
     heap_buf_destroy(&slot->real_path);
     slot->real_path = real;
     slot->git_fresh = false;
+    gsign_slot_mark_stale(&slot->signs);
     lsp_detach_buffer(ws, id);
     if (!slot->syntax_overridden) {
         st = detect_syntax(ws, slot, new_path);
@@ -1267,6 +1271,7 @@ void ws_focus_view(Workspace* ws, ViewId view) {
     assert(!slot_at(ws, ws_focused_view(ws)->buffer)->group_open);
     ws->focus = view;
     slot_at(ws, ws_view_const(ws, view)->buffer)->git_fresh = false;
+    gsign_slot_mark_stale(&slot_at(ws, ws_view_const(ws, view)->buffer)->signs);
     ws_reset_command_state(ws);
     ws_relayout(ws);
 }
@@ -1518,6 +1523,7 @@ void ws_destroy(Workspace* ws) {
         gparse_destroy(&slot->gparse);
         lsp_doc_destroy(&slot->lsp);
         words_destroy(&slot->words);
+        gsign_slot_destroy(&slot->signs);
     }
     lsp_destroy(&ws->lsp);
     lsp_ui_destroy(&ws->lspui);
@@ -1528,6 +1534,7 @@ void ws_destroy(Workspace* ws) {
     job_cancel(ws);
     filter_destroy(ws);
     ginst_destroy(&ws->ginst);
+    gsigns_destroy(&ws->gsigns);
     slab_destroy(&ws->views);
     slab_destroy(&ws->buffers);
     slab_destroy(&ws->splits);
@@ -1633,6 +1640,7 @@ WsOptions ws_options_default(void) {
     reg_init(&ws->regs);
     grammar_registry_init(&ws->grammars);
     ginst_init(&ws->ginst);
+    gsigns_init(&ws->gsigns);
     lsp_init(&ws->lsp);
     lsp_ui_init(&ws->lspui);
     comp_state_init(&ws->comp);

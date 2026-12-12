@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #include "config/config.h"
@@ -708,6 +708,7 @@ static ExecStatus apply_entry(Scope* sc, const Pending* p) {
     if (st == STATUS_OK) {
         if (p->has_comment) {
             entry->comment_len = u8_from_u64(p->comment.len);
+            entry->has_comment = true;
             core_memcpy(entry->comment, p->comment.ptr, p->comment.len);
         }
         if (p->has_indent) {
