@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 #pragma once
 
@@ -16,6 +16,11 @@ typedef enum : uint8_t {
     TABLINE_MULTIPLE,
     TABLINE_NEVER,
 } TablineMode;
+
+typedef enum : uint8_t {
+    GIT_SIGN_BASELINE_INDEX = 0,
+    GIT_SIGN_BASELINE_HEAD,
+} GitSignBaseline;
 
 /*
  * the presentation switches of the workspace. the default is the modern look; ui_options_classic
@@ -43,6 +48,7 @@ typedef struct {
     bool mouse;
     bool which_key;
     bool git_signs;
+    GitSignBaseline git_sign_baseline;
 } UiOptions;
 
 UiOptions ui_options_default(void);

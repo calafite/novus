@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 #include "editor/gitsigns.h"
 
@@ -28,28 +28,33 @@ static Proc idle_proc(void) {
     return (Proc){ .pid = -1, .fds = { -1, -1, -1 } };
 }
 
+/* initializes a slot with no stored hunks and a pending first refresh. */
 void gsign_slot_init(GitSignSlot* slot) {
     assert(slot != nullptr);
     *slot = (GitSignSlot){ .stale = true };
     heap_buf_init(&slot->hunks);
 }
 
+/* releases a slot's stored hunk array. */
 void gsign_slot_destroy(GitSignSlot* slot) {
     assert(slot != nullptr);
     heap_buf_destroy(&slot->hunks);
     slot->count = 0;
 }
 
+/* marks a slot for a debounced refresh without discarding its last result. */
 void gsign_slot_mark_stale(GitSignSlot* slot) {
     assert(slot != nullptr);
     slot->stale = true;
 }
 
+/* returns a read-only view of a slot's stored hunks. */
 GitHunkList gsign_slot_list(const GitSignSlot* slot) {
     assert(slot != nullptr);
     return (GitHunkList){ .items = (const GitHunk*)slot->hunks.data, .count = slot->count };
 }
 
+/* initializes the single-child refresh controller and its output buffer. */
 void gsigns_init(GitSigns* signs) {
     assert(signs != nullptr);
     *signs = (GitSigns){ .proc = idle_proc() };
@@ -67,17 +72,20 @@ static void reset_active(GitSigns* signs) {
     signs->out.len = 0;
 }
 
+/* stops any running child and releases the refresh output buffer. */
 void gsigns_destroy(GitSigns* signs) {
     assert(signs != nullptr);
     reset_active(signs);
     heap_buf_destroy(&signs->out);
 }
 
+/* tells whether the workspace has a child refresh in flight. */
 bool gsigns_has_active(const Workspace* ws) {
     assert(ws != nullptr);
     return ws->gsigns.active;
 }
 
+/* writes the running child's stdout descriptor into the poll list when capacity allows. */
 uint32_t gsigns_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
     assert(ws != nullptr);
     const GitSigns* signs = &ws->gsigns;
@@ -103,10 +111,14 @@ static const BufferSlot* slot_by_index_const(const Workspace* ws, uint32_t idx) 
     return slab_get_const(&ws->buffers, idx);
 }
 
+/* returns the nearest refresh deadline or the poll interval for an active child. */
 int32_t gsigns_poll_timeout_ms(const Workspace* ws, uint64_t now_ns) {
     assert(ws != nullptr);
     if (!ws->options.ui.git_signs) {
         return -1;
+    }
+    if (ws->gsigns.baseline != ws->options.ui.git_sign_baseline) {
+        return 0;
     }
     if (ws->gsigns.active) {
         return GSIGNS_POLL_MS;
@@ -178,7 +190,7 @@ static void split_path(ByteSlice path, ByteSlice* dir, ByteSlice* name) {
  * so a missing git program stays quiet, and optional locks are turned off so the refresh never
  * contends with the user's own git commands. paths are quoted, so odd file names are safe.
  */
-static ExecStatus build_command(HeapBuf* cmd, ByteSlice path) {
+static ExecStatus build_command(HeapBuf* cmd, ByteSlice path, GitSignBaseline baseline) {
     ByteSlice dir = slice_empty();
     ByteSlice name = slice_empty();
     split_path(path, &dir, &name);
@@ -187,7 +199,13 @@ static ExecStatus build_command(HeapBuf* cmd, ByteSlice path) {
         st = append_quoted(cmd, dir);
     }
     if (st == STATUS_OK) {
-        st = append_cstr(cmd, " diff --no-ext-diff --no-color -U0 -- ");
+        st = append_cstr(cmd, " diff --no-ext-diff --no-color -U0");
+    }
+    if (st == STATUS_OK && baseline == GIT_SIGN_BASELINE_HEAD) {
+        st = append_cstr(cmd, " HEAD");
+    }
+    if (st == STATUS_OK) {
+        st = append_cstr(cmd, " -- ");
     }
     if (st == STATUS_OK) {
         st = append_quoted(cmd, name);
@@ -203,10 +221,11 @@ static ExecStatus build_command(HeapBuf* cmd, ByteSlice path) {
 static ExecStatus start_refresh(Workspace* ws, uint32_t idx, uint64_t now_ns) {
     BufferSlot* slot = slot_by_index(ws, idx);
     ByteSlice path = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+    GitSigns* signs = &ws->gsigns;
+    GitSignBaseline baseline = ws->options.ui.git_sign_baseline;
     HeapBuf cmd = { 0 };
     heap_buf_init(&cmd);
-    ExecStatus st = build_command(&cmd, path);
-    GitSigns* signs = &ws->gsigns;
+    ExecStatus st = build_command(&cmd, path, baseline);
     if (st == STATUS_OK) {
         st = proc_spawn(&signs->proc, slice_from_parts(cmd.data, cmd.len));
     }
@@ -227,6 +246,7 @@ static ExecStatus start_refresh(Workspace* ws, uint32_t idx, uint64_t now_ns) {
     signs->overflow = false;
     signs->buffer = idx;
     signs->started_ns = now_ns;
+    signs->baseline = baseline;
     signs->out.len = 0;
     return STATUS_OK;
 }
@@ -378,6 +398,33 @@ static bool next_due(Workspace* ws, uint64_t now_ns, uint32_t* out_idx) {
     return false;
 }
 
+/*
+ * invalidates old-coordinate results after a baseline change and requests fresh diffs for every
+ * live buffer. a running child is stopped before it can publish signs from the previous setting.
+ */
+static void refresh_baseline(Workspace* ws, bool* out_changed) {
+    GitSigns* signs = &ws->gsigns;
+    GitSignBaseline baseline = ws->options.ui.git_sign_baseline;
+    if (signs->baseline == baseline) {
+        return;
+    }
+    reset_active(signs);
+    signs->baseline = baseline;
+    for (uint32_t buffer_index = 1; buffer_index < ws->buffers.bump_end; buffer_index += 1U) {
+        if (!slab_is_live(&ws->buffers, buffer_index)) {
+            continue;
+        }
+        GitSignSlot* sign = &slot_by_index(ws, buffer_index)->signs;
+        if (sign->count > 0) {
+            sign->count = 0;
+            sign->hunks.len = 0;
+            *out_changed = true;
+        }
+        sign->stale = true;
+        sign->due_ns = 0;
+    }
+}
+
 [[nodiscard]] ExecStatus gsigns_service(
     Workspace* ws,
     Arena* scratch,
@@ -391,6 +438,7 @@ static bool next_due(Workspace* ws, uint64_t now_ns, uint32_t* out_idx) {
     if (!ws->options.ui.git_signs) {
         return STATUS_OK;
     }
+    refresh_baseline(ws, out_changed);
     if (ws->gsigns.active) {
         return poll_active(ws, scratch, now_ns, out_changed);
     }
@@ -401,6 +449,7 @@ static bool next_due(Workspace* ws, uint64_t now_ns, uint32_t* out_idx) {
     return start_refresh(ws, idx, now_ns);
 }
 
+/* stops a refresh serving a buffer that is being removed. */
 void gsigns_cancel_buffer(Workspace* ws, uint32_t buffer) {
     assert(ws != nullptr);
     if (ws->gsigns.active && ws->gsigns.buffer == buffer) {
@@ -408,6 +457,7 @@ void gsigns_cancel_buffer(Workspace* ws, uint32_t buffer) {
     }
 }
 
+/* jumps to the next or previous changed hunk in the focused buffer. */
 [[nodiscard]] ExecStatus gsigns_goto(Workspace* ws, bool forward) {
     assert(ws != nullptr);
     View* view = ws_focused_view(ws);

@@ -18,7 +18,7 @@ All are set with `:set` ([Configuration](configuration.md#options)).
 | `icons` | on | Nerd Font glyphs; off uses ASCII |
 | `clock` | on | Time in the status line |
 | `which_key` | on | Floating popup for pending prefix keys and registers |
-| `git_signs` | on | Gutter marks for lines added, modified or removed compared with the git index ([Git signs](#git-signs)) |
+| `git_signs` | on | Gutter marks for lines added, modified or removed against the selected Git baseline ([Git signs](#git-signs)) |
 | `tabline` | `multiple` | `always`, `multiple` (only with two or more buffers), `never` |
 | `statusline` | `powerline` | `powerline` or `plain` |
 | `tree_width` | 30 | File tree width, 12 to 80 |
@@ -59,7 +59,7 @@ The gutter shows line numbers, and a letter for the worst diagnostic on a line (
 
 ## Git signs
 
-For a file inside a git repository the gutter marks lines that differ from the index: `+` for added lines, `~` for modified lines and `_` on the line above a deletion. The marks come from `git diff -U0` run in the background after the file is opened, saved or its window regains focus, so typing is never blocked. They show the saved file, so unsaved edits appear after the next save. Outside a repository, or when `git` is not installed, nothing is drawn and no error is shown.
+For a file inside a git repository the gutter marks lines that differ from the selected baseline: `+` for added lines, `~` for modified lines and `_` on the line above a deletion. The default is `index`, which compares the saved file with the git index. Use `:set git_sign_baseline head` to compare the saved file with `HEAD`, including the net effect of staged and unstaged changes together; use `:set git_sign_baseline index` to return to the default. These are alternative coordinate spaces, so the gutter shows one baseline at a time rather than mixing staged and unstaged hunks. If the repository has no `HEAD` commit, the head baseline shows no signs until a commit exists. The marks come from `git diff -U0` run in the background after the file is opened, saved or its window regains focus, so typing is never blocked. They show the saved file, so unsaved edits appear after the next save. Outside a repository, or when `git` is not installed, nothing is drawn and no error is shown.
 
 A diagnostic on the same line takes the gutter instead. The colours are the `git_add`, `git_change` and `git_delete` slots (by default the diff colours of each theme). `set nogit_signs` turns the marks off. Use `]g` and `[g` to jump between changed hunks ([Keybindings](keybindings.md)).
 

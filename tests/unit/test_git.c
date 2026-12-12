@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 #include "core/arena.h"
 #include "core/fs.h"
@@ -441,6 +441,170 @@ static void test_service_reads_real_repository(void) {
     tmp_remove(&t);
 }
 
+/*
+ * creates a temporary repository with a committed five-line file. callers remove the directory
+ * after destroying any editor fixture that uses it.
+ */
+static void git_repo_make(TmpDir* temp, char* command, size_t capacity) {
+    tmp_make(temp);
+    test_fmt(
+        command, capacity,
+        "cd '%s' && git init -q . && printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f.txt && "
+        "git add f.txt && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "
+        "commit -q -m init",
+        temp->dir
+    );
+    TEST_ASSERT(system(command) == 0);
+}
+
+/* runs a fixed git command in the temporary repository and fails on process errors. */
+static void git_repo_run(TmpDir* temp, char* command, size_t capacity, const char* operation) {
+    test_fmt(command, capacity, "cd '%s' && %s", temp->dir, operation);
+    TEST_ASSERT(system(command) == 0);
+}
+
+/* opens the fixture file in a fresh editor workspace and waits for its first sign refresh. */
+static void git_file_open(Fx* editor, const TmpDir* temp, char* command, size_t capacity) {
+    fx_init(editor, "");
+    sign_look(editor);
+    test_fmt(command, capacity, ":e %s/f.txt<CR>", temp->dir);
+    keys(editor, command);
+    settle(editor);
+}
+
+/* rejects invalid baseline settings without changing the default index baseline. */
+static void test_service_baseline_invalid_options(void) {
+    Fx editor = { 0 };
+    fx_init(&editor, "");
+    sign_look(&editor);
+    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
+    keys(&editor, ":set git_sign_baseline unsupported<CR>");
+    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
+    TEST_ASSERT(editor.ws.message_is_error);
+    keys(&editor, ":set git_sign_baseline<CR>");
+    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
+    TEST_ASSERT(editor.ws.message_is_error);
+    fx_destroy(&editor);
+}
+
+/* verifies default, staged, unstaged and mixed comparisons against index and head. */
+static void test_service_baseline_comparisons(void) {
+    if (!git_available()) {
+        return;
+    }
+    TmpDir temp = { 0 };
+    char command[1024];
+    git_repo_make(&temp, command, sizeof(command));
+    Fx editor = { 0 };
+    git_file_open(&editor, &temp, command, sizeof(command));
+    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
+    TEST_ASSERT(fx_slot(&editor)->signs.count == 0);
+
+    git_repo_run(
+        &temp, command, sizeof(command), "printf 'one\\nTWO\\nthree\\nfour\\nfive\\n' > f.txt"
+    );
+    keys(&editor, ":set git_sign_baseline head<CR>");
+    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_HEAD);
+    settle(&editor);
+    GitHunkList hunks = gsign_slot_list(&fx_slot(&editor)->signs);
+    TEST_ASSERT(hunks.count == 1);
+    expect_hunk(&hunks, 0, 2, 1, GIT_HUNK_MODIFIED);
+
+    git_repo_run(&temp, command, sizeof(command), "git add f.txt");
+    keys(&editor, ":set git_sign_baseline index<CR>");
+    settle(&editor);
+    TEST_ASSERT(fx_slot(&editor)->signs.count == 0);
+    keys(&editor, ":set git_sign_baseline head<CR>");
+    settle(&editor);
+    hunks = gsign_slot_list(&fx_slot(&editor)->signs);
+    TEST_ASSERT(hunks.count == 1);
+    expect_hunk(&hunks, 0, 2, 1, GIT_HUNK_MODIFIED);
+
+    git_repo_run(
+        &temp, command, sizeof(command), "printf 'one\\nTWO\\nTHREE\\nfour\\nfive\\n' > f.txt"
+    );
+    keys(&editor, ":set git_sign_baseline index<CR>");
+    settle(&editor);
+    hunks = gsign_slot_list(&fx_slot(&editor)->signs);
+    TEST_ASSERT(hunks.count == 1);
+    expect_hunk(&hunks, 0, 3, 1, GIT_HUNK_MODIFIED);
+    keys(&editor, ":set git_sign_baseline head<CR>");
+    settle(&editor);
+    hunks = gsign_slot_list(&fx_slot(&editor)->signs);
+    TEST_ASSERT(hunks.count == 1);
+    expect_hunk(&hunks, 0, 2, 2, GIT_HUNK_MODIFIED);
+
+    fx_destroy(&editor);
+    tmp_remove(&temp);
+}
+
+/* cancels an in-flight refresh after a baseline change and confirms repeated refreshes. */
+static void test_service_baseline_refresh(void) {
+    if (!git_available()) {
+        return;
+    }
+    TmpDir temp = { 0 };
+    char command[1024];
+    git_repo_make(&temp, command, sizeof(command));
+    Fx editor = { 0 };
+    git_file_open(&editor, &temp, command, sizeof(command));
+    git_repo_run(
+        &temp, command, sizeof(command), "printf 'one\\nTWO\\nTHREE\\nfour\\nfive\\n' > f.txt"
+    );
+    gsign_slot_mark_stale(&fx_slot(&editor)->signs);
+    uint64_t service_ns = fs_monotonic_ns();
+    bool changed = false;
+    TEST_ASSERT(gsigns_service(&editor.ws, &editor.frame, service_ns, &changed) == STATUS_OK);
+    struct timespec debounce = { .tv_sec = 0, .tv_nsec = 200L * 1000000L };
+    nanosleep(&debounce, nullptr);
+    service_ns = fs_monotonic_ns();
+    TEST_ASSERT(gsigns_service(&editor.ws, &editor.frame, service_ns, &changed) == STATUS_OK);
+    TEST_ASSERT(gsigns_has_active(&editor.ws));
+    keys(&editor, ":set git_sign_baseline head<CR>");
+    service_ns = fs_monotonic_ns();
+    TEST_ASSERT(gsigns_service(&editor.ws, &editor.frame, service_ns, &changed) == STATUS_OK);
+    TEST_ASSERT(!gsigns_has_active(&editor.ws));
+    TEST_ASSERT(fx_slot(&editor)->signs.count == 0);
+    settle(&editor);
+    GitHunkList hunks = gsign_slot_list(&fx_slot(&editor)->signs);
+    TEST_ASSERT(hunks.count == 1);
+    expect_hunk(&hunks, 0, 2, 2, GIT_HUNK_MODIFIED);
+
+    gsign_slot_mark_stale(&fx_slot(&editor)->signs);
+    settle(&editor);
+    hunks = gsign_slot_list(&fx_slot(&editor)->signs);
+    TEST_ASSERT(hunks.count == 1);
+    expect_hunk(&hunks, 0, 2, 2, GIT_HUNK_MODIFIED);
+    fx_destroy(&editor);
+    tmp_remove(&temp);
+}
+
+/* shows no head-baseline signs or errors for a repository without a commit. */
+static void test_service_baseline_without_head(void) {
+    if (!git_available()) {
+        return;
+    }
+    TmpDir temp = { 0 };
+    tmp_make(&temp);
+    char command[1024];
+    test_fmt(
+        command, sizeof(command), "cd '%s' && git init -q . && printf 'uncommitted\\n' > f.txt",
+        temp.dir
+    );
+    TEST_ASSERT(system(command) == 0);
+    Fx editor = { 0 };
+    fx_init(&editor, "");
+    sign_look(&editor);
+    test_fmt(command, sizeof(command), ":e %s/f.txt<CR>", temp.dir);
+    keys(&editor, command);
+    keys(&editor, ":set git_sign_baseline head<CR>");
+    settle(&editor);
+    TEST_ASSERT(fx_slot(&editor)->signs.count == 0);
+    TEST_ASSERT(!editor.ws.message_is_error);
+    fx_destroy(&editor);
+    tmp_remove(&temp);
+}
+
 /* a file outside any repository ends up with no signs and no error message. */
 static void test_service_quiet_outside_repository(void) {
     TmpDir t = { 0 };
@@ -491,6 +655,10 @@ int main(void) {
         { "render_diagnostics_win", test_render_diagnostics_win },
         { "hunk_navigation", test_hunk_navigation },
         { "service_reads_real_repository", test_service_reads_real_repository },
+        { "service_baseline_invalid_options", test_service_baseline_invalid_options },
+        { "service_baseline_comparisons", test_service_baseline_comparisons },
+        { "service_baseline_refresh", test_service_baseline_refresh },
+        { "service_baseline_without_head", test_service_baseline_without_head },
         { "service_quiet_outside_repository", test_service_quiet_outside_repository },
         { "service_idle_when_option_off", test_service_idle_when_option_off },
     };
