@@ -100,7 +100,7 @@ void lsp_symbols_map_steps(
     uint64_t count
 );
 
-/* The name of the deepest symbol whose range holds pos; empty when none does. */
+/* the name of the deepest symbol whose range holds pos; empty when none does. */
 ByteSlice lsp_symbol_at(const LspSymbols* symbols, uint64_t pos);
 
 constexpr uint32_t LSP_SYMBOL_CHAIN_MAX = 16;
