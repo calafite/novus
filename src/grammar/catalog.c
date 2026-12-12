@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-07
+ * modified: 2026-12-12
+ */
 #include "grammar/catalog.h"
 
 #include "core/slice.h"
@@ -150,15 +155,38 @@ static const GrammarSpec CATALOG[] = {
 
 constexpr uint32_t CATALOG_COUNT = (uint32_t)(sizeof(CATALOG) / sizeof(CATALOG[0]));
 
+/**
+ * returns the number of pinned grammar specifications.
+ *
+ * the catalog is immutable and sorted by name.
+ *
+ * returns the catalog entry count.
+ */
 uint32_t grammar_catalog_count(void) {
     return CATALOG_COUNT;
 }
 
+/**
+ * returns a catalog entry by its sorted index.
+ *
+ * requires an index smaller than the catalog count.
+ *
+ * params: index is the zero-based catalog position.
+ * returns a pointer to the immutable specification.
+ */
 const GrammarSpec* grammar_catalog_at(uint32_t index) {
     assert(index < CATALOG_COUNT);
     return &CATALOG[index];
 }
 
+/**
+ * finds a catalog entry by its exact language name.
+ *
+ * scans the small immutable catalog in name order.
+ *
+ * params: name is the requested language name.
+ * returns the matching specification, or null when absent.
+ */
 const GrammarSpec* grammar_catalog_find(ByteSlice name) {
     for (uint32_t i = 0; i < CATALOG_COUNT; i += 1U) {
         if (slice_eq(slice_from_cstr(CATALOG[i].name), name)) {
@@ -168,6 +196,14 @@ const GrammarSpec* grammar_catalog_find(ByteSlice name) {
     return nullptr;
 }
 
+/**
+ * returns the portion of a path after its final separator.
+ *
+ * scans once and preserves the original slice storage.
+ *
+ * params: path is a possibly empty path slice.
+ * returns the basename slice.
+ */
 static ByteSlice base_name(ByteSlice path) {
     uint64_t base = 0;
     for (uint64_t i = 0; i < path.len; i += 1U) {
@@ -178,6 +214,14 @@ static ByteSlice base_name(ByteSlice path) {
     return slice_drop(path, base);
 }
 
+/**
+ * reads the next shebang word and advances the cursor.
+ *
+ * skips spaces and tabs, then stops at whitespace or line ending.
+ *
+ * params: text is the source line and pos is the mutable cursor.
+ * returns the next word, or an empty slice at end of input.
+ */
 static ByteSlice next_word(ByteSlice text, uint64_t* pos) {
     while (*pos < text.len && (text.ptr[*pos] == ' ' || text.ptr[*pos] == '\t')) {
         *pos += 1U;
@@ -190,6 +234,14 @@ static ByteSlice next_word(ByteSlice text, uint64_t* pos) {
     return slice_sub(text, start, *pos);
 }
 
+/**
+ * extracts a direct or env-based interpreter from a shebang line.
+ *
+ * removes path prefixes and skips env options before selecting its command.
+ *
+ * params: line is the first line of a file.
+ * returns the interpreter basename, or an empty slice when unavailable.
+ */
 static ByteSlice shebang_interpreter(ByteSlice line) {
     if (line.len < 2U || line.ptr[0] != '#' || line.ptr[1] != '!') {
         return slice_empty();
@@ -207,6 +259,15 @@ static ByteSlice shebang_interpreter(ByteSlice line) {
     }
 }
 
+/**
+ * matches a file using catalog extensions before interpreter names.
+ *
+ * checks the final extension first to preserve established precedence, then
+ * checks a direct or env-based shebang against declared interpreter names.
+ *
+ * params: path is the file path and first_line is its first line.
+ * returns the matching specification, or null when no rule matches.
+ */
 const GrammarSpec* grammar_catalog_match(ByteSlice path, ByteSlice first_line) {
     ByteSlice name = base_name(path);
     uint64_t dot = name.len;
