@@ -23,6 +23,7 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -101,15 +102,22 @@ static void read_file(const char* path, HeapBuf* out) {
         return;
     }
     uint8_t chunk[4096];
-    size_t n = 0;
-    while (!feof(f) && !ferror(f)) {
-        n = fread(chunk, 1, sizeof(chunk), f);
-        if (n == 0) {
+    for (;;) {
+        errno = 0;
+        size_t bytes_read = fread(chunk, 1, sizeof(chunk), f);
+        bool interrupted = ferror(f) && errno == EINTR;
+        if (bytes_read > 0) {
+            TEST_ASSERT(heap_buf_append(out, chunk, bytes_read) == STATUS_OK);
+        }
+        if (interrupted) {
+            clearerr(f);
+            continue;
+        }
+        TEST_ASSERT(!ferror(f));
+        if (feof(f) || bytes_read == 0) {
             break;
         }
-        TEST_ASSERT(heap_buf_append(out, chunk, n) == STATUS_OK);
     }
-    TEST_ASSERT(!ferror(f));
     fclose(f);
 }
 
@@ -374,6 +382,32 @@ static void test_info_reports_starting_server(void) {
         slice_from_parts(info_text.data, info_text.len),
         slice_from_cstr("configured, starting; capabilities pending")
     ));
+    heap_buf_destroy(&info_text);
+    t_destroy(&t);
+}
+
+/*
+ * reports the configured state when the focused document has no attached server.
+ */
+static void test_info_reports_configured_unattached_server(void) {
+    T t = { 0 };
+    t_init_with(&t, "", false);
+    t_open(&t, "a.fk", "plain\n");
+    char line[1024];
+    test_fmt(line, sizeof(line), "lsp fake %s", g_fake_path);
+    TEST_ASSERT(ex(&t, line) == STATUS_OK);
+    cur_doc(&t)->server = 0U;
+    TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
+    const Buffer* info = fx_buf_c(&t.fx);
+    uint64_t info_len = buffer_total_bytes(info);
+    HeapBuf info_text = { 0 };
+    heap_buf_init(&info_text);
+    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
+    ByteSlice report = slice_from_parts(info_text.data, info_text.len);
+    TEST_ASSERT(
+        slice_has(report, slice_from_cstr("language server: configured, not attached or running"))
+    );
     heap_buf_destroy(&info_text);
     t_destroy(&t);
 }
@@ -862,6 +896,7 @@ static const TestCase CASES[] = {
     { "config_and_lazy_start", test_config_and_lazy_start },
     { "info_reports_inlay_display_state", test_info_reports_inlay_display_state },
     { "info_reports_starting_server", test_info_reports_starting_server },
+    { "info_reports_configured_unattached_server", test_info_reports_configured_unattached_server },
     { "other_language_is_ignored", test_other_language_is_ignored },
     { "root_detection", test_root_detection },
     { "handshake_and_open", test_handshake_and_open },
