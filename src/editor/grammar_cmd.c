@@ -5,6 +5,7 @@
  */
 #include "editor/grammar_cmd.h"
 
+#include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -14,6 +15,7 @@
 #include "editor/workspace.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
+#include "syntax/lex.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -22,6 +24,101 @@ constexpr uint32_t LANGUAGE_ITEMS_MAX = 32;
 
 static void fail(Workspace* ws, const char* text) {
     ws_set_message(ws, text);
+}
+
+/*
+ * purpose: append one terminated string to the report buffer.
+ * invariants: the source remains borrowed and is never modified.
+ * algorithm: measure the string and append exactly its non-terminating bytes.
+ * params: text is the destination and value is the source string.
+ * returns: the append status, including allocation failure.
+ */
+static ExecStatus append_text(HeapBuf* text, const char* value) {
+    ByteSlice slice = slice_from_cstr(value);
+    return heap_buf_append(text, slice.ptr, slice.len);
+}
+
+/*
+ * purpose: append one language entry with its lexer and catalog capabilities.
+ * invariants: the supplied name remains unchanged and appears exactly once in the row.
+ * algorithm: append the name, capability labels, install command when catalogued, and newline.
+ * params: text is the destination, name is catalog metadata, and the booleans select capabilities.
+ * returns: the append status, including allocation failure.
+ */
+static ExecStatus append_language_line(
+    HeapBuf* text,
+    ByteSlice name,
+    bool builtin,
+    bool catalog_entry
+) {
+    ExecStatus st = heap_buf_append(text, name.ptr, name.len);
+    if (st == STATUS_OK) {
+        st = append_text(text, " - ");
+    }
+    if (st == STATUS_OK && builtin) {
+        st = append_text(text, catalog_entry ? "built-in lexer fallback" : "built-in lexer");
+    }
+    if (st == STATUS_OK && builtin && catalog_entry) {
+        st = append_text(text, "; ");
+    }
+    if (st == STATUS_OK && catalog_entry) {
+        st = append_text(
+            text, grammar_supported()
+                      ? "optional Tree-sitter grammar; run :grammar-install "
+                      : "optional Tree-sitter grammar disabled; run :grammar-install "
+        );
+    }
+    if (st == STATUS_OK && catalog_entry) {
+        st = heap_buf_append(text, name.ptr, name.len);
+    }
+    if (st == STATUS_OK) {
+        st = heap_buf_append(text, "\n", 1U);
+    }
+    return st;
+}
+
+/*
+ * purpose: open a read-only report of selectable lexers and catalog grammars.
+ * invariants: shared names appear once, and the built-in lexer is identified as fallback.
+ * algorithm: merge the static lexer and catalog metadata into a scratch buffer, then focus it.
+ * params: ws is the active workspace.
+ * returns: success or the allocation/edit failure; no installation or library loading is run.
+ */
+[[nodiscard]] ExecStatus gcmd_languages(Workspace* ws) {
+    assert(ws != nullptr);
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    ExecStatus st = append_text(&text, "Built-in lexers and optional grammars\n\n");
+    for (uint32_t i = 0; st == STATUS_OK && i < lexer_selectable_count(); i += 1U) {
+        ByteSlice name = lexer_name(lexer_selectable(i));
+        bool catalog_entry = grammar_catalog_find(name) != nullptr;
+        st = append_language_line(&text, name, true, catalog_entry);
+    }
+    for (uint32_t i = 0; st == STATUS_OK && i < grammar_catalog_count(); i += 1U) {
+        ByteSlice name = slice_from_cstr(grammar_catalog_at(i)->name);
+        LexerKind kind = LEXER_PLAIN;
+        if (!lexer_from_name(name, &kind)) {
+            st = append_language_line(&text, name, false, true);
+        }
+    }
+    if (st == STATUS_OK && !grammar_supported()) {
+        st = append_text(&text, "\nTree-sitter support was disabled in this build.\n");
+    }
+    BufferId id = BUFFER_NULL;
+    if (st == STATUS_OK) {
+        st = ws_new_scratch(ws, &id);
+    }
+    if (st == STATUS_OK) {
+        st = buffer_apply_edit(
+            &ws_buffer(ws, id)->buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(),
+            slice_empty(), nullptr
+        );
+    }
+    heap_buf_destroy(&text);
+    if (st == STATUS_OK) {
+        st = ws_set_view_buffer(ws, ws->focus, id);
+    }
+    return st;
 }
 
 static bool keyword_kind(ByteSlice word, GrammarRuleKind* out) {

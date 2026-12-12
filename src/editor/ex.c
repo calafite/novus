@@ -75,6 +75,7 @@ static const char* const COMMAND_NAMES[] = {
     "highlights",
     "insert-output",
     "language",
+    "languages",
     "ls",
     "lsp",
     "lsp-info",
@@ -940,6 +941,13 @@ static ExecStatus exec_messages(Workspace* ws) {
     return st;
 }
 
+/*
+ * purpose: execute one parsed ex command in the active workspace.
+ * invariants: command arguments remain borrowed from the command frame.
+ * algorithm: match the command name to a handler, validate usage, and return its status.
+ * params: ws and scratch own command state; cmd, bang, args, and argc describe the parsed input.
+ * returns: the selected handler status or a recoverable invalid-command status.
+ */
 static ExecStatus dispatch_command(
     Workspace* ws,
     Arena* scratch,
@@ -1004,6 +1012,14 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("language"))) {
         return gcmd_language(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("languages"))) {
+        if (bang || argc != 0U) {
+            ws_set_error(ws, "usage: :languages");
+            return STATUS_ERR_INVALID;
+        }
+        return gcmd_languages(ws);
     }
 
     if (slice_eq(cmd, slice_from_cstr("grammar"))) {

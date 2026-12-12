@@ -25,6 +25,14 @@
  *   highlights <lang> <path>
  */
 [[nodiscard]] ExecStatus gcmd_language(Workspace* ws, const ByteSlice* args, uint32_t argc);
+/*
+ * purpose: open a report derived from the built-in lexer and grammar catalogs.
+ * invariants: names shared by the catalogs are presented once.
+ * algorithm: delegate report creation and focus the resulting scratch buffer.
+ * params: ws is the active workspace.
+ * returns: success or a recoverable allocation or buffer-edit failure.
+ */
+[[nodiscard]] ExecStatus gcmd_languages(Workspace* ws);
 [[nodiscard]] ExecStatus gcmd_grammar(
     Workspace* ws,
     Arena* scratch,

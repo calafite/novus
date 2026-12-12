@@ -153,6 +153,7 @@ Examples:
 | Command | Arguments | Effect |
 |---|---|---|
 | `:language` | `<name> ext <ext...> [name <file...>] [shebang <interp...>]` | Declare a language and its detection rules. `ext` takes extensions with or without the leading dot. |
+| `:languages` | | Open a read-only report of built-in lexers and the optional Tree-sitter grammar catalog. Shared names appear once; catalog entries link to `:grammar-install <lang>`. The report does not inspect or load installed grammars. |
 | `:grammar` | `<lang> <path>` | Load a tree-sitter grammar library (`.so`) for *lang*. `~/` is expanded. |
 | `:grammar-install` | `[lang]` | With no argument, open a picker listing the built-in catalog grammars (`css`, `go`, `html`, `javascript`, `lua`, `python`, `rust`, `tsx`, `typescript`, `yaml`) and their status (`loaded`, `installed`, or `available`); `Enter` installs the selected grammar. With *lang*, asynchronously download, verify, compile and load it into `~/.config/novus/grammars/`. `Ctrl-c` cancels a running install. When tree-sitter support is not built, `:grammar-install` prints the catalog names. |
 | `:highlights` | `<lang> <path>` | Set the highlight query file for *lang*. |
