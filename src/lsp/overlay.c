@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-12
+ */
+
 #include "lsp/overlay.h"
 
 #include "buffer/change.h"
@@ -188,9 +194,7 @@ void lsp_symbols_map(LspSymbols* symbols, const ChangeSet* changes) {
     uint64_t count = lsp_symbols_count(symbols);
     for (uint64_t i = 0; i < count; i += 1U) {
         items[i].start = change_map_pos(changes, items[i].start, ASSOC_AFTER);
-        items[i].end = max_u64(
-            items[i].start, change_map_pos(changes, items[i].end, ASSOC_BEFORE)
-        );
+        items[i].end = max_u64(items[i].start, change_map_pos(changes, items[i].end, ASSOC_BEFORE));
     }
     symbols->stale = true;
     symbols->due_ns = 0;
@@ -275,7 +279,8 @@ uint32_t lsp_symbol_chain(
         n += 1U;
     }
     for (uint32_t k = 0; k < n; k += 1U) {
-        out_names[k] = slice_from_parts(symbols->names.data + chain[k]->name_off, chain[k]->name_len);
+        out_names[k] =
+            slice_from_parts(symbols->names.data + chain[k]->name_off, chain[k]->name_len);
     }
     return n;
 }

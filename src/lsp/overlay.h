@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-12
+ */
+
 #pragma once
 
 #include "buffer/change.h"

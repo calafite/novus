@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-12
+ */
+
 #include "lsp/feature.h"
 
 #include "buffer/buffer.h"
@@ -47,8 +53,13 @@ static uint64_t ms_until(uint64_t due, uint64_t now) {
     return due > now ? (due - now) / NS_PER_MS + 1U : 0U;
 }
 
-static ExecStatus send_quiet(Workspace* ws, const LfCtx* ctx, LspRequest* req, LspInflight* slot,
-                             LspReqKind kind) {
+static ExecStatus send_quiet(
+    Workspace* ws,
+    const LfCtx* ctx,
+    LspRequest* req,
+    LspInflight* slot,
+    LspReqKind kind
+) {
     uint64_t id = req->id;
     ExecStatus st = lsp_request_send(ws, req);
     if (st != STATUS_OK) {
@@ -168,8 +179,7 @@ static ExecStatus tick_semantic_tokens(Workspace* ws, uint64_t now) {
     yyjson_mut_val* params = nullptr;
     lfeat_supersede(ws, &ws->lspui.sem_req);
     if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_SEMANTIC_TOKENS, "textDocument/semanticTokens/full", 0, &req,
-            &params
+            ws, &ctx, LSP_REQ_SEMANTIC_TOKENS, "textDocument/semanticTokens/full", 0, &req, &params
         )) {
         return STATUS_OK;
     }
@@ -384,8 +394,7 @@ void lfeat_on_semantic_tokens(
         uint32_t length = 0;
         uint32_t tok_type = 0;
         if (!lsp_json_u32(v0, &delta_line) || !lsp_json_u32(v1, &delta_start)
-            || !lsp_json_u32(v2, &length) || !lsp_json_u32(v3, &tok_type)
-            || !yyjson_is_uint(v4)) {
+            || !lsp_json_u32(v2, &length) || !lsp_json_u32(v3, &tok_type) || !yyjson_is_uint(v4)) {
             break;
         }
         uint64_t tok_mods = yyjson_get_uint(v4);
@@ -405,9 +414,8 @@ void lfeat_on_semantic_tokens(
         if (length == 0 || length > UINT32_MAX - cur_char) {
             continue;
         }
-        TokenKind kind = tok_type < srv->sem_legend_len
-            ? (TokenKind)srv->sem_legend[tok_type]
-            : TOKEN_PLAIN;
+        TokenKind kind =
+            tok_type < srv->sem_legend_len ? (TokenKind)srv->sem_legend[tok_type] : TOKEN_PLAIN;
         if (kind == TOKEN_PLAIN) {
             continue;
         }
