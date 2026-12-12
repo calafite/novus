@@ -860,6 +860,112 @@ static void test_inlay_hints_from_server(void) {
     t_destroy(&t);
 }
 
+/* verifies markup tooltip rendering without sending a hover request. */
+static void test_inlay_hint_tooltip_exact_anchor(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":{\"kind\":\"markdown\",\"value\":\"**type** detail\"}}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    uint64_t requests = log_count(&t, "textDocument/hover");
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(log_count(&t, "textDocument/hover") == requests);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("type detail")));
+    TEST_ASSERT(t.fx.ws.lspui.hover.styles.data[0] == MARKUP_BOLD);
+    t_destroy(&t);
+}
+
+/* verifies string tooltip rendering at its exact anchor. */
+static void test_inlay_hint_tooltip_string(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":\"earlier tooltip\"},{\"position\":{\"line\":0,\"character\":5},"
+        "\"label\":\": u8\",\"tooltip\":\"string tooltip\"}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 2U);
+    at(&t, 5);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("string tooltip")));
+    t_destroy(&t);
+}
+
+/* verifies that another byte uses the regular server hover request. */
+static void test_inlay_hint_tooltip_nonmatch_falls_back(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":\"hint detail\"}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    resp(&t, "textDocument_hover", "{\"contents\":\"normal hover\"}");
+    at(&t, 4);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(log_count(&t, "textDocument/hover") == 1U);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("normal hover")));
+    t_destroy(&t);
+}
+
+/* verifies that editing the document removes previously owned tooltip text. */
+static void test_inlay_hint_tooltip_stale_after_edit(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":\"stale tooltip\"}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    keys(&t.fx, "ggix<Esc>");
+    TEST_ASSERT(cur_doc(&t)->hints.stale);
+    resp(&t, "textDocument_hover", "{\"contents\":\"fresh hover\"}");
+    at(&t, 5);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(log_count(&t, "textDocument/hover") == 1U);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("fresh hover")));
+    t_destroy(&t);
+}
+
+/* verifies that a late hover answer cannot replace a newer tooltip popup. */
+static void test_inlay_hint_tooltip_wins_over_older_hover(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(&t, "textDocument_hover", "#delay 300\n{\"contents\":\"older hover\"}");
+    at(&t, 5);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, log_count(&t, "textDocument/hover") == 1U);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":\"new tooltip\"}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, slice_eq(hover_text(&t), slice_from_cstr("new tooltip")));
+    for (uint32_t i = 0; i < 60U; i += 1U) {
+        pump(&t);
+    }
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("new tooltip")));
+    t_destroy(&t);
+}
+
 static void test_inlay_hints_rerequest_when_the_view_scrolls(void) {
     T t = { 0 };
     char text[1200] = { 0 };
@@ -1132,6 +1238,11 @@ static const TestCase CASES[] = {
     { "code_action_and_apply_edit", test_code_action_and_apply_edit },
     { "errors_and_cancel", test_errors_and_cancel },
     { "inlay_hints_from_server", test_inlay_hints_from_server },
+    { "inlay_hint_tooltip_exact_anchor", test_inlay_hint_tooltip_exact_anchor },
+    { "inlay_hint_tooltip_string", test_inlay_hint_tooltip_string },
+    { "inlay_hint_tooltip_nonmatch_fallback", test_inlay_hint_tooltip_nonmatch_falls_back },
+    { "inlay_hint_tooltip_stale_edit", test_inlay_hint_tooltip_stale_after_edit },
+    { "inlay_hint_tooltip_older_hover", test_inlay_hint_tooltip_wins_over_older_hover },
     { "inlay_hints_scroll_rerequest", test_inlay_hints_rerequest_when_the_view_scrolls },
     { "breadcrumb_symbols", test_breadcrumb_symbols },
     { "breadcrumb_chain_flat", test_breadcrumb_chain_from_flat_symbol_information },

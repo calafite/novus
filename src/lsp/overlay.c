@@ -15,24 +15,33 @@
 #include <assert.h>
 #include <stdint.h>
 
+/* initializes empty hint, label, and tooltip storage for one document. */
 void lsp_hints_init(LspHints* hints) {
     assert(hints != nullptr);
     *hints = (LspHints){ 0 };
     heap_buf_init(&hints->items);
     heap_buf_init(&hints->text);
+    heap_buf_init(&hints->tooltips);
+    heap_buf_init(&hints->tooltip_text);
     hints->stale = true;
 }
 
+/* releases all owned hint, label, and tooltip storage for one document. */
 void lsp_hints_destroy(LspHints* hints) {
     assert(hints != nullptr);
     heap_buf_destroy(&hints->items);
     heap_buf_destroy(&hints->text);
+    heap_buf_destroy(&hints->tooltips);
+    heap_buf_destroy(&hints->tooltip_text);
 }
 
+/* clears the current response and invalidates its range and tooltip data. */
 void lsp_hints_clear(LspHints* hints) {
     assert(hints != nullptr);
     hints->items.len = 0;
     hints->text.len = 0;
+    hints->tooltips.len = 0;
+    hints->tooltip_text.len = 0;
     hints->due_ns = 0;
     hints->have_range = false;
     hints->stale = true;
@@ -71,6 +80,74 @@ static LspHint* hints_mut(LspHints* hints) {
     return st;
 }
 
+/*
+ * copies one bounded tooltip for its exact source byte.
+ *
+ * the record and text buffers share the lifetime of the current hint response. oversized text is
+ * truncated at a utf-8 boundary, and entries beyond either cap are omitted. failure: returns an
+ * allocation status without publishing a partial record.
+ */
+[[nodiscard]] ExecStatus lsp_hint_tooltip_push(
+    LspHints* hints,
+    uint64_t byte,
+    ByteSlice text,
+    bool literal
+) {
+    assert(hints != nullptr);
+    uint64_t count = hints->tooltips.len / (uint64_t)sizeof(LspHintTooltip);
+    if (count >= LSP_HINT_TOOLTIPS_MAX || hints->tooltip_text.len >= LSP_HINT_TOOLTIP_BYTES_MAX) {
+        return STATUS_OK;
+    }
+    uint64_t room = LSP_HINT_TOOLTIP_BYTES_MAX - hints->tooltip_text.len;
+    uint64_t take = min_u64(text.len, LSP_HINT_TOOLTIP_TEXT_MAX);
+    take = min_u64(take, room);
+    while (take < text.len && take > 0 && (text.ptr[take] & 0xC0U) == 0x80U) {
+        take -= 1U;
+    }
+    if (take == 0) {
+        return STATUS_OK;
+    }
+    LspHintTooltip item = {
+        .byte = byte,
+        .text_off = u32_from_u64(hints->tooltip_text.len),
+        .text_len = u32_from_u64(take),
+        .literal = literal,
+    };
+    ExecStatus st = heap_buf_append(&hints->tooltip_text, text.ptr, take);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = heap_buf_append(&hints->tooltips, &item, sizeof(item));
+    if (st != STATUS_OK) {
+        hints->tooltip_text.len = item.text_off;
+    }
+    return st;
+}
+
+/*
+ * returns the last tooltip at one exact source byte.
+ *
+ * scanning response order makes duplicate-anchor handling deterministic, with the final record
+ * taking precedence. an empty result means no displayable tooltip was stored.
+ */
+ByteSlice lsp_hint_tooltip_at(const LspHints* hints, uint64_t byte, bool* literal) {
+    assert(hints != nullptr);
+    assert(literal != nullptr);
+    const LspHintTooltip* items = (const LspHintTooltip*)hints->tooltips.data;
+    uint64_t count = hints->tooltips.len / (uint64_t)sizeof(LspHintTooltip);
+    const LspHintTooltip* found = nullptr;
+    for (uint64_t i = 0; i < count; i += 1U) {
+        if (items[i].byte == byte) {
+            found = &items[i];
+        }
+    }
+    if (found == nullptr) {
+        return slice_empty();
+    }
+    *literal = found->literal;
+    return slice_from_parts(hints->tooltip_text.data + found->text_off, found->text_len);
+}
+
 void lsp_hints_finish(LspHints* hints, uint64_t* epoch_counter) {
     LspHint* items = hints_mut(hints);
     uint64_t count = lsp_hints_count(hints);
@@ -105,6 +182,8 @@ void lsp_hints_map(LspHints* hints, const ChangeSet* changes, uint64_t* epoch_co
         items[i].byte = change_map_pos(changes, items[i].byte, ASSOC_AFTER);
     }
     hints_changed(hints, epoch_counter);
+    hints->tooltips.len = 0;
+    hints->tooltip_text.len = 0;
 }
 
 void lsp_hints_map_steps(
@@ -124,6 +203,8 @@ void lsp_hints_map_steps(
         items[i].byte = undo_steps_map_pos(undo, steps, count, items[i].byte, ASSOC_AFTER);
     }
     hints_changed(hints, epoch_counter);
+    hints->tooltips.len = 0;
+    hints->tooltip_text.len = 0;
 }
 
 void lsp_symbols_init(LspSymbols* symbols) {

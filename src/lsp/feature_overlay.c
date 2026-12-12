@@ -245,6 +245,36 @@ static uint32_t read_label(yyjson_val* hint, uint8_t* buf) {
     return len;
 }
 
+/*
+ * reads the protocol's string or markup-content tooltip.
+ *
+ * markup content is copied as text and preserves plaintext formatting as a literal flag. malformed
+ * or unsupported values are ignored.
+ */
+static ByteSlice read_tooltip(yyjson_val* hint, bool* literal) {
+    yyjson_val* tooltip = lsp_json_get(hint, "tooltip");
+    *literal = false;
+    if (yyjson_is_str(tooltip)) {
+        return lsp_json_slice(tooltip);
+    }
+    if (!yyjson_is_obj(tooltip)) {
+        return slice_empty();
+    }
+    yyjson_val* value = lsp_json_get(tooltip, "value");
+    if (!yyjson_is_str(value)) {
+        return slice_empty();
+    }
+    ByteSlice kind = lsp_json_slice(lsp_json_get(tooltip, "kind"));
+    *literal = slice_eq(kind, slice_from_cstr("plaintext"));
+    return lsp_json_slice(value);
+}
+
+/*
+ * replaces stored hints and tooltips with one current protocol response.
+ *
+ * coordinates are converted against the synchronized mirror before protocol memory expires.
+ * stale responses do not copy borrowed tooltip text into document storage.
+ */
 void lfeat_on_inlay_hints(
     Workspace* ws,
     uint32_t srv_idx,
@@ -279,13 +309,18 @@ void lfeat_on_inlay_hints(
             if (!lfeat_read_pos(lsp_json_get(item, "position"), &pos)) {
                 continue;
             }
+            uint64_t byte = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, pos);
             uint8_t label[HINT_LABEL_CAP];
             uint32_t len = read_label(item, label);
-            if (len == 0) {
-                continue;
+            if (len > 0
+                && lsp_hints_push(&doc->hints, byte, slice_from_parts(label, len)) != STATUS_OK) {
+                break;
             }
-            uint64_t byte = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, pos);
-            if (lsp_hints_push(&doc->hints, byte, slice_from_parts(label, len)) != STATUS_OK) {
+            bool literal = false;
+            ByteSlice tooltip = read_tooltip(item, &literal);
+            if (tooltip.len > 0
+                && lsp_hint_tooltip_push(&doc->hints, byte, tooltip, literal) != STATUS_OK) {
+                ws_set_message(ws, "out of memory");
                 break;
             }
         }

@@ -534,6 +534,41 @@ static uint64_t tilde_run(ByteSlice text) {
     return st;
 }
 
+/*
+ * replaces the open popup with rendered owned tooltip text.
+ *
+ * the text is copied before rendering uses scratch arena memory. failure closes the old popup and
+ * reports allocation failure; empty rendered content does not open a popup.
+ */
+[[nodiscard]] static ExecStatus show_tooltip(Workspace* ws, ByteSlice text, bool literal) {
+    LspHover* hover = &ws->lspui.hover;
+    hover->text.len = 0;
+    hover->styles.len = 0;
+    hover->truncated = false;
+    Arena arena = { 0 };
+    ExecStatus st = arena_init(&arena, HOVER_ARENA_BYTES);
+    if (st == STATUS_OK) {
+        st = append_markup(&arena, hover, text, literal);
+    }
+    arena_destroy(&arena);
+    if (st != STATUS_OK) {
+        lsp_ui_close_hover(&ws->lspui);
+        ws_set_message(ws, "out of memory");
+        return st;
+    }
+    while (hover->text.len > 0 && hover->text.data[hover->text.len - 1U] == '\n') {
+        hover->text.len -= 1U;
+        hover->styles.len -= 1U;
+    }
+    if (hover->text.len == 0) {
+        lsp_ui_close_hover(&ws->lspui);
+        return STATUS_OK;
+    }
+    hover->scroll = 0;
+    hover->open = true;
+    return STATUS_OK;
+}
+
 void lfeat_on_hover(
     Workspace* ws,
     uint32_t srv_idx,
@@ -567,9 +602,25 @@ void lfeat_on_hover(
     (void)srv_idx;
 }
 
+/*
+ * opens a tooltip at the exact cursor byte or sends the regular hover request.
+ *
+ * stored tooltip bytes belong to the current document response; a missing tooltip preserves the
+ * existing server hover path. unsupported hover requests are reported without creating a request.
+ */
 [[nodiscard]] ExecStatus lfeat_hover(Workspace* ws) {
     LfCtx ctx = { 0 };
-    if (!lfeat_context(ws, LSP_CAP_HOVER, "hover", &ctx)) {
+    if (!lfeat_context(ws, 0, "hover", &ctx)) {
+        return STATUS_OK;
+    }
+    bool literal = false;
+    ByteSlice tooltip = lsp_hint_tooltip_at(&ctx.doc->hints, ctx.head, &literal);
+    if (tooltip.len > 0) {
+        lfeat_supersede(ws, &ws->lspui.hover_req);
+        return show_tooltip(ws, tooltip, literal);
+    }
+    if ((ctx.srv->caps & LSP_CAP_HOVER) == 0) {
+        say_plain(ws, "hover", " is not supported by the server");
         return STATUS_OK;
     }
     lfeat_supersede(ws, &ws->lspui.hover_req);

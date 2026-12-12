@@ -18,15 +18,25 @@
 
 constexpr uint32_t LSP_HINTS_MAX = 2000;
 constexpr uint32_t LSP_HINT_TEXT_MAX = 96;
+constexpr uint32_t LSP_HINT_TOOLTIPS_MAX = 256;
+constexpr uint32_t LSP_HINT_TOOLTIP_TEXT_MAX = 16384;
+constexpr uint32_t LSP_HINT_TOOLTIP_BYTES_MAX = 65536;
 constexpr uint32_t LSP_SYMBOLS_MAX = 4000;
 constexpr uint32_t LSP_SYMBOL_NAME_MAX = 64;
 constexpr uint32_t LSP_SEM_TOKENS_MAX = 32768;
 
-/* A hint shown before the buffer byte it names; text_off is an offset into LspHints.text. */
+/* a hint shown before the buffer byte it names; text_off is an offset into lsp hints text. */
 typedef LayoutVirtual LspHint;
 
+typedef struct {
+    uint64_t byte;
+    uint32_t text_off;
+    uint32_t text_len;
+    bool literal;
+} LspHintTooltip;
+
 /*
- * The inlay hints a server answered for the lines lo_line to hi_line, sorted by byte and kept
+ * the inlay hints a server answered for the lines lo_line to hi_line, sorted by byte and kept
  * current through every change until a newer answer replaces them. stale says the text changed
  * or the view moved since, so the next tick asks again once due_ns has passed (0 = not armed).
  * epoch identifies the set for the layout's caches and changes whenever the set does.
@@ -50,10 +60,21 @@ void lsp_hints_clear(LspHints* hints);
 uint64_t lsp_hints_count(const LspHints* hints);
 const LspHint* lsp_hints_items(const LspHints* hints);
 
-/* Entries past LSP_HINTS_MAX are dropped, long text truncated at a byte boundary. */
+/* entries past lsp hints max are dropped, long text truncated at a byte boundary. */
 [[nodiscard]] ExecStatus lsp_hints_push(LspHints* hints, uint64_t byte, ByteSlice text);
 
-/* Sorts by byte (stable) and takes a fresh epoch. */
+/* copies bounded tooltip text for an anchor; duplicates keep response order and the last wins. */
+[[nodiscard]] ExecStatus lsp_hint_tooltip_push(
+    LspHints* hints,
+    uint64_t byte,
+    ByteSlice text,
+    bool literal
+);
+
+/* returns the last tooltip at an exact byte anchor, or an empty slice when none exists. */
+ByteSlice lsp_hint_tooltip_at(const LspHints* hints, uint64_t byte, bool* literal);
+
+/* sorts by byte (stable) and takes a fresh epoch. */
 void lsp_hints_finish(LspHints* hints, uint64_t* epoch_counter);
 
 void lsp_hints_map(LspHints* hints, const ChangeSet* changes, uint64_t* epoch_counter);
@@ -74,7 +95,7 @@ typedef struct {
     uint32_t depth;
 } LspSymbol;
 
-/* The outline of a document in source order, parents before their children. */
+/* the outline of a document in source order, parents before their children. */
 typedef struct {
     HeapBuf items;
     HeapBuf names;
@@ -108,10 +129,10 @@ ByteSlice lsp_symbol_at(const LspSymbols* symbols, uint64_t pos);
 constexpr uint32_t LSP_SYMBOL_CHAIN_MAX = 16;
 
 /*
- * The symbols whose range holds pos, outermost first, at most LSP_SYMBOL_CHAIN_MAX (the
- * innermost ones when there are more). Nesting comes from range containment, not from depth, so
+ * the symbols whose range holds pos, outermost first, at most LSP_SYMBOL_CHAIN_MAX (the
+ * innermost ones when there are more). nesting comes from range containment, not from depth, so
  * a flat SymbolInformation list gives the same chain as a hierarchical DocumentSymbol tree:
- * ranges are ordered by size, larger first, and equal ranges keep source order. Returns the count
+ * ranges are ordered by size, larger first, and equal ranges keep source order. returns the count
  * written to out_names.
  */
 uint32_t lsp_symbol_chain(

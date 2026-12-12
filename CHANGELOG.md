@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Which-key popup listing the continuations of a pending key prefix, and a register preview.
 - `:messages` command to review past status messages.
 - LSP semantic token highlighting.
+- Exact-anchor inlay-hint tooltips in the hover popup.
 - `:grammar-install` command and a built-in grammar catalog for tree-sitter onboarding.
 - `:config-errors` opens a location picker; Enter jumps to the offending file and line.
 - Quote-aware command-line completion, and `:map` completes action names.
