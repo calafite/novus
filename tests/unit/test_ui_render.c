@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-02
+ * modified: 2026-12-12
+ */
+
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/mem.h"
@@ -342,8 +348,9 @@ static void test_statusline_segment_drop_order(void) {
     TEST_ASSERT((plan40 & STATUS_SEG_CLOCK) == 0);
     info.encoding = slice_empty();
     uint32_t plan40_plain = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
-    TEST_ASSERT((plan40_plain & (STATUS_SEG_PATH | STATUS_SEG_DIAG))
-                == (STATUS_SEG_PATH | STATUS_SEG_DIAG));
+    TEST_ASSERT(
+        (plan40_plain & (STATUS_SEG_PATH | STATUS_SEG_DIAG)) == (STATUS_SEG_PATH | STATUS_SEG_DIAG)
+    );
     TEST_ASSERT((plan40_plain & STATUS_SEG_CLOCK) == 0);
 }
 
@@ -401,15 +408,16 @@ static void test_git_head_variants(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
     char cmd[600];
-    test_fmt(cmd, sizeof(cmd),
-             "mkdir -p '%s/a/.git' '%s/a/src/deep' '%s/b/src' '%s/real.git' '%s/c' && "
-             "printf 'ref: refs/heads/main\\n' > '%s/a/.git/HEAD' && "
-             "printf '0123456789abcdef0123456789abcdef01234567\\n' > '%s/c/HEAD' && "
-             "printf 'ref: refs/heads/wt-branch\\n' > '%s/real.git/HEAD' && "
-             "printf 'gitdir: %s/real.git\\n' > '%s/b/.git' && "
-             "mkdir -p '%s/c/.git' && cp '%s/c/HEAD' '%s/c/.git/HEAD'",
-             t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir,
-             t.dir);
+    test_fmt(
+        cmd, sizeof(cmd),
+        "mkdir -p '%s/a/.git' '%s/a/src/deep' '%s/b/src' '%s/real.git' '%s/c' && "
+        "printf 'ref: refs/heads/main\\n' > '%s/a/.git/HEAD' && "
+        "printf '0123456789abcdef0123456789abcdef01234567\\n' > '%s/c/HEAD' && "
+        "printf 'ref: refs/heads/wt-branch\\n' > '%s/real.git/HEAD' && "
+        "printf 'gitdir: %s/real.git\\n' > '%s/b/.git' && "
+        "mkdir -p '%s/c/.git' && cp '%s/c/HEAD' '%s/c/.git/HEAD'",
+        t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir
+    );
     TEST_ASSERT(system(cmd) == 0);
     tmp_write(&t, "a/src/deep/f.c", "x\n");
     tmp_write(&t, "b/src/g.c", "x\n");
@@ -521,6 +529,16 @@ static void add_hint(Fx* fx, uint64_t byte, const char* text) {
     TEST_ASSERT(lsp_hints_push(h, byte, slice_from_cstr(text)) == STATUS_OK);
 }
 
+/*
+ * adds a hint with an explicit display role for rendering coverage.
+ *
+ * the role is layout metadata and does not change the label or anchor.
+ */
+static void add_styled_hint(Fx* fx, uint64_t byte, const char* text, LayoutVirtualStyle style) {
+    LspHints* hints = &fx_slot(fx)->lsp.hints;
+    TEST_ASSERT(lsp_hints_push_kind(hints, byte, slice_from_cstr(text), style) == STATUS_OK);
+}
+
 static void finish_hints(Fx* fx) {
     lsp_hints_finish(&fx_slot(fx)->lsp.hints, &fx->ws.lspui.virt_epoch);
 }
@@ -585,6 +603,41 @@ static void test_inlay_hint_wrap_and_insert_cursor(void) {
     keys(&fx, "Q");
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "abcdQXYe"));
+    fx_destroy(&fx);
+}
+
+/*
+ * renders type and parameter hints with semantic colors and preserves ordinary fallback.
+ *
+ * adjacent labels exercise mixed roles in one virtual-text run without changing placement.
+ */
+static void test_inlay_hint_kind_colors_and_fallback(void) {
+    Fx fx = { 0 };
+    hints_fixture(&fx, "ab = 1;\n", 40);
+    fx.ws.theme.inlay_hint_fg = color_rgb(180, 180, 180);
+    fx.ws.theme.syn_type = color_rgb(240, 80, 80);
+    fx.ws.theme.syn_variable = color_rgb(80, 180, 240);
+    add_styled_hint(&fx, 2, ": T", LAYOUT_VIRT_STYLE_TYPE);
+    add_styled_hint(&fx, 2, " p", LAYOUT_VIRT_STYLE_PARAMETER);
+    add_hint(&fx, 2, " ?");
+    finish_hints(&fx);
+    fx_render(&fx);
+    TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab: T p ? = 1;"));
+    const Cell* type_cell = cell_grid_at(&fx.grid, 0, 4);
+    const Cell* parameter_cell = cell_grid_at(&fx.grid, 0, 6);
+    const Cell* ordinary_cell = cell_grid_at(&fx.grid, 0, 8);
+    TEST_ASSERT(color_eq(type_cell->fg, fx.ws.theme.syn_type));
+    TEST_ASSERT(color_eq(parameter_cell->fg, fx.ws.theme.syn_variable));
+    TEST_ASSERT(color_eq(ordinary_cell->fg, fx.ws.theme.inlay_hint_fg));
+    TEST_ASSERT(!color_eq(type_cell->fg, parameter_cell->fg));
+    TEST_ASSERT(!color_eq(type_cell->fg, ordinary_cell->fg));
+    TEST_ASSERT(!color_eq(parameter_cell->fg, ordinary_cell->fg));
+
+    fx.ws.theme.syn_type = color_default();
+    fx.ws.theme.syn_variable = color_default();
+    fx_render(&fx);
+    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 4)->fg, fx.ws.theme.inlay_hint_fg));
+    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 6)->fg, fx.ws.theme.inlay_hint_fg));
     fx_destroy(&fx);
 }
 
@@ -778,6 +831,7 @@ int main(void) {
         { "command_feedback", test_command_feedback },
         { "inlay_layout_cursor", test_inlay_hint_layout_and_cursor },
         { "inlay_wrap_insert", test_inlay_hint_wrap_and_insert_cursor },
+        { "inlay_kind_colors_fallback", test_inlay_hint_kind_colors_and_fallback },
         { "inlay_remap_refresh", test_inlay_hint_remap_and_refresh },
         { "ui_options", test_ui_options_roundtrip },
         { "icons_one_cell", test_icons_are_one_cell },

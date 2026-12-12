@@ -61,10 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Recent additions
 
+- `:languages` read-only report for discovering built-in lexers and optional catalog grammars.
 - Command, search and filter prompts keep a history of recent entries, recalled with Up and Down.
 - Which-key popup listing the continuations of a pending key prefix, and a register preview.
 - `:messages` command to review past status messages.
 - LSP semantic token highlighting.
+- Exact-anchor inlay-hint tooltips and `gd` navigation through hint label-part locations.
+- Syntax highlighting for language-tagged fenced code in hover and inlay documentation popups.
+- Type and parameter inlay hint labels use their semantic theme colors, with ordinary inlay color fallback.
 - `:grammar-install` command and a built-in grammar catalog for tree-sitter onboarding.
 - `:config-errors` opens a location picker; Enter jumps to the offending file and line.
 - Quote-aware command-line completion, and `:map` completes action names.
@@ -77,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Language-tagged hover code keeps multiline lexer state when tab expansion exceeds the lexer line bound.
+- `gd` now skips hint targets that cannot be opened or jumped to, then tries the next hint target
+  or ordinary definition navigation without leaving an intermediate failure message.
 - Layout checkpoints are remapped through change sets and retained for untouched lines.
 - Raw byte and control character expansions stay atomic when wrapping.
 - Out-of-bounds scratch pointer in the selection stable sort.

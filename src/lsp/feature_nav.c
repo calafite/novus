@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-12
+ */
+
 #include "lsp/feature.h"
 
 #include "buffer/buffer.h"
@@ -89,7 +95,7 @@ static ExecStatus collect_targets(yyjson_val* result, HeapBuf* uris, HeapBuf* ta
 }
 
 /*
- * The text a target's positions refer to: the server's own copy when the file is open and
+ * the text a target's positions refer to: the server's own copy when the file is open and
  * synced with it, else the buffer's text or the file's content on disk.
  */
 typedef struct {
@@ -173,12 +179,7 @@ static ExecStatus append_number(HeapBuf* out, uint64_t value) {
     return heap_buf_append(out, digits.data, digits.len);
 }
 
-static ExecStatus build_label(
-    const NavText* nt,
-    ByteSlice path,
-    LspPos pos,
-    HeapBuf* label
-) {
+static ExecStatus build_label(const NavText* nt, ByteSlice path, LspPos pos, HeapBuf* label) {
     label->len = 0;
     ByteSlice shown = display_path(nt->srv, path);
     ExecStatus st = heap_buf_append(label, shown.ptr, shown.len);
@@ -208,14 +209,24 @@ static bool pos_in_text(const LspMirror* m, LspPos pos) {
     return pos.line < lsp_mirror_line_count(m);
 }
 
-static ExecStatus jump_single(
+/*
+ * opens a target when needed and moves the cursor to its encoded position.
+ *
+ * the jump flag is set only after the editor accepts the cursor move. recoverable open and position
+ * failures remain handled statuses; callers choose whether to show their diagnostics.
+ * failure returns an allocation or navigation status.
+ */
+[[nodiscard]] static ExecStatus jump_single(
     Workspace* ws,
     uint32_t srv_idx,
     Arena* arena,
     NavText* nt,
     ByteSlice path,
-    LspPos pos
+    LspPos pos,
+    bool notify,
+    bool* jumped
 ) {
+    *jumped = false;
     ExecStatus st = nav_text_load(nt, path);
     if (st != STATUS_OK) {
         return st;
@@ -227,7 +238,9 @@ static ExecStatus jump_single(
             return st;
         }
         if (st != STATUS_OK) {
-            lfeat_say(ws, srv_idx, "cannot open the target file");
+            if (notify) {
+                lfeat_say(ws, srv_idx, "cannot open the target file");
+            }
             return STATUS_OK;
         }
         nt->loaded = false;
@@ -237,11 +250,14 @@ static ExecStatus jump_single(
         }
     }
     if (nt->mirror == nullptr || !pos_in_text(nt->mirror, pos) || buffer_id_is_null(nt->buffer)) {
-        lfeat_say(ws, srv_idx, "target position is outside the file");
+        if (notify) {
+            lfeat_say(ws, srv_idx, "target position is outside the file");
+        }
         return STATUS_OK;
     }
     uint64_t byte = lsp_mirror_byte_from_pos(nt->mirror, nt->srv->enc, pos);
-    return lcmd_jump_buffer(ws, nt->buffer, byte);
+    st = lcmd_jump_buffer_result(ws, nt->buffer, byte, notify, jumped);
+    return st;
 }
 
 static ExecStatus list_targets(
@@ -360,9 +376,12 @@ void lfeat_on_navigate(
         heap_buf_init(&path);
         st = lsp_uri_to_path(slice_from_parts(uris.data + t->uri_off, t->uri_len), &path);
         if (st == STATUS_OK) {
+            bool did_jump = false;
             st = jump_single(
-                ws, srv_idx, &arena, &nt, slice_from_parts(path.data, path.len), t->pos
+                ws, srv_idx, &arena, &nt, slice_from_parts(path.data, path.len), t->pos, true,
+                &did_jump
             );
+            (void)did_jump;
         } else if (st == STATUS_ERR_INVALID) {
             lfeat_say(ws, srv_idx, "target is not a local file");
             st = STATUS_OK;
@@ -428,13 +447,105 @@ static const char* nav_what(LfeatNav nav) {
     return "navigation";
 }
 
+/*
+ * jumps to the first usable label-part location at the current exact anchor.
+ *
+ * locations are checked in display order against validated local file uris, loaded text and the
+ * negotiated encoding. unusable entries are skipped so ordinary definition navigation can run.
+ * failure returns an allocation or jump status; jumped reports whether a target was used.
+ */
+[[nodiscard]] static ExecStatus hint_definition(Workspace* ws, const LfCtx* ctx, bool* jumped) {
+    *jumped = false;
+    LspHints* hints = &ctx->doc->hints;
+    uint64_t count = lsp_hint_location_count_at(hints, ctx->head);
+    if (count == 0) {
+        return STATUS_OK;
+    }
+    Arena arena = { 0 };
+    ExecStatus st = arena_init(&arena, NAV_ARENA_BYTES);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    NavText nt = { 0 };
+    nav_text_init(&nt, ws, ctx->srv_idx, &arena);
+    HeapBuf path = { 0 };
+    heap_buf_init(&path);
+    for (uint64_t i = 0; st == STATUS_OK && i < count; i += 1U) {
+        ByteSlice uri = slice_empty();
+        uint32_t line = 0;
+        uint32_t character = 0;
+        if (!lsp_hint_location_at(hints, ctx->head, i, &uri, &line, &character)) {
+            continue;
+        }
+        path.len = 0;
+        st = lsp_uri_to_path(uri, &path);
+        if (st == STATUS_ERR_INVALID) {
+            st = STATUS_OK;
+            continue;
+        }
+        if (st != STATUS_OK) {
+            break;
+        }
+        ByteSlice local_path = slice_from_parts(path.data, path.len);
+        st = nav_text_load(&nt, local_path);
+        if (st == STATUS_ERR_OOM) {
+            break;
+        }
+        if (st != STATUS_OK || nt.mirror == nullptr || line >= lsp_mirror_line_count(nt.mirror)) {
+            st = STATUS_OK;
+            continue;
+        }
+        LspPos requested = { .line = line, .character = character };
+        uint64_t byte = lsp_mirror_byte_from_pos(nt.mirror, nt.srv->enc, requested);
+        LspPos actual = { 0 };
+        if (!lsp_mirror_pos_from_byte(nt.mirror, nt.srv->enc, byte, &actual)
+            || actual.line != requested.line || actual.character != requested.character) {
+            continue;
+        }
+        bool did_jump = false;
+        st = jump_single(ws, ctx->srv_idx, &arena, &nt, local_path, requested, false, &did_jump);
+        if (st != STATUS_OK) {
+            break;
+        }
+        if (did_jump) {
+            *jumped = true;
+            break;
+        }
+        st = STATUS_OK;
+    }
+    heap_buf_destroy(&path);
+    nav_text_destroy(&nt);
+    arena_destroy(&arena);
+    return st;
+}
+
+/*
+ * navigates to the requested language-server result.
+ *
+ * explicit definition navigation first tries exact-anchor inlay locations; all other navigation
+ * kinds retain their regular request path. unsupported definition falls back to its existing
+ * server-capability message.
+ * failure returns the request or jump status.
+ */
 [[nodiscard]] ExecStatus lfeat_navigate(Workspace* ws, LfeatNav nav) {
     const char* method = nullptr;
     uint32_t cap = 0;
     LspReqKind kind = req_kind_for(nav, &method, &cap);
     LfCtx ctx = { 0 };
-    if (!lfeat_context(ws, cap, nav_what(nav), &ctx)) {
+    if (!lfeat_context(ws, nav == LFEAT_NAV_DEFINITION ? 0U : cap, nav_what(nav), &ctx)) {
         return STATUS_OK;
+    }
+    if (nav == LFEAT_NAV_DEFINITION) {
+        lfeat_supersede(ws, &ws->lspui.nav_req);
+        bool jumped = false;
+        ExecStatus st = hint_definition(ws, &ctx, &jumped);
+        if (st != STATUS_OK || jumped) {
+            return st;
+        }
+        if ((ctx.srv->caps & cap) != cap) {
+            ws_set_message(ws, "go to definition is not supported by the server");
+            return STATUS_OK;
+        }
     }
     lfeat_supersede(ws, &ws->lspui.nav_req);
     LspRequest req = { 0 };

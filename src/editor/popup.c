@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #include "editor/popup.h"
@@ -241,17 +241,22 @@ static void hover_look(
 ) {
     *fg = pen->fg;
     *attrs = 0;
-    if ((style & MARKUP_BOLD) != 0) {
+    bool syntax = (style & MARKUP_TOKEN_PRESENT) != 0;
+    if (!syntax && (style & MARKUP_BOLD) != 0) {
         *attrs |= CELL_ATTR_BOLD;
     }
-    if ((style & MARKUP_ITALIC) != 0) {
+    if (!syntax && (style & MARKUP_ITALIC) != 0) {
         *attrs |= CELL_ATTR_ITALIC;
     }
-    if ((style & MARKUP_HEADING) != 0) {
+    if (!syntax && (style & MARKUP_HEADING) != 0) {
         *attrs |= CELL_ATTR_BOLD | CELL_ATTR_UNDERLINE;
     }
-    if ((style & MARKUP_CODE) != 0) {
+    if (!syntax && (style & MARKUP_CODE) != 0) {
         *fg = ws->theme.picker_match_fg;
+    }
+    TokenKind kind = markup_token_kind(style);
+    if (kind != TOKEN_PLAIN) {
+        *fg = theme_token_color(&ws->theme, kind);
     }
 }
 

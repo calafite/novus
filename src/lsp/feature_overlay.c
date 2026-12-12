@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-12
+ */
+
 #include "lsp/feature.h"
 
 #include "buffer/buffer.h"
@@ -47,8 +53,13 @@ static uint64_t ms_until(uint64_t due, uint64_t now) {
     return due > now ? (due - now) / NS_PER_MS + 1U : 0U;
 }
 
-static ExecStatus send_quiet(Workspace* ws, const LfCtx* ctx, LspRequest* req, LspInflight* slot,
-                             LspReqKind kind) {
+static ExecStatus send_quiet(
+    Workspace* ws,
+    const LfCtx* ctx,
+    LspRequest* req,
+    LspInflight* slot,
+    LspReqKind kind
+) {
     uint64_t id = req->id;
     ExecStatus st = lsp_request_send(ws, req);
     if (st != STATUS_OK) {
@@ -168,8 +179,7 @@ static ExecStatus tick_semantic_tokens(Workspace* ws, uint64_t now) {
     yyjson_mut_val* params = nullptr;
     lfeat_supersede(ws, &ws->lspui.sem_req);
     if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_SEMANTIC_TOKENS, "textDocument/semanticTokens/full", 0, &req,
-            &params
+            ws, &ctx, LSP_REQ_SEMANTIC_TOKENS, "textDocument/semanticTokens/full", 0, &req, &params
         )) {
         return STATUS_OK;
     }
@@ -214,7 +224,40 @@ static void label_append(uint8_t* buf, uint32_t* len, ByteSlice text) {
     *len += take;
 }
 
-static uint32_t read_label(yyjson_val* hint, uint8_t* buf) {
+/*
+ * maps a protocol hint kind to a layout role without inspecting label contents.
+ *
+ * only the standardized type and parameter values receive semantic styling; all other values use
+ * the existing inlay color.
+ */
+static LayoutVirtualStyle read_hint_style(yyjson_val* hint) {
+    yyjson_val* value = lsp_json_get(hint, "kind");
+    if (!yyjson_is_uint(value)) {
+        return LAYOUT_VIRT_STYLE_DEFAULT;
+    }
+    uint64_t kind = yyjson_get_uint(value);
+    if (kind == 1U) {
+        return LAYOUT_VIRT_STYLE_TYPE;
+    }
+    if (kind == 2U) {
+        return LAYOUT_VIRT_STYLE_PARAMETER;
+    }
+    return LAYOUT_VIRT_STYLE_DEFAULT;
+}
+
+/*
+ * reads and stores the protocol's string or label-parts content.
+ *
+ * editor commands are never interpreted. malformed locations are ignored, and allocation failure
+ * is returned to the response handler.
+ */
+[[nodiscard]] static ExecStatus read_label(
+    yyjson_val* hint,
+    uint64_t byte,
+    LspHints* hints,
+    uint8_t* buf,
+    uint32_t* out_len
+) {
     uint32_t len = 0;
     if (yyjson_get_bool(lsp_json_get(hint, "paddingLeft"))) {
         label_append(buf, &len, slice_from_cstr(" "));
@@ -227,14 +270,57 @@ static uint32_t read_label(yyjson_val* hint, uint8_t* buf) {
         yyjson_val* part = nullptr;
         while ((part = yyjson_arr_iter_next(&iter)) != nullptr) {
             label_append(buf, &len, lsp_json_slice(lsp_json_get(part, "value")));
+            yyjson_val* location = lsp_json_get(part, "location");
+            yyjson_val* uri = lsp_json_get(location, "uri");
+            LfRange range = { 0 };
+            if (yyjson_is_str(uri) && lfeat_read_range(lsp_json_get(location, "range"), &range)) {
+                ExecStatus st = lsp_hint_location_push(
+                    hints, byte, lsp_json_slice(uri), range.start.line, range.start.character
+                );
+                if (st != STATUS_OK) {
+                    return st;
+                }
+            }
         }
     }
     if (yyjson_get_bool(lsp_json_get(hint, "paddingRight"))) {
         label_append(buf, &len, slice_from_cstr(" "));
     }
-    return len;
+    *out_len = len;
+    return STATUS_OK;
 }
 
+/*
+ * reads the protocol's string or markup-content tooltip.
+ *
+ * markup content is copied as text and preserves plaintext formatting as a literal flag. malformed
+ * or unsupported values are ignored.
+ */
+static ByteSlice read_tooltip(yyjson_val* hint, bool* literal) {
+    yyjson_val* tooltip = lsp_json_get(hint, "tooltip");
+    *literal = false;
+    if (yyjson_is_str(tooltip)) {
+        return lsp_json_slice(tooltip);
+    }
+    if (!yyjson_is_obj(tooltip)) {
+        return slice_empty();
+    }
+    yyjson_val* value = lsp_json_get(tooltip, "value");
+    if (!yyjson_is_str(value)) {
+        return slice_empty();
+    }
+    ByteSlice kind = lsp_json_slice(lsp_json_get(tooltip, "kind"));
+    *literal = slice_eq(kind, slice_from_cstr("plaintext"));
+    return lsp_json_slice(value);
+}
+
+/*
+ * replaces stored hints and tooltips with one current protocol response.
+ *
+ * positions are converted against the synchronized mirror, and label roles and text are copied into
+ * document-owned storage before response memory expires. stale responses are ignored, and
+ * allocation failures are reported through workspace status.
+ */
 void lfeat_on_inlay_hints(
     Workspace* ws,
     uint32_t srv_idx,
@@ -269,13 +355,25 @@ void lfeat_on_inlay_hints(
             if (!lfeat_read_pos(lsp_json_get(item, "position"), &pos)) {
                 continue;
             }
-            uint8_t label[HINT_LABEL_CAP];
-            uint32_t len = read_label(item, label);
-            if (len == 0) {
-                continue;
-            }
             uint64_t byte = lsp_mirror_byte_from_pos(&doc->mirror, srv->enc, pos);
-            if (lsp_hints_push(&doc->hints, byte, slice_from_parts(label, len)) != STATUS_OK) {
+            uint8_t label[HINT_LABEL_CAP];
+            uint32_t len = 0;
+            if (read_label(item, byte, &doc->hints, label, &len) != STATUS_OK) {
+                ws_set_message(ws, "out of memory");
+                break;
+            }
+            if (len > 0
+                && lsp_hints_push_kind(
+                       &doc->hints, byte, slice_from_parts(label, len), read_hint_style(item)
+                   ) != STATUS_OK) {
+                ws_set_message(ws, "out of memory");
+                break;
+            }
+            bool literal = false;
+            ByteSlice tooltip = read_tooltip(item, &literal);
+            if (tooltip.len > 0
+                && lsp_hint_tooltip_push(&doc->hints, byte, tooltip, literal) != STATUS_OK) {
+                ws_set_message(ws, "out of memory");
                 break;
             }
         }
@@ -384,8 +482,7 @@ void lfeat_on_semantic_tokens(
         uint32_t length = 0;
         uint32_t tok_type = 0;
         if (!lsp_json_u32(v0, &delta_line) || !lsp_json_u32(v1, &delta_start)
-            || !lsp_json_u32(v2, &length) || !lsp_json_u32(v3, &tok_type)
-            || !yyjson_is_uint(v4)) {
+            || !lsp_json_u32(v2, &length) || !lsp_json_u32(v3, &tok_type) || !yyjson_is_uint(v4)) {
             break;
         }
         uint64_t tok_mods = yyjson_get_uint(v4);
@@ -405,9 +502,8 @@ void lfeat_on_semantic_tokens(
         if (length == 0 || length > UINT32_MAX - cur_char) {
             continue;
         }
-        TokenKind kind = tok_type < srv->sem_legend_len
-            ? (TokenKind)srv->sem_legend[tok_type]
-            : TOKEN_PLAIN;
+        TokenKind kind =
+            tok_type < srv->sem_legend_len ? (TokenKind)srv->sem_legend[tok_type] : TOKEN_PLAIN;
         if (kind == TOKEN_PLAIN) {
             continue;
         }
