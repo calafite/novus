@@ -356,12 +356,41 @@ static uint32_t fence_run(ByteSlice line, uint8_t* mark) {
     return (uint32_t)n;
 }
 
+static ByteSlice cut_boundary(ByteSlice text, uint64_t max);
+
+/*
+ * maps lexer spans from source bytes onto their rendered bytes.
+ *
+ * source and rendered offsets advance together, with each source tab covering four rendered
+ * spaces. spans are sorted and bounded by source, so every styled byte stays aligned after wrap.
+ */
+static void apply_code_spans(Render* r, ByteSlice source, const LexOut* output) {
+    uint32_t span = 0;
+    uint64_t rendered = 0;
+    for (uint64_t source_at = 0; source_at < source.len; source_at += 1U) {
+        while (span < output->count && source_at >= output->spans[span].end) {
+            span += 1U;
+        }
+        bool styled = span < output->count && source_at >= output->spans[span].start;
+        uint8_t style = MARKUP_CODE;
+        if (styled) {
+            style |=
+                (uint8_t)(MARKUP_TOKEN_PRESENT | (output->spans[span].kind << MARKUP_TOKEN_SHIFT));
+        }
+        uint32_t width = source.ptr[source_at] == '\t' ? CODE_TAB_COLUMNS : 1U;
+        for (uint32_t column = 0; column < width; column += 1U) {
+            r->styles[rendered] = style;
+            rendered += 1U;
+        }
+    }
+}
+
 /*
  * renders one line of fenced code and applies syntax spans when its fence has a known lexer.
  *
- * tabs become spaces before lexing so offsets match the displayed bytes. lexer state advances on
- * that expanded line and spans are applied before wrapping. blank lines remain intact and long
- * lines are broken hard. returns lexer or arena failures unchanged.
+ * tabs become spaces before wrapping, while lexing uses the bounded source bytes so expansion
+ * cannot strand multiline state. source spans are mapped back onto all rendered bytes. parameters
+ * are the render workspace, original line and mutable fence state. returns lexer or arena failures.
  */
 [[nodiscard]] static ExecStatus code_line(Render* r, ByteSlice line, Fence* fence) {
     r->run_len = 0;
@@ -374,24 +403,16 @@ static uint32_t fence_run(ByteSlice line, uint8_t* mark) {
             put_byte(r, line.ptr[i], MARKUP_CODE);
         }
     }
-    if (fence->kind != LEXER_PLAIN && r->run_len <= LEX_LINE_MAX) {
+    if (fence->kind != LEXER_PLAIN) {
+        ByteSlice source = cut_boundary(line, LEX_LINE_MAX);
         TokenSpan spans[LEX_SPANS_MAX];
         LexOut output = { .spans = spans, .cap = LEX_SPANS_MAX, .state = LINE_STATE_DEFAULT };
-        ExecStatus lex_status = lex_line(
-            fence->kind, r->states, fence->state, slice_from_parts(r->text, r->run_len), &output
-        );
+        ExecStatus lex_status = lex_line(fence->kind, r->states, fence->state, source, &output);
         if (lex_status != STATUS_OK) {
             return lex_status;
         }
         fence->state = output.state;
-        for (uint32_t span = 0; span < output.count; span += 1U) {
-            uint8_t encoded =
-                (uint8_t)(MARKUP_TOKEN_PRESENT | (output.spans[span].kind << MARKUP_TOKEN_SHIFT));
-            for (uint32_t byte = output.spans[span].start; byte < output.spans[span].end;
-                 byte += 1U) {
-                r->styles[byte] = MARKUP_CODE | encoded;
-            }
-        }
+        apply_code_spans(r, source, &output);
     }
     ExecStatus st = flush_blank(r);
     if (st != STATUS_OK || r->full) {
