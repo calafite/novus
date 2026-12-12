@@ -34,6 +34,8 @@ typedef LayoutVirtual LspHint;
 typedef struct {
     HeapBuf items;
     HeapBuf text;
+    HeapBuf tooltips;
+    HeapBuf tooltip_text;
     uint64_t epoch;
     uint64_t due_ns;
     uint32_t lo_line;
@@ -63,7 +65,7 @@ void lsp_hints_map_steps(
     uint64_t* epoch_counter
 );
 
-/* One entry of a document's symbol outline; ranges are buffer bytes. */
+/* one entry of a document's symbol outline; ranges are buffer bytes. */
 typedef struct {
     uint64_t start;
     uint64_t end;
