@@ -65,7 +65,7 @@ typedef struct {
     HeapBuf formatter;
 } LangEntry;
 
-/* A [language_server.NAME] table: the quoted command line and the config as JSON text. */
+/* a [language_server.NAME] table: the quoted command line and the config as JSON text. */
 typedef struct {
     uint8_t name[LANGCONF_NAME_MAX];
     uint8_t name_len;
@@ -92,13 +92,13 @@ typedef struct {
 void langconf_init(LangConf* conf);
 void langconf_destroy(LangConf* conf);
 
-/* Forgets entries, servers and errors, keeping the remembered paths. */
+/* forgets entries, servers and errors, keeping the remembered paths. */
 void langconf_clear(LangConf* conf);
 
 uint32_t langconf_entry_count(const LangConf* conf);
 const LangEntry* langconf_entry_at(const LangConf* conf, uint32_t index);
 
-/* The entry of a language, or null when the file does not mention it. */
+/* the entry of a language, or null when the file does not mention it. */
 const LangEntry* langconf_find(const LangConf* conf, ByteSlice name);
 
 /*
@@ -110,10 +110,10 @@ const LangEntry* langconf_find(const LangConf* conf, ByteSlice name);
 uint32_t langconf_server_count(const LangConf* conf);
 const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
 
-/* Replaces or adds the definition; the HeapBufs of def move into the table. */
+/* replaces or adds the definition; the HeapBufs of def move into the table. */
 [[nodiscard]] ExecStatus langconf_server_put(LangConf* conf, LangServerDef* def);
 
-/* Appends "file:line: key: message" (line 0 omits the number). Beyond the cap it only counts. */
+/* appends "file:line: key: message" (line 0 omits the number). beyond the cap it only counts. */
 [[nodiscard]] ExecStatus langconf_add_error(
     LangConf* conf,
     ByteSlice file,
@@ -124,8 +124,8 @@ const LangServerDef* langconf_server_find(const LangConf* conf, ByteSlice name);
 
 ByteSlice langconf_errors(const LangConf* conf);
 
-/* Appends a pair; false when it is not two ASCII graphic bytes or the list is full. */
+/* appends a pair; false when it is not two ASCII graphic bytes or the list is full. */
 bool langconf_pairs_add(LangPairs* pairs, uint8_t open, uint8_t close);
 
-/* Builds an indentation from a tab width and a unit of spaces or one tab; false when invalid. */
+/* builds an indentation from a tab width and a unit of spaces or one tab; false when invalid. */
 bool langconf_indent_make(LangIndent* out, uint32_t tab_width, ByteSlice unit);
