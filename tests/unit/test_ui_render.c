@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-02
+ * modified: 2026-12-12
+ */
+
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/mem.h"
@@ -342,8 +348,9 @@ static void test_statusline_segment_drop_order(void) {
     TEST_ASSERT((plan40 & STATUS_SEG_CLOCK) == 0);
     info.encoding = slice_empty();
     uint32_t plan40_plain = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
-    TEST_ASSERT((plan40_plain & (STATUS_SEG_PATH | STATUS_SEG_DIAG))
-                == (STATUS_SEG_PATH | STATUS_SEG_DIAG));
+    TEST_ASSERT(
+        (plan40_plain & (STATUS_SEG_PATH | STATUS_SEG_DIAG)) == (STATUS_SEG_PATH | STATUS_SEG_DIAG)
+    );
     TEST_ASSERT((plan40_plain & STATUS_SEG_CLOCK) == 0);
 }
 
@@ -401,15 +408,16 @@ static void test_git_head_variants(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
     char cmd[600];
-    test_fmt(cmd, sizeof(cmd),
-             "mkdir -p '%s/a/.git' '%s/a/src/deep' '%s/b/src' '%s/real.git' '%s/c' && "
-             "printf 'ref: refs/heads/main\\n' > '%s/a/.git/HEAD' && "
-             "printf '0123456789abcdef0123456789abcdef01234567\\n' > '%s/c/HEAD' && "
-             "printf 'ref: refs/heads/wt-branch\\n' > '%s/real.git/HEAD' && "
-             "printf 'gitdir: %s/real.git\\n' > '%s/b/.git' && "
-             "mkdir -p '%s/c/.git' && cp '%s/c/HEAD' '%s/c/.git/HEAD'",
-             t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir,
-             t.dir);
+    test_fmt(
+        cmd, sizeof(cmd),
+        "mkdir -p '%s/a/.git' '%s/a/src/deep' '%s/b/src' '%s/real.git' '%s/c' && "
+        "printf 'ref: refs/heads/main\\n' > '%s/a/.git/HEAD' && "
+        "printf '0123456789abcdef0123456789abcdef01234567\\n' > '%s/c/HEAD' && "
+        "printf 'ref: refs/heads/wt-branch\\n' > '%s/real.git/HEAD' && "
+        "printf 'gitdir: %s/real.git\\n' > '%s/b/.git' && "
+        "mkdir -p '%s/c/.git' && cp '%s/c/HEAD' '%s/c/.git/HEAD'",
+        t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir
+    );
     TEST_ASSERT(system(cmd) == 0);
     tmp_write(&t, "a/src/deep/f.c", "x\n");
     tmp_write(&t, "b/src/g.c", "x\n");

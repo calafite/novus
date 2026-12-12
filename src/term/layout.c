@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-22
+ * modified: 2026-12-12
+ */
+
 #include "term/layout.h"
 
 #include "buffer/buffer.h"
@@ -440,7 +446,8 @@ static uint64_t cache_lower_bound(
     uint64_t hi = cache_count(cache);
     while (lo < hi) {
         uint64_t mid = lo + (hi - lo) / 2U;
-        bool before = items[mid].line_start < line_start
+        bool before =
+            items[mid].line_start < line_start
             || (items[mid].line_start == line_start && items[mid].byte_in_line < byte_in_line);
         if (before) {
             lo = mid + 1U;
@@ -571,7 +578,7 @@ static void seek_rows(
         WalkState next = w;
         bool line_end = row_advance(&next, ctx);
         bool done = line_end || (kind == SEEK_ROW && w.row >= target)
-            || (kind == SEEK_BYTE && target < next.consumed_end);
+                    || (kind == SEEK_BYTE && target < next.consumed_end);
         if (done) {
             *out_start = w;
             *out_next = next;
@@ -581,13 +588,12 @@ static void seek_rows(
         w = next;
         if (w.cur.lead && w.cur.byte - line_start >= next_cp && !virt_at(ctx, w.cur.byte)) {
             cache_record(
-                env->cache,
-                (LayoutCheckpoint){
-                    .line_start = line_start,
-                    .byte_in_line = w.cur.byte - line_start,
-                    .visual_row = w.row,
-                    .visual_col = 0,
-                }
+                env->cache, (LayoutCheckpoint){
+                                .line_start = line_start,
+                                .byte_in_line = w.cur.byte - line_start,
+                                .visual_row = w.row,
+                                .visual_col = 0,
+                            }
             );
             next_cp = w.cur.byte - line_start + CHECKPOINT_INTERVAL;
         }
@@ -614,10 +620,11 @@ static void nowrap_seek(
         if (u->kind == UNIT_EOL) {
             return;
         }
-        bool stop = kind == SEEK_BYTE ? u->byte + u->byte_len > target
-                                      : out->col + u->width > target;
-        stop = stop || (kind == SEEK_BYTE && ctx->cursor_before_virt && u->kind == UNIT_VIRT
-                        && u->byte >= target);
+        bool stop =
+            kind == SEEK_BYTE ? u->byte + u->byte_len > target : out->col + u->width > target;
+        stop = stop
+               || (kind == SEEK_BYTE && ctx->cursor_before_virt && u->kind == UNIT_VIRT
+                   && u->byte >= target);
         if (stop) {
             return;
         }
@@ -625,13 +632,12 @@ static void nowrap_seek(
         if (out->cur.lead && out->cur.byte - line_start >= next_cp
             && !virt_at(ctx, out->cur.byte)) {
             cache_record(
-                env->cache,
-                (LayoutCheckpoint){
-                    .line_start = line_start,
-                    .byte_in_line = out->cur.byte - line_start,
-                    .visual_row = 0,
-                    .visual_col = out->col,
-                }
+                env->cache, (LayoutCheckpoint){
+                                .line_start = line_start,
+                                .byte_in_line = out->cur.byte - line_start,
+                                .visual_row = 0,
+                                .visual_col = out->col,
+                            }
             );
             next_cp = out->cur.byte - line_start + CHECKPOINT_INTERVAL;
         }
@@ -1059,7 +1065,7 @@ static ExecStatus scroll_up_to_fit(
     anchor->top_visual_row = min_u64(anchor->top_visual_row, anchor_rows - 1U);
 
     bool above = cursor_line < anchor_line
-        || (cursor_line == anchor_line && cp.row < anchor->top_visual_row);
+                 || (cursor_line == anchor_line && cp.row < anchor->top_visual_row);
     if (above) {
         anchor->top_line_byte = cursor_start;
         anchor->top_visual_row = cp.row;
@@ -1128,14 +1134,9 @@ static ExecStatus put_unit(
             return STATUS_OK;
         }
         return cell_grid_put(
-            grid,
-            u16_from_u64((uint64_t)rect.y + y),
+            grid, u16_from_u64((uint64_t)rect.y + y),
             u16_from_u64((uint64_t)rect.x + gutter + (col - horiz)),
-            slice_from_parts(SPACE_GLYPH, 1),
-            1,
-            fg,
-            bg,
-            extra
+            slice_from_parts(SPACE_GLYPH, 1), 1, fg, bg, extra
         );
     }
     if (u->width == 0) {
@@ -1151,13 +1152,9 @@ static ExecStatus put_unit(
                 continue;
             }
             ExecStatus st = cell_grid_put(
-                grid,
-                u16_from_u64((uint64_t)rect.y + y),
+                grid, u16_from_u64((uint64_t)rect.y + y),
                 u16_from_u64((uint64_t)rect.x + gutter + (cell_col - horiz)),
-                slice_from_parts(&u->glyph[i], 1),
-                1,
-                fg,
-                bg,
+                slice_from_parts(&u->glyph[i], 1), 1, fg, bg,
                 u8_from_u32((uint32_t)u->attrs | extra)
             );
             if (st != STATUS_OK) {
@@ -1176,14 +1173,8 @@ static ExecStatus put_unit(
         attrs = 0;
     }
     return cell_grid_put(
-        grid,
-        u16_from_u64((uint64_t)rect.y + y),
-        u16_from_u64((uint64_t)rect.x + gutter + rel),
-        glyph,
-        width,
-        fg,
-        bg,
-        u8_from_u32((uint32_t)attrs | extra)
+        grid, u16_from_u64((uint64_t)rect.y + y), u16_from_u64((uint64_t)rect.x + gutter + rel),
+        glyph, width, fg, bg, u8_from_u32((uint32_t)attrs | extra)
     );
 }
 
@@ -1207,14 +1198,9 @@ static ExecStatus put_line_number(
     uint32_t field = (uint32_t)gutter - 1U;
     for (uint32_t i = 0; i < count && i < field; i += 1U) {
         ExecStatus st = cell_grid_put(
-            grid,
-            u16_from_u64((uint64_t)rect.y + y),
-            u16_from_u32((uint32_t)rect.x + field - 1U - i),
-            slice_from_parts(&digits[i], 1),
-            1,
-            fg,
-            bg,
-            attrs
+            grid, u16_from_u64((uint64_t)rect.y + y),
+            u16_from_u32((uint32_t)rect.x + field - 1U - i), slice_from_parts(&digits[i], 1), 1, fg,
+            bg, attrs
         );
         if (st != STATUS_OK) {
             return st;
@@ -1240,34 +1226,16 @@ static ExecStatus fill_blank(CellGrid* grid, ViewRect rect, CellColor fg, CellCo
     for (uint16_t dy = 0; dy < rect.h; dy += 1U) {
         uint16_t r = u16_from_u32((uint32_t)rect.y + dy);
         if (rect.x > 0U && cell_grid_at(grid, r, rect.x)->width == 0U) {
-            ExecStatus st = cell_grid_put(
-                grid,
-                r,
-                rect.x,
-                slice_from_parts(SPACE_GLYPH, 1),
-                1,
-                fg,
-                bg,
-                0
-            );
+            ExecStatus st =
+                cell_grid_put(grid, r, rect.x, slice_from_parts(SPACE_GLYPH, 1), 1, fg, bg, 0);
             if (st != STATUS_OK) {
                 return st;
             }
         }
-        if (
-            (uint32_t)right_col + 1U < grid->cols
-            && cell_grid_at(grid, r, right_col)->width == 2U
-        ) {
-            ExecStatus st = cell_grid_put(
-                grid,
-                r,
-                right_col,
-                slice_from_parts(SPACE_GLYPH, 1),
-                1,
-                fg,
-                bg,
-                0
-            );
+        if ((uint32_t)right_col + 1U < grid->cols
+            && cell_grid_at(grid, r, right_col)->width == 2U) {
+            ExecStatus st =
+                cell_grid_put(grid, r, right_col, slice_from_parts(SPACE_GLYPH, 1), 1, fg, bg, 0);
             if (st != STATUS_OK) {
                 return st;
             }
@@ -1294,14 +1262,8 @@ static ExecStatus fill_gutter_bg(
         uint16_t r = u16_from_u32((uint32_t)rect.y + dy);
         for (uint16_t dx = 0; dx < gutter; dx += 1U) {
             ExecStatus st = cell_grid_put(
-                grid,
-                r,
-                u16_from_u32((uint32_t)rect.x + dx),
-                slice_from_parts(SPACE_GLYPH, 1),
-                1,
-                fg,
-                bg,
-                0
+                grid, r, u16_from_u32((uint32_t)rect.x + dx), slice_from_parts(SPACE_GLYPH, 1), 1,
+                fg, bg, 0
             );
             if (st != STATUS_OK) {
                 return st;
@@ -1322,14 +1284,8 @@ static ExecStatus fill_text_row(
 ) {
     for (uint32_t c = 0; c < text_cols; c += 1U) {
         ExecStatus st = cell_grid_put(
-            grid,
-            u16_from_u64((uint64_t)rect.y + y),
-            u16_from_u32((uint32_t)rect.x + gutter + c),
-            slice_from_parts(SPACE_GLYPH, 1),
-            1,
-            fg,
-            bg,
-            0
+            grid, u16_from_u64((uint64_t)rect.y + y), u16_from_u32((uint32_t)rect.x + gutter + c),
+            slice_from_parts(SPACE_GLYPH, 1), 1, fg, bg, 0
         );
         if (st != STATUS_OK) {
             return st;
@@ -1376,7 +1332,7 @@ static void begin_line(
     }
 }
 
-/* The columns of a line's leading blanks and whether anything but a line break follows them. */
+/* the columns of a line's leading blanks and whether anything but a line break follows them. */
 static uint64_t leading_indent(const LayoutEnv* env, uint64_t line_start, bool* out_has_text) {
     uint8_t chunk[INDENT_SCAN_MAX];
     uint64_t total = buffer_total_bytes(env->buf);
@@ -1452,18 +1408,13 @@ static ExecStatus put_mark(
     CellColor bg
 ) {
     return cell_grid_put(
-        grid,
-        u16_from_u64((uint64_t)rect.y + y),
-        u16_from_u32((uint32_t)rect.x + (uint32_t)gutter - 1U),
-        slice_from_parts(&mark->glyph, 1),
-        1,
-        mark->fg,
-        bg,
-        0
+        grid, u16_from_u64((uint64_t)rect.y + y),
+        u16_from_u32((uint32_t)rect.x + (uint32_t)gutter - 1U), slice_from_parts(&mark->glyph, 1),
+        1, mark->fg, bg, 0
     );
 }
 
-/* Advances *cursor past marks before line_start and returns the winner inside the line. */
+/* advances *cursor past marks before line_start and returns the winner inside the line. */
 static const LayoutMark* mark_for_line(
     const LayoutEnv* env,
     const LayoutMark* marks,
@@ -1531,9 +1482,7 @@ static const LayoutMark* mark_for_line(
         return st;
     }
     VisualPos cvp = layout_byte_to_visual(
-        env,
-        cursor_start,
-        min_u64(cursor_byte, buffer_total_bytes(env->buf))
+        env, cursor_start, min_u64(cursor_byte, buffer_total_bytes(env->buf))
     );
 
     uint64_t line_idx = 0;
@@ -1552,14 +1501,7 @@ static const LayoutMark* mark_for_line(
         WalkState unused = { 0 };
         bool unused_end = false;
         seek_rows(
-            env,
-            &ctx,
-            line_start,
-            SEEK_ROW,
-            anchor->top_visual_row,
-            &w,
-            &unused,
-            &unused_end
+            env, &ctx, line_start, SEEK_ROW, anchor->top_visual_row, &w, &unused, &unused_end
         );
     } else {
         begin_line(env, &ctx, line_start, horiz, &w);
@@ -1603,8 +1545,8 @@ static const LayoutMark* mark_for_line(
             }
             uint8_t attrs = is_cursor ? env->gutter_active_attrs : CELL_ATTR_DIM;
             CellColor g_fg = is_cursor && !color_is_default(env->gutter_active_fg)
-                ? env->gutter_active_fg
-                : g_fg_base;
+                                 ? env->gutter_active_fg
+                                 : g_fg_base;
             st = put_line_number(grid, rect, gutter, y, number, g_fg, g_bg, attrs);
             if (st != STATUS_OK) {
                 return st;
@@ -1634,17 +1576,7 @@ static const LayoutMark* mark_for_line(
                 }
             }
             st = put_unit(
-                grid,
-                rect,
-                gutter,
-                y,
-                unit,
-                w.col,
-                horiz,
-                env->text_cols,
-                env->fg,
-                row_bg,
-                style
+                grid, rect, gutter, y, unit, w.col, horiz, env->text_cols, env->fg, row_bg, style
             );
             if (st != STATUS_OK) {
                 return st;
@@ -1654,17 +1586,7 @@ static const LayoutMark* mark_for_line(
         if (!env->cfg.wrap && w.cur.kind == UNIT_EOL) {
             const LayoutSpan* style = span_lookup(&sc, w.cur.byte, true);
             st = put_unit(
-                grid,
-                rect,
-                gutter,
-                y,
-                &w.cur,
-                w.col,
-                horiz,
-                env->text_cols,
-                env->fg,
-                row_bg,
-                style
+                grid, rect, gutter, y, &w.cur, w.col, horiz, env->text_cols, env->fg, row_bg, style
             );
             if (st != STATUS_OK) {
                 return st;
