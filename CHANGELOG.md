@@ -77,6 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `gd` now skips hint targets that cannot be opened or jumped to, then tries the next hint target
+  or ordinary definition navigation without leaving an intermediate failure message.
 - Layout checkpoints are remapped through change sets and retained for untouched lines.
 - Raw byte and control character expansions stay atomic when wrapping.
 - Out-of-bounds scratch pointer in the selection stable sort.

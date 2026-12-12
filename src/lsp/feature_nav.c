@@ -209,14 +209,24 @@ static bool pos_in_text(const LspMirror* m, LspPos pos) {
     return pos.line < lsp_mirror_line_count(m);
 }
 
-static ExecStatus jump_single(
+/*
+ * opens a target when needed and moves the cursor to its encoded position.
+ *
+ * the jump flag is set only after the editor accepts the cursor move. recoverable open and position
+ * failures remain handled statuses; callers choose whether to show their diagnostics.
+ * failure returns an allocation or navigation status.
+ */
+[[nodiscard]] static ExecStatus jump_single(
     Workspace* ws,
     uint32_t srv_idx,
     Arena* arena,
     NavText* nt,
     ByteSlice path,
-    LspPos pos
+    LspPos pos,
+    bool notify,
+    bool* jumped
 ) {
+    *jumped = false;
     ExecStatus st = nav_text_load(nt, path);
     if (st != STATUS_OK) {
         return st;
@@ -228,7 +238,9 @@ static ExecStatus jump_single(
             return st;
         }
         if (st != STATUS_OK) {
-            lfeat_say(ws, srv_idx, "cannot open the target file");
+            if (notify) {
+                lfeat_say(ws, srv_idx, "cannot open the target file");
+            }
             return STATUS_OK;
         }
         nt->loaded = false;
@@ -238,11 +250,15 @@ static ExecStatus jump_single(
         }
     }
     if (nt->mirror == nullptr || !pos_in_text(nt->mirror, pos) || buffer_id_is_null(nt->buffer)) {
-        lfeat_say(ws, srv_idx, "target position is outside the file");
+        if (notify) {
+            lfeat_say(ws, srv_idx, "target position is outside the file");
+        }
         return STATUS_OK;
     }
     uint64_t byte = lsp_mirror_byte_from_pos(nt->mirror, nt->srv->enc, pos);
-    return lcmd_jump_buffer(ws, nt->buffer, byte);
+    st = lcmd_jump_buffer(ws, nt->buffer, byte);
+    *jumped = st == STATUS_OK;
+    return st;
 }
 
 static ExecStatus list_targets(
@@ -361,9 +377,12 @@ void lfeat_on_navigate(
         heap_buf_init(&path);
         st = lsp_uri_to_path(slice_from_parts(uris.data + t->uri_off, t->uri_len), &path);
         if (st == STATUS_OK) {
+            bool did_jump = false;
             st = jump_single(
-                ws, srv_idx, &arena, &nt, slice_from_parts(path.data, path.len), t->pos
+                ws, srv_idx, &arena, &nt, slice_from_parts(path.data, path.len), t->pos, true,
+                &did_jump
             );
+            (void)did_jump;
         } else if (st == STATUS_ERR_INVALID) {
             lfeat_say(ws, srv_idx, "target is not a local file");
             st = STATUS_OK;
@@ -484,9 +503,16 @@ static const char* nav_what(LfeatNav nav) {
             || actual.line != requested.line || actual.character != requested.character) {
             continue;
         }
-        st = jump_single(ws, ctx->srv_idx, &arena, &nt, local_path, requested);
-        *jumped = st == STATUS_OK;
-        break;
+        bool did_jump = false;
+        st = jump_single(ws, ctx->srv_idx, &arena, &nt, local_path, requested, false, &did_jump);
+        if (st != STATUS_OK) {
+            break;
+        }
+        if (did_jump) {
+            *jumped = true;
+            break;
+        }
+        st = STATUS_OK;
     }
     heap_buf_destroy(&path);
     nav_text_destroy(&nt);

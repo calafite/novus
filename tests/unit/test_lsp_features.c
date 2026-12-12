@@ -954,6 +954,84 @@ static void test_inlay_hint_definition_fallbacks(void) {
     );
 }
 
+/*
+ * verifies definition navigation skips unusable hint locations before reaching a usable target.
+ *
+ * the fake server supplies a missing file and an out-of-file position before a valid location.
+ * navigation must open and jump to the valid location without sending an ordinary request.
+ */
+static void test_inlay_hint_definition_skips_unusable_locations(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char uri[400];
+    char missing_uri[480];
+    char hint[2200];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(missing_uri, sizeof(missing_uri), "file://%s/missing-target", t.dir);
+    test_fmt(
+        hint, sizeof(hint),
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":["
+        "{\"value\":\"missing\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}},"
+        "{\"value\":\"outside\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":8,\"character\":0},"
+        "\"end\":{\"line\":8,\"character\":1}}}},"
+        "{\"value\":\"usable\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}}]}]",
+        missing_uri, uri, uri
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    keys(&t.fx, "gd");
+    TEST_ASSERT(head_of(&t) == 7U);
+    TEST_ASSERT(log_count(&t, "textDocument/definition") == 0U);
+    keys(&t.fx, "<C-o>");
+    TEST_ASSERT(head_of(&t) == 5U);
+    t_destroy(&t);
+}
+
+/*
+ * verifies ordinary definition navigation runs after every hint location is unusable.
+ *
+ * the fake server supplies a missing file and an out-of-file position, then a normal definition.
+ * the normal request must run and its location must become the active cursor position.
+ */
+static void test_inlay_hint_definition_falls_back_after_unusable_locations(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char uri[400];
+    char missing_uri[480];
+    char hint[1800];
+    char definition[800];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(missing_uri, sizeof(missing_uri), "file://%s/missing-target", t.dir);
+    test_fmt(
+        hint, sizeof(hint),
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":["
+        "{\"value\":\"missing\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}},"
+        "{\"value\":\"outside\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":8,\"character\":0},"
+        "\"end\":{\"line\":8,\"character\":1}}}}]}]",
+        missing_uri, uri
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    loc_json(definition, sizeof(definition), uri, 0, 9);
+    resp(&t, "textDocument_definition", definition);
+    at(&t, 5);
+    keys(&t.fx, "gd");
+    WAIT_UNTIL(&t, head_of(&t) == 9U);
+    TEST_ASSERT(log_count(&t, "textDocument/definition") == 1U);
+    t_destroy(&t);
+}
+
 /* verifies markup tooltip rendering without sending a hover request. */
 static void test_inlay_hint_tooltip_exact_anchor(void) {
     T t = { 0 };
@@ -1334,6 +1412,9 @@ static const TestCase CASES[] = {
     { "inlay_hints_from_server", test_inlay_hints_from_server },
     { "inlay_hint_definition_exact_anchor", test_inlay_hint_definition_exact_anchor },
     { "inlay_hint_definition_fallbacks", test_inlay_hint_definition_fallbacks },
+    { "inlay_hint_definition_skips_unusable", test_inlay_hint_definition_skips_unusable_locations },
+    { "inlay_hint_definition_all_unusable",
+      test_inlay_hint_definition_falls_back_after_unusable_locations },
     { "inlay_hint_tooltip_exact_anchor", test_inlay_hint_tooltip_exact_anchor },
     { "inlay_hint_tooltip_string", test_inlay_hint_tooltip_string },
     { "inlay_hint_tooltip_nonmatch_fallback", test_inlay_hint_tooltip_nonmatch_falls_back },
