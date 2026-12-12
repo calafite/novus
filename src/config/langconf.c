@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #include "config/langconf.h"
@@ -240,9 +240,8 @@ static void count_issue(LangConf* conf, ConfigSeverity severity) {
 }
 
 /*
- * tells whether another issue of this severity may be stored. the list holds at most
- * LANGCONF_ERRORS_MAX issues and warnings may use only LANGCONF_WARNINGS_MAX of them, so a
- * flood of warnings can never push errors out.
+ * the list holds at most the configured issue cap, and warnings may use only the warning cap,
+ * so a flood of warnings can never push errors out.
  */
 static bool has_room(const LangConf* conf, ConfigSeverity severity) {
     if (langconf_issue_count(conf) >= LANGCONF_ERRORS_MAX) {

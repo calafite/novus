@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #pragma once
@@ -82,9 +82,9 @@ void toml_doc_init(TomlDoc* doc);
 void toml_doc_destroy(TomlDoc* doc);
 
 /*
- * parses src as TOML 1.0. a document the grammar rejects, that exceeds the node, depth or size
- * caps, or that this build cannot parse yields STATUS_ERR_INVALID with err describing why; only
- * STATUS_ERR_OOM is another error. a failed parse leaves the document empty.
+ * parses src as TOML 1.0. grammar rejections, cap violations and unsupported input yield an
+ * invalid status with err describing why; out-of-memory failures are the only other reported
+ * errors. a failed parse leaves the document empty.
  */
 [[nodiscard]] ExecStatus toml_doc_parse(TomlDoc* doc, ByteSlice src, TomlError* err);
 
