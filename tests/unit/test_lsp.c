@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-27
+ * modified: 2026-12-12
+ */
+
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -59,13 +65,17 @@ static void dump_state(T* t) {
     for (uint32_t i = 0; i < LSP_SERVERS_MAX; i += 1U) {
         const LspServer* s = &t->fx.ws.lsp.servers[i];
         if (s->state != LSP_SRV_FREE) {
-            fprintf(stderr, "server %u state %u pending %llu io_dead %d log: %.*s\n", i,
-                    (unsigned)s->state, (unsigned long long)(s->pending.len / sizeof(LspPending)),
-                    (int)s->io_dead, (int)s->log.len, (const char*)s->log.data);
+            fprintf(
+                stderr, "server %u state %u pending %llu io_dead %d log: %.*s\n", i,
+                (unsigned)s->state, (unsigned long long)(s->pending.len / sizeof(LspPending)),
+                (int)s->io_dead, (int)s->log.len, (const char*)s->log.data
+            );
         }
     }
-    fprintf(stderr, "doc state %u version %u\n", (unsigned)fx_slot(&t->fx)->lsp.state,
-            fx_slot(&t->fx)->lsp.version);
+    fprintf(
+        stderr, "doc state %u version %u\n", (unsigned)fx_slot(&t->fx)->lsp.state,
+        fx_slot(&t->fx)->lsp.version
+    );
 }
 
 #define WAIT_UNTIL(t, cond) \
@@ -192,8 +202,10 @@ static void t_init_with(T* t, const char* flags, bool configure) {
     TEST_ASSERT(ex(t, "language fake ext fk") == STATUS_OK);
     if (configure) {
         char line[2048];
-        test_fmt(line, sizeof(line), "lsp fake %s --log=%s --doc=%s --ctl=%s %s", g_fake_path,
-                 t->log, t->doc, t->ctl, flags);
+        test_fmt(
+            line, sizeof(line), "lsp fake %s --log=%s --doc=%s --ctl=%s %s", g_fake_path, t->log,
+            t->doc, t->ctl, flags
+        );
         TEST_ASSERT(ex(t, line) == STATUS_OK);
     }
 }
@@ -287,9 +299,11 @@ static void test_root_detection(void) {
     t_init_with(&t, "", false);
     char path[600];
     char cmd[900];
-    test_fmt(cmd, sizeof(cmd),
-             "mkdir -p '%s/proj/src' '%s/g/.git' '%s/g/x' '%s/n' && touch '%s/proj/Cargo.toml'",
-             t.dir, t.dir, t.dir, t.dir, t.dir);
+    test_fmt(
+        cmd, sizeof(cmd),
+        "mkdir -p '%s/proj/src' '%s/g/.git' '%s/g/x' '%s/n' && touch '%s/proj/Cargo.toml'", t.dir,
+        t.dir, t.dir, t.dir, t.dir
+    );
     TEST_ASSERT(system(cmd) == 0);
     TEST_ASSERT(ex(&t, "lsp_root fake Cargo.toml go.mod") == STATUS_OK);
     uint32_t cfg_idx = lsp_config_find(&t.fx.ws.lsp, slice_from_cstr("fake"));
@@ -325,8 +339,9 @@ static void test_root_detection(void) {
     exf(&t, "e %s%s", path, "");
     TEST_ASSERT(server_count(&t) == 1U);
     test_fmt(cmd, sizeof(cmd), "%s/proj", t.dir);
-    TEST_ASSERT(slice_eq(slice_from_parts(server0(&t)->root.data, server0(&t)->root.len),
-                         slice_from_cstr(cmd)));
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(server0(&t)->root.data, server0(&t)->root.len), slice_from_cstr(cmd)
+    ));
     test_fmt(path, sizeof(path), "%s/n/c.fk", t.dir);
     write_file(path, "z\n");
     exf(&t, "e %s%s", path, "");
@@ -342,8 +357,9 @@ static void test_handshake_and_open(void) {
     LspServer* srv = server0(&t);
     TEST_ASSERT(srv->enc == LSP_ENC_UTF8 && srv->sync == LSP_SYNC_INCREMENTAL);
     TEST_ASSERT(srv->save_notify && (srv->caps & LSP_CAP_HOVER) != 0);
-    TEST_ASSERT(slice_eq(slice_from_parts(srv->name.data, srv->name.len),
-                         slice_from_cstr("fake-lsp")));
+    TEST_ASSERT(
+        slice_eq(slice_from_parts(srv->name.data, srv->name.len), slice_from_cstr("fake-lsp"))
+    );
     WAIT_UNTIL(&t, count_sub(t.log, "\n") >= 2U);
     TEST_ASSERT(line_has_both(t.log, "\"method\":\"initialize\"", "\"positionEncodings\""));
     TEST_ASSERT(line_has_both(t.log, "\"method\":\"initialize\"", "\"rootUri\":\"file://"));
@@ -436,9 +452,19 @@ static uint64_t rng_next(uint64_t* state) {
 
 static void run_random_edits(const char* flags, uint64_t seed) {
     static const char* const OPS[] = {
-        "ix<Esc>", "ia\xC3\xA9\xF0\x9F\x98\x80<Esc>", "i<CR>q<Esc>", "d", "u", "U", "w", "b",
-        "l", "h", "j", "k", "x", "C", "p", "y", ",", ";", "%", "ofoo<Esc>", "cZ<Esc>", "gg", "ge",
-        "uu", "Cd", "i\r\n<Esc>",
+        "ix<Esc>",     "ia\xC3\xA9\xF0\x9F\x98\x80<Esc>",
+        "i<CR>q<Esc>", "d",
+        "u",           "U",
+        "w",           "b",
+        "l",           "h",
+        "j",           "k",
+        "x",           "C",
+        "p",           "y",
+        ",",           ";",
+        "%",           "ofoo<Esc>",
+        "cZ<Esc>",     "gg",
+        "ge",          "uu",
+        "Cd",          "i\r\n<Esc>",
     };
     T t = { 0 };
     t_init(&t, flags);
@@ -453,8 +479,9 @@ static void run_random_edits(const char* flags, uint64_t seed) {
         }
     }
     WAIT_UNTIL(&t, doc_matches(&t));
-    TEST_ASSERT(count_sub(t.log, "\"method\":\"textDocument/didChange\"") + 1U
-                == cur_doc(&t)->version);
+    TEST_ASSERT(
+        count_sub(t.log, "\"method\":\"textDocument/didChange\"") + 1U == cur_doc(&t)->version
+    );
     t_destroy(&t);
 }
 
@@ -499,17 +526,20 @@ static void diag_case(const char* enc, const char* z_col_start, const char* z_co
     wait_open(&t);
     fx_view(&t.fx)->cfg.show_line_numbers = true;
     char script[512];
-    test_fmt(script, sizeof(script),
-             "diag 0 4 0 5 1 unused x\ndiag 1 %s 1 %s 2 undefined z\npublish cur\n", z_col_start,
-             z_col_end);
+    test_fmt(
+        script, sizeof(script),
+        "diag 0 4 0 5 1 unused x\ndiag 1 %s 1 %s 2 undefined z\npublish cur\n", z_col_start,
+        z_col_end
+    );
     publish(&t, script);
     WAIT_UNTIL(&t, lsp_diags_count(&cur_doc(&t)->diags) == 2U);
     const LspDiag* items = lsp_diags_items(&cur_doc(&t)->diags);
     TEST_ASSERT(items[0].start == 4U && items[0].end == 5U && items[0].severity == LSP_SEV_ERROR);
     TEST_ASSERT(items[1].start == 28U && items[1].end == 29U);
     TEST_ASSERT(items[1].severity == LSP_SEV_WARNING);
-    TEST_ASSERT(slice_eq(lsp_diag_message(&cur_doc(&t)->diags, &items[1]),
-                         slice_from_cstr("undefined z")));
+    TEST_ASSERT(
+        slice_eq(lsp_diag_message(&cur_doc(&t)->diags, &items[1]), slice_from_cstr("undefined z"))
+    );
 
     FX_SET(&t.fx, 0, pt(0));
     fx_render(&t.fx);
@@ -616,9 +646,8 @@ static void test_split_and_coalesced_frames(void) {
     publish(&t, "split\ndiag 0 0 0 2 1 split frame\npublish cur\n");
     WAIT_UNTIL(&t, lsp_diags_count(&cur_doc(&t)->diags) == 1U);
     publish(
-        &t,
-        "coalesce\ndiag 0 1 0 3 2 first\npublish cur\n"
-        "diag 0 2 0 4 1 second\ndiag 0 4 0 5 3 third\npublish cur\n"
+        &t, "coalesce\ndiag 0 1 0 3 2 first\npublish cur\n"
+            "diag 0 2 0 4 1 second\ndiag 0 4 0 5 3 third\npublish cur\n"
     );
     WAIT_UNTIL(&t, lsp_diags_count(&cur_doc(&t)->diags) == 2U);
     TEST_ASSERT(server0(&t)->state == LSP_SRV_RUNNING);
