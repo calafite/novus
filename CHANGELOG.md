@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Recent additions
 
+- `:languages` read-only report for discovering built-in lexers and optional catalog grammars.
 - Command, search and filter prompts keep a history of recent entries, recalled with Up and Down.
 - Which-key popup listing the continuations of a pending key prefix, and a register preview.
 - `:messages` command to review past status messages.

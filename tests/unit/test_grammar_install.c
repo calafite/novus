@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-07
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 #include "core/arena.h"
 #include "core/fs.h"
@@ -9,6 +9,7 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "buffer/buffer.h"
 #include "config/config.h"
 #include "editor/ex.h"
 #include "editor/grammar_install.h"
@@ -228,6 +229,41 @@ static void test_command_and_completion(const InstallArgs* args) {
     TEST_ASSERT(unsetenv("XDG_CONFIG_HOME") == 0);
     remove_tree(xdg);
     arena_destroy(&scratch);
+}
+
+/*
+ * purpose: verify the enabled-build language report and its lack of grammar-loading side effects.
+ * invariants: catalog names occur once and the grammar registry count stays unchanged.
+ * algorithm: execute the command, read its scratch report, and assert the advertised capabilities.
+ * params: args supplies the fixture arguments required by the surrounding test runner.
+ * returns: void; failed assertions terminate the unit test.
+ */
+static void test_languages_command(const InstallArgs* args) {
+    (void)args;
+    Fx fx = { 0 };
+    fx_init(&fx, "hello\n");
+    uint32_t buffers_before = ws_buffer_count(&fx.ws);
+    uint32_t languages_before = grammar_count(&fx.ws.grammars);
+    TEST_ASSERT(grammar_supported());
+    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("languages")) == STATUS_OK);
+    TEST_ASSERT(ws_buffer_count(&fx.ws) == buffers_before + 1U);
+    TEST_ASSERT(grammar_count(&fx.ws.grammars) == languages_before);
+    const Buffer* report = &ws_buffer_const(&fx.ws, ws_focused_view_const(&fx.ws)->buffer)->buf;
+    uint64_t report_len = buffer_total_bytes(report);
+    TEST_ASSERT(report_len < 4096U);
+    char report_text[4096];
+    TEST_ASSERT(buffer_read(report, 0, report_len, (uint8_t*)report_text) == STATUS_OK);
+    report_text[report_len] = '\0';
+    TEST_ASSERT(strstr(report_text, "c - built-in lexer\n") != nullptr);
+    TEST_ASSERT(strstr(report_text, "rust - built-in lexer fallback; ") != nullptr);
+    TEST_ASSERT(
+        strstr(report_text, "css - optional Tree-sitter grammar; run :grammar-install css")
+        != nullptr
+    );
+    const char* rust_row = strstr(report_text, "rust - ");
+    TEST_ASSERT(rust_row != nullptr);
+    TEST_ASSERT(strstr(rust_row + strlen("rust - "), "rust - ") == nullptr);
+    fx_destroy(&fx);
 }
 
 static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
@@ -590,6 +626,7 @@ typedef struct {
 static const InstallCase CASES[] = {
     { "catalog_entries", test_catalog_entries },
     { "command_and_completion", test_command_and_completion },
+    { "languages_command", test_languages_command },
     { "checksum_mismatch_and_cancel", test_checksum_mismatch_and_cancel },
     { "valid_install_loads_redetects_and_highlights",
       test_valid_install_loads_redetects_and_highlights },
