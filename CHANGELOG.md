@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Syntax highlighting for language-tagged fenced code in hover and inlay documentation popups.
 - Type and parameter inlay hint labels use their semantic theme colors, with ordinary inlay color fallback.
 - `:grammar-install` command and a built-in grammar catalog for tree-sitter onboarding.
+- Pinned optional Tree-sitter grammars for Java (`.java`) and Ruby (`.rb` and `ruby` shebangs).
 - `:config-errors` opens a location picker; Enter jumps to the offending file and line.
 - Quote-aware command-line completion, and `:map` completes action names.
 
