@@ -256,8 +256,7 @@ static bool pos_in_text(const LspMirror* m, LspPos pos) {
         return STATUS_OK;
     }
     uint64_t byte = lsp_mirror_byte_from_pos(nt->mirror, nt->srv->enc, pos);
-    st = lcmd_jump_buffer(ws, nt->buffer, byte);
-    *jumped = st == STATUS_OK;
+    st = lcmd_jump_buffer_result(ws, nt->buffer, byte, jumped);
     return st;
 }
 

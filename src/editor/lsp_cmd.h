@@ -40,6 +40,12 @@
  * jumps for navigation: each records where it left from so ctrl-o returns. lcmd_jump_path opens
  * the file when needed. a jump is refused while an insert group is open.
  */
+[[nodiscard]] ExecStatus lcmd_jump_buffer_result(
+    Workspace* ws,
+    BufferId buffer,
+    uint64_t pos,
+    bool* out_jumped
+);
 [[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos);
 [[nodiscard]] ExecStatus lcmd_jump_path(Workspace* ws, Arena* frame, ByteSlice path, uint64_t pos);
 

@@ -18,6 +18,7 @@
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
+#include "lsp/feature.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"
 #include "lsp/markup.h"
@@ -872,7 +873,7 @@ static void test_inlay_hint_definition_exact_anchor(void) {
         hint, sizeof(hint),
         "[{\"position\":{\"line\":0,\"character\":5},\"label\":[{\"value\":\": i32\","
         "\"location\":{\"uri\":\"%s\",\"range\":{\"start\":{\"line\":0,"
-        "\"character\":7},\"end\":{\"line\":0,\"character\":8}}}},"
+        "\"character\":5},\"end\":{\"line\":0,\"character\":6}}}},"
         "{\"value\":\" = i32\",\"location\":{\"uri\":\"%s\",\"range\":{\"start\":{"
         "\"line\":0,\"character\":9},\"end\":{\"line\":0,\"character\":10}}}}]}]",
         uri, uri
@@ -881,10 +882,42 @@ static void test_inlay_hint_definition_exact_anchor(void) {
     WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
     at(&t, 5);
     keys(&t.fx, "gd");
-    TEST_ASSERT(head_of(&t) == 7U);
+    TEST_ASSERT(head_of(&t) == 5U);
     TEST_ASSERT(log_count(&t, "textDocument/definition") == 0U);
     keys(&t.fx, "<C-o>");
     TEST_ASSERT(head_of(&t) == 5U);
+    t_destroy(&t);
+}
+
+/*
+ * confirms an edit-group no-op falls through to ordinary definition navigation.
+ *
+ * the exact-anchor location must not count as a completed jump while an insert group is open.
+ */
+static void test_inlay_hint_definition_falls_back_during_edit_group(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char uri[400];
+    char hint[1000];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(
+        hint, sizeof(hint),
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":[{\"value\":\": i32\","
+        "\"location\":{\"uri\":\"%s\",\"range\":{\"start\":{\"line\":0,"
+        "\"character\":7},\"end\":{\"line\":0,\"character\":8}}}}]}]",
+        uri
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    keys(&t.fx, "i");
+    TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
+    TEST_ASSERT(lfeat_navigate(&t.fx.ws, LFEAT_NAV_DEFINITION) == STATUS_OK);
+    TEST_ASSERT(head_of(&t) == 5U);
+    WAIT_UNTIL(&t, log_count(&t, "textDocument/definition") == 1U);
+    TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
+    keys(&t.fx, "<Esc>");
     t_destroy(&t);
 }
 
@@ -1411,6 +1444,8 @@ static const TestCase CASES[] = {
     { "errors_and_cancel", test_errors_and_cancel },
     { "inlay_hints_from_server", test_inlay_hints_from_server },
     { "inlay_hint_definition_exact_anchor", test_inlay_hint_definition_exact_anchor },
+    { "inlay_hint_definition_edit_group_fallback",
+      test_inlay_hint_definition_falls_back_during_edit_group },
     { "inlay_hint_definition_fallbacks", test_inlay_hint_definition_fallbacks },
     { "inlay_hint_definition_skips_unusable", test_inlay_hint_definition_skips_unusable_locations },
     { "inlay_hint_definition_all_unusable",

@@ -273,6 +273,12 @@ static JumpEntry jump_here(const Workspace* ws) {
     return (JumpEntry){ .pos = sel_set_primary(&view->sel).head, .buffer = view->buffer.raw };
 }
 
+/*
+ * switches the focused view when needed and sets its cursor to the target byte.
+ *
+ * the view changes before the cursor move when the target buffer differs. failure returns the
+ * buffer-switch or cursor-update status.
+ */
 static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
     View* view = ws_focused_view(ws);
     if (!buffer_id_eq(view->buffer, buffer)) {
@@ -284,8 +290,27 @@ static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
     return lcmd_jump_to(ws, pos);
 }
 
-[[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos) {
+/*
+ * reports whether a navigation jump completed while preserving the ordinary status behavior.
+ *
+ * an open edit group is a handled no-op and leaves the result false. a jump to the current byte is
+ * still a completed action because completion follows the navigation operation, not cursor change.
+ *
+ * @param ws active workspace, must not be null.
+ * @param buffer destination buffer.
+ * @param pos requested byte position, clamped to the buffer length.
+ * @param out_jumped receives true only after the destination move completes.
+ * @return the usual navigation status; handled no-ops return success.
+ */
+[[nodiscard]] ExecStatus lcmd_jump_buffer_result(
+    Workspace* ws,
+    BufferId buffer,
+    uint64_t pos,
+    bool* out_jumped
+) {
     assert(ws != nullptr);
+    assert(out_jumped != nullptr);
+    *out_jumped = false;
     if (ws_focused_buffer(ws)->group_open) {
         ws_set_message(ws, "cannot jump while an edit is open");
         return STATUS_OK;
@@ -296,7 +321,23 @@ static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
     if (st == STATUS_OK) {
         st = jump_move(ws, buffer, to.pos);
     }
+    *out_jumped = st == STATUS_OK;
     return st;
+}
+
+/*
+ * performs a navigation jump while preserving the command's ordinary status and message.
+ *
+ * callers that do not need completion details retain the established command behavior.
+ *
+ * @param ws active workspace, must not be null.
+ * @param buffer destination buffer.
+ * @param pos requested byte position.
+ * @return the usual navigation status.
+ */
+[[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos) {
+    bool jumped = false;
+    return lcmd_jump_buffer_result(ws, buffer, pos, &jumped);
 }
 
 [[nodiscard]] ExecStatus lcmd_jump_path(Workspace* ws, Arena* frame, ByteSlice path, uint64_t pos) {
