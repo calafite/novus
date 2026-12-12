@@ -262,6 +262,21 @@ static bool message_has(T* t, const char* needle) {
     return false;
 }
 
+/*
+ * checks whether a byte slice contains a phrase. the scan stays within the supplied lengths.
+ */
+static bool slice_has(ByteSlice text, ByteSlice phrase) {
+    for (uint64_t offset = 0; offset + phrase.len <= text.len; offset += 1U) {
+        if (slice_eq(slice_sub(text, offset, offset + phrase.len), phrase)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * verifies lazy startup and reports the negotiated features for the focused document.
+ */
 static void test_config_and_lazy_start(void) {
     T t = { 0 };
     t_init_with(&t, "", false);
@@ -282,15 +297,98 @@ static void test_config_and_lazy_start(void) {
     TEST_ASSERT(server0(&t)->state == LSP_SRV_RUNNING);
     TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
     const Buffer* info = fx_buf_c(&t.fx);
-    TEST_ASSERT(buffer_total_bytes(info) > 20U);
+    uint64_t info_len = buffer_total_bytes(info);
+    HeapBuf info_text = { 0 };
+    heap_buf_init(&info_text);
+    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
+    ByteSlice report = slice_from_parts(info_text.data, info_text.len);
+    TEST_ASSERT(slice_has(report, slice_from_cstr("focused document: ")));
+    TEST_ASSERT(slice_has(report, slice_from_cstr("/a.fk")));
+    TEST_ASSERT(slice_has(report, slice_from_cstr("symbol hover: supported")));
+    TEST_ASSERT(slice_has(report, slice_from_cstr("inlay hints: server does not support")));
+    heap_buf_destroy(&info_text);
     t_destroy(&t);
 }
 
+/*
+ * reports negotiated inlay support separately from its user-facing display setting.
+ */
+static void test_info_reports_inlay_display_state(void) {
+    T t = { 0 };
+    t_init_with(&t, "", false);
+    t_open(&t, "a.fk", "one\n");
+    char line[1024];
+    test_fmt(line, sizeof(line), "lsp fake %s --caps=hover,inlay --doc=%s", g_fake_path, t.doc);
+    TEST_ASSERT(ex(&t, line) == STATUS_OK);
+    wait_open(&t);
+    TEST_ASSERT(ex(&t, "set noinlay_hints") == STATUS_OK);
+    TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
+    const Buffer* info = fx_buf_c(&t.fx);
+    uint64_t info_len = buffer_total_bytes(info);
+    HeapBuf info_text = { 0 };
+    heap_buf_init(&info_text);
+    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
+    ByteSlice report = slice_from_parts(info_text.data, info_text.len);
+    TEST_ASSERT(slice_has(report, slice_from_cstr("symbol hover: supported")));
+    TEST_ASSERT(
+        slice_has(report, slice_from_cstr("inlay hints: server supports them, display is disabled"))
+    );
+    TEST_ASSERT(slice_has(
+        report,
+        slice_from_cstr("does not guarantee a particular hint has tooltip or location metadata")
+    ));
+    heap_buf_destroy(&info_text);
+    t_destroy(&t);
+}
+
+/*
+ * reports that a configured document server is still completing its handshake.
+ */
+static void test_info_reports_starting_server(void) {
+    T t = { 0 };
+    t_init_with(&t, "", false);
+    t_open(&t, "a.fk", "one\n");
+    char line[1024];
+    test_fmt(line, sizeof(line), "lsp fake %s --init-delay=1000", g_fake_path);
+    TEST_ASSERT(ex(&t, line) == STATUS_OK);
+    TEST_ASSERT(fx_slot(&t.fx)->lsp.server != 0U);
+    TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
+    const Buffer* info = fx_buf_c(&t.fx);
+    uint64_t info_len = buffer_total_bytes(info);
+    HeapBuf info_text = { 0 };
+    heap_buf_init(&info_text);
+    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
+    TEST_ASSERT(slice_has(
+        slice_from_parts(info_text.data, info_text.len),
+        slice_from_cstr("configured, starting; capabilities pending")
+    ));
+    heap_buf_destroy(&info_text);
+    t_destroy(&t);
+}
+
+/*
+ * verifies that a named document without a language server reports no matching configuration.
+ */
 static void test_other_language_is_ignored(void) {
     T t = { 0 };
     t_init(&t, "");
     t_open(&t, "a.txt", "plain\n");
     TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
+    const Buffer* info = fx_buf_c(&t.fx);
+    uint64_t info_len = buffer_total_bytes(info);
+    HeapBuf info_text = { 0 };
+    heap_buf_init(&info_text);
+    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
+    TEST_ASSERT(slice_has(
+        slice_from_parts(info_text.data, info_text.len),
+        slice_from_cstr("no matching configured server")
+    ));
+    heap_buf_destroy(&info_text);
     t_destroy(&t);
 }
 
@@ -753,6 +851,8 @@ static void test_shutdown_is_bounded_without_answer(void) {
 
 static const TestCase CASES[] = {
     { "config_and_lazy_start", test_config_and_lazy_start },
+    { "info_reports_inlay_display_state", test_info_reports_inlay_display_state },
+    { "info_reports_starting_server", test_info_reports_starting_server },
     { "other_language_is_ignored", test_other_language_is_ignored },
     { "root_detection", test_root_detection },
     { "handshake_and_open", test_handshake_and_open },

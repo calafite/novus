@@ -28,11 +28,11 @@ Commands:
 
 | Command | Effect |
 |---|---|
-| `:lsp-info` | Scratch buffer: configured servers, running state, root, command, encoding, pending requests and the last 16 KiB of the server's standard error |
+| `:lsp-info` | Scratch buffer: capability status for the originally focused named document, configured servers, running state, root, command, encoding, pending requests and the last 16 KiB of the server's standard error |
 | `:lsp-restart [lang]` | Restart |
 | `:lsp-stop [lang]` | Stop |
 
-Start with `:lsp-info` whenever something does not work.
+Start with `:lsp-info` whenever something does not work. Its capability section is a snapshot of the focused named document before the report scratch buffer opens. It distinguishes a missing configured server, a server that is not attached or still starting, and negotiated hover and inlay-hint support. It also reports when inlay display is disabled. Negotiated inlay support does not mean every individual hint has tooltip or location metadata. For a buffer's server connection, the report shows the one server Novus attached to that document; it does not predict results from other servers or select among multiple servers.
 
 ## Features and keys
 

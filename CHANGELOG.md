@@ -73,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `:lsp-info` reports the originally focused named document's hover and inlay-hint capability state.
 - Errors in the rc file are reported with line numbers, and loading continues past them.
 - The statusline prioritizes the file path and diagnostics when space is short.
 - The file picker respects `.gitignore`.
