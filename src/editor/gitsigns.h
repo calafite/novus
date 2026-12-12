@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 #pragma once
 
@@ -10,6 +10,7 @@
 #include "core/proc.h"
 #include "core/types.h"
 #include "git/gitdiff.h"
+#include "ui/ui_options.h"
 
 #include <stdint.h>
 
@@ -38,13 +39,15 @@ typedef struct {
 /*
  * the single refresh in flight. at most one git child runs at a time. it remembers which
  * buffer it serves, collects the child's output up to a fixed cap, and notes when the output
- * was longer than the cap, which discards the result.
+ * was longer than the cap, which discards the result. the baseline records the option used by the
+ * last refresh so a change can invalidate an in-flight child and request fresh results.
  */
 typedef struct {
     bool active;
     bool overflow;
     uint32_t buffer;
     uint64_t started_ns;
+    GitSignBaseline baseline;
     Proc proc;
     HeapBuf out;
 } GitSigns;

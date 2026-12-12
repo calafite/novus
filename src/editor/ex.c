@@ -128,6 +128,7 @@ static const char* const SET_OPTIONS[] = {
     "expandtab",
     "fileformat",
     "filter_jobs",
+    "git_sign_baseline",
     "git_signs",
     "icons",
     "indent_guides",
@@ -584,6 +585,10 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
     return st;
 }
 
+/*
+ * applies one option from the command line. values are validated before updating workspace
+ * state, and invalid names or values leave the prior setting unchanged.
+ */
 static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) {
     if (argc < 1U || argc > 2U) {
         ws_set_error(ws, "usage: :set <option> [value]");
@@ -664,6 +669,22 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
         return exec_set_bool(
             ws, val, false, false, &ws->options.layout.relative_line_numbers, true, false
         );
+    }
+    if (slice_eq(opt, slice_from_cstr("git_sign_baseline"))) {
+        if (!has_val) {
+            ws_set_error(ws, "git_sign_baseline requires index or head");
+            return STATUS_ERR_INVALID;
+        }
+        if (slice_eq(val, slice_from_cstr("index"))) {
+            ws->options.ui.git_sign_baseline = GIT_SIGN_BASELINE_INDEX;
+            return STATUS_OK;
+        }
+        if (slice_eq(val, slice_from_cstr("head"))) {
+            ws->options.ui.git_sign_baseline = GIT_SIGN_BASELINE_HEAD;
+            return STATUS_OK;
+        }
+        ws_set_error(ws, "git_sign_baseline must be index or head");
+        return STATUS_ERR_INVALID;
     }
     if (slice_eq(opt, slice_from_cstr("width_mode"))) {
         if (!has_val) {

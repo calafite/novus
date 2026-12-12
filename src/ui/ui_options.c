@@ -27,6 +27,7 @@ UiOptions ui_options_default(void) {
         .mouse = true,
         .which_key = true,
         .git_signs = true,
+        .git_sign_baseline = GIT_SIGN_BASELINE_INDEX,
     };
 }
 
@@ -47,6 +48,7 @@ UiOptions ui_options_classic(void) {
         .mouse = false,
         .which_key = false,
         .git_signs = false,
+        .git_sign_baseline = GIT_SIGN_BASELINE_INDEX,
     };
 }
 
