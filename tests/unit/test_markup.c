@@ -62,6 +62,24 @@ static bool span_style(const MarkupDoc* doc, uint32_t index, const char* want, u
     return false;
 }
 
+/* true when every byte of a matching span decodes to the requested syntax token. */
+static bool span_token(const MarkupDoc* doc, uint32_t index, const char* want, TokenKind kind) {
+    const MarkupLine* line = &doc->lines[index];
+    uint64_t n = strlen(want);
+    for (uint64_t at = 0; at + n <= line->text.len; at += 1U) {
+        if (memcmp(line->text.ptr + at, want, n) != 0) {
+            continue;
+        }
+        for (uint64_t byte = 0; byte < n; byte += 1U) {
+            if (markup_token_kind(line->styles.ptr[at + byte]) != kind) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 /* true when every line of the document is well formed UTF-8 and holds at most width code points. */
 static bool lines_valid(const MarkupDoc* doc, uint32_t width) {
     for (uint32_t i = 0; i < doc->count; i += 1U) {
@@ -117,12 +135,59 @@ static void test_empty_input(void) {
 /* regression test for fenced code. */
 static void test_fenced_code(void) {
     Arena arena = { 0 };
-    MarkupDoc doc = render(&arena, "```c\nint x;\n\n\tif (x) {}\n```\nafter", WIDE);
+    MarkupDoc doc = render(&arena, "```\nint x;\n\n\tif (x) {}\n```\nafter", WIDE);
     TEST_ASSERT(doc.count == 4U);
     TEST_ASSERT(line_is(&doc, 0, "int x;") && all_style(&doc, 0, MARKUP_CODE));
     TEST_ASSERT(line_is(&doc, 1, ""));
     TEST_ASSERT(line_is(&doc, 2, "    if (x) {}") && all_style(&doc, 2, MARKUP_CODE));
     TEST_ASSERT(line_is(&doc, 3, "after") && all_style(&doc, 3, 0));
+    arena_destroy(&arena);
+}
+
+/* syntax tags language-aware fenced code while retaining the code marker. */
+static void test_fenced_syntax_tokens(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```c\nconst int answer = 42; // note\n```\n", WIDE);
+    TEST_ASSERT(span_token(&doc, 0, "const", TOKEN_KEYWORD));
+    TEST_ASSERT(span_token(&doc, 0, "42", TOKEN_NUMBER));
+    TEST_ASSERT(span_token(&doc, 0, "// note", TOKEN_COMMENT));
+    TEST_ASSERT((doc.lines[0].styles.ptr[0] & MARKUP_CODE) != 0);
+    arena_destroy(&arena);
+
+    doc = render(&arena, "```c\n/* \xe4\xb8\xad\xe6\x96\x87 */\n```", 5);
+    TEST_ASSERT(doc.count > 1U && lines_valid(&doc, 5));
+    for (uint32_t line = 0; line < doc.count; line += 1U) {
+        TEST_ASSERT(doc.lines[line].text.len == doc.lines[line].styles.len);
+        for (uint64_t byte = 0; byte < doc.lines[line].styles.len; byte += 1U) {
+            TEST_ASSERT(markup_token_kind(doc.lines[line].styles.ptr[byte]) == TOKEN_COMMENT);
+        }
+    }
+    arena_destroy(&arena);
+}
+
+/* lexer state crosses lines and resets for a later fence. */
+static void test_fenced_syntax_state_and_fallback(void) {
+    Arena arena = { 0 };
+    MarkupDoc doc = render(&arena, "```c\n/* open\ninside */\n```\n```c\nint value;\n```\n", WIDE);
+    TEST_ASSERT(doc.count == 3U);
+    TEST_ASSERT(span_token(&doc, 1, "inside", TOKEN_COMMENT));
+    TEST_ASSERT(span_token(&doc, 2, "int", TOKEN_TYPE));
+    arena_destroy(&arena);
+
+    doc = render(&arena, "```cobol\nIF VALUE\n```", WIDE);
+    TEST_ASSERT(doc.count == 1U && all_style(&doc, 0, MARKUP_CODE));
+    arena_destroy(&arena);
+    doc = render(&arena, "```plaintext\nconst x = 1;\n```", WIDE);
+    TEST_ASSERT(doc.count == 1U && all_style(&doc, 0, MARKUP_CODE));
+    arena_destroy(&arena);
+
+    TEST_ASSERT(arena_init(&arena, 1U << 16) == STATUS_OK);
+    MarkupOptions options = { .width = WIDE, .max_lines = 64, .max_bytes = 4096, .literal = true };
+    TEST_ASSERT(
+        markup_render(&arena, slice_from_cstr("```c\nconst x = 1;\n```"), options, &doc)
+        == STATUS_OK
+    );
+    TEST_ASSERT(doc.count == 3U && all_style(&doc, 1, 0));
     arena_destroy(&arena);
 }
 
@@ -546,6 +611,8 @@ static const TestCase CASES[] = {
     { "plain_text", test_plain_text },
     { "empty_input", test_empty_input },
     { "fenced_code", test_fenced_code },
+    { "fenced_syntax_tokens", test_fenced_syntax_tokens },
+    { "fenced_syntax_state_fallback", test_fenced_syntax_state_and_fallback },
     { "fence_ignores_markdown", test_fence_ignores_markdown },
     { "unterminated_fence", test_unterminated_fence },
     { "code_hard_wrap", test_code_hard_wrap },

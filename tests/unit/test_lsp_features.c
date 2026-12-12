@@ -16,6 +16,7 @@
 #include "editor/keymap.h"
 #include "editor/lsp_cmd.h"
 #include "editor/picker.h"
+#include "editor/popup.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
@@ -1091,6 +1092,29 @@ static void test_inlay_hint_tooltip_exact_anchor(void) {
     t_destroy(&t);
 }
 
+/* verifies fenced tooltip tokens reach the popup's theme colors. */
+static void test_inlay_hint_tooltip_syntax_color(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":{\"kind\":\"markdown\",\"value\":\"```c\\nconst int answer = 42;\\n```\"}}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("const int answer = 42;")));
+    RenderCursor cursor = { .row = 0, .col = 0, .visible = true };
+    TEST_ASSERT(popup_render(&t.fx.ws, &t.fx.grid, cursor, nullptr) == STATUS_OK);
+    const Cell* keyword = cell_grid_at(&t.fx.grid, 1, 1);
+    TEST_ASSERT(keyword != nullptr);
+    TEST_ASSERT(color_eq(keyword->fg, theme_token_color(&t.fx.ws.theme, TOKEN_KEYWORD)));
+    t_destroy(&t);
+}
+
 /* verifies string tooltip rendering at its exact anchor. */
 static void test_inlay_hint_tooltip_string(void) {
     T t = { 0 };
@@ -1456,6 +1480,7 @@ static const TestCase CASES[] = {
     { "inlay_hint_definition_all_unusable",
       test_inlay_hint_definition_falls_back_after_unusable_locations },
     { "inlay_hint_tooltip_exact_anchor", test_inlay_hint_tooltip_exact_anchor },
+    { "inlay_hint_tooltip_syntax_color", test_inlay_hint_tooltip_syntax_color },
     { "inlay_hint_tooltip_string", test_inlay_hint_tooltip_string },
     { "inlay_hint_tooltip_nonmatch_fallback", test_inlay_hint_tooltip_nonmatch_falls_back },
     { "inlay_hint_tooltip_stale_edit", test_inlay_hint_tooltip_stale_after_edit },

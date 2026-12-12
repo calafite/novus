@@ -9,6 +9,8 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "syntax/lex.h"
+#include "syntax/state_table.h"
 #include "text/grapheme.h"
 #include "text/width.h"
 
@@ -27,6 +29,7 @@ constexpr uint32_t STAR_RUN_MAX = 3;
 
 typedef struct {
     Arena* arena;
+    StateTable* states;
     MarkupOptions options;
     MarkupLine* lines;
     uint32_t count;
@@ -320,6 +323,8 @@ typedef struct {
     uint8_t mark;
     uint32_t len;
     bool open;
+    LexerKind kind;
+    LineState state;
 } Fence;
 
 /*
@@ -352,11 +357,13 @@ static uint32_t fence_run(ByteSlice line, uint8_t* mark) {
 }
 
 /*
- * renders one line of fenced code with the code style.
+ * renders one line of fenced code and applies syntax spans when its fence has a known lexer.
  *
- * tabs become spaces, blank lines are kept as they are and long lines are broken hard.
+ * tabs become spaces before lexing so offsets match the displayed bytes. lexer state advances on
+ * that expanded line and spans are applied before wrapping. blank lines remain intact and long
+ * lines are broken hard. returns lexer or arena failures unchanged.
  */
-[[nodiscard]] static ExecStatus code_line(Render* r, ByteSlice line) {
+[[nodiscard]] static ExecStatus code_line(Render* r, ByteSlice line, Fence* fence) {
     r->run_len = 0;
     for (uint64_t i = 0; i < line.len; i += 1U) {
         if (line.ptr[i] == '\t') {
@@ -365,6 +372,25 @@ static uint32_t fence_run(ByteSlice line, uint8_t* mark) {
             }
         } else {
             put_byte(r, line.ptr[i], MARKUP_CODE);
+        }
+    }
+    if (fence->kind != LEXER_PLAIN && r->run_len <= LEX_LINE_MAX) {
+        TokenSpan spans[LEX_SPANS_MAX];
+        LexOut output = { .spans = spans, .cap = LEX_SPANS_MAX, .state = LINE_STATE_DEFAULT };
+        ExecStatus lex_status = lex_line(
+            fence->kind, r->states, fence->state, slice_from_parts(r->text, r->run_len), &output
+        );
+        if (lex_status != STATUS_OK) {
+            return lex_status;
+        }
+        fence->state = output.state;
+        for (uint32_t span = 0; span < output.count; span += 1U) {
+            uint8_t encoded =
+                (uint8_t)(MARKUP_TOKEN_PRESENT | (output.spans[span].kind << MARKUP_TOKEN_SHIFT));
+            for (uint32_t byte = output.spans[span].start; byte < output.spans[span].end;
+                 byte += 1U) {
+                r->styles[byte] = MARKUP_CODE | encoded;
+            }
         }
     }
     ExecStatus st = flush_blank(r);
@@ -495,8 +521,9 @@ static uint64_t list_marker(ByteSlice line, bool* ordered) {
  * handles one source line and updates the fence state.
  *
  * a fence closes on a line with at most three columns of indent, a run of the same marker at
- * least as long as the opening one, and only blanks after it. an unterminated fence runs to the
- * end of the input.
+ * least as long as the opening one, and only blanks after it. opening tags use the built-in lexer
+ * name table; unknown tags remain code without syntax tags. each new fence starts at default lexer
+ * state, and an unterminated fence runs to the end of the input.
  */
 [[nodiscard]] static ExecStatus render_line(Render* r, ByteSlice line, Fence* fence) {
     if (r->options.literal) {
@@ -518,10 +545,39 @@ static uint64_t list_marker(ByteSlice line, bool* ordered) {
             fence->open = false;
             return STATUS_OK;
         }
-        return code_line(r, line);
+        return code_line(r, line, fence);
     }
     if (run > 0) {
-        *fence = (Fence){ .mark = mark, .len = run, .open = true };
+        uint64_t info_start = indent + run;
+        while (info_start < line.len && is_space(line.ptr[info_start])) {
+            info_start += 1U;
+        }
+        while (info_start < line.len
+               && (line.ptr[info_start] == '{' || line.ptr[info_start] == '.')) {
+            info_start += 1U;
+        }
+        uint64_t info_end = info_start;
+        while (info_end < line.len && !is_space(line.ptr[info_end]) && line.ptr[info_end] != '}'
+               && line.ptr[info_end] != ',') {
+            info_end += 1U;
+        }
+        LexerKind kind = LEXER_PLAIN;
+        uint64_t name_len = info_end - info_start;
+        if (name_len > 0 && name_len <= 16U) {
+            uint8_t name[16];
+            for (uint64_t index = 0; index < name_len; index += 1U) {
+                uint8_t ch = line.ptr[info_start + index];
+                name[index] = ch >= 'A' && ch <= 'Z' ? (uint8_t)(ch + ('a' - 'A')) : ch;
+            }
+            (void)lexer_from_name(slice_from_parts(name, name_len), &kind);
+        }
+        *fence = (Fence){
+            .mark = mark,
+            .len = run,
+            .open = true,
+            .kind = kind == LEXER_MARKDOWN ? LEXER_PLAIN : kind,
+            .state = LINE_STATE_DEFAULT,
+        };
         return STATUS_OK;
     }
     if (body.len == 0) {
@@ -575,16 +631,20 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
     *out = (MarkupDoc){ 0 };
     bool cut = markdown.len > INPUT_BYTES_MAX;
     markdown = cut_boundary(markdown, INPUT_BYTES_MAX);
-    Render r = { .arena = arena, .options = options };
+    StateTable states = { 0 };
+    state_table_init(&states);
+    Render r = { .arena = arena, .states = &states, .options = options };
     void* mem = nullptr;
     ExecStatus st = arena_alloc(arena, (uint64_t)options.max_lines * sizeof(MarkupLine), 8, &mem);
     if (st != STATUS_OK) {
+        state_table_destroy(&states);
         return st;
     }
     r.lines = mem;
     uint64_t scratch = (longest_line(markdown) * CODE_TAB_COLUMNS) + CODE_TAB_COLUMNS;
     st = arena_alloc(arena, scratch * 2U, 1, &mem);
     if (st != STATUS_OK) {
+        state_table_destroy(&states);
         return st;
     }
     r.text = mem;
@@ -609,5 +669,6 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
     out->lines = r.lines;
     out->count = r.count;
     out->truncated = cut || r.full;
+    state_table_destroy(&states);
     return st;
 }
