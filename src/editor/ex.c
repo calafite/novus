@@ -26,6 +26,7 @@
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/theme.h"
+#include "editor/toggle_comment.h"
 #include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/feature.h"
@@ -97,6 +98,7 @@ static const char* const COMMAND_NAMES[] = {
     "split",
     "substitute",
     "theme",
+    "toggle-comment",
     "tree",
     "tree-focus",
     "tree-refresh",
@@ -1073,6 +1075,14 @@ static ExecStatus dispatch_command(
 
     if (slice_eq(cmd, slice_from_cstr("lsp-stop"))) {
         return lcmd_stop(ws, args, argc);
+    }
+
+    if (slice_eq(cmd, slice_from_cstr("toggle-comment"))) {
+        if (bang || argc != 0U) {
+            ws_set_error(ws, "usage: :toggle-comment");
+            return STATUS_ERR_INVALID;
+        }
+        return toggle_comment(ws);
     }
 
     if (slice_eq(cmd, slice_from_cstr("format")) || slice_eq(cmd, slice_from_cstr("fmt"))) {

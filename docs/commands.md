@@ -105,6 +105,14 @@ Results: `N substitutions` (or `1 substitution`), `no matches`, `invalid pattern
 
 The rest of the line is the shell command, taken literally (no quote processing). These are the commands behind `|`, `!` and `Alt-!`. Messages: `no command`, `filter already running: Ctrl-c cancels it`, `filter failed (exit N): <first line of stderr>`. See [Editing](editing.md#shell-filters).
 
+### Line comments
+
+| Command | Effect |
+|---|---|
+| `:toggle-comment` | Add the active language's line-comment prefix to selected nonblank lines, or remove it when every selected nonblank line is already commented. One undo step covers all selections. |
+
+`:toggle-comment` uses configured `comment` prefixes first, including custom overrides. When a language has no explicit prefix, built-in C and Rust use `//`, and Python and shell use `#`. A configured empty string disables the command; other languages without a configured prefix report `no line comment prefix for language`. Blank lines are skipped. Selection endpoints are line-aware, and the operation creates one undo step.
+
 ### Formatting
 
 | Command | Aliases | Effect |

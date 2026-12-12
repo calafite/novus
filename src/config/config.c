@@ -327,8 +327,8 @@ static ExecStatus read_language(
     ByteSlice shown = slice_empty();
     if (name_idx != TOML_NODE_NONE) {
         const TomlNode* name_node = node_of(load, name_idx);
-        ByteSlice text = name_node->kind == TOML_NODE_STRING ? toml_text(load->doc, name_node)
-                                                             : slice_empty();
+        ByteSlice text =
+            name_node->kind == TOML_NODE_STRING ? toml_text(load->doc, name_node) : slice_empty();
         shown = grammar_name_valid(text) ? text : slice_empty();
     }
     Scope sc = { 0 };
@@ -590,6 +590,7 @@ static ExecStatus apply_entry(Scope* sc, const Pending* p) {
     if (st == STATUS_OK) {
         if (p->has_comment) {
             entry->comment_len = u8_from_u64(p->comment.len);
+            entry->has_comment = true;
             core_memcpy(entry->comment, p->comment.ptr, p->comment.len);
         }
         if (p->has_indent) {
