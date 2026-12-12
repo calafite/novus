@@ -38,21 +38,53 @@ typedef struct {
     const char* go_fixture;
 } InstallArgs;
 
+/**
+ * checks whether the workspace prompt matches an expected message.
+ *
+ * compares the length-delimited prompt without creating a temporary string.
+ *
+ * params: fx is the editor fixture and expect is the expected text.
+ * returns true when the prompt is identical.
+ */
 static bool prompt_is(const Fx* fx, const char* expect) {
     return slice_eq(
         slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len), slice_from_cstr(expect)
     );
 }
 
+/**
+ * checks whether a character is a lowercase hexadecimal digit.
+ *
+ * accepts decimal digits and lowercase letters from a through f.
+ *
+ * params: ch is the character to check.
+ * returns true when ch is a lowercase hexadecimal digit.
+ */
 static bool is_lower_hex(char ch) {
     return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
 }
 
+/**
+ * runs a test shell command and asserts that it succeeds.
+ *
+ * the helper is limited to fixed test setup and cleanup commands.
+ *
+ * params: cmd is the command to execute.
+ * failure: aborts the test when the command fails.
+ */
 static void run_shell_ok(const char* cmd) {
     int32_t rc = system(cmd);
     TEST_ASSERT(rc == 0);
 }
 
+/**
+ * reads a file's sha-256 digest using the system utility.
+ *
+ * captures exactly 64 lowercase hexadecimal characters from sha256sum.
+ *
+ * params: path is the input file and out_hex receives the digest.
+ * failure: aborts the test when the utility or output is invalid.
+ */
 static void compute_sha256(const char* path, char out_hex[65]) {
     char cmd[1024];
     int32_t n = snprintf(cmd, sizeof(cmd), "sha256sum '%s'", path);
@@ -65,6 +97,14 @@ static void compute_sha256(const char* path, char out_hex[65]) {
     TEST_ASSERT(pclose(f) == 0);
 }
 
+/**
+ * polls an active installer until it exits.
+ *
+ * handles process output and bounds the wait with a monotonic timeout.
+ *
+ * params: fx is the editor fixture whose installer is being drained.
+ * failure: aborts the test on timeout or a polling error.
+ */
 static void drain_install(Fx* fx) {
     uint64_t start = fs_monotonic_ns();
     while (ginst_has_active(&fx->ws)) {
@@ -80,6 +120,14 @@ static void drain_install(Fx* fx) {
     }
 }
 
+/**
+ * creates a temporary directory and copies its path to a bounded buffer.
+ *
+ * uses the caller-owned arena for the filesystem helper's temporary result.
+ *
+ * params: scratch is the temporary arena, out is the destination, cap is its capacity.
+ * failure: aborts the test when creation or copying fails.
+ */
 static void make_temp_dir(Arena* scratch, char* out, size_t cap) {
     HeapBuf dir = { 0 };
     heap_buf_init(&dir);
@@ -90,6 +138,14 @@ static void make_temp_dir(Arena* scratch, char* out, size_t cap) {
     heap_buf_destroy(&dir);
 }
 
+/**
+ * removes a test directory tree.
+ *
+ * passes the bounded path to the system removal utility.
+ *
+ * params: dir is the temporary directory path.
+ * failure: aborts the test when removal fails.
+ */
 static void remove_tree(const char* dir) {
     char cmd[1024];
     int32_t n = snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
@@ -97,6 +153,16 @@ static void remove_tree(const char* dir) {
     run_shell_ok(cmd);
 }
 
+/**
+ * packages a fixture parser and query into a local installer archive.
+ *
+ * creates the directory structure expected by the grammar installer and
+ * computes a digest over the resulting archive.
+ *
+ * params: args supplies fixture paths; work_dir is the temporary root;
+ * tgz_path and out_sha receive the archive path and digest.
+ * failure: aborts the test when packaging or hashing fails.
+ */
 static void build_test_tarball(
     const InstallArgs* args,
     const char* work_dir,
@@ -128,10 +194,19 @@ static void build_test_tarball(
     compute_sha256(tgz_path, out_sha);
 }
 
+/**
+ * verifies catalog ordering and the required fields of each entry.
+ *
+ * walks the offline catalog without fetching or compiling grammars.
+ *
+ * params: args is unused because this test is deterministic and offline.
+ * failure: reports an assertion when catalog metadata is invalid.
+ */
 static void test_catalog_entries(const InstallArgs* args) {
     (void)args;
     static const char* const EXPECTED[] = {
-        "css", "go", "html", "javascript", "lua", "python", "rust", "tsx", "typescript", "yaml",
+        "css",    "go",   "html", "java", "javascript", "lua",
+        "python", "ruby", "rust", "tsx",  "typescript", "yaml",
     };
     uint32_t expected_count = (uint32_t)(sizeof(EXPECTED) / sizeof(EXPECTED[0]));
     TEST_ASSERT(grammar_catalog_count() == expected_count);
@@ -156,8 +231,71 @@ static void test_catalog_entries(const InstallArgs* args) {
         TEST_ASSERT(grammar_catalog_find(slice_from_cstr(spec->name)) == spec);
     }
     TEST_ASSERT(grammar_catalog_find(slice_from_cstr("unknown")) == nullptr);
+
+    const GrammarSpec* java = grammar_catalog_find(slice_from_cstr("java"));
+    TEST_ASSERT(java != nullptr);
+    TEST_ASSERT(strcmp(java->version, "v0.23.5") == 0);
+    TEST_ASSERT(
+        strcmp(
+            java->url, "https://github.com/tree-sitter/tree-sitter-java/archive/"
+                       "94703d5a6bed02b98e438d7cad1136c01a60ba2c.tar.gz"
+        )
+        == 0
+    );
+    TEST_ASSERT(
+        strcmp(java->sha256, "39dea56cc3bb5fb1658f79b195a92b6f08885886bca636adf2dc6243af641c47")
+        == 0
+    );
+    TEST_ASSERT(!java->has_scanner);
+    TEST_ASSERT(java->ext_count == 1U);
+    TEST_ASSERT(strcmp(java->exts[0], "java") == 0);
+    TEST_ASSERT(java->shebang_count == 0U);
+    TEST_ASSERT(grammar_catalog_match(slice_from_cstr("Main.java"), slice_empty()) == java);
+
+    const GrammarSpec* ruby = grammar_catalog_find(slice_from_cstr("ruby"));
+    TEST_ASSERT(ruby != nullptr);
+    TEST_ASSERT(strcmp(ruby->version, "v0.23.1") == 0);
+    TEST_ASSERT(
+        strcmp(
+            ruby->url, "https://github.com/tree-sitter/tree-sitter-ruby/archive/"
+                       "71bd32fb7607035768799732addba884a37a6210.tar.gz"
+        )
+        == 0
+    );
+    TEST_ASSERT(
+        strcmp(ruby->sha256, "e520d4cda2805db82b5a44ec84ba048e30d91770851b4a173490e0d45e4cb555")
+        == 0
+    );
+    TEST_ASSERT(ruby->has_scanner);
+    TEST_ASSERT(ruby->ext_count == 1U);
+    TEST_ASSERT(strcmp(ruby->exts[0], "rb") == 0);
+    TEST_ASSERT(ruby->shebang_count == 1U);
+    TEST_ASSERT(strcmp(ruby->shebangs[0], "ruby") == 0);
+    TEST_ASSERT(grammar_catalog_match(slice_from_cstr("script.rb"), slice_empty()) == ruby);
+    TEST_ASSERT(
+        grammar_catalog_match(
+            slice_from_cstr("script"), slice_from_cstr("#!/usr/bin/env ruby --disable-gems")
+        )
+        == ruby
+    );
+    TEST_ASSERT(
+        grammar_catalog_match(slice_from_cstr("Main.java"), slice_from_cstr("#!/usr/bin/env ruby"))
+        == java
+    );
+    TEST_ASSERT(
+        grammar_catalog_match(slice_from_cstr("script.txt"), slice_from_cstr("#!/usr/bin/env perl"))
+        == nullptr
+    );
 }
 
+/**
+ * checks whether a picker result label contains the requested text.
+ *
+ * scans the selected result's length-delimited label.
+ *
+ * params: fx is the editor fixture, match_idx is the result index, needle is the text.
+ * returns true when the label contains the text.
+ */
 static bool picker_label_has(const Fx* fx, uint32_t match_idx, const char* needle) {
     const PickerState* p = &fx->ws.picker;
     const PickerItem* item = picker_item_at(p, picker_match_at(p, match_idx)->item_idx);
@@ -171,6 +309,14 @@ static bool picker_label_has(const Fx* fx, uint32_t match_idx, const char* needl
     return false;
 }
 
+/**
+ * checks the install command, picker, completion, and invalid arguments.
+ *
+ * uses isolated configuration storage and verifies observable editor state.
+ *
+ * params: args is unused because no archive is installed in this test.
+ * failure: reports an assertion when command behavior differs.
+ */
 static void test_command_and_completion(const InstallArgs* args) {
     (void)args;
     Arena scratch = { 0 };
@@ -217,7 +363,7 @@ static void test_command_and_completion(const InstallArgs* args) {
 
     keys(&fx, ":grammar-i<Tab>");
     TEST_ASSERT(prompt_is(&fx, "grammar-install"));
-    keys(&fx, " r<Tab>");
+    keys(&fx, " rust<Tab>");
     TEST_ASSERT(prompt_is(&fx, "grammar-install rust"));
     keys(&fx, "<Esc>:grammar-install t<Tab>");
     TEST_ASSERT(prompt_is(&fx, "grammar-install tsx"));
@@ -266,6 +412,14 @@ static void test_languages_command(const InstallArgs* args) {
     fx_destroy(&fx);
 }
 
+/**
+ * verifies checksum failures and cancellation leave no installed grammar.
+ *
+ * runs the installer against a generated local archive in isolated storage.
+ *
+ * params: args provides parser and query fixtures.
+ * failure: reports an assertion when an invalid or cancelled install persists.
+ */
 static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
     Arena scratch = { 0 };
     TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
@@ -330,6 +484,14 @@ static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
     arena_destroy(&scratch);
 }
 
+/**
+ * verifies that a valid install loads and highlights a matching file.
+ *
+ * installs a generated local grammar and checks parsing and captured styles.
+ *
+ * params: args provides parser and query fixtures.
+ * failure: reports an assertion when installation or highlighting fails.
+ */
 static void test_valid_install_loads_redetects_and_highlights(const InstallArgs* args) {
     Arena scratch = { 0 };
     TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
@@ -419,6 +581,14 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     arena_destroy(&scratch);
 }
 
+/**
+ * verifies startup loading of an already installed catalog grammar.
+ *
+ * seeds isolated config storage and checks the loaded registry entry.
+ *
+ * params: args provides parser and query fixtures.
+ * failure: reports an assertion when startup does not load the grammar.
+ */
 static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
     Arena scratch = { 0 };
     TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
@@ -537,6 +707,14 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
     arena_destroy(&scratch);
 }
 
+/**
+ * writes a complete text fixture to a file.
+ *
+ * opens in binary mode to preserve the supplied bytes exactly.
+ *
+ * params: path is the destination and text is the file content.
+ * failure: aborts the test when writing or closing fails.
+ */
 static void write_text_file(const char* path, const char* text) {
     FILE* f = fopen(path, "wb");
     TEST_ASSERT(f != nullptr);
@@ -544,6 +722,14 @@ static void write_text_file(const char* path, const char* text) {
     TEST_ASSERT(fclose(f) == 0);
 }
 
+/**
+ * verifies grammar detection hints for files opened without an installed parser.
+ *
+ * covers known grammar extensions, shebang detection, and an installed fixture.
+ *
+ * params: args provides parser and query fixtures.
+ * failure: reports an assertion when file detection or its hint is incorrect.
+ */
 static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
     Arena scratch = { 0 };
     TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
@@ -634,6 +820,14 @@ static const InstallCase CASES[] = {
     { "open_file_grammar_onboarding_hint", test_open_file_grammar_onboarding_hint },
 };
 
+/**
+ * runs each grammar installer test case using the supplied fixtures.
+ *
+ * initializes the runtime once, then reports each completed case.
+ *
+ * params: argc and argv contain the parser, query, and grammar fixture paths.
+ * returns zero when every case succeeds, or a usage error for invalid arguments.
+ */
 int main(int argc, char** argv) {
     if (argc != 4) {
         fprintf(stderr, "usage: test_grammar_install <parser.c> <highlights.scm> <go_fixture>\n");
