@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-26
+ * modified: 2026-12-12
+ */
+
 #include "editor/lsp_cmd.h"
 
 #include "buffer/buffer.h"
@@ -144,8 +150,7 @@ static ExecStatus report_server(const Workspace* ws, uint32_t idx, HeapBuf* out)
         st = put_cstr(out, "\n  root: ");
         st = st == STATUS_OK ? put(out, slice_from_parts(srv->root.data, srv->root.len)) : st;
         st = st == STATUS_OK ? put_cstr(out, "\n  command: ") : st;
-        st = st == STATUS_OK ? put(out, slice_from_parts(srv->command.data, srv->command.len))
-                             : st;
+        st = st == STATUS_OK ? put(out, slice_from_parts(srv->command.data, srv->command.len)) : st;
         st = st == STATUS_OK ? put_cstr(out, "\n  encoding: ") : st;
         st = st == STATUS_OK ? put(out, lsp_encoding_name(srv->enc)) : st;
         st = st == STATUS_OK ? put_cstr(out, "\n  pending requests: ") : st;
@@ -173,8 +178,7 @@ static ExecStatus build_report(const Workspace* ws, HeapBuf* out) {
         st = put_cstr(out, "configured ");
         st = st == STATUS_OK ? put(out, slice_from_parts(cfg->lang, cfg->lang_len)) : st;
         st = st == STATUS_OK ? put_cstr(out, ": ") : st;
-        st = st == STATUS_OK ? put(out, slice_from_parts(cfg->command.data, cfg->command.len))
-                             : st;
+        st = st == STATUS_OK ? put(out, slice_from_parts(cfg->command.data, cfg->command.len)) : st;
         if (st == STATUS_OK && cfg->crashes > 0) {
             st = put_cstr(out, " (crashes: ");
             st = st == STATUS_OK ? put_u64(out, cfg->crashes) : st;
@@ -269,6 +273,12 @@ static JumpEntry jump_here(const Workspace* ws) {
     return (JumpEntry){ .pos = sel_set_primary(&view->sel).head, .buffer = view->buffer.raw };
 }
 
+/*
+ * switches the focused view when needed and sets its cursor to the target byte.
+ *
+ * the view changes before the cursor move when the target buffer differs. failure returns the
+ * buffer-switch or cursor-update status.
+ */
 static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
     View* view = ws_focused_view(ws);
     if (!buffer_id_eq(view->buffer, buffer)) {
@@ -280,10 +290,33 @@ static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
     return lcmd_jump_to(ws, pos);
 }
 
-[[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos) {
+/*
+ * reports whether a navigation jump completed while preserving the ordinary status behavior.
+ *
+ * an open edit group is a handled no-op and leaves the result false. a jump to the current byte is
+ * still a completed action because completion follows the navigation operation, not cursor change.
+ *
+ * @param ws active workspace, must not be null.
+ * @param buffer destination buffer.
+ * @param pos requested byte position, clamped to the buffer length.
+ * @param notify whether a refused jump should publish its ordinary status message.
+ * @param out_jumped receives true only after the destination move completes.
+ * @return the usual navigation status; handled no-ops return success.
+ */
+[[nodiscard]] ExecStatus lcmd_jump_buffer_result(
+    Workspace* ws,
+    BufferId buffer,
+    uint64_t pos,
+    bool notify,
+    bool* out_jumped
+) {
     assert(ws != nullptr);
+    assert(out_jumped != nullptr);
+    *out_jumped = false;
     if (ws_focused_buffer(ws)->group_open) {
-        ws_set_message(ws, "cannot jump while an edit is open");
+        if (notify) {
+            ws_set_message(ws, "cannot jump while an edit is open");
+        }
         return STATUS_OK;
     }
     uint64_t total = buffer_total_bytes(&ws_buffer(ws, buffer)->buf);
@@ -292,7 +325,23 @@ static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
     if (st == STATUS_OK) {
         st = jump_move(ws, buffer, to.pos);
     }
+    *out_jumped = st == STATUS_OK;
     return st;
+}
+
+/*
+ * performs a navigation jump while preserving the command's ordinary status and message.
+ *
+ * callers that do not need completion details retain the established command behavior.
+ *
+ * @param ws active workspace, must not be null.
+ * @param buffer destination buffer.
+ * @param pos requested byte position.
+ * @return the usual navigation status.
+ */
+[[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos) {
+    bool jumped = false;
+    return lcmd_jump_buffer_result(ws, buffer, pos, true, &jumped);
 }
 
 [[nodiscard]] ExecStatus lcmd_jump_path(Workspace* ws, Arena* frame, ByteSlice path, uint64_t pos) {

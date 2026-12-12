@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-29
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #include "buffer/buffer.h"
@@ -14,10 +14,13 @@
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/keymap.h"
+#include "editor/lsp_cmd.h"
 #include "editor/picker.h"
+#include "editor/popup.h"
 #include "editor/theme.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
+#include "lsp/feature.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"
 #include "lsp/markup.h"
@@ -860,6 +863,370 @@ static void test_inlay_hints_from_server(void) {
     t_destroy(&t);
 }
 
+/*
+ * maps declared and unsupported inlay hint kinds to layout roles.
+ *
+ * missing and out-of-range kinds remain ordinary hints instead of inspecting label text.
+ */
+static void test_inlay_hint_kind_mapping(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "abcd\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":0},\"label\":\"type\",\"kind\":1},"
+        "{\"position\":{\"line\":0,\"character\":1},\"label\":\"param\",\"kind\":2},"
+        "{\"position\":{\"line\":0,\"character\":2},\"label\":\"unknown\",\"kind\":99},"
+        "{\"position\":{\"line\":0,\"character\":3},\"label\":\"missing\"},"
+        "{\"position\":{\"line\":0,\"character\":4},\"label\":\"fraction\",\"kind\":1.5}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 5U);
+    const LspHint* hints = lsp_hints_items(&cur_doc(&t)->hints);
+    TEST_ASSERT(hints[0].style == LAYOUT_VIRT_STYLE_TYPE);
+    TEST_ASSERT(hints[1].style == LAYOUT_VIRT_STYLE_PARAMETER);
+    TEST_ASSERT(hints[2].style == LAYOUT_VIRT_STYLE_DEFAULT);
+    TEST_ASSERT(hints[3].style == LAYOUT_VIRT_STYLE_DEFAULT);
+    TEST_ASSERT(hints[4].style == LAYOUT_VIRT_STYLE_DEFAULT);
+    t_destroy(&t);
+}
+
+/* verifies that a hint label location takes precedence over definition requests. */
+static void test_inlay_hint_definition_exact_anchor(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char uri[400];
+    char hint[1200];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(
+        hint, sizeof(hint),
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":[{\"value\":\": i32\","
+        "\"location\":{\"uri\":\"%s\",\"range\":{\"start\":{\"line\":0,"
+        "\"character\":5},\"end\":{\"line\":0,\"character\":6}}}},"
+        "{\"value\":\" = i32\",\"location\":{\"uri\":\"%s\",\"range\":{\"start\":{"
+        "\"line\":0,\"character\":9},\"end\":{\"line\":0,\"character\":10}}}}]}]",
+        uri, uri
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    keys(&t.fx, "gd");
+    TEST_ASSERT(head_of(&t) == 5U);
+    TEST_ASSERT(log_count(&t, "textDocument/definition") == 0U);
+    keys(&t.fx, "<C-o>");
+    TEST_ASSERT(head_of(&t) == 5U);
+    t_destroy(&t);
+}
+
+/*
+ * confirms an edit-group no-op falls through to ordinary definition navigation.
+ *
+ * the exact-anchor location must not count as a completed jump while an insert group is open.
+ */
+static void test_inlay_hint_definition_falls_back_during_edit_group(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char uri[400];
+    char hint[1000];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(
+        hint, sizeof(hint),
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":[{\"value\":\": i32\","
+        "\"location\":{\"uri\":\"%s\",\"range\":{\"start\":{\"line\":0,"
+        "\"character\":7},\"end\":{\"line\":0,\"character\":8}}}}]}]",
+        uri
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    keys(&t.fx, "i");
+    TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
+    ws_set_message(&t.fx.ws, "keep this message");
+    TEST_ASSERT(lfeat_navigate(&t.fx.ws, LFEAT_NAV_DEFINITION) == STATUS_OK);
+    TEST_ASSERT(head_of(&t) == 5U);
+    TEST_ASSERT(fx_message_is(&t.fx, "keep this message"));
+    WAIT_UNTIL(&t, log_count(&t, "textDocument/definition") == 1U);
+    TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
+    TEST_ASSERT(lcmd_jump_buffer(&t.fx.ws, ws_focused_view(&t.fx.ws)->buffer, 7U) == STATUS_OK);
+    TEST_ASSERT(fx_message_is(&t.fx, "cannot jump while an edit is open"));
+    keys(&t.fx, "<Esc>");
+    t_destroy(&t);
+}
+
+/*
+ * confirms ordinary definition navigation runs when an inlay location cannot be used.
+ *
+ * optional editing invalidates the response metadata before navigation. the fake server supplies
+ * a normal definition and the test verifies its jump and request.
+ */
+static void hint_fallback_case(const char* part, bool edit) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char hint[1600];
+    char label_part[900];
+    char uri[400];
+    char definition_uri[400];
+    char definition[800];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(definition_uri, sizeof(definition_uri), "file://%s", t.file);
+    test_fmt(label_part, sizeof(label_part), part, uri);
+    test_fmt(
+        hint, sizeof(hint), "[{\"position\":{\"line\":0,\"character\":5},\"label\":[%s]}]",
+        label_part
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    if (edit) {
+        keys(&t.fx, "ggix<Esc>");
+        at(&t, 6);
+    } else {
+        at(&t, 5);
+    }
+    loc_json(definition, sizeof(definition), definition_uri, 0, 7);
+    resp(&t, "textDocument_definition", definition);
+    keys(&t.fx, "gd");
+    WAIT_UNTIL(&t, head_of(&t) == 7U);
+    TEST_ASSERT(log_count(&t, "textDocument/definition") == 1U);
+    t_destroy(&t);
+}
+
+/* verifies fallback for absent, malformed, non-file and stale locations. */
+static void test_inlay_hint_definition_fallbacks(void) {
+    hint_fallback_case("{\"value\":\"label\"}", false);
+    hint_fallback_case(
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
+        "\"range\":{\"start\":{},\"end\":{}}}}",
+        false
+    );
+    hint_fallback_case(
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":99},"
+        "\"end\":{\"line\":0,\"character\":100}}}}",
+        false
+    );
+    hint_fallback_case(
+        "{\"value\":\"label\",\"location\":{\"uri\":\"https://example.test/a\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}}",
+        false
+    );
+    hint_fallback_case(
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}}",
+        true
+    );
+}
+
+/*
+ * verifies definition navigation skips unusable hint locations before reaching a usable target.
+ *
+ * the fake server supplies a missing file and an out-of-file position before a valid location.
+ * navigation must open and jump to the valid location without sending an ordinary request.
+ */
+static void test_inlay_hint_definition_skips_unusable_locations(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char uri[400];
+    char missing_uri[480];
+    char hint[2200];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(missing_uri, sizeof(missing_uri), "file://%s/missing-target", t.dir);
+    test_fmt(
+        hint, sizeof(hint),
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":["
+        "{\"value\":\"missing\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}},"
+        "{\"value\":\"outside\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":8,\"character\":0},"
+        "\"end\":{\"line\":8,\"character\":1}}}},"
+        "{\"value\":\"usable\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}}]}]",
+        missing_uri, uri, uri
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    keys(&t.fx, "gd");
+    TEST_ASSERT(head_of(&t) == 7U);
+    TEST_ASSERT(log_count(&t, "textDocument/definition") == 0U);
+    keys(&t.fx, "<C-o>");
+    TEST_ASSERT(head_of(&t) == 5U);
+    t_destroy(&t);
+}
+
+/*
+ * verifies ordinary definition navigation runs after every hint location is unusable.
+ *
+ * the fake server supplies a missing file and an out-of-file position, then a normal definition.
+ * the normal request must run and its location must become the active cursor position.
+ */
+static void test_inlay_hint_definition_falls_back_after_unusable_locations(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    char uri[400];
+    char missing_uri[480];
+    char hint[1800];
+    char definition[800];
+    test_fmt(uri, sizeof(uri), "file://%s", t.file);
+    test_fmt(missing_uri, sizeof(missing_uri), "file://%s/missing-target", t.dir);
+    test_fmt(
+        hint, sizeof(hint),
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":["
+        "{\"value\":\"missing\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "\"end\":{\"line\":0,\"character\":8}}}},"
+        "{\"value\":\"outside\",\"location\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":8,\"character\":0},"
+        "\"end\":{\"line\":8,\"character\":1}}}}]}]",
+        missing_uri, uri
+    );
+    resp(&t, "textDocument_inlayHint", hint);
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    loc_json(definition, sizeof(definition), uri, 0, 9);
+    resp(&t, "textDocument_definition", definition);
+    at(&t, 5);
+    keys(&t.fx, "gd");
+    WAIT_UNTIL(&t, head_of(&t) == 9U);
+    TEST_ASSERT(log_count(&t, "textDocument/definition") == 1U);
+    t_destroy(&t);
+}
+
+/* verifies markup tooltip rendering without sending a hover request. */
+static void test_inlay_hint_tooltip_exact_anchor(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":{\"kind\":\"markdown\",\"value\":\"**type** detail\"}}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    uint64_t requests = log_count(&t, "textDocument/hover");
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(log_count(&t, "textDocument/hover") == requests);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("type detail")));
+    TEST_ASSERT(t.fx.ws.lspui.hover.styles.data[0] == MARKUP_BOLD);
+    t_destroy(&t);
+}
+
+/* verifies fenced tooltip tokens reach the popup's theme colors. */
+static void test_inlay_hint_tooltip_syntax_color(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":{\"kind\":\"markdown\",\"value\":\"```c\\nconst int answer = 42;\\n```\"}}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    at(&t, 5);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("const int answer = 42;")));
+    RenderCursor cursor = { .row = 0, .col = 0, .visible = true };
+    TEST_ASSERT(popup_render(&t.fx.ws, &t.fx.grid, cursor, nullptr) == STATUS_OK);
+    const Cell* keyword = cell_grid_at(&t.fx.grid, 1, 1);
+    TEST_ASSERT(keyword != nullptr);
+    TEST_ASSERT(color_eq(keyword->fg, theme_token_color(&t.fx.ws.theme, TOKEN_KEYWORD)));
+    t_destroy(&t);
+}
+
+/* verifies string tooltip rendering at its exact anchor. */
+static void test_inlay_hint_tooltip_string(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":\"earlier tooltip\"},{\"position\":{\"line\":0,\"character\":5},"
+        "\"label\":\": u8\",\"tooltip\":\"string tooltip\"}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 2U);
+    at(&t, 5);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("string tooltip")));
+    t_destroy(&t);
+}
+
+/* verifies that another byte uses the regular server hover request. */
+static void test_inlay_hint_tooltip_nonmatch_falls_back(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":\"hint detail\"}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    resp(&t, "textDocument_hover", "{\"contents\":\"normal hover\"}");
+    at(&t, 4);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(log_count(&t, "textDocument/hover") == 1U);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("normal hover")));
+    t_destroy(&t);
+}
+
+/* verifies that editing the document removes previously owned tooltip text. */
+static void test_inlay_hint_tooltip_stale_after_edit(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":\"stale tooltip\"}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    keys(&t.fx, "ggix<Esc>");
+    TEST_ASSERT(cur_doc(&t)->hints.stale);
+    resp(&t, "textDocument_hover", "{\"contents\":\"fresh hover\"}");
+    at(&t, 5);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(log_count(&t, "textDocument/hover") == 1U);
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("fresh hover")));
+    t_destroy(&t);
+}
+
+/* verifies that a late hover answer cannot replace a newer tooltip popup. */
+static void test_inlay_hint_tooltip_wins_over_older_hover(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "let x = 1;\n");
+    modern_ui(&t);
+    resp(&t, "textDocument_hover", "#delay 300\n{\"contents\":\"older hover\"}");
+    at(&t, 5);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, log_count(&t, "textDocument/hover") == 1U);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
+        "\"tooltip\":\"new tooltip\"}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    keys(&t.fx, " k");
+    WAIT_UNTIL(&t, slice_eq(hover_text(&t), slice_from_cstr("new tooltip")));
+    for (uint32_t i = 0; i < 60U; i += 1U) {
+        pump(&t);
+    }
+    TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("new tooltip")));
+    t_destroy(&t);
+}
+
 static void test_inlay_hints_rerequest_when_the_view_scrolls(void) {
     T t = { 0 };
     char text[1200] = { 0 };
@@ -1132,6 +1499,20 @@ static const TestCase CASES[] = {
     { "code_action_and_apply_edit", test_code_action_and_apply_edit },
     { "errors_and_cancel", test_errors_and_cancel },
     { "inlay_hints_from_server", test_inlay_hints_from_server },
+    { "inlay_hint_kind_mapping", test_inlay_hint_kind_mapping },
+    { "inlay_hint_definition_exact_anchor", test_inlay_hint_definition_exact_anchor },
+    { "inlay_hint_definition_edit_group_fallback",
+      test_inlay_hint_definition_falls_back_during_edit_group },
+    { "inlay_hint_definition_fallbacks", test_inlay_hint_definition_fallbacks },
+    { "inlay_hint_definition_skips_unusable", test_inlay_hint_definition_skips_unusable_locations },
+    { "inlay_hint_definition_all_unusable",
+      test_inlay_hint_definition_falls_back_after_unusable_locations },
+    { "inlay_hint_tooltip_exact_anchor", test_inlay_hint_tooltip_exact_anchor },
+    { "inlay_hint_tooltip_syntax_color", test_inlay_hint_tooltip_syntax_color },
+    { "inlay_hint_tooltip_string", test_inlay_hint_tooltip_string },
+    { "inlay_hint_tooltip_nonmatch_fallback", test_inlay_hint_tooltip_nonmatch_falls_back },
+    { "inlay_hint_tooltip_stale_edit", test_inlay_hint_tooltip_stale_after_edit },
+    { "inlay_hint_tooltip_older_hover", test_inlay_hint_tooltip_wins_over_older_hover },
     { "inlay_hints_scroll_rerequest", test_inlay_hints_rerequest_when_the_view_scrolls },
     { "breadcrumb_symbols", test_breadcrumb_symbols },
     { "breadcrumb_chain_flat", test_breadcrumb_chain_from_flat_symbol_information },

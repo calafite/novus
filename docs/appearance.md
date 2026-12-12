@@ -100,7 +100,7 @@ Slots with two names are aliases.
 | Diff | `diff_add`, `diff_del`, `diff_hunk`, `diff_header` |
 | Git signs | `git_add`, `git_change`, `git_delete` |
 | Diagnostics | `diag_error`, `diag_warning`, `diag_info`, `diag_hint` |
-| Inlay hints | `inlay_hint_fg`, `inlay_hint_bg` |
+| Inlay hints | `inlay_hint_fg` is the fallback foreground; `inlay_hint_bg` and italic styling apply to all. Type labels use `type`, parameter labels use `variable` |
 | File tree | `tree_bg`, `tree_fg`, `tree_dir_fg`, `tree_file_fg`, `tree_selected_bg`, `tree_selected_fg`, `tree_open_fg`, `tree_current_fg`, `tree_modified_fg`, `tree_error_fg`, `tree_warning_fg`, `tree_guide_fg` |
 
 ## Plain terminals
