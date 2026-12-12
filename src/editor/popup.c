@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-10
+ * modified: 2026-12-12
  */
 
 #include "editor/popup.h"
