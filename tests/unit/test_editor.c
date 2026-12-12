@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-18
+ * modified: 2026-12-12
+ */
 #include "buffer/buffer.h"
 #include "core/slice.h"
 #include "core/types.h"

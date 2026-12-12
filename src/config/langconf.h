@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-12
+ */
 #pragma once
 
 #include "core/mem.h"
@@ -19,7 +24,7 @@ constexpr uint32_t LANGCONF_COMMAND_MAX = 4096;
 constexpr uint32_t LANGCONF_PAIRS_MAX = 16;
 
 /*
- * The indentation a language asks for. unit is the text of one indent level; expandtab says
+ * the indentation a language asks for. unit is the text of one indent level; expandtab says
  * it is made of spaces, and then unit_len is also the width a Tab inserts. set is false when
  * the language does not configure indentation, in which case the global options apply.
  */
@@ -32,8 +37,8 @@ typedef struct {
 } LangIndent;
 
 /*
- * The auto-pairs a language asks for, as ASCII openers with their closers. set is false when
- * the language does not list pairs, in which case the defaults apply. An opener equal to its
+ * the auto-pairs a language asks for, as ASCII openers with their closers. set is false when
+ * the language does not list pairs, in which case the defaults apply. an opener equal to its
  * closer is a quote.
  */
 typedef struct {
@@ -44,7 +49,7 @@ typedef struct {
 } LangPairs;
 
 /*
- * Everything languages.toml says about one language besides detection, grammar and server
+ * everything languages.toml says about one language besides detection, grammar and server
  * wiring, which live in the grammar and language server registries. formatter is the shell
  * command line (already quoted) the formatter runs as, empty when there is none.
  */
@@ -69,7 +74,7 @@ typedef struct {
 } LangServerDef;
 
 /*
- * The state of the language configuration file. errors holds one line per problem, as
+ * the state of the language configuration file. errors holds one line per problem, as
  * "file:line: key.path: message", for :config-errors; languages_path and rc_path are what the
  * last load used, so :config-reload reads the same files.
  */
@@ -97,7 +102,7 @@ const LangEntry* langconf_entry_at(const LangConf* conf, uint32_t index);
 const LangEntry* langconf_find(const LangConf* conf, ByteSlice name);
 
 /*
- * Finds or creates the entry; STATUS_ERR_OVERFLOW once LANGCONF_ENTRIES_MAX exist. The pointer
+ * finds or creates the entry; STATUS_ERR_OVERFLOW once LANGCONF_ENTRIES_MAX exist. the pointer
  * is valid until the next call that creates an entry.
  */
 [[nodiscard]] ExecStatus langconf_entry(LangConf* conf, ByteSlice name, LangEntry** out);
