@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-22
+ * modified: 2026-12-12
+ */
 #include "editor/grammar_cmd.h"
 
 #include "core/arena.h"
@@ -244,14 +249,12 @@ static ExecStatus compile_file(
             return STATUS_OK;
         }
         GrammarReport rep = { .error = st == STATUS_ERR_NOT_FOUND ? GRAMMAR_ERR_MISSING_FILE
-                                                                    : GRAMMAR_ERR_UNREADABLE };
+                                                                  : GRAMMAR_ERR_UNREADABLE };
         report_failure(ws, "highlights", lang_name, path, &rep);
         return STATUS_ERR_INVALID;
     }
     GrammarReport rep = { 0 };
-    st = grammar_load_highlights(
-        &ws->grammars, id, slice_from_parts(data.data, data.len), &rep
-    );
+    st = grammar_load_highlights(&ws->grammars, id, slice_from_parts(data.data, data.len), &rep);
     heap_buf_destroy(&data);
     if (st == STATUS_ERR_INVALID) {
         report_failure(ws, "highlights", lang_name, path, &rep);
@@ -417,8 +420,7 @@ static ExecStatus load_highlights_for(
     assert(ws != nullptr);
     assert(spec != nullptr);
     ByteSlice items[LANGUAGE_ITEMS_MAX];
-    if (spec->ext_count > 0
-        && !grammar_has_rules(&ws->grammars, id, GRAMMAR_RULE_EXT)) {
+    if (spec->ext_count > 0 && !grammar_has_rules(&ws->grammars, id, GRAMMAR_RULE_EXT)) {
         uint32_t n = min_u32(spec->ext_count, LANGUAGE_ITEMS_MAX);
         for (uint32_t i = 0; i < n; i += 1U) {
             items[i] = slice_from_cstr(spec->exts[i]);
@@ -428,8 +430,7 @@ static ExecStatus load_highlights_for(
             return st;
         }
     }
-    if (spec->shebang_count > 0
-        && !grammar_has_rules(&ws->grammars, id, GRAMMAR_RULE_SHEBANG)) {
+    if (spec->shebang_count > 0 && !grammar_has_rules(&ws->grammars, id, GRAMMAR_RULE_SHEBANG)) {
         uint32_t n = min_u32(spec->shebang_count, LANGUAGE_ITEMS_MAX);
         for (uint32_t i = 0; i < n; i += 1U) {
             items[i] = slice_from_cstr(spec->shebangs[i]);
