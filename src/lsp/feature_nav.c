@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-12
+ */
+
 #include "lsp/feature.h"
 
 #include "buffer/buffer.h"
@@ -89,7 +95,7 @@ static ExecStatus collect_targets(yyjson_val* result, HeapBuf* uris, HeapBuf* ta
 }
 
 /*
- * The text a target's positions refer to: the server's own copy when the file is open and
+ * the text a target's positions refer to: the server's own copy when the file is open and
  * synced with it, else the buffer's text or the file's content on disk.
  */
 typedef struct {
@@ -173,12 +179,7 @@ static ExecStatus append_number(HeapBuf* out, uint64_t value) {
     return heap_buf_append(out, digits.data, digits.len);
 }
 
-static ExecStatus build_label(
-    const NavText* nt,
-    ByteSlice path,
-    LspPos pos,
-    HeapBuf* label
-) {
+static ExecStatus build_label(const NavText* nt, ByteSlice path, LspPos pos, HeapBuf* label) {
     label->len = 0;
     ByteSlice shown = display_path(nt->srv, path);
     ExecStatus st = heap_buf_append(label, shown.ptr, shown.len);
