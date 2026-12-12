@@ -47,7 +47,7 @@ Start with `:lsp-info` whenever something does not work.
 | Rename | `Space r` | Prompt `rename:` with the current name. `rename: nothing to rename here`. |
 | Code actions | `Space a` | Picker. `no code actions`. Actions that need a second round-trip are refused: `code action needs resolving, which is not supported`. |
 | Format | `Space =` or `:fmt` | Leave Insert mode first (`leave insert mode before formatting`). `nothing to format`. Overlapping edits are rejected. |
-| Inlay hints | shown inline, dimmed | `set noinlay_hints` turns them off. The displayed label is informational; `Space k` on the exact hint anchor shows a server-provided tooltip when present. Hint actions are not executed. At an exact hint anchor, normal `gd` follows the first usable label-part location in display order; otherwise it requests ordinary definition. |
+| Inlay hints | shown inline, italic | Type and parameter labels use the theme's `type` and `variable` foregrounds; an unset semantic color falls back to `inlay_hint_fg`. The `inlay_hint_bg` background and italic styling still apply. Other or missing kinds keep `inlay_hint_fg`. `set noinlay_hints` turns them off. The displayed label is informational; `Space k` on the exact hint anchor shows a server-provided tooltip when present. Hint actions are not executed. At an exact hint anchor, normal `gd` follows the first usable label-part location in display order; otherwise it requests ordinary definition. |
 | Semantic tokens | token highlighting | `set nosemantic_tokens` turns them off. |
 | Breadcrumb | status line | Symbol chain at the cursor from `documentSymbol`. |
 

@@ -225,7 +225,28 @@ static void label_append(uint8_t* buf, uint32_t* len, ByteSlice text) {
 }
 
 /*
- * reads the visible label and records valid location metadata in part order.
+ * maps a protocol hint kind to a layout role without inspecting label contents.
+ *
+ * only the standardized type and parameter values receive semantic styling; all other values use
+ * the existing inlay color.
+ */
+static LayoutVirtualStyle read_hint_style(yyjson_val* hint) {
+    yyjson_val* value = lsp_json_get(hint, "kind");
+    if (!yyjson_is_uint(value)) {
+        return LAYOUT_VIRT_STYLE_DEFAULT;
+    }
+    uint64_t kind = yyjson_get_uint(value);
+    if (kind == 1U) {
+        return LAYOUT_VIRT_STYLE_TYPE;
+    }
+    if (kind == 2U) {
+        return LAYOUT_VIRT_STYLE_PARAMETER;
+    }
+    return LAYOUT_VIRT_STYLE_DEFAULT;
+}
+
+/*
+ * reads and stores the protocol's string or label-parts content.
  *
  * editor commands are never interpreted. malformed locations are ignored, and allocation failure
  * is returned to the response handler.
@@ -296,8 +317,9 @@ static ByteSlice read_tooltip(yyjson_val* hint, bool* literal) {
 /*
  * replaces stored hints and tooltips with one current protocol response.
  *
- * coordinates are converted against the synchronized mirror before protocol memory expires.
- * stale responses do not copy borrowed tooltip text into document storage.
+ * positions are converted against the synchronized mirror, and label roles and text are copied into
+ * document-owned storage before response memory expires. stale responses are ignored, and
+ * allocation failures are reported through workspace status.
  */
 void lfeat_on_inlay_hints(
     Workspace* ws,
@@ -341,7 +363,9 @@ void lfeat_on_inlay_hints(
                 break;
             }
             if (len > 0
-                && lsp_hints_push(&doc->hints, byte, slice_from_parts(label, len)) != STATUS_OK) {
+                && lsp_hints_push_kind(
+                       &doc->hints, byte, slice_from_parts(label, len), read_hint_style(item)
+                   ) != STATUS_OK) {
                 ws_set_message(ws, "out of memory");
                 break;
             }

@@ -863,6 +863,33 @@ static void test_inlay_hints_from_server(void) {
     t_destroy(&t);
 }
 
+/*
+ * maps declared and unsupported inlay hint kinds to layout roles.
+ *
+ * missing and out-of-range kinds remain ordinary hints instead of inspecting label text.
+ */
+static void test_inlay_hint_kind_mapping(void) {
+    T t = { 0 };
+    start(&t, "utf-16", "", "abcd\n");
+    modern_ui(&t);
+    resp(
+        &t, "textDocument_inlayHint",
+        "[{\"position\":{\"line\":0,\"character\":0},\"label\":\"type\",\"kind\":1},"
+        "{\"position\":{\"line\":0,\"character\":1},\"label\":\"param\",\"kind\":2},"
+        "{\"position\":{\"line\":0,\"character\":2},\"label\":\"unknown\",\"kind\":99},"
+        "{\"position\":{\"line\":0,\"character\":3},\"label\":\"missing\"},"
+        "{\"position\":{\"line\":0,\"character\":4},\"label\":\"fraction\",\"kind\":1.5}]"
+    );
+    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 5U);
+    const LspHint* hints = lsp_hints_items(&cur_doc(&t)->hints);
+    TEST_ASSERT(hints[0].style == LAYOUT_VIRT_STYLE_TYPE);
+    TEST_ASSERT(hints[1].style == LAYOUT_VIRT_STYLE_PARAMETER);
+    TEST_ASSERT(hints[2].style == LAYOUT_VIRT_STYLE_DEFAULT);
+    TEST_ASSERT(hints[3].style == LAYOUT_VIRT_STYLE_DEFAULT);
+    TEST_ASSERT(hints[4].style == LAYOUT_VIRT_STYLE_DEFAULT);
+    t_destroy(&t);
+}
+
 /* verifies that a hint label location takes precedence over definition requests. */
 static void test_inlay_hint_definition_exact_anchor(void) {
     T t = { 0 };
@@ -1472,6 +1499,7 @@ static const TestCase CASES[] = {
     { "code_action_and_apply_edit", test_code_action_and_apply_edit },
     { "errors_and_cancel", test_errors_and_cancel },
     { "inlay_hints_from_server", test_inlay_hints_from_server },
+    { "inlay_hint_kind_mapping", test_inlay_hint_kind_mapping },
     { "inlay_hint_definition_exact_anchor", test_inlay_hint_definition_exact_anchor },
     { "inlay_hint_definition_edit_group_fallback",
       test_inlay_hint_definition_falls_back_during_edit_group },

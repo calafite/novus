@@ -73,6 +73,14 @@ const LspHint* lsp_hints_items(const LspHints* hints);
 /* entries past lsp hints max are dropped, long text truncated at a byte boundary. */
 [[nodiscard]] ExecStatus lsp_hints_push(LspHints* hints, uint64_t byte, ByteSlice text);
 
+/* stores bounded label text with a layout role, preserving default style on unknown kinds. */
+[[nodiscard]] ExecStatus lsp_hints_push_kind(
+    LspHints* hints,
+    uint64_t byte,
+    ByteSlice text,
+    LayoutVirtualStyle style
+);
+
 /* copies bounded tooltip text for an anchor; duplicates keep response order and the last wins. */
 [[nodiscard]] ExecStatus lsp_hint_tooltip_push(
     LspHints* hints,

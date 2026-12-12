@@ -44,6 +44,12 @@ typedef struct {
     uint64_t visual_col;
 } LayoutCheckpoint;
 
+typedef enum : uint8_t {
+    LAYOUT_VIRT_STYLE_DEFAULT = 0,
+    LAYOUT_VIRT_STYLE_TYPE,
+    LAYOUT_VIRT_STYLE_PARAMETER,
+} LayoutVirtualStyle;
+
 typedef struct {
     HeapBuf checkpoints;
     uint64_t key_cols;
@@ -60,13 +66,14 @@ typedef struct {
  * virtual text: text shown in the layout that is not in the buffer. it sits before the buffer
  * byte it names (a byte past the line's last grapheme sits before the line break), takes layout
  * columns, wraps with the line and is never part of a selection or a byte offset. text points at
- * the bytes of every item back to back. items are sorted by byte; epoch changes whenever the set
+ * the bytes of every item back to back. Items are sorted by byte; epoch changes whenever the set
  * does, so cached checkpoints made with another set are dropped.
  */
 typedef struct {
     uint64_t byte;
     uint32_t text_off;
     uint32_t text_len;
+    LayoutVirtualStyle style;
 } LayoutVirtual;
 
 /*
@@ -99,6 +106,8 @@ typedef struct {
     CellColor virt_fg;
     CellColor virt_bg;
     uint8_t virt_attrs;
+    CellColor virt_type_fg;
+    CellColor virt_parameter_fg;
     bool virt_cursor_before;
 } LayoutEnv;
 

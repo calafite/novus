@@ -51,6 +51,7 @@ typedef struct {
     uint64_t byte;
     uint32_t byte_len;
     UnitKind kind;
+    LayoutVirtualStyle virt_style;
     uint8_t width;
     uint8_t attrs;
     bool lead;
@@ -268,6 +269,12 @@ static uint64_t next_cluster_start(const WalkState* w) {
     return w->reader.has_look ? w->reader.look_start : w->reader.stream.pos;
 }
 
+/*
+ * emits the next virtual-text grapheme whose anchor has been reached.
+ *
+ * each emitted unit carries its item's style role while preserving existing wrapping and mapping.
+ * returns false when the next item is beyond the current source position.
+ */
 static bool gen_virtual(WalkState* w, const WalkCtx* ctx) {
     while (w->virt_idx < ctx->virt_count) {
         const LayoutVirtual* item = &ctx->virt[w->virt_idx];
@@ -287,6 +294,7 @@ static bool gen_virtual(WalkState* w, const WalkCtx* ctx) {
         w->cur = (Unit){
             .byte = item->byte,
             .kind = UNIT_VIRT,
+            .virt_style = item->style,
             .width = u8_from_u32(width),
             .glyph_len = u8_from_u64(min_u64(cluster.len, GLYPH_CAP)),
         };
@@ -823,6 +831,12 @@ uint16_t layout_gutter_width(const Buffer* buf, const LayoutConfig* cfg, uint16_
     return u16_from_u32(width);
 }
 
+/*
+ * creates a layout environment with neutral colors and view geometry.
+ *
+ * optional virtual-role colors default to the ordinary virtual foreground during rendering.
+ * returns a ready environment that callers may configure for a view.
+ */
 LayoutEnv layout_env_make(
     LayoutCache* cache,
     const Buffer* buf,
@@ -846,6 +860,8 @@ LayoutEnv layout_env_make(
         .guide_fg = color_default(),
         .virt_fg = color_default(),
         .virt_bg = color_default(),
+        .virt_type_fg = color_default(),
+        .virt_parameter_fg = color_default(),
     };
 }
 
@@ -1440,6 +1456,12 @@ static const LayoutMark* mark_for_line(
     return best;
 }
 
+/*
+ * renders a buffer view with syntax spans, virtual text and ranked gutter marks.
+ *
+ * virtual units select their role-specific foreground without changing their layout geometry.
+ * failure: returns the first grid or buffer access error.
+ */
 [[nodiscard]] ExecStatus layout_render_buffer_view_marked(
     const LayoutEnv* env,
     CellGrid* grid,
@@ -1513,6 +1535,16 @@ static const LayoutMark* mark_for_line(
         .attrs = color_is_default(env->guide_fg) ? CELL_ATTR_DIM : 0U,
     };
     LayoutSpan virt_style = { .fg = env->virt_fg, .bg = env->virt_bg, .attrs = env->virt_attrs };
+    LayoutSpan virt_type_style = {
+        .fg = color_is_default(env->virt_type_fg) ? env->virt_fg : env->virt_type_fg,
+        .bg = env->virt_bg,
+        .attrs = env->virt_attrs,
+    };
+    LayoutSpan virt_parameter_style = {
+        .fg = color_is_default(env->virt_parameter_fg) ? env->virt_fg : env->virt_parameter_fg,
+        .bg = env->virt_bg,
+        .attrs = env->virt_attrs,
+    };
     uint64_t guide_cols = 0;
 
     for (uint16_t y = 0; y < rect.h; y += 1U) {
@@ -1565,7 +1597,17 @@ static const LayoutMark* mark_for_line(
             const Unit* unit = &w.cur;
             const LayoutSpan* style = nullptr;
             if (w.cur.kind == UNIT_VIRT) {
-                style = &virt_style;
+                switch (w.cur.virt_style) {
+                case LAYOUT_VIRT_STYLE_DEFAULT:
+                    style = &virt_style;
+                    break;
+                case LAYOUT_VIRT_STYLE_TYPE:
+                    style = &virt_type_style;
+                    break;
+                case LAYOUT_VIRT_STYLE_PARAMETER:
+                    style = &virt_parameter_style;
+                    break;
+                }
             } else {
                 style = span_lookup(&sc, w.cur.byte, w.cur.kind == UNIT_EOL);
                 bool plain_bg = style == nullptr || color_is_default(style->bg);

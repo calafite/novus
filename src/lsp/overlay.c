@@ -65,7 +65,28 @@ static LspHint* hints_mut(LspHints* hints) {
     return (LspHint*)hints->items.data;
 }
 
+/*
+ * stores bounded label text with the ordinary virtual-text role.
+ *
+ * the text and metadata share the current response lifetime. allocation failures are returned
+ * without hiding them from the response handler.
+ */
 [[nodiscard]] ExecStatus lsp_hints_push(LspHints* hints, uint64_t byte, ByteSlice text) {
+    return lsp_hints_push_kind(hints, byte, text, LAYOUT_VIRT_STYLE_DEFAULT);
+}
+
+/*
+ * stores bounded label text and its rendering role.
+ *
+ * text is truncated at a utf-8 boundary, and the item retains the caller-owned protocol role.
+ * failure: returns an allocation status if either backing buffer cannot grow.
+ */
+[[nodiscard]] ExecStatus lsp_hints_push_kind(
+    LspHints* hints,
+    uint64_t byte,
+    ByteSlice text,
+    LayoutVirtualStyle style
+) {
     assert(hints != nullptr);
     if (lsp_hints_count(hints) >= LSP_HINTS_MAX) {
         return STATUS_OK;
@@ -78,6 +99,7 @@ static LspHint* hints_mut(LspHints* hints) {
         .byte = byte,
         .text_off = u32_from_u64(hints->text.len),
         .text_len = u32_from_u64(take),
+        .style = style,
     };
     ExecStatus st = heap_buf_append(&hints->text, text.ptr, take);
     if (st == STATUS_OK) {
