@@ -1,0 +1,1040 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+% Pacotes ------------------------------------------------------------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\IfFileExists{portuges.ldf}{\usepackage[brazil]{babel}}{}
+\usepackage[sc]{mathpazo}
+\IfFileExists{beramono.sty}{\usepackage[scaled=0.82]{beramono}}{%
+  \IfFileExists{inconsolata.sty}{\usepackage[scaled=0.85]{inconsolata}}{}}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,shapes.geometric}
+
+% Tema ---------------------------------------------------------------
+\definecolor{ink}{HTML}{1A1A1A}
+\definecolor{acc}{HTML}{8C1515}
+\definecolor{mute}{HTML}{6B6B6B}
+\definecolor{rule}{HTML}{BDBDBD}
+\definecolor{wash}{HTML}{F4F1EC}
+\definecolor{shared}{HTML}{E4E4E4}
+
+\usefonttheme{serif}
+\usefonttheme{professionalfonts}
+\setbeamertemplate{navigation symbols}{}
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{structure}{fg=ink}
+\setbeamercolor{alerted text}{fg=acc}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamerfont{frametitle}{size=\large,series=\scshape}
+\setbeamertemplate{itemize items}{\color{mute}--}
+\setbeamertemplate{itemize subitem}{\color{mute}\textperiodcentered}
+\setbeamertemplate{enumerate items}[default]
+\setbeamercolor{enumerate item}{fg=mute}
+\setbeamercolor{description item}{fg=ink}
+\setbeamerfont{description item}{series=\scshape}
+
+\setbeamertemplate{frametitle}{%
+  \vspace{0.7em}%
+  \insertframetitle\par\vspace{-0.3em}%
+  {\color{rule}\rule{\linewidth}{0.4pt}}%
+}
+\setbeamertemplate{footline}{%
+  \hbox to \paperwidth{%
+    \hspace{1.2em}{\tiny\color{mute}\scshape Novus\ \textperiodcentered\ AVL}\hfill
+    {\tiny\color{mute}\insertframenumber}\hspace{1.2em}}%
+  \vspace{0.8em}}
+
+% Código -------------------------------------------------------------
+\lstdefinelanguage{C23}[ANSI]{C}{%
+  morekeywords={bool,true,false,nullptr,constexpr,static_assert,uint8_t,uint32_t,uint64_t,
+                int32_t,NodeId,PieceNode,PieceTree,ExecStatus,SlabPool},
+}
+\lstset{
+  language=C23,
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{acc},
+  commentstyle=\color{mute}\itshape,
+  numbers=none,
+  frame=none,
+  xleftmargin=0.5em,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  aboveskip=0.4em,
+  belowskip=0.3em,
+}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\Oh}[1]{\ensuremath{O(#1)}}
+\newcommand{\aside}[1]{{\footnotesize\color{mute}#1}}
+\newcommand{\mk}[4]{%
+  \fill[#4] (#1,0) circle (1.6pt);
+  \draw[color=rule] (#1,0) -- (#1,#2);
+  \node[font=\scriptsize,align=left,anchor=south west,inner sep=1pt] at (#1,#2) {#3};
+}
+
+% TikZ ---------------------------------------------------------------
+\tikzset{
+  nd/.style={circle,draw=ink,line width=0.5pt,minimum size=6.5mm,inner sep=0pt,font=\small},
+  ndA/.style={nd,draw=acc,text=acc,line width=0.8pt},
+  sub/.style={isosceles triangle,isosceles triangle apex angle=60,shape border rotate=90,
+              draw=mute,line width=0.4pt,minimum height=7mm,inner sep=0pt,font=\scriptsize,
+              anchor=apex},
+  ed/.style={line width=0.5pt,draw=ink},
+  box/.style={draw=ink,line width=0.5pt,minimum height=6mm,inner sep=3pt,font=\scriptsize},
+  lbl/.style={font=\scriptsize\itshape,text=mute},
+  arr/.style={-{Stealth[length=2mm]},line width=0.5pt},
+}
+
+\begin{document}
+
+% ====================================================================
+\begin{frame}[plain]
+  \vspace{2.2cm}
+  {\LARGE\scshape Árvores AVL num editor de texto}\par\vspace{0.3em}
+  {\large\itshape A piece table do Novus}\par\vspace{0.5em}
+  {\color{acc}\rule{4cm}{0.5pt}}\par\vspace{1.4em}
+  {\small Walter Linhares}\par\vspace{0.15em}
+  {\small\color{mute}Estrutura de Dados \textperiodcentered\ Prof.\ Daniel Faustino}\par
+  {\small\color{mute}Dezembro de 2026}
+\end{frame}
+
+% ====================================================================
+\begin{frame}{Roteiro}
+  \begin{enumerate}
+    \setlength\itemsep{0.3em}
+    \item Contexto
+    \item O Novus
+    \item O buffer
+    \item AVL
+    \item A AVL do Novus
+    \item Memória
+    \item O resto
+  \end{enumerate}
+\end{frame}
+
+% ====================================================================
+\section{Contexto}
+
+\begin{frame}{Contexto}
+  Felizmente, já tinha uma árvore pronta, em utilização.
+
+  \vspace{0.8em}
+  O Novus é um editor de texto que escrevo desde 03/09/2026. O buffer dele é uma
+  \emph{piece table} indexada por uma AVL, que entrou no repositório em 12/09
+  (commit \code{b6a0d64}). Ela não foi escrita para esta disciplina e também não é um módulo à
+  parte: toda leitura, edição e operação de desfazer do editor passa por ela.
+
+  \vspace{0.8em}
+  Escrever uma segunda AVL, isolada e com menos requisitos, não acrescentaria nada no meu
+  aprendizado, então apresento a que já está em uso.
+\end{frame}
+
+\begin{frame}{Histórico}
+  \centering
+  \begin{tikzpicture}[x=1.2cm]
+    \draw[line width=0.5pt,color=rule] (0,0) -- (10.6,0);
+    \foreach \x/\m in {0/set,2.8/out,5.9/nov,8.9/dez}{
+      \draw[color=rule] (\x,-0.1) -- (\x,0.1);
+      \node[lbl,below] at (\x,-0.12) {\m};
+    }
+    \mk{0.0}{0.5}{\textbf{03/09} primeiro commit}{ink}
+    \mk{0.1}{1.25}{\textbf{04/09} arena, \emph{slab}}{ink}
+    \mk{0.9}{2.0}{\color{acc}\textbf{12/09} árvore AVL}{acc}
+    \mk{1.1}{2.75}{\textbf{14/09} \emph{fuzzer} do buffer}{ink}
+    \mk{2.9}{0.5}{\textbf{02/10} multisseleção}{ink}
+    \mk{5.1}{1.25}{\textbf{24/10} janelas}{ink}
+    \mk{6.6}{2.0}{\textbf{08/11} regex}{ink}
+    \mk{9.4}{0.5}{\textbf{06/12} v0.1.0}{ink}
+    \fill[wash] (0,-0.75) rectangle (5.8,-0.55);
+    \fill[shared] (5.8,-0.75) rectangle (10.6,-0.55);
+    \draw[color=acc,dashed,line width=0.5pt] (5.8,-0.85) -- (5.8,0.15);
+    \node[font=\tiny\scshape,text=mute] at (2.9,-0.65) {à mão};
+    \node[font=\tiny\scshape,text=mute] at (8.2,-0.65) {com agentes};
+  \end{tikzpicture}
+
+  \vspace{1.2em}
+  \small
+  \begin{tabular}{@{}lr@{\hspace{3em}}lr@{}}
+    commits & 212 & linhas de C, fonte & 75\,973 \\
+    dias com commit & 76 & linhas de C, testes & 35\,754 \\
+    alvos de teste & 48 & configurações de CI & 5 \\
+  \end{tabular}
+
+  \vspace{0.3em}
+  \aside{Em 12/12/2026.}
+\end{frame}
+
+\begin{frame}{Método}
+  Até 31/10 todo o código, inclusive a AVL, foi escrito à mão. Eu mantive o repositório
+  propositalmente purista, com um único estilo de C em todos os arquivos. As regras estão escritas em
+  \code{DESIGN.md} (arquitetura) e \code{DEVELOPMENT.md} (subconjunto de C, nomes,
+  alocação, erros). A fase termina com uma rodada de refatoração que aplica essas regras ao
+  núcleo inteiro (28 a 31/10).
+
+  \vspace{0.6em}
+  A partir de novembro passei a usar agentes de IA. Quero muito publicar o projeto como open
+  source, e sozinho isso levaria tempo demais. Os dois documentos viraram a especificação que os
+  agentes seguem, e outros tantos foram criados depois.
+
+  \vspace{0.8em}
+  \centering\small
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    & set--out (9 sem.) & nov--dez (6 sem.) \\
+    \midrule
+    linhas inseridas (\code{git}) & 36\,196 & 95\,466 \\
+    crescimento líquido & 33\,089 & 88\,386 \\
+    inseridas por semana & $\approx$ 4\,000 & $\approx$ 16\,000 \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.6em}
+  \raggedright
+  \aside{\code{piece\_tree.c}, \code{slab.c}, \code{arena.c}, \code{store.c} e \code{undo.c}
+  não têm nenhum commit depois de 31/10. Todo o código mostrado aqui é da primeira fase.}
+\end{frame}
+
+% ====================================================================
+\section{O Novus}
+
+\begin{frame}{O Novus}
+  \begin{description}[Dependências]
+    \setlength\itemsep{0.25em}
+    \item[Tipo] editor modal de terminal; seleciona-se primeiro e age-se depois, com várias
+                seleções ao mesmo tempo (o modelo do Kakoune e do Helix)
+    \item[Linguagem] C23 sobre POSIX, Meson
+    \item[Buffer] \emph{piece table} sobre AVL persistente; desfazer em árvore
+    \item[Texto] UTF-8; bytes inválidos preservados; grafemas pela UAX \#29
+    \item[Terminal] escrito do zero, sem \code{ncurses}
+    \item[Busca] regex própria, PikeVM, \Oh{m \cdot n}
+    \item[Extras] realce sintático, cliente LSP, tree-sitter opcional
+    \item[Dependências] yyjson, tomlc17, tree-sitter; nenhuma no núcleo
+  \end{description}
+
+  \vspace{0.6em}
+  O \code{ncurses} ficou de fora porque mantém um estado global e esconde o protocolo do terminal
+  do desenvolvedor.
+\end{frame}
+
+\begin{frame}{Arquitetura}
+  \centering
+  \begin{tikzpicture}[node distance=4mm and 9mm,
+      st/.style={box,minimum width=26mm,minimum height=8mm,align=center},
+      grp/.style={draw=rule,line width=0.4pt,inner sep=2.5mm}]
+    \node[st] (tty) {stdin};
+    \node[st,below=of tty] (sig) {sinais};
+    \node[st,below=of sig] (pipe) {pipes (filtros, LSP)};
+    \node[st,right=of tty] (dec) {decodificador\\ de teclas};
+    \node[st,below=of dec] (mod) {keymap modal};
+    \node[st,below=of mod] (cmd) {comandos \code{:}};
+    \node[st,right=of dec] (view) {views, seleções};
+    \node[st,below=of view,draw=acc,text=acc,line width=0.8pt] (avl) {piece table (AVL)};
+    \node[st,below=of avl] (undo) {árvore de desfazer};
+    \node[st,right=of view] (lex) {lexers};
+    \node[st,below=of lex] (grid) {grade de células};
+    \node[st,below=of grid] (diff) {diff, saída ANSI};
+    \begin{scope}[on background layer]
+      \node[grp,fit=(tty)(pipe),label={[lbl]above:\code{poll}}] {};
+      \node[grp,fit=(dec)(cmd),label={[lbl]above:entrada}] {};
+      \node[grp,fit=(view)(undo),label={[lbl]above:estado}] {};
+      \node[grp,fit=(lex)(diff),label={[lbl]above:saída}] {};
+    \end{scope}
+    \draw[arr] (tty) -- (dec);
+    \draw[arr] (dec) -- (mod);
+    \draw[arr] (sig.east) -- ++(4.5mm,0) |- (cmd.west);
+    \draw[line width=0.5pt] (mod.east) -- ++(4.5mm,0);
+    \draw[line width=0.5pt] (cmd.east) -- ++(4.5mm,0);
+    \draw[line width=0.5pt] (pipe.south) -- ++(0,-5mm) -| ([xshift=4.5mm]cmd.east);
+    \draw[arr] ([xshift=4.5mm]cmd.east) |- (view.west);
+    \draw[arr] (view) -- (avl);
+    \draw[arr,<->] (avl) -- (undo);
+    \draw[arr] (avl.east) -- ++(4.5mm,0) |- (lex.west);
+    \draw[arr] (lex) -- (grid);
+    \draw[arr] (grid) -- (diff);
+  \end{tikzpicture}
+
+  \vspace{0.6em}
+  \raggedright
+  \emph{Single-threaded}. \code{poll} espera em stdin, num \emph{self-pipe} para sinais e nos
+  pipes dos processos filhos. Como há uma única thread, não existe estado compartilhado e não há locks.
+\end{frame}
+
+\begin{frame}{Regras}
+  \small
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{@{}p{0.14\textwidth}p{0.38\textwidth}p{0.4\textwidth}@{}}
+    & \color{mute}usa & \color{mute}não usa \\
+    \midrule
+    texto & \emph{slice} \code{\{ptr, len\}} & \code{char*} com NUL, \code{strcpy}, \code{sprintf} \\
+    memória & arena, \emph{slab}, páginas, passados por parâmetro & \code{malloc}/\code{free} fora de \code{src/core/} \\
+    inteiros & \code{uint32\_t}, \code{uint64\_t}, \ldots & \code{int}, \code{long}, \code{size\_t} em API interna \\
+    controle & laço com pilha explícita de tamanho fixo & recursão não limitada, \code{goto} para trás, \code{longjmp} \\
+    estado & dono explícito (workspace, buffer, view) & global mutável \\
+  \end{tabular}
+
+  \vspace{1em}
+  \normalsize
+  Compila com \code{-std=c23 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror}. Um dos
+  jobs de CI roda todos os testes com ASan e UBSan.
+
+  \vspace{0.6em}
+  Para a árvore, a regra mais relevante é a proibição de recursão não limitada: o consumo de
+  pilha precisa ter um limite conhecido que não dependa da entrada. Como a altura da AVL é
+  limitada, as travessias usam uma pilha explícita de tamanho fixo.
+\end{frame}
+
+% ====================================================================
+\section{O buffer}
+
+\begin{frame}{O problema}
+  A cada quadro o editor pergunta onde começa a linha $L$ e qual byte está na posição $p$.
+  A cada tecla, insere ou remove em qualquer ponto.
+
+  \vspace{0.8em}
+  \centering\small
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabular}{@{}lcccl@{}}
+    \toprule
+    & editar & byte $p$ & linha $L$ & desfazer \\
+    \midrule
+    vetor & \Oh{n} & \Oh{1} & \Oh{n} & cópia ou log inverso \\
+    \emph{gap buffer} & \Oh{1} perto, \Oh{n} longe & \Oh{1} & \Oh{n} & log inverso \\
+    vetor de linhas & \Oh{\ell} & \Oh{\#\text{linhas}} & \Oh{1} & log inverso \\
+    peças em lista & \Oh{k} & \Oh{k} & \Oh{k} & log inverso \\
+    peças em AVL & \Oh{\log k} & \Oh{\log k} & \Oh{\log k} & trocar a raiz \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.3em}
+  \aside{Pior caso, sem índice auxiliar. $n$: bytes; $\ell$: tamanho da linha; $k$: número de
+  peças.}
+
+  \vspace{0.8em}
+  \raggedright
+  Com um único cursor, um \emph{gap buffer} atende bem. Com várias seleções, o custo de cada
+  tecla passa a depender da distância entre elas, e o desfazer continua precisando de um log com
+  o texto removido.
+\end{frame}
+
+\begin{frame}{Piece table}
+  O arquivo original nunca é alterado, e o texto novo é anexado a um segundo buffer, o de
+  adição. O documento é representado pela sequência de peças \code{(fonte, início, tamanho)}.
+
+  \vspace{1em}
+  \centering
+  \begin{tikzpicture}[cell/.style={draw=ink,line width=0.4pt,minimum height=5.5mm,
+                      inner sep=1pt,font=\ttfamily\small}]
+    \node[lbl,anchor=east] at (-0.2,0) {original};
+    \node[cell,minimum width=48mm,anchor=west] at (0,0) {O~rato~roeu~a~roupa};
+    \node[lbl,anchor=east] at (-0.2,-0.8) {adição};
+    \node[cell,minimum width=18mm,anchor=west,draw=acc,text=acc] at (0,-0.8) {~do~rei};
+    \node[lbl,anchor=east] at (-0.2,-2.0) {peças};
+    \node[cell,minimum width=48mm,anchor=west] (p1) at (0,-2.0) {(orig,~0,~19)};
+    \node[cell,minimum width=18mm,anchor=west,draw=acc,text=acc] at (p1.east) {(add,~0,~7)};
+    \node[lbl,anchor=east] at (-0.2,-2.8) {texto};
+    \node[font=\ttfamily\small,anchor=west] at (0,-2.8)
+      {O~rato~roeu~a~roupa\textcolor{acc}{~do~rei}};
+  \end{tikzpicture}
+
+  \vspace{1em}
+  \raggedright
+  Como os bytes gravados nos dois buffers nunca mudam de posição, uma peça que referencia texto
+  antigo continua válida, e por isso versões antigas do documento podem ser mantidas sem copiar
+  o conteúdo. A dificuldade passa a ser indexar uma sequência de peças que cresce a cada
+  edição.
+\end{frame}
+
+\begin{frame}{Indexação}
+  As peças ficam numa árvore binária cuja ordem simétrica é a ordem do texto. Nenhum nó guarda
+  sua posição; cada um guarda o total de bytes e de quebras de linha da sua subárvore.
+  A posição de um nó é calculada durante a descida:
+  \[
+    \mathrm{pos}(v) \;=\; \sum_{\substack{a \text{ ancestral,}\\ \text{desceu à direita}}}
+       \bigl(\mathrm{bytes}(a.\mathit{esq}) + |a|\bigr) \;+\; \mathrm{bytes}(v.\mathit{esq})
+  \]
+
+  Com esses dois contadores, encontrar a peça que contém um byte, o byte em que começa uma linha
+  e a linha que contém um byte exige uma única descida, de custo \Oh{h}. As duas consultas que
+  envolvem linhas precisam ainda varrer uma peça, o que leva o custo a \Oh{h + P}.
+
+  \vspace{0.6em}
+  Trata-se de uma \emph{order-statistic tree} com dois contadores em vez de um. Para que essas
+  operações sejam logarítmicas, a altura precisa continuar em \Oh{\log k} depois de edições
+  arbitrárias, e é isso que o balanceamento AVL garante.
+\end{frame}
+
+% ====================================================================
+\section{AVL}
+
+\begin{frame}{Definição}
+  A AVL foi proposta por Adelson-Velsky e Landis em 1962 e foi a primeira árvore de busca
+  autobalanceada. Com
+  $h(\varnothing)=0$ e $h(v) = 1 + \max(h(v.\mathit{esq}), h(v.\mathit{dir}))$, todo nó satisfaz
+  \[
+    \mathrm{bf}(v) \;=\; h(v.\mathit{dir}) - h(v.\mathit{esq}) \;\in\; \{-1, 0, +1\}.
+  \]
+
+  \vspace{0.4em}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[level distance=9mm,
+          level 1/.style={sibling distance=20mm},
+          level 2/.style={sibling distance=10mm}]
+        \node[nd] {8}
+          child {node[nd] {4} child {node[nd] {2}} child {node[nd] {6}}}
+          child {node[nd] {12} child[missing] child {node[nd] {14}}};
+      \end{tikzpicture}\\[0.3em]
+      \aside{AVL}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[level distance=9mm,
+          level 1/.style={sibling distance=20mm},
+          level 2/.style={sibling distance=10mm}]
+        \node[nd] {8}
+          child {node[nd] {4}}
+          child {node[ndA] {12} child[missing] child {node[nd] {14}
+            child[missing] child {node[nd] {16}}}};
+      \end{tikzpicture}\\[0.3em]
+      \aside{não é AVL: $\mathrm{bf}(12) = \mathrm{bf}(8) = +2$}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Altura}
+  Seja $N(h)$ o menor número de nós de uma AVL de altura $h$. A árvore mínima tem uma
+  subárvore mínima de altura $h-1$ e outra de altura $h-2$:
+  \[
+    N(1) = 1, \qquad N(2) = 2, \qquad N(h) = 1 + N(h-1) + N(h-2).
+  \]
+  Por indução, $N(h) = F_{h+2} - 1$ (as árvores mínimas são as árvores de Fibonacci). Usando
+  $F_m > \varphi^m/\sqrt5 - 1$, com $\varphi = (1+\sqrt5)/2$:
+  \[
+    n \;\ge\; N(h) \;>\; \frac{\varphi^{h+2}}{\sqrt5} - 2
+    \quad\Longrightarrow\quad
+    h \;<\; 1{,}4405\,\log_2(n+2) - 0{,}3277 .
+  \]
+
+  \vspace{0.4em}
+  No Novus o \emph{slab} comporta no máximo $2^{32}-2$ nós e $F_{48} > 2^{32}$, então $h \le 45$.
+  A pilha das travessias tem 64 posições (\code{AVL\_MAX\_DEPTH}) e a altura cabe num
+  \code{uint8\_t}.
+\end{frame}
+
+\begin{frame}{Rotação simples}
+  A rotação simples corrige o desequilíbrio do lado externo (casos LL e RR) e preserva a ordem
+  simétrica $A < x < B < y < C$.
+
+  \vspace{0.8em}
+  \centering
+  \begin{tikzpicture}
+    \node[ndA] (y) at (0,0) {$y$};
+    \node[nd] (x) at (-1,-1) {$x$};
+    \node[sub] (A) at (-1.6,-1.35) {$A$};
+    \node[sub] (B) at (-0.4,-1.35) {$B$};
+    \node[sub] (C) at (0.8,-0.35) {$C$};
+    \draw[ed] (y) -- (x); \draw[ed] (x) -- (A.apex); \draw[ed] (x) -- (B.apex);
+    \draw[ed] (y) -- (C.apex);
+    \node[sub,minimum height=4mm,draw=acc] at (-1.6,-2.05) {};
+    \node[lbl] at (0,-3) {$\mathrm{bf}(y) = -2$, $\mathrm{bf}(x) \le 0$};
+    \draw[arr,color=mute] (2,-1) -- node[above,font=\scriptsize]{direita em $y$} (5,-1);
+    \node[ndA] (x2) at (7,0) {$x$};
+    \node[sub] (A2) at (6.2,-0.35) {$A$};
+    \node[nd] (y2) at (8,-1) {$y$};
+    \node[sub] (B2) at (7.4,-1.35) {$B$};
+    \node[sub] (C2) at (8.6,-1.35) {$C$};
+    \node[sub,minimum height=4mm,draw=acc] at (6.2,-1.05) {};
+    \draw[ed] (x2) -- (A2.apex); \draw[ed] (x2) -- (y2);
+    \draw[ed] (y2) -- (B2.apex); \draw[ed] (y2) -- (C2.apex);
+    \node[lbl] at (7,-3) {$\mathrm{bf}(x) = 0$ (inserção)};
+  \end{tikzpicture}
+
+  \vspace{0.8em}
+  \raggedright
+  A rotação altera três ligações: \code{y.esq = B}, \code{x.dir = y} e a do pai, que passa a apontar para
+  $x$. Depois se recalculam altura e agregados, primeiro de $y$ e depois de $x$. Se
+  $\mathrm{bf}(x)$ era 0, o que só ocorre na remoção, fica $\mathrm{bf}(x)=+1$, $\mathrm{bf}(y)=-1$,
+  e a altura da subárvore não diminui.
+\end{frame}
+
+\begin{frame}{Rotação dupla}
+  A rotação dupla corrige o desequilíbrio do lado interno (casos LR e RL), em que uma rotação
+  simples apenas transferiria o desequilíbrio para o outro lado.
+
+  \vspace{0.6em}
+  \centering
+  \begin{tikzpicture}
+    \node[ndA] (z) at (0,0) {$z$};
+    \node[nd] (x) at (-1.1,-0.9) {$x$};
+    \node[sub] (A) at (-1.8,-1.25) {$A$};
+    \node[nd] (y) at (-0.4,-1.8) {$y$};
+    \node[sub] (B) at (-0.95,-2.15) {$B$};
+    \node[sub] (C) at (0.15,-2.15) {$C$};
+    \node[sub] (D) at (0.9,-0.35) {$D$};
+    \draw[ed] (z) -- (x); \draw[ed] (z) -- (D.apex);
+    \draw[ed] (x) -- (A.apex); \draw[ed] (x) -- (y);
+    \draw[ed] (y) -- (B.apex); \draw[ed] (y) -- (C.apex);
+    \node[lbl] at (-0.3,-3.2) {$\mathrm{bf}(z) = -2$, $\mathrm{bf}(x) = +1$};
+    \draw[arr,color=mute] (2,-1.2) -- node[above,font=\scriptsize,align=center]
+      {esquerda em $x$,\\ direita em $z$} (5,-1.2);
+    \node[ndA] (y2) at (7.6,0) {$y$};
+    \node[nd] (x2) at (6.5,-1) {$x$};
+    \node[nd] (z2) at (8.7,-1) {$z$};
+    \node[sub] (A2) at (5.95,-1.35) {$A$};
+    \node[sub] (B2) at (7.05,-1.35) {$B$};
+    \node[sub] (C2) at (8.15,-1.35) {$C$};
+    \node[sub] (D2) at (9.25,-1.35) {$D$};
+    \draw[ed] (y2) -- (x2); \draw[ed] (y2) -- (z2);
+    \draw[ed] (x2) -- (A2.apex); \draw[ed] (x2) -- (B2.apex);
+    \draw[ed] (z2) -- (C2.apex); \draw[ed] (z2) -- (D2.apex);
+  \end{tikzpicture}
+
+  \vspace{0.6em}
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    caso & condição & correção \\
+    \midrule
+    LL & $\mathrm{bf}(z)=-2,\ \mathrm{bf}(x)\le 0$ & direita em $z$ \\
+    RR & $\mathrm{bf}(z)=+2,\ \mathrm{bf}(x)\ge 0$ & esquerda em $z$ \\
+    LR & $\mathrm{bf}(z)=-2,\ \mathrm{bf}(x)=+1$ & esquerda em $x$, direita em $z$ \\
+    RL & $\mathrm{bf}(z)=+2,\ \mathrm{bf}(x)=-1$ & direita em $x$, esquerda em $z$ \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Inserção e remoção}
+  \textbf{Inserção.} Desce como numa árvore de busca e cria uma folha. Na volta, recalcula
+  alturas. No primeiro nó com $|\mathrm{bf}| = 2$ aplica um dos quatro casos; a subárvore
+  volta à altura que tinha antes da inserção, e nenhuma altura acima dela muda (os agregados
+  mudam até a raiz). No máximo uma correção, ou seja, até duas rotações.
+
+  \vspace{0.8em}
+  \textbf{Remoção.} Tira o nó, ou o troca pelo sucessor e tira o sucessor. Na volta, rebalanceia.
+  Aqui uma rotação pode reduzir a altura da subárvore em um, o desequilíbrio sobe e pode haver
+  uma rotação por nível: \Oh{\log n} no pior caso.
+
+  \vspace{1em}
+  \centering\small
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    & busca & inserção & remoção \\
+    \midrule
+    tempo, pior caso & \Oh{\log n} & \Oh{\log n} & \Oh{\log n} \\
+    correções, pior caso & 0 & 1 & \Oh{\log n} \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Por que AVL}
+  A rubro-negra é a escolha comum em bibliotecas (\code{std::map}, \code{lib/rbtree.c} do Linux):
+  faz no máximo duas rotações por inserção e três por remoção. Ela aceita altura de até
+  $2\log_2(n+1)$; a AVL fica abaixo de $1{,}44\log_2(n+2)$.
+
+  \vspace{0.8em}
+  Os argumentos a favor da AVL neste caso são os seguintes, e nenhum deles foi medido:
+
+  \vspace{0.3em}
+  \begin{enumerate}
+    \setlength\itemsep{0.4em}
+    \item O editor lê muito mais do que escreve. O limite de altura menor vale para o pior caso;
+          na média a diferença é de poucos níveis, e a varredura da peça costuma pesar mais.
+    \item Com cópia de caminho (adiante), toda edição copia o caminho inteiro, com qualquer
+          critério de balanceamento, de modo que a vantagem da rubro-negra no número de rotações
+          tem pouco peso.
+    \item O \code{join} (adiante) compara alturas, e a AVL já guarda a altura em cada nó.
+  \end{enumerate}
+\end{frame}
+
+% ====================================================================
+\section{A AVL do Novus}
+
+\begin{frame}[fragile]{O nó}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+typedef struct {
+    uint64_t src_offset;
+    uint64_t subtree_bytes;
+    uint64_t subtree_lines;
+    NodeId   left;
+    NodeId   right;
+    uint32_t piece_len;
+    uint32_t piece_lines;
+    uint32_t gen_stamp;
+    uint8_t  height;
+    uint8_t  source_kind;
+} PieceNode;
+
+static_assert(sizeof(PieceNode) == 48);
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \small
+      O nó ocupa 48 bytes, o que o \code{static\_assert} verifica em tempo de compilação.
+
+      \vspace{0.5em}
+      Os filhos são índices de 32 bits num \emph{slab}, não ponteiros. Com ponteiros o nó
+      teria 56 bytes (x86-64).
+
+      \vspace{0.5em}
+      O índice 0 é o nulo; os acessores o tratam e devolvem altura e agregados 0.
+
+      \vspace{0.5em}
+      Os agregados têm 64 bits, então o arquivo pode passar de 4\,GiB. Cada peça tem no máximo
+      64\,KiB e por isso \code{piece\_len} cabe em 32 bits.
+    \end{column}
+  \end{columns}
+
+  \vspace{0.6em}
+  \centering
+  \begin{tikzpicture}[f/.style={draw=ink,line width=0.4pt,minimum height=5mm,inner sep=0pt,
+                       font=\tiny\ttfamily}, x=1.6mm]
+    \foreach \a/\w/\t in {0/8/src\_offset,8/8/subtree\_bytes,16/8/subtree\_lines,24/4/left,
+                          28/4/right,32/4/len,36/4/lines,40/4/gen}{
+      \node[f,minimum width=\w*1.6mm,anchor=west] at (\a,0) {\t};
+    }
+    \node[f,minimum width=1.6mm,anchor=west,fill=wash] at (44,0) {};
+    \node[f,minimum width=1.6mm,anchor=west,fill=wash] at (45,0) {};
+    \node[f,minimum width=3.2mm,anchor=west,draw=rule] at (46,0) {};
+    \node[lbl,anchor=north] at (0,-0.35) {0};
+    \node[lbl,anchor=north] at (24,-0.35) {24};
+    \node[lbl,anchor=north] at (44,-0.35) {44};
+    \node[lbl,anchor=north] at (48,-0.35) {48};
+    \node[lbl,anchor=west] at (49,0) {altura, fonte, \emph{padding}};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}[fragile]{Agregados}
+  Toda alteração estrutural termina com chamadas a esta função:
+
+\begin{lstlisting}
+static void refresh_node(PieceTree* tree, NodeId id) {
+    PieceNode* n = get_node(tree, id);
+    uint8_t lh = node_height(tree, n->left);
+    uint8_t rh = node_height(tree, n->right);
+    n->height = u8_from_u32((uint32_t)(lh > rh ? lh : rh) + 1U);
+    n->subtree_bytes = node_bytes(tree, n->left) + n->piece_len
+                     + node_bytes(tree, n->right);
+    n->subtree_lines = node_lines(tree, n->left) + n->piece_lines
+                     + node_lines(tree, n->right);
+}
+\end{lstlisting}
+
+  \vspace{0.4em}
+  Altura e agregados dependem apenas dos dois filhos, então chamar a função de baixo para cima
+  nos nós que mudaram é suficiente para que a árvore inteira volte a estar correta.
+
+  \vspace{0.6em}
+  \code{u8\_from\_u32} faz um \code{assert} de que o valor cabe e só então converte. O
+  \code{-Wconversion} aponta as conversões que podem perder bits; a regra do projeto é
+  resolvê-las com funções assim, não com \emph{cast}.
+\end{frame}
+
+\begin{frame}[fragile]{Busca por linha}
+\begin{lstlisting}
+uint64_t rem_lf = line_idx - 1;      /* quebras a pular */
+uint64_t byte_acc = 0;
+NodeId cur = root;
+while (!node_id_is_null(cur)) {
+    const PieceNode* n = get_node_const(tree, cur);
+    uint64_t ll = node_lines(tree, n->left);
+    uint64_t lb = node_bytes(tree, n->left);
+    if (rem_lf < ll) {
+        cur = n->left;
+    } else if (rem_lf < ll + n->piece_lines) {
+        byte_acc += lb;
+        rem_lf -= ll;
+        /* procura o '\n' numero rem_lf dentro da peca (<= 64 KiB) */
+    } else {
+        byte_acc += lb + n->piece_len;
+        rem_lf -= ll + n->piece_lines;
+        cur = n->right;
+    }
+}
+\end{lstlisting}
+
+  \vspace{0.3em}
+  A busca faz uma única descida, sem recursão, com até três comparações por nível, seguida de
+  uma varredura dentro de uma única peça, que tem no máximo 64\,KiB. O custo total é
+  \Oh{\log k + P}.
+\end{frame}
+
+\begin{frame}[fragile]{Rebalanceamento}
+\begin{lstlisting}
+if (lh > rh + 1) {
+    ensure_mutable(tree, u_left, gen, &v);       /* copia se for antigo */
+    if (node_height(tree, v_left) < node_height(tree, v_right)) { /* LR */
+        ensure_mutable(tree, v_right, gen, &w);
+        v->right = w->left;   u->left  = w->right;
+        w->left  = v;         w->right = u;
+        refresh_node(v); refresh_node(u); refresh_node(w);
+        *out_u = w;
+        return STATUS_OK;
+    }
+    u->left = v->right;   v->right = u;                          /* LL */
+    refresh_node(u); refresh_node(v);
+    *out_u = v;
+    return STATUS_OK;
+}
+/* rh > lh + 1: simetrico (RR, RL) */
+\end{lstlisting}
+  \aside{Trecho de \code{rebalance\_node}, em \code{src/buffer/piece\_tree.c}, sem o tratamento de
+  erro e sem os acessos ao \emph{slab}.}
+
+  \vspace{0.6em}
+  No caso LR, o código não executa duas rotações simples; ele liga $w$ diretamente na posição
+  final, o que produz o mesmo resultado com menos escritas. Antes de qualquer escrita, \code{ensure\_mutable} garante que o nó
+  pertence à geração atual (explicado adiante).
+\end{frame}
+
+\begin{frame}{Split e join}
+  No Novus, inserção e remoção não são feitas nó a nó, como nos livros, e sim com duas
+  primitivas, no esquema descrito por Blelloch, Ferizovic e Sun (2016):
+
+  \vspace{0.4em}
+  \begin{itemize}
+    \setlength\itemsep{0.3em}
+    \item \code{join(L, k, R)}, com $L < k < R$: desce pela borda da árvore mais alta até achar
+          altura compatível com a outra, pendura $k$ ali e rebalanceia na volta.
+          Custo \Oh{|h(L) - h(R)| + 1}.
+    \item \code{split(T, p)}: separa os bytes antes de $p$ dos bytes a partir de $p$, cortando a
+          peça que contém $p$ se for preciso. É uma sequência de \code{join}s cujos custos
+          somam \Oh{\log k}, mais \Oh{P} para recontar as quebras da peça cortada.
+  \end{itemize}
+
+  \vspace{0.3em}
+  \centering\small
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    inserir em $p$ & $(L, R) \gets \mathrm{split}(T, p)$ \\
+                   & $T' \gets \mathrm{join}(\mathrm{join}(L, M), R)$ \\
+    \midrule
+    remover $[p, p+\ell)$ & $(L, X) \gets \mathrm{split}(T, p)$ \\
+                          & $(D, R) \gets \mathrm{split}(X, \ell)$ \\
+                          & $T' \gets \mathrm{join}(L, R)$ \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.3em}
+  \raggedright
+  $M$ é uma árvore balanceada montada com as peças novas. Quando falta o pivô, o \code{join}
+  usa o máximo de $L$, extraído a um custo de \Oh{\log k}.
+\end{frame}
+
+\begin{frame}{Persistência}
+  \centering
+  \begin{tikzpicture}[level distance=9mm,
+      level 1/.style={sibling distance=22mm},
+      level 2/.style={sibling distance=11mm}]
+    \node[lbl] at (-1.8,0.4) {geração $g$};
+    \node[nd] at (0,0) {}
+      child {node[nd,fill=shared] (a) {} child {node[nd,fill=shared] {}} child {node[nd,fill=shared] {}}}
+      child {node[nd] {} child {node[nd,fill=shared] (c) {}} child {node[nd] {}}};
+    \node[lbl] at (5.6,0.4) {geração $g+1$};
+    \node[ndA] (r2) at (3.6,0) {};
+    \node[ndA] (b2) at (4.7,-0.9) {};
+    \node[ndA] (d2) at (5.25,-1.8) {};
+    \draw[ed,color=acc] (r2) -- (b2); \draw[ed,color=acc] (b2) -- (d2);
+    \draw[ed,color=acc,dashed] (r2) to[out=200,in=40] (a);
+    \draw[ed,color=acc,dashed] (b2) to[out=210,in=50] (c);
+  \end{tikzpicture}
+
+  \vspace{0.6em}
+  \raggedright\small
+  Cada versão do documento é uma raiz, e as versões dividem as subárvores que não mudaram.
+  Cada nó carrega o número da geração em que foi criado. Se uma edição precisa alterar um nó da
+  geração atual, altera no lugar; se o nó é de uma geração anterior, copia antes
+  (\code{ensure\_mutable}).
+
+  \vspace{0.4em}
+  Uma geração corresponde a um grupo de desfazer, por exemplo uma passagem pelo modo de
+  inserção. A árvore é mutável dentro da geração e imutável entre gerações; qualquer versão
+  pode receber edições, o que cria um ramo. Assim, digitar cem caracteres seguidos copia o
+  caminho apenas uma vez.
+
+  \vspace{0.4em}
+  Quando a geração fecha, a raiz vai para um nó da árvore de desfazer. Desfazer e refazer trocam
+  um índice de raiz em \Oh{1}. O custo restante está no remapeamento: as seleções das outras
+  views e os \emph{checkpoints} do lexer precisam ser ajustados pelo \emph{change set} da transação.
+\end{frame}
+
+\begin{frame}{Digitação}
+  No caso mais comum, a digitação de caracteres em sequência, o editor não usa \code{split}
+  nem \code{join}.
+
+  \vspace{0.6em}
+  A busca desce até a peça que termina exatamente na posição do cursor. Se essa peça é da
+  geração aberta, vem do buffer de adição, termina no fim dele e continua cabendo em 64\,KiB, os
+  bytes novos são anexados ao buffer e a peça só aumenta de tamanho. Em seguida os agregados do
+  caminho são recalculados, em \Oh{\log k}.
+
+  \vspace{0.6em}
+  Como nenhum nó é criado e nenhuma rotação acontece, a forma da árvore não muda e o invariante
+  AVL continua valendo sem verificação. Quando o cursor se move, quando há uma remoção ou quando
+  a peça chega a 64\,KiB, a edição volta a passar por \code{split} e \code{join}. Com várias seleções o atalho não se aplica: só uma peça pode
+  terminar no fim do buffer de adição.
+\end{frame}
+
+\begin{frame}[fragile]{Testes}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \small
+      \code{piece\_tree\_verify\_invariants} percorre a árvore com pilha explícita e, em cada
+      nó, verifica:
+\begin{lstlisting}
+slab_is_live(id)
+piece_lines == count_lf(slice)
+height == max(lh, rh) + 1
+lh <= rh + 1 && rh <= lh + 1
+subtree_bytes == lb + piece_len + rb
+subtree_lines == ll + piece_lines + rl
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \small
+      O \emph{fuzzer} do buffer sorteia inserções, remoções, desfazer, refazer, troca de ramo e
+      poda do histórico (\emph{splitmix64}; 4 sementes fixas, 1\,500 operações cada). Depois de
+      cada operação, compara o buffer byte a byte com um vetor simples que sofreu as mesmas
+      edições, confere as versões antigas contra cópias guardadas e chama o verificador.
+
+      \vspace{0.5em}
+      O \emph{fuzzer} foi adicionado dois dias depois da árvore. Na CI roda também sob ASan e UBSan. O verificador
+      é feito de \code{assert}s e não faz nada no job de release, que define \code{NDEBUG}.
+    \end{column}
+  \end{columns}
+
+  \vspace{0.8em}
+  O volume de operações é pequeno, mas a execução é determinística, de modo que qualquer falha
+  pode ser reproduzida a partir da semente. Isso não constitui prova de corretude.
+\end{frame}
+
+\begin{frame}{Custos}
+  \centering\small
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    operação & custo & como \\
+    \midrule
+    byte na posição $p$ & \Oh{\log k} & descida por \code{subtree\_bytes} \\
+    início da linha $L$ & \Oh{\log k + P} & descida por \code{subtree\_lines} e uma peça \\
+    inserir $s$ bytes & \Oh{\log k + P + s} & \code{split} e \code{join} \\
+    remover & \Oh{\log k + P} & dois \code{split}s e um \code{join} \\
+    digitar em sequência & \Oh{\log k + s} & a peça cresce, sem nó novo \\
+    desfazer, refazer & \Oh{1} $+$ remapear & troca de raiz, \emph{change set} \\
+    leitura sequencial & \Oh{1} amortizado por peça & cursor com pilha \\
+    fechar o buffer & \Oh{1} no \emph{slab} & libera o \emph{slab} inteiro \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.4em}
+  \raggedright
+  \aside{$k$: peças; $P \le 64$\,KiB: bytes varridos numa peça; $s$: bytes inseridos. Alocação
+  de nós: \Oh{1} amortizado.}
+\end{frame}
+
+% ====================================================================
+\section{Memória}
+
+\begin{frame}{Posse}
+  \begin{columns}[c]
+    \begin{column}{0.54\textwidth}
+      \centering
+      \begin{tikzpicture}[st/.style={box,minimum width=24mm,align=center},node distance=4mm and 3mm]
+        \node[st] (proc) {processo};
+        \node[st,below=of proc] (ws) {workspace};
+        \node[st,below left=of ws,xshift=8mm] (buf) {buffer};
+        \node[st,below right=of ws,xshift=-8mm] (view) {view};
+        \node[st,below=of buf,draw=acc,text=acc] (slab) {\emph{slab} de nós};
+        \node[st,below=of slab] (pg) {páginas de texto};
+        \node[st,below=of view,xshift=6mm] (fr) {arena do quadro};
+        \draw[arr] (proc) -- (ws); \draw[arr] (ws) -- (buf); \draw[arr] (ws) -- (view);
+        \draw[arr] (buf) -- (slab);
+        \draw[arr] (buf.west) -- ++(-3mm,0) |- (pg.west);
+        \draw[arr] (proc.east) -| ([xshift=4mm]fr.east) -- (fr.east);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      Cada alocador corresponde a um tempo de vida, e cada objeto pertence a quem está acima
+      dele na hierarquia.
+
+      \vspace{0.6em}
+      \code{malloc}, \code{realloc} e \code{free} só aparecem em \code{src/core/}. As funções que
+      alocam memória recebem o alocador como parâmetro.
+
+      \vspace{0.6em}
+      Fechar um buffer libera o \emph{slab} e as páginas dele de uma vez, sem percorrer nó
+      por nó.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Slab}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}
+if (pool->free_head != 0) {
+    uint32_t idx = pool->free_head;
+    memcpy(&pool->free_head, slot(idx), 4);
+    pool->slot_live[idx] = 1;
+    *out = idx;
+    return STATUS_OK;
+}
+if (pool->bump_end >= pool->cap) {
+    ExecStatus st = slab_grow(pool);
+    if (st != STATUS_OK) {
+        return st;
+    }
+}
+*out = pool->bump_end++;
+pool->slot_live[*out] = 1;
+\end{lstlisting}
+      \aside{\code{slab\_alloc}, resumido.}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \small
+      O \emph{slab} é um vetor de \emph{slots} de tamanho fixo, cuja capacidade dobra quando
+      ele enche. A lista livre é
+      intrusiva: o \emph{slot} livre guarda o índice do próximo livre. Liberar custa \Oh{1};
+      alocar, \Oh{1} amortizado, porque crescer copia o vetor.
+
+      \vspace{0.5em}
+      Os nós guardam índices porque \code{slab\_grow} usa \code{realloc}, que pode mover o
+      vetor. Um ponteiro devolvido por \code{slab\_get} só é válido até a próxima alocação,
+      enquanto um índice continua válido. O código da árvore relê o ponteiro depois de cada alocação.
+
+      \vspace{0.5em}
+      Os nós ficam num bloco contíguo. Isso dá mais localidade do que um \code{malloc} por nó,
+      mas não garante que um caminho da raiz esteja contíguo.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Arena e páginas}
+  \textbf{Arena.} Na arena, alocar consiste em alinhar o deslocamento atual e somar o tamanho. \code{arena\_mark} e
+  \code{arena\_rewind} delimitam escopos. Cada volta do laço de eventos usa uma arena que é
+  zerada ao fim do quadro; ela guarda as listas de \emph{threads} da regex, a pontuação do
+  seletor de arquivos e a linha de status. Nada alocado nela pode ser usado no quadro seguinte.
+
+  \vspace{0.7em}
+  \textbf{Páginas do buffer de adição.} Cada página tem 64\,KiB, ou o tamanho da colagem se ela
+  for maior, e nunca é realocada. O \code{src\_offset} de uma peça codifica a página nos 32 bits
+  altos e o deslocamento nos 32 bits baixos. Assim uma peça antiga sempre aponta para memória
+  válida, em qualquer versão do histórico, e por isso manter versões antigas não exige copiar texto.
+
+  \vspace{0.7em}
+  \textbf{Recuperação.} Um nó da geração aberta que deixa de ser alcançável volta imediatamente para a
+  lista livre, já que nenhuma raiz congelada chegou a vê-lo. Os demais permanecem alocados enquanto o
+  histórico existir. Por padrão o histórico não é podado; um grupo com $e$ edições em pontos
+  distintos custa \Oh{e \log k} nós. Com \code{set undolimit N}, os grupos antigos são
+  descartados e um \emph{mark-compact} iterativo copia os nós vivos para um \emph{slab} novo. O
+  texto das páginas nunca é liberado enquanto o buffer existe.
+\end{frame}
+
+\begin{frame}{Segurança}
+  C não oferece segurança de memória. O projeto depende de convenções verificadas por
+  \code{assert}, pelo compilador e pelos \emph{sanitizers}, e nenhuma delas é garantida pela
+  linguagem.
+
+  \vspace{0.6em}
+  \small
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{@{}p{0.3\textwidth}p{0.64\textwidth}@{}}
+    \toprule
+    mecanismo & o que pega \\
+    \midrule
+    \code{ByteSlice \{ptr, len\}} & tamanho sempre explícito; \code{slice\_sub} verifica os limites \\
+    \code{NodeId} como \code{struct} & passar um inteiro qualquer onde se espera um nó \\
+    \code{slab\_get} com \code{assert} & acesso a \emph{slot} livre (não pega \emph{slot} já reaproveitado) \\
+    \code{u8\_from\_u32} e similares & conversão que perde bits; regra do projeto \\
+    \code{[[nodiscard]] ExecStatus} & resultado descartado (um \emph{cast} para \code{void} silencia) \\
+    \code{static\_assert} & mudança acidental de \emph{layout} \\
+    pilhas de tamanho fixo & pilha de chamadas constante; o limite vem da altura máxima \\
+    ASan, UBSan & o que passou por todo o resto \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.6em}
+  \normalsize
+  Os \code{assert}s continuam ligados no build de release, a menos que se compile com
+  \code{-Db\_ndebug=true}.
+\end{frame}
+
+% ====================================================================
+\section{O resto}
+
+\begin{frame}{Outras estruturas}
+  \small
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{@{}p{0.27\textwidth}p{0.45\textwidth}p{0.2\textwidth}@{}}
+    \toprule
+    estrutura & uso & custo \\
+    \midrule
+    árvore de desfazer & histórico com ramos; filho, irmão, filho ativo & filho ativo: \Oh{1} \\
+    \emph{change set} & triplas \code{(pos, del, ins)} ordenadas; remapeia posições & \Oh{\log c} por posição \\
+    PikeVM & regex de Thompson, lê direto das peças & \Oh{m \cdot n} \\
+    tabelas Unicode & dois níveis; grafema e largura em colunas & \Oh{1} por \emph{codepoint} \\
+    árvore de janelas & divisões binárias em \emph{slab} & profundidade \\
+    grade de células & dois quadros; só o que mudou vai para o terminal & \Oh{\text{células}} \\
+    \emph{checkpoints} do lexer & estado por linha; re-lexa a partir da linha editada & incremental \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.8em}
+  \normalsize
+  As que ligam nós usam índices de 32 bits; todas usam alocador explícito e nenhuma recursão. A
+  regex não faz \emph{backtracking}: $m$ é o número de instruções compiladas, limitado a 65\,536,
+  e $n$ o tamanho do texto.
+\end{frame}
+
+\begin{frame}{Conclusão}
+  A AVL deste trabalho é a do buffer do Novus, escrita à mão em setembro e sem mudanças desde
+  outubro.
+
+  \vspace{0.6em}
+  Em relação à AVL dos livros, ela acrescenta:
+  \begin{itemize}
+    \item agregados de bytes e de linhas, o que faz da posição uma chave implícita;
+    \item persistência por cópia de caminho, controlada por gerações;
+    \item inserção e remoção feitas com \code{split} e \code{join};
+    \item travessias iterativas, com a pilha dimensionada pelo limite de altura.
+  \end{itemize}
+
+  \vspace{0.6em}
+  Ela não faz remoção nó a nó com sucessor, como no livro; a remoção é por \code{split}. Não há
+  cuidado de \emph{layout} em cache além do \emph{slab}, nem medição contra a rubro-negra. O
+  texto digitado não é liberado enquanto o buffer existe.
+
+  \vspace{0.6em}
+  Os invariantes são verificados por código, e o comportamento é comparado com uma referência
+  ingênua sob \emph{sanitizers}.
+\end{frame}
+
+\begin{frame}{Referências}
+  \footnotesize
+  \begin{itemize}
+    \setlength\itemsep{0.3em}
+    \item G.~M. Adelson-Velsky, E.~M. Landis. \emph{An algorithm for the organization of
+          information}. Doklady Akademii Nauk SSSR 146, 1962.
+    \item D.~E. Knuth. \emph{The Art of Computer Programming}, vol.~3, §6.2.3. Addison-Wesley, 1998.
+    \item G.~E. Blelloch, D.~Ferizovic, Y.~Sun. \emph{Just Join for Parallel Ordered Sets}.
+          SPAA, 2016.
+    \item J.~R. Driscoll, N.~Sarnak, D.~D. Sleator, R.~E. Tarjan. \emph{Making Data
+          Structures Persistent}. JCSS 38(1), 1989.
+    \item C.~Crowley. \emph{Data Structures for Text Sequences}. University of New Mexico, 1998.
+    \item K.~Thompson. \emph{Regular Expression Search Algorithm}. CACM 11(6), 1968.
+    \item R.~Cox. \emph{Regular Expression Matching: the Virtual Machine Approach}, 2009.
+  \end{itemize}
+
+  \vspace{0.8em}
+  \small
+  Código: \code{src/buffer/piece\_tree.c}, \code{src/core/slab.c}, \code{src/core/arena.c},
+  \code{src/buffer/store.c}, \code{tests/fuzz/fuzz\_buffer.c}.
+\end{frame}
+
+\end{document}

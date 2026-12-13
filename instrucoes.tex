@@ -1,0 +1,74 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\IfFileExists{portuges.ldf}{\usepackage[brazil]{babel}}{}
+\usepackage[sc]{mathpazo}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{upquote}
+\usepackage{hyperref}
+
+\hypersetup{
+  hidelinks,
+  pdftitle={Instruções de execução — Novus},
+  pdfauthor={Walter Linhares}
+}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\pagestyle{empty}
+
+\newcommand{\matricula}{20250018234}
+
+\begin{document}
+
+{\LARGE\bfseries Instruções de execução}\par
+{\large Árvores AVL num editor de texto}\par
+\medskip
+
+\textbf{Nome}\quad Walter Linhares\par
+\textbf{Matrícula}\quad \matricula\par
+\textbf{Algoritmo escolhido}\quad Árvore AVL persistente no buffer do Novus\par
+
+\section*{Compilar}
+
+Na raiz do repositório, em Linux, use Meson e Ninja com GCC 14 ou
+superior, ou Clang 20 ou superior. Na primeira configuração,
+o Meson baixa as dependências.
+
+\begin{verbatim}
+meson setup build
+meson compile -C build
+\end{verbatim}
+
+\section*{Executar e informar a entrada}
+
+O Novus roda no terminal e recebe o caminho de um arquivo de texto.
+O exemplo usa UTF-8 e uma quebra de linha ao fim de cada linha.
+O editor monta a árvore a partir do conteúdo do arquivo e recebe as
+operações pelo teclado.
+
+\begin{verbatim}
+printf 'alfa\nbeta\n' > exemplo.txt
+./build/novus -u NONE -- exemplo.txt
+\end{verbatim}
+
+No editor, pressione \texttt{i}, digite \texttt{X} e pressione
+\texttt{Esc}. Pressione \texttt{u} para desfazer e ver o texto original,
+e \texttt{U} maiúsculo para refazer a inserção. Digite \texttt{:wq}
+e pressione \texttt{Enter}. O conteúdo final de \texttt{exemplo.txt}
+deve ser o seguinte.
+
+\begin{verbatim}
+Xalfa
+beta
+\end{verbatim}
+
+\section*{Demonstração}
+
+O funcionamento do editor é uma prova prática da implementação.
+O buffer usa a AVL para localizar bytes e linhas, atualizar as peças
+durante a edição e recuperar a versão anterior ao desfazer.
+
+\textbf{Vídeo}\quad \url{https://youtu.be/JZBAVYZrFog}
+
+\end{document}
