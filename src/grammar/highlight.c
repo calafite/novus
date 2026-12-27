@@ -202,12 +202,12 @@ static ExecStatus nodes_equal(const Ctx* c, TSNode a, TSNode b, bool* out) {
 static ExecStatus regex_holds(const Ctx* c, const PredRec* rec, TSNode node, bool* out) {
     uint64_t start = ts_node_start_byte(node);
     uint64_t end = ts_node_end_byte(node);
-    const Regex* re = &((const Regex*)c->hl->regexes.data)[rec->rhs_first];
-    RegexText text = { .tree = buffer_pieces(c->buf), .root = buffer_active_root(c->buf) };
+    const Regex* re = ((const Regex* const*)c->hl->regexes.data)[rec->rhs_first];
+    TextSource text = buffer_text_source(c->buf);
     RegexMatch found = { 0 };
     bool tail_only = rec->anchor_end && !rec->anchor_start;
-    ExecStatus st = tail_only ? regex_find_prev(re, text, end, start, &found)
-                              : regex_find_next(re, text, start, end, &found);
+    ExecStatus st = tail_only ? regex_find_prev(allocator_heap(), re, text, end, start, &found)
+                              : regex_find_next(allocator_heap(), re, text, start, end, &found);
     *out = false;
     if (st == STATUS_ERR_NOT_FOUND) {
         return STATUS_OK;

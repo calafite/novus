@@ -102,12 +102,12 @@ typedef struct {
 static void reset_scan(StructJob* job) {
     assert(job != nullptr);
 
-    if (job->iter_live) {
-        regex_iter_destroy(&job->iter);
-        job->iter_live = false;
+    if (job->iter != nullptr) {
+        regex_iter_destroy(job->iter);
+        job->iter = nullptr;
     }
     job->hits.len = 0;
-    job->text.len = 0;
+    byte_buffer_clear(job->text);
     job->slices.len = 0;
     job->cur = 0;
     job->piece_from = 0;
@@ -161,11 +161,9 @@ static void reset_scan(StructJob* job) {
         return push_selection(job, selection);
     }
 
-    const ExecStatus status =
-        regex_iter_init(&job->iter, &job->re, sel_start(selection), sel_end(selection));
-    if (status == STATUS_OK) {
-        job->iter_live = true;
-    }
+    const ExecStatus status = regex_iter_create(
+        allocator_heap(), job->re, sel_start(selection), sel_end(selection), &job->iter
+    );
     return status;
 }
 
@@ -181,9 +179,9 @@ static void reset_scan(StructJob* job) {
     assert(job != nullptr);
 
     const Selection selection = sel_set_items(&job->src)[job->cur];
-    if (job->iter_live) {
-        regex_iter_destroy(&job->iter);
-        job->iter_live = false;
+    if (job->iter != nullptr) {
+        regex_iter_destroy(job->iter);
+        job->iter = nullptr;
     }
 
     ExecStatus status = STATUS_OK;
@@ -225,7 +223,7 @@ static void reset_scan(StructJob* job) {
 [[nodiscard]] static ExecStatus record_substitution(
     StructJob* job,
     const RegexMatch* match,
-    RegexText text
+    TextSource text
 ) {
     assert(job != nullptr);
     assert(match != nullptr);
@@ -244,15 +242,15 @@ static void reset_scan(StructJob* job) {
     SubstEdit edit = {
         .start = span.start,
         .end = span.end,
-        .text_off = job->text.len,
+        .text_off = byte_buffer_length(job->text),
         .text_len = 0,
     };
     const ByteSlice template_slice = slice_from_parts(job->tmpl.data, job->tmpl.len);
-    const ExecStatus status = regex_expand(&job->text, template_slice, match, text);
+    const ExecStatus status = regex_expand(job->text, template_slice, match, text);
     if (status != STATUS_OK) {
         return status;
     }
-    edit.text_len = job->text.len - edit.text_off;
+    edit.text_len = byte_buffer_length(job->text) - edit.text_off;
     return heap_buf_append(&job->hits, &edit, (uint64_t)sizeof(edit));
 }
 
@@ -269,7 +267,7 @@ static void reset_scan(StructJob* job) {
 [[nodiscard]] static ExecStatus on_match(
     StructJob* job,
     const RegexMatch* match,
-    RegexText text,
+    TextSource text,
     bool* done
 ) {
     assert(job != nullptr);
@@ -407,7 +405,9 @@ static void reset_scan(StructJob* job) {
         slices[index] =
             items[index].text_len == 0
                 ? slice_empty()
-                : slice_from_parts(job->text.data + items[index].text_off, items[index].text_len);
+                : slice_from_parts(
+                      byte_buffer_data(job->text) + items[index].text_off, items[index].text_len
+                  );
     }
     return STATUS_OK;
 }
@@ -594,7 +594,7 @@ cleanup:
     assert(should_yield != nullptr);
 
     *should_yield = false;
-    if (!job->iter_live) {
+    if (job->iter == nullptr) {
         bool should_scan = true;
         const ExecStatus init_status = begin_source(job, &job->src, &should_scan);
         if (init_status != STATUS_OK) {
@@ -606,9 +606,9 @@ cleanup:
     }
 
     const Buffer* buffer = job_buffer(workspace);
-    const RegexText text = { .tree = buffer_pieces(buffer), .root = buffer_active_root(buffer) };
+    const TextSource text = buffer_text_source(buffer);
     RegexMatch match = { 0 };
-    const RegexStep step = regex_iter_next(&job->iter, text, budget, &match);
+    const RegexStep step = regex_iter_next(job->iter, text, budget, &match);
     switch (step) {
     case REGEX_STEP_MORE:
         *should_yield = true;
@@ -665,13 +665,14 @@ cleanup:
 void structural_job_release(StructJob* job) {
     assert(job != nullptr);
 
-    if (job->iter_live) {
-        regex_iter_destroy(&job->iter);
-        job->iter_live = false;
+    if (job->iter != nullptr) {
+        regex_iter_destroy(job->iter);
+        job->iter = nullptr;
     }
-    regex_destroy(&job->re);
+    regex_destroy(job->re);
+    job->re = nullptr;
     job->hits.len = 0;
-    job->text.len = 0;
+    byte_buffer_clear(job->text);
     job->slices.len = 0;
 }
 
@@ -732,11 +733,11 @@ void structural_job_release(StructJob* job) {
     }
 
     uint64_t done = job->done_bytes;
-    const bool has_active_source = job->iter_live && job->cur < sel_set_count(&job->src);
+    const bool has_active_source = job->iter != nullptr && job->cur < sel_set_count(&job->src);
     if (has_active_source) {
         const Selection selection = sel_set_items(&job->src)[job->cur];
         const uint64_t offset =
-            min_u64(max_u64(job->iter.search.pos, sel_start(selection)), sel_end(selection));
+            min_u64(max_u64(regex_iter_pos(job->iter), sel_start(selection)), sel_end(selection));
         done += offset - sel_start(selection);
     }
     return u32_from_u64(min_u64(done * 100U / job->total_bytes, STRUCT_PROGRESS_CAP));
@@ -762,7 +763,7 @@ void structural_job_release(StructJob* job) {
 
     job_cancel(workspace);
     StructJob* job = &workspace->job.structural;
-    ExecStatus status = regex_compile(&job->re, spec->pattern, error);
+    ExecStatus status = regex_compile(allocator_heap(), spec->pattern, &job->re, error);
     if (status != STATUS_OK) {
         return status;
     }
@@ -772,7 +773,8 @@ void structural_job_release(StructJob* job) {
         status = heap_buf_resize(&job->tmpl, spec->replacement.len);
     }
     if (status != STATUS_OK) {
-        regex_destroy(&job->re);
+        regex_destroy(job->re);
+        job->re = nullptr;
         return status;
     }
     if (spec->replacement.len > 0) {

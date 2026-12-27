@@ -11,6 +11,7 @@
 #include "config/format.h"
 #include "config/langconf.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/proc.h"
@@ -334,8 +335,8 @@ typedef enum : uint8_t {
  * search always advances.
  */
 typedef struct {
-    Regex re;
-    RegexSearch search;
+    Regex* re;
+    RegexSearch* search;
     HeapBuf hits;
     uint64_t origin;
     uint64_t skip_empty_at;
@@ -378,11 +379,11 @@ typedef struct {
  * the buffer maps src and restarts the scan, so no collected position can go stale.
  */
 typedef struct {
-    Regex re;
-    RegexIter iter;
+    Regex* re;
+    RegexIter* iter;
     SelectionSet src;
     HeapBuf hits;
-    HeapBuf text;
+    ByteBuffer* text;
     HeapBuf tmpl;
     HeapBuf slices;
     uint64_t cur;
@@ -394,7 +395,6 @@ typedef struct {
     StructOp op;
     StructPurpose purpose;
     bool global;
-    bool iter_live;
 } StructJob;
 
 /*

@@ -195,7 +195,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     job->pass2 = false;
     const uint64_t bound = pass_bound(job->dir, total);
     job->pass_len = span_between(bound, from);
-    regex_search_reset(&job->search, job->dir, from, bound);
+    regex_search_reset(job->search, job->dir, from, bound);
 }
 
 /**
@@ -217,7 +217,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     job->wrapped = true;
     job->skip_empty_at = REGEX_NO_POS;
     const uint64_t from = job->dir == REGEX_DIR_FORWARD ? 0 : total;
-    regex_search_reset(&job->search, job->dir, from, pass_bound(job->dir, total));
+    regex_search_reset(job->search, job->dir, from, pass_bound(job->dir, total));
     return true;
 }
 
@@ -250,7 +250,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
         break;
     }
     job->skip_empty_at = REGEX_NO_POS;
-    regex_search_reset(&job->search, job->dir, from, pass_bound(job->dir, total));
+    regex_search_reset(job->search, job->dir, from, pass_bound(job->dir, total));
     return true;
 }
 
@@ -486,9 +486,8 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     SearchJob* job = &workspace->job.search;
     while (true) {
         const Buffer* buffer = job_buffer(workspace);
-        const RegexText text = { .tree = buffer_pieces(buffer),
-                                 .root = buffer_active_root(buffer) };
-        const RegexStep step = regex_search_step(&job->search, text, budget);
+        const TextSource text = buffer_text_source(buffer);
+        const RegexStep step = regex_search_step(job->search, text, budget);
         NextStep next = NEXT_RUN;
         switch (step) {
         case REGEX_STEP_MORE:
@@ -499,7 +498,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
             }
             break;
         case REGEX_STEP_FOUND: {
-            const RegexSpan span = regex_search_match(&job->search).group[0];
+            const RegexSpan span = regex_search_match(job->search).group[0];
             const ExecStatus status = record_hit(workspace, span, &next);
             if (status != STATUS_OK) {
                 return status;
@@ -525,8 +524,10 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
 void search_job_release(SearchJob* job) {
     assert(job != nullptr);
 
-    regex_search_destroy(&job->search);
-    regex_destroy(&job->re);
+    regex_search_destroy(job->search);
+    job->search = nullptr;
+    regex_destroy(job->re);
+    job->re = nullptr;
     job->hits.len = 0;
 }
 
@@ -585,7 +586,7 @@ void search_job_release(SearchJob* job) {
         pass_from = forward ? 0 : total;
         done = job->pass_len;
     }
-    done += span_between(job->search.pos, pass_from);
+    done += span_between(regex_search_pos(job->search), pass_from);
     return u32_from_u64(min_u64(done * 100U / total, SEARCH_PROGRESS_CAP));
 }
 
@@ -609,7 +610,7 @@ void search_job_release(SearchJob* job) {
 
     job_cancel(workspace);
     SearchJob* job = &workspace->job.search;
-    ExecStatus status = regex_compile(&job->re, spec->pattern, error);
+    ExecStatus status = regex_compile(allocator_heap(), spec->pattern, &job->re, error);
     if (status != STATUS_OK) {
         return status;
     }
@@ -619,9 +620,11 @@ void search_job_release(SearchJob* job) {
     const uint64_t total = buffer_total_bytes(buffer);
     const uint64_t from = search_snap_cp(buffer, spec->from);
     const uint64_t bound = pass_bound(spec->dir, total);
-    status = regex_search_init(&job->search, &job->re, spec->dir, from, bound);
+    status =
+        regex_search_create(allocator_heap(), job->re, spec->dir, from, bound, false, &job->search);
     if (status != STATUS_OK) {
-        regex_destroy(&job->re);
+        regex_destroy(job->re);
+        job->re = nullptr;
         return status;
     }
 

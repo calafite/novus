@@ -51,9 +51,9 @@ void grammar_query_destroy(GrammarQuery* hl) {
     if (hl->query != nullptr) {
         ts_query_delete(hl->query);
     }
-    uint64_t regex_count = hl->regexes.len / (uint64_t)sizeof(Regex);
+    uint64_t regex_count = hl->regexes.len / (uint64_t)sizeof(Regex*);
     for (uint64_t i = 0; i < regex_count; i += 1U) {
-        regex_destroy(&((Regex*)hl->regexes.data)[i]);
+        regex_destroy(((Regex**)hl->regexes.data)[i]);
     }
     heap_buf_destroy(&hl->captures);
     heap_buf_destroy(&hl->patterns);
@@ -202,9 +202,9 @@ static ExecStatus compile_regex(Compile* c, ByteSlice pattern, PredRec* rec, Pre
     if (anchor_end) {
         body = slice_take(body, body.len - 1U);
     }
-    Regex re = { 0 };
+    Regex* re = nullptr;
     RegexError err = { 0 };
-    ExecStatus st = regex_compile(&re, body, &err);
+    ExecStatus st = regex_compile(allocator_heap(), body, &re, &err);
     if (st == STATUS_ERR_INVALID) {
         *outcome = PRED_UNSUPPORTED;
         return STATUS_OK;
@@ -214,11 +214,11 @@ static ExecStatus compile_regex(Compile* c, ByteSlice pattern, PredRec* rec, Pre
     }
     rec->anchor_start = anchor_start;
     rec->anchor_end = anchor_end;
-    rec->rhs_first = u32_from_u64(c->hl->regexes.len / (uint64_t)sizeof(Regex));
+    rec->rhs_first = u32_from_u64(c->hl->regexes.len / (uint64_t)sizeof(Regex*));
     rec->rhs_count = 1;
     st = heap_buf_append(&c->hl->regexes, &re, sizeof(re));
     if (st != STATUS_OK) {
-        regex_destroy(&re);
+        regex_destroy(re);
         return st;
     }
     return STATUS_OK;

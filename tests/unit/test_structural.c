@@ -620,9 +620,11 @@ static void test_substitute_matches_flat_reference(void) {
     keys(&fx, "%:s/a+|(b)c/<$0|$1>/g<CR>");
     run_to_completion(&fx);
 
-    Regex re = { 0 };
+    Regex* re = nullptr;
     RegexError err = { 0 };
-    TEST_ASSERT(regex_compile(&re, slice_from_cstr("a+|(b)c"), &err) == STATUS_OK);
+    TEST_ASSERT(
+        regex_compile(allocator_heap(), slice_from_cstr("a+|(b)c"), &re, &err) == STATUS_OK
+    );
     char want[1024];
     uint64_t out = 0;
     uint64_t pos = 0;
@@ -633,10 +635,10 @@ static void test_substitute_matches_flat_reference(void) {
         buffer_apply_edit(ref, 0, 0, slice_from_cstr(text), slice_empty(), slice_empty(), nullptr)
         == STATUS_OK
     );
-    RegexText rt = { .tree = buffer_pieces(ref), .root = buffer_active_root(ref) };
+    TextSource rt = buffer_text_source(ref);
     for (;;) {
         RegexMatch m = { 0 };
-        ExecStatus found = regex_find_next(&re, rt, pos, total, &m);
+        ExecStatus found = regex_find_next(allocator_heap(), re, rt, pos, total, &m);
         if (found == STATUS_ERR_NOT_FOUND) {
             break;
         }
@@ -662,7 +664,7 @@ static void test_substitute_matches_flat_reference(void) {
     want[out] = '\0';
     FX_TEXT(&fx, want);
     buffer_destroy(ref);
-    regex_destroy(&re);
+    regex_destroy(re);
     fx_destroy(&fx);
 }
 

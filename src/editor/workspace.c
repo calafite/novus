@@ -1541,7 +1541,8 @@ void ws_destroy(Workspace* ws) {
     heap_buf_destroy(&ws->job.search.hits);
     sel_set_destroy(&ws->job.structural.src);
     heap_buf_destroy(&ws->job.structural.hits);
-    heap_buf_destroy(&ws->job.structural.text);
+    byte_buffer_destroy(ws->job.structural.text);
+    ws->job.structural.text = nullptr;
     heap_buf_destroy(&ws->job.structural.tmpl);
     heap_buf_destroy(&ws->job.structural.slices);
     heap_buf_destroy(&ws->last_search.pattern);
@@ -1669,7 +1670,7 @@ WsOptions ws_options_default(void) {
     heap_buf_init(&ws->job.search.hits);
     sel_set_init(&ws->job.structural.src);
     heap_buf_init(&ws->job.structural.hits);
-    heap_buf_init(&ws->job.structural.text);
+    ws->job.structural.text = nullptr;
     heap_buf_init(&ws->job.structural.tmpl);
     heap_buf_init(&ws->job.structural.slices);
     ws->job_step_bytes = JOB_BYTES_UNLIMITED;
@@ -1684,6 +1685,9 @@ WsOptions ws_options_default(void) {
     ws->theme = theme_default();
     ws->reg = REG_DEFAULT;
     ExecStatus st = change_set_create(allocator_heap(), &ws->changes);
+    if (st == STATUS_OK) {
+        st = byte_buffer_create(allocator_heap(), 0, &ws->job.structural.text);
+    }
     if (st == STATUS_OK) {
         st = keymap_init_default(&ws->keymap);
     }

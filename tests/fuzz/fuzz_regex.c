@@ -760,7 +760,7 @@ static void build_fragmented(RegexFixture* fx, const uint8_t* bytes, uint32_t n,
         TEST_ASSERT(buffer_read(fx->buf, 0, n, back) == STATUS_OK);
         TEST_ASSERT(memcmp(back, bytes, n) == 0);
     }
-    fx->text = (RegexText){ .tree = buffer_pieces(fx->buf), .root = buffer_active_root(fx->buf) };
+    fx->text = buffer_text_source(fx->buf);
 }
 
 static uint32_t random_boundary(const RefText* t, uint64_t* rng) {
@@ -801,7 +801,7 @@ static void dump_case(const Frag* f, const RefText* t) {
     fprintf(stderr, "\n");
 }
 
-static RegexStep drive(RegexSearch* s, RegexText text, uint64_t budget_bytes, RegexMatch* out) {
+static RegexStep drive(RegexSearch* s, TextSource text, uint64_t budget_bytes, RegexMatch* out) {
     RegexBudget budget = { .max_bytes = budget_bytes, .deadline_ns = 0 };
     RegexStep r = REGEX_STEP_MORE;
     uint32_t guard = 0;
@@ -821,7 +821,7 @@ static void check_forward(
     const RefProg* p,
     RefScratch* sc,
     const RefText* t,
-    RegexText text,
+    TextSource text,
     uint64_t* rng,
     bool* ok
 ) {
@@ -832,12 +832,15 @@ static void check_forward(
     }
     uint64_t caps[SLOT_NONE_COUNT];
     bool want = ref_find_fwd(sc, p, t, from, bound, REF_NONE, false, caps);
-    RegexSearch s;
-    TEST_ASSERT(regex_search_init(&s, re, REGEX_DIR_FORWARD, from, bound) == STATUS_OK);
+    RegexSearch* s = nullptr;
+    TEST_ASSERT(
+        regex_search_create(allocator_heap(), re, REGEX_DIR_FORWARD, from, bound, false, &s)
+        == STATUS_OK
+    );
     RegexMatch m = { 0 };
-    RegexStep r = drive(&s, text, 1 + rng_below(rng, 9), &m);
+    RegexStep r = drive(s, text, 1 + rng_below(rng, 9), &m);
     *ok = *ok && (r == REGEX_STEP_FOUND) == want && (!want || same_match(&m, caps, p->groups));
-    regex_search_destroy(&s);
+    regex_search_destroy(s);
 }
 
 static void check_backward(
@@ -845,7 +848,7 @@ static void check_backward(
     const RefProg* p,
     RefScratch* sc,
     const RefText* t,
-    RegexText text,
+    TextSource text,
     uint64_t* rng,
     bool* ok
 ) {
@@ -856,12 +859,15 @@ static void check_backward(
     }
     uint64_t caps[SLOT_NONE_COUNT];
     bool want = ref_find_back(sc, p, t, from, lo, caps);
-    RegexSearch s;
-    TEST_ASSERT(regex_search_init(&s, re, REGEX_DIR_BACKWARD, from, lo) == STATUS_OK);
+    RegexSearch* s = nullptr;
+    TEST_ASSERT(
+        regex_search_create(allocator_heap(), re, REGEX_DIR_BACKWARD, from, lo, false, &s)
+        == STATUS_OK
+    );
     RegexMatch m = { 0 };
-    RegexStep r = drive(&s, text, 1 + rng_below(rng, 9), &m);
+    RegexStep r = drive(s, text, 1 + rng_below(rng, 9), &m);
     *ok = *ok && (r == REGEX_STEP_FOUND) == want && (!want || same_match(&m, caps, p->groups));
-    regex_search_destroy(&s);
+    regex_search_destroy(s);
 }
 
 static void check_iteration(
@@ -869,7 +875,7 @@ static void check_iteration(
     const RefProg* p,
     RefScratch* sc,
     const RefText* t,
-    RegexText text,
+    TextSource text,
     uint64_t* rng,
     bool* ok
 ) {
@@ -879,8 +885,8 @@ static void check_iteration(
         from = 0;
         end = t->n;
     }
-    RegexIter it;
-    TEST_ASSERT(regex_iter_init(&it, re, from, end) == STATUS_OK);
+    RegexIter* it = nullptr;
+    TEST_ASSERT(regex_iter_create(allocator_heap(), re, from, end, &it) == STATUS_OK);
     RegexBudget budget = { .max_bytes = 1 + rng_below(rng, 9), .deadline_ns = 0 };
     uint32_t next_from = from;
     bool has_last = false;
@@ -922,7 +928,7 @@ static void check_iteration(
         RegexStep r = REGEX_STEP_MORE;
         uint32_t guard = 0;
         while (r == REGEX_STEP_MORE) {
-            r = regex_iter_next(&it, text, budget, &m);
+            r = regex_iter_next(it, text, budget, &m);
             guard += 1;
             TEST_ASSERT(guard < 100000);
         }
@@ -936,7 +942,7 @@ static void check_iteration(
         emitted += 1;
         TEST_ASSERT(emitted < 200);
     }
-    regex_iter_destroy(&it);
+    regex_iter_destroy(it);
 }
 
 static void run_case(uint64_t seed, uint32_t case_idx) {
@@ -956,10 +962,10 @@ static void run_case(uint64_t seed, uint32_t case_idx) {
     RefProg* p = (RefProg*)zeroed_alloc(&prog_mem, sizeof(RefProg));
     build_prog(g, p);
 
-    Regex re;
+    Regex* re = nullptr;
     RegexError err = { 0 };
     ByteSlice pattern = slice_from_parts(g->frags[0].pat, g->frags[0].pat_len);
-    ExecStatus st = regex_compile(&re, pattern, &err);
+    ExecStatus st = regex_compile(allocator_heap(), pattern, &re, &err);
     if (st != STATUS_OK) {
         fprintf(
             stderr, "compile failed kind=%d off=%llu pattern: %.*s\n", (int)err.kind,
@@ -967,7 +973,7 @@ static void run_case(uint64_t seed, uint32_t case_idx) {
         );
     }
     TEST_ASSERT(st == STATUS_OK);
-    TEST_ASSERT(re.group_count == p->groups + 1);
+    TEST_ASSERT(regex_group_count(re) == p->groups + 1);
 
     RefScratch sc;
     heap_buf_init(&sc.visited);
@@ -982,9 +988,9 @@ static void run_case(uint64_t seed, uint32_t case_idx) {
         build_fragmented(&fx, bytes, n, &rng);
         bool ok = true;
         for (uint32_t k = 0; k < 3; k += 1) {
-            check_forward(&re, p, &sc, t, fx.text, &rng, &ok);
-            check_backward(&re, p, &sc, t, fx.text, &rng, &ok);
-            check_iteration(&re, p, &sc, t, fx.text, &rng, &ok);
+            check_forward(re, p, &sc, t, fx.text, &rng, &ok);
+            check_backward(re, p, &sc, t, fx.text, &rng, &ok);
+            check_iteration(re, p, &sc, t, fx.text, &rng, &ok);
         }
         if (!ok) {
             dump_case(&g->frags[0], t);
@@ -995,7 +1001,7 @@ static void run_case(uint64_t seed, uint32_t case_idx) {
     }
     heap_buf_destroy(&sc.visited);
     heap_buf_destroy(&sc.stack);
-    regex_destroy(&re);
+    regex_destroy(re);
     heap_buf_destroy(&prog_mem);
     heap_buf_destroy(&gen_mem);
 }

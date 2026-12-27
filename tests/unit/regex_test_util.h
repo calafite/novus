@@ -7,16 +7,16 @@
 
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
-#include "core/mem.h"
+#include "buffer/text_source.h"
+#include "core/allocator.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "regex/regex.h"
 
 #include <stdint.h>
 
 typedef struct {
     Buffer* buf;
-    RegexText text;
+    TextSource text;
 } RegexFixture;
 
 static inline void regex_fixture_init(RegexFixture* fx, ByteSlice text, uint64_t chunk) {
@@ -44,7 +44,7 @@ static inline void regex_fixture_init(RegexFixture* fx, ByteSlice text, uint64_t
         }
     }
     TEST_ASSERT(buffer_total_bytes(fx->buf) == text.len);
-    fx->text = (RegexText){ .tree = buffer_pieces(fx->buf), .root = buffer_active_root(fx->buf) };
+    fx->text = buffer_text_source(fx->buf);
 }
 
 static inline void regex_fixture_destroy(RegexFixture* fx) {
@@ -52,12 +52,17 @@ static inline void regex_fixture_destroy(RegexFixture* fx) {
 }
 
 static inline uint64_t regex_fixture_chunk_count(const RegexFixture* fx) {
-    PieceCursor cur;
-    piece_cursor_seek(&cur, fx->text.tree, fx->text.root, 0);
-    ByteSlice chunk = slice_empty();
-    uint64_t n = 0;
-    while (piece_cursor_next_chunk(&cur, &chunk)) {
-        n += 1;
+    uint64_t total = text_source_total_bytes(fx->text);
+    uint64_t offset = 0;
+    uint64_t count = 0;
+    while (offset < total) {
+        ByteOffset chunk_start = byte_offset(0);
+        ByteSlice chunk = text_source_chunk_at(fx->text, byte_offset(offset), &chunk_start);
+        if (chunk.len == 0) {
+            break;
+        }
+        offset = chunk_start.raw + chunk.len;
+        count += 1;
     }
-    return n;
+    return count;
 }
