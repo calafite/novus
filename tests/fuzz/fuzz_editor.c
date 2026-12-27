@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-20
+ * modified: 2026-12-27
+ */
 #include "../unit/editor_test_util.h"
 #include "../unit/selection_test_util.h"
 #include "../unit/test_harness.h"
@@ -28,22 +33,161 @@ constexpr uint32_t FILTER_POLL_CAP = 3U * FILTER_JOBS_MAX;
 constexpr uint32_t FILTER_FUZZ_JOBS = 4;
 
 static const char* const TEXT_TOKENS[] = {
-    "a", "b", "foo", "bar_baz", " ", "  ", "\t", "\n", "\n", "\r\n", "\xC3\xA9", "\xE6\x97\xA5",
-    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9", "\xFF", "\xC3\x28", "(", ")", "[", "]", "{",
-    "}", "<", ">", "\"", "'", "`", ".", ",", "e\xCC\x81", "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8",
+    "a",
+    "b",
+    "foo",
+    "bar_baz",
+    " ",
+    "  ",
+    "\t",
+    "\n",
+    "\n",
+    "\r\n",
+    "\xC3\xA9",
+    "\xE6\x97\xA5",
+    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9",
+    "\xFF",
+    "\xC3\x28",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "<",
+    ">",
+    "\"",
+    "'",
+    "`",
+    ".",
+    ",",
+    "e\xCC\x81",
+    "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8",
 };
 constexpr uint64_t TEXT_TOKEN_COUNT = sizeof(TEXT_TOKENS) / sizeof(TEXT_TOKENS[0]);
 
 static const char* const KEY_TOKENS[] = {
-    "h", "j", "k", "l", "h", "j", "k", "l", "w", "b", "e", "W", "B", "E", "f", "t", "F", "T", "x",
-    "x", "%", ";", ",", "C", "<A-C>", "<A-;>", "d", "d", "c", "y", "p", "P", "u", "U", "r", ">",
-    "<lt>", "v", "g", "m", "i", "a", "I", "A", "o", "O", "\"", "+", "<Esc>", "<Esc>", "<CR>",
-    "<Tab>", "<BS>", "<Del>", "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>", "<PgUp>",
-    "<PgDn>", "<F2>", "/", "?", "/", "n", "N", "n", "*", "<C-c>", "/a<CR>", "/b+<CR>", "?e<CR>",
-    "s", "S", "K", "<A-K>", "s\\w+<CR>", "S,<CR>", "Ka<CR>", "<A-K>b<CR>", "s<CR>",
-    ":s/a/[$0]/g<CR>", ":s/(b)(.)?/$2$1<CR>", "/.<CR>", "/x*<CR>", "/(<CR>", "/\\xFF<CR>", "/^<CR>", "/$<CR>", "|cat<CR>", "+", "1", "2", "3", "0",
-    "9", "a", "b", "c", "e", "g", "s", "w", "z", "(", ")",
-    "[", "]", "{", "}", "\"", "'", "`", " ", ".", "\xC3\xA9", "\xE6\x97\xA5", "\xCC\x81", "<C-s>",
+    "h",
+    "j",
+    "k",
+    "l",
+    "h",
+    "j",
+    "k",
+    "l",
+    "w",
+    "b",
+    "e",
+    "W",
+    "B",
+    "E",
+    "f",
+    "t",
+    "F",
+    "T",
+    "x",
+    "x",
+    "%",
+    ";",
+    ",",
+    "C",
+    "<A-C>",
+    "<A-;>",
+    "d",
+    "d",
+    "c",
+    "y",
+    "p",
+    "P",
+    "u",
+    "U",
+    "r",
+    ">",
+    "<lt>",
+    "v",
+    "g",
+    "m",
+    "i",
+    "a",
+    "I",
+    "A",
+    "o",
+    "O",
+    "\"",
+    "+",
+    "<Esc>",
+    "<Esc>",
+    "<CR>",
+    "<Tab>",
+    "<BS>",
+    "<Del>",
+    "<Left>",
+    "<Right>",
+    "<Up>",
+    "<Down>",
+    "<Home>",
+    "<End>",
+    "<PgUp>",
+    "<PgDn>",
+    "<F2>",
+    "/",
+    "?",
+    "/",
+    "n",
+    "N",
+    "n",
+    "*",
+    "<C-c>",
+    "/a<CR>",
+    "/b+<CR>",
+    "?e<CR>",
+    "s",
+    "S",
+    "K",
+    "<A-K>",
+    "s\\w+<CR>",
+    "S,<CR>",
+    "Ka<CR>",
+    "<A-K>b<CR>",
+    "s<CR>",
+    ":s/a/[$0]/g<CR>",
+    ":s/(b)(.)?/$2$1<CR>",
+    "/.<CR>",
+    "/x*<CR>",
+    "/(<CR>",
+    "/\\xFF<CR>",
+    "/^<CR>",
+    "/$<CR>",
+    "|cat<CR>",
+    "+",
+    "1",
+    "2",
+    "3",
+    "0",
+    "9",
+    "a",
+    "b",
+    "c",
+    "e",
+    "g",
+    "s",
+    "w",
+    "z",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "\"",
+    "'",
+    "`",
+    " ",
+    ".",
+    "\xC3\xA9",
+    "\xE6\x97\xA5",
+    "\xCC\x81",
+    "<C-s>",
 };
 constexpr uint64_t KEY_TOKEN_COUNT = sizeof(KEY_TOKENS) / sizeof(KEY_TOKENS[0]);
 
@@ -78,8 +222,8 @@ static bool text_equals(const Buffer* buf, const HeapBuf* want) {
     HeapBuf got = { 0 };
     heap_buf_init(&got);
     read_all(buf, &got);
-    bool same = got.len == want->len
-        && (got.len == 0 || memcmp(got.data, want->data, got.len) == 0);
+    bool same =
+        got.len == want->len && (got.len == 0 || memcmp(got.data, want->data, got.len) == 0);
     heap_buf_destroy(&got);
     return same;
 }
@@ -128,8 +272,8 @@ static void snapshot_take(Snapshot* snap, const Fx* fx) {
     snap->armed = false;
     const Workspace* ws = &fx->ws;
     if (ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND || ws->pending != PENDING_NONE
-        || editor_has_jobs(ws)
-        || ws->count != 0 || ws->reg_char != 0 || ws_focused_buffer_const(ws)->group_open) {
+        || editor_has_jobs(ws) || ws->count != 0 || ws->reg_char != 0
+        || ws_focused_buffer_const(ws)->group_open) {
         return;
     }
     read_all(fx_buf_c(fx), &snap->text);
@@ -201,9 +345,9 @@ static void open_fixture(Fx* fx, const HeapBuf* text, const HeapBuf* path, uint1
     TEST_ASSERT(fwrite(text->data, 1, (size_t)text->len - 1U, f) == (size_t)text->len - 1U);
     TEST_ASSERT(fclose(f) == 0);
     *fx = (Fx){ .now = FX_SECOND_NS };
-    TEST_ASSERT(arena_init(&fx->frame, 1U << 16) == STATUS_OK);
+    TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
     ByteSlice path_s = slice_from_parts(path->data, path->len - 1U);
-    TEST_ASSERT(ws_open(&fx->ws, &fx->frame, path_s, 6, cols) == STATUS_OK);
+    TEST_ASSERT(ws_open(&fx->ws, fx->frame, path_s, 6, cols) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx->grid, 6, cols) == STATUS_OK);
 }
 
@@ -264,8 +408,9 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     }
     keys(&fx, "<C-c>");
     TEST_ASSERT(!editor_has_jobs(&fx.ws));
-    TEST_ASSERT(fx.ws.mode != MODE_INSERT && fx.ws.mode != MODE_COMMAND
-                && !fx_slot(&fx)->group_open);
+    TEST_ASSERT(
+        fx.ws.mode != MODE_INSERT && fx.ws.mode != MODE_COMMAND && !fx_slot(&fx)->group_open
+    );
     for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(&fx_buf(&fx)->undo); i += 1U) {
         keys(&fx, "u");
         check_editor(&fx);
@@ -286,22 +431,22 @@ static ExecStatus make_path(HeapBuf* path, const HeapBuf* dir) {
 }
 
 int main(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf path = { 0 };
     heap_buf_init(&dir);
     heap_buf_init(&path);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     TEST_ASSERT(make_path(&path, &dir) == STATUS_OK);
     for (uint32_t seed = 1; seed <= FUZZ_SEEDS; seed += 1) {
         run_seed(seed, &path);
     }
-    (void)fs_unlink(&scratch, slice_from_parts(path.data, path.len - 1U));
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    (void)fs_unlink(scratch, slice_from_parts(path.data, path.len - 1U));
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&path);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
     fprintf(stdout, "Ran %u seeds x %u keys successfully.\n", FUZZ_SEEDS, FUZZ_KEYS_PER_SEED);
     return 0;
 }

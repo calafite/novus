@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-04
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -248,15 +253,18 @@ static void test_name_order_and_plainness(void) {
     TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr(".")));
     TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("..")));
     TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("a/b")));
-    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("a\x01" "b")));
+    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr(
+        "a\x01"
+        "b"
+    )));
     TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("a\x1b[0m")));
     TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("bad\xFF")));
     TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("c1\xC2\x85")));
 }
 
 static void test_fs_wrappers(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     TmpDir t;
     tmp_make(&t);
     char dir[400];
@@ -270,27 +278,27 @@ static void test_fs_wrappers(void) {
     ByteSlice moved_s = slice_from_cstr(moved);
     FsKind kind = FS_KIND_FILE;
 
-    TEST_ASSERT(fs_path_kind(&scratch, dir_s, &kind) == STATUS_OK && kind == FS_KIND_NONE);
-    TEST_ASSERT(fs_mkdir(&scratch, dir_s, 0755) == STATUS_OK);
-    TEST_ASSERT(fs_mkdir(&scratch, dir_s, 0755) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(fs_path_kind(&scratch, dir_s, &kind) == STATUS_OK && kind == FS_KIND_DIR);
+    TEST_ASSERT(fs_path_kind(scratch, dir_s, &kind) == STATUS_OK && kind == FS_KIND_NONE);
+    TEST_ASSERT(fs_mkdir(scratch, dir_s, 0755) == STATUS_OK);
+    TEST_ASSERT(fs_mkdir(scratch, dir_s, 0755) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(fs_path_kind(scratch, dir_s, &kind) == STATUS_OK && kind == FS_KIND_DIR);
     char orphan[400];
     tmp_path(&t, "nope/child", orphan, sizeof(orphan));
-    TEST_ASSERT(fs_mkdir(&scratch, slice_from_cstr(orphan), 0755) == STATUS_ERR_NOT_FOUND);
-    TEST_ASSERT(fs_create_empty_file(&scratch, file_s, 0644) == STATUS_OK);
-    TEST_ASSERT(fs_create_empty_file(&scratch, file_s, 0644) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(fs_path_kind(&scratch, file_s, &kind) == STATUS_OK && kind == FS_KIND_FILE);
+    TEST_ASSERT(fs_mkdir(scratch, slice_from_cstr(orphan), 0755) == STATUS_ERR_NOT_FOUND);
+    TEST_ASSERT(fs_create_empty_file(scratch, file_s, 0644) == STATUS_OK);
+    TEST_ASSERT(fs_create_empty_file(scratch, file_s, 0644) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(fs_path_kind(scratch, file_s, &kind) == STATUS_OK && kind == FS_KIND_FILE);
 
-    TEST_ASSERT(fs_create_symlink(&scratch, slice_from_cstr("f"), moved_s) == STATUS_OK);
-    TEST_ASSERT(fs_path_kind(&scratch, moved_s, &kind) == STATUS_OK && kind == FS_KIND_SYMLINK);
-    TEST_ASSERT(fs_rename(&scratch, file_s, moved_s) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(fs_unlink(&scratch, moved_s) == STATUS_OK);
-    TEST_ASSERT(fs_rename(&scratch, file_s, moved_s) == STATUS_OK);
-    TEST_ASSERT(fs_path_kind(&scratch, file_s, &kind) == STATUS_OK && kind == FS_KIND_NONE);
-    TEST_ASSERT(fs_rename(&scratch, file_s, slice_from_cstr(orphan)) == STATUS_ERR_NOT_FOUND);
-    TEST_ASSERT(fs_rmdir(&scratch, dir_s) != STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, moved_s) == STATUS_OK);
-    TEST_ASSERT(fs_rmdir(&scratch, dir_s) == STATUS_OK);
+    TEST_ASSERT(fs_create_symlink(scratch, slice_from_cstr("f"), moved_s) == STATUS_OK);
+    TEST_ASSERT(fs_path_kind(scratch, moved_s, &kind) == STATUS_OK && kind == FS_KIND_SYMLINK);
+    TEST_ASSERT(fs_rename(scratch, file_s, moved_s) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(fs_unlink(scratch, moved_s) == STATUS_OK);
+    TEST_ASSERT(fs_rename(scratch, file_s, moved_s) == STATUS_OK);
+    TEST_ASSERT(fs_path_kind(scratch, file_s, &kind) == STATUS_OK && kind == FS_KIND_NONE);
+    TEST_ASSERT(fs_rename(scratch, file_s, slice_from_cstr(orphan)) == STATUS_ERR_NOT_FOUND);
+    TEST_ASSERT(fs_rmdir(scratch, dir_s) != STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, moved_s) == STATUS_OK);
+    TEST_ASSERT(fs_rmdir(scratch, dir_s) == STATUS_OK);
 
     HeapBuf cwd = { 0 };
     heap_buf_init(&cwd);
@@ -298,7 +306,7 @@ static void test_fs_wrappers(void) {
     TEST_ASSERT(cwd.len > 0 && cwd.data[0] == '/');
     heap_buf_destroy(&cwd);
     tmp_remove(&t);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void list_all(const FileTree* tree, Arena* scratch, char* out, uint64_t cap) {
@@ -329,8 +337,8 @@ static uint32_t index_of(const FileTree* tree, Arena* scratch, const char* rel_p
 }
 
 static void test_listing_order_hidden_and_ignore(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     TmpDir t;
     tmp_make(&t);
     make_project(&t);
@@ -338,87 +346,87 @@ static void test_listing_order_hidden_and_ignore(void) {
     ftree_init(&tree);
     char text[LIST_CAP];
 
-    TEST_ASSERT(ftree_set_root(&tree, &scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
-    list_all(&tree, &scratch, text, sizeof(text));
+    TEST_ASSERT(ftree_set_root(&tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
+    list_all(&tree, scratch, text, sizeof(text));
     TEST_ASSERT(strcmp(text, "alpha\nBeta.md\nfile2.txt\nfile10.txt\nkeep.log\nzeta.c\n") == 0);
     TEST_ASSERT(ftree_entry(&tree, 0)->is_dir && !ftree_entry(&tree, 0)->expanded);
     TEST_ASSERT(ftree_entry(&tree, 5)->is_last && !ftree_entry(&tree, 4)->is_last);
 
-    TEST_ASSERT(ftree_expand(&tree, &scratch, 0, false) == STATUS_OK);
-    list_all(&tree, &scratch, text, sizeof(text));
+    TEST_ASSERT(ftree_expand(&tree, scratch, 0, false) == STATUS_OK);
+    list_all(&tree, scratch, text, sizeof(text));
     TEST_ASSERT(strstr(text, "alpha\nalpha/deep\nalpha/inner.txt\nBeta.md\n") == text);
     TEST_ASSERT(strstr(text, "leaf.c") == nullptr);
     TEST_ASSERT(ftree_entry(&tree, 1)->depth == 1U && ftree_parent(&tree, 1) == 0U);
     TEST_ASSERT(ftree_subtree_end(&tree, 0) == 3U);
 
-    TEST_ASSERT(ftree_expand(&tree, &scratch, 1, false) == STATUS_OK);
-    TEST_ASSERT(index_of(&tree, &scratch, "alpha/deep/leaf.c") == 2U);
+    TEST_ASSERT(ftree_expand(&tree, scratch, 1, false) == STATUS_OK);
+    TEST_ASSERT(index_of(&tree, scratch, "alpha/deep/leaf.c") == 2U);
     tree.selected = 2U;
     ftree_collapse(&tree, 0);
     TEST_ASSERT(ftree_count(&tree) == 6U);
     TEST_ASSERT(tree.selected == 0U);
-    TEST_ASSERT(ftree_expand(&tree, &scratch, 0, false) == STATUS_OK);
-    TEST_ASSERT(index_of(&tree, &scratch, "alpha/deep/leaf.c") == FTREE_NONE);
+    TEST_ASSERT(ftree_expand(&tree, scratch, 0, false) == STATUS_OK);
+    TEST_ASSERT(index_of(&tree, scratch, "alpha/deep/leaf.c") == FTREE_NONE);
 
-    TEST_ASSERT(ftree_set_root(&tree, &scratch, slice_from_cstr(t.dir), true) == STATUS_OK);
-    list_all(&tree, &scratch, text, sizeof(text));
+    TEST_ASSERT(ftree_set_root(&tree, scratch, slice_from_cstr(t.dir), true) == STATUS_OK);
+    list_all(&tree, scratch, text, sizeof(text));
     TEST_ASSERT(
         strcmp(
-            text,
-            "alpha\nbuild\n.gitignore\n.hidden\nBeta.md\nfile2.txt\nfile10.txt\nkeep.log\n"
-            "noise.log\nzeta.c\n"
-        ) == 0
+            text, "alpha\nbuild\n.gitignore\n.hidden\nBeta.md\nfile2.txt\nfile10.txt\nkeep.log\n"
+                  "noise.log\nzeta.c\n"
+        )
+        == 0
     );
 
     tmp_write(&t, "alpha/.gitignore", "inner.txt\n/deep/leaf.c\n");
-    TEST_ASSERT(ftree_set_root(&tree, &scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
-    TEST_ASSERT(ftree_expand(&tree, &scratch, 0, false) == STATUS_OK);
-    list_all(&tree, &scratch, text, sizeof(text));
+    TEST_ASSERT(ftree_set_root(&tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
+    TEST_ASSERT(ftree_expand(&tree, scratch, 0, false) == STATUS_OK);
+    list_all(&tree, scratch, text, sizeof(text));
     TEST_ASSERT(strstr(text, "alpha\nalpha/deep\nBeta.md\n") == text);
-    TEST_ASSERT(ftree_expand(&tree, &scratch, 1, false) == STATUS_OK);
-    TEST_ASSERT(index_of(&tree, &scratch, "alpha/deep/leaf.c") == FTREE_NONE);
+    TEST_ASSERT(ftree_expand(&tree, scratch, 1, false) == STATUS_OK);
+    TEST_ASSERT(index_of(&tree, scratch, "alpha/deep/leaf.c") == FTREE_NONE);
 
     tmp_write(&t, "alpha/.gitignore", "!*.txt\n");
     tmp_write(&t, ".gitignore", "*.txt\n*.log\n");
-    TEST_ASSERT(ftree_set_root(&tree, &scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
-    TEST_ASSERT(index_of(&tree, &scratch, "file2.txt") == FTREE_NONE);
-    TEST_ASSERT(ftree_expand(&tree, &scratch, 0, false) == STATUS_OK);
-    TEST_ASSERT(index_of(&tree, &scratch, "alpha/inner.txt") != FTREE_NONE);
+    TEST_ASSERT(ftree_set_root(&tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
+    TEST_ASSERT(index_of(&tree, scratch, "file2.txt") == FTREE_NONE);
+    TEST_ASSERT(ftree_expand(&tree, scratch, 0, false) == STATUS_OK);
+    TEST_ASSERT(index_of(&tree, scratch, "alpha/inner.txt") != FTREE_NONE);
 
     ftree_destroy(&tree);
     tmp_remove(&t);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_refresh_and_reveal(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     TmpDir t;
     tmp_make(&t);
     make_project(&t);
     FileTree tree;
     ftree_init(&tree);
-    TEST_ASSERT(ftree_set_root(&tree, &scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
+    TEST_ASSERT(ftree_set_root(&tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
     char abs[400];
     tmp_path(&t, "alpha/deep/leaf.c", abs, sizeof(abs));
     uint32_t idx = FTREE_NONE;
-    TEST_ASSERT(ftree_reveal(&tree, &scratch, slice_from_cstr(abs), false, &idx) == STATUS_OK);
+    TEST_ASSERT(ftree_reveal(&tree, scratch, slice_from_cstr(abs), false, &idx) == STATUS_OK);
     ByteSlice rel = slice_empty();
-    TEST_ASSERT(ftree_rel_path(&tree, idx, &scratch, &rel) == STATUS_OK);
+    TEST_ASSERT(ftree_rel_path(&tree, idx, scratch, &rel) == STATUS_OK);
     TEST_ASSERT(slice_eq(rel, slice_from_cstr("alpha/deep/leaf.c")));
     TEST_ASSERT(ftree_entry(&tree, 0)->expanded && ftree_entry(&tree, 1)->expanded);
 
     tree.selected = idx;
     tmp_write(&t, "alpha/deep/aaa.c", "x\n");
     tmp_write(&t, "newtop.txt", "x\n");
-    TEST_ASSERT(ftree_refresh(&tree, &scratch, false) == STATUS_OK);
+    TEST_ASSERT(ftree_refresh(&tree, scratch, false) == STATUS_OK);
     char text[LIST_CAP];
-    list_all(&tree, &scratch, text, sizeof(text));
+    list_all(&tree, scratch, text, sizeof(text));
     TEST_ASSERT(strstr(text, "alpha/deep/aaa.c\nalpha/deep/leaf.c\n") != nullptr);
     TEST_ASSERT(strstr(text, "newtop.txt") != nullptr);
     TEST_ASSERT(ftree_entry(&tree, 0)->expanded && ftree_entry(&tree, 1)->expanded);
     ByteSlice sel = slice_empty();
-    TEST_ASSERT(ftree_rel_path(&tree, tree.selected, &scratch, &sel) == STATUS_OK);
+    TEST_ASSERT(ftree_rel_path(&tree, tree.selected, scratch, &sel) == STATUS_OK);
     TEST_ASSERT(slice_eq(sel, slice_from_cstr("alpha/deep/leaf.c")));
 
     char gone[400];
@@ -429,32 +437,32 @@ static void test_refresh_and_reveal(void) {
     tmp_path(&t, "alpha/deep/aaa.c", f1, sizeof(f1));
     tmp_path(&t, "alpha/deep/leaf.c", f2, sizeof(f2));
     TEST_ASSERT(unlink(f1) == 0 && unlink(f2) == 0 && rmdir(gone) == 0);
-    TEST_ASSERT(ftree_refresh(&tree, &scratch, false) == STATUS_OK);
-    TEST_ASSERT(index_of(&tree, &scratch, "alpha/deep") == FTREE_NONE);
+    TEST_ASSERT(ftree_refresh(&tree, scratch, false) == STATUS_OK);
+    TEST_ASSERT(index_of(&tree, scratch, "alpha/deep") == FTREE_NONE);
     TEST_ASSERT(tree.selected < ftree_count(&tree));
 
     char ignored[400];
     tmp_path(&t, "build/out.o", ignored, sizeof(ignored));
     TEST_ASSERT(
-        ftree_reveal(&tree, &scratch, slice_from_cstr(ignored), false, &idx) == STATUS_ERR_NOT_FOUND
+        ftree_reveal(&tree, scratch, slice_from_cstr(ignored), false, &idx) == STATUS_ERR_NOT_FOUND
     );
-    TEST_ASSERT(ftree_refresh(&tree, &scratch, true) == STATUS_OK);
-    TEST_ASSERT(ftree_reveal(&tree, &scratch, slice_from_cstr(ignored), true, &idx) == STATUS_OK);
+    TEST_ASSERT(ftree_refresh(&tree, scratch, true) == STATUS_OK);
+    TEST_ASSERT(ftree_reveal(&tree, scratch, slice_from_cstr(ignored), true, &idx) == STATUS_OK);
     TEST_ASSERT(
-        ftree_reveal(&tree, &scratch, slice_from_cstr("/etc/passwd"), true, &idx)
+        ftree_reveal(&tree, scratch, slice_from_cstr("/etc/passwd"), true, &idx)
         == STATUS_ERR_NOT_FOUND
     );
     TEST_ASSERT(
-        ftree_reveal(&tree, &scratch, slice_from_cstr(t.dir), true, &idx) == STATUS_ERR_NOT_FOUND
+        ftree_reveal(&tree, scratch, slice_from_cstr(t.dir), true, &idx) == STATUS_ERR_NOT_FOUND
     );
     ftree_destroy(&tree);
     tmp_remove(&t);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_odd_names_and_depth_cap(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     TmpDir t;
     tmp_make(&t);
     tmp_write(&t, "ctl\x01name", "x");
@@ -462,7 +470,7 @@ static void test_odd_names_and_depth_cap(void) {
     tmp_write(&t, "esc\x1b[31mred", "x");
     FileTree tree;
     ftree_init(&tree);
-    TEST_ASSERT(ftree_set_root(&tree, &scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
+    TEST_ASSERT(ftree_set_root(&tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
     TEST_ASSERT(ftree_count(&tree) == 3U);
     for (uint32_t i = 0; i < 3U; i += 1U) {
         TEST_ASSERT(!ftree_name_is_plain(ftree_name(&tree, ftree_entry(&tree, i))));
@@ -478,11 +486,11 @@ static void test_odd_names_and_depth_cap(void) {
         TEST_ASSERT(mkdir(path, 0755) == 0);
     }
     ftree_init(&tree);
-    TEST_ASSERT(ftree_set_root(&tree, &scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
+    TEST_ASSERT(ftree_set_root(&tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
     uint32_t levels = 1;
     ExecStatus st = STATUS_OK;
     while (levels < FTREE_MAX_DEPTH + 6U) {
-        st = ftree_expand(&tree, &scratch, ftree_count(&tree) - 1U, false);
+        st = ftree_expand(&tree, scratch, ftree_count(&tree) - 1U, false);
         if (st != STATUS_OK) {
             break;
         }
@@ -491,10 +499,10 @@ static void test_odd_names_and_depth_cap(void) {
     TEST_ASSERT(st == STATUS_ERR_OVERFLOW);
     TEST_ASSERT(levels <= FTREE_MAX_DEPTH);
     ByteSlice deepest = slice_empty();
-    TEST_ASSERT(ftree_path(&tree, ftree_count(&tree) - 1U, &scratch, &deepest) == STATUS_OK);
+    TEST_ASSERT(ftree_path(&tree, ftree_count(&tree) - 1U, scratch, &deepest) == STATUS_OK);
     ftree_destroy(&tree);
     tmp_remove(&t);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 typedef struct {
@@ -503,13 +511,13 @@ typedef struct {
 } TreeFx;
 
 static void ex(Fx* fx, const char* line) {
-    arena_reset(&fx->frame);
-    TEST_ASSERT(ex_exec_line(&fx->ws, &fx->frame, slice_from_cstr(line)) == STATUS_OK);
+    arena_reset(fx->frame);
+    TEST_ASSERT(ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
 }
 
 static ExecStatus ex_status(Fx* fx, const char* line) {
-    arena_reset(&fx->frame);
-    return ex_exec_line(&fx->ws, &fx->frame, slice_from_cstr(line));
+    arena_reset(fx->frame);
+    return ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line));
 }
 
 static void cmdline(Fx* fx, const char* line) {
@@ -559,14 +567,14 @@ static uint32_t selected(const TreeFx* tf) {
 
 static bool selected_is(TreeFx* tf, const char* rel) {
     ByteSlice got = slice_empty();
-    arena_reset(&tf->fx.frame);
-    TEST_ASSERT(ftree_rel_path(model(tf), selected(tf), &tf->fx.frame, &got) == STATUS_OK);
+    arena_reset(tf->fx.frame);
+    TEST_ASSERT(ftree_rel_path(model(tf), selected(tf), tf->fx.frame, &got) == STATUS_OK);
     return slice_eq(got, slice_from_cstr(rel));
 }
 
 static void select_rel(TreeFx* tf, const char* rel) {
-    arena_reset(&tf->fx.frame);
-    uint32_t idx = index_of(model(tf), &tf->fx.frame, rel);
+    arena_reset(tf->fx.frame);
+    uint32_t idx = index_of(model(tf), tf->fx.frame, rel);
     TEST_ASSERT(idx != FTREE_NONE);
     tf->fx.ws.tree.model.selected = idx;
 }
@@ -727,7 +735,7 @@ static void test_open_file_into_last_view(void) {
     TEST_ASSERT(focused_path_is(&tf, "file2.txt"));
     keys(fx, " e");
     keys(fx, "R");
-    TEST_ASSERT(index_of(model(&tf), &fx->frame, "file2.txt") == FTREE_NONE);
+    TEST_ASSERT(index_of(model(&tf), fx->frame, "file2.txt") == FTREE_NONE);
     tree_fx_destroy(&tf);
 }
 
@@ -1032,7 +1040,7 @@ static void test_delete(void) {
     keys(fx, "dy");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "file10.txt"));
     TEST_ASSERT(message_has(fx, "deleted file10.txt") && !fx->ws.message_is_error);
-    TEST_ASSERT(index_of(model(&tf), &fx->frame, "file10.txt") == FTREE_NONE);
+    TEST_ASSERT(index_of(model(&tf), fx->frame, "file10.txt") == FTREE_NONE);
 
     char outside[400];
     char link[400];
@@ -1115,8 +1123,10 @@ static void test_reveal_on_focus(void) {
     cmdline(fx, "set tree_follow");
     cmdline(fx, "bnext");
     cmdline(fx, "bnext");
-    TEST_ASSERT(selected_is(&tf, "alpha/deep/leaf.c") || selected_is(&tf, "zeta.c")
-                || selected_is(&tf, "Beta.md"));
+    TEST_ASSERT(
+        selected_is(&tf, "alpha/deep/leaf.c") || selected_is(&tf, "zeta.c")
+        || selected_is(&tf, "Beta.md")
+    );
 
     ex(fx, "split");
     test_fmt(cmd, sizeof(cmd), "e %s/file2.txt", tf.tmp.dir);
@@ -1467,14 +1477,14 @@ static void test_commands_and_options(void) {
     tmp_write(&tmp, ".dot.txt", "x");
     ex(&fx, "tree-refresh");
     TEST_ASSERT(message_has(&fx, "refreshed"));
-    TEST_ASSERT(index_of(&fx.ws.tree.model, &fx.frame, ".dot.txt") == FTREE_NONE);
+    TEST_ASSERT(index_of(&fx.ws.tree.model, fx.frame, ".dot.txt") == FTREE_NONE);
     cmdline(&fx, "set tree_hidden");
     TEST_ASSERT(fx.ws.options.ui.tree_hidden);
-    TEST_ASSERT(index_of(&fx.ws.tree.model, &fx.frame, ".dot.txt") != FTREE_NONE);
-    TEST_ASSERT(index_of(&fx.ws.tree.model, &fx.frame, "noise.log") != FTREE_NONE);
-    TEST_ASSERT(index_of(&fx.ws.tree.model, &fx.frame, ".git") == FTREE_NONE);
+    TEST_ASSERT(index_of(&fx.ws.tree.model, fx.frame, ".dot.txt") != FTREE_NONE);
+    TEST_ASSERT(index_of(&fx.ws.tree.model, fx.frame, "noise.log") != FTREE_NONE);
+    TEST_ASSERT(index_of(&fx.ws.tree.model, fx.frame, ".git") == FTREE_NONE);
     cmdline(&fx, "set notree_hidden");
-    TEST_ASSERT(index_of(&fx.ws.tree.model, &fx.frame, ".dot.txt") == FTREE_NONE);
+    TEST_ASSERT(index_of(&fx.ws.tree.model, fx.frame, ".dot.txt") == FTREE_NONE);
     cmdline(&fx, "set tree_hidden true");
     TEST_ASSERT(fx.ws.options.ui.tree_hidden);
     cmdline(&fx, "set tree_hidden false");
@@ -1498,9 +1508,9 @@ static void test_commands_and_options(void) {
 
 static void test_palette_slots_in_every_preset(void) {
     static const char* const SLOTS[] = {
-        "tree_bg",   "tree_fg",         "tree_dir_fg",  "tree_file_fg",  "tree_selected_bg",
-        "tree_selected_fg", "tree_open_fg", "tree_current_fg", "tree_modified_fg",
-        "tree_error_fg", "tree_warning_fg", "tree_guide_fg",
+        "tree_bg",          "tree_fg",          "tree_dir_fg",     "tree_file_fg",
+        "tree_selected_bg", "tree_selected_fg", "tree_open_fg",    "tree_current_fg",
+        "tree_modified_fg", "tree_error_fg",    "tree_warning_fg", "tree_guide_fg",
     };
     uint32_t found = 0;
     for (uint32_t i = 0; i < theme_slot_count(); i += 1U) {

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "lsp/feature.h"
@@ -353,16 +353,14 @@ void lfeat_on_navigate(
     HeapBuf targets = { 0 };
     heap_buf_init(&uris);
     heap_buf_init(&targets);
-    bool arena_ready = false;
     uint64_t count = 0;
-    Arena arena = { 0 };
+    Arena* arena = nullptr;
     NavText nt = { 0 };
-    nav_text_init(&nt, ws, srv_idx, &arena);
-    ExecStatus st = arena_init(&arena, NAV_ARENA_BYTES);
+    ExecStatus st = arena_create(NAV_ARENA_BYTES, &arena);
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    arena_ready = true;
+    nav_text_init(&nt, ws, srv_idx, arena);
     st = collect_targets(result, &uris, &targets);
     if (st != STATUS_OK) {
         goto cleanup;
@@ -378,7 +376,7 @@ void lfeat_on_navigate(
         if (st == STATUS_OK) {
             bool did_jump = false;
             st = jump_single(
-                ws, srv_idx, &arena, &nt, slice_from_parts(path.data, path.len), t->pos, true,
+                ws, srv_idx, arena, &nt, slice_from_parts(path.data, path.len), t->pos, true,
                 &did_jump
             );
             (void)did_jump;
@@ -388,7 +386,7 @@ void lfeat_on_navigate(
         }
         heap_buf_destroy(&path);
     } else {
-        st = list_targets(ws, srv_idx, &arena, &nt, &uris, &targets);
+        st = list_targets(ws, srv_idx, arena, &nt, &uris, &targets);
     }
 
 cleanup:
@@ -396,9 +394,7 @@ cleanup:
         ws_set_message(ws, "out of memory");
     }
     nav_text_destroy(&nt);
-    if (arena_ready) {
-        arena_destroy(&arena);
-    }
+    arena_destroy(arena);
     heap_buf_destroy(&targets);
     heap_buf_destroy(&uris);
 }
@@ -461,13 +457,13 @@ static const char* nav_what(LfeatNav nav) {
     if (count == 0) {
         return STATUS_OK;
     }
-    Arena arena = { 0 };
-    ExecStatus st = arena_init(&arena, NAV_ARENA_BYTES);
+    Arena* arena = nullptr;
+    ExecStatus st = arena_create(NAV_ARENA_BYTES, &arena);
     if (st != STATUS_OK) {
         return st;
     }
     NavText nt = { 0 };
-    nav_text_init(&nt, ws, ctx->srv_idx, &arena);
+    nav_text_init(&nt, ws, ctx->srv_idx, arena);
     HeapBuf path = { 0 };
     heap_buf_init(&path);
     for (uint64_t i = 0; st == STATUS_OK && i < count; i += 1U) {
@@ -503,7 +499,7 @@ static const char* nav_what(LfeatNav nav) {
             continue;
         }
         bool did_jump = false;
-        st = jump_single(ws, ctx->srv_idx, &arena, &nt, local_path, requested, false, &did_jump);
+        st = jump_single(ws, ctx->srv_idx, arena, &nt, local_path, requested, false, &did_jump);
         if (st != STATUS_OK) {
             break;
         }
@@ -515,7 +511,7 @@ static const char* nav_what(LfeatNav nav) {
     }
     heap_buf_destroy(&path);
     nav_text_destroy(&nt);
-    arena_destroy(&arena);
+    arena_destroy(arena);
     return st;
 }
 

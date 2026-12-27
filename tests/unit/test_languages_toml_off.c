@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-27
+ */
 #include "config/config.h"
 #include "config/langconf.h"
 #include "config/toml_doc.h"
@@ -29,12 +34,12 @@ static void test_languages_file_reports_missing_support(void) {
     snprintf(rc, sizeof(rc), "%s/rc", dir);
     write_file(toml, "[[language]]\nname = \"zlang\"\n");
     write_file(rc, "set tabstop 6\n");
-    Arena frame = {0};
-    TEST_ASSERT(arena_init(&frame, 1U << 16) == STATUS_OK);
-    Workspace ws = {0};
-    TEST_ASSERT(ws_open(&ws, &frame, slice_empty(), 8, 40) == STATUS_OK);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace ws = { 0 };
+    TEST_ASSERT(ws_open(&ws, frame, slice_empty(), 8, 40) == STATUS_OK);
     TEST_ASSERT(
-        config_load(&ws, &frame, slice_from_cstr(toml), slice_from_cstr(rc), false, false)
+        config_load(&ws, frame, slice_from_cstr(toml), slice_from_cstr(rc), false, false)
         == STATUS_OK
     );
     TEST_ASSERT(ws.langconf.error_count == 1);
@@ -48,7 +53,7 @@ static void test_languages_file_reports_missing_support(void) {
     }
     TEST_ASSERT(found);
     ws_destroy(&ws);
-    arena_destroy(&frame);
+    arena_destroy(frame);
     TEST_ASSERT(unlink(toml) == 0 && unlink(rc) == 0 && rmdir(dir) == 0);
 }
 

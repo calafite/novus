@@ -181,8 +181,8 @@ static bool doc_matches(T* t) {
 }
 
 static ExecStatus ex(T* t, const char* line) {
-    arena_reset(&t->fx.frame);
-    return ex_exec_line(&t->fx.ws, &t->fx.frame, slice_from_cstr(line));
+    arena_reset(t->fx.frame);
+    return ex_exec_line(&t->fx.ws, t->fx.frame, slice_from_cstr(line));
 }
 
 static void exf(T* t, const char* fmt, const char* a, const char* b) {
@@ -202,16 +202,16 @@ static void t_init_with(T* t, const char* flags, bool configure) {
     *t = (T){ 0 };
     char tmpl[] = "/tmp/novus_lsp_XXXXXX";
     TEST_ASSERT(mkdtemp(tmpl) != nullptr);
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
     HeapBuf real = { 0 };
     heap_buf_init(&real);
-    TEST_ASSERT(fs_resolve_target_path(&scratch, slice_from_cstr(tmpl), &real) == STATUS_OK);
+    TEST_ASSERT(fs_resolve_target_path(scratch, slice_from_cstr(tmpl), &real) == STATUS_OK);
     TEST_ASSERT(real.len < sizeof(t->dir));
     memcpy(t->dir, real.data, real.len);
     t->dir[real.len] = 0;
     heap_buf_destroy(&real);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
     test_fmt(t->log, sizeof(t->log), "%s/log", t->dir);
     test_fmt(t->doc, sizeof(t->doc), "%s/doc", t->dir);
     test_fmt(t->ctl, sizeof(t->ctl), "%s/ctl", t->dir);
@@ -450,24 +450,24 @@ static void test_root_detection(void) {
     uint32_t cfg_idx = lsp_config_find(&t.fx.ws.lsp, slice_from_cstr("fake"));
     TEST_ASSERT(cfg_idx != LSP_CONFIG_NONE);
     const LspConfig* cfg = &t.fx.ws.lsp.configs[cfg_idx];
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
     HeapBuf root = { 0 };
     heap_buf_init(&root);
     test_fmt(path, sizeof(path), "%s/proj/src/a.fk", t.dir);
-    TEST_ASSERT(lsp_find_root(&scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
+    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
     test_fmt(cmd, sizeof(cmd), "%s/proj", t.dir);
     TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
     test_fmt(path, sizeof(path), "%s/g/x/b.fk", t.dir);
-    TEST_ASSERT(lsp_find_root(&scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
+    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
     test_fmt(cmd, sizeof(cmd), "%s/g", t.dir);
     TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
     test_fmt(path, sizeof(path), "%s/n/c.fk", t.dir);
-    TEST_ASSERT(lsp_find_root(&scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
+    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
     test_fmt(cmd, sizeof(cmd), "%s/n", t.dir);
     TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
     heap_buf_destroy(&root);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 
     char line[1500];
     test_fmt(line, sizeof(line), "lsp fake %s", g_fake_path);
@@ -927,16 +927,16 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: test_lsp <fake_lsp>\n");
         return 2;
     }
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
     HeapBuf real = { 0 };
     heap_buf_init(&real);
-    TEST_ASSERT(fs_resolve_target_path(&scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
+    TEST_ASSERT(fs_resolve_target_path(scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
     TEST_ASSERT(real.len < sizeof(g_fake_path));
     memcpy(g_fake_path, real.data, real.len);
     g_fake_path[real.len] = 0;
     heap_buf_destroy(&real);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
     test_run_all(CASES, (uint32_t)(sizeof(CASES) / sizeof(CASES[0])));
     return 0;
 }

@@ -36,8 +36,8 @@ typedef struct {
 } GrammarCase;
 
 static ExecStatus run_line(Fx* fx, const char* line) {
-    arena_reset(&fx->frame);
-    return ex_exec_line(&fx->ws, &fx->frame, slice_from_cstr(line));
+    arena_reset(fx->frame);
+    return ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line));
 }
 
 static ExecStatus run_linef(Fx* fx, const char* fmt, const char* a, const char* b) {
@@ -356,7 +356,7 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
     TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
 
     BufferId before = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(path_c), &before) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_c), &before) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, before)->syntax.kind == LEXER_C);
 
     TEST_ASSERT(
@@ -375,9 +375,9 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
 
     BufferId sh = BUFFER_NULL;
     BufferId named = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(path_sh), &sh) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_sh), &sh) == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, sh)->gparse));
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(path_named), &named) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_named), &named) == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, named)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
@@ -426,7 +426,7 @@ static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
     TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
 
     BufferId id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
 
@@ -677,7 +677,7 @@ static void test_reload_resets_tree(const GrammarArgs* args) {
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
     BufferId id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
     BufferSlot* slot = ws_buffer(&fx.ws, id);
     TEST_ASSERT(gparse_active(&slot->gparse));
     while (editor_has_syntax_work(&fx.ws)) {
@@ -685,7 +685,7 @@ static void test_reload_resets_tree(const GrammarArgs* args) {
     }
     TEST_ASSERT(slot->gparse.tree != nullptr);
     write_text(path, "[1, 2, 3, 4]\n");
-    TEST_ASSERT(ws_reload_buffer(&fx.ws, id, &fx.frame, true) == STATUS_OK);
+    TEST_ASSERT(ws_reload_buffer(&fx.ws, id, fx.frame, true) == STATUS_OK);
     slot = ws_buffer(&fx.ws, id);
     TEST_ASSERT(slot->gparse.tree == nullptr && gparse_has_work(&slot->gparse));
     while (editor_has_syntax_work(&fx.ws)) {

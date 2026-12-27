@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-23
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "buffer/buffer.h"
@@ -30,7 +35,7 @@ typedef struct {
     GrammarId lang;
     GrammarParse parse;
     HeapBuf steps;
-    Arena scratch;
+    Arena* scratch;
 } GFx;
 
 static inline void gfx_read_file(const char* path, HeapBuf* out) {
@@ -72,7 +77,7 @@ static inline void gfx_load_language(
 
 static inline void gfx_init(GFx* fx, const GrammarArgs* args, const char* text) {
     *fx = (GFx){ 0 };
-    TEST_ASSERT(arena_init(&fx->scratch, 1U << 16) == STATUS_OK);
+    TEST_ASSERT(arena_create(1U << 16, &fx->scratch) == STATUS_OK);
     TEST_ASSERT(buffer_init_empty(&fx->buf) == STATUS_OK);
     ByteSlice src = slice_from_cstr(text);
     if (src.len > 0) {
@@ -82,7 +87,7 @@ static inline void gfx_init(GFx* fx, const GrammarArgs* args, const char* text) 
         );
     }
     grammar_registry_init(&fx->reg);
-    gfx_load_language(&fx->reg, &fx->scratch, args, &fx->lang);
+    gfx_load_language(&fx->reg, fx->scratch, args, &fx->lang);
     gparse_init(&fx->parse);
     TEST_ASSERT(gparse_attach(&fx->parse, &fx->reg, fx->lang) == STATUS_OK);
     heap_buf_init(&fx->steps);
@@ -93,7 +98,8 @@ static inline void gfx_destroy(GFx* fx) {
     gparse_destroy(&fx->parse);
     buffer_destroy(&fx->buf);
     grammar_registry_destroy(&fx->reg);
-    arena_destroy(&fx->scratch);
+    arena_destroy(fx->scratch);
+    fx->scratch = nullptr;
 }
 
 static inline void gfx_finish(GFx* fx) {
@@ -114,15 +120,17 @@ static inline void gfx_edit(GFx* fx, const GEdit* edits, uint64_t count) {
         TEST_ASSERT(
             buffer_edit_replace(
                 &fx->buf, edits[i].pos, edits[i].del, edits[i].ins, nullptr, nullptr
-            ) == STATUS_OK
+            )
+            == STATUS_OK
         );
     }
     UndoId id = UNDO_NULL;
     TEST_ASSERT(buffer_commit_edit(&fx->buf, slice_empty(), &id) == STATUS_OK);
     ChangeSet changes = { 0 };
     change_set_init(&changes);
-    TEST_ASSERT(change_set_clone(&undo_tree_get_const(&fx->buf.undo, id)->changes, &changes)
-                == STATUS_OK);
+    TEST_ASSERT(
+        change_set_clone(&undo_tree_get_const(&fx->buf.undo, id)->changes, &changes) == STATUS_OK
+    );
     TEST_ASSERT(gparse_on_changes(&fx->parse, &fx->buf, &changes) == STATUS_OK);
     change_set_destroy(&changes);
 }
@@ -142,7 +150,8 @@ static inline bool gfx_history(GFx* fx, bool redo) {
         gparse_on_undo_steps(
             &fx->parse, &fx->buf, (const UndoStep*)fx->steps.data,
             fx->steps.len / (uint64_t)sizeof(UndoStep)
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     return true;
 }
@@ -158,8 +167,8 @@ static inline TSTree* gfx_parse_flat(const GFx* fx, const HeapBuf* text) {
     TSParser* parser = ts_parser_new();
     TEST_ASSERT(parser != nullptr);
     TEST_ASSERT(ts_parser_set_language(parser, grammar_lang(&fx->reg, fx->lang)->language));
-    TSTree* tree = ts_parser_parse_string(parser, nullptr, (const char*)text->data,
-                                          (uint32_t)text->len);
+    TSTree* tree =
+        ts_parser_parse_string(parser, nullptr, (const char*)text->data, (uint32_t)text->len);
     TEST_ASSERT(tree != nullptr);
     ts_parser_delete(parser);
     return tree;
@@ -167,14 +176,14 @@ static inline TSTree* gfx_parse_flat(const GFx* fx, const HeapBuf* text) {
 
 static inline bool gfx_node_eq(TSNode na, TSNode nb) {
     return ts_node_symbol(na) == ts_node_symbol(nb)
-        && ts_node_start_byte(na) == ts_node_start_byte(nb)
-        && ts_node_end_byte(na) == ts_node_end_byte(nb)
-        && ts_node_start_point(na).row == ts_node_start_point(nb).row
-        && ts_node_start_point(na).column == ts_node_start_point(nb).column
-        && ts_node_end_point(na).row == ts_node_end_point(nb).row
-        && ts_node_end_point(na).column == ts_node_end_point(nb).column
-        && ts_node_is_named(na) == ts_node_is_named(nb)
-        && ts_node_has_error(na) == ts_node_has_error(nb);
+           && ts_node_start_byte(na) == ts_node_start_byte(nb)
+           && ts_node_end_byte(na) == ts_node_end_byte(nb)
+           && ts_node_start_point(na).row == ts_node_start_point(nb).row
+           && ts_node_start_point(na).column == ts_node_start_point(nb).column
+           && ts_node_end_point(na).row == ts_node_end_point(nb).row
+           && ts_node_end_point(na).column == ts_node_end_point(nb).column
+           && ts_node_is_named(na) == ts_node_is_named(nb)
+           && ts_node_has_error(na) == ts_node_has_error(nb);
 }
 
 static inline bool gfx_same_nodes(const TSTree* a, const TSTree* b) {

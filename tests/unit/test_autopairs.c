@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-05
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "config/config.h"
 #include "config/langconf.h"
@@ -19,8 +24,8 @@
 #include <unistd.h>
 
 static ExecStatus run_ex(Fx* fx, const char* line) {
-    arena_reset(&fx->frame);
-    return ex_exec_line(&fx->ws, &fx->frame, slice_from_cstr(line));
+    arena_reset(fx->frame);
+    return ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line));
 }
 
 static void pairs_init(Fx* fx, const char* text) {
@@ -388,7 +393,7 @@ static void test_whole_session_is_one_undo_group(void) {
 static void test_option_disables_pairs(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
-    arena_reset(&fx.frame);
+    arena_reset(fx.frame);
     TEST_ASSERT(run_ex(&fx, "set auto_pairs false") == STATUS_OK);
     TEST_ASSERT(!fx.ws.options.auto_pairs);
     keys(&fx, "i(x\"");
@@ -464,11 +469,12 @@ static void cfg_destroy(Cfg* cfg) {
 }
 
 static void cfg_load(Fx* fx, const Cfg* cfg) {
-    arena_reset(&fx->frame);
+    arena_reset(fx->frame);
     TEST_ASSERT(
         config_load(
-            &fx->ws, &fx->frame, slice_from_cstr(cfg->toml), slice_from_cstr(cfg->rc), false, false
-        ) == STATUS_OK
+            &fx->ws, fx->frame, slice_from_cstr(cfg->toml), slice_from_cstr(cfg->rc), false, false
+        )
+        == STATUS_OK
     );
 }
 
@@ -478,8 +484,8 @@ static void open_in(Fx* fx, const Cfg* cfg, const char* name) {
     write_file(path, "");
     char line[500];
     test_fmt(line, sizeof(line), "e %s", path);
-    arena_reset(&fx->frame);
-    TEST_ASSERT(ex_exec_line(&fx->ws, &fx->frame, slice_from_cstr(line)) == STATUS_OK);
+    arena_reset(fx->frame);
+    TEST_ASSERT(ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
     fx_view(fx)->cfg.show_line_numbers = false;
     fx_view(fx)->cfg.wordwrap = false;
 }
@@ -490,15 +496,14 @@ static void test_language_pair_list_overrides_the_defaults(void) {
     }
     Cfg cfg = { 0 };
     cfg_init(
-        &cfg,
-        "[[language]]\n"
-        "name = \"zl\"\n"
-        "extensions = [\"zl\"]\n"
-        "auto_pairs = { \"<\" = \">\", \"(\" = \")\" }\n"
-        "[[language]]\n"
-        "name = \"zn\"\n"
-        "extensions = [\"zn\"]\n"
-        "auto_pairs = {}\n"
+        &cfg, "[[language]]\n"
+              "name = \"zl\"\n"
+              "extensions = [\"zl\"]\n"
+              "auto_pairs = { \"<\" = \">\", \"(\" = \")\" }\n"
+              "[[language]]\n"
+              "name = \"zn\"\n"
+              "extensions = [\"zn\"]\n"
+              "auto_pairs = {}\n"
     );
     Fx fx = { 0 };
     pairs_init(&fx, "");
@@ -553,19 +558,18 @@ static void test_language_pair_list_errors_are_reported(void) {
     }
     Cfg cfg = { 0 };
     cfg_init(
-        &cfg,
-        "[[language]]\n"
-        "name = \"bad1\"\n"
-        "auto_pairs = { \"ab\" = \")\" }\n"
-        "[[language]]\n"
-        "name = \"bad2\"\n"
-        "auto_pairs = \"()\"\n"
-        "[[language]]\n"
-        "name = \"bad3\"\n"
-        "auto_pairs = { \"(\" = 1 }\n"
-        "[[language]]\n"
-        "name = \"good\"\n"
-        "auto_pairs = { \"(\" = \")\" }\n"
+        &cfg, "[[language]]\n"
+              "name = \"bad1\"\n"
+              "auto_pairs = { \"ab\" = \")\" }\n"
+              "[[language]]\n"
+              "name = \"bad2\"\n"
+              "auto_pairs = \"()\"\n"
+              "[[language]]\n"
+              "name = \"bad3\"\n"
+              "auto_pairs = { \"(\" = 1 }\n"
+              "[[language]]\n"
+              "name = \"good\"\n"
+              "auto_pairs = { \"(\" = \")\" }\n"
     );
     Fx fx = { 0 };
     pairs_init(&fx, "");

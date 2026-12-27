@@ -33,6 +33,14 @@ constexpr uint64_t FS_PATH_BUF_CAP = 4096;
 
 constexpr uint32_t FS_MAX_SYMLINK_HOPS = 32;
 
+/**
+ * test whether the file at cpath carries any extended attributes.
+ *
+ * returns false on platforms without listxattr support.
+ *
+ * @param cpath null-terminated filesystem path
+ * @return true when at least one extended attribute is present
+ */
 static bool path_has_xattr(const char* cpath) {
 #if defined(__linux__)
     int64_t n = (int64_t)listxattr(cpath, nullptr, 0);
@@ -46,6 +54,15 @@ static bool path_has_xattr(const char* cpath) {
 #endif
 }
 
+/**
+ * split a path slice into its parent directory slice and final base component.
+ *
+ * defaults parent to "." when no slash is present and "/" for entries directly under root.
+ *
+ * @param path input path slice
+ * @param out_parent non-null output receiving the parent directory slice
+ * @param out_base non-null output receiving the base component slice
+ */
 static void split_parent_and_base(ByteSlice path, ByteSlice* out_parent, ByteSlice* out_base) {
     uint64_t last_slash = UINT64_MAX;
     for (uint64_t i = path.len; i > 0; i -= 1) {
@@ -68,19 +85,34 @@ static void split_parent_and_base(ByteSlice path, ByteSlice* out_parent, ByteSli
     *out_base = slice_sub(path, last_slash + 1, path.len);
 }
 
+/**
+ * replace out with the bytes of a null-terminated C string excluding the terminator.
+ *
+ * @param out non-null destination buffer
+ * @param cstr non-null null-terminated source string
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
+ */
 static ExecStatus set_heap_cstr(HeapBuf* out, const char* cstr) {
     uint64_t len = (uint64_t)strlen(cstr);
     out->len = 0;
     return heap_buf_append(out, cstr, len);
 }
 
-static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice dir, ByteSlice base) {
+/**
+ * join directory and base slices into out with a single slash separator when needed.
+ *
+ * @param out non-null destination buffer cleared before writing
+ * @param directory parent directory slice
+ * @param base child entry name slice
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
+ */
+static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice base) {
     out->len = 0;
-    ExecStatus st = heap_buf_append(out, dir.ptr, dir.len);
+    ExecStatus st = heap_buf_append(out, directory.ptr, directory.len);
     if (st != STATUS_OK) {
         return st;
     }
-    if (dir.len > 0 && dir.ptr[dir.len - 1] != '/') {
+    if (directory.len > 0 && directory.ptr[directory.len - 1] != '/') {
         uint8_t slash = '/';
         st = heap_buf_append(out, &slash, 1);
         if (st != STATUS_OK) {
@@ -90,6 +122,16 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice dir, ByteSlice base)
     return heap_buf_append(out, base.ptr, base.len);
 }
 
+/**
+ * retrieve metadata for path, following any final symlink.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path target filesystem path
+ * @param out_stat non-null output receiving the populated metadata record
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing,
+ * STATUS_ERR_INVALID or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM from arena encoding, or
+ * STATUS_ERR_IO on other stat failures
+ */
 [[nodiscard]] ExecStatus fs_stat_path(Arena* scratch, ByteSlice path, FileStat* out_stat) {
     assert(scratch != nullptr);
     assert(out_stat != nullptr);
@@ -126,6 +168,15 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice dir, ByteSlice base)
     return STATUS_OK;
 }
 
+/**
+ * test whether path itself is a symbolic link without following the final component.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path target filesystem path
+ * @param out_is_link non-null output receiving true when path is a symlink
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing, or
+ * STATUS_ERR_IO on other lstat failures
+ */
 [[nodiscard]] ExecStatus fs_is_symlink(Arena* scratch, ByteSlice path, bool* out_is_link) {
     assert(scratch != nullptr);
     assert(out_is_link != nullptr);
@@ -145,6 +196,13 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice dir, ByteSlice base)
     return STATUS_OK;
 }
 
+/**
+ * append a normalized path component onto out, collapsing dot and dot-dot segments.
+ *
+ * @param out non-null buffer holding the accumulated absolute path
+ * @param comp path component slice without slashes
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
+ */
 static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
     if (comp.len == 0 || (comp.len == 1 && comp.ptr[0] == '.')) {
         return STATUS_OK;
@@ -168,6 +226,19 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
     return heap_buf_append(out, comp.ptr, comp.len);
 }
 
+/**
+ * canonicalize path by resolving relative prefixes, dot segments, and symbolic links.
+ *
+ * allows a missing final component while failing if an intermediate component does not exist or
+ * if symlink expansion exceeds the hop limit.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path non-empty input path to resolve
+ * @param out_real_path non-null buffer receiving the resolved path without a trailing nul
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for empty path,
+ * STATUS_ERR_NOT_FOUND for a missing intermediate directory, STATUS_ERR_OOM on growth failure, or
+ * STATUS_ERR_IO on system call or symlink loop errors
+ */
 [[nodiscard]] ExecStatus fs_resolve_target_path(
     Arena* scratch,
     ByteSlice path,
@@ -313,55 +384,86 @@ cleanup:
     return st;
 }
 
-[[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, int32_t* out_fd) {
+/**
+ * open an existing file for reading with close-on-exec enabled.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path path to the file to open
+ * @param out_descriptor non-null output receiving the open file descriptor
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing, or
+ * STATUS_ERR_IO on open failure
+ */
+[[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, int32_t* out_descriptor) {
     assert(scratch != nullptr);
-    assert(out_fd != nullptr);
+    assert(out_descriptor != nullptr);
     const char* cpath = nullptr;
     ExecStatus st = arena_push_cstr(scratch, path, &cpath);
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t fd = (int32_t)open(cpath, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
+    int32_t descriptor = (int32_t)open(cpath, O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
         return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
     }
-    *out_fd = fd;
+    *out_descriptor = descriptor;
     return STATUS_OK;
 }
 
+/**
+ * open or create a file for write-only in-place updates with close-on-exec enabled.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path destination file path
+ * @param create_mode permission bits masked to 07777 when creating a new file
+ * @param out_descriptor non-null output receiving the open file descriptor
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on open failure
+ */
 [[nodiscard]] ExecStatus fs_open_write_inplace(
     Arena* scratch,
     ByteSlice path,
     uint32_t create_mode,
-    int32_t* out_fd
+    int32_t* out_descriptor
 ) {
     assert(scratch != nullptr);
-    assert(out_fd != nullptr);
+    assert(out_descriptor != nullptr);
     const char* cpath = nullptr;
     ExecStatus st = arena_push_cstr(scratch, path, &cpath);
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t fd =
+    int32_t descriptor =
         (int32_t)open(cpath, O_WRONLY | O_CREAT | O_CLOEXEC, (mode_t)(create_mode & 07777U));
-    if (fd < 0) {
+    if (descriptor < 0) {
         return STATUS_ERR_IO;
     }
-    *out_fd = fd;
+    *out_descriptor = descriptor;
     return STATUS_OK;
 }
 
+/**
+ * create a uniquely named temporary sibling file in the parent directory of target_path.
+ *
+ * sets out_perm_denied when creation fails due to permissions or a read-only filesystem.
+ *
+ * @param scratch non-null arena parameter retained for signature consistency
+ * @param target_path destination file path whose parent directory hosts the temporary file
+ * @param out_temp_path non-null buffer receiving the created temporary path
+ * @param out_descriptor non-null output receiving the open descriptor with close-on-exec set
+ * @param out_perm_denied optional output flag indicating permission or read-only failure
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on path growth failure, or
+ * STATUS_ERR_IO when mkstemp fails
+ */
 [[nodiscard]] ExecStatus fs_create_temp_sibling(
     Arena* scratch,
     ByteSlice target_path,
-    HeapBuf* out_tmp_path,
-    int32_t* out_fd,
+    HeapBuf* out_temp_path,
+    int32_t* out_descriptor,
     bool* out_perm_denied
 ) {
     assert(scratch != nullptr);
     (void)scratch;
-    assert(out_tmp_path != nullptr);
-    assert(out_fd != nullptr);
+    assert(out_temp_path != nullptr);
+    assert(out_descriptor != nullptr);
     if (out_perm_denied != nullptr) {
         *out_perm_denied = false;
     }
@@ -369,30 +471,37 @@ cleanup:
     ByteSlice base = slice_empty();
     split_parent_and_base(target_path, &parent, &base);
     (void)base;
-    ExecStatus st = join_dir_and_base(out_tmp_path, parent, slice_from_cstr(".novus-tmp-XXXXXX"));
+    ExecStatus st = join_dir_and_base(out_temp_path, parent, slice_from_cstr(".novus-tmp-XXXXXX"));
     if (st != STATUS_OK) {
         return st;
     }
     uint8_t nul = 0;
-    st = heap_buf_append(out_tmp_path, &nul, 1);
+    st = heap_buf_append(out_temp_path, &nul, 1);
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t fd = (int32_t)mkstemp((char*)out_tmp_path->data);
-    if (fd < 0) {
+    int32_t descriptor = (int32_t)mkstemp((char*)out_temp_path->data);
+    if (descriptor < 0) {
         if (out_perm_denied != nullptr) {
             *out_perm_denied = errno == EACCES || errno == EPERM || errno == EROFS;
         }
-        out_tmp_path->len = 0;
+        out_temp_path->len = 0;
         return STATUS_ERR_IO;
     }
-    (void)fcntl((int)fd, F_SETFD, FD_CLOEXEC);
-    out_tmp_path->len -= 1;
-    *out_fd = fd;
+    (void)fcntl((int)descriptor, F_SETFD, FD_CLOEXEC);
+    out_temp_path->len -= 1;
+    *out_descriptor = descriptor;
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus fs_write_all(int32_t fd, ByteSlice data) {
+/**
+ * write every byte in data to descriptor, retrying on EINTR.
+ *
+ * @param descriptor open writable file descriptor
+ * @param data byte slice to write; pointer must be non-null when length is nonzero
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on write failure or zero write
+ */
+[[nodiscard]] ExecStatus fs_write_all(int32_t descriptor, ByteSlice data) {
     if (data.len == 0) {
         return STATUS_OK;
     }
@@ -400,7 +509,7 @@ cleanup:
     uint64_t written = 0;
     while (written < data.len) {
         uint64_t rem = min_u64(data.len - written, (uint64_t)SIZE_MAX);
-        int64_t n = (int64_t)write((int)fd, data.ptr + written, (size_t)rem);
+        int64_t n = (int64_t)write((int)descriptor, data.ptr + written, (size_t)rem);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -415,11 +524,19 @@ cleanup:
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus fs_truncate(int32_t fd, uint64_t size) {
+/**
+ * truncate or extend an open file to exact byte size, retrying on EINTR.
+ *
+ * @param descriptor open writable file descriptor
+ * @param size desired byte length, must fit in int64_t
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW if size exceeds INT64_MAX,
+ * or STATUS_ERR_IO on ftruncate failure
+ */
+[[nodiscard]] ExecStatus fs_truncate(int32_t descriptor, uint64_t size) {
     if (size > (uint64_t)INT64_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    while (ftruncate((int)fd, (off_t)size) != 0) {
+    while (ftruncate((int)descriptor, (off_t)size) != 0) {
         if (errno == EINTR) {
             continue;
         }
@@ -428,8 +545,14 @@ cleanup:
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus fs_sync_fd(int32_t fd) {
-    while (fsync((int)fd) != 0) {
+/**
+ * flush data and metadata for an open file descriptor to durable storage, retrying on EINTR.
+ *
+ * @param descriptor open file descriptor to synchronize
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on fsync failure
+ */
+[[nodiscard]] ExecStatus fs_sync_fd(int32_t descriptor) {
+    while (fsync((int)descriptor) != 0) {
         if (errno == EINTR) {
             continue;
         }
@@ -438,6 +561,16 @@ cleanup:
     return STATUS_OK;
 }
 
+/**
+ * synchronize the parent directory of target_path to make directory entry updates durable.
+ *
+ * ignores filesystems returning EINVAL, EBADF, or EROFS on directory fsync.
+ *
+ * @param scratch non-null arena used for temporary directory path null-termination
+ * @param target_path file path whose parent directory should be synced
+ * @return execution status; STATUS_OK on success or unsupported directory sync, or STATUS_ERR_IO
+ * on open or fatal fsync failure
+ */
 [[nodiscard]] ExecStatus fs_sync_parent_dir(Arena* scratch, ByteSlice target_path) {
     assert(scratch != nullptr);
     ByteSlice parent = slice_empty();
@@ -468,14 +601,30 @@ cleanup:
     return res;
 }
 
-[[nodiscard]] ExecStatus fs_copy_metadata(int32_t fd, const FileStat* st, bool* out_owner_ok) {
-    assert(st != nullptr);
+/**
+ * copy permission bits and ownership from file_stat onto an open file descriptor.
+ *
+ * reports ownership failure via out_owner_ok set to false instead of returning an error when
+ * fchown fails with EPERM or EACCES.
+ *
+ * @param descriptor open file descriptor to update
+ * @param file_stat non-null source metadata record
+ * @param out_owner_ok non-null output receiving true when ownership matched or was applied
+ * @return execution status; STATUS_OK on success or unprivileged chown denial, or STATUS_ERR_IO
+ * on chmod or other chown failures
+ */
+[[nodiscard]] ExecStatus fs_copy_metadata(
+    int32_t descriptor,
+    const FileStat* file_stat,
+    bool* out_owner_ok
+) {
+    assert(file_stat != nullptr);
     assert(out_owner_ok != nullptr);
     *out_owner_ok = true;
-    if (fchmod((int)fd, (mode_t)(st->mode & 07777U)) != 0) {
+    if (fchmod((int)descriptor, (mode_t)(file_stat->mode & 07777U)) != 0) {
         return STATUS_ERR_IO;
     }
-    if (fchown((int)fd, (uid_t)st->uid, (gid_t)st->gid) != 0) {
+    if (fchown((int)descriptor, (uid_t)file_stat->uid, (gid_t)file_stat->gid) != 0) {
         if (errno == EPERM || errno == EACCES) {
             *out_owner_ok = false;
             return STATUS_OK;
@@ -485,15 +634,27 @@ cleanup:
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus fs_rename_replace(Arena* scratch, ByteSlice src_path, ByteSlice dst_path) {
+/**
+ * rename source_path to dest_path, atomically replacing any existing target file.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param source_path existing source path
+ * @param dest_path destination path to replace
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on rename failure
+ */
+[[nodiscard]] ExecStatus fs_rename_replace(
+    Arena* scratch,
+    ByteSlice source_path,
+    ByteSlice dest_path
+) {
     assert(scratch != nullptr);
     const char* src_c = nullptr;
     const char* dst_c = nullptr;
-    ExecStatus st = arena_push_cstr(scratch, src_path, &src_c);
+    ExecStatus st = arena_push_cstr(scratch, source_path, &src_c);
     if (st != STATUS_OK) {
         return st;
     }
-    st = arena_push_cstr(scratch, dst_path, &dst_c);
+    st = arena_push_cstr(scratch, dest_path, &dst_c);
     if (st != STATUS_OK) {
         return st;
     }
@@ -503,6 +664,14 @@ cleanup:
     return STATUS_OK;
 }
 
+/**
+ * remove a directory entry pointing to a file or symlink.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path path to unlink
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing, or
+ * STATUS_ERR_IO on other unlink failures
+ */
 [[nodiscard]] ExecStatus fs_unlink(Arena* scratch, ByteSlice path) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
@@ -516,13 +685,23 @@ cleanup:
     return STATUS_OK;
 }
 
-void fs_close(int32_t fd) {
-    if (fd >= 0) {
-        close((int)fd);
+/**
+ * close a file descriptor when nonnegative.
+ *
+ * @param descriptor file descriptor to close, or negative for a no-op
+ */
+void fs_close(int32_t descriptor) {
+    if (descriptor >= 0) {
+        close((int)descriptor);
     }
 }
 
-uint64_t fs_monotonic_ns(void) {
+/**
+ * read the current monotonic clock timestamp in nanoseconds.
+ *
+ * @return elapsed monotonic nanoseconds, or zero if clock_gettime fails
+ */
+[[nodiscard]] uint64_t fs_monotonic_ns(void) {
     struct timespec ts = { 0 };
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return 0;
@@ -530,6 +709,14 @@ uint64_t fs_monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+/**
+ * create a unique temporary directory under /tmp for testing.
+ *
+ * @param scratch non-null arena parameter retained for signature consistency
+ * @param out_dir_path non-null buffer receiving the created directory path
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on buffer growth failure, or
+ * STATUS_ERR_IO when mkdtemp fails
+ */
 [[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, HeapBuf* out_dir_path) {
     assert(scratch != nullptr);
     assert(out_dir_path != nullptr);
@@ -548,6 +735,13 @@ uint64_t fs_monotonic_ns(void) {
     return STATUS_OK;
 }
 
+/**
+ * remove an empty directory.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param dir_path path to the empty directory to remove
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on rmdir failure
+ */
 [[nodiscard]] ExecStatus fs_remove_dir(Arena* scratch, ByteSlice dir_path) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
@@ -561,6 +755,14 @@ uint64_t fs_monotonic_ns(void) {
     return STATUS_OK;
 }
 
+/**
+ * create a symbolic link at link_path pointing to target.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param target link destination text
+ * @param link_path path of the symbolic link to create
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on symlink failure
+ */
 [[nodiscard]] ExecStatus fs_create_symlink(Arena* scratch, ByteSlice target, ByteSlice link_path) {
     assert(scratch != nullptr);
     const char* target_c = nullptr;
@@ -579,6 +781,14 @@ uint64_t fs_monotonic_ns(void) {
     return STATUS_OK;
 }
 
+/**
+ * create a hard link at link_path referencing existing_path.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param existing_path path to an existing file
+ * @param link_path new hard link path to create
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on link failure
+ */
 [[nodiscard]] ExecStatus fs_create_hardlink(
     Arena* scratch,
     ByteSlice existing_path,
@@ -601,6 +811,14 @@ uint64_t fs_monotonic_ns(void) {
     return STATUS_OK;
 }
 
+/**
+ * update permission bits of path masked to 07777.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path target filesystem path
+ * @param mode permission bits to apply
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on chmod failure
+ */
 [[nodiscard]] ExecStatus fs_chmod_path(Arena* scratch, ByteSlice path, uint32_t mode) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
@@ -614,10 +832,27 @@ uint64_t fs_monotonic_ns(void) {
     return STATUS_OK;
 }
 
-bool fs_is_euid_root(void) {
+/**
+ * report whether the process effective user id is root.
+ *
+ * @return true when geteuid returns zero
+ */
+[[nodiscard]] bool fs_is_euid_root(void) {
     return geteuid() == 0;
 }
 
+/**
+ * read the entire contents of a regular file into out_data.
+ *
+ * rewinds the scratch arena after opening the file. fails on non-regular files.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path non-empty path to the regular file
+ * @param out_data non-null buffer cleared and populated with file contents
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for empty path or non-regular
+ * file, STATUS_ERR_NOT_FOUND when missing, STATUS_ERR_OOM on buffer growth failure, or
+ * STATUS_ERR_IO on open, fstat, or read failure
+ */
 [[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, HeapBuf* out_data) {
     assert(scratch != nullptr);
     assert(out_data != nullptr);
@@ -676,6 +911,13 @@ bool fs_is_euid_root(void) {
     return STATUS_OK;
 }
 
+/**
+ * compute the default rc configuration file path from XDG_CONFIG_HOME or HOME.
+ *
+ * @param out_path non-null buffer receiving the resolved path
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
+ * variable is set, or STATUS_ERR_OOM on buffer growth failure
+ */
 [[nodiscard]] ExecStatus fs_default_rc_path(HeapBuf* out_path) {
     assert(out_path != nullptr);
     out_path->len = 0;
@@ -690,6 +932,13 @@ bool fs_is_euid_root(void) {
     return join_dir_and_base(out_path, slice_from_cstr(home), slice_from_cstr(".config/novus/rc"));
 }
 
+/**
+ * compute the default languages.toml path from XDG_CONFIG_HOME or HOME.
+ *
+ * @param out_path non-null buffer receiving the resolved path
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
+ * variable is set, or STATUS_ERR_OOM on buffer growth failure
+ */
 [[nodiscard]] ExecStatus fs_default_languages_path(HeapBuf* out_path) {
     assert(out_path != nullptr);
     out_path->len = 0;
@@ -708,6 +957,13 @@ bool fs_is_euid_root(void) {
     );
 }
 
+/**
+ * compute the configuration directory with a trailing slash from XDG_CONFIG_HOME or HOME.
+ *
+ * @param out_dir non-null buffer receiving the config directory path
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
+ * variable is set, or STATUS_ERR_OOM on buffer growth failure
+ */
 [[nodiscard]] ExecStatus fs_config_dir(HeapBuf* out_dir) {
     assert(out_dir != nullptr);
     ExecStatus st = fs_default_rc_path(out_dir);
@@ -719,6 +975,16 @@ bool fs_is_euid_root(void) {
     return STATUS_OK;
 }
 
+/**
+ * expand a leading tilde or tilde-slash prefix using the HOME environment variable.
+ *
+ * leaves paths without a tilde prefix unchanged.
+ *
+ * @param path input path slice
+ * @param out_path non-null buffer receiving the expanded path
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when HOME is needed but
+ * unset, or STATUS_ERR_OOM on buffer growth failure
+ */
 [[nodiscard]] ExecStatus fs_expand_home(ByteSlice path, HeapBuf* out_path) {
     assert(out_path != nullptr);
     out_path->len = 0;
@@ -738,21 +1004,37 @@ bool fs_is_euid_root(void) {
     return heap_buf_append(out_path, path.ptr + 1, path.len - 1U);
 }
 
-static int32_t cmp_dir_entry(const uint8_t* names, FsDirEntry a, FsDirEntry b) {
-    uint32_t min_len = min_u32(a.name_len, b.name_len);
+/**
+ * compare two directory entries lexicographically by their packed name bytes.
+ *
+ * @param names contiguous buffer holding packed entry names
+ * @param left first directory entry record
+ * @param right second directory entry record
+ * @return negative if left precedes right, zero if equal, positive otherwise
+ */
+static int32_t cmp_dir_entry(const uint8_t* names, FsDirEntry left, FsDirEntry right) {
+    uint32_t min_len = min_u32(left.name_len, right.name_len);
     for (uint32_t i = 0; i < min_len; i += 1U) {
-        uint8_t ca = names[a.name_off + i];
-        uint8_t cb = names[b.name_off + i];
+        uint8_t ca = names[left.name_off + i];
+        uint8_t cb = names[right.name_off + i];
         if (ca != cb) {
             return ca < cb ? -1 : 1;
         }
     }
-    if (a.name_len == b.name_len) {
+    if (left.name_len == right.name_len) {
         return 0;
     }
-    return a.name_len < b.name_len ? -1 : 1;
+    return left.name_len < right.name_len ? -1 : 1;
 }
 
+/**
+ * restore the max-heap property rooted at start within entries[0..end).
+ *
+ * @param names contiguous buffer holding packed entry names
+ * @param entries mutable array of directory entries
+ * @param start root index to sift down
+ * @param end exclusive upper index bound of the heap
+ */
 static void sift_down_dir_entry(
     const uint8_t* names,
     FsDirEntry* entries,
@@ -775,6 +1057,13 @@ static void sift_down_dir_entry(
     }
 }
 
+/**
+ * sort directory entries in place in lexicographical name order using heapsort.
+ *
+ * @param names contiguous buffer holding packed entry names
+ * @param entries mutable array of directory entries
+ * @param count number of entries to sort
+ */
 static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t count) {
     if (count < 2U) {
         return;
@@ -790,6 +1079,20 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
     }
 }
 
+/**
+ * list all entries in dir_path excluding dot and dot-dot, sorted lexicographically by name.
+ *
+ * packs entry names contiguously into out_names and stores offset-length records in out_entries.
+ * clears both outputs on error.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param dir_path non-empty directory path to enumerate
+ * @param out_names non-null buffer receiving packed entry name bytes
+ * @param out_entries non-null buffer receiving sorted FsDirEntry records
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for empty path or non-dir,
+ * STATUS_ERR_NOT_FOUND when missing, STATUS_ERR_OVERFLOW if names exceed UINT32_MAX bytes,
+ * STATUS_ERR_OOM on buffer growth failure, or STATUS_ERR_IO on directory read failure
+ */
 [[nodiscard]] ExecStatus fs_list_dir(
     Arena* scratch,
     ByteSlice dir_path,
@@ -881,6 +1184,18 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
     return STATUS_OK;
 }
 
+/**
+ * classify what path itself refers to without following a final symlink.
+ *
+ * sets out_kind to FS_KIND_NONE and returns STATUS_OK when the path is absent or under a
+ * non-directory component.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path path to inspect
+ * @param out_kind non-null output receiving the entry kind
+ * @return execution status; STATUS_OK on success or absence, or STATUS_ERR_IO on other lstat
+ * failures
+ */
 [[nodiscard]] ExecStatus fs_path_kind(Arena* scratch, ByteSlice path, FsKind* out_kind) {
     assert(scratch != nullptr);
     assert(out_kind != nullptr);
@@ -911,6 +1226,13 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
     return STATUS_OK;
 }
 
+/**
+ * retrieve the current working directory with symlinks resolved and no trailing slash except root.
+ *
+ * @param out_path non-null buffer receiving the working directory path
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on buffer growth failure, or
+ * STATUS_ERR_IO when getcwd fails
+ */
 [[nodiscard]] ExecStatus fs_getcwd(HeapBuf* out_path) {
     assert(out_path != nullptr);
     char cwd[FS_PATH_BUF_CAP] = { 0 };
@@ -925,8 +1247,15 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
     return heap_buf_append(out_path, cwd, len);
 }
 
-static ExecStatus create_status(int32_t err) {
-    switch (err) {
+/**
+ * map errno codes from exclusive file or directory creation to execution statuses.
+ *
+ * @param error_code POSIX errno value
+ * @return execution status; STATUS_ERR_CONFLICT for EEXIST, STATUS_ERR_NOT_FOUND for ENOENT or
+ * ENOTDIR, or STATUS_ERR_IO otherwise
+ */
+static ExecStatus create_status(int32_t error_code) {
+    switch (error_code) {
     case EEXIST:
         return STATUS_ERR_CONFLICT;
     case ENOENT:
@@ -937,6 +1266,15 @@ static ExecStatus create_status(int32_t err) {
     }
 }
 
+/**
+ * create a directory at path with the requested permission mode.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path directory path to create
+ * @param mode permission bits passed to mkdir
+ * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when the path exists,
+ * STATUS_ERR_NOT_FOUND when a parent directory is missing, or STATUS_ERR_IO on other failures
+ */
 [[nodiscard]] ExecStatus fs_mkdir(Arena* scratch, ByteSlice path, uint32_t mode) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
@@ -950,6 +1288,15 @@ static ExecStatus create_status(int32_t err) {
     return STATUS_OK;
 }
 
+/**
+ * create a new empty regular file exclusively at path with the requested permission mode.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path file path to create
+ * @param mode permission bits passed to open
+ * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when the path exists,
+ * STATUS_ERR_NOT_FOUND when a parent directory is missing, or STATUS_ERR_IO on other failures
+ */
 [[nodiscard]] ExecStatus fs_create_empty_file(Arena* scratch, ByteSlice path, uint32_t mode) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
@@ -965,10 +1312,22 @@ static ExecStatus create_status(int32_t err) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus fs_rename(Arena* scratch, ByteSlice src_path, ByteSlice dst_path) {
+/**
+ * move source_path to dest_path without replacing an existing destination entry.
+ *
+ * performs an existence check before calling rename, so a path created concurrently between the
+ * two calls may still be replaced.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param source_path existing source path
+ * @param dest_path destination path that must not already exist
+ * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when dest_path exists,
+ * STATUS_ERR_NOT_FOUND when source_path is missing, or STATUS_ERR_IO on other failures
+ */
+[[nodiscard]] ExecStatus fs_rename(Arena* scratch, ByteSlice source_path, ByteSlice dest_path) {
     assert(scratch != nullptr);
     FsKind kind = FS_KIND_NONE;
-    ExecStatus st = fs_path_kind(scratch, dst_path, &kind);
+    ExecStatus st = fs_path_kind(scratch, dest_path, &kind);
     if (st != STATUS_OK) {
         return st;
     }
@@ -977,11 +1336,11 @@ static ExecStatus create_status(int32_t err) {
     }
     const char* src_c = nullptr;
     const char* dst_c = nullptr;
-    st = arena_push_cstr(scratch, src_path, &src_c);
+    st = arena_push_cstr(scratch, source_path, &src_c);
     if (st != STATUS_OK) {
         return st;
     }
-    st = arena_push_cstr(scratch, dst_path, &dst_c);
+    st = arena_push_cstr(scratch, dest_path, &dst_c);
     if (st != STATUS_OK) {
         return st;
     }
@@ -991,6 +1350,13 @@ static ExecStatus create_status(int32_t err) {
     return STATUS_OK;
 }
 
+/**
+ * remove an empty directory at dir_path.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param dir_path path to the empty directory to remove
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on rmdir failure
+ */
 [[nodiscard]] ExecStatus fs_rmdir(Arena* scratch, ByteSlice dir_path) {
     return fs_remove_dir(scratch, dir_path);
 }

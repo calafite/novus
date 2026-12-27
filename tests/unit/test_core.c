@@ -130,50 +130,54 @@ static void test_slice_operations(void) {
 }
 
 static void test_arena_growable_and_marks(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, 0) == STATUS_ERR_INVALID);
-    TEST_ASSERT(arena_init(&arena, 64) == STATUS_OK);
-    TEST_ASSERT(arena_bytes_used(&arena) == 0);
+    Arena* arena = (Arena*)0x1;
+    TEST_ASSERT(arena_create(0, &arena) == STATUS_ERR_INVALID);
+    TEST_ASSERT(arena == nullptr);
+    TEST_ASSERT(arena_create(64, nullptr) == STATUS_ERR_INVALID);
+    arena_destroy(nullptr);
+    TEST_ASSERT(arena_create(64, &arena) == STATUS_OK);
+    TEST_ASSERT(arena != nullptr);
+    TEST_ASSERT(arena_bytes_used(arena) == 0);
 
     void* zero_ptr = (void*)0x1;
-    TEST_ASSERT(arena_alloc(&arena, 0, 16, &zero_ptr) == STATUS_OK);
+    TEST_ASSERT(arena_alloc(arena, 0, 16, &zero_ptr) == STATUS_OK);
     TEST_ASSERT(zero_ptr == nullptr);
 
     void* p1 = nullptr;
-    TEST_ASSERT(arena_alloc(&arena, 5, 1, &p1) == STATUS_OK);
+    TEST_ASSERT(arena_alloc(arena, 5, 1, &p1) == STATUS_OK);
     TEST_ASSERT(p1 != nullptr);
     core_memset(p1, 0xAA, 5);
 
     void* p8 = nullptr;
-    TEST_ASSERT(arena_alloc(&arena, 12, 8, &p8) == STATUS_OK);
+    TEST_ASSERT(arena_alloc(arena, 12, 8, &p8) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p8 & 7U) == 0);
     core_memset(p8, 0xBB, 12);
 
     void* p16 = nullptr;
-    TEST_ASSERT(arena_alloc_zero(&arena, 16, 16, &p16) == STATUS_OK);
+    TEST_ASSERT(arena_alloc_zero(arena, 16, 16, &p16) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p16 & 15U) == 0);
     const uint8_t* p16_bytes = (const uint8_t*)p16;
     for (uint32_t i = 0; i < 16; i += 1) {
         TEST_ASSERT(p16_bytes[i] == 0);
     }
 
-    ArenaMark mark = arena_mark(&arena);
-    uint64_t used_at_mark = arena_bytes_used(&arena);
+    ArenaMark mark = arena_mark(arena);
+    uint64_t used_at_mark = arena_bytes_used(arena);
     TEST_ASSERT(used_at_mark > 0);
 
     void* p64 = nullptr;
-    TEST_ASSERT(arena_alloc(&arena, 100, 64, &p64) == STATUS_OK);
+    TEST_ASSERT(arena_alloc(arena, 100, 64, &p64) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p64 & 63U) == 0);
     core_memset(p64, 0xCC, 100);
 
     void* p_extra = nullptr;
-    TEST_ASSERT(arena_alloc(&arena, 80, 16, &p_extra) == STATUS_OK);
+    TEST_ASSERT(arena_alloc(arena, 80, 16, &p_extra) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)p_extra & 15U) == 0);
     core_memset(p_extra, 0xDD, 80);
-    TEST_ASSERT(arena_bytes_used(&arena) > used_at_mark);
+    TEST_ASSERT(arena_bytes_used(arena) > used_at_mark);
 
-    arena_rewind(&arena, mark);
-    TEST_ASSERT(arena_bytes_used(&arena) == used_at_mark);
+    arena_rewind(arena, mark);
+    TEST_ASSERT(arena_bytes_used(arena) == used_at_mark);
 
     const uint8_t* p1_check = (const uint8_t*)p1;
     for (uint32_t i = 0; i < 5; i += 1) {
@@ -181,78 +185,103 @@ static void test_arena_growable_and_marks(void) {
     }
 
     void* reused_big = nullptr;
-    TEST_ASSERT(arena_alloc(&arena, 96, 64, &reused_big) == STATUS_OK);
+    TEST_ASSERT(arena_alloc(arena, 96, 64, &reused_big) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)reused_big & 63U) == 0);
     core_memset(reused_big, 0xEE, 96);
 
-    arena_reset(&arena);
-    TEST_ASSERT(arena_bytes_used(&arena) == 0);
+    arena_reset(arena);
+    TEST_ASSERT(arena_bytes_used(arena) == 0);
 
     void* after_reset = nullptr;
-    TEST_ASSERT(arena_alloc(&arena, 48, 8, &after_reset) == STATUS_OK);
+    TEST_ASSERT(arena_alloc(arena, 48, 8, &after_reset) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)after_reset & 7U) == 0);
     core_memset(after_reset, 0x55, 48);
 
-    arena_destroy(&arena);
-    TEST_ASSERT(arena.head == nullptr);
-    TEST_ASSERT(arena.current == nullptr);
-    TEST_ASSERT(arena_bytes_used(&arena) == 0);
+    arena_destroy(arena);
 }
 
 static void test_arena_fixed_buffer_and_cstr(void) {
-    Arena empty_arena = { 0 };
-    arena_init_buffer(&empty_arena, (MutByteSlice){ .ptr = nullptr, .len = 0 });
-    void* out = nullptr;
-    TEST_ASSERT(arena_alloc(&empty_arena, 0, 8, &out) == STATUS_OK);
-    TEST_ASSERT(out == nullptr);
-    TEST_ASSERT(arena_alloc(&empty_arena, 1, 1, &out) == STATUS_ERR_OOM);
-    arena_destroy(&empty_arena);
+    Arena* invalid_arena = (Arena*)0x1;
+    TEST_ASSERT(
+        arena_create_fixed((MutByteSlice){ .ptr = nullptr, .len = 0 }, &invalid_arena)
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(invalid_arena == nullptr);
 
-    alignas(64) uint8_t raw[64] = { 0 };
-    Arena buf_arena = { 0 };
-    arena_init_buffer(&buf_arena, (MutByteSlice){ .ptr = raw + 3, .len = 61 });
+    invalid_arena = (Arena*)0x1;
+    TEST_ASSERT(
+        arena_create_fixed((MutByteSlice){ .ptr = nullptr, .len = 128 }, &invalid_arena)
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(invalid_arena == nullptr);
+
+    uint8_t tiny[16] = { 0 };
+    invalid_arena = (Arena*)0x1;
+    TEST_ASSERT(
+        arena_create_fixed((MutByteSlice){ .ptr = tiny, .len = sizeof(tiny) }, &invalid_arena)
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(invalid_arena == nullptr);
+
+    TEST_ASSERT(
+        arena_create_fixed((MutByteSlice){ .ptr = tiny, .len = sizeof(tiny) }, nullptr)
+        == STATUS_ERR_INVALID
+    );
+
+    alignas(64) uint8_t raw[144] = { 0 };
+    Arena* buf_arena = nullptr;
+    TEST_ASSERT(
+        arena_create_fixed((MutByteSlice){ .ptr = raw + 3, .len = sizeof(raw) - 3 }, &buf_arena)
+        == STATUS_OK
+    );
+    TEST_ASSERT(buf_arena != nullptr);
+
+    void* zero_out = (void*)0x1;
+    TEST_ASSERT(arena_alloc(buf_arena, 0, 8, &zero_out) == STATUS_OK);
+    TEST_ASSERT(zero_out == nullptr);
 
     void* aligned = nullptr;
-    TEST_ASSERT(arena_alloc(&buf_arena, 16, 16, &aligned) == STATUS_OK);
+    TEST_ASSERT(arena_alloc(buf_arena, 16, 16, &aligned) == STATUS_OK);
     TEST_ASSERT(((uintptr_t)aligned & 15U) == 0);
     TEST_ASSERT((uint8_t*)aligned >= raw + 3);
     core_memset(aligned, 0x11, 16);
 
-    TEST_ASSERT(arena_alloc(&buf_arena, 48, 1, &out) == STATUS_ERR_OOM);
+    void* out = nullptr;
+    TEST_ASSERT(arena_alloc(buf_arena, 128, 1, &out) == STATUS_ERR_OOM);
 
-    ArenaMark m = arena_mark(&buf_arena);
+    ArenaMark m = arena_mark(buf_arena);
     ByteSlice copied = slice_empty();
-    TEST_ASSERT(arena_copy_slice(&buf_arena, slice_from_cstr("hi"), &copied) == STATUS_OK);
+    TEST_ASSERT(arena_copy_slice(buf_arena, slice_from_cstr("hi"), &copied) == STATUS_OK);
     TEST_ASSERT(slice_eq(copied, slice_from_cstr("hi")));
 
     ByteSlice empty_copied = { .ptr = raw, .len = 1 };
-    TEST_ASSERT(arena_copy_slice(&buf_arena, slice_empty(), &empty_copied) == STATUS_OK);
+    TEST_ASSERT(arena_copy_slice(buf_arena, slice_empty(), &empty_copied) == STATUS_OK);
     TEST_ASSERT(empty_copied.ptr == nullptr);
     TEST_ASSERT(empty_copied.len == 0);
 
     const char* cstr = nullptr;
-    TEST_ASSERT(arena_push_cstr(&buf_arena, slice_from_cstr("abc"), &cstr) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(buf_arena, slice_from_cstr("abc"), &cstr) == STATUS_OK);
     TEST_ASSERT(slice_eq(slice_from_cstr(cstr), slice_from_cstr("abc")));
 
     const char* empty_cstr = nullptr;
-    TEST_ASSERT(arena_push_cstr(&buf_arena, slice_empty(), &empty_cstr) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(buf_arena, slice_empty(), &empty_cstr) == STATUS_OK);
     TEST_ASSERT(slice_eq(slice_from_cstr(empty_cstr), slice_from_cstr("")));
 
     uint8_t bad_bytes[3] = { 'x', 0, 'y' };
-    uint64_t used_before = arena_bytes_used(&buf_arena);
+    uint64_t used_before = arena_bytes_used(buf_arena);
     const char* bad_cstr = (const char*)0x1;
     TEST_ASSERT(
-        arena_push_cstr(&buf_arena, slice_from_parts(bad_bytes, 3), &bad_cstr) == STATUS_ERR_INVALID
+        arena_push_cstr(buf_arena, slice_from_parts(bad_bytes, 3), &bad_cstr) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(bad_cstr == (const char*)0x1);
-    TEST_ASSERT(arena_bytes_used(&buf_arena) == used_before);
+    TEST_ASSERT(arena_bytes_used(buf_arena) == used_before);
 
-    arena_rewind(&buf_arena, m);
-    TEST_ASSERT(arena_alloc(&buf_arena, 16, 1, &out) == STATUS_OK);
+    arena_rewind(buf_arena, m);
+    TEST_ASSERT(arena_alloc(buf_arena, 16, 1, &out) == STATUS_OK);
 
-    arena_reset(&buf_arena);
-    TEST_ASSERT(arena_bytes_used(&buf_arena) == 0);
-    arena_destroy(&buf_arena);
+    arena_reset(buf_arena);
+    TEST_ASSERT(arena_bytes_used(buf_arena) == 0);
+    arena_destroy(buf_arena);
 }
 
 static void test_slab_pool(void) {
@@ -684,11 +713,14 @@ static void test_allocator_heap(void) {
 static void test_allocator_arena(void) {
     TEST_ASSERT(!allocator_is_valid(allocator_from_arena(nullptr)));
 
-    alignas(64) uint8_t backing[256] = { 0 };
-    Arena arena = { 0 };
-    arena_init_buffer(&arena, (MutByteSlice){ .ptr = backing, .len = sizeof(backing) });
+    alignas(64) uint8_t backing[320] = { 0 };
+    Arena* arena = nullptr;
+    TEST_ASSERT(
+        arena_create_fixed((MutByteSlice){ .ptr = backing, .len = sizeof(backing) }, &arena)
+        == STATUS_OK
+    );
 
-    Allocator alloc = allocator_from_arena(&arena);
+    Allocator alloc = allocator_from_arena(arena);
     TEST_ASSERT(allocator_is_valid(alloc));
 
     void* memory = nullptr;
@@ -701,9 +733,9 @@ static void test_allocator_arena(void) {
         bytes[index] = (uint8_t)(0xA0U + index);
     }
 
-    uint64_t used_before_free = arena_bytes_used(&arena);
+    uint64_t used_before_free = arena_bytes_used(arena);
     allocator_free(alloc, memory, 16);
-    TEST_ASSERT(arena_bytes_used(&arena) == used_before_free);
+    TEST_ASSERT(arena_bytes_used(arena) == used_before_free);
 
     void* grown = nullptr;
     TEST_ASSERT(allocator_realloc(alloc, memory, 16, 32, 16, &grown) == STATUS_OK);
@@ -731,9 +763,9 @@ static void test_allocator_arena(void) {
     TEST_ASSERT(allocator_realloc(alloc, shrunk, 8, 0, 8, &cleared) == STATUS_OK);
     TEST_ASSERT(cleared == nullptr);
 
-    arena_reset(&arena);
-    TEST_ASSERT(arena_bytes_used(&arena) == 0);
-    arena_destroy(&arena);
+    arena_reset(arena);
+    TEST_ASSERT(arena_bytes_used(arena) == 0);
+    arena_destroy(arena);
 }
 
 int main(void) {

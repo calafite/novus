@@ -10,34 +10,147 @@
 
 #include <stdint.h>
 
-typedef struct ArenaBlock {
-    struct ArenaBlock* next;
-    uint8_t* base;
-    uint64_t cap;
-    uint64_t used;
-} ArenaBlock;
-
-typedef struct Arena {
-    ArenaBlock* head;
-    ArenaBlock* current;
-    ArenaBlock inline_block;
-    uint64_t default_block_cap;
-    bool owns_blocks;
-} Arena;
+typedef struct Arena Arena;
 
 typedef struct {
-    ArenaBlock* block;
+    const void* block;
     uint64_t used;
 } ArenaMark;
 
-[[nodiscard]] ExecStatus arena_init(Arena* arena, uint64_t default_block_cap);
-void arena_init_buffer(Arena* arena, MutByteSlice backing);
-ArenaMark arena_mark(const Arena* arena);
+/**
+ * allocate a growable arena whose blocks are owned by the arena itself.
+ *
+ * allocates both the arena handle and its initial backing block. writes null to out_arena on
+ * error.
+ *
+ * @param default_capacity byte capacity of the initial and default subsequent blocks, must be
+ * nonzero
+ * @param out_arena non-null output receiving the created arena handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null out_arena or zero
+ * default_capacity, or STATUS_ERR_OOM when allocation fails
+ */
+[[nodiscard]] ExecStatus arena_create(uint64_t default_capacity, Arena** out_arena);
+
+/**
+ * initialize a fixed-capacity arena inline inside a caller-owned byte buffer.
+ *
+ * performs no heap allocation. aligns the start of backing to alignof(max_align_t), places the
+ * private arena header at that offset, and uses any remaining bytes as the arena storage. writes
+ * null to out_arena on error.
+ *
+ * @param backing caller-owned storage buffer that must outlive the arena
+ * @param out_arena non-null output receiving the inline arena handle
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_INVALID if out_arena is null,
+ * backing is null, or backing is too small to hold the aligned arena header
+ */
+[[nodiscard]] ExecStatus arena_create_fixed(MutByteSlice backing, Arena** out_arena);
+
+/**
+ * capture the current allocation watermark of an arena.
+ *
+ * @param arena non-null initialized arena handle
+ * @return opaque watermark token suitable for arena_rewind on the same arena
+ */
+[[nodiscard]] ArenaMark arena_mark(const Arena* arena);
+
+/**
+ * rewind an arena to a previously captured watermark without freeing blocks.
+ *
+ * clears usage counters on blocks allocated after the mark so subsequent allocations reuse them.
+ *
+ * @param arena non-null initialized arena handle
+ * @param mark watermark previously returned by arena_mark on the same arena
+ */
 void arena_rewind(Arena* arena, ArenaMark mark);
+
+/**
+ * reset all blocks in an arena to zero bytes used without releasing memory.
+ *
+ * @param arena non-null initialized arena handle
+ */
 void arena_reset(Arena* arena);
+
+/**
+ * destroy an arena handle, releasing owned blocks when heap-backed.
+ *
+ * safely ignores a null pointer. for fixed arenas created with arena_create_fixed, this is a
+ * no-op and never frees the caller-owned backing buffer.
+ *
+ * @param arena arena handle to destroy, or null for a no-op
+ */
 void arena_destroy(Arena* arena);
-[[nodiscard]] ExecStatus arena_alloc(Arena* arena, uint64_t size, uint64_t align, void** out);
-[[nodiscard]] ExecStatus arena_alloc_zero(Arena* arena, uint64_t size, uint64_t align, void** out);
-[[nodiscard]] ExecStatus arena_copy_slice(Arena* arena, ByteSlice src, ByteSlice* out);
-[[nodiscard]] ExecStatus arena_push_cstr(Arena* arena, ByteSlice src, const char** out);
-uint64_t arena_bytes_used(const Arena* arena);
+
+/**
+ * allocate aligned uninitialized memory from an arena.
+ *
+ * writes null to out_memory and returns STATUS_OK when size is zero. leaves out_memory unchanged
+ * on failure.
+ *
+ * @param arena non-null initialized arena handle
+ * @param size number of bytes to allocate
+ * @param alignment required power-of-two byte alignment
+ * @param out_memory non-null output receiving the allocated pointer
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size arithmetic overflow,
+ * or STATUS_ERR_OOM when backing storage is exhausted or allocation fails
+ */
+[[nodiscard]] ExecStatus arena_alloc(
+    Arena* arena,
+    uint64_t size,
+    uint64_t alignment,
+    void** out_memory
+);
+
+/**
+ * allocate aligned zero-initialized memory from an arena.
+ *
+ * writes null to out_memory and returns STATUS_OK when size is zero. leaves out_memory unchanged
+ * on failure.
+ *
+ * @param arena non-null initialized arena handle
+ * @param size number of bytes to allocate and zero
+ * @param alignment required power-of-two byte alignment
+ * @param out_memory non-null output receiving the zeroed pointer
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size arithmetic overflow,
+ * or STATUS_ERR_OOM when backing storage is exhausted or allocation fails
+ */
+[[nodiscard]] ExecStatus arena_alloc_zero(
+    Arena* arena,
+    uint64_t size,
+    uint64_t alignment,
+    void** out_memory
+);
+
+/**
+ * copy a byte slice into arena-owned storage.
+ *
+ * returns an empty slice when source has length zero without consuming arena bytes.
+ *
+ * @param arena non-null initialized arena handle
+ * @param source byte slice to copy; pointer must be non-null when length is nonzero
+ * @param out_slice non-null output receiving the copied slice
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW if length exceeds SIZE_MAX,
+ * or STATUS_ERR_OOM when arena allocation fails
+ */
+[[nodiscard]] ExecStatus arena_copy_slice(Arena* arena, ByteSlice source, ByteSlice* out_slice);
+
+/**
+ * copy a byte slice into arena-owned storage as a null-terminated C string.
+ *
+ * rejects slices containing embedded null bytes without advancing arena usage. leaves out_text
+ * unchanged on error.
+ *
+ * @param arena non-null initialized arena handle
+ * @param source byte slice to copy; pointer must be non-null when length is nonzero
+ * @param out_text non-null output receiving the null-terminated string pointer
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for embedded null bytes,
+ * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM when arena allocation fails
+ */
+[[nodiscard]] ExecStatus arena_push_cstr(Arena* arena, ByteSlice source, const char** out_text);
+
+/**
+ * return the total number of bytes currently used across all arena blocks.
+ *
+ * @param arena non-null initialized arena handle
+ * @return sum of used bytes including alignment padding
+ */
+[[nodiscard]] uint64_t arena_bytes_used(const Arena* arena);

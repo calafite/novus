@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-29
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "buffer/buffer.h"
@@ -170,8 +170,8 @@ static bool doc_matches(T* t) {
 }
 
 static ExecStatus ex(T* t, const char* line) {
-    arena_reset(&t->fx.frame);
-    return ex_exec_line(&t->fx.ws, &t->fx.frame, slice_from_cstr(line));
+    arena_reset(t->fx.frame);
+    return ex_exec_line(&t->fx.ws, t->fx.frame, slice_from_cstr(line));
 }
 
 static void exf(T* t, const char* fmt, const char* a, const char* b) {
@@ -191,16 +191,16 @@ static void t_init_with(T* t, const char* flags, bool configure) {
     *t = (T){ 0 };
     char tmpl[] = "/tmp/novus_lsp_XXXXXX";
     TEST_ASSERT(mkdtemp(tmpl) != nullptr);
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
     HeapBuf real = { 0 };
     heap_buf_init(&real);
-    TEST_ASSERT(fs_resolve_target_path(&scratch, slice_from_cstr(tmpl), &real) == STATUS_OK);
+    TEST_ASSERT(fs_resolve_target_path(scratch, slice_from_cstr(tmpl), &real) == STATUS_OK);
     TEST_ASSERT(real.len < sizeof(t->dir));
     memcpy(t->dir, real.data, real.len);
     t->dir[real.len] = 0;
     heap_buf_destroy(&real);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
     test_fmt(t->log, sizeof(t->log), "%s/log", t->dir);
     test_fmt(t->doc, sizeof(t->doc), "%s/doc", t->dir);
     test_fmt(t->ctl, sizeof(t->ctl), "%s/ctl", t->dir);
@@ -715,7 +715,7 @@ static void rename_case(const char* enc) {
     WAIT_UNTIL(&t, buffer_total_bytes(fx_buf_c(&t.fx)) == 12U && message_has(&t, "unsaved"));
     FX_TEXT(&t.fx, "qux bar\nqux\n");
     TEST_ASSERT(message_has(&t, "2 files changed"));
-    arena_reset(&t.fx.frame);
+    arena_reset(t.fx.frame);
     BufferId other = ws_buffer_find_path(&t.fx.ws, slice_from_cstr(bpath));
     TEST_ASSERT(!buffer_id_is_null(other) && ws_buffer_dirty(&t.fx.ws, other));
     keys(&t.fx, "u");
@@ -1527,16 +1527,16 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: test_lsp_features <fake_lsp>\n");
         return 2;
     }
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
     HeapBuf real = { 0 };
     heap_buf_init(&real);
-    TEST_ASSERT(fs_resolve_target_path(&scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
+    TEST_ASSERT(fs_resolve_target_path(scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
     TEST_ASSERT(real.len < sizeof(g_fake_path));
     memcpy(g_fake_path, real.data, real.len);
     g_fake_path[real.len] = 0;
     heap_buf_destroy(&real);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
     test_run_all(CASES, (uint32_t)(sizeof(CASES) / sizeof(CASES[0])));
     return 0;
 }

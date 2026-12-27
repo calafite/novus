@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-05
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/mem.h"
@@ -21,8 +26,8 @@
 #include <unistd.h>
 
 static ExecStatus run_ex(Fx* fx, const char* line) {
-    arena_reset(&fx->frame);
-    return ex_exec_line(&fx->ws, &fx->frame, slice_from_cstr(line));
+    arena_reset(fx->frame);
+    return ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line));
 }
 
 static void comp_fx(Fx* fx, const char* text) {
@@ -36,8 +41,9 @@ static bool has_label(const Fx* fx, const char* label) {
     const CompItem* items = comp_items(&fx->ws.comp);
     for (uint64_t i = 0; i < comp_match_count(&fx->ws.comp); i += 1U) {
         const CompItem* it = &items[matches[i].item];
-        if (slice_eq(comp_string(&fx->ws.comp, it->label_off, it->label_len),
-                     slice_from_cstr(label))) {
+        if (slice_eq(
+                comp_string(&fx->ws.comp, it->label_off, it->label_len), slice_from_cstr(label)
+            )) {
             return true;
         }
     }
@@ -72,9 +78,12 @@ static void tmp_init(Tmp* t) {
     TEST_ASSERT(mkdtemp(tmpl) != nullptr);
     strcpy(t->dir, tmpl);
     char cmd[600];
-    test_fmt(cmd, sizeof(cmd), "mkdir -p '%s/sub' '%s/home/proj' && touch '%s/apple.txt' "
-             "'%s/avocado.c' '%s/.hid' '%s/sub/inner.rs' '%s/home/proj/main.c'",
-             t->dir, t->dir, t->dir, t->dir, t->dir, t->dir, t->dir);
+    test_fmt(
+        cmd, sizeof(cmd),
+        "mkdir -p '%s/sub' '%s/home/proj' && touch '%s/apple.txt' "
+        "'%s/avocado.c' '%s/.hid' '%s/sub/inner.rs' '%s/home/proj/main.c'",
+        t->dir, t->dir, t->dir, t->dir, t->dir, t->dir, t->dir
+    );
     TEST_ASSERT(system(cmd) == 0);
     test_fmt(t->home, sizeof(t->home), "%s/home", t->dir);
 }
@@ -91,8 +100,8 @@ static void open_file(Fx* fx, const Tmp* t, const char* name) {
     write_file(path, "");
     char line[500];
     test_fmt(line, sizeof(line), "e %s", path);
-    arena_reset(&fx->frame);
-    TEST_ASSERT(ex_exec_line(&fx->ws, &fx->frame, slice_from_cstr(line)) == STATUS_OK);
+    arena_reset(fx->frame);
+    TEST_ASSERT(ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
     fx_view(fx)->cfg.show_line_numbers = false;
     fx_view(fx)->cfg.wordwrap = false;
 }
@@ -126,9 +135,29 @@ static void expect_index_matches_rebuild(Fx* fx) {
 
 static void test_word_index_equals_rebuild_under_random_edits(void) {
     static const char* const OPS[] = {
-        "ihello wor<Esc>", "x", "d", "u", "U", "wd", "oxyz_abc de<Esc>", "ggx", "Gd", "u",
-        "ifoo<BS><BS><Esc>", "A bar_baz<Esc>", "Oabc<Esc>", "wwc12<Esc>", "u", "u", "U",
-        "i<CR><Esc>", "A-x<Esc>", "xx", "ddd", "%d", "u",
+        "ihello wor<Esc>",
+        "x",
+        "d",
+        "u",
+        "U",
+        "wd",
+        "oxyz_abc de<Esc>",
+        "ggx",
+        "Gd",
+        "u",
+        "ifoo<BS><BS><Esc>",
+        "A bar_baz<Esc>",
+        "Oabc<Esc>",
+        "wwc12<Esc>",
+        "u",
+        "u",
+        "U",
+        "i<CR><Esc>",
+        "A-x<Esc>",
+        "xx",
+        "ddd",
+        "%d",
+        "u",
     };
     uint32_t state = 0x9e3779b9U;
     Fx fx = { 0 };
@@ -331,7 +360,7 @@ static void test_auto_open_after_idle_delay_and_min_chars(void) {
     TEST_ASSERT(comp_timeout_ms(&fx.ws, fx.now + FX_SECOND_NS) < 0);
     keys(&fx, "<Esc><Esc>");
 
-    arena_reset(&fx.frame);
+    arena_reset(fx.frame);
     TEST_ASSERT(run_ex(&fx, "set completion_min_chars 1") == STATUS_OK);
     TEST_ASSERT(run_ex(&fx, "set completion_delay 0") == STATUS_OK);
     keys(&fx, "o");

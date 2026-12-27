@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "buffer/buffer.h"
 #include "core/mem.h"
@@ -688,14 +688,14 @@ static void test_open_and_set_syntax_use_the_shebang(void) {
     fx_init(&fx, "");
     BufferId sh_id = BUFFER_NULL;
     BufferId py_id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(sh_path), &sh_id) == STATUS_OK);
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(sh_path), &sh_id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, sh_id)->syntax.kind == LEXER_SHELL);
     TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_PYTHON);
     ByteSlice md_path = slice_from_cstr("/tmp/novus-lexers-4343-x.md");
-    TEST_ASSERT(ws_save_buffer(&fx.ws, py_id, &fx.frame, md_path, true) == STATUS_OK);
+    TEST_ASSERT(ws_save_buffer(&fx.ws, py_id, fx.frame, md_path, true) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_MARKDOWN);
-    TEST_ASSERT(ws_reload_buffer(&fx.ws, sh_id, &fx.frame, true) == STATUS_OK);
+    TEST_ASSERT(ws_reload_buffer(&fx.ws, sh_id, fx.frame, true) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, sh_id)->syntax.kind == LEXER_SHELL);
     fx_destroy(&fx);
     (void)remove(sh_path);
@@ -1389,8 +1389,8 @@ static void test_generic_opened_files_pick_the_generic_lexer(void) {
     fx_init(&fx, "");
     BufferId py_id = BUFFER_NULL;
     BufferId make_id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(make_path), &make_id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(make_path), &make_id) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_PYTHON);
     TEST_ASSERT(ws_buffer(&fx.ws, make_id)->syntax.kind == LEXER_MAKEFILE);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, py_id)->gparse));

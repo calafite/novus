@@ -54,7 +54,7 @@ typedef enum {
 } InitStage;
 
 typedef struct {
-    Arena frame;
+    Arena* frame;
     Workspace ws;
     TtySession tty;
     InputParser parser;
@@ -85,7 +85,7 @@ typedef struct {
         if (!has_event) {
             break;
         }
-        status = editor_handle_event(&app->ws, &event, fs_monotonic_ns(), &app->frame);
+        status = editor_handle_event(&app->ws, &event, fs_monotonic_ns(), app->frame);
         if (status != STATUS_OK) {
             return status;
         }
@@ -132,7 +132,7 @@ typedef struct {
     if (status != STATUS_OK || !has_event) {
         return status;
     }
-    return editor_handle_event(&app->ws, &event, now_ns, &app->frame);
+    return editor_handle_event(&app->ws, &event, now_ns, app->frame);
 }
 
 /**
@@ -268,7 +268,7 @@ static int32_t poll_timeout_ms(const App* app) {
     }
     composer_begin_frame(&app->comp);
     RenderCursor cursor = { 0 };
-    status = render_workspace(&app->ws, &app->comp.back, &app->frame, &cursor);
+    status = render_workspace(&app->ws, &app->comp.back, app->frame, &cursor);
     if (status != STATUS_OK) {
         return status;
     }
@@ -399,7 +399,7 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
 
     if (ginst_has_active(&app->ws)) {
         bool changed = false;
-        const ExecStatus status = ginst_handle_poll(&app->ws, &app->frame, &changed);
+        const ExecStatus status = ginst_handle_poll(&app->ws, app->frame, &changed);
         *needs_render = *needs_render || changed;
         if (status != STATUS_OK) {
             return status;
@@ -416,7 +416,7 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
     }
 
     bool signs_changed = false;
-    ExecStatus status = gsigns_service(&app->ws, &app->frame, fs_monotonic_ns(), &signs_changed);
+    ExecStatus status = gsigns_service(&app->ws, app->frame, fs_monotonic_ns(), &signs_changed);
     *needs_render = *needs_render || signs_changed;
     if (status != STATUS_OK) {
         return status;
@@ -427,7 +427,7 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
         return STATUS_OK;
     }
 
-    status = config_format_service(&app->ws, &app->frame, fs_monotonic_ns());
+    status = config_format_service(&app->ws, app->frame, fs_monotonic_ns());
     const bool format_finished = app->ws.fmtsave.phase == FMTSAVE_IDLE;
     if (format_finished) {
         *needs_render = true;
@@ -550,7 +550,7 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
     bool needs_render = true;
     ExecStatus status = drain_events(app);
     while (status == STATUS_OK && !app->ws.quit_requested) {
-        arena_reset(&app->frame);
+        arena_reset(app->frame);
 
         status = present_frame(app, &needs_render);
         if (status != STATUS_OK) {
@@ -657,7 +657,7 @@ static bool config_fatal(ExecStatus status, bool explicit_config) {
     assert(stage != nullptr);
     assert(count == 0 || paths != nullptr);
 
-    ExecStatus status = arena_init(&app->frame, FRAME_ARENA_BLOCK);
+    ExecStatus status = arena_create(FRAME_ARENA_BLOCK, &app->frame);
     if (status != STATUS_OK) {
         return status;
     }
@@ -667,24 +667,25 @@ static bool config_fatal(ExecStatus status, bool explicit_config) {
     if (status != STATUS_OK) {
         heap_buf_destroy(&app->ansi);
         input_parser_destroy(&app->parser);
-        arena_destroy(&app->frame);
+        arena_destroy(app->frame);
+        app->frame = nullptr;
         return status;
     }
     *stage = INIT_BASE;
 
-    status = ws_open_all(&app->ws, &app->frame, paths, count, INITIAL_ROWS, INITIAL_COLS);
+    status = ws_open_all(&app->ws, app->frame, paths, count, INITIAL_ROWS, INITIAL_COLS);
     if (status != STATUS_OK) {
         return status;
     }
     *stage = INIT_EDITOR;
-    arena_reset(&app->frame);
+    arena_reset(app->frame);
 
-    status = config_load(&app->ws, &app->frame, languages_path, rc_path, skip_rc, skip_languages);
+    status = config_load(&app->ws, app->frame, languages_path, rc_path, skip_rc, skip_languages);
     const bool explicit_config = rc_path.len > 0;
     if (config_fatal(status, explicit_config)) {
         return status;
     }
-    arena_reset(&app->frame);
+    arena_reset(app->frame);
 
     status = tty_open(&app->tty);
     if (status != STATUS_OK) {
@@ -732,7 +733,8 @@ static void destroy_app(App* app, InitStage stage) {
         app->sched = nullptr;
         heap_buf_destroy(&app->ansi);
         input_parser_destroy(&app->parser);
-        arena_destroy(&app->frame);
+        arena_destroy(app->frame);
+        app->frame = nullptr;
         break;
     case INIT_NONE:
         break;

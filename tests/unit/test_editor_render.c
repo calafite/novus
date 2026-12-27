@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-19
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -106,7 +111,10 @@ static void test_primary_and_secondary_selections_are_distinct(void) {
 
 static void test_backward_selection_cursor_and_wide_cell(void) {
     Fx fx = { 0 };
-    fx_init(&fx, "ab\xE6\x97\xA5" "cd");
+    fx_init(
+        &fx, "ab\xE6\x97\xA5"
+             "cd"
+    );
     FX_SET(&fx, 0, bwd(1, 5));
     fx_render(&fx);
     Theme theme = fx.ws.theme;
@@ -175,7 +183,7 @@ static void test_selection_spans_scroll_and_wrap(void) {
     for (uint16_t r = 0; r < 5U; r += 1U) {
         for (uint16_t c = 0; c < 10U; c += 1U) {
             saw_selection = saw_selection || bg_is(&fx, r, c, theme.selection_bg)
-                || bg_is(&fx, r, c, theme.cursor_bg);
+                            || bg_is(&fx, r, c, theme.cursor_bg);
         }
     }
     TEST_ASSERT(saw_selection);
@@ -244,7 +252,8 @@ static void test_raw_bytes_render(void) {
     TEST_ASSERT(
         buffer_apply_edit(
             fx_buf(&fx), 1, 0, slice_from_parts(raw, 2), slice_empty(), slice_empty(), nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "a<FF>b"));
@@ -323,7 +332,8 @@ static void test_resize_and_edit_consistency(void) {
     TEST_ASSERT(
         buffer_apply_edit(
             fx_buf(&ref), 0, 0, slice_from_parts(all, total), slice_empty(), slice_empty(), nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     ref.ws.mode = MODE_INSERT;
     FX_SET(&ref, 0, sel_set_primary(&fx_view(&fx)->sel));
@@ -411,20 +421,20 @@ static bool file_is(const HeapBuf* path, const char* expect) {
 }
 
 static void test_save_conflict_and_force(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf path = { 0 };
     heap_buf_init(&dir);
     heap_buf_init(&path);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     TEST_ASSERT(join_cstr_path(&path, slice_from_parts(dir.data, dir.len), "doc.txt") == STATUS_OK);
     write_file(&path, "base\n");
 
     Fx fx = { 0 };
-    TEST_ASSERT(arena_init(&fx.frame, 1U << 16) == STATUS_OK);
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     ByteSlice path_s = slice_from_parts(path.data, path.len - 1U);
-    TEST_ASSERT(ws_open(&fx.ws, &fx.frame, path_s, ROWS, 200) == STATUS_OK);
+    TEST_ASSERT(ws_open(&fx.ws, fx.frame, path_s, ROWS, 200) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, 200) == STATUS_OK);
     fx_expect_text_at(__LINE__, &fx, "base\n");
 
@@ -448,11 +458,11 @@ static void test_save_conflict_and_force(void) {
     TEST_ASSERT(file_is(&path, "ABbase\n"));
 
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(path.data, path.len - 1U)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(path.data, path.len - 1U)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&path);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_save_without_name_reports_error(void) {
@@ -470,8 +480,8 @@ static void test_status_truncates_long_path_keeping_message(void) {
     memset(path + 23, 'p', 90);
     path[113] = 0;
     Fx fx = { 0 };
-    TEST_ASSERT(arena_init(&fx.frame, 1U << 16) == STATUS_OK);
-    TEST_ASSERT(ws_open(&fx.ws, &fx.frame, slice_from_cstr(path), ROWS, COLS) == STATUS_OK);
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    TEST_ASSERT(ws_open(&fx.ws, fx.frame, slice_from_cstr(path), ROWS, COLS) == STATUS_OK);
     fx_pin_classic_look(&fx.ws);
     TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, COLS) == STATUS_OK);
     keys(&fx, "ix");
@@ -484,18 +494,18 @@ static void test_status_truncates_long_path_keeping_message(void) {
 }
 
 static void test_missing_file_opens_as_new_buffer(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     Workspace ws = { 0 };
     TEST_ASSERT(
-        ws_open(&ws, &scratch, slice_from_cstr("/nonexistent-dir-novus/x.txt"), ROWS, COLS)
+        ws_open(&ws, scratch, slice_from_cstr("/nonexistent-dir-novus/x.txt"), ROWS, COLS)
         == STATUS_OK
     );
     TEST_ASSERT(buffer_total_bytes(&ws_focused_buffer(&ws)->buf) == 0);
     TEST_ASSERT(!buffer_is_dirty(&ws_focused_buffer(&ws)->buf));
     TEST_ASSERT(sel_set_count(&ws_focused_view(&ws)->sel) == 1);
     ws_destroy(&ws);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void fx_init_c(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
@@ -550,7 +560,7 @@ static void test_diff_gets_theme_colors(void) {
     TEST_ASSERT(fg_is(&fx, 4, 0, theme.syn_comment));
     TEST_ASSERT(!color_eq(theme.syn_diff_add, theme.syn_diff_del));
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("palette diff_add #102030")) == STATUS_OK
+        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("palette diff_add #102030")) == STATUS_OK
     );
     fx_render(&fx);
     TEST_ASSERT(fg_is(&fx, 2, 2, color_rgb(0x10, 0x20, 0x30)));
@@ -600,17 +610,15 @@ static void test_palette_changes_syntax_colors(void) {
     Fx fx = { 0 };
     fx_init_c(&fx, "return 1;\n", ROWS, WIDE_COLS);
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("palette keyword #102030")) == STATUS_OK
+        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("palette keyword #102030")) == STATUS_OK
     );
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("palette number #405060")) == STATUS_OK
+        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("palette number #405060")) == STATUS_OK
     );
     fx_render(&fx);
     TEST_ASSERT(fg_is(&fx, 0, 1, color_rgb(0x10, 0x20, 0x30)));
     TEST_ASSERT(fg_is(&fx, 0, 7, color_rgb(0x40, 0x50, 0x60)));
-    TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("set syntax off")) == STATUS_OK
-    );
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax off")) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(fg_is(&fx, 0, 1, fx.ws.theme.fg));
     TEST_ASSERT(fg_is(&fx, 0, 7, fx.ws.theme.fg));
@@ -716,8 +724,7 @@ int main(void) {
         { "cursor_shape_follows_mode", test_cursor_shape_follows_mode },
         { "primary_and_secondary_selections_are_distinct",
           test_primary_and_secondary_selections_are_distinct },
-        { "backward_selection_cursor_and_wide_cell",
-          test_backward_selection_cursor_and_wide_cell },
+        { "backward_selection_cursor_and_wide_cell", test_backward_selection_cursor_and_wide_cell },
         { "newline_and_eof_cells_are_drawn", test_newline_and_eof_cells_are_drawn },
         { "insert_mode_draws_secondary_cursors_and_primary_range",
           test_insert_mode_draws_secondary_cursors_and_primary_range },

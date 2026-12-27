@@ -516,8 +516,8 @@ static uint64_t tilde_run(ByteSlice text) {
 
 /* builds the styled hover lines from the contents field of a hover result. */
 [[nodiscard]] static ExecStatus build_hover(yyjson_val* contents, LspHover* hover) {
-    Arena arena = { 0 };
-    ExecStatus st = arena_init(&arena, HOVER_ARENA_BYTES);
+    Arena* arena = nullptr;
+    ExecStatus st = arena_create(HOVER_ARENA_BYTES, &arena);
     if (st != STATUS_OK) {
         return st;
     }
@@ -525,12 +525,12 @@ static uint64_t tilde_run(ByteSlice text) {
         yyjson_arr_iter iter = yyjson_arr_iter_with(contents);
         yyjson_val* item = nullptr;
         while (st == STATUS_OK && (item = yyjson_arr_iter_next(&iter)) != nullptr) {
-            st = append_content(&arena, hover, item);
+            st = append_content(arena, hover, item);
         }
     } else {
-        st = append_content(&arena, hover, contents);
+        st = append_content(arena, hover, contents);
     }
-    arena_destroy(&arena);
+    arena_destroy(arena);
     return st;
 }
 
@@ -545,12 +545,12 @@ static uint64_t tilde_run(ByteSlice text) {
     hover->text.len = 0;
     hover->styles.len = 0;
     hover->truncated = false;
-    Arena arena = { 0 };
-    ExecStatus st = arena_init(&arena, HOVER_ARENA_BYTES);
+    Arena* arena = nullptr;
+    ExecStatus st = arena_create(HOVER_ARENA_BYTES, &arena);
     if (st == STATUS_OK) {
-        st = append_markup(&arena, hover, text, literal);
+        st = append_markup(arena, hover, text, literal);
     }
-    arena_destroy(&arena);
+    arena_destroy(arena);
     if (st != STATUS_OK) {
         lsp_ui_close_hover(&ws->lspui);
         ws_set_message(ws, "out of memory");

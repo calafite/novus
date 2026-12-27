@@ -22,17 +22,17 @@
 #include <string.h>
 
 typedef struct {
-    Arena scratch;
+    Arena* scratch;
     HeapBuf dir;
     HeapBuf path;
 } Tmp;
 
 static void tmp_init(Tmp* tmp) {
     *tmp = (Tmp){ 0 };
-    TEST_ASSERT(arena_init(&tmp->scratch, 1U << 16) == STATUS_OK);
+    TEST_ASSERT(arena_create(1U << 16, &tmp->scratch) == STATUS_OK);
     heap_buf_init(&tmp->dir);
     heap_buf_init(&tmp->path);
-    TEST_ASSERT(fs_create_temp_dir(&tmp->scratch, &tmp->dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(tmp->scratch, &tmp->dir) == STATUS_OK);
 }
 
 static ByteSlice tmp_path(Tmp* tmp, const char* name) {
@@ -65,13 +65,13 @@ static bool tmp_file_is(Tmp* tmp, const char* name, const char* expect) {
 
 static void tmp_cleanup(Tmp* tmp, const char* const* names, uint32_t count) {
     for (uint32_t i = 0; i < count; i += 1U) {
-        TEST_ASSERT(fs_unlink(&tmp->scratch, tmp_path(tmp, names[i])) == STATUS_OK);
+        TEST_ASSERT(fs_unlink(tmp->scratch, tmp_path(tmp, names[i])) == STATUS_OK);
     }
     ByteSlice dir = slice_from_parts(tmp->dir.data, tmp->dir.len);
-    TEST_ASSERT(fs_remove_dir(&tmp->scratch, dir) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(tmp->scratch, dir) == STATUS_OK);
     heap_buf_destroy(&tmp->path);
     heap_buf_destroy(&tmp->dir);
-    arena_destroy(&tmp->scratch);
+    arena_destroy(tmp->scratch);
 }
 
 static ViewId split(Fx* fx, ViewId from, SplitKind kind) {
@@ -196,52 +196,52 @@ static void test_open_file_reuses_buffer_for_same_real_path(void) {
     TEST_ASSERT(heap_buf_append(&real_copy, real.ptr, real.len) == STATUS_OK);
     ByteSlice link_path = tmp_path(&tmp, "link.txt");
     TEST_ASSERT(
-        fs_create_symlink(&tmp.scratch, slice_from_parts(real_copy.data, real_copy.len), link_path)
+        fs_create_symlink(tmp.scratch, slice_from_parts(real_copy.data, real_copy.len), link_path)
         == STATUS_OK
     );
 
     Fx fx = { 0 };
-    TEST_ASSERT(arena_init(&fx.frame, 1U << 16) == STATUS_OK);
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx.grid, 8, 40) == STATUS_OK);
     TEST_ASSERT(
-        ws_open(&fx.ws, &fx.frame, slice_from_parts(real_copy.data, real_copy.len), 8, 40)
+        ws_open(&fx.ws, fx.frame, slice_from_parts(real_copy.data, real_copy.len), 8, 40)
         == STATUS_OK
     );
     Workspace* ws = &fx.ws;
     BufferId a = ws_focused_view(ws)->buffer;
     BufferId again = BUFFER_NULL;
     TEST_ASSERT(
-        ws_open_file(ws, &tmp.scratch, slice_from_parts(real_copy.data, real_copy.len), &again)
+        ws_open_file(ws, tmp.scratch, slice_from_parts(real_copy.data, real_copy.len), &again)
         == STATUS_OK
     );
     TEST_ASSERT(buffer_id_eq(a, again));
-    TEST_ASSERT(ws_open_file(ws, &tmp.scratch, tmp_path(&tmp, "link.txt"), &again) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "link.txt"), &again) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(a, again));
     HeapBuf dotted = { 0 };
     heap_buf_init(&dotted);
     TEST_ASSERT(heap_buf_append(&dotted, tmp.dir.data, tmp.dir.len) == STATUS_OK);
     TEST_ASSERT(heap_buf_append(&dotted, "/./a.txt", 8) == STATUS_OK);
     TEST_ASSERT(
-        ws_open_file(ws, &tmp.scratch, slice_from_parts(dotted.data, dotted.len), &again)
+        ws_open_file(ws, tmp.scratch, slice_from_parts(dotted.data, dotted.len), &again)
         == STATUS_OK
     );
     TEST_ASSERT(buffer_id_eq(a, again));
     TEST_ASSERT(ws_buffer_count(ws) == 1);
 
     BufferId b = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(ws, &tmp.scratch, tmp_path(&tmp, "b.txt"), &b) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "b.txt"), &b) == STATUS_OK);
     TEST_ASSERT(!buffer_id_eq(a, b) && ws_buffer_count(ws) == 2);
     expect_text_at(__LINE__, &ws_buffer(ws, b)->buf, "beta\n");
 
     BufferId missing = BUFFER_NULL;
     BufferId missing_again = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(ws, &tmp.scratch, tmp_path(&tmp, "new.txt"), &missing) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "new.txt"), &missing) == STATUS_OK);
     ByteSlice new_path = tmp_path(&tmp, "new.txt");
-    TEST_ASSERT(ws_open_file(ws, &tmp.scratch, new_path, &missing_again) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(ws, tmp.scratch, new_path, &missing_again) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(missing, missing_again) && ws_buffer_count(ws) == 3);
     TEST_ASSERT(buffer_total_bytes(&ws_buffer(ws, missing)->buf) == 0);
-    TEST_ASSERT(ws_open_file(ws, &tmp.scratch, slice_empty(), &again) == STATUS_ERR_INVALID);
-    TEST_ASSERT(ws_open_file(ws, &tmp.scratch, slice_from_cstr("/"), &again) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ws_open_file(ws, tmp.scratch, slice_empty(), &again) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ws_open_file(ws, tmp.scratch, slice_from_cstr("/"), &again) == STATUS_ERR_INVALID);
     TEST_ASSERT(ws_buffer_count(ws) == 3);
 
     fx_destroy(&fx);
@@ -278,7 +278,7 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     };
 
     Workspace ws = { 0 };
-    TEST_ASSERT(ws_open_all(&ws, &tmp.scratch, paths, 4, 8, 40) == STATUS_OK);
+    TEST_ASSERT(ws_open_all(&ws, tmp.scratch, paths, 4, 8, 40) == STATUS_OK);
     TEST_ASSERT(ws_buffer_count(&ws) == 3 && ws_view_count(&ws) == 1);
     BufferId shown = ws_focused_view(&ws)->buffer;
     TEST_ASSERT(buffer_id_eq(shown, ws_buffer_next_id(&ws, BUFFER_NULL)));
@@ -291,8 +291,8 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     ws_destroy(&ws);
 
     ByteSlice bad[] = { paths[0], slice_from_cstr("/") };
-    TEST_ASSERT(ws_open_all(&ws, &tmp.scratch, bad, 2, 8, 40) != STATUS_OK);
-    TEST_ASSERT(ws_open_all(&ws, &tmp.scratch, nullptr, 0, 8, 40) == STATUS_OK);
+    TEST_ASSERT(ws_open_all(&ws, tmp.scratch, bad, 2, 8, 40) != STATUS_OK);
+    TEST_ASSERT(ws_open_all(&ws, tmp.scratch, nullptr, 0, 8, 40) == STATUS_OK);
     TEST_ASSERT(ws_buffer_count(&ws) == 1);
     ws_destroy(&ws);
 
@@ -824,7 +824,7 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
     tmp_init(&tmp);
     tmp_write(&tmp, "doc.txt", "base\n");
     Workspace ws = { 0 };
-    TEST_ASSERT(ws_open(&ws, &tmp.scratch, tmp_path(&tmp, "doc.txt"), 8, 40) == STATUS_OK);
+    TEST_ASSERT(ws_open(&ws, tmp.scratch, tmp_path(&tmp, "doc.txt"), 8, 40) == STATUS_OK);
     BufferId id = ws_focused_view(&ws)->buffer;
     TEST_ASSERT(
         buffer_apply_edit(
@@ -834,7 +834,7 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
         == STATUS_OK
     );
     TEST_ASSERT(ws_buffer_dirty(&ws, id));
-    TEST_ASSERT(ws_save_buffer(&ws, id, &tmp.scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(ws_save_buffer(&ws, id, tmp.scratch, slice_empty(), false) == STATUS_OK);
     TEST_ASSERT(!ws_buffer_dirty(&ws, id));
     TEST_ASSERT(tmp_file_is(&tmp, "doc.txt", "Abase\n"));
 
@@ -846,17 +846,17 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
         )
         == STATUS_OK
     );
-    TEST_ASSERT(ws_save_buffer(&ws, id, &tmp.scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(ws_save_buffer(&ws, id, tmp.scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
     TEST_ASSERT(tmp_file_is(&tmp, "doc.txt", "external change\n"));
     TEST_ASSERT(ws_buffer_dirty(&ws, id));
-    TEST_ASSERT(ws_save_buffer(&ws, id, &tmp.scratch, slice_empty(), true) == STATUS_OK);
+    TEST_ASSERT(ws_save_buffer(&ws, id, tmp.scratch, slice_empty(), true) == STATUS_OK);
     TEST_ASSERT(tmp_file_is(&tmp, "doc.txt", "BAbase\n"));
 
     TEST_ASSERT(
-        ws_save_buffer(&ws, id, &tmp.scratch, tmp_path(&tmp, "copy.txt"), false) == STATUS_OK
+        ws_save_buffer(&ws, id, tmp.scratch, tmp_path(&tmp, "copy.txt"), false) == STATUS_OK
     );
     BufferId again = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&ws, &tmp.scratch, tmp_path(&tmp, "copy.txt"), &again) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&ws, tmp.scratch, tmp_path(&tmp, "copy.txt"), &again) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(again, id));
     ws_destroy(&ws);
     const char* names[] = { "doc.txt", "copy.txt" };

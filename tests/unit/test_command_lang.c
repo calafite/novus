@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-05
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "config/langconf.h"
 #include "core/arena.h"
@@ -40,13 +45,8 @@ static void read_file_expect_at(
     TEST_ASSERT(fs_read_file(scratch, slice_from_cstr(path), &data) == STATUS_OK);
     if (!slice_eq(slice_from_parts(data.data, data.len), slice_from_cstr(expected))) {
         fprintf(
-            stderr,
-            "FAIL %s:%u: got '%.*s' expected '%s'\n",
-            __FILE__,
-            line,
-            (int)data.len,
-            (const char*)data.data,
-            expected
+            stderr, "FAIL %s:%u: got '%.*s' expected '%s'\n", __FILE__, line, (int)data.len,
+            (const char*)data.data, expected
         );
         abort();
     }
@@ -71,14 +71,13 @@ static const char* cstr_from_buf(const HeapBuf* buf) {
 
 static bool prompt_text_is(const Fx* fx, const char* expect) {
     return slice_eq(
-        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len),
-        slice_from_cstr(expect)
+        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len), slice_from_cstr(expect)
     );
 }
 
 static void test_fs_helpers(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf f1 = { 0 };
     HeapBuf f2 = { 0 };
@@ -94,7 +93,7 @@ static void test_fs_helpers(void) {
     heap_buf_init(&names);
     heap_buf_init(&entries);
 
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     join_path(&f1, &dir, "zeta.txt");
     join_path(&f2, &dir, "alpha.txt");
     join_path(&sub, &dir, "mid_dir");
@@ -103,30 +102,28 @@ static void test_fs_helpers(void) {
 
     HeapBuf tmp_sub = { 0 };
     heap_buf_init(&tmp_sub);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &tmp_sub) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &tmp_sub) == STATUS_OK);
     TEST_ASSERT(
         fs_rename_replace(
-            &scratch,
-            slice_from_parts(tmp_sub.data, tmp_sub.len),
+            scratch, slice_from_parts(tmp_sub.data, tmp_sub.len),
             slice_from_parts(sub.data, sub.len)
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     heap_buf_destroy(&tmp_sub);
 
-    TEST_ASSERT(
-        fs_read_file(&scratch, slice_from_parts(f2.data, f2.len), &data) == STATUS_OK
-    );
+    TEST_ASSERT(fs_read_file(scratch, slice_from_parts(f2.data, f2.len), &data) == STATUS_OK);
     TEST_ASSERT(slice_eq(slice_from_parts(data.data, data.len), slice_from_cstr("hello world")));
     TEST_ASSERT(
-        fs_read_file(&scratch, slice_from_parts(sub.data, sub.len), &data) == STATUS_ERR_INVALID
+        fs_read_file(scratch, slice_from_parts(sub.data, sub.len), &data) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(
-        fs_read_file(&scratch, slice_from_cstr("/tmp/novus-does-not-exist-9999"), &data)
+        fs_read_file(scratch, slice_from_cstr("/tmp/novus-does-not-exist-9999"), &data)
         == STATUS_ERR_NOT_FOUND
     );
 
     TEST_ASSERT(
-        fs_list_dir(&scratch, slice_from_parts(dir.data, dir.len), &names, &entries) == STATUS_OK
+        fs_list_dir(scratch, slice_from_parts(dir.data, dir.len), &names, &entries) == STATUS_OK
     );
     uint64_t count = entries.len / (uint64_t)sizeof(FsDirEntry);
     TEST_ASSERT(count == 3U);
@@ -151,10 +148,10 @@ static void test_fs_helpers(void) {
     }
     heap_buf_destroy(&rc_path);
 
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(f1.data, f1.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(f2.data, f2.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(f1.data, f1.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(f2.data, f2.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
 
     heap_buf_destroy(&entries);
     heap_buf_destroy(&names);
@@ -163,19 +160,19 @@ static void test_fs_helpers(void) {
     heap_buf_destroy(&f2);
     heap_buf_destroy(&f1);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_file_and_quit_commands(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf pa = { 0 };
     HeapBuf pb = { 0 };
     heap_buf_init(&dir);
     heap_buf_init(&pa);
     heap_buf_init(&pb);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     join_path(&pa, &dir, "a.txt");
     join_path(&pb, &dir, "b.txt");
     write_file_bytes(cstr_from_buf(&pa), "alpha\n");
@@ -205,13 +202,13 @@ static void test_file_and_quit_commands(void) {
 
     keys(&fx, "iY<Esc>");
     keys(&fx, ":w<CR>");
-    read_file_expect(&scratch, cstr_from_buf(&pa), "Yalpha\n");
+    read_file_expect(scratch, cstr_from_buf(&pa), "Yalpha\n");
 
     write_file_bytes(cstr_from_buf(&pa), "external\n");
     keys(&fx, "iZ<Esc>:w<CR>");
     TEST_ASSERT(fx_message_is(&fx, "file changed on disk: use :w! to overwrite"));
     keys(&fx, ":w!<CR>");
-    read_file_expect(&scratch, cstr_from_buf(&pa), "YZalpha\n");
+    read_file_expect(scratch, cstr_from_buf(&pa), "YZalpha\n");
 
     cmd.len = 0;
     TEST_ASSERT(heap_buf_append(&cmd, ":vs ", 4) == STATUS_OK);
@@ -246,7 +243,7 @@ static void test_file_and_quit_commands(void) {
     TEST_ASSERT(ws_view_count(&fx.ws) == 1U);
     keys(&fx, ":wq<CR>");
     TEST_ASSERT(fx.ws.quit_requested);
-    read_file_expect(&scratch, cstr_from_buf(&pa), "YZQalpha\n");
+    read_file_expect(scratch, cstr_from_buf(&pa), "YZQalpha\n");
 
     fx.ws.quit_requested = false;
     keys(&fx, ":enew<CR>");
@@ -257,25 +254,25 @@ static void test_file_and_quit_commands(void) {
     keys(&fx, ":b b.txt<CR>");
     FX_TEXT(&fx, "beta\n");
     keys(&fx, "iB<Esc>:wa<CR>");
-    read_file_expect(&scratch, cstr_from_buf(&pb), "Bbeta\n");
+    read_file_expect(scratch, cstr_from_buf(&pb), "Bbeta\n");
     keys(&fx, "iC<Esc>:wqa<CR>");
     TEST_ASSERT(fx.ws.quit_requested);
-    read_file_expect(&scratch, cstr_from_buf(&pb), "BCbeta\n");
+    read_file_expect(scratch, cstr_from_buf(&pb), "BCbeta\n");
 
     fx_destroy(&fx);
     heap_buf_destroy(&cmd);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(pa.data, pa.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(pb.data, pb.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(pa.data, pa.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(pb.data, pb.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&pb);
     heap_buf_destroy(&pa);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_buffer_commands(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf p1 = { 0 };
     HeapBuf p2 = { 0 };
@@ -286,19 +283,19 @@ static void test_buffer_commands(void) {
     heap_buf_init(&p2);
     heap_buf_init(&sub);
     heap_buf_init(&p3);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     join_path(&p1, &dir, "first.c");
     join_path(&p2, &dir, "second.c");
     join_path(&sub, &dir, "sub");
     HeapBuf tmp_sub = { 0 };
     heap_buf_init(&tmp_sub);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &tmp_sub) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &tmp_sub) == STATUS_OK);
     TEST_ASSERT(
         fs_rename_replace(
-            &scratch,
-            slice_from_parts(tmp_sub.data, tmp_sub.len),
+            scratch, slice_from_parts(tmp_sub.data, tmp_sub.len),
             slice_from_parts(sub.data, sub.len)
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     heap_buf_destroy(&tmp_sub);
     join_path(&p3, &sub, "first.c");
@@ -308,18 +305,18 @@ static void test_buffer_commands(void) {
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 10, 60);
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("e ")) != STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("e ")) != STATUS_OK);
     BufferId id1 = BUFFER_NULL;
     BufferId id2 = BUFFER_NULL;
     BufferId id3 = BUFFER_NULL;
     TEST_ASSERT(
-        ws_open_file(&fx.ws, &fx.frame, slice_from_parts(p1.data, p1.len), &id1) == STATUS_OK
+        ws_open_file(&fx.ws, fx.frame, slice_from_parts(p1.data, p1.len), &id1) == STATUS_OK
     );
     TEST_ASSERT(
-        ws_open_file(&fx.ws, &fx.frame, slice_from_parts(p2.data, p2.len), &id2) == STATUS_OK
+        ws_open_file(&fx.ws, fx.frame, slice_from_parts(p2.data, p2.len), &id2) == STATUS_OK
     );
     TEST_ASSERT(
-        ws_open_file(&fx.ws, &fx.frame, slice_from_parts(p3.data, p3.len), &id3) == STATUS_OK
+        ws_open_file(&fx.ws, fx.frame, slice_from_parts(p3.data, p3.len), &id3) == STATUS_OK
     );
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id1) == STATUS_OK);
     FX_TEXT(&fx, "one");
@@ -351,17 +348,17 @@ static void test_buffer_commands(void) {
     TEST_ASSERT(ws_buffer_count(&fx.ws) == 3U);
 
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(p3.data, p3.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(p1.data, p1.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(p2.data, p2.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(p3.data, p3.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(p1.data, p1.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(p2.data, p2.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&p3);
     heap_buf_destroy(&sub);
     heap_buf_destroy(&p2);
     heap_buf_destroy(&p1);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_set_options_and_propagation(void) {
@@ -426,20 +423,20 @@ static void test_set_options_and_propagation(void) {
 }
 
 static void test_map_and_unmap(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf p = { 0 };
     heap_buf_init(&dir);
     heap_buf_init(&p);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     join_path(&p, &dir, "mapped.txt");
     write_file_bytes(cstr_from_buf(&p), "abc\n");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 10, 60);
     BufferId id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_parts(p.data, p.len), &id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_parts(p.data, p.len), &id) == STATUS_OK);
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
 
     keys(&fx, ":map normal <space>w :write<CR>");
@@ -450,7 +447,7 @@ static void test_map_and_unmap(void) {
     keys(&fx, ":map select j move_up<CR>");
 
     keys(&fx, "iZ<Esc> w");
-    read_file_expect(&scratch, cstr_from_buf(&p), "Zabc\n");
+    read_file_expect(scratch, cstr_from_buf(&p), "Zabc\n");
     keys(&fx, " t");
     TEST_ASSERT(fx.ws.options.layout.tabstop == 8U);
 
@@ -479,11 +476,11 @@ static void test_map_and_unmap(void) {
     FX_SELS(&fx, fwd(6, 7));
 
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(p.data, p.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(p.data, p.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&p);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_palette_and_themes(void) {
@@ -551,8 +548,8 @@ static void test_palette_and_themes(void) {
 }
 
 static void test_prompt_editing_scroll_and_completion(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf fa = { 0 };
     HeapBuf fb = { 0 };
@@ -563,19 +560,19 @@ static void test_prompt_editing_scroll_and_completion(void) {
     heap_buf_init(&fb);
     heap_buf_init(&sub);
     heap_buf_init(&fc);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     join_path(&fa, &dir, "alpha.txt");
     join_path(&fb, &dir, "apricot.txt");
     join_path(&sub, &dir, "assets");
     HeapBuf tmp_sub = { 0 };
     heap_buf_init(&tmp_sub);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &tmp_sub) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &tmp_sub) == STATUS_OK);
     TEST_ASSERT(
         fs_rename_replace(
-            &scratch,
-            slice_from_parts(tmp_sub.data, tmp_sub.len),
+            scratch, slice_from_parts(tmp_sub.data, tmp_sub.len),
             slice_from_parts(sub.data, sub.len)
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     heap_buf_destroy(&tmp_sub);
     join_path(&fc, &sub, "nested.txt");
@@ -730,45 +727,44 @@ static void test_prompt_editing_scroll_and_completion(void) {
     heap_buf_destroy(&expect_a);
     heap_buf_destroy(&prefix_cmd);
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fc.data, fc.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fa.data, fa.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fb.data, fb.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fc.data, fc.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fa.data, fa.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fb.data, fb.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&fc);
     heap_buf_destroy(&sub);
     heap_buf_destroy(&fb);
     heap_buf_destroy(&fa);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_rc_sourcing_and_skip(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf rc = { 0 };
     heap_buf_init(&dir);
     heap_buf_init(&rc);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     join_path(&rc, &dir, "custom.rc");
     write_file_bytes(
-        cstr_from_buf(&rc),
-        "# comment line\n"
-        "\n"
-        "   # indented comment\n"
-        "set tabstop 2\n"
-        "set relativenumber true\n"
-        "set width_mode legacy\n"
-        "map normal <space>t :set tabstop 6\n"
-        "palette bg #18181b\n"
-        "palette sel_primary #3f3f46\n"
+        cstr_from_buf(&rc), "# comment line\n"
+                            "\n"
+                            "   # indented comment\n"
+                            "set tabstop 2\n"
+                            "set relativenumber true\n"
+                            "set width_mode legacy\n"
+                            "map normal <space>t :set tabstop 6\n"
+                            "palette bg #18181b\n"
+                            "palette sel_primary #3f3f46\n"
     );
 
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
     TEST_ASSERT(
-        ex_load_rc(&fx.ws, &fx.frame, slice_from_parts(rc.data, rc.len), false) == STATUS_OK
+        ex_load_rc(&fx.ws, fx.frame, slice_from_parts(rc.data, rc.len), false) == STATUS_OK
     );
     TEST_ASSERT(fx.ws.options.layout.tabstop == 2U);
     TEST_ASSERT(fx.ws.options.layout.relative_line_numbers);
@@ -782,8 +778,7 @@ static void test_rc_sourcing_and_skip(void) {
 
     TEST_ASSERT(
         ex_source_text(
-            &fx.ws,
-            &fx.frame,
+            &fx.ws, fx.frame,
             slice_from_cstr(
                 "\n"
                 "# comment\n"
@@ -791,25 +786,24 @@ static void test_rc_sourcing_and_skip(void) {
                 "map normal H \"goto_line_start\"\n"
                 "palette fg \\#112233\n"
             )
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(fx.ws.options.layout.tabstop == 4U);
     TEST_ASSERT(color_eq(fx.ws.theme.fg, color_rgb(0x11, 0x22, 0x33)));
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("set \"unclosed")) == STATUS_ERR_INVALID
+        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set \"unclosed")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx_message_is(&fx, "unclosed quote"));
     fx_destroy(&fx);
 
     fx_init(&fx, "hello\n");
-    TEST_ASSERT(
-        ex_load_rc(&fx.ws, &fx.frame, slice_from_parts(rc.data, rc.len), true) == STATUS_OK
-    );
+    TEST_ASSERT(ex_load_rc(&fx.ws, fx.frame, slice_from_parts(rc.data, rc.len), true) == STATUS_OK);
     TEST_ASSERT(fx.ws.options.layout.tabstop == 4U);
     TEST_ASSERT(!fx.ws.options.width_mode_overridden);
 
     TEST_ASSERT(
-        ex_load_rc(&fx.ws, &fx.frame, slice_from_cstr("/tmp/novus-no-such-rc-9999"), false)
+        ex_load_rc(&fx.ws, fx.frame, slice_from_cstr("/tmp/novus-no-such-rc-9999"), false)
         == STATUS_ERR_NOT_FOUND
     );
     TEST_ASSERT(fx_message_is(&fx, "failed to load rc file"));
@@ -819,17 +813,15 @@ static void test_rc_sourcing_and_skip(void) {
     heap_buf_init(&bad_rc);
     join_path(&bad_rc, &dir, "bad.rc");
     write_file_bytes(
-        cstr_from_buf(&bad_rc),
-        "set tabstop 2\n"
-        "set bogus_opt 1\n"
-        "# comment on line 3\n"
-        "set number false\n"
-        "unknown_cmd\n"
+        cstr_from_buf(&bad_rc), "set tabstop 2\n"
+                                "set bogus_opt 1\n"
+                                "# comment on line 3\n"
+                                "set number false\n"
+                                "unknown_cmd\n"
     );
     fx_init(&fx, "hello\n");
     TEST_ASSERT(
-        ex_load_rc(&fx.ws, &fx.frame, slice_from_parts(bad_rc.data, bad_rc.len), false)
-        == STATUS_OK
+        ex_load_rc(&fx.ws, fx.frame, slice_from_parts(bad_rc.data, bad_rc.len), false) == STATUS_OK
     );
     TEST_ASSERT(fx.ws.options.layout.tabstop == 2U);
     TEST_ASSERT(!fx.ws.options.layout.show_line_numbers);
@@ -837,13 +829,9 @@ static void test_rc_sourcing_and_skip(void) {
     HeapBuf expect_errs = { 0 };
     heap_buf_init(&expect_errs);
     TEST_ASSERT(heap_buf_append(&expect_errs, bad_rc.data, bad_rc.len) == STATUS_OK);
-    TEST_ASSERT(
-        heap_buf_append(&expect_errs, ":2: unknown option\n", 19) == STATUS_OK
-    );
+    TEST_ASSERT(heap_buf_append(&expect_errs, ":2: unknown option\n", 19) == STATUS_OK);
     TEST_ASSERT(heap_buf_append(&expect_errs, bad_rc.data, bad_rc.len) == STATUS_OK);
-    TEST_ASSERT(
-        heap_buf_append(&expect_errs, ":5: unknown command\n", 20) == STATUS_OK
-    );
+    TEST_ASSERT(heap_buf_append(&expect_errs, ":5: unknown command\n", 20) == STATUS_OK);
     TEST_ASSERT(slice_eq(
         langconf_errors(&fx.ws.langconf), slice_from_parts(expect_errs.data, expect_errs.len)
     ));
@@ -867,43 +855,41 @@ static void test_rc_sourcing_and_skip(void) {
     fx_init(&fx, "hello\n");
     TEST_ASSERT(
         ex_source_text(
-            &fx.ws,
-            &fx.frame,
+            &fx.ws, fx.frame,
             slice_from_cstr(
                 "set tabstop 6\n"
                 "set \"unclosed\n"
                 "set nowrap\n"
             )
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(fx.ws.options.layout.tabstop == 6U);
     TEST_ASSERT(!fx.ws.options.layout.wrap);
     TEST_ASSERT(fx.ws.langconf.error_count == 1U);
-    TEST_ASSERT(slice_eq(
-        langconf_errors(&fx.ws.langconf), slice_from_cstr("<rc>:2: unclosed quote\n")
-    ));
+    TEST_ASSERT(
+        slice_eq(langconf_errors(&fx.ws.langconf), slice_from_cstr("<rc>:2: unclosed quote\n"))
+    );
     TEST_ASSERT(fx.ws.message_is_error);
     TEST_ASSERT(
         fx_message_is(&fx, "config: 1 error, :config-errors; first: <rc>:2: unclosed quote")
     );
     fx_destroy(&fx);
 
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(bad_rc.data, bad_rc.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(bad_rc.data, bad_rc.len)) == STATUS_OK);
     heap_buf_destroy(&bad_rc);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(rc.data, rc.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(rc.data, rc.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&rc);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 static void test_messages_command(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
 
-    TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages!")) == STATUS_ERR_INVALID
-    );
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages!")) == STATUS_ERR_INVALID);
     TEST_ASSERT(fx.ws.message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "usage: :messages"));
 
@@ -911,7 +897,7 @@ static void test_messages_command(void) {
     fx_init(&fx, "hello\n");
 
     TEST_ASSERT(fx.ws.msg_history_count == 0);
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
     TEST_ASSERT(!fx.ws.message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "no messages"));
     uint32_t after_empty = fx.ws.msg_history_count;
@@ -926,44 +912,42 @@ static void test_messages_command(void) {
     TEST_ASSERT(fx.ws.msg_history_count == after_empty + 4U);
 
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages arg")) == STATUS_ERR_INVALID
+        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages arg")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx_message_is(&fx, "usage: :messages"));
 
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
     BufferId msg_buf = fx.ws.messages_buffer;
     TEST_ASSERT(!buffer_id_is_null(msg_buf));
     TEST_ASSERT(buffer_id_eq(fx_view(&fx)->buffer, msg_buf));
     TEST_ASSERT(!ws_focused_dirty(&fx.ws));
     FX_TEXT(
-        &fx,
-        "no messages\n"
-        "info 1\n"
-        "error: err 1\n"
-        "info 2\n"
-        "error: err 2\n"
-        "error: usage: :messages\n"
+        &fx, "no messages\n"
+             "info 1\n"
+             "error: err 1\n"
+             "info 2\n"
+             "error: err 2\n"
+             "error: usage: :messages\n"
     );
 
     uint32_t buf_count = ws_buffer_count(&fx.ws);
     ws_set_message(&fx.ws, "info 3");
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
     TEST_ASSERT(ws_buffer_count(&fx.ws) == buf_count);
     TEST_ASSERT(buffer_id_eq(fx.ws.messages_buffer, msg_buf));
     FX_TEXT(
-        &fx,
-        "no messages\n"
-        "info 1\n"
-        "error: err 1\n"
-        "info 2\n"
-        "error: err 2\n"
-        "error: usage: :messages\n"
-        "info 3\n"
+        &fx, "no messages\n"
+             "info 1\n"
+             "error: err 1\n"
+             "info 2\n"
+             "error: err 2\n"
+             "error: usage: :messages\n"
+             "info 3\n"
     );
 
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("bd")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("bd")) == STATUS_OK);
     TEST_ASSERT(buffer_id_is_null(fx.ws.messages_buffer));
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
     TEST_ASSERT(!buffer_id_is_null(fx.ws.messages_buffer));
 
     fx_destroy(&fx);
@@ -978,7 +962,7 @@ static void test_messages_command(void) {
         }
     }
     TEST_ASSERT(fx.ws.msg_history_count == EDITOR_MSG_HISTORY_CAP);
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
     HeapBuf expected = { 0 };
     heap_buf_init(&expected);
     for (uint32_t i = 6U; i < 70U; i += 1U) {
@@ -1104,14 +1088,15 @@ static void make_dir(Arena* scratch, const HeapBuf* parent, const char* name, He
     TEST_ASSERT(
         fs_rename_replace(
             scratch, slice_from_parts(tmp.data, tmp.len), slice_from_parts(out->data, out->len)
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     heap_buf_destroy(&tmp);
 }
 
 static void test_quote_aware_and_map_action_completion(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     HeapBuf sub = { 0 };
     HeapBuf nested = { 0 };
@@ -1125,9 +1110,9 @@ static void test_quote_aware_and_map_action_completion(void) {
     heap_buf_init(&fb);
     heap_buf_init(&fc);
 
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
-    make_dir(&scratch, &dir, "sub dir", &sub);
-    make_dir(&scratch, &sub, "nested dir", &nested);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    make_dir(scratch, &dir, "sub dir", &sub);
+    make_dir(scratch, &sub, "nested dir", &nested);
     join_path(&fa, &sub, "alpha file.txt");
     join_path(&fb, &sub, "apricot.txt");
     join_path(&fc, &nested, "inside.txt");
@@ -1230,19 +1215,19 @@ static void test_quote_aware_and_map_action_completion(void) {
     heap_buf_destroy(&cmd);
     fx_destroy(&fx);
 
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fc.data, fc.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(nested.data, nested.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fa.data, fa.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, slice_from_parts(fb.data, fb.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fc.data, fc.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(nested.data, nested.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fa.data, fa.len)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fb.data, fb.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&fc);
     heap_buf_destroy(&fb);
     heap_buf_destroy(&fa);
     heap_buf_destroy(&nested);
     heap_buf_destroy(&sub);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 int main(void) {

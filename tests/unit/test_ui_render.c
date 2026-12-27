@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-02
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "buffer/buffer.h"
@@ -422,33 +422,33 @@ static void test_git_head_variants(void) {
     tmp_write(&t, "a/src/deep/f.c", "x\n");
     tmp_write(&t, "b/src/g.c", "x\n");
     tmp_write(&t, "c/h.c", "x\n");
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     char path[400];
     GitHead head = { 0 };
 
     test_fmt(path, sizeof(path), "%s/a/src/deep/f.c", t.dir);
-    TEST_ASSERT(git_head_read(&scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(scratch, slice_from_cstr(path), &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_BRANCH);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("main")));
 
     test_fmt(path, sizeof(path), "%s/b/src/g.c", t.dir);
-    TEST_ASSERT(git_head_read(&scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(scratch, slice_from_cstr(path), &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_BRANCH);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("wt-branch")));
 
     test_fmt(path, sizeof(path), "%s/c/h.c", t.dir);
-    TEST_ASSERT(git_head_read(&scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(scratch, slice_from_cstr(path), &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_DETACHED);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("0123456")));
 
     ByteSlice nowhere = slice_from_cstr("/nonexistent-novus/x.c");
-    TEST_ASSERT(git_head_read(&scratch, nowhere, &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(scratch, nowhere, &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_NONE);
-    TEST_ASSERT(git_head_read(&scratch, slice_empty(), &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(scratch, slice_empty(), &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_NONE);
     TEST_ASSERT(git_head_parse(slice_from_cstr("garbage")).kind == GIT_HEAD_NONE);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", TALL, 140);

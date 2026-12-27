@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-25
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -358,11 +363,11 @@ static void test_resize_relayouts_and_renders(void) {
 }
 
 static void test_multiple_files_open_as_buffers(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 16) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     heap_buf_init(&dir);
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     const char* names[] = { "one.txt", "two.txt" };
     const char* bodies[] = { "first file\n", "second file\n" };
     HeapBuf paths[2];
@@ -379,8 +384,8 @@ static void test_multiple_files_open_as_buffers(void) {
     }
 
     Fx fx = { 0 };
-    TEST_ASSERT(arena_init(&fx.frame, 1U << 16) == STATUS_OK);
-    TEST_ASSERT(ws_open_all(&fx.ws, &scratch, slices, 2, ROWS, 60) == STATUS_OK);
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    TEST_ASSERT(ws_open_all(&fx.ws, scratch, slices, 2, ROWS, 60) == STATUS_OK);
     fx_pin_classic_look(&fx.ws);
     TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, 60) == STATUS_OK);
     fx.ws.options.layout.show_line_numbers = false;
@@ -408,12 +413,12 @@ static void test_multiple_files_open_as_buffers(void) {
     TEST_ASSERT(!ws_buffer_dirty(&fx.ws, second));
     fx_destroy(&fx);
     for (uint32_t i = 0; i < 2; i += 1U) {
-        TEST_ASSERT(fs_unlink(&scratch, slices[i]) == STATUS_OK);
+        TEST_ASSERT(fs_unlink(scratch, slices[i]) == STATUS_OK);
         heap_buf_destroy(&paths[i]);
     }
-    TEST_ASSERT(fs_remove_dir(&scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 int main(void) {

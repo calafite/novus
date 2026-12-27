@@ -724,14 +724,16 @@ static uint32_t find_server(const Workspace* ws, uint32_t cfg_idx, ByteSlice roo
     }
     uint32_t idx = LSP_SERVERS_MAX;
     uint8_t backing[PATH_SCRATCH_BYTES];
-    Arena scratch = { 0 };
-    arena_init_buffer(&scratch, (MutByteSlice){ .ptr = backing, .len = sizeof(backing) });
+    Arena* scratch = nullptr;
     HeapBuf root = { 0 };
     HeapBuf uri = { 0 };
     heap_buf_init(&root);
     heap_buf_init(&uri);
     ExecStatus st =
-        lsp_find_root(&scratch, heap_slice(&slot->real_path), &ws->lsp.configs[cfg_idx], &root);
+        arena_create_fixed((MutByteSlice){ .ptr = backing, .len = sizeof(backing) }, &scratch);
+    if (st == STATUS_OK) {
+        st = lsp_find_root(scratch, heap_slice(&slot->real_path), &ws->lsp.configs[cfg_idx], &root);
+    }
     if (st == STATUS_OK) {
         st = lsp_uri_from_path(heap_slice(&slot->real_path), &uri);
     }

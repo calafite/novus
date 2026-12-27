@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-03
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
@@ -105,8 +110,7 @@ static void test_selection_basics(void) {
 
 static void test_normalize_sort_merge_adjacency(void) {
     normalize_case(
-        SELS(fwd(10, 12), fwd(0, 3), fwd(5, 6)), 0,
-        SELS(fwd(0, 3), fwd(5, 6), fwd(10, 12)), 2
+        SELS(fwd(10, 12), fwd(0, 3), fwd(5, 6)), 0, SELS(fwd(0, 3), fwd(5, 6), fwd(10, 12)), 2
     );
     normalize_case(SELS(fwd(0, 5), fwd(3, 8)), 0, SELS(fwd(0, 8)), 0);
     normalize_case(SELS(fwd(3, 8), fwd(0, 5)), 0, SELS(fwd(0, 8)), 0);
@@ -115,12 +119,10 @@ static void test_normalize_sort_merge_adjacency(void) {
     normalize_case(SELS(fwd(2, 4), fwd(0, 10)), 0, SELS(fwd(0, 10)), 0);
     normalize_case(SELS(fwd(0, 3), fwd(2, 5), fwd(4, 8)), 2, SELS(fwd(0, 8)), 0);
     normalize_case(
-        SELS(fwd(0, 4), fwd(1, 3), fwd(2, 6), fwd(9, 10)), 3,
-        SELS(fwd(0, 6), fwd(9, 10)), 1
+        SELS(fwd(0, 4), fwd(1, 3), fwd(2, 6), fwd(9, 10)), 3, SELS(fwd(0, 6), fwd(9, 10)), 1
     );
     normalize_case(
-        SELS(fwd(5, 9), fwd(0, 5), fwd(9, 12)), 2,
-        SELS(fwd(0, 5), fwd(5, 9), fwd(9, 12)), 2
+        SELS(fwd(5, 9), fwd(0, 5), fwd(9, 12)), 2, SELS(fwd(0, 5), fwd(5, 9), fwd(9, 12)), 2
     );
     normalize_case(SELS(fwd(0, 3), fwd(2, 5), fwd(10, 11)), 1, SELS(fwd(0, 5), fwd(10, 11)), 0);
     normalize_case(SELS(fwd(0, 3), fwd(2, 5), fwd(10, 11)), 2, SELS(fwd(0, 5), fwd(10, 11)), 1);
@@ -159,8 +161,7 @@ static void test_normalize_zero_width(void) {
     normalize_case(SELS(pt(2), fwd(0, 4)), 0, SELS(fwd(0, 4)), 0);
     normalize_case(SELS(fwd(0, 4), pt(4), fwd(4, 8)), 2, SELS(fwd(0, 4), pt(4), fwd(4, 8)), 2);
     normalize_case(
-        SELS(fwd(0, 4), pt(4), pt(4), fwd(4, 8)), 2,
-        SELS(fwd(0, 4), pt(4), fwd(4, 8)), 1
+        SELS(fwd(0, 4), pt(4), pt(4), fwd(4, 8)), 2, SELS(fwd(0, 4), pt(4), fwd(4, 8)), 1
     );
     normalize_case(SELS(fwd(0, 4), pt(5)), 1, SELS(fwd(0, 4), pt(5)), 1);
 }
@@ -241,79 +242,79 @@ static void test_cursor_cells(void) {
     Buffer buf = { 0 };
     buf_from(&buf, CURSOR_TEXT);
     TEST_ASSERT(buffer_total_bytes(&buf) == 29);
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, ARENA_CAP) == STATUS_OK);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &arena) == STATUS_OK);
 
-    expect_cell(&buf, &arena, fwd(0, 1), 0, 1, false);
-    expect_cell(&buf, &arena, fwd(0, 19), 1, 19, false);
-    expect_cell(&buf, &arena, fwd(0, 22), 19, 22, false);
-    expect_cell(&buf, &arena, fwd(19, 25), 22, 25, false);
-    expect_cell(&buf, &arena, fwd(0, 26), 25, 26, false);
-    expect_cell(&buf, &arena, fwd(26, 29), 27, 29, false);
+    expect_cell(&buf, arena, fwd(0, 1), 0, 1, false);
+    expect_cell(&buf, arena, fwd(0, 19), 1, 19, false);
+    expect_cell(&buf, arena, fwd(0, 22), 19, 22, false);
+    expect_cell(&buf, arena, fwd(19, 25), 22, 25, false);
+    expect_cell(&buf, arena, fwd(0, 26), 25, 26, false);
+    expect_cell(&buf, arena, fwd(26, 29), 27, 29, false);
 
-    expect_cell(&buf, &arena, bwd(0, 5), 0, 1, false);
-    expect_cell(&buf, &arena, bwd(1, 19), 1, 19, false);
-    expect_cell(&buf, &arena, bwd(19, 25), 19, 22, false);
-    expect_cell(&buf, &arena, bwd(25, 27), 25, 26, false);
-    expect_cell(&buf, &arena, bwd(27, 29), 27, 29, false);
-    expect_cell(&buf, &arena, bwd(26, 29), 26, 27, false);
+    expect_cell(&buf, arena, bwd(0, 5), 0, 1, false);
+    expect_cell(&buf, arena, bwd(1, 19), 1, 19, false);
+    expect_cell(&buf, arena, bwd(19, 25), 19, 22, false);
+    expect_cell(&buf, arena, bwd(25, 27), 25, 26, false);
+    expect_cell(&buf, arena, bwd(27, 29), 27, 29, false);
+    expect_cell(&buf, arena, bwd(26, 29), 26, 27, false);
 
-    expect_cell(&buf, &arena, pt(19), 19, 22, false);
-    expect_cell(&buf, &arena, pt(1), 1, 19, false);
+    expect_cell(&buf, arena, pt(19), 19, 22, false);
+    expect_cell(&buf, arena, pt(1), 1, 19, false);
 
-    expect_cell(&buf, &arena, bwd(27, 29), 27, 29, false);
-    expect_cell(&buf, &arena, pt(29), 29, 29, true);
-    expect_cell(&buf, &arena, fwd(0, 100), 27, 29, false);
+    expect_cell(&buf, arena, bwd(27, 29), 27, 29, false);
+    expect_cell(&buf, arena, pt(29), 29, 29, true);
+    expect_cell(&buf, arena, fwd(0, 100), 27, 29, false);
 
-    expect_cell(&buf, &arena, fwd(0, 10), 0, 1, false);
-    expect_cell(&buf, &arena, bwd(10, 20), 1, 19, false);
-    expect_cell(&buf, &arena, bwd(28, 29), 27, 29, false);
+    expect_cell(&buf, arena, fwd(0, 10), 0, 1, false);
+    expect_cell(&buf, arena, bwd(10, 20), 1, 19, false);
+    expect_cell(&buf, arena, bwd(28, 29), 27, 29, false);
 
-    arena_destroy(&arena);
+    arena_destroy(arena);
     buffer_destroy(&buf);
 }
 
 static void test_cursor_eof_and_empty(void) {
     Buffer buf = { 0 };
     buf_from(&buf, "");
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, ARENA_CAP) == STATUS_OK);
-    expect_cell(&buf, &arena, pt(0), 0, 0, true);
-    expect_cell(&buf, &arena, bwd(0, 0), 0, 0, true);
-    arena_destroy(&arena);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &arena) == STATUS_OK);
+    expect_cell(&buf, arena, pt(0), 0, 0, true);
+    expect_cell(&buf, arena, bwd(0, 0), 0, 0, true);
+    arena_destroy(arena);
     buffer_destroy(&buf);
 
     buf_from(&buf, "ab\n");
-    TEST_ASSERT(arena_init(&arena, ARENA_CAP) == STATUS_OK);
-    expect_cell(&buf, &arena, fwd(0, 3), 2, 3, false);
-    expect_cell(&buf, &arena, pt(3), 3, 3, true);
-    expect_cell(&buf, &arena, bwd(2, 3), 2, 3, false);
-    arena_destroy(&arena);
+    TEST_ASSERT(arena_create(ARENA_CAP, &arena) == STATUS_OK);
+    expect_cell(&buf, arena, fwd(0, 3), 2, 3, false);
+    expect_cell(&buf, arena, pt(3), 3, 3, true);
+    expect_cell(&buf, arena, bwd(2, 3), 2, 3, false);
+    arena_destroy(arena);
     buffer_destroy(&buf);
 }
 
 static void test_snap_grapheme(void) {
     Buffer buf = { 0 };
     buf_from(&buf, CURSOR_TEXT);
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, ARENA_CAP) == STATUS_OK);
-    expect_snap(&buf, &arena, 0, 0);
-    expect_snap(&buf, &arena, 1, 1);
-    expect_snap(&buf, &arena, 3, 1);
-    expect_snap(&buf, &arena, 8, 1);
-    expect_snap(&buf, &arena, 18, 1);
-    expect_snap(&buf, &arena, 19, 19);
-    expect_snap(&buf, &arena, 20, 19);
-    expect_snap(&buf, &arena, 23, 22);
-    expect_snap(&buf, &arena, 25, 25);
-    expect_snap(&buf, &arena, 28, 27);
-    expect_snap(&buf, &arena, 29, 29);
-    expect_snap(&buf, &arena, 500, 29);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &arena) == STATUS_OK);
+    expect_snap(&buf, arena, 0, 0);
+    expect_snap(&buf, arena, 1, 1);
+    expect_snap(&buf, arena, 3, 1);
+    expect_snap(&buf, arena, 8, 1);
+    expect_snap(&buf, arena, 18, 1);
+    expect_snap(&buf, arena, 19, 19);
+    expect_snap(&buf, arena, 20, 19);
+    expect_snap(&buf, arena, 23, 22);
+    expect_snap(&buf, arena, 25, 25);
+    expect_snap(&buf, arena, 28, 27);
+    expect_snap(&buf, arena, 29, 29);
+    expect_snap(&buf, arena, 500, 29);
 
     Selection sel = fwd(3, 20);
-    TEST_ASSERT(sel_snap(&buf, &arena, &sel) == STATUS_OK);
+    TEST_ASSERT(sel_snap(&buf, arena, &sel) == STATUS_OK);
     TEST_ASSERT(sel.anchor == 1 && sel.head == 19);
-    arena_destroy(&arena);
+    arena_destroy(arena);
     buffer_destroy(&buf);
 }
 
@@ -329,16 +330,16 @@ static void test_cursor_long_cluster_grows_window(void) {
     TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(), slice_empty(),
-            nullptr
-        ) == STATUS_OK
+            &buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(), slice_empty(), nullptr
+        )
+        == STATUS_OK
     );
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, ARENA_CAP) == STATUS_OK);
-    expect_snap(&buf, &arena, 400, 0);
-    expect_cell(&buf, &arena, bwd(0, 802), 0, 801, false);
-    expect_cell(&buf, &arena, fwd(0, 801), 0, 801, false);
-    arena_destroy(&arena);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &arena) == STATUS_OK);
+    expect_snap(&buf, arena, 400, 0);
+    expect_cell(&buf, arena, bwd(0, 802), 0, 801, false);
+    expect_cell(&buf, arena, fwd(0, 801), 0, 801, false);
+    arena_destroy(arena);
     buffer_destroy(&buf);
     heap_buf_destroy(&text);
 }
@@ -510,10 +511,9 @@ static void test_map_inverse(void) {
 }
 
 static void test_serialization_roundtrip(void) {
-    const Selection sels[] = {
-        pt(0), fwd(0, 3), bwd(3, 9), pt(9), fwd(100, 100000), bwd(100000, 1ULL << 40),
-        pt(1ULL << 41)
-    };
+    const Selection sels[] = { pt(0),         fwd(0, 3),        bwd(3, 9),
+                               pt(9),         fwd(100, 100000), bwd(100000, 1ULL << 40),
+                               pt(1ULL << 41) };
     for (uint64_t primary = 0; primary < 7; primary += 1) {
         SelectionSet set = { 0 };
         set_fill(&set, sels, 7, primary);
@@ -579,14 +579,12 @@ static void test_serialization_rejects_malformed(void) {
     expect_decode_invalid(dup_points, sizeof(dup_points));
     const uint8_t noncanonical[] = { 1, 1, 0, 0x85, 0x00, 0 };
     expect_decode_invalid(noncanonical, sizeof(noncanonical));
-    const uint8_t overflow_gap[] = {
-        1, 2, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0, 0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0
-    };
+    const uint8_t overflow_gap[] = { 1,    2,    0,    0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                     0xFF, 0xFF, 0xFF, 0x7F, 0,    0xFF, 0xFF, 0xFF,
+                                     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0 };
     expect_decode_invalid(overflow_gap, sizeof(overflow_gap));
-    const uint8_t varint_too_long[] = {
-        1, 1, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0
-    };
+    const uint8_t varint_too_long[] = { 1,    1,    0,    0xFF, 0xFF, 0xFF, 0xFF,
+                                        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0 };
     expect_decode_invalid(varint_too_long, sizeof(varint_too_long));
 }
 
@@ -618,108 +616,131 @@ static void test_sweep_replace(void) {
     const Selection in[] = { fwd(0, 5), bwd(6, 11) };
     const ByteSlice texts[] = { slice_from_cstr("HI"), slice_from_cstr("EARTH!!") };
     const Selection cover[] = { fwd(0, 2), bwd(3, 10) };
-    expect_sweep("hello world", in, 2, 1,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, texts, 2,
-        "HI EARTH!!", cover, 2, 1);
+    expect_sweep(
+        "hello world", in, 2, 1, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, texts, 2,
+        "HI EARTH!!", cover, 2, 1
+    );
     const Selection before[] = { pt(0), pt(3) };
-    expect_sweep("hello world", in, 2, 0,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_BEFORE }, texts, 2,
-        "HI EARTH!!", before, 2, 0);
+    expect_sweep(
+        "hello world", in, 2, 0, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_BEFORE }, texts, 2,
+        "HI EARTH!!", before, 2, 0
+    );
     const Selection after[] = { pt(2), pt(10) };
-    expect_sweep("hello world", in, 2, 0,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_AFTER }, texts, 2,
-        "HI EARTH!!", after, 2, 0);
-    expect_sweep("hello world", in, 2, 1,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_KEEP }, texts, 2,
-        "HI EARTH!!", cover, 2, 1);
+    expect_sweep(
+        "hello world", in, 2, 0, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_AFTER }, texts, 2,
+        "HI EARTH!!", after, 2, 0
+    );
+    expect_sweep(
+        "hello world", in, 2, 1, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_KEEP }, texts, 2,
+        "HI EARTH!!", cover, 2, 1
+    );
 }
 
 static void test_sweep_uniform_text_and_mixed_sizes(void) {
     const Selection in[] = { fwd(0, 1), fwd(2, 6), pt(7), fwd(9, 10) };
     const ByteSlice one[] = { slice_from_cstr("<->") };
     const Selection want[] = { fwd(0, 3), fwd(4, 7), fwd(8, 11), fwd(13, 16) };
-    expect_sweep("a-bcde-f-g", in, 4, 2,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, one, 1,
-        "<->-<->-<->f-<->", want, 4, 2);
+    expect_sweep(
+        "a-bcde-f-g", in, 4, 2, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, one, 1,
+        "<->-<->-<->f-<->", want, 4, 2
+    );
 }
 
 static void test_sweep_deletes_and_collapse(void) {
     const Selection in[] = { fwd(0, 5), fwd(6, 11) };
     const Selection want[] = { pt(0), pt(1) };
-    expect_sweep("hello world", in, 2, 1,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0,
-        " ", want, 2, 1);
+    expect_sweep(
+        "hello world", in, 2, 1, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0, " ",
+        want, 2, 1
+    );
 
     const Selection adjacent[] = { fwd(0, 2), fwd(2, 4), fwd(5, 6) };
     const Selection collapsed[] = { pt(0), pt(1) };
-    expect_sweep("abcdefg", adjacent, 3, 1,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0,
-        "eg", collapsed, 2, 0);
+    expect_sweep(
+        "abcdefg", adjacent, 3, 1, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0,
+        "eg", collapsed, 2, 0
+    );
 
     const Selection everything[] = { fwd(0, 3), fwd(3, 6) };
     const Selection one_point[] = { pt(0) };
-    expect_sweep("abcdef", everything, 2, 1,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0,
-        "", one_point, 1, 0);
+    expect_sweep(
+        "abcdef", everything, 2, 1, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0,
+        "", one_point, 1, 0
+    );
 }
 
 static void test_sweep_insert_variants(void) {
     const Selection in[] = { fwd(0, 2), fwd(2, 4) };
     const ByteSlice texts[] = { slice_from_cstr("X"), slice_from_cstr("Y") };
     const Selection after_keep[] = { fwd(0, 2), fwd(3, 5) };
-    expect_sweep("abcd", in, 2, 0,
-        (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_KEEP }, texts, 2,
-        "abXcdY", after_keep, 2, 0);
+    expect_sweep(
+        "abcd", in, 2, 0, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_KEEP }, texts, 2, "abXcdY",
+        after_keep, 2, 0
+    );
     const Selection after_collapse[] = { pt(3), pt(6) };
-    expect_sweep("abcd", in, 2, 1,
-        (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_AFTER }, texts, 2,
-        "abXcdY", after_collapse, 2, 1);
+    expect_sweep(
+        "abcd", in, 2, 1, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_AFTER }, texts, 2,
+        "abXcdY", after_collapse, 2, 1
+    );
     const Selection after_cover[] = { fwd(2, 3), fwd(5, 6) };
-    expect_sweep("abcd", in, 2, 1,
-        (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_COVER }, texts, 2,
-        "abXcdY", after_cover, 2, 1);
+    expect_sweep(
+        "abcd", in, 2, 1, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_COVER }, texts, 2,
+        "abXcdY", after_cover, 2, 1
+    );
 
     const Selection before_keep[] = { fwd(1, 3), fwd(4, 6) };
-    expect_sweep("abcd", in, 2, 1,
-        (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP }, texts, 2,
-        "XabYcd", before_keep, 2, 1);
+    expect_sweep(
+        "abcd", in, 2, 1, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP }, texts, 2,
+        "XabYcd", before_keep, 2, 1
+    );
     const Selection before_collapse[] = { pt(0), pt(3) };
-    expect_sweep("abcd", in, 2, 0,
-        (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_BEFORE }, texts, 2,
-        "XabYcd", before_collapse, 2, 0);
+    expect_sweep(
+        "abcd", in, 2, 0, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_BEFORE }, texts, 2,
+        "XabYcd", before_collapse, 2, 0
+    );
     const Selection before_cover[] = { fwd(0, 1), fwd(3, 4) };
-    expect_sweep("abcd", in, 2, 0,
-        (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_COVER }, texts, 2,
-        "XabYcd", before_cover, 2, 0);
+    expect_sweep(
+        "abcd", in, 2, 0, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_COVER }, texts, 2,
+        "XabYcd", before_cover, 2, 0
+    );
 
     const Selection backward[] = { bwd(0, 2), bwd(3, 4) };
     const Selection backward_keep[] = { bwd(1, 3), bwd(5, 6) };
-    expect_sweep("abcd", backward, 2, 1,
-        (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP }, texts, 2,
-        "XabcYd", backward_keep, 2, 1);
+    expect_sweep(
+        "abcd", backward, 2, 1, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP }, texts, 2,
+        "XabcYd", backward_keep, 2, 1
+    );
 }
 
 static void test_sweep_points_insert_everywhere(void) {
     const Selection in[] = { pt(0), pt(1), pt(3), pt(4) };
     const ByteSlice one[] = { slice_from_cstr("-") };
     const Selection want[] = { pt(1), pt(3), pt(6), pt(8) };
-    expect_sweep("abcd", in, 4, 2,
-        (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_AFTER }, one, 1,
-        "-a-bc-d-", want, 4, 2);
+    expect_sweep(
+        "abcd", in, 4, 2, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_AFTER }, one, 1,
+        "-a-bc-d-", want, 4, 2
+    );
 
     const Selection empty_text[] = { fwd(0, 2), pt(4) };
-    expect_sweep("abcd", empty_text, 2, 0,
-        (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_KEEP }, nullptr, 0,
-        "abcd", empty_text, 2, 0);
+    expect_sweep(
+        "abcd", empty_text, 2, 0, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_KEEP }, nullptr, 0,
+        "abcd", empty_text, 2, 0
+    );
 }
 
 static void test_sweep_multibyte_payloads(void) {
     const Selection in[] = { fwd(0, 3), fwd(3, 4) };
     const ByteSlice texts[] = { slice_from_cstr("\xF0\x9F\x98\x80"), slice_from_cstr("") };
     const Selection want[] = { fwd(0, 4), pt(4) };
-    expect_sweep("\xE2\x82\xAC" "x" "tail", in, 2, 1,
-        (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, texts, 2,
-        "\xF0\x9F\x98\x80" "tail", want, 2, 1);
+    expect_sweep(
+        "\xE2\x82\xAC"
+        "x"
+        "tail",
+        in, 2, 1, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, texts, 2,
+        "\xF0\x9F\x98\x80"
+        "tail",
+        want, 2, 1
+    );
 }
 
 static void test_sweep_change_set_and_open_group(void) {
@@ -794,13 +815,13 @@ static void test_undo_restores_selection_sets(void) {
     SelectionSet pre = { 0 };
     sel_set_init(&pre);
     TEST_ASSERT(sel_set_clone(&set, &pre) == STATUS_OK);
-    const ByteSlice texts[] = {
-        slice_from_cstr("1"), slice_from_cstr("22"), slice_from_cstr("333"), slice_from_cstr("4444")
-    };
+    const ByteSlice texts[] = { slice_from_cstr("1"), slice_from_cstr("22"), slice_from_cstr("333"),
+                                slice_from_cstr("4444") };
     TEST_ASSERT(
         sel_edit_apply(
             &buf, &set, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, texts, 4, nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     expect_text(&buf, "1 22 333 four4444");
     SelectionSet post = { 0 };
@@ -837,8 +858,10 @@ static void test_no_op_sweep_creates_no_node(void) {
     set_fill(&set, in, 2, 0);
     UndoId id = UNDO_NULL;
     TEST_ASSERT(
-        sel_edit_apply(&buf, &set, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_KEEP },
-            nullptr, 0, &id) == STATUS_OK
+        sel_edit_apply(
+            &buf, &set, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_KEEP }, nullptr, 0, &id
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(undo_id_eq(id, before));
     sel_set_destroy(&set);
@@ -856,9 +879,9 @@ static void test_sweep_large_k_linear(void) {
     TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(), slice_empty(),
-            nullptr
-        ) == STATUS_OK
+            &buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(), slice_empty(), nullptr
+        )
+        == STATUS_OK
     );
     SelectionSet set = { 0 };
     sel_set_init(&set);

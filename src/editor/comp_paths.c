@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-04
+ * modified: 2026-12-27
+ */
 #include "editor/comp_paths.h"
 
 #include "core/arena.h"
@@ -19,9 +24,9 @@ typedef struct {
 
 bool comp_path_byte(uint8_t byte) {
     return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
-        || (byte >= '0' && byte <= '9') || byte == '_' || byte == '.' || byte == '-'
-        || byte == '/' || byte == '~' || byte == '+' || byte == '@' || byte == '%'
-        || byte >= 0x80U;
+           || (byte >= '0' && byte <= '9') || byte == '_' || byte == '.' || byte == '-'
+           || byte == '/' || byte == '~' || byte == '+' || byte == '@' || byte == '%'
+           || byte >= 0x80U;
 }
 
 bool comp_path_token(ByteSlice before, uint32_t* out_len, uint32_t* out_back) {
@@ -229,8 +234,8 @@ static ExecStatus add_entry(
     if (dir_len == 0) {
         return STATUS_OK;
     }
-    Arena scratch = { 0 };
-    ExecStatus st = arena_init(&scratch, PATH_ARENA_BLOCK);
+    Arena* scratch = nullptr;
+    ExecStatus st = arena_create(PATH_ARENA_BLOCK, &scratch);
     if (st != STATUS_OK) {
         return st;
     }
@@ -238,7 +243,7 @@ static ExecStatus add_entry(
     HeapBuf entries = { 0 };
     heap_buf_init(&names);
     heap_buf_init(&entries);
-    st = list_token_dir(comp, &scratch, slice_take(token, dir_len), file_path, &names, &entries);
+    st = list_token_dir(comp, scratch, slice_take(token, dir_len), file_path, &names, &entries);
     if (st == STATUS_OK) {
         uint64_t count = min_u64(entries.len / (uint64_t)sizeof(FsDirEntry), COMP_PATH_ITEMS_MAX);
         const FsDirEntry* recs = (const FsDirEntry*)entries.data;
@@ -251,6 +256,6 @@ static ExecStatus add_entry(
     }
     heap_buf_destroy(&entries);
     heap_buf_destroy(&names);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
     return st;
 }

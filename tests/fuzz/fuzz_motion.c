@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-12
+ * modified: 2026-12-27
+ */
 #include "../unit/selection_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
@@ -21,9 +26,36 @@ constexpr uint32_t FUZZ_OPS_PER_SEED = 2000;
 constexpr uint64_t TEXT_SOFT_CAP = 300;
 
 static const char* const TOKENS[] = {
-    "a", "b", "foo", "bar_baz", " ", "  ", "\t", "\n", "\n", "\r\n", "\xC3\xA9", "\xE6\x97\xA5",
-    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9", "\xFF", "\xC3\x28", "(", ")", "[", "]", "{",
-    "}", "<", ">", "\"", "'", "`", ".", ",", "e\xCC\x81", "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8",
+    "a",
+    "b",
+    "foo",
+    "bar_baz",
+    " ",
+    "  ",
+    "\t",
+    "\n",
+    "\n",
+    "\r\n",
+    "\xC3\xA9",
+    "\xE6\x97\xA5",
+    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9",
+    "\xFF",
+    "\xC3\x28",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "<",
+    ">",
+    "\"",
+    "'",
+    "`",
+    ".",
+    ",",
+    "e\xCC\x81",
+    "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8",
 };
 constexpr uint64_t TOKEN_COUNT = sizeof(TOKENS) / sizeof(TOKENS[0]);
 
@@ -67,20 +99,20 @@ static void check_set(const Buffer* buf, const SelectionSet* set, bool boundarie
     TEST_ASSERT(sel_set_count(set) >= 1);
     TEST_ASSERT(sel_set_is_normalized(set));
     TEST_ASSERT(set->primary < sel_set_count(set));
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, 1ULL << 16) == STATUS_OK);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(1ULL << 16, &arena) == STATUS_OK);
     for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
         Selection s = sel_set_items(set)[i];
         TEST_ASSERT(s.anchor <= total && s.head <= total);
         if (boundaries) {
             uint64_t snapped = 0;
-            TEST_ASSERT(sel_snap_grapheme(buf, &arena, s.anchor, &snapped) == STATUS_OK);
+            TEST_ASSERT(sel_snap_grapheme(buf, arena, s.anchor, &snapped) == STATUS_OK);
             TEST_ASSERT(snapped == s.anchor);
-            TEST_ASSERT(sel_snap_grapheme(buf, &arena, s.head, &snapped) == STATUS_OK);
+            TEST_ASSERT(sel_snap_grapheme(buf, arena, s.head, &snapped) == STATUS_OK);
             TEST_ASSERT(snapped == s.head);
         }
     }
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 static void read_all(const Buffer* buf, HeapBuf* out) {
@@ -161,8 +193,8 @@ static void do_motion(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* g
         }
     }
     bool horizontal = spec.kind == MOTION_LEFT || spec.kind == MOTION_RIGHT;
-    if (horizontal && !spec.extend && spec.count == 1 && sel_set_count(&before) == 1 &&
-        sel_set_count(set) == 1) {
+    if (horizontal && !spec.extend && spec.count == 1 && sel_set_count(&before) == 1
+        && sel_set_count(set) == 1) {
         differential_horizontal(buf, sel_set_items(&before)[0], spec.kind, sel_set_items(set)[0]);
     }
     sel_set_destroy(&before);
@@ -255,15 +287,25 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
         heap_buf_init(&now);
         read_all(buf, &now);
         TEST_ASSERT(now.len == text_before.len);
-        TEST_ASSERT(now.len == 0 || slice_eq(slice_from_parts(now.data, now.len),
-                                              slice_from_parts(text_before.data, text_before.len)));
+        TEST_ASSERT(
+            now.len == 0
+            || slice_eq(
+                slice_from_parts(now.data, now.len),
+                slice_from_parts(text_before.data, text_before.len)
+            )
+        );
         TEST_ASSERT(restored_set(buf, &steps, &restored));
         TEST_ASSERT(sel_set_equal(&restored, &pre));
         TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
         read_all(buf, &now);
         TEST_ASSERT(now.len == text_after.len);
-        TEST_ASSERT(now.len == 0 || slice_eq(slice_from_parts(now.data, now.len),
-                                              slice_from_parts(text_after.data, text_after.len)));
+        TEST_ASSERT(
+            now.len == 0
+            || slice_eq(
+                slice_from_parts(now.data, now.len),
+                slice_from_parts(text_after.data, text_after.len)
+            )
+        );
         TEST_ASSERT(restored_set(buf, &steps, &restored));
         TEST_ASSERT(sel_set_equal(&restored, &post));
         heap_buf_destroy(&now);
@@ -286,8 +328,8 @@ static void do_edit(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* goa
         text = slice_empty();
     }
     TEST_ASSERT(
-        sel_edit_apply(buf, set, (SelEditSpec){ kind, SEL_LAND_AFTER }, &text, 1, nullptr) ==
-        STATUS_OK
+        sel_edit_apply(buf, set, (SelEditSpec){ kind, SEL_LAND_AFTER }, &text, 1, nullptr)
+        == STATUS_OK
     );
     check_set(buf, set, false);
     TEST_ASSERT(goal_cols_reset(goals, sel_set_count(set)) == STATUS_OK);

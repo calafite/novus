@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 
 #include "buffer/buffer.h"
@@ -118,8 +118,8 @@ static void pump(T* t) {
     bool changed = false;
     TEST_ASSERT(editor_handle_poll(&t->fx.ws, fds, editor_count, &changed) == STATUS_OK);
     TEST_ASSERT(lsp_handle_poll(&t->fx.ws, &changed) == STATUS_OK);
-    arena_reset(&t->fx.frame);
-    TEST_ASSERT(config_format_service(&t->fx.ws, &t->fx.frame, fs_monotonic_ns()) == STATUS_OK);
+    arena_reset(t->fx.frame);
+    TEST_ASSERT(config_format_service(&t->fx.ws, t->fx.frame, fs_monotonic_ns()) == STATUS_OK);
 }
 
 #define WAIT_UNTIL(t, cond) \
@@ -138,8 +138,8 @@ static void pump(T* t) {
     } while (0)
 
 static ExecStatus ex(T* t, const char* line) {
-    arena_reset(&t->fx.frame);
-    return ex_exec_line(&t->fx.ws, &t->fx.frame, slice_from_cstr(line));
+    arena_reset(t->fx.frame);
+    return ex_exec_line(&t->fx.ws, t->fx.frame, slice_from_cstr(line));
 }
 
 static void exf(T* t, const char* fmt, const char* a) {
@@ -155,9 +155,9 @@ static void path_in(T* t, char* out, size_t cap, const char* name) {
 }
 
 static ExecStatus load_flags(T* t, bool skip_rc, bool skip_languages) {
-    arena_reset(&t->fx.frame);
+    arena_reset(t->fx.frame);
     return config_load(
-        &t->fx.ws, &t->fx.frame, slice_from_cstr(t->toml), slice_from_cstr(t->rc), skip_rc,
+        &t->fx.ws, t->fx.frame, slice_from_cstr(t->toml), slice_from_cstr(t->rc), skip_rc,
         skip_languages
     );
 }
@@ -1498,16 +1498,16 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: test_languages_toml <fake_lsp>\n");
         return 2;
     }
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 1U << 14) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
     HeapBuf real = { 0 };
     heap_buf_init(&real);
-    TEST_ASSERT(fs_resolve_target_path(&scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
+    TEST_ASSERT(fs_resolve_target_path(scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
     TEST_ASSERT(real.len < sizeof(g_fake_path));
     memcpy(g_fake_path, real.data, real.len);
     g_fake_path[real.len] = 0;
     heap_buf_destroy(&real);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
     toml_runtime_init();
     test_run_all(CASES, (uint32_t)(sizeof(CASES) / sizeof(CASES[0])));
     return 0;

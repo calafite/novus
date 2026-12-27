@@ -48,11 +48,11 @@ int main(int argc, char** argv) {
     toml_runtime_init();
     uint32_t max_paths = argc > 1 ? (uint32_t)(argc - 1) : 0U;
     uint64_t bytes = (uint64_t)max_paths * (uint64_t)sizeof(ByteSlice);
-    Arena args = { 0 };
+    Arena* args = nullptr;
     void* raw = nullptr;
-    if (arena_init(&args, ARGS_MIN_BLOCK + bytes) != STATUS_OK
-        || arena_alloc(&args, bytes + 1U, 8, &raw) != STATUS_OK) {
-        arena_destroy(&args);
+    if (arena_create(ARGS_MIN_BLOCK + bytes, &args) != STATUS_OK
+        || arena_alloc(args, bytes + 1U, 8, &raw) != STATUS_OK) {
+        arena_destroy(args);
         fputs("novus: out of memory\n", stderr);
         return 1;
     }
@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
         }
         if (!end_of_flags && strcmp(argv[i], "-u") == 0) {
             if (i + 1 >= argc) {
-                arena_destroy(&args);
+                arena_destroy(args);
                 fputs("novus: -u requires an argument\n", stderr);
                 return 1;
             }
@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
         }
         if (!end_of_flags && (strcmp(argv[i], "-L") == 0 || strcmp(argv[i], "--languages") == 0)) {
             if (i + 1 >= argc) {
-                arena_destroy(&args);
+                arena_destroy(args);
                 fputs("novus: -L requires an argument\n", stderr);
                 return 1;
             }
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
     bool skip_languages = has_languages_flag ? skip_languages_flag : skip_rc;
     ExecStatus st =
         app_run_with_config(paths, path_count, rc_path, languages_path, skip_rc, skip_languages);
-    arena_destroy(&args);
+    arena_destroy(args);
     if (st != STATUS_OK) {
         fprintf(stderr, "novus: %s\n", status_text(st));
         return 1;

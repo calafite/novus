@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 #include "core/arena.h"
 #include "core/fs.h"
@@ -52,95 +52,95 @@ static void expect_hunk(
 
 /* pure insertions are reported as added regions at the new line numbers. */
 static void test_parse_added(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, PARSE_ARENA) == STATUS_OK);
-    GitHunkList list = parse(&arena, "@@ -5,0 +6,2 @@\n+a\n+b\n");
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
+    GitHunkList list = parse(arena, "@@ -5,0 +6,2 @@\n+a\n+b\n");
     TEST_ASSERT(list.count == 1);
     expect_hunk(&list, 0, 6, 2, GIT_HUNK_ADDED);
-    list = parse(&arena, "@@ -0,0 +1 @@\n+only\n");
+    list = parse(arena, "@@ -0,0 +1 @@\n+only\n");
     TEST_ASSERT(list.count == 1);
     expect_hunk(&list, 0, 1, 1, GIT_HUNK_ADDED);
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 /* pure deletions are reported with a zero count and the line they sit on. */
 static void test_parse_removed(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, PARSE_ARENA) == STATUS_OK);
-    GitHunkList list = parse(&arena, "@@ -5,2 +4,0 @@\n-x\n-y\n");
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
+    GitHunkList list = parse(arena, "@@ -5,2 +4,0 @@\n-x\n-y\n");
     TEST_ASSERT(list.count == 1);
     expect_hunk(&list, 0, 4, 0, GIT_HUNK_REMOVED);
-    list = parse(&arena, "@@ -1,3 +0,0 @@\n-x\n-y\n-z\n");
+    list = parse(arena, "@@ -1,3 +0,0 @@\n-x\n-y\n-z\n");
     TEST_ASSERT(list.count == 1);
     expect_hunk(&list, 0, 1, 0, GIT_HUNK_REMOVED);
-    list = parse(&arena, "@@ -7 +6,0 @@\n-x\n");
+    list = parse(arena, "@@ -7 +6,0 @@\n-x\n");
     TEST_ASSERT(list.count == 1);
     expect_hunk(&list, 0, 6, 0, GIT_HUNK_REMOVED);
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 /* replaced lines are reported as modified regions, with or without explicit counts. */
 static void test_parse_modified(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, PARSE_ARENA) == STATUS_OK);
-    GitHunkList list = parse(&arena, "@@ -3 +3 @@\n-old\n+new\n");
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
+    GitHunkList list = parse(arena, "@@ -3 +3 @@\n-old\n+new\n");
     TEST_ASSERT(list.count == 1);
     expect_hunk(&list, 0, 3, 1, GIT_HUNK_MODIFIED);
-    list = parse(&arena, "@@ -2,3 +2,2 @@ fn main()\n-a\n-b\n-c\n+d\n+e\n");
+    list = parse(arena, "@@ -2,3 +2,2 @@ fn main()\n-a\n-b\n-c\n+d\n+e\n");
     TEST_ASSERT(list.count == 1);
     expect_hunk(&list, 0, 2, 2, GIT_HUNK_MODIFIED);
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 /* a realistic diff with file headers and several regions yields them all in order. */
 static void test_parse_multiple_hunks_full_output(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, PARSE_ARENA) == STATUS_OK);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
     GitHunkList list = parse(
-        &arena, "diff --git a/f.c b/f.c\n"
-                "index 83db48f..bf2a1c3 100644\n"
-                "--- a/f.c\n"
-                "+++ b/f.c\n"
-                "@@ -2,0 +3,2 @@ int main(void) {\n"
-                "+  one();\n"
-                "+  two();\n"
-                "@@ -10 +12 @@\n"
-                "-  old();\n"
-                "+  new();\n"
-                "@@ -20,3 +22,0 @@ tail\n"
-                "-  gone();\n"
-                "-  gone();\n"
-                "-  gone();\n"
+        arena, "diff --git a/f.c b/f.c\n"
+               "index 83db48f..bf2a1c3 100644\n"
+               "--- a/f.c\n"
+               "+++ b/f.c\n"
+               "@@ -2,0 +3,2 @@ int main(void) {\n"
+               "+  one();\n"
+               "+  two();\n"
+               "@@ -10 +12 @@\n"
+               "-  old();\n"
+               "+  new();\n"
+               "@@ -20,3 +22,0 @@ tail\n"
+               "-  gone();\n"
+               "-  gone();\n"
+               "-  gone();\n"
     );
     TEST_ASSERT(list.count == 3);
     expect_hunk(&list, 0, 3, 2, GIT_HUNK_ADDED);
     expect_hunk(&list, 1, 12, 1, GIT_HUNK_MODIFIED);
     expect_hunk(&list, 2, 22, 0, GIT_HUNK_REMOVED);
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 /* the no-newline marker lines and a missing final newline do not disturb parsing. */
 static void test_parse_no_newline_markers(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, PARSE_ARENA) == STATUS_OK);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
     GitHunkList list = parse(
-        &arena, "@@ -1 +1 @@\n"
-                "-a\n"
-                "\\ No newline at end of file\n"
-                "+b\n"
-                "\\ No newline at end of file"
+        arena, "@@ -1 +1 @@\n"
+               "-a\n"
+               "\\ No newline at end of file\n"
+               "+b\n"
+               "\\ No newline at end of file"
     );
     TEST_ASSERT(list.count == 1);
     expect_hunk(&list, 0, 1, 1, GIT_HUNK_MODIFIED);
-    list = parse(&arena, "@@ -1 +1 @@");
+    list = parse(arena, "@@ -1 +1 @@");
     TEST_ASSERT(list.count == 1);
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 /* malformed, empty, overflowing and binary input all give an empty list without failing. */
 static void test_parse_garbage(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, PARSE_ARENA) == STATUS_OK);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
     const char* const BAD[] = {
         "",
         "\n\n\n",
@@ -158,7 +158,7 @@ static void test_parse_garbage(void) {
         "@@ -1 +1\n",
     };
     for (uint32_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i += 1U) {
-        GitHunkList list = parse(&arena, BAD[i]);
+        GitHunkList list = parse(arena, BAD[i]);
         TEST_ASSERT(list.count == 0);
     }
     uint8_t noise[512];
@@ -166,16 +166,16 @@ static void test_parse_garbage(void) {
         noise[i] = (uint8_t)((i * 131U + 17U) % 251U);
     }
     GitHunkList list = { 0 };
-    TEST_ASSERT(git_diff_parse(&arena, slice_from_parts(noise, sizeof(noise)), &list) == STATUS_OK);
+    TEST_ASSERT(git_diff_parse(arena, slice_from_parts(noise, sizeof(noise)), &list) == STATUS_OK);
     TEST_ASSERT(list.count == 0);
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 /* out-of-order headers are dropped and the list never grows past the fixed maximum. */
 static void test_parse_keeps_order_and_bounds(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, PARSE_ARENA) == STATUS_OK);
-    GitHunkList list = parse(&arena, "@@ -9 +9 @@\n@@ -2 +2 @@\n@@ -20 +20 @@\n");
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
+    GitHunkList list = parse(arena, "@@ -9 +9 @@\n@@ -2 +2 @@\n@@ -20 +20 @@\n");
     TEST_ASSERT(list.count == 2);
     expect_hunk(&list, 0, 9, 1, GIT_HUNK_MODIFIED);
     expect_hunk(&list, 1, 20, 1, GIT_HUNK_MODIFIED);
@@ -188,18 +188,18 @@ static void test_parse_keeps_order_and_bounds(void) {
         test_fmt(line, sizeof(line), "@@ -%" PRIu64 " +%" PRIu64 " @@\n", i + 1U, i + 1U);
         TEST_ASSERT(heap_buf_append(&big, line, strlen(line)) == STATUS_OK);
     }
-    TEST_ASSERT(git_diff_parse(&arena, slice_from_parts(big.data, big.len), &list) == STATUS_OK);
+    TEST_ASSERT(git_diff_parse(arena, slice_from_parts(big.data, big.len), &list) == STATUS_OK);
     TEST_ASSERT(list.count == GIT_HUNK_MAX);
     expect_hunk(&list, GIT_HUNK_MAX - 1U, GIT_HUNK_MAX, 1, GIT_HUNK_MODIFIED);
     heap_buf_destroy(&big);
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 /* the neighbor lookups find the right region on either side of a line, and none at the ends. */
 static void test_hunk_neighbors(void) {
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, PARSE_ARENA) == STATUS_OK);
-    GitHunkList list = parse(&arena, "@@ -2 +2 @@\n@@ -5 +5,0 @@\n@@ -9,0 +10 @@\n");
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
+    GitHunkList list = parse(arena, "@@ -2 +2 @@\n@@ -5 +5,0 @@\n@@ -9,0 +10 @@\n");
     TEST_ASSERT(list.count == 3);
     TEST_ASSERT(git_hunk_next(&list, 1) == 0);
     TEST_ASSERT(git_hunk_next(&list, 2) == 1);
@@ -209,7 +209,7 @@ static void test_hunk_neighbors(void) {
     TEST_ASSERT(git_hunk_prev(&list, 3) == 0);
     TEST_ASSERT(git_hunk_prev(&list, 6) == 1);
     TEST_ASSERT(git_hunk_prev(&list, 100) == 2);
-    arena_destroy(&arena);
+    arena_destroy(arena);
 }
 
 /* installs regions straight into the focused buffer, as a finished refresh would. */
@@ -383,8 +383,8 @@ static void settle(Fx* fx) {
         uint64_t now = fs_monotonic_ns();
         TEST_ASSERT(now - begin < SERVICE_GUARD_NS);
         bool changed = false;
-        arena_reset(&fx->frame);
-        TEST_ASSERT(gsigns_service(&fx->ws, &fx->frame, now, &changed) == STATUS_OK);
+        arena_reset(fx->frame);
+        TEST_ASSERT(gsigns_service(&fx->ws, fx->frame, now, &changed) == STATUS_OK);
         if (!gsigns_has_active(&fx->ws) && !fx_slot(fx)->signs.stale) {
             return;
         }
@@ -554,15 +554,15 @@ static void test_service_baseline_refresh(void) {
     gsign_slot_mark_stale(&fx_slot(&editor)->signs);
     uint64_t service_ns = fs_monotonic_ns();
     bool changed = false;
-    TEST_ASSERT(gsigns_service(&editor.ws, &editor.frame, service_ns, &changed) == STATUS_OK);
+    TEST_ASSERT(gsigns_service(&editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
     struct timespec debounce = { .tv_sec = 0, .tv_nsec = 200L * 1000000L };
     nanosleep(&debounce, nullptr);
     service_ns = fs_monotonic_ns();
-    TEST_ASSERT(gsigns_service(&editor.ws, &editor.frame, service_ns, &changed) == STATUS_OK);
+    TEST_ASSERT(gsigns_service(&editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
     TEST_ASSERT(gsigns_has_active(&editor.ws));
     keys(&editor, ":set git_sign_baseline head<CR>");
     service_ns = fs_monotonic_ns();
-    TEST_ASSERT(gsigns_service(&editor.ws, &editor.frame, service_ns, &changed) == STATUS_OK);
+    TEST_ASSERT(gsigns_service(&editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
     TEST_ASSERT(!gsigns_has_active(&editor.ws));
     TEST_ASSERT(fx_slot(&editor)->signs.count == 0);
     settle(&editor);
@@ -632,7 +632,7 @@ static void test_service_idle_when_option_off(void) {
     fx.ws.options.ui.git_signs = false;
     bool changed = false;
     TEST_ASSERT(gsigns_poll_timeout_ms(&fx.ws, FX_SECOND_NS) == -1);
-    TEST_ASSERT(gsigns_service(&fx.ws, &fx.frame, FX_SECOND_NS, &changed) == STATUS_OK);
+    TEST_ASSERT(gsigns_service(&fx.ws, fx.frame, FX_SECOND_NS, &changed) == STATUS_OK);
     TEST_ASSERT(!changed && !gsigns_has_active(&fx.ws));
     fx.ws.options.ui.git_signs = true;
     TEST_ASSERT(gsigns_poll_timeout_ms(&fx.ws, FX_SECOND_NS) == 0);

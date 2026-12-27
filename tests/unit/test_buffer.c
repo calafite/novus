@@ -155,8 +155,8 @@ static void test_undo_limit_and_compaction(void) {
 }
 
 static void test_smart_atomic_save_suite(void) {
-    Arena scratch = { 0 };
-    TEST_ASSERT(arena_init(&scratch, 4096) == STATUS_OK);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
 
     HeapBuf dir = { 0 };
     HeapBuf p_main = { 0 };
@@ -171,7 +171,7 @@ static void test_smart_atomic_save_suite(void) {
     heap_buf_init(&p_peer);
     heap_buf_init(&p_ro_file);
 
-    TEST_ASSERT(fs_create_temp_dir(&scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
     ByteSlice dir_s = slice_from_parts(dir.data, dir.len);
     TEST_ASSERT(join_path(&p_main, dir_s, slice_from_cstr("real.txt")) == STATUS_OK);
     TEST_ASSERT(join_path(&p_sym, dir_s, slice_from_cstr("sym.txt")) == STATUS_OK);
@@ -184,19 +184,19 @@ static void test_smart_atomic_save_suite(void) {
     ByteSlice peer_s = slice_from_parts(p_peer.data, p_peer.len);
 
     Buffer buf = { 0 };
-    TEST_ASSERT(buffer_open_file(&buf, &scratch, main_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
+    TEST_ASSERT(buffer_open_file(&buf, scratch, main_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
             &buf, 0, 0, slice_from_cstr("initial content\n"), slice_empty(), slice_empty(), nullptr
         )
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
     TEST_ASSERT(!buffer_is_dirty(&buf));
     buffer_destroy(&buf);
 
-    TEST_ASSERT(fs_create_symlink(&scratch, slice_from_cstr("real.txt"), sym_s) == STATUS_OK);
-    TEST_ASSERT(buffer_open_file(&buf, &scratch, sym_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
+    TEST_ASSERT(fs_create_symlink(scratch, slice_from_cstr("real.txt"), sym_s) == STATUS_OK);
+    TEST_ASSERT(buffer_open_file(&buf, scratch, sym_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
     assert_buffer_eq(&buf, slice_from_cstr("initial content\n"));
     TEST_ASSERT(
         buffer_apply_edit(
@@ -204,17 +204,17 @@ static void test_smart_atomic_save_suite(void) {
         )
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
     bool is_link = false;
-    TEST_ASSERT(fs_is_symlink(&scratch, sym_s, &is_link) == STATUS_OK);
+    TEST_ASSERT(fs_is_symlink(scratch, sym_s, &is_link) == STATUS_OK);
     TEST_ASSERT(is_link);
     buffer_destroy(&buf);
 
-    TEST_ASSERT(buffer_open_file(&buf, &scratch, main_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
+    TEST_ASSERT(buffer_open_file(&buf, scratch, main_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
     assert_buffer_eq(&buf, slice_from_cstr("initial SYMLINK\n"));
 
     int32_t ext_fd = -1;
-    TEST_ASSERT(fs_open_write_inplace(&scratch, main_s, 0644U, &ext_fd) == STATUS_OK);
+    TEST_ASSERT(fs_open_write_inplace(scratch, main_s, 0644U, &ext_fd) == STATUS_OK);
     TEST_ASSERT(fs_write_all(ext_fd, slice_from_cstr("externally modified file!")) == STATUS_OK);
     TEST_ASSERT(fs_sync_fd(ext_fd) == STATUS_OK);
     fs_close(ext_fd);
@@ -223,8 +223,8 @@ static void test_smart_atomic_save_suite(void) {
         buffer_apply_edit(&buf, 0, 0, slice_from_cstr("A"), slice_empty(), slice_empty(), nullptr)
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), true) == STATUS_OK);
+    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), true) == STATUS_OK);
     buffer_destroy(&buf);
 
     constexpr uint64_t BIG_LEN = 20480ULL;
@@ -235,16 +235,16 @@ static void test_smart_atomic_save_suite(void) {
         big_data.data[i] = (uint8_t)('a' + (i % 26ULL));
     }
     int32_t big_fd = -1;
-    TEST_ASSERT(fs_open_write_inplace(&scratch, big_s, 0644U, &big_fd) == STATUS_OK);
+    TEST_ASSERT(fs_open_write_inplace(scratch, big_s, 0644U, &big_fd) == STATUS_OK);
     TEST_ASSERT(fs_write_all(big_fd, slice_from_parts(big_data.data, BIG_LEN)) == STATUS_OK);
     fs_close(big_fd);
 
-    TEST_ASSERT(fs_create_hardlink(&scratch, big_s, peer_s) == STATUS_OK);
+    TEST_ASSERT(fs_create_hardlink(scratch, big_s, peer_s) == STATUS_OK);
     FileStat peer_before = { 0 };
-    TEST_ASSERT(fs_stat_path(&scratch, peer_s, &peer_before) == STATUS_OK);
+    TEST_ASSERT(fs_stat_path(scratch, peer_s, &peer_before) == STATUS_OK);
     TEST_ASSERT(peer_before.nlink == 2);
 
-    TEST_ASSERT(buffer_open_file(&buf, &scratch, big_s, 4096ULL) == STATUS_OK);
+    TEST_ASSERT(buffer_open_file(&buf, scratch, big_s, 4096ULL) == STATUS_OK);
     TEST_ASSERT(mapped_buffer_is_mapped(buf.orig.backing));
     TEST_ASSERT(
         buffer_apply_edit(
@@ -258,11 +258,11 @@ static void test_smart_atomic_save_suite(void) {
         )
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
     TEST_ASSERT(!mapped_buffer_is_mapped(buf.orig.backing));
 
     FileStat peer_after = { 0 };
-    TEST_ASSERT(fs_stat_path(&scratch, peer_s, &peer_after) == STATUS_OK);
+    TEST_ASSERT(fs_stat_path(scratch, peer_s, &peer_after) == STATUS_OK);
     TEST_ASSERT(peer_after.ino == peer_before.ino);
     TEST_ASSERT(peer_after.size == BIG_LEN + 1ULL);
 
@@ -276,7 +276,7 @@ static void test_smart_atomic_save_suite(void) {
 
     Buffer peer_reloaded = { 0 };
     TEST_ASSERT(
-        buffer_open_file(&peer_reloaded, &scratch, peer_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
+        buffer_open_file(&peer_reloaded, scratch, peer_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
     );
     TEST_ASSERT(buffer_total_bytes(&peer_reloaded) == BIG_LEN + 1ULL);
     uint8_t head_chk[5] = { 0 };
@@ -288,12 +288,12 @@ static void test_smart_atomic_save_suite(void) {
         int32_t ro_fd = -1;
         TEST_ASSERT(join_path(&p_ro_file, dir_s, slice_from_cstr("rofile.txt")) == STATUS_OK);
         ByteSlice ro_file_s = slice_from_parts(p_ro_file.data, p_ro_file.len);
-        TEST_ASSERT(fs_open_write_inplace(&scratch, ro_file_s, 0644U, &ro_fd) == STATUS_OK);
+        TEST_ASSERT(fs_open_write_inplace(scratch, ro_file_s, 0644U, &ro_fd) == STATUS_OK);
         TEST_ASSERT(fs_write_all(ro_fd, slice_from_cstr("old")) == STATUS_OK);
         fs_close(ro_fd);
 
         TEST_ASSERT(
-            buffer_open_file(&buf, &scratch, ro_file_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
+            buffer_open_file(&buf, scratch, ro_file_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
         );
         TEST_ASSERT(
             buffer_apply_edit(
@@ -301,24 +301,24 @@ static void test_smart_atomic_save_suite(void) {
             )
             == STATUS_OK
         );
-        TEST_ASSERT(fs_chmod_path(&scratch, dir_s, 0500U) == STATUS_OK);
-        TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_OK);
-        TEST_ASSERT(fs_chmod_path(&scratch, dir_s, 0700U) == STATUS_OK);
+        TEST_ASSERT(fs_chmod_path(scratch, dir_s, 0500U) == STATUS_OK);
+        TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
+        TEST_ASSERT(fs_chmod_path(scratch, dir_s, 0700U) == STATUS_OK);
         buffer_destroy(&buf);
 
         TEST_ASSERT(
-            buffer_open_file(&buf, &scratch, ro_file_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
+            buffer_open_file(&buf, scratch, ro_file_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
         );
         assert_buffer_eq(&buf, slice_from_cstr("new-inplace"));
         buffer_destroy(&buf);
-        TEST_ASSERT(fs_unlink(&scratch, ro_file_s) == STATUS_OK);
+        TEST_ASSERT(fs_unlink(scratch, ro_file_s) == STATUS_OK);
     }
 
-    TEST_ASSERT(fs_unlink(&scratch, sym_s) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, main_s) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, big_s) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(&scratch, peer_s) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(&scratch, dir_s) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, sym_s) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, main_s) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, big_s) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, peer_s) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, dir_s) == STATUS_OK);
 
     heap_buf_destroy(&big_data);
     heap_buf_destroy(&p_ro_file);
@@ -327,7 +327,7 @@ static void test_smart_atomic_save_suite(void) {
     heap_buf_destroy(&p_sym);
     heap_buf_destroy(&p_main);
     heap_buf_destroy(&dir);
-    arena_destroy(&scratch);
+    arena_destroy(scratch);
 }
 
 int main(void) {

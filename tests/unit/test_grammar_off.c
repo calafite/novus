@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-23
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 #include "core/arena.h"
 #include "core/slice.h"
@@ -36,23 +36,23 @@ static bool message_is(const Workspace* ws, const char* expect) {
  */
 static void test_directives_report_missing_support(void) {
     TEST_ASSERT(!grammar_supported());
-    Arena frame = { 0 };
-    TEST_ASSERT(arena_init(&frame, 1U << 16) == STATUS_OK);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace ws = { 0 };
-    TEST_ASSERT(ws_open(&ws, &frame, slice_empty(), 8, 40) == STATUS_OK);
-    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("language rust ext rs")) == STATUS_OK);
+    TEST_ASSERT(ws_open(&ws, frame, slice_empty(), 8, 40) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("language rust ext rs")) == STATUS_OK);
     TEST_ASSERT(
-        ex_exec_line(&ws, &frame, slice_from_cstr("grammar rust /x.so")) == STATUS_ERR_INVALID
+        ex_exec_line(&ws, frame, slice_from_cstr("grammar rust /x.so")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(message_is(&ws, "tree-sitter support not built"));
     TEST_ASSERT(
-        ex_exec_line(&ws, &frame, slice_from_cstr("highlights rust /x.scm")) == STATUS_ERR_INVALID
+        ex_exec_line(&ws, frame, slice_from_cstr("highlights rust /x.scm")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(message_is(&ws, "tree-sitter support not built"));
-    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("set syntax css")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("set syntax css")) == STATUS_ERR_INVALID);
     uint32_t buffers_before = ws_buffer_count(&ws);
     uint32_t languages_before = grammar_count(&ws.grammars);
-    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("languages")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("languages")) == STATUS_OK);
     TEST_ASSERT(ws_buffer_count(&ws) == buffers_before + 1U);
     TEST_ASSERT(grammar_count(&ws.grammars) == languages_before);
     const Buffer* report = &ws_buffer_const(&ws, ws_focused_view_const(&ws)->buffer)->buf;
@@ -68,19 +68,19 @@ static void test_directives_report_missing_support(void) {
     const char* rust_row = strstr(report_text, "rust - ");
     TEST_ASSERT(rust_row != nullptr);
     TEST_ASSERT(strstr(rust_row + strlen("rust - "), "rust - ") == nullptr);
-    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("languages arg")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("languages arg")) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_is(&ws, "usage: :languages"));
-    TEST_ASSERT(ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("grammar-install")) == STATUS_OK);
     TEST_ASSERT(message_is(
         &ws, "known grammars: css, go, html, java, javascript, lua, python, ruby, rust, tsx, "
              "typescript, yaml"
     ));
     TEST_ASSERT(
-        ex_exec_line(&ws, &frame, slice_from_cstr("grammar-install rust")) == STATUS_ERR_INVALID
+        ex_exec_line(&ws, frame, slice_from_cstr("grammar-install rust")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(message_is(&ws, "tree-sitter support not built"));
     ws_destroy(&ws);
-    arena_destroy(&frame);
+    arena_destroy(frame);
 }
 
 /**

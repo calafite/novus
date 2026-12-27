@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-04
+ * modified: 2026-12-27
+ */
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -187,8 +192,8 @@ static void expected_edit(
             if (spec.kind == SEL_EDIT_REPLACE) {
                 raw[i] = sel_from_range(post_pos, post_pos + text.len, fwd);
             } else {
-                uint64_t shift = base_ins - base_del
-                    + (spec.kind == SEL_EDIT_INSERT_BEFORE ? text.len : 0);
+                uint64_t shift =
+                    base_ins - base_del + (spec.kind == SEL_EDIT_INSERT_BEFORE ? text.len : 0);
                 raw[i] = sel_from_range(s + shift, e + shift, fwd);
             }
             break;
@@ -200,8 +205,8 @@ static void expected_edit(
     out->primary = 0;
     for (uint64_t i = 0; i < in->count; i += 1) {
         bool dup = out->count > 0 && sel_is_empty(raw[i])
-            && sel_is_empty(out->items[out->count - 1])
-            && raw[i].head == out->items[out->count - 1].head;
+                   && sel_is_empty(out->items[out->count - 1])
+                   && raw[i].head == out->items[out->count - 1].head;
         if (!dup) {
             out->items[out->count] = raw[i];
             out->count += 1;
@@ -337,8 +342,13 @@ static void verify_cursor_cells(
     }
 }
 
-static void snapshot_add(HeapBuf* snaps, UndoId id, const HeapBuf* text, const RefSet* pre,
-    const RefSet* post) {
+static void snapshot_add(
+    HeapBuf* snaps,
+    UndoId id,
+    const HeapBuf* text,
+    const RefSet* pre,
+    const RefSet* post
+) {
     Snapshot s = { .id = id, .pre = *pre, .post = *post };
     heap_buf_init(&s.text);
     TEST_ASSERT(heap_buf_append(&s.text, text->data, text->len) == STATUS_OK);
@@ -492,8 +502,8 @@ static void run_seed(uint64_t seed) {
     uint64_t rng = seed;
     Buffer buf = { 0 };
     TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
-    Arena arena = { 0 };
-    TEST_ASSERT(arena_init(&arena, 1ULL << 16) == STATUS_OK);
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(1ULL << 16, &arena) == STATUS_OK);
     HeapBuf ref_text = { 0 };
     HeapBuf snaps = { 0 };
     HeapBuf steps = { 0 };
@@ -506,7 +516,7 @@ static void run_seed(uint64_t seed) {
     for (uint32_t op = 0; op < FUZZ_OPS_PER_SEED; op += 1) {
         uint64_t action = rng_range(&rng, 100);
         if (action < 62 || ref_text.len == 0) {
-            run_edit(&rng, &buf, &snaps, &ref_text, &live, &arena);
+            run_edit(&rng, &buf, &snaps, &ref_text, &live, arena);
         } else if (action < 76) {
             ExecStatus st = buffer_undo(&buf, &steps);
             if (st == STATUS_OK) {
@@ -545,7 +555,7 @@ static void run_seed(uint64_t seed) {
     heap_buf_destroy(&steps);
     heap_buf_destroy(&snaps);
     heap_buf_destroy(&ref_text);
-    arena_destroy(&arena);
+    arena_destroy(arena);
     buffer_destroy(&buf);
 }
 
@@ -614,7 +624,7 @@ static void test_fuzz_normalize(void) {
             bool contained = false;
             for (uint64_t j = 0; j < sel_set_count(&set); j += 1) {
                 bool inside = sel_start(items[j]) <= sel_start(orig_items[i])
-                    && sel_end(items[j]) >= sel_end(orig_items[i]);
+                              && sel_end(items[j]) >= sel_end(orig_items[i]);
                 contained = contained || inside;
             }
             TEST_ASSERT(contained);

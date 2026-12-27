@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-16
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "buffer/buffer.h"
 #include "core/mem.h"
@@ -874,16 +874,16 @@ static void test_set_syntax_command(void) {
     fx_init(&fx, "int x;\n");
     BufferSlot* slot = fx_slot(&fx);
     TEST_ASSERT(slot->syntax.kind == LEXER_PLAIN);
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("set syntax c")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax c")) == STATUS_OK);
     TEST_ASSERT(slot->syntax.kind == LEXER_C && slot->syntax_overridden);
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("set syntax")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax")) == STATUS_OK);
     TEST_ASSERT(fx_message_is(&fx, "syntax: c"));
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("set syntax off")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax off")) == STATUS_OK);
     TEST_ASSERT(slot->syntax.kind == LEXER_PLAIN && slot->syntax_overridden);
-    TEST_ASSERT(ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("set syntax auto")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax auto")) == STATUS_OK);
     TEST_ASSERT(slot->syntax.kind == LEXER_PLAIN && !slot->syntax_overridden);
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, &fx.frame, slice_from_cstr("set syntax cobol")) == STATUS_ERR_INVALID
+        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax cobol")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx_message_is(&fx, "unknown syntax"));
     TEST_ASSERT(slot->syntax.kind == LEXER_PLAIN);
@@ -910,17 +910,17 @@ static void test_open_detects_lexer_and_save_as_redetects(void) {
     fx_init(&fx, "");
     BufferId c_id = BUFFER_NULL;
     BufferId txt_id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(c_path), &c_id) == STATUS_OK);
-    TEST_ASSERT(ws_open_file(&fx.ws, &fx.frame, slice_from_cstr(txt_path), &txt_id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(c_path), &c_id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(txt_path), &txt_id) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, c_id)->syntax.kind == LEXER_C);
     TEST_ASSERT(ws_buffer(&fx.ws, txt_id)->syntax.kind == LEXER_PLAIN);
     TEST_ASSERT(
-        ws_save_buffer(&fx.ws, txt_id, &fx.frame, slice_from_cstr(other_path), true) == STATUS_OK
+        ws_save_buffer(&fx.ws, txt_id, fx.frame, slice_from_cstr(other_path), true) == STATUS_OK
     );
     TEST_ASSERT(ws_buffer(&fx.ws, txt_id)->syntax.kind == LEXER_C);
     ws_buffer(&fx.ws, c_id)->syntax_overridden = true;
     syntax_cache_set_kind(&ws_buffer(&fx.ws, c_id)->syntax, LEXER_PLAIN);
-    TEST_ASSERT(ws_reload_buffer(&fx.ws, c_id, &fx.frame, true) == STATUS_OK);
+    TEST_ASSERT(ws_reload_buffer(&fx.ws, c_id, fx.frame, true) == STATUS_OK);
     TEST_ASSERT(ws_buffer(&fx.ws, c_id)->syntax.kind == LEXER_PLAIN);
     fx_destroy(&fx);
     (void)remove(c_path);

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-18
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "buffer/buffer.h"
@@ -29,7 +34,7 @@ constexpr uint64_t FX_SECOND_NS = 1000000000ULL;
 
 typedef struct {
     Workspace ws;
-    Arena frame;
+    Arena* frame;
     CellGrid grid;
     uint64_t now;
     RenderCursor cursor;
@@ -67,8 +72,8 @@ static inline void fx_pin_classic_look(Workspace* ws) {
 
 static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
     *fx = (Fx){ .now = FX_SECOND_NS };
-    TEST_ASSERT(arena_init(&fx->frame, 1U << 16) == STATUS_OK);
-    TEST_ASSERT(ws_open(&fx->ws, &fx->frame, slice_empty(), rows, cols) == STATUS_OK);
+    TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
+    TEST_ASSERT(ws_open(&fx->ws, fx->frame, slice_empty(), rows, cols) == STATUS_OK);
     fx_pin_classic_look(&fx->ws);
     fx_view(fx)->cfg.show_line_numbers = false;
     fx_view(fx)->cfg.wordwrap = false;
@@ -93,12 +98,13 @@ static inline void fx_init(Fx* fx, const char* text) {
 static inline void fx_destroy(Fx* fx) {
     cell_grid_destroy(&fx->grid);
     ws_destroy(&fx->ws);
-    arena_destroy(&fx->frame);
+    arena_destroy(fx->frame);
+    fx->frame = nullptr;
 }
 
 static inline void fx_send(Fx* fx, InputEvent ev) {
-    arena_reset(&fx->frame);
-    ExecStatus st = editor_handle_event(&fx->ws, &ev, fx->now, &fx->frame);
+    arena_reset(fx->frame);
+    ExecStatus st = editor_handle_event(&fx->ws, &ev, fx->now, fx->frame);
     if (st != STATUS_OK) {
         fprintf(
             stderr,
@@ -111,13 +117,12 @@ static inline void fx_send(Fx* fx, InputEvent ev) {
 
 static inline void fx_key(Fx* fx, KeyCode code, uint8_t mods, uint32_t codepoint) {
     fx_send(
-        fx,
-        (InputEvent){
-            .kind = INPUT_EVENT_KEY,
-            .code = code,
-            .mods = mods,
-            .codepoint = codepoint,
-        }
+        fx, (InputEvent){
+                .kind = INPUT_EVENT_KEY,
+                .code = code,
+                .mods = mods,
+                .codepoint = codepoint,
+            }
     );
 }
 
@@ -230,8 +235,8 @@ static inline void fx_expect_text_at(uint32_t line, const Fx* fx, const char* ex
     } while (0)
 
 static inline void fx_render(Fx* fx) {
-    arena_reset(&fx->frame);
-    TEST_ASSERT(render_workspace(&fx->ws, &fx->grid, &fx->frame, &fx->cursor) == STATUS_OK);
+    arena_reset(fx->frame);
+    TEST_ASSERT(render_workspace(&fx->ws, &fx->grid, fx->frame, &fx->cursor) == STATUS_OK);
 }
 
 static inline bool fx_cell_is(const Fx* fx, uint16_t row, uint16_t col, const char* expect) {
@@ -285,7 +290,5 @@ static inline RegId fx_reg(char name) {
 }
 
 static inline bool fx_message_is(const Fx* fx, const char* expect) {
-    return slice_eq(
-        slice_from_parts(fx->ws.message, fx->ws.message_len), slice_from_cstr(expect)
-    );
+    return slice_eq(slice_from_parts(fx->ws.message, fx->ws.message_len), slice_from_cstr(expect));
 }

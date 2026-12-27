@@ -589,7 +589,7 @@ static void test_picker_click_selects_and_double_click_accepts(void) {
     for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
         Fx fx = { 0 };
         mouse_fixture(&fx, "", 24, u16_from_u32(WIDTHS[w]));
-        TEST_ASSERT(picker_open_files(&fx.ws, &fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
+        TEST_ASSERT(picker_open_files(&fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
         TEST_ASSERT(fx.ws.mode == MODE_PICKER);
         fx_render(&fx);
         uint32_t matches = picker_match_count(&fx.ws.picker);
@@ -680,7 +680,7 @@ static void test_tree_click_selects_and_opens(void) {
     modern_look(&fx, false);
     fx.ws.options.ui.tabline = TABLINE_NEVER;
     ws_relayout(&fx.ws);
-    TEST_ASSERT(tree_set_root(&fx.ws, &fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
+    TEST_ASSERT(tree_set_root(&fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(fx.ws.tree_cols > 0);
     int32_t sub_row = -1;
@@ -937,7 +937,7 @@ static void test_clicks_agree_with_render_with_tree_and_splits(void) {
     fx.ws.options.ui.tabline = TABLINE_NEVER;
     fx.ws.options.ui.mouse = true;
     ws_relayout(&fx.ws);
-    TEST_ASSERT(tree_set_root(&fx.ws, &fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
+    TEST_ASSERT(tree_set_root(&fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
     tree_leave_focus(&fx.ws);
     keys(&fx, ":vs<CR>");
     fx_render(&fx);
@@ -986,7 +986,7 @@ static void test_wheel_in_picker_and_prompt_modes(void) {
     tmp_write(&t, "c.txt", "c\n");
     Fx fx = { 0 };
     mouse_fixture(&fx, "", 24, 80);
-    TEST_ASSERT(picker_open_files(&fx.ws, &fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
+    TEST_ASSERT(picker_open_files(&fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
     fx_render(&fx);
     ViewRect row = { 0 };
     TEST_ASSERT(find_hit(&fx, HIT_PICKER_ITEM, 0, &row));
