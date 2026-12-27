@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-17
+ * modified: 2026-12-27
+ */
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/scheduler.h"
 #include "core/slice.h"
@@ -79,12 +85,12 @@ static void test_input_parser_kitty_legacy_paste_and_replies(void) {
 
     TEST_ASSERT(
         input_parser_push(
-            &parser,
-            slice_from_cstr(
-                "\x1b[27u\x1b[9u\x1b[105;5u\x1b[13u\x1b[127u"
-                "\x1b[97;1:3u\x1b[120;12u\x1b[57348u\x1b[57364u"
-            )
-        ) == STATUS_OK
+            &parser, slice_from_cstr(
+                         "\x1b[27u\x1b[9u\x1b[105;5u\x1b[13u\x1b[127u"
+                         "\x1b[97;1:3u\x1b[120;12u\x1b[57348u\x1b[57364u"
+                     )
+        )
+        == STATUS_OK
     );
 
     TEST_ASSERT(input_parser_next(&parser, &ev, &has_ev) == STATUS_OK && has_ev);
@@ -108,17 +114,9 @@ static void test_input_parser_kitty_legacy_paste_and_replies(void) {
     TEST_ASSERT(input_parser_next(&parser, &ev, &has_ev) == STATUS_OK && !has_ev);
 
     const uint8_t legacy_bytes[] = {
-        0x1BU, 'O', 'A',
-        0x1BU, 'O', 'R',
-        0x1BU, '[', '1', ';', '5', 'C',
-        0x1BU, '[', '3', ';', '2', '~',
-        0x1BU, '[', '5', '~',
-        0x1BU, '[', '1', '5', '~',
-        0x1BU, '[', 'Z',
-        0x1BU, 'x',
-        0x00U,
-        0x03U,
-        0xE4U, 0xB8U, 0xADU,
+        0x1BU, 'O',   'A', 0x1BU, 'O',   'R',   0x1BU, '[',   '1',   ';',   '5',   'C', 0x1BU,
+        '[',   '3',   ';', '2',   '~',   0x1BU, '[',   '5',   '~',   0x1BU, '[',   '1', '5',
+        '~',   0x1BU, '[', 'Z',   0x1BU, 'x',   0x00U, 0x03U, 0xE4U, 0xB8U, 0xADU,
     };
     TEST_ASSERT(
         input_parser_push(&parser, slice_from_parts(legacy_bytes, sizeof(legacy_bytes)))
@@ -175,7 +173,8 @@ static void test_input_parser_kitty_legacy_paste_and_replies(void) {
         input_parser_push(
             &parser,
             slice_from_cstr("\x1b[?1u\x1b[?62;1;2c\x1b[?2027;1$y\x1b[1;3R\x1b]52;c;aGk=\x07")
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(input_parser_next(&parser, &ev, &has_ev) == STATUS_OK && has_ev);
     TEST_ASSERT(ev.kind == INPUT_EVENT_KITTY_CAPS && ev.param_a == 1U);
@@ -218,23 +217,24 @@ static void test_composer_and_cell_grid(void) {
     TEST_ASSERT(
         cell_grid_put(
             &comp.back, 0, 0, slice_from_cstr("a"), 1, color_rgb(255, 0, 0), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
         cell_grid_put(
             &comp.back, 0, 1, slice_from_cstr("b"), 1, color_default(), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
         cell_grid_put(
-            &comp.back, 0, 2, slice_from_cstr("\xE4\xB8\xAD"), 2,
-            color_default(), color_default(), CELL_ATTR_BOLD
-        ) == STATUS_OK
+            &comp.back, 0, 2, slice_from_cstr("\xE4\xB8\xAD"), 2, color_default(), color_default(),
+            CELL_ATTR_BOLD
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
-        cell_grid_put(
-            &comp.back, 1, 0, family, 2, color_default(), color_default(), 0
-        ) == STATUS_OK
+        cell_grid_put(&comp.back, 1, 0, family, 2, color_default(), color_default(), 0) == STATUS_OK
     );
     TEST_ASSERT(composer_flush(&comp, 0, 1, CURSOR_BLOCK_STEADY, true, &ansi) == STATUS_OK);
 
@@ -249,23 +249,24 @@ static void test_composer_and_cell_grid(void) {
     TEST_ASSERT(
         cell_grid_put(
             &comp.back, 0, 0, slice_from_cstr("a"), 1, color_rgb(255, 0, 0), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
         cell_grid_put(
             &comp.back, 0, 1, slice_from_cstr("b"), 1, color_default(), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
         cell_grid_put(
-            &comp.back, 0, 2, slice_from_cstr("\xE4\xB8\xAD"), 2,
-            color_default(), color_default(), CELL_ATTR_BOLD
-        ) == STATUS_OK
+            &comp.back, 0, 2, slice_from_cstr("\xE4\xB8\xAD"), 2, color_default(), color_default(),
+            CELL_ATTR_BOLD
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
-        cell_grid_put(
-            &comp.back, 1, 0, family, 2, color_default(), color_default(), 0
-        ) == STATUS_OK
+        cell_grid_put(&comp.back, 1, 0, family, 2, color_default(), color_default(), 0) == STATUS_OK
     );
     TEST_ASSERT(composer_flush(&comp, 0, 1, CURSOR_BLOCK_STEADY, true, &ansi) == STATUS_OK);
     ByteSlice f2 = slice_from_parts(ansi.data, ansi.len);
@@ -276,23 +277,24 @@ static void test_composer_and_cell_grid(void) {
     TEST_ASSERT(
         cell_grid_put(
             &comp.back, 0, 0, slice_from_cstr("a"), 1, color_rgb(255, 0, 0), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
         cell_grid_put(
             &comp.back, 0, 1, slice_from_cstr("Z"), 1, color_default(), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
         cell_grid_put(
-            &comp.back, 0, 2, slice_from_cstr("\xE4\xB8\xAD"), 2,
-            color_default(), color_default(), CELL_ATTR_BOLD
-        ) == STATUS_OK
+            &comp.back, 0, 2, slice_from_cstr("\xE4\xB8\xAD"), 2, color_default(), color_default(),
+            CELL_ATTR_BOLD
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
-        cell_grid_put(
-            &comp.back, 1, 0, family, 2, color_default(), color_default(), 0
-        ) == STATUS_OK
+        cell_grid_put(&comp.back, 1, 0, family, 2, color_default(), color_default(), 0) == STATUS_OK
     );
     TEST_ASSERT(composer_flush(&comp, 0, 1, CURSOR_BAR_STEADY, true, &ansi) == STATUS_OK);
     ByteSlice f3 = slice_from_parts(ansi.data, ansi.len);
@@ -306,14 +308,14 @@ static void test_composer_and_cell_grid(void) {
     TEST_ASSERT(
         cell_grid_put(
             &g, 0, 1, slice_from_cstr("\xE4\xB8\xAD"), 2, color_default(), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(cell_grid_at(&g, 0, 1)->width == 2U);
     TEST_ASSERT(cell_grid_at(&g, 0, 2)->width == 0U);
     TEST_ASSERT(
-        cell_grid_put(
-            &g, 0, 2, slice_from_cstr("x"), 1, color_default(), color_default(), 0
-        ) == STATUS_OK
+        cell_grid_put(&g, 0, 2, slice_from_cstr("x"), 1, color_default(), color_default(), 0)
+        == STATUS_OK
     );
     TEST_ASSERT(cell_grid_at(&g, 0, 1)->width == 1U);
     TEST_ASSERT(slice_eq(cell_grid_cell_bytes(&g, cell_grid_at(&g, 0, 1)), slice_from_cstr(" ")));
@@ -323,12 +325,12 @@ static void test_composer_and_cell_grid(void) {
     TEST_ASSERT(
         cell_grid_put(
             &g, 0, 1, slice_from_cstr("\xE4\xB8\xAD"), 2, color_default(), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
-        cell_grid_put(
-            &g, 0, 1, slice_from_cstr("y"), 1, color_default(), color_default(), 0
-        ) == STATUS_OK
+        cell_grid_put(&g, 0, 1, slice_from_cstr("y"), 1, color_default(), color_default(), 0)
+        == STATUS_OK
     );
     TEST_ASSERT(cell_grid_at(&g, 0, 1)->width == 1U);
     TEST_ASSERT(slice_eq(cell_grid_cell_bytes(&g, cell_grid_at(&g, 0, 1)), slice_from_cstr("y")));
@@ -338,7 +340,8 @@ static void test_composer_and_cell_grid(void) {
     TEST_ASSERT(
         cell_grid_put(
             &g, 0, 5, slice_from_cstr("\xE4\xB8\xAD"), 2, color_default(), color_default(), 0
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(cell_grid_at(&g, 0, 5)->width == 1U);
     TEST_ASSERT(slice_eq(cell_grid_cell_bytes(&g, cell_grid_at(&g, 0, 5)), slice_from_cstr(" ")));
@@ -348,37 +351,82 @@ static void test_composer_and_cell_grid(void) {
     composer_destroy(&comp);
 }
 
+typedef struct {
+    uint64_t remaining;
+    uint64_t step_size;
+    uint64_t* output;
+    uint32_t destroyed;
+} CounterTask;
+
+/**
+ * advance a counter test task by one step and report whether it finished.
+ *
+ * @param context pointer to CounterTask state
+ * @return TASK_STEP_DONE when remaining hits zero, otherwise TASK_STEP_PENDING
+ */
+static TaskStepStatus counter_task_step(void* context) {
+    CounterTask* task = (CounterTask*)context;
+    uint64_t chunk = min_u64(task->remaining, task->step_size);
+    task->remaining -= chunk;
+    if (task->output != nullptr) {
+        *task->output += chunk;
+    }
+    return task->remaining == 0 ? TASK_STEP_DONE : TASK_STEP_PENDING;
+}
+
+/**
+ * record that the scheduler invoked teardown on a counter test task.
+ *
+ * @param context pointer to CounterTask state
+ */
+static void counter_task_destroy(void* context) {
+    CounterTask* task = (CounterTask*)context;
+    task->destroyed += 1U;
+}
+
+static const TaskVtable COUNTER_VTABLE = {
+    .step = counter_task_step,
+    .destroy = counter_task_destroy,
+};
+
 static void test_task_scheduler(void) {
-    TaskScheduler sched = { 0 };
-    scheduler_init(&sched);
-    TEST_ASSERT(!scheduler_has_active(&sched));
+    TaskScheduler* sched = nullptr;
+    TEST_ASSERT(scheduler_create(allocator_heap(), &sched) == STATUS_OK);
+    TEST_ASSERT(sched != nullptr);
+    TEST_ASSERT(!scheduler_has_active(sched));
 
     uint64_t accum_a = 0;
     uint64_t accum_b = 0;
-    TEST_ASSERT(scheduler_submit_test_task(&sched, 100ULL, 10ULL, &accum_a, nullptr) == STATUS_OK);
-    TEST_ASSERT(scheduler_submit_test_task(&sched, 50ULL, 10ULL, &accum_b, nullptr) == STATUS_OK);
-    TEST_ASSERT(scheduler_has_active(&sched));
+    CounterTask task_a = { .remaining = 100ULL, .step_size = 10ULL, .output = &accum_a };
+    CounterTask task_b = { .remaining = 50ULL, .step_size = 10ULL, .output = &accum_b };
+    TEST_ASSERT(scheduler_submit(sched, &COUNTER_VTABLE, &task_a, nullptr) == STATUS_OK);
+    TEST_ASSERT(scheduler_submit(sched, &COUNTER_VTABLE, &task_b, nullptr) == STATUS_OK);
+    TEST_ASSERT(scheduler_has_active(sched));
 
     uint64_t ticks = 0;
-    while (scheduler_has_active(&sched)) {
-        uint64_t steps = scheduler_run_tick(&sched, 0ULL);
+    while (scheduler_has_active(sched)) {
+        uint64_t steps = scheduler_run_tick(sched, 0ULL);
         TEST_ASSERT(steps == 1ULL);
         ticks += 1ULL;
     }
     TEST_ASSERT(ticks == 15ULL);
     TEST_ASSERT(accum_a == 100ULL);
     TEST_ASSERT(accum_b == 50ULL);
+    TEST_ASSERT(task_a.destroyed == 1U);
+    TEST_ASSERT(task_b.destroyed == 1U);
 
     uint64_t accum_c = 0;
-    TEST_ASSERT(scheduler_submit_test_task(&sched, 500ULL, 10ULL, &accum_c, nullptr) == STATUS_OK);
-    TEST_ASSERT(scheduler_run_tick(&sched, 0ULL) == 1ULL);
+    CounterTask task_c = { .remaining = 500ULL, .step_size = 10ULL, .output = &accum_c };
+    TEST_ASSERT(scheduler_submit(sched, &COUNTER_VTABLE, &task_c, nullptr) == STATUS_OK);
+    TEST_ASSERT(scheduler_run_tick(sched, 0ULL) == 1ULL);
     TEST_ASSERT(accum_c == 10ULL);
-    TEST_ASSERT(scheduler_has_active(&sched));
-    scheduler_cancel_all(&sched);
-    TEST_ASSERT(!scheduler_has_active(&sched));
-    TEST_ASSERT(scheduler_run_tick(&sched, DEFAULT_STEP_BUDGET_NS) == 0ULL);
+    TEST_ASSERT(scheduler_has_active(sched));
+    scheduler_cancel_all(sched);
+    TEST_ASSERT(task_c.destroyed == 1U);
+    TEST_ASSERT(!scheduler_has_active(sched));
+    TEST_ASSERT(scheduler_run_tick(sched, DEFAULT_STEP_BUDGET_NS) == 0ULL);
 
-    scheduler_destroy(&sched);
+    scheduler_destroy(sched);
 }
 
 int main(void) {

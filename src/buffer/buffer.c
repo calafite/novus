@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-13
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 
 #include "buffer/change.h"
@@ -88,7 +93,7 @@ void buffer_set_bom(Buffer* buf, bool bom) {
 
 static bool has_bom(ByteSlice text) {
     return text.len >= BOM_LEN && text.ptr[0] == BOM_BYTES[0] && text.ptr[1] == BOM_BYTES[1]
-        && text.ptr[2] == BOM_BYTES[2];
+           && text.ptr[2] == BOM_BYTES[2];
 }
 
 static bool prefers_crlf(ByteSlice text) {
@@ -108,7 +113,7 @@ static bool prefers_crlf(ByteSlice text) {
 }
 
 static ExecStatus normalize_loaded(Buffer* buf) {
-    ByteSlice raw = slice_from_parts(buf->orig.backing.data, buf->orig.backing.len);
+    ByteSlice raw = mapped_buffer_slice(buf->orig.backing);
     buf->bom = has_bom(raw);
     buf->crlf = prefers_crlf(raw);
     if (!buf->bom && !buf->crlf) {
@@ -134,19 +139,14 @@ static ExecStatus normalize_loaded(Buffer* buf) {
 }
 
 static bool stat_matches_disk(const FileStat* a, const FileStat* b) {
-    return a->dev == b->dev
-        && a->ino == b->ino
-        && a->size == b->size
-        && a->mtime_sec == b->mtime_sec
-        && a->mtime_nsec == b->mtime_nsec;
+    return a->dev == b->dev && a->ino == b->ino && a->size == b->size
+           && a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec;
 }
 
 static ExecStatus maybe_auto_compact(Buffer* buf) {
-    if (
-        buf->undo_limit < UNDO_LIMIT_UNLIMITED
-        && buf->pieces.nodes.last_compact_cap > 0
-        && (uint64_t)buf->pieces.nodes.cap >= (uint64_t)buf->pieces.nodes.last_compact_cap * 2ULL
-    ) {
+    if (buf->undo_limit < UNDO_LIMIT_UNLIMITED && buf->pieces.last_compact_cap > 0
+        && (uint64_t)slab_capacity(buf->pieces.nodes)
+               >= (uint64_t)buf->pieces.last_compact_cap * 2ULL) {
         return buffer_compact_pieces(buf);
     }
     return STATUS_OK;
@@ -282,7 +282,7 @@ void buffer_destroy(Buffer* buf) {
 bool buffer_is_dirty(const Buffer* buf) {
     assert(buf != nullptr);
     return buf->open_gen != 0 || buf->format_dirty
-        || !undo_id_eq(buf->undo.current, buf->saved_undo_id);
+           || !undo_id_eq(buf->undo.current, buf->saved_undo_id);
 }
 
 uint64_t buffer_total_bytes(const Buffer* buf) {
@@ -312,11 +312,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
 ) {
     assert(buf != nullptr);
     return piece_tree_line_range(
-        &buf->pieces,
-        buf->active_root,
-        line_idx,
-        out_start,
-        out_end_excl_lf
+        &buf->pieces, buf->active_root, line_idx, out_start, out_end_excl_lf
     );
 }
 
@@ -328,11 +324,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
 ) {
     assert(buf != nullptr);
     return piece_tree_byte_to_line(
-        &buf->pieces,
-        buf->active_root,
-        byte_offset,
-        out_line_idx,
-        out_line_start
+        &buf->pieces, buf->active_root, byte_offset, out_line_idx, out_line_start
     );
 }
 
@@ -374,13 +366,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     uint64_t actual_pos = 0;
     uint64_t actual_del = 0;
     ExecStatus st = piece_tree_replace(
-        &buf->pieces,
-        &buf->active_root,
-        buf->open_gen,
-        pos,
-        del_len,
-        ins_text,
-        &actual_pos,
+        &buf->pieces, &buf->active_root, buf->open_gen, pos, del_len, ins_text, &actual_pos,
         &actual_del
     );
     if (st != STATUS_OK) {
@@ -399,11 +385,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus buffer_commit_edit(
-    Buffer* buf,
-    ByteSlice post_sel,
-    UndoId* out_undo_id
-) {
+[[nodiscard]] ExecStatus buffer_commit_edit(Buffer* buf, ByteSlice post_sel, UndoId* out_undo_id) {
     assert(buf != nullptr);
     assert(buf->open_gen != 0);
     if (change_set_count(&buf->open_changes) == 0) {
@@ -418,14 +400,8 @@ uint64_t buffer_line_count(const Buffer* buf) {
     }
     UndoId committed_id = UNDO_NULL;
     ExecStatus st = undo_tree_commit(
-        &buf->undo,
-        buf->active_root,
-        buf->open_gen,
-        fs_monotonic_ns(),
-        &buf->open_changes,
-        slice_from_parts(buf->open_pre_sel.data, buf->open_pre_sel.len),
-        post_sel,
-        &committed_id
+        &buf->undo, buf->active_root, buf->open_gen, fs_monotonic_ns(), &buf->open_changes,
+        slice_from_parts(buf->open_pre_sel.data, buf->open_pre_sel.len), post_sel, &committed_id
     );
     if (st != STATUS_OK) {
         return st;
@@ -529,11 +505,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     return buffer_checkout_undo(buf, target, out_steps);
 }
 
-[[nodiscard]] ExecStatus buffer_checkout_undo(
-    Buffer* buf,
-    UndoId target,
-    HeapBuf* out_steps
-) {
+[[nodiscard]] ExecStatus buffer_checkout_undo(Buffer* buf, UndoId target, HeapBuf* out_steps) {
     assert(buf != nullptr);
     assert(out_steps != nullptr);
     if (buf->open_gen != 0) {
@@ -608,8 +580,8 @@ uint64_t buffer_line_count(const Buffer* buf) {
         }
     }
 
-    bool use_atomic = !target_exists
-        || (target_stat.is_reg && target_stat.nlink == 1 && !target_stat.has_xattr);
+    bool use_atomic =
+        !target_exists || (target_stat.is_reg && target_stat.nlink == 1 && !target_stat.has_xattr);
     bool did_atomic = false;
     if (use_atomic) {
         int32_t tmp_fd = -1;

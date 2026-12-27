@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-12
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "buffer/store.h"
@@ -30,7 +35,8 @@ typedef struct {
 static_assert(sizeof(PieceNode) == 48);
 
 typedef struct {
-    SlabPool nodes;
+    SlabPool* nodes;
+    uint32_t last_compact_cap;
     OrigStore* orig;
     AddStore* add;
 } PieceTree;
@@ -119,11 +125,6 @@ uint64_t piece_tree_snap_codepoint_ceil(const PieceTree* tree, NodeId root, uint
 void piece_tree_release_open(PieceTree* tree, NodeId root, uint32_t gen);
 void piece_tree_verify_invariants(const PieceTree* tree, NodeId root);
 
-void piece_cursor_seek(
-    PieceCursor* cur,
-    const PieceTree* tree,
-    NodeId root,
-    uint64_t pos
-);
+void piece_cursor_seek(PieceCursor* cur, const PieceTree* tree, NodeId root, uint64_t pos);
 bool piece_cursor_next_chunk(PieceCursor* cur, ByteSlice* out_chunk);
 bool piece_cursor_prev_chunk(PieceCursor* cur, ByteSlice* out_chunk);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-04
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "editor/ex.h"
@@ -436,7 +436,7 @@ static ExecStatus resolve_buffer_target(
     uint64_t num = 0;
     if (parse_u64(target, &num) && num > 0 && num <= UINT32_MAX) {
         uint32_t raw_id = u32_from_u64(num);
-        if (slab_is_live(&ws->buffers, raw_id)) {
+        if (slab_is_live(ws->buffers, raw_id)) {
             *out = (BufferId){ .raw = raw_id };
             return STATUS_OK;
         }
@@ -932,7 +932,7 @@ static ExecStatus exec_messages(Workspace* ws) {
         }
     }
     BufferId id = ws->messages_buffer;
-    if (st == STATUS_OK && (buffer_id_is_null(id) || !slab_is_live(&ws->buffers, id.raw))) {
+    if (st == STATUS_OK && (buffer_id_is_null(id) || !slab_is_live(ws->buffers, id.raw))) {
         st = ws_new_scratch(ws, &id);
         if (st == STATUS_OK) {
             ws->messages_buffer = id;

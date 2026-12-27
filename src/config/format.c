@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-30
+ * modified: 2026-12-27
+ */
 #include "config/config.h"
 
 #include "config/format.h"
@@ -187,7 +192,7 @@ static void say_save(Workspace* ws, ExecStatus st, bool formatted, bool timed_ou
     FormatSave done = *save;
     *save = (FormatSave){ 0 };
     BufferId id = { .raw = done.buffer };
-    if (!slab_is_live(&ws->buffers, id.raw)) {
+    if (!slab_is_live(ws->buffers, id.raw)) {
         return STATUS_OK;
     }
     ExecStatus st = ws_save_buffer(ws, id, scratch, slice_empty(), done.force);

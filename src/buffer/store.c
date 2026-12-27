@@ -1,5 +1,11 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-12
+ * modified: 2026-12-27
+ */
 #include "buffer/store.h"
 
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -19,18 +25,23 @@ void orig_store_init_empty(OrigStore* store) {
 ) {
     assert(store != nullptr);
     orig_store_destroy(store);
-    return mapped_buf_load_fd(&store->backing, fd, size, mmap_threshold);
+    return mapped_buffer_load_descriptor(
+        allocator_heap(), fd, size, mmap_threshold, &store->backing
+    );
 }
 
 [[nodiscard]] ExecStatus orig_store_from_slice(OrigStore* store, ByteSlice src) {
     assert(store != nullptr);
     orig_store_destroy(store);
-    return mapped_buf_from_slice(&store->backing, src);
+    return mapped_buffer_from_slice(allocator_heap(), src, &store->backing);
 }
 
 [[nodiscard]] ExecStatus orig_store_promote_to_heap(OrigStore* store) {
     assert(store != nullptr);
-    return mapped_buf_promote_to_heap(&store->backing);
+    if (store->backing == nullptr) {
+        return STATUS_OK;
+    }
+    return mapped_buffer_promote(store->backing);
 }
 
 ByteSlice orig_store_slice(const OrigStore* store, uint64_t offset, uint32_t len) {
@@ -38,14 +49,16 @@ ByteSlice orig_store_slice(const OrigStore* store, uint64_t offset, uint32_t len
     if (len == 0) {
         return slice_empty();
     }
-    assert(offset <= store->backing.len);
-    assert((uint64_t)len <= store->backing.len - offset);
-    return slice_from_parts(store->backing.data + offset, (uint64_t)len);
+    ByteSlice data = mapped_buffer_slice(store->backing);
+    assert(offset <= data.len);
+    assert((uint64_t)len <= data.len - offset);
+    return slice_from_parts(data.ptr + offset, (uint64_t)len);
 }
 
 void orig_store_destroy(OrigStore* store) {
     assert(store != nullptr);
-    mapped_buf_destroy(&store->backing);
+    mapped_buffer_destroy(store->backing);
+    store->backing = nullptr;
 }
 
 void add_store_init(AddStore* store) {
@@ -113,11 +126,7 @@ void add_store_destroy(AddStore* store) {
     return STATUS_OK;
 }
 
-bool add_store_can_coalesce(
-    const AddStore* store,
-    uint64_t end_src_offset,
-    uint64_t add_len
-) {
+bool add_store_can_coalesce(const AddStore* store, uint64_t end_src_offset, uint64_t add_len) {
     assert(store != nullptr);
     uint64_t page_count = store->pages.len / (uint64_t)sizeof(HeapBuf);
     if (page_count == 0 || add_len == 0) {

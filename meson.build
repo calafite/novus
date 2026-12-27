@@ -57,6 +57,7 @@ novus_core_base = static_library(
     [
         'src/core/src/allocator.c',
         'src/core/src/arena.c',
+        'src/core/src/byte_buffer.c',
         'src/core/src/clock.c',
         'src/core/src/dl.c',
         'src/core/src/fs.c',

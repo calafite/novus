@@ -1,6 +1,12 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-13
+ * modified: 2026-12-27
+ */
 #include "buffer/undo.h"
 
 #include "buffer/change.h"
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
@@ -9,11 +15,11 @@
 #include <assert.h>
 
 static UndoNode* get_node(UndoTree* ut, UndoId id) {
-    return (UndoNode*)slab_get(&ut->nodes, id.raw);
+    return (UndoNode*)slab_get(ut->nodes, id.raw);
 }
 
 static const UndoNode* get_node_const(const UndoTree* ut, UndoId id) {
-    return (const UndoNode*)slab_get_const(&ut->nodes, id.raw);
+    return (const UndoNode*)slab_get_const(ut->nodes, id.raw);
 }
 
 static void free_node_fields(UndoNode* n) {
@@ -53,7 +59,7 @@ static void free_subtree_detached(UndoTree* ut, UndoId sub_root) {
             get_node(ut, parent)->first_child = next;
         }
         free_node_fields(cn);
-        slab_free(&ut->nodes, cur.raw);
+        slab_free(ut->nodes, cur.raw);
         assert(ut->group_count > 0);
         ut->group_count -= 1U;
         cur = !undo_id_is_null(next) ? next : parent;
@@ -82,7 +88,7 @@ static void detach_leaf(UndoTree* ut, UndoId leaf_id) {
         parent->active_child = parent->last_child;
     }
     free_node_fields(leaf);
-    slab_free(&ut->nodes, leaf_id.raw);
+    slab_free(ut->nodes, leaf_id.raw);
     assert(ut->group_count > 0);
     ut->group_count -= 1U;
 }
@@ -90,22 +96,20 @@ static void detach_leaf(UndoTree* ut, UndoId leaf_id) {
 [[nodiscard]] ExecStatus undo_tree_init(UndoTree* ut, NodeId initial_tree_root) {
     assert(ut != nullptr);
     *ut = (UndoTree){ 0 };
-    ExecStatus st = slab_init(
-        &ut->nodes,
-        (uint32_t)sizeof(UndoNode),
-        (uint32_t)alignof(UndoNode),
-        16
+    ExecStatus st = slab_create(
+        allocator_heap(), (uint32_t)sizeof(UndoNode), (uint32_t)alignof(UndoNode), 16, &ut->nodes
     );
     if (st != STATUS_OK) {
         return st;
     }
     uint32_t root_raw = 0;
-    st = slab_alloc(&ut->nodes, &root_raw);
+    st = slab_alloc(ut->nodes, &root_raw);
     if (st != STATUS_OK) {
-        slab_destroy(&ut->nodes);
+        slab_destroy(ut->nodes);
+        ut->nodes = nullptr;
         return st;
     }
-    UndoNode* root = (UndoNode*)slab_get(&ut->nodes, root_raw);
+    UndoNode* root = (UndoNode*)slab_get(ut->nodes, root_raw);
     *root = (UndoNode){
         .tree_root = initial_tree_root,
         .gen_id = 0,
@@ -122,13 +126,14 @@ static void detach_leaf(UndoTree* ut, UndoId leaf_id) {
 
 void undo_tree_destroy(UndoTree* ut) {
     assert(ut != nullptr);
-    for (uint32_t i = 1; i < ut->nodes.bump_end; i += 1) {
-        if (slab_is_live(&ut->nodes, i)) {
-            UndoNode* n = (UndoNode*)slab_get(&ut->nodes, i);
+    uint32_t limit = slab_capacity(ut->nodes);
+    for (uint32_t i = 1; i < limit; i += 1) {
+        if (slab_is_live(ut->nodes, i)) {
+            UndoNode* n = (UndoNode*)slab_get(ut->nodes, i);
             free_node_fields(n);
         }
     }
-    slab_destroy(&ut->nodes);
+    slab_destroy(ut->nodes);
     *ut = (UndoTree){ 0 };
 }
 
@@ -173,7 +178,7 @@ const UndoNode* undo_tree_get_const(const UndoTree* ut, UndoId id) {
     }
 
     uint32_t new_raw = 0;
-    st = slab_alloc(&ut->nodes, &new_raw);
+    st = slab_alloc(ut->nodes, &new_raw);
     if (st != STATUS_OK) {
         goto fail;
     }
@@ -253,14 +258,10 @@ uint32_t undo_tree_child_count(const UndoTree* ut, UndoId id) {
     return STATUS_ERR_NOT_FOUND;
 }
 
-[[nodiscard]] ExecStatus undo_tree_navigate(
-    UndoTree* ut,
-    UndoId target,
-    HeapBuf* out_steps
-) {
+[[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* ut, UndoId target, HeapBuf* out_steps) {
     assert(ut != nullptr);
     assert(out_steps != nullptr);
-    assert(slab_is_live(&ut->nodes, target.raw));
+    assert(slab_is_live(ut->nodes, target.raw));
     out_steps->len = 0;
     if (undo_id_eq(ut->current, target)) {
         return STATUS_OK;
@@ -369,7 +370,7 @@ void undo_tree_prune(UndoTree* ut, uint32_t max_groups) {
                 child = next;
             }
             free_node_fields(old_root);
-            slab_free(&ut->nodes, ut->root.raw);
+            slab_free(ut->nodes, ut->root.raw);
             assert(ut->group_count > 0);
             ut->group_count -= 1U;
 
@@ -383,8 +384,9 @@ void undo_tree_prune(UndoTree* ut, uint32_t max_groups) {
         } else {
             UndoId oldest_leaf = UNDO_NULL;
             uint32_t oldest_gen = UINT32_MAX;
-            for (uint32_t i = 1; i < ut->nodes.bump_end; i += 1) {
-                if (!slab_is_live(&ut->nodes, i)) {
+            uint32_t limit = slab_capacity(ut->nodes);
+            for (uint32_t i = 1; i < limit; i += 1) {
+                if (!slab_is_live(ut->nodes, i)) {
                     continue;
                 }
                 UndoId cand = { .raw = i };
@@ -415,8 +417,9 @@ void undo_tree_prune(UndoTree* ut, uint32_t max_groups) {
     if (st != STATUS_OK) {
         return st;
     }
-    for (uint32_t i = 1; i < ut->nodes.bump_end; i += 1) {
-        if (slab_is_live(&ut->nodes, i)) {
+    uint32_t limit = slab_capacity(ut->nodes);
+    for (uint32_t i = 1; i < limit; i += 1) {
+        if (slab_is_live(ut->nodes, i)) {
             NodeId r = get_node_const(ut, (UndoId){ .raw = i })->tree_root;
             st = heap_buf_append(out_roots, &r, (uint64_t)sizeof(NodeId));
             if (st != STATUS_OK) {
@@ -438,8 +441,9 @@ void undo_tree_apply_remapped_roots(
         *out_extra_root = remapped_roots[0];
     }
     uint64_t idx = 1;
-    for (uint32_t i = 1; i < ut->nodes.bump_end; i += 1) {
-        if (slab_is_live(&ut->nodes, i)) {
+    uint32_t limit = slab_capacity(ut->nodes);
+    for (uint32_t i = 1; i < limit; i += 1) {
+        if (slab_is_live(ut->nodes, i)) {
             get_node(ut, (UndoId){ .raw = i })->tree_root = remapped_roots[idx];
             idx += 1;
         }

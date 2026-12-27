@@ -662,7 +662,7 @@ static void test_tabline_click_focus_and_close(void) {
             }
             click_at(&fx, 0, close.x, 0);
             TEST_ASSERT(ws_buffer_count(&fx.ws) == before - 1U);
-            TEST_ASSERT(!slab_is_live(&fx.ws.buffers, target));
+            TEST_ASSERT(!slab_is_live(fx.ws.buffers, target));
             fx_destroy(&fx);
         }
     }

@@ -6,6 +6,7 @@
 #include "editor/app.h"
 
 #include "config/config.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/clock.h"
 #include "core/fs.h"
@@ -59,7 +60,7 @@ typedef struct {
     InputParser parser;
     ScreenComposer comp;
     HeapBuf ansi;
-    TaskScheduler sched;
+    TaskScheduler* sched;
     uint64_t esc_deadline_ns;
 } App;
 
@@ -201,7 +202,7 @@ static bool refresh_clock(Workspace* workspace) {
 static int32_t poll_timeout_ms(const App* app) {
     assert(app != nullptr);
 
-    const bool immediate_work = scheduler_has_active(&app->sched) || editor_has_jobs(&app->ws)
+    const bool immediate_work = scheduler_has_active(app->sched) || editor_has_jobs(&app->ws)
                                 || editor_has_syntax_work(&app->ws);
     if (immediate_work) {
         return 0;
@@ -525,8 +526,8 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
         }
     }
 
-    if (scheduler_has_active(&app->sched)) {
-        const bool ran_tasks = scheduler_run_tick(&app->sched, DEFAULT_STEP_BUDGET_NS) > 0;
+    if (scheduler_has_active(app->sched)) {
+        const bool ran_tasks = scheduler_run_tick(app->sched, DEFAULT_STEP_BUDGET_NS) > 0;
         if (ran_tasks) {
             *needs_render = true;
         }
@@ -662,7 +663,13 @@ static bool config_fatal(ExecStatus status, bool explicit_config) {
     }
     input_parser_init(&app->parser);
     heap_buf_init(&app->ansi);
-    scheduler_init(&app->sched);
+    status = scheduler_create(allocator_heap(), &app->sched);
+    if (status != STATUS_OK) {
+        heap_buf_destroy(&app->ansi);
+        input_parser_destroy(&app->parser);
+        arena_destroy(&app->frame);
+        return status;
+    }
     *stage = INIT_BASE;
 
     status = ws_open_all(&app->ws, &app->frame, paths, count, INITIAL_ROWS, INITIAL_COLS);
@@ -721,8 +728,8 @@ static void destroy_app(App* app, InitStage stage) {
         ws_destroy(&app->ws);
         [[fallthrough]];
     case INIT_BASE:
-        scheduler_cancel_all(&app->sched);
-        scheduler_destroy(&app->sched);
+        scheduler_destroy(app->sched);
+        app->sched = nullptr;
         heap_buf_destroy(&app->ansi);
         input_parser_destroy(&app->parser);
         arena_destroy(&app->frame);

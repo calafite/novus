@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/render.h"
 
@@ -1265,8 +1265,8 @@ static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
     const Theme* theme = &ws->theme;
     CellColor border_bg = color_is_default(theme->border_bg) ? theme->bg : theme->border_bg;
     ByteSlice bar = slice_from_cstr("\xE2\x94\x82");
-    for (uint32_t i = 1; i < ws->splits.bump_end; i += 1U) {
-        if (!slab_is_live(&ws->splits, i)) {
+    for (uint32_t i = 1; i < slab_capacity(ws->splits); i += 1U) {
+        if (!slab_is_live(ws->splits, i)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(ws, (SplitId){ .raw = i });

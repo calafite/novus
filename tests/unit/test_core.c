@@ -5,7 +5,9 @@
  */
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
+#include "core/scheduler.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -254,24 +256,44 @@ static void test_arena_fixed_buffer_and_cstr(void) {
 }
 
 static void test_slab_pool(void) {
-    SlabPool pool = { 0 };
+    Allocator heap = allocator_heap();
+    SlabPool* invalid_pool = (SlabPool*)0x1;
+    TEST_ASSERT(slab_create((Allocator){ 0 }, 8, 8, 4, &invalid_pool) == STATUS_ERR_INVALID);
+    TEST_ASSERT(invalid_pool == nullptr);
+    TEST_ASSERT(slab_create(heap, 0, 8, 4, &invalid_pool) == STATUS_ERR_INVALID);
+    TEST_ASSERT(slab_create(heap, 8, 3, 4, &invalid_pool) == STATUS_ERR_INVALID);
     TEST_ASSERT(
-        slab_init(&pool, (uint32_t)sizeof(TestPieceNode), (uint32_t)alignof(TestPieceNode), 4)
+        slab_create(heap, 8, (uint32_t)alignof(max_align_t) * 2U, 4, &invalid_pool)
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(slab_create(heap, 8, 8, 4, nullptr) == STATUS_ERR_INVALID);
+    slab_destroy(nullptr);
+    slab_reset(nullptr);
+    TEST_ASSERT(!slab_is_live(nullptr, 1));
+    TEST_ASSERT(slab_capacity(nullptr) == 0);
+    TEST_ASSERT(slab_live_count(nullptr) == 0);
+
+    SlabPool* pool = nullptr;
+    TEST_ASSERT(
+        slab_create(
+            heap, (uint32_t)sizeof(TestPieceNode), (uint32_t)alignof(TestPieceNode), 4, &pool
+        )
         == STATUS_OK
     );
-    TEST_ASSERT(pool.stride == 48);
-    TEST_ASSERT(pool.bump_end == 1);
-    TEST_ASSERT(pool.live_count == 0);
-    TEST_ASSERT(!slab_is_live(&pool, 0));
-    TEST_ASSERT(!slab_is_live(&pool, 1));
+    TEST_ASSERT(pool != nullptr);
+    TEST_ASSERT(slab_capacity(pool) == 4);
+    TEST_ASSERT(slab_live_count(pool) == 0);
+    TEST_ASSERT(!slab_is_live(pool, 0));
+    TEST_ASSERT(!slab_is_live(pool, 1));
+    TEST_ASSERT(slab_alloc(nullptr, nullptr) == STATUS_ERR_INVALID);
 
     constexpr uint32_t COUNT = 40;
     uint32_t ids[COUNT] = { 0 };
     for (uint32_t i = 0; i < COUNT; i += 1) {
-        TEST_ASSERT(slab_alloc(&pool, &ids[i]) == STATUS_OK);
+        TEST_ASSERT(slab_alloc(pool, &ids[i]) == STATUS_OK);
         TEST_ASSERT(ids[i] == i + 1);
-        TEST_ASSERT(slab_is_live(&pool, ids[i]));
-        TestPieceNode* node = (TestPieceNode*)slab_get(&pool, ids[i]);
+        TEST_ASSERT(slab_is_live(pool, ids[i]));
+        TestPieceNode* node = (TestPieceNode*)slab_get(pool, ids[i]);
         TEST_ASSERT(((uintptr_t)node % alignof(TestPieceNode)) == 0);
         TEST_ASSERT(node->src_offset == 0);
         TEST_ASSERT(node->piece_len == 0);
@@ -279,64 +301,111 @@ static void test_slab_pool(void) {
         node->piece_len = i * 7 + 1;
         node->gen_stamp = i;
     }
-    TEST_ASSERT(pool.live_count == COUNT);
-    TEST_ASSERT(pool.cap >= 64);
+    TEST_ASSERT(slab_live_count(pool) == COUNT);
+    TEST_ASSERT(slab_capacity(pool) >= 64);
 
     for (uint32_t i = 0; i < COUNT; i += 1) {
-        const TestPieceNode* node = (const TestPieceNode*)slab_get_const(&pool, ids[i]);
+        const TestPieceNode* node = (const TestPieceNode*)slab_get_const(pool, ids[i]);
         TEST_ASSERT(node->src_offset == 1000 + (uint64_t)i);
         TEST_ASSERT(node->piece_len == i * 7 + 1);
         TEST_ASSERT(node->gen_stamp == i);
     }
 
-    slab_free(&pool, 5);
-    slab_free(&pool, 12);
-    slab_free(&pool, 27);
-    TEST_ASSERT(pool.live_count == COUNT - 3);
-    TEST_ASSERT(!slab_is_live(&pool, 5));
-    TEST_ASSERT(!slab_is_live(&pool, 12));
-    TEST_ASSERT(!slab_is_live(&pool, 27));
-    TEST_ASSERT(slab_is_live(&pool, 6));
+    slab_free(pool, 5);
+    slab_free(pool, 12);
+    slab_free(pool, 27);
+    TEST_ASSERT(slab_live_count(pool) == COUNT - 3);
+    TEST_ASSERT(!slab_is_live(pool, 5));
+    TEST_ASSERT(!slab_is_live(pool, 12));
+    TEST_ASSERT(!slab_is_live(pool, 27));
+    TEST_ASSERT(slab_is_live(pool, 6));
 
     uint32_t r1 = 0;
     uint32_t r2 = 0;
     uint32_t r3 = 0;
-    TEST_ASSERT(slab_alloc(&pool, &r1) == STATUS_OK);
-    TEST_ASSERT(slab_alloc(&pool, &r2) == STATUS_OK);
-    TEST_ASSERT(slab_alloc(&pool, &r3) == STATUS_OK);
+    TEST_ASSERT(slab_alloc(pool, &r1) == STATUS_OK);
+    TEST_ASSERT(slab_alloc(pool, &r2) == STATUS_OK);
+    TEST_ASSERT(slab_alloc(pool, &r3) == STATUS_OK);
     TEST_ASSERT(r1 == 27);
     TEST_ASSERT(r2 == 12);
     TEST_ASSERT(r3 == 5);
-    TEST_ASSERT(pool.live_count == COUNT);
-    TEST_ASSERT(slab_is_live(&pool, 27));
-    TEST_ASSERT(slab_is_live(&pool, 12));
-    TEST_ASSERT(slab_is_live(&pool, 5));
+    TEST_ASSERT(slab_live_count(pool) == COUNT);
+    TEST_ASSERT(slab_is_live(pool, 27));
+    TEST_ASSERT(slab_is_live(pool, 12));
+    TEST_ASSERT(slab_is_live(pool, 5));
 
-    const TestPieceNode* zeroed = (const TestPieceNode*)slab_get_const(&pool, r1);
+    const TestPieceNode* zeroed = (const TestPieceNode*)slab_get_const(pool, r1);
     TEST_ASSERT(zeroed->src_offset == 0);
     TEST_ASSERT(zeroed->piece_len == 0);
     TEST_ASSERT(zeroed->gen_stamp == 0);
 
-    slab_reset(&pool);
-    TEST_ASSERT(pool.live_count == 0);
-    TEST_ASSERT(pool.bump_end == 1);
-    TEST_ASSERT(pool.free_head == 0);
-    TEST_ASSERT(!slab_is_live(&pool, 1));
-    TEST_ASSERT(!slab_is_live(&pool, 27));
+    slab_reset(pool);
+    TEST_ASSERT(slab_live_count(pool) == 0);
+    TEST_ASSERT(!slab_is_live(pool, 1));
+    TEST_ASSERT(!slab_is_live(pool, 27));
 
     uint32_t first_after_reset = 0;
-    TEST_ASSERT(slab_alloc(&pool, &first_after_reset) == STATUS_OK);
+    TEST_ASSERT(slab_alloc(pool, &first_after_reset) == STATUS_OK);
     TEST_ASSERT(first_after_reset == 1);
-    TEST_ASSERT(pool.live_count == 1);
+    TEST_ASSERT(slab_live_count(pool) == 1);
 
-    slab_destroy(&pool);
-    TEST_ASSERT(pool.slots == nullptr);
-    TEST_ASSERT(pool.slot_live == nullptr);
-    TEST_ASSERT(pool.cap == 0);
-    TEST_ASSERT(pool.live_count == 0);
+    slab_destroy(pool);
+}
+
+static void test_byte_buffer(void) {
+    Allocator heap = allocator_heap();
+    ByteBuffer* invalid_buffer = (ByteBuffer*)0x1;
+    TEST_ASSERT(byte_buffer_create((Allocator){ 0 }, 16, &invalid_buffer) == STATUS_ERR_INVALID);
+    TEST_ASSERT(invalid_buffer == nullptr);
+    TEST_ASSERT(byte_buffer_create(heap, 16, nullptr) == STATUS_ERR_INVALID);
+    byte_buffer_destroy(nullptr);
+    byte_buffer_clear(nullptr);
+    TEST_ASSERT(byte_buffer_reserve(nullptr, 16) == STATUS_ERR_INVALID);
+    TEST_ASSERT(byte_buffer_resize(nullptr, 16) == STATUS_ERR_INVALID);
+    TEST_ASSERT(byte_buffer_append(nullptr, slice_from_cstr("x")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(byte_buffer_data(nullptr) == nullptr);
+    TEST_ASSERT(byte_buffer_mutable_data(nullptr) == nullptr);
+    TEST_ASSERT(byte_buffer_length(nullptr) == 0);
+    TEST_ASSERT(byte_buffer_capacity(nullptr) == 0);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(nullptr), slice_empty()));
+
+    ByteBuffer* buffer = nullptr;
+    TEST_ASSERT(byte_buffer_create(heap, 0, &buffer) == STATUS_OK);
+    TEST_ASSERT(buffer != nullptr);
+    TEST_ASSERT(byte_buffer_length(buffer) == 0);
+    TEST_ASSERT(byte_buffer_capacity(buffer) == 0);
+    TEST_ASSERT(byte_buffer_append(buffer, slice_empty()) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(buffer, (ByteSlice){ .ptr = nullptr, .len = 4 }) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(byte_buffer_append(buffer, slice_from_cstr("abc")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(buffer, slice_from_cstr("defg")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_length(buffer) == 7);
+    TEST_ASSERT(byte_buffer_capacity(buffer) >= 7);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(buffer), slice_from_cstr("abcdefg")));
+    TEST_ASSERT(byte_buffer_resize(buffer, 12) == STATUS_OK);
+    const uint8_t* bytes = byte_buffer_data(buffer);
+    for (uint32_t i = 7; i < 12; i += 1) {
+        TEST_ASSERT(bytes[i] == 0);
+    }
+    uint8_t* mutable_bytes = byte_buffer_mutable_data(buffer);
+    mutable_bytes[0] = 'A';
+    TEST_ASSERT(byte_buffer_slice(buffer).ptr[0] == 'A');
+    uint64_t saved_capacity = byte_buffer_capacity(buffer);
+    byte_buffer_clear(buffer);
+    TEST_ASSERT(byte_buffer_length(buffer) == 0);
+    TEST_ASSERT(byte_buffer_capacity(buffer) == saved_capacity);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(buffer), slice_empty()));
+    byte_buffer_destroy(buffer);
+
+    ByteBuffer* reserved = nullptr;
+    TEST_ASSERT(byte_buffer_create(heap, 128, &reserved) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_capacity(reserved) >= 128);
+    byte_buffer_destroy(reserved);
 }
 
 static void test_heap_and_mapped_buf(void) {
+    Allocator heap = allocator_heap();
     HeapBuf hb = { 0 };
     heap_buf_init(&hb);
     TEST_ASSERT(heap_buf_append(&hb, "abc", 3) == STATUS_OK);
@@ -350,6 +419,34 @@ static void test_heap_and_mapped_buf(void) {
     heap_buf_destroy(&hb);
     TEST_ASSERT(hb.data == nullptr && hb.len == 0 && hb.cap == 0);
 
+    mapped_buffer_destroy(nullptr);
+    TEST_ASSERT(!mapped_buffer_is_mapped(nullptr));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(nullptr), slice_empty()));
+    TEST_ASSERT(mapped_buffer_promote(nullptr) == STATUS_ERR_INVALID);
+
+    MappedBuffer* invalid_mb = (MappedBuffer*)0x1;
+    TEST_ASSERT(mapped_buffer_create_empty((Allocator){ 0 }, &invalid_mb) == STATUS_ERR_INVALID);
+    TEST_ASSERT(invalid_mb == nullptr);
+    TEST_ASSERT(
+        mapped_buffer_load_descriptor(heap, -1, 16, 4096, &invalid_mb) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(
+        mapped_buffer_from_slice(heap, (ByteSlice){ .ptr = nullptr, .len = 4 }, &invalid_mb)
+        == STATUS_ERR_INVALID
+    );
+
+    MappedBuffer* empty_mb = nullptr;
+    TEST_ASSERT(mapped_buffer_create_empty(heap, &empty_mb) == STATUS_OK);
+    TEST_ASSERT(!mapped_buffer_is_mapped(empty_mb));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(empty_mb), slice_empty()));
+    mapped_buffer_destroy(empty_mb);
+
+    MappedBuffer* slice_mb = nullptr;
+    TEST_ASSERT(mapped_buffer_from_slice(heap, slice_from_cstr("hello"), &slice_mb) == STATUS_OK);
+    TEST_ASSERT(!mapped_buffer_is_mapped(slice_mb));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(slice_mb), slice_from_cstr("hello")));
+    mapped_buffer_destroy(slice_mb);
+
     FILE* fp = tmpfile();
     TEST_ASSERT(fp != nullptr);
     uint8_t data[8192] = { 0 };
@@ -360,28 +457,105 @@ static void test_heap_and_mapped_buf(void) {
     TEST_ASSERT(fflush(fp) == 0);
     int32_t fd = (int32_t)fileno(fp);
 
-    MappedBuf mb = { 0 };
-    TEST_ASSERT(mapped_buf_load_fd(&mb, fd, 8192, 4096) == STATUS_OK);
-    TEST_ASSERT(mb.is_mapped);
-    TEST_ASSERT(mb.len == 8192);
-    TEST_ASSERT(slice_eq(slice_from_parts(mb.data, mb.len), slice_from_parts(data, 8192)));
+    MappedBuffer* mb = nullptr;
+    TEST_ASSERT(mapped_buffer_load_descriptor(heap, fd, 8192, 4096, &mb) == STATUS_OK);
+    TEST_ASSERT(mapped_buffer_is_mapped(mb));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 8192)));
 
-    TEST_ASSERT(mapped_buf_promote_to_heap(&mb) == STATUS_OK);
-    TEST_ASSERT(!mb.is_mapped);
-    TEST_ASSERT(mb.len == 8192);
-    TEST_ASSERT(slice_eq(slice_from_parts(mb.data, mb.len), slice_from_parts(data, 8192)));
-    mapped_buf_destroy(&mb);
+    TEST_ASSERT(mapped_buffer_promote(mb) == STATUS_OK);
+    TEST_ASSERT(!mapped_buffer_is_mapped(mb));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 8192)));
+    mapped_buffer_destroy(mb);
 
-    TEST_ASSERT(mapped_buf_load_fd(&mb, fd, 64, 4096) == STATUS_OK);
-    TEST_ASSERT(!mb.is_mapped);
-    TEST_ASSERT(mb.len == 64);
-    TEST_ASSERT(slice_eq(slice_from_parts(mb.data, mb.len), slice_from_parts(data, 64)));
-    mapped_buf_destroy(&mb);
+    TEST_ASSERT(mapped_buffer_load_descriptor(heap, fd, 64, 4096, &mb) == STATUS_OK);
+    TEST_ASSERT(!mapped_buffer_is_mapped(mb));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 64)));
+    mapped_buffer_destroy(mb);
 
-    TEST_ASSERT(mapped_buf_load_fd(&mb, fd, 0, 4096) == STATUS_OK);
-    TEST_ASSERT(mb.data == nullptr && mb.len == 0 && !mb.is_mapped);
-    mapped_buf_destroy(&mb);
+    TEST_ASSERT(mapped_buffer_load_descriptor(heap, fd, 0, 4096, &mb) == STATUS_OK);
+    TEST_ASSERT(!mapped_buffer_is_mapped(mb));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_empty()));
+    mapped_buffer_destroy(mb);
     fclose(fp);
+}
+
+typedef struct {
+    uint64_t remaining;
+    uint64_t total;
+    uint32_t destroyed;
+} CoreCounterTask;
+
+/**
+ * decrement a counter task by one tick and return completion status.
+ *
+ * @param context pointer to CoreCounterTask state
+ * @return TASK_STEP_DONE when remaining reaches zero, otherwise TASK_STEP_PENDING
+ */
+static TaskStepStatus core_counter_step(void* context) {
+    CoreCounterTask* task = (CoreCounterTask*)context;
+    task->remaining -= 1ULL;
+    task->total += 1ULL;
+    return task->remaining == 0 ? TASK_STEP_DONE : TASK_STEP_PENDING;
+}
+
+/**
+ * record that a counter task was destroyed by the scheduler.
+ *
+ * @param context pointer to CoreCounterTask state
+ */
+static void core_counter_destroy(void* context) {
+    CoreCounterTask* task = (CoreCounterTask*)context;
+    task->destroyed += 1U;
+}
+
+static const TaskVtable CORE_COUNTER_VTABLE = {
+    .step = core_counter_step,
+    .destroy = core_counter_destroy,
+};
+
+/**
+ * verify TaskScheduler creation, vtable dispatch, teardown callbacks, and null safety.
+ */
+static void test_task_scheduler_core(void) {
+    Allocator heap = allocator_heap();
+    TaskScheduler* invalid_scheduler = (TaskScheduler*)0x1;
+    TEST_ASSERT(scheduler_create((Allocator){ 0 }, &invalid_scheduler) == STATUS_ERR_INVALID);
+    TEST_ASSERT(invalid_scheduler == nullptr);
+    TEST_ASSERT(scheduler_create(heap, nullptr) == STATUS_ERR_INVALID);
+    scheduler_destroy(nullptr);
+    scheduler_cancel_all(nullptr);
+    TEST_ASSERT(!scheduler_has_active(nullptr));
+    TEST_ASSERT(scheduler_run_tick(nullptr, 0) == 0);
+
+    TaskScheduler* scheduler = nullptr;
+    TEST_ASSERT(scheduler_create(heap, &scheduler) == STATUS_OK);
+    TEST_ASSERT(scheduler != nullptr);
+    TEST_ASSERT(!scheduler_has_active(scheduler));
+
+    TaskVtable empty_vtable = { .step = nullptr, .destroy = nullptr };
+    TEST_ASSERT(scheduler_submit(scheduler, nullptr, nullptr, nullptr) == STATUS_ERR_INVALID);
+    TEST_ASSERT(scheduler_submit(scheduler, &empty_vtable, nullptr, nullptr) == STATUS_ERR_INVALID);
+
+    CoreCounterTask task_a = { .remaining = 3ULL };
+    CoreCounterTask task_b = { .remaining = 5ULL };
+    uint64_t id_a = 0;
+    uint64_t id_b = 0;
+    TEST_ASSERT(scheduler_submit(scheduler, &CORE_COUNTER_VTABLE, &task_a, &id_a) == STATUS_OK);
+    TEST_ASSERT(scheduler_submit(scheduler, &CORE_COUNTER_VTABLE, &task_b, &id_b) == STATUS_OK);
+    TEST_ASSERT(id_a != 0 && id_b != 0 && id_a != id_b);
+    TEST_ASSERT(scheduler_has_active(scheduler));
+
+    uint64_t steps = scheduler_run_tick(scheduler, DEFAULT_STEP_BUDGET_NS);
+    TEST_ASSERT(steps == 8ULL);
+    TEST_ASSERT(task_a.total == 3ULL && task_a.destroyed == 1U);
+    TEST_ASSERT(task_b.total == 5ULL && task_b.destroyed == 1U);
+    TEST_ASSERT(!scheduler_has_active(scheduler));
+
+    CoreCounterTask task_c = { .remaining = 10ULL };
+    TEST_ASSERT(scheduler_submit(scheduler, &CORE_COUNTER_VTABLE, &task_c, nullptr) == STATUS_OK);
+    TEST_ASSERT(scheduler_has_active(scheduler));
+    scheduler_destroy(scheduler);
+    TEST_ASSERT(task_c.destroyed == 1U);
 }
 
 /**
@@ -572,7 +746,9 @@ int main(void) {
         { "arena_growable_and_marks", test_arena_growable_and_marks },
         { "arena_fixed_buffer_and_cstr", test_arena_fixed_buffer_and_cstr },
         { "slab_pool", test_slab_pool },
+        { "byte_buffer", test_byte_buffer },
         { "heap_and_mapped_buf", test_heap_and_mapped_buf },
+        { "task_scheduler_core", test_task_scheduler_core },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

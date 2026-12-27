@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-23
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -217,7 +217,7 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
             == STATUS_OK
         );
     }
-    TEST_ASSERT(fx.buf.pieces.nodes.bump_end > 100);
+    TEST_ASSERT(slab_live_count(fx.buf.pieces.nodes) > 100);
     gparse_reset(&fx.parse);
     gfx_finish(&fx);
     HeapBuf text = { 0 };

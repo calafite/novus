@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "lsp/feature.h"
@@ -329,7 +329,7 @@ void lfeat_on_inlay_hints(
 ) {
     (void)srv_idx;
     BufferId id = { .raw = pending->buffer };
-    if (!slab_is_live(&ws->buffers, id.raw)) {
+    if (!slab_is_live(ws->buffers, id.raw)) {
         return;
     }
     LspDoc* doc = &ws_buffer(ws, id)->lsp;
@@ -389,7 +389,7 @@ void lfeat_on_symbols(
 ) {
     (void)srv_idx;
     BufferId id = { .raw = pending->buffer };
-    if (!slab_is_live(&ws->buffers, id.raw)) {
+    if (!slab_is_live(ws->buffers, id.raw)) {
         return;
     }
     LspDoc* doc = &ws_buffer(ws, id)->lsp;
@@ -447,7 +447,7 @@ void lfeat_on_semantic_tokens(
 ) {
     (void)srv_idx;
     BufferId id = { .raw = pending->buffer };
-    if (!slab_is_live(&ws->buffers, id.raw)) {
+    if (!slab_is_live(ws->buffers, id.raw)) {
         return;
     }
     LspDoc* doc = &ws_buffer(ws, id)->lsp;

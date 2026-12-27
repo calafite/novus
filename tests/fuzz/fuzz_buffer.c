@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-14
+ * modified: 2026-12-27
+ */
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -33,12 +38,7 @@ static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
     return splitmix64(rng) % bound;
 }
 
-static void ref_apply_edit(
-    HeapBuf* ref,
-    uint64_t pos,
-    uint64_t del_len,
-    ByteSlice ins
-) {
+static void ref_apply_edit(HeapBuf* ref, uint64_t pos, uint64_t del_len, ByteSlice ins) {
     uint64_t tail_len = ref->len - (pos + del_len);
     if (ins.len <= del_len) {
         core_memcpy(ref->data + pos, ins.ptr, ins.len);
@@ -190,7 +190,7 @@ static void sync_snapshots_alive(const Buffer* buf, HeapBuf* snaps_buf) {
     uint64_t count = snaps_buf->len / (uint64_t)sizeof(RefSnapshot);
     RefSnapshot* snaps = (RefSnapshot*)snaps_buf->data;
     for (uint64_t i = 0; i < count; i += 1) {
-        if (snaps[i].alive && !slab_is_live(&buf->undo.nodes, snaps[i].id.raw)) {
+        if (snaps[i].alive && !slab_is_live(buf->undo.nodes, snaps[i].id.raw)) {
             snaps[i].alive = false;
             heap_buf_destroy(&snaps[i].text);
         }
@@ -289,8 +289,8 @@ static void run_seed(uint64_t seed) {
                 uint64_t pos = rng_range(&rng, ref_text.len + 1ULL);
                 uint64_t max_del = ref_text.len - pos;
                 uint64_t del_len = rng_range(&rng, 10ULL) == 0
-                    ? max_del
-                    : rng_range(&rng, min_u64(max_del, 24ULL) + 1ULL);
+                                       ? max_del
+                                       : rng_range(&rng, min_u64(max_del, 24ULL) + 1ULL);
                 bool large = rng_range(&rng, 60ULL) == 0;
                 generate_payload(&rng, &payload, large);
                 ByteSlice ins = slice_from_parts(payload.data, payload.len);

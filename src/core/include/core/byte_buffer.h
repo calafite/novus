@@ -1,0 +1,127 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-27
+ * modified: 2026-12-27
+ */
+#pragma once
+
+#include "core/allocator.h"
+#include "core/slice.h"
+#include "core/types.h"
+
+#include <stdint.h>
+
+typedef struct ByteBuffer ByteBuffer;
+
+/**
+ * allocate an empty dynamic byte buffer backed by the given allocator.
+ *
+ * pre-reserves storage when initial_capacity is nonzero. leaves out_buffer set to null on error.
+ *
+ * @param allocator valid allocator owning both the handle and its backing bytes
+ * @param initial_capacity initial byte capacity to reserve, or zero to defer allocation
+ * @param out_buffer non-null output receiving the created buffer handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_OVERFLOW if initial_capacity exceeds SIZE_MAX, or STATUS_ERR_OOM when allocation fails
+ */
+[[nodiscard]] ExecStatus byte_buffer_create(
+    Allocator allocator,
+    uint64_t initial_capacity,
+    ByteBuffer** out_buffer
+);
+
+/**
+ * release a byte buffer and its backing storage.
+ *
+ * safely ignores a null buffer pointer.
+ *
+ * @param buffer handle to destroy, or null for a no-op
+ */
+void byte_buffer_destroy(ByteBuffer* buffer);
+
+/**
+ * ensure capacity for at least needed_capacity bytes without changing logical length.
+ *
+ * grows storage geometrically when reallocation is required.
+ *
+ * @param buffer target byte buffer handle
+ * @param needed_capacity minimum byte capacity required
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID if buffer is null,
+ * STATUS_ERR_OVERFLOW if needed_capacity exceeds SIZE_MAX, or STATUS_ERR_OOM when reallocation
+ * fails
+ */
+[[nodiscard]] ExecStatus byte_buffer_reserve(ByteBuffer* buffer, uint64_t needed_capacity);
+
+/**
+ * resize the logical length of a byte buffer, zero-filling any newly exposed bytes.
+ *
+ * preserves existing capacity when shrinking.
+ *
+ * @param buffer target byte buffer handle
+ * @param new_length desired logical length in bytes
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID if buffer is null,
+ * STATUS_ERR_OVERFLOW if new_length exceeds SIZE_MAX, or STATUS_ERR_OOM when growth fails
+ */
+[[nodiscard]] ExecStatus byte_buffer_resize(ByteBuffer* buffer, uint64_t new_length);
+
+/**
+ * reset logical length to zero while retaining allocated capacity.
+ *
+ * safely ignores a null buffer pointer.
+ *
+ * @param buffer target byte buffer handle, or null for a no-op
+ */
+void byte_buffer_clear(ByteBuffer* buffer);
+
+/**
+ * append bytes from a slice to the end of a byte buffer.
+ *
+ * treats an empty slice as a no-op when buffer is valid.
+ *
+ * @param buffer target byte buffer handle
+ * @param source byte slice whose contents are copied to the end
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null buffer or null
+ * non-empty source, STATUS_ERR_OVERFLOW on length or allocation overflow, or STATUS_ERR_OOM when
+ * growth fails
+ */
+[[nodiscard]] ExecStatus byte_buffer_append(ByteBuffer* buffer, ByteSlice source);
+
+/**
+ * return a read-only pointer to the buffer backing storage.
+ *
+ * @param buffer target byte buffer handle, or null
+ * @return pointer to the first byte, or null when buffer is null or unallocated
+ */
+[[nodiscard]] const uint8_t* byte_buffer_data(const ByteBuffer* buffer);
+
+/**
+ * return a mutable pointer to the buffer backing storage.
+ *
+ * @param buffer target byte buffer handle, or null
+ * @return mutable pointer to the first byte, or null when buffer is null or unallocated
+ */
+[[nodiscard]] uint8_t* byte_buffer_mutable_data(ByteBuffer* buffer);
+
+/**
+ * return the current logical length of a byte buffer in bytes.
+ *
+ * @param buffer target byte buffer handle, or null
+ * @return byte length, or zero when buffer is null
+ */
+[[nodiscard]] uint64_t byte_buffer_length(const ByteBuffer* buffer);
+
+/**
+ * return the currently reserved capacity of a byte buffer in bytes.
+ *
+ * @param buffer target byte buffer handle, or null
+ * @return byte capacity, or zero when buffer is null
+ */
+[[nodiscard]] uint64_t byte_buffer_capacity(const ByteBuffer* buffer);
+
+/**
+ * return a read-only slice covering the live bytes of a byte buffer.
+ *
+ * @param buffer target byte buffer handle, or null
+ * @return byte slice over the buffer contents, or an empty slice when null or empty
+ */
+[[nodiscard]] ByteSlice byte_buffer_slice(const ByteBuffer* buffer);

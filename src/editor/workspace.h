@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-24
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #pragma once
 
@@ -500,9 +500,9 @@ typedef struct {
  * the user chose and an opener typed over them surrounds them.
  */
 typedef struct Workspace {
-    SlabPool buffers;
-    SlabPool views;
-    SlabPool splits;
+    SlabPool* buffers;
+    SlabPool* views;
+    SlabPool* splits;
     SplitId root;
     ViewId focus;
     Registers regs;

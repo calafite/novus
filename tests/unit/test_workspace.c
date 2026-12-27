@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-25
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -86,17 +91,18 @@ static bool rect_is(ViewRect r, uint16_t x, uint16_t y, uint16_t w, uint16_t h) 
 
 static bool rects_overlap(ViewRect a, ViewRect b) {
     return (uint32_t)a.x < (uint32_t)b.x + b.w && (uint32_t)b.x < (uint32_t)a.x + a.w
-        && (uint32_t)a.y < (uint32_t)b.y + b.h && (uint32_t)b.y < (uint32_t)a.y + a.h;
+           && (uint32_t)a.y < (uint32_t)b.y + b.h && (uint32_t)b.y < (uint32_t)a.y + a.h;
 }
 
 static void check_workspace(const Workspace* ws) {
     uint32_t views = ws_view_count(ws);
     TEST_ASSERT(views >= 1);
-    TEST_ASSERT(ws->splits.live_count == 2U * views - 1U);
-    TEST_ASSERT(slab_is_live(&ws->views, ws->focus.raw));
+    TEST_ASSERT(slab_live_count(ws->splits) == 2U * views - 1U);
+    TEST_ASSERT(slab_is_live(ws->views, ws->focus.raw));
     uint32_t leaves = 0;
-    for (uint32_t i = 1; i < ws->splits.bump_end; i += 1U) {
-        if (!slab_is_live(&ws->splits, i)) {
+    uint32_t split_limit = slab_capacity(ws->splits);
+    for (uint32_t i = 1; i < split_limit; i += 1U) {
+        if (!slab_is_live(ws->splits, i)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(ws, (SplitId){ .raw = i });
@@ -121,9 +127,7 @@ static void check_workspace(const Workspace* ws) {
         TEST_ASSERT((uint32_t)va->rect.x + va->rect.w <= ws->cols);
         TEST_ASSERT((uint32_t)va->rect.y + va->rect.h <= area_h);
         TEST_ASSERT(sel_set_count(&va->sel) >= 1 && sel_set_is_normalized(&va->sel));
-        TEST_ASSERT(
-            va->goals.cols.len == sel_set_count(&va->sel) * (uint64_t)sizeof(uint32_t)
-        );
+        TEST_ASSERT(va->goals.cols.len == sel_set_count(&va->sel) * (uint64_t)sizeof(uint32_t));
         TEST_ASSERT(
             sel_end(sel_set_items(&va->sel)[sel_set_count(&va->sel) - 1U])
             <= buffer_total_bytes(&ws_buffer_const(ws, va->buffer)->buf)
@@ -132,8 +136,8 @@ static void check_workspace(const Workspace* ws) {
             const View* vb = ws_view_const(ws, b);
             TEST_ASSERT(!rects_overlap(va->rect, vb->rect));
         }
-        for (uint32_t i = 1; i < ws->splits.bump_end; i += 1U) {
-            if (!slab_is_live(&ws->splits, i)) {
+        for (uint32_t i = 1; i < split_limit; i += 1U) {
+            if (!slab_is_live(ws->splits, i)) {
                 continue;
             }
             const SplitNode* node = ws_split_node_const(ws, (SplitId){ .raw = i });
@@ -524,9 +528,7 @@ static void test_tiny_terminal_keeps_focused_view_visible(void) {
     ws_set_reserved_rows(&fx.ws, 2);
     ws_resize(&fx.ws, 10, 30);
     check_workspace(&fx.ws);
-    TEST_ASSERT(
-        (uint32_t)rect_of(&fx, fx.ws.focus).y + rect_of(&fx, fx.ws.focus).h <= 8U
-    );
+    TEST_ASSERT((uint32_t)rect_of(&fx, fx.ws.focus).y + rect_of(&fx, fx.ws.focus).h <= 8U);
     fx_destroy(&fx);
 }
 
@@ -656,7 +658,7 @@ static void test_only_closes_every_other_view(void) {
     ViewId other = ws_view_cycle(ws, keep, true);
     TEST_ASSERT(ws_only(ws, other) == STATUS_OK);
     TEST_ASSERT(ws_view_count(ws) == 1 && view_id_eq(ws->focus, other));
-    TEST_ASSERT(ws->splits.live_count == 1);
+    TEST_ASSERT(slab_live_count(ws->splits) == 1);
     TEST_ASSERT(rect_is(rect_of(&fx, other), 0, 0, 41, 12));
     check_workspace(ws);
     TEST_ASSERT(ws_only(ws, other) == STATUS_OK);
@@ -677,7 +679,7 @@ static void test_many_views_survive_pool_growth(void) {
     }
     TEST_ASSERT(ws_view_count(ws) == 40);
     for (uint32_t i = 0; i < 40; i += 1U) {
-        TEST_ASSERT(slab_is_live(&ws->views, ids[i].raw));
+        TEST_ASSERT(slab_is_live(ws->views, ids[i].raw));
     }
     for (uint32_t i = 0; i < 39; i += 1U) {
         TEST_ASSERT(ws_close_view(ws, ids[i]) == STATUS_OK);
@@ -828,7 +830,8 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
         buffer_apply_edit(
             &ws_buffer(&ws, id)->buf, 0, 0, slice_from_cstr("A"), slice_empty(), slice_empty(),
             nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(ws_buffer_dirty(&ws, id));
     TEST_ASSERT(ws_save_buffer(&ws, id, &tmp.scratch, slice_empty(), false) == STATUS_OK);
@@ -840,11 +843,10 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
         buffer_apply_edit(
             &ws_buffer(&ws, id)->buf, 0, 0, slice_from_cstr("B"), slice_empty(), slice_empty(),
             nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
-    TEST_ASSERT(
-        ws_save_buffer(&ws, id, &tmp.scratch, slice_empty(), false) == STATUS_ERR_CONFLICT
-    );
+    TEST_ASSERT(ws_save_buffer(&ws, id, &tmp.scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
     TEST_ASSERT(tmp_file_is(&tmp, "doc.txt", "external change\n"));
     TEST_ASSERT(ws_buffer_dirty(&ws, id));
     TEST_ASSERT(ws_save_buffer(&ws, id, &tmp.scratch, slice_empty(), true) == STATUS_OK);
@@ -872,7 +874,8 @@ static void test_quit_check_counts_every_buffer(void) {
         buffer_apply_edit(
             &ws_buffer(ws, other)->buf, 0, 0, slice_from_cstr("z"), slice_empty(), slice_empty(),
             nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(ws_dirty_count(ws) == 1 && !ws_focused_dirty(ws));
     TEST_ASSERT(!ws_try_quit(ws, false) && !ws->quit_requested);

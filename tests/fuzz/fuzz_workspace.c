@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-26
+ * modified: 2026-12-27
+ */
 #include "../unit/editor_test_util.h"
 #include "../unit/selection_test_util.h"
 #include "../unit/test_harness.h"
@@ -26,21 +31,125 @@ constexpr uint32_t MAX_VIEWS = 8;
 constexpr uint32_t MAX_BUFFERS = 3;
 
 static const char* const TEXT_TOKENS[] = {
-    "a", "b", "foo", "bar_baz", " ", "  ", "\t", "\n", "\n", "\r\n", "\xC3\xA9", "\xE6\x97\xA5",
-    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9", "\xFF", "(", ")", "[", "]", "\"", ".", ",",
+    "a",
+    "b",
+    "foo",
+    "bar_baz",
+    " ",
+    "  ",
+    "\t",
+    "\n",
+    "\n",
+    "\r\n",
+    "\xC3\xA9",
+    "\xE6\x97\xA5",
+    "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9",
+    "\xFF",
+    "(",
+    ")",
+    "[",
+    "]",
+    "\"",
+    ".",
+    ",",
     "e\xCC\x81",
 };
 constexpr uint64_t TEXT_TOKEN_COUNT = sizeof(TEXT_TOKENS) / sizeof(TEXT_TOKENS[0]);
 
 static const char* const KEY_TOKENS[] = {
-    "h", "j", "k", "l", "w", "b", "e", "W", "B", "E", "f", "t", "x", "x", "%", ";", ",", "C", "d",
-    "d", "c", "y", "p", "P", "u", "U", "r", ">", "<lt>", "v", "g", "m", "i", "a", "I", "A", "o",
-    "O", "\"", "<Esc>", "<Esc>", "<CR>", "<Tab>", "<BS>", "<Del>", "<Left>", "<Right>", "<Up>",
-    "<Down>", "<PgDn>", "1", "2", "3", "a", "b", "e", "s", "(", ")", "\xC3\xA9", "foo", "bar",
-    "i", "i", "iab<Esc>", "ofoo<Esc>", "dd", "xd", "u", "u", "U", "/", "?", "n", "N", "*",
-    "<C-c>", "/o<CR>", "/a+<CR>", "?b<CR>", "/x*<CR>", "/(<CR>",
-    "s", "S", "K", "<A-K>", "s\\w+<CR>", "S,<CR>", "Ka<CR>", "<A-K>b<CR>", "%s.<CR>",
-    ":s/a/[$0]/g<CR>", ":s/(b)(.)?/$2$1<CR>",
+    "h",
+    "j",
+    "k",
+    "l",
+    "w",
+    "b",
+    "e",
+    "W",
+    "B",
+    "E",
+    "f",
+    "t",
+    "x",
+    "x",
+    "%",
+    ";",
+    ",",
+    "C",
+    "d",
+    "d",
+    "c",
+    "y",
+    "p",
+    "P",
+    "u",
+    "U",
+    "r",
+    ">",
+    "<lt>",
+    "v",
+    "g",
+    "m",
+    "i",
+    "a",
+    "I",
+    "A",
+    "o",
+    "O",
+    "\"",
+    "<Esc>",
+    "<Esc>",
+    "<CR>",
+    "<Tab>",
+    "<BS>",
+    "<Del>",
+    "<Left>",
+    "<Right>",
+    "<Up>",
+    "<Down>",
+    "<PgDn>",
+    "1",
+    "2",
+    "3",
+    "a",
+    "b",
+    "e",
+    "s",
+    "(",
+    ")",
+    "\xC3\xA9",
+    "foo",
+    "bar",
+    "i",
+    "i",
+    "iab<Esc>",
+    "ofoo<Esc>",
+    "dd",
+    "xd",
+    "u",
+    "u",
+    "U",
+    "/",
+    "?",
+    "n",
+    "N",
+    "*",
+    "<C-c>",
+    "/o<CR>",
+    "/a+<CR>",
+    "?b<CR>",
+    "/x*<CR>",
+    "/(<CR>",
+    "s",
+    "S",
+    "K",
+    "<A-K>",
+    "s\\w+<CR>",
+    "S,<CR>",
+    "Ka<CR>",
+    "<A-K>b<CR>",
+    "%s.<CR>",
+    ":s/a/[$0]/g<CR>",
+    ":s/(b)(.)?/$2$1<CR>",
 };
 constexpr uint64_t KEY_TOKEN_COUNT = sizeof(KEY_TOKENS) / sizeof(KEY_TOKENS[0]);
 
@@ -50,8 +159,9 @@ static const char* const SPLIT_TOKENS[] = {
 constexpr uint64_t SPLIT_TOKEN_COUNT = sizeof(SPLIT_TOKENS) / sizeof(SPLIT_TOKENS[0]);
 
 static const char* const WINDOW_TOKENS[] = {
-    "<C-w>h", "<C-w>j", "<C-w>k", "<C-w>l", "<C-w>w", "<C-w>q", "<C-w>o", " wh", " wj", " wk",
-    " wl", " ww", " wq", " b", "<C-w>h", "<C-w>l", "<C-w>w", "<C-w>w", "<C-w>q", "<C-w>q", "<C-w>q",
+    "<C-w>h", "<C-w>j", "<C-w>k", "<C-w>l", "<C-w>w", "<C-w>q", "<C-w>o",
+    " wh",    " wj",    " wk",    " wl",    " ww",    " wq",    " b",
+    "<C-w>h", "<C-w>l", "<C-w>w", "<C-w>w", "<C-w>q", "<C-w>q", "<C-w>q",
 };
 constexpr uint64_t WINDOW_TOKEN_COUNT = sizeof(WINDOW_TOKENS) / sizeof(WINDOW_TOKENS[0]);
 
@@ -86,8 +196,8 @@ static bool text_equals(const Buffer* buf, const HeapBuf* want) {
     HeapBuf got = { 0 };
     heap_buf_init(&got);
     read_all(buf, &got);
-    bool same = got.len == want->len
-        && (got.len == 0 || memcmp(got.data, want->data, got.len) == 0);
+    bool same =
+        got.len == want->len && (got.len == 0 || memcmp(got.data, want->data, got.len) == 0);
     heap_buf_destroy(&got);
     return same;
 }
@@ -95,8 +205,8 @@ static bool text_equals(const Buffer* buf, const HeapBuf* want) {
 static void check_workspace(const Workspace* ws) {
     uint32_t views = ws_view_count(ws);
     TEST_ASSERT(views >= 1 && views <= MAX_VIEWS);
-    TEST_ASSERT(ws->splits.live_count == 2U * views - 1U);
-    TEST_ASSERT(slab_is_live(&ws->views, ws->focus.raw));
+    TEST_ASSERT(slab_live_count(ws->splits) == 2U * views - 1U);
+    TEST_ASSERT(slab_is_live(ws->views, ws->focus.raw));
     TEST_ASSERT(ws_buffer_count(ws) >= 1);
     uint16_t area_h =
         ws->rows > ws->reserved_rows ? u16_from_u32((uint32_t)ws->rows - ws->reserved_rows) : 0;
@@ -127,16 +237,16 @@ static void check_workspace(const Workspace* ws) {
         TEST_ASSERT(v->anchor.top_line_byte <= total);
         TEST_ASSERT((uint32_t)v->rect.x + v->rect.w <= ws->cols);
         TEST_ASSERT((uint32_t)v->rect.y + v->rect.h <= area_h);
-        TEST_ASSERT(slab_is_live(&ws->splits, v->leaf.raw));
+        TEST_ASSERT(slab_is_live(ws->splits, v->leaf.raw));
         TEST_ASSERT(view_id_eq(ws_split_node_const(ws, v->leaf)->view, id));
     }
     TEST_ASSERT(ws->count <= EDITOR_COUNT_MAX);
     TEST_ASSERT(ws->pending_len <= EDITOR_PENDING_CAP);
     TEST_ASSERT(ws->mode != MODE_COMMAND || ws->reserved_rows == 1);
     if (editor_has_jobs(ws)) {
-        TEST_ASSERT(slab_is_live(&ws->views, ws->job.view.raw));
+        TEST_ASSERT(slab_is_live(ws->views, ws->job.view.raw));
         TEST_ASSERT(buffer_id_eq(ws_view_const(ws, ws->job.view)->buffer, ws->job.buffer));
-        TEST_ASSERT(slab_is_live(&ws->buffers, ws->job.buffer.raw));
+        TEST_ASSERT(slab_is_live(ws->buffers, ws->job.buffer.raw));
     }
     if (ws->cols > 0 && area_h > 0) {
         TEST_ASSERT(ws_view_visible(ws_focused_view_const(ws)));
@@ -151,13 +261,11 @@ static void resize_grid(Fx* fx, uint16_t rows, uint16_t cols) {
 
 static void leave_insert(Fx* fx) {
     keys(fx, "<Esc>");
-    if (fx->ws.mode == MODE_INSERT || fx->ws.mode == MODE_COMMAND
-        || fx->ws.mode == MODE_PICKER) {
+    if (fx->ws.mode == MODE_INSERT || fx->ws.mode == MODE_COMMAND || fx->ws.mode == MODE_PICKER) {
         keys(fx, "<Esc>");
     }
     TEST_ASSERT(
-        fx->ws.mode != MODE_INSERT && fx->ws.mode != MODE_COMMAND
-        && fx->ws.mode != MODE_PICKER
+        fx->ws.mode != MODE_INSERT && fx->ws.mode != MODE_COMMAND && fx->ws.mode != MODE_PICKER
     );
     keys(fx, "<Esc>");
 }
@@ -183,8 +291,7 @@ static void pick_focus(Fx* fx, uint64_t* rng) {
 static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
     Workspace* ws = &fx->ws;
     uint64_t roll = rng_range(rng, 100);
-    bool modal = ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND
-        || ws->mode == MODE_PICKER;
+    bool modal = ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND || ws->mode == MODE_PICKER;
     if (roll < 7 && !modal) {
         if (ws_view_count(ws) < MAX_VIEWS) {
             keys(fx, SPLIT_TOKENS[rng_range(rng, SPLIT_TOKEN_COUNT)]);

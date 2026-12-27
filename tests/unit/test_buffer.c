@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-14
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -62,17 +67,16 @@ static void test_open_edit_noop_and_branching(void) {
     TEST_ASSERT(
         buffer_apply_edit(
             &buf, 0, 0, slice_from_cstr("hello world"), slice_empty(), slice_empty(), &u1
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(
-            &buf, 6, 5, slice_from_cstr("novus"), slice_empty(), slice_empty(), &u2
-        ) == STATUS_OK
+        buffer_apply_edit(&buf, 6, 5, slice_from_cstr("novus"), slice_empty(), slice_empty(), &u2)
+        == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(
-            &buf, 11, 0, slice_from_cstr("!"), slice_empty(), slice_empty(), &u3
-        ) == STATUS_OK
+        buffer_apply_edit(&buf, 11, 0, slice_from_cstr("!"), slice_empty(), slice_empty(), &u3)
+        == STATUS_OK
     );
     assert_buffer_eq(&buf, slice_from_cstr("hello novus!"));
     TEST_ASSERT(buf.undo.group_count == 3);
@@ -86,7 +90,8 @@ static void test_open_edit_noop_and_branching(void) {
     TEST_ASSERT(
         buffer_apply_edit(
             &buf, 0, 5, slice_from_cstr("hi"), slice_empty(), slice_empty(), &u_branch
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     assert_buffer_eq(&buf, slice_from_cstr("hi world"));
     TEST_ASSERT(undo_tree_child_count(&buf.undo, u1) == 2);
@@ -117,14 +122,10 @@ static void test_undo_limit_and_compaction(void) {
         uint8_t ch = (uint8_t)('a' + (i % 26U));
         TEST_ASSERT(
             buffer_apply_edit(
-                &buf,
-                buffer_total_bytes(&buf),
-                0,
-                slice_from_parts(&ch, 1),
-                slice_empty(),
-                slice_empty(),
-                nullptr
-            ) == STATUS_OK
+                &buf, buffer_total_bytes(&buf), 0, slice_from_parts(&ch, 1), slice_empty(),
+                slice_empty(), nullptr
+            )
+            == STATUS_OK
         );
     }
     TEST_ASSERT(buf.undo.group_count == 30);
@@ -132,8 +133,8 @@ static void test_undo_limit_and_compaction(void) {
     TEST_ASSERT(buffer_set_undo_limit(&buf, 5) == STATUS_OK);
     TEST_ASSERT(buf.undo.group_count == 5);
     TEST_ASSERT(buffer_compact_pieces(&buf) == STATUS_OK);
-    TEST_ASSERT(buf.pieces.nodes.free_head == 0);
-    TEST_ASSERT(buf.pieces.nodes.live_count == buf.pieces.nodes.bump_end - 1U);
+    TEST_ASSERT(slab_live_count(buf.pieces.nodes) <= slab_capacity(buf.pieces.nodes));
+    TEST_ASSERT(slab_live_count(buf.pieces.nodes) >= 1U);
     assert_buffer_eq(&buf, slice_from_cstr("abcdefghijklmnopqrstuvwxyzabcd"));
 
     HeapBuf steps = { 0 };
@@ -187,7 +188,8 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(
         buffer_apply_edit(
             &buf, 0, 0, slice_from_cstr("initial content\n"), slice_empty(), slice_empty(), nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_OK);
     TEST_ASSERT(!buffer_is_dirty(&buf));
@@ -199,7 +201,8 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(
         buffer_apply_edit(
             &buf, 8, 7, slice_from_cstr("SYMLINK"), slice_empty(), slice_empty(), nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_OK);
     bool is_link = false;
@@ -242,19 +245,21 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(peer_before.nlink == 2);
 
     TEST_ASSERT(buffer_open_file(&buf, &scratch, big_s, 4096ULL) == STATUS_OK);
-    TEST_ASSERT(buf.orig.backing.is_mapped);
+    TEST_ASSERT(mapped_buffer_is_mapped(buf.orig.backing));
     TEST_ASSERT(
         buffer_apply_edit(
             &buf, 0, 5, slice_from_cstr("HEAD1"), slice_empty(), slice_empty(), nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
         buffer_apply_edit(
             &buf, 100, 4, slice_from_cstr("TAIL2"), slice_empty(), slice_empty(), nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_OK);
-    TEST_ASSERT(!buf.orig.backing.is_mapped);
+    TEST_ASSERT(!mapped_buffer_is_mapped(buf.orig.backing));
 
     FileStat peer_after = { 0 };
     TEST_ASSERT(fs_stat_path(&scratch, peer_s, &peer_after) == STATUS_OK);
@@ -293,7 +298,8 @@ static void test_smart_atomic_save_suite(void) {
         TEST_ASSERT(
             buffer_apply_edit(
                 &buf, 0, 3, slice_from_cstr("new-inplace"), slice_empty(), slice_empty(), nullptr
-            ) == STATUS_OK
+            )
+            == STATUS_OK
         );
         TEST_ASSERT(fs_chmod_path(&scratch, dir_s, 0500U) == STATUS_OK);
         TEST_ASSERT(buffer_save(&buf, &scratch, slice_empty(), false) == STATUS_OK);

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-22
+ * modified: 2026-12-27
+ */
 #include "grammar/grammar.h"
 
 #include "core/dl.h"
@@ -33,7 +38,8 @@ void grammar_registry_destroy(GrammarRegistry* reg) {
         GrammarLang* lang = &langs_of(reg)[i];
         grammar_query_destroy(&lang->hl);
         heap_buf_destroy(&lang->highlights_path);
-        dl_close(lang->dl);
+        dynamic_lib_close(lang->dl);
+        lang->dl = nullptr;
     }
     heap_buf_destroy(&reg->langs);
     heap_buf_destroy(&reg->rules);
@@ -85,7 +91,7 @@ bool grammar_name_valid(ByteSlice name) {
     for (uint64_t i = 0; i < name.len; i += 1U) {
         uint8_t ch = name.ptr[i];
         bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-            || ch == '-' || ch == '_';
+                  || ch == '-' || ch == '_';
         if (!ok) {
             return false;
         }

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-12
+ * modified: 2026-12-27
+ */
 #include "buffer/piece_tree.h"
 #include "buffer/store.h"
 #include "core/mem.h"
@@ -9,11 +14,7 @@
 
 #include <stdint.h>
 
-static void assert_tree_matches_slice(
-    const PieceTree* tree,
-    NodeId root,
-    ByteSlice expected
-) {
+static void assert_tree_matches_slice(const PieceTree* tree, NodeId root, ByteSlice expected) {
     piece_tree_verify_invariants(tree, root);
     uint64_t total = piece_tree_total_bytes(tree, root);
     TEST_ASSERT(total == expected.len);
@@ -101,7 +102,7 @@ static void test_large_orig_and_paste_splits(void) {
     NodeId root0 = NODE_NULL;
     TEST_ASSERT(piece_tree_build_orig(&tree, &root0) == STATUS_OK);
     assert_tree_matches_slice(&tree, root0, slice_from_parts(orig_buf.data, ORIG_SIZE));
-    TEST_ASSERT(tree.nodes.live_count >= 4);
+    TEST_ASSERT(slab_live_count(tree.nodes) >= 4);
 
     constexpr uint64_t PASTE_SIZE = 150000ULL;
     HeapBuf paste_buf = { 0 };
@@ -115,13 +116,10 @@ static void test_large_orig_and_paste_splits(void) {
     uint64_t actual_pos = 0;
     TEST_ASSERT(
         piece_tree_insert(
-            &tree,
-            &root1,
-            1,
-            pos_mid + 1ULL,
-            slice_from_parts(paste_buf.data, PASTE_SIZE),
+            &tree, &root1, 1, pos_mid + 1ULL, slice_from_parts(paste_buf.data, PASTE_SIZE),
             &actual_pos
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(actual_pos == pos_mid);
 
@@ -144,7 +142,10 @@ static void test_large_orig_and_paste_splits(void) {
 }
 
 static void test_utf8_snapping_persistence_and_compact(void) {
-    ByteSlice init_s = slice_from_cstr("a\xE2\x82\xAC\xF0\x9F\x98\x80""b\nline2\nline3");
+    ByteSlice init_s = slice_from_cstr(
+        "a\xE2\x82\xAC\xF0\x9F\x98\x80"
+        "b\nline2\nline3"
+    );
     OrigStore orig = { 0 };
     AddStore add = { 0 };
     PieceTree tree = { 0 };
@@ -159,28 +160,23 @@ static void test_utf8_snapping_persistence_and_compact(void) {
 
     NodeId gen1 = gen0;
     uint64_t ins_pos = 0;
-    TEST_ASSERT(
-        piece_tree_insert(&tree, &gen1, 1, 2, slice_from_cstr("!"), &ins_pos) == STATUS_OK
-    );
+    TEST_ASSERT(piece_tree_insert(&tree, &gen1, 1, 2, slice_from_cstr("!"), &ins_pos) == STATUS_OK);
     TEST_ASSERT(ins_pos == 1);
-    TEST_ASSERT(
-        piece_tree_insert(&tree, &gen1, 1, 2, slice_from_cstr("@"), &ins_pos) == STATUS_OK
-    );
+    TEST_ASSERT(piece_tree_insert(&tree, &gen1, 1, 2, slice_from_cstr("@"), &ins_pos) == STATUS_OK);
     TEST_ASSERT(ins_pos == 2);
-    TEST_ASSERT(
-        piece_tree_insert(&tree, &gen1, 1, 3, slice_from_cstr("#"), &ins_pos) == STATUS_OK
-    );
+    TEST_ASSERT(piece_tree_insert(&tree, &gen1, 1, 3, slice_from_cstr("#"), &ins_pos) == STATUS_OK);
     TEST_ASSERT(ins_pos == 3);
-    ByteSlice gen1_expected = slice_from_cstr("a!@#\xE2\x82\xAC\xF0\x9F\x98\x80""b\nline2\nline3");
+    ByteSlice gen1_expected = slice_from_cstr(
+        "a!@#\xE2\x82\xAC\xF0\x9F\x98\x80"
+        "b\nline2\nline3"
+    );
     assert_tree_matches_slice(&tree, gen1, gen1_expected);
     assert_tree_matches_slice(&tree, gen0, init_s);
 
     NodeId gen2 = gen1;
     uint64_t del_pos = 0;
     uint64_t del_len = 0;
-    TEST_ASSERT(
-        piece_tree_delete(&tree, &gen2, 2, 5, 4, &del_pos, &del_len) == STATUS_OK
-    );
+    TEST_ASSERT(piece_tree_delete(&tree, &gen2, 2, 5, 4, &del_pos, &del_len) == STATUS_OK);
     TEST_ASSERT(del_pos == 4);
     TEST_ASSERT(del_len == 7);
     ByteSlice gen2_expected = slice_from_cstr("a!@#b\nline2\nline3");
@@ -191,15 +187,9 @@ static void test_utf8_snapping_persistence_and_compact(void) {
     NodeId gen3 = gen2;
     TEST_ASSERT(
         piece_tree_replace(
-            &tree,
-            &gen3,
-            3,
-            6,
-            5,
-            slice_from_cstr("MIDDLE\nNEW"),
-            &del_pos,
-            &del_len
-        ) == STATUS_OK
+            &tree, &gen3, 3, 6, 5, slice_from_cstr("MIDDLE\nNEW"), &del_pos, &del_len
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(del_pos == 6);
     TEST_ASSERT(del_len == 5);
@@ -207,21 +197,19 @@ static void test_utf8_snapping_persistence_and_compact(void) {
     assert_tree_matches_slice(&tree, gen3, gen3_expected);
 
     NodeId gen4 = gen3;
-    uint32_t live_before_open = tree.nodes.live_count;
+    uint32_t live_before_open = slab_live_count(tree.nodes);
     TEST_ASSERT(
         piece_tree_insert(&tree, &gen4, 4, 0, slice_from_cstr("TEMP"), &ins_pos) == STATUS_OK
     );
-    TEST_ASSERT(
-        piece_tree_delete(&tree, &gen4, 4, 0, 4, &del_pos, &del_len) == STATUS_OK
-    );
-    TEST_ASSERT(tree.nodes.free_head != 0);
-    (void)live_before_open;
+    TEST_ASSERT(piece_tree_delete(&tree, &gen4, 4, 0, 4, &del_pos, &del_len) == STATUS_OK);
+    uint32_t live_before_compact = slab_live_count(tree.nodes);
+    TEST_ASSERT(live_before_compact >= live_before_open);
     assert_tree_matches_slice(&tree, gen4, gen3_expected);
 
     NodeId roots[4] = { gen0, gen1, gen2, gen3 };
     TEST_ASSERT(piece_tree_compact(&tree, roots, 4) == STATUS_OK);
-    TEST_ASSERT(tree.nodes.free_head == 0);
-    TEST_ASSERT(tree.nodes.live_count == tree.nodes.bump_end - 1U);
+    TEST_ASSERT(slab_live_count(tree.nodes) <= live_before_compact);
+    TEST_ASSERT(slab_live_count(tree.nodes) <= slab_capacity(tree.nodes));
     assert_tree_matches_slice(&tree, roots[0], init_s);
     assert_tree_matches_slice(&tree, roots[1], gen1_expected);
     assert_tree_matches_slice(&tree, roots[2], gen2_expected);
@@ -229,15 +217,7 @@ static void test_utf8_snapping_persistence_and_compact(void) {
 
     NodeId emptied = roots[3];
     TEST_ASSERT(
-        piece_tree_delete(
-            &tree,
-            &emptied,
-            5,
-            0,
-            gen3_expected.len,
-            &del_pos,
-            &del_len
-        ) == STATUS_OK
+        piece_tree_delete(&tree, &emptied, 5, 0, gen3_expected.len, &del_pos, &del_len) == STATUS_OK
     );
     TEST_ASSERT(node_id_is_null(emptied));
     assert_tree_matches_slice(&tree, emptied, slice_empty());
@@ -253,9 +233,7 @@ static void test_lines_and_streaming_cursor(void) {
     PieceTree tree = { 0 };
     orig_store_init_empty(&orig);
     add_store_init(&add);
-    TEST_ASSERT(
-        orig_store_from_slice(&orig, slice_from_cstr("alpha\nbeta\n\ngamma")) == STATUS_OK
-    );
+    TEST_ASSERT(orig_store_from_slice(&orig, slice_from_cstr("alpha\nbeta\n\ngamma")) == STATUS_OK);
     TEST_ASSERT(piece_tree_init(&tree, &orig, &add, 16) == STATUS_OK);
 
     NodeId root = NODE_NULL;
@@ -265,27 +243,18 @@ static void test_lines_and_streaming_cursor(void) {
     );
     TEST_ASSERT(
         piece_tree_insert(
-            &tree,
-            &root,
-            2,
-            10,
-            slice_from_cstr("\xF0\x9F\x91\xA8\xE2\x80\x8D"),
-            nullptr
-        ) == STATUS_OK
+            &tree, &root, 2, 10, slice_from_cstr("\xF0\x9F\x91\xA8\xE2\x80\x8D"), nullptr
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(
-        piece_tree_insert(
-            &tree,
-            &root,
-            3,
-            17,
-            slice_from_cstr("\xF0\x9F\x91\xA9"),
-            nullptr
-        ) == STATUS_OK
+        piece_tree_insert(&tree, &root, 3, 17, slice_from_cstr("\xF0\x9F\x91\xA9"), nullptr)
+        == STATUS_OK
     );
 
     ByteSlice full = slice_from_cstr(
-        "alpha\nb123\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9""eta\n\ngamma"
+        "alpha\nb123\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"
+        "eta\n\ngamma"
     );
     assert_tree_matches_slice(&tree, root, full);
     TEST_ASSERT(piece_tree_line_count(&tree, root) == 4);

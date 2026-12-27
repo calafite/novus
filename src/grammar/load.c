@@ -1,5 +1,11 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-22
+ * modified: 2026-12-27
+ */
 #include "grammar/grammar.h"
 
+#include "core/allocator.h"
 #include "core/dl.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -73,8 +79,8 @@ void grammar_query_destroy(GrammarQuery* hl) {
         rep->error = GRAMMAR_ERR_ALREADY_LOADED;
         return STATUS_ERR_INVALID;
     }
-    DlHandle handle = { 0 };
-    ExecStatus st = dl_open(scratch, path, &handle, &rep->loader);
+    DynamicLib* handle = nullptr;
+    ExecStatus st = dynamic_lib_open(allocator_heap(), scratch, path, &handle, &rep->loader);
     if (st == STATUS_ERR_NOT_FOUND) {
         rep->error = GRAMMAR_ERR_MISSING_FILE;
         return STATUS_ERR_INVALID;
@@ -94,9 +100,11 @@ void grammar_query_destroy(GrammarQuery* hl) {
         symbol[prefix.len + i] = ch == '-' ? (uint8_t)'_' : ch;
     }
     DlFn fn = nullptr;
-    st = dl_symbol(handle, scratch, slice_from_parts(symbol, prefix.len + lang->name_len), &fn);
+    st = dynamic_lib_symbol(
+        handle, scratch, slice_from_parts(symbol, prefix.len + lang->name_len), &fn
+    );
     if (st != STATUS_OK) {
-        dl_close(handle);
+        dynamic_lib_close(handle);
         if (st == STATUS_ERR_NOT_FOUND) {
             rep->error = GRAMMAR_ERR_SYMBOL;
             return STATUS_ERR_INVALID;
@@ -106,7 +114,7 @@ void grammar_query_destroy(GrammarQuery* hl) {
     const TSLanguage* language = ((LanguageFn)fn)();
     uint32_t abi = language == nullptr ? 0 : ts_language_abi_version(language);
     if (abi < TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION || abi > TREE_SITTER_LANGUAGE_VERSION) {
-        dl_close(handle);
+        dynamic_lib_close(handle);
         rep->error = GRAMMAR_ERR_ABI;
         rep->abi = abi;
         rep->abi_min = TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION;
@@ -180,12 +188,7 @@ typedef enum : uint8_t {
     PRED_UNSUPPORTED,
 } PredOutcome;
 
-static ExecStatus compile_regex(
-    Compile* c,
-    ByteSlice pattern,
-    PredRec* rec,
-    PredOutcome* outcome
-) {
+static ExecStatus compile_regex(Compile* c, ByteSlice pattern, PredRec* rec, PredOutcome* outcome) {
     bool anchor_start = pattern.len > 0 && pattern.ptr[0] == '^';
     bool anchor_end = ends_with_anchor(pattern);
     if ((anchor_start || anchor_end) && has_top_level_alternation(pattern)) {
@@ -227,7 +230,7 @@ static bool is_directive(ByteSlice name) {
 
 static bool is_ignorable(ByteSlice name) {
     return is_directive(name) || slice_eq(name, slice_from_cstr("is?"))
-        || slice_eq(name, slice_from_cstr("is-not?"));
+           || slice_eq(name, slice_from_cstr("is-not?"));
 }
 
 static bool parse_kind(ByteSlice name, PredKind* out) {
@@ -235,12 +238,9 @@ static bool parse_kind(ByteSlice name, PredKind* out) {
         const char* text;
         PredKind kind;
     } NAMES[] = {
-        { "eq?", PRED_EQ },
-        { "not-eq?", PRED_NOT_EQ },
-        { "match?", PRED_MATCH },
-        { "not-match?", PRED_NOT_MATCH },
-        { "any-of?", PRED_ANY_OF },
-        { "not-any-of?", PRED_NOT_ANY_OF },
+        { "eq?", PRED_EQ },         { "not-eq?", PRED_NOT_EQ },
+        { "match?", PRED_MATCH },   { "not-match?", PRED_NOT_MATCH },
+        { "any-of?", PRED_ANY_OF }, { "not-any-of?", PRED_NOT_ANY_OF },
     };
     for (uint32_t i = 0; i < (uint32_t)(sizeof(NAMES) / sizeof(NAMES[0])); i += 1U) {
         if (slice_eq(name, slice_from_cstr(NAMES[i].text))) {
@@ -342,8 +342,8 @@ static ExecStatus build_pattern(Compile* c, uint32_t pattern) {
         if (outcome == PRED_UNSUPPORTED && !rec.disabled) {
             rec.disabled = true;
             ByteSlice name = steps[begin].type == TSQueryPredicateStepTypeString
-                ? string_value(c, steps[begin].value_id)
-                : slice_empty();
+                                 ? string_value(c, steps[begin].value_id)
+                                 : slice_empty();
             note_ignored(c, name);
         }
         begin = i + 1U;
@@ -425,9 +425,9 @@ static QueryErrorKind query_kind(TSQueryError err) {
     }
     uint32_t err_offset = 0;
     TSQueryError err_type = TSQueryErrorNone;
-    TSQuery* query =
-        ts_query_new(lang->language, (const char*)source.ptr, u32_from_u64(source.len), &err_offset,
-                     &err_type);
+    TSQuery* query = ts_query_new(
+        lang->language, (const char*)source.ptr, u32_from_u64(source.len), &err_offset, &err_type
+    );
     if (query == nullptr) {
         rep->error = GRAMMAR_ERR_QUERY;
         rep->query_kind = query_kind(err_type);

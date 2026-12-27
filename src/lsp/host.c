@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-26
+ * modified: 2026-12-27
+ */
 #include "lsp/host.h"
 
 #include "buffer/buffer.h"
@@ -471,7 +476,10 @@ static void add_feature_capabilities(yyjson_mut_doc* d, yyjson_mut_val* text) {
     yyjson_mut_val* formats = yyjson_mut_obj_add_arr(d, hover, "contentFormat");
     yyjson_mut_arr_add_str(d, formats, "plaintext");
     static const char* const LINKED[] = {
-        "definition", "declaration", "typeDefinition", "implementation",
+        "definition",
+        "declaration",
+        "typeDefinition",
+        "implementation",
     };
     for (uint32_t i = 0; i < sizeof(LINKED) / sizeof(LINKED[0]); i += 1U) {
         yyjson_mut_val* nav = yyjson_mut_obj_add_obj(d, text, LINKED[i]);
@@ -507,7 +515,9 @@ static void add_feature_capabilities(yyjson_mut_doc* d, yyjson_mut_val* text) {
     yyjson_mut_val* kinds = yyjson_mut_obj_add_obj(d, literal, "codeActionKind");
     yyjson_mut_val* values = yyjson_mut_obj_add_arr(d, kinds, "valueSet");
     static const char* const ACTION_KINDS[] = {
-        "quickfix", "refactor", "source",
+        "quickfix",
+        "refactor",
+        "source",
     };
     for (uint32_t i = 0; i < sizeof(ACTION_KINDS) / sizeof(ACTION_KINDS[0]); i += 1U) {
         yyjson_mut_arr_add_str(d, values, ACTION_KINDS[i]);
@@ -519,10 +529,10 @@ static void add_feature_capabilities(yyjson_mut_doc* d, yyjson_mut_val* text) {
     yyjson_mut_val* tok_types = yyjson_mut_arr(d);
     yyjson_mut_obj_add_val(d, sem, "tokenTypes", tok_types);
     static const char* const SEM_TYPES[] = {
-        "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
-        "parameter", "variable", "property", "enumMember", "event", "function", "method",
-        "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator",
-        "decorator",
+        "namespace",     "type",      "class",    "enum",     "interface",  "struct",
+        "typeParameter", "parameter", "variable", "property", "enumMember", "event",
+        "function",      "method",    "macro",    "keyword",  "modifier",   "comment",
+        "string",        "number",    "regexp",   "operator", "decorator",
     };
     for (uint32_t i = 0; i < sizeof(SEM_TYPES) / sizeof(SEM_TYPES[0]); i += 1U) {
         yyjson_mut_arr_add_str(d, tok_types, SEM_TYPES[i]);
@@ -547,8 +557,8 @@ static ExecStatus add_init_options(LspJson* msg, yyjson_mut_val* params, HeapBuf
     }
     yyjson_mut_val* copy = yyjson_val_mut_copy(msg->doc, yyjson_doc_get_root(doc));
     yyjson_doc_free(doc);
-    bool ok = copy != nullptr
-        && yyjson_mut_obj_add_val(msg->doc, params, "initializationOptions", copy);
+    bool ok =
+        copy != nullptr && yyjson_mut_obj_add_val(msg->doc, params, "initializationOptions", copy);
     return ok ? STATUS_OK : STATUS_ERR_OOM;
 }
 
@@ -680,8 +690,8 @@ static bool starts_allowed(const LspConfig* cfg) {
 static uint32_t find_server(const Workspace* ws, uint32_t cfg_idx, ByteSlice root) {
     for (uint32_t i = 0; i < LSP_SERVERS_MAX; i += 1U) {
         const LspServer* srv = &ws->lsp.servers[i];
-        if (srv->state != LSP_SRV_FREE && srv->state != LSP_SRV_STOPPING
-            && srv->config == cfg_idx && slice_eq(heap_slice(&srv->root), root)) {
+        if (srv->state != LSP_SRV_FREE && srv->state != LSP_SRV_STOPPING && srv->config == cfg_idx
+            && slice_eq(heap_slice(&srv->root), root)) {
             return i;
         }
     }
@@ -698,7 +708,7 @@ static uint32_t find_server(const Workspace* ws, uint32_t cfg_idx, ByteSlice roo
     ByteSlice lang = slice_empty();
     uint32_t cfg_idx = LSP_CONFIG_NONE;
     bool wants = slot->real_path.len > 0 && slot->real_path.data[0] == '/'
-        && lsp_buffer_language(ws, slot, &lang);
+                 && lsp_buffer_language(ws, slot, &lang);
     if (wants) {
         cfg_idx = lsp_config_find(&ws->lsp, lang);
         wants = cfg_idx != LSP_CONFIG_NONE && ws->lsp.configs[cfg_idx].command.len > 0;
@@ -715,8 +725,8 @@ static uint32_t find_server(const Workspace* ws, uint32_t cfg_idx, ByteSlice roo
     HeapBuf uri = { 0 };
     heap_buf_init(&root);
     heap_buf_init(&uri);
-    ExecStatus st = lsp_find_root(&scratch, heap_slice(&slot->real_path), &ws->lsp.configs[cfg_idx],
-                                  &root);
+    ExecStatus st =
+        lsp_find_root(&scratch, heap_slice(&slot->real_path), &ws->lsp.configs[cfg_idx], &root);
     if (st == STATUS_OK) {
         st = lsp_uri_from_path(heap_slice(&slot->real_path), &uri);
     }
@@ -726,8 +736,8 @@ static uint32_t find_server(const Workspace* ws, uint32_t cfg_idx, ByteSlice roo
     if (doc->server != 0) {
         const LspServer* bound = &ws->lsp.servers[doc->server - 1U];
         bool same = bound->config == cfg_idx
-            && slice_eq(heap_slice(&bound->root), heap_slice(&root))
-            && slice_eq(heap_slice(&doc->uri), heap_slice(&uri));
+                    && slice_eq(heap_slice(&bound->root), heap_slice(&root))
+                    && slice_eq(heap_slice(&doc->uri), heap_slice(&uri));
         if (same) {
             goto cleanup;
         }
@@ -1009,7 +1019,7 @@ static bool read_capabilities(LspServer* srv, yyjson_val* result) {
     if (read_triggers(&srv->completion_triggers, lsp_json_get(comp, "triggerCharacters"))
             != STATUS_OK
         || read_triggers(&srv->signature_triggers, lsp_json_get(sig, "triggerCharacters"))
-            != STATUS_OK) {
+               != STATUS_OK) {
         return false;
     }
     ByteSlice name = lsp_json_slice(lsp_json_get(lsp_json_get(result, "serverInfo"), "name"));
@@ -1158,18 +1168,14 @@ static yyjson_val* section_value(yyjson_val* root, ByteSlice section) {
         (void)slice_find_byte(slice_drop(section, pos), '.', &dot);
         uint64_t end = dot == section.len ? section.len : pos + dot;
         cur = yyjson_is_obj(cur)
-            ? yyjson_obj_getn(cur, (const char*)section.ptr + pos, (size_t)(end - pos))
-            : nullptr;
+                  ? yyjson_obj_getn(cur, (const char*)section.ptr + pos, (size_t)(end - pos))
+                  : nullptr;
         pos = end + 1U;
     }
     return cur;
 }
 
-static ExecStatus answer_configuration(
-    LspServer* srv,
-    yyjson_val* items,
-    LspJson* msg
-) {
+static ExecStatus answer_configuration(LspServer* srv, yyjson_val* items, LspJson* msg) {
     yyjson_doc* settings = nullptr;
     if (srv->settings.len > 0) {
         settings = yyjson_read_opts(
@@ -1216,12 +1222,7 @@ static ExecStatus answer_apply_edit(Workspace* ws, uint32_t idx, yyjson_val* roo
     return st;
 }
 
-static ExecStatus answer_request(
-    Workspace* ws,
-    uint32_t idx,
-    yyjson_val* root,
-    ByteSlice method
-) {
+static ExecStatus answer_request(Workspace* ws, uint32_t idx, yyjson_val* root, ByteSlice method) {
     LspServer* srv = server_at(ws, idx);
     yyjson_val* id = lsp_json_get(root, "id");
     LspJson msg = { 0 };
@@ -1274,7 +1275,7 @@ static ExecStatus answer_request(
 static LspPos read_pos(yyjson_val* pos, bool* ok) {
     LspPos out = { 0 };
     *ok = lsp_json_u32(lsp_json_get(pos, "line"), &out.line)
-        && lsp_json_u32(lsp_json_get(pos, "character"), &out.character);
+          && lsp_json_u32(lsp_json_get(pos, "character"), &out.character);
     return out;
 }
 
@@ -1365,9 +1366,13 @@ static void on_show_message(Workspace* ws, uint32_t idx, yyjson_val* params, boo
     MsgBuf msg = { 0 };
     msgbuf_append(&msg, slice_from_cstr("lsp "));
     msgbuf_append(&msg, server_lang(ws, srv));
-    msgbuf_append(&msg, slice_from_cstr(type == SHOW_MESSAGE_ERROR     ? " error: "
-                                        : type == SHOW_MESSAGE_WARNING ? " warning: "
-                                                                       : ": "));
+    msgbuf_append(
+        &msg, slice_from_cstr(
+                  type == SHOW_MESSAGE_ERROR     ? " error: "
+                  : type == SHOW_MESSAGE_WARNING ? " warning: "
+                                                 : ": "
+              )
+    );
     msgbuf_append(&msg, slice_take(text, eol));
     msgbuf_publish(ws, &msg);
 }
@@ -1497,8 +1502,8 @@ uint32_t lsp_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
             continue;
         }
         for (uint32_t s = 0; s < PROC_STREAM_COUNT; s += 1U) {
-            bool wanted = s == (uint32_t)PROC_STDIN ? lsp_server_wants_write(srv)
-                                                    : srv->proc.fds[s] >= 0;
+            bool wanted =
+                s == (uint32_t)PROC_STDIN ? lsp_server_wants_write(srv) : srv->proc.fds[s] >= 0;
             if (!wanted || n >= cap) {
                 continue;
             }
@@ -1600,7 +1605,7 @@ void lsp_stop(Workspace* ws, ByteSlice lang) {
         }
         const LspConfig* cfg = &ws->lsp.configs[srv->config];
         bool same = slice_eq(heap_slice(&srv->command), heap_slice(&cfg->command))
-            && slice_eq(heap_slice(&srv->settings), heap_slice(&cfg->settings));
+                    && slice_eq(heap_slice(&srv->settings), heap_slice(&cfg->settings));
         if (!same) {
             (void)begin_stop(ws, i, deadline);
         }
@@ -1620,8 +1625,8 @@ void lsp_shutdown_all(Workspace* ws, uint32_t budget_ms) {
         uint32_t count = lsp_poll_fds(ws, fds, LSP_POLL_CAP);
         int32_t timeout = lsp_poll_timeout_ms(ws);
         bool expired = false;
-        if (poll_wait(fds, count, timeout < 0 ? i32_from_u64(STOPPING_POLL_MS) : timeout,
-                      &expired) != STATUS_OK) {
+        if (poll_wait(fds, count, timeout < 0 ? i32_from_u64(STOPPING_POLL_MS) : timeout, &expired)
+            != STATUS_OK) {
             break;
         }
         bool changed = false;
@@ -1813,7 +1818,7 @@ static void scratch_destroy(StepScratch* sc) {
 static bool doc_live(Workspace* ws, BufferId id) {
     LspDoc* doc = doc_of(ws, id);
     return doc->state == LSP_DOC_OPEN && doc->server != 0
-        && server_at(ws, doc->server - 1U)->state == LSP_SRV_RUNNING;
+           && server_at(ws, doc->server - 1U)->state == LSP_SRV_RUNNING;
 }
 
 static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
@@ -2010,7 +2015,7 @@ void lsp_request_abort(Workspace* ws, LspRequest* req) {
 
 bool lsp_response_current(const Workspace* ws, const LspPending* pending) {
     BufferId id = { .raw = pending->buffer };
-    if (!slab_is_live(&ws->buffers, id.raw)) {
+    if (!slab_is_live(ws->buffers, id.raw)) {
         return false;
     }
     return ws_buffer_const(ws, id)->lsp.version == pending->doc_version;

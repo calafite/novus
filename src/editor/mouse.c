@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/mouse.h"
 
@@ -771,7 +771,7 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(frame != nullptr);
 
     const ViewId view_id = { .raw = workspace->mouse.drag_view };
-    if (!slab_is_live(&workspace->views, view_id.raw) || !view_id_eq(view_id, workspace->focus)) {
+    if (!slab_is_live(workspace->views, view_id.raw) || !view_id_eq(view_id, workspace->focus)) {
         workspace->mouse.drag = DRAG_NONE;
         return STATUS_OK;
     }
@@ -825,8 +825,8 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(workspace != nullptr);
     assert(out_split != nullptr);
 
-    for (uint32_t index = 1; index < workspace->splits.bump_end; index += 1U) {
-        if (!slab_is_live(&workspace->splits, index)) {
+    for (uint32_t index = 1; index < slab_capacity(workspace->splits); index += 1U) {
+        if (!slab_is_live(workspace->splits, index)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = index });
@@ -860,8 +860,8 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(workspace != nullptr);
     assert(out_split != nullptr);
 
-    for (uint32_t index = 1; index < workspace->splits.bump_end; index += 1U) {
-        if (!slab_is_live(&workspace->splits, index)) {
+    for (uint32_t index = 1; index < slab_capacity(workspace->splits); index += 1U) {
+        if (!slab_is_live(workspace->splits, index)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = index });
@@ -894,7 +894,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(workspace != nullptr);
 
     const SplitId split_id = { .raw = workspace->mouse.drag_split };
-    if (!slab_is_live(&workspace->splits, split_id.raw)) {
+    if (!slab_is_live(workspace->splits, split_id.raw)) {
         workspace->mouse.drag = DRAG_NONE;
         return;
     }
@@ -962,7 +962,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(hit != nullptr);
 
     const BufferId buffer_id = { .raw = hit->index };
-    if (!slab_is_live(&workspace->buffers, buffer_id.raw)) {
+    if (!slab_is_live(workspace->buffers, buffer_id.raw)) {
         return STATUS_OK;
     }
     if (hit->kind == HIT_TAB_CLOSE) {
@@ -996,7 +996,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(hit != nullptr);
 
     const ViewId view_id = { .raw = hit->index };
-    if (!slab_is_live(&workspace->views, view_id.raw)) {
+    if (!slab_is_live(workspace->views, view_id.raw)) {
         return STATUS_OK;
     }
     const ExecStatus status = focus_view(workspace, view_id);

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-22
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/arena.h"
@@ -105,7 +110,7 @@ typedef struct {
     uint8_t name[GRAMMAR_NAME_MAX];
     uint8_t name_len;
     bool loaded;
-    DlHandle dl;
+    DynamicLib* dl;
     const TSLanguage* language;
     GrammarQuery hl;
     HeapBuf highlights_path;
@@ -191,11 +196,7 @@ bool grammar_has_rules(const GrammarRegistry* reg, GrammarId lang, GrammarRuleKi
  * Like grammar_detect, but a language takes part once declared, loaded or not. The language
  * server client names a buffer's language with it, because a server needs no grammar.
  */
-GrammarId grammar_detect_declared(
-    const GrammarRegistry* reg,
-    ByteSlice path,
-    ByteSlice first_line
-);
+GrammarId grammar_detect_declared(const GrammarRegistry* reg, ByteSlice path, ByteSlice first_line);
 
 /*
  * User rules win over the built-in tables: the base name against name rules, then the extension

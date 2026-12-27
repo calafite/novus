@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-12
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/mem.h"
@@ -10,7 +15,7 @@ constexpr uint32_t PIECE_MAX_BYTES = 65536U;
 constexpr uint64_t DEFAULT_MMAP_THRESHOLD = 1024ULL * 1024ULL;
 
 typedef struct {
-    MappedBuf backing;
+    MappedBuffer* backing;
 } OrigStore;
 
 typedef struct {
@@ -36,9 +41,5 @@ void add_store_destroy(AddStore* store);
     ByteSlice data,
     uint64_t* out_src_offset
 );
-bool add_store_can_coalesce(
-    const AddStore* store,
-    uint64_t end_src_offset,
-    uint64_t add_len
-);
+bool add_store_can_coalesce(const AddStore* store, uint64_t end_src_offset, uint64_t add_len);
 ByteSlice add_store_slice(const AddStore* store, uint64_t src_offset, uint32_t len);

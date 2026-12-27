@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 #include "editor/gitsigns.h"
 
@@ -103,12 +103,12 @@ uint32_t gsigns_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
 
 /* looks up a live buffer slot by its pool index. */
 static BufferSlot* slot_by_index(Workspace* ws, uint32_t idx) {
-    return slab_get(&ws->buffers, idx);
+    return slab_get(ws->buffers, idx);
 }
 
 /* looks up a live buffer slot by its pool index without allowing changes. */
 static const BufferSlot* slot_by_index_const(const Workspace* ws, uint32_t idx) {
-    return slab_get_const(&ws->buffers, idx);
+    return slab_get_const(ws->buffers, idx);
 }
 
 /* returns the nearest refresh deadline or the poll interval for an active child. */
@@ -124,8 +124,8 @@ int32_t gsigns_poll_timeout_ms(const Workspace* ws, uint64_t now_ns) {
         return GSIGNS_POLL_MS;
     }
     int32_t best = -1;
-    for (uint32_t i = 1; i < ws->buffers.bump_end; i += 1U) {
-        if (!slab_is_live(&ws->buffers, i)) {
+    for (uint32_t i = 1; i < slab_capacity(ws->buffers); i += 1U) {
+        if (!slab_is_live(ws->buffers, i)) {
             continue;
         }
         const GitSignSlot* sign = &slot_by_index_const(ws, i)->signs;
@@ -330,14 +330,14 @@ static ExecStatus finish_refresh(Workspace* ws, Arena* scratch, bool* out_change
     bool ok = exit_info.kind == PROC_EXIT_NORMAL && exit_info.value == 0 && !signs->overflow;
     GitHunkList fresh = { 0 };
     ExecStatus st = STATUS_OK;
-    if (ok && slab_is_live(&ws->buffers, idx)) {
+    if (ok && slab_is_live(ws->buffers, idx)) {
         ArenaMark mark = arena_mark(scratch);
         st = git_diff_parse(scratch, slice_from_parts(signs->out.data, signs->out.len), &fresh);
         if (st == STATUS_OK) {
             st = store_hunks(&slot_by_index(ws, idx)->signs, fresh, out_changed);
         }
         arena_rewind(scratch, mark);
-    } else if (slab_is_live(&ws->buffers, idx)) {
+    } else if (slab_is_live(ws->buffers, idx)) {
         st = store_hunks(&slot_by_index(ws, idx)->signs, fresh, out_changed);
     }
     proc_close_all(&signs->proc);
@@ -374,8 +374,8 @@ static ExecStatus poll_active(Workspace* ws, Arena* scratch, uint64_t now_ns, bo
  * debounce delay. buffers without a file name have nothing to diff and are cleared at once.
  */
 static bool next_due(Workspace* ws, uint64_t now_ns, uint32_t* out_idx) {
-    for (uint32_t i = 1; i < ws->buffers.bump_end; i += 1U) {
-        if (!slab_is_live(&ws->buffers, i)) {
+    for (uint32_t i = 1; i < slab_capacity(ws->buffers); i += 1U) {
+        if (!slab_is_live(ws->buffers, i)) {
             continue;
         }
         BufferSlot* slot = slot_by_index(ws, i);
@@ -410,8 +410,8 @@ static void refresh_baseline(Workspace* ws, bool* out_changed) {
     }
     reset_active(signs);
     signs->baseline = baseline;
-    for (uint32_t buffer_index = 1; buffer_index < ws->buffers.bump_end; buffer_index += 1U) {
-        if (!slab_is_live(&ws->buffers, buffer_index)) {
+    for (uint32_t buffer_index = 1; buffer_index < slab_capacity(ws->buffers); buffer_index += 1U) {
+        if (!slab_is_live(ws->buffers, buffer_index)) {
             continue;
         }
         GitSignSlot* sign = &slot_by_index(ws, buffer_index)->signs;

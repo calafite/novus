@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-24
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/workspace.h"
 
@@ -9,6 +9,7 @@
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "config/langconf.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -45,19 +46,19 @@ constexpr uint64_t WS_MMAP_THRESHOLD = 256ULL * 1024ULL;
 constexpr uint32_t WS_INITIAL_POOL_CAP = 8;
 
 static BufferSlot* slot_at(Workspace* ws, BufferId id) {
-    return slab_get(&ws->buffers, id.raw);
+    return slab_get(ws->buffers, id.raw);
 }
 
 static const BufferSlot* slot_at_const(const Workspace* ws, BufferId id) {
-    return slab_get_const(&ws->buffers, id.raw);
+    return slab_get_const(ws->buffers, id.raw);
 }
 
 static SplitNode* node_at(Workspace* ws, SplitId id) {
-    return slab_get(&ws->splits, id.raw);
+    return slab_get(ws->splits, id.raw);
 }
 
 static const SplitNode* node_at_const(const Workspace* ws, SplitId id) {
-    return slab_get_const(&ws->splits, id.raw);
+    return slab_get_const(ws->splits, id.raw);
 }
 
 BufferSlot* ws_buffer(Workspace* ws, BufferId id) {
@@ -72,12 +73,12 @@ const BufferSlot* ws_buffer_const(const Workspace* ws, BufferId id) {
 
 View* ws_view(Workspace* ws, ViewId id) {
     assert(ws != nullptr);
-    return slab_get(&ws->views, id.raw);
+    return slab_get(ws->views, id.raw);
 }
 
 const View* ws_view_const(const Workspace* ws, ViewId id) {
     assert(ws != nullptr);
-    return slab_get_const(&ws->views, id.raw);
+    return slab_get_const(ws->views, id.raw);
 }
 
 SplitNode* ws_split_node(Workspace* ws, SplitId id) {
@@ -107,7 +108,8 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* ws) {
 }
 
 static uint32_t pool_next_live(const SlabPool* pool, uint32_t after) {
-    for (uint32_t i = after + 1U; i < pool->bump_end; i += 1U) {
+    uint32_t limit = slab_capacity(pool);
+    for (uint32_t i = after + 1U; i < limit; i += 1U) {
         if (slab_is_live(pool, i)) {
             return i;
         }
@@ -125,7 +127,7 @@ static uint32_t pool_prev_live(const SlabPool* pool, uint32_t before) {
 }
 
 static uint32_t pool_last_live(const SlabPool* pool) {
-    return pool_prev_live(pool, pool->bump_end);
+    return pool_prev_live(pool, slab_capacity(pool));
 }
 
 static void record_message(Workspace* ws, ByteSlice text, bool is_error) {
@@ -412,8 +414,8 @@ bool ws_view_visible(const View* view) {
 }
 
 static void invalidate_all_caches(Workspace* ws) {
-    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
-        View* view = slab_get(&ws->views, i);
+    for (uint32_t i = pool_next_live(ws->views, 0); i != 0; i = pool_next_live(ws->views, i)) {
+        View* view = slab_get(ws->views, i);
         layout_cache_invalidate_all(&view->cache);
     }
 }
@@ -436,8 +438,8 @@ void ws_set_reserved_rows(Workspace* ws, uint16_t reserved_rows) {
 void ws_set_width_mode(Workspace* ws, WidthMode mode) {
     assert(ws != nullptr);
     ws->options.layout.width_mode = mode;
-    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
-        View* view = slab_get(&ws->views, i);
+    for (uint32_t i = pool_next_live(ws->views, 0); i != 0; i = pool_next_live(ws->views, i)) {
+        View* view = slab_get(ws->views, i);
         view->cfg.width_mode = mode;
         layout_cache_invalidate_all(&view->cache);
     }
@@ -459,8 +461,8 @@ LayoutConfig ws_buffer_layout(const Workspace* ws, const BufferSlot* slot) {
 }
 
 static void sync_view_cfgs(Workspace* ws, const BufferSlot* slot) {
-    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
-        View* view = slab_get(&ws->views, i);
+    for (uint32_t i = pool_next_live(ws->views, 0); i != 0; i = pool_next_live(ws->views, i)) {
+        View* view = slab_get(ws->views, i);
         if (slot_at(ws, view->buffer) == slot) {
             view->cfg.tabstop = ws_buffer_layout(ws, slot).tabstop;
             layout_cache_invalidate_all(&view->cache);
@@ -609,12 +611,12 @@ static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path)
 
 static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     uint32_t idx = 0;
-    ExecStatus st = slab_alloc(&ws->buffers, &idx);
+    ExecStatus st = slab_alloc(ws->buffers, &idx);
     if (st != STATUS_OK) {
         return st;
     }
-    for (uint32_t i = 1; i < ws->buffers.bump_end; i += 1U) {
-        if (i != idx && slab_is_live(&ws->buffers, i)) {
+    for (uint32_t i = 1; i < slab_capacity(ws->buffers); i += 1U) {
+        if (i != idx && slab_is_live(ws->buffers, i)) {
             BufferSlot* moved = slot_at(ws, (BufferId){ .raw = i });
             moved->buf.pieces.orig = &moved->buf.orig;
             moved->buf.pieces.add = &moved->buf.add;
@@ -638,7 +640,7 @@ static void slot_release_uninit(Workspace* ws, BufferId id) {
     lsp_doc_destroy(&slot_at(ws, id)->lsp);
     words_destroy(&slot_at(ws, id)->words);
     gsign_slot_destroy(&slot_at(ws, id)->signs);
-    slab_free(&ws->buffers, id.raw);
+    slab_free(ws->buffers, id.raw);
 }
 
 static void slot_destroy(Workspace* ws, BufferId id) {
@@ -659,7 +661,7 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     lsp_doc_destroy(&slot->lsp);
     words_destroy(&slot->words);
     gsign_slot_destroy(&slot->signs);
-    slab_free(&ws->buffers, id.raw);
+    slab_free(ws->buffers, id.raw);
 }
 
 static ExecStatus resolve_real_path(Arena* scratch, ByteSlice path, HeapBuf* out) {
@@ -698,20 +700,20 @@ static ExecStatus resolve_real_path(Arena* scratch, ByteSlice path, HeapBuf* out
 
 uint32_t ws_buffer_count(const Workspace* ws) {
     assert(ws != nullptr);
-    return ws->buffers.live_count;
+    return slab_live_count(ws->buffers);
 }
 
 BufferId ws_buffer_next_id(const Workspace* ws, BufferId after) {
     assert(ws != nullptr);
-    return (BufferId){ .raw = pool_next_live(&ws->buffers, after.raw) };
+    return (BufferId){ .raw = pool_next_live(ws->buffers, after.raw) };
 }
 
 BufferId ws_buffer_cycle(const Workspace* ws, BufferId from, bool forward) {
     assert(ws != nullptr);
     uint32_t next =
-        forward ? pool_next_live(&ws->buffers, from.raw) : pool_prev_live(&ws->buffers, from.raw);
+        forward ? pool_next_live(ws->buffers, from.raw) : pool_prev_live(ws->buffers, from.raw);
     if (next == 0) {
-        next = forward ? pool_next_live(&ws->buffers, 0) : pool_last_live(&ws->buffers);
+        next = forward ? pool_next_live(ws->buffers, 0) : pool_last_live(ws->buffers);
     }
     return (BufferId){ .raw = next };
 }
@@ -982,12 +984,12 @@ static ExecStatus view_init_copy(View* view, const View* src) {
 
 uint32_t ws_view_count(const Workspace* ws) {
     assert(ws != nullptr);
-    return ws->views.live_count;
+    return slab_live_count(ws->views);
 }
 
 ViewId ws_view_next_id(const Workspace* ws, ViewId after) {
     assert(ws != nullptr);
-    return (ViewId){ .raw = pool_next_live(&ws->views, after.raw) };
+    return (ViewId){ .raw = pool_next_live(ws->views, after.raw) };
 }
 
 ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
@@ -1122,7 +1124,7 @@ static bool pristine_scratch(const Workspace* ws, BufferId id) {
 
 static ExecStatus alloc_node(Workspace* ws, SplitId* out) {
     uint32_t idx = 0;
-    ExecStatus st = slab_alloc(&ws->splits, &idx);
+    ExecStatus st = slab_alloc(ws->splits, &idx);
     if (st == STATUS_OK) {
         *out = (SplitId){ .raw = idx };
     }
@@ -1154,7 +1156,7 @@ static void replace_child(Workspace* ws, SplitId parent, SplitId old_child, Spli
     uint32_t new_view_idx = 0;
     SplitId inner = SPLIT_NULL;
     SplitId leaf = SPLIT_NULL;
-    ExecStatus st = slab_alloc(&ws->views, &new_view_idx);
+    ExecStatus st = slab_alloc(ws->views, &new_view_idx);
     if (st != STATUS_OK) {
         return st;
     }
@@ -1162,11 +1164,11 @@ static void replace_child(Workspace* ws, SplitId parent, SplitId old_child, Spli
     if (st == STATUS_OK) {
         st = alloc_node(ws, &leaf);
         if (st != STATUS_OK) {
-            slab_free(&ws->splits, inner.raw);
+            slab_free(ws->splits, inner.raw);
         }
     }
     if (st != STATUS_OK) {
-        slab_free(&ws->views, new_view_idx);
+        slab_free(ws->views, new_view_idx);
         return st;
     }
     ViewId new_id = { .raw = new_view_idx };
@@ -1183,9 +1185,9 @@ static void replace_child(Workspace* ws, SplitId parent, SplitId old_child, Spli
         }
     }
     if (st != STATUS_OK) {
-        slab_free(&ws->views, new_view_idx);
-        slab_free(&ws->splits, inner.raw);
-        slab_free(&ws->splits, leaf.raw);
+        slab_free(ws->views, new_view_idx);
+        slab_free(ws->splits, inner.raw);
+        slab_free(ws->splits, leaf.raw);
         return st;
     }
     SplitId old_leaf = src->leaf;
@@ -1214,7 +1216,7 @@ static void drop_view(Workspace* ws, ViewId view) {
     job_cancel_view(ws, view);
     filter_view_gone(ws, view);
     view_teardown(ws_view(ws, view));
-    slab_free(&ws->views, view.raw);
+    slab_free(ws->views, view.raw);
 }
 
 [[nodiscard]] ExecStatus ws_close_view(Workspace* ws, ViewId view) {
@@ -1230,8 +1232,8 @@ static void drop_view(Workspace* ws, ViewId view) {
     SplitId grand = p->parent;
     replace_child(ws, grand, parent, sibling);
     node_at(ws, sibling)->parent = grand;
-    slab_free(&ws->splits, leaf.raw);
-    slab_free(&ws->splits, parent.raw);
+    slab_free(ws->splits, leaf.raw);
+    slab_free(ws->splits, parent.raw);
     drop_view(ws, view);
     if (view_id_eq(ws->focus, view)) {
         ws->focus = node_at_const(ws, first_leaf_from(ws, sibling))->view;
@@ -1245,14 +1247,14 @@ static void drop_view(Workspace* ws, ViewId view) {
     assert(ws != nullptr);
     assert(!slot_at(ws, ws_focused_view(ws)->buffer)->group_open);
     SplitId keep_leaf = ws_view(ws, keep)->leaf;
-    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
+    for (uint32_t i = pool_next_live(ws->views, 0); i != 0; i = pool_next_live(ws->views, i)) {
         if (i != keep.raw) {
             drop_view(ws, (ViewId){ .raw = i });
         }
     }
-    for (uint32_t i = pool_next_live(&ws->splits, 0); i != 0; i = pool_next_live(&ws->splits, i)) {
+    for (uint32_t i = pool_next_live(ws->splits, 0); i != 0; i = pool_next_live(ws->splits, i)) {
         if (i != keep_leaf.raw) {
-            slab_free(&ws->splits, i);
+            slab_free(ws->splits, i);
         }
     }
     node_at(ws, keep_leaf)->parent = SPLIT_NULL;
@@ -1267,7 +1269,7 @@ static void drop_view(Workspace* ws, ViewId view) {
 
 void ws_focus_view(Workspace* ws, ViewId view) {
     assert(ws != nullptr);
-    assert(slab_is_live(&ws->views, view.raw));
+    assert(slab_is_live(ws->views, view.raw));
     assert(!slot_at(ws, ws_focused_view(ws)->buffer)->group_open);
     ws->focus = view;
     slot_at(ws, ws_view_const(ws, view)->buffer)->git_fresh = false;
@@ -1511,12 +1513,11 @@ static ExecStatus remap_one_steps(
 
 void ws_destroy(Workspace* ws) {
     assert(ws != nullptr);
-    for (uint32_t i = pool_next_live(&ws->views, 0); i != 0; i = pool_next_live(&ws->views, i)) {
-        view_teardown(slab_get(&ws->views, i));
+    for (uint32_t i = pool_next_live(ws->views, 0); i != 0; i = pool_next_live(ws->views, i)) {
+        view_teardown(slab_get(ws->views, i));
     }
-    for (uint32_t i = pool_next_live(&ws->buffers, 0); i != 0;
-         i = pool_next_live(&ws->buffers, i)) {
-        BufferSlot* slot = slab_get(&ws->buffers, i);
+    for (uint32_t i = pool_next_live(ws->buffers, 0); i != 0; i = pool_next_live(ws->buffers, i)) {
+        BufferSlot* slot = slab_get(ws->buffers, i);
         buffer_destroy(&slot->buf);
         heap_buf_destroy(&slot->real_path);
         syntax_cache_destroy(&slot->syntax);
@@ -1535,9 +1536,12 @@ void ws_destroy(Workspace* ws) {
     filter_destroy(ws);
     ginst_destroy(&ws->ginst);
     gsigns_destroy(&ws->gsigns);
-    slab_destroy(&ws->views);
-    slab_destroy(&ws->buffers);
-    slab_destroy(&ws->splits);
+    slab_destroy(ws->views);
+    ws->views = nullptr;
+    slab_destroy(ws->buffers);
+    ws->buffers = nullptr;
+    slab_destroy(ws->splits);
+    ws->splits = nullptr;
     change_set_destroy(&ws->changes);
     picker_destroy(&ws->picker);
     tree_state_destroy(&ws->tree);
@@ -1567,20 +1571,29 @@ void ws_destroy(Workspace* ws) {
 }
 
 static ExecStatus init_pools(Workspace* ws) {
-    ExecStatus st = slab_init(
-        &ws->buffers, (uint32_t)sizeof(BufferSlot), (uint32_t)alignof(BufferSlot),
-        WS_INITIAL_POOL_CAP
+    ExecStatus st = slab_create(
+        allocator_heap(), (uint32_t)sizeof(BufferSlot), (uint32_t)alignof(BufferSlot),
+        WS_INITIAL_POOL_CAP, &ws->buffers
     );
     if (st == STATUS_OK) {
-        st = slab_init(
-            &ws->views, (uint32_t)sizeof(View), (uint32_t)alignof(View), WS_INITIAL_POOL_CAP
+        st = slab_create(
+            allocator_heap(), (uint32_t)sizeof(View), (uint32_t)alignof(View), WS_INITIAL_POOL_CAP,
+            &ws->views
         );
     }
     if (st == STATUS_OK) {
-        st = slab_init(
-            &ws->splits, (uint32_t)sizeof(SplitNode), (uint32_t)alignof(SplitNode),
-            WS_INITIAL_POOL_CAP
+        st = slab_create(
+            allocator_heap(), (uint32_t)sizeof(SplitNode), (uint32_t)alignof(SplitNode),
+            WS_INITIAL_POOL_CAP, &ws->splits
         );
+    }
+    if (st != STATUS_OK) {
+        slab_destroy(ws->views);
+        ws->views = nullptr;
+        slab_destroy(ws->buffers);
+        ws->buffers = nullptr;
+        slab_destroy(ws->splits);
+        ws->splits = nullptr;
     }
     return st;
 }
@@ -1588,20 +1601,20 @@ static ExecStatus init_pools(Workspace* ws) {
 static ExecStatus open_first_view(Workspace* ws, BufferId buffer) {
     uint32_t view_idx = 0;
     SplitId leaf = SPLIT_NULL;
-    ExecStatus st = slab_alloc(&ws->views, &view_idx);
+    ExecStatus st = slab_alloc(ws->views, &view_idx);
     if (st != STATUS_OK) {
         return st;
     }
     st = alloc_node(ws, &leaf);
     if (st != STATUS_OK) {
-        slab_free(&ws->views, view_idx);
+        slab_free(ws->views, view_idx);
         return st;
     }
     ViewId id = { .raw = view_idx };
     st = view_init_fresh(ws, ws_view(ws, id), buffer);
     if (st != STATUS_OK) {
-        slab_free(&ws->views, view_idx);
-        slab_free(&ws->splits, leaf.raw);
+        slab_free(ws->views, view_idx);
+        slab_free(ws->splits, leaf.raw);
         return st;
     }
     ws_view(ws, id)->leaf = leaf;

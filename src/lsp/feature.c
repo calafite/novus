@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "lsp/feature.h"
@@ -190,7 +190,7 @@ void lfeat_supersede(Workspace* ws, LspInflight* slot) {
         return;
     }
     BufferId buffer = { .raw = slot->buffer };
-    if (slab_is_live(&ws->buffers, buffer.raw)) {
+    if (slab_is_live(ws->buffers, buffer.raw)) {
         LspServer* srv = lsp_server_of(ws, buffer);
         LspPending pending = { 0 };
         if (srv != nullptr && lsp_server_find_pending(srv, slot->id, &pending)
@@ -310,7 +310,7 @@ void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
     };
     for (uint32_t i = 0; i < sizeof(slots) / sizeof(slots[0]); i += 1U) {
         BufferId buffer = { .raw = slots[i]->buffer };
-        if (slots[i]->id != 0 && slab_is_live(&ws->buffers, buffer.raw)
+        if (slots[i]->id != 0 && slab_is_live(ws->buffers, buffer.raw)
             && ws_buffer_const(ws, buffer)->lsp.server == srv_idx + 1U) {
             slots[i]->id = 0;
         }
@@ -319,7 +319,7 @@ void lfeat_server_gone(Workspace* ws, uint32_t srv_idx) {
     lsp_ui_close_signature(ui);
     const FormatSave* save = &ws->fmtsave;
     BufferId waiting = { .raw = save->buffer };
-    if (save->phase == FMTSAVE_WAITING && save->lsp_route && slab_is_live(&ws->buffers, waiting.raw)
+    if (save->phase == FMTSAVE_WAITING && save->lsp_route && slab_is_live(ws->buffers, waiting.raw)
         && ws_buffer_const(ws, waiting)->lsp.server == srv_idx + 1U) {
         config_format_lsp_done(ws, save->buffer, false);
     }

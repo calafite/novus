@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-13
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "buffer/change.h"
@@ -38,7 +43,7 @@ typedef struct {
 } UndoNode;
 
 typedef struct {
-    SlabPool nodes;
+    SlabPool* nodes;
     UndoId root;
     UndoId current;
     uint32_t group_count;
@@ -66,11 +71,7 @@ bool undo_tree_can_undo(const UndoTree* ut);
 bool undo_tree_can_redo(const UndoTree* ut);
 uint32_t undo_tree_child_count(const UndoTree* ut, UndoId id);
 [[nodiscard]] ExecStatus undo_tree_select_branch(UndoTree* ut, uint32_t child_ordinal);
-[[nodiscard]] ExecStatus undo_tree_navigate(
-    UndoTree* ut,
-    UndoId target,
-    HeapBuf* out_steps
-);
+[[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* ut, UndoId target, HeapBuf* out_steps);
 uint64_t undo_steps_map_pos(
     const UndoTree* ut,
     const UndoStep* steps,
