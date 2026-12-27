@@ -7,16 +7,16 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "syntax/lex.h"
+#include "lex_util.h"
 #include "state_table.h"
+#include "syntax/lex.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint32_t RAW_DELIM_MAX = 16;
-constexpr uint32_t STATE_HEADER_LEN = 2;
+constexpr u32 RAW_DELIM_MAX = 16;
+constexpr u32 STATE_HEADER_LEN = 2;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     C_MODE_CODE = 0,
     C_MODE_BLOCK,
     C_MODE_STRING,
@@ -24,19 +24,27 @@ typedef enum : uint8_t {
     C_MODE_LINE_COMMENT,
 } CMode;
 
-constexpr uint8_t C_MODE_LAST = C_MODE_LINE_COMMENT;
+constexpr u8 C_MODE_LAST = C_MODE_LINE_COMMENT;
 
 typedef struct {
     CMode mode;
     bool directive;
-    uint8_t quote;
-    uint8_t delim_len;
-    uint8_t delim[RAW_DELIM_MAX];
+    u8 quote;
+    u8 delim_len;
+    u8 delim[RAW_DELIM_MAX];
 } CState;
 
 typedef struct {
+    ByteSlice line;
+    u32 count;
+    LexOut* out;
+    CState state;
+    bool at_start;
+} CScanner;
+
+typedef struct {
     const char* text;
-    uint8_t len;
+    u8 length;
     TokenKind kind;
 } WordEntry;
 
@@ -152,30 +160,36 @@ static const WordEntry WORDS[] = {
     { "while", 5, TOKEN_KEYWORD },
 };
 
-constexpr uint32_t WORD_COUNT = (uint32_t)(sizeof(WORDS) / sizeof(WORDS[0]));
+constexpr u32 WORD_COUNT = static_cast(u32, sizeof(WORDS) / sizeof(WORDS[0]));
 
-static bool is_digit(uint8_t c) {
-    return c >= '0' && c <= '9';
+/**
+ * test whether byte can begin a c or c++ identifier.
+ *
+ * @param byte byte value to classify
+ * @return true for ASCII letters, underscore, dollar sign, or non-ASCII bytes
+ */
+[[nodiscard]] static bool is_ident_start(u8 byte) {
+    return lex_is_alpha(byte) || byte == '_' || byte == '$' || byte >= 0x80U;
 }
 
-static bool is_alpha(uint8_t c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+/**
+ * test whether byte can continue a c or c++ identifier.
+ *
+ * @param byte byte value to classify
+ * @return true for identifier start bytes or ASCII digits
+ */
+[[nodiscard]] static bool is_ident_char(u8 byte) {
+    return is_ident_start(byte) || lex_is_digit(byte);
 }
 
-static bool is_ident_start(uint8_t c) {
-    return is_alpha(c) || c == '_' || c == '$' || c >= 0x80U;
-}
-
-static bool is_ident_char(uint8_t c) {
-    return is_ident_start(c) || is_digit(c);
-}
-
-static bool is_blank(uint8_t c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v';
-}
-
-static bool is_operator(uint8_t c) {
-    switch (c) {
+/**
+ * test whether byte is a c operator or punctuator styled as TOKEN_OPERATOR.
+ *
+ * @param byte byte value to classify
+ * @return true when byte belongs to the operator character set
+ */
+[[nodiscard]] static bool is_operator(u8 byte) {
+    switch (byte) {
     case '+':
     case '-':
     case '*':
@@ -198,31 +212,38 @@ static bool is_operator(uint8_t c) {
     }
 }
 
-static CState decode_state(const StateTable* table, LineState in) {
-    CState st = { .mode = C_MODE_CODE };
-    ByteSlice rec = state_table_get(table, in);
-    if (rec.len < STATE_HEADER_LEN || rec.ptr[0] > C_MODE_LAST) {
-        return st;
+/**
+ * decode the incoming c lexer state handle into a CState value.
+ *
+ * @param table non-null state table owning the record
+ * @param incoming line state handle to decode
+ * @return decoded state, defaulting to plain code on malformed records
+ */
+[[nodiscard]] static CState decode_state(const StateTable* table, LineState incoming) {
+    CState state = { .mode = C_MODE_CODE };
+    ByteSlice record = state_table_get(table, incoming);
+    if (record.len < STATE_HEADER_LEN || record.ptr[0] > C_MODE_LAST) {
+        return state;
     }
-    st.mode = (CMode)rec.ptr[0];
-    st.directive = rec.ptr[1] != 0;
-    ByteSlice payload = slice_drop(rec, STATE_HEADER_LEN);
-    switch (st.mode) {
+    state.mode = static_cast(CMode, record.ptr[0]);
+    state.directive = record.ptr[1] != 0;
+    ByteSlice payload = slice_drop(record, STATE_HEADER_LEN);
+    switch (state.mode) {
     case C_MODE_STRING:
         if (payload.len < 1U) {
-            st.mode = C_MODE_CODE;
-            return st;
+            state.mode = C_MODE_CODE;
+            return state;
         }
-        st.quote = payload.ptr[0];
+        state.quote = payload.ptr[0];
         break;
     case C_MODE_RAW:
         if (payload.len > RAW_DELIM_MAX) {
-            st.mode = C_MODE_CODE;
-            return st;
+            state.mode = C_MODE_CODE;
+            return state;
         }
-        st.delim_len = u8_from_u64(payload.len);
-        for (uint64_t i = 0; i < payload.len; i += 1U) {
-            st.delim[i] = payload.ptr[i];
+        state.delim_len = narrow_u8(payload.len);
+        for (u64 index = 0; index < payload.len; index += 1U) {
+            state.delim[index] = payload.ptr[index];
         }
         break;
     case C_MODE_CODE:
@@ -230,27 +251,39 @@ static CState decode_state(const StateTable* table, LineState in) {
     case C_MODE_LINE_COMMENT:
         break;
     }
-    return st;
+    return state;
 }
 
-static ExecStatus intern_state(StateTable* table, const CState* st, LineState* out) {
+/**
+ * intern the outgoing c lexer state into table.
+ *
+ * @param table non-null state table
+ * @param state c lexer state to encode
+ * @param out non-null output receiving the interned line state handle
+ * @return execution status from state interning
+ */
+[[nodiscard]] static ExecStatus intern_state(
+    StateTable* table,
+    const CState* state,
+    LineState* out
+) {
     *out = LINE_STATE_DEFAULT;
-    if (st->mode == C_MODE_CODE && !st->directive) {
+    if (state->mode == C_MODE_CODE && !state->directive) {
         return STATUS_OK;
     }
-    uint8_t rec[STATE_HEADER_LEN + RAW_DELIM_MAX];
-    uint64_t len = STATE_HEADER_LEN;
-    rec[0] = st->mode;
-    rec[1] = u8_from_u32(st->directive ? 1U : 0U);
-    switch (st->mode) {
+    u8 record[STATE_HEADER_LEN + RAW_DELIM_MAX];
+    u64 length = STATE_HEADER_LEN;
+    record[0] = state->mode;
+    record[1] = narrow_u8(state->directive ? 1U : 0U);
+    switch (state->mode) {
     case C_MODE_STRING:
-        rec[len] = st->quote;
-        len += 1U;
+        record[length] = state->quote;
+        length += 1U;
         break;
     case C_MODE_RAW:
-        for (uint8_t i = 0; i < st->delim_len; i += 1U) {
-            rec[len] = st->delim[i];
-            len += 1U;
+        for (u8 index = 0; index < state->delim_len; index += 1U) {
+            record[length] = state->delim[index];
+            length += 1U;
         }
         break;
     case C_MODE_CODE:
@@ -258,87 +291,127 @@ static ExecStatus intern_state(StateTable* table, const CState* st, LineState* o
     case C_MODE_LINE_COMMENT:
         break;
     }
-    ExecStatus status = state_table_intern(table, slice_from_parts(rec, len), out);
-    if (status == STATUS_ERR_OVERFLOW) {
-        *out = LINE_STATE_DEFAULT;
-        return STATUS_OK;
-    }
-    return status;
+    return lex_intern_record(table, record, length, out);
 }
 
-static int32_t compare_word(ByteSlice word, const WordEntry* entry) {
-    uint64_t common = min_u64(word.len, entry->len);
-    for (uint64_t i = 0; i < common; i += 1U) {
-        uint8_t a = word.ptr[i];
-        uint8_t b = (uint8_t)entry->text[i];
-        if (a != b) {
-            return a < b ? -1 : 1;
+/**
+ * compare a candidate identifier slice lexicographically against a sorted WordEntry.
+ *
+ * @param word identifier byte slice
+ * @param entry non-null word table entry
+ * @return negative, zero, or positive ordering result
+ */
+[[nodiscard]] static i32 compare_word(ByteSlice word, const WordEntry* entry) {
+    u64 common = min_u64(word.len, entry->length);
+    for (u64 index = 0; index < common; index += 1U) {
+        u8 left = word.ptr[index];
+        u8 right = static_cast(u8, entry->text[index]);
+        if (left != right) {
+            return left < right ? -1 : 1;
         }
     }
-    if (word.len == entry->len) {
+    if (word.len == entry->length) {
         return 0;
     }
-    return word.len < entry->len ? -1 : 1;
+    return word.len < entry->length ? -1 : 1;
 }
 
-TokenKind lex_c_word_kind(ByteSlice word) {
-    uint32_t lo = 0;
-    uint32_t hi = WORD_COUNT;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2U;
-        int32_t cmp = compare_word(word, &WORDS[mid]);
-        if (cmp == 0) {
+/**
+ * look up the token classification of a complete c or c++ identifier.
+ *
+ * @param word identifier byte slice
+ * @return matching keyword, type, or constant kind, or TOKEN_PLAIN otherwise
+ */
+[[nodiscard]] TokenKind lex_c_word_kind(ByteSlice word) {
+    u32 low = 0;
+    u32 high = WORD_COUNT;
+    while (low < high) {
+        u32 mid = low + (high - low) / 2U;
+        i32 order = compare_word(word, &WORDS[mid]);
+        if (order == 0) {
             return WORDS[mid].kind;
         }
-        if (cmp < 0) {
-            hi = mid;
+        if (order < 0) {
+            high = mid;
         } else {
-            lo = mid + 1U;
+            low = mid + 1U;
         }
     }
     return TOKEN_PLAIN;
 }
 
-static bool is_all_caps(ByteSlice word) {
+/**
+ * test whether word consists of uppercase ASCII letters, digits, and underscores.
+ *
+ * @param word identifier byte slice
+ * @return true when length is at least two and at least one uppercase letter is present
+ */
+[[nodiscard]] static bool is_all_caps(ByteSlice word) {
     if (word.len < 2U) {
         return false;
     }
     bool has_letter = false;
-    for (uint64_t i = 0; i < word.len; i += 1U) {
-        uint8_t c = word.ptr[i];
-        if (c >= 'A' && c <= 'Z') {
+    for (u64 index = 0; index < word.len; index += 1U) {
+        u8 byte = word.ptr[index];
+        if (byte >= 'A' && byte <= 'Z') {
             has_letter = true;
-        } else if (!is_digit(c) && c != '_') {
+        } else if (!lex_is_digit(byte) && byte != '_') {
             return false;
         }
     }
     return has_letter;
 }
 
-static bool has_suffix_t(ByteSlice word) {
+/**
+ * test whether word ends with the POSIX type suffix "_t".
+ *
+ * @param word identifier byte slice
+ * @return true when word is longer than two bytes and ends with "_t"
+ */
+[[nodiscard]] static bool has_suffix_t(ByteSlice word) {
     return word.len > 2U && word.ptr[word.len - 2U] == '_' && word.ptr[word.len - 1U] == 't';
 }
 
-static uint32_t skip_blanks(ByteSlice line, uint32_t from) {
-    uint32_t i = from;
-    while (i < line.len && (line.ptr[i] == ' ' || line.ptr[i] == '\t')) {
-        i += 1U;
+/**
+ * advance past ASCII spaces and horizontal tabs starting at from.
+ *
+ * @param line line byte slice
+ * @param from inclusive starting byte offset
+ * @return offset of the first non-space/tab byte or line end
+ */
+[[nodiscard]] static u32 skip_horizontal_blanks(ByteSlice line, u32 from) {
+    u32 cursor = from;
+    while (cursor < line.len && (line.ptr[cursor] == ' ' || line.ptr[cursor] == '\t')) {
+        cursor += 1U;
     }
-    return i;
+    return cursor;
 }
 
-static bool ends_with_backslash(ByteSlice line) {
+/**
+ * test whether line ends with a line-continuation backslash before an optional trailing CR.
+ *
+ * @param line line byte slice
+ * @return true when the final non-CR byte is a backslash
+ */
+[[nodiscard]] static bool ends_with_backslash(ByteSlice line) {
     if (line.len == 0) {
         return false;
     }
-    uint64_t last = line.len - 1U;
+    u64 last = line.len - 1U;
     if (line.ptr[last] == '\r' && last > 0) {
         last -= 1U;
     }
     return line.ptr[last] == '\\';
 }
 
-static TokenKind classify_word(ByteSlice word, bool called) {
+/**
+ * classify an identifier word using the keyword table, "_t" convention, call syntax, and caps.
+ *
+ * @param word identifier byte slice
+ * @param called true when the word is followed by '(' after optional horizontal blanks
+ * @return resolved token kind
+ */
+[[nodiscard]] static TokenKind classify_word(ByteSlice word, bool called) {
     TokenKind kind = lex_c_word_kind(word);
     if (kind != TOKEN_PLAIN) {
         return kind;
@@ -352,275 +425,364 @@ static TokenKind classify_word(ByteSlice word, bool called) {
     return is_all_caps(word) ? TOKEN_CONSTANT : TOKEN_PLAIN;
 }
 
-static bool is_encoding_prefix(ByteSlice word) {
-    return slice_eq(word, slice_from_cstr("L")) || slice_eq(word, slice_from_cstr("u"))
-        || slice_eq(word, slice_from_cstr("U")) || slice_eq(word, slice_from_cstr("u8"));
+/**
+ * test whether word is a standard c or c++ string/char encoding prefix.
+ *
+ * @param word identifier byte slice immediately before a quote
+ * @return true for L, u, U, or u8
+ */
+[[nodiscard]] static bool is_encoding_prefix(ByteSlice word) {
+    return slice_eq(word, SLICE_LIT("L")) || slice_eq(word, SLICE_LIT("u"))
+           || slice_eq(word, SLICE_LIT("U")) || slice_eq(word, SLICE_LIT("u8"));
 }
 
-static bool is_raw_prefix(ByteSlice word) {
-    return slice_eq(word, slice_from_cstr("R")) || slice_eq(word, slice_from_cstr("LR"))
-        || slice_eq(word, slice_from_cstr("uR")) || slice_eq(word, slice_from_cstr("UR"))
-        || slice_eq(word, slice_from_cstr("u8R"));
+/**
+ * test whether word is a c++ raw string literal prefix.
+ *
+ * @param word identifier byte slice immediately before a quote
+ * @return true for R, LR, uR, UR, or u8R
+ */
+[[nodiscard]] static bool is_raw_prefix(ByteSlice word) {
+    return slice_eq(word, SLICE_LIT("R")) || slice_eq(word, SLICE_LIT("LR"))
+           || slice_eq(word, SLICE_LIT("uR")) || slice_eq(word, SLICE_LIT("UR"))
+           || slice_eq(word, SLICE_LIT("u8R"));
 }
 
-static bool is_header_directive(ByteSlice name) {
-    return slice_eq(name, slice_from_cstr("include"))
-        || slice_eq(name, slice_from_cstr("include_next"))
-        || slice_eq(name, slice_from_cstr("import")) || slice_eq(name, slice_from_cstr("embed"));
+/**
+ * test whether a preprocessor directive name takes an angle-bracketed header path.
+ *
+ * @param name directive identifier slice without leading '#'
+ * @return true for include, include_next, import, or embed
+ */
+[[nodiscard]] static bool is_header_directive(ByteSlice name) {
+    return slice_eq(name, SLICE_LIT("include")) || slice_eq(name, SLICE_LIT("include_next"))
+           || slice_eq(name, SLICE_LIT("import")) || slice_eq(name, SLICE_LIT("embed"));
 }
 
 typedef struct {
-    uint32_t end;
+    u32 end;
     bool closed;
 } QuotedScan;
 
-static QuotedScan scan_quoted(ByteSlice line, uint32_t from, uint8_t quote) {
-    uint32_t n = u32_from_u64(line.len);
-    uint32_t i = from;
-    while (i < n) {
-        uint8_t c = line.ptr[i];
-        if (c == '\\') {
-            i = min_u32(i + 2U, n);
+/**
+ * scan a quoted string or character literal body respecting backslash escapes.
+ *
+ * @param line line byte slice
+ * @param from inclusive offset inside the literal body
+ * @param quote delimiter quote byte
+ * @return scan result holding exclusive end offset and closure flag
+ */
+[[nodiscard]] static QuotedScan scan_quoted(ByteSlice line, u32 from, u8 quote) {
+    u32 count = narrow_u32(line.len);
+    u32 cursor = from;
+    while (cursor < count) {
+        u8 byte = line.ptr[cursor];
+        if (byte == '\\') {
+            cursor = min_u32(cursor + 2U, count);
             continue;
         }
-        if (c == quote) {
-            return (QuotedScan){ .end = i + 1U, .closed = true };
+        if (byte == quote) {
+            return (QuotedScan){ .end = cursor + 1U, .closed = true };
         }
-        i += 1U;
+        cursor += 1U;
     }
-    return (QuotedScan){ .end = n, .closed = false };
+    return (QuotedScan){ .end = count, .closed = false };
 }
 
-static uint32_t lex_quoted(
-    CState* st,
-    ByteSlice line,
-    uint32_t start,
-    uint32_t body,
-    uint8_t quote,
-    LexOut* out
-) {
-    QuotedScan scan = scan_quoted(line, body, quote);
-    lex_out_push(out, start, scan.end, TOKEN_STRING);
-    st->mode = scan.closed ? C_MODE_CODE : C_MODE_STRING;
-    st->quote = quote;
+/**
+ * emit a quoted string or character span and update scanner mode when unclosed.
+ *
+ * @param scanner mutable c scanner state
+ * @param start inclusive span start offset including any prefix
+ * @param body inclusive offset where quoted body scanning begins
+ * @param quote delimiter quote byte
+ * @return exclusive end offset of the emitted span
+ */
+[[nodiscard]] static u32 lex_quoted(CScanner* scanner, u32 start, u32 body, u8 quote) {
+    QuotedScan scan = scan_quoted(scanner->line, body, quote);
+    lex_out_push(scanner->out, start, scan.end, TOKEN_STRING);
+    scanner->state.mode = scan.closed ? C_MODE_CODE : C_MODE_STRING;
+    scanner->state.quote = quote;
     return scan.end;
 }
 
-static uint32_t lex_block(
-    CState* st,
-    ByteSlice line,
-    uint32_t start,
-    uint32_t from,
-    LexOut* out
-) {
-    uint32_t n = u32_from_u64(line.len);
-    for (uint32_t j = from; j + 1U < n; j += 1U) {
-        if (line.ptr[j] == '*' && line.ptr[j + 1U] == '/') {
-            lex_out_push(out, start, j + 2U, TOKEN_COMMENT);
-            st->mode = C_MODE_CODE;
-            return j + 2U;
+/**
+ * scan a block comment body from from and emit its span starting at start.
+ *
+ * @param scanner mutable c scanner state
+ * @param start inclusive span start offset
+ * @param from inclusive search start offset inside the comment body
+ * @return offset immediately after the closing delimiter, or line end when unclosed
+ */
+[[nodiscard]] static u32 lex_block(CScanner* scanner, u32 start, u32 from) {
+    u32 count = scanner->count;
+    for (u32 cursor = from; cursor + 1U < count; cursor += 1U) {
+        if (scanner->line.ptr[cursor] == '*' && scanner->line.ptr[cursor + 1U] == '/') {
+            lex_out_push(scanner->out, start, cursor + 2U, TOKEN_COMMENT);
+            scanner->state.mode = C_MODE_CODE;
+            return cursor + 2U;
         }
     }
-    lex_out_push(out, start, n, TOKEN_COMMENT);
-    st->mode = C_MODE_BLOCK;
-    return n;
+    lex_out_push(scanner->out, start, count, TOKEN_COMMENT);
+    scanner->state.mode = C_MODE_BLOCK;
+    return count;
 }
 
-static bool find_raw_end(
+/**
+ * locate the closing delimiter sequence ")delim\"" of a c++ raw string literal.
+ *
+ * @param line line byte slice
+ * @param from inclusive offset inside the raw string body
+ * @param delim delimiter bytes saved on opening
+ * @param delim_len byte count of delim
+ * @param out_end non-null output receiving the exclusive end offset on match
+ * @return true when the closing sequence was found on line
+ */
+[[nodiscard]] static bool find_raw_end(
     ByteSlice line,
-    uint32_t from,
-    const uint8_t* delim,
-    uint8_t delim_len,
-    uint32_t* out_end
+    u32 from,
+    const u8* delim,
+    u8 delim_len,
+    u32* out_end
 ) {
-    uint32_t n = u32_from_u64(line.len);
-    for (uint32_t j = from; (uint64_t)j + delim_len + 2U <= n; j += 1U) {
-        if (line.ptr[j] != ')' || line.ptr[j + 1U + delim_len] != '"') {
+    u32 count = narrow_u32(line.len);
+    for (u32 cursor = from; static_cast(u64, cursor) + delim_len + 2U <= count; cursor += 1U) {
+        if (line.ptr[cursor] != ')' || line.ptr[cursor + 1U + delim_len] != '"') {
             continue;
         }
-        ByteSlice have = slice_sub(line, (uint64_t)j + 1U, (uint64_t)j + 1U + delim_len);
+        ByteSlice have = slice_sub(
+            line, static_cast(u64, cursor) + 1U, static_cast(u64, cursor) + 1U + delim_len
+        );
         if (slice_eq(have, slice_from_parts(delim, delim_len))) {
-            *out_end = j + delim_len + 2U;
+            *out_end = cursor + delim_len + 2U;
             return true;
         }
     }
     return false;
 }
 
-static uint32_t lex_raw_rest(CState* st, ByteSlice line, uint32_t start, LexOut* out) {
-    uint32_t n = u32_from_u64(line.len);
-    uint32_t end = 0;
-    if (find_raw_end(line, start, st->delim, st->delim_len, &end)) {
-        lex_out_push(out, start, end, TOKEN_STRING);
-        st->mode = C_MODE_CODE;
+/**
+ * continue lexing an open c++ raw string literal from start.
+ *
+ * @param scanner mutable c scanner state
+ * @param start inclusive starting byte offset on the current line
+ * @return exclusive end offset of the emitted string span
+ */
+[[nodiscard]] static u32 lex_raw_rest(CScanner* scanner, u32 start) {
+    u32 end = 0;
+    if (find_raw_end(scanner->line, start, scanner->state.delim, scanner->state.delim_len, &end)) {
+        lex_out_push(scanner->out, start, end, TOKEN_STRING);
+        scanner->state.mode = C_MODE_CODE;
         return end;
     }
-    lex_out_push(out, start, n, TOKEN_STRING);
-    return n;
+    lex_out_push(scanner->out, start, scanner->count, TOKEN_STRING);
+    return scanner->count;
 }
 
-static bool is_delim_char(uint8_t c) {
-    return c > ' ' && c < 0x7FU && c != '(' && c != ')' && c != '\\' && c != '"';
+/**
+ * test whether byte is allowed in a c++ raw string delimiter.
+ *
+ * @param byte byte value to classify
+ * @return true for printable non-space ASCII excluding parentheses, backslash, and quote
+ */
+[[nodiscard]] static bool is_delim_char(u8 byte) {
+    return byte > ' ' && byte < 0x7FU && byte != '(' && byte != ')' && byte != '\\' && byte != '"';
 }
 
-static bool lex_raw_open(
-    CState* st,
-    ByteSlice line,
-    uint32_t start,
-    uint32_t quote_at,
-    LexOut* out,
-    uint32_t* out_next
-) {
-    uint32_t n = u32_from_u64(line.len);
-    uint32_t open = quote_at + 1U;
-    while (open < n && line.ptr[open] != '(') {
+/**
+ * attempt to parse and emit a c++ raw string literal opening at quote_at.
+ *
+ * @param scanner mutable c scanner state
+ * @param start inclusive start offset including the raw prefix
+ * @param quote_at offset of the opening double quote
+ * @param out_next non-null output receiving the next scan offset on success
+ * @return true when a valid raw string opening delimiter was found
+ */
+[[nodiscard]] static bool lex_raw_open(CScanner* scanner, u32 start, u32 quote_at, u32* out_next) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 open = quote_at + 1U;
+    while (open < count && line.ptr[open] != '(') {
         if (open - (quote_at + 1U) >= RAW_DELIM_MAX || !is_delim_char(line.ptr[open])) {
             return false;
         }
         open += 1U;
     }
-    if (open >= n) {
+    if (open >= count) {
         return false;
     }
-    st->delim_len = u8_from_u32(open - (quote_at + 1U));
-    for (uint8_t i = 0; i < st->delim_len; i += 1U) {
-        st->delim[i] = line.ptr[quote_at + 1U + i];
+    scanner->state.delim_len = narrow_u8(open - (quote_at + 1U));
+    for (u8 index = 0; index < scanner->state.delim_len; index += 1U) {
+        scanner->state.delim[index] = line.ptr[quote_at + 1U + index];
     }
-    uint32_t end = 0;
-    if (find_raw_end(line, open + 1U, st->delim, st->delim_len, &end)) {
-        lex_out_push(out, start, end, TOKEN_STRING);
+    u32 end = 0;
+    if (find_raw_end(line, open + 1U, scanner->state.delim, scanner->state.delim_len, &end)) {
+        lex_out_push(scanner->out, start, end, TOKEN_STRING);
         *out_next = end;
         return true;
     }
-    lex_out_push(out, start, n, TOKEN_STRING);
-    st->mode = C_MODE_RAW;
-    *out_next = n;
+    lex_out_push(scanner->out, start, count, TOKEN_STRING);
+    scanner->state.mode = C_MODE_RAW;
+    *out_next = count;
     return true;
 }
 
-static uint32_t lex_ident(CState* st, ByteSlice line, uint32_t start, LexOut* out) {
-    uint32_t n = u32_from_u64(line.len);
-    uint32_t end = start;
-    while (end < n && is_ident_char(line.ptr[end])) {
+/**
+ * lex an identifier or prefixed string/character literal starting at start.
+ *
+ * @param scanner mutable c scanner state
+ * @param start inclusive starting offset of the identifier
+ * @return exclusive end offset of the emitted token
+ */
+[[nodiscard]] static u32 lex_ident(CScanner* scanner, u32 start) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 end = start;
+    while (end < count && is_ident_char(line.ptr[end])) {
         end += 1U;
     }
     ByteSlice word = slice_sub(line, start, end);
-    if (end < n && (line.ptr[end] == '"' || line.ptr[end] == '\'')) {
-        uint32_t next = 0;
+    if (end < count && (line.ptr[end] == '"' || line.ptr[end] == '\'')) {
+        u32 next = 0;
         if (line.ptr[end] == '"' && is_raw_prefix(word)
-            && lex_raw_open(st, line, start, end, out, &next)) {
+            && lex_raw_open(scanner, start, end, &next)) {
             return next;
         }
         if (is_encoding_prefix(word) || is_raw_prefix(word)) {
-            return lex_quoted(st, line, start, end + 1U, line.ptr[end], out);
+            return lex_quoted(scanner, start, end + 1U, line.ptr[end]);
         }
     }
-    uint32_t after = skip_blanks(line, end);
-    bool called = after < n && line.ptr[after] == '(';
+    u32 after = skip_horizontal_blanks(line, end);
+    bool called = after < count && line.ptr[after] == '(';
     TokenKind kind = classify_word(word, called);
     if (kind != TOKEN_PLAIN) {
-        lex_out_push(out, start, end, kind);
+        lex_out_push(scanner->out, start, end, kind);
     }
     return end;
 }
 
-static uint32_t scan_number(ByteSlice line, uint32_t start) {
-    uint32_t n = u32_from_u64(line.len);
-    uint32_t j = start;
-    while (j < n) {
-        uint8_t c = line.ptr[j];
-        bool exponent = c == 'e' || c == 'E' || c == 'p' || c == 'P';
-        bool plain_digit = is_ident_char(c) && c < 0x80U;
-        if (exponent && j + 1U < n && (line.ptr[j + 1U] == '+' || line.ptr[j + 1U] == '-')) {
-            j += 2U;
-        } else if (plain_digit || c == '.') {
-            j += 1U;
-        } else if (c == '\'' && j + 1U < n && is_ident_char(line.ptr[j + 1U])
-                   && line.ptr[j + 1U] < 0x80U) {
-            j += 2U;
+/**
+ * scan a c or c++ numeric literal including exponents and digit separators.
+ *
+ * @param line line byte slice
+ * @param start inclusive starting offset of the numeric literal
+ * @return exclusive end offset of the literal
+ */
+[[nodiscard]] static u32 scan_number(ByteSlice line, u32 start) {
+    u32 count = narrow_u32(line.len);
+    u32 cursor = start;
+    while (cursor < count) {
+        u8 byte = line.ptr[cursor];
+        bool exponent = byte == 'e' || byte == 'E' || byte == 'p' || byte == 'P';
+        bool plain_digit = is_ident_char(byte) && byte < 0x80U;
+        if (exponent && cursor + 1U < count
+            && (line.ptr[cursor + 1U] == '+' || line.ptr[cursor + 1U] == '-')) {
+            cursor += 2U;
+        } else if (plain_digit || byte == '.') {
+            cursor += 1U;
+        } else if (byte == '\'' && cursor + 1U < count && is_ident_char(line.ptr[cursor + 1U])
+                   && line.ptr[cursor + 1U] < 0x80U) {
+            cursor += 2U;
         } else {
             break;
         }
     }
-    return j;
+    return cursor;
 }
 
-static uint32_t lex_directive(CState* st, ByteSlice line, uint32_t start, LexOut* out) {
-    uint32_t n = u32_from_u64(line.len);
-    st->directive = true;
-    uint32_t name_start = skip_blanks(line, start + 1U);
-    uint32_t name_end = name_start;
-    while (name_end < n && is_ident_char(line.ptr[name_end])) {
+/**
+ * lex a preprocessor directive starting at start and style angle-bracketed header names.
+ *
+ * @param scanner mutable c scanner state
+ * @param start offset of the leading '#'
+ * @return next byte offset after the directive name or header path
+ */
+[[nodiscard]] static u32 lex_directive(CScanner* scanner, u32 start) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    scanner->state.directive = true;
+    u32 name_start = skip_horizontal_blanks(line, start + 1U);
+    u32 name_end = name_start;
+    while (name_end < count && is_ident_char(line.ptr[name_end])) {
         name_end += 1U;
     }
     if (name_end == name_start) {
-        lex_out_push(out, start, start + 1U, TOKEN_KEYWORD);
+        lex_out_push(scanner->out, start, start + 1U, TOKEN_KEYWORD);
         return start + 1U;
     }
-    lex_out_push(out, start, name_end, TOKEN_KEYWORD);
+    lex_out_push(scanner->out, start, name_end, TOKEN_KEYWORD);
     if (!is_header_directive(slice_sub(line, name_start, name_end))) {
         return name_end;
     }
-    uint32_t open = skip_blanks(line, name_end);
-    if (open >= n || line.ptr[open] != '<') {
+    u32 open = skip_horizontal_blanks(line, name_end);
+    if (open >= count || line.ptr[open] != '<') {
         return name_end;
     }
-    for (uint32_t j = open + 1U; j < n; j += 1U) {
-        if (line.ptr[j] == '>') {
-            lex_out_push(out, open, j + 1U, TOKEN_STRING);
-            return j + 1U;
+    for (u32 cursor = open + 1U; cursor < count; cursor += 1U) {
+        if (line.ptr[cursor] == '>') {
+            lex_out_push(scanner->out, open, cursor + 1U, TOKEN_STRING);
+            return cursor + 1U;
         }
     }
     return name_end;
 }
 
-static uint32_t lex_code_token(
-    CState* st,
-    ByteSlice line,
-    uint32_t i,
-    LexOut* out,
-    bool* at_start
-) {
-    uint32_t n = u32_from_u64(line.len);
-    uint8_t c = line.ptr[i];
-    if (is_blank(c)) {
-        return i + 1U;
+/**
+ * lex one c or c++ token in normal code mode at offset.
+ *
+ * @param scanner mutable c scanner state
+ * @param offset current byte offset strictly less than scanner->count
+ * @return advanced byte offset strictly greater than offset
+ */
+[[nodiscard]] static u32 lex_code_token(CScanner* scanner, u32 offset) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u8 byte = line.ptr[offset];
+    if (lex_is_blank(byte)) {
+        return offset + 1U;
     }
-    if (c == '/' && i + 1U < n && line.ptr[i + 1U] == '/') {
-        lex_out_push(out, i, n, TOKEN_COMMENT);
-        st->mode = C_MODE_LINE_COMMENT;
-        return n;
+    if (byte == '/' && offset + 1U < count && line.ptr[offset + 1U] == '/') {
+        lex_out_push(scanner->out, offset, count, TOKEN_COMMENT);
+        scanner->state.mode = C_MODE_LINE_COMMENT;
+        return count;
     }
-    if (c == '/' && i + 1U < n && line.ptr[i + 1U] == '*') {
-        return lex_block(st, line, i, i + 2U, out);
+    if (byte == '/' && offset + 1U < count && line.ptr[offset + 1U] == '*') {
+        return lex_block(scanner, offset, offset + 2U);
     }
-    bool first = *at_start;
-    *at_start = false;
-    if (c == '#' && first) {
-        return lex_directive(st, line, i, out);
+    bool first = scanner->at_start;
+    scanner->at_start = false;
+    if (byte == '#' && first) {
+        return lex_directive(scanner, offset);
     }
-    if (is_ident_start(c)) {
-        return lex_ident(st, line, i, out);
+    if (is_ident_start(byte)) {
+        return lex_ident(scanner, offset);
     }
-    if (is_digit(c) || (c == '.' && i + 1U < n && is_digit(line.ptr[i + 1U]))) {
-        uint32_t end = scan_number(line, i);
-        lex_out_push(out, i, end, TOKEN_NUMBER);
+    if (lex_is_digit(byte)
+        || (byte == '.' && offset + 1U < count && lex_is_digit(line.ptr[offset + 1U]))) {
+        u32 end = scan_number(line, offset);
+        lex_out_push(scanner->out, offset, end, TOKEN_NUMBER);
         return end;
     }
-    if (c == '"' || c == '\'') {
-        return lex_quoted(st, line, i, i + 1U, c, out);
+    if (byte == '"' || byte == '\'') {
+        return lex_quoted(scanner, offset, offset + 1U, byte);
     }
-    if (is_operator(c)) {
-        lex_out_push(out, i, i + 1U, TOKEN_OPERATOR);
+    if (is_operator(byte)) {
+        lex_out_push(scanner->out, offset, offset + 1U, TOKEN_OPERATOR);
     }
-    return i + 1U;
+    return offset + 1U;
 }
 
-static void finish_state(CState* st, ByteSlice line) {
+/**
+ * finalize end-of-line continuation state for strings, directives, and line comments.
+ *
+ * @param state mutable c lexer state
+ * @param line line byte slice inspected for a trailing continuation backslash
+ */
+static void finish_state(CState* state, ByteSlice line) {
     bool continued = ends_with_backslash(line);
-    switch (st->mode) {
+    switch (state->mode) {
     case C_MODE_CODE:
-        st->directive = st->directive && continued;
+        state->directive = state->directive && continued;
         break;
     case C_MODE_BLOCK:
     case C_MODE_RAW:
@@ -628,45 +790,60 @@ static void finish_state(CState* st, ByteSlice line) {
     case C_MODE_STRING:
     case C_MODE_LINE_COMMENT:
         if (!continued) {
-            st->mode = C_MODE_CODE;
-            st->directive = false;
+            state->mode = C_MODE_CODE;
+            state->directive = false;
         }
         break;
     }
 }
 
+/**
+ * lex one line of c or c++ source using state records {mode, directive, payload...}.
+ *
+ * @param table non-null state table for decoding incoming and interning outgoing states
+ * @param incoming state handle at the start of the line
+ * @param line byte slice without terminating LF
+ * @param out non-null output receiving token spans and the outgoing line state
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM when interning fails
+ */
 [[nodiscard]] ExecStatus lex_c_line(
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 ) {
     assert(table != nullptr);
     assert(out != nullptr);
-    CState st = decode_state(table, in);
-    uint32_t n = u32_from_u64(line.len);
-    uint32_t i = 0;
-    bool at_start = !st.directive && st.mode != C_MODE_STRING && st.mode != C_MODE_RAW;
-    while (i < n) {
-        switch (st.mode) {
+    CState initial = decode_state(table, incoming);
+    CScanner scanner = {
+        .line = line,
+        .count = narrow_u32(line.len),
+        .out = out,
+        .state = initial,
+        .at_start =
+            !initial.directive && initial.mode != C_MODE_STRING && initial.mode != C_MODE_RAW,
+    };
+    u32 offset = 0;
+    while (offset < scanner.count) {
+        switch (scanner.state.mode) {
         case C_MODE_CODE:
-            i = lex_code_token(&st, line, i, out, &at_start);
+            offset = lex_code_token(&scanner, offset);
             break;
         case C_MODE_BLOCK:
-            i = lex_block(&st, line, i, i, out);
+            offset = lex_block(&scanner, offset, offset);
             break;
         case C_MODE_STRING:
-            i = lex_quoted(&st, line, i, i, st.quote, out);
+            offset = lex_quoted(&scanner, offset, offset, scanner.state.quote);
             break;
         case C_MODE_RAW:
-            i = lex_raw_rest(&st, line, i, out);
+            offset = lex_raw_rest(&scanner, offset);
             break;
         case C_MODE_LINE_COMMENT:
-            lex_out_push(out, i, n, TOKEN_COMMENT);
-            i = n;
+            lex_out_push(scanner.out, offset, scanner.count, TOKEN_COMMENT);
+            offset = scanner.count;
             break;
         }
     }
-    finish_state(&st, line);
-    return intern_state(table, &st, &out->state);
+    finish_state(&scanner.state, line);
+    return intern_state(table, &scanner.state, &out->state);
 }

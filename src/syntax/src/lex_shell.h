@@ -7,24 +7,37 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "syntax/lex.h"
 #include "state_table.h"
+#include "syntax/lex.h"
 
-/*
- * State records are {mode, flags, payload...}: a single-quoted string, a double-quoted string
- * (both continuing over lines), or a heredoc body (flags: strip leading tabs, raw body;
- * payload: the unquoted terminator, 1 to 32 bytes). Only one heredoc is tracked per line: the
- * first <<WORD opened on a line owns the following lines, later ones on the same line are
- * styled but do not open a body. A terminator longer than 32 bytes is not tracked either.
+/**
+ * lex one line of shell script tracking quoted strings and single active heredoc bodies.
+ *
+ * @param table non-null state table for decoding incoming and interning outgoing states
+ * @param incoming state handle at the start of the line
+ * @param line byte slice without terminating LF
+ * @param out non-null output receiving token spans and the outgoing line state
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM when interning fails
  */
 [[nodiscard]] ExecStatus lex_shell_line(
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 );
 
-/* Interpreter name (after any env wrapper) of a "#!" line, or an empty slice. */
-ByteSlice lex_shell_interpreter(ByteSlice first_line);
+/**
+ * extract the interpreter basename after any env wrapper from a shebang first line.
+ *
+ * @param first_line first line of file content without terminating LF
+ * @return interpreter basename slice, or an empty slice when absent
+ */
+[[nodiscard]] ByteSlice lex_shell_interpreter(ByteSlice first_line);
 
-bool lex_shell_is_interpreter(ByteSlice name);
+/**
+ * test whether name matches a known POSIX or common shell interpreter.
+ *
+ * @param name candidate interpreter basename slice
+ * @return true when name belongs to the shell interpreter table
+ */
+[[nodiscard]] bool lex_shell_is_interpreter(ByteSlice name);

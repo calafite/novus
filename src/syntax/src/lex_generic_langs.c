@@ -7,8 +7,6 @@
 
 #include "syntax/lex.h"
 
-#include <stdint.h>
-
 /* shared line comment openers. */
 static const char* const HASH_COMMENT[] = { "#", nullptr };
 static const char* const SLASH_COMMENT[] = { "//", nullptr };
@@ -349,8 +347,13 @@ static const LangSpec SPEC_SQL = {
     .numbers = true,
 };
 
-/* returns the table of a generic kind, or nullptr when kind has a dedicated lexer or none. */
-const LangSpec* lex_generic_spec(LexerKind kind) {
+/**
+ * return the language specification table for a generic lexer kind.
+ *
+ * @param kind lexer language selector
+ * @return pointer to the static specification, or nullptr when kind has a dedicated lexer or none
+ */
+[[nodiscard]] const LangSpec* lex_generic_spec(LexerKind kind) {
     switch (kind) {
     case LEXER_PYTHON:
         return &SPEC_PYTHON;

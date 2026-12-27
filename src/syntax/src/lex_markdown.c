@@ -8,525 +8,678 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "syntax/lex.h"
-#include "lex_c.h"
-#include "lex_diff.h"
-#include "lex_generic.h"
-#include "lex_json.h"
-#include "lex_shell.h"
-#include "lex_toml.h"
 #include "lex_util.h"
+#include "lexer_strategy.h"
 #include "state_table.h"
+#include "syntax/lex.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint32_t MD_HEADER_LEN = 5;
-constexpr uint32_t MD_INNER_MAX = STATE_RECORD_MAX - MD_HEADER_LEN;
-constexpr uint32_t MD_FENCE_MIN = 3;
-constexpr uint32_t MD_LANG_MAX = 16;
-constexpr uint32_t MD_HEADING_MAX = 6;
-constexpr uint32_t MD_SCAN_MAX = 2048;
+constexpr u32 MD_HEADER_LEN = 5;
+constexpr u32 MD_INNER_MAX = STATE_RECORD_MAX - MD_HEADER_LEN;
+constexpr u32 MD_FENCE_MIN = 3;
+constexpr u32 MD_LANG_MAX = 16;
+constexpr u32 MD_HEADING_MAX = 6;
+constexpr u32 MD_SCAN_MAX = 2048;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     MD_MODE_TEXT = 0,
     MD_MODE_FENCE,
     MD_MODE_COMMENT,
 } MdMode;
 
-constexpr uint8_t MD_MODE_LAST = MD_MODE_COMMENT;
+constexpr u8 MD_MODE_LAST = MD_MODE_COMMENT;
 
 typedef struct {
     MdMode mode;
-    uint8_t fence_char;
-    uint8_t fence_len;
-    LexerKind lang;
-    uint8_t inner_len;
-    uint8_t inner[MD_INNER_MAX];
+    u8 fence_char;
+    u8 fence_len;
+    LexerKind language;
+    u8 inner_len;
+    u8 inner[MD_INNER_MAX];
 } MdState;
 
 typedef struct {
     StateTable* table;
     ByteSlice line;
-    uint32_t n;
+    u32 count;
     LexOut* out;
-    MdState st;
-} MdCtx;
+    MdState state;
+} MdScanner;
 
-static MdState decode_state(const StateTable* table, LineState in) {
-    MdState st = { .mode = MD_MODE_TEXT, .lang = LEXER_PLAIN };
-    ByteSlice rec = state_table_get(table, in);
-    if (rec.len < MD_HEADER_LEN || rec.ptr[0] > MD_MODE_LAST) {
-        return st;
+/**
+ * decode the incoming markdown state record into a structured MdState.
+ *
+ * @param table non-null state table owning the record
+ * @param incoming line state handle to decode
+ * @return decoded markdown state, defaulting to plain text on invalid records
+ */
+[[nodiscard]] static MdState decode_state(const StateTable* table, LineState incoming) {
+    MdState state = { .mode = MD_MODE_TEXT, .language = LEXER_PLAIN };
+    ByteSlice record = state_table_get(table, incoming);
+    if (record.len < MD_HEADER_LEN || record.ptr[0] > MD_MODE_LAST) {
+        return state;
     }
-    if (rec.ptr[0] == MD_MODE_COMMENT) {
-        st.mode = MD_MODE_COMMENT;
-        return st;
+    if (record.ptr[0] == MD_MODE_COMMENT) {
+        state.mode = MD_MODE_COMMENT;
+        return state;
     }
-    bool valid = (rec.ptr[2] == '`' || rec.ptr[2] == '~') && rec.ptr[3] >= MD_FENCE_MIN
-                 && rec.ptr[4] <= LEXER_KIND_LAST && rec.ptr[4] != LEXER_MARKDOWN;
+    bool valid = (record.ptr[2] == '`' || record.ptr[2] == '~') && record.ptr[3] >= MD_FENCE_MIN
+                 && record.ptr[4] <= LEXER_KIND_LAST && record.ptr[4] != LEXER_MARKDOWN;
     if (!valid) {
-        return st;
+        return state;
     }
-    st.mode = MD_MODE_FENCE;
-    st.fence_char = rec.ptr[2];
-    st.fence_len = rec.ptr[3];
-    st.lang = (LexerKind)rec.ptr[4];
-    st.inner_len = u8_from_u64(rec.len - MD_HEADER_LEN);
-    core_memcpy(st.inner, rec.ptr + MD_HEADER_LEN, st.inner_len);
-    return st;
+    state.mode = MD_MODE_FENCE;
+    state.fence_char = record.ptr[2];
+    state.fence_len = record.ptr[3];
+    state.language = static_cast(LexerKind, record.ptr[4]);
+    state.inner_len = narrow_u8(record.len - MD_HEADER_LEN);
+    core_memcpy(state.inner, record.ptr + MD_HEADER_LEN, state.inner_len);
+    return state;
 }
 
-static ExecStatus intern_state(StateTable* table, const MdState* st, LineState* out) {
+/**
+ * intern the outgoing markdown line state into table.
+ *
+ * @param table non-null state table
+ * @param state markdown state to encode
+ * @param out non-null output receiving the interned line state handle
+ * @return execution status from state interning
+ */
+[[nodiscard]] static ExecStatus intern_state(
+    StateTable* table,
+    const MdState* state,
+    LineState* out
+) {
     *out = LINE_STATE_DEFAULT;
-    if (st->mode == MD_MODE_TEXT) {
+    if (state->mode == MD_MODE_TEXT) {
         return STATUS_OK;
     }
-    uint8_t rec[STATE_RECORD_MAX] = { 0 };
-    uint64_t len = MD_HEADER_LEN;
-    rec[0] = st->mode;
-    if (st->mode == MD_MODE_FENCE) {
-        rec[2] = st->fence_char;
-        rec[3] = st->fence_len;
-        rec[4] = st->lang;
-        core_memcpy(rec + len, st->inner, st->inner_len);
-        len += st->inner_len;
+    u8 record[STATE_RECORD_MAX] = { 0 };
+    u64 length = MD_HEADER_LEN;
+    record[0] = state->mode;
+    if (state->mode == MD_MODE_FENCE) {
+        record[2] = state->fence_char;
+        record[3] = state->fence_len;
+        record[4] = state->language;
+        core_memcpy(record + length, state->inner, state->inner_len);
+        length += state->inner_len;
     }
-    return lex_intern_record(table, rec, len, out);
+    return lex_intern_record(table, record, length, out);
 }
 
-static ExecStatus lex_embedded(
+/**
+ * dispatch one fenced code block line through the lexer strategy table.
+ *
+ * @param kind embedded language selector
+ * @param table non-null state table
+ * @param incoming embedded lexer state at the start of the line
+ * @param line line byte slice without terminating LF
+ * @param out non-null output receiving spans and outgoing embedded state
+ * @return execution status from the embedded lexer strategy
+ */
+[[nodiscard]] static ExecStatus lex_embedded(
     LexerKind kind,
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 ) {
     out->state = LINE_STATE_DEFAULT;
-    switch (kind) {
-    case LEXER_PLAIN:
-    case LEXER_MARKDOWN:
+    if (kind == LEXER_PLAIN || kind == LEXER_MARKDOWN) {
         return STATUS_OK;
-    case LEXER_C:
-        return lex_c_line(table, in, line, out);
-    case LEXER_SHELL:
-        return lex_shell_line(table, in, line, out);
-    case LEXER_DIFF:
-        return lex_diff_line(table, in, line, out);
-    case LEXER_JSON:
-        return lex_json_line(table, in, line, out);
-    case LEXER_TOML:
-        return lex_toml_line(table, in, line, out);
-    case LEXER_PYTHON:
-    case LEXER_RUST:
-    case LEXER_GO:
-    case LEXER_JAVASCRIPT:
-    case LEXER_TYPESCRIPT:
-    case LEXER_YAML:
-    case LEXER_LUA:
-    case LEXER_MAKEFILE:
-    case LEXER_SQL:
-        return lex_generic_line(kind, table, in, line, out);
     }
-    return STATUS_OK;
+    const LexerStrategy* strategy = lexer_strategy_for(kind);
+    if (strategy == nullptr || strategy->lex_line == nullptr) {
+        return STATUS_OK;
+    }
+    return strategy->lex_line((LexerLineSpec){
+        .kind = kind,
+        .table = table,
+        .incoming = incoming,
+        .line = line,
+        .out = out,
+    });
 }
 
-static uint32_t run_length(ByteSlice line, uint32_t n, uint32_t from, uint8_t c) {
-    uint32_t j = from;
-    while (j < n && line.ptr[j] == c) {
-        j += 1U;
+/**
+ * count consecutive occurrences of target byte starting at from.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param from inclusive starting byte offset
+ * @param target byte value to match
+ * @return length of the contiguous run
+ */
+[[nodiscard]] static u32 run_length(ByteSlice line, u32 count, u32 from, u8 target) {
+    u32 cursor = from;
+    while (cursor < count && line.ptr[cursor] == target) {
+        cursor += 1U;
     }
-    return j - from;
+    return cursor - from;
 }
 
-static bool only_blanks_from(ByteSlice line, uint32_t n, uint32_t from) {
-    return lex_skip_blanks(line, from, n) >= n;
+/**
+ * test whether only blank bytes remain in line from the given offset to count.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param from inclusive starting byte offset
+ * @return true when no non-blank bytes remain
+ */
+[[nodiscard]] static bool only_blanks_from(ByteSlice line, u32 count, u32 from) {
+    return lex_skip_blanks(line, from, count) >= count;
 }
 
-static LexerKind lang_from_info(ByteSlice line, uint32_t from, uint32_t n) {
-    uint32_t i = lex_skip_blanks(line, from, n);
-    while (i < n && (line.ptr[i] == '{' || line.ptr[i] == '.')) {
-        i += 1U;
+/**
+ * resolve a fenced code block info string to its embedded lexer kind.
+ *
+ * @param line line byte slice
+ * @param from inclusive offset after the opening fence run
+ * @param count content length excluding trailing CR
+ * @return resolved lexer kind, or LEXER_PLAIN for unknown or nested markdown fences
+ */
+[[nodiscard]] static LexerKind language_from_info(ByteSlice line, u32 from, u32 count) {
+    u32 cursor = lex_skip_blanks(line, from, count);
+    while (cursor < count && (line.ptr[cursor] == '{' || line.ptr[cursor] == '.')) {
+        cursor += 1U;
     }
-    uint8_t name[MD_LANG_MAX];
-    uint32_t len = 0;
-    while (i < n && !lex_is_blank(line.ptr[i]) && line.ptr[i] != '}' && line.ptr[i] != ',') {
-        if (len == MD_LANG_MAX) {
+    u8 name[MD_LANG_MAX];
+    u32 length = 0;
+    while (cursor < count && !lex_is_blank(line.ptr[cursor]) && line.ptr[cursor] != '}'
+           && line.ptr[cursor] != ',') {
+        if (length == MD_LANG_MAX) {
             return LEXER_PLAIN;
         }
-        uint8_t c = line.ptr[i];
-        name[len] = (c >= 'A' && c <= 'Z') ? u8_from_u32((uint32_t)c + 32U) : c;
-        len += 1U;
-        i += 1U;
+        u8 byte = line.ptr[cursor];
+        name[length] =
+            (byte >= 'A' && byte <= 'Z') ? narrow_u8(static_cast(u32, byte) + 32U) : byte;
+        length += 1U;
+        cursor += 1U;
     }
     LexerKind kind = LEXER_PLAIN;
-    if (!lexer_from_name(slice_from_parts(name, len), &kind) || kind == LEXER_MARKDOWN) {
+    if (!lexer_from_name(slice_from_parts(name, length), &kind) || kind == LEXER_MARKDOWN) {
         return LEXER_PLAIN;
     }
     return kind;
 }
 
-static bool has_all_of(ByteSlice line, uint32_t n, uint32_t from, uint8_t c) {
-    uint32_t i = from;
-    while (i < n && line.ptr[i] == c) {
-        i += 1U;
+/**
+ * test whether line consists of one or more target bytes followed only by blanks.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param from inclusive starting byte offset
+ * @param target byte value required for the run
+ * @return true when the rest of the line matches
+ */
+[[nodiscard]] static bool has_all_of(ByteSlice line, u32 count, u32 from, u8 target) {
+    u32 cursor = from;
+    while (cursor < count && line.ptr[cursor] == target) {
+        cursor += 1U;
     }
-    return i > from && only_blanks_from(line, n, i);
+    return cursor > from && only_blanks_from(line, count, cursor);
 }
 
-static bool is_thematic_break(ByteSlice line, uint32_t n, uint32_t from) {
-    uint8_t c = line.ptr[from];
-    if (c != '-' && c != '*' && c != '_') {
+/**
+ * test whether the line from offset onward forms a markdown thematic break.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param from inclusive offset of the first non-blank byte
+ * @return true when three or more matching delimiter bytes appear with only blanks
+ */
+[[nodiscard]] static bool is_thematic_break(ByteSlice line, u32 count, u32 from) {
+    u8 marker = line.ptr[from];
+    if (marker != '-' && marker != '*' && marker != '_') {
         return false;
     }
-    uint32_t count = 0;
-    for (uint32_t i = from; i < n; i += 1U) {
-        if (line.ptr[i] == c) {
-            count += 1U;
-        } else if (!lex_is_blank(line.ptr[i])) {
+    u32 seen = 0;
+    for (u32 cursor = from; cursor < count; cursor += 1U) {
+        if (line.ptr[cursor] == marker) {
+            seen += 1U;
+        } else if (!lex_is_blank(line.ptr[cursor])) {
             return false;
         }
     }
-    return count >= 3U;
+    return seen >= 3U;
 }
 
-static ExecStatus lex_fence_line(MdCtx* cx) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint32_t p = lex_skip_blanks(line, 0, n);
-    uint32_t run = run_length(line, n, p, cx->st.fence_char);
-    if (run >= cx->st.fence_len && only_blanks_from(line, n, p + run)) {
-        lex_out_push(cx->out, p, p + run, TOKEN_OPERATOR);
-        cx->st.mode = MD_MODE_TEXT;
+/**
+ * lex one line inside an open fenced code block or close the fence when matched.
+ *
+ * @param scanner mutable markdown scanner state
+ * @return execution status from embedded lexing or state interning
+ */
+[[nodiscard]] static ExecStatus lex_fence_line(MdScanner* scanner) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 start = lex_skip_blanks(line, 0, count);
+    u32 run = run_length(line, count, start, scanner->state.fence_char);
+    if (run >= scanner->state.fence_len && only_blanks_from(line, count, start + run)) {
+        lex_out_push(scanner->out, start, start + run, TOKEN_OPERATOR);
+        scanner->state.mode = MD_MODE_TEXT;
         return STATUS_OK;
     }
-    if (cx->st.lang == LEXER_PLAIN) {
-        if (p < n) {
-            lex_out_push(cx->out, p, n, TOKEN_CODE);
+    if (scanner->state.language == LEXER_PLAIN) {
+        if (start < count) {
+            lex_out_push(scanner->out, start, count, TOKEN_CODE);
         }
         return STATUS_OK;
     }
     LineState inner = LINE_STATE_DEFAULT;
-    ExecStatus status = lex_intern_record(cx->table, cx->st.inner, cx->st.inner_len, &inner);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    status = lex_embedded(cx->st.lang, cx->table, inner, line, cx->out);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    ByteSlice next = state_table_get(cx->table, cx->out->state);
+    TRY(lex_intern_record(scanner->table, scanner->state.inner, scanner->state.inner_len, &inner));
+    TRY(lex_embedded(scanner->state.language, scanner->table, inner, line, scanner->out));
+    ByteSlice next = state_table_get(scanner->table, scanner->out->state);
     if (next.len > MD_INNER_MAX) {
-        cx->st.inner_len = 0;
+        scanner->state.inner_len = 0;
     } else {
-        cx->st.inner_len = u8_from_u64(next.len);
-        core_memcpy(cx->st.inner, next.ptr, next.len);
+        scanner->state.inner_len = narrow_u8(next.len);
+        core_memcpy(scanner->state.inner, next.ptr, next.len);
     }
     return STATUS_OK;
 }
 
-static bool open_fence(MdCtx* cx, uint32_t p) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint8_t c = line.ptr[p];
-    uint32_t run = run_length(line, n, p, c);
+/**
+ * attempt to open a fenced code block at offset.
+ *
+ * @param scanner mutable markdown scanner state
+ * @param offset offset of the first backtick or tilde
+ * @return true when a valid opening fence was consumed
+ */
+[[nodiscard]] static bool open_fence(MdScanner* scanner, u32 offset) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u8 fence = line.ptr[offset];
+    u32 run = run_length(line, count, offset, fence);
     if (run < MD_FENCE_MIN) {
         return false;
     }
-    uint32_t info = p + run;
-    if (c == '`') {
-        for (uint32_t i = info; i < n; i += 1U) {
-            if (line.ptr[i] == '`') {
+    u32 info = offset + run;
+    if (fence == '`') {
+        for (u32 cursor = info; cursor < count; cursor += 1U) {
+            if (line.ptr[cursor] == '`') {
                 return false;
             }
         }
     }
-    lex_out_push(cx->out, p, info, TOKEN_OPERATOR);
-    uint32_t info_start = lex_skip_blanks(line, info, n);
-    if (info_start < n) {
-        lex_out_push(cx->out, info_start, n, TOKEN_CONSTANT);
+    lex_out_push(scanner->out, offset, info, TOKEN_OPERATOR);
+    u32 info_start = lex_skip_blanks(line, info, count);
+    if (info_start < count) {
+        lex_out_push(scanner->out, info_start, count, TOKEN_CONSTANT);
     }
-    cx->st.mode = MD_MODE_FENCE;
-    cx->st.fence_char = c;
-    cx->st.fence_len = u8_from_u32(min_u32(run, UINT8_MAX));
-    cx->st.lang = lang_from_info(line, info, n);
-    cx->st.inner_len = 0;
+    scanner->state.mode = MD_MODE_FENCE;
+    scanner->state.fence_char = fence;
+    scanner->state.fence_len = narrow_u8(min_u32(run, UINT8_MAX));
+    scanner->state.language = language_from_info(line, info, count);
+    scanner->state.inner_len = 0;
     return true;
 }
 
-static uint32_t find_close(ByteSlice line, uint32_t n, uint32_t from, uint8_t open, uint8_t close) {
-    uint32_t depth = 1;
-    uint32_t j = from;
-    while (j < n) {
-        uint8_t c = line.ptr[j];
-        if (c == '\\') {
-            j += 2U;
+/**
+ * find the matching closing delimiter respecting backslash escapes and nesting.
+ *
+ * @param line line byte slice
+ * @param limit exclusive upper bound for the search
+ * @param from inclusive starting offset inside the delimited range
+ * @param open opening delimiter byte
+ * @param close closing delimiter byte
+ * @return offset of the matching close delimiter, or limit when not found
+ */
+[[nodiscard]] static u32 find_close(ByteSlice line, u32 limit, u32 from, u8 open, u8 close) {
+    u32 depth = 1;
+    u32 cursor = from;
+    while (cursor < limit) {
+        u8 byte = line.ptr[cursor];
+        if (byte == '\\') {
+            cursor += 2U;
             continue;
         }
-        if (c == open) {
+        if (byte == open) {
             depth += 1U;
-        } else if (c == close) {
+        } else if (byte == close) {
             depth -= 1U;
             if (depth == 0) {
-                return j;
+                return cursor;
             }
         }
-        j += 1U;
+        cursor += 1U;
     }
-    return n;
+    return limit;
 }
 
-static uint32_t lex_link(MdCtx* cx, uint32_t start, uint32_t open, bool at_line_start) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint32_t limit = min_u32(n, start + MD_SCAN_MAX);
-    uint32_t close = find_close(line, limit, open + 1U, '[', ']');
+/**
+ * lex an inline markdown link, image, reference link, or link definition.
+ *
+ * @param scanner mutable markdown scanner state
+ * @param start offset of the leading bracket or exclamation mark
+ * @param open offset of the opening square bracket
+ * @param at_line_start true when the construct starts the line content
+ * @return offset immediately after the link, or zero when not a link
+ */
+[[nodiscard]] static u32 lex_link(MdScanner* scanner, u32 start, u32 open, bool at_line_start) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 limit = min_u32(count, start + MD_SCAN_MAX);
+    u32 close = find_close(line, limit, open + 1U, '[', ']');
     if (close >= limit) {
         return 0;
     }
-    uint32_t after = close + 1U;
-    if (after < n && (line.ptr[after] == '(' || line.ptr[after] == '[')) {
-        uint8_t opener = line.ptr[after];
-        uint32_t reach = min_u32(n, after + MD_SCAN_MAX);
-        uint32_t end = find_close(line, reach, after + 1U, opener, opener == '(' ? ')' : ']');
+    u32 after = close + 1U;
+    if (after < count && (line.ptr[after] == '(' || line.ptr[after] == '[')) {
+        u8 opener = line.ptr[after];
+        u32 reach = min_u32(count, after + MD_SCAN_MAX);
+        u32 end = find_close(line, reach, after + 1U, opener, opener == '(' ? ')' : ']');
         if (end >= reach) {
             return 0;
         }
-        lex_out_push(cx->out, start, after, TOKEN_LINK);
-        lex_out_push(cx->out, after, end + 1U, TOKEN_STRING);
+        lex_out_push(scanner->out, start, after, TOKEN_LINK);
+        lex_out_push(scanner->out, after, end + 1U, TOKEN_STRING);
         return end + 1U;
     }
-    if (at_line_start && after < n && line.ptr[after] == ':') {
-        lex_out_push(cx->out, start, after, TOKEN_LINK);
-        uint32_t dest = lex_skip_blanks(line, after + 1U, n);
-        if (dest < n) {
-            lex_out_push(cx->out, dest, n, TOKEN_STRING);
+    if (at_line_start && after < count && line.ptr[after] == ':') {
+        lex_out_push(scanner->out, start, after, TOKEN_LINK);
+        u32 destination = lex_skip_blanks(line, after + 1U, count);
+        if (destination < count) {
+            lex_out_push(scanner->out, destination, count, TOKEN_STRING);
         }
-        return n;
+        return count;
     }
     return 0;
 }
 
-static uint32_t lex_autolink(MdCtx* cx, uint32_t i) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint32_t j = i + 1U;
+/**
+ * lex an angle-bracketed markdown autolink starting at offset.
+ *
+ * @param scanner mutable markdown scanner state
+ * @param offset offset of the opening '<'
+ * @return offset immediately after '>', or zero when not an autolink
+ */
+[[nodiscard]] static u32 lex_autolink(MdScanner* scanner, u32 offset) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 cursor = offset + 1U;
     bool has_scheme = false;
     bool has_at = false;
-    while (j < n && !lex_is_blank(line.ptr[j]) && line.ptr[j] != '<' && line.ptr[j] != '>') {
-        has_scheme = has_scheme || (line.ptr[j] == ':' && j > i + 1U);
-        has_at = has_at || line.ptr[j] == '@';
-        j += 1U;
+    while (cursor < count && !lex_is_blank(line.ptr[cursor]) && line.ptr[cursor] != '<'
+           && line.ptr[cursor] != '>') {
+        has_scheme = has_scheme || (line.ptr[cursor] == ':' && cursor > offset + 1U);
+        has_at = has_at || line.ptr[cursor] == '@';
+        cursor += 1U;
     }
-    if (j >= n || line.ptr[j] != '>' || j == i + 1U || (!has_scheme && !has_at)) {
+    if (cursor >= count || line.ptr[cursor] != '>' || cursor == offset + 1U
+        || (!has_scheme && !has_at)) {
         return 0;
     }
-    lex_out_push(cx->out, i, j + 1U, TOKEN_LINK);
-    return j + 1U;
+    lex_out_push(scanner->out, offset, cursor + 1U, TOKEN_LINK);
+    return cursor + 1U;
 }
 
-static uint32_t lex_code_span(MdCtx* cx, uint32_t i) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint32_t k = run_length(line, n, i, '`');
-    uint32_t limit = min_u32(n, i + MD_SCAN_MAX);
-    uint32_t j = i + k;
-    while (j < limit) {
-        if (line.ptr[j] != '`') {
-            j += 1U;
+/**
+ * lex an inline backtick code span starting at offset.
+ *
+ * @param scanner mutable markdown scanner state
+ * @param offset offset of the opening backtick run
+ * @return offset immediately after the closed span or after the opening run
+ */
+[[nodiscard]] static u32 lex_code_span(MdScanner* scanner, u32 offset) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 open_len = run_length(line, count, offset, '`');
+    u32 limit = min_u32(count, offset + MD_SCAN_MAX);
+    u32 cursor = offset + open_len;
+    while (cursor < limit) {
+        if (line.ptr[cursor] != '`') {
+            cursor += 1U;
             continue;
         }
-        uint32_t m = run_length(line, n, j, '`');
-        if (m == k) {
-            lex_out_push(cx->out, i, j + k, TOKEN_CODE);
-            return j + k;
+        u32 close_len = run_length(line, count, cursor, '`');
+        if (close_len == open_len) {
+            lex_out_push(scanner->out, offset, cursor + open_len, TOKEN_CODE);
+            return cursor + open_len;
         }
-        j += m;
+        cursor += close_len;
     }
-    return i + k;
+    return offset + open_len;
 }
 
-static uint32_t lex_emphasis(MdCtx* cx, uint32_t i) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint8_t c = line.ptr[i];
-    uint32_t k = run_length(line, n, i, c);
-    uint32_t content = i + k;
-    bool intraword = c == '_' && i > 0 && lex_is_alnum(line.ptr[i - 1U]);
-    if (k > 3U || content >= n || lex_is_blank(line.ptr[content]) || intraword) {
-        return i + k;
+/**
+ * lex an emphasis or strong span delimited by '*' or '_'.
+ *
+ * @param scanner mutable markdown scanner state
+ * @param offset offset of the opening delimiter run
+ * @return offset immediately after the matched span or after the opening run
+ */
+[[nodiscard]] static u32 lex_emphasis(MdScanner* scanner, u32 offset) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u8 marker = line.ptr[offset];
+    u32 open_len = run_length(line, count, offset, marker);
+    u32 content = offset + open_len;
+    bool intraword = marker == '_' && offset > 0 && lex_is_alnum(line.ptr[offset - 1U]);
+    if (open_len > 3U || content >= count || lex_is_blank(line.ptr[content]) || intraword) {
+        return offset + open_len;
     }
-    uint32_t limit = min_u32(n, i + MD_SCAN_MAX);
-    uint32_t j = content;
-    while (j < limit) {
-        if (line.ptr[j] == '\\') {
-            j += 2U;
+    u32 limit = min_u32(count, offset + MD_SCAN_MAX);
+    u32 cursor = content;
+    while (cursor < limit) {
+        if (line.ptr[cursor] == '\\') {
+            cursor += 2U;
             continue;
         }
-        if (line.ptr[j] != c) {
-            j += 1U;
+        if (line.ptr[cursor] != marker) {
+            cursor += 1U;
             continue;
         }
-        uint32_t m = run_length(line, n, j, c);
-        bool word_after = c == '_' && j + m < n && lex_is_alnum(line.ptr[j + m]);
-        if (m == k && j > content && !lex_is_blank(line.ptr[j - 1U]) && !word_after) {
-            lex_out_push(cx->out, i, j + k, k == 1U ? TOKEN_EMPHASIS : TOKEN_STRONG);
-            return j + k;
+        u32 close_len = run_length(line, count, cursor, marker);
+        bool word_after = marker == '_' && cursor + close_len < count
+                          && lex_is_alnum(line.ptr[cursor + close_len]);
+        if (close_len == open_len && cursor > content && !lex_is_blank(line.ptr[cursor - 1U])
+            && !word_after) {
+            lex_out_push(
+                scanner->out, offset, cursor + open_len,
+                open_len == 1U ? TOKEN_EMPHASIS : TOKEN_STRONG
+            );
+            return cursor + open_len;
         }
-        j += m;
+        cursor += close_len;
     }
-    return i + k;
+    return offset + open_len;
 }
 
-static uint32_t lex_html_comment(MdCtx* cx, uint32_t start, uint32_t from) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    for (uint32_t j = from; j + 2U < n; j += 1U) {
-        if (line.ptr[j] == '-' && line.ptr[j + 1U] == '-' && line.ptr[j + 2U] == '>') {
-            lex_out_push(cx->out, start, j + 3U, TOKEN_COMMENT);
-            cx->st.mode = MD_MODE_TEXT;
-            return j + 3U;
+/**
+ * lex an HTML comment body starting at from and emit its span from start.
+ *
+ * @param scanner mutable markdown scanner state
+ * @param start inclusive span start offset
+ * @param from inclusive search start offset inside the comment body
+ * @return offset immediately after the closing "-->", or line end when unclosed
+ */
+[[nodiscard]] static u32 lex_html_comment(MdScanner* scanner, u32 start, u32 from) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    for (u32 cursor = from; cursor + 2U < count; cursor += 1U) {
+        if (line.ptr[cursor] == '-' && line.ptr[cursor + 1U] == '-'
+            && line.ptr[cursor + 2U] == '>') {
+            lex_out_push(scanner->out, start, cursor + 3U, TOKEN_COMMENT);
+            scanner->state.mode = MD_MODE_TEXT;
+            return cursor + 3U;
         }
     }
-    if (start < n) {
-        lex_out_push(cx->out, start, n, TOKEN_COMMENT);
+    if (start < count) {
+        lex_out_push(scanner->out, start, count, TOKEN_COMMENT);
     }
-    cx->st.mode = MD_MODE_COMMENT;
-    return n;
+    scanner->state.mode = MD_MODE_COMMENT;
+    return count;
 }
 
-static bool starts_html_comment(ByteSlice line, uint32_t n, uint32_t i) {
-    return i + 3U < n && line.ptr[i + 1U] == '!' && line.ptr[i + 2U] == '-'
-           && line.ptr[i + 3U] == '-';
+/**
+ * test whether line begins an HTML comment opener "<!--" at offset.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param offset offset of a '<' byte
+ * @return true when "<!--" matches at offset
+ */
+[[nodiscard]] static bool starts_html_comment(ByteSlice line, u32 count, u32 offset) {
+    return offset + 3U < count && line.ptr[offset + 1U] == '!' && line.ptr[offset + 2U] == '-'
+           && line.ptr[offset + 3U] == '-';
 }
 
-static void lex_inline(MdCtx* cx, uint32_t from, bool at_line_start) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint32_t i = from;
-    while (i < n) {
-        uint8_t c = line.ptr[i];
-        uint32_t next = 0;
-        switch (c) {
+/**
+ * scan inline markdown constructs from offset to the end of the line.
+ *
+ * @param scanner mutable markdown scanner state
+ * @param from inclusive starting byte offset
+ * @param at_line_start true when offset starts the line content
+ */
+static void lex_inline(MdScanner* scanner, u32 from, bool at_line_start) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 cursor = from;
+    while (cursor < count) {
+        u8 byte = line.ptr[cursor];
+        u32 next = 0;
+        switch (byte) {
         case '\\':
-            next = i + 2U;
+            next = cursor + 2U;
             break;
         case '`':
-            next = lex_code_span(cx, i);
+            next = lex_code_span(scanner, cursor);
             break;
         case '*':
         case '_':
-            next = lex_emphasis(cx, i);
+            next = lex_emphasis(scanner, cursor);
             break;
         case '[':
-            next = lex_link(cx, i, i, at_line_start && i == from);
+            next = lex_link(scanner, cursor, cursor, at_line_start && cursor == from);
             break;
         case '!':
-            if (i + 1U < n && line.ptr[i + 1U] == '[') {
-                next = lex_link(cx, i, i + 1U, false);
+            if (cursor + 1U < count && line.ptr[cursor + 1U] == '[') {
+                next = lex_link(scanner, cursor, cursor + 1U, false);
             }
             break;
         case '<':
-            if (starts_html_comment(line, n, i)) {
-                next = lex_html_comment(cx, i, i + 4U);
+            if (starts_html_comment(line, count, cursor)) {
+                next = lex_html_comment(scanner, cursor, cursor + 4U);
             } else {
-                next = lex_autolink(cx, i);
+                next = lex_autolink(scanner, cursor);
             }
             break;
         default:
             break;
         }
-        i = next > i ? next : i + 1U;
+        cursor = next > cursor ? next : cursor + 1U;
     }
 }
 
-static uint32_t list_marker_end(ByteSlice line, uint32_t n, uint32_t i) {
-    uint8_t c = line.ptr[i];
-    if ((c == '-' || c == '*' || c == '+') && (i + 1U == n || lex_is_blank(line.ptr[i + 1U]))) {
-        return i + 1U;
+/**
+ * detect a bullet or numbered list marker starting at offset.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param offset offset of the candidate marker
+ * @return exclusive end offset of the marker, or offset when absent
+ */
+[[nodiscard]] static u32 list_marker_end(ByteSlice line, u32 count, u32 offset) {
+    u8 byte = line.ptr[offset];
+    if ((byte == '-' || byte == '*' || byte == '+')
+        && (offset + 1U == count || lex_is_blank(line.ptr[offset + 1U]))) {
+        return offset + 1U;
     }
-    uint32_t j = i;
-    while (j < n && j - i < 9U && lex_is_digit(line.ptr[j])) {
-        j += 1U;
+    u32 cursor = offset;
+    while (cursor < count && cursor - offset < 9U && lex_is_digit(line.ptr[cursor])) {
+        cursor += 1U;
     }
-    if (j > i && j < n && (line.ptr[j] == '.' || line.ptr[j] == ')')
-        && (j + 1U == n || lex_is_blank(line.ptr[j + 1U]))) {
-        return j + 1U;
+    if (cursor > offset && cursor < count && (line.ptr[cursor] == '.' || line.ptr[cursor] == ')')
+        && (cursor + 1U == count || lex_is_blank(line.ptr[cursor + 1U]))) {
+        return cursor + 1U;
     }
-    return i;
+    return offset;
 }
 
-static void lex_text_line(MdCtx* cx) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint32_t i = lex_skip_blanks(line, 0, n);
-    if (i >= n) {
+/**
+ * lex one markdown line outside any open fence or multi-line HTML comment.
+ *
+ * @param scanner mutable markdown scanner state
+ */
+static void lex_text_line(MdScanner* scanner) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 offset = lex_skip_blanks(line, 0, count);
+    if (offset >= count) {
         return;
     }
-    uint8_t c = line.ptr[i];
-    if (c == '#') {
-        uint32_t run = run_length(line, n, i, '#');
-        if (run <= MD_HEADING_MAX && (i + run == n || lex_is_blank(line.ptr[i + run]))) {
-            lex_out_push(cx->out, i, n, TOKEN_HEADING);
+    u8 byte = line.ptr[offset];
+    if (byte == '#') {
+        u32 run = run_length(line, count, offset, '#');
+        if (run <= MD_HEADING_MAX
+            && (offset + run == count || lex_is_blank(line.ptr[offset + run]))) {
+            lex_out_push(scanner->out, offset, count, TOKEN_HEADING);
             return;
         }
     }
-    if ((c == '`' || c == '~') && open_fence(cx, i)) {
+    if ((byte == '`' || byte == '~') && open_fence(scanner, offset)) {
         return;
     }
-    if (is_thematic_break(line, n, i)) {
-        lex_out_push(cx->out, i, n, TOKEN_OPERATOR);
+    if (is_thematic_break(line, count, offset)) {
+        lex_out_push(scanner->out, offset, count, TOKEN_OPERATOR);
         return;
     }
-    if (c == '=' && has_all_of(line, n, i, '=')) {
-        lex_out_push(cx->out, i, n, TOKEN_HEADING);
+    if (byte == '=' && has_all_of(line, count, offset, '=')) {
+        lex_out_push(scanner->out, offset, count, TOKEN_HEADING);
         return;
     }
-    while (i < n && line.ptr[i] == '>') {
-        lex_out_push(cx->out, i, i + 1U, TOKEN_OPERATOR);
-        i = lex_skip_blanks(line, i + 1U, n);
+    while (offset < count && line.ptr[offset] == '>') {
+        lex_out_push(scanner->out, offset, offset + 1U, TOKEN_OPERATOR);
+        offset = lex_skip_blanks(line, offset + 1U, count);
     }
-    uint32_t marker = i < n ? list_marker_end(line, n, i) : i;
-    if (marker > i) {
-        lex_out_push(cx->out, i, marker, TOKEN_OPERATOR);
-        i = lex_skip_blanks(line, marker, n);
+    u32 marker = offset < count ? list_marker_end(line, count, offset) : offset;
+    if (marker > offset) {
+        lex_out_push(scanner->out, offset, marker, TOKEN_OPERATOR);
+        offset = lex_skip_blanks(line, marker, count);
     }
-    lex_inline(cx, i, marker == i);
+    lex_inline(scanner, offset, marker == offset);
 }
 
+/**
+ * lex one line of markdown with single-level fenced code embedding and HTML comments.
+ *
+ * @param table non-null state table for decoding incoming and interning outgoing states
+ * @param incoming state handle at the start of the line
+ * @param line byte slice without terminating LF
+ * @param out non-null output receiving token spans and the outgoing line state
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM when interning fails
+ */
 [[nodiscard]] ExecStatus lex_markdown_line(
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 ) {
     assert(table != nullptr);
     assert(out != nullptr);
-    MdCtx cx = {
+    MdScanner scanner = {
         .table = table,
         .line = line,
-        .n = lex_content_len(line),
+        .count = lex_content_len(line),
         .out = out,
-        .st = decode_state(table, in),
+        .state = decode_state(table, incoming),
     };
-    ExecStatus status = STATUS_OK;
-    switch (cx.st.mode) {
+    switch (scanner.state.mode) {
     case MD_MODE_TEXT:
-        lex_text_line(&cx);
+        lex_text_line(&scanner);
         break;
     case MD_MODE_FENCE:
-        status = lex_fence_line(&cx);
+        TRY(lex_fence_line(&scanner));
         break;
     case MD_MODE_COMMENT: {
-        uint32_t end = lex_html_comment(&cx, 0, 0);
-        if (cx.st.mode == MD_MODE_TEXT) {
-            lex_inline(&cx, end, false);
+        u32 end = lex_html_comment(&scanner, 0, 0);
+        if (scanner.state.mode == MD_MODE_TEXT) {
+            lex_inline(&scanner, end, false);
         }
         break;
     }
     }
-    if (status != STATUS_OK) {
-        return status;
-    }
-    return intern_state(table, &cx.st, &out->state);
+    return intern_state(table, &scanner.state, &out->state);
 }

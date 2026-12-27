@@ -7,19 +7,21 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "syntax/lex.h"
 #include "state_table.h"
+#include "syntax/lex.h"
 
-/*
- * State records are {mode, 0, depth, bits[8]}: outside a multi-line string (mode 0) or inside
- * a """ or ''' string (modes 1 and 2), plus the stack of open [ and { values (depth <= 64,
- * bit set for an inline table, little-endian), so arrays and inline tables may span lines. The
- * empty record is mode 0 with nothing open. Keys and table headers are styled only where the
- * grammar expects them, so the lines of a multi-line array are values.
+/**
+ * lex one line of TOML tracking multiline strings and open array or inline table nesting.
+ *
+ * @param table non-null state table for decoding incoming and interning outgoing states
+ * @param incoming state handle at the start of the line
+ * @param line byte slice without terminating LF
+ * @param out non-null output receiving token spans and the outgoing line state
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM when interning fails
  */
 [[nodiscard]] ExecStatus lex_toml_line(
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 );

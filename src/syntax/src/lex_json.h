@@ -7,18 +7,21 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "syntax/lex.h"
 #include "state_table.h"
+#include "syntax/lex.h"
 
-/*
- * JSON with // and block comments accepted, so one lexer serves JSONC. The state record is
- * empty in plain text and {1, 0} inside a block comment. A string followed on its own line by
- * optional blanks and ':' is an object key (TOKEN_PROPERTY); a key split from its colon by a
- * line break is styled as a value string.
+/**
+ * lex one line of JSON or JSONC using state records tracking open block comments.
+ *
+ * @param table non-null state table for decoding incoming and interning outgoing states
+ * @param incoming state handle at the start of the line
+ * @param line byte slice without terminating LF
+ * @param out non-null output receiving token spans and the outgoing line state
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM when interning fails
  */
 [[nodiscard]] ExecStatus lex_json_line(
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 );

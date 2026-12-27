@@ -7,18 +7,21 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "syntax/lex.h"
 #include "state_table.h"
+#include "syntax/lex.h"
 
-/*
- * Unified diffs only. The state record is empty outside a hunk and {1, old_left, new_left}
- * inside one (two little-endian 32-bit counts of hunk lines still to come, taken from the
- * hunk header), so a removed line that starts with "-- " is never mistaken for a "---" file
- * header while a hunk is open.
+/**
+ * lex one line of unified diff output using state records tracking remaining hunk counts.
+ *
+ * @param table non-null state table for decoding incoming and interning outgoing states
+ * @param incoming state handle at the start of the line
+ * @param line byte slice without terminating LF
+ * @param out non-null output receiving token spans and the outgoing line state
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM when interning fails
  */
 [[nodiscard]] ExecStatus lex_diff_line(
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 );

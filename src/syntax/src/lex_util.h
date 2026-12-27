@@ -9,53 +9,102 @@
 #include "core/types.h"
 #include "state_table.h"
 
-#include <stdint.h>
-
-static inline bool lex_is_digit(uint8_t c) {
-    return c >= '0' && c <= '9';
+/**
+ * test whether byte is an ASCII decimal digit.
+ *
+ * @param byte byte value to classify
+ * @return true when byte lies in '0' through '9'
+ */
+[[nodiscard]] static inline bool lex_is_digit(u8 byte) {
+    return byte >= '0' && byte <= '9';
 }
 
-static inline bool lex_is_alpha(uint8_t c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+/**
+ * test whether byte is an ASCII letter.
+ *
+ * @param byte byte value to classify
+ * @return true when byte lies in 'a'..'z' or 'A'..'Z'
+ */
+[[nodiscard]] static inline bool lex_is_alpha(u8 byte) {
+    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
 }
 
-static inline bool lex_is_alnum(uint8_t c) {
-    return lex_is_alpha(c) || lex_is_digit(c);
+/**
+ * test whether byte is an ASCII letter or decimal digit.
+ *
+ * @param byte byte value to classify
+ * @return true when byte is alphanumeric in ASCII
+ */
+[[nodiscard]] static inline bool lex_is_alnum(u8 byte) {
+    return lex_is_alpha(byte) || lex_is_digit(byte);
 }
 
-static inline bool lex_is_hex_digit(uint8_t c) {
-    return lex_is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+/**
+ * test whether byte is an ASCII hexadecimal digit.
+ *
+ * @param byte byte value to classify
+ * @return true when byte lies in '0'..'9', 'a'..'f', or 'A'..'F'
+ */
+[[nodiscard]] static inline bool lex_is_hex_digit(u8 byte) {
+    return lex_is_digit(byte) || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F');
 }
 
-static inline bool lex_is_blank(uint8_t c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v';
+/**
+ * test whether byte is horizontal or line-local blank whitespace.
+ *
+ * @param byte byte value to classify
+ * @return true for space, tab, CR, form feed, or vertical tab
+ */
+[[nodiscard]] static inline bool lex_is_blank(u8 byte) {
+    return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\f' || byte == '\v';
 }
 
-/* The line length without one trailing CR, so CRLF files never style the CR. */
-static inline uint32_t lex_content_len(ByteSlice line) {
-    uint32_t n = u32_from_u64(line.len);
-    if (n > 0 && line.ptr[n - 1U] == '\r') {
-        return n - 1U;
+/**
+ * compute line length excluding one trailing CR so CRLF files never style the CR.
+ *
+ * @param line line byte slice bounded by LEX_LINE_MAX
+ * @return effective content length in bytes
+ */
+[[nodiscard]] static inline u32 lex_content_len(ByteSlice line) {
+    u32 count = narrow_u32(line.len);
+    if (count > 0 && line.ptr[count - 1U] == '\r') {
+        return count - 1U;
     }
-    return n;
+    return count;
 }
 
-static inline uint32_t lex_skip_blanks(ByteSlice line, uint32_t from, uint32_t end) {
-    uint32_t i = from;
-    while (i < end && lex_is_blank(line.ptr[i])) {
-        i += 1U;
+/**
+ * advance past contiguous blank bytes in line within the requested range.
+ *
+ * @param line line byte slice
+ * @param from inclusive starting byte offset
+ * @param end exclusive ending byte offset
+ * @return offset of the first non-blank byte, or end when none exists
+ */
+[[nodiscard]] static inline u32 lex_skip_blanks(ByteSlice line, u32 from, u32 end) {
+    u32 index = from;
+    while (index < end && lex_is_blank(line.ptr[index])) {
+        index += 1U;
     }
-    return i;
+    return index;
 }
 
-/* An outgoing record that does not intern (too long, table full) degrades to the default. */
+/**
+ * intern a state record, degrading overflow to the default line state.
+ *
+ * @param table non-null state table owning the interned record
+ * @param record pointer to the encoded state bytes
+ * @param length byte count of record
+ * @param out non-null output receiving the interned line state handle
+ * @return execution status; STATUS_OK on success or overflow fallback, or STATUS_ERR_OOM
+ */
 [[nodiscard]] static inline ExecStatus lex_intern_record(
     StateTable* table,
-    const uint8_t* record,
-    uint64_t len,
+    const u8* record,
+    u64 length,
     LineState* out
 ) {
-    ExecStatus status = state_table_intern(table, slice_from_parts(record, len), out);
+    ExecStatus status = state_table_intern(table, slice_from_parts(record, length), out);
     if (status == STATUS_ERR_OVERFLOW) {
         *out = LINE_STATE_DEFAULT;
         return STATUS_OK;

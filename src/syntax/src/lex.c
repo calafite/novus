@@ -14,6 +14,7 @@
 #include "lex_markdown.h"
 #include "lex_shell.h"
 #include "lex_toml.h"
+#include "lexer_strategy.h"
 
 #include <assert.h>
 
@@ -99,6 +100,112 @@ static const LexerKind SELECTABLE[] = {
 constexpr u32 SELECTABLE_COUNT = static_cast(u32, sizeof(SELECTABLE) / sizeof(SELECTABLE[0]));
 
 /**
+ * dispatch a line to the c and c++ lexer.
+ *
+ * @param spec line lexing arguments
+ * @return execution status from the c lexer
+ */
+[[nodiscard]] static ExecStatus dispatch_c(LexerLineSpec spec) {
+    return lex_c_line(spec.table, spec.incoming, spec.line, spec.out);
+}
+
+/**
+ * dispatch a line to the shell lexer.
+ *
+ * @param spec line lexing arguments
+ * @return execution status from the shell lexer
+ */
+[[nodiscard]] static ExecStatus dispatch_shell(LexerLineSpec spec) {
+    return lex_shell_line(spec.table, spec.incoming, spec.line, spec.out);
+}
+
+/**
+ * dispatch a line to the markdown lexer.
+ *
+ * @param spec line lexing arguments
+ * @return execution status from the markdown lexer
+ */
+[[nodiscard]] static ExecStatus dispatch_markdown(LexerLineSpec spec) {
+    return lex_markdown_line(spec.table, spec.incoming, spec.line, spec.out);
+}
+
+/**
+ * dispatch a line to the unified diff lexer.
+ *
+ * @param spec line lexing arguments
+ * @return execution status from the diff lexer
+ */
+[[nodiscard]] static ExecStatus dispatch_diff(LexerLineSpec spec) {
+    return lex_diff_line(spec.table, spec.incoming, spec.line, spec.out);
+}
+
+/**
+ * dispatch a line to the JSON and JSONC lexer.
+ *
+ * @param spec line lexing arguments
+ * @return execution status from the JSON lexer
+ */
+[[nodiscard]] static ExecStatus dispatch_json(LexerLineSpec spec) {
+    return lex_json_line(spec.table, spec.incoming, spec.line, spec.out);
+}
+
+/**
+ * dispatch a line to the TOML lexer.
+ *
+ * @param spec line lexing arguments
+ * @return execution status from the TOML lexer
+ */
+[[nodiscard]] static ExecStatus dispatch_toml(LexerLineSpec spec) {
+    return lex_toml_line(spec.table, spec.incoming, spec.line, spec.out);
+}
+
+/**
+ * dispatch a line to the shared table-driven lexer for spec.kind.
+ *
+ * @param spec line lexing arguments
+ * @return execution status from the generic lexer
+ */
+[[nodiscard]] static ExecStatus dispatch_generic(LexerLineSpec spec) {
+    return lex_generic_line(spec.kind, spec.table, spec.incoming, spec.line, spec.out);
+}
+
+static const LexerStrategy STRATEGIES[] = {
+    [LEXER_PLAIN] = { .name = "plain", .lex_line = nullptr },
+    [LEXER_C] = { .name = "c", .lex_line = dispatch_c },
+    [LEXER_SHELL] = { .name = "shell", .lex_line = dispatch_shell },
+    [LEXER_MARKDOWN] = { .name = "markdown", .lex_line = dispatch_markdown },
+    [LEXER_DIFF] = { .name = "diff", .lex_line = dispatch_diff },
+    [LEXER_JSON] = { .name = "json", .lex_line = dispatch_json },
+    [LEXER_TOML] = { .name = "toml", .lex_line = dispatch_toml },
+    [LEXER_PYTHON] = { .name = "python", .lex_line = dispatch_generic },
+    [LEXER_RUST] = { .name = "rust", .lex_line = dispatch_generic },
+    [LEXER_GO] = { .name = "go", .lex_line = dispatch_generic },
+    [LEXER_JAVASCRIPT] = { .name = "javascript", .lex_line = dispatch_generic },
+    [LEXER_TYPESCRIPT] = { .name = "typescript", .lex_line = dispatch_generic },
+    [LEXER_YAML] = { .name = "yaml", .lex_line = dispatch_generic },
+    [LEXER_LUA] = { .name = "lua", .lex_line = dispatch_generic },
+    [LEXER_MAKEFILE] = { .name = "makefile", .lex_line = dispatch_generic },
+    [LEXER_SQL] = { .name = "sql", .lex_line = dispatch_generic },
+};
+
+constexpr u32 STRATEGY_COUNT = static_cast(u32, sizeof(STRATEGIES) / sizeof(STRATEGIES[0]));
+static_assert(STRATEGY_COUNT == static_cast(u32, LEXER_KIND_LAST) + 1U);
+
+/**
+ * return the strategy entry for kind, or nullptr when kind is out of range.
+ *
+ * @param kind lexer language selector
+ * @return pointer to the static strategy entry, or nullptr when invalid
+ */
+[[nodiscard]] const LexerStrategy* lexer_strategy_for(LexerKind kind) {
+    u32 index = static_cast(u32, kind);
+    if (index >= STRATEGY_COUNT) {
+        return nullptr;
+    }
+    return &STRATEGIES[index];
+}
+
+/**
  * append a token span, merging with the previous span when adjacent and identical in kind.
  *
  * @param out non-null lex output buffer
@@ -146,33 +253,17 @@ void lex_out_push(LexOut* out, u32 start, u32 end, TokenKind kind) {
     assert(line.len <= LEX_LINE_MAX);
     out->count = 0;
     out->state = LINE_STATE_DEFAULT;
-    switch (kind) {
-    case LEXER_PLAIN:
+    const LexerStrategy* strategy = lexer_strategy_for(kind);
+    if (strategy == nullptr || strategy->lex_line == nullptr) {
         return STATUS_OK;
-    case LEXER_C:
-        return lex_c_line(table, incoming, line, out);
-    case LEXER_SHELL:
-        return lex_shell_line(table, incoming, line, out);
-    case LEXER_MARKDOWN:
-        return lex_markdown_line(table, incoming, line, out);
-    case LEXER_DIFF:
-        return lex_diff_line(table, incoming, line, out);
-    case LEXER_JSON:
-        return lex_json_line(table, incoming, line, out);
-    case LEXER_TOML:
-        return lex_toml_line(table, incoming, line, out);
-    case LEXER_PYTHON:
-    case LEXER_RUST:
-    case LEXER_GO:
-    case LEXER_JAVASCRIPT:
-    case LEXER_TYPESCRIPT:
-    case LEXER_YAML:
-    case LEXER_LUA:
-    case LEXER_MAKEFILE:
-    case LEXER_SQL:
-        return lex_generic_line(kind, table, incoming, line, out);
     }
-    return STATUS_OK;
+    return strategy->lex_line((LexerLineSpec){
+        .kind = kind,
+        .table = table,
+        .incoming = incoming,
+        .line = line,
+        .out = out,
+    });
 }
 
 /**
@@ -237,41 +328,11 @@ void lex_out_push(LexOut* out, u32 start, u32 end, TokenKind kind) {
  * @return slice viewing the static name literal
  */
 [[nodiscard]] ByteSlice lexer_name(LexerKind kind) {
-    switch (kind) {
-    case LEXER_PLAIN:
+    const LexerStrategy* strategy = lexer_strategy_for(kind);
+    if (strategy == nullptr || strategy->name == nullptr) {
         return SLICE_LIT("plain");
-    case LEXER_C:
-        return SLICE_LIT("c");
-    case LEXER_SHELL:
-        return SLICE_LIT("shell");
-    case LEXER_MARKDOWN:
-        return SLICE_LIT("markdown");
-    case LEXER_DIFF:
-        return SLICE_LIT("diff");
-    case LEXER_JSON:
-        return SLICE_LIT("json");
-    case LEXER_TOML:
-        return SLICE_LIT("toml");
-    case LEXER_PYTHON:
-        return SLICE_LIT("python");
-    case LEXER_RUST:
-        return SLICE_LIT("rust");
-    case LEXER_GO:
-        return SLICE_LIT("go");
-    case LEXER_JAVASCRIPT:
-        return SLICE_LIT("javascript");
-    case LEXER_TYPESCRIPT:
-        return SLICE_LIT("typescript");
-    case LEXER_YAML:
-        return SLICE_LIT("yaml");
-    case LEXER_LUA:
-        return SLICE_LIT("lua");
-    case LEXER_MAKEFILE:
-        return SLICE_LIT("makefile");
-    case LEXER_SQL:
-        return SLICE_LIT("sql");
     }
-    return SLICE_LIT("plain");
+    return slice_from_cstr(strategy->name);
 }
 
 /**

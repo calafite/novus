@@ -7,152 +7,197 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "syntax/lex.h"
 #include "lex_util.h"
 #include "state_table.h"
+#include "syntax/lex.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint8_t JSON_MODE_BLOCK = 1;
-constexpr uint32_t JSON_RECORD_LEN = 2;
+constexpr u8 JSON_MODE_BLOCK = 1;
+constexpr u32 JSON_RECORD_LEN = 2;
 
 typedef struct {
     ByteSlice line;
-    uint32_t n;
+    u32 count;
     LexOut* out;
     bool in_block;
-} JsonCtx;
+} JsonScanner;
 
-static uint32_t lex_block_comment(JsonCtx* cx, uint32_t start, uint32_t from) {
-    for (uint32_t j = from; j + 1U < cx->n; j += 1U) {
-        if (cx->line.ptr[j] == '*' && cx->line.ptr[j + 1U] == '/') {
-            lex_out_push(cx->out, start, j + 2U, TOKEN_COMMENT);
-            cx->in_block = false;
-            return j + 2U;
+/**
+ * scan a block comment starting at from and emit its token span from start.
+ *
+ * @param scanner mutable JSON scanner state
+ * @param start inclusive span start offset
+ * @param from inclusive search start offset inside the comment body
+ * @return offset immediately after the closing delimiter, or line end when unclosed
+ */
+[[nodiscard]] static u32 lex_block_comment(JsonScanner* scanner, u32 start, u32 from) {
+    for (u32 cursor = from; cursor + 1U < scanner->count; cursor += 1U) {
+        if (scanner->line.ptr[cursor] == '*' && scanner->line.ptr[cursor + 1U] == '/') {
+            lex_out_push(scanner->out, start, cursor + 2U, TOKEN_COMMENT);
+            scanner->in_block = false;
+            return cursor + 2U;
         }
     }
-    if (start < cx->n) {
-        lex_out_push(cx->out, start, cx->n, TOKEN_COMMENT);
+    if (start < scanner->count) {
+        lex_out_push(scanner->out, start, scanner->count, TOKEN_COMMENT);
     }
-    cx->in_block = true;
-    return cx->n;
+    scanner->in_block = true;
+    return scanner->count;
 }
 
-static uint32_t lex_string(JsonCtx* cx, uint32_t i) {
-    ByteSlice line = cx->line;
-    uint32_t n = cx->n;
-    uint32_t j = i + 1U;
+/**
+ * scan a double-quoted JSON string and style it as a property when followed by a colon.
+ *
+ * @param scanner mutable JSON scanner state
+ * @param start offset of the opening double quote
+ * @return offset immediately after the string token
+ */
+[[nodiscard]] static u32 lex_string(JsonScanner* scanner, u32 start) {
+    ByteSlice line = scanner->line;
+    u32 count = scanner->count;
+    u32 cursor = start + 1U;
     bool closed = false;
-    while (j < n) {
-        if (line.ptr[j] == '\\') {
-            j += 2U;
+    while (cursor < count) {
+        if (line.ptr[cursor] == '\\') {
+            cursor += 2U;
             continue;
         }
-        if (line.ptr[j] == '"') {
+        if (line.ptr[cursor] == '"') {
             closed = true;
-            j += 1U;
+            cursor += 1U;
             break;
         }
-        j += 1U;
+        cursor += 1U;
     }
-    uint32_t end = min_u32(j, n);
+    u32 end = min_u32(cursor, count);
     bool is_key = false;
     if (closed) {
-        uint32_t k = lex_skip_blanks(line, end, n);
-        is_key = k < n && line.ptr[k] == ':';
+        u32 after = lex_skip_blanks(line, end, count);
+        is_key = after < count && line.ptr[after] == ':';
     }
-    lex_out_push(cx->out, i, end, is_key ? TOKEN_PROPERTY : TOKEN_STRING);
+    lex_out_push(scanner->out, start, end, is_key ? TOKEN_PROPERTY : TOKEN_STRING);
     return end;
 }
 
-static uint32_t lex_number(JsonCtx* cx, uint32_t i) {
-    uint32_t j = i + 1U;
-    while (j < cx->n) {
-        uint8_t c = cx->line.ptr[j];
-        if (!lex_is_digit(c) && c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-') {
+/**
+ * scan a JSON numeric literal starting at start.
+ *
+ * @param scanner mutable JSON scanner state
+ * @param start offset of the first numeric byte
+ * @return offset immediately after the number token
+ */
+[[nodiscard]] static u32 lex_number(JsonScanner* scanner, u32 start) {
+    u32 cursor = start + 1U;
+    while (cursor < scanner->count) {
+        u8 byte = scanner->line.ptr[cursor];
+        if (!lex_is_digit(byte) && byte != '.' && byte != 'e' && byte != 'E' && byte != '+'
+            && byte != '-') {
             break;
         }
-        j += 1U;
+        cursor += 1U;
     }
-    lex_out_push(cx->out, i, j, TOKEN_NUMBER);
-    return j;
+    lex_out_push(scanner->out, start, cursor, TOKEN_NUMBER);
+    return cursor;
 }
 
-static uint32_t lex_word(JsonCtx* cx, uint32_t i) {
-    uint32_t j = i;
-    while (j < cx->n && lex_is_alpha(cx->line.ptr[j])) {
-        j += 1U;
+/**
+ * scan an alphabetic JSON word and emit constant styling for true, false, and null.
+ *
+ * @param scanner mutable JSON scanner state
+ * @param start offset of the first letter
+ * @return offset immediately after the word
+ */
+[[nodiscard]] static u32 lex_word(JsonScanner* scanner, u32 start) {
+    u32 cursor = start;
+    while (cursor < scanner->count && lex_is_alpha(scanner->line.ptr[cursor])) {
+        cursor += 1U;
     }
-    ByteSlice word = slice_sub(cx->line, i, j);
-    if (slice_eq(word, slice_from_cstr("true")) || slice_eq(word, slice_from_cstr("false"))
-        || slice_eq(word, slice_from_cstr("null"))) {
-        lex_out_push(cx->out, i, j, TOKEN_CONSTANT);
+    ByteSlice word = slice_sub(scanner->line, start, cursor);
+    if (slice_eq(word, SLICE_LIT("true")) || slice_eq(word, SLICE_LIT("false"))
+        || slice_eq(word, SLICE_LIT("null"))) {
+        lex_out_push(scanner->out, start, cursor, TOKEN_CONSTANT);
     }
-    return j;
+    return cursor;
 }
 
-static uint32_t lex_token(JsonCtx* cx, uint32_t i) {
-    ByteSlice line = cx->line;
-    uint8_t c = line.ptr[i];
-    uint8_t next = i + 1U < cx->n ? line.ptr[i + 1U] : 0;
-    if (c == '"') {
-        return lex_string(cx, i);
+/**
+ * lex one JSON token beginning at offset and return the next scan offset.
+ *
+ * @param scanner mutable JSON scanner state
+ * @param offset current byte offset strictly less than scanner->count
+ * @return advanced byte offset strictly greater than offset
+ */
+[[nodiscard]] static u32 lex_token(JsonScanner* scanner, u32 offset) {
+    ByteSlice line = scanner->line;
+    u8 byte = line.ptr[offset];
+    u8 next = offset + 1U < scanner->count ? line.ptr[offset + 1U] : 0;
+    if (byte == '"') {
+        return lex_string(scanner, offset);
     }
-    if (c == '/' && next == '/') {
-        lex_out_push(cx->out, i, cx->n, TOKEN_COMMENT);
-        return cx->n;
+    if (byte == '/' && next == '/') {
+        lex_out_push(scanner->out, offset, scanner->count, TOKEN_COMMENT);
+        return scanner->count;
     }
-    if (c == '/' && next == '*') {
-        return lex_block_comment(cx, i, i + 2U);
+    if (byte == '/' && next == '*') {
+        return lex_block_comment(scanner, offset, offset + 2U);
     }
-    switch (c) {
+    switch (byte) {
     case '{':
     case '}':
     case '[':
     case ']':
     case ',':
     case ':':
-        lex_out_push(cx->out, i, i + 1U, TOKEN_OPERATOR);
-        return i + 1U;
+        lex_out_push(scanner->out, offset, offset + 1U, TOKEN_OPERATOR);
+        return offset + 1U;
     default:
         break;
     }
-    if (lex_is_digit(c) || (c == '-' && lex_is_digit(next))) {
-        return lex_number(cx, i);
+    if (lex_is_digit(byte) || (byte == '-' && lex_is_digit(next))) {
+        return lex_number(scanner, offset);
     }
-    if (lex_is_alpha(c)) {
-        return lex_word(cx, i);
+    if (lex_is_alpha(byte)) {
+        return lex_word(scanner, offset);
     }
-    return i + 1U;
+    return offset + 1U;
 }
 
+/**
+ * lex one line of JSON or JSONC using state records tracking open block comments.
+ *
+ * @param table non-null state table for decoding incoming and interning outgoing states
+ * @param incoming state handle at the start of the line
+ * @param line byte slice without terminating LF
+ * @param out non-null output receiving token spans and the outgoing line state
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM when interning fails
+ */
 [[nodiscard]] ExecStatus lex_json_line(
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 ) {
     assert(table != nullptr);
     assert(out != nullptr);
-    ByteSlice rec = state_table_get(table, in);
-    JsonCtx cx = {
+    ByteSlice record = state_table_get(table, incoming);
+    JsonScanner scanner = {
         .line = line,
-        .n = lex_content_len(line),
+        .count = lex_content_len(line),
         .out = out,
-        .in_block = rec.len == JSON_RECORD_LEN && rec.ptr[0] == JSON_MODE_BLOCK,
+        .in_block = record.len == JSON_RECORD_LEN && record.ptr[0] == JSON_MODE_BLOCK,
     };
-    uint32_t i = 0;
-    if (cx.in_block) {
-        i = lex_block_comment(&cx, 0, 0);
+    u32 offset = 0;
+    if (scanner.in_block) {
+        offset = lex_block_comment(&scanner, 0, 0);
     }
-    while (i < cx.n) {
-        i = lex_token(&cx, i);
+    while (offset < scanner.count) {
+        offset = lex_token(&scanner, offset);
     }
     out->state = LINE_STATE_DEFAULT;
-    if (!cx.in_block) {
+    if (!scanner.in_block) {
         return STATUS_OK;
     }
-    const uint8_t next_rec[JSON_RECORD_LEN] = { JSON_MODE_BLOCK, 0 };
-    return lex_intern_record(table, next_rec, JSON_RECORD_LEN, &out->state);
+    const u8 next_record[JSON_RECORD_LEN] = { JSON_MODE_BLOCK, 0 };
+    return lex_intern_record(table, next_record, JSON_RECORD_LEN, &out->state);
 }

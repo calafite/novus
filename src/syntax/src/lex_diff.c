@@ -7,238 +7,362 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "syntax/lex.h"
 #include "lex_util.h"
 #include "state_table.h"
+#include "syntax/lex.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint8_t DIFF_MODE_HUNK = 1;
-constexpr uint32_t DIFF_RECORD_LEN = 9;
-constexpr uint32_t DIFF_COUNT_MAX = 1000000000;
+constexpr u8 DIFF_MODE_HUNK = 1;
+constexpr u32 DIFF_RECORD_LEN = 9;
+constexpr u32 DIFF_COUNT_MAX = 1000000000;
 
 typedef struct {
     bool in_hunk;
-    uint32_t old_left;
-    uint32_t new_left;
+    u32 old_left;
+    u32 new_left;
 } DiffState;
 
 typedef struct {
     bool ok;
-    uint32_t old_count;
-    uint32_t new_count;
-    uint32_t end;
+    u32 old_count;
+    u32 new_count;
+    u32 end;
 } HunkHeader;
 
 static const char* const HEADER_PREFIXES[] = {
-    "diff ",         "index ",         "new file mode",  "deleted file mode",
-    "old mode",      "new mode",       "similarity index", "dissimilarity index",
-    "rename from",   "rename to",      "copy from",      "copy to",
-    "Binary files",  "GIT binary patch", "commit ",      "Author:",
-    "Date:",         "From ",          "Only in ",
+    "diff ",
+    "index ",
+    "new file mode",
+    "deleted file mode",
+    "old mode",
+    "new mode",
+    "similarity index",
+    "dissimilarity index",
+    "rename from",
+    "rename to",
+    "copy from",
+    "copy to",
+    "Binary files",
+    "GIT binary patch",
+    "commit ",
+    "Author:",
+    "Date:",
+    "From ",
+    "Only in ",
 };
 
-constexpr uint32_t HEADER_PREFIX_COUNT =
-    (uint32_t)(sizeof(HEADER_PREFIXES) / sizeof(HEADER_PREFIXES[0]));
+constexpr u32 HEADER_PREFIX_COUNT =
+    static_cast(u32, sizeof(HEADER_PREFIXES) / sizeof(HEADER_PREFIXES[0]));
 
-static uint32_t read_u32_le(ByteSlice rec, uint64_t at) {
-    return (uint32_t)rec.ptr[at] | ((uint32_t)rec.ptr[at + 1U] << 8)
-        | ((uint32_t)rec.ptr[at + 2U] << 16) | ((uint32_t)rec.ptr[at + 3U] << 24);
+/**
+ * read a little-endian 32-bit unsigned integer from a state record at offset.
+ *
+ * @param record encoded state record byte slice
+ * @param offset starting byte offset inside record
+ * @return decoded 32-bit unsigned value
+ */
+[[nodiscard]] static u32 read_u32_le(ByteSlice record, u64 offset) {
+    return static_cast(u32, record.ptr[offset]) | (static_cast(u32, record.ptr[offset + 1U]) << 8)
+           | (static_cast(u32, record.ptr[offset + 2U]) << 16)
+           | (static_cast(u32, record.ptr[offset + 3U]) << 24);
 }
 
-static void write_u32_le(uint8_t* dst, uint32_t value) {
-    dst[0] = u8_from_u32(value & 0xFFU);
-    dst[1] = u8_from_u32((value >> 8) & 0xFFU);
-    dst[2] = u8_from_u32((value >> 16) & 0xFFU);
-    dst[3] = u8_from_u32((value >> 24) & 0xFFU);
+/**
+ * write a 32-bit unsigned integer in little-endian byte order into target.
+ *
+ * @param target writable buffer of at least four bytes
+ * @param value integer value to encode
+ */
+static void write_u32_le(u8* target, u32 value) {
+    target[0] = narrow_u8(value & 0xFFU);
+    target[1] = narrow_u8((value >> 8) & 0xFFU);
+    target[2] = narrow_u8((value >> 16) & 0xFFU);
+    target[3] = narrow_u8((value >> 24) & 0xFFU);
 }
 
-static DiffState decode_state(const StateTable* table, LineState in) {
-    DiffState st = { 0 };
-    ByteSlice rec = state_table_get(table, in);
-    if (rec.len != DIFF_RECORD_LEN || rec.ptr[0] != DIFF_MODE_HUNK) {
-        return st;
+/**
+ * decode a diff line state handle into remaining old and new hunk line counts.
+ *
+ * @param table non-null state table owning the interned record
+ * @param incoming line state handle to decode
+ * @return decoded diff state, defaulting to outside any hunk
+ */
+[[nodiscard]] static DiffState decode_state(const StateTable* table, LineState incoming) {
+    DiffState state = { 0 };
+    ByteSlice record = state_table_get(table, incoming);
+    if (record.len != DIFF_RECORD_LEN || record.ptr[0] != DIFF_MODE_HUNK) {
+        return state;
     }
-    st.old_left = read_u32_le(rec, 1);
-    st.new_left = read_u32_le(rec, 5);
-    st.in_hunk = st.old_left > 0 || st.new_left > 0;
-    return st;
+    state.old_left = read_u32_le(record, 1);
+    state.new_left = read_u32_le(record, 5);
+    state.in_hunk = state.old_left > 0 || state.new_left > 0;
+    return state;
 }
 
-static ExecStatus intern_state(StateTable* table, const DiffState* st, LineState* out) {
+/**
+ * intern the outgoing diff hunk state into table.
+ *
+ * @param table non-null state table
+ * @param state diff state to encode
+ * @param out non-null output receiving the interned line state handle
+ * @return execution status from state interning
+ */
+[[nodiscard]] static ExecStatus intern_state(
+    StateTable* table,
+    const DiffState* state,
+    LineState* out
+) {
     *out = LINE_STATE_DEFAULT;
-    if (!st->in_hunk || (st->old_left == 0 && st->new_left == 0)) {
+    if (!state->in_hunk || (state->old_left == 0 && state->new_left == 0)) {
         return STATUS_OK;
     }
-    uint8_t rec[DIFF_RECORD_LEN];
-    rec[0] = DIFF_MODE_HUNK;
-    write_u32_le(rec + 1, st->old_left);
-    write_u32_le(rec + 5, st->new_left);
-    return lex_intern_record(table, rec, DIFF_RECORD_LEN, out);
+    u8 record[DIFF_RECORD_LEN];
+    record[0] = DIFF_MODE_HUNK;
+    write_u32_le(record + 1, state->old_left);
+    write_u32_le(record + 5, state->new_left);
+    return lex_intern_record(table, record, DIFF_RECORD_LEN, out);
 }
 
-static bool has_prefix(ByteSlice line, uint32_t n, const char* prefix) {
-    return slice_starts_with(slice_take(line, n), slice_from_cstr(prefix));
+/**
+ * test whether the content prefix of line begins with prefix.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param prefix null-terminated prefix literal
+ * @return true when line starts with prefix
+ */
+[[nodiscard]] static bool has_prefix(ByteSlice line, u32 count, const char* prefix) {
+    return slice_starts_with(slice_take(line, count), slice_from_cstr(prefix));
 }
 
-static bool is_header_line(ByteSlice line, uint32_t n) {
-    if (has_prefix(line, n, "--- ") || has_prefix(line, n, "+++ ")) {
+/**
+ * test whether line matches a unified diff file or commit metadata header.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @return true when line should be styled as TOKEN_DIFF_HEADER
+ */
+[[nodiscard]] static bool is_header_line(ByteSlice line, u32 count) {
+    if (has_prefix(line, count, "--- ") || has_prefix(line, count, "+++ ")) {
         return true;
     }
-    if (n == 3U && (has_prefix(line, n, "---") || has_prefix(line, n, "+++"))) {
+    if (count == 3U && (has_prefix(line, count, "---") || has_prefix(line, count, "+++"))) {
         return true;
     }
-    for (uint32_t i = 0; i < HEADER_PREFIX_COUNT; i += 1U) {
-        if (has_prefix(line, n, HEADER_PREFIXES[i])) {
+    for (u32 index = 0; index < HEADER_PREFIX_COUNT; index += 1U) {
+        if (has_prefix(line, count, HEADER_PREFIXES[index])) {
             return true;
         }
     }
     return false;
 }
 
-static uint32_t parse_count(ByteSlice line, uint32_t n, uint32_t* pos, bool* ok) {
-    uint32_t i = *pos;
-    uint32_t value = 0;
-    uint32_t digits = 0;
-    while (i < n && lex_is_digit(line.ptr[i])) {
-        value = min_u32(value * 10U + (uint32_t)(line.ptr[i] - '0'), DIFF_COUNT_MAX);
-        i += 1U;
+/**
+ * parse a clamped decimal integer count starting at *offset.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param offset in-out byte offset advanced past parsed digits
+ * @param ok non-null flag set true when at least one digit was parsed
+ * @return parsed value clamped to DIFF_COUNT_MAX
+ */
+[[nodiscard]] static u32 parse_count(ByteSlice line, u32 count, u32* offset, bool* ok) {
+    u32 cursor = *offset;
+    u32 value = 0;
+    u32 digits = 0;
+    while (cursor < count && lex_is_digit(line.ptr[cursor])) {
+        value = min_u32(value * 10U + static_cast(u32, line.ptr[cursor] - '0'), DIFF_COUNT_MAX);
+        cursor += 1U;
         digits += 1U;
     }
     *ok = digits > 0;
-    *pos = i;
+    *offset = cursor;
     return value;
 }
 
-static uint32_t parse_range(ByteSlice line, uint32_t n, uint32_t* pos, bool* ok) {
-    (void)parse_count(line, n, pos, ok);
+/**
+ * parse a unified diff hunk range and return its line count.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param offset in-out byte offset advanced past the range
+ * @param ok non-null flag indicating valid range syntax
+ * @return parsed line count, defaulting to 1 when the comma count is omitted
+ */
+[[nodiscard]] static u32 parse_range(ByteSlice line, u32 count, u32* offset, bool* ok) {
+    static_cast(void, parse_count(line, count, offset, ok));
     if (!*ok) {
         return 0;
     }
-    if (*pos < n && line.ptr[*pos] == ',') {
-        *pos += 1U;
-        return parse_count(line, n, pos, ok);
+    if (*offset < count && line.ptr[*offset] == ',') {
+        *offset += 1U;
+        return parse_count(line, count, offset, ok);
     }
     return 1U;
 }
 
-static HunkHeader parse_hunk_header(ByteSlice line, uint32_t n) {
-    HunkHeader h = { 0 };
-    uint32_t i = 2;
-    i = lex_skip_blanks(line, i, n);
-    bool ok = i < n && line.ptr[i] == '-';
+/**
+ * parse a unified diff @@ -old +new @@ hunk header line.
+ *
+ * @param line line byte slice starting with "@@"
+ * @param count content length excluding trailing CR
+ * @return parsed header metadata with ok set when syntax matches
+ */
+[[nodiscard]] static HunkHeader parse_hunk_header(ByteSlice line, u32 count) {
+    HunkHeader header = { 0 };
+    u32 cursor = lex_skip_blanks(line, 2U, count);
+    bool ok = cursor < count && line.ptr[cursor] == '-';
     if (!ok) {
-        return h;
+        return header;
     }
-    i += 1U;
-    h.old_count = parse_range(line, n, &i, &ok);
-    i = lex_skip_blanks(line, i, n);
-    if (!ok || i >= n || line.ptr[i] != '+') {
-        return h;
+    cursor += 1U;
+    header.old_count = parse_range(line, count, &cursor, &ok);
+    cursor = lex_skip_blanks(line, cursor, count);
+    if (!ok || cursor >= count || line.ptr[cursor] != '+') {
+        return header;
     }
-    i += 1U;
-    h.new_count = parse_range(line, n, &i, &ok);
-    i = lex_skip_blanks(line, i, n);
-    if (!ok || i + 1U >= n || line.ptr[i] != '@' || line.ptr[i + 1U] != '@') {
-        return h;
+    cursor += 1U;
+    header.new_count = parse_range(line, count, &cursor, &ok);
+    cursor = lex_skip_blanks(line, cursor, count);
+    if (!ok || cursor + 1U >= count || line.ptr[cursor] != '@' || line.ptr[cursor + 1U] != '@') {
+        return header;
     }
-    h.ok = true;
-    h.end = i + 2U;
-    return h;
+    header.ok = true;
+    header.end = cursor + 2U;
+    return header;
 }
 
-static uint32_t combined_header_end(ByteSlice line, uint32_t n) {
-    for (uint32_t i = 3; i + 2U < n; i += 1U) {
-        if (line.ptr[i] == '@' && line.ptr[i + 1U] == '@' && line.ptr[i + 2U] == '@') {
-            return i + 3U;
+/**
+ * find the exclusive end offset of a combined diff "@@@ ... @@@" header.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @return end offset after closing "@@@", or count when unclosed
+ */
+[[nodiscard]] static u32 combined_header_end(ByteSlice line, u32 count) {
+    for (u32 cursor = 3U; cursor + 2U < count; cursor += 1U) {
+        if (line.ptr[cursor] == '@' && line.ptr[cursor + 1U] == '@'
+            && line.ptr[cursor + 2U] == '@') {
+            return cursor + 3U;
         }
     }
-    return n;
+    return count;
 }
 
-static void lex_hunk_header(DiffState* st, ByteSlice line, uint32_t n, LexOut* out) {
-    if (n >= 3U && line.ptr[2] == '@') {
-        uint32_t end = combined_header_end(line, n);
+/**
+ * style a unified or combined diff hunk header and update remaining line counters.
+ *
+ * @param state mutable diff hunk state
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param out non-null output receiving token spans
+ */
+static void lex_hunk_header(DiffState* state, ByteSlice line, u32 count, LexOut* out) {
+    if (count >= 3U && line.ptr[2] == '@') {
+        u32 end = combined_header_end(line, count);
         lex_out_push(out, 0, end, TOKEN_DIFF_HUNK);
-        uint32_t rest = lex_skip_blanks(line, end, n);
-        if (rest < n) {
-            lex_out_push(out, rest, n, TOKEN_FUNCTION);
+        u32 rest = lex_skip_blanks(line, end, count);
+        if (rest < count) {
+            lex_out_push(out, rest, count, TOKEN_FUNCTION);
         }
         return;
     }
-    HunkHeader h = parse_hunk_header(line, n);
-    uint32_t end = h.ok ? h.end : n;
+    HunkHeader header = parse_hunk_header(line, count);
+    u32 end = header.ok ? header.end : count;
     lex_out_push(out, 0, end, TOKEN_DIFF_HUNK);
-    uint32_t rest = lex_skip_blanks(line, end, n);
-    if (rest < n) {
-        lex_out_push(out, rest, n, TOKEN_FUNCTION);
+    u32 rest = lex_skip_blanks(line, end, count);
+    if (rest < count) {
+        lex_out_push(out, rest, count, TOKEN_FUNCTION);
     }
-    if (h.ok) {
-        st->in_hunk = h.old_count > 0 || h.new_count > 0;
-        st->old_left = h.old_count;
-        st->new_left = h.new_count;
+    if (header.ok) {
+        state->in_hunk = header.old_count > 0 || header.new_count > 0;
+        state->old_left = header.old_count;
+        state->new_left = header.new_count;
     }
 }
 
-static void count_down(uint32_t* left) {
+/**
+ * decrement a remaining hunk line counter when nonzero.
+ *
+ * @param left non-null counter to decrement
+ */
+static void count_down(u32* left) {
     if (*left > 0) {
         *left -= 1U;
     }
 }
 
-static bool lex_in_hunk(DiffState* st, ByteSlice line, uint32_t n, LexOut* out) {
-    uint8_t c = n > 0 ? line.ptr[0] : (uint8_t)' ';
-    switch (c) {
+/**
+ * style one line inside an open hunk when its leading sigil matches hunk content.
+ *
+ * @param state mutable diff hunk state
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param out non-null output receiving token spans
+ * @return true when the line was consumed as hunk content
+ */
+[[nodiscard]] static bool lex_in_hunk(DiffState* state, ByteSlice line, u32 count, LexOut* out) {
+    u8 sigil = count > 0 ? line.ptr[0] : static_cast(u8, ' ');
+    switch (sigil) {
     case ' ':
-        count_down(&st->old_left);
-        count_down(&st->new_left);
+        count_down(&state->old_left);
+        count_down(&state->new_left);
         return true;
     case '+':
-        count_down(&st->new_left);
-        lex_out_push(out, 0, n, TOKEN_DIFF_ADD);
+        count_down(&state->new_left);
+        lex_out_push(out, 0, count, TOKEN_DIFF_ADD);
         return true;
     case '-':
-        count_down(&st->old_left);
-        lex_out_push(out, 0, n, TOKEN_DIFF_DEL);
+        count_down(&state->old_left);
+        lex_out_push(out, 0, count, TOKEN_DIFF_DEL);
         return true;
     case '\\':
-        lex_out_push(out, 0, n, TOKEN_COMMENT);
+        lex_out_push(out, 0, count, TOKEN_COMMENT);
         return true;
     default:
         return false;
     }
 }
 
+/**
+ * lex one line of unified diff output using state records tracking remaining hunk counts.
+ *
+ * @param table non-null state table for decoding incoming and interning outgoing states
+ * @param incoming state handle at the start of the line
+ * @param line byte slice without terminating LF
+ * @param out non-null output receiving token spans and the outgoing line state
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM when interning fails
+ */
 [[nodiscard]] ExecStatus lex_diff_line(
     StateTable* table,
-    LineState in,
+    LineState incoming,
     ByteSlice line,
     LexOut* out
 ) {
     assert(table != nullptr);
     assert(out != nullptr);
-    DiffState st = decode_state(table, in);
-    uint32_t n = lex_content_len(line);
-    bool handled = st.in_hunk && lex_in_hunk(&st, line, n, out);
+    DiffState state = decode_state(table, incoming);
+    u32 count = lex_content_len(line);
+    bool handled = state.in_hunk && lex_in_hunk(&state, line, count, out);
     if (!handled) {
-        st.in_hunk = false;
-        if (n == 0) {
-            return intern_state(table, &st, &out->state);
+        state.in_hunk = false;
+        if (count == 0) {
+            return intern_state(table, &state, &out->state);
         }
-        uint8_t c = line.ptr[0];
-        if (c == '@' && n >= 2U && line.ptr[1] == '@') {
-            lex_hunk_header(&st, line, n, out);
-        } else if (is_header_line(line, n)) {
-            lex_out_push(out, 0, n, TOKEN_DIFF_HEADER);
-        } else if (c == '+') {
-            lex_out_push(out, 0, n, TOKEN_DIFF_ADD);
-        } else if (c == '-') {
-            lex_out_push(out, 0, n, TOKEN_DIFF_DEL);
-        } else if (c == '\\') {
-            lex_out_push(out, 0, n, TOKEN_COMMENT);
+        u8 lead = line.ptr[0];
+        if (lead == '@' && count >= 2U && line.ptr[1] == '@') {
+            lex_hunk_header(&state, line, count, out);
+        } else if (is_header_line(line, count)) {
+            lex_out_push(out, 0, count, TOKEN_DIFF_HEADER);
+        } else if (lead == '+') {
+            lex_out_push(out, 0, count, TOKEN_DIFF_ADD);
+        } else if (lead == '-') {
+            lex_out_push(out, 0, count, TOKEN_DIFF_DEL);
+        } else if (lead == '\\') {
+            lex_out_push(out, 0, count, TOKEN_COMMENT);
         }
     }
-    st.in_hunk = st.in_hunk && (st.old_left > 0 || st.new_left > 0);
-    return intern_state(table, &st, &out->state);
+    state.in_hunk = state.in_hunk && (state.old_left > 0 || state.new_left > 0);
+    return intern_state(table, &state, &out->state);
 }
