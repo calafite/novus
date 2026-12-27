@@ -9,12 +9,14 @@
  * transitional legacy header until regex, grammar, term, and lsp switch to TextSource.
  */
 
-#include "buffer/store.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
 
 #include <stdint.h>
+
+typedef struct OrigStore OrigStore;
+typedef struct AddStore AddStore;
 
 constexpr uint32_t AVL_MAX_DEPTH = 64;
 
@@ -38,7 +40,7 @@ typedef struct {
 
 static_assert(sizeof(PieceNode) == 48);
 
-typedef struct {
+typedef struct PieceTree {
     SlabPool* nodes;
     uint32_t last_compact_cap;
     OrigStore* orig;

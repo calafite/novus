@@ -55,7 +55,8 @@ inc_git_public = include_directories('src/git/include')
 inc_text_public = include_directories('src/text/include')
 inc_text_private = include_directories('src/text/src')
 inc_buffer_public = include_directories('src/buffer/include')
-# Transitional legacy include path until Commit 9b removes store.h and Wave 6 removes piece_tree.h.
+inc_buffer_private = include_directories('src/buffer/src')
+# Transitional legacy include path until Wave 6 removes piece_tree.h.
 inc_buffer_legacy = include_directories('src/buffer/legacy')
 
 novus_core_base = static_library(
@@ -131,7 +132,7 @@ novus_buffer = static_library(
         'src/buffer/src/buffer.c',
         'src/buffer/src/text_source.c',
     ],
-    include_directories: [inc_buffer_public, inc_buffer_legacy],
+    include_directories: [inc_buffer_public, inc_buffer_private, inc_buffer_legacy],
     dependencies: [novus_core_base_dep, novus_text_dep],
 )
 
@@ -141,10 +142,16 @@ novus_buffer_dep = declare_dependency(
     dependencies: [novus_core_base_dep, novus_text_dep],
 )
 
-# Transitional legacy dependency exposing piece_tree.h and store.h.
+# Transitional legacy dependency exposing piece_tree.h.
 novus_buffer_legacy_dep = declare_dependency(
     link_with: novus_buffer,
     include_directories: [inc_buffer_public, inc_buffer_legacy],
+    dependencies: [novus_core_base_dep, novus_text_dep],
+)
+
+novus_buffer_test_dep = declare_dependency(
+    link_with: novus_buffer,
+    include_directories: [inc_buffer_public, inc_buffer_private, inc_buffer_legacy],
     dependencies: [novus_core_base_dep, novus_text_dep],
 )
 
@@ -360,7 +367,7 @@ test_piece_tree = executable(
     ['tests/unit/test_piece_tree.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_test_dep],
 )
 
 test_buffer = executable(

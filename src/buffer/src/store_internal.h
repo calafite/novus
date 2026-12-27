@@ -5,22 +5,17 @@
  */
 #pragma once
 
-/*
- * transitional legacy header until Buffer becomes opaque and no longer exposes store types.
- */
-
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 
 constexpr u32 PIECE_MAX_BYTES = 65536U;
-constexpr u64 DEFAULT_MMAP_THRESHOLD = 1024ULL * 1024ULL;
 
-typedef struct {
+typedef struct OrigStore {
     MappedBuffer* backing;
 } OrigStore;
 
-typedef struct {
+typedef struct AddStore {
     HeapBuf pages;
 } AddStore;
 

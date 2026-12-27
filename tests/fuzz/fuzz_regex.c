@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-08
+ * modified: 2026-12-27
+ */
 #include "../unit/regex_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
@@ -98,7 +103,15 @@ static void put_both(Frag* f, RefOp op, int32_t x) {
 }
 
 static const char* const CLASS_PATS[] = {
-    "[ab]", "[^ab]", "\\d", "\\w", "\\s", "\\D", "[a-c\xE6\x97\xA5]", "[^\xE6\x97\xA5\n]", "\\W",
+    "[ab]",
+    "[^ab]",
+    "\\d",
+    "\\w",
+    "\\s",
+    "\\D",
+    "[a-c\xE6\x97\xA5]",
+    "[^\xE6\x97\xA5\n]",
+    "\\W",
     "[\xC3\xA9-\xE6\x97\xA5]",
 };
 constexpr uint32_t CLASS_COUNT = 10;
@@ -380,7 +393,7 @@ static void gen_group(Gen* g, Frag* a, bool capture) {
 
 static bool frag_fits(const Frag* f, uint32_t factor) {
     return f->pat_len * 2 + 16 < GEN_MAX_PAT && f->flen * factor + 8 < GEN_MAX_CODE
-        && f->rlen * factor + 8 < GEN_MAX_CODE;
+           && f->rlen * factor + 8 < GEN_MAX_CODE;
 }
 
 static void gen_step(Gen* g, uint64_t* rng) {
@@ -559,9 +572,8 @@ static bool ref_run(
                 pc = (uint32_t)((int32_t)pc + in->x);
                 continue;
             case R_SAVE:
-                stack[sp++] = (RefEnt){
-                    .pc = 0, .pos = 0, .slot = (uint32_t)in->x, .val = caps[in->x]
-                };
+                stack[sp++] =
+                    (RefEnt){ .pc = 0, .pos = 0, .slot = (uint32_t)in->x, .val = caps[in->x] };
                 caps[in->x] = pos;
                 pc += 1;
                 continue;
@@ -591,7 +603,7 @@ static bool ref_run(
                         continue;
                     }
                 } else if (pos > 0 && t->plen[pos] != 0 && pos - t->plen[pos] >= bound
-                    && ref_token_matches(in, t->pcp[pos], t->praw[pos])) {
+                           && ref_token_matches(in, t->pcp[pos], t->praw[pos])) {
                     pos -= t->plen[pos];
                     pc += 1;
                     continue;
@@ -704,8 +716,8 @@ static void build_prog(const Gen* g, RefProg* p) {
 }
 
 static const char* const TEXT_PIECES[] = {
-    "a", "b", "c", "1", " ", "\n", "_", "\xE6\x97\xA5", "\xC3\xA9", "\x80", "\xE6", "\x97", "\xFF",
-    "\xC3", "\xA9", "a", "b", "\xA5", "\xE6\x97",
+    "a",    "b",    "c",    "1",    " ",    "\n", "_", "\xE6\x97\xA5", "\xC3\xA9", "\x80",
+    "\xE6", "\x97", "\xFF", "\xC3", "\xA9", "a",  "b", "\xA5",         "\xE6\x97",
 };
 constexpr uint32_t TEXT_PIECE_COUNT = 19;
 
@@ -725,7 +737,7 @@ static uint32_t gen_text(uint8_t* out, uint64_t* rng) {
 }
 
 static void build_fragmented(RegexFixture* fx, const uint8_t* bytes, uint32_t n, uint64_t* rng) {
-    TEST_ASSERT(buffer_init_empty(&fx->buf) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &fx->buf) == STATUS_OK);
     uint32_t starts[TEXT_MAX + 2];
     uint32_t count = 0;
     uint32_t pos = 0;
@@ -739,16 +751,16 @@ static void build_fragmented(RegexFixture* fx, const uint8_t* bytes, uint32_t n,
         uint32_t lo = starts[k - 1];
         ByteSlice piece = slice_from_parts(bytes + lo, starts[k] - lo);
         TEST_ASSERT(
-            buffer_apply_edit(&fx->buf, 0, 0, piece, slice_empty(), slice_empty(), &id) == STATUS_OK
+            buffer_apply_edit(fx->buf, 0, 0, piece, slice_empty(), slice_empty(), &id) == STATUS_OK
         );
     }
-    TEST_ASSERT(buffer_total_bytes(&fx->buf) == n);
+    TEST_ASSERT(buffer_total_bytes(fx->buf) == n);
     uint8_t back[TEXT_MAX + 1];
     if (n > 0) {
-        TEST_ASSERT(buffer_read(&fx->buf, 0, n, back) == STATUS_OK);
+        TEST_ASSERT(buffer_read(fx->buf, 0, n, back) == STATUS_OK);
         TEST_ASSERT(memcmp(back, bytes, n) == 0);
     }
-    fx->text = (RegexText){ .tree = &fx->buf.pieces, .root = fx->buf.active_root };
+    fx->text = (RegexText){ .tree = buffer_pieces(fx->buf), .root = buffer_active_root(fx->buf) };
 }
 
 static uint32_t random_boundary(const RefText* t, uint64_t* rng) {
@@ -789,12 +801,7 @@ static void dump_case(const Frag* f, const RefText* t) {
     fprintf(stderr, "\n");
 }
 
-static RegexStep drive(
-    RegexSearch* s,
-    RegexText text,
-    uint64_t budget_bytes,
-    RegexMatch* out
-) {
+static RegexStep drive(RegexSearch* s, RegexText text, uint64_t budget_bytes, RegexMatch* out) {
     RegexBudget budget = { .max_bytes = budget_bytes, .deadline_ns = 0 };
     RegexStep r = REGEX_STEP_MORE;
     uint32_t guard = 0;
@@ -919,8 +926,7 @@ static void check_iteration(
             guard += 1;
             TEST_ASSERT(guard < 100000);
         }
-        if ((r == REGEX_STEP_FOUND) != want
-            || (want && !same_match(&m, caps, p->groups))) {
+        if ((r == REGEX_STEP_FOUND) != want || (want && !same_match(&m, caps, p->groups))) {
             *ok = false;
             break;
         }

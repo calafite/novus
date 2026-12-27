@@ -120,14 +120,14 @@ static void generate_payload(uint64_t* rng, HeapBuf* out, bool large) {
 }
 
 static void verify_buffer_and_lines(uint64_t* rng, const Buffer* buf, ByteSlice ref) {
-    piece_tree_verify_invariants(&buf->pieces, buf->active_root);
+    piece_tree_verify_invariants(buffer_pieces(buf), buffer_active_root(buf));
     uint64_t total = buffer_total_bytes(buf);
     TEST_ASSERT(total == ref.len);
 
     HeapBuf read_buf = { 0 };
     heap_buf_init(&read_buf);
     PieceCursor cur = { 0 };
-    piece_cursor_seek(&cur, &buf->pieces, buf->active_root, 0);
+    piece_cursor_seek(&cur, buffer_pieces(buf), buffer_active_root(buf), 0);
     ByteSlice chunk = slice_empty();
     while (piece_cursor_next_chunk(&cur, &chunk)) {
         TEST_ASSERT(heap_buf_append(&read_buf, chunk.ptr, chunk.len) == STATUS_OK);
@@ -189,7 +189,7 @@ static void sync_snapshots_alive(const Buffer* buf, HeapBuf* snaps_buf) {
     uint64_t count = snaps_buf->len / (uint64_t)sizeof(RefSnapshot);
     RefSnapshot* snaps = (RefSnapshot*)snaps_buf->data;
     for (uint64_t i = 0; i < count; i += 1) {
-        if (snaps[i].alive && !undo_tree_is_live(buf->undo, snaps[i].id)) {
+        if (snaps[i].alive && !undo_tree_is_live(buffer_undo_tree(buf), snaps[i].id)) {
             snaps[i].alive = false;
             heap_buf_destroy(&snaps[i].text);
         }
@@ -237,10 +237,10 @@ static void verify_steps_mapping(
     for (uint32_t m = 0; m < MARKER_COUNT; m += 1) {
         uint64_t p0 = rng_range(rng, start_len + 1ULL);
         PosAssoc assoc = (m % 2U == 0U) ? ASSOC_BEFORE : ASSOC_AFTER;
-        uint64_t via_undo = undo_steps_map_pos(buf->undo, steps, step_count, p0, assoc);
+        uint64_t via_undo = undo_steps_map_pos(buffer_undo_tree(buf), steps, step_count, p0, assoc);
         uint64_t manual = p0;
         for (uint64_t s = 0; s < step_count; s += 1) {
-            const UndoNode* un = undo_tree_get_const(buf->undo, steps[s].node_id);
+            const UndoNode* un = undo_tree_get_const(buffer_undo_tree(buf), steps[s].node_id);
             if (steps[s].is_inverse) {
                 manual = flat_map_changes_inverse(undo_node_changes(un), manual, assoc);
             } else {
@@ -253,8 +253,8 @@ static void verify_steps_mapping(
 
 static void run_seed(uint64_t seed) {
     uint64_t rng = seed;
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
 
     HeapBuf ref_text = { 0 };
     HeapBuf payload = { 0 };
@@ -264,7 +264,7 @@ static void run_seed(uint64_t seed) {
     heap_buf_init(&payload);
     heap_buf_init(&snaps);
     heap_buf_init(&steps);
-    add_snapshot(&snaps, undo_tree_current(buf.undo), &ref_text);
+    add_snapshot(&snaps, undo_tree_current(buffer_undo_tree(buf)), &ref_text);
 
     uint64_t markers_before[MARKER_COUNT] = { 0 };
     uint64_t markers_after[MARKER_COUNT] = { 0 };
@@ -283,7 +283,7 @@ static void run_seed(uint64_t seed) {
                 markers_before[m] = p;
                 markers_after[m] = p;
             }
-            TEST_ASSERT(buffer_begin_edit(&buf, slice_empty()) == STATUS_OK);
+            TEST_ASSERT(buffer_begin_edit(buf, slice_empty()) == STATUS_OK);
             for (uint64_t e = 0; e < sub_edits; e += 1) {
                 uint64_t pos = rng_range(&rng, ref_text.len + 1ULL);
                 uint64_t max_del = ref_text.len - pos;
@@ -297,7 +297,7 @@ static void run_seed(uint64_t seed) {
                 uint64_t actual_pos = 0;
                 uint64_t actual_del = 0;
                 TEST_ASSERT(
-                    buffer_edit_replace(&buf, pos, del_len, ins, &actual_pos, &actual_del)
+                    buffer_edit_replace(buf, pos, del_len, ins, &actual_pos, &actual_del)
                     == STATUS_OK
                 );
                 ref_apply_edit(&ref_text, actual_pos, actual_del, ins);
@@ -311,29 +311,35 @@ static void run_seed(uint64_t seed) {
                 }
             }
             for (uint32_t m = 0; m < MARKER_COUNT; m += 1) {
-                uint64_t cs_b = change_map_pos(buf.open_changes, pre_before[m], ASSOC_BEFORE);
-                uint64_t cs_a = change_map_pos(buf.open_changes, pre_after[m], ASSOC_AFTER);
+                uint64_t cs_b =
+                    change_map_pos(buffer_open_changes(buf), pre_before[m], ASSOC_BEFORE);
+                uint64_t cs_a = change_map_pos(buffer_open_changes(buf), pre_after[m], ASSOC_AFTER);
                 if (sub_edits == 1ULL) {
                     TEST_ASSERT(cs_b == markers_before[m]);
                     TEST_ASSERT(cs_a == markers_after[m]);
                 }
                 TEST_ASSERT(
-                    cs_b == flat_map_changes_forward(buf.open_changes, pre_before[m], ASSOC_BEFORE)
+                    cs_b
+                    == flat_map_changes_forward(
+                        buffer_open_changes(buf), pre_before[m], ASSOC_BEFORE
+                    )
                 );
                 TEST_ASSERT(
-                    cs_a == flat_map_changes_forward(buf.open_changes, pre_after[m], ASSOC_AFTER)
+                    cs_a
+                    == flat_map_changes_forward(buffer_open_changes(buf), pre_after[m], ASSOC_AFTER)
                 );
             }
             UndoId committed = UNDO_NULL;
-            TEST_ASSERT(buffer_commit_edit(&buf, slice_empty(), &committed) == STATUS_OK);
-            add_snapshot(&snaps, undo_tree_current(buf.undo), &ref_text);
-            sync_snapshots_alive(&buf, &snaps);
+            TEST_ASSERT(buffer_commit_edit(buf, slice_empty(), &committed) == STATUS_OK);
+            add_snapshot(&snaps, undo_tree_current(buffer_undo_tree(buf)), &ref_text);
+            sync_snapshots_alive(buf, &snaps);
         } else if (action < 72ULL) {
             uint64_t start_len = ref_text.len;
-            ExecStatus st = buffer_undo(&buf, &steps);
+            ExecStatus st = buffer_undo(buf, &steps);
             if (st == STATUS_OK) {
-                verify_steps_mapping(&rng, &buf, &steps, start_len);
-                const RefSnapshot* snap = find_snapshot(&snaps, undo_tree_current(buf.undo));
+                verify_steps_mapping(&rng, buf, &steps, start_len);
+                const RefSnapshot* snap =
+                    find_snapshot(&snaps, undo_tree_current(buffer_undo_tree(buf)));
                 ref_text.len = 0;
                 TEST_ASSERT(
                     heap_buf_append(&ref_text, snap->text.data, snap->text.len) == STATUS_OK
@@ -342,16 +348,19 @@ static void run_seed(uint64_t seed) {
                 TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
             }
         } else if (action < 84ULL) {
-            uint32_t cc = undo_tree_child_count(buf.undo, undo_tree_current(buf.undo));
+            uint32_t cc = undo_tree_child_count(
+                buffer_undo_tree(buf), undo_tree_current(buffer_undo_tree(buf))
+            );
             if (cc > 1U) {
                 uint32_t branch = u32_from_u64(rng_range(&rng, (uint64_t)cc));
-                TEST_ASSERT(undo_tree_select_branch(buf.undo, branch) == STATUS_OK);
+                TEST_ASSERT(buffer_select_undo_branch(buf, branch) == STATUS_OK);
             }
             uint64_t start_len = ref_text.len;
-            ExecStatus st = buffer_redo(&buf, &steps);
+            ExecStatus st = buffer_redo(buf, &steps);
             if (st == STATUS_OK) {
-                verify_steps_mapping(&rng, &buf, &steps, start_len);
-                const RefSnapshot* snap = find_snapshot(&snaps, undo_tree_current(buf.undo));
+                verify_steps_mapping(&rng, buf, &steps, start_len);
+                const RefSnapshot* snap =
+                    find_snapshot(&snaps, undo_tree_current(buffer_undo_tree(buf)));
                 ref_text.len = 0;
                 TEST_ASSERT(
                     heap_buf_append(&ref_text, snap->text.data, snap->text.len) == STATUS_OK
@@ -367,8 +376,8 @@ static void run_seed(uint64_t seed) {
                 uint64_t idx = (pick + off) % count;
                 if (snap_arr[idx].alive) {
                     uint64_t start_len = ref_text.len;
-                    TEST_ASSERT(buffer_checkout_undo(&buf, snap_arr[idx].id, &steps) == STATUS_OK);
-                    verify_steps_mapping(&rng, &buf, &steps, start_len);
+                    TEST_ASSERT(buffer_checkout_undo(buf, snap_arr[idx].id, &steps) == STATUS_OK);
+                    verify_steps_mapping(&rng, buf, &steps, start_len);
                     ref_text.len = 0;
                     TEST_ASSERT(
                         heap_buf_append(&ref_text, snap_arr[idx].text.data, snap_arr[idx].text.len)
@@ -379,13 +388,13 @@ static void run_seed(uint64_t seed) {
             }
         } else {
             uint32_t limit = u32_from_u64(5U + rng_range(&rng, 40ULL));
-            TEST_ASSERT(buffer_set_undo_limit(&buf, limit) == STATUS_OK);
-            sync_snapshots_alive(&buf, &snaps);
+            TEST_ASSERT(buffer_set_undo_limit(buf, limit) == STATUS_OK);
+            sync_snapshots_alive(buf, &snaps);
             if (rng_range(&rng, 2ULL) == 0) {
-                TEST_ASSERT(buffer_compact_pieces(&buf) == STATUS_OK);
+                TEST_ASSERT(buffer_compact_pieces(buf) == STATUS_OK);
             }
         }
-        verify_buffer_and_lines(&rng, &buf, slice_from_parts(ref_text.data, ref_text.len));
+        verify_buffer_and_lines(&rng, buf, slice_from_parts(ref_text.data, ref_text.len));
     }
 
     uint64_t count = snaps.len / (uint64_t)sizeof(RefSnapshot);
@@ -399,7 +408,7 @@ static void run_seed(uint64_t seed) {
     heap_buf_destroy(&snaps);
     heap_buf_destroy(&payload);
     heap_buf_destroy(&ref_text);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_fuzz_buffer_seeds(void) {

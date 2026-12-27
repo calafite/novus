@@ -295,7 +295,7 @@ void job_cancel_view(Workspace* ws, ViewId view) {
     }
     const PosMap map = {
         .changes = nullptr,
-        .undo = ws_buffer_const(ws, buffer)->buf.undo,
+        .undo = buffer_undo_tree(ws_buffer_const(ws, buffer)->buf),
         .steps = steps,
         .step_count = count,
     };

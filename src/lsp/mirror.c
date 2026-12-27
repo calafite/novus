@@ -95,7 +95,7 @@ static ExecStatus index_lines(LspMirror* m) {
     m->text.len = 0;
     ExecStatus st = heap_buf_reserve(&m->text, total);
     PieceCursor cur = { 0 };
-    piece_cursor_seek(&cur, &buf->pieces, buf->active_root, 0);
+    piece_cursor_seek(&cur, buffer_pieces(buf), buffer_active_root(buf), 0);
     ByteSlice chunk = slice_empty();
     while (st == STATUS_OK && piece_cursor_next_chunk(&cur, &chunk)) {
         st = heap_buf_append(&m->text, chunk.ptr, chunk.len);

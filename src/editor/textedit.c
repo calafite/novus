@@ -171,12 +171,12 @@
     if (status != STATUS_OK) {
         return status;
     }
-    status = buffer_begin_edit(&slot->buf, slice_from_parts(blob->data, blob->len));
+    status = buffer_begin_edit(slot->buf, slice_from_parts(blob->data, blob->len));
     if (status != STATUS_OK) {
         return status;
     }
     status = sel_edit_sweep(
-        &slot->buf, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
+        slot->buf, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
         (const ByteSlice*)texts->data, count, ws->changes
     );
     if (status != STATUS_OK) {
@@ -190,7 +190,7 @@
     if (status != STATUS_OK) {
         return status;
     }
-    return buffer_commit_edit(&slot->buf, slice_from_parts(blob->data, blob->len), nullptr);
+    return buffer_commit_edit(slot->buf, slice_from_parts(blob->data, blob->len), nullptr);
 }
 
 /**
@@ -404,7 +404,7 @@ void tedit_clear(TextEditList* list) {
     assert(list != nullptr);
     assert(!ws_buffer_const(ws, buffer)->group_open);
 
-    const Buffer* target = &ws_buffer_const(ws, buffer)->buf;
+    const Buffer* target = ws_buffer_const(ws, buffer)->buf;
     ExecStatus status = tedit_prepare(list, buffer_total_bytes(target), true);
     if (status != STATUS_OK || tedit_count(list) == 0) {
         return status;

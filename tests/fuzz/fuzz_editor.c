@@ -278,7 +278,7 @@ static void snapshot_take(Snapshot* snap, const Fx* fx) {
     }
     read_all(fx_buf_c(fx), &snap->text);
     TEST_ASSERT(sel_set_clone(&fx_view_c(fx)->sel, &snap->sel) == STATUS_OK);
-    snap->groups = undo_tree_group_count(fx_buf_c(fx)->undo);
+    snap->groups = undo_tree_group_count(buffer_undo_tree(fx_buf_c(fx)));
     snap->armed = true;
 }
 
@@ -364,8 +364,8 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     fx.ws.options.filter_jobs = FILTER_FUZZ_JOBS;
     fx.ws.job_immediate_ns = UINT64_MAX;
     fx.ws.job_step_bytes = rng_range(&rng, 3) == 0 ? JOB_BYTES_UNLIMITED : 1U + rng_range(&rng, 24);
-    UndoId base = undo_tree_current(fx_buf(&fx)->undo);
-    TEST_ASSERT(undo_id_eq(base, undo_tree_root(fx_buf(&fx)->undo)));
+    UndoId base = undo_tree_current(buffer_undo_tree(fx_buf(&fx)));
+    TEST_ASSERT(undo_id_eq(base, undo_tree_root(buffer_undo_tree(fx_buf(&fx)))));
     HeapBuf base_text = { 0 };
     heap_buf_init(&base_text);
     read_all(fx_buf(&fx), &base_text);
@@ -376,7 +376,7 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
         fx.now += 1U + rng_range(&rng, 300U * 1000000ULL);
         send_random_key(&fx, &rng);
         check_editor(&fx);
-        if (snap.armed && undo_tree_group_count(fx_buf(&fx)->undo) == snap.groups + 1U
+        if (snap.armed && undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == snap.groups + 1U
             && fx.ws.mode != MODE_INSERT && fx.ws.mode != MODE_COMMAND
             && !fx_slot(&fx)->group_open) {
             roundtrip_check(&fx, &snap);
@@ -411,11 +411,12 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     TEST_ASSERT(
         fx.ws.mode != MODE_INSERT && fx.ws.mode != MODE_COMMAND && !fx_slot(&fx)->group_open
     );
-    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(fx_buf(&fx)->undo); i += 1U) {
+    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(buffer_undo_tree(fx_buf(&fx)));
+         i += 1U) {
         keys(&fx, "u");
         check_editor(&fx);
     }
-    TEST_ASSERT(undo_id_eq(undo_tree_current(fx_buf(&fx)->undo), base));
+    TEST_ASSERT(undo_id_eq(undo_tree_current(buffer_undo_tree(fx_buf(&fx))), base));
     TEST_ASSERT(text_equals(fx_buf(&fx), &base_text));
     heap_buf_destroy(&base_text);
     heap_buf_destroy(&text);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 #include "editor/editor.h"
 
@@ -87,7 +87,7 @@ typedef enum : uint8_t {
         .view_id = ws->focus,
         .view = view,
         .slot = slot,
-        .buf = &slot->buf,
+        .buf = slot->buf,
     };
 }
 

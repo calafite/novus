@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-02
+ * modified: 2026-12-27
+ */
 #include "selection/edit.h"
 
 #include "buffer/buffer.h"
@@ -40,9 +45,7 @@ static Selection landed(
     }
     uint64_t ins = kind == SEL_EDIT_INSERT_BEFORE ? ins_before + text_len : ins_before;
     return sel_from_range(
-        shifted(sel_start(old), ins, del_before),
-        shifted(sel_end(old), ins, del_before),
-        forward
+        shifted(sel_start(old), ins, del_before), shifted(sel_end(old), ins, del_before), forward
     );
 }
 
@@ -56,7 +59,7 @@ static Selection landed(
 ) {
     assert(buf != nullptr);
     assert(set != nullptr);
-    assert(buf->open_gen != 0);
+    assert(buffer_open_gen(buf) != 0);
     assert(sel_set_is_normalized(set));
     uint64_t count = sel_set_count(set);
     assert(text_count == 0 || text_count == 1 || text_count == count);
@@ -90,12 +93,7 @@ static Selection landed(
         uint64_t actual_pos = 0;
         uint64_t actual_del = 0;
         ExecStatus st = buffer_edit_replace(
-            buf,
-            shifted(pre_pos, ins_acc, del_acc),
-            pre_del,
-            text,
-            &actual_pos,
-            &actual_del
+            buf, shifted(pre_pos, ins_acc, del_acc), pre_del, text, &actual_pos, &actual_del
         );
         if (st != STATUS_OK) {
             return st;

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-13
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/structural.h"
 
@@ -46,7 +46,7 @@ typedef struct {
 [[nodiscard]] static const Buffer* job_buffer(const Workspace* workspace) {
     assert(workspace != nullptr);
 
-    return &ws_buffer_const(workspace, workspace->job.buffer)->buf;
+    return ws_buffer_const(workspace, workspace->job.buffer)->buf;
 }
 
 /**
@@ -489,7 +489,7 @@ static void publish_count(Workspace* workspace, uint64_t count) {
         .view_id = view_id,
         .view = view,
         .slot = slot,
-        .buf = &slot->buf,
+        .buf = slot->buf,
     };
     workspace->job.kind = JOB_NONE;
     if (count == 0) {
@@ -606,7 +606,7 @@ cleanup:
     }
 
     const Buffer* buffer = job_buffer(workspace);
-    const RegexText text = { .tree = &buffer->pieces, .root = buffer->active_root };
+    const RegexText text = { .tree = buffer_pieces(buffer), .root = buffer_active_root(buffer) };
     RegexMatch match = { 0 };
     const RegexStep step = regex_iter_next(&job->iter, text, budget, &match);
     switch (step) {

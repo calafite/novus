@@ -76,7 +76,7 @@ static uint64_t rng_below(Rng* rng, uint64_t bound) {
 }
 
 static GEdit random_edit(Rng* rng, const GFx* fx) {
-    uint64_t total = buffer_total_bytes(&fx->buf);
+    uint64_t total = buffer_total_bytes(fx->buf);
     uint64_t pos = rng_below(rng, total + 1U);
     uint64_t del = rng_below(rng, 4U) == 0 ? rng_below(rng, min_u64(total - pos, 12U) + 1U) : 0;
     bool insert = total < TEXT_SOFT_CAP && (del == 0 || rng_below(rng, 3U) != 0);
@@ -260,7 +260,7 @@ static void garbage_op(Rng* rng, GFx* fx) {
         for (uint64_t i = 0; i < count; i += 1U) {
             edits[i] = random_edit(rng, fx);
         }
-        uint64_t total = buffer_total_bytes(&fx->buf);
+        uint64_t total = buffer_total_bytes(fx->buf);
         for (uint64_t i = 0; i < count; i += 1U) {
             edits[i].pos = min_u64(edits[i].pos, total);
             edits[i].del = min_u64(edits[i].del, total - edits[i].pos);
@@ -274,7 +274,7 @@ static void garbage_op(Rng* rng, GFx* fx) {
     } else {
         uint64_t steps = rng_below(rng, 4U);
         for (uint64_t i = 0; i < steps; i += 1U) {
-            TEST_ASSERT(gparse_advance(&fx->parse, &fx->buf, 1) == STATUS_OK);
+            TEST_ASSERT(gparse_advance(&fx->parse, fx->buf, 1) == STATUS_OK);
         }
     }
 }
@@ -284,8 +284,8 @@ static void spans_equal(GFx* fx, GrammarParse* other, uint64_t top, uint64_t bou
     const SyntaxSpan* b = nullptr;
     uint64_t na = 0;
     uint64_t nb = 0;
-    TEST_ASSERT(gparse_collect(&fx->parse, &fx->reg, &fx->buf, top, bound, &a, &na) == STATUS_OK);
-    TEST_ASSERT(gparse_collect(other, &fx->reg, &fx->buf, top, bound, &b, &nb) == STATUS_OK);
+    TEST_ASSERT(gparse_collect(&fx->parse, &fx->reg, fx->buf, top, bound, &a, &na) == STATUS_OK);
+    TEST_ASSERT(gparse_collect(other, &fx->reg, fx->buf, top, bound, &b, &nb) == STATUS_OK);
     TEST_ASSERT(na == nb);
     for (uint64_t i = 0; i < na; i += 1U) {
         TEST_ASSERT(a[i].start == b[i].start && a[i].end == b[i].end && a[i].kind == b[i].kind);
@@ -297,10 +297,10 @@ static void check_spans(GFx* fx, Rng* rng) {
     gparse_init(&other);
     TEST_ASSERT(gparse_attach(&other, &fx->reg, fx->lang) == STATUS_OK);
     while (gparse_has_work(&other)) {
-        TEST_ASSERT(gparse_advance(&other, &fx->buf, 0) == STATUS_OK);
+        TEST_ASSERT(gparse_advance(&other, fx->buf, 0) == STATUS_OK);
     }
     if (!ts_node_has_error(ts_tree_root_node(other.tree))) {
-        uint64_t total = buffer_total_bytes(&fx->buf);
+        uint64_t total = buffer_total_bytes(fx->buf);
         spans_equal(fx, &other, 0, total);
         for (uint32_t i = 0; i < 4U; i += 1U) {
             uint64_t top = rng_below(rng, total + 1U);
@@ -312,7 +312,7 @@ static void check_spans(GFx* fx, Rng* rng) {
 }
 
 static bool guarded_history(GFx* fx, UndoId base, bool redo) {
-    if (!redo && undo_id_eq(undo_tree_current(fx->buf.undo), base)) {
+    if (!redo && undo_id_eq(undo_tree_current(buffer_undo_tree(fx->buf)), base)) {
         return false;
     }
     return gfx_history(fx, redo);
@@ -330,7 +330,7 @@ static void valid_op_or_history(Rng* rng, GFx* fx, UndoId base) {
     } else {
         uint64_t steps = rng_below(rng, 4U);
         for (uint64_t i = 0; i < steps; i += 1U) {
-            TEST_ASSERT(gparse_advance(&fx->parse, &fx->buf, 1) == STATUS_OK);
+            TEST_ASSERT(gparse_advance(&fx->parse, fx->buf, 1) == STATUS_OK);
         }
     }
 }
@@ -340,7 +340,7 @@ static void run_seed(const GrammarArgs* args, uint64_t seed, bool valid_mode) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[\n  1,\n  \"a\",\n  {\"k\": null},\n0\n]\n");
     TreeCheck mode = valid_mode ? TREE_CHECK_VALID : TREE_CHECK_LENIENT;
-    UndoId base = valid_mode ? undo_tree_current(fx.buf.undo) : UNDO_NULL;
+    UndoId base = valid_mode ? undo_tree_current(buffer_undo_tree(fx.buf)) : UNDO_NULL;
     for (uint32_t op = 0; op < FUZZ_OPS; op += 1U) {
         if (valid_mode) {
             valid_op_or_history(&rng, &fx, base);

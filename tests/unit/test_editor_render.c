@@ -501,8 +501,8 @@ static void test_missing_file_opens_as_new_buffer(void) {
         ws_open(&ws, scratch, slice_from_cstr("/nonexistent-dir-novus/x.txt"), ROWS, COLS)
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_total_bytes(&ws_focused_buffer(&ws)->buf) == 0);
-    TEST_ASSERT(!buffer_is_dirty(&ws_focused_buffer(&ws)->buf));
+    TEST_ASSERT(buffer_total_bytes(ws_focused_buffer(&ws)->buf) == 0);
+    TEST_ASSERT(!buffer_is_dirty(ws_focused_buffer(&ws)->buf));
     TEST_ASSERT(sel_set_count(&ws_focused_view(&ws)->sel) == 1);
     ws_destroy(&ws);
     arena_destroy(scratch);

@@ -179,8 +179,8 @@ static int32_t find_col(const Fx* fx, uint16_t row, const char* needle) {
 }
 
 static bool file_path_ends_with(Fx* fx, const char* suffix) {
-    const HeapBuf* path = &fx_buf(fx)->file_path;
-    return slice_ends_with(slice_from_parts(path->data, path->len), slice_from_cstr(suffix));
+    ByteSlice path = buffer_file_path(fx_buf(fx));
+    return slice_ends_with(path, slice_from_cstr(suffix));
 }
 
 static Selection primary_sel(const Fx* fx) {
@@ -869,7 +869,7 @@ static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {
     uint32_t checked = 0;
     const View* v = ws_view_const(&fx->ws, id);
     uint16_t gutter =
-        layout_gutter_width(&ws_buffer_const(&fx->ws, v->buffer)->buf, &v->cfg, text_area.w);
+        layout_gutter_width(ws_buffer_const(&fx->ws, v->buffer)->buf, &v->cfg, text_area.w);
     for (uint16_t row = text_area.y; row < text_area.y + text_area.h; row += 1U) {
         for (uint16_t col = u16_from_u32((uint32_t)text_area.x + gutter);
              col < text_area.x + text_area.w; col += 1U) {

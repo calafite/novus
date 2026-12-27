@@ -5,7 +5,9 @@
  */
 #include "buffer/buffer.h"
 #include "buffer/observer.h"
+#include "buffer/piece_tree.h"
 #include "buffer/text_source.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -16,7 +18,7 @@
 #include <stdint.h>
 
 static void assert_buffer_eq(const Buffer* buf, ByteSlice expected) {
-    piece_tree_verify_invariants(&buf->pieces, buf->active_root);
+    piece_tree_verify_invariants(buffer_pieces(buf), buffer_active_root(buf));
     uint64_t total = buffer_total_bytes(buf);
     TEST_ASSERT(total == expected.len);
     if (total == 0) {
@@ -45,22 +47,24 @@ static ExecStatus join_path(HeapBuf* out, ByteSlice dir, ByteSlice name) {
 }
 
 static void test_open_edit_noop_and_branching(void) {
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
-    TEST_ASSERT(!buffer_is_dirty(&buf));
+    buffer_destroy(nullptr);
 
-    TEST_ASSERT(buffer_begin_edit(&buf, slice_from_cstr("s0")) == STATUS_OK);
-    TEST_ASSERT(buffer_is_dirty(&buf));
+    Buffer* buf = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
+    TEST_ASSERT(!buffer_is_dirty(buf));
+
+    TEST_ASSERT(buffer_begin_edit(buf, slice_from_cstr("s0")) == STATUS_OK);
+    TEST_ASSERT(buffer_is_dirty(buf));
     TEST_ASSERT(
-        buffer_edit_replace(&buf, 0, 0, slice_from_cstr("abc"), nullptr, nullptr) == STATUS_OK
+        buffer_edit_replace(buf, 0, 0, slice_from_cstr("abc"), nullptr, nullptr) == STATUS_OK
     );
-    TEST_ASSERT(buffer_edit_replace(&buf, 0, 3, slice_empty(), nullptr, nullptr) == STATUS_OK);
+    TEST_ASSERT(buffer_edit_replace(buf, 0, 3, slice_empty(), nullptr, nullptr) == STATUS_OK);
     UndoId noop_id = UNDO_NULL;
-    TEST_ASSERT(buffer_commit_edit(&buf, slice_from_cstr("s0"), &noop_id) == STATUS_OK);
-    TEST_ASSERT(undo_id_eq(noop_id, undo_tree_root(buf.undo)));
-    TEST_ASSERT(undo_tree_group_count(buf.undo) == 0);
-    TEST_ASSERT(!buffer_is_dirty(&buf));
-    assert_buffer_eq(&buf, slice_empty());
+    TEST_ASSERT(buffer_commit_edit(buf, slice_from_cstr("s0"), &noop_id) == STATUS_OK);
+    TEST_ASSERT(undo_id_eq(noop_id, undo_tree_root(buffer_undo_tree(buf))));
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 0);
+    TEST_ASSERT(!buffer_is_dirty(buf));
+    assert_buffer_eq(buf, slice_empty());
 
     UndoId u1 = UNDO_NULL;
     UndoId u2 = UNDO_NULL;
@@ -68,92 +72,93 @@ static void test_open_edit_noop_and_branching(void) {
     UndoId u_branch = UNDO_NULL;
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 0, 0, slice_from_cstr("hello world"), slice_empty(), slice_empty(), &u1
+            buf, 0, 0, slice_from_cstr("hello world"), slice_empty(), slice_empty(), &u1
         )
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(&buf, 6, 5, slice_from_cstr("novus"), slice_empty(), slice_empty(), &u2)
+        buffer_apply_edit(buf, 6, 5, slice_from_cstr("novus"), slice_empty(), slice_empty(), &u2)
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(&buf, 11, 0, slice_from_cstr("!"), slice_empty(), slice_empty(), &u3)
+        buffer_apply_edit(buf, 11, 0, slice_from_cstr("!"), slice_empty(), slice_empty(), &u3)
         == STATUS_OK
     );
-    assert_buffer_eq(&buf, slice_from_cstr("hello novus!"));
-    TEST_ASSERT(undo_tree_group_count(buf.undo) == 3);
+    assert_buffer_eq(buf, slice_from_cstr("hello novus!"));
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 3);
 
     HeapBuf steps = { 0 };
     heap_buf_init(&steps);
-    TEST_ASSERT(buffer_undo(&buf, &steps) == STATUS_OK);
-    TEST_ASSERT(buffer_undo(&buf, &steps) == STATUS_OK);
-    assert_buffer_eq(&buf, slice_from_cstr("hello world"));
+    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    assert_buffer_eq(buf, slice_from_cstr("hello world"));
 
     TEST_ASSERT(
-        buffer_apply_edit(
-            &buf, 0, 5, slice_from_cstr("hi"), slice_empty(), slice_empty(), &u_branch
-        )
+        buffer_apply_edit(buf, 0, 5, slice_from_cstr("hi"), slice_empty(), slice_empty(), &u_branch)
         == STATUS_OK
     );
-    assert_buffer_eq(&buf, slice_from_cstr("hi world"));
-    TEST_ASSERT(undo_tree_child_count(buf.undo, u1) == 2);
+    assert_buffer_eq(buf, slice_from_cstr("hi world"));
+    TEST_ASSERT(undo_tree_child_count(buffer_undo_tree(buf), u1) == 2);
 
     uint64_t marker = 7;
-    TEST_ASSERT(buffer_checkout_undo(&buf, u3, &steps) == STATUS_OK);
-    assert_buffer_eq(&buf, slice_from_cstr("hello novus!"));
+    TEST_ASSERT(buffer_checkout_undo(buf, u3, &steps) == STATUS_OK);
+    assert_buffer_eq(buf, slice_from_cstr("hello novus!"));
     const UndoStep* step_items = (const UndoStep*)steps.data;
     uint64_t step_count = steps.len / (uint64_t)sizeof(UndoStep);
     TEST_ASSERT(step_count == 3);
-    uint64_t mapped = undo_steps_map_pos(buf.undo, step_items, step_count, marker, ASSOC_BEFORE);
+    uint64_t mapped =
+        undo_steps_map_pos(buffer_undo_tree(buf), step_items, step_count, marker, ASSOC_BEFORE);
     TEST_ASSERT(mapped == 6);
 
-    TEST_ASSERT(buffer_checkout_undo(&buf, u1, &steps) == STATUS_OK);
-    TEST_ASSERT(undo_tree_select_branch(buf.undo, 0) == STATUS_OK);
-    TEST_ASSERT(buffer_redo(&buf, &steps) == STATUS_OK);
-    assert_buffer_eq(&buf, slice_from_cstr("hello novus"));
+    TEST_ASSERT(buffer_checkout_undo(buf, u1, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_select_undo_branch(buf, 0) == STATUS_OK);
+    TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
+    assert_buffer_eq(buf, slice_from_cstr("hello novus"));
 
     heap_buf_destroy(&steps);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_undo_limit_and_compaction(void) {
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
 
     for (uint32_t i = 0; i < 30; i += 1) {
         uint8_t ch = (uint8_t)('a' + (i % 26U));
         TEST_ASSERT(
             buffer_apply_edit(
-                &buf, buffer_total_bytes(&buf), 0, slice_from_parts(&ch, 1), slice_empty(),
+                buf, buffer_total_bytes(buf), 0, slice_from_parts(&ch, 1), slice_empty(),
                 slice_empty(), nullptr
             )
             == STATUS_OK
         );
     }
-    TEST_ASSERT(undo_tree_group_count(buf.undo) == 30);
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 30);
 
-    TEST_ASSERT(buffer_set_undo_limit(&buf, 5) == STATUS_OK);
-    TEST_ASSERT(undo_tree_group_count(buf.undo) == 5);
-    TEST_ASSERT(buffer_compact_pieces(&buf) == STATUS_OK);
-    TEST_ASSERT(slab_live_count(buf.pieces.nodes) <= slab_capacity(buf.pieces.nodes));
-    TEST_ASSERT(slab_live_count(buf.pieces.nodes) >= 1U);
-    assert_buffer_eq(&buf, slice_from_cstr("abcdefghijklmnopqrstuvwxyzabcd"));
+    TEST_ASSERT(buffer_set_undo_limit(buf, 5) == STATUS_OK);
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 5);
+    TEST_ASSERT(buffer_compact_pieces(buf) == STATUS_OK);
+    TEST_ASSERT(
+        slab_live_count(buffer_pieces(buf)->nodes) <= slab_capacity(buffer_pieces(buf)->nodes)
+    );
+    TEST_ASSERT(slab_live_count(buffer_pieces(buf)->nodes) >= 1U);
+    assert_buffer_eq(buf, slice_from_cstr("abcdefghijklmnopqrstuvwxyzabcd"));
 
     HeapBuf steps = { 0 };
     heap_buf_init(&steps);
     uint32_t undos = 0;
-    while (buffer_undo(&buf, &steps) == STATUS_OK) {
+    while (buffer_undo(buf, &steps) == STATUS_OK) {
         undos += 1;
     }
     TEST_ASSERT(undos == 5);
-    assert_buffer_eq(&buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
+    assert_buffer_eq(buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
 
-    TEST_ASSERT(buffer_set_undo_limit(&buf, 2) == STATUS_OK);
-    TEST_ASSERT(undo_tree_group_count(buf.undo) == 2);
-    assert_buffer_eq(&buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
+    TEST_ASSERT(buffer_set_undo_limit(buf, 2) == STATUS_OK);
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 2);
+    assert_buffer_eq(buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
 
     heap_buf_destroy(&steps);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_smart_atomic_save_suite(void) {
@@ -185,35 +190,46 @@ static void test_smart_atomic_save_suite(void) {
     ByteSlice big_s = slice_from_parts(p_big.data, p_big.len);
     ByteSlice peer_s = slice_from_parts(p_peer.data, p_peer.len);
 
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_open_file(&buf, scratch, main_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(allocator_heap(), scratch, main_s, DEFAULT_MMAP_THRESHOLD, &buf)
+        == STATUS_OK
+    );
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 0, 0, slice_from_cstr("initial content\n"), slice_empty(), slice_empty(), nullptr
+            buf, 0, 0, slice_from_cstr("initial content\n"), slice_empty(), slice_empty(), nullptr
         )
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
-    TEST_ASSERT(!buffer_is_dirty(&buf));
-    buffer_destroy(&buf);
+    TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(!buffer_is_dirty(buf));
+    buffer_destroy(buf);
+    buf = nullptr;
 
     TEST_ASSERT(fs_create_symlink(scratch, slice_from_cstr("real.txt"), sym_s) == STATUS_OK);
-    TEST_ASSERT(buffer_open_file(&buf, scratch, sym_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
-    assert_buffer_eq(&buf, slice_from_cstr("initial content\n"));
+    TEST_ASSERT(
+        buffer_open_file(allocator_heap(), scratch, sym_s, DEFAULT_MMAP_THRESHOLD, &buf)
+        == STATUS_OK
+    );
+    assert_buffer_eq(buf, slice_from_cstr("initial content\n"));
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 8, 7, slice_from_cstr("SYMLINK"), slice_empty(), slice_empty(), nullptr
+            buf, 8, 7, slice_from_cstr("SYMLINK"), slice_empty(), slice_empty(), nullptr
         )
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), false) == STATUS_OK);
     bool is_link = false;
     TEST_ASSERT(fs_is_symlink(scratch, sym_s, &is_link) == STATUS_OK);
     TEST_ASSERT(is_link);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
+    buf = nullptr;
 
-    TEST_ASSERT(buffer_open_file(&buf, scratch, main_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
-    assert_buffer_eq(&buf, slice_from_cstr("initial SYMLINK\n"));
+    TEST_ASSERT(
+        buffer_open_file(allocator_heap(), scratch, main_s, DEFAULT_MMAP_THRESHOLD, &buf)
+        == STATUS_OK
+    );
+    assert_buffer_eq(buf, slice_from_cstr("initial SYMLINK\n"));
 
     int32_t ext_fd = -1;
     TEST_ASSERT(fs_open_write_inplace(scratch, main_s, 0644U, &ext_fd) == STATUS_OK);
@@ -222,12 +238,13 @@ static void test_smart_atomic_save_suite(void) {
     fs_close(ext_fd);
 
     TEST_ASSERT(
-        buffer_apply_edit(&buf, 0, 0, slice_from_cstr("A"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(buf, 0, 0, slice_from_cstr("A"), slice_empty(), slice_empty(), nullptr)
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), true) == STATUS_OK);
-    buffer_destroy(&buf);
+    TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), true) == STATUS_OK);
+    buffer_destroy(buf);
+    buf = nullptr;
 
     constexpr uint64_t BIG_LEN = 20480ULL;
     HeapBuf big_data = { 0 };
@@ -246,22 +263,22 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(fs_stat_path(scratch, peer_s, &peer_before) == STATUS_OK);
     TEST_ASSERT(peer_before.nlink == 2);
 
-    TEST_ASSERT(buffer_open_file(&buf, scratch, big_s, 4096ULL) == STATUS_OK);
-    TEST_ASSERT(mapped_buffer_is_mapped(buf.orig.backing));
+    TEST_ASSERT(buffer_open_file(allocator_heap(), scratch, big_s, 4096ULL, &buf) == STATUS_OK);
+    TEST_ASSERT(buffer_is_mapped(buf));
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 0, 5, slice_from_cstr("HEAD1"), slice_empty(), slice_empty(), nullptr
+            buf, 0, 5, slice_from_cstr("HEAD1"), slice_empty(), slice_empty(), nullptr
         )
         == STATUS_OK
     );
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 100, 4, slice_from_cstr("TAIL2"), slice_empty(), slice_empty(), nullptr
+            buf, 100, 4, slice_from_cstr("TAIL2"), slice_empty(), slice_empty(), nullptr
         )
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
-    TEST_ASSERT(!mapped_buffer_is_mapped(buf.orig.backing));
+    TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(!buffer_is_mapped(buf));
 
     FileStat peer_after = { 0 };
     TEST_ASSERT(fs_stat_path(scratch, peer_s, &peer_after) == STATUS_OK);
@@ -270,21 +287,23 @@ static void test_smart_atomic_save_suite(void) {
 
     HeapBuf steps = { 0 };
     heap_buf_init(&steps);
-    TEST_ASSERT(buffer_undo(&buf, &steps) == STATUS_OK);
-    TEST_ASSERT(buffer_undo(&buf, &steps) == STATUS_OK);
-    assert_buffer_eq(&buf, slice_from_parts(big_data.data, BIG_LEN));
+    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    assert_buffer_eq(buf, slice_from_parts(big_data.data, BIG_LEN));
     heap_buf_destroy(&steps);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
+    buf = nullptr;
 
-    Buffer peer_reloaded = { 0 };
+    Buffer* peer_reloaded = nullptr;
     TEST_ASSERT(
-        buffer_open_file(&peer_reloaded, scratch, peer_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
+        buffer_open_file(allocator_heap(), scratch, peer_s, DEFAULT_MMAP_THRESHOLD, &peer_reloaded)
+        == STATUS_OK
     );
-    TEST_ASSERT(buffer_total_bytes(&peer_reloaded) == BIG_LEN + 1ULL);
+    TEST_ASSERT(buffer_total_bytes(peer_reloaded) == BIG_LEN + 1ULL);
     uint8_t head_chk[5] = { 0 };
-    TEST_ASSERT(buffer_read(&peer_reloaded, 0, 5, head_chk) == STATUS_OK);
+    TEST_ASSERT(buffer_read(peer_reloaded, 0, 5, head_chk) == STATUS_OK);
     TEST_ASSERT(slice_eq(slice_from_parts(head_chk, 5), slice_from_cstr("HEAD1")));
-    buffer_destroy(&peer_reloaded);
+    buffer_destroy(peer_reloaded);
 
     if (!fs_is_euid_root()) {
         int32_t ro_fd = -1;
@@ -295,24 +314,27 @@ static void test_smart_atomic_save_suite(void) {
         fs_close(ro_fd);
 
         TEST_ASSERT(
-            buffer_open_file(&buf, scratch, ro_file_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
+            buffer_open_file(allocator_heap(), scratch, ro_file_s, DEFAULT_MMAP_THRESHOLD, &buf)
+            == STATUS_OK
         );
         TEST_ASSERT(
             buffer_apply_edit(
-                &buf, 0, 3, slice_from_cstr("new-inplace"), slice_empty(), slice_empty(), nullptr
+                buf, 0, 3, slice_from_cstr("new-inplace"), slice_empty(), slice_empty(), nullptr
             )
             == STATUS_OK
         );
         TEST_ASSERT(fs_chmod_path(scratch, dir_s, 0500U) == STATUS_OK);
-        TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
+        TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), false) == STATUS_OK);
         TEST_ASSERT(fs_chmod_path(scratch, dir_s, 0700U) == STATUS_OK);
-        buffer_destroy(&buf);
+        buffer_destroy(buf);
+        buf = nullptr;
 
         TEST_ASSERT(
-            buffer_open_file(&buf, scratch, ro_file_s, DEFAULT_MMAP_THRESHOLD) == STATUS_OK
+            buffer_open_file(allocator_heap(), scratch, ro_file_s, DEFAULT_MMAP_THRESHOLD, &buf)
+            == STATUS_OK
         );
-        assert_buffer_eq(&buf, slice_from_cstr("new-inplace"));
-        buffer_destroy(&buf);
+        assert_buffer_eq(buf, slice_from_cstr("new-inplace"));
+        buffer_destroy(buf);
         TEST_ASSERT(fs_unlink(scratch, ro_file_s) == STATUS_OK);
     }
 
@@ -332,9 +354,30 @@ static void test_smart_atomic_save_suite(void) {
     arena_destroy(scratch);
 }
 
-static void noop_on_changes(void* context, const ChangeSet* changes) {
-    (void)context;
-    (void)changes;
+typedef struct {
+    u64 change_calls;
+    u64 last_change_count;
+    u64 undo_calls;
+    u64 last_step_count;
+    u64 saved_calls;
+} ObserverSpy;
+
+static void spy_on_changes(void* context, const ChangeSet* changes) {
+    ObserverSpy* spy = static_cast(ObserverSpy*, context);
+    spy->change_calls += 1;
+    spy->last_change_count = change_set_count(changes);
+}
+
+static void spy_on_undo_steps(void* context, const UndoStep* steps, u64 count) {
+    (void)steps;
+    ObserverSpy* spy = static_cast(ObserverSpy*, context);
+    spy->undo_calls += 1;
+    spy->last_step_count = count;
+}
+
+static void spy_on_saved(void* context) {
+    ObserverSpy* spy = static_cast(ObserverSpy*, context);
+    spy->saved_calls += 1;
 }
 
 static void test_text_source_slice(void) {
@@ -430,9 +473,9 @@ static void test_text_source_slice(void) {
 }
 
 static void test_text_source_buffer_parity(void) {
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
-    TextSource src = buffer_text_source(&buf);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
+    TextSource src = buffer_text_source(buf);
     TEST_ASSERT(text_source_is_valid(src));
     TEST_ASSERT(text_source_total_bytes(src) == 0);
     TEST_ASSERT(text_source_line_count(src) == 1);
@@ -441,45 +484,52 @@ static void test_text_source_buffer_parity(void) {
     static const u8 PART2[] = { '\n', 0xF0, 0x9F, 0x98, 0x80, '!', '\n', 'z' };
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 0, 0, slice_from_parts(PART1, static_cast(u64, sizeof(PART1))), slice_empty(),
+            buf, 0, 0, slice_from_parts(PART1, static_cast(u64, sizeof(PART1))), slice_empty(),
             slice_empty(), nullptr
         )
         == STATUS_OK
     );
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 8, 0, slice_from_parts(PART2, static_cast(u64, sizeof(PART2))), slice_empty(),
+            buf, 8, 0, slice_from_parts(PART2, static_cast(u64, sizeof(PART2))), slice_empty(),
             slice_empty(), nullptr
         )
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(&buf, 5, 0, slice_from_cstr("!!"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(buf, 5, 0, slice_from_cstr("!!"), slice_empty(), slice_empty(), nullptr)
         == STATUS_OK
     );
 
-    u64 total = buffer_total_bytes(&buf);
+    u64 total = buffer_total_bytes(buf);
     TEST_ASSERT(text_source_total_bytes(src) == total);
-    u64 lines = buffer_line_count(&buf);
+    u64 lines = buffer_line_count(buf);
     TEST_ASSERT(text_source_line_count(src) == lines);
 
     for (u64 line = 0; line <= lines; line += 1) {
         u64 expected_start = 0;
-        ExecStatus st_start = buffer_line_start(&buf, line, &expected_start);
+        ExecStatus st_start = buffer_line_start(buf, line, &expected_start);
         ByteOffsetResult got_start = text_source_line_start(src, line_index(line));
         TEST_ASSERT(got_start.status == st_start);
+        ByteOffsetResult typed_start = buffer_line_start_at(buf, line_index(line));
+        TEST_ASSERT(typed_start.status == st_start);
         if (st_start == STATUS_OK) {
             TEST_ASSERT(got_start.offset.raw == expected_start);
+            TEST_ASSERT(typed_start.offset.raw == expected_start);
         }
 
         u64 exp_r_start = 0;
         u64 exp_r_end = 0;
-        ExecStatus st_range = buffer_line_range(&buf, line, &exp_r_start, &exp_r_end);
+        ExecStatus st_range = buffer_line_range(buf, line, &exp_r_start, &exp_r_end);
         LineRangeResult got_range = text_source_line_range(src, line_index(line));
         TEST_ASSERT(got_range.status == st_range);
+        LineRangeResult typed_range = buffer_line_range_at(buf, line_index(line));
+        TEST_ASSERT(typed_range.status == st_range);
         if (st_range == STATUS_OK) {
             TEST_ASSERT(got_range.start.raw == exp_r_start);
             TEST_ASSERT(got_range.end.raw == exp_r_end);
+            TEST_ASSERT(typed_range.start.raw == exp_r_start);
+            TEST_ASSERT(typed_range.end.raw == exp_r_end);
         }
     }
 
@@ -487,26 +537,30 @@ static void test_text_source_buffer_parity(void) {
     heap_buf_init(&full);
     TEST_ASSERT(heap_buf_resize(&full, total) == STATUS_OK);
     TEST_ASSERT(text_source_read_bytes(src, byte_offset(0), total, full.data) == STATUS_OK);
-    assert_buffer_eq(&buf, slice_from_parts(full.data, total));
+    assert_buffer_eq(buf, slice_from_parts(full.data, total));
 
     for (u64 pos = 0; pos <= total + 1; pos += 1) {
         u64 exp_line = 0;
         u64 exp_lstart = 0;
-        ExecStatus st_lookup = buffer_byte_to_line(&buf, pos, &exp_line, &exp_lstart);
+        ExecStatus st_lookup = buffer_byte_to_line(buf, pos, &exp_line, &exp_lstart);
         LineLookupResult got_lookup = text_source_byte_to_line(src, byte_offset(pos));
         TEST_ASSERT(got_lookup.status == st_lookup);
+        LineLookupResult typed_lookup = buffer_lookup_line(buf, byte_offset(pos));
+        TEST_ASSERT(typed_lookup.status == st_lookup);
         if (st_lookup == STATUS_OK) {
             TEST_ASSERT(got_lookup.line.raw == exp_line);
             TEST_ASSERT(got_lookup.line_start.raw == exp_lstart);
+            TEST_ASSERT(typed_lookup.line.raw == exp_line);
+            TEST_ASSERT(typed_lookup.line_start.raw == exp_lstart);
         }
 
         TEST_ASSERT(
             text_source_snap_floor(src, byte_offset(pos)).raw
-            == piece_tree_snap_codepoint_floor(&buf.pieces, buf.active_root, pos)
+            == piece_tree_snap_codepoint_floor(buffer_pieces(buf), buffer_active_root(buf), pos)
         );
         TEST_ASSERT(
             text_source_snap_ceil(src, byte_offset(pos)).raw
-            == piece_tree_snap_codepoint_ceil(&buf.pieces, buf.active_root, pos)
+            == piece_tree_snap_codepoint_ceil(buffer_pieces(buf), buffer_active_root(buf), pos)
         );
     }
 
@@ -543,20 +597,98 @@ static void test_text_source_buffer_parity(void) {
     TEST_ASSERT(text_source_chunk_before(src, byte_offset(0), &eof_start).len == 0);
 
     heap_buf_destroy(&full);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
-static void test_buffer_observer_validity(void) {
+static void test_buffer_observer_dispatch(void) {
     BufferObserver empty_obs = { 0 };
     TEST_ASSERT(!buffer_observer_is_valid(empty_obs));
 
     static const BufferObserverVtable vtable = {
-        .on_changes = noop_on_changes,
-        .on_undo_steps = nullptr,
-        .on_saved = nullptr,
+        .on_changes = spy_on_changes,
+        .on_undo_steps = spy_on_undo_steps,
+        .on_saved = spy_on_saved,
     };
-    BufferObserver valid_obs = { .vtable = &vtable, .context = nullptr };
-    TEST_ASSERT(buffer_observer_is_valid(valid_obs));
+
+    Buffer* buf = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
+    TEST_ASSERT(buffer_attach_observer(nullptr, empty_obs) == STATUS_ERR_INVALID);
+    TEST_ASSERT(buffer_attach_observer(buf, empty_obs) == STATUS_ERR_INVALID);
+
+    ObserverSpy spy = { 0 };
+    BufferObserver observer = { .vtable = &vtable, .context = &spy };
+    TEST_ASSERT(buffer_attach_observer(buf, observer) == STATUS_OK);
+    TEST_ASSERT(buffer_attach_observer(buf, observer) == STATUS_ERR_CONFLICT);
+
+    UndoId u1 = UNDO_NULL;
+    TEST_ASSERT(
+        buffer_apply_edit(buf, 0, 0, slice_from_cstr("alpha"), slice_empty(), slice_empty(), &u1)
+        == STATUS_OK
+    );
+    TEST_ASSERT(spy.change_calls == 1);
+    TEST_ASSERT(spy.last_change_count == 1);
+
+    TEST_ASSERT(buffer_begin_edit(buf, slice_empty()) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_edit_replace(buf, 5, 0, slice_from_cstr(" beta"), nullptr, nullptr) == STATUS_OK
+    );
+    UndoId u2 = UNDO_NULL;
+    TEST_ASSERT(buffer_commit_edit(buf, slice_empty(), &u2) == STATUS_OK);
+    TEST_ASSERT(spy.change_calls == 2);
+    TEST_ASSERT(spy.last_change_count == 1);
+
+    HeapBuf steps = { 0 };
+    heap_buf_init(&steps);
+    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(spy.undo_calls == 1);
+    TEST_ASSERT(spy.last_step_count == 1);
+
+    TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(spy.undo_calls == 2);
+    TEST_ASSERT(spy.last_step_count == 1);
+
+    TEST_ASSERT(
+        buffer_checkout_undo(buf, undo_tree_root(buffer_undo_tree(buf)), &steps) == STATUS_OK
+    );
+    TEST_ASSERT(spy.undo_calls == 3);
+    TEST_ASSERT(spy.last_step_count == 2);
+
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    HeapBuf dir = { 0 };
+    HeapBuf file_path = { 0 };
+    heap_buf_init(&dir);
+    heap_buf_init(&file_path);
+    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    TEST_ASSERT(
+        join_path(&file_path, slice_from_parts(dir.data, dir.len), slice_from_cstr("obs.txt"))
+        == STATUS_OK
+    );
+    ByteSlice path_s = slice_from_parts(file_path.data, file_path.len);
+    TEST_ASSERT(buffer_save(buf, scratch, path_s, true) == STATUS_OK);
+    TEST_ASSERT(spy.saved_calls == 1);
+
+    buffer_detach_observer(buf, observer);
+    TEST_ASSERT(
+        buffer_apply_edit(buf, 0, 0, slice_from_cstr("x"), slice_empty(), slice_empty(), nullptr)
+        == STATUS_OK
+    );
+    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), true) == STATUS_OK);
+    TEST_ASSERT(spy.change_calls == 2);
+    TEST_ASSERT(spy.undo_calls == 3);
+    TEST_ASSERT(spy.saved_calls == 1);
+
+    buffer_detach_observer(nullptr, observer);
+    buffer_detach_observer(buf, observer);
+
+    TEST_ASSERT(fs_unlink(scratch, path_s) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    heap_buf_destroy(&file_path);
+    heap_buf_destroy(&dir);
+    arena_destroy(scratch);
+    heap_buf_destroy(&steps);
+    buffer_destroy(buf);
 }
 
 int main(void) {
@@ -566,7 +698,7 @@ int main(void) {
         { "smart_atomic_save_suite", test_smart_atomic_save_suite },
         { "text_source_slice", test_text_source_slice },
         { "text_source_buffer_parity", test_text_source_buffer_parity },
-        { "buffer_observer_validity", test_buffer_observer_validity },
+        { "buffer_observer_dispatch", test_buffer_observer_dispatch },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

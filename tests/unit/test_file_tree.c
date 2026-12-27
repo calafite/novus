@@ -939,10 +939,7 @@ static void test_rename_updates_open_buffers(void) {
     TEST_ASSERT(tmp_exists(&tf.tmp, "zed.c") && !tmp_exists(&tf.tmp, "zeta.c"));
     TEST_ASSERT(focused_path_is(&tf, "zed.c"));
     const BufferSlot* slot = ws_buffer_const(&fx->ws, id);
-    TEST_ASSERT(slice_ends_with(
-        slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len),
-        slice_from_cstr("/zed.c")
-    ));
+    TEST_ASSERT(slice_ends_with(buffer_file_path(slot->buf), slice_from_cstr("/zed.c")));
     TEST_ASSERT(!ws_buffer_dirty(&fx->ws, id));
     FX_TEXT(fx, "int zeta;\n");
 
@@ -1078,7 +1075,7 @@ static void test_delete(void) {
     keys(fx, "dy");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "zeta.c"));
     TEST_ASSERT(ws_buffer_count(&fx->ws) == 1U);
-    TEST_ASSERT(ws_focused_buffer_const(&fx->ws)->buf.file_path.len == 0);
+    TEST_ASSERT(buffer_file_path(ws_focused_buffer_const(&fx->ws)->buf).len == 0);
 
     select_rel(&tf, "Beta.md");
     keys(fx, "l");

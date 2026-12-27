@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "editor/lsp_cmd.h"
@@ -300,7 +300,7 @@ static ExecStatus build_report(const Workspace* ws, BufferId focused, HeapBuf* o
     }
     if (st == STATUS_OK) {
         st = buffer_apply_edit(
-            &ws_buffer(ws, id)->buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(),
+            ws_buffer(ws, id)->buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(),
             slice_empty(), nullptr
         );
     }
@@ -313,7 +313,7 @@ static ExecStatus build_report(const Workspace* ws, BufferId focused, HeapBuf* o
 
 [[nodiscard]] ExecStatus lcmd_jump_to(Workspace* ws, uint64_t pos) {
     View* view = ws_focused_view(ws);
-    uint64_t total = buffer_total_bytes(&ws_buffer(ws, view->buffer)->buf);
+    uint64_t total = buffer_total_bytes(ws_buffer(ws, view->buffer)->buf);
     ExecStatus st = sel_set_assign_single(&view->sel, sel_point(min_u64(pos, total)));
     if (st != STATUS_OK) {
         return st;
@@ -400,7 +400,7 @@ static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
         }
         return STATUS_OK;
     }
-    uint64_t total = buffer_total_bytes(&ws_buffer(ws, buffer)->buf);
+    uint64_t total = buffer_total_bytes(ws_buffer(ws, buffer)->buf);
     JumpEntry to = { .pos = min_u64(pos, total), .buffer = buffer.raw };
     ExecStatus st = jumps_leave(&ws->jumps, jump_here(ws), to);
     if (st == STATUS_OK) {

@@ -724,7 +724,7 @@ static void fx_from_heap(SynFx* fx, LexerKind kind, HeapBuf* text) {
 
 static uint64_t line_start_of(const SynFx* fx, uint64_t line) {
     uint64_t start = 0;
-    TEST_ASSERT(buffer_line_start(&fx->buf, line, &start) == STATUS_OK);
+    TEST_ASSERT(buffer_line_start(fx->buf, line, &start) == STATUS_OK);
     return start;
 }
 

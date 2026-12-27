@@ -256,7 +256,7 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
     SelectionSet pre = { 0 };
     sel_set_init(&pre);
     TEST_ASSERT(sel_set_clone(set, &pre) == STATUS_OK);
-    UndoId undo_before = undo_tree_current(buf->undo);
+    UndoId undo_before = undo_tree_current(buffer_undo_tree(buf));
     UndoId id = UNDO_NULL;
     ExecStatus st = STATUS_OK;
     if (op == 0) {
@@ -267,9 +267,9 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
         st = surround_replace(buf, set, key < 0x80 ? key : ')', to_key, &id);
     }
     TEST_ASSERT(st == STATUS_OK || st == STATUS_ERR_NOT_FOUND);
-    TEST_ASSERT(buf->open_gen == 0);
+    TEST_ASSERT(buffer_open_gen(buf) == 0);
     if (st == STATUS_ERR_NOT_FOUND) {
-        TEST_ASSERT(undo_id_eq(undo_tree_current(buf->undo), undo_before));
+        TEST_ASSERT(undo_id_eq(undo_tree_current(buffer_undo_tree(buf)), undo_before));
     } else {
         check_set(buf, set, false);
         SelectionSet post = { 0 };
@@ -340,11 +340,11 @@ static void run_seed(uint64_t seed) {
     HeapBuf initial = { 0 };
     heap_buf_init(&initial);
     random_text(&rng, &initial);
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from_bytes(&buf, slice_from_parts(initial.data, initial.len));
     heap_buf_destroy(&initial);
     SelectionSet set = { 0 };
-    random_set(&rng, buffer_total_bytes(&buf), &set);
+    random_set(&rng, buffer_total_bytes(buf), &set);
     GoalCols goals = { 0 };
     goal_cols_init(&goals);
     TEST_ASSERT(goal_cols_reset(&goals, sel_set_count(&set)) == STATUS_OK);
@@ -352,30 +352,30 @@ static void run_seed(uint64_t seed) {
     for (uint32_t op = 0; op < FUZZ_OPS_PER_SEED; op += 1) {
         uint64_t pick = rng_range(&rng, 100);
         if (pick < 70) {
-            do_motion(&rng, &buf, &set, &goals);
+            do_motion(&rng, buf, &set, &goals);
         } else if (pick < 80) {
-            do_geometry(&rng, &buf, &set, &goals);
+            do_geometry(&rng, buf, &set, &goals);
         } else if (pick < 90) {
-            do_textobj(&rng, &buf, &set, &goals);
+            do_textobj(&rng, buf, &set, &goals);
         } else if (pick < 96) {
-            do_surround(&rng, &buf, &set, &goals);
+            do_surround(&rng, buf, &set, &goals);
         } else {
-            do_edit(&rng, &buf, &set, &goals);
+            do_edit(&rng, buf, &set, &goals);
         }
         if (sel_set_count(&set) > 60) {
             TEST_ASSERT(sel_keep_primary(&set) == STATUS_OK);
             TEST_ASSERT(goal_cols_reset(&goals, 1) == STATUS_OK);
         }
-        if (buffer_total_bytes(&buf) > 4 * TEXT_SOFT_CAP) {
-            TEST_ASSERT(sel_select_all(&buf, &set) == STATUS_OK);
+        if (buffer_total_bytes(buf) > 4 * TEXT_SOFT_CAP) {
+            TEST_ASSERT(sel_select_all(buf, &set) == STATUS_OK);
             SelEditSpec spec = { SEL_EDIT_REPLACE, SEL_LAND_AFTER };
-            TEST_ASSERT(sel_edit_apply(&buf, &set, spec, nullptr, 0, nullptr) == STATUS_OK);
+            TEST_ASSERT(sel_edit_apply(buf, &set, spec, nullptr, 0, nullptr) == STATUS_OK);
             TEST_ASSERT(goal_cols_reset(&goals, sel_set_count(&set)) == STATUS_OK);
         }
     }
     goal_cols_destroy(&goals);
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_random_motion_sequences(void) {

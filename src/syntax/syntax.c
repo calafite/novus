@@ -295,7 +295,7 @@ static ExecStatus finalize_edit(SyntaxCache* cache, const Buffer* buf) {
         return STATUS_OK;
     }
     for (uint64_t i = 0; i < count; i += 1U) {
-        const UndoNode* node = undo_tree_get_const(buf->undo, steps[i].node_id);
+        const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), steps[i].node_id);
         apply_step(cache, undo_node_changes(node), steps[i].is_inverse);
     }
     return finalize_edit(cache, buf);

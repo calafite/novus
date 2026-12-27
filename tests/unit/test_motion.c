@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-11
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -30,15 +35,15 @@ static void motion_case_bytes(
     const Selection* out,
     uint64_t out_count
 ) {
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from_bytes(&buf, text);
     SelectionSet set = { 0 };
     set_fill(&set, in, in_count, 0);
-    MotionCtx ctx = make_ctx(&buf);
+    MotionCtx ctx = make_ctx(buf);
     TEST_ASSERT(motion_apply(&ctx, &set, nullptr, motion) == STATUS_OK);
     expect_set_at(line, &set, out, out_count);
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void motion_case(
@@ -91,7 +96,8 @@ static void test_left_right_extend(void) {
 }
 
 static void test_graphemes(void) {
-    const char* zwj = "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9" "b";
+    const char* zwj = "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"
+                      "b";
     CASE(zwj, fwd(0, 1), spec(MOTION_RIGHT, 1, false), fwd(1, 12));
     CASE(zwj, fwd(1, 12), spec(MOTION_RIGHT, 1, false), fwd(12, 13));
     CASE(zwj, fwd(12, 13), spec(MOTION_LEFT, 1, false), fwd(1, 12));
@@ -123,11 +129,11 @@ static void test_graphemes(void) {
 
 static void test_merge_after_motion(void) {
     const Selection in[] = { fwd(0, 1), fwd(1, 2), fwd(4, 5) };
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, "abcdef");
     SelectionSet set = { 0 };
     set_fill(&set, in, 3, 1);
-    MotionCtx ctx = make_ctx(&buf);
+    MotionCtx ctx = make_ctx(buf);
     TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_LEFT, 1, false)) == STATUS_OK);
     expect_set(&set, SELS(fwd(0, 1), fwd(3, 4)));
     TEST_ASSERT(set.primary == 0);
@@ -138,7 +144,7 @@ static void test_merge_after_motion(void) {
     TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_RIGHT, 1, true)) == STATUS_OK);
     expect_set(&set, SELS(fwd(0, 6)));
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_vertical_basic(void) {
@@ -160,10 +166,26 @@ static void test_vertical_basic(void) {
 }
 
 static void test_vertical_columns(void) {
-    CASE("\xE6\x97\xA5" "a\nabc\n", fwd(3, 4), spec(MOTION_DOWN, 1, false), fwd(7, 8));
-    CASE("abc\n\xE6\x97\xA5" "x\n", fwd(1, 2), spec(MOTION_DOWN, 1, false), fwd(4, 7));
-    CASE("abc\n\xE6\x97\xA5" "x\n", fwd(2, 3), spec(MOTION_DOWN, 1, false), fwd(7, 8));
-    CASE("abc\n\xE6\x97\xA5" "x\n", fwd(7, 8), spec(MOTION_UP, 1, false), fwd(2, 3));
+    CASE(
+        "\xE6\x97\xA5"
+        "a\nabc\n",
+        fwd(3, 4), spec(MOTION_DOWN, 1, false), fwd(7, 8)
+    );
+    CASE(
+        "abc\n\xE6\x97\xA5"
+        "x\n",
+        fwd(1, 2), spec(MOTION_DOWN, 1, false), fwd(4, 7)
+    );
+    CASE(
+        "abc\n\xE6\x97\xA5"
+        "x\n",
+        fwd(2, 3), spec(MOTION_DOWN, 1, false), fwd(7, 8)
+    );
+    CASE(
+        "abc\n\xE6\x97\xA5"
+        "x\n",
+        fwd(7, 8), spec(MOTION_UP, 1, false), fwd(2, 3)
+    );
     CASE("\tx\nabcdefghij\n", fwd(1, 2), spec(MOTION_DOWN, 1, false), fwd(7, 8));
     CASE("abcdefghij\n\tx\n", fwd(5, 6), spec(MOTION_DOWN, 1, false), fwd(12, 13));
     const uint8_t raw_bytes[] = { 0xFF, 0xFE, 'A', '\n', 'a', 'b', 'c', 'd', 'e', 'f', 'g', '\n' };
@@ -174,14 +196,17 @@ static void test_vertical_columns(void) {
     const Selection g_in[] = { fwd(8, 9) };
     const Selection g_out[] = { fwd(1, 2) };
     motion_case_bytes((uint32_t)__LINE__, raw, g_in, 1, spec(MOTION_UP, 1, false), g_out, 1);
-    CASE("a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9" "b\nabcdef\n", fwd(12, 13),
-         spec(MOTION_DOWN, 1, false), fwd(17, 18));
+    CASE(
+        "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"
+        "b\nabcdef\n",
+        fwd(12, 13), spec(MOTION_DOWN, 1, false), fwd(17, 18)
+    );
 }
 
 static void test_goal_column(void) {
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nab\nabcdef\n\nabcdef");
-    MotionCtx ctx = make_ctx(&buf);
+    MotionCtx ctx = make_ctx(buf);
     SelectionSet set = { 0 };
     set_fill(&set, SELS(fwd(4, 5)), 0);
     GoalCols goals = { 0 };
@@ -207,13 +232,13 @@ static void test_goal_column(void) {
     TEST_ASSERT(goal_cols_get(&goals, 0) == GOAL_COL_NONE);
     goal_cols_destroy(&goals);
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_goal_column_multi_and_merge(void) {
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, "abcde\nab\nabcde\nabcde");
-    MotionCtx ctx = make_ctx(&buf);
+    MotionCtx ctx = make_ctx(buf);
     SelectionSet set = { 0 };
     set_fill(&set, SELS(fwd(3, 4), fwd(9, 10), fwd(18, 19)), 2);
     GoalCols goals = { 0 };
@@ -233,13 +258,13 @@ static void test_goal_column_multi_and_merge(void) {
     TEST_ASSERT(set.primary == 1);
     goal_cols_destroy(&goals);
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_goal_column_resorts(void) {
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nabcdef\nabcdef");
-    MotionCtx ctx = make_ctx(&buf);
+    MotionCtx ctx = make_ctx(buf);
     SelectionSet set = { 0 };
     set_fill(&set, SELS(bwd(1, 2), fwd(8, 9), fwd(18, 19)), 1);
     GoalCols goals = { 0 };
@@ -253,7 +278,7 @@ static void test_goal_column_resorts(void) {
     TEST_ASSERT(goals.cols.len == sel_set_count(&set) * sizeof(uint32_t));
     goal_cols_destroy(&goals);
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_words_normal(void) {
@@ -285,12 +310,16 @@ static void test_words_newlines_and_unicode(void) {
     CASE("ab  \ncd", fwd(0, 1), spec(MOTION_WORD_NEXT_START, 1, false), fwd(0, 4));
     CASE("ab\r\ncd", fwd(1, 2), spec(MOTION_WORD_NEXT_START, 1, false), fwd(4, 6));
     CASE("caf\xC3\xA9 bar", fwd(0, 1), spec(MOTION_WORD_NEXT_END, 1, false), fwd(0, 5));
-    CASE("\xE6\x97\xA5\xE6\x9C\xAC bar", fwd(0, 3), spec(MOTION_WORD_NEXT_START, 1, false),
-         fwd(0, 7));
-    CASE("\xE6\x97\xA5\xE6\x9C\xAC bar", fwd(0, 3), spec(MOTION_WORD_NEXT_END, 1, false),
-         fwd(0, 6));
-    CASE("a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9 b", fwd(0, 1),
-         spec(MOTION_WORD_NEXT_END, 1, false), fwd(1, 12));
+    CASE(
+        "\xE6\x97\xA5\xE6\x9C\xAC bar", fwd(0, 3), spec(MOTION_WORD_NEXT_START, 1, false), fwd(0, 7)
+    );
+    CASE(
+        "\xE6\x97\xA5\xE6\x9C\xAC bar", fwd(0, 3), spec(MOTION_WORD_NEXT_END, 1, false), fwd(0, 6)
+    );
+    CASE(
+        "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9 b", fwd(0, 1),
+        spec(MOTION_WORD_NEXT_END, 1, false), fwd(1, 12)
+    );
     const uint8_t raw_bytes[] = { 'a', 0xFF, 'b', ' ', 'c' };
     ByteSlice raw = slice_from_parts(raw_bytes, sizeof(raw_bytes));
     const Selection in[] = { fwd(0, 1) };
@@ -309,11 +338,11 @@ static void test_words_extend(void) {
 
 static void test_words_multi(void) {
     const Selection in[] = { fwd(0, 1), fwd(4, 5), fwd(8, 9) };
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, "ab cd ef gh");
     SelectionSet set = { 0 };
     set_fill(&set, in, 3, 1);
-    MotionCtx ctx = make_ctx(&buf);
+    MotionCtx ctx = make_ctx(buf);
     TEST_ASSERT(
         motion_apply(&ctx, &set, nullptr, spec(MOTION_WORD_NEXT_START, 1, false)) == STATUS_OK
     );
@@ -325,7 +354,7 @@ static void test_words_multi(void) {
     expect_set(&set, SELS(fwd(0, 8), fwd(9, 11)));
     TEST_ASSERT(set.primary == 0);
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_find(void) {
@@ -346,16 +375,33 @@ static void test_find(void) {
     CASE(text, fwd(0, 2), find_spec(MOTION_FIND_NEXT, 1, true, ","), fwd(0, 4));
     CASE(text, fwd(4, 5), find_spec(MOTION_FIND_PREV, 1, true, ","), bwd(3, 5));
     CASE(text, fwd(2, 4), find_spec(MOTION_FIND_PREV, 1, true, "a"), bwd(0, 3));
-    CASE("a\xC3\xA9" "b\xC3\xA9", fwd(0, 1), find_spec(MOTION_FIND_NEXT, 2, false, "\xC3\xA9"),
-         fwd(0, 6));
-    CASE("a\xC3\xA9" "b", fwd(0, 1), find_spec(MOTION_FIND_NEXT, 1, false, "e"), fwd(0, 1));
-    CASE("a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9" "b", fwd(0, 1),
-         find_spec(MOTION_FIND_NEXT, 1, false, "b"), fwd(0, 13));
-    CASE("a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9" "b", fwd(0, 1),
-         find_spec(MOTION_FIND_NEXT, 1, false, "\xF0\x9F\x91\xA8"), fwd(0, 1));
-    CASE("a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9" "b", fwd(0, 1),
-         find_spec(MOTION_FIND_NEXT, 1, false, "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"),
-         fwd(0, 12));
+    CASE(
+        "a\xC3\xA9"
+        "b\xC3\xA9",
+        fwd(0, 1), find_spec(MOTION_FIND_NEXT, 2, false, "\xC3\xA9"), fwd(0, 6)
+    );
+    CASE(
+        "a\xC3\xA9"
+        "b",
+        fwd(0, 1), find_spec(MOTION_FIND_NEXT, 1, false, "e"), fwd(0, 1)
+    );
+    CASE(
+        "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"
+        "b",
+        fwd(0, 1), find_spec(MOTION_FIND_NEXT, 1, false, "b"), fwd(0, 13)
+    );
+    CASE(
+        "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"
+        "b",
+        fwd(0, 1), find_spec(MOTION_FIND_NEXT, 1, false, "\xF0\x9F\x91\xA8"), fwd(0, 1)
+    );
+    CASE(
+        "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"
+        "b",
+        fwd(0, 1),
+        find_spec(MOTION_FIND_NEXT, 1, false, "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"),
+        fwd(0, 12)
+    );
     CASE("a\r\nb,", fwd(0, 1), find_spec(MOTION_FIND_NEXT, 1, false, ","), fwd(0, 1));
     CASE("ab", fwd(0, 1), find_spec(MOTION_FIND_NEXT, 1, false, ""), fwd(0, 1));
 }
@@ -380,17 +426,17 @@ static void test_select_line(void) {
     CASE("a\n\nb\n", fwd(2, 3), spec(MOTION_SELECT_LINE, 1, false), fwd(2, 5));
     CASE("a\n\nb\n", fwd(2, 3), spec(MOTION_SELECT_LINE, 2, false), fwd(2, 5));
     const Selection in[] = { fwd(0, 1), fwd(4, 5) };
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, text);
     SelectionSet set = { 0 };
     set_fill(&set, in, 2, 0);
-    MotionCtx ctx = make_ctx(&buf);
+    MotionCtx ctx = make_ctx(buf);
     TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_SELECT_LINE, 1, false)) == STATUS_OK);
     expect_set(&set, SELS(fwd(0, 4), fwd(4, 8)));
     TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_SELECT_LINE, 1, false)) == STATUS_OK);
     expect_set(&set, SELS(fwd(0, 14)));
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_goto(void) {
@@ -417,11 +463,11 @@ static void test_goto(void) {
 }
 
 static void test_geometry_basic(void) {
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nxy\n");
     SelectionSet set = { 0 };
     set_fill(&set, SELS(fwd(1, 5), bwd(7, 9), pt(10)), 1);
-    TEST_ASSERT(sel_collapse_to_cursor(&buf, &set) == STATUS_OK);
+    TEST_ASSERT(sel_collapse_to_cursor(buf, &set) == STATUS_OK);
     expect_set(&set, SELS(fwd(4, 5), fwd(7, 8), pt(10)));
     TEST_ASSERT(set.primary == 1);
     sel_set_destroy(&set);
@@ -434,20 +480,20 @@ static void test_geometry_basic(void) {
     TEST_ASSERT(sel_keep_primary(&set) == STATUS_OK);
     expect_set(&set, SELS(bwd(7, 9)));
     TEST_ASSERT(set.primary == 0);
-    TEST_ASSERT(sel_select_all(&buf, &set) == STATUS_OK);
+    TEST_ASSERT(sel_select_all(buf, &set) == STATUS_OK);
     expect_set(&set, SELS(fwd(0, 10)));
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 
-    Buffer empty = { 0 };
+    Buffer* empty = nullptr;
     buf_from(&empty, "");
     sel_set_init(&set);
-    TEST_ASSERT(sel_select_all(&empty, &set) == STATUS_OK);
+    TEST_ASSERT(sel_select_all(empty, &set) == STATUS_OK);
     expect_set(&set, SELS(pt(0)));
-    TEST_ASSERT(sel_collapse_to_cursor(&empty, &set) == STATUS_OK);
+    TEST_ASSERT(sel_collapse_to_cursor(empty, &set) == STATUS_OK);
     expect_set(&set, SELS(pt(0)));
     sel_set_destroy(&set);
-    buffer_destroy(&empty);
+    buffer_destroy(empty);
 }
 
 static void copy_case_at(
@@ -462,11 +508,11 @@ static void copy_case_at(
     uint64_t out_count,
     uint64_t out_primary
 ) {
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, text);
     SelectionSet set = { 0 };
     set_fill(&set, in, in_count, primary);
-    MotionCtx ctx = make_ctx(&buf);
+    MotionCtx ctx = make_ctx(buf);
     TEST_ASSERT(sel_copy_to_line(&ctx, &set, dir, count) == STATUS_OK);
     expect_set_at(line, &set, out, out_count);
     if (set.primary != out_primary) {
@@ -474,7 +520,7 @@ static void copy_case_at(
         test_fail_at(__FILE__, line, "primary");
     }
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 #define copy_case(...) copy_case_at((uint32_t)__LINE__, __VA_ARGS__)
@@ -483,24 +529,32 @@ static void test_copy_to_line(void) {
     const char* text = "abc\nde\nfghij\nk\n";
     copy_case(text, SELS(fwd(1, 2)), 0, SEL_COPY_DOWN, 1, SELS(fwd(1, 2), fwd(5, 6)), 1);
     copy_case(text, SELS(fwd(1, 2)), 0, SEL_COPY_DOWN, 2, SELS(fwd(1, 2), fwd(5, 6), fwd(8, 9)), 2);
-    copy_case(text, SELS(fwd(1, 2)), 0, SEL_COPY_DOWN, 9,
-              SELS(fwd(1, 2), fwd(5, 6), fwd(8, 9), fwd(14, 15)), 3);
+    copy_case(
+        text, SELS(fwd(1, 2)), 0, SEL_COPY_DOWN, 9,
+        SELS(fwd(1, 2), fwd(5, 6), fwd(8, 9), fwd(14, 15)), 3
+    );
     copy_case(text, SELS(fwd(8, 9)), 0, SEL_COPY_UP, 1, SELS(fwd(5, 6), fwd(8, 9)), 0);
     copy_case(text, SELS(fwd(8, 9)), 0, SEL_COPY_UP, 2, SELS(fwd(1, 2), fwd(5, 6), fwd(8, 9)), 0);
     const char* ragged = "abcde\nab\nabcde\n";
     copy_case(ragged, SELS(fwd(4, 5)), 0, SEL_COPY_DOWN, 1, SELS(fwd(4, 5), fwd(13, 14)), 1);
-    copy_case(ragged, SELS(fwd(2, 3), fwd(4, 5)), 1, SEL_COPY_DOWN, 1,
-              SELS(fwd(2, 3), fwd(4, 5), fwd(8, 9), fwd(13, 14)), 3);
+    copy_case(
+        ragged, SELS(fwd(2, 3), fwd(4, 5)), 1, SEL_COPY_DOWN, 1,
+        SELS(fwd(2, 3), fwd(4, 5), fwd(8, 9), fwd(13, 14)), 3
+    );
     copy_case(ragged, SELS(bwd(1, 3)), 0, SEL_COPY_DOWN, 1, SELS(bwd(1, 3), bwd(10, 12)), 1);
     copy_case("a\nb\nc\nd\n", SELS(fwd(0, 4)), 0, SEL_COPY_DOWN, 1, SELS(fwd(0, 4), fwd(4, 8)), 1);
     copy_case("ab\n", SELS(pt(1)), 0, SEL_COPY_DOWN, 1, SELS(pt(1)), 0);
     copy_case("ab\ncd", SELS(pt(1)), 0, SEL_COPY_DOWN, 1, SELS(pt(1), pt(4)), 1);
-    copy_case("\xE6\x97\xA5x\nabc\n", SELS(fwd(3, 4)), 0, SEL_COPY_DOWN, 1,
-              SELS(fwd(3, 4), fwd(7, 8)), 1);
-    copy_case("\xE6\x97\xA5x\nabc\n", SELS(fwd(0, 3)), 0, SEL_COPY_DOWN, 1,
-              SELS(fwd(0, 3), fwd(5, 6)), 1);
-    copy_case("a\nb\nc\nd\n", SELS(fwd(0, 1), fwd(2, 3)), 1, SEL_COPY_DOWN, 1,
-              SELS(fwd(0, 1), fwd(2, 3), fwd(4, 5)), 2);
+    copy_case(
+        "\xE6\x97\xA5x\nabc\n", SELS(fwd(3, 4)), 0, SEL_COPY_DOWN, 1, SELS(fwd(3, 4), fwd(7, 8)), 1
+    );
+    copy_case(
+        "\xE6\x97\xA5x\nabc\n", SELS(fwd(0, 3)), 0, SEL_COPY_DOWN, 1, SELS(fwd(0, 3), fwd(5, 6)), 1
+    );
+    copy_case(
+        "a\nb\nc\nd\n", SELS(fwd(0, 1), fwd(2, 3)), 1, SEL_COPY_DOWN, 1,
+        SELS(fwd(0, 1), fwd(2, 3), fwd(4, 5)), 2
+    );
 }
 
 int main(void) {

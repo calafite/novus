@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-22
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "term/layout.h"
@@ -111,7 +111,7 @@ typedef struct {
 } WalkCtx;
 
 static void stream_init(TokenStream* s, const Buffer* buf, uint64_t byte) {
-    piece_cursor_seek(&s->cur, &buf->pieces, buf->active_root, byte);
+    piece_cursor_seek(&s->cur, buffer_pieces(buf), buffer_active_root(buf), byte);
     utf8_stream_init(&s->dec);
     s->chunk = slice_empty();
     s->pos = s->cur.pos;

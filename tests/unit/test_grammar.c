@@ -71,10 +71,8 @@ static TokenKind kind_at(const SyntaxSpan* spans, uint64_t count, uint64_t byte,
 
 static void collect_all(GFx* fx, const SyntaxSpan** spans, uint64_t* count) {
     gfx_finish(fx);
-    uint64_t total = buffer_total_bytes(&fx->buf);
-    TEST_ASSERT(
-        gparse_collect(&fx->parse, &fx->reg, &fx->buf, 0, total, spans, count) == STATUS_OK
-    );
+    uint64_t total = buffer_total_bytes(fx->buf);
+    TEST_ASSERT(gparse_collect(&fx->parse, &fx->reg, fx->buf, 0, total, spans, count) == STATUS_OK);
 }
 
 static void expect_kind_at(uint32_t line, GFx* fx, uint64_t byte, TokenKind kind) {
@@ -194,7 +192,7 @@ static void test_highlight_viewport_range(const GrammarArgs* args) {
     gfx_finish(&fx);
     const SyntaxSpan* spans = nullptr;
     uint64_t count = 0;
-    TEST_ASSERT(gparse_collect(&fx.parse, &fx.reg, &fx.buf, 4, 6, &spans, &count) == STATUS_OK);
+    TEST_ASSERT(gparse_collect(&fx.parse, &fx.reg, fx.buf, 4, 6, &spans, &count) == STATUS_OK);
     TEST_ASSERT(count == 1);
     TEST_ASSERT(spans[0].start == 4 && spans[0].end == 5 && spans[0].kind == TOKEN_NUMBER);
     gfx_destroy(&fx);
@@ -207,17 +205,17 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
     const char* pieces[] = { "{\"k\": ", "[1, 2, ", "\"v\"", "]", "}", ",\n", " ", "null" };
     for (uint32_t i = 0; i < 400U; i += 1U) {
         seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-        uint64_t total = buffer_total_bytes(&fx.buf);
+        uint64_t total = buffer_total_bytes(fx.buf);
         uint64_t pos = total == 0 ? 0 : (seed >> 33) % (total + 1U);
         TEST_ASSERT(
             buffer_apply_edit(
-                &fx.buf, pos, 0, slice_from_cstr(pieces[(seed >> 20) % 8U]), slice_empty(),
+                fx.buf, pos, 0, slice_from_cstr(pieces[(seed >> 20) % 8U]), slice_empty(),
                 slice_empty(), nullptr
             )
             == STATUS_OK
         );
     }
-    TEST_ASSERT(slab_live_count(fx.buf.pieces.nodes) > 100);
+    TEST_ASSERT(slab_live_count(buffer_pieces(fx.buf)->nodes) > 100);
     gparse_reset(&fx.parse);
     gfx_finish(&fx);
     HeapBuf text = { 0 };
@@ -247,7 +245,7 @@ static void test_budgeted_parse_resumes(const GrammarArgs* args) {
     uint32_t steps = 0;
     bool saw_halt = false;
     while (gparse_has_work(&fx.parse)) {
-        TEST_ASSERT(gparse_advance(&fx.parse, &fx.buf, 1) == STATUS_OK);
+        TEST_ASSERT(gparse_advance(&fx.parse, fx.buf, 1) == STATUS_OK);
         saw_halt = saw_halt || fx.parse.in_progress;
         steps += 1U;
         TEST_ASSERT(steps < 1000000U);
@@ -256,7 +254,7 @@ static void test_budgeted_parse_resumes(const GrammarArgs* args) {
     gfx_check_equals_fresh(&fx);
 
     gfx_edit_one(&fx, 5, 0, "[\n");
-    TEST_ASSERT(gparse_advance(&fx.parse, &fx.buf, 1) == STATUS_OK);
+    TEST_ASSERT(gparse_advance(&fx.parse, fx.buf, 1) == STATUS_OK);
     TEST_ASSERT(fx.parse.tree != nullptr);
     gfx_edit_one(&fx, 3, 2, "");
     TEST_ASSERT(!fx.parse.in_progress);
@@ -306,12 +304,15 @@ static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
     gfx_edit_one(&fx, 0, 0, "{\"a\":\n");
     gfx_edit_one(&fx, 4, 4, "\xC3\xA9\n");
     gfx_finish(&fx);
-    TEST_ASSERT(buffer_undo(&fx.buf, &fx.steps) == STATUS_OK);
-    TEST_ASSERT(buffer_checkout_undo(&fx.buf, undo_tree_root(fx.buf.undo), &fx.steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(fx.buf, &fx.steps) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_checkout_undo(fx.buf, undo_tree_root(buffer_undo_tree(fx.buf)), &fx.steps)
+        == STATUS_OK
+    );
     TEST_ASSERT(fx.steps.len / sizeof(UndoStep) >= 1U);
     TEST_ASSERT(
         gparse_on_undo_steps(
-            &fx.parse, &fx.buf, (const UndoStep*)fx.steps.data,
+            &fx.parse, fx.buf, (const UndoStep*)fx.steps.data,
             fx.steps.len / (uint64_t)sizeof(UndoStep)
         )
         == STATUS_OK
@@ -325,9 +326,7 @@ static void test_desync_drops_tree_and_recovers(const GrammarArgs* args) {
     gfx_init(&fx, args, "[1, 2, 3]");
     gfx_finish(&fx);
     TEST_ASSERT(
-        buffer_apply_edit(
-            &fx.buf, 1, 0, slice_from_cstr("0"), slice_empty(), slice_empty(), nullptr
-        )
+        buffer_apply_edit(fx.buf, 1, 0, slice_from_cstr("0"), slice_empty(), slice_empty(), nullptr)
         == STATUS_OK
     );
     gfx_edit_one(&fx, 0, 0, " ");

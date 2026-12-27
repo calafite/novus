@@ -248,7 +248,7 @@ static void test_file_and_quit_commands(void) {
     fx.ws.quit_requested = false;
     keys(&fx, ":enew<CR>");
     FX_TEXT(&fx, "");
-    TEST_ASSERT(fx_buf_c(&fx)->file_path.len == 0);
+    TEST_ASSERT(buffer_file_path(fx_buf_c(&fx)).len == 0);
     keys(&fx, ":b a.txt<CR>");
     FX_TEXT(&fx, "YZQalpha\n");
     keys(&fx, ":b b.txt<CR>");
@@ -396,15 +396,15 @@ static void test_set_options_and_propagation(void) {
         TEST_ASSERT(view->cfg.relative_line_numbers);
         TEST_ASSERT(view->cfg.width_mode == WIDTH_MODE_LEGACY);
     }
-    TEST_ASSERT(fx_buf_c(&fx)->undo_limit == 5U);
+    TEST_ASSERT(buffer_undo_limit(fx_buf_c(&fx)) == 5U);
 
     BufferId scratch_id = BUFFER_NULL;
     TEST_ASSERT(ws_new_scratch(&fx.ws, &scratch_id) == STATUS_OK);
-    TEST_ASSERT(ws_buffer_const(&fx.ws, scratch_id)->buf.undo_limit == 5U);
+    TEST_ASSERT(buffer_undo_limit(ws_buffer_const(&fx.ws, scratch_id)->buf) == 5U);
 
     keys(&fx, ":set undolimit 0<CR>");
     TEST_ASSERT(fx.ws.options.undo_limit == UNDO_LIMIT_UNLIMITED);
-    TEST_ASSERT(fx_buf_c(&fx)->undo_limit == UNDO_LIMIT_UNLIMITED);
+    TEST_ASSERT(buffer_undo_limit(fx_buf_c(&fx)) == UNDO_LIMIT_UNLIMITED);
 
     keys(&fx, ":set tabstop 99<CR>");
     TEST_ASSERT(fx_message_is(&fx, "tabstop must be between 1 and 32"));

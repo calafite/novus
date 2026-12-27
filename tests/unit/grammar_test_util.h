@@ -30,7 +30,7 @@ typedef struct {
 } GrammarArgs;
 
 typedef struct {
-    Buffer buf;
+    Buffer* buf;
     GrammarRegistry reg;
     GrammarId lang;
     GrammarParse parse;
@@ -78,11 +78,11 @@ static inline void gfx_load_language(
 static inline void gfx_init(GFx* fx, const GrammarArgs* args, const char* text) {
     *fx = (GFx){ 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx->scratch) == STATUS_OK);
-    TEST_ASSERT(buffer_init_empty(&fx->buf) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &fx->buf) == STATUS_OK);
     ByteSlice src = slice_from_cstr(text);
     if (src.len > 0) {
         TEST_ASSERT(
-            buffer_apply_edit(&fx->buf, 0, 0, src, slice_empty(), slice_empty(), nullptr)
+            buffer_apply_edit(fx->buf, 0, 0, src, slice_empty(), slice_empty(), nullptr)
             == STATUS_OK
         );
     }
@@ -96,7 +96,7 @@ static inline void gfx_init(GFx* fx, const GrammarArgs* args, const char* text) 
 static inline void gfx_destroy(GFx* fx) {
     heap_buf_destroy(&fx->steps);
     gparse_destroy(&fx->parse);
-    buffer_destroy(&fx->buf);
+    buffer_destroy(fx->buf);
     grammar_registry_destroy(&fx->reg);
     arena_destroy(fx->scratch);
     fx->scratch = nullptr;
@@ -104,7 +104,7 @@ static inline void gfx_destroy(GFx* fx) {
 
 static inline void gfx_finish(GFx* fx) {
     while (gparse_has_work(&fx->parse)) {
-        TEST_ASSERT(gparse_advance(&fx->parse, &fx->buf, 0) == STATUS_OK);
+        TEST_ASSERT(gparse_advance(&fx->parse, fx->buf, 0) == STATUS_OK);
     }
 }
 
@@ -115,19 +115,18 @@ typedef struct {
 } GEdit;
 
 static inline void gfx_edit(GFx* fx, const GEdit* edits, uint64_t count) {
-    TEST_ASSERT(buffer_begin_edit(&fx->buf, slice_empty()) == STATUS_OK);
+    TEST_ASSERT(buffer_begin_edit(fx->buf, slice_empty()) == STATUS_OK);
     for (uint64_t i = 0; i < count; i += 1U) {
         TEST_ASSERT(
-            buffer_edit_replace(
-                &fx->buf, edits[i].pos, edits[i].del, edits[i].ins, nullptr, nullptr
-            )
+            buffer_edit_replace(fx->buf, edits[i].pos, edits[i].del, edits[i].ins, nullptr, nullptr)
             == STATUS_OK
         );
     }
     UndoId id = UNDO_NULL;
-    TEST_ASSERT(buffer_commit_edit(&fx->buf, slice_empty(), &id) == STATUS_OK);
-    const ChangeSet* changes = undo_node_changes(undo_tree_get_const(fx->buf.undo, id));
-    TEST_ASSERT(gparse_on_changes(&fx->parse, &fx->buf, changes) == STATUS_OK);
+    TEST_ASSERT(buffer_commit_edit(fx->buf, slice_empty(), &id) == STATUS_OK);
+    const ChangeSet* changes =
+        undo_node_changes(undo_tree_get_const(buffer_undo_tree(fx->buf), id));
+    TEST_ASSERT(gparse_on_changes(&fx->parse, fx->buf, changes) == STATUS_OK);
 }
 
 static inline void gfx_edit_one(GFx* fx, uint64_t pos, uint64_t del, const char* ins) {
@@ -136,14 +135,14 @@ static inline void gfx_edit_one(GFx* fx, uint64_t pos, uint64_t del, const char*
 }
 
 static inline bool gfx_history(GFx* fx, bool redo) {
-    ExecStatus st = redo ? buffer_redo(&fx->buf, &fx->steps) : buffer_undo(&fx->buf, &fx->steps);
+    ExecStatus st = redo ? buffer_redo(fx->buf, &fx->steps) : buffer_undo(fx->buf, &fx->steps);
     if (st == STATUS_ERR_NOT_FOUND) {
         return false;
     }
     TEST_ASSERT(st == STATUS_OK);
     TEST_ASSERT(
         gparse_on_undo_steps(
-            &fx->parse, &fx->buf, (const UndoStep*)fx->steps.data,
+            &fx->parse, fx->buf, (const UndoStep*)fx->steps.data,
             fx->steps.len / (uint64_t)sizeof(UndoStep)
         )
         == STATUS_OK
@@ -153,9 +152,9 @@ static inline bool gfx_history(GFx* fx, bool redo) {
 
 static inline void gfx_flat(const GFx* fx, HeapBuf* out) {
     heap_buf_init(out);
-    uint64_t total = buffer_total_bytes(&fx->buf);
+    uint64_t total = buffer_total_bytes(fx->buf);
     TEST_ASSERT(heap_buf_resize(out, total) == STATUS_OK);
-    TEST_ASSERT(buffer_read(&fx->buf, 0, total, out->data) == STATUS_OK);
+    TEST_ASSERT(buffer_read(fx->buf, 0, total, out->data) == STATUS_OK);
 }
 
 static inline TSTree* gfx_parse_flat(const GFx* fx, const HeapBuf* text) {
@@ -215,13 +214,13 @@ static inline void gfx_check_mirror(const GFx* fx) {
         return;
     }
     TEST_ASSERT(fx->parse.mirror_valid);
-    TEST_ASSERT(fx->parse.text_len == buffer_total_bytes(&fx->buf));
+    TEST_ASSERT(fx->parse.text_len == buffer_total_bytes(fx->buf));
     const uint64_t* starts = (const uint64_t*)fx->parse.lines.data;
     uint64_t count = fx->parse.lines.len / (uint64_t)sizeof(uint64_t);
-    TEST_ASSERT(count + 1U == buffer_line_count(&fx->buf));
+    TEST_ASSERT(count + 1U == buffer_line_count(fx->buf));
     for (uint64_t i = 0; i < count; i += 1U) {
         uint64_t expect = 0;
-        TEST_ASSERT(buffer_line_start(&fx->buf, i + 1U, &expect) == STATUS_OK);
+        TEST_ASSERT(buffer_line_start(fx->buf, i + 1U, &expect) == STATUS_OK);
         TEST_ASSERT(starts[i] == expect);
     }
 }

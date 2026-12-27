@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-13
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/mem.h"
@@ -301,9 +306,7 @@ static void test_multibyte_and_invalid_utf8(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "\xC3\xA9\xE6\x97\xA5\xFF\xC3( \xC3\xA9");
     keys(&fx, "%s.<CR>");
-    FX_SELS(
-        &fx, fwd(0, 2), fwd(2, 5), fwd(5, 6), fwd(6, 7), fwd(7, 8), fwd(8, 9), fwd(9, 11)
-    );
+    FX_SELS(&fx, fwd(0, 2), fwd(2, 5), fwd(5, 6), fwd(6, 7), fwd(7, 8), fwd(8, 9), fwd(9, 11));
     FX_SET(&fx, 0, fwd(0, 11));
     keys(&fx, "S\\xFF<CR>");
     FX_SELS(&fx, fwd(0, 5), fwd(6, 11));
@@ -316,7 +319,10 @@ static void test_tiny_budget_matches_immediate_result(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     const char* const scripts[] = {
-        "%s[n]eedle<CR>", "%S[n]eedle<CR>", "%K[y]y<CR>", "%<A-K>[q]<CR>",
+        "%s[n]eedle<CR>",
+        "%S[n]eedle<CR>",
+        "%K[y]y<CR>",
+        "%<A-K>[q]<CR>",
     };
     for (uint32_t i = 0; i < 4U; i += 1U) {
         Fx slow = { 0 };
@@ -621,13 +627,13 @@ static void test_substitute_matches_flat_reference(void) {
     uint64_t out = 0;
     uint64_t pos = 0;
     uint64_t total = sizeof(text) - 1U;
-    Buffer ref = { 0 };
-    TEST_ASSERT(buffer_init_empty(&ref) == STATUS_OK);
+    Buffer* ref = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &ref) == STATUS_OK);
     TEST_ASSERT(
-        buffer_apply_edit(&ref, 0, 0, slice_from_cstr(text), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(ref, 0, 0, slice_from_cstr(text), slice_empty(), slice_empty(), nullptr)
         == STATUS_OK
     );
-    RegexText rt = { .tree = &ref.pieces, .root = ref.active_root };
+    RegexText rt = { .tree = buffer_pieces(ref), .root = buffer_active_root(ref) };
     for (;;) {
         RegexMatch m = { 0 };
         ExecStatus found = regex_find_next(&re, rt, pos, total, &m);
@@ -655,7 +661,7 @@ static void test_substitute_matches_flat_reference(void) {
     out += total - pos;
     want[out] = '\0';
     FX_TEXT(&fx, want);
-    buffer_destroy(&ref);
+    buffer_destroy(ref);
     regex_destroy(&re);
     fx_destroy(&fx);
 }

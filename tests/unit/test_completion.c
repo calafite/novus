@@ -118,12 +118,12 @@ static uint32_t rng_next(uint32_t* state) {
 
 static void expect_index_matches_rebuild(Fx* fx) {
     BufferSlot* slot = fx_slot(fx);
-    if (!slot->words.valid || slot->words.total != buffer_total_bytes(&slot->buf)) {
+    if (!slot->words.valid || slot->words.total != buffer_total_bytes(slot->buf)) {
         return;
     }
     WordIndex fresh = { 0 };
     words_init(&fresh);
-    TEST_ASSERT(words_rebuild(&fresh, &slot->buf) == STATUS_OK);
+    TEST_ASSERT(words_rebuild(&fresh, slot->buf) == STATUS_OK);
     TEST_ASSERT(words_count(&fresh) == words_count(&slot->words));
     for (uint64_t i = 0; i < words_count(&fresh); i += 1U) {
         TEST_ASSERT(words_items(&fresh)[i].start == words_items(&slot->words)[i].start);

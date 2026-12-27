@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-03
+ * modified: 2026-12-27
+ */
 #include "editor/tree.h"
 
 #include "buffer/buffer.h"
@@ -92,7 +97,7 @@ static void append_clean(MsgBuf* msg, ByteSlice text) {
             break;
         }
         bool clean = !tok.is_raw_byte && tok.codepoint >= 0x20U
-            && !(tok.codepoint >= 0x7FU && tok.codepoint <= 0x9FU);
+                     && !(tok.codepoint >= 0x7FU && tok.codepoint <= 0x9FU);
         if (clean) {
             msgbuf_append(msg, slice_sub(text, pos, pos + tok.byte_len));
         } else {
@@ -216,7 +221,7 @@ void tree_hide(Workspace* ws) {
     ExecStatus st = load_root(ws, scratch, dir);
     if (st != STATUS_OK) {
         const char* text = st == STATUS_ERR_NOT_FOUND ? "directory not found"
-            : st == STATUS_ERR_INVALID                ? "not a directory"
+                           : st == STATUS_ERR_INVALID ? "not a directory"
                                                       : "cannot read directory";
         return soft_error(ws, st, text);
     }
@@ -235,8 +240,8 @@ void tree_hide(Workspace* ws) {
 
 bool tree_is_command(ByteSlice cmd) {
     return slice_eq(cmd, slice_from_cstr("tree")) || slice_eq(cmd, slice_from_cstr("tree-toggle"))
-        || slice_eq(cmd, slice_from_cstr("tree-focus"))
-        || slice_eq(cmd, slice_from_cstr("tree-refresh"));
+           || slice_eq(cmd, slice_from_cstr("tree-focus"))
+           || slice_eq(cmd, slice_from_cstr("tree-refresh"));
 }
 
 [[nodiscard]] ExecStatus tree_command(
@@ -355,9 +360,7 @@ static ExecStatus open_selected(Workspace* ws, Arena* scratch) {
     BufferId id = BUFFER_NULL;
     st = ws_open_file(ws, scratch, path, &id);
     if (st != STATUS_OK) {
-        return soft_error(
-            ws, st, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed"
-        );
+        return soft_error(ws, st, st == STATUS_ERR_INVALID ? "not a regular file" : "open failed");
     }
     if (!buffer_id_eq(ws_focused_view_const(ws)->buffer, id)) {
         st = ws_show_opened_buffer(ws, ws->focus, id);
@@ -366,7 +369,7 @@ static ExecStatus open_selected(Workspace* ws, Arena* scratch) {
         }
     }
     tree_leave_focus(ws);
-    if (ws->message_len == 0 && ws_buffer_const(ws, id)->buf.has_disk_stat) {
+    if (ws->message_len == 0 && buffer_has_disk_stat(ws_buffer_const(ws, id)->buf)) {
         feedback_file(ws, id, "opened");
     }
     return STATUS_OK;
@@ -539,12 +542,7 @@ static ExecStatus join_typed(
     return STATUS_OK;
 }
 
-static ExecStatus make_parents(
-    Workspace* ws,
-    Arena* scratch,
-    const TypedPath* path,
-    bool* out_ok
-) {
+static ExecStatus make_parents(Workspace* ws, Arena* scratch, const TypedPath* path, bool* out_ok) {
     ByteSlice root = ftree_root(&ws->tree.model);
     *out_ok = false;
     for (uint32_t i = 1; i < path->count; i += 1U) {
@@ -698,9 +696,7 @@ static ExecStatus collect_affected(
 
 static void say_unsaved(Workspace* ws, BufferId id) {
     const BufferSlot* slot = ws_buffer_const(ws, id);
-    say(ws, "unsaved changes in ",
-        slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len),
-        ": save or close it first", true);
+    say(ws, "unsaved changes in ", buffer_file_path(slot->buf), ": save or close it first", true);
 }
 
 static ExecStatus entry_target(
@@ -938,12 +934,7 @@ static ByteSlice dir_list_at(const DirList* list, uint32_t idx) {
     return slice_from_parts(list->blob.data + span.off, span.len);
 }
 
-static ExecStatus remove_children(
-    DirList* dirs,
-    uint32_t idx,
-    Arena* scratch,
-    uint64_t* removed
-) {
+static ExecStatus remove_children(DirList* dirs, uint32_t idx, Arena* scratch, uint64_t* removed) {
     ByteSlice dir = dir_list_at(dirs, idx);
     HeapBuf names = { 0 };
     HeapBuf entries = { 0 };
@@ -1133,7 +1124,7 @@ static ExecStatus handle_pending(Workspace* ws, TreePending pending, const KeyCh
 
 static bool take_count_digit(TreeState* tree, const KeyChord* chord) {
     bool digit = chord->code == KEY_CODEPOINT && chord->mods == 0 && chord->codepoint >= '0'
-        && chord->codepoint <= '9';
+                 && chord->codepoint <= '9';
     if (!digit || (chord->codepoint == '0' && tree->count == 0)) {
         return false;
     }

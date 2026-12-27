@@ -554,12 +554,10 @@ bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* 
         *out_name = grammar_name(&ws->grammars, slot->gparse.lang);
         return true;
     }
-    if (!slot->syntax_overridden && slot->buf.file_path.len > 0) {
+    if (!slot->syntax_overridden && buffer_file_path(slot->buf).len > 0) {
         uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
-        ByteSlice line = first_line_of(&slot->buf, head);
-        GrammarId id = grammar_detect_declared(
-            &ws->grammars, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len), line
-        );
+        ByteSlice line = first_line_of(slot->buf, head);
+        GrammarId id = grammar_detect_declared(&ws->grammars, buffer_file_path(slot->buf), line);
         if (!grammar_id_is_null(id)) {
             *out_name = grammar_name(&ws->grammars, id);
             return true;
@@ -574,9 +572,9 @@ bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* 
 
 static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path) {
     uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
-    ByteSlice line = first_line_of(&slot->buf, head);
+    ByteSlice line = first_line_of(slot->buf, head);
     GrammarId lang = grammar_detect(&ws->grammars, path, line);
-    LexerKind kind = grammar_id_is_null(lang) ? syntax_detect(&slot->buf, path) : LEXER_PLAIN;
+    LexerKind kind = grammar_id_is_null(lang) ? syntax_detect(slot->buf, path) : LEXER_PLAIN;
     return ws_set_buffer_language(ws, slot, lang, kind);
 }
 
@@ -588,9 +586,7 @@ static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path)
         if (slot->syntax_overridden) {
             continue;
         }
-        ExecStatus st = detect_syntax(
-            ws, slot, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len)
-        );
+        ExecStatus st = detect_syntax(ws, slot, buffer_file_path(slot->buf));
         if (st == STATUS_OK) {
             st = lsp_sync_buffer(ws, id);
         }
@@ -614,13 +610,6 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
     ExecStatus st = slab_alloc(ws->buffers, &idx);
     if (st != STATUS_OK) {
         return st;
-    }
-    for (uint32_t i = 1; i < slab_capacity(ws->buffers); i += 1U) {
-        if (i != idx && slab_is_live(ws->buffers, i)) {
-            BufferSlot* moved = slot_at(ws, (BufferId){ .raw = i });
-            moved->buf.pieces.orig = &moved->buf.orig;
-            moved->buf.pieces.add = &moved->buf.add;
-        }
     }
     BufferSlot* slot = slot_at(ws, (BufferId){ .raw = idx });
     heap_buf_init(&slot->real_path);
@@ -654,7 +643,8 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     comp_close_popups(ws);
     jumps_forget(&ws->jumps, id.raw);
     BufferSlot* slot = slot_at(ws, id);
-    buffer_destroy(&slot->buf);
+    buffer_destroy(slot->buf);
+    slot->buf = nullptr;
     heap_buf_destroy(&slot->real_path);
     syntax_cache_destroy(&slot->syntax);
     gparse_destroy(&slot->gparse);
@@ -681,13 +671,13 @@ static ExecStatus resolve_real_path(Arena* scratch, ByteSlice path, HeapBuf* out
     if (st != STATUS_OK) {
         return st;
     }
-    st = buffer_init_empty(&slot_at(ws, id)->buf);
+    st = buffer_create_empty(allocator_heap(), &slot_at(ws, id)->buf);
     if (st != STATUS_OK) {
         slot_release_uninit(ws, id);
         return st;
     }
     if (ws->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
-        st = buffer_set_undo_limit(&slot_at(ws, id)->buf, ws->options.undo_limit);
+        st = buffer_set_undo_limit(slot_at(ws, id)->buf, ws->options.undo_limit);
         if (st != STATUS_OK) {
             slot_destroy(ws, id);
             return st;
@@ -732,11 +722,13 @@ BufferId ws_buffer_find_path(const Workspace* ws, ByteSlice real_path) {
 
 bool ws_buffer_dirty(const Workspace* ws, BufferId id) {
     const BufferSlot* slot = slot_at_const(ws, id);
-    if (slot->group_open && change_set_count(slot->buf.open_changes) > 0) {
+    if (slot->group_open && change_set_count(buffer_open_changes(slot->buf)) > 0) {
         return true;
     }
-    return slot->buf.format_dirty
-           || !undo_id_eq(undo_tree_current(slot->buf.undo), slot->buf.saved_undo_id);
+    return buffer_is_format_dirty(slot->buf)
+           || !undo_id_eq(
+               undo_tree_current(buffer_undo_tree(slot->buf)), buffer_saved_undo_id(slot->buf)
+           );
 }
 
 bool ws_focused_dirty(const Workspace* ws) {
@@ -759,7 +751,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
         return;
     }
     uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
-    ByteSlice line = first_line_of(&slot->buf, head);
+    ByteSlice line = first_line_of(slot->buf, head);
     const GrammarSpec* spec = grammar_catalog_match(path, line);
     if (spec == nullptr) {
         return;
@@ -808,7 +800,9 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     BufferId id = BUFFER_NULL;
     st = slot_alloc(ws, &id);
     if (st == STATUS_OK) {
-        st = buffer_open_file(&slot_at(ws, id)->buf, scratch, path, WS_MMAP_THRESHOLD);
+        st = buffer_open_file(
+            allocator_heap(), scratch, path, WS_MMAP_THRESHOLD, &slot_at(ws, id)->buf
+        );
         if (st != STATUS_OK) {
             slot_release_uninit(ws, id);
         }
@@ -818,7 +812,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
         return st;
     }
     if (ws->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
-        st = buffer_set_undo_limit(&slot_at(ws, id)->buf, ws->options.undo_limit);
+        st = buffer_set_undo_limit(slot_at(ws, id)->buf, ws->options.undo_limit);
         if (st != STATUS_OK) {
             slot_destroy(ws, id);
             heap_buf_destroy(&real);
@@ -850,7 +844,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
 ) {
     assert(ws != nullptr);
     BufferSlot* slot = slot_at(ws, id);
-    ExecStatus st = buffer_save(&slot->buf, scratch, override_path, force);
+    ExecStatus st = buffer_save(slot->buf, scratch, override_path, force);
     if (st != STATUS_OK) {
         return st;
     }
@@ -879,28 +873,26 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     assert(scratch != nullptr);
     BufferSlot* slot = slot_at(ws, id);
     assert(!slot->group_open);
-    if (slot->buf.file_path.len == 0) {
+    if (buffer_file_path(slot->buf).len == 0) {
         return STATUS_ERR_INVALID;
     }
     if (!force && ws_buffer_dirty(ws, id)) {
         return STATUS_ERR_BUSY;
     }
     ByteSlice path_copy = slice_empty();
-    ExecStatus st = arena_copy_slice(
-        scratch, slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len), &path_copy
-    );
+    ExecStatus st = arena_copy_slice(scratch, buffer_file_path(slot->buf), &path_copy);
     if (st != STATUS_OK) {
         return st;
     }
-    Buffer next = { 0 };
-    st = buffer_open_file(&next, scratch, path_copy, WS_MMAP_THRESHOLD);
+    Buffer* next = nullptr;
+    st = buffer_open_file(allocator_heap(), scratch, path_copy, WS_MMAP_THRESHOLD, &next);
     if (st != STATUS_OK) {
         return st;
     }
     if (ws->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
-        st = buffer_set_undo_limit(&next, ws->options.undo_limit);
+        st = buffer_set_undo_limit(next, ws->options.undo_limit);
         if (st != STATUS_OK) {
-            buffer_destroy(&next);
+            buffer_destroy(next);
             return st;
         }
     }
@@ -909,17 +901,15 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     st = resolve_real_path(scratch, path_copy, &real);
     if (st != STATUS_OK) {
         heap_buf_destroy(&real);
-        buffer_destroy(&next);
+        buffer_destroy(next);
         return st;
     }
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
     lsp_detach_buffer(ws, id);
-    buffer_destroy(&slot->buf);
+    buffer_destroy(slot->buf);
     heap_buf_destroy(&slot->real_path);
     slot->buf = next;
-    slot->buf.pieces.orig = &slot->buf.orig;
-    slot->buf.pieces.add = &slot->buf.add;
     slot->real_path = real;
     syntax_cache_reset(&slot->syntax);
     gsign_slot_mark_stale(&slot->signs);
@@ -958,7 +948,7 @@ static ExecStatus view_init_fresh(Workspace* ws, View* view, BufferId buffer) {
     *view = (View){ .buffer = buffer, .cfg = ws_buffer_layout(ws, slot_at(ws, buffer)) };
     goal_cols_init(&view->goals);
     layout_cache_init(&view->cache);
-    ExecStatus st = fresh_selection(&slot_at(ws, buffer)->buf, &view->sel);
+    ExecStatus st = fresh_selection(slot_at(ws, buffer)->buf, &view->sel);
     if (st == STATUS_OK) {
         st = goal_cols_reset(&view->goals, 1);
     }
@@ -1011,7 +1001,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     goal_cols_init(&goals);
     job_cancel_view(ws, view);
     filter_view_gone(ws, view);
-    ExecStatus st = fresh_selection(&slot_at(ws, buffer)->buf, &fresh);
+    ExecStatus st = fresh_selection(slot_at(ws, buffer)->buf, &fresh);
     if (st == STATUS_OK) {
         st = goal_cols_reset(&goals, 1);
     }
@@ -1039,8 +1029,8 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
 
 static bool pristine_scratch(const Workspace* ws, BufferId id) {
     const BufferSlot* slot = slot_at_const(ws, id);
-    if (slot->buf.file_path.len > 0 || slot->group_open || ws_buffer_dirty(ws, id)
-        || buffer_total_bytes(&slot->buf) > 0) {
+    if (buffer_file_path(slot->buf).len > 0 || slot->group_open || ws_buffer_dirty(ws, id)
+        || buffer_total_bytes(slot->buf) > 0) {
         return false;
     }
     for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
@@ -1075,8 +1065,7 @@ static bool pristine_scratch(const Workspace* ws, BufferId id) {
     heap_buf_init(&real);
     ExecStatus st = resolve_real_path(scratch, new_path, &real);
     if (st == STATUS_OK) {
-        slot->buf.file_path.len = 0;
-        st = heap_buf_append(&slot->buf.file_path, new_path.ptr, new_path.len);
+        st = buffer_set_file_path(slot->buf, new_path);
     }
     if (st != STATUS_OK) {
         heap_buf_destroy(&real);
@@ -1381,7 +1370,7 @@ bool ws_try_quit(Workspace* ws, bool confirmed) {
 }
 
 static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes) {
-    const Buffer* buf = &slot_at(ws, view->buffer)->buf;
+    const Buffer* buf = slot_at(ws, view->buffer)->buf;
     ExecStatus st = sel_set_map(&view->sel, changes, SEL_MAP_FORWARD, ASSOC_BEFORE);
     if (st != STATUS_OK) {
         return st;
@@ -1399,11 +1388,11 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
 ) {
     assert(ws != nullptr);
     BufferSlot* slot = slot_at(ws, buffer);
-    ExecStatus syntax_st = syntax_on_changes(&slot->syntax, &slot->buf, changes);
+    ExecStatus syntax_st = syntax_on_changes(&slot->syntax, slot->buf, changes);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    syntax_st = gparse_on_changes(&slot->gparse, &slot->buf, changes);
+    syntax_st = gparse_on_changes(&slot->gparse, slot->buf, changes);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1411,7 +1400,7 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    syntax_st = words_on_changes(&slot->words, &slot->buf, changes);
+    syntax_st = words_on_changes(&slot->words, slot->buf, changes);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1448,7 +1437,7 @@ static ExecStatus remap_one_steps(
     const UndoStep* steps,
     uint64_t count
 ) {
-    const UndoTree* undo = slot_at(ws, view->buffer)->buf.undo;
+    const UndoTree* undo = buffer_undo_tree(slot_at(ws, view->buffer)->buf);
     for (uint64_t i = 0; i < count; i += 1U) {
         const UndoNode* node = undo_tree_get_const(undo, steps[i].node_id);
         SelMapDir dir = steps[i].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
@@ -1472,11 +1461,11 @@ static ExecStatus remap_one_steps(
 ) {
     assert(ws != nullptr);
     BufferSlot* slot = slot_at(ws, buffer);
-    ExecStatus syntax_st = syntax_on_undo_steps(&slot->syntax, &slot->buf, steps, count);
+    ExecStatus syntax_st = syntax_on_undo_steps(&slot->syntax, slot->buf, steps, count);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    syntax_st = gparse_on_undo_steps(&slot->gparse, &slot->buf, steps, count);
+    syntax_st = gparse_on_undo_steps(&slot->gparse, slot->buf, steps, count);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1484,11 +1473,11 @@ static ExecStatus remap_one_steps(
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    syntax_st = words_on_steps(&slot->words, &slot->buf, steps, count);
+    syntax_st = words_on_steps(&slot->words, slot->buf, steps, count);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    jumps_map_steps(&ws->jumps, buffer.raw, slot->buf.undo, steps, count);
+    jumps_map_steps(&ws->jumps, buffer.raw, buffer_undo_tree(slot->buf), steps, count);
     comp_close_popups(ws);
     ExecStatus job_st = job_remap_steps(ws, buffer, steps, count);
     if (job_st != STATUS_OK) {
@@ -1519,7 +1508,8 @@ void ws_destroy(Workspace* ws) {
     }
     for (uint32_t i = pool_next_live(ws->buffers, 0); i != 0; i = pool_next_live(ws->buffers, i)) {
         BufferSlot* slot = slab_get(ws->buffers, i);
-        buffer_destroy(&slot->buf);
+        buffer_destroy(slot->buf);
+        slot->buf = nullptr;
         heap_buf_destroy(&slot->real_path);
         syntax_cache_destroy(&slot->syntax);
         gparse_destroy(&slot->gparse);

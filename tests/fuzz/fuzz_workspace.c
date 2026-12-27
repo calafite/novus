@@ -224,7 +224,7 @@ static void check_workspace(const Workspace* ws) {
     for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_view_next_id(ws, id)) {
         const View* v = ws_view_const(ws, id);
-        uint64_t total = buffer_total_bytes(&ws_buffer_const(ws, v->buffer)->buf);
+        uint64_t total = buffer_total_bytes(ws_buffer_const(ws, v->buffer)->buf);
         const SelectionSet* set = &v->sel;
         TEST_ASSERT(sel_set_count(set) >= 1);
         TEST_ASSERT(sel_set_is_normalized(set));
@@ -335,12 +335,12 @@ static void undo_everything(Fx* fx, const HeapBuf* base_text, UndoId base, Buffe
         target = ws->focus;
     }
     ws_focus_view(ws, target);
-    Buffer* buf = &ws_buffer(ws, id)->buf;
-    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(buf->undo); i += 1U) {
+    Buffer* buf = ws_buffer(ws, id)->buf;
+    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(buffer_undo_tree(buf)); i += 1U) {
         keys(fx, "u");
         check_workspace(ws);
     }
-    TEST_ASSERT(undo_id_eq(undo_tree_current(buf->undo), base));
+    TEST_ASSERT(undo_id_eq(undo_tree_current(buffer_undo_tree(buf)), base));
     TEST_ASSERT(text_equals(buf, base_text));
 }
 
@@ -368,7 +368,7 @@ static void run_seed(uint64_t seed) {
     BaseState bases[MAX_BUFFERS] = { 0 };
     uint32_t base_count = 0;
     bases[0].id = fx_view(&fx)->buffer;
-    bases[0].base = undo_tree_root(fx_buf(&fx)->undo);
+    bases[0].base = undo_tree_root(buffer_undo_tree(fx_buf(&fx)));
     heap_buf_init(&bases[0].text);
     base_count = 1;
 
@@ -379,7 +379,8 @@ static void run_seed(uint64_t seed) {
         if (ws_buffer_count(&fx.ws) > before) {
             BufferId added = ws_view_const(&fx.ws, fx.ws.focus)->buffer;
             bases[base_count].id = added;
-            bases[base_count].base = undo_tree_root(ws_buffer(&fx.ws, added)->buf.undo);
+            bases[base_count].base =
+                undo_tree_root(buffer_undo_tree(ws_buffer(&fx.ws, added)->buf));
             heap_buf_init(&bases[base_count].text);
             base_count += 1U;
         }

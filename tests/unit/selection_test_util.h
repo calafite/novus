@@ -33,8 +33,9 @@ static inline Selection pt(uint64_t pos) {
     return sel_point(pos);
 }
 
-static inline void buf_from_bytes(Buffer* buf, ByteSlice text) {
-    TEST_ASSERT(buffer_init_empty(buf) == STATUS_OK);
+static inline void buf_from_bytes(Buffer** buf_out, ByteSlice text) {
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), buf_out) == STATUS_OK);
+    Buffer* buf = *buf_out;
     if (text.len > 0) {
         TEST_ASSERT(
             buffer_apply_edit(buf, 0, 0, text, slice_empty(), slice_empty(), nullptr) == STATUS_OK
@@ -42,8 +43,8 @@ static inline void buf_from_bytes(Buffer* buf, ByteSlice text) {
     }
 }
 
-static inline void buf_from(Buffer* buf, const char* text) {
-    buf_from_bytes(buf, slice_from_cstr(text));
+static inline void buf_from(Buffer** buf_out, const char* text) {
+    buf_from_bytes(buf_out, slice_from_cstr(text));
 }
 
 static inline void expect_text_at(uint32_t line, const Buffer* buf, const char* expected) {
@@ -121,7 +122,7 @@ static inline bool restored_set(const Buffer* buf, const HeapBuf* steps, Selecti
         return false;
     }
     const UndoStep* last = &((const UndoStep*)steps->data)[count - 1];
-    const UndoNode* node = undo_tree_get_const(buf->undo, last->node_id);
+    const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), last->node_id);
     ByteSlice blob =
         last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
     return sel_set_decode(out, blob) == STATUS_OK;

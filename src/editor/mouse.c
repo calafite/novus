@@ -162,7 +162,7 @@ void mouse_state_destroy(MouseState* mouse) {
         .view_id = view_id,
         .view = view,
         .slot = slot,
-        .buf = &slot->buf,
+        .buf = slot->buf,
     };
 }
 

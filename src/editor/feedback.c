@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/feedback.h"
 
@@ -37,10 +37,11 @@ typedef struct {
 [[nodiscard]] static ByteSlice display_path(const BufferSlot* slot) {
     assert(slot != nullptr);
 
-    if (slot->buf.file_path.len == 0) {
+    ByteSlice path = buffer_file_path(slot->buf);
+    if (path.len == 0) {
         return slice_from_cstr("[No Name]");
     }
-    return slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+    return path;
 }
 
 /**
@@ -174,9 +175,9 @@ void feedback_file(Workspace* ws, BufferId id, const char* verb) {
     msgbuf_append(&message, slice_from_cstr("\""));
     msgbuf_append(&message, display_path(slot));
     msgbuf_append(&message, slice_from_cstr("\" "));
-    msgbuf_append_u64(&message, text_lines(&slot->buf));
+    msgbuf_append_u64(&message, text_lines(slot->buf));
     msgbuf_append(&message, slice_from_cstr("L, "));
-    feedback_append_size(&message, buffer_total_bytes(&slot->buf));
+    feedback_append_size(&message, buffer_total_bytes(slot->buf));
     msgbuf_append(&message, slice_from_cstr(" "));
     msgbuf_append(&message, slice_from_cstr(verb));
     msgbuf_publish(ws, &message);

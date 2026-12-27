@@ -1040,10 +1040,7 @@ static void test_rc_errors_combine_and_reload(void) {
     ));
     keys(&t.fx, "<Down><CR>");
     TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(fx_buf_c(&t.fx)->file_path.data, fx_buf_c(&t.fx)->file_path.len),
-        slice_from_cstr(t.rc)
-    ));
+    TEST_ASSERT(slice_eq(buffer_file_path(fx_buf_c(&t.fx)), slice_from_cstr(t.rc)));
     uint64_t jump_line = 0;
     uint64_t jump_start = 0;
     TEST_ASSERT(
@@ -1058,10 +1055,7 @@ static void test_rc_errors_combine_and_reload(void) {
     keys(&t.fx, "<C-v>");
     TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
     TEST_ASSERT(ws_view_count(&t.fx.ws) == 2U);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(fx_buf_c(&t.fx)->file_path.data, fx_buf_c(&t.fx)->file_path.len),
-        slice_from_cstr(t.toml)
-    ));
+    TEST_ASSERT(slice_eq(buffer_file_path(fx_buf_c(&t.fx)), slice_from_cstr(t.toml)));
     TEST_ASSERT(
         buffer_byte_to_line(
             fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start

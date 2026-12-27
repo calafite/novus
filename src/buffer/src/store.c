@@ -3,7 +3,7 @@
  * created: 2026-09-12
  * modified: 2026-12-27
  */
-#include "buffer/store.h"
+#include "store_internal.h"
 
 #include "core/allocator.h"
 #include "core/mem.h"

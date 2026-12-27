@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 #include "editor/grammar_cmd.h"
 
@@ -110,7 +110,7 @@ static ExecStatus append_language_line(
     }
     if (st == STATUS_OK) {
         st = buffer_apply_edit(
-            &ws_buffer(ws, id)->buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(),
+            ws_buffer(ws, id)->buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(),
             slice_empty(), nullptr
         );
     }

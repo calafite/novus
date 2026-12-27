@@ -397,7 +397,7 @@ typedef struct {
     if (undo_id_eq(before, after)) {
         change_set_clear(ed->ws->changes);
     } else {
-        const UndoNode* node = undo_tree_get_const(ed->buf->undo, after);
+        const UndoNode* node = undo_tree_get_const(buffer_undo_tree(ed->buf), after);
         ChangeSet* cloned = nullptr;
         status = change_set_clone(allocator_heap(), undo_node_changes(node), &cloned);
         if (status != STATUS_OK) {
@@ -420,7 +420,7 @@ typedef struct {
     assert(ed != nullptr);
     assert(!ed->slot->group_open);
 
-    const UndoId before = undo_tree_current(ed->buf->undo);
+    const UndoId before = undo_tree_current(buffer_undo_tree(ed->buf));
     UndoId after = before;
     const ExecStatus status = surround_add(ed->buf, &ed->view->sel, key, &after);
     return finish_surround(ed, before, after, status);
@@ -438,7 +438,7 @@ typedef struct {
     assert(ed != nullptr);
     assert(!ed->slot->group_open);
 
-    const UndoId before = undo_tree_current(ed->buf->undo);
+    const UndoId before = undo_tree_current(buffer_undo_tree(ed->buf));
     UndoId after = before;
     const ExecStatus status = surround_delete(ed->buf, &ed->view->sel, key, &after);
     return finish_surround(ed, before, after, status);
@@ -457,7 +457,7 @@ typedef struct {
     assert(ed != nullptr);
     assert(!ed->slot->group_open);
 
-    const UndoId before = undo_tree_current(ed->buf->undo);
+    const UndoId before = undo_tree_current(buffer_undo_tree(ed->buf));
     UndoId after = before;
     const ExecStatus status = surround_replace(ed->buf, &ed->view->sel, from_key, to_key, &after);
     return finish_surround(ed, before, after, status);

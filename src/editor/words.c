@@ -277,7 +277,7 @@ static ExecStatus merge_sorted(const HeapBuf* a, const HeapBuf* b, HeapBuf* out)
         words_invalidate(idx);
         return STATUS_OK;
     }
-    const UndoNode* node = undo_tree_get_const(buf->undo, steps[0].node_id);
+    const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), steps[0].node_id);
     if (!steps[0].is_inverse) {
         return words_on_changes(idx, buf, undo_node_changes(node));
     }

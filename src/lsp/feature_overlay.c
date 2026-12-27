@@ -102,7 +102,7 @@ static ExecStatus tick_hints(Workspace* ws, uint64_t now) {
         return STATUS_OK;
     }
     const View* view = ws_focused_view_const(ws);
-    const Buffer* buf = &ws_buffer_const(ws, ctx.buffer)->buf;
+    const Buffer* buf = ws_buffer_const(ws, ctx.buffer)->buf;
     uint64_t line = 0;
     uint64_t line_start = 0;
     if (buffer_byte_to_line(buf, view->anchor.top_line_byte, &line, &line_start) != STATUS_OK) {

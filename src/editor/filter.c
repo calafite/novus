@@ -948,7 +948,7 @@ static void publish_result(
         .view_id = view_id,
         .view = view,
         .slot = slot,
-        .buf = &slot->buf,
+        .buf = slot->buf,
     };
     const SelEditSpec spec = { edit_kind_for(workspace->filter.kind), SEL_LAND_COVER };
     sel_set_set_primary(&plan->edits, plan->primary);
@@ -1413,7 +1413,7 @@ static void publish_result(
         }
     }
     if (kind == FILTER_PIPE) {
-        status = byte_range_snapshot(&slot->buf, &view->sel, &batch->input, batch);
+        status = byte_range_snapshot(slot->buf, &view->sel, &batch->input, batch);
     }
     if (status != STATUS_OK) {
         reset_batch(workspace);
@@ -1454,7 +1454,7 @@ static void publish_result(
     }
 
     const BufferSlot* slot = ws_focused_buffer(workspace);
-    const uint64_t total_bytes = buffer_total_bytes(&slot->buf);
+    const uint64_t total_bytes = buffer_total_bytes(slot->buf);
     if (total_bytes == 0 || slot->group_open) {
         return STATUS_OK;
     }
@@ -1474,7 +1474,7 @@ static void publish_result(
         status = heap_buf_resize(&batch->input, total_bytes);
     }
     if (status == STATUS_OK) {
-        status = buffer_read(&slot->buf, 0, total_bytes, batch->input.data);
+        status = buffer_read(slot->buf, 0, total_bytes, batch->input.data);
     }
     if (status != STATUS_OK) {
         batch->targets.len = 0;
@@ -1598,7 +1598,7 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
 
     FilterBatch* batch = &workspace->filter;
     batch->stale = true;
-    const Buffer* buffer = &ws_buffer_const(workspace, batch->buffer)->buf;
+    const Buffer* buffer = ws_buffer_const(workspace, batch->buffer)->buf;
     const uint64_t total = buffer_total_bytes(buffer);
     const uint64_t count = target_count(batch);
     for (uint64_t index = 0; index < count; index += 1U) {
@@ -1685,7 +1685,7 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
     }
     const PosMap map = {
         .changes = nullptr,
-        .undo = ws_buffer_const(workspace, buffer)->buf.undo,
+        .undo = buffer_undo_tree(ws_buffer_const(workspace, buffer)->buf),
         .steps = steps,
         .step_count = count,
     };

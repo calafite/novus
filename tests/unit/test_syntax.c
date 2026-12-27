@@ -377,7 +377,7 @@ static void fx_init_lines(SynFx* fx, uint32_t count, const char* format) {
 
 static uint64_t line_start_of(const SynFx* fx, uint64_t line) {
     uint64_t start = 0;
-    TEST_ASSERT(buffer_line_start(&fx->buf, line, &start) == STATUS_OK);
+    TEST_ASSERT(buffer_line_start(fx->buf, line, &start) == STATUS_OK);
     return start;
 }
 
@@ -425,7 +425,7 @@ static void test_engine_plain_kind_is_inert(void) {
     TEST_ASSERT(!syntax_has_work(&fx.cache));
     const SyntaxSpan* spans = nullptr;
     uint64_t count = 7;
-    TEST_ASSERT(syntax_collect(&fx.cache, &fx.buf, 0, 10, &spans, &count) == STATUS_OK);
+    TEST_ASSERT(syntax_collect(&fx.cache, fx.buf, 0, 10, &spans, &count) == STATUS_OK);
     TEST_ASSERT(count == 0);
     syn_apply(&fx, 0, 0, "x");
     TEST_ASSERT(syntax_is_clean(&fx.cache));
@@ -452,7 +452,7 @@ static void test_engine_lazy_lex_covers_only_requested_lines(void) {
     syntax_want(&fx.cache, line_start_of(&fx, 200));
     SyntaxBudget unlimited = { .max_lines = SYNTAX_LINES_UNLIMITED, .deadline_ns = 0 };
     TEST_ASSERT(syntax_has_work(&fx.cache));
-    TEST_ASSERT(syntax_advance(&fx.cache, &fx.buf, unlimited) == STATUS_OK);
+    TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, unlimited) == STATUS_OK);
     TEST_ASSERT(!syntax_has_work(&fx.cache));
     TEST_ASSERT(!syntax_is_clean(&fx.cache));
     TEST_ASSERT(fx.cache.lines_lexed >= 200 && fx.cache.lines_lexed <= 205);
@@ -468,7 +468,7 @@ static void test_engine_budget_steps_make_progress(void) {
     SyntaxBudget tiny = { .max_lines = 1, .deadline_ns = 0 };
     uint32_t steps = 0;
     while (!syntax_is_clean(&fx.cache)) {
-        TEST_ASSERT(syntax_advance(&fx.cache, &fx.buf, tiny) == STATUS_OK);
+        TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, tiny) == STATUS_OK);
         steps += 1U;
         TEST_ASSERT(steps < 5000);
     }
@@ -555,7 +555,7 @@ static void test_engine_comment_opened_at_top_of_large_buffer(void) {
     SyntaxBudget step = { .max_lines = 500, .deadline_ns = 0 };
     uint32_t steps = 0;
     while (!syntax_is_clean(&fx.cache)) {
-        TEST_ASSERT(syntax_advance(&fx.cache, &fx.buf, step) == STATUS_OK);
+        TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, step) == STATUS_OK);
         steps += 1U;
         HeapBuf text = { 0 };
         syn_read_all(&fx, &text);
@@ -585,7 +585,7 @@ static void test_engine_stale_viewport_still_renders(void) {
     uint64_t bound = line_start_of(&fx, 2030);
     const SyntaxSpan* spans = nullptr;
     uint64_t count = 0;
-    TEST_ASSERT(syntax_collect(&fx.cache, &fx.buf, top, bound, &spans, &count) == STATUS_OK);
+    TEST_ASSERT(syntax_collect(&fx.cache, fx.buf, top, bound, &spans, &count) == STATUS_OK);
     TEST_ASSERT(count > 0);
     for (uint64_t i = 0; i < count; i += 1U) {
         TEST_ASSERT(spans[i].start >= top && spans[i].end <= bound);
@@ -593,7 +593,7 @@ static void test_engine_stale_viewport_still_renders(void) {
         TEST_ASSERT(spans[i].kind != TOKEN_COMMENT);
     }
     syn_finish(&fx);
-    TEST_ASSERT(syntax_collect(&fx.cache, &fx.buf, top, bound, &spans, &count) == STATUS_OK);
+    TEST_ASSERT(syntax_collect(&fx.cache, fx.buf, top, bound, &spans, &count) == STATUS_OK);
     TEST_ASSERT(count == 30);
     for (uint64_t i = 0; i < count; i += 1U) {
         TEST_ASSERT(spans[i].kind == TOKEN_COMMENT);
@@ -608,7 +608,7 @@ static void test_engine_viewport_far_from_checkpoints_is_unstyled(void) {
     uint64_t count = 1;
     TEST_ASSERT(
         syntax_collect(
-            &fx.cache, &fx.buf, line_start_of(&fx, 2500), line_start_of(&fx, 2510), &spans, &count
+            &fx.cache, fx.buf, line_start_of(&fx, 2500), line_start_of(&fx, 2510), &spans, &count
         )
         == STATUS_OK
     );
@@ -629,10 +629,10 @@ static void test_engine_undo_redo_keep_states_correct(void) {
         TEST_ASSERT(syn_history(&fx, false));
         syn_check_clean(&fx, 23);
     }
-    TEST_ASSERT(buffer_total_bytes(&fx.buf) > 0);
+    TEST_ASSERT(buffer_total_bytes(fx.buf) > 0);
     TEST_ASSERT(syn_history(&fx, false));
     syn_check_clean(&fx, 23);
-    TEST_ASSERT(buffer_total_bytes(&fx.buf) == 0);
+    TEST_ASSERT(buffer_total_bytes(fx.buf) == 0);
     TEST_ASSERT(!syn_history(&fx, false));
 
     for (uint32_t i = 0; i < 4U; i += 1U) {
@@ -655,13 +655,13 @@ static void test_engine_undo_before_relex_finishes(void) {
     syn_apply(&fx, 0, 0, "/*\n");
     SyntaxBudget step = { .max_lines = 300, .deadline_ns = 0 };
     syntax_want_all(&fx.cache);
-    TEST_ASSERT(syntax_advance(&fx.cache, &fx.buf, step) == STATUS_OK);
+    TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, step) == STATUS_OK);
     TEST_ASSERT(!syntax_is_clean(&fx.cache));
     TEST_ASSERT(syn_history(&fx, false));
-    TEST_ASSERT(syntax_advance(&fx.cache, &fx.buf, step) == STATUS_OK);
+    TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, step) == STATUS_OK);
     syn_check_clean(&fx, 41);
     TEST_ASSERT(syn_history(&fx, true));
-    TEST_ASSERT(syntax_advance(&fx.cache, &fx.buf, step) == STATUS_OK);
+    TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, step) == STATUS_OK);
     syn_apply(&fx, line_start_of(&fx, 1500), 0, "*/\n");
     syn_check_clean(&fx, 41);
     syn_fx_destroy(&fx);
@@ -692,9 +692,9 @@ static void test_engine_dirty_edits_accumulate(void) {
     SyntaxBudget step = { .max_lines = 100, .deadline_ns = 0 };
     syn_apply(&fx, line_start_of(&fx, 100), 0, "/*\n");
     syntax_want_all(&fx.cache);
-    TEST_ASSERT(syntax_advance(&fx.cache, &fx.buf, step) == STATUS_OK);
+    TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, step) == STATUS_OK);
     syn_apply(&fx, line_start_of(&fx, 900), 0, "*/\n");
-    TEST_ASSERT(syntax_advance(&fx.cache, &fx.buf, step) == STATUS_OK);
+    TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, step) == STATUS_OK);
     syn_apply(&fx, line_start_of(&fx, 50), 0, "x");
     syn_apply(&fx, line_start_of(&fx, 1200), 0, "/*\n");
     syn_check_clean(&fx, 37);
@@ -719,15 +719,15 @@ static void test_engine_long_lines(void) {
     const SyntaxSpan* spans = nullptr;
     uint64_t count = 0;
     TEST_ASSERT(
-        syntax_collect(&fx.cache, &fx.buf, 0, buffer_total_bytes(&fx.buf) + 1U, &spans, &count)
+        syntax_collect(&fx.cache, fx.buf, 0, buffer_total_bytes(fx.buf) + 1U, &spans, &count)
         == STATUS_OK
     );
     TEST_ASSERT(count > 0);
     TEST_ASSERT(spans[0].kind == TOKEN_COMMENT && spans[0].end == LEX_LINE_MAX);
     for (uint64_t i = 0; i < count; i += 1U) {
         uint8_t next = 0;
-        if (spans[i].end < buffer_total_bytes(&fx.buf)) {
-            TEST_ASSERT(buffer_read(&fx.buf, spans[i].end, 1, &next) == STATUS_OK);
+        if (spans[i].end < buffer_total_bytes(fx.buf)) {
+            TEST_ASSERT(buffer_read(fx.buf, spans[i].end, 1, &next) == STATUS_OK);
             TEST_ASSERT((next & 0xC0U) != 0x80U);
         }
     }

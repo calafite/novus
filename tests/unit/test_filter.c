@@ -216,12 +216,12 @@ static void test_failure_discards_batch_and_shows_stderr(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\ndef\n");
     FX_SET(&fx, 0, fwd(0, 3), fwd(4, 7));
-    UndoId before = undo_tree_current(fx_buf(&fx)->undo);
+    UndoId before = undo_tree_current(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "|echo boom >&2; exit 3<CR>");
     drain(&fx);
     FX_TEXT(&fx, "abc\ndef\n");
     FX_SELS(&fx, fwd(0, 3), fwd(4, 7));
-    TEST_ASSERT(undo_tree_current(fx_buf(&fx)->undo).raw == before.raw);
+    TEST_ASSERT(undo_tree_current(buffer_undo_tree(fx_buf(&fx))).raw == before.raw);
     TEST_ASSERT(fx_message_is(&fx, "filter failed (exit 3): boom"));
     fx_destroy(&fx);
 }
@@ -442,7 +442,7 @@ static void test_buffer_without_view_discards_result(void) {
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
     drain(&fx);
     TEST_ASSERT(fx_message_is(&fx, "filter discarded: buffer is not shown"));
-    expect_text_at((uint32_t)__LINE__, &ws_buffer_const(&fx.ws, first)->buf, "abc\n");
+    expect_text_at((uint32_t)__LINE__, ws_buffer_const(&fx.ws, first)->buf, "abc\n");
     fx_destroy(&fx);
 }
 

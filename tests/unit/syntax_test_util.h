@@ -31,7 +31,7 @@ typedef struct {
 } RefLex;
 
 typedef struct {
-    Buffer buf;
+    Buffer* buf;
     SyntaxCache cache;
     HeapBuf steps;
 } SynFx;
@@ -113,11 +113,11 @@ static inline void ref_lex(LexerKind kind, const uint8_t* text, uint64_t len, Re
 
 static inline void syn_fx_init(SynFx* fx, LexerKind kind, const char* text) {
     *fx = (SynFx){ 0 };
-    TEST_ASSERT(buffer_init_empty(&fx->buf) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &fx->buf) == STATUS_OK);
     ByteSlice src = slice_from_cstr(text);
     if (src.len > 0) {
         TEST_ASSERT(
-            buffer_apply_edit(&fx->buf, 0, 0, src, slice_empty(), slice_empty(), nullptr)
+            buffer_apply_edit(fx->buf, 0, 0, src, slice_empty(), slice_empty(), nullptr)
             == STATUS_OK
         );
     }
@@ -128,14 +128,14 @@ static inline void syn_fx_init(SynFx* fx, LexerKind kind, const char* text) {
 static inline void syn_fx_destroy(SynFx* fx) {
     heap_buf_destroy(&fx->steps);
     syntax_cache_destroy(&fx->cache);
-    buffer_destroy(&fx->buf);
+    buffer_destroy(fx->buf);
 }
 
 static inline void syn_finish(SynFx* fx) {
     syntax_want_all(&fx->cache);
     SyntaxBudget unlimited = { .max_lines = SYNTAX_LINES_UNLIMITED, .deadline_ns = 0 };
     while (!syntax_is_clean(&fx->cache)) {
-        TEST_ASSERT(syntax_advance(&fx->cache, &fx->buf, unlimited) == STATUS_OK);
+        TEST_ASSERT(syntax_advance(&fx->cache, fx->buf, unlimited) == STATUS_OK);
     }
 }
 
@@ -146,18 +146,18 @@ typedef struct {
 } SynEdit;
 
 static inline void syn_apply_multi(SynFx* fx, const SynEdit* edits, uint64_t count) {
-    TEST_ASSERT(buffer_begin_edit(&fx->buf, slice_empty()) == STATUS_OK);
+    TEST_ASSERT(buffer_begin_edit(fx->buf, slice_empty()) == STATUS_OK);
     for (uint64_t i = 0; i < count; i += 1U) {
         const SynEdit* edit = &edits[i];
         TEST_ASSERT(
-            buffer_edit_replace(&fx->buf, edit->pos, edit->del, edit->ins, nullptr, nullptr)
+            buffer_edit_replace(fx->buf, edit->pos, edit->del, edit->ins, nullptr, nullptr)
             == STATUS_OK
         );
     }
     UndoId id = UNDO_NULL;
-    TEST_ASSERT(buffer_commit_edit(&fx->buf, slice_empty(), &id) == STATUS_OK);
-    const UndoNode* node = undo_tree_get_const(fx->buf.undo, id);
-    TEST_ASSERT(syntax_on_changes(&fx->cache, &fx->buf, undo_node_changes(node)) == STATUS_OK);
+    TEST_ASSERT(buffer_commit_edit(fx->buf, slice_empty(), &id) == STATUS_OK);
+    const UndoNode* node = undo_tree_get_const(buffer_undo_tree(fx->buf), id);
+    TEST_ASSERT(syntax_on_changes(&fx->cache, fx->buf, undo_node_changes(node)) == STATUS_OK);
 }
 
 static inline void syn_apply(SynFx* fx, uint64_t pos, uint64_t del, const char* ins) {
@@ -166,14 +166,14 @@ static inline void syn_apply(SynFx* fx, uint64_t pos, uint64_t del, const char* 
 }
 
 static inline bool syn_history(SynFx* fx, bool redo) {
-    ExecStatus st = redo ? buffer_redo(&fx->buf, &fx->steps) : buffer_undo(&fx->buf, &fx->steps);
+    ExecStatus st = redo ? buffer_redo(fx->buf, &fx->steps) : buffer_undo(fx->buf, &fx->steps);
     if (st == STATUS_ERR_NOT_FOUND) {
         return false;
     }
     TEST_ASSERT(st == STATUS_OK);
     TEST_ASSERT(
         syntax_on_undo_steps(
-            &fx->cache, &fx->buf, (const UndoStep*)fx->steps.data,
+            &fx->cache, fx->buf, (const UndoStep*)fx->steps.data,
             fx->steps.len / (uint64_t)sizeof(UndoStep)
         )
         == STATUS_OK
@@ -183,9 +183,9 @@ static inline bool syn_history(SynFx* fx, bool redo) {
 
 static inline void syn_read_all(const SynFx* fx, HeapBuf* out) {
     heap_buf_init(out);
-    uint64_t total = buffer_total_bytes(&fx->buf);
+    uint64_t total = buffer_total_bytes(fx->buf);
     TEST_ASSERT(heap_buf_resize(out, total) == STATUS_OK);
-    TEST_ASSERT(buffer_read(&fx->buf, 0, total, out->data) == STATUS_OK);
+    TEST_ASSERT(buffer_read(fx->buf, 0, total, out->data) == STATUS_OK);
 }
 
 static inline const RefLine* ref_find_line(const RefLex* ref, uint64_t start) {
@@ -226,7 +226,7 @@ static inline void syn_check_exact_checkpoints(const SynFx* fx, const RefLex* re
 static inline void syn_check_window(SynFx* fx, const RefLex* ref, uint64_t top, uint64_t bound) {
     const SyntaxSpan* got = nullptr;
     uint64_t got_count = 0;
-    TEST_ASSERT(syntax_collect(&fx->cache, &fx->buf, top, bound, &got, &got_count) == STATUS_OK);
+    TEST_ASSERT(syntax_collect(&fx->cache, fx->buf, top, bound, &got, &got_count) == STATUS_OK);
     const SyntaxSpan* want = ref_spans(ref);
     uint64_t want_count = ref_span_count(ref);
     uint64_t gi = 0;

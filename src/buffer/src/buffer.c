@@ -6,382 +6,1000 @@
 #include "buffer/buffer.h"
 
 #include "buffer/change.h"
+#include "buffer/observer.h"
 #include "buffer/piece_tree.h"
-#include "buffer/store.h"
+#include "buffer/text_source.h"
 #include "buffer/undo.h"
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
+#include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "store_internal.h"
 
 #include <assert.h>
 
-constexpr uint64_t WRITE_BLOCK = 8192;
-constexpr uint64_t BOM_LEN = 3;
-static const uint8_t BOM_BYTES[BOM_LEN] = { 0xEF, 0xBB, 0xBF };
+constexpr u64 WRITE_BLOCK = 8192;
+constexpr u64 BOM_LEN = 3;
+static const u8 BOM_BYTES[BOM_LEN] = { 0xEF, 0xBB, 0xBF };
+
+struct Buffer {
+    Allocator allocator;
+    OrigStore orig;
+    AddStore add;
+    PieceTree pieces;
+    UndoTree* undo;
+    NodeId active_root;
+    ByteBuffer* file_path;
+    FileStat disk_stat;
+    bool has_disk_stat;
+    u32 next_gen;
+    u32 open_gen;
+    ChangeSet* open_changes;
+    ByteBuffer* open_pre_sel;
+    ByteBuffer* observers;
+    u32 undo_limit;
+    UndoId saved_undo_id;
+    bool bom;
+    bool crlf;
+    bool format_dirty;
+};
 
 typedef struct {
-    int32_t fd;
-    uint8_t block[WRITE_BLOCK];
-    uint64_t len;
-    uint64_t written;
+    i32 descriptor;
+    u8 block[WRITE_BLOCK];
+    u64 length;
+    u64 written;
 } Writer;
 
-static ExecStatus writer_flush(Writer* w) {
-    ExecStatus st = fs_write_all(w->fd, slice_from_parts(w->block, w->len));
-    w->written += w->len;
-    w->len = 0;
-    return st;
+/**
+ * flush buffered output bytes to the writer file descriptor.
+ *
+ * @param writer active buffered writer
+ * @return execution status from fs_write_all
+ */
+static ExecStatus writer_flush(Writer* writer) {
+    ExecStatus status =
+        fs_write_all(writer->descriptor, slice_from_parts(writer->block, writer->length));
+    writer->written += writer->length;
+    writer->length = 0;
+    return status;
 }
 
-static ExecStatus writer_put(Writer* w, uint8_t byte) {
-    w->block[w->len] = byte;
-    w->len += 1U;
-    return w->len + 2U > WRITE_BLOCK ? writer_flush(w) : STATUS_OK;
+/**
+ * append a single byte to the writer buffer, flushing when nearing capacity.
+ *
+ * @param writer active buffered writer
+ * @param byte output byte to append
+ * @return execution status from any triggered flush
+ */
+static ExecStatus writer_put(Writer* writer, u8 byte) {
+    writer->block[writer->length] = byte;
+    writer->length += 1U;
+    return writer->length + 2U > WRITE_BLOCK ? writer_flush(writer) : STATUS_OK;
 }
 
-static ExecStatus write_tree_to_fd(const Buffer* buf, int32_t fd, uint64_t* out_written) {
-    Writer* w = &(Writer){ .fd = fd };
-    ExecStatus st = STATUS_OK;
-    for (uint64_t i = 0; buf->bom && i < BOM_LEN && st == STATUS_OK; i += 1U) {
-        st = writer_put(w, BOM_BYTES[i]);
+/**
+ * stream buffer contents to a file descriptor with optional BOM and CRLF expansion.
+ *
+ * @param buffer source document buffer
+ * @param descriptor open writable file descriptor
+ * @param out_written non-null output receiving total written byte count
+ * @return execution status from writing
+ */
+static ExecStatus write_tree_to_fd(const Buffer* buffer, i32 descriptor, u64* out_written) {
+    Writer writer = { .descriptor = descriptor };
+    ExecStatus status = STATUS_OK;
+    for (u64 index = 0; buffer->bom && index < BOM_LEN && status == STATUS_OK; index += 1U) {
+        status = writer_put(&writer, BOM_BYTES[index]);
     }
-    PieceCursor cur = { 0 };
-    piece_cursor_seek(&cur, &buf->pieces, buf->active_root, 0);
+    PieceCursor cursor = { 0 };
+    piece_cursor_seek(&cursor, &buffer->pieces, buffer->active_root, 0);
     ByteSlice chunk = slice_empty();
-    while (st == STATUS_OK && piece_cursor_next_chunk(&cur, &chunk)) {
-        if (!buf->crlf) {
-            st = writer_flush(w);
-            if (st == STATUS_OK) {
-                st = fs_write_all(fd, chunk);
-                w->written += chunk.len;
+    while (status == STATUS_OK && piece_cursor_next_chunk(&cursor, &chunk)) {
+        if (!buffer->crlf) {
+            status = writer_flush(&writer);
+            if (status == STATUS_OK) {
+                status = fs_write_all(descriptor, chunk);
+                writer.written += chunk.len;
             }
             continue;
         }
-        for (uint64_t i = 0; i < chunk.len && st == STATUS_OK; i += 1U) {
-            if (chunk.ptr[i] == '\n') {
-                st = writer_put(w, '\r');
+        for (u64 index = 0; index < chunk.len && status == STATUS_OK; index += 1U) {
+            if (chunk.ptr[index] == '\n') {
+                status = writer_put(&writer, '\r');
             }
-            if (st == STATUS_OK) {
-                st = writer_put(w, chunk.ptr[i]);
+            if (status == STATUS_OK) {
+                status = writer_put(&writer, chunk.ptr[index]);
             }
         }
     }
-    if (st == STATUS_OK) {
-        st = writer_flush(w);
+    if (status == STATUS_OK) {
+        status = writer_flush(&writer);
     }
-    *out_written = w->written;
-    return st;
+    *out_written = writer.written;
+    return status;
 }
 
-void buffer_set_crlf(Buffer* buf, bool crlf) {
-    assert(buf != nullptr);
-    if (buf->crlf != crlf) {
-        buf->crlf = crlf;
-        buf->format_dirty = true;
-    }
-}
-
-void buffer_set_bom(Buffer* buf, bool bom) {
-    assert(buf != nullptr);
-    if (buf->bom != bom) {
-        buf->bom = bom;
-        buf->format_dirty = true;
-    }
-}
-
+/**
+ * detect whether a byte slice starts with a UTF-8 byte order mark.
+ *
+ * @param text raw loaded file bytes
+ * @return true when a UTF-8 BOM prefix is present
+ */
 static bool has_bom(ByteSlice text) {
     return text.len >= BOM_LEN && text.ptr[0] == BOM_BYTES[0] && text.ptr[1] == BOM_BYTES[1]
            && text.ptr[2] == BOM_BYTES[2];
 }
 
+/**
+ * infer whether a raw file slice predominantly uses CRLF line endings.
+ *
+ * ties break in favor of the first line ending observed.
+ *
+ * @param text raw loaded file bytes
+ * @return true when CRLF should be selected
+ */
 static bool prefers_crlf(ByteSlice text) {
-    uint64_t crlf = 0;
-    uint64_t bare = 0;
-    int32_t first = -1;
-    for (uint64_t i = 0; i < text.len; i += 1U) {
-        if (text.ptr[i] != '\n') {
+    u64 crlf_count = 0;
+    u64 bare_count = 0;
+    i32 first_kind = -1;
+    for (u64 index = 0; index < text.len; index += 1U) {
+        if (text.ptr[index] != '\n') {
             continue;
         }
-        bool is_crlf = i > 0 && text.ptr[i - 1U] == '\r';
-        crlf += is_crlf ? 1U : 0U;
-        bare += is_crlf ? 0U : 1U;
-        first = first < 0 ? (is_crlf ? 1 : 0) : first;
+        bool is_crlf = index > 0 && text.ptr[index - 1U] == '\r';
+        crlf_count += is_crlf ? 1U : 0U;
+        bare_count += is_crlf ? 0U : 1U;
+        first_kind = first_kind < 0 ? (is_crlf ? 1 : 0) : first_kind;
     }
-    return crlf > bare || (crlf == bare && first == 1);
+    return crlf_count > bare_count || (crlf_count == bare_count && first_kind == 1);
 }
 
-static ExecStatus normalize_loaded(Buffer* buf) {
-    ByteSlice raw = mapped_buffer_slice(buf->orig.backing);
-    buf->bom = has_bom(raw);
-    buf->crlf = prefers_crlf(raw);
-    if (!buf->bom && !buf->crlf) {
+/**
+ * detect BOM and line ending style and normalize loaded original bytes to LF without BOM.
+ *
+ * @param buffer buffer whose original store has just been loaded
+ * @return execution status; STATUS_OK on success or allocation failure status
+ */
+static ExecStatus normalize_loaded(Buffer* buffer) {
+    ByteSlice raw = mapped_buffer_slice(buffer->orig.backing);
+    buffer->bom = has_bom(raw);
+    buffer->crlf = prefers_crlf(raw);
+    if (!buffer->bom && !buffer->crlf) {
         return STATUS_OK;
     }
-    uint64_t skip = buf->bom ? BOM_LEN : 0U;
-    HeapBuf clean;
-    heap_buf_init(&clean);
-    ExecStatus st = heap_buf_resize(&clean, raw.len - skip);
-    uint64_t n = 0;
-    for (uint64_t i = skip; st == STATUS_OK && i < raw.len; i += 1U) {
-        bool fold = buf->crlf && raw.ptr[i] == '\r' && i + 1U < raw.len && raw.ptr[i + 1U] == '\n';
+    u64 skip = buffer->bom ? BOM_LEN : 0U;
+    ByteBuffer* clean = nullptr;
+    ExecStatus status = byte_buffer_create(buffer->allocator, raw.len - skip, &clean);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = byte_buffer_resize(clean, raw.len - skip);
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(clean);
+        return status;
+    }
+    u8* out_bytes = byte_buffer_mutable_data(clean);
+    u64 written = 0;
+    for (u64 index = skip; index < raw.len; index += 1U) {
+        bool fold = buffer->crlf && raw.ptr[index] == '\r' && index + 1U < raw.len
+                    && raw.ptr[index + 1U] == '\n';
         if (!fold) {
-            clean.data[n] = raw.ptr[i];
-            n += 1U;
+            out_bytes[written] = raw.ptr[index];
+            written += 1U;
         }
     }
-    if (st == STATUS_OK) {
-        st = orig_store_from_slice(&buf->orig, slice_from_parts(clean.data, n));
-    }
-    heap_buf_destroy(&clean);
-    return st;
+    status = orig_store_from_slice(&buffer->orig, slice_from_parts(out_bytes, written));
+    byte_buffer_destroy(clean);
+    return status;
 }
 
-static bool stat_matches_disk(const FileStat* a, const FileStat* b) {
-    return a->dev == b->dev && a->ino == b->ino && a->size == b->size
-           && a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec;
+/**
+ * compare two file stat snapshots for identity and modification equality.
+ *
+ * @param left first stat snapshot
+ * @param right second stat snapshot
+ * @return true when device, inode, size, and modification timestamps match
+ */
+static bool stat_matches_disk(const FileStat* left, const FileStat* right) {
+    return left->dev == right->dev && left->ino == right->ino && left->size == right->size
+           && left->mtime_sec == right->mtime_sec && left->mtime_nsec == right->mtime_nsec;
 }
 
-static ExecStatus maybe_auto_compact(Buffer* buf) {
-    if (buf->undo_limit < UNDO_LIMIT_UNLIMITED && buf->pieces.last_compact_cap > 0
-        && (uint64_t)slab_capacity(buf->pieces.nodes)
-               >= (uint64_t)buf->pieces.last_compact_cap * 2ULL) {
-        return buffer_compact_pieces(buf);
+/**
+ * trigger piece compaction automatically when undo limits bound history growth.
+ *
+ * @param buffer target document buffer
+ * @return execution status; STATUS_OK on success or compaction error status
+ */
+static ExecStatus maybe_auto_compact(Buffer* buffer) {
+    if (buffer->undo_limit < UNDO_LIMIT_UNLIMITED && buffer->pieces.last_compact_cap > 0
+        && static_cast(u64, slab_capacity(buffer->pieces.nodes))
+               >= static_cast(u64, buffer->pieces.last_compact_cap) * 2ULL) {
+        return buffer_compact_pieces(buffer);
     }
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus buffer_init_empty(Buffer* buf) {
-    assert(buf != nullptr);
-    *buf = (Buffer){ 0 };
-    orig_store_init_empty(&buf->orig);
-    add_store_init(&buf->add);
-    heap_buf_init(&buf->file_path);
-    heap_buf_init(&buf->open_pre_sel);
+/**
+ * notify attached observers of committed change records.
+ *
+ * @param buffer source document buffer
+ * @param changes committed change set to broadcast
+ */
+static void notify_changes(const Buffer* buffer, const ChangeSet* changes) {
+    if (buffer->observers == nullptr || changes == nullptr) {
+        return;
+    }
+    u64 count = byte_buffer_length(buffer->observers) / static_cast(u64, sizeof(BufferObserver));
+    const BufferObserver* items =
+        reinterpret_cast(const BufferObserver*, byte_buffer_data(buffer->observers));
+    for (u64 index = 0; index < count; index += 1U) {
+        BufferObserver observer = items[index];
+        if (observer.vtable != nullptr && observer.vtable->on_changes != nullptr) {
+            observer.vtable->on_changes(observer.context, changes);
+        }
+    }
+}
 
-    ExecStatus st = change_set_create(allocator_heap(), &buf->open_changes);
-    if (st != STATUS_OK) {
+/**
+ * notify attached observers of emitted undo or redo navigation steps.
+ *
+ * @param buffer source document buffer
+ * @param steps step array describing the navigation path
+ * @param count number of entries in steps
+ */
+static void notify_undo_steps(const Buffer* buffer, const UndoStep* steps, u64 count) {
+    if (buffer->observers == nullptr || count == 0) {
+        return;
+    }
+    u64 observer_count =
+        byte_buffer_length(buffer->observers) / static_cast(u64, sizeof(BufferObserver));
+    const BufferObserver* items =
+        reinterpret_cast(const BufferObserver*, byte_buffer_data(buffer->observers));
+    for (u64 index = 0; index < observer_count; index += 1U) {
+        BufferObserver observer = items[index];
+        if (observer.vtable != nullptr && observer.vtable->on_undo_steps != nullptr) {
+            observer.vtable->on_undo_steps(observer.context, steps, count);
+        }
+    }
+}
+
+/**
+ * notify attached observers after a successful save to disk.
+ *
+ * @param buffer saved document buffer
+ */
+static void notify_saved(const Buffer* buffer) {
+    if (buffer->observers == nullptr) {
+        return;
+    }
+    u64 observer_count =
+        byte_buffer_length(buffer->observers) / static_cast(u64, sizeof(BufferObserver));
+    const BufferObserver* items =
+        reinterpret_cast(const BufferObserver*, byte_buffer_data(buffer->observers));
+    for (u64 index = 0; index < observer_count; index += 1U) {
+        BufferObserver observer = items[index];
+        if (observer.vtable != nullptr && observer.vtable->on_saved != nullptr) {
+            observer.vtable->on_saved(observer.context);
+        }
+    }
+}
+
+/**
+ * allocate the base Buffer shell and its dynamic internal byte buffers.
+ *
+ * @param allocator valid allocator owning the handle and sub-allocations
+ * @param out_buffer non-null output receiving the initialized shell
+ * @return execution status; STATUS_OK on success or allocation failure status
+ */
+static ExecStatus buffer_alloc_shell(Allocator allocator, Buffer** out_buffer) {
+    void* raw_buffer = nullptr;
+    ExecStatus status = allocator_alloc_zero(
+        allocator, static_cast(u64, sizeof(Buffer)), static_cast(u64, alignof(Buffer)), &raw_buffer
+    );
+    if (status != STATUS_OK) {
+        return status;
+    }
+    Buffer* buffer = static_cast(Buffer*, raw_buffer);
+    buffer->allocator = allocator;
+    orig_store_init_empty(&buffer->orig);
+    add_store_init(&buffer->add);
+
+    status = byte_buffer_create(allocator, 0, &buffer->file_path);
+    if (status != STATUS_OK) {
         goto fail;
     }
-    st = piece_tree_init(&buf->pieces, &buf->orig, &buf->add, 16);
-    if (st != STATUS_OK) {
+    status = byte_buffer_create(allocator, 0, &buffer->open_pre_sel);
+    if (status != STATUS_OK) {
         goto fail;
     }
-    st = undo_tree_create(allocator_heap(), NODE_NULL, &buf->undo);
-    if (st != STATUS_OK) {
+    status = byte_buffer_create(allocator, 0, &buffer->observers);
+    if (status != STATUS_OK) {
         goto fail;
     }
-    buf->active_root = NODE_NULL;
-    buf->next_gen = 1;
-    buf->open_gen = 0;
-    buf->undo_limit = UNDO_LIMIT_UNLIMITED;
-    buf->saved_undo_id = undo_tree_current(buf->undo);
+    *out_buffer = buffer;
     return STATUS_OK;
 
 fail:
-    buffer_destroy(buf);
-    return st;
+    buffer_destroy(buffer);
+    return status;
 }
 
+/**
+ * allocate an empty document buffer backed by the given allocator.
+ *
+ * leaves out_buffer set to null on error.
+ *
+ * @param allocator valid allocator owning the buffer handle and its managed state
+ * @param out_buffer non-null output receiving the created buffer handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_OVERFLOW on capacity overflow, or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus buffer_create_empty(Allocator allocator, Buffer** out_buffer) {
+    if (out_buffer == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_buffer = nullptr;
+    if (!allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    Buffer* buffer = nullptr;
+    ExecStatus status = buffer_alloc_shell(allocator, &buffer);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = change_set_create(allocator, &buffer->open_changes);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    status = piece_tree_init(&buffer->pieces, &buffer->orig, &buffer->add, 16);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    status = undo_tree_create(allocator, NODE_NULL, &buffer->undo);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    buffer->active_root = NODE_NULL;
+    buffer->next_gen = 1;
+    buffer->open_gen = 0;
+    buffer->undo_limit = UNDO_LIMIT_UNLIMITED;
+    buffer->saved_undo_id = undo_tree_current(buffer->undo);
+    *out_buffer = buffer;
+    return STATUS_OK;
+
+fail:
+    buffer_destroy(buffer);
+    return status;
+}
+
+/**
+ * open a file into a newly allocated buffer, creating an empty named buffer when missing.
+ *
+ * leaves out_buffer set to null on error.
+ *
+ * @param allocator valid allocator owning the buffer handle and its managed state
+ * @param scratch non-null scratch arena for filesystem path resolution
+ * @param path non-empty file path byte slice
+ * @param mmap_threshold byte size threshold at or above which file data is memory-mapped
+ * @param out_buffer non-null output receiving the created buffer handle
+ * @return execution status; STATUS_OK on success or error status describing failure
+ */
 [[nodiscard]] ExecStatus buffer_open_file(
-    Buffer* buf,
+    Allocator allocator,
     Arena* scratch,
     ByteSlice path,
-    uint64_t mmap_threshold
+    u64 mmap_threshold,
+    Buffer** out_buffer
 ) {
-    assert(buf != nullptr);
-    assert(scratch != nullptr);
-    if (path.len == 0) {
+    if (out_buffer == nullptr) {
         return STATUS_ERR_INVALID;
     }
-    *buf = (Buffer){ 0 };
-    orig_store_init_empty(&buf->orig);
-    add_store_init(&buf->add);
-    heap_buf_init(&buf->file_path);
-    heap_buf_init(&buf->open_pre_sel);
-
-    FileStat disk_st = { 0 };
-    ExecStatus st = fs_stat_path(scratch, path, &disk_st);
-    if (st == STATUS_ERR_NOT_FOUND) {
-        st = buffer_init_empty(buf);
-        if (st != STATUS_OK) {
-            return st;
+    *out_buffer = nullptr;
+    if (!allocator_is_valid(allocator) || scratch == nullptr || path.len == 0
+        || path.ptr == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    FileStat disk_stat = { 0 };
+    ExecStatus status = fs_stat_path(scratch, path, &disk_stat);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        Buffer* created = nullptr;
+        status = buffer_create_empty(allocator, &created);
+        if (status != STATUS_OK) {
+            return status;
         }
-        st = heap_buf_append(&buf->file_path, path.ptr, path.len);
-        if (st != STATUS_OK) {
-            buffer_destroy(buf);
-            return st;
+        status = buffer_set_file_path(created, path);
+        if (status != STATUS_OK) {
+            buffer_destroy(created);
+            return status;
         }
+        *out_buffer = created;
         return STATUS_OK;
     }
-    if (st != STATUS_OK) {
-        return st;
+    if (status != STATUS_OK) {
+        return status;
     }
-    if (!disk_st.is_reg) {
+    if (!disk_stat.is_reg) {
         return STATUS_ERR_INVALID;
     }
 
-    int32_t fd = -1;
-    st = fs_open_read(scratch, path, &fd);
-    if (st != STATUS_OK) {
+    Buffer* buffer = nullptr;
+    status = buffer_alloc_shell(allocator, &buffer);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    i32 descriptor = -1;
+    status = fs_open_read(scratch, path, &descriptor);
+    if (status != STATUS_OK) {
         goto fail;
     }
-    st = orig_store_load_fd(&buf->orig, fd, disk_st.size, mmap_threshold);
-    fs_close(fd);
-    if (st != STATUS_OK) {
+    status = orig_store_load_fd(&buffer->orig, descriptor, disk_stat.size, mmap_threshold);
+    fs_close(descriptor);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    status = normalize_loaded(buffer);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    status = change_set_create(allocator, &buffer->open_changes);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    status = piece_tree_init(&buffer->pieces, &buffer->orig, &buffer->add, 16);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    NodeId initial_root = NODE_NULL;
+    status = piece_tree_build_orig(&buffer->pieces, &initial_root);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    status = undo_tree_create(allocator, initial_root, &buffer->undo);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    status = buffer_set_file_path(buffer, path);
+    if (status != STATUS_OK) {
         goto fail;
     }
 
-    st = normalize_loaded(buf);
-    if (st != STATUS_OK) {
-        goto fail;
-    }
-    st = change_set_create(allocator_heap(), &buf->open_changes);
-    if (st != STATUS_OK) {
-        goto fail;
-    }
-    st = piece_tree_init(&buf->pieces, &buf->orig, &buf->add, 16);
-    if (st != STATUS_OK) {
-        goto fail;
-    }
-    NodeId init_root = NODE_NULL;
-    st = piece_tree_build_orig(&buf->pieces, &init_root);
-    if (st != STATUS_OK) {
-        goto fail;
-    }
-    st = undo_tree_create(allocator_heap(), init_root, &buf->undo);
-    if (st != STATUS_OK) {
-        goto fail;
-    }
-    st = heap_buf_append(&buf->file_path, path.ptr, path.len);
-    if (st != STATUS_OK) {
-        goto fail;
-    }
-
-    buf->active_root = init_root;
-    buf->disk_stat = disk_st;
-    buf->has_disk_stat = true;
-    buf->next_gen = 1;
-    buf->open_gen = 0;
-    buf->undo_limit = UNDO_LIMIT_UNLIMITED;
-    buf->saved_undo_id = undo_tree_current(buf->undo);
+    buffer->active_root = initial_root;
+    buffer->disk_stat = disk_stat;
+    buffer->has_disk_stat = true;
+    buffer->next_gen = 1;
+    buffer->open_gen = 0;
+    buffer->undo_limit = UNDO_LIMIT_UNLIMITED;
+    buffer->saved_undo_id = undo_tree_current(buffer->undo);
+    *out_buffer = buffer;
     return STATUS_OK;
 
 fail:
-    buffer_destroy(buf);
-    return st;
+    buffer_destroy(buffer);
+    return status;
 }
 
-void buffer_destroy(Buffer* buf) {
-    assert(buf != nullptr);
-    heap_buf_destroy(&buf->open_pre_sel);
-    change_set_destroy(buf->open_changes);
-    heap_buf_destroy(&buf->file_path);
-    undo_tree_destroy(buf->undo);
-    piece_tree_destroy(&buf->pieces);
-    add_store_destroy(&buf->add);
-    orig_store_destroy(&buf->orig);
-    *buf = (Buffer){ 0 };
-}
-
-bool buffer_is_dirty(const Buffer* buf) {
-    assert(buf != nullptr);
-    return buf->open_gen != 0 || buf->format_dirty
-           || !undo_id_eq(undo_tree_current(buf->undo), buf->saved_undo_id);
-}
-
-uint64_t buffer_total_bytes(const Buffer* buf) {
-    assert(buf != nullptr);
-    return piece_tree_total_bytes(&buf->pieces, buf->active_root);
-}
-
-uint64_t buffer_line_count(const Buffer* buf) {
-    assert(buf != nullptr);
-    return piece_tree_line_count(&buf->pieces, buf->active_root);
-}
-
-[[nodiscard]] ExecStatus buffer_line_start(
-    const Buffer* buf,
-    uint64_t line_idx,
-    uint64_t* out_byte_offset
-) {
-    assert(buf != nullptr);
-    return piece_tree_line_start(&buf->pieces, buf->active_root, line_idx, out_byte_offset);
-}
-
-[[nodiscard]] ExecStatus buffer_line_range(
-    const Buffer* buf,
-    uint64_t line_idx,
-    uint64_t* out_start,
-    uint64_t* out_end_excl_lf
-) {
-    assert(buf != nullptr);
-    return piece_tree_line_range(
-        &buf->pieces, buf->active_root, line_idx, out_start, out_end_excl_lf
-    );
-}
-
-[[nodiscard]] ExecStatus buffer_byte_to_line(
-    const Buffer* buf,
-    uint64_t byte_offset,
-    uint64_t* out_line_idx,
-    uint64_t* out_line_start
-) {
-    assert(buf != nullptr);
-    return piece_tree_byte_to_line(
-        &buf->pieces, buf->active_root, byte_offset, out_line_idx, out_line_start
-    );
-}
-
-[[nodiscard]] ExecStatus buffer_read(
-    const Buffer* buf,
-    uint64_t offset,
-    uint64_t len,
-    uint8_t* dst
-) {
-    assert(buf != nullptr);
-    return piece_tree_read(&buf->pieces, buf->active_root, offset, len, dst);
-}
-
-[[nodiscard]] ExecStatus buffer_begin_edit(Buffer* buf, ByteSlice pre_sel) {
-    assert(buf != nullptr);
-    assert(buf->open_gen == 0);
-    assert(pre_sel.ptr != nullptr || pre_sel.len == 0);
-    buf->open_pre_sel.len = 0;
-    ExecStatus st = heap_buf_append(&buf->open_pre_sel, pre_sel.ptr, pre_sel.len);
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * release a buffer handle and all resources it owns.
+ *
+ * safely ignores a null pointer.
+ *
+ * @param buffer handle to destroy, or null for a no-op
+ */
+void buffer_destroy(Buffer* buffer) {
+    if (buffer == nullptr) {
+        return;
     }
-    change_set_clear(buf->open_changes);
-    buf->open_gen = buf->next_gen;
-    buf->next_gen += 1U;
+    Allocator allocator = buffer->allocator;
+    byte_buffer_destroy(buffer->observers);
+    byte_buffer_destroy(buffer->open_pre_sel);
+    change_set_destroy(buffer->open_changes);
+    byte_buffer_destroy(buffer->file_path);
+    undo_tree_destroy(buffer->undo);
+    piece_tree_destroy(&buffer->pieces);
+    add_store_destroy(&buffer->add);
+    orig_store_destroy(&buffer->orig);
+    allocator_free(allocator, buffer, static_cast(u64, sizeof(Buffer)));
+}
+
+/**
+ * register an observer for buffer edit, undo navigation, and save notifications.
+ *
+ * rejects invalid observers and duplicate vtable plus context pairs.
+ *
+ * @param buffer target buffer handle
+ * @param observer observer binding containing callbacks and user context
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null buffer or invalid
+ * observer, STATUS_ERR_CONFLICT for a duplicate registration, or allocation failure status
+ */
+[[nodiscard]] ExecStatus buffer_attach_observer(Buffer* buffer, BufferObserver observer) {
+    if (buffer == nullptr || !buffer_observer_is_valid(observer)) {
+        return STATUS_ERR_INVALID;
+    }
+    u64 count = byte_buffer_length(buffer->observers) / static_cast(u64, sizeof(BufferObserver));
+    const BufferObserver* items =
+        reinterpret_cast(const BufferObserver*, byte_buffer_data(buffer->observers));
+    for (u64 index = 0; index < count; index += 1U) {
+        if (items[index].vtable == observer.vtable && items[index].context == observer.context) {
+            return STATUS_ERR_CONFLICT;
+        }
+    }
+    return byte_buffer_append(
+        buffer->observers,
+        slice_from_parts(reinterpret_cast(const u8*, &observer), static_cast(u64, sizeof(observer)))
+    );
+}
+
+/**
+ * unregister a previously attached observer from a buffer.
+ *
+ * safely ignores a null buffer or unregistered observer.
+ *
+ * @param buffer target buffer handle, or null for a no-op
+ * @param observer observer binding matching a prior registration
+ */
+void buffer_detach_observer(Buffer* buffer, BufferObserver observer) {
+    if (buffer == nullptr || buffer->observers == nullptr) {
+        return;
+    }
+    u64 entry_size = static_cast(u64, sizeof(BufferObserver));
+    u64 count = byte_buffer_length(buffer->observers) / entry_size;
+    BufferObserver* items =
+        reinterpret_cast(BufferObserver*, byte_buffer_mutable_data(buffer->observers));
+    for (u64 index = 0; index < count; index += 1U) {
+        if (items[index].vtable == observer.vtable && items[index].context == observer.context) {
+            u64 remaining = count - index - 1U;
+            if (remaining > 0) {
+                core_memmove(&items[index], &items[index + 1U], remaining * entry_size);
+            }
+            ExecStatus status = byte_buffer_resize(buffer->observers, (count - 1U) * entry_size);
+            assert(status == STATUS_OK);
+            static_cast(void, status);
+            return;
+        }
+    }
+}
+
+/**
+ * set whether saves expand LF line endings to CRLF.
+ *
+ * marks the buffer format-dirty when the setting changes.
+ *
+ * @param buffer non-null buffer handle
+ * @param crlf true to emit CRLF on save, false for LF
+ */
+void buffer_set_crlf(Buffer* buffer, bool crlf) {
+    assert(buffer != nullptr);
+    if (buffer->crlf != crlf) {
+        buffer->crlf = crlf;
+        buffer->format_dirty = true;
+    }
+}
+
+/**
+ * set whether saves prepend a UTF-8 byte order mark.
+ *
+ * marks the buffer format-dirty when the setting changes.
+ *
+ * @param buffer non-null buffer handle
+ * @param bom true to emit a UTF-8 BOM on save
+ */
+void buffer_set_bom(Buffer* buffer, bool bom) {
+    assert(buffer != nullptr);
+    if (buffer->bom != bom) {
+        buffer->bom = bom;
+        buffer->format_dirty = true;
+    }
+}
+
+/**
+ * report whether a buffer saves with CRLF line endings.
+ *
+ * @param buffer non-null buffer handle
+ * @return true when CRLF expansion is enabled
+ */
+[[nodiscard]] bool buffer_is_crlf(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->crlf;
+}
+
+/**
+ * report whether a buffer saves with a UTF-8 byte order mark.
+ *
+ * @param buffer non-null buffer handle
+ * @return true when a UTF-8 BOM is enabled
+ */
+[[nodiscard]] bool buffer_has_bom(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->bom;
+}
+
+/**
+ * report whether encoding settings have changed since the last save.
+ *
+ * @param buffer non-null buffer handle
+ * @return true when format state differs from disk
+ */
+[[nodiscard]] bool buffer_is_format_dirty(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->format_dirty;
+}
+
+/**
+ * explicitly update the format-dirty flag on a buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @param dirty true to mark encoding state dirty, false to clear it
+ */
+void buffer_set_format_dirty(Buffer* buffer, bool dirty) {
+    assert(buffer != nullptr);
+    buffer->format_dirty = dirty;
+}
+
+/**
+ * report whether the original backing storage is currently memory-mapped.
+ *
+ * @param buffer non-null buffer handle
+ * @return true when original file bytes remain mapped from disk
+ */
+[[nodiscard]] bool buffer_is_mapped(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return mapped_buffer_is_mapped(buffer->orig.backing);
+}
+
+/**
+ * return the current file path associated with a buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @return byte slice viewing the stored path, or empty for unnamed scratch buffers
+ */
+[[nodiscard]] ByteSlice buffer_file_path(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return byte_buffer_slice(buffer->file_path);
+}
+
+/**
+ * replace the file path stored in a buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @param path replacement path slice, empty to clear
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null non-empty slice,
+ * STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] ExecStatus buffer_set_file_path(Buffer* buffer, ByteSlice path) {
+    assert(buffer != nullptr);
+    if (path.len > 0 && path.ptr == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    ExecStatus status = byte_buffer_reserve(buffer->file_path, path.len);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    byte_buffer_clear(buffer->file_path);
+    return byte_buffer_append(buffer->file_path, path);
+}
+
+/**
+ * report whether a buffer carries a recorded on-disk stat snapshot.
+ *
+ * @param buffer non-null buffer handle
+ * @return true when disk stat metadata is populated
+ */
+[[nodiscard]] bool buffer_has_disk_stat(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->has_disk_stat;
+}
+
+/**
+ * return the recorded on-disk stat snapshot for a buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @return copy of the cached file stat metadata
+ */
+[[nodiscard]] FileStat buffer_disk_stat(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->disk_stat;
+}
+
+/**
+ * return a read-only pointer to the buffer undo tree.
+ *
+ * @param buffer non-null buffer handle
+ * @return const pointer to the undo tree
+ */
+[[nodiscard]] const UndoTree* buffer_undo_tree(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->undo;
+}
+
+/**
+ * return the undo node identifier matching the last saved state.
+ *
+ * @param buffer non-null buffer handle
+ * @return saved undo node identifier
+ */
+[[nodiscard]] UndoId buffer_saved_undo_id(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->saved_undo_id;
+}
+
+/**
+ * record the current undo node as the saved baseline without writing to disk.
+ *
+ * @param buffer non-null buffer handle
+ */
+void buffer_mark_saved(Buffer* buffer) {
+    assert(buffer != nullptr);
+    buffer->saved_undo_id = undo_tree_current(buffer->undo);
+}
+
+/**
+ * select which direct child branch redo follows from the current undo node.
+ *
+ * @param buffer non-null buffer handle
+ * @param child_ordinal zero-based child ordinal in creation order
+ * @return execution status; STATUS_OK on success or STATUS_ERR_NOT_FOUND when out of range
+ */
+[[nodiscard]] ExecStatus buffer_select_undo_branch(Buffer* buffer, u32 child_ordinal) {
+    assert(buffer != nullptr);
+    return undo_tree_select_branch(buffer->undo, child_ordinal);
+}
+
+/**
+ * return the configured undo history group limit for a buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @return maximum retained undo groups, or UNDO_LIMIT_UNLIMITED
+ */
+[[nodiscard]] u32 buffer_undo_limit(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->undo_limit;
+}
+
+/**
+ * return the generation identifier of the currently open edit transaction.
+ *
+ * @param buffer non-null buffer handle
+ * @return active generation identifier, or zero when no edit group is open
+ */
+[[nodiscard]] u32 buffer_open_gen(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->open_gen;
+}
+
+/**
+ * return a read-only pointer to the open transaction change set.
+ *
+ * @param buffer non-null buffer handle
+ * @return const pointer to the open change set
+ */
+[[nodiscard]] const ChangeSet* buffer_open_changes(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->open_changes;
+}
+
+/**
+ * report whether a buffer has unsaved content, an open edit, or format changes.
+ *
+ * @param buffer non-null buffer handle
+ * @return true when dirty
+ */
+[[nodiscard]] bool buffer_is_dirty(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->open_gen != 0 || buffer->format_dirty
+           || !undo_id_eq(undo_tree_current(buffer->undo), buffer->saved_undo_id);
+}
+
+/**
+ * return the total byte length of the active document text.
+ *
+ * @param buffer non-null buffer handle
+ * @return document byte length
+ */
+[[nodiscard]] u64 buffer_total_bytes(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return piece_tree_total_bytes(&buffer->pieces, buffer->active_root);
+}
+
+/**
+ * return the total line count of the active document text.
+ *
+ * @param buffer non-null buffer handle
+ * @return line count, always at least one
+ */
+[[nodiscard]] u64 buffer_line_count(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return piece_tree_line_count(&buffer->pieces, buffer->active_root);
+}
+
+/**
+ * resolve the starting byte offset of a zero-based line.
+ *
+ * @param buffer non-null buffer handle
+ * @param line_index zero-based line index
+ * @param out_byte_offset non-null output receiving the byte offset
+ * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID when line_index is out of
+ * bounds
+ */
+[[nodiscard]] ExecStatus buffer_line_start(
+    const Buffer* buffer,
+    u64 line_index,
+    u64* out_byte_offset
+) {
+    assert(buffer != nullptr);
+    return piece_tree_line_start(&buffer->pieces, buffer->active_root, line_index, out_byte_offset);
+}
+
+/**
+ * resolve the byte range of a zero-based line excluding any trailing LF.
+ *
+ * @param buffer non-null buffer handle
+ * @param line_index zero-based line index
+ * @param out_start non-null output receiving the inclusive start byte offset
+ * @param out_end_excl_lf non-null output receiving the exclusive end byte offset before LF
+ * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID when line_index is out of
+ * bounds
+ */
+[[nodiscard]] ExecStatus buffer_line_range(
+    const Buffer* buffer,
+    u64 line_index,
+    u64* out_start,
+    u64* out_end_excl_lf
+) {
+    assert(buffer != nullptr);
+    return piece_tree_line_range(
+        &buffer->pieces, buffer->active_root, line_index, out_start, out_end_excl_lf
+    );
+}
+
+/**
+ * map a byte offset to its containing zero-based line and line start offset.
+ *
+ * @param buffer non-null buffer handle
+ * @param byte_offset byte offset within the document
+ * @param out_line_index non-null output receiving the zero-based line index
+ * @param out_line_start non-null output receiving the line starting byte offset
+ * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID when byte_offset is past EOF
+ */
+[[nodiscard]] ExecStatus buffer_byte_to_line(
+    const Buffer* buffer,
+    u64 byte_offset,
+    u64* out_line_index,
+    u64* out_line_start
+) {
+    assert(buffer != nullptr);
+    return piece_tree_byte_to_line(
+        &buffer->pieces, buffer->active_root, byte_offset, out_line_index, out_line_start
+    );
+}
+
+/**
+ * copy a contiguous byte range from the active document into a caller buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @param offset starting byte offset to copy from
+ * @param length number of bytes to copy
+ * @param dest destination buffer pointer, nullable only when length is zero
+ * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID when out of range
+ */
+[[nodiscard]] ExecStatus buffer_read(const Buffer* buffer, u64 offset, u64 length, u8* dest) {
+    assert(buffer != nullptr);
+    return piece_tree_read(&buffer->pieces, buffer->active_root, offset, length, dest);
+}
+
+/**
+ * resolve the starting byte offset of a typed line index.
+ *
+ * @param buffer non-null buffer handle
+ * @param line zero-based typed line index
+ * @return status and starting byte offset
+ */
+[[nodiscard]] ByteOffsetResult buffer_line_start_at(const Buffer* buffer, LineIndex line) {
+    assert(buffer != nullptr);
+    u64 offset = 0;
+    ExecStatus status = buffer_line_start(buffer, line.raw, &offset);
+    return (ByteOffsetResult){ .status = status, .offset = byte_offset(offset) };
+}
+
+/**
+ * resolve the half-open byte range of a typed line index excluding any trailing LF.
+ *
+ * @param buffer non-null buffer handle
+ * @param line zero-based typed line index
+ * @return status, inclusive start offset, and exclusive end offset
+ */
+[[nodiscard]] LineRangeResult buffer_line_range_at(const Buffer* buffer, LineIndex line) {
+    assert(buffer != nullptr);
+    u64 start = 0;
+    u64 end = 0;
+    ExecStatus status = buffer_line_range(buffer, line.raw, &start, &end);
+    return (LineRangeResult){
+        .status = status,
+        .start = byte_offset(start),
+        .end = byte_offset(end),
+    };
+}
+
+/**
+ * map a typed byte offset to its containing line index and line start offset.
+ *
+ * @param buffer non-null buffer handle
+ * @param offset typed byte offset within the document
+ * @return status, line index, and line starting byte offset
+ */
+[[nodiscard]] LineLookupResult buffer_lookup_line(const Buffer* buffer, ByteOffset offset) {
+    assert(buffer != nullptr);
+    u64 line = 0;
+    u64 line_start = 0;
+    ExecStatus status = buffer_byte_to_line(buffer, offset.raw, &line, &line_start);
+    return (LineLookupResult){
+        .status = status,
+        .line = line_index(line),
+        .line_start = byte_offset(line_start),
+    };
+}
+
+/**
+ * open a multi-edit transaction on a buffer and snapshot the pre-edit selection.
+ *
+ * @param buffer non-null buffer handle with no currently open transaction
+ * @param pre_selection encoded selection bytes captured before editing
+ * @return execution status; STATUS_OK on success or allocation failure status
+ */
+[[nodiscard]] ExecStatus buffer_begin_edit(Buffer* buffer, ByteSlice pre_selection) {
+    assert(buffer != nullptr);
+    assert(buffer->open_gen == 0);
+    assert(pre_selection.ptr != nullptr || pre_selection.len == 0);
+    byte_buffer_clear(buffer->open_pre_sel);
+    ExecStatus status = byte_buffer_append(buffer->open_pre_sel, pre_selection);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    change_set_clear(buffer->open_changes);
+    buffer->open_gen = buffer->next_gen;
+    buffer->next_gen += 1U;
     return STATUS_OK;
 }
 
+/**
+ * replace a byte range within the currently open edit transaction.
+ *
+ * @param buffer non-null buffer handle with an active open transaction
+ * @param offset starting byte offset for the replacement
+ * @param deleted_length number of bytes to remove
+ * @param inserted_text replacement text slice
+ * @param out_actual_pos optional output receiving the snapped edit offset
+ * @param out_actual_del_len optional output receiving the snapped deletion length
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
 [[nodiscard]] ExecStatus buffer_edit_replace(
-    Buffer* buf,
-    uint64_t pos,
-    uint64_t del_len,
-    ByteSlice ins_text,
-    uint64_t* out_actual_pos,
-    uint64_t* out_actual_del_len
+    Buffer* buffer,
+    u64 offset,
+    u64 deleted_length,
+    ByteSlice inserted_text,
+    u64* out_actual_pos,
+    u64* out_actual_del_len
 ) {
-    assert(buf != nullptr);
-    assert(buf->open_gen != 0);
-    uint64_t actual_pos = 0;
-    uint64_t actual_del = 0;
-    ExecStatus st = piece_tree_replace(
-        &buf->pieces, &buf->active_root, buf->open_gen, pos, del_len, ins_text, &actual_pos,
-        &actual_del
+    assert(buffer != nullptr);
+    assert(buffer->open_gen != 0);
+    u64 actual_pos = 0;
+    u64 actual_del = 0;
+    ExecStatus status = piece_tree_replace(
+        &buffer->pieces, &buffer->active_root, buffer->open_gen, offset, deleted_length,
+        inserted_text, &actual_pos, &actual_del
     );
-    if (st != STATUS_OK) {
-        return st;
+    if (status != STATUS_OK) {
+        return status;
     }
-    st = change_set_record_open(buf->open_changes, actual_pos, actual_del, ins_text.len);
-    if (st != STATUS_OK) {
-        return st;
+    status =
+        change_set_record_open(buffer->open_changes, actual_pos, actual_del, inserted_text.len);
+    if (status != STATUS_OK) {
+        return status;
     }
     if (out_actual_pos != nullptr) {
         *out_actual_pos = actual_pos;
@@ -392,200 +1010,295 @@ uint64_t buffer_line_count(const Buffer* buf) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus buffer_commit_edit(Buffer* buf, ByteSlice post_sel, UndoId* out_undo_id) {
-    assert(buf != nullptr);
-    assert(buf->open_gen != 0);
-    if (change_set_count(buf->open_changes) == 0) {
-        piece_tree_release_open(&buf->pieces, buf->active_root, buf->open_gen);
-        UndoId current = undo_tree_current(buf->undo);
-        buf->active_root = undo_node_tree_root(undo_tree_get_const(buf->undo, current));
-        buf->open_gen = 0;
-        buf->open_pre_sel.len = 0;
+/**
+ * commit the open edit transaction into the undo tree and notify observers.
+ *
+ * releases temporary piece nodes without adding an undo node when net changes are empty.
+ *
+ * @param buffer non-null buffer handle with an active open transaction
+ * @param post_selection encoded selection bytes captured after editing
+ * @param out_undo_id optional output receiving the committed or current undo node identifier
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
+[[nodiscard]] ExecStatus buffer_commit_edit(
+    Buffer* buffer,
+    ByteSlice post_selection,
+    UndoId* out_undo_id
+) {
+    assert(buffer != nullptr);
+    assert(buffer->open_gen != 0);
+    if (change_set_count(buffer->open_changes) == 0) {
+        piece_tree_release_open(&buffer->pieces, buffer->active_root, buffer->open_gen);
+        UndoId current = undo_tree_current(buffer->undo);
+        buffer->active_root = undo_node_tree_root(undo_tree_get_const(buffer->undo, current));
+        buffer->open_gen = 0;
+        byte_buffer_clear(buffer->open_pre_sel);
         if (out_undo_id != nullptr) {
             *out_undo_id = current;
         }
         return STATUS_OK;
     }
     UndoId committed_id = UNDO_NULL;
-    ExecStatus st = undo_tree_commit(
-        buf->undo, buf->active_root, buf->open_gen, fs_monotonic_ns(), buf->open_changes,
-        slice_from_parts(buf->open_pre_sel.data, buf->open_pre_sel.len), post_sel, &committed_id
+    ExecStatus status = undo_tree_commit(
+        buffer->undo, buffer->active_root, buffer->open_gen, fs_monotonic_ns(),
+        buffer->open_changes, byte_buffer_slice(buffer->open_pre_sel), post_selection, &committed_id
     );
-    if (st != STATUS_OK) {
-        return st;
+    if (status != STATUS_OK) {
+        return status;
     }
-    buf->open_gen = 0;
-    change_set_clear(buf->open_changes);
-    buf->open_pre_sel.len = 0;
-    if (buf->undo_limit < UNDO_LIMIT_UNLIMITED) {
-        undo_tree_prune(buf->undo, buf->undo_limit);
-        st = maybe_auto_compact(buf);
-        if (st != STATUS_OK) {
-            return st;
+    buffer->open_gen = 0;
+    byte_buffer_clear(buffer->open_pre_sel);
+    if (buffer->undo_limit < UNDO_LIMIT_UNLIMITED) {
+        undo_tree_prune(buffer->undo, buffer->undo_limit);
+        status = maybe_auto_compact(buffer);
+        if (status != STATUS_OK) {
+            change_set_clear(buffer->open_changes);
+            return status;
         }
     }
+    notify_changes(buffer, buffer->open_changes);
+    change_set_clear(buffer->open_changes);
     if (out_undo_id != nullptr) {
         *out_undo_id = committed_id;
     }
     return STATUS_OK;
 }
 
+/**
+ * apply a single begin, replace, and commit edit transaction.
+ *
+ * @param buffer non-null buffer handle with no currently open transaction
+ * @param offset starting byte offset for the replacement
+ * @param deleted_length number of bytes to remove
+ * @param inserted_text replacement text slice
+ * @param pre_selection encoded selection bytes before the edit
+ * @param post_selection encoded selection bytes after the edit
+ * @param out_undo_id optional output receiving the resulting undo node identifier
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
 [[nodiscard]] ExecStatus buffer_apply_edit(
-    Buffer* buf,
-    uint64_t pos,
-    uint64_t del_len,
-    ByteSlice ins_text,
-    ByteSlice pre_sel,
-    ByteSlice post_sel,
+    Buffer* buffer,
+    u64 offset,
+    u64 deleted_length,
+    ByteSlice inserted_text,
+    ByteSlice pre_selection,
+    ByteSlice post_selection,
     UndoId* out_undo_id
 ) {
-    ExecStatus st = buffer_begin_edit(buf, pre_sel);
-    if (st != STATUS_OK) {
-        return st;
+    ExecStatus status = buffer_begin_edit(buffer, pre_selection);
+    if (status != STATUS_OK) {
+        return status;
     }
-    st = buffer_edit_replace(buf, pos, del_len, ins_text, nullptr, nullptr);
-    if (st != STATUS_OK) {
-        return st;
+    status = buffer_edit_replace(buffer, offset, deleted_length, inserted_text, nullptr, nullptr);
+    if (status != STATUS_OK) {
+        return status;
     }
-    return buffer_commit_edit(buf, post_sel, out_undo_id);
+    return buffer_commit_edit(buffer, post_selection, out_undo_id);
 }
 
-[[nodiscard]] ExecStatus buffer_compact_pieces(Buffer* buf) {
-    assert(buf != nullptr);
+/**
+ * compact unreachable piece nodes referenced by no live undo snapshot.
+ *
+ * @param buffer non-null buffer handle
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
+[[nodiscard]] ExecStatus buffer_compact_pieces(Buffer* buffer) {
+    assert(buffer != nullptr);
     HeapBuf roots_buf = { 0 };
     heap_buf_init(&roots_buf);
-    ExecStatus st = undo_tree_collect_piece_roots(buf->undo, buf->active_root, &roots_buf);
-    if (st != STATUS_OK) {
+    ExecStatus status =
+        undo_tree_collect_piece_roots(buffer->undo, buffer->active_root, &roots_buf);
+    if (status != STATUS_OK) {
         heap_buf_destroy(&roots_buf);
-        return st;
+        return status;
     }
-    uint64_t root_count = roots_buf.len / (uint64_t)sizeof(NodeId);
-    NodeId* roots = (NodeId*)roots_buf.data;
-    st = piece_tree_compact(&buf->pieces, roots, root_count);
-    if (st == STATUS_OK) {
-        undo_tree_apply_remapped_roots(buf->undo, roots, &buf->active_root);
+    u64 root_count = roots_buf.len / static_cast(u64, sizeof(NodeId));
+    NodeId* roots = reinterpret_cast(NodeId*, roots_buf.data);
+    status = piece_tree_compact(&buffer->pieces, roots, root_count);
+    if (status == STATUS_OK) {
+        undo_tree_apply_remapped_roots(buffer->undo, roots, &buffer->active_root);
     }
     heap_buf_destroy(&roots_buf);
-    return st;
+    return status;
 }
 
-[[nodiscard]] ExecStatus buffer_set_undo_limit(Buffer* buf, uint32_t limit) {
-    assert(buf != nullptr);
-    buf->undo_limit = limit;
+/**
+ * configure the maximum retained undo history groups and prune immediately if lowered.
+ *
+ * @param buffer non-null buffer handle
+ * @param limit maximum undo groups to retain, or UNDO_LIMIT_UNLIMITED
+ * @return execution status; STATUS_OK on success or compaction error status
+ */
+[[nodiscard]] ExecStatus buffer_set_undo_limit(Buffer* buffer, u32 limit) {
+    assert(buffer != nullptr);
+    buffer->undo_limit = limit;
     if (limit < UNDO_LIMIT_UNLIMITED) {
-        undo_tree_prune(buf->undo, limit);
-        return maybe_auto_compact(buf);
+        undo_tree_prune(buffer->undo, limit);
+        return maybe_auto_compact(buffer);
     }
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus buffer_undo(Buffer* buf, HeapBuf* out_steps) {
-    assert(buf != nullptr);
+/**
+ * step backward one undo node and notify attached observers.
+ *
+ * commits any open edit transaction first.
+ *
+ * @param buffer non-null buffer handle
+ * @param out_steps non-null output receiving emitted UndoStep entries
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when at root, or error
+ * status
+ */
+[[nodiscard]] ExecStatus buffer_undo(Buffer* buffer, HeapBuf* out_steps) {
+    assert(buffer != nullptr);
     assert(out_steps != nullptr);
-    if (buf->open_gen != 0) {
-        ExecStatus st = buffer_commit_edit(buf, slice_empty(), nullptr);
-        if (st != STATUS_OK) {
-            return st;
+    if (buffer->open_gen != 0) {
+        ExecStatus status = buffer_commit_edit(buffer, slice_empty(), nullptr);
+        if (status != STATUS_OK) {
+            return status;
         }
     }
-    if (!undo_tree_can_undo(buf->undo)) {
-        out_steps->len = 0;
-        return STATUS_ERR_NOT_FOUND;
-    }
-    UndoId target = undo_node_parent(undo_tree_get_const(buf->undo, undo_tree_current(buf->undo)));
-    return buffer_checkout_undo(buf, target, out_steps);
-}
-
-[[nodiscard]] ExecStatus buffer_redo(Buffer* buf, HeapBuf* out_steps) {
-    assert(buf != nullptr);
-    assert(out_steps != nullptr);
-    if (buf->open_gen != 0) {
-        ExecStatus st = buffer_commit_edit(buf, slice_empty(), nullptr);
-        if (st != STATUS_OK) {
-            return st;
-        }
-    }
-    if (!undo_tree_can_redo(buf->undo)) {
+    if (!undo_tree_can_undo(buffer->undo)) {
         out_steps->len = 0;
         return STATUS_ERR_NOT_FOUND;
     }
     UndoId target =
-        undo_node_active_child(undo_tree_get_const(buf->undo, undo_tree_current(buf->undo)));
-    return buffer_checkout_undo(buf, target, out_steps);
+        undo_node_parent(undo_tree_get_const(buffer->undo, undo_tree_current(buffer->undo)));
+    return buffer_checkout_undo(buffer, target, out_steps);
 }
 
-[[nodiscard]] ExecStatus buffer_checkout_undo(Buffer* buf, UndoId target, HeapBuf* out_steps) {
-    assert(buf != nullptr);
+/**
+ * step forward along the active redo branch and notify attached observers.
+ *
+ * commits any open edit transaction first.
+ *
+ * @param buffer non-null buffer handle
+ * @param out_steps non-null output receiving emitted UndoStep entries
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when no redo child exists,
+ * or error status
+ */
+[[nodiscard]] ExecStatus buffer_redo(Buffer* buffer, HeapBuf* out_steps) {
+    assert(buffer != nullptr);
     assert(out_steps != nullptr);
-    if (buf->open_gen != 0) {
-        ExecStatus st = buffer_commit_edit(buf, slice_empty(), nullptr);
-        if (st != STATUS_OK) {
-            return st;
+    if (buffer->open_gen != 0) {
+        ExecStatus status = buffer_commit_edit(buffer, slice_empty(), nullptr);
+        if (status != STATUS_OK) {
+            return status;
         }
     }
-    ExecStatus st = undo_tree_navigate(buf->undo, target, out_steps);
-    if (st != STATUS_OK) {
-        return st;
+    if (!undo_tree_can_redo(buffer->undo)) {
+        out_steps->len = 0;
+        return STATUS_ERR_NOT_FOUND;
     }
-    buf->active_root =
-        undo_node_tree_root(undo_tree_get_const(buf->undo, undo_tree_current(buf->undo)));
+    UndoId target =
+        undo_node_active_child(undo_tree_get_const(buffer->undo, undo_tree_current(buffer->undo)));
+    return buffer_checkout_undo(buffer, target, out_steps);
+}
+
+/**
+ * navigate directly to a live undo node and notify attached observers.
+ *
+ * commits any open edit transaction first.
+ *
+ * @param buffer non-null buffer handle
+ * @param target live destination undo node identifier
+ * @param out_steps non-null output receiving emitted UndoStep entries
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
+[[nodiscard]] ExecStatus buffer_checkout_undo(Buffer* buffer, UndoId target, HeapBuf* out_steps) {
+    assert(buffer != nullptr);
+    assert(out_steps != nullptr);
+    if (buffer->open_gen != 0) {
+        ExecStatus status = buffer_commit_edit(buffer, slice_empty(), nullptr);
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
+    ExecStatus status = undo_tree_navigate(buffer->undo, target, out_steps);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    buffer->active_root =
+        undo_node_tree_root(undo_tree_get_const(buffer->undo, undo_tree_current(buffer->undo)));
+    u64 step_count = out_steps->len / static_cast(u64, sizeof(UndoStep));
+    const UndoStep* step_items = reinterpret_cast(const UndoStep*, out_steps->data);
+    notify_undo_steps(buffer, step_items, step_count);
     return STATUS_OK;
 }
 
+/**
+ * persist buffer contents to disk using atomic rename when safe or in-place write otherwise.
+ *
+ * commits any open edit transaction before writing and notifies observers after success.
+ *
+ * @param buffer non-null buffer handle
+ * @param scratch non-null scratch arena for filesystem path operations
+ * @param override_path optional destination path replacing the buffer path when non-empty
+ * @param force true to overwrite despite disk conflict or existing target file
+ * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT on external change, or error
+ * status
+ */
 [[nodiscard]] ExecStatus buffer_save(
-    Buffer* buf,
+    Buffer* buffer,
     Arena* scratch,
     ByteSlice override_path,
     bool force
 ) {
-    assert(buf != nullptr);
+    assert(buffer != nullptr);
     assert(scratch != nullptr);
-    if (buf->open_gen != 0) {
-        ExecStatus st = buffer_commit_edit(buf, slice_empty(), nullptr);
-        if (st != STATUS_OK) {
-            return st;
+    if (buffer->open_gen != 0) {
+        ExecStatus status = buffer_commit_edit(buffer, slice_empty(), nullptr);
+        if (status != STATUS_OK) {
+            return status;
         }
     }
-    ByteSlice cur_path = slice_from_parts(buf->file_path.data, buf->file_path.len);
-    ByteSlice raw_path = override_path.len > 0 ? override_path : cur_path;
+    ByteSlice current_path = byte_buffer_slice(buffer->file_path);
+    ByteSlice raw_path = override_path.len > 0 ? override_path : current_path;
     if (raw_path.len == 0) {
         return STATUS_ERR_INVALID;
     }
 
     HeapBuf resolved_path = { 0 };
-    HeapBuf tmp_path = { 0 };
+    HeapBuf temp_path = { 0 };
     heap_buf_init(&resolved_path);
-    heap_buf_init(&tmp_path);
+    heap_buf_init(&temp_path);
 
-    ExecStatus st = fs_resolve_target_path(scratch, raw_path, &resolved_path);
-    if (st != STATUS_OK) {
+    ExecStatus status = fs_resolve_target_path(scratch, raw_path, &resolved_path);
+    if (status != STATUS_OK) {
         goto cleanup;
     }
-    ByteSlice resolved_s = slice_from_parts(resolved_path.data, resolved_path.len);
+    ByteSlice resolved_slice = slice_from_parts(resolved_path.data, resolved_path.len);
 
     FileStat target_stat = { 0 };
     bool target_exists = false;
-    st = fs_stat_path(scratch, resolved_s, &target_stat);
-    if (st == STATUS_OK) {
+    status = fs_stat_path(scratch, resolved_slice, &target_stat);
+    if (status == STATUS_OK) {
         target_exists = true;
-    } else if (st != STATUS_ERR_NOT_FOUND) {
+    } else if (status != STATUS_ERR_NOT_FOUND) {
         goto cleanup;
     }
 
     if (!force) {
-        bool saving_own_path = override_path.len == 0 || slice_eq(override_path, cur_path);
+        bool saving_own_path = override_path.len == 0 || slice_eq(override_path, current_path);
         if (saving_own_path) {
-            if (buf->has_disk_stat) {
-                if (!target_exists || !stat_matches_disk(&target_stat, &buf->disk_stat)) {
-                    st = STATUS_ERR_CONFLICT;
+            if (buffer->has_disk_stat) {
+                if (!target_exists || !stat_matches_disk(&target_stat, &buffer->disk_stat)) {
+                    status = STATUS_ERR_CONFLICT;
                     goto cleanup;
                 }
             } else if (target_exists) {
-                st = STATUS_ERR_CONFLICT;
+                status = STATUS_ERR_CONFLICT;
                 goto cleanup;
             }
         } else if (target_exists) {
-            st = STATUS_ERR_CONFLICT;
+            status = STATUS_ERR_CONFLICT;
+            goto cleanup;
+        }
+    }
+
+    if (override_path.len > 0) {
+        status = byte_buffer_reserve(buffer->file_path, override_path.len);
+        if (status != STATUS_OK) {
             goto cleanup;
         }
     }
@@ -594,34 +1307,35 @@ uint64_t buffer_line_count(const Buffer* buf) {
         !target_exists || (target_stat.is_reg && target_stat.nlink == 1 && !target_stat.has_xattr);
     bool did_atomic = false;
     if (use_atomic) {
-        int32_t tmp_fd = -1;
+        i32 temp_fd = -1;
         bool perm_denied = false;
-        st = fs_create_temp_sibling(scratch, resolved_s, &tmp_path, &tmp_fd, &perm_denied);
-        if (st == STATUS_OK) {
-            ByteSlice tmp_s = slice_from_parts(tmp_path.data, tmp_path.len);
-            uint64_t written = 0;
-            st = write_tree_to_fd(buf, tmp_fd, &written);
-            if (st == STATUS_OK) {
-                st = fs_sync_fd(tmp_fd);
+        status =
+            fs_create_temp_sibling(scratch, resolved_slice, &temp_path, &temp_fd, &perm_denied);
+        if (status == STATUS_OK) {
+            ByteSlice temp_slice = slice_from_parts(temp_path.data, temp_path.len);
+            u64 written = 0;
+            status = write_tree_to_fd(buffer, temp_fd, &written);
+            if (status == STATUS_OK) {
+                status = fs_sync_fd(temp_fd);
             }
             bool owner_ok = true;
-            if (st == STATUS_OK && target_exists) {
-                st = fs_copy_metadata(tmp_fd, &target_stat, &owner_ok);
+            if (status == STATUS_OK && target_exists) {
+                status = fs_copy_metadata(temp_fd, &target_stat, &owner_ok);
             }
-            fs_close(tmp_fd);
-            if (st != STATUS_OK) {
-                (void)fs_unlink(scratch, tmp_s);
+            fs_close(temp_fd);
+            if (status != STATUS_OK) {
+                static_cast(void, fs_unlink(scratch, temp_slice));
                 goto cleanup;
             }
             if (!owner_ok) {
-                (void)fs_unlink(scratch, tmp_s);
+                static_cast(void, fs_unlink(scratch, temp_slice));
             } else {
-                st = fs_rename_replace(scratch, tmp_s, resolved_s);
-                if (st != STATUS_OK) {
-                    (void)fs_unlink(scratch, tmp_s);
+                status = fs_rename_replace(scratch, temp_slice, resolved_slice);
+                if (status != STATUS_OK) {
+                    static_cast(void, fs_unlink(scratch, temp_slice));
                     goto cleanup;
                 }
-                (void)fs_sync_parent_dir(scratch, resolved_s);
+                static_cast(void, fs_sync_parent_dir(scratch, resolved_slice));
                 did_atomic = true;
             }
         } else if (!(perm_denied && target_exists)) {
@@ -630,47 +1344,281 @@ uint64_t buffer_line_count(const Buffer* buf) {
     }
 
     if (!did_atomic) {
-        st = orig_store_promote_to_heap(&buf->orig);
-        if (st != STATUS_OK) {
+        status = orig_store_promote_to_heap(&buffer->orig);
+        if (status != STATUS_OK) {
             goto cleanup;
         }
-        uint32_t create_mode = target_exists ? target_stat.mode : 0644U;
-        int32_t out_fd = -1;
-        st = fs_open_write_inplace(scratch, resolved_s, create_mode, &out_fd);
-        if (st != STATUS_OK) {
+        u32 create_mode = target_exists ? target_stat.mode : 0644U;
+        i32 out_fd = -1;
+        status = fs_open_write_inplace(scratch, resolved_slice, create_mode, &out_fd);
+        if (status != STATUS_OK) {
             goto cleanup;
         }
-        uint64_t written = 0;
-        st = write_tree_to_fd(buf, out_fd, &written);
-        if (st == STATUS_OK && (!target_exists || target_stat.is_reg)) {
-            st = fs_truncate(out_fd, written);
+        u64 written = 0;
+        status = write_tree_to_fd(buffer, out_fd, &written);
+        if (status == STATUS_OK && (!target_exists || target_stat.is_reg)) {
+            status = fs_truncate(out_fd, written);
         }
-        if (st == STATUS_OK) {
-            st = fs_sync_fd(out_fd);
+        if (status == STATUS_OK) {
+            status = fs_sync_fd(out_fd);
         }
         fs_close(out_fd);
-        if (st != STATUS_OK) {
+        if (status != STATUS_OK) {
             goto cleanup;
         }
     }
 
     if (override_path.len > 0) {
-        buf->file_path.len = 0;
-        st = heap_buf_append(&buf->file_path, override_path.ptr, override_path.len);
-        if (st != STATUS_OK) {
+        byte_buffer_clear(buffer->file_path);
+        status = byte_buffer_append(buffer->file_path, override_path);
+        if (status != STATUS_OK) {
             goto cleanup;
         }
     }
-    st = fs_stat_path(scratch, resolved_s, &buf->disk_stat);
-    if (st != STATUS_OK) {
+    status = fs_stat_path(scratch, resolved_slice, &buffer->disk_stat);
+    if (status != STATUS_OK) {
         goto cleanup;
     }
-    buf->has_disk_stat = true;
-    buf->saved_undo_id = undo_tree_current(buf->undo);
-    buf->format_dirty = false;
+    buffer->has_disk_stat = true;
+    buffer->saved_undo_id = undo_tree_current(buffer->undo);
+    buffer->format_dirty = false;
+    notify_saved(buffer);
 
 cleanup:
-    heap_buf_destroy(&tmp_path);
+    heap_buf_destroy(&temp_path);
     heap_buf_destroy(&resolved_path);
-    return st;
+    return status;
+}
+
+/**
+ * return the total byte length of a buffer-backed text source.
+ *
+ * @param context pointer to the backing Buffer
+ * @return total bytes in the buffer active root
+ */
+static u64 buffer_source_total_bytes(const void* context) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    return buffer_total_bytes(buffer);
+}
+
+/**
+ * return the total line count of a buffer-backed text source.
+ *
+ * @param context pointer to the backing Buffer
+ * @return line count in the buffer active root
+ */
+static u64 buffer_source_line_count(const void* context) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    return buffer_line_count(buffer);
+}
+
+/**
+ * resolve the starting byte offset of a zero-based line in a buffer.
+ *
+ * @param context pointer to the backing Buffer
+ * @param line zero-based line index
+ * @return status and starting byte offset of the requested line
+ */
+static ByteOffsetResult buffer_source_line_start(const void* context, LineIndex line) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    return buffer_line_start_at(buffer, line);
+}
+
+/**
+ * resolve the byte range of a zero-based line in a buffer excluding any trailing LF.
+ *
+ * @param context pointer to the backing Buffer
+ * @param line zero-based line index
+ * @return status and half-open byte range for the requested line
+ */
+static LineRangeResult buffer_source_line_range(const void* context, LineIndex line) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    return buffer_line_range_at(buffer, line);
+}
+
+/**
+ * map a byte offset in a buffer to its zero-based line and line start offset.
+ *
+ * @param context pointer to the backing Buffer
+ * @param offset byte offset to map
+ * @return status, containing line index, and starting byte offset of that line
+ */
+static LineLookupResult buffer_source_byte_to_line(const void* context, ByteOffset offset) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    return buffer_lookup_line(buffer, offset);
+}
+
+/**
+ * copy a byte range from a buffer-backed text source into a caller buffer.
+ *
+ * @param context pointer to the backing Buffer
+ * @param offset starting byte offset to copy from
+ * @param length number of bytes to copy
+ * @param dest destination buffer, nullable only when length is zero
+ * @return execution status from buffer_read
+ */
+static ExecStatus buffer_source_read_bytes(
+    const void* context,
+    ByteOffset offset,
+    u64 length,
+    u8* dest
+) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    return buffer_read(buffer, offset.raw, length, dest);
+}
+
+/**
+ * return the contiguous piece slice containing offset in a buffer.
+ *
+ * @param context pointer to the backing Buffer
+ * @param offset byte offset to locate
+ * @param out_start optional output receiving the starting byte offset of the piece
+ * @return full piece slice containing offset, or empty at or past EOF
+ */
+static ByteSlice buffer_source_chunk_at(
+    const void* context,
+    ByteOffset offset,
+    ByteOffset* out_start
+) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    u64 total = buffer_total_bytes(buffer);
+    if (offset.raw >= total || node_id_is_null(buffer->active_root)) {
+        if (out_start != nullptr) {
+            *out_start = byte_offset(total);
+        }
+        return slice_empty();
+    }
+    PieceCursor cursor = { 0 };
+    piece_cursor_seek(&cursor, &buffer->pieces, buffer->active_root, offset.raw);
+    assert(cursor.depth > 0);
+    const PieceNode* node = reinterpret_cast(
+        const PieceNode*, slab_get_const(buffer->pieces.nodes, cursor.stack[cursor.depth - 1].raw)
+    );
+    if (out_start != nullptr) {
+        *out_start = byte_offset(cursor.piece_start);
+    }
+    if (node->source_kind == PIECE_SRC_ORIG) {
+        return orig_store_slice(&buffer->orig, node->src_offset, node->piece_len);
+    }
+    assert(node->source_kind == PIECE_SRC_ADD);
+    return add_store_slice(&buffer->add, node->src_offset, node->piece_len);
+}
+
+/**
+ * return the contiguous piece slice strictly before offset ending at offset.
+ *
+ * @param context pointer to the backing Buffer
+ * @param offset exclusive ending byte offset
+ * @param out_start optional output receiving the starting byte offset of the returned slice
+ * @return contiguous slice ending at clamped offset, or empty when offset is zero
+ */
+static ByteSlice buffer_source_chunk_before(
+    const void* context,
+    ByteOffset offset,
+    ByteOffset* out_start
+) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    PieceCursor cursor = { 0 };
+    piece_cursor_seek(&cursor, &buffer->pieces, buffer->active_root, offset.raw);
+    ByteSlice chunk = slice_empty();
+    if (!piece_cursor_prev_chunk(&cursor, &chunk)) {
+        if (out_start != nullptr) {
+            *out_start = byte_offset(0);
+        }
+        return slice_empty();
+    }
+    if (out_start != nullptr) {
+        *out_start = byte_offset(cursor.pos);
+    }
+    return chunk;
+}
+
+/**
+ * snap a buffer byte offset downward to a UTF-8 codepoint boundary.
+ *
+ * @param context pointer to the backing Buffer
+ * @param offset byte offset to snap
+ * @return snapped byte offset at or before offset
+ */
+static ByteOffset buffer_source_snap_floor(const void* context, ByteOffset offset) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    return byte_offset(
+        piece_tree_snap_codepoint_floor(&buffer->pieces, buffer->active_root, offset.raw)
+    );
+}
+
+/**
+ * snap a buffer byte offset upward to a UTF-8 codepoint boundary.
+ *
+ * @param context pointer to the backing Buffer
+ * @param offset byte offset to snap
+ * @return snapped byte offset at or after offset
+ */
+static ByteOffset buffer_source_snap_ceil(const void* context, ByteOffset offset) {
+    const Buffer* buffer = reinterpret_cast(const Buffer*, context);
+    assert(buffer != nullptr);
+    return byte_offset(
+        piece_tree_snap_codepoint_ceil(&buffer->pieces, buffer->active_root, offset.raw)
+    );
+}
+
+static const TextSourceVtable BUFFER_TEXT_VTABLE = {
+    .total_bytes = buffer_source_total_bytes,
+    .line_count = buffer_source_line_count,
+    .line_start = buffer_source_line_start,
+    .line_range = buffer_source_line_range,
+    .byte_to_line = buffer_source_byte_to_line,
+    .read_bytes = buffer_source_read_bytes,
+    .chunk_at = buffer_source_chunk_at,
+    .chunk_before = buffer_source_chunk_before,
+    .snap_codepoint_floor = buffer_source_snap_floor,
+    .snap_codepoint_ceil = buffer_source_snap_ceil,
+};
+
+/**
+ * construct a text source reflecting the current active root of a buffer.
+ *
+ * queries observe the buffer active root dynamically without storing a snapshot pointer.
+ * the buffer must outlive the returned source.
+ *
+ * @param buffer non-null pointer to the backing buffer
+ * @return text source bound to the buffer
+ */
+[[nodiscard]] TextSource buffer_text_source(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return (TextSource){
+        .vtable = &BUFFER_TEXT_VTABLE,
+        .context = buffer,
+    };
+}
+
+/**
+ * return a read-only pointer to the underlying piece tree.
+ *
+ * @param buffer non-null buffer handle
+ * @return const pointer to the internal piece tree
+ */
+[[nodiscard]] const PieceTree* buffer_pieces(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return &buffer->pieces;
+}
+
+/**
+ * return the active piece tree root identifier.
+ *
+ * @param buffer non-null buffer handle
+ * @return active root node identifier
+ */
+[[nodiscard]] NodeId buffer_active_root(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->active_root;
 }

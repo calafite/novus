@@ -488,10 +488,10 @@ static void test_toggle_comment_multiselect_undo(void) {
     fx_init(&fx, "alpha\n\n beta\ngamma");
     keys(&fx, ":set syntax c<CR>");
     FX_SET(&fx, 0, fwd(0, 13), bwd(12, 7));
-    const uint32_t groups = undo_tree_group_count(fx_buf(&fx)->undo);
+    const uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, ":toggle-comment<CR>");
     FX_TEXT(&fx, "// alpha\n\n // beta\ngamma");
-    TEST_ASSERT(undo_tree_group_count(fx_buf(&fx)->undo) == groups + 1U);
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == groups + 1U);
     keys(&fx, "u");
     FX_TEXT(&fx, "alpha\n\n beta\ngamma");
     keys(&fx, "U");
@@ -538,7 +538,7 @@ static void test_toggle_comment_without_prefix(void) {
 static void test_change_enters_insert_in_one_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
-    uint32_t groups = undo_tree_group_count(fx_buf(&fx)->undo);
+    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "wc");
     TEST_ASSERT(fx.ws.mode == MODE_INSERT);
     FX_TEXT(&fx, "world");
@@ -548,7 +548,7 @@ static void test_change_enters_insert_in_one_group(void) {
     keys(&fx, "<Esc>");
     TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     FX_SELS(&fx, fwd(2, 3));
-    TEST_ASSERT(undo_tree_group_count(fx_buf(&fx)->undo) == groups + 1U);
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == groups + 1U);
     TEST_ASSERT(fx_reg_is(&fx, REG_DEFAULT, 0, "hello "));
     keys(&fx, "u");
     FX_TEXT(&fx, "hello world");
@@ -680,14 +680,14 @@ static void test_undo_counts_and_branches(void) {
 static void test_each_normal_command_is_its_own_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abcdef");
-    uint32_t groups = undo_tree_group_count(fx_buf(&fx)->undo);
+    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "d");
     keys(&fx, "d");
     keys(&fx, "rx");
     keys(&fx, "yp");
-    TEST_ASSERT(undo_tree_group_count(fx_buf(&fx)->undo) == groups + 4U);
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == groups + 4U);
     keys(&fx, "y");
-    TEST_ASSERT(undo_tree_group_count(fx_buf(&fx)->undo) == groups + 4U);
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == groups + 4U);
     fx_destroy(&fx);
 }
 

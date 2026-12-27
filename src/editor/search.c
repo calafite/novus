@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/search.h"
 
@@ -175,7 +175,7 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error) {
 [[nodiscard]] static const Buffer* job_buffer(const Workspace* workspace) {
     assert(workspace != nullptr);
 
-    return &ws_buffer_const(workspace, workspace->job.buffer)->buf;
+    return ws_buffer_const(workspace, workspace->job.buffer)->buf;
 }
 
 /**
@@ -300,7 +300,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     sel_set_init(&fresh);
     ExecStatus status = sel_set_clone(source, &fresh);
     if (status == STATUS_OK) {
-        const uint64_t total = buffer_total_bytes(&ws_buffer_const(workspace, view->buffer)->buf);
+        const uint64_t total = buffer_total_bytes(ws_buffer_const(workspace, view->buffer)->buf);
         status = sel_set_clamp(&fresh, total);
     }
     if (status == STATUS_OK) {
@@ -486,7 +486,8 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     SearchJob* job = &workspace->job.search;
     while (true) {
         const Buffer* buffer = job_buffer(workspace);
-        const RegexText text = { .tree = &buffer->pieces, .root = buffer->active_root };
+        const RegexText text = { .tree = buffer_pieces(buffer),
+                                 .root = buffer_active_root(buffer) };
         const RegexStep step = regex_search_step(&job->search, text, budget);
         NextStep next = NEXT_RUN;
         switch (step) {
@@ -614,7 +615,7 @@ void search_job_release(SearchJob* job) {
     }
 
     const BufferId buffer_id = ws_view_const(workspace, spec->view)->buffer;
-    const Buffer* buffer = &ws_buffer_const(workspace, buffer_id)->buf;
+    const Buffer* buffer = ws_buffer_const(workspace, buffer_id)->buf;
     const uint64_t total = buffer_total_bytes(buffer);
     const uint64_t from = search_snap_cp(buffer, spec->from);
     const uint64_t bound = pass_bound(spec->dir, total);

@@ -53,11 +53,11 @@ static inline BufferSlot* fx_slot(Fx* fx) {
 }
 
 static inline Buffer* fx_buf(Fx* fx) {
-    return &ws_focused_buffer(&fx->ws)->buf;
+    return ws_focused_buffer(&fx->ws)->buf;
 }
 
 static inline const Buffer* fx_buf_c(const Fx* fx) {
-    return &ws_focused_buffer_const(&fx->ws)->buf;
+    return ws_focused_buffer_const(&fx->ws)->buf;
 }
 
 /* The plain look the editor had before the modern presentation, which most tests pin. */
@@ -85,7 +85,7 @@ static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16
         );
         uint64_t first = grapheme_next_break(src, 0);
         TEST_ASSERT(sel_set_assign_single(&fx_view(fx)->sel, fwd(0, first)) == STATUS_OK);
-        fx_buf(fx)->saved_undo_id = undo_tree_current(fx_buf(fx)->undo);
+        buffer_mark_saved(fx_buf(fx));
     }
     TEST_ASSERT(goal_cols_reset(&fx_view(fx)->goals, 1) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx->grid, rows, cols) == STATUS_OK);

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-06
+ * modified: 2026-12-27
+ */
 #include "editor/picker.h"
 
 #include "core/arena.h"
@@ -58,12 +63,12 @@ static bool is_picker_text_key(const KeyChord* chord) {
     }
     uint32_t cp = chord->codepoint;
     return cp >= 0x20U && !(cp >= 0x7FU && cp <= 0x9FU) && !(cp >= 0xD800U && cp <= 0xDFFFU)
-        && cp <= MAX_SCALAR;
+           && cp <= MAX_SCALAR;
 }
 
 static bool is_scalar_printable(uint32_t cp) {
     return cp >= 0x20U && !(cp >= 0x7FU && cp <= 0x9FU) && !(cp >= 0xD800U && cp <= 0xDFFFU)
-        && cp <= MAX_SCALAR;
+           && cp <= MAX_SCALAR;
 }
 
 static void picker_reset_contents(PickerState* p) {
@@ -553,8 +558,7 @@ static ExecStatus push_file_item(
     ByteSlice open_path,
     bool same_str
 ) {
-    if (strings->len > (uint64_t)UINT32_MAX - label.len
-        || label.len > UINT32_MAX
+    if (strings->len > (uint64_t)UINT32_MAX - label.len || label.len > UINT32_MAX
         || open_path.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
@@ -710,9 +714,8 @@ static bool is_gitignored(
 
     while (st == STATUS_OK && work_stack.len > 0 && file_count < PICKER_MAX_FILES) {
         work_stack.len -= (uint64_t)sizeof(DirWorkItem);
-        DirWorkItem cur = ((const DirWorkItem*)work_stack.data)[
-            work_stack.len / (uint64_t)sizeof(DirWorkItem)
-        ];
+        DirWorkItem cur =
+            ((const DirWorkItem*)work_stack.data)[work_stack.len / (uint64_t)sizeof(DirWorkItem)];
         while (active_levels > cur.depth) {
             active_levels -= 1U;
             ignore_set_destroy(&level_sets[active_levels]);
@@ -754,9 +757,7 @@ static bool is_gitignored(
         ignore_set_init(&level_sets[cur.depth]);
         level_prefix_len[cur.depth] = cur_rel.len == 0 ? 0U : u32_from_u64(cur_rel.len + 1U);
         active_levels += 1U;
-        st = load_level_gitignore(
-            &level_sets[cur.depth], scratch, dir_path, &gi_path, &gi_data
-        );
+        st = load_level_gitignore(&level_sets[cur.depth], scratch, dir_path, &gi_path, &gi_data);
         if (st != STATUS_OK) {
             break;
         }
@@ -891,7 +892,7 @@ static bool is_gitignored(
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
         const BufferSlot* slot = ws_buffer_const(ws, id);
-        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        ByteSlice fp = buffer_file_path(slot->buf);
         ByteSlice base = fp.len > 0 ? fp : slice_from_cstr("[No Name]");
         label_buf.len = 0;
         st = heap_buf_append(&label_buf, base.ptr, base.len);
@@ -952,8 +953,8 @@ static ExecStatus diag_label(
 ) {
     uint64_t line = 0;
     uint64_t line_start = 0;
-    ExecStatus st = buffer_byte_to_line(buf, min_u64(diag->start, buffer_total_bytes(buf)), &line,
-                                        &line_start);
+    ExecStatus st =
+        buffer_byte_to_line(buf, min_u64(diag->start, buffer_total_bytes(buf)), &line, &line_start);
     if (st != STATUS_OK) {
         return st;
     }
@@ -1007,7 +1008,7 @@ static ExecStatus diag_label(
     ExecStatus st = STATUS_OK;
     const LspDiag* all = lsp_diags_items(set);
     for (uint64_t i = 0; st == STATUS_OK && i < lsp_diags_count(set); i += 1U) {
-        st = diag_label(&slot->buf, set, &all[i], &label_buf);
+        st = diag_label(slot->buf, set, &all[i], &label_buf);
         if (st == STATUS_OK
             && (label_buf.len > UINT32_MAX || strings.len > (uint64_t)UINT32_MAX - label_buf.len)) {
             st = STATUS_ERR_OVERFLOW;
@@ -1048,11 +1049,7 @@ static ExecStatus diag_label(
     return st;
 }
 
-static ExecStatus format_grammar_label(
-    HeapBuf* out,
-    const GrammarSpec* spec,
-    const char* status
-) {
+static ExecStatus format_grammar_label(HeapBuf* out, const GrammarSpec* spec, const char* status) {
     out->len = 0;
     ByteSlice name = slice_from_cstr(spec->name);
     ExecStatus st = heap_buf_append(out, name.ptr, name.len);
@@ -1125,9 +1122,8 @@ static ExecStatus format_grammar_label(
             if (st == STATUS_OK) {
                 ArenaMark mark = arena_mark(scratch);
                 FileStat fst = { 0 };
-                ExecStatus stat_st = fs_stat_path(
-                    scratch, slice_from_parts(so_path.data, so_path.len), &fst
-                );
+                ExecStatus stat_st =
+                    fs_stat_path(scratch, slice_from_parts(so_path.data, so_path.len), &fst);
                 arena_rewind(scratch, mark);
                 if (stat_st == STATUS_ERR_OOM) {
                     st = STATUS_ERR_OOM;
@@ -1298,8 +1294,8 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
         BufferId buf_id = { .raw = item->buffer_id };
         uint64_t pos = item->pos;
         picker_close(ws);
-        ExecStatus split_st = open_split ? ws_split(ws, ws->focus, kind, buf_id, nullptr)
-                                         : STATUS_OK;
+        ExecStatus split_st =
+            open_split ? ws_split(ws, ws->focus, kind, buf_id, nullptr) : STATUS_OK;
         return split_st == STATUS_OK ? lcmd_jump_to(ws, pos) : split_st;
     }
 
@@ -1429,11 +1425,7 @@ static ExecStatus handle_paste_chunk(PickerState* p, Arena* frame, ByteSlice dat
     return st;
 }
 
-[[nodiscard]] ExecStatus picker_handle_key(
-    Workspace* ws,
-    Arena* frame,
-    const InputEvent* ev
-) {
+[[nodiscard]] ExecStatus picker_handle_key(Workspace* ws, Arena* frame, const InputEvent* ev) {
     assert(ws != nullptr);
     assert(frame != nullptr);
     assert(ev != nullptr);

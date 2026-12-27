@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-12
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 #include "editor/toggle_comment.h"
 
@@ -286,7 +286,7 @@
     TextEditList edits = { 0 };
     heap_buf_init(&lines);
     tedit_init(&edits);
-    ExecStatus status = collect_lines(&slot->buf, &view->sel, &lines);
+    ExecStatus status = collect_lines(slot->buf, &view->sel, &lines);
     const uint64_t count = lines.len / sizeof(uint64_t);
     const uint64_t* indexes = (const uint64_t*)lines.data;
     bool all_commented = count > 0U;
@@ -295,20 +295,20 @@
         uint64_t end = 0;
         uint64_t indent = 0;
         bool commented = false;
-        status = buffer_line_range(&slot->buf, indexes[index], &start, &end);
+        status = buffer_line_range(slot->buf, indexes[index], &start, &end);
         if (status == STATUS_OK) {
-            status = line_content_end(&slot->buf, start, end, &end);
+            status = line_content_end(slot->buf, start, end, &end);
         }
         if (status == STATUS_OK) {
-            status = line_indent(&slot->buf, start, end, &indent);
+            status = line_indent(slot->buf, start, end, &indent);
         }
         if (status == STATUS_OK && indent < end) {
-            status = line_commented(&slot->buf, indent, end, prefix, &commented);
+            status = line_commented(slot->buf, indent, end, prefix, &commented);
             all_commented = all_commented && commented;
         }
     }
     for (uint64_t index = 0; status == STATUS_OK && index < count; index += 1U) {
-        status = stage_line(&slot->buf, indexes[index], prefix, all_commented, &edits);
+        status = stage_line(slot->buf, indexes[index], prefix, all_commented, &edits);
     }
     if (status == STATUS_OK) {
         status = tedit_apply(workspace, view->buffer, &edits);

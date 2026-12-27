@@ -62,7 +62,7 @@
     assert(count == 0 || steps != nullptr);
 
     for (uint64_t index = 0; index < count; index += 1U) {
-        const UndoNode* node = undo_tree_get_const(ed->buf->undo, steps[index].node_id);
+        const UndoNode* node = undo_tree_get_const(buffer_undo_tree(ed->buf), steps[index].node_id);
         const SelMapDir direction = steps[index].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
         const ExecStatus status =
             sel_set_map(&ed->view->sel, undo_node_changes(node), direction, ASSOC_BEFORE);
@@ -85,7 +85,7 @@
     assert(ed != nullptr);
     assert(last != nullptr);
 
-    const UndoNode* node = undo_tree_get_const(ed->buf->undo, last->node_id);
+    const UndoNode* node = undo_tree_get_const(buffer_undo_tree(ed->buf), last->node_id);
     const ByteSlice blob =
         last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
     SelectionSet restored = { 0 };
@@ -122,7 +122,7 @@
     }
 
     ed->view->anchor.top_line_byte = undo_steps_map_pos(
-        ed->buf->undo, steps, count, ed->view->anchor.top_line_byte, ASSOC_BEFORE
+        buffer_undo_tree(ed->buf), steps, count, ed->view->anchor.top_line_byte, ASSOC_BEFORE
     );
     layout_cache_invalidate_all(&ed->view->cache);
 

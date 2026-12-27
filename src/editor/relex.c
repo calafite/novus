@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/relex.h"
 
@@ -83,11 +83,11 @@
         if (!slot_has_work(slot)) {
             continue;
         }
-        ExecStatus status = syntax_advance(&slot->syntax, &slot->buf, budget);
+        ExecStatus status = syntax_advance(&slot->syntax, slot->buf, budget);
         if (status != STATUS_OK) {
             return status;
         }
-        status = gparse_advance(&slot->gparse, &slot->buf, deadline);
+        status = gparse_advance(&slot->gparse, slot->buf, deadline);
         if (status != STATUS_OK) {
             return status;
         }

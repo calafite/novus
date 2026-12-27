@@ -218,7 +218,7 @@ static ExecStatus build_command(HeapBuf* cmd, ByteSlice path, GitSignBaseline ba
  */
 static ExecStatus start_refresh(Workspace* ws, uint32_t idx, uint64_t now_ns) {
     BufferSlot* slot = slot_by_index(ws, idx);
-    ByteSlice path = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+    ByteSlice path = buffer_file_path(slot->buf);
     GitSigns* signs = &ws->gsigns;
     GitSignBaseline baseline = ws->options.ui.git_sign_baseline;
     HeapBuf cmd = { 0 };
@@ -378,7 +378,7 @@ static bool next_due(Workspace* ws, uint64_t now_ns, uint32_t* out_idx) {
         if (!sign->stale) {
             continue;
         }
-        if (slot->buf.file_path.len == 0) {
+        if (buffer_file_path(slot->buf).len == 0) {
             sign->stale = false;
             continue;
         }
@@ -468,7 +468,7 @@ void gsigns_cancel_buffer(Workspace* ws, uint32_t buffer) {
     uint64_t line_idx = 0;
     uint64_t line_start = 0;
     uint64_t head = sel_set_primary(&view->sel).head;
-    ExecStatus st = buffer_byte_to_line(&slot->buf, head, &line_idx, &line_start);
+    ExecStatus st = buffer_byte_to_line(slot->buf, head, &line_idx, &line_start);
     if (st != STATUS_OK) {
         return st;
     }
@@ -478,11 +478,11 @@ void gsigns_cancel_buffer(Workspace* ws, uint32_t buffer) {
         ws_set_message(ws, forward ? "no next hunk" : "no previous hunk");
         return STATUS_OK;
     }
-    uint64_t last_line = buffer_line_count(&slot->buf) - 1U;
+    uint64_t last_line = buffer_line_count(slot->buf) - 1U;
     uint64_t target_line =
         min_u64((uint64_t)git_hunk_list_at(list, pick).start_line - 1U, last_line);
     uint64_t target = 0;
-    st = buffer_line_start(&slot->buf, target_line, &target);
+    st = buffer_line_start(slot->buf, target_line, &target);
     if (st != STATUS_OK) {
         return st;
     }

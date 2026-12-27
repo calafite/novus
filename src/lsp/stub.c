@@ -134,10 +134,12 @@ void lsp_stop(Workspace* ws, ByteSlice lang) {
     uint64_t count
 ) {
     BufferSlot* slot = ws_buffer(ws, buffer);
-    lsp_diags_map_steps(&slot->lsp.diags, slot->buf.undo, steps, count);
-    lsp_hints_map_steps(&slot->lsp.hints, slot->buf.undo, steps, count, &ws->lspui.virt_epoch);
-    lsp_symbols_map_steps(&slot->lsp.symbols, slot->buf.undo, steps, count);
-    lsp_sem_map_steps(&slot->lsp.sem_tokens, slot->buf.undo, steps, count);
+    lsp_diags_map_steps(&slot->lsp.diags, buffer_undo_tree(slot->buf), steps, count);
+    lsp_hints_map_steps(
+        &slot->lsp.hints, buffer_undo_tree(slot->buf), steps, count, &ws->lspui.virt_epoch
+    );
+    lsp_symbols_map_steps(&slot->lsp.symbols, buffer_undo_tree(slot->buf), steps, count);
+    lsp_sem_map_steps(&slot->lsp.sem_tokens, buffer_undo_tree(slot->buf), steps, count);
     return STATUS_OK;
 }
 

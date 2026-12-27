@@ -124,12 +124,12 @@ static EditDoc* find_edit_doc(EditCtx_* ctx, ByteSlice path) {
 static ExecStatus doc_text(EditCtx_* ctx, EditDoc* doc, ByteSlice path, const LspMirror** out) {
     if (!buffer_id_is_null(doc->buffer)) {
         const BufferSlot* slot = ws_buffer_const(ctx->ws, doc->buffer);
-        doc->total = buffer_total_bytes(&slot->buf);
+        doc->total = buffer_total_bytes(slot->buf);
         if (slot->lsp.state == LSP_DOC_OPEN && slot->lsp.server == ctx->srv_idx + 1U) {
             *out = &slot->lsp.mirror;
             return STATUS_OK;
         }
-        ExecStatus st = lsp_mirror_load_buffer(&ctx->temp, &slot->buf);
+        ExecStatus st = lsp_mirror_load_buffer(&ctx->temp, slot->buf);
         *out = &ctx->temp;
         return st;
     }
@@ -366,7 +366,7 @@ static bool selection_spans_text(const BufferSlot* slot, Selection sel) {
     uint64_t hi = max_u64(sel.head, sel.anchor);
     uint8_t bytes[SPAN_PROBE_BYTES];
     uint64_t take = min_u64(hi - lo, SPAN_PROBE_BYTES);
-    if (take == 0 || buffer_read(&slot->buf, lo, take, bytes) != STATUS_OK) {
+    if (take == 0 || buffer_read(slot->buf, lo, take, bytes) != STATUS_OK) {
         return false;
     }
     return grapheme_next_break(slice_from_parts(bytes, take), 0) < hi - lo;
@@ -528,10 +528,10 @@ void lfeat_on_rename(
     }
     const BufferSlot* slot = ws_buffer_const(ws, ctx.buffer);
     uint8_t bytes[2U * 256U];
-    uint64_t total = buffer_total_bytes(&slot->buf);
+    uint64_t total = buffer_total_bytes(slot->buf);
     uint64_t from = ctx.head > 256U ? ctx.head - 256U : 0;
     uint64_t to = min_u64(total, ctx.head + 256U);
-    ExecStatus st = buffer_read(&slot->buf, from, to - from, bytes);
+    ExecStatus st = buffer_read(slot->buf, from, to - from, bytes);
     if (st != STATUS_OK) {
         return st;
     }

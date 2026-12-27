@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-22
+ * modified: 2026-12-27
+ */
 #include "grammar/highlight.h"
 
 #include "buffer/buffer.h"
@@ -146,12 +151,7 @@ static ByteSlice str_slice(const Ctx* c, uint32_t index) {
     return slice_from_parts(c->hl->pool.data + ref->off, ref->len);
 }
 
-static ExecStatus node_equals(
-    const Ctx* c,
-    TSNode node,
-    ByteSlice text,
-    bool* out
-) {
+static ExecStatus node_equals(const Ctx* c, TSNode node, ByteSlice text, bool* out) {
     uint64_t start = ts_node_start_byte(node);
     uint64_t len = ts_node_end_byte(node) - start;
     *out = false;
@@ -203,7 +203,7 @@ static ExecStatus regex_holds(const Ctx* c, const PredRec* rec, TSNode node, boo
     uint64_t start = ts_node_start_byte(node);
     uint64_t end = ts_node_end_byte(node);
     const Regex* re = &((const Regex*)c->hl->regexes.data)[rec->rhs_first];
-    RegexText text = { .tree = &c->buf->pieces, .root = c->buf->active_root };
+    RegexText text = { .tree = buffer_pieces(c->buf), .root = buffer_active_root(c->buf) };
     RegexMatch found = { 0 };
     bool tail_only = rec->anchor_end && !rec->anchor_start;
     ExecStatus st = tail_only ? regex_find_prev(re, text, end, start, &found)
@@ -239,8 +239,8 @@ static ExecStatus node_holds(const Ctx* c, const PredRec* rec, TSNode node, bool
         }
         break;
     }
-    bool negated = rec->kind == PRED_NOT_EQ || rec->kind == PRED_NOT_MATCH
-        || rec->kind == PRED_NOT_ANY_OF;
+    bool negated =
+        rec->kind == PRED_NOT_EQ || rec->kind == PRED_NOT_MATCH || rec->kind == PRED_NOT_ANY_OF;
     *out = hit != negated;
     return st;
 }
@@ -319,13 +319,14 @@ static ExecStatus push_interval(
     if (start >= end) {
         return STATUS_OK;
     }
-    start = piece_tree_snap_codepoint_floor(&c->buf->pieces, c->buf->active_root, start);
-    end = piece_tree_snap_codepoint_ceil(&c->buf->pieces, c->buf->active_root, end);
+    start =
+        piece_tree_snap_codepoint_floor(buffer_pieces(c->buf), buffer_active_root(c->buf), start);
+    end = piece_tree_snap_codepoint_ceil(buffer_pieces(c->buf), buffer_active_root(c->buf), end);
     Interval iv = {
         .start = start,
         .end = end,
         .rank = ((uint64_t)pattern << RANK_CAPTURE_BITS)
-            | min_u64(order, (1ULL << RANK_CAPTURE_BITS) - 1U),
+                | min_u64(order, (1ULL << RANK_CAPTURE_BITS) - 1U),
         .kind = map.kind,
     };
     return heap_buf_append(&c->sc->intervals, &iv, sizeof(iv));

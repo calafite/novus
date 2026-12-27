@@ -237,7 +237,7 @@ static ByteSlice language_id(ByteSlice lang, ByteSlice path) {
 }
 
 bool lsp_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_lang) {
-    return slot->buf.file_path.len > 0 && ws_buffer_language(ws, slot, out_lang);
+    return buffer_file_path(slot->buf).len > 0 && ws_buffer_language(ws, slot, out_lang);
 }
 
 static bool path_has(Arena* scratch, ByteSlice dir, ByteSlice name) {
@@ -379,7 +379,7 @@ static ExecStatus send_did_open(Workspace* ws, BufferId id, LspServer* srv) {
         st = jsonw_raw(body, slice_from_cstr(",\"languageId\":"));
     }
     if (st == STATUS_OK) {
-        st = jsonw_string(body, language_id(lang, heap_slice(&slot->buf.file_path)));
+        st = jsonw_string(body, language_id(lang, buffer_file_path(slot->buf)));
     }
     if (st == STATUS_OK) {
         st = jsonw_raw(body, slice_from_cstr(",\"version\":"));
@@ -418,7 +418,7 @@ static ExecStatus open_doc(Workspace* ws, BufferId id, uint32_t idx) {
     LspServer* srv = server_at(ws, idx);
     LspDoc* doc = doc_of(ws, id);
     BufferSlot* slot = ws_buffer(ws, id);
-    ExecStatus st = lsp_mirror_load_buffer(&doc->mirror, &slot->buf);
+    ExecStatus st = lsp_mirror_load_buffer(&doc->mirror, slot->buf);
     if (st == STATUS_ERR_OVERFLOW) {
         ws_set_message(ws, "lsp: buffer too large to sync (over 64 MiB)");
         unbind_doc(doc, false);
@@ -1695,7 +1695,7 @@ static ExecStatus read_inserted(
     HeapBuf* out
 ) {
     PieceCursor cur = { 0 };
-    piece_cursor_seek(&cur, &buf->pieces, root, pos);
+    piece_cursor_seek(&cur, buffer_pieces(buf), root, pos);
     ByteSlice chunk = slice_empty();
     uint64_t done = 0;
     while (done < len && piece_cursor_next_chunk(&cur, &chunk)) {
@@ -1792,7 +1792,7 @@ static ExecStatus send_did_change(
 static ExecStatus finish_sync(Workspace* ws, BufferId id, StepScratch* sc, bool resync) {
     LspDoc* doc = doc_of(ws, id);
     LspServer* srv = server_at(ws, doc->server - 1U);
-    const Buffer* buf = &ws_buffer_const(ws, id)->buf;
+    const Buffer* buf = ws_buffer_const(ws, id)->buf;
     bool full = sc->need_full || resync || srv->sync == LSP_SYNC_FULL;
     if (resync || doc->mirror.text.len != buffer_total_bytes(buf)) {
         ExecStatus st = lsp_mirror_load_buffer(&doc->mirror, buf);
@@ -1852,13 +1852,13 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     if (change_set_count(changes) == 0) {
         return STATUS_OK;
     }
-    const Buffer* buf = &ws_buffer_const(ws, buffer)->buf;
+    const Buffer* buf = ws_buffer_const(ws, buffer)->buf;
     LspServer* srv = server_at(ws, doc->server - 1U);
     StepScratch sc = { 0 };
     ExecStatus st = scratch_init(&sc);
     bool incremental = srv->sync == LSP_SYNC_INCREMENTAL;
     if (st == STATUS_OK) {
-        st = gather_step(buf, buf->active_root, changes, false, &sc);
+        st = gather_step(buf, buffer_active_root(buf), changes, false, &sc);
     }
     bool resync = false;
     if (st == STATUS_OK) {
@@ -1883,11 +1883,11 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
 ) {
     assert(ws != nullptr);
     LspDoc* doc = doc_of(ws, buffer);
-    const Buffer* buf = &ws_buffer_const(ws, buffer)->buf;
-    lsp_diags_map_steps(&doc->diags, buf->undo, steps, count);
-    lsp_hints_map_steps(&doc->hints, buf->undo, steps, count, &ws->lspui.virt_epoch);
-    lsp_symbols_map_steps(&doc->symbols, buf->undo, steps, count);
-    lsp_sem_map_steps(&doc->sem_tokens, buf->undo, steps, count);
+    const Buffer* buf = ws_buffer_const(ws, buffer)->buf;
+    lsp_diags_map_steps(&doc->diags, buffer_undo_tree(buf), steps, count);
+    lsp_hints_map_steps(&doc->hints, buffer_undo_tree(buf), steps, count, &ws->lspui.virt_epoch);
+    lsp_symbols_map_steps(&doc->symbols, buffer_undo_tree(buf), steps, count);
+    lsp_sem_map_steps(&doc->sem_tokens, buffer_undo_tree(buf), steps, count);
     if (!doc_live(ws, buffer)) {
         return revive_if_crashed(ws, buffer);
     }
@@ -1900,7 +1900,7 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     bool incremental = srv->sync == LSP_SYNC_INCREMENTAL;
     bool resync = false;
     for (uint64_t i = 0; st == STATUS_OK && !resync && i < count; i += 1U) {
-        const UndoNode* node = undo_tree_get_const(buf->undo, steps[i].node_id);
+        const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), steps[i].node_id);
         NodeId root = undo_node_tree_root(node);
         if (steps[i].is_inverse) {
             UndoId parent = undo_node_parent(node);
@@ -1908,7 +1908,7 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
                 resync = true;
                 break;
             }
-            root = undo_node_tree_root(undo_tree_get_const(buf->undo, parent));
+            root = undo_node_tree_root(undo_tree_get_const(buffer_undo_tree(buf), parent));
         }
         st = gather_step(buf, root, undo_node_changes(node), steps[i].is_inverse, &sc);
         if (st == STATUS_OK) {

@@ -5,7 +5,7 @@
  */
 #include "buffer/piece_tree.h"
 
-#include "buffer/store.h"
+#include "store_internal.h"
 #include "core/allocator.h"
 #include "core/mem.h"
 #include "core/slab.h"

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-11
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -21,7 +26,7 @@ static void obj_case_bytes(
     const Selection* out,
     uint64_t out_count
 ) {
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from_bytes(&buf, text);
     SelectionSet set = { 0 };
     set_fill(&set, in, in_count, 0);
@@ -29,10 +34,10 @@ static void obj_case_bytes(
     TEST_ASSERT(textobj_spec_from_char(key, &spec));
     spec.around = around;
     spec.count = count;
-    TEST_ASSERT(textobj_select(&buf, &set, spec) == STATUS_OK);
+    TEST_ASSERT(textobj_select(buf, &set, spec) == STATUS_OK);
     expect_set_at(line, &set, out, out_count);
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 #define OBJ(text, in, key, around, count, out) \
@@ -184,59 +189,61 @@ static void test_multi_selection_objects(void) {
     obj_case_bytes((uint32_t)__LINE__, same_text, same, 2, '(', false, 1, same_out, 1);
     const Selection words[] = { fwd(0, 1), fwd(2, 3), fwd(4, 5) };
     const Selection words_out[] = { fwd(0, 3), fwd(4, 7) };
-    obj_case_bytes((uint32_t)__LINE__, slice_from_cstr("foo bar"), words, 3, 'w', false, 1,
-                   words_out, 2);
+    obj_case_bytes(
+        (uint32_t)__LINE__, slice_from_cstr("foo bar"), words, 3, 'w', false, 1, words_out, 2
+    );
     const Selection mixed[] = { fwd(0, 1), fwd(3, 4) };
     const Selection mixed_out[] = { fwd(0, 1), fwd(3, 4) };
-    obj_case_bytes((uint32_t)__LINE__, slice_from_cstr("x (a)"), mixed, 2, '(', false, 1,
-                   mixed_out, 2);
+    obj_case_bytes(
+        (uint32_t)__LINE__, slice_from_cstr("x (a)"), mixed, 2, '(', false, 1, mixed_out, 2
+    );
 }
 
 static void test_match_bracket(void) {
     const char* text = "f(a(b)c)";
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from(&buf, text);
     SelectionSet set = { 0 };
     set_fill(&set, SELS(fwd(1, 2)), 0);
-    TEST_ASSERT(textobj_match_bracket(&buf, &set, false) == STATUS_OK);
+    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
     expect_set(&set, SELS(fwd(7, 8)));
-    TEST_ASSERT(textobj_match_bracket(&buf, &set, false) == STATUS_OK);
+    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
     expect_set(&set, SELS(fwd(1, 2)));
     sel_set_destroy(&set);
 
     set_fill(&set, SELS(fwd(2, 3), fwd(3, 4)), 0);
-    TEST_ASSERT(textobj_match_bracket(&buf, &set, false) == STATUS_OK);
+    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
     expect_set(&set, SELS(fwd(2, 3), fwd(5, 6)));
-    TEST_ASSERT(textobj_match_bracket(&buf, &set, false) == STATUS_OK);
+    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
     expect_set(&set, SELS(fwd(2, 3), fwd(3, 4)));
     sel_set_destroy(&set);
 
     set_fill(&set, SELS(fwd(1, 2)), 0);
-    TEST_ASSERT(textobj_match_bracket(&buf, &set, true) == STATUS_OK);
+    TEST_ASSERT(textobj_match_bracket(buf, &set, true) == STATUS_OK);
     expect_set(&set, SELS(fwd(1, 8)));
     sel_set_destroy(&set);
     set_fill(&set, SELS(fwd(7, 8)), 0);
-    TEST_ASSERT(textobj_match_bracket(&buf, &set, true) == STATUS_OK);
+    TEST_ASSERT(textobj_match_bracket(buf, &set, true) == STATUS_OK);
     expect_set(&set, SELS(bwd(1, 8)));
     sel_set_destroy(&set);
     set_fill(&set, SELS(fwd(1, 2), fwd(7, 8)), 1);
-    TEST_ASSERT(textobj_match_bracket(&buf, &set, false) == STATUS_OK);
+    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
     expect_set(&set, SELS(fwd(1, 2), fwd(7, 8)));
     TEST_ASSERT(set.primary == 0);
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 
-    Buffer other = { 0 };
+    Buffer* other = nullptr;
     buf_from(&other, "<a> [b] {c} \"d\" (");
     const uint64_t starts[] = { 0, 4, 8, 12, 16 };
     const Selection expect[] = { fwd(2, 3), fwd(6, 7), fwd(10, 11), fwd(12, 13), fwd(16, 17) };
     for (uint64_t i = 0; i < 5; i += 1) {
         set_fill(&set, SELS(fwd(starts[i], starts[i] + 1)), 0);
-        TEST_ASSERT(textobj_match_bracket(&other, &set, false) == STATUS_OK);
+        TEST_ASSERT(textobj_match_bracket(other, &set, false) == STATUS_OK);
         expect_set(&set, &expect[i], 1);
         sel_set_destroy(&set);
     }
-    buffer_destroy(&other);
+    buffer_destroy(other);
 }
 
 static void test_scan_limit(void) {
@@ -247,7 +254,7 @@ static void test_scan_limit(void) {
     core_memset(text.data, 'x', text.len);
     text.data[0] = '(';
     text.data[body + 1] = ')';
-    Buffer buf = { 0 };
+    Buffer* buf = nullptr;
     buf_from_bytes(&buf, slice_from_parts(text.data, text.len));
     SelectionSet set = { 0 };
     TextObjSpec spec = { 0 };
@@ -255,15 +262,15 @@ static void test_scan_limit(void) {
     spec.count = 1;
 
     set_fill(&set, SELS(fwd(body / 2, body / 2 + 1)), 0);
-    TEST_ASSERT(textobj_select(&buf, &set, spec) == STATUS_OK);
+    TEST_ASSERT(textobj_select(buf, &set, spec) == STATUS_OK);
     expect_set(&set, SELS(fwd(1, body + 1)));
     sel_set_destroy(&set);
 
     set_fill(&set, SELS(fwd(body, body + 1)), 0);
-    TEST_ASSERT(textobj_select(&buf, &set, spec) == STATUS_OK);
+    TEST_ASSERT(textobj_select(buf, &set, spec) == STATUS_OK);
     expect_set(&set, SELS(fwd(body, body + 1)));
     sel_set_destroy(&set);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
     heap_buf_destroy(&text);
 }
 

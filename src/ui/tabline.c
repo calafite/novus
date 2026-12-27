@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-27
+ */
 #include "ui/tabline.h"
 
 #include "buffer/buffer.h"
@@ -43,7 +48,7 @@ static ByteSlice base_name(ByteSlice path) {
 static TabInfo tab_info(const Workspace* ws, BufferId id) {
     const BufferSlot* slot = ws_buffer_const(ws, id);
     WidthMode wm = ws->options.layout.width_mode;
-    ByteSlice path = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+    ByteSlice path = buffer_file_path(slot->buf);
     TabInfo info = {
         .id = id,
         .name = path.len == 0 ? slice_from_cstr("[No Name]") : base_name(path),
@@ -156,7 +161,10 @@ static ExecStatus record_tab_hits(
     uint32_t close_at = x + need - 1U - close_w;
     if (st == STATUS_OK && need >= close_w + 2U && close_at + close_w + 1U <= x + shown) {
         ViewRect close = {
-            .x = u16_from_u32(close_at), .y = 0, .w = u16_from_u32(close_w + 1U), .h = 1,
+            .x = u16_from_u32(close_at),
+            .y = 0,
+            .w = u16_from_u32(close_w + 1U),
+            .h = 1,
         };
         st = hit_map_push(hits, close, HIT_TAB_CLOSE, info->id.raw);
     }

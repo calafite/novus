@@ -141,7 +141,7 @@ static inline bool split_id_is_null(SplitId id) {
  * goes stale.
  */
 typedef struct {
-    Buffer buf;
+    Buffer* buf;
     HeapBuf real_path;
     SyntaxCache syntax;
     GrammarParse gparse;

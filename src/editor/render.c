@@ -747,7 +747,7 @@ static void status_append_u64(StatusLine* line, uint64_t value) {
 }
 
 static void status_append_path(StatusLine* line, const EditCtx* ed) {
-    ByteSlice path = slice_from_parts(ed->buf->file_path.data, ed->buf->file_path.len);
+    ByteSlice path = buffer_file_path(ed->buf);
     uint64_t budget = max_u64((uint64_t)ed->view->rect.w / 3U, STATUS_PATH_MIN);
     if (path.len <= budget) {
         status_append(line, path);
@@ -915,10 +915,10 @@ static ExecStatus breadcrumb_text(
 }
 
 static ByteSlice encoding_label(const Buffer* buf) {
-    if (buf->bom) {
-        return slice_from_cstr(buf->crlf ? "BOM CRLF" : "BOM");
+    if (buffer_has_bom(buf)) {
+        return slice_from_cstr(buffer_is_crlf(buf) ? "BOM CRLF" : "BOM");
     }
-    return buf->crlf ? slice_from_cstr("CRLF") : slice_empty();
+    return buffer_is_crlf(buf) ? slice_from_cstr("CRLF") : slice_empty();
 }
 
 static void status_append_tail(StatusLine* line, const EditCtx* ed, uint64_t cursor_byte) {
@@ -993,7 +993,7 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
         status_append_cstr(line, mode_label(ed->ws->mode));
         status_append_cstr(line, " ");
     }
-    if (ed->buf->file_path.len == 0) {
+    if (buffer_file_path(ed->buf).len == 0) {
         status_append_cstr(line, "[No Name]");
     } else {
         status_append_path(line, ed);
@@ -1049,7 +1049,7 @@ static ExecStatus draw_powerline(
     if (st != STATUS_OK) {
         return st;
     }
-    ByteSlice path = slice_from_parts(ed->buf->file_path.data, ed->buf->file_path.len);
+    ByteSlice path = buffer_file_path(ed->buf);
     if (!slot->git_fresh) {
         st = git_head_read(frame, path, &slot->git);
         if (st != STATUS_OK) {
@@ -1178,7 +1178,7 @@ static ExecStatus render_view(
         return STATUS_OK;
     }
     BufferSlot* slot = ws_buffer(ws, view->buffer);
-    EditCtx ed = { .ws = ws, .view_id = id, .view = view, .slot = slot, .buf = &slot->buf };
+    EditCtx ed = { .ws = ws, .view_id = id, .view = view, .slot = slot, .buf = slot->buf };
     uint64_t cursor_byte = 0;
     CursorCell primary_cell = { 0 };
     bool have_primary_cell = false;

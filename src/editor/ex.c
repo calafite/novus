@@ -400,7 +400,7 @@ static ExecStatus exec_write_all(Workspace* ws, Arena* scratch, bool bang) {
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
         const BufferSlot* slot = ws_buffer_const(ws, id);
-        if (ws_buffer_dirty(ws, id) && slot->buf.file_path.len > 0) {
+        if (ws_buffer_dirty(ws, id) && buffer_file_path(slot->buf).len > 0) {
             ExecStatus st = ws_save_buffer(ws, id, scratch, slice_empty(), bang);
             if (st != STATUS_OK) {
                 report_save_error(ws, st);
@@ -458,7 +458,7 @@ static ExecStatus resolve_buffer_target(
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
         const BufferSlot* slot = ws_buffer_const(ws, id);
-        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        ByteSlice fp = buffer_file_path(slot->buf);
         ByteSlice rp = slice_from_parts(slot->real_path.data, slot->real_path.len);
         if ((fp.len > 0 && slice_eq(fp, target)) || (rp.len > 0 && slice_eq(rp, target))
             || (have_real && rp.len > 0 && slice_eq(rp, resolved))) {
@@ -474,7 +474,7 @@ static ExecStatus resolve_buffer_target(
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
         const BufferSlot* slot = ws_buffer_const(ws, id);
-        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        ByteSlice fp = buffer_file_path(slot->buf);
         if (fp.len > 0 && slice_eq(path_basename(fp), target)) {
             base_match = id;
             base_count += 1U;
@@ -494,7 +494,7 @@ static ExecStatus resolve_buffer_target(
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
         const BufferSlot* slot = ws_buffer_const(ws, id);
-        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        ByteSlice fp = buffer_file_path(slot->buf);
         ByteSlice rp = slice_from_parts(slot->real_path.data, slot->real_path.len);
         ByteSlice hay = fp.len > 0 ? fp : rp;
         if (hay.len > 0 && slice_contains(hay, target)) {
@@ -618,7 +618,7 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
             ws_set_error(ws, "fileformat must be unix or dos");
             return STATUS_ERR_INVALID;
         }
-        buffer_set_crlf(&ws_focused_buffer(ws)->buf, dos);
+        buffer_set_crlf(ws_focused_buffer(ws)->buf, dos);
         return STATUS_OK;
     }
     if (slice_eq(opt, slice_from_cstr("bom")) || slice_eq(opt, slice_from_cstr("nobom"))) {
@@ -627,7 +627,7 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
             ws_set_error(ws, "invalid boolean value");
             return STATUS_ERR_INVALID;
         }
-        buffer_set_bom(&ws_focused_buffer(ws)->buf, on);
+        buffer_set_bom(ws_focused_buffer(ws)->buf, on);
         return STATUS_OK;
     }
     if (slice_eq(opt, slice_from_cstr("expandtab"))
@@ -736,7 +736,7 @@ static ExecStatus exec_set(Workspace* ws, const ByteSlice* args, uint32_t argc) 
         ws->options.undo_limit = limit;
         for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
              id = ws_buffer_next_id(ws, id)) {
-            ExecStatus st = buffer_set_undo_limit(&ws_buffer(ws, id)->buf, limit);
+            ExecStatus st = buffer_set_undo_limit(ws_buffer(ws, id)->buf, limit);
             if (st != STATUS_OK) {
                 ws_set_error(ws, "failed to update undolimit");
                 return st;
@@ -898,14 +898,14 @@ static ExecStatus exec_theme(Workspace* ws, const ByteSlice* args, uint32_t argc
 }
 
 static void report_opened(Workspace* ws, BufferId id) {
-    if (ws_buffer_const(ws, id)->buf.has_disk_stat) {
+    if (buffer_has_disk_stat(ws_buffer_const(ws, id)->buf)) {
         feedback_file(ws, id, "opened");
         return;
     }
     MsgBuf msg = { 0 };
-    const Buffer* buf = &ws_buffer_const(ws, id)->buf;
+    const Buffer* buf = ws_buffer_const(ws, id)->buf;
     msgbuf_append(&msg, slice_from_cstr("\""));
-    msgbuf_append(&msg, slice_from_parts(buf->file_path.data, buf->file_path.len));
+    msgbuf_append(&msg, buffer_file_path(buf));
     msgbuf_append(&msg, slice_from_cstr("\" [New]"));
     msgbuf_publish(ws, &msg);
 }
@@ -940,13 +940,13 @@ static ExecStatus exec_messages(Workspace* ws) {
     }
     if (st == STATUS_OK) {
         BufferSlot* slot = ws_buffer(ws, id);
-        uint64_t old_len = buffer_total_bytes(&slot->buf);
+        uint64_t old_len = buffer_total_bytes(slot->buf);
         st = buffer_apply_edit(
-            &slot->buf, 0, old_len, slice_from_parts(text.data, text.len), slice_empty(),
+            slot->buf, 0, old_len, slice_from_parts(text.data, text.len), slice_empty(),
             slice_empty(), nullptr
         );
         if (st == STATUS_OK) {
-            slot->buf.saved_undo_id = undo_tree_current(slot->buf.undo);
+            buffer_mark_saved(slot->buf);
         }
     }
     heap_buf_destroy(&text);
@@ -2036,7 +2036,7 @@ static ExecStatus complete_buffers(
     for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(ws, id)) {
         const BufferSlot* slot = ws_buffer_const(ws, id);
-        ByteSlice fp = slice_from_parts(slot->buf.file_path.data, slot->buf.file_path.len);
+        ByteSlice fp = buffer_file_path(slot->buf);
         if (fp.len > 0) {
             if (slice_starts_with(fp, prefix) || slice_starts_with(path_basename(fp), prefix)) {
                 ExecStatus st = cand_push_copy(list, frame, fp);

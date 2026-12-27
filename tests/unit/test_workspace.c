@@ -130,7 +130,7 @@ static void check_workspace(const Workspace* ws) {
         TEST_ASSERT(va->goals.cols.len == sel_set_count(&va->sel) * (uint64_t)sizeof(uint32_t));
         TEST_ASSERT(
             sel_end(sel_set_items(&va->sel)[sel_set_count(&va->sel) - 1U])
-            <= buffer_total_bytes(&ws_buffer_const(ws, va->buffer)->buf)
+            <= buffer_total_bytes(ws_buffer_const(ws, va->buffer)->buf)
         );
         for (ViewId b = ws_view_next_id(ws, a); !view_id_is_null(b); b = ws_view_next_id(ws, b)) {
             const View* vb = ws_view_const(ws, b);
@@ -231,7 +231,7 @@ static void test_open_file_reuses_buffer_for_same_real_path(void) {
     BufferId b = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "b.txt"), &b) == STATUS_OK);
     TEST_ASSERT(!buffer_id_eq(a, b) && ws_buffer_count(ws) == 2);
-    expect_text_at(__LINE__, &ws_buffer(ws, b)->buf, "beta\n");
+    expect_text_at(__LINE__, ws_buffer(ws, b)->buf, "beta\n");
 
     BufferId missing = BUFFER_NULL;
     BufferId missing_again = BUFFER_NULL;
@@ -239,7 +239,7 @@ static void test_open_file_reuses_buffer_for_same_real_path(void) {
     ByteSlice new_path = tmp_path(&tmp, "new.txt");
     TEST_ASSERT(ws_open_file(ws, tmp.scratch, new_path, &missing_again) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(missing, missing_again) && ws_buffer_count(ws) == 3);
-    TEST_ASSERT(buffer_total_bytes(&ws_buffer(ws, missing)->buf) == 0);
+    TEST_ASSERT(buffer_total_bytes(ws_buffer(ws, missing)->buf) == 0);
     TEST_ASSERT(ws_open_file(ws, tmp.scratch, slice_empty(), &again) == STATUS_ERR_INVALID);
     TEST_ASSERT(ws_open_file(ws, tmp.scratch, slice_from_cstr("/"), &again) == STATUS_ERR_INVALID);
     TEST_ASSERT(ws_buffer_count(ws) == 3);
@@ -282,9 +282,9 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     TEST_ASSERT(ws_buffer_count(&ws) == 3 && ws_view_count(&ws) == 1);
     BufferId shown = ws_focused_view(&ws)->buffer;
     TEST_ASSERT(buffer_id_eq(shown, ws_buffer_next_id(&ws, BUFFER_NULL)));
-    expect_text_at(__LINE__, &ws_buffer(&ws, shown)->buf, "alpha\n");
+    expect_text_at(__LINE__, ws_buffer(&ws, shown)->buf, "alpha\n");
     BufferId second = ws_buffer_cycle(&ws, shown, true);
-    expect_text_at(__LINE__, &ws_buffer(&ws, second)->buf, "beta\n");
+    expect_text_at(__LINE__, ws_buffer(&ws, second)->buf, "beta\n");
     TEST_ASSERT(ws_set_view_buffer(&ws, ws.focus, second) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(ws_focused_view(&ws)->buffer, second));
     check_workspace(&ws);
@@ -334,7 +334,7 @@ static void test_close_buffer_rules(void) {
     BufferId fresh = ws_focused_view(ws)->buffer;
     TEST_ASSERT(!buffer_id_eq(fresh, b));
     TEST_ASSERT(buffer_id_eq(ws_view(ws, v2)->buffer, fresh));
-    TEST_ASSERT(buffer_total_bytes(&ws_buffer(ws, fresh)->buf) == 0);
+    TEST_ASSERT(buffer_total_bytes(ws_buffer(ws, fresh)->buf) == 0);
     TEST_ASSERT(!ws_buffer_dirty(ws, fresh));
     check_workspace(ws);
     fx_destroy(&fx);
@@ -811,7 +811,7 @@ static void test_views_on_different_buffers_do_not_remap(void) {
     TEST_ASSERT(ws_split(ws, a, SPLIT_VERTICAL, other, &b) == STATUS_OK);
     ws_focus_view(ws, a);
     keys(&fx, "iXYZ<Esc>");
-    TEST_ASSERT(buffer_total_bytes(&ws_buffer(ws, other)->buf) == 0);
+    TEST_ASSERT(buffer_total_bytes(ws_buffer(ws, other)->buf) == 0);
     TEST_ASSERT(sel_set_items(&ws_view(ws, b)->sel)[0].head == 0);
     TEST_ASSERT(ws_buffer_dirty(ws, ws_view(ws, a)->buffer));
     TEST_ASSERT(!ws_buffer_dirty(ws, other));
@@ -828,7 +828,7 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
     BufferId id = ws_focused_view(&ws)->buffer;
     TEST_ASSERT(
         buffer_apply_edit(
-            &ws_buffer(&ws, id)->buf, 0, 0, slice_from_cstr("A"), slice_empty(), slice_empty(),
+            ws_buffer(&ws, id)->buf, 0, 0, slice_from_cstr("A"), slice_empty(), slice_empty(),
             nullptr
         )
         == STATUS_OK
@@ -841,7 +841,7 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
     tmp_write(&tmp, "doc.txt", "external change\n");
     TEST_ASSERT(
         buffer_apply_edit(
-            &ws_buffer(&ws, id)->buf, 0, 0, slice_from_cstr("B"), slice_empty(), slice_empty(),
+            ws_buffer(&ws, id)->buf, 0, 0, slice_from_cstr("B"), slice_empty(), slice_empty(),
             nullptr
         )
         == STATUS_OK
@@ -872,7 +872,7 @@ static void test_quit_check_counts_every_buffer(void) {
     TEST_ASSERT(ws_dirty_count(ws) == 0);
     TEST_ASSERT(
         buffer_apply_edit(
-            &ws_buffer(ws, other)->buf, 0, 0, slice_from_cstr("z"), slice_empty(), slice_empty(),
+            ws_buffer(ws, other)->buf, 0, 0, slice_from_cstr("z"), slice_empty(), slice_empty(),
             nullptr
         )
         == STATUS_OK

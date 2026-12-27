@@ -316,9 +316,9 @@ static ExecStatus add_words(Workspace* ws, const EditCtx* ed, const CompCursor* 
         set_add(&pass.set, comp, i);
     }
     BufferSlot* focus = ed->slot;
-    st = st == STATUS_OK ? words_ensure(&focus->words, &focus->buf) : st;
+    st = st == STATUS_OK ? words_ensure(&focus->words, focus->buf) : st;
     if (st == STATUS_OK) {
-        st = words_nearest_first(comp, &focus->buf, &focus->words, &pass);
+        st = words_nearest_first(comp, focus->buf, &focus->words, &pass);
     } else if (st == STATUS_ERR_OVERFLOW) {
         st = STATUS_OK;
     }
@@ -329,9 +329,9 @@ static ExecStatus add_words(Workspace* ws, const EditCtx* ed, const CompCursor* 
         if (slot == focus) {
             continue;
         }
-        ExecStatus idx_st = words_ensure(&slot->words, &slot->buf);
+        ExecStatus idx_st = words_ensure(&slot->words, slot->buf);
         if (idx_st == STATUS_OK) {
-            st = words_in_order(comp, &slot->buf, &slot->words, &pass);
+            st = words_in_order(comp, slot->buf, &slot->words, &pass);
         } else if (idx_st != STATUS_ERR_OVERFLOW) {
             st = idx_st;
         }
@@ -348,10 +348,9 @@ static ExecStatus add_paths(Workspace* ws, const EditCtx* ed, const CompCursor* 
     if (st != STATUS_OK) {
         return st;
     }
-    const HeapBuf* path = &ed->buf->file_path;
+    ByteSlice path = buffer_file_path(ed->buf);
     return comp_paths_gather(
-        &ws->comp, slice_from_parts(bytes, take), slice_from_parts(path->data, path->len),
-        cur->path_back, &ws->comp.seq
+        &ws->comp, slice_from_parts(bytes, take), path, cur->path_back, &ws->comp.seq
     );
 }
 

@@ -92,13 +92,15 @@ static void round_trip(
         snprintf(hard, sizeof(hard), "%s/hard.txt", t.dir);
         TEST_ASSERT(link(store, hard) == 0);
     }
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_open_file(&buf, scratch, path, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
-    TEST_ASSERT(buf.bom == bom);
-    TEST_ASSERT(buf.crlf == crlf);
-    text_is(&buf, lf_text);
-    TEST_ASSERT(!buffer_is_dirty(&buf));
-    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(allocator_heap(), scratch, path, DEFAULT_MMAP_THRESHOLD, &buf) == STATUS_OK
+    );
+    TEST_ASSERT(buffer_has_bom(buf) == bom);
+    TEST_ASSERT(buffer_is_crlf(buf) == crlf);
+    text_is(buf, lf_text);
+    TEST_ASSERT(!buffer_is_dirty(buf));
+    TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), false) == STATUS_OK);
     uint8_t out[512];
     uint64_t n = get_file(&t, "f.txt", out, sizeof(out));
     if (after_edit_bytes == nullptr) {
@@ -106,7 +108,7 @@ static void round_trip(
     } else {
         TEST_ASSERT(n == after_len && memcmp(out, after_edit_bytes, after_len) == 0);
     }
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
     arena_destroy(scratch);
     tmp_remove(&t);
 }
@@ -145,25 +147,27 @@ static void test_edits_keep_the_ending_and_offsets_stay_lf(void) {
     TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
     char store[160];
     ByteSlice path = path_of(&t, "f.txt", store, sizeof(store));
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_open_file(&buf, scratch, path, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
-    TEST_ASSERT(buffer_line_count(&buf) == 3U);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(allocator_heap(), scratch, path, DEFAULT_MMAP_THRESHOLD, &buf) == STATUS_OK
+    );
+    TEST_ASSERT(buffer_line_count(buf) == 3U);
     uint64_t start = 0;
     uint64_t end = 0;
-    TEST_ASSERT(buffer_line_range(&buf, 1, &start, &end) == STATUS_OK);
+    TEST_ASSERT(buffer_line_range(buf, 1, &start, &end) == STATUS_OK);
     TEST_ASSERT(start == 4U && end == 7U);
     TEST_ASSERT(
         buffer_apply_edit(
-            &buf, 4, 0, slice_from_cstr("new\n"), slice_empty(), slice_empty(), nullptr
+            buf, 4, 0, slice_from_cstr("new\n"), slice_empty(), slice_empty(), nullptr
         )
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_is_dirty(&buf));
-    TEST_ASSERT(buffer_save(&buf, scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(buffer_is_dirty(buf));
+    TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), false) == STATUS_OK);
     uint8_t out[64];
     uint64_t n = get_file(&t, "f.txt", out, sizeof(out));
     TEST_ASSERT(n == 15U && memcmp(out, "one\r\nnew\r\ntwo\r\n", 15) == 0);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
     arena_destroy(scratch);
     tmp_remove(&t);
 }
@@ -179,15 +183,15 @@ static void test_set_fileformat_and_bom_convert_on_save(void) {
     BufferId id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, path, &id) == STATUS_OK);
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
-    const Buffer* buf = &ws_buffer_const(&fx.ws, id)->buf;
-    TEST_ASSERT(!buf->crlf && !buf->bom);
+    const Buffer* buf = ws_buffer_const(&fx.ws, id)->buf;
+    TEST_ASSERT(!buffer_is_crlf(buf) && !buffer_has_bom(buf));
     keys(&fx, ":set fileformat dos<CR>");
-    TEST_ASSERT(buf->crlf);
+    TEST_ASSERT(buffer_is_crlf(buf));
     TEST_ASSERT(ws_buffer_dirty(&fx.ws, id));
     keys(&fx, ":set bom<CR>");
-    TEST_ASSERT(buf->bom);
+    TEST_ASSERT(buffer_has_bom(buf));
     keys(&fx, ":set fileformat bogus<CR>");
-    TEST_ASSERT(buf->crlf);
+    TEST_ASSERT(buffer_is_crlf(buf));
     fx_render(&fx);
     bool shown = false;
     for (uint16_t r = 0; r < fx.grid.rows && !shown; r += 1U) {
@@ -235,11 +239,13 @@ static void test_save_as_keeps_the_encoding(void) {
     TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
     char store[160];
     ByteSlice path = path_of(&t, "f.txt", store, sizeof(store));
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_open_file(&buf, scratch, path, DEFAULT_MMAP_THRESHOLD) == STATUS_OK);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(allocator_heap(), scratch, path, DEFAULT_MMAP_THRESHOLD, &buf) == STATUS_OK
+    );
     char other_store[160];
     ByteSlice other = path_of(&t, "g.txt", other_store, sizeof(other_store));
-    TEST_ASSERT(buffer_save(&buf, scratch, other, false) == STATUS_OK);
+    TEST_ASSERT(buffer_save(buf, scratch, other, false) == STATUS_OK);
     uint8_t out[64];
     uint64_t n = get_file(&t, "g.txt", out, sizeof(out));
     TEST_ASSERT(
@@ -251,7 +257,7 @@ static void test_save_as_keeps_the_encoding(void) {
                6
            ) == 0
     );
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
     arena_destroy(scratch);
     tmp_remove(&t);
 }

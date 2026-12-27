@@ -153,7 +153,7 @@ static TSPoint point_of(const GrammarParse* p, uint64_t pos) {
 static ExecStatus build_mirror(GrammarParse* p, const Buffer* buf) {
     p->lines.len = 0;
     PieceCursor cur = { 0 };
-    piece_cursor_seek(&cur, &buf->pieces, buf->active_root, 0);
+    piece_cursor_seek(&cur, buffer_pieces(buf), buffer_active_root(buf), 0);
     ByteSlice chunk = slice_empty();
     uint64_t base = 0;
     while (piece_cursor_next_chunk(&cur, &chunk)) {
@@ -179,7 +179,7 @@ static ExecStatus scan_inserted(GrammarParse* p, const Buffer* buf, NodeId root,
     rec->nl_count = 0;
     rec->tail = rec->new_len;
     PieceCursor cur = { 0 };
-    piece_cursor_seek(&cur, &buf->pieces, root, rec->new_pos);
+    piece_cursor_seek(&cur, buffer_pieces(buf), root, rec->new_pos);
     ByteSlice chunk = slice_empty();
     uint64_t done = 0;
     while (done < rec->new_len && piece_cursor_next_chunk(&cur, &chunk)) {
@@ -370,7 +370,7 @@ static StepView view_of(const ChangeSet* cs, bool inverse) {
         return STATUS_OK;
     }
     StepView v = view_of(changes, false);
-    ExecStatus st = apply_step(p, buf, buf->active_root, &v);
+    ExecStatus st = apply_step(p, buf, buffer_active_root(buf), &v);
     if (st != STATUS_OK) {
         drop_tree(p);
         return st;
@@ -393,7 +393,7 @@ static StepView view_of(const ChangeSet* cs, bool inverse) {
     }
     begin_edit(p);
     for (uint64_t i = 0; i < count && p->tree != nullptr; i += 1U) {
-        const UndoNode* node = undo_tree_get_const(buf->undo, steps[i].node_id);
+        const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), steps[i].node_id);
         NodeId root = undo_node_tree_root(node);
         if (steps[i].is_inverse) {
             UndoId parent = undo_node_parent(node);
@@ -401,7 +401,7 @@ static StepView view_of(const ChangeSet* cs, bool inverse) {
                 drop_tree(p);
                 return STATUS_OK;
             }
-            root = undo_node_tree_root(undo_tree_get_const(buf->undo, parent));
+            root = undo_node_tree_root(undo_tree_get_const(buffer_undo_tree(buf), parent));
         }
         StepView v = view_of(undo_node_changes(node), steps[i].is_inverse);
         ExecStatus st = apply_step(p, buf, root, &v);
@@ -433,7 +433,7 @@ static const char* read_input(
             p->input_chunk.len > 0 && (uint64_t)byte == p->input_chunk_start + p->input_chunk.len;
         if (!sequential) {
             const Buffer* buf = p->input_buf;
-            piece_cursor_seek(&p->input_cur, &buf->pieces, buf->active_root, byte);
+            piece_cursor_seek(&p->input_cur, buffer_pieces(buf), buffer_active_root(buf), byte);
         }
         if (!piece_cursor_next_chunk(&p->input_cur, &p->input_chunk)) {
             p->input_chunk = slice_empty();

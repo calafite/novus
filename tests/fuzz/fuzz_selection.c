@@ -236,7 +236,7 @@ static void expected_text(
 }
 
 static void verify_text(const Buffer* buf, const HeapBuf* ref) {
-    piece_tree_verify_invariants(&buf->pieces, buf->active_root);
+    piece_tree_verify_invariants(buffer_pieces(buf), buffer_active_root(buf));
     TEST_ASSERT(buffer_total_bytes(buf) == ref->len);
     HeapBuf got = { 0 };
     heap_buf_init(&got);
@@ -373,12 +373,14 @@ static void verify_navigation(
     HeapBuf* ref_text,
     RefSet* live
 ) {
-    const Snapshot* snap = snapshot_find(snaps, undo_tree_current(buf->undo));
+    const Snapshot* snap = snapshot_find(snaps, undo_tree_current(buffer_undo_tree(buf)));
     if (snap != nullptr) {
         ref_text->len = 0;
         TEST_ASSERT(heap_buf_append(ref_text, snap->text.data, snap->text.len) == STATUS_OK);
     } else {
-        TEST_ASSERT(undo_id_eq(undo_tree_current(buf->undo), undo_tree_root(buf->undo)));
+        TEST_ASSERT(undo_id_eq(
+            undo_tree_current(buffer_undo_tree(buf)), undo_tree_root(buffer_undo_tree(buf))
+        ));
         ref_text->len = 0;
     }
     verify_text(buf, ref_text);
@@ -389,7 +391,7 @@ static void verify_navigation(
     const UndoStep* last = &((const UndoStep*)steps->data)[count - 1];
     const Snapshot* node_snap = snapshot_find(snaps, last->node_id);
     TEST_ASSERT(node_snap != nullptr);
-    const UndoNode* node = undo_tree_get_const(buf->undo, last->node_id);
+    const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), last->node_id);
     ByteSlice blob =
         last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
     SelectionSet restored = { 0 };
@@ -442,7 +444,7 @@ static void run_edit(
     expected_edit(&pre, spec, texts, text_count, &expected);
     expected_text(ref_text, &pre, spec, texts, text_count);
 
-    UndoId before_id = undo_tree_current(buf->undo);
+    UndoId before_id = undo_tree_current(buffer_undo_tree(buf));
     UndoId id = UNDO_NULL;
     ChangeSet* sweep_changes = nullptr;
     TEST_ASSERT(change_set_create(allocator_heap(), &sweep_changes) == STATUS_OK);
@@ -475,7 +477,8 @@ static void run_edit(
 
     bool changed = !undo_id_eq(id, before_id);
     if (changed) {
-        const ChangeSet* node_changes = undo_node_changes(undo_tree_get_const(buf->undo, id));
+        const ChangeSet* node_changes =
+            undo_node_changes(undo_tree_get_const(buffer_undo_tree(buf), id));
         if (manual) {
             TEST_ASSERT(change_set_count(node_changes) == change_set_count(sweep_changes));
             for (uint64_t i = 0; i < change_set_count(node_changes); i += 1) {
@@ -499,8 +502,8 @@ static void run_edit(
 
 static void run_seed(uint64_t seed) {
     uint64_t rng = seed;
-    Buffer buf = { 0 };
-    TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1ULL << 16, &arena) == STATUS_OK);
     HeapBuf ref_text = { 0 };
@@ -515,23 +518,25 @@ static void run_seed(uint64_t seed) {
     for (uint32_t op = 0; op < FUZZ_OPS_PER_SEED; op += 1) {
         uint64_t action = rng_range(&rng, 100);
         if (action < 62 || ref_text.len == 0) {
-            run_edit(&rng, &buf, &snaps, &ref_text, &live, arena);
+            run_edit(&rng, buf, &snaps, &ref_text, &live, arena);
         } else if (action < 76) {
-            ExecStatus st = buffer_undo(&buf, &steps);
+            ExecStatus st = buffer_undo(buf, &steps);
             if (st == STATUS_OK) {
-                verify_navigation(&buf, &snaps, &steps, &ref_text, &live);
+                verify_navigation(buf, &snaps, &steps, &ref_text, &live);
             } else {
                 TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
             }
         } else if (action < 88) {
-            uint32_t children = undo_tree_child_count(buf.undo, undo_tree_current(buf.undo));
+            uint32_t children = undo_tree_child_count(
+                buffer_undo_tree(buf), undo_tree_current(buffer_undo_tree(buf))
+            );
             if (children > 1U) {
                 uint32_t branch = u32_from_u64(rng_range(&rng, children));
-                TEST_ASSERT(undo_tree_select_branch(buf.undo, branch) == STATUS_OK);
+                TEST_ASSERT(buffer_select_undo_branch(buf, branch) == STATUS_OK);
             }
-            ExecStatus st = buffer_redo(&buf, &steps);
+            ExecStatus st = buffer_redo(buf, &steps);
             if (st == STATUS_OK) {
-                verify_navigation(&buf, &snaps, &steps, &ref_text, &live);
+                verify_navigation(buf, &snaps, &steps, &ref_text, &live);
             } else {
                 TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
             }
@@ -540,8 +545,8 @@ static void run_seed(uint64_t seed) {
             if (count > 0) {
                 const Snapshot* all = (const Snapshot*)snaps.data;
                 UndoId target = all[rng_range(&rng, count)].id;
-                TEST_ASSERT(buffer_checkout_undo(&buf, target, &steps) == STATUS_OK);
-                verify_navigation(&buf, &snaps, &steps, &ref_text, &live);
+                TEST_ASSERT(buffer_checkout_undo(buf, target, &steps) == STATUS_OK);
+                verify_navigation(buf, &snaps, &steps, &ref_text, &live);
             }
         }
     }
@@ -555,7 +560,7 @@ static void run_seed(uint64_t seed) {
     heap_buf_destroy(&snaps);
     heap_buf_destroy(&ref_text);
     arena_destroy(arena);
-    buffer_destroy(&buf);
+    buffer_destroy(buf);
 }
 
 static void test_fuzz_selection_edits_and_undo(void) {

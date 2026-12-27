@@ -144,7 +144,7 @@ static ExecStatus nav_text_load(NavText* nt, ByteSlice path) {
         if (slot->lsp.state == LSP_DOC_OPEN && slot->lsp.server == nt->srv_idx + 1U) {
             nt->mirror = &slot->lsp.mirror;
         } else {
-            st = lsp_mirror_load_buffer(&nt->temp, &slot->buf);
+            st = lsp_mirror_load_buffer(&nt->temp, slot->buf);
             nt->mirror = st == STATUS_OK ? &nt->temp : nullptr;
         }
     } else {
