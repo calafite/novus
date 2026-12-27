@@ -78,7 +78,7 @@ static ExecStatus resolve_primary_cursor(
     CursorCell* out_cell,
     bool* out_has_cell
 ) {
-    Selection primary = sel_set_primary(&ed->view->sel);
+    Selection primary = sel_set_primary(ed->view->sel);
     if (ed->ws->mode == MODE_INSERT && is_focused(ed)) {
         *out_byte = min_u64(primary.head, buffer_total_bytes(ed->buf));
         *out_has_cell = false;
@@ -159,9 +159,9 @@ static ExecStatus build_spans(
     if (st != STATUS_OK) {
         return st;
     }
-    const Selection* items = sel_set_items(&ed->view->sel);
-    uint64_t total = sel_set_count(&ed->view->sel);
-    uint64_t first = first_overlapping(&ed->view->sel, top);
+    const Selection* items = sel_set_items(ed->view->sel);
+    uint64_t total = sel_set_count(ed->view->sel);
+    uint64_t first = first_overlapping(ed->view->sel, top);
     uint64_t last = first;
     while (last < total && sel_start(items[last]) <= bound) {
         last += 1U;
@@ -176,7 +176,7 @@ static ExecStatus build_spans(
     *list = (SpanList){ .spans = raw };
     const Theme* theme = &ed->ws->theme;
     for (uint64_t i = first; i < last; i += 1U) {
-        bool primary = is_focused(ed) && i == ed->view->sel.primary;
+        bool primary = is_focused(ed) && i == sel_set_primary_index(ed->view->sel);
         Selection sel = items[i];
         CellColor sel_fg = primary ? theme->selection_fg : theme->secondary_selection_fg;
         CellColor sel_bg = primary ? theme->selection_bg : theme->secondary_selection_bg;
@@ -187,7 +187,7 @@ static ExecStatus build_spans(
             continue;
         }
         CursorCell cell = { 0 };
-        if (i == ed->view->sel.primary && primary_cell != nullptr) {
+        if (i == sel_set_primary_index(ed->view->sel) && primary_cell != nullptr) {
             cell = *primary_cell;
         } else {
             st = sel_cursor_cell(ed->buf, frame, sel, &cell);
@@ -1006,7 +1006,7 @@ static ExecStatus build_status(const EditCtx* ed, uint64_t cursor_byte, StatusLi
     status_append_cstr(line, ":");
     status_append_u64(line, col + 1U);
     status_append_cstr(line, " | ");
-    uint64_t sel_count = sel_set_count(&ed->view->sel);
+    uint64_t sel_count = sel_set_count(ed->view->sel);
     status_append_u64(line, sel_count);
     status_append_cstr(line, sel_count == 1 ? " sel" : " sels");
     status_append_diag_counts(line, &ed->slot->lsp.diags);
@@ -1088,7 +1088,7 @@ static ExecStatus draw_powerline(
         .encoding = encoding_label(ed->buf),
         .language_icon = has_language ? icon_for_language(language) : ICON_FILE_GENERIC,
         .file_icon = path.len == 0 ? ICON_FILE_GENERIC : icon_for_path(path),
-        .selections = sel_set_count(&ed->view->sel),
+        .selections = sel_set_count(ed->view->sel),
         .percent = u32_from_u64(lines == 0 ? 0U : (line_idx + 1U) * 100U / lines),
         .line = line_idx + 1U,
         .col = col + 1U,

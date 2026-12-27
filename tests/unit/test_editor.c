@@ -241,7 +241,7 @@ static void test_selection_commands(void) {
     fx_init(&fx, "ab\ncd\nef\ngh");
     keys(&fx, "C");
     FX_SELS(&fx, fwd(0, 1), fwd(3, 4));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     keys(&fx, "2C");
     FX_SELS(&fx, fwd(0, 1), fwd(3, 4), fwd(6, 7), fwd(9, 10));
     fx_destroy(&fx);
@@ -380,7 +380,7 @@ static void test_multi_selection_paste_distribution(void) {
     keys(&fx, "p");
     FX_TEXT(&fx, "aa\nbb\ncc");
     FX_SELS(&fx, fwd(1, 2), fwd(4, 5), fwd(7, 8));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 2);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 2);
     fx_destroy(&fx);
 
     fx_init(&fx, "a\nb\nc");
@@ -643,11 +643,11 @@ static void test_undo_redo_restore_selection_sets(void) {
     keys(&fx, "u");
     FX_TEXT(&fx, "abcdef ghijkl");
     FX_SELS(&fx, fwd(0, 2), bwd(3, 5), fwd(7, 9));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     keys(&fx, "U");
     FX_TEXT(&fx, "cf ijkl");
     FX_SELS(&fx, fwd(0, 1), fwd(1, 2), fwd(3, 4));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     keys(&fx, "uuu");
     TEST_ASSERT(fx_message_is(&fx, "already at oldest change"));
     keys(&fx, "UUU");

@@ -286,7 +286,7 @@
     TextEditList edits = { 0 };
     heap_buf_init(&lines);
     tedit_init(&edits);
-    ExecStatus status = collect_lines(slot->buf, &view->sel, &lines);
+    ExecStatus status = collect_lines(slot->buf, view->sel, &lines);
     const uint64_t count = lines.len / sizeof(uint64_t);
     const uint64_t* indexes = (const uint64_t*)lines.data;
     bool all_commented = count > 0U;

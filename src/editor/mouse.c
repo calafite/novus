@@ -261,7 +261,7 @@ void mouse_state_destroy(MouseState* mouse) {
 ) {
     assert(context != nullptr);
 
-    SelectionSet* set = &context->view->sel;
+    SelectionSet* set = context->view->sel;
     ExecStatus status = STATUS_OK;
     if (add_cursor) {
         status = sel_set_push(set, selection);
@@ -547,7 +547,7 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(frame != nullptr);
     assert(out_offset != nullptr);
 
-    const Selection primary = sel_set_primary(&context->view->sel);
+    const Selection primary = sel_set_primary(context->view->sel);
     if (context->ws->mode == MODE_INSERT && view_id_eq(context->view_id, context->ws->focus)) {
         *out_offset = min_u64(primary.head, buffer_total_bytes(context->buf));
         return STATUS_OK;
@@ -792,7 +792,7 @@ void mouse_state_destroy(MouseState* mouse) {
     if (workspace->mode == MODE_INSERT) {
         const uint64_t anchor = workspace->mouse.anchor;
         return sel_set_assign_single(
-            &context.view->sel, sel_from_range(anchor, byte, byte >= anchor)
+            context.view->sel, sel_from_range(anchor, byte, byte >= anchor)
         );
     }
 
@@ -803,7 +803,7 @@ void mouse_state_destroy(MouseState* mouse) {
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    status = sel_set_assign_single(&context.view->sel, selection);
+    status = sel_set_assign_single(context.view->sel, selection);
     return status == STATUS_OK ? ed_reset_goals(&context) : status;
 }
 

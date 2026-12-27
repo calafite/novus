@@ -232,11 +232,11 @@ static void check_editor(const Fx* fx) {
     const Workspace* ws = &fx->ws;
     const View* view = fx_view_c(fx);
     uint64_t total = buffer_total_bytes(fx_buf_c(fx));
-    TEST_ASSERT(sel_set_count(&view->sel) >= 1);
-    TEST_ASSERT(sel_set_is_normalized(&view->sel));
-    TEST_ASSERT(view->sel.primary < sel_set_count(&view->sel));
-    for (uint64_t i = 0; i < sel_set_count(&view->sel); i += 1) {
-        Selection s = sel_set_items(&view->sel)[i];
+    TEST_ASSERT(sel_set_count(view->sel) >= 1);
+    TEST_ASSERT(sel_set_is_normalized(view->sel));
+    TEST_ASSERT(sel_set_primary_index(view->sel) < sel_set_count(view->sel));
+    for (uint64_t i = 0; i < sel_set_count(view->sel); i += 1) {
+        Selection s = sel_set_items(view->sel)[i];
         TEST_ASSERT(s.anchor <= total && s.head <= total);
     }
     TEST_ASSERT(view->goals.cols.len % (uint64_t)sizeof(uint32_t) == 0);
@@ -252,8 +252,8 @@ static void check_editor(const Fx* fx) {
             TEST_ASSERT(ws->job.search.origin <= buffer_total_bytes(fx_buf_c(fx)));
         } else {
             const StructJob* sj = &ws->job.structural;
-            TEST_ASSERT(sj->cur <= sel_set_count(&sj->src));
-            TEST_ASSERT(sel_set_is_normalized(&sj->src));
+            TEST_ASSERT(sj->cur <= sel_set_count(sj->src));
+            TEST_ASSERT(sel_set_is_normalized(sj->src));
         }
         TEST_ASSERT(job_progress_percent(ws) <= 99U);
     }
@@ -261,14 +261,14 @@ static void check_editor(const Fx* fx) {
 
 typedef struct {
     HeapBuf text;
-    SelectionSet sel;
+    SelectionSet* sel;
     uint32_t groups;
     bool armed;
 } Snapshot;
 
 static void snapshot_take(Snapshot* snap, const Fx* fx) {
     heap_buf_init(&snap->text);
-    sel_set_init(&snap->sel);
+    snap->sel = nullptr;
     snap->armed = false;
     const Workspace* ws = &fx->ws;
     if (ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND || ws->pending != PENDING_NONE
@@ -277,35 +277,35 @@ static void snapshot_take(Snapshot* snap, const Fx* fx) {
         return;
     }
     read_all(fx_buf_c(fx), &snap->text);
-    TEST_ASSERT(sel_set_clone(&fx_view_c(fx)->sel, &snap->sel) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(allocator_heap(), fx_view_c(fx)->sel, &snap->sel) == STATUS_OK);
     snap->groups = undo_tree_group_count(buffer_undo_tree(fx_buf_c(fx)));
     snap->armed = true;
 }
 
 static void snapshot_release(Snapshot* snap) {
     heap_buf_destroy(&snap->text);
-    sel_set_destroy(&snap->sel);
+    sel_set_destroy(snap->sel);
+    snap->sel = nullptr;
 }
 
 static void roundtrip_check(Fx* fx, const Snapshot* before) {
     HeapBuf after_text = { 0 };
-    SelectionSet after_sel = { 0 };
+    SelectionSet* after_sel = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), fx_view(fx)->sel, &after_sel) == STATUS_OK);
     heap_buf_init(&after_text);
-    sel_set_init(&after_sel);
     read_all(fx_buf(fx), &after_text);
-    TEST_ASSERT(sel_set_clone(&fx_view(fx)->sel, &after_sel) == STATUS_OK);
 
     keys(fx, "u");
     TEST_ASSERT(text_equals(fx_buf(fx), &before->text));
-    TEST_ASSERT(sel_set_equal(&fx_view(fx)->sel, &before->sel));
+    TEST_ASSERT(sel_set_equal(fx_view(fx)->sel, before->sel));
     check_editor(fx);
     keys(fx, "U");
     TEST_ASSERT(text_equals(fx_buf(fx), &after_text));
-    TEST_ASSERT(sel_set_equal(&fx_view(fx)->sel, &after_sel));
+    TEST_ASSERT(sel_set_equal(fx_view(fx)->sel, after_sel));
     check_editor(fx);
 
     heap_buf_destroy(&after_text);
-    sel_set_destroy(&after_sel);
+    sel_set_destroy(after_sel);
 }
 
 static void drain_filter(Fx* fx) {

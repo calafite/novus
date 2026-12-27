@@ -225,10 +225,10 @@ static void check_workspace(const Workspace* ws) {
          id = ws_view_next_id(ws, id)) {
         const View* v = ws_view_const(ws, id);
         uint64_t total = buffer_total_bytes(ws_buffer_const(ws, v->buffer)->buf);
-        const SelectionSet* set = &v->sel;
+        const SelectionSet* set = v->sel;
         TEST_ASSERT(sel_set_count(set) >= 1);
         TEST_ASSERT(sel_set_is_normalized(set));
-        TEST_ASSERT(set->primary < sel_set_count(set));
+        TEST_ASSERT(sel_set_primary_index(set) < sel_set_count(set));
         for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
             Selection s = sel_set_items(set)[i];
             TEST_ASSERT(s.anchor <= total && s.head <= total);

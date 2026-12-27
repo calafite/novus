@@ -126,10 +126,10 @@ static void check_workspace(const Workspace* ws) {
         const View* va = ws_view_const(ws, a);
         TEST_ASSERT((uint32_t)va->rect.x + va->rect.w <= ws->cols);
         TEST_ASSERT((uint32_t)va->rect.y + va->rect.h <= area_h);
-        TEST_ASSERT(sel_set_count(&va->sel) >= 1 && sel_set_is_normalized(&va->sel));
-        TEST_ASSERT(va->goals.cols.len == sel_set_count(&va->sel) * (uint64_t)sizeof(uint32_t));
+        TEST_ASSERT(sel_set_count(va->sel) >= 1 && sel_set_is_normalized(va->sel));
+        TEST_ASSERT(va->goals.cols.len == sel_set_count(va->sel) * (uint64_t)sizeof(uint32_t));
         TEST_ASSERT(
-            sel_end(sel_set_items(&va->sel)[sel_set_count(&va->sel) - 1U])
+            sel_end(sel_set_items(va->sel)[sel_set_count(va->sel) - 1U])
             <= buffer_total_bytes(ws_buffer_const(ws, va->buffer)->buf)
         );
         for (ViewId b = ws_view_next_id(ws, a); !view_id_is_null(b); b = ws_view_next_id(ws, b)) {
@@ -346,21 +346,20 @@ static void test_split_shares_buffer_with_independent_selections(void) {
     Workspace* ws = &fx.ws;
     ViewId a = ws->focus;
     keys(&fx, "w");
-    SelectionSet before = { 0 };
-    sel_set_init(&before);
-    TEST_ASSERT(sel_set_clone(&ws_view(ws, a)->sel, &before) == STATUS_OK);
+    SelectionSet* before = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), ws_view(ws, a)->sel, &before) == STATUS_OK);
 
     ViewId b = split(&fx, a, SPLIT_VERTICAL);
     check_workspace(ws);
     TEST_ASSERT(view_id_eq(ws->focus, b));
     TEST_ASSERT(buffer_id_eq(ws_view(ws, a)->buffer, ws_view(ws, b)->buffer));
     TEST_ASSERT(ws_buffer_count(ws) == 1 && ws_view_count(ws) == 2);
-    TEST_ASSERT(sel_set_equal(&ws_view(ws, b)->sel, &before));
-    TEST_ASSERT(sel_set_equal(&ws_view(ws, a)->sel, &before));
+    TEST_ASSERT(sel_set_equal(ws_view(ws, b)->sel, before));
+    TEST_ASSERT(sel_set_equal(ws_view(ws, a)->sel, before));
 
     keys(&fx, "j");
-    TEST_ASSERT(sel_set_equal(&ws_view(ws, a)->sel, &before));
-    TEST_ASSERT(!sel_set_equal(&ws_view(ws, b)->sel, &before));
+    TEST_ASSERT(sel_set_equal(ws_view(ws, a)->sel, before));
+    TEST_ASSERT(!sel_set_equal(ws_view(ws, b)->sel, before));
 
     const SplitNode* root = ws_split_node_const(ws, ws->root);
     TEST_ASSERT(root->kind == SPLIT_VERTICAL && root->ratio == WS_RATIO_HALF);
@@ -372,10 +371,10 @@ static void test_split_shares_buffer_with_independent_selections(void) {
     ViewId c = VIEW_NULL;
     TEST_ASSERT(ws_split(ws, b, SPLIT_HORIZONTAL, other, &c) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(ws_view(ws, c)->buffer, other));
-    TEST_ASSERT(sel_set_count(&ws_view(ws, c)->sel) == 1);
-    TEST_ASSERT(sel_set_items(&ws_view(ws, c)->sel)[0].head == 0);
+    TEST_ASSERT(sel_set_count(ws_view(ws, c)->sel) == 1);
+    TEST_ASSERT(sel_set_items(ws_view(ws, c)->sel)[0].head == 0);
     check_workspace(ws);
-    sel_set_destroy(&before);
+    sel_set_destroy(before);
     fx_destroy(&fx);
 }
 
@@ -702,14 +701,14 @@ static void test_edit_in_one_view_moves_selections_in_the_other(void) {
     ViewId b = VIEW_NULL;
     begin_split_edit_fixture(&fx, &a, &b);
     Workspace* ws = &fx.ws;
-    sel_set_clear(&ws_view(ws, b)->sel);
-    TEST_ASSERT(sel_set_push(&ws_view(ws, b)->sel, fwd(5, 7)) == STATUS_OK);
-    TEST_ASSERT(sel_set_push(&ws_view(ws, b)->sel, fwd(15, 16)) == STATUS_OK);
+    sel_set_clear(ws_view(ws, b)->sel);
+    TEST_ASSERT(sel_set_push(ws_view(ws, b)->sel, fwd(5, 7)) == STATUS_OK);
+    TEST_ASSERT(sel_set_push(ws_view(ws, b)->sel, fwd(15, 16)) == STATUS_OK);
     TEST_ASSERT(goal_cols_reset(&ws_view(ws, b)->goals, 2) == STATUS_OK);
 
     keys(&fx, "iXYZ<Esc>");
     expect_text_at(__LINE__, fx_buf(&fx), "XYZ0123456789\nabcdefghij\nsecond line\nthird line\n");
-    const SelectionSet* sb = &ws_view(ws, b)->sel;
+    const SelectionSet* sb = ws_view(ws, b)->sel;
     TEST_ASSERT(sel_set_count(sb) == 2);
     TEST_ASSERT(sel_set_items(sb)[0].anchor == 8 && sel_set_items(sb)[0].head == 10);
     TEST_ASSERT(sel_set_items(sb)[1].anchor == 18 && sel_set_items(sb)[1].head == 19);
@@ -746,35 +745,34 @@ static void test_undo_restores_issuer_selection_and_inverse_maps_the_other(void)
     ViewId b = VIEW_NULL;
     begin_split_edit_fixture(&fx, &a, &b);
     Workspace* ws = &fx.ws;
-    sel_set_clear(&ws_view(ws, b)->sel);
-    TEST_ASSERT(sel_set_push(&ws_view(ws, b)->sel, fwd(12, 14)) == STATUS_OK);
+    sel_set_clear(ws_view(ws, b)->sel);
+    TEST_ASSERT(sel_set_push(ws_view(ws, b)->sel, fwd(12, 14)) == STATUS_OK);
     TEST_ASSERT(goal_cols_reset(&ws_view(ws, b)->goals, 1) == STATUS_OK);
     ws_view(ws, b)->anchor.top_line_byte = 22;
 
     keys(&fx, "iXYZ<Esc>");
-    TEST_ASSERT(sel_set_items(&ws_view(ws, b)->sel)[0].anchor == 15);
+    TEST_ASSERT(sel_set_items(ws_view(ws, b)->sel)[0].anchor == 15);
     TEST_ASSERT(ws_view(ws, b)->anchor.top_line_byte == 25);
     keys(&fx, "ll");
-    SelectionSet moved = { 0 };
-    sel_set_init(&moved);
-    TEST_ASSERT(sel_set_clone(&ws_view(ws, a)->sel, &moved) == STATUS_OK);
+    SelectionSet* moved = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), ws_view(ws, a)->sel, &moved) == STATUS_OK);
 
     keys(&fx, "u");
     expect_text_at(__LINE__, fx_buf(&fx), "0123456789\nabcdefghij\nsecond line\nthird line\n");
-    TEST_ASSERT(sel_set_count(&ws_view(ws, a)->sel) == 1);
-    TEST_ASSERT(sel_set_items(&ws_view(ws, a)->sel)[0].anchor == 0);
-    TEST_ASSERT(sel_set_items(&ws_view(ws, a)->sel)[0].head == 1);
-    TEST_ASSERT(sel_set_items(&ws_view(ws, b)->sel)[0].anchor == 12);
-    TEST_ASSERT(sel_set_items(&ws_view(ws, b)->sel)[0].head == 14);
+    TEST_ASSERT(sel_set_count(ws_view(ws, a)->sel) == 1);
+    TEST_ASSERT(sel_set_items(ws_view(ws, a)->sel)[0].anchor == 0);
+    TEST_ASSERT(sel_set_items(ws_view(ws, a)->sel)[0].head == 1);
+    TEST_ASSERT(sel_set_items(ws_view(ws, b)->sel)[0].anchor == 12);
+    TEST_ASSERT(sel_set_items(ws_view(ws, b)->sel)[0].head == 14);
     TEST_ASSERT(ws_view(ws, b)->anchor.top_line_byte == 22);
     check_workspace(ws);
 
     keys(&fx, "U");
     expect_text_at(__LINE__, fx_buf(&fx), "XYZ0123456789\nabcdefghij\nsecond line\nthird line\n");
-    TEST_ASSERT(sel_set_items(&ws_view(ws, b)->sel)[0].anchor == 15);
+    TEST_ASSERT(sel_set_items(ws_view(ws, b)->sel)[0].anchor == 15);
     TEST_ASSERT(ws_view(ws, b)->anchor.top_line_byte == 25);
     check_workspace(ws);
-    sel_set_destroy(&moved);
+    sel_set_destroy(moved);
     fx_destroy(&fx);
 }
 
@@ -786,13 +784,13 @@ static void test_undo_issued_from_the_other_view(void) {
     Workspace* ws = &fx.ws;
     keys(&fx, "iXYZ<Esc>");
     ws_focus_view(ws, b);
-    sel_set_clear(&ws_view(ws, b)->sel);
-    TEST_ASSERT(sel_set_push(&ws_view(ws, b)->sel, fwd(20, 22)) == STATUS_OK);
+    sel_set_clear(ws_view(ws, b)->sel);
+    TEST_ASSERT(sel_set_push(ws_view(ws, b)->sel, fwd(20, 22)) == STATUS_OK);
     TEST_ASSERT(goal_cols_reset(&ws_view(ws, b)->goals, 1) == STATUS_OK);
     keys(&fx, "u");
     expect_text_at(__LINE__, fx_buf(&fx), "0123456789\nabcdefghij\nsecond line\nthird line\n");
-    TEST_ASSERT(sel_set_count(&ws_view(ws, b)->sel) == 1);
-    TEST_ASSERT(sel_set_items(&ws_view(ws, b)->sel)[0].anchor == 0);
+    TEST_ASSERT(sel_set_count(ws_view(ws, b)->sel) == 1);
+    TEST_ASSERT(sel_set_items(ws_view(ws, b)->sel)[0].anchor == 0);
     check_workspace(ws);
     keys(&fx, "U");
     expect_text_at(__LINE__, fx_buf(&fx), "XYZ0123456789\nabcdefghij\nsecond line\nthird line\n");
@@ -812,7 +810,7 @@ static void test_views_on_different_buffers_do_not_remap(void) {
     ws_focus_view(ws, a);
     keys(&fx, "iXYZ<Esc>");
     TEST_ASSERT(buffer_total_bytes(ws_buffer(ws, other)->buf) == 0);
-    TEST_ASSERT(sel_set_items(&ws_view(ws, b)->sel)[0].head == 0);
+    TEST_ASSERT(sel_set_items(ws_view(ws, b)->sel)[0].head == 0);
     TEST_ASSERT(ws_buffer_dirty(ws, ws_view(ws, a)->buffer));
     TEST_ASSERT(!ws_buffer_dirty(ws, other));
     check_workspace(ws);

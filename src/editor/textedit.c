@@ -6,6 +6,8 @@
 #include "editor/textedit.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -140,7 +142,18 @@
     blob->len = 0;
     const View* focused = ws_view_const(ws, ws->focus);
     const bool use_view = buffer_id_eq(focused->buffer, buffer);
-    return sel_set_encode(use_view ? &focused->sel : fallback, blob);
+    ByteBuffer* encoded = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0U, &encoded);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = sel_set_encode(use_view ? focused->sel : fallback, encoded);
+    if (status == STATUS_OK) {
+        const ByteSlice bytes = byte_buffer_slice(encoded);
+        status = heap_buf_append(blob, bytes.ptr, bytes.len);
+    }
+    byte_buffer_destroy(encoded);
+    return status;
 }
 
 /**
@@ -177,7 +190,7 @@
     }
     status = sel_edit_sweep(
         slot->buf, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
-        (const ByteSlice*)texts->data, count, ws->changes
+        (SelEditTexts){ (const ByteSlice*)texts->data, count }, ws->changes
     );
     if (status != STATUS_OK) {
         return status;
@@ -410,17 +423,18 @@ void tedit_clear(TextEditList* list) {
         return status;
     }
 
-    SelectionSet edits = { 0 };
+    SelectionSet* edits = nullptr;
     HeapBuf texts = { 0 };
-    sel_set_init(&edits);
     heap_buf_init(&texts);
-
-    status = tedit_to_set(list, &edits, &texts);
+    status = sel_set_create(allocator_heap(), &edits);
     if (status == STATUS_OK) {
-        status = apply_group(ws, buffer, &edits, &texts, tedit_count(list));
+        status = tedit_to_set(list, edits, &texts);
+    }
+    if (status == STATUS_OK) {
+        status = apply_group(ws, buffer, edits, &texts, tedit_count(list));
     }
 
     heap_buf_destroy(&texts);
-    sel_set_destroy(&edits);
+    sel_set_destroy(edits);
     return status;
 }

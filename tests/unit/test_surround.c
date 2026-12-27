@@ -37,50 +37,48 @@ static void run_case(
 ) {
     Buffer* buf = nullptr;
     buf_from(&buf, before);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, in_count, primary);
-    SelectionSet pre = { 0 };
-    sel_set_init(&pre);
-    TEST_ASSERT(sel_set_clone(&set, &pre) == STATUS_OK);
+    SelectionSet* pre = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &pre) == STATUS_OK);
     UndoId id = UNDO_NULL;
     ExecStatus st = STATUS_OK;
     switch (op) {
     case OP_ADD:
-        st = surround_add(buf, &set, key, &id);
+        st = surround_add(buf, set, key, &id);
         break;
     case OP_DELETE:
-        st = surround_delete(buf, &set, key, &id);
+        st = surround_delete(buf, set, key, &id);
         break;
     case OP_REPLACE:
-        st = surround_replace(buf, &set, key, to_key, &id);
+        st = surround_replace(buf, set, key, to_key, &id);
         break;
     }
     TEST_ASSERT(st == STATUS_OK);
     expect_text_at(line, buf, after);
-    expect_set_at(line, &set, out, out_count);
-    SelectionSet post = { 0 };
-    sel_set_init(&post);
-    TEST_ASSERT(sel_set_clone(&set, &post) == STATUS_OK);
+    expect_set_at(line, set, out, out_count);
+    SelectionSet* post = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
 
     HeapBuf steps = { 0 };
     heap_buf_init(&steps);
-    SelectionSet restored = { 0 };
-    sel_set_init(&restored);
+    SelectionSet* restored = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
     TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
     expect_text_at(line, buf, before);
-    TEST_ASSERT(restored_set(buf, &steps, &restored));
-    TEST_ASSERT(sel_set_equal(&restored, &pre));
+    TEST_ASSERT(restored_set(buf, &steps, restored));
+    TEST_ASSERT(sel_set_equal(restored, pre));
     TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
     expect_text_at(line, buf, after);
-    TEST_ASSERT(restored_set(buf, &steps, &restored));
-    TEST_ASSERT(sel_set_equal(&restored, &post));
+    TEST_ASSERT(restored_set(buf, &steps, restored));
+    TEST_ASSERT(sel_set_equal(restored, post));
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) >= 1);
 
     heap_buf_destroy(&steps);
-    sel_set_destroy(&restored);
-    sel_set_destroy(&post);
-    sel_set_destroy(&pre);
-    sel_set_destroy(&set);
+    sel_set_destroy(restored);
+    sel_set_destroy(post);
+    sel_set_destroy(pre);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -122,14 +120,14 @@ static void test_add(void) {
 static void test_add_primary_and_invalid(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "ab cd");
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(0, 2), fwd(3, 5)), 1);
-    TEST_ASSERT(surround_add(buf, &set, '(', nullptr) == STATUS_OK);
-    TEST_ASSERT(set.primary == 1);
-    TEST_ASSERT(surround_add(buf, &set, 0x110000, nullptr) == STATUS_ERR_INVALID);
-    TEST_ASSERT(surround_add(buf, &set, 0xD800, nullptr) == STATUS_ERR_INVALID);
+    TEST_ASSERT(surround_add(buf, set, '(', nullptr) == STATUS_OK);
+    TEST_ASSERT(sel_set_primary_index(set) == 1);
+    TEST_ASSERT(surround_add(buf, set, 0x110000, nullptr) == STATUS_ERR_INVALID);
+    TEST_ASSERT(surround_add(buf, set, 0xD800, nullptr) == STATUS_ERR_INVALID);
     expect_text(buf, "(ab) (cd)");
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -157,20 +155,20 @@ static void test_delete_not_found(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "(a) b");
     UndoId before = undo_tree_current(buffer_undo_tree(buf));
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(1, 2), fwd(4, 5)), 0);
     UndoId id = UNDO_NULL;
-    TEST_ASSERT(surround_delete(buf, &set, '(', &id) == STATUS_ERR_NOT_FOUND);
+    TEST_ASSERT(surround_delete(buf, set, '(', &id) == STATUS_ERR_NOT_FOUND);
     expect_text(buf, "(a) b");
-    expect_set(&set, SELS(fwd(1, 2), fwd(4, 5)));
+    expect_set(set, SELS(fwd(1, 2), fwd(4, 5)));
     TEST_ASSERT(undo_id_eq(undo_tree_current(buffer_undo_tree(buf)), before));
     TEST_ASSERT(buffer_open_gen(buf) == 0);
-    TEST_ASSERT(surround_delete(buf, &set, 0xE9, &id) == STATUS_ERR_INVALID);
-    TEST_ASSERT(surround_replace(buf, &set, 0xE9, '(', &id) == STATUS_ERR_INVALID);
-    TEST_ASSERT(surround_replace(buf, &set, '(', 0x110000, &id) == STATUS_ERR_INVALID);
-    TEST_ASSERT(surround_replace(buf, &set, '(', '[', &id) == STATUS_ERR_NOT_FOUND);
+    TEST_ASSERT(surround_delete(buf, set, 0xE9, &id) == STATUS_ERR_INVALID);
+    TEST_ASSERT(surround_replace(buf, set, 0xE9, '(', &id) == STATUS_ERR_INVALID);
+    TEST_ASSERT(surround_replace(buf, set, '(', 0x110000, &id) == STATUS_ERR_INVALID);
+    TEST_ASSERT(surround_replace(buf, set, '(', '[', &id) == STATUS_ERR_NOT_FOUND);
     expect_text(buf, "(a) b");
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -202,14 +200,14 @@ static void test_replace(void) {
 static void test_undo_branch_after_surround(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "foo bar");
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(0, 3), fwd(4, 7)), 0);
-    TEST_ASSERT(surround_add(buf, &set, '(', nullptr) == STATUS_OK);
-    sel_set_destroy(&set);
+    TEST_ASSERT(surround_add(buf, set, '(', nullptr) == STATUS_OK);
+    sel_set_destroy(set);
     set_fill(&set, SELS(fwd(1, 2), fwd(7, 8)), 0);
-    TEST_ASSERT(surround_replace(buf, &set, '(', '[', nullptr) == STATUS_OK);
+    TEST_ASSERT(surround_replace(buf, set, '(', '[', nullptr) == STATUS_OK);
     expect_text(buf, "[foo] [bar]");
-    TEST_ASSERT(surround_delete(buf, &set, '[', nullptr) == STATUS_OK);
+    TEST_ASSERT(surround_delete(buf, set, '[', nullptr) == STATUS_OK);
     expect_text(buf, "foo bar");
     HeapBuf steps = { 0 };
     heap_buf_init(&steps);
@@ -220,7 +218,7 @@ static void test_undo_branch_after_surround(void) {
     TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
     expect_text(buf, "foo bar");
     heap_buf_destroy(&steps);
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 

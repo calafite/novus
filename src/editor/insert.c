@@ -1,11 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/insert.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -76,8 +77,8 @@ static const uint8_t CRLF_TEXT[] = { '\r', '\n' };
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    Selection* items = sel_set_items_mut(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         const Selection selection = items[index];
         switch (entry) {
@@ -102,7 +103,7 @@ static const uint8_t CRLF_TEXT[] = { '\r', '\n' };
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    return sel_set_normalize(&ed->view->sel);
+    return sel_set_normalize(ed->view->sel);
 }
 
 /**
@@ -165,8 +166,8 @@ static void open_line_target(
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     uint64_t kept = 0;
     uint64_t primary = 0;
 
@@ -176,12 +177,12 @@ static void open_line_target(
         open_line_target(&scan, items[index], below, &target_offset, &newline);
         const bool duplicate = kept > 0 && offsets[kept - 1U] == target_offset;
         if (duplicate) {
-            if (index == ed->view->sel.primary) {
+            if (index == sel_set_primary_index(ed->view->sel)) {
                 primary = kept - 1U;
             }
             continue;
         }
-        if (index == ed->view->sel.primary) {
+        if (index == sel_set_primary_index(ed->view->sel)) {
             primary = kept;
         }
         offsets[kept] = target_offset;
@@ -207,7 +208,7 @@ static void open_line_target(
     assert(ed != nullptr);
     assert(frame != nullptr);
 
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     void* raw_offsets = nullptr;
     void* raw_texts = nullptr;
     ExecStatus status = arena_alloc(frame, count * (uint64_t)sizeof(uint64_t), 8, &raw_offsets);
@@ -227,18 +228,20 @@ static void open_line_target(
         return status;
     }
 
-    SelectionSet points = { 0 };
-    sel_set_init(&points);
+    SelectionSet* points = nullptr;
+    status = sel_set_create(allocator_heap(), &points);
     for (uint64_t index = 0; index < kept && status == STATUS_OK; index += 1U) {
-        status = sel_set_push(&points, sel_point(offsets[index]));
+        status = sel_set_push(points, sel_point(offsets[index]));
     }
-    points.primary = primary;
+    if (status == STATUS_OK && kept > 0U) {
+        sel_set_set_primary(points, primary);
+    }
     if (status == STATUS_OK) {
         ed_swap_set(ed, &points);
         const SelLanding landing = below ? SEL_LAND_AFTER : SEL_LAND_BEFORE;
         status = ed_sweep(ed, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, landing }, texts, kept);
     }
-    sel_set_destroy(&points);
+    sel_set_destroy(points);
     return status;
 }
 
@@ -369,8 +372,8 @@ void ins_resume(EditCtx* ed) {
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     const uint32_t tabstop = ed->view->cfg.tabstop;
 
     for (uint64_t index = 0; index < count; index += 1U) {
@@ -404,7 +407,7 @@ void ins_resume(EditCtx* ed) {
         return ins_text(ed, slice_from_cstr("\t"));
     }
     const uint32_t width = ws_buffer_indent_width(ed->ws, ed->slot, ed->view->cfg.tabstop);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     void* raw_texts = nullptr;
     void* raw_spaces = nullptr;
     ExecStatus status = arena_alloc(frame, count * (uint64_t)sizeof(ByteSlice), 8, &raw_texts);
@@ -489,39 +492,38 @@ static void delete_range_for(
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    SelectionSet ranges = { 0 };
-    sel_set_init(&ranges);
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    SelectionSet* ranges = nullptr;
+    ExecStatus status = sel_set_create(allocator_heap(), &ranges);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     const uint64_t total = buffer_total_bytes(ed->buf);
-    ExecStatus status = STATUS_OK;
 
     for (uint64_t index = 0; index < count && status == STATUS_OK; index += 1U) {
         Selection range = { 0 };
         bool found = false;
         delete_range_for(ed, &scan, items[index].head, total, backward, &range, &found);
         if (found) {
-            status = sel_set_push(&ranges, range);
+            status = sel_set_push(ranges, range);
         }
     }
     if (status == STATUS_OK) {
         status = scan.status;
     }
     if (status == STATUS_OK) {
-        status = sel_set_normalize(&ranges);
+        status = sel_set_normalize(ranges);
     }
-    if (status == STATUS_OK && sel_set_count(&ranges) > 0) {
+    if (status == STATUS_OK && sel_set_count(ranges) > 0) {
         status = ensure_open_group(ed);
         if (status == STATUS_OK) {
             status = ed_sweep_other(
-                ed, &ranges, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0
+                ed, ranges, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0
             );
         }
         if (status == STATUS_OK) {
             status = ed_changes_finish(ed, true, ASSOC_AFTER);
         }
     }
-    sel_set_destroy(&ranges);
+    sel_set_destroy(ranges);
     return status;
 }
 
@@ -537,8 +539,8 @@ static void delete_range_for(
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    Selection* items = sel_set_items_mut(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     const uint32_t tabstop = ed->view->cfg.tabstop;
     const WidthMode width_mode = ed->view->cfg.width_mode;
 
@@ -574,15 +576,15 @@ static void delete_range_for(
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    Selection* items = sel_set_items_mut(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         items[index] = sel_point(line_content_end(&scan, scan_cursor(&scan, items[index])));
     }
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    return sel_set_normalize(&ed->view->sel);
+    return sel_set_normalize(ed->view->sel);
 }
 
 /**
@@ -606,12 +608,12 @@ static void delete_range_for(
     }
     const MotionCtx motion_ctx = editor_motion_ctx(ed);
     const MotionSpec spec = { .kind = kind, .count = 1, .extend = false, .target = slice_empty() };
-    status = motion_apply(&motion_ctx, &ed->view->sel, &ed->view->goals, spec);
+    status = motion_apply(&motion_ctx, ed->view->sel, &ed->view->goals, spec);
     if (status != STATUS_OK) {
         return status;
     }
-    Selection* items = sel_set_items_mut(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         items[index] = sel_point(sel_start(items[index]));
     }
@@ -621,7 +623,7 @@ static void delete_range_for(
             return status;
         }
     }
-    return sel_set_normalize(&ed->view->sel);
+    return sel_set_normalize(ed->view->sel);
 }
 
 /**
@@ -660,15 +662,15 @@ static void delete_range_for(
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    Selection* items = sel_set_items_mut(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         items[index] = escape_selection(&scan, items[index]);
     }
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    ExecStatus status = sel_set_normalize(&ed->view->sel);
+    ExecStatus status = sel_set_normalize(ed->view->sel);
     if (status != STATUS_OK) {
         return status;
     }

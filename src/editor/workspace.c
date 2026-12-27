@@ -927,21 +927,27 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
 }
 
 static void view_teardown(View* view) {
-    sel_set_destroy(&view->sel);
+    sel_set_destroy(view->sel);
+    view->sel = nullptr;
     goal_cols_destroy(&view->goals);
     layout_cache_destroy(&view->cache);
 }
 
-static ExecStatus fresh_selection(const Buffer* buf, SelectionSet* out) {
-    sel_set_init(out);
-    ExecStatus st = sel_set_push(out, sel_point(0));
+static ExecStatus fresh_selection(const Buffer* buf, SelectionSet** out) {
+    SelectionSet* set = nullptr;
+    ExecStatus st = sel_set_create(allocator_heap(), &set);
     if (st == STATUS_OK) {
-        st = sel_collapse_to_cursor(buf, out);
+        st = sel_set_push(set, sel_point(0));
+    }
+    if (st == STATUS_OK) {
+        st = sel_collapse_to_cursor(buf, set);
     }
     if (st != STATUS_OK) {
-        sel_set_destroy(out);
+        sel_set_destroy(set);
+        return st;
     }
-    return st;
+    *out = set;
+    return STATUS_OK;
 }
 
 static ExecStatus view_init_fresh(Workspace* ws, View* view, BufferId buffer) {
@@ -960,12 +966,11 @@ static ExecStatus view_init_fresh(Workspace* ws, View* view, BufferId buffer) {
 
 static ExecStatus view_init_copy(View* view, const View* src) {
     *view = (View){ .buffer = src->buffer, .cfg = src->cfg, .anchor = src->anchor };
-    sel_set_init(&view->sel);
     goal_cols_init(&view->goals);
     layout_cache_init(&view->cache);
-    ExecStatus st = sel_set_clone(&src->sel, &view->sel);
+    ExecStatus st = sel_set_clone(allocator_heap(), src->sel, &view->sel);
     if (st == STATUS_OK) {
-        st = goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+        st = goal_cols_reset(&view->goals, sel_set_count(view->sel));
     }
     if (st != STATUS_OK) {
         view_teardown(view);
@@ -996,7 +1001,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
 [[nodiscard]] ExecStatus ws_set_view_buffer(Workspace* ws, ViewId view, BufferId buffer) {
     assert(ws != nullptr);
     assert(!slot_at(ws, ws_view(ws, view)->buffer)->group_open);
-    SelectionSet fresh = { 0 };
+    SelectionSet* fresh = nullptr;
     GoalCols goals = { 0 };
     goal_cols_init(&goals);
     job_cancel_view(ws, view);
@@ -1006,12 +1011,12 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
         st = goal_cols_reset(&goals, 1);
     }
     if (st != STATUS_OK) {
-        sel_set_destroy(&fresh);
+        sel_set_destroy(fresh);
         goal_cols_destroy(&goals);
         return st;
     }
     View* v = ws_view(ws, view);
-    sel_set_destroy(&v->sel);
+    sel_set_destroy(v->sel);
     goal_cols_destroy(&v->goals);
     v->sel = fresh;
     v->goals = goals;
@@ -1371,13 +1376,13 @@ bool ws_try_quit(Workspace* ws, bool confirmed) {
 
 static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes) {
     const Buffer* buf = slot_at(ws, view->buffer)->buf;
-    ExecStatus st = sel_set_map(&view->sel, changes, SEL_MAP_FORWARD, ASSOC_BEFORE);
+    ExecStatus st = sel_set_map(view->sel, changes, SEL_MAP_FORWARD, ASSOC_BEFORE);
     if (st != STATUS_OK) {
         return st;
     }
     layout_cache_on_changes(&view->cache, buf, changes);
     view->anchor.top_line_byte = change_map_pos(changes, view->anchor.top_line_byte, ASSOC_BEFORE);
-    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+    return goal_cols_reset(&view->goals, sel_set_count(view->sel));
 }
 
 [[nodiscard]] ExecStatus ws_remap_views(
@@ -1441,7 +1446,7 @@ static ExecStatus remap_one_steps(
     for (uint64_t i = 0; i < count; i += 1U) {
         const UndoNode* node = undo_tree_get_const(undo, steps[i].node_id);
         SelMapDir dir = steps[i].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
-        ExecStatus st = sel_set_map(&view->sel, undo_node_changes(node), dir, ASSOC_BEFORE);
+        ExecStatus st = sel_set_map(view->sel, undo_node_changes(node), dir, ASSOC_BEFORE);
         if (st != STATUS_OK) {
             return st;
         }
@@ -1449,7 +1454,7 @@ static ExecStatus remap_one_steps(
     view->anchor.top_line_byte =
         undo_steps_map_pos(undo, steps, count, view->anchor.top_line_byte, ASSOC_BEFORE);
     layout_cache_invalidate_all(&view->cache);
-    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+    return goal_cols_reset(&view->goals, sel_set_count(view->sel));
 }
 
 [[nodiscard]] ExecStatus ws_remap_views_steps(
@@ -1539,14 +1544,16 @@ void ws_destroy(Workspace* ws) {
     tree_state_destroy(&ws->tree);
     mouse_state_destroy(&ws->mouse);
     heap_buf_destroy(&ws->job.search.hits);
-    sel_set_destroy(&ws->job.structural.src);
+    sel_set_destroy(ws->job.structural.src);
+    ws->job.structural.src = nullptr;
     heap_buf_destroy(&ws->job.structural.hits);
     byte_buffer_destroy(ws->job.structural.text);
     ws->job.structural.text = nullptr;
     heap_buf_destroy(&ws->job.structural.tmpl);
     heap_buf_destroy(&ws->job.structural.slices);
     heap_buf_destroy(&ws->last_search.pattern);
-    sel_set_destroy(&ws->prompt.orig_sel);
+    sel_set_destroy(ws->prompt.orig_sel);
+    ws->prompt.orig_sel = nullptr;
     heap_buf_destroy(&ws->prompt.seed);
     heap_buf_destroy(&ws->prompt.cands);
     heap_buf_destroy(&ws->prompt.draft);
@@ -1660,7 +1667,7 @@ WsOptions ws_options_default(void) {
     ws->prompt.hist_cursor = -1;
     heap_buf_init(&ws->prompt.seed);
     heap_buf_init(&ws->prompt.cands);
-    sel_set_init(&ws->prompt.orig_sel);
+    ws->prompt.orig_sel = nullptr;
     for (uint32_t k = 0; k < PROMPT_HIST_COUNT; k += 1U) {
         for (uint32_t i = 0; i < PROMPT_HIST_CAP; i += 1U) {
             heap_buf_init(&ws->prompt_hist[k].entries[i]);
@@ -1668,7 +1675,7 @@ WsOptions ws_options_default(void) {
     }
     heap_buf_init(&ws->last_search.pattern);
     heap_buf_init(&ws->job.search.hits);
-    sel_set_init(&ws->job.structural.src);
+    ws->job.structural.src = nullptr;
     heap_buf_init(&ws->job.structural.hits);
     ws->job.structural.text = nullptr;
     heap_buf_init(&ws->job.structural.tmpl);
@@ -1687,6 +1694,12 @@ WsOptions ws_options_default(void) {
     ExecStatus st = change_set_create(allocator_heap(), &ws->changes);
     if (st == STATUS_OK) {
         st = byte_buffer_create(allocator_heap(), 0, &ws->job.structural.text);
+    }
+    if (st == STATUS_OK) {
+        st = sel_set_create(allocator_heap(), &ws->prompt.orig_sel);
+    }
+    if (st == STATUS_OK) {
+        st = sel_set_create(allocator_heap(), &ws->job.structural.src);
     }
     if (st == STATUS_OK) {
         st = keymap_init_default(&ws->keymap);

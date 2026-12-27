@@ -117,7 +117,7 @@ static void test_multi_cursor_insert(void) {
     keys(&fx, "<Esc>aY<Esc>");
     FX_TEXT(&fx, "XaY\nXbY\nXcY");
     FX_SELS(&fx, fwd(2, 3), fwd(6, 7), fwd(10, 11));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 2);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 2);
     fx_destroy(&fx);
 
     fx_init(&fx, "a\nb\nc");
@@ -364,11 +364,11 @@ static void test_insert_undo_restores_multi_selections(void) {
     keys(&fx, "u");
     FX_TEXT(&fx, "one two three");
     FX_SELS(&fx, fwd(0, 3), bwd(4, 7), fwd(8, 13));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     keys(&fx, "U");
     FX_TEXT(&fx, "X X X");
     FX_SELS(&fx, fwd(0, 1), fwd(2, 3), fwd(4, 5));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     fx_destroy(&fx);
 }
 

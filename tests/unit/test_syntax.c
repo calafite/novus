@@ -821,8 +821,8 @@ static void test_selection_spans_split_syntax_spans_exactly(void) {
     RefLex ref = { 0 };
     ref_lex(LEXER_C, src.ptr, src.len, &ref);
     Theme theme = fx.ws.theme;
-    const Selection* items = sel_set_items(&fx_view(&fx)->sel);
-    uint64_t count = sel_set_count(&fx_view(&fx)->sel);
+    const Selection* items = sel_set_items(fx_view(&fx)->sel);
+    uint64_t count = sel_set_count(fx_view(&fx)->sel);
     for (uint64_t byte = 0; byte < src.len; byte += 1U) {
         bool in_selection = false;
         bool is_cursor = false;

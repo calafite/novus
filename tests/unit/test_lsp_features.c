@@ -269,7 +269,7 @@ static void resp(T* t, const char* method, const char* body) {
 }
 
 static uint64_t head_of(T* t) {
-    return sel_set_primary(&fx_view(&t->fx)->sel).head;
+    return sel_set_primary(fx_view(&t->fx)->sel).head;
 }
 
 static void at(T* t, uint64_t pos) {

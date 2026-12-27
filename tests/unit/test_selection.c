@@ -6,7 +6,9 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -31,12 +33,21 @@ static Selection pt(uint64_t pos) {
     return sel_point(pos);
 }
 
-static void set_fill(SelectionSet* set, const Selection* sels, uint64_t count, uint64_t primary) {
-    sel_set_init(set);
+static void set_fill(
+    SelectionSet** out_set,
+    const Selection* sels,
+    uint64_t count,
+    uint64_t primary
+) {
+    SelectionSet* set = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
     for (uint64_t i = 0; i < count; i += 1) {
         TEST_ASSERT(sel_set_push(set, sels[i]) == STATUS_OK);
     }
-    set->primary = primary;
+    if (count > 0) {
+        sel_set_set_primary(set, primary);
+    }
+    *out_set = set;
 }
 
 static void expect_set(
@@ -46,7 +57,7 @@ static void expect_set(
     uint64_t primary
 ) {
     TEST_ASSERT(sel_set_count(set) == count);
-    TEST_ASSERT(set->primary == primary);
+    TEST_ASSERT(sel_set_primary_index(set) == primary);
     const Selection* got = sel_set_items(set);
     for (uint64_t i = 0; i < count; i += 1) {
         TEST_ASSERT(got[i].anchor == expected[i].anchor);
@@ -67,13 +78,13 @@ static void normalize_case(
     uint64_t out_count,
     uint64_t out_primary
 ) {
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, in_count, in_primary);
-    TEST_ASSERT(sel_set_normalize(&set) == STATUS_OK);
-    expect_set(&set, out, out_count, out_primary);
-    TEST_ASSERT(sel_set_normalize(&set) == STATUS_OK);
-    expect_set(&set, out, out_count, out_primary);
-    sel_set_destroy(&set);
+    TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
+    expect_set(set, out, out_count, out_primary);
+    TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
+    expect_set(set, out, out_count, out_primary);
+    sel_set_destroy(set);
 }
 
 static void buf_from(Buffer** buf_out, const char* text) {
@@ -107,6 +118,16 @@ static void test_selection_basics(void) {
     TEST_ASSERT(sel_is_empty(pt(5)) && sel_is_forward(pt(5)) && sel_len(pt(5)) == 0);
     Selection r = sel_from_range(2, 9, false);
     TEST_ASSERT(r.anchor == 9 && r.head == 2);
+    Selection collapsed = sel_collapse(f);
+    TEST_ASSERT(collapsed.anchor == 7 && collapsed.head == 7);
+    Selection extended = sel_extend(f, 12);
+    TEST_ASSERT(extended.anchor == 3 && extended.head == 12);
+    Selection flipped = sel_flip(f);
+    TEST_ASSERT(flipped.anchor == 7 && flipped.head == 3);
+    ByteRange rng = sel_range(b);
+    TEST_ASSERT(rng.start.raw == 3 && rng.end.raw == 7);
+    TEST_ASSERT(sel_contains(f, 3) && sel_contains(f, 6) && !sel_contains(f, 7));
+    TEST_ASSERT(!sel_contains(pt(5), 5));
 }
 
 static void test_normalize_sort_merge_adjacency(void) {
@@ -128,11 +149,11 @@ static void test_normalize_sort_merge_adjacency(void) {
     normalize_case(SELS(fwd(0, 3), fwd(2, 5), fwd(10, 11)), 1, SELS(fwd(0, 5), fwd(10, 11)), 0);
     normalize_case(SELS(fwd(0, 3), fwd(2, 5), fwd(10, 11)), 2, SELS(fwd(0, 5), fwd(10, 11)), 1);
 
-    SelectionSet empty = { 0 };
-    sel_set_init(&empty);
-    TEST_ASSERT(sel_set_normalize(&empty) == STATUS_OK);
-    TEST_ASSERT(sel_set_count(&empty) == 0 && sel_set_is_normalized(&empty));
-    sel_set_destroy(&empty);
+    SelectionSet* empty = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &empty) == STATUS_OK);
+    TEST_ASSERT(sel_set_normalize(empty) == STATUS_OK);
+    TEST_ASSERT(sel_set_count(empty) == 0 && sel_set_is_normalized(empty));
+    sel_set_destroy(empty);
 }
 
 static void test_normalize_direction(void) {
@@ -173,41 +194,37 @@ static void test_normalize_is_normalized_predicate(void) {
     const Selection unsorted[] = { fwd(3, 4), fwd(0, 1) };
     const Selection dup_points[] = { pt(3), pt(3) };
     const Selection inner_point[] = { fwd(0, 4), pt(2) };
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, ok, 4, 3);
-    TEST_ASSERT(sel_set_is_normalized(&set));
-    sel_set_destroy(&set);
+    TEST_ASSERT(sel_set_is_normalized(set));
+    sel_set_destroy(set);
     set_fill(&set, overlap, 2, 0);
-    TEST_ASSERT(!sel_set_is_normalized(&set));
-    sel_set_destroy(&set);
+    TEST_ASSERT(!sel_set_is_normalized(set));
+    sel_set_destroy(set);
     set_fill(&set, unsorted, 2, 0);
-    TEST_ASSERT(!sel_set_is_normalized(&set));
-    sel_set_destroy(&set);
+    TEST_ASSERT(!sel_set_is_normalized(set));
+    sel_set_destroy(set);
     set_fill(&set, dup_points, 2, 0);
-    TEST_ASSERT(!sel_set_is_normalized(&set));
-    sel_set_destroy(&set);
+    TEST_ASSERT(!sel_set_is_normalized(set));
+    sel_set_destroy(set);
     set_fill(&set, inner_point, 2, 0);
-    TEST_ASSERT(!sel_set_is_normalized(&set));
-    sel_set_destroy(&set);
-    set_fill(&set, ok, 4, 4);
-    TEST_ASSERT(!sel_set_is_normalized(&set));
-    sel_set_destroy(&set);
+    TEST_ASSERT(!sel_set_is_normalized(set));
+    sel_set_destroy(set);
 }
 
 static void test_clamp_and_clone(void) {
     const Selection in[] = { fwd(2, 5), fwd(8, 9), bwd(9, 12) };
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, 3, 2);
-    SelectionSet copy = { 0 };
-    sel_set_init(&copy);
-    TEST_ASSERT(sel_set_clone(&set, &copy) == STATUS_OK);
-    TEST_ASSERT(sel_set_equal(&set, &copy));
-    TEST_ASSERT(sel_set_clamp(&set, 6) == STATUS_OK);
+    SelectionSet* copy = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &copy) == STATUS_OK);
+    TEST_ASSERT(sel_set_equal(set, copy));
+    TEST_ASSERT(sel_set_clamp(set, 6) == STATUS_OK);
     const Selection want[] = { fwd(2, 5), pt(6) };
-    expect_set(&set, want, 2, 1);
-    TEST_ASSERT(!sel_set_equal(&set, &copy));
-    sel_set_destroy(&copy);
-    sel_set_destroy(&set);
+    expect_set(set, want, 2, 1);
+    TEST_ASSERT(!sel_set_equal(set, copy));
+    sel_set_destroy(copy);
+    sel_set_destroy(set);
 }
 
 static void expect_cell(
@@ -375,11 +392,11 @@ static void map_case(
     uint64_t want_primary
 ) {
     ChangeSet* cs = make_changes(changes, change_count);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, in_count, in_primary);
-    TEST_ASSERT(sel_set_map(&set, cs, dir, point_assoc) == STATUS_OK);
-    expect_set(&set, want, want_count, want_primary);
-    sel_set_destroy(&set);
+    TEST_ASSERT(sel_set_map(set, cs, dir, point_assoc) == STATUS_OK);
+    expect_set(set, want, want_count, want_primary);
+    sel_set_destroy(set);
     change_set_destroy(cs);
 }
 
@@ -458,11 +475,11 @@ static void test_map_multiple_changes_and_inverse(void) {
         pt(0), fwd(1, 2), fwd(2, 4), bwd(5, 7), fwd(8, 12), fwd(12, 13), pt(20)
     };
     ChangeSet* cs = make_changes(changes, 3);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, 7, 4);
-    TEST_ASSERT(sel_set_map(&set, cs, SEL_MAP_FORWARD, ASSOC_AFTER) == STATUS_OK);
-    const Selection* got = sel_set_items(&set);
-    TEST_ASSERT(sel_set_count(&set) == 7);
+    TEST_ASSERT(sel_set_map(set, cs, SEL_MAP_FORWARD, ASSOC_AFTER) == STATUS_OK);
+    const Selection* got = sel_set_items(set);
+    TEST_ASSERT(sel_set_count(set) == 7);
     TEST_ASSERT(got[0].head == 0);
     TEST_ASSERT(got[1].anchor == 1 && got[1].head == 2);
     TEST_ASSERT(got[2].anchor == 3 && got[2].head == 5);
@@ -470,8 +487,8 @@ static void test_map_multiple_changes_and_inverse(void) {
     TEST_ASSERT(got[4].anchor == 7 && got[4].head == 11);
     TEST_ASSERT(got[5].anchor == 11 && got[5].head == 15);
     TEST_ASSERT(got[6].head == 22);
-    TEST_ASSERT(set.primary == 4);
-    sel_set_destroy(&set);
+    TEST_ASSERT(sel_set_primary_index(set) == 4);
+    sel_set_destroy(set);
     change_set_destroy(cs);
 }
 
@@ -495,15 +512,15 @@ static void test_map_inverse(void) {
     ChangeSet* inv = nullptr;
     TEST_ASSERT(change_set_invert(allocator_heap(), cs, &inv) == STATUS_OK);
     const Selection probe[] = { fwd(0, 1), fwd(1, 4), fwd(4, 5), bwd(6, 9), pt(12) };
-    SelectionSet via_inverse_mode = { 0 };
-    SelectionSet via_inverse_set = { 0 };
+    SelectionSet* via_inverse_mode = nullptr;
+    SelectionSet* via_inverse_set = nullptr;
     set_fill(&via_inverse_mode, probe, 5, 3);
     set_fill(&via_inverse_set, probe, 5, 3);
-    TEST_ASSERT(sel_set_map(&via_inverse_mode, cs, SEL_MAP_INVERSE, ASSOC_BEFORE) == STATUS_OK);
-    TEST_ASSERT(sel_set_map(&via_inverse_set, inv, SEL_MAP_FORWARD, ASSOC_BEFORE) == STATUS_OK);
-    TEST_ASSERT(sel_set_equal(&via_inverse_mode, &via_inverse_set));
-    sel_set_destroy(&via_inverse_mode);
-    sel_set_destroy(&via_inverse_set);
+    TEST_ASSERT(sel_set_map(via_inverse_mode, cs, SEL_MAP_INVERSE, ASSOC_BEFORE) == STATUS_OK);
+    TEST_ASSERT(sel_set_map(via_inverse_set, inv, SEL_MAP_FORWARD, ASSOC_BEFORE) == STATUS_OK);
+    TEST_ASSERT(sel_set_equal(via_inverse_mode, via_inverse_set));
+    sel_set_destroy(via_inverse_mode);
+    sel_set_destroy(via_inverse_set);
     change_set_destroy(inv);
     change_set_destroy(cs);
 }
@@ -513,47 +530,47 @@ static void test_serialization_roundtrip(void) {
                                pt(9),         fwd(100, 100000), bwd(100000, 1ULL << 40),
                                pt(1ULL << 41) };
     for (uint64_t primary = 0; primary < 7; primary += 1) {
-        SelectionSet set = { 0 };
+        SelectionSet* set = nullptr;
         set_fill(&set, sels, 7, primary);
-        TEST_ASSERT(sel_set_is_normalized(&set));
-        HeapBuf blob = { 0 };
-        heap_buf_init(&blob);
-        TEST_ASSERT(sel_set_encode(&set, &blob) == STATUS_OK);
-        SelectionSet back = { 0 };
-        sel_set_init(&back);
-        TEST_ASSERT(sel_set_decode(&back, slice_from_parts(blob.data, blob.len)) == STATUS_OK);
-        TEST_ASSERT(sel_set_equal(&set, &back));
-        heap_buf_destroy(&blob);
-        sel_set_destroy(&back);
-        sel_set_destroy(&set);
+        TEST_ASSERT(sel_set_is_normalized(set));
+        ByteBuffer* blob = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &blob) == STATUS_OK);
+        TEST_ASSERT(sel_set_encode(set, blob) == STATUS_OK);
+        SelectionSet* back = nullptr;
+        TEST_ASSERT(sel_set_create(allocator_heap(), &back) == STATUS_OK);
+        TEST_ASSERT(sel_set_decode(back, byte_buffer_slice(blob)) == STATUS_OK);
+        TEST_ASSERT(sel_set_equal(set, back));
+        byte_buffer_destroy(blob);
+        sel_set_destroy(back);
+        sel_set_destroy(set);
     }
 
-    SelectionSet empty = { 0 };
-    sel_set_init(&empty);
-    HeapBuf blob = { 0 };
-    heap_buf_init(&blob);
-    TEST_ASSERT(sel_set_encode(&empty, &blob) == STATUS_OK);
-    SelectionSet back = { 0 };
-    sel_set_init(&back);
-    TEST_ASSERT(sel_set_decode(&back, slice_from_parts(blob.data, blob.len)) == STATUS_OK);
-    TEST_ASSERT(sel_set_count(&back) == 0);
+    SelectionSet* empty = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &empty) == STATUS_OK);
+    ByteBuffer* blob = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &blob) == STATUS_OK);
+    TEST_ASSERT(sel_set_encode(empty, blob) == STATUS_OK);
+    SelectionSet* back = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &back) == STATUS_OK);
+    TEST_ASSERT(sel_set_decode(back, byte_buffer_slice(blob)) == STATUS_OK);
+    TEST_ASSERT(sel_set_count(back) == 0);
 
-    sel_set_clear(&empty);
-    TEST_ASSERT(sel_set_push(&empty, pt(5)) == STATUS_OK);
-    blob.len = 0;
-    TEST_ASSERT(sel_set_encode(&empty, &blob) == STATUS_OK);
-    TEST_ASSERT(blob.len == 5);
-    heap_buf_destroy(&blob);
-    sel_set_destroy(&back);
-    sel_set_destroy(&empty);
+    sel_set_clear(empty);
+    TEST_ASSERT(sel_set_push(empty, pt(5)) == STATUS_OK);
+    byte_buffer_clear(blob);
+    TEST_ASSERT(sel_set_encode(empty, blob) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_length(blob) == 5);
+    byte_buffer_destroy(blob);
+    sel_set_destroy(back);
+    sel_set_destroy(empty);
 }
 
 static void expect_decode_invalid(const uint8_t* bytes, uint64_t len) {
-    SelectionSet set = { 0 };
-    sel_set_init(&set);
-    TEST_ASSERT(sel_set_decode(&set, slice_from_parts(bytes, len)) == STATUS_ERR_INVALID);
-    TEST_ASSERT(sel_set_count(&set) == 0);
-    sel_set_destroy(&set);
+    SelectionSet* set = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(sel_set_decode(set, slice_from_parts(bytes, len)) == STATUS_ERR_INVALID);
+    TEST_ASSERT(sel_set_count(set) == 0);
+    sel_set_destroy(set);
 }
 
 static void test_serialization_rejects_malformed(void) {
@@ -601,12 +618,14 @@ static void expect_sweep(
 ) {
     Buffer* buf = nullptr;
     buf_from(&buf, text);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, count, primary);
-    TEST_ASSERT(sel_edit_apply(buf, &set, spec, texts, text_count, nullptr) == STATUS_OK);
+    TEST_ASSERT(
+        sel_edit_apply(buf, set, spec, (SelEditTexts){ texts, text_count }, nullptr) == STATUS_OK
+    );
     expect_text(buf, want_text);
-    expect_set(&set, want, want_count, want_primary);
-    sel_set_destroy(&set);
+    expect_set(set, want, want_count, want_primary);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -745,14 +764,14 @@ static void test_sweep_change_set_and_open_group(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef");
     const Selection in[] = { fwd(0, 2), fwd(4, 5) };
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, 2, 0);
     const ByteSlice texts[] = { slice_from_cstr("XYZ"), slice_from_cstr("") };
     ChangeSet* changes = nullptr;
     TEST_ASSERT(change_set_create(allocator_heap(), &changes) == STATUS_OK);
     SelEditSpec spec = { SEL_EDIT_REPLACE, SEL_LAND_COVER };
     TEST_ASSERT(buffer_begin_edit(buf, slice_empty()) == STATUS_OK);
-    TEST_ASSERT(sel_edit_sweep(buf, &set, spec, texts, 2, changes) == STATUS_OK);
+    TEST_ASSERT(sel_edit_sweep(buf, set, spec, (SelEditTexts){ texts, 2 }, changes) == STATUS_OK);
     TEST_ASSERT(change_set_count(changes) == 2);
     const Change* items = change_set_items(changes);
     TEST_ASSERT(items[0].pos == 0 && items[0].deleted_len == 2 && items[0].inserted_len == 3);
@@ -761,14 +780,14 @@ static void test_sweep_change_set_and_open_group(void) {
 
     const ByteSlice bang[] = { slice_from_cstr("!") };
     SelEditSpec typing = { SEL_EDIT_INSERT_AFTER, SEL_LAND_AFTER };
-    TEST_ASSERT(sel_edit_sweep(buf, &set, typing, bang, 1, nullptr) == STATUS_OK);
+    TEST_ASSERT(sel_edit_sweep(buf, set, typing, (SelEditTexts){ bang, 1 }, nullptr) == STATUS_OK);
     expect_text(buf, "XYZ!cd!f");
     const Selection typed[] = { pt(4), pt(7) };
-    expect_set(&set, typed, 2, 0);
+    expect_set(set, typed, 2, 0);
     TEST_ASSERT(buffer_commit_edit(buf, slice_empty(), nullptr) == STATUS_OK);
     expect_text(buf, "XYZ!cd!f");
     change_set_destroy(changes);
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -776,12 +795,15 @@ static void test_sweep_adjacent_changes_merge_in_buffer(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef");
     const Selection in[] = { fwd(0, 2), fwd(2, 4) };
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, 2, 0);
     const ByteSlice texts[] = { slice_from_cstr("1"), slice_from_cstr("22") };
     UndoId id = UNDO_NULL;
     TEST_ASSERT(
-        sel_edit_apply(buf, &set, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, texts, 2, &id)
+        sel_edit_apply(
+            buf, set, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, (SelEditTexts){ texts, 2 },
+            &id
+        )
         == STATUS_OK
     );
     expect_text(buf, "122ef");
@@ -789,7 +811,7 @@ static void test_sweep_adjacent_changes_merge_in_buffer(void) {
     TEST_ASSERT(change_set_count(cs) == 1);
     TEST_ASSERT(change_set_items(cs)[0].deleted_len == 4);
     TEST_ASSERT(change_set_items(cs)[0].inserted_len == 3);
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -809,42 +831,41 @@ static void test_undo_restores_selection_sets(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "one two three four");
     const Selection start[] = { fwd(0, 3), bwd(4, 7), fwd(8, 13), pt(18) };
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, start, 4, 2);
-    SelectionSet pre = { 0 };
-    sel_set_init(&pre);
-    TEST_ASSERT(sel_set_clone(&set, &pre) == STATUS_OK);
+    SelectionSet* pre = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &pre) == STATUS_OK);
     const ByteSlice texts[] = { slice_from_cstr("1"), slice_from_cstr("22"), slice_from_cstr("333"),
                                 slice_from_cstr("4444") };
     TEST_ASSERT(
         sel_edit_apply(
-            buf, &set, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, texts, 4, nullptr
+            buf, set, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, (SelEditTexts){ texts, 4 },
+            nullptr
         )
         == STATUS_OK
     );
     expect_text(buf, "1 22 333 four4444");
-    SelectionSet post = { 0 };
-    sel_set_init(&post);
-    TEST_ASSERT(sel_set_clone(&set, &post) == STATUS_OK);
+    SelectionSet* post = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
 
     HeapBuf steps = { 0 };
     heap_buf_init(&steps);
-    SelectionSet restored = { 0 };
-    sel_set_init(&restored);
+    SelectionSet* restored = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
     TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
     expect_text(buf, "one two three four");
-    TEST_ASSERT(restored_set(buf, &steps, &restored));
-    TEST_ASSERT(sel_set_equal(&restored, &pre));
+    TEST_ASSERT(restored_set(buf, &steps, restored));
+    TEST_ASSERT(sel_set_equal(restored, pre));
     TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
     expect_text(buf, "1 22 333 four4444");
-    TEST_ASSERT(restored_set(buf, &steps, &restored));
-    TEST_ASSERT(sel_set_equal(&restored, &post));
+    TEST_ASSERT(restored_set(buf, &steps, restored));
+    TEST_ASSERT(sel_set_equal(restored, post));
 
     heap_buf_destroy(&steps);
-    sel_set_destroy(&restored);
-    sel_set_destroy(&post);
-    sel_set_destroy(&pre);
-    sel_set_destroy(&set);
+    sel_set_destroy(restored);
+    sel_set_destroy(post);
+    sel_set_destroy(pre);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -853,17 +874,18 @@ static void test_no_op_sweep_creates_no_node(void) {
     buf_from(&buf, "abc");
     UndoId before = undo_tree_current(buffer_undo_tree(buf));
     const Selection in[] = { fwd(0, 1), pt(2) };
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, 2, 0);
     UndoId id = UNDO_NULL;
     TEST_ASSERT(
         sel_edit_apply(
-            buf, &set, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_KEEP }, nullptr, 0, &id
+            buf, set, (SelEditSpec){ SEL_EDIT_INSERT_AFTER, SEL_LAND_KEEP },
+            (SelEditTexts){ nullptr, 0 }, &id
         )
         == STATUS_OK
     );
     TEST_ASSERT(undo_id_eq(id, before));
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -882,24 +904,27 @@ static void test_sweep_large_k_linear(void) {
         )
         == STATUS_OK
     );
-    SelectionSet set = { 0 };
-    sel_set_init(&set);
+    SelectionSet* set = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
     for (uint64_t i = 0; i < K; i += 1) {
-        TEST_ASSERT(sel_set_push(&set, fwd(i * 3, i * 3 + 2)) == STATUS_OK);
+        TEST_ASSERT(sel_set_push(set, fwd(i * 3, i * 3 + 2)) == STATUS_OK);
     }
     const ByteSlice one[] = { slice_from_cstr("XYZ") };
     UndoId id = UNDO_NULL;
     TEST_ASSERT(
-        sel_edit_apply(buf, &set, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, one, 1, &id)
+        sel_edit_apply(
+            buf, set, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, (SelEditTexts){ one, 1 },
+            &id
+        )
         == STATUS_OK
     );
     TEST_ASSERT(buffer_total_bytes(buf) == K * 4);
     TEST_ASSERT(
         change_set_count(undo_node_changes(undo_tree_get_const(buffer_undo_tree(buf), id))) == K
     );
-    const Selection* items = sel_set_items(&set);
+    const Selection* items = sel_set_items(set);
     TEST_ASSERT(items[K - 1].anchor == (K - 1) * 4 && items[K - 1].head == (K - 1) * 4 + 3);
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
     heap_buf_destroy(&text);
 }

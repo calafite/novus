@@ -403,7 +403,7 @@ void lfeat_format_cancel(Workspace* ws, BufferId buffer, uint64_t id) {
         return STATUS_OK;
     }
     const View* view = ws_focused_view_const(ws);
-    Selection primary = sel_set_primary(&view->sel);
+    Selection primary = sel_set_primary(view->sel);
     bool range = (ctx.srv->caps & LSP_CAP_RANGE_FORMATTING) != 0
                  && selection_spans_text(ws_buffer_const(ws, ctx.buffer), primary);
     LspRequest req = { 0 };
@@ -595,7 +595,7 @@ static ExecStatus add_diagnostics(
         return STATUS_OK;
     }
     const View* view = ws_focused_view_const(ws);
-    Selection primary = sel_set_primary(&view->sel);
+    Selection primary = sel_set_primary(view->sel);
     uint64_t lo = min_u64(primary.head, primary.anchor);
     uint64_t hi = max_u64(primary.head, primary.anchor);
     LspRequest req = { 0 };

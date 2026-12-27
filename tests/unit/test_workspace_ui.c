@@ -232,8 +232,8 @@ static void test_selection_state_is_per_view(void) {
     FX_SELS(&fx, fwd(0, 1));
     keys(&fx, "e");
     ViewId a = fx.ws.focus;
-    TEST_ASSERT(sel_set_items(&ws_view(&fx.ws, b)->sel)[0].head > 4);
-    TEST_ASSERT(sel_set_items(&ws_view(&fx.ws, a)->sel)[0].head < 4);
+    TEST_ASSERT(sel_set_items(ws_view(&fx.ws, b)->sel)[0].head > 4);
+    TEST_ASSERT(sel_set_items(ws_view(&fx.ws, a)->sel)[0].head < 4);
     fx_destroy(&fx);
 }
 

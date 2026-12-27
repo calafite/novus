@@ -71,16 +71,20 @@ static inline void expect_text_at(uint32_t line, const Buffer* buf, const char* 
 #define expect_text(buf, expected) expect_text_at((uint32_t)__LINE__, buf, expected)
 
 static inline void set_fill(
-    SelectionSet* set,
+    SelectionSet** out_set,
     const Selection* sels,
     uint64_t count,
     uint64_t primary
 ) {
-    sel_set_init(set);
+    SelectionSet* set = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
     for (uint64_t i = 0; i < count; i += 1) {
         TEST_ASSERT(sel_set_push(set, sels[i]) == STATUS_OK);
     }
-    set->primary = primary;
+    if (count > 0) {
+        sel_set_set_primary(set, primary);
+    }
+    *out_set = set;
 }
 
 static inline void expect_set_at(

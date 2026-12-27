@@ -333,7 +333,7 @@ static void test_errors_skip_entry_and_report_lines(void) {
     uint64_t line_start = 0;
     TEST_ASSERT(
         buffer_byte_to_line(
-            fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &line_idx, &line_start
+            fx_buf_c(&t.fx), sel_set_primary(fx_view_c(&t.fx)->sel).head, &line_idx, &line_start
         )
         == STATUS_OK
     );
@@ -372,7 +372,7 @@ static void test_issue_fields_and_column_jump(void) {
     TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
     uint64_t line_idx = 0;
     uint64_t line_start = 0;
-    uint64_t head = sel_set_primary(&fx_view_c(&t.fx)->sel).head;
+    uint64_t head = sel_set_primary(fx_view_c(&t.fx)->sel).head;
     TEST_ASSERT(buffer_byte_to_line(fx_buf_c(&t.fx), head, &line_idx, &line_start) == STATUS_OK);
     TEST_ASSERT(line_idx == 2U);
     TEST_ASSERT(head - line_start == (uint64_t)issue.col - 1U);
@@ -1045,7 +1045,7 @@ static void test_rc_errors_combine_and_reload(void) {
     uint64_t jump_start = 0;
     TEST_ASSERT(
         buffer_byte_to_line(
-            fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
+            fx_buf_c(&t.fx), sel_set_primary(fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
         )
         == STATUS_OK
     );
@@ -1058,7 +1058,7 @@ static void test_rc_errors_combine_and_reload(void) {
     TEST_ASSERT(slice_eq(buffer_file_path(fx_buf_c(&t.fx)), slice_from_cstr(t.toml)));
     TEST_ASSERT(
         buffer_byte_to_line(
-            fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
+            fx_buf_c(&t.fx), sel_set_primary(fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
         )
         == STATUS_OK
     );
@@ -1095,7 +1095,7 @@ static void test_rc_errors_combine_and_reload(void) {
     TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
     TEST_ASSERT(
         buffer_byte_to_line(
-            fx_buf_c(&t.fx), sel_set_primary(&fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
+            fx_buf_c(&t.fx), sel_set_primary(fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
         )
         == STATUS_OK
     );

@@ -7,6 +7,7 @@
 
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -69,7 +70,7 @@ typedef struct {
         .extend = ed->ws->mode == MODE_SELECT,
         .target = target,
     };
-    return motion_apply(&motion_ctx, &ed->view->sel, &ed->view->goals, spec);
+    return motion_apply(&motion_ctx, ed->view->sel, &ed->view->goals, spec);
 }
 
 /**
@@ -227,8 +228,8 @@ typedef struct {
     scan_init(&scan, ed->buf);
     const bool extend = ed->ws->mode == MODE_SELECT;
     const uint64_t steps = max_u32(count, 1U);
-    Selection* items = sel_set_items_mut(&ed->view->sel);
-    const uint64_t total = sel_set_count(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
+    const uint64_t total = sel_set_count(ed->view->sel);
     ExecStatus status = STATUS_OK;
 
     for (uint64_t index = 0; index < total && status == STATUS_OK; index += 1U) {
@@ -240,7 +241,7 @@ typedef struct {
         status = scan.status;
     }
     if (status == STATUS_OK) {
-        status = sel_set_normalize(&ed->view->sel);
+        status = sel_set_normalize(ed->view->sel);
     }
     if (status == STATUS_OK) {
         status = ed_reset_goals(ed);
@@ -257,7 +258,7 @@ typedef struct {
 [[nodiscard]] ExecStatus cmd_select_all(EditCtx* ed) {
     assert(ed != nullptr);
 
-    const ExecStatus status = sel_select_all(ed->buf, &ed->view->sel);
+    const ExecStatus status = sel_select_all(ed->buf, ed->view->sel);
     return status == STATUS_OK ? ed_reset_goals(ed) : status;
 }
 
@@ -271,7 +272,7 @@ typedef struct {
 [[nodiscard]] ExecStatus cmd_collapse(EditCtx* ed) {
     assert(ed != nullptr);
 
-    const ExecStatus status = sel_collapse_to_cursor(ed->buf, &ed->view->sel);
+    const ExecStatus status = sel_collapse_to_cursor(ed->buf, ed->view->sel);
     return status == STATUS_OK ? ed_reset_goals(ed) : status;
 }
 
@@ -285,7 +286,7 @@ typedef struct {
 [[nodiscard]] ExecStatus cmd_keep_primary(EditCtx* ed) {
     assert(ed != nullptr);
 
-    const ExecStatus status = sel_keep_primary(&ed->view->sel);
+    const ExecStatus status = sel_keep_primary(ed->view->sel);
     return status == STATUS_OK ? ed_reset_goals(ed) : status;
 }
 
@@ -298,7 +299,7 @@ typedef struct {
 [[nodiscard]] ExecStatus cmd_flip(EditCtx* ed) {
     assert(ed != nullptr);
 
-    return sel_flip(&ed->view->sel);
+    return sel_set_flip(ed->view->sel);
 }
 
 /**
@@ -315,8 +316,7 @@ typedef struct {
 
     const MotionCtx motion_ctx = editor_motion_ctx(ed);
     const SelCopyDir dir = down ? SEL_COPY_DOWN : SEL_COPY_UP;
-    const ExecStatus status =
-        sel_copy_to_line(&motion_ctx, &ed->view->sel, dir, max_u32(count, 1U));
+    const ExecStatus status = sel_copy_to_line(&motion_ctx, ed->view->sel, dir, max_u32(count, 1U));
     return status == STATUS_OK ? ed_reset_goals(ed) : status;
 }
 
@@ -331,7 +331,7 @@ typedef struct {
     assert(ed != nullptr);
 
     const bool extend = ed->ws->mode == MODE_SELECT;
-    const ExecStatus status = textobj_match_bracket(ed->buf, &ed->view->sel, extend);
+    const ExecStatus status = textobj_match_bracket(ed->buf, ed->view->sel, extend);
     return status == STATUS_OK ? ed_reset_goals(ed) : status;
 }
 
@@ -355,7 +355,7 @@ typedef struct {
     }
     spec.around = around;
     spec.count = max_u32(count, 1U);
-    const ExecStatus status = textobj_select(ed->buf, &ed->view->sel, spec);
+    const ExecStatus status = textobj_select(ed->buf, ed->view->sel, spec);
     return status == STATUS_OK ? ed_reset_goals(ed) : status;
 }
 
@@ -422,7 +422,7 @@ typedef struct {
 
     const UndoId before = undo_tree_current(buffer_undo_tree(ed->buf));
     UndoId after = before;
-    const ExecStatus status = surround_add(ed->buf, &ed->view->sel, key, &after);
+    const ExecStatus status = surround_add(ed->buf, ed->view->sel, key, &after);
     return finish_surround(ed, before, after, status);
 }
 
@@ -440,7 +440,7 @@ typedef struct {
 
     const UndoId before = undo_tree_current(buffer_undo_tree(ed->buf));
     UndoId after = before;
-    const ExecStatus status = surround_delete(ed->buf, &ed->view->sel, key, &after);
+    const ExecStatus status = surround_delete(ed->buf, ed->view->sel, key, &after);
     return finish_surround(ed, before, after, status);
 }
 
@@ -459,7 +459,7 @@ typedef struct {
 
     const UndoId before = undo_tree_current(buffer_undo_tree(ed->buf));
     UndoId after = before;
-    const ExecStatus status = surround_replace(ed->buf, &ed->view->sel, from_key, to_key, &after);
+    const ExecStatus status = surround_replace(ed->buf, ed->view->sel, from_key, to_key, &after);
     return finish_surround(ed, before, after, status);
 }
 
@@ -476,8 +476,8 @@ typedef struct {
 
     HeapBuf scratch = { 0 };
     heap_buf_init(&scratch);
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     ExecStatus status = STATUS_OK;
 
     for (uint64_t index = 0; index < count && status == STATUS_OK; index += 1U) {
@@ -585,7 +585,7 @@ typedef struct {
     const ExecStatus status = yank_selections(ed);
     if (status == STATUS_OK) {
         const char* message =
-            sel_set_count(&ed->view->sel) == 1 ? "yanked 1 selection" : "yanked selections";
+            sel_set_count(ed->view->sel) == 1 ? "yanked 1 selection" : "yanked selections";
         ws_set_message(ed->ws, message);
     }
     return status;
@@ -609,7 +609,7 @@ typedef struct {
         status = ed_sweep(ed, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0);
     }
     if (status == STATUS_OK) {
-        status = sel_collapse_to_cursor(ed->buf, &ed->view->sel);
+        status = sel_collapse_to_cursor(ed->buf, ed->view->sel);
     }
     if (status == STATUS_OK) {
         status = ed_group_commit(ed);
@@ -652,8 +652,8 @@ typedef struct {
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    Selection* items = sel_set_items_mut(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         if (sel_is_empty(items[index])) {
             items[index] = scan_cell(&scan, scan_snap(&scan, items[index].head));
@@ -662,7 +662,7 @@ typedef struct {
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    return sel_set_normalize(&ed->view->sel);
+    return sel_set_normalize(ed->view->sel);
 }
 
 /**
@@ -757,7 +757,7 @@ typedef struct {
     assert(frame != nullptr);
     assert(plan != nullptr);
 
-    const uint64_t sel_count = sel_set_count(&ed->view->sel);
+    const uint64_t sel_count = sel_set_count(ed->view->sel);
     const uint64_t reg_values = reg_count(&ed->ws->regs, ed->ws->reg);
     void* raw_offsets = nullptr;
     void* raw_texts = nullptr;
@@ -776,7 +776,7 @@ typedef struct {
 
     Scan scan = { 0 };
     scan_init(&scan, ed->buf);
-    const Selection* items = sel_set_items(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
     for (uint64_t index = 0; index < sel_count && status == STATUS_OK; index += 1U) {
         uint64_t offset = 0;
         ByteSlice value = slice_empty();
@@ -791,12 +791,12 @@ typedef struct {
         }
         const bool duplicate = plan->count > 0 && plan->offsets[plan->count - 1U] == offset;
         if (duplicate) {
-            if (index == ed->view->sel.primary) {
+            if (index == sel_set_primary_index(ed->view->sel)) {
                 plan->primary = plan->count - 1U;
             }
             continue;
         }
-        if (index == ed->view->sel.primary) {
+        if (index == sel_set_primary_index(ed->view->sel)) {
             plan->primary = plan->count;
         }
         plan->offsets[plan->count] = offset;
@@ -829,18 +829,20 @@ typedef struct {
         return status;
     }
 
-    SelectionSet points = { 0 };
-    sel_set_init(&points);
+    SelectionSet* points = nullptr;
+    status = sel_set_create(allocator_heap(), &points);
     for (uint64_t index = 0; index < plan.count && status == STATUS_OK; index += 1U) {
-        status = sel_set_push(&points, sel_point(plan.offsets[index]));
+        status = sel_set_push(points, sel_point(plan.offsets[index]));
     }
-    points.primary = plan.primary;
+    if (status == STATUS_OK && plan.count > 0U) {
+        sel_set_set_primary(points, plan.primary);
+    }
     if (status == STATUS_OK) {
         status = ed_group_begin(ed);
     }
     if (status == STATUS_OK) {
         status = ed_sweep_other(
-            ed, &points, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_COVER }, plan.texts,
+            ed, points, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_COVER }, plan.texts,
             plan.count
         );
     }
@@ -848,7 +850,7 @@ typedef struct {
         ed_swap_set(ed, &points);
         status = ed_changes_finish(ed, false, ASSOC_AFTER);
     }
-    sel_set_destroy(&points);
+    sel_set_destroy(points);
     if (status == STATUS_OK) {
         status = cells_for_empty(ed);
     }
@@ -911,8 +913,8 @@ typedef struct {
     scan_init(&scan, ed->buf);
     HeapBuf scratch = { 0 };
     heap_buf_init(&scratch);
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     ExecStatus status = STATUS_OK;
 
     for (uint64_t index = 0; index < count && status == STATUS_OK; index += 1U) {
@@ -941,7 +943,7 @@ typedef struct {
     RegSlot texts = { 0 };
     reg_slot_init(&texts);
     ExecStatus status = build_replacements(ed, replacement, &texts);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     ByteSlice* slices = nullptr;
 
     if (status == STATUS_OK) {
@@ -1047,8 +1049,8 @@ typedef struct {
     scan_init(&scan, ed->buf);
     const uint32_t tabstop = ed->view->cfg.tabstop;
     const uint64_t allowed = (uint64_t)count * ws_buffer_indent_width(ed->ws, ed->slot, tabstop);
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t total = sel_set_count(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t total = sel_set_count(ed->view->sel);
     uint64_t next_line = 0;
     ExecStatus status = STATUS_OK;
 
@@ -1228,17 +1230,18 @@ typedef struct {
     assert(frame != nullptr);
 
     const uint32_t steps = max_u32(count, 1U);
-    SelectionSet edits = { 0 };
+    SelectionSet* edits = nullptr;
     HeapBuf overshoot = { 0 };
-    sel_set_init(&edits);
     heap_buf_init(&overshoot);
-
-    ExecStatus status = collect_line_edits(ed, dedent, steps, &edits, &overshoot);
-    const bool has_edits = status == STATUS_OK && sel_set_count(&edits) > 0;
-    if (has_edits) {
-        status = apply_indent_sweep(ed, dedent, steps, frame, &edits, &overshoot);
+    ExecStatus status = sel_set_create(allocator_heap(), &edits);
+    if (status == STATUS_OK) {
+        status = collect_line_edits(ed, dedent, steps, edits, &overshoot);
     }
-    sel_set_destroy(&edits);
+    const bool has_edits = status == STATUS_OK && sel_set_count(edits) > 0;
+    if (has_edits) {
+        status = apply_indent_sweep(ed, dedent, steps, frame, edits, &overshoot);
+    }
+    sel_set_destroy(edits);
     heap_buf_destroy(&overshoot);
 
     if (!has_edits || status != STATUS_OK) {

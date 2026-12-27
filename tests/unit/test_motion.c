@@ -37,12 +37,12 @@ static void motion_case_bytes(
 ) {
     Buffer* buf = nullptr;
     buf_from_bytes(&buf, text);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, in_count, 0);
     MotionCtx ctx = make_ctx(buf);
-    TEST_ASSERT(motion_apply(&ctx, &set, nullptr, motion) == STATUS_OK);
-    expect_set_at(line, &set, out, out_count);
-    sel_set_destroy(&set);
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, motion) == STATUS_OK);
+    expect_set_at(line, set, out, out_count);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -131,19 +131,19 @@ static void test_merge_after_motion(void) {
     const Selection in[] = { fwd(0, 1), fwd(1, 2), fwd(4, 5) };
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef");
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, 3, 1);
     MotionCtx ctx = make_ctx(buf);
-    TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_LEFT, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(0, 1), fwd(3, 4)));
-    TEST_ASSERT(set.primary == 0);
-    TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_RIGHT, 1, true)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(0, 2), fwd(3, 5)));
-    TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_RIGHT, 1, true)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(0, 3), fwd(3, 6)));
-    TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_RIGHT, 1, true)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(0, 6)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, spec(MOTION_LEFT, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(0, 1), fwd(3, 4)));
+    TEST_ASSERT(sel_set_primary_index(set) == 0);
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, spec(MOTION_RIGHT, 1, true)) == STATUS_OK);
+    expect_set(set, SELS(fwd(0, 2), fwd(3, 5)));
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, spec(MOTION_RIGHT, 1, true)) == STATUS_OK);
+    expect_set(set, SELS(fwd(0, 3), fwd(3, 6)));
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, spec(MOTION_RIGHT, 1, true)) == STATUS_OK);
+    expect_set(set, SELS(fwd(0, 6)));
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -207,31 +207,31 @@ static void test_goal_column(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nab\nabcdef\n\nabcdef");
     MotionCtx ctx = make_ctx(buf);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(4, 5)), 0);
     GoalCols goals = { 0 };
     goal_cols_init(&goals);
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(8, 9)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(8, 9)));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 4);
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(14, 15)));
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(17, 18)));
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(22, 23)));
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_UP, 4, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(4, 5)));
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_LEFT, 1, false)) == STATUS_OK);
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(14, 15)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(17, 18)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(22, 23)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_UP, 4, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(4, 5)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_LEFT, 1, false)) == STATUS_OK);
     TEST_ASSERT(goal_cols_get(&goals, 0) == GOAL_COL_NONE);
-    expect_set(&set, SELS(fwd(7, 8)));
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(10, 11)));
+    expect_set(set, SELS(fwd(7, 8)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(10, 11)));
     TEST_ASSERT(goal_cols_reset(&goals, 1) == STATUS_OK);
     TEST_ASSERT(goal_cols_get(&goals, 0) == GOAL_COL_NONE);
     goal_cols_destroy(&goals);
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -239,25 +239,25 @@ static void test_goal_column_multi_and_merge(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcde\nab\nabcde\nabcde");
     MotionCtx ctx = make_ctx(buf);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(3, 4), fwd(9, 10), fwd(18, 19)), 2);
     GoalCols goals = { 0 };
     goal_cols_init(&goals);
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(7, 8), fwd(15, 16), fwd(18, 19)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(7, 8), fwd(15, 16), fwd(18, 19)));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 3);
     TEST_ASSERT(goal_cols_get(&goals, 1) == 0);
     TEST_ASSERT(goal_cols_get(&goals, 2) == 3);
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(12, 13), fwd(15, 16), fwd(18, 19)));
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(15, 16), fwd(18, 19)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(12, 13), fwd(15, 16), fwd(18, 19)));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(15, 16), fwd(18, 19)));
     TEST_ASSERT(goals.cols.len == 2 * sizeof(uint32_t));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 0);
     TEST_ASSERT(goal_cols_get(&goals, 1) == 3);
-    TEST_ASSERT(set.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(set) == 1);
     goal_cols_destroy(&goals);
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -265,7 +265,7 @@ static void test_goal_column_resorts(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nabcdef\nabcdef");
     MotionCtx ctx = make_ctx(buf);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, SELS(bwd(1, 2), fwd(8, 9), fwd(18, 19)), 1);
     GoalCols goals = { 0 };
     goal_cols_init(&goals);
@@ -273,11 +273,11 @@ static void test_goal_column_resorts(void) {
     ((uint32_t*)goals.cols.data)[0] = 10;
     ((uint32_t*)goals.cols.data)[1] = 20;
     ((uint32_t*)goals.cols.data)[2] = 30;
-    TEST_ASSERT(motion_apply(&ctx, &set, &goals, spec(MOTION_UP, 1, true)) == STATUS_OK);
-    TEST_ASSERT(sel_set_is_normalized(&set));
-    TEST_ASSERT(goals.cols.len == sel_set_count(&set) * sizeof(uint32_t));
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_UP, 1, true)) == STATUS_OK);
+    TEST_ASSERT(sel_set_is_normalized(set));
+    TEST_ASSERT(goals.cols.len == sel_set_count(set) * sizeof(uint32_t));
     goal_cols_destroy(&goals);
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -340,20 +340,18 @@ static void test_words_multi(void) {
     const Selection in[] = { fwd(0, 1), fwd(4, 5), fwd(8, 9) };
     Buffer* buf = nullptr;
     buf_from(&buf, "ab cd ef gh");
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, 3, 1);
     MotionCtx ctx = make_ctx(buf);
     TEST_ASSERT(
-        motion_apply(&ctx, &set, nullptr, spec(MOTION_WORD_NEXT_START, 1, false)) == STATUS_OK
+        motion_apply(&ctx, set, nullptr, spec(MOTION_WORD_NEXT_START, 1, false)) == STATUS_OK
     );
-    expect_set(&set, SELS(fwd(0, 3), fwd(4, 6), fwd(9, 11)));
-    TEST_ASSERT(set.primary == 1);
-    TEST_ASSERT(
-        motion_apply(&ctx, &set, nullptr, spec(MOTION_WORD_NEXT_END, 1, true)) == STATUS_OK
-    );
-    expect_set(&set, SELS(fwd(0, 8), fwd(9, 11)));
-    TEST_ASSERT(set.primary == 0);
-    sel_set_destroy(&set);
+    expect_set(set, SELS(fwd(0, 3), fwd(4, 6), fwd(9, 11)));
+    TEST_ASSERT(sel_set_primary_index(set) == 1);
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, spec(MOTION_WORD_NEXT_END, 1, true)) == STATUS_OK);
+    expect_set(set, SELS(fwd(0, 8), fwd(9, 11)));
+    TEST_ASSERT(sel_set_primary_index(set) == 0);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -428,14 +426,14 @@ static void test_select_line(void) {
     const Selection in[] = { fwd(0, 1), fwd(4, 5) };
     Buffer* buf = nullptr;
     buf_from(&buf, text);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, 2, 0);
     MotionCtx ctx = make_ctx(buf);
-    TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_SELECT_LINE, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(0, 4), fwd(4, 8)));
-    TEST_ASSERT(motion_apply(&ctx, &set, nullptr, spec(MOTION_SELECT_LINE, 1, false)) == STATUS_OK);
-    expect_set(&set, SELS(fwd(0, 14)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, spec(MOTION_SELECT_LINE, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(0, 4), fwd(4, 8)));
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, spec(MOTION_SELECT_LINE, 1, false)) == STATUS_OK);
+    expect_set(set, SELS(fwd(0, 14)));
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -465,34 +463,34 @@ static void test_goto(void) {
 static void test_geometry_basic(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nxy\n");
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(1, 5), bwd(7, 9), pt(10)), 1);
-    TEST_ASSERT(sel_collapse_to_cursor(buf, &set) == STATUS_OK);
-    expect_set(&set, SELS(fwd(4, 5), fwd(7, 8), pt(10)));
-    TEST_ASSERT(set.primary == 1);
-    sel_set_destroy(&set);
+    TEST_ASSERT(sel_collapse_to_cursor(buf, set) == STATUS_OK);
+    expect_set(set, SELS(fwd(4, 5), fwd(7, 8), pt(10)));
+    TEST_ASSERT(sel_set_primary_index(set) == 1);
+    sel_set_destroy(set);
 
     set_fill(&set, SELS(fwd(1, 5), bwd(7, 9), pt(10)), 1);
-    TEST_ASSERT(sel_flip(&set) == STATUS_OK);
-    expect_set(&set, SELS(bwd(1, 5), fwd(7, 9), pt(10)));
-    TEST_ASSERT(sel_flip(&set) == STATUS_OK);
-    expect_set(&set, SELS(fwd(1, 5), bwd(7, 9), pt(10)));
-    TEST_ASSERT(sel_keep_primary(&set) == STATUS_OK);
-    expect_set(&set, SELS(bwd(7, 9)));
-    TEST_ASSERT(set.primary == 0);
-    TEST_ASSERT(sel_select_all(buf, &set) == STATUS_OK);
-    expect_set(&set, SELS(fwd(0, 10)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(sel_set_flip(set) == STATUS_OK);
+    expect_set(set, SELS(bwd(1, 5), fwd(7, 9), pt(10)));
+    TEST_ASSERT(sel_set_flip(set) == STATUS_OK);
+    expect_set(set, SELS(fwd(1, 5), bwd(7, 9), pt(10)));
+    TEST_ASSERT(sel_keep_primary(set) == STATUS_OK);
+    expect_set(set, SELS(bwd(7, 9)));
+    TEST_ASSERT(sel_set_primary_index(set) == 0);
+    TEST_ASSERT(sel_select_all(buf, set) == STATUS_OK);
+    expect_set(set, SELS(fwd(0, 10)));
+    sel_set_destroy(set);
     buffer_destroy(buf);
 
     Buffer* empty = nullptr;
     buf_from(&empty, "");
-    sel_set_init(&set);
-    TEST_ASSERT(sel_select_all(empty, &set) == STATUS_OK);
-    expect_set(&set, SELS(pt(0)));
-    TEST_ASSERT(sel_collapse_to_cursor(empty, &set) == STATUS_OK);
-    expect_set(&set, SELS(pt(0)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(sel_select_all(empty, set) == STATUS_OK);
+    expect_set(set, SELS(pt(0)));
+    TEST_ASSERT(sel_collapse_to_cursor(empty, set) == STATUS_OK);
+    expect_set(set, SELS(pt(0)));
+    sel_set_destroy(set);
     buffer_destroy(empty);
 }
 
@@ -510,16 +508,16 @@ static void copy_case_at(
 ) {
     Buffer* buf = nullptr;
     buf_from(&buf, text);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, in_count, primary);
     MotionCtx ctx = make_ctx(buf);
-    TEST_ASSERT(sel_copy_to_line(&ctx, &set, dir, count) == STATUS_OK);
-    expect_set_at(line, &set, out, out_count);
-    if (set.primary != out_primary) {
-        fprintf(stderr, "primary %llu\n", (unsigned long long)set.primary);
+    TEST_ASSERT(sel_copy_to_line(&ctx, set, dir, count) == STATUS_OK);
+    expect_set_at(line, set, out, out_count);
+    if (sel_set_primary_index(set) != out_primary) {
+        fprintf(stderr, "primary %llu\n", (unsigned long long)sel_set_primary_index(set));
         test_fail_at(__FILE__, line, "primary");
     }
-    sel_set_destroy(&set);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 

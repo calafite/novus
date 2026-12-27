@@ -695,15 +695,15 @@ static void diag_case(const char* enc, const char* z_col_start, const char* z_co
     TEST_ASSERT(fx_status_contains(&t.fx, "unused x"));
 
     keys(&t.fx, "gn");
-    TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 28U);
+    TEST_ASSERT(sel_set_primary(fx_view(&t.fx)->sel).head == 28U);
     keys(&t.fx, "gn");
-    TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 4U);
+    TEST_ASSERT(sel_set_primary(fx_view(&t.fx)->sel).head == 4U);
     keys(&t.fx, "gp");
-    TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 28U);
+    TEST_ASSERT(sel_set_primary(fx_view(&t.fx)->sel).head == 28U);
     keys(&t.fx, "]d");
-    TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 4U);
+    TEST_ASSERT(sel_set_primary(fx_view(&t.fx)->sel).head == 4U);
     keys(&t.fx, "[d");
-    TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 28U);
+    TEST_ASSERT(sel_set_primary(fx_view(&t.fx)->sel).head == 28U);
 
     FX_SET(&t.fx, 0, pt(0));
     keys(&t.fx, "iAB<Esc>");
@@ -733,7 +733,7 @@ static void diag_case(const char* enc, const char* z_col_start, const char* z_co
     TEST_ASSERT(picker_item_count(&t.fx.ws.picker) == 1U);
     keys(&t.fx, "<CR>");
     TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(sel_set_primary(&fx_view(&t.fx)->sel).head == 0);
+    TEST_ASSERT(sel_set_primary(fx_view(&t.fx)->sel).head == 0);
     t_destroy(&t);
 }
 

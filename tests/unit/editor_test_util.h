@@ -84,7 +84,7 @@ static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16
             == STATUS_OK
         );
         uint64_t first = grapheme_next_break(src, 0);
-        TEST_ASSERT(sel_set_assign_single(&fx_view(fx)->sel, fwd(0, first)) == STATUS_OK);
+        TEST_ASSERT(sel_set_assign_single(fx_view(fx)->sel, fwd(0, first)) == STATUS_OK);
         buffer_mark_saved(fx_buf(fx));
     }
     TEST_ASSERT(goal_cols_reset(&fx_view(fx)->goals, 1) == STATUS_OK);
@@ -204,12 +204,14 @@ static inline void fx_paste(Fx* fx, const char* text) {
 }
 
 static inline void fx_set(Fx* fx, const Selection* sels, uint64_t count, uint64_t primary) {
-    sel_set_clear(&fx_view(fx)->sel);
+    sel_set_clear(fx_view(fx)->sel);
     for (uint64_t i = 0; i < count; i += 1U) {
-        TEST_ASSERT(sel_set_push(&fx_view(fx)->sel, sels[i]) == STATUS_OK);
+        TEST_ASSERT(sel_set_push(fx_view(fx)->sel, sels[i]) == STATUS_OK);
     }
-    fx_view(fx)->sel.primary = primary;
-    TEST_ASSERT(sel_set_normalize(&fx_view(fx)->sel) == STATUS_OK);
+    if (count > 0U) {
+        sel_set_set_primary(fx_view(fx)->sel, primary);
+    }
+    TEST_ASSERT(sel_set_normalize(fx_view(fx)->sel) == STATUS_OK);
     TEST_ASSERT(goal_cols_reset(&fx_view(fx)->goals, count) == STATUS_OK);
 }
 
@@ -229,8 +231,7 @@ static inline void fx_expect_text_at(uint32_t line, const Fx* fx, const char* ex
     do { \
         const Selection fx_want_[] = { __VA_ARGS__ }; \
         expect_set_at( \
-            (uint32_t)__LINE__, &fx_view_c(fx)->sel, fx_want_, \
-            sizeof(fx_want_) / sizeof(Selection) \
+            (uint32_t)__LINE__, fx_view_c(fx)->sel, fx_want_, sizeof(fx_want_) / sizeof(Selection) \
         ); \
     } while (0)
 

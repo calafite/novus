@@ -39,7 +39,7 @@ typedef enum : uint8_t {
 } DrainResult;
 
 typedef struct {
-    SelectionSet edits;
+    SelectionSet* edits;
     HeapBuf text;
     HeapBuf spans;
     HeapBuf slices;
@@ -701,7 +701,6 @@ static void plan_init(ApplyPlan* plan) {
     assert(plan != nullptr);
 
     *plan = (ApplyPlan){ 0 };
-    sel_set_init(&plan->edits);
     heap_buf_init(&plan->text);
     heap_buf_init(&plan->spans);
     heap_buf_init(&plan->slices);
@@ -715,7 +714,8 @@ static void plan_init(ApplyPlan* plan) {
 static void plan_destroy(ApplyPlan* plan) {
     assert(plan != nullptr);
 
-    sel_set_destroy(&plan->edits);
+    sel_set_destroy(plan->edits);
+    plan->edits = nullptr;
     heap_buf_destroy(&plan->text);
     heap_buf_destroy(&plan->spans);
     heap_buf_destroy(&plan->slices);
@@ -763,8 +763,11 @@ static void plan_destroy(ApplyPlan* plan) {
     if (status == STATUS_OK) {
         status = heap_buf_append(&plan->spans, &span, (uint64_t)sizeof(span));
     }
+    if (status == STATUS_OK && plan->edits == nullptr) {
+        status = sel_set_create(allocator_heap(), &plan->edits);
+    }
     if (status == STATUS_OK) {
-        status = sel_set_push(&plan->edits, sel_from_range(target->start, target->end, true));
+        status = sel_set_push(plan->edits, sel_from_range(target->start, target->end, true));
     }
     if (status == STATUS_OK) {
         page_list_clear(target->out);
@@ -951,12 +954,12 @@ static void publish_result(
         .buf = slot->buf,
     };
     const SelEditSpec spec = { edit_kind_for(workspace->filter.kind), SEL_LAND_COVER };
-    sel_set_set_primary(&plan->edits, plan->primary);
+    sel_set_set_primary(plan->edits, plan->primary);
 
     ExecStatus status = ed_group_begin(&edit);
     if (status == STATUS_OK) {
         status = ed_sweep_other(
-            &edit, &plan->edits, spec, (const ByteSlice*)plan->slices.data, plan->kept
+            &edit, plan->edits, spec, (const ByteSlice*)plan->slices.data, plan->kept
         );
     }
     if (status == STATUS_OK && is_issuer) {
@@ -1086,7 +1089,10 @@ static void publish_result(
 
     const ByteSlice middle =
         slice_sub(slice_from_parts(new_bytes, new_len), prefix, new_len - suffix);
-    status = sel_set_push(&plan.edits, sel_from_range(prefix, old_len - suffix, true));
+    status = sel_set_create(allocator_heap(), &plan.edits);
+    if (status == STATUS_OK) {
+        status = sel_set_push(plan.edits, sel_from_range(prefix, old_len - suffix, true));
+    }
     if (status == STATUS_OK) {
         status = heap_buf_append(&plan.slices, &middle, (uint64_t)sizeof(middle));
     }
@@ -1386,13 +1392,13 @@ static void publish_result(
 
     View* view = ws_focused_view(workspace);
     const BufferSlot* slot = ws_focused_buffer(workspace);
-    const uint64_t count = sel_set_count(&view->sel);
+    const uint64_t count = sel_set_count(view->sel);
     assert(count > 0);
 
     batch->kind = kind;
     batch->buffer = view->buffer;
     batch->view = workspace->focus;
-    batch->primary = view->sel.primary;
+    batch->primary = sel_set_primary_index(view->sel);
     ExecStatus status = heap_buf_append(&batch->command, command.ptr, command.len);
     if (status == STATUS_OK) {
         status = heap_buf_resize(&batch->targets, count * (uint64_t)sizeof(FilterTarget));
@@ -1403,7 +1409,7 @@ static void publish_result(
         return status;
     }
 
-    const Selection* items = sel_set_items(&view->sel);
+    const Selection* items = sel_set_items(view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         status =
             target_init(target_at(batch, index), sel_start(items[index]), sel_end(items[index]));
@@ -1413,7 +1419,7 @@ static void publish_result(
         }
     }
     if (kind == FILTER_PIPE) {
-        status = byte_range_snapshot(slot->buf, &view->sel, &batch->input, batch);
+        status = byte_range_snapshot(slot->buf, view->sel, &batch->input, batch);
     }
     if (status != STATUS_OK) {
         reset_batch(workspace);

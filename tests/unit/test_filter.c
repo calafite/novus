@@ -90,7 +90,7 @@ static void test_pipe_uppercases_every_selection_in_one_undo(void) {
     drain(&fx);
     FX_TEXT(&fx, "ABC\nDEF\nGHI\n");
     FX_SELS(&fx, fwd(0, 3), fwd(4, 7), fwd(8, 11));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     TEST_ASSERT(message_has(&fx, "filtered 3 selections"));
     keys(&fx, "u");
     FX_TEXT(&fx, "abc\ndef\nghi\n");
@@ -336,7 +336,7 @@ static void test_edit_in_another_view_remaps(void) {
     drain(&fx);
     FX_TEXT(&fx, "ZZone TWO three\n");
     const View* issuing = ws_view_const(&fx.ws, first);
-    expect_set(&issuing->sel, (Selection[]){ fwd(6, 9) }, 1);
+    expect_set(issuing->sel, (Selection[]){ fwd(6, 9) }, 1);
     fx_destroy(&fx);
 }
 

@@ -467,7 +467,7 @@ void gsigns_cancel_buffer(Workspace* ws, uint32_t buffer) {
     }
     uint64_t line_idx = 0;
     uint64_t line_start = 0;
-    uint64_t head = sel_set_primary(&view->sel).head;
+    uint64_t head = sel_set_primary(view->sel).head;
     ExecStatus st = buffer_byte_to_line(slot->buf, head, &line_idx, &line_start);
     if (st != STATUS_OK) {
         return st;

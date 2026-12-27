@@ -99,7 +99,7 @@ static void test_primary_and_secondary_selections_are_distinct(void) {
     TEST_ASSERT(fx_cell_is(&fx, 0, 2, "l"));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 0 && fx.cursor.col == 2);
 
-    fx_view(&fx)->sel.primary = 1;
+    sel_set_set_primary(fx_view(&fx)->sel, 1);
     fx_render(&fx);
     TEST_ASSERT(bg_is(&fx, 0, 0, theme.secondary_selection_bg));
     TEST_ASSERT(bg_is(&fx, 0, 2, theme.secondary_cursor_bg));
@@ -336,7 +336,7 @@ static void test_resize_and_edit_consistency(void) {
         == STATUS_OK
     );
     ref.ws.mode = MODE_INSERT;
-    FX_SET(&ref, 0, sel_set_primary(&fx_view(&fx)->sel));
+    FX_SET(&ref, 0, sel_set_primary(fx_view(&fx)->sel));
     fx_view(&ref)->anchor = fx_view(&fx)->anchor;
     fx_render(&ref);
     TEST_ASSERT(ref.cursor.row == rc.row && ref.cursor.col == rc.col);
@@ -503,7 +503,7 @@ static void test_missing_file_opens_as_new_buffer(void) {
     );
     TEST_ASSERT(buffer_total_bytes(ws_focused_buffer(&ws)->buf) == 0);
     TEST_ASSERT(!buffer_is_dirty(ws_focused_buffer(&ws)->buf));
-    TEST_ASSERT(sel_set_count(&ws_focused_view(&ws)->sel) == 1);
+    TEST_ASSERT(sel_set_count(ws_focused_view(&ws)->sel) == 1);
     ws_destroy(&ws);
     arena_destroy(scratch);
 }

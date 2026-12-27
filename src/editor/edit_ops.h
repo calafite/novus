@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #pragma once
 
@@ -118,4 +118,4 @@
  * @param ed active edit context, must not be null.
  * @param set selection set swapped with the view's active set, must not be null.
  */
-void ed_swap_set(EditCtx* ed, SelectionSet* set);
+void ed_swap_set(EditCtx* ed, SelectionSet** set);

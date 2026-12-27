@@ -101,7 +101,7 @@ bool lfeat_context(Workspace* ws, uint32_t caps, const char* what, LfCtx* out) {
         .doc = doc,
         .srv = srv,
         .srv_idx = (uint32_t)(doc->server - 1U),
-        .head = sel_set_primary(&view->sel).head,
+        .head = sel_set_primary(view->sel).head,
     };
     return true;
 }
@@ -206,7 +206,7 @@ bool lfeat_answer_in_place(const Workspace* ws, const LspPending* pending) {
         return false;
     }
     const View* view = ws_focused_view_const(ws);
-    return view->buffer.raw == pending->buffer && sel_set_primary(&view->sel).head == pending->aux;
+    return view->buffer.raw == pending->buffer && sel_set_primary(view->sel).head == pending->aux;
 }
 
 bool lfeat_focus_is(const Workspace* ws, uint32_t buffer) {

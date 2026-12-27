@@ -9,6 +9,7 @@
 #include "buffer/change.h"
 #include "core/arena.h"
 #include "core/fs.h"
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -296,20 +297,19 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     assert(view != nullptr);
     assert(source != nullptr);
 
-    SelectionSet fresh = { 0 };
-    sel_set_init(&fresh);
-    ExecStatus status = sel_set_clone(source, &fresh);
+    SelectionSet* fresh = nullptr;
+    ExecStatus status = sel_set_clone(allocator_heap(), source, &fresh);
     if (status == STATUS_OK) {
         const uint64_t total = buffer_total_bytes(ws_buffer_const(workspace, view->buffer)->buf);
-        status = sel_set_clamp(&fresh, total);
+        status = sel_set_clamp(fresh, total);
     }
     if (status == STATUS_OK) {
-        const SelectionSet previous = view->sel;
+        SelectionSet* previous = view->sel;
         view->sel = fresh;
         fresh = previous;
-        status = goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+        status = goal_cols_reset(&view->goals, sel_set_count(view->sel));
     }
-    sel_set_destroy(&fresh);
+    sel_set_destroy(fresh);
     return status;
 }
 
@@ -326,7 +326,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     assert(view != nullptr);
 
     view->anchor = workspace->prompt.orig_anchor;
-    return install_clone(workspace, view, &workspace->prompt.orig_sel);
+    return install_clone(workspace, view, workspace->prompt.orig_sel);
 }
 
 /**
@@ -347,13 +347,13 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     assert(count == 0 || hits != nullptr);
 
     for (uint64_t index = 0; index < count; index += 1U) {
-        const ExecStatus status = sel_set_push(&view->sel, hits[index]);
+        const ExecStatus status = sel_set_push(view->sel, hits[index]);
         if (status != STATUS_OK) {
             return status;
         }
     }
-    sel_set_set_primary(&view->sel, sel_set_count(&view->sel) - 1U);
-    return sel_set_normalize(&view->sel);
+    sel_set_set_primary(view->sel, sel_set_count(view->sel) - 1U);
+    return sel_set_normalize(view->sel);
 }
 
 /**
@@ -379,21 +379,21 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     const Selection* hits = (const Selection*)job->hits.data;
     ExecStatus status = STATUS_OK;
     if (is_preview) {
-        status = install_clone(workspace, view, &workspace->prompt.orig_sel);
+        status = install_clone(workspace, view, workspace->prompt.orig_sel);
         if (status != STATUS_OK) {
             return status;
         }
     }
 
     if (!job->extend) {
-        status = sel_set_assign_single(&view->sel, hits[count - 1U]);
+        status = sel_set_assign_single(view->sel, hits[count - 1U]);
     } else {
         status = push_hit_selections(view, hits, count);
     }
     if (status != STATUS_OK) {
         return status;
     }
-    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+    return goal_cols_reset(&view->goals, sel_set_count(view->sel));
 }
 
 /**
@@ -733,10 +733,13 @@ void search_job_release(SearchJob* job) {
 
     job_cancel(workspace);
     View* view = ws_focused_view(workspace);
-    const ExecStatus status = sel_set_clone(&view->sel, &workspace->prompt.orig_sel);
+    SelectionSet* fresh_orig = nullptr;
+    const ExecStatus status = sel_set_clone(allocator_heap(), view->sel, &fresh_orig);
     if (status != STATUS_OK) {
         return status;
     }
+    sel_set_destroy(workspace->prompt.orig_sel);
+    workspace->prompt.orig_sel = fresh_orig;
     workspace->prompt.orig_anchor = view->anchor;
     workspace->prompt.count = max_u32(count, 1U);
 
@@ -785,7 +788,7 @@ void search_job_release(SearchJob* job) {
     }
 
     const RegexDir dir = prompt_dir(workspace);
-    const Selection primary = sel_set_primary(&workspace->prompt.orig_sel);
+    const Selection primary = sel_set_primary(workspace->prompt.orig_sel);
     const SearchSpec spec = {
         .pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len),
         .view = workspace->focus,
@@ -832,7 +835,7 @@ void search_job_release(SearchJob* job) {
         return STATUS_OK;
     }
 
-    const Selection primary = sel_set_primary(&view->sel);
+    const Selection primary = sel_set_primary(view->sel);
     const ByteSlice pattern =
         has_typed ? slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len)
                   : slice_from_parts(
@@ -889,7 +892,7 @@ void search_job_release(SearchJob* job) {
 
     const bool last_forward = workspace->last_search.dir == REGEX_DIR_FORWARD;
     const RegexDir dir = last_forward != reverse ? REGEX_DIR_FORWARD : REGEX_DIR_BACKWARD;
-    const Selection primary = sel_set_primary(&edit->view->sel);
+    const Selection primary = sel_set_primary(edit->view->sel);
     const SearchSpec spec = {
         .pattern = slice_from_parts(
             workspace->last_search.pattern.data, workspace->last_search.pattern.len
@@ -987,7 +990,7 @@ void search_job_release(SearchJob* job) {
     assert(frame != nullptr);
 
     Workspace* workspace = edit->ws;
-    const Selection primary = sel_set_primary(&edit->view->sel);
+    const Selection primary = sel_set_primary(edit->view->sel);
     const uint64_t length = sel_len(primary);
     if (length == 0) {
         ws_set_error(workspace, "no selection to search for");

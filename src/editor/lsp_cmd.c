@@ -314,11 +314,11 @@ static ExecStatus build_report(const Workspace* ws, BufferId focused, HeapBuf* o
 [[nodiscard]] ExecStatus lcmd_jump_to(Workspace* ws, uint64_t pos) {
     View* view = ws_focused_view(ws);
     uint64_t total = buffer_total_bytes(ws_buffer(ws, view->buffer)->buf);
-    ExecStatus st = sel_set_assign_single(&view->sel, sel_point(min_u64(pos, total)));
+    ExecStatus st = sel_set_assign_single(view->sel, sel_point(min_u64(pos, total)));
     if (st != STATUS_OK) {
         return st;
     }
-    return goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+    return goal_cols_reset(&view->goals, sel_set_count(view->sel));
 }
 
 [[nodiscard]] ExecStatus lcmd_diag_goto(Workspace* ws, bool forward) {
@@ -329,7 +329,7 @@ static ExecStatus build_report(const Workspace* ws, BufferId focused, HeapBuf* o
         ws_set_message(ws, "no diagnostics");
         return STATUS_OK;
     }
-    uint64_t head = sel_set_primary(&view->sel).head;
+    uint64_t head = sel_set_primary(view->sel).head;
     uint64_t idx = lsp_diags_neighbor(set, head, forward);
     if (idx == UINT64_MAX) {
         return STATUS_OK;
@@ -351,7 +351,7 @@ static ExecStatus build_report(const Workspace* ws, BufferId focused, HeapBuf* o
 
 static JumpEntry jump_here(const Workspace* ws) {
     const View* view = ws_focused_view_const(ws);
-    return (JumpEntry){ .pos = sel_set_primary(&view->sel).head, .buffer = view->buffer.raw };
+    return (JumpEntry){ .pos = sel_set_primary(view->sel).head, .buffer = view->buffer.raw };
 }
 
 /*

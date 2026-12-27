@@ -28,15 +28,15 @@ static void obj_case_bytes(
 ) {
     Buffer* buf = nullptr;
     buf_from_bytes(&buf, text);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, in, in_count, 0);
     TextObjSpec spec = { 0 };
     TEST_ASSERT(textobj_spec_from_char(key, &spec));
     spec.around = around;
     spec.count = count;
-    TEST_ASSERT(textobj_select(buf, &set, spec) == STATUS_OK);
-    expect_set_at(line, &set, out, out_count);
-    sel_set_destroy(&set);
+    TEST_ASSERT(textobj_select(buf, set, spec) == STATUS_OK);
+    expect_set_at(line, set, out, out_count);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
@@ -203,34 +203,34 @@ static void test_match_bracket(void) {
     const char* text = "f(a(b)c)";
     Buffer* buf = nullptr;
     buf_from(&buf, text);
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(1, 2)), 0);
-    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
-    expect_set(&set, SELS(fwd(7, 8)));
-    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
-    expect_set(&set, SELS(fwd(1, 2)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(textobj_match_bracket(buf, set, false) == STATUS_OK);
+    expect_set(set, SELS(fwd(7, 8)));
+    TEST_ASSERT(textobj_match_bracket(buf, set, false) == STATUS_OK);
+    expect_set(set, SELS(fwd(1, 2)));
+    sel_set_destroy(set);
 
     set_fill(&set, SELS(fwd(2, 3), fwd(3, 4)), 0);
-    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
-    expect_set(&set, SELS(fwd(2, 3), fwd(5, 6)));
-    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
-    expect_set(&set, SELS(fwd(2, 3), fwd(3, 4)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(textobj_match_bracket(buf, set, false) == STATUS_OK);
+    expect_set(set, SELS(fwd(2, 3), fwd(5, 6)));
+    TEST_ASSERT(textobj_match_bracket(buf, set, false) == STATUS_OK);
+    expect_set(set, SELS(fwd(2, 3), fwd(3, 4)));
+    sel_set_destroy(set);
 
     set_fill(&set, SELS(fwd(1, 2)), 0);
-    TEST_ASSERT(textobj_match_bracket(buf, &set, true) == STATUS_OK);
-    expect_set(&set, SELS(fwd(1, 8)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(textobj_match_bracket(buf, set, true) == STATUS_OK);
+    expect_set(set, SELS(fwd(1, 8)));
+    sel_set_destroy(set);
     set_fill(&set, SELS(fwd(7, 8)), 0);
-    TEST_ASSERT(textobj_match_bracket(buf, &set, true) == STATUS_OK);
-    expect_set(&set, SELS(bwd(1, 8)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(textobj_match_bracket(buf, set, true) == STATUS_OK);
+    expect_set(set, SELS(bwd(1, 8)));
+    sel_set_destroy(set);
     set_fill(&set, SELS(fwd(1, 2), fwd(7, 8)), 1);
-    TEST_ASSERT(textobj_match_bracket(buf, &set, false) == STATUS_OK);
-    expect_set(&set, SELS(fwd(1, 2), fwd(7, 8)));
-    TEST_ASSERT(set.primary == 0);
-    sel_set_destroy(&set);
+    TEST_ASSERT(textobj_match_bracket(buf, set, false) == STATUS_OK);
+    expect_set(set, SELS(fwd(1, 2), fwd(7, 8)));
+    TEST_ASSERT(sel_set_primary_index(set) == 0);
+    sel_set_destroy(set);
     buffer_destroy(buf);
 
     Buffer* other = nullptr;
@@ -239,9 +239,9 @@ static void test_match_bracket(void) {
     const Selection expect[] = { fwd(2, 3), fwd(6, 7), fwd(10, 11), fwd(12, 13), fwd(16, 17) };
     for (uint64_t i = 0; i < 5; i += 1) {
         set_fill(&set, SELS(fwd(starts[i], starts[i] + 1)), 0);
-        TEST_ASSERT(textobj_match_bracket(other, &set, false) == STATUS_OK);
-        expect_set(&set, &expect[i], 1);
-        sel_set_destroy(&set);
+        TEST_ASSERT(textobj_match_bracket(other, set, false) == STATUS_OK);
+        expect_set(set, &expect[i], 1);
+        sel_set_destroy(set);
     }
     buffer_destroy(other);
 }
@@ -256,20 +256,20 @@ static void test_scan_limit(void) {
     text.data[body + 1] = ')';
     Buffer* buf = nullptr;
     buf_from_bytes(&buf, slice_from_parts(text.data, text.len));
-    SelectionSet set = { 0 };
+    SelectionSet* set = nullptr;
     TextObjSpec spec = { 0 };
     TEST_ASSERT(textobj_spec_from_char('(', &spec));
     spec.count = 1;
 
     set_fill(&set, SELS(fwd(body / 2, body / 2 + 1)), 0);
-    TEST_ASSERT(textobj_select(buf, &set, spec) == STATUS_OK);
-    expect_set(&set, SELS(fwd(1, body + 1)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(textobj_select(buf, set, spec) == STATUS_OK);
+    expect_set(set, SELS(fwd(1, body + 1)));
+    sel_set_destroy(set);
 
     set_fill(&set, SELS(fwd(body, body + 1)), 0);
-    TEST_ASSERT(textobj_select(buf, &set, spec) == STATUS_OK);
-    expect_set(&set, SELS(fwd(body, body + 1)));
-    sel_set_destroy(&set);
+    TEST_ASSERT(textobj_select(buf, set, spec) == STATUS_OK);
+    expect_set(set, SELS(fwd(body, body + 1)));
+    sel_set_destroy(set);
     buffer_destroy(buf);
     heap_buf_destroy(&text);
 }

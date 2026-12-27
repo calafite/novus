@@ -7,6 +7,7 @@
 
 #include "buffer/buffer.h"
 #include "buffer/change.h"
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -34,7 +35,7 @@ constexpr uint32_t HASH_PRIME = 16777619U;
 constexpr uint64_t NS_PER_MS_U64 = 1000000ULL;
 
 [[nodiscard]] ExecStatus comp_cursor(const EditCtx* ed, CompCursor* out) {
-    uint64_t head = sel_set_primary(&ed->view->sel).head;
+    uint64_t head = sel_set_primary(ed->view->sel).head;
     uint64_t line = 0;
     uint64_t line_start = 0;
     ExecStatus st = buffer_byte_to_line(ed->buf, head, &line, &line_start);
@@ -378,7 +379,7 @@ static void truncate_local(CompState* comp) {
         return STATUS_OK;
     }
     uint64_t plen = (uint64_t)((int64_t)comp->word_back + delta);
-    uint64_t head = sel_set_primary(&ed.view->sel).head;
+    uint64_t head = sel_set_primary(ed.view->sel).head;
     uint8_t prefix_bytes[COMP_PATH_SCAN_MAX];
     if (plen > COMP_PATH_SCAN_MAX || plen > head) {
         comp_close(ws);
@@ -663,7 +664,7 @@ static ExecStatus push_cursor_edits(
     TextEditList* list,
     bool* out_fit
 ) {
-    const SelectionSet* set = &ed->view->sel;
+    const SelectionSet* set = ed->view->sel;
     uint64_t count = sel_set_count(set);
     int64_t back = (int64_t)item->back + delta;
     uint64_t total = buffer_total_bytes(ed->buf);
@@ -680,7 +681,8 @@ static ExecStatus push_cursor_edits(
             *out_fit = false;
             break;
         }
-        ExecStatus st = tedit_push(list, start, end, text, i == set->primary ? 2U : 1U);
+        ExecStatus st =
+            tedit_push(list, start, end, text, i == sel_set_primary_index(set) ? 2U : 1U);
         if (st != STATUS_OK) {
             return st;
         }
@@ -752,14 +754,14 @@ static ExecStatus cursors_after(
             return st;
         }
     }
-    out->primary = primary;
+    sel_set_set_primary(out, primary);
     return STATUS_OK;
 }
 
 typedef struct {
     TextEditList list;
-    SelectionSet swept;
-    SelectionSet cursors;
+    SelectionSet* swept;
+    SelectionSet* cursors;
     HeapBuf texts;
 } AcceptEdit;
 
@@ -770,12 +772,12 @@ static ExecStatus apply_accept(Workspace* ws, EditCtx* ed, AcceptEdit* edit) {
     }
     if (st == STATUS_OK) {
         st = ed_sweep_other(
-            ed, &edit->swept, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
+            ed, edit->swept, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
             (const ByteSlice*)edit->texts.data, tedit_count(&edit->list)
         );
     }
     if (st == STATUS_OK) {
-        st = cursors_after(&edit->list, &edit->swept, ws->changes, &edit->cursors);
+        st = cursors_after(&edit->list, edit->swept, ws->changes, edit->cursors);
     }
     if (st == STATUS_OK) {
         ed_swap_set(ed, &edit->cursors);
@@ -798,13 +800,22 @@ static ExecStatus apply_accept(Workspace* ws, EditCtx* ed, AcceptEdit* edit) {
     const CompItem item = comp_items(comp)[match->item];
     AcceptEdit edit = { 0 };
     tedit_init(&edit.list);
-    sel_set_init(&edit.swept);
-    sel_set_init(&edit.cursors);
+    ExecStatus st = sel_set_create(allocator_heap(), &edit.swept);
+    if (st == STATUS_OK) {
+        st = sel_set_create(allocator_heap(), &edit.cursors);
+    }
+    if (st != STATUS_OK) {
+        sel_set_destroy(edit.cursors);
+        sel_set_destroy(edit.swept);
+        tedit_destroy(&edit.list);
+        heap_buf_destroy(&edit.texts);
+        return st;
+    }
     heap_buf_init(&edit.texts);
     bool fit = false;
     bool fit_extra = false;
     ByteSlice text = comp_string(comp, item.text_off, item.text_len);
-    ExecStatus st = push_cursor_edits(&ed, &item, text, delta, &edit.list, &fit);
+    st = push_cursor_edits(&ed, &item, text, delta, &edit.list, &fit);
     if (st == STATUS_OK && fit) {
         st = push_extra_edits(ws, &ed, comp, &item, &edit.list, &fit_extra);
     }
@@ -814,7 +825,7 @@ static ExecStatus apply_accept(Workspace* ws, EditCtx* ed, AcceptEdit* edit) {
         st = st == STATUS_ERR_INVALID ? STATUS_OK : st;
     }
     if (st == STATUS_OK && fit) {
-        st = tedit_to_set(&edit.list, &edit.swept, &edit.texts);
+        st = tedit_to_set(&edit.list, edit.swept, &edit.texts);
         fit = st == STATUS_OK;
         st = st == STATUS_ERR_INVALID ? STATUS_OK : st;
     }
@@ -828,8 +839,8 @@ static ExecStatus apply_accept(Workspace* ws, EditCtx* ed, AcceptEdit* edit) {
         comp_close(ws);
     }
     heap_buf_destroy(&edit.texts);
-    sel_set_destroy(&edit.cursors);
-    sel_set_destroy(&edit.swept);
+    sel_set_destroy(edit.cursors);
+    sel_set_destroy(edit.swept);
     tedit_destroy(&edit.list);
     if (st == STATUS_OK && fit && reopen) {
         return comp_open(ws, false);

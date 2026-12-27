@@ -184,7 +184,7 @@ static bool file_path_ends_with(Fx* fx, const char* suffix) {
 }
 
 static Selection primary_sel(const Fx* fx) {
-    return sel_set_primary(&fx_view_c(fx)->sel);
+    return sel_set_primary(fx_view_c(fx)->sel);
 }
 
 static InputEvent parse_one(const char* bytes, uint64_t len, bool* got) {
@@ -424,13 +424,13 @@ static void test_double_click_selects_word_and_alt_click_adds_cursor(void) {
     FX_SELS(&fx, fwd(11, 13));
     click_at(&fx, 0, 1, 0);
     click_at(&fx, KEY_MOD_ALT, 4, 1);
-    TEST_ASSERT(sel_set_count(&fx_view(&fx)->sel) == 2U);
+    TEST_ASSERT(sel_set_count(fx_view(&fx)->sel) == 2U);
     FX_SELS(&fx, fwd(1, 2), fwd(20, 21));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1U);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1U);
     click_at(&fx, KEY_MOD_ALT, 4, 0);
-    TEST_ASSERT(sel_set_count(&fx_view(&fx)->sel) == 3U);
+    TEST_ASSERT(sel_set_count(fx_view(&fx)->sel) == 3U);
     click_at(&fx, 0, 4, 0);
-    TEST_ASSERT(sel_set_count(&fx_view(&fx)->sel) == 1U);
+    TEST_ASSERT(sel_set_count(fx_view(&fx)->sel) == 1U);
     fx_destroy(&fx);
 }
 

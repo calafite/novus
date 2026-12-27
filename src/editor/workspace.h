@@ -160,7 +160,7 @@ typedef struct {
 /* rect includes the view's status row, which is the last row of the rectangle. */
 typedef struct {
     BufferId buffer;
-    SelectionSet sel;
+    SelectionSet* sel;
     GoalCols goals;
     LayoutCache cache;
     LayoutConfig cfg;
@@ -306,7 +306,7 @@ typedef struct {
     uint32_t cand_token;
     bool popup_hidden;
     bool filled;
-    SelectionSet orig_sel;
+    SelectionSet* orig_sel;
     ScrollAnchor orig_anchor;
 } CommandPrompt;
 
@@ -381,7 +381,7 @@ typedef struct {
 typedef struct {
     Regex* re;
     RegexIter* iter;
-    SelectionSet src;
+    SelectionSet* src;
     HeapBuf hits;
     ByteBuffer* text;
     HeapBuf tmpl;

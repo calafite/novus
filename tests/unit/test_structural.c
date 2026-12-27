@@ -70,13 +70,13 @@ static void test_select_finds_all_matches_in_every_selection(void) {
     TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     TEST_ASSERT(fx.ws.reserved_rows == 0);
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11), fwd(16, 19));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 0);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 0);
     TEST_ASSERT(!editor_has_jobs(&fx.ws));
 
     FX_SET(&fx, 1, fwd(0, 7), fwd(8, 19));
     keys(&fx, "so+<CR>");
     FX_SELS(&fx, fwd(1, 3), fwd(9, 11), fwd(17, 19));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     fx_destroy(&fx);
 }
 
@@ -86,7 +86,7 @@ static void test_select_primary_falls_to_next_then_last(void) {
     FX_SET(&fx, 1, fwd(0, 3), fwd(4, 7), fwd(8, 11));
     keys(&fx, "sfoo<CR>");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     FX_SET(&fx, 2, fwd(0, 3), fwd(4, 7), fwd(8, 11));
     keys(&fx, "sbar<CR>");
     FX_SELS(&fx, fwd(4, 7));
@@ -144,7 +144,7 @@ static void test_keep_and_remove_filter_selections(void) {
     FX_SET(&fx, 2, fwd(0, 3), fwd(4, 7), fwd(8, 11));
     keys(&fx, "Kfoo<CR>");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     FX_SET(&fx, 0, fwd(0, 3), fwd(4, 7), fwd(8, 11));
     keys(&fx, "Kb<CR>");
     FX_SELS(&fx, fwd(4, 7));
@@ -163,7 +163,7 @@ static void test_keep_remove_never_leave_empty_set(void) {
     FX_SET(&fx, 1, fwd(0, 3), fwd(8, 11));
     keys(&fx, "Kzzz<CR>");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     TEST_ASSERT(fx_message_is(&fx, "no matches"));
     keys(&fx, "<A-K>o<CR>");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11));
@@ -337,7 +337,7 @@ static void test_tiny_budget_matches_immediate_result(void) {
         sfx_init_sized(&fast, text, WIDE_COLS);
         keys(&fast, scripts[i]);
         TEST_ASSERT(!editor_has_jobs(&fast.ws));
-        TEST_ASSERT(sel_set_equal(&fx_view(&fast)->sel, &fx_view(&slow)->sel));
+        TEST_ASSERT(sel_set_equal(fx_view(&fast)->sel, fx_view(&slow)->sel));
         fx_destroy(&fast);
         fx_destroy(&slow);
     }
@@ -389,8 +389,8 @@ static void test_job_follows_edits_from_another_view(void) {
     TEST_ASSERT(editor_has_jobs(&fx.ws));
     run_to_completion(&fx);
     const View* v = ws_view_const(&fx.ws, first);
-    TEST_ASSERT(sel_set_count(&v->sel) == 1);
-    Selection got = sel_set_items(&v->sel)[0];
+    TEST_ASSERT(sel_set_count(v->sel) == 1);
+    Selection got = sel_set_items(v->sel)[0];
     TEST_ASSERT(got.anchor == HAYSTACK_NEEDLE_POS + 2U && got.head == HAYSTACK_NEEDLE_POS + 8U);
     fx_destroy(&fx);
 }
@@ -555,9 +555,9 @@ static void test_substitute_remaps_other_views(void) {
     split_second_view(&fx, &first, &second);
     keys(&fx, "%:s/foo/XYZW/g<CR>");
     const View* v = ws_view_const(&fx.ws, first);
-    TEST_ASSERT(sel_set_count(&v->sel) == 2);
-    TEST_ASSERT(sel_set_items(&v->sel)[0].anchor == 5 && sel_set_items(&v->sel)[0].head == 8);
-    TEST_ASSERT(sel_set_items(&v->sel)[1].anchor == 14 && sel_set_items(&v->sel)[1].head == 17);
+    TEST_ASSERT(sel_set_count(v->sel) == 2);
+    TEST_ASSERT(sel_set_items(v->sel)[0].anchor == 5 && sel_set_items(v->sel)[0].head == 8);
+    TEST_ASSERT(sel_set_items(v->sel)[1].anchor == 14 && sel_set_items(v->sel)[1].head == 17);
     fx_destroy(&fx);
 }
 

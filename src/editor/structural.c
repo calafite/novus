@@ -8,6 +8,7 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "core/fs.h"
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -112,7 +113,7 @@ static void reset_scan(StructJob* job) {
     job->cur = 0;
     job->piece_from = 0;
     job->done_bytes = 0;
-    job->total_bytes = total_selection_bytes(&job->src);
+    job->total_bytes = total_selection_bytes(job->src);
     job->primary_hit = 0;
     job->match_total = 0;
 }
@@ -150,7 +151,7 @@ static void reset_scan(StructJob* job) {
 
     const Selection selection = sel_set_items(source)[job->cur];
     *should_scan = true;
-    if (job->cur == source->primary) {
+    if (job->cur == sel_set_primary_index(source)) {
         job->primary_hit = selection_hits(job);
     }
     job->piece_from = sel_start(selection);
@@ -178,7 +179,7 @@ static void reset_scan(StructJob* job) {
 [[nodiscard]] static ExecStatus end_source(StructJob* job, bool found) {
     assert(job != nullptr);
 
-    const Selection selection = sel_set_items(&job->src)[job->cur];
+    const Selection selection = sel_set_items(job->src)[job->cur];
     if (job->iter != nullptr) {
         regex_iter_destroy(job->iter);
         job->iter = nullptr;
@@ -322,20 +323,23 @@ static void reset_scan(StructJob* job) {
     const uint64_t count = selection_hits(job);
     assert(count > 0);
 
-    SelectionSet fresh = { 0 };
-    sel_set_init(&fresh);
-    ExecStatus status = heap_buf_append(&fresh.items, job->hits.data, job->hits.len);
-    if (status == STATUS_OK) {
-        sel_set_set_primary(&fresh, min_u64(job->primary_hit, count - 1U));
-        status = sel_set_normalize(&fresh);
+    SelectionSet* fresh = nullptr;
+    ExecStatus status = sel_set_create(allocator_heap(), &fresh);
+    const Selection* hits = reinterpret_cast(const Selection*, job->hits.data);
+    for (uint64_t index = 0; index < count && status == STATUS_OK; index += 1U) {
+        status = sel_set_push(fresh, hits[index]);
     }
     if (status == STATUS_OK) {
-        const SelectionSet previous = view->sel;
+        sel_set_set_primary(fresh, min_u64(job->primary_hit, count - 1U));
+        status = sel_set_normalize(fresh);
+    }
+    if (status == STATUS_OK) {
+        SelectionSet* previous = view->sel;
         view->sel = fresh;
         fresh = previous;
-        status = goal_cols_reset(&view->goals, sel_set_count(&view->sel));
+        status = goal_cols_reset(&view->goals, sel_set_count(view->sel));
     }
-    sel_set_destroy(&fresh);
+    sel_set_destroy(fresh);
     return status;
 }
 
@@ -480,8 +484,12 @@ static void publish_count(Workspace* workspace, uint64_t count) {
     BufferSlot* slot = ws_buffer(workspace, workspace->job.buffer);
     View* view = ws_view(workspace, view_id);
     ExecStatus status = STATUS_OK;
-    SelectionSet edits = { 0 };
-    sel_set_init(&edits);
+    SelectionSet* edits = nullptr;
+    status = sel_set_create(allocator_heap(), &edits);
+    if (status != STATUS_OK) {
+        structural_job_release(job);
+        return status;
+    }
 
     const uint64_t count = edit_hits(job);
     EditCtx edit = {
@@ -501,7 +509,7 @@ static void publish_count(Workspace* workspace, uint64_t count) {
         goto cleanup;
     }
 
-    status = build_edit_set(job, &edits);
+    status = build_edit_set(job, edits);
     if (status == STATUS_OK) {
         status = build_slices(job);
     }
@@ -509,13 +517,13 @@ static void publish_count(Workspace* workspace, uint64_t count) {
         goto cleanup;
     }
 
-    status = commit_substitution_edits(&edit, &edits, (const ByteSlice*)job->slices.data, count);
+    status = commit_substitution_edits(&edit, edits, (const ByteSlice*)job->slices.data, count);
     if (status == STATUS_OK) {
         publish_count(workspace, count);
     }
 
 cleanup:
-    sel_set_destroy(&edits);
+    sel_set_destroy(edits);
     structural_job_release(job);
     return status;
 }
@@ -596,7 +604,7 @@ cleanup:
     *should_yield = false;
     if (job->iter == nullptr) {
         bool should_scan = true;
-        const ExecStatus init_status = begin_source(job, &job->src, &should_scan);
+        const ExecStatus init_status = begin_source(job, job->src, &should_scan);
         if (init_status != STATUS_OK) {
             return init_status;
         }
@@ -641,7 +649,7 @@ cleanup:
 
     StructJob* job = &workspace->job.structural;
     while (true) {
-        if (job->cur >= sel_set_count(&job->src)) {
+        if (job->cur >= sel_set_count(job->src)) {
             return finish_job(workspace);
         }
 
@@ -691,25 +699,25 @@ void structural_job_release(StructJob* job) {
 
     StructJob* job = &workspace->job.structural;
     const Buffer* buffer = job_buffer(workspace);
-    ExecStatus status = pos_map_selections(map, &job->src);
+    ExecStatus status = pos_map_selections(map, job->src);
     if (status != STATUS_OK) {
         return status;
     }
 
     const uint64_t total = buffer_total_bytes(buffer);
-    status = sel_set_clamp(&job->src, total);
+    status = sel_set_clamp(job->src, total);
     if (status != STATUS_OK) {
         return status;
     }
 
-    const uint64_t count = sel_set_count(&job->src);
-    Selection* items = sel_set_items_mut(&job->src);
+    const uint64_t count = sel_set_count(job->src);
+    Selection* items = sel_set_items_mut(job->src);
     for (uint64_t index = 0; index < count; index += 1U) {
         items[index].anchor = search_snap_cp(buffer, items[index].anchor);
         items[index].head = search_snap_cp(buffer, items[index].head);
     }
 
-    status = sel_set_normalize(&job->src);
+    status = sel_set_normalize(job->src);
     if (status != STATUS_OK) {
         return status;
     }
@@ -733,9 +741,9 @@ void structural_job_release(StructJob* job) {
     }
 
     uint64_t done = job->done_bytes;
-    const bool has_active_source = job->iter != nullptr && job->cur < sel_set_count(&job->src);
+    const bool has_active_source = job->iter != nullptr && job->cur < sel_set_count(job->src);
     if (has_active_source) {
-        const Selection selection = sel_set_items(&job->src)[job->cur];
+        const Selection selection = sel_set_items(job->src)[job->cur];
         const uint64_t offset =
             min_u64(max_u64(regex_iter_pos(job->iter), sel_start(selection)), sel_end(selection));
         done += offset - sel_start(selection);
@@ -768,15 +776,19 @@ void structural_job_release(StructJob* job) {
         return status;
     }
 
-    status = sel_set_clone(spec->source, &job->src);
+    SelectionSet* cloned = nullptr;
+    status = sel_set_clone(allocator_heap(), spec->source, &cloned);
     if (status == STATUS_OK) {
         status = heap_buf_resize(&job->tmpl, spec->replacement.len);
     }
     if (status != STATUS_OK) {
+        sel_set_destroy(cloned);
         regex_destroy(job->re);
         job->re = nullptr;
         return status;
     }
+    sel_set_destroy(job->src);
+    job->src = cloned;
     if (spec->replacement.len > 0) {
         core_memcpy(job->tmpl.data, spec->replacement.ptr, spec->replacement.len);
     }
@@ -848,10 +860,13 @@ void structural_job_release(StructJob* job) {
 
     job_cancel(workspace);
     View* view = ws_focused_view(workspace);
-    const ExecStatus status = sel_set_clone(&view->sel, &workspace->prompt.orig_sel);
+    SelectionSet* fresh_orig = nullptr;
+    const ExecStatus status = sel_set_clone(allocator_heap(), view->sel, &fresh_orig);
     if (status != STATUS_OK) {
         return status;
     }
+    sel_set_destroy(workspace->prompt.orig_sel);
+    workspace->prompt.orig_sel = fresh_orig;
     workspace->prompt.orig_anchor = view->anchor;
     workspace->prompt.count = 1;
     return ex_prompt_open(workspace, kind);
@@ -877,7 +892,7 @@ void structural_job_release(StructJob* job) {
     const StructSpec spec = {
         .pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len),
         .replacement = slice_empty(),
-        .source = &workspace->prompt.orig_sel,
+        .source = workspace->prompt.orig_sel,
         .view = workspace->focus,
         .op = op_for_prompt(workspace->prompt.kind),
         .purpose = STRUCT_PREVIEW,
@@ -928,7 +943,7 @@ void structural_job_release(StructJob* job) {
     const StructSpec spec = {
         .pattern = pattern,
         .replacement = slice_empty(),
-        .source = &view->sel,
+        .source = view->sel,
         .view = workspace->focus,
         .op = op_for_prompt(kind),
         .purpose = STRUCT_CONFIRM,
@@ -990,7 +1005,7 @@ void structural_job_release(StructJob* job) {
     const StructSpec spec = {
         .pattern = pattern,
         .replacement = replacement,
-        .source = &view->sel,
+        .source = view->sel,
         .view = workspace->focus,
         .op = STRUCT_SUBSTITUTE,
         .purpose = STRUCT_CONFIRM,

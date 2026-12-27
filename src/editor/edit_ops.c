@@ -8,6 +8,8 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -33,14 +35,23 @@
     assert(ed != nullptr);
     assert(out_blob != nullptr);
 
-    HeapBuf* blob = &ed->ws->scratch_buf;
-    blob->len = 0;
-    const ExecStatus status = sel_set_encode(&ed->view->sel, blob);
+    ByteBuffer* encoded = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0U, &encoded);
     if (status != STATUS_OK) {
         return status;
     }
-    *out_blob = slice_from_parts(blob->data, blob->len);
-    return STATUS_OK;
+    status = sel_set_encode(ed->view->sel, encoded);
+    if (status == STATUS_OK) {
+        HeapBuf* blob = &ed->ws->scratch_buf;
+        blob->len = 0;
+        const ByteSlice bytes = byte_buffer_slice(encoded);
+        status = heap_buf_append(blob, bytes.ptr, bytes.len);
+        if (status == STATUS_OK) {
+            *out_blob = slice_from_parts(blob->data, blob->len);
+        }
+    }
+    byte_buffer_destroy(encoded);
+    return status;
 }
 
 /**
@@ -65,7 +76,7 @@
         const UndoNode* node = undo_tree_get_const(buffer_undo_tree(ed->buf), steps[index].node_id);
         const SelMapDir direction = steps[index].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
         const ExecStatus status =
-            sel_set_map(&ed->view->sel, undo_node_changes(node), direction, ASSOC_BEFORE);
+            sel_set_map(ed->view->sel, undo_node_changes(node), direction, ASSOC_BEFORE);
         if (status != STATUS_OK) {
             return status;
         }
@@ -88,19 +99,19 @@
     const UndoNode* node = undo_tree_get_const(buffer_undo_tree(ed->buf), last->node_id);
     const ByteSlice blob =
         last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
-    SelectionSet restored = { 0 };
-    sel_set_init(&restored);
-
-    ExecStatus status = STATUS_OK;
-    const bool decoded =
-        sel_set_decode(&restored, blob) == STATUS_OK && sel_set_count(&restored) > 0;
+    SelectionSet* restored = nullptr;
+    ExecStatus status = sel_set_create(allocator_heap(), &restored);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    const bool decoded = sel_set_decode(restored, blob) == STATUS_OK && sel_set_count(restored) > 0;
     if (decoded) {
-        status = sel_set_clamp(&restored, buffer_total_bytes(ed->buf));
+        status = sel_set_clamp(restored, buffer_total_bytes(ed->buf));
         if (status == STATUS_OK) {
             ed_swap_set(ed, &restored);
         }
     }
-    sel_set_destroy(&restored);
+    sel_set_destroy(restored);
     return status;
 }
 
@@ -149,7 +160,7 @@
 [[nodiscard]] ExecStatus ed_reset_goals(EditCtx* ed) {
     assert(ed != nullptr);
 
-    return goal_cols_reset(&ed->view->goals, sel_set_count(&ed->view->sel));
+    return goal_cols_reset(&ed->view->goals, sel_set_count(ed->view->sel));
 }
 
 /**
@@ -224,7 +235,7 @@
     assert(ed->slot->group_open);
     assert(text_count == 0 || texts != nullptr);
 
-    return sel_edit_sweep(ed->buf, set, spec, texts, text_count, ed->ws->changes);
+    return sel_edit_sweep(ed->buf, set, spec, (SelEditTexts){ texts, text_count }, ed->ws->changes);
 }
 
 /**
@@ -244,7 +255,7 @@
     const ChangeSet* changes = ed->ws->changes;
     ExecStatus status = STATUS_OK;
     if (map_sel) {
-        status = sel_set_map(&ed->view->sel, changes, SEL_MAP_FORWARD, point_assoc);
+        status = sel_set_map(ed->view->sel, changes, SEL_MAP_FORWARD, point_assoc);
         if (status != STATUS_OK) {
             return status;
         }
@@ -277,7 +288,7 @@
 ) {
     assert(ed != nullptr);
 
-    const ExecStatus status = ed_sweep_other(ed, &ed->view->sel, spec, texts, text_count);
+    const ExecStatus status = ed_sweep_other(ed, ed->view->sel, spec, texts, text_count);
     if (status != STATUS_OK) {
         return status;
     }
@@ -324,11 +335,11 @@
  * @param ed active edit context, must not be null.
  * @param set selection set swapped with the view's active set, must not be null.
  */
-void ed_swap_set(EditCtx* ed, SelectionSet* set) {
+void ed_swap_set(EditCtx* ed, SelectionSet** set) {
     assert(ed != nullptr);
     assert(set != nullptr);
 
-    const SelectionSet previous = ed->view->sel;
+    SelectionSet* previous = ed->view->sel;
     ed->view->sel = *set;
     *set = previous;
 }

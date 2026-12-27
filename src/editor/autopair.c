@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/autopair.h"
 
@@ -223,8 +223,8 @@ static TypePlan plan_for(const LangPairs* pairs, uint8_t typed, Around around) {
 static bool all_selected(const EditCtx* ed) {
     assert(ed != nullptr);
 
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         if (sel_is_empty(items[index])) {
             return false;
@@ -388,7 +388,7 @@ static uint64_t texts_begin(const Texts* texts) {
 [[nodiscard]] static ExecStatus finish_selections(EditCtx* ed) {
     assert(ed != nullptr);
 
-    const ExecStatus status = sel_set_normalize(&ed->view->sel);
+    const ExecStatus status = sel_set_normalize(ed->view->sel);
     if (status != STATUS_OK) {
         return status;
     }
@@ -469,8 +469,8 @@ static uint64_t texts_begin(const Texts* texts) {
     assert(plans != nullptr);
     assert(counts != nullptr);
 
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     const ExecStatus resize_status = heap_buf_resize(plans, count);
     if (resize_status != STATUS_OK) {
         return resize_status;
@@ -510,10 +510,10 @@ static uint64_t texts_begin(const Texts* texts) {
     assert(ed != nullptr);
     assert(plans != nullptr);
 
-    if (sel_set_count(&ed->view->sel) != count) {
+    if (sel_set_count(ed->view->sel) != count) {
         return STATUS_OK;
     }
-    Selection* items = sel_set_items_mut(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         switch ((TypePlan)plans[index]) {
         case PLAN_PAIR:
@@ -559,7 +559,7 @@ static uint64_t texts_begin(const Texts* texts) {
         return status;
     }
 
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     const bool has_insertions = counts.skips < count;
     if (has_insertions) {
         status = sweep_texts(ed, texts, count);
@@ -819,8 +819,8 @@ static ByteSlice indent_unit(const EditCtx* ed, uint8_t* storage) {
     assert(back != nullptr);
     assert(expanded != nullptr);
 
-    const Selection* items = sel_set_items(&ed->view->sel);
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const Selection* items = sel_set_items(ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     const ExecStatus resize_status = heap_buf_resize(back, count * (uint64_t)sizeof(uint64_t));
     if (resize_status != STATUS_OK) {
         return resize_status;
@@ -867,10 +867,10 @@ static ByteSlice indent_unit(const EditCtx* ed, uint8_t* storage) {
     assert(ed != nullptr);
     assert(back_by != nullptr);
 
-    if (sel_set_count(&ed->view->sel) != count) {
+    if (sel_set_count(ed->view->sel) != count) {
         return STATUS_OK;
     }
-    Selection* items = sel_set_items_mut(&ed->view->sel);
+    Selection* items = sel_set_items_mut(ed->view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
         assert(items[index].head >= back_by[index]);
         items[index].head -= back_by[index];
@@ -905,7 +905,7 @@ static ByteSlice indent_unit(const EditCtx* ed, uint8_t* storage) {
         return status;
     }
 
-    const uint64_t count = sel_set_count(&ed->view->sel);
+    const uint64_t count = sel_set_count(ed->view->sel);
     status = sweep_texts(ed, texts, count);
     if (status != STATUS_OK || expanded == 0) {
         return status;

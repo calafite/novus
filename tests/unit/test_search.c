@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-11
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/mem.h"
@@ -49,10 +54,10 @@ static bool message_starts_with(const Fx* fx, const char* prefix) {
 
 static bool last_pattern_is(const Fx* fx, const char* expect) {
     return fx->ws.last_search.has_pattern
-        && slice_eq(
-            slice_from_parts(fx->ws.last_search.pattern.data, fx->ws.last_search.pattern.len),
-            slice_from_cstr(expect)
-        );
+           && slice_eq(
+               slice_from_parts(fx->ws.last_search.pattern.data, fx->ws.last_search.pattern.len),
+               slice_from_cstr(expect)
+           );
 }
 
 static uint32_t run_to_completion(Fx* fx) {
@@ -133,15 +138,15 @@ static void test_cancel_restores_selections_mode_and_scroll(void) {
     TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
     TEST_ASSERT(fx.ws.reserved_rows == 0);
     FX_SELS(&fx, fwd(0, 3), fwd(8, 9));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     TEST_ASSERT(!fx.ws.last_search.has_pattern);
 
     keys(&fx, "?baz<C-c>");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 9));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
 
     keys(&fx, "v/baz");
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 2);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 2);
     keys(&fx, "<Esc>");
     TEST_ASSERT(fx.ws.mode == MODE_SELECT);
     FX_SELS(&fx, fwd(0, 3), fwd(8, 9));
@@ -325,18 +330,18 @@ static void test_select_mode_adds_selections(void) {
     keys(&fx, "v/foo<CR>");
     TEST_ASSERT(fx.ws.mode == MODE_SELECT);
     FX_SELS(&fx, fwd(0, 1), fwd(8, 11));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     keys(&fx, "n");
     FX_SELS(&fx, fwd(0, 1), fwd(8, 11), fwd(16, 19));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 2);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 2);
     keys(&fx, "N");
     FX_SELS(&fx, fwd(0, 1), bwd(8, 11), fwd(16, 19));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     keys(&fx, "n");
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 2);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 2);
     keys(&fx, "2n");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11), fwd(16, 19));
-    TEST_ASSERT(fx_view(&fx)->sel.primary == 1);
+    TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 1);
     fx_destroy(&fx);
 }
 
@@ -425,7 +430,11 @@ static void test_star_forces_forward_and_plain_text(void) {
 
 static void test_star_escapes_invalid_bytes(void) {
     Fx fx = { 0 };
-    sfx_init(&fx, "a\xFF" "b\xFF" "c\xC3\xA9");
+    sfx_init(
+        &fx, "a\xFF"
+             "b\xFF"
+             "c\xC3\xA9"
+    );
     FX_SET(&fx, 0, fwd(1, 2));
     keys(&fx, "*");
     TEST_ASSERT(last_pattern_is(&fx, "\\xFF"));
@@ -524,7 +533,7 @@ static void test_tiny_budget_suspends_reports_progress_and_completes(void) {
     sfx_init_sized(&fast, text, WIDE_COLS);
     keys(&fast, "/[n]eedle<CR>");
     TEST_ASSERT(!editor_has_jobs(&fast.ws));
-    TEST_ASSERT(sel_set_equal(&fx_view(&fast)->sel, &fx_view(&slow)->sel));
+    TEST_ASSERT(sel_set_equal(fx_view(&fast)->sel, fx_view(&slow)->sel));
     fx_destroy(&fast);
     fx_destroy(&slow);
 }
@@ -631,8 +640,8 @@ static void test_job_positions_follow_edits_from_another_view(void) {
         TEST_ASSERT(editor_run_jobs(&fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
     }
     const View* v = ws_view_const(&fx.ws, first);
-    TEST_ASSERT(sel_set_count(&v->sel) == 1);
-    Selection got = sel_set_items(&v->sel)[0];
+    TEST_ASSERT(sel_set_count(v->sel) == 1);
+    Selection got = sel_set_items(v->sel)[0];
     TEST_ASSERT(got.anchor == HAYSTACK_NEEDLE_POS + 2U && got.head == HAYSTACK_NEEDLE_POS + 8U);
 
     ws_focus_view(&fx.ws, first);
@@ -644,7 +653,7 @@ static void test_job_positions_follow_edits_from_another_view(void) {
     keys(&fx, "u");
     TEST_ASSERT(editor_has_jobs(&fx.ws));
     run_to_completion(&fx);
-    got = sel_set_items(&ws_view_const(&fx.ws, first)->sel)[0];
+    got = sel_set_items(ws_view_const(&fx.ws, first)->sel)[0];
     TEST_ASSERT(got.anchor == HAYSTACK_NEEDLE_POS && got.head == HAYSTACK_NEEDLE_POS + 6U);
     fx_destroy(&fx);
 }
