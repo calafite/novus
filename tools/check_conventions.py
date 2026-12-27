@@ -598,6 +598,7 @@ def find_functions(body_code):
                     "name_offset": head_start + name_match.start(),
                     "params_start": index + 1,
                     "params_end": close,
+                    "body_start": after if is_definition else -1,
                 })
                 if is_definition:
                     index = after
@@ -1032,7 +1033,57 @@ def check_raw_casts(path, body_code, no_comments, offsets):
     return issues
 
 
-def check_file(root, path, strict_names):
+def count_params(params_text):
+    """Count declared parameters in a parameter list, excluding void and ellipsis."""
+    count = 0
+    for segment, _ in split_params(params_text):
+        stripped = strip_attributes(segment).strip()
+        if not stripped or stripped in ("void", "..."):
+            continue
+        count += 1
+    return count
+
+
+def check_density(path, body_code, functions, offsets, max_func_lines, max_params):
+    """Enforce function body line count and parameter count ceilings."""
+    issues = []
+    for item in functions:
+        if not item["is_definition"]:
+            continue
+        line = line_number(offsets, item["name_offset"])
+        params_text = body_code[item["params_start"]:item["params_end"]]
+        param_count = count_params(params_text)
+        if param_count > max_params:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "param-count",
+                    f"function '{item['name']}' has {param_count} parameters (max {max_params})",
+                )
+            )
+        body_start = item["body_start"]
+        if body_start < 0:
+            continue
+        body_end = find_matching(body_code, body_start, "{", "}")
+        if body_end == -1:
+            continue
+        open_line = line_number(offsets, body_start)
+        close_line = line_number(offsets, body_end)
+        body_lines = max(0, close_line - open_line - 1)
+        if body_lines > max_func_lines:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "func-length",
+                    f"function '{item['name']}' has {body_lines} body lines (max {max_func_lines})",
+                )
+            )
+    return issues
+
+
+def check_file(root, path, strict_names, density_limits):
     """Run all file-level convention checks on one repository source path."""
     full_path = root / path
     try:
@@ -1053,6 +1104,9 @@ def check_file(root, path, strict_names):
     issues.extend(check_docs(path, text, doc_blocks, functions, offsets))
     if strict_names:
         issues.extend(check_params(path, masked, functions, offsets))
+    if density_limits is not None:
+        max_func_lines, max_params = density_limits
+        issues.extend(check_density(path, body_code, functions, offsets, max_func_lines, max_params))
     return issues
 
 
@@ -1152,6 +1206,23 @@ def build_parser():
         action="store_true",
         help="disable banned parameter name checks",
     )
+    parser.add_argument(
+        "--max-func-lines",
+        type=int,
+        default=65,
+        help="maximum body lines between opening and closing braces (default: 65)",
+    )
+    parser.add_argument(
+        "--max-params",
+        type=int,
+        default=5,
+        help="maximum parameters allowed in a function definition (default: 5)",
+    )
+    parser.add_argument(
+        "--no-density",
+        action="store_true",
+        help="disable function length and parameter count checks",
+    )
     return parser
 
 
@@ -1165,10 +1236,16 @@ def main(arguments):
     if not options.paths and not options.all and not options.check_dag:
         print("conventions: specify --paths, --all, or --check-dag", file=sys.stderr)
         return 2
+    if options.max_func_lines < 1 or options.max_params < 0:
+        print("conventions: density limits must be positive lines and non-negative params", file=sys.stderr)
+        return 2
     try:
         root = find_root()
         excluded = load_excluded(root)
         strict_names = not options.no_strict_names
+        density_limits = (
+            None if options.no_density else (options.max_func_lines, options.max_params)
+        )
         selected = []
         if options.all:
             selected.extend(collect_sources(root, excluded))
@@ -1181,7 +1258,7 @@ def main(arguments):
                     selected.append(normalized)
         issues = []
         for path in selected:
-            issues.extend(check_file(root, path, strict_names))
+            issues.extend(check_file(root, path, strict_names, density_limits))
         if options.check_dag:
             filter_paths = set(selected) if (options.paths and not options.all) else None
             issues.extend(check_dag(root, excluded, filter_paths))

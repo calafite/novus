@@ -793,7 +793,7 @@ typedef enum : u8 {
  * @param search non-null search cursor
  * @return true when no positions remain inside [bound, position] or [position, bound]
  */
-[[nodiscard]] static bool range_is_empty(const RegexSearch* search) {
+[[nodiscard]] static bool search_range_empty(const RegexSearch* search) {
     if (search->direction == REGEX_DIR_FORWARD) {
         return search->position > search->bound;
     }
@@ -822,7 +822,7 @@ typedef enum : u8 {
     u64 total = run.reader.total;
     search->position = min_u64(search->position, total);
     search->bound = min_u64(search->bound, total);
-    if (range_is_empty(search)) {
+    if (search_range_empty(search)) {
         return finish_search(search, false);
     }
     run.context = fetch_context(&run.reader, search->position);

@@ -196,3 +196,57 @@ bool slice_find_byte(ByteSlice slice, u8 target, u64* out_index) {
         static_cast(u64, reinterpret_cast(uptr, found) - reinterpret_cast(uptr, slice.ptr));
     return true;
 }
+
+/**
+ * test whether a byte slice contains zero bytes.
+ *
+ * @param slice byte slice to inspect
+ * @return true when slice length is zero
+ */
+[[nodiscard]] bool slice_is_empty(ByteSlice slice) {
+    return slice.len == 0;
+}
+
+/**
+ * test whether a byte slice contains at least one occurrence of byte.
+ *
+ * @param slice byte slice to search
+ * @param byte target byte value to look for
+ * @return true when byte appears in slice
+ */
+[[nodiscard]] bool slice_contains_byte(ByteSlice slice, u8 byte) {
+    u64 index = 0;
+    return slice_find_byte(slice, byte, &index);
+}
+
+/**
+ * test whether a byte is an ASCII whitespace character trimmed by slice_trim_ascii.
+ *
+ * @param byte byte value to classify
+ * @return true for space, tab, carriage return, or line feed
+ */
+static bool is_ascii_trim_byte(u8 byte) {
+    return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n';
+}
+
+/**
+ * trim leading and trailing ASCII space, tab, CR, and LF bytes from a slice.
+ *
+ * @param slice source byte slice
+ * @return sub-slice with surrounding ASCII whitespace removed
+ */
+[[nodiscard]] ByteSlice slice_trim_ascii(ByteSlice slice) {
+    if (slice.len == 0) {
+        return slice_empty();
+    }
+    assert(slice.ptr != nullptr);
+    u64 start = 0;
+    while (start < slice.len && is_ascii_trim_byte(slice.ptr[start])) {
+        start += 1U;
+    }
+    u64 end = slice.len;
+    while (end > start && is_ascii_trim_byte(slice.ptr[end - 1U])) {
+        end -= 1U;
+    }
+    return slice_sub(slice, start, end);
+}

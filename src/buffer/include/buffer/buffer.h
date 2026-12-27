@@ -19,6 +19,24 @@
 typedef struct Buffer Buffer;
 typedef struct PieceTree PieceTree;
 
+typedef struct {
+    Buffer* buffer;
+    u32 generation;
+    bool active;
+} BufferEdit;
+
+typedef struct {
+    u64 offset;
+    u64 delete_length;
+    ByteSlice text;
+} BufferReplaceSpec;
+
+typedef struct {
+    ExecStatus status;
+    u64 actual_offset;
+    u64 actual_delete;
+} BufferReplaceResult;
+
 constexpr u32 UNDO_LIMIT_UNLIMITED = UINT32_MAX;
 constexpr u64 DEFAULT_MMAP_THRESHOLD = 1024ULL * 1024ULL;
 
@@ -421,6 +439,56 @@ void buffer_mark_saved(Buffer* buffer);
     ByteSlice post_selection,
     UndoId* out_undo_id
 );
+
+/**
+ * begin an explicit edit transaction handle on a buffer.
+ *
+ * clears out_edit on failure.
+ *
+ * @param buffer target buffer handle with no open transaction
+ * @param pre_selection encoded selection bytes captured before editing
+ * @param out_edit non-null output receiving the active transaction handle
+ * @return execution status; STATUS_OK on success or error status
+ */
+[[nodiscard]] ExecStatus buffer_edit_begin(
+    Buffer* buffer,
+    ByteSlice pre_selection,
+    BufferEdit* out_edit
+);
+
+/**
+ * apply a replacement inside an active explicit edit transaction handle.
+ *
+ * @param edit active transaction handle returned by buffer_edit_begin
+ * @param spec replacement offset, delete length, and inserted text
+ * @return execution status and snapped actual offset and delete length
+ */
+[[nodiscard]] BufferReplaceResult buffer_edit_replace_in(BufferEdit* edit, BufferReplaceSpec spec);
+
+/**
+ * commit an explicit edit transaction handle into the undo tree and clear the handle.
+ *
+ * leaves the handle active on error so callers may abort it during cleanup.
+ *
+ * @param edit active transaction handle returned by buffer_edit_begin
+ * @param post_selection encoded selection bytes captured after editing
+ * @param out_undo_id optional output receiving the committed or current undo identifier
+ * @return execution status; STATUS_OK on success or error status
+ */
+[[nodiscard]] ExecStatus buffer_edit_commit(
+    BufferEdit* edit,
+    ByteSlice post_selection,
+    UndoId* out_undo_id
+);
+
+/**
+ * discard an active explicit edit transaction without committing or updating saved state.
+ *
+ * safely ignores a null or already inactive transaction handle.
+ *
+ * @param edit transaction handle to abort, or null for a no-op
+ */
+void buffer_edit_abort(BufferEdit* edit);
 
 /**
  * compact unreachable piece nodes referenced by no live undo snapshot.

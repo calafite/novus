@@ -23,6 +23,18 @@ typedef struct {
 } ByteSpan;
 
 /**
+ * construct a byte slice from a string literal at compile time.
+ *
+ * @param literal string literal excluding the terminating NUL byte
+ * @return byte slice viewing the literal bytes
+ */
+#define SLICE_LIT(literal) \
+    ((ByteSlice){ \
+        .ptr = reinterpret_cast(const u8*, "" literal), \
+        .len = static_cast(u64, sizeof(literal) - 1U), \
+    })
+
+/**
  * return an empty byte slice with null pointer and zero length.
  *
  * @return empty byte slice
@@ -124,3 +136,28 @@ ByteSlice slice_take(ByteSlice slice, u64 count);
  * @return true when target is found, false otherwise
  */
 bool slice_find_byte(ByteSlice slice, u8 target, u64* out_index);
+
+/**
+ * test whether a byte slice contains zero bytes.
+ *
+ * @param slice byte slice to inspect
+ * @return true when slice length is zero
+ */
+[[nodiscard]] bool slice_is_empty(ByteSlice slice);
+
+/**
+ * test whether a byte slice contains at least one occurrence of byte.
+ *
+ * @param slice byte slice to search
+ * @param byte target byte value to look for
+ * @return true when byte appears in slice
+ */
+[[nodiscard]] bool slice_contains_byte(ByteSlice slice, u8 byte);
+
+/**
+ * trim leading and trailing ASCII space, tab, CR, and LF bytes from a slice.
+ *
+ * @param slice source byte slice
+ * @return sub-slice with surrounding ASCII whitespace removed
+ */
+[[nodiscard]] ByteSlice slice_trim_ascii(ByteSlice slice);

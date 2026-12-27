@@ -8,6 +8,8 @@
 #include "core/slice.h"
 #include "core/types.h"
 
+#include <string.h>
+
 typedef struct Arena Arena;
 
 typedef struct {
@@ -142,3 +144,89 @@ void arena_destroy(Arena* arena);
  * @return sum of used bytes including alignment padding
  */
 [[nodiscard]] u64 arena_bytes_used(const Arena* arena);
+
+/**
+ * allocate a zero-initialized single object from an arena and copy its pointer into out_ptr.
+ *
+ * @param arena non-null initialized arena handle
+ * @param size number of bytes to allocate and zero
+ * @param alignment required power-of-two byte alignment
+ * @param out_ptr non-null pointer to caller typed pointer slot
+ * @return execution status; STATUS_OK on success or error status
+ */
+[[nodiscard]] static inline ExecStatus arena_new_raw(
+    Arena* arena,
+    u64 size,
+    u64 alignment,
+    void* out_ptr
+) {
+    assert(out_ptr != nullptr);
+    void* memory = nullptr;
+    ExecStatus status = arena_alloc_zero(arena, size, alignment, &memory);
+    if (status == STATUS_OK) {
+        memcpy(out_ptr, &memory, sizeof(memory));
+    }
+    return status;
+}
+
+/**
+ * allocate an overflow-checked zeroed array from an arena and copy its pointer into out_ptr.
+ *
+ * @param arena non-null initialized arena handle
+ * @param count number of elements to allocate
+ * @param element_size nonzero byte size of each element
+ * @param alignment required power-of-two byte alignment
+ * @param out_ptr non-null pointer to caller typed pointer slot
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on overflow, or error status
+ */
+[[nodiscard]] static inline ExecStatus arena_array_raw(
+    Arena* arena,
+    u64 count,
+    u64 element_size,
+    u64 alignment,
+    void* out_ptr
+) {
+    assert(out_ptr != nullptr);
+    if (element_size == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    if (count > UINT64_MAX / element_size) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    void* memory = nullptr;
+    ExecStatus status = arena_alloc_zero(arena, count * element_size, alignment, &memory);
+    if (status == STATUS_OK) {
+        memcpy(out_ptr, &memory, sizeof(memory));
+    }
+    return status;
+}
+
+/**
+ * allocate a zero-initialized single object of type from an arena and store it in out_ptr.
+ *
+ * @param arena non-null initialized arena handle
+ * @param type object type to allocate
+ * @param out_ptr non-null pointer of type type** receiving the allocated object
+ */
+/* NOLINTBEGIN(bugprone-macro-parentheses) */
+#define arena_new(arena, type, out_ptr) \
+    (static_cast(void, (true ? (out_ptr) : static_cast(type**, nullptr))), \
+     arena_new_raw( \
+         (arena), static_cast(u64, sizeof(type)), static_cast(u64, alignof(type)), (out_ptr) \
+     ))
+
+/**
+ * allocate an overflow-checked array of count elements of type from an arena.
+ *
+ * @param arena non-null initialized arena handle
+ * @param type element type to allocate
+ * @param count number of elements to allocate
+ * @param out_ptr non-null pointer of type type** receiving the allocated array
+ */
+#define arena_array(arena, type, count, out_ptr) \
+    (static_cast(void, (true ? (out_ptr) : static_cast(type**, nullptr))), \
+     arena_array_raw( \
+         (arena), (count), static_cast(u64, sizeof(type)), static_cast(u64, alignof(type)), \
+         (out_ptr) \
+     ))
+/* NOLINTEND(bugprone-macro-parentheses) */

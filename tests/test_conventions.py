@@ -330,6 +330,68 @@ class ConventionsCheckTest(unittest.TestCase):
         missing = self.run_check("--paths", "src/core/nope.c")
         self.assertEqual(missing.returncode, 2)
 
+    def test_func_length_rule_and_thresholds(self):
+        """Flag functions exceeding max body lines and honor overrides and --no-density."""
+        lines_65 = "".join("    total += 1;\n" for _ in range(63))
+        lines_66 = "".join("    total += 1;\n" for _ in range(64))
+        self.add_file(
+            "src/core/len_ok.c",
+            HEADER
+            + "/**\n * fits within 65 body lines.\n */\n"
+            + "u64 fits_limit(void) {\n"
+            + "    u64 total = 0;\n"
+            + lines_65
+            + "    return total;\n"
+            + "}\n",
+        )
+        self.add_file(
+            "src/core/len_bad.c",
+            HEADER
+            + "/**\n * exceeds 65 body lines.\n */\n"
+            + "u64 over_limit(void) {\n"
+            + "    u64 total = 0;\n"
+            + lines_66
+            + "    return total;\n"
+            + "}\n",
+        )
+        ok_default = self.run_check("--paths", "src/core/len_ok.c")
+        self.assertEqual(ok_default.returncode, 0, ok_default.stderr)
+        bad_default = self.run_check("--paths", "src/core/len_bad.c")
+        self.assertEqual(bad_default.returncode, 1)
+        self.assertIn("func-length:", bad_default.stderr)
+        self.assertIn("over_limit", bad_default.stderr)
+        self.assertIn("66 body lines", bad_default.stderr)
+        raised = self.run_check("--paths", "src/core/len_bad.c", "--max-func-lines", "66")
+        self.assertEqual(raised.returncode, 0, raised.stderr)
+        disabled = self.run_check("--paths", "src/core/len_bad.c", "--no-density")
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+
+    def test_param_count_rule_and_thresholds(self):
+        """Flag definitions exceeding max params while ignoring declarations and --no-density."""
+        self.add_file(
+            "src/core/params_density.c",
+            HEADER
+            + "u64 decl_six(u64 one, u64 two, u64 three, u64 four, u64 five, u64 six);\n"
+            + "/**\n * accepts five parameters.\n */\n"
+            + "u64 five_ok(u64 one, u64 two, u64 three, u64 four, u64 five) {\n"
+            + "    return one + two + three + four + five;\n"
+            + "}\n"
+            + "/**\n * exceeds five parameters.\n */\n"
+            + "u64 six_bad(u64 one, u64 two, u64 three, u64 four, u64 five, u64 six) {\n"
+            + "    return one + two + three + four + five + six;\n"
+            + "}\n",
+        )
+        default = self.run_check("--paths", "src/core/params_density.c")
+        self.assertEqual(default.returncode, 1)
+        self.assertIn("param-count:", default.stderr)
+        self.assertIn("six_bad", default.stderr)
+        self.assertNotIn("five_ok", default.stderr)
+        self.assertNotIn("decl_six", default.stderr)
+        raised = self.run_check("--paths", "src/core/params_density.c", "--max-params", "6")
+        self.assertEqual(raised.returncode, 0, raised.stderr)
+        disabled = self.run_check("--paths", "src/core/params_density.c", "--no-density")
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1097,6 +1097,111 @@ void buffer_mark_saved(Buffer* buffer) {
 }
 
 /**
+ * begin an explicit edit transaction handle on a buffer.
+ *
+ * clears out_edit on failure.
+ *
+ * @param buffer target buffer handle with no open transaction
+ * @param pre_selection encoded selection bytes captured before editing
+ * @param out_edit non-null output receiving the active transaction handle
+ * @return execution status; STATUS_OK on success or error status
+ */
+[[nodiscard]] ExecStatus buffer_edit_begin(
+    Buffer* buffer,
+    ByteSlice pre_selection,
+    BufferEdit* out_edit
+) {
+    assert(out_edit != nullptr);
+    *out_edit = (BufferEdit){ 0 };
+    if (buffer == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    ExecStatus status = buffer_begin_edit(buffer, pre_selection);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    *out_edit = (BufferEdit){
+        .buffer = buffer,
+        .generation = buffer->open_gen,
+        .active = true,
+    };
+    return STATUS_OK;
+}
+
+/**
+ * apply a replacement inside an active explicit edit transaction handle.
+ *
+ * @param edit active transaction handle returned by buffer_edit_begin
+ * @param spec replacement offset, delete length, and inserted text
+ * @return execution status and snapped actual offset and delete length
+ */
+[[nodiscard]] BufferReplaceResult buffer_edit_replace_in(BufferEdit* edit, BufferReplaceSpec spec) {
+    if (edit == nullptr || !edit->active || edit->buffer == nullptr) {
+        return (BufferReplaceResult){ .status = STATUS_ERR_INVALID };
+    }
+    assert(edit->buffer->open_gen == edit->generation);
+    u64 actual_offset = 0;
+    u64 actual_delete = 0;
+    ExecStatus status = buffer_edit_replace(
+        edit->buffer, spec.offset, spec.delete_length, spec.text, &actual_offset, &actual_delete
+    );
+    return (BufferReplaceResult){
+        .status = status,
+        .actual_offset = actual_offset,
+        .actual_delete = actual_delete,
+    };
+}
+
+/**
+ * commit an explicit edit transaction handle into the undo tree and clear the handle.
+ *
+ * leaves the handle active on error so callers may abort it during cleanup.
+ *
+ * @param edit active transaction handle returned by buffer_edit_begin
+ * @param post_selection encoded selection bytes captured after editing
+ * @param out_undo_id optional output receiving the committed or current undo identifier
+ * @return execution status; STATUS_OK on success or error status
+ */
+[[nodiscard]] ExecStatus buffer_edit_commit(
+    BufferEdit* edit,
+    ByteSlice post_selection,
+    UndoId* out_undo_id
+) {
+    if (edit == nullptr || !edit->active || edit->buffer == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    Buffer* buffer = edit->buffer;
+    assert(buffer->open_gen == edit->generation);
+    ExecStatus status = buffer_commit_edit(buffer, post_selection, out_undo_id);
+    if (status == STATUS_OK) {
+        *edit = (BufferEdit){ 0 };
+    }
+    return status;
+}
+
+/**
+ * discard an active explicit edit transaction without committing or updating saved state.
+ *
+ * safely ignores a null or already inactive transaction handle.
+ *
+ * @param edit transaction handle to abort, or null for a no-op
+ */
+void buffer_edit_abort(BufferEdit* edit) {
+    if (edit == nullptr || !edit->active || edit->buffer == nullptr) {
+        return;
+    }
+    Buffer* buffer = edit->buffer;
+    assert(buffer->open_gen == edit->generation);
+    piece_tree_release_open(&buffer->pieces, buffer->active_root, buffer->open_gen);
+    UndoId current = undo_tree_current(buffer->undo);
+    buffer->active_root = undo_node_tree_root(undo_tree_get_const(buffer->undo, current));
+    buffer->open_gen = 0;
+    change_set_clear(buffer->open_changes);
+    byte_buffer_clear(buffer->open_pre_sel);
+    *edit = (BufferEdit){ 0 };
+}
+
+/**
  * compact unreachable piece nodes referenced by no live undo snapshot.
  *
  * @param buffer non-null buffer handle

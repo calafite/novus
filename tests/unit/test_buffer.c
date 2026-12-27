@@ -7,6 +7,7 @@
 #include "buffer/observer.h"
 #include "buffer/piece_tree.h"
 #include "buffer/text_source.h"
+#include "contract_test_util.h"
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -691,6 +692,97 @@ static void test_buffer_observer_dispatch(void) {
     buffer_destroy(buf);
 }
 
+/**
+ * run the shared TextSource Liskov contract suite on slice and buffer implementations.
+ */
+static void test_text_source_contracts(void) {
+    ByteSlice empty_text = SLICE_LIT("");
+    verify_text_source_contract(text_source_from_slice(&empty_text), empty_text);
+
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buffer) == STATUS_OK);
+    verify_text_source_contract(buffer_text_source(buffer), empty_text);
+
+    ByteSlice sample = SLICE_LIT("alpha\nb\xC3\xA9ta \xF0\x9F\x9A\x80\n\ngamma");
+    verify_text_source_contract(text_source_from_slice(&sample), sample);
+
+    TEST_ASSERT(
+        buffer_apply_edit(
+            buffer, 0U, 0U, SLICE_LIT("alpha\n"), slice_empty(), slice_empty(), nullptr
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(
+            buffer, buffer_total_bytes(buffer), 0U,
+            SLICE_LIT("b\xC3\xA9ta \xF0\x9F\x9A\x80\n\ngamma"), slice_empty(), slice_empty(),
+            nullptr
+        )
+        == STATUS_OK
+    );
+    verify_text_source_contract(buffer_text_source(buffer), sample);
+    buffer_destroy(buffer);
+}
+
+/**
+ * verify explicit BufferEdit commit, abort, rollback, and inactive handle safety.
+ */
+static void test_buffer_edit_handle(void) {
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buffer) == STATUS_OK);
+
+    BufferEdit edit = { 0 };
+    TEST_ASSERT(buffer_edit_begin(nullptr, slice_empty(), &edit) == STATUS_ERR_INVALID);
+    TEST_ASSERT(!edit.active && edit.buffer == nullptr);
+    TEST_ASSERT(
+        buffer_edit_replace_in(&edit, (BufferReplaceSpec){ 0 }).status == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(buffer_edit_commit(&edit, slice_empty(), nullptr) == STATUS_ERR_INVALID);
+    buffer_edit_abort(nullptr);
+    buffer_edit_abort(&edit);
+
+    TEST_ASSERT(buffer_edit_begin(buffer, slice_empty(), &edit) == STATUS_OK);
+    TEST_ASSERT(edit.active && edit.buffer == buffer && buffer_open_gen(buffer) == edit.generation);
+    BufferReplaceResult first = buffer_edit_replace_in(
+        &edit, (BufferReplaceSpec){
+                   .offset = 0U,
+                   .delete_length = 0U,
+                   .text = SLICE_LIT("hello world"),
+               }
+    );
+    TEST_ASSERT(
+        first.status == STATUS_OK && first.actual_offset == 0U && first.actual_delete == 0U
+    );
+    UndoId base_id = UNDO_NULL;
+    TEST_ASSERT(buffer_edit_commit(&edit, slice_empty(), &base_id) == STATUS_OK);
+    TEST_ASSERT(!edit.active && edit.buffer == nullptr && buffer_open_gen(buffer) == 0U);
+    buffer_mark_saved(buffer);
+    TEST_ASSERT(!buffer_is_dirty(buffer));
+    assert_buffer_eq(buffer, SLICE_LIT("hello world"));
+
+    TEST_ASSERT(buffer_edit_begin(buffer, slice_empty(), &edit) == STATUS_OK);
+    BufferReplaceResult pending = buffer_edit_replace_in(
+        &edit, (BufferReplaceSpec){
+                   .offset = 6U,
+                   .delete_length = 5U,
+                   .text = SLICE_LIT("discarded"),
+               }
+    );
+    TEST_ASSERT(pending.status == STATUS_OK);
+    assert_buffer_eq(buffer, SLICE_LIT("hello discarded"));
+    TEST_ASSERT(buffer_is_dirty(buffer));
+
+    buffer_edit_abort(&edit);
+    buffer_edit_abort(&edit);
+    TEST_ASSERT(!edit.active && edit.buffer == nullptr && buffer_open_gen(buffer) == 0U);
+    TEST_ASSERT(undo_id_eq(buffer_saved_undo_id(buffer), base_id));
+    TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buffer)) == 1U);
+    TEST_ASSERT(!buffer_is_dirty(buffer));
+    assert_buffer_eq(buffer, SLICE_LIT("hello world"));
+
+    buffer_destroy(buffer);
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "open_edit_noop_and_branching", test_open_edit_noop_and_branching },
@@ -698,6 +790,8 @@ int main(void) {
         { "smart_atomic_save_suite", test_smart_atomic_save_suite },
         { "text_source_slice", test_text_source_slice },
         { "text_source_buffer_parity", test_text_source_buffer_parity },
+        { "text_source_contracts", test_text_source_contracts },
+        { "buffer_edit_handle", test_buffer_edit_handle },
         { "buffer_observer_dispatch", test_buffer_observer_dispatch },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));

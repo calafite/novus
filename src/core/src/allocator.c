@@ -252,6 +252,42 @@ static const AllocatorVtable ARENA_VTABLE = {
 }
 
 /**
+ * allocate an aligned array checking for element count multiplication overflow.
+ *
+ * asserts out_memory is non-null. writes null to out_memory when count is zero.
+ * leaves out_memory unchanged on error.
+ *
+ * @param allocator valid allocator handle
+ * @param count number of elements to allocate
+ * @param element_size nonzero byte size of each element
+ * @param alignment required power-of-two byte alignment
+ * @param out_memory non-null output receiving the allocated pointer
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for invalid allocator,
+ * zero element_size, or alignment, STATUS_ERR_OVERFLOW on multiplication overflow, or
+ * STATUS_ERR_OOM when allocation fails
+ */
+[[nodiscard]] ExecStatus allocator_alloc_array(
+    Allocator allocator,
+    u64 count,
+    u64 element_size,
+    u64 alignment,
+    void** out_memory
+) {
+    assert(out_memory != nullptr);
+    if (!allocator_is_valid(allocator) || element_size == 0 || !is_pow2_u64(alignment)) {
+        return STATUS_ERR_INVALID;
+    }
+    if (count == 0) {
+        *out_memory = nullptr;
+        return STATUS_OK;
+    }
+    if (count > UINT64_MAX / element_size) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    return allocator_alloc(allocator, count * element_size, alignment, out_memory);
+}
+
+/**
  * resize or replace a previously allocated block through an allocator vtable.
  *
  * asserts out_memory is non-null. allocates a fresh block when memory is null; frees memory

@@ -49,6 +49,13 @@ project_c_args = cc.get_supported_arguments([
 
 add_project_arguments(project_c_args, language: 'c')
 
+strict_c_args = cc.get_supported_arguments([
+    '-Wcast-qual',
+    '-Wstrict-prototypes',
+    '-Wmissing-prototypes',
+    '-Wswitch-enum',
+])
+
 inc_src = include_directories('src')
 inc_core_public = include_directories('src/core/include')
 inc_git_public = include_directories('src/git/include')
@@ -78,6 +85,7 @@ novus_core_base = static_library(
         'src/core/src/slice.c',
     ],
     include_directories: inc_core_public,
+    c_args: strict_c_args,
 )
 
 novus_core_base_dep = declare_dependency(
@@ -91,6 +99,7 @@ novus_git = static_library(
         'src/git/src/gitdiff.c',
     ],
     include_directories: inc_git_public,
+    c_args: strict_c_args,
     dependencies: [novus_core_base_dep],
 )
 
@@ -109,6 +118,7 @@ novus_text = static_library(
         'src/text/src/width.c',
     ],
     include_directories: [inc_text_public, inc_text_private],
+    c_args: strict_c_args,
     dependencies: [novus_core_base_dep],
 )
 
@@ -135,6 +145,7 @@ novus_buffer = static_library(
         'src/buffer/src/text_source.c',
     ],
     include_directories: [inc_buffer_public, inc_buffer_private, inc_buffer_legacy],
+    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep],
 )
 
@@ -166,6 +177,7 @@ novus_regex = static_library(
         'src/regex/src/regex.c',
     ],
     include_directories: [inc_regex_public, inc_regex_private],
+    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
 )
 

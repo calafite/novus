@@ -3,6 +3,7 @@
  * created: 2026-09-04
  * modified: 2026-12-27
  */
+#include "contract_test_util.h"
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
@@ -796,6 +797,148 @@ static void test_allocator_arena(void) {
     arena_destroy(arena);
 }
 
+/**
+ * helper exercising TRY early-return propagation.
+ *
+ * @param input status value to propagate
+ * @return input when non-OK, otherwise STATUS_OK
+ */
+static ExecStatus try_return_helper(ExecStatus input) {
+    TRY(input);
+    return STATUS_OK;
+}
+
+/**
+ * helper exercising TRY_CLEANUP propagation into local status and cleanup label.
+ *
+ * @param input status value to propagate
+ * @param out_cleaned output set to true whenever cleanup runs
+ * @return propagated status
+ */
+static ExecStatus try_cleanup_helper(ExecStatus input, bool* out_cleaned) {
+    ExecStatus status = STATUS_OK;
+    *out_cleaned = false;
+    TRY_CLEANUP(input);
+    return STATUS_OK;
+
+cleanup:
+    *out_cleaned = true;
+    return status;
+}
+
+/**
+ * verify _Generic narrowing, TRY macros, value algebra, slice helpers, arena macros, and contracts.
+ */
+static void test_value_algebra_and_try(void) {
+    u8 narrow_from_u8 = 7U;
+    u16 narrow_from_u16 = 200U;
+    u32 narrow_from_u32 = 300U;
+    u64 narrow_from_u64 = 400U;
+    i32 signed_i32 = -12;
+    i64 signed_i64 = -45;
+    TEST_ASSERT(narrow_u8(narrow_from_u8) == 7U);
+    TEST_ASSERT(narrow_u8(narrow_from_u16) == 200U);
+    TEST_ASSERT(narrow_u8(static_cast(u32, 255U)) == 255U);
+    TEST_ASSERT(narrow_u8(static_cast(u64, 128U)) == 128U);
+    TEST_ASSERT(narrow_u16(narrow_from_u16) == 200U);
+    TEST_ASSERT(narrow_u16(narrow_from_u32) == 300U);
+    TEST_ASSERT(narrow_u16(narrow_from_u64) == 400U);
+    TEST_ASSERT(narrow_u32(narrow_from_u32) == 300U);
+    TEST_ASSERT(narrow_u32(narrow_from_u64) == 400U);
+    TEST_ASSERT(narrow_i32(signed_i32) == -12);
+    TEST_ASSERT(narrow_i32(signed_i64) == -45);
+    TEST_ASSERT(narrow_i32(narrow_from_u32) == 300);
+    TEST_ASSERT(narrow_i32(narrow_from_u64) == 400);
+
+    TEST_ASSERT(try_return_helper(STATUS_OK) == STATUS_OK);
+    TEST_ASSERT(try_return_helper(STATUS_ERR_OOM) == STATUS_ERR_OOM);
+    bool cleaned = false;
+    TEST_ASSERT(try_cleanup_helper(STATUS_OK, &cleaned) == STATUS_OK && !cleaned);
+    TEST_ASSERT(try_cleanup_helper(STATUS_ERR_IO, &cleaned) == STATUS_ERR_IO && cleaned);
+
+    ByteOffset ten = byte_offset(10U);
+    ByteOffset twenty = byte_offset(20U);
+    TEST_ASSERT(offset_add(ten, byte_length(5U)).raw == 15U);
+    TEST_ASSERT(offset_sub(ten, byte_length(4U)).raw == 6U);
+    TEST_ASSERT(offset_sub(ten, byte_length(25U)).raw == 0U);
+    TEST_ASSERT(offset_diff(twenty, ten).raw == 10U);
+    TEST_ASSERT(offset_diff(ten, twenty).raw == 0U);
+    TEST_ASSERT(offset_lt(ten, twenty) && !offset_lt(twenty, ten));
+    TEST_ASSERT(offset_le(ten, ten) && offset_le(ten, twenty) && !offset_le(twenty, ten));
+    TEST_ASSERT(offset_min(ten, twenty).raw == 10U);
+    TEST_ASSERT(offset_max(ten, twenty).raw == 20U);
+
+    ByteRange first = range_new(byte_offset(5U), byte_offset(15U));
+    ByteRange second = range_new(byte_offset(10U), byte_offset(25U));
+    ByteRange disjoint = range_new(byte_offset(15U), byte_offset(20U));
+    ByteRange empty = range_new(byte_offset(10U), byte_offset(10U));
+    TEST_ASSERT(!range_is_empty(first) && range_is_empty(empty));
+    TEST_ASSERT(range_length(first).raw == 10U && range_length(empty).raw == 0U);
+    TEST_ASSERT(range_contains(first, byte_offset(5U)));
+    TEST_ASSERT(range_contains(first, byte_offset(14U)));
+    TEST_ASSERT(!range_contains(first, byte_offset(15U)));
+    TEST_ASSERT(!range_contains(empty, byte_offset(10U)));
+    TEST_ASSERT(range_overlaps(first, second));
+    TEST_ASSERT(!range_overlaps(first, disjoint));
+    TEST_ASSERT(!range_overlaps(first, empty));
+    ByteRange clamped = range_clamp(second, byte_offset(18U));
+    TEST_ASSERT(clamped.start.raw == 10U && clamped.end.raw == 18U);
+    ByteRange overlap = range_intersect(first, second);
+    TEST_ASSERT(overlap.start.raw == 10U && overlap.end.raw == 15U);
+    TEST_ASSERT(range_is_empty(range_intersect(first, disjoint)));
+
+    LineIndex line_zero = line_index(0U);
+    LineIndex line_one = line_next(line_zero);
+    TEST_ASSERT(line_eq(line_one, line_index(1U)));
+    TEST_ASSERT(line_eq(line_prev(line_one), line_zero));
+    TEST_ASSERT(line_eq(line_prev(line_zero), line_zero));
+    TEST_ASSERT(line_lt(line_zero, line_one) && !line_lt(line_one, line_zero));
+}
+
+/**
+ * verify SLICE_LIT, slice predicates, ASCII trimming, and typed arena allocation macros.
+ */
+static void test_slice_lit_and_arena_typed(void) {
+    ByteSlice literal = SLICE_LIT("hello");
+    TEST_ASSERT(literal.len == 5U);
+    TEST_ASSERT(slice_eq(literal, slice_from_cstr("hello")));
+    TEST_ASSERT(slice_is_empty(SLICE_LIT("")));
+    TEST_ASSERT(!slice_is_empty(literal));
+    TEST_ASSERT(slice_contains_byte(literal, 'e'));
+    TEST_ASSERT(!slice_contains_byte(literal, 'z'));
+    TEST_ASSERT(slice_eq(slice_trim_ascii(SLICE_LIT(" \t\r\nnovus \n\r\t")), SLICE_LIT("novus")));
+    TEST_ASSERT(slice_is_empty(slice_trim_ascii(SLICE_LIT(" \t\r\n"))));
+    TEST_ASSERT(slice_is_empty(slice_trim_ascii(slice_empty())));
+
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(512U, &arena) == STATUS_OK);
+    ContractSampleItem* item = nullptr;
+    TEST_ASSERT(arena_new(arena, ContractSampleItem, &item) == STATUS_OK);
+    TEST_ASSERT(item != nullptr && item->first == 0U && item->second == 0U && item->third == 0U);
+    ContractSampleItem* items = nullptr;
+    TEST_ASSERT(arena_array(arena, ContractSampleItem, 3U, &items) == STATUS_OK);
+    TEST_ASSERT(items != nullptr && items[2].first == 0U);
+    ContractSampleItem* sentinel = reinterpret_cast(ContractSampleItem*, static_cast(uptr, 1));
+    items = sentinel;
+    TEST_ASSERT(arena_array(arena, ContractSampleItem, UINT64_MAX, &items) == STATUS_ERR_OVERFLOW);
+    TEST_ASSERT(items == sentinel);
+    TEST_ASSERT(arena_array(arena, ContractSampleItem, 0U, &items) == STATUS_OK);
+    TEST_ASSERT(items == nullptr);
+    arena_destroy(arena);
+}
+
+/**
+ * run the shared Allocator Liskov contract suite against heap and arena allocators.
+ */
+static void test_allocator_contracts(void) {
+    verify_allocator_contract(allocator_heap());
+
+    Arena* arena = nullptr;
+    TEST_ASSERT(arena_create(4096U, &arena) == STATUS_OK);
+    verify_allocator_contract(allocator_from_arena(arena));
+    arena_destroy(arena);
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "types_and_helpers", test_types_and_helpers },
@@ -803,6 +946,9 @@ int main(void) {
         { "slice_operations", test_slice_operations },
         { "allocator_heap", test_allocator_heap },
         { "allocator_arena", test_allocator_arena },
+        { "allocator_contracts", test_allocator_contracts },
+        { "value_algebra_and_try", test_value_algebra_and_try },
+        { "slice_lit_and_arena_typed", test_slice_lit_and_arena_typed },
         { "arena_growable_and_marks", test_arena_growable_and_marks },
         { "arena_fixed_buffer_and_cstr", test_arena_fixed_buffer_and_cstr },
         { "slab_pool", test_slab_pool },
