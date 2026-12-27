@@ -1,0 +1,1017 @@
+# author: Walter Linhares
+# created: 2026-12-27
+# modified: 2026-12-27
+
+"""Enforce Novus C23 refactor conventions and module DAG boundaries."""
+
+import argparse
+import bisect
+import datetime
+import pathlib
+import posixpath
+import re
+import subprocess
+import sys
+
+HEADER = re.compile(
+    rb"\A/\*\n"
+    rb" \* author: ([^\r\n]+)\n"
+    rb" \* created: (\d{4}-\d{2}-\d{2})\n"
+    rb" \* modified: (\d{4}-\d{2}-\d{2})\n"
+    rb" \*/(?:\n|\Z)"
+)
+RAW_ALLOC = re.compile(r"(?<![.>])\b(malloc|calloc|realloc|free)\s*\(")
+INCLUDE_DIRECTIVE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.MULTILINE)
+WORD_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+PARAM_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\*")
+PROSE_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+SIG_PREFIX = re.compile(r"\ASIG(?:[A-Z0-9_]+)?(?:\b|(?=\W))")
+FN_PTR_PARAM = re.compile(r"\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
+SOURCE_SUFFIXES = (".c", ".h")
+
+RAW_ALLOC_ALLOWED = frozenset({
+    "src/core/mem.c",
+    "src/core/arena.c",
+    "src/core/src/mem.c",
+    "src/core/src/arena.c",
+})
+
+CONTROL_KEYWORDS = frozenset({
+    "if",
+    "for",
+    "while",
+    "switch",
+    "sizeof",
+    "alignof",
+    "typeof",
+    "else",
+    "do",
+    "return",
+    "case",
+    "struct",
+    "union",
+    "enum",
+    "typedef",
+    "_Static_assert",
+    "static_assert",
+    "constexpr",
+    "attribute",
+    "__attribute__",
+})
+
+QUALIFIER_KEYWORDS = frozenset({
+    "const",
+    "volatile",
+    "restrict",
+    "_Atomic",
+    "register",
+    "static",
+    "extern",
+    "inline",
+    "auto",
+    "constexpr",
+})
+
+TAG_KEYWORDS = frozenset({"struct", "union", "enum"})
+
+TYPE_KEYWORDS = frozenset({
+    "void",
+    "char",
+    "short",
+    "int",
+    "long",
+    "signed",
+    "unsigned",
+    "float",
+    "double",
+    "bool",
+    "_Bool",
+    "_Complex",
+})
+
+BANNED_PARAMS = frozenset({
+    "ws",
+    "buf",
+    "ed",
+    "ctx",
+    "cx",
+    "idx",
+    "cnt",
+    "pos",
+    "len",
+    "cap",
+    "off",
+    "dst",
+    "src",
+    "col",
+    "sel",
+    "cur",
+    "dir",
+    "err",
+    "fg",
+    "bg",
+    "hl",
+    "lang",
+    "cfg",
+    "srv",
+    "req",
+    "rsp",
+    "doc",
+    "ut",
+    "cs",
+    "mb",
+    "re",
+    "sc",
+    "st",
+    "fd",
+    "ch",
+    "pt",
+    "ptr",
+    "str",
+    "num",
+    "val",
+    "res",
+    "ret",
+    "tmp",
+    "arg",
+    "cmd",
+    "msg",
+    "tok",
+    "pat",
+    "lit",
+    "reg",
+})
+
+PROPER_WORDS = frozenset({
+    "UTF-8",
+    "ASCII",
+    "POSIX",
+    "LSP",
+    "JSON",
+    "TOML",
+    "C23",
+    "EOF",
+    "NULL",
+    "HTTP",
+    "API",
+    "ABI",
+    "AST",
+    "BOM",
+    "CRLF",
+    "LF",
+    "SGR",
+    "OSC",
+    "URL",
+    "URI",
+    "XDG",
+    "AVL",
+    "DAG",
+    "ID",
+    "IO",
+    "OS",
+    "FD",
+    "PID",
+    "TTY",
+    "CPU",
+    "NUL",
+    "UCD",
+    "CLI",
+    "RGB",
+    "ANSI",
+    "TLS",
+    "TCP",
+    "UDP",
+    "IPC",
+    "RPC",
+    "HTML",
+    "CSS",
+    "XML",
+    "SQL",
+    "GCC",
+    "IEEE",
+    "RFC",
+    "ISO",
+    "MIME",
+    "PNG",
+    "SVG",
+    "PDF",
+    "MD",
+    "README",
+    "Novus",
+})
+
+ALLOWED_INCLUDES = {
+    "core": frozenset({"core"}),
+    "text": frozenset({"core", "text"}),
+    "git": frozenset({"core", "git"}),
+    "buffer": frozenset({"core", "text", "buffer"}),
+    "regex": frozenset({"core", "text", "buffer", "regex"}),
+    "selection": frozenset({"core", "text", "buffer", "selection"}),
+    "syntax": frozenset({"core", "text", "buffer", "syntax"}),
+    "grammar": frozenset({"core", "text", "buffer", "regex", "syntax", "grammar"}),
+    "term": frozenset({"core", "text", "buffer", "term"}),
+    "ui": frozenset({"core", "text", "buffer", "git", "term", "ui"}),
+    "lsp": frozenset({
+        "core",
+        "text",
+        "buffer",
+        "selection",
+        "syntax",
+        "grammar",
+        "term",
+        "lsp",
+    }),
+    "config": frozenset({
+        "core",
+        "text",
+        "buffer",
+        "grammar",
+        "lsp",
+        "term",
+        "ui",
+        "config",
+    }),
+    "editor": frozenset({
+        "core",
+        "text",
+        "buffer",
+        "git",
+        "regex",
+        "selection",
+        "syntax",
+        "grammar",
+        "term",
+        "ui",
+        "lsp",
+        "config",
+        "editor",
+    }),
+    "main.c": frozenset({"core", "term", "config", "grammar", "editor"}),
+}
+
+
+class CheckError(Exception):
+    """Represent a configuration or command-line error."""
+
+
+def find_root():
+    """Locate the repository root using config markers or git metadata."""
+    cwd = pathlib.Path.cwd()
+    if (cwd / ".clang-format-ignore").is_file():
+        return cwd
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode == 0:
+        return pathlib.Path(result.stdout.decode("utf-8").strip())
+    raise CheckError("cannot locate repository root (.clang-format-ignore not found)")
+
+
+def load_excluded(root):
+    """Read exact generated-file exclusions from .clang-format-ignore."""
+    config = root / ".clang-format-ignore"
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise CheckError(f"cannot read .clang-format-ignore: {error}") from error
+    return {
+        line.strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+
+
+def normalize_path(root, raw_path):
+    """Convert a supplied path to a normalized posix path relative to root."""
+    candidate = pathlib.Path(raw_path)
+    resolved = candidate.resolve() if candidate.is_absolute() else (pathlib.Path.cwd() / candidate).resolve()
+    root_resolved = root.resolve()
+    if not resolved.is_file():
+        raise CheckError(f"file not found: {raw_path}")
+    try:
+        return resolved.relative_to(root_resolved).as_posix()
+    except ValueError as error:
+        raise CheckError(f"path outside repository root: {raw_path}") from error
+
+
+def collect_sources(root, excluded):
+    """Return sorted hand-authored C and header files under src."""
+    source_dir = root / "src"
+    if not source_dir.is_dir():
+        raise CheckError("missing src directory")
+    paths = []
+    for entry in source_dir.rglob("*"):
+        if not entry.is_file() or entry.suffix not in SOURCE_SUFFIXES:
+            continue
+        rel = entry.relative_to(root).as_posix()
+        if rel not in excluded:
+            paths.append(rel)
+    return sorted(paths)
+
+
+def valid_date(value):
+    """Accept only real ISO calendar dates, not normalized or partial dates."""
+    try:
+        parsed = datetime.date.fromisoformat(value.decode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if parsed.isoformat().encode("ascii") != value:
+        return None
+    return parsed
+
+
+def format_issue(path, line, rule, message):
+    """Format a single convention violation line."""
+    return f"{path}:{line}: {rule}: {message}"
+
+
+def line_offsets(text):
+    """Compute starting character offsets for every line in text."""
+    offsets = [0]
+    start = 0
+    while True:
+        found = text.find("\n", start)
+        if found == -1:
+            return offsets
+        offsets.append(found + 1)
+        start = found + 1
+
+
+def line_number(offsets, index):
+    """Return the one-based line number for a character offset."""
+    return bisect.bisect_right(offsets, index)
+
+
+def blank_span(chars, start, end):
+    """Replace non-newline characters in a slice with spaces."""
+    for index in range(start, end):
+        if chars[index] != "\n":
+            chars[index] = " "
+
+
+def scan_source(text):
+    """Strip comments and mask strings in one pass while recording doc blocks."""
+    length = len(text)
+    no_comments = list(text)
+    masked = list(text)
+    doc_blocks = {}
+    index = 0
+    while index < length:
+        current = text[index]
+        nxt = text[index + 1] if index + 1 < length else ""
+        if current == "/" and nxt == "/":
+            start = index
+            index += 2
+            while index < length and text[index] != "\n":
+                index += 1
+            blank_span(no_comments, start, index)
+            blank_span(masked, start, index)
+            continue
+        if current == "/" and nxt == "*":
+            start = index
+            is_doc = index + 2 < length and text[index + 2] == "*" and (
+                index + 3 >= length or text[index + 3] != "/"
+            )
+            index += 2
+            while index < length:
+                if text[index] == "*" and index + 1 < length and text[index + 1] == "/":
+                    index += 2
+                    break
+                index += 1
+            blank_span(no_comments, start, index)
+            blank_span(masked, start, index)
+            if is_doc:
+                doc_blocks[start] = (index, text[start:index])
+            continue
+        if current in ('"', "'"):
+            quote = current
+            start = index
+            index += 1
+            while index < length:
+                char = text[index]
+                if char == "\\":
+                    index += 2
+                    continue
+                index += 1
+                if char == quote or char == "\n":
+                    break
+            blank_span(masked, start, min(index, length))
+            continue
+        index += 1
+    return "".join(no_comments), "".join(masked), doc_blocks
+
+
+def blank_directives(masked):
+    """Replace preprocessor directive lines and continuations with spaces."""
+    chars = list(masked)
+    length = len(masked)
+    index = 0
+    at_line_start = True
+    while index < length:
+        if at_line_start:
+            cursor = index
+            while cursor < length and masked[cursor] in (" ", "\t"):
+                cursor += 1
+            if cursor < length and masked[cursor] == "#":
+                start = cursor
+                while cursor < length:
+                    newline = masked.find("\n", cursor)
+                    if newline == -1:
+                        cursor = length
+                        break
+                    trimmed = newline - 1
+                    while trimmed >= cursor and masked[trimmed] in (" ", "\t", "\r"):
+                        trimmed -= 1
+                    cursor = newline + 1
+                    if trimmed < start or masked[trimmed] != "\\":
+                        break
+                blank_span(chars, start, cursor)
+                index = cursor
+                at_line_start = True
+                continue
+        at_line_start = masked[index] == "\n"
+        index += 1
+    return "".join(chars)
+
+
+def find_matching(text, start, open_char, close_char):
+    """Return the index of the matching closing delimiter or minus one."""
+    depth = 0
+    for index in range(start, len(text)):
+        char = text[index]
+        if char == open_char:
+            depth += 1
+        elif char == close_char:
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def skip_trailing_attributes(text, index):
+    """Advance past whitespace and C23 or compiler attributes."""
+    length = len(text)
+    while index < length:
+        while index < length and text[index].isspace():
+            index += 1
+        if text.startswith("[[", index):
+            close = text.find("]]", index + 2)
+            if close == -1:
+                return index
+            index = close + 2
+            continue
+        if text.startswith("__attribute__", index):
+            cursor = index + len("__attribute__")
+            while cursor < length and text[cursor].isspace():
+                cursor += 1
+            if cursor < length and text[cursor] == "(":
+                close = find_matching(text, cursor, "(", ")")
+                if close != -1:
+                    index = close + 1
+                    continue
+        break
+    return index
+
+
+def find_head_start(text, start, end):
+    """Locate the first non-whitespace token of a declaration head."""
+    cursor = start
+    while cursor < end and text[cursor].isspace():
+        cursor += 1
+    return cursor
+
+
+def find_functions(body_code):
+    """Collect top-level C function definitions and prototype declarations."""
+    functions = []
+    length = len(body_code)
+    depth = 0
+    stmt_start = 0
+    index = 0
+    while index < length:
+        char = body_code[index]
+        if char == "{":
+            depth += 1
+            index += 1
+            continue
+        if char == "}":
+            depth = max(0, depth - 1)
+            if depth == 0:
+                stmt_start = index + 1
+            index += 1
+            continue
+        if char == ";" and depth == 0:
+            stmt_start = index + 1
+            index += 1
+            continue
+        if char == "(" and depth == 0:
+            head_start = find_head_start(body_code, stmt_start, index)
+            head_text = body_code[head_start:index]
+            if "=" in head_text:
+                close = find_matching(body_code, index, "(", ")")
+                index = close + 1 if close != -1 else index + 1
+                continue
+            words = list(WORD_TOKEN.finditer(head_text))
+            if not words:
+                close = find_matching(body_code, index, "(", ")")
+                index = close + 1 if close != -1 else index + 1
+                continue
+            name_match = words[-1]
+            name = name_match.group(0)
+            if name in CONTROL_KEYWORDS or words[0].group(0) == "typedef":
+                close = find_matching(body_code, index, "(", ")")
+                index = close + 1 if close != -1 else index + 1
+                continue
+            has_specifier = len(words) >= 2
+            close = find_matching(body_code, index, "(", ")")
+            if close == -1:
+                break
+            after = skip_trailing_attributes(body_code, close + 1)
+            if has_specifier and after < length and body_code[after] in ("{", ";"):
+                is_definition = body_code[after] == "{"
+                functions.append({
+                    "is_definition": is_definition,
+                    "head_start": head_start,
+                    "name": name,
+                    "name_offset": head_start + name_match.start(),
+                    "params_start": index + 1,
+                    "params_end": close,
+                })
+                if is_definition:
+                    index = after
+                    continue
+                stmt_start = after + 1
+                index = after + 1
+                continue
+            index = close + 1
+            continue
+        index += 1
+    return functions
+
+
+def strip_attributes(segment):
+    """Replace C23 and compiler attributes inside a parameter segment with spaces."""
+    chars = list(segment)
+    index = 0
+    length = len(segment)
+    while index < length:
+        if segment.startswith("[[", index):
+            close = segment.find("]]", index + 2)
+            if close == -1:
+                break
+            blank_span(chars, index, close + 2)
+            index = close + 2
+            continue
+        if segment.startswith("__attribute__", index):
+            cursor = index + len("__attribute__")
+            while cursor < length and segment[cursor].isspace():
+                cursor += 1
+            if cursor < length and segment[cursor] == "(":
+                close = find_matching(segment, cursor, "(", ")")
+                if close != -1:
+                    blank_span(chars, index, close + 1)
+                    index = close + 1
+                    continue
+        index += 1
+    return "".join(chars)
+
+
+def strip_brackets(segment):
+    """Replace bracketed array dimensions with spaces while recording presence."""
+    chars = list(segment)
+    had_bracket = False
+    index = 0
+    length = len(segment)
+    while index < length:
+        if segment[index] == "[":
+            close = find_matching(segment, index, "[", "]")
+            if close == -1:
+                break
+            had_bracket = True
+            blank_span(chars, index, close + 1)
+            index = close + 1
+            continue
+        index += 1
+    return "".join(chars), had_bracket
+
+
+def split_params(params_text):
+    """Split a parameter list at top-level commas, returning text and offset pairs."""
+    segments = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(params_text):
+        if char in ("(", "["):
+            depth += 1
+        elif char in (")", "]"):
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            segments.append((params_text[start:index], start))
+            start = index + 1
+    segments.append((params_text[start:], start))
+    return segments
+
+
+def extract_param(segment, base_offset):
+    """Extract the declared parameter identifier name and absolute offset."""
+    cleaned = strip_attributes(segment)
+    if not cleaned.strip() or cleaned.strip() in ("void", "..."):
+        return None
+    fn_match = FN_PTR_PARAM.search(cleaned)
+    if fn_match is not None:
+        return fn_match.group(1), base_offset + fn_match.start(1)
+    cleaned, had_bracket = strip_brackets(cleaned)
+    tokens = list(PARAM_TOKEN.finditer(cleaned))
+    if not tokens or tokens[-1].group(0) == "*":
+        return None
+    last = tokens[-1]
+    name = last.group(0)
+    if name in QUALIFIER_KEYWORDS or name in TYPE_KEYWORDS or name in TAG_KEYWORDS:
+        return None
+    preceding = tokens[:-1]
+    has_pointer = any(token.group(0) == "*" for token in preceding)
+    has_type_keyword = any(token.group(0) in TYPE_KEYWORDS for token in preceding)
+    non_qualifier = []
+    skip_tag = False
+    for token in preceding:
+        value = token.group(0)
+        if value == "*" or value in QUALIFIER_KEYWORDS:
+            continue
+        if value in TAG_KEYWORDS:
+            skip_tag = True
+            non_qualifier.append(value)
+            continue
+        if skip_tag:
+            skip_tag = False
+            continue
+        non_qualifier.append(value)
+    if has_pointer or had_bracket or has_type_keyword or non_qualifier:
+        return name, base_offset + last.start()
+    return None
+
+
+def banned_param(name):
+    """Return true when a parameter name violates the strict naming policy."""
+    if len(name) == 1 and name.isascii() and name.isalpha():
+        return True
+    return name in BANNED_PARAMS
+
+
+def allowed_capital(text):
+    """Return true when leading capitalized text is an allowed proper noun or acronym."""
+    if text.startswith("O("):
+        return True
+    if SIG_PREFIX.match(text) is not None:
+        return True
+    match = PROSE_TOKEN.match(text)
+    if match is None:
+        return False
+    token = match.group(0)
+    if token in PROPER_WORDS:
+        return True
+    if token.endswith("s") and token[:-1] in PROPER_WORDS:
+        return True
+    return False
+
+
+def check_prose_start(text):
+    """Return the offending capitalized word if prose does not begin lowercase."""
+    stripped = text.lstrip()
+    if not stripped:
+        return None
+    first = stripped[0]
+    if not ("A" <= first <= "Z"):
+        return None
+    if allowed_capital(stripped):
+        return None
+    match = PROSE_TOKEN.match(stripped)
+    return match.group(0) if match is not None else first
+
+
+def doc_lines(block_text):
+    """Strip comment delimiters and leading star prefixes from a doc block."""
+    inner = block_text[3:-2] if block_text.endswith("*/") else block_text[3:]
+    result = []
+    for raw in inner.splitlines():
+        line = raw.lstrip()
+        if line.startswith("*"):
+            line = line[1:].lstrip()
+        result.append(line.rstrip())
+    return result
+
+
+def doc_prose_error(block_text):
+    """Validate lowercase prose starts across paragraphs and tag descriptions."""
+    previous_blank = True
+    for line in doc_lines(block_text):
+        if not line:
+            previous_blank = True
+            continue
+        if line.startswith("@param"):
+            parts = line.split(None, 2)
+            if len(parts) == 3:
+                offending = check_prose_start(parts[2])
+                if offending is not None:
+                    return f"doc block @param prose must start lowercase (found '{offending}')"
+            previous_blank = False
+            continue
+        if line.startswith("@return"):
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                offending = check_prose_start(parts[1])
+                if offending is not None:
+                    return f"doc block @return prose must start lowercase (found '{offending}')"
+            previous_blank = False
+            continue
+        if line.startswith("@"):
+            previous_blank = False
+            continue
+        if previous_blank:
+            offending = check_prose_start(line)
+            if offending is not None:
+                return f"doc block prose must start lowercase (found '{offending}')"
+        previous_blank = False
+    return None
+
+
+def preceding_doc(text, doc_blocks, head_start):
+    """Return the doc block text immediately above head_start, or None."""
+    best = None
+    for start, (end, block_text) in doc_blocks.items():
+        if end <= head_start and not text[end:head_start].strip():
+            if best is None or end > best[0]:
+                best = (end, start, block_text)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def check_header(path, raw_bytes):
+    """Validate exact metadata block format and chronological ISO dates."""
+    match = HEADER.match(raw_bytes)
+    if match is None or not match.group(1).strip():
+        return [format_issue(path, 1, "header", "missing or malformed source header")]
+    created = valid_date(match.group(2))
+    modified = valid_date(match.group(3))
+    if created is None or modified is None:
+        return [format_issue(path, 1, "header", "invalid date in source header")]
+    if modified < created:
+        return [
+            format_issue(
+                path,
+                1,
+                "header",
+                "source header chronology has modified before created",
+            )
+        ]
+    return []
+
+
+def check_emdash(path, text):
+    """Reject U+2014 em-dash characters anywhere in the file."""
+    issues = []
+    for index, line in enumerate(text.splitlines(), start=1):
+        if "\u2014" in line:
+            issues.append(
+                format_issue(path, index, "em-dash", "em-dash character is forbidden")
+            )
+    return issues
+
+
+def check_allocs(path, masked, offsets):
+    """Reject direct heap allocator calls outside core allocator files."""
+    if path in RAW_ALLOC_ALLOWED:
+        return []
+    issues = []
+    for match in RAW_ALLOC.finditer(masked):
+        line = line_number(offsets, match.start())
+        name = match.group(1)
+        issues.append(
+            format_issue(
+                path,
+                line,
+                "raw-alloc",
+                f"direct call to {name} is forbidden outside core allocator modules",
+            )
+        )
+    return issues
+
+
+def check_docs(path, text, doc_blocks, functions, offsets):
+    """Require lowercase doc blocks immediately above every function definition."""
+    issues = []
+    for item in functions:
+        if not item["is_definition"]:
+            continue
+        found = preceding_doc(text, doc_blocks, item["head_start"])
+        if found is None:
+            line = line_number(offsets, item["name_offset"])
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "doc-block",
+                    f"missing /** ... */ doc block for function '{item['name']}'",
+                )
+            )
+            continue
+        doc_start, block_text = found
+        error = doc_prose_error(block_text)
+        if error is not None:
+            line = line_number(offsets, doc_start)
+            issues.append(format_issue(path, line, "doc-block", error))
+    return issues
+
+
+def check_params(path, masked, functions, offsets):
+    """Reject single-letter and banned abbreviated parameter names."""
+    issues = []
+    for item in functions:
+        params_text = masked[item["params_start"]:item["params_end"]]
+        for segment, rel_offset in split_params(params_text):
+            extracted = extract_param(segment, item["params_start"] + rel_offset)
+            if extracted is None:
+                continue
+            name, abs_offset = extracted
+            if banned_param(name):
+                line = line_number(offsets, abs_offset)
+                issues.append(
+                    format_issue(
+                        path,
+                        line,
+                        "param-name",
+                        f"banned parameter name '{name}' in '{item['name']}'",
+                    )
+                )
+    return issues
+
+
+def check_file(root, path, strict_names):
+    """Run all file-level convention checks on one repository source path."""
+    full_path = root / path
+    try:
+        raw_bytes = full_path.read_bytes()
+    except OSError as error:
+        raise CheckError(f"cannot read {path}: {error}") from error
+    text = raw_bytes.decode("utf-8", errors="replace")
+    offsets = line_offsets(text)
+    _, masked, doc_blocks = scan_source(text)
+    body_code = blank_directives(masked)
+    functions = find_functions(body_code)
+    issues = []
+    issues.extend(check_header(path, raw_bytes))
+    issues.extend(check_emdash(path, text))
+    issues.extend(check_allocs(path, masked, offsets))
+    issues.extend(check_docs(path, text, doc_blocks, functions, offsets))
+    if strict_names:
+        issues.extend(check_params(path, masked, functions, offsets))
+    return issues
+
+
+def source_module(path):
+    """Return the Novus module name for a repository-relative path under src."""
+    parts = pathlib.PurePosixPath(path).parts
+    if len(parts) < 2 or parts[0] != "src":
+        return None
+    if len(parts) == 2 and parts[1] == "main.c":
+        return "main.c"
+    return parts[1]
+
+
+def resolve_include(path, include_text):
+    """Resolve the target module and normalized path for a quoted include."""
+    first = include_text.split("/", 1)[0]
+    if first in ALLOWED_INCLUDES:
+        return first, posixpath.normpath(include_text)
+    parent = posixpath.dirname(path)
+    resolved = posixpath.normpath(posixpath.join(parent, include_text))
+    if resolved.startswith("src/"):
+        return source_module(resolved), resolved
+    if "/" not in include_text:
+        return source_module(path), resolved
+    return None, resolved
+
+
+def is_private_header(include_text, resolved):
+    """Return true when an include path references a private or src-internal header."""
+    return (
+        include_text.endswith("_internal.h")
+        or "/src/" in include_text
+        or include_text.startswith("src/")
+        or "/src/" in resolved
+    )
+
+
+def check_dag(root, excluded, filter_paths):
+    """Enforce module include boundaries and block cross-module private headers."""
+    sources = collect_sources(root, excluded)
+    issues = []
+    for path in sources:
+        if filter_paths is not None and path not in filter_paths:
+            continue
+        origin = source_module(path)
+        if origin is None:
+            continue
+        try:
+            text = (root / path).read_bytes().decode("utf-8", errors="replace")
+        except OSError as error:
+            raise CheckError(f"cannot read {path}: {error}") from error
+        no_comments, _, _ = scan_source(text)
+        offsets = line_offsets(text)
+        for match in INCLUDE_DIRECTIVE.finditer(no_comments):
+            include_text = match.group(1)
+            target, resolved = resolve_include(path, include_text)
+            if target is None or target == origin:
+                continue
+            line = line_number(offsets, match.start())
+            if is_private_header(include_text, resolved):
+                issues.append(
+                    format_issue(
+                        path,
+                        line,
+                        "dag",
+                        f"cross-module include of private header '{include_text}'",
+                    )
+                )
+            allowed = ALLOWED_INCLUDES.get(origin)
+            if allowed is not None and target in ALLOWED_INCLUDES and target not in allowed:
+                issues.append(
+                    format_issue(
+                        path,
+                        line,
+                        "dag",
+                        f"module '{origin}' may not include '{target}' ('{include_text}')",
+                    )
+                )
+    return issues
+
+
+def build_parser():
+    """Construct the command-line argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="check_conventions.py",
+        description="check Novus C23 source conventions and module DAG rules",
+    )
+    parser.add_argument("--paths", nargs="+", help="specific C source or header files")
+    parser.add_argument("--all", action="store_true", help="check all files under src")
+    parser.add_argument(
+        "--check-dag",
+        action="store_true",
+        help="enforce module DAG and private header boundaries",
+    )
+    parser.add_argument(
+        "--no-strict-names",
+        action="store_true",
+        help="disable banned parameter name checks",
+    )
+    return parser
+
+
+def main(arguments):
+    """Run requested convention and DAG checks and return a shell exit status."""
+    parser = build_parser()
+    try:
+        options = parser.parse_args(arguments)
+    except SystemExit as exit_signal:
+        return exit_signal.code if isinstance(exit_signal.code, int) else 2
+    if not options.paths and not options.all and not options.check_dag:
+        print("conventions: specify --paths, --all, or --check-dag", file=sys.stderr)
+        return 2
+    try:
+        root = find_root()
+        excluded = load_excluded(root)
+        strict_names = not options.no_strict_names
+        selected = []
+        if options.all:
+            selected.extend(collect_sources(root, excluded))
+        if options.paths:
+            for raw_path in options.paths:
+                normalized = normalize_path(root, raw_path)
+                if normalized in excluded or not normalized.endswith(SOURCE_SUFFIXES):
+                    continue
+                if normalized not in selected:
+                    selected.append(normalized)
+        issues = []
+        for path in selected:
+            issues.extend(check_file(root, path, strict_names))
+        if options.check_dag:
+            filter_paths = set(selected) if (options.paths and not options.all) else None
+            issues.extend(check_dag(root, excluded, filter_paths))
+    except CheckError as error:
+        print(f"conventions: {error}", file=sys.stderr)
+        return 2
+    if issues:
+        for issue in issues:
+            print(issue, file=sys.stderr)
+        return 1
+    if options.check_dag and not selected:
+        print("conventions: DAG check passed")
+    else:
+        print(f"conventions: checked {len(selected)} file(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
