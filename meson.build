@@ -68,6 +68,8 @@ inc_buffer_legacy = include_directories('src/buffer/legacy')
 inc_regex_public = include_directories('src/regex/include')
 inc_regex_private = include_directories('src/regex/src')
 inc_selection_public = include_directories('src/selection/include')
+inc_syntax_public = include_directories('src/syntax/include')
+inc_syntax_private = include_directories('src/syntax/src')
 
 novus_core_base = static_library(
     'novus_core_base',
@@ -212,6 +214,38 @@ novus_selection_dep = declare_dependency(
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
 )
 
+novus_syntax = static_library(
+    'novus_syntax',
+    [
+        'src/syntax/src/state_table.c',
+        'src/syntax/src/lex.c',
+        'src/syntax/src/lex_c.c',
+        'src/syntax/src/lex_diff.c',
+        'src/syntax/src/lex_generic.c',
+        'src/syntax/src/lex_generic_langs.c',
+        'src/syntax/src/lex_json.c',
+        'src/syntax/src/lex_markdown.c',
+        'src/syntax/src/lex_shell.c',
+        'src/syntax/src/lex_toml.c',
+        'src/syntax/src/syntax.c',
+    ],
+    include_directories: [inc_syntax_public, inc_syntax_private],
+    c_args: strict_c_args,
+    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
+)
+
+novus_syntax_dep = declare_dependency(
+    link_with: novus_syntax,
+    include_directories: inc_syntax_public,
+    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
+)
+
+novus_syntax_test_dep = declare_dependency(
+    link_with: novus_syntax,
+    include_directories: [inc_syntax_public, inc_syntax_private],
+    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
+)
+
 dl_dep = cc.find_library('dl', required: false)
 
 ts_feature = get_option('treesitter')
@@ -282,17 +316,6 @@ endif
 novus_core = static_library(
     'novus_core',
     [
-        'src/syntax/state_table.c',
-        'src/syntax/lex.c',
-        'src/syntax/lex_c.c',
-        'src/syntax/lex_diff.c',
-        'src/syntax/lex_generic.c',
-        'src/syntax/lex_generic_langs.c',
-        'src/syntax/lex_json.c',
-        'src/syntax/lex_markdown.c',
-        'src/syntax/lex_shell.c',
-        'src/syntax/lex_toml.c',
-        'src/syntax/syntax.c',
         'src/term/osc52.c',
         'src/term/input.c',
         'src/term/grid.c',
@@ -344,12 +367,12 @@ novus_core = static_library(
         'src/editor/app.c',
     ] + grammar_sources + lsp_sources + config_sources,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
 novus_core_dep = declare_dependency(
     link_with: novus_core,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
 novus_exe = executable(
@@ -357,7 +380,7 @@ novus_exe = executable(
     ['src/main.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, toml_dep, dl_dep],
     install: true,
 )
 
@@ -371,7 +394,7 @@ test_core = executable(
     ['tests/unit/test_core.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_git = executable(
@@ -379,7 +402,7 @@ test_git = executable(
     ['tests/unit/test_git.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_proc = executable(
@@ -387,7 +410,7 @@ test_proc = executable(
     ['tests/unit/test_proc.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_text = executable(
@@ -403,7 +426,7 @@ test_change = executable(
     ['tests/unit/test_change.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_piece_tree = executable(
@@ -419,7 +442,7 @@ test_buffer = executable(
     ['tests/unit/test_buffer.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 fuzz_buffer = executable(
@@ -427,7 +450,7 @@ fuzz_buffer = executable(
     ['tests/fuzz/fuzz_buffer.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_selection = executable(
@@ -435,7 +458,7 @@ test_selection = executable(
     ['tests/unit/test_selection.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 fuzz_selection = executable(
@@ -443,7 +466,7 @@ fuzz_selection = executable(
     ['tests/fuzz/fuzz_selection.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_motion = executable(
@@ -451,7 +474,7 @@ test_motion = executable(
     ['tests/unit/test_motion.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 fuzz_motion = executable(
@@ -459,7 +482,7 @@ fuzz_motion = executable(
     ['tests/fuzz/fuzz_motion.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_textobj = executable(
@@ -467,7 +490,7 @@ test_textobj = executable(
     ['tests/unit/test_textobj.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_surround = executable(
@@ -475,7 +498,7 @@ test_surround = executable(
     ['tests/unit/test_surround.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_term = executable(
@@ -483,7 +506,7 @@ test_term = executable(
     ['tests/unit/test_term.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_layout = executable(
@@ -491,7 +514,7 @@ test_layout = executable(
     ['tests/unit/test_layout.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_editor = executable(
@@ -499,7 +522,7 @@ test_editor = executable(
     ['tests/unit/test_editor.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_editor_insert = executable(
@@ -507,7 +530,7 @@ test_editor_insert = executable(
     ['tests/unit/test_editor_insert.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_workspace = executable(
@@ -515,7 +538,7 @@ test_workspace = executable(
     ['tests/unit/test_workspace.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_workspace_ui = executable(
@@ -523,7 +546,7 @@ test_workspace_ui = executable(
     ['tests/unit/test_workspace_ui.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 fuzz_editor = executable(
@@ -531,7 +554,7 @@ fuzz_editor = executable(
     ['tests/fuzz/fuzz_editor.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 fuzz_workspace = executable(
@@ -539,7 +562,7 @@ fuzz_workspace = executable(
     ['tests/fuzz/fuzz_workspace.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_editor_render = executable(
@@ -547,7 +570,7 @@ test_editor_render = executable(
     ['tests/unit/test_editor_render.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_command_lang = executable(
@@ -555,7 +578,7 @@ test_command_lang = executable(
     ['tests/unit/test_command_lang.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_mouse = executable(
@@ -564,7 +587,7 @@ test_mouse = executable(
     link_with: novus_core,
     include_directories: inc_src,
     c_args: ['-D_XOPEN_SOURCE=600'],
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
 test_keyhelp = executable(
@@ -572,7 +595,7 @@ test_keyhelp = executable(
     ['tests/unit/test_keyhelp.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_encoding = executable(
@@ -580,7 +603,7 @@ test_encoding = executable(
     ['tests/unit/test_encoding.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_ui_render = executable(
@@ -588,7 +611,7 @@ test_ui_render = executable(
     ['tests/unit/test_ui_render.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_file_tree = executable(
@@ -596,7 +619,7 @@ test_file_tree = executable(
     ['tests/unit/test_file_tree.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_autopairs = executable(
@@ -604,7 +627,7 @@ test_autopairs = executable(
     ['tests/unit/test_autopairs.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
 test_completion = executable(
@@ -612,7 +635,7 @@ test_completion = executable(
     ['tests/unit/test_completion.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, dl_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, dl_dep],
 )
 
 test_picker = executable(
@@ -620,7 +643,7 @@ test_picker = executable(
     ['tests/unit/test_picker.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_search = executable(
@@ -628,7 +651,7 @@ test_search = executable(
     ['tests/unit/test_search.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_structural = executable(
@@ -636,7 +659,7 @@ test_structural = executable(
     ['tests/unit/test_structural.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_filter = executable(
@@ -644,7 +667,7 @@ test_filter = executable(
     ['tests/unit/test_filter.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test_syntax = executable(
@@ -652,7 +675,7 @@ test_syntax = executable(
     ['tests/unit/test_syntax.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_test_dep],
 )
 
 test_lexers = executable(
@@ -660,7 +683,7 @@ test_lexers = executable(
     ['tests/unit/test_lexers.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_test_dep],
 )
 
 fuzz_syntax = executable(
@@ -668,7 +691,7 @@ fuzz_syntax = executable(
     ['tests/fuzz/fuzz_syntax.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_test_dep],
 )
 
 test_regex = executable(
@@ -676,7 +699,7 @@ test_regex = executable(
     ['tests/unit/test_regex.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 fuzz_regex = executable(
@@ -684,7 +707,7 @@ fuzz_regex = executable(
     ['tests/fuzz/fuzz_regex.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep],
 )
 
 test('core', test_core)
@@ -734,7 +757,7 @@ if yy_dep.found()
         ['tests/unit/test_lsp_proto.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, yy_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, yy_dep, dl_dep],
     )
     test('lsp_proto', test_lsp_proto)
 
@@ -743,7 +766,7 @@ if yy_dep.found()
         ['tests/unit/test_markup.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, dl_dep],
     )
     test('markup', test_markup)
 
@@ -758,7 +781,7 @@ if yy_dep.found()
         ['tests/unit/test_lsp.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, dl_dep],
     )
     test('lsp', test_lsp, args: [fake_lsp], depends: [fake_lsp], timeout: 180)
 
@@ -767,7 +790,7 @@ if yy_dep.found()
         ['tests/unit/test_lsp_features.c'],
         include_directories: inc_src,
         link_with: novus_core,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, dl_dep],
     )
     test(
         'lsp_features',
@@ -783,7 +806,7 @@ if yy_dep.found()
             ['tests/unit/test_languages_toml.c'],
             include_directories: inc_src,
             link_with: novus_core,
-            dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+            dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, toml_dep, dl_dep],
         )
         test(
             'languages_toml',
@@ -799,7 +822,7 @@ else
         ['tests/unit/test_lsp_off.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, dl_dep],
     )
     test('lsp_off', test_lsp_off)
 endif
@@ -835,7 +858,7 @@ if ts_dep.found()
         ['tests/unit/test_grammar.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, dl_dep],
     )
 
     test_grammar_install = executable(
@@ -843,7 +866,7 @@ if ts_dep.found()
         ['tests/unit/test_grammar_install.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, dl_dep],
     )
 
     fuzz_grammar = executable(
@@ -851,7 +874,7 @@ if ts_dep.found()
         ['tests/fuzz/fuzz_grammar.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, dl_dep],
     )
 
     grammar_test_args = [
@@ -890,7 +913,7 @@ else
         ['tests/unit/test_grammar_off.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, dl_dep],
     )
     test('grammar_off', test_grammar_off)
 endif
@@ -901,7 +924,7 @@ if not toml_dep.found()
         ['tests/unit/test_languages_toml_off.c'],
         link_with: novus_core,
         include_directories: inc_src,
-        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, ts_dep, yy_dep, dl_dep],
+        dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, ts_dep, yy_dep, dl_dep],
     )
     test('languages_toml_off', test_languages_toml_off)
 endif

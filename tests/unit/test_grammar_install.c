@@ -535,7 +535,7 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(json_file), &bid) == STATUS_OK);
     TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, bid)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, bid)->syntax.kind == LEXER_JSON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, bid)->syntax) == LEXER_JSON);
 
     TEST_ASSERT(ginst_start_spec(&fx.ws, &spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
     TEST_ASSERT(ginst_has_active(&fx.ws));
@@ -562,7 +562,7 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     TEST_ASSERT(grammar_lang(&fx.ws.grammars, gid)->loaded);
     BufferSlot* slot = ws_buffer(&fx.ws, bid);
     TEST_ASSERT(gparse_active(&slot->gparse));
-    TEST_ASSERT(slot->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
 
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
@@ -771,7 +771,7 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
 
     fx.ws.message_len = 0;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(py_path), &id) == STATUS_OK);
-    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
     TEST_ASSERT(fx.ws.message_len == 0);
 
     char cmd[600];
@@ -792,7 +792,7 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
     fx.ws.message_len = 0;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(go_path), &id) == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(fx.ws.message_len == 0);
 
     fx_destroy(&fx);

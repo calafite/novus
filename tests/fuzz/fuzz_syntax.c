@@ -367,13 +367,14 @@ static void check_window_sane(SynFx* fx, const RefLex* ref, uint64_t* rng) {
     uint64_t top = ref_lines(ref)[first].start;
     uint64_t total = buffer_total_bytes(fx->buf);
     uint64_t bound = last < lines ? ref_lines(ref)[last].start : total + 1U;
-    if (syntax_is_clean(&fx->cache)) {
+    if (syntax_is_clean(fx->cache)) {
         syn_check_window(fx, ref, top, bound);
         return;
     }
     const SyntaxSpan* spans = nullptr;
     uint64_t count = 0;
-    TEST_ASSERT(syntax_collect(&fx->cache, fx->buf, top, bound, &spans, &count) == STATUS_OK);
+    SyntaxRangeSpec range = { .top = top, .bound = bound };
+    TEST_ASSERT(syntax_collect(fx->cache, fx->buf, range, &spans, &count) == STATUS_OK);
     uint64_t prev_end = top;
     for (uint64_t i = 0; i < count; i += 1U) {
         TEST_ASSERT(spans[i].start >= prev_end);
@@ -415,10 +416,10 @@ static void run_seed(const FuzzTarget* target, uint64_t seed, uint32_t pieces) {
             break;
         }
         case 6:
-            syntax_want(&fx.cache, rng_range(&rng, buffer_total_bytes(fx.buf) + 2U));
+            syntax_want(fx.cache, rng_range(&rng, buffer_total_bytes(fx.buf) + 2U));
             break;
         case 7:
-            syntax_want_all(&fx.cache);
+            syntax_want_all(fx.cache);
             break;
         default:
             break;
@@ -426,7 +427,7 @@ static void run_seed(const FuzzTarget* target, uint64_t seed, uint32_t pieces) {
         SyntaxBudget budget = { .max_lines = 1U + rng_range(&rng, 40), .deadline_ns = 0 };
         uint64_t advances = rng_range(&rng, 4);
         for (uint64_t i = 0; i < advances; i += 1U) {
-            TEST_ASSERT(syntax_advance(&fx.cache, fx.buf, budget) == STATUS_OK);
+            TEST_ASSERT(syntax_advance(fx.cache, fx.buf, budget) == STATUS_OK);
         }
         if (op % FULL_CHECK_EVERY == FULL_CHECK_EVERY - 1U) {
             syn_check_clean(&fx, 1U + rng_range(&rng, 9));

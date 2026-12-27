@@ -5,10 +5,12 @@
  */
 #pragma once
 
+#include "buffer/buffer.h"
 #include "buffer/text_source.h"
 #include "core/allocator.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "syntax/highlight_provider.h"
 #include "test_harness.h"
 
 #include <stdint.h>
@@ -313,4 +315,51 @@ static inline void verify_text_source_contract(TextSource source, ByteSlice expe
     verify_source_reads(source, expected);
     verify_source_chunks(source, expected);
     verify_source_utf8_snap(source, expected);
+}
+
+/**
+ * run the Liskov contract suite against any HighlightProvider implementation.
+ *
+ * @param provider valid highlight provider handle under test
+ * @param buffer non-null buffer supplying source bytes for the provider
+ */
+static inline void verify_highlight_provider_contract(
+    HighlightProvider provider,
+    const Buffer* buffer
+) {
+    TEST_ASSERT(highlight_provider_is_valid(provider));
+    TEST_ASSERT(buffer != nullptr);
+    u64 total = buffer_total_bytes(buffer);
+
+    highlight_provider_reset(provider);
+    highlight_provider_want(provider, total);
+    SyntaxBudget step = { .max_lines = 4U, .deadline_ns = 0 };
+    u64 iterations = 0;
+    while (highlight_provider_has_work(provider)) {
+        TEST_ASSERT(highlight_provider_advance(provider, buffer, step) == STATUS_OK);
+        iterations += 1U;
+        TEST_ASSERT(iterations < 10000U);
+    }
+
+    ByteRange full = { .start = byte_offset(0), .end = byte_offset(total + 1U) };
+    HighlightCollectResult collected = highlight_provider_collect(provider, buffer, full);
+    TEST_ASSERT(collected.status == STATUS_OK);
+    u64 prev_end = 0;
+    for (u64 index = 0; index < collected.count; index += 1U) {
+        const SyntaxSpan* span = &collected.spans[index];
+        TEST_ASSERT(span->start >= prev_end);
+        TEST_ASSERT(span->start < span->end);
+        TEST_ASSERT(span->end <= total);
+        prev_end = span->end;
+    }
+
+    highlight_provider_reset(provider);
+    highlight_provider_want_all(provider);
+    iterations = 0;
+    while (!highlight_provider_is_clean(provider)) {
+        TEST_ASSERT(highlight_provider_advance(provider, buffer, step) == STATUS_OK);
+        iterations += 1U;
+        TEST_ASSERT(iterations < 10000U);
+    }
+    TEST_ASSERT(!highlight_provider_has_work(provider));
 }

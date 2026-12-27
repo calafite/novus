@@ -10,8 +10,9 @@
 #include "editor/ex.h"
 #include "editor/workspace.h"
 #include "syntax/lex.h"
-#include "syntax/lex_shell.h"
-#include "syntax/state_table.h"
+#include "lex_shell.h"
+#include "state_table.h"
+#include "syntax_internal.h"
 #include "syntax/syntax.h"
 #include "editor_test_util.h"
 #include "lex_test_util.h"
@@ -32,7 +33,7 @@ static const LexerKind ALL_KINDS[ALL_KIND_COUNT] = {
 };
 
 static bool state_is(const LexFx* fx, const char* bytes, uint64_t len) {
-    ByteSlice rec = state_table_get(&fx->table, fx->state);
+    ByteSlice rec = state_table_get(fx->table, fx->state);
     return slice_eq(rec, slice_from_parts((const uint8_t*)bytes, len));
 }
 
@@ -218,7 +219,7 @@ static void test_shell_heredoc_limits(void) {
     const char* longest = "cat <<12345678901234567890123456789012";
     lexfx_line(&fx, longest);
     TEST_ASSERT(!state_is_default(&fx));
-    TEST_ASSERT(state_table_get(&fx.table, fx.state).len == 2U + 32U);
+    TEST_ASSERT(state_table_get(fx.table, fx.state).len == 2U + 32U);
     EXPECT_LINE(&fx, "12345678901234567890123456789012", "X0-32");
     TEST_ASSERT(state_is_default(&fx));
 
@@ -317,8 +318,8 @@ static void test_markdown_fences_and_embedded_state(void) {
     EXPECT_LINE(&fx, "```c", "O0-3 X3-4");
     TEST_ASSERT(state_is(&fx, "\x01\x00`\x03\x01", 5));
     EXPECT_LINE(&fx, "int x; /* open", "T0-3 C7-14");
-    TEST_ASSERT(state_table_get(&fx.table, fx.state).len == 5U + 2U);
-    TEST_ASSERT(state_table_get(&fx.table, fx.state).ptr[5] == 1);
+    TEST_ASSERT(state_table_get(fx.table, fx.state).len == 5U + 2U);
+    TEST_ASSERT(state_table_get(fx.table, fx.state).ptr[5] == 1);
     EXPECT_LINE(&fx, "``` still comment", "C0-17");
     EXPECT_LINE(&fx, "*/ int y;", "C0-2 T3-6");
     EXPECT_LINE(&fx, "```", "O0-3");
@@ -328,7 +329,7 @@ static void test_markdown_fences_and_embedded_state(void) {
     TEST_ASSERT(state_is(&fx, "\x01\x00~\x04\x02", 5));
     EXPECT_LINE(&fx, "~~~", "");
     EXPECT_LINE(&fx, "cat <<EOF", "O4-6 X6-9");
-    TEST_ASSERT(state_table_get(&fx.table, fx.state).len == 5U + 5U);
+    TEST_ASSERT(state_table_get(fx.table, fx.state).len == 5U + 5U);
     EXPECT_LINE(&fx, "~~~~~ ", "O0-5");
     TEST_ASSERT(state_is_default(&fx));
 
@@ -357,8 +358,8 @@ static void test_markdown_nested_state_is_bounded(void) {
     lexfx_init(&fx, LEXER_MARKDOWN);
     lexfx_line(&fx, "```sh");
     lexfx_line(&fx, "cat <<12345678901234567890123456789012");
-    TEST_ASSERT(state_table_get(&fx.table, fx.state).len == 5U + 2U + 32U);
-    TEST_ASSERT(state_table_get(&fx.table, fx.state).len <= STATE_RECORD_MAX);
+    TEST_ASSERT(state_table_get(fx.table, fx.state).len == 5U + 2U + 32U);
+    TEST_ASSERT(state_table_get(fx.table, fx.state).len <= STATE_RECORD_MAX);
     EXPECT_LINE(&fx, "12345678901234567890123456789012", "X0-32");
     EXPECT_LINE(&fx, "```", "O0-3");
     TEST_ASSERT(state_is_default(&fx));
@@ -496,12 +497,12 @@ static void test_toml_multiline_strings_and_arrays(void) {
 }
 
 static void check_spans_sane(LexerKind kind, const uint8_t* text, uint64_t len, bool utf8_clean) {
-    StateTable table = { 0 };
-    state_table_init(&table);
+    StateTable* table = nullptr;
+    TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
     TokenSpan spans[LEX_SPANS_MAX];
     LexOut out = { .spans = spans, .cap = LEX_SPANS_MAX };
     LineState state = LINE_STATE_DEFAULT;
-    TEST_ASSERT(lex_line(kind, &table, state, slice_from_parts(text, len), &out) == STATUS_OK);
+    TEST_ASSERT(lex_line(kind, table, state, slice_from_parts(text, len), &out) == STATUS_OK);
     state = out.state;
     uint32_t prev_end = 0;
     for (uint32_t i = 0; i < out.count; i += 1U) {
@@ -517,14 +518,14 @@ static void check_spans_sane(LexerKind kind, const uint8_t* text, uint64_t len, 
     TokenSpan again[LEX_SPANS_MAX];
     LexOut out2 = { .spans = again, .cap = LEX_SPANS_MAX };
     ByteSlice whole = slice_from_parts(text, len);
-    TEST_ASSERT(lex_line(kind, &table, LINE_STATE_DEFAULT, whole, &out2) == STATUS_OK);
+    TEST_ASSERT(lex_line(kind, table, LINE_STATE_DEFAULT, whole, &out2) == STATUS_OK);
     TEST_ASSERT(out2.count == out.count);
     TEST_ASSERT(out2.state.raw == out.state.raw);
     for (uint32_t i = 0; i < out.count; i += 1U) {
         TEST_ASSERT(again[i].start == spans[i].start && again[i].end == spans[i].end);
         TEST_ASSERT(again[i].kind == spans[i].kind);
     }
-    state_table_destroy(&table);
+    syntax_state_table_destroy(table);
 }
 
 static void test_all_lexers_never_split_multibyte_or_misorder(void) {
@@ -579,24 +580,22 @@ static void test_all_lexers_handle_long_lines_and_span_caps(void) {
         fill_pattern(&big, units[u]);
         for (uint32_t k = 0; k < ALL_KIND_COUNT; k += 1U) {
             check_spans_sane(ALL_KINDS[k], big.data, big.len, u != 2U);
-            StateTable table = { 0 };
-            state_table_init(&table);
+            StateTable* table = nullptr;
+            TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
             TokenSpan spans[3];
             LexOut out = { .spans = spans, .cap = 3 };
             ByteSlice head = slice_from_parts(big.data, 2000);
-            TEST_ASSERT(
-                lex_line(ALL_KINDS[k], &table, LINE_STATE_DEFAULT, head, &out) == STATUS_OK
-            );
+            TEST_ASSERT(lex_line(ALL_KINDS[k], table, LINE_STATE_DEFAULT, head, &out) == STATUS_OK);
             TEST_ASSERT(out.count <= 3);
-            state_table_destroy(&table);
+            syntax_state_table_destroy(table);
         }
         heap_buf_destroy(&big);
     }
 }
 
 static void test_garbled_state_records_decode_to_default(void) {
-    StateTable table = { 0 };
-    state_table_init(&table);
+    StateTable* table = nullptr;
+    TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
     const uint8_t garbage[][12] = {
         { 0xFF, 0xFF, 1, 2, 3 },
         { 3, 0 },
@@ -611,14 +610,14 @@ static void test_garbled_state_records_decode_to_default(void) {
         for (uint32_t g = 0; g < sizeof(lens); g += 1U) {
             LineState st = LINE_STATE_DEFAULT;
             ByteSlice record = slice_from_parts(garbage[g], lens[g]);
-            TEST_ASSERT(state_table_intern(&table, record, &st) == STATUS_OK);
+            TEST_ASSERT(state_table_intern(table, record, &st) == STATUS_OK);
             TokenSpan spans[64];
             LexOut out = { .spans = spans, .cap = 64 };
             ByteSlice line = slice_from_cstr("x = \"s\" 1 # c");
-            TEST_ASSERT(lex_line(ALL_KINDS[k], &table, st, line, &out) == STATUS_OK);
+            TEST_ASSERT(lex_line(ALL_KINDS[k], table, st, line, &out) == STATUS_OK);
         }
     }
-    state_table_destroy(&table);
+    syntax_state_table_destroy(table);
 }
 
 static void expect_detect(const char* path, const char* first_line, LexerKind want) {
@@ -690,13 +689,13 @@ static void test_open_and_set_syntax_use_the_shebang(void) {
     BufferId py_id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(sh_path), &sh_id) == STATUS_OK);
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
-    TEST_ASSERT(ws_buffer(&fx.ws, sh_id)->syntax.kind == LEXER_SHELL);
-    TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, sh_id)->syntax) == LEXER_SHELL);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, py_id)->syntax) == LEXER_PYTHON);
     ByteSlice md_path = slice_from_cstr("/tmp/novus-lexers-4343-x.md");
     TEST_ASSERT(ws_save_buffer(&fx.ws, py_id, fx.frame, md_path, true) == STATUS_OK);
-    TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_MARKDOWN);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, py_id)->syntax) == LEXER_MARKDOWN);
     TEST_ASSERT(ws_reload_buffer(&fx.ws, sh_id, fx.frame, true) == STATUS_OK);
-    TEST_ASSERT(ws_buffer(&fx.ws, sh_id)->syntax.kind == LEXER_SHELL);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, sh_id)->syntax) == LEXER_SHELL);
     fx_destroy(&fx);
     (void)remove(sh_path);
     (void)remove(py_path);
@@ -729,11 +728,11 @@ static uint64_t line_start_of(const SynFx* fx, uint64_t line) {
 }
 
 static uint64_t checkpoints_with_record(const SynFx* fx, const uint8_t* rec, uint64_t len) {
-    const SyntaxCheckpoint* cps = (const SyntaxCheckpoint*)fx->cache.checkpoints.data;
-    uint64_t count = fx->cache.checkpoints.len / (uint64_t)sizeof(SyntaxCheckpoint);
+    uint64_t count = syntax_cache_checkpoint_count(fx->cache);
     uint64_t hits = 0;
     for (uint64_t i = 0; i < count; i += 1U) {
-        ByteSlice have = state_table_get(&fx->cache.states, cps[i].state);
+        SyntaxCheckpoint cp = syntax_cache_checkpoint_at(fx->cache, i);
+        ByteSlice have = state_table_get(syntax_cache_state_table(fx->cache), cp.state);
         if (slice_eq(have, slice_from_parts(rec, len))) {
             hits += 1U;
         }
@@ -742,9 +741,9 @@ static uint64_t checkpoints_with_record(const SynFx* fx, const uint8_t* rec, uin
 }
 
 static uint64_t relex_count(SynFx* fx) {
-    uint64_t before = fx->cache.lines_lexed;
+    uint64_t before = syntax_cache_lines_lexed(fx->cache);
     syn_finish(fx);
-    return fx->cache.lines_lexed - before;
+    return syntax_cache_lines_lexed(fx->cache) - before;
 }
 
 static void test_engine_all_lexers_match_reference(void) {
@@ -798,10 +797,10 @@ static void test_engine_shell_heredoc_across_checkpoints(void) {
     TEST_ASSERT(relexed <= 2U * SYNTAX_CHECKPOINT_LINES + 300U);
     syn_check_against_reference(&fx, 13);
 
-    uint64_t before = fx.cache.lines_lexed;
+    uint64_t before = syntax_cache_lines_lexed(fx.cache);
     syn_apply(&fx, line_start_of(&fx, 400), 0, "x");
     syn_finish(&fx);
-    TEST_ASSERT(fx.cache.lines_lexed - before <= 2U * SYNTAX_CHECKPOINT_LINES);
+    TEST_ASSERT(syntax_cache_lines_lexed(fx.cache) - before <= 2U * SYNTAX_CHECKPOINT_LINES);
     syn_check_against_reference(&fx, 13);
     syn_fx_destroy(&fx);
 }
@@ -842,10 +841,10 @@ static void test_engine_markdown_fence_with_embedded_c_across_checkpoints(void) 
     const uint8_t fence_c[] = { 1, 0, '`', 3, LEXER_C };
     TEST_ASSERT(checkpoints_with_record(&fx, fence_c, sizeof(fence_c)) >= 3);
 
-    uint64_t before = fx.cache.lines_lexed;
+    uint64_t before = syntax_cache_lines_lexed(fx.cache);
     syn_apply(&fx, line_start_of(&fx, 20), 0, "x");
     syn_finish(&fx);
-    TEST_ASSERT(fx.cache.lines_lexed - before <= 2U * SYNTAX_CHECKPOINT_LINES);
+    TEST_ASSERT(syntax_cache_lines_lexed(fx.cache) - before <= 2U * SYNTAX_CHECKPOINT_LINES);
     syn_check_against_reference(&fx, 5);
 
     syn_apply(&fx, line_start_of(&fx, 30), 0, "/* open\n");
@@ -888,10 +887,10 @@ static void test_engine_markdown_nested_fence_state_converges(void) {
     SynFx fx = { 0 };
     fx_from_heap(&fx, LEXER_MARKDOWN, &text);
     syn_check_clean(&fx, 7);
-    uint64_t before = fx.cache.lines_lexed;
+    uint64_t before = syntax_cache_lines_lexed(fx.cache);
     syn_apply(&fx, line_start_of(&fx, 10), 0, "true; ");
     syn_finish(&fx);
-    TEST_ASSERT(fx.cache.lines_lexed - before <= 2U * SYNTAX_CHECKPOINT_LINES);
+    TEST_ASSERT(syntax_cache_lines_lexed(fx.cache) - before <= 2U * SYNTAX_CHECKPOINT_LINES);
     syn_check_against_reference(&fx, 7);
 
     syn_apply(&fx, line_start_of(&fx, 0), 5, "``");
@@ -919,10 +918,10 @@ static void test_engine_toml_multiline_string_at_top(void) {
     TEST_ASSERT(syn_history(&fx, false));
     TEST_ASSERT(syn_history(&fx, false));
     syn_check_clean(&fx, 17);
-    uint64_t before = fx.cache.lines_lexed;
+    uint64_t before = syntax_cache_lines_lexed(fx.cache);
     syn_apply(&fx, line_start_of(&fx, 200) + 2, 0, "z");
     syn_finish(&fx);
-    TEST_ASSERT(fx.cache.lines_lexed - before <= 2U * SYNTAX_CHECKPOINT_LINES);
+    TEST_ASSERT(syntax_cache_lines_lexed(fx.cache) - before <= 2U * SYNTAX_CHECKPOINT_LINES);
     syn_fx_destroy(&fx);
 }
 
@@ -974,10 +973,10 @@ static void test_engine_stateless_edits_converge_for_every_lexer(void) {
         SynFx fx = { 0 };
         fx_from_heap(&fx, KIND_LINE_KINDS[k], &text);
         syn_finish(&fx);
-        uint64_t before = fx.cache.lines_lexed;
+        uint64_t before = syntax_cache_lines_lexed(fx.cache);
         syn_apply(&fx, line_start_of(&fx, 300) + 1, 0, "zz");
         syn_finish(&fx);
-        uint64_t relexed = fx.cache.lines_lexed - before;
+        uint64_t relexed = syntax_cache_lines_lexed(fx.cache) - before;
         TEST_ASSERT(relexed >= 1);
         TEST_ASSERT(relexed <= 2U * SYNTAX_CHECKPOINT_LINES);
         syn_check_against_reference(&fx, 37);
@@ -996,7 +995,7 @@ static void test_engine_state_table_stays_small_for_repeated_states(void) {
     SynFx fx = { 0 };
     fx_from_heap(&fx, LEXER_SHELL, &text);
     syn_finish(&fx);
-    TEST_ASSERT(state_table_count(&fx.cache.states) <= 4);
+    TEST_ASSERT(state_table_count(syntax_cache_state_table(fx.cache)) <= 4);
     syn_fx_destroy(&fx);
 }
 
@@ -1285,7 +1284,7 @@ static void expect_foreign_record(
 ) {
     LexFx fx = { 0 };
     lexfx_init(&fx, kind);
-    TEST_ASSERT(state_table_intern(&fx.table, slice_from_parts(rec, 3), &fx.state) == STATUS_OK);
+    TEST_ASSERT(state_table_intern(fx.table, slice_from_parts(rec, 3), &fx.state) == STATUS_OK);
     EXPECT_LINE(&fx, text, want);
     TEST_ASSERT(state_is_default(&fx));
     lexfx_destroy(&fx);
@@ -1391,8 +1390,8 @@ static void test_generic_opened_files_pick_the_generic_lexer(void) {
     BufferId make_id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(make_path), &make_id) == STATUS_OK);
-    TEST_ASSERT(ws_buffer(&fx.ws, py_id)->syntax.kind == LEXER_PYTHON);
-    TEST_ASSERT(ws_buffer(&fx.ws, make_id)->syntax.kind == LEXER_MAKEFILE);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, py_id)->syntax) == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, make_id)->syntax) == LEXER_MAKEFILE);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, py_id)->gparse));
     fx_destroy(&fx);
     (void)remove(py_path);
@@ -1424,10 +1423,10 @@ static void test_engine_generic_edits_converge(void) {
         SynFx fx = { 0 };
         fx_from_heap(&fx, GENERIC_LINE_KINDS[k], &text);
         syn_finish(&fx);
-        uint64_t before = fx.cache.lines_lexed;
+        uint64_t before = syntax_cache_lines_lexed(fx.cache);
         syn_apply(&fx, line_start_of(&fx, 300) + 1, 0, "zz");
         syn_finish(&fx);
-        uint64_t relexed = fx.cache.lines_lexed - before;
+        uint64_t relexed = syntax_cache_lines_lexed(fx.cache) - before;
         TEST_ASSERT(relexed >= 1);
         TEST_ASSERT(relexed <= 2U * SYNTAX_CHECKPOINT_LINES);
         syn_check_against_reference(&fx, 37);
@@ -1446,7 +1445,7 @@ static void test_engine_generic_multiline_state_across_checkpoints(void) {
     SynFx fx = { 0 };
     fx_from_heap(&fx, LEXER_PYTHON, &text);
     syn_finish(&fx);
-    TEST_ASSERT(state_table_count(&fx.cache.states) <= 4);
+    TEST_ASSERT(state_table_count(syntax_cache_state_table(fx.cache)) <= 4);
     syn_apply(&fx, line_start_of(&fx, 100), 0, "\"\"\"\n");
     syn_finish(&fx);
     syn_check_against_reference(&fx, 29);
@@ -1462,7 +1461,7 @@ static void test_engine_generic_multiline_state_across_checkpoints(void) {
     SynFx rust = { 0 };
     fx_from_heap(&rust, LEXER_RUST, &nested);
     syn_finish(&rust);
-    TEST_ASSERT(state_table_count(&rust.cache.states) <= 4);
+    TEST_ASSERT(state_table_count(syntax_cache_state_table(rust.cache)) <= 4);
     syn_apply(&rust, line_start_of(&rust, 70), 0, "*/\n");
     syn_finish(&rust);
     syn_check_against_reference(&rust, 31);

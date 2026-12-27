@@ -356,12 +356,12 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
 
     BufferId before = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_c), &before) == STATUS_OK);
-    TEST_ASSERT(ws_buffer(&fx.ws, before)->syntax.kind == LEXER_C);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
 
     TEST_ASSERT(
         run_line(&fx, "language json ext c json name Jsonfile shebang jsonint") == STATUS_OK
     );
-    TEST_ASSERT(ws_buffer(&fx.ws, before)->syntax.kind == LEXER_C);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, before)->gparse));
     TEST_ASSERT(
         grammar_id_is_null(grammar_detect(&fx.ws.grammars, slice_from_cstr(path_c), slice_empty()))
@@ -370,7 +370,7 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
     BufferSlot* slot = ws_buffer(&fx.ws, before);
     TEST_ASSERT(gparse_active(&slot->gparse));
-    TEST_ASSERT(slot->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
 
     BufferId sh = BUFFER_NULL;
     BufferId named = BUFFER_NULL;
@@ -381,7 +381,7 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
 
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, before)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, before)->syntax.kind == LEXER_C);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, sh)->gparse));
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, named)->gparse));
 
@@ -393,14 +393,14 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, before) == STATUS_OK);
     TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, before)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, before)->syntax.kind == LEXER_C);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, before)->gparse));
     TEST_ASSERT(run_line(&fx, "set syntax") == STATUS_OK);
     TEST_ASSERT(fx_message_is(&fx, "syntax: json"));
     TEST_ASSERT(run_line(&fx, "set syntax off") == STATUS_OK);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, before)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, before)->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(run_line(&fx, "set syntax auto") == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, before)->gparse));
 
@@ -426,26 +426,26 @@ static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
 
     BufferId id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
-    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext py") == STATUS_OK);
-    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
 
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
 
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
     TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PLAIN);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(run_line(&fx, "set syntax python") == STATUS_OK);
     TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(ws_buffer(&fx.ws, id)->syntax.kind == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
 
     fx_destroy(&fx);
     (void)remove(path);

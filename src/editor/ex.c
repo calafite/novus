@@ -553,7 +553,7 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
     if (!has_val) {
         uint8_t msg[EX_SYNTAX_MESSAGE_CAP];
         ByteSlice label = slice_from_cstr("syntax: ");
-        ByteSlice name = lexer_name(slot->syntax.kind);
+        ByteSlice name = lexer_name(syntax_cache_kind(slot->syntax));
         if (gparse_active(&slot->gparse)) {
             name = grammar_name(&ws->grammars, slot->gparse.lang);
         }

@@ -24,7 +24,7 @@
 [[nodiscard]] static bool slot_has_work(const BufferSlot* slot) {
     assert(slot != nullptr);
 
-    return syntax_has_work(&slot->syntax) || gparse_has_work(&slot->gparse);
+    return syntax_has_work(slot->syntax) || gparse_has_work(&slot->gparse);
 }
 
 /**
@@ -83,7 +83,7 @@
         if (!slot_has_work(slot)) {
             continue;
         }
-        ExecStatus status = syntax_advance(&slot->syntax, slot->buf, budget);
+        ExecStatus status = syntax_advance(slot->syntax, slot->buf, budget);
         if (status != STATUS_OK) {
             return status;
         }

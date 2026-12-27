@@ -1,9 +1,14 @@
-#include "syntax/lex_c.h"
+/*
+ * author: Walter Linhares
+ * created: 2026-11-15
+ * modified: 2026-12-27
+ */
+#include "lex_c.h"
 
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
-#include "syntax/state_table.h"
+#include "state_table.h"
 
 #include <assert.h>
 #include <stdint.h>

@@ -1,11 +1,16 @@
-#include "syntax/lex_shell.h"
+/*
+ * author: Walter Linhares
+ * created: 2026-11-17
+ * modified: 2026-12-27
+ */
+#include "lex_shell.h"
 
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
-#include "syntax/lex_util.h"
-#include "syntax/state_table.h"
+#include "lex_util.h"
+#include "state_table.h"
 
 #include <assert.h>
 #include <stdint.h>

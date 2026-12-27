@@ -1,14 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #pragma once
 
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
-#include "syntax/state_table.h"
+#include "state_table.h"
 
 /*
  * one table driven lexer behind every language that has no dedicated lexer: python, rust, go,

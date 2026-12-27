@@ -518,10 +518,10 @@ uint32_t ws_buffer_indent_width(const Workspace* ws, const BufferSlot* slot, uin
             if (st != STATUS_OK) {
                 return st;
             }
-            syntax_cache_reset(&slot->syntax);
+            syntax_cache_reset(slot->syntax);
         }
-        if (kind != slot->syntax.kind) {
-            syntax_cache_set_kind(&slot->syntax, kind);
+        if (kind != syntax_cache_kind(slot->syntax)) {
+            syntax_cache_set_kind(slot->syntax, kind);
         }
         apply_language_options(ws, slot);
         return STATUS_OK;
@@ -532,7 +532,7 @@ uint32_t ws_buffer_indent_width(const Workspace* ws, const BufferSlot* slot, uin
             return st;
         }
     }
-    syntax_cache_set_kind(&slot->syntax, LEXER_PLAIN);
+    syntax_cache_set_kind(slot->syntax, LEXER_PLAIN);
     apply_language_options(ws, slot);
     return STATUS_OK;
 }
@@ -563,8 +563,8 @@ bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* 
             return true;
         }
     }
-    if (slot->syntax.kind != LEXER_PLAIN) {
-        *out_name = lexer_name(slot->syntax.kind);
+    if (syntax_cache_kind(slot->syntax) != LEXER_PLAIN) {
+        *out_name = lexer_name(syntax_cache_kind(slot->syntax));
         return true;
     }
     return false;
@@ -612,8 +612,12 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
         return st;
     }
     BufferSlot* slot = slot_at(ws, (BufferId){ .raw = idx });
+    st = syntax_cache_create(allocator_heap(), LEXER_PLAIN, &slot->syntax);
+    if (st != STATUS_OK) {
+        slab_free(ws->buffers, idx);
+        return st;
+    }
     heap_buf_init(&slot->real_path);
-    syntax_cache_init(&slot->syntax, LEXER_PLAIN);
     gparse_init(&slot->gparse);
     lsp_doc_init(&slot->lsp);
     words_init(&slot->words);
@@ -623,12 +627,14 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
 }
 
 static void slot_release_uninit(Workspace* ws, BufferId id) {
-    heap_buf_destroy(&slot_at(ws, id)->real_path);
-    syntax_cache_destroy(&slot_at(ws, id)->syntax);
-    gparse_destroy(&slot_at(ws, id)->gparse);
-    lsp_doc_destroy(&slot_at(ws, id)->lsp);
-    words_destroy(&slot_at(ws, id)->words);
-    gsign_slot_destroy(&slot_at(ws, id)->signs);
+    BufferSlot* slot = slot_at(ws, id);
+    heap_buf_destroy(&slot->real_path);
+    syntax_cache_destroy(slot->syntax);
+    slot->syntax = nullptr;
+    gparse_destroy(&slot->gparse);
+    lsp_doc_destroy(&slot->lsp);
+    words_destroy(&slot->words);
+    gsign_slot_destroy(&slot->signs);
     slab_free(ws->buffers, id.raw);
 }
 
@@ -646,7 +652,8 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     buffer_destroy(slot->buf);
     slot->buf = nullptr;
     heap_buf_destroy(&slot->real_path);
-    syntax_cache_destroy(&slot->syntax);
+    syntax_cache_destroy(slot->syntax);
+    slot->syntax = nullptr;
     gparse_destroy(&slot->gparse);
     lsp_doc_destroy(&slot->lsp);
     words_destroy(&slot->words);
@@ -747,7 +754,8 @@ uint32_t ws_dirty_count(const Workspace* ws) {
 }
 
 static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlice path) {
-    if (!grammar_supported() || gparse_active(&slot->gparse) || slot->syntax.kind != LEXER_PLAIN) {
+    if (!grammar_supported() || gparse_active(&slot->gparse)
+        || syntax_cache_kind(slot->syntax) != LEXER_PLAIN) {
         return;
     }
     uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
@@ -911,7 +919,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     heap_buf_destroy(&slot->real_path);
     slot->buf = next;
     slot->real_path = real;
-    syntax_cache_reset(&slot->syntax);
+    syntax_cache_reset(slot->syntax);
     gsign_slot_mark_stale(&slot->signs);
     gparse_reset(&slot->gparse);
     for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
@@ -1393,7 +1401,7 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
 ) {
     assert(ws != nullptr);
     BufferSlot* slot = slot_at(ws, buffer);
-    ExecStatus syntax_st = syntax_on_changes(&slot->syntax, slot->buf, changes);
+    ExecStatus syntax_st = syntax_on_changes(slot->syntax, slot->buf, changes);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1466,7 +1474,7 @@ static ExecStatus remap_one_steps(
 ) {
     assert(ws != nullptr);
     BufferSlot* slot = slot_at(ws, buffer);
-    ExecStatus syntax_st = syntax_on_undo_steps(&slot->syntax, slot->buf, steps, count);
+    ExecStatus syntax_st = syntax_on_undo_steps(slot->syntax, slot->buf, steps, count);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1516,7 +1524,8 @@ void ws_destroy(Workspace* ws) {
         buffer_destroy(slot->buf);
         slot->buf = nullptr;
         heap_buf_destroy(&slot->real_path);
-        syntax_cache_destroy(&slot->syntax);
+        syntax_cache_destroy(slot->syntax);
+        slot->syntax = nullptr;
         gparse_destroy(&slot->gparse);
         lsp_doc_destroy(&slot->lsp);
         words_destroy(&slot->words);

@@ -144,7 +144,7 @@ static inline bool split_id_is_null(SplitId id) {
 typedef struct {
     Buffer* buf;
     HeapBuf real_path;
-    SyntaxCache syntax;
+    SyntaxCache* syntax;
     GrammarParse gparse;
     LspDoc lsp;
     LangIndent indent;

@@ -1,22 +1,22 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
-#include "syntax/lex_markdown.h"
+#include "lex_markdown.h"
 
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
-#include "syntax/lex_c.h"
-#include "syntax/lex_diff.h"
-#include "syntax/lex_generic.h"
-#include "syntax/lex_json.h"
-#include "syntax/lex_shell.h"
-#include "syntax/lex_toml.h"
-#include "syntax/lex_util.h"
-#include "syntax/state_table.h"
+#include "lex_c.h"
+#include "lex_diff.h"
+#include "lex_generic.h"
+#include "lex_json.h"
+#include "lex_shell.h"
+#include "lex_toml.h"
+#include "lex_util.h"
+#include "state_table.h"
 
 #include <assert.h>
 #include <stdint.h>

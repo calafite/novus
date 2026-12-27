@@ -510,7 +510,7 @@ static void test_missing_file_opens_as_new_buffer(void) {
 
 static void fx_init_c(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
     fx_init_sized(fx, text, rows, cols);
-    syntax_cache_set_kind(&fx_slot(fx)->syntax, LEXER_C);
+    syntax_cache_set_kind(fx_slot(fx)->syntax, LEXER_C);
 }
 
 static void test_c_snippet_gets_theme_colors(void) {
@@ -542,7 +542,7 @@ static void test_c_snippet_gets_theme_colors(void) {
 
 static void fx_init_kind(Fx* fx, const char* text, LexerKind kind) {
     fx_init_sized(fx, text, ROWS, WIDE_COLS);
-    syntax_cache_set_kind(&fx_slot(fx)->syntax, kind);
+    syntax_cache_set_kind(fx_slot(fx)->syntax, kind);
 }
 
 static void test_diff_gets_theme_colors(void) {
@@ -689,11 +689,11 @@ static void test_stale_states_render_while_relex_catches_up(void) {
     fx_init_c(&fx, (const char*)text.data, ROWS, WIDE_COLS);
     fx.ws.syntax_step_lines = 50;
     fx.ws.syntax_render_ns = UINT64_MAX;
-    syntax_want_all(&fx_slot(&fx)->syntax);
+    syntax_want_all(fx_slot(&fx)->syntax);
     while (editor_has_syntax_work(&fx.ws)) {
         TEST_ASSERT(editor_run_syntax(&fx.ws, 0, UINT64_MAX) == STATUS_OK);
     }
-    TEST_ASSERT(syntax_is_clean(&fx_slot(&fx)->syntax));
+    TEST_ASSERT(syntax_is_clean(fx_slot(&fx)->syntax));
     keys(&fx, "ggi/*<Esc>");
     keys(&fx, "300j");
     TEST_ASSERT(editor_has_syntax_work(&fx.ws));

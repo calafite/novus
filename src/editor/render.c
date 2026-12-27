@@ -213,7 +213,7 @@ static ExecStatus collect_lexer_spans(
     const SyntaxSpan** found,
     uint64_t* count
 ) {
-    SyntaxCache* cache = &ed->slot->syntax;
+    SyntaxCache* cache = ed->slot->syntax;
     uint64_t render_ns = ed->ws->syntax_render_ns;
     SyntaxBudget budget = {
         .max_lines = ed->ws->syntax_step_lines,
@@ -224,7 +224,9 @@ static ExecStatus collect_lexer_spans(
     if (st != STATUS_OK) {
         return st;
     }
-    return syntax_collect(cache, ed->buf, top, bound, found, count);
+    return syntax_collect(
+        cache, ed->buf, (SyntaxRangeSpec){ .top = top, .bound = bound }, found, count
+    );
 }
 
 static ExecStatus collect_grammar_spans(
@@ -247,7 +249,7 @@ static ExecStatus collect_grammar_spans(
 static ExecStatus build_syntax_spans(EditCtx* ed, Arena* frame, SpanList* list) {
     *list = (SpanList){ 0 };
     bool grammar = gparse_active(&ed->slot->gparse);
-    if (!grammar && ed->slot->syntax.kind == LEXER_PLAIN) {
+    if (!grammar && syntax_cache_kind(ed->slot->syntax) == LEXER_PLAIN) {
         return STATUS_OK;
     }
     uint64_t top = 0;
@@ -289,7 +291,8 @@ static ExecStatus build_semantic_spans(EditCtx* ed, Arena* frame, SpanList* list
         return STATUS_OK;
     }
     bool grammar = gparse_active(&ed->slot->gparse);
-    if (ed->slot->syntax_overridden && !grammar && ed->slot->syntax.kind == LEXER_PLAIN) {
+    if (ed->slot->syntax_overridden && !grammar
+        && syntax_cache_kind(ed->slot->syntax) == LEXER_PLAIN) {
         return STATUS_OK;
     }
     const LspSemanticTokens* sem = &ed->slot->lsp.sem_tokens;

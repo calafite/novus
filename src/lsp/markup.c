@@ -1,16 +1,16 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "lsp/markup.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
-#include "syntax/state_table.h"
 #include "text/grapheme.h"
 #include "text/width.h"
 
@@ -652,20 +652,23 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
     *out = (MarkupDoc){ 0 };
     bool cut = markdown.len > INPUT_BYTES_MAX;
     markdown = cut_boundary(markdown, INPUT_BYTES_MAX);
-    StateTable states = { 0 };
-    state_table_init(&states);
-    Render r = { .arena = arena, .states = &states, .options = options };
-    void* mem = nullptr;
-    ExecStatus st = arena_alloc(arena, (uint64_t)options.max_lines * sizeof(MarkupLine), 8, &mem);
+    StateTable* states = nullptr;
+    ExecStatus st = syntax_state_table_create(allocator_heap(), &states);
     if (st != STATUS_OK) {
-        state_table_destroy(&states);
+        return st;
+    }
+    Render r = { .arena = arena, .states = states, .options = options };
+    void* mem = nullptr;
+    st = arena_alloc(arena, (uint64_t)options.max_lines * sizeof(MarkupLine), 8, &mem);
+    if (st != STATUS_OK) {
+        syntax_state_table_destroy(states);
         return st;
     }
     r.lines = mem;
     uint64_t scratch = (longest_line(markdown) * CODE_TAB_COLUMNS) + CODE_TAB_COLUMNS;
     st = arena_alloc(arena, scratch * 2U, 1, &mem);
     if (st != STATUS_OK) {
-        state_table_destroy(&states);
+        syntax_state_table_destroy(states);
         return st;
     }
     r.text = mem;
@@ -690,6 +693,6 @@ ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options
     out->lines = r.lines;
     out->count = r.count;
     out->truncated = cut || r.full;
-    state_table_destroy(&states);
+    syntax_state_table_destroy(states);
     return st;
 }

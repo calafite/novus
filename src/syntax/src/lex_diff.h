@@ -1,9 +1,14 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-17
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
-#include "syntax/state_table.h"
+#include "state_table.h"
 
 /*
  * Unified diffs only. The state record is empty outside a hunk and {1, old_left, new_left}
