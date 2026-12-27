@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-26
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/app.h"
 
@@ -13,7 +13,6 @@
 #include "core/proc.h"
 #include "core/scheduler.h"
 #include "core/slice.h"
-#include "core/tty.h"
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/filter.h"
@@ -27,6 +26,7 @@
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/layout.h"
+#include "term/tty.h"
 
 #include <assert.h>
 #include <stdint.h>

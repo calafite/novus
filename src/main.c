@@ -1,10 +1,15 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-04
+ * modified: 2026-12-27
+ */
 #include "config/toml_doc.h"
 #include "core/arena.h"
 #include "core/slice.h"
-#include "core/tty.h"
 #include "core/types.h"
 #include "editor/app.h"
 #include "grammar/grammar.h"
+#include "term/tty.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -101,9 +106,8 @@ int main(int argc, char** argv) {
         path_count += 1U;
     }
     bool skip_languages = has_languages_flag ? skip_languages_flag : skip_rc;
-    ExecStatus st = app_run_with_config(
-        paths, path_count, rc_path, languages_path, skip_rc, skip_languages
-    );
+    ExecStatus st =
+        app_run_with_config(paths, path_count, rc_path, languages_path, skip_rc, skip_languages);
     arena_destroy(&args);
     if (st != STATUS_OK) {
         fprintf(stderr, "novus: %s\n", status_text(st));

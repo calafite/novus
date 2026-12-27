@@ -1,8 +1,12 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-05
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
-#include "core/tty.h"
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/complete.h"
@@ -19,6 +23,7 @@
 #include "selection/selection.h"
 #include "term/grid.h"
 #include "term/input.h"
+#include "term/tty.h"
 #include "ui/ui_options.h"
 #include "editor_test_util.h"
 #include "test_harness.h"
@@ -93,18 +98,23 @@ static void mouse_fixture(Fx* fx, const char* text, uint16_t rows, uint16_t cols
     fx_render(fx);
 }
 
-static void ev(Fx* fx, MouseAction action, MouseButton button, uint8_t mods, uint16_t col,
-               uint16_t row) {
+static void ev(
+    Fx* fx,
+    MouseAction action,
+    MouseButton button,
+    uint8_t mods,
+    uint16_t col,
+    uint16_t row
+) {
     fx_send(
-        fx,
-        (InputEvent){
-            .kind = INPUT_EVENT_MOUSE,
-            .mouse_action = action,
-            .mouse_button = button,
-            .mods = mods,
-            .param_a = col,
-            .param_b = row,
-        }
+        fx, (InputEvent){
+                .kind = INPUT_EVENT_MOUSE,
+                .mouse_action = action,
+                .mouse_button = button,
+                .mods = mods,
+                .param_a = col,
+                .param_b = row,
+            }
     );
 }
 
@@ -180,15 +190,23 @@ static Selection primary_sel(const Fx* fx) {
 static InputEvent parse_one(const char* bytes, uint64_t len, bool* got) {
     InputParser parser = { 0 };
     input_parser_init(&parser);
-    TEST_ASSERT(input_parser_push(&parser, slice_from_parts((const uint8_t*)bytes, len)) == STATUS_OK);
+    TEST_ASSERT(
+        input_parser_push(&parser, slice_from_parts((const uint8_t*)bytes, len)) == STATUS_OK
+    );
     InputEvent out = { 0 };
     TEST_ASSERT(input_parser_next(&parser, &out, got) == STATUS_OK);
     input_parser_destroy(&parser);
     return out;
 }
 
-static void expect_mouse(const char* seq, MouseAction action, MouseButton button, uint8_t mods,
-                         uint32_t col, uint32_t row) {
+static void expect_mouse(
+    const char* seq,
+    MouseAction action,
+    MouseButton button,
+    uint8_t mods,
+    uint32_t col,
+    uint32_t row
+) {
     bool got = false;
     InputEvent e = parse_one(seq, strlen(seq), &got);
     TEST_ASSERT(got && e.kind == INPUT_EVENT_MOUSE);
@@ -218,8 +236,8 @@ static void test_parser_decodes_sgr_mouse(void) {
     expect_mouse("\x1b[<8;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_ALT, 1, 1);
     expect_mouse("\x1b[<16;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_CTRL, 1, 1);
     expect_mouse(
-        "\x1b[<28;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT,
-        KEY_MOD_SHIFT | KEY_MOD_ALT | KEY_MOD_CTRL, 1, 1
+        "\x1b[<28;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_SHIFT | KEY_MOD_ALT | KEY_MOD_CTRL,
+        1, 1
     );
     expect_mouse("\x1b[<72;2;2M", MOUSE_WHEEL_UP, MOUSE_BUTTON_NONE, KEY_MOD_ALT, 1, 1);
     expect_mouse("\x1b[<0;65536;65536M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, 0, 65535, 65535);
@@ -267,9 +285,9 @@ static uint32_t next_rand(uint32_t* state) {
 
 static void test_parser_mouse_fuzz(void) {
     static const char SEEDS[][24] = {
-        "\x1b[<0;10;5M", "\x1b[<35;1;1M", "\x1b[<64;99;99M", "\x1b[<0;0;0M",
-        "\x1b[<999;1;1M", "\x1b[<0;70000;1M", "\x1b[<;;M", "\x1b[<0;1;1;1;1;1;1;1;1;1M",
-        "\x1b[<", "\x1b[<0;",
+        "\x1b[<0;10;5M",  "\x1b[<35;1;1M",    "\x1b[<64;99;99M", "\x1b[<0;0;0M",
+        "\x1b[<999;1;1M", "\x1b[<0;70000;1M", "\x1b[<;;M",       "\x1b[<0;1;1;1;1;1;1;1;1;1M",
+        "\x1b[<",         "\x1b[<0;",
     };
     uint32_t state = 12345U;
     InputParser parser = { 0 };
@@ -355,7 +373,12 @@ static void test_click_places_cursor_at_every_width(void) {
 
 static void test_click_with_line_numbers_and_wide_chars(void) {
     Fx fx = { 0 };
-    mouse_fixture(&fx, "a\xE4\xB8\xAD" "b\nxyz\n", TALL, 40);
+    mouse_fixture(
+        &fx,
+        "a\xE4\xB8\xAD"
+        "b\nxyz\n",
+        TALL, 40
+    );
     fx_view(&fx)->cfg.show_line_numbers = true;
     fx_render(&fx);
     uint16_t gutter = layout_gutter_width(fx_buf(&fx), &fx_view(&fx)->cfg, 40);
@@ -457,9 +480,7 @@ static void test_wheel_scrolls_without_losing_the_cursor(void) {
 
 static void test_wheel_scrolls_wrapped_lines_in_rows(void) {
     Fx fx = { 0 };
-    mouse_fixture(
-        &fx, "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH\nnext\n", 6, 8
-    );
+    mouse_fixture(&fx, "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH\nnext\n", 6, 8);
     TEST_ASSERT(row_has(&fx, 0, "abcdefgh"));
     wheel_at(&fx, true, 1, 1);
     TEST_ASSERT(row_has(&fx, 0, "yz012345"));
@@ -696,7 +717,6 @@ static void test_tree_click_selects_and_opens(void) {
     tmp_remove(&t);
 }
 
-
 static bool find_hit(const Fx* fx, HitKind kind, uint32_t index, ViewRect* out) {
     const HitRegion* items = (const HitRegion*)fx->ws.mouse.hits.regions.data;
     uint64_t count = fx->ws.mouse.hits.regions.len / sizeof(HitRegion);
@@ -848,22 +868,24 @@ static bool is_hint_cell(const Fx* fx, uint16_t row, uint16_t col) {
 static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {
     uint32_t checked = 0;
     const View* v = ws_view_const(&fx->ws, id);
-    uint16_t gutter = layout_gutter_width(&ws_buffer_const(&fx->ws, v->buffer)->buf, &v->cfg, text_area.w);
+    uint16_t gutter =
+        layout_gutter_width(&ws_buffer_const(&fx->ws, v->buffer)->buf, &v->cfg, text_area.w);
     for (uint16_t row = text_area.y; row < text_area.y + text_area.h; row += 1U) {
-        for (uint16_t col = u16_from_u32((uint32_t)text_area.x + gutter); col < text_area.x + text_area.w; col += 1U) {
+        for (uint16_t col = u16_from_u32((uint32_t)text_area.x + gutter);
+             col < text_area.x + text_area.w; col += 1U) {
             fx_render(fx);
             const Cell* cell = cell_grid_at(&fx->grid, row, col);
             ByteSlice glyph = cell_grid_cell_bytes(&fx->grid, cell);
             bool real_glyph = glyph.len > 0 && !slice_eq(glyph, slice_from_cstr(" "))
-                && !is_hint_cell(fx, row, col);
+                              && !is_hint_cell(fx, row, col);
             if (!real_glyph) {
                 continue;
             }
             click_at(fx, 0, col, row);
             TEST_ASSERT(fx->cursor.visible);
             bool same_cell = fx->cursor.row == row && fx->cursor.col == col;
-            bool wide_second = col > text_area.x && fx->cursor.row == row
-                && fx->cursor.col + 1U == col
+            bool wide_second =
+                col > text_area.x && fx->cursor.row == row && fx->cursor.col + 1U == col
                 && cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, row, col)).len == 0;
             TEST_ASSERT(same_cell || wide_second);
             checked += 1U;
@@ -882,7 +904,9 @@ static void test_clicks_agree_with_render_on_wrapped_hinted_wide_text(void) {
     for (uint32_t w = 0; w < sizeof(SIZES) / sizeof(SIZES[0]); w += 1U) {
         Fx fx = { 0 };
         mouse_fixture(
-            &fx, "let value = compute(a, b);\n\xE4\xB8\xAD\xE6\x96\x87 text \xE4\xB8\xAD\n\tindented tab\n",
+            &fx,
+            "let value = compute(a, b);\n\xE4\xB8\xAD\xE6\x96\x87 text \xE4\xB8\xAD\n\tindented "
+            "tab\n",
             TALL, u16_from_u32(SIZES[w])
         );
         modern_look(&fx, false);
@@ -906,7 +930,9 @@ static void test_clicks_agree_with_render_with_tree_and_splits(void) {
     tmp_make(&t);
     tmp_write(&t, "a.txt", "a\n");
     Fx fx = { 0 };
-    mouse_fixture(&fx, "alpha beta gamma delta epsilon zeta eta theta iota kappa\nsecond\n", TALL, 100);
+    mouse_fixture(
+        &fx, "alpha beta gamma delta epsilon zeta eta theta iota kappa\nsecond\n", TALL, 100
+    );
     modern_look(&fx, false);
     fx.ws.options.ui.tabline = TABLINE_NEVER;
     fx.ws.options.ui.mouse = true;
@@ -1009,7 +1035,8 @@ static bool pty_open(Pty* pty, char* slave_name, uint64_t cap) {
     }
     int32_t unlock = 0;
     uint32_t number = 0;
-    if (ioctl(pty->master, TIOCSPTLCK, &unlock) != 0 || ioctl(pty->master, TIOCGPTN, &number) != 0) {
+    if (ioctl(pty->master, TIOCSPTLCK, &unlock) != 0
+        || ioctl(pty->master, TIOCGPTN, &number) != 0) {
         close(pty->master);
         return false;
     }
@@ -1098,8 +1125,14 @@ static const char* find_seq(const char* hay, uint64_t len, const char* needle, u
     return nullptr;
 }
 
-static void run_pty_scenario(PtyScenario scenario, char* out, uint64_t cap, uint64_t* out_len,
-                             int32_t* out_status, bool* out_skipped) {
+static void run_pty_scenario(
+    PtyScenario scenario,
+    char* out,
+    uint64_t cap,
+    uint64_t* out_len,
+    int32_t* out_status,
+    bool* out_skipped
+) {
     Pty pty = { 0 };
     char slave_name[64];
     *out_skipped = !pty_open(&pty, slave_name, sizeof(slave_name));
@@ -1160,7 +1193,8 @@ int main(void) {
         { "parser_decodes_sgr_mouse", test_parser_decodes_sgr_mouse },
         { "parser_drops_malformed_mouse", test_parser_drops_malformed_mouse },
         { "parser_mouse_fuzz", test_parser_mouse_fuzz },
-        { "ignored_out_of_grid_or_disabled", test_mouse_events_are_ignored_out_of_grid_or_disabled },
+        { "ignored_out_of_grid_or_disabled",
+          test_mouse_events_are_ignored_out_of_grid_or_disabled },
         { "click_places_cursor", test_click_places_cursor_at_every_width },
         { "click_gutter_wide", test_click_with_line_numbers_and_wide_chars },
         { "drag_extends", test_drag_extends_selection_both_directions },

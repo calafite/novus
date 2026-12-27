@@ -1,4 +1,9 @@
-#include "core/tty.h"
+/*
+ * author: Walter Linhares
+ * created: 2026-09-19
+ * modified: 2026-12-27
+ */
+#include "term/tty.h"
 
 #include "core/fs.h"
 #include "core/slice.h"
@@ -115,10 +120,10 @@ static void rebuild_restore_sequence(const TtySession* tty) {
 
 static ExecStatus set_raw_mode(int32_t fd) {
     struct termios raw = g_saved_termios;
-    raw.c_iflag &= (tcflag_t)~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+    raw.c_iflag &= (tcflag_t) ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
     raw.c_oflag &= (tcflag_t)~OPOST;
-    raw.c_lflag &= (tcflag_t)~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
-    raw.c_cflag &= (tcflag_t)~(CSIZE | PARENB);
+    raw.c_lflag &= (tcflag_t) ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    raw.c_cflag &= (tcflag_t) ~(CSIZE | PARENB);
     raw.c_cflag |= CS8;
     raw.c_cc[VMIN] = 1;
     raw.c_cc[VTIME] = 0;
@@ -467,10 +472,8 @@ static ExecStatus await_da1(TtySession* tty, InputParser* parser, Replies* repli
     assert(tty != nullptr);
     assert(tty->is_open);
     assert(parser != nullptr);
-    ExecStatus st = tty_write_all(
-        tty,
-        slice_from_cstr("\x1b[?1049h\x1b[?2004h\x1b[?2027$p\x1b[?u\x1b[c")
-    );
+    ExecStatus st =
+        tty_write_all(tty, slice_from_cstr("\x1b[?1049h\x1b[?2004h\x1b[?2027$p\x1b[?u\x1b[c"));
     if (st != STATUS_OK) {
         return st;
     }
@@ -489,8 +492,7 @@ static ExecStatus await_da1(TtySession* tty, InputParser* parser, Replies* repli
         tty->width_mode = WIDTH_MODE_UNICODE;
     } else {
         st = tty_write_all(
-            tty,
-            slice_from_cstr("\x1b[1;1H\xE2\x9D\xA4\xEF\xB8\x8F\x1b[6n\r\x1b[2K\x1b[c")
+            tty, slice_from_cstr("\x1b[1;1H\xE2\x9D\xA4\xEF\xB8\x8F\x1b[6n\r\x1b[2K\x1b[c")
         );
         if (st != STATUS_OK) {
             return st;
@@ -521,9 +523,7 @@ static ExecStatus await_da1(TtySession* tty, InputParser* parser, Replies* repli
     if (tty->mouse_enabled == enabled) {
         return STATUS_OK;
     }
-    ExecStatus st = tty_write_all(
-        tty, slice_from_cstr(enabled ? MOUSE_ENABLE : MOUSE_DISABLE)
-    );
+    ExecStatus st = tty_write_all(tty, slice_from_cstr(enabled ? MOUSE_ENABLE : MOUSE_DISABLE));
     if (st != STATUS_OK) {
         return st;
     }

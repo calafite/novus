@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-19
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/proc.h"
