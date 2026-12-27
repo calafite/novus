@@ -28,7 +28,7 @@ class ConventionsCheckTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.temp.name)
         (self.root / ".clang-format-ignore").write_text(
-            "src/text/ucd_tables.c\nsrc/text/ucd_tables.h\n",
+            "src/text/src/ucd_tables.c\nsrc/text/src/ucd_tables.h\n",
             encoding="utf-8",
         )
         (self.root / "tools").mkdir()
@@ -236,12 +236,12 @@ class ConventionsCheckTest(unittest.TestCase):
     def test_generated_files_in_clang_format_ignore_are_skipped(self):
         """Ignore generated files listed in .clang-format-ignore."""
         self.add_file(
-            "src/text/ucd_tables.c",
+            "src/text/src/ucd_tables.c",
             "/* no header \u2014 generated */\nvoid* x(int i) { return malloc(1); }\n",
         )
         result = self.run_check("--all", "--check-dag")
         self.assertEqual(result.returncode, 0, result.stderr)
-        explicit = self.run_check("--paths", "src/text/ucd_tables.c")
+        explicit = self.run_check("--paths", "src/text/src/ucd_tables.c")
         self.assertEqual(explicit.returncode, 0, explicit.stderr)
 
     def test_cli_error_returns_exit_code_two(self):

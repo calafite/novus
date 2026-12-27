@@ -1,11 +1,17 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-06
+ * modified: 2026-12-27
+ */
+
 #include "core/slice.h"
 #include "core/types.h"
 #include "test_harness.h"
 #include "text/grapheme.h"
-#include "text/ucd_tables.h"
 #include "text/utf8.h"
 #include "text/width.h"
 #include "ucd_grapheme_test_cases.h"
+#include "ucd_tables.h"
 
 #include <stdint.h>
 
@@ -153,9 +159,8 @@ static void test_ucd_official_grapheme_vectors(void) {
         }
     }
 
-    ByteSlice flags4 = slice_from_cstr(
-        "\xF0\x9F\x87\xA7\xF0\x9F\x87\xB7\xF0\x9F\x87\xA7\xF0\x9F\x87\xB7"
-    );
+    ByteSlice flags4 =
+        slice_from_cstr("\xF0\x9F\x87\xA7\xF0\x9F\x87\xB7\xF0\x9F\x87\xA7\xF0\x9F\x87\xB7");
     TEST_ASSERT(grapheme_next_break(flags4, 4) == 8);
     ByteSlice grin = slice_from_cstr("\xF0\x9F\x98\x80");
     TEST_ASSERT(grapheme_next_break(grin, 1) == 4);
@@ -173,24 +178,10 @@ static void test_ucd_official_grapheme_vectors(void) {
 
 static void test_utf8_symmetry_and_lossless_roundtrip(void) {
     const uint8_t mixed[] = {
-        'A',
-        0x80U,
-        0xBFU,
-        0xC0U, 0x80U,
-        0xC1U, 0xBFU,
-        0xC2U, 0xA9U,
-        0xE0U, 0x80U, 0x80U,
-        0xE0U, 0x9FU, 0xBFU,
-        0xE2U, 0x82U, 'a',
-        0xEDU, 0xA0U, 0x80U,
-        0xEDU, 0xBFU, 0xBFU,
-        0xE4U, 0xB8U, 0xADU,
-        0xF0U, 0x80U, 0x80U, 0x80U,
-        0xF0U, 0x8FU, 0xBFU, 0xBFU,
-        0xF4U, 0x90U, 0x80U, 0x80U,
-        0xF5U, 0xFFU,
-        0xF0U, 0x9FU, 0x98U, 0x80U,
-        0xF0U, 0x9FU, 0x98U,
+        'A',   0x80U, 0xBFU, 0xC0U, 0x80U, 0xC1U, 0xBFU, 0xC2U, 0xA9U, 0xE0U, 0x80U, 0x80U,
+        0xE0U, 0x9FU, 0xBFU, 0xE2U, 0x82U, 'a',   0xEDU, 0xA0U, 0x80U, 0xEDU, 0xBFU, 0xBFU,
+        0xE4U, 0xB8U, 0xADU, 0xF0U, 0x80U, 0x80U, 0x80U, 0xF0U, 0x8FU, 0xBFU, 0xBFU, 0xF4U,
+        0x90U, 0x80U, 0x80U, 0xF5U, 0xFFU, 0xF0U, 0x9FU, 0x98U, 0x80U, 0xF0U, 0x9FU, 0x98U,
     };
     ByteSlice s = slice_from_parts(mixed, sizeof(mixed));
 
@@ -264,19 +255,12 @@ static void test_utf8_symmetry_and_lossless_roundtrip(void) {
 
 static void test_stream_chunk_equivalence(void) {
     const uint8_t corpus[] = {
-        'a',
-        0xE4U, 0xB8U, 0xADU,
-        0xE6U, 0x96U, 0x87U,
-        0xE1U, 0x84U, 0x92U, 0xE1U, 0x85U, 0xA1U, 0xE1U, 0x86U, 0xABU,
-        0xE0U, 0xA4U, 0x95U, 0xE0U, 0xA5U, 0x8DU, 0xE0U, 0xA4U, 0xB7U,
-        0xF0U, 0x9FU, 0x87U, 0xA7U, 0xF0U, 0x9FU, 0x87U, 0xB7U,
-        0xF0U, 0x9FU, 0x91U, 0xA8U, 0xE2U, 0x80U, 0x8DU,
-        0xF0U, 0x9FU, 0x91U, 0xA9U, 0xE2U, 0x80U, 0x8DU,
-        0xF0U, 0x9FU, 0x91U, 0xA7U, 0xE2U, 0x80U, 0x8DU,
-        0xF0U, 0x9FU, 0x91U, 0xA6U,
-        0xF0U, 0x80U, 0xE2U, 0x82U, 'x',
-        0xEDU, 0xA0U, 0x80U,
-        0xF0U, 0x9FU, 0x98U,
+        'a',   0xE4U, 0xB8U, 0xADU, 0xE6U, 0x96U, 0x87U, 0xE1U, 0x84U, 0x92U, 0xE1U, 0x85U,
+        0xA1U, 0xE1U, 0x86U, 0xABU, 0xE0U, 0xA4U, 0x95U, 0xE0U, 0xA5U, 0x8DU, 0xE0U, 0xA4U,
+        0xB7U, 0xF0U, 0x9FU, 0x87U, 0xA7U, 0xF0U, 0x9FU, 0x87U, 0xB7U, 0xF0U, 0x9FU, 0x91U,
+        0xA8U, 0xE2U, 0x80U, 0x8DU, 0xF0U, 0x9FU, 0x91U, 0xA9U, 0xE2U, 0x80U, 0x8DU, 0xF0U,
+        0x9FU, 0x91U, 0xA7U, 0xE2U, 0x80U, 0x8DU, 0xF0U, 0x9FU, 0x91U, 0xA6U, 0xF0U, 0x80U,
+        0xE2U, 0x82U, 'x',   0xEDU, 0xA0U, 0x80U, 0xF0U, 0x9FU, 0x98U,
     };
     ByteSlice input = slice_from_parts(corpus, sizeof(corpus));
     TextToken expected_tokens[MAX_TEST_TOKENS] = { 0 };
@@ -284,11 +268,7 @@ static void test_stream_chunk_equivalence(void) {
     uint32_t expected_tok_count = 0;
     uint32_t expected_break_count = 0;
     collect_contiguous(
-        input,
-        expected_tokens,
-        &expected_tok_count,
-        expected_breaks,
-        &expected_break_count
+        input, expected_tokens, &expected_tok_count, expected_breaks, &expected_break_count
     );
 
     const uint64_t pat_1[] = { 1 };
@@ -310,13 +290,8 @@ static void test_stream_chunk_equivalence(void) {
         input, pat_5, 1, expected_tokens, expected_tok_count, expected_breaks, expected_break_count
     );
     verify_chunk_pattern(
-        input,
-        pat_mix,
-        (uint32_t)(sizeof(pat_mix) / sizeof(pat_mix[0])),
-        expected_tokens,
-        expected_tok_count,
-        expected_breaks,
-        expected_break_count
+        input, pat_mix, (uint32_t)(sizeof(pat_mix) / sizeof(pat_mix[0])), expected_tokens,
+        expected_tok_count, expected_breaks, expected_break_count
     );
 
     Utf8StreamDecoder dec = { 0 };
@@ -390,9 +365,8 @@ static void test_display_width(void) {
     TEST_ASSERT(grapheme_width(flag_br, WIDTH_MODE_UNICODE) == 2);
     TEST_ASSERT(grapheme_width(flag_br, WIDTH_MODE_LEGACY) == 2);
 
-    ByteSlice rainbow_flag = slice_from_cstr(
-        "\xF0\x9F\x8F\xB3\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x8C\x88"
-    );
+    ByteSlice rainbow_flag =
+        slice_from_cstr("\xF0\x9F\x8F\xB3\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x8C\x88");
     TEST_ASSERT(grapheme_width(rainbow_flag, WIDTH_MODE_UNICODE) == 2);
     TEST_ASSERT(grapheme_width(rainbow_flag, WIDTH_MODE_LEGACY) == 1);
 

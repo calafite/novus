@@ -1,4 +1,4 @@
-#include "text/ucd_tables.h"
+#include "ucd_tables.h"
 
 constexpr uint32_t UCD_MAX_CP = 0x10FFFFU;
 constexpr uint32_t UCD_BLOCK_SHIFT = 7U;

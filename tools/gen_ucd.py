@@ -1,4 +1,6 @@
-#!/usr/bin/env python3
+# author: Walter Linhares
+# created: 2026-09-05
+# modified: 2026-12-27
 
 from pathlib import Path
 import urllib.request
@@ -219,8 +221,8 @@ def write_ucd_tables(repo_root: Path, unique_tuples, cp_prop_idx):
         f"block_size={block_size}, unique_blocks={n_blocks}, total={total_bytes} bytes"
     )
 
-    header_path = repo_root / "src/text/ucd_tables.h"
-    source_path = repo_root / "src/text/ucd_tables.c"
+    header_path = repo_root / "src/text/src/ucd_tables.h"
+    source_path = repo_root / "src/text/src/ucd_tables.c"
     header_path.parent.mkdir(parents=True, exist_ok=True)
 
     header = """#pragma once
@@ -264,7 +266,7 @@ UcdProps ucd_lookup(uint32_t codepoint);
     header_path.write_text(header, encoding="utf-8")
 
     src_lines: list[str] = [
-        '#include "text/ucd_tables.h"',
+        '#include "ucd_tables.h"',
         "",
         "constexpr uint32_t UCD_MAX_CP = 0x10FFFFU;",
         f"constexpr uint32_t UCD_BLOCK_SHIFT = {shift}U;",
