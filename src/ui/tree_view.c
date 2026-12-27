@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-03
+ * modified: 2026-12-27
+ */
 #include "ui/tree_view.h"
 
 #include "buffer/buffer.h"
@@ -41,7 +46,7 @@ static bool path_covers(ByteSlice entry_path, ByteSlice real, bool is_dir) {
         return slice_eq(entry_path, real);
     }
     return real.len > entry_path.len && slice_starts_with(real, entry_path)
-        && real.ptr[entry_path.len] == '/';
+           && real.ptr[entry_path.len] == '/';
 }
 
 static EntryMarks marks_for(const Workspace* ws, ByteSlice path, bool is_dir) {
@@ -81,9 +86,8 @@ static ExecStatus draw_header(const Pane* pane, const Workspace* ws) {
         st = ui_row_spaces(&row, 1, theme->tree_dir_fg, theme->tree_bg, 0);
     }
     if (st == STATUS_OK) {
-        st = ui_row_icon(
-            &row, ICON_FOLDER_OPEN, theme->tree_dir_fg, theme->tree_bg, CELL_ATTR_BOLD
-        );
+        st =
+            ui_row_icon(&row, ICON_FOLDER_OPEN, theme->tree_dir_fg, theme->tree_bg, CELL_ATTR_BOLD);
     }
     if (st == STATUS_OK) {
         ByteSlice name = base_name(ftree_root(&ws->tree.model));
@@ -271,7 +275,16 @@ static ExecStatus draw_border(const Pane* pane, const Workspace* ws) {
     for (uint16_t r = 0; r < pane->h; r += 1U) {
         uint16_t row = u16_from_u32((uint32_t)pane->y + r);
         uint16_t col = u16_from_u32((uint32_t)pane->x + pane->w);
-        ExecStatus st = cell_grid_put(pane->grid, row, col, bar, 1, theme->border_fg, bg, 0);
+        ExecStatus st = cell_grid_put(
+            pane->grid,
+            (CellPutSpec){
+                .row = row,
+                .column = col,
+                .cluster = bar,
+                .width = 1,
+                .style = { .foreground = theme->border_fg, .background = bg, .attrs = 0U },
+            }
+        );
         if (st != STATUS_OK) {
             return st;
         }

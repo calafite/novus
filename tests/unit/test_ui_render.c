@@ -71,8 +71,8 @@ static void modern_look(Fx* fx, bool icons) {
 
 static uint64_t row_text(const Fx* fx, uint16_t row, char* out, uint64_t cap) {
     uint64_t len = 0;
-    for (uint16_t c = 0; c < fx->grid.cols; c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, row, c));
+    for (uint16_t c = 0; c < cell_grid_cols(fx->grid); c += 1U) {
+        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
         for (uint64_t i = 0; i < b.len && len + 1U < cap; i += 1U) {
             out[len] = (char)b.ptr[i];
             len += 1U;
@@ -90,7 +90,7 @@ static bool row_has(const Fx* fx, uint16_t row, const char* needle) {
 
 static int32_t find_col(const Fx* fx, uint16_t row, const char* needle) {
     uint64_t n = strlen(needle);
-    for (uint16_t c = 0; (uint32_t)c + n <= fx->grid.cols; c += 1U) {
+    for (uint16_t c = 0; (uint32_t)c + n <= cell_grid_cols(fx->grid); c += 1U) {
         bool hit = true;
         for (uint64_t i = 0; i < n && hit; i += 1U) {
             char one[2] = { needle[i], 0 };
@@ -135,13 +135,13 @@ static void test_tabline_active_inactive_and_modified(void) {
             TEST_ASSERT(strstr(row, "main.rs") != nullptr);
             int32_t col = find_col(&fx, 0, "main.rs");
             TEST_ASSERT(col >= 0);
-            const Cell* a = cell_grid_at(&fx.grid, 0, u16_from_u32((uint32_t)col));
+            const Cell* a = cell_grid_at(fx.grid, 0, u16_from_u32((uint32_t)col));
             TEST_ASSERT((a->attrs & CELL_ATTR_BOLD) != 0 && (a->attrs & CELL_ATTR_ITALIC) != 0);
             TEST_ASSERT(color_eq(a->fg, fx.ws.theme.tab_active_fg));
             if (WIDTHS[w] >= 80U) {
                 int32_t icol = find_col(&fx, 0, "lib.rs");
                 TEST_ASSERT(icol >= 0 && find_col(&fx, 0, "notes.md") >= 0);
-                const Cell* ic = cell_grid_at(&fx.grid, 0, u16_from_u32((uint32_t)icol));
+                const Cell* ic = cell_grid_at(fx.grid, 0, u16_from_u32((uint32_t)icol));
                 TEST_ASSERT((ic->attrs & CELL_ATTR_BOLD) == 0);
                 TEST_ASSERT(color_eq(ic->fg, fx.ws.theme.tab_inactive_fg));
             }
@@ -234,8 +234,8 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
         TEST_ASSERT(strstr(r4, "2") != nullptr);
         const Cell* cur = nullptr;
         for (uint16_t c = 0; c < 6U; c += 1U) {
-            const Cell* cell = cell_grid_at(&fx.grid, 2, c);
-            ByteSlice b = cell_grid_cell_bytes(&fx.grid, cell);
+            const Cell* cell = cell_grid_at(fx.grid, 2, c);
+            ByteSlice b = cell_grid_cell_bytes(fx.grid, cell);
             if (b.len == 1 && b.ptr[0] == '3') {
                 cur = cell;
             }
@@ -244,19 +244,19 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
         TEST_ASSERT((cur->attrs & CELL_ATTR_BOLD) != 0 && (cur->attrs & CELL_ATTR_DIM) == 0);
         const Cell* other = nullptr;
         for (uint16_t c = 0; c < 6U; c += 1U) {
-            const Cell* cell = cell_grid_at(&fx.grid, 0, c);
-            ByteSlice b = cell_grid_cell_bytes(&fx.grid, cell);
+            const Cell* cell = cell_grid_at(fx.grid, 0, c);
+            ByteSlice b = cell_grid_cell_bytes(fx.grid, cell);
             if (b.len == 1 && b.ptr[0] == '2') {
                 other = cell;
             }
         }
         TEST_ASSERT(other != nullptr && (other->attrs & CELL_ATTR_DIM) != 0);
         uint16_t last = u16_from_u32(WIDTHS[w] - 1U);
-        TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 2, last)->bg, fx.ws.theme.cursorline_bg));
-        TEST_ASSERT(!color_eq(cell_grid_at(&fx.grid, 1, last)->bg, fx.ws.theme.cursorline_bg));
+        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, last)->bg, fx.ws.theme.cursorline_bg));
+        TEST_ASSERT(!color_eq(cell_grid_at(fx.grid, 1, last)->bg, fx.ws.theme.cursorline_bg));
         fx.ws.options.ui.cursorline = false;
         fx_render(&fx);
-        TEST_ASSERT(!color_eq(cell_grid_at(&fx.grid, 2, last)->bg, fx.ws.theme.cursorline_bg));
+        TEST_ASSERT(!color_eq(cell_grid_at(fx.grid, 2, last)->bg, fx.ws.theme.cursorline_bg));
         fx_destroy(&fx);
     }
 }
@@ -292,7 +292,7 @@ static void test_indent_guides(void) {
         TEST_ASSERT(cell_text_is(&fx, 5, 3, "w"));
         TEST_ASSERT(cell_text_is(&fx, 0, 0, "f"));
         TEST_ASSERT(cell_text_is(&fx, 6, 0, "}"));
-        TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 1, 4)->fg, fx.ws.theme.indent_guide_fg));
+        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 1, 4)->fg, fx.ws.theme.indent_guide_fg));
         FX_TEXT(&fx, "fn f() {\n        x\n\ty\n  \t z\n\n   w\n}\n");
 
         const Selection sel = fwd(9, 18);
@@ -368,15 +368,15 @@ static void test_statusline_render_all_widths(void) {
             if (WIDTHS[w] >= 80U) {
                 TEST_ASSERT(row_has(&fx, last, "09:05"));
             }
-            TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, last, 1)->bg, fx.ws.theme.mode_normal_bg));
+            TEST_ASSERT(color_eq(cell_grid_at(fx.grid, last, 1)->bg, fx.ws.theme.mode_normal_bg));
             keys(&fx, "i");
             fx_render(&fx);
             TEST_ASSERT(row_has(&fx, last, "INSERT"));
-            TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, last, 1)->bg, fx.ws.theme.mode_insert_bg));
+            TEST_ASSERT(color_eq(cell_grid_at(fx.grid, last, 1)->bg, fx.ws.theme.mode_insert_bg));
             keys(&fx, "<Esc>v");
             fx_render(&fx);
             TEST_ASSERT(row_has(&fx, last, "SELECT"));
-            TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, last, 1)->bg, fx.ws.theme.mode_select_bg));
+            TEST_ASSERT(color_eq(cell_grid_at(fx.grid, last, 1)->bg, fx.ws.theme.mode_select_bg));
             fx.ws.options.ui.clock = false;
             fx_render(&fx);
             TEST_ASSERT(!row_has(&fx, last, "09:05"));
@@ -503,8 +503,8 @@ static void test_command_feedback(void) {
     TEST_ASSERT(fx_message_is(&fx, "unknown option") && fx.ws.message_is_error);
     fx_render(&fx);
     bool found_error_face = false;
-    for (uint16_t c = 0; c < fx.grid.cols; c += 1U) {
-        if (color_eq(cell_grid_at(&fx.grid, TALL - 1U, c)->fg, fx.ws.theme.message_error_fg)) {
+    for (uint16_t c = 0; c < cell_grid_cols(fx.grid); c += 1U) {
+        if (color_eq(cell_grid_at(fx.grid, TALL - 1U, c)->fg, fx.ws.theme.message_error_fg)) {
             found_error_face = true;
         }
     }
@@ -560,7 +560,7 @@ static void test_inlay_hint_layout_and_cursor(void) {
     finish_hints(&fx);
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "let x: i32 = 1;"));
-    const Cell* hint = cell_grid_at(&fx.grid, 0, 5);
+    const Cell* hint = cell_grid_at(fx.grid, 0, 5);
     TEST_ASSERT((hint->attrs & CELL_ATTR_ITALIC) != 0);
     TEST_ASSERT(color_eq(hint->fg, fx.ws.theme.inlay_hint_fg));
     FX_TEXT(&fx, "let x = 1;\n");
@@ -623,9 +623,9 @@ static void test_inlay_hint_kind_colors_and_fallback(void) {
     finish_hints(&fx);
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab: T p ? = 1;"));
-    const Cell* type_cell = cell_grid_at(&fx.grid, 0, 4);
-    const Cell* parameter_cell = cell_grid_at(&fx.grid, 0, 6);
-    const Cell* ordinary_cell = cell_grid_at(&fx.grid, 0, 8);
+    const Cell* type_cell = cell_grid_at(fx.grid, 0, 4);
+    const Cell* parameter_cell = cell_grid_at(fx.grid, 0, 6);
+    const Cell* ordinary_cell = cell_grid_at(fx.grid, 0, 8);
     TEST_ASSERT(color_eq(type_cell->fg, fx.ws.theme.syn_type));
     TEST_ASSERT(color_eq(parameter_cell->fg, fx.ws.theme.syn_variable));
     TEST_ASSERT(color_eq(ordinary_cell->fg, fx.ws.theme.inlay_hint_fg));
@@ -636,8 +636,8 @@ static void test_inlay_hint_kind_colors_and_fallback(void) {
     fx.ws.theme.syn_type = color_default();
     fx.ws.theme.syn_variable = color_default();
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 4)->fg, fx.ws.theme.inlay_hint_fg));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 6)->fg, fx.ws.theme.inlay_hint_fg));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 4)->fg, fx.ws.theme.inlay_hint_fg));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, fx.ws.theme.inlay_hint_fg));
     fx_destroy(&fx);
 }
 
@@ -718,7 +718,7 @@ static void test_icons_are_one_cell(void) {
 }
 
 static bool grid_has(const Fx* fx, const char* needle) {
-    for (uint16_t r = 0; r < fx->grid.rows; r += 1U) {
+    for (uint16_t r = 0; r < cell_grid_rows(fx->grid); r += 1U) {
         if (row_has(fx, r, needle)) {
             return true;
         }

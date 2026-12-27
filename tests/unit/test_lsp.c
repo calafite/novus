@@ -687,8 +687,8 @@ static void diag_case(const char* enc, const char* z_col_start, const char* z_co
     TEST_ASSERT(fx_status_contains(&t.fx, "E1 W1"));
     TEST_ASSERT(fx_cell_is(&t.fx, 0, 3, "E"));
     TEST_ASSERT(fx_cell_is(&t.fx, 1, 3, "W"));
-    TEST_ASSERT((cell_grid_at(&t.fx.grid, 0, 8)->attrs & CELL_ATTR_UNDERLINE) != 0);
-    TEST_ASSERT((cell_grid_at(&t.fx.grid, 0, 9)->attrs & CELL_ATTR_UNDERLINE) == 0);
+    TEST_ASSERT((cell_grid_at(t.fx.grid, 0, 8)->attrs & CELL_ATTR_UNDERLINE) != 0);
+    TEST_ASSERT((cell_grid_at(t.fx.grid, 0, 9)->attrs & CELL_ATTR_UNDERLINE) == 0);
 
     FX_SET(&t.fx, 0, pt(4));
     fx_render(&t.fx);

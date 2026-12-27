@@ -109,11 +109,13 @@ static void ev(
     fx_send(
         fx, (InputEvent){
                 .kind = INPUT_EVENT_MOUSE,
-                .mouse_action = action,
-                .mouse_button = button,
-                .mods = mods,
-                .param_a = col,
-                .param_b = row,
+                .as.mouse = {
+                    .action = action,
+                    .button = button,
+                    .mods = mods,
+                    .column = col,
+                    .row = row,
+                },
             }
     );
 }
@@ -154,8 +156,8 @@ static void wheel_at(Fx* fx, bool down, uint16_t col, uint16_t row) {
 
 static uint64_t row_text(const Fx* fx, uint16_t row, char* out, uint64_t cap) {
     uint64_t len = 0;
-    for (uint16_t c = 0; c < fx->grid.cols; c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, row, c));
+    for (uint16_t c = 0; c < cell_grid_cols(fx->grid); c += 1U) {
+        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
         for (uint64_t i = 0; i < b.len && len + 1U < cap; i += 1U) {
             out[len] = (char)b.ptr[i];
             len += 1U;
@@ -188,14 +190,14 @@ static Selection primary_sel(const Fx* fx) {
 }
 
 static InputEvent parse_one(const char* bytes, uint64_t len, bool* got) {
-    InputParser parser = { 0 };
-    input_parser_init(&parser);
+    InputParser* parser = nullptr;
+    TEST_ASSERT(input_parser_create(allocator_heap(), &parser) == STATUS_OK);
     TEST_ASSERT(
-        input_parser_push(&parser, slice_from_parts((const uint8_t*)bytes, len)) == STATUS_OK
+        input_parser_push(parser, slice_from_parts((const uint8_t*)bytes, len)) == STATUS_OK
     );
     InputEvent out = { 0 };
-    TEST_ASSERT(input_parser_next(&parser, &out, got) == STATUS_OK);
-    input_parser_destroy(&parser);
+    TEST_ASSERT(input_parser_next(parser, &out, got) == STATUS_OK);
+    input_parser_destroy(parser);
     return out;
 }
 
@@ -210,8 +212,10 @@ static void expect_mouse(
     bool got = false;
     InputEvent e = parse_one(seq, strlen(seq), &got);
     TEST_ASSERT(got && e.kind == INPUT_EVENT_MOUSE);
-    TEST_ASSERT(e.mouse_action == action && e.mouse_button == button && e.mods == mods);
-    TEST_ASSERT(e.param_a == col && e.param_b == row);
+    TEST_ASSERT(
+        e.as.mouse.action == action && e.as.mouse.button == button && e.as.mouse.mods == mods
+    );
+    TEST_ASSERT(e.as.mouse.column == col && e.as.mouse.row == row);
 }
 
 static void expect_dropped(const char* seq) {
@@ -264,18 +268,20 @@ static void test_parser_drops_malformed_mouse(void) {
 
     bool got = false;
     InputEvent e = parse_one("\x1b[<0;0;0Mx", 10, &got);
-    TEST_ASSERT(got && e.kind == INPUT_EVENT_KEY && e.codepoint == 'x');
+    TEST_ASSERT(got && e.kind == INPUT_EVENT_KEY && e.as.key.codepoint == 'x');
 
-    InputParser parser = { 0 };
-    input_parser_init(&parser);
-    TEST_ASSERT(input_parser_push(&parser, slice_from_cstr("\x1b[<0;5")) == STATUS_OK);
+    InputParser* parser = nullptr;
+    TEST_ASSERT(input_parser_create(allocator_heap(), &parser) == STATUS_OK);
+    TEST_ASSERT(input_parser_push(parser, slice_from_cstr("\x1b[<0;5")) == STATUS_OK);
     InputEvent out = { 0 };
-    TEST_ASSERT(input_parser_next(&parser, &out, &got) == STATUS_OK && !got);
-    TEST_ASSERT(input_parser_push(&parser, slice_from_cstr(";6M")) == STATUS_OK);
-    TEST_ASSERT(input_parser_next(&parser, &out, &got) == STATUS_OK && got);
-    TEST_ASSERT(out.kind == INPUT_EVENT_MOUSE && out.param_a == 4U && out.param_b == 5U);
-    TEST_ASSERT(input_parser_next(&parser, &out, &got) == STATUS_OK && !got);
-    input_parser_destroy(&parser);
+    TEST_ASSERT(input_parser_next(parser, &out, &got) == STATUS_OK && !got);
+    TEST_ASSERT(input_parser_push(parser, slice_from_cstr(";6M")) == STATUS_OK);
+    TEST_ASSERT(input_parser_next(parser, &out, &got) == STATUS_OK && got);
+    TEST_ASSERT(
+        out.kind == INPUT_EVENT_MOUSE && out.as.mouse.column == 4U && out.as.mouse.row == 5U
+    );
+    TEST_ASSERT(input_parser_next(parser, &out, &got) == STATUS_OK && !got);
+    input_parser_destroy(parser);
 }
 
 static uint32_t next_rand(uint32_t* state) {
@@ -290,8 +296,8 @@ static void test_parser_mouse_fuzz(void) {
         "\x1b[<",         "\x1b[<0;",
     };
     uint32_t state = 12345U;
-    InputParser parser = { 0 };
-    input_parser_init(&parser);
+    InputParser* parser = nullptr;
+    TEST_ASSERT(input_parser_create(allocator_heap(), &parser) == STATUS_OK);
     uint64_t events = 0;
     for (uint32_t round = 0; round < 4000U; round += 1U) {
         uint8_t chunk[64];
@@ -309,24 +315,26 @@ static void test_parser_mouse_fuzz(void) {
                 len += 1U;
             }
         }
-        TEST_ASSERT(input_parser_push(&parser, slice_from_parts(chunk, len)) == STATUS_OK);
+        TEST_ASSERT(input_parser_push(parser, slice_from_parts(chunk, len)) == STATUS_OK);
         for (;;) {
             InputEvent out = { 0 };
             bool got = false;
-            TEST_ASSERT(input_parser_next(&parser, &out, &got) == STATUS_OK);
+            TEST_ASSERT(input_parser_next(parser, &out, &got) == STATUS_OK);
             if (!got) {
                 break;
             }
             events += 1U;
             if (out.kind == INPUT_EVENT_MOUSE) {
-                TEST_ASSERT(out.param_a <= MOUSE_COORD_MAX && out.param_b <= MOUSE_COORD_MAX);
-                TEST_ASSERT(out.mouse_action <= MOUSE_WHEEL_RIGHT);
-                TEST_ASSERT(out.mouse_button <= MOUSE_BUTTON_NONE);
+                TEST_ASSERT(
+                    out.as.mouse.column <= MOUSE_COORD_MAX && out.as.mouse.row <= MOUSE_COORD_MAX
+                );
+                TEST_ASSERT(out.as.mouse.action <= MOUSE_WHEEL_RIGHT);
+                TEST_ASSERT(out.as.mouse.button <= MOUSE_BUTTON_NONE);
             }
         }
     }
     TEST_ASSERT(events > 0);
-    input_parser_destroy(&parser);
+    input_parser_destroy(parser);
 }
 
 static void test_mouse_events_are_ignored_out_of_grid_or_disabled(void) {
@@ -861,7 +869,7 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
 }
 
 static bool is_hint_cell(const Fx* fx, uint16_t row, uint16_t col) {
-    const Cell* cell = cell_grid_at(&fx->grid, row, col);
+    const Cell* cell = cell_grid_at(fx->grid, row, col);
     return (cell->attrs & CELL_ATTR_ITALIC) != 0 && color_eq(cell->fg, fx->ws.theme.inlay_hint_fg);
 }
 
@@ -874,8 +882,8 @@ static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {
         for (uint16_t col = u16_from_u32((uint32_t)text_area.x + gutter);
              col < text_area.x + text_area.w; col += 1U) {
             fx_render(fx);
-            const Cell* cell = cell_grid_at(&fx->grid, row, col);
-            ByteSlice glyph = cell_grid_cell_bytes(&fx->grid, cell);
+            const Cell* cell = cell_grid_at(fx->grid, row, col);
+            ByteSlice glyph = cell_grid_cell_bytes(fx->grid, cell);
             bool real_glyph = glyph.len > 0 && !slice_eq(glyph, slice_from_cstr(" "))
                               && !is_hint_cell(fx, row, col);
             if (!real_glyph) {
@@ -886,7 +894,7 @@ static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {
             bool same_cell = fx->cursor.row == row && fx->cursor.col == col;
             bool wide_second =
                 col > text_area.x && fx->cursor.row == row && fx->cursor.col + 1U == col
-                && cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, row, col)).len == 0;
+                && cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, col)).len == 0;
             TEST_ASSERT(same_cell || wide_second);
             checked += 1U;
         }
@@ -1056,29 +1064,33 @@ static void pty_child(const char* slave_name, PtyScenario scenario) {
     int32_t slave = open(slave_name, O_RDWR);
     TEST_ASSERT(slave >= 0);
     TEST_ASSERT(ioctl(slave, TIOCSCTTY, 0) == 0);
-    TtySession tty = { 0 };
-    if (tty_open(&tty) != STATUS_OK || tty_set_mouse(&tty, true) != STATUS_OK) {
+    TtySession* tty = nullptr;
+    if (tty_create(allocator_heap(), &tty) != STATUS_OK || tty_open(tty) != STATUS_OK
+        || tty_set_mouse(tty, true) != STATUS_OK) {
+        tty_destroy(tty);
         _exit(10);
     }
     switch (scenario) {
     case PTY_SCENARIO_EXIT:
-        tty_close(&tty);
+        tty_destroy(tty);
         _exit(0);
     case PTY_SCENARIO_SUSPEND:
-        if (tty_suspend(&tty) != STATUS_OK) {
+        if (tty_suspend(tty) != STATUS_OK) {
+            tty_destroy(tty);
             _exit(11);
         }
-        tty_close(&tty);
+        tty_destroy(tty);
         _exit(0);
     case PTY_SCENARIO_CRASH:
         raise(SIGSEGV);
         _exit(12);
     case PTY_SCENARIO_TOGGLE:
-        if (tty_set_mouse(&tty, false) != STATUS_OK || tty_set_mouse(&tty, false) != STATUS_OK
-            || tty_set_mouse(&tty, true) != STATUS_OK) {
+        if (tty_set_mouse(tty, false) != STATUS_OK || tty_set_mouse(tty, false) != STATUS_OK
+            || tty_set_mouse(tty, true) != STATUS_OK) {
+            tty_destroy(tty);
             _exit(13);
         }
-        tty_close(&tty);
+        tty_destroy(tty);
         _exit(0);
     }
     _exit(14);

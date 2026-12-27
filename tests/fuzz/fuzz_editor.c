@@ -348,7 +348,7 @@ static void open_fixture(Fx* fx, const HeapBuf* text, const HeapBuf* path, uint1
     TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
     ByteSlice path_s = slice_from_parts(path->data, path->len - 1U);
     TEST_ASSERT(ws_open(&fx->ws, fx->frame, path_s, 6, cols) == STATUS_OK);
-    TEST_ASSERT(cell_grid_init(&fx->grid, 6, cols) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 6, cols, &fx->grid) == STATUS_OK);
 }
 
 static void run_seed(uint64_t seed, const HeapBuf* path) {

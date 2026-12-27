@@ -6,6 +6,7 @@
 #pragma once
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -35,7 +36,7 @@ constexpr uint64_t FX_SECOND_NS = 1000000000ULL;
 typedef struct {
     Workspace ws;
     Arena* frame;
-    CellGrid grid;
+    CellGrid* grid;
     uint64_t now;
     RenderCursor cursor;
 } Fx;
@@ -88,7 +89,7 @@ static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16
         buffer_mark_saved(fx_buf(fx));
     }
     TEST_ASSERT(goal_cols_reset(&fx_view(fx)->goals, 1) == STATUS_OK);
-    TEST_ASSERT(cell_grid_init(&fx->grid, rows, cols) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), rows, cols, &fx->grid) == STATUS_OK);
 }
 
 static inline void fx_init(Fx* fx, const char* text) {
@@ -96,7 +97,8 @@ static inline void fx_init(Fx* fx, const char* text) {
 }
 
 static inline void fx_destroy(Fx* fx) {
-    cell_grid_destroy(&fx->grid);
+    cell_grid_destroy(fx->grid);
+    fx->grid = nullptr;
     ws_destroy(&fx->ws);
     arena_destroy(fx->frame);
     fx->frame = nullptr;
@@ -107,9 +109,8 @@ static inline void fx_send(Fx* fx, InputEvent ev) {
     ExecStatus st = editor_handle_event(&fx->ws, &ev, fx->now, fx->frame);
     if (st != STATUS_OK) {
         fprintf(
-            stderr,
-            "editor_handle_event status %" PRIu32 " (key code %" PRIu32 " codepoint %" PRIu32 ")\n",
-            (uint32_t)st, (uint32_t)ev.code, ev.codepoint
+            stderr, "editor_handle_event status %" PRIu32 " (event kind %" PRIu32 ")\n",
+            (uint32_t)st, (uint32_t)ev.kind
         );
     }
     TEST_ASSERT(st == STATUS_OK);
@@ -119,9 +120,11 @@ static inline void fx_key(Fx* fx, KeyCode code, uint8_t mods, uint32_t codepoint
     fx_send(
         fx, (InputEvent){
                 .kind = INPUT_EVENT_KEY,
-                .code = code,
-                .mods = mods,
-                .codepoint = codepoint,
+                .as.key = {
+                    .code = code,
+                    .mods = mods,
+                    .codepoint = codepoint,
+                },
             }
     );
 }
@@ -199,7 +202,12 @@ static inline void keys(Fx* fx, const char* script) {
 
 static inline void fx_paste(Fx* fx, const char* text) {
     fx_send(fx, (InputEvent){ .kind = INPUT_EVENT_PASTE_START });
-    fx_send(fx, (InputEvent){ .kind = INPUT_EVENT_PASTE_CHUNK, .data = slice_from_cstr(text) });
+    fx_send(
+        fx, (InputEvent){
+                .kind = INPUT_EVENT_PASTE_CHUNK,
+                .as.data = { .bytes = slice_from_cstr(text) },
+            }
+    );
     fx_send(fx, (InputEvent){ .kind = INPUT_EVENT_PASTE_END });
 }
 
@@ -237,12 +245,12 @@ static inline void fx_expect_text_at(uint32_t line, const Fx* fx, const char* ex
 
 static inline void fx_render(Fx* fx) {
     arena_reset(fx->frame);
-    TEST_ASSERT(render_workspace(&fx->ws, &fx->grid, fx->frame, &fx->cursor) == STATUS_OK);
+    TEST_ASSERT(render_workspace(&fx->ws, fx->grid, fx->frame, &fx->cursor) == STATUS_OK);
 }
 
 static inline bool fx_cell_is(const Fx* fx, uint16_t row, uint16_t col, const char* expect) {
-    const Cell* cell = cell_grid_at(&fx->grid, row, col);
-    return slice_eq(cell_grid_cell_bytes(&fx->grid, cell), slice_from_cstr(expect));
+    const Cell* cell = cell_grid_at(fx->grid, row, col);
+    return slice_eq(cell_grid_cell_bytes(fx->grid, cell), slice_from_cstr(expect));
 }
 
 static inline bool fx_row_starts_with(const Fx* fx, uint16_t row, const char* expect) {
@@ -261,7 +269,7 @@ static inline bool fx_status_contains(const Fx* fx, const char* needle) {
     uint64_t len = 0;
     uint16_t last = u16_from_u32((uint32_t)fx->ws.rows - 1U);
     for (uint16_t c = 0; c < fx->ws.cols; c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, last, c));
+        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, last, c));
         if (b.len == 1 && len < sizeof(row)) {
             row[len] = b.ptr[0];
             len += 1U;

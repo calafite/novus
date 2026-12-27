@@ -831,21 +831,28 @@ static void test_keymap_is_rebindable(void) {
 static void test_keymap_chord_normalization(void) {
     InputEvent shifted = {
         .kind = INPUT_EVENT_KEY,
-        .code = KEY_CODEPOINT,
-        .mods = KEY_MOD_SHIFT,
-        .codepoint = 'W',
+        .as.key = {
+            .code = KEY_CODEPOINT,
+            .mods = KEY_MOD_SHIFT,
+            .codepoint = 'W',
+        },
     };
     KeyChord chord = keymap_chord_from_event(&shifted);
     TEST_ASSERT(chord.mods == 0 && chord.codepoint == 'W');
     InputEvent ctrl_upper = {
         .kind = INPUT_EVENT_KEY,
-        .code = KEY_CODEPOINT,
-        .mods = KEY_MOD_CTRL,
-        .codepoint = 'S',
+        .as.key = {
+            .code = KEY_CODEPOINT,
+            .mods = KEY_MOD_CTRL,
+            .codepoint = 'S',
+        },
     };
     chord = keymap_chord_from_event(&ctrl_upper);
     TEST_ASSERT(chord.mods == KEY_MOD_CTRL && chord.codepoint == 's');
-    InputEvent arrow = { .kind = INPUT_EVENT_KEY, .code = KEY_LEFT, .codepoint = 'x' };
+    InputEvent arrow = {
+        .kind = INPUT_EVENT_KEY,
+        .as.key = { .code = KEY_LEFT, .codepoint = 'x' },
+    };
     chord = keymap_chord_from_event(&arrow);
     TEST_ASSERT(chord.codepoint == 0);
 }

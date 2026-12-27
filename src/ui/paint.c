@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-27
+ */
 #include "ui/paint.h"
 
 #include "core/slice.h"
@@ -22,8 +27,8 @@ UiRow ui_row_make(
     bool nerd
 ) {
     assert(grid != nullptr);
-    assert(row < grid->rows);
-    assert((uint32_t)x + width <= grid->cols);
+    assert(row < cell_grid_rows(grid));
+    assert((uint32_t)x + width <= cell_grid_cols(grid));
     return (UiRow){
         .grid = grid,
         .row = row,
@@ -53,8 +58,13 @@ static ExecStatus put_cell(
 ) {
     assert((uint32_t)row->used + cells <= row->width);
     ExecStatus st = cell_grid_put(
-        row->grid, row->row, u16_from_u32((uint32_t)row->x + row->used), cluster, cells, fg, bg,
-        attrs
+        row->grid, (CellPutSpec){
+                       .row = row->row,
+                       .column = u16_from_u32((uint32_t)row->x + row->used),
+                       .cluster = cluster,
+                       .width = cells,
+                       .style = { .foreground = fg, .background = bg, .attrs = attrs },
+                   }
     );
     if (st == STATUS_OK) {
         row->used = u16_from_u32((uint32_t)row->used + cells);

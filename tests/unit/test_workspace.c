@@ -202,7 +202,7 @@ static void test_open_file_reuses_buffer_for_same_real_path(void) {
 
     Fx fx = { 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
-    TEST_ASSERT(cell_grid_init(&fx.grid, 8, 40) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 40, &fx.grid) == STATUS_OK);
     TEST_ASSERT(
         ws_open(&fx.ws, fx.frame, slice_from_parts(real_copy.data, real_copy.len), 8, 40)
         == STATUS_OK

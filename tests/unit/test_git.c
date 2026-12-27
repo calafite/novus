@@ -264,7 +264,7 @@ static uint16_t text_row(const Fx* fx, uint16_t line) {
 
 /* tells whether a cell is drawn in the given foreground color. */
 static bool sign_fg_is(const Fx* fx, uint16_t row, uint16_t col, CellColor fg) {
-    return color_eq(cell_grid_at(&fx->grid, row, col)->fg, fg);
+    return color_eq(cell_grid_at(fx->grid, row, col)->fg, fg);
 }
 
 static const char* const SIX_LINES = "a\nb\nc\nd\ne\nf";

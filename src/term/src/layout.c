@@ -1150,9 +1150,13 @@ static ExecStatus put_unit(
             return STATUS_OK;
         }
         return cell_grid_put(
-            grid, u16_from_u64((uint64_t)rect.y + y),
-            u16_from_u64((uint64_t)rect.x + gutter + (col - horiz)),
-            slice_from_parts(SPACE_GLYPH, 1), 1, fg, bg, extra
+            grid, (CellPutSpec){
+                      .row = u16_from_u64((uint64_t)rect.y + y),
+                      .column = u16_from_u64((uint64_t)rect.x + gutter + (col - horiz)),
+                      .cluster = slice_from_parts(SPACE_GLYPH, 1),
+                      .width = 1,
+                      .style = { .foreground = fg, .background = bg, .attrs = extra },
+                  }
         );
     }
     if (u->width == 0) {
@@ -1168,10 +1172,18 @@ static ExecStatus put_unit(
                 continue;
             }
             ExecStatus st = cell_grid_put(
-                grid, u16_from_u64((uint64_t)rect.y + y),
-                u16_from_u64((uint64_t)rect.x + gutter + (cell_col - horiz)),
-                slice_from_parts(&u->glyph[i], 1), 1, fg, bg,
-                u8_from_u32((uint32_t)u->attrs | extra)
+                grid,
+                (CellPutSpec){
+                    .row = u16_from_u64((uint64_t)rect.y + y),
+                    .column = u16_from_u64((uint64_t)rect.x + gutter + (cell_col - horiz)),
+                    .cluster = slice_from_parts(&u->glyph[i], 1),
+                    .width = 1,
+                    .style = {
+                        .foreground = fg,
+                        .background = bg,
+                        .attrs = u8_from_u32((uint32_t)u->attrs | extra),
+                    },
+                }
             );
             if (st != STATUS_OK) {
                 return st;
@@ -1189,8 +1201,18 @@ static ExecStatus put_unit(
         attrs = 0;
     }
     return cell_grid_put(
-        grid, u16_from_u64((uint64_t)rect.y + y), u16_from_u64((uint64_t)rect.x + gutter + rel),
-        glyph, width, fg, bg, u8_from_u32((uint32_t)attrs | extra)
+        grid,
+        (CellPutSpec){
+            .row = u16_from_u64((uint64_t)rect.y + y),
+            .column = u16_from_u64((uint64_t)rect.x + gutter + rel),
+            .cluster = glyph,
+            .width = width,
+            .style = {
+                .foreground = fg,
+                .background = bg,
+                .attrs = u8_from_u32((uint32_t)attrs | extra),
+            },
+        }
     );
 }
 
@@ -1214,9 +1236,13 @@ static ExecStatus put_line_number(
     uint32_t field = (uint32_t)gutter - 1U;
     for (uint32_t i = 0; i < count && i < field; i += 1U) {
         ExecStatus st = cell_grid_put(
-            grid, u16_from_u64((uint64_t)rect.y + y),
-            u16_from_u32((uint32_t)rect.x + field - 1U - i), slice_from_parts(&digits[i], 1), 1, fg,
-            bg, attrs
+            grid, (CellPutSpec){
+                      .row = u16_from_u64((uint64_t)rect.y + y),
+                      .column = u16_from_u32((uint32_t)rect.x + field - 1U - i),
+                      .cluster = slice_from_parts(&digits[i], 1),
+                      .width = 1,
+                      .style = { .foreground = fg, .background = bg, .attrs = attrs },
+                  }
         );
         if (st != STATUS_OK) {
             return st;
@@ -1229,36 +1255,23 @@ static ExecStatus fill_blank(CellGrid* grid, ViewRect rect, CellColor fg, CellCo
     if (rect.w == 0U || rect.h == 0U) {
         return STATUS_OK;
     }
-    Cell blank = {
-        .fg = fg,
-        .bg = bg,
-        .attrs = 0,
-        .width = 1,
-        .len_tag = 1,
-    };
-    blank.cluster.inline_bytes[0] = ' ';
-    Cell* cells = (Cell*)grid->cells.data;
-    uint16_t right_col = u16_from_u32((uint32_t)rect.x + rect.w - 1U);
+    ByteSlice space = slice_from_parts(SPACE_GLYPH, 1);
+    CellStyle style = { .foreground = fg, .background = bg, .attrs = 0U };
     for (uint16_t dy = 0; dy < rect.h; dy += 1U) {
         uint16_t r = u16_from_u32((uint32_t)rect.y + dy);
-        if (rect.x > 0U && cell_grid_at(grid, r, rect.x)->width == 0U) {
-            ExecStatus st =
-                cell_grid_put(grid, r, rect.x, slice_from_parts(SPACE_GLYPH, 1), 1, fg, bg, 0);
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-        if ((uint32_t)right_col + 1U < grid->cols
-            && cell_grid_at(grid, r, right_col)->width == 2U) {
-            ExecStatus st =
-                cell_grid_put(grid, r, right_col, slice_from_parts(SPACE_GLYPH, 1), 1, fg, bg, 0);
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-        Cell* row = cells + (uint64_t)r * (uint64_t)grid->cols + (uint64_t)rect.x;
         for (uint16_t dx = 0; dx < rect.w; dx += 1U) {
-            row[dx] = blank;
+            ExecStatus st = cell_grid_put(
+                grid, (CellPutSpec){
+                          .row = r,
+                          .column = u16_from_u32((uint32_t)rect.x + dx),
+                          .cluster = space,
+                          .width = 1,
+                          .style = style,
+                      }
+            );
+            if (st != STATUS_OK) {
+                return st;
+            }
         }
     }
     return STATUS_OK;
@@ -1278,8 +1291,13 @@ static ExecStatus fill_gutter_bg(
         uint16_t r = u16_from_u32((uint32_t)rect.y + dy);
         for (uint16_t dx = 0; dx < gutter; dx += 1U) {
             ExecStatus st = cell_grid_put(
-                grid, r, u16_from_u32((uint32_t)rect.x + dx), slice_from_parts(SPACE_GLYPH, 1), 1,
-                fg, bg, 0
+                grid, (CellPutSpec){
+                          .row = r,
+                          .column = u16_from_u32((uint32_t)rect.x + dx),
+                          .cluster = slice_from_parts(SPACE_GLYPH, 1),
+                          .width = 1,
+                          .style = { .foreground = fg, .background = bg, .attrs = 0U },
+                      }
             );
             if (st != STATUS_OK) {
                 return st;
@@ -1300,8 +1318,13 @@ static ExecStatus fill_text_row(
 ) {
     for (uint32_t c = 0; c < text_cols; c += 1U) {
         ExecStatus st = cell_grid_put(
-            grid, u16_from_u64((uint64_t)rect.y + y), u16_from_u32((uint32_t)rect.x + gutter + c),
-            slice_from_parts(SPACE_GLYPH, 1), 1, fg, bg, 0
+            grid, (CellPutSpec){
+                      .row = u16_from_u64((uint64_t)rect.y + y),
+                      .column = u16_from_u32((uint32_t)rect.x + gutter + c),
+                      .cluster = slice_from_parts(SPACE_GLYPH, 1),
+                      .width = 1,
+                      .style = { .foreground = fg, .background = bg, .attrs = 0U },
+                  }
         );
         if (st != STATUS_OK) {
             return st;
@@ -1424,9 +1447,13 @@ static ExecStatus put_mark(
     CellColor bg
 ) {
     return cell_grid_put(
-        grid, u16_from_u64((uint64_t)rect.y + y),
-        u16_from_u32((uint32_t)rect.x + (uint32_t)gutter - 1U), slice_from_parts(&mark->glyph, 1),
-        1, mark->fg, bg, 0
+        grid, (CellPutSpec){
+                  .row = u16_from_u64((uint64_t)rect.y + y),
+                  .column = u16_from_u32((uint32_t)rect.x + (uint32_t)gutter - 1U),
+                  .cluster = slice_from_parts(&mark->glyph, 1),
+                  .width = 1,
+                  .style = { .foreground = mark->fg, .background = bg, .attrs = 0U },
+              }
     );
 }
 
@@ -1480,8 +1507,8 @@ static const LayoutMark* mark_for_line(
     assert(anchor != nullptr);
     assert(out_cursor != nullptr);
     assert(rect.w >= 1 && rect.h >= 1);
-    assert((uint32_t)rect.x + rect.w <= grid->cols);
-    assert((uint32_t)rect.y + rect.h <= grid->rows);
+    assert((uint32_t)rect.x + rect.w <= cell_grid_cols(grid));
+    assert((uint32_t)rect.y + rect.h <= cell_grid_rows(grid));
     uint16_t gutter = layout_gutter_width(env->buf, &env->cfg, rect.w);
     assert(env->text_cols == (uint32_t)rect.w - gutter);
 

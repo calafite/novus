@@ -567,8 +567,8 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
     Theme theme = fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 1)->fg, theme.syn_property));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 6)->fg, theme.syn_number));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme.syn_property));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme.syn_number));
 
     TEST_ASSERT(ginst_start_spec(&fx.ws, &spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
     drain_install(&fx);
@@ -658,8 +658,8 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         fx.ws.syntax_render_ns = UINT64_MAX;
         fx_render(&fx);
         Theme theme = fx.ws.theme;
-        TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 1)->fg, theme.syn_property));
-        TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 6)->fg, theme.syn_number));
+        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme.syn_property));
+        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme.syn_number));
 
         keys(&fx, ":grammar-install<CR>");
         TEST_ASSERT(fx.ws.mode == MODE_PICKER && fx.ws.picker.kind == PICKER_GRAMMARS);

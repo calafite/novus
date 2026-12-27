@@ -8,6 +8,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "core/allocator.h"
 #include "term/grid.h"
 #include "term/layout.h"
 #include "test_harness.h"
@@ -90,22 +91,22 @@ static void test_tab_expansion(void) {
     p = layout_byte_to_visual(&env, 0, 3);
     TEST_ASSERT(p.col == 8);
 
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 2, 20) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 2, 20, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 20, .h = 2 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
     fx.cfg.tabstop = 4;
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is_str(&grid, 0, 0, "a"));
-    TEST_ASSERT(cell_is_str(&grid, 0, 1, "b"));
-    TEST_ASSERT(cell_is_str(&grid, 0, 2, " "));
-    TEST_ASSERT(cell_is_str(&grid, 0, 3, " "));
-    TEST_ASSERT(cell_is_str(&grid, 0, 4, "c"));
-    TEST_ASSERT(cell_is_str(&grid, 0, 12, "d"));
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 0, 0, "a"));
+    TEST_ASSERT(cell_is_str(grid, 0, 1, "b"));
+    TEST_ASSERT(cell_is_str(grid, 0, 2, " "));
+    TEST_ASSERT(cell_is_str(grid, 0, 3, " "));
+    TEST_ASSERT(cell_is_str(grid, 0, 4, "c"));
+    TEST_ASSERT(cell_is_str(grid, 0, 12, "d"));
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 4);
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
@@ -144,16 +145,16 @@ static void test_wide_and_zwj(void) {
     p = layout_byte_to_visual(&env, 0, 2 + FAMILY_LEN);
     TEST_ASSERT(p.row == 2 && p.col == 0);
 
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 3, 2) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 3, 2, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 2, .h = 3 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is(&grid, 1, 0, slice_from_parts((const uint8_t*)FAMILY, FAMILY_LEN)));
-    TEST_ASSERT(cell_grid_at(&grid, 1, 0)->width == 2);
-    TEST_ASSERT(cell_is_str(&grid, 2, 0, "c"));
-    cell_grid_destroy(&grid);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is(grid, 1, 0, slice_from_parts((const uint8_t*)FAMILY, FAMILY_LEN)));
+    TEST_ASSERT(cell_grid_at(grid, 1, 0)->width == 2);
+    TEST_ASSERT(cell_is_str(grid, 2, 0, "c"));
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
@@ -171,18 +172,18 @@ static void test_invalid_bytes(void) {
     p = layout_byte_to_visual(&env, 0, 4);
     TEST_ASSERT(p.col == 10);
 
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 1, 20) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 20, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 20, .h = 1 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
     const char* expect = "a<FF>b<C3>";
     for (uint16_t i = 0; i < 10U; i += 1U) {
         char one[2] = { expect[i], 0 };
-        TEST_ASSERT(cell_is_str(&grid, 0, i, one));
+        TEST_ASSERT(cell_is_str(grid, 0, i, one));
     }
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
 
     env = env_for(&fx, 6);
     TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
@@ -255,8 +256,8 @@ static void test_raw_token_wrap_atomic(void) {
 
 static void test_raw_token_render(void) {
     uint8_t raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 4, 7) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 4, 7, &grid) == STATUS_OK);
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
     Fixture fx = { 0 };
@@ -264,37 +265,37 @@ static void test_raw_token_render(void) {
 
     ViewRect rect = { .x = 0, .y = 0, .w = 7, .h = 4 };
     LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 2, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "ab<FF>c");
-    check_raw_dim(&grid, 0, 2);
-    TEST_ASSERT(cell_grid_at(&grid, 0, 0)->attrs == 0);
-    TEST_ASSERT(cell_grid_at(&grid, 0, 6)->attrs == 0);
-    check_cells(&grid, 1, "d");
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    check_cells(grid, 0, "ab<FF>c");
+    check_raw_dim(grid, 0, 2);
+    TEST_ASSERT(cell_grid_at(grid, 0, 0)->attrs == 0);
+    TEST_ASSERT(cell_grid_at(grid, 0, 6)->attrs == 0);
+    check_cells(grid, 1, "d");
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 2);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 4 };
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 2, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "ab   ");
-    check_cells(&grid, 1, "<FF>c");
-    check_raw_dim(&grid, 1, 0);
-    check_cells(&grid, 2, "d");
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    check_cells(grid, 0, "ab   ");
+    check_cells(grid, 1, "<FF>c");
+    check_raw_dim(grid, 1, 0);
+    check_cells(grid, 2, "d");
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 4, .h = 4 };
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "ab  ");
-    check_cells(&grid, 1, "<FF>");
-    check_cells(&grid, 2, "cd  ");
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    check_cells(grid, 0, "ab  ");
+    check_cells(grid, 1, "<FF>");
+    check_cells(grid, 2, "cd  ");
     TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 0);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 3, .h = 4 };
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "ab ");
-    TEST_ASSERT(cell_grid_at(&grid, 0, 2)->attrs == 0);
-    check_cells(&grid, 1, "cd ");
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    check_cells(grid, 0, "ab ");
+    TEST_ASSERT(cell_grid_at(grid, 0, 2)->attrs == 0);
+    check_cells(grid, 1, "cd ");
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
     fixture_destroy(&fx);
 
@@ -303,11 +304,11 @@ static void test_raw_token_render(void) {
     rect = (ViewRect){ .x = 0, .y = 0, .w = 7, .h = 4 };
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "<C3>   ");
-    check_cells(&grid, 1, "<C3>");
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    check_cells(grid, 0, "<C3>   ");
+    check_cells(grid, 1, "<C3>");
     fixture_destroy(&fx);
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
 }
 
 static void test_raw_token_nowrap_clip(void) {
@@ -315,15 +316,15 @@ static void test_raw_token_nowrap_clip(void) {
     Fixture fx = { 0 };
     fixture_init(&fx, slice_from_parts(raw, 3));
     fx.cfg.wrap = false;
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 1, 4) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 1 };
     LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { .horiz_col = 3 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "F>b ");
-    cell_grid_destroy(&grid);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    check_cells(grid, 0, "F>b ");
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
@@ -409,8 +410,8 @@ static void check_dim_span(const CellGrid* grid, uint16_t row, uint16_t first, u
 
 static void test_control_token_render(void) {
     const uint8_t text[] = { 'a', 0x01, 'b', 0x7F, 'c', '\r', 'd' };
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 8, 9) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 9, &grid) == STATUS_OK);
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
     Fixture fx = { 0 };
@@ -418,37 +419,37 @@ static void test_control_token_render(void) {
 
     ViewRect rect = { .x = 0, .y = 0, .w = 9, .h = 8 };
     LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "a^Ab^?c^M");
-    check_cells(&grid, 1, "d");
-    TEST_ASSERT(cell_grid_at(&grid, 1, 0)->attrs == 0);
-    TEST_ASSERT(cell_grid_at(&grid, 0, 0)->attrs == 0);
-    check_dim_span(&grid, 0, 1, 2);
-    TEST_ASSERT(cell_grid_at(&grid, 0, 3)->attrs == 0);
-    check_dim_span(&grid, 0, 4, 2);
-    TEST_ASSERT(cell_grid_at(&grid, 0, 6)->attrs == 0);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    check_cells(grid, 0, "a^Ab^?c^M");
+    check_cells(grid, 1, "d");
+    TEST_ASSERT(cell_grid_at(grid, 1, 0)->attrs == 0);
+    TEST_ASSERT(cell_grid_at(grid, 0, 0)->attrs == 0);
+    check_dim_span(grid, 0, 1, 2);
+    TEST_ASSERT(cell_grid_at(grid, 0, 3)->attrs == 0);
+    check_dim_span(grid, 0, 4, 2);
+    TEST_ASSERT(cell_grid_at(grid, 0, 6)->attrs == 0);
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 4);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 8 };
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "a^Ab ");
-    check_cells(&grid, 1, "^?c^M");
-    check_cells(&grid, 2, "d");
-    TEST_ASSERT(cell_grid_at(&grid, 0, 4)->attrs == 0);
-    check_dim_span(&grid, 1, 0, 2);
-    check_dim_span(&grid, 1, 3, 2);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    check_cells(grid, 0, "a^Ab ");
+    check_cells(grid, 1, "^?c^M");
+    check_cells(grid, 2, "d");
+    TEST_ASSERT(cell_grid_at(grid, 0, 4)->attrs == 0);
+    check_dim_span(grid, 1, 0, 2);
+    check_dim_span(grid, 1, 3, 2);
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 1, .h = 8 };
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(layout_count_visual_rows(&env, 0) == 7);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 1, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "a");
-    check_cells(&grid, 1, " ");
-    check_cells(&grid, 2, "b");
-    check_cells(&grid, 3, " ");
-    TEST_ASSERT(cell_grid_at(&grid, 1, 0)->attrs == 0);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 1, &rc) == STATUS_OK);
+    check_cells(grid, 0, "a");
+    check_cells(grid, 1, " ");
+    check_cells(grid, 2, "b");
+    check_cells(grid, 3, " ");
+    TEST_ASSERT(cell_grid_at(grid, 1, 0)->attrs == 0);
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
     fixture_destroy(&fx);
 
@@ -456,13 +457,13 @@ static void test_control_token_render(void) {
     fixture_init(&fx, slice_from_parts(c1, 4));
     rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 8 };
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 1, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "a[9F]");
-    check_cells(&grid, 1, "b");
-    check_dim_span(&grid, 0, 1, 4);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 1, &rc) == STATUS_OK);
+    check_cells(grid, 0, "a[9F]");
+    check_cells(grid, 1, "b");
+    check_dim_span(grid, 0, 1, 4);
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 1);
     fixture_destroy(&fx);
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
 }
 
 static void test_control_token_nowrap_clip(void) {
@@ -471,22 +472,22 @@ static void test_control_token_nowrap_clip(void) {
     Fixture fx = { 0 };
     fixture_init(&fx, slice_from_parts(caret, 3));
     fx.cfg.wrap = false;
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 1, 4) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 1 };
     LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { .horiz_col = 2 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "Ab  ");
-    TEST_ASSERT(cell_grid_at(&grid, 0, 0)->attrs == CELL_ATTR_DIM);
-    TEST_ASSERT(cell_grid_at(&grid, 0, 1)->attrs == 0);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    check_cells(grid, 0, "Ab  ");
+    TEST_ASSERT(cell_grid_at(grid, 0, 0)->attrs == CELL_ATTR_DIM);
+    TEST_ASSERT(cell_grid_at(grid, 0, 1)->attrs == 0);
     rect.w = 2;
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     anchor.horiz_col = 0;
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "a^");
-    check_dim_span(&grid, 0, 1, 1);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    check_cells(grid, 0, "a^");
+    check_dim_span(grid, 0, 1, 1);
     fixture_destroy(&fx);
 
     fixture_init(&fx, slice_from_parts(c1, 4));
@@ -494,16 +495,16 @@ static void test_control_token_nowrap_clip(void) {
     rect.w = 4;
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     anchor.horiz_col = 3;
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
-    check_cells(&grid, 0, "5]b ");
-    check_dim_span(&grid, 0, 0, 2);
-    TEST_ASSERT(cell_grid_at(&grid, 0, 2)->attrs == 0);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    check_cells(grid, 0, "5]b ");
+    check_dim_span(grid, 0, 0, 2);
+    TEST_ASSERT(cell_grid_at(grid, 0, 2)->attrs == 0);
     VisualPos p = layout_byte_to_visual(&env, 0, 1);
     TEST_ASSERT(p.col == 1 && p.width == 4);
     TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 3) == 1);
     TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 4) == 1);
     TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 5) == 3);
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
@@ -573,19 +574,19 @@ static void test_nowrap_horizontal(void) {
     TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 13) == STATUS_OK);
     TEST_ASSERT(anchor.horiz_col == 4);
 
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 3, 10) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 3, 10, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 10, .h = 3 };
     anchor.horiz_col = 15;
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 20, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is_str(&grid, 0, 0, "5"));
-    TEST_ASSERT(cell_is_str(&grid, 0, 9, "4"));
-    TEST_ASSERT(cell_is_str(&grid, 1, 0, " "));
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 20, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 0, 0, "5"));
+    TEST_ASSERT(cell_is_str(grid, 0, 9, "4"));
+    TEST_ASSERT(cell_is_str(grid, 1, 0, " "));
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 5);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 2, &rc) == STATUS_OK);
     TEST_ASSERT(!rc.visible);
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 
     fixture_init_cstr(
@@ -595,14 +596,14 @@ static void test_nowrap_horizontal(void) {
     );
     fx.cfg.wrap = false;
     env = env_for(&fx, 4);
-    TEST_ASSERT(cell_grid_init(&grid, 1, 4) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
     ViewRect narrow = { .x = 0, .y = 0, .w = 4, .h = 1 };
     anchor = (ScrollAnchor){ .horiz_col = 2 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, narrow, &anchor, 0, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is_str(&grid, 0, 0, " "));
-    TEST_ASSERT(cell_is_str(&grid, 0, 1, "b"));
-    TEST_ASSERT(cell_is_str(&grid, 0, 2, "\xE6\x97\xA5"));
-    cell_grid_destroy(&grid);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, narrow, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 0, 0, " "));
+    TEST_ASSERT(cell_is_str(grid, 0, 1, "b"));
+    TEST_ASSERT(cell_is_str(grid, 0, 2, "\xE6\x97\xA5"));
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
@@ -1713,16 +1714,16 @@ static void test_ensure_visible_within_wrapped_line(void) {
     TEST_ASSERT(layout_ensure_cursor_visible(&env, 5, &anchor, 1001 + 2) == STATUS_OK);
     TEST_ASSERT(anchor.top_line_byte == 0 && anchor.top_visual_row == 96);
 
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 5, 10) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 5, 10, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 10, .h = 5 };
     RenderCursor rc = { 0 };
     anchor = (ScrollAnchor){ .top_line_byte = 0, .top_visual_row = 46 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 500, &rc) == STATUS_OK);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 500, &rc) == STATUS_OK);
     TEST_ASSERT(rc.visible && rc.row == 4 && rc.col == 0);
-    TEST_ASSERT(cell_is_str(&grid, 0, 0, "x"));
-    TEST_ASSERT(cell_is_str(&grid, 4, 9, "x"));
-    cell_grid_destroy(&grid);
+    TEST_ASSERT(cell_is_str(grid, 0, 0, "x"));
+    TEST_ASSERT(cell_is_str(grid, 4, 9, "x"));
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
     heap_buf_destroy(&text);
 }
@@ -1760,17 +1761,17 @@ static void test_render_nowrap_right_clip(void) {
     fixture_init_cstr(&fx, "ab\xE6\x97\xA5z");
     fx.cfg.wrap = false;
     LayoutEnv env = env_for(&fx, 3);
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 1, 3) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 3, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 3, .h = 1 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 0, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is_str(&grid, 0, 0, "a"));
-    TEST_ASSERT(cell_is_str(&grid, 0, 1, "b"));
-    TEST_ASSERT(cell_is_str(&grid, 0, 2, " "));
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 0, 0, "a"));
+    TEST_ASSERT(cell_is_str(grid, 0, 1, "b"));
+    TEST_ASSERT(cell_is_str(grid, 0, 2, " "));
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 0);
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
@@ -1781,52 +1782,52 @@ static void test_render_gutter_and_cursor(void) {
              "b\nlast"
     );
     fx.cfg.show_line_numbers = true;
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 8, 30) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 30, &grid) == STATUS_OK);
     ViewRect rect = { .x = 3, .y = 1, .w = 20, .h = 6 };
     LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(layout_gutter_width(fx.buf, &fx.cfg, 20) == 4);
     TEST_ASSERT(env.text_cols == 16);
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 4U + 4U, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is_str(&grid, 1, 5, "1"));
-    TEST_ASSERT(cell_is_str(&grid, 2, 5, "2"));
-    TEST_ASSERT(cell_is_str(&grid, 4, 5, "4"));
-    TEST_ASSERT(cell_is_str(&grid, 1, 6, " "));
-    TEST_ASSERT(cell_is_str(&grid, 1, 7, "o"));
-    TEST_ASSERT(cell_is_str(&grid, 2, 7, "t"));
-    TEST_ASSERT(cell_is_str(&grid, 2, 11, "x"));
-    TEST_ASSERT(cell_is_str(&grid, 3, 7, "\xE6\x97\xA5"));
-    TEST_ASSERT(cell_grid_at(&grid, 3, 7)->width == 2);
-    TEST_ASSERT(cell_is_str(&grid, 3, 9, "b"));
-    TEST_ASSERT(cell_is_str(&grid, 5, 7, " "));
-    TEST_ASSERT(cell_is_str(&grid, 0, 7, " "));
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 4U + 4U, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 1, 5, "1"));
+    TEST_ASSERT(cell_is_str(grid, 2, 5, "2"));
+    TEST_ASSERT(cell_is_str(grid, 4, 5, "4"));
+    TEST_ASSERT(cell_is_str(grid, 1, 6, " "));
+    TEST_ASSERT(cell_is_str(grid, 1, 7, "o"));
+    TEST_ASSERT(cell_is_str(grid, 2, 7, "t"));
+    TEST_ASSERT(cell_is_str(grid, 2, 11, "x"));
+    TEST_ASSERT(cell_is_str(grid, 3, 7, "\xE6\x97\xA5"));
+    TEST_ASSERT(cell_grid_at(grid, 3, 7)->width == 2);
+    TEST_ASSERT(cell_is_str(grid, 3, 9, "b"));
+    TEST_ASSERT(cell_is_str(grid, 5, 7, " "));
+    TEST_ASSERT(cell_is_str(grid, 0, 7, " "));
     TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 11);
 
-    TEST_ASSERT(cell_grid_at(&grid, 1, 5)->attrs == CELL_ATTR_DIM);
-    TEST_ASSERT(cell_grid_at(&grid, 2, 5)->attrs == 0);
+    TEST_ASSERT(cell_grid_at(grid, 1, 5)->attrs == CELL_ATTR_DIM);
+    TEST_ASSERT(cell_grid_at(grid, 2, 5)->attrs == 0);
 
     fx.cfg.relative_line_numbers = true;
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 4, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is_str(&grid, 1, 5, "1"));
-    TEST_ASSERT(cell_is_str(&grid, 2, 5, "2"));
-    TEST_ASSERT(cell_is_str(&grid, 3, 5, "1"));
-    TEST_ASSERT(cell_is_str(&grid, 4, 5, "2"));
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 4, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 1, 5, "1"));
+    TEST_ASSERT(cell_is_str(grid, 2, 5, "2"));
+    TEST_ASSERT(cell_is_str(grid, 3, 5, "1"));
+    TEST_ASSERT(cell_is_str(grid, 4, 5, "2"));
 
     anchor = (ScrollAnchor){ .top_line_byte = 4U };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 4, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is_str(&grid, 1, 7, "t"));
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 4, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 1, 7, "t"));
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 7);
 
     fx.cfg.show_line_numbers = false;
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     anchor = (ScrollAnchor){ 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 3, &rc) == STATUS_OK);
-    TEST_ASSERT(cell_is_str(&grid, 1, 3, "o"));
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 1, 3, "o"));
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 6);
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
@@ -1837,8 +1838,8 @@ static bool cell_bg_is(const CellGrid* grid, uint16_t row, uint16_t col, CellCol
 static void test_render_styled_spans(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "ab\tc\n\nz");
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 4, 12) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 4, 12, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 12, .h = 4 };
     LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { 0 };
@@ -1854,51 +1855,51 @@ static void test_render_styled_spans(void) {
         { .start = 7, .end = 7, .bg = blue },
     };
     TEST_ASSERT(
-        layout_render_buffer_view_styled(&env, &grid, rect, &anchor, 0, spans, 5, &rc) == STATUS_OK
+        layout_render_buffer_view_styled(&env, grid, rect, &anchor, 0, spans, 5, &rc) == STATUS_OK
     );
-    TEST_ASSERT(cell_bg_is(&grid, 0, 0, color_default()));
-    TEST_ASSERT(cell_bg_is(&grid, 0, 1, red));
-    TEST_ASSERT((cell_grid_at(&grid, 0, 1)->attrs & CELL_ATTR_BOLD) != 0);
-    TEST_ASSERT(cell_bg_is(&grid, 0, 2, red));
-    TEST_ASSERT(cell_bg_is(&grid, 0, 3, red));
-    TEST_ASSERT(cell_is_str(&grid, 0, 4, "c"));
-    TEST_ASSERT(cell_bg_is(&grid, 0, 4, color_default()));
-    TEST_ASSERT(cell_bg_is(&grid, 0, 5, blue));
-    TEST_ASSERT(color_eq(cell_grid_at(&grid, 0, 5)->fg, white));
-    TEST_ASSERT(cell_bg_is(&grid, 1, 0, red));
-    TEST_ASSERT(cell_is_str(&grid, 2, 0, "z"));
-    TEST_ASSERT(cell_bg_is(&grid, 2, 0, color_default()));
-    TEST_ASSERT(cell_bg_is(&grid, 2, 1, blue));
-    TEST_ASSERT(cell_bg_is(&grid, 3, 0, color_default()));
+    TEST_ASSERT(cell_bg_is(grid, 0, 0, color_default()));
+    TEST_ASSERT(cell_bg_is(grid, 0, 1, red));
+    TEST_ASSERT((cell_grid_at(grid, 0, 1)->attrs & CELL_ATTR_BOLD) != 0);
+    TEST_ASSERT(cell_bg_is(grid, 0, 2, red));
+    TEST_ASSERT(cell_bg_is(grid, 0, 3, red));
+    TEST_ASSERT(cell_is_str(grid, 0, 4, "c"));
+    TEST_ASSERT(cell_bg_is(grid, 0, 4, color_default()));
+    TEST_ASSERT(cell_bg_is(grid, 0, 5, blue));
+    TEST_ASSERT(color_eq(cell_grid_at(grid, 0, 5)->fg, white));
+    TEST_ASSERT(cell_bg_is(grid, 1, 0, red));
+    TEST_ASSERT(cell_is_str(grid, 2, 0, "z"));
+    TEST_ASSERT(cell_bg_is(grid, 2, 0, color_default()));
+    TEST_ASSERT(cell_bg_is(grid, 2, 1, blue));
+    TEST_ASSERT(cell_bg_is(grid, 3, 0, color_default()));
 
     fx.cfg.wrap = false;
     env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(
-        layout_render_buffer_view_styled(&env, &grid, rect, &anchor, 0, spans, 5, &rc) == STATUS_OK
+        layout_render_buffer_view_styled(&env, grid, rect, &anchor, 0, spans, 5, &rc) == STATUS_OK
     );
-    TEST_ASSERT(cell_bg_is(&grid, 0, 5, blue));
-    TEST_ASSERT(cell_bg_is(&grid, 1, 0, red));
-    TEST_ASSERT(cell_bg_is(&grid, 2, 1, blue));
-    cell_grid_destroy(&grid);
+    TEST_ASSERT(cell_bg_is(grid, 0, 5, blue));
+    TEST_ASSERT(cell_bg_is(grid, 1, 0, red));
+    TEST_ASSERT(cell_bg_is(grid, 2, 1, blue));
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
 static void test_render_wrapped_cursor_and_end(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "abcdefghij\nz");
-    CellGrid grid = { 0 };
-    TEST_ASSERT(cell_grid_init(&grid, 4, 4) == STATUS_OK);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 4, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 4 };
     LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 9, &rc) == STATUS_OK);
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 9, &rc) == STATUS_OK);
     TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 1);
-    TEST_ASSERT(cell_is_str(&grid, 2, 1, "j"));
-    TEST_ASSERT(cell_is_str(&grid, 3, 0, "z"));
-    TEST_ASSERT(layout_render_buffer_view(&env, &grid, rect, &anchor, 12, &rc) == STATUS_OK);
+    TEST_ASSERT(cell_is_str(grid, 2, 1, "j"));
+    TEST_ASSERT(cell_is_str(grid, 3, 0, "z"));
+    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 12, &rc) == STATUS_OK);
     TEST_ASSERT(rc.visible && rc.row == 3 && rc.col == 1);
-    cell_grid_destroy(&grid);
+    cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 

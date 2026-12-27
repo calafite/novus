@@ -32,11 +32,11 @@ constexpr uint16_t COLS = 64;
 constexpr uint16_t WIDE_COLS = 40;
 
 static bool bg_is(const Fx* fx, uint16_t row, uint16_t col, CellColor bg) {
-    return color_eq(cell_grid_at(&fx->grid, row, col)->bg, bg);
+    return color_eq(cell_grid_at(fx->grid, row, col)->bg, bg);
 }
 
 static bool fg_is(const Fx* fx, uint16_t row, uint16_t col, CellColor fg) {
-    return color_eq(cell_grid_at(&fx->grid, row, col)->fg, fg);
+    return color_eq(cell_grid_at(fx->grid, row, col)->fg, fg);
 }
 
 static void test_text_status_and_hardware_cursor(void) {
@@ -47,7 +47,7 @@ static void test_text_status_and_hardware_cursor(void) {
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "hello"));
     TEST_ASSERT(fx_cell_is(&fx, 1, 0, "w"));
     TEST_ASSERT(fx_cell_is(&fx, 1, 1, "\xEF\xBC\xA1"));
-    TEST_ASSERT(cell_grid_at(&fx.grid, 1, 1)->width == 2);
+    TEST_ASSERT(cell_grid_at(fx.grid, 1, 1)->width == 2);
     TEST_ASSERT(fx_cell_is(&fx, 1, 3, "z"));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 1 && fx.cursor.col == 1);
     TEST_ASSERT(render_cursor_shape(&fx.ws) == CURSOR_BLOCK_STEADY);
@@ -57,7 +57,7 @@ static void test_text_status_and_hardware_cursor(void) {
     TEST_ASSERT(fx_status_contains(&fx, "1 sel"));
     TEST_ASSERT(!fx_status_contains(&fx, "nowrap"));
     TEST_ASSERT(!fx_status_contains(&fx, "[+]"));
-    const Cell* status = cell_grid_at(&fx.grid, ROWS - 1U, 0);
+    const Cell* status = cell_grid_at(fx.grid, ROWS - 1U, 0);
     TEST_ASSERT((status->attrs & CELL_ATTR_REVERSE) != 0);
     fx_destroy(&fx);
 }
@@ -128,7 +128,7 @@ static void test_backward_selection_cursor_and_wide_cell(void) {
     fx_render(&fx);
     TEST_ASSERT(bg_is(&fx, 0, 1, theme.selection_bg));
     TEST_ASSERT(bg_is(&fx, 0, 2, theme.cursor_bg));
-    TEST_ASSERT(cell_grid_at(&fx.grid, 0, 2)->width == 2);
+    TEST_ASSERT(cell_grid_at(fx.grid, 0, 2)->width == 2);
     TEST_ASSERT(fx.cursor.col == 2);
     fx_destroy(&fx);
 }
@@ -316,9 +316,9 @@ static void test_resize_and_edit_consistency(void) {
     keys(&fx, "iQQQQQQQQQQQQQQQQQQQQQQQQQ");
     fx_render(&fx);
 
-    cell_grid_destroy(&fx.grid);
+    cell_grid_destroy(fx.grid);
     ws_resize(&fx.ws, 9, 33);
-    TEST_ASSERT(cell_grid_init(&fx.grid, 9, 33) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 9, 33, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     RenderCursor rc = fx.cursor;
     TEST_ASSERT(rc.visible && rc.row < 8 && rc.col < 33);
@@ -342,16 +342,16 @@ static void test_resize_and_edit_consistency(void) {
     TEST_ASSERT(ref.cursor.row == rc.row && ref.cursor.col == rc.col);
     for (uint16_t r = 0; r < 8U; r += 1U) {
         for (uint16_t c = 0; c < 33U; c += 1U) {
-            ByteSlice a = cell_grid_cell_bytes(&fx.grid, cell_grid_at(&fx.grid, r, c));
-            ByteSlice b = cell_grid_cell_bytes(&ref.grid, cell_grid_at(&ref.grid, r, c));
+            ByteSlice a = cell_grid_cell_bytes(fx.grid, cell_grid_at(fx.grid, r, c));
+            ByteSlice b = cell_grid_cell_bytes(ref.grid, cell_grid_at(ref.grid, r, c));
             TEST_ASSERT(slice_eq(a, b));
         }
     }
     fx_destroy(&ref);
 
-    cell_grid_destroy(&fx.grid);
+    cell_grid_destroy(fx.grid);
     ws_resize(&fx.ws, 1, 10);
-    TEST_ASSERT(cell_grid_init(&fx.grid, 1, 10) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 10, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(!fx.cursor.visible);
     fx_destroy(&fx);
@@ -435,7 +435,7 @@ static void test_save_conflict_and_force(void) {
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     ByteSlice path_s = slice_from_parts(path.data, path.len - 1U);
     TEST_ASSERT(ws_open(&fx.ws, fx.frame, path_s, ROWS, 200) == STATUS_OK);
-    TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, 200) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, 200, &fx.grid) == STATUS_OK);
     fx_expect_text_at(__LINE__, &fx, "base\n");
 
     keys(&fx, "iA");
@@ -483,7 +483,7 @@ static void test_status_truncates_long_path_keeping_message(void) {
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     TEST_ASSERT(ws_open(&fx.ws, fx.frame, slice_from_cstr(path), ROWS, COLS) == STATUS_OK);
     fx_pin_classic_look(&fx.ws);
-    TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, COLS) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, COLS, &fx.grid) == STATUS_OK);
     keys(&fx, "ix");
     keys(&fx, "<C-q>");
     fx_render(&fx);

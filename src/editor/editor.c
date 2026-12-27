@@ -5,7 +5,6 @@
  */
 #include "editor/editor.h"
 
-#include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -33,7 +32,6 @@
 #include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/feature.h"
-#include "lsp/ui.h"
 #include "selection/motion.h"
 #include "term/input.h"
 #include "term/layout.h"
@@ -1443,7 +1441,7 @@ static void action_cancel(EditCtx* ed) {
     case MODE_INSERT:
         ws->last_edit_ns = now_ns;
         comp_close_popups(ws);
-        return ins_text(ed, event->data);
+        return ins_text(ed, event->as.data.bytes);
     }
     return STATUS_OK;
 }

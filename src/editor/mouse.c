@@ -365,8 +365,8 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(mouse != nullptr);
     assert(event != nullptr);
 
-    const uint16_t col = u16_from_u32(event->param_a);
-    const uint16_t row = u16_from_u32(event->param_b);
+    const uint16_t col = u16_from_u32(event->as.mouse.column);
+    const uint16_t row = u16_from_u32(event->as.mouse.row);
     const bool same_cell = mouse->last_col == col && mouse->last_row == row;
     const bool within_window =
         now_ns >= mouse->last_press_ns && now_ns - mouse->last_press_ns <= MOUSE_DOUBLE_CLICK_NS;
@@ -706,13 +706,15 @@ void mouse_state_destroy(MouseState* mouse) {
     }
 
     uint64_t byte = 0;
-    status = hit_byte(&context, u16_from_u32(event->param_a), u16_from_u32(event->param_b), &byte);
+    status = hit_byte(
+        &context, u16_from_u32(event->as.mouse.column), u16_from_u32(event->as.mouse.row), &byte
+    );
     if (status != STATUS_OK) {
         return status;
     }
 
     const bool double_click = consume_double_click(&workspace->mouse, event, now_ns);
-    const bool add_cursor = (event->mods & KEY_MOD_ALT) != 0;
+    const bool add_cursor = (event->as.mouse.mods & KEY_MOD_ALT) != 0;
     workspace->mouse.drag = DRAG_TEXT;
     workspace->mouse.drag_view = view_id.raw;
     workspace->mouse.anchor = byte;
@@ -778,14 +780,14 @@ void mouse_state_destroy(MouseState* mouse) {
 
     EditCtx context = editor_focus(workspace);
     const ViewRect rect = editor_view_rect(&context);
-    const uint16_t row = u16_from_u32(event->param_b);
+    const uint16_t row = u16_from_u32(event->as.mouse.row);
     ExecStatus status = scroll_drag_edge(workspace, view_id, rect, row, frame);
     if (status != STATUS_OK) {
         return status;
     }
 
     uint64_t byte = 0;
-    status = hit_byte(&context, u16_from_u32(event->param_a), row, &byte);
+    status = hit_byte(&context, u16_from_u32(event->as.mouse.column), row, &byte);
     if (status != STATUS_OK) {
         return status;
     }
@@ -1050,8 +1052,8 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(out_handled != nullptr);
 
     *out_handled = true;
-    const uint16_t col = u16_from_u32(event->param_a);
-    const uint16_t row = u16_from_u32(event->param_b);
+    const uint16_t col = u16_from_u32(event->as.mouse.column);
+    const uint16_t row = u16_from_u32(event->as.mouse.row);
     const HitRegion* hit = hit_map_find(&workspace->mouse.hits, col, row);
 
     switch (workspace->mode) {
@@ -1151,8 +1153,8 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
         return status;
     }
 
-    const uint16_t col = u16_from_u32(event->param_a);
-    const uint16_t row = u16_from_u32(event->param_b);
+    const uint16_t col = u16_from_u32(event->as.mouse.column);
+    const uint16_t row = u16_from_u32(event->as.mouse.row);
     const HitRegion* hit = hit_map_find(&workspace->mouse.hits, col, row);
     status = press_chrome_hit(workspace, hit, &handled);
     if (handled || status != STATUS_OK) {
@@ -1205,9 +1207,9 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(event != nullptr);
     assert(frame != nullptr);
 
-    const uint16_t col = u16_from_u32(event->param_a);
-    const uint16_t row = u16_from_u32(event->param_b);
-    const bool down = event->mouse_action == MOUSE_WHEEL_DOWN;
+    const uint16_t col = u16_from_u32(event->as.mouse.column);
+    const uint16_t row = u16_from_u32(event->as.mouse.row);
+    const bool down = event->as.mouse.action == MOUSE_WHEEL_DOWN;
 
     switch (workspace->mode) {
     case MODE_PICKER: {
@@ -1252,7 +1254,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(event != nullptr);
     assert(frame != nullptr);
 
-    if (event->mouse_button != MOUSE_BUTTON_LEFT) {
+    if (event->as.mouse.button != MOUSE_BUTTON_LEFT) {
         return STATUS_OK;
     }
     switch (workspace->mouse.drag) {
@@ -1261,7 +1263,9 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     case DRAG_TEXT:
         return text_drag(workspace, event, frame);
     case DRAG_BORDER:
-        border_drag(workspace, u16_from_u32(event->param_a), u16_from_u32(event->param_b));
+        border_drag(
+            workspace, u16_from_u32(event->as.mouse.column), u16_from_u32(event->as.mouse.row)
+        );
         return STATUS_OK;
     }
     return STATUS_OK;
@@ -1289,15 +1293,15 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(event->kind == INPUT_EVENT_MOUSE);
 
     const bool out_of_bounds =
-        event->param_a >= workspace->cols || event->param_b >= workspace->rows;
+        event->as.mouse.column >= workspace->cols || event->as.mouse.row >= workspace->rows;
     if (!workspace->options.ui.mouse || out_of_bounds) {
         return STATUS_OK;
     }
 
-    switch (event->mouse_action) {
+    switch (event->as.mouse.action) {
     case MOUSE_PRESS:
         workspace->mouse.drag = DRAG_NONE;
-        if (event->mouse_button != MOUSE_BUTTON_LEFT) {
+        if (event->as.mouse.button != MOUSE_BUTTON_LEFT) {
             return STATUS_OK;
         }
         return press(workspace, event, now_ns, frame);

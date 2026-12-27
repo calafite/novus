@@ -552,9 +552,9 @@ static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
     Theme theme = fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 1)->fg, theme.syn_number));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 5)->fg, theme.fg));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 12)->fg, theme.syn_keyword));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme.syn_number));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 5)->fg, theme.fg));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 12)->fg, theme.syn_keyword));
     fx_destroy(&fx);
     (void)remove(path);
 }
@@ -570,10 +570,10 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
     Theme theme = fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 1)->fg, theme.syn_property));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 6)->fg, theme.syn_number));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 16)->fg, theme.syn_constant));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 0)->fg, theme.fg));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme.syn_property));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme.syn_number));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 16)->fg, theme.syn_constant));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 0)->fg, theme.fg));
 
     keys(&fx, "ggi\"x\", <Esc>");
     fx.ws.syntax_render_ns = 0;
@@ -587,10 +587,10 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     keys(&fx, "u");
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 6)->fg, theme.syn_number));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme.syn_number));
     keys(&fx, "U");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 11)->fg, theme.syn_number));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 11)->fg, theme.syn_number));
     fx_destroy(&fx);
 }
 

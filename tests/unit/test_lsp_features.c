@@ -1135,8 +1135,8 @@ static void test_inlay_hint_tooltip_syntax_color(void) {
     WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("const int answer = 42;")));
     RenderCursor cursor = { .row = 0, .col = 0, .visible = true };
-    TEST_ASSERT(popup_render(&t.fx.ws, &t.fx.grid, cursor, nullptr) == STATUS_OK);
-    const Cell* keyword = cell_grid_at(&t.fx.grid, 1, 1);
+    TEST_ASSERT(popup_render(&t.fx.ws, t.fx.grid, cursor, nullptr) == STATUS_OK);
+    const Cell* keyword = cell_grid_at(t.fx.grid, 1, 1);
     TEST_ASSERT(keyword != nullptr);
     TEST_ASSERT(color_eq(keyword->fg, theme_token_color(&t.fx.ws.theme, TOKEN_KEYWORD)));
     t_destroy(&t);
@@ -1388,7 +1388,7 @@ static void test_breadcrumb_chain_truncates_from_the_left(void) {
 }
 
 static bool cell_fg_is(const Fx* fx, uint16_t row, uint16_t col, CellColor want) {
-    return color_eq(cell_grid_at(&fx->grid, row, col)->fg, want);
+    return color_eq(cell_grid_at(fx->grid, row, col)->fg, want);
 }
 
 static void test_semantic_tokens_highlighting(void) {

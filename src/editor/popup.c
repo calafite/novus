@@ -170,8 +170,13 @@ static uint32_t put_text(
             break;
         }
         *st = cell_grid_put(
-            pen->grid, row, u16_from_u32((uint32_t)col + used), cluster, u8_from_u32(w), fg,
-            pen->bg, attrs
+            pen->grid, (CellPutSpec){
+                           .row = row,
+                           .column = u16_from_u32((uint32_t)col + used),
+                           .cluster = cluster,
+                           .width = u8_from_u32(w),
+                           .style = { .foreground = fg, .background = pen->bg, .attrs = attrs },
+                       }
         );
         used += w;
     }
@@ -182,8 +187,13 @@ static ExecStatus fill_row(const Pen* pen, uint16_t row, uint16_t col, uint32_t 
     ExecStatus st = STATUS_OK;
     for (uint32_t c = 0; st == STATUS_OK && c < width; c += 1U) {
         st = cell_grid_put(
-            pen->grid, row, u16_from_u32((uint32_t)col + c), slice_from_cstr(" "), 1, pen->fg,
-            pen->bg, 0
+            pen->grid, (CellPutSpec){
+                           .row = row,
+                           .column = u16_from_u32((uint32_t)col + c),
+                           .cluster = slice_from_cstr(" "),
+                           .width = 1,
+                           .style = { .foreground = pen->fg, .background = pen->bg, .attrs = 0U },
+                       }
         );
     }
     return st;
@@ -213,7 +223,7 @@ typedef struct {
 
 /* the first row for a box of height rows: below the cursor line when it fits, else above. */
 static bool place_rows(const CellGrid* grid, uint16_t cursor_row, uint32_t rows, uint16_t* out) {
-    if ((uint32_t)cursor_row + 1U + rows <= grid->rows) {
+    if ((uint32_t)cursor_row + 1U + rows <= cell_grid_rows(grid)) {
         *out = u16_from_u32((uint32_t)cursor_row + 1U);
         return true;
     }
@@ -225,10 +235,11 @@ static bool place_rows(const CellGrid* grid, uint16_t cursor_row, uint32_t rows,
 }
 
 static uint16_t place_col(const CellGrid* grid, uint16_t want, uint32_t width) {
-    if ((uint32_t)want + width <= grid->cols) {
+    uint16_t cols = cell_grid_cols(grid);
+    if ((uint32_t)want + width <= cols) {
         return want;
     }
-    return grid->cols > width ? u16_from_u32((uint32_t)grid->cols - width) : 0U;
+    return cols > width ? u16_from_u32((uint32_t)cols - width) : 0U;
 }
 
 /* cell colour and attributes for the markup style bits of one hover run. */
@@ -314,7 +325,7 @@ static ExecStatus render_hover(const Workspace* ws, const Pen* pen, RenderCursor
         line_no += 1U;
         pos = end + 1U;
     }
-    width = min_u32(width + 2U, min_u32(HOVER_COLS_MAX, pen->grid->cols));
+    width = min_u32(width + 2U, min_u32(HOVER_COLS_MAX, cell_grid_cols(pen->grid)));
     uint16_t top = 0;
     if (!place_rows(pen->grid, cursor.row, rows, &top)) {
         return STATUS_OK;
@@ -364,7 +375,15 @@ typedef struct {
 static ExecStatus put_icon(const Pen* pen, uint16_t row, uint16_t col, IconId icon, bool nerd) {
     ByteSlice text = icon_text(icon, nerd);
     if (nerd) {
-        return cell_grid_put(pen->grid, row, col, text, 1, pen->fg, pen->bg, 0);
+        return cell_grid_put(
+            pen->grid, (CellPutSpec){
+                           .row = row,
+                           .column = col,
+                           .cluster = text,
+                           .width = 1,
+                           .style = { .foreground = pen->fg, .background = pen->bg, .attrs = 0U },
+                       }
+        );
     }
     ExecStatus st = STATUS_OK;
     (void)put_text(pen, row, col, 2, text, pen->fg, 0, &st);
@@ -392,7 +411,13 @@ static ExecStatus draw_scrollbar(
         cell.fg = on_thumb ? ws->theme.picker_match_fg : ws->theme.picker_border_fg;
         ByteSlice glyph = icon_text(on_thumb ? ICON_SCROLL_THUMB : ICON_SCROLL_TRACK, box->nerd);
         st = cell_grid_put(
-            pen->grid, u16_from_u32((uint32_t)box->top + r), col, glyph, 1, cell.fg, cell.bg, 0
+            pen->grid, (CellPutSpec){
+                           .row = u16_from_u32((uint32_t)box->top + r),
+                           .column = col,
+                           .cluster = glyph,
+                           .width = 1,
+                           .style = { .foreground = cell.fg, .background = cell.bg, .attrs = 0U },
+                       }
         );
     }
     return st;
@@ -472,7 +497,7 @@ static ExecStatus render_completion(
     if (count == 0 || !place_rows(pen->grid, cursor.row, count, &top)) {
         return STATUS_OK;
     }
-    uint32_t width = min_u32(COMP_COLS_MAX, pen->grid->cols);
+    uint32_t width = min_u32(COMP_COLS_MAX, cell_grid_cols(pen->grid));
     if (width < 8U) {
         return STATUS_OK;
     }
@@ -505,10 +530,10 @@ static ExecStatus render_completion(
 static ExecStatus render_signature(const Workspace* ws, const Pen* pen, RenderCursor cursor) {
     const LspSignature* sig = &ws->lspui.sig;
     ByteSlice text = slice_from_parts(sig->text.data, sig->text.len);
-    uint32_t width = min_u32(text_cols(pen, text) + 2U, pen->grid->cols);
+    uint32_t width = min_u32(text_cols(pen, text) + 2U, cell_grid_cols(pen->grid));
     uint16_t row = cursor.row > 0 ? u16_from_u32((uint32_t)cursor.row - 1U)
                                   : u16_from_u32((uint32_t)cursor.row + 1U);
-    if (row >= pen->grid->rows) {
+    if (row >= cell_grid_rows(pen->grid)) {
         return STATUS_OK;
     }
     uint16_t left = place_col(pen->grid, cursor.col, width);
@@ -562,11 +587,13 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
 }
 
 [[nodiscard]] ExecStatus popup_render_prompt(const Workspace* ws, CellGrid* grid, HitMap* hits) {
-    if (!ex_prompt_popup_visible(ws) || grid->rows < 2U) {
+    uint16_t grid_rows = cell_grid_rows(grid);
+    uint16_t grid_cols = cell_grid_cols(grid);
+    if (!ex_prompt_popup_visible(ws) || grid_rows < 2U) {
         return STATUS_OK;
     }
     uint32_t total = ws->prompt.cand_count;
-    uint32_t prompt_row = (uint32_t)grid->rows - 1U;
+    uint32_t prompt_row = (uint32_t)grid_rows - 1U;
     uint32_t count = min_u32(min_u32(total, COMP_ROWS), prompt_row);
     uint32_t selected = ws->prompt.completing ? ws->prompt.match_idx : UINT32_MAX;
     uint32_t scroll = selected != UINT32_MAX && selected >= count ? selected + 1U - count : 0U;
@@ -591,7 +618,7 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
     }
     bool bar = total > count;
     uint32_t width = widest + 4U + (bar ? 1U : 0U);
-    width = min_u32(max_u32(width, PROMPT_POPUP_COLS_MIN), min_u32(COMP_COLS_MAX, grid->cols));
+    width = min_u32(max_u32(width, PROMPT_POPUP_COLS_MIN), min_u32(COMP_COLS_MAX, grid_cols));
     if (width < 8U) {
         return STATUS_OK;
     }
@@ -665,13 +692,27 @@ static uint32_t put_text_ellipsis(
     }
     ByteSlice dots = slice_from_cstr("\xE2\x80\xA6");
     if (max_cols == 1U) {
-        *st = cell_grid_put(pen->grid, row, col, dots, 1, fg, pen->bg, attrs);
+        *st = cell_grid_put(
+            pen->grid, (CellPutSpec){
+                           .row = row,
+                           .column = col,
+                           .cluster = dots,
+                           .width = 1,
+                           .style = { .foreground = fg, .background = pen->bg, .attrs = attrs },
+                       }
+        );
         return 1U;
     }
     uint32_t used = put_text(pen, row, col, max_cols - 1U, text, fg, attrs, st);
     if (*st == STATUS_OK) {
         *st = cell_grid_put(
-            pen->grid, row, u16_from_u32((uint32_t)col + used), dots, 1, fg, pen->bg, attrs
+            pen->grid, (CellPutSpec){
+                           .row = row,
+                           .column = u16_from_u32((uint32_t)col + used),
+                           .cluster = dots,
+                           .width = 1,
+                           .style = { .foreground = fg, .background = pen->bg, .attrs = attrs },
+                       }
         );
         used += 1U;
     }
@@ -953,14 +994,36 @@ static ExecStatus draw_box_hline(
     CellColor bg
 ) {
     ByteSlice hbar = slice_from_cstr("\xE2\x94\x80");
-    ExecStatus st = cell_grid_put(grid, row, box_x, slice_from_cstr(left), 1, fg, bg, 0);
+    CellStyle style = { .foreground = fg, .background = bg, .attrs = 0U };
+    ExecStatus st = cell_grid_put(
+        grid, (CellPutSpec){
+                  .row = row,
+                  .column = box_x,
+                  .cluster = slice_from_cstr(left),
+                  .width = 1,
+                  .style = style,
+              }
+    );
     for (uint32_t c = 1U; st == STATUS_OK && c + 1U < box_w; c += 1U) {
-        st = cell_grid_put(grid, row, u16_from_u32((uint32_t)box_x + c), hbar, 1, fg, bg, 0);
+        st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u32((uint32_t)box_x + c),
+                      .cluster = hbar,
+                      .width = 1,
+                      .style = style,
+                  }
+        );
     }
     if (st == STATUS_OK) {
         st = cell_grid_put(
-            grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), slice_from_cstr(right), 1, fg,
-            bg, 0
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u32((uint32_t)box_x + box_w - 1U),
+                      .cluster = slice_from_cstr(right),
+                      .width = 1,
+                      .style = style,
+                  }
         );
     }
     return st;
@@ -988,14 +1051,14 @@ static ExecStatus render_which_key_box(
     uint32_t count,
     ByteSlice empty_hint
 ) {
+    uint16_t grid_rows = cell_grid_rows(pen->grid);
+    uint16_t grid_cols = cell_grid_cols(pen->grid);
     uint32_t reserved = ws->reserved_rows;
-    uint32_t bottom_limit =
-        pen->grid->rows > reserved + 1U ? (uint32_t)pen->grid->rows - reserved - 1U : 0U;
+    uint32_t bottom_limit = grid_rows > reserved + 1U ? (uint32_t)grid_rows - reserved - 1U : 0U;
     uint32_t top_limit = ws->top_rows < bottom_limit ? (uint32_t)ws->top_rows : 0U;
     uint32_t avail_h = bottom_limit > top_limit ? bottom_limit - top_limit : 0U;
-    uint32_t margin_x = pen->grid->cols >= 44U ? 1U : 0U;
-    uint32_t avail_w =
-        pen->grid->cols > margin_x * 2U ? (uint32_t)pen->grid->cols - margin_x * 2U : 0U;
+    uint32_t margin_x = grid_cols >= 44U ? 1U : 0U;
+    uint32_t avail_w = grid_cols > margin_x * 2U ? (uint32_t)grid_cols - margin_x * 2U : 0U;
     if (avail_h < 3U || avail_w < 10U) {
         return STATUS_OK;
     }
@@ -1033,7 +1096,7 @@ static ExecStatus render_which_key_box(
 
     uint32_t box_h = rows_n + 2U;
     uint16_t box_y = u16_from_u32(bottom_limit - box_h);
-    uint16_t right_edge = u16_from_u32((uint32_t)pen->grid->cols - margin_x);
+    uint16_t right_edge = u16_from_u32((uint32_t)grid_cols - margin_x);
     uint16_t box_x = right_edge >= box_w ? u16_from_u32((uint32_t)right_edge - box_w) : 0U;
 
     CellColor border_fg = ws->theme.picker_border_fg;
@@ -1046,8 +1109,15 @@ static ExecStatus render_which_key_box(
         pen->grid, box_y, box_x, box_w, "\xE2\x94\x8C", "\xE2\x94\x90", border_fg, pen->bg
     );
     if (st == STATUS_OK && box_w >= 6U && title.len > 0) {
+        CellStyle key_style = { .foreground = key_fg, .background = pen->bg, .attrs = 0U };
         st = cell_grid_put(
-            pen->grid, box_y, u16_from_u32((uint32_t)box_x + 2U), space, 1, key_fg, pen->bg, 0
+            pen->grid, (CellPutSpec){
+                           .row = box_y,
+                           .column = u16_from_u32((uint32_t)box_x + 2U),
+                           .cluster = space,
+                           .width = 1,
+                           .style = key_style,
+                       }
         );
         uint32_t used = put_text(
             pen, box_y, u16_from_u32((uint32_t)box_x + 3U), box_w - 6U, title, key_fg,
@@ -1055,15 +1125,29 @@ static ExecStatus render_which_key_box(
         );
         if (st == STATUS_OK && 3U + used + 1U < box_w) {
             st = cell_grid_put(
-                pen->grid, box_y, u16_from_u32((uint32_t)box_x + 3U + used), space, 1, key_fg,
-                pen->bg, 0
+                pen->grid, (CellPutSpec){
+                               .row = box_y,
+                               .column = u16_from_u32((uint32_t)box_x + 3U + used),
+                               .cluster = space,
+                               .width = 1,
+                               .style = key_style,
+                           }
             );
         }
     }
 
+    CellStyle vbar_style = { .foreground = vbar_fg, .background = pen->bg, .attrs = 0U };
     for (uint32_t r = 0; st == STATUS_OK && r < rows_n; r += 1U) {
         uint16_t row = u16_from_u32((uint32_t)box_y + 1U + r);
-        st = cell_grid_put(pen->grid, row, box_x, vbar, 1, vbar_fg, pen->bg, 0);
+        st = cell_grid_put(
+            pen->grid, (CellPutSpec){
+                           .row = row,
+                           .column = box_x,
+                           .cluster = vbar,
+                           .width = 1,
+                           .style = vbar_style,
+                       }
+        );
         if (st == STATUS_OK) {
             st = fill_row(pen, row, u16_from_u32((uint32_t)box_x + 1U), box_w - 2U);
         }
@@ -1092,8 +1176,13 @@ static ExecStatus render_which_key_box(
         }
         if (st == STATUS_OK) {
             st = cell_grid_put(
-                pen->grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), vbar, 1, vbar_fg,
-                pen->bg, 0
+                pen->grid, (CellPutSpec){
+                               .row = row,
+                               .column = u16_from_u32((uint32_t)box_x + box_w - 1U),
+                               .cluster = vbar,
+                               .width = 1,
+                               .style = vbar_style,
+                           }
             );
         }
     }

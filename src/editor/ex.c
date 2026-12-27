@@ -3010,7 +3010,7 @@ static ExecStatus prompt_handle_input(
     *out_hist_nav = false;
     if (ev->kind == INPUT_EVENT_PASTE_CHUNK) {
         reset_completion(ws);
-        return prompt_paste_chunk(ws, frame, ev->data);
+        return prompt_paste_chunk(ws, frame, ev->as.data.bytes);
     }
     if (ev->kind != INPUT_EVENT_KEY) {
         return STATUS_OK;

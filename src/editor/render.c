@@ -1156,8 +1156,13 @@ static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice t
             break;
         }
         ExecStatus st = cell_grid_put(
-            grid, row, u16_from_u64((uint64_t)rect.x + col), cluster, u8_from_u32(width), fg, bg,
-            attrs
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u64((uint64_t)rect.x + col),
+                      .cluster = cluster,
+                      .width = u8_from_u32(width),
+                      .style = { .foreground = fg, .background = bg, .attrs = attrs },
+                  }
         );
         if (st != STATUS_OK) {
             return st;
@@ -1166,8 +1171,15 @@ static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice t
     }
     ByteSlice space = slice_from_cstr(" ");
     for (uint32_t c = u32_from_u64(col); c < rect.w; c += 1U) {
-        ExecStatus st =
-            cell_grid_put(grid, row, u16_from_u32((uint32_t)rect.x + c), space, 1, fg, bg, attrs);
+        ExecStatus st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u32((uint32_t)rect.x + c),
+                      .cluster = space,
+                      .width = 1,
+                      .style = { .foreground = fg, .background = bg, .attrs = attrs },
+                  }
+        );
         if (st != STATUS_OK) {
             return st;
         }
@@ -1286,8 +1298,18 @@ static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
         }
         for (uint32_t row = 0; row < node->rect.h; row += 1U) {
             ExecStatus st = cell_grid_put(
-                grid, u16_from_u32((uint32_t)node->rect.y + row), node->border_x, bar, 1,
-                theme->border_fg, border_bg, 0
+                grid,
+                (CellPutSpec){
+                    .row = u16_from_u32((uint32_t)node->rect.y + row),
+                    .column = node->border_x,
+                    .cluster = bar,
+                    .width = 1,
+                    .style = {
+                        .foreground = theme->border_fg,
+                        .background = border_bg,
+                        .attrs = 0U,
+                    },
+                }
             );
             if (st != STATUS_OK) {
                 return st;
@@ -1361,8 +1383,12 @@ static ExecStatus render_command_bar(
     CellColor fg = color_is_default(theme->command_fg) ? theme->fg : theme->command_fg;
     CellColor bg = color_is_default(theme->command_bg) ? theme->bg : theme->command_bg;
     ByteSlice space = slice_from_cstr(" ");
+    CellStyle cmd_style = { .foreground = fg, .background = bg, .attrs = 0U };
     for (uint16_t c = 0; c < ws->cols; c += 1U) {
-        ExecStatus st = cell_grid_put(grid, row, c, space, 1, fg, bg, 0);
+        ExecStatus st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row, .column = c, .cluster = space, .width = 1, .style = cmd_style }
+        );
         if (st != STATUS_OK) {
             return st;
         }
@@ -1370,8 +1396,15 @@ static ExecStatus render_command_bar(
     ByteSlice label = prompt_label(ws, ws->prompt.kind);
     uint64_t label_cols = min_u64(label.len, ws->cols);
     for (uint64_t i = 0; i < label_cols; i += 1U) {
-        ExecStatus put =
-            cell_grid_put(grid, row, u16_from_u64(i), slice_sub(label, i, i + 1U), 1, fg, bg, 0);
+        ExecStatus put = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u64(i),
+                      .cluster = slice_sub(label, i, i + 1U),
+                      .width = 1,
+                      .style = cmd_style,
+                  }
+        );
         if (put != STATUS_OK) {
             return put;
         }
@@ -1412,7 +1445,15 @@ static ExecStatus render_command_bar(
             continue;
         }
         if (vcol < scroll_col) {
-            st = cell_grid_put(grid, row, u16_from_u64(label.len), space, 1, fg, bg, 0);
+            st = cell_grid_put(
+                grid, (CellPutSpec){
+                          .row = row,
+                          .column = u16_from_u64(label.len),
+                          .cluster = space,
+                          .width = 1,
+                          .style = cmd_style,
+                      }
+            );
             if (st != STATUS_OK) {
                 return st;
             }
@@ -1424,14 +1465,28 @@ static ExecStatus render_command_bar(
             break;
         }
         if (screen_col + width > ws->cols) {
-            st = cell_grid_put(grid, row, u16_from_u64(screen_col), space, 1, fg, bg, 0);
+            st = cell_grid_put(
+                grid, (CellPutSpec){
+                          .row = row,
+                          .column = u16_from_u64(screen_col),
+                          .cluster = space,
+                          .width = 1,
+                          .style = cmd_style,
+                      }
+            );
             if (st != STATUS_OK) {
                 return st;
             }
             break;
         }
         st = cell_grid_put(
-            grid, row, u16_from_u64(screen_col), cluster, u8_from_u32(width), fg, bg, 0
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u64(screen_col),
+                      .cluster = cluster,
+                      .width = u8_from_u32(width),
+                      .style = cmd_style,
+                  }
         );
         if (st != STATUS_OK) {
             return st;
@@ -1507,7 +1562,15 @@ static ExecStatus draw_picker_query_text(
             continue;
         }
         if (vcol < scroll_col) {
-            ExecStatus st = cell_grid_put(grid, row, start_col, space, 1, fg, bg, 0);
+            ExecStatus st = cell_grid_put(
+                grid, (CellPutSpec){
+                          .row = row,
+                          .column = start_col,
+                          .cluster = space,
+                          .width = 1,
+                          .style = { .foreground = fg, .background = bg, .attrs = 0U },
+                      }
+            );
             if (st != STATUS_OK) {
                 return st;
             }
@@ -1520,14 +1583,29 @@ static ExecStatus draw_picker_query_text(
         }
         uint16_t screen_col = u16_from_u64((uint64_t)start_col + rel);
         if (rel + width > avail) {
-            ExecStatus st = cell_grid_put(grid, row, screen_col, space, 1, fg, bg, 0);
+            ExecStatus st = cell_grid_put(
+                grid, (CellPutSpec){
+                          .row = row,
+                          .column = screen_col,
+                          .cluster = space,
+                          .width = 1,
+                          .style = { .foreground = fg, .background = bg, .attrs = 0U },
+                      }
+            );
             if (st != STATUS_OK) {
                 return st;
             }
             break;
         }
-        ExecStatus st =
-            cell_grid_put(grid, row, screen_col, cluster, u8_from_u32(width), fg, bg, 0);
+        ExecStatus st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = screen_col,
+                      .cluster = cluster,
+                      .width = u8_from_u32(width),
+                      .style = { .foreground = fg, .background = bg, .attrs = 0U },
+                  }
+        );
         if (st != STATUS_OK) {
             return st;
         }
@@ -1557,9 +1635,16 @@ static ExecStatus draw_picker_item_row(
     CellColor row_fg = is_selected ? theme->picker_sel_fg : theme->picker_fg;
     CellColor row_bg = is_selected ? theme->picker_sel_bg : theme->picker_bg;
     ByteSlice space = slice_from_cstr(" ");
+    CellStyle row_style = { .foreground = row_fg, .background = row_bg, .attrs = 0U };
     for (uint16_t c = 0U; c < width; c += 1U) {
         ExecStatus st = cell_grid_put(
-            grid, row, u16_from_u32((uint32_t)start_col + c), space, 1, row_fg, row_bg, 0
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u32((uint32_t)start_col + c),
+                      .cluster = space,
+                      .width = 1,
+                      .style = row_style,
+                  }
         );
         if (st != STATUS_OK) {
             return st;
@@ -1570,7 +1655,15 @@ static ExecStatus draw_picker_item_row(
     uint16_t text_w = width;
     if (width >= 4U) {
         ByteSlice mark = is_selected ? slice_from_cstr(">") : space;
-        ExecStatus st = cell_grid_put(grid, row, start_col, mark, 1, row_fg, row_bg, 0);
+        ExecStatus st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = start_col,
+                      .cluster = mark,
+                      .width = 1,
+                      .style = row_style,
+                  }
+        );
         if (st != STATUS_OK) {
             return st;
         }
@@ -1610,8 +1703,13 @@ static ExecStatus draw_picker_item_row(
         CellColor fg = matched ? theme->picker_match_fg : row_fg;
         uint8_t attrs = matched ? CELL_ATTR_BOLD : 0U;
         ExecStatus st = cell_grid_put(
-            grid, row, u16_from_u32((uint32_t)text_col + col), cluster, u8_from_u32(w), fg, row_bg,
-            attrs
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u32((uint32_t)text_col + col),
+                      .cluster = cluster,
+                      .width = u8_from_u32(w),
+                      .style = { .foreground = fg, .background = row_bg, .attrs = attrs },
+                  }
         );
         if (st != STATUS_OK) {
             return st;
@@ -1633,19 +1731,41 @@ static ExecStatus draw_picker_hline(
     CellColor bg
 ) {
     ByteSlice hbar = slice_from_cstr("\xE2\x94\x80");
-    ExecStatus st = cell_grid_put(grid, row, box_x, slice_from_cstr(left_glyph), 1, fg, bg, 0);
+    CellStyle style = { .foreground = fg, .background = bg, .attrs = 0U };
+    ExecStatus st = cell_grid_put(
+        grid, (CellPutSpec){
+                  .row = row,
+                  .column = box_x,
+                  .cluster = slice_from_cstr(left_glyph),
+                  .width = 1,
+                  .style = style,
+              }
+    );
     if (st != STATUS_OK) {
         return st;
     }
     for (uint16_t c = 1U; c + 1U < box_w; c += 1U) {
-        st = cell_grid_put(grid, row, u16_from_u32((uint32_t)box_x + c), hbar, 1, fg, bg, 0);
+        st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u32((uint32_t)box_x + c),
+                      .cluster = hbar,
+                      .width = 1,
+                      .style = style,
+                  }
+        );
         if (st != STATUS_OK) {
             return st;
         }
     }
     return cell_grid_put(
-        grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), slice_from_cstr(right_glyph), 1, fg,
-        bg, 0
+        grid, (CellPutSpec){
+                  .row = row,
+                  .column = u16_from_u32((uint32_t)box_x + box_w - 1U),
+                  .cluster = slice_from_cstr(right_glyph),
+                  .width = 1,
+                  .style = style,
+              }
     );
 }
 
@@ -1703,7 +1823,15 @@ static ExecStatus draw_picker_top_border(
     uint16_t col = u16_from_u32((uint32_t)box_x + 2U);
     uint16_t limit = u16_from_u32((uint32_t)box_x + box_w - 1U);
     for (uint32_t i = 0U; i < tlen && col < limit; i += 1U) {
-        st = cell_grid_put(grid, row, col, slice_from_parts(&title[i], 1U), 1, fg, bg, 0);
+        st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = col,
+                      .cluster = slice_from_parts(&title[i], 1U),
+                      .width = 1,
+                      .style = { .foreground = fg, .background = bg, .attrs = 0U },
+                  }
+        );
         if (st != STATUS_OK) {
             return st;
         }
@@ -1719,14 +1847,34 @@ static ExecStatus render_picker_compact(Workspace* ws, CellGrid* grid, RenderCur
     ByteSlice query = slice_from_parts(p->query.data, p->query.len);
     ByteSlice space = slice_from_cstr(" ");
 
+    CellStyle picker_style = {
+        .foreground = theme->picker_fg,
+        .background = theme->picker_bg,
+        .attrs = 0U,
+    };
     for (uint16_t c = 0U; c < ws->cols; c += 1U) {
-        ExecStatus st = cell_grid_put(grid, 0, c, space, 1, theme->picker_fg, theme->picker_bg, 0);
+        ExecStatus st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = 0,
+                      .column = c,
+                      .cluster = space,
+                      .width = 1,
+                      .style = picker_style,
+                  }
+        );
         if (st != STATUS_OK) {
             return st;
         }
     }
-    ExecStatus st =
-        cell_grid_put(grid, 0, 0, slice_from_cstr(">"), 1, theme->picker_fg, theme->picker_bg, 0);
+    ExecStatus st = cell_grid_put(
+        grid, (CellPutSpec){
+                  .row = 0,
+                  .column = 0,
+                  .cluster = slice_from_cstr(">"),
+                  .width = 1,
+                  .style = picker_style,
+              }
+    );
     if (st != STATUS_OK) {
         return st;
     }
@@ -1761,7 +1909,15 @@ static ExecStatus render_picker_compact(Workspace* ws, CellGrid* grid, RenderCur
             }
         } else {
             for (uint16_t c = 0U; c < ws->cols; c += 1U) {
-                st = cell_grid_put(grid, r, c, space, 1, theme->picker_fg, theme->picker_bg, 0);
+                st = cell_grid_put(
+                    grid, (CellPutSpec){
+                              .row = r,
+                              .column = c,
+                              .cluster = space,
+                              .width = 1,
+                              .style = picker_style,
+                          }
+                );
                 if (st != STATUS_OK) {
                     return st;
                 }
@@ -1812,23 +1968,46 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
         return st;
     }
 
+    CellStyle border_style = {
+        .foreground = theme->picker_border_fg,
+        .background = theme->picker_bg,
+        .attrs = 0U,
+    };
+    CellStyle picker_style = {
+        .foreground = theme->picker_fg,
+        .background = theme->picker_bg,
+        .attrs = 0U,
+    };
     uint16_t qrow = u16_from_u32((uint32_t)box_y + 1U);
-    st = cell_grid_put(grid, qrow, box_x, vbar, 1, theme->picker_border_fg, theme->picker_bg, 0);
+    st = cell_grid_put(
+        grid, (CellPutSpec){
+                  .row = qrow, .column = box_x, .cluster = vbar, .width = 1, .style = border_style }
+    );
     if (st != STATUS_OK) {
         return st;
     }
     for (uint16_t c = 0U; c < inner_w; c += 1U) {
         st = cell_grid_put(
-            grid, qrow, u16_from_u32((uint32_t)box_x + 1U + c), space, 1, theme->picker_fg,
-            theme->picker_bg, 0
+            grid, (CellPutSpec){
+                      .row = qrow,
+                      .column = u16_from_u32((uint32_t)box_x + 1U + c),
+                      .cluster = space,
+                      .width = 1,
+                      .style = picker_style,
+                  }
         );
         if (st != STATUS_OK) {
             return st;
         }
     }
     st = cell_grid_put(
-        grid, qrow, u16_from_u32((uint32_t)box_x + 1U), slice_from_cstr(">"), 1, theme->picker_fg,
-        theme->picker_bg, 0
+        grid, (CellPutSpec){
+                  .row = qrow,
+                  .column = u16_from_u32((uint32_t)box_x + 1U),
+                  .cluster = slice_from_cstr(">"),
+                  .width = 1,
+                  .style = picker_style,
+              }
     );
     if (st != STATUS_OK) {
         return st;
@@ -1841,8 +2020,13 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
         return st;
     }
     st = cell_grid_put(
-        grid, qrow, u16_from_u32((uint32_t)box_x + box_w - 1U), vbar, 1, theme->picker_border_fg,
-        theme->picker_bg, 0
+        grid, (CellPutSpec){
+                  .row = qrow,
+                  .column = u16_from_u32((uint32_t)box_x + box_w - 1U),
+                  .cluster = vbar,
+                  .width = 1,
+                  .style = border_style,
+              }
     );
     if (st != STATUS_OK) {
         return st;
@@ -1858,7 +2042,15 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
 
     for (uint32_t r = 0U; r < list_rows; r += 1U) {
         uint16_t row = u16_from_u32((uint32_t)box_y + 3U + r);
-        st = cell_grid_put(grid, row, box_x, vbar, 1, theme->picker_border_fg, theme->picker_bg, 0);
+        st = cell_grid_put(
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = box_x,
+                      .cluster = vbar,
+                      .width = 1,
+                      .style = border_style,
+                  }
+        );
         if (st != STATUS_OK) {
             return st;
         }
@@ -1882,8 +2074,13 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
         } else {
             for (uint16_t c = 0U; c < inner_w; c += 1U) {
                 st = cell_grid_put(
-                    grid, row, u16_from_u32((uint32_t)box_x + 1U + c), space, 1, theme->picker_fg,
-                    theme->picker_bg, 0
+                    grid, (CellPutSpec){
+                              .row = row,
+                              .column = u16_from_u32((uint32_t)box_x + 1U + c),
+                              .cluster = space,
+                              .width = 1,
+                              .style = picker_style,
+                          }
                 );
                 if (st != STATUS_OK) {
                     return st;
@@ -1894,8 +2091,13 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
             return st;
         }
         st = cell_grid_put(
-            grid, row, u16_from_u32((uint32_t)box_x + box_w - 1U), vbar, 1, theme->picker_border_fg,
-            theme->picker_bg, 0
+            grid, (CellPutSpec){
+                      .row = row,
+                      .column = u16_from_u32((uint32_t)box_x + box_w - 1U),
+                      .cluster = vbar,
+                      .width = 1,
+                      .style = border_style,
+                  }
         );
         if (st != STATUS_OK) {
             return st;
@@ -1917,7 +2119,7 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     assert(ws != nullptr);
     assert(grid != nullptr);
     assert(out_cursor != nullptr);
-    assert(grid->rows == ws->rows && grid->cols == ws->cols);
+    assert(cell_grid_rows(grid) == ws->rows && cell_grid_cols(grid) == ws->cols);
     *out_cursor = (RenderCursor){ 0 };
     cell_grid_clear(grid);
     hit_map_clear(&ws->mouse.hits);

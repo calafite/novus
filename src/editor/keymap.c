@@ -756,9 +756,9 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
     assert(event != nullptr);
 
     const KeyChord raw = {
-        .code = event->code,
-        .mods = event->mods,
-        .codepoint = event->code == KEY_CODEPOINT ? event->codepoint : 0U,
+        .code = event->as.key.code,
+        .mods = event->as.key.mods,
+        .codepoint = event->as.key.code == KEY_CODEPOINT ? event->as.key.codepoint : 0U,
     };
     return normalize_chord(raw, false);
 }

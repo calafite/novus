@@ -1431,7 +1431,7 @@ static ExecStatus handle_paste_chunk(PickerState* p, Arena* frame, ByteSlice dat
     assert(ev != nullptr);
     PickerState* p = &ws->picker;
     if (ev->kind == INPUT_EVENT_PASTE_CHUNK) {
-        return handle_paste_chunk(p, frame, ev->data);
+        return handle_paste_chunk(p, frame, ev->as.data.bytes);
     }
     if (ev->kind != INPUT_EVENT_KEY) {
         return STATUS_OK;

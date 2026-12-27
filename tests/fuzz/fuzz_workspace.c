@@ -254,9 +254,9 @@ static void check_workspace(const Workspace* ws) {
 }
 
 static void resize_grid(Fx* fx, uint16_t rows, uint16_t cols) {
-    cell_grid_destroy(&fx->grid);
+    cell_grid_destroy(fx->grid);
     ws_resize(&fx->ws, rows, cols);
-    TEST_ASSERT(cell_grid_init(&fx->grid, rows, cols) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), rows, cols, &fx->grid) == STATUS_OK);
 }
 
 static void leave_insert(Fx* fx) {

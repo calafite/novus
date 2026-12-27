@@ -1148,7 +1148,7 @@ static bool row_has_in(const Fx* fx, uint16_t row, uint16_t cols, const char* ne
     uint8_t text[1024];
     uint64_t len = 0;
     for (uint16_t c = 0; c < cols; c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, row, c));
+        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
         for (uint64_t i = 0; i < b.len && len + 1U < sizeof(text); i += 1U) {
             text[len] = b.ptr[i];
             len += 1U;
@@ -1187,12 +1187,12 @@ static const Cell* cell_after(const Fx* fx, uint16_t row, const char* name) {
         bool same = true;
         for (uint64_t i = 0; i < want.len && same; i += 1U) {
             ByteSlice b = cell_grid_cell_bytes(
-                &fx->grid, cell_grid_at(&fx->grid, row, u16_from_u64((uint64_t)c + i))
+                fx->grid, cell_grid_at(fx->grid, row, u16_from_u64((uint64_t)c + i))
             );
             same = b.len == 1U && b.ptr[0] == want.ptr[i];
         }
         if (same) {
-            return cell_grid_at(&fx->grid, row, c);
+            return cell_grid_at(fx->grid, row, c);
         }
     }
     return nullptr;
@@ -1284,7 +1284,7 @@ static void test_render_long_names_and_odd_bytes(void) {
     TEST_ASSERT(find_row(fx, "bad") > 0);
     for (uint16_t r = 0; r < fx->ws.rows; r += 1U) {
         for (uint16_t c = 0; c <= fx->ws.tree_cols; c += 1U) {
-            ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, r, c));
+            ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, r, c));
             for (uint64_t i = 0; i < b.len; i += 1U) {
                 TEST_ASSERT(b.ptr[i] >= 0x20U && b.ptr[i] != 0x7FU);
             }
@@ -1392,9 +1392,8 @@ static void test_narrow_terminal_autohide(void) {
     TEST_ASSERT(fx->ws.tree.visible && !fx->ws.tree.focused);
     TEST_ASSERT(ws_focused_view_const(&fx->ws)->rect.x == 0U);
     TEST_ASSERT(ws_focused_view_const(&fx->ws)->rect.w == 59U);
-    fx->grid.cols = 59;
-    cell_grid_destroy(&fx->grid);
-    TEST_ASSERT(cell_grid_init(&fx->grid, 20, 59) == STATUS_OK);
+    cell_grid_destroy(fx->grid);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 20, 59, &fx->grid) == STATUS_OK);
     fx_render(fx);
     TEST_ASSERT(find_row(fx, "Beta.md") < 0);
     keys(fx, " e");

@@ -80,7 +80,7 @@ static bool row_contains(const Fx* fx, uint16_t row, const char* needle) {
     uint8_t text[256];
     uint64_t len = 0;
     for (uint16_t c = 0; c < fx->ws.cols && len < sizeof(text); c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, row, c));
+        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
         text[len] = b.len == 1U ? b.ptr[0] : '?';
         len += 1U;
     }
@@ -642,9 +642,9 @@ static void test_picker_rendering_and_tiny_terminals(void) {
 
     uint16_t first_row = u16_from_u32(box_y + 3U);
     uint16_t second_row = u16_from_u32(box_y + 4U);
-    const Cell* sel_cell = cell_grid_at(&fx.grid, first_row, u16_from_u32(box_x + 2U));
-    const Cell* unsel_cell = cell_grid_at(&fx.grid, second_row, u16_from_u32(box_x + 2U));
-    const Cell* match_cell = cell_grid_at(&fx.grid, first_row, u16_from_u32(box_x + 3U));
+    const Cell* sel_cell = cell_grid_at(fx.grid, first_row, u16_from_u32(box_x + 2U));
+    const Cell* unsel_cell = cell_grid_at(fx.grid, second_row, u16_from_u32(box_x + 2U));
+    const Cell* match_cell = cell_grid_at(fx.grid, first_row, u16_from_u32(box_x + 3U));
     TEST_ASSERT(color_eq(sel_cell->bg, theme->picker_sel_bg));
     TEST_ASSERT(color_eq(unsel_cell->bg, theme->picker_bg));
     TEST_ASSERT(color_eq(match_cell->fg, theme->picker_match_fg));
@@ -665,9 +665,9 @@ static void test_picker_rendering_and_tiny_terminals(void) {
     for (uint32_t i = 0; i < 4U; i += 1U) {
         uint16_t r = tiny_sizes[i][0];
         uint16_t c = tiny_sizes[i][1];
-        cell_grid_destroy(&fx.grid);
+        cell_grid_destroy(fx.grid);
         ws_resize(&fx.ws, r, c);
-        TEST_ASSERT(cell_grid_init(&fx.grid, r, c) == STATUS_OK);
+        TEST_ASSERT(cell_grid_create(allocator_heap(), r, c, &fx.grid) == STATUS_OK);
         fx_render(&fx);
         if (r > 0U && c > 0U) {
             TEST_ASSERT(fx.cursor.visible);

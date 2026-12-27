@@ -9,6 +9,7 @@
 #include "buffer/undo.h"
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -507,10 +508,9 @@ typedef struct {
     assert(slot != nullptr);
 
     HeapBuf joined = { 0 };
-    HeapBuf sequence = { 0 };
+    ByteBuffer* sequence = nullptr;
     heap_buf_init(&joined);
-    heap_buf_init(&sequence);
-    ExecStatus status = STATUS_OK;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &sequence);
     const uint64_t count = reg_slot_count(slot);
 
     for (uint64_t index = 0; index < count && status == STATUS_OK; index += 1U) {
@@ -521,13 +521,14 @@ typedef struct {
         }
     }
     if (status == STATUS_OK) {
-        status = osc52_build_copy(slice_from_parts(joined.data, joined.len), &sequence);
+        status = osc52_build_copy(slice_from_parts(joined.data, joined.len), sequence);
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(&ed->ws->output, sequence.data, sequence.len);
+        ByteSlice encoded = byte_buffer_slice(sequence);
+        status = heap_buf_append(&ed->ws->output, encoded.ptr, encoded.len);
     }
     heap_buf_destroy(&joined);
-    heap_buf_destroy(&sequence);
+    byte_buffer_destroy(sequence);
     return status;
 }
 

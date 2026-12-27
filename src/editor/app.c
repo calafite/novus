@@ -8,6 +8,7 @@
 #include "config/config.h"
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/clock.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -56,10 +57,10 @@ typedef enum {
 typedef struct {
     Arena* frame;
     Workspace ws;
-    TtySession tty;
-    InputParser parser;
-    ScreenComposer comp;
-    HeapBuf ansi;
+    TtySession* tty;
+    InputParser* parser;
+    ScreenComposer* comp;
+    ByteBuffer* ansi;
     TaskScheduler* sched;
     uint64_t esc_deadline_ns;
 } App;
@@ -78,7 +79,7 @@ typedef struct {
     while (true) {
         InputEvent event = { 0 };
         bool has_event = false;
-        ExecStatus status = input_parser_next(&app->parser, &event, &has_event);
+        ExecStatus status = input_parser_next(app->parser, &event, &has_event);
         if (status != STATUS_OK) {
             return status;
         }
@@ -94,7 +95,7 @@ typedef struct {
         }
     }
 
-    const bool pending_escape = input_parser_has_pending_esc(&app->parser);
+    const bool pending_escape = input_parser_has_pending_esc(app->parser);
     if (!pending_escape) {
         app->esc_deadline_ns = 0;
         return STATUS_OK;
@@ -128,7 +129,7 @@ typedef struct {
     app->esc_deadline_ns = 0;
     InputEvent event = { 0 };
     bool has_event = false;
-    const ExecStatus status = input_parser_flush_esc_timeout(&app->parser, &event, &has_event);
+    const ExecStatus status = input_parser_flush_esc_timeout(app->parser, &event, &has_event);
     if (status != STATUS_OK || !has_event) {
         return status;
     }
@@ -247,7 +248,7 @@ static int32_t poll_timeout_ms(const App* app) {
     if (output.len == 0) {
         return STATUS_OK;
     }
-    const ExecStatus status = tty_write_all(&app->tty, output);
+    const ExecStatus status = tty_write_all(app->tty, output);
     ws_clear_output(&app->ws);
     return status;
 }
@@ -266,21 +267,23 @@ static int32_t poll_timeout_ms(const App* app) {
     if (status != STATUS_OK) {
         return status;
     }
-    composer_begin_frame(&app->comp);
+    composer_begin_frame(app->comp);
     RenderCursor cursor = { 0 };
-    status = render_workspace(&app->ws, &app->comp.back, app->frame, &cursor);
+    status = render_workspace(&app->ws, composer_back(app->comp), app->frame, &cursor);
     if (status != STATUS_OK) {
         return status;
     }
-    status = composer_flush(
-        &app->comp, cursor.row, cursor.col, render_cursor_shape(&app->ws), cursor.visible,
-        &app->ansi
-    );
+    CursorSpec spec = {
+        .row = cursor.row,
+        .column = cursor.col,
+        .shape = render_cursor_shape(&app->ws),
+        .visible = cursor.visible,
+    };
+    status = composer_flush(app->comp, spec, app->ansi);
     if (status != STATUS_OK) {
         return status;
     }
-    const ByteSlice frame_slice = slice_from_parts(app->ansi.data, app->ansi.len);
-    return tty_write_all(&app->tty, frame_slice);
+    return tty_write_all(app->tty, byte_buffer_slice(app->ansi));
 }
 
 /**
@@ -293,8 +296,8 @@ static int32_t poll_timeout_ms(const App* app) {
 [[nodiscard]] static ExecStatus apply_resize(App* app) {
     assert(app != nullptr);
 
-    ws_resize(&app->ws, app->tty.rows, app->tty.cols);
-    return composer_resize(&app->comp, app->tty.rows, app->tty.cols);
+    ws_resize(&app->ws, tty_rows(app->tty), tty_cols(app->tty));
+    return composer_resize(app->comp, tty_rows(app->tty), tty_cols(app->tty));
 }
 
 /**
@@ -309,7 +312,7 @@ static int32_t poll_timeout_ms(const App* app) {
     assert(app != nullptr);
     assert(needs_render != nullptr);
 
-    ExecStatus status = tty_set_mouse(&app->tty, app->ws.options.ui.mouse);
+    ExecStatus status = tty_set_mouse(app->tty, app->ws.options.ui.mouse);
     if (status != STATUS_OK) {
         return status;
     }
@@ -461,7 +464,7 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
     if (has_input) {
         app->esc_deadline_ns = 0;
         *needs_render = true;
-        ExecStatus status = tty_read_input(&app->tty, &app->parser);
+        ExecStatus status = tty_read_input(app->tty, app->parser);
         if (status != STATUS_OK) {
             return status;
         }
@@ -563,7 +566,7 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
         const int32_t timeout_ms = poll_timeout_ms(app);
 
         uint32_t flags = 0;
-        status = tty_poll(&app->tty, entries, poll_count, timeout_ms, &flags);
+        status = tty_poll(app->tty, entries, poll_count, timeout_ms, &flags);
         if (status != STATUS_OK) {
             break;
         }
@@ -616,16 +619,16 @@ static bool config_fatal(ExecStatus status, bool explicit_config) {
     assert(app != nullptr);
 
     tty_set_sigbus_path(first_path);
-    const ExecStatus status = tty_negotiate(&app->tty, &app->parser);
+    const ExecStatus status = tty_negotiate(app->tty, app->parser);
     if (status != STATUS_OK) {
         return status;
     }
 
     const bool width_overridden = app->ws.options.width_mode_overridden;
     if (!width_overridden) {
-        ws_set_width_mode(&app->ws, app->tty.width_mode);
+        ws_set_width_mode(&app->ws, tty_width_mode(app->tty));
     }
-    ws_resize(&app->ws, app->tty.rows, app->tty.cols);
+    ws_resize(&app->ws, tty_rows(app->tty), tty_cols(app->tty));
     return STATUS_OK;
 }
 
@@ -661,12 +664,26 @@ static bool config_fatal(ExecStatus status, bool explicit_config) {
     if (status != STATUS_OK) {
         return status;
     }
-    input_parser_init(&app->parser);
-    heap_buf_init(&app->ansi);
+    status = input_parser_create(allocator_heap(), &app->parser);
+    if (status != STATUS_OK) {
+        arena_destroy(app->frame);
+        app->frame = nullptr;
+        return status;
+    }
+    status = byte_buffer_create(allocator_heap(), 0, &app->ansi);
+    if (status != STATUS_OK) {
+        input_parser_destroy(app->parser);
+        app->parser = nullptr;
+        arena_destroy(app->frame);
+        app->frame = nullptr;
+        return status;
+    }
     status = scheduler_create(allocator_heap(), &app->sched);
     if (status != STATUS_OK) {
-        heap_buf_destroy(&app->ansi);
-        input_parser_destroy(&app->parser);
+        byte_buffer_destroy(app->ansi);
+        app->ansi = nullptr;
+        input_parser_destroy(app->parser);
+        app->parser = nullptr;
         arena_destroy(app->frame);
         app->frame = nullptr;
         return status;
@@ -687,8 +704,14 @@ static bool config_fatal(ExecStatus status, bool explicit_config) {
     }
     arena_reset(app->frame);
 
-    status = tty_open(&app->tty);
+    status = tty_create(allocator_heap(), &app->tty);
     if (status != STATUS_OK) {
+        return status;
+    }
+    status = tty_open(app->tty);
+    if (status != STATUS_OK) {
+        tty_destroy(app->tty);
+        app->tty = nullptr;
         return status;
     }
     *stage = INIT_TTY;
@@ -699,7 +722,7 @@ static bool config_fatal(ExecStatus status, bool explicit_config) {
         return status;
     }
 
-    status = composer_init(&app->comp, app->tty.rows, app->tty.cols);
+    status = composer_create(allocator_heap(), tty_rows(app->tty), tty_cols(app->tty), &app->comp);
     if (status != STATUS_OK) {
         return status;
     }
@@ -719,10 +742,12 @@ static void destroy_app(App* app, InitStage stage) {
 
     switch (stage) {
     case INIT_COMPOSER:
-        composer_destroy(&app->comp);
+        composer_destroy(app->comp);
+        app->comp = nullptr;
         [[fallthrough]];
     case INIT_TTY:
-        tty_close(&app->tty);
+        tty_destroy(app->tty);
+        app->tty = nullptr;
         [[fallthrough]];
     case INIT_EDITOR:
         lsp_shutdown_all(&app->ws, LSP_SHUTDOWN_MS);
@@ -731,8 +756,10 @@ static void destroy_app(App* app, InitStage stage) {
     case INIT_BASE:
         scheduler_destroy(app->sched);
         app->sched = nullptr;
-        heap_buf_destroy(&app->ansi);
-        input_parser_destroy(&app->parser);
+        byte_buffer_destroy(app->ansi);
+        app->ansi = nullptr;
+        input_parser_destroy(app->parser);
+        app->parser = nullptr;
         arena_destroy(app->frame);
         app->frame = nullptr;
         break;

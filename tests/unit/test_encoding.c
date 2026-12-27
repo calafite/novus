@@ -194,11 +194,11 @@ static void test_set_fileformat_and_bom_convert_on_save(void) {
     TEST_ASSERT(buffer_is_crlf(buf));
     fx_render(&fx);
     bool shown = false;
-    for (uint16_t r = 0; r < fx.grid.rows && !shown; r += 1U) {
+    for (uint16_t r = 0; r < cell_grid_rows(fx.grid) && !shown; r += 1U) {
         char line[512] = { 0 };
         uint64_t len = 0;
-        for (uint16_t c = 0; c < fx.grid.cols; c += 1U) {
-            ByteSlice b = cell_grid_cell_bytes(&fx.grid, cell_grid_at(&fx.grid, r, c));
+        for (uint16_t c = 0; c < cell_grid_cols(fx.grid); c += 1U) {
+            ByteSlice b = cell_grid_cell_bytes(fx.grid, cell_grid_at(fx.grid, r, c));
             for (uint64_t i = 0; i < b.len && len + 1U < sizeof(line); i += 1U) {
                 line[len++] = (char)b.ptr[i];
             }

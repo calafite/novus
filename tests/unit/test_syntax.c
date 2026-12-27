@@ -815,9 +815,9 @@ static void test_two_views_share_one_cache(void) {
     fx_render(&fx);
     Theme theme = fx.ws.theme;
     uint16_t right = ws_view_const(&fx.ws, second)->rect.x;
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 1, right)->fg, theme.syn_comment));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 1, 1)->fg, theme.syn_comment));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 2, 1)->fg, theme.syn_comment));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 1, right)->fg, theme.syn_comment));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 1, 1)->fg, theme.syn_comment));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_comment));
     fx_destroy(&fx);
 }
 
@@ -855,7 +855,7 @@ static void test_selection_spans_split_syntax_spans_exactly(void) {
             in_selection = in_selection || (byte >= start && byte < end);
             is_cursor = is_cursor || byte + 1U == end;
         }
-        const Cell* cell = cell_grid_at(&fx.grid, 0, u16_from_u64(byte));
+        const Cell* cell = cell_grid_at(fx.grid, 0, u16_from_u64(byte));
         if (!in_selection) {
             TEST_ASSERT(color_eq(cell->bg, theme.bg));
             TEST_ASSERT(color_eq(cell->fg, token_fg(&theme, &ref, byte)));
@@ -876,16 +876,16 @@ static void test_editor_undo_redo_update_highlighting(void) {
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
     Theme theme = fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 2, 1)->fg, theme.syn_type));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_type));
     keys(&fx, "i/*\n<Esc>");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 2, 1)->fg, theme.syn_comment));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_comment));
     keys(&fx, "u");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 2, 1)->fg, theme.syn_type));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_type));
     keys(&fx, "U");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 2, 1)->fg, theme.syn_comment));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_comment));
     fx_destroy(&fx);
 }
 

@@ -497,9 +497,9 @@ static void test_palette_and_themes(void) {
     TEST_ASSERT(color_eq(fx.ws.theme.syn_keyword, color_rgb(0xFF, 0x00, 0xAA)));
 
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 1)->bg, color_rgb(0x11, 0x22, 0x33)));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 1)->fg, color_rgb(0xAA, 0xBB, 0xCC)));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 3, 5)->bg, color_rgb(0x11, 0x22, 0x33)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->bg, color_rgb(0x11, 0x22, 0x33)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, color_rgb(0xAA, 0xBB, 0xCC)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 3, 5)->bg, color_rgb(0x11, 0x22, 0x33)));
 
     keys(&fx, ":palette bg #zzzzzz<CR>");
     TEST_ASSERT(fx_message_is(&fx, "invalid color (expected #RRGGBB or default)"));
@@ -531,17 +531,17 @@ static void test_palette_and_themes(void) {
     keys(&fx, ":palette command_bg #221100<CR>");
     FX_SET(&fx, 0, fwd(0, 2));
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 0)->bg, color_rgb(0x05, 0x06, 0x07)));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 2)->fg, color_rgb(0xAB, 0xCD, 0xEF)));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 4)->bg, color_rgb(0x77, 0x88, 0x99)));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 4)->fg, color_rgb(0x40, 0x50, 0x60)));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 5)->bg, color_rgb(0xE6, 0xE6, 0xF0)));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 6)->bg, color_rgb(0x10, 0x20, 0x30)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 0)->bg, color_rgb(0x05, 0x06, 0x07)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 2)->fg, color_rgb(0xAB, 0xCD, 0xEF)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 4)->bg, color_rgb(0x77, 0x88, 0x99)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 4)->fg, color_rgb(0x40, 0x50, 0x60)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 5)->bg, color_rgb(0xE6, 0xE6, 0xF0)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->bg, color_rgb(0x10, 0x20, 0x30)));
 
     keys(&fx, ":x");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 7, 0)->fg, color_rgb(0xFE, 0xDC, 0xBA)));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 7, 0)->bg, color_rgb(0x22, 0x11, 0x00)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 7, 0)->fg, color_rgb(0xFE, 0xDC, 0xBA)));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 7, 0)->bg, color_rgb(0x22, 0x11, 0x00)));
     keys(&fx, "<Esc>");
 
     fx_destroy(&fx);

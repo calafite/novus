@@ -36,7 +36,7 @@ static bool region_contains(
     uint8_t text[256];
     uint64_t len = 0;
     for (uint16_t c = x0; c < x1 && len < sizeof(text); c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(&fx->grid, cell_grid_at(&fx->grid, row, c));
+        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
         text[len] = b.len == 1 ? b.ptr[0] : '?';
         len += 1U;
     }
@@ -245,7 +245,7 @@ static void test_vertical_split_renders_border_and_status_rows(void) {
     const Theme* theme = &fx.ws.theme;
     for (uint16_t r = 0; r < ROWS; r += 1U) {
         TEST_ASSERT(fx_cell_is(&fx, r, 20, "\xE2\x94\x82"));
-        TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, r, 20)->fg, theme->border_fg));
+        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, r, 20)->fg, theme->border_fg));
     }
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "hello"));
     TEST_ASSERT(fx_cell_is(&fx, 0, 21, "h") && fx_cell_is(&fx, 0, 22, "e"));
@@ -256,8 +256,8 @@ static void test_vertical_split_renders_border_and_status_rows(void) {
     TEST_ASSERT(region_contains(&fx, status, 21, 41, "[No Name]"));
     TEST_ASSERT(region_contains(&fx, status, 21, 41, "NOR"));
     TEST_ASSERT(!region_contains(&fx, status, 0, 20, "NOR"));
-    const Cell* focused = cell_grid_at(&fx.grid, status, 25);
-    const Cell* unfocused = cell_grid_at(&fx.grid, status, 5);
+    const Cell* focused = cell_grid_at(fx.grid, status, 25);
+    const Cell* unfocused = cell_grid_at(fx.grid, status, 5);
     TEST_ASSERT((focused->attrs & CELL_ATTR_REVERSE) != 0);
     TEST_ASSERT(focused->attrs == theme->status_focused_attrs);
     TEST_ASSERT(color_eq(focused->bg, theme->status_focused_bg));
@@ -287,8 +287,8 @@ static void test_horizontal_split_renders_status_row_between_views(void) {
     TEST_ASSERT(region_contains(&fx, 10, 0, 20, "[No Name]"));
     TEST_ASSERT(!region_contains(&fx, 4, 0, 20, "NOR"));
     TEST_ASSERT(region_contains(&fx, 10, 0, 20, "NOR"));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 4, 10)->bg, theme->status_unfocused_bg));
-    TEST_ASSERT(cell_grid_at(&fx.grid, 10, 10)->attrs == theme->status_focused_attrs);
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 4, 10)->bg, theme->status_unfocused_bg));
+    TEST_ASSERT(cell_grid_at(fx.grid, 10, 10)->attrs == theme->status_focused_attrs);
     TEST_ASSERT(!fx_cell_is(&fx, 3, 0, "\xE2\x94\x82"));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 5);
     fx_destroy(&fx);
@@ -300,8 +300,8 @@ static void test_unfocused_view_draws_selections_in_secondary_colors(void) {
     keys(&fx, "<C-w>v");
     fx_render(&fx);
     const Theme* theme = &fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 0)->bg, theme->secondary_cursor_bg));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 21)->bg, theme->cursor_bg));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 0)->bg, theme->secondary_cursor_bg));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 21)->bg, theme->cursor_bg));
     fx_destroy(&fx);
 }
 
@@ -315,7 +315,7 @@ static void test_edit_in_one_view_shows_in_the_other(void) {
     TEST_ASSERT(fx_cell_is(&fx, 1, 21, "A") && fx_cell_is(&fx, 1, 22, "B"));
     TEST_ASSERT(region_contains(&fx, ROWS - 1U, 0, 20, "[+]"));
     TEST_ASSERT(region_contains(&fx, ROWS - 1U, 21, 41, "[+]"));
-    TEST_ASSERT(color_eq(cell_grid_at(&fx.grid, 0, 21)->bg, fx.ws.theme.secondary_cursor_bg));
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 21)->bg, fx.ws.theme.secondary_cursor_bg));
     fx_destroy(&fx);
 }
 
@@ -344,19 +344,19 @@ static void test_resize_relayouts_and_renders(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, COLS);
     keys(&fx, "<C-w>v<C-w>s");
-    cell_grid_destroy(&fx.grid);
+    cell_grid_destroy(fx.grid);
     ws_resize(&fx.ws, 12, 61);
-    TEST_ASSERT(cell_grid_init(&fx.grid, 12, 61) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 12, 61, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(fx_cell_is(&fx, 0, 30, "\xE2\x94\x82"));
     TEST_ASSERT(fx_cell_is(&fx, 11, 30, "\xE2\x94\x82"));
-    cell_grid_destroy(&fx.grid);
+    cell_grid_destroy(fx.grid);
     ws_resize(&fx.ws, 2, 7);
-    TEST_ASSERT(cell_grid_init(&fx.grid, 2, 7) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 2, 7, &fx.grid) == STATUS_OK);
     fx_render(&fx);
-    cell_grid_destroy(&fx.grid);
+    cell_grid_destroy(fx.grid);
     ws_resize(&fx.ws, 1, 1);
-    TEST_ASSERT(cell_grid_init(&fx.grid, 1, 1) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 1, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(!fx.cursor.visible);
     fx_destroy(&fx);
@@ -387,7 +387,7 @@ static void test_multiple_files_open_as_buffers(void) {
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     TEST_ASSERT(ws_open_all(&fx.ws, scratch, slices, 2, ROWS, 60) == STATUS_OK);
     fx_pin_classic_look(&fx.ws);
-    TEST_ASSERT(cell_grid_init(&fx.grid, ROWS, 60) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, 60, &fx.grid) == STATUS_OK);
     fx.ws.options.layout.show_line_numbers = false;
     fx_view(&fx)->cfg.show_line_numbers = false;
     TEST_ASSERT(ws_buffer_count(&fx.ws) == 2 && view_count(&fx) == 1);
