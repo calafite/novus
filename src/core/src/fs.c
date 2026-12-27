@@ -226,6 +226,174 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
     return heap_buf_append(out, comp.ptr, comp.len);
 }
 
+typedef struct {
+    HeapBuf* real_path;
+    HeapBuf* rem;
+    HeapBuf* next_rem;
+    u64 pos;
+    u32 hops;
+} ResolveState;
+
+/**
+ * seed resolve state with the initial absolute base path and remaining components.
+ *
+ * @param path non-empty input path to normalize
+ * @param state non-null resolution state whose buffers are initialized
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OOM, or STATUS_ERR_IO on getcwd
+ * failure
+ */
+static ExecStatus init_resolve_state(ByteSlice path, ResolveState* state) {
+    state->real_path->len = 0;
+    if (path.ptr[0] == '/') {
+        u8 slash = '/';
+        ExecStatus st = heap_buf_append(state->real_path, &slash, 1);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        return heap_buf_append(state->rem, path.ptr + 1, path.len - 1);
+    }
+    char cwd[FS_PATH_BUF_CAP] = { 0 };
+    if (getcwd(cwd, sizeof(cwd)) == nullptr) {
+        return STATUS_ERR_IO;
+    }
+    ExecStatus st = set_heap_cstr(state->real_path, cwd);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    return heap_buf_append(state->rem, path.ptr, path.len);
+}
+
+/**
+ * extract the next slash-delimited path component starting at state->pos.
+ *
+ * @param state non-null resolution state holding the remaining path queue
+ * @param out_comp non-null output receiving the next component slice
+ * @return true when a component was extracted, false when only slashes or end remain
+ */
+static bool next_path_component(ResolveState* state, ByteSlice* out_comp) {
+    while (state->pos < state->rem->len && state->rem->data[state->pos] == '/') {
+        state->pos += 1;
+    }
+    if (state->pos >= state->rem->len) {
+        return false;
+    }
+    u64 end = state->pos;
+    while (end < state->rem->len && state->rem->data[end] != '/') {
+        end += 1;
+    }
+    *out_comp = slice_from_parts(state->rem->data + state->pos, end - state->pos);
+    state->pos = end;
+    return true;
+}
+
+/**
+ * report whether the unconsumed tail of rem contains only slash characters.
+ *
+ * @param rem non-null remaining path buffer
+ * @param start_offset starting byte offset within rem
+ * @return true when no non-slash bytes remain at or after start_offset
+ */
+static bool trailing_slashes_only(const HeapBuf* rem, u64 start_offset) {
+    for (u64 index = start_offset; index < rem->len; index += 1) {
+        if (rem->data[index] != '/') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * read a symlink target and prepend it to the remaining path queue for continued resolution.
+ *
+ * @param cur_c null-terminated path of the symbolic link to read
+ * @param saved_len real_path length prior to appending the symlink component
+ * @param state non-null resolution state updated with the expanded target
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OOM, or STATUS_ERR_IO on loop or read
+ * failure
+ */
+static ExecStatus expand_symlink(const char* cur_c, u64 saved_len, ResolveState* state) {
+    if (state->hops >= FS_MAX_SYMLINK_HOPS) {
+        return STATUS_ERR_IO;
+    }
+    char link_buf[FS_PATH_BUF_CAP] = { 0 };
+    i64 rlen = static_cast(i64, readlink(cur_c, link_buf, sizeof(link_buf) - 1));
+    if (rlen <= 0) {
+        return STATUS_ERR_IO;
+    }
+    state->hops += 1;
+    state->next_rem->len = 0;
+    ExecStatus st = heap_buf_append(state->next_rem, link_buf, static_cast(u64, rlen));
+    if (st == STATUS_OK && state->pos < state->rem->len) {
+        u8 slash = '/';
+        st = heap_buf_append(state->next_rem, &slash, 1);
+        if (st == STATUS_OK) {
+            st = heap_buf_append(
+                state->next_rem, state->rem->data + state->pos, state->rem->len - state->pos
+            );
+        }
+    }
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (link_buf[0] == '/') {
+        state->real_path->len = 1;
+        state->real_path->data[0] = '/';
+    } else {
+        state->real_path->len = saved_len;
+    }
+    HeapBuf* swap = state->rem;
+    state->rem = state->next_rem;
+    state->next_rem = swap;
+    state->pos = 0;
+    return STATUS_OK;
+}
+
+/**
+ * inspect the current resolved path prefix via lstat and expand symlinks or validate absence.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param saved_len real_path length prior to appending the current component
+ * @param state non-null resolution state updated when following symlinks
+ * @param out_stop non-null output set to true when a missing final component stops traversal
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND for a missing intermediate
+ * directory, STATUS_ERR_OOM, or STATUS_ERR_IO
+ */
+static ExecStatus probe_resolved_prefix(
+    Arena* scratch,
+    u64 saved_len,
+    ResolveState* state,
+    bool* out_stop
+) {
+    *out_stop = false;
+    ArenaMark mark = arena_mark(scratch);
+    const char* cur_c = nullptr;
+    ExecStatus st = arena_push_cstr(
+        scratch, slice_from_parts(state->real_path->data, state->real_path->len), &cur_c
+    );
+    if (st != STATUS_OK) {
+        arena_rewind(scratch, mark);
+        return st;
+    }
+    struct stat lsb = { 0 };
+    if (lstat(cur_c, &lsb) == 0) {
+        if (S_ISLNK(lsb.st_mode)) {
+            st = expand_symlink(cur_c, saved_len, state);
+        }
+        arena_rewind(scratch, mark);
+        return st;
+    }
+    i32 saved_err = static_cast(i32, errno);
+    arena_rewind(scratch, mark);
+    if (saved_err != ENOENT) {
+        return STATUS_ERR_IO;
+    }
+    if (state->pos < state->rem->len && !trailing_slashes_only(state->rem, state->pos)) {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    *out_stop = true;
+    return STATUS_OK;
+}
+
 /**
  * canonicalize path by resolving relative prefixes, dot segments, and symbolic links.
  *
@@ -254,131 +422,27 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
     HeapBuf next_rem = { 0 };
     heap_buf_init(&rem);
     heap_buf_init(&next_rem);
-    out_real_path->len = 0;
-
-    ExecStatus st = STATUS_OK;
-    if (path.ptr[0] == '/') {
-        u8 slash = '/';
-        st = heap_buf_append(out_real_path, &slash, 1);
-        if (st == STATUS_OK) {
-            st = heap_buf_append(&rem, path.ptr + 1, path.len - 1);
-        }
-    } else {
-        char cwd[FS_PATH_BUF_CAP] = { 0 };
-        if (getcwd(cwd, sizeof(cwd)) == nullptr) {
-            st = STATUS_ERR_IO;
-        } else {
-            st = set_heap_cstr(out_real_path, cwd);
-            if (st == STATUS_OK) {
-                st = heap_buf_append(&rem, path.ptr, path.len);
-            }
-        }
-    }
-    if (st != STATUS_OK) {
-        goto cleanup;
-    }
-
-    u64 pos = 0;
-    u32 hops = 0;
-    while (pos < rem.len) {
-        while (pos < rem.len && rem.data[pos] == '/') {
-            pos += 1;
-        }
-        if (pos >= rem.len) {
-            break;
-        }
-        u64 end = pos;
-        while (end < rem.len && rem.data[end] != '/') {
-            end += 1;
-        }
-        ByteSlice comp = slice_from_parts(rem.data + pos, end - pos);
-        pos = end;
-
-        u64 saved_len = out_real_path->len;
-        st = push_component(out_real_path, comp);
-        if (st != STATUS_OK) {
-            goto cleanup;
-        }
-        if (out_real_path->len == saved_len) {
+    ResolveState state = {
+        .real_path = out_real_path,
+        .rem = &rem,
+        .next_rem = &next_rem,
+        .pos = 0,
+        .hops = 0,
+    };
+    ExecStatus st = init_resolve_state(path, &state);
+    ByteSlice comp = slice_empty();
+    while (st == STATUS_OK && next_path_component(&state, &comp)) {
+        u64 saved_len = state.real_path->len;
+        st = push_component(state.real_path, comp);
+        if (st != STATUS_OK || state.real_path->len == saved_len) {
             continue;
         }
-
-        ArenaMark mark = arena_mark(scratch);
-        const char* cur_c = nullptr;
-        st = arena_push_cstr(
-            scratch, slice_from_parts(out_real_path->data, out_real_path->len), &cur_c
-        );
-        if (st != STATUS_OK) {
-            arena_rewind(scratch, mark);
-            goto cleanup;
-        }
-        struct stat lsb = { 0 };
-        if (lstat(cur_c, &lsb) == 0) {
-            if (S_ISLNK(lsb.st_mode)) {
-                if (hops >= FS_MAX_SYMLINK_HOPS) {
-                    arena_rewind(scratch, mark);
-                    st = STATUS_ERR_IO;
-                    goto cleanup;
-                }
-                char link_buf[FS_PATH_BUF_CAP] = { 0 };
-                i64 rlen = static_cast(i64, readlink(cur_c, link_buf, sizeof(link_buf) - 1));
-                arena_rewind(scratch, mark);
-                if (rlen <= 0) {
-                    st = STATUS_ERR_IO;
-                    goto cleanup;
-                }
-                hops += 1;
-                next_rem.len = 0;
-                st = heap_buf_append(&next_rem, link_buf, static_cast(u64, rlen));
-                if (st == STATUS_OK && pos < rem.len) {
-                    u8 slash = '/';
-                    st = heap_buf_append(&next_rem, &slash, 1);
-                    if (st == STATUS_OK) {
-                        st = heap_buf_append(&next_rem, rem.data + pos, rem.len - pos);
-                    }
-                }
-                if (st != STATUS_OK) {
-                    goto cleanup;
-                }
-                if (link_buf[0] == '/') {
-                    out_real_path->len = 1;
-                    out_real_path->data[0] = '/';
-                } else {
-                    out_real_path->len = saved_len;
-                }
-                HeapBuf tmp = rem;
-                rem = next_rem;
-                next_rem = tmp;
-                pos = 0;
-            } else {
-                arena_rewind(scratch, mark);
-            }
-        } else {
-            i32 saved_err = static_cast(i32, errno);
-            arena_rewind(scratch, mark);
-            if (saved_err == ENOENT) {
-                if (pos < rem.len) {
-                    bool only_trailing_slashes = true;
-                    for (u64 j = pos; j < rem.len; j += 1) {
-                        if (rem.data[j] != '/') {
-                            only_trailing_slashes = false;
-                            break;
-                        }
-                    }
-                    if (!only_trailing_slashes) {
-                        st = STATUS_ERR_NOT_FOUND;
-                        goto cleanup;
-                    }
-                }
-                break;
-            }
-            st = STATUS_ERR_IO;
-            goto cleanup;
+        bool stop = false;
+        st = probe_resolved_prefix(scratch, saved_len, &state, &stop);
+        if (stop) {
+            break;
         }
     }
-    st = STATUS_OK;
-
-cleanup:
     heap_buf_destroy(&next_rem);
     heap_buf_destroy(&rem);
     return st;
@@ -1082,6 +1146,90 @@ static void sort_dir_entries(const u8* names, FsDirEntry* entries, u64 count) {
 }
 
 /**
+ * open a directory stream for dir_path using a temporary null-terminated copy.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param dir_path non-empty directory path slice
+ * @param out_dir non-null output receiving the opened DIR handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing,
+ * STATUS_ERR_INVALID when not a directory, or STATUS_ERR_IO on other failures
+ */
+static ExecStatus open_dir_stream(Arena* scratch, ByteSlice dir_path, DIR** out_dir) {
+    ArenaMark mark = arena_mark(scratch);
+    const char* cpath = nullptr;
+    ExecStatus st = arena_push_cstr(scratch, dir_path, &cpath);
+    if (st != STATUS_OK) {
+        arena_rewind(scratch, mark);
+        return st;
+    }
+    DIR* dir = opendir(cpath);
+    arena_rewind(scratch, mark);
+    if (dir == nullptr) {
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        if (errno == ENOTDIR) {
+            return STATUS_ERR_INVALID;
+        }
+        return STATUS_ERR_IO;
+    }
+    *out_dir = dir;
+    return STATUS_OK;
+}
+
+/**
+ * report whether a directory entry resolves to a directory, falling back to fstatat when needed.
+ *
+ * @param stream non-null open directory stream
+ * @param ent non-null entry returned by readdir
+ * @return true when the entry is a directory or a symlink targeting a directory
+ */
+static bool entry_is_dir(DIR* stream, const struct dirent* ent) {
+#ifdef DT_DIR
+    if (ent->d_type == DT_DIR) {
+        return true;
+    }
+    if (ent->d_type != DT_UNKNOWN && ent->d_type != DT_LNK) {
+        return false;
+    }
+#endif
+    struct stat sb = { 0 };
+    return fstatat(dirfd(stream), ent->d_name, &sb, 0) == 0 && S_ISDIR(sb.st_mode);
+}
+
+/**
+ * pack one directory entry name and metadata record into the output buffers.
+ *
+ * @param stream non-null open directory stream
+ * @param ent non-null entry returned by readdir
+ * @param out_names non-null buffer accumulating entry names
+ * @param out_entries non-null buffer accumulating FsDirEntry records
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+static ExecStatus append_dir_entry(
+    DIR* stream,
+    const struct dirent* ent,
+    HeapBuf* out_names,
+    HeapBuf* out_entries
+) {
+    u64 name_len = static_cast(u64, strlen(ent->d_name));
+    if (name_len > UINT32_MAX || out_names->len > static_cast(u64, UINT32_MAX) - name_len) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    u32 name_off = u32_from_u64(out_names->len);
+    ExecStatus st = heap_buf_append(out_names, ent->d_name, name_len);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    FsDirEntry rec = {
+        .name_off = name_off,
+        .name_len = u32_from_u64(name_len),
+        .is_dir = entry_is_dir(stream, ent),
+    };
+    return heap_buf_append(out_entries, &rec, static_cast(u64, sizeof(rec)));
+}
+
+/**
  * list all entries in dir_path excluding dot and dot-dot, sorted lexicographically by name.
  *
  * packs entry names contiguously into out_names and stores offset-length records in out_entries.
@@ -1109,25 +1257,12 @@ static void sort_dir_entries(const u8* names, FsDirEntry* entries, u64 count) {
     if (dir_path.len == 0) {
         return STATUS_ERR_INVALID;
     }
-    ArenaMark mark = arena_mark(scratch);
-    const char* cpath = nullptr;
-    ExecStatus st = arena_push_cstr(scratch, dir_path, &cpath);
+    DIR* dir = nullptr;
+    ExecStatus st = open_dir_stream(scratch, dir_path, &dir);
     if (st != STATUS_OK) {
-        arena_rewind(scratch, mark);
         return st;
     }
-    DIR* dir = opendir(cpath);
-    arena_rewind(scratch, mark);
-    if (dir == nullptr) {
-        if (errno == ENOENT) {
-            return STATUS_ERR_NOT_FOUND;
-        }
-        if (errno == ENOTDIR) {
-            return STATUS_ERR_INVALID;
-        }
-        return STATUS_ERR_IO;
-    }
-    for (;;) {
+    while (st == STATUS_OK) {
         errno = 0;
         struct dirent* ent = readdir(dir);
         if (ent == nullptr) {
@@ -1139,41 +1274,7 @@ static void sort_dir_entries(const u8* names, FsDirEntry* entries, u64 count) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
             continue;
         }
-        u64 name_len = static_cast(u64, strlen(ent->d_name));
-        if (name_len > UINT32_MAX || out_names->len > static_cast(u64, UINT32_MAX) - name_len) {
-            st = STATUS_ERR_OVERFLOW;
-            break;
-        }
-        bool is_dir = false;
-        bool need_stat = true;
-#ifdef DT_DIR
-        if (ent->d_type == DT_DIR) {
-            is_dir = true;
-            need_stat = false;
-        } else if (ent->d_type != DT_UNKNOWN && ent->d_type != DT_LNK) {
-            need_stat = false;
-        }
-#endif
-        if (need_stat) {
-            struct stat sb = { 0 };
-            if (fstatat(dirfd(dir), ent->d_name, &sb, 0) == 0 && S_ISDIR(sb.st_mode)) {
-                is_dir = true;
-            }
-        }
-        u32 name_off = u32_from_u64(out_names->len);
-        st = heap_buf_append(out_names, ent->d_name, name_len);
-        if (st != STATUS_OK) {
-            break;
-        }
-        FsDirEntry rec = {
-            .name_off = name_off,
-            .name_len = u32_from_u64(name_len),
-            .is_dir = is_dir,
-        };
-        st = heap_buf_append(out_entries, &rec, static_cast(u64, sizeof(rec)));
-        if (st != STATUS_OK) {
-            break;
-        }
+        st = append_dir_entry(dir, ent, out_names, out_entries);
     }
     closedir(dir);
     if (st != STATUS_OK) {

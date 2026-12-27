@@ -74,7 +74,8 @@ static inline void verify_allocator_lifecycle(Allocator allocator) {
     }
 
     void* grown = nullptr;
-    TEST_ASSERT(allocator_realloc(allocator, zeroed, 16, 48, 8, &grown) == STATUS_OK);
+    ReallocSpec grow_spec = { .memory = zeroed, .old_size = 16, .new_size = 48, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(allocator, grow_spec, &grown) == STATUS_OK);
     TEST_ASSERT(grown != nullptr);
     bytes = static_cast(u8*, grown);
     for (u64 index = 0; index < 16U; index += 1U) {
@@ -82,7 +83,8 @@ static inline void verify_allocator_lifecycle(Allocator allocator) {
     }
 
     void* shrunk = nullptr;
-    TEST_ASSERT(allocator_realloc(allocator, grown, 48, 8, 8, &shrunk) == STATUS_OK);
+    ReallocSpec shrink_spec = { .memory = grown, .old_size = 48, .new_size = 8, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(allocator, shrink_spec, &shrunk) == STATUS_OK);
     TEST_ASSERT(shrunk != nullptr);
     bytes = static_cast(u8*, shrunk);
     for (u64 index = 0; index < 8U; index += 1U) {
@@ -90,11 +92,13 @@ static inline void verify_allocator_lifecycle(Allocator allocator) {
     }
 
     void* cleared = shrunk;
-    TEST_ASSERT(allocator_realloc(allocator, shrunk, 8, 0, 8, &cleared) == STATUS_OK);
+    ReallocSpec clear_spec = { .memory = shrunk, .old_size = 8, .new_size = 0, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(allocator, clear_spec, &cleared) == STATUS_OK);
     TEST_ASSERT(cleared == nullptr);
 
     void* from_null = nullptr;
-    TEST_ASSERT(allocator_realloc(allocator, nullptr, 0, 20, 8, &from_null) == STATUS_OK);
+    ReallocSpec null_spec = { .memory = nullptr, .old_size = 0, .new_size = 20, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(allocator, null_spec, &from_null) == STATUS_OK);
     TEST_ASSERT(from_null != nullptr);
     allocator_free(allocator, from_null, 20);
 }

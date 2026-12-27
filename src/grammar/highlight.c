@@ -206,8 +206,15 @@ static ExecStatus regex_holds(const Ctx* c, const PredRec* rec, TSNode node, boo
     TextSource text = buffer_text_source(c->buf);
     RegexMatch found = { 0 };
     bool tail_only = rec->anchor_end && !rec->anchor_start;
-    ExecStatus st = tail_only ? regex_find_prev(allocator_heap(), re, text, end, start, &found)
-                              : regex_find_next(allocator_heap(), re, text, start, end, &found);
+    ExecStatus st = tail_only
+                        ? regex_find_prev(
+                              allocator_heap(), re, text,
+                              (RegexRangeSpec){ .from_offset = end, .bound_offset = start }, &found
+                          )
+                        : regex_find_next(
+                              allocator_heap(), re, text,
+                              (RegexRangeSpec){ .from_offset = start, .bound_offset = end }, &found
+                          );
     *out = false;
     if (st == STATUS_ERR_NOT_FOUND) {
         return STATUS_OK;

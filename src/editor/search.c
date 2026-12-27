@@ -620,8 +620,13 @@ void search_job_release(SearchJob* job) {
     const uint64_t total = buffer_total_bytes(buffer);
     const uint64_t from = search_snap_cp(buffer, spec->from);
     const uint64_t bound = pass_bound(spec->dir, total);
-    status =
-        regex_search_create(allocator_heap(), job->re, spec->dir, from, bound, false, &job->search);
+    RegexSearchSpec search_spec = {
+        .direction = spec->dir,
+        .from_offset = from,
+        .bound_offset = bound,
+        .anchored = false,
+    };
+    status = regex_search_create(allocator_heap(), job->re, search_spec, &job->search);
     if (status != STATUS_OK) {
         regex_destroy(job->re);
         job->re = nullptr;

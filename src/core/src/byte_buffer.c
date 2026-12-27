@@ -113,10 +113,13 @@ void byte_buffer_destroy(ByteBuffer* buffer) {
         }
     }
     void* next_data = nullptr;
-    ExecStatus status = allocator_realloc(
-        buffer->allocator, buffer->data, buffer->capacity, new_capacity,
-        static_cast(u64, alignof(max_align_t)), &next_data
-    );
+    ReallocSpec spec = {
+        .memory = buffer->data,
+        .old_size = buffer->capacity,
+        .new_size = new_capacity,
+        .alignment = static_cast(u64, alignof(max_align_t)),
+    };
+    ExecStatus status = allocator_realloc(buffer->allocator, spec, &next_data);
     if (status != STATUS_OK) {
         return status;
     }

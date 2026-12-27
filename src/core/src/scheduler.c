@@ -50,10 +50,13 @@ struct TaskScheduler {
     u64 old_bytes = scheduler->capacity * static_cast(u64, sizeof(ScheduledTask));
     u64 new_bytes = new_capacity * static_cast(u64, sizeof(ScheduledTask));
     void* next_tasks = nullptr;
-    ExecStatus status = allocator_realloc(
-        scheduler->allocator, scheduler->tasks, old_bytes, new_bytes,
-        static_cast(u64, alignof(ScheduledTask)), &next_tasks
-    );
+    ReallocSpec spec = {
+        .memory = scheduler->tasks,
+        .old_size = old_bytes,
+        .new_size = new_bytes,
+        .alignment = static_cast(u64, alignof(ScheduledTask)),
+    };
+    ExecStatus status = allocator_realloc(scheduler->allocator, spec, &next_tasks);
     if (status != STATUS_OK) {
         return status;
     }

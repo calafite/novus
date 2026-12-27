@@ -123,9 +123,7 @@ struct RegexIter {
  * @param allocator valid allocator for temporary search storage
  * @param regex non-null compiled regular expression
  * @param source valid text source to scan
- * @param direction forward or backward scan direction
- * @param from_offset starting byte offset
- * @param bound_offset inclusive search boundary offset
+ * @param spec search direction and offset bounds
  * @param out_match non-null output receiving the captured match spans
  * @return status of STATUS_OK when found, STATUS_ERR_NOT_FOUND when absent, or an allocation error
  */
@@ -133,16 +131,13 @@ struct RegexIter {
     Allocator allocator,
     const Regex* regex,
     TextSource source,
-    RegexDir direction,
-    u64 from_offset,
-    u64 bound_offset,
+    RegexSearchSpec spec,
     RegexMatch* out_match
 ) {
     assert(regex != nullptr);
     assert(out_match != nullptr);
     RegexSearch* search = nullptr;
-    ExecStatus status =
-        regex_search_create(allocator, regex, direction, from_offset, bound_offset, false, &search);
+    ExecStatus status = regex_search_create(allocator, regex, spec, &search);
     if (status != STATUS_OK) {
         return status;
     }
@@ -152,13 +147,12 @@ struct RegexIter {
 }
 
 /**
- * run a blocking forward search over [from_offset, end_offset].
+ * run a blocking forward search over [range.from_offset, range.bound_offset].
  *
  * @param allocator valid allocator for temporary search storage
  * @param regex non-null compiled regular expression
  * @param source valid text source to scan
- * @param from_offset inclusive starting byte offset
- * @param end_offset inclusive ending byte offset
+ * @param range inclusive starting and ending byte offsets
  * @param out_match non-null output receiving the captured match spans
  * @return status of STATUS_OK when found, STATUS_ERR_NOT_FOUND when absent, or an allocation error
  */
@@ -166,23 +160,25 @@ struct RegexIter {
     Allocator allocator,
     const Regex* regex,
     TextSource source,
-    u64 from_offset,
-    u64 end_offset,
+    RegexRangeSpec range,
     RegexMatch* out_match
 ) {
-    return find_direction(
-        allocator, regex, source, REGEX_DIR_FORWARD, from_offset, end_offset, out_match
-    );
+    RegexSearchSpec spec = {
+        .direction = REGEX_DIR_FORWARD,
+        .from_offset = range.from_offset,
+        .bound_offset = range.bound_offset,
+        .anchored = false,
+    };
+    return find_direction(allocator, regex, source, spec, out_match);
 }
 
 /**
- * run a blocking backward search over [low_offset, from_offset].
+ * run a blocking backward search over [range.bound_offset, range.from_offset].
  *
  * @param allocator valid allocator for temporary search storage
  * @param regex non-null compiled regular expression
  * @param source valid text source to scan
- * @param from_offset starting byte offset at the high end
- * @param low_offset inclusive lower boundary byte offset
+ * @param range starting high-end offset and inclusive lower boundary offset
  * @param out_match non-null output receiving the captured match spans
  * @return status of STATUS_OK when found, STATUS_ERR_NOT_FOUND when absent, or an allocation error
  */
@@ -190,13 +186,16 @@ struct RegexIter {
     Allocator allocator,
     const Regex* regex,
     TextSource source,
-    u64 from_offset,
-    u64 low_offset,
+    RegexRangeSpec range,
     RegexMatch* out_match
 ) {
-    return find_direction(
-        allocator, regex, source, REGEX_DIR_BACKWARD, from_offset, low_offset, out_match
-    );
+    RegexSearchSpec spec = {
+        .direction = REGEX_DIR_BACKWARD,
+        .from_offset = range.from_offset,
+        .bound_offset = range.bound_offset,
+        .anchored = false,
+    };
+    return find_direction(allocator, regex, source, spec, out_match);
 }
 
 /**
@@ -235,9 +234,13 @@ struct RegexIter {
     iter->allocator = allocator;
     iter->next_from = from_offset;
     iter->end_offset = end_offset;
-    status = regex_search_create(
-        allocator, regex, REGEX_DIR_FORWARD, from_offset, end_offset, false, &iter->search
-    );
+    RegexSearchSpec spec = {
+        .direction = REGEX_DIR_FORWARD,
+        .from_offset = from_offset,
+        .bound_offset = end_offset,
+        .anchored = false,
+    };
+    status = regex_search_create(allocator, regex, spec, &iter->search);
     if (status != STATUS_OK) {
         allocator_free(allocator, iter, static_cast(u64, sizeof(RegexIter)));
         return status;

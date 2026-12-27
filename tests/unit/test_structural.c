@@ -638,7 +638,8 @@ static void test_substitute_matches_flat_reference(void) {
     TextSource rt = buffer_text_source(ref);
     for (;;) {
         RegexMatch m = { 0 };
-        ExecStatus found = regex_find_next(allocator_heap(), re, rt, pos, total, &m);
+        RegexRangeSpec range = { .from_offset = pos, .bound_offset = total };
+        ExecStatus found = regex_find_next(allocator_heap(), re, rt, range, &m);
         if (found == STATUS_ERR_NOT_FOUND) {
             break;
         }

@@ -678,7 +678,8 @@ static void test_allocator_heap(void) {
     TEST_ASSERT(memory == sentinel);
     TEST_ASSERT(allocator_alloc_zero(invalid, 16, 8, &memory) == STATUS_ERR_INVALID);
     TEST_ASSERT(memory == sentinel);
-    TEST_ASSERT(allocator_realloc(invalid, nullptr, 0, 16, 8, &memory) == STATUS_ERR_INVALID);
+    ReallocSpec bad_spec = { .memory = nullptr, .old_size = 0, .new_size = 16, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(invalid, bad_spec, &memory) == STATUS_ERR_INVALID);
     TEST_ASSERT(memory == sentinel);
     allocator_free(invalid, nullptr, 0);
 
@@ -710,7 +711,8 @@ static void test_allocator_heap(void) {
     }
 
     void* grown = nullptr;
-    TEST_ASSERT(allocator_realloc(heap, memory, 24, 64, 8, &grown) == STATUS_OK);
+    ReallocSpec grow_spec = { .memory = memory, .old_size = 24, .new_size = 64, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(heap, grow_spec, &grown) == STATUS_OK);
     TEST_ASSERT(grown != nullptr);
     bytes = (uint8_t*)grown;
     for (uint32_t index = 0; index < 24; index += 1) {
@@ -718,7 +720,8 @@ static void test_allocator_heap(void) {
     }
 
     void* shrunk = nullptr;
-    TEST_ASSERT(allocator_realloc(heap, grown, 64, 12, 8, &shrunk) == STATUS_OK);
+    ReallocSpec shrink_spec = { .memory = grown, .old_size = 64, .new_size = 12, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(heap, shrink_spec, &shrunk) == STATUS_OK);
     TEST_ASSERT(shrunk != nullptr);
     bytes = (uint8_t*)shrunk;
     for (uint32_t index = 0; index < 12; index += 1) {
@@ -726,11 +729,13 @@ static void test_allocator_heap(void) {
     }
 
     void* freed_slot = sentinel;
-    TEST_ASSERT(allocator_realloc(heap, shrunk, 12, 0, 8, &freed_slot) == STATUS_OK);
+    ReallocSpec free_spec = { .memory = shrunk, .old_size = 12, .new_size = 0, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(heap, free_spec, &freed_slot) == STATUS_OK);
     TEST_ASSERT(freed_slot == nullptr);
 
     void* from_null = nullptr;
-    TEST_ASSERT(allocator_realloc(heap, nullptr, 0, 32, 8, &from_null) == STATUS_OK);
+    ReallocSpec null_spec = { .memory = nullptr, .old_size = 0, .new_size = 32, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(heap, null_spec, &from_null) == STATUS_OK);
     TEST_ASSERT(from_null != nullptr);
     allocator_free(heap, from_null, 32);
     allocator_free(heap, nullptr, 0);
@@ -767,7 +772,8 @@ static void test_allocator_arena(void) {
     TEST_ASSERT(arena_bytes_used(arena) == used_before_free);
 
     void* grown = nullptr;
-    TEST_ASSERT(allocator_realloc(alloc, memory, 16, 32, 16, &grown) == STATUS_OK);
+    ReallocSpec grow_spec = { .memory = memory, .old_size = 16, .new_size = 32, .alignment = 16 };
+    TEST_ASSERT(allocator_realloc(alloc, grow_spec, &grown) == STATUS_OK);
     TEST_ASSERT(grown != nullptr && grown != memory);
     TEST_ASSERT(((uintptr_t)grown & 15U) == 0);
     bytes = (uint8_t*)grown;
@@ -776,7 +782,8 @@ static void test_allocator_arena(void) {
     }
 
     void* shrunk = nullptr;
-    TEST_ASSERT(allocator_realloc(alloc, grown, 32, 8, 8, &shrunk) == STATUS_OK);
+    ReallocSpec shrink_spec = { .memory = grown, .old_size = 32, .new_size = 8, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(alloc, shrink_spec, &shrunk) == STATUS_OK);
     TEST_ASSERT(shrunk != nullptr);
     bytes = (uint8_t*)shrunk;
     for (uint32_t index = 0; index < 8; index += 1) {
@@ -785,11 +792,13 @@ static void test_allocator_arena(void) {
 
     void* sentinel = (void*)0x1;
     void* oom_out = sentinel;
-    TEST_ASSERT(allocator_realloc(alloc, shrunk, 8, 1024, 8, &oom_out) == STATUS_ERR_OOM);
+    ReallocSpec oom_spec = { .memory = shrunk, .old_size = 8, .new_size = 1024, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(alloc, oom_spec, &oom_out) == STATUS_ERR_OOM);
     TEST_ASSERT(oom_out == sentinel);
 
     void* cleared = sentinel;
-    TEST_ASSERT(allocator_realloc(alloc, shrunk, 8, 0, 8, &cleared) == STATUS_OK);
+    ReallocSpec clear_spec = { .memory = shrunk, .old_size = 8, .new_size = 0, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(alloc, clear_spec, &cleared) == STATUS_OK);
     TEST_ASSERT(cleared == nullptr);
 
     arena_reset(arena);

@@ -386,41 +386,24 @@ void change_set_clear(ChangeSet* changes) {
     return STATUS_OK;
 }
 
+typedef struct {
+    u64 start;
+    u64 deleted_len;
+    u64 inserted_len;
+} ChangeEdit;
+
 /**
- * compose an edit applied in the current post-edit coordinate space into the change set.
+ * locate the first change record whose post-edit end reaches or passes edit_start.
  *
- * merges overlapping or adjacent spans and cancels net no-op edits automatically.
- *
- * @param changes target change set to update
- * @param current_offset start offset of the edit in current coordinates
- * @param deleted_length number of bytes removed starting at current_offset
- * @param inserted_length number of bytes inserted at current_offset
- * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null changes,
- * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on allocation failure
+ * @param changes non-null change set to search
+ * @param edit_start starting offset in current post-edit coordinates
+ * @return index in [0, count] of the first candidate overlapping record
  */
-[[nodiscard]] ExecStatus change_set_record_open(
-    ChangeSet* changes,
-    u64 current_offset,
-    u64 deleted_length,
-    u64 inserted_length
-) {
-    if (changes == nullptr) {
-        return STATUS_ERR_INVALID;
-    }
-    if (deleted_length == 0 && inserted_length == 0) {
-        return STATUS_OK;
-    }
-    u64 count = change_set_count(changes);
+[[nodiscard]] static u64 first_candidate_change(const ChangeSet* changes, u64 edit_start) {
     const Change* items = change_set_items(changes);
     const u64* starts = change_set_new_starts(changes);
-    u64 edit_start = current_offset;
-    u64 edit_end = current_offset + deleted_length;
-    if (count > 0 && edit_start >= starts[count - 1]) {
-        return record_at_tail(changes, edit_start, deleted_length, inserted_length);
-    }
-
     u64 left = 0;
-    u64 right = count;
+    u64 right = change_set_count(changes);
     while (left < right) {
         u64 mid = left + (right - left) / 2;
         if (starts[mid] + items[mid].inserted_len < edit_start) {
@@ -429,47 +412,21 @@ void change_set_clear(ChangeSet* changes) {
             right = mid;
         }
     }
+    return left;
+}
 
-    bool has_overlap = left < count && starts[left] <= edit_end;
-    if (!has_overlap) {
-        u64 insert_index = left;
-        u64 pre_pos = edit_start;
-        if (insert_index > 0) {
-            u64 prev = insert_index - 1;
-            u64 prev_new_end = starts[prev] + items[prev].inserted_len;
-            u64 prev_old_end = items[prev].pos + items[prev].deleted_len;
-            assert(edit_start >= prev_new_end);
-            pre_pos = prev_old_end + (edit_start - prev_new_end);
-        }
-        Change added = {
-            .pos = pre_pos,
-            .deleted_len = deleted_length,
-            .inserted_len = inserted_length,
-        };
-        u64 next_bytes = 0;
-        ExecStatus status =
-            checked_byte_size(count + 1, static_cast(u64, sizeof(Change)), &next_bytes);
-        if (status != STATUS_OK) {
-            return status;
-        }
-        status = byte_buffer_resize(changes->buffer, next_bytes);
-        if (status != STATUS_OK) {
-            return status;
-        }
-        Change* mut = mutable_items(changes);
-        if (insert_index < count) {
-            core_memmove(
-                mut + insert_index + 1, mut + insert_index,
-                (count - insert_index) * static_cast(u64, sizeof(Change))
-            );
-        }
-        mut[insert_index] = added;
-        return rebuild_prefix_from(changes, insert_index);
-    }
-
-    u64 low = left;
+/**
+ * locate the last change record whose post-edit start is at or before edit_end.
+ *
+ * @param changes non-null change set to search
+ * @param low index of the first overlapping record
+ * @param edit_end inclusive end offset in current post-edit coordinates
+ * @return index in [low, count - 1] of the last overlapping record
+ */
+[[nodiscard]] static u64 last_overlapping_change(const ChangeSet* changes, u64 low, u64 edit_end) {
+    const u64* starts = change_set_new_starts(changes);
     u64 high_low = low;
-    u64 high_bound = count;
+    u64 high_bound = change_set_count(changes);
     while (high_low + 1 < high_bound) {
         u64 mid = high_low + (high_bound - high_low) / 2;
         if (starts[mid] <= edit_end) {
@@ -478,19 +435,86 @@ void change_set_clear(ChangeSet* changes) {
             high_bound = mid;
         }
     }
-    u64 high = high_low;
+    return high_low;
+}
 
+/**
+ * insert a new disjoint change record at insert_index and rebuild following prefix offsets.
+ *
+ * @param changes non-null change set to mutate
+ * @param insert_index sorted insertion slot in [0, count]
+ * @param edit incoming edit span in current post-edit coordinates
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] static ExecStatus insert_disjoint_change(
+    ChangeSet* changes,
+    u64 insert_index,
+    ChangeEdit edit
+) {
+    u64 count = change_set_count(changes);
+    const Change* items = change_set_items(changes);
+    const u64* starts = change_set_new_starts(changes);
+    u64 pre_pos = edit.start;
+    if (insert_index > 0) {
+        u64 prev = insert_index - 1;
+        u64 prev_new_end = starts[prev] + items[prev].inserted_len;
+        u64 prev_old_end = items[prev].pos + items[prev].deleted_len;
+        assert(edit.start >= prev_new_end);
+        pre_pos = prev_old_end + (edit.start - prev_new_end);
+    }
+    Change added = {
+        .pos = pre_pos,
+        .deleted_len = edit.deleted_len,
+        .inserted_len = edit.inserted_len,
+    };
+    u64 next_bytes = 0;
+    ExecStatus status = checked_byte_size(count + 1, static_cast(u64, sizeof(Change)), &next_bytes);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = byte_buffer_resize(changes->buffer, next_bytes);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    Change* mut = mutable_items(changes);
+    if (insert_index < count) {
+        core_memmove(
+            mut + insert_index + 1, mut + insert_index,
+            (count - insert_index) * static_cast(u64, sizeof(Change))
+        );
+    }
+    mut[insert_index] = added;
+    return rebuild_prefix_from(changes, insert_index);
+}
+
+/**
+ * coalesce records [low..high] with edit, removing the span entirely when it cancels out.
+ *
+ * @param changes non-null change set to mutate
+ * @param low index of the first overlapping record
+ * @param high index of the last overlapping record
+ * @param edit incoming edit span in current post-edit coordinates
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] static ExecStatus merge_overlapping_changes(
+    ChangeSet* changes,
+    u64 low,
+    u64 high,
+    ChangeEdit edit
+) {
+    u64 count = change_set_count(changes);
+    const Change* items = change_set_items(changes);
+    const u64* starts = change_set_new_starts(changes);
+    u64 edit_end = edit.start + edit.deleted_len;
     u64 low_start = starts[low];
     u64 high_end = starts[high] + items[high].inserted_len;
-    u64 orig_before = edit_start < low_start ? low_start - edit_start : 0;
+    u64 orig_before = edit.start < low_start ? low_start - edit.start : 0;
     u64 orig_after = edit_end > high_end ? edit_end - high_end : 0;
     u64 merged_pos = items[low].pos - orig_before;
     u64 merged_del =
         orig_before + ((items[high].pos + items[high].deleted_len) - items[low].pos) + orig_after;
-    u64 span_low = min_u64(low_start, edit_start);
-    u64 span_high = max_u64(high_end, edit_end);
-    u64 span_len = span_high - span_low;
-    u64 merged_ins = (span_len - deleted_length) + inserted_length;
+    u64 span_len = max_u64(high_end, edit_end) - min_u64(low_start, edit.start);
+    u64 merged_ins = (span_len - edit.deleted_len) + edit.inserted_len;
 
     u64 span_count = (high - low) + 1;
     Change* mut = mutable_items(changes);
@@ -527,6 +551,49 @@ void change_set_clear(ChangeSet* changes) {
         static_cast(void, status);
     }
     return rebuild_prefix_from(changes, low);
+}
+
+/**
+ * compose an edit applied in the current post-edit coordinate space into the change set.
+ *
+ * merges overlapping or adjacent spans and cancels net no-op edits automatically.
+ *
+ * @param changes target change set to update
+ * @param current_offset start offset of the edit in current coordinates
+ * @param deleted_length number of bytes removed starting at current_offset
+ * @param inserted_length number of bytes inserted at current_offset
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null changes,
+ * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus change_set_record_open(
+    ChangeSet* changes,
+    u64 current_offset,
+    u64 deleted_length,
+    u64 inserted_length
+) {
+    if (changes == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (deleted_length == 0 && inserted_length == 0) {
+        return STATUS_OK;
+    }
+    u64 count = change_set_count(changes);
+    const u64* starts = change_set_new_starts(changes);
+    if (count > 0 && current_offset >= starts[count - 1]) {
+        return record_at_tail(changes, current_offset, deleted_length, inserted_length);
+    }
+    ChangeEdit edit = {
+        .start = current_offset,
+        .deleted_len = deleted_length,
+        .inserted_len = inserted_length,
+    };
+    u64 edit_end = current_offset + deleted_length;
+    u64 left = first_candidate_change(changes, current_offset);
+    if (left >= count || starts[left] > edit_end) {
+        return insert_disjoint_change(changes, left, edit);
+    }
+    u64 high = last_overlapping_change(changes, left, edit_end);
+    return merge_overlapping_changes(changes, left, high, edit);
 }
 
 /**

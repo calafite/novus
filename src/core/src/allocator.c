@@ -290,43 +290,38 @@ static const AllocatorVtable ARENA_VTABLE = {
 /**
  * resize or replace a previously allocated block through an allocator vtable.
  *
- * asserts out_memory is non-null. allocates a fresh block when memory is null; frees memory
- * and writes null when new_size is zero. leaves out_memory unchanged and retains ownership of
- * memory when reallocation fails.
+ * asserts out_memory is non-null. allocates a fresh block when spec.memory is null; frees
+ * spec.memory and writes null when spec.new_size is zero. leaves out_memory unchanged and retains
+ * ownership of spec.memory when reallocation fails.
  *
  * @param allocator valid allocator handle
- * @param memory existing allocation pointer, or null to allocate fresh storage
- * @param old_size size in bytes of the existing allocation
- * @param new_size requested size in bytes of the replacement allocation
- * @param alignment required power-of-two byte alignment
+ * @param spec reallocation parameters containing existing pointer, sizes, and alignment
  * @param out_memory non-null output receiving the resized pointer
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for invalid allocator or
  * alignment, or STATUS_ERR_OOM when allocation fails
  */
 [[nodiscard]] ExecStatus allocator_realloc(
     Allocator allocator,
-    void* memory,
-    u64 old_size,
-    u64 new_size,
-    u64 alignment,
+    ReallocSpec spec,
     void** out_memory
 ) {
     assert(out_memory != nullptr);
-    if (!allocator_is_valid(allocator) || !is_pow2_u64(alignment)) {
+    if (!allocator_is_valid(allocator) || !is_pow2_u64(spec.alignment)) {
         return STATUS_ERR_INVALID;
     }
-    if (new_size == 0) {
-        if (memory != nullptr) {
-            allocator.vtable->free(allocator.context, memory, old_size);
+    if (spec.new_size == 0) {
+        if (spec.memory != nullptr) {
+            allocator.vtable->free(allocator.context, spec.memory, spec.old_size);
         }
         *out_memory = nullptr;
         return STATUS_OK;
     }
-    if (memory == nullptr) {
-        return allocator_alloc(allocator, new_size, alignment, out_memory);
+    if (spec.memory == nullptr) {
+        return allocator_alloc(allocator, spec.new_size, spec.alignment, out_memory);
     }
-    void* replacement =
-        allocator.vtable->realloc(allocator.context, memory, old_size, new_size, alignment);
+    void* replacement = allocator.vtable->realloc(
+        allocator.context, spec.memory, spec.old_size, spec.new_size, spec.alignment
+    );
     if (replacement == nullptr) {
         return STATUS_ERR_OOM;
     }

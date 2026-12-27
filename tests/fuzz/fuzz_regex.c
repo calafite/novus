@@ -833,10 +833,13 @@ static void check_forward(
     uint64_t caps[SLOT_NONE_COUNT];
     bool want = ref_find_fwd(sc, p, t, from, bound, REF_NONE, false, caps);
     RegexSearch* s = nullptr;
-    TEST_ASSERT(
-        regex_search_create(allocator_heap(), re, REGEX_DIR_FORWARD, from, bound, false, &s)
-        == STATUS_OK
-    );
+    RegexSearchSpec spec = {
+        .direction = REGEX_DIR_FORWARD,
+        .from_offset = from,
+        .bound_offset = bound,
+        .anchored = false,
+    };
+    TEST_ASSERT(regex_search_create(allocator_heap(), re, spec, &s) == STATUS_OK);
     RegexMatch m = { 0 };
     RegexStep r = drive(s, text, 1 + rng_below(rng, 9), &m);
     *ok = *ok && (r == REGEX_STEP_FOUND) == want && (!want || same_match(&m, caps, p->groups));
@@ -860,10 +863,13 @@ static void check_backward(
     uint64_t caps[SLOT_NONE_COUNT];
     bool want = ref_find_back(sc, p, t, from, lo, caps);
     RegexSearch* s = nullptr;
-    TEST_ASSERT(
-        regex_search_create(allocator_heap(), re, REGEX_DIR_BACKWARD, from, lo, false, &s)
-        == STATUS_OK
-    );
+    RegexSearchSpec spec = {
+        .direction = REGEX_DIR_BACKWARD,
+        .from_offset = from,
+        .bound_offset = lo,
+        .anchored = false,
+    };
+    TEST_ASSERT(regex_search_create(allocator_heap(), re, spec, &s) == STATUS_OK);
     RegexMatch m = { 0 };
     RegexStep r = drive(s, text, 1 + rng_below(rng, 9), &m);
     *ok = *ok && (r == REGEX_STEP_FOUND) == want && (!want || same_match(&m, caps, p->groups));

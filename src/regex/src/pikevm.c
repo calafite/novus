@@ -391,6 +391,91 @@ static void push_pending(RegexSearch* search, u32 pc, const u64* captures) {
     search->pending_count += 1;
 }
 
+typedef struct {
+    RegexSearch* search;
+    const RxInst* program;
+    const BoundaryCtx* context;
+    u32* marks;
+    StackEntry* stack;
+    u64* live;
+    u64* current;
+    u64 offset;
+    u32 live_count;
+} ClosureCtx;
+
+/**
+ * record a consuming or matching instruction as a live thread with current capture slots.
+ *
+ * @param closure non-null closure expansion context
+ * @param pc bytecode instruction index to append
+ */
+static void record_live_thread(ClosureCtx* closure, u32 pc) {
+    u64* target = closure->live + static_cast(u64, closure->live_count) * closure->search->stride;
+    target[0] = pc;
+    core_memcpy(
+        target + 1, closure->current, static_cast(u64, closure->search->slot_count) * sizeof(u64)
+    );
+    closure->live_count += 1;
+}
+
+/**
+ * follow epsilon transitions starting from initial_pc using the explicit closure stack.
+ *
+ * @param closure non-null closure expansion context
+ * @param initial_pc starting bytecode instruction index
+ */
+static void expand_closure_thread(ClosureCtx* closure, u32 initial_pc) {
+    u32 stack_top = 0;
+    closure->stack[stack_top] = (StackEntry){ .pc = initial_pc, .slot = STACK_EXPLORE };
+    stack_top += 1;
+    while (stack_top > 0) {
+        stack_top -= 1;
+        StackEntry entry = closure->stack[stack_top];
+        if (entry.slot != STACK_EXPLORE) {
+            closure->current[entry.slot] = entry.value;
+            continue;
+        }
+        u32 pc = entry.pc;
+        bool running = true;
+        while (running && closure->marks[pc] != closure->search->generation) {
+            closure->marks[pc] = closure->search->generation;
+            const RxInst* inst = &closure->program[pc];
+            switch (static_cast(RxOp, inst->opcode)) {
+            case RXOP_JMP:
+                pc = inst->first;
+                break;
+            case RXOP_SPLIT:
+                closure->stack[stack_top] =
+                    (StackEntry){ .pc = inst->second, .slot = STACK_EXPLORE };
+                stack_top += 1;
+                pc = inst->first;
+                break;
+            case RXOP_SAVE:
+                closure->stack[stack_top] = (StackEntry){
+                    .slot = inst->first,
+                    .value = closure->current[inst->first],
+                };
+                stack_top += 1;
+                closure->current[inst->first] = closure->offset;
+                pc += 1;
+                break;
+            case RXOP_ASSERT:
+                running = assertion_holds(u8_from_u32(inst->first), closure->context);
+                pc += running ? 1U : 0U;
+                break;
+            case RXOP_CHAR:
+            case RXOP_RAW:
+            case RXOP_ANY:
+            case RXOP_CLASS:
+            case RXOP_MATCH:
+                record_live_thread(closure, pc);
+                running = false;
+                break;
+            }
+        }
+    }
+}
+
 /**
  * expand epsilon transitions for all pending threads into the live thread list.
  *
@@ -407,116 +492,52 @@ static void push_pending(RegexSearch* search, u32 pc, const u64* captures) {
     u64 offset
 ) {
     next_generation(search);
-    u32* marks =
-        reinterpret_cast(u32*, static_cast(void*, byte_buffer_mutable_data(search->marks)));
-    StackEntry* stack =
-        reinterpret_cast(StackEntry*, static_cast(void*, byte_buffer_mutable_data(search->stack)));
+    ClosureCtx ctx = {
+        .search = search,
+        .program = program,
+        .context = context,
+        .marks =
+            reinterpret_cast(u32*, static_cast(void*, byte_buffer_mutable_data(search->marks))),
+        .stack = reinterpret_cast(
+            StackEntry*, static_cast(void*, byte_buffer_mutable_data(search->stack))
+        ),
+        .live = buffer_words(search->live),
+        .current = search->scratch,
+        .offset = offset,
+        .live_count = 0,
+    };
     const u64* pending = buffer_words_const(search->pending);
-    u64* live = buffer_words(search->live);
-    u64* current = search->scratch;
-    u32 live_count = 0;
     for (u32 thread_index = 0; thread_index < search->pending_count; thread_index += 1) {
         const u64* thread = pending + static_cast(u64, thread_index) * search->stride;
-        core_memcpy(current, thread + 1, static_cast(u64, search->slot_count) * sizeof(u64));
-        u32 stack_top = 0;
-        stack[stack_top] = (StackEntry){
-            .pc = u32_from_u64(thread[0]),
-            .slot = STACK_EXPLORE,
-            .value = 0,
-        };
-        stack_top += 1;
-        while (stack_top > 0) {
-            stack_top -= 1;
-            StackEntry entry = stack[stack_top];
-            if (entry.slot != STACK_EXPLORE) {
-                current[entry.slot] = entry.value;
-                continue;
-            }
-            u32 pc = entry.pc;
-            bool running = true;
-            while (running) {
-                if (marks[pc] == search->generation) {
-                    break;
-                }
-                marks[pc] = search->generation;
-                const RxInst* inst = &program[pc];
-                switch (static_cast(RxOp, inst->opcode)) {
-                case RXOP_JMP:
-                    pc = inst->first;
-                    break;
-                case RXOP_SPLIT:
-                    stack[stack_top] = (StackEntry){
-                        .pc = inst->second,
-                        .slot = STACK_EXPLORE,
-                        .value = 0,
-                    };
-                    stack_top += 1;
-                    pc = inst->first;
-                    break;
-                case RXOP_SAVE:
-                    stack[stack_top] = (StackEntry){
-                        .pc = 0,
-                        .slot = inst->first,
-                        .value = current[inst->first],
-                    };
-                    stack_top += 1;
-                    current[inst->first] = offset;
-                    pc += 1;
-                    break;
-                case RXOP_ASSERT:
-                    if (assertion_holds(u8_from_u32(inst->first), context)) {
-                        pc += 1;
-                    } else {
-                        running = false;
-                    }
-                    break;
-                case RXOP_CHAR:
-                case RXOP_RAW:
-                case RXOP_ANY:
-                case RXOP_CLASS:
-                case RXOP_MATCH: {
-                    u64* target = live + static_cast(u64, live_count) * search->stride;
-                    target[0] = pc;
-                    core_memcpy(
-                        target + 1, current, static_cast(u64, search->slot_count) * sizeof(u64)
-                    );
-                    live_count += 1;
-                    running = false;
-                    break;
-                }
-                }
-            }
-        }
+        core_memcpy(ctx.current, thread + 1, static_cast(u64, search->slot_count) * sizeof(u64));
+        expand_closure_thread(&ctx, u32_from_u64(thread[0]));
     }
-    return live_count;
+    return ctx.live_count;
 }
+
+typedef struct {
+    const RxInst* program;
+    u32 live_count;
+    u64 offset;
+    const DecodedToken* token;
+    bool consumable;
+} AdvanceSpec;
 
 /**
  * advance live threads across one input token, recording the highest-priority match.
  *
  * @param search non-null search cursor
- * @param program active bytecode instruction array
- * @param live_count number of entries in search->live
- * @param offset current byte offset in the text source
- * @param token non-null decoded input token
- * @param consumable true when token fits inside the search boundary
+ * @param spec non-null step parameters holding program, thread count, offset, and token
  */
-static void advance_threads(
-    RegexSearch* search,
-    const RxInst* program,
-    u32 live_count,
-    u64 offset,
-    const DecodedToken* token,
-    bool consumable
-) {
+static void advance_threads(RegexSearch* search, const AdvanceSpec* spec) {
     const u64* live = buffer_words_const(search->live);
     search->pending_count = 0;
-    for (u32 index = 0; index < live_count; index += 1) {
+    for (u32 index = 0; index < spec->live_count; index += 1) {
         const u64* thread = live + static_cast(u64, index) * search->stride;
         u32 pc = u32_from_u64(thread[0]);
-        const RxInst* inst = &program[pc];
+        const RxInst* inst = &spec->program[pc];
         if (inst->opcode == RXOP_MATCH) {
-            if (search->must_end == REGEX_NO_POS || search->must_end == offset) {
+            if (search->must_end == REGEX_NO_POS || search->must_end == spec->offset) {
                 search->matched = true;
                 core_memcpy(
                     search->best, thread + 1, static_cast(u64, search->slot_count) * sizeof(u64)
@@ -525,7 +546,7 @@ static void advance_threads(
             }
             continue;
         }
-        if (consumable && token_matches(search->regex, inst, token)) {
+        if (spec->consumable && token_matches(search->regex, inst, spec->token)) {
             push_pending(search, pc + 1, thread + 1);
         }
     }
@@ -687,6 +708,61 @@ typedef enum : u8 {
 } PosOutcome;
 
 /**
+ * decode the next token in the search direction and update boundary lookahead bytes.
+ *
+ * @param search non-null search cursor
+ * @param run non-null per-call execution state
+ * @param offset current byte offset in the text source
+ * @param out_token non-null output receiving the decoded token
+ * @return true when the decoded token lies within the search boundary
+ */
+static bool load_step_token(
+    const RegexSearch* search,
+    SearchRun* run,
+    u64 offset,
+    DecodedToken* out_token
+) {
+    bool forward = search->direction == REGEX_DIR_FORWARD;
+    bool have_token = forward ? offset < run->reader.total : offset > 0;
+    if (!have_token) {
+        if (forward) {
+            run->context.has_next = false;
+        } else {
+            run->context.has_prev = false;
+        }
+        return false;
+    }
+    *out_token =
+        forward ? decode_forward(&run->reader, offset) : decode_backward(&run->reader, offset);
+    if (forward) {
+        run->context.has_next = true;
+        run->context.next_byte = out_token->first_byte;
+        return offset + out_token->byte_count <= search->bound;
+    }
+    run->context.has_prev = true;
+    run->context.prev_byte = out_token->last_byte;
+    return offset - out_token->byte_count >= search->bound;
+}
+
+/**
+ * seed a fresh unanchored or initial anchored start thread at pc 0.
+ *
+ * @param search non-null search cursor
+ */
+static void seed_start_thread(RegexSearch* search) {
+    if (search->matched || (search->anchored && search->started)) {
+        return;
+    }
+    u64* start =
+        buffer_words(search->pending) + static_cast(u64, search->pending_count) * search->stride;
+    start[0] = 0;
+    for (u32 index = 0; index < search->slot_count; index += 1) {
+        start[1 + index] = REGEX_NO_POS;
+    }
+    search->pending_count += 1;
+}
+
+/**
  * execute one token step of the Pike VM at search->position.
  *
  * @param search non-null search cursor
@@ -699,52 +775,32 @@ typedef enum : u8 {
     SearchRun* run,
     RegexBudget budget
 ) {
-    Reader* reader = &run->reader;
     bool forward = search->direction == REGEX_DIR_FORWARD;
     if (forward && !search->anchored && !search->matched && search->pending_count == 0
         && search->regex->prefix_length > 0) {
-        SkipResult skip = skip_to_prefix(search, reader, budget, &run->spent);
+        SkipResult skip = skip_to_prefix(search, &run->reader, budget, &run->spent);
         if (skip == SKIP_NONE) {
             return POS_DONE;
         }
-        run->context = fetch_context(reader, search->position);
+        run->context = fetch_context(&run->reader, search->position);
         if (skip == SKIP_BUDGET) {
             return POS_BUDGET;
         }
     }
     u64 offset = search->position;
-    bool have_token = forward ? offset < reader->total : offset > 0;
     DecodedToken token = { 0 };
-    bool consumable = false;
-    if (have_token) {
-        token = forward ? decode_forward(reader, offset) : decode_backward(reader, offset);
-        consumable = forward ? offset + token.byte_count <= search->bound
-                             : offset - token.byte_count >= search->bound;
-        if (forward) {
-            run->context.has_next = true;
-            run->context.next_byte = token.first_byte;
-        } else {
-            run->context.has_prev = true;
-            run->context.prev_byte = token.last_byte;
-        }
-    } else if (forward) {
-        run->context.has_next = false;
-    } else {
-        run->context.has_prev = false;
-    }
+    bool consumable = load_step_token(search, run, offset, &token);
     const RxInst* program = program_for(search);
-    if (!search->matched && (!search->anchored || !search->started)) {
-        u64* start = buffer_words(search->pending)
-                     + static_cast(u64, search->pending_count) * search->stride;
-        start[0] = 0;
-        for (u32 index = 0; index < search->slot_count; index += 1) {
-            start[1 + index] = REGEX_NO_POS;
-        }
-        search->pending_count += 1;
-    }
+    seed_start_thread(search);
     search->started = true;
-    u32 live_count = run_closure(search, program, &run->context, offset);
-    advance_threads(search, program, live_count, offset, &token, consumable);
+    AdvanceSpec advance = {
+        .program = program,
+        .live_count = run_closure(search, program, &run->context, offset),
+        .offset = offset,
+        .token = &token,
+        .consumable = consumable,
+    };
+    advance_threads(search, &advance);
     if (!consumable) {
         return POS_DONE;
     }
@@ -927,20 +983,14 @@ void regex_search_reset(
  *
  * @param allocator valid allocator owning the search handle and working buffers
  * @param regex non-null compiled regular expression that must outlive the search
- * @param direction forward or backward scan direction
- * @param from_offset starting byte offset
- * @param bound_offset inclusive search boundary offset
- * @param anchored true to restrict the match start to from_offset
+ * @param spec search direction, offset bounds, and anchoring mode
  * @param out_search non-null output receiving the created search handle, set to null on error
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID, or STATUS_ERR_OOM
  */
 [[nodiscard]] ExecStatus regex_search_create(
     Allocator allocator,
     const Regex* regex,
-    RegexDir direction,
-    u64 from_offset,
-    u64 bound_offset,
-    bool anchored,
+    RegexSearchSpec spec,
     RegexSearch** out_search
 ) {
     if (out_search == nullptr) {
@@ -981,8 +1031,8 @@ void regex_search_reset(
         regex_search_destroy(search);
         return status;
     }
-    regex_search_reset(search, direction, from_offset, bound_offset);
-    search->anchored = anchored;
+    regex_search_reset(search, spec.direction, spec.from_offset, spec.bound_offset);
+    search->anchored = spec.anchored;
     *out_search = search;
     return STATUS_OK;
 }

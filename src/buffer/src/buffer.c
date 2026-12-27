@@ -379,6 +379,92 @@ fail:
 }
 
 /**
+ * allocate an empty named buffer when opening a file path that does not yet exist.
+ *
+ * @param allocator valid allocator owning the new buffer
+ * @param path non-empty file path slice to store on the buffer
+ * @param out_buffer non-null output receiving the created buffer handle
+ * @return execution status; STATUS_OK on success or allocation failure
+ */
+static ExecStatus create_missing_named_buffer(
+    Allocator allocator,
+    ByteSlice path,
+    Buffer** out_buffer
+) {
+    Buffer* created = nullptr;
+    ExecStatus status = buffer_create_empty(allocator, &created);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = buffer_set_file_path(created, path);
+    if (status != STATUS_OK) {
+        buffer_destroy(created);
+        return status;
+    }
+    *out_buffer = created;
+    return STATUS_OK;
+}
+
+/**
+ * open and load file contents from path into buffer->orig and normalize line endings.
+ *
+ * @param buffer non-null buffer shell owning buffer->orig
+ * @param scratch non-null scratch arena for path null-termination
+ * @param path non-empty file path byte slice
+ * @param file_size expected file byte length from stat
+ * @param mmap_threshold byte size threshold at or above which file data is memory-mapped
+ * @return execution status; STATUS_OK on success or IO/memory failure
+ */
+static ExecStatus load_orig_file(
+    Buffer* buffer,
+    Arena* scratch,
+    ByteSlice path,
+    u64 file_size,
+    u64 mmap_threshold
+) {
+    i32 descriptor = -1;
+    ExecStatus status = fs_open_read(scratch, path, &descriptor);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = orig_store_load_fd(&buffer->orig, descriptor, file_size, mmap_threshold);
+    fs_close(descriptor);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    return normalize_loaded(buffer);
+}
+
+/**
+ * initialize change set, piece tree, undo tree, and stored path for a freshly loaded buffer.
+ *
+ * @param buffer non-null buffer shell with orig data already loaded
+ * @param path non-empty file path byte slice
+ * @param out_root non-null output receiving the initial piece tree root
+ * @return execution status; STATUS_OK on success or allocation failure
+ */
+static ExecStatus init_loaded_trees(Buffer* buffer, ByteSlice path, NodeId* out_root) {
+    ExecStatus status = change_set_create(buffer->allocator, &buffer->open_changes);
+    if (status == STATUS_OK) {
+        status = piece_tree_init(&buffer->pieces, &buffer->orig, &buffer->add, 16);
+    }
+    NodeId initial_root = NODE_NULL;
+    if (status == STATUS_OK) {
+        status = piece_tree_build_orig(&buffer->pieces, &initial_root);
+    }
+    if (status == STATUS_OK) {
+        status = undo_tree_create(buffer->allocator, initial_root, &buffer->undo);
+    }
+    if (status == STATUS_OK) {
+        status = buffer_set_file_path(buffer, path);
+    }
+    if (status == STATUS_OK) {
+        *out_root = initial_root;
+    }
+    return status;
+}
+
+/**
  * open a file into a newly allocated buffer, creating an empty named buffer when missing.
  *
  * leaves out_buffer set to null on error.
@@ -408,18 +494,7 @@ fail:
     FileStat disk_stat = { 0 };
     ExecStatus status = fs_stat_path(scratch, path, &disk_stat);
     if (status == STATUS_ERR_NOT_FOUND) {
-        Buffer* created = nullptr;
-        status = buffer_create_empty(allocator, &created);
-        if (status != STATUS_OK) {
-            return status;
-        }
-        status = buffer_set_file_path(created, path);
-        if (status != STATUS_OK) {
-            buffer_destroy(created);
-            return status;
-        }
-        *out_buffer = created;
-        return STATUS_OK;
+        return create_missing_named_buffer(allocator, path, out_buffer);
     }
     if (status != STATUS_OK) {
         return status;
@@ -427,48 +502,20 @@ fail:
     if (!disk_stat.is_reg) {
         return STATUS_ERR_INVALID;
     }
-
     Buffer* buffer = nullptr;
     status = buffer_alloc_shell(allocator, &buffer);
     if (status != STATUS_OK) {
         return status;
     }
-    i32 descriptor = -1;
-    status = fs_open_read(scratch, path, &descriptor);
-    if (status != STATUS_OK) {
-        goto fail;
-    }
-    status = orig_store_load_fd(&buffer->orig, descriptor, disk_stat.size, mmap_threshold);
-    fs_close(descriptor);
-    if (status != STATUS_OK) {
-        goto fail;
-    }
-    status = normalize_loaded(buffer);
-    if (status != STATUS_OK) {
-        goto fail;
-    }
-    status = change_set_create(allocator, &buffer->open_changes);
-    if (status != STATUS_OK) {
-        goto fail;
-    }
-    status = piece_tree_init(&buffer->pieces, &buffer->orig, &buffer->add, 16);
-    if (status != STATUS_OK) {
-        goto fail;
-    }
     NodeId initial_root = NODE_NULL;
-    status = piece_tree_build_orig(&buffer->pieces, &initial_root);
-    if (status != STATUS_OK) {
-        goto fail;
+    status = load_orig_file(buffer, scratch, path, disk_stat.size, mmap_threshold);
+    if (status == STATUS_OK) {
+        status = init_loaded_trees(buffer, path, &initial_root);
     }
-    status = undo_tree_create(allocator, initial_root, &buffer->undo);
     if (status != STATUS_OK) {
-        goto fail;
+        buffer_destroy(buffer);
+        return status;
     }
-    status = buffer_set_file_path(buffer, path);
-    if (status != STATUS_OK) {
-        goto fail;
-    }
-
     buffer->active_root = initial_root;
     buffer->disk_stat = disk_stat;
     buffer->has_disk_stat = true;
@@ -478,10 +525,6 @@ fail:
     buffer->saved_undo_id = undo_tree_current(buffer->undo);
     *out_buffer = buffer;
     return STATUS_OK;
-
-fail:
-    buffer_destroy(buffer);
-    return status;
 }
 
 /**
@@ -1039,10 +1082,15 @@ void buffer_mark_saved(Buffer* buffer) {
         return STATUS_OK;
     }
     UndoId committed_id = UNDO_NULL;
-    ExecStatus status = undo_tree_commit(
-        buffer->undo, buffer->active_root, buffer->open_gen, fs_monotonic_ns(),
-        buffer->open_changes, byte_buffer_slice(buffer->open_pre_sel), post_selection, &committed_id
-    );
+    UndoCommitSpec spec = {
+        .frozen_root = buffer->active_root,
+        .gen_id = buffer->open_gen,
+        .timestamp_ns = fs_monotonic_ns(),
+        .changes = buffer->open_changes,
+        .pre_selection = byte_buffer_slice(buffer->open_pre_sel),
+        .post_selection = post_selection,
+    };
+    ExecStatus status = undo_tree_commit(buffer->undo, spec, &committed_id);
     if (status != STATUS_OK) {
         return status;
     }
@@ -1331,6 +1379,161 @@ void buffer_edit_abort(BufferEdit* edit) {
     return STATUS_OK;
 }
 
+typedef struct {
+    ByteSlice resolved_path;
+    FileStat stat;
+    bool exists;
+} SaveTarget;
+
+/**
+ * detect whether saving to target would clobber an external modification or existing file.
+ *
+ * @param buffer non-null buffer handle
+ * @param override_path optional destination path overriding the buffer path
+ * @param current_path existing path recorded on buffer
+ * @param target non-null resolved target metadata
+ * @return execution status; STATUS_OK when safe to save, or STATUS_ERR_CONFLICT when blocked
+ */
+static ExecStatus check_save_conflict(
+    const Buffer* buffer,
+    ByteSlice override_path,
+    ByteSlice current_path,
+    const SaveTarget* target
+) {
+    bool saving_own_path = override_path.len == 0 || slice_eq(override_path, current_path);
+    if (!saving_own_path) {
+        return target->exists ? STATUS_ERR_CONFLICT : STATUS_OK;
+    }
+    if (buffer->has_disk_stat) {
+        if (!target->exists || !stat_matches_disk(&target->stat, &buffer->disk_stat)) {
+            return STATUS_ERR_CONFLICT;
+        }
+        return STATUS_OK;
+    }
+    return target->exists ? STATUS_ERR_CONFLICT : STATUS_OK;
+}
+
+/**
+ * attempt to write buffer contents to a sibling temp file and atomically replace target.
+ *
+ * sets out_did_atomic false when unprivileged ownership transfer or temp creation falls back to
+ * in-place writing.
+ *
+ * @param buffer non-null buffer handle
+ * @param scratch non-null scratch arena for path operations
+ * @param target non-null resolved destination target
+ * @param out_did_atomic non-null output reporting whether atomic rename succeeded
+ * @return execution status; STATUS_OK on success or fallback, or error status on hard failure
+ */
+static ExecStatus save_atomic(
+    Buffer* buffer,
+    Arena* scratch,
+    const SaveTarget* target,
+    bool* out_did_atomic
+) {
+    *out_did_atomic = false;
+    HeapBuf temp_path = { 0 };
+    heap_buf_init(&temp_path);
+    i32 temp_fd = -1;
+    bool perm_denied = false;
+    ExecStatus status =
+        fs_create_temp_sibling(scratch, target->resolved_path, &temp_path, &temp_fd, &perm_denied);
+    if (status != STATUS_OK) {
+        heap_buf_destroy(&temp_path);
+        return (perm_denied && target->exists) ? STATUS_OK : status;
+    }
+    ByteSlice temp_slice = slice_from_parts(temp_path.data, temp_path.len);
+    u64 written = 0;
+    status = write_tree_to_fd(buffer, temp_fd, &written);
+    if (status == STATUS_OK) {
+        status = fs_sync_fd(temp_fd);
+    }
+    bool owner_ok = true;
+    if (status == STATUS_OK && target->exists) {
+        status = fs_copy_metadata(temp_fd, &target->stat, &owner_ok);
+    }
+    fs_close(temp_fd);
+    if (status != STATUS_OK) {
+        static_cast(void, fs_unlink(scratch, temp_slice));
+    } else if (!owner_ok) {
+        static_cast(void, fs_unlink(scratch, temp_slice));
+    } else {
+        status = fs_rename_replace(scratch, temp_slice, target->resolved_path);
+        if (status != STATUS_OK) {
+            static_cast(void, fs_unlink(scratch, temp_slice));
+        } else {
+            static_cast(void, fs_sync_parent_dir(scratch, target->resolved_path));
+            *out_did_atomic = true;
+        }
+    }
+    heap_buf_destroy(&temp_path);
+    return status;
+}
+
+/**
+ * promote mapped original data to heap and write buffer contents in place to target.
+ *
+ * @param buffer non-null buffer handle
+ * @param scratch non-null scratch arena for path operations
+ * @param target non-null resolved destination target
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
+static ExecStatus save_inplace(Buffer* buffer, Arena* scratch, const SaveTarget* target) {
+    ExecStatus status = orig_store_promote_to_heap(&buffer->orig);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    u32 create_mode = target->exists ? target->stat.mode : 0644U;
+    i32 out_fd = -1;
+    status = fs_open_write_inplace(scratch, target->resolved_path, create_mode, &out_fd);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    u64 written = 0;
+    status = write_tree_to_fd(buffer, out_fd, &written);
+    if (status == STATUS_OK && (!target->exists || target->stat.is_reg)) {
+        status = fs_truncate(out_fd, written);
+    }
+    if (status == STATUS_OK) {
+        status = fs_sync_fd(out_fd);
+    }
+    fs_close(out_fd);
+    return status;
+}
+
+/**
+ * persist buffer path, updated disk stat, saved undo marker, and notify observers after save.
+ *
+ * @param buffer non-null buffer handle
+ * @param scratch non-null scratch arena for stat lookup
+ * @param override_path optional replacement path saved to buffer->file_path
+ * @param resolved_path resolved filesystem path to stat
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
+static ExecStatus commit_save_metadata(
+    Buffer* buffer,
+    Arena* scratch,
+    ByteSlice override_path,
+    ByteSlice resolved_path
+) {
+    if (override_path.len > 0) {
+        byte_buffer_clear(buffer->file_path);
+        ExecStatus status = byte_buffer_append(buffer->file_path, override_path);
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
+    ExecStatus status = fs_stat_path(scratch, resolved_path, &buffer->disk_stat);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    buffer->has_disk_stat = true;
+    buffer->saved_undo_id = undo_tree_current(buffer->undo);
+    buffer->format_dirty = false;
+    notify_saved(buffer);
+    return STATUS_OK;
+}
+
 /**
  * persist buffer contents to disk using atomic rename when safe or in-place write otherwise.
  *
@@ -1362,135 +1565,42 @@ void buffer_edit_abort(BufferEdit* edit) {
     if (raw_path.len == 0) {
         return STATUS_ERR_INVALID;
     }
-
     HeapBuf resolved_path = { 0 };
-    HeapBuf temp_path = { 0 };
     heap_buf_init(&resolved_path);
-    heap_buf_init(&temp_path);
-
     ExecStatus status = fs_resolve_target_path(scratch, raw_path, &resolved_path);
     if (status != STATUS_OK) {
-        goto cleanup;
+        heap_buf_destroy(&resolved_path);
+        return status;
     }
-    ByteSlice resolved_slice = slice_from_parts(resolved_path.data, resolved_path.len);
-
-    FileStat target_stat = { 0 };
-    bool target_exists = false;
-    status = fs_stat_path(scratch, resolved_slice, &target_stat);
+    SaveTarget target = {
+        .resolved_path = slice_from_parts(resolved_path.data, resolved_path.len),
+    };
+    status = fs_stat_path(scratch, target.resolved_path, &target.stat);
     if (status == STATUS_OK) {
-        target_exists = true;
+        target.exists = true;
     } else if (status != STATUS_ERR_NOT_FOUND) {
-        goto cleanup;
+        heap_buf_destroy(&resolved_path);
+        return status;
     }
-
+    status = STATUS_OK;
     if (!force) {
-        bool saving_own_path = override_path.len == 0 || slice_eq(override_path, current_path);
-        if (saving_own_path) {
-            if (buffer->has_disk_stat) {
-                if (!target_exists || !stat_matches_disk(&target_stat, &buffer->disk_stat)) {
-                    status = STATUS_ERR_CONFLICT;
-                    goto cleanup;
-                }
-            } else if (target_exists) {
-                status = STATUS_ERR_CONFLICT;
-                goto cleanup;
-            }
-        } else if (target_exists) {
-            status = STATUS_ERR_CONFLICT;
-            goto cleanup;
-        }
+        status = check_save_conflict(buffer, override_path, current_path, &target);
     }
-
-    if (override_path.len > 0) {
+    if (status == STATUS_OK && override_path.len > 0) {
         status = byte_buffer_reserve(buffer->file_path, override_path.len);
-        if (status != STATUS_OK) {
-            goto cleanup;
-        }
     }
-
-    bool use_atomic =
-        !target_exists || (target_stat.is_reg && target_stat.nlink == 1 && !target_stat.has_xattr);
     bool did_atomic = false;
-    if (use_atomic) {
-        i32 temp_fd = -1;
-        bool perm_denied = false;
-        status =
-            fs_create_temp_sibling(scratch, resolved_slice, &temp_path, &temp_fd, &perm_denied);
-        if (status == STATUS_OK) {
-            ByteSlice temp_slice = slice_from_parts(temp_path.data, temp_path.len);
-            u64 written = 0;
-            status = write_tree_to_fd(buffer, temp_fd, &written);
-            if (status == STATUS_OK) {
-                status = fs_sync_fd(temp_fd);
-            }
-            bool owner_ok = true;
-            if (status == STATUS_OK && target_exists) {
-                status = fs_copy_metadata(temp_fd, &target_stat, &owner_ok);
-            }
-            fs_close(temp_fd);
-            if (status != STATUS_OK) {
-                static_cast(void, fs_unlink(scratch, temp_slice));
-                goto cleanup;
-            }
-            if (!owner_ok) {
-                static_cast(void, fs_unlink(scratch, temp_slice));
-            } else {
-                status = fs_rename_replace(scratch, temp_slice, resolved_slice);
-                if (status != STATUS_OK) {
-                    static_cast(void, fs_unlink(scratch, temp_slice));
-                    goto cleanup;
-                }
-                static_cast(void, fs_sync_parent_dir(scratch, resolved_slice));
-                did_atomic = true;
-            }
-        } else if (!(perm_denied && target_exists)) {
-            goto cleanup;
-        }
+    bool use_atomic =
+        !target.exists || (target.stat.is_reg && target.stat.nlink == 1 && !target.stat.has_xattr);
+    if (status == STATUS_OK && use_atomic) {
+        status = save_atomic(buffer, scratch, &target, &did_atomic);
     }
-
-    if (!did_atomic) {
-        status = orig_store_promote_to_heap(&buffer->orig);
-        if (status != STATUS_OK) {
-            goto cleanup;
-        }
-        u32 create_mode = target_exists ? target_stat.mode : 0644U;
-        i32 out_fd = -1;
-        status = fs_open_write_inplace(scratch, resolved_slice, create_mode, &out_fd);
-        if (status != STATUS_OK) {
-            goto cleanup;
-        }
-        u64 written = 0;
-        status = write_tree_to_fd(buffer, out_fd, &written);
-        if (status == STATUS_OK && (!target_exists || target_stat.is_reg)) {
-            status = fs_truncate(out_fd, written);
-        }
-        if (status == STATUS_OK) {
-            status = fs_sync_fd(out_fd);
-        }
-        fs_close(out_fd);
-        if (status != STATUS_OK) {
-            goto cleanup;
-        }
+    if (status == STATUS_OK && !did_atomic) {
+        status = save_inplace(buffer, scratch, &target);
     }
-
-    if (override_path.len > 0) {
-        byte_buffer_clear(buffer->file_path);
-        status = byte_buffer_append(buffer->file_path, override_path);
-        if (status != STATUS_OK) {
-            goto cleanup;
-        }
+    if (status == STATUS_OK) {
+        status = commit_save_metadata(buffer, scratch, override_path, target.resolved_path);
     }
-    status = fs_stat_path(scratch, resolved_slice, &buffer->disk_stat);
-    if (status != STATUS_OK) {
-        goto cleanup;
-    }
-    buffer->has_disk_stat = true;
-    buffer->saved_undo_id = undo_tree_current(buffer->undo);
-    buffer->format_dirty = false;
-    notify_saved(buffer);
-
-cleanup:
-    heap_buf_destroy(&temp_path);
     heap_buf_destroy(&resolved_path);
     return status;
 }

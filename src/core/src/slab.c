@@ -60,10 +60,13 @@ struct SlabPool {
             static_cast(u64, pool->slots_capacity) * static_cast(u64, pool->stride);
         u64 new_slots_bytes = static_cast(u64, new_capacity) * static_cast(u64, pool->stride);
         void* next_slots = nullptr;
-        ExecStatus status = allocator_realloc(
-            pool->allocator, pool->slots, old_slots_bytes, new_slots_bytes,
-            static_cast(u64, pool->element_align), &next_slots
-        );
+        ReallocSpec spec = {
+            .memory = pool->slots,
+            .old_size = old_slots_bytes,
+            .new_size = new_slots_bytes,
+            .alignment = static_cast(u64, pool->element_align),
+        };
+        ExecStatus status = allocator_realloc(pool->allocator, spec, &next_slots);
         if (status != STATUS_OK) {
             return status;
         }
@@ -72,10 +75,13 @@ struct SlabPool {
     }
     if (pool->live_capacity < new_capacity) {
         void* next_live = nullptr;
-        ExecStatus status = allocator_realloc(
-            pool->allocator, pool->slot_live, static_cast(u64, pool->live_capacity),
-            static_cast(u64, new_capacity), 1, &next_live
-        );
+        ReallocSpec spec = {
+            .memory = pool->slot_live,
+            .old_size = static_cast(u64, pool->live_capacity),
+            .new_size = static_cast(u64, new_capacity),
+            .alignment = 1,
+        };
+        ExecStatus status = allocator_realloc(pool->allocator, spec, &next_live);
         if (status != STATUS_OK) {
             return status;
         }

@@ -212,32 +212,27 @@ void undo_tree_destroy(UndoTree* tree);
  */
 [[nodiscard]] const UndoNode* undo_tree_get_const(const UndoTree* tree, UndoId node_id);
 
+typedef struct {
+    NodeId frozen_root;
+    u32 gen_id;
+    u64 timestamp_ns;
+    const ChangeSet* changes;
+    ByteSlice pre_selection;
+    ByteSlice post_selection;
+} UndoCommitSpec;
+
 /**
  * append a new child node under the current node and advance current to it.
  *
- * clones changes and copies both selection snapshots into tree-owned storage.
+ * clones spec.changes and copies both selection snapshots into tree-owned storage.
  *
  * @param tree non-null undo tree handle
- * @param frozen_root piece tree root representing the post-edit document state
- * @param gen_id edit generation identifier
- * @param timestamp_ns monotonic timestamp in nanoseconds
- * @param changes non-null change set describing the committed edit group
- * @param pre_selection encoded selection snapshot before the edit group
- * @param post_selection encoded selection snapshot after the edit group
+ * @param spec commit payload describing the frozen root, metadata, changes, and selections
  * @param out_id optional output receiving the new node identifier
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
  * STATUS_ERR_OVERFLOW on capacity overflow, or STATUS_ERR_OOM on allocation failure
  */
-[[nodiscard]] ExecStatus undo_tree_commit(
-    UndoTree* tree,
-    NodeId frozen_root,
-    u32 gen_id,
-    u64 timestamp_ns,
-    const ChangeSet* changes,
-    ByteSlice pre_selection,
-    ByteSlice post_selection,
-    UndoId* out_id
-);
+[[nodiscard]] ExecStatus undo_tree_commit(UndoTree* tree, UndoCommitSpec spec, UndoId* out_id);
 
 /**
  * report whether the undo tree can step back from current toward root.

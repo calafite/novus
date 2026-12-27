@@ -260,6 +260,113 @@ static i32 run_spawn(const i32 child_ends[3], char* argv[], i32* out_id) {
 }
 
 /**
+ * allocate and initialize a ChildProcess record with invalid PID and closed stream slots.
+ *
+ * @param allocator valid allocator owning the handle
+ * @param out_process non-null output receiving the initialized handle
+ * @return execution status; STATUS_OK on success or STATUS_ERR_OOM
+ */
+static ExecStatus alloc_process_shell(Allocator allocator, ChildProcess** out_process) {
+    void* raw_process = nullptr;
+    ExecStatus status = allocator_alloc_zero(
+        allocator, static_cast(u64, sizeof(ChildProcess)), static_cast(u64, alignof(ChildProcess)),
+        &raw_process
+    );
+    if (status != STATUS_OK) {
+        return status;
+    }
+    ChildProcess* process = static_cast(ChildProcess*, raw_process);
+    *process = (ChildProcess){
+        .allocator = allocator,
+        .process_id = -1,
+        .descriptors = { -1, -1, -1 },
+    };
+    *out_process = process;
+    return STATUS_OK;
+}
+
+/**
+ * copy a command slice into a null-terminated buffer owned by allocator.
+ *
+ * @param allocator valid allocator owning the copy
+ * @param command command bytes to duplicate
+ * @param out_copy non-null output receiving the null-terminated copy
+ * @param out_size non-null output receiving the allocated byte length
+ * @return execution status; STATUS_OK on success or STATUS_ERR_OOM
+ */
+static ExecStatus copy_command_cstr(
+    Allocator allocator,
+    ByteSlice command,
+    void** out_copy,
+    u64* out_size
+) {
+    u64 text_size = command.len + 1U;
+    ExecStatus status = allocator_alloc(allocator, text_size, 1U, out_copy);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (command.len > 0) {
+        core_memcpy(*out_copy, command.ptr, command.len);
+    }
+    static_cast(u8*, *out_copy)[command.len] = '\0';
+    *out_size = text_size;
+    return STATUS_OK;
+}
+
+/**
+ * release temporary pipe descriptors and command buffer allocated during spawn setup.
+ *
+ * @param allocator allocator owning command_copy
+ * @param pipes pipe descriptor matrix to close if still open
+ * @param command_copy temporary command buffer, or null
+ * @param text_size allocated byte size of command_copy
+ */
+static void cleanup_spawn_resources(
+    Allocator allocator,
+    i32 pipes[PROC_STREAM_COUNT][2],
+    void* command_copy,
+    u64 text_size
+) {
+    for (u32 index = 0; index < PROC_STREAM_COUNT; index += 1U) {
+        close_descriptor(&pipes[index][0]);
+        close_descriptor(&pipes[index][1]);
+    }
+    allocator_free(allocator, command_copy, text_size);
+}
+
+/**
+ * spawn the shell process connected to pipes and transfer the parent descriptors into process.
+ *
+ * @param process non-null initialized process handle receiving the PID and parent pipe ends
+ * @param pipes three initialized pipe pairs
+ * @param command_cstr null-terminated shell command string
+ * @return execution status; STATUS_OK on success or mapped spawn error
+ */
+static ExecStatus launch_child_pipes(
+    ChildProcess* process,
+    i32 pipes[PROC_STREAM_COUNT][2],
+    char* command_cstr
+) {
+    char shell_name[] = "sh";
+    char shell_flag[] = "-c";
+    char* argv[] = { shell_name, shell_flag, command_cstr, nullptr };
+    i32 child_ends[3] = { pipes[PROC_STDIN][0], pipes[PROC_STDOUT][1], pipes[PROC_STDERR][1] };
+    i32 spawned_id = -1;
+    i32 error_code = run_spawn(child_ends, argv, &spawned_id);
+    if (error_code != 0) {
+        return status_from_errno(error_code);
+    }
+    process->process_id = spawned_id;
+    process->descriptors[PROC_STDIN] = pipes[PROC_STDIN][1];
+    process->descriptors[PROC_STDOUT] = pipes[PROC_STDOUT][0];
+    process->descriptors[PROC_STDERR] = pipes[PROC_STDERR][0];
+    pipes[PROC_STDIN][1] = -1;
+    pipes[PROC_STDOUT][0] = -1;
+    pipes[PROC_STDERR][0] = -1;
+    return STATUS_OK;
+}
+
+/**
  * spawn a child running a shell command in its own process group with non-blocking pipes.
  *
  * resets child signal dispositions and mask, and configures SIGPIPE to be ignored in the parent
@@ -288,72 +395,32 @@ static i32 run_spawn(const i32 child_ends[3], char* argv[], i32* out_id) {
     if (command.len >= UINT64_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-
     ignore_sigpipe();
 
-    void* raw_process = nullptr;
-    ExecStatus status = allocator_alloc_zero(
-        allocator, static_cast(u64, sizeof(ChildProcess)), static_cast(u64, alignof(ChildProcess)),
-        &raw_process
-    );
+    ChildProcess* process = nullptr;
+    ExecStatus status = alloc_process_shell(allocator, &process);
     if (status != STATUS_OK) {
         return status;
     }
-    ChildProcess* process = static_cast(ChildProcess*, raw_process);
-    *process = (ChildProcess){
-        .allocator = allocator,
-        .process_id = -1,
-        .descriptors = { -1, -1, -1 },
-    };
-
     i32 pipes[PROC_STREAM_COUNT][2] = { { -1, -1 }, { -1, -1 }, { -1, -1 } };
     void* command_copy = nullptr;
-    u64 text_size = command.len + 1U;
+    u64 text_size = 0;
     for (u32 index = 0; status == STATUS_OK && index < PROC_STREAM_COUNT; index += 1U) {
         status = make_pipe(pipes[index], index != static_cast(u32, PROC_STDIN));
     }
     if (status == STATUS_OK) {
-        status = allocator_alloc(allocator, text_size, 1U, &command_copy);
+        status = copy_command_cstr(allocator, command, &command_copy, &text_size);
     }
-    if (status != STATUS_OK) {
-        goto cleanup;
+    if (status == STATUS_OK) {
+        status = launch_child_pipes(process, pipes, static_cast(char*, command_copy));
     }
-
-    if (command.len > 0) {
-        core_memcpy(command_copy, command.ptr, command.len);
-    }
-    static_cast(u8*, command_copy)[command.len] = '\0';
-
-    char shell_name[] = "sh";
-    char shell_flag[] = "-c";
-    char* argv[] = { shell_name, shell_flag, static_cast(char*, command_copy), nullptr };
-    i32 child_ends[3] = { pipes[PROC_STDIN][0], pipes[PROC_STDOUT][1], pipes[PROC_STDERR][1] };
-    i32 spawned_id = -1;
-    i32 error_code = run_spawn(child_ends, argv, &spawned_id);
-    if (error_code != 0) {
-        status = status_from_errno(error_code);
-        goto cleanup;
-    }
-
-    process->process_id = spawned_id;
-    process->descriptors[PROC_STDIN] = pipes[PROC_STDIN][1];
-    process->descriptors[PROC_STDOUT] = pipes[PROC_STDOUT][0];
-    process->descriptors[PROC_STDERR] = pipes[PROC_STDERR][0];
-    pipes[PROC_STDIN][1] = -1;
-    pipes[PROC_STDOUT][0] = -1;
-    pipes[PROC_STDERR][0] = -1;
-    *out_process = process;
-
-cleanup:
-    for (u32 index = 0; index < PROC_STREAM_COUNT; index += 1U) {
-        close_descriptor(&pipes[index][0]);
-        close_descriptor(&pipes[index][1]);
-    }
-    allocator_free(allocator, command_copy, text_size);
+    cleanup_spawn_resources(allocator, pipes, command_copy, text_size);
     if (status != STATUS_OK) {
         allocator_free(allocator, process, static_cast(u64, sizeof(ChildProcess)));
+        return status;
     }
-    return status;
+    *out_process = process;
+    return STATUS_OK;
 }
 
 /**

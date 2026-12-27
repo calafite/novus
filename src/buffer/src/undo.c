@@ -454,57 +454,84 @@ void undo_tree_destroy(UndoTree* tree) {
 }
 
 /**
- * append a new child node under the current node and advance current to it.
+ * duplicate a selection byte slice into a newly allocated ByteBuffer.
  *
- * clones changes and copies both selection snapshots into tree-owned storage.
+ * @param allocator valid allocator owning the new buffer
+ * @param selection source selection slice to copy
+ * @param out_buffer non-null output receiving the copied buffer
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+static ExecStatus copy_selection_buffer(
+    Allocator allocator,
+    ByteSlice selection,
+    ByteBuffer** out_buffer
+) {
+    ByteBuffer* buffer = nullptr;
+    ExecStatus status = byte_buffer_create(allocator, selection.len, &buffer);
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(buffer, selection);
+    }
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(buffer);
+        return status;
+    }
+    *out_buffer = buffer;
+    return STATUS_OK;
+}
+
+/**
+ * link child_id as the newest active child under parent_id and advance tree->current.
  *
  * @param tree non-null undo tree handle
- * @param frozen_root piece tree root representing the post-edit document state
- * @param gen_id edit generation identifier
- * @param timestamp_ns monotonic timestamp in nanoseconds
- * @param changes non-null change set describing the committed edit group
- * @param pre_selection encoded selection snapshot before the edit group
- * @param post_selection encoded selection snapshot after the edit group
+ * @param parent_id identifier of the existing parent node
+ * @param child_id identifier of the newly populated child node
+ */
+static void link_new_child(UndoTree* tree, UndoId parent_id, UndoId child_id) {
+    UndoNode* parent = get_node(tree, parent_id);
+    UndoId prev_sibling = parent->last_child;
+    if (!undo_id_is_null(prev_sibling)) {
+        get_node(tree, prev_sibling)->next_sibling = child_id;
+    } else {
+        parent->first_child = child_id;
+    }
+    parent->last_child = child_id;
+    parent->active_child = child_id;
+    tree->current = child_id;
+    tree->group_count += 1U;
+}
+
+/**
+ * append a new child node under the current node and advance current to it.
+ *
+ * clones spec.changes and copies both selection snapshots into tree-owned storage.
+ *
+ * @param tree non-null undo tree handle
+ * @param spec commit payload describing the frozen root, metadata, changes, and selections
  * @param out_id optional output receiving the new node identifier
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
  * STATUS_ERR_OVERFLOW on capacity overflow, or STATUS_ERR_OOM on allocation failure
  */
-[[nodiscard]] ExecStatus undo_tree_commit(
-    UndoTree* tree,
-    NodeId frozen_root,
-    u32 gen_id,
-    u64 timestamp_ns,
-    const ChangeSet* changes,
-    ByteSlice pre_selection,
-    ByteSlice post_selection,
-    UndoId* out_id
-) {
-    if (tree == nullptr || changes == nullptr) {
+[[nodiscard]] ExecStatus undo_tree_commit(UndoTree* tree, UndoCommitSpec spec, UndoId* out_id) {
+    if (tree == nullptr || spec.changes == nullptr) {
         return STATUS_ERR_INVALID;
     }
-    if ((pre_selection.ptr == nullptr && pre_selection.len != 0)
-        || (post_selection.ptr == nullptr && post_selection.len != 0)) {
+    if ((spec.pre_selection.ptr == nullptr && spec.pre_selection.len != 0)
+        || (spec.post_selection.ptr == nullptr && spec.post_selection.len != 0)) {
         return STATUS_ERR_INVALID;
     }
 
     ChangeSet* cloned_changes = nullptr;
     ByteBuffer* pre_copy = nullptr;
     ByteBuffer* post_copy = nullptr;
-
-    ExecStatus status = change_set_clone(tree->allocator, changes, &cloned_changes);
-    if (status == STATUS_OK) {
-        status = byte_buffer_create(tree->allocator, pre_selection.len, &pre_copy);
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(pre_copy, pre_selection);
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_create(tree->allocator, post_selection.len, &post_copy);
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(post_copy, post_selection);
-    }
     u32 new_raw = 0;
+
+    ExecStatus status = change_set_clone(tree->allocator, spec.changes, &cloned_changes);
+    if (status == STATUS_OK) {
+        status = copy_selection_buffer(tree->allocator, spec.pre_selection, &pre_copy);
+    }
+    if (status == STATUS_OK) {
+        status = copy_selection_buffer(tree->allocator, spec.post_selection, &post_copy);
+    }
     if (status == STATUS_OK) {
         status = slab_alloc(tree->nodes, &new_raw);
     }
@@ -517,30 +544,18 @@ void undo_tree_destroy(UndoTree* tree) {
 
     UndoId new_id = { .raw = new_raw };
     UndoId parent_id = tree->current;
-    UndoNode* parent = get_node(tree, parent_id);
-    UndoId prev_sibling = parent->last_child;
-
     UndoNode* node = get_node(tree, new_id);
     *node = (UndoNode){
-        .tree_root = frozen_root,
-        .gen_id = gen_id,
-        .timestamp_ns = timestamp_ns,
+        .tree_root = spec.frozen_root,
+        .gen_id = spec.gen_id,
+        .timestamp_ns = spec.timestamp_ns,
         .parent = parent_id,
-        .prev_sibling = prev_sibling,
+        .prev_sibling = get_node_const(tree, parent_id)->last_child,
         .changes = cloned_changes,
         .pre_selection = pre_copy,
         .post_selection = post_copy,
     };
-
-    if (!undo_id_is_null(prev_sibling)) {
-        get_node(tree, prev_sibling)->next_sibling = new_id;
-    } else {
-        parent->first_child = new_id;
-    }
-    parent->last_child = new_id;
-    parent->active_child = new_id;
-    tree->current = new_id;
-    tree->group_count += 1U;
+    link_new_child(tree, parent_id, new_id);
     if (out_id != nullptr) {
         *out_id = new_id;
     }
@@ -611,6 +626,100 @@ void undo_tree_destroy(UndoTree* tree) {
 }
 
 /**
+ * compute the lowest common ancestor of two live nodes in the undo tree.
+ *
+ * @param tree non-null undo tree handle
+ * @param first first live node identifier
+ * @param second second live node identifier
+ * @return identifier of the lowest common ancestor node
+ */
+static UndoId find_lca(const UndoTree* tree, UndoId first, UndoId second) {
+    u32 depth_first = node_depth(tree, first);
+    u32 depth_second = node_depth(tree, second);
+    UndoId walk_first = first;
+    UndoId walk_second = second;
+    while (depth_first > depth_second) {
+        walk_first = get_node_const(tree, walk_first)->parent;
+        depth_first -= 1U;
+    }
+    while (depth_second > depth_first) {
+        walk_second = get_node_const(tree, walk_second)->parent;
+        depth_second -= 1U;
+    }
+    while (!undo_id_eq(walk_first, walk_second)) {
+        walk_first = get_node_const(tree, walk_first)->parent;
+        walk_second = get_node_const(tree, walk_second)->parent;
+    }
+    return walk_first;
+}
+
+/**
+ * append undo or redo steps walking upward from from to ancestor (exclusive).
+ *
+ * @param tree non-null undo tree handle
+ * @param from starting live node identifier
+ * @param ancestor stopping ancestor node identifier
+ * @param is_inverse true to mark steps as inverse (undo) transitions
+ * @param out_steps non-null buffer receiving appended UndoStep values
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+static ExecStatus append_path_steps(
+    const UndoTree* tree,
+    UndoId from,
+    UndoId ancestor,
+    bool is_inverse,
+    HeapBuf* out_steps
+) {
+    UndoId cursor = from;
+    while (!undo_id_eq(cursor, ancestor)) {
+        UndoStep step = { .node_id = cursor, .is_inverse = is_inverse };
+        ExecStatus status = heap_buf_append(out_steps, &step, static_cast(u64, sizeof(UndoStep)));
+        if (status != STATUS_OK) {
+            out_steps->len = 0;
+            return status;
+        }
+        cursor = get_node_const(tree, cursor)->parent;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * reverse the suffix of UndoStep entries starting at start_index in place.
+ *
+ * @param out_steps non-null buffer storing UndoStep elements
+ * @param start_index first element index to include in the reversal
+ */
+static void reverse_steps_tail(HeapBuf* out_steps, u64 start_index) {
+    u64 total_steps = out_steps->len / static_cast(u64, sizeof(UndoStep));
+    UndoStep* steps = reinterpret_cast(UndoStep*, out_steps->data);
+    u64 low = start_index;
+    u64 high = total_steps;
+    while (low + 1ULL < high) {
+        high -= 1ULL;
+        UndoStep temp = steps[low];
+        steps[low] = steps[high];
+        steps[high] = temp;
+        low += 1ULL;
+    }
+}
+
+/**
+ * update active_child links along the descending path from ancestor to target.
+ *
+ * @param tree non-null undo tree handle
+ * @param target destination live node identifier
+ * @param ancestor ancestor node identifier above target
+ */
+static void set_active_path(UndoTree* tree, UndoId target, UndoId ancestor) {
+    UndoId cursor = target;
+    while (!undo_id_eq(cursor, ancestor)) {
+        UndoId parent_id = get_node_const(tree, cursor)->parent;
+        get_node(tree, parent_id)->active_child = cursor;
+        cursor = parent_id;
+    }
+}
+
+/**
  * move current to target and emit the ordered undo and redo step sequence into out_steps.
  *
  * updates active child links along the descending path from the lowest common ancestor.
@@ -628,67 +737,18 @@ void undo_tree_destroy(UndoTree* tree) {
     if (undo_id_eq(tree->current, target)) {
         return STATUS_OK;
     }
-
-    u32 depth_current = node_depth(tree, tree->current);
-    u32 depth_target = node_depth(tree, target);
-    UndoId walk_current = tree->current;
-    UndoId walk_target = target;
-    while (depth_current > depth_target) {
-        walk_current = get_node_const(tree, walk_current)->parent;
-        depth_current -= 1U;
+    UndoId ancestor = find_lca(tree, tree->current, target);
+    ExecStatus status = append_path_steps(tree, tree->current, ancestor, true, out_steps);
+    if (status != STATUS_OK) {
+        return status;
     }
-    while (depth_target > depth_current) {
-        walk_target = get_node_const(tree, walk_target)->parent;
-        depth_target -= 1U;
-    }
-    while (!undo_id_eq(walk_current, walk_target)) {
-        walk_current = get_node_const(tree, walk_current)->parent;
-        walk_target = get_node_const(tree, walk_target)->parent;
-    }
-    UndoId ancestor = walk_current;
-
-    UndoId cursor = tree->current;
-    while (!undo_id_eq(cursor, ancestor)) {
-        UndoStep step = { .node_id = cursor, .is_inverse = true };
-        ExecStatus status = heap_buf_append(out_steps, &step, static_cast(u64, sizeof(UndoStep)));
-        if (status != STATUS_OK) {
-            out_steps->len = 0;
-            return status;
-        }
-        cursor = get_node_const(tree, cursor)->parent;
-    }
-
     u64 down_start = out_steps->len / static_cast(u64, sizeof(UndoStep));
-    cursor = target;
-    while (!undo_id_eq(cursor, ancestor)) {
-        UndoStep step = { .node_id = cursor, .is_inverse = false };
-        ExecStatus status = heap_buf_append(out_steps, &step, static_cast(u64, sizeof(UndoStep)));
-        if (status != STATUS_OK) {
-            out_steps->len = 0;
-            return status;
-        }
-        cursor = get_node_const(tree, cursor)->parent;
+    status = append_path_steps(tree, target, ancestor, false, out_steps);
+    if (status != STATUS_OK) {
+        return status;
     }
-
-    u64 total_steps = out_steps->len / static_cast(u64, sizeof(UndoStep));
-    UndoStep* steps = reinterpret_cast(UndoStep*, out_steps->data);
-    u64 low = down_start;
-    u64 high = total_steps;
-    while (low + 1ULL < high) {
-        high -= 1ULL;
-        UndoStep temp = steps[low];
-        steps[low] = steps[high];
-        steps[high] = temp;
-        low += 1ULL;
-    }
-
-    cursor = target;
-    while (!undo_id_eq(cursor, ancestor)) {
-        UndoId parent_id = get_node_const(tree, cursor)->parent;
-        get_node(tree, parent_id)->active_child = cursor;
-        cursor = parent_id;
-    }
-
+    reverse_steps_tail(out_steps, down_start);
+    set_active_path(tree, target, ancestor);
     tree->current = target;
     return STATUS_OK;
 }

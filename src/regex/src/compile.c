@@ -89,31 +89,28 @@ typedef struct {
     return STATUS_OK;
 }
 
+typedef struct {
+    TaskKind kind;
+    u32 node;
+    u32 first;
+    u32 second;
+    bool greedy;
+} CompileTask;
+
 /**
  * push one iterative compilation task onto the emitter work stack.
  *
  * @param emitter non-null bytecode emitter
- * @param kind task operation kind
- * @param node syntax tree node index
- * @param first first task operand
- * @param second second task operand
- * @param greedy true for greedy quantifier emission
+ * @param spec task descriptor containing kind, operands, and greediness
  * @return execution status from rx_buffer_append
  */
-[[nodiscard]] static ExecStatus push_task(
-    Emitter* emitter,
-    TaskKind kind,
-    u32 node,
-    u32 first,
-    u32 second,
-    bool greedy
-) {
+[[nodiscard]] static ExecStatus push_task(Emitter* emitter, CompileTask spec) {
     Task task = {
-        .node = node,
-        .first = first,
-        .second = second,
-        .kind = kind,
-        .greedy = greedy ? 1U : 0U,
+        .node = spec.node,
+        .first = spec.first,
+        .second = spec.second,
+        .kind = spec.kind,
+        .greedy = spec.greedy ? 1U : 0U,
     };
     return rx_buffer_append(emitter->tasks, &task, static_cast(u64, sizeof(Task)));
 }
@@ -168,28 +165,45 @@ typedef struct {
         if (status != STATUS_OK) {
             return status;
         }
-        status = push_task(emitter, TK_STAR_END, 0, split, 0, greedy);
+        status = push_task(
+            emitter, (CompileTask){ .kind = TK_STAR_END, .first = split, .greedy = greedy }
+        );
         if (status != STATUS_OK) {
             return status;
         }
-        return push_task(emitter, TK_EMIT, child, 0, 0, false);
+        return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = child });
     }
     if (node->maximum == RX_REPEAT_INF) {
-        status = push_task(emitter, TK_PLUS, child, 0, 0, greedy);
+        status =
+            push_task(emitter, (CompileTask){ .kind = TK_PLUS, .node = child, .greedy = greedy });
         if (status != STATUS_OK) {
             return status;
         }
-        return push_task(emitter, TK_COPIES, child, static_cast(u32, node->minimum) - 1U, 0, false);
+        return push_task(
+            emitter, (CompileTask){
+                         .kind = TK_COPIES,
+                         .node = child,
+                         .first = static_cast(u32, node->minimum) - 1U,
+                     }
+        );
     }
     if (node->maximum > node->minimum) {
         status = push_task(
-            emitter, TK_OPT, child, static_cast(u32, node->maximum - node->minimum), RX_NONE, greedy
+            emitter, (CompileTask){
+                         .kind = TK_OPT,
+                         .node = child,
+                         .first = static_cast(u32, node->maximum - node->minimum),
+                         .second = RX_NONE,
+                         .greedy = greedy,
+                     }
         );
         if (status != STATUS_OK) {
             return status;
         }
     }
-    return push_task(emitter, TK_COPIES, child, node->minimum, 0, false);
+    return push_task(
+        emitter, (CompileTask){ .kind = TK_COPIES, .node = child, .first = node->minimum }
+    );
 }
 
 /**
@@ -213,11 +227,11 @@ typedef struct {
     case RXN_CAT: {
         u32 first = emitter->reverse ? node->second : node->first;
         u32 second = emitter->reverse ? node->first : node->second;
-        ExecStatus status = push_task(emitter, TK_EMIT, second, 0, 0, false);
+        ExecStatus status = push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = second });
         if (status != STATUS_OK) {
             return status;
         }
-        return push_task(emitter, TK_EMIT, first, 0, 0, false);
+        return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = first });
     }
     case RXN_ALT: {
         u32 split = 0;
@@ -225,27 +239,30 @@ typedef struct {
         if (status != STATUS_OK) {
             return status;
         }
-        status = push_task(emitter, TK_ALT_MID, node->second, split, 0, false);
+        status = push_task(
+            emitter, (CompileTask){ .kind = TK_ALT_MID, .node = node->second, .first = split }
+        );
         if (status != STATUS_OK) {
             return status;
         }
-        return push_task(emitter, TK_EMIT, node->first, 0, 0, false);
+        return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = node->first });
     }
     case RXN_REPEAT:
         return expand_repeat(emitter, node);
     case RXN_GROUP: {
         if (node->flag == 0 || emitter->reverse) {
-            return push_task(emitter, TK_EMIT, node->first, 0, 0, false);
+            return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = node->first });
         }
         ExecStatus status = emit_inst(emitter, RXOP_SAVE, node->second * 2U, 0, nullptr);
         if (status != STATUS_OK) {
             return status;
         }
-        status = push_task(emitter, TK_SAVE, 0, node->second * 2U + 1U, 0, false);
+        status =
+            push_task(emitter, (CompileTask){ .kind = TK_SAVE, .first = node->second * 2U + 1U });
         if (status != STATUS_OK) {
             return status;
         }
-        return push_task(emitter, TK_EMIT, node->first, 0, 0, false);
+        return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = node->first });
     }
     }
     assert(false);
@@ -270,11 +287,19 @@ typedef struct {
         if (status != STATUS_OK) {
             return status;
         }
-        status = push_task(emitter, TK_OPT, task->node, task->first - 1U, split, greedy);
+        status = push_task(
+            emitter, (CompileTask){
+                         .kind = TK_OPT,
+                         .node = task->node,
+                         .first = task->first - 1U,
+                         .second = split,
+                         .greedy = greedy,
+                     }
+        );
         if (status != STATUS_OK) {
             return status;
         }
-        return push_task(emitter, TK_EMIT, task->node, 0, 0, false);
+        return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = task->node });
     }
     u32 cursor = task->second;
     while (cursor != RX_NONE) {
@@ -283,6 +308,47 @@ typedef struct {
         u32 next = *field;
         *field = emitter->count;
         cursor = next;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * emit the mid-alternation jump and schedule backpatching and the right branch.
+ *
+ * @param emitter non-null bytecode emitter
+ * @param task non-null alternation mid task
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] static ExecStatus run_alt_mid(Emitter* emitter, const Task* task) {
+    u32 jump = 0;
+    ExecStatus status = emit_inst(emitter, RXOP_JMP, RX_NONE, 0, &jump);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    inst_at(emitter, task->first)->second = emitter->count;
+    status = push_task(emitter, (CompileTask){ .kind = TK_PATCH_X, .first = jump });
+    if (status != STATUS_OK) {
+        return status;
+    }
+    return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = task->node });
+}
+
+/**
+ * emit the loop-back jump for a zero-or-more quantifier and patch the split exit.
+ *
+ * @param emitter non-null bytecode emitter
+ * @param task non-null star completion task
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] static ExecStatus run_star_end(Emitter* emitter, const Task* task) {
+    ExecStatus status = emit_inst(emitter, RXOP_JMP, task->first, 0, nullptr);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (task->greedy != 0) {
+        inst_at(emitter, task->first)->second = emitter->count;
+    } else {
+        inst_at(emitter, task->first)->first = emitter->count;
     }
     return STATUS_OK;
 }
@@ -298,19 +364,8 @@ typedef struct {
     switch (static_cast(TaskKind, task->kind)) {
     case TK_EMIT:
         return expand_node(emitter, task->node);
-    case TK_ALT_MID: {
-        u32 jump = 0;
-        ExecStatus status = emit_inst(emitter, RXOP_JMP, RX_NONE, 0, &jump);
-        if (status != STATUS_OK) {
-            return status;
-        }
-        inst_at(emitter, task->first)->second = emitter->count;
-        status = push_task(emitter, TK_PATCH_X, 0, jump, 0, false);
-        if (status != STATUS_OK) {
-            return status;
-        }
-        return push_task(emitter, TK_EMIT, task->node, 0, 0, false);
-    }
+    case TK_ALT_MID:
+        return run_alt_mid(emitter, task);
     case TK_PATCH_X:
         inst_at(emitter, task->first)->first = emitter->count;
         return STATUS_OK;
@@ -320,33 +375,32 @@ typedef struct {
         if (task->first == 0) {
             return STATUS_OK;
         }
-        ExecStatus status = push_task(emitter, TK_COPIES, task->node, task->first - 1U, 0, false);
+        CompileTask next_copy = {
+            .kind = TK_COPIES,
+            .node = task->node,
+            .first = task->first - 1U,
+        };
+        ExecStatus status = push_task(emitter, next_copy);
         if (status != STATUS_OK) {
             return status;
         }
-        return push_task(emitter, TK_EMIT, task->node, 0, 0, false);
+        return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = task->node });
     }
     case TK_OPT:
         return run_opt(emitter, task);
-    case TK_STAR_END: {
-        ExecStatus status = emit_inst(emitter, RXOP_JMP, task->first, 0, nullptr);
-        if (status != STATUS_OK) {
-            return status;
-        }
-        if (task->greedy != 0) {
-            inst_at(emitter, task->first)->second = emitter->count;
-        } else {
-            inst_at(emitter, task->first)->first = emitter->count;
-        }
-        return STATUS_OK;
-    }
+    case TK_STAR_END:
+        return run_star_end(emitter, task);
     case TK_PLUS: {
-        ExecStatus status =
-            push_task(emitter, TK_PLUS_END, 0, emitter->count, 0, task->greedy != 0);
+        CompileTask plus_end = {
+            .kind = TK_PLUS_END,
+            .first = emitter->count,
+            .greedy = task->greedy != 0,
+        };
+        ExecStatus status = push_task(emitter, plus_end);
         if (status != STATUS_OK) {
             return status;
         }
-        return push_task(emitter, TK_EMIT, task->node, 0, 0, false);
+        return push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = task->node });
     }
     case TK_PLUS_END: {
         u32 next = emitter->count + 1;
@@ -416,7 +470,7 @@ typedef struct {
     }
     status = emit_inst(&emitter, RXOP_SAVE, 0, 0, nullptr);
     if (status == STATUS_OK) {
-        status = push_task(&emitter, TK_EMIT, ast->root, 0, 0, false);
+        status = push_task(&emitter, (CompileTask){ .kind = TK_EMIT, .node = ast->root });
     }
     if (status == STATUS_OK) {
         status = drain_tasks(&emitter);

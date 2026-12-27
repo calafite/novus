@@ -136,6 +136,18 @@ void regex_destroy(Regex* regex);
  */
 [[nodiscard]] ByteSlice regex_prefix(const Regex* regex);
 
+typedef struct {
+    RegexDir direction;
+    u64 from_offset;
+    u64 bound_offset;
+    bool anchored;
+} RegexSearchSpec;
+
+typedef struct {
+    u64 from_offset;
+    u64 bound_offset;
+} RegexRangeSpec;
+
 /**
  * allocate a resumable search cursor over a compiled regular expression.
  *
@@ -145,20 +157,14 @@ void regex_destroy(Regex* regex);
  *
  * @param allocator valid allocator owning the search handle and working buffers
  * @param regex non-null compiled regular expression that must outlive the search
- * @param direction forward or backward scan direction
- * @param from_offset starting byte offset
- * @param bound_offset inclusive search boundary offset
- * @param anchored true to restrict the match start to from_offset
+ * @param spec search direction, offset bounds, and anchoring mode
  * @param out_search non-null output receiving the created search handle, set to null on error
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID, or STATUS_ERR_OOM
  */
 [[nodiscard]] ExecStatus regex_search_create(
     Allocator allocator,
     const Regex* regex,
-    RegexDir direction,
-    u64 from_offset,
-    u64 bound_offset,
-    bool anchored,
+    RegexSearchSpec spec,
     RegexSearch** out_search
 );
 
@@ -214,13 +220,12 @@ void regex_search_destroy(RegexSearch* search);
 [[nodiscard]] u64 regex_search_pos(const RegexSearch* search);
 
 /**
- * run a blocking forward search over [from_offset, end_offset].
+ * run a blocking forward search over [range.from_offset, range.bound_offset].
  *
  * @param allocator valid allocator for temporary search storage
  * @param regex non-null compiled regular expression
  * @param source valid text source to scan
- * @param from_offset inclusive starting byte offset
- * @param end_offset inclusive ending byte offset
+ * @param range inclusive starting and ending byte offsets
  * @param out_match non-null output receiving the captured match spans
  * @return STATUS_OK when found, STATUS_ERR_NOT_FOUND when absent, or an allocation error
  */
@@ -228,19 +233,17 @@ void regex_search_destroy(RegexSearch* search);
     Allocator allocator,
     const Regex* regex,
     TextSource source,
-    u64 from_offset,
-    u64 end_offset,
+    RegexRangeSpec range,
     RegexMatch* out_match
 );
 
 /**
- * run a blocking backward search over [low_offset, from_offset].
+ * run a blocking backward search over [range.bound_offset, range.from_offset].
  *
  * @param allocator valid allocator for temporary search storage
  * @param regex non-null compiled regular expression
  * @param source valid text source to scan
- * @param from_offset starting byte offset at the high end
- * @param low_offset inclusive lower boundary byte offset
+ * @param range starting high-end offset and inclusive lower boundary offset
  * @param out_match non-null output receiving the captured match spans
  * @return STATUS_OK when found, STATUS_ERR_NOT_FOUND when absent, or an allocation error
  */
@@ -248,8 +251,7 @@ void regex_search_destroy(RegexSearch* search);
     Allocator allocator,
     const Regex* regex,
     TextSource source,
-    u64 from_offset,
-    u64 low_offset,
+    RegexRangeSpec range,
     RegexMatch* out_match
 );
 

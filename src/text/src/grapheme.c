@@ -95,6 +95,90 @@ void grapheme_state_init(GraphemeState* state) {
 }
 
 /**
+ * evaluates the UAX #29 grapheme cluster break rules between state and props.
+ *
+ * @param state current segmentation state prior to the token.
+ * @param props unicode properties of the incoming codepoint.
+ * @return true when a cluster break precedes the incoming codepoint.
+ */
+static bool should_break_before(const GraphemeState* state, UcdProps props) {
+    if (!state->has_prev || state->prev_raw) {
+        return true;
+    }
+    GraphemeBreakProp previous = static_cast(GraphemeBreakProp, state->prev_break);
+    GraphemeBreakProp current = props.gbp;
+    if (previous == GBP_CR && current == GBP_LF) {
+        return false;
+    }
+    if (is_control_or_newline(previous) || is_control_or_newline(current)) {
+        return true;
+    }
+    if (previous == GBP_L
+        && (current == GBP_L || current == GBP_V || current == GBP_LV || current == GBP_LVT)) {
+        return false;
+    }
+    if ((previous == GBP_LV || previous == GBP_V) && (current == GBP_V || current == GBP_T)) {
+        return false;
+    }
+    if ((previous == GBP_LVT || previous == GBP_T) && current == GBP_T) {
+        return false;
+    }
+    if (current == GBP_EXTEND || current == GBP_ZWJ || current == GBP_SPACING_MARK
+        || previous == GBP_PREPEND) {
+        return false;
+    }
+    if (state->incb_state == INCB_STATE_LINKER && props.incb == INCB_CONSONANT) {
+        return false;
+    }
+    if (state->emoji_state == EMOJI_STATE_ZWJ && props.is_extended_pictographic) {
+        return false;
+    }
+    if (previous == GBP_REGIONAL_INDICATOR && current == GBP_REGIONAL_INDICATOR) {
+        return !state->ri_odd;
+    }
+    return true;
+}
+
+/**
+ * updates the Indic conjunct break state when extending an existing cluster.
+ *
+ * @param state segmentation state updated in place.
+ * @param props unicode properties of the incoming codepoint.
+ */
+static void update_incb_state(GraphemeState* state, UcdProps props) {
+    if (props.incb == INCB_CONSONANT) {
+        state->incb_state = INCB_STATE_CONSONANT;
+    } else if (props.incb == INCB_LINKER) {
+        if (state->incb_state != INCB_STATE_NONE) {
+            state->incb_state = INCB_STATE_LINKER;
+        }
+    } else if (props.incb != INCB_EXTEND) {
+        state->incb_state = INCB_STATE_NONE;
+    }
+}
+
+/**
+ * updates the extended pictographic ZWJ sequence state when extending an existing cluster.
+ *
+ * @param state segmentation state updated in place.
+ * @param props unicode properties of the incoming codepoint.
+ */
+static void update_emoji_state(GraphemeState* state, UcdProps props) {
+    if (props.is_extended_pictographic) {
+        state->emoji_state = EMOJI_STATE_EXT_PICT;
+    } else if (props.gbp == GBP_EXTEND) {
+        if (state->emoji_state != EMOJI_STATE_EXT_PICT) {
+            state->emoji_state = EMOJI_STATE_NONE;
+        }
+    } else if (props.gbp == GBP_ZWJ) {
+        state->emoji_state =
+            state->emoji_state == EMOJI_STATE_EXT_PICT ? EMOJI_STATE_ZWJ : EMOJI_STATE_NONE;
+    } else {
+        state->emoji_state = EMOJI_STATE_NONE;
+    }
+}
+
+/**
  * advances the grapheme cluster state machine by one decoded token.
  *
  * @param state segmentation state updated in place.
@@ -111,81 +195,21 @@ void grapheme_state_init(GraphemeState* state) {
         return true;
     }
     UcdProps props = ucd_lookup(token.codepoint);
-    bool is_break = false;
-    if (!state->has_prev || state->prev_raw) {
-        is_break = true;
-    } else {
-        GraphemeBreakProp previous = static_cast(GraphemeBreakProp, state->prev_break);
-        GraphemeBreakProp current = props.gbp;
-        if (previous == GBP_CR && current == GBP_LF) {
-            is_break = false;
-        } else if (is_control_or_newline(previous) || is_control_or_newline(current)) {
-            is_break = true;
-        } else if (previous == GBP_L
-                   && (current == GBP_L || current == GBP_V || current == GBP_LV
-                       || current == GBP_LVT)) {
-            is_break = false;
-        } else if ((previous == GBP_LV || previous == GBP_V)
-                   && (current == GBP_V || current == GBP_T)) {
-            is_break = false;
-        } else if ((previous == GBP_LVT || previous == GBP_T) && current == GBP_T) {
-            is_break = false;
-        } else if (current == GBP_EXTEND || current == GBP_ZWJ || current == GBP_SPACING_MARK) {
-            is_break = false;
-        } else if (previous == GBP_PREPEND) {
-            is_break = false;
-        } else if (state->incb_state == INCB_STATE_LINKER && props.incb == INCB_CONSONANT) {
-            is_break = false;
-        } else if (state->emoji_state == EMOJI_STATE_ZWJ && props.is_extended_pictographic) {
-            is_break = false;
-        } else if (previous == GBP_REGIONAL_INDICATOR && current == GBP_REGIONAL_INDICATOR) {
-            is_break = !state->ri_odd;
-        } else {
-            is_break = true;
-        }
-    }
-
+    bool is_break = should_break_before(state, props);
     state->has_prev = true;
     state->prev_raw = false;
     state->prev_break = static_cast(u8, props.gbp);
-
     if (is_break) {
         state->incb_state = props.incb == INCB_CONSONANT ? INCB_STATE_CONSONANT : INCB_STATE_NONE;
         state->emoji_state =
             props.is_extended_pictographic ? EMOJI_STATE_EXT_PICT : EMOJI_STATE_NONE;
         state->ri_odd = props.gbp == GBP_REGIONAL_INDICATOR;
-    } else {
-        if (props.incb == INCB_CONSONANT) {
-            state->incb_state = INCB_STATE_CONSONANT;
-        } else if (props.incb == INCB_LINKER) {
-            if (state->incb_state != INCB_STATE_NONE) {
-                state->incb_state = INCB_STATE_LINKER;
-            }
-        } else if (props.incb != INCB_EXTEND) {
-            state->incb_state = INCB_STATE_NONE;
-        }
-
-        if (props.is_extended_pictographic) {
-            state->emoji_state = EMOJI_STATE_EXT_PICT;
-        } else if (props.gbp == GBP_EXTEND) {
-            if (state->emoji_state != EMOJI_STATE_EXT_PICT) {
-                state->emoji_state = EMOJI_STATE_NONE;
-            }
-        } else if (props.gbp == GBP_ZWJ) {
-            state->emoji_state =
-                state->emoji_state == EMOJI_STATE_EXT_PICT ? EMOJI_STATE_ZWJ : EMOJI_STATE_NONE;
-        } else {
-            state->emoji_state = EMOJI_STATE_NONE;
-        }
-
-        if (props.gbp == GBP_REGIONAL_INDICATOR) {
-            state->ri_odd = !state->ri_odd;
-        } else {
-            state->ri_odd = false;
-        }
+        return true;
     }
-
-    return is_break;
+    update_incb_state(state, props);
+    update_emoji_state(state, props);
+    state->ri_odd = props.gbp == GBP_REGIONAL_INDICATOR ? !state->ri_odd : false;
+    return false;
 }
 
 /**

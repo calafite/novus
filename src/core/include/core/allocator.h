@@ -91,27 +91,29 @@ typedef struct {
     void** out_memory
 );
 
+typedef struct {
+    void* memory;
+    u64 old_size;
+    u64 new_size;
+    u64 alignment;
+} ReallocSpec;
+
 /**
  * resize or replace a previously allocated block through an allocator vtable.
  *
- * allocates a fresh block when memory is null; frees memory and writes null when new_size is zero.
- * leaves out_memory unchanged and retains ownership of memory when reallocation fails.
+ * allocates a fresh block when spec.memory is null; frees spec.memory and writes null when
+ * spec.new_size is zero. leaves out_memory unchanged and retains ownership of spec.memory when
+ * reallocation fails.
  *
  * @param allocator valid allocator handle
- * @param memory existing allocation pointer, or null to allocate fresh storage
- * @param old_size size in bytes of the existing allocation
- * @param new_size requested size in bytes of the replacement allocation
- * @param alignment required power-of-two byte alignment
+ * @param spec reallocation parameters containing existing pointer, sizes, and alignment
  * @param out_memory non-null output receiving the resized pointer
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for invalid allocator or
  * alignment, or STATUS_ERR_OOM when allocation fails
  */
 [[nodiscard]] ExecStatus allocator_realloc(
     Allocator allocator,
-    void* memory,
-    u64 old_size,
-    u64 new_size,
-    u64 alignment,
+    ReallocSpec spec,
     void** out_memory
 );
 
