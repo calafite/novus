@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-10
+ * modified: 2026-12-27
+ */
 #include "buffer/change.h"
 
 #include "core/mem.h"
@@ -24,9 +29,8 @@ static ExecStatus rebuild_prefix_new_pos_from(ChangeSet* cs, uint64_t start_idx)
     for (; i < count; i += 1) {
         uint64_t prev_old_end = items[i - 1].pos + items[i - 1].deleted_len;
         assert(items[i].pos >= prev_old_end);
-        new_starts[i] = new_starts[i - 1]
-            + items[i - 1].inserted_len
-            + (items[i].pos - prev_old_end);
+        new_starts[i] =
+            new_starts[i - 1] + items[i - 1].inserted_len + (items[i].pos - prev_old_end);
     }
     return STATUS_OK;
 }
@@ -218,8 +222,7 @@ const Change* change_set_items(const ChangeSet* cs) {
         Change* mut = (Change*)cs->buf.data;
         if (insert_idx < count) {
             core_memmove(
-                mut + insert_idx + 1,
-                mut + insert_idx,
+                mut + insert_idx + 1, mut + insert_idx,
                 (count - insert_idx) * (uint64_t)sizeof(Change)
             );
         }
@@ -245,9 +248,8 @@ const Change* change_set_items(const ChangeSet* cs) {
     uint64_t orig_before = e_start < lo_start ? lo_start - e_start : 0;
     uint64_t orig_after = e_end > hi_end ? e_end - hi_end : 0;
     uint64_t merged_pos = items[lo].pos - orig_before;
-    uint64_t merged_del = orig_before
-        + ((items[hi].pos + items[hi].deleted_len) - items[lo].pos)
-        + orig_after;
+    uint64_t merged_del =
+        orig_before + ((items[hi].pos + items[hi].deleted_len) - items[lo].pos) + orig_after;
     uint64_t span_lo = min_u64(lo_start, e_start);
     uint64_t span_hi = max_u64(hi_end, e_end);
     uint64_t span_cur_len = span_hi - span_lo;
@@ -257,11 +259,7 @@ const Change* change_set_items(const ChangeSet* cs) {
     Change* mut = (Change*)cs->buf.data;
     if (merged_del == 0 && merged_ins == 0) {
         if (hi + 1 < count) {
-            core_memmove(
-                mut + lo,
-                mut + hi + 1,
-                (count - (hi + 1)) * (uint64_t)sizeof(Change)
-            );
+            core_memmove(mut + lo, mut + hi + 1, (count - (hi + 1)) * (uint64_t)sizeof(Change));
         }
         cs->buf.len = (count - span_count) * (uint64_t)sizeof(Change);
         return rebuild_prefix_new_pos_from(cs, lo);
@@ -274,11 +272,7 @@ const Change* change_set_items(const ChangeSet* cs) {
     };
     if (span_count > 1) {
         if (hi + 1 < count) {
-            core_memmove(
-                mut + lo + 1,
-                mut + hi + 1,
-                (count - (hi + 1)) * (uint64_t)sizeof(Change)
-            );
+            core_memmove(mut + lo + 1, mut + hi + 1, (count - (hi + 1)) * (uint64_t)sizeof(Change));
         }
         cs->buf.len = (count - (span_count - 1)) * (uint64_t)sizeof(Change);
     }
@@ -380,9 +374,7 @@ void change_map_positions(
         while (c_idx + 1 < change_count && items[c_idx + 1].pos <= p) {
             c_idx += 1;
         }
-        uint64_t mapped = p < items[0].pos
-            ? p
-            : map_at_index(items, new_starts, c_idx, p, assoc);
+        uint64_t mapped = p < items[0].pos ? p : map_at_index(items, new_starts, c_idx, p, assoc);
         assert(mapped == change_map_pos(cs, p, assoc));
         positions[i] = mapped;
     }

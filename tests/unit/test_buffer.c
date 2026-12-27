@@ -4,6 +4,8 @@
  * modified: 2026-12-27
  */
 #include "buffer/buffer.h"
+#include "buffer/observer.h"
+#include "buffer/text_source.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -330,11 +332,241 @@ static void test_smart_atomic_save_suite(void) {
     arena_destroy(scratch);
 }
 
+static void noop_on_changes(void* context, const ChangeSet* changes) {
+    (void)context;
+    (void)changes;
+}
+
+static void test_text_source_slice(void) {
+    ByteSlice empty = slice_empty();
+    TextSource empty_src = text_source_from_slice(&empty);
+    TEST_ASSERT(text_source_is_valid(empty_src));
+    TEST_ASSERT(text_source_total_bytes(empty_src) == 0);
+    TEST_ASSERT(text_source_line_count(empty_src) == 1);
+
+    ByteOffsetResult line0 = text_source_line_start(empty_src, line_index(0));
+    TEST_ASSERT(line0.status == STATUS_OK && line0.offset.raw == 0);
+    TEST_ASSERT(text_source_line_start(empty_src, line_index(1)).status == STATUS_ERR_INVALID);
+
+    LineRangeResult range0 = text_source_line_range(empty_src, line_index(0));
+    TEST_ASSERT(range0.status == STATUS_OK && range0.start.raw == 0 && range0.end.raw == 0);
+
+    LineLookupResult lookup0 = text_source_byte_to_line(empty_src, byte_offset(0));
+    TEST_ASSERT(
+        lookup0.status == STATUS_OK && lookup0.line.raw == 0 && lookup0.line_start.raw == 0
+    );
+    TEST_ASSERT(text_source_byte_to_line(empty_src, byte_offset(1)).status == STATUS_ERR_INVALID);
+
+    ByteOffset chunk_start = byte_offset(99);
+    TEST_ASSERT(text_source_chunk_at(empty_src, byte_offset(0), &chunk_start).len == 0);
+    TEST_ASSERT(chunk_start.raw == 0);
+    chunk_start = byte_offset(99);
+    TEST_ASSERT(text_source_chunk_before(empty_src, byte_offset(0), &chunk_start).len == 0);
+    TEST_ASSERT(chunk_start.raw == 0);
+    u8 one = 0;
+    TEST_ASSERT(text_source_read_bytes(empty_src, byte_offset(0), 0, nullptr) == STATUS_OK);
+    TEST_ASSERT(text_source_read_bytes(empty_src, byte_offset(0), 1, &one) == STATUS_ERR_INVALID);
+    TEST_ASSERT(text_source_snap_floor(empty_src, byte_offset(5)).raw == 0);
+    TEST_ASSERT(text_source_snap_ceil(empty_src, byte_offset(5)).raw == 0);
+
+    // "ab\n" (3) + "é\n" (3: C3 A9 0A) + "😀" (4: F0 9F 98 80) + "\n" (1) + "end" (3) = 14 bytes.
+    static const u8 SAMPLE[] = {
+        'a', 'b', '\n', 0xC3, 0xA9, '\n', 0xF0, 0x9F, 0x98, 0x80, '\n', 'e', 'n', 'd',
+    };
+    ByteSlice text = slice_from_parts(SAMPLE, static_cast(u64, sizeof(SAMPLE)));
+    TextSource src = text_source_from_slice(&text);
+    TEST_ASSERT(text_source_total_bytes(src) == 14);
+    TEST_ASSERT(text_source_line_count(src) == 4);
+
+    TEST_ASSERT(text_source_line_start(src, line_index(0)).offset.raw == 0);
+    TEST_ASSERT(text_source_line_start(src, line_index(1)).offset.raw == 3);
+    TEST_ASSERT(text_source_line_start(src, line_index(2)).offset.raw == 6);
+    TEST_ASSERT(text_source_line_start(src, line_index(3)).offset.raw == 11);
+    TEST_ASSERT(text_source_line_start(src, line_index(4)).status == STATUS_ERR_INVALID);
+
+    LineRangeResult r0 = text_source_line_range(src, line_index(0));
+    LineRangeResult r1 = text_source_line_range(src, line_index(1));
+    LineRangeResult r2 = text_source_line_range(src, line_index(2));
+    LineRangeResult r3 = text_source_line_range(src, line_index(3));
+    TEST_ASSERT(r0.status == STATUS_OK && r0.start.raw == 0 && r0.end.raw == 2);
+    TEST_ASSERT(r1.status == STATUS_OK && r1.start.raw == 3 && r1.end.raw == 5);
+    TEST_ASSERT(r2.status == STATUS_OK && r2.start.raw == 6 && r2.end.raw == 10);
+    TEST_ASSERT(r3.status == STATUS_OK && r3.start.raw == 11 && r3.end.raw == 14);
+    TEST_ASSERT(text_source_line_range(src, line_index(4)).status == STATUS_ERR_INVALID);
+
+    LineLookupResult l_a = text_source_byte_to_line(src, byte_offset(0));
+    LineLookupResult l_nl = text_source_byte_to_line(src, byte_offset(2));
+    LineLookupResult l_e = text_source_byte_to_line(src, byte_offset(3));
+    LineLookupResult l_eof = text_source_byte_to_line(src, byte_offset(14));
+    TEST_ASSERT(l_a.status == STATUS_OK && l_a.line.raw == 0 && l_a.line_start.raw == 0);
+    TEST_ASSERT(l_nl.status == STATUS_OK && l_nl.line.raw == 0 && l_nl.line_start.raw == 0);
+    TEST_ASSERT(l_e.status == STATUS_OK && l_e.line.raw == 1 && l_e.line_start.raw == 3);
+    TEST_ASSERT(l_eof.status == STATUS_OK && l_eof.line.raw == 3 && l_eof.line_start.raw == 11);
+
+    u8 copy[6] = { 0 };
+    TEST_ASSERT(text_source_read_bytes(src, byte_offset(3), 6, copy) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_parts(copy, 6), slice_sub(text, 3, 9)));
+    TEST_ASSERT(text_source_read_bytes(src, byte_offset(10), 5, copy) == STATUS_ERR_INVALID);
+
+    ByteSlice at = text_source_chunk_at(src, byte_offset(7), &chunk_start);
+    TEST_ASSERT(chunk_start.raw <= 7 && chunk_start.raw == 0 && at.len == 14);
+    TEST_ASSERT(slice_eq(at, text));
+    TEST_ASSERT(text_source_chunk_at(src, byte_offset(14), &chunk_start).len == 0);
+    TEST_ASSERT(chunk_start.raw == 14);
+
+    ByteSlice before = text_source_chunk_before(src, byte_offset(6), &chunk_start);
+    TEST_ASSERT(chunk_start.raw < 6 && chunk_start.raw == 0 && before.len == 6);
+    TEST_ASSERT(slice_eq(before, slice_sub(text, 0, 6)));
+    TEST_ASSERT(text_source_chunk_before(src, byte_offset(0), &chunk_start).len == 0);
+
+    TEST_ASSERT(text_source_snap_floor(src, byte_offset(4)).raw == 3);
+    TEST_ASSERT(text_source_snap_ceil(src, byte_offset(4)).raw == 5);
+    TEST_ASSERT(text_source_snap_floor(src, byte_offset(7)).raw == 6);
+    TEST_ASSERT(text_source_snap_ceil(src, byte_offset(7)).raw == 10);
+    TEST_ASSERT(text_source_snap_floor(src, byte_offset(9)).raw == 6);
+    TEST_ASSERT(text_source_snap_ceil(src, byte_offset(9)).raw == 10);
+    TEST_ASSERT(text_source_snap_floor(src, byte_offset(11)).raw == 11);
+    TEST_ASSERT(text_source_snap_ceil(src, byte_offset(11)).raw == 11);
+}
+
+static void test_text_source_buffer_parity(void) {
+    Buffer buf = { 0 };
+    TEST_ASSERT(buffer_init_empty(&buf) == STATUS_OK);
+    TextSource src = buffer_text_source(&buf);
+    TEST_ASSERT(text_source_is_valid(src));
+    TEST_ASSERT(text_source_total_bytes(src) == 0);
+    TEST_ASSERT(text_source_line_count(src) == 1);
+
+    static const u8 PART1[] = { 'h', 'e', 'l', 'l', 'o', '\n', 0xC3, 0xA9 };
+    static const u8 PART2[] = { '\n', 0xF0, 0x9F, 0x98, 0x80, '!', '\n', 'z' };
+    TEST_ASSERT(
+        buffer_apply_edit(
+            &buf, 0, 0, slice_from_parts(PART1, static_cast(u64, sizeof(PART1))), slice_empty(),
+            slice_empty(), nullptr
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(
+            &buf, 8, 0, slice_from_parts(PART2, static_cast(u64, sizeof(PART2))), slice_empty(),
+            slice_empty(), nullptr
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(&buf, 5, 0, slice_from_cstr("!!"), slice_empty(), slice_empty(), nullptr)
+        == STATUS_OK
+    );
+
+    u64 total = buffer_total_bytes(&buf);
+    TEST_ASSERT(text_source_total_bytes(src) == total);
+    u64 lines = buffer_line_count(&buf);
+    TEST_ASSERT(text_source_line_count(src) == lines);
+
+    for (u64 line = 0; line <= lines; line += 1) {
+        u64 expected_start = 0;
+        ExecStatus st_start = buffer_line_start(&buf, line, &expected_start);
+        ByteOffsetResult got_start = text_source_line_start(src, line_index(line));
+        TEST_ASSERT(got_start.status == st_start);
+        if (st_start == STATUS_OK) {
+            TEST_ASSERT(got_start.offset.raw == expected_start);
+        }
+
+        u64 exp_r_start = 0;
+        u64 exp_r_end = 0;
+        ExecStatus st_range = buffer_line_range(&buf, line, &exp_r_start, &exp_r_end);
+        LineRangeResult got_range = text_source_line_range(src, line_index(line));
+        TEST_ASSERT(got_range.status == st_range);
+        if (st_range == STATUS_OK) {
+            TEST_ASSERT(got_range.start.raw == exp_r_start);
+            TEST_ASSERT(got_range.end.raw == exp_r_end);
+        }
+    }
+
+    HeapBuf full = { 0 };
+    heap_buf_init(&full);
+    TEST_ASSERT(heap_buf_resize(&full, total) == STATUS_OK);
+    TEST_ASSERT(text_source_read_bytes(src, byte_offset(0), total, full.data) == STATUS_OK);
+    assert_buffer_eq(&buf, slice_from_parts(full.data, total));
+
+    for (u64 pos = 0; pos <= total + 1; pos += 1) {
+        u64 exp_line = 0;
+        u64 exp_lstart = 0;
+        ExecStatus st_lookup = buffer_byte_to_line(&buf, pos, &exp_line, &exp_lstart);
+        LineLookupResult got_lookup = text_source_byte_to_line(src, byte_offset(pos));
+        TEST_ASSERT(got_lookup.status == st_lookup);
+        if (st_lookup == STATUS_OK) {
+            TEST_ASSERT(got_lookup.line.raw == exp_line);
+            TEST_ASSERT(got_lookup.line_start.raw == exp_lstart);
+        }
+
+        TEST_ASSERT(
+            text_source_snap_floor(src, byte_offset(pos)).raw
+            == piece_tree_snap_codepoint_floor(&buf.pieces, buf.active_root, pos)
+        );
+        TEST_ASSERT(
+            text_source_snap_ceil(src, byte_offset(pos)).raw
+            == piece_tree_snap_codepoint_ceil(&buf.pieces, buf.active_root, pos)
+        );
+    }
+
+    u64 walk = 0;
+    while (walk < total) {
+        ByteOffset chunk_start = byte_offset(0);
+        ByteSlice chunk = text_source_chunk_at(src, byte_offset(walk), &chunk_start);
+        TEST_ASSERT(chunk.len > 0);
+        TEST_ASSERT(chunk_start.raw <= walk);
+        TEST_ASSERT(chunk_start.raw + chunk.len > walk);
+        u64 rel = walk - chunk_start.raw;
+        TEST_ASSERT(slice_eq(
+            slice_sub(chunk, rel, chunk.len),
+            slice_sub(slice_from_parts(full.data, total), walk, chunk_start.raw + chunk.len)
+        ));
+        walk = chunk_start.raw + chunk.len;
+    }
+    ByteOffset eof_start = byte_offset(0);
+    TEST_ASSERT(text_source_chunk_at(src, byte_offset(total), &eof_start).len == 0);
+    TEST_ASSERT(eof_start.raw == total);
+
+    u64 back = total;
+    while (back > 0) {
+        ByteOffset chunk_start = byte_offset(0);
+        ByteSlice chunk = text_source_chunk_before(src, byte_offset(back), &chunk_start);
+        TEST_ASSERT(chunk.len > 0);
+        TEST_ASSERT(chunk_start.raw < back);
+        TEST_ASSERT(chunk_start.raw + chunk.len == back);
+        TEST_ASSERT(
+            slice_eq(chunk, slice_sub(slice_from_parts(full.data, total), chunk_start.raw, back))
+        );
+        back = chunk_start.raw;
+    }
+    TEST_ASSERT(text_source_chunk_before(src, byte_offset(0), &eof_start).len == 0);
+
+    heap_buf_destroy(&full);
+    buffer_destroy(&buf);
+}
+
+static void test_buffer_observer_validity(void) {
+    BufferObserver empty_obs = { 0 };
+    TEST_ASSERT(!buffer_observer_is_valid(empty_obs));
+
+    static const BufferObserverVtable vtable = {
+        .on_changes = noop_on_changes,
+        .on_undo_steps = nullptr,
+        .on_saved = nullptr,
+    };
+    BufferObserver valid_obs = { .vtable = &vtable, .context = nullptr };
+    TEST_ASSERT(buffer_observer_is_valid(valid_obs));
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "open_edit_noop_and_branching", test_open_edit_noop_and_branching },
         { "undo_limit_and_compaction", test_undo_limit_and_compaction },
         { "smart_atomic_save_suite", test_smart_atomic_save_suite },
+        { "text_source_slice", test_text_source_slice },
+        { "text_source_buffer_parity", test_text_source_buffer_parity },
+        { "buffer_observer_validity", test_buffer_observer_validity },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

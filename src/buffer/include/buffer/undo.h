@@ -49,7 +49,7 @@ typedef struct {
     uint32_t group_count;
 } UndoTree;
 
-typedef struct {
+typedef struct UndoStep {
     UndoId node_id;
     bool is_inverse;
 } UndoStep;

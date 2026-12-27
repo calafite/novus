@@ -5,6 +5,10 @@
  */
 #pragma once
 
+/*
+ * transitional legacy header until regex, grammar, term, and lsp switch to TextSource.
+ */
+
 #include "buffer/store.h"
 #include "core/slab.h"
 #include "core/slice.h"

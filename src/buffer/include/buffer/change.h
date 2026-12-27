@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-10
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/mem.h"
@@ -16,7 +21,7 @@ typedef struct {
     uint64_t inserted_len;
 } Change;
 
-typedef struct {
+typedef struct ChangeSet {
     HeapBuf buf;
     HeapBuf prefix_new_pos;
 } ChangeSet;
@@ -36,12 +41,7 @@ const Change* change_set_items(const ChangeSet* cs);
 [[nodiscard]] ExecStatus change_set_invert(const ChangeSet* cs, ChangeSet* out_inv);
 uint64_t change_map_pos(const ChangeSet* cs, uint64_t pos, PosAssoc assoc);
 uint64_t change_map_pos_inverse(const ChangeSet* cs, uint64_t pos, PosAssoc assoc);
-void change_map_positions(
-    const ChangeSet* cs,
-    uint64_t* positions,
-    uint64_t count,
-    PosAssoc assoc
-);
+void change_map_positions(const ChangeSet* cs, uint64_t* positions, uint64_t count, PosAssoc assoc);
 
 typedef struct {
     const ChangeSet* cs;

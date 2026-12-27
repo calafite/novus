@@ -1,8 +1,14 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-13
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "buffer/change.h"
 #include "buffer/piece_tree.h"
 #include "buffer/store.h"
+#include "buffer/text_source.h"
 #include "buffer/undo.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -14,7 +20,7 @@
 
 constexpr uint32_t UNDO_LIMIT_UNLIMITED = UINT32_MAX;
 
-typedef struct {
+typedef struct Buffer {
     OrigStore orig;
     AddStore add;
     PieceTree pieces;
@@ -91,11 +97,7 @@ uint64_t buffer_line_count(const Buffer* buf);
     uint64_t* out_actual_pos,
     uint64_t* out_actual_del_len
 );
-[[nodiscard]] ExecStatus buffer_commit_edit(
-    Buffer* buf,
-    ByteSlice post_sel,
-    UndoId* out_undo_id
-);
+[[nodiscard]] ExecStatus buffer_commit_edit(Buffer* buf, ByteSlice post_sel, UndoId* out_undo_id);
 [[nodiscard]] ExecStatus buffer_apply_edit(
     Buffer* buf,
     uint64_t pos,
@@ -110,11 +112,7 @@ uint64_t buffer_line_count(const Buffer* buf);
 [[nodiscard]] ExecStatus buffer_set_undo_limit(Buffer* buf, uint32_t limit);
 [[nodiscard]] ExecStatus buffer_undo(Buffer* buf, HeapBuf* out_steps);
 [[nodiscard]] ExecStatus buffer_redo(Buffer* buf, HeapBuf* out_steps);
-[[nodiscard]] ExecStatus buffer_checkout_undo(
-    Buffer* buf,
-    UndoId target,
-    HeapBuf* out_steps
-);
+[[nodiscard]] ExecStatus buffer_checkout_undo(Buffer* buf, UndoId target, HeapBuf* out_steps);
 
 [[nodiscard]] ExecStatus buffer_save(
     Buffer* buf,
@@ -122,3 +120,14 @@ uint64_t buffer_line_count(const Buffer* buf);
     ByteSlice override_path,
     bool force
 );
+
+/**
+ * construct a text source reflecting the current active root of a buffer.
+ *
+ * queries observe the buffer active root dynamically without storing a snapshot pointer.
+ * the buffer must outlive the returned source.
+ *
+ * @param buffer non-null pointer to the backing buffer
+ * @return text source bound to the buffer
+ */
+[[nodiscard]] TextSource buffer_text_source(const Buffer* buffer);
