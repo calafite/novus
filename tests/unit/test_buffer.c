@@ -57,8 +57,8 @@ static void test_open_edit_noop_and_branching(void) {
     TEST_ASSERT(buffer_edit_replace(&buf, 0, 3, slice_empty(), nullptr, nullptr) == STATUS_OK);
     UndoId noop_id = UNDO_NULL;
     TEST_ASSERT(buffer_commit_edit(&buf, slice_from_cstr("s0"), &noop_id) == STATUS_OK);
-    TEST_ASSERT(undo_id_eq(noop_id, buf.undo.root));
-    TEST_ASSERT(buf.undo.group_count == 0);
+    TEST_ASSERT(undo_id_eq(noop_id, undo_tree_root(buf.undo)));
+    TEST_ASSERT(undo_tree_group_count(buf.undo) == 0);
     TEST_ASSERT(!buffer_is_dirty(&buf));
     assert_buffer_eq(&buf, slice_empty());
 
@@ -81,7 +81,7 @@ static void test_open_edit_noop_and_branching(void) {
         == STATUS_OK
     );
     assert_buffer_eq(&buf, slice_from_cstr("hello novus!"));
-    TEST_ASSERT(buf.undo.group_count == 3);
+    TEST_ASSERT(undo_tree_group_count(buf.undo) == 3);
 
     HeapBuf steps = { 0 };
     heap_buf_init(&steps);
@@ -96,7 +96,7 @@ static void test_open_edit_noop_and_branching(void) {
         == STATUS_OK
     );
     assert_buffer_eq(&buf, slice_from_cstr("hi world"));
-    TEST_ASSERT(undo_tree_child_count(&buf.undo, u1) == 2);
+    TEST_ASSERT(undo_tree_child_count(buf.undo, u1) == 2);
 
     uint64_t marker = 7;
     TEST_ASSERT(buffer_checkout_undo(&buf, u3, &steps) == STATUS_OK);
@@ -104,11 +104,11 @@ static void test_open_edit_noop_and_branching(void) {
     const UndoStep* step_items = (const UndoStep*)steps.data;
     uint64_t step_count = steps.len / (uint64_t)sizeof(UndoStep);
     TEST_ASSERT(step_count == 3);
-    uint64_t mapped = undo_steps_map_pos(&buf.undo, step_items, step_count, marker, ASSOC_BEFORE);
+    uint64_t mapped = undo_steps_map_pos(buf.undo, step_items, step_count, marker, ASSOC_BEFORE);
     TEST_ASSERT(mapped == 6);
 
     TEST_ASSERT(buffer_checkout_undo(&buf, u1, &steps) == STATUS_OK);
-    TEST_ASSERT(undo_tree_select_branch(&buf.undo, 0) == STATUS_OK);
+    TEST_ASSERT(undo_tree_select_branch(buf.undo, 0) == STATUS_OK);
     TEST_ASSERT(buffer_redo(&buf, &steps) == STATUS_OK);
     assert_buffer_eq(&buf, slice_from_cstr("hello novus"));
 
@@ -130,10 +130,10 @@ static void test_undo_limit_and_compaction(void) {
             == STATUS_OK
         );
     }
-    TEST_ASSERT(buf.undo.group_count == 30);
+    TEST_ASSERT(undo_tree_group_count(buf.undo) == 30);
 
     TEST_ASSERT(buffer_set_undo_limit(&buf, 5) == STATUS_OK);
-    TEST_ASSERT(buf.undo.group_count == 5);
+    TEST_ASSERT(undo_tree_group_count(buf.undo) == 5);
     TEST_ASSERT(buffer_compact_pieces(&buf) == STATUS_OK);
     TEST_ASSERT(slab_live_count(buf.pieces.nodes) <= slab_capacity(buf.pieces.nodes));
     TEST_ASSERT(slab_live_count(buf.pieces.nodes) >= 1U);
@@ -149,7 +149,7 @@ static void test_undo_limit_and_compaction(void) {
     assert_buffer_eq(&buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
 
     TEST_ASSERT(buffer_set_undo_limit(&buf, 2) == STATUS_OK);
-    TEST_ASSERT(buf.undo.group_count == 2);
+    TEST_ASSERT(undo_tree_group_count(buf.undo) == 2);
     assert_buffer_eq(&buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
 
     heap_buf_destroy(&steps);

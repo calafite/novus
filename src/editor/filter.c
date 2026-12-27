@@ -1685,7 +1685,7 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
     }
     const PosMap map = {
         .changes = nullptr,
-        .undo = &ws_buffer_const(workspace, buffer)->buf.undo,
+        .undo = ws_buffer_const(workspace, buffer)->buf.undo,
         .steps = steps,
         .step_count = count,
     };

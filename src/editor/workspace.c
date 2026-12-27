@@ -732,10 +732,11 @@ BufferId ws_buffer_find_path(const Workspace* ws, ByteSlice real_path) {
 
 bool ws_buffer_dirty(const Workspace* ws, BufferId id) {
     const BufferSlot* slot = slot_at_const(ws, id);
-    if (slot->group_open && change_set_count(&slot->buf.open_changes) > 0) {
+    if (slot->group_open && change_set_count(slot->buf.open_changes) > 0) {
         return true;
     }
-    return slot->buf.format_dirty || !undo_id_eq(slot->buf.undo.current, slot->buf.saved_undo_id);
+    return slot->buf.format_dirty
+           || !undo_id_eq(undo_tree_current(slot->buf.undo), slot->buf.saved_undo_id);
 }
 
 bool ws_focused_dirty(const Workspace* ws) {
@@ -1447,11 +1448,11 @@ static ExecStatus remap_one_steps(
     const UndoStep* steps,
     uint64_t count
 ) {
-    const UndoTree* undo = &slot_at(ws, view->buffer)->buf.undo;
+    const UndoTree* undo = slot_at(ws, view->buffer)->buf.undo;
     for (uint64_t i = 0; i < count; i += 1U) {
         const UndoNode* node = undo_tree_get_const(undo, steps[i].node_id);
         SelMapDir dir = steps[i].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
-        ExecStatus st = sel_set_map(&view->sel, &node->changes, dir, ASSOC_BEFORE);
+        ExecStatus st = sel_set_map(&view->sel, undo_node_changes(node), dir, ASSOC_BEFORE);
         if (st != STATUS_OK) {
             return st;
         }
@@ -1487,7 +1488,7 @@ static ExecStatus remap_one_steps(
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    jumps_map_steps(&ws->jumps, buffer.raw, &slot->buf.undo, steps, count);
+    jumps_map_steps(&ws->jumps, buffer.raw, slot->buf.undo, steps, count);
     comp_close_popups(ws);
     ExecStatus job_st = job_remap_steps(ws, buffer, steps, count);
     if (job_st != STATUS_OK) {
@@ -1542,7 +1543,8 @@ void ws_destroy(Workspace* ws) {
     ws->buffers = nullptr;
     slab_destroy(ws->splits);
     ws->splits = nullptr;
-    change_set_destroy(&ws->changes);
+    change_set_destroy(ws->changes);
+    ws->changes = nullptr;
     picker_destroy(&ws->picker);
     tree_state_destroy(&ws->tree);
     mouse_state_destroy(&ws->mouse);
@@ -1687,12 +1689,14 @@ WsOptions ws_options_default(void) {
     picker_init(&ws->picker);
     tree_state_init(&ws->tree);
     mouse_state_init(&ws->mouse);
-    change_set_init(&ws->changes);
     ws->options = ws_options_default();
     ws->clock_minute = -1;
     ws->theme = theme_default();
     ws->reg = REG_DEFAULT;
-    ExecStatus st = keymap_init_default(&ws->keymap);
+    ExecStatus st = change_set_create(allocator_heap(), &ws->changes);
+    if (st == STATUS_OK) {
+        st = keymap_init_default(&ws->keymap);
+    }
     if (st == STATUS_OK) {
         st = init_pools(ws);
     }

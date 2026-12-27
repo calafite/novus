@@ -24,14 +24,14 @@ typedef struct Buffer {
     OrigStore orig;
     AddStore add;
     PieceTree pieces;
-    UndoTree undo;
+    UndoTree* undo;
     NodeId active_root;
     HeapBuf file_path;
     FileStat disk_stat;
     bool has_disk_stat;
     uint32_t next_gen;
     uint32_t open_gen;
-    ChangeSet open_changes;
+    ChangeSet* open_changes;
     HeapBuf open_pre_sel;
     uint32_t undo_limit;
     UndoId saved_undo_id;

@@ -336,11 +336,11 @@ static void undo_everything(Fx* fx, const HeapBuf* base_text, UndoId base, Buffe
     }
     ws_focus_view(ws, target);
     Buffer* buf = &ws_buffer(ws, id)->buf;
-    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(&buf->undo); i += 1U) {
+    for (uint32_t i = 0; i < UNDO_ALL_LIMIT && undo_tree_can_undo(buf->undo); i += 1U) {
         keys(fx, "u");
         check_workspace(ws);
     }
-    TEST_ASSERT(undo_id_eq(buf->undo.current, base));
+    TEST_ASSERT(undo_id_eq(undo_tree_current(buf->undo), base));
     TEST_ASSERT(text_equals(buf, base_text));
 }
 
@@ -368,7 +368,7 @@ static void run_seed(uint64_t seed) {
     BaseState bases[MAX_BUFFERS] = { 0 };
     uint32_t base_count = 0;
     bases[0].id = fx_view(&fx)->buffer;
-    bases[0].base = fx_buf(&fx)->undo.root;
+    bases[0].base = undo_tree_root(fx_buf(&fx)->undo);
     heap_buf_init(&bases[0].text);
     base_count = 1;
 
@@ -379,7 +379,7 @@ static void run_seed(uint64_t seed) {
         if (ws_buffer_count(&fx.ws) > before) {
             BufferId added = ws_view_const(&fx.ws, fx.ws.focus)->buffer;
             bases[base_count].id = added;
-            bases[base_count].base = ws_buffer(&fx.ws, added)->buf.undo.root;
+            bases[base_count].base = undo_tree_root(ws_buffer(&fx.ws, added)->buf.undo);
             heap_buf_init(&bases[base_count].text);
             base_count += 1U;
         }

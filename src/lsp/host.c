@@ -1719,7 +1719,7 @@ static ExecStatus gather_step(
     sc->edits.len = 0;
     sc->ins.len = 0;
     const Change* items = change_set_items(cs);
-    const uint64_t* moved = (const uint64_t*)cs->prefix_new_pos.data;
+    const uint64_t* moved = change_set_new_starts(cs);
     uint64_t count = change_set_count(cs);
     for (uint64_t i = 0; i < count; i += 1U) {
         LspEdit e = {
@@ -1884,10 +1884,10 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     assert(ws != nullptr);
     LspDoc* doc = doc_of(ws, buffer);
     const Buffer* buf = &ws_buffer_const(ws, buffer)->buf;
-    lsp_diags_map_steps(&doc->diags, &buf->undo, steps, count);
-    lsp_hints_map_steps(&doc->hints, &buf->undo, steps, count, &ws->lspui.virt_epoch);
-    lsp_symbols_map_steps(&doc->symbols, &buf->undo, steps, count);
-    lsp_sem_map_steps(&doc->sem_tokens, &buf->undo, steps, count);
+    lsp_diags_map_steps(&doc->diags, buf->undo, steps, count);
+    lsp_hints_map_steps(&doc->hints, buf->undo, steps, count, &ws->lspui.virt_epoch);
+    lsp_symbols_map_steps(&doc->symbols, buf->undo, steps, count);
+    lsp_sem_map_steps(&doc->sem_tokens, buf->undo, steps, count);
     if (!doc_live(ws, buffer)) {
         return revive_if_crashed(ws, buffer);
     }
@@ -1900,16 +1900,17 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     bool incremental = srv->sync == LSP_SYNC_INCREMENTAL;
     bool resync = false;
     for (uint64_t i = 0; st == STATUS_OK && !resync && i < count; i += 1U) {
-        const UndoNode* node = undo_tree_get_const(&buf->undo, steps[i].node_id);
-        NodeId root = node->tree_root;
+        const UndoNode* node = undo_tree_get_const(buf->undo, steps[i].node_id);
+        NodeId root = undo_node_tree_root(node);
         if (steps[i].is_inverse) {
-            if (undo_id_is_null(node->parent)) {
+            UndoId parent = undo_node_parent(node);
+            if (undo_id_is_null(parent)) {
                 resync = true;
                 break;
             }
-            root = undo_tree_get_const(&buf->undo, node->parent)->tree_root;
+            root = undo_node_tree_root(undo_tree_get_const(buf->undo, parent));
         }
-        st = gather_step(buf, root, &node->changes, steps[i].is_inverse, &sc);
+        st = gather_step(buf, root, undo_node_changes(node), steps[i].is_inverse, &sc);
         if (st == STATUS_OK) {
             st = apply_step(doc, srv->enc, incremental, &sc);
         }

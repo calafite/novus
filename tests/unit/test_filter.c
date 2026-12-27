@@ -216,12 +216,12 @@ static void test_failure_discards_batch_and_shows_stderr(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\ndef\n");
     FX_SET(&fx, 0, fwd(0, 3), fwd(4, 7));
-    UndoId before = fx_buf(&fx)->undo.current;
+    UndoId before = undo_tree_current(fx_buf(&fx)->undo);
     keys(&fx, "|echo boom >&2; exit 3<CR>");
     drain(&fx);
     FX_TEXT(&fx, "abc\ndef\n");
     FX_SELS(&fx, fwd(0, 3), fwd(4, 7));
-    TEST_ASSERT(fx_buf(&fx)->undo.current.raw == before.raw);
+    TEST_ASSERT(undo_tree_current(fx_buf(&fx)->undo).raw == before.raw);
     TEST_ASSERT(fx_message_is(&fx, "filter failed (exit 3): boom"));
     fx_destroy(&fx);
 }

@@ -256,7 +256,7 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
     SelectionSet pre = { 0 };
     sel_set_init(&pre);
     TEST_ASSERT(sel_set_clone(set, &pre) == STATUS_OK);
-    UndoId undo_before = buf->undo.current;
+    UndoId undo_before = undo_tree_current(buf->undo);
     UndoId id = UNDO_NULL;
     ExecStatus st = STATUS_OK;
     if (op == 0) {
@@ -269,7 +269,7 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
     TEST_ASSERT(st == STATUS_OK || st == STATUS_ERR_NOT_FOUND);
     TEST_ASSERT(buf->open_gen == 0);
     if (st == STATUS_ERR_NOT_FOUND) {
-        TEST_ASSERT(undo_id_eq(buf->undo.current, undo_before));
+        TEST_ASSERT(undo_id_eq(undo_tree_current(buf->undo), undo_before));
     } else {
         check_set(buf, set, false);
         SelectionSet post = { 0 };

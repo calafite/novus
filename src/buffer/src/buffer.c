@@ -9,6 +9,7 @@
 #include "buffer/piece_tree.h"
 #include "buffer/store.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -158,14 +159,17 @@ static ExecStatus maybe_auto_compact(Buffer* buf) {
     orig_store_init_empty(&buf->orig);
     add_store_init(&buf->add);
     heap_buf_init(&buf->file_path);
-    change_set_init(&buf->open_changes);
     heap_buf_init(&buf->open_pre_sel);
 
-    ExecStatus st = piece_tree_init(&buf->pieces, &buf->orig, &buf->add, 16);
+    ExecStatus st = change_set_create(allocator_heap(), &buf->open_changes);
     if (st != STATUS_OK) {
         goto fail;
     }
-    st = undo_tree_init(&buf->undo, NODE_NULL);
+    st = piece_tree_init(&buf->pieces, &buf->orig, &buf->add, 16);
+    if (st != STATUS_OK) {
+        goto fail;
+    }
+    st = undo_tree_create(allocator_heap(), NODE_NULL, &buf->undo);
     if (st != STATUS_OK) {
         goto fail;
     }
@@ -173,7 +177,7 @@ static ExecStatus maybe_auto_compact(Buffer* buf) {
     buf->next_gen = 1;
     buf->open_gen = 0;
     buf->undo_limit = UNDO_LIMIT_UNLIMITED;
-    buf->saved_undo_id = buf->undo.current;
+    buf->saved_undo_id = undo_tree_current(buf->undo);
     return STATUS_OK;
 
 fail:
@@ -196,7 +200,6 @@ fail:
     orig_store_init_empty(&buf->orig);
     add_store_init(&buf->add);
     heap_buf_init(&buf->file_path);
-    change_set_init(&buf->open_changes);
     heap_buf_init(&buf->open_pre_sel);
 
     FileStat disk_st = { 0 };
@@ -235,6 +238,10 @@ fail:
     if (st != STATUS_OK) {
         goto fail;
     }
+    st = change_set_create(allocator_heap(), &buf->open_changes);
+    if (st != STATUS_OK) {
+        goto fail;
+    }
     st = piece_tree_init(&buf->pieces, &buf->orig, &buf->add, 16);
     if (st != STATUS_OK) {
         goto fail;
@@ -244,7 +251,7 @@ fail:
     if (st != STATUS_OK) {
         goto fail;
     }
-    st = undo_tree_init(&buf->undo, init_root);
+    st = undo_tree_create(allocator_heap(), init_root, &buf->undo);
     if (st != STATUS_OK) {
         goto fail;
     }
@@ -259,7 +266,7 @@ fail:
     buf->next_gen = 1;
     buf->open_gen = 0;
     buf->undo_limit = UNDO_LIMIT_UNLIMITED;
-    buf->saved_undo_id = buf->undo.current;
+    buf->saved_undo_id = undo_tree_current(buf->undo);
     return STATUS_OK;
 
 fail:
@@ -270,9 +277,9 @@ fail:
 void buffer_destroy(Buffer* buf) {
     assert(buf != nullptr);
     heap_buf_destroy(&buf->open_pre_sel);
-    change_set_destroy(&buf->open_changes);
+    change_set_destroy(buf->open_changes);
     heap_buf_destroy(&buf->file_path);
-    undo_tree_destroy(&buf->undo);
+    undo_tree_destroy(buf->undo);
     piece_tree_destroy(&buf->pieces);
     add_store_destroy(&buf->add);
     orig_store_destroy(&buf->orig);
@@ -282,7 +289,7 @@ void buffer_destroy(Buffer* buf) {
 bool buffer_is_dirty(const Buffer* buf) {
     assert(buf != nullptr);
     return buf->open_gen != 0 || buf->format_dirty
-           || !undo_id_eq(buf->undo.current, buf->saved_undo_id);
+           || !undo_id_eq(undo_tree_current(buf->undo), buf->saved_undo_id);
 }
 
 uint64_t buffer_total_bytes(const Buffer* buf) {
@@ -347,7 +354,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     if (st != STATUS_OK) {
         return st;
     }
-    change_set_clear(&buf->open_changes);
+    change_set_clear(buf->open_changes);
     buf->open_gen = buf->next_gen;
     buf->next_gen += 1U;
     return STATUS_OK;
@@ -372,7 +379,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     if (st != STATUS_OK) {
         return st;
     }
-    st = change_set_record_open(&buf->open_changes, actual_pos, actual_del, ins_text.len);
+    st = change_set_record_open(buf->open_changes, actual_pos, actual_del, ins_text.len);
     if (st != STATUS_OK) {
         return st;
     }
@@ -388,29 +395,30 @@ uint64_t buffer_line_count(const Buffer* buf) {
 [[nodiscard]] ExecStatus buffer_commit_edit(Buffer* buf, ByteSlice post_sel, UndoId* out_undo_id) {
     assert(buf != nullptr);
     assert(buf->open_gen != 0);
-    if (change_set_count(&buf->open_changes) == 0) {
+    if (change_set_count(buf->open_changes) == 0) {
         piece_tree_release_open(&buf->pieces, buf->active_root, buf->open_gen);
-        buf->active_root = undo_tree_get_const(&buf->undo, buf->undo.current)->tree_root;
+        UndoId current = undo_tree_current(buf->undo);
+        buf->active_root = undo_node_tree_root(undo_tree_get_const(buf->undo, current));
         buf->open_gen = 0;
         buf->open_pre_sel.len = 0;
         if (out_undo_id != nullptr) {
-            *out_undo_id = buf->undo.current;
+            *out_undo_id = current;
         }
         return STATUS_OK;
     }
     UndoId committed_id = UNDO_NULL;
     ExecStatus st = undo_tree_commit(
-        &buf->undo, buf->active_root, buf->open_gen, fs_monotonic_ns(), &buf->open_changes,
+        buf->undo, buf->active_root, buf->open_gen, fs_monotonic_ns(), buf->open_changes,
         slice_from_parts(buf->open_pre_sel.data, buf->open_pre_sel.len), post_sel, &committed_id
     );
     if (st != STATUS_OK) {
         return st;
     }
     buf->open_gen = 0;
-    change_set_clear(&buf->open_changes);
+    change_set_clear(buf->open_changes);
     buf->open_pre_sel.len = 0;
     if (buf->undo_limit < UNDO_LIMIT_UNLIMITED) {
-        undo_tree_prune(&buf->undo, buf->undo_limit);
+        undo_tree_prune(buf->undo, buf->undo_limit);
         st = maybe_auto_compact(buf);
         if (st != STATUS_OK) {
             return st;
@@ -446,7 +454,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     assert(buf != nullptr);
     HeapBuf roots_buf = { 0 };
     heap_buf_init(&roots_buf);
-    ExecStatus st = undo_tree_collect_piece_roots(&buf->undo, buf->active_root, &roots_buf);
+    ExecStatus st = undo_tree_collect_piece_roots(buf->undo, buf->active_root, &roots_buf);
     if (st != STATUS_OK) {
         heap_buf_destroy(&roots_buf);
         return st;
@@ -455,7 +463,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     NodeId* roots = (NodeId*)roots_buf.data;
     st = piece_tree_compact(&buf->pieces, roots, root_count);
     if (st == STATUS_OK) {
-        undo_tree_apply_remapped_roots(&buf->undo, roots, &buf->active_root);
+        undo_tree_apply_remapped_roots(buf->undo, roots, &buf->active_root);
     }
     heap_buf_destroy(&roots_buf);
     return st;
@@ -465,7 +473,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
     assert(buf != nullptr);
     buf->undo_limit = limit;
     if (limit < UNDO_LIMIT_UNLIMITED) {
-        undo_tree_prune(&buf->undo, limit);
+        undo_tree_prune(buf->undo, limit);
         return maybe_auto_compact(buf);
     }
     return STATUS_OK;
@@ -480,11 +488,11 @@ uint64_t buffer_line_count(const Buffer* buf) {
             return st;
         }
     }
-    if (!undo_tree_can_undo(&buf->undo)) {
+    if (!undo_tree_can_undo(buf->undo)) {
         out_steps->len = 0;
         return STATUS_ERR_NOT_FOUND;
     }
-    UndoId target = undo_tree_get_const(&buf->undo, buf->undo.current)->parent;
+    UndoId target = undo_node_parent(undo_tree_get_const(buf->undo, undo_tree_current(buf->undo)));
     return buffer_checkout_undo(buf, target, out_steps);
 }
 
@@ -497,11 +505,12 @@ uint64_t buffer_line_count(const Buffer* buf) {
             return st;
         }
     }
-    if (!undo_tree_can_redo(&buf->undo)) {
+    if (!undo_tree_can_redo(buf->undo)) {
         out_steps->len = 0;
         return STATUS_ERR_NOT_FOUND;
     }
-    UndoId target = undo_tree_get_const(&buf->undo, buf->undo.current)->active_child;
+    UndoId target =
+        undo_node_active_child(undo_tree_get_const(buf->undo, undo_tree_current(buf->undo)));
     return buffer_checkout_undo(buf, target, out_steps);
 }
 
@@ -514,11 +523,12 @@ uint64_t buffer_line_count(const Buffer* buf) {
             return st;
         }
     }
-    ExecStatus st = undo_tree_navigate(&buf->undo, target, out_steps);
+    ExecStatus st = undo_tree_navigate(buf->undo, target, out_steps);
     if (st != STATUS_OK) {
         return st;
     }
-    buf->active_root = undo_tree_get_const(&buf->undo, buf->undo.current)->tree_root;
+    buf->active_root =
+        undo_node_tree_root(undo_tree_get_const(buf->undo, undo_tree_current(buf->undo)));
     return STATUS_OK;
 }
 
@@ -656,7 +666,7 @@ uint64_t buffer_line_count(const Buffer* buf) {
         goto cleanup;
     }
     buf->has_disk_stat = true;
-    buf->saved_undo_id = buf->undo.current;
+    buf->saved_undo_id = undo_tree_current(buf->undo);
     buf->format_dirty = false;
 
 cleanup:

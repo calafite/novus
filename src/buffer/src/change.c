@@ -5,119 +5,229 @@
  */
 #include "buffer/change.h"
 
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/types.h"
 
 #include <assert.h>
 
-static ExecStatus rebuild_prefix_new_pos_from(ChangeSet* cs, uint64_t start_idx) {
-    uint64_t count = change_set_count(cs);
-    ExecStatus st = heap_buf_resize(&cs->prefix_new_pos, count * (uint64_t)sizeof(uint64_t));
-    if (st != STATUS_OK) {
-        return st;
+struct ChangeSet {
+    Allocator allocator;
+    ByteBuffer* buffer;
+    ByteBuffer* prefix_offsets;
+};
+
+/**
+ * compute the byte size needed to store count elements of element_size.
+ *
+ * @param count element count to multiply
+ * @param element_size byte size of one element
+ * @param out_bytes output receiving the byte size on success
+ * @return execution status; STATUS_OK on success or STATUS_ERR_OVERFLOW on overflow
+ */
+[[nodiscard]] static ExecStatus checked_byte_size(u64 count, u64 element_size, u64* out_bytes) {
+    if (element_size != 0 && count > UINT64_MAX / element_size) {
+        return STATUS_ERR_OVERFLOW;
     }
-    if (start_idx >= count) {
+    *out_bytes = count * element_size;
+    return STATUS_OK;
+}
+
+/**
+ * return a mutable pointer to the change records stored in changes.
+ *
+ * @param changes non-null target change set
+ * @return mutable record array pointer, or null when empty
+ */
+[[nodiscard]] static Change* mutable_items(ChangeSet* changes) {
+    return reinterpret_cast(Change*, byte_buffer_mutable_data(changes->buffer));
+}
+
+/**
+ * return a mutable pointer to the prefix post-edit offset array in changes.
+ *
+ * @param changes non-null target change set
+ * @return mutable offset array pointer, or null when empty
+ */
+[[nodiscard]] static u64* mutable_offsets(ChangeSet* changes) {
+    return reinterpret_cast(u64*, byte_buffer_mutable_data(changes->prefix_offsets));
+}
+
+/**
+ * recompute cached post-edit start offsets starting at start_index.
+ *
+ * @param changes non-null change set to update
+ * @param start_index first record index whose cached offset must be recomputed
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] static ExecStatus rebuild_prefix_from(ChangeSet* changes, u64 start_index) {
+    u64 count = change_set_count(changes);
+    u64 offset_bytes = 0;
+    ExecStatus status = checked_byte_size(count, static_cast(u64, sizeof(u64)), &offset_bytes);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = byte_buffer_resize(changes->prefix_offsets, offset_bytes);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (start_index >= count) {
         return STATUS_OK;
     }
-    const Change* items = change_set_items(cs);
-    uint64_t* new_starts = (uint64_t*)cs->prefix_new_pos.data;
-    uint64_t i = start_idx;
-    if (i == 0) {
-        new_starts[0] = items[0].pos;
-        i = 1;
+    const Change* items = change_set_items(changes);
+    u64* starts = mutable_offsets(changes);
+    u64 index = start_index;
+    if (index == 0) {
+        starts[0] = items[0].pos;
+        index = 1;
     }
-    for (; i < count; i += 1) {
-        uint64_t prev_old_end = items[i - 1].pos + items[i - 1].deleted_len;
-        assert(items[i].pos >= prev_old_end);
-        new_starts[i] =
-            new_starts[i - 1] + items[i - 1].inserted_len + (items[i].pos - prev_old_end);
+    for (; index < count; index += 1) {
+        u64 prev_old_end = items[index - 1].pos + items[index - 1].deleted_len;
+        assert(items[index].pos >= prev_old_end);
+        starts[index] =
+            starts[index - 1] + items[index - 1].inserted_len + (items[index].pos - prev_old_end);
     }
     return STATUS_OK;
 }
 
-static ExecStatus rebuild_prefix_new_pos(ChangeSet* cs) {
-    return rebuild_prefix_new_pos_from(cs, 0);
+/**
+ * recompute all cached post-edit start offsets from the first record.
+ *
+ * @param changes non-null change set to update
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] static ExecStatus rebuild_prefix(ChangeSet* changes) {
+    return rebuild_prefix_from(changes, 0);
 }
 
-static uint64_t map_at_index(
+/**
+ * map a pre-edit offset against the change record at index.
+ *
+ * @param items sorted change records
+ * @param starts cached post-edit start offsets matching items
+ * @param index record index governing offset
+ * @param offset pre-edit byte offset at or after items[index].pos
+ * @param assoc side bias applied at edit boundaries
+ * @return mapped post-edit byte offset
+ */
+[[nodiscard]] static u64 map_at_index(
     const Change* items,
-    const uint64_t* new_starts,
-    uint64_t idx,
-    uint64_t pos,
+    const u64* starts,
+    u64 index,
+    u64 offset,
     PosAssoc assoc
 ) {
-    Change c = items[idx];
-    uint64_t new_start = new_starts[idx];
-    uint64_t c_end = c.pos + c.deleted_len;
-    if (c.deleted_len == 0 && pos == c.pos) {
-        return assoc == ASSOC_BEFORE ? new_start : new_start + c.inserted_len;
+    Change record = items[index];
+    u64 new_start = starts[index];
+    u64 old_end = record.pos + record.deleted_len;
+    if (record.deleted_len == 0 && offset == record.pos) {
+        return assoc == ASSOC_BEFORE ? new_start : new_start + record.inserted_len;
     }
-    if (pos >= c_end) {
-        return new_start + c.inserted_len + (pos - c_end);
+    if (offset >= old_end) {
+        return new_start + record.inserted_len + (offset - old_end);
     }
-    if (pos == c.pos) {
+    if (offset == record.pos) {
         return new_start;
     }
-    return assoc == ASSOC_BEFORE ? new_start : new_start + c.inserted_len;
+    return assoc == ASSOC_BEFORE ? new_start : new_start + record.inserted_len;
 }
 
-static uint64_t map_inverse_at(
+/**
+ * map a post-edit offset back to pre-edit coordinates against the record at index.
+ *
+ * @param items sorted change records
+ * @param starts cached post-edit start offsets matching items
+ * @param index record index governing offset
+ * @param offset post-edit byte offset at or after starts[index]
+ * @param assoc side bias applied at edit boundaries
+ * @return mapped pre-edit byte offset
+ */
+[[nodiscard]] static u64 map_inverse_at(
     const Change* items,
-    const uint64_t* new_starts,
-    uint64_t idx,
-    uint64_t pos,
+    const u64* starts,
+    u64 index,
+    u64 offset,
     PosAssoc assoc
 ) {
-    Change inv_c = {
-        .pos = new_starts[idx],
-        .deleted_len = items[idx].inserted_len,
-        .inserted_len = items[idx].deleted_len,
+    Change inverted = {
+        .pos = starts[index],
+        .deleted_len = items[index].inserted_len,
+        .inserted_len = items[index].deleted_len,
     };
-    uint64_t inv_new_start = items[idx].pos;
-    return map_at_index(&inv_c, &inv_new_start, 0, pos, assoc);
+    u64 inv_start = items[index].pos;
+    return map_at_index(&inverted, &inv_start, 0, offset, assoc);
 }
 
-static ExecStatus record_at_tail(
-    ChangeSet* cs,
-    uint64_t e_start,
-    uint64_t deleted_len,
-    uint64_t inserted_len
+/**
+ * append or merge an edit starting at or after the final recorded change span.
+ *
+ * @param changes non-null change set with at least one existing record
+ * @param edit_start start offset of the edit in current coordinates
+ * @param deleted_length number of bytes removed
+ * @param inserted_length number of bytes inserted
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] static ExecStatus record_at_tail(
+    ChangeSet* changes,
+    u64 edit_start,
+    u64 deleted_length,
+    u64 inserted_length
 ) {
-    uint64_t count = change_set_count(cs);
-    Change* items = (Change*)cs->buf.data;
-    uint64_t* new_starts = (uint64_t*)cs->prefix_new_pos.data;
+    u64 count = change_set_count(changes);
+    Change* items = mutable_items(changes);
+    u64* starts = mutable_offsets(changes);
     Change last = items[count - 1];
-    uint64_t last_new_start = new_starts[count - 1];
-    uint64_t last_cur_end = last_new_start + last.inserted_len;
+    u64 last_start = starts[count - 1];
+    u64 last_end = last_start + last.inserted_len;
 
-    if (e_start > last_cur_end) {
-        uint64_t shift_after = (last_new_start - last.pos) + last.inserted_len - last.deleted_len;
-        ExecStatus st = heap_buf_resize(&cs->buf, (count + 1) * (uint64_t)sizeof(Change));
-        if (st != STATUS_OK) {
-            return st;
+    if (edit_start > last_end) {
+        u64 shift_after = (last_start - last.pos) + last.inserted_len - last.deleted_len;
+        u64 next_change_bytes = 0;
+        u64 next_offset_bytes = 0;
+        ExecStatus status =
+            checked_byte_size(count + 1, static_cast(u64, sizeof(Change)), &next_change_bytes);
+        if (status == STATUS_OK) {
+            status =
+                checked_byte_size(count + 1, static_cast(u64, sizeof(u64)), &next_offset_bytes);
         }
-        st = heap_buf_resize(&cs->prefix_new_pos, (count + 1) * (uint64_t)sizeof(uint64_t));
-        if (st != STATUS_OK) {
-            cs->buf.len = count * (uint64_t)sizeof(Change);
-            return st;
+        if (status != STATUS_OK) {
+            return status;
         }
-        ((Change*)cs->buf.data)[count] = (Change){
-            .pos = e_start - shift_after,
-            .deleted_len = deleted_len,
-            .inserted_len = inserted_len,
+        status = byte_buffer_resize(changes->buffer, next_change_bytes);
+        if (status != STATUS_OK) {
+            return status;
+        }
+        status = byte_buffer_resize(changes->prefix_offsets, next_offset_bytes);
+        if (status != STATUS_OK) {
+            u64 rollback_bytes = count * static_cast(u64, sizeof(Change));
+            ExecStatus ignore = byte_buffer_resize(changes->buffer, rollback_bytes);
+            assert(ignore == STATUS_OK);
+            static_cast(void, ignore);
+            return status;
+        }
+        mutable_items(changes)[count] = (Change){
+            .pos = edit_start - shift_after,
+            .deleted_len = deleted_length,
+            .inserted_len = inserted_length,
         };
-        ((uint64_t*)cs->prefix_new_pos.data)[count] = e_start;
+        mutable_offsets(changes)[count] = edit_start;
         return STATUS_OK;
     }
 
-    uint64_t e_end = e_start + deleted_len;
-    uint64_t orig_after = e_end > last_cur_end ? e_end - last_cur_end : 0;
-    uint64_t span_cur_len = max_u64(last_cur_end, e_end) - last_new_start;
-    uint64_t merged_del = last.deleted_len + orig_after;
-    uint64_t merged_ins = (span_cur_len - deleted_len) + inserted_len;
+    u64 edit_end = edit_start + deleted_length;
+    u64 orig_after = edit_end > last_end ? edit_end - last_end : 0;
+    u64 span_len = max_u64(last_end, edit_end) - last_start;
+    u64 merged_del = last.deleted_len + orig_after;
+    u64 merged_ins = (span_len - deleted_length) + inserted_length;
     if (merged_del == 0 && merged_ins == 0) {
-        cs->buf.len = (count - 1) * (uint64_t)sizeof(Change);
-        cs->prefix_new_pos.len = (count - 1) * (uint64_t)sizeof(uint64_t);
+        u64 shrunk_changes = (count - 1) * static_cast(u64, sizeof(Change));
+        u64 shrunk_offsets = (count - 1) * static_cast(u64, sizeof(u64));
+        ExecStatus st_buf = byte_buffer_resize(changes->buffer, shrunk_changes);
+        ExecStatus st_off = byte_buffer_resize(changes->prefix_offsets, shrunk_offsets);
+        assert(st_buf == STATUS_OK && st_off == STATUS_OK);
+        static_cast(void, st_buf);
+        static_cast(void, st_off);
         return STATUS_OK;
     }
     items[count - 1].deleted_len = merged_del;
@@ -125,292 +235,509 @@ static ExecStatus record_at_tail(
     return STATUS_OK;
 }
 
-void change_set_init(ChangeSet* cs) {
-    assert(cs != nullptr);
-    heap_buf_init(&cs->buf);
-    heap_buf_init(&cs->prefix_new_pos);
-}
-
-void change_set_clear(ChangeSet* cs) {
-    assert(cs != nullptr);
-    cs->buf.len = 0;
-    cs->prefix_new_pos.len = 0;
-}
-
-void change_set_destroy(ChangeSet* cs) {
-    assert(cs != nullptr);
-    heap_buf_destroy(&cs->buf);
-    heap_buf_destroy(&cs->prefix_new_pos);
-}
-
-uint64_t change_set_count(const ChangeSet* cs) {
-    assert(cs != nullptr);
-    return cs->buf.len / (uint64_t)sizeof(Change);
-}
-
-const Change* change_set_items(const ChangeSet* cs) {
-    assert(cs != nullptr);
-    return (const Change*)cs->buf.data;
-}
-
-[[nodiscard]] ExecStatus change_set_clone(const ChangeSet* src, ChangeSet* dst) {
-    assert(src != nullptr);
-    assert(dst != nullptr);
-    change_set_clear(dst);
-    ExecStatus st = heap_buf_append(&dst->buf, src->buf.data, src->buf.len);
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * allocate an empty change set backed by the given allocator.
+ *
+ * leaves out_changes set to null on error.
+ *
+ * @param allocator valid allocator owning the change set handle and backing buffers
+ * @param out_changes non-null output receiving the created change set handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus change_set_create(Allocator allocator, ChangeSet** out_changes) {
+    if (out_changes == nullptr) {
+        return STATUS_ERR_INVALID;
     }
-    st = heap_buf_append(&dst->prefix_new_pos, src->prefix_new_pos.data, src->prefix_new_pos.len);
-    if (st != STATUS_OK) {
-        change_set_clear(dst);
-        return st;
+    *out_changes = nullptr;
+    if (!allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
     }
+    void* raw = nullptr;
+    ExecStatus status = allocator_alloc_zero(
+        allocator, static_cast(u64, sizeof(ChangeSet)), static_cast(u64, alignof(ChangeSet)), &raw
+    );
+    if (status != STATUS_OK) {
+        return status;
+    }
+    ChangeSet* changes = static_cast(ChangeSet*, raw);
+    changes->allocator = allocator;
+    status = byte_buffer_create(allocator, 0, &changes->buffer);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator, 0, &changes->prefix_offsets);
+    }
+    if (status != STATUS_OK) {
+        change_set_destroy(changes);
+        return status;
+    }
+    *out_changes = changes;
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus change_set_record_open(
-    ChangeSet* cs,
-    uint64_t cur_pos,
-    uint64_t deleted_len,
-    uint64_t inserted_len
+/**
+ * release a change set and all backing storage.
+ *
+ * safely ignores a null handle.
+ *
+ * @param changes handle to destroy, or null for a no-op
+ */
+void change_set_destroy(ChangeSet* changes) {
+    if (changes == nullptr) {
+        return;
+    }
+    Allocator allocator = changes->allocator;
+    byte_buffer_destroy(changes->prefix_offsets);
+    byte_buffer_destroy(changes->buffer);
+    allocator_free(allocator, changes, static_cast(u64, sizeof(ChangeSet)));
+}
+
+/**
+ * remove all recorded edits while retaining allocated buffer capacity.
+ *
+ * safely ignores a null handle.
+ *
+ * @param changes target change set, or null for a no-op
+ */
+void change_set_clear(ChangeSet* changes) {
+    if (changes == nullptr) {
+        return;
+    }
+    byte_buffer_clear(changes->buffer);
+    byte_buffer_clear(changes->prefix_offsets);
+}
+
+/**
+ * return the number of disjoint normalized change records.
+ *
+ * @param changes change set to inspect, or null
+ * @return record count, or zero when changes is null
+ */
+[[nodiscard]] u64 change_set_count(const ChangeSet* changes) {
+    if (changes == nullptr) {
+        return 0;
+    }
+    return byte_buffer_length(changes->buffer) / static_cast(u64, sizeof(Change));
+}
+
+/**
+ * return a read-only pointer to the sorted change record array.
+ *
+ * @param changes change set to inspect, or null
+ * @return pointer to the first record, or null when changes is null or empty
+ */
+[[nodiscard]] const Change* change_set_items(const ChangeSet* changes) {
+    if (changes == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast(const Change*, byte_buffer_data(changes->buffer));
+}
+
+/**
+ * return a read-only pointer to the post-edit start offset for each change record.
+ *
+ * @param changes change set to inspect, or null
+ * @return pointer to the first shifted offset, or null when changes is null or empty
+ */
+[[nodiscard]] const u64* change_set_new_starts(const ChangeSet* changes) {
+    if (changes == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast(const u64*, byte_buffer_data(changes->prefix_offsets));
+}
+
+/**
+ * allocate an independent copy of an existing change set.
+ *
+ * leaves out_dest set to null on error.
+ *
+ * @param allocator valid allocator owning the cloned handle and backing buffers
+ * @param source non-null change set to copy
+ * @param out_dest non-null output receiving the cloned change set handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus change_set_clone(
+    Allocator allocator,
+    const ChangeSet* source,
+    ChangeSet** out_dest
 ) {
-    assert(cs != nullptr);
-    if (deleted_len == 0 && inserted_len == 0) {
+    if (out_dest == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_dest = nullptr;
+    if (source == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    ChangeSet* dest = nullptr;
+    ExecStatus status = change_set_create(allocator, &dest);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = byte_buffer_append(dest->buffer, byte_buffer_slice(source->buffer));
+    if (status == STATUS_OK) {
+        status =
+            byte_buffer_append(dest->prefix_offsets, byte_buffer_slice(source->prefix_offsets));
+    }
+    if (status != STATUS_OK) {
+        change_set_destroy(dest);
+        return status;
+    }
+    *out_dest = dest;
+    return STATUS_OK;
+}
+
+/**
+ * compose an edit applied in the current post-edit coordinate space into the change set.
+ *
+ * merges overlapping or adjacent spans and cancels net no-op edits automatically.
+ *
+ * @param changes target change set to update
+ * @param current_offset start offset of the edit in current coordinates
+ * @param deleted_length number of bytes removed starting at current_offset
+ * @param inserted_length number of bytes inserted at current_offset
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null changes,
+ * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus change_set_record_open(
+    ChangeSet* changes,
+    u64 current_offset,
+    u64 deleted_length,
+    u64 inserted_length
+) {
+    if (changes == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (deleted_length == 0 && inserted_length == 0) {
         return STATUS_OK;
     }
-    uint64_t count = change_set_count(cs);
-    const Change* items = change_set_items(cs);
-    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
-    uint64_t e_start = cur_pos;
-    uint64_t e_end = cur_pos + deleted_len;
-    if (count > 0 && e_start >= new_starts[count - 1]) {
-        return record_at_tail(cs, e_start, deleted_len, inserted_len);
+    u64 count = change_set_count(changes);
+    const Change* items = change_set_items(changes);
+    const u64* starts = change_set_new_starts(changes);
+    u64 edit_start = current_offset;
+    u64 edit_end = current_offset + deleted_length;
+    if (count > 0 && edit_start >= starts[count - 1]) {
+        return record_at_tail(changes, edit_start, deleted_length, inserted_length);
     }
 
-    uint64_t left = 0;
-    uint64_t right = count;
+    u64 left = 0;
+    u64 right = count;
     while (left < right) {
-        uint64_t mid = left + (right - left) / 2;
-        if (new_starts[mid] + items[mid].inserted_len < e_start) {
+        u64 mid = left + (right - left) / 2;
+        if (starts[mid] + items[mid].inserted_len < edit_start) {
             left = mid + 1;
         } else {
             right = mid;
         }
     }
 
-    bool has_overlap = left < count && new_starts[left] <= e_end;
+    bool has_overlap = left < count && starts[left] <= edit_end;
     if (!has_overlap) {
-        uint64_t insert_idx = left;
-        uint64_t pre_pos = e_start;
-        if (insert_idx > 0) {
-            uint64_t prev = insert_idx - 1;
-            uint64_t prev_new_end = new_starts[prev] + items[prev].inserted_len;
-            uint64_t prev_old_end = items[prev].pos + items[prev].deleted_len;
-            assert(e_start >= prev_new_end);
-            pre_pos = prev_old_end + (e_start - prev_new_end);
+        u64 insert_index = left;
+        u64 pre_pos = edit_start;
+        if (insert_index > 0) {
+            u64 prev = insert_index - 1;
+            u64 prev_new_end = starts[prev] + items[prev].inserted_len;
+            u64 prev_old_end = items[prev].pos + items[prev].deleted_len;
+            assert(edit_start >= prev_new_end);
+            pre_pos = prev_old_end + (edit_start - prev_new_end);
         }
         Change added = {
             .pos = pre_pos,
-            .deleted_len = deleted_len,
-            .inserted_len = inserted_len,
+            .deleted_len = deleted_length,
+            .inserted_len = inserted_length,
         };
-        ExecStatus st = heap_buf_resize(&cs->buf, (count + 1) * (uint64_t)sizeof(Change));
-        if (st != STATUS_OK) {
-            return st;
+        u64 next_bytes = 0;
+        ExecStatus status =
+            checked_byte_size(count + 1, static_cast(u64, sizeof(Change)), &next_bytes);
+        if (status != STATUS_OK) {
+            return status;
         }
-        Change* mut = (Change*)cs->buf.data;
-        if (insert_idx < count) {
+        status = byte_buffer_resize(changes->buffer, next_bytes);
+        if (status != STATUS_OK) {
+            return status;
+        }
+        Change* mut = mutable_items(changes);
+        if (insert_index < count) {
             core_memmove(
-                mut + insert_idx + 1, mut + insert_idx,
-                (count - insert_idx) * (uint64_t)sizeof(Change)
+                mut + insert_index + 1, mut + insert_index,
+                (count - insert_index) * static_cast(u64, sizeof(Change))
             );
         }
-        mut[insert_idx] = added;
-        return rebuild_prefix_new_pos_from(cs, insert_idx);
+        mut[insert_index] = added;
+        return rebuild_prefix_from(changes, insert_index);
     }
 
-    uint64_t lo = left;
-    uint64_t hi_lo = lo;
-    uint64_t hi_hi = count;
-    while (hi_lo + 1 < hi_hi) {
-        uint64_t mid = hi_lo + (hi_hi - hi_lo) / 2;
-        if (new_starts[mid] <= e_end) {
-            hi_lo = mid;
+    u64 low = left;
+    u64 high_low = low;
+    u64 high_bound = count;
+    while (high_low + 1 < high_bound) {
+        u64 mid = high_low + (high_bound - high_low) / 2;
+        if (starts[mid] <= edit_end) {
+            high_low = mid;
         } else {
-            hi_hi = mid;
+            high_bound = mid;
         }
     }
-    uint64_t hi = hi_lo;
+    u64 high = high_low;
 
-    uint64_t lo_start = new_starts[lo];
-    uint64_t hi_end = new_starts[hi] + items[hi].inserted_len;
-    uint64_t orig_before = e_start < lo_start ? lo_start - e_start : 0;
-    uint64_t orig_after = e_end > hi_end ? e_end - hi_end : 0;
-    uint64_t merged_pos = items[lo].pos - orig_before;
-    uint64_t merged_del =
-        orig_before + ((items[hi].pos + items[hi].deleted_len) - items[lo].pos) + orig_after;
-    uint64_t span_lo = min_u64(lo_start, e_start);
-    uint64_t span_hi = max_u64(hi_end, e_end);
-    uint64_t span_cur_len = span_hi - span_lo;
-    uint64_t merged_ins = (span_cur_len - deleted_len) + inserted_len;
+    u64 low_start = starts[low];
+    u64 high_end = starts[high] + items[high].inserted_len;
+    u64 orig_before = edit_start < low_start ? low_start - edit_start : 0;
+    u64 orig_after = edit_end > high_end ? edit_end - high_end : 0;
+    u64 merged_pos = items[low].pos - orig_before;
+    u64 merged_del =
+        orig_before + ((items[high].pos + items[high].deleted_len) - items[low].pos) + orig_after;
+    u64 span_low = min_u64(low_start, edit_start);
+    u64 span_high = max_u64(high_end, edit_end);
+    u64 span_len = span_high - span_low;
+    u64 merged_ins = (span_len - deleted_length) + inserted_length;
 
-    uint64_t span_count = (hi - lo) + 1;
-    Change* mut = (Change*)cs->buf.data;
+    u64 span_count = (high - low) + 1;
+    Change* mut = mutable_items(changes);
     if (merged_del == 0 && merged_ins == 0) {
-        if (hi + 1 < count) {
-            core_memmove(mut + lo, mut + hi + 1, (count - (hi + 1)) * (uint64_t)sizeof(Change));
+        if (high + 1 < count) {
+            core_memmove(
+                mut + low, mut + high + 1, (count - (high + 1)) * static_cast(u64, sizeof(Change))
+            );
         }
-        cs->buf.len = (count - span_count) * (uint64_t)sizeof(Change);
-        return rebuild_prefix_new_pos_from(cs, lo);
+        ExecStatus status = byte_buffer_resize(
+            changes->buffer, (count - span_count) * static_cast(u64, sizeof(Change))
+        );
+        assert(status == STATUS_OK);
+        static_cast(void, status);
+        return rebuild_prefix_from(changes, low);
     }
 
-    mut[lo] = (Change){
+    mut[low] = (Change){
         .pos = merged_pos,
         .deleted_len = merged_del,
         .inserted_len = merged_ins,
     };
     if (span_count > 1) {
-        if (hi + 1 < count) {
-            core_memmove(mut + lo + 1, mut + hi + 1, (count - (hi + 1)) * (uint64_t)sizeof(Change));
+        if (high + 1 < count) {
+            core_memmove(
+                mut + low + 1, mut + high + 1,
+                (count - (high + 1)) * static_cast(u64, sizeof(Change))
+            );
         }
-        cs->buf.len = (count - (span_count - 1)) * (uint64_t)sizeof(Change);
+        ExecStatus status = byte_buffer_resize(
+            changes->buffer, (count - (span_count - 1)) * static_cast(u64, sizeof(Change))
+        );
+        assert(status == STATUS_OK);
+        static_cast(void, status);
     }
-    return rebuild_prefix_new_pos_from(cs, lo);
+    return rebuild_prefix_from(changes, low);
 }
 
-[[nodiscard]] ExecStatus change_set_invert(const ChangeSet* cs, ChangeSet* out_inv) {
-    assert(cs != nullptr);
-    assert(out_inv != nullptr);
-    uint64_t count = change_set_count(cs);
-    ExecStatus st = heap_buf_resize(&out_inv->buf, count * (uint64_t)sizeof(Change));
-    if (st != STATUS_OK) {
-        return st;
+/**
+ * allocate a change set representing the exact inverse edit transformation.
+ *
+ * leaves out_inverse set to null on error.
+ *
+ * @param allocator valid allocator owning the inverted handle and backing buffers
+ * @param changes non-null source change set to invert
+ * @param out_inverse non-null output receiving the inverted change set handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus change_set_invert(
+    Allocator allocator,
+    const ChangeSet* changes,
+    ChangeSet** out_inverse
+) {
+    if (out_inverse == nullptr) {
+        return STATUS_ERR_INVALID;
     }
-    const Change* src = change_set_items(cs);
-    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
-    Change* dst = (Change*)out_inv->buf.data;
-    for (uint64_t i = 0; i < count; i += 1) {
-        dst[i] = (Change){
-            .pos = new_starts[i],
-            .deleted_len = src[i].inserted_len,
-            .inserted_len = src[i].deleted_len,
+    *out_inverse = nullptr;
+    if (changes == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    ChangeSet* inverse = nullptr;
+    ExecStatus status = change_set_create(allocator, &inverse);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    u64 count = change_set_count(changes);
+    u64 byte_len = 0;
+    status = checked_byte_size(count, static_cast(u64, sizeof(Change)), &byte_len);
+    if (status == STATUS_OK) {
+        status = byte_buffer_resize(inverse->buffer, byte_len);
+    }
+    if (status != STATUS_OK) {
+        change_set_destroy(inverse);
+        return status;
+    }
+    const Change* source = change_set_items(changes);
+    const u64* starts = change_set_new_starts(changes);
+    Change* dest = mutable_items(inverse);
+    for (u64 index = 0; index < count; index += 1) {
+        dest[index] = (Change){
+            .pos = starts[index],
+            .deleted_len = source[index].inserted_len,
+            .inserted_len = source[index].deleted_len,
         };
     }
-    return rebuild_prefix_new_pos(out_inv);
+    status = rebuild_prefix(inverse);
+    if (status != STATUS_OK) {
+        change_set_destroy(inverse);
+        return status;
+    }
+    *out_inverse = inverse;
+    return STATUS_OK;
 }
 
-uint64_t change_map_pos(const ChangeSet* cs, uint64_t pos, PosAssoc assoc) {
-    assert(cs != nullptr);
-    uint64_t count = change_set_count(cs);
+/**
+ * map a single pre-edit byte offset into post-edit coordinates.
+ *
+ * @param changes non-null change set defining the edit mapping
+ * @param offset byte offset before the edits
+ * @param assoc side bias applied to positions inside a deleted span or at an insertion point
+ * @return corresponding byte offset after the edits
+ */
+[[nodiscard]] u64 change_map_pos(const ChangeSet* changes, u64 offset, PosAssoc assoc) {
+    assert(changes != nullptr);
+    u64 count = change_set_count(changes);
     if (count == 0) {
-        return pos;
+        return offset;
     }
-    const Change* items = change_set_items(cs);
-    if (pos < items[0].pos) {
-        return pos;
+    const Change* items = change_set_items(changes);
+    if (offset < items[0].pos) {
+        return offset;
     }
-    uint64_t lo = 0;
-    uint64_t hi = count;
-    while (lo + 1 < hi) {
-        uint64_t mid = lo + (hi - lo) / 2;
-        if (items[mid].pos <= pos) {
-            lo = mid;
+    u64 low = 0;
+    u64 high = count;
+    while (low + 1 < high) {
+        u64 mid = low + (high - low) / 2;
+        if (items[mid].pos <= offset) {
+            low = mid;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
-    return map_at_index(items, new_starts, lo, pos, assoc);
+    return map_at_index(items, change_set_new_starts(changes), low, offset, assoc);
 }
 
-uint64_t change_map_pos_inverse(const ChangeSet* cs, uint64_t pos, PosAssoc assoc) {
-    assert(cs != nullptr);
-    uint64_t count = change_set_count(cs);
+/**
+ * map a single post-edit byte offset back into pre-edit coordinates.
+ *
+ * @param changes non-null change set defining the edit mapping
+ * @param offset byte offset after the edits
+ * @param assoc side bias applied to positions inside an inserted span or at a deletion point
+ * @return corresponding byte offset before the edits
+ */
+[[nodiscard]] u64 change_map_pos_inverse(const ChangeSet* changes, u64 offset, PosAssoc assoc) {
+    assert(changes != nullptr);
+    u64 count = change_set_count(changes);
     if (count == 0) {
-        return pos;
+        return offset;
     }
-    const Change* items = change_set_items(cs);
-    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
-    if (pos < new_starts[0]) {
-        return pos;
+    const Change* items = change_set_items(changes);
+    const u64* starts = change_set_new_starts(changes);
+    if (offset < starts[0]) {
+        return offset;
     }
-    uint64_t lo = 0;
-    uint64_t hi = count;
-    while (lo + 1 < hi) {
-        uint64_t mid = lo + (hi - lo) / 2;
-        if (new_starts[mid] <= pos) {
-            lo = mid;
+    u64 low = 0;
+    u64 high = count;
+    while (low + 1 < high) {
+        u64 mid = low + (high - low) / 2;
+        if (starts[mid] <= offset) {
+            low = mid;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    return map_inverse_at(items, new_starts, lo, pos, assoc);
+    return map_inverse_at(items, starts, low, offset, assoc);
 }
 
-void change_map_positions(
-    const ChangeSet* cs,
-    uint64_t* positions,
-    uint64_t count,
-    PosAssoc assoc
-) {
-    assert(cs != nullptr);
+/**
+ * map a non-decreasing array of pre-edit byte offsets in place.
+ *
+ * @param changes non-null change set defining the edit mapping
+ * @param positions sorted array of byte offsets to update in place
+ * @param count number of elements in positions
+ * @param assoc side bias applied at edit boundaries
+ */
+void change_map_positions(const ChangeSet* changes, u64* positions, u64 count, PosAssoc assoc) {
+    assert(changes != nullptr);
     assert(positions != nullptr || count == 0);
-    uint64_t change_count = change_set_count(cs);
+    u64 change_count = change_set_count(changes);
     if (change_count == 0 || count == 0) {
         return;
     }
-    const Change* items = change_set_items(cs);
-    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
-    uint64_t c_idx = 0;
-    uint64_t prev_input = 0;
-    (void)prev_input;
-    for (uint64_t i = 0; i < count; i += 1) {
-        uint64_t p = positions[i];
-        if (i > 0) {
-            assert(p >= prev_input);
+    const Change* items = change_set_items(changes);
+    const u64* starts = change_set_new_starts(changes);
+    u64 record_index = 0;
+    u64 prev_input = 0;
+    static_cast(void, prev_input);
+    for (u64 index = 0; index < count; index += 1) {
+        u64 value = positions[index];
+        if (index > 0) {
+            assert(value >= prev_input);
         }
-        prev_input = p;
-        while (c_idx + 1 < change_count && items[c_idx + 1].pos <= p) {
-            c_idx += 1;
+        prev_input = value;
+        while (record_index + 1 < change_count && items[record_index + 1].pos <= value) {
+            record_index += 1;
         }
-        uint64_t mapped = p < items[0].pos ? p : map_at_index(items, new_starts, c_idx, p, assoc);
-        assert(mapped == change_map_pos(cs, p, assoc));
-        positions[i] = mapped;
+        u64 mapped =
+            value < items[0].pos ? value : map_at_index(items, starts, record_index, value, assoc);
+        assert(mapped == change_map_pos(changes, value, assoc));
+        positions[index] = mapped;
     }
 }
 
-void change_cursor_init(ChangeCursor* cur, const ChangeSet* cs, bool inverse) {
-    assert(cur != nullptr);
-    assert(cs != nullptr);
-    *cur = (ChangeCursor){ .cs = cs, .idx = 0, .last_pos = 0, .inverse = inverse };
+/**
+ * initialize a monotonic stack cursor over a change set.
+ *
+ * @param cursor non-null cursor state to initialize
+ * @param changes non-null change set to scan
+ * @param inverse true to map post-edit offsets back to pre-edit coordinates
+ */
+void change_cursor_init(ChangeCursor* cursor, const ChangeSet* changes, bool inverse) {
+    assert(cursor != nullptr);
+    assert(changes != nullptr);
+    *cursor = (ChangeCursor){
+        .changes = changes,
+        .index = 0,
+        .last_offset = 0,
+        .inverse = inverse,
+    };
 }
 
-uint64_t change_cursor_map(ChangeCursor* cur, uint64_t pos, PosAssoc assoc) {
-    assert(cur != nullptr);
-    assert(pos >= cur->last_pos);
-    cur->last_pos = pos;
-    const ChangeSet* cs = cur->cs;
-    uint64_t count = change_set_count(cs);
+/**
+ * map a byte offset using a monotonic cursor and advance its cached record index.
+ *
+ * requires offset to be greater than or equal to the previous offset passed to cursor.
+ *
+ * @param cursor non-null initialized cursor state
+ * @param offset byte offset to map in non-decreasing query order
+ * @param assoc side bias applied at edit boundaries
+ * @return mapped byte offset
+ */
+[[nodiscard]] u64 change_cursor_map(ChangeCursor* cursor, u64 offset, PosAssoc assoc) {
+    assert(cursor != nullptr);
+    assert(offset >= cursor->last_offset);
+    cursor->last_offset = offset;
+    const ChangeSet* changes = cursor->changes;
+    u64 count = change_set_count(changes);
     if (count == 0) {
-        return pos;
+        return offset;
     }
-    const Change* items = change_set_items(cs);
-    const uint64_t* new_starts = (const uint64_t*)cs->prefix_new_pos.data;
-    if (cur->inverse) {
-        if (pos < new_starts[0]) {
-            return pos;
+    const Change* items = change_set_items(changes);
+    const u64* starts = change_set_new_starts(changes);
+    if (cursor->inverse) {
+        if (offset < starts[0]) {
+            return offset;
         }
-        while (cur->idx + 1 < count && new_starts[cur->idx + 1] <= pos) {
-            cur->idx += 1;
+        while (cursor->index + 1 < count && starts[cursor->index + 1] <= offset) {
+            cursor->index += 1;
         }
-        return map_inverse_at(items, new_starts, cur->idx, pos, assoc);
+        return map_inverse_at(items, starts, cursor->index, offset, assoc);
     }
-    if (pos < items[0].pos) {
-        return pos;
+    if (offset < items[0].pos) {
+        return offset;
     }
-    while (cur->idx + 1 < count && items[cur->idx + 1].pos <= pos) {
-        cur->idx += 1;
+    while (cursor->index + 1 < count && items[cursor->index + 1].pos <= offset) {
+        cursor->index += 1;
     }
-    return map_at_index(items, new_starts, cur->idx, pos, assoc);
+    return map_at_index(items, starts, cursor->index, offset, assoc);
 }

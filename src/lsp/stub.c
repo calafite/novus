@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-26
+ * modified: 2026-12-27
+ */
 #include "lsp/host.h"
 
 #include "core/arena.h"
@@ -129,10 +134,10 @@ void lsp_stop(Workspace* ws, ByteSlice lang) {
     uint64_t count
 ) {
     BufferSlot* slot = ws_buffer(ws, buffer);
-    lsp_diags_map_steps(&slot->lsp.diags, &slot->buf.undo, steps, count);
-    lsp_hints_map_steps(&slot->lsp.hints, &slot->buf.undo, steps, count, &ws->lspui.virt_epoch);
-    lsp_symbols_map_steps(&slot->lsp.symbols, &slot->buf.undo, steps, count);
-    lsp_sem_map_steps(&slot->lsp.sem_tokens, &slot->buf.undo, steps, count);
+    lsp_diags_map_steps(&slot->lsp.diags, slot->buf.undo, steps, count);
+    lsp_hints_map_steps(&slot->lsp.hints, slot->buf.undo, steps, count, &ws->lspui.virt_epoch);
+    lsp_symbols_map_steps(&slot->lsp.symbols, slot->buf.undo, steps, count);
+    lsp_sem_map_steps(&slot->lsp.sem_tokens, slot->buf.undo, steps, count);
     return STATUS_OK;
 }
 

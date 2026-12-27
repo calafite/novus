@@ -946,7 +946,7 @@ static ExecStatus exec_messages(Workspace* ws) {
             slice_empty(), nullptr
         );
         if (st == STATUS_OK) {
-            slot->buf.saved_undo_id = slot->buf.undo.current;
+            slot->buf.saved_undo_id = undo_tree_current(slot->buf.undo);
         }
     }
     heap_buf_destroy(&text);

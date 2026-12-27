@@ -7,6 +7,7 @@
 
 #include "buffer/change.h"
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
@@ -14,73 +15,137 @@
 
 #include <assert.h>
 
-static UndoNode* get_node(UndoTree* ut, UndoId id) {
-    return (UndoNode*)slab_get(ut->nodes, id.raw);
+struct UndoNode {
+    NodeId tree_root;
+    u32 gen_id;
+    u64 timestamp_ns;
+    UndoId parent;
+    UndoId first_child;
+    UndoId last_child;
+    UndoId prev_sibling;
+    UndoId next_sibling;
+    UndoId active_child;
+    ChangeSet* changes;
+    ByteBuffer* pre_selection;
+    ByteBuffer* post_selection;
+};
+
+struct UndoTree {
+    Allocator allocator;
+    SlabPool* nodes;
+    UndoId root;
+    UndoId current;
+    u32 group_count;
+};
+
+/**
+ * return a mutable pointer to a live node slot in tree.
+ *
+ * @param tree non-null undo tree handle
+ * @param node_id live node identifier
+ * @return mutable node pointer
+ */
+[[nodiscard]] static UndoNode* get_node(UndoTree* tree, UndoId node_id) {
+    return static_cast(UndoNode*, slab_get(tree->nodes, node_id.raw));
 }
 
-static const UndoNode* get_node_const(const UndoTree* ut, UndoId id) {
-    return (const UndoNode*)slab_get_const(ut->nodes, id.raw);
+/**
+ * return a read-only pointer to a live node slot in tree.
+ *
+ * @param tree non-null undo tree handle
+ * @param node_id live node identifier
+ * @return read-only node pointer
+ */
+[[nodiscard]] static const UndoNode* get_node_const(const UndoTree* tree, UndoId node_id) {
+    return static_cast(const UndoNode*, slab_get_const(tree->nodes, node_id.raw));
 }
 
-static void free_node_fields(UndoNode* n) {
-    change_set_destroy(&n->changes);
-    heap_buf_destroy(&n->pre_sel);
-    heap_buf_destroy(&n->post_sel);
+/**
+ * release heap payloads owned by an undo node.
+ *
+ * @param node non-null node whose owned buffers are freed
+ */
+static void free_node_fields(UndoNode* node) {
+    change_set_destroy(node->changes);
+    node->changes = nullptr;
+    byte_buffer_destroy(node->pre_selection);
+    node->pre_selection = nullptr;
+    byte_buffer_destroy(node->post_selection);
+    node->post_selection = nullptr;
 }
 
-static uint32_t node_depth(const UndoTree* ut, UndoId id) {
-    uint32_t d = 0;
-    UndoId cur = id;
-    while (!undo_id_eq(cur, ut->root)) {
-        cur = get_node_const(ut, cur)->parent;
-        assert(!undo_id_is_null(cur));
-        d += 1U;
+/**
+ * compute the edge distance from node_id up to the tree root.
+ *
+ * @param tree non-null undo tree handle
+ * @param node_id live node identifier
+ * @return number of parent links to root
+ */
+[[nodiscard]] static u32 node_depth(const UndoTree* tree, UndoId node_id) {
+    u32 depth = 0;
+    UndoId cursor = node_id;
+    while (!undo_id_eq(cursor, tree->root)) {
+        cursor = get_node_const(tree, cursor)->parent;
+        assert(!undo_id_is_null(cursor));
+        depth += 1U;
     }
-    return d;
+    return depth;
 }
 
-static void free_subtree_detached(UndoTree* ut, UndoId sub_root) {
+/**
+ * iteratively destroy a detached subtree rooted at sub_root.
+ *
+ * @param tree non-null undo tree handle
+ * @param sub_root root of the detached subtree, or UNDO_NULL for a no-op
+ */
+static void free_subtree_detached(UndoTree* tree, UndoId sub_root) {
     if (undo_id_is_null(sub_root)) {
         return;
     }
-    UndoNode* root_n = get_node(ut, sub_root);
-    root_n->parent = UNDO_NULL;
-    root_n->next_sibling = UNDO_NULL;
-    UndoId cur = sub_root;
-    while (!undo_id_is_null(cur)) {
-        UndoNode* cn = get_node(ut, cur);
-        if (!undo_id_is_null(cn->first_child)) {
-            cur = cn->first_child;
+    UndoNode* root_node = get_node(tree, sub_root);
+    root_node->parent = UNDO_NULL;
+    root_node->next_sibling = UNDO_NULL;
+    UndoId cursor = sub_root;
+    while (!undo_id_is_null(cursor)) {
+        UndoNode* current_node = get_node(tree, cursor);
+        if (!undo_id_is_null(current_node->first_child)) {
+            cursor = current_node->first_child;
             continue;
         }
-        UndoId next = cn->next_sibling;
-        UndoId parent = cn->parent;
+        UndoId next = current_node->next_sibling;
+        UndoId parent = current_node->parent;
         if (!undo_id_is_null(parent)) {
-            get_node(ut, parent)->first_child = next;
+            get_node(tree, parent)->first_child = next;
         }
-        free_node_fields(cn);
-        slab_free(ut->nodes, cur.raw);
-        assert(ut->group_count > 0);
-        ut->group_count -= 1U;
-        cur = !undo_id_is_null(next) ? next : parent;
+        free_node_fields(current_node);
+        slab_free(tree->nodes, cursor.raw);
+        assert(tree->group_count > 0);
+        tree->group_count -= 1U;
+        cursor = !undo_id_is_null(next) ? next : parent;
     }
 }
 
-static void detach_leaf(UndoTree* ut, UndoId leaf_id) {
-    UndoNode* leaf = get_node(ut, leaf_id);
+/**
+ * unlink a leaf node from its parent sibling list and release its slot.
+ *
+ * @param tree non-null undo tree handle
+ * @param leaf_id identifier of a live leaf node distinct from root
+ */
+static void detach_leaf(UndoTree* tree, UndoId leaf_id) {
+    UndoNode* leaf = get_node(tree, leaf_id);
     assert(undo_id_is_null(leaf->first_child));
     UndoId parent_id = leaf->parent;
     assert(!undo_id_is_null(parent_id));
-    UndoNode* parent = get_node(ut, parent_id);
+    UndoNode* parent = get_node(tree, parent_id);
     UndoId prev = leaf->prev_sibling;
     UndoId next = leaf->next_sibling;
     if (!undo_id_is_null(prev)) {
-        get_node(ut, prev)->next_sibling = next;
+        get_node(tree, prev)->next_sibling = next;
     } else {
         parent->first_child = next;
     }
     if (!undo_id_is_null(next)) {
-        get_node(ut, next)->prev_sibling = prev;
+        get_node(tree, next)->prev_sibling = prev;
     } else {
         parent->last_child = prev;
     }
@@ -88,364 +153,693 @@ static void detach_leaf(UndoTree* ut, UndoId leaf_id) {
         parent->active_child = parent->last_child;
     }
     free_node_fields(leaf);
-    slab_free(ut->nodes, leaf_id.raw);
-    assert(ut->group_count > 0);
-    ut->group_count -= 1U;
+    slab_free(tree->nodes, leaf_id.raw);
+    assert(tree->group_count > 0);
+    tree->group_count -= 1U;
 }
 
-[[nodiscard]] ExecStatus undo_tree_init(UndoTree* ut, NodeId initial_tree_root) {
-    assert(ut != nullptr);
-    *ut = (UndoTree){ 0 };
-    ExecStatus st = slab_create(
-        allocator_heap(), (uint32_t)sizeof(UndoNode), (uint32_t)alignof(UndoNode), 16, &ut->nodes
+/**
+ * return the piece tree root captured by an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return frozen piece tree root identifier
+ */
+[[nodiscard]] NodeId undo_node_tree_root(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->tree_root;
+}
+
+/**
+ * return the edit generation identifier assigned to an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return generation identifier
+ */
+[[nodiscard]] u32 undo_node_gen_id(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->gen_id;
+}
+
+/**
+ * return the monotonic commit timestamp of an undo node in nanoseconds.
+ *
+ * @param node non-null undo node pointer
+ * @return timestamp in nanoseconds
+ */
+[[nodiscard]] u64 undo_node_timestamp_ns(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->timestamp_ns;
+}
+
+/**
+ * return the parent identifier of an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return parent undo identifier, or UNDO_NULL for the root
+ */
+[[nodiscard]] UndoId undo_node_parent(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->parent;
+}
+
+/**
+ * return the first child identifier of an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return first child identifier, or UNDO_NULL for a leaf
+ */
+[[nodiscard]] UndoId undo_node_first_child(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->first_child;
+}
+
+/**
+ * return the last child identifier of an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return last child identifier, or UNDO_NULL for a leaf
+ */
+[[nodiscard]] UndoId undo_node_last_child(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->last_child;
+}
+
+/**
+ * return the previous sibling identifier of an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return previous sibling identifier, or UNDO_NULL when first
+ */
+[[nodiscard]] UndoId undo_node_prev_sibling(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->prev_sibling;
+}
+
+/**
+ * return the next sibling identifier of an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return next sibling identifier, or UNDO_NULL when last
+ */
+[[nodiscard]] UndoId undo_node_next_sibling(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->next_sibling;
+}
+
+/**
+ * return the preferred redo child identifier of an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return active child identifier, or UNDO_NULL when absent
+ */
+[[nodiscard]] UndoId undo_node_active_child(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->active_child;
+}
+
+/**
+ * return a read-only pointer to the change set stored in an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return change set describing the transition from parent to node
+ */
+[[nodiscard]] const ChangeSet* undo_node_changes(const UndoNode* node) {
+    assert(node != nullptr);
+    return node->changes;
+}
+
+/**
+ * return a read-only view of the pre-edit selection snapshot stored in an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return encoded selection slice captured before the edit
+ */
+[[nodiscard]] ByteSlice undo_node_pre_selection(const UndoNode* node) {
+    assert(node != nullptr);
+    return byte_buffer_slice(node->pre_selection);
+}
+
+/**
+ * return a read-only view of the post-edit selection snapshot stored in an undo node.
+ *
+ * @param node non-null undo node pointer
+ * @return encoded selection slice captured after the edit
+ */
+[[nodiscard]] ByteSlice undo_node_post_selection(const UndoNode* node) {
+    assert(node != nullptr);
+    return byte_buffer_slice(node->post_selection);
+}
+
+/**
+ * allocate an undo tree containing a single root node referencing initial_root.
+ *
+ * leaves out_tree set to null on error.
+ *
+ * @param allocator valid allocator owning the tree handle, slab pool, and node payloads
+ * @param initial_root piece tree root identifier representing the initial document state
+ * @param out_tree non-null output receiving the created undo tree handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_OVERFLOW on capacity overflow, or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus undo_tree_create(
+    Allocator allocator,
+    NodeId initial_root,
+    UndoTree** out_tree
+) {
+    if (out_tree == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_tree = nullptr;
+    if (!allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    void* raw = nullptr;
+    ExecStatus status = allocator_alloc_zero(
+        allocator, static_cast(u64, sizeof(UndoTree)), static_cast(u64, alignof(UndoTree)), &raw
     );
-    if (st != STATUS_OK) {
-        return st;
+    if (status != STATUS_OK) {
+        return status;
     }
-    uint32_t root_raw = 0;
-    st = slab_alloc(ut->nodes, &root_raw);
-    if (st != STATUS_OK) {
-        slab_destroy(ut->nodes);
-        ut->nodes = nullptr;
-        return st;
+    UndoTree* tree = static_cast(UndoTree*, raw);
+    tree->allocator = allocator;
+
+    status = slab_create(
+        allocator, static_cast(u32, sizeof(UndoNode)), static_cast(u32, alignof(UndoNode)), 16,
+        &tree->nodes
+    );
+    if (status != STATUS_OK) {
+        undo_tree_destroy(tree);
+        return status;
     }
-    UndoNode* root = (UndoNode*)slab_get(ut->nodes, root_raw);
+    u32 root_raw = 0;
+    status = slab_alloc(tree->nodes, &root_raw);
+    if (status != STATUS_OK) {
+        undo_tree_destroy(tree);
+        return status;
+    }
+    UndoNode* root = static_cast(UndoNode*, slab_get(tree->nodes, root_raw));
     *root = (UndoNode){
-        .tree_root = initial_tree_root,
+        .tree_root = initial_root,
         .gen_id = 0,
         .timestamp_ns = 0,
     };
-    change_set_init(&root->changes);
-    heap_buf_init(&root->pre_sel);
-    heap_buf_init(&root->post_sel);
-    ut->root = (UndoId){ .raw = root_raw };
-    ut->current = ut->root;
-    ut->group_count = 0;
+    status = change_set_create(allocator, &root->changes);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator, 0, &root->pre_selection);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator, 0, &root->post_selection);
+    }
+    if (status != STATUS_OK) {
+        undo_tree_destroy(tree);
+        return status;
+    }
+    tree->root = (UndoId){ .raw = root_raw };
+    tree->current = tree->root;
+    tree->group_count = 0;
+    *out_tree = tree;
     return STATUS_OK;
 }
 
-void undo_tree_destroy(UndoTree* ut) {
-    assert(ut != nullptr);
-    uint32_t limit = slab_capacity(ut->nodes);
-    for (uint32_t i = 1; i < limit; i += 1) {
-        if (slab_is_live(ut->nodes, i)) {
-            UndoNode* n = (UndoNode*)slab_get(ut->nodes, i);
-            free_node_fields(n);
-        }
+/**
+ * release an undo tree, all live node payloads, and backing slab storage.
+ *
+ * safely ignores a null tree pointer.
+ *
+ * @param tree handle to destroy, or null for a no-op
+ */
+void undo_tree_destroy(UndoTree* tree) {
+    if (tree == nullptr) {
+        return;
     }
-    slab_destroy(ut->nodes);
-    *ut = (UndoTree){ 0 };
+    if (tree->nodes != nullptr) {
+        u32 limit = slab_capacity(tree->nodes);
+        for (u32 slot = 1; slot < limit; slot += 1U) {
+            if (slab_is_live(tree->nodes, slot)) {
+                free_node_fields(static_cast(UndoNode*, slab_get(tree->nodes, slot)));
+            }
+        }
+        slab_destroy(tree->nodes);
+        tree->nodes = nullptr;
+    }
+    Allocator allocator = tree->allocator;
+    allocator_free(allocator, tree, static_cast(u64, sizeof(UndoTree)));
 }
 
-const UndoNode* undo_tree_get_const(const UndoTree* ut, UndoId id) {
-    assert(ut != nullptr);
-    return get_node_const(ut, id);
+/**
+ * return the current root node identifier of an undo tree.
+ *
+ * @param tree undo tree handle, or null
+ * @return root identifier, or UNDO_NULL when tree is null
+ */
+[[nodiscard]] UndoId undo_tree_root(const UndoTree* tree) {
+    if (tree == nullptr) {
+        return UNDO_NULL;
+    }
+    return tree->root;
 }
 
+/**
+ * return the active current node identifier of an undo tree.
+ *
+ * @param tree undo tree handle, or null
+ * @return current identifier, or UNDO_NULL when tree is null
+ */
+[[nodiscard]] UndoId undo_tree_current(const UndoTree* tree) {
+    if (tree == nullptr) {
+        return UNDO_NULL;
+    }
+    return tree->current;
+}
+
+/**
+ * return the number of non-root history groups retained in an undo tree.
+ *
+ * @param tree undo tree handle, or null
+ * @return group count, or zero when tree is null
+ */
+[[nodiscard]] u32 undo_tree_group_count(const UndoTree* tree) {
+    if (tree == nullptr) {
+        return 0;
+    }
+    return tree->group_count;
+}
+
+/**
+ * test whether node_id refers to a currently live node in the undo tree.
+ *
+ * @param tree undo tree handle, or null
+ * @param node_id candidate node identifier
+ * @return true when tree is non-null and node_id is live
+ */
+[[nodiscard]] bool undo_tree_is_live(const UndoTree* tree, UndoId node_id) {
+    if (tree == nullptr) {
+        return false;
+    }
+    return slab_is_live(tree->nodes, node_id.raw);
+}
+
+/**
+ * return a read-only pointer to a live undo node.
+ *
+ * asserts that tree is non-null and node_id identifies a live slot.
+ *
+ * @param tree non-null undo tree handle
+ * @param node_id identifier of a live node in tree
+ * @return read-only pointer to the node
+ */
+[[nodiscard]] const UndoNode* undo_tree_get_const(const UndoTree* tree, UndoId node_id) {
+    assert(tree != nullptr);
+    return get_node_const(tree, node_id);
+}
+
+/**
+ * append a new child node under the current node and advance current to it.
+ *
+ * clones changes and copies both selection snapshots into tree-owned storage.
+ *
+ * @param tree non-null undo tree handle
+ * @param frozen_root piece tree root representing the post-edit document state
+ * @param gen_id edit generation identifier
+ * @param timestamp_ns monotonic timestamp in nanoseconds
+ * @param changes non-null change set describing the committed edit group
+ * @param pre_selection encoded selection snapshot before the edit group
+ * @param post_selection encoded selection snapshot after the edit group
+ * @param out_id optional output receiving the new node identifier
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_OVERFLOW on capacity overflow, or STATUS_ERR_OOM on allocation failure
+ */
 [[nodiscard]] ExecStatus undo_tree_commit(
-    UndoTree* ut,
+    UndoTree* tree,
     NodeId frozen_root,
-    uint32_t gen_id,
-    uint64_t timestamp_ns,
+    u32 gen_id,
+    u64 timestamp_ns,
     const ChangeSet* changes,
-    ByteSlice pre_sel,
-    ByteSlice post_sel,
+    ByteSlice pre_selection,
+    ByteSlice post_selection,
     UndoId* out_id
 ) {
-    assert(ut != nullptr);
-    assert(changes != nullptr);
-    assert(pre_sel.ptr != nullptr || pre_sel.len == 0);
-    assert(post_sel.ptr != nullptr || post_sel.len == 0);
-
-    ChangeSet cloned_cs = { 0 };
-    HeapBuf pre_copy = { 0 };
-    HeapBuf post_copy = { 0 };
-    change_set_init(&cloned_cs);
-    heap_buf_init(&pre_copy);
-    heap_buf_init(&post_copy);
-
-    ExecStatus st = change_set_clone(changes, &cloned_cs);
-    if (st != STATUS_OK) {
-        goto fail;
+    if (tree == nullptr || changes == nullptr) {
+        return STATUS_ERR_INVALID;
     }
-    st = heap_buf_append(&pre_copy, pre_sel.ptr, pre_sel.len);
-    if (st != STATUS_OK) {
-        goto fail;
-    }
-    st = heap_buf_append(&post_copy, post_sel.ptr, post_sel.len);
-    if (st != STATUS_OK) {
-        goto fail;
+    if ((pre_selection.ptr == nullptr && pre_selection.len != 0)
+        || (post_selection.ptr == nullptr && post_selection.len != 0)) {
+        return STATUS_ERR_INVALID;
     }
 
-    uint32_t new_raw = 0;
-    st = slab_alloc(ut->nodes, &new_raw);
-    if (st != STATUS_OK) {
-        goto fail;
+    ChangeSet* cloned_changes = nullptr;
+    ByteBuffer* pre_copy = nullptr;
+    ByteBuffer* post_copy = nullptr;
+
+    ExecStatus status = change_set_clone(tree->allocator, changes, &cloned_changes);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(tree->allocator, pre_selection.len, &pre_copy);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(pre_copy, pre_selection);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(tree->allocator, post_selection.len, &post_copy);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(post_copy, post_selection);
+    }
+    u32 new_raw = 0;
+    if (status == STATUS_OK) {
+        status = slab_alloc(tree->nodes, &new_raw);
+    }
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(post_copy);
+        byte_buffer_destroy(pre_copy);
+        change_set_destroy(cloned_changes);
+        return status;
     }
 
     UndoId new_id = { .raw = new_raw };
-    UndoId parent_id = ut->current;
-    UndoNode* parent = get_node(ut, parent_id);
-    UndoId prev_sib = parent->last_child;
+    UndoId parent_id = tree->current;
+    UndoNode* parent = get_node(tree, parent_id);
+    UndoId prev_sibling = parent->last_child;
 
-    UndoNode* node = get_node(ut, new_id);
+    UndoNode* node = get_node(tree, new_id);
     *node = (UndoNode){
         .tree_root = frozen_root,
         .gen_id = gen_id,
         .timestamp_ns = timestamp_ns,
         .parent = parent_id,
-        .prev_sibling = prev_sib,
-        .changes = cloned_cs,
-        .pre_sel = pre_copy,
-        .post_sel = post_copy,
+        .prev_sibling = prev_sibling,
+        .changes = cloned_changes,
+        .pre_selection = pre_copy,
+        .post_selection = post_copy,
     };
 
-    if (!undo_id_is_null(prev_sib)) {
-        get_node(ut, prev_sib)->next_sibling = new_id;
+    if (!undo_id_is_null(prev_sibling)) {
+        get_node(tree, prev_sibling)->next_sibling = new_id;
     } else {
         parent->first_child = new_id;
     }
     parent->last_child = new_id;
     parent->active_child = new_id;
-    ut->current = new_id;
-    ut->group_count += 1U;
+    tree->current = new_id;
+    tree->group_count += 1U;
     if (out_id != nullptr) {
         *out_id = new_id;
     }
     return STATUS_OK;
-
-fail:
-    heap_buf_destroy(&post_copy);
-    heap_buf_destroy(&pre_copy);
-    change_set_destroy(&cloned_cs);
-    return st;
 }
 
-bool undo_tree_can_undo(const UndoTree* ut) {
-    assert(ut != nullptr);
-    return !undo_id_eq(ut->current, ut->root);
+/**
+ * report whether the undo tree can step back from current toward root.
+ *
+ * @param tree non-null undo tree handle
+ * @return true when current differs from root
+ */
+[[nodiscard]] bool undo_tree_can_undo(const UndoTree* tree) {
+    assert(tree != nullptr);
+    return !undo_id_eq(tree->current, tree->root);
 }
 
-bool undo_tree_can_redo(const UndoTree* ut) {
-    assert(ut != nullptr);
-    return !undo_id_is_null(get_node_const(ut, ut->current)->active_child);
+/**
+ * report whether the current node has an active redo branch.
+ *
+ * @param tree non-null undo tree handle
+ * @return true when current has a non-null active child
+ */
+[[nodiscard]] bool undo_tree_can_redo(const UndoTree* tree) {
+    assert(tree != nullptr);
+    return !undo_id_is_null(get_node_const(tree, tree->current)->active_child);
 }
 
-uint32_t undo_tree_child_count(const UndoTree* ut, UndoId id) {
-    assert(ut != nullptr);
-    uint32_t count = 0;
-    UndoId cur = get_node_const(ut, id)->first_child;
-    while (!undo_id_is_null(cur)) {
+/**
+ * count direct child branches attached to node_id.
+ *
+ * @param tree non-null undo tree handle
+ * @param node_id identifier of a live node
+ * @return number of child nodes
+ */
+[[nodiscard]] u32 undo_tree_child_count(const UndoTree* tree, UndoId node_id) {
+    assert(tree != nullptr);
+    u32 count = 0;
+    UndoId cursor = get_node_const(tree, node_id)->first_child;
+    while (!undo_id_is_null(cursor)) {
         count += 1U;
-        cur = get_node_const(ut, cur)->next_sibling;
+        cursor = get_node_const(tree, cursor)->next_sibling;
     }
     return count;
 }
 
-[[nodiscard]] ExecStatus undo_tree_select_branch(UndoTree* ut, uint32_t child_ordinal) {
-    assert(ut != nullptr);
-    UndoNode* parent = get_node(ut, ut->current);
-    UndoId cur = parent->first_child;
-    uint32_t idx = 0;
-    while (!undo_id_is_null(cur)) {
-        if (idx == child_ordinal) {
-            parent->active_child = cur;
+/**
+ * select which direct child of the current node redo will follow.
+ *
+ * @param tree non-null undo tree handle
+ * @param child_ordinal zero-based child position in creation order
+ * @return execution status; STATUS_OK on success or STATUS_ERR_NOT_FOUND if out of range
+ */
+[[nodiscard]] ExecStatus undo_tree_select_branch(UndoTree* tree, u32 child_ordinal) {
+    assert(tree != nullptr);
+    UndoNode* parent = get_node(tree, tree->current);
+    UndoId cursor = parent->first_child;
+    u32 index = 0;
+    while (!undo_id_is_null(cursor)) {
+        if (index == child_ordinal) {
+            parent->active_child = cursor;
             return STATUS_OK;
         }
-        idx += 1U;
-        cur = get_node_const(ut, cur)->next_sibling;
+        index += 1U;
+        cursor = get_node_const(tree, cursor)->next_sibling;
     }
     return STATUS_ERR_NOT_FOUND;
 }
 
-[[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* ut, UndoId target, HeapBuf* out_steps) {
-    assert(ut != nullptr);
+/**
+ * move current to target and emit the ordered undo and redo step sequence into out_steps.
+ *
+ * updates active child links along the descending path from the lowest common ancestor.
+ *
+ * @param tree non-null undo tree handle
+ * @param target live destination node identifier
+ * @param out_steps non-null buffer receiving UndoStep elements
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
+[[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* tree, UndoId target, HeapBuf* out_steps) {
+    assert(tree != nullptr);
     assert(out_steps != nullptr);
-    assert(slab_is_live(ut->nodes, target.raw));
+    assert(slab_is_live(tree->nodes, target.raw));
     out_steps->len = 0;
-    if (undo_id_eq(ut->current, target)) {
+    if (undo_id_eq(tree->current, target)) {
         return STATUS_OK;
     }
 
-    uint32_t da = node_depth(ut, ut->current);
-    uint32_t db = node_depth(ut, target);
-    UndoId a = ut->current;
-    UndoId b = target;
-    while (da > db) {
-        a = get_node_const(ut, a)->parent;
-        da -= 1U;
+    u32 depth_current = node_depth(tree, tree->current);
+    u32 depth_target = node_depth(tree, target);
+    UndoId walk_current = tree->current;
+    UndoId walk_target = target;
+    while (depth_current > depth_target) {
+        walk_current = get_node_const(tree, walk_current)->parent;
+        depth_current -= 1U;
     }
-    while (db > da) {
-        b = get_node_const(ut, b)->parent;
-        db -= 1U;
+    while (depth_target > depth_current) {
+        walk_target = get_node_const(tree, walk_target)->parent;
+        depth_target -= 1U;
     }
-    while (!undo_id_eq(a, b)) {
-        a = get_node_const(ut, a)->parent;
-        b = get_node_const(ut, b)->parent;
+    while (!undo_id_eq(walk_current, walk_target)) {
+        walk_current = get_node_const(tree, walk_current)->parent;
+        walk_target = get_node_const(tree, walk_target)->parent;
     }
-    UndoId lca = a;
+    UndoId ancestor = walk_current;
 
-    UndoId cur = ut->current;
-    while (!undo_id_eq(cur, lca)) {
-        UndoStep step = { .node_id = cur, .is_inverse = true };
-        ExecStatus st = heap_buf_append(out_steps, &step, (uint64_t)sizeof(UndoStep));
-        if (st != STATUS_OK) {
+    UndoId cursor = tree->current;
+    while (!undo_id_eq(cursor, ancestor)) {
+        UndoStep step = { .node_id = cursor, .is_inverse = true };
+        ExecStatus status = heap_buf_append(out_steps, &step, static_cast(u64, sizeof(UndoStep)));
+        if (status != STATUS_OK) {
             out_steps->len = 0;
-            return st;
+            return status;
         }
-        cur = get_node_const(ut, cur)->parent;
+        cursor = get_node_const(tree, cursor)->parent;
     }
 
-    uint64_t down_start = out_steps->len / (uint64_t)sizeof(UndoStep);
-    cur = target;
-    while (!undo_id_eq(cur, lca)) {
-        UndoStep step = { .node_id = cur, .is_inverse = false };
-        ExecStatus st = heap_buf_append(out_steps, &step, (uint64_t)sizeof(UndoStep));
-        if (st != STATUS_OK) {
+    u64 down_start = out_steps->len / static_cast(u64, sizeof(UndoStep));
+    cursor = target;
+    while (!undo_id_eq(cursor, ancestor)) {
+        UndoStep step = { .node_id = cursor, .is_inverse = false };
+        ExecStatus status = heap_buf_append(out_steps, &step, static_cast(u64, sizeof(UndoStep)));
+        if (status != STATUS_OK) {
             out_steps->len = 0;
-            return st;
+            return status;
         }
-        cur = get_node_const(ut, cur)->parent;
+        cursor = get_node_const(tree, cursor)->parent;
     }
 
-    uint64_t total_steps = out_steps->len / (uint64_t)sizeof(UndoStep);
-    UndoStep* steps = (UndoStep*)out_steps->data;
-    uint64_t lo = down_start;
-    uint64_t hi = total_steps;
-    while (lo + 1ULL < hi) {
-        hi -= 1ULL;
-        UndoStep tmp = steps[lo];
-        steps[lo] = steps[hi];
-        steps[hi] = tmp;
-        lo += 1ULL;
+    u64 total_steps = out_steps->len / static_cast(u64, sizeof(UndoStep));
+    UndoStep* steps = reinterpret_cast(UndoStep*, out_steps->data);
+    u64 low = down_start;
+    u64 high = total_steps;
+    while (low + 1ULL < high) {
+        high -= 1ULL;
+        UndoStep temp = steps[low];
+        steps[low] = steps[high];
+        steps[high] = temp;
+        low += 1ULL;
     }
 
-    cur = target;
-    while (!undo_id_eq(cur, lca)) {
-        UndoId parent_id = get_node_const(ut, cur)->parent;
-        get_node(ut, parent_id)->active_child = cur;
-        cur = parent_id;
+    cursor = target;
+    while (!undo_id_eq(cursor, ancestor)) {
+        UndoId parent_id = get_node_const(tree, cursor)->parent;
+        get_node(tree, parent_id)->active_child = cursor;
+        cursor = parent_id;
     }
 
-    ut->current = target;
+    tree->current = target;
     return STATUS_OK;
 }
 
-uint64_t undo_steps_map_pos(
-    const UndoTree* ut,
+/**
+ * map a byte offset sequentially through a slice of undo and redo steps.
+ *
+ * @param tree non-null undo tree handle owning the referenced nodes
+ * @param steps step sequence to traverse
+ * @param step_count number of entries in steps
+ * @param offset starting byte offset
+ * @param assoc side bias applied at edit boundaries
+ * @return mapped byte offset after all steps
+ */
+[[nodiscard]] u64 undo_steps_map_pos(
+    const UndoTree* tree,
     const UndoStep* steps,
-    uint64_t step_count,
-    uint64_t pos,
+    u64 step_count,
+    u64 offset,
     PosAssoc assoc
 ) {
-    assert(ut != nullptr);
+    assert(tree != nullptr);
     assert(steps != nullptr || step_count == 0);
-    uint64_t cur = pos;
-    for (uint64_t i = 0; i < step_count; i += 1) {
-        const UndoNode* n = get_node_const(ut, steps[i].node_id);
-        if (steps[i].is_inverse) {
-            cur = change_map_pos_inverse(&n->changes, cur, assoc);
+    u64 current = offset;
+    for (u64 index = 0; index < step_count; index += 1) {
+        const UndoNode* node = get_node_const(tree, steps[index].node_id);
+        if (steps[index].is_inverse) {
+            current = change_map_pos_inverse(node->changes, current, assoc);
         } else {
-            cur = change_map_pos(&n->changes, cur, assoc);
+            current = change_map_pos(node->changes, current, assoc);
         }
     }
-    return cur;
+    return current;
 }
 
-void undo_tree_prune(UndoTree* ut, uint32_t max_groups) {
-    assert(ut != nullptr);
-    while (ut->group_count > max_groups) {
-        if (!undo_id_eq(ut->current, ut->root)) {
-            UndoId keep = ut->current;
-            while (!undo_id_eq(get_node_const(ut, keep)->parent, ut->root)) {
-                keep = get_node_const(ut, keep)->parent;
+/**
+ * evict oldest or off-path history groups until at most max_groups remain.
+ *
+ * @param tree non-null undo tree handle
+ * @param max_groups maximum number of non-root groups to retain
+ */
+void undo_tree_prune(UndoTree* tree, u32 max_groups) {
+    assert(tree != nullptr);
+    while (tree->group_count > max_groups) {
+        if (!undo_id_eq(tree->current, tree->root)) {
+            UndoId keep = tree->current;
+            while (!undo_id_eq(get_node_const(tree, keep)->parent, tree->root)) {
+                keep = get_node_const(tree, keep)->parent;
             }
-            UndoNode* old_root = get_node(ut, ut->root);
+            UndoNode* old_root = get_node(tree, tree->root);
             UndoId child = old_root->first_child;
             while (!undo_id_is_null(child)) {
-                UndoId next = get_node_const(ut, child)->next_sibling;
+                UndoId next = get_node_const(tree, child)->next_sibling;
                 if (!undo_id_eq(child, keep)) {
-                    free_subtree_detached(ut, child);
+                    free_subtree_detached(tree, child);
                 }
                 child = next;
             }
             free_node_fields(old_root);
-            slab_free(ut->nodes, ut->root.raw);
-            assert(ut->group_count > 0);
-            ut->group_count -= 1U;
+            slab_free(tree->nodes, tree->root.raw);
+            assert(tree->group_count > 0);
+            tree->group_count -= 1U;
 
-            UndoNode* new_root = get_node(ut, keep);
+            UndoNode* new_root = get_node(tree, keep);
             new_root->parent = UNDO_NULL;
             new_root->prev_sibling = UNDO_NULL;
             new_root->next_sibling = UNDO_NULL;
-            change_set_clear(&new_root->changes);
-            new_root->pre_sel.len = 0;
-            ut->root = keep;
+            change_set_clear(new_root->changes);
+            byte_buffer_clear(new_root->pre_selection);
+            tree->root = keep;
         } else {
             UndoId oldest_leaf = UNDO_NULL;
-            uint32_t oldest_gen = UINT32_MAX;
-            uint32_t limit = slab_capacity(ut->nodes);
-            for (uint32_t i = 1; i < limit; i += 1) {
-                if (!slab_is_live(ut->nodes, i)) {
+            u32 oldest_gen = UINT32_MAX;
+            u32 limit = slab_capacity(tree->nodes);
+            for (u32 slot = 1; slot < limit; slot += 1U) {
+                if (!slab_is_live(tree->nodes, slot)) {
                     continue;
                 }
-                UndoId cand = { .raw = i };
-                if (undo_id_eq(cand, ut->root)) {
+                UndoId candidate = { .raw = slot };
+                if (undo_id_eq(candidate, tree->root)) {
                     continue;
                 }
-                const UndoNode* cn = get_node_const(ut, cand);
-                if (undo_id_is_null(cn->first_child) && cn->gen_id <= oldest_gen) {
-                    oldest_gen = cn->gen_id;
-                    oldest_leaf = cand;
+                const UndoNode* cand_node = get_node_const(tree, candidate);
+                if (undo_id_is_null(cand_node->first_child) && cand_node->gen_id <= oldest_gen) {
+                    oldest_gen = cand_node->gen_id;
+                    oldest_leaf = candidate;
                 }
             }
             assert(!undo_id_is_null(oldest_leaf));
-            detach_leaf(ut, oldest_leaf);
+            detach_leaf(tree, oldest_leaf);
         }
     }
 }
 
+/**
+ * collect extra_root followed by every live undo node piece tree root into out_roots.
+ *
+ * @param tree non-null undo tree handle
+ * @param extra_root additional root identifier placed at index zero
+ * @param out_roots non-null buffer receiving NodeId values
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
+ */
 [[nodiscard]] ExecStatus undo_tree_collect_piece_roots(
-    const UndoTree* ut,
+    const UndoTree* tree,
     NodeId extra_root,
     HeapBuf* out_roots
 ) {
-    assert(ut != nullptr);
+    assert(tree != nullptr);
     assert(out_roots != nullptr);
     out_roots->len = 0;
-    ExecStatus st = heap_buf_append(out_roots, &extra_root, (uint64_t)sizeof(NodeId));
-    if (st != STATUS_OK) {
-        return st;
+    ExecStatus status = heap_buf_append(out_roots, &extra_root, static_cast(u64, sizeof(NodeId)));
+    if (status != STATUS_OK) {
+        return status;
     }
-    uint32_t limit = slab_capacity(ut->nodes);
-    for (uint32_t i = 1; i < limit; i += 1) {
-        if (slab_is_live(ut->nodes, i)) {
-            NodeId r = get_node_const(ut, (UndoId){ .raw = i })->tree_root;
-            st = heap_buf_append(out_roots, &r, (uint64_t)sizeof(NodeId));
-            if (st != STATUS_OK) {
-                return st;
+    u32 limit = slab_capacity(tree->nodes);
+    for (u32 slot = 1; slot < limit; slot += 1U) {
+        if (slab_is_live(tree->nodes, slot)) {
+            NodeId root = get_node_const(tree, (UndoId){ .raw = slot })->tree_root;
+            status = heap_buf_append(out_roots, &root, static_cast(u64, sizeof(NodeId)));
+            if (status != STATUS_OK) {
+                return status;
             }
         }
     }
     return STATUS_OK;
 }
 
+/**
+ * write compacted piece tree root identifiers back into the undo tree and out_extra_root.
+ *
+ * @param tree non-null undo tree handle
+ * @param remapped_roots non-null array matching the order produced by
+ * undo_tree_collect_piece_roots
+ * @param out_extra_root optional output receiving remapped_roots[0]
+ */
 void undo_tree_apply_remapped_roots(
-    UndoTree* ut,
+    UndoTree* tree,
     const NodeId* remapped_roots,
     NodeId* out_extra_root
 ) {
-    assert(ut != nullptr);
+    assert(tree != nullptr);
     assert(remapped_roots != nullptr);
     if (out_extra_root != nullptr) {
         *out_extra_root = remapped_roots[0];
     }
-    uint64_t idx = 1;
-    uint32_t limit = slab_capacity(ut->nodes);
-    for (uint32_t i = 1; i < limit; i += 1) {
-        if (slab_is_live(ut->nodes, i)) {
-            get_node(ut, (UndoId){ .raw = i })->tree_root = remapped_roots[idx];
-            idx += 1;
+    u64 index = 1;
+    u32 limit = slab_capacity(tree->nodes);
+    for (u32 slot = 1; slot < limit; slot += 1U) {
+        if (slab_is_live(tree->nodes, slot)) {
+            get_node(tree, (UndoId){ .raw = slot })->tree_root = remapped_roots[index];
+            index += 1;
         }
     }
 }

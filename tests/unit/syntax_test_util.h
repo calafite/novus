@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-16
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "buffer/buffer.h"
@@ -151,12 +156,8 @@ static inline void syn_apply_multi(SynFx* fx, const SynEdit* edits, uint64_t cou
     }
     UndoId id = UNDO_NULL;
     TEST_ASSERT(buffer_commit_edit(&fx->buf, slice_empty(), &id) == STATUS_OK);
-    ChangeSet changes = { 0 };
-    change_set_init(&changes);
-    const UndoNode* node = undo_tree_get_const(&fx->buf.undo, id);
-    TEST_ASSERT(change_set_clone(&node->changes, &changes) == STATUS_OK);
-    TEST_ASSERT(syntax_on_changes(&fx->cache, &fx->buf, &changes) == STATUS_OK);
-    change_set_destroy(&changes);
+    const UndoNode* node = undo_tree_get_const(fx->buf.undo, id);
+    TEST_ASSERT(syntax_on_changes(&fx->cache, &fx->buf, undo_node_changes(node)) == STATUS_OK);
 }
 
 static inline void syn_apply(SynFx* fx, uint64_t pos, uint64_t del, const char* ins) {
@@ -174,7 +175,8 @@ static inline bool syn_history(SynFx* fx, bool redo) {
         syntax_on_undo_steps(
             &fx->cache, &fx->buf, (const UndoStep*)fx->steps.data,
             fx->steps.len / (uint64_t)sizeof(UndoStep)
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     return true;
 }

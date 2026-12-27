@@ -307,7 +307,7 @@ static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
     gfx_edit_one(&fx, 4, 4, "\xC3\xA9\n");
     gfx_finish(&fx);
     TEST_ASSERT(buffer_undo(&fx.buf, &fx.steps) == STATUS_OK);
-    TEST_ASSERT(buffer_checkout_undo(&fx.buf, fx.buf.undo.root, &fx.steps) == STATUS_OK);
+    TEST_ASSERT(buffer_checkout_undo(&fx.buf, undo_tree_root(fx.buf.undo), &fx.steps) == STATUS_OK);
     TEST_ASSERT(fx.steps.len / sizeof(UndoStep) >= 1U);
     TEST_ASSERT(
         gparse_on_undo_steps(

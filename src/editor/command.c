@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/command.h"
 
@@ -395,13 +395,16 @@ typedef struct {
     }
 
     if (undo_id_eq(before, after)) {
-        change_set_clear(&ed->ws->changes);
+        change_set_clear(ed->ws->changes);
     } else {
-        const UndoNode* node = undo_tree_get_const(&ed->buf->undo, after);
-        status = change_set_clone(&node->changes, &ed->ws->changes);
+        const UndoNode* node = undo_tree_get_const(ed->buf->undo, after);
+        ChangeSet* cloned = nullptr;
+        status = change_set_clone(allocator_heap(), undo_node_changes(node), &cloned);
         if (status != STATUS_OK) {
             return status;
         }
+        change_set_destroy(ed->ws->changes);
+        ed->ws->changes = cloned;
     }
     return ed_changes_finish(ed, false, ASSOC_AFTER);
 }
@@ -417,7 +420,7 @@ typedef struct {
     assert(ed != nullptr);
     assert(!ed->slot->group_open);
 
-    const UndoId before = ed->buf->undo.current;
+    const UndoId before = undo_tree_current(ed->buf->undo);
     UndoId after = before;
     const ExecStatus status = surround_add(ed->buf, &ed->view->sel, key, &after);
     return finish_surround(ed, before, after, status);
@@ -435,7 +438,7 @@ typedef struct {
     assert(ed != nullptr);
     assert(!ed->slot->group_open);
 
-    const UndoId before = ed->buf->undo.current;
+    const UndoId before = undo_tree_current(ed->buf->undo);
     UndoId after = before;
     const ExecStatus status = surround_delete(ed->buf, &ed->view->sel, key, &after);
     return finish_surround(ed, before, after, status);
@@ -454,7 +457,7 @@ typedef struct {
     assert(ed != nullptr);
     assert(!ed->slot->group_open);
 
-    const UndoId before = ed->buf->undo.current;
+    const UndoId before = undo_tree_current(ed->buf->undo);
     UndoId after = before;
     const ExecStatus status = surround_replace(ed->buf, &ed->view->sel, from_key, to_key, &after);
     return finish_surround(ed, before, after, status);

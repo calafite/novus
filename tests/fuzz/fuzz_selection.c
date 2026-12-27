@@ -373,12 +373,12 @@ static void verify_navigation(
     HeapBuf* ref_text,
     RefSet* live
 ) {
-    const Snapshot* snap = snapshot_find(snaps, buf->undo.current);
+    const Snapshot* snap = snapshot_find(snaps, undo_tree_current(buf->undo));
     if (snap != nullptr) {
         ref_text->len = 0;
         TEST_ASSERT(heap_buf_append(ref_text, snap->text.data, snap->text.len) == STATUS_OK);
     } else {
-        TEST_ASSERT(undo_id_eq(buf->undo.current, buf->undo.root));
+        TEST_ASSERT(undo_id_eq(undo_tree_current(buf->undo), undo_tree_root(buf->undo)));
         ref_text->len = 0;
     }
     verify_text(buf, ref_text);
@@ -389,11 +389,12 @@ static void verify_navigation(
     const UndoStep* last = &((const UndoStep*)steps->data)[count - 1];
     const Snapshot* node_snap = snapshot_find(snaps, last->node_id);
     TEST_ASSERT(node_snap != nullptr);
-    const UndoNode* node = undo_tree_get_const(&buf->undo, last->node_id);
-    const HeapBuf* blob = last->is_inverse ? &node->pre_sel : &node->post_sel;
+    const UndoNode* node = undo_tree_get_const(buf->undo, last->node_id);
+    ByteSlice blob =
+        last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
     SelectionSet restored = { 0 };
     sel_set_init(&restored);
-    TEST_ASSERT(sel_set_decode(&restored, slice_from_parts(blob->data, blob->len)) == STATUS_OK);
+    TEST_ASSERT(sel_set_decode(&restored, blob) == STATUS_OK);
     const RefSet* want = last->is_inverse ? &node_snap->pre : &node_snap->post;
     TEST_ASSERT(set_matches_ref(&restored, want));
     set_to_ref(&restored, live);
@@ -441,10 +442,10 @@ static void run_edit(
     expected_edit(&pre, spec, texts, text_count, &expected);
     expected_text(ref_text, &pre, spec, texts, text_count);
 
-    UndoId before_id = buf->undo.current;
+    UndoId before_id = undo_tree_current(buf->undo);
     UndoId id = UNDO_NULL;
-    ChangeSet sweep_changes = { 0 };
-    change_set_init(&sweep_changes);
+    ChangeSet* sweep_changes = nullptr;
+    TEST_ASSERT(change_set_create(allocator_heap(), &sweep_changes) == STATUS_OK);
     bool manual = rng_range(rng, 2) == 0;
     if (manual) {
         HeapBuf pre_blob = { 0 };
@@ -455,9 +456,7 @@ static void run_edit(
         TEST_ASSERT(
             buffer_begin_edit(buf, slice_from_parts(pre_blob.data, pre_blob.len)) == STATUS_OK
         );
-        TEST_ASSERT(
-            sel_edit_sweep(buf, &set, spec, texts, text_count, &sweep_changes) == STATUS_OK
-        );
+        TEST_ASSERT(sel_edit_sweep(buf, &set, spec, texts, text_count, sweep_changes) == STATUS_OK);
         TEST_ASSERT(sel_set_encode(&set, &post_blob) == STATUS_OK);
         TEST_ASSERT(
             buffer_commit_edit(buf, slice_from_parts(post_blob.data, post_blob.len), &id)
@@ -476,12 +475,12 @@ static void run_edit(
 
     bool changed = !undo_id_eq(id, before_id);
     if (changed) {
-        const ChangeSet* node_changes = &undo_tree_get_const(&buf->undo, id)->changes;
+        const ChangeSet* node_changes = undo_node_changes(undo_tree_get_const(buf->undo, id));
         if (manual) {
-            TEST_ASSERT(change_set_count(node_changes) == change_set_count(&sweep_changes));
+            TEST_ASSERT(change_set_count(node_changes) == change_set_count(sweep_changes));
             for (uint64_t i = 0; i < change_set_count(node_changes); i += 1) {
                 Change a = change_set_items(node_changes)[i];
-                Change b = change_set_items(&sweep_changes)[i];
+                Change b = change_set_items(sweep_changes)[i];
                 TEST_ASSERT(a.pos == b.pos && a.deleted_len == b.deleted_len);
                 TEST_ASSERT(a.inserted_len == b.inserted_len);
             }
@@ -493,7 +492,7 @@ static void run_edit(
         TEST_ASSERT(text_before.len == ref_text->len);
     }
     verify_cursor_cells(rng, buf, ref_text, arena);
-    change_set_destroy(&sweep_changes);
+    change_set_destroy(sweep_changes);
     heap_buf_destroy(&text_before);
     sel_set_destroy(&set);
 }
@@ -525,10 +524,10 @@ static void run_seed(uint64_t seed) {
                 TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
             }
         } else if (action < 88) {
-            uint32_t children = undo_tree_child_count(&buf.undo, buf.undo.current);
+            uint32_t children = undo_tree_child_count(buf.undo, undo_tree_current(buf.undo));
             if (children > 1U) {
                 uint32_t branch = u32_from_u64(rng_range(&rng, children));
-                TEST_ASSERT(undo_tree_select_branch(&buf.undo, branch) == STATUS_OK);
+                TEST_ASSERT(undo_tree_select_branch(buf.undo, branch) == STATUS_OK);
             }
             ExecStatus st = buffer_redo(&buf, &steps);
             if (st == STATUS_OK) {
@@ -655,8 +654,8 @@ static void test_fuzz_normalize(void) {
 static void test_fuzz_map_random_change_sets(void) {
     uint64_t rng = 0xBEEF5ULL;
     for (uint32_t round = 0; round < MAP_ROUNDS; round += 1) {
-        ChangeSet cs = { 0 };
-        change_set_init(&cs);
+        ChangeSet* cs = nullptr;
+        TEST_ASSERT(change_set_create(allocator_heap(), &cs) == STATUS_OK);
         uint64_t len = UNIVERSE;
         uint64_t edits = 1 + rng_range(&rng, 5);
         for (uint64_t e = 0; e < edits; e += 1) {
@@ -664,7 +663,7 @@ static void test_fuzz_map_random_change_sets(void) {
             uint64_t max_del = min_u64(6, len - pos);
             uint64_t del = rng_range(&rng, 3) == 0 ? rng_range(&rng, max_del + 1U) : 0;
             uint64_t ins = rng_range(&rng, 3) == 0 ? 0 : rng_range(&rng, 5);
-            TEST_ASSERT(change_set_record_open(&cs, pos, del, ins) == STATUS_OK);
+            TEST_ASSERT(change_set_record_open(cs, pos, del, ins) == STATUS_OK);
             len = len - del + ins;
         }
         SelectionSet set = { 0 };
@@ -675,16 +674,16 @@ static void test_fuzz_map_random_change_sets(void) {
         bool inverse = rng_range(&rng, 2) == 0;
         PosAssoc assoc = point_assoc_for(rng_range(&rng, 2));
         RefSet expected = { 0 };
-        bool exact = ref_expected_map(&before, &cs, inverse, assoc, &expected);
+        bool exact = ref_expected_map(&before, cs, inverse, assoc, &expected);
         TEST_ASSERT(
-            sel_set_map(&set, &cs, inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD, assoc) == STATUS_OK
+            sel_set_map(&set, cs, inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD, assoc) == STATUS_OK
         );
         TEST_ASSERT(sel_set_is_normalized(&set));
         if (exact) {
             TEST_ASSERT(set_matches_ref(&set, &expected));
         }
         sel_set_destroy(&set);
-        change_set_destroy(&cs);
+        change_set_destroy(cs);
     }
 }
 

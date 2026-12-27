@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/textedit.h"
 
@@ -177,12 +177,12 @@
     }
     status = sel_edit_sweep(
         &slot->buf, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
-        (const ByteSlice*)texts->data, count, &ws->changes
+        (const ByteSlice*)texts->data, count, ws->changes
     );
     if (status != STATUS_OK) {
         return status;
     }
-    status = ws_remap_views(ws, buffer, VIEW_NULL, &ws->changes);
+    status = ws_remap_views(ws, buffer, VIEW_NULL, ws->changes);
     if (status != STATUS_OK) {
         return status;
     }

@@ -126,13 +126,8 @@ static inline void gfx_edit(GFx* fx, const GEdit* edits, uint64_t count) {
     }
     UndoId id = UNDO_NULL;
     TEST_ASSERT(buffer_commit_edit(&fx->buf, slice_empty(), &id) == STATUS_OK);
-    ChangeSet changes = { 0 };
-    change_set_init(&changes);
-    TEST_ASSERT(
-        change_set_clone(&undo_tree_get_const(&fx->buf.undo, id)->changes, &changes) == STATUS_OK
-    );
-    TEST_ASSERT(gparse_on_changes(&fx->parse, &fx->buf, &changes) == STATUS_OK);
-    change_set_destroy(&changes);
+    const ChangeSet* changes = undo_node_changes(undo_tree_get_const(fx->buf.undo, id));
+    TEST_ASSERT(gparse_on_changes(&fx->parse, &fx->buf, changes) == STATUS_OK);
 }
 
 static inline void gfx_edit_one(GFx* fx, uint64_t pos, uint64_t del, const char* ins) {

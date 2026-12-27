@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/job.h"
 
@@ -212,7 +212,8 @@ void job_cancel_view(Workspace* ws, ViewId view) {
         const UndoNode* node = undo_tree_get_const(map->undo, map->steps[index].node_id);
         const SelMapDir direction =
             map->steps[index].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
-        const ExecStatus status = sel_set_map(set, &node->changes, direction, ASSOC_BEFORE);
+        const ExecStatus status =
+            sel_set_map(set, undo_node_changes(node), direction, ASSOC_BEFORE);
         if (status != STATUS_OK) {
             return status;
         }
@@ -294,7 +295,7 @@ void job_cancel_view(Workspace* ws, ViewId view) {
     }
     const PosMap map = {
         .changes = nullptr,
-        .undo = &ws_buffer_const(ws, buffer)->buf.undo,
+        .undo = ws_buffer_const(ws, buffer)->buf.undo,
         .steps = steps,
         .step_count = count,
     };

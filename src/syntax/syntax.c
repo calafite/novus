@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-15
+ * modified: 2026-12-27
+ */
 #include "syntax/syntax.h"
 
 #include "buffer/buffer.h"
@@ -74,9 +79,8 @@ static SyntaxCheckpoint cp_floor(const SyntaxCache* cache, uint64_t key) {
 static ExecStatus cp_insert(SyntaxCache* cache, uint64_t idx, SyntaxCheckpoint cp) {
     uint64_t count = cp_count(cache);
     assert(idx <= count);
-    ExecStatus st = heap_buf_resize(
-        &cache->checkpoints, (count + 1U) * (uint64_t)sizeof(SyntaxCheckpoint)
-    );
+    ExecStatus st =
+        heap_buf_resize(&cache->checkpoints, (count + 1U) * (uint64_t)sizeof(SyntaxCheckpoint));
     if (st != STATUS_OK) {
         return st;
     }
@@ -149,8 +153,7 @@ void syntax_want_all(SyntaxCache* cache) {
 
 bool syntax_has_work(const SyntaxCache* cache) {
     assert(cache != nullptr);
-    return cache->kind != LEXER_PLAIN && cache->dirty != SYNTAX_CLEAN
-        && cache->dirty < cache->want;
+    return cache->kind != LEXER_PLAIN && cache->dirty != SYNTAX_CLEAN && cache->dirty < cache->want;
 }
 
 bool syntax_is_clean(const SyntaxCache* cache) {
@@ -177,7 +180,7 @@ static uint64_t step_new_len(const StepView* v, uint64_t i) {
 static void apply_step(SyntaxCache* cache, const ChangeSet* changes, bool inverse) {
     StepView v = {
         .items = change_set_items(changes),
-        .new_starts = (const uint64_t*)changes->prefix_new_pos.data,
+        .new_starts = change_set_new_starts(changes),
         .count = change_set_count(changes),
         .inverse = inverse,
     };
@@ -292,8 +295,8 @@ static ExecStatus finalize_edit(SyntaxCache* cache, const Buffer* buf) {
         return STATUS_OK;
     }
     for (uint64_t i = 0; i < count; i += 1U) {
-        const UndoNode* node = undo_tree_get_const(&buf->undo, steps[i].node_id);
-        apply_step(cache, &node->changes, steps[i].is_inverse);
+        const UndoNode* node = undo_tree_get_const(buf->undo, steps[i].node_id);
+        apply_step(cache, undo_node_changes(node), steps[i].is_inverse);
     }
     return finalize_edit(cache, buf);
 }
@@ -422,7 +425,7 @@ static bool budget_spent(SyntaxBudget budget, uint64_t fresh_lines) {
         return true;
     }
     return budget.deadline_ns != 0 && (fresh_lines & DEADLINE_CHECK_MASK) == 0
-        && fs_monotonic_ns() >= budget.deadline_ns;
+           && fs_monotonic_ns() >= budget.deadline_ns;
 }
 
 [[nodiscard]] ExecStatus syntax_advance(
@@ -472,7 +475,7 @@ static bool budget_spent(SyntaxBudget budget, uint64_t fresh_lines) {
             }
             bool stop = line_start >= cache->want || budget_spent(budget, fresh_lines);
             bool save = !at_cp && line_start > cache->dirty
-                && (since_cp >= SYNTAX_CHECKPOINT_LINES || stop);
+                        && (since_cp >= SYNTAX_CHECKPOINT_LINES || stop);
             if (save) {
                 SyntaxCheckpoint cp = { .byte = line_start, .state = state, .flags = 0 };
                 st = cp_insert(cache, next_idx, cp);
@@ -526,11 +529,7 @@ static ExecStatus lines_between(
     return STATUS_OK;
 }
 
-static ExecStatus append_spans(
-    SyntaxCache* cache,
-    uint64_t line_start,
-    const LexOut* out
-) {
+static ExecStatus append_spans(SyntaxCache* cache, uint64_t line_start, const LexOut* out) {
     for (uint32_t i = 0; i < out->count; i += 1U) {
         SyntaxSpan span = {
             .start = line_start + out->spans[i].start,

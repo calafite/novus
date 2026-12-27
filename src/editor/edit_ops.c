@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/edit_ops.h"
 
@@ -62,10 +62,10 @@
     assert(count == 0 || steps != nullptr);
 
     for (uint64_t index = 0; index < count; index += 1U) {
-        const UndoNode* node = undo_tree_get_const(&ed->buf->undo, steps[index].node_id);
+        const UndoNode* node = undo_tree_get_const(ed->buf->undo, steps[index].node_id);
         const SelMapDir direction = steps[index].is_inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD;
         const ExecStatus status =
-            sel_set_map(&ed->view->sel, &node->changes, direction, ASSOC_BEFORE);
+            sel_set_map(&ed->view->sel, undo_node_changes(node), direction, ASSOC_BEFORE);
         if (status != STATUS_OK) {
             return status;
         }
@@ -85,15 +85,15 @@
     assert(ed != nullptr);
     assert(last != nullptr);
 
-    const UndoNode* node = undo_tree_get_const(&ed->buf->undo, last->node_id);
-    const HeapBuf* blob = last->is_inverse ? &node->pre_sel : &node->post_sel;
+    const UndoNode* node = undo_tree_get_const(ed->buf->undo, last->node_id);
+    const ByteSlice blob =
+        last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
     SelectionSet restored = { 0 };
     sel_set_init(&restored);
 
     ExecStatus status = STATUS_OK;
     const bool decoded =
-        sel_set_decode(&restored, slice_from_parts(blob->data, blob->len)) == STATUS_OK
-        && sel_set_count(&restored) > 0;
+        sel_set_decode(&restored, blob) == STATUS_OK && sel_set_count(&restored) > 0;
     if (decoded) {
         status = sel_set_clamp(&restored, buffer_total_bytes(ed->buf));
         if (status == STATUS_OK) {
@@ -122,7 +122,7 @@
     }
 
     ed->view->anchor.top_line_byte = undo_steps_map_pos(
-        &ed->buf->undo, steps, count, ed->view->anchor.top_line_byte, ASSOC_BEFORE
+        ed->buf->undo, steps, count, ed->view->anchor.top_line_byte, ASSOC_BEFORE
     );
     layout_cache_invalidate_all(&ed->view->cache);
 
@@ -224,7 +224,7 @@
     assert(ed->slot->group_open);
     assert(text_count == 0 || texts != nullptr);
 
-    return sel_edit_sweep(ed->buf, set, spec, texts, text_count, &ed->ws->changes);
+    return sel_edit_sweep(ed->buf, set, spec, texts, text_count, ed->ws->changes);
 }
 
 /**
@@ -241,7 +241,7 @@
 [[nodiscard]] ExecStatus ed_changes_finish(EditCtx* ed, bool map_sel, PosAssoc point_assoc) {
     assert(ed != nullptr);
 
-    const ChangeSet* changes = &ed->ws->changes;
+    const ChangeSet* changes = ed->ws->changes;
     ExecStatus status = STATUS_OK;
     if (map_sel) {
         status = sel_set_map(&ed->view->sel, changes, SEL_MAP_FORWARD, point_assoc);

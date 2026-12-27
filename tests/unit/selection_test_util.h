@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-11
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "buffer/buffer.h"
@@ -48,8 +53,8 @@ static inline void expect_text_at(uint32_t line, const Buffer* buf, const char* 
     uint64_t total = buffer_total_bytes(buf);
     TEST_ASSERT(heap_buf_resize(&got, total) == STATUS_OK);
     TEST_ASSERT(buffer_read(buf, 0, total, got.data) == STATUS_OK);
-    bool ok = total == want.len &&
-              (want.len == 0 || slice_eq(slice_from_parts(got.data, got.len), want));
+    bool ok =
+        total == want.len && (want.len == 0 || slice_eq(slice_from_parts(got.data, got.len), want));
     if (!ok) {
         fprintf(stderr, "text mismatch at line %u: got '", line);
         for (uint64_t i = 0; i < total; i += 1) {
@@ -89,11 +94,15 @@ static inline void expect_set_at(
         ok = got.anchor == expected[i].anchor && got.head == expected[i].head;
     }
     if (!ok) {
-        fprintf(stderr, "selection mismatch at line %u: got %llu sels:", line,
-                (unsigned long long)sel_set_count(set));
+        fprintf(
+            stderr, "selection mismatch at line %u: got %llu sels:", line,
+            (unsigned long long)sel_set_count(set)
+        );
         for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
-            fprintf(stderr, " (%llu,%llu)", (unsigned long long)sel_set_items(set)[i].anchor,
-                    (unsigned long long)sel_set_items(set)[i].head);
+            fprintf(
+                stderr, " (%llu,%llu)", (unsigned long long)sel_set_items(set)[i].anchor,
+                (unsigned long long)sel_set_items(set)[i].head
+            );
         }
         fprintf(stderr, "\n");
         test_fail_at(__FILE__, line, "expect_set");
@@ -112,7 +121,8 @@ static inline bool restored_set(const Buffer* buf, const HeapBuf* steps, Selecti
         return false;
     }
     const UndoStep* last = &((const UndoStep*)steps->data)[count - 1];
-    const UndoNode* node = undo_tree_get_const(&buf->undo, last->node_id);
-    const HeapBuf* blob = last->is_inverse ? &node->pre_sel : &node->post_sel;
-    return sel_set_decode(out, slice_from_parts(blob->data, blob->len)) == STATUS_OK;
+    const UndoNode* node = undo_tree_get_const(buf->undo, last->node_id);
+    ByteSlice blob =
+        last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
+    return sel_set_decode(out, blob) == STATUS_OK;
 }

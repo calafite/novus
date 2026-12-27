@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-23
+ * modified: 2026-12-27
+ */
 #include "../unit/grammar_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
@@ -19,10 +24,38 @@ constexpr uint32_t FULL_CHECK_EVERY = 7;
 constexpr uint64_t TEXT_SOFT_CAP = 20000;
 
 static const char* const SNIPPETS[] = {
-    "{", "}", "[", "]", ",", ":", "\"k\"", "\"Abc\"", "\"yes\"", "\"special\"", "\"fn\"",
-    "12", "-3.5e2", "true", "null", "/* c */", "/*", "*/", "// line\n", "\n", "\n", "\n\n", " ",
-    "\"open", "\\n", "\"a\\nb\"", "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80", "\xFF",
-    "\t", "\r\n",
+    "{",
+    "}",
+    "[",
+    "]",
+    ",",
+    ":",
+    "\"k\"",
+    "\"Abc\"",
+    "\"yes\"",
+    "\"special\"",
+    "\"fn\"",
+    "12",
+    "-3.5e2",
+    "true",
+    "null",
+    "/* c */",
+    "/*",
+    "*/",
+    "// line\n",
+    "\n",
+    "\n",
+    "\n\n",
+    " ",
+    "\"open",
+    "\\n",
+    "\"a\\nb\"",
+    "\xC3\xA9",
+    "\xE2\x82\xAC",
+    "\xF0\x9F\x98\x80",
+    "\xFF",
+    "\t",
+    "\r\n",
 };
 
 constexpr uint32_t SNIPPET_COUNT = (uint32_t)(sizeof(SNIPPETS) / sizeof(SNIPPETS[0]));
@@ -53,12 +86,30 @@ static GEdit random_edit(Rng* rng, const GFx* fx) {
 }
 
 static const char* const ITEMS[] = {
-    "1", "-3.5e2", "\"str\"", "\"Abc\"", "\"yes\"", "\"special\"", "\"fn\"", "\"x\"",
-    "\"\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\"", "\"esc\\n\\u00e9\\\"q\"", "true", "false", "null",
-    "[1, 2, 3]", "{\"k\": \"v\", \"n\": [true, null]}",
+    "1",
+    "-3.5e2",
+    "\"str\"",
+    "\"Abc\"",
+    "\"yes\"",
+    "\"special\"",
+    "\"fn\"",
+    "\"x\"",
+    "\"\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\"",
+    "\"esc\\n\\u00e9\\\"q\"",
+    "true",
+    "false",
+    "null",
+    "[1, 2, 3]",
+    "{\"k\": \"v\", \"n\": [true, null]}",
     "{\n      \"a\": 1,\n      \"b\": [\n        2\n      ]\n    }",
-    "/* c */ 1", "/* multi\n    line */ \"x\"", "[ /* in */ ]", "[]", "{}", "[[[]]]",
-    "{\"a\": {\"b\": {\"c\": null}}}", "[\n    1,\n    2\n    ]",
+    "/* c */ 1",
+    "/* multi\n    line */ \"x\"",
+    "[ /* in */ ]",
+    "[]",
+    "{}",
+    "[[[]]]",
+    "{\"a\": {\"b\": {\"c\": null}}}",
+    "[\n    1,\n    2\n    ]",
 };
 
 constexpr uint32_t ITEM_COUNT = (uint32_t)(sizeof(ITEMS) / sizeof(ITEMS[0]));
@@ -96,7 +147,7 @@ static void scan_layout(const GFx* fx, Layout* out) {
         }
         uint64_t next = end < text.len ? end + 1U : end;
         bool head = end - pos >= 3U && text.data[pos] == ' ' && text.data[pos + 1U] == ' '
-            && text.data[pos + 2U] != ' ';
+                    && text.data[pos + 2U] != ' ';
         bool indented = end > pos && text.data[pos] == ' ';
         if (head && out->count < ITEMS_MAX) {
             out->items[out->count] = (Item){ .line_start = pos, .value_start = pos + 2U };
@@ -186,7 +237,8 @@ static void valid_op(Rng* rng, GFx* fx) {
     for (uint64_t i = 0; i < made; i += 1U) {
         const PendingEdit* src = &pending[ascending ? made - 1U - i : i];
         uint64_t pos = ascending ? src->pos + grown - shrunk : src->pos;
-        edits[i] = (GEdit){ .pos = pos, .del = src->del,
+        edits[i] = (GEdit){ .pos = pos,
+                            .del = src->del,
                             .ins = slice_from_parts(store.data + src->off, src->len) };
         grown += src->len;
         shrunk += src->del;
@@ -260,7 +312,7 @@ static void check_spans(GFx* fx, Rng* rng) {
 }
 
 static bool guarded_history(GFx* fx, UndoId base, bool redo) {
-    if (!redo && undo_id_eq(fx->buf.undo.current, base)) {
+    if (!redo && undo_id_eq(undo_tree_current(fx->buf.undo), base)) {
         return false;
     }
     return gfx_history(fx, redo);
@@ -288,7 +340,7 @@ static void run_seed(const GrammarArgs* args, uint64_t seed, bool valid_mode) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[\n  1,\n  \"a\",\n  {\"k\": null},\n0\n]\n");
     TreeCheck mode = valid_mode ? TREE_CHECK_VALID : TREE_CHECK_LENIENT;
-    UndoId base = valid_mode ? fx.buf.undo.current : UNDO_NULL;
+    UndoId base = valid_mode ? undo_tree_current(fx.buf.undo) : UNDO_NULL;
     for (uint32_t op = 0; op < FUZZ_OPS; op += 1U) {
         if (valid_mode) {
             valid_op_or_history(&rng, &fx, base);

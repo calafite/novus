@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-11
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
 #include "core/mem.h"
@@ -69,7 +74,7 @@ static void run_case(
     expect_text_at(line, &buf, after);
     TEST_ASSERT(restored_set(&buf, &steps, &restored));
     TEST_ASSERT(sel_set_equal(&restored, &post));
-    TEST_ASSERT(buf.undo.group_count >= 1);
+    TEST_ASSERT(undo_tree_group_count(buf.undo) >= 1);
 
     heap_buf_destroy(&steps);
     sel_set_destroy(&restored);
@@ -103,8 +108,13 @@ static void test_add(void) {
     ADD("abcd", SELS(fwd(0, 2), fwd(2, 4)), 0, '(', "(ab)(cd)", SELS(fwd(0, 4), fwd(4, 8)));
     ADD("abc", SELS(fwd(0, 1), fwd(1, 2), fwd(2, 3)), 2, '{', "{a}{b}{c}",
         SELS(fwd(0, 3), fwd(3, 6), fwd(6, 9)));
-    ADD("foo", SELS(fwd(0, 3)), 0, 0xAB, "\xC2\xAB" "foo\xC2\xAB", SELS(fwd(0, 7)));
-    ADD("a\xC3\xA9" "b", SELS(fwd(1, 3)), 0, '(', "a(\xC3\xA9)b", SELS(fwd(1, 5)));
+    ADD("foo", SELS(fwd(0, 3)), 0, 0xAB,
+        "\xC2\xAB"
+        "foo\xC2\xAB",
+        SELS(fwd(0, 7)));
+    ADD("a\xC3\xA9"
+        "b",
+        SELS(fwd(1, 3)), 0, '(', "a(\xC3\xA9)b", SELS(fwd(1, 5)));
     ADD("", SELS(pt(0)), 0, '(', "()", SELS(fwd(0, 2)));
     ADD("x\ny", SELS(fwd(0, 3)), 0, '(', "(x\ny)", SELS(fwd(0, 5)));
 }
@@ -146,14 +156,14 @@ static void test_delete(void) {
 static void test_delete_not_found(void) {
     Buffer buf = { 0 };
     buf_from(&buf, "(a) b");
-    UndoId before = buf.undo.current;
+    UndoId before = undo_tree_current(buf.undo);
     SelectionSet set = { 0 };
     set_fill(&set, SELS(fwd(1, 2), fwd(4, 5)), 0);
     UndoId id = UNDO_NULL;
     TEST_ASSERT(surround_delete(&buf, &set, '(', &id) == STATUS_ERR_NOT_FOUND);
     expect_text(&buf, "(a) b");
     expect_set(&set, SELS(fwd(1, 2), fwd(4, 5)));
-    TEST_ASSERT(undo_id_eq(buf.undo.current, before));
+    TEST_ASSERT(undo_id_eq(undo_tree_current(buf.undo), before));
     TEST_ASSERT(!buf.open_gen);
     TEST_ASSERT(surround_delete(&buf, &set, 0xE9, &id) == STATUS_ERR_INVALID);
     TEST_ASSERT(surround_replace(&buf, &set, 0xE9, '(', &id) == STATUS_ERR_INVALID);
@@ -171,9 +181,15 @@ static void test_replace(void) {
     REP("(a)", SELS(fwd(1, 2)), 0, '(', 'B', "{a}", SELS(fwd(1, 2)));
     REP("\"hi\"", SELS(fwd(1, 3)), 0, '"', '(', "(hi)", SELS(fwd(1, 3)));
     REP("(hi)", SELS(fwd(1, 3)), 0, '(', '\'', "'hi'", SELS(fwd(1, 3)));
-    REP("(a)", SELS(fwd(1, 2)), 0, '(', 0xAB, "\xC2\xAB" "a\xC2\xAB", SELS(fwd(2, 3)));
+    REP("(a)", SELS(fwd(1, 2)), 0, '(', 0xAB,
+        "\xC2\xAB"
+        "a\xC2\xAB",
+        SELS(fwd(2, 3)));
     REP("(a) (b)", SELS(fwd(1, 2), fwd(5, 6)), 0, '(', 0xAB,
-        "\xC2\xAB" "a\xC2\xAB \xC2\xAB" "b\xC2\xAB", SELS(fwd(2, 3), fwd(8, 9)));
+        "\xC2\xAB"
+        "a\xC2\xAB \xC2\xAB"
+        "b\xC2\xAB",
+        SELS(fwd(2, 3), fwd(8, 9)));
     REP("((a))", SELS(fwd(2, 3)), 0, '(', '[', "([a])", SELS(fwd(2, 3)));
     REP("(ab)", SELS(fwd(1, 2), fwd(2, 3)), 1, '(', '[', "[ab]", SELS(fwd(1, 2), fwd(2, 3)));
     REP("(a)", SELS(fwd(0, 1)), 0, '(', '[', "[a]", SELS(fwd(0, 1)));
@@ -210,12 +226,9 @@ static void test_undo_branch_after_surround(void) {
 
 int main(void) {
     const TestCase cases[] = {
-        { "add", test_add },
-        { "add_primary_and_invalid", test_add_primary_and_invalid },
-        { "delete", test_delete },
-        { "delete_not_found", test_delete_not_found },
-        { "replace", test_replace },
-        { "undo_branch", test_undo_branch_after_surround },
+        { "add", test_add },         { "add_primary_and_invalid", test_add_primary_and_invalid },
+        { "delete", test_delete },   { "delete_not_found", test_delete_not_found },
+        { "replace", test_replace }, { "undo_branch", test_undo_branch_after_surround },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-27
+ */
 #include "editor/complete.h"
 
 #include "buffer/buffer.h"
@@ -222,7 +227,7 @@ static ExecStatus take_word(
     ByteSlice text = slice_from_parts(bytes, occ->len);
     int32_t score = 0;
     bool wanted = !set_has(&pass->set, comp, text) && !slice_eq(text, pass->prefix)
-        && (pass->prefix.len == 0 || picker_fuzzy_score(text, pass->prefix, &score));
+                  && (pass->prefix.len == 0 || picker_fuzzy_score(text, pass->prefix, &score));
     if (!wanted) {
         return STATUS_OK;
     }
@@ -741,8 +746,8 @@ static ExecStatus cursors_after(
         if (edits[i].tag == 2U) {
             primary = sel_set_count(out);
         }
-        uint64_t at = aligned ? sel_end(spans[i])
-                              : change_map_pos(changes, edits[i].end, ASSOC_AFTER);
+        uint64_t at =
+            aligned ? sel_end(spans[i]) : change_map_pos(changes, edits[i].end, ASSOC_AFTER);
         ExecStatus st = sel_set_push(out, sel_point(at));
         if (st != STATUS_OK) {
             return st;
@@ -771,7 +776,7 @@ static ExecStatus apply_accept(Workspace* ws, EditCtx* ed, AcceptEdit* edit) {
         );
     }
     if (st == STATUS_OK) {
-        st = cursors_after(&edit->list, &edit->swept, &ws->changes, &edit->cursors);
+        st = cursors_after(&edit->list, &edit->swept, ws->changes, &edit->cursors);
     }
     if (st == STATUS_OK) {
         ed_swap_set(ed, &edit->cursors);

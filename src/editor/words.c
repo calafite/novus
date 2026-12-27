@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-04
+ * modified: 2026-12-27
+ */
 #include "editor/words.h"
 
 #include "buffer/buffer.h"
@@ -15,7 +20,7 @@ constexpr uint32_t HASH_PRIME = 16777619U;
 
 bool word_is_byte(uint8_t byte) {
     return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
-        || (byte >= '0' && byte <= '9') || byte == '_' || byte >= 0x80U;
+           || (byte >= '0' && byte <= '9') || byte == '_' || byte >= 0x80U;
 }
 
 void words_init(WordIndex* idx) {
@@ -51,7 +56,7 @@ typedef struct {
 
 static ExecStatus emit(HeapBuf* out, const Run* run) {
     bool fits = run->len >= WORD_LEN_MIN && run->len <= WORD_LEN_MAX
-        && !(run->first >= '0' && run->first <= '9');
+                && !(run->first >= '0' && run->first <= '9');
     if (!fits) {
         return STATUS_OK;
     }
@@ -75,9 +80,8 @@ static ExecStatus scan_range(const Buffer* buf, uint64_t from, uint64_t to, Heap
             uint8_t byte = chunk[i];
             if (word_is_byte(byte)) {
                 if (!run.active) {
-                    run = (Run){
-                        .start = pos + i, .hash = HASH_SEED, .first = byte, .active = true
-                    };
+                    run =
+                        (Run){ .start = pos + i, .hash = HASH_SEED, .first = byte, .active = true };
                 }
                 run.hash = (run.hash ^ byte) * HASH_PRIME;
                 run.len += 1U;
@@ -143,7 +147,7 @@ static ExecStatus push_span(HeapBuf* spans, uint64_t lo, uint64_t hi) {
 static ExecStatus dirty_spans(const Buffer* buf, const ChangeSet* cs, HeapBuf* spans) {
     uint64_t total = buffer_total_bytes(buf);
     const Change* items = change_set_items(cs);
-    const uint64_t* starts = (const uint64_t*)cs->prefix_new_pos.data;
+    const uint64_t* starts = change_set_new_starts(cs);
     uint64_t count = change_set_count(cs);
     ExecStatus st = STATUS_OK;
     for (uint64_t i = 0; st == STATUS_OK && i < count; i += 1U) {
@@ -174,11 +178,7 @@ static bool touches_change(
     return *cursor < count && items[*cursor].pos <= end;
 }
 
-static ExecStatus keep_survivors(
-    const WordIndex* idx,
-    const ChangeSet* cs,
-    HeapBuf* kept
-) {
+static ExecStatus keep_survivors(const WordIndex* idx, const ChangeSet* cs, HeapBuf* kept) {
     const Change* items = change_set_items(cs);
     uint64_t count = change_set_count(cs);
     const WordOcc* occ = words_items(idx);
@@ -277,16 +277,15 @@ static ExecStatus merge_sorted(const HeapBuf* a, const HeapBuf* b, HeapBuf* out)
         words_invalidate(idx);
         return STATUS_OK;
     }
-    const UndoNode* node = undo_tree_get_const(&buf->undo, steps[0].node_id);
+    const UndoNode* node = undo_tree_get_const(buf->undo, steps[0].node_id);
     if (!steps[0].is_inverse) {
-        return words_on_changes(idx, buf, &node->changes);
+        return words_on_changes(idx, buf, undo_node_changes(node));
     }
-    ChangeSet inverse = { 0 };
-    change_set_init(&inverse);
-    ExecStatus st = change_set_invert(&node->changes, &inverse);
+    ChangeSet* inverse = nullptr;
+    ExecStatus st = change_set_invert(allocator_heap(), undo_node_changes(node), &inverse);
     if (st == STATUS_OK) {
-        st = words_on_changes(idx, buf, &inverse);
+        st = words_on_changes(idx, buf, inverse);
     }
-    change_set_destroy(&inverse);
+    change_set_destroy(inverse);
     return st;
 }

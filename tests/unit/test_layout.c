@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-23
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "core/mem.h"
@@ -583,7 +588,11 @@ static void test_nowrap_horizontal(void) {
     cell_grid_destroy(&grid);
     fixture_destroy(&fx);
 
-    fixture_init_cstr(&fx, "a\xE6\x97\xA5" "b\xE6\x97\xA5" "c");
+    fixture_init_cstr(
+        &fx, "a\xE6\x97\xA5"
+             "b\xE6\x97\xA5"
+             "c"
+    );
     fx.cfg.wrap = false;
     env = env_for(&fx, 4);
     TEST_ASSERT(cell_grid_init(&grid, 1, 4) == STATUS_OK);
@@ -608,13 +617,28 @@ static void check_roundtrip(const LayoutEnv* env, const uint64_t* bounds, uint32
 static void test_roundtrip(void) {
     Fixture fx = { 0 };
     fixture_init(
-        &fx,
-        slice_from_cstr("a\t\xE6\x97\xA5" "e\xCC\x81" FAMILY "x\xFF" "z\tq\xE6\x97\xA5" "end")
+        &fx, slice_from_cstr(
+                 "a\t\xE6\x97\xA5"
+                 "e\xCC\x81" FAMILY "x\xFF"
+                 "z\tq\xE6\x97\xA5"
+                 "end"
+             )
     );
-    const uint64_t bounds[] = { 0,  1,  2,  5,  8,  8 + FAMILY_LEN, 9 + FAMILY_LEN,
-                                10 + FAMILY_LEN, 11 + FAMILY_LEN, 12 + FAMILY_LEN,
-                                13 + FAMILY_LEN, 16 + FAMILY_LEN, 17 + FAMILY_LEN,
-                                18 + FAMILY_LEN, 19 + FAMILY_LEN };
+    const uint64_t bounds[] = { 0,
+                                1,
+                                2,
+                                5,
+                                8,
+                                8 + FAMILY_LEN,
+                                9 + FAMILY_LEN,
+                                10 + FAMILY_LEN,
+                                11 + FAMILY_LEN,
+                                12 + FAMILY_LEN,
+                                13 + FAMILY_LEN,
+                                16 + FAMILY_LEN,
+                                17 + FAMILY_LEN,
+                                18 + FAMILY_LEN,
+                                19 + FAMILY_LEN };
     uint32_t n = (uint32_t)(sizeof(bounds) / sizeof(bounds[0]));
     uint16_t widths[] = { 80, 12, 7, 5, 3, 2 };
     for (uint32_t w = 0; w < 6U; w += 1U) {
@@ -655,9 +679,7 @@ static void compare_envs(const LayoutEnv* a, const LayoutEnv* b, uint64_t line_l
         TEST_ASSERT(pa.row == pb.row && pa.col == pb.col && pa.width == pb.width);
         TEST_ASSERT(layout_visual_to_byte(a, 0, pa.row, pa.col) == cand);
         uint64_t row = (rows * k) / 8U;
-        TEST_ASSERT(
-            layout_visual_to_byte(a, 0, row, 3) == layout_visual_to_byte(b, 0, row, 3)
-        );
+        TEST_ASSERT(layout_visual_to_byte(a, 0, row, 3) == layout_visual_to_byte(b, 0, row, 3));
     }
     VisualPos ea = layout_byte_to_visual(a, 0, line_len);
     VisualPos eb = layout_byte_to_visual(b, 0, line_len);
@@ -692,12 +714,11 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
     ByteSlice ins = which == 1 ? slice_from_cstr("q\t") : slice_from_cstr("zz ");
     TEST_ASSERT(buffer_begin_edit(&fx.buf, slice_empty()) == STATUS_OK);
     TEST_ASSERT(buffer_edit_replace(&fx.buf, pos, del, ins, nullptr, nullptr) == STATUS_OK);
-    ChangeSet cs = { 0 };
-    change_set_init(&cs);
-    TEST_ASSERT(change_set_clone(&fx.buf.open_changes, &cs) == STATUS_OK);
+    ChangeSet* cs = nullptr;
+    TEST_ASSERT(change_set_clone(allocator_heap(), fx.buf.open_changes, &cs) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(&fx.buf, slice_empty(), nullptr) == STATUS_OK);
-    layout_cache_on_changes(&fx.cache, &fx.buf, &cs);
-    change_set_destroy(&cs);
+    layout_cache_on_changes(&fx.cache, &fx.buf, cs);
+    change_set_destroy(cs);
     TEST_ASSERT(fx.cache.checkpoints.len <= before_len);
     if (which == 2U) {
         TEST_ASSERT(fx.cache.checkpoints.len > before_len / 2U);
@@ -716,7 +737,6 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
     fixture_destroy(&fx);
 }
 
-
 static void run_hinted_long_line_case(uint32_t wmode) {
     HeapBuf text = { 0 };
     heap_buf_init(&text);
@@ -733,7 +753,9 @@ static void run_hinted_long_line_case(uint32_t wmode) {
     uint8_t virt_text[HINTS * 4U];
     for (uint32_t i = 0; i < HINTS; i += 1U) {
         virt[i] = (LayoutVirtual){
-            .byte = (uint64_t)i * 9U * 120U, .text_off = i * 4U, .text_len = 4U,
+            .byte = (uint64_t)i * 9U * 120U,
+            .text_off = i * 4U,
+            .text_len = 4U,
         };
         memcpy(virt_text + i * 4U, ": ab", 4);
     }
@@ -853,8 +875,20 @@ static uint32_t rng_next(uint32_t* state) {
 
 static void append_random_piece(HeapBuf* out, uint32_t* rng) {
     static const char* const pieces[] = {
-        "w", "o", "rd", " ", " ", "\t", "\xE6\x97\xA5", "e\xCC\x81", FAMILY, "\xFF",
-        "abcdefghijklmnopqrstuvwxyz", "x", "-", "\xC3",
+        "w",
+        "o",
+        "rd",
+        " ",
+        " ",
+        "\t",
+        "\xE6\x97\xA5",
+        "e\xCC\x81",
+        FAMILY,
+        "\xFF",
+        "abcdefghijklmnopqrstuvwxyz",
+        "x",
+        "-",
+        "\xC3",
     };
     uint32_t count = (uint32_t)(sizeof(pieces) / sizeof(pieces[0]));
     const char* piece = pieces[rng_next(rng) % count];
@@ -914,16 +948,15 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
             TEST_ASSERT(buffer_begin_edit(&fx.buf, slice_empty()) == STATUS_OK);
             TEST_ASSERT(
                 buffer_edit_replace(
-                    &fx.buf, pos, del, slice_from_parts(ins.data, ins.len), &actual_pos,
-                    &actual_del
-                ) == STATUS_OK
+                    &fx.buf, pos, del, slice_from_parts(ins.data, ins.len), &actual_pos, &actual_del
+                )
+                == STATUS_OK
             );
-            ChangeSet cs = { 0 };
-            change_set_init(&cs);
-            TEST_ASSERT(change_set_clone(&fx.buf.open_changes, &cs) == STATUS_OK);
+            ChangeSet* cs = nullptr;
+            TEST_ASSERT(change_set_clone(allocator_heap(), fx.buf.open_changes, &cs) == STATUS_OK);
             TEST_ASSERT(buffer_commit_edit(&fx.buf, slice_empty(), nullptr) == STATUS_OK);
-            layout_cache_on_changes(&fx.cache, &fx.buf, &cs);
-            change_set_destroy(&cs);
+            layout_cache_on_changes(&fx.cache, &fx.buf, cs);
+            change_set_destroy(cs);
             line_len = line_len - actual_del + ins.len;
             heap_buf_destroy(&ins);
 
@@ -961,7 +994,7 @@ typedef struct {
     const char* ins;
 } EditSpec;
 
-static void apply_edits_collect(Fixture* fx, const EditSpec* edits, uint32_t n, ChangeSet* cs) {
+static void apply_edits_collect(Fixture* fx, const EditSpec* edits, uint32_t n, ChangeSet** out) {
     TEST_ASSERT(buffer_begin_edit(&fx->buf, slice_empty()) == STATUS_OK);
     for (uint32_t i = n; i > 0; i -= 1U) {
         const EditSpec* e = &edits[i - 1U];
@@ -970,17 +1003,16 @@ static void apply_edits_collect(Fixture* fx, const EditSpec* edits, uint32_t n, 
             == STATUS_OK
         );
     }
-    change_set_init(cs);
-    TEST_ASSERT(change_set_clone(&fx->buf.open_changes, cs) == STATUS_OK);
+    TEST_ASSERT(change_set_clone(allocator_heap(), fx->buf.open_changes, out) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(&fx->buf, slice_empty(), nullptr) == STATUS_OK);
-    layout_cache_on_changes(&fx->cache, &fx->buf, cs);
+    layout_cache_on_changes(&fx->cache, &fx->buf, *out);
 }
 
 static void apply_edits_and_remap(Fixture* fx, const EditSpec* edits, uint32_t n) {
-    ChangeSet cs = { 0 };
+    ChangeSet* cs = nullptr;
     apply_edits_collect(fx, edits, n, &cs);
-    TEST_ASSERT(change_set_count(&cs) == n);
-    change_set_destroy(&cs);
+    TEST_ASSERT(change_set_count(cs) == n);
+    change_set_destroy(cs);
 }
 
 static void compare_line_at(const LayoutEnv* a, const LayoutEnv* b, uint64_t start, uint64_t len) {
@@ -1494,8 +1526,10 @@ static uint32_t build_random_edits(
         while (line_start > 0 && ((const uint8_t*)text->data)[line_start - 1U] != '\n') {
             line_start -= 1U;
         }
-        picks[i] = mode == 0U ? line_start : (mode == 1U ? line_end : (mode == 2U
-            ? min_u64(line_end + 1U, text->len) : anchor));
+        picks[i] = mode == 0U
+                       ? line_start
+                       : (mode == 1U ? line_end
+                                     : (mode == 2U ? min_u64(line_end + 1U, text->len) : anchor));
     }
     for (uint32_t i = 1; i < want; i += 1U) {
         for (uint32_t j = i; j > 0 && picks[j - 1U] > picks[j]; j -= 1U) {
@@ -1539,14 +1573,14 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
 
         EditSpec edits[4] = { 0 };
         uint32_t count = build_random_edits(&text, &rng, edits, 4);
-        ChangeSet cs = { 0 };
+        ChangeSet* cs = nullptr;
         if (count > 0) {
             apply_edits_collect(&fx, edits, count, &cs);
         } else {
-            change_set_init(&cs);
+            TEST_ASSERT(change_set_create(allocator_heap(), &cs) == STATUS_OK);
         }
-        const Change* actual = change_set_items(&cs);
-        uint64_t actual_count = change_set_count(&cs);
+        const Change* actual = change_set_items(cs);
+        uint64_t actual_count = change_set_count(cs);
         HeapBuf after_text = { 0 };
         heap_buf_init(&after_text);
         read_all(&fx.buf, &after_text);
@@ -1568,7 +1602,7 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
         }
         check_cache_sound(&fx, cols_list[iter % 4U]);
         compare_lines_quick(&fx, cols_list[iter % 4U]);
-        change_set_destroy(&cs);
+        change_set_destroy(cs);
         heap_buf_destroy(&after_text);
         heap_buf_destroy(&text);
         fixture_destroy(&fx);
@@ -1740,7 +1774,10 @@ static void test_render_nowrap_right_clip(void) {
 
 static void test_render_gutter_and_cursor(void) {
     Fixture fx = { 0 };
-    fixture_init_cstr(&fx, "one\ntwo\tx\n\xE6\x97\xA5" "b\nlast");
+    fixture_init_cstr(
+        &fx, "one\ntwo\tx\n\xE6\x97\xA5"
+             "b\nlast"
+    );
     fx.cfg.show_line_numbers = true;
     CellGrid grid = { 0 };
     TEST_ASSERT(cell_grid_init(&grid, 8, 30) == STATUS_OK);

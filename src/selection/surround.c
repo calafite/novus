@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-10-10
+ * modified: 2026-12-27
+ */
 #include "selection/surround.h"
 
 #include "buffer/buffer.h"
@@ -146,9 +151,7 @@ static ExecStatus commit_group(
     Selection* items = sel_set_items_mut(set);
     for (uint64_t i = 0; i < count; i += 1) {
         items[i] = sel_from_range(
-            sel_start(items[i]) - open.len,
-            sel_end(items[i]) + close.len,
-            sel_is_forward(items[i])
+            sel_start(items[i]) - open.len, sel_end(items[i]) + close.len, sel_is_forward(items[i])
         );
     }
     st = commit_group(buf, set, &post, out_undo_id);
@@ -223,17 +226,20 @@ static ExecStatus rewrite_delimiters(
     HeapBuf post = { 0 };
     HeapBuf was_filled = { 0 };
     SelectionSet targets = { 0 };
-    ChangeSet changes = { 0 };
+    ChangeSet* changes = nullptr;
     heap_buf_init(&sites);
     heap_buf_init(&texts);
     heap_buf_init(&pre);
     heap_buf_init(&post);
     heap_buf_init(&was_filled);
     sel_set_init(&targets);
-    change_set_init(&changes);
 
     uint64_t site_count = 0;
-    ExecStatus st = collect_sites(buf, set, open, close, &sites, &site_count);
+    ExecStatus st = change_set_create(allocator_heap(), &changes);
+    if (st != STATUS_OK) {
+        goto cleanup;
+    }
+    st = collect_sites(buf, set, open, close, &sites, &site_count);
     if (st != STATUS_OK) {
         goto cleanup;
     }
@@ -248,8 +254,9 @@ static ExecStatus rewrite_delimiters(
     }
     ByteSlice* text_items = (ByteSlice*)texts.data;
     for (uint64_t i = 0; i < site_count; i += 1) {
-        st = sel_set_push(&targets, (Selection){ .anchor = site_items[i].pos,
-                                                  .head = site_items[i].pos + 1 });
+        st = sel_set_push(
+            &targets, (Selection){ .anchor = site_items[i].pos, .head = site_items[i].pos + 1 }
+        );
         if (st != STATUS_OK) {
             goto cleanup;
         }
@@ -272,11 +279,11 @@ static ExecStatus rewrite_delimiters(
         goto cleanup;
     }
     SelEditSpec spec = { .kind = SEL_EDIT_REPLACE, .landing = SEL_LAND_COVER };
-    st = sel_edit_sweep(buf, &targets, spec, text_items, text_count, &changes);
+    st = sel_edit_sweep(buf, &targets, spec, text_items, text_count, changes);
     if (st != STATUS_OK) {
         goto cleanup;
     }
-    st = sel_set_map(set, &changes, SEL_MAP_FORWARD, ASSOC_AFTER);
+    st = sel_set_map(set, changes, SEL_MAP_FORWARD, ASSOC_AFTER);
     if (st != STATUS_OK) {
         goto cleanup;
     }
@@ -307,7 +314,7 @@ cleanup:
     heap_buf_destroy(&post);
     heap_buf_destroy(&was_filled);
     sel_set_destroy(&targets);
-    change_set_destroy(&changes);
+    change_set_destroy(changes);
     return st;
 }
 

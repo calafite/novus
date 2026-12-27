@@ -85,7 +85,7 @@ static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16
         );
         uint64_t first = grapheme_next_break(src, 0);
         TEST_ASSERT(sel_set_assign_single(&fx_view(fx)->sel, fwd(0, first)) == STATUS_OK);
-        fx_buf(fx)->saved_undo_id = fx_buf(fx)->undo.current;
+        fx_buf(fx)->saved_undo_id = undo_tree_current(fx_buf(fx)->undo);
     }
     TEST_ASSERT(goal_cols_reset(&fx_view(fx)->goals, 1) == STATUS_OK);
     TEST_ASSERT(cell_grid_init(&fx->grid, rows, cols) == STATUS_OK);

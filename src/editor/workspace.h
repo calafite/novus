@@ -519,7 +519,7 @@ typedef struct Workspace {
     JumpList jumps;
     WsOptions options;
     HeapBuf undo_steps;
-    ChangeSet changes;
+    ChangeSet* changes;
     HeapBuf output;
     HeapBuf scratch_buf;
     CommandPrompt prompt;
