@@ -28,13 +28,13 @@ constexpr uint64_t NS_PER_MS = 1000000ULL;
 void gsign_slot_init(GitSignSlot* slot) {
     assert(slot != nullptr);
     *slot = (GitSignSlot){ .stale = true };
-    heap_buf_init(&slot->hunks);
 }
 
-/* releases a slot's stored hunk array. */
+/* releases a slot's stored hunk list. */
 void gsign_slot_destroy(GitSignSlot* slot) {
     assert(slot != nullptr);
-    heap_buf_destroy(&slot->hunks);
+    git_hunk_list_destroy(slot->hunks);
+    slot->hunks = nullptr;
     slot->count = 0;
 }
 
@@ -45,9 +45,9 @@ void gsign_slot_mark_stale(GitSignSlot* slot) {
 }
 
 /* returns a read-only view of a slot's stored hunks. */
-GitHunkList gsign_slot_list(const GitSignSlot* slot) {
+const GitHunkList* gsign_slot_list(const GitSignSlot* slot) {
     assert(slot != nullptr);
-    return (GitHunkList){ .items = (const GitHunk*)slot->hunks.data, .count = slot->count };
+    return slot->hunks;
 }
 
 /* initializes the single-child refresh controller and its output buffer. */
@@ -235,6 +235,8 @@ static ExecStatus start_refresh(Workspace* ws, uint32_t idx, uint64_t now_ns) {
     }
     if (st != STATUS_OK) {
         signs->proc = nullptr;
+        git_hunk_list_destroy(slot->signs.hunks);
+        slot->signs.hunks = nullptr;
         slot->signs.count = 0;
         return STATUS_OK;
     }
@@ -279,15 +281,17 @@ static ExecStatus drain_stdout(GitSigns* signs) {
 }
 
 /* tells whether a slot already holds exactly the given regions. */
-static bool same_hunks(const GitSignSlot* sign, GitHunkList fresh) {
-    if (sign->count != fresh.count) {
+static bool same_hunks(const GitSignSlot* sign, const GitHunkList* fresh) {
+    uint32_t fresh_count = git_hunk_list_count(fresh);
+    if (sign->count != fresh_count) {
         return false;
     }
-    GitHunkList old = gsign_slot_list(sign);
-    for (uint32_t i = 0; i < fresh.count; i += 1U) {
-        if (old.items[i].start_line != fresh.items[i].start_line
-            || old.items[i].line_count != fresh.items[i].line_count
-            || old.items[i].kind != fresh.items[i].kind) {
+    const GitHunkList* old = gsign_slot_list(sign);
+    for (uint32_t i = 0; i < fresh_count; i += 1U) {
+        GitHunk left = git_hunk_list_at(old, i);
+        GitHunk right = git_hunk_list_at(fresh, i);
+        if (left.start_line != right.start_line || left.line_count != right.line_count
+            || left.kind != right.kind) {
             return false;
         }
     }
@@ -295,48 +299,41 @@ static bool same_hunks(const GitSignSlot* sign, GitHunkList fresh) {
 }
 
 /*
- * replaces the regions of a slot. nothing is touched and no redraw is requested when the new
- * regions equal the old ones.
+ * replaces the regions of a slot, taking ownership of fresh. nothing is touched and no redraw is
+ * requested when the new regions equal the old ones.
  */
-static ExecStatus store_hunks(GitSignSlot* sign, GitHunkList fresh, bool* out_changed) {
+static void store_hunks(GitSignSlot* sign, GitHunkList* fresh, bool* out_changed) {
     if (same_hunks(sign, fresh)) {
-        return STATUS_OK;
+        git_hunk_list_destroy(fresh);
+        return;
     }
-    sign->hunks.len = 0;
-    sign->count = 0;
-    if (fresh.count > 0) {
-        uint64_t bytes = (uint64_t)fresh.count * (uint64_t)sizeof(GitHunk);
-        ExecStatus st = heap_buf_append(&sign->hunks, fresh.items, bytes);
-        if (st != STATUS_OK) {
-            return st;
-        }
-    }
-    sign->count = fresh.count;
+    git_hunk_list_destroy(sign->hunks);
+    sign->hunks = fresh;
+    sign->count = git_hunk_list_count(fresh);
     *out_changed = true;
-    return STATUS_OK;
 }
 
 /*
  * applies a finished child. a clean exit stores the parsed regions, any failure clears the
  * buffer's signs. the buffer may have been closed meanwhile, in which case the result is
- * dropped. parsing uses scratch memory that is released again before returning.
+ * dropped.
  */
-static ExecStatus finish_refresh(Workspace* ws, Arena* scratch, bool* out_changed) {
+static ExecStatus finish_refresh(Workspace* ws, bool* out_changed) {
     GitSigns* signs = &ws->gsigns;
     ProcExit exit_info = process_exit_status(signs->proc);
     uint32_t idx = signs->buffer;
     bool ok = exit_info.kind == PROC_EXIT_NORMAL && exit_info.value == 0 && !signs->overflow;
-    GitHunkList fresh = { 0 };
+    GitHunkList* fresh = nullptr;
     ExecStatus st = STATUS_OK;
     if (ok && slab_is_live(ws->buffers, idx)) {
-        ArenaMark mark = arena_mark(scratch);
-        st = git_diff_parse(scratch, slice_from_parts(signs->out.data, signs->out.len), &fresh);
+        st = git_diff_parse(
+            allocator_heap(), slice_from_parts(signs->out.data, signs->out.len), &fresh
+        );
         if (st == STATUS_OK) {
-            st = store_hunks(&slot_by_index(ws, idx)->signs, fresh, out_changed);
+            store_hunks(&slot_by_index(ws, idx)->signs, fresh, out_changed);
         }
-        arena_rewind(scratch, mark);
     } else if (slab_is_live(ws->buffers, idx)) {
-        st = store_hunks(&slot_by_index(ws, idx)->signs, fresh, out_changed);
+        store_hunks(&slot_by_index(ws, idx)->signs, nullptr, out_changed);
     }
     process_destroy(signs->proc);
     signs->proc = nullptr;
@@ -349,7 +346,7 @@ static ExecStatus finish_refresh(Workspace* ws, Arena* scratch, bool* out_change
  * moves a running refresh forward: gives up on a child that runs too long, drains its output,
  * and finishes it once it has exited.
  */
-static ExecStatus poll_active(Workspace* ws, Arena* scratch, uint64_t now_ns, bool* out_changed) {
+static ExecStatus poll_active(Workspace* ws, uint64_t now_ns, bool* out_changed) {
     GitSigns* signs = &ws->gsigns;
     if (now_ns > signs->started_ns && now_ns - signs->started_ns > GSIGNS_TIMEOUT_NS) {
         reset_active(signs);
@@ -364,7 +361,7 @@ static ExecStatus poll_active(Workspace* ws, Arena* scratch, uint64_t now_ns, bo
     if (!process_poll_exit(signs->proc)) {
         return STATUS_OK;
     }
-    return finish_refresh(ws, scratch, out_changed);
+    return finish_refresh(ws, out_changed);
 }
 
 /*
@@ -414,8 +411,9 @@ static void refresh_baseline(Workspace* ws, bool* out_changed) {
         }
         GitSignSlot* sign = &slot_by_index(ws, buffer_index)->signs;
         if (sign->count > 0) {
+            git_hunk_list_destroy(sign->hunks);
+            sign->hunks = nullptr;
             sign->count = 0;
-            sign->hunks.len = 0;
             *out_changed = true;
         }
         sign->stale = true;
@@ -432,13 +430,14 @@ static void refresh_baseline(Workspace* ws, bool* out_changed) {
     assert(ws != nullptr);
     assert(scratch != nullptr);
     assert(out_changed != nullptr);
+    (void)scratch;
     *out_changed = false;
     if (!ws->options.ui.git_signs) {
         return STATUS_OK;
     }
     refresh_baseline(ws, out_changed);
     if (ws->gsigns.active) {
-        return poll_active(ws, scratch, now_ns, out_changed);
+        return poll_active(ws, now_ns, out_changed);
     }
     uint32_t idx = 0;
     if (!next_due(ws, now_ns, &idx)) {
@@ -460,8 +459,9 @@ void gsigns_cancel_buffer(Workspace* ws, uint32_t buffer) {
     assert(ws != nullptr);
     View* view = ws_focused_view(ws);
     const BufferSlot* slot = ws_buffer_const(ws, view->buffer);
-    GitHunkList list = gsign_slot_list(&slot->signs);
-    if (list.count == 0) {
+    const GitHunkList* list = gsign_slot_list(&slot->signs);
+    uint32_t count = git_hunk_list_count(list);
+    if (count == 0) {
         ws_set_message(ws, "no git changes");
         return STATUS_OK;
     }
@@ -473,13 +473,14 @@ void gsigns_cancel_buffer(Workspace* ws, uint32_t buffer) {
         return st;
     }
     uint32_t line = u32_from_u64(min_u64(line_idx + 1U, UINT32_MAX));
-    uint32_t pick = forward ? git_hunk_next(&list, line) : git_hunk_prev(&list, line);
-    if (pick >= list.count) {
+    uint32_t pick = forward ? git_hunk_next(list, line) : git_hunk_prev(list, line);
+    if (pick >= count) {
         ws_set_message(ws, forward ? "no next hunk" : "no previous hunk");
         return STATUS_OK;
     }
     uint64_t last_line = buffer_line_count(&slot->buf) - 1U;
-    uint64_t target_line = min_u64((uint64_t)list.items[pick].start_line - 1U, last_line);
+    uint64_t target_line =
+        min_u64((uint64_t)git_hunk_list_at(list, pick).start_line - 1U, last_line);
     uint64_t target = 0;
     st = buffer_line_start(&slot->buf, target_line, &target);
     if (st != STATUS_OK) {

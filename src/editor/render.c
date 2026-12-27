@@ -653,12 +653,14 @@ static ExecStatus build_git_marks(const EditCtx* ed, Arena* frame, MarkList* mar
         return st;
     }
     marks->marks = raw;
-    GitHunkList list = gsign_slot_list(signs);
-    for (uint32_t i = 0; i < list.count; i += 1U) {
-        if ((uint64_t)list.items[i].start_line > end_line) {
+    const GitHunkList* list = gsign_slot_list(signs);
+    uint32_t count = git_hunk_list_count(list);
+    for (uint32_t i = 0; i < count; i += 1U) {
+        GitHunk hunk = git_hunk_list_at(list, i);
+        if ((uint64_t)hunk.start_line > end_line) {
             break;
         }
-        st = push_hunk_marks(ed, &list.items[i], top_line, end_line, room, marks);
+        st = push_hunk_marks(ed, &hunk, top_line, end_line, room, marks);
         if (st != STATUS_OK) {
             return st;
         }

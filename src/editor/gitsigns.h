@@ -30,7 +30,7 @@ constexpr uint64_t GSIGNS_OUT_CAP = 1ULL << 20;
  * collapse into one run.
  */
 typedef struct {
-    HeapBuf hunks;
+    GitHunkList* hunks;
     uint32_t count;
     bool stale;
     uint64_t due_ns;
@@ -61,8 +61,8 @@ void gsign_slot_destroy(GitSignSlot* slot);
 /* asks for a fresh diff. repeated requests before it starts coalesce into one. */
 void gsign_slot_mark_stale(GitSignSlot* slot);
 
-/* views the regions of a slot as a list whose storage stays owned by the slot. */
-GitHunkList gsign_slot_list(const GitSignSlot* slot);
+/* views the regions of a slot as a read-only list whose storage stays owned by the slot. */
+const GitHunkList* gsign_slot_list(const GitSignSlot* slot);
 
 /* prepares the refresh state with no child running. */
 void gsigns_init(GitSigns* signs);
