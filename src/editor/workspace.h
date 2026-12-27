@@ -145,7 +145,7 @@ typedef struct {
     Buffer* buf;
     HeapBuf real_path;
     SyntaxCache* syntax;
-    GrammarParse gparse;
+    GrammarParse* gparse;
     LspDoc lsp;
     LangIndent indent;
     LangPairs pairs;
@@ -508,7 +508,7 @@ typedef struct Workspace {
     Registers regs;
     Keymap keymap;
     Theme theme;
-    GrammarRegistry grammars;
+    GrammarRegistry* grammars;
     GrammarInstall ginst;
     GitSigns gsigns;
     Lsp lsp;

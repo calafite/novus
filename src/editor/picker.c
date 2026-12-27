@@ -1101,8 +1101,8 @@ static ExecStatus format_grammar_label(HeapBuf* out, const GrammarSpec* spec, co
         const GrammarSpec* spec = grammar_catalog_at(i);
         ByteSlice name = slice_from_cstr(spec->name);
         const char* status = "available";
-        GrammarId gid = grammar_find(&ws->grammars, name);
-        if (!grammar_id_is_null(gid) && grammar_lang(&ws->grammars, gid)->loaded) {
+        GrammarId gid = grammar_find(ws->grammars, name);
+        if (!grammar_id_is_null(gid) && grammar_lang_is_loaded(ws->grammars, gid)) {
             status = "loaded";
         } else if (have_cfg) {
             so_path.len = 0;
@@ -1315,8 +1315,8 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
         assert(item->pos < grammar_catalog_count());
         ByteSlice name = slice_from_cstr(grammar_catalog_at((uint32_t)item->pos)->name);
         picker_close(ws);
-        GrammarId gid = grammar_find(&ws->grammars, name);
-        if (!grammar_id_is_null(gid) && grammar_lang(&ws->grammars, gid)->loaded) {
+        GrammarId gid = grammar_find(ws->grammars, name);
+        if (!grammar_id_is_null(gid) && grammar_lang_is_loaded(ws->grammars, gid)) {
             MsgBuf msg = { 0 };
             msgbuf_append(&msg, name);
             msgbuf_append(&msg, slice_from_cstr(": grammar already loaded"));

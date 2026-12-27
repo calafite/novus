@@ -498,7 +498,7 @@ static ExecStatus finish_install(Workspace* ws, Arena* scratch) {
     }
 
     GrammarId id = GRAMMAR_NULL;
-    ExecStatus st = grammar_declare(&ws->grammars, name, &id);
+    ExecStatus st = grammar_declare(ws->grammars, name, &id);
     if (st == STATUS_ERR_OOM) {
         gi->config_dir.len = 0;
         gi->err.len = 0;
@@ -522,7 +522,7 @@ static ExecStatus finish_install(Workspace* ws, Arena* scratch) {
         return st;
     }
 
-    if (grammar_lang(&ws->grammars, id)->loaded) {
+    if (grammar_lang_is_loaded(ws->grammars, id)) {
         st = ws_redetect_syntax(ws);
         gi->config_dir.len = 0;
         gi->err.len = 0;
@@ -556,7 +556,7 @@ static ExecStatus finish_install(Workspace* ws, Arena* scratch) {
     if (st == STATUS_ERR_OOM) {
         return st;
     }
-    if (grammar_lang(&ws->grammars, id)->loaded) {
+    if (grammar_lang_is_loaded(ws->grammars, id)) {
         ExecStatus detect_st = ws_redetect_syntax(ws);
         if (detect_st != STATUS_OK) {
             return detect_st;

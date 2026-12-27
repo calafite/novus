@@ -51,10 +51,10 @@ static void test_directives_report_missing_support(void) {
     TEST_ASSERT(message_is(&ws, "tree-sitter support not built"));
     TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("set syntax css")) == STATUS_ERR_INVALID);
     uint32_t buffers_before = ws_buffer_count(&ws);
-    uint32_t languages_before = grammar_count(&ws.grammars);
+    uint32_t languages_before = grammar_registry_count(ws.grammars);
     TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("languages")) == STATUS_OK);
     TEST_ASSERT(ws_buffer_count(&ws) == buffers_before + 1U);
-    TEST_ASSERT(grammar_count(&ws.grammars) == languages_before);
+    TEST_ASSERT(grammar_registry_count(ws.grammars) == languages_before);
     const Buffer* report = ws_buffer_const(&ws, ws_focused_view_const(&ws)->buffer)->buf;
     uint64_t report_len = buffer_total_bytes(report);
     TEST_ASSERT(report_len < 4096U);

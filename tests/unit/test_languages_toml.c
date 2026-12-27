@@ -261,7 +261,7 @@ static void test_schema_parses(void) {
         slice_from_parts(def->config_json.data, def->config_json.len),
         slice_from_cstr("{\"level\":3}")
     ));
-    const GrammarRegistry* reg = &t.fx.ws.grammars;
+    const GrammarRegistry* reg = t.fx.ws.grammars;
     TEST_ASSERT(
         !grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("/x/a.zz"), slice_empty()))
     );
@@ -314,10 +314,10 @@ static void test_errors_skip_entry_and_report_lines(void) {
     TEST_ASSERT(entry(&t, "worse") == nullptr);
     TEST_ASSERT(entry(&t, "good") != nullptr);
     TEST_ASSERT(!grammar_id_is_null(
-        grammar_detect_declared(&t.fx.ws.grammars, slice_from_cstr("a.gd"), slice_empty())
+        grammar_detect_declared(t.fx.ws.grammars, slice_from_cstr("a.gd"), slice_empty())
     ));
     TEST_ASSERT(grammar_id_is_null(
-        grammar_detect_declared(&t.fx.ws.grammars, slice_from_cstr("a.bd"), slice_empty())
+        grammar_detect_declared(t.fx.ws.grammars, slice_from_cstr("a.bd"), slice_empty())
     ));
     TEST_ASSERT(message_has(&t, "config: 5 errors"));
     TEST_ASSERT(message_has(&t, "languages.toml:17:"));
@@ -537,7 +537,7 @@ static void test_merge_precedence(void) {
         "[language_server.one]\ncommand = \"from-toml\"\n",
         "language zlang ext qq\nlsp zlang from-rc\n"
     );
-    const GrammarRegistry* reg = &t.fx.ws.grammars;
+    const GrammarRegistry* reg = t.fx.ws.grammars;
     TEST_ASSERT(
         grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("a.zz"), slice_empty()))
     );

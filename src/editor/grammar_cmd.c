@@ -144,7 +144,7 @@ static ExecStatus apply_rules(
     const ByteSlice* items,
     uint32_t count
 ) {
-    ExecStatus st = grammar_set_rules(&ws->grammars, lang, kind, items, count);
+    ExecStatus st = grammar_set_rules(ws->grammars, lang, kind, items, count);
     if (st == STATUS_ERR_INVALID) {
         fail(ws, "language: empty or overlong ext, name or shebang value");
     } else if (st == STATUS_ERR_OVERFLOW) {
@@ -165,7 +165,7 @@ static ExecStatus apply_rules(
     }
     ByteSlice items[LANGUAGE_ITEMS_MAX];
     GrammarId lang = GRAMMAR_NULL;
-    ExecStatus st = grammar_declare(&ws->grammars, args[0], &lang);
+    ExecStatus st = grammar_declare(ws->grammars, args[0], &lang);
     if (st == STATUS_ERR_OVERFLOW) {
         fail(ws, "language: too many languages");
     }
@@ -304,7 +304,7 @@ static void report_ignored(Workspace* ws, ByteSlice lang, const GrammarReport* r
 }
 
 static ExecStatus find_lang(Workspace* ws, ByteSlice name, GrammarId* out) {
-    *out = grammar_find(&ws->grammars, name);
+    *out = grammar_find(ws->grammars, name);
     if (grammar_id_is_null(*out)) {
         fail(ws, "unknown language: declare it with 'language' first");
         return STATUS_ERR_INVALID;
@@ -333,7 +333,7 @@ static ExecStatus compile_file(
     bool quiet_if_missing,
     bool report_warnings
 ) {
-    ByteSlice lang_name = grammar_name(&ws->grammars, id);
+    ByteSlice lang_name = grammar_lang_name(ws->grammars, id);
     HeapBuf data = { 0 };
     heap_buf_init(&data);
     ExecStatus st = fs_read_file(scratch, path, &data);
@@ -351,7 +351,7 @@ static ExecStatus compile_file(
         return STATUS_ERR_INVALID;
     }
     GrammarReport rep = { 0 };
-    st = grammar_load_highlights(&ws->grammars, id, slice_from_parts(data.data, data.len), &rep);
+    st = grammar_load_highlights(ws->grammars, id, slice_from_parts(data.data, data.len), &rep);
     heap_buf_destroy(&data);
     if (st == STATUS_ERR_INVALID) {
         report_failure(ws, "highlights", lang_name, path, &rep);
@@ -379,7 +379,7 @@ static ExecStatus load_default_highlights(
     if (st == STATUS_OK) {
         ByteSlice middle = slice_from_cstr("queries/");
         ByteSlice tail = slice_from_cstr("/highlights.scm");
-        ByteSlice name = grammar_name(&ws->grammars, id);
+        ByteSlice name = grammar_lang_name(ws->grammars, id);
         st = heap_buf_append(&path, middle.ptr, middle.len);
         if (st == STATUS_OK) {
             st = heap_buf_append(&path, name.ptr, name.len);
@@ -405,10 +405,8 @@ static ExecStatus load_highlights_for(
     bool use_config_default,
     bool report_warnings
 ) {
-    const GrammarLang* lang = grammar_lang(&ws->grammars, id);
-    if (lang->highlights_path.len > 0) {
-        ByteSlice explicit_path =
-            slice_from_parts(lang->highlights_path.data, lang->highlights_path.len);
+    ByteSlice explicit_path = grammar_lang_highlights_path(ws->grammars, id);
+    if (explicit_path.len > 0) {
         return compile_file(ws, scratch, id, explicit_path, false, report_warnings);
     }
     if (use_config_default) {
@@ -457,7 +455,7 @@ static ExecStatus load_highlights_for(
     GrammarReport rep = { 0 };
     ByteSlice full = slice_from_parts(path.data, path.len);
     if (st == STATUS_OK) {
-        st = grammar_load_library(&ws->grammars, id, scratch, full, &rep);
+        st = grammar_load_library(ws->grammars, id, scratch, full, &rep);
         if (st == STATUS_ERR_INVALID) {
             report_failure(ws, "grammar", args[0], full, &rep);
         }
@@ -498,11 +496,9 @@ static ExecStatus load_highlights_for(
     heap_buf_init(&path);
     st = expand_path(ws, args[1], &path);
     if (st == STATUS_OK) {
-        GrammarLang* lang = grammar_lang_mut(&ws->grammars, id);
-        lang->highlights_path.len = 0;
-        st = heap_buf_append(&lang->highlights_path, path.data, path.len);
+        st = grammar_set_highlights_path(ws->grammars, id, slice_from_parts(path.data, path.len));
     }
-    if (st == STATUS_OK && grammar_lang(&ws->grammars, id)->loaded) {
+    if (st == STATUS_OK && grammar_lang_is_loaded(ws->grammars, id)) {
         st = compile_file(ws, scratch, id, slice_from_parts(path.data, path.len), false, true);
     }
     heap_buf_destroy(&path);
@@ -517,22 +513,22 @@ static ExecStatus load_highlights_for(
     assert(ws != nullptr);
     assert(spec != nullptr);
     ByteSlice items[LANGUAGE_ITEMS_MAX];
-    if (spec->ext_count > 0 && !grammar_has_rules(&ws->grammars, id, GRAMMAR_RULE_EXT)) {
+    if (spec->ext_count > 0 && !grammar_has_rules(ws->grammars, id, GRAMMAR_RULE_EXT)) {
         uint32_t n = min_u32(spec->ext_count, LANGUAGE_ITEMS_MAX);
         for (uint32_t i = 0; i < n; i += 1U) {
             items[i] = slice_from_cstr(spec->exts[i]);
         }
-        ExecStatus st = grammar_set_rules(&ws->grammars, id, GRAMMAR_RULE_EXT, items, n);
+        ExecStatus st = grammar_set_rules(ws->grammars, id, GRAMMAR_RULE_EXT, items, n);
         if (st != STATUS_OK) {
             return st;
         }
     }
-    if (spec->shebang_count > 0 && !grammar_has_rules(&ws->grammars, id, GRAMMAR_RULE_SHEBANG)) {
+    if (spec->shebang_count > 0 && !grammar_has_rules(ws->grammars, id, GRAMMAR_RULE_SHEBANG)) {
         uint32_t n = min_u32(spec->shebang_count, LANGUAGE_ITEMS_MAX);
         for (uint32_t i = 0; i < n; i += 1U) {
             items[i] = slice_from_cstr(spec->shebangs[i]);
         }
-        return grammar_set_rules(&ws->grammars, id, GRAMMAR_RULE_SHEBANG, items, n);
+        return grammar_set_rules(ws->grammars, id, GRAMMAR_RULE_SHEBANG, items, n);
     }
     return STATUS_OK;
 }
@@ -548,9 +544,9 @@ static ExecStatus load_highlights_for(
     assert(ws != nullptr);
     assert(scratch != nullptr);
     GrammarReport rep = { 0 };
-    ExecStatus st = grammar_load_library(&ws->grammars, id, scratch, so_path, &rep);
+    ExecStatus st = grammar_load_library(ws->grammars, id, scratch, so_path, &rep);
     if (st == STATUS_ERR_INVALID) {
-        report_failure(ws, "grammar", grammar_name(&ws->grammars, id), so_path, &rep);
+        report_failure(ws, "grammar", grammar_lang_name(ws->grammars, id), so_path, &rep);
     }
     if (st != STATUS_OK) {
         return st;

@@ -1392,7 +1392,7 @@ static void test_generic_opened_files_pick_the_generic_lexer(void) {
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(make_path), &make_id) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, py_id)->syntax) == LEXER_PYTHON);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, make_id)->syntax) == LEXER_MAKEFILE);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, py_id)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, py_id)->gparse));
     fx_destroy(&fx);
     (void)remove(py_path);
     (void)remove(make_path);

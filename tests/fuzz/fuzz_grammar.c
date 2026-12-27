@@ -274,41 +274,43 @@ static void garbage_op(Rng* rng, GFx* fx) {
     } else {
         uint64_t steps = rng_below(rng, 4U);
         for (uint64_t i = 0; i < steps; i += 1U) {
-            TEST_ASSERT(gparse_advance(&fx->parse, fx->buf, 1) == STATUS_OK);
+            TEST_ASSERT(grammar_parse_advance(fx->parse, fx->buf, 1) == STATUS_OK);
         }
     }
 }
 
 static void spans_equal(GFx* fx, GrammarParse* other, uint64_t top, uint64_t bound) {
-    const SyntaxSpan* a = nullptr;
-    const SyntaxSpan* b = nullptr;
-    uint64_t na = 0;
-    uint64_t nb = 0;
-    TEST_ASSERT(gparse_collect(&fx->parse, &fx->reg, fx->buf, top, bound, &a, &na) == STATUS_OK);
-    TEST_ASSERT(gparse_collect(other, &fx->reg, fx->buf, top, bound, &b, &nb) == STATUS_OK);
-    TEST_ASSERT(na == nb);
-    for (uint64_t i = 0; i < na; i += 1U) {
-        TEST_ASSERT(a[i].start == b[i].start && a[i].end == b[i].end && a[i].kind == b[i].kind);
+    GrammarSpanList a = { 0 };
+    GrammarSpanList b = { 0 };
+    ByteRange range = range_new(byte_offset(top), byte_offset(bound));
+    TEST_ASSERT(grammar_parse_collect(fx->parse, fx->reg, fx->buf, range, &a) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_collect(other, fx->reg, fx->buf, range, &b) == STATUS_OK);
+    TEST_ASSERT(a.count == b.count);
+    for (uint64_t i = 0; i < a.count; i += 1U) {
+        TEST_ASSERT(
+            a.spans[i].start == b.spans[i].start && a.spans[i].end == b.spans[i].end
+            && a.spans[i].kind == b.spans[i].kind
+        );
     }
 }
 
 static void check_spans(GFx* fx, Rng* rng) {
-    GrammarParse other = { 0 };
-    gparse_init(&other);
-    TEST_ASSERT(gparse_attach(&other, &fx->reg, fx->lang) == STATUS_OK);
-    while (gparse_has_work(&other)) {
-        TEST_ASSERT(gparse_advance(&other, fx->buf, 0) == STATUS_OK);
+    GrammarParse* other = nullptr;
+    TEST_ASSERT(grammar_parse_create(allocator_heap(), &other) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_attach(other, fx->reg, fx->lang) == STATUS_OK);
+    while (grammar_parse_has_work(other)) {
+        TEST_ASSERT(grammar_parse_advance(other, fx->buf, 0) == STATUS_OK);
     }
-    if (!ts_node_has_error(ts_tree_root_node(other.tree))) {
+    if (!ts_node_has_error(ts_tree_root_node(other->tree))) {
         uint64_t total = buffer_total_bytes(fx->buf);
-        spans_equal(fx, &other, 0, total);
+        spans_equal(fx, other, 0, total);
         for (uint32_t i = 0; i < 4U; i += 1U) {
             uint64_t top = rng_below(rng, total + 1U);
             uint64_t bound = top + rng_below(rng, total - top + 1U);
-            spans_equal(fx, &other, top, bound);
+            spans_equal(fx, other, top, bound);
         }
     }
-    gparse_destroy(&other);
+    grammar_parse_destroy(other);
 }
 
 static bool guarded_history(GFx* fx, UndoId base, bool redo) {
@@ -330,7 +332,7 @@ static void valid_op_or_history(Rng* rng, GFx* fx, UndoId base) {
     } else {
         uint64_t steps = rng_below(rng, 4U);
         for (uint64_t i = 0; i < steps; i += 1U) {
-            TEST_ASSERT(gparse_advance(&fx->parse, fx->buf, 1) == STATUS_OK);
+            TEST_ASSERT(grammar_parse_advance(fx->parse, fx->buf, 1) == STATUS_OK);
         }
     }
 }
@@ -347,8 +349,8 @@ static void run_seed(const GrammarArgs* args, uint64_t seed, bool valid_mode) {
         } else {
             garbage_op(&rng, &fx);
         }
-        if (fx.parse.tree != nullptr) {
-            TEST_ASSERT(fx.parse.mirror_valid);
+        if (fx.parse->tree != nullptr) {
+            TEST_ASSERT(fx.parse->mirror_valid);
             gfx_check_edited_points(&fx);
         }
         if (op % FULL_CHECK_EVERY == 0) {

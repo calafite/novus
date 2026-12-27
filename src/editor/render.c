@@ -236,19 +236,25 @@ static ExecStatus collect_grammar_spans(
     const SyntaxSpan** found,
     uint64_t* count
 ) {
-    GrammarParse* parse = &ed->slot->gparse;
+    GrammarParse* parse = ed->slot->gparse;
     uint64_t render_ns = ed->ws->syntax_render_ns;
     uint64_t deadline = render_ns == UINT64_MAX ? 0 : fs_monotonic_ns() + render_ns;
-    ExecStatus st = gparse_advance(parse, ed->buf, deadline);
+    ExecStatus st = grammar_parse_advance(parse, ed->buf, deadline);
     if (st != STATUS_OK) {
         return st;
     }
-    return gparse_collect(parse, &ed->ws->grammars, ed->buf, top, bound, found, count);
+    GrammarSpanList list = { 0 };
+    st = grammar_parse_collect(
+        parse, ed->ws->grammars, ed->buf, range_new(byte_offset(top), byte_offset(bound)), &list
+    );
+    *found = list.spans;
+    *count = list.count;
+    return st;
 }
 
 static ExecStatus build_syntax_spans(EditCtx* ed, Arena* frame, SpanList* list) {
     *list = (SpanList){ 0 };
-    bool grammar = gparse_active(&ed->slot->gparse);
+    bool grammar = grammar_parse_is_active(ed->slot->gparse);
     if (!grammar && syntax_cache_kind(ed->slot->syntax) == LEXER_PLAIN) {
         return STATUS_OK;
     }
@@ -290,7 +296,7 @@ static ExecStatus build_semantic_spans(EditCtx* ed, Arena* frame, SpanList* list
     if (!ed->ws->options.ui.semantic_tokens) {
         return STATUS_OK;
     }
-    bool grammar = gparse_active(&ed->slot->gparse);
+    bool grammar = grammar_parse_is_active(ed->slot->gparse);
     if (ed->slot->syntax_overridden && !grammar
         && syntax_cache_kind(ed->slot->syntax) == LEXER_PLAIN) {
         return STATUS_OK;

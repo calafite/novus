@@ -554,8 +554,8 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
         uint8_t msg[EX_SYNTAX_MESSAGE_CAP];
         ByteSlice label = slice_from_cstr("syntax: ");
         ByteSlice name = lexer_name(syntax_cache_kind(slot->syntax));
-        if (gparse_active(&slot->gparse)) {
-            name = grammar_name(&ws->grammars, slot->gparse.lang);
+        if (grammar_parse_is_active(slot->gparse)) {
+            name = grammar_lang_name(ws->grammars, grammar_parse_lang(slot->gparse));
         }
         name = slice_take(name, EX_SYNTAX_MESSAGE_CAP - label.len);
         core_memcpy(msg, label.ptr, label.len);
@@ -564,8 +564,8 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
         return STATUS_OK;
     }
     LexerKind kind = LEXER_PLAIN;
-    GrammarId lang = grammar_find(&ws->grammars, val);
-    if (!grammar_id_is_null(lang) && !grammar_lang(&ws->grammars, lang)->loaded) {
+    GrammarId lang = grammar_find(ws->grammars, val);
+    if (!grammar_id_is_null(lang) && !grammar_lang_is_loaded(ws->grammars, lang)) {
         lang = GRAMMAR_NULL;
     }
     if (!grammar_id_is_null(lang)) {
@@ -1983,11 +1983,11 @@ static ExecStatus complete_language_names(
     ByteSlice prefix,
     bool syntax_names
 ) {
-    for (GrammarId id = grammar_next_id(&ws->grammars, GRAMMAR_NULL); !grammar_id_is_null(id);
-         id = grammar_next_id(&ws->grammars, id)) {
-        ByteSlice name = grammar_name(&ws->grammars, id);
+    for (GrammarId id = grammar_next_id(ws->grammars, GRAMMAR_NULL); !grammar_id_is_null(id);
+         id = grammar_next_id(ws->grammars, id)) {
+        ByteSlice name = grammar_lang_name(ws->grammars, id);
         if (syntax_names
-            && (!grammar_lang(&ws->grammars, id)->loaded || is_builtin_lexer_name(name))) {
+            && (!grammar_lang_is_loaded(ws->grammars, id) || is_builtin_lexer_name(name))) {
             continue;
         }
         if (slice_starts_with(name, prefix)) {

@@ -4,6 +4,7 @@
  * modified: 2026-12-27
  */
 #include "buffer/buffer.h"
+#include "buffer/piece_tree.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -15,6 +16,8 @@
 #include "grammar/grammar.h"
 #include "grammar/highlight.h"
 #include "grammar/parse.h"
+#include "grammar_internal.h"
+#include "contract_test_util.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
 #include "editor_test_util.h"
@@ -72,7 +75,15 @@ static TokenKind kind_at(const SyntaxSpan* spans, uint64_t count, uint64_t byte,
 static void collect_all(GFx* fx, const SyntaxSpan** spans, uint64_t* count) {
     gfx_finish(fx);
     uint64_t total = buffer_total_bytes(fx->buf);
-    TEST_ASSERT(gparse_collect(&fx->parse, &fx->reg, fx->buf, 0, total, spans, count) == STATUS_OK);
+    GrammarSpanList list = { 0 };
+    TEST_ASSERT(
+        grammar_parse_collect(
+            fx->parse, fx->reg, fx->buf, range_new(byte_offset(0), byte_offset(total)), &list
+        )
+        == STATUS_OK
+    );
+    *spans = list.spans;
+    *count = list.count;
 }
 
 static void expect_kind_at(uint32_t line, GFx* fx, uint64_t byte, TokenKind kind) {
@@ -190,9 +201,15 @@ static void test_highlight_viewport_range(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[1,\n2,\n3,\n4]");
     gfx_finish(&fx);
-    const SyntaxSpan* spans = nullptr;
-    uint64_t count = 0;
-    TEST_ASSERT(gparse_collect(&fx.parse, &fx.reg, fx.buf, 4, 6, &spans, &count) == STATUS_OK);
+    GrammarSpanList list = { 0 };
+    TEST_ASSERT(
+        grammar_parse_collect(
+            fx.parse, fx.reg, fx.buf, range_new(byte_offset(4), byte_offset(6)), &list
+        )
+        == STATUS_OK
+    );
+    const SyntaxSpan* spans = list.spans;
+    uint64_t count = list.count;
     TEST_ASSERT(count == 1);
     TEST_ASSERT(spans[0].start == 4 && spans[0].end == 5 && spans[0].kind == TOKEN_NUMBER);
     gfx_destroy(&fx);
@@ -216,15 +233,15 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
         );
     }
     TEST_ASSERT(slab_live_count(buffer_pieces(fx.buf)->nodes) > 100);
-    gparse_reset(&fx.parse);
+    grammar_parse_reset(fx.parse);
     gfx_finish(&fx);
     HeapBuf text = { 0 };
     gfx_flat(&fx, &text);
     TSTree* flat = gfx_parse_flat(&fx, &text);
-    char* a = ts_node_string(ts_tree_root_node(fx.parse.tree));
+    char* a = ts_node_string(ts_tree_root_node(fx.parse->tree));
     char* b = ts_node_string(ts_tree_root_node(flat));
     TEST_ASSERT(strcmp(a, b) == 0);
-    TEST_ASSERT(gfx_same_nodes(fx.parse.tree, flat));
+    TEST_ASSERT(gfx_same_nodes(fx.parse->tree, flat));
     core_free(a);
     core_free(b);
     ts_tree_delete(flat);
@@ -244,9 +261,9 @@ static void test_budgeted_parse_resumes(const GrammarArgs* args) {
     gfx_init(&fx, args, (const char*)doc.data);
     uint32_t steps = 0;
     bool saw_halt = false;
-    while (gparse_has_work(&fx.parse)) {
-        TEST_ASSERT(gparse_advance(&fx.parse, fx.buf, 1) == STATUS_OK);
-        saw_halt = saw_halt || fx.parse.in_progress;
+    while (grammar_parse_has_work(fx.parse)) {
+        TEST_ASSERT(grammar_parse_advance(fx.parse, fx.buf, 1) == STATUS_OK);
+        saw_halt = saw_halt || grammar_parse_in_progress(fx.parse);
         steps += 1U;
         TEST_ASSERT(steps < 1000000U);
     }
@@ -254,10 +271,10 @@ static void test_budgeted_parse_resumes(const GrammarArgs* args) {
     gfx_check_equals_fresh(&fx);
 
     gfx_edit_one(&fx, 5, 0, "[\n");
-    TEST_ASSERT(gparse_advance(&fx.parse, fx.buf, 1) == STATUS_OK);
-    TEST_ASSERT(fx.parse.tree != nullptr);
+    TEST_ASSERT(grammar_parse_advance(fx.parse, fx.buf, 1) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_has_tree(fx.parse));
     gfx_edit_one(&fx, 3, 2, "");
-    TEST_ASSERT(!fx.parse.in_progress);
+    TEST_ASSERT(!grammar_parse_in_progress(fx.parse));
     gfx_check_equals_fresh(&fx);
     gfx_destroy(&fx);
     heap_buf_destroy(&doc);
@@ -311,8 +328,8 @@ static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
     );
     TEST_ASSERT(fx.steps.len / sizeof(UndoStep) >= 1U);
     TEST_ASSERT(
-        gparse_on_undo_steps(
-            &fx.parse, fx.buf, (const UndoStep*)fx.steps.data,
+        grammar_parse_on_undo_steps(
+            fx.parse, fx.buf, (const UndoStep*)fx.steps.data,
             fx.steps.len / (uint64_t)sizeof(UndoStep)
         )
         == STATUS_OK
@@ -330,7 +347,7 @@ static void test_desync_drops_tree_and_recovers(const GrammarArgs* args) {
         == STATUS_OK
     );
     gfx_edit_one(&fx, 0, 0, " ");
-    TEST_ASSERT(fx.parse.tree == nullptr);
+    TEST_ASSERT(!grammar_parse_has_tree(fx.parse));
     gfx_check_equals_fresh(&fx);
     gfx_destroy(&fx);
 }
@@ -362,47 +379,47 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
         run_line(&fx, "language json ext c json name Jsonfile shebang jsonint") == STATUS_OK
     );
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
     TEST_ASSERT(
-        grammar_id_is_null(grammar_detect(&fx.ws.grammars, slice_from_cstr(path_c), slice_empty()))
+        grammar_id_is_null(grammar_detect(fx.ws.grammars, slice_from_cstr(path_c), slice_empty()))
     );
 
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
     BufferSlot* slot = ws_buffer(&fx.ws, before);
-    TEST_ASSERT(gparse_active(&slot->gparse));
+    TEST_ASSERT(grammar_parse_is_active(slot->gparse));
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
 
     BufferId sh = BUFFER_NULL;
     BufferId named = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_sh), &sh) == STATUS_OK);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, sh)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, sh)->gparse));
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_named), &named) == STATUS_OK);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, named)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, named)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, sh)->gparse));
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, named)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, sh)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, named)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext c") == STATUS_OK);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, before)->gparse));
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, sh)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, sh)->gparse));
 
     TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, before) == STATUS_OK);
     TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
     TEST_ASSERT(run_line(&fx, "set syntax") == STATUS_OK);
     TEST_ASSERT(fx_message_is(&fx, "syntax: json"));
     TEST_ASSERT(run_line(&fx, "set syntax off") == STATUS_OK);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(run_line(&fx, "set syntax auto") == STATUS_OK);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
 
     fx_destroy(&fx);
     (void)remove(path_c);
@@ -427,24 +444,24 @@ static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
     BufferId id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext py") == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
 
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
 
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(run_line(&fx, "set syntax python") == STATUS_OK);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
 
     fx_destroy(&fx);
@@ -468,8 +485,8 @@ static void test_directive_errors(const GrammarArgs* args) {
     TEST_ASSERT(message_has(&fx, "no such file /nonexistent/dir/x.so"));
     TEST_ASSERT(run_line(&fx, "grammar json /etc/hostname") == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "grammar json: "));
-    GrammarId json = grammar_find(&fx.ws.grammars, slice_from_cstr("json"));
-    TEST_ASSERT(!grammar_lang(&fx.ws.grammars, json)->loaded);
+    GrammarId json = grammar_find(fx.ws.grammars, slice_from_cstr("json"));
+    TEST_ASSERT(!grammar_lang_is_loaded(fx.ws.grammars, json));
 
     TEST_ASSERT(run_line(&fx, "language other ext o") == STATUS_OK);
     TEST_ASSERT(run_linef(&fx, "grammar other %s%s", args->module_path, "") == STATUS_ERR_INVALID);
@@ -562,7 +579,7 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     fx.ws.syntax_render_ns = 0;
     fx_render(&fx);
     BufferSlot* slot = fx_slot(&fx);
-    TEST_ASSERT(slot->gparse.needs_parse || slot->gparse.tree != nullptr);
+    TEST_ASSERT(grammar_parse_has_work(slot->gparse) || grammar_parse_has_tree(slot->gparse));
     while (editor_has_syntax_work(&fx.ws)) {
         TEST_ASSERT(editor_run_syntax(&fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
     }
@@ -608,9 +625,11 @@ static void test_home_expansion_and_default_highlights(const GrammarArgs* args) 
     char line[400];
     (void)snprintf(line, sizeof(line), "grammar json ~/%s", module_name);
     TEST_ASSERT(run_line(&fx, line) == STATUS_OK);
-    const GrammarLang* lang =
-        grammar_lang(&fx.ws.grammars, grammar_find(&fx.ws.grammars, slice_from_cstr("json")));
-    TEST_ASSERT(lang->loaded && lang->hl.query != nullptr);
+    GrammarId json = grammar_find(fx.ws.grammars, slice_from_cstr("json"));
+    TEST_ASSERT(
+        grammar_lang_is_loaded(fx.ws.grammars, json)
+        && grammar_lang_has_highlights(fx.ws.grammars, json)
+    );
     fx_destroy(&fx);
     TEST_ASSERT(unsetenv("XDG_CONFIG_HOME") == 0);
     (void)remove(scm);
@@ -678,23 +697,42 @@ static void test_reload_resets_tree(const GrammarArgs* args) {
     BufferId id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
     BufferSlot* slot = ws_buffer(&fx.ws, id);
-    TEST_ASSERT(gparse_active(&slot->gparse));
+    TEST_ASSERT(grammar_parse_is_active(slot->gparse));
     while (editor_has_syntax_work(&fx.ws)) {
         TEST_ASSERT(editor_run_syntax(&fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
     }
-    TEST_ASSERT(slot->gparse.tree != nullptr);
+    TEST_ASSERT(grammar_parse_has_tree(slot->gparse));
     write_text(path, "[1, 2, 3, 4]\n");
     TEST_ASSERT(ws_reload_buffer(&fx.ws, id, fx.frame, true) == STATUS_OK);
     slot = ws_buffer(&fx.ws, id);
-    TEST_ASSERT(slot->gparse.tree == nullptr && gparse_has_work(&slot->gparse));
+    TEST_ASSERT(!grammar_parse_has_tree(slot->gparse) && grammar_parse_has_work(slot->gparse));
     while (editor_has_syntax_work(&fx.ws)) {
         TEST_ASSERT(editor_run_syntax(&fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
     }
-    char* shape = ts_node_string(ts_tree_root_node(slot->gparse.tree));
+    char* shape = ts_node_string(ts_tree_root_node(slot->gparse->tree));
     TEST_ASSERT(strstr(shape, "(number) (number) (number) (number)") != nullptr);
     core_free(shape);
     fx_destroy(&fx);
     (void)remove(path);
+}
+
+static void test_highlight_provider_contract(const GrammarArgs* args) {
+    GFx fx = { 0 };
+    gfx_init(&fx, args, "{\"a\": 1, \"b\": [true, null, \"hi\"]}\n");
+    grammar_parse_bind(fx.parse, fx.reg, fx.buf);
+    verify_highlight_provider_contract(grammar_parse_as_provider(fx.parse), fx.buf);
+    BufferObserver observer = grammar_parse_as_observer(fx.parse);
+    TEST_ASSERT(buffer_attach_observer(fx.buf, observer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(
+            fx.buf, 1, 0, SLICE_LIT("\"z\": 2, "), slice_empty(), slice_empty(), nullptr
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(grammar_parse_has_work(fx.parse));
+    gfx_check_equals_fresh(&fx);
+    buffer_detach_observer(fx.buf, observer);
+    gfx_destroy(&fx);
 }
 
 static const GrammarCase CASES[] = {
@@ -716,6 +754,7 @@ static const GrammarCase CASES[] = {
     { "home_expansion_and_default_highlights", test_home_expansion_and_default_highlights },
     { "completion_lists_user_languages", test_completion_lists_user_languages },
     { "reload_resets_tree", test_reload_resets_tree },
+    { "highlight_provider_contract", test_highlight_provider_contract },
 };
 
 int main(int argc, char** argv) {

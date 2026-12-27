@@ -15,6 +15,7 @@
 #include "core/types.h"
 #include "grammar/grammar.h"
 #include "grammar/parse.h"
+#include "grammar_internal.h"
 #include "test_harness.h"
 
 #include <stdint.h>
@@ -31,9 +32,9 @@ typedef struct {
 
 typedef struct {
     Buffer* buf;
-    GrammarRegistry reg;
+    GrammarRegistry* reg;
     GrammarId lang;
-    GrammarParse parse;
+    GrammarParse* parse;
     HeapBuf steps;
     Arena* scratch;
 } GFx;
@@ -86,25 +87,27 @@ static inline void gfx_init(GFx* fx, const GrammarArgs* args, const char* text) 
             == STATUS_OK
         );
     }
-    grammar_registry_init(&fx->reg);
-    gfx_load_language(&fx->reg, fx->scratch, args, &fx->lang);
-    gparse_init(&fx->parse);
-    TEST_ASSERT(gparse_attach(&fx->parse, &fx->reg, fx->lang) == STATUS_OK);
+    TEST_ASSERT(grammar_registry_create(allocator_heap(), &fx->reg) == STATUS_OK);
+    gfx_load_language(fx->reg, fx->scratch, args, &fx->lang);
+    TEST_ASSERT(grammar_parse_create(allocator_heap(), &fx->parse) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_attach(fx->parse, fx->reg, fx->lang) == STATUS_OK);
     heap_buf_init(&fx->steps);
 }
 
 static inline void gfx_destroy(GFx* fx) {
     heap_buf_destroy(&fx->steps);
-    gparse_destroy(&fx->parse);
+    grammar_parse_destroy(fx->parse);
+    fx->parse = nullptr;
     buffer_destroy(fx->buf);
-    grammar_registry_destroy(&fx->reg);
+    grammar_registry_destroy(fx->reg);
+    fx->reg = nullptr;
     arena_destroy(fx->scratch);
     fx->scratch = nullptr;
 }
 
 static inline void gfx_finish(GFx* fx) {
-    while (gparse_has_work(&fx->parse)) {
-        TEST_ASSERT(gparse_advance(&fx->parse, fx->buf, 0) == STATUS_OK);
+    while (grammar_parse_has_work(fx->parse)) {
+        TEST_ASSERT(grammar_parse_advance(fx->parse, fx->buf, 0) == STATUS_OK);
     }
 }
 
@@ -126,7 +129,7 @@ static inline void gfx_edit(GFx* fx, const GEdit* edits, uint64_t count) {
     TEST_ASSERT(buffer_commit_edit(fx->buf, slice_empty(), &id) == STATUS_OK);
     const ChangeSet* changes =
         undo_node_changes(undo_tree_get_const(buffer_undo_tree(fx->buf), id));
-    TEST_ASSERT(gparse_on_changes(&fx->parse, fx->buf, changes) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_on_changes(fx->parse, fx->buf, changes) == STATUS_OK);
 }
 
 static inline void gfx_edit_one(GFx* fx, uint64_t pos, uint64_t del, const char* ins) {
@@ -141,8 +144,8 @@ static inline bool gfx_history(GFx* fx, bool redo) {
     }
     TEST_ASSERT(st == STATUS_OK);
     TEST_ASSERT(
-        gparse_on_undo_steps(
-            &fx->parse, fx->buf, (const UndoStep*)fx->steps.data,
+        grammar_parse_on_undo_steps(
+            fx->parse, fx->buf, (const UndoStep*)fx->steps.data,
             fx->steps.len / (uint64_t)sizeof(UndoStep)
         )
         == STATUS_OK
@@ -160,7 +163,7 @@ static inline void gfx_flat(const GFx* fx, HeapBuf* out) {
 static inline TSTree* gfx_parse_flat(const GFx* fx, const HeapBuf* text) {
     TSParser* parser = ts_parser_new();
     TEST_ASSERT(parser != nullptr);
-    TEST_ASSERT(ts_parser_set_language(parser, grammar_lang(&fx->reg, fx->lang)->language));
+    TEST_ASSERT(ts_parser_set_language(parser, grammar_lang(fx->reg, fx->lang)->language));
     TSTree* tree =
         ts_parser_parse_string(parser, nullptr, (const char*)text->data, (uint32_t)text->len);
     TEST_ASSERT(tree != nullptr);
@@ -210,16 +213,16 @@ static inline bool gfx_same_nodes(const TSTree* a, const TSTree* b) {
 }
 
 static inline void gfx_check_mirror(const GFx* fx) {
-    if (fx->parse.tree == nullptr) {
+    if (fx->parse->tree == nullptr) {
         return;
     }
-    TEST_ASSERT(fx->parse.mirror_valid);
-    TEST_ASSERT(fx->parse.text_len == buffer_total_bytes(fx->buf));
-    const uint64_t* starts = (const uint64_t*)fx->parse.lines.data;
-    uint64_t count = fx->parse.lines.len / (uint64_t)sizeof(uint64_t);
+    TEST_ASSERT(fx->parse->mirror_valid);
+    TEST_ASSERT(fx->parse->text_len == buffer_total_bytes(fx->buf));
+    const u64* starts = reinterpret_cast(const u64*, byte_buffer_data(fx->parse->lines));
+    u64 count = byte_buffer_length(fx->parse->lines) / static_cast(u64, sizeof(u64));
     TEST_ASSERT(count + 1U == buffer_line_count(fx->buf));
-    for (uint64_t i = 0; i < count; i += 1U) {
-        uint64_t expect = 0;
+    for (u64 i = 0; i < count; i += 1U) {
+        u64 expect = 0;
         TEST_ASSERT(buffer_line_start(fx->buf, i + 1U, &expect) == STATUS_OK);
         TEST_ASSERT(starts[i] == expect);
     }
@@ -242,9 +245,9 @@ static inline bool gfx_check_tree(GFx* fx, TreeCheck mode) {
     HeapBuf text = { 0 };
     gfx_flat(fx, &text);
     TSTree* fresh = gfx_parse_flat(fx, &text);
-    TEST_ASSERT(fx->parse.tree != nullptr);
+    TEST_ASSERT(fx->parse->tree != nullptr);
     TSNode fresh_root = ts_tree_root_node(fresh);
-    TSNode inc_root = ts_tree_root_node(fx->parse.tree);
+    TSNode inc_root = ts_tree_root_node(fx->parse->tree);
     bool clean = !ts_node_has_error(fresh_root);
     if (mode == TREE_CHECK_VALID) {
         if (!clean) {
@@ -259,7 +262,7 @@ static inline bool gfx_check_tree(GFx* fx, TreeCheck mode) {
         TEST_ASSERT(strcmp(inc_str, fresh_str) == 0);
         core_free(inc_str);
         core_free(fresh_str);
-        TEST_ASSERT(gfx_same_nodes(fx->parse.tree, fresh));
+        TEST_ASSERT(gfx_same_nodes(fx->parse->tree, fresh));
     }
     gfx_check_mirror(fx);
     ts_tree_delete(fresh);
@@ -292,12 +295,12 @@ static inline bool gfx_point_is(TSPoint a, TSPoint b) {
  * not touch must already sit at its true byte range and row/column in the edited text.
  */
 static inline void gfx_check_edited_points(GFx* fx) {
-    if (fx->parse.tree == nullptr) {
+    if (fx->parse->tree == nullptr) {
         return;
     }
     HeapBuf text = { 0 };
     gfx_flat(fx, &text);
-    TSTreeCursor cur = ts_tree_cursor_new(ts_tree_root_node(fx->parse.tree));
+    TSTreeCursor cur = ts_tree_cursor_new(ts_tree_root_node(fx->parse->tree));
     bool walking = true;
     while (walking) {
         TSNode node = ts_tree_cursor_current_node(&cur);

@@ -513,8 +513,8 @@ uint32_t ws_buffer_indent_width(const Workspace* ws, const BufferSlot* slot, uin
     assert(ws != nullptr);
     assert(slot != nullptr);
     if (grammar_id_is_null(lang)) {
-        if (gparse_active(&slot->gparse)) {
-            ExecStatus st = gparse_attach(&slot->gparse, &ws->grammars, GRAMMAR_NULL);
+        if (grammar_parse_is_active(slot->gparse)) {
+            ExecStatus st = grammar_parse_attach(slot->gparse, ws->grammars, GRAMMAR_NULL);
             if (st != STATUS_OK) {
                 return st;
             }
@@ -526,8 +526,8 @@ uint32_t ws_buffer_indent_width(const Workspace* ws, const BufferSlot* slot, uin
         apply_language_options(ws, slot);
         return STATUS_OK;
     }
-    if (slot->gparse.lang.raw != lang.raw) {
-        ExecStatus st = gparse_attach(&slot->gparse, &ws->grammars, lang);
+    if (!grammar_id_eq(grammar_parse_lang(slot->gparse), lang)) {
+        ExecStatus st = grammar_parse_attach(slot->gparse, ws->grammars, lang);
         if (st != STATUS_OK) {
             return st;
         }
@@ -550,16 +550,16 @@ static ByteSlice first_line_of(const Buffer* buf, uint8_t* head) {
 
 bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_name) {
     assert(ws != nullptr);
-    if (gparse_active(&slot->gparse)) {
-        *out_name = grammar_name(&ws->grammars, slot->gparse.lang);
+    if (grammar_parse_is_active(slot->gparse)) {
+        *out_name = grammar_lang_name(ws->grammars, grammar_parse_lang(slot->gparse));
         return true;
     }
     if (!slot->syntax_overridden && buffer_file_path(slot->buf).len > 0) {
         uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
         ByteSlice line = first_line_of(slot->buf, head);
-        GrammarId id = grammar_detect_declared(&ws->grammars, buffer_file_path(slot->buf), line);
+        GrammarId id = grammar_detect_declared(ws->grammars, buffer_file_path(slot->buf), line);
         if (!grammar_id_is_null(id)) {
-            *out_name = grammar_name(&ws->grammars, id);
+            *out_name = grammar_lang_name(ws->grammars, id);
             return true;
         }
     }
@@ -573,7 +573,7 @@ bool ws_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* 
 static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path) {
     uint8_t head[GRAMMAR_SHEBANG_LINE_MAX];
     ByteSlice line = first_line_of(slot->buf, head);
-    GrammarId lang = grammar_detect(&ws->grammars, path, line);
+    GrammarId lang = grammar_detect(ws->grammars, path, line);
     LexerKind kind = grammar_id_is_null(lang) ? syntax_detect(slot->buf, path) : LEXER_PLAIN;
     return ws_set_buffer_language(ws, slot, lang, kind);
 }
@@ -598,7 +598,7 @@ static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path)
         && slice_starts_with(
             slice_from_parts(ws->message, ws->message_len), slice_from_cstr("no grammar for ")
         )
-        && gparse_active(&ws_focused_buffer_const(ws)->gparse)) {
+        && grammar_parse_is_active(ws_focused_buffer_const(ws)->gparse)) {
         ws->message_len = 0;
         ws->message_is_error = false;
     }
@@ -617,8 +617,14 @@ static ExecStatus slot_alloc(Workspace* ws, BufferId* out) {
         slab_free(ws->buffers, idx);
         return st;
     }
+    st = grammar_parse_create(allocator_heap(), &slot->gparse);
+    if (st != STATUS_OK) {
+        syntax_cache_destroy(slot->syntax);
+        slot->syntax = nullptr;
+        slab_free(ws->buffers, idx);
+        return st;
+    }
     heap_buf_init(&slot->real_path);
-    gparse_init(&slot->gparse);
     lsp_doc_init(&slot->lsp);
     words_init(&slot->words);
     gsign_slot_init(&slot->signs);
@@ -631,7 +637,8 @@ static void slot_release_uninit(Workspace* ws, BufferId id) {
     heap_buf_destroy(&slot->real_path);
     syntax_cache_destroy(slot->syntax);
     slot->syntax = nullptr;
-    gparse_destroy(&slot->gparse);
+    grammar_parse_destroy(slot->gparse);
+    slot->gparse = nullptr;
     lsp_doc_destroy(&slot->lsp);
     words_destroy(&slot->words);
     gsign_slot_destroy(&slot->signs);
@@ -654,7 +661,8 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     heap_buf_destroy(&slot->real_path);
     syntax_cache_destroy(slot->syntax);
     slot->syntax = nullptr;
-    gparse_destroy(&slot->gparse);
+    grammar_parse_destroy(slot->gparse);
+    slot->gparse = nullptr;
     lsp_doc_destroy(&slot->lsp);
     words_destroy(&slot->words);
     gsign_slot_destroy(&slot->signs);
@@ -754,7 +762,7 @@ uint32_t ws_dirty_count(const Workspace* ws) {
 }
 
 static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlice path) {
-    if (!grammar_supported() || gparse_active(&slot->gparse)
+    if (!grammar_supported() || grammar_parse_is_active(slot->gparse)
         || syntax_cache_kind(slot->syntax) != LEXER_PLAIN) {
         return;
     }
@@ -765,12 +773,12 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
         return;
     }
     ByteSlice name = slice_from_cstr(spec->name);
-    GrammarId gid = grammar_find(&ws->grammars, name);
-    if (!grammar_id_is_null(gid) && grammar_lang(&ws->grammars, gid)->loaded) {
+    GrammarId gid = grammar_find(ws->grammars, name);
+    if (!grammar_id_is_null(gid) && grammar_lang_is_loaded(ws->grammars, gid)) {
         return;
     }
-    GrammarId declared = grammar_detect_declared(&ws->grammars, path, line);
-    if (!grammar_id_is_null(declared) && grammar_lang(&ws->grammars, declared)->loaded) {
+    GrammarId declared = grammar_detect_declared(ws->grammars, path, line);
+    if (!grammar_id_is_null(declared) && grammar_lang_is_loaded(ws->grammars, declared)) {
         return;
     }
     MsgBuf msg = { 0 };
@@ -921,7 +929,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     slot->real_path = real;
     syntax_cache_reset(slot->syntax);
     gsign_slot_mark_stale(&slot->signs);
-    gparse_reset(&slot->gparse);
+    grammar_parse_reset(slot->gparse);
     for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
          v = ws_view_next_id(ws, v)) {
         if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
@@ -1405,7 +1413,7 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    syntax_st = gparse_on_changes(&slot->gparse, slot->buf, changes);
+    syntax_st = grammar_parse_on_changes(slot->gparse, slot->buf, changes);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1478,7 +1486,7 @@ static ExecStatus remap_one_steps(
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    syntax_st = gparse_on_undo_steps(&slot->gparse, slot->buf, steps, count);
+    syntax_st = grammar_parse_on_undo_steps(slot->gparse, slot->buf, steps, count);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1526,7 +1534,8 @@ void ws_destroy(Workspace* ws) {
         heap_buf_destroy(&slot->real_path);
         syntax_cache_destroy(slot->syntax);
         slot->syntax = nullptr;
-        gparse_destroy(&slot->gparse);
+        grammar_parse_destroy(slot->gparse);
+        slot->gparse = nullptr;
         lsp_doc_destroy(&slot->lsp);
         words_destroy(&slot->words);
         gsign_slot_destroy(&slot->signs);
@@ -1536,7 +1545,8 @@ void ws_destroy(Workspace* ws) {
     comp_state_destroy(&ws->comp);
     langconf_destroy(&ws->langconf);
     jumps_destroy(&ws->jumps);
-    grammar_registry_destroy(&ws->grammars);
+    grammar_registry_destroy(ws->grammars);
+    ws->grammars = nullptr;
     job_cancel(ws);
     filter_destroy(ws);
     ginst_destroy(&ws->ginst);
@@ -1660,7 +1670,7 @@ WsOptions ws_options_default(void) {
     assert(ws != nullptr);
     *ws = (Workspace){ .rows = rows, .cols = cols };
     reg_init(&ws->regs);
-    grammar_registry_init(&ws->grammars);
+    ws->grammars = nullptr;
     ginst_init(&ws->ginst);
     gsigns_init(&ws->gsigns);
     lsp_init(&ws->lsp);
@@ -1701,6 +1711,9 @@ WsOptions ws_options_default(void) {
     ws->theme = theme_default();
     ws->reg = REG_DEFAULT;
     ExecStatus st = change_set_create(allocator_heap(), &ws->changes);
+    if (st == STATUS_OK) {
+        st = grammar_registry_create(allocator_heap(), &ws->grammars);
+    }
     if (st == STATUS_OK) {
         st = byte_buffer_create(allocator_heap(), 0, &ws->job.structural.text);
     }

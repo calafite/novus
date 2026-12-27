@@ -1,14 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-07
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 #include "grammar/catalog.h"
 
 #include "core/slice.h"
+#include "core/types.h"
 
 #include <assert.h>
-#include <stdint.h>
 
 static const char* const CSS_EXTS[] = { "css" };
 static const char* const GO_EXTS[] = { "go" };
@@ -38,7 +38,7 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = CSS_EXTS,
-        .ext_count = (uint32_t)(sizeof(CSS_EXTS) / sizeof(CSS_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(CSS_EXTS) / sizeof(CSS_EXTS[0])),
     },
     {
         .name = "go",
@@ -50,7 +50,7 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = false,
         .highlights_rel = "queries/highlights.scm",
         .exts = GO_EXTS,
-        .ext_count = (uint32_t)(sizeof(GO_EXTS) / sizeof(GO_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(GO_EXTS) / sizeof(GO_EXTS[0])),
     },
     {
         .name = "html",
@@ -62,7 +62,7 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = HTML_EXTS,
-        .ext_count = (uint32_t)(sizeof(HTML_EXTS) / sizeof(HTML_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(HTML_EXTS) / sizeof(HTML_EXTS[0])),
     },
     {
         .name = "java",
@@ -74,7 +74,7 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = false,
         .highlights_rel = "queries/highlights.scm",
         .exts = JAVA_EXTS,
-        .ext_count = (uint32_t)(sizeof(JAVA_EXTS) / sizeof(JAVA_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(JAVA_EXTS) / sizeof(JAVA_EXTS[0])),
     },
     {
         .name = "javascript",
@@ -86,9 +86,9 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = JS_EXTS,
-        .ext_count = (uint32_t)(sizeof(JS_EXTS) / sizeof(JS_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(JS_EXTS) / sizeof(JS_EXTS[0])),
         .shebangs = JS_SHEBANGS,
-        .shebang_count = (uint32_t)(sizeof(JS_SHEBANGS) / sizeof(JS_SHEBANGS[0])),
+        .shebang_count = static_cast(u32, sizeof(JS_SHEBANGS) / sizeof(JS_SHEBANGS[0])),
     },
     {
         .name = "lua",
@@ -100,9 +100,9 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = LUA_EXTS,
-        .ext_count = (uint32_t)(sizeof(LUA_EXTS) / sizeof(LUA_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(LUA_EXTS) / sizeof(LUA_EXTS[0])),
         .shebangs = LUA_SHEBANGS,
-        .shebang_count = (uint32_t)(sizeof(LUA_SHEBANGS) / sizeof(LUA_SHEBANGS[0])),
+        .shebang_count = static_cast(u32, sizeof(LUA_SHEBANGS) / sizeof(LUA_SHEBANGS[0])),
     },
     {
         .name = "python",
@@ -114,9 +114,9 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = PYTHON_EXTS,
-        .ext_count = (uint32_t)(sizeof(PYTHON_EXTS) / sizeof(PYTHON_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(PYTHON_EXTS) / sizeof(PYTHON_EXTS[0])),
         .shebangs = PYTHON_SHEBANGS,
-        .shebang_count = (uint32_t)(sizeof(PYTHON_SHEBANGS) / sizeof(PYTHON_SHEBANGS[0])),
+        .shebang_count = static_cast(u32, sizeof(PYTHON_SHEBANGS) / sizeof(PYTHON_SHEBANGS[0])),
     },
     {
         .name = "ruby",
@@ -128,9 +128,9 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = RUBY_EXTS,
-        .ext_count = (uint32_t)(sizeof(RUBY_EXTS) / sizeof(RUBY_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(RUBY_EXTS) / sizeof(RUBY_EXTS[0])),
         .shebangs = RUBY_SHEBANGS,
-        .shebang_count = (uint32_t)(sizeof(RUBY_SHEBANGS) / sizeof(RUBY_SHEBANGS[0])),
+        .shebang_count = static_cast(u32, sizeof(RUBY_SHEBANGS) / sizeof(RUBY_SHEBANGS[0])),
     },
     {
         .name = "rust",
@@ -142,7 +142,7 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = RUST_EXTS,
-        .ext_count = (uint32_t)(sizeof(RUST_EXTS) / sizeof(RUST_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(RUST_EXTS) / sizeof(RUST_EXTS[0])),
     },
     {
         .name = "tsx",
@@ -154,7 +154,7 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = TSX_EXTS,
-        .ext_count = (uint32_t)(sizeof(TSX_EXTS) / sizeof(TSX_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(TSX_EXTS) / sizeof(TSX_EXTS[0])),
     },
     {
         .name = "typescript",
@@ -166,7 +166,7 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = TS_EXTS,
-        .ext_count = (uint32_t)(sizeof(TS_EXTS) / sizeof(TS_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(TS_EXTS) / sizeof(TS_EXTS[0])),
     },
     {
         .name = "yaml",
@@ -178,106 +178,95 @@ static const GrammarSpec CATALOG[] = {
         .has_scanner = true,
         .highlights_rel = "queries/highlights.scm",
         .exts = YAML_EXTS,
-        .ext_count = (uint32_t)(sizeof(YAML_EXTS) / sizeof(YAML_EXTS[0])),
+        .ext_count = static_cast(u32, sizeof(YAML_EXTS) / sizeof(YAML_EXTS[0])),
     },
 };
 
-constexpr uint32_t CATALOG_COUNT = (uint32_t)(sizeof(CATALOG) / sizeof(CATALOG[0]));
+constexpr u32 CATALOG_COUNT = static_cast(u32, sizeof(CATALOG) / sizeof(CATALOG[0]));
 
 /**
- * returns the number of pinned grammar specifications.
+ * return the number of pinned grammar specifications in the built-in catalog.
  *
- * the catalog is immutable and sorted by name.
- *
- * returns the catalog entry count.
+ * @return total catalog entry count
  */
-uint32_t grammar_catalog_count(void) {
+[[nodiscard]] u32 grammar_catalog_count(void) {
     return CATALOG_COUNT;
 }
 
 /**
- * returns a catalog entry by its sorted index.
+ * return the immutable catalog entry at the given zero-based index.
  *
- * requires an index smaller than the catalog count.
- *
- * params: index is the zero-based catalog position.
- * returns a pointer to the immutable specification.
+ * @param index zero-based index strictly less than grammar_catalog_count()
+ * @return pointer to the catalog entry specification
  */
-const GrammarSpec* grammar_catalog_at(uint32_t index) {
+[[nodiscard]] const GrammarSpec* grammar_catalog_at(u32 index) {
     assert(index < CATALOG_COUNT);
     return &CATALOG[index];
 }
 
 /**
- * finds a catalog entry by its exact language name.
+ * look up a catalog entry by exact language name.
  *
- * scans the small immutable catalog in name order.
- *
- * params: name is the requested language name.
- * returns the matching specification, or null when absent.
+ * @param name byte slice holding the language name
+ * @return matching specification pointer, or null when absent
  */
-const GrammarSpec* grammar_catalog_find(ByteSlice name) {
-    for (uint32_t i = 0; i < CATALOG_COUNT; i += 1U) {
-        if (slice_eq(slice_from_cstr(CATALOG[i].name), name)) {
-            return &CATALOG[i];
+[[nodiscard]] const GrammarSpec* grammar_catalog_find(ByteSlice name) {
+    for (u32 index = 0; index < CATALOG_COUNT; index += 1U) {
+        if (slice_eq(slice_from_cstr(CATALOG[index].name), name)) {
+            return &CATALOG[index];
         }
     }
     return nullptr;
 }
 
 /**
- * returns the portion of a path after its final separator.
+ * return the slice following the final slash separator in path.
  *
- * scans once and preserves the original slice storage.
- *
- * params: path is a possibly empty path slice.
- * returns the basename slice.
+ * @param path path slice to inspect
+ * @return basename slice
  */
-static ByteSlice base_name(ByteSlice path) {
-    uint64_t base = 0;
-    for (uint64_t i = 0; i < path.len; i += 1U) {
-        if (path.ptr[i] == '/') {
-            base = i + 1U;
+[[nodiscard]] static ByteSlice base_name(ByteSlice path) {
+    u64 base = 0;
+    for (u64 index = 0; index < path.len; index += 1U) {
+        if (path.ptr[index] == '/') {
+            base = index + 1U;
         }
     }
     return slice_drop(path, base);
 }
 
 /**
- * reads the next shebang word and advances the cursor.
+ * read the next whitespace-delimited word from text and advance cursor.
  *
- * skips spaces and tabs, then stops at whitespace or line ending.
- *
- * params: text is the source line and pos is the mutable cursor.
- * returns the next word, or an empty slice at end of input.
+ * @param text source line slice
+ * @param cursor mutable byte offset cursor
+ * @return next word slice, or empty at end of text
  */
-static ByteSlice next_word(ByteSlice text, uint64_t* pos) {
-    while (*pos < text.len && (text.ptr[*pos] == ' ' || text.ptr[*pos] == '\t')) {
-        *pos += 1U;
+[[nodiscard]] static ByteSlice next_word(ByteSlice text, u64* cursor) {
+    while (*cursor < text.len && (text.ptr[*cursor] == ' ' || text.ptr[*cursor] == '\t')) {
+        *cursor += 1U;
     }
-    uint64_t start = *pos;
-    while (*pos < text.len && text.ptr[*pos] != ' ' && text.ptr[*pos] != '\t'
-           && text.ptr[*pos] != '\r') {
-        *pos += 1U;
+    u64 start = *cursor;
+    while (*cursor < text.len && text.ptr[*cursor] != ' ' && text.ptr[*cursor] != '\t'
+           && text.ptr[*cursor] != '\r') {
+        *cursor += 1U;
     }
-    return slice_sub(text, start, *pos);
+    return slice_sub(text, start, *cursor);
 }
 
 /**
- * extracts a direct or env-based interpreter from a shebang line.
+ * extract the direct or env-dispatched interpreter basename from a shebang line.
  *
- * removes path prefixes and skips env options before selecting its command.
- *
- * params: line is the first line of a file.
- * returns the interpreter basename, or an empty slice when unavailable.
+ * @param line first line slice of a file
+ * @return interpreter basename slice, or empty when absent
  */
-static ByteSlice shebang_interpreter(ByteSlice line) {
+[[nodiscard]] static ByteSlice shebang_interpreter(ByteSlice line) {
     if (line.len < 2U || line.ptr[0] != '#' || line.ptr[1] != '!') {
         return slice_empty();
     }
-    uint64_t pos = 2;
+    u64 pos = 2U;
     ByteSlice word = base_name(next_word(line, &pos));
-    if (!slice_eq(word, slice_from_cstr("env"))) {
+    if (!slice_eq(word, SLICE_LIT("env"))) {
         return word;
     }
     for (;;) {
@@ -289,42 +278,63 @@ static ByteSlice shebang_interpreter(ByteSlice line) {
 }
 
 /**
- * matches a file using catalog extensions before interpreter names.
+ * match a basename extension against the catalog entries.
  *
- * checks the final extension first to preserve established precedence, then
- * checks a direct or env-based shebang against declared interpreter names.
- *
- * params: path is the file path and first_line is its first line.
- * returns the matching specification, or null when no rule matches.
+ * @param name basename slice of the file
+ * @return matching catalog specification, or null when no extension matches
  */
-const GrammarSpec* grammar_catalog_match(ByteSlice path, ByteSlice first_line) {
-    ByteSlice name = base_name(path);
-    uint64_t dot = name.len;
-    for (uint64_t i = 0; i < name.len; i += 1U) {
-        if (name.ptr[i] == '.') {
-            dot = i;
+[[nodiscard]] static const GrammarSpec* match_extension(ByteSlice name) {
+    u64 dot = name.len;
+    for (u64 index = 0; index < name.len; index += 1U) {
+        if (name.ptr[index] == '.') {
+            dot = index;
         }
     }
-    if (dot < name.len && dot > 0) {
-        ByteSlice ext = slice_drop(name, dot + 1U);
-        for (uint32_t i = 0; i < CATALOG_COUNT; i += 1U) {
-            for (uint32_t j = 0; j < CATALOG[i].ext_count; j += 1U) {
-                if (slice_eq(ext, slice_from_cstr(CATALOG[i].exts[j]))) {
-                    return &CATALOG[i];
-                }
-            }
-        }
-    }
-    ByteSlice interp = shebang_interpreter(first_line);
-    if (interp.len == 0) {
+    if (dot >= name.len || dot == 0) {
         return nullptr;
     }
-    for (uint32_t i = 0; i < CATALOG_COUNT; i += 1U) {
-        for (uint32_t j = 0; j < CATALOG[i].shebang_count; j += 1U) {
-            if (slice_eq(interp, slice_from_cstr(CATALOG[i].shebangs[j]))) {
-                return &CATALOG[i];
+    ByteSlice extension = slice_drop(name, dot + 1U);
+    for (u32 index = 0; index < CATALOG_COUNT; index += 1U) {
+        for (u32 ext_index = 0; ext_index < CATALOG[index].ext_count; ext_index += 1U) {
+            if (slice_eq(extension, slice_from_cstr(CATALOG[index].exts[ext_index]))) {
+                return &CATALOG[index];
             }
         }
     }
     return nullptr;
+}
+
+/**
+ * match a shebang interpreter name against the catalog entries.
+ *
+ * @param interpreter interpreter basename slice
+ * @return matching catalog specification, or null when no shebang matches
+ */
+[[nodiscard]] static const GrammarSpec* match_shebang(ByteSlice interpreter) {
+    if (interpreter.len == 0) {
+        return nullptr;
+    }
+    for (u32 index = 0; index < CATALOG_COUNT; index += 1U) {
+        for (u32 sb_index = 0; sb_index < CATALOG[index].shebang_count; sb_index += 1U) {
+            if (slice_eq(interpreter, slice_from_cstr(CATALOG[index].shebangs[sb_index]))) {
+                return &CATALOG[index];
+            }
+        }
+    }
+    return nullptr;
+}
+
+/**
+ * match a file path and optional first line against catalog extensions and shebangs.
+ *
+ * @param path file path or basename slice
+ * @param first_line first line of the file for shebang inspection
+ * @return matching specification pointer, or null when no entry matches
+ */
+[[nodiscard]] const GrammarSpec* grammar_catalog_match(ByteSlice path, ByteSlice first_line) {
+    const GrammarSpec* found = match_extension(base_name(path));
+    if (found != nullptr) {
+        return found;
+    }
+    return match_shebang(shebang_interpreter(first_line));
 }

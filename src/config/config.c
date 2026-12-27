@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "config/config.h"
@@ -614,15 +614,14 @@ static ExecStatus apply_rules(Scope* sc, const Pending* p, GrammarId lang) {
     Workspace* ws = sc->load->ws;
     ExecStatus st = STATUS_OK;
     if (p->has_ext) {
-        st = grammar_set_rules(&ws->grammars, lang, GRAMMAR_RULE_EXT, p->ext, p->n_ext);
+        st = grammar_set_rules(ws->grammars, lang, GRAMMAR_RULE_EXT, p->ext, p->n_ext);
     }
     if (st == STATUS_OK && p->has_files) {
-        st = grammar_set_rules(&ws->grammars, lang, GRAMMAR_RULE_NAME, p->files, p->n_files);
+        st = grammar_set_rules(ws->grammars, lang, GRAMMAR_RULE_NAME, p->files, p->n_files);
     }
     if (st == STATUS_OK && p->has_shebangs) {
-        st = grammar_set_rules(
-            &ws->grammars, lang, GRAMMAR_RULE_SHEBANG, p->shebangs, p->n_shebangs
-        );
+        st =
+            grammar_set_rules(ws->grammars, lang, GRAMMAR_RULE_SHEBANG, p->shebangs, p->n_shebangs);
     }
     if (st == STATUS_ERR_OVERFLOW) {
         return report(sc, p->line, p->col, slice_empty(), cstr("too many detection rules"));
@@ -678,8 +677,8 @@ static ExecStatus apply_grammar(Scope* sc, const Pending* p) {
             st = report_ws_message(sc, p, "highlights");
         }
     }
-    GrammarId id = grammar_find(&ws->grammars, p->name);
-    if (st == STATUS_OK && p->has_grammar && !grammar_lang(&ws->grammars, id)->loaded) {
+    GrammarId id = grammar_find(ws->grammars, p->name);
+    if (st == STATUS_OK && p->has_grammar && !grammar_lang_is_loaded(ws->grammars, id)) {
         ByteSlice args[2] = { p->name, p->grammar };
         st = gcmd_grammar(ws, sc->load->scratch, args, 2);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
@@ -692,7 +691,7 @@ static ExecStatus apply_grammar(Scope* sc, const Pending* p) {
 static ExecStatus apply_entry(Scope* sc, const Pending* p) {
     Workspace* ws = sc->load->ws;
     GrammarId lang = GRAMMAR_NULL;
-    ExecStatus st = grammar_declare(&ws->grammars, p->name, &lang);
+    ExecStatus st = grammar_declare(ws->grammars, p->name, &lang);
     if (st == STATUS_ERR_OVERFLOW) {
         return report(sc, p->line, p->col, slice_empty(), cstr("too many languages"));
     }
@@ -959,8 +958,8 @@ static ExecStatus load_installed_catalog_grammars(Workspace* ws, Arena* scratch)
     for (uint32_t i = 0; st == STATUS_OK && i < count; i += 1U) {
         const GrammarSpec* spec = grammar_catalog_at(i);
         ByteSlice name = slice_from_cstr(spec->name);
-        GrammarId existing = grammar_find(&ws->grammars, name);
-        if (!grammar_id_is_null(existing) && grammar_lang(&ws->grammars, existing)->loaded) {
+        GrammarId existing = grammar_find(ws->grammars, name);
+        if (!grammar_id_is_null(existing) && grammar_lang_is_loaded(ws->grammars, existing)) {
             continue;
         }
         st = build_cfg_subpath(&so_path, cfg, "grammars/", name, ".so");
@@ -981,7 +980,7 @@ static ExecStatus load_installed_catalog_grammars(Workspace* ws, Arena* scratch)
             continue;
         }
         GrammarId id = GRAMMAR_NULL;
-        ExecStatus dec_st = grammar_declare(&ws->grammars, name, &id);
+        ExecStatus dec_st = grammar_declare(ws->grammars, name, &id);
         if (dec_st == STATUS_ERR_OOM) {
             arena_rewind(scratch, mark);
             st = STATUS_ERR_OOM;
@@ -1126,7 +1125,7 @@ static ExecStatus reset_defaults(Workspace* ws) {
         return st;
     }
     langconf_clear(&ws->langconf);
-    grammar_clear_rules(&ws->grammars);
+    grammar_clear_rules(ws->grammars);
     lsp_clear_configs(ws);
     st = apply_files(ws, scratch);
     if (st == STATUS_OK) {

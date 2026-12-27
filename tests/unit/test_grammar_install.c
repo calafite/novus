@@ -389,11 +389,11 @@ static void test_languages_command(const InstallArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
     uint32_t buffers_before = ws_buffer_count(&fx.ws);
-    uint32_t languages_before = grammar_count(&fx.ws.grammars);
+    uint32_t languages_before = grammar_registry_count(fx.ws.grammars);
     TEST_ASSERT(grammar_supported());
     TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("languages")) == STATUS_OK);
     TEST_ASSERT(ws_buffer_count(&fx.ws) == buffers_before + 1U);
-    TEST_ASSERT(grammar_count(&fx.ws.grammars) == languages_before);
+    TEST_ASSERT(grammar_registry_count(fx.ws.grammars) == languages_before);
     const Buffer* report = ws_buffer_const(&fx.ws, ws_focused_view_const(&fx.ws)->buffer)->buf;
     uint64_t report_len = buffer_total_bytes(report);
     TEST_ASSERT(report_len < 4096U);
@@ -463,7 +463,7 @@ static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
     TEST_ASSERT(!ginst_has_active(&fx.ws));
     TEST_ASSERT(fx.ws.message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "grammar-install json: checksum mismatch"));
-    TEST_ASSERT(grammar_id_is_null(grammar_find(&fx.ws.grammars, slice_from_cstr("json"))));
+    TEST_ASSERT(grammar_id_is_null(grammar_find(fx.ws.grammars, slice_from_cstr("json"))));
 
     char so_path[512];
     n = snprintf(so_path, sizeof(so_path), "%s/grammars/json.so", cfg_dir);
@@ -534,7 +534,7 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     BufferId bid = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(json_file), &bid) == STATUS_OK);
     TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
-    TEST_ASSERT(!gparse_active(&ws_buffer(&fx.ws, bid)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, bid)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, bid)->syntax) == LEXER_JSON);
 
     TEST_ASSERT(ginst_start_spec(&fx.ws, &spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
@@ -557,11 +557,11 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     TEST_ASSERT(fs_stat_path(scratch, slice_from_cstr(so_path), &fst) == STATUS_OK && fst.is_reg);
     TEST_ASSERT(fs_stat_path(scratch, slice_from_cstr(hl_path), &fst) == STATUS_OK && fst.is_reg);
 
-    GrammarId gid = grammar_find(&fx.ws.grammars, slice_from_cstr("json"));
+    GrammarId gid = grammar_find(fx.ws.grammars, slice_from_cstr("json"));
     TEST_ASSERT(!grammar_id_is_null(gid));
-    TEST_ASSERT(grammar_lang(&fx.ws.grammars, gid)->loaded);
+    TEST_ASSERT(grammar_lang_is_loaded(fx.ws.grammars, gid));
     BufferSlot* slot = ws_buffer(&fx.ws, bid);
-    TEST_ASSERT(gparse_active(&slot->gparse));
+    TEST_ASSERT(grammar_parse_is_active(slot->gparse));
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
 
     fx.ws.syntax_render_ns = UINT64_MAX;
@@ -638,7 +638,7 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         TEST_ASSERT(
             config_load(&fx.ws, fx.frame, slice_empty(), slice_empty(), true, true) == STATUS_OK
         );
-        TEST_ASSERT(grammar_id_is_null(grammar_find(&fx.ws.grammars, slice_from_cstr("go"))));
+        TEST_ASSERT(grammar_id_is_null(grammar_find(fx.ws.grammars, slice_from_cstr("go"))));
         fx_destroy(&fx);
     }
 
@@ -651,10 +651,10 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         TEST_ASSERT(
             config_load(&fx.ws, fx.frame, slice_empty(), slice_empty(), false, false) == STATUS_OK
         );
-        GrammarId gid = grammar_find(&fx.ws.grammars, slice_from_cstr("go"));
+        GrammarId gid = grammar_find(fx.ws.grammars, slice_from_cstr("go"));
         TEST_ASSERT(!grammar_id_is_null(gid));
-        TEST_ASSERT(grammar_lang(&fx.ws.grammars, gid)->loaded);
-        TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, bid)->gparse));
+        TEST_ASSERT(grammar_lang_is_loaded(fx.ws.grammars, gid));
+        TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, bid)->gparse));
         fx.ws.syntax_render_ns = UINT64_MAX;
         fx_render(&fx);
         Theme theme = fx.ws.theme;
@@ -695,10 +695,10 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
             config_load(&fx.ws, fx.frame, slice_from_cstr(toml_file), slice_empty(), false, false)
             == STATUS_OK
         );
-        GrammarId gid = grammar_find(&fx.ws.grammars, slice_from_cstr("go"));
+        GrammarId gid = grammar_find(fx.ws.grammars, slice_from_cstr("go"));
         TEST_ASSERT(!grammar_id_is_null(gid));
-        TEST_ASSERT(grammar_lang(&fx.ws.grammars, gid)->loaded);
-        TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, bid)->gparse));
+        TEST_ASSERT(grammar_lang_is_loaded(fx.ws.grammars, gid));
+        TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, bid)->gparse));
         fx_destroy(&fx);
     }
 
@@ -780,18 +780,18 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
     TEST_ASSERT(fx_message_is(&fx, "no grammar for html; run :grammar-install html"));
 
     TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("language go ext go")) == STATUS_OK);
-    GrammarId go_id = grammar_find(&fx.ws.grammars, slice_from_cstr("go"));
+    GrammarId go_id = grammar_find(fx.ws.grammars, slice_from_cstr("go"));
     TEST_ASSERT(!grammar_id_is_null(go_id));
     GrammarReport rep = { 0 };
     TEST_ASSERT(
         grammar_load_library(
-            &fx.ws.grammars, go_id, fx.frame, slice_from_cstr(args->go_fixture), &rep
+            fx.ws.grammars, go_id, fx.frame, slice_from_cstr(args->go_fixture), &rep
         )
         == STATUS_OK
     );
     fx.ws.message_len = 0;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(go_path), &id) == STATUS_OK);
-    TEST_ASSERT(gparse_active(&ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(fx.ws.message_len == 0);
 
