@@ -1,14 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 
 #include "lsp/ui.h"
 
 #include "core/mem.h"
-#include "core/slice.h"
-#include "core/types.h"
 
 #include <stdint.h>
 

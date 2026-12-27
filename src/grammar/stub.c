@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-22
+ * modified: 2026-12-27
+ */
+
 #include "grammar/grammar.h"
 #include "grammar/highlight.h"
 #include "grammar/parse.h"
@@ -5,7 +11,6 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
-#include "core/mem.h"
 #include "core/types.h"
 
 #include <assert.h>
@@ -15,7 +20,8 @@ bool grammar_supported(void) {
     return false;
 }
 
-void grammar_runtime_init(void) {}
+void grammar_runtime_init(void) {
+}
 
 void grammar_query_destroy(GrammarQuery* hl) {
     assert(hl != nullptr);
