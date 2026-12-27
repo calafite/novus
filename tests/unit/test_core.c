@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-04
+ * modified: 2026-12-27
+ */
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/slab.h"
@@ -5,6 +11,7 @@
 #include "core/types.h"
 #include "test_harness.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -233,8 +240,7 @@ static void test_arena_fixed_buffer_and_cstr(void) {
     uint64_t used_before = arena_bytes_used(&buf_arena);
     const char* bad_cstr = (const char*)0x1;
     TEST_ASSERT(
-        arena_push_cstr(&buf_arena, slice_from_parts(bad_bytes, 3), &bad_cstr)
-        == STATUS_ERR_INVALID
+        arena_push_cstr(&buf_arena, slice_from_parts(bad_bytes, 3), &bad_cstr) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(bad_cstr == (const char*)0x1);
     TEST_ASSERT(arena_bytes_used(&buf_arena) == used_before);
@@ -378,10 +384,191 @@ static void test_heap_and_mapped_buf(void) {
     fclose(fp);
 }
 
+/**
+ * verify strong domain value newtypes, ranges, and typed result structs.
+ */
+static void test_domain_newtypes(void) {
+    ByteOffset start = byte_offset(12);
+    ByteOffset end = byte_offset(48);
+    ByteLength length = byte_length(36);
+    LineIndex line = line_index(3);
+    ColumnIndex column = column_index(7);
+    GenStamp stamp = gen_stamp(99);
+
+    TEST_ASSERT(byte_offset_eq(start, byte_offset(12)));
+    TEST_ASSERT(!byte_offset_eq(start, end));
+    TEST_ASSERT(byte_length_eq(length, byte_length(36)));
+    TEST_ASSERT(!byte_length_eq(length, byte_length(0)));
+    TEST_ASSERT(line_index_eq(line, line_index(3)));
+    TEST_ASSERT(!line_index_eq(line, line_index(4)));
+    TEST_ASSERT(column_index_eq(column, column_index(7)));
+    TEST_ASSERT(!column_index_eq(column, column_index(8)));
+    TEST_ASSERT(gen_stamp_eq(stamp, gen_stamp(99)));
+    TEST_ASSERT(!gen_stamp_eq(stamp, gen_stamp(100)));
+
+    ByteRange range = byte_range(start, end);
+    TEST_ASSERT(byte_range_eq(range, byte_range(byte_offset(12), byte_offset(48))));
+    TEST_ASSERT(!byte_range_eq(range, byte_range(start, byte_offset(49))));
+
+    LineRange line_span = line_range(start, end);
+    TEST_ASSERT(line_range_eq(line_span, line_range(byte_offset(12), byte_offset(48))));
+    TEST_ASSERT(!line_range_eq(line_span, line_range(byte_offset(11), end)));
+
+    ByteOffsetResult offset_result = { .status = STATUS_OK, .offset = start };
+    ByteRangeResult range_result = { .status = STATUS_OK, .start = start, .end = end };
+    LineRangeResult line_range_result = { .status = STATUS_OK, .start = start, .end = end };
+    LineLookupResult lookup_result = { .status = STATUS_OK, .line = line, .line_start = start };
+
+    TEST_ASSERT(offset_result.status == STATUS_OK && byte_offset_eq(offset_result.offset, start));
+    TEST_ASSERT(
+        range_result.status == STATUS_OK && byte_offset_eq(range_result.start, start)
+        && byte_offset_eq(range_result.end, end)
+    );
+    TEST_ASSERT(
+        line_range_result.status == STATUS_OK && byte_offset_eq(line_range_result.start, start)
+        && byte_offset_eq(line_range_result.end, end)
+    );
+    TEST_ASSERT(
+        lookup_result.status == STATUS_OK && line_index_eq(lookup_result.line, line)
+        && byte_offset_eq(lookup_result.line_start, start)
+    );
+}
+
+/**
+ * verify heap-backed allocator validation, allocation, zeroing, realloc, and free paths.
+ */
+static void test_allocator_heap(void) {
+    Allocator invalid = { 0 };
+    TEST_ASSERT(!allocator_is_valid(invalid));
+    void* sentinel = (void*)0x1;
+    void* memory = sentinel;
+    TEST_ASSERT(allocator_alloc(invalid, 16, 8, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    TEST_ASSERT(allocator_alloc_zero(invalid, 16, 8, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    TEST_ASSERT(allocator_realloc(invalid, nullptr, 0, 16, 8, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    allocator_free(invalid, nullptr, 0);
+
+    Allocator heap = allocator_heap();
+    TEST_ASSERT(allocator_is_valid(heap));
+
+    TEST_ASSERT(allocator_alloc(heap, 16, 0, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    TEST_ASSERT(allocator_alloc(heap, 16, 3, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    TEST_ASSERT(
+        allocator_alloc(heap, 16, (uint64_t)alignof(max_align_t) * 2, &memory) == STATUS_ERR_OOM
+    );
+    TEST_ASSERT(memory == sentinel);
+
+    TEST_ASSERT(allocator_alloc(heap, 0, 8, &memory) == STATUS_OK);
+    TEST_ASSERT(memory == nullptr);
+
+    TEST_ASSERT(allocator_alloc_zero(heap, 0, 8, &memory) == STATUS_OK);
+    TEST_ASSERT(memory == nullptr);
+
+    TEST_ASSERT(allocator_alloc_zero(heap, 24, 8, &memory) == STATUS_OK);
+    TEST_ASSERT(memory != nullptr);
+    TEST_ASSERT(((uintptr_t)memory & 7U) == 0);
+    uint8_t* bytes = (uint8_t*)memory;
+    for (uint32_t index = 0; index < 24; index += 1) {
+        TEST_ASSERT(bytes[index] == 0);
+        bytes[index] = (uint8_t)(index + 1);
+    }
+
+    void* grown = nullptr;
+    TEST_ASSERT(allocator_realloc(heap, memory, 24, 64, 8, &grown) == STATUS_OK);
+    TEST_ASSERT(grown != nullptr);
+    bytes = (uint8_t*)grown;
+    for (uint32_t index = 0; index < 24; index += 1) {
+        TEST_ASSERT(bytes[index] == (uint8_t)(index + 1));
+    }
+
+    void* shrunk = nullptr;
+    TEST_ASSERT(allocator_realloc(heap, grown, 64, 12, 8, &shrunk) == STATUS_OK);
+    TEST_ASSERT(shrunk != nullptr);
+    bytes = (uint8_t*)shrunk;
+    for (uint32_t index = 0; index < 12; index += 1) {
+        TEST_ASSERT(bytes[index] == (uint8_t)(index + 1));
+    }
+
+    void* freed_slot = sentinel;
+    TEST_ASSERT(allocator_realloc(heap, shrunk, 12, 0, 8, &freed_slot) == STATUS_OK);
+    TEST_ASSERT(freed_slot == nullptr);
+
+    void* from_null = nullptr;
+    TEST_ASSERT(allocator_realloc(heap, nullptr, 0, 32, 8, &from_null) == STATUS_OK);
+    TEST_ASSERT(from_null != nullptr);
+    allocator_free(heap, from_null, 32);
+    allocator_free(heap, nullptr, 0);
+}
+
+/**
+ * verify arena-backed allocator alignment, copy-on-realloc, no-op free, and OOM handling.
+ */
+static void test_allocator_arena(void) {
+    TEST_ASSERT(!allocator_is_valid(allocator_from_arena(nullptr)));
+
+    alignas(64) uint8_t backing[256] = { 0 };
+    Arena arena = { 0 };
+    arena_init_buffer(&arena, (MutByteSlice){ .ptr = backing, .len = sizeof(backing) });
+
+    Allocator alloc = allocator_from_arena(&arena);
+    TEST_ASSERT(allocator_is_valid(alloc));
+
+    void* memory = nullptr;
+    TEST_ASSERT(allocator_alloc_zero(alloc, 16, 64, &memory) == STATUS_OK);
+    TEST_ASSERT(memory != nullptr);
+    TEST_ASSERT(((uintptr_t)memory & 63U) == 0);
+    uint8_t* bytes = (uint8_t*)memory;
+    for (uint32_t index = 0; index < 16; index += 1) {
+        TEST_ASSERT(bytes[index] == 0);
+        bytes[index] = (uint8_t)(0xA0U + index);
+    }
+
+    uint64_t used_before_free = arena_bytes_used(&arena);
+    allocator_free(alloc, memory, 16);
+    TEST_ASSERT(arena_bytes_used(&arena) == used_before_free);
+
+    void* grown = nullptr;
+    TEST_ASSERT(allocator_realloc(alloc, memory, 16, 32, 16, &grown) == STATUS_OK);
+    TEST_ASSERT(grown != nullptr && grown != memory);
+    TEST_ASSERT(((uintptr_t)grown & 15U) == 0);
+    bytes = (uint8_t*)grown;
+    for (uint32_t index = 0; index < 16; index += 1) {
+        TEST_ASSERT(bytes[index] == (uint8_t)(0xA0U + index));
+    }
+
+    void* shrunk = nullptr;
+    TEST_ASSERT(allocator_realloc(alloc, grown, 32, 8, 8, &shrunk) == STATUS_OK);
+    TEST_ASSERT(shrunk != nullptr);
+    bytes = (uint8_t*)shrunk;
+    for (uint32_t index = 0; index < 8; index += 1) {
+        TEST_ASSERT(bytes[index] == (uint8_t)(0xA0U + index));
+    }
+
+    void* sentinel = (void*)0x1;
+    void* oom_out = sentinel;
+    TEST_ASSERT(allocator_realloc(alloc, shrunk, 8, 1024, 8, &oom_out) == STATUS_ERR_OOM);
+    TEST_ASSERT(oom_out == sentinel);
+
+    void* cleared = sentinel;
+    TEST_ASSERT(allocator_realloc(alloc, shrunk, 8, 0, 8, &cleared) == STATUS_OK);
+    TEST_ASSERT(cleared == nullptr);
+
+    arena_reset(&arena);
+    TEST_ASSERT(arena_bytes_used(&arena) == 0);
+    arena_destroy(&arena);
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "types_and_helpers", test_types_and_helpers },
+        { "domain_newtypes", test_domain_newtypes },
         { "slice_operations", test_slice_operations },
+        { "allocator_heap", test_allocator_heap },
+        { "allocator_arena", test_allocator_arena },
         { "arena_growable_and_marks", test_arena_growable_and_marks },
         { "arena_fixed_buffer_and_cstr", test_arena_fixed_buffer_and_cstr },
         { "slab_pool", test_slab_pool },

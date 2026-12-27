@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-17
+ * modified: 2026-12-27
+ */
 #include "core/scheduler.h"
 
 #include "core/fs.h"

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-04
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/slice.h"
@@ -12,7 +17,7 @@ typedef struct ArenaBlock {
     uint64_t used;
 } ArenaBlock;
 
-typedef struct {
+typedef struct Arena {
     ArenaBlock* head;
     ArenaBlock* current;
     ArenaBlock inline_block;
@@ -32,12 +37,7 @@ void arena_rewind(Arena* arena, ArenaMark mark);
 void arena_reset(Arena* arena);
 void arena_destroy(Arena* arena);
 [[nodiscard]] ExecStatus arena_alloc(Arena* arena, uint64_t size, uint64_t align, void** out);
-[[nodiscard]] ExecStatus arena_alloc_zero(
-    Arena* arena,
-    uint64_t size,
-    uint64_t align,
-    void** out
-);
+[[nodiscard]] ExecStatus arena_alloc_zero(Arena* arena, uint64_t size, uint64_t align, void** out);
 [[nodiscard]] ExecStatus arena_copy_slice(Arena* arena, ByteSlice src, ByteSlice* out);
 [[nodiscard]] ExecStatus arena_push_cstr(Arena* arena, ByteSlice src, const char** out);
 uint64_t arena_bytes_used(const Arena* arena);

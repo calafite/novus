@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-04
+ * modified: 2026-12-27
+ */
 #include "core/slab.h"
 
 #include "core/types.h"

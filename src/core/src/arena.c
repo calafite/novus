@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-04
+ * modified: 2026-12-27
+ */
 #include "core/arena.h"
 
 #include "core/slice.h"
@@ -190,12 +195,7 @@ void arena_destroy(Arena* arena) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus arena_alloc_zero(
-    Arena* arena,
-    uint64_t size,
-    uint64_t align,
-    void** out
-) {
+[[nodiscard]] ExecStatus arena_alloc_zero(Arena* arena, uint64_t size, uint64_t align, void** out) {
     ExecStatus st = arena_alloc(arena, size, align, out);
     if (st != STATUS_OK) {
         return st;

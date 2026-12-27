@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-13
+ * modified: 2026-12-27
+ */
 #include "core/fs.h"
 
 #include "core/arena.h"
@@ -41,11 +46,7 @@ static bool path_has_xattr(const char* cpath) {
 #endif
 }
 
-static void split_parent_and_base(
-    ByteSlice path,
-    ByteSlice* out_parent,
-    ByteSlice* out_base
-) {
+static void split_parent_and_base(ByteSlice path, ByteSlice* out_parent, ByteSlice* out_base) {
     uint64_t last_slash = UINT64_MAX;
     for (uint64_t i = path.len; i > 0; i -= 1) {
         if (path.ptr[i - 1] == '/') {
@@ -73,11 +74,7 @@ static ExecStatus set_heap_cstr(HeapBuf* out, const char* cstr) {
     return heap_buf_append(out, cstr, len);
 }
 
-static ExecStatus join_dir_and_base(
-    HeapBuf* out,
-    ByteSlice dir,
-    ByteSlice base
-) {
+static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice dir, ByteSlice base) {
     out->len = 0;
     ExecStatus st = heap_buf_append(out, dir.ptr, dir.len);
     if (st != STATUS_OK) {
@@ -238,9 +235,7 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
         ArenaMark mark = arena_mark(scratch);
         const char* cur_c = nullptr;
         st = arena_push_cstr(
-            scratch,
-            slice_from_parts(out_real_path->data, out_real_path->len),
-            &cur_c
+            scratch, slice_from_parts(out_real_path->data, out_real_path->len), &cur_c
         );
         if (st != STATUS_OK) {
             arena_rewind(scratch, mark);
@@ -347,11 +342,8 @@ cleanup:
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t fd = (int32_t)open(
-        cpath,
-        O_WRONLY | O_CREAT | O_CLOEXEC,
-        (mode_t)(create_mode & 07777U)
-    );
+    int32_t fd =
+        (int32_t)open(cpath, O_WRONLY | O_CREAT | O_CLOEXEC, (mode_t)(create_mode & 07777U));
     if (fd < 0) {
         return STATUS_ERR_IO;
     }
@@ -476,11 +468,7 @@ cleanup:
     return res;
 }
 
-[[nodiscard]] ExecStatus fs_copy_metadata(
-    int32_t fd,
-    const FileStat* st,
-    bool* out_owner_ok
-) {
+[[nodiscard]] ExecStatus fs_copy_metadata(int32_t fd, const FileStat* st, bool* out_owner_ok) {
     assert(st != nullptr);
     assert(out_owner_ok != nullptr);
     *out_owner_ok = true;
@@ -497,11 +485,7 @@ cleanup:
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus fs_rename_replace(
-    Arena* scratch,
-    ByteSlice src_path,
-    ByteSlice dst_path
-) {
+[[nodiscard]] ExecStatus fs_rename_replace(Arena* scratch, ByteSlice src_path, ByteSlice dst_path) {
     assert(scratch != nullptr);
     const char* src_c = nullptr;
     const char* dst_c = nullptr;
@@ -577,11 +561,7 @@ uint64_t fs_monotonic_ns(void) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus fs_create_symlink(
-    Arena* scratch,
-    ByteSlice target,
-    ByteSlice link_path
-) {
+[[nodiscard]] ExecStatus fs_create_symlink(Arena* scratch, ByteSlice target, ByteSlice link_path) {
     assert(scratch != nullptr);
     const char* target_c = nullptr;
     const char* link_c = nullptr;
@@ -701,21 +681,13 @@ bool fs_is_euid_root(void) {
     out_path->len = 0;
     const char* xdg = getenv("XDG_CONFIG_HOME");
     if (xdg != nullptr && xdg[0] != '\0') {
-        return join_dir_and_base(
-            out_path,
-            slice_from_cstr(xdg),
-            slice_from_cstr("novus/rc")
-        );
+        return join_dir_and_base(out_path, slice_from_cstr(xdg), slice_from_cstr("novus/rc"));
     }
     const char* home = getenv("HOME");
     if (home == nullptr || home[0] == '\0') {
         return STATUS_ERR_NOT_FOUND;
     }
-    return join_dir_and_base(
-        out_path,
-        slice_from_cstr(home),
-        slice_from_cstr(".config/novus/rc")
-    );
+    return join_dir_and_base(out_path, slice_from_cstr(home), slice_from_cstr(".config/novus/rc"));
 }
 
 [[nodiscard]] ExecStatus fs_default_languages_path(HeapBuf* out_path) {
@@ -724,9 +696,7 @@ bool fs_is_euid_root(void) {
     const char* xdg = getenv("XDG_CONFIG_HOME");
     if (xdg != nullptr && xdg[0] != '\0') {
         return join_dir_and_base(
-            out_path,
-            slice_from_cstr(xdg),
-            slice_from_cstr("novus/languages.toml")
+            out_path, slice_from_cstr(xdg), slice_from_cstr("novus/languages.toml")
         );
     }
     const char* home = getenv("HOME");
@@ -734,9 +704,7 @@ bool fs_is_euid_root(void) {
         return STATUS_ERR_NOT_FOUND;
     }
     return join_dir_and_base(
-        out_path,
-        slice_from_cstr(home),
-        slice_from_cstr(".config/novus/languages.toml")
+        out_path, slice_from_cstr(home), slice_from_cstr(".config/novus/languages.toml")
     );
 }
 

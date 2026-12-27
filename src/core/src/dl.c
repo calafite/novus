@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-21
+ * modified: 2026-12-27
+ */
 #include "core/dl.h"
 
 #include "core/arena.h"
@@ -45,12 +50,7 @@ static void capture_error(DlError* err) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus dl_symbol(
-    DlHandle handle,
-    Arena* scratch,
-    ByteSlice name,
-    DlFn* out
-) {
+[[nodiscard]] ExecStatus dl_symbol(DlHandle handle, Arena* scratch, ByteSlice name, DlFn* out) {
     assert(handle.raw != nullptr);
     assert(out != nullptr);
     const char* cname = nullptr;

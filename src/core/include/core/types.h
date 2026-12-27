@@ -1,0 +1,379 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-04
+ * modified: 2026-12-27
+ */
+#pragma once
+
+#include <assert.h>
+#include <stdint.h>
+
+typedef enum : uint8_t {
+    STATUS_OK = 0,
+    STATUS_ERR_OOM,
+    STATUS_ERR_IO,
+    STATUS_ERR_INVALID,
+    STATUS_ERR_NOT_FOUND,
+    STATUS_ERR_OVERFLOW,
+    STATUS_ERR_BUSY,
+    STATUS_ERR_CONFLICT,
+} ExecStatus;
+
+typedef struct {
+    uint32_t raw;
+} NodeId;
+
+constexpr NodeId NODE_NULL = { .raw = 0 };
+
+typedef struct {
+    uint64_t raw;
+} ByteOffset;
+
+typedef struct {
+    uint64_t raw;
+} ByteLength;
+
+typedef struct {
+    uint64_t raw;
+} LineIndex;
+
+typedef struct {
+    uint64_t raw;
+} ColumnIndex;
+
+typedef struct {
+    uint32_t raw;
+} GenStamp;
+
+typedef struct {
+    ByteOffset start;
+    ByteOffset end;
+} ByteRange;
+
+typedef struct {
+    ByteOffset start;
+    ByteOffset end;
+} LineRange;
+
+typedef struct {
+    ExecStatus status;
+    ByteOffset offset;
+} ByteOffsetResult;
+
+typedef struct {
+    ExecStatus status;
+    ByteOffset start;
+    ByteOffset end;
+} ByteRangeResult;
+
+typedef struct {
+    ExecStatus status;
+    ByteOffset start;
+    ByteOffset end;
+} LineRangeResult;
+
+typedef struct {
+    ExecStatus status;
+    LineIndex line;
+    ByteOffset line_start;
+} LineLookupResult;
+
+/**
+ * return true when a node identifier equals the null sentinel.
+ *
+ * @param id node identifier to inspect
+ * @return true if id has raw value zero, false otherwise
+ */
+[[nodiscard]] static inline bool node_id_is_null(NodeId id) {
+    return id.raw == 0;
+}
+
+/**
+ * compare two node identifiers for equality.
+ *
+ * @param left first node identifier
+ * @param right second node identifier
+ * @return true if both identifiers carry the same raw value
+ */
+[[nodiscard]] static inline bool node_id_eq(NodeId left, NodeId right) {
+    return left.raw == right.raw;
+}
+
+/**
+ * wrap a raw byte offset into a ByteOffset value.
+ *
+ * @param raw zero-based byte offset
+ * @return strongly typed byte offset
+ */
+[[nodiscard]] static inline ByteOffset byte_offset(uint64_t raw) {
+    return (ByteOffset){ .raw = raw };
+}
+
+/**
+ * wrap a raw byte count into a ByteLength value.
+ *
+ * @param raw byte length value
+ * @return strongly typed byte length
+ */
+[[nodiscard]] static inline ByteLength byte_length(uint64_t raw) {
+    return (ByteLength){ .raw = raw };
+}
+
+/**
+ * wrap a raw zero-based line number into a LineIndex value.
+ *
+ * @param raw zero-based line index
+ * @return strongly typed line index
+ */
+[[nodiscard]] static inline LineIndex line_index(uint64_t raw) {
+    return (LineIndex){ .raw = raw };
+}
+
+/**
+ * wrap a raw zero-based column number into a ColumnIndex value.
+ *
+ * @param raw zero-based column index
+ * @return strongly typed column index
+ */
+[[nodiscard]] static inline ColumnIndex column_index(uint64_t raw) {
+    return (ColumnIndex){ .raw = raw };
+}
+
+/**
+ * wrap a raw generation counter into a GenStamp value.
+ *
+ * @param raw generation stamp value
+ * @return strongly typed generation stamp
+ */
+[[nodiscard]] static inline GenStamp gen_stamp(uint32_t raw) {
+    return (GenStamp){ .raw = raw };
+}
+
+/**
+ * compare two byte offsets for equality.
+ *
+ * @param left first byte offset
+ * @param right second byte offset
+ * @return true if both offsets share the same raw value
+ */
+[[nodiscard]] static inline bool byte_offset_eq(ByteOffset left, ByteOffset right) {
+    return left.raw == right.raw;
+}
+
+/**
+ * compare two byte lengths for equality.
+ *
+ * @param left first byte length
+ * @param right second byte length
+ * @return true if both lengths share the same raw value
+ */
+[[nodiscard]] static inline bool byte_length_eq(ByteLength left, ByteLength right) {
+    return left.raw == right.raw;
+}
+
+/**
+ * compare two line indices for equality.
+ *
+ * @param left first line index
+ * @param right second line index
+ * @return true if both line indices share the same raw value
+ */
+[[nodiscard]] static inline bool line_index_eq(LineIndex left, LineIndex right) {
+    return left.raw == right.raw;
+}
+
+/**
+ * compare two column indices for equality.
+ *
+ * @param left first column index
+ * @param right second column index
+ * @return true if both column indices share the same raw value
+ */
+[[nodiscard]] static inline bool column_index_eq(ColumnIndex left, ColumnIndex right) {
+    return left.raw == right.raw;
+}
+
+/**
+ * compare two generation stamps for equality.
+ *
+ * @param left first generation stamp
+ * @param right second generation stamp
+ * @return true if both generation stamps share the same raw value
+ */
+[[nodiscard]] static inline bool gen_stamp_eq(GenStamp left, GenStamp right) {
+    return left.raw == right.raw;
+}
+
+/**
+ * construct a byte range from start and end offsets.
+ *
+ * @param start starting byte offset
+ * @param end ending byte offset
+ * @return byte range holding start and end
+ */
+[[nodiscard]] static inline ByteRange byte_range(ByteOffset start, ByteOffset end) {
+    return (ByteRange){ .start = start, .end = end };
+}
+
+/**
+ * compare two byte ranges for equality.
+ *
+ * @param left first byte range
+ * @param right second byte range
+ * @return true if both start and end offsets match
+ */
+[[nodiscard]] static inline bool byte_range_eq(ByteRange left, ByteRange right) {
+    return byte_offset_eq(left.start, right.start) && byte_offset_eq(left.end, right.end);
+}
+
+/**
+ * construct a line range from start and end byte offsets.
+ *
+ * @param start starting byte offset of the line
+ * @param end ending byte offset of the line
+ * @return line range holding start and end
+ */
+[[nodiscard]] static inline LineRange line_range(ByteOffset start, ByteOffset end) {
+    return (LineRange){ .start = start, .end = end };
+}
+
+/**
+ * compare two line ranges for equality.
+ *
+ * @param left first line range
+ * @param right second line range
+ * @return true if both start and end offsets match
+ */
+[[nodiscard]] static inline bool line_range_eq(LineRange left, LineRange right) {
+    return byte_offset_eq(left.start, right.start) && byte_offset_eq(left.end, right.end);
+}
+
+/**
+ * narrow a 32-bit unsigned value to 8 bits, asserting it fits.
+ *
+ * @param value input value required to be at most UINT8_MAX
+ * @return narrowed 8-bit unsigned value
+ */
+[[nodiscard]] static inline uint8_t u8_from_u32(uint32_t value) {
+    assert(value <= UINT8_MAX);
+    return (uint8_t)value;
+}
+
+/**
+ * narrow a 64-bit unsigned value to 8 bits, asserting it fits.
+ *
+ * @param value input value required to be at most UINT8_MAX
+ * @return narrowed 8-bit unsigned value
+ */
+[[nodiscard]] static inline uint8_t u8_from_u64(uint64_t value) {
+    assert(value <= UINT8_MAX);
+    return (uint8_t)value;
+}
+
+/**
+ * narrow a 32-bit unsigned value to 16 bits, asserting it fits.
+ *
+ * @param value input value required to be at most UINT16_MAX
+ * @return narrowed 16-bit unsigned value
+ */
+[[nodiscard]] static inline uint16_t u16_from_u32(uint32_t value) {
+    assert(value <= UINT16_MAX);
+    return (uint16_t)value;
+}
+
+/**
+ * narrow a 64-bit unsigned value to 16 bits, asserting it fits.
+ *
+ * @param value input value required to be at most UINT16_MAX
+ * @return narrowed 16-bit unsigned value
+ */
+[[nodiscard]] static inline uint16_t u16_from_u64(uint64_t value) {
+    assert(value <= UINT16_MAX);
+    return (uint16_t)value;
+}
+
+/**
+ * narrow a 64-bit unsigned value to 32 bits, asserting it fits.
+ *
+ * @param value input value required to be at most UINT32_MAX
+ * @return narrowed 32-bit unsigned value
+ */
+[[nodiscard]] static inline uint32_t u32_from_u64(uint64_t value) {
+    assert(value <= UINT32_MAX);
+    return (uint32_t)value;
+}
+
+/**
+ * narrow a 64-bit unsigned value to signed 32 bits, asserting it fits.
+ *
+ * @param value input value required to be at most INT32_MAX
+ * @return narrowed signed 32-bit value
+ */
+[[nodiscard]] static inline int32_t i32_from_u64(uint64_t value) {
+    assert(value <= (uint64_t)INT32_MAX);
+    return (int32_t)value;
+}
+
+/**
+ * test whether a 32-bit unsigned integer is a nonzero power of two.
+ *
+ * @param value integer to inspect
+ * @return true when value is nonzero and has exactly one bit set
+ */
+[[nodiscard]] static inline bool is_pow2_u32(uint32_t value) {
+    return value != 0 && (value & (value - 1)) == 0;
+}
+
+/**
+ * test whether a 64-bit unsigned integer is a nonzero power of two.
+ *
+ * @param value integer to inspect
+ * @return true when value is nonzero and has exactly one bit set
+ */
+[[nodiscard]] static inline bool is_pow2_u64(uint64_t value) {
+    return value != 0 && (value & (value - 1)) == 0;
+}
+
+/**
+ * return the smaller of two 32-bit unsigned integers.
+ *
+ * @param left first operand
+ * @param right second operand
+ * @return minimum of left and right
+ */
+[[nodiscard]] static inline uint32_t min_u32(uint32_t left, uint32_t right) {
+    return left < right ? left : right;
+}
+
+/**
+ * return the larger of two 32-bit unsigned integers.
+ *
+ * @param left first operand
+ * @param right second operand
+ * @return maximum of left and right
+ */
+[[nodiscard]] static inline uint32_t max_u32(uint32_t left, uint32_t right) {
+    return left > right ? left : right;
+}
+
+/**
+ * return the smaller of two 64-bit unsigned integers.
+ *
+ * @param left first operand
+ * @param right second operand
+ * @return minimum of left and right
+ */
+[[nodiscard]] static inline uint64_t min_u64(uint64_t left, uint64_t right) {
+    return left < right ? left : right;
+}
+
+/**
+ * return the larger of two 64-bit unsigned integers.
+ *
+ * @param left first operand
+ * @param right second operand
+ * @return maximum of left and right
+ */
+[[nodiscard]] static inline uint64_t max_u64(uint64_t left, uint64_t right) {
+    return left > right ? left : right;
+}

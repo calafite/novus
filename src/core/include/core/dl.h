@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-21
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/arena.h"
@@ -25,10 +30,5 @@ typedef struct {
  * and any other loader failure STATUS_ERR_IO; err receives the loader's message either way.
  */
 [[nodiscard]] ExecStatus dl_open(Arena* scratch, ByteSlice path, DlHandle* out, DlError* err);
-[[nodiscard]] ExecStatus dl_symbol(
-    DlHandle handle,
-    Arena* scratch,
-    ByteSlice name,
-    DlFn* out
-);
+[[nodiscard]] ExecStatus dl_symbol(DlHandle handle, Arena* scratch, ByteSlice name, DlFn* out);
 void dl_close(DlHandle handle);

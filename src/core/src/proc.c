@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-18
+ * modified: 2026-12-27
+ */
 #include "core/proc.h"
 
 #include "core/mem.h"
@@ -138,8 +143,8 @@ static void ignore_sigpipe(void) {
 
 static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out_pid) {
     constexpr int32_t RESET_SIGNALS[] = {
-        SIGPIPE, SIGINT,  SIGQUIT, SIGTERM, SIGHUP,  SIGCHLD, SIGWINCH,
-        SIGTSTP, SIGCONT, SIGABRT, SIGSEGV, SIGBUS,  SIGFPE,
+        SIGPIPE, SIGINT,  SIGQUIT, SIGTERM, SIGHUP, SIGCHLD, SIGWINCH,
+        SIGTSTP, SIGCONT, SIGABRT, SIGSEGV, SIGBUS, SIGFPE,
     };
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;

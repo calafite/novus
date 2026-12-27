@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-09-13
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/arena.h"
@@ -52,27 +57,15 @@ typedef struct {
 [[nodiscard]] ExecStatus fs_truncate(int32_t fd, uint64_t size);
 [[nodiscard]] ExecStatus fs_sync_fd(int32_t fd);
 [[nodiscard]] ExecStatus fs_sync_parent_dir(Arena* scratch, ByteSlice target_path);
-[[nodiscard]] ExecStatus fs_copy_metadata(
-    int32_t fd,
-    const FileStat* st,
-    bool* out_owner_ok
-);
-[[nodiscard]] ExecStatus fs_rename_replace(
-    Arena* scratch,
-    ByteSlice src_path,
-    ByteSlice dst_path
-);
+[[nodiscard]] ExecStatus fs_copy_metadata(int32_t fd, const FileStat* st, bool* out_owner_ok);
+[[nodiscard]] ExecStatus fs_rename_replace(Arena* scratch, ByteSlice src_path, ByteSlice dst_path);
 [[nodiscard]] ExecStatus fs_unlink(Arena* scratch, ByteSlice path);
 void fs_close(int32_t fd);
 uint64_t fs_monotonic_ns(void);
 
 [[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, HeapBuf* out_dir_path);
 [[nodiscard]] ExecStatus fs_remove_dir(Arena* scratch, ByteSlice dir_path);
-[[nodiscard]] ExecStatus fs_create_symlink(
-    Arena* scratch,
-    ByteSlice target,
-    ByteSlice link_path
-);
+[[nodiscard]] ExecStatus fs_create_symlink(Arena* scratch, ByteSlice target, ByteSlice link_path);
 [[nodiscard]] ExecStatus fs_create_hardlink(
     Arena* scratch,
     ByteSlice existing_path,
