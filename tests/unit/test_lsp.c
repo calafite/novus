@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-27
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #include "buffer/buffer.h"
@@ -865,7 +865,7 @@ static void test_shutdown_is_graceful(void) {
     t_init(&t, "");
     t_open(&t, "a.fk", "bye\n");
     wait_open(&t);
-    int32_t pid = server0(&t)->proc.pid;
+    int32_t pid = process_pid(server0(&t)->proc);
     uint64_t start = fs_monotonic_ns();
     lsp_shutdown_all(&t.fx.ws, 2000);
     TEST_ASSERT(fs_monotonic_ns() - start < 1500U * NS_PER_MS_T);
@@ -881,7 +881,7 @@ static void test_shutdown_is_bounded_without_answer(void) {
     t_init(&t, "--ignore-shutdown");
     t_open(&t, "a.fk", "stuck\n");
     wait_open(&t);
-    int32_t pid = server0(&t)->proc.pid;
+    int32_t pid = process_pid(server0(&t)->proc);
     uint64_t start = fs_monotonic_ns();
     lsp_shutdown_all(&t.fx.ws, 300);
     uint64_t took = fs_monotonic_ns() - start;

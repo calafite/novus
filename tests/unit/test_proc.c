@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-18
+ * modified: 2026-12-27
+ */
+#include "core/allocator.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/pages.h"
@@ -15,8 +21,8 @@ constexpr uint64_t PROC_TEST_GUARD_NS = 10ULL * 1000000000ULL;
 constexpr uint64_t PROC_TEST_CHUNK = 65536;
 
 typedef struct {
-    PageList out;
-    PageList err;
+    PageList* out;
+    PageList* err;
     ByteSlice input;
     uint64_t sent;
     bool stdin_closed_by_child;
@@ -25,62 +31,65 @@ typedef struct {
 
 static void run_init(Run* run, ByteSlice input) {
     *run = (Run){ .input = input };
+    TEST_ASSERT(page_list_create(allocator_heap(), &run->out) == STATUS_OK);
+    TEST_ASSERT(page_list_create(allocator_heap(), &run->err) == STATUS_OK);
 }
 
 static void run_destroy(Run* run) {
-    page_list_destroy(&run->out);
-    page_list_destroy(&run->err);
+    page_list_destroy(run->out);
+    page_list_destroy(run->err);
 }
 
-static void drain(Proc* proc, ProcStream stream, PageList* sink) {
+static void drain(ChildProcess* proc, ProcStream stream, PageList* sink) {
     for (;;) {
         MutByteSlice room = { 0 };
         TEST_ASSERT(page_list_tail(sink, &room) == STATUS_OK);
-        ProcIo io = proc_read(proc, stream, room.ptr, room.len);
+        ProcIo io = process_read(proc, stream, room.ptr, room.len);
         if (io.status == PROC_IO_OK) {
             page_list_commit(sink, io.count);
             continue;
         }
         if (io.status == PROC_IO_CLOSED) {
-            proc_close_stream(proc, stream);
+            process_close_stream(proc, stream);
         }
         TEST_ASSERT(io.status != PROC_IO_ERROR);
         return;
     }
 }
 
-static void feed(Proc* proc, Run* run) {
-    while (proc->fds[PROC_STDIN] >= 0) {
+static void feed(ChildProcess* proc, Run* run) {
+    while (process_stream_fd(proc, PROC_STDIN) >= 0) {
         if (run->sent == run->input.len) {
-            proc_close_stream(proc, PROC_STDIN);
+            process_close_stream(proc, PROC_STDIN);
             return;
         }
         uint64_t take = min_u64(run->input.len - run->sent, PROC_TEST_CHUNK);
-        ProcIo io = proc_write(proc, slice_from_parts(run->input.ptr + run->sent, take));
+        ProcIo io = process_write(proc, slice_from_parts(run->input.ptr + run->sent, take));
         if (io.status == PROC_IO_OK) {
             run->sent += io.count;
             continue;
         }
         if (io.status == PROC_IO_CLOSED) {
             run->stdin_closed_by_child = true;
-            proc_close_stream(proc, PROC_STDIN);
+            process_close_stream(proc, PROC_STDIN);
         }
         TEST_ASSERT(io.status != PROC_IO_ERROR);
         return;
     }
 }
 
-static void run_to_exit(Proc* proc, Run* run) {
+static void run_to_exit(ChildProcess* proc, Run* run) {
     uint64_t start = fs_monotonic_ns();
     feed(proc, run);
-    while (!proc->reaped) {
+    while (!process_is_reaped(proc)) {
         TEST_ASSERT(fs_monotonic_ns() - start < PROC_TEST_GUARD_NS);
         PollEntry entries[PROC_STREAM_COUNT];
         uint32_t count = 0;
         for (uint32_t i = 0; i < PROC_STREAM_COUNT; i += 1U) {
-            if (proc->fds[i] >= 0) {
+            int32_t stream_fd = process_stream_fd(proc, (ProcStream)i);
+            if (stream_fd >= 0) {
                 entries[count] = (PollEntry){
-                    .fd = proc->fds[i],
+                    .fd = stream_fd,
                     .events = i == (uint32_t)PROC_STDIN ? PROC_POLL_OUT : PROC_POLL_IN,
                     .tag = i,
                 };
@@ -96,24 +105,25 @@ static void run_to_exit(Proc* proc, Run* run) {
             if (entries[i].tag == (uint32_t)PROC_STDIN) {
                 feed(proc, run);
             } else if (entries[i].tag == (uint32_t)PROC_STDOUT) {
-                drain(proc, PROC_STDOUT, &run->out);
+                drain(proc, PROC_STDOUT, run->out);
             } else {
-                drain(proc, PROC_STDERR, &run->err);
+                drain(proc, PROC_STDERR, run->err);
             }
         }
-        if (proc->fds[PROC_STDOUT] < 0 && proc->fds[PROC_STDERR] < 0) {
-            (void)proc_poll_exit(proc);
+        if (process_stream_fd(proc, PROC_STDOUT) < 0 && process_stream_fd(proc, PROC_STDERR) < 0) {
+            (void)process_poll_exit(proc);
         }
     }
-    run->exit = proc->exit;
-    proc_close_all(proc);
+    run->exit = process_exit_status(proc);
+    process_close_all(proc);
 }
 
 static void run_command(const char* cmd, ByteSlice input, Run* run) {
     run_init(run, input);
-    Proc proc = { 0 };
-    TEST_ASSERT(proc_spawn(&proc, slice_from_cstr(cmd)) == STATUS_OK);
-    run_to_exit(&proc, run);
+    ChildProcess* proc = nullptr;
+    TEST_ASSERT(process_spawn(allocator_heap(), slice_from_cstr(cmd), &proc) == STATUS_OK);
+    run_to_exit(proc, run);
+    process_destroy(proc);
 }
 
 static bool page_eq(const PageList* list, const char* text) {
@@ -126,8 +136,8 @@ static bool page_eq(const PageList* list, const char* text) {
 }
 
 static void test_page_list(void) {
-    PageList list = { 0 };
-    page_list_init(&list);
+    PageList* list = nullptr;
+    TEST_ASSERT(page_list_create(allocator_heap(), &list) == STATUS_OK);
     HeapBuf want = { 0 };
     heap_buf_init(&want);
     uint8_t chunk[1000];
@@ -135,30 +145,32 @@ static void test_page_list(void) {
         for (uint32_t i = 0; i < sizeof(chunk); i += 1U) {
             chunk[i] = u8_from_u32((round * 7U + i) & 0xFFU);
         }
-        TEST_ASSERT(page_list_append(&list, slice_from_parts(chunk, sizeof(chunk))) == STATUS_OK);
+        TEST_ASSERT(page_list_append(list, slice_from_parts(chunk, sizeof(chunk))) == STATUS_OK);
         TEST_ASSERT(heap_buf_append(&want, chunk, sizeof(chunk)) == STATUS_OK);
     }
-    TEST_ASSERT(list.len == want.len);
-    TEST_ASSERT(list.len > 3U * PAGE_LIST_MAX_PAGE_BYTES);
+    TEST_ASSERT(page_list_length(list) == want.len);
+    TEST_ASSERT(page_list_length(list) > 3U * PAGE_LIST_MAX_PAGE_BYTES);
     HeapBuf flat = { 0 };
     heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(&list, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(list, &flat) == STATUS_OK);
     TEST_ASSERT(flat.len == want.len && memcmp(flat.data, want.data, (size_t)want.len) == 0);
-    page_list_clear(&list);
-    TEST_ASSERT(list.len == 0);
-    TEST_ASSERT(page_list_append(&list, slice_from_cstr("x")) == STATUS_OK);
-    TEST_ASSERT(page_eq(&list, "x"));
+    page_list_clear(list);
+    TEST_ASSERT(page_list_length(list) == 0);
+    TEST_ASSERT(page_list_append(list, slice_from_cstr("x")) == STATUS_OK);
+    TEST_ASSERT(page_eq(list, "x"));
     heap_buf_destroy(&flat);
     heap_buf_destroy(&want);
-    page_list_destroy(&list);
+    page_list_destroy(list);
+    page_list_destroy(nullptr);
+    TEST_ASSERT(page_list_length(nullptr) == 0);
 }
 
 static void test_cat_round_trip(void) {
     Run run;
     run_command("cat", slice_from_cstr("hello\nworld\n"), &run);
     TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
-    TEST_ASSERT(page_eq(&run.out, "hello\nworld\n"));
-    TEST_ASSERT(run.err.len == 0);
+    TEST_ASSERT(page_eq(run.out, "hello\nworld\n"));
+    TEST_ASSERT(page_list_length(run.err) == 0);
     run_destroy(&run);
 }
 
@@ -166,7 +178,7 @@ static void test_printf_ignores_stdin(void) {
     Run run;
     run_command("printf 'abc'", slice_empty(), &run);
     TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
-    TEST_ASSERT(page_eq(&run.out, "abc"));
+    TEST_ASSERT(page_eq(run.out, "abc"));
     run_destroy(&run);
 }
 
@@ -185,8 +197,8 @@ static void test_stderr_capture(void) {
     Run run;
     run_command("echo oops >&2; echo fine; exit 1", slice_empty(), &run);
     TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 1);
-    TEST_ASSERT(page_eq(&run.err, "oops\n"));
-    TEST_ASSERT(page_eq(&run.out, "fine\n"));
+    TEST_ASSERT(page_eq(run.err, "oops\n"));
+    TEST_ASSERT(page_eq(run.out, "fine\n"));
     run_destroy(&run);
 }
 
@@ -207,11 +219,11 @@ static void test_large_output(void) {
     Run run;
     run_command("yes | head -n 200000", slice_empty(), &run);
     TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
-    TEST_ASSERT(run.out.len == 400000U);
+    TEST_ASSERT(page_list_length(run.out) == 400000U);
     run_destroy(&run);
 
     run_command("head -c 5000000 /dev/zero | tr '\\0' 'a'", slice_empty(), &run);
-    TEST_ASSERT(run.out.len == 5000000U);
+    TEST_ASSERT(page_list_length(run.out) == 5000000U);
     run_destroy(&run);
 }
 
@@ -227,7 +239,7 @@ static void test_large_bidirectional_cat(void) {
     TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
     HeapBuf flat = { 0 };
     heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(&run.out, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(run.out, &flat) == STATUS_OK);
     TEST_ASSERT(flat.len == input.len && memcmp(flat.data, input.data, (size_t)input.len) == 0);
     heap_buf_destroy(&flat);
     run_destroy(&run);
@@ -235,47 +247,62 @@ static void test_large_bidirectional_cat(void) {
 }
 
 static void test_kill_sleeping_child(void) {
-    Proc proc = { 0 };
-    TEST_ASSERT(proc_spawn(&proc, slice_from_cstr("sleep 10")) == STATUS_OK);
-    TEST_ASSERT(!proc_poll_exit(&proc));
+    ChildProcess* proc = nullptr;
+    TEST_ASSERT(process_spawn(allocator_heap(), slice_from_cstr("sleep 10"), &proc) == STATUS_OK);
+    TEST_ASSERT(!process_poll_exit(proc));
     uint64_t start = fs_monotonic_ns();
-    proc_kill_and_reap(&proc);
+    process_terminate(proc, PROC_TERM_GRACE_MS);
     TEST_ASSERT(fs_monotonic_ns() - start < PROC_TEST_GUARD_NS);
-    TEST_ASSERT(proc.reaped);
-    TEST_ASSERT(proc.exit.kind == PROC_EXIT_SIGNALED && proc.exit.value == SIGTERM);
-    TEST_ASSERT(proc.fds[PROC_STDIN] < 0 && proc.fds[PROC_STDOUT] < 0);
-    proc_kill_and_reap(&proc);
+    TEST_ASSERT(process_is_reaped(proc));
+    ProcExit exit_info = process_exit_status(proc);
+    TEST_ASSERT(exit_info.kind == PROC_EXIT_SIGNALED && exit_info.value == SIGTERM);
+    TEST_ASSERT(
+        process_stream_fd(proc, PROC_STDIN) < 0 && process_stream_fd(proc, PROC_STDOUT) < 0
+    );
+    process_terminate(proc, PROC_TERM_GRACE_MS);
+    process_destroy(proc);
+    process_destroy(nullptr);
+    TEST_ASSERT(process_stream_fd(nullptr, PROC_STDIN) == -1);
+    TEST_ASSERT(process_is_reaped(nullptr));
+    TEST_ASSERT(process_pid(nullptr) == -1);
 }
 
 static void test_kill_term_ignoring_child(void) {
-    Proc proc = { 0 };
-    TEST_ASSERT(proc_spawn(&proc, slice_from_cstr("trap '' TERM; sleep 10")) == STATUS_OK);
+    ChildProcess* proc = nullptr;
+    TEST_ASSERT(
+        process_spawn(allocator_heap(), slice_from_cstr("trap '' TERM; sleep 10"), &proc)
+        == STATUS_OK
+    );
     struct timespec settle = { .tv_sec = 0, .tv_nsec = 100000000L };
     nanosleep(&settle, nullptr);
-    proc_kill_and_reap(&proc);
-    TEST_ASSERT(proc.reaped);
-    TEST_ASSERT(proc.exit.kind == PROC_EXIT_SIGNALED);
+    process_terminate(proc, PROC_TERM_GRACE_MS);
+    TEST_ASSERT(process_is_reaped(proc));
+    TEST_ASSERT(process_exit_status(proc).kind == PROC_EXIT_SIGNALED);
+    process_destroy(proc);
 }
 
 static void test_epipe_is_reported_not_fatal(void) {
-    Proc proc = { 0 };
-    TEST_ASSERT(proc_spawn(&proc, slice_from_cstr("exec 0<&-; sleep 0.2")) == STATUS_OK);
+    ChildProcess* proc = nullptr;
+    TEST_ASSERT(
+        process_spawn(allocator_heap(), slice_from_cstr("exec 0<&-; sleep 0.2"), &proc) == STATUS_OK
+    );
     uint8_t byte = 'x';
     ProcIoStatus status = PROC_IO_OK;
     uint64_t start = fs_monotonic_ns();
     while (status == PROC_IO_OK || status == PROC_IO_AGAIN) {
         TEST_ASSERT(fs_monotonic_ns() - start < PROC_TEST_GUARD_NS);
-        status = proc_write(&proc, slice_from_parts(&byte, 1)).status;
+        status = process_write(proc, slice_from_parts(&byte, 1)).status;
     }
     TEST_ASSERT(status == PROC_IO_CLOSED);
-    proc_kill_and_reap(&proc);
+    process_destroy(proc);
 }
 
 static void test_environment_and_group(void) {
     Run run;
-    run_command("test \"$$\" = \"$(ps -o pgid= -p $$ | tr -d ' ')\" && echo leader", slice_empty(),
-                &run);
-    TEST_ASSERT(page_eq(&run.out, "leader\n"));
+    run_command(
+        "test \"$$\" = \"$(ps -o pgid= -p $$ | tr -d ' ')\" && echo leader", slice_empty(), &run
+    );
+    TEST_ASSERT(page_eq(run.out, "leader\n"));
     run_destroy(&run);
 }
 

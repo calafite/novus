@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-26
+ * modified: 2026-12-27
+ */
 #include "lsp/frame.h"
 
 #include "core/pages.h"
@@ -98,8 +103,9 @@ static LspFrameStatus parse_headers(ByteSlice head, uint64_t* out_len) {
 LspFrameStatus lsp_frame_parse(const PageList* in, uint64_t off, LspFrame* out) {
     assert(in != nullptr);
     assert(out != nullptr);
-    assert(off <= in->len);
-    uint64_t avail = in->len - off;
+    uint64_t in_len = page_list_length(in);
+    assert(off <= in_len);
+    uint64_t avail = in_len - off;
     uint8_t head[LSP_HEADER_MAX];
     uint64_t take = min_u64(avail, LSP_HEADER_MAX);
     page_list_read(in, off, head, take);

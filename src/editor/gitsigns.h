@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 #pragma once
 
@@ -48,7 +48,7 @@ typedef struct {
     uint32_t buffer;
     uint64_t started_ns;
     GitSignBaseline baseline;
-    Proc proc;
+    ChildProcess* proc;
     HeapBuf out;
 } GitSigns;
 

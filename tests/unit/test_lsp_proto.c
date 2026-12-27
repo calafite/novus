@@ -1,3 +1,9 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-27
+ * modified: 2026-12-27
+ */
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/slice.h"
@@ -15,10 +21,10 @@
 
 constexpr uint32_t RANDOM_ROUNDS = 400;
 
-static PageList list_of(const char* text) {
-    PageList list = { 0 };
-    page_list_init(&list);
-    TEST_ASSERT(page_list_append(&list, slice_from_cstr(text)) == STATUS_OK);
+static PageList* list_of(const char* text) {
+    PageList* list = nullptr;
+    TEST_ASSERT(page_list_create(allocator_heap(), &list) == STATUS_OK);
+    TEST_ASSERT(page_list_append(list, slice_from_cstr(text)) == STATUS_OK);
     return list;
 }
 
@@ -26,41 +32,41 @@ static void test_frame_ready_and_split(void) {
     const char* wire = "Content-Length: 5\r\n\r\nhello";
     uint64_t total = strlen(wire);
     for (uint64_t cut = 0; cut < total; cut += 1U) {
-        PageList list = { 0 };
-        page_list_init(&list);
-        TEST_ASSERT(page_list_append(&list, slice_take(slice_from_cstr(wire), cut)) == STATUS_OK);
+        PageList* list = nullptr;
+        TEST_ASSERT(page_list_create(allocator_heap(), &list) == STATUS_OK);
+        TEST_ASSERT(page_list_append(list, slice_take(slice_from_cstr(wire), cut)) == STATUS_OK);
         LspFrame frame = { 0 };
-        TEST_ASSERT(lsp_frame_parse(&list, 0, &frame) == LSP_FRAME_NEED_MORE);
-        TEST_ASSERT(page_list_append(&list, slice_drop(slice_from_cstr(wire), cut)) == STATUS_OK);
-        TEST_ASSERT(lsp_frame_parse(&list, 0, &frame) == LSP_FRAME_READY);
+        TEST_ASSERT(lsp_frame_parse(list, 0, &frame) == LSP_FRAME_NEED_MORE);
+        TEST_ASSERT(page_list_append(list, slice_drop(slice_from_cstr(wire), cut)) == STATUS_OK);
+        TEST_ASSERT(lsp_frame_parse(list, 0, &frame) == LSP_FRAME_READY);
         TEST_ASSERT(frame.body_len == 5U && frame.body_off == total - 5U);
-        page_list_destroy(&list);
+        page_list_destroy(list);
     }
 }
 
 static void test_frame_coalesced(void) {
-    PageList list = list_of("Content-Length: 2\r\n\r\nabContent-Length: 3\r\n\r\nxyz");
+    PageList* list = list_of("Content-Length: 2\r\n\r\nabContent-Length: 3\r\n\r\nxyz");
     LspFrame frame = { 0 };
-    TEST_ASSERT(lsp_frame_parse(&list, 0, &frame) == LSP_FRAME_READY);
+    TEST_ASSERT(lsp_frame_parse(list, 0, &frame) == LSP_FRAME_READY);
     TEST_ASSERT(frame.body_len == 2U);
     uint64_t next = frame.body_off + frame.body_len;
-    TEST_ASSERT(lsp_frame_parse(&list, next, &frame) == LSP_FRAME_READY);
+    TEST_ASSERT(lsp_frame_parse(list, next, &frame) == LSP_FRAME_READY);
     TEST_ASSERT(frame.body_len == 3U);
-    TEST_ASSERT(frame.body_off + frame.body_len == list.len);
-    page_list_destroy(&list);
+    TEST_ASSERT(frame.body_off + frame.body_len == page_list_length(list));
+    page_list_destroy(list);
 }
 
 static void test_frame_headers(void) {
     LspFrame frame = { 0 };
-    PageList a = list_of("content-length: 1\r\nContent-Type: application/vscode-jsonrpc\r\n\r\nx");
-    TEST_ASSERT(lsp_frame_parse(&a, 0, &frame) == LSP_FRAME_READY);
-    page_list_destroy(&a);
-    PageList b = list_of("Content-Length:   4  \r\nX-Other: yes\r\n\r\nabcd");
-    TEST_ASSERT(lsp_frame_parse(&b, 0, &frame) == LSP_FRAME_READY && frame.body_len == 4U);
-    page_list_destroy(&b);
-    PageList c = list_of("Content-Length: 0\r\n\r\n");
-    TEST_ASSERT(lsp_frame_parse(&c, 0, &frame) == LSP_FRAME_READY && frame.body_len == 0);
-    page_list_destroy(&c);
+    PageList* a = list_of("content-length: 1\r\nContent-Type: application/vscode-jsonrpc\r\n\r\nx");
+    TEST_ASSERT(lsp_frame_parse(a, 0, &frame) == LSP_FRAME_READY);
+    page_list_destroy(a);
+    PageList* b = list_of("Content-Length:   4  \r\nX-Other: yes\r\n\r\nabcd");
+    TEST_ASSERT(lsp_frame_parse(b, 0, &frame) == LSP_FRAME_READY && frame.body_len == 4U);
+    page_list_destroy(b);
+    PageList* c = list_of("Content-Length: 0\r\n\r\n");
+    TEST_ASSERT(lsp_frame_parse(c, 0, &frame) == LSP_FRAME_READY && frame.body_len == 0);
+    page_list_destroy(c);
 }
 
 static void test_frame_malformed(void) {
@@ -74,50 +80,55 @@ static void test_frame_malformed(void) {
         "Content-Length: 99999999999999999999999\r\n\r\n",
     };
     for (uint32_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i += 1U) {
-        PageList list = list_of(BAD[i]);
+        PageList* list = list_of(BAD[i]);
         LspFrame frame = { 0 };
-        LspFrameStatus st = lsp_frame_parse(&list, 0, &frame);
+        LspFrameStatus st = lsp_frame_parse(list, 0, &frame);
         TEST_ASSERT(st == LSP_FRAME_ERR_HEADER || st == LSP_FRAME_ERR_TOO_LARGE);
-        page_list_destroy(&list);
+        page_list_destroy(list);
     }
 }
 
 static void test_frame_oversize(void) {
-    PageList big = list_of("Content-Length: 67108865\r\n\r\n");
+    PageList* big = list_of("Content-Length: 67108865\r\n\r\n");
     LspFrame frame = { 0 };
-    TEST_ASSERT(lsp_frame_parse(&big, 0, &frame) == LSP_FRAME_ERR_TOO_LARGE);
-    page_list_destroy(&big);
-    PageList edge = list_of("Content-Length: 67108864\r\n\r\n");
-    TEST_ASSERT(lsp_frame_parse(&edge, 0, &frame) == LSP_FRAME_NEED_MORE);
-    page_list_destroy(&edge);
-    PageList endless = { 0 };
-    page_list_init(&endless);
+    TEST_ASSERT(lsp_frame_parse(big, 0, &frame) == LSP_FRAME_ERR_TOO_LARGE);
+    page_list_destroy(big);
+    PageList* edge = list_of("Content-Length: 67108864\r\n\r\n");
+    TEST_ASSERT(lsp_frame_parse(edge, 0, &frame) == LSP_FRAME_NEED_MORE);
+    page_list_destroy(edge);
+    PageList* endless = nullptr;
+    TEST_ASSERT(page_list_create(allocator_heap(), &endless) == STATUS_OK);
     for (uint32_t i = 0; i < 200U; i += 1U) {
         ByteSlice pad = slice_from_cstr("X-Pad: 0123456789\r\n");
-        TEST_ASSERT(page_list_append(&endless, pad) == STATUS_OK);
+        TEST_ASSERT(page_list_append(endless, pad) == STATUS_OK);
     }
-    TEST_ASSERT(lsp_frame_parse(&endless, 0, &frame) == LSP_FRAME_ERR_HEADER);
-    page_list_destroy(&endless);
-    PageList noise = list_of("garbage without any header terminator");
-    TEST_ASSERT(lsp_frame_parse(&noise, 0, &frame) == LSP_FRAME_NEED_MORE);
-    page_list_destroy(&noise);
+    TEST_ASSERT(lsp_frame_parse(endless, 0, &frame) == LSP_FRAME_ERR_HEADER);
+    page_list_destroy(endless);
+    PageList* noise = list_of("garbage without any header terminator");
+    TEST_ASSERT(lsp_frame_parse(noise, 0, &frame) == LSP_FRAME_NEED_MORE);
+    page_list_destroy(noise);
 }
 
 static void test_frame_write_header(void) {
-    PageList out = { 0 };
-    page_list_init(&out);
-    TEST_ASSERT(lsp_frame_write_header(&out, 12345) == STATUS_OK);
+    PageList* out = nullptr;
+    TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
+    TEST_ASSERT(lsp_frame_write_header(out, 12345) == STATUS_OK);
     HeapBuf flat = { 0 };
     heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(&out, &flat) == STATUS_OK);
-    TEST_ASSERT(slice_eq(slice_from_parts(flat.data, flat.len),
-                         slice_from_cstr("Content-Length: 12345\r\n\r\n")));
+    TEST_ASSERT(page_list_flatten(out, &flat) == STATUS_OK);
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(flat.data, flat.len), slice_from_cstr("Content-Length: 12345\r\n\r\n")
+    ));
     heap_buf_destroy(&flat);
-    page_list_destroy(&out);
+    page_list_destroy(out);
 }
 
 static void test_encoding_columns(void) {
-    ByteSlice line = slice_from_cstr("a\xC3\xA9" "\xF0\x9F\x98\x80" "z");
+    ByteSlice line = slice_from_cstr(
+        "a\xC3\xA9"
+        "\xF0\x9F\x98\x80"
+        "z"
+    );
     TEST_ASSERT(lsp_col_from_byte(line, 0, LSP_ENC_UTF16) == 0);
     TEST_ASSERT(lsp_col_from_byte(line, 1, LSP_ENC_UTF16) == 1);
     TEST_ASSERT(lsp_col_from_byte(line, 3, LSP_ENC_UTF16) == 2);
@@ -133,7 +144,11 @@ static void test_encoding_columns(void) {
 }
 
 static void test_encoding_invalid_bytes(void) {
-    ByteSlice line = slice_from_parts((const uint8_t*)"a\xFF" "b", 3);
+    ByteSlice line = slice_from_parts(
+        (const uint8_t*)"a\xFF"
+                        "b",
+        3
+    );
     TEST_ASSERT(lsp_col_from_byte(line, 2, LSP_ENC_UTF16) == 2);
     TEST_ASSERT(lsp_col_from_byte(line, 2, LSP_ENC_UTF8) == 1U + LSP_RAW_BYTE_UTF8_UNITS);
     TEST_ASSERT(lsp_byte_from_col(line, 2, LSP_ENC_UTF16) == 2);
@@ -222,10 +237,14 @@ static void ref_apply(HeapBuf* text, yyjson_val* change, LspEncoding enc) {
     if (range != nullptr) {
         yyjson_val* a = yyjson_obj_get(range, "start");
         yyjson_val* b = yyjson_obj_get(range, "end");
-        from = ref_byte(cur, (uint32_t)yyjson_get_uint(yyjson_obj_get(a, "line")),
-                        (uint32_t)yyjson_get_uint(yyjson_obj_get(a, "character")), enc);
-        to = ref_byte(cur, (uint32_t)yyjson_get_uint(yyjson_obj_get(b, "line")),
-                      (uint32_t)yyjson_get_uint(yyjson_obj_get(b, "character")), enc);
+        from = ref_byte(
+            cur, (uint32_t)yyjson_get_uint(yyjson_obj_get(a, "line")),
+            (uint32_t)yyjson_get_uint(yyjson_obj_get(a, "character")), enc
+        );
+        to = ref_byte(
+            cur, (uint32_t)yyjson_get_uint(yyjson_obj_get(b, "line")),
+            (uint32_t)yyjson_get_uint(yyjson_obj_get(b, "character")), enc
+        );
     }
     HeapBuf next = { 0 };
     heap_buf_init(&next);
@@ -321,21 +340,22 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
     }
     TEST_ASSERT(heap_buf_append(&expect, cur.ptr + at, cur.len - at) == STATUS_OK);
 
-    PageList out = { 0 };
-    page_list_init(&out);
+    PageList* out = nullptr;
+    TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
     ByteSlice ins_all = slice_from_parts(ins.data, ins.len);
     TEST_ASSERT(
-        lsp_mirror_apply(&m, enc, incremental, list, count, ins_all, &out, &need_full) == STATUS_OK
+        lsp_mirror_apply(&m, enc, incremental, list, count, ins_all, out, &need_full) == STATUS_OK
     );
-    TEST_ASSERT(slice_eq(slice_from_parts(m.text.data, m.text.len),
-                         slice_from_parts(expect.data, expect.len)));
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(m.text.data, m.text.len), slice_from_parts(expect.data, expect.len)
+    ));
     TEST_ASSERT(lsp_mirror_line_count(&m) > 0);
     if (incremental && !need_full && count > 0) {
         HeapBuf json = { 0 };
         heap_buf_init(&json);
         TEST_ASSERT(heap_buf_append(&json, "[", 1) == STATUS_OK);
-        TEST_ASSERT(page_list_flatten(&out, &json) == STATUS_OK);
+        TEST_ASSERT(page_list_flatten(out, &json) == STATUS_OK);
         TEST_ASSERT(heap_buf_append(&json, "]", 1) == STATUS_OK);
         yyjson_doc* doc = yyjson_read((const char*)json.data, json.len, 0);
         TEST_ASSERT(doc != nullptr);
@@ -347,12 +367,13 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
         yyjson_arr_foreach(arr, idx, max, item) {
             ref_apply(&client, item, enc);
         }
-        TEST_ASSERT(slice_eq(slice_from_parts(client.data, client.len),
-                             slice_from_parts(expect.data, expect.len)));
+        TEST_ASSERT(slice_eq(
+            slice_from_parts(client.data, client.len), slice_from_parts(expect.data, expect.len)
+        ));
         yyjson_doc_free(doc);
         heap_buf_destroy(&json);
     }
-    page_list_destroy(&out);
+    page_list_destroy(out);
     heap_buf_destroy(&edits);
     heap_buf_destroy(&ins);
     heap_buf_destroy(&expect);
@@ -374,29 +395,38 @@ static void test_mirror_conflict_and_full(void) {
     LspMirror m = { 0 };
     lsp_mirror_init(&m);
     TEST_ASSERT(lsp_mirror_set_text(&m, slice_from_cstr("hello")) == STATUS_OK);
-    PageList out = { 0 };
-    page_list_init(&out);
+    PageList* out = nullptr;
+    TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
     LspEdit past_end = { .pos = 4, .del_len = 5, .ins_len = 0, .new_pos = 4 };
-    TEST_ASSERT(lsp_mirror_apply(&m, LSP_ENC_UTF16, true, &past_end, 1, slice_empty(), &out,
-                                 &need_full) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(
+        lsp_mirror_apply(&m, LSP_ENC_UTF16, true, &past_end, 1, slice_empty(), out, &need_full)
+        == STATUS_ERR_CONFLICT
+    );
     TEST_ASSERT(slice_eq(slice_from_parts(m.text.data, m.text.len), slice_from_cstr("hello")));
     LspEdit wrong_ins = { .pos = 0, .del_len = 0, .ins_len = 3, .new_pos = 0 };
-    TEST_ASSERT(lsp_mirror_apply(&m, LSP_ENC_UTF16, true, &wrong_ins, 1, slice_from_cstr("ab"),
-                                 &out, &need_full) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(
+        lsp_mirror_apply(
+            &m, LSP_ENC_UTF16, true, &wrong_ins, 1, slice_from_cstr("ab"), out, &need_full
+        )
+        == STATUS_ERR_CONFLICT
+    );
     LspEdit overlap[2] = { { 0, 3, 0, 0 }, { 2, 1, 0, 0 } };
-    TEST_ASSERT(lsp_mirror_apply(&m, LSP_ENC_UTF16, true, overlap, 2, slice_empty(), &out,
-                                 &need_full) == STATUS_ERR_CONFLICT);
-    page_list_destroy(&out);
-    page_list_init(&out);
-    TEST_ASSERT(lsp_mirror_emit_full(&m, &out) == STATUS_OK);
+    TEST_ASSERT(
+        lsp_mirror_apply(&m, LSP_ENC_UTF16, true, overlap, 2, slice_empty(), out, &need_full)
+        == STATUS_ERR_CONFLICT
+    );
+    page_list_destroy(out);
+    TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_emit_full(&m, out) == STATUS_OK);
     HeapBuf flat = { 0 };
     heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(&out, &flat) == STATUS_OK);
-    TEST_ASSERT(slice_eq(slice_from_parts(flat.data, flat.len),
-                         slice_from_cstr("{\"text\":\"hello\"}")));
+    TEST_ASSERT(page_list_flatten(out, &flat) == STATUS_OK);
+    TEST_ASSERT(
+        slice_eq(slice_from_parts(flat.data, flat.len), slice_from_cstr("{\"text\":\"hello\"}"))
+    );
     heap_buf_destroy(&flat);
-    page_list_destroy(&out);
+    page_list_destroy(out);
     lsp_mirror_destroy(&m);
 }
 
@@ -404,37 +434,51 @@ static void test_mirror_crlf_split_needs_full(void) {
     LspMirror m = { 0 };
     lsp_mirror_init(&m);
     TEST_ASSERT(lsp_mirror_set_text(&m, slice_from_cstr("a\r\nb")) == STATUS_OK);
-    PageList out = { 0 };
-    page_list_init(&out);
+    PageList* out = nullptr;
+    TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
     LspEdit e = { .pos = 2, .del_len = 0, .ins_len = 1, .new_pos = 2 };
-    TEST_ASSERT(lsp_mirror_apply(&m, LSP_ENC_UTF16, true, &e, 1, slice_from_cstr("X"), &out,
-                                 &need_full) == STATUS_OK);
+    TEST_ASSERT(
+        lsp_mirror_apply(&m, LSP_ENC_UTF16, true, &e, 1, slice_from_cstr("X"), out, &need_full)
+        == STATUS_OK
+    );
     TEST_ASSERT(need_full);
     TEST_ASSERT(slice_eq(slice_from_parts(m.text.data, m.text.len), slice_from_cstr("a\rX\nb")));
-    page_list_destroy(&out);
+    page_list_destroy(out);
     lsp_mirror_destroy(&m);
 }
 
 static void test_jsonw_escapes(void) {
-    PageList out = { 0 };
-    page_list_init(&out);
-    ByteSlice text = slice_from_parts((const uint8_t*)"a\"b\\c\n\t\x01\xFF" "d", 10);
-    TEST_ASSERT(page_list_append(&out, slice_empty()) == STATUS_OK);
+    PageList* out = nullptr;
+    TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
+    ByteSlice text = slice_from_parts(
+        (const uint8_t*)"a\"b\\c\n\t\x01\xFF"
+                        "d",
+        10
+    );
+    TEST_ASSERT(page_list_append(out, slice_empty()) == STATUS_OK);
     LspMirror m = { 0 };
     lsp_mirror_init(&m);
     TEST_ASSERT(lsp_mirror_set_text(&m, text) == STATUS_OK);
-    TEST_ASSERT(lsp_mirror_emit_full(&m, &out) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_emit_full(&m, out) == STATUS_OK);
     HeapBuf flat = { 0 };
     heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(&out, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(out, &flat) == STATUS_OK);
     yyjson_doc* doc = yyjson_read((const char*)flat.data, flat.len, 0);
     TEST_ASSERT(doc != nullptr);
     const char* got = yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "text"));
-    TEST_ASSERT(strncmp(got, "a\"b\\c\n\t\x01\xEF\xBF\xBD" "d", 12) == 0);
+    TEST_ASSERT(
+        strncmp(
+            got,
+            "a\"b\\c\n\t\x01\xEF\xBF\xBD"
+            "d",
+            12
+        )
+        == 0
+    );
     yyjson_doc_free(doc);
     heap_buf_destroy(&flat);
-    page_list_destroy(&out);
+    page_list_destroy(out);
     lsp_mirror_destroy(&m);
 }
 

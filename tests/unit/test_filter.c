@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-19
+ * modified: 2026-12-27
+ */
 #include "buffer/buffer.h"
 #include "core/arena.h"
 #include "core/fs.h"
@@ -255,7 +260,7 @@ static void test_ctrl_c_cancels_whole_batch(void) {
     TEST_ASSERT(fx.ws.filter.live == 3U);
     int32_t pids[3];
     for (uint64_t i = 0; i < 3U; i += 1U) {
-        pids[i] = ffx_target(&fx, i)->proc.pid;
+        pids[i] = process_pid(ffx_target(&fx, i)->proc);
     }
     uint64_t start = fs_monotonic_ns();
     keys(&fx, "<C-c>");
@@ -355,7 +360,7 @@ static void test_deleted_target_is_dropped_and_reported(void) {
     ffx_init(&fx, "aa\nbb\ncc\n");
     FX_SET(&fx, 0, fwd(0, 2), fwd(3, 5), fwd(6, 8));
     keys(&fx, "|sleep 0.2; tr a-z A-Z<CR>");
-    int32_t middle = ffx_target(&fx, 1)->proc.pid;
+    int32_t middle = process_pid(ffx_target(&fx, 1)->proc);
     FX_SET(&fx, 0, fwd(3, 5));
     keys(&fx, "d");
     FX_TEXT(&fx, "aa\n\ncc\n");
@@ -414,7 +419,7 @@ static void test_closing_buffer_cancels_batch(void) {
     FX_SET(&fx, 0, fwd(0, 3));
     BufferId doomed = fx_view(&fx)->buffer;
     keys(&fx, "|sleep 10; cat<CR>");
-    int32_t pid = ffx_target(&fx, 0)->proc.pid;
+    int32_t pid = process_pid(ffx_target(&fx, 0)->proc);
     BufferId other = BUFFER_NULL;
     TEST_ASSERT(ws_new_scratch(&fx.ws, &other) == STATUS_OK);
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
@@ -487,7 +492,8 @@ static void test_child_that_ignores_stdin_with_large_selection(void) {
         buffer_apply_edit(
             fx_buf(&fx), 0, 0, slice_from_parts(big.data, big.len), slice_empty(), slice_empty(),
             nullptr
-        ) == STATUS_OK
+        )
+        == STATUS_OK
     );
     heap_buf_destroy(&big);
     FX_SET(&fx, 0, fwd(0, 2U * 1024U * 1024U));
@@ -515,7 +521,7 @@ static void test_destroy_with_running_children(void) {
     ffx_init(&fx, "a\nb\n");
     FX_SET(&fx, 0, fwd(0, 1), fwd(2, 3));
     keys(&fx, "|sleep 10<CR>");
-    int32_t pid = ffx_target(&fx, 0)->proc.pid;
+    int32_t pid = process_pid(ffx_target(&fx, 0)->proc);
     uint64_t start = fs_monotonic_ns();
     fx_destroy(&fx);
     TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
@@ -577,20 +583,17 @@ int main(void) {
         { "set_filter_jobs", test_set_filter_jobs },
         { "filter_jobs_one_serializes_children", test_filter_jobs_one_serializes_children },
         { "filter_jobs_cap_allows_parallelism", test_filter_jobs_cap_allows_parallelism },
-        { "failure_discards_batch_and_shows_stderr",
-          test_failure_discards_batch_and_shows_stderr },
+        { "failure_discards_batch_and_shows_stderr", test_failure_discards_batch_and_shows_stderr },
         { "one_failing_child_discards_successful_outputs",
           test_one_failing_child_discards_successful_outputs },
         { "signal_and_spawn_style_failures", test_signal_and_spawn_style_failures },
         { "ctrl_c_cancels_whole_batch", test_ctrl_c_cancels_whole_batch },
-        { "second_filter_is_rejected_while_running",
-          test_second_filter_is_rejected_while_running },
+        { "second_filter_is_rejected_while_running", test_second_filter_is_rejected_while_running },
         { "prompt_cancel_and_empty_command", test_prompt_cancel_and_empty_command },
         { "insert_before_target_in_same_view_remaps",
           test_insert_before_target_in_same_view_remaps },
         { "edit_in_another_view_remaps", test_edit_in_another_view_remaps },
-        { "undo_before_target_remaps_through_steps",
-          test_undo_before_target_remaps_through_steps },
+        { "undo_before_target_remaps_through_steps", test_undo_before_target_remaps_through_steps },
         { "deleted_target_is_dropped_and_reported", test_deleted_target_is_dropped_and_reported },
         { "all_targets_deleted", test_all_targets_deleted },
         { "insert_group_defers_application", test_insert_group_defers_application },

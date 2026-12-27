@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-07
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/arena.h"
@@ -17,7 +22,7 @@ constexpr int32_t GINST_REAP_POLL_MS = 50;
 typedef struct {
     bool active;
     GrammarSpec spec;
-    Proc proc;
+    ChildProcess* proc;
     HeapBuf config_dir;
     HeapBuf err;
 } GrammarInstall;

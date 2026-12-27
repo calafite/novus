@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-26
+ * modified: 2026-12-27
+ */
 #include "lsp/mirror.h"
 
 #include "buffer/buffer.h"
@@ -145,8 +150,8 @@ bool lsp_mirror_pos_from_byte(const LspMirror* m, LspEncoding enc, uint64_t byte
     if (at > end) {
         return false;
     }
-    uint64_t col = lsp_col_from_byte(slice_from_parts(m->text.data + begin, end - begin),
-                                     at - begin, enc);
+    uint64_t col =
+        lsp_col_from_byte(slice_from_parts(m->text.data + begin, end - begin), at - begin, enc);
     if (line > POS_LIMIT || col > POS_LIMIT) {
         return false;
     }
@@ -183,7 +188,7 @@ static ExecStatus emit_pos(PageList* out, LspPos pos) {
 
 static ExecStatus emit_change(PageList* out, LspPos start, LspPos end, ByteSlice text) {
     ExecStatus st = STATUS_OK;
-    if (out->len > 0) {
+    if (page_list_length(out) > 0) {
         st = jsonw_raw(out, slice_from_cstr(","));
     }
     if (st == STATUS_OK) {
@@ -238,7 +243,7 @@ static ExecStatus emit_edits(
         LspPos start = { 0 };
         LspPos end = { 0 };
         bool ok = lsp_mirror_pos_from_byte(m, enc, e->pos, &start)
-            && lsp_mirror_pos_from_byte(m, enc, e->pos + e->del_len, &end);
+                  && lsp_mirror_pos_from_byte(m, enc, e->pos + e->del_len, &end);
         if (!ok) {
             *out_need_full = true;
             return STATUS_OK;
@@ -299,8 +304,7 @@ static ExecStatus rebuild(LspMirror* m, const LspEdit* edits, uint64_t count, By
 static ExecStatus merge_lines(LspMirror* m, const LspEdit* edits, uint64_t count) {
     uint64_t old_n = starts_count(m);
     uint64_t new_nl = m->newlines.len / (uint64_t)sizeof(uint64_t);
-    ExecStatus st =
-        heap_buf_resize(&m->lines_next, (old_n + new_nl) * (uint64_t)sizeof(uint64_t));
+    ExecStatus st = heap_buf_resize(&m->lines_next, (old_n + new_nl) * (uint64_t)sizeof(uint64_t));
     if (st != STATUS_OK) {
         return st;
     }

@@ -9,6 +9,7 @@
 #include "buffer/change.h"
 #include "buffer/piece_tree.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -366,37 +367,39 @@ static ExecStatus send_did_open(Workspace* ws, BufferId id, LspServer* srv) {
     const BufferSlot* slot = ws_buffer_const(ws, id);
     ByteSlice lang = slice_empty();
     (void)lsp_buffer_language(ws, slot, &lang);
-    PageList body = { 0 };
-    page_list_init(&body);
-    ExecStatus st = begin_body(&body, "textDocument/didOpen");
+    PageList* body = nullptr;
+    ExecStatus st = page_list_create(allocator_heap(), &body);
     if (st == STATUS_OK) {
-        st = jsonw_string(&body, heap_slice(&doc->uri));
+        st = begin_body(body, "textDocument/didOpen");
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr(",\"languageId\":"));
+        st = jsonw_string(body, heap_slice(&doc->uri));
     }
     if (st == STATUS_OK) {
-        st = jsonw_string(&body, language_id(lang, heap_slice(&slot->buf.file_path)));
+        st = jsonw_raw(body, slice_from_cstr(",\"languageId\":"));
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr(",\"version\":"));
+        st = jsonw_string(body, language_id(lang, heap_slice(&slot->buf.file_path)));
     }
     if (st == STATUS_OK) {
-        st = jsonw_u64(&body, doc->version);
+        st = jsonw_raw(body, slice_from_cstr(",\"version\":"));
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr(",\"text\":"));
+        st = jsonw_u64(body, doc->version);
     }
     if (st == STATUS_OK) {
-        st = jsonw_string(&body, heap_slice(&doc->mirror.text));
+        st = jsonw_raw(body, slice_from_cstr(",\"text\":"));
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr("}}}"));
+        st = jsonw_string(body, heap_slice(&doc->mirror.text));
     }
     if (st == STATUS_OK) {
-        st = send_json_body(srv, &body);
+        st = jsonw_raw(body, slice_from_cstr("}}}"));
     }
-    page_list_destroy(&body);
+    if (st == STATUS_OK) {
+        st = send_json_body(srv, body);
+    }
+    page_list_destroy(body);
     return st;
 }
 
@@ -434,19 +437,21 @@ static ExecStatus open_doc(Workspace* ws, BufferId id, uint32_t idx) {
 
 static ExecStatus send_did_close(Workspace* ws, BufferId id, LspServer* srv) {
     LspDoc* doc = doc_of(ws, id);
-    PageList body = { 0 };
-    page_list_init(&body);
-    ExecStatus st = begin_body(&body, "textDocument/didClose");
+    PageList* body = nullptr;
+    ExecStatus st = page_list_create(allocator_heap(), &body);
     if (st == STATUS_OK) {
-        st = jsonw_string(&body, heap_slice(&doc->uri));
+        st = begin_body(body, "textDocument/didClose");
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr("}}}"));
+        st = jsonw_string(body, heap_slice(&doc->uri));
     }
     if (st == STATUS_OK) {
-        st = send_json_body(srv, &body);
+        st = jsonw_raw(body, slice_from_cstr("}}}"));
     }
-    page_list_destroy(&body);
+    if (st == STATUS_OK) {
+        st = send_json_body(srv, body);
+    }
+    page_list_destroy(body);
     (void)ws;
     return st;
 }
@@ -793,14 +798,15 @@ static void unbind_all(Workspace* ws, uint32_t idx, bool crashed) {
     }
 }
 
-static ByteSlice exit_text(const Proc* proc, uint8_t* storage, uint32_t cap) {
+static ByteSlice exit_text(const ChildProcess* proc, uint8_t* storage, uint32_t cap) {
     MsgBuf msg = { 0 };
-    if (proc->exit.kind == PROC_EXIT_NORMAL) {
+    ProcExit exit_info = process_exit_status(proc);
+    if (exit_info.kind == PROC_EXIT_NORMAL) {
         msgbuf_append(&msg, slice_from_cstr("exit "));
     } else {
         msgbuf_append(&msg, slice_from_cstr("signal "));
     }
-    msgbuf_append_u64(&msg, proc->exit.value);
+    msgbuf_append_u64(&msg, exit_info.value);
     uint64_t len = min_u64(msg.len, cap);
     core_memcpy(storage, msg.data, len);
     return slice_from_parts(storage, len);
@@ -810,8 +816,8 @@ static void server_gone(Workspace* ws, uint32_t idx, DeathKind kind) {
     LspServer* srv = server_at(ws, idx);
     LspConfig* cfg = &ws->lsp.configs[srv->config];
     bool expected = srv->state == LSP_SRV_STOPPING;
-    if (!srv->proc.reaped) {
-        proc_kill_and_reap(&srv->proc);
+    if (!process_is_reaped(srv->proc)) {
+        process_terminate(srv->proc, PROC_TERM_GRACE_MS);
     }
     if (!expected) {
         cfg->crashes = u8_from_u32(min_u32((uint32_t)cfg->crashes + 1U, UINT8_MAX));
@@ -822,7 +828,7 @@ static void server_gone(Workspace* ws, uint32_t idx, DeathKind kind) {
         switch (kind) {
         case DEATH_EXITED:
             msgbuf_append(&msg, slice_from_cstr(": server exited ("));
-            msgbuf_append(&msg, exit_text(&srv->proc, storage, sizeof(storage)));
+            msgbuf_append(&msg, exit_text(srv->proc, storage, sizeof(storage)));
             msgbuf_append(&msg, slice_from_cstr("); see :lsp-info"));
             break;
         case DEATH_PROTOCOL:
@@ -1097,7 +1103,7 @@ static ExecStatus begin_stop(Workspace* ws, uint32_t idx, uint64_t deadline_ns) 
     srv->state = LSP_SRV_STOPPING;
     srv->deadline_ns = deadline_ns;
     if (!handshaken) {
-        proc_signal_term(&srv->proc);
+        process_signal_term(srv->proc);
         return STATUS_OK;
     }
     uint64_t id = 0;
@@ -1464,11 +1470,12 @@ static ExecStatus service_server(Workspace* ws, uint32_t idx, bool* changed) {
     if (st != STATUS_OK || gone) {
         return st;
     }
-    if (srv->exit_sent && !lsp_server_wants_write(srv) && srv->proc.fds[PROC_STDIN] >= 0) {
-        proc_close_stream(&srv->proc, PROC_STDIN);
+    if (srv->exit_sent && !lsp_server_wants_write(srv)
+        && process_stream_fd(srv->proc, PROC_STDIN) >= 0) {
+        process_close_stream(srv->proc, PROC_STDIN);
     }
     uint64_t now = fs_monotonic_ns();
-    if (proc_poll_exit(&srv->proc)) {
+    if (process_poll_exit(srv->proc)) {
         server_gone(ws, idx, DEATH_EXITED);
         *changed = true;
         return STATUS_OK;
@@ -1502,13 +1509,13 @@ uint32_t lsp_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
             continue;
         }
         for (uint32_t s = 0; s < PROC_STREAM_COUNT; s += 1U) {
-            bool wanted =
-                s == (uint32_t)PROC_STDIN ? lsp_server_wants_write(srv) : srv->proc.fds[s] >= 0;
+            int32_t stream_fd = process_stream_fd(srv->proc, (ProcStream)s);
+            bool wanted = s == (uint32_t)PROC_STDIN ? lsp_server_wants_write(srv) : stream_fd >= 0;
             if (!wanted || n >= cap) {
                 continue;
             }
             out[n] = (PollEntry){
-                .fd = srv->proc.fds[s],
+                .fd = stream_fd,
                 .events = s == (uint32_t)PROC_STDIN ? PROC_POLL_OUT : PROC_POLL_IN,
                 .revents = 0,
                 .tag = (i << 2) | s,
@@ -1674,7 +1681,7 @@ bool lsp_supported(void) {
 typedef struct {
     HeapBuf edits;
     HeapBuf ins;
-    PageList changes;
+    PageList* changes;
     bool need_full;
 } StepScratch;
 
@@ -1733,8 +1740,7 @@ static ExecStatus gather_step(
 static ExecStatus apply_step(LspDoc* doc, LspEncoding enc, bool incremental, StepScratch* sc) {
     return lsp_mirror_apply(
         &doc->mirror, enc, incremental, (const LspEdit*)sc->edits.data,
-        sc->edits.len / (uint64_t)sizeof(LspEdit), heap_slice(&sc->ins), &sc->changes,
-        &sc->need_full
+        sc->edits.len / (uint64_t)sizeof(LspEdit), heap_slice(&sc->ins), sc->changes, &sc->need_full
     );
 }
 
@@ -1745,36 +1751,39 @@ static ExecStatus send_did_change(
     PageList* changes,
     bool full
 ) {
-    PageList body = { 0 };
-    page_list_init(&body);
-    ExecStatus st = begin_body(&body, "textDocument/didChange");
+    PageList* body = nullptr;
+    ExecStatus st = page_list_create(allocator_heap(), &body);
     if (st == STATUS_OK) {
-        st = jsonw_string(&body, heap_slice(&doc->uri));
+        st = begin_body(body, "textDocument/didChange");
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr(",\"version\":"));
+        st = jsonw_string(body, heap_slice(&doc->uri));
     }
     if (st == STATUS_OK) {
-        st = jsonw_u64(&body, doc->version);
+        st = jsonw_raw(body, slice_from_cstr(",\"version\":"));
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr("},\"contentChanges\":["));
+        st = jsonw_u64(body, doc->version);
+    }
+    if (st == STATUS_OK) {
+        st = jsonw_raw(body, slice_from_cstr("},\"contentChanges\":["));
     }
     if (st == STATUS_OK && full) {
-        st = lsp_mirror_emit_full(mirror, &body);
+        st = lsp_mirror_emit_full(mirror, body);
     }
-    for (uint64_t off = 0; st == STATUS_OK && !full && off < changes->len;) {
+    uint64_t changes_len = page_list_length(changes);
+    for (uint64_t off = 0; st == STATUS_OK && !full && off < changes_len;) {
         ByteSlice chunk = page_list_chunk(changes, off);
-        st = page_list_append(&body, chunk);
+        st = page_list_append(body, chunk);
         off += chunk.len;
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr("]}}"));
+        st = jsonw_raw(body, slice_from_cstr("]}}"));
     }
     if (st == STATUS_OK) {
-        st = send_json_body(srv, &body);
+        st = send_json_body(srv, body);
     }
-    page_list_destroy(&body);
+    page_list_destroy(body);
     return st;
 }
 
@@ -1799,20 +1808,20 @@ static ExecStatus finish_sync(Workspace* ws, BufferId id, StepScratch* sc, bool 
         return STATUS_OK;
     }
     doc->version += 1U;
-    return send_did_change(srv, doc, &doc->mirror, &sc->changes, full);
+    return send_did_change(srv, doc, &doc->mirror, sc->changes, full);
 }
 
-static void scratch_init(StepScratch* sc) {
+static ExecStatus scratch_init(StepScratch* sc) {
     *sc = (StepScratch){ 0 };
     heap_buf_init(&sc->edits);
     heap_buf_init(&sc->ins);
-    page_list_init(&sc->changes);
+    return page_list_create(allocator_heap(), &sc->changes);
 }
 
 static void scratch_destroy(StepScratch* sc) {
     heap_buf_destroy(&sc->edits);
     heap_buf_destroy(&sc->ins);
-    page_list_destroy(&sc->changes);
+    page_list_destroy(sc->changes);
 }
 
 static bool doc_live(Workspace* ws, BufferId id) {
@@ -1844,9 +1853,11 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     const Buffer* buf = &ws_buffer_const(ws, buffer)->buf;
     LspServer* srv = server_at(ws, doc->server - 1U);
     StepScratch sc = { 0 };
-    scratch_init(&sc);
+    ExecStatus st = scratch_init(&sc);
     bool incremental = srv->sync == LSP_SYNC_INCREMENTAL;
-    ExecStatus st = gather_step(buf, buf->active_root, changes, false, &sc);
+    if (st == STATUS_OK) {
+        st = gather_step(buf, buf->active_root, changes, false, &sc);
+    }
     bool resync = false;
     if (st == STATUS_OK) {
         st = apply_step(doc, srv->enc, incremental, &sc);
@@ -1883,10 +1894,9 @@ static ExecStatus revive_if_crashed(Workspace* ws, BufferId id) {
     }
     LspServer* srv = server_at(ws, doc->server - 1U);
     StepScratch sc = { 0 };
-    scratch_init(&sc);
+    ExecStatus st = scratch_init(&sc);
     bool incremental = srv->sync == LSP_SYNC_INCREMENTAL;
     bool resync = false;
-    ExecStatus st = STATUS_OK;
     for (uint64_t i = 0; st == STATUS_OK && !resync && i < count; i += 1U) {
         const UndoNode* node = undo_tree_get_const(&buf->undo, steps[i].node_id);
         NodeId root = node->tree_root;
@@ -1923,28 +1933,30 @@ void lsp_on_saved(Workspace* ws, BufferId buffer) {
     if (!srv->save_notify) {
         return;
     }
-    PageList body = { 0 };
-    page_list_init(&body);
-    ExecStatus st = begin_body(&body, "textDocument/didSave");
+    PageList* body = nullptr;
+    ExecStatus st = page_list_create(allocator_heap(), &body);
     if (st == STATUS_OK) {
-        st = jsonw_string(&body, heap_slice(&doc->uri));
+        st = begin_body(body, "textDocument/didSave");
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr("}"));
+        st = jsonw_string(body, heap_slice(&doc->uri));
+    }
+    if (st == STATUS_OK) {
+        st = jsonw_raw(body, slice_from_cstr("}"));
     }
     if (st == STATUS_OK && srv->save_text) {
-        st = jsonw_raw(&body, slice_from_cstr(",\"text\":"));
+        st = jsonw_raw(body, slice_from_cstr(",\"text\":"));
         if (st == STATUS_OK) {
-            st = jsonw_string(&body, heap_slice(&doc->mirror.text));
+            st = jsonw_string(body, heap_slice(&doc->mirror.text));
         }
     }
     if (st == STATUS_OK) {
-        st = jsonw_raw(&body, slice_from_cstr("}}"));
+        st = jsonw_raw(body, slice_from_cstr("}}"));
     }
     if (st == STATUS_OK) {
-        (void)send_json_body(srv, &body);
+        (void)send_json_body(srv, body);
     }
-    page_list_destroy(&body);
+    page_list_destroy(body);
 }
 
 LspServer* lsp_server_of(Workspace* ws, BufferId buffer) {

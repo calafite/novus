@@ -442,8 +442,8 @@ typedef struct {
     uint64_t input_off;
     uint64_t input_len;
     uint64_t input_sent;
-    Proc proc;
-    PageList out;
+    ChildProcess* proc;
+    PageList* out;
     HeapBuf err;
     FilterTargetState state;
 } FilterTarget;

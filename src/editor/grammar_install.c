@@ -1,5 +1,11 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-07
+ * modified: 2026-12-27
+ */
 #include "editor/grammar_install.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -22,15 +28,15 @@ constexpr uint64_t GINST_DRAIN_CHUNK = 4096;
 void ginst_init(GrammarInstall* gi) {
     assert(gi != nullptr);
     *gi = (GrammarInstall){
-        .proc = { .pid = -1, .fds = { -1, -1, -1 } },
+        .proc = nullptr,
     };
     heap_buf_init(&gi->config_dir);
     heap_buf_init(&gi->err);
 }
 
 static void reset_active(GrammarInstall* gi) {
-    proc_kill_and_reap(&gi->proc);
-    gi->proc = (Proc){ .pid = -1, .fds = { -1, -1, -1 } };
+    process_destroy(gi->proc);
+    gi->proc = nullptr;
     gi->active = false;
     gi->spec = (GrammarSpec){ 0 };
     gi->config_dir.len = 0;
@@ -63,7 +69,7 @@ uint32_t ginst_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
     uint32_t n = 0;
     constexpr ProcStream STREAMS[2] = { PROC_STDOUT, PROC_STDERR };
     for (uint32_t i = 0; i < 2U && n < cap; i += 1U) {
-        int32_t fd = gi->proc.fds[STREAMS[i]];
+        int32_t fd = process_stream_fd(gi->proc, STREAMS[i]);
         if (fd >= 0) {
             out[n] = (PollEntry){
                 .fd = fd,
@@ -141,16 +147,13 @@ static ExecStatus build_install_script(
     }
     if (st == STATUS_OK) {
         st = append_var(
-            cmd,
-            is_local ? "src_file" : "url",
-            is_local ? slice_drop(url, file_scheme.len) : url
+            cmd, is_local ? "src_file" : "url", is_local ? slice_drop(url, file_scheme.len) : url
         );
     }
     if (st == STATUS_OK) {
         st = append_cstr(
-            cmd,
-            "tmp=$(mktemp -d)\n"
-            "trap 'rm -rf \"$tmp\"' EXIT\n"
+            cmd, "tmp=$(mktemp -d)\n"
+                 "trap 'rm -rf \"$tmp\"' EXIT\n"
         );
     }
     if (st == STATUS_OK) {
@@ -158,60 +161,57 @@ static ExecStatus build_install_script(
             st = append_cstr(cmd, "cp -- \"$src_file\" \"$tmp/src.tar.gz\"\n");
         } else {
             st = append_cstr(
-                cmd,
-                "if command -v curl >/dev/null 2>&1; then\n"
-                "  curl -fsSL \"$url\" -o \"$tmp/src.tar.gz\"\n"
-                "elif command -v wget >/dev/null 2>&1; then\n"
-                "  wget -qO \"$tmp/src.tar.gz\" \"$url\"\n"
-                "else\n"
-                "  printf '%s\\n' 'neither curl nor wget found' >&2\n"
-                "  exit 1\n"
-                "fi\n"
+                cmd, "if command -v curl >/dev/null 2>&1; then\n"
+                     "  curl -fsSL \"$url\" -o \"$tmp/src.tar.gz\"\n"
+                     "elif command -v wget >/dev/null 2>&1; then\n"
+                     "  wget -qO \"$tmp/src.tar.gz\" \"$url\"\n"
+                     "else\n"
+                     "  printf '%s\\n' 'neither curl nor wget found' >&2\n"
+                     "  exit 1\n"
+                     "fi\n"
             );
         }
     }
     if (st == STATUS_OK) {
         st = append_cstr(
-            cmd,
-            "if command -v sha256sum >/dev/null 2>&1; then\n"
-            "  got=$(sha256sum \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
-            "elif command -v shasum >/dev/null 2>&1; then\n"
-            "  got=$(shasum -a 256 \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
-            "elif command -v openssl >/dev/null 2>&1; then\n"
-            "  got=$(openssl dgst -sha256 \"$tmp/src.tar.gz\" | awk '{print $NF}')\n"
-            "else\n"
-            "  printf '%s\\n' 'no sha256 tool found' >&2\n"
-            "  exit 1\n"
-            "fi\n"
-            "got=$(printf '%s' \"$got\" | tr 'A-F' 'a-f')\n"
-            "if [ \"$got\" != \"$sha256\" ]; then\n"
-            "  printf '%s\\n' 'checksum mismatch' >&2\n"
-            "  exit 1\n"
-            "fi\n"
-            "mkdir -p \"$tmp/extract\"\n"
-            "tar -xzf \"$tmp/src.tar.gz\" -C \"$tmp/extract\"\n"
-            "root=\n"
-            "if [ -f \"$tmp/extract/$src_dir/parser.c\" ]; then\n"
-            "  root=\"$tmp/extract\"\n"
-            "else\n"
-            "  for d in \"$tmp/extract\"/*; do\n"
-            "    if [ -d \"$d\" ]; then\n"
-            "      root=\"$d\"\n"
-            "      break\n"
-            "    fi\n"
-            "  done\n"
-            "fi\n"
-            "if [ -z \"$root\" ]; then\n"
-            "  printf '%s\\n' 'archive has no root directory' >&2\n"
-            "  exit 1\n"
-            "fi\n"
+            cmd, "if command -v sha256sum >/dev/null 2>&1; then\n"
+                 "  got=$(sha256sum \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
+                 "elif command -v shasum >/dev/null 2>&1; then\n"
+                 "  got=$(shasum -a 256 \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
+                 "elif command -v openssl >/dev/null 2>&1; then\n"
+                 "  got=$(openssl dgst -sha256 \"$tmp/src.tar.gz\" | awk '{print $NF}')\n"
+                 "else\n"
+                 "  printf '%s\\n' 'no sha256 tool found' >&2\n"
+                 "  exit 1\n"
+                 "fi\n"
+                 "got=$(printf '%s' \"$got\" | tr 'A-F' 'a-f')\n"
+                 "if [ \"$got\" != \"$sha256\" ]; then\n"
+                 "  printf '%s\\n' 'checksum mismatch' >&2\n"
+                 "  exit 1\n"
+                 "fi\n"
+                 "mkdir -p \"$tmp/extract\"\n"
+                 "tar -xzf \"$tmp/src.tar.gz\" -C \"$tmp/extract\"\n"
+                 "root=\n"
+                 "if [ -f \"$tmp/extract/$src_dir/parser.c\" ]; then\n"
+                 "  root=\"$tmp/extract\"\n"
+                 "else\n"
+                 "  for d in \"$tmp/extract\"/*; do\n"
+                 "    if [ -d \"$d\" ]; then\n"
+                 "      root=\"$d\"\n"
+                 "      break\n"
+                 "    fi\n"
+                 "  done\n"
+                 "fi\n"
+                 "if [ -z \"$root\" ]; then\n"
+                 "  printf '%s\\n' 'archive has no root directory' >&2\n"
+                 "  exit 1\n"
+                 "fi\n"
         );
     }
     if (st == STATUS_OK) {
         st = append_cstr(
-            cmd,
-            "${CC:-cc} -shared -fPIC -O2 -I\"$root/$src_dir\" -o \"$tmp/out.so\" "
-            "\"$root/$src_dir/parser.c\""
+            cmd, "${CC:-cc} -shared -fPIC -O2 -I\"$root/$src_dir\" -o \"$tmp/out.so\" "
+                 "\"$root/$src_dir/parser.c\""
         );
     }
     if (st == STATUS_OK && spec->has_scanner) {
@@ -219,19 +219,17 @@ static ExecStatus build_install_script(
     }
     if (st == STATUS_OK) {
         st = append_cstr(
-            cmd,
-            "\n"
-            "mkdir -p \"$cfg/grammars\" \"$cfg/queries/$name\"\n"
-            "cp \"$tmp/out.so\" \"$cfg/grammars/.$name.so.$$\"\n"
-            "mv -f \"$cfg/grammars/.$name.so.$$\" \"$cfg/grammars/$name.so\"\n"
+            cmd, "\n"
+                 "mkdir -p \"$cfg/grammars\" \"$cfg/queries/$name\"\n"
+                 "cp \"$tmp/out.so\" \"$cfg/grammars/.$name.so.$$\"\n"
+                 "mv -f \"$cfg/grammars/.$name.so.$$\" \"$cfg/grammars/$name.so\"\n"
         );
     }
     if (st == STATUS_OK && hl_rel[0] != '\0') {
         st = append_cstr(
-            cmd,
-            "cp \"$root/$hl_rel\" \"$cfg/queries/$name/.highlights.scm.$$\"\n"
-            "mv -f \"$cfg/queries/$name/.highlights.scm.$$\" "
-            "\"$cfg/queries/$name/highlights.scm\"\n"
+            cmd, "cp \"$root/$hl_rel\" \"$cfg/queries/$name/.highlights.scm.$$\"\n"
+                 "mv -f \"$cfg/queries/$name/.highlights.scm.$$\" "
+                 "\"$cfg/queries/$name/highlights.scm\"\n"
         );
     }
     return st;
@@ -279,7 +277,7 @@ static ExecStatus build_install_script(
     heap_buf_init(&cmd);
     st = build_install_script(spec, cfg_no_slash, &cmd);
     if (st == STATUS_OK) {
-        st = proc_spawn(&gi->proc, slice_from_parts(cmd.data, cmd.len));
+        st = process_spawn(allocator_heap(), slice_from_parts(cmd.data, cmd.len), &gi->proc);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
             ws_set_error(ws, "grammar-install: failed to start installer");
             st = STATUS_ERR_INVALID;
@@ -291,7 +289,7 @@ static ExecStatus build_install_script(
         return st;
     }
 
-    proc_close_stream(&gi->proc, PROC_STDIN);
+    process_close_stream(gi->proc, PROC_STDIN);
     gi->spec = *spec;
     gi->active = true;
     return STATUS_OK;
@@ -356,10 +354,10 @@ static void list_known_grammars(Workspace* ws) {
     return st;
 }
 
-static void drain_stdout(Proc* proc) {
+static void drain_stdout(ChildProcess* proc) {
     uint8_t chunk[GINST_DRAIN_CHUNK];
     for (;;) {
-        ProcIo io = proc_read(proc, PROC_STDOUT, chunk, sizeof(chunk));
+        ProcIo io = process_read(proc, PROC_STDOUT, chunk, sizeof(chunk));
         switch (io.status) {
         case PROC_IO_OK:
             break;
@@ -367,7 +365,7 @@ static void drain_stdout(Proc* proc) {
             return;
         case PROC_IO_CLOSED:
         case PROC_IO_ERROR:
-            proc_close_stream(proc, PROC_STDOUT);
+            process_close_stream(proc, PROC_STDOUT);
             return;
         }
     }
@@ -386,10 +384,10 @@ static ExecStatus append_stderr(HeapBuf* err, const uint8_t* data, uint64_t len)
     return heap_buf_append(err, data, len);
 }
 
-static ExecStatus drain_stderr(Proc* proc, HeapBuf* err) {
+static ExecStatus drain_stderr(ChildProcess* proc, HeapBuf* err) {
     uint8_t chunk[GINST_DRAIN_CHUNK];
     for (;;) {
-        ProcIo io = proc_read(proc, PROC_STDERR, chunk, sizeof(chunk));
+        ProcIo io = process_read(proc, PROC_STDERR, chunk, sizeof(chunk));
         switch (io.status) {
         case PROC_IO_OK: {
             ExecStatus st = append_stderr(err, chunk, io.count);
@@ -402,7 +400,7 @@ static ExecStatus drain_stderr(Proc* proc, HeapBuf* err) {
             return STATUS_OK;
         case PROC_IO_CLOSED:
         case PROC_IO_ERROR:
-            proc_close_stream(proc, PROC_STDERR);
+            process_close_stream(proc, PROC_STDERR);
             return STATUS_OK;
         }
     }
@@ -456,8 +454,7 @@ static void publish_installed(Workspace* ws, ByteSlice name, bool already_loaded
     msgbuf_append(&msg, slice_from_cstr("grammar "));
     msgbuf_append(&msg, name);
     msgbuf_append(
-        &msg,
-        slice_from_cstr(already_loaded ? " installed (restart to reload)" : " installed")
+        &msg, slice_from_cstr(already_loaded ? " installed (restart to reload)" : " installed")
     );
     msgbuf_publish(ws, &msg);
 }
@@ -486,10 +483,11 @@ static ExecStatus build_installed_path(
 static ExecStatus finish_install(Workspace* ws, Arena* scratch) {
     GrammarInstall* gi = &ws->ginst;
     GrammarSpec spec = gi->spec;
-    ProcExit exit_info = gi->proc.exit;
+    ProcExit exit_info = process_exit_status(gi->proc);
     gi->active = false;
     gi->spec = (GrammarSpec){ 0 };
-    gi->proc = (Proc){ .pid = -1, .fds = { -1, -1, -1 } };
+    process_destroy(gi->proc);
+    gi->proc = nullptr;
 
     ByteSlice name = slice_from_cstr(spec.name);
     if (exit_info.kind != PROC_EXIT_NORMAL || exit_info.value != 0) {
@@ -548,12 +546,8 @@ static ExecStatus finish_install(Workspace* ws, Arena* scratch) {
 
     if (st == STATUS_OK) {
         st = gcmd_load_installed(
-            ws,
-            scratch,
-            id,
-            slice_from_parts(so_path.data, so_path.len),
-            slice_from_parts(hl_path.data, hl_path.len),
-            true
+            ws, scratch, id, slice_from_parts(so_path.data, so_path.len),
+            slice_from_parts(hl_path.data, hl_path.len), true
         );
     }
     heap_buf_destroy(&hl_path);
@@ -585,22 +579,23 @@ static ExecStatus finish_install(Workspace* ws, Arena* scratch) {
     if (!gi->active) {
         return STATUS_OK;
     }
-    if (gi->proc.fds[PROC_STDOUT] >= 0) {
-        drain_stdout(&gi->proc);
+    if (process_stream_fd(gi->proc, PROC_STDOUT) >= 0) {
+        drain_stdout(gi->proc);
     }
-    if (gi->proc.fds[PROC_STDERR] >= 0) {
-        ExecStatus st = drain_stderr(&gi->proc, &gi->err);
+    if (process_stream_fd(gi->proc, PROC_STDERR) >= 0) {
+        ExecStatus st = drain_stderr(gi->proc, &gi->err);
         if (st != STATUS_OK) {
             return st;
         }
     }
-    if (gi->proc.fds[PROC_STDOUT] >= 0 || gi->proc.fds[PROC_STDERR] >= 0) {
+    if (process_stream_fd(gi->proc, PROC_STDOUT) >= 0
+        || process_stream_fd(gi->proc, PROC_STDERR) >= 0) {
         return STATUS_OK;
     }
-    if (!proc_poll_exit(&gi->proc)) {
+    if (!process_poll_exit(gi->proc)) {
         return STATUS_OK;
     }
-    proc_close_all(&gi->proc);
+    process_close_all(gi->proc);
     *out_changed = true;
     return finish_install(ws, scratch);
 }

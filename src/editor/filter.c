@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #include "editor/filter.h"
 
@@ -9,6 +9,7 @@
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "config/config.h"
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/proc.h"
@@ -96,7 +97,7 @@ typedef struct {
 [[nodiscard]] static bool has_live_child(const FilterTarget* target) {
     assert(target != nullptr);
 
-    return target->proc.pid > 0 && !target->proc.reaped;
+    return target->proc != nullptr && !process_is_reaped(target->proc);
 }
 
 /**
@@ -109,7 +110,8 @@ typedef struct {
 [[nodiscard]] static bool outputs_closed(const FilterTarget* target) {
     assert(target != nullptr);
 
-    return target->proc.fds[PROC_STDOUT] < 0 && target->proc.fds[PROC_STDERR] < 0;
+    return process_stream_fd(target->proc, PROC_STDOUT) < 0
+           && process_stream_fd(target->proc, PROC_STDERR) < 0;
 }
 
 /**
@@ -118,18 +120,20 @@ typedef struct {
  * @param target filter target storage to initialize, must not be null.
  * @param start inclusive starting byte offset in the buffer.
  * @param end exclusive ending byte offset in the buffer.
+ * @return execution status from creating the output page list.
  */
-static void target_init(FilterTarget* target, uint64_t start, uint64_t end) {
+[[nodiscard]] static ExecStatus target_init(FilterTarget* target, uint64_t start, uint64_t end) {
     assert(target != nullptr);
 
     *target = (FilterTarget){
         .start = start,
         .end = end,
-        .proc = { .pid = -1, .fds = { -1, -1, -1 } },
+        .proc = nullptr,
+        .out = nullptr,
         .state = FILTER_TARGET_QUEUED,
     };
-    page_list_init(&target->out);
     heap_buf_init(&target->err);
+    return page_list_create(allocator_heap(), &target->out);
 }
 
 /**
@@ -141,8 +145,10 @@ static void target_init(FilterTarget* target, uint64_t start, uint64_t end) {
 static void target_release(FilterTarget* target) {
     assert(target != nullptr);
 
-    proc_kill_and_reap(&target->proc);
-    page_list_destroy(&target->out);
+    process_destroy(target->proc);
+    target->proc = nullptr;
+    page_list_destroy(target->out);
+    target->out = nullptr;
     heap_buf_destroy(&target->err);
 }
 
@@ -197,7 +203,7 @@ void filter_cancel(Workspace* workspace) {
     FilterBatch* batch = &workspace->filter;
     const uint64_t count = target_count(batch);
     for (uint64_t index = 0; index < count; index += 1U) {
-        proc_signal_term(&target_at(batch, index)->proc);
+        process_signal_term(target_at(batch, index)->proc);
     }
     reset_batch(workspace);
 }
@@ -344,7 +350,7 @@ static void fail_with_exit(Workspace* workspace, const FilterTarget* target) {
     assert(target != nullptr);
 
     MsgBuf message = { .len = 0 };
-    const ProcExit exit_info = target->proc.exit;
+    const ProcExit exit_info = process_exit_status(target->proc);
     switch (exit_info.kind) {
     case PROC_EXIT_NORMAL:
         msgbuf_append(&message, slice_from_cstr("filter failed (exit "));
@@ -390,14 +396,14 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     assert(batch != nullptr);
     assert(target != nullptr);
 
-    while (target->proc.fds[PROC_STDIN] >= 0) {
+    while (process_stream_fd(target->proc, PROC_STDIN) >= 0) {
         const uint64_t remaining = target->input_len - target->input_sent;
         if (remaining == 0) {
-            proc_close_stream(&target->proc, PROC_STDIN);
+            process_close_stream(target->proc, PROC_STDIN);
             return STATUS_OK;
         }
         const uint8_t* from = batch->input.data + target->input_off + target->input_sent;
-        const ProcIo io = proc_write(&target->proc, slice_from_parts(from, remaining));
+        const ProcIo io = process_write(target->proc, slice_from_parts(from, remaining));
         switch (io.status) {
         case PROC_IO_OK:
             target->input_sent += io.count;
@@ -406,7 +412,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
             return STATUS_OK;
         case PROC_IO_CLOSED:
         case PROC_IO_ERROR:
-            proc_close_stream(&target->proc, PROC_STDIN);
+            process_close_stream(target->proc, PROC_STDIN);
             return STATUS_OK;
         }
     }
@@ -435,14 +441,14 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     *result = DRAIN_OK;
     while (budget > 0) {
         MutByteSlice room = { 0 };
-        const ExecStatus status = page_list_tail(&target->out, &room);
+        const ExecStatus status = page_list_tail(target->out, &room);
         if (status != STATUS_OK) {
             return status;
         }
-        const ProcIo io = proc_read(&target->proc, PROC_STDOUT, room.ptr, room.len);
+        const ProcIo io = process_read(target->proc, PROC_STDOUT, room.ptr, room.len);
         switch (io.status) {
         case PROC_IO_OK:
-            page_list_commit(&target->out, io.count);
+            page_list_commit(target->out, io.count);
             batch->out_bytes += io.count;
             budget -= min_u64(budget, io.count);
             if (batch->out_bytes > FILTER_OUTPUT_CAP) {
@@ -454,7 +460,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
             return STATUS_OK;
         case PROC_IO_CLOSED:
         case PROC_IO_ERROR:
-            proc_close_stream(&target->proc, PROC_STDOUT);
+            process_close_stream(target->proc, PROC_STDOUT);
             return STATUS_OK;
         }
     }
@@ -473,7 +479,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
 
     uint8_t chunk[FILTER_ERR_READ_BYTES];
     while (true) {
-        const ProcIo io = proc_read(&target->proc, PROC_STDERR, chunk, sizeof(chunk));
+        const ProcIo io = process_read(target->proc, PROC_STDERR, chunk, sizeof(chunk));
         switch (io.status) {
         case PROC_IO_OK: {
             const uint64_t room = FILTER_STDERR_CAP - min_u64(target->err.len, FILTER_STDERR_CAP);
@@ -487,7 +493,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
             return STATUS_OK;
         case PROC_IO_CLOSED:
         case PROC_IO_ERROR:
-            proc_close_stream(&target->proc, PROC_STDERR);
+            process_close_stream(target->proc, PROC_STDERR);
             return STATUS_OK;
         }
     }
@@ -527,7 +533,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
             continue;
         }
         const ByteSlice command = slice_from_parts(batch->command.data, batch->command.len);
-        const ExecStatus spawn_status = proc_spawn(&target->proc, command);
+        const ExecStatus spawn_status = process_spawn(allocator_heap(), command, &target->proc);
         switch (spawn_status) {
         case STATUS_OK:
             break;
@@ -573,18 +579,18 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     for (uint64_t index = 0; index < count && batch->phase == FILTER_RUNNING; index += 1U) {
         FilterTarget* target = target_at(batch, index);
         const bool can_reap = has_live_child(target) && outputs_closed(target);
-        if (!can_reap || !proc_poll_exit(&target->proc)) {
+        if (!can_reap || !process_poll_exit(target->proc)) {
             continue;
         }
-        proc_close_all(&target->proc);
+        process_close_all(target->proc);
         batch->live -= 1U;
         *changed = true;
         if (target->state == FILTER_TARGET_DROPPED) {
             continue;
         }
 
-        const bool exited_zero =
-            target->proc.exit.kind == PROC_EXIT_NORMAL && target->proc.exit.value == 0;
+        const ProcExit exit_info = process_exit_status(target->proc);
+        const bool exited_zero = exit_info.kind == PROC_EXIT_NORMAL && exit_info.value == 0;
         if (!exited_zero) {
             fail_with_exit(workspace, target);
             return STATUS_OK;
@@ -752,8 +758,8 @@ static void plan_destroy(ApplyPlan* plan) {
     assert(plan != nullptr);
     assert(target != nullptr);
 
-    const ByteSpan span = { .off = plan->text.len, .len = target->out.len };
-    ExecStatus status = page_list_flatten(&target->out, &plan->text);
+    const ByteSpan span = { .off = plan->text.len, .len = page_list_length(target->out) };
+    ExecStatus status = page_list_flatten(target->out, &plan->text);
     if (status == STATUS_OK) {
         status = heap_buf_append(&plan->spans, &span, (uint64_t)sizeof(span));
     }
@@ -761,7 +767,7 @@ static void plan_destroy(ApplyPlan* plan) {
         status = sel_set_push(&plan->edits, sel_from_range(target->start, target->end, true));
     }
     if (status == STATUS_OK) {
-        page_list_clear(&target->out);
+        page_list_clear(target->out);
     }
     return status;
 }
@@ -1058,7 +1064,7 @@ static void publish_result(
     ApplyPlan plan;
     plan_init(&plan);
     FilterTarget* target = target_at(batch, 0);
-    ExecStatus status = page_list_flatten(&target->out, &plan.text);
+    ExecStatus status = page_list_flatten(target->out, &plan.text);
     if (status != STATUS_OK) {
         plan_destroy(&plan);
         return status;
@@ -1216,8 +1222,8 @@ static void publish_result(
     }
 
     FilterTarget* target = target_at(batch, index);
-    const bool valid_target =
-        target->state == FILTER_TARGET_RUNNING && target->proc.fds[stream] == entry.fd;
+    const bool valid_target = target->state == FILTER_TARGET_RUNNING
+                              && process_stream_fd(target->proc, (ProcStream)stream) == entry.fd;
     if (!valid_target) {
         return STATUS_OK;
     }
@@ -1305,7 +1311,8 @@ static void publish_result(
             continue;
         }
         for (uint32_t stream = 0; stream < PROC_STREAM_COUNT; stream += 1U) {
-            if (target->proc.fds[stream] < 0) {
+            const int32_t stream_fd = process_stream_fd(target->proc, (ProcStream)stream);
+            if (stream_fd < 0) {
                 continue;
             }
             if (written >= cap) {
@@ -1313,7 +1320,7 @@ static void publish_result(
             }
             assert(index < (UINT32_MAX >> FILTER_TAG_STREAM_BITS));
             out[written] = (PollEntry){
-                .fd = target->proc.fds[stream],
+                .fd = stream_fd,
                 .events = stream == (uint32_t)PROC_STDIN ? PROC_POLL_OUT : PROC_POLL_IN,
                 .revents = 0,
                 .tag = (u32_from_u64(index) << FILTER_TAG_STREAM_BITS) | stream,
@@ -1398,7 +1405,12 @@ static void publish_result(
 
     const Selection* items = sel_set_items(&view->sel);
     for (uint64_t index = 0; index < count; index += 1U) {
-        target_init(target_at(batch, index), sel_start(items[index]), sel_end(items[index]));
+        status =
+            target_init(target_at(batch, index), sel_start(items[index]), sel_end(items[index]));
+        if (status != STATUS_OK) {
+            reset_batch(workspace);
+            return status;
+        }
     }
     if (kind == FILTER_PIPE) {
         status = byte_range_snapshot(&slot->buf, &view->sel, &batch->input, batch);
@@ -1455,7 +1467,9 @@ static void publish_result(
         status = heap_buf_resize(&batch->targets, (uint64_t)sizeof(FilterTarget));
     }
     if (status == STATUS_OK) {
-        target_init(target_at(batch, 0), 0, total_bytes);
+        status = target_init(target_at(batch, 0), 0, total_bytes);
+    }
+    if (status == STATUS_OK) {
         target_at(batch, 0)->input_len = total_bytes;
         status = heap_buf_resize(&batch->input, total_bytes);
     }
@@ -1558,10 +1572,10 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
     assert(target != nullptr);
 
     if (has_live_child(target)) {
-        proc_signal_term(&target->proc);
+        process_signal_term(target->proc);
     }
-    proc_close_all(&target->proc);
-    page_list_clear(&target->out);
+    process_close_all(target->proc);
+    page_list_clear(target->out);
     target->err.len = 0;
     if (target->state == FILTER_TARGET_DONE) {
         batch->finished -= 1U;

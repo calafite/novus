@@ -6,6 +6,7 @@
 #include "editor/gitsigns.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/proc.h"
@@ -22,11 +23,6 @@
 
 constexpr uint64_t GSIGNS_DRAIN_CHUNK = 4096;
 constexpr uint64_t NS_PER_MS = 1000000ULL;
-
-/* a process record that owns nothing. */
-static Proc idle_proc(void) {
-    return (Proc){ .pid = -1, .fds = { -1, -1, -1 } };
-}
 
 /* initializes a slot with no stored hunks and a pending first refresh. */
 void gsign_slot_init(GitSignSlot* slot) {
@@ -57,16 +53,17 @@ GitHunkList gsign_slot_list(const GitSignSlot* slot) {
 /* initializes the single-child refresh controller and its output buffer. */
 void gsigns_init(GitSigns* signs) {
     assert(signs != nullptr);
-    *signs = (GitSigns){ .proc = idle_proc() };
+    *signs = (GitSigns){ .proc = nullptr };
     heap_buf_init(&signs->out);
 }
 
 /* kills the running child, if any, and returns the refresh state to idle. */
 static void reset_active(GitSigns* signs) {
     if (signs->active) {
-        proc_kill_and_reap(&signs->proc);
+        process_terminate(signs->proc, PROC_TERM_GRACE_MS);
     }
-    signs->proc = idle_proc();
+    process_destroy(signs->proc);
+    signs->proc = nullptr;
     signs->active = false;
     signs->overflow = false;
     signs->out.len = 0;
@@ -89,11 +86,12 @@ bool gsigns_has_active(const Workspace* ws) {
 uint32_t gsigns_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
     assert(ws != nullptr);
     const GitSigns* signs = &ws->gsigns;
-    if (!signs->active || cap == 0 || signs->proc.fds[PROC_STDOUT] < 0) {
+    int32_t stdout_fd = process_stream_fd(signs->proc, PROC_STDOUT);
+    if (!signs->active || cap == 0 || stdout_fd < 0) {
         return 0;
     }
     out[0] = (PollEntry){
-        .fd = signs->proc.fds[PROC_STDOUT],
+        .fd = stdout_fd,
         .events = PROC_POLL_IN,
         .revents = 0,
         .tag = (uint32_t)PROC_STDOUT,
@@ -227,7 +225,7 @@ static ExecStatus start_refresh(Workspace* ws, uint32_t idx, uint64_t now_ns) {
     heap_buf_init(&cmd);
     ExecStatus st = build_command(&cmd, path, baseline);
     if (st == STATUS_OK) {
-        st = proc_spawn(&signs->proc, slice_from_parts(cmd.data, cmd.len));
+        st = process_spawn(allocator_heap(), slice_from_parts(cmd.data, cmd.len), &signs->proc);
     }
     heap_buf_destroy(&cmd);
     slot->signs.stale = false;
@@ -236,12 +234,12 @@ static ExecStatus start_refresh(Workspace* ws, uint32_t idx, uint64_t now_ns) {
         return st;
     }
     if (st != STATUS_OK) {
-        signs->proc = idle_proc();
+        signs->proc = nullptr;
         slot->signs.count = 0;
         return STATUS_OK;
     }
-    proc_close_stream(&signs->proc, PROC_STDIN);
-    proc_close_stream(&signs->proc, PROC_STDERR);
+    process_close_stream(signs->proc, PROC_STDIN);
+    process_close_stream(signs->proc, PROC_STDERR);
     signs->active = true;
     signs->overflow = false;
     signs->buffer = idx;
@@ -258,7 +256,7 @@ static ExecStatus start_refresh(Workspace* ws, uint32_t idx, uint64_t now_ns) {
 static ExecStatus drain_stdout(GitSigns* signs) {
     uint8_t chunk[GSIGNS_DRAIN_CHUNK];
     for (;;) {
-        ProcIo io = proc_read(&signs->proc, PROC_STDOUT, chunk, sizeof(chunk));
+        ProcIo io = process_read(signs->proc, PROC_STDOUT, chunk, sizeof(chunk));
         switch (io.status) {
         case PROC_IO_OK:
             if (signs->out.len + io.count > GSIGNS_OUT_CAP) {
@@ -274,7 +272,7 @@ static ExecStatus drain_stdout(GitSigns* signs) {
             return STATUS_OK;
         case PROC_IO_CLOSED:
         case PROC_IO_ERROR:
-            proc_close_stream(&signs->proc, PROC_STDOUT);
+            process_close_stream(signs->proc, PROC_STDOUT);
             return STATUS_OK;
         }
     }
@@ -325,7 +323,7 @@ static ExecStatus store_hunks(GitSignSlot* sign, GitHunkList fresh, bool* out_ch
  */
 static ExecStatus finish_refresh(Workspace* ws, Arena* scratch, bool* out_changed) {
     GitSigns* signs = &ws->gsigns;
-    ProcExit exit_info = signs->proc.exit;
+    ProcExit exit_info = process_exit_status(signs->proc);
     uint32_t idx = signs->buffer;
     bool ok = exit_info.kind == PROC_EXIT_NORMAL && exit_info.value == 0 && !signs->overflow;
     GitHunkList fresh = { 0 };
@@ -340,8 +338,8 @@ static ExecStatus finish_refresh(Workspace* ws, Arena* scratch, bool* out_change
     } else if (slab_is_live(ws->buffers, idx)) {
         st = store_hunks(&slot_by_index(ws, idx)->signs, fresh, out_changed);
     }
-    proc_close_all(&signs->proc);
-    signs->proc = idle_proc();
+    process_destroy(signs->proc);
+    signs->proc = nullptr;
     signs->active = false;
     signs->out.len = 0;
     return st;
@@ -357,13 +355,13 @@ static ExecStatus poll_active(Workspace* ws, Arena* scratch, uint64_t now_ns, bo
         reset_active(signs);
         return STATUS_OK;
     }
-    if (signs->proc.fds[PROC_STDOUT] >= 0) {
+    if (process_stream_fd(signs->proc, PROC_STDOUT) >= 0) {
         ExecStatus st = drain_stdout(signs);
-        if (st != STATUS_OK || signs->proc.fds[PROC_STDOUT] >= 0) {
+        if (st != STATUS_OK || process_stream_fd(signs->proc, PROC_STDOUT) >= 0) {
             return st;
         }
     }
-    if (!proc_poll_exit(&signs->proc)) {
+    if (!process_poll_exit(signs->proc)) {
         return STATUS_OK;
     }
     return finish_refresh(ws, scratch, out_changed);

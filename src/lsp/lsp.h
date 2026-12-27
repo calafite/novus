@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-26
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/mem.h"
@@ -125,10 +130,10 @@ typedef struct {
     HeapBuf command;
     HeapBuf name;
     HeapBuf settings;
-    Proc proc;
-    PageList in;
+    ChildProcess* proc;
+    PageList* in;
     uint64_t in_off;
-    PageList out;
+    PageList* out;
     uint64_t out_off;
     HeapBuf log;
     HeapBuf pending;

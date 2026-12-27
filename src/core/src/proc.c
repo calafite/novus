@@ -5,6 +5,7 @@
  */
 #include "core/proc.h"
 
+#include "core/allocator.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -15,6 +16,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -22,11 +24,25 @@
 
 extern char** environ;
 
-constexpr uint32_t PROC_TERM_GRACE_MS = 100;
 constexpr int32_t PROC_FIRST_SAFE_FD = 3;
 
-static ExecStatus status_from_errno(int32_t err) {
-    switch (err) {
+struct ChildProcess {
+    Allocator allocator;
+    int32_t process_id;
+    int32_t descriptors[PROC_STREAM_COUNT];
+    bool reaped;
+    ProcExit exit_status;
+};
+
+/**
+ * translate a POSIX errno value into the corresponding core execution status.
+ *
+ * @param error_code POSIX errno value captured from a failed system call
+ * @return mapped status; STATUS_ERR_BUSY for transient exhaustion, STATUS_ERR_OOM for memory
+ * failure, or STATUS_ERR_IO otherwise
+ */
+static ExecStatus status_from_errno(int32_t error_code) {
+    switch (error_code) {
     case EMFILE:
     case ENFILE:
     case EAGAIN:
@@ -38,6 +54,19 @@ static ExecStatus status_from_errno(int32_t err) {
     }
 }
 
+/**
+ * wait up to timeout_ms for readiness on the given poll entries.
+ *
+ * sets out_expired when the timeout elapsed with no ready descriptors. an interrupted wait leaves
+ * every revents field zero and out_expired false. PROC_POLL_HUP also reports errors and invalid
+ * descriptors.
+ *
+ * @param entries poll entry array, may be null only when count is zero
+ * @param count number of entries to monitor, at most PROC_POLL_MAX
+ * @param timeout_ms maximum wait duration in milliseconds, or negative to wait indefinitely
+ * @param out_expired non-null output flag indicating timeout expiration
+ * @return execution status; STATUS_OK on completion or interrupt, or STATUS_ERR_IO on poll failure
+ */
 [[nodiscard]] ExecStatus poll_wait(
     PollEntry* entries,
     uint32_t count,
@@ -47,341 +76,593 @@ static ExecStatus status_from_errno(int32_t err) {
     assert(entries != nullptr || count == 0);
     assert(out_expired != nullptr);
     assert(count <= PROC_POLL_MAX);
-    struct pollfd pfds[PROC_POLL_MAX];
-    for (uint32_t i = 0; i < count; i += 1U) {
+    struct pollfd poll_fds[PROC_POLL_MAX];
+    for (uint32_t index = 0; index < count; index += 1U) {
         short events = 0;
-        if ((entries[i].events & PROC_POLL_IN) != 0) {
+        if ((entries[index].events & PROC_POLL_IN) != 0) {
             events |= POLLIN;
         }
-        if ((entries[i].events & PROC_POLL_OUT) != 0) {
+        if ((entries[index].events & PROC_POLL_OUT) != 0) {
             events |= POLLOUT;
         }
-        pfds[i] = (struct pollfd){ .fd = entries[i].fd, .events = events };
-        entries[i].revents = 0;
+        poll_fds[index] = (struct pollfd){ .fd = entries[index].fd, .events = events };
+        entries[index].revents = 0;
     }
     *out_expired = false;
-    int32_t ready = poll(pfds, (nfds_t)count, timeout_ms);
+    int32_t ready = poll(poll_fds, (nfds_t)count, timeout_ms);
     if (ready < 0) {
         return errno == EINTR ? STATUS_OK : STATUS_ERR_IO;
     }
     *out_expired = ready == 0;
-    for (uint32_t i = 0; i < count && ready > 0; i += 1U) {
+    for (uint32_t index = 0; index < count && ready > 0; index += 1U) {
         uint16_t revents = 0;
-        if ((pfds[i].revents & POLLIN) != 0) {
+        if ((poll_fds[index].revents & POLLIN) != 0) {
             revents |= PROC_POLL_IN;
         }
-        if ((pfds[i].revents & POLLOUT) != 0) {
+        if ((poll_fds[index].revents & POLLOUT) != 0) {
             revents |= PROC_POLL_OUT;
         }
-        if ((pfds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+        if ((poll_fds[index].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
             revents |= PROC_POLL_HUP;
         }
-        entries[i].revents = revents;
+        entries[index].revents = revents;
     }
     return STATUS_OK;
 }
 
-static void close_fd(int32_t* fd) {
-    if (*fd >= 0) {
-        close(*fd);
-        *fd = -1;
+/**
+ * close a file descriptor when nonnegative and reset it to -1.
+ *
+ * @param descriptor non-null pointer to the descriptor slot
+ */
+static void close_descriptor(int32_t* descriptor) {
+    if (*descriptor >= 0) {
+        close(*descriptor);
+        *descriptor = -1;
     }
 }
 
-static bool set_flags(int32_t fd, bool nonblocking) {
-    if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+/**
+ * mark a descriptor close-on-exec and optionally enable non-blocking mode.
+ *
+ * @param descriptor open descriptor number to configure
+ * @param nonblocking true to enable O_NONBLOCK on the descriptor
+ * @return true when all flag updates succeeded, false on fcntl failure
+ */
+static bool set_flags(int32_t descriptor, bool nonblocking) {
+    if (fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0) {
         return false;
     }
     if (!nonblocking) {
         return true;
     }
-    int32_t flags = fcntl(fd, F_GETFL, 0);
-    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+    int32_t flags = fcntl(descriptor, F_GETFL, 0);
+    return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
-static bool lift_above_stdio(int32_t* fd) {
-    if (*fd >= PROC_FIRST_SAFE_FD) {
+/**
+ * relocate a descriptor at or above the standard stream numbers so dup2 in the child cannot
+ * clobber an uncopied pipe end.
+ *
+ * @param descriptor non-null pointer to the open descriptor slot
+ * @return true on success, false if duplicating the descriptor failed
+ */
+static bool lift_above_stdio(int32_t* descriptor) {
+    if (*descriptor >= PROC_FIRST_SAFE_FD) {
         return true;
     }
-    int32_t moved = fcntl(*fd, F_DUPFD_CLOEXEC, PROC_FIRST_SAFE_FD);
+    int32_t moved = fcntl(*descriptor, F_DUPFD_CLOEXEC, PROC_FIRST_SAFE_FD);
     if (moved < 0) {
         return false;
     }
-    close(*fd);
-    *fd = moved;
+    close(*descriptor);
+    *descriptor = moved;
     return true;
 }
 
+/**
+ * create a pipe pair lifted above standard descriptors with non-blocking enabled on the parent
+ * end.
+ *
+ * @param ends output array receiving read end at index zero and write end at index one
+ * @param parent_reads true when the parent retains the read end
+ * @return execution status; STATUS_OK on success, STATUS_ERR_BUSY on resource limits,
+ * STATUS_ERR_OOM on memory failure, or STATUS_ERR_IO otherwise
+ */
 static ExecStatus make_pipe(int32_t ends[2], bool parent_reads) {
     int32_t raw[2];
     if (pipe(raw) != 0) {
         return status_from_errno(errno);
     }
-    ExecStatus st = STATUS_OK;
+    ExecStatus status = STATUS_OK;
     if (!lift_above_stdio(&raw[0]) || !lift_above_stdio(&raw[1])) {
-        st = status_from_errno(errno);
+        status = status_from_errno(errno);
     } else if (!set_flags(raw[0], parent_reads) || !set_flags(raw[1], !parent_reads)) {
-        st = STATUS_ERR_IO;
+        status = STATUS_ERR_IO;
     }
-    if (st != STATUS_OK) {
+    if (status != STATUS_OK) {
         close(raw[0]);
         close(raw[1]);
-        return st;
+        return status;
     }
     ends[0] = raw[0];
     ends[1] = raw[1];
     return STATUS_OK;
 }
 
+/**
+ * ignore SIGPIPE in the parent process so writes to a closed child pipe return EPIPE instead of
+ * killing the editor.
+ */
 static void ignore_sigpipe(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = SIG_IGN;
-    sigemptyset(&sa.sa_mask);
-    (void)sigaction(SIGPIPE, &sa, nullptr);
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = SIG_IGN;
+    sigemptyset(&action.sa_mask);
+    (void)sigaction(SIGPIPE, &action, nullptr);
 }
 
-static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out_pid) {
+/**
+ * spawn the child shell process in its own process group with reset signals and redirected stdio.
+ *
+ * @param child_ends three open pipe descriptors mapped to stdin, stdout, and stderr
+ * @param argv null-terminated argument vector passed to the system shell
+ * @param out_id non-null output receiving the spawned child PID
+ * @return zero on success, or a POSIX error code returned by posix_spawn helpers
+ */
+static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out_id) {
     constexpr int32_t RESET_SIGNALS[] = {
         SIGPIPE, SIGINT,  SIGQUIT, SIGTERM, SIGHUP, SIGCHLD, SIGWINCH,
         SIGTSTP, SIGCONT, SIGABRT, SIGSEGV, SIGBUS, SIGFPE,
     };
     posix_spawn_file_actions_t actions;
-    posix_spawnattr_t attr;
-    int32_t err = posix_spawn_file_actions_init(&actions);
-    if (err != 0) {
-        return err;
+    posix_spawnattr_t attributes;
+    int32_t error_code = posix_spawn_file_actions_init(&actions);
+    if (error_code != 0) {
+        return error_code;
     }
-    err = posix_spawnattr_init(&attr);
-    if (err != 0) {
+    error_code = posix_spawnattr_init(&attributes);
+    if (error_code != 0) {
         posix_spawn_file_actions_destroy(&actions);
-        return err;
+        return error_code;
     }
     sigset_t defaults;
     sigset_t mask;
     sigemptyset(&defaults);
     sigemptyset(&mask);
-    for (uint32_t i = 0; i < sizeof(RESET_SIGNALS) / sizeof(RESET_SIGNALS[0]); i += 1U) {
-        sigaddset(&defaults, RESET_SIGNALS[i]);
+    for (uint32_t index = 0; index < sizeof(RESET_SIGNALS) / sizeof(RESET_SIGNALS[0]);
+         index += 1U) {
+        sigaddset(&defaults, RESET_SIGNALS[index]);
     }
-    for (int32_t i = 0; err == 0 && i < 3; i += 1) {
-        err = posix_spawn_file_actions_adddup2(&actions, child_ends[i], i);
+    for (int32_t index = 0; error_code == 0 && index < 3; index += 1) {
+        error_code = posix_spawn_file_actions_adddup2(&actions, child_ends[index], index);
     }
-    if (err == 0) {
-        err = posix_spawnattr_setsigdefault(&attr, &defaults);
+    if (error_code == 0) {
+        error_code = posix_spawnattr_setsigdefault(&attributes, &defaults);
     }
-    if (err == 0) {
-        err = posix_spawnattr_setsigmask(&attr, &mask);
+    if (error_code == 0) {
+        error_code = posix_spawnattr_setsigmask(&attributes, &mask);
     }
-    if (err == 0) {
-        err = posix_spawnattr_setpgroup(&attr, 0);
+    if (error_code == 0) {
+        error_code = posix_spawnattr_setpgroup(&attributes, 0);
     }
-    if (err == 0) {
-        err = posix_spawnattr_setflags(
-            &attr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP
+    if (error_code == 0) {
+        error_code = posix_spawnattr_setflags(
+            &attributes, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP
         );
     }
-    if (err == 0) {
-        pid_t pid = 0;
-        err = posix_spawn(&pid, "/bin/sh", &actions, &attr, argv, environ);
-        *out_pid = (int32_t)pid;
+    if (error_code == 0) {
+        pid_t spawned_id = 0;
+        error_code = posix_spawn(&spawned_id, "/bin/sh", &actions, &attributes, argv, environ);
+        *out_id = (int32_t)spawned_id;
     }
-    posix_spawnattr_destroy(&attr);
+    posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
-    return err;
+    return error_code;
 }
 
-[[nodiscard]] ExecStatus proc_spawn(Proc* proc, ByteSlice command) {
-    assert(proc != nullptr);
-    assert(command.ptr != nullptr || command.len == 0);
-    *proc = (Proc){ .pid = -1, .fds = { -1, -1, -1 } };
+/**
+ * spawn a child running a shell command in its own process group with non-blocking pipes.
+ *
+ * resets child signal dispositions and mask, and configures SIGPIPE to be ignored in the parent
+ * so writing after the child closes stdin yields PROC_IO_CLOSED. leaves out_process set to null on
+ * failure.
+ *
+ * @param allocator valid allocator owning the returned ChildProcess handle
+ * @param command shell command string executed through the system shell
+ * @param out_process non-null output receiving the spawned process handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_BUSY on descriptor or process exhaustion, STATUS_ERR_OVERFLOW if command exceeds
+ * allocation bounds, STATUS_ERR_OOM on allocation failure, or STATUS_ERR_IO on spawn failure
+ */
+[[nodiscard]] ExecStatus process_spawn(
+    Allocator allocator,
+    ByteSlice command,
+    ChildProcess** out_process
+) {
+    if (out_process == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_process = nullptr;
+    if (!allocator_is_valid(allocator) || (command.ptr == nullptr && command.len > 0)) {
+        return STATUS_ERR_INVALID;
+    }
+    if (command.len >= UINT64_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
+
     ignore_sigpipe();
 
+    void* raw_process = nullptr;
+    ExecStatus status = allocator_alloc_zero(
+        allocator, (uint64_t)sizeof(ChildProcess), (uint64_t)alignof(ChildProcess), &raw_process
+    );
+    if (status != STATUS_OK) {
+        return status;
+    }
+    ChildProcess* process = (ChildProcess*)raw_process;
+    *process = (ChildProcess){
+        .allocator = allocator,
+        .process_id = -1,
+        .descriptors = { -1, -1, -1 },
+    };
+
     int32_t pipes[PROC_STREAM_COUNT][2] = { { -1, -1 }, { -1, -1 }, { -1, -1 } };
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    ExecStatus st = STATUS_OK;
-    for (uint32_t i = 0; st == STATUS_OK && i < PROC_STREAM_COUNT; i += 1U) {
-        st = make_pipe(pipes[i], i != (uint32_t)PROC_STDIN);
+    void* command_copy = nullptr;
+    uint64_t text_size = command.len + 1U;
+    for (uint32_t index = 0; status == STATUS_OK && index < PROC_STREAM_COUNT; index += 1U) {
+        status = make_pipe(pipes[index], index != (uint32_t)PROC_STDIN);
     }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(&text, command.ptr, command.len);
+    if (status == STATUS_OK) {
+        status = allocator_alloc(allocator, text_size, 1U, &command_copy);
     }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(&text, "", 1);
-    }
-    if (st != STATUS_OK) {
+    if (status != STATUS_OK) {
         goto cleanup;
     }
 
-    char sh_name[] = "sh";
-    char sh_flag[] = "-c";
-    char* argv[] = { sh_name, sh_flag, (char*)text.data, nullptr };
+    if (command.len > 0) {
+        core_memcpy(command_copy, command.ptr, command.len);
+    }
+    ((uint8_t*)command_copy)[command.len] = '\0';
+
+    char shell_name[] = "sh";
+    char shell_flag[] = "-c";
+    char* argv[] = { shell_name, shell_flag, (char*)command_copy, nullptr };
     int32_t child_ends[3] = { pipes[PROC_STDIN][0], pipes[PROC_STDOUT][1], pipes[PROC_STDERR][1] };
-    int32_t pid = -1;
-    int32_t err = run_spawn(child_ends, argv, &pid);
-    if (err != 0) {
-        st = status_from_errno(err);
+    int32_t spawned_id = -1;
+    int32_t error_code = run_spawn(child_ends, argv, &spawned_id);
+    if (error_code != 0) {
+        status = status_from_errno(error_code);
         goto cleanup;
     }
 
-    proc->pid = pid;
-    proc->fds[PROC_STDIN] = pipes[PROC_STDIN][1];
-    proc->fds[PROC_STDOUT] = pipes[PROC_STDOUT][0];
-    proc->fds[PROC_STDERR] = pipes[PROC_STDERR][0];
+    process->process_id = spawned_id;
+    process->descriptors[PROC_STDIN] = pipes[PROC_STDIN][1];
+    process->descriptors[PROC_STDOUT] = pipes[PROC_STDOUT][0];
+    process->descriptors[PROC_STDERR] = pipes[PROC_STDERR][0];
     pipes[PROC_STDIN][1] = -1;
     pipes[PROC_STDOUT][0] = -1;
     pipes[PROC_STDERR][0] = -1;
+    *out_process = process;
 
 cleanup:
-    for (uint32_t i = 0; i < PROC_STREAM_COUNT; i += 1U) {
-        close_fd(&pipes[i][0]);
-        close_fd(&pipes[i][1]);
+    for (uint32_t index = 0; index < PROC_STREAM_COUNT; index += 1U) {
+        close_descriptor(&pipes[index][0]);
+        close_descriptor(&pipes[index][1]);
     }
-    heap_buf_destroy(&text);
-    return st;
+    allocator_free(allocator, command_copy, text_size);
+    if (status != STATUS_OK) {
+        allocator_free(allocator, process, (uint64_t)sizeof(ChildProcess));
+    }
+    return status;
 }
 
-ProcIo proc_read(Proc* proc, ProcStream stream, uint8_t* dst, uint64_t cap) {
-    assert(proc != nullptr);
+/**
+ * read available bytes from a child stdout or stderr pipe without blocking.
+ *
+ * returns PROC_IO_CLOSED when process is null, the stream is closed, or EOF is reached.
+ *
+ * @param process target child process handle, or null
+ * @param stream readable stream selector, must not be PROC_STDIN
+ * @param dest destination buffer receiving up to capacity bytes
+ * @param capacity maximum number of bytes to read, must be nonzero
+ * @return transfer count and status classifying completion, retry, closure, or IO error
+ */
+[[nodiscard]] ProcIo process_read(
+    ChildProcess* process,
+    ProcStream stream,
+    uint8_t* dest,
+    uint64_t capacity
+) {
     assert(stream != PROC_STDIN);
-    assert(cap > 0);
-    int32_t fd = proc->fds[stream];
-    if (fd < 0) {
+    assert((uint32_t)stream < PROC_STREAM_COUNT);
+    assert(capacity > 0);
+    if (process == nullptr) {
+        return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
+    }
+    int32_t descriptor = process->descriptors[stream];
+    if (descriptor < 0) {
         return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
     }
     for (;;) {
-        ssize_t n = read(fd, dst, (size_t)cap);
-        if (n > 0) {
-            return (ProcIo){ .count = (uint64_t)n, .status = PROC_IO_OK };
+        ssize_t got = read(descriptor, dest, (size_t)capacity);
+        if (got > 0) {
+            return (ProcIo){ .count = (uint64_t)got, .status = PROC_IO_OK };
         }
-        if (n == 0) {
+        if (got == 0) {
             return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
         }
-        int32_t err = errno;
-        if (err == EINTR) {
+        int32_t error_code = errno;
+        if (error_code == EINTR) {
             continue;
         }
-        if (err == EAGAIN || err == EWOULDBLOCK) {
+        if (error_code == EAGAIN || error_code == EWOULDBLOCK) {
             return (ProcIo){ .count = 0, .status = PROC_IO_AGAIN };
         }
         return (ProcIo){ .count = 0, .status = PROC_IO_ERROR };
     }
 }
 
-ProcIo proc_write(Proc* proc, ByteSlice data) {
-    assert(proc != nullptr);
+/**
+ * write bytes to a child stdin pipe without blocking.
+ *
+ * returns PROC_IO_CLOSED when process is null, stdin is closed, or the child stopped reading.
+ *
+ * @param process target child process handle, or null
+ * @param data non-empty byte slice to write to stdin
+ * @return transfer count and status classifying completion, retry, closure, or IO error
+ */
+[[nodiscard]] ProcIo process_write(ChildProcess* process, ByteSlice data) {
     assert(data.len > 0);
-    int32_t fd = proc->fds[PROC_STDIN];
-    if (fd < 0) {
+    if (process == nullptr) {
+        return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
+    }
+    int32_t descriptor = process->descriptors[PROC_STDIN];
+    if (descriptor < 0) {
         return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
     }
     for (;;) {
-        ssize_t n = write(fd, data.ptr, (size_t)data.len);
-        if (n >= 0) {
-            return (ProcIo){ .count = (uint64_t)n, .status = PROC_IO_OK };
+        ssize_t written = write(descriptor, data.ptr, (size_t)data.len);
+        if (written >= 0) {
+            return (ProcIo){ .count = (uint64_t)written, .status = PROC_IO_OK };
         }
-        int32_t err = errno;
-        if (err == EINTR) {
+        int32_t error_code = errno;
+        if (error_code == EINTR) {
             continue;
         }
-        if (err == EAGAIN || err == EWOULDBLOCK) {
+        if (error_code == EAGAIN || error_code == EWOULDBLOCK) {
             return (ProcIo){ .count = 0, .status = PROC_IO_AGAIN };
         }
-        if (err == EPIPE) {
+        if (error_code == EPIPE) {
             return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
         }
         return (ProcIo){ .count = 0, .status = PROC_IO_ERROR };
     }
 }
 
-void proc_close_stream(Proc* proc, ProcStream stream) {
-    assert(proc != nullptr);
-    close_fd(&proc->fds[stream]);
+/**
+ * close a single pipe stream owned by process.
+ *
+ * safely ignores a null process handle or an already closed stream.
+ *
+ * @param process target child process handle, or null
+ * @param stream stream selector to close
+ */
+void process_close_stream(ChildProcess* process, ProcStream stream) {
+    if (process == nullptr || (uint32_t)stream >= PROC_STREAM_COUNT) {
+        return;
+    }
+    close_descriptor(&process->descriptors[stream]);
 }
 
-void proc_close_all(Proc* proc) {
-    assert(proc != nullptr);
-    for (uint32_t i = 0; i < PROC_STREAM_COUNT; i += 1U) {
-        close_fd(&proc->fds[i]);
+/**
+ * close every open pipe stream owned by process without signaling or reaping the child.
+ *
+ * safely ignores a null process handle.
+ *
+ * @param process target child process handle, or null
+ */
+void process_close_all(ChildProcess* process) {
+    if (process == nullptr) {
+        return;
+    }
+    for (uint32_t index = 0; index < PROC_STREAM_COUNT; index += 1U) {
+        close_descriptor(&process->descriptors[index]);
     }
 }
 
-static ProcExit decode_status(int32_t status) {
-    if (WIFEXITED(status)) {
-        uint8_t code = u8_from_u32((uint32_t)WEXITSTATUS(status));
+/**
+ * decode a waitpid status word into a ProcExit value.
+ *
+ * @param wait_status raw status word returned by waitpid
+ * @return decoded exit kind and exit code or terminating signal number
+ */
+static ProcExit decode_status(int32_t wait_status) {
+    if (WIFEXITED(wait_status)) {
+        uint8_t code = u8_from_u32((uint32_t)WEXITSTATUS(wait_status));
         return (ProcExit){ .kind = PROC_EXIT_NORMAL, .value = code };
     }
-    if (WIFSIGNALED(status)) {
-        uint8_t sig = u8_from_u32((uint32_t)WTERMSIG(status));
-        return (ProcExit){ .kind = PROC_EXIT_SIGNALED, .value = sig };
+    if (WIFSIGNALED(wait_status)) {
+        uint8_t signal_number = u8_from_u32((uint32_t)WTERMSIG(wait_status));
+        return (ProcExit){ .kind = PROC_EXIT_SIGNALED, .value = signal_number };
     }
     return (ProcExit){ .kind = PROC_EXIT_LOST, .value = 0 };
 }
 
-static bool reap(Proc* proc, int32_t options) {
+/**
+ * call waitpid for the child process with the given wait options, retrying on EINTR.
+ *
+ * @param process non-null child process handle with a positive PID
+ * @param options waitpid option bitmask such as WNOHANG or zero
+ * @return true once the child is reaped or its status is lost, false when still running
+ */
+static bool reap_child(ChildProcess* process, int32_t options) {
     for (;;) {
-        int32_t status = 0;
-        pid_t got = waitpid((pid_t)proc->pid, &status, options);
-        if (got == (pid_t)proc->pid) {
-            proc->exit = decode_status(status);
-            proc->reaped = true;
+        int32_t wait_status = 0;
+        pid_t waited = waitpid((pid_t)process->process_id, &wait_status, options);
+        if (waited == (pid_t)process->process_id) {
+            process->exit_status = decode_status(wait_status);
+            process->reaped = true;
             return true;
         }
-        if (got == 0) {
+        if (waited == 0) {
             return false;
         }
         if (errno == EINTR) {
             continue;
         }
-        proc->exit = (ProcExit){ .kind = PROC_EXIT_LOST, .value = 0 };
-        proc->reaped = true;
+        process->exit_status = (ProcExit){ .kind = PROC_EXIT_LOST, .value = 0 };
+        process->reaped = true;
         return true;
     }
 }
 
-bool proc_poll_exit(Proc* proc) {
-    assert(proc != nullptr);
-    if (proc->reaped) {
+/**
+ * reap the child without blocking if it has exited.
+ *
+ * returns true when process is null or once its exit status is known.
+ *
+ * @param process target child process handle, or null
+ * @return true if the child has been reaped or process is null, false while still running
+ */
+[[nodiscard]] bool process_poll_exit(ChildProcess* process) {
+    if (process == nullptr || process->reaped) {
         return true;
     }
-    assert(proc->pid > 0);
-    return reap(proc, WNOHANG);
+    assert(process->process_id > 0);
+    return reap_child(process, WNOHANG);
 }
 
-static void signal_group(const Proc* proc, int32_t sig) {
-    if (proc->reaped || proc->pid <= 0) {
+/**
+ * deliver a signal to the child process group, falling back to the leader PID when group
+ * signaling fails.
+ *
+ * @param process target child process handle
+ * @param signal_number POSIX signal number to deliver
+ */
+static void signal_group(const ChildProcess* process, int32_t signal_number) {
+    if (process->reaped || process->process_id <= 0) {
         return;
     }
-    if (kill((pid_t)-proc->pid, sig) != 0) {
-        (void)kill((pid_t)proc->pid, sig);
+    if (kill((pid_t)-process->process_id, signal_number) != 0) {
+        (void)kill((pid_t)process->process_id, signal_number);
     }
 }
 
-void proc_signal_term(Proc* proc) {
-    assert(proc != nullptr);
-    signal_group(proc, SIGTERM);
-}
-
-void proc_kill_and_reap(Proc* proc) {
-    assert(proc != nullptr);
-    proc_close_all(proc);
-    if (proc->reaped || proc->pid <= 0) {
+/**
+ * send SIGTERM to the child process group without waiting.
+ *
+ * safely ignores a null handle or an already reaped child.
+ *
+ * @param process target child process handle, or null
+ */
+void process_signal_term(ChildProcess* process) {
+    if (process == nullptr) {
         return;
     }
-    signal_group(proc, SIGTERM);
+    signal_group(process, SIGTERM);
+}
+
+/**
+ * close all streams, terminate the process group, and reap the child.
+ *
+ * escalates to SIGKILL after grace_ms milliseconds if the child has not exited. safely ignores a
+ * null handle or an already reaped child.
+ *
+ * @param process target child process handle, or null
+ * @param grace_ms milliseconds to wait after SIGTERM before escalating to SIGKILL
+ */
+void process_terminate(ChildProcess* process, uint32_t grace_ms) {
+    if (process == nullptr) {
+        return;
+    }
+    process_close_all(process);
+    if (process->reaped || process->process_id <= 0) {
+        return;
+    }
+    signal_group(process, SIGTERM);
     struct timespec tick = { .tv_sec = 0, .tv_nsec = 1000000L };
-    for (uint32_t i = 0; i < PROC_TERM_GRACE_MS; i += 1U) {
-        if (reap(proc, WNOHANG)) {
+    for (uint32_t index = 0; index < grace_ms; index += 1U) {
+        if (reap_child(process, WNOHANG)) {
             return;
         }
         (void)nanosleep(&tick, nullptr);
     }
-    signal_group(proc, SIGKILL);
-    (void)reap(proc, 0);
+    signal_group(process, SIGKILL);
+    (void)reap_child(process, 0);
 }
 
-uint32_t proc_online_cpus(void) {
+/**
+ * terminate an unreaped child if needed, close all streams, and release the process handle.
+ *
+ * safely ignores a null process pointer.
+ *
+ * @param process handle to destroy, or null for a no-op
+ */
+void process_destroy(ChildProcess* process) {
+    if (process == nullptr) {
+        return;
+    }
+    process_terminate(process, PROC_TERM_GRACE_MS);
+    Allocator allocator = process->allocator;
+    allocator_free(allocator, process, (uint64_t)sizeof(ChildProcess));
+}
+
+/**
+ * return the file descriptor for a child stream, or -1 if null or closed.
+ *
+ * @param process target child process handle, or null
+ * @param stream stream selector to inspect
+ * @return open descriptor number, or -1 when unavailable
+ */
+[[nodiscard]] int32_t process_stream_fd(const ChildProcess* process, ProcStream stream) {
+    if (process == nullptr || (uint32_t)stream >= PROC_STREAM_COUNT) {
+        return -1;
+    }
+    return process->descriptors[stream];
+}
+
+/**
+ * report whether the child has been reaped or the handle is null.
+ *
+ * @param process target child process handle, or null
+ * @return true when no live unreaped child remains, false otherwise
+ */
+[[nodiscard]] bool process_is_reaped(const ChildProcess* process) {
+    return process == nullptr || process->reaped;
+}
+
+/**
+ * return the recorded exit status of a reaped child.
+ *
+ * returns PROC_EXIT_LOST with value zero when process is null or not yet reaped.
+ *
+ * @param process target child process handle, or null
+ * @return decoded exit kind and code or signal value
+ */
+[[nodiscard]] ProcExit process_exit_status(const ChildProcess* process) {
+    if (process == nullptr || !process->reaped) {
+        return (ProcExit){ .kind = PROC_EXIT_LOST, .value = 0 };
+    }
+    return process->exit_status;
+}
+
+/**
+ * return the child PID, or -1 when process is null.
+ *
+ * @param process target child process handle, or null
+ * @return operating system PID, or -1 when unavailable
+ */
+[[nodiscard]] int32_t process_pid(const ChildProcess* process) {
+    return process == nullptr ? -1 : process->process_id;
+}
+
+/**
+ * return the number of online logical CPUs, clamped to at least one.
+ *
+ * @return count of online processors
+ */
+[[nodiscard]] uint32_t proc_online_cpus(void) {
     long online = sysconf(_SC_NPROCESSORS_ONLN);
     if (online < 1) {
         return 1;

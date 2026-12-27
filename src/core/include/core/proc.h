@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -15,6 +16,7 @@ constexpr uint16_t PROC_POLL_OUT = 1U << 1;
 constexpr uint16_t PROC_POLL_HUP = 1U << 2;
 
 constexpr uint32_t PROC_POLL_MAX = 512;
+constexpr uint32_t PROC_TERM_GRACE_MS = 100;
 
 /* tag is opaque to the poller; owners use it to route a ready descriptor back to its state. */
 typedef struct {
@@ -23,18 +25,6 @@ typedef struct {
     uint16_t revents;
     uint32_t tag;
 } PollEntry;
-
-/*
- * Waits up to timeout_ms (-1 forever) for the entries and fills revents. out_expired is set
- * when the timeout elapsed with nothing ready; an interrupted wait leaves every revents zero
- * and out_expired false. PROC_POLL_HUP also reports errors and invalid descriptors.
- */
-[[nodiscard]] ExecStatus poll_wait(
-    PollEntry* entries,
-    uint32_t count,
-    int32_t timeout_ms,
-    bool* out_expired
-);
 
 typedef enum : uint8_t {
     PROC_STDIN = 0,
@@ -63,50 +53,179 @@ typedef enum : uint8_t {
     PROC_IO_ERROR,
 } ProcIoStatus;
 
-/* PROC_IO_CLOSED is end of file on a read and a vanished reader (EPIPE) on a write. */
+/* PROC_IO_CLOSED is EOF on a read and a vanished reader (EPIPE) on a write. */
 typedef struct {
     uint64_t count;
     ProcIoStatus status;
 } ProcIo;
 
-/*
- * A child running `/bin/sh -c command` in its own process group with non-blocking pipes for all
- * three standard streams, so it never touches the terminal. fds[s] is -1 once the stream is
- * closed. A zeroed Proc is not valid; proc_spawn initializes it.
+typedef struct ChildProcess ChildProcess;
+
+/**
+ * wait up to timeout_ms for readiness on the given poll entries.
+ *
+ * sets out_expired when the timeout elapsed with no ready descriptors. an interrupted wait leaves
+ * every revents field zero and out_expired false. PROC_POLL_HUP also reports errors and invalid
+ * descriptors.
+ *
+ * @param entries poll entry array, may be null only when count is zero
+ * @param count number of entries to monitor, at most PROC_POLL_MAX
+ * @param timeout_ms maximum wait duration in milliseconds, or negative to wait indefinitely
+ * @param out_expired non-null output flag indicating timeout expiration
+ * @return execution status; STATUS_OK on completion or interrupt, or STATUS_ERR_IO on poll failure
  */
-typedef struct {
-    int32_t pid;
-    int32_t fds[PROC_STREAM_COUNT];
-    bool reaped;
-    ProcExit exit;
-} Proc;
+[[nodiscard]] ExecStatus poll_wait(
+    PollEntry* entries,
+    uint32_t count,
+    int32_t timeout_ms,
+    bool* out_expired
+);
 
-/*
- * Starts the child with default signal dispositions and an empty signal mask. SIGPIPE is set to
- * be ignored in this process, so writing to a child that closed its stdin yields
- * PROC_IO_CLOSED. Descriptor or process exhaustion yields STATUS_ERR_BUSY and may be retried
- * once another child has exited; other failures are STATUS_ERR_IO.
+/**
+ * spawn a child running a shell command in its own process group with non-blocking pipes.
+ *
+ * resets child signal dispositions and mask, and configures SIGPIPE to be ignored in the parent
+ * so writing after the child closes stdin yields PROC_IO_CLOSED. leaves out_process set to null on
+ * failure.
+ *
+ * @param allocator valid allocator owning the returned ChildProcess handle
+ * @param command shell command string executed through the system shell
+ * @param out_process non-null output receiving the spawned process handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_BUSY on descriptor or process exhaustion, STATUS_ERR_OVERFLOW if command exceeds
+ * allocation bounds, STATUS_ERR_OOM on allocation failure, or STATUS_ERR_IO on spawn failure
  */
-[[nodiscard]] ExecStatus proc_spawn(Proc* proc, ByteSlice command);
+[[nodiscard]] ExecStatus process_spawn(
+    Allocator allocator,
+    ByteSlice command,
+    ChildProcess** out_process
+);
 
-ProcIo proc_read(Proc* proc, ProcStream stream, uint8_t* dst, uint64_t cap);
-ProcIo proc_write(Proc* proc, ByteSlice data);
-void proc_close_stream(Proc* proc, ProcStream stream);
-
-/* Reaps the child if it has exited, without blocking. True once the exit status is known. */
-bool proc_poll_exit(Proc* proc);
-
-/* Asks the child's whole process group to terminate; no effect once reaped. */
-void proc_signal_term(Proc* proc);
-
-/*
- * Terminates the process group, escalating to a kill after a short grace period, reaps the
- * child and closes its streams. Safe on an already reaped child.
+/**
+ * read available bytes from a child stdout or stderr pipe without blocking.
+ *
+ * returns PROC_IO_CLOSED when process is null, the stream is closed, or EOF is reached.
+ *
+ * @param process target child process handle, or null
+ * @param stream readable stream selector, must not be PROC_STDIN
+ * @param dest destination buffer receiving up to capacity bytes
+ * @param capacity maximum number of bytes to read, must be nonzero
+ * @return transfer count and status classifying completion, retry, closure, or IO error
  */
-void proc_kill_and_reap(Proc* proc);
+[[nodiscard]] ProcIo process_read(
+    ChildProcess* process,
+    ProcStream stream,
+    uint8_t* dest,
+    uint64_t capacity
+);
 
-/* Closes every open stream; the child is neither signalled nor reaped. */
-void proc_close_all(Proc* proc);
+/**
+ * write bytes to a child stdin pipe without blocking.
+ *
+ * returns PROC_IO_CLOSED when process is null, stdin is closed, or the child stopped reading.
+ *
+ * @param process target child process handle, or null
+ * @param data non-empty byte slice to write to stdin
+ * @return transfer count and status classifying completion, retry, closure, or IO error
+ */
+[[nodiscard]] ProcIo process_write(ChildProcess* process, ByteSlice data);
 
-/* Number of processors currently online, at least one. */
-uint32_t proc_online_cpus(void);
+/**
+ * close a single pipe stream owned by process.
+ *
+ * safely ignores a null process handle or an already closed stream.
+ *
+ * @param process target child process handle, or null
+ * @param stream stream selector to close
+ */
+void process_close_stream(ChildProcess* process, ProcStream stream);
+
+/**
+ * close every open pipe stream owned by process without signaling or reaping the child.
+ *
+ * safely ignores a null process handle.
+ *
+ * @param process target child process handle, or null
+ */
+void process_close_all(ChildProcess* process);
+
+/**
+ * reap the child without blocking if it has exited.
+ *
+ * returns true when process is null or once its exit status is known.
+ *
+ * @param process target child process handle, or null
+ * @return true if the child has been reaped or process is null, false while still running
+ */
+[[nodiscard]] bool process_poll_exit(ChildProcess* process);
+
+/**
+ * send SIGTERM to the child process group without waiting.
+ *
+ * safely ignores a null handle or an already reaped child.
+ *
+ * @param process target child process handle, or null
+ */
+void process_signal_term(ChildProcess* process);
+
+/**
+ * close all streams, terminate the process group, and reap the child.
+ *
+ * escalates to SIGKILL after grace_ms milliseconds if the child has not exited. safely ignores a
+ * null handle or an already reaped child.
+ *
+ * @param process target child process handle, or null
+ * @param grace_ms milliseconds to wait after SIGTERM before escalating to SIGKILL
+ */
+void process_terminate(ChildProcess* process, uint32_t grace_ms);
+
+/**
+ * terminate an unreaped child if needed, close all streams, and release the process handle.
+ *
+ * safely ignores a null process pointer.
+ *
+ * @param process handle to destroy, or null for a no-op
+ */
+void process_destroy(ChildProcess* process);
+
+/**
+ * return the file descriptor for a child stream, or -1 if null or closed.
+ *
+ * @param process target child process handle, or null
+ * @param stream stream selector to inspect
+ * @return open descriptor number, or -1 when unavailable
+ */
+[[nodiscard]] int32_t process_stream_fd(const ChildProcess* process, ProcStream stream);
+
+/**
+ * report whether the child has been reaped or the handle is null.
+ *
+ * @param process target child process handle, or null
+ * @return true when no live unreaped child remains, false otherwise
+ */
+[[nodiscard]] bool process_is_reaped(const ChildProcess* process);
+
+/**
+ * return the recorded exit status of a reaped child.
+ *
+ * returns PROC_EXIT_LOST with value zero when process is null or not yet reaped.
+ *
+ * @param process target child process handle, or null
+ * @return decoded exit kind and code or signal value
+ */
+[[nodiscard]] ProcExit process_exit_status(const ChildProcess* process);
+
+/**
+ * return the child PID, or -1 when process is null.
+ *
+ * @param process target child process handle, or null
+ * @return operating system PID, or -1 when unavailable
+ */
+[[nodiscard]] int32_t process_pid(const ChildProcess* process);
+
+/**
+ * return the number of online logical CPUs, clamped to at least one.
+ *
+ * @return count of online processors
+ */
+[[nodiscard]] uint32_t proc_online_cpus(void);
