@@ -14,7 +14,6 @@
 
 #include <dlfcn.h>
 #include <stddef.h>
-#include <stdint.h>
 #include <string.h>
 
 struct DynamicLib {
@@ -34,7 +33,7 @@ static void capture_error(DlError* out_error) {
         return;
     }
     const char* message = dlerror();
-    uint64_t length = message == nullptr ? 0 : (uint64_t)strlen(message);
+    u64 length = message == nullptr ? 0 : static_cast(u64, strlen(message));
     length = min_u64(length, DL_ERROR_CAP);
     core_memcpy(out_error->text, message, length);
     out_error->len = u32_from_u64(length);
@@ -86,13 +85,14 @@ static void capture_error(DlError* out_error) {
     }
     void* raw_library = nullptr;
     status = allocator_alloc_zero(
-        allocator, (uint64_t)sizeof(DynamicLib), (uint64_t)alignof(DynamicLib), &raw_library
+        allocator, static_cast(u64, sizeof(DynamicLib)), static_cast(u64, alignof(DynamicLib)),
+        &raw_library
     );
     if (status != STATUS_OK) {
         dlclose(handle);
         return status;
     }
-    DynamicLib* library = (DynamicLib*)raw_library;
+    DynamicLib* library = static_cast(DynamicLib*, raw_library);
     library->allocator = allocator;
     library->handle = handle;
     *out_library = library;
@@ -147,5 +147,5 @@ void dynamic_lib_close(DynamicLib* library) {
     if (library->handle != nullptr) {
         dlclose(library->handle);
     }
-    allocator_free(allocator, library, (uint64_t)sizeof(DynamicLib));
+    allocator_free(allocator, library, static_cast(u64, sizeof(DynamicLib)));
 }

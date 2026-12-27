@@ -7,9 +7,7 @@
 
 #include "core/types.h"
 
-#include <stdint.h>
-
-constexpr uint16_t CLOCK_MINUTES_PER_DAY = 1440;
+constexpr u16 CLOCK_MINUTES_PER_DAY = 1440;
 
 /**
  * read the local wall-clock time as minutes since midnight.
@@ -19,7 +17,7 @@ constexpr uint16_t CLOCK_MINUTES_PER_DAY = 1440;
  * @param out_minute non-null output receiving minutes since local midnight
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO if wall-clock conversion fails
  */
-[[nodiscard]] ExecStatus clock_local_minute_of_day(uint16_t* out_minute);
+[[nodiscard]] ExecStatus clock_local_minute_of_day(u16* out_minute);
 
 /**
  * compute milliseconds remaining until the wall clock advances to the next minute.
@@ -28,4 +26,4 @@ constexpr uint16_t CLOCK_MINUTES_PER_DAY = 1440;
  *
  * @return milliseconds until the next minute boundary, between 1 and 60000
  */
-uint32_t clock_ms_until_next_minute(void);
+u32 clock_ms_until_next_minute(void);

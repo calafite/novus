@@ -7,14 +7,13 @@
 #pragma once
 
 #include "core/slice.h"
+#include "core/types.h"
 #include "text/utf8.h"
 
-#include <stdint.h>
-
 typedef struct {
-    uint8_t prev_break;
-    uint8_t incb_state;
-    uint8_t emoji_state;
+    u8 prev_break;
+    u8 incb_state;
+    u8 emoji_state;
     bool has_prev;
     bool prev_raw;
     bool ri_odd;
@@ -43,7 +42,7 @@ void grapheme_state_init(GraphemeState* state);
  * @param offset byte index inside slice.
  * @return byte offset of the next break, or slice.len when at or past the end.
  */
-[[nodiscard]] uint64_t grapheme_next_break(ByteSlice slice, uint64_t offset);
+[[nodiscard]] u64 grapheme_next_break(ByteSlice slice, u64 offset);
 
 /**
  * finds the byte offset of the previous grapheme cluster break strictly before offset.
@@ -52,7 +51,7 @@ void grapheme_state_init(GraphemeState* state);
  * @param offset byte index in [0, slice.len].
  * @return byte offset of the previous break, or 0 when offset is zero or slice is empty.
  */
-[[nodiscard]] uint64_t grapheme_prev_break(ByteSlice slice, uint64_t offset);
+[[nodiscard]] u64 grapheme_prev_break(ByteSlice slice, u64 offset);
 
 /**
  * snaps an arbitrary byte offset downward to the enclosing grapheme cluster start.
@@ -61,4 +60,4 @@ void grapheme_state_init(GraphemeState* state);
  * @param offset byte index to snap downward.
  * @return byte offset of the cluster boundary at or before offset, or slice.len when past end.
  */
-[[nodiscard]] uint64_t grapheme_snap_boundary_floor(ByteSlice slice, uint64_t offset);
+[[nodiscard]] u64 grapheme_snap_boundary_floor(ByteSlice slice, u64 offset);

@@ -10,29 +10,27 @@
 #include "core/slice.h"
 #include "core/types.h"
 
-#include <stdint.h>
-
 typedef struct {
-    uint64_t dev;
-    uint64_t ino;
-    uint64_t size;
-    int64_t mtime_sec;
-    int64_t mtime_nsec;
-    uint64_t nlink;
-    uint32_t mode;
-    uint32_t uid;
-    uint32_t gid;
+    u64 dev;
+    u64 ino;
+    u64 size;
+    i64 mtime_sec;
+    i64 mtime_nsec;
+    u64 nlink;
+    u32 mode;
+    u32 uid;
+    u32 gid;
     bool is_reg;
     bool has_xattr;
 } FileStat;
 
 typedef struct {
-    uint32_t name_off;
-    uint32_t name_len;
+    u32 name_off;
+    u32 name_len;
     bool is_dir;
 } FsDirEntry;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     FS_KIND_NONE = 0,
     FS_KIND_FILE,
     FS_KIND_DIR,
@@ -91,7 +89,7 @@ typedef enum : uint8_t {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing, or
  * STATUS_ERR_IO on open failure
  */
-[[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, int32_t* out_descriptor);
+[[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, i32* out_descriptor);
 
 /**
  * open or create a file for write-only in-place updates with close-on-exec enabled.
@@ -105,8 +103,8 @@ typedef enum : uint8_t {
 [[nodiscard]] ExecStatus fs_open_write_inplace(
     Arena* scratch,
     ByteSlice path,
-    uint32_t create_mode,
-    int32_t* out_descriptor
+    u32 create_mode,
+    i32* out_descriptor
 );
 
 /**
@@ -126,7 +124,7 @@ typedef enum : uint8_t {
     Arena* scratch,
     ByteSlice target_path,
     HeapBuf* out_temp_path,
-    int32_t* out_descriptor,
+    i32* out_descriptor,
     bool* out_perm_denied
 );
 
@@ -137,7 +135,7 @@ typedef enum : uint8_t {
  * @param data byte slice to write; pointer must be non-null when length is nonzero
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on write failure or zero write
  */
-[[nodiscard]] ExecStatus fs_write_all(int32_t descriptor, ByteSlice data);
+[[nodiscard]] ExecStatus fs_write_all(i32 descriptor, ByteSlice data);
 
 /**
  * truncate or extend an open file to exact byte size, retrying on EINTR.
@@ -147,7 +145,7 @@ typedef enum : uint8_t {
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW if size exceeds INT64_MAX,
  * or STATUS_ERR_IO on ftruncate failure
  */
-[[nodiscard]] ExecStatus fs_truncate(int32_t descriptor, uint64_t size);
+[[nodiscard]] ExecStatus fs_truncate(i32 descriptor, u64 size);
 
 /**
  * flush data and metadata for an open file descriptor to durable storage, retrying on EINTR.
@@ -155,7 +153,7 @@ typedef enum : uint8_t {
  * @param descriptor open file descriptor to synchronize
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on fsync failure
  */
-[[nodiscard]] ExecStatus fs_sync_fd(int32_t descriptor);
+[[nodiscard]] ExecStatus fs_sync_fd(i32 descriptor);
 
 /**
  * synchronize the parent directory of target_path to make directory entry updates durable.
@@ -182,7 +180,7 @@ typedef enum : uint8_t {
  * on chmod or other chown failures
  */
 [[nodiscard]] ExecStatus fs_copy_metadata(
-    int32_t descriptor,
+    i32 descriptor,
     const FileStat* file_stat,
     bool* out_owner_ok
 );
@@ -216,14 +214,14 @@ typedef enum : uint8_t {
  *
  * @param descriptor file descriptor to close, or negative for a no-op
  */
-void fs_close(int32_t descriptor);
+void fs_close(i32 descriptor);
 
 /**
  * read the current monotonic clock timestamp in nanoseconds.
  *
  * @return elapsed monotonic nanoseconds, or zero if clock_gettime fails
  */
-[[nodiscard]] uint64_t fs_monotonic_ns(void);
+[[nodiscard]] u64 fs_monotonic_ns(void);
 
 /**
  * create a unique temporary directory under /tmp for testing.
@@ -276,7 +274,7 @@ void fs_close(int32_t descriptor);
  * @param mode permission bits to apply
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on chmod failure
  */
-[[nodiscard]] ExecStatus fs_chmod_path(Arena* scratch, ByteSlice path, uint32_t mode);
+[[nodiscard]] ExecStatus fs_chmod_path(Arena* scratch, ByteSlice path, u32 mode);
 
 /**
  * report whether the process effective user id is root.
@@ -370,7 +368,7 @@ void fs_close(int32_t descriptor);
  * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when the path exists,
  * STATUS_ERR_NOT_FOUND when a parent directory is missing, or STATUS_ERR_IO on other failures
  */
-[[nodiscard]] ExecStatus fs_mkdir(Arena* scratch, ByteSlice path, uint32_t mode);
+[[nodiscard]] ExecStatus fs_mkdir(Arena* scratch, ByteSlice path, u32 mode);
 
 /**
  * create a new empty regular file exclusively at path with the requested permission mode.
@@ -381,7 +379,7 @@ void fs_close(int32_t descriptor);
  * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when the path exists,
  * STATUS_ERR_NOT_FOUND when a parent directory is missing, or STATUS_ERR_IO on other failures
  */
-[[nodiscard]] ExecStatus fs_create_empty_file(Arena* scratch, ByteSlice path, uint32_t mode);
+[[nodiscard]] ExecStatus fs_create_empty_file(Arena* scratch, ByteSlice path, u32 mode);
 
 /**
  * move source_path to dest_path without replacing an existing destination entry.

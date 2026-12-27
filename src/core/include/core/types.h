@@ -6,9 +6,29 @@
 #pragma once
 
 #include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 
-typedef enum : uint8_t {
+typedef int8_t i8;
+typedef int16_t i16;
+typedef int32_t i32;
+typedef int64_t i64;
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef size_t usize;
+typedef ptrdiff_t isize;
+typedef uintptr_t uptr;
+typedef intptr_t iptr;
+typedef float f32;
+typedef double f64;
+
+#define static_cast(type, value) ((type)(value))
+#define reinterpret_cast(type, value) ((type)(value))
+#define const_cast(type, value) ((type)(uptr)(value))
+
+typedef enum : u8 {
     STATUS_OK = 0,
     STATUS_ERR_OOM,
     STATUS_ERR_IO,
@@ -20,29 +40,29 @@ typedef enum : uint8_t {
 } ExecStatus;
 
 typedef struct {
-    uint32_t raw;
+    u32 raw;
 } NodeId;
 
 constexpr NodeId NODE_NULL = { .raw = 0 };
 
 typedef struct {
-    uint64_t raw;
+    u64 raw;
 } ByteOffset;
 
 typedef struct {
-    uint64_t raw;
+    u64 raw;
 } ByteLength;
 
 typedef struct {
-    uint64_t raw;
+    u64 raw;
 } LineIndex;
 
 typedef struct {
-    uint64_t raw;
+    u64 raw;
 } ColumnIndex;
 
 typedef struct {
-    uint32_t raw;
+    u32 raw;
 } GenStamp;
 
 typedef struct {
@@ -105,7 +125,7 @@ typedef struct {
  * @param raw zero-based byte offset
  * @return strongly typed byte offset
  */
-[[nodiscard]] static inline ByteOffset byte_offset(uint64_t raw) {
+[[nodiscard]] static inline ByteOffset byte_offset(u64 raw) {
     return (ByteOffset){ .raw = raw };
 }
 
@@ -115,7 +135,7 @@ typedef struct {
  * @param raw byte length value
  * @return strongly typed byte length
  */
-[[nodiscard]] static inline ByteLength byte_length(uint64_t raw) {
+[[nodiscard]] static inline ByteLength byte_length(u64 raw) {
     return (ByteLength){ .raw = raw };
 }
 
@@ -125,7 +145,7 @@ typedef struct {
  * @param raw zero-based line index
  * @return strongly typed line index
  */
-[[nodiscard]] static inline LineIndex line_index(uint64_t raw) {
+[[nodiscard]] static inline LineIndex line_index(u64 raw) {
     return (LineIndex){ .raw = raw };
 }
 
@@ -135,7 +155,7 @@ typedef struct {
  * @param raw zero-based column index
  * @return strongly typed column index
  */
-[[nodiscard]] static inline ColumnIndex column_index(uint64_t raw) {
+[[nodiscard]] static inline ColumnIndex column_index(u64 raw) {
     return (ColumnIndex){ .raw = raw };
 }
 
@@ -145,7 +165,7 @@ typedef struct {
  * @param raw generation stamp value
  * @return strongly typed generation stamp
  */
-[[nodiscard]] static inline GenStamp gen_stamp(uint32_t raw) {
+[[nodiscard]] static inline GenStamp gen_stamp(u32 raw) {
     return (GenStamp){ .raw = raw };
 }
 
@@ -254,9 +274,9 @@ typedef struct {
  * @param value input value required to be at most UINT8_MAX
  * @return narrowed 8-bit unsigned value
  */
-[[nodiscard]] static inline uint8_t u8_from_u32(uint32_t value) {
+[[nodiscard]] static inline u8 u8_from_u32(u32 value) {
     assert(value <= UINT8_MAX);
-    return (uint8_t)value;
+    return static_cast(u8, value);
 }
 
 /**
@@ -265,9 +285,9 @@ typedef struct {
  * @param value input value required to be at most UINT8_MAX
  * @return narrowed 8-bit unsigned value
  */
-[[nodiscard]] static inline uint8_t u8_from_u64(uint64_t value) {
+[[nodiscard]] static inline u8 u8_from_u64(u64 value) {
     assert(value <= UINT8_MAX);
-    return (uint8_t)value;
+    return static_cast(u8, value);
 }
 
 /**
@@ -276,9 +296,9 @@ typedef struct {
  * @param value input value required to be at most UINT16_MAX
  * @return narrowed 16-bit unsigned value
  */
-[[nodiscard]] static inline uint16_t u16_from_u32(uint32_t value) {
+[[nodiscard]] static inline u16 u16_from_u32(u32 value) {
     assert(value <= UINT16_MAX);
-    return (uint16_t)value;
+    return static_cast(u16, value);
 }
 
 /**
@@ -287,9 +307,9 @@ typedef struct {
  * @param value input value required to be at most UINT16_MAX
  * @return narrowed 16-bit unsigned value
  */
-[[nodiscard]] static inline uint16_t u16_from_u64(uint64_t value) {
+[[nodiscard]] static inline u16 u16_from_u64(u64 value) {
     assert(value <= UINT16_MAX);
-    return (uint16_t)value;
+    return static_cast(u16, value);
 }
 
 /**
@@ -298,9 +318,9 @@ typedef struct {
  * @param value input value required to be at most UINT32_MAX
  * @return narrowed 32-bit unsigned value
  */
-[[nodiscard]] static inline uint32_t u32_from_u64(uint64_t value) {
+[[nodiscard]] static inline u32 u32_from_u64(u64 value) {
     assert(value <= UINT32_MAX);
-    return (uint32_t)value;
+    return static_cast(u32, value);
 }
 
 /**
@@ -309,9 +329,9 @@ typedef struct {
  * @param value input value required to be at most INT32_MAX
  * @return narrowed signed 32-bit value
  */
-[[nodiscard]] static inline int32_t i32_from_u64(uint64_t value) {
-    assert(value <= (uint64_t)INT32_MAX);
-    return (int32_t)value;
+[[nodiscard]] static inline i32 i32_from_u64(u64 value) {
+    assert(value <= static_cast(u64, INT32_MAX));
+    return static_cast(i32, value);
 }
 
 /**
@@ -320,7 +340,7 @@ typedef struct {
  * @param value integer to inspect
  * @return true when value is nonzero and has exactly one bit set
  */
-[[nodiscard]] static inline bool is_pow2_u32(uint32_t value) {
+[[nodiscard]] static inline bool is_pow2_u32(u32 value) {
     return value != 0 && (value & (value - 1)) == 0;
 }
 
@@ -330,7 +350,7 @@ typedef struct {
  * @param value integer to inspect
  * @return true when value is nonzero and has exactly one bit set
  */
-[[nodiscard]] static inline bool is_pow2_u64(uint64_t value) {
+[[nodiscard]] static inline bool is_pow2_u64(u64 value) {
     return value != 0 && (value & (value - 1)) == 0;
 }
 
@@ -341,7 +361,7 @@ typedef struct {
  * @param right second operand
  * @return minimum of left and right
  */
-[[nodiscard]] static inline uint32_t min_u32(uint32_t left, uint32_t right) {
+[[nodiscard]] static inline u32 min_u32(u32 left, u32 right) {
     return left < right ? left : right;
 }
 
@@ -352,7 +372,7 @@ typedef struct {
  * @param right second operand
  * @return maximum of left and right
  */
-[[nodiscard]] static inline uint32_t max_u32(uint32_t left, uint32_t right) {
+[[nodiscard]] static inline u32 max_u32(u32 left, u32 right) {
     return left > right ? left : right;
 }
 
@@ -363,7 +383,7 @@ typedef struct {
  * @param right second operand
  * @return minimum of left and right
  */
-[[nodiscard]] static inline uint64_t min_u64(uint64_t left, uint64_t right) {
+[[nodiscard]] static inline u64 min_u64(u64 left, u64 right) {
     return left < right ? left : right;
 }
 
@@ -374,6 +394,6 @@ typedef struct {
  * @param right second operand
  * @return maximum of left and right
  */
-[[nodiscard]] static inline uint64_t max_u64(uint64_t left, uint64_t right) {
+[[nodiscard]] static inline u64 max_u64(u64 left, u64 right) {
     return left > right ? left : right;
 }

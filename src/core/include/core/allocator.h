@@ -7,20 +7,12 @@
 
 #include "core/types.h"
 
-#include <stdint.h>
-
 typedef struct Arena Arena;
 
 typedef struct {
-    void* (*alloc)(void* context, uint64_t size, uint64_t alignment);
-    void* (*realloc)(
-        void* context,
-        void* memory,
-        uint64_t old_size,
-        uint64_t new_size,
-        uint64_t alignment
-    );
-    void (*free)(void* context, void* memory, uint64_t size);
+    void* (*alloc)(void* context, u64 size, u64 alignment);
+    void* (*realloc)(void* context, void* memory, u64 old_size, u64 new_size, u64 alignment);
+    void (*free)(void* context, void* memory, u64 size);
 } AllocatorVtable;
 
 typedef struct {
@@ -72,8 +64,8 @@ typedef struct {
  */
 [[nodiscard]] ExecStatus allocator_alloc(
     Allocator allocator,
-    uint64_t size,
-    uint64_t alignment,
+    u64 size,
+    u64 alignment,
     void** out_memory
 );
 
@@ -92,8 +84,8 @@ typedef struct {
  */
 [[nodiscard]] ExecStatus allocator_alloc_zero(
     Allocator allocator,
-    uint64_t size,
-    uint64_t alignment,
+    u64 size,
+    u64 alignment,
     void** out_memory
 );
 
@@ -115,9 +107,9 @@ typedef struct {
 [[nodiscard]] ExecStatus allocator_realloc(
     Allocator allocator,
     void* memory,
-    uint64_t old_size,
-    uint64_t new_size,
-    uint64_t alignment,
+    u64 old_size,
+    u64 new_size,
+    u64 alignment,
     void** out_memory
 );
 
@@ -130,4 +122,4 @@ typedef struct {
  * @param memory pointer to release, or null for a no-op
  * @param size size in bytes originally requested
  */
-void allocator_free(Allocator allocator, void* memory, uint64_t size);
+void allocator_free(Allocator allocator, void* memory, u64 size);

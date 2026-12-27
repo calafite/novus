@@ -7,11 +7,10 @@
 #pragma once
 
 #include "core/slice.h"
+#include "core/types.h"
 #include "text/utf8.h"
 
-#include <stdint.h>
-
-typedef enum : uint8_t {
+typedef enum : u8 {
     WIDTH_MODE_UNICODE = 0,
     WIDTH_MODE_LEGACY = 1,
 } WidthMode;
@@ -22,7 +21,7 @@ typedef enum : uint8_t {
  * @param codepoint scalar value to measure.
  * @return base column width in {0, 1, 2}.
  */
-[[nodiscard]] uint8_t codepoint_width(uint32_t codepoint);
+[[nodiscard]] u8 codepoint_width(u32 codepoint);
 
 /**
  * tests whether a decoded token represents a C0 or C1 control codepoint.
@@ -39,4 +38,4 @@ typedef enum : uint8_t {
  * @param mode width calculation mode selecting Unicode emoji rules or legacy base width.
  * @return display column width, returning 0 for empty input and 4 for invalid raw bytes.
  */
-[[nodiscard]] uint32_t grapheme_width(ByteSlice cluster, WidthMode mode);
+[[nodiscard]] u32 grapheme_width(ByteSlice cluster, WidthMode mode);

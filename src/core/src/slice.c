@@ -28,7 +28,7 @@ ByteSlice slice_empty(void) {
  * @param length number of bytes referenced
  * @return byte slice viewing the provided range
  */
-ByteSlice slice_from_parts(const uint8_t* data, uint64_t length) {
+ByteSlice slice_from_parts(const u8* data, u64 length) {
     assert(data != nullptr || length == 0);
     return (ByteSlice){ .ptr = data, .len = length };
 }
@@ -43,7 +43,10 @@ ByteSlice slice_from_parts(const uint8_t* data, uint64_t length) {
  */
 ByteSlice slice_from_cstr(const char* text) {
     assert(text != nullptr);
-    return (ByteSlice){ .ptr = (const uint8_t*)text, .len = (uint64_t)strlen(text) };
+    return (ByteSlice){
+        .ptr = reinterpret_cast(const u8*, text),
+        .len = static_cast(u64, strlen(text)),
+    };
 }
 
 /**
@@ -76,8 +79,8 @@ bool slice_eq(ByteSlice left, ByteSlice right) {
         return true;
     }
     assert(left.ptr != nullptr && right.ptr != nullptr);
-    assert(left.len <= (uint64_t)SIZE_MAX);
-    return memcmp(left.ptr, right.ptr, (size_t)left.len) == 0;
+    assert(left.len <= static_cast(u64, SIZE_MAX));
+    return memcmp(left.ptr, right.ptr, static_cast(usize, left.len)) == 0;
 }
 
 /**
@@ -97,8 +100,8 @@ bool slice_starts_with(ByteSlice slice, ByteSlice prefix) {
         return true;
     }
     assert(slice.ptr != nullptr && prefix.ptr != nullptr);
-    assert(prefix.len <= (uint64_t)SIZE_MAX);
-    return memcmp(slice.ptr, prefix.ptr, (size_t)prefix.len) == 0;
+    assert(prefix.len <= static_cast(u64, SIZE_MAX));
+    return memcmp(slice.ptr, prefix.ptr, static_cast(usize, prefix.len)) == 0;
 }
 
 /**
@@ -118,8 +121,9 @@ bool slice_ends_with(ByteSlice slice, ByteSlice suffix) {
         return true;
     }
     assert(slice.ptr != nullptr && suffix.ptr != nullptr);
-    assert(suffix.len <= (uint64_t)SIZE_MAX);
-    return memcmp(slice.ptr + (slice.len - suffix.len), suffix.ptr, (size_t)suffix.len) == 0;
+    assert(suffix.len <= static_cast(u64, SIZE_MAX));
+    return memcmp(slice.ptr + (slice.len - suffix.len), suffix.ptr, static_cast(usize, suffix.len))
+           == 0;
 }
 
 /**
@@ -132,9 +136,9 @@ bool slice_ends_with(ByteSlice slice, ByteSlice suffix) {
  * @param end exclusive ending byte offset
  * @return sub-slice covering the requested range, or empty when start equals end
  */
-ByteSlice slice_sub(ByteSlice slice, uint64_t start, uint64_t end) {
+ByteSlice slice_sub(ByteSlice slice, u64 start, u64 end) {
     assert(start <= end && end <= slice.len);
-    uint64_t length = end - start;
+    u64 length = end - start;
     if (length == 0) {
         return slice_empty();
     }
@@ -149,8 +153,8 @@ ByteSlice slice_sub(ByteSlice slice, uint64_t start, uint64_t end) {
  * @param count number of leading bytes to discard, clamped to slice length
  * @return remaining trailing byte slice
  */
-ByteSlice slice_drop(ByteSlice slice, uint64_t count) {
-    uint64_t clamped = min_u64(count, slice.len);
+ByteSlice slice_drop(ByteSlice slice, u64 count) {
+    u64 clamped = min_u64(count, slice.len);
     return slice_sub(slice, clamped, slice.len);
 }
 
@@ -161,8 +165,8 @@ ByteSlice slice_drop(ByteSlice slice, uint64_t count) {
  * @param count number of leading bytes to keep, clamped to slice length
  * @return leading byte slice
  */
-ByteSlice slice_take(ByteSlice slice, uint64_t count) {
-    uint64_t clamped = min_u64(count, slice.len);
+ByteSlice slice_take(ByteSlice slice, u64 count) {
+    u64 clamped = min_u64(count, slice.len);
     return slice_sub(slice, 0, clamped);
 }
 
@@ -176,18 +180,19 @@ ByteSlice slice_take(ByteSlice slice, uint64_t count) {
  * @param out_index non-null output receiving the zero-based offset on success
  * @return true when target is found, false otherwise
  */
-bool slice_find_byte(ByteSlice slice, uint8_t target, uint64_t* out_index) {
+bool slice_find_byte(ByteSlice slice, u8 target, u64* out_index) {
     assert(out_index != nullptr);
     if (slice.len == 0) {
         return false;
     }
     assert(slice.ptr != nullptr);
-    assert(slice.len <= (uint64_t)SIZE_MAX);
-    const void* found = memchr(slice.ptr, (int)target, (size_t)slice.len);
+    assert(slice.len <= static_cast(u64, SIZE_MAX));
+    const void* found = memchr(slice.ptr, static_cast(int, target), static_cast(usize, slice.len));
     if (found == nullptr) {
         return false;
     }
-    assert((uintptr_t)found >= (uintptr_t)slice.ptr);
-    *out_index = (uint64_t)((uintptr_t)found - (uintptr_t)slice.ptr);
+    assert(reinterpret_cast(uptr, found) >= reinterpret_cast(uptr, slice.ptr));
+    *out_index =
+        static_cast(u64, reinterpret_cast(uptr, found) - reinterpret_cast(uptr, slice.ptr));
     return true;
 }

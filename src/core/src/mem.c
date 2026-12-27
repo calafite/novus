@@ -12,18 +12,17 @@
 #include <assert.h>
 #include <errno.h>
 #include <stddef.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
-constexpr uint64_t HEAP_BUF_INITIAL_CAP = 64;
+constexpr u64 HEAP_BUF_INITIAL_CAP = 64;
 
 struct MappedBuffer {
     Allocator allocator;
-    const uint8_t* data;
-    uint64_t length;
+    const u8* data;
+    u64 length;
     bool is_mapped;
 };
 
@@ -41,11 +40,11 @@ struct MappedBuffer {
  */
 [[nodiscard]] static ExecStatus read_descriptor_bytes(
     Allocator allocator,
-    int32_t descriptor,
-    uint64_t size,
-    uint8_t** out_data
+    i32 descriptor,
+    u64 size,
+    u8** out_data
 ) {
-    if (size > (uint64_t)SIZE_MAX || size > (uint64_t)INT64_MAX) {
+    if (size > static_cast(u64, SIZE_MAX) || size > static_cast(u64, INT64_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
     void* raw_data = nullptr;
@@ -53,11 +52,14 @@ struct MappedBuffer {
     if (status != STATUS_OK) {
         return status;
     }
-    uint8_t* bytes = (uint8_t*)raw_data;
-    uint64_t total_read = 0;
+    u8* bytes = static_cast(u8*, raw_data);
+    u64 total_read = 0;
     while (total_read < size) {
-        int64_t read_count = (int64_t)pread(
-            (int)descriptor, bytes + total_read, (size_t)(size - total_read), (off_t)total_read
+        i64 read_count = static_cast(
+            i64, pread(
+                     static_cast(int, descriptor), bytes + total_read,
+                     static_cast(usize, size - total_read), static_cast(off_t, total_read)
+                 )
         );
         if (read_count < 0) {
             if (errno == EINTR) {
@@ -70,7 +72,7 @@ struct MappedBuffer {
             allocator_free(allocator, bytes, size);
             return STATUS_ERR_IO;
         }
-        total_read += (uint64_t)read_count;
+        total_read += static_cast(u64, read_count);
     }
     *out_data = bytes;
     return STATUS_OK;
@@ -82,11 +84,11 @@ struct MappedBuffer {
  * @param length number of bytes to allocate
  * @return allocated pointer, or null on overflow or out-of-memory
  */
-[[nodiscard]] void* core_alloc(uint64_t length) {
-    if (length > (uint64_t)SIZE_MAX) {
+[[nodiscard]] void* core_alloc(u64 length) {
+    if (length > static_cast(u64, SIZE_MAX)) {
         return nullptr;
     }
-    return malloc((size_t)length);
+    return malloc(static_cast(usize, length));
 }
 
 /**
@@ -96,11 +98,11 @@ struct MappedBuffer {
  * @param element_size byte size of each element
  * @return allocated pointer, or null on overflow or out-of-memory
  */
-[[nodiscard]] void* core_calloc(uint64_t count, uint64_t element_size) {
-    if (count > (uint64_t)SIZE_MAX || element_size > (uint64_t)SIZE_MAX) {
+[[nodiscard]] void* core_calloc(u64 count, u64 element_size) {
+    if (count > static_cast(u64, SIZE_MAX) || element_size > static_cast(u64, SIZE_MAX)) {
         return nullptr;
     }
-    return calloc((size_t)count, (size_t)element_size);
+    return calloc(static_cast(usize, count), static_cast(usize, element_size));
 }
 
 /**
@@ -110,11 +112,11 @@ struct MappedBuffer {
  * @param length desired new byte length
  * @return resized pointer, or null on overflow or out-of-memory
  */
-[[nodiscard]] void* core_realloc(void* memory, uint64_t length) {
-    if (length > (uint64_t)SIZE_MAX) {
+[[nodiscard]] void* core_realloc(void* memory, u64 length) {
+    if (length > static_cast(u64, SIZE_MAX)) {
         return nullptr;
     }
-    return realloc(memory, (size_t)length);
+    return realloc(memory, static_cast(usize, length));
 }
 
 /**
@@ -137,13 +139,13 @@ void core_free(void* memory) {
  * @param source source memory pointer, must be non-null when length is nonzero
  * @param length number of bytes to copy
  */
-void core_memcpy(void* target, const void* source, uint64_t length) {
+void core_memcpy(void* target, const void* source, u64 length) {
     if (length == 0) {
         return;
     }
     assert(target != nullptr && source != nullptr);
-    assert(length <= (uint64_t)SIZE_MAX);
-    memcpy(target, source, (size_t)length);
+    assert(length <= static_cast(u64, SIZE_MAX));
+    memcpy(target, source, static_cast(usize, length));
 }
 
 /**
@@ -155,13 +157,13 @@ void core_memcpy(void* target, const void* source, uint64_t length) {
  * @param source source memory pointer, must be non-null when length is nonzero
  * @param length number of bytes to move
  */
-void core_memmove(void* target, const void* source, uint64_t length) {
+void core_memmove(void* target, const void* source, u64 length) {
     if (length == 0) {
         return;
     }
     assert(target != nullptr && source != nullptr);
-    assert(length <= (uint64_t)SIZE_MAX);
-    memmove(target, source, (size_t)length);
+    assert(length <= static_cast(u64, SIZE_MAX));
+    memmove(target, source, static_cast(usize, length));
 }
 
 /**
@@ -173,13 +175,13 @@ void core_memmove(void* target, const void* source, uint64_t length) {
  * @param value byte value to write
  * @param length number of bytes to fill
  */
-void core_memset(void* target, uint8_t value, uint64_t length) {
+void core_memset(void* target, u8 value, u64 length) {
     if (length == 0) {
         return;
     }
     assert(target != nullptr);
-    assert(length <= (uint64_t)SIZE_MAX);
-    memset(target, (int)value, (size_t)length);
+    assert(length <= static_cast(u64, SIZE_MAX));
+    memset(target, static_cast(int, value), static_cast(usize, length));
 }
 
 /**
@@ -200,24 +202,24 @@ void heap_buf_init(HeapBuf* buffer) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size overflow, or
  * STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus heap_buf_reserve(HeapBuf* buffer, uint64_t needed_capacity) {
+[[nodiscard]] ExecStatus heap_buf_reserve(HeapBuf* buffer, u64 needed_capacity) {
     assert(buffer != nullptr);
     if (needed_capacity <= buffer->cap) {
         return STATUS_OK;
     }
-    if (needed_capacity > (uint64_t)SIZE_MAX) {
+    if (needed_capacity > static_cast(u64, SIZE_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
-    uint64_t new_capacity = buffer->cap == 0 ? HEAP_BUF_INITIAL_CAP : buffer->cap;
+    u64 new_capacity = buffer->cap == 0 ? HEAP_BUF_INITIAL_CAP : buffer->cap;
     if (new_capacity < needed_capacity) {
-        if (buffer->cap > (uint64_t)SIZE_MAX / 2) {
+        if (buffer->cap > static_cast(u64, SIZE_MAX) / 2) {
             new_capacity = needed_capacity;
         } else {
-            uint64_t doubled = buffer->cap == 0 ? HEAP_BUF_INITIAL_CAP : buffer->cap * 2;
+            u64 doubled = buffer->cap == 0 ? HEAP_BUF_INITIAL_CAP : buffer->cap * 2;
             new_capacity = max_u64(needed_capacity, doubled);
         }
     }
-    uint8_t* next_data = realloc(buffer->data, (size_t)new_capacity);
+    u8* next_data = realloc(buffer->data, static_cast(usize, new_capacity));
     if (next_data == nullptr) {
         return STATUS_ERR_OOM;
     }
@@ -234,7 +236,7 @@ void heap_buf_init(HeapBuf* buffer) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size overflow, or
  * STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus heap_buf_resize(HeapBuf* buffer, uint64_t new_length) {
+[[nodiscard]] ExecStatus heap_buf_resize(HeapBuf* buffer, u64 new_length) {
     assert(buffer != nullptr);
     if (new_length > buffer->cap) {
         ExecStatus status = heap_buf_reserve(buffer, new_length);
@@ -243,7 +245,7 @@ void heap_buf_init(HeapBuf* buffer) {
         }
     }
     if (new_length > buffer->len && buffer->data != nullptr) {
-        memset(buffer->data + buffer->len, 0, (size_t)(new_length - buffer->len));
+        memset(buffer->data + buffer->len, 0, static_cast(usize, new_length - buffer->len));
     }
     buffer->len = new_length;
     return STATUS_OK;
@@ -258,7 +260,7 @@ void heap_buf_init(HeapBuf* buffer) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on overflow, or
  * STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus heap_buf_append(HeapBuf* buffer, const void* data, uint64_t length) {
+[[nodiscard]] ExecStatus heap_buf_append(HeapBuf* buffer, const void* data, u64 length) {
     assert(buffer != nullptr);
     if (length == 0) {
         return STATUS_OK;
@@ -271,8 +273,8 @@ void heap_buf_init(HeapBuf* buffer) {
     if (status != STATUS_OK) {
         return status;
     }
-    assert(length <= (uint64_t)SIZE_MAX);
-    memcpy(buffer->data + buffer->len, data, (size_t)length);
+    assert(length <= static_cast(u64, SIZE_MAX));
+    memcpy(buffer->data + buffer->len, data, static_cast(usize, length));
     buffer->len += length;
     return STATUS_OK;
 }
@@ -311,12 +313,13 @@ void heap_buf_destroy(HeapBuf* buffer) {
     }
     void* raw_buffer = nullptr;
     ExecStatus status = allocator_alloc_zero(
-        allocator, (uint64_t)sizeof(MappedBuffer), (uint64_t)alignof(MappedBuffer), &raw_buffer
+        allocator, static_cast(u64, sizeof(MappedBuffer)), static_cast(u64, alignof(MappedBuffer)),
+        &raw_buffer
     );
     if (status != STATUS_OK) {
         return status;
     }
-    MappedBuffer* buffer = (MappedBuffer*)raw_buffer;
+    MappedBuffer* buffer = static_cast(MappedBuffer*, raw_buffer);
     buffer->allocator = allocator;
     *out_buffer = buffer;
     return STATUS_OK;
@@ -339,9 +342,9 @@ void heap_buf_destroy(HeapBuf* buffer) {
  */
 [[nodiscard]] ExecStatus mapped_buffer_load_descriptor(
     Allocator allocator,
-    int32_t descriptor,
-    uint64_t size,
-    uint64_t mmap_threshold,
+    i32 descriptor,
+    u64 size,
+    u64 mmap_threshold,
     MappedBuffer** out_buffer
 ) {
     if (out_buffer == nullptr) {
@@ -351,7 +354,7 @@ void heap_buf_destroy(HeapBuf* buffer) {
     if (!allocator_is_valid(allocator) || (size > 0 && descriptor < 0)) {
         return STATUS_ERR_INVALID;
     }
-    if (size > (uint64_t)SIZE_MAX) {
+    if (size > static_cast(u64, SIZE_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
     MappedBuffer* buffer = nullptr;
@@ -364,19 +367,22 @@ void heap_buf_destroy(HeapBuf* buffer) {
         return STATUS_OK;
     }
     if (size >= mmap_threshold) {
-        void* mapped = mmap(nullptr, (size_t)size, PROT_READ, MAP_PRIVATE, (int)descriptor, 0);
+        void* mapped = mmap(
+            nullptr, static_cast(usize, size), PROT_READ, MAP_PRIVATE, static_cast(int, descriptor),
+            0
+        );
         if (mapped != MAP_FAILED) {
-            buffer->data = (const uint8_t*)mapped;
+            buffer->data = static_cast(const u8*, mapped);
             buffer->length = size;
             buffer->is_mapped = true;
             *out_buffer = buffer;
             return STATUS_OK;
         }
     }
-    uint8_t* heap_data = nullptr;
+    u8* heap_data = nullptr;
     status = read_descriptor_bytes(allocator, descriptor, size, &heap_data);
     if (status != STATUS_OK) {
-        allocator_free(allocator, buffer, (uint64_t)sizeof(MappedBuffer));
+        allocator_free(allocator, buffer, static_cast(u64, sizeof(MappedBuffer)));
         return status;
     }
     buffer->data = heap_data;
@@ -409,7 +415,7 @@ void heap_buf_destroy(HeapBuf* buffer) {
     if (!allocator_is_valid(allocator) || (source.len > 0 && source.ptr == nullptr)) {
         return STATUS_ERR_INVALID;
     }
-    if (source.len > (uint64_t)SIZE_MAX) {
+    if (source.len > static_cast(u64, SIZE_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
     MappedBuffer* buffer = nullptr;
@@ -424,11 +430,11 @@ void heap_buf_destroy(HeapBuf* buffer) {
     void* copy = nullptr;
     status = allocator_alloc(allocator, source.len, 1, &copy);
     if (status != STATUS_OK) {
-        allocator_free(allocator, buffer, (uint64_t)sizeof(MappedBuffer));
+        allocator_free(allocator, buffer, static_cast(u64, sizeof(MappedBuffer)));
         return status;
     }
-    memcpy(copy, source.ptr, (size_t)source.len);
-    buffer->data = (const uint8_t*)copy;
+    memcpy(copy, source.ptr, static_cast(usize, source.len));
+    buffer->data = static_cast(const u8*, copy);
     buffer->length = source.len;
     buffer->is_mapped = false;
     *out_buffer = buffer;
@@ -455,15 +461,15 @@ void heap_buf_destroy(HeapBuf* buffer) {
         buffer->is_mapped = false;
         return STATUS_OK;
     }
-    assert(buffer->length <= (uint64_t)SIZE_MAX);
+    assert(buffer->length <= static_cast(u64, SIZE_MAX));
     void* copy = nullptr;
     ExecStatus status = allocator_alloc(buffer->allocator, buffer->length, 1, &copy);
     if (status != STATUS_OK) {
         return status;
     }
-    memcpy(copy, buffer->data, (size_t)buffer->length);
-    munmap((void*)(uintptr_t)buffer->data, (size_t)buffer->length);
-    buffer->data = (const uint8_t*)copy;
+    memcpy(copy, buffer->data, static_cast(usize, buffer->length));
+    munmap(const_cast(void*, buffer->data), static_cast(usize, buffer->length));
+    buffer->data = static_cast(const u8*, copy);
     buffer->is_mapped = false;
     return STATUS_OK;
 }
@@ -504,12 +510,12 @@ void mapped_buffer_destroy(MappedBuffer* buffer) {
     }
     Allocator allocator = buffer->allocator;
     if (buffer->data != nullptr && buffer->length > 0) {
-        assert(buffer->length <= (uint64_t)SIZE_MAX);
+        assert(buffer->length <= static_cast(u64, SIZE_MAX));
         if (buffer->is_mapped) {
-            munmap((void*)(uintptr_t)buffer->data, (size_t)buffer->length);
+            munmap(const_cast(void*, buffer->data), static_cast(usize, buffer->length));
         } else {
-            allocator_free(allocator, (void*)(uintptr_t)buffer->data, buffer->length);
+            allocator_free(allocator, const_cast(void*, buffer->data), buffer->length);
         }
     }
-    allocator_free(allocator, buffer, (uint64_t)sizeof(MappedBuffer));
+    allocator_free(allocator, buffer, static_cast(u64, sizeof(MappedBuffer)));
 }

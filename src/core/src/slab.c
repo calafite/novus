@@ -11,23 +11,22 @@
 
 #include <assert.h>
 #include <stddef.h>
-#include <stdint.h>
 
-constexpr uint32_t SLAB_DEFAULT_GROW_CAP = 16;
+constexpr u32 SLAB_DEFAULT_GROW_CAP = 16;
 
 struct SlabPool {
     Allocator allocator;
-    uint32_t element_size;
-    uint32_t element_align;
-    uint32_t stride;
-    uint8_t* slots;
-    uint8_t* slot_live;
-    uint32_t capacity;
-    uint32_t slots_capacity;
-    uint32_t live_capacity;
-    uint32_t bump_end;
-    uint32_t live_count;
-    uint32_t free_head;
+    u32 element_size;
+    u32 element_align;
+    u32 stride;
+    u8* slots;
+    u8* slot_live;
+    u32 capacity;
+    u32 slots_capacity;
+    u32 live_capacity;
+    u32 bump_end;
+    u32 live_count;
+    u32 free_head;
 };
 
 /**
@@ -44,7 +43,7 @@ struct SlabPool {
     if (pool->capacity == UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    uint32_t new_capacity = 0;
+    u32 new_capacity = 0;
     if (pool->capacity == 0) {
         new_capacity = SLAB_DEFAULT_GROW_CAP;
     } else if (pool->capacity > UINT32_MAX / 2) {
@@ -52,35 +51,38 @@ struct SlabPool {
     } else {
         new_capacity = pool->capacity * 2;
     }
-    if ((uint64_t)new_capacity > (uint64_t)SIZE_MAX / (uint64_t)pool->stride) {
+    if (static_cast(u64, new_capacity)
+        > static_cast(u64, SIZE_MAX) / static_cast(u64, pool->stride)) {
         return STATUS_ERR_OVERFLOW;
     }
     if (pool->slots_capacity < new_capacity) {
-        uint64_t old_slots_bytes = (uint64_t)pool->slots_capacity * (uint64_t)pool->stride;
-        uint64_t new_slots_bytes = (uint64_t)new_capacity * (uint64_t)pool->stride;
+        u64 old_slots_bytes =
+            static_cast(u64, pool->slots_capacity) * static_cast(u64, pool->stride);
+        u64 new_slots_bytes = static_cast(u64, new_capacity) * static_cast(u64, pool->stride);
         void* next_slots = nullptr;
         ExecStatus status = allocator_realloc(
             pool->allocator, pool->slots, old_slots_bytes, new_slots_bytes,
-            (uint64_t)pool->element_align, &next_slots
+            static_cast(u64, pool->element_align), &next_slots
         );
         if (status != STATUS_OK) {
             return status;
         }
-        pool->slots = (uint8_t*)next_slots;
+        pool->slots = static_cast(u8*, next_slots);
         pool->slots_capacity = new_capacity;
     }
     if (pool->live_capacity < new_capacity) {
         void* next_live = nullptr;
         ExecStatus status = allocator_realloc(
-            pool->allocator, pool->slot_live, (uint64_t)pool->live_capacity, (uint64_t)new_capacity,
-            1, &next_live
+            pool->allocator, pool->slot_live, static_cast(u64, pool->live_capacity),
+            static_cast(u64, new_capacity), 1, &next_live
         );
         if (status != STATUS_OK) {
             return status;
         }
-        pool->slot_live = (uint8_t*)next_live;
+        pool->slot_live = static_cast(u8*, next_live);
         core_memset(
-            pool->slot_live + pool->live_capacity, 0, (uint64_t)(new_capacity - pool->live_capacity)
+            pool->slot_live + pool->live_capacity, 0,
+            static_cast(u64, new_capacity - pool->live_capacity)
         );
         pool->live_capacity = new_capacity;
     }
@@ -104,9 +106,9 @@ struct SlabPool {
  */
 [[nodiscard]] ExecStatus slab_create(
     Allocator allocator,
-    uint32_t element_size,
-    uint32_t element_align,
-    uint32_t initial_capacity,
+    u32 element_size,
+    u32 element_align,
+    u32 initial_capacity,
     SlabPool** out_pool
 ) {
     if (out_pool == nullptr) {
@@ -114,49 +116,52 @@ struct SlabPool {
     }
     *out_pool = nullptr;
     if (!allocator_is_valid(allocator) || element_size == 0 || !is_pow2_u32(element_align)
-        || element_align > (uint32_t)alignof(max_align_t)) {
+        || element_align > static_cast(u32, alignof(max_align_t))) {
         return STATUS_ERR_INVALID;
     }
-    uint32_t min_stride = max_u32(element_size, (uint32_t)sizeof(uint32_t));
-    uint32_t align_mask = element_align - 1;
+    u32 min_stride = max_u32(element_size, static_cast(u32, sizeof(u32)));
+    u32 align_mask = element_align - 1;
     if (min_stride > UINT32_MAX - align_mask) {
         return STATUS_ERR_OVERFLOW;
     }
-    uint32_t stride = (min_stride + align_mask) & ~align_mask;
+    u32 stride = (min_stride + align_mask) & ~align_mask;
     if (initial_capacity > 0
-        && (uint64_t)initial_capacity > (uint64_t)SIZE_MAX / (uint64_t)stride) {
+        && static_cast(u64, initial_capacity)
+               > static_cast(u64, SIZE_MAX) / static_cast(u64, stride)) {
         return STATUS_ERR_OVERFLOW;
     }
     void* raw_pool = nullptr;
     ExecStatus status = allocator_alloc_zero(
-        allocator, (uint64_t)sizeof(SlabPool), (uint64_t)alignof(SlabPool), &raw_pool
+        allocator, static_cast(u64, sizeof(SlabPool)), static_cast(u64, alignof(SlabPool)),
+        &raw_pool
     );
     if (status != STATUS_OK) {
         return status;
     }
-    SlabPool* pool = (SlabPool*)raw_pool;
+    SlabPool* pool = static_cast(SlabPool*, raw_pool);
     pool->allocator = allocator;
     pool->element_size = element_size;
     pool->element_align = element_align;
     pool->stride = stride;
     pool->bump_end = 1;
     if (initial_capacity > 0) {
-        uint64_t slots_bytes = (uint64_t)initial_capacity * (uint64_t)stride;
+        u64 slots_bytes = static_cast(u64, initial_capacity) * static_cast(u64, stride);
         void* slots = nullptr;
         void* slot_live = nullptr;
-        status = allocator_alloc_zero(allocator, slots_bytes, (uint64_t)element_align, &slots);
+        status =
+            allocator_alloc_zero(allocator, slots_bytes, static_cast(u64, element_align), &slots);
         if (status != STATUS_OK) {
-            allocator_free(allocator, pool, (uint64_t)sizeof(SlabPool));
+            allocator_free(allocator, pool, static_cast(u64, sizeof(SlabPool)));
             return status;
         }
-        status = allocator_alloc_zero(allocator, (uint64_t)initial_capacity, 1, &slot_live);
+        status = allocator_alloc_zero(allocator, static_cast(u64, initial_capacity), 1, &slot_live);
         if (status != STATUS_OK) {
             allocator_free(allocator, slots, slots_bytes);
-            allocator_free(allocator, pool, (uint64_t)sizeof(SlabPool));
+            allocator_free(allocator, pool, static_cast(u64, sizeof(SlabPool)));
             return status;
         }
-        pool->slots = (uint8_t*)slots;
-        pool->slot_live = (uint8_t*)slot_live;
+        pool->slots = static_cast(u8*, slots);
+        pool->slot_live = static_cast(u8*, slot_live);
         pool->capacity = initial_capacity;
         pool->slots_capacity = initial_capacity;
         pool->live_capacity = initial_capacity;
@@ -177,9 +182,12 @@ void slab_destroy(SlabPool* pool) {
         return;
     }
     Allocator allocator = pool->allocator;
-    allocator_free(allocator, pool->slots, (uint64_t)pool->slots_capacity * (uint64_t)pool->stride);
-    allocator_free(allocator, pool->slot_live, (uint64_t)pool->live_capacity);
-    allocator_free(allocator, pool, (uint64_t)sizeof(SlabPool));
+    allocator_free(
+        allocator, pool->slots,
+        static_cast(u64, pool->slots_capacity) * static_cast(u64, pool->stride)
+    );
+    allocator_free(allocator, pool->slot_live, static_cast(u64, pool->live_capacity));
+    allocator_free(allocator, pool, static_cast(u64, sizeof(SlabPool)));
 }
 
 /**
@@ -197,7 +205,7 @@ void slab_reset(SlabPool* pool) {
     pool->live_count = 0;
     pool->free_head = 0;
     if (pool->live_capacity > 0) {
-        core_memset(pool->slot_live, 0, (uint64_t)pool->live_capacity);
+        core_memset(pool->slot_live, 0, static_cast(u64, pool->live_capacity));
     }
 }
 
@@ -212,19 +220,19 @@ void slab_reset(SlabPool* pool) {
  * STATUS_ERR_OVERFLOW if the pool reaches UINT32_MAX or SIZE_MAX, or STATUS_ERR_OOM when growth
  * fails
  */
-[[nodiscard]] ExecStatus slab_alloc(SlabPool* pool, uint32_t* out_index) {
+[[nodiscard]] ExecStatus slab_alloc(SlabPool* pool, u32* out_index) {
     if (pool == nullptr || out_index == nullptr) {
         return STATUS_ERR_INVALID;
     }
     if (pool->free_head != 0) {
-        uint32_t index = pool->free_head;
+        u32 index = pool->free_head;
         assert(index > 0 && index < pool->bump_end);
         assert(pool->slot_live[index] == 0);
-        uint8_t* slot = pool->slots + ((uint64_t)index * (uint64_t)pool->stride);
-        uint32_t next_free = 0;
-        core_memcpy(&next_free, slot, (uint64_t)sizeof(next_free));
+        u8* slot = pool->slots + (static_cast(u64, index) * static_cast(u64, pool->stride));
+        u32 next_free = 0;
+        core_memcpy(&next_free, slot, static_cast(u64, sizeof(next_free)));
         pool->free_head = next_free;
-        core_memset(slot, 0, (uint64_t)pool->stride);
+        core_memset(slot, 0, static_cast(u64, pool->stride));
         pool->slot_live[index] = 1;
         pool->live_count += 1;
         *out_index = index;
@@ -236,10 +244,10 @@ void slab_reset(SlabPool* pool) {
             return status;
         }
     }
-    uint32_t index = pool->bump_end;
+    u32 index = pool->bump_end;
     pool->bump_end += 1;
-    uint8_t* slot = pool->slots + ((uint64_t)index * (uint64_t)pool->stride);
-    core_memset(slot, 0, (uint64_t)pool->stride);
+    u8* slot = pool->slots + (static_cast(u64, index) * static_cast(u64, pool->stride));
+    core_memset(slot, 0, static_cast(u64, pool->stride));
     pool->slot_live[index] = 1;
     pool->live_count += 1;
     *out_index = index;
@@ -254,13 +262,13 @@ void slab_reset(SlabPool* pool) {
  * @param pool target pool handle
  * @param index nonzero index of a currently live slot
  */
-void slab_free(SlabPool* pool, uint32_t index) {
+void slab_free(SlabPool* pool, u32 index) {
     assert(pool != nullptr);
     assert(index > 0 && index < pool->bump_end);
     assert(pool->slot_live[index] == 1);
     pool->slot_live[index] = 0;
-    uint8_t* slot = pool->slots + ((uint64_t)index * (uint64_t)pool->stride);
-    core_memcpy(slot, &pool->free_head, (uint64_t)sizeof(pool->free_head));
+    u8* slot = pool->slots + (static_cast(u64, index) * static_cast(u64, pool->stride));
+    core_memcpy(slot, &pool->free_head, static_cast(u64, sizeof(pool->free_head)));
     pool->free_head = index;
     assert(pool->live_count > 0);
     pool->live_count -= 1;
@@ -275,11 +283,11 @@ void slab_free(SlabPool* pool, uint32_t index) {
  * @param index nonzero index of a currently live slot
  * @return aligned mutable pointer to the slot element
  */
-[[nodiscard]] void* slab_get(SlabPool* pool, uint32_t index) {
+[[nodiscard]] void* slab_get(SlabPool* pool, u32 index) {
     assert(pool != nullptr);
     assert(index > 0 && index < pool->bump_end);
     assert(pool->slot_live[index] == 1);
-    return pool->slots + ((uint64_t)index * (uint64_t)pool->stride);
+    return pool->slots + (static_cast(u64, index) * static_cast(u64, pool->stride));
 }
 
 /**
@@ -291,11 +299,11 @@ void slab_free(SlabPool* pool, uint32_t index) {
  * @param index nonzero index of a currently live slot
  * @return aligned read-only pointer to the slot element
  */
-[[nodiscard]] const void* slab_get_const(const SlabPool* pool, uint32_t index) {
+[[nodiscard]] const void* slab_get_const(const SlabPool* pool, u32 index) {
     assert(pool != nullptr);
     assert(index > 0 && index < pool->bump_end);
     assert(pool->slot_live[index] == 1);
-    return pool->slots + ((uint64_t)index * (uint64_t)pool->stride);
+    return pool->slots + (static_cast(u64, index) * static_cast(u64, pool->stride));
 }
 
 /**
@@ -307,7 +315,7 @@ void slab_free(SlabPool* pool, uint32_t index) {
  * @param index candidate slot index
  * @return true when the slot is currently allocated, false otherwise
  */
-[[nodiscard]] bool slab_is_live(const SlabPool* pool, uint32_t index) {
+[[nodiscard]] bool slab_is_live(const SlabPool* pool, u32 index) {
     if (pool == nullptr || index == 0 || index >= pool->bump_end) {
         return false;
     }
@@ -320,7 +328,7 @@ void slab_free(SlabPool* pool, uint32_t index) {
  * @param pool target pool handle, or null
  * @return slot capacity including reserved slot zero, or zero when pool is null
  */
-[[nodiscard]] uint32_t slab_capacity(const SlabPool* pool) {
+[[nodiscard]] u32 slab_capacity(const SlabPool* pool) {
     return pool == nullptr ? 0 : pool->capacity;
 }
 
@@ -330,6 +338,6 @@ void slab_free(SlabPool* pool, uint32_t index) {
  * @param pool target pool handle, or null
  * @return live slot count, or zero when pool is null
  */
-[[nodiscard]] uint32_t slab_live_count(const SlabPool* pool) {
+[[nodiscard]] u32 slab_live_count(const SlabPool* pool) {
     return pool == nullptr ? 0 : pool->live_count;
 }

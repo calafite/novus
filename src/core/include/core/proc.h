@@ -9,32 +9,30 @@
 #include "core/slice.h"
 #include "core/types.h"
 
-#include <stdint.h>
+constexpr u16 PROC_POLL_IN = 1U << 0;
+constexpr u16 PROC_POLL_OUT = 1U << 1;
+constexpr u16 PROC_POLL_HUP = 1U << 2;
 
-constexpr uint16_t PROC_POLL_IN = 1U << 0;
-constexpr uint16_t PROC_POLL_OUT = 1U << 1;
-constexpr uint16_t PROC_POLL_HUP = 1U << 2;
-
-constexpr uint32_t PROC_POLL_MAX = 512;
-constexpr uint32_t PROC_TERM_GRACE_MS = 100;
+constexpr u32 PROC_POLL_MAX = 512;
+constexpr u32 PROC_TERM_GRACE_MS = 100;
 
 /* tag is opaque to the poller; owners use it to route a ready descriptor back to its state. */
 typedef struct {
-    int32_t fd;
-    uint16_t events;
-    uint16_t revents;
-    uint32_t tag;
+    i32 fd;
+    u16 events;
+    u16 revents;
+    u32 tag;
 } PollEntry;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     PROC_STDIN = 0,
     PROC_STDOUT,
     PROC_STDERR,
 } ProcStream;
 
-constexpr uint32_t PROC_STREAM_COUNT = 3;
+constexpr u32 PROC_STREAM_COUNT = 3;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     PROC_EXIT_NORMAL = 0,
     PROC_EXIT_SIGNALED,
     PROC_EXIT_LOST,
@@ -43,10 +41,10 @@ typedef enum : uint8_t {
 /* value is the exit code for PROC_EXIT_NORMAL and the signal number for PROC_EXIT_SIGNALED. */
 typedef struct {
     ProcExitKind kind;
-    uint8_t value;
+    u8 value;
 } ProcExit;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     PROC_IO_OK = 0,
     PROC_IO_AGAIN,
     PROC_IO_CLOSED,
@@ -55,7 +53,7 @@ typedef enum : uint8_t {
 
 /* PROC_IO_CLOSED is EOF on a read and a vanished reader (EPIPE) on a write. */
 typedef struct {
-    uint64_t count;
+    u64 count;
     ProcIoStatus status;
 } ProcIo;
 
@@ -76,8 +74,8 @@ typedef struct ChildProcess ChildProcess;
  */
 [[nodiscard]] ExecStatus poll_wait(
     PollEntry* entries,
-    uint32_t count,
-    int32_t timeout_ms,
+    u32 count,
+    i32 timeout_ms,
     bool* out_expired
 );
 
@@ -112,12 +110,7 @@ typedef struct ChildProcess ChildProcess;
  * @param capacity maximum number of bytes to read, must be nonzero
  * @return transfer count and status classifying completion, retry, closure, or IO error
  */
-[[nodiscard]] ProcIo process_read(
-    ChildProcess* process,
-    ProcStream stream,
-    uint8_t* dest,
-    uint64_t capacity
-);
+[[nodiscard]] ProcIo process_read(ChildProcess* process, ProcStream stream, u8* dest, u64 capacity);
 
 /**
  * write bytes to a child stdin pipe without blocking.
@@ -177,7 +170,7 @@ void process_signal_term(ChildProcess* process);
  * @param process target child process handle, or null
  * @param grace_ms milliseconds to wait after SIGTERM before escalating to SIGKILL
  */
-void process_terminate(ChildProcess* process, uint32_t grace_ms);
+void process_terminate(ChildProcess* process, u32 grace_ms);
 
 /**
  * terminate an unreaped child if needed, close all streams, and release the process handle.
@@ -195,7 +188,7 @@ void process_destroy(ChildProcess* process);
  * @param stream stream selector to inspect
  * @return open descriptor number, or -1 when unavailable
  */
-[[nodiscard]] int32_t process_stream_fd(const ChildProcess* process, ProcStream stream);
+[[nodiscard]] i32 process_stream_fd(const ChildProcess* process, ProcStream stream);
 
 /**
  * report whether the child has been reaped or the handle is null.
@@ -221,11 +214,11 @@ void process_destroy(ChildProcess* process);
  * @param process target child process handle, or null
  * @return operating system PID, or -1 when unavailable
  */
-[[nodiscard]] int32_t process_pid(const ChildProcess* process);
+[[nodiscard]] i32 process_pid(const ChildProcess* process);
 
 /**
  * return the number of online logical CPUs, clamped to at least one.
  *
  * @return count of online processors
  */
-[[nodiscard]] uint32_t proc_online_cpus(void);
+[[nodiscard]] u32 proc_online_cpus(void);

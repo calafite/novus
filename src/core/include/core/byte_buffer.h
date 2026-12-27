@@ -9,8 +9,6 @@
 #include "core/slice.h"
 #include "core/types.h"
 
-#include <stdint.h>
-
 typedef struct ByteBuffer ByteBuffer;
 
 /**
@@ -26,7 +24,7 @@ typedef struct ByteBuffer ByteBuffer;
  */
 [[nodiscard]] ExecStatus byte_buffer_create(
     Allocator allocator,
-    uint64_t initial_capacity,
+    u64 initial_capacity,
     ByteBuffer** out_buffer
 );
 
@@ -50,7 +48,7 @@ void byte_buffer_destroy(ByteBuffer* buffer);
  * STATUS_ERR_OVERFLOW if needed_capacity exceeds SIZE_MAX, or STATUS_ERR_OOM when reallocation
  * fails
  */
-[[nodiscard]] ExecStatus byte_buffer_reserve(ByteBuffer* buffer, uint64_t needed_capacity);
+[[nodiscard]] ExecStatus byte_buffer_reserve(ByteBuffer* buffer, u64 needed_capacity);
 
 /**
  * resize the logical length of a byte buffer, zero-filling any newly exposed bytes.
@@ -62,7 +60,7 @@ void byte_buffer_destroy(ByteBuffer* buffer);
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID if buffer is null,
  * STATUS_ERR_OVERFLOW if new_length exceeds SIZE_MAX, or STATUS_ERR_OOM when growth fails
  */
-[[nodiscard]] ExecStatus byte_buffer_resize(ByteBuffer* buffer, uint64_t new_length);
+[[nodiscard]] ExecStatus byte_buffer_resize(ByteBuffer* buffer, u64 new_length);
 
 /**
  * reset logical length to zero while retaining allocated capacity.
@@ -92,7 +90,7 @@ void byte_buffer_clear(ByteBuffer* buffer);
  * @param buffer target byte buffer handle, or null
  * @return pointer to the first byte, or null when buffer is null or unallocated
  */
-[[nodiscard]] const uint8_t* byte_buffer_data(const ByteBuffer* buffer);
+[[nodiscard]] const u8* byte_buffer_data(const ByteBuffer* buffer);
 
 /**
  * return a mutable pointer to the buffer backing storage.
@@ -100,7 +98,7 @@ void byte_buffer_clear(ByteBuffer* buffer);
  * @param buffer target byte buffer handle, or null
  * @return mutable pointer to the first byte, or null when buffer is null or unallocated
  */
-[[nodiscard]] uint8_t* byte_buffer_mutable_data(ByteBuffer* buffer);
+[[nodiscard]] u8* byte_buffer_mutable_data(ByteBuffer* buffer);
 
 /**
  * return the current logical length of a byte buffer in bytes.
@@ -108,7 +106,7 @@ void byte_buffer_clear(ByteBuffer* buffer);
  * @param buffer target byte buffer handle, or null
  * @return byte length, or zero when buffer is null
  */
-[[nodiscard]] uint64_t byte_buffer_length(const ByteBuffer* buffer);
+[[nodiscard]] u64 byte_buffer_length(const ByteBuffer* buffer);
 
 /**
  * return the currently reserved capacity of a byte buffer in bytes.
@@ -116,7 +114,7 @@ void byte_buffer_clear(ByteBuffer* buffer);
  * @param buffer target byte buffer handle, or null
  * @return byte capacity, or zero when buffer is null
  */
-[[nodiscard]] uint64_t byte_buffer_capacity(const ByteBuffer* buffer);
+[[nodiscard]] u64 byte_buffer_capacity(const ByteBuffer* buffer);
 
 /**
  * return a read-only slice covering the live bytes of a byte buffer.

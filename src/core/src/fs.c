@@ -26,12 +26,12 @@
 #include <unistd.h>
 
 #ifdef PATH_MAX
-constexpr uint64_t FS_PATH_BUF_CAP = (uint64_t)PATH_MAX;
+constexpr u64 FS_PATH_BUF_CAP = static_cast(u64, PATH_MAX);
 #else
-constexpr uint64_t FS_PATH_BUF_CAP = 4096;
+constexpr u64 FS_PATH_BUF_CAP = 4096;
 #endif
 
-constexpr uint32_t FS_MAX_SYMLINK_HOPS = 32;
+constexpr u32 FS_MAX_SYMLINK_HOPS = 32;
 
 /**
  * test whether the file at cpath carries any extended attributes.
@@ -43,13 +43,13 @@ constexpr uint32_t FS_MAX_SYMLINK_HOPS = 32;
  */
 static bool path_has_xattr(const char* cpath) {
 #if defined(__linux__)
-    int64_t n = (int64_t)listxattr(cpath, nullptr, 0);
+    i64 n = static_cast(i64, listxattr(cpath, nullptr, 0));
     return n > 0;
 #elif defined(__APPLE__)
-    int64_t n = (int64_t)listxattr(cpath, nullptr, 0, 0);
+    i64 n = static_cast(i64, listxattr(cpath, nullptr, 0, 0));
     return n > 0;
 #else
-    (void)cpath;
+    static_cast(void, cpath);
     return false;
 #endif
 }
@@ -64,8 +64,8 @@ static bool path_has_xattr(const char* cpath) {
  * @param out_base non-null output receiving the base component slice
  */
 static void split_parent_and_base(ByteSlice path, ByteSlice* out_parent, ByteSlice* out_base) {
-    uint64_t last_slash = UINT64_MAX;
-    for (uint64_t i = path.len; i > 0; i -= 1) {
+    u64 last_slash = UINT64_MAX;
+    for (u64 i = path.len; i > 0; i -= 1) {
         if (path.ptr[i - 1] == '/') {
             last_slash = i - 1;
             break;
@@ -93,7 +93,7 @@ static void split_parent_and_base(ByteSlice path, ByteSlice* out_parent, ByteSli
  * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
  */
 static ExecStatus set_heap_cstr(HeapBuf* out, const char* cstr) {
-    uint64_t len = (uint64_t)strlen(cstr);
+    u64 len = static_cast(u64, strlen(cstr));
     out->len = 0;
     return heap_buf_append(out, cstr, len);
 }
@@ -113,7 +113,7 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice
         return st;
     }
     if (directory.len > 0 && directory.ptr[directory.len - 1] != '/') {
-        uint8_t slash = '/';
+        u8 slash = '/';
         st = heap_buf_append(out, &slash, 1);
         if (st != STATUS_OK) {
             return st;
@@ -148,20 +148,20 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice
         return STATUS_ERR_IO;
     }
     *out_stat = (FileStat){
-        .dev = (uint64_t)sb.st_dev,
-        .ino = (uint64_t)sb.st_ino,
-        .size = sb.st_size >= 0 ? (uint64_t)sb.st_size : 0,
+        .dev = static_cast(u64, sb.st_dev),
+        .ino = static_cast(u64, sb.st_ino),
+        .size = sb.st_size >= 0 ? static_cast(u64, sb.st_size) : 0,
 #if defined(__APPLE__)
-        .mtime_sec = (int64_t)sb.st_mtimespec.tv_sec,
-        .mtime_nsec = (int64_t)sb.st_mtimespec.tv_nsec,
+        .mtime_sec = static_cast(i64, sb.st_mtimespec.tv_sec),
+        .mtime_nsec = static_cast(i64, sb.st_mtimespec.tv_nsec),
 #else
-        .mtime_sec = (int64_t)sb.st_mtim.tv_sec,
-        .mtime_nsec = (int64_t)sb.st_mtim.tv_nsec,
+        .mtime_sec = static_cast(i64, sb.st_mtim.tv_sec),
+        .mtime_nsec = static_cast(i64, sb.st_mtim.tv_nsec),
 #endif
-        .nlink = (uint64_t)sb.st_nlink,
-        .mode = (uint32_t)sb.st_mode,
-        .uid = (uint32_t)sb.st_uid,
-        .gid = (uint32_t)sb.st_gid,
+        .nlink = static_cast(u64, sb.st_nlink),
+        .mode = static_cast(u32, sb.st_mode),
+        .uid = static_cast(u32, sb.st_uid),
+        .gid = static_cast(u32, sb.st_gid),
         .is_reg = S_ISREG(sb.st_mode),
         .has_xattr = S_ISREG(sb.st_mode) ? path_has_xattr(cpath) : false,
     };
@@ -217,7 +217,7 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
         return STATUS_OK;
     }
     if (out->len == 0 || out->data[out->len - 1] != '/') {
-        uint8_t slash = '/';
+        u8 slash = '/';
         ExecStatus st = heap_buf_append(out, &slash, 1);
         if (st != STATUS_OK) {
             return st;
@@ -258,7 +258,7 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
 
     ExecStatus st = STATUS_OK;
     if (path.ptr[0] == '/') {
-        uint8_t slash = '/';
+        u8 slash = '/';
         st = heap_buf_append(out_real_path, &slash, 1);
         if (st == STATUS_OK) {
             st = heap_buf_append(&rem, path.ptr + 1, path.len - 1);
@@ -278,8 +278,8 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
         goto cleanup;
     }
 
-    uint64_t pos = 0;
-    uint32_t hops = 0;
+    u64 pos = 0;
+    u32 hops = 0;
     while (pos < rem.len) {
         while (pos < rem.len && rem.data[pos] == '/') {
             pos += 1;
@@ -287,14 +287,14 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
         if (pos >= rem.len) {
             break;
         }
-        uint64_t end = pos;
+        u64 end = pos;
         while (end < rem.len && rem.data[end] != '/') {
             end += 1;
         }
         ByteSlice comp = slice_from_parts(rem.data + pos, end - pos);
         pos = end;
 
-        uint64_t saved_len = out_real_path->len;
+        u64 saved_len = out_real_path->len;
         st = push_component(out_real_path, comp);
         if (st != STATUS_OK) {
             goto cleanup;
@@ -321,7 +321,7 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
                     goto cleanup;
                 }
                 char link_buf[FS_PATH_BUF_CAP] = { 0 };
-                int64_t rlen = (int64_t)readlink(cur_c, link_buf, sizeof(link_buf) - 1);
+                i64 rlen = static_cast(i64, readlink(cur_c, link_buf, sizeof(link_buf) - 1));
                 arena_rewind(scratch, mark);
                 if (rlen <= 0) {
                     st = STATUS_ERR_IO;
@@ -329,9 +329,9 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
                 }
                 hops += 1;
                 next_rem.len = 0;
-                st = heap_buf_append(&next_rem, link_buf, (uint64_t)rlen);
+                st = heap_buf_append(&next_rem, link_buf, static_cast(u64, rlen));
                 if (st == STATUS_OK && pos < rem.len) {
-                    uint8_t slash = '/';
+                    u8 slash = '/';
                     st = heap_buf_append(&next_rem, &slash, 1);
                     if (st == STATUS_OK) {
                         st = heap_buf_append(&next_rem, rem.data + pos, rem.len - pos);
@@ -354,12 +354,12 @@ static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
                 arena_rewind(scratch, mark);
             }
         } else {
-            int32_t saved_err = (int32_t)errno;
+            i32 saved_err = static_cast(i32, errno);
             arena_rewind(scratch, mark);
             if (saved_err == ENOENT) {
                 if (pos < rem.len) {
                     bool only_trailing_slashes = true;
-                    for (uint64_t j = pos; j < rem.len; j += 1) {
+                    for (u64 j = pos; j < rem.len; j += 1) {
                         if (rem.data[j] != '/') {
                             only_trailing_slashes = false;
                             break;
@@ -393,7 +393,7 @@ cleanup:
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing, or
  * STATUS_ERR_IO on open failure
  */
-[[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, int32_t* out_descriptor) {
+[[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, i32* out_descriptor) {
     assert(scratch != nullptr);
     assert(out_descriptor != nullptr);
     const char* cpath = nullptr;
@@ -401,7 +401,7 @@ cleanup:
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t descriptor = (int32_t)open(cpath, O_RDONLY | O_CLOEXEC);
+    i32 descriptor = static_cast(i32, open(cpath, O_RDONLY | O_CLOEXEC));
     if (descriptor < 0) {
         return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
     }
@@ -421,8 +421,8 @@ cleanup:
 [[nodiscard]] ExecStatus fs_open_write_inplace(
     Arena* scratch,
     ByteSlice path,
-    uint32_t create_mode,
-    int32_t* out_descriptor
+    u32 create_mode,
+    i32* out_descriptor
 ) {
     assert(scratch != nullptr);
     assert(out_descriptor != nullptr);
@@ -431,8 +431,9 @@ cleanup:
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t descriptor =
-        (int32_t)open(cpath, O_WRONLY | O_CREAT | O_CLOEXEC, (mode_t)(create_mode & 07777U));
+    i32 descriptor = static_cast(
+        i32, open(cpath, O_WRONLY | O_CREAT | O_CLOEXEC, static_cast(mode_t, create_mode & 07777U))
+    );
     if (descriptor < 0) {
         return STATUS_ERR_IO;
     }
@@ -457,11 +458,11 @@ cleanup:
     Arena* scratch,
     ByteSlice target_path,
     HeapBuf* out_temp_path,
-    int32_t* out_descriptor,
+    i32* out_descriptor,
     bool* out_perm_denied
 ) {
     assert(scratch != nullptr);
-    (void)scratch;
+    static_cast(void, scratch);
     assert(out_temp_path != nullptr);
     assert(out_descriptor != nullptr);
     if (out_perm_denied != nullptr) {
@@ -470,17 +471,17 @@ cleanup:
     ByteSlice parent = slice_empty();
     ByteSlice base = slice_empty();
     split_parent_and_base(target_path, &parent, &base);
-    (void)base;
+    static_cast(void, base);
     ExecStatus st = join_dir_and_base(out_temp_path, parent, slice_from_cstr(".novus-tmp-XXXXXX"));
     if (st != STATUS_OK) {
         return st;
     }
-    uint8_t nul = 0;
+    u8 nul = 0;
     st = heap_buf_append(out_temp_path, &nul, 1);
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t descriptor = (int32_t)mkstemp((char*)out_temp_path->data);
+    i32 descriptor = static_cast(i32, mkstemp(reinterpret_cast(char*, out_temp_path->data)));
     if (descriptor < 0) {
         if (out_perm_denied != nullptr) {
             *out_perm_denied = errno == EACCES || errno == EPERM || errno == EROFS;
@@ -488,7 +489,7 @@ cleanup:
         out_temp_path->len = 0;
         return STATUS_ERR_IO;
     }
-    (void)fcntl((int)descriptor, F_SETFD, FD_CLOEXEC);
+    static_cast(void, fcntl(static_cast(int, descriptor), F_SETFD, FD_CLOEXEC));
     out_temp_path->len -= 1;
     *out_descriptor = descriptor;
     return STATUS_OK;
@@ -501,15 +502,17 @@ cleanup:
  * @param data byte slice to write; pointer must be non-null when length is nonzero
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on write failure or zero write
  */
-[[nodiscard]] ExecStatus fs_write_all(int32_t descriptor, ByteSlice data) {
+[[nodiscard]] ExecStatus fs_write_all(i32 descriptor, ByteSlice data) {
     if (data.len == 0) {
         return STATUS_OK;
     }
     assert(data.ptr != nullptr);
-    uint64_t written = 0;
+    u64 written = 0;
     while (written < data.len) {
-        uint64_t rem = min_u64(data.len - written, (uint64_t)SIZE_MAX);
-        int64_t n = (int64_t)write((int)descriptor, data.ptr + written, (size_t)rem);
+        u64 rem = min_u64(data.len - written, static_cast(u64, SIZE_MAX));
+        i64 n = static_cast(
+            i64, write(static_cast(int, descriptor), data.ptr + written, static_cast(usize, rem))
+        );
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -519,7 +522,7 @@ cleanup:
         if (n == 0) {
             return STATUS_ERR_IO;
         }
-        written += (uint64_t)n;
+        written += static_cast(u64, n);
     }
     return STATUS_OK;
 }
@@ -532,11 +535,11 @@ cleanup:
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW if size exceeds INT64_MAX,
  * or STATUS_ERR_IO on ftruncate failure
  */
-[[nodiscard]] ExecStatus fs_truncate(int32_t descriptor, uint64_t size) {
-    if (size > (uint64_t)INT64_MAX) {
+[[nodiscard]] ExecStatus fs_truncate(i32 descriptor, u64 size) {
+    if (size > static_cast(u64, INT64_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
-    while (ftruncate((int)descriptor, (off_t)size) != 0) {
+    while (ftruncate(static_cast(int, descriptor), static_cast(off_t, size)) != 0) {
         if (errno == EINTR) {
             continue;
         }
@@ -551,8 +554,8 @@ cleanup:
  * @param descriptor open file descriptor to synchronize
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on fsync failure
  */
-[[nodiscard]] ExecStatus fs_sync_fd(int32_t descriptor) {
-    while (fsync((int)descriptor) != 0) {
+[[nodiscard]] ExecStatus fs_sync_fd(i32 descriptor) {
+    while (fsync(static_cast(int, descriptor)) != 0) {
         if (errno == EINTR) {
             continue;
         }
@@ -576,18 +579,18 @@ cleanup:
     ByteSlice parent = slice_empty();
     ByteSlice base = slice_empty();
     split_parent_and_base(target_path, &parent, &base);
-    (void)base;
+    static_cast(void, base);
     const char* dir_cstr = nullptr;
     ExecStatus st = arena_push_cstr(scratch, parent, &dir_cstr);
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t dir_fd = (int32_t)open(dir_cstr, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    i32 dir_fd = static_cast(i32, open(dir_cstr, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (dir_fd < 0) {
         return STATUS_ERR_IO;
     }
     ExecStatus res = STATUS_OK;
-    while (fsync((int)dir_fd) != 0) {
+    while (fsync(static_cast(int, dir_fd)) != 0) {
         if (errno == EINTR) {
             continue;
         }
@@ -597,7 +600,7 @@ cleanup:
         res = STATUS_ERR_IO;
         break;
     }
-    close((int)dir_fd);
+    close(static_cast(int, dir_fd));
     return res;
 }
 
@@ -614,17 +617,21 @@ cleanup:
  * on chmod or other chown failures
  */
 [[nodiscard]] ExecStatus fs_copy_metadata(
-    int32_t descriptor,
+    i32 descriptor,
     const FileStat* file_stat,
     bool* out_owner_ok
 ) {
     assert(file_stat != nullptr);
     assert(out_owner_ok != nullptr);
     *out_owner_ok = true;
-    if (fchmod((int)descriptor, (mode_t)(file_stat->mode & 07777U)) != 0) {
+    if (fchmod(static_cast(int, descriptor), static_cast(mode_t, file_stat->mode & 07777U)) != 0) {
         return STATUS_ERR_IO;
     }
-    if (fchown((int)descriptor, (uid_t)file_stat->uid, (gid_t)file_stat->gid) != 0) {
+    if (fchown(
+            static_cast(int, descriptor), static_cast(uid_t, file_stat->uid),
+            static_cast(gid_t, file_stat->gid)
+        )
+        != 0) {
         if (errno == EPERM || errno == EACCES) {
             *out_owner_ok = false;
             return STATUS_OK;
@@ -690,9 +697,9 @@ cleanup:
  *
  * @param descriptor file descriptor to close, or negative for a no-op
  */
-void fs_close(int32_t descriptor) {
+void fs_close(i32 descriptor) {
     if (descriptor >= 0) {
-        close((int)descriptor);
+        close(static_cast(int, descriptor));
     }
 }
 
@@ -701,12 +708,12 @@ void fs_close(int32_t descriptor) {
  *
  * @return elapsed monotonic nanoseconds, or zero if clock_gettime fails
  */
-[[nodiscard]] uint64_t fs_monotonic_ns(void) {
+[[nodiscard]] u64 fs_monotonic_ns(void) {
     struct timespec ts = { 0 };
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return 0;
     }
-    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+    return static_cast(u64, ts.tv_sec) * 1000000000ULL + static_cast(u64, ts.tv_nsec);
 }
 
 /**
@@ -720,14 +727,14 @@ void fs_close(int32_t descriptor) {
 [[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, HeapBuf* out_dir_path) {
     assert(scratch != nullptr);
     assert(out_dir_path != nullptr);
-    (void)scratch;
+    static_cast(void, scratch);
     const char* tmpl = "/tmp/novus-test-XXXXXX";
     out_dir_path->len = 0;
-    ExecStatus st = heap_buf_append(out_dir_path, tmpl, (uint64_t)strlen(tmpl) + 1ULL);
+    ExecStatus st = heap_buf_append(out_dir_path, tmpl, static_cast(u64, strlen(tmpl)) + 1ULL);
     if (st != STATUS_OK) {
         return st;
     }
-    if (mkdtemp((char*)out_dir_path->data) == nullptr) {
+    if (mkdtemp(reinterpret_cast(char*, out_dir_path->data)) == nullptr) {
         out_dir_path->len = 0;
         return STATUS_ERR_IO;
     }
@@ -819,14 +826,14 @@ void fs_close(int32_t descriptor) {
  * @param mode permission bits to apply
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on chmod failure
  */
-[[nodiscard]] ExecStatus fs_chmod_path(Arena* scratch, ByteSlice path, uint32_t mode) {
+[[nodiscard]] ExecStatus fs_chmod_path(Arena* scratch, ByteSlice path, u32 mode) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
     ExecStatus st = arena_push_cstr(scratch, path, &cpath);
     if (st != STATUS_OK) {
         return st;
     }
-    if (chmod(cpath, (mode_t)(mode & 07777U)) != 0) {
+    if (chmod(cpath, static_cast(mode_t, mode & 07777U)) != 0) {
         return STATUS_ERR_IO;
     }
     return STATUS_OK;
@@ -866,13 +873,13 @@ void fs_close(int32_t descriptor) {
         arena_rewind(scratch, mark);
         return st;
     }
-    int32_t fd = (int32_t)open(cpath, O_RDONLY | O_CLOEXEC);
+    i32 fd = static_cast(i32, open(cpath, O_RDONLY | O_CLOEXEC));
     arena_rewind(scratch, mark);
     if (fd < 0) {
         return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
     }
     struct stat sb = { 0 };
-    if (fstat((int)fd, &sb) != 0) {
+    if (fstat(static_cast(int, fd), &sb) != 0) {
         fs_close(fd);
         return STATUS_ERR_IO;
     }
@@ -882,15 +889,15 @@ void fs_close(int32_t descriptor) {
     }
     out_data->len = 0;
     if (sb.st_size > 0) {
-        st = heap_buf_reserve(out_data, (uint64_t)sb.st_size);
+        st = heap_buf_reserve(out_data, static_cast(u64, sb.st_size));
         if (st != STATUS_OK) {
             fs_close(fd);
             return st;
         }
     }
-    uint8_t buf[8192];
+    u8 buf[8192];
     for (;;) {
-        int64_t n = (int64_t)read((int)fd, buf, sizeof(buf));
+        i64 n = static_cast(i64, read(static_cast(int, fd), buf, sizeof(buf)));
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -901,7 +908,7 @@ void fs_close(int32_t descriptor) {
         if (n == 0) {
             break;
         }
-        st = heap_buf_append(out_data, buf, (uint64_t)n);
+        st = heap_buf_append(out_data, buf, static_cast(u64, n));
         if (st != STATUS_OK) {
             fs_close(fd);
             return st;
@@ -1012,11 +1019,11 @@ void fs_close(int32_t descriptor) {
  * @param right second directory entry record
  * @return negative if left precedes right, zero if equal, positive otherwise
  */
-static int32_t cmp_dir_entry(const uint8_t* names, FsDirEntry left, FsDirEntry right) {
-    uint32_t min_len = min_u32(left.name_len, right.name_len);
-    for (uint32_t i = 0; i < min_len; i += 1U) {
-        uint8_t ca = names[left.name_off + i];
-        uint8_t cb = names[right.name_off + i];
+static i32 cmp_dir_entry(const u8* names, FsDirEntry left, FsDirEntry right) {
+    u32 min_len = min_u32(left.name_len, right.name_len);
+    for (u32 i = 0; i < min_len; i += 1U) {
+        u8 ca = names[left.name_off + i];
+        u8 cb = names[right.name_off + i];
         if (ca != cb) {
             return ca < cb ? -1 : 1;
         }
@@ -1035,15 +1042,10 @@ static int32_t cmp_dir_entry(const uint8_t* names, FsDirEntry left, FsDirEntry r
  * @param start root index to sift down
  * @param end exclusive upper index bound of the heap
  */
-static void sift_down_dir_entry(
-    const uint8_t* names,
-    FsDirEntry* entries,
-    uint64_t start,
-    uint64_t end
-) {
-    uint64_t root = start;
+static void sift_down_dir_entry(const u8* names, FsDirEntry* entries, u64 start, u64 end) {
+    u64 root = start;
     while (root * 2U + 1U < end) {
-        uint64_t child = root * 2U + 1U;
+        u64 child = root * 2U + 1U;
         if (child + 1U < end && cmp_dir_entry(names, entries[child], entries[child + 1U]) < 0) {
             child += 1U;
         }
@@ -1064,14 +1066,14 @@ static void sift_down_dir_entry(
  * @param entries mutable array of directory entries
  * @param count number of entries to sort
  */
-static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t count) {
+static void sort_dir_entries(const u8* names, FsDirEntry* entries, u64 count) {
     if (count < 2U) {
         return;
     }
-    for (uint64_t start = count / 2U; start > 0; start -= 1U) {
+    for (u64 start = count / 2U; start > 0; start -= 1U) {
         sift_down_dir_entry(names, entries, start - 1U, count);
     }
-    for (uint64_t end = count; end > 1U; end -= 1U) {
+    for (u64 end = count; end > 1U; end -= 1U) {
         FsDirEntry tmp = entries[0];
         entries[0] = entries[end - 1U];
         entries[end - 1U] = tmp;
@@ -1137,8 +1139,8 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
             continue;
         }
-        uint64_t name_len = (uint64_t)strlen(ent->d_name);
-        if (name_len > UINT32_MAX || out_names->len > (uint64_t)UINT32_MAX - name_len) {
+        u64 name_len = static_cast(u64, strlen(ent->d_name));
+        if (name_len > UINT32_MAX || out_names->len > static_cast(u64, UINT32_MAX) - name_len) {
             st = STATUS_ERR_OVERFLOW;
             break;
         }
@@ -1158,7 +1160,7 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
                 is_dir = true;
             }
         }
-        uint32_t name_off = u32_from_u64(out_names->len);
+        u32 name_off = u32_from_u64(out_names->len);
         st = heap_buf_append(out_names, ent->d_name, name_len);
         if (st != STATUS_OK) {
             break;
@@ -1168,7 +1170,7 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
             .name_len = u32_from_u64(name_len),
             .is_dir = is_dir,
         };
-        st = heap_buf_append(out_entries, &rec, (uint64_t)sizeof(rec));
+        st = heap_buf_append(out_entries, &rec, static_cast(u64, sizeof(rec)));
         if (st != STATUS_OK) {
             break;
         }
@@ -1179,8 +1181,8 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
         out_entries->len = 0;
         return st;
     }
-    uint64_t count = out_entries->len / (uint64_t)sizeof(FsDirEntry);
-    sort_dir_entries(out_names->data, (FsDirEntry*)out_entries->data, count);
+    u64 count = out_entries->len / static_cast(u64, sizeof(FsDirEntry));
+    sort_dir_entries(out_names->data, reinterpret_cast(FsDirEntry*, out_entries->data), count);
     return STATUS_OK;
 }
 
@@ -1208,8 +1210,8 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
         return st;
     }
     struct stat sb = { 0 };
-    int32_t rc = (int32_t)lstat(cpath, &sb);
-    int32_t err = errno;
+    i32 rc = static_cast(i32, lstat(cpath, &sb));
+    i32 err = errno;
     arena_rewind(scratch, mark);
     if (rc != 0) {
         return err == ENOENT || err == ENOTDIR ? STATUS_OK : STATUS_ERR_IO;
@@ -1240,7 +1242,7 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
         return STATUS_ERR_IO;
     }
     out_path->len = 0;
-    uint64_t len = (uint64_t)strlen(cwd);
+    u64 len = static_cast(u64, strlen(cwd));
     while (len > 1U && cwd[len - 1U] == '/') {
         len -= 1U;
     }
@@ -1254,7 +1256,7 @@ static void sort_dir_entries(const uint8_t* names, FsDirEntry* entries, uint64_t
  * @return execution status; STATUS_ERR_CONFLICT for EEXIST, STATUS_ERR_NOT_FOUND for ENOENT or
  * ENOTDIR, or STATUS_ERR_IO otherwise
  */
-static ExecStatus create_status(int32_t error_code) {
+static ExecStatus create_status(i32 error_code) {
     switch (error_code) {
     case EEXIST:
         return STATUS_ERR_CONFLICT;
@@ -1275,15 +1277,15 @@ static ExecStatus create_status(int32_t error_code) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when the path exists,
  * STATUS_ERR_NOT_FOUND when a parent directory is missing, or STATUS_ERR_IO on other failures
  */
-[[nodiscard]] ExecStatus fs_mkdir(Arena* scratch, ByteSlice path, uint32_t mode) {
+[[nodiscard]] ExecStatus fs_mkdir(Arena* scratch, ByteSlice path, u32 mode) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
     ExecStatus st = arena_push_cstr(scratch, path, &cpath);
     if (st != STATUS_OK) {
         return st;
     }
-    if (mkdir(cpath, (mode_t)mode) != 0) {
-        return create_status((int32_t)errno);
+    if (mkdir(cpath, static_cast(mode_t, mode)) != 0) {
+        return create_status(static_cast(i32, errno));
     }
     return STATUS_OK;
 }
@@ -1297,16 +1299,18 @@ static ExecStatus create_status(int32_t error_code) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when the path exists,
  * STATUS_ERR_NOT_FOUND when a parent directory is missing, or STATUS_ERR_IO on other failures
  */
-[[nodiscard]] ExecStatus fs_create_empty_file(Arena* scratch, ByteSlice path, uint32_t mode) {
+[[nodiscard]] ExecStatus fs_create_empty_file(Arena* scratch, ByteSlice path, u32 mode) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
     ExecStatus st = arena_push_cstr(scratch, path, &cpath);
     if (st != STATUS_OK) {
         return st;
     }
-    int32_t fd = (int32_t)open(cpath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (mode_t)mode);
+    i32 fd = static_cast(
+        i32, open(cpath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, static_cast(mode_t, mode))
+    );
     if (fd < 0) {
-        return create_status((int32_t)errno);
+        return create_status(static_cast(i32, errno));
     }
     fs_close(fd);
     return STATUS_OK;

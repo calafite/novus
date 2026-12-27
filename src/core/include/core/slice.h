@@ -5,21 +5,21 @@
  */
 #pragma once
 
-#include <stdint.h>
+#include "core/types.h"
 
 typedef struct {
-    const uint8_t* ptr;
-    uint64_t len;
+    const u8* ptr;
+    u64 len;
 } ByteSlice;
 
 typedef struct {
-    uint8_t* ptr;
-    uint64_t len;
+    u8* ptr;
+    u64 len;
 } MutByteSlice;
 
 typedef struct {
-    uint64_t off;
-    uint64_t len;
+    u64 off;
+    u64 len;
 } ByteSpan;
 
 /**
@@ -38,7 +38,7 @@ ByteSlice slice_empty(void);
  * @param length number of bytes referenced
  * @return byte slice viewing the provided range
  */
-ByteSlice slice_from_parts(const uint8_t* data, uint64_t length);
+ByteSlice slice_from_parts(const u8* data, u64 length);
 
 /**
  * construct a byte slice from a NUL-terminated string.
@@ -93,7 +93,7 @@ bool slice_ends_with(ByteSlice slice, ByteSlice suffix);
  * @param end exclusive ending byte offset
  * @return sub-slice covering the requested range, or empty when start equals end
  */
-ByteSlice slice_sub(ByteSlice slice, uint64_t start, uint64_t end);
+ByteSlice slice_sub(ByteSlice slice, u64 start, u64 end);
 
 /**
  * drop up to count leading bytes from a byte slice.
@@ -102,7 +102,7 @@ ByteSlice slice_sub(ByteSlice slice, uint64_t start, uint64_t end);
  * @param count number of leading bytes to discard, clamped to slice length
  * @return remaining trailing byte slice
  */
-ByteSlice slice_drop(ByteSlice slice, uint64_t count);
+ByteSlice slice_drop(ByteSlice slice, u64 count);
 
 /**
  * take up to count leading bytes from a byte slice.
@@ -111,7 +111,7 @@ ByteSlice slice_drop(ByteSlice slice, uint64_t count);
  * @param count number of leading bytes to keep, clamped to slice length
  * @return leading byte slice
  */
-ByteSlice slice_take(ByteSlice slice, uint64_t count);
+ByteSlice slice_take(ByteSlice slice, u64 count);
 
 /**
  * find the first occurrence of a byte value inside a byte slice.
@@ -123,4 +123,4 @@ ByteSlice slice_take(ByteSlice slice, uint64_t count);
  * @param out_index non-null output receiving the zero-based offset on success
  * @return true when target is found, false otherwise
  */
-bool slice_find_byte(ByteSlice slice, uint8_t target, uint64_t* out_index);
+bool slice_find_byte(ByteSlice slice, u8 target, u64* out_index);

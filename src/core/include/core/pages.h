@@ -10,10 +10,8 @@
 #include "core/slice.h"
 #include "core/types.h"
 
-#include <stdint.h>
-
-constexpr uint64_t PAGE_LIST_MIN_PAGE_BYTES = 256;
-constexpr uint64_t PAGE_LIST_MAX_PAGE_BYTES = 65536;
+constexpr u64 PAGE_LIST_MIN_PAGE_BYTES = 256;
+constexpr u64 PAGE_LIST_MAX_PAGE_BYTES = 65536;
 
 typedef struct PageList PageList;
 
@@ -70,7 +68,7 @@ void page_list_clear(PageList* list);
  * @param list target page list handle
  * @param count number of bytes committed to the tail page
  */
-void page_list_commit(PageList* list, uint64_t count);
+void page_list_commit(PageList* list, u64 count);
 
 /**
  * append all bytes from data to the end of the page list.
@@ -103,7 +101,7 @@ void page_list_commit(PageList* list, uint64_t count);
  * @param offset byte offset from the start of the list
  * @return contiguous slice starting at offset, or an empty slice past the end
  */
-[[nodiscard]] ByteSlice page_list_chunk(const PageList* list, uint64_t offset);
+[[nodiscard]] ByteSlice page_list_chunk(const PageList* list, u64 offset);
 
 /**
  * copy length bytes starting at offset from the page list into dest.
@@ -115,7 +113,7 @@ void page_list_commit(PageList* list, uint64_t count);
  * @param dest destination buffer receiving length bytes
  * @param length number of bytes to copy
  */
-void page_list_read(const PageList* list, uint64_t offset, uint8_t* dest, uint64_t length);
+void page_list_read(const PageList* list, u64 offset, u8* dest, u64 length);
 
 /**
  * return the total number of bytes stored in the page list.
@@ -123,4 +121,4 @@ void page_list_read(const PageList* list, uint64_t offset, uint8_t* dest, uint64
  * @param list target page list handle, or null
  * @return total stored byte length, or zero when list is null
  */
-[[nodiscard]] uint64_t page_list_length(const PageList* list);
+[[nodiscard]] u64 page_list_length(const PageList* list);

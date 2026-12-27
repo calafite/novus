@@ -32,8 +32,36 @@ typedef struct {
 
 static_assert(sizeof(TestPieceNode) == 48);
 static_assert(sizeof(ExecStatus) == 1);
+static_assert(sizeof(i8) == 1 && static_cast(i8, -1) < 0);
+static_assert(sizeof(i16) == 2 && static_cast(i16, -1) < 0);
+static_assert(sizeof(i32) == 4 && static_cast(i32, -1) < 0);
+static_assert(sizeof(i64) == 8 && static_cast(i64, -1) < 0);
+static_assert(sizeof(u8) == 1 && static_cast(u8, -1) > 0);
+static_assert(sizeof(u16) == 2 && static_cast(u16, -1) > 0);
+static_assert(sizeof(u32) == 4 && static_cast(u32, -1) > 0);
+static_assert(sizeof(u64) == 8 && static_cast(u64, -1) > 0);
+static_assert(sizeof(usize) == sizeof(void*) && static_cast(usize, -1) > 0);
+static_assert(sizeof(isize) == sizeof(ptrdiff_t) && static_cast(isize, -1) < 0);
+static_assert(sizeof(uptr) == sizeof(void*) && static_cast(uptr, -1) > 0);
+static_assert(sizeof(iptr) == sizeof(void*) && static_cast(iptr, -1) < 0);
+static_assert(sizeof(f32) == 4);
+static_assert(sizeof(f64) == 8);
 
 static void test_types_and_helpers(void) {
+    u64 wide_value = 42;
+    u32 narrowed_value = static_cast(u32, wide_value);
+    TEST_ASSERT(narrowed_value == 42U);
+
+    u8 sample_bytes[4] = { 1, 2, 3, 4 };
+    uptr address = reinterpret_cast(uptr, sample_bytes);
+    TEST_ASSERT(reinterpret_cast(u8*, address) == sample_bytes);
+
+    const u8* read_only = sample_bytes;
+    u8* writable = const_cast(u8*, read_only);
+    writable[0] = 9;
+    TEST_ASSERT(sample_bytes[0] == 9);
+    sample_bytes[0] = 1;
+
     TEST_ASSERT(NODE_NULL.raw == 0);
     TEST_ASSERT(node_id_is_null(NODE_NULL));
 

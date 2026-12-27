@@ -15,23 +15,23 @@
 
 typedef struct ArenaBlock {
     struct ArenaBlock* next;
-    uint8_t* base;
-    uint64_t capacity;
-    uint64_t used;
+    u8* base;
+    u64 capacity;
+    u64 used;
 } ArenaBlock;
 
 struct Arena {
     ArenaBlock* head;
     ArenaBlock* current;
     ArenaBlock inline_block;
-    uint64_t default_capacity;
+    u64 default_capacity;
     bool owns_blocks;
 };
 
-constexpr uint64_t BLOCK_HDR_ALIGN = (uint64_t)alignof(max_align_t);
-constexpr uint64_t BLOCK_HDR_MASK = BLOCK_HDR_ALIGN - 1;
-constexpr uint64_t BLOCK_HDR_SIZE = (sizeof(ArenaBlock) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
-constexpr uint64_t ARENA_HDR_SIZE = (sizeof(Arena) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
+constexpr u64 BLOCK_HDR_ALIGN = static_cast(u64, alignof(max_align_t));
+constexpr u64 BLOCK_HDR_MASK = BLOCK_HDR_ALIGN - 1;
+constexpr u64 BLOCK_HDR_SIZE = (sizeof(ArenaBlock) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
+constexpr u64 ARENA_HDR_SIZE = (sizeof(Arena) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
 
 /**
  * allocate a heap-backed arena block with the requested payload capacity.
@@ -39,16 +39,16 @@ constexpr uint64_t ARENA_HDR_SIZE = (sizeof(Arena) + BLOCK_HDR_MASK) & ~BLOCK_HD
  * @param capacity payload capacity in bytes
  * @return allocated block pointer, or null on size overflow or out-of-memory
  */
-static ArenaBlock* alloc_block(uint64_t capacity) {
-    if (capacity > (uint64_t)SIZE_MAX - BLOCK_HDR_SIZE) {
+static ArenaBlock* alloc_block(u64 capacity) {
+    if (capacity > static_cast(u64, SIZE_MAX) - BLOCK_HDR_SIZE) {
         return nullptr;
     }
-    ArenaBlock* block = malloc((size_t)(BLOCK_HDR_SIZE + capacity));
+    ArenaBlock* block = malloc(static_cast(usize, BLOCK_HDR_SIZE + capacity));
     if (block == nullptr) {
         return nullptr;
     }
     block->next = nullptr;
-    block->base = (uint8_t*)block + BLOCK_HDR_SIZE;
+    block->base = reinterpret_cast(u8*, block) + BLOCK_HDR_SIZE;
     block->capacity = capacity;
     block->used = 0;
     return block;
@@ -65,24 +65,19 @@ static ArenaBlock* alloc_block(uint64_t capacity) {
  * @param out_memory non-null output receiving the carved pointer on success
  * @return true when the allocation fit inside block, false otherwise
  */
-static bool try_alloc_in_block(
-    ArenaBlock* block,
-    uint64_t size,
-    uint64_t alignment,
-    void** out_memory
-) {
+static bool try_alloc_in_block(ArenaBlock* block, u64 size, u64 alignment, void** out_memory) {
     if (block->capacity == 0 || block->base == nullptr) {
         return false;
     }
-    uintptr_t current_addr = (uintptr_t)block->base + (uintptr_t)block->used;
-    uintptr_t mask = (uintptr_t)(alignment - 1);
-    uint64_t remainder = (uint64_t)(current_addr & mask);
-    uint64_t padding = remainder == 0 ? 0 : alignment - remainder;
-    uint64_t available = block->capacity - block->used;
+    uptr current_addr = reinterpret_cast(uptr, block->base) + static_cast(uptr, block->used);
+    uptr mask = static_cast(uptr, alignment - 1);
+    u64 remainder = static_cast(u64, current_addr & mask);
+    u64 padding = remainder == 0 ? 0 : alignment - remainder;
+    u64 available = block->capacity - block->used;
     if (padding > available || size > available - padding) {
         return false;
     }
-    uint64_t offset = block->used + padding;
+    u64 offset = block->used + padding;
     *out_memory = block->base + offset;
     block->used = offset + size;
     return true;
@@ -100,7 +95,7 @@ static bool try_alloc_in_block(
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null out_arena or zero
  * default_capacity, or STATUS_ERR_OOM when allocation fails
  */
-[[nodiscard]] ExecStatus arena_create(uint64_t default_capacity, Arena** out_arena) {
+[[nodiscard]] ExecStatus arena_create(u64 default_capacity, Arena** out_arena) {
     if (out_arena == nullptr) {
         return STATUS_ERR_INVALID;
     }
@@ -148,16 +143,16 @@ static bool try_alloc_in_block(
     if (backing.ptr == nullptr) {
         return STATUS_ERR_INVALID;
     }
-    uintptr_t start_addr = (uintptr_t)backing.ptr;
-    uintptr_t remainder = start_addr & (uintptr_t)BLOCK_HDR_MASK;
-    uint64_t padding = remainder == 0 ? 0 : BLOCK_HDR_ALIGN - (uint64_t)remainder;
+    uptr start_addr = reinterpret_cast(uptr, backing.ptr);
+    uptr remainder = start_addr & static_cast(uptr, BLOCK_HDR_MASK);
+    u64 padding = remainder == 0 ? 0 : BLOCK_HDR_ALIGN - static_cast(u64, remainder);
     if (padding > backing.len || backing.len - padding < ARENA_HDR_SIZE) {
         return STATUS_ERR_INVALID;
     }
-    Arena* arena = (Arena*)(backing.ptr + padding);
-    uint64_t payload_offset = padding + ARENA_HDR_SIZE;
-    uint64_t payload_capacity = backing.len - payload_offset;
-    uint8_t* payload_base = payload_capacity > 0 ? backing.ptr + payload_offset : nullptr;
+    Arena* arena = reinterpret_cast(Arena*, backing.ptr + padding);
+    u64 payload_offset = padding + ARENA_HDR_SIZE;
+    u64 payload_capacity = backing.len - payload_offset;
+    u8* payload_base = payload_capacity > 0 ? backing.ptr + payload_offset : nullptr;
     *arena = (Arena){
         .head = nullptr,
         .current = nullptr,
@@ -208,7 +203,7 @@ void arena_rewind(Arena* arena, ArenaMark mark) {
     }
     assert(mark.block != nullptr);
     ArenaBlock* target = arena->head;
-    while (target != nullptr && (const void*)target != mark.block) {
+    while (target != nullptr && static_cast(const void*, target) != mark.block) {
         target = target->next;
     }
     assert(target != nullptr);
@@ -278,12 +273,7 @@ void arena_destroy(Arena* arena) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size arithmetic overflow,
  * or STATUS_ERR_OOM when backing storage is exhausted or allocation fails
  */
-[[nodiscard]] ExecStatus arena_alloc(
-    Arena* arena,
-    uint64_t size,
-    uint64_t alignment,
-    void** out_memory
-) {
+[[nodiscard]] ExecStatus arena_alloc(Arena* arena, u64 size, u64 alignment, void** out_memory) {
     assert(arena != nullptr);
     assert(out_memory != nullptr);
     assert(is_pow2_u64(alignment));
@@ -312,13 +302,13 @@ void arena_destroy(Arena* arena) {
         tail = block;
         block = block->next;
     }
-    uint64_t align_slop = alignment - 1;
+    u64 align_slop = alignment - 1;
     if (size > UINT64_MAX - align_slop) {
         return STATUS_ERR_OVERFLOW;
     }
-    uint64_t needed = size + align_slop;
-    uint64_t new_capacity = max_u64(arena->default_capacity, needed);
-    if (new_capacity > (uint64_t)SIZE_MAX - BLOCK_HDR_SIZE) {
+    u64 needed = size + align_slop;
+    u64 new_capacity = max_u64(arena->default_capacity, needed);
+    if (new_capacity > static_cast(u64, SIZE_MAX) - BLOCK_HDR_SIZE) {
         return STATUS_ERR_OVERFLOW;
     }
     ArenaBlock* next_block = alloc_block(new_capacity);
@@ -348,8 +338,8 @@ void arena_destroy(Arena* arena) {
  */
 [[nodiscard]] ExecStatus arena_alloc_zero(
     Arena* arena,
-    uint64_t size,
-    uint64_t alignment,
+    u64 size,
+    u64 alignment,
     void** out_memory
 ) {
     ExecStatus status = arena_alloc(arena, size, alignment, out_memory);
@@ -357,8 +347,8 @@ void arena_destroy(Arena* arena) {
         return status;
     }
     if (size > 0) {
-        assert(size <= (uint64_t)SIZE_MAX);
-        memset(*out_memory, 0, (size_t)size);
+        assert(size <= static_cast(u64, SIZE_MAX));
+        memset(*out_memory, 0, static_cast(usize, size));
     }
     return STATUS_OK;
 }
@@ -382,7 +372,7 @@ void arena_destroy(Arena* arena) {
         *out_slice = slice_empty();
         return STATUS_OK;
     }
-    if (source.len > (uint64_t)SIZE_MAX) {
+    if (source.len > static_cast(u64, SIZE_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
     void* memory = nullptr;
@@ -390,8 +380,8 @@ void arena_destroy(Arena* arena) {
     if (status != STATUS_OK) {
         return status;
     }
-    memcpy(memory, source.ptr, (size_t)source.len);
-    *out_slice = (ByteSlice){ .ptr = (const uint8_t*)memory, .len = source.len };
+    memcpy(memory, source.ptr, static_cast(usize, source.len));
+    *out_slice = (ByteSlice){ .ptr = static_cast(const u8*, memory), .len = source.len };
     return STATUS_OK;
 }
 
@@ -411,10 +401,10 @@ void arena_destroy(Arena* arena) {
     assert(arena != nullptr);
     assert(out_text != nullptr);
     assert(source.ptr != nullptr || source.len == 0);
-    if (source.len > (uint64_t)SIZE_MAX) {
+    if (source.len > static_cast(u64, SIZE_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
-    if (source.len > 0 && memchr(source.ptr, 0, (size_t)source.len) != nullptr) {
+    if (source.len > 0 && memchr(source.ptr, 0, static_cast(usize, source.len)) != nullptr) {
         return STATUS_ERR_INVALID;
     }
     if (source.len == UINT64_MAX) {
@@ -425,12 +415,12 @@ void arena_destroy(Arena* arena) {
     if (status != STATUS_OK) {
         return status;
     }
-    uint8_t* target = (uint8_t*)memory;
+    u8* target = static_cast(u8*, memory);
     if (source.len > 0) {
-        memcpy(target, source.ptr, (size_t)source.len);
+        memcpy(target, source.ptr, static_cast(usize, source.len));
     }
     target[source.len] = '\0';
-    *out_text = (const char*)target;
+    *out_text = reinterpret_cast(const char*, target);
     return STATUS_OK;
 }
 
@@ -440,12 +430,12 @@ void arena_destroy(Arena* arena) {
  * @param arena non-null initialized arena handle
  * @return sum of used bytes including alignment padding
  */
-[[nodiscard]] uint64_t arena_bytes_used(const Arena* arena) {
+[[nodiscard]] u64 arena_bytes_used(const Arena* arena) {
     assert(arena != nullptr);
     if (!arena->owns_blocks) {
         return arena->inline_block.used;
     }
-    uint64_t total = 0;
+    u64 total = 0;
     const ArenaBlock* block = arena->head;
     while (block != nullptr) {
         total += block->used;

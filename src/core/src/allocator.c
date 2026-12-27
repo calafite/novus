@@ -11,7 +11,6 @@
 
 #include <assert.h>
 #include <stddef.h>
-#include <stdint.h>
 
 /**
  * allocate aligned heap memory via core_alloc.
@@ -23,9 +22,10 @@
  * @param alignment required power-of-two byte alignment
  * @return allocated pointer, or null when unsupported or out of memory
  */
-static void* heap_alloc(void* context, uint64_t size, uint64_t alignment) {
-    (void)context;
-    if (size == 0 || !is_pow2_u64(alignment) || alignment > (uint64_t)alignof(max_align_t)) {
+static void* heap_alloc(void* context, u64 size, u64 alignment) {
+    static_cast(void, context);
+    if (size == 0 || !is_pow2_u64(alignment)
+        || alignment > static_cast(u64, alignof(max_align_t))) {
         return nullptr;
     }
     return core_alloc(size);
@@ -43,16 +43,10 @@ static void* heap_alloc(void* context, uint64_t size, uint64_t alignment) {
  * @param alignment required power-of-two byte alignment
  * @return resized pointer, or null when freed, unsupported, or out of memory
  */
-static void* heap_realloc(
-    void* context,
-    void* memory,
-    uint64_t old_size,
-    uint64_t new_size,
-    uint64_t alignment
-) {
-    (void)context;
-    (void)old_size;
-    if (!is_pow2_u64(alignment) || alignment > (uint64_t)alignof(max_align_t)) {
+static void* heap_realloc(void* context, void* memory, u64 old_size, u64 new_size, u64 alignment) {
+    static_cast(void, context);
+    static_cast(void, old_size);
+    if (!is_pow2_u64(alignment) || alignment > static_cast(u64, alignof(max_align_t))) {
         return nullptr;
     }
     if (new_size == 0) {
@@ -69,9 +63,9 @@ static void* heap_realloc(
  * @param memory pointer to release, or null
  * @param size unused allocation size
  */
-static void heap_free(void* context, void* memory, uint64_t size) {
-    (void)context;
-    (void)size;
+static void heap_free(void* context, void* memory, u64 size) {
+    static_cast(void, context);
+    static_cast(void, size);
     core_free(memory);
 }
 
@@ -83,12 +77,12 @@ static void heap_free(void* context, void* memory, uint64_t size) {
  * @param alignment required power-of-two byte alignment
  * @return allocated pointer, or null when context is null, arguments are invalid, or arena fails
  */
-static void* arena_vtable_alloc(void* context, uint64_t size, uint64_t alignment) {
+static void* arena_vtable_alloc(void* context, u64 size, u64 alignment) {
     if (context == nullptr || size == 0 || !is_pow2_u64(alignment)) {
         return nullptr;
     }
     void* memory = nullptr;
-    if (arena_alloc((Arena*)context, size, alignment, &memory) != STATUS_OK) {
+    if (arena_alloc(static_cast(Arena*, context), size, alignment, &memory) != STATUS_OK) {
         return nullptr;
     }
     return memory;
@@ -109,19 +103,19 @@ static void* arena_vtable_alloc(void* context, uint64_t size, uint64_t alignment
 static void* arena_vtable_realloc(
     void* context,
     void* memory,
-    uint64_t old_size,
-    uint64_t new_size,
-    uint64_t alignment
+    u64 old_size,
+    u64 new_size,
+    u64 alignment
 ) {
     if (context == nullptr || new_size == 0 || !is_pow2_u64(alignment)) {
         return nullptr;
     }
     void* replacement = nullptr;
-    if (arena_alloc((Arena*)context, new_size, alignment, &replacement) != STATUS_OK) {
+    if (arena_alloc(static_cast(Arena*, context), new_size, alignment, &replacement) != STATUS_OK) {
         return nullptr;
     }
     if (memory != nullptr && old_size > 0) {
-        uint64_t copy_size = min_u64(old_size, new_size);
+        u64 copy_size = min_u64(old_size, new_size);
         core_memcpy(replacement, memory, copy_size);
     }
     return replacement;
@@ -136,10 +130,10 @@ static void* arena_vtable_realloc(
  * @param memory unused allocation pointer
  * @param size unused allocation size
  */
-static void arena_vtable_free(void* context, void* memory, uint64_t size) {
-    (void)context;
-    (void)memory;
-    (void)size;
+static void arena_vtable_free(void* context, void* memory, u64 size) {
+    static_cast(void, context);
+    static_cast(void, memory);
+    static_cast(void, size);
 }
 
 static const AllocatorVtable HEAP_VTABLE = {
@@ -208,8 +202,8 @@ static const AllocatorVtable ARENA_VTABLE = {
  */
 [[nodiscard]] ExecStatus allocator_alloc(
     Allocator allocator,
-    uint64_t size,
-    uint64_t alignment,
+    u64 size,
+    u64 alignment,
     void** out_memory
 ) {
     assert(out_memory != nullptr);
@@ -243,8 +237,8 @@ static const AllocatorVtable ARENA_VTABLE = {
  */
 [[nodiscard]] ExecStatus allocator_alloc_zero(
     Allocator allocator,
-    uint64_t size,
-    uint64_t alignment,
+    u64 size,
+    u64 alignment,
     void** out_memory
 ) {
     ExecStatus status = allocator_alloc(allocator, size, alignment, out_memory);
@@ -276,9 +270,9 @@ static const AllocatorVtable ARENA_VTABLE = {
 [[nodiscard]] ExecStatus allocator_realloc(
     Allocator allocator,
     void* memory,
-    uint64_t old_size,
-    uint64_t new_size,
-    uint64_t alignment,
+    u64 old_size,
+    u64 new_size,
+    u64 alignment,
     void** out_memory
 ) {
     assert(out_memory != nullptr);
@@ -313,7 +307,7 @@ static const AllocatorVtable ARENA_VTABLE = {
  * @param memory pointer to release, or null for a no-op
  * @param size size in bytes originally requested
  */
-void allocator_free(Allocator allocator, void* memory, uint64_t size) {
+void allocator_free(Allocator allocator, void* memory, u64 size) {
     if (memory == nullptr) {
         return;
     }

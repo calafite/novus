@@ -8,8 +8,6 @@
 #include "core/allocator.h"
 #include "core/types.h"
 
-#include <stdint.h>
-
 typedef struct SlabPool SlabPool;
 
 /**
@@ -28,9 +26,9 @@ typedef struct SlabPool SlabPool;
  */
 [[nodiscard]] ExecStatus slab_create(
     Allocator allocator,
-    uint32_t element_size,
-    uint32_t element_align,
-    uint32_t initial_capacity,
+    u32 element_size,
+    u32 element_align,
+    u32 initial_capacity,
     SlabPool** out_pool
 );
 
@@ -63,7 +61,7 @@ void slab_reset(SlabPool* pool);
  * STATUS_ERR_OVERFLOW if the pool reaches UINT32_MAX or SIZE_MAX, or STATUS_ERR_OOM when growth
  * fails
  */
-[[nodiscard]] ExecStatus slab_alloc(SlabPool* pool, uint32_t* out_index);
+[[nodiscard]] ExecStatus slab_alloc(SlabPool* pool, u32* out_index);
 
 /**
  * return a live slot to the pool freelist.
@@ -73,7 +71,7 @@ void slab_reset(SlabPool* pool);
  * @param pool target pool handle
  * @param index nonzero index of a currently live slot
  */
-void slab_free(SlabPool* pool, uint32_t index);
+void slab_free(SlabPool* pool, u32 index);
 
 /**
  * return a mutable pointer to a live slot's element storage.
@@ -84,7 +82,7 @@ void slab_free(SlabPool* pool, uint32_t index);
  * @param index nonzero index of a currently live slot
  * @return aligned mutable pointer to the slot element
  */
-[[nodiscard]] void* slab_get(SlabPool* pool, uint32_t index);
+[[nodiscard]] void* slab_get(SlabPool* pool, u32 index);
 
 /**
  * return a read-only pointer to a live slot's element storage.
@@ -95,7 +93,7 @@ void slab_free(SlabPool* pool, uint32_t index);
  * @param index nonzero index of a currently live slot
  * @return aligned read-only pointer to the slot element
  */
-[[nodiscard]] const void* slab_get_const(const SlabPool* pool, uint32_t index);
+[[nodiscard]] const void* slab_get_const(const SlabPool* pool, u32 index);
 
 /**
  * test whether index currently refers to a live slot in the pool.
@@ -106,7 +104,7 @@ void slab_free(SlabPool* pool, uint32_t index);
  * @param index candidate slot index
  * @return true when the slot is currently allocated, false otherwise
  */
-[[nodiscard]] bool slab_is_live(const SlabPool* pool, uint32_t index);
+[[nodiscard]] bool slab_is_live(const SlabPool* pool, u32 index);
 
 /**
  * return the total slot capacity currently allocated by the pool.
@@ -114,7 +112,7 @@ void slab_free(SlabPool* pool, uint32_t index);
  * @param pool target pool handle, or null
  * @return slot capacity including reserved slot zero, or zero when pool is null
  */
-[[nodiscard]] uint32_t slab_capacity(const SlabPool* pool);
+[[nodiscard]] u32 slab_capacity(const SlabPool* pool);
 
 /**
  * return the number of currently live slots in the pool.
@@ -122,4 +120,4 @@ void slab_free(SlabPool* pool, uint32_t index);
  * @param pool target pool handle, or null
  * @return live slot count, or zero when pool is null
  */
-[[nodiscard]] uint32_t slab_live_count(const SlabPool* pool);
+[[nodiscard]] u32 slab_live_count(const SlabPool* pool);

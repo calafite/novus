@@ -7,19 +7,18 @@
 #pragma once
 
 #include "core/slice.h"
-
-#include <stdint.h>
+#include "core/types.h"
 
 typedef struct {
-    uint32_t codepoint;
-    uint8_t raw_byte;
-    uint8_t byte_len;
+    u32 codepoint;
+    u8 raw_byte;
+    u8 byte_len;
     bool is_raw_byte;
 } TextToken;
 
 typedef struct {
-    uint8_t pending[4];
-    uint8_t pending_len;
+    u8 pending[4];
+    u8 pending_len;
 } Utf8StreamDecoder;
 
 /**
@@ -30,7 +29,7 @@ typedef struct {
  * @param out_token receives the decoded codepoint or single raw byte.
  * @return true when a token was produced, or false if offset is at or past the end.
  */
-[[nodiscard]] bool utf8_decode_next(ByteSlice slice, uint64_t offset, TextToken* out_token);
+[[nodiscard]] bool utf8_decode_next(ByteSlice slice, u64 offset, TextToken* out_token);
 
 /**
  * decodes the UTF-8 codepoint or raw invalid byte immediately before offset.
@@ -40,7 +39,7 @@ typedef struct {
  * @param out_token receives the decoded codepoint or single raw byte.
  * @return true when a token was produced, or false if offset is zero or slice is empty.
  */
-[[nodiscard]] bool utf8_decode_prev(ByteSlice slice, uint64_t offset, TextToken* out_token);
+[[nodiscard]] bool utf8_decode_prev(ByteSlice slice, u64 offset, TextToken* out_token);
 
 /**
  * encodes one Unicode scalar value into UTF-8 bytes.
@@ -49,7 +48,7 @@ typedef struct {
  * @param out_bytes destination buffer holding up to 4 encoded bytes.
  * @return encoded byte count in [1, 4], or 0 for surrogates and out-of-range values.
  */
-[[nodiscard]] uint8_t utf8_encode(uint32_t codepoint, uint8_t out_bytes[static 4]);
+[[nodiscard]] u8 utf8_encode(u32 codepoint, u8 out_bytes[static 4]);
 
 /**
  * formats an invalid raw byte as a 4-byte uppercase hexadecimal escape like <FF>.
@@ -57,7 +56,7 @@ typedef struct {
  * @param raw_byte byte value to format.
  * @param out_bytes destination buffer receiving the 4 formatted bytes.
  */
-void raw_byte_format_hex(uint8_t raw_byte, uint8_t out_bytes[static 4]);
+void raw_byte_format_hex(u8 raw_byte, u8 out_bytes[static 4]);
 
 /**
  * initializes a streaming UTF-8 decoder to the empty state.

@@ -21,9 +21,14 @@ HEADER = re.compile(
     rb" \*/(?:\n|\Z)"
 )
 RAW_ALLOC = re.compile(r"(?<![.>])\b(malloc|calloc|realloc|free)\s*\(")
+RAW_NUMERIC_TYPE = re.compile(
+    r"\b(int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t"
+    r"|size_t|ptrdiff_t|uintptr_t|intptr_t)\b"
+)
 INCLUDE_DIRECTIVE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.MULTILINE)
 WORD_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PARAM_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\*")
+CAST_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\*|[^ \t\r\n]")
 PROSE_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 SIG_PREFIX = re.compile(r"\ASIG(?:[A-Z0-9_]+)?(?:\b|(?=\W))")
 FN_PTR_PARAM = re.compile(r"\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
@@ -34,6 +39,10 @@ RAW_ALLOC_ALLOWED = frozenset({
     "src/core/arena.c",
     "src/core/src/mem.c",
     "src/core/src/arena.c",
+})
+
+TYPES_HEADER_ALLOWED = frozenset({
+    "src/core/include/core/types.h",
 })
 
 CONTROL_KEYWORDS = frozenset({
@@ -57,6 +66,16 @@ CONTROL_KEYWORDS = frozenset({
     "constexpr",
     "attribute",
     "__attribute__",
+    "static_cast",
+    "reinterpret_cast",
+    "const_cast",
+})
+
+CAST_ALLOWED_PRECEDERS = frozenset({
+    "return",
+    "else",
+    "case",
+    "do",
 })
 
 QUALIFIER_KEYWORDS = frozenset({
@@ -87,7 +106,48 @@ TYPE_KEYWORDS = frozenset({
     "bool",
     "_Bool",
     "_Complex",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "usize",
+    "isize",
+    "uptr",
+    "iptr",
+    "f32",
+    "f64",
 })
+
+CAST_PRIMITIVE_TYPES = TYPE_KEYWORDS | frozenset({
+    "int8_t",
+    "int16_t",
+    "int32_t",
+    "int64_t",
+    "uint8_t",
+    "uint16_t",
+    "uint32_t",
+    "uint64_t",
+    "size_t",
+    "ptrdiff_t",
+    "uintptr_t",
+    "intptr_t",
+    "ssize_t",
+    "tcflag_t",
+    "pid_t",
+    "mode_t",
+    "off_t",
+    "uid_t",
+    "gid_t",
+    "sig_atomic_t",
+    "nfds_t",
+    "time_t",
+})
+
+CAST_OPERAND_STARTERS = frozenset("(&*!~+-'\"")
 
 BANNED_PARAMS = frozenset({
     "ws",
@@ -848,6 +908,130 @@ def check_params(path, masked, functions, offsets):
     return issues
 
 
+def check_numeric_types(path, masked, offsets):
+    """Reject raw fixed-width or pointer-sized integer type names outside types.h."""
+    if path in TYPES_HEADER_ALLOWED:
+        return []
+    issues = []
+    for match in RAW_NUMERIC_TYPE.finditer(masked):
+        line = line_number(offsets, match.start())
+        name = match.group(1)
+        issues.append(
+            format_issue(
+                path,
+                line,
+                "numeric-type",
+                f"raw numeric type '{name}' is forbidden outside core/types.h",
+            )
+        )
+    return issues
+
+
+def preceding_identifier(text, index):
+    """Return the identifier immediately before index, ignoring whitespace."""
+    cursor = index - 1
+    while cursor >= 0 and text[cursor].isspace():
+        cursor -= 1
+    if cursor < 0 or not (text[cursor].isalnum() or text[cursor] == "_"):
+        return None
+    end = cursor + 1
+    while cursor >= 0 and (text[cursor].isalnum() or text[cursor] == "_"):
+        cursor -= 1
+    return text[cursor + 1:end]
+
+
+def is_pascal_type_name(token):
+    """Return true when token is a PascalCase user-defined type name."""
+    if not token or not ("A" <= token[0] <= "Z"):
+        return False
+    return any("a" <= char <= "z" for char in token)
+
+
+def is_cast_type_spec(inner):
+    """Return true when stripped parenthesized text looks like a C cast type."""
+    stripped = inner.strip()
+    if not stripped or stripped.startswith("*"):
+        return False
+    tokens = CAST_TOKEN.findall(stripped)
+    if not tokens:
+        return False
+    has_tag = False
+    base_tokens = []
+    expect_tag_name = False
+    for token in tokens:
+        if token == "*":
+            continue
+        if not (token[0].isalpha() or token[0] == "_"):
+            return False
+        if token in QUALIFIER_KEYWORDS:
+            continue
+        if expect_tag_name:
+            expect_tag_name = False
+            continue
+        if token in TAG_KEYWORDS:
+            has_tag = True
+            expect_tag_name = True
+            continue
+        base_tokens.append(token)
+    if expect_tag_name:
+        return False
+    if has_tag and not base_tokens:
+        return True
+    if not base_tokens:
+        return False
+    if all(token in CAST_PRIMITIVE_TYPES for token in base_tokens):
+        return True
+    if len(base_tokens) == 1 and is_pascal_type_name(base_tokens[0]):
+        return True
+    return False
+
+
+def check_raw_casts(path, body_code, no_comments, offsets):
+    """Reject C-style cast expressions outside core/types.h."""
+    if path in TYPES_HEADER_ALLOWED:
+        return []
+    issues = []
+    length = len(body_code)
+    index = 0
+    while index < length:
+        if body_code[index] != "(":
+            index += 1
+            continue
+        close = find_matching(body_code, index, "(", ")")
+        if close == -1:
+            break
+        preceder = preceding_identifier(body_code, index)
+        if preceder is not None and preceder not in CAST_ALLOWED_PRECEDERS:
+            index += 1
+            continue
+        inner = body_code[index + 1:close]
+        if not is_cast_type_spec(inner):
+            index += 1
+            continue
+        after = close + 1
+        while after < length and no_comments[after].isspace():
+            after += 1
+        if after >= length:
+            index += 1
+            continue
+        next_char = no_comments[after]
+        if next_char == "{":
+            index += 1
+            continue
+        if next_char.isalnum() or next_char == "_" or next_char in CAST_OPERAND_STARTERS:
+            line = line_number(offsets, index)
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "raw-cast",
+                    f"raw C-style cast '({inner.strip()})' is forbidden outside core/types.h",
+                )
+            )
+        index += 1
+    return issues
+
+
 def check_file(root, path, strict_names):
     """Run all file-level convention checks on one repository source path."""
     full_path = root / path
@@ -857,13 +1041,15 @@ def check_file(root, path, strict_names):
         raise CheckError(f"cannot read {path}: {error}") from error
     text = raw_bytes.decode("utf-8", errors="replace")
     offsets = line_offsets(text)
-    _, masked, doc_blocks = scan_source(text)
+    no_comments, masked, doc_blocks = scan_source(text)
     body_code = blank_directives(masked)
     functions = find_functions(body_code)
     issues = []
     issues.extend(check_header(path, raw_bytes))
     issues.extend(check_emdash(path, text))
     issues.extend(check_allocs(path, masked, offsets))
+    issues.extend(check_numeric_types(path, masked, offsets))
+    issues.extend(check_raw_casts(path, body_code, no_comments, offsets))
     issues.extend(check_docs(path, text, doc_blocks, functions, offsets))
     if strict_names:
         issues.extend(check_params(path, masked, functions, offsets))

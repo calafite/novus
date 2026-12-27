@@ -8,13 +8,11 @@
 #include "core/slice.h"
 #include "core/types.h"
 
-#include <stdint.h>
-
 typedef struct Arena Arena;
 
 typedef struct {
     const void* block;
-    uint64_t used;
+    u64 used;
 } ArenaMark;
 
 /**
@@ -29,7 +27,7 @@ typedef struct {
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null out_arena or zero
  * default_capacity, or STATUS_ERR_OOM when allocation fails
  */
-[[nodiscard]] ExecStatus arena_create(uint64_t default_capacity, Arena** out_arena);
+[[nodiscard]] ExecStatus arena_create(u64 default_capacity, Arena** out_arena);
 
 /**
  * initialize a fixed-capacity arena inline inside a caller-owned byte buffer.
@@ -93,12 +91,7 @@ void arena_destroy(Arena* arena);
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size arithmetic overflow,
  * or STATUS_ERR_OOM when backing storage is exhausted or allocation fails
  */
-[[nodiscard]] ExecStatus arena_alloc(
-    Arena* arena,
-    uint64_t size,
-    uint64_t alignment,
-    void** out_memory
-);
+[[nodiscard]] ExecStatus arena_alloc(Arena* arena, u64 size, u64 alignment, void** out_memory);
 
 /**
  * allocate aligned zero-initialized memory from an arena.
@@ -113,12 +106,7 @@ void arena_destroy(Arena* arena);
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size arithmetic overflow,
  * or STATUS_ERR_OOM when backing storage is exhausted or allocation fails
  */
-[[nodiscard]] ExecStatus arena_alloc_zero(
-    Arena* arena,
-    uint64_t size,
-    uint64_t alignment,
-    void** out_memory
-);
+[[nodiscard]] ExecStatus arena_alloc_zero(Arena* arena, u64 size, u64 alignment, void** out_memory);
 
 /**
  * copy a byte slice into arena-owned storage.
@@ -153,4 +141,4 @@ void arena_destroy(Arena* arena);
  * @param arena non-null initialized arena handle
  * @return sum of used bytes including alignment padding
  */
-[[nodiscard]] uint64_t arena_bytes_used(const Arena* arena);
+[[nodiscard]] u64 arena_bytes_used(const Arena* arena);

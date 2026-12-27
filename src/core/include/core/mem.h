@@ -9,13 +9,11 @@
 #include "core/slice.h"
 #include "core/types.h"
 
-#include <stdint.h>
-
 /* Transitional dynamic buffer retained until upper modules migrate to ByteBuffer. */
 typedef struct {
-    uint8_t* data;
-    uint64_t len;
-    uint64_t cap;
+    u8* data;
+    u64 len;
+    u64 cap;
 } HeapBuf;
 
 typedef struct MappedBuffer MappedBuffer;
@@ -26,7 +24,7 @@ typedef struct MappedBuffer MappedBuffer;
  * @param length number of bytes to allocate
  * @return allocated pointer, or null on overflow or out-of-memory
  */
-[[nodiscard]] void* core_alloc(uint64_t length);
+[[nodiscard]] void* core_alloc(u64 length);
 
 /**
  * allocate a zero-initialized array from the system heap.
@@ -35,7 +33,7 @@ typedef struct MappedBuffer MappedBuffer;
  * @param element_size byte size of each element
  * @return allocated pointer, or null on overflow or out-of-memory
  */
-[[nodiscard]] void* core_calloc(uint64_t count, uint64_t element_size);
+[[nodiscard]] void* core_calloc(u64 count, u64 element_size);
 
 /**
  * resize an existing heap allocation to length bytes.
@@ -44,7 +42,7 @@ typedef struct MappedBuffer MappedBuffer;
  * @param length desired new byte length
  * @return resized pointer, or null on overflow or out-of-memory
  */
-[[nodiscard]] void* core_realloc(void* memory, uint64_t length);
+[[nodiscard]] void* core_realloc(void* memory, u64 length);
 
 /**
  * release a block previously allocated by the core heap wrappers.
@@ -64,7 +62,7 @@ void core_free(void* memory);
  * @param source source memory pointer, must be non-null when length is nonzero
  * @param length number of bytes to copy
  */
-void core_memcpy(void* target, const void* source, uint64_t length);
+void core_memcpy(void* target, const void* source, u64 length);
 
 /**
  * copy length possibly overlapping bytes from source to target.
@@ -75,7 +73,7 @@ void core_memcpy(void* target, const void* source, uint64_t length);
  * @param source source memory pointer, must be non-null when length is nonzero
  * @param length number of bytes to move
  */
-void core_memmove(void* target, const void* source, uint64_t length);
+void core_memmove(void* target, const void* source, u64 length);
 
 /**
  * fill length bytes starting at target with the specified byte value.
@@ -86,7 +84,7 @@ void core_memmove(void* target, const void* source, uint64_t length);
  * @param value byte value to write
  * @param length number of bytes to fill
  */
-void core_memset(void* target, uint8_t value, uint64_t length);
+void core_memset(void* target, u8 value, u64 length);
 
 /**
  * initialize a transitional HeapBuf to the empty state.
@@ -103,7 +101,7 @@ void heap_buf_init(HeapBuf* buffer);
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size overflow, or
  * STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus heap_buf_reserve(HeapBuf* buffer, uint64_t needed_capacity);
+[[nodiscard]] ExecStatus heap_buf_reserve(HeapBuf* buffer, u64 needed_capacity);
 
 /**
  * resize a transitional HeapBuf to new_length bytes, zero-filling newly grown bytes.
@@ -113,7 +111,7 @@ void heap_buf_init(HeapBuf* buffer);
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size overflow, or
  * STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus heap_buf_resize(HeapBuf* buffer, uint64_t new_length);
+[[nodiscard]] ExecStatus heap_buf_resize(HeapBuf* buffer, u64 new_length);
 
 /**
  * append length raw bytes to a transitional HeapBuf.
@@ -124,7 +122,7 @@ void heap_buf_init(HeapBuf* buffer);
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on overflow, or
  * STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus heap_buf_append(HeapBuf* buffer, const void* data, uint64_t length);
+[[nodiscard]] ExecStatus heap_buf_append(HeapBuf* buffer, const void* data, u64 length);
 
 /**
  * release backing storage of a transitional HeapBuf and reset its fields to zero.
@@ -162,9 +160,9 @@ void heap_buf_destroy(HeapBuf* buffer);
  */
 [[nodiscard]] ExecStatus mapped_buffer_load_descriptor(
     Allocator allocator,
-    int32_t descriptor,
-    uint64_t size,
-    uint64_t mmap_threshold,
+    i32 descriptor,
+    u64 size,
+    u64 mmap_threshold,
     MappedBuffer** out_buffer
 );
 

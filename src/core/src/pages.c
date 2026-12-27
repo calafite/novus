@@ -12,18 +12,17 @@
 #include "core/types.h"
 
 #include <assert.h>
-#include <stdint.h>
 
 typedef struct {
-    uint8_t* data;
-    uint64_t length;
-    uint64_t capacity;
+    u8* data;
+    u64 length;
+    u64 capacity;
 } PageBlock;
 
 struct PageList {
     Allocator allocator;
     ByteBuffer* pages;
-    uint64_t length;
+    u64 length;
 };
 
 /**
@@ -32,8 +31,8 @@ struct PageList {
  * @param list non-null page list handle
  * @return count of PageBlock entries stored in the internal index buffer
  */
-static uint64_t page_count(const PageList* list) {
-    return byte_buffer_length(list->pages) / (uint64_t)sizeof(PageBlock);
+static u64 page_count(const PageList* list) {
+    return byte_buffer_length(list->pages) / static_cast(u64, sizeof(PageBlock));
 }
 
 /**
@@ -43,11 +42,13 @@ static uint64_t page_count(const PageList* list) {
  * @param index page index strictly less than page_count(list)
  * @return value copy of the requested PageBlock descriptor
  */
-static PageBlock load_page(const PageList* list, uint64_t index) {
+static PageBlock load_page(const PageList* list, u64 index) {
     assert(index < page_count(list));
     PageBlock block = { 0 };
-    const uint8_t* raw = byte_buffer_data(list->pages);
-    core_memcpy(&block, raw + index * (uint64_t)sizeof(block), (uint64_t)sizeof(block));
+    const u8* raw = byte_buffer_data(list->pages);
+    core_memcpy(
+        &block, raw + index * static_cast(u64, sizeof(block)), static_cast(u64, sizeof(block))
+    );
     return block;
 }
 
@@ -58,10 +59,12 @@ static PageBlock load_page(const PageList* list, uint64_t index) {
  * @param index page index strictly less than page_count(list)
  * @param block updated PageBlock descriptor to store
  */
-static void store_page(PageList* list, uint64_t index, PageBlock block) {
+static void store_page(PageList* list, u64 index, PageBlock block) {
     assert(index < page_count(list));
-    uint8_t* raw = byte_buffer_mutable_data(list->pages);
-    core_memcpy(raw + index * (uint64_t)sizeof(block), &block, (uint64_t)sizeof(block));
+    u8* raw = byte_buffer_mutable_data(list->pages);
+    core_memcpy(
+        raw + index * static_cast(u64, sizeof(block)), &block, static_cast(u64, sizeof(block))
+    );
 }
 
 /**
@@ -86,16 +89,17 @@ static void store_page(PageList* list, uint64_t index, PageBlock block) {
     }
     void* raw_list = nullptr;
     ExecStatus status = allocator_alloc_zero(
-        allocator, (uint64_t)sizeof(PageList), (uint64_t)alignof(PageList), &raw_list
+        allocator, static_cast(u64, sizeof(PageList)), static_cast(u64, alignof(PageList)),
+        &raw_list
     );
     if (status != STATUS_OK) {
         return status;
     }
-    PageList* list = (PageList*)raw_list;
+    PageList* list = static_cast(PageList*, raw_list);
     list->allocator = allocator;
     status = byte_buffer_create(allocator, 0, &list->pages);
     if (status != STATUS_OK) {
-        allocator_free(allocator, list, (uint64_t)sizeof(PageList));
+        allocator_free(allocator, list, static_cast(u64, sizeof(PageList)));
         return status;
     }
     *out_list = list;
@@ -113,8 +117,8 @@ void page_list_clear(PageList* list) {
     if (list == nullptr) {
         return;
     }
-    uint64_t count = page_count(list);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    u64 count = page_count(list);
+    for (u64 index = 0; index < count; index += 1U) {
         PageBlock block = load_page(list, index);
         allocator_free(list->allocator, block.data, block.capacity);
     }
@@ -136,7 +140,7 @@ void page_list_destroy(PageList* list) {
     page_list_clear(list);
     byte_buffer_destroy(list->pages);
     Allocator allocator = list->allocator;
-    allocator_free(allocator, list, (uint64_t)sizeof(PageList));
+    allocator_free(allocator, list, static_cast(u64, sizeof(PageList)));
 }
 
 /**
@@ -145,10 +149,10 @@ void page_list_destroy(PageList* list) {
  * @param list non-null page list handle
  * @return page size clamped between PAGE_LIST_MIN_PAGE_BYTES and PAGE_LIST_MAX_PAGE_BYTES
  */
-static uint64_t next_page_bytes(const PageList* list) {
-    uint64_t count = page_count(list);
-    uint64_t bytes = PAGE_LIST_MIN_PAGE_BYTES;
-    for (uint64_t index = 0; index < count && bytes < PAGE_LIST_MAX_PAGE_BYTES; index += 1U) {
+static u64 next_page_bytes(const PageList* list) {
+    u64 count = page_count(list);
+    u64 bytes = PAGE_LIST_MIN_PAGE_BYTES;
+    for (u64 index = 0; index < count && bytes < PAGE_LIST_MAX_PAGE_BYTES; index += 1U) {
         bytes *= 2U;
     }
     return bytes;
@@ -161,15 +165,16 @@ static uint64_t next_page_bytes(const PageList* list) {
  * @return execution status; STATUS_OK on success, or STATUS_ERR_OOM on allocation failure
  */
 static ExecStatus push_page(PageList* list) {
-    uint64_t capacity = next_page_bytes(list);
+    u64 capacity = next_page_bytes(list);
     void* raw_data = nullptr;
     ExecStatus status = allocator_alloc(list->allocator, capacity, 1U, &raw_data);
     if (status != STATUS_OK) {
         return status;
     }
-    PageBlock block = { .data = (uint8_t*)raw_data, .length = 0, .capacity = capacity };
+    PageBlock block = { .data = static_cast(u8*, raw_data), .length = 0, .capacity = capacity };
     status = byte_buffer_append(
-        list->pages, slice_from_parts((const uint8_t*)&block, (uint64_t)sizeof(block))
+        list->pages,
+        slice_from_parts(reinterpret_cast(const u8*, &block), static_cast(u64, sizeof(block)))
     );
     if (status != STATUS_OK) {
         allocator_free(list->allocator, raw_data, capacity);
@@ -192,7 +197,7 @@ static ExecStatus push_page(PageList* list) {
     if (list == nullptr || out_room == nullptr) {
         return STATUS_ERR_INVALID;
     }
-    uint64_t count = page_count(list);
+    u64 count = page_count(list);
     PageBlock last = { 0 };
     if (count > 0) {
         last = load_page(list, count - 1U);
@@ -219,9 +224,9 @@ static ExecStatus push_page(PageList* list) {
  * @param list target page list handle
  * @param count number of bytes committed to the tail page
  */
-void page_list_commit(PageList* list, uint64_t count) {
+void page_list_commit(PageList* list, u64 count) {
     assert(list != nullptr);
-    uint64_t pages = page_count(list);
+    u64 pages = page_count(list);
     assert(pages > 0);
     PageBlock last = load_page(list, pages - 1U);
     assert(count <= last.capacity - last.length);
@@ -244,14 +249,14 @@ void page_list_commit(PageList* list, uint64_t count) {
     if (list == nullptr || (data.ptr == nullptr && data.len > 0)) {
         return STATUS_ERR_INVALID;
     }
-    uint64_t offset = 0;
+    u64 offset = 0;
     while (offset < data.len) {
         MutByteSlice room = { 0 };
         ExecStatus status = page_list_tail(list, &room);
         if (status != STATUS_OK) {
             return status;
         }
-        uint64_t take = min_u64(room.len, data.len - offset);
+        u64 take = min_u64(room.len, data.len - offset);
         core_memcpy(room.ptr, data.ptr + offset, take);
         page_list_commit(list, take);
         offset += take;
@@ -275,8 +280,8 @@ void page_list_commit(PageList* list, uint64_t count) {
         return STATUS_ERR_OVERFLOW;
     }
     ExecStatus status = heap_buf_reserve(dest, dest->len + list->length);
-    uint64_t count = page_count(list);
-    for (uint64_t index = 0; status == STATUS_OK && index < count; index += 1U) {
+    u64 count = page_count(list);
+    for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
         PageBlock block = load_page(list, index);
         status = heap_buf_append(dest, block.data, block.length);
     }
@@ -292,16 +297,16 @@ void page_list_commit(PageList* list, uint64_t count) {
  * @param offset byte offset from the start of the list
  * @return contiguous slice starting at offset, or an empty slice past the end
  */
-[[nodiscard]] ByteSlice page_list_chunk(const PageList* list, uint64_t offset) {
+[[nodiscard]] ByteSlice page_list_chunk(const PageList* list, u64 offset) {
     if (list == nullptr) {
         return slice_empty();
     }
-    uint64_t base = 0;
-    uint64_t count = page_count(list);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    u64 base = 0;
+    u64 count = page_count(list);
+    for (u64 index = 0; index < count; index += 1U) {
         PageBlock block = load_page(list, index);
         if (offset < base + block.length) {
-            uint64_t inner = offset - base;
+            u64 inner = offset - base;
             return slice_from_parts(block.data + inner, block.length - inner);
         }
         base += block.length;
@@ -319,14 +324,14 @@ void page_list_commit(PageList* list, uint64_t count) {
  * @param dest destination buffer receiving length bytes
  * @param length number of bytes to copy
  */
-void page_list_read(const PageList* list, uint64_t offset, uint8_t* dest, uint64_t length) {
+void page_list_read(const PageList* list, u64 offset, u8* dest, u64 length) {
     assert(list != nullptr);
     assert(offset <= list->length && length <= list->length - offset);
-    uint64_t done = 0;
+    u64 done = 0;
     while (done < length) {
         ByteSlice chunk = page_list_chunk(list, offset + done);
         assert(chunk.len > 0);
-        uint64_t take = min_u64(chunk.len, length - done);
+        u64 take = min_u64(chunk.len, length - done);
         core_memcpy(dest + done, chunk.ptr, take);
         done += take;
     }
@@ -338,6 +343,6 @@ void page_list_read(const PageList* list, uint64_t offset, uint8_t* dest, uint64
  * @param list target page list handle, or null
  * @return total stored byte length, or zero when list is null
  */
-[[nodiscard]] uint64_t page_list_length(const PageList* list) {
+[[nodiscard]] u64 page_list_length(const PageList* list) {
     return list == nullptr ? 0 : list->length;
 }

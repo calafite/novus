@@ -16,7 +16,6 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
-#include <stdint.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -24,12 +23,12 @@
 
 extern char** environ;
 
-constexpr int32_t PROC_FIRST_SAFE_FD = 3;
+constexpr i32 PROC_FIRST_SAFE_FD = 3;
 
 struct ChildProcess {
     Allocator allocator;
-    int32_t process_id;
-    int32_t descriptors[PROC_STREAM_COUNT];
+    i32 process_id;
+    i32 descriptors[PROC_STREAM_COUNT];
     bool reaped;
     ProcExit exit_status;
 };
@@ -41,7 +40,7 @@ struct ChildProcess {
  * @return mapped status; STATUS_ERR_BUSY for transient exhaustion, STATUS_ERR_OOM for memory
  * failure, or STATUS_ERR_IO otherwise
  */
-static ExecStatus status_from_errno(int32_t error_code) {
+static ExecStatus status_from_errno(i32 error_code) {
     switch (error_code) {
     case EMFILE:
     case ENFILE:
@@ -69,15 +68,15 @@ static ExecStatus status_from_errno(int32_t error_code) {
  */
 [[nodiscard]] ExecStatus poll_wait(
     PollEntry* entries,
-    uint32_t count,
-    int32_t timeout_ms,
+    u32 count,
+    i32 timeout_ms,
     bool* out_expired
 ) {
     assert(entries != nullptr || count == 0);
     assert(out_expired != nullptr);
     assert(count <= PROC_POLL_MAX);
     struct pollfd poll_fds[PROC_POLL_MAX];
-    for (uint32_t index = 0; index < count; index += 1U) {
+    for (u32 index = 0; index < count; index += 1U) {
         short events = 0;
         if ((entries[index].events & PROC_POLL_IN) != 0) {
             events |= POLLIN;
@@ -89,13 +88,13 @@ static ExecStatus status_from_errno(int32_t error_code) {
         entries[index].revents = 0;
     }
     *out_expired = false;
-    int32_t ready = poll(poll_fds, (nfds_t)count, timeout_ms);
+    i32 ready = poll(poll_fds, static_cast(nfds_t, count), timeout_ms);
     if (ready < 0) {
         return errno == EINTR ? STATUS_OK : STATUS_ERR_IO;
     }
     *out_expired = ready == 0;
-    for (uint32_t index = 0; index < count && ready > 0; index += 1U) {
-        uint16_t revents = 0;
+    for (u32 index = 0; index < count && ready > 0; index += 1U) {
+        u16 revents = 0;
         if ((poll_fds[index].revents & POLLIN) != 0) {
             revents |= PROC_POLL_IN;
         }
@@ -115,7 +114,7 @@ static ExecStatus status_from_errno(int32_t error_code) {
  *
  * @param descriptor non-null pointer to the descriptor slot
  */
-static void close_descriptor(int32_t* descriptor) {
+static void close_descriptor(i32* descriptor) {
     if (*descriptor >= 0) {
         close(*descriptor);
         *descriptor = -1;
@@ -129,14 +128,14 @@ static void close_descriptor(int32_t* descriptor) {
  * @param nonblocking true to enable O_NONBLOCK on the descriptor
  * @return true when all flag updates succeeded, false on fcntl failure
  */
-static bool set_flags(int32_t descriptor, bool nonblocking) {
+static bool set_flags(i32 descriptor, bool nonblocking) {
     if (fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0) {
         return false;
     }
     if (!nonblocking) {
         return true;
     }
-    int32_t flags = fcntl(descriptor, F_GETFL, 0);
+    i32 flags = fcntl(descriptor, F_GETFL, 0);
     return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
@@ -147,11 +146,11 @@ static bool set_flags(int32_t descriptor, bool nonblocking) {
  * @param descriptor non-null pointer to the open descriptor slot
  * @return true on success, false if duplicating the descriptor failed
  */
-static bool lift_above_stdio(int32_t* descriptor) {
+static bool lift_above_stdio(i32* descriptor) {
     if (*descriptor >= PROC_FIRST_SAFE_FD) {
         return true;
     }
-    int32_t moved = fcntl(*descriptor, F_DUPFD_CLOEXEC, PROC_FIRST_SAFE_FD);
+    i32 moved = fcntl(*descriptor, F_DUPFD_CLOEXEC, PROC_FIRST_SAFE_FD);
     if (moved < 0) {
         return false;
     }
@@ -169,8 +168,8 @@ static bool lift_above_stdio(int32_t* descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_BUSY on resource limits,
  * STATUS_ERR_OOM on memory failure, or STATUS_ERR_IO otherwise
  */
-static ExecStatus make_pipe(int32_t ends[2], bool parent_reads) {
-    int32_t raw[2];
+static ExecStatus make_pipe(i32 ends[2], bool parent_reads) {
+    i32 raw[2];
     if (pipe(raw) != 0) {
         return status_from_errno(errno);
     }
@@ -199,7 +198,7 @@ static void ignore_sigpipe(void) {
     memset(&action, 0, sizeof(action));
     action.sa_handler = SIG_IGN;
     sigemptyset(&action.sa_mask);
-    (void)sigaction(SIGPIPE, &action, nullptr);
+    static_cast(void, sigaction(SIGPIPE, &action, nullptr));
 }
 
 /**
@@ -210,14 +209,14 @@ static void ignore_sigpipe(void) {
  * @param out_id non-null output receiving the spawned child PID
  * @return zero on success, or a POSIX error code returned by posix_spawn helpers
  */
-static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out_id) {
-    constexpr int32_t RESET_SIGNALS[] = {
+static i32 run_spawn(const i32 child_ends[3], char* argv[], i32* out_id) {
+    constexpr i32 RESET_SIGNALS[] = {
         SIGPIPE, SIGINT,  SIGQUIT, SIGTERM, SIGHUP, SIGCHLD, SIGWINCH,
         SIGTSTP, SIGCONT, SIGABRT, SIGSEGV, SIGBUS, SIGFPE,
     };
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
-    int32_t error_code = posix_spawn_file_actions_init(&actions);
+    i32 error_code = posix_spawn_file_actions_init(&actions);
     if (error_code != 0) {
         return error_code;
     }
@@ -230,11 +229,10 @@ static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out
     sigset_t mask;
     sigemptyset(&defaults);
     sigemptyset(&mask);
-    for (uint32_t index = 0; index < sizeof(RESET_SIGNALS) / sizeof(RESET_SIGNALS[0]);
-         index += 1U) {
+    for (u32 index = 0; index < sizeof(RESET_SIGNALS) / sizeof(RESET_SIGNALS[0]); index += 1U) {
         sigaddset(&defaults, RESET_SIGNALS[index]);
     }
-    for (int32_t index = 0; error_code == 0 && index < 3; index += 1) {
+    for (i32 index = 0; error_code == 0 && index < 3; index += 1) {
         error_code = posix_spawn_file_actions_adddup2(&actions, child_ends[index], index);
     }
     if (error_code == 0) {
@@ -254,7 +252,7 @@ static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out
     if (error_code == 0) {
         pid_t spawned_id = 0;
         error_code = posix_spawn(&spawned_id, "/bin/sh", &actions, &attributes, argv, environ);
-        *out_id = (int32_t)spawned_id;
+        *out_id = static_cast(i32, spawned_id);
     }
     posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
@@ -295,23 +293,24 @@ static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out
 
     void* raw_process = nullptr;
     ExecStatus status = allocator_alloc_zero(
-        allocator, (uint64_t)sizeof(ChildProcess), (uint64_t)alignof(ChildProcess), &raw_process
+        allocator, static_cast(u64, sizeof(ChildProcess)), static_cast(u64, alignof(ChildProcess)),
+        &raw_process
     );
     if (status != STATUS_OK) {
         return status;
     }
-    ChildProcess* process = (ChildProcess*)raw_process;
+    ChildProcess* process = static_cast(ChildProcess*, raw_process);
     *process = (ChildProcess){
         .allocator = allocator,
         .process_id = -1,
         .descriptors = { -1, -1, -1 },
     };
 
-    int32_t pipes[PROC_STREAM_COUNT][2] = { { -1, -1 }, { -1, -1 }, { -1, -1 } };
+    i32 pipes[PROC_STREAM_COUNT][2] = { { -1, -1 }, { -1, -1 }, { -1, -1 } };
     void* command_copy = nullptr;
-    uint64_t text_size = command.len + 1U;
-    for (uint32_t index = 0; status == STATUS_OK && index < PROC_STREAM_COUNT; index += 1U) {
-        status = make_pipe(pipes[index], index != (uint32_t)PROC_STDIN);
+    u64 text_size = command.len + 1U;
+    for (u32 index = 0; status == STATUS_OK && index < PROC_STREAM_COUNT; index += 1U) {
+        status = make_pipe(pipes[index], index != static_cast(u32, PROC_STDIN));
     }
     if (status == STATUS_OK) {
         status = allocator_alloc(allocator, text_size, 1U, &command_copy);
@@ -323,14 +322,14 @@ static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out
     if (command.len > 0) {
         core_memcpy(command_copy, command.ptr, command.len);
     }
-    ((uint8_t*)command_copy)[command.len] = '\0';
+    static_cast(u8*, command_copy)[command.len] = '\0';
 
     char shell_name[] = "sh";
     char shell_flag[] = "-c";
-    char* argv[] = { shell_name, shell_flag, (char*)command_copy, nullptr };
-    int32_t child_ends[3] = { pipes[PROC_STDIN][0], pipes[PROC_STDOUT][1], pipes[PROC_STDERR][1] };
-    int32_t spawned_id = -1;
-    int32_t error_code = run_spawn(child_ends, argv, &spawned_id);
+    char* argv[] = { shell_name, shell_flag, static_cast(char*, command_copy), nullptr };
+    i32 child_ends[3] = { pipes[PROC_STDIN][0], pipes[PROC_STDOUT][1], pipes[PROC_STDERR][1] };
+    i32 spawned_id = -1;
+    i32 error_code = run_spawn(child_ends, argv, &spawned_id);
     if (error_code != 0) {
         status = status_from_errno(error_code);
         goto cleanup;
@@ -346,13 +345,13 @@ static int32_t run_spawn(const int32_t child_ends[3], char* argv[], int32_t* out
     *out_process = process;
 
 cleanup:
-    for (uint32_t index = 0; index < PROC_STREAM_COUNT; index += 1U) {
+    for (u32 index = 0; index < PROC_STREAM_COUNT; index += 1U) {
         close_descriptor(&pipes[index][0]);
         close_descriptor(&pipes[index][1]);
     }
     allocator_free(allocator, command_copy, text_size);
     if (status != STATUS_OK) {
-        allocator_free(allocator, process, (uint64_t)sizeof(ChildProcess));
+        allocator_free(allocator, process, static_cast(u64, sizeof(ChildProcess)));
     }
     return status;
 }
@@ -371,28 +370,28 @@ cleanup:
 [[nodiscard]] ProcIo process_read(
     ChildProcess* process,
     ProcStream stream,
-    uint8_t* dest,
-    uint64_t capacity
+    u8* dest,
+    u64 capacity
 ) {
     assert(stream != PROC_STDIN);
-    assert((uint32_t)stream < PROC_STREAM_COUNT);
+    assert(static_cast(u32, stream) < PROC_STREAM_COUNT);
     assert(capacity > 0);
     if (process == nullptr) {
         return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
     }
-    int32_t descriptor = process->descriptors[stream];
+    i32 descriptor = process->descriptors[stream];
     if (descriptor < 0) {
         return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
     }
     for (;;) {
-        ssize_t got = read(descriptor, dest, (size_t)capacity);
+        ssize_t got = read(descriptor, dest, static_cast(usize, capacity));
         if (got > 0) {
-            return (ProcIo){ .count = (uint64_t)got, .status = PROC_IO_OK };
+            return (ProcIo){ .count = static_cast(u64, got), .status = PROC_IO_OK };
         }
         if (got == 0) {
             return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
         }
-        int32_t error_code = errno;
+        i32 error_code = errno;
         if (error_code == EINTR) {
             continue;
         }
@@ -417,16 +416,16 @@ cleanup:
     if (process == nullptr) {
         return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
     }
-    int32_t descriptor = process->descriptors[PROC_STDIN];
+    i32 descriptor = process->descriptors[PROC_STDIN];
     if (descriptor < 0) {
         return (ProcIo){ .count = 0, .status = PROC_IO_CLOSED };
     }
     for (;;) {
-        ssize_t written = write(descriptor, data.ptr, (size_t)data.len);
+        ssize_t written = write(descriptor, data.ptr, static_cast(usize, data.len));
         if (written >= 0) {
-            return (ProcIo){ .count = (uint64_t)written, .status = PROC_IO_OK };
+            return (ProcIo){ .count = static_cast(u64, written), .status = PROC_IO_OK };
         }
-        int32_t error_code = errno;
+        i32 error_code = errno;
         if (error_code == EINTR) {
             continue;
         }
@@ -449,7 +448,7 @@ cleanup:
  * @param stream stream selector to close
  */
 void process_close_stream(ChildProcess* process, ProcStream stream) {
-    if (process == nullptr || (uint32_t)stream >= PROC_STREAM_COUNT) {
+    if (process == nullptr || static_cast(u32, stream) >= PROC_STREAM_COUNT) {
         return;
     }
     close_descriptor(&process->descriptors[stream]);
@@ -466,7 +465,7 @@ void process_close_all(ChildProcess* process) {
     if (process == nullptr) {
         return;
     }
-    for (uint32_t index = 0; index < PROC_STREAM_COUNT; index += 1U) {
+    for (u32 index = 0; index < PROC_STREAM_COUNT; index += 1U) {
         close_descriptor(&process->descriptors[index]);
     }
 }
@@ -477,13 +476,13 @@ void process_close_all(ChildProcess* process) {
  * @param wait_status raw status word returned by waitpid
  * @return decoded exit kind and exit code or terminating signal number
  */
-static ProcExit decode_status(int32_t wait_status) {
+static ProcExit decode_status(i32 wait_status) {
     if (WIFEXITED(wait_status)) {
-        uint8_t code = u8_from_u32((uint32_t)WEXITSTATUS(wait_status));
+        u8 code = u8_from_u32(static_cast(u32, WEXITSTATUS(wait_status)));
         return (ProcExit){ .kind = PROC_EXIT_NORMAL, .value = code };
     }
     if (WIFSIGNALED(wait_status)) {
-        uint8_t signal_number = u8_from_u32((uint32_t)WTERMSIG(wait_status));
+        u8 signal_number = u8_from_u32(static_cast(u32, WTERMSIG(wait_status)));
         return (ProcExit){ .kind = PROC_EXIT_SIGNALED, .value = signal_number };
     }
     return (ProcExit){ .kind = PROC_EXIT_LOST, .value = 0 };
@@ -496,11 +495,11 @@ static ProcExit decode_status(int32_t wait_status) {
  * @param options waitpid option bitmask such as WNOHANG or zero
  * @return true once the child is reaped or its status is lost, false when still running
  */
-static bool reap_child(ChildProcess* process, int32_t options) {
+static bool reap_child(ChildProcess* process, i32 options) {
     for (;;) {
-        int32_t wait_status = 0;
-        pid_t waited = waitpid((pid_t)process->process_id, &wait_status, options);
-        if (waited == (pid_t)process->process_id) {
+        i32 wait_status = 0;
+        pid_t waited = waitpid(static_cast(pid_t, process->process_id), &wait_status, options);
+        if (waited == static_cast(pid_t, process->process_id)) {
             process->exit_status = decode_status(wait_status);
             process->reaped = true;
             return true;
@@ -540,12 +539,12 @@ static bool reap_child(ChildProcess* process, int32_t options) {
  * @param process target child process handle
  * @param signal_number POSIX signal number to deliver
  */
-static void signal_group(const ChildProcess* process, int32_t signal_number) {
+static void signal_group(const ChildProcess* process, i32 signal_number) {
     if (process->reaped || process->process_id <= 0) {
         return;
     }
-    if (kill((pid_t)-process->process_id, signal_number) != 0) {
-        (void)kill((pid_t)process->process_id, signal_number);
+    if (kill(static_cast(pid_t, -process->process_id), signal_number) != 0) {
+        static_cast(void, kill(static_cast(pid_t, process->process_id), signal_number));
     }
 }
 
@@ -572,7 +571,7 @@ void process_signal_term(ChildProcess* process) {
  * @param process target child process handle, or null
  * @param grace_ms milliseconds to wait after SIGTERM before escalating to SIGKILL
  */
-void process_terminate(ChildProcess* process, uint32_t grace_ms) {
+void process_terminate(ChildProcess* process, u32 grace_ms) {
     if (process == nullptr) {
         return;
     }
@@ -582,14 +581,14 @@ void process_terminate(ChildProcess* process, uint32_t grace_ms) {
     }
     signal_group(process, SIGTERM);
     struct timespec tick = { .tv_sec = 0, .tv_nsec = 1000000L };
-    for (uint32_t index = 0; index < grace_ms; index += 1U) {
+    for (u32 index = 0; index < grace_ms; index += 1U) {
         if (reap_child(process, WNOHANG)) {
             return;
         }
-        (void)nanosleep(&tick, nullptr);
+        static_cast(void, nanosleep(&tick, nullptr));
     }
     signal_group(process, SIGKILL);
-    (void)reap_child(process, 0);
+    static_cast(void, reap_child(process, 0));
 }
 
 /**
@@ -605,7 +604,7 @@ void process_destroy(ChildProcess* process) {
     }
     process_terminate(process, PROC_TERM_GRACE_MS);
     Allocator allocator = process->allocator;
-    allocator_free(allocator, process, (uint64_t)sizeof(ChildProcess));
+    allocator_free(allocator, process, static_cast(u64, sizeof(ChildProcess)));
 }
 
 /**
@@ -615,8 +614,8 @@ void process_destroy(ChildProcess* process) {
  * @param stream stream selector to inspect
  * @return open descriptor number, or -1 when unavailable
  */
-[[nodiscard]] int32_t process_stream_fd(const ChildProcess* process, ProcStream stream) {
-    if (process == nullptr || (uint32_t)stream >= PROC_STREAM_COUNT) {
+[[nodiscard]] i32 process_stream_fd(const ChildProcess* process, ProcStream stream) {
+    if (process == nullptr || static_cast(u32, stream) >= PROC_STREAM_COUNT) {
         return -1;
     }
     return process->descriptors[stream];
@@ -653,7 +652,7 @@ void process_destroy(ChildProcess* process) {
  * @param process target child process handle, or null
  * @return operating system PID, or -1 when unavailable
  */
-[[nodiscard]] int32_t process_pid(const ChildProcess* process) {
+[[nodiscard]] i32 process_pid(const ChildProcess* process) {
     return process == nullptr ? -1 : process->process_id;
 }
 
@@ -662,13 +661,13 @@ void process_destroy(ChildProcess* process) {
  *
  * @return count of online processors
  */
-[[nodiscard]] uint32_t proc_online_cpus(void) {
+[[nodiscard]] u32 proc_online_cpus(void) {
     long online = sysconf(_SC_NPROCESSORS_ONLN);
     if (online < 1) {
         return 1;
     }
-    if (online > (long)UINT32_MAX) {
+    if (online > static_cast(long, UINT32_MAX)) {
         return UINT32_MAX;
     }
-    return (uint32_t)online;
+    return static_cast(u32, online);
 }

@@ -11,15 +11,14 @@
 #include "core/types.h"
 
 #include <stddef.h>
-#include <stdint.h>
 
-constexpr uint64_t BYTE_BUFFER_INITIAL_CAPACITY = 64;
+constexpr u64 BYTE_BUFFER_INITIAL_CAPACITY = 64;
 
 struct ByteBuffer {
     Allocator allocator;
-    uint8_t* data;
-    uint64_t length;
-    uint64_t capacity;
+    u8* data;
+    u64 length;
+    u64 capacity;
 };
 
 /**
@@ -35,7 +34,7 @@ struct ByteBuffer {
  */
 [[nodiscard]] ExecStatus byte_buffer_create(
     Allocator allocator,
-    uint64_t initial_capacity,
+    u64 initial_capacity,
     ByteBuffer** out_buffer
 ) {
     if (out_buffer == nullptr) {
@@ -47,17 +46,18 @@ struct ByteBuffer {
     }
     void* raw_buffer = nullptr;
     ExecStatus status = allocator_alloc_zero(
-        allocator, (uint64_t)sizeof(ByteBuffer), (uint64_t)alignof(ByteBuffer), &raw_buffer
+        allocator, static_cast(u64, sizeof(ByteBuffer)), static_cast(u64, alignof(ByteBuffer)),
+        &raw_buffer
     );
     if (status != STATUS_OK) {
         return status;
     }
-    ByteBuffer* buffer = (ByteBuffer*)raw_buffer;
+    ByteBuffer* buffer = static_cast(ByteBuffer*, raw_buffer);
     buffer->allocator = allocator;
     if (initial_capacity > 0) {
         status = byte_buffer_reserve(buffer, initial_capacity);
         if (status != STATUS_OK) {
-            allocator_free(allocator, buffer, (uint64_t)sizeof(ByteBuffer));
+            allocator_free(allocator, buffer, static_cast(u64, sizeof(ByteBuffer)));
             return status;
         }
     }
@@ -78,7 +78,7 @@ void byte_buffer_destroy(ByteBuffer* buffer) {
     }
     Allocator allocator = buffer->allocator;
     allocator_free(allocator, buffer->data, buffer->capacity);
-    allocator_free(allocator, buffer, (uint64_t)sizeof(ByteBuffer));
+    allocator_free(allocator, buffer, static_cast(u64, sizeof(ByteBuffer)));
 }
 
 /**
@@ -92,22 +92,22 @@ void byte_buffer_destroy(ByteBuffer* buffer) {
  * STATUS_ERR_OVERFLOW if needed_capacity exceeds SIZE_MAX, or STATUS_ERR_OOM when reallocation
  * fails
  */
-[[nodiscard]] ExecStatus byte_buffer_reserve(ByteBuffer* buffer, uint64_t needed_capacity) {
+[[nodiscard]] ExecStatus byte_buffer_reserve(ByteBuffer* buffer, u64 needed_capacity) {
     if (buffer == nullptr) {
         return STATUS_ERR_INVALID;
     }
     if (needed_capacity <= buffer->capacity) {
         return STATUS_OK;
     }
-    if (needed_capacity > (uint64_t)SIZE_MAX) {
+    if (needed_capacity > static_cast(u64, SIZE_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
-    uint64_t new_capacity = buffer->capacity == 0 ? BYTE_BUFFER_INITIAL_CAPACITY : buffer->capacity;
+    u64 new_capacity = buffer->capacity == 0 ? BYTE_BUFFER_INITIAL_CAPACITY : buffer->capacity;
     if (new_capacity < needed_capacity) {
-        if (buffer->capacity > (uint64_t)SIZE_MAX / 2) {
+        if (buffer->capacity > static_cast(u64, SIZE_MAX) / 2) {
             new_capacity = needed_capacity;
         } else {
-            uint64_t doubled =
+            u64 doubled =
                 buffer->capacity == 0 ? BYTE_BUFFER_INITIAL_CAPACITY : buffer->capacity * 2;
             new_capacity = max_u64(needed_capacity, doubled);
         }
@@ -119,7 +119,7 @@ void byte_buffer_destroy(ByteBuffer* buffer) {
     if (status != STATUS_OK) {
         return status;
     }
-    buffer->data = (uint8_t*)next_data;
+    buffer->data = static_cast(u8*, next_data);
     buffer->capacity = new_capacity;
     return STATUS_OK;
 }
@@ -134,7 +134,7 @@ void byte_buffer_destroy(ByteBuffer* buffer) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID if buffer is null,
  * STATUS_ERR_OVERFLOW if new_length exceeds SIZE_MAX, or STATUS_ERR_OOM when growth fails
  */
-[[nodiscard]] ExecStatus byte_buffer_resize(ByteBuffer* buffer, uint64_t new_length) {
+[[nodiscard]] ExecStatus byte_buffer_resize(ByteBuffer* buffer, u64 new_length) {
     if (buffer == nullptr) {
         return STATUS_ERR_INVALID;
     }
@@ -204,7 +204,7 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @param buffer target byte buffer handle, or null
  * @return pointer to the first byte, or null when buffer is null or unallocated
  */
-[[nodiscard]] const uint8_t* byte_buffer_data(const ByteBuffer* buffer) {
+[[nodiscard]] const u8* byte_buffer_data(const ByteBuffer* buffer) {
     return buffer == nullptr ? nullptr : buffer->data;
 }
 
@@ -214,7 +214,7 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @param buffer target byte buffer handle, or null
  * @return mutable pointer to the first byte, or null when buffer is null or unallocated
  */
-[[nodiscard]] uint8_t* byte_buffer_mutable_data(ByteBuffer* buffer) {
+[[nodiscard]] u8* byte_buffer_mutable_data(ByteBuffer* buffer) {
     return buffer == nullptr ? nullptr : buffer->data;
 }
 
@@ -224,7 +224,7 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @param buffer target byte buffer handle, or null
  * @return byte length, or zero when buffer is null
  */
-[[nodiscard]] uint64_t byte_buffer_length(const ByteBuffer* buffer) {
+[[nodiscard]] u64 byte_buffer_length(const ByteBuffer* buffer) {
     return buffer == nullptr ? 0 : buffer->length;
 }
 
@@ -234,7 +234,7 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @param buffer target byte buffer handle, or null
  * @return byte capacity, or zero when buffer is null
  */
-[[nodiscard]] uint64_t byte_buffer_capacity(const ByteBuffer* buffer) {
+[[nodiscard]] u64 byte_buffer_capacity(const ByteBuffer* buffer) {
     return buffer == nullptr ? 0 : buffer->capacity;
 }
 

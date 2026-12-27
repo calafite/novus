@@ -8,11 +8,9 @@
 #include "core/allocator.h"
 #include "core/types.h"
 
-#include <stdint.h>
+constexpr u64 DEFAULT_STEP_BUDGET_NS = 8000000ULL;
 
-constexpr uint64_t DEFAULT_STEP_BUDGET_NS = 8000000ULL;
-
-typedef enum : uint8_t {
+typedef enum : u8 {
     TASK_STEP_PENDING = 0,
     TASK_STEP_DONE = 1,
 } TaskStepStatus;
@@ -62,7 +60,7 @@ void scheduler_destroy(TaskScheduler* scheduler);
     TaskScheduler* scheduler,
     const TaskVtable* vtable,
     void* context,
-    uint64_t* out_task_id
+    u64* out_task_id
 );
 
 /**
@@ -92,4 +90,4 @@ void scheduler_cancel_all(TaskScheduler* scheduler);
  * @param budget_ns time budget in nanoseconds for this tick
  * @return number of task steps executed during this call
  */
-[[nodiscard]] uint64_t scheduler_run_tick(TaskScheduler* scheduler, uint64_t budget_ns);
+[[nodiscard]] u64 scheduler_run_tick(TaskScheduler* scheduler, u64 budget_ns);

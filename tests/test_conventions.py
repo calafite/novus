@@ -70,7 +70,7 @@ class ConventionsCheckTest(unittest.TestCase):
             + " * @param delta bytes to advance.\n"
             + " * @return combined offset.\n"
             + " */\n"
-            + "static inline uint64_t advance_offset(uint64_t base, uint64_t delta) {\n"
+            + "static inline u64 advance_offset(u64 base, u64 delta) {\n"
             + "    return base + delta;\n"
             + "}\n",
         )
@@ -91,8 +91,8 @@ class ConventionsCheckTest(unittest.TestCase):
             + "[[nodiscard]] int update_buffer(\n"
             + "    Buffer* buffer,\n"
             + "    Workspace* workspace,\n"
-            + "    uint64_t index,\n"
-            + "    uint64_t offset\n"
+            + "    u64 index,\n"
+            + "    u64 offset\n"
             + ") {\n"
             + "    return 0;\n"
             + "}\n",
@@ -128,7 +128,7 @@ class ConventionsCheckTest(unittest.TestCase):
             "src/buffer/alloc.c",
             HEADER
             + "/**\n * allocates memory.\n */\n"
-            + "void* make_block(uint64_t size) {\n"
+            + "void* make_block(u64 size) {\n"
             + '    const char* text = "malloc(10)";\n'
             + "    /* free(text); */\n"
             + "    // calloc(1, 2);\n"
@@ -141,7 +141,7 @@ class ConventionsCheckTest(unittest.TestCase):
             "src/core/src/mem.c",
             HEADER
             + "/**\n * wraps allocator.\n */\n"
-            + "void* core_alloc(uint64_t size) {\n"
+            + "void* core_alloc(u64 size) {\n"
             + "    return malloc(size);\n"
             + "}\n",
         )
@@ -187,11 +187,11 @@ class ConventionsCheckTest(unittest.TestCase):
             "src/core/names.c",
             HEADER
             + "/**\n * checks banned names.\n */\n"
-            + "int sample(char* buf, int ws, int i, uint64_t idx, uint64_t pos) {\n"
+            + "int sample(char* buf, int ws, int i, u64 idx, u64 pos) {\n"
             + "    return 0;\n"
             + "}\n"
             + "/**\n * checks descriptive names.\n */\n"
-            + "int clean(char* buffer, int workspace, uint64_t index, uint64_t offset) {\n"
+            + "int clean(char* buffer, int workspace, u64 index, u64 offset) {\n"
             + "    return 0;\n"
             + "}\n",
         )
@@ -243,6 +243,85 @@ class ConventionsCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         explicit = self.run_check("--paths", "src/text/src/ucd_tables.c")
         self.assertEqual(explicit.returncode, 0, explicit.stderr)
+
+    def test_numeric_type_rule_and_types_header_exemption(self):
+        """Reject raw numeric types outside core/types.h while ignoring comments and strings."""
+        self.add_file(
+            "src/core/numeric.c",
+            HEADER
+            + "/**\n * tests numeric aliases.\n */\n"
+            + "u64 check_numeric(u32 count, usize bytes) {\n"
+            + '    const char* note = "uint64_t size_t";\n'
+            + "    /* int32_t ptrdiff_t */\n"
+            + "    // uintptr_t intptr_t\n"
+            + "    uint64_t bad_count = count;\n"
+            + "    size_t bad_bytes = bytes;\n"
+            + "    return bad_count + bad_bytes;\n"
+            + "}\n",
+        )
+        self.add_file(
+            "src/core/include/core/types.h",
+            HEADER
+            + "#pragma once\n"
+            + "#define u64 uint64_t\n"
+            + "#define usize size_t\n",
+        )
+        result = self.run_check(
+            "--paths", "src/core/numeric.c", "src/core/include/core/types.h"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("src/core/numeric.c:13: numeric-type:", result.stderr)
+        self.assertIn("src/core/numeric.c:14: numeric-type:", result.stderr)
+        self.assertNotIn("src/core/numeric.c:10:", result.stderr)
+        self.assertNotIn("src/core/numeric.c:11:", result.stderr)
+        self.assertNotIn("src/core/numeric.c:12:", result.stderr)
+        self.assertNotIn("src/core/include/core/types.h", result.stderr)
+
+    def test_raw_cast_rule_and_false_positive_exclusions(self):
+        """Reject C-style casts while allowing compound literals, cast macros, and expressions."""
+        self.add_file(
+            "src/core/casts.c",
+            HEADER
+            + "/**\n * tests raw cast detection.\n */\n"
+            + "u32 check_casts(void* memory, bool flag, u64 value) {\n"
+            + '    const char* text = "(u32)value";\n'
+            + "    /* (Arena*)memory */\n"
+            + "    Arena* arena = reinterpret_cast(Arena*, memory);\n"
+            + "    u8* mutable = const_cast(u8*, memory);\n"
+            + "    u64 width = sizeof(u64);\n"
+            + "    ByteSlice empty = (ByteSlice){ 0 };\n"
+            + "    u64 combined = (value) + 1;\n"
+            + "    u32 chosen = (flag) ? 1U : 0U;\n"
+            + "    static_cast(void, arena);\n"
+            + "    static_cast(void, mutable);\n"
+            + "    static_cast(void, empty);\n"
+            + "    static_cast(void, width);\n"
+            + "    static_cast(void, combined);\n"
+            + "    static_cast(void, chosen);\n"
+            + "    (void)text;\n"
+            + "    Arena* bad_arena = (Arena*)memory;\n"
+            + "    const u8* bad_bytes = (const u8*)\"abc\";\n"
+            + "    u32 bad_num = (u32)value;\n"
+            + "    return bad_arena != nullptr && bad_bytes != nullptr ? bad_num : 0;\n"
+            + "}\n",
+        )
+        self.add_file(
+            "src/core/include/core/types.h",
+            HEADER
+            + "#pragma once\n"
+            + "#define static_cast(type, value) ((type)(value))\n",
+        )
+        result = self.run_check(
+            "--paths", "src/core/casts.c", "src/core/include/core/types.h"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("src/core/casts.c:24: raw-cast:", result.stderr)
+        self.assertIn("src/core/casts.c:25: raw-cast:", result.stderr)
+        self.assertIn("src/core/casts.c:26: raw-cast:", result.stderr)
+        self.assertIn("src/core/casts.c:27: raw-cast:", result.stderr)
+        for allowed_line in range(10, 24):
+            self.assertNotIn(f"src/core/casts.c:{allowed_line}:", result.stderr)
+        self.assertNotIn("src/core/include/core/types.h", result.stderr)
 
     def test_cli_error_returns_exit_code_two(self):
         """Return exit code 2 when invoked without a mode or with missing file."""

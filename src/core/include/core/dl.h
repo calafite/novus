@@ -10,17 +10,15 @@
 #include "core/slice.h"
 #include "core/types.h"
 
-#include <stdint.h>
-
-constexpr uint32_t DL_ERROR_CAP = 128;
+constexpr u32 DL_ERROR_CAP = 128;
 
 typedef void (*DlFn)(void);
 
 typedef struct DynamicLib DynamicLib;
 
 typedef struct {
-    uint8_t text[DL_ERROR_CAP];
-    uint32_t len;
+    u8 text[DL_ERROR_CAP];
+    u32 len;
 } DlError;
 
 /**

@@ -10,24 +10,23 @@
 #include "core/types.h"
 
 #include <stddef.h>
-#include <stdint.h>
 
-constexpr uint64_t SCHEDULER_INITIAL_CAPACITY = 8;
+constexpr u64 SCHEDULER_INITIAL_CAPACITY = 8;
 
 typedef struct {
     const TaskVtable* vtable;
     void* context;
-    uint64_t task_id;
+    u64 task_id;
     bool active;
 } ScheduledTask;
 
 struct TaskScheduler {
     Allocator allocator;
     ScheduledTask* tasks;
-    uint64_t count;
-    uint64_t capacity;
-    uint64_t cursor;
-    uint64_t next_id;
+    u64 count;
+    u64 capacity;
+    u64 cursor;
+    u64 next_id;
 };
 
 /**
@@ -38,28 +37,27 @@ struct TaskScheduler {
  * STATUS_ERR_OOM
  */
 [[nodiscard]] static ExecStatus scheduler_grow(TaskScheduler* scheduler) {
-    uint64_t new_capacity =
-        scheduler->capacity == 0 ? SCHEDULER_INITIAL_CAPACITY : scheduler->capacity;
+    u64 new_capacity = scheduler->capacity == 0 ? SCHEDULER_INITIAL_CAPACITY : scheduler->capacity;
     if (scheduler->capacity > 0) {
         if (scheduler->capacity > UINT64_MAX / 2) {
             return STATUS_ERR_OVERFLOW;
         }
         new_capacity = scheduler->capacity * 2;
     }
-    if (new_capacity > (uint64_t)SIZE_MAX / (uint64_t)sizeof(ScheduledTask)) {
+    if (new_capacity > static_cast(u64, SIZE_MAX) / static_cast(u64, sizeof(ScheduledTask))) {
         return STATUS_ERR_OVERFLOW;
     }
-    uint64_t old_bytes = scheduler->capacity * (uint64_t)sizeof(ScheduledTask);
-    uint64_t new_bytes = new_capacity * (uint64_t)sizeof(ScheduledTask);
+    u64 old_bytes = scheduler->capacity * static_cast(u64, sizeof(ScheduledTask));
+    u64 new_bytes = new_capacity * static_cast(u64, sizeof(ScheduledTask));
     void* next_tasks = nullptr;
     ExecStatus status = allocator_realloc(
         scheduler->allocator, scheduler->tasks, old_bytes, new_bytes,
-        (uint64_t)alignof(ScheduledTask), &next_tasks
+        static_cast(u64, alignof(ScheduledTask)), &next_tasks
     );
     if (status != STATUS_OK) {
         return status;
     }
-    scheduler->tasks = (ScheduledTask*)next_tasks;
+    scheduler->tasks = static_cast(ScheduledTask*, next_tasks);
     scheduler->capacity = new_capacity;
     return STATUS_OK;
 }
@@ -84,12 +82,13 @@ struct TaskScheduler {
     }
     void* raw_scheduler = nullptr;
     ExecStatus status = allocator_alloc_zero(
-        allocator, (uint64_t)sizeof(TaskScheduler), (uint64_t)alignof(TaskScheduler), &raw_scheduler
+        allocator, static_cast(u64, sizeof(TaskScheduler)),
+        static_cast(u64, alignof(TaskScheduler)), &raw_scheduler
     );
     if (status != STATUS_OK) {
         return status;
     }
-    TaskScheduler* scheduler = (TaskScheduler*)raw_scheduler;
+    TaskScheduler* scheduler = static_cast(TaskScheduler*, raw_scheduler);
     scheduler->allocator = allocator;
     scheduler->next_id = 1;
     *out_scheduler = scheduler;
@@ -110,9 +109,9 @@ void scheduler_destroy(TaskScheduler* scheduler) {
     scheduler_cancel_all(scheduler);
     Allocator allocator = scheduler->allocator;
     allocator_free(
-        allocator, scheduler->tasks, scheduler->capacity * (uint64_t)sizeof(ScheduledTask)
+        allocator, scheduler->tasks, scheduler->capacity * static_cast(u64, sizeof(ScheduledTask))
     );
-    allocator_free(allocator, scheduler, (uint64_t)sizeof(TaskScheduler));
+    allocator_free(allocator, scheduler, static_cast(u64, sizeof(TaskScheduler)));
 }
 
 /**
@@ -132,12 +131,12 @@ void scheduler_destroy(TaskScheduler* scheduler) {
     TaskScheduler* scheduler,
     const TaskVtable* vtable,
     void* context,
-    uint64_t* out_task_id
+    u64* out_task_id
 ) {
     if (scheduler == nullptr || vtable == nullptr || vtable->step == nullptr) {
         return STATUS_ERR_INVALID;
     }
-    uint64_t assigned_id = scheduler->next_id;
+    u64 assigned_id = scheduler->next_id;
     scheduler->next_id = assigned_id == UINT64_MAX ? 1 : assigned_id + 1;
     ScheduledTask task = {
         .vtable = vtable,
@@ -145,7 +144,7 @@ void scheduler_destroy(TaskScheduler* scheduler) {
         .task_id = assigned_id,
         .active = true,
     };
-    for (uint64_t index = 0; index < scheduler->count; index += 1ULL) {
+    for (u64 index = 0; index < scheduler->count; index += 1ULL) {
         if (!scheduler->tasks[index].active) {
             scheduler->tasks[index] = task;
             if (out_task_id != nullptr) {
@@ -179,7 +178,7 @@ void scheduler_cancel_all(TaskScheduler* scheduler) {
     if (scheduler == nullptr) {
         return;
     }
-    for (uint64_t index = 0; index < scheduler->count; index += 1ULL) {
+    for (u64 index = 0; index < scheduler->count; index += 1ULL) {
         ScheduledTask* item = &scheduler->tasks[index];
         if (!item->active) {
             continue;
@@ -204,7 +203,7 @@ void scheduler_cancel_all(TaskScheduler* scheduler) {
     if (scheduler == nullptr) {
         return false;
     }
-    for (uint64_t index = 0; index < scheduler->count; index += 1ULL) {
+    for (u64 index = 0; index < scheduler->count; index += 1ULL) {
         if (scheduler->tasks[index].active) {
             return true;
         }
@@ -222,19 +221,19 @@ void scheduler_cancel_all(TaskScheduler* scheduler) {
  * @param budget_ns time budget in nanoseconds for this tick
  * @return number of task steps executed during this call
  */
-[[nodiscard]] uint64_t scheduler_run_tick(TaskScheduler* scheduler, uint64_t budget_ns) {
+[[nodiscard]] u64 scheduler_run_tick(TaskScheduler* scheduler, u64 budget_ns) {
     if (scheduler == nullptr || scheduler->count == 0) {
         return 0;
     }
-    uint64_t start_ns = fs_monotonic_ns();
-    uint64_t deadline_ns = start_ns > UINT64_MAX - budget_ns ? UINT64_MAX : start_ns + budget_ns;
-    uint64_t steps_done = 0;
+    u64 start_ns = fs_monotonic_ns();
+    u64 deadline_ns = start_ns > UINT64_MAX - budget_ns ? UINT64_MAX : start_ns + budget_ns;
+    u64 steps_done = 0;
 
     for (;;) {
         bool ran_any = false;
-        uint64_t slot_count = scheduler->count;
-        for (uint64_t scanned = 0; scanned < slot_count; scanned += 1ULL) {
-            uint64_t index = (scheduler->cursor + scanned) % slot_count;
+        u64 slot_count = scheduler->count;
+        for (u64 scanned = 0; scanned < slot_count; scanned += 1ULL) {
+            u64 index = (scheduler->cursor + scanned) % slot_count;
             ScheduledTask* item = &scheduler->tasks[index];
             if (!item->active) {
                 continue;

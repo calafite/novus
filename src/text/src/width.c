@@ -11,9 +11,9 @@
 
 #include <assert.h>
 
-constexpr uint32_t CP_ZWJ = 0x200DU;
-constexpr uint32_t CP_VS15 = 0xFE0EU;
-constexpr uint32_t CP_VS16 = 0xFE0FU;
+constexpr u32 CP_ZWJ = 0x200DU;
+constexpr u32 CP_VS15 = 0xFE0EU;
+constexpr u32 CP_VS16 = 0xFE0FU;
 
 /**
  * returns the base terminal column width of a single Unicode codepoint.
@@ -21,7 +21,7 @@ constexpr uint32_t CP_VS16 = 0xFE0FU;
  * @param codepoint scalar value to measure.
  * @return base column width in {0, 1, 2}.
  */
-[[nodiscard]] uint8_t codepoint_width(uint32_t codepoint) {
+[[nodiscard]] u8 codepoint_width(u32 codepoint) {
     return ucd_lookup(codepoint).base_width;
 }
 
@@ -45,7 +45,7 @@ constexpr uint32_t CP_VS16 = 0xFE0FU;
  * @param mode width calculation mode selecting Unicode emoji rules or legacy base width.
  * @return display column width, returning 0 for empty input and 4 for invalid raw bytes.
  */
-[[nodiscard]] uint32_t grapheme_width(ByteSlice cluster, WidthMode mode) {
+[[nodiscard]] u32 grapheme_width(ByteSlice cluster, WidthMode mode) {
     assert(cluster.ptr != nullptr || cluster.len == 0);
     if (cluster.len == 0) {
         return 0;
@@ -65,9 +65,9 @@ constexpr uint32_t CP_VS16 = 0xFE0FU;
     bool has_vs15 = false;
     bool has_vs16 = false;
     bool has_ext_pict = first_props.is_extended_pictographic;
-    uint32_t ri_count = first_props.gbp == GBP_REGIONAL_INDICATOR ? 1U : 0U;
-    uint32_t max_width = first_props.base_width;
-    uint64_t cursor = token.byte_len;
+    u32 ri_count = first_props.gbp == GBP_REGIONAL_INDICATOR ? 1U : 0U;
+    u32 max_width = first_props.base_width;
+    u64 cursor = token.byte_len;
     while (cursor < cluster.len && utf8_decode_next(cluster, cursor, &token)) {
         if (!token.is_raw_byte) {
             if (token.codepoint == CP_ZWJ) {
@@ -84,7 +84,7 @@ constexpr uint32_t CP_VS16 = 0xFE0FU;
             if (props.is_extended_pictographic) {
                 has_ext_pict = true;
             }
-            if ((uint32_t)props.base_width > max_width) {
+            if (static_cast(u32, props.base_width) > max_width) {
                 max_width = props.base_width;
             }
         }

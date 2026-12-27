@@ -11,15 +11,15 @@
 
 #include <assert.h>
 
-static_assert(sizeof(GraphemeBreakProp) == sizeof(uint8_t));
+static_assert(sizeof(GraphemeBreakProp) == sizeof(u8));
 
-constexpr uint8_t INCB_STATE_NONE = 0;
-constexpr uint8_t INCB_STATE_CONSONANT = 1;
-constexpr uint8_t INCB_STATE_LINKER = 2;
+constexpr u8 INCB_STATE_NONE = 0;
+constexpr u8 INCB_STATE_CONSONANT = 1;
+constexpr u8 INCB_STATE_LINKER = 2;
 
-constexpr uint8_t EMOJI_STATE_NONE = 0;
-constexpr uint8_t EMOJI_STATE_EXT_PICT = 1;
-constexpr uint8_t EMOJI_STATE_ZWJ = 2;
+constexpr u8 EMOJI_STATE_NONE = 0;
+constexpr u8 EMOJI_STATE_EXT_PICT = 1;
+constexpr u8 EMOJI_STATE_ZWJ = 2;
 
 /**
  * tests whether a grapheme break property belongs to Control, CR, or LF.
@@ -37,7 +37,7 @@ static bool is_control_or_newline(GraphemeBreakProp prop) {
  * @param byte byte value to classify.
  * @return true when byte lies in [0x20, 0x7E].
  */
-static bool is_ascii_printable(uint8_t byte) {
+static bool is_ascii_printable(u8 byte) {
     return byte >= 0x20U && byte <= 0x7EU;
 }
 
@@ -47,7 +47,7 @@ static bool is_ascii_printable(uint8_t byte) {
  * @param byte byte following a printable ASCII byte.
  * @return true for printable ASCII, newline, carriage return, or tab.
  */
-static bool is_ascii_break_after_printable(uint8_t byte) {
+static bool is_ascii_break_after_printable(u8 byte) {
     return is_ascii_printable(byte) || byte == '\n' || byte == '\r' || byte == '\t';
 }
 
@@ -57,7 +57,7 @@ static bool is_ascii_break_after_printable(uint8_t byte) {
  * @param byte byte immediately preceding a candidate printable ASCII byte.
  * @return true when byte is ASCII and not carriage return.
  */
-static bool is_ascii_non_prepend_prev(uint8_t byte) {
+static bool is_ascii_non_prepend_prev(u8 byte) {
     return byte < 0x80U && byte != '\r';
 }
 
@@ -68,11 +68,11 @@ static bool is_ascii_non_prepend_prev(uint8_t byte) {
  * @param limit maximum byte offset to consider as an anchor.
  * @return byte offset guaranteed to start a fresh grapheme cluster state.
  */
-static uint64_t find_safe_anchor(ByteSlice slice, uint64_t limit) {
+static u64 find_safe_anchor(ByteSlice slice, u64 limit) {
     assert(limit <= slice.len);
-    uint64_t cursor = limit;
+    u64 cursor = limit;
     while (cursor > 0) {
-        uint8_t byte = slice.ptr[cursor - 1];
+        u8 byte = slice.ptr[cursor - 1];
         if (byte == 0x0AU) {
             return cursor;
         }
@@ -115,7 +115,7 @@ void grapheme_state_init(GraphemeState* state) {
     if (!state->has_prev || state->prev_raw) {
         is_break = true;
     } else {
-        GraphemeBreakProp previous = (GraphemeBreakProp)state->prev_break;
+        GraphemeBreakProp previous = static_cast(GraphemeBreakProp, state->prev_break);
         GraphemeBreakProp current = props.gbp;
         if (previous == GBP_CR && current == GBP_LF) {
             is_break = false;
@@ -147,7 +147,7 @@ void grapheme_state_init(GraphemeState* state) {
 
     state->has_prev = true;
     state->prev_raw = false;
-    state->prev_break = (uint8_t)props.gbp;
+    state->prev_break = static_cast(u8, props.gbp);
 
     if (is_break) {
         state->incb_state = props.incb == INCB_CONSONANT ? INCB_STATE_CONSONANT : INCB_STATE_NONE;
@@ -195,7 +195,7 @@ void grapheme_state_init(GraphemeState* state) {
  * @param offset byte index inside slice.
  * @return byte offset of the next break, or slice.len when at or past the end.
  */
-[[nodiscard]] uint64_t grapheme_next_break(ByteSlice slice, uint64_t offset) {
+[[nodiscard]] u64 grapheme_next_break(ByteSlice slice, u64 offset) {
     assert(slice.ptr != nullptr || slice.len == 0);
     if (offset >= slice.len) {
         return slice.len;
@@ -206,10 +206,10 @@ void grapheme_state_init(GraphemeState* state) {
             return offset + 1ULL;
         }
     }
-    uint64_t anchor = find_safe_anchor(slice, offset);
+    u64 anchor = find_safe_anchor(slice, offset);
     GraphemeState state = { 0 };
     grapheme_state_init(&state);
-    uint64_t cursor = anchor;
+    u64 cursor = anchor;
     TextToken token = { 0 };
     while (cursor < slice.len && utf8_decode_next(slice, cursor, &token)) {
         if (grapheme_step(&state, token) && cursor > offset) {
@@ -227,7 +227,7 @@ void grapheme_state_init(GraphemeState* state) {
  * @param offset byte index in [0, slice.len].
  * @return byte offset of the previous break, or 0 when offset is zero or slice is empty.
  */
-[[nodiscard]] uint64_t grapheme_prev_break(ByteSlice slice, uint64_t offset) {
+[[nodiscard]] u64 grapheme_prev_break(ByteSlice slice, u64 offset) {
     assert(slice.ptr != nullptr || slice.len == 0);
     if (offset == 0 || slice.len == 0) {
         return 0;
@@ -238,11 +238,11 @@ void grapheme_state_init(GraphemeState* state) {
             return offset - 1ULL;
         }
     }
-    uint64_t anchor = find_safe_anchor(slice, offset - 1);
+    u64 anchor = find_safe_anchor(slice, offset - 1);
     GraphemeState state = { 0 };
     grapheme_state_init(&state);
-    uint64_t cursor = anchor;
-    uint64_t last_break = anchor;
+    u64 cursor = anchor;
+    u64 last_break = anchor;
     TextToken token = { 0 };
     while (cursor < offset && utf8_decode_next(slice, cursor, &token)) {
         if (grapheme_step(&state, token)) {
@@ -260,7 +260,7 @@ void grapheme_state_init(GraphemeState* state) {
  * @param offset byte index to snap downward.
  * @return byte offset of the cluster boundary at or before offset, or slice.len when past end.
  */
-[[nodiscard]] uint64_t grapheme_snap_boundary_floor(ByteSlice slice, uint64_t offset) {
+[[nodiscard]] u64 grapheme_snap_boundary_floor(ByteSlice slice, u64 offset) {
     assert(slice.ptr != nullptr || slice.len == 0);
     if (offset == 0 || slice.len == 0) {
         return 0;
@@ -272,11 +272,11 @@ void grapheme_state_init(GraphemeState* state) {
         && is_ascii_non_prepend_prev(slice.ptr[offset - 1ULL])) {
         return offset;
     }
-    uint64_t anchor = find_safe_anchor(slice, offset);
+    u64 anchor = find_safe_anchor(slice, offset);
     GraphemeState state = { 0 };
     grapheme_state_init(&state);
-    uint64_t cursor = anchor;
-    uint64_t last_break = anchor;
+    u64 cursor = anchor;
+    u64 last_break = anchor;
     TextToken token = { 0 };
     while (cursor <= offset && utf8_decode_next(slice, cursor, &token)) {
         if (grapheme_step(&state, token)) {
