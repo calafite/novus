@@ -15,3 +15,6 @@ ADRs 0001-0009 were recorded retroactively from the "Architectural Decisions Sum
 | [0007](0007-single-threaded-event-loop-and-lsp-client.md) | Single-threaded poll loop with a config-driven LSP client | Accepted |
 | [0008](0008-third-party-dependency-admission.md) | Third-party dependency admission policy (tree-sitter, yyjson, tomlc17) | Accepted |
 | [0009](0009-first-party-terminal-stack.md) | First-party terminal stack; no ncurses | Accepted |
+| [0010](0010-opaque-adts-and-allocator-interface.md) | Opaque ADTs and allocator interface | Accepted |
+| [0011](0011-acyclic-module-dag-and-ports-adapters.md) | Acyclic module DAG and ports-and-adapters boundaries | Accepted |
+| [0012](0012-buffer-observer-and-polymorphic-sources.md) | Buffer observer and polymorphic text and highlight interfaces | Accepted |

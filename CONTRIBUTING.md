@@ -28,6 +28,17 @@ both GCC and Clang.
 meson test -C build --print-errorlogs
 ```
 
+Run the architecture and style verification gates directly or through Meson:
+
+```sh
+python3 tools/check_conventions.py --all --check-dag
+python3 tools/check_encapsulation.py
+meson test -C build conventions encapsulation
+python3 -m unittest tests/test_source_headers.py tests/test_conventions.py tests/test_encapsulation.py
+```
+
+`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length and parameter limits, banned constructs, and the acyclic module DAG across `src/`. `tools/check_encapsulation.py` compiles positive standalone-header probes along with negative probes ensuring `sizeof` fails on opaque types and private `*_internal.h` headers are inaccessible via public include paths.
+
 Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sending code
 changes. Unit tests and the randomized fuzzers are expected to be clean:
 
@@ -62,21 +73,31 @@ Novus is data-oriented C23 with a deliberately small language subset. In short:
 **Language and warnings**
 
 - Build with `-std=c23`. Code must be clean under `-Wall -Wextra -Wpedantic -Wconversion -Wshadow
-  -Werror`. Never silence a warning with a pragma; fix its cause.
-- Do not use a cast to hide a real loss of range. Narrow through the small checked helpers in
-  `src/core/` that assert the value fits.
+  -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wswitch-enum -Werror`. Never silence a
+  warning with a pragma; fix its cause.
+- Use the numeric type aliases from `src/core/include/core/types.h` (`i8..i64`, `u8..u64`,
+  `usize`, `isize`, `uptr`, `iptr`, `f32`, `f64`) instead of raw `stdint.h` or `size_t` names
+  outside `types.h`.
+- Use the C++-style cast macros (`static_cast`, `reinterpret_cast`, `const_cast`) instead of raw
+  C-style casts. Narrow integers through the `_Generic` checked narrowing macros (`narrow_u8`,
+  `narrow_u16`, `narrow_u32`, `narrow_i32`) that assert the value fits.
 - Use `constexpr`, typed enums and `static inline` instead of numeric `#define` constants.
-  Preprocessor use is limited to includes, `#pragma once` and platform guards.
+  Preprocessor use is limited to includes, `#pragma once`, platform guards, and the shared helpers
+  in `core/types.h`, `core/slice.h`, and `core/allocator.h`.
 
 **Naming**
 
 - Types are `PascalCase` without a `_t` suffix (`Arena`, `ByteSlice`).
-- Public functions are `module_snake_case` (`arena_alloc`); file-private helpers are `static`
-  `snake_case`. Variables, parameters and fields are `snake_case`.
+- Public functions are `module_snake_case` (`arena_alloc`), keeping at most two words after the
+  module prefix where practical; file-private helpers are `static` `snake_case`. Variables,
+  parameters and fields are `snake_case`. Avoid single-letter and banned abbreviated parameter
+  names enforced by `tools/check_conventions.py`.
 - Enumerators and constants are `SCREAMING_SNAKE_CASE` with a domain prefix (`MODE_NORMAL`).
-- Files are `snake_case` `.c` and `.h` pairs, grouped by module directory under `src/`.
+- Files are `snake_case` `.c` and `.h` pairs inside per-layer modules under `src/<mod>/`, with
+  public headers in `src/<mod>/include/<mod>/*.h` and implementation plus private headers in
+  `src/<mod>/src/`.
 
-**Formatting**
+**Formatting and documentation**
 
 - Four spaces, no tabs, at most 100 columns, K&R braces, and braces on every control-flow body.
 - The pointer star binds to the type (`Arena* arena`). Declare one variable per statement.
@@ -84,8 +105,11 @@ Novus is data-oriented C23 with a deliberately small language subset. In short:
   only behind pointers.
 - A `.c` file includes its own header first, then internal headers, then standard and POSIX
   headers, in three blank-line separated groups.
-- Comment only non-obvious invariants, protocol edge cases or complexity guarantees. Do not
-  restate what the code does and do not leave commented-out code.
+- Every function definition requires a `/** ... */` doc block immediately above it whose prose,
+  `@param`, and `@return` descriptions start lowercase.
+- Never use em-dash characters in source files or documentation.
+- Keep inline comments limited to non-obvious invariants, protocol edge cases or complexity
+  guarantees. Do not restate what the code does and do not leave commented-out code.
 
 These rules are encoded in `.clang-format` (tested with clang-format 21). Formatting is being
 adopted gradually: rather than reformatting the whole tree at once, a file is formatted in full
@@ -113,17 +137,25 @@ files listed in `.clang-format-ignore` are excluded from this check as well as f
 check uses the same changed-file scope as the formatting job; to reproduce a run locally, use
 `python3 tools/check_source_headers.py <base-commit> <head-commit>`.
 
-**Data and memory**
+**Architecture, data and memory**
 
-- Define structs openly in headers. Pass small value types by value and stateful subsystems as
-  an explicit first-argument pointer.
-- Do not call `malloc`, `calloc`, `realloc` or `free` outside the allocators in `src/core/`.
-  Allocate from arenas, paged chunks or slab pools that the caller passes in.
-- Internal text is a length-delimited `ByteSlice`, not a NUL-terminated `char*`. Add the
-  terminating NUL in scratch memory only at the POSIX call that needs a path. Avoid `strcpy`,
-  `strcat`, `sprintf`, `strtok` and `gets`.
-- Use fixed-width integer types (`uint32_t`, `int64_t`, ...) and `bool`. Plain `int`, `long`,
-  `size_t` and friends are acceptable only in `main` and as transient casts at libc boundaries.
+- Each directory under `src/` builds as its own Meson static library in a strict acyclic DAG
+  ([ADR-0011](docs/adr/0011-acyclic-module-dag-and-ports-adapters.md)). Public headers live in
+  `src/<mod>/include/<mod>/*.h`; private headers and sources live in `src/<mod>/src/`. Cross-module
+  includes of `*_internal.h` or `src/` paths are rejected by `tools/check_conventions.py`.
+- Expose stateful subsystems as opaque forward-declared ADTs in public headers
+  ([ADR-0010](docs/adr/0010-opaque-adts-and-allocator-interface.md)). Pair constructors returning
+  `ExecStatus` and an out-pointer with null-safe destroy functions.
+- Pass small value types by value and stateful subsystems as an explicit first-argument pointer.
+- Do not call `malloc`, `calloc`, `realloc` or `free` outside the core allocator modules
+  (`src/core/src/mem.c` and `src/core/src/arena.c`). Allocate through the `Allocator` vtable,
+  typed allocation helpers (`allocator_new`, `allocator_array`, `allocator_delete`, `arena_new`,
+  `arena_array`), arenas (including inline fixed arenas), paged chunks, or slab pools.
+- Use `ByteBuffer` (backed by an `Allocator`) for growable byte storage; `HeapBuf` has been
+  removed.
+- Internal text is a length-delimited `ByteSlice`, not a NUL-terminated `char*`. Construct literal
+  slices with `SLICE_LIT`. Add a terminating NUL in scratch memory only at the POSIX call that
+  needs a path. Avoid `strcpy`, `strcat`, `sprintf`, `strtok` and `gets`.
 - No mutable globals and no function-local mutable statics. State lives in workspace, buffer or
   view structs. The only exceptions are the signal-handling flags and saved terminal state.
 
@@ -131,17 +163,24 @@ check uses the same changed-file scope as the formatting job; to reproduce a run
 
 - No recursion, including recursive-descent parsers: use fixed-capacity stacks or explicit
   worklists with a nesting cap.
+- No ternary operators (`?:`) and no stacked (3+ clauses) or multi-line boolean `if`/`while`
+  conditions; split logic into guard clauses, named locals, or small helpers.
+- Functions stay within 65 body lines and 5 parameters (checked by
+  `tools/check_conventions.py`); bundle related arguments into parameter objects when a signature
+  grows wider.
 - `goto` is allowed only as a forward jump to a `cleanup:` block. No `setjmp` or `longjmp`.
-- Closed sets of variants are `enum : uint8_t` values dispatched with `switch` and no `default:`
-  branch, so the compiler reports unhandled cases. Range-check values that come from outside the
-  process (files, terminal input, child output) before converting them to an enum.
+- Closed sets of variants are `enum : u8` values dispatched with `switch` and no `default:`
+  branch, so the compiler reports unhandled cases under `-Wswitch-enum`. Range-check values that
+  come from outside the process (files, terminal input, child output) before converting them to an
+  enum.
 
 **Errors and invariants**
 
 - Recoverable failures (I/O, bad user input, bad regex, failing child process) return a
-  `[[nodiscard]]` status enum or a small by-value result struct. Do not abort on them.
+  `[[nodiscard]]` `ExecStatus` enum or a small by-value result struct. Propagate errors cleanly
+  with `TRY` and `TRY_CLEANUP`. Do not abort on recoverable failures.
 - Programmer errors are checked densely with `assert`, and layout and limits with
-  `static_assert`. Assertions stay enabled in release builds.
+  `static_assert`. Assertions stay enabled in release builds unless `-Db_ndebug=true` is passed.
 
 **Dependencies**
 

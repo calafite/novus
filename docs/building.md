@@ -6,7 +6,7 @@ Build options, dependencies and install layout. The shortest build instructions 
 
 GCC 14 or newer, or Clang 20 or newer; [Meson](https://mesonbuild.com) 1.1 or newer; Ninja; a POSIX system. `meson.build` checks that the compiler supports C23 `constexpr`, fixed-width enums, `nullptr` and `[[nodiscard]]` with a probe compile and stops with a clear message if not, instead of trusting version strings.
 
-Defaults set in `meson.build`: `c_std=c23`, `warning_level=3`, `werror=true`, plus `-Wpedantic -Wconversion -Wshadow` where supported. A change must build without warnings.
+Defaults set in `meson.build`: `c_std=c23`, `warning_level=3`, `werror=true`, plus `-Wpedantic -Wconversion -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wswitch-enum` where supported. A change must build without warnings.
 
 ## Feature options
 
@@ -14,9 +14,9 @@ Defined in `meson.options`. All are Meson `feature` options, default `enabled`, 
 
 | Option | Controls | Dependency pulled in | When disabled |
 | :--- | :--- | :--- | :--- |
-| `-Dtreesitter` | Tree-sitter grammar loading | tree-sitter runtime | `src/grammar/stub.c` is built; the `language`, `grammar` and `highlights` directives report that support was not built |
-| `-Dlsp` | Language server client | yyjson | `src/lsp/stub.c` is built; no LSP features |
-| `-Dlanguages_toml` | The `languages.toml` file | tomlc17 | `src/config/toml_stub.c` is built; `languages.toml` is not read |
+| `-Dtreesitter` | Tree-sitter grammar loading | tree-sitter runtime | `src/grammar/src/stub.c` is built; the `language`, `grammar` and `highlights` directives report that support was not built |
+| `-Dlsp` | Language server client | yyjson | `src/lsp/src/stub.c` is built; no LSP features |
+| `-Dlanguages_toml` | The `languages.toml` file | tomlc17 | `src/config/src/toml_stub.c` is built; `languages.toml` is not read |
 
 `enabled` makes configuration fail if the dependency cannot be built; `auto` degrades to the disabled behaviour. Disabled features still compile: the stubs keep the rest of the code unchanged ([ADR-0005](adr/0005-tree-sitter-optional-via-dlopen.md), [ADR-0008](adr/0008-third-party-dependency-admission.md)).
 
@@ -39,7 +39,18 @@ The dependencies are not system packages. `subprojects/` holds pinned wrap files
 
 Each wrap has a `patch_directory` under `subprojects/packagefiles/` that supplies a `meson.build` for the upstream source. Downloads are cached in `subprojects/packagecache`; copy that directory to build offline. To bump a dependency, change the wrap's URL and hash together and re-run the tests; a new dependency must pass the gates in [ADR-0008](adr/0008-third-party-dependency-admission.md).
 
-The Unicode tables in `src/text/ucd_tables.c` are generated data; the generator is `tools/gen_ucd.py` ([DESIGN.md](../DESIGN.md), "Lossless UTF-8 & Embedded Unicode Tables").
+The Unicode tables in `src/text/src/ucd_tables.c` are generated data; the generator is `tools/gen_ucd.py` ([DESIGN.md](../DESIGN.md), "Lossless UTF-8 & Embedded Unicode Tables").
+
+## Verification gates
+
+Besides the C unit tests and fuzzers, Meson registers a `gates` test suite that enforces coding conventions, the acyclic module DAG, and public header encapsulation:
+
+```sh
+meson test -C build --suite gates --print-errorlogs
+meson test -C build conventions encapsulation
+```
+
+The `conventions` gate runs `tools/check_conventions.py --all --check-dag`. The `encapsulation` gate runs `tools/check_encapsulation.py` against the configured compiler to verify that every public header compiles standalone, that `sizeof` on opaque types fails as incomplete, and that private `*_internal.h` headers are inaccessible through public include directories.
 
 ## Debug and release builds
 

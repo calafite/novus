@@ -26,4 +26,4 @@ Novus implements its own terminal layer: raw `termios`, a `CSI u` + legacy VT in
 - [DESIGN.md](../../DESIGN.md) (maintainers' design notes): "Terminal Rendering & Input Protocols", "Terminal Restoration"
 - [DEVELOPMENT.md](../../DEVELOPMENT.md) (maintainers' coding notes): section 5 (shared state), section 7
 - [ADR-0003](0003-arena-slab-paged-memory-model.md)
-- Code: `src/term/`, `src/core/tty.c`
+- Code: `src/term/`, `src/term/src/tty.c`
