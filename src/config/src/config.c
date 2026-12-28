@@ -1127,7 +1127,7 @@ cleanup:
     if (*out_custom) {
         return byte_buffer_append(out_path, override);
     }
-    ExecStatus status = fs_default_languages_path(out_path);
+    ExecStatus status = fs_languages_path(out_path);
     if (status == STATUS_ERR_NOT_FOUND) {
         *out_present = false;
         status = STATUS_OK;

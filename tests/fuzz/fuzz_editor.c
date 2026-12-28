@@ -450,7 +450,7 @@ int main(void) {
     ByteBuffer* path = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &path) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
     TEST_ASSERT(make_path(path, dir) == STATUS_OK);
     for (uint32_t seed = 1; seed <= FUZZ_SEEDS; seed += 1) {
         run_seed(seed, path);

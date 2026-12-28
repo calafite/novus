@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -167,8 +167,7 @@ static inline void verify_source_lines(TextSource source, ByteSlice expected) {
         text_source_line_range(source, line_index(expected_lines)).status == STATUS_ERR_INVALID
     );
     TEST_ASSERT(
-        text_source_byte_to_line(source, byte_offset(expected.len + 1U)).status
-        == STATUS_ERR_INVALID
+        text_source_line_at(source, byte_offset(expected.len + 1U)).status == STATUS_ERR_INVALID
     );
 
     u64 cursor = 0;
@@ -187,7 +186,7 @@ static inline void verify_source_lines(TextSource source, ByteSlice expected) {
             if (offset == end + 1U && end < expected.len) {
                 continue;
             }
-            LineLookupResult lookup = text_source_byte_to_line(source, byte_offset(offset));
+            LineLookupResult lookup = text_source_line_at(source, byte_offset(offset));
             TEST_ASSERT(lookup.status == STATUS_OK);
             TEST_ASSERT(lookup.line.raw == line && lookup.line_start.raw == cursor);
         }

@@ -66,7 +66,7 @@ typedef struct {
     assert(env != nullptr);
 
     if (env->cfg.wrap) {
-        return layout_count_visual_rows(env, line_start);
+        return layout_visual_rows(env, line_start);
     }
     return 1U;
 }
@@ -237,7 +237,7 @@ void mouse_state_destroy(MouseState* mouse) {
     if (keep_raw_range) {
         TRY(sel_set_normalize(set));
     } else {
-        TRY(sel_collapse_to_cursor(context->buf, set));
+        TRY(sel_collapse_cursor(context->buf, set));
     }
     return ed_reset_goals(context);
 }
@@ -430,7 +430,7 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(out_position != nullptr);
 
     const u64 clamped_byte = min_u64(anchor->top_line_byte, buffer_total_bytes(env->buf));
-    const ExecStatus status = buffer_byte_to_line(
+    const ExecStatus status = buffer_line_at(
         env->buf, clamped_byte, &out_position->line_index, &out_position->line_start
     );
     out_position->row = 0U;
@@ -603,9 +603,9 @@ void mouse_state_destroy(MouseState* mouse) {
 
     u64 line_index = 0;
     u64 line_start = 0;
-    TRY(buffer_byte_to_line(context->buf, cursor, &line_index, &line_start));
+    TRY(buffer_line_at(context->buf, cursor, &line_index, &line_start));
 
-    const VisualPos visual = layout_byte_to_visual(env, line_start, cursor);
+    const VisualPos visual = layout_to_visual(env, line_start, cursor);
     const u16 gutter = layout_gutter_width(context->buf, &env->cfg, rect.w);
     const ScrollAnchor* anchor = &context->view->anchor;
     u64 horiz_col = anchor->horiz_col;
@@ -654,7 +654,7 @@ void mouse_state_destroy(MouseState* mouse) {
     TRY(cursor_byte_of(context, frame, &cursor));
 
     ScrollAnchor probe = context->view->anchor;
-    TRY(layout_ensure_cursor_visible(&env, rect.h, &probe, cursor));
+    TRY(layout_reveal_cursor(&env, rect.h, &probe, cursor));
 
     const ScrollAnchor* anchor = &context->view->anchor;
     const bool already_visible = probe.top_line_byte == anchor->top_line_byte

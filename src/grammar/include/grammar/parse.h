@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -144,7 +144,7 @@ void grammar_parse_reset(GrammarParse* parse);
  * @param count number of entries in steps
  * @return STATUS_OK on success, or an allocation error
  */
-[[nodiscard]] ExecStatus grammar_parse_on_undo_steps(
+[[nodiscard]] ExecStatus grammar_parse_on_undo(
     GrammarParse* parse,
     const Buffer* buffer,
     const UndoStep* steps,

@@ -272,7 +272,7 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
     if (status != STATUS_OK) {
         goto cleanup;
     }
-    status = fs_resolve_target_path(scratch, file_path, real);
+    status = fs_resolve_path(scratch, file_path, real);
     if (status != STATUS_OK) {
         if (status != STATUS_ERR_OOM) {
             status = STATUS_OK;

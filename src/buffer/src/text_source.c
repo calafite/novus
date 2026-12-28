@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/text_source.h"
 
@@ -300,8 +300,8 @@ static const TextSourceVtable SLICE_TEXT_VTABLE = {
     .read_bytes = slice_source_read_bytes,
     .chunk_at = slice_source_chunk_at,
     .chunk_before = slice_source_chunk_before,
-    .snap_codepoint_floor = slice_source_snap_floor,
-    .snap_codepoint_ceil = slice_source_snap_ceil,
+    .snap_floor = slice_source_snap_floor,
+    .snap_ceil = slice_source_snap_ceil,
 };
 
 /**

@@ -436,7 +436,7 @@ static void test_save_conflict_and_force(void) {
     ByteBuffer* path = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &path) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
     TEST_ASSERT(join_cstr_path(path, byte_buffer_slice(dir), "doc.txt") == STATUS_OK);
     write_file(path, "base\n");
 

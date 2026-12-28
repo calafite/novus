@@ -268,7 +268,7 @@ typedef struct {
     u64 top_line = 0U;
     u64 top_start = 0U;
     u64 anchor = min_u64(context->view->anchor.top_line_byte, total);
-    TRY(buffer_byte_to_line(context->buf, anchor, &top_line, &top_start));
+    TRY(buffer_line_at(context->buf, anchor, &top_line, &top_start));
 
     u64 end_line = min_u64(top_line + editor_view_rows(context), buffer_line_count(context->buf));
     u64 room = end_line - top_line;

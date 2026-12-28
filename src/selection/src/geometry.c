@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-09
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/geometry.h"
 
@@ -38,7 +38,7 @@ typedef struct {
  * @param set non-null selection set updated in place
  * @return execution status; STATUS_OK on success or read/normalization error
  */
-[[nodiscard]] ExecStatus sel_collapse_to_cursor(const Buffer* buffer, SelectionSet* set) {
+[[nodiscard]] ExecStatus sel_collapse_cursor(const Buffer* buffer, SelectionSet* set) {
     assert(buffer != nullptr);
     assert(set != nullptr);
     Scan scan = { 0 };
@@ -219,7 +219,7 @@ typedef struct {
  * @param count positive number of copies to create per selection
  * @return execution status; STATUS_OK on success or read/normalization error
  */
-[[nodiscard]] ExecStatus sel_copy_to_line(
+[[nodiscard]] ExecStatus sel_copy_line(
     const MotionCtx* context,
     SelectionSet* set,
     SelCopyDir direction,

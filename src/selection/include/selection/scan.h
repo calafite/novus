@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-06
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -118,7 +118,7 @@ void scan_init(Scan* scan, const Buffer* buffer);
  * @param unit decoded grapheme unit
  * @return true when unit is an EOL codepoint
  */
-[[nodiscard]] bool scan_unit_is_eol(ScanUnit unit);
+[[nodiscard]] bool scan_is_eol(ScanUnit unit);
 
 /**
  * compute the display column width of a scanned unit.
@@ -181,7 +181,7 @@ void scan_line_at(Scan* scan, u64 line, ScanLine* out_line);
  * @param line zero-based line index
  * @return line start offset or buffer total byte length
  */
-[[nodiscard]] u64 scan_line_start_or_total(Scan* scan, u64 line);
+[[nodiscard]] u64 scan_line_bound(Scan* scan, u64 line);
 
 /**
  * return the index of the final line in the scanned buffer.

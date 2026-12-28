@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #include "layout_internal.h"
@@ -781,7 +781,7 @@ static void begin_line(
     u64 cursor_start = 0;
     TRY(layout_line_of_byte(source, spec->cursor_byte, &cursor_line, &cursor_start));
     u64 clamped_cursor = min_u64(spec->cursor_byte, text_source_total_bytes(source));
-    VisualPos cursor_pos = layout_byte_to_visual(env, cursor_start, clamped_cursor);
+    VisualPos cursor_pos = layout_to_visual(env, cursor_start, clamped_cursor);
     u64 horiz = 0U;
     if (!env->cfg.wrap) {
         horiz = spec->anchor->horiz_col;
@@ -836,7 +836,7 @@ static void begin_line(
  * @param out_cursor non-null output receiving rendered cursor placement and visibility
  * @return execution status: status_ok on success, or the first grid or buffer access error
  */
-[[nodiscard]] ExecStatus layout_render_buffer_view(
+[[nodiscard]] ExecStatus layout_render_view(
     const LayoutEnv* env,
     CellGrid* grid,
     const LayoutRenderSpec* spec,

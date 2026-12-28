@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/change.h"
 #include "core/mem.h"
@@ -205,11 +205,11 @@ static void verify_against_model(const ChangeSet* cs, const uint32_t* model, uin
     for (uint64_t idx = 0; idx < model_len; idx += 1) {
         if (model[idx] != MODEL_INSERTED) {
             expected_pre = model[idx];
-            TEST_ASSERT(change_map_pos_inverse(cs, idx, ASSOC_AFTER) == expected_pre);
+            TEST_ASSERT(change_map_inverse(cs, idx, ASSOC_AFTER) == expected_pre);
             TEST_ASSERT(change_cursor_map(&inv_cursor, idx, ASSOC_AFTER) == expected_pre);
         } else {
             uint64_t via_cursor = change_cursor_map(&inv_cursor, idx, ASSOC_BEFORE);
-            TEST_ASSERT(via_cursor == change_map_pos_inverse(cs, idx, ASSOC_BEFORE));
+            TEST_ASSERT(via_cursor == change_map_inverse(cs, idx, ASSOC_BEFORE));
         }
     }
 }

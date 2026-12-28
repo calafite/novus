@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-22
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #include "layout_internal.h"
@@ -1081,7 +1081,7 @@ void layout_cache_invalidate_all(LayoutCache* cache) {
     if (mapped > text_source_total_bytes(remap->source)) {
         return LINE_DROP;
     }
-    LineLookupResult lookup = text_source_byte_to_line(remap->source, byte_offset(mapped));
+    LineLookupResult lookup = text_source_line_at(remap->source, byte_offset(mapped));
     if (lookup.status != STATUS_OK || lookup.line_start.raw != mapped) {
         return LINE_DROP;
     }
@@ -1240,7 +1240,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
  * @param line_start byte offset of the logical line start
  * @return number of visual rows, always at least one
  */
-[[nodiscard]] u64 layout_count_visual_rows(const LayoutEnv* env, u64 line_start) {
+[[nodiscard]] u64 layout_visual_rows(const LayoutEnv* env, u64 line_start) {
     WalkCtx context = layout_walk_ctx_make(env);
     if (!env->cfg.wrap) {
         return 1U;
@@ -1260,7 +1260,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
  * @param byte_pos target byte offset at or after line_start
  * @return visual row, column, and display width at byte_pos
  */
-[[nodiscard]] VisualPos layout_byte_to_visual(const LayoutEnv* env, u64 line_start, u64 byte_pos) {
+[[nodiscard]] VisualPos layout_to_visual(const LayoutEnv* env, u64 line_start, u64 byte_pos) {
     assert(byte_pos >= line_start);
     WalkCtx context = layout_walk_ctx_make(env);
     SeekQuery query = { .line_start = line_start, .kind = SEEK_BYTE, .target = byte_pos };
@@ -1295,7 +1295,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
  * @param visual_col zero-based visual column within the row
  * @return resolved source byte offset
  */
-[[nodiscard]] u64 layout_visual_to_byte(
+[[nodiscard]] u64 layout_to_byte(
     const LayoutEnv* env,
     u64 line_start,
     u64 visual_row,
@@ -1345,7 +1345,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
     u64* out_start
 ) {
     u64 clamped = min_u64(byte_pos, text_source_total_bytes(source));
-    LineLookupResult lookup = text_source_byte_to_line(source, byte_offset(clamped));
+    LineLookupResult lookup = text_source_line_at(source, byte_offset(clamped));
     if (lookup.status != STATUS_OK) {
         return lookup.status;
     }
@@ -1397,14 +1397,14 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
     for (;;) {
         u64 rows = 1U;
         if (env->cfg.wrap) {
-            rows = layout_count_visual_rows(env, line_start);
+            rows = layout_visual_rows(env, line_start);
         }
         u64 left = 1U;
         if (rows > row_in_line) {
             left = rows - row_in_line;
         }
         if (remaining < left) {
-            *out_byte = layout_visual_to_byte(env, line_start, row_in_line + remaining, visual_col);
+            *out_byte = layout_to_byte(env, line_start, row_in_line + remaining, visual_col);
             return STATUS_OK;
         }
         remaining -= left;
@@ -1452,7 +1452,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
         line -= 1U;
         ByteOffsetResult start_res = text_source_line_start(source, line_index(line));
         TRY(start_res.status);
-        u64 rows = layout_count_visual_rows(env, start_res.offset.raw);
+        u64 rows = layout_visual_rows(env, start_res.offset.raw);
         if (rows >= remaining) {
             anchor->top_line_byte = start_res.offset.raw;
             anchor->top_visual_row = rows - remaining;
@@ -1542,7 +1542,7 @@ static void update_horiz_scroll(const LayoutEnv* env, VisualPos cursor_pos, Scro
     for (u64 line = distance.anchor_line + 1U; line < distance.cursor_line; line += 1U) {
         ByteOffsetResult start_res = text_source_line_start(source, line_index(line));
         TRY(start_res.status);
-        dist += layout_count_visual_rows(env, start_res.offset.raw);
+        dist += layout_visual_rows(env, start_res.offset.raw);
         if (dist >= UINT32_MAX) {
             break;
         }
@@ -1560,7 +1560,7 @@ static void update_horiz_scroll(const LayoutEnv* env, VisualPos cursor_pos, Scro
  * @param cursor_byte cursor byte offset to keep visible
  * @return execution status: status_ok on success, or the first buffer lookup error
  */
-[[nodiscard]] ExecStatus layout_ensure_cursor_visible(
+[[nodiscard]] ExecStatus layout_reveal_cursor(
     const LayoutEnv* env,
     u16 view_rows,
     ScrollAnchor* anchor,
@@ -1573,7 +1573,7 @@ static void update_horiz_scroll(const LayoutEnv* env, VisualPos cursor_pos, Scro
     u64 cursor_start = 0;
     TRY(layout_line_of_byte(source, cursor_byte, &cursor_line, &cursor_start));
     u64 clamped_cursor = min_u64(cursor_byte, text_source_total_bytes(source));
-    VisualPos cursor_pos = layout_byte_to_visual(env, cursor_start, clamped_cursor);
+    VisualPos cursor_pos = layout_to_visual(env, cursor_start, clamped_cursor);
     update_horiz_scroll(env, cursor_pos, anchor);
 
     u64 anchor_line = 0;
@@ -1585,7 +1585,7 @@ static void update_horiz_scroll(const LayoutEnv* env, VisualPos cursor_pos, Scro
         return ensure_visible_nowrap(source, view_rows, anchor_line, cursor_line, anchor);
     }
 
-    u64 anchor_rows = layout_count_visual_rows(env, anchor_start);
+    u64 anchor_rows = layout_visual_rows(env, anchor_start);
     anchor->top_visual_row = min_u64(anchor->top_visual_row, anchor_rows - 1U);
     bool above = cursor_line < anchor_line
                  || (cursor_line == anchor_line && cursor_pos.row < anchor->top_visual_row);

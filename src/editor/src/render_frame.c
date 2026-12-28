@@ -533,7 +533,7 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
     u64* out_column
 ) {
     u64 line_start = 0U;
-    TRY(buffer_byte_to_line(context->buf, cursor_byte, out_line, &line_start));
+    TRY(buffer_line_at(context->buf, cursor_byte, out_line, &line_start));
     Scan scan = { 0 };
     scan_init(&scan, context->buf);
     *out_column = scan_column_of(
@@ -942,7 +942,7 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
     u16 text_rows = editor_view_rows(&context);
     if (text_rows > 0U) {
         LayoutEnv env = editor_layout_env(&context);
-        TRY(layout_ensure_cursor_visible(&env, text_rows, &view->anchor, cursor_byte));
+        TRY(layout_reveal_cursor(&env, text_rows, &view->anchor, cursor_byte));
         const CursorCell* cached = nullptr;
         if (have_cell) {
             cached = &primary_cell;
@@ -960,7 +960,7 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
             .marks = marks.marks,
             .mark_count = marks.mark_count,
         };
-        TRY(layout_render_buffer_view(&env, grid, &spec, &cursor));
+        TRY(layout_render_view(&env, grid, &spec, &cursor));
         if (render_is_focused(&context)) {
             *out_cursor = cursor;
         }

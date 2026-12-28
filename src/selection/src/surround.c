@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/surround.h"
 
@@ -88,7 +88,7 @@ typedef struct {
     }
     u8 open = 0U;
     u8 close = 0U;
-    if (textobj_pair_for_char(key, &open, &close)) {
+    if (textobj_pair_char(key, &open, &close)) {
         out_pair->open = delim_from_ascii(open);
         out_pair->close = delim_from_ascii(close);
         return true;
@@ -112,7 +112,7 @@ typedef struct {
     if (key >= 0x80U) {
         return false;
     }
-    if (!textobj_pair_for_char(key, out_open, out_close)) {
+    if (!textobj_pair_char(key, out_open, out_close)) {
         *out_open = narrow_u8(key);
         *out_close = narrow_u8(key);
     }

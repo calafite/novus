@@ -40,9 +40,7 @@ void orig_store_init_empty(OrigStore* store) {
 ) {
     assert(store != nullptr);
     orig_store_destroy(store);
-    return mapped_buffer_load_descriptor(
-        allocator_heap(), descriptor, size, mmap_threshold, &store->backing
-    );
+    return mapped_buffer_load(allocator_heap(), descriptor, size, mmap_threshold, &store->backing);
 }
 
 /**

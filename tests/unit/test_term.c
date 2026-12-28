@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
@@ -162,10 +162,10 @@ static void test_input_parser_kitty_legacy_paste_and_replies(void) {
     const uint8_t lone_esc[1] = { 0x1BU };
     TEST_ASSERT(input_parser_push(parser, slice_from_parts(lone_esc, 1)) == STATUS_OK);
     TEST_ASSERT(input_parser_next(parser, &ev, &has_ev) == STATUS_OK && !has_ev);
-    TEST_ASSERT(input_parser_has_pending_esc(parser));
-    TEST_ASSERT(input_parser_flush_esc_timeout(parser, &ev, &has_ev) == STATUS_OK && has_ev);
+    TEST_ASSERT(input_parser_pending_esc(parser));
+    TEST_ASSERT(input_parser_flush_esc(parser, &ev, &has_ev) == STATUS_OK && has_ev);
     TEST_ASSERT(ev.kind == INPUT_EVENT_KEY && ev.as.key.code == KEY_ESC);
-    TEST_ASSERT(!input_parser_has_pending_esc(parser));
+    TEST_ASSERT(!input_parser_pending_esc(parser));
 
     TEST_ASSERT(input_parser_push(parser, slice_from_cstr("\x1b[200~hello\x1b[20")) == STATUS_OK);
     TEST_ASSERT(input_parser_next(parser, &ev, &has_ev) == STATUS_OK && has_ev);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/change.h"
 
@@ -707,7 +707,7 @@ typedef struct {
  * @param assoc side bias applied to positions inside an inserted span or at a deletion point
  * @return corresponding byte offset before the edits
  */
-[[nodiscard]] u64 change_map_pos_inverse(const ChangeSet* changes, u64 offset, PosAssoc assoc) {
+[[nodiscard]] u64 change_map_inverse(const ChangeSet* changes, u64 offset, PosAssoc assoc) {
     assert(changes != nullptr);
     u64 count = change_set_count(changes);
     if (count == 0) {

@@ -389,7 +389,7 @@ void ins_resume(EditCtx* context) {
     for (u64 index = 0; index < count; index += 1U) {
         u64 line = 0;
         u64 line_start = 0;
-        TRY(buffer_byte_to_line(context->buf, items[index].head, &line, &line_start));
+        TRY(buffer_line_at(context->buf, items[index].head, &line, &line_start));
         const u64 column = scan_column_of(
             &scan, tabstop, context->view->cfg.width_mode, line_start, items[index].head
         );
@@ -619,7 +619,7 @@ void ins_resume(EditCtx* context) {
         return selection;
     }
     const u64 offset = scan_snap(scan, selection.head);
-    const u64 line_start = scan_line_start_or_total(scan, scan_line_of(scan, offset));
+    const u64 line_start = scan_line_bound(scan, scan_line_of(scan, offset));
     if (offset > line_start) {
         return sel_from_range(scan_prev_boundary(scan, offset), offset, true);
     }

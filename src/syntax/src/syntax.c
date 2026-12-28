@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "syntax/syntax.h"
 
@@ -466,7 +466,7 @@ static void observer_on_changes(void* context, const ChangeSet* changes) {
 }
 
 /**
- * forward buffer undo notifications to syntax_on_undo_steps using the bound buffer.
+ * forward buffer undo notifications to syntax_on_undo using the bound buffer.
  *
  * @param context syntax cache pointer stored inside BufferObserver
  * @param steps undo step sequence applied to the bound buffer
@@ -477,7 +477,7 @@ static void observer_on_undo_steps(void* context, const UndoStep* steps, u64 cou
     if (cache->bound_buffer == nullptr) {
         return;
     }
-    static_cast(void, syntax_on_undo_steps(cache, cache->bound_buffer, steps, count));
+    static_cast(void, syntax_on_undo(cache, cache->bound_buffer, steps, count));
 }
 
 static const BufferObserverVtable SYNTAX_OBSERVER_VTABLE = {
@@ -675,7 +675,7 @@ static void apply_step(SyntaxCache* cache, const ChangeSet* changes, bool invers
         cache->want = SYNTAX_CLEAN;
     } else if (cache->want != SYNTAX_CLEAN) {
         if (inverse) {
-            cache->want = change_map_pos_inverse(changes, cache->want, ASSOC_AFTER);
+            cache->want = change_map_inverse(changes, cache->want, ASSOC_AFTER);
         } else {
             cache->want = change_map_pos(changes, cache->want, ASSOC_AFTER);
         }
@@ -714,7 +714,7 @@ static void apply_step(SyntaxCache* cache, const ChangeSet* changes, bool invers
     if (cache->dirty != SYNTAX_CLEAN && cache->dirty > 0) {
         u64 line = 0;
         u64 line_start = 0;
-        TRY(buffer_byte_to_line(buffer, min_u64(cache->dirty, total), &line, &line_start));
+        TRY(buffer_line_at(buffer, min_u64(cache->dirty, total), &line, &line_start));
         cache->dirty = line_start;
     }
     return STATUS_OK;
@@ -752,7 +752,7 @@ static void apply_step(SyntaxCache* cache, const ChangeSet* changes, bool invers
  * @param count number of entries in steps
  * @return execution status; STATUS_OK on success, or an error from buffer inspection
  */
-[[nodiscard]] ExecStatus syntax_on_undo_steps(
+[[nodiscard]] ExecStatus syntax_on_undo(
     SyntaxCache* cache,
     const Buffer* buffer,
     const UndoStep* steps,
@@ -1082,8 +1082,8 @@ static void clamp_to_buffer(SyntaxCache* cache, u64 total) {
 ) {
     u64 from_line = 0;
     u64 to_line = 0;
-    TRY(buffer_byte_to_line(buffer, from, &from_line, nullptr));
-    TRY(buffer_byte_to_line(buffer, to, &to_line, nullptr));
+    TRY(buffer_line_at(buffer, from, &from_line, nullptr));
+    TRY(buffer_line_at(buffer, to, &to_line, nullptr));
     *out_lines = to_line - from_line;
     return STATUS_OK;
 }

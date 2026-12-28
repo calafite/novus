@@ -477,7 +477,7 @@ static ExecStatus set_undolimit(const ExOptRequest* request, const ExOptionSpec*
     workspace->options.undo_limit = limit;
     for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(workspace, id)) {
-        ExecStatus status = buffer_set_undo_limit(ws_buffer(workspace, id)->buf, limit);
+        ExecStatus status = buffer_cap_undo(ws_buffer(workspace, id)->buf, limit);
         if (status != STATUS_OK) {
             ws_set_error(workspace, "failed to update undolimit");
             return status;

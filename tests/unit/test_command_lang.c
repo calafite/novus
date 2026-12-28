@@ -46,7 +46,7 @@ static void append_nul(ByteBuffer* buf) {
 
 static void make_temp_dir_heap(Arena* scratch, ByteBuffer* out) {
     byte_buffer_clear(out);
-    TEST_ASSERT(fs_create_temp_dir(scratch, out) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, out) == STATUS_OK);
 }
 
 static void read_file_expect_at(
@@ -134,7 +134,7 @@ static void test_fs_helpers(void) {
     TEST_ASSERT(slice_eq(n2, slice_from_cstr("zeta.txt")) && !recs[2].is_dir);
 
     ByteBuffer* rc_path = make_buf();
-    ExecStatus rc_st = fs_default_rc_path(rc_path);
+    ExecStatus rc_st = fs_rc_path(rc_path);
     const char* xdg = getenv("XDG_CONFIG_HOME");
     const char* home = getenv("HOME");
     if ((xdg != nullptr && xdg[0] != '\0') || (home != nullptr && home[0] != '\0')) {

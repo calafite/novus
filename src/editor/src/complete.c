@@ -88,7 +88,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     u64 head = sel_set_primary(edit->view->sel).head;
     u64 line = 0;
     u64 line_start = 0;
-    ExecStatus status = buffer_byte_to_line(edit->buf, head, &line, &line_start);
+    ExecStatus status = buffer_line_at(edit->buf, head, &line, &line_start);
     if (status != STATUS_OK) {
         return status;
     }

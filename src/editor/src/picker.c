@@ -1476,9 +1476,9 @@ static ExecStatus diag_label(
 ) {
     u64 line = 0;
     u64 line_start = 0;
-    TRY(buffer_byte_to_line(
-        buffer, min_u64(diag->start, buffer_total_bytes(buffer)), &line, &line_start
-    ));
+    TRY(
+        buffer_line_at(buffer, min_u64(diag->start, buffer_total_bytes(buffer)), &line, &line_start)
+    );
     u8 digits[20];
     u32 count = 0;
     u64 value = line + 1U;

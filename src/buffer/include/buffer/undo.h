@@ -314,7 +314,7 @@ void undo_tree_prune(UndoTree* tree, u32 max_groups);
  * @param out_roots non-null buffer receiving NodeId values
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus undo_tree_collect_piece_roots(
+[[nodiscard]] ExecStatus undo_tree_collect_roots(
     const UndoTree* tree,
     NodeId extra_root,
     ByteBuffer* out_roots
@@ -325,11 +325,7 @@ void undo_tree_prune(UndoTree* tree, u32 max_groups);
  *
  * @param tree non-null undo tree handle
  * @param remapped_roots non-null array matching the order produced by
- * undo_tree_collect_piece_roots
+ * undo_tree_collect_roots
  * @param out_extra_root optional output receiving remapped_roots[0]
  */
-void undo_tree_apply_remapped_roots(
-    UndoTree* tree,
-    const NodeId* remapped_roots,
-    NodeId* out_extra_root
-);
+void undo_tree_remap_roots(UndoTree* tree, const NodeId* remapped_roots, NodeId* out_extra_root);

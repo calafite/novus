@@ -106,7 +106,7 @@ typedef struct {
         }
     }
 
-    if (!input_parser_has_pending_esc(app->parser)) {
+    if (!input_parser_pending_esc(app->parser)) {
         app->esc_deadline_ns = 0U;
         return STATUS_OK;
     }
@@ -137,7 +137,7 @@ typedef struct {
     app->esc_deadline_ns = 0U;
     InputEvent event = { 0 };
     bool has_event = false;
-    TRY(input_parser_flush_esc_timeout(app->parser, &event, &has_event));
+    TRY(input_parser_flush_esc(app->parser, &event, &has_event));
     if (!has_event) {
         return STATUS_OK;
     }
@@ -190,7 +190,7 @@ typedef struct {
         return false;
     }
     u16 minute = 0U;
-    if (clock_local_minute_of_day(&minute) != STATUS_OK) {
+    if (clock_local_minute(&minute) != STATUS_OK) {
         return false;
     }
     const i32 current_minute = static_cast(i32, minute);
@@ -237,7 +237,7 @@ typedef struct {
         timeout_ms, config_format_timeout_ms(config_bridge_port_const(&app->ws), now_ns)
     );
     if (clock_visible(&app->ws)) {
-        timeout_ms = earliest_timeout(timeout_ms, narrow_i32(clock_ms_until_next_minute()));
+        timeout_ms = earliest_timeout(timeout_ms, narrow_i32(clock_minute_wait()));
     }
 
     const i32 idle_ms = earliest_timeout(editor_idle_timeout_ms(&app->ws, now_ns), timeout_ms);
@@ -565,7 +565,7 @@ typedef struct {
 [[nodiscard]] static ExecStatus setup_terminal(App* app, ByteSlice first_path) {
     assert(app != nullptr);
 
-    tty_set_sigbus_path(first_path);
+    tty_set_sigbus(first_path);
     TRY(tty_negotiate(app->tty, app->parser));
     if (!app->ws.options.width_mode_overridden) {
         ws_set_width_mode(&app->ws, tty_width_mode(app->tty));
@@ -881,7 +881,7 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
  * @return zero on normal exit, or one on usage, terminal, or runtime failure.
  */
 [[nodiscard]] int app_main(int argument_count, char** argument_values) {
-    if (!tty_is_stdio_interactive()) {
+    if (!tty_is_interactive()) {
         fputs("novus: stdin and stdout must be a terminal\n", stderr);
         return 1;
     }

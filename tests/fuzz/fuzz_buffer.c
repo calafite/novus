@@ -205,7 +205,7 @@ static void verify_buffer_and_lines(uint64_t* rng, const Buffer* buf, ByteSlice 
         }
         uint64_t got_line = 0;
         uint64_t got_start = 0;
-        TEST_ASSERT(buffer_byte_to_line(buf, byte_off, &got_line, &got_start) == STATUS_OK);
+        TEST_ASSERT(buffer_line_at(buf, byte_off, &got_line, &got_start) == STATUS_OK);
         TEST_ASSERT(got_line == expected_line && got_start == expected_start);
     }
 }
@@ -386,7 +386,7 @@ static void run_seed(uint64_t seed) {
             );
             if (cc > 1U) {
                 uint32_t branch = u32_from_u64(rng_range(&rng, (uint64_t)cc));
-                TEST_ASSERT(buffer_select_undo_branch(buf, branch) == STATUS_OK);
+                TEST_ASSERT(buffer_select_branch(buf, branch) == STATUS_OK);
             }
             uint64_t start_len = byte_buffer_length(ref_text);
             ExecStatus st = buffer_redo(buf, steps);
@@ -421,7 +421,7 @@ static void run_seed(uint64_t seed) {
             }
         } else {
             uint32_t limit = u32_from_u64(5U + rng_range(&rng, 40ULL));
-            TEST_ASSERT(buffer_set_undo_limit(buf, limit) == STATUS_OK);
+            TEST_ASSERT(buffer_cap_undo(buf, limit) == STATUS_OK);
             sync_snapshots_alive(buf, snaps);
             if (rng_range(&rng, 2ULL) == 0) {
                 TEST_ASSERT(buffer_compact_pieces(buf) == STATUS_OK);

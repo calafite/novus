@@ -379,7 +379,7 @@ static void test_multiple_files_open_as_buffers(void) {
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* dir = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
     const char* names[] = { "one.txt", "two.txt" };
     const char* bodies[] = { "first file\n", "second file\n" };
     ByteBuffer* paths[2] = { nullptr, nullptr };

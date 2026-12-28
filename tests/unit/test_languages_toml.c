@@ -340,7 +340,7 @@ static void test_errors_skip_entry_and_report_lines(void) {
     uint64_t line_idx = 0;
     uint64_t line_start = 0;
     TEST_ASSERT(
-        buffer_byte_to_line(
+        buffer_line_at(
             fx_buf_c(&t.fx), sel_set_primary(fx_view_c(&t.fx)->sel).head, &line_idx, &line_start
         )
         == STATUS_OK
@@ -381,7 +381,7 @@ static void test_issue_fields_and_column_jump(void) {
     uint64_t line_idx = 0;
     uint64_t line_start = 0;
     uint64_t head = sel_set_primary(fx_view_c(&t.fx)->sel).head;
-    TEST_ASSERT(buffer_byte_to_line(fx_buf_c(&t.fx), head, &line_idx, &line_start) == STATUS_OK);
+    TEST_ASSERT(buffer_line_at(fx_buf_c(&t.fx), head, &line_idx, &line_start) == STATUS_OK);
     TEST_ASSERT(line_idx == 2U);
     TEST_ASSERT(head - line_start == (uint64_t)issue.col - 1U);
     t_destroy(&t);
@@ -1052,7 +1052,7 @@ static void test_rc_errors_combine_and_reload(void) {
     uint64_t jump_line = 0;
     uint64_t jump_start = 0;
     TEST_ASSERT(
-        buffer_byte_to_line(
+        buffer_line_at(
             fx_buf_c(&t.fx), sel_set_primary(fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
         )
         == STATUS_OK
@@ -1065,7 +1065,7 @@ static void test_rc_errors_combine_and_reload(void) {
     TEST_ASSERT(ws_view_count(&t.fx.ws) == 2U);
     TEST_ASSERT(slice_eq(buffer_file_path(fx_buf_c(&t.fx)), slice_from_cstr(t.toml)));
     TEST_ASSERT(
-        buffer_byte_to_line(
+        buffer_line_at(
             fx_buf_c(&t.fx), sel_set_primary(fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
         )
         == STATUS_OK
@@ -1102,7 +1102,7 @@ static void test_rc_errors_combine_and_reload(void) {
     keys(&t.fx, "<CR>");
     TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
     TEST_ASSERT(
-        buffer_byte_to_line(
+        buffer_line_at(
             fx_buf_c(&t.fx), sel_set_primary(fx_view_c(&t.fx)->sel).head, &jump_line, &jump_start
         )
         == STATUS_OK
@@ -1505,7 +1505,7 @@ int main(int argc, char** argv) {
     TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
     ByteBuffer* real = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &real) == STATUS_OK);
-    TEST_ASSERT(fs_resolve_target_path(scratch, slice_from_cstr(argv[1]), real) == STATUS_OK);
+    TEST_ASSERT(fs_resolve_path(scratch, slice_from_cstr(argv[1]), real) == STATUS_OK);
     u64 real_len = byte_buffer_length(real);
     TEST_ASSERT(real_len < sizeof(g_fake_path));
     memcpy(g_fake_path, byte_buffer_data(real), real_len);

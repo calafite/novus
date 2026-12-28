@@ -33,7 +33,7 @@ static void tmp_init(Tmp* tmp) {
     TEST_ASSERT(arena_create(1U << 16, &tmp->scratch) == STATUS_OK);
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp->dir) == STATUS_OK);
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp->path) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(tmp->scratch, tmp->dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(tmp->scratch, tmp->dir) == STATUS_OK);
 }
 
 static ByteSlice tmp_path(Tmp* tmp, const char* name) {

@@ -48,7 +48,7 @@ typedef struct {
     u64 line = 0U;
     u64 line_start = 0U;
     u64 anchor = min_u64(context->view->anchor.top_line_byte, total);
-    TRY(buffer_byte_to_line(context->buf, anchor, &line, &line_start));
+    TRY(buffer_line_at(context->buf, anchor, &line, &line_start));
     *out_top = line_start;
     u64 end_line = line + editor_view_rows(context);
     if (end_line >= buffer_line_count(context->buf)) {

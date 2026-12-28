@@ -152,7 +152,7 @@ static inline bool gfx_history(GFx* fx, bool redo) {
     }
     TEST_ASSERT(st == STATUS_OK);
     TEST_ASSERT(
-        grammar_parse_on_undo_steps(
+        grammar_parse_on_undo(
             fx->parse, fx->buf, (const UndoStep*)byte_buffer_data(fx->steps),
             byte_buffer_length(fx->steps) / (uint64_t)sizeof(UndoStep)
         )

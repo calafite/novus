@@ -784,7 +784,7 @@ static void set_active_path(UndoTree* tree, UndoId target, UndoId ancestor) {
     for (u64 index = 0; index < step_count; index += 1) {
         const UndoNode* node = get_node_const(tree, steps[index].node_id);
         if (steps[index].is_inverse) {
-            current = change_map_pos_inverse(node->changes, current, assoc);
+            current = change_map_inverse(node->changes, current, assoc);
         } else {
             current = change_map_pos(node->changes, current, assoc);
         }
@@ -859,7 +859,7 @@ void undo_tree_prune(UndoTree* tree, u32 max_groups) {
  * @param out_roots non-null buffer receiving NodeId values
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus undo_tree_collect_piece_roots(
+[[nodiscard]] ExecStatus undo_tree_collect_roots(
     const UndoTree* tree,
     NodeId extra_root,
     ByteBuffer* out_roots
@@ -896,14 +896,10 @@ void undo_tree_prune(UndoTree* tree, u32 max_groups) {
  *
  * @param tree non-null undo tree handle
  * @param remapped_roots non-null array matching the order produced by
- * undo_tree_collect_piece_roots
+ * undo_tree_collect_roots
  * @param out_extra_root optional output receiving remapped_roots[0]
  */
-void undo_tree_apply_remapped_roots(
-    UndoTree* tree,
-    const NodeId* remapped_roots,
-    NodeId* out_extra_root
-) {
+void undo_tree_remap_roots(UndoTree* tree, const NodeId* remapped_roots, NodeId* out_extra_root) {
     assert(tree != nullptr);
     assert(remapped_roots != nullptr);
     if (out_extra_root != nullptr) {

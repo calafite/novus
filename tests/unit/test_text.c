@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-06
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #include "core/slice.h"
@@ -146,7 +146,7 @@ static void test_ucd_official_grapheme_vectors(void) {
             while (cur_cluster + 1 < tc.break_count && off >= expected[cur_cluster + 1]) {
                 cur_cluster += 1;
             }
-            uint64_t snapped = grapheme_snap_boundary_floor(s, off);
+            uint64_t snapped = grapheme_snap_floor(s, off);
             TEST_ASSERT(snapped == expected[cur_cluster]);
             if (off < s.len) {
                 TEST_ASSERT(grapheme_next_break(s, off) == expected[cur_cluster + 1]);
@@ -173,7 +173,7 @@ static void test_ucd_official_grapheme_vectors(void) {
     TEST_ASSERT(grapheme_prev_break(rs, 4) == 2);
     TEST_ASSERT(grapheme_prev_break(rs, 2) == 1);
     TEST_ASSERT(grapheme_prev_break(rs, 1) == 0);
-    TEST_ASSERT(grapheme_snap_boundary_floor(rs, 3) == 2);
+    TEST_ASSERT(grapheme_snap_floor(rs, 3) == 2);
 }
 
 static void test_utf8_symmetry_and_lossless_roundtrip(void) {

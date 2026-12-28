@@ -89,7 +89,7 @@ void core_memset(void* target, u8 value, u64 length);
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments, or
  * STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus mapped_buffer_create_empty(Allocator allocator, MappedBuffer** out_buffer);
+[[nodiscard]] ExecStatus mapped_buffer_create(Allocator allocator, MappedBuffer** out_buffer);
 
 /**
  * load size bytes from a file descriptor into a new MappedBuffer.
@@ -106,7 +106,7 @@ void core_memset(void* target, u8 value, u64 length);
  * STATUS_ERR_OVERFLOW if size exceeds SIZE_MAX or INT64_MAX, STATUS_ERR_OOM on allocation failure,
  * or STATUS_ERR_IO on read failure
  */
-[[nodiscard]] ExecStatus mapped_buffer_load_descriptor(
+[[nodiscard]] ExecStatus mapped_buffer_load(
     Allocator allocator,
     i32 descriptor,
     u64 size,

@@ -737,7 +737,7 @@ static u64 leading_indent(const EditCtx* edit, u64 head, u8* output) {
 
     u64 line = 0;
     u64 line_start = 0;
-    if (buffer_byte_to_line(edit->buf, head, &line, &line_start) != STATUS_OK) {
+    if (buffer_line_at(edit->buf, head, &line, &line_start) != STATUS_OK) {
         return 0;
     }
     assert(head >= line_start);

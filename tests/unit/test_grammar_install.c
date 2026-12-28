@@ -130,7 +130,7 @@ static void drain_install(Fx* fx) {
 static void make_temp_dir(Arena* scratch, char* out, size_t cap) {
     ByteBuffer* dir = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
     ByteSlice sl = byte_buffer_slice(dir);
     TEST_ASSERT(sl.len < cap);
     memcpy(out, sl.ptr, sl.len);

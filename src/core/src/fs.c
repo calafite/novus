@@ -435,7 +435,7 @@ static ExecStatus probe_resolved_prefix(
  * STATUS_ERR_NOT_FOUND for a missing intermediate directory, STATUS_ERR_OOM on growth failure, or
  * STATUS_ERR_IO on system call or symlink loop errors
  */
-[[nodiscard]] ExecStatus fs_resolve_target_path(
+[[nodiscard]] ExecStatus fs_resolve_path(
     Arena* scratch,
     ByteSlice path,
     ByteBuffer* out_real_path
@@ -520,7 +520,7 @@ static ExecStatus probe_resolved_prefix(
  * @param out_descriptor non-null output receiving the open file descriptor
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on open failure
  */
-[[nodiscard]] ExecStatus fs_open_write_inplace(
+[[nodiscard]] ExecStatus fs_open_inplace(
     Arena* scratch,
     ByteSlice path,
     u32 create_mode,
@@ -556,7 +556,7 @@ static ExecStatus probe_resolved_prefix(
  * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on path growth failure, or
  * STATUS_ERR_IO when mkstemp fails
  */
-[[nodiscard]] ExecStatus fs_create_temp_sibling(
+[[nodiscard]] ExecStatus fs_temp_sibling(
     Arena* scratch,
     ByteSlice target_path,
     ByteBuffer* out_temp_path,
@@ -681,7 +681,7 @@ static ExecStatus probe_resolved_prefix(
  * @return execution status; STATUS_OK on success or unsupported directory sync, or STATUS_ERR_IO
  * on open or fatal fsync failure
  */
-[[nodiscard]] ExecStatus fs_sync_parent_dir(Arena* scratch, ByteSlice target_path) {
+[[nodiscard]] ExecStatus fs_sync_parent(Arena* scratch, ByteSlice target_path) {
     assert(scratch != nullptr);
     ByteSlice parent = slice_empty();
     ByteSlice base = slice_empty();
@@ -835,7 +835,7 @@ void fs_close(i32 descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on buffer growth failure, or
  * STATUS_ERR_IO when mkdtemp fails
  */
-[[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, ByteBuffer* out_dir_path) {
+[[nodiscard]] ExecStatus fs_temp_dir(Arena* scratch, ByteBuffer* out_dir_path) {
     assert(scratch != nullptr);
     assert(out_dir_path != nullptr);
     static_cast(void, scratch);
@@ -957,7 +957,7 @@ void fs_close(i32 descriptor) {
  *
  * @return true when geteuid returns zero
  */
-[[nodiscard]] bool fs_is_euid_root(void) {
+[[nodiscard]] bool fs_is_root(void) {
     return geteuid() == 0;
 }
 
@@ -1041,7 +1041,7 @@ void fs_close(i32 descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
  * variable is set, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_default_rc_path(ByteBuffer* out_path) {
+[[nodiscard]] ExecStatus fs_rc_path(ByteBuffer* out_path) {
     assert(out_path != nullptr);
     byte_buffer_clear(out_path);
     const char* xdg = getenv("XDG_CONFIG_HOME");
@@ -1062,7 +1062,7 @@ void fs_close(i32 descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
  * variable is set, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_default_languages_path(ByteBuffer* out_path) {
+[[nodiscard]] ExecStatus fs_languages_path(ByteBuffer* out_path) {
     assert(out_path != nullptr);
     byte_buffer_clear(out_path);
     const char* xdg = getenv("XDG_CONFIG_HOME");
@@ -1089,7 +1089,7 @@ void fs_close(i32 descriptor) {
  */
 [[nodiscard]] ExecStatus fs_config_dir(ByteBuffer* out_dir) {
     assert(out_dir != nullptr);
-    ExecStatus st = fs_default_rc_path(out_dir);
+    ExecStatus st = fs_rc_path(out_dir);
     if (st != STATUS_OK) {
         return st;
     }
@@ -1468,7 +1468,7 @@ static ExecStatus create_status(i32 error_code) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when the path exists,
  * STATUS_ERR_NOT_FOUND when a parent directory is missing, or STATUS_ERR_IO on other failures
  */
-[[nodiscard]] ExecStatus fs_create_empty_file(Arena* scratch, ByteSlice path, u32 mode) {
+[[nodiscard]] ExecStatus fs_create_file(Arena* scratch, ByteSlice path, u32 mode) {
     assert(scratch != nullptr);
     const char* cpath = nullptr;
     ExecStatus st = arena_push_cstr(scratch, path, &cpath);

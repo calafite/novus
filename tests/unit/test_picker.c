@@ -55,7 +55,7 @@ static void join_cstr(ByteBuffer* out, const ByteBuffer* dir, const char* rel) {
 
 static void make_temp_dir_heap(Arena* scratch, ByteBuffer* out) {
     byte_buffer_clear(out);
-    TEST_ASSERT(fs_create_temp_dir(scratch, out) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, out) == STATUS_OK);
 }
 
 static void make_subdir(

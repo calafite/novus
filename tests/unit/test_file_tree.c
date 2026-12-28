@@ -285,8 +285,8 @@ static void test_fs_wrappers(void) {
     char orphan[400];
     tmp_path(&t, "nope/child", orphan, sizeof(orphan));
     TEST_ASSERT(fs_mkdir(scratch, slice_from_cstr(orphan), 0755) == STATUS_ERR_NOT_FOUND);
-    TEST_ASSERT(fs_create_empty_file(scratch, file_s, 0644) == STATUS_OK);
-    TEST_ASSERT(fs_create_empty_file(scratch, file_s, 0644) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(fs_create_file(scratch, file_s, 0644) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, file_s, 0644) == STATUS_ERR_CONFLICT);
     TEST_ASSERT(fs_path_kind(scratch, file_s, &kind) == STATUS_OK && kind == FS_KIND_FILE);
 
     TEST_ASSERT(fs_create_symlink(scratch, slice_from_cstr("f"), moved_s) == STATUS_OK);

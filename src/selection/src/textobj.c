@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/textobj.h"
 
@@ -33,7 +33,7 @@ constexpr PairChars BRACKET_PAIRS[] = {
  * @param out_close non-null output receiving the closing byte
  * @return true when codepoint maps to a known ASCII delimiter pair
  */
-[[nodiscard]] bool textobj_pair_for_char(u32 codepoint, u8* out_open, u8* out_close) {
+[[nodiscard]] bool textobj_pair_char(u32 codepoint, u8* out_open, u8* out_close) {
     if (codepoint == 'b') {
         codepoint = '(';
     } else if (codepoint == 'B') {
@@ -66,7 +66,7 @@ constexpr PairChars BRACKET_PAIRS[] = {
  * @param out_spec non-null output receiving the parsed specification
  * @return true when codepoint names a supported text object
  */
-[[nodiscard]] bool textobj_spec_from_char(u32 codepoint, TextObjSpec* out_spec) {
+[[nodiscard]] bool textobj_from_char(u32 codepoint, TextObjSpec* out_spec) {
     out_spec->open = 0U;
     out_spec->close = 0U;
     switch (codepoint) {
@@ -81,7 +81,7 @@ constexpr PairChars BRACKET_PAIRS[] = {
         return true;
     default:
         out_spec->kind = TEXTOBJ_PAIR;
-        return textobj_pair_for_char(codepoint, &out_spec->open, &out_spec->close);
+        return textobj_pair_char(codepoint, &out_spec->open, &out_spec->close);
     }
 }
 
@@ -542,8 +542,8 @@ constexpr PairChars BRACKET_PAIRS[] = {
         }
     }
     *out_selection = (Selection){
-        .anchor = scan_line_start_or_total(scan, start),
-        .head = scan_line_start_or_total(scan, end_line + 1U),
+        .anchor = scan_line_bound(scan, start),
+        .head = scan_line_bound(scan, end_line + 1U),
     };
     return true;
 }

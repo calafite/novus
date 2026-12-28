@@ -413,7 +413,7 @@ static ExecStatus create_missing_named_buffer(
     if (status != STATUS_OK) {
         return status;
     }
-    status = buffer_set_file_path(created, path);
+    status = buffer_set_path(created, path);
     if (status != STATUS_OK) {
         buffer_destroy(created);
         return status;
@@ -473,7 +473,7 @@ static ExecStatus init_loaded_trees(Buffer* buffer, ByteSlice path, NodeId* out_
         status = undo_tree_create(buffer->allocator, initial_root, &buffer->undo);
     }
     if (status == STATUS_OK) {
-        status = buffer_set_file_path(buffer, path);
+        status = buffer_set_path(buffer, path);
     }
     if (status == STATUS_OK) {
         *out_root = initial_root;
@@ -687,7 +687,7 @@ void buffer_set_bom(Buffer* buffer, bool bom) {
  * @param buffer non-null buffer handle
  * @return true when format state differs from disk
  */
-[[nodiscard]] bool buffer_is_format_dirty(const Buffer* buffer) {
+[[nodiscard]] bool buffer_format_dirty(const Buffer* buffer) {
     assert(buffer != nullptr);
     return buffer->format_dirty;
 }
@@ -698,7 +698,7 @@ void buffer_set_bom(Buffer* buffer, bool bom) {
  * @param buffer non-null buffer handle
  * @param dirty true to mark encoding state dirty, false to clear it
  */
-void buffer_set_format_dirty(Buffer* buffer, bool dirty) {
+void buffer_mark_format(Buffer* buffer, bool dirty) {
     assert(buffer != nullptr);
     buffer->format_dirty = dirty;
 }
@@ -733,7 +733,7 @@ void buffer_set_format_dirty(Buffer* buffer, bool dirty) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null non-empty slice,
  * STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus buffer_set_file_path(Buffer* buffer, ByteSlice path) {
+[[nodiscard]] ExecStatus buffer_set_path(Buffer* buffer, ByteSlice path) {
     assert(buffer != nullptr);
     if (path.len > 0 && path.ptr == nullptr) {
         return STATUS_ERR_INVALID;
@@ -752,7 +752,7 @@ void buffer_set_format_dirty(Buffer* buffer, bool dirty) {
  * @param buffer non-null buffer handle
  * @return true when disk stat metadata is populated
  */
-[[nodiscard]] bool buffer_has_disk_stat(const Buffer* buffer) {
+[[nodiscard]] bool buffer_has_stat(const Buffer* buffer) {
     assert(buffer != nullptr);
     return buffer->has_disk_stat;
 }
@@ -785,7 +785,7 @@ void buffer_set_format_dirty(Buffer* buffer, bool dirty) {
  * @param buffer non-null buffer handle
  * @return saved undo node identifier
  */
-[[nodiscard]] UndoId buffer_saved_undo_id(const Buffer* buffer) {
+[[nodiscard]] UndoId buffer_saved_undo(const Buffer* buffer) {
     assert(buffer != nullptr);
     return buffer->saved_undo_id;
 }
@@ -807,7 +807,7 @@ void buffer_mark_saved(Buffer* buffer) {
  * @param child_ordinal zero-based child ordinal in creation order
  * @return execution status; STATUS_OK on success or STATUS_ERR_NOT_FOUND when out of range
  */
-[[nodiscard]] ExecStatus buffer_select_undo_branch(Buffer* buffer, u32 child_ordinal) {
+[[nodiscard]] ExecStatus buffer_select_branch(Buffer* buffer, u32 child_ordinal) {
     assert(buffer != nullptr);
     return undo_tree_select_branch(buffer->undo, child_ordinal);
 }
@@ -928,7 +928,7 @@ void buffer_mark_saved(Buffer* buffer) {
  * @param out_line_start non-null output receiving the line starting byte offset
  * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID when byte_offset is past EOF
  */
-[[nodiscard]] ExecStatus buffer_byte_to_line(
+[[nodiscard]] ExecStatus buffer_line_at(
     const Buffer* buffer,
     u64 byte_offset,
     u64* out_line_index,
@@ -961,7 +961,7 @@ void buffer_mark_saved(Buffer* buffer) {
  * @param line zero-based typed line index
  * @return status and starting byte offset
  */
-[[nodiscard]] ByteOffsetResult buffer_line_start_at(const Buffer* buffer, LineIndex line) {
+[[nodiscard]] ByteOffsetResult buffer_line_offset(const Buffer* buffer, LineIndex line) {
     assert(buffer != nullptr);
     u64 offset = 0;
     ExecStatus status = buffer_line_start(buffer, line.raw, &offset);
@@ -975,7 +975,7 @@ void buffer_mark_saved(Buffer* buffer) {
  * @param line zero-based typed line index
  * @return status, inclusive start offset, and exclusive end offset
  */
-[[nodiscard]] LineRangeResult buffer_line_range_at(const Buffer* buffer, LineIndex line) {
+[[nodiscard]] LineRangeResult buffer_line_span(const Buffer* buffer, LineIndex line) {
     assert(buffer != nullptr);
     u64 start = 0;
     u64 end = 0;
@@ -998,7 +998,7 @@ void buffer_mark_saved(Buffer* buffer) {
     assert(buffer != nullptr);
     u64 line = 0;
     u64 line_start = 0;
-    ExecStatus status = buffer_byte_to_line(buffer, offset.raw, &line, &line_start);
+    ExecStatus status = buffer_line_at(buffer, offset.raw, &line, &line_start);
     return (LineLookupResult){
         .status = status,
         .line = line_index(line),
@@ -1265,7 +1265,7 @@ void buffer_edit_abort(BufferEdit* edit) {
     assert(buffer != nullptr);
     ByteBuffer* roots_buf = nullptr;
     TRY(byte_buffer_create(buffer->allocator, 0, &roots_buf));
-    ExecStatus status = undo_tree_collect_piece_roots(buffer->undo, buffer->active_root, roots_buf);
+    ExecStatus status = undo_tree_collect_roots(buffer->undo, buffer->active_root, roots_buf);
     if (status != STATUS_OK) {
         byte_buffer_destroy(roots_buf);
         return status;
@@ -1274,7 +1274,7 @@ void buffer_edit_abort(BufferEdit* edit) {
     NodeId* roots = reinterpret_cast(NodeId*, byte_buffer_mutable_data(roots_buf));
     status = piece_tree_compact(&buffer->pieces, roots, root_count);
     if (status == STATUS_OK) {
-        undo_tree_apply_remapped_roots(buffer->undo, roots, &buffer->active_root);
+        undo_tree_remap_roots(buffer->undo, roots, &buffer->active_root);
     }
     byte_buffer_destroy(roots_buf);
     return status;
@@ -1287,7 +1287,7 @@ void buffer_edit_abort(BufferEdit* edit) {
  * @param limit maximum undo groups to retain, or UNDO_LIMIT_UNLIMITED
  * @return execution status; STATUS_OK on success or compaction error status
  */
-[[nodiscard]] ExecStatus buffer_set_undo_limit(Buffer* buffer, u32 limit) {
+[[nodiscard]] ExecStatus buffer_cap_undo(Buffer* buffer, u32 limit) {
     assert(buffer != nullptr);
     buffer->undo_limit = limit;
     if (limit < UNDO_LIMIT_UNLIMITED) {
@@ -1452,7 +1452,7 @@ static ExecStatus save_atomic(
     i32 temp_fd = -1;
     bool perm_denied = false;
     ExecStatus status =
-        fs_create_temp_sibling(scratch, target->resolved_path, temp_path, &temp_fd, &perm_denied);
+        fs_temp_sibling(scratch, target->resolved_path, temp_path, &temp_fd, &perm_denied);
     if (status != STATUS_OK) {
         byte_buffer_destroy(temp_path);
         if (perm_denied && target->exists) {
@@ -1480,7 +1480,7 @@ static ExecStatus save_atomic(
         if (status != STATUS_OK) {
             static_cast(void, fs_unlink(scratch, temp_slice));
         } else {
-            static_cast(void, fs_sync_parent_dir(scratch, target->resolved_path));
+            static_cast(void, fs_sync_parent(scratch, target->resolved_path));
             *out_did_atomic = true;
         }
     }
@@ -1506,7 +1506,7 @@ static ExecStatus save_inplace(Buffer* buffer, Arena* scratch, const SaveTarget*
         create_mode = target->stat.mode;
     }
     i32 out_fd = -1;
-    status = fs_open_write_inplace(scratch, target->resolved_path, create_mode, &out_fd);
+    status = fs_open_inplace(scratch, target->resolved_path, create_mode, &out_fd);
     if (status != STATUS_OK) {
         return status;
     }
@@ -1592,7 +1592,7 @@ static ExecStatus commit_save_metadata(
     }
     ByteBuffer* resolved_path = nullptr;
     TRY(byte_buffer_create(buffer->allocator, 0, &resolved_path));
-    ExecStatus status = fs_resolve_target_path(scratch, raw_path, resolved_path);
+    ExecStatus status = fs_resolve_path(scratch, raw_path, resolved_path);
     if (status != STATUS_OK) {
         byte_buffer_destroy(resolved_path);
         return status;
@@ -1664,7 +1664,7 @@ static u64 buffer_source_line_count(const void* context) {
 static ByteOffsetResult buffer_source_line_start(const void* context, LineIndex line) {
     const Buffer* buffer = reinterpret_cast(const Buffer*, context);
     assert(buffer != nullptr);
-    return buffer_line_start_at(buffer, line);
+    return buffer_line_offset(buffer, line);
 }
 
 /**
@@ -1677,7 +1677,7 @@ static ByteOffsetResult buffer_source_line_start(const void* context, LineIndex 
 static LineRangeResult buffer_source_line_range(const void* context, LineIndex line) {
     const Buffer* buffer = reinterpret_cast(const Buffer*, context);
     assert(buffer != nullptr);
-    return buffer_line_range_at(buffer, line);
+    return buffer_line_span(buffer, line);
 }
 
 /**
@@ -1820,8 +1820,8 @@ static const TextSourceVtable BUFFER_TEXT_VTABLE = {
     .read_bytes = buffer_source_read_bytes,
     .chunk_at = buffer_source_chunk_at,
     .chunk_before = buffer_source_chunk_before,
-    .snap_codepoint_floor = buffer_source_snap_floor,
-    .snap_codepoint_ceil = buffer_source_snap_ceil,
+    .snap_floor = buffer_source_snap_floor,
+    .snap_ceil = buffer_source_snap_ceil,
 };
 
 /**

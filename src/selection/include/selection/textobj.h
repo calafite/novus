@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -46,7 +46,7 @@ constexpr u64 TEXTOBJ_SCAN_LIMIT = 1ULL << 20;
  * @param out_spec non-null output receiving the parsed specification
  * @return true when codepoint names a supported text object
  */
-[[nodiscard]] bool textobj_spec_from_char(u32 codepoint, TextObjSpec* out_spec);
+[[nodiscard]] bool textobj_from_char(u32 codepoint, TextObjSpec* out_spec);
 
 /**
  * map a delimiter selector character to its matching ASCII open and close bytes.
@@ -58,7 +58,7 @@ constexpr u64 TEXTOBJ_SCAN_LIMIT = 1ULL << 20;
  * @param out_close non-null output receiving the closing byte
  * @return true when codepoint maps to a known ASCII delimiter pair
  */
-[[nodiscard]] bool textobj_pair_for_char(u32 codepoint, u8* out_open, u8* out_close);
+[[nodiscard]] bool textobj_pair_char(u32 codepoint, u8* out_open, u8* out_close);
 
 /**
  * locate the surrounding single-byte ASCII delimiter pair around cursor.

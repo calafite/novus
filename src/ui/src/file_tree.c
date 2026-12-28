@@ -1126,7 +1126,7 @@ static ExecStatus resolve_root_buffer(
     }
     ByteBuffer* resolved = nullptr;
     TRY(byte_buffer_create(tree->allocator, 0, &resolved));
-    ExecStatus status = fs_resolve_target_path(scratch, root_path, resolved);
+    ExecStatus status = fs_resolve_path(scratch, root_path, resolved);
     if (status == STATUS_OK) {
         FsKind kind = FS_KIND_NONE;
         status = fs_path_kind(scratch, byte_buffer_slice(resolved), &kind);

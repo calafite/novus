@@ -109,7 +109,7 @@ static ExecStatus check_write_collision(
 ) {
     ByteBuffer* real = nullptr;
     TRY(byte_buffer_create(allocator_heap(), 0, &real));
-    ExecStatus status = fs_resolve_target_path(context->scratch, path, real);
+    ExecStatus status = fs_resolve_path(context->scratch, path, real);
     ByteSlice key = path;
     if (status == STATUS_OK) {
         key = byte_buffer_slice(real);
@@ -218,7 +218,7 @@ static ExecStatus quit_one(Workspace* workspace, bool bang) {
  */
 static void report_opened(Workspace* workspace, BufferId id) {
     const Buffer* buffer = ws_buffer_const(workspace, id)->buf;
-    if (buffer_has_disk_stat(buffer)) {
+    if (buffer_has_stat(buffer)) {
         feedback_file(workspace, id, "opened");
         return;
     }
@@ -279,7 +279,7 @@ static ExecStatus find_buffer_path(
 ) {
     ByteBuffer* real = nullptr;
     TRY(byte_buffer_create(allocator_heap(), 0, &real));
-    bool have_real = fs_resolve_target_path(scratch, target, real) == STATUS_OK;
+    bool have_real = fs_resolve_path(scratch, target, real) == STATUS_OK;
     ByteSlice resolved = slice_empty();
     if (have_real) {
         resolved = byte_buffer_slice(real);

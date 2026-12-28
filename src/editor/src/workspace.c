@@ -750,7 +750,7 @@ static ExecStatus resolve_path(Arena* scratch, ByteSlice path, ByteBuffer** out_
     ByteBuffer* resolved = nullptr;
     ExecStatus status = byte_buffer_create(allocator_heap(), 0, &resolved);
     if (status == STATUS_OK) {
-        status = fs_resolve_target_path(scratch, path, resolved);
+        status = fs_resolve_path(scratch, path, resolved);
     }
     ByteSlice src = path;
     if (status == STATUS_OK) {
@@ -789,7 +789,7 @@ static ExecStatus resolve_path(Arena* scratch, ByteSlice path, ByteBuffer** out_
         return status;
     }
     if (workspace->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
-        status = buffer_set_undo_limit(slot->buf, workspace->options.undo_limit);
+        status = buffer_cap_undo(slot->buf, workspace->options.undo_limit);
         if (status != STATUS_OK) {
             slot_destroy(workspace, id);
             return status;
@@ -880,11 +880,11 @@ bool ws_buffer_dirty(const Workspace* workspace, BufferId id) {
     if (slot->group_open && change_set_count(buffer_open_changes(slot->buf)) > 0) {
         return true;
     }
-    if (buffer_is_format_dirty(slot->buf)) {
+    if (buffer_format_dirty(slot->buf)) {
         return true;
     }
     UndoId current = undo_tree_current(buffer_undo_tree(slot->buf));
-    return !undo_id_eq(current, buffer_saved_undo_id(slot->buf));
+    return !undo_id_eq(current, buffer_saved_undo(slot->buf));
 }
 
 /**
@@ -978,7 +978,7 @@ static ExecStatus load_new_file(
     }
     status = slot_attach_obs(workspace, slot);
     if (status == STATUS_OK && workspace->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
-        status = buffer_set_undo_limit(slot->buf, workspace->options.undo_limit);
+        status = buffer_cap_undo(slot->buf, workspace->options.undo_limit);
     }
     if (status != STATUS_OK) {
         slot_destroy(workspace, id);
@@ -1100,7 +1100,7 @@ static ExecStatus open_reload_buf(
     Buffer* next = nullptr;
     TRY(buffer_open_file(allocator_heap(), scratch, path, WS_MMAP_THRESHOLD, &next));
     if (workspace->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
-        ExecStatus status = buffer_set_undo_limit(next, workspace->options.undo_limit);
+        ExecStatus status = buffer_cap_undo(next, workspace->options.undo_limit);
         if (status != STATUS_OK) {
             buffer_destroy(next);
             return status;
@@ -1195,7 +1195,7 @@ static ExecStatus fresh_selection(const Buffer* buffer, SelectionSet** out_set) 
         status = sel_set_push(set, sel_point(0));
     }
     if (status == STATUS_OK) {
-        status = sel_collapse_to_cursor(buffer, set);
+        status = sel_collapse_cursor(buffer, set);
     }
     if (status != STATUS_OK) {
         sel_set_destroy(set);
@@ -1401,7 +1401,7 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
     ByteBuffer* real = nullptr;
     ExecStatus status = resolve_path(scratch, new_path, &real);
     if (status == STATUS_OK) {
-        status = buffer_set_file_path(slot->buf, new_path);
+        status = buffer_set_path(slot->buf, new_path);
     }
     if (status != STATUS_OK) {
         byte_buffer_destroy(real);

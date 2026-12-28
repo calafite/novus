@@ -127,7 +127,7 @@ static void test_open_edit_noop_and_branching(void) {
     TEST_ASSERT(mapped == 6);
 
     TEST_ASSERT(buffer_checkout_undo(buf, u1, steps) == STATUS_OK);
-    TEST_ASSERT(buffer_select_undo_branch(buf, 0) == STATUS_OK);
+    TEST_ASSERT(buffer_select_branch(buf, 0) == STATUS_OK);
     TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
     assert_buffer_eq(buf, slice_from_cstr("hello novus"));
 
@@ -155,7 +155,7 @@ static void test_undo_limit_and_compaction(void) {
     }
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 30);
 
-    TEST_ASSERT(buffer_set_undo_limit(buf, 5) == STATUS_OK);
+    TEST_ASSERT(buffer_cap_undo(buf, 5) == STATUS_OK);
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 5);
     TEST_ASSERT(buffer_compact_pieces(buf) == STATUS_OK);
     BufferTreeStats stats = buffer_tree_stats(buf);
@@ -172,7 +172,7 @@ static void test_undo_limit_and_compaction(void) {
     TEST_ASSERT(undos == 5);
     assert_buffer_eq(buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
 
-    TEST_ASSERT(buffer_set_undo_limit(buf, 2) == STATUS_OK);
+    TEST_ASSERT(buffer_cap_undo(buf, 2) == STATUS_OK);
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 2);
     assert_buffer_eq(buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
 
@@ -197,7 +197,7 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p_peer) == STATUS_OK);
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p_ro_file) == STATUS_OK);
 
-    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
     ByteSlice dir_s = byte_buffer_slice(dir);
     TEST_ASSERT(join_path(p_main, dir_s, slice_from_cstr("real.txt")) == STATUS_OK);
     TEST_ASSERT(join_path(p_sym, dir_s, slice_from_cstr("sym.txt")) == STATUS_OK);
@@ -257,7 +257,7 @@ static void test_smart_atomic_save_suite(void) {
     assert_buffer_eq(buf, slice_from_cstr("initial SYMLINK\n"));
 
     int32_t ext_fd = -1;
-    TEST_ASSERT(fs_open_write_inplace(scratch, main_s, 0644U, &ext_fd) == STATUS_OK);
+    TEST_ASSERT(fs_open_inplace(scratch, main_s, 0644U, &ext_fd) == STATUS_OK);
     TEST_ASSERT(fs_write_all(ext_fd, slice_from_cstr("externally modified file!")) == STATUS_OK);
     TEST_ASSERT(fs_sync_fd(ext_fd) == STATUS_OK);
     fs_close(ext_fd);
@@ -280,7 +280,7 @@ static void test_smart_atomic_save_suite(void) {
         big_ptr[i] = (uint8_t)('a' + (i % 26ULL));
     }
     int32_t big_fd = -1;
-    TEST_ASSERT(fs_open_write_inplace(scratch, big_s, 0644U, &big_fd) == STATUS_OK);
+    TEST_ASSERT(fs_open_inplace(scratch, big_s, 0644U, &big_fd) == STATUS_OK);
     TEST_ASSERT(fs_write_all(big_fd, byte_buffer_slice(big_data)) == STATUS_OK);
     fs_close(big_fd);
 
@@ -337,11 +337,11 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(slice_eq(slice_from_parts(head_chk, 5), slice_from_cstr("HEAD1")));
     buffer_destroy(peer_reloaded);
 
-    if (!fs_is_euid_root()) {
+    if (!fs_is_root()) {
         int32_t ro_fd = -1;
         TEST_ASSERT(join_path(p_ro_file, dir_s, slice_from_cstr("rofile.txt")) == STATUS_OK);
         ByteSlice ro_file_s = byte_buffer_slice(p_ro_file);
-        TEST_ASSERT(fs_open_write_inplace(scratch, ro_file_s, 0644U, &ro_fd) == STATUS_OK);
+        TEST_ASSERT(fs_open_inplace(scratch, ro_file_s, 0644U, &ro_fd) == STATUS_OK);
         TEST_ASSERT(fs_write_all(ro_fd, slice_from_cstr("old")) == STATUS_OK);
         fs_close(ro_fd);
 
@@ -431,11 +431,11 @@ static void test_text_source_slice(void) {
     LineRangeResult range0 = text_source_line_range(empty_src, line_index(0));
     TEST_ASSERT(range0.status == STATUS_OK && range0.start.raw == 0 && range0.end.raw == 0);
 
-    LineLookupResult lookup0 = text_source_byte_to_line(empty_src, byte_offset(0));
+    LineLookupResult lookup0 = text_source_line_at(empty_src, byte_offset(0));
     TEST_ASSERT(
         lookup0.status == STATUS_OK && lookup0.line.raw == 0 && lookup0.line_start.raw == 0
     );
-    TEST_ASSERT(text_source_byte_to_line(empty_src, byte_offset(1)).status == STATUS_ERR_INVALID);
+    TEST_ASSERT(text_source_line_at(empty_src, byte_offset(1)).status == STATUS_ERR_INVALID);
 
     ByteOffset chunk_start = byte_offset(99);
     TEST_ASSERT(text_source_chunk_at(empty_src, byte_offset(0), &chunk_start).len == 0);
@@ -474,10 +474,10 @@ static void test_text_source_slice(void) {
     TEST_ASSERT(r3.status == STATUS_OK && r3.start.raw == 11 && r3.end.raw == 14);
     TEST_ASSERT(text_source_line_range(src, line_index(4)).status == STATUS_ERR_INVALID);
 
-    LineLookupResult l_a = text_source_byte_to_line(src, byte_offset(0));
-    LineLookupResult l_nl = text_source_byte_to_line(src, byte_offset(2));
-    LineLookupResult l_e = text_source_byte_to_line(src, byte_offset(3));
-    LineLookupResult l_eof = text_source_byte_to_line(src, byte_offset(14));
+    LineLookupResult l_a = text_source_line_at(src, byte_offset(0));
+    LineLookupResult l_nl = text_source_line_at(src, byte_offset(2));
+    LineLookupResult l_e = text_source_line_at(src, byte_offset(3));
+    LineLookupResult l_eof = text_source_line_at(src, byte_offset(14));
     TEST_ASSERT(l_a.status == STATUS_OK && l_a.line.raw == 0 && l_a.line_start.raw == 0);
     TEST_ASSERT(l_nl.status == STATUS_OK && l_nl.line.raw == 0 && l_nl.line_start.raw == 0);
     TEST_ASSERT(l_e.status == STATUS_OK && l_e.line.raw == 1 && l_e.line_start.raw == 3);
@@ -555,7 +555,7 @@ static void test_text_source_buffer_parity(void) {
         ExecStatus st_start = buffer_line_start(buf, line, &expected_start);
         ByteOffsetResult got_start = text_source_line_start(src, line_index(line));
         TEST_ASSERT(got_start.status == st_start);
-        ByteOffsetResult typed_start = buffer_line_start_at(buf, line_index(line));
+        ByteOffsetResult typed_start = buffer_line_offset(buf, line_index(line));
         TEST_ASSERT(typed_start.status == st_start);
         if (st_start == STATUS_OK) {
             TEST_ASSERT(got_start.offset.raw == expected_start);
@@ -567,7 +567,7 @@ static void test_text_source_buffer_parity(void) {
         ExecStatus st_range = buffer_line_range(buf, line, &exp_r_start, &exp_r_end);
         LineRangeResult got_range = text_source_line_range(src, line_index(line));
         TEST_ASSERT(got_range.status == st_range);
-        LineRangeResult typed_range = buffer_line_range_at(buf, line_index(line));
+        LineRangeResult typed_range = buffer_line_span(buf, line_index(line));
         TEST_ASSERT(typed_range.status == st_range);
         if (st_range == STATUS_OK) {
             TEST_ASSERT(got_range.start.raw == exp_r_start);
@@ -590,8 +590,8 @@ static void test_text_source_buffer_parity(void) {
     for (u64 pos = 0; pos <= total + 1; pos += 1) {
         u64 exp_line = 0;
         u64 exp_lstart = 0;
-        ExecStatus st_lookup = buffer_byte_to_line(buf, pos, &exp_line, &exp_lstart);
-        LineLookupResult got_lookup = text_source_byte_to_line(src, byte_offset(pos));
+        ExecStatus st_lookup = buffer_line_at(buf, pos, &exp_line, &exp_lstart);
+        LineLookupResult got_lookup = text_source_line_at(src, byte_offset(pos));
         TEST_ASSERT(got_lookup.status == st_lookup);
         LineLookupResult typed_lookup = buffer_lookup_line(buf, byte_offset(pos));
         TEST_ASSERT(typed_lookup.status == st_lookup);
@@ -707,7 +707,7 @@ static void test_buffer_observer_dispatch(void) {
     ByteBuffer* file_path = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &file_path) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
     TEST_ASSERT(
         join_path(file_path, byte_buffer_slice(dir), slice_from_cstr("obs.txt")) == STATUS_OK
     );
@@ -822,7 +822,7 @@ static void test_buffer_edit_handle(void) {
     buffer_edit_abort(&edit);
     buffer_edit_abort(&edit);
     TEST_ASSERT(!edit.active && edit.buffer == nullptr && buffer_open_gen(buffer) == 0U);
-    TEST_ASSERT(undo_id_eq(buffer_saved_undo_id(buffer), base_id));
+    TEST_ASSERT(undo_id_eq(buffer_saved_undo(buffer), base_id));
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buffer)) == 1U);
     TEST_ASSERT(!buffer_is_dirty(buffer));
     assert_buffer_eq(buffer, SLICE_LIT("hello world"));

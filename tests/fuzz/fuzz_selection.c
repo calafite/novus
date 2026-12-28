@@ -283,14 +283,14 @@ static bool ref_expected_map(
     for (uint64_t i = 0; i < in->count; i += 1) {
         Selection sel = in->items[i];
         if (sel_is_empty(sel)) {
-            uint64_t p = inverse ? change_map_pos_inverse(cs, sel.head, point_assoc)
+            uint64_t p = inverse ? change_map_inverse(cs, sel.head, point_assoc)
                                  : change_map_pos(cs, sel.head, point_assoc);
             out->items[i] = sel_point(p);
             continue;
         }
-        uint64_t s = inverse ? change_map_pos_inverse(cs, sel_start(sel), ASSOC_AFTER)
+        uint64_t s = inverse ? change_map_inverse(cs, sel_start(sel), ASSOC_AFTER)
                              : change_map_pos(cs, sel_start(sel), ASSOC_AFTER);
-        uint64_t e = inverse ? change_map_pos_inverse(cs, sel_end(sel), ASSOC_BEFORE)
+        uint64_t e = inverse ? change_map_inverse(cs, sel_end(sel), ASSOC_BEFORE)
                              : change_map_pos(cs, sel_end(sel), ASSOC_BEFORE);
         out->items[i] = sel_from_range(min_u64(s, e), max_u64(s, e), sel_is_forward(sel));
     }
@@ -338,7 +338,7 @@ static void verify_cursor_cells(
     ByteSlice all = byte_buffer_slice(text);
     for (uint32_t q = 0; q < 3; q += 1) {
         uint64_t pos = rng_range(rng, all.len + 1U);
-        uint64_t floor_b = grapheme_snap_boundary_floor(all, pos);
+        uint64_t floor_b = grapheme_snap_floor(all, pos);
         uint64_t snapped = 0;
         TEST_ASSERT(sel_snap_grapheme(buf, arena, pos, &snapped) == STATUS_OK);
         TEST_ASSERT(snapped == floor_b);
@@ -557,7 +557,7 @@ static void run_seed(uint64_t seed) {
             );
             if (children > 1U) {
                 uint32_t branch = u32_from_u64(rng_range(&rng, children));
-                TEST_ASSERT(buffer_select_undo_branch(buf, branch) == STATUS_OK);
+                TEST_ASSERT(buffer_select_branch(buf, branch) == STATUS_OK);
             }
             ExecStatus st = buffer_redo(buf, steps);
             if (st == STATUS_OK) {

@@ -198,7 +198,7 @@ static inline bool syn_history(SynFx* fx, bool redo) {
     }
     TEST_ASSERT(st == STATUS_OK);
     TEST_ASSERT(
-        syntax_on_undo_steps(
+        syntax_on_undo(
             fx->cache, fx->buf, reinterpret_cast(const UndoStep*, byte_buffer_data(fx->steps)),
             byte_buffer_length(fx->steps) / static_cast(u64, sizeof(UndoStep))
         )

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/clock.h"
 
@@ -24,7 +24,7 @@ constexpr u32 CLOCK_MINUTES_PER_HOUR = 60;
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO if time lookup or conversion
  * fails
  */
-[[nodiscard]] ExecStatus clock_local_minute_of_day(u16* out_minute) {
+[[nodiscard]] ExecStatus clock_local_minute(u16* out_minute) {
     assert(out_minute != nullptr);
     time_t now = time(nullptr);
     struct tm local = { 0 };
@@ -49,7 +49,7 @@ constexpr u32 CLOCK_MINUTES_PER_HOUR = 60;
  *
  * @return milliseconds until the next minute boundary, between 1 and 60000
  */
-u32 clock_ms_until_next_minute(void) {
+u32 clock_minute_wait(void) {
     struct timespec now_spec = { 0 };
     if (clock_gettime(CLOCK_REALTIME, &now_spec) != 0) {
         return CLOCK_MS_PER_MINUTE;

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "grammar/grammar.h"
 #include "grammar/highlight.h"
@@ -272,7 +272,7 @@ void grammar_parse_reset(GrammarParse* parse) {
  * @param count unused step count
  * @return execution status; STATUS_OK
  */
-[[nodiscard]] ExecStatus grammar_parse_on_undo_steps(
+[[nodiscard]] ExecStatus grammar_parse_on_undo(
     GrammarParse* parse,
     const Buffer* buffer,
     const UndoStep* steps,

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/feature.h"
 
@@ -161,7 +161,7 @@ static ExecStatus tick_hints(Lsp* lsp, u64 now) {
     const Buffer* backing = host_buf_of(lsp, context.buffer_id);
     u64 line = 0;
     u64 line_start = 0;
-    if (buffer_byte_to_line(backing, view.top_line_byte, &line, &line_start) != STATUS_OK) {
+    if (buffer_line_at(backing, view.top_line_byte, &line, &line_start) != STATUS_OK) {
         return STATUS_OK;
     }
     u32 lo = narrow_u32(min_u64(line, UINT32_MAX - UINT16_MAX));

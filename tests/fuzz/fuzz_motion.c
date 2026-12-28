@@ -135,8 +135,8 @@ static void differential_horizontal(
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     read_all(buf, text);
     ByteSlice all = byte_buffer_slice(text);
-    uint64_t anchor = grapheme_snap_boundary_floor(all, before.anchor);
-    uint64_t head = grapheme_snap_boundary_floor(all, before.head);
+    uint64_t anchor = grapheme_snap_floor(all, before.anchor);
+    uint64_t head = grapheme_snap_floor(all, before.head);
     uint64_t c = head > anchor ? grapheme_prev_break(all, head) : head;
     c = kind == MOTION_RIGHT ? grapheme_next_break(all, c) : grapheme_prev_break(all, c);
     Selection want = { .anchor = c, .head = grapheme_next_break(all, c) };
@@ -208,7 +208,7 @@ static void do_geometry(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
     MotionCtx ctx = make_ctx(buf);
     switch (rng_range(rng, 5)) {
     case 0:
-        TEST_ASSERT(sel_collapse_to_cursor(buf, set) == STATUS_OK);
+        TEST_ASSERT(sel_collapse_cursor(buf, set) == STATUS_OK);
         check_set(buf, set, true);
         break;
     case 1:
@@ -224,7 +224,7 @@ static void do_geometry(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
         if (sel_set_count(set) < 40) {
             SelCopyDir dir = rng_range(rng, 2) == 0 ? SEL_COPY_DOWN : SEL_COPY_UP;
             TEST_ASSERT(
-                sel_copy_to_line(&ctx, set, dir, (uint32_t)(1 + rng_range(rng, 3))) == STATUS_OK
+                sel_copy_line(&ctx, set, dir, (uint32_t)(1 + rng_range(rng, 3))) == STATUS_OK
             );
         }
         break;
@@ -237,7 +237,7 @@ static void do_textobj(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* 
     static const uint32_t keys[] = { 'w', 'W', 'p', '(', ')', '[', '{', '<', '"', '\'', '`' };
     TextObjSpec spec = { 0 };
     uint32_t key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
-    TEST_ASSERT(textobj_spec_from_char(key, &spec));
+    TEST_ASSERT(textobj_from_char(key, &spec));
     spec.around = rng_range(rng, 2) == 0;
     spec.count = (uint32_t)(1 + rng_range(rng, 3));
     if (rng_range(rng, 5) == 0) {
@@ -316,7 +316,7 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
 }
 
 static void do_edit(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* goals) {
-    TEST_ASSERT(sel_collapse_to_cursor(buf, set) == STATUS_OK);
+    TEST_ASSERT(sel_collapse_cursor(buf, set) == STATUS_OK);
     ByteSlice text = slice_from_cstr(TOKENS[rng_range(rng, TOKEN_COUNT)]);
     SelEditKind kind = SEL_EDIT_INSERT_AFTER;
     if (buffer_total_bytes(buf) > TEXT_SOFT_CAP) {

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/cursor.h"
 
@@ -63,7 +63,7 @@ typedef struct {
     u64 found = 0U;
     switch (request->operation) {
     case BREAK_SNAP_FLOOR:
-        found = grapheme_snap_boundary_floor(bytes, relative);
+        found = grapheme_snap_floor(bytes, relative);
         *out_touches_edge = found < WINDOW_EDGE_MARGIN && base > 0U;
         break;
     case BREAK_PREV:

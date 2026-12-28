@@ -261,7 +261,7 @@ static ExecStatus source_one_line(
         goto cleanup;
     }
     if (!is_custom) {
-        status = fs_default_rc_path(path);
+        status = fs_rc_path(path);
         if (status == STATUS_ERR_NOT_FOUND) {
             status = STATUS_OK;
             goto cleanup;

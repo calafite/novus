@@ -85,7 +85,7 @@ static u32 bridge_find_buffer(void* context, Arena* scratch, ByteSlice path) {
     }
     ByteBuffer* resolved = nullptr;
     if (byte_buffer_create(allocator_heap(), 0, &resolved) == STATUS_OK) {
-        if (fs_resolve_target_path(scratch, path, resolved) == STATUS_OK) {
+        if (fs_resolve_path(scratch, path, resolved) == STATUS_OK) {
             found = ws_buffer_find_path(workspace, byte_buffer_slice(resolved));
         }
         byte_buffer_destroy(resolved);

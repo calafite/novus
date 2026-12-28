@@ -103,8 +103,7 @@
         const Selection selection = items[index];
         u64 first = 0;
         u64 ignored_start = 0;
-        ExecStatus status =
-            buffer_byte_to_line(buffer, sel_start(selection), &first, &ignored_start);
+        ExecStatus status = buffer_line_at(buffer, sel_start(selection), &first, &ignored_start);
         if (status != STATUS_OK) {
             return status;
         }
@@ -112,7 +111,7 @@
         if (!sel_is_empty(selection)) {
             u64 end_line = 0;
             u64 end_start = 0;
-            status = buffer_byte_to_line(buffer, sel_end(selection), &end_line, &end_start);
+            status = buffer_line_at(buffer, sel_end(selection), &end_line, &end_start);
             if (status != STATUS_OK) {
                 return status;
             }

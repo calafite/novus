@@ -383,15 +383,15 @@ void goal_cols_destroy(GoalCols* goals) {
     if (!sel_is_empty(selection)) {
         last = scan_line_of(scan, sel_end(selection) - 1U);
     }
-    const u64 start = scan_line_start_or_total(scan, first);
-    const u64 full_end = scan_line_start_or_total(scan, last + 1U);
+    const u64 start = scan_line_bound(scan, first);
+    const u64 full_end = scan_line_bound(scan, last + 1U);
     const bool already_full =
         start < full_end && sel_start(selection) == start && sel_end(selection) == full_end;
     u64 reach = last + static_cast(u64, spec.count);
     if (already_full) {
         reach += 1U;
     }
-    return (Selection){ .anchor = start, .head = scan_line_start_or_total(scan, reach) };
+    return (Selection){ .anchor = start, .head = scan_line_bound(scan, reach) };
 }
 
 /**

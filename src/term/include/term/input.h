@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -183,7 +183,7 @@ void input_parser_destroy(InputParser* parser);
  * @param parser non-null parser handle
  * @return true when not inside bracketed paste and exactly one escape byte remains
  */
-[[nodiscard]] bool input_parser_has_pending_esc(const InputParser* parser);
+[[nodiscard]] bool input_parser_pending_esc(const InputParser* parser);
 
 /**
  * emit a standalone escape key event when a lone escape byte has timed out.
@@ -193,7 +193,7 @@ void input_parser_destroy(InputParser* parser);
  * @param out_has_event non-null flag set to true when an escape key event was emitted
  * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID for null arguments
  */
-[[nodiscard]] ExecStatus input_parser_flush_esc_timeout(
+[[nodiscard]] ExecStatus input_parser_flush_esc(
     InputParser* parser,
     InputEvent* out_event,
     bool* out_has_event

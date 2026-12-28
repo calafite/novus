@@ -342,7 +342,7 @@ static uint64_t cursor_line(const Fx* fx) {
     uint64_t line = 0;
     uint64_t start = 0;
     uint64_t head = sel_set_primary(fx_view_c(fx)->sel).head;
-    TEST_ASSERT(buffer_byte_to_line(fx_buf_c(fx), head, &line, &start) == STATUS_OK);
+    TEST_ASSERT(buffer_line_at(fx_buf_c(fx), head, &line, &start) == STATUS_OK);
     return line + 1U;
 }
 

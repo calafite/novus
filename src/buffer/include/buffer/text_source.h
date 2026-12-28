@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -19,8 +19,8 @@ typedef struct {
     ExecStatus (*read_bytes)(const void* context, ByteOffset offset, u64 length, u8* dest);
     ByteSlice (*chunk_at)(const void* context, ByteOffset offset, ByteOffset* out_start);
     ByteSlice (*chunk_before)(const void* context, ByteOffset offset, ByteOffset* out_start);
-    ByteOffset (*snap_codepoint_floor)(const void* context, ByteOffset offset);
-    ByteOffset (*snap_codepoint_ceil)(const void* context, ByteOffset offset);
+    ByteOffset (*snap_floor)(const void* context, ByteOffset offset);
+    ByteOffset (*snap_ceil)(const void* context, ByteOffset offset);
 } TextSourceVtable;
 
 typedef struct {
@@ -101,7 +101,7 @@ typedef struct {
  * @param offset byte offset within the source
  * @return status, containing line index, and starting byte offset of that line
  */
-[[nodiscard]] static inline LineLookupResult text_source_byte_to_line(
+[[nodiscard]] static inline LineLookupResult text_source_line_at(
     TextSource source,
     ByteOffset offset
 ) {
@@ -184,8 +184,8 @@ typedef struct {
     ByteOffset offset
 ) {
     assert(source.vtable != nullptr);
-    assert(source.vtable->snap_codepoint_floor != nullptr);
-    return source.vtable->snap_codepoint_floor(source.context, offset);
+    assert(source.vtable->snap_floor != nullptr);
+    return source.vtable->snap_floor(source.context, offset);
 }
 
 /**
@@ -197,8 +197,8 @@ typedef struct {
  */
 [[nodiscard]] static inline ByteOffset text_source_snap_ceil(TextSource source, ByteOffset offset) {
     assert(source.vtable != nullptr);
-    assert(source.vtable->snap_codepoint_ceil != nullptr);
-    return source.vtable->snap_codepoint_ceil(source.context, offset);
+    assert(source.vtable->snap_ceil != nullptr);
+    return source.vtable->snap_ceil(source.context, offset);
 }
 
 /**

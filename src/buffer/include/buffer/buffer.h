@@ -163,7 +163,7 @@ void buffer_set_bom(Buffer* buffer, bool bom);
  * @param buffer non-null buffer handle
  * @return true when format state differs from disk
  */
-[[nodiscard]] bool buffer_is_format_dirty(const Buffer* buffer);
+[[nodiscard]] bool buffer_format_dirty(const Buffer* buffer);
 
 /**
  * explicitly update the format-dirty flag on a buffer.
@@ -171,7 +171,7 @@ void buffer_set_bom(Buffer* buffer, bool bom);
  * @param buffer non-null buffer handle
  * @param dirty true to mark encoding state dirty, false to clear it
  */
-void buffer_set_format_dirty(Buffer* buffer, bool dirty);
+void buffer_mark_format(Buffer* buffer, bool dirty);
 
 /**
  * report whether the original backing storage is currently memory-mapped.
@@ -197,7 +197,7 @@ void buffer_set_format_dirty(Buffer* buffer, bool dirty);
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null non-empty slice,
  * STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus buffer_set_file_path(Buffer* buffer, ByteSlice path);
+[[nodiscard]] ExecStatus buffer_set_path(Buffer* buffer, ByteSlice path);
 
 /**
  * report whether a buffer carries a recorded on-disk stat snapshot.
@@ -205,7 +205,7 @@ void buffer_set_format_dirty(Buffer* buffer, bool dirty);
  * @param buffer non-null buffer handle
  * @return true when disk stat metadata is populated
  */
-[[nodiscard]] bool buffer_has_disk_stat(const Buffer* buffer);
+[[nodiscard]] bool buffer_has_stat(const Buffer* buffer);
 
 /**
  * return the recorded on-disk stat snapshot for a buffer.
@@ -229,7 +229,7 @@ void buffer_set_format_dirty(Buffer* buffer, bool dirty);
  * @param buffer non-null buffer handle
  * @return saved undo node identifier
  */
-[[nodiscard]] UndoId buffer_saved_undo_id(const Buffer* buffer);
+[[nodiscard]] UndoId buffer_saved_undo(const Buffer* buffer);
 
 /**
  * record the current undo node as the saved baseline without writing to disk.
@@ -245,7 +245,7 @@ void buffer_mark_saved(Buffer* buffer);
  * @param child_ordinal zero-based child ordinal in creation order
  * @return execution status; STATUS_OK on success or STATUS_ERR_NOT_FOUND when out of range
  */
-[[nodiscard]] ExecStatus buffer_select_undo_branch(Buffer* buffer, u32 child_ordinal);
+[[nodiscard]] ExecStatus buffer_select_branch(Buffer* buffer, u32 child_ordinal);
 
 /**
  * return the configured undo history group limit for a buffer.
@@ -336,7 +336,7 @@ void buffer_mark_saved(Buffer* buffer);
  * @param out_line_start non-null output receiving the line starting byte offset
  * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID when byte_offset is past EOF
  */
-[[nodiscard]] ExecStatus buffer_byte_to_line(
+[[nodiscard]] ExecStatus buffer_line_at(
     const Buffer* buffer,
     u64 byte_offset,
     u64* out_line_index,
@@ -361,7 +361,7 @@ void buffer_mark_saved(Buffer* buffer);
  * @param line zero-based typed line index
  * @return status and starting byte offset
  */
-[[nodiscard]] ByteOffsetResult buffer_line_start_at(const Buffer* buffer, LineIndex line);
+[[nodiscard]] ByteOffsetResult buffer_line_offset(const Buffer* buffer, LineIndex line);
 
 /**
  * resolve the half-open byte range of a typed line index excluding any trailing LF.
@@ -370,7 +370,7 @@ void buffer_mark_saved(Buffer* buffer);
  * @param line zero-based typed line index
  * @return status, inclusive start offset, and exclusive end offset
  */
-[[nodiscard]] LineRangeResult buffer_line_range_at(const Buffer* buffer, LineIndex line);
+[[nodiscard]] LineRangeResult buffer_line_span(const Buffer* buffer, LineIndex line);
 
 /**
  * map a typed byte offset to its containing line index and line start offset.
@@ -494,7 +494,7 @@ void buffer_edit_abort(BufferEdit* edit);
  * @param limit maximum undo groups to retain, or UNDO_LIMIT_UNLIMITED
  * @return execution status; STATUS_OK on success or compaction error status
  */
-[[nodiscard]] ExecStatus buffer_set_undo_limit(Buffer* buffer, u32 limit);
+[[nodiscard]] ExecStatus buffer_cap_undo(Buffer* buffer, u32 limit);
 
 /**
  * step backward one undo node and notify attached observers.

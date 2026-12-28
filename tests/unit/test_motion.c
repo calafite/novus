@@ -466,7 +466,7 @@ static void test_geometry_basic(void) {
     buf_from(&buf, "abcdef\nxy\n");
     SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(1, 5), bwd(7, 9), pt(10)), 1);
-    TEST_ASSERT(sel_collapse_to_cursor(buf, set) == STATUS_OK);
+    TEST_ASSERT(sel_collapse_cursor(buf, set) == STATUS_OK);
     expect_set(set, SELS(fwd(4, 5), fwd(7, 8), pt(10)));
     TEST_ASSERT(sel_set_primary_index(set) == 1);
     sel_set_destroy(set);
@@ -489,7 +489,7 @@ static void test_geometry_basic(void) {
     TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
     TEST_ASSERT(sel_select_all(empty, set) == STATUS_OK);
     expect_set(set, SELS(pt(0)));
-    TEST_ASSERT(sel_collapse_to_cursor(empty, set) == STATUS_OK);
+    TEST_ASSERT(sel_collapse_cursor(empty, set) == STATUS_OK);
     expect_set(set, SELS(pt(0)));
     sel_set_destroy(set);
     buffer_destroy(empty);
@@ -512,7 +512,7 @@ static void copy_case_at(
     SelectionSet* set = nullptr;
     set_fill(&set, in, in_count, primary);
     MotionCtx ctx = make_ctx(buf);
-    TEST_ASSERT(sel_copy_to_line(&ctx, set, dir, count) == STATUS_OK);
+    TEST_ASSERT(sel_copy_line(&ctx, set, dir, count) == STATUS_OK);
     expect_set_at(line, set, out, out_count);
     if (sel_set_primary_index(set) != out_primary) {
         fprintf(stderr, "primary %llu\n", (unsigned long long)sel_set_primary_index(set));

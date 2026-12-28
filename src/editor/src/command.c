@@ -144,7 +144,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     u64 remaining = count;
     const u64 line_count = buffer_line_count(buffer);
     while (true) {
-        const u64 row_count = layout_count_visual_rows(env, row_pos->start);
+        const u64 row_count = layout_visual_rows(env, row_pos->start);
         const u64 available = row_count - 1U - row_pos->row;
         if (remaining <= available) {
             row_pos->row += remaining;
@@ -194,7 +194,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
         }
         row_pos->line -= 1U;
         TRY(buffer_line_start(buffer, row_pos->line, &row_pos->start));
-        row_pos->row = layout_count_visual_rows(env, row_pos->start) - 1U;
+        row_pos->row = layout_visual_rows(env, row_pos->start) - 1U;
     }
 }
 
@@ -217,9 +217,9 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
 
     const u64 cursor = scan_cursor(context->scan, selection);
     RowPos row_pos = { 0 };
-    TRY(buffer_byte_to_line(context->buffer, cursor, &row_pos.line, &row_pos.start));
+    TRY(buffer_line_at(context->buffer, cursor, &row_pos.line, &row_pos.start));
 
-    const VisualPos visual = layout_byte_to_visual(context->env, row_pos.start, cursor);
+    const VisualPos visual = layout_to_visual(context->env, row_pos.start, cursor);
     row_pos.row = visual.row;
     if (context->down) {
         TRY(rows_down(context->env, context->buffer, &row_pos, context->steps));
@@ -227,7 +227,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
         TRY(rows_up(context->env, context->buffer, &row_pos, context->steps));
     }
 
-    u64 target = layout_visual_to_byte(context->env, row_pos.start, row_pos.row, visual.col);
+    u64 target = layout_to_byte(context->env, row_pos.start, row_pos.row, visual.col);
     ScanLine line = { 0 };
     scan_line_at(context->scan, row_pos.line, &line);
     if (target >= line.content_end && line.content_end > line.start) {
@@ -300,7 +300,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
 [[nodiscard]] ExecStatus cmd_collapse(EditCtx* edit) {
     assert(edit != nullptr);
 
-    TRY(sel_collapse_to_cursor(edit->buf, edit->view->sel));
+    TRY(sel_collapse_cursor(edit->buf, edit->view->sel));
     return ed_reset_goals(edit);
 }
 
@@ -347,7 +347,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     if (down) {
         direction = SEL_COPY_DOWN;
     }
-    TRY(sel_copy_to_line(&motion_ctx, edit->view->sel, direction, max_u32(count, 1U)));
+    TRY(sel_copy_line(&motion_ctx, edit->view->sel, direction, max_u32(count, 1U)));
     return ed_reset_goals(edit);
 }
 
@@ -380,7 +380,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     assert(edit != nullptr);
 
     TextObjSpec spec = { 0 };
-    if (!textobj_spec_from_char(key, &spec)) {
+    if (!textobj_from_char(key, &spec)) {
         ws_set_error(edit->ws, "unknown text object");
         return STATUS_OK;
     }
@@ -634,7 +634,7 @@ cleanup:
     TRY(yank_selections(edit));
     TRY(ed_group_begin(edit));
     TRY(ed_sweep(edit, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0));
-    TRY(sel_collapse_to_cursor(edit->buf, edit->view->sel));
+    TRY(sel_collapse_cursor(edit->buf, edit->view->sel));
     return ed_group_commit(edit);
 }
 
@@ -887,7 +887,7 @@ cleanup:
             break;
         }
         ByteSlice keep = replacement;
-        if (scan_unit_is_eol(unit)) {
+        if (scan_is_eol(unit)) {
             keep = scan_unit_bytes(scan, unit);
         }
         TRY(byte_buffer_append(scratch, keep));

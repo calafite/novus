@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "grammar/parse.h"
 
@@ -640,7 +640,7 @@ static void finish_edit(GrammarParse* parse, u64 total) {
  * @param count number of entries in steps
  * @return execution status; STATUS_OK on success, or an allocation error
  */
-[[nodiscard]] ExecStatus grammar_parse_on_undo_steps(
+[[nodiscard]] ExecStatus grammar_parse_on_undo(
     GrammarParse* parse,
     const Buffer* buffer,
     const UndoStep* steps,
@@ -953,7 +953,7 @@ static void observer_on_changes(void* context, const ChangeSet* changes) {
 }
 
 /**
- * forward buffer undo notifications to grammar_parse_on_undo_steps using bound_buffer.
+ * forward buffer undo notifications to grammar_parse_on_undo using bound_buffer.
  *
  * @param context parse handle pointer stored inside BufferObserver
  * @param steps undo step sequence applied to the bound buffer
@@ -964,7 +964,7 @@ static void observer_on_undo_steps(void* context, const UndoStep* steps, u64 cou
     if (parse->bound_buffer == nullptr) {
         return;
     }
-    static_cast(void, grammar_parse_on_undo_steps(parse, parse->bound_buffer, steps, count));
+    static_cast(void, grammar_parse_on_undo(parse, parse->bound_buffer, steps, count));
 }
 
 static const BufferObserverVtable GRAMMAR_OBSERVER_VTABLE = {

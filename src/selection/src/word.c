@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-07
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/word.h"
 
@@ -103,7 +103,7 @@ typedef struct {
     if (unit.is_raw) {
         return WORD_CAT_OTHER;
     }
-    if (scan_unit_is_eol(unit)) {
+    if (scan_is_eol(unit)) {
         return WORD_CAT_EOL;
     }
     const u32 codepoint = unit.cp;

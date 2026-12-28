@@ -470,18 +470,16 @@ static void test_mapped_buf(void) {
     TEST_ASSERT(mapped_buffer_promote(nullptr) == STATUS_ERR_INVALID);
 
     MappedBuffer* invalid_mb = (MappedBuffer*)0x1;
-    TEST_ASSERT(mapped_buffer_create_empty((Allocator){ 0 }, &invalid_mb) == STATUS_ERR_INVALID);
+    TEST_ASSERT(mapped_buffer_create((Allocator){ 0 }, &invalid_mb) == STATUS_ERR_INVALID);
     TEST_ASSERT(invalid_mb == nullptr);
-    TEST_ASSERT(
-        mapped_buffer_load_descriptor(heap, -1, 16, 4096, &invalid_mb) == STATUS_ERR_INVALID
-    );
+    TEST_ASSERT(mapped_buffer_load(heap, -1, 16, 4096, &invalid_mb) == STATUS_ERR_INVALID);
     TEST_ASSERT(
         mapped_buffer_from_slice(heap, (ByteSlice){ .ptr = nullptr, .len = 4 }, &invalid_mb)
         == STATUS_ERR_INVALID
     );
 
     MappedBuffer* empty_mb = nullptr;
-    TEST_ASSERT(mapped_buffer_create_empty(heap, &empty_mb) == STATUS_OK);
+    TEST_ASSERT(mapped_buffer_create(heap, &empty_mb) == STATUS_OK);
     TEST_ASSERT(!mapped_buffer_is_mapped(empty_mb));
     TEST_ASSERT(slice_eq(mapped_buffer_slice(empty_mb), slice_empty()));
     mapped_buffer_destroy(empty_mb);
@@ -503,7 +501,7 @@ static void test_mapped_buf(void) {
     int32_t fd = (int32_t)fileno(fp);
 
     MappedBuffer* mb = nullptr;
-    TEST_ASSERT(mapped_buffer_load_descriptor(heap, fd, 8192, 4096, &mb) == STATUS_OK);
+    TEST_ASSERT(mapped_buffer_load(heap, fd, 8192, 4096, &mb) == STATUS_OK);
     TEST_ASSERT(mapped_buffer_is_mapped(mb));
     TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 8192)));
 
@@ -512,12 +510,12 @@ static void test_mapped_buf(void) {
     TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 8192)));
     mapped_buffer_destroy(mb);
 
-    TEST_ASSERT(mapped_buffer_load_descriptor(heap, fd, 64, 4096, &mb) == STATUS_OK);
+    TEST_ASSERT(mapped_buffer_load(heap, fd, 64, 4096, &mb) == STATUS_OK);
     TEST_ASSERT(!mapped_buffer_is_mapped(mb));
     TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 64)));
     mapped_buffer_destroy(mb);
 
-    TEST_ASSERT(mapped_buffer_load_descriptor(heap, fd, 0, 4096, &mb) == STATUS_OK);
+    TEST_ASSERT(mapped_buffer_load(heap, fd, 0, 4096, &mb) == STATUS_OK);
     TEST_ASSERT(!mapped_buffer_is_mapped(mb));
     TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_empty()));
     mapped_buffer_destroy(mb);

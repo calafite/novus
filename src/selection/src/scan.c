@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-06
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/scan.h"
 
@@ -196,7 +196,7 @@ void scan_init(Scan* scan, const Buffer* buffer) {
     if (!load(scan, clamped)) {
         return clamped;
     }
-    return scan->base + grapheme_snap_boundary_floor(window(scan), clamped - scan->base);
+    return scan->base + grapheme_snap_floor(window(scan), clamped - scan->base);
 }
 
 /**
@@ -235,7 +235,7 @@ void scan_init(Scan* scan, const Buffer* buffer) {
  * @param unit decoded grapheme unit
  * @return true when unit is an EOL codepoint
  */
-[[nodiscard]] bool scan_unit_is_eol(ScanUnit unit) {
+[[nodiscard]] bool scan_is_eol(ScanUnit unit) {
     if (unit.is_raw) {
         return false;
     }
@@ -303,7 +303,7 @@ void scan_line_at(Scan* scan, u64 line, ScanLine* out_line) {
     u64 line = 0U;
     u64 line_start = 0U;
     const ExecStatus status =
-        buffer_byte_to_line(scan->buf, min_u64(position, scan->total), &line, &line_start);
+        buffer_line_at(scan->buf, min_u64(position, scan->total), &line, &line_start);
     if (status != STATUS_OK) {
         scan->status = status;
         return 0U;
@@ -318,7 +318,7 @@ void scan_line_at(Scan* scan, u64 line, ScanLine* out_line) {
  * @param line zero-based line index
  * @return line start offset or buffer total byte length
  */
-[[nodiscard]] u64 scan_line_start_or_total(Scan* scan, u64 line) {
+[[nodiscard]] u64 scan_line_bound(Scan* scan, u64 line) {
     if (line >= buffer_line_count(scan->buf)) {
         return scan->total;
     }

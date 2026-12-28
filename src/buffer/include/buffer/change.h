@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -153,7 +153,7 @@ void change_set_clear(ChangeSet* changes);
  * @param assoc side bias applied to positions inside an inserted span or at a deletion point
  * @return corresponding byte offset before the edits
  */
-[[nodiscard]] u64 change_map_pos_inverse(const ChangeSet* changes, u64 offset, PosAssoc assoc);
+[[nodiscard]] u64 change_map_inverse(const ChangeSet* changes, u64 offset, PosAssoc assoc);
 
 /**
  * map a non-decreasing array of pre-edit byte offsets in place.

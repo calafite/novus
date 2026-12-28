@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-06
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #pragma once
@@ -60,4 +60,4 @@ void grapheme_state_init(GraphemeState* state);
  * @param offset byte index to snap downward.
  * @return byte offset of the cluster boundary at or before offset, or slice.len when past end.
  */
-[[nodiscard]] u64 grapheme_snap_boundary_floor(ByteSlice slice, u64 offset);
+[[nodiscard]] u64 grapheme_snap_floor(ByteSlice slice, u64 offset);

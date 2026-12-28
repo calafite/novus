@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "term/input.h"
 
@@ -1169,7 +1169,7 @@ void input_parser_destroy(InputParser* parser) {
  * @param parser non-null parser handle
  * @return true when not inside bracketed paste and exactly one escape byte remains
  */
-[[nodiscard]] bool input_parser_has_pending_esc(const InputParser* parser) {
+[[nodiscard]] bool input_parser_pending_esc(const InputParser* parser) {
     assert(parser != nullptr);
     if (parser->in_paste) {
         return false;
@@ -1186,7 +1186,7 @@ void input_parser_destroy(InputParser* parser) {
  * @param out_has_event non-null flag set to true when an escape key event was emitted
  * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID for null arguments
  */
-[[nodiscard]] ExecStatus input_parser_flush_esc_timeout(
+[[nodiscard]] ExecStatus input_parser_flush_esc(
     InputParser* parser,
     InputEvent* out_event,
     bool* out_has_event
@@ -1198,7 +1198,7 @@ void input_parser_destroy(InputParser* parser) {
         return STATUS_ERR_INVALID;
     }
     *out_has_event = false;
-    if (!input_parser_has_pending_esc(parser)) {
+    if (!input_parser_pending_esc(parser)) {
         return STATUS_OK;
     }
     parser->position += 1ULL;

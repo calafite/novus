@@ -672,7 +672,7 @@ static ExecStatus open_selected(Workspace* workspace, Arena* scratch) {
         TRY(ws_show_opened_buffer(workspace, workspace->focus, id));
     }
     tree_leave_focus(workspace);
-    if (workspace->message_len == 0 && buffer_has_disk_stat(ws_buffer_const(workspace, id)->buf)) {
+    if (workspace->message_len == 0 && buffer_has_stat(ws_buffer_const(workspace, id)->buf)) {
         feedback_file(workspace, id, "opened");
     }
     return STATUS_OK;
@@ -1013,7 +1013,7 @@ static ExecStatus add_confirm(Workspace* workspace, Arena* scratch, ByteSlice te
     if (path.trailing_slash) {
         status = fs_mkdir(scratch, abs_path, TREE_DIR_MODE);
     } else {
-        status = fs_create_empty_file(scratch, abs_path, TREE_FILE_MODE);
+        status = fs_create_file(scratch, abs_path, TREE_FILE_MODE);
     }
     if (status != STATUS_OK) {
         if (status == STATUS_ERR_CONFLICT) {
@@ -1076,7 +1076,7 @@ static ExecStatus entry_real_path(Arena* scratch, ByteSlice abs_path, ByteSlice*
     ByteSlice name = slice_drop(abs_path, slash + 1U);
     ByteBuffer* real = nullptr;
     TRY(byte_buffer_create(allocator_heap(), 0, &real));
-    ExecStatus status = fs_resolve_target_path(scratch, parent, real);
+    ExecStatus status = fs_resolve_path(scratch, parent, real);
     if (status == STATUS_OK) {
         ByteSlice real_slice = byte_buffer_slice(real);
         u64 extra_slash = 0U;

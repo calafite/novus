@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -17,7 +17,7 @@ constexpr u16 CLOCK_MINUTES_PER_DAY = 1440;
  * @param out_minute non-null output receiving minutes since local midnight
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO if wall-clock conversion fails
  */
-[[nodiscard]] ExecStatus clock_local_minute_of_day(u16* out_minute);
+[[nodiscard]] ExecStatus clock_local_minute(u16* out_minute);
 
 /**
  * compute milliseconds remaining until the wall clock advances to the next minute.
@@ -26,4 +26,4 @@ constexpr u16 CLOCK_MINUTES_PER_DAY = 1440;
  *
  * @return milliseconds until the next minute boundary, between 1 and 60000
  */
-u32 clock_ms_until_next_minute(void);
+u32 clock_minute_wait(void);

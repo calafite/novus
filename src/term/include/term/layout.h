@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-22
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #pragma once
@@ -193,7 +193,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
  * @param line_start byte offset of the logical line start
  * @return number of visual rows, always at least one
  */
-[[nodiscard]] u64 layout_count_visual_rows(const LayoutEnv* env, u64 line_start);
+[[nodiscard]] u64 layout_visual_rows(const LayoutEnv* env, u64 line_start);
 
 /**
  * map a byte offset inside a logical line to its visual row, column, and cell width.
@@ -203,7 +203,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
  * @param byte_pos target byte offset at or after line_start
  * @return visual row, column, and display width at byte_pos
  */
-[[nodiscard]] VisualPos layout_byte_to_visual(const LayoutEnv* env, u64 line_start, u64 byte_pos);
+[[nodiscard]] VisualPos layout_to_visual(const LayoutEnv* env, u64 line_start, u64 byte_pos);
 
 /**
  * map a visual row and column within a logical line back to a source byte offset.
@@ -214,7 +214,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
  * @param visual_col zero-based visual column within the row
  * @return resolved source byte offset
  */
-[[nodiscard]] u64 layout_visual_to_byte(
+[[nodiscard]] u64 layout_to_byte(
     const LayoutEnv* env,
     u64 line_start,
     u64 visual_row,
@@ -248,7 +248,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
  * @param cursor_byte cursor byte offset to keep visible
  * @return execution status; STATUS_OK on success, or the first buffer lookup error
  */
-[[nodiscard]] ExecStatus layout_ensure_cursor_visible(
+[[nodiscard]] ExecStatus layout_reveal_cursor(
     const LayoutEnv* env,
     u16 view_rows,
     ScrollAnchor* anchor,
@@ -266,7 +266,7 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
  * @param out_cursor non-null output receiving rendered cursor placement and visibility
  * @return execution status; STATUS_OK on success, or the first grid or buffer access error
  */
-[[nodiscard]] ExecStatus layout_render_buffer_view(
+[[nodiscard]] ExecStatus layout_render_view(
     const LayoutEnv* env,
     CellGrid* grid,
     const LayoutRenderSpec* spec,

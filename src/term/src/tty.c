@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-19
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "term/tty.h"
 
@@ -534,7 +534,7 @@ void tty_destroy(TtySession* tty) {
  *
  * @return true when both stdin and stdout refer to interactive ttys
  */
-[[nodiscard]] bool tty_is_stdio_interactive(void) {
+[[nodiscard]] bool tty_is_interactive(void) {
     return isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0;
 }
 
@@ -543,7 +543,7 @@ void tty_destroy(TtySession* tty) {
  *
  * @param path file path byte slice, truncated internally to the diagnostic buffer size
  */
-void tty_set_sigbus_path(ByteSlice path) {
+void tty_set_sigbus(ByteSlice path) {
     assert(path.ptr != nullptr || path.len == 0);
     u32 length = narrow_u32(min_u64(path.len, static_cast(u64, TTY_SIGBUS_PATH_CAP)));
     if (length > 0U) {
@@ -707,7 +707,7 @@ void tty_close(TtySession* tty) {
  * @param tty non-null session handle
  * @return true when a resume notification is pending collection
  */
-[[nodiscard]] bool tty_is_resume_done(const TtySession* tty) {
+[[nodiscard]] bool tty_resumed(const TtySession* tty) {
     assert(tty != nullptr);
     return tty->resume_done;
 }

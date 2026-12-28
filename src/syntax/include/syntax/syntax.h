@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -141,7 +141,7 @@ void syntax_cache_bind_buffer(SyntaxCache* cache, const Buffer* buffer);
  * @param count number of entries in steps
  * @return execution status; STATUS_OK on success, or an error from buffer inspection
  */
-[[nodiscard]] ExecStatus syntax_on_undo_steps(
+[[nodiscard]] ExecStatus syntax_on_undo(
     SyntaxCache* cache,
     const Buffer* buffer,
     const UndoStep* steps,

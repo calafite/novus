@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-19
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -46,14 +46,14 @@ void tty_destroy(TtySession* tty);
  *
  * @return true when both stdin and stdout refer to interactive ttys
  */
-[[nodiscard]] bool tty_is_stdio_interactive(void);
+[[nodiscard]] bool tty_is_interactive(void);
 
 /**
  * record the path reported on stderr if the process terminates with SIGBUS.
  *
  * @param path file path byte slice, truncated internally to the diagnostic buffer size
  */
-void tty_set_sigbus_path(ByteSlice path);
+void tty_set_sigbus(ByteSlice path);
 
 /**
  * open /dev/tty in raw non-blocking mode and arm signal and crash handlers.
@@ -134,7 +134,7 @@ void tty_close(TtySession* tty);
  * @param tty non-null session handle
  * @return true when a resume notification is pending collection
  */
-[[nodiscard]] bool tty_is_resume_done(const TtySession* tty);
+[[nodiscard]] bool tty_resumed(const TtySession* tty);
 
 /**
  * write an entire byte slice to the open terminal descriptor, retrying partial writes.

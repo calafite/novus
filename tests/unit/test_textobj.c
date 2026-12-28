@@ -33,7 +33,7 @@ static void obj_case_bytes(
     SelectionSet* set = nullptr;
     set_fill(&set, in, in_count, 0);
     TextObjSpec spec = { 0 };
-    TEST_ASSERT(textobj_spec_from_char(key, &spec));
+    TEST_ASSERT(textobj_from_char(key, &spec));
     spec.around = around;
     spec.count = count;
     TEST_ASSERT(textobj_select(buf, set, spec) == STATUS_OK);
@@ -261,7 +261,7 @@ static void test_scan_limit(void) {
     buf_from_bytes(&buf, byte_buffer_slice(text));
     SelectionSet* set = nullptr;
     TextObjSpec spec = { 0 };
-    TEST_ASSERT(textobj_spec_from_char('(', &spec));
+    TEST_ASSERT(textobj_from_char('(', &spec));
     spec.count = 1;
 
     set_fill(&set, SELS(fwd(body / 2, body / 2 + 1)), 0);
