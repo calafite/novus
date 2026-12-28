@@ -53,16 +53,17 @@ typedef struct {
 } ArgScan;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -644,7 +645,7 @@ static void reset_completion(Workspace* workspace) {
     assert(workspace != nullptr);
     TRY(ex_prompt_open(workspace, PROMPT_COMMAND));
     if (text.len > 0) {
-        TRY(ensure_buf(&workspace->prompt.text));
+        TRY(ensure_buf(&workspace->prompt.text, workspace->allocator));
         TRY(byte_buffer_append(workspace->prompt.text, text));
         workspace->prompt.cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
     }
@@ -847,9 +848,9 @@ void ex_sort_slices(ByteSlice* items, u32 count) {
     }
     ByteBuffer* names = nullptr;
     ByteBuffer* entries = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &names);
+    ExecStatus status = byte_buffer_create(context->workspace->allocator, 0, &names);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &entries);
+        status = byte_buffer_create(context->workspace->allocator, 0, &entries);
     }
     if (status == STATUS_OK) {
         status = fs_list_dir(context->frame, open_dir, names, entries);
@@ -1068,7 +1069,7 @@ static ExecStatus capture_seed(Workspace* workspace) {
     if (workspace->prompt.cursor == 0) {
         return STATUS_OK;
     }
-    TRY(ensure_buf(&workspace->prompt.seed));
+    TRY(ensure_buf(&workspace->prompt.seed, workspace->allocator));
     return byte_buffer_append(
         workspace->prompt.seed,
         slice_from_parts(byte_buffer_data(workspace->prompt.text), workspace->prompt.cursor)
@@ -1110,7 +1111,7 @@ static ExecStatus cache_store(Workspace* workspace, const ExCandList* list, u64 
     workspace->prompt.cand_count = 0;
     workspace->prompt.cand_token = narrow_u32(token_start);
     if (list->count > 0) {
-        TRY(ensure_buf(&workspace->prompt.cands));
+        TRY(ensure_buf(&workspace->prompt.cands, workspace->allocator));
     }
     for (u32 index = 0; index < list->count; index += 1U) {
         u32 length = narrow_u32(list->items[index].len);
@@ -1251,7 +1252,7 @@ static ExecStatus fill_candidate(
         );
         TRY(arena_copy_slice(frame, src, &tail));
     }
-    TRY(ensure_buf(&workspace->prompt.text));
+    TRY(ensure_buf(&workspace->prompt.text, workspace->allocator));
     TRY(byte_buffer_resize(workspace->prompt.text, context.token_start));
     TRY(append_candidate(workspace->prompt.text, chosen, context.quote_char));
     u32 new_cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
@@ -1472,7 +1473,7 @@ static bool is_prompt_text_key(const KeyChord* chord) {
  * @return success on success, or an OOM error.
  */
 static ExecStatus prompt_insert(Workspace* workspace, ByteSlice bytes) {
-    TRY(ensure_buf(&workspace->prompt.text));
+    TRY(ensure_buf(&workspace->prompt.text, workspace->allocator));
     u64 old_len = byte_buffer_length(workspace->prompt.text);
     u32 cursor = workspace->prompt.cursor;
     TRY(byte_buffer_resize(workspace->prompt.text, old_len + bytes.len));
@@ -1558,7 +1559,7 @@ static ExecStatus paste_chunk(Workspace* workspace, Arena* frame, ByteSlice data
  */
 static ExecStatus rename_confirm(Workspace* workspace) {
     ByteBuffer* name = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &name);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &name);
     if (status == STATUS_OK) {
         status = byte_buffer_append(name, byte_buffer_slice(workspace->prompt.text));
     }
@@ -1697,7 +1698,7 @@ static ExecStatus history_push(Workspace* workspace, PromptKind kind, ByteSlice 
         slot_index = history->head;
         history->head = (history->head + 1U) % PROMPT_HIST_CAP;
     }
-    TRY(ensure_buf(&history->entries[slot_index]));
+    TRY(ensure_buf(&history->entries[slot_index], workspace->allocator));
     byte_buffer_clear(history->entries[slot_index]);
     return byte_buffer_append(history->entries[slot_index], text);
 }
@@ -1712,7 +1713,7 @@ static ExecStatus history_push(Workspace* workspace, PromptKind kind, ByteSlice 
 static ExecStatus set_prompt_text(Workspace* workspace, ByteSlice text) {
     byte_buffer_clear(workspace->prompt.text);
     if (text.len > 0) {
-        TRY(ensure_buf(&workspace->prompt.text));
+        TRY(ensure_buf(&workspace->prompt.text, workspace->allocator));
         TRY(byte_buffer_append(workspace->prompt.text, text));
     }
     workspace->prompt.cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
@@ -1744,7 +1745,7 @@ static ExecStatus history_step(Workspace* workspace, bool move_up) {
         if (workspace->prompt.hist_cursor < 0) {
             byte_buffer_clear(workspace->prompt.draft);
             if (byte_buffer_length(workspace->prompt.text) > 0) {
-                TRY(ensure_buf(&workspace->prompt.draft));
+                TRY(ensure_buf(&workspace->prompt.draft, workspace->allocator));
                 TRY(byte_buffer_append(
                     workspace->prompt.draft, byte_buffer_slice(workspace->prompt.text)
                 ));

@@ -61,16 +61,17 @@ typedef struct {
 } AcceptEdit;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -265,14 +266,14 @@ static u32 hash_text(ByteSlice text) {
  * @param expected minimum expected entry count.
  * @return success on allocation, or out-of-memory.
  */
-static ExecStatus set_init(TextSet* set, u64 expected) {
+static ExecStatus set_init(TextSet* set, Allocator allocator, u64 expected) {
     u64 cap = 64;
     while (cap < expected * 2U) {
         cap *= 2U;
     }
     set->slots = nullptr;
     set->mask = cap - 1U;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &set->slots);
+    ExecStatus status = byte_buffer_create(allocator, 0, &set->slots);
     if (status == STATUS_OK) {
         status = byte_buffer_resize(set->slots, cap * static_cast(u64, sizeof(u32)));
     }
@@ -347,7 +348,7 @@ static ExecStatus add_word_item(CompState* comp, ByteSlice text, u32 back) {
     item.label_len = item.filter_len;
     item.text_off = item.filter_off;
     item.text_len = item.filter_len;
-    TRY(ensure_buf(&comp->items));
+    TRY(ensure_buf(&comp->items, comp->allocator));
     status = byte_buffer_append(
         comp->items, slice_from_parts(reinterpret_cast(const u8*, &item), sizeof(item))
     );
@@ -507,7 +508,7 @@ static ExecStatus add_words(Workspace* workspace, const EditCtx* edit, const Com
         .head = cursor->head,
         .back = comp->word_back,
     };
-    status = set_init(&pass.set, comp_item_count(comp) + COMP_WORD_ITEMS_MAX);
+    status = set_init(&pass.set, workspace->allocator, comp_item_count(comp) + COMP_WORD_ITEMS_MAX);
     for (u64 i = 0; status == STATUS_OK && i < comp_item_count(comp); i += 1U) {
         set_add(&pass.set, comp, i);
     }
@@ -661,7 +662,7 @@ static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted
             match_score = 0;
         }
         CompMatch match = { .item = u32_from_u64(i), .score = match_score };
-        TRY(ensure_buf(&comp->matches));
+        TRY(ensure_buf(&comp->matches, comp->allocator));
         ExecStatus status = byte_buffer_append(
             comp->matches, slice_from_parts(reinterpret_cast(const u8*, &match), sizeof(match))
         );
@@ -1332,13 +1333,13 @@ static ExecStatus prepare_accept(
     const CompMatch* match = &comp_matches(comp)[min_u64(comp->selected, matches - 1U)];
     const CompItem item = comp_items(comp)[match->item];
     AcceptEdit accept = { 0 };
-    tedit_init(&accept.list);
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &accept.texts);
+    tedit_init(&accept.list, workspace->allocator);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &accept.texts);
     if (status == STATUS_OK) {
-        status = sel_set_create(allocator_heap(), &accept.swept);
+        status = sel_set_create(workspace->allocator, &accept.swept);
     }
     if (status == STATUS_OK) {
-        status = sel_set_create(allocator_heap(), &accept.cursors);
+        status = sel_set_create(workspace->allocator, &accept.cursors);
     }
     bool fit = false;
     if (status == STATUS_OK) {

@@ -35,7 +35,7 @@
 [[nodiscard]] static ExecStatus bridge_reset_defaults(void* context) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     keymap_destroy(&workspace->keymap);
-    TRY(keymap_init_default(&workspace->keymap));
+    TRY(keymap_init_default(&workspace->keymap, workspace->allocator));
     WsOptions previous = workspace->options;
     workspace->options = ws_options_default();
     workspace->options.width_mode_overridden = previous.width_mode_overridden;
@@ -185,9 +185,9 @@ static void bridge_refresh_options(void* context) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     ByteBuffer* strings = nullptr;
     ByteBuffer* picker_items = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &strings);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &picker_items);
+        status = byte_buffer_create(workspace->allocator, 0, &picker_items);
     }
     for (u32 index = 0U; status == STATUS_OK && index < count; index += 1U) {
         status = picker_list_push(

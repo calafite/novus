@@ -111,7 +111,7 @@ static ExecStatus append_language_line(
 [[nodiscard]] ExecStatus gcmd_languages(Workspace* workspace) {
     assert(workspace != nullptr);
     ByteBuffer* text = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &text));
+    TRY(byte_buffer_create(workspace->allocator, 0, &text));
     ExecStatus status = append_text(text, "Built-in lexers and optional grammars\n\n");
     for (u32 index = 0; index < lexer_selectable_count(); index += 1U) {
         if (status != STATUS_OK) {
@@ -436,7 +436,7 @@ static ExecStatus expand_path(Workspace* workspace, ByteSlice path, ByteBuffer* 
         return STATUS_ERR_INVALID;
     }
     ByteBuffer* tmp = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &tmp));
+    TRY(byte_buffer_create(workspace->allocator, 0, &tmp));
     ExecStatus status = fs_expand_home(path, tmp);
     if (status == STATUS_OK) {
         byte_buffer_clear(out_path);
@@ -461,7 +461,7 @@ static ExecStatus expand_path(Workspace* workspace, ByteSlice path, ByteBuffer* 
 static ExecStatus compile_file(Workspace* workspace, Arena* scratch, const CompileFileArgs* args) {
     ByteSlice lang_name = grammar_lang_name(workspace->grammars, args->grammar_id);
     ByteBuffer* data = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &data));
+    TRY(byte_buffer_create(workspace->allocator, 0, &data));
     ExecStatus status = fs_read_file(scratch, args->path, data);
     if (status != STATUS_OK) {
         byte_buffer_destroy(data);
@@ -509,7 +509,7 @@ static ExecStatus load_default_highlights(
     bool report_warnings
 ) {
     ByteBuffer* path = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    TRY(byte_buffer_create(workspace->allocator, 0, &path));
     ExecStatus status = fs_config_dir(path);
     if (status == STATUS_ERR_NOT_FOUND) {
         byte_buffer_destroy(path);
@@ -587,7 +587,7 @@ static ExecStatus load_highlights_for(
  * @param path heap buffer holding the expanded library path.
  * @return success or an allocation error.
  */
-static ExecStatus ensure_relative_prefix(ByteBuffer** path) {
+static ExecStatus ensure_relative_prefix(Allocator allocator, ByteBuffer** path) {
     const u64 path_len = byte_buffer_length(*path);
     if (path_len == 0) {
         return STATUS_OK;
@@ -597,7 +597,7 @@ static ExecStatus ensure_relative_prefix(ByteBuffer** path) {
         return STATUS_OK;
     }
     ByteBuffer* prefixed = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &prefixed));
+    TRY(byte_buffer_create(allocator, 0, &prefixed));
     ExecStatus status = byte_buffer_append(prefixed, SLICE_LIT("./"));
     if (status == STATUS_OK) {
         status = byte_buffer_append(prefixed, byte_buffer_slice(*path));
@@ -641,10 +641,10 @@ static ExecStatus ensure_relative_prefix(ByteBuffer** path) {
         return status;
     }
     ByteBuffer* path = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    TRY(byte_buffer_create(workspace->allocator, 0, &path));
     status = expand_path(workspace, args[1], path);
     if (status == STATUS_OK) {
-        status = ensure_relative_prefix(&path);
+        status = ensure_relative_prefix(workspace->allocator, &path);
     }
     GrammarReport report = { 0 };
     ByteSlice full = byte_buffer_slice(path);
@@ -704,7 +704,7 @@ static ExecStatus ensure_relative_prefix(ByteBuffer** path) {
         return status;
     }
     ByteBuffer* path = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    TRY(byte_buffer_create(workspace->allocator, 0, &path));
     status = expand_path(workspace, args[1], path);
     if (status == STATUS_OK) {
         status =

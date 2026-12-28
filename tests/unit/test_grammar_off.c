@@ -39,7 +39,10 @@ static void test_directives_report_missing_support(void) {
     Arena* frame = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace ws = { 0 };
-    TEST_ASSERT(ws_open(&ws, frame, slice_empty(), 8, 40) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_all(&ws, allocator_heap(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 })
+        == STATUS_OK
+    );
     TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("language rust ext rs")) == STATUS_OK);
     TEST_ASSERT(
         ex_exec_line(&ws, frame, slice_from_cstr("grammar rust /x.so")) == STATUS_ERR_INVALID

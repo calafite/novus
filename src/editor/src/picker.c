@@ -102,6 +102,7 @@ typedef struct {
     u32 active_levels;
     u32 file_count;
     bool custom_root;
+    Allocator allocator;
     ByteSlice walk_root;
 } FileWalkCtx;
 
@@ -113,16 +114,17 @@ typedef struct {
 } GrammarScanCtx;
 
 /**
- * lazily allocate a heap byte buffer into slot when it is currently null.
+ * lazily allocate a byte buffer using allocator when slot is null.
  *
  * @param slot pointer to a byte buffer handle slot, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -208,10 +210,11 @@ static void picker_reset_contents(PickerState* picker) {
  * initialize picker state buffers and selection indices to empty defaults.
  *
  * @param picker picker state to initialize, must not be null.
+ * @param allocator allocator used for picker buffers.
  */
-void picker_init(PickerState* picker) {
+void picker_init(PickerState* picker, Allocator allocator) {
     assert(picker != nullptr);
-    *picker = (PickerState){ 0 };
+    *picker = (PickerState){ .allocator = allocator };
 }
 
 /**
@@ -940,11 +943,11 @@ static ExecStatus picker_refilter(PickerState* picker) {
         ByteSlice label = picker_item_label(picker, &items[index]);
         MatchOutput output = { 0 };
         if (query.len == 0) {
-            TRY(ensure_buf(&picker->matches));
+            TRY(ensure_buf(&picker->matches, picker->allocator));
             PickerMatch rec = { .item_idx = index, .score = 0 };
             TRY(append_raw(picker->matches, &rec, static_cast(u64, sizeof(rec))));
         } else if (fuzzy_match_dp(label, query, &output)) {
-            TRY(ensure_buf(&picker->matches));
+            TRY(ensure_buf(&picker->matches, picker->allocator));
             PickerMatch rec = { .item_idx = index, .score = output.score };
             TRY(append_raw(picker->matches, &rec, static_cast(u64, sizeof(rec))));
         }
@@ -1143,21 +1146,21 @@ static bool is_gitignored(
  *
  * @param walk file walk context to initialize, must not be null.
  */
-static ExecStatus file_walk_init(FileWalkCtx* walk) {
-    *walk = (FileWalkCtx){ 0 };
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->strings));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->items));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->work_str));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->work_stack));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->pending_dirs));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->names));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->entries));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->dir_buf));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->cur_rel_buf));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->rel_buf));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->open_buf));
-    TRY(byte_buffer_create(allocator_heap(), 0, &walk->gi_path));
-    return byte_buffer_create(allocator_heap(), 0, &walk->gi_data);
+static ExecStatus file_walk_init(FileWalkCtx* walk, Allocator allocator) {
+    *walk = (FileWalkCtx){ .allocator = allocator };
+    TRY(byte_buffer_create(allocator, 0, &walk->strings));
+    TRY(byte_buffer_create(allocator, 0, &walk->items));
+    TRY(byte_buffer_create(allocator, 0, &walk->work_str));
+    TRY(byte_buffer_create(allocator, 0, &walk->work_stack));
+    TRY(byte_buffer_create(allocator, 0, &walk->pending_dirs));
+    TRY(byte_buffer_create(allocator, 0, &walk->names));
+    TRY(byte_buffer_create(allocator, 0, &walk->entries));
+    TRY(byte_buffer_create(allocator, 0, &walk->dir_buf));
+    TRY(byte_buffer_create(allocator, 0, &walk->cur_rel_buf));
+    TRY(byte_buffer_create(allocator, 0, &walk->rel_buf));
+    TRY(byte_buffer_create(allocator, 0, &walk->open_buf));
+    TRY(byte_buffer_create(allocator, 0, &walk->gi_path));
+    return byte_buffer_create(allocator, 0, &walk->gi_data);
 }
 
 /**
@@ -1304,7 +1307,7 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
 
     assert(current.depth == walk->active_levels);
     assert(current.depth <= PICKER_MAX_DEPTH);
-    TRY(ignore_set_create(allocator_heap(), &walk->level_sets[current.depth]));
+    TRY(ignore_set_create(walk->allocator, &walk->level_sets[current.depth]));
     if (cur_rel.len == 0) {
         walk->level_prefix_len[current.depth] = 0U;
     } else {
@@ -1361,7 +1364,7 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
     }
 
     FileWalkCtx ctx = { 0 };
-    ExecStatus status = file_walk_init(&ctx);
+    ExecStatus status = file_walk_init(&ctx, workspace->allocator);
     ctx.custom_root = !is_default_root;
     if (ctx.custom_root) {
         ctx.walk_root = root_dir;
@@ -1405,12 +1408,12 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
     ByteBuffer* strings = nullptr;
     ByteBuffer* items = nullptr;
     ByteBuffer* label_buf = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &strings);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &items);
+        status = byte_buffer_create(workspace->allocator, 0, &items);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &label_buf);
+        status = byte_buffer_create(workspace->allocator, 0, &label_buf);
     }
 
     for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL);
@@ -1520,12 +1523,12 @@ static ExecStatus diag_label(
     ByteBuffer* strings = nullptr;
     ByteBuffer* items = nullptr;
     ByteBuffer* label_buf = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &strings);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &items);
+        status = byte_buffer_create(workspace->allocator, 0, &items);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &label_buf);
+        status = byte_buffer_create(workspace->allocator, 0, &label_buf);
     }
     const LspDiag* all = lsp_diags_items(set);
     for (u64 index = 0; status == STATUS_OK && index < lsp_diags_count(set); index += 1U) {
@@ -1657,18 +1660,18 @@ static ExecStatus grammar_status_label(
     GrammarScanCtx ctx = { 0 };
     ByteBuffer* strings = nullptr;
     ByteBuffer* items = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &ctx.cfg_dir);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &ctx.cfg_dir);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &ctx.so_path);
+        status = byte_buffer_create(workspace->allocator, 0, &ctx.so_path);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &ctx.label_buf);
+        status = byte_buffer_create(workspace->allocator, 0, &ctx.label_buf);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &strings);
+        status = byte_buffer_create(workspace->allocator, 0, &strings);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &items);
+        status = byte_buffer_create(workspace->allocator, 0, &items);
     }
 
     if (status == STATUS_OK) {
@@ -1790,7 +1793,7 @@ static ExecStatus grammar_status_label(
  * @return success on completion, or an allocation error.
  */
 static ExecStatus query_insert(PickerState* picker, ByteSlice bytes) {
-    TRY(ensure_buf(&picker->query));
+    TRY(ensure_buf(&picker->query, picker->allocator));
     u64 old_len = byte_buffer_length(picker->query);
     u32 cur = picker->cursor;
     TRY(byte_buffer_resize(picker->query, old_len + bytes.len));

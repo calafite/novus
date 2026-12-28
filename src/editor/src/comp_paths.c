@@ -30,16 +30,17 @@ typedef struct {
 } DirListing;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -174,7 +175,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     if (byte_buffer_length(comp->dirs) + need > COMP_DIR_CACHE_MAX) {
         return STATUS_OK;
     }
-    TRY(ensure_buf(&comp->dirs));
+    TRY(ensure_buf(&comp->dirs, comp->allocator));
     const DirHeader head = {
         .key_len = u32_from_u64(key.len),
         .names_len = u32_from_u64(names_len),
@@ -218,8 +219,8 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     }
     ByteBuffer* tmp_names = nullptr;
     ByteBuffer* tmp_entries = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &tmp_names));
-    status = byte_buffer_create(allocator_heap(), 0, &tmp_entries);
+    TRY(byte_buffer_create(comp->allocator, 0, &tmp_names));
+    status = byte_buffer_create(comp->allocator, 0, &tmp_entries);
     if (status == STATUS_OK) {
         status = fs_list_dir(scratch, path, tmp_names, tmp_entries);
     }
@@ -301,11 +302,11 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     DirListing listing
 ) {
     ByteBuffer* path = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    TRY(byte_buffer_create(comp->allocator, 0, &path));
     ExecStatus status = STATUS_ERR_NOT_FOUND;
     if (dir_text.ptr[0] == '~') {
         ByteBuffer* tmp_home = nullptr;
-        status = byte_buffer_create(allocator_heap(), 0, &tmp_home);
+        status = byte_buffer_create(comp->allocator, 0, &tmp_home);
         if (status == STATUS_OK) {
             status = fs_expand_home(dir_text, tmp_home);
         }
@@ -378,7 +379,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
         }
     }
     if (status == STATUS_OK) {
-        status = ensure_buf(&comp->items);
+        status = ensure_buf(&comp->items, comp->allocator);
     }
     if (status == STATUS_OK) {
         status = byte_buffer_append(
@@ -421,9 +422,9 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     }
     ByteBuffer* names = nullptr;
     ByteBuffer* entries = nullptr;
-    status = byte_buffer_create(allocator_heap(), 0, &names);
+    status = byte_buffer_create(comp->allocator, 0, &names);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &entries);
+        status = byte_buffer_create(comp->allocator, 0, &entries);
     }
     if (status == STATUS_OK) {
         const DirListing listing = { .names = names, .entries = entries };

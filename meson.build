@@ -486,7 +486,7 @@ test_core = executable(
 test_oom = executable(
     'test_oom',
     ['tests/unit/test_oom.c'],
-    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_lsp_dep, dl_dep],
 )
 
 test_git = executable(

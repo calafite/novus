@@ -86,16 +86,17 @@ typedef struct {
 } IndentPlan;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -430,7 +431,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     } else {
         const UndoNode* node = undo_tree_get_const(buffer_undo_tree(edit->buf), after);
         ChangeSet* cloned = nullptr;
-        TRY(change_set_clone(allocator_heap(), undo_node_changes(node), &cloned));
+        TRY(change_set_clone(edit->ws->allocator, undo_node_changes(node), &cloned));
         change_set_destroy(edit->ws->changes);
         edit->ws->changes = cloned;
     }
@@ -504,7 +505,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     assert(slot != nullptr);
 
     ByteBuffer* scratch = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &scratch);
+    ExecStatus status = byte_buffer_create(edit->ws->allocator, 0, &scratch);
     const Selection* items = sel_set_items(edit->view->sel);
     const u64 count = sel_set_count(edit->view->sel);
 
@@ -537,9 +538,9 @@ cleanup:
 
     ByteBuffer* joined = nullptr;
     ByteBuffer* sequence = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &joined);
+    ExecStatus status = byte_buffer_create(edit->ws->allocator, 0, &joined);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &sequence);
+        status = byte_buffer_create(edit->ws->allocator, 0, &sequence);
     }
     if (status != STATUS_OK) {
         goto cleanup;
@@ -555,7 +556,7 @@ cleanup:
         }
     }
     TRY_CLEANUP(osc52_build_copy(byte_buffer_slice(joined), sequence));
-    TRY_CLEANUP(ensure_buf(&edit->ws->output));
+    TRY_CLEANUP(ensure_buf(&edit->ws->output, edit->ws->allocator));
     status = byte_buffer_append(edit->ws->output, byte_buffer_slice(sequence));
 
 cleanup:
@@ -593,7 +594,7 @@ cleanup:
     assert(edit != nullptr);
 
     RegSlot slot = { 0 };
-    reg_slot_init(&slot);
+    reg_slot_init(&slot, edit->ws->allocator);
     ExecStatus status = gather_selected_text(edit, &slot);
     if (status == STATUS_OK) {
         status = store_yank(edit, &slot);
@@ -831,7 +832,7 @@ cleanup:
     TRY(plan_paste(edit, after, frame, &plan));
 
     SelectionSet* points = nullptr;
-    ExecStatus status = sel_set_create(allocator_heap(), &points);
+    ExecStatus status = sel_set_create(edit->ws->allocator, &points);
     if (status != STATUS_OK) {
         goto cleanup;
     }
@@ -915,7 +916,7 @@ cleanup:
     Scan scan = { 0 };
     scan_init(&scan, edit->buf);
     ByteBuffer* scratch = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &scratch);
+    ExecStatus status = byte_buffer_create(edit->ws->allocator, 0, &scratch);
     const Selection* items = sel_set_items(edit->view->sel);
     const u64 count = sel_set_count(edit->view->sel);
 
@@ -946,7 +947,7 @@ cleanup:
     assert(frame != nullptr);
 
     RegSlot texts = { 0 };
-    reg_slot_init(&texts);
+    reg_slot_init(&texts, edit->ws->allocator);
     ExecStatus status = build_replacements(edit, replacement, &texts);
     if (status != STATUS_OK) {
         goto cleanup;
@@ -1215,9 +1216,9 @@ cleanup:
     const u32 steps = max_u32(count, 1U);
     SelectionSet* edits = nullptr;
     ByteBuffer* overshoot = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &overshoot);
+    ExecStatus status = byte_buffer_create(edit->ws->allocator, 0, &overshoot);
     if (status == STATUS_OK) {
-        status = sel_set_create(allocator_heap(), &edits);
+        status = sel_set_create(edit->ws->allocator, &edits);
     }
     if (status == STATUS_OK) {
         status = collect_line_edits(edit, dedent, steps, edits, overshoot);

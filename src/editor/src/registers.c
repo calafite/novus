@@ -13,16 +13,17 @@
 #include <assert.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -50,11 +51,12 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
  * initializes an empty register slot ready to accept pushed entries.
  *
  * @param slot register slot to initialize, must not be null.
+ * @param allocator allocator used for slot storage.
  */
-void reg_slot_init(RegSlot* slot) {
+void reg_slot_init(RegSlot* slot, Allocator allocator) {
     assert(slot != nullptr);
 
-    *slot = (RegSlot){ 0 };
+    *slot = (RegSlot){ .allocator = allocator };
 }
 
 /**
@@ -83,8 +85,8 @@ void reg_slot_destroy(RegSlot* slot) {
     assert(slot != nullptr);
     assert(value.len == 0 || value.ptr != nullptr);
 
-    TRY(ensure_buf(&slot->bytes));
-    TRY(ensure_buf(&slot->spans));
+    TRY(ensure_buf(&slot->bytes, slot->allocator));
+    TRY(ensure_buf(&slot->spans, slot->allocator));
     const ByteSpan span = { .off = byte_buffer_length(slot->bytes), .len = value.len };
     ExecStatus status = byte_buffer_append(slot->bytes, value);
     if (status != STATUS_OK) {
@@ -139,12 +141,13 @@ void reg_slot_destroy(RegSlot* slot) {
  * the default slot.
  *
  * @param regs register bank to initialize, must not be null.
+ * @param allocator allocator used for all register slot storage.
  */
-void reg_init(Registers* regs) {
+void reg_init(Registers* regs, Allocator allocator) {
     assert(regs != nullptr);
 
     for (u8 index = 0; index < REG_COUNT; index += 1U) {
-        reg_slot_init(&regs->slots[index]);
+        reg_slot_init(&regs->slots[index], allocator);
     }
     regs->last_yank = REG_DEFAULT;
 }

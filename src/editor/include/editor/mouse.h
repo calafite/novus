@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/types.h"
 #include "term/input.h"
@@ -46,9 +47,10 @@ typedef struct {
  * initializes mouse interaction state and its underlying hit map.
  *
  * @param mouse mouse state to initialize, must not be null.
+ * @param allocator allocator used for the hit map.
  * @return execution status; STATUS_OK on success or error status.
  */
-[[nodiscard]] ExecStatus mouse_state_init(MouseState* mouse);
+[[nodiscard]] ExecStatus mouse_state_init(MouseState* mouse, Allocator allocator);
 
 /**
  * releases resources owned by mouse interaction state.

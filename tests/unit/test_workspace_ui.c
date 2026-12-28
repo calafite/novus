@@ -399,7 +399,8 @@ static void test_multiple_files_open_as_buffers(void) {
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     TEST_ASSERT(
         ws_open_all(
-            &fx.ws, scratch, (WsOpenSpec){ .paths = slices, .count = 2, .rows = ROWS, .cols = 60 }
+            &fx.ws, allocator_heap(), scratch,
+            (WsOpenSpec){ .paths = slices, .count = 2, .rows = ROWS, .cols = 60 }
         )
         == STATUS_OK
     );

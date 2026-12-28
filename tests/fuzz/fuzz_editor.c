@@ -359,7 +359,13 @@ static void open_fixture(Fx* fx, const ByteBuffer* text, const ByteBuffer* path,
     *fx = (Fx){ .now = FX_SECOND_NS };
     TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
     ByteSlice path_s = slice_from_parts(path_data, path_len - 1U);
-    TEST_ASSERT(ws_open(&fx->ws, fx->frame, path_s, 6, cols) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_all(
+            &fx->ws, allocator_heap(), fx->frame,
+            (WsOpenSpec){ .paths = &path_s, .count = 1, .rows = 6, .cols = cols }
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_grid_create(allocator_heap(), 6, cols, &fx->grid) == STATUS_OK);
 }
 

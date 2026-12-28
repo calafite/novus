@@ -7,6 +7,7 @@
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/types.h"
 
@@ -33,6 +34,7 @@ typedef struct {
  * its entries.
  */
 typedef struct {
+    Allocator allocator;
     ByteBuffer* entries;
     u64 cur;
 } JumpList;
@@ -41,8 +43,9 @@ typedef struct {
  * initializes an empty jump history list.
  *
  * @param list jump list to initialize, must not be null.
+ * @param allocator allocator used for jump entry storage.
  */
-void jumps_init(JumpList* list);
+void jumps_init(JumpList* list, Allocator allocator);
 
 /**
  * releases all heap storage owned by a jump history list and resets its cursor

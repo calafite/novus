@@ -30,16 +30,17 @@
 #include "selection/selection.h"
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -84,7 +85,7 @@ static u32 bridge_find_buffer(void* context, Arena* scratch, ByteSlice path) {
         return found.raw;
     }
     ByteBuffer* resolved = nullptr;
-    if (byte_buffer_create(allocator_heap(), 0, &resolved) == STATUS_OK) {
+    if (byte_buffer_create(workspace->allocator, 0, &resolved) == STATUS_OK) {
         if (fs_resolve_path(scratch, path, resolved) == STATUS_OK) {
             found = ws_find_path(workspace, byte_buffer_slice(resolved));
         }
@@ -239,9 +240,9 @@ static ExecStatus bridge_show_locations(void* context, const LspLocation* items,
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     ByteBuffer* strings = nullptr;
     ByteBuffer* entries = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &strings);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &entries);
+        status = byte_buffer_create(workspace->allocator, 0, &entries);
     }
     for (u32 index = 0; status == STATUS_OK && index < count; index += 1U) {
         status = picker_list_push(
@@ -264,9 +265,9 @@ static ExecStatus bridge_show_actions(void* context, const LspActionItem* items,
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     ByteBuffer* strings = nullptr;
     ByteBuffer* entries = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &strings);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &entries);
+        status = byte_buffer_create(workspace->allocator, 0, &entries);
     }
     for (u32 index = 0; status == STATUS_OK && index < count; index += 1U) {
         status = picker_list_push(
@@ -303,7 +304,7 @@ static ExecStatus push_comp_string(CompState* comp, ByteSlice text, u32* out_off
     if (before + text.len > COMP_STRINGS_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    TRY(ensure_buf(&comp->strings));
+    TRY(ensure_buf(&comp->strings, comp->allocator));
     *out_off = narrow_u32(before);
     TRY(byte_buffer_append(comp->strings, text));
     *out_len = narrow_u32(byte_buffer_length(comp->strings) - *out_off);
@@ -345,14 +346,14 @@ static ExecStatus push_comp_item(
             .end_char = extra_src->end_char,
         };
         TRY(push_comp_string(comp, extra_src->text, &extra.text_off, &extra.text_len));
-        TRY(ensure_buf(&comp->extras));
+        TRY(ensure_buf(&comp->extras, comp->allocator));
         TRY(byte_buffer_append(
             comp->extras,
             slice_from_parts(reinterpret_cast(const u8*, &extra), static_cast(u64, sizeof(extra)))
         ));
         item.extra_count += 1U;
     }
-    TRY(ensure_buf(&comp->items));
+    TRY(ensure_buf(&comp->items, comp->allocator));
     return byte_buffer_append(
         comp->items,
         slice_from_parts(reinterpret_cast(const u8*, &item), static_cast(u64, sizeof(item)))
@@ -405,7 +406,7 @@ static ExecStatus bridge_update_completions(void* context, const LspCompletionBa
 static ExecStatus bridge_prompt_rename(void* context, ByteSlice current_name) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     TRY(ex_prompt_open(workspace, PROMPT_RENAME));
-    TRY(ensure_buf(&workspace->prompt.text));
+    TRY(ensure_buf(&workspace->prompt.text, workspace->allocator));
     TRY(byte_buffer_append(workspace->prompt.text, current_name));
     workspace->prompt.cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
     return STATUS_OK;
@@ -446,7 +447,7 @@ static ExecStatus bridge_apply_edits(
 ) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     TextEditList list = { 0 };
-    tedit_init(&list);
+    tedit_init(&list, workspace->allocator);
     ExecStatus status = STATUS_OK;
     for (u32 index = 0; status == STATUS_OK && index < count; index += 1U) {
         u64 start = edits[index].byte_offset;

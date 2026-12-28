@@ -22,16 +22,17 @@
 #include <assert.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -47,13 +48,13 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     assert(out_blob != nullptr);
 
     ByteBuffer* encoded = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0U, &encoded);
+    ExecStatus status = byte_buffer_create(context->ws->allocator, 0U, &encoded);
     if (status != STATUS_OK) {
         return status;
     }
     status = sel_set_encode(context->view->sel, encoded);
     if (status == STATUS_OK) {
-        status = ensure_buf(&context->ws->scratch_buf);
+        status = ensure_buf(&context->ws->scratch_buf, context->ws->allocator);
     }
     if (status == STATUS_OK) {
         byte_buffer_clear(context->ws->scratch_buf);
@@ -118,7 +119,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
         blob = undo_node_pre_selection(node);
     }
     SelectionSet* restored = nullptr;
-    ExecStatus status = sel_set_create(allocator_heap(), &restored);
+    ExecStatus status = sel_set_create(context->ws->allocator, &restored);
     if (status != STATUS_OK) {
         return status;
     }

@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-27
-# modified: 2026-12-27
+# modified: 2026-12-28
 
 """Exercise Novus C23 convention and DAG checks against temporary fixtures."""
 
@@ -491,6 +491,53 @@ class ConventionsCheckTest(unittest.TestCase):
         )
         disabled = self.run_check("--paths", "src/core/cond_bad.c", "--no-density")
         self.assertEqual(disabled.returncode, 0, disabled.stderr)
+
+
+    def test_no_ambient_heap_policy_and_comment_string_masking(self):
+        """Reject allocator_heap calls outside allowed roots while ignoring comments and strings."""
+        self.add_file(
+            "src/editor/src/ambient_bad.c",
+            HEADER
+            + "/**\n * allocates memory.\n */\n"
+            + "int make_item(void) {\n"
+            + '    const char* text = "allocator_heap()";\n'
+            + "    /* allocator_heap(); */\n"
+            + "    // allocator_heap();\n"
+            + "    allocator_heap();\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        self.add_file(
+            "src/editor/src/app.c",
+            HEADER
+            + "/**\n * wires root allocator.\n */\n"
+            + "int boot(void) {\n"
+            + "    allocator_heap();\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        self.add_file(
+            "src/core/src/allocator.c",
+            HEADER
+            + "/**\n * returns heap allocator.\n */\n"
+            + "int heap_def(void) {\n"
+            + "    allocator_heap();\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        result = self.run_check(
+            "--paths",
+            "src/editor/src/ambient_bad.c",
+            "src/editor/src/app.c",
+            "src/core/src/allocator.c",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("src/editor/src/ambient_bad.c:13: no-ambient-heap:", result.stderr)
+        self.assertNotIn("src/editor/src/ambient_bad.c:10:", result.stderr)
+        self.assertNotIn("src/editor/src/ambient_bad.c:11:", result.stderr)
+        self.assertNotIn("src/editor/src/ambient_bad.c:12:", result.stderr)
+        self.assertNotIn("src/editor/src/app.c", result.stderr)
+        self.assertNotIn("src/core/src/allocator.c", result.stderr)
 
 
 if __name__ == "__main__":

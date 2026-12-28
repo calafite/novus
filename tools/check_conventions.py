@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-27
-# modified: 2026-12-27
+# modified: 2026-12-28
 
 """Enforce Novus C23 refactor conventions and module DAG boundaries."""
 
@@ -21,6 +21,7 @@ HEADER = re.compile(
     rb" \*/(?:\n|\Z)"
 )
 RAW_ALLOC = re.compile(r"(?<![.>])\b(malloc|calloc|realloc|free)\s*\(")
+AMBIENT_HEAP = re.compile(r"(?<![.>])\ballocator_heap\s*\(")
 RAW_NUMERIC_TYPE = re.compile(
     r"\b(int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t"
     r"|size_t|ptrdiff_t|uintptr_t|intptr_t)\b"
@@ -41,6 +42,12 @@ RAW_ALLOC_ALLOWED = frozenset({
     "src/core/arena.c",
     "src/core/src/mem.c",
     "src/core/src/arena.c",
+})
+
+AMBIENT_HEAP_ALLOWED = frozenset({
+    "src/core/include/core/allocator.h",
+    "src/core/src/allocator.c",
+    "src/editor/src/app.c",
 })
 
 TYPES_HEADER_ALLOWED = frozenset({
@@ -862,6 +869,24 @@ def check_allocs(path, masked, offsets):
     return issues
 
 
+def check_ambient_heap(path, masked, offsets):
+    """Reject ambient allocator_heap calls outside the allocator module and composition root."""
+    if path in AMBIENT_HEAP_ALLOWED:
+        return []
+    issues = []
+    for match in AMBIENT_HEAP.finditer(masked):
+        line = line_number(offsets, match.start())
+        issues.append(
+            format_issue(
+                path,
+                line,
+                "no-ambient-heap",
+                "direct call to allocator_heap is forbidden outside allocator.c and app.c",
+            )
+        )
+    return issues
+
+
 def check_docs(path, text, doc_blocks, functions, offsets):
     """Require lowercase doc blocks immediately above every function definition."""
     issues = []
@@ -1152,6 +1177,7 @@ def check_file(root, path, strict_names, density_limits):
     issues.extend(check_header(path, raw_bytes))
     issues.extend(check_emdash(path, text))
     issues.extend(check_allocs(path, masked, offsets))
+    issues.extend(check_ambient_heap(path, masked, offsets))
     issues.extend(check_numeric_types(path, masked, offsets))
     issues.extend(check_raw_casts(path, body_code, no_comments, offsets))
     issues.extend(check_docs(path, text, doc_blocks, functions, offsets))

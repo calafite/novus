@@ -8,13 +8,18 @@
 #include "buffer/text_source.h"
 #include "buffer/undo.h"
 #include "core/allocator.h"
+#include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/workspace.h"
 #include "fault_allocator.h"
+#include "lsp/lsp.h"
+#include "lsp/ui.h"
 #include "regex/regex.h"
 #include "selection/selection.h"
 #include "test_harness.h"
+#include "workspace_internal.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -426,6 +431,86 @@ static void test_oom_regex_search(void) {
 }
 
 /**
+ * create and tear down Lsp, LspUi, and LspDoc handles under allocator.
+ *
+ * @param allocator allocator under test
+ * @return execution status; STATUS_OK when every object is created, or an error status on failure
+ */
+static ExecStatus run_lsp_lifecycle_cycle(Allocator allocator) {
+    ExecStatus status = STATUS_OK;
+    Lsp* lsp = nullptr;
+    LspUi* ui = nullptr;
+    LspDoc* doc = nullptr;
+
+    TRY_CLEANUP(lsp_create(allocator, &lsp));
+    TRY_CLEANUP(lsp_ui_create(allocator, &ui));
+    TRY_CLEANUP(lsp_doc_create(allocator, &doc));
+
+cleanup:
+    lsp_doc_destroy(doc);
+    lsp_ui_destroy(ui);
+    lsp_destroy(lsp);
+    return status;
+}
+
+/**
+ * sweep OOM fail points across Lsp, LspUi, and LspDoc create and destroy paths.
+ */
+static void test_oom_lsp_lifecycle(void) {
+    u64 fail_point = 0;
+    while (fail_point < OOM_MAX_STEPS) {
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        fault_allocator_arm(&fault, fail_point);
+        ExecStatus status = run_lsp_lifecycle_cycle(fault_allocator_iface(&fault));
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        if (fault.total_failures == 0) {
+            TEST_ASSERT(status == STATUS_OK);
+            fprintf(stdout, "  oom sweep lsp_lifecycle: %" PRIu64 " fail-points\n", fail_point);
+            return;
+        }
+        TEST_ASSERT(status == STATUS_ERR_OOM);
+        fail_point += 1U;
+    }
+    TEST_ASSERT(false);
+}
+
+/**
+ * sweep OOM fail points across Workspace open (scratch buffer) and destroy lifecycle.
+ */
+static void test_oom_workspace(void) {
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
+
+    u64 fail_point = 0;
+    while (fail_point < OOM_MAX_STEPS) {
+        arena_reset(scratch);
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        fault_allocator_arm(&fault, fail_point);
+        Workspace workspace = { 0 };
+        ExecStatus status = ws_open_all(
+            &workspace, fault_allocator_iface(&fault), scratch,
+            (WsOpenSpec){ .rows = 24, .cols = 80 }
+        );
+        if (status == STATUS_OK) {
+            ws_destroy(&workspace);
+        }
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        if (fault.total_failures == 0) {
+            TEST_ASSERT(status == STATUS_OK);
+            arena_destroy(scratch);
+            fprintf(stdout, "  oom sweep workspace: %" PRIu64 " fail-points\n", fail_point);
+            return;
+        }
+        TEST_ASSERT(status == STATUS_ERR_OOM);
+        fail_point += 1U;
+    }
+    arena_destroy(scratch);
+    TEST_ASSERT(false);
+}
+
+/**
  * run all out-of-memory fail-point sweep tests.
  *
  * @return zero on success
@@ -438,6 +523,8 @@ int main(void) {
         { "oom_selection", test_oom_selection },
         { "oom_regex_compile", test_oom_regex_compile },
         { "oom_regex_search", test_oom_regex_search },
+        { "oom_lsp_lifecycle", test_oom_lsp_lifecycle },
+        { "oom_workspace", test_oom_workspace },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

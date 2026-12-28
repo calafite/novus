@@ -8,6 +8,7 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -316,24 +317,12 @@ typedef enum : u8 {
 WsOptions ws_options_default(void);
 
 /**
- * initialize a workspace opening an initial file or empty scratch buffer.
+ * return the allocator injected when initializing workspace.
  *
- * leaves nothing allocated if initialization fails.
- *
- * @param workspace workspace storage to initialize, must not be null.
- * @param scratch scratch arena for filesystem path resolution.
- * @param path initial file path, or empty for a scratch buffer.
- * @param rows initial terminal height in cells.
- * @param cols initial terminal width in cells.
- * @return success status STATUS_OK, or an initialization or file error.
+ * @param workspace non-null workspace handle.
+ * @return allocator used for workspace-owned allocations.
  */
-[[nodiscard]] ExecStatus ws_open(
-    Workspace* workspace,
-    Arena* scratch,
-    ByteSlice path,
-    u16 rows,
-    u16 cols
-);
+[[nodiscard]] Allocator ws_allocator(const Workspace* workspace);
 
 /**
  * initialize a workspace opening multiple files, deduplicating identical real paths.
@@ -341,11 +330,17 @@ WsOptions ws_options_default(void);
  * leaves nothing allocated if initialization fails.
  *
  * @param workspace workspace storage to initialize, must not be null.
+ * @param allocator allocator used for all workspace-owned allocations.
  * @param scratch scratch arena for filesystem path resolution.
  * @param spec initial file path list and terminal dimensions.
  * @return success status STATUS_OK, or an initialization or file error.
  */
-[[nodiscard]] ExecStatus ws_open_all(Workspace* workspace, Arena* scratch, WsOpenSpec spec);
+[[nodiscard]] ExecStatus ws_open_all(
+    Workspace* workspace,
+    Allocator allocator,
+    Arena* scratch,
+    WsOpenSpec spec
+);
 
 /**
  * release all resources owned by a workspace.

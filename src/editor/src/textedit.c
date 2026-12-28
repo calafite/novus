@@ -19,16 +19,17 @@
 #include <stdlib.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -99,7 +100,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
         reinterpret_cast(TextEdit*, reinterpret_cast(void*, byte_buffer_mutable_data(list->edits)));
     const u64 count = tedit_count(list);
     ByteBuffer* merged_text = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &merged_text));
+    TRY(byte_buffer_create(list->allocator, 0, &merged_text));
 
     u64 kept = 0;
     ExecStatus status = STATUS_OK;
@@ -197,7 +198,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     assert(texts != nullptr);
 
     BufferSlot* slot = ws_buffer(workspace, buffer);
-    TRY(ensure_buf(&workspace->scratch_buf));
+    TRY(ensure_buf(&workspace->scratch_buf, workspace->allocator));
     ByteBuffer* blob = workspace->scratch_buf;
     ExecStatus status = encode_undo_selections(workspace, buffer, edits, blob);
     if (status != STATUS_OK) {
@@ -232,10 +233,10 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
  *
  * @param list edit list to initialize, must not be null.
  */
-void tedit_init(TextEditList* list) {
+void tedit_init(TextEditList* list, Allocator allocator) {
     assert(list != nullptr);
 
-    *list = (TextEditList){ 0 };
+    *list = (TextEditList){ .allocator = allocator };
 }
 
 /**
@@ -337,8 +338,8 @@ void tedit_clear(TextEditList* list) {
         return STATUS_ERR_OVERFLOW;
     }
 
-    TRY(ensure_buf(&list->text));
-    TRY(ensure_buf(&list->edits));
+    TRY(ensure_buf(&list->text, list->allocator));
+    TRY(ensure_buf(&list->edits, list->allocator));
     const TextEdit edit = {
         .start = start,
         .end = end,
@@ -464,9 +465,9 @@ void tedit_clear(TextEditList* list) {
 
     SelectionSet* edits = nullptr;
     ByteBuffer* texts = nullptr;
-    status = byte_buffer_create(allocator_heap(), 0, &texts);
+    status = byte_buffer_create(workspace->allocator, 0, &texts);
     if (status == STATUS_OK) {
-        status = sel_set_create(allocator_heap(), &edits);
+        status = sel_set_create(workspace->allocator, &edits);
     }
     if (status == STATUS_OK) {
         status = tedit_to_set(list, edits, texts);

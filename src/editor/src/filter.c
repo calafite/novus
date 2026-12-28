@@ -39,6 +39,7 @@ typedef enum : u8 {
 } DrainResult;
 
 typedef struct {
+    Allocator allocator;
     SelectionSet* edits;
     ByteBuffer* text;
     ByteBuffer* spans;
@@ -48,16 +49,17 @@ typedef struct {
 } ApplyPlan;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -139,7 +141,12 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
  * @param end exclusive ending byte offset in the buffer.
  * @return execution status from creating the output page list.
  */
-[[nodiscard]] static ExecStatus target_init(FilterTarget* target, u64 start, u64 end) {
+[[nodiscard]] static ExecStatus target_init(
+    FilterTarget* target,
+    Allocator allocator,
+    u64 start,
+    u64 end
+) {
     assert(target != nullptr);
 
     *target = (FilterTarget){
@@ -150,7 +157,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
         .state = FILTER_TARGET_QUEUED,
     };
     target->err = nullptr;
-    return page_list_create(allocator_heap(), &target->out);
+    return page_list_create(allocator, &target->out);
 }
 
 /**
@@ -499,7 +506,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
  * @param target running filter target producing stderr, must not be null.
  * @return success on drain or stream close, or an out-of-memory error.
  */
-[[nodiscard]] static ExecStatus drain_stderr(FilterTarget* target) {
+[[nodiscard]] static ExecStatus drain_stderr(FilterTarget* target, Allocator allocator) {
     assert(target != nullptr);
 
     u8 chunk[FILTER_ERR_READ_BYTES];
@@ -511,7 +518,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
             const u64 room = FILTER_STDERR_CAP - min_u64(err_len, FILTER_STDERR_CAP);
             const u64 take = min_u64(io.count, room);
             if (take > 0) {
-                TRY(ensure_buf(&target->err));
+                TRY(ensure_buf(&target->err, allocator));
                 TRY(byte_buffer_append(target->err, slice_from_parts(chunk, take)));
             }
             break;
@@ -563,7 +570,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
             continue;
         }
         const ByteSlice command = byte_buffer_slice(batch->command);
-        const ExecStatus spawn_status = process_spawn(allocator_heap(), command, &target->proc);
+        const ExecStatus spawn_status = process_spawn(workspace->allocator, command, &target->proc);
         if (spawn_status == STATUS_ERR_BUSY) {
             if (batch->live > 0) {
                 return STATUS_OK;
@@ -720,10 +727,10 @@ static void fail_with_text(Workspace* workspace, const char* text) {
  *
  * @param plan plan storage to initialize, must not be null.
  */
-static void plan_init(ApplyPlan* plan) {
+static void plan_init(ApplyPlan* plan, Allocator allocator) {
     assert(plan != nullptr);
 
-    *plan = (ApplyPlan){ 0 };
+    *plan = (ApplyPlan){ .allocator = allocator };
 }
 
 /**
@@ -785,19 +792,19 @@ static void plan_destroy(ApplyPlan* plan) {
     assert(plan != nullptr);
     assert(target != nullptr);
 
-    TRY(ensure_buf(&plan->text));
+    TRY(ensure_buf(&plan->text, plan->allocator));
     const ByteSpan span = {
         .off = byte_buffer_length(plan->text),
         .len = page_list_length(target->out),
     };
     TRY(page_list_flatten(target->out, plan->text));
-    TRY(ensure_buf(&plan->spans));
+    TRY(ensure_buf(&plan->spans, plan->allocator));
     TRY(byte_buffer_append(
         plan->spans,
         slice_from_parts(reinterpret_cast(const u8*, &span), static_cast(u64, sizeof(span)))
     ));
     if (plan->edits == nullptr) {
-        TRY(sel_set_create(allocator_heap(), &plan->edits));
+        TRY(sel_set_create(plan->allocator, &plan->edits));
     }
     TRY(sel_set_push(plan->edits, sel_from_range(target->start, target->end, true)));
     page_list_clear(target->out);
@@ -817,7 +824,7 @@ static void plan_destroy(ApplyPlan* plan) {
     if (plan->kept == 0) {
         return STATUS_OK;
     }
-    TRY(ensure_buf(&plan->slices));
+    TRY(ensure_buf(&plan->slices, plan->allocator));
     TRY(byte_buffer_resize(plan->slices, plan->kept * static_cast(u64, sizeof(ByteSlice))));
 
     ByteSlice* slices = reinterpret_cast(
@@ -1096,9 +1103,9 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
     }
 
     ApplyPlan plan;
-    plan_init(&plan);
+    plan_init(&plan, workspace->allocator);
     FilterTarget* target = target_at(batch, 0);
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &plan.text);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &plan.text);
     if (status == STATUS_OK) {
         status = page_list_flatten(target->out, plan.text);
     }
@@ -1123,12 +1130,12 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
 
     const ByteSlice middle =
         slice_sub(slice_from_parts(new_bytes, new_len), prefix, new_len - suffix);
-    status = sel_set_create(allocator_heap(), &plan.edits);
+    status = sel_set_create(workspace->allocator, &plan.edits);
     if (status == STATUS_OK) {
         status = sel_set_push(plan.edits, sel_from_range(prefix, old_len - suffix, true));
     }
     if (status == STATUS_OK) {
-        status = ensure_buf(&plan.slices);
+        status = ensure_buf(&plan.slices, plan.allocator);
     }
     if (status == STATUS_OK) {
         status = byte_buffer_append(
@@ -1183,7 +1190,7 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
 
     u64 dropped = batch->dropped;
     ApplyPlan plan;
-    plan_init(&plan);
+    plan_init(&plan, workspace->allocator);
     ExecStatus status = plan_build(batch, &plan, &dropped);
     if (status == STATUS_OK && plan.kept == 0) {
         ws_set_message(workspace, "filter: all targets dropped");
@@ -1285,7 +1292,7 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
         status = drain_stdout(batch, target, &drained);
         break;
     case PROC_STDERR:
-        status = drain_stderr(target);
+        status = drain_stderr(target, workspace->allocator);
         break;
     }
     if (status != STATUS_OK) {
@@ -1417,6 +1424,32 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
 }
 
 /**
+ * initializes filter target slots for every selection in a started batch.
+ *
+ * @param batch active filter batch owning target storage, must not be null.
+ * @param allocator allocator used for each target output page list.
+ * @param selections source selections defining target byte ranges, must not be null.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus init_batch_targets(
+    FilterBatch* batch,
+    Allocator allocator,
+    const SelectionSet* selections
+) {
+    const u64 count = sel_set_count(selections);
+    const Selection* items = sel_set_items(selections);
+    for (u64 index = 0; index < count; index += 1U) {
+        const ExecStatus status = target_init(
+            target_at(batch, index), allocator, sel_start(items[index]), sel_end(items[index])
+        );
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
  * starts an asynchronous shell filter batch over the focused view's
  * selections. only one batch runs at a time; starting another while active
  * reports a status message instead.
@@ -1448,12 +1481,12 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
     batch->buffer = view->buffer;
     batch->view = workspace->focus;
     batch->primary = sel_set_primary_index(view->sel);
-    ExecStatus status = ensure_buf(&batch->command);
+    ExecStatus status = ensure_buf(&batch->command, workspace->allocator);
     if (status == STATUS_OK) {
         status = byte_buffer_append(batch->command, command);
     }
     if (status == STATUS_OK) {
-        status = ensure_buf(&batch->targets);
+        status = ensure_buf(&batch->targets, workspace->allocator);
     }
     if (status == STATUS_OK) {
         status = byte_buffer_resize(batch->targets, count * static_cast(u64, sizeof(FilterTarget)));
@@ -1464,17 +1497,13 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
         return status;
     }
 
-    const Selection* items = sel_set_items(view->sel);
-    for (u64 index = 0; index < count; index += 1U) {
-        status =
-            target_init(target_at(batch, index), sel_start(items[index]), sel_end(items[index]));
-        if (status != STATUS_OK) {
-            reset_batch(workspace);
-            return status;
-        }
+    status = init_batch_targets(batch, workspace->allocator, view->sel);
+    if (status != STATUS_OK) {
+        reset_batch(workspace);
+        return status;
     }
     if (kind == FILTER_PIPE) {
-        status = ensure_buf(&batch->input);
+        status = ensure_buf(&batch->input, workspace->allocator);
         if (status == STATUS_OK) {
             status = byte_range_snapshot(slot->buf, view->sel, batch->input, batch);
         }
@@ -1526,21 +1555,21 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
     batch->kind = FILTER_FORMAT;
     batch->buffer = ws_focused_view_const(workspace)->buffer;
     batch->view = workspace->focus;
-    ExecStatus status = ensure_buf(&batch->command);
+    ExecStatus status = ensure_buf(&batch->command, workspace->allocator);
     if (status == STATUS_OK) {
         status = byte_buffer_append(batch->command, command);
     }
     if (status == STATUS_OK) {
-        status = ensure_buf(&batch->targets);
+        status = ensure_buf(&batch->targets, workspace->allocator);
     }
     if (status == STATUS_OK) {
         status = byte_buffer_resize(batch->targets, static_cast(u64, sizeof(FilterTarget)));
     }
     if (status == STATUS_OK) {
-        status = target_init(target_at(batch, 0), 0, total_bytes);
+        status = target_init(target_at(batch, 0), workspace->allocator, 0, total_bytes);
     }
     if (status == STATUS_OK) {
-        status = ensure_buf(&batch->input);
+        status = ensure_buf(&batch->input, workspace->allocator);
     }
     if (status == STATUS_OK) {
         target_at(batch, 0)->input_len = total_bytes;

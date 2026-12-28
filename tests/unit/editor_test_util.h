@@ -74,7 +74,12 @@ static inline void fx_pin_classic_look(Workspace* ws) {
 static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
     *fx = (Fx){ .now = FX_SECOND_NS };
     TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
-    TEST_ASSERT(ws_open(&fx->ws, fx->frame, slice_empty(), rows, cols) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_all(
+            &fx->ws, allocator_heap(), fx->frame, (WsOpenSpec){ .rows = rows, .cols = cols }
+        )
+        == STATUS_OK
+    );
     fx_pin_classic_look(&fx->ws);
     fx_view(fx)->cfg.show_line_numbers = false;
     fx_view(fx)->cfg.wordwrap = false;

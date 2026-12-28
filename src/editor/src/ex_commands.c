@@ -108,7 +108,7 @@ static ExecStatus check_write_collision(
     ByteSlice path
 ) {
     ByteBuffer* real = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &real));
+    TRY(byte_buffer_create(context->workspace->allocator, 0, &real));
     ExecStatus status = fs_resolve_path(context->scratch, path, real);
     ByteSlice key = path;
     if (status == STATUS_OK) {
@@ -278,7 +278,7 @@ static ExecStatus find_buffer_path(
     BufferId* out_id
 ) {
     ByteBuffer* real = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &real));
+    TRY(byte_buffer_create(workspace->allocator, 0, &real));
     bool have_real = fs_resolve_path(scratch, target, real) == STATUS_OK;
     ByteSlice resolved = slice_empty();
     if (have_real) {
@@ -473,7 +473,7 @@ static ExecStatus cmd_messages(const ExCmdCtx* context) {
         return STATUS_OK;
     }
     ByteBuffer* text = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &text));
+    TRY(byte_buffer_create(workspace->allocator, 0, &text));
     ExecStatus status = format_messages(workspace, text);
     BufferId id = workspace->messages_buffer;
     bool need_new = buffer_id_is_null(id) || !slab_is_live(workspace->buffers, id.raw);

@@ -24,16 +24,17 @@ constexpr u64 GSIGNS_DRAIN_CHUNK = 4096;
 constexpr u64 NS_PER_MS = 1000000ULL;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -331,12 +332,12 @@ static void split_path(ByteSlice path, ByteSlice* folder, ByteSlice* name) {
     GitSigns* signs = &workspace->gsigns;
     const GitSignBaseline baseline = workspace->options.ui.git_sign_baseline;
     ByteBuffer* command = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &command);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &command);
     if (status == STATUS_OK) {
         status = build_command(command, path, baseline);
     }
     if (status == STATUS_OK) {
-        status = process_spawn(allocator_heap(), byte_buffer_slice(command), &signs->proc);
+        status = process_spawn(workspace->allocator, byte_buffer_slice(command), &signs->proc);
     }
     byte_buffer_destroy(command);
     slot->signs.stale = false;
@@ -367,9 +368,10 @@ static void split_path(ByteSlice path, ByteSlice* folder, ByteSlice* name) {
  * overflow once output exceeds the cap.
  *
  * @param signs refresh controller owning the running child.
+ * @param allocator allocator used when creating the output buffer.
  * @return success or out-of-memory.
  */
-[[nodiscard]] static ExecStatus drain_stdout(GitSigns* signs) {
+[[nodiscard]] static ExecStatus drain_stdout(GitSigns* signs, Allocator allocator) {
     u8 chunk[GSIGNS_DRAIN_CHUNK];
     for (;;) {
         const ProcIo io = process_read(signs->proc, PROC_STDOUT, chunk, sizeof(chunk));
@@ -378,7 +380,7 @@ static void split_path(ByteSlice path, ByteSlice* folder, ByteSlice* name) {
             if (byte_buffer_length(signs->out) + io.count > GSIGNS_OUT_CAP) {
                 signs->overflow = true;
             } else {
-                TRY(ensure_buf(&signs->out));
+                TRY(ensure_buf(&signs->out, allocator));
                 const ExecStatus status =
                     byte_buffer_append(signs->out, slice_from_parts(chunk, io.count));
                 if (status != STATUS_OK) {
@@ -467,7 +469,7 @@ static void store_hunks(GitSignSlot* sign, GitHunkList* fresh, bool* out_changed
     GitHunkList* fresh = nullptr;
     ExecStatus status = STATUS_OK;
     if (valid && slab_is_live(workspace->buffers, index)) {
-        status = git_diff_parse(allocator_heap(), byte_buffer_slice(signs->out), &fresh);
+        status = git_diff_parse(workspace->allocator, byte_buffer_slice(signs->out), &fresh);
         if (status == STATUS_OK) {
             store_hunks(&slot_by_index(workspace, index)->signs, fresh, out_changed);
         }
@@ -497,7 +499,7 @@ static void store_hunks(GitSignSlot* sign, GitHunkList* fresh, bool* out_changed
         return STATUS_OK;
     }
     if (process_stream_fd(signs->proc, PROC_STDOUT) >= 0) {
-        const ExecStatus status = drain_stdout(signs);
+        const ExecStatus status = drain_stdout(signs, workspace->allocator);
         if (status != STATUS_OK || process_stream_fd(signs->proc, PROC_STDOUT) >= 0) {
             return status;
         }

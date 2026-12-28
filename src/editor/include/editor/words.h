@@ -8,6 +8,7 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/types.h"
 
@@ -32,6 +33,7 @@ typedef struct {
  * was built for to detect edits that bypassed incremental updates.
  */
 typedef struct {
+    Allocator allocator;
     ByteBuffer* occ;
     u64 total;
     bool valid;
@@ -49,8 +51,9 @@ typedef struct {
  * initializes an empty invalid word index.
  *
  * @param index word index to initialize, must not be null.
+ * @param allocator allocator used for occurrence storage.
  */
-void words_init(WordIndex* index);
+void words_init(WordIndex* index, Allocator allocator);
 
 /**
  * releases heap storage owned by a word index and marks it invalid.

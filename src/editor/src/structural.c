@@ -39,16 +39,17 @@ typedef struct {
 } StructSpec;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -141,7 +142,7 @@ static void reset_scan(StructJob* job) {
 [[nodiscard]] static ExecStatus push_selection(StructJob* job, Selection selection) {
     assert(job != nullptr);
 
-    TRY(ensure_buf(&job->hits));
+    TRY(ensure_buf(&job->hits, job->allocator));
     return byte_buffer_append(
         job->hits, slice_from_parts(
                        reinterpret_cast(const u8*, &selection), static_cast(u64, sizeof(selection))
@@ -181,7 +182,7 @@ static void reset_scan(StructJob* job) {
     }
 
     const ExecStatus status = regex_iter_create(
-        allocator_heap(), job->re, sel_start(selection), sel_end(selection), &job->iter
+        job->allocator, job->re, sel_start(selection), sel_end(selection), &job->iter
     );
     return status;
 }
@@ -260,8 +261,8 @@ static void reset_scan(StructJob* job) {
         }
     }
 
-    TRY(ensure_buf(&job->text));
-    TRY(ensure_buf(&job->hits));
+    TRY(ensure_buf(&job->text, job->allocator));
+    TRY(ensure_buf(&job->hits, job->allocator));
     SubstEdit edit = {
         .start = span.start,
         .end = span.end,
@@ -349,7 +350,7 @@ static void reset_scan(StructJob* job) {
     assert(count > 0);
 
     SelectionSet* fresh = nullptr;
-    ExecStatus status = sel_set_create(allocator_heap(), &fresh);
+    ExecStatus status = sel_set_create(job->allocator, &fresh);
     const Selection* hits = reinterpret_cast(
         const Selection*, reinterpret_cast(const void*, byte_buffer_data(job->hits))
     );
@@ -427,7 +428,7 @@ static void reset_scan(StructJob* job) {
     assert(job != nullptr);
 
     const u64 count = edit_hits(job);
-    ExecStatus status = ensure_buf(&job->slices);
+    ExecStatus status = ensure_buf(&job->slices, job->allocator);
     if (status == STATUS_OK) {
         status = byte_buffer_resize(job->slices, count * static_cast(u64, sizeof(ByteSlice)));
     }
@@ -526,7 +527,7 @@ static void publish_count(Workspace* workspace, u64 count) {
     View* view = ws_view(workspace, view_id);
     ExecStatus status = STATUS_OK;
     SelectionSet* edits = nullptr;
-    status = sel_set_create(allocator_heap(), &edits);
+    status = sel_set_create(workspace->allocator, &edits);
     if (status != STATUS_OK) {
         structural_job_release(job);
         return status;
@@ -818,15 +819,16 @@ void structural_job_release(StructJob* job) {
 
     job_cancel(workspace);
     StructJob* job = &workspace->job.structural;
-    ExecStatus status = regex_compile(allocator_heap(), spec->pattern, &job->re, error);
+    job->allocator = workspace->allocator;
+    ExecStatus status = regex_compile(workspace->allocator, spec->pattern, &job->re, error);
     if (status != STATUS_OK) {
         return status;
     }
 
     SelectionSet* cloned = nullptr;
-    status = sel_set_clone(allocator_heap(), spec->source, &cloned);
+    status = sel_set_clone(workspace->allocator, spec->source, &cloned);
     if (status == STATUS_OK) {
-        status = ensure_buf(&job->tmpl);
+        status = ensure_buf(&job->tmpl, job->allocator);
     }
     if (status == STATUS_OK) {
         status = byte_buffer_resize(job->tmpl, spec->replacement.len);
@@ -916,7 +918,7 @@ void structural_job_release(StructJob* job) {
     job_cancel(workspace);
     View* view = ws_focused_view(workspace);
     SelectionSet* fresh_orig = nullptr;
-    const ExecStatus status = sel_set_clone(allocator_heap(), view->sel, &fresh_orig);
+    const ExecStatus status = sel_set_clone(workspace->allocator, view->sel, &fresh_orig);
     if (status != STATUS_OK) {
         return status;
     }

@@ -319,18 +319,19 @@ static void texts_destroy(Texts* texts) {
  * initializes an empty multi-slice text builder.
  *
  * @param texts builder storage to initialize, must not be null.
+ * @param allocator allocator used for builder buffers.
  * @return success on allocation, or an out-of-memory error.
  */
-[[nodiscard]] static ExecStatus texts_init(Texts* texts) {
+[[nodiscard]] static ExecStatus texts_init(Texts* texts, Allocator allocator) {
     assert(texts != nullptr);
 
     *texts = (Texts){ 0 };
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &texts->blob);
+    ExecStatus status = byte_buffer_create(allocator, 0, &texts->blob);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &texts->spans);
+        status = byte_buffer_create(allocator, 0, &texts->spans);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &texts->slices);
+        status = byte_buffer_create(allocator, 0, &texts->slices);
     }
     if (status != STATUS_OK) {
         texts_destroy(texts);
@@ -629,10 +630,11 @@ static u64 texts_begin(const Texts* texts) {
     assert(edit != nullptr);
     assert(pairs != nullptr);
 
+    Allocator allocator = edit->ws->allocator;
     TypeState state = { 0 };
-    ExecStatus status = texts_init(&state.texts);
+    ExecStatus status = texts_init(&state.texts, allocator);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &state.plans);
+        status = byte_buffer_create(allocator, 0, &state.plans);
     }
     if (status == STATUS_OK) {
         status = apply_types(edit, typed, pairs, &state);
@@ -980,11 +982,12 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
     }
 
     const LangPairs pairs = pairs_of(edit);
+    Allocator allocator = edit->ws->allocator;
     Texts texts = { 0 };
     ByteBuffer* back = nullptr;
-    ExecStatus status = texts_init(&texts);
+    ExecStatus status = texts_init(&texts, allocator);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &back);
+        status = byte_buffer_create(allocator, 0, &back);
     }
     if (status == STATUS_OK) {
         status = run_newline(edit, &pairs, &texts, back);

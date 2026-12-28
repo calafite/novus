@@ -251,9 +251,9 @@ static ExecStatus source_one_line(
     }
     ByteBuffer* path = nullptr;
     ByteBuffer* data = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &path);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &path);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &data);
+        status = byte_buffer_create(workspace->allocator, 0, &data);
     }
     bool is_custom = custom_path.len > 0;
     ByteSlice target = custom_path;

@@ -128,6 +128,7 @@ typedef struct {
 } LastSearch;
 
 struct SearchJob {
+    Allocator allocator;
     Regex* re;
     RegexSearch* search;
     ByteBuffer* hits;
@@ -150,6 +151,7 @@ typedef struct {
 } SubstEdit;
 
 struct StructJob {
+    Allocator allocator;
     Regex* re;
     RegexIter* iter;
     SelectionSet* src;
@@ -216,6 +218,7 @@ typedef struct {
  * internal workspace definition owning slab pools, modal state, jobs, and UI state.
  */
 struct Workspace {
+    Allocator allocator;
     SlabPool* buffers;
     SlabPool* views;
     SlabPool* splits;
@@ -387,9 +390,10 @@ void ws_view_teardown(View* view);
  *
  * @param view non-null destination view storage.
  * @param source non-null source view to clone.
+ * @param allocator allocator used for view resources.
  * @return success status STATUS_OK, or an allocation error.
  */
-[[nodiscard]] ExecStatus ws_view_copy(View* view, const View* source);
+[[nodiscard]] ExecStatus ws_view_copy(View* view, const View* source, Allocator allocator);
 
 /**
  * cancel view-scoped work, tear down view resources, and return its slab slot.

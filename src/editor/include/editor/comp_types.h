@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -80,6 +81,7 @@ typedef struct {
  * pending auto-open scheduling metadata.
  */
 typedef struct {
+    Allocator allocator;
     ByteBuffer* strings;
     ByteBuffer* items;
     ByteBuffer* extras;
@@ -108,8 +110,9 @@ typedef struct {
  * initializes an empty completion state and all owned buffers.
  *
  * @param comp completion state to initialize, must not be null.
+ * @param allocator allocator used for completion buffers.
  */
-void comp_state_init(CompState* comp);
+void comp_state_init(CompState* comp, Allocator allocator);
 
 /**
  * releases all heap buffers owned by a completion state.

@@ -294,8 +294,8 @@
     View* view = ws_focused_view(workspace);
     ByteBuffer* lines = nullptr;
     TextEditList edits = { 0 };
-    tedit_init(&edits);
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &lines);
+    tedit_init(&edits, workspace->allocator);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &lines);
     if (status == STATUS_OK) {
         status = collect_lines(slot->buf, view->sel, lines);
     }

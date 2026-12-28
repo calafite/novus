@@ -122,7 +122,7 @@ static void expect_index_matches_rebuild(Fx* fx) {
         return;
     }
     WordIndex fresh = { 0 };
-    words_init(&fresh);
+    words_init(&fresh, allocator_heap());
     TEST_ASSERT(words_rebuild(&fresh, slot->buf) == STATUS_OK);
     TEST_ASSERT(words_count(&fresh) == words_count(&slot->words));
     for (uint64_t i = 0; i < words_count(&fresh); i += 1U) {

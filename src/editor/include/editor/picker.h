@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
@@ -38,6 +39,7 @@ typedef struct {
 } PickerMatch;
 
 typedef struct {
+    Allocator allocator;
     PickerKind kind;
     ByteBuffer* query;
     u32 cursor;
@@ -62,8 +64,9 @@ typedef struct {
  * initialize picker state buffers and selection indices to empty defaults.
  *
  * @param picker picker state to initialize, must not be null.
+ * @param allocator allocator used for picker buffers.
  */
-void picker_init(PickerState* picker);
+void picker_init(PickerState* picker, Allocator allocator);
 
 /**
  * release all heap buffers owned by picker and reset its fields to zero.

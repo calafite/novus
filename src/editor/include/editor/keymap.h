@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -173,6 +174,7 @@ typedef struct {
  * stores the active bindings table and pooled command strings for ex bindings.
  */
 typedef struct {
+    Allocator allocator;
     ByteBuffer* bindings;
     ByteBuffer* cmd_pool;
 } Keymap;
@@ -199,9 +201,10 @@ typedef struct {
  * initializes a keymap with the built-in default bindings across all modes.
  *
  * @param keymap keymap instance to initialize, must not be null.
+ * @param allocator allocator used for binding and command storage.
  * @return success on initialization, or an out-of-memory error.
  */
-[[nodiscard]] ExecStatus keymap_init_default(Keymap* keymap);
+[[nodiscard]] ExecStatus keymap_init_default(Keymap* keymap, Allocator allocator);
 
 /**
  * releases all heap storage owned by a keymap.

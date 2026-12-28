@@ -91,13 +91,14 @@ typedef struct {
  * initializes mouse interaction state and its underlying hit map.
  *
  * @param mouse mouse state to initialize, must not be null.
+ * @param allocator allocator used for the hit map.
  * @return execution status; STATUS_OK on success or error status.
  */
-[[nodiscard]] ExecStatus mouse_state_init(MouseState* mouse) {
+[[nodiscard]] ExecStatus mouse_state_init(MouseState* mouse, Allocator allocator) {
     assert(mouse != nullptr);
 
     *mouse = (MouseState){ 0 };
-    return hit_map_create(allocator_heap(), &mouse->hits);
+    return hit_map_create(allocator, &mouse->hits);
 }
 
 /**

@@ -443,7 +443,13 @@ static void test_save_conflict_and_force(void) {
     Fx fx = { 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     ByteSlice path_s = slice_from_parts(byte_buffer_data(path), byte_buffer_length(path) - 1U);
-    TEST_ASSERT(ws_open(&fx.ws, fx.frame, path_s, ROWS, 200) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_all(
+            &fx.ws, allocator_heap(), fx.frame,
+            (WsOpenSpec){ .paths = &path_s, .count = 1, .rows = ROWS, .cols = 200 }
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, 200, &fx.grid) == STATUS_OK);
     fx_expect_text_at(__LINE__, &fx, "base\n");
 
@@ -490,7 +496,14 @@ static void test_status_truncates_long_path_keeping_message(void) {
     path[113] = 0;
     Fx fx = { 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
-    TEST_ASSERT(ws_open(&fx.ws, fx.frame, slice_from_cstr(path), ROWS, COLS) == STATUS_OK);
+    ByteSlice missing_path = slice_from_cstr(path);
+    TEST_ASSERT(
+        ws_open_all(
+            &fx.ws, allocator_heap(), fx.frame,
+            (WsOpenSpec){ .paths = &missing_path, .count = 1, .rows = ROWS, .cols = COLS }
+        )
+        == STATUS_OK
+    );
     fx_pin_classic_look(&fx.ws);
     TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, COLS, &fx.grid) == STATUS_OK);
     keys(&fx, "ix");
@@ -506,8 +519,12 @@ static void test_missing_file_opens_as_new_buffer(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     Workspace ws = { 0 };
+    ByteSlice missing_path = slice_from_cstr("/nonexistent-dir-novus/x.txt");
     TEST_ASSERT(
-        ws_open(&ws, scratch, slice_from_cstr("/nonexistent-dir-novus/x.txt"), ROWS, COLS)
+        ws_open_all(
+            &ws, allocator_heap(), scratch,
+            (WsOpenSpec){ .paths = &missing_path, .count = 1, .rows = ROWS, .cols = COLS }
+        )
         == STATUS_OK
     );
     TEST_ASSERT(buffer_total_bytes(ws_focused_buffer(&ws)->buf) == 0);

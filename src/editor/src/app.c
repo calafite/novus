@@ -624,7 +624,7 @@ typedef struct {
         .rows = INITIAL_ROWS,
         .cols = INITIAL_COLS,
     };
-    TRY(ws_open_all(&app->ws, app->frame, open_spec));
+    TRY(ws_open_all(&app->ws, allocator_heap(), app->frame, open_spec));
     *stage = INIT_EDITOR;
     arena_reset(app->frame);
 

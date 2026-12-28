@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -41,6 +42,7 @@ constexpr u8 REG_COUNT = 29;
  * payloads contiguously with per-selection byte spans.
  */
 typedef struct {
+    Allocator allocator;
     ByteBuffer* bytes;
     ByteBuffer* spans;
 } RegSlot;
@@ -69,8 +71,9 @@ typedef struct {
  * initializes an empty register slot ready to accept pushed entries.
  *
  * @param slot register slot to initialize, must not be null.
+ * @param allocator allocator used for slot storage.
  */
-void reg_slot_init(RegSlot* slot);
+void reg_slot_init(RegSlot* slot, Allocator allocator);
 
 /**
  * releases all heap memory owned by a register slot.
@@ -111,8 +114,9 @@ void reg_slot_destroy(RegSlot* slot);
  * the default slot.
  *
  * @param regs register bank to initialize, must not be null.
+ * @param allocator allocator used for all register slot storage.
  */
-void reg_init(Registers* regs);
+void reg_init(Registers* regs, Allocator allocator);
 
 /**
  * releases all register slots owned by a register bank.

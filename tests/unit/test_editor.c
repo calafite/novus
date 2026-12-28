@@ -856,7 +856,7 @@ static void test_keymap_chord_normalization(void) {
 
 static void test_register_store_and_resolution(void) {
     Registers regs = { 0 };
-    reg_init(&regs);
+    reg_init(&regs, allocator_heap());
     RegId id = REG_DEFAULT;
     TEST_ASSERT(reg_from_char('a', &id) && id.raw == 1);
     TEST_ASSERT(reg_from_char('z', &id) && id.raw == 26);
@@ -868,7 +868,7 @@ static void test_register_store_and_resolution(void) {
     TEST_ASSERT(!reg_from_char(0x1F600, &id));
 
     RegSlot slot = { 0 };
-    reg_slot_init(&slot);
+    reg_slot_init(&slot, allocator_heap());
     TEST_ASSERT(reg_slot_push(&slot, slice_from_cstr("x")) == STATUS_OK);
     TEST_ASSERT(reg_slot_push(&slot, slice_empty()) == STATUS_OK);
     TEST_ASSERT(reg_slot_push(&slot, slice_from_cstr("yz")) == STATUS_OK);
@@ -882,11 +882,11 @@ static void test_register_store_and_resolution(void) {
     TEST_ASSERT(reg_count(&regs, REG_DEFAULT) == 0);
     TEST_ASSERT(reg_count(&regs, REG_CLIPBOARD) == 3);
 
-    reg_slot_init(&slot);
+    reg_slot_init(&slot, allocator_heap());
     TEST_ASSERT(reg_slot_push(&slot, slice_from_cstr("clip")) == STATUS_OK);
     reg_commit(&regs, REG_CLIPBOARD, &slot);
     reg_slot_destroy(&slot);
-    reg_slot_init(&slot);
+    reg_slot_init(&slot, allocator_heap());
     TEST_ASSERT(reg_slot_push(&slot, slice_from_cstr("d")) == STATUS_OK);
     reg_commit(&regs, REG_DEFAULT, &slot);
     reg_slot_destroy(&slot);

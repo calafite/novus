@@ -16,16 +16,17 @@
 #include <assert.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 static const KeyBinding DEFAULT_BINDINGS[] = {
@@ -528,7 +529,7 @@ constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TA
         return STATUS_OK;
     }
 
-    TRY(ensure_buf(&keymap->bindings));
+    TRY(ensure_buf(&keymap->bindings, keymap->allocator));
     return byte_buffer_append(
         keymap->bindings, slice_from_parts(reinterpret_cast(const u8*, &entry), sizeof(entry))
     );
@@ -769,13 +770,14 @@ constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TA
  * initializes a keymap with the built-in default bindings across all modes.
  *
  * @param keymap keymap instance to initialize, must not be null.
+ * @param allocator allocator used for binding and command storage.
  * @return success on initialization, or an out-of-memory error.
  */
-[[nodiscard]] ExecStatus keymap_init_default(Keymap* keymap) {
+[[nodiscard]] ExecStatus keymap_init_default(Keymap* keymap, Allocator allocator) {
     assert(keymap != nullptr);
 
-    *keymap = (Keymap){ 0 };
-    ExecStatus status = ensure_buf(&keymap->bindings);
+    *keymap = (Keymap){ .allocator = allocator };
+    ExecStatus status = ensure_buf(&keymap->bindings, keymap->allocator);
     if (status == STATUS_OK) {
         status = byte_buffer_append(
             keymap->bindings, slice_from_parts(
@@ -851,7 +853,7 @@ void keymap_destroy(Keymap* keymap) {
     const u32 cmd_off = u32_from_u64(pool_len);
     const u32 cmd_len = u32_from_u64(command.len);
     if (command.len > 0) {
-        TRY(ensure_buf(&keymap->cmd_pool));
+        TRY(ensure_buf(&keymap->cmd_pool, keymap->allocator));
         TRY(byte_buffer_append(keymap->cmd_pool, command));
     }
     return upsert_binding(

@@ -572,7 +572,7 @@ static ExecStatus alloc_split(
     View* target = ws_view(workspace, new_id);
     ExecStatus status = STATUS_OK;
     if (buffer_id_is_null(buffer) || buffer_id_eq(buffer, source->buffer)) {
-        status = ws_view_copy(target, source);
+        status = ws_view_copy(target, source, workspace->allocator);
     } else {
         LayoutConfig saved_cfg = source->cfg;
         status = ws_view_fresh(workspace, target, buffer);

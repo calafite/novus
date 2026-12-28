@@ -49,16 +49,17 @@ typedef enum : u8 {
 } NextStep;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -329,7 +330,7 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
     assert(source != nullptr);
 
     SelectionSet* fresh = nullptr;
-    ExecStatus status = sel_set_clone(allocator_heap(), source, &fresh);
+    ExecStatus status = sel_set_clone(workspace->allocator, source, &fresh);
     if (status == STATUS_OK) {
         const u64 total = buffer_total_bytes(ws_buffer_const(workspace, view->buffer)->buf);
         status = sel_set_clamp(fresh, total);
@@ -486,7 +487,7 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
     }
 
     const Selection hit = hit_selection(buffer, span, job->dir);
-    ExecStatus status = ensure_buf(&job->hits);
+    ExecStatus status = ensure_buf(&job->hits, job->allocator);
     if (status == STATUS_OK) {
         status = byte_buffer_append(
             job->hits,
@@ -659,7 +660,8 @@ void search_job_release(SearchJob* job) {
 
     job_cancel(workspace);
     SearchJob* job = &workspace->job.search;
-    ExecStatus status = regex_compile(allocator_heap(), spec->pattern, &job->re, error);
+    job->allocator = workspace->allocator;
+    ExecStatus status = regex_compile(workspace->allocator, spec->pattern, &job->re, error);
     if (status != STATUS_OK) {
         return status;
     }
@@ -675,7 +677,7 @@ void search_job_release(SearchJob* job) {
         .bound_offset = bound,
         .anchored = false,
     };
-    status = regex_search_create(allocator_heap(), job->re, search_spec, &job->search);
+    status = regex_search_create(workspace->allocator, job->re, search_spec, &job->search);
     if (status != STATUS_OK) {
         regex_destroy(job->re);
         job->re = nullptr;
@@ -735,7 +737,7 @@ void search_job_release(SearchJob* job) {
 ) {
     assert(workspace != nullptr);
 
-    ExecStatus status = ensure_buf(&workspace->last_search.pattern);
+    ExecStatus status = ensure_buf(&workspace->last_search.pattern, workspace->allocator);
     if (status == STATUS_OK) {
         status = byte_buffer_resize(workspace->last_search.pattern, pattern.len);
     }
@@ -752,7 +754,7 @@ void search_job_release(SearchJob* job) {
     workspace->last_search.has_pattern = true;
 
     RegSlot slot = { 0 };
-    reg_slot_init(&slot);
+    reg_slot_init(&slot, workspace->allocator);
     status = reg_slot_push(&slot, pattern);
     if (status == STATUS_OK) {
         const RegId previous = workspace->regs.last_yank;
@@ -794,7 +796,7 @@ void search_job_release(SearchJob* job) {
     job_cancel(workspace);
     View* view = ws_focused_view(workspace);
     SelectionSet* fresh_orig = nullptr;
-    const ExecStatus status = sel_set_clone(allocator_heap(), view->sel, &fresh_orig);
+    const ExecStatus status = sel_set_clone(workspace->allocator, view->sel, &fresh_orig);
     if (status != STATUS_OK) {
         return status;
     }

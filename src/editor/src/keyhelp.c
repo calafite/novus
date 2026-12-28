@@ -442,9 +442,9 @@ static void row_pad(Row* row, u32 width) {
 
     ByteBuffer* strings = nullptr;
     ByteBuffer* items = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &strings);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &items);
+        status = byte_buffer_create(workspace->allocator, 0, &items);
     }
     if (status == STATUS_OK) {
         status = populate_items(workspace, strings, items);

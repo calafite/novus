@@ -204,7 +204,14 @@ static void test_open_file_reuses_buffer_for_same_real_path(void) {
     Fx fx = { 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 40, &fx.grid) == STATUS_OK);
-    TEST_ASSERT(ws_open(&fx.ws, fx.frame, byte_buffer_slice(real_copy), 8, 40) == STATUS_OK);
+    ByteSlice real_path = byte_buffer_slice(real_copy);
+    TEST_ASSERT(
+        ws_open_all(
+            &fx.ws, allocator_heap(), fx.frame,
+            (WsOpenSpec){ .paths = &real_path, .count = 1, .rows = 8, .cols = 40 }
+        )
+        == STATUS_OK
+    );
     Workspace* ws = &fx.ws;
     BufferId a = ws_focused_view(ws)->buffer;
     BufferId again = BUFFER_NULL;
@@ -272,7 +279,8 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     Workspace ws = { 0 };
     TEST_ASSERT(
         ws_open_all(
-            &ws, tmp.scratch, (WsOpenSpec){ .paths = paths, .count = 4, .rows = 8, .cols = 40 }
+            &ws, allocator_heap(), tmp.scratch,
+            (WsOpenSpec){ .paths = paths, .count = 4, .rows = 8, .cols = 40 }
         )
         == STATUS_OK
     );
@@ -290,13 +298,15 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     ByteSlice bad[] = { paths[0], slice_from_cstr("/") };
     TEST_ASSERT(
         ws_open_all(
-            &ws, tmp.scratch, (WsOpenSpec){ .paths = bad, .count = 2, .rows = 8, .cols = 40 }
+            &ws, allocator_heap(), tmp.scratch,
+            (WsOpenSpec){ .paths = bad, .count = 2, .rows = 8, .cols = 40 }
         )
         != STATUS_OK
     );
     TEST_ASSERT(
         ws_open_all(
-            &ws, tmp.scratch, (WsOpenSpec){ .paths = nullptr, .count = 0, .rows = 8, .cols = 40 }
+            &ws, allocator_heap(), tmp.scratch,
+            (WsOpenSpec){ .paths = nullptr, .count = 0, .rows = 8, .cols = 40 }
         )
         == STATUS_OK
     );
@@ -829,7 +839,14 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
     tmp_init(&tmp);
     tmp_write(&tmp, "doc.txt", "base\n");
     Workspace ws = { 0 };
-    TEST_ASSERT(ws_open(&ws, tmp.scratch, tmp_path(&tmp, "doc.txt"), 8, 40) == STATUS_OK);
+    ByteSlice doc_path = tmp_path(&tmp, "doc.txt");
+    TEST_ASSERT(
+        ws_open_all(
+            &ws, allocator_heap(), tmp.scratch,
+            (WsOpenSpec){ .paths = &doc_path, .count = 1, .rows = 8, .cols = 40 }
+        )
+        == STATUS_OK
+    );
     BufferId id = ws_focused_view(&ws)->buffer;
     TEST_ASSERT(
         buffer_apply_edit(

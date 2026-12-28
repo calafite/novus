@@ -241,7 +241,7 @@ typedef struct {
     TRY(plan_open_lines(context, below, &plan));
 
     SelectionSet* points = nullptr;
-    ExecStatus status = sel_set_create(allocator_heap(), &points);
+    ExecStatus status = sel_set_create(context->ws->allocator, &points);
     for (u64 index = 0; index < plan.kept && status == STATUS_OK; index += 1U) {
         status = sel_set_push(points, sel_point(plan.offsets[index]));
     }
@@ -482,7 +482,7 @@ void ins_resume(EditCtx* context) {
     Scan scan = { 0 };
     scan_init(&scan, context->buf);
     SelectionSet* ranges = nullptr;
-    ExecStatus status = sel_set_create(allocator_heap(), &ranges);
+    ExecStatus status = sel_set_create(context->ws->allocator, &ranges);
     const Selection* items = sel_set_items(context->view->sel);
     const u64 count = sel_set_count(context->view->sel);
     const u64 total = buffer_total_bytes(context->buf);

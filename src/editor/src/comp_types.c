@@ -13,27 +13,29 @@
 #include <assert.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
  * initializes an empty completion state and all owned buffers.
  *
  * @param comp completion state to initialize, must not be null.
+ * @param allocator allocator used for completion buffers.
  */
-void comp_state_init(CompState* comp) {
+void comp_state_init(CompState* comp, Allocator allocator) {
     assert(comp != nullptr);
 
-    *comp = (CompState){ 0 };
+    *comp = (CompState){ .allocator = allocator };
 }
 
 /**
@@ -169,7 +171,7 @@ void comp_state_reset(CompState* comp) {
     *offset = u32_from_u64(cur_len);
     ExecStatus status = STATUS_OK;
     if (text.len > 0) {
-        TRY(ensure_buf(&comp->strings));
+        TRY(ensure_buf(&comp->strings, comp->allocator));
         status = byte_buffer_append(comp->strings, text);
     }
     *length = u32_from_u64(byte_buffer_length(comp->strings) - *offset);

@@ -43,22 +43,24 @@ typedef struct {
 } Affected;
 
 typedef struct {
+    Allocator allocator;
     ByteBuffer* blob;
     ByteBuffer* spans;
     u32 count;
 } DirList;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -67,10 +69,10 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
  * @param tree target tree state to initialize, must not be null.
  * @return success on completion, or an allocation error.
  */
-[[nodiscard]] ExecStatus tree_state_init(TreeState* tree) {
+[[nodiscard]] ExecStatus tree_state_init(TreeState* tree, Allocator allocator) {
     assert(tree != nullptr);
     *tree = (TreeState){ 0 };
-    return ftree_create(allocator_heap(), &tree->model);
+    return ftree_create(allocator, &tree->model);
 }
 
 /**
@@ -289,7 +291,7 @@ static ExecStatus load_root(Workspace* workspace, Arena* scratch, ByteSlice dire
     ByteBuffer* cwd = nullptr;
     ExecStatus status = STATUS_OK;
     if (directory.len == 0) {
-        status = byte_buffer_create(allocator_heap(), 0, &cwd);
+        status = byte_buffer_create(workspace->allocator, 0, &cwd);
         if (status == STATUS_OK) {
             status = fs_getcwd(cwd);
         }
@@ -796,7 +798,7 @@ static ExecStatus prefill_prompt(Workspace* workspace, PromptKind kind, ByteSlic
     assert(workspace != nullptr);
     ExecStatus status = ex_prompt_open(workspace, kind);
     if (status == STATUS_OK && text.len > 0) {
-        TRY(ensure_buf(&workspace->prompt.text));
+        TRY(ensure_buf(&workspace->prompt.text, workspace->allocator));
         status = byte_buffer_append(workspace->prompt.text, text);
         workspace->prompt.cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
     }
@@ -829,7 +831,7 @@ static ExecStatus add_prompt(Workspace* workspace, Arena* scratch) {
         }
     }
     ByteBuffer* text = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &text));
+    TRY(byte_buffer_create(workspace->allocator, 0, &text));
     ExecStatus status = byte_buffer_append(text, directory);
     if (status == STATUS_OK && directory.len > 0) {
         status = byte_buffer_append(text, SLICE_LIT("/"));
@@ -1055,12 +1057,18 @@ static bool is_subdir_of(ByteSlice candidate, ByteSlice parent) {
  * resolves an entry path by canonicalizing its parent directory while keeping
  * the entry basename unchanged.
  *
+ * @param allocator allocator used for temporary path resolution buffer.
  * @param scratch scratch arena for the joined output, must not be null.
  * @param abs_path absolute path whose parent should be resolved.
  * @param out resolved path output slice, must not be null.
  * @return success on completion, or a filesystem or allocation error.
  */
-static ExecStatus entry_real_path(Arena* scratch, ByteSlice abs_path, ByteSlice* out) {
+static ExecStatus entry_real_path(
+    Allocator allocator,
+    Arena* scratch,
+    ByteSlice abs_path,
+    ByteSlice* out
+) {
     assert(scratch != nullptr);
     assert(out != nullptr);
     u64 slash = 0;
@@ -1075,7 +1083,7 @@ static ExecStatus entry_real_path(Arena* scratch, ByteSlice abs_path, ByteSlice*
     }
     ByteSlice name = slice_drop(abs_path, slash + 1U);
     ByteBuffer* real = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &real));
+    TRY(byte_buffer_create(allocator, 0, &real));
     ExecStatus status = fs_resolve_path(scratch, parent, real);
     if (status == STATUS_OK) {
         ByteSlice real_slice = byte_buffer_slice(real);
@@ -1236,7 +1244,7 @@ static bool rel_is_plain(ByteSlice rel) {
  */
 static ExecStatus remember_target(Workspace* workspace, ByteSlice abs_path) {
     assert(workspace != nullptr);
-    TRY(ensure_buf(&workspace->tree.op_path));
+    TRY(ensure_buf(&workspace->tree.op_path, workspace->allocator));
     byte_buffer_clear(workspace->tree.op_path);
     return byte_buffer_append(workspace->tree.op_path, abs_path);
 }
@@ -1269,7 +1277,7 @@ static ExecStatus rename_prompt(Workspace* workspace, Arena* scratch) {
     bool is_dir = ftree_entry(tree, selected)->is_dir;
     ByteSlice real = slice_empty();
     Affected affected = { 0 };
-    ExecStatus status = entry_real_path(scratch, abs_path, &real);
+    ExecStatus status = entry_real_path(workspace->allocator, scratch, abs_path, &real);
     if (status == STATUS_OK) {
         status = collect_affected(workspace, scratch, real, is_dir, &affected);
     }
@@ -1359,7 +1367,7 @@ static ExecStatus rename_confirm(Workspace* workspace, Arena* scratch, ByteSlice
     }
     ByteSlice old_real = slice_empty();
     Affected affected = { 0 };
-    status = entry_real_path(scratch, old_abs, &old_real);
+    status = entry_real_path(workspace->allocator, scratch, old_abs, &old_real);
     if (status == STATUS_OK) {
         status = collect_affected(workspace, scratch, old_real, kind == FS_KIND_DIR, &affected);
     }
@@ -1439,7 +1447,7 @@ static ExecStatus delete_prompt(Workspace* workspace, Arena* scratch) {
     const TreeEntry* entry = ftree_entry(tree, selected);
     ByteSlice real = slice_empty();
     Affected affected = { 0 };
-    ExecStatus status = entry_real_path(scratch, abs_path, &real);
+    ExecStatus status = entry_real_path(workspace->allocator, scratch, abs_path, &real);
     if (status == STATUS_OK) {
         status = collect_affected(workspace, scratch, real, entry->is_dir, &affected);
     }
@@ -1451,7 +1459,7 @@ static ExecStatus delete_prompt(Workspace* workspace, Arena* scratch) {
         return STATUS_OK;
     }
     ByteSlice name = ftree_name(tree, entry);
-    TRY(ensure_buf(&workspace->tree.op_label));
+    TRY(ensure_buf(&workspace->tree.op_label, workspace->allocator));
     byte_buffer_clear(workspace->tree.op_label);
     MsgBuf label = { 0 };
     ByteSlice verb = SLICE_LIT("delete ");
@@ -1483,8 +1491,8 @@ static ExecStatus dir_list_push(DirList* list, ByteSlice path) {
     if (list->count >= TREE_DELETE_MAX_DIRS) {
         return STATUS_ERR_OVERFLOW;
     }
-    TRY(ensure_buf(&list->blob));
-    TRY(ensure_buf(&list->spans));
+    TRY(ensure_buf(&list->blob, list->allocator));
+    TRY(ensure_buf(&list->spans, list->allocator));
     ByteSpan span = { .off = byte_buffer_length(list->blob), .len = path.len };
     ExecStatus status = byte_buffer_append(list->blob, path);
     if (status == STATUS_OK) {
@@ -1534,9 +1542,9 @@ static ExecStatus remove_children(DirList* dirs, u32 index, Arena* scratch, u64*
     ByteBuffer* names = nullptr;
     ByteBuffer* entries = nullptr;
     ByteSlice dir_copy = slice_empty();
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &names);
+    ExecStatus status = byte_buffer_create(dirs->allocator, 0, &names);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &entries);
+        status = byte_buffer_create(dirs->allocator, 0, &entries);
     }
     if (status == STATUS_OK) {
         status = arena_copy_slice(scratch, directory, &dir_copy);
@@ -1590,10 +1598,10 @@ static ExecStatus remove_children(DirList* dirs, u32 index, Arena* scratch, u64*
  * @param removed incremented for each removed item, must not be null.
  * @return success on completion, or a filesystem or allocation error.
  */
-static ExecStatus remove_tree(Arena* scratch, ByteSlice root, u64* removed) {
+static ExecStatus remove_tree(Allocator allocator, Arena* scratch, ByteSlice root, u64* removed) {
     assert(scratch != nullptr);
     assert(removed != nullptr);
-    DirList dirs = { 0 };
+    DirList dirs = { .allocator = allocator };
     ExecStatus status = dir_list_push(&dirs, root);
     for (u32 next = 0; status == STATUS_OK && next < dirs.count; next += 1U) {
         status = remove_children(&dirs, next, scratch, removed);
@@ -1666,7 +1674,7 @@ static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
     }
     ByteSlice real = slice_empty();
     Affected affected = { 0 };
-    status = entry_real_path(scratch, abs_path, &real);
+    status = entry_real_path(workspace->allocator, scratch, abs_path, &real);
     if (status == STATUS_OK) {
         status = collect_affected(workspace, scratch, real, kind == FS_KIND_DIR, &affected);
     }
@@ -1679,7 +1687,7 @@ static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
     }
     u64 removed = 0;
     if (kind == FS_KIND_DIR) {
-        status = remove_tree(scratch, abs_path, &removed);
+        status = remove_tree(workspace->allocator, scratch, abs_path, &removed);
     } else {
         status = fs_unlink(scratch, abs_path);
         if (status == STATUS_OK) {

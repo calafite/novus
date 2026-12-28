@@ -16,16 +16,17 @@
 #include <assert.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -46,11 +47,12 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
  * initializes an empty jump history list.
  *
  * @param list jump list to initialize, must not be null.
+ * @param allocator allocator used for jump entry storage.
  */
-void jumps_init(JumpList* list) {
+void jumps_init(JumpList* list, Allocator allocator) {
     assert(list != nullptr);
 
-    *list = (JumpList){ 0 };
+    *list = (JumpList){ .allocator = allocator };
 }
 
 /**
@@ -106,7 +108,7 @@ void jumps_destroy(JumpList* list) {
 [[nodiscard]] ExecStatus jumps_leave(JumpList* list, JumpEntry from, JumpEntry to) {
     assert(list != nullptr);
 
-    TRY(ensure_buf(&list->entries));
+    TRY(ensure_buf(&list->entries, list->allocator));
     const u64 entry_size = static_cast(u64, sizeof(JumpEntry));
     const u64 count = jumps_count(list);
     if (count == 0) {

@@ -26,16 +26,17 @@ constexpr u64 GINST_STDERR_CAP = 16384;
 constexpr u64 GINST_DRAIN_CHUNK = 4096;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -418,7 +419,7 @@ static ExecStatus build_install_script(
         return STATUS_ERR_INVALID;
     }
 
-    TRY(ensure_buf(&installer->config_dir));
+    TRY(ensure_buf(&installer->config_dir, workspace->allocator));
     byte_buffer_clear(installer->config_dir);
     byte_buffer_clear(installer->err);
     ExecStatus status = byte_buffer_append(installer->config_dir, config_dir);
@@ -442,12 +443,12 @@ static ExecStatus build_install_script(
     ByteSlice cfg_no_slash = slice_from_parts(cfg_data, cfg_len);
 
     ByteBuffer* script = nullptr;
-    status = byte_buffer_create(allocator_heap(), 0, &script);
+    status = byte_buffer_create(workspace->allocator, 0, &script);
     if (status == STATUS_OK) {
         status = build_install_script(spec, cfg_no_slash, script);
     }
     if (status == STATUS_OK) {
-        status = process_spawn(allocator_heap(), byte_buffer_slice(script), &installer->proc);
+        status = process_spawn(workspace->allocator, byte_buffer_slice(script), &installer->proc);
         if (status != STATUS_OK && status != STATUS_ERR_OOM) {
             ws_set_error(workspace, "grammar-install: failed to start installer");
             status = STATUS_ERR_INVALID;
@@ -524,7 +525,7 @@ static void list_known_grammars(Workspace* workspace) {
         return STATUS_ERR_INVALID;
     }
     ByteBuffer* cfg_dir = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &cfg_dir));
+    TRY(byte_buffer_create(workspace->allocator, 0, &cfg_dir));
     ExecStatus status = fs_config_dir(cfg_dir);
     if (status == STATUS_ERR_NOT_FOUND) {
         byte_buffer_destroy(cfg_dir);
@@ -769,9 +770,9 @@ static ExecStatus load_installed_grammar(
 ) {
     ByteBuffer* so_path = nullptr;
     ByteBuffer* hl_path = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &so_path);
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &so_path);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &hl_path);
+        status = byte_buffer_create(workspace->allocator, 0, &hl_path);
     }
     if (status == STATUS_OK) {
         status = build_installed_path(so_path, cfg_dir, "grammars/", name, ".so");
@@ -888,7 +889,7 @@ static ExecStatus finish_install(Workspace* workspace, Arena* scratch) {
         drain_stdout(installer->proc);
     }
     if (process_stream_fd(installer->proc, PROC_STDERR) >= 0) {
-        TRY(ensure_buf(&installer->err));
+        TRY(ensure_buf(&installer->err, workspace->allocator));
         ExecStatus status = drain_stderr(installer->proc, installer->err);
         if (status != STATUS_OK) {
             return status;

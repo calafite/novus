@@ -60,7 +60,7 @@
         return STATUS_ERR_INVALID;
     }
     ByteBuffer* command = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &command));
+    TRY(byte_buffer_create(workspace->allocator, 0, &command));
     ExecStatus status = join_command(args + 1, argc - 1U, command);
     if (status == STATUS_OK) {
         status = lsp_set_server(workspace->lsp, args[0], byte_buffer_slice(command));
@@ -407,7 +407,7 @@
     const View* focused_view = ws_focused_view_const(workspace);
     BufferId focused_buffer = focused_view->buffer;
     ByteBuffer* text = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &text));
+    TRY(byte_buffer_create(workspace->allocator, 0, &text));
     ExecStatus status = build_report(workspace, focused_buffer, text);
     BufferId id = BUFFER_NULL;
     if (status == STATUS_OK) {

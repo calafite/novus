@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
@@ -49,9 +50,10 @@ typedef struct {
  * initializes an empty tree state and allocates its backing model.
  *
  * @param tree target tree state to initialize, must not be null.
+ * @param allocator allocator used for tree model storage.
  * @return success on completion, or an allocation error.
  */
-[[nodiscard]] ExecStatus tree_state_init(TreeState* tree);
+[[nodiscard]] ExecStatus tree_state_init(TreeState* tree, Allocator allocator);
 
 /**
  * releases the tree model and heap buffers owned by the tree state.

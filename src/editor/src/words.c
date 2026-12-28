@@ -16,16 +16,17 @@
 #include <assert.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer using allocator when slot is null.
  *
  * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 constexpr u64 SCAN_CHUNK = 4096;
@@ -68,11 +69,12 @@ typedef struct {
  * initializes an empty invalid word index.
  *
  * @param index word index to initialize, must not be null.
+ * @param allocator allocator used for occurrence storage.
  */
-void words_init(WordIndex* index) {
+void words_init(WordIndex* index, Allocator allocator) {
     assert(index != nullptr);
 
-    *index = (WordIndex){ 0 };
+    *index = (WordIndex){ .allocator = allocator };
 }
 
 /**
@@ -216,7 +218,7 @@ void words_invalidate(WordIndex* index) {
     if (total > WORD_BUFFER_BYTES_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    TRY(ensure_buf(&index->occ));
+    TRY(ensure_buf(&index->occ, index->allocator));
     const ExecStatus status = scan_range(buffer, 0, total, index->occ);
     if (status != STATUS_OK) {
         words_invalidate(index);
@@ -474,15 +476,15 @@ void words_invalidate(WordIndex* index) {
     ByteBuffer* fresh = nullptr;
     ByteBuffer* spans = nullptr;
     ByteBuffer* merged = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &kept);
+    ExecStatus status = byte_buffer_create(index->allocator, 0, &kept);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &fresh);
+        status = byte_buffer_create(index->allocator, 0, &fresh);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &spans);
+        status = byte_buffer_create(index->allocator, 0, &spans);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &merged);
+        status = byte_buffer_create(index->allocator, 0, &merged);
     }
     if (status == STATUS_OK) {
         status = keep_survivors(index, changes, kept);
@@ -545,7 +547,7 @@ void words_invalidate(WordIndex* index) {
         return words_on_changes(index, buffer, undo_node_changes(node));
     }
     ChangeSet* inverse = nullptr;
-    ExecStatus status = change_set_invert(allocator_heap(), undo_node_changes(node), &inverse);
+    ExecStatus status = change_set_invert(index->allocator, undo_node_changes(node), &inverse);
     if (status == STATUS_OK) {
         status = words_on_changes(index, buffer, inverse);
     }

@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -29,6 +30,7 @@ typedef struct {
  * replacement text blob.
  */
 typedef struct {
+    Allocator allocator;
     ByteBuffer* edits;
     ByteBuffer* text;
 } TextEditList;
@@ -37,8 +39,9 @@ typedef struct {
  * initializes an empty text edit list.
  *
  * @param list edit list to initialize, must not be null.
+ * @param allocator allocator used for edit and text storage.
  */
-void tedit_init(TextEditList* list);
+void tedit_init(TextEditList* list, Allocator allocator);
 
 /**
  * releases all heap buffers owned by a text edit list.

@@ -652,19 +652,19 @@ static ExecStatus slot_alloc(Workspace* workspace, BufferId* out_id) {
     u32 slot_idx = 0;
     TRY(slab_alloc(workspace->buffers, &slot_idx));
     BufferSlot* slot = ws_slot_mut(workspace, (BufferId){ .raw = slot_idx });
-    ExecStatus status = syntax_cache_create(allocator_heap(), LEXER_PLAIN, &slot->syntax);
+    ExecStatus status = syntax_cache_create(workspace->allocator, LEXER_PLAIN, &slot->syntax);
     if (status != STATUS_OK) {
         slab_free(workspace->buffers, slot_idx);
         return status;
     }
-    status = grammar_parse_create(allocator_heap(), &slot->gparse);
+    status = grammar_parse_create(workspace->allocator, &slot->gparse);
     if (status != STATUS_OK) {
         syntax_cache_destroy(slot->syntax);
         slot->syntax = nullptr;
         slab_free(workspace->buffers, slot_idx);
         return status;
     }
-    status = lsp_doc_create(allocator_heap(), &slot->lsp);
+    status = lsp_doc_create(workspace->allocator, &slot->lsp);
     if (status != STATUS_OK) {
         grammar_parse_destroy(slot->gparse);
         slot->gparse = nullptr;
@@ -674,7 +674,7 @@ static ExecStatus slot_alloc(Workspace* workspace, BufferId* out_id) {
         return status;
     }
     slot->real_path = nullptr;
-    words_init(&slot->words);
+    words_init(&slot->words, workspace->allocator);
     gsign_slot_init(&slot->signs);
     *out_id = (BufferId){ .raw = slot_idx };
     return STATUS_OK;
@@ -733,31 +733,36 @@ static void slot_destroy(Workspace* workspace, BufferId id) {
 }
 
 /**
- * resolve a target file path to its canonical path, falling back to the raw input path.
+ * lazily allocate a byte buffer using allocator when slot is null.
  *
- * @param scratch scratch arena for filesystem resolution.
- * @param path file path to resolve.
- * @param out_path non-null heap buffer receiving the resolved path.
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
  * @return success status STATUS_OK, or an out-of-memory error.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
  * resolve a target file path to its canonical path, falling back to the raw input path.
  *
+ * @param allocator allocator used for temporary and destination buffers.
  * @param scratch scratch arena for filesystem resolution.
  * @param path file path to resolve.
  * @param out_path non-null byte buffer handle receiving the resolved path.
  * @return success status STATUS_OK, or an out-of-memory error.
  */
-static ExecStatus resolve_path(Arena* scratch, ByteSlice path, ByteBuffer** out_path) {
+static ExecStatus resolve_path(
+    Allocator allocator,
+    Arena* scratch,
+    ByteSlice path,
+    ByteBuffer** out_path
+) {
     ByteBuffer* resolved = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &resolved);
+    ExecStatus status = byte_buffer_create(allocator, 0, &resolved);
     if (status == STATUS_OK) {
         status = fs_resolve_path(scratch, path, resolved);
     }
@@ -765,7 +770,7 @@ static ExecStatus resolve_path(Arena* scratch, ByteSlice path, ByteBuffer** out_
     if (status == STATUS_OK) {
         src = byte_buffer_slice(resolved);
     }
-    status = ensure_buf(out_path);
+    status = ensure_buf(out_path, allocator);
     if (status == STATUS_OK) {
         byte_buffer_clear(*out_path);
         status = byte_buffer_append(*out_path, src);
@@ -787,7 +792,7 @@ static ExecStatus resolve_path(Arena* scratch, ByteSlice path, ByteBuffer** out_
     BufferId id = BUFFER_NULL;
     TRY(slot_alloc(workspace, &id));
     BufferSlot* slot = ws_slot_mut(workspace, id);
-    ExecStatus status = buffer_create_empty(allocator_heap(), &slot->buf);
+    ExecStatus status = buffer_create_empty(workspace->allocator, &slot->buf);
     if (status != STATUS_OK) {
         slot_release_raw(workspace, id);
         return status;
@@ -980,7 +985,7 @@ static ExecStatus load_new_file(
     TRY(slot_alloc(workspace, &id));
     BufferSlot* slot = ws_slot_mut(workspace, id);
     ExecStatus status =
-        buffer_open_file(allocator_heap(), scratch, path, WS_MMAP_THRESHOLD, &slot->buf);
+        buffer_open_file(workspace->allocator, scratch, path, WS_MMAP_THRESHOLD, &slot->buf);
     if (status != STATUS_OK) {
         slot_release_raw(workspace, id);
         return status;
@@ -1031,7 +1036,7 @@ static ExecStatus load_new_file(
         return STATUS_ERR_INVALID;
     }
     ByteBuffer* real = nullptr;
-    ExecStatus status = resolve_path(scratch, path, &real);
+    ExecStatus status = resolve_path(workspace->allocator, scratch, path, &real);
     if (status != STATUS_OK) {
         byte_buffer_destroy(real);
         return status;
@@ -1085,7 +1090,7 @@ static ExecStatus load_new_file(
     if (!slot->syntax_overridden) {
         TRY(detect_syntax(workspace, slot, override_path));
     }
-    TRY(resolve_path(scratch, override_path, &slot->real_path));
+    TRY(resolve_path(workspace->allocator, scratch, override_path, &slot->real_path));
     return lsp_sync_buffer(workspace->lsp, id.raw);
 }
 
@@ -1107,7 +1112,7 @@ static ExecStatus open_reload_buf(
     ByteBuffer** out_real
 ) {
     Buffer* next = nullptr;
-    TRY(buffer_open_file(allocator_heap(), scratch, path, WS_MMAP_THRESHOLD, &next));
+    TRY(buffer_open_file(workspace->allocator, scratch, path, WS_MMAP_THRESHOLD, &next));
     if (workspace->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
         ExecStatus status = buffer_cap_undo(next, workspace->options.undo_limit);
         if (status != STATUS_OK) {
@@ -1115,7 +1120,7 @@ static ExecStatus open_reload_buf(
             return status;
         }
     }
-    ExecStatus status = resolve_path(scratch, path, out_real);
+    ExecStatus status = resolve_path(workspace->allocator, scratch, path, out_real);
     if (status != STATUS_OK) {
         byte_buffer_destroy(*out_real);
         *out_real = nullptr;
@@ -1197,9 +1202,13 @@ void ws_view_teardown(View* view) {
  * @param out_set non-null output receiving the created selection set.
  * @return success status STATUS_OK, or an allocation error.
  */
-static ExecStatus fresh_selection(const Buffer* buffer, SelectionSet** out_set) {
+static ExecStatus fresh_selection(
+    Allocator allocator,
+    const Buffer* buffer,
+    SelectionSet** out_set
+) {
     SelectionSet* set = nullptr;
-    ExecStatus status = sel_set_create(allocator_heap(), &set);
+    ExecStatus status = sel_set_create(allocator, &set);
     if (status == STATUS_OK) {
         status = sel_set_push(set, sel_point(0));
     }
@@ -1227,10 +1236,11 @@ static ExecStatus fresh_selection(const Buffer* buffer, SelectionSet** out_set) 
         .buffer = buffer,
         .cfg = ws_buffer_layout(workspace, ws_slot_mut(workspace, buffer)),
     };
-    goal_cols_init(&view->goals, allocator_heap());
-    ExecStatus status = layout_cache_create(allocator_heap(), &view->cache);
+    goal_cols_init(&view->goals, workspace->allocator);
+    ExecStatus status = layout_cache_create(workspace->allocator, &view->cache);
     if (status == STATUS_OK) {
-        status = fresh_selection(ws_slot_mut(workspace, buffer)->buf, &view->sel);
+        status =
+            fresh_selection(workspace->allocator, ws_slot_mut(workspace, buffer)->buf, &view->sel);
     }
     if (status == STATUS_OK) {
         status = goal_cols_reset(&view->goals, 1);
@@ -1248,16 +1258,16 @@ static ExecStatus fresh_selection(const Buffer* buffer, SelectionSet** out_set) 
  * @param source non-null source view to clone.
  * @return success status STATUS_OK, or an allocation error.
  */
-[[nodiscard]] ExecStatus ws_view_copy(View* view, const View* source) {
+[[nodiscard]] ExecStatus ws_view_copy(View* view, const View* source, Allocator allocator) {
     *view = (View){
         .buffer = source->buffer,
         .cfg = source->cfg,
         .anchor = source->anchor,
     };
-    goal_cols_init(&view->goals, allocator_heap());
-    ExecStatus status = layout_cache_create(allocator_heap(), &view->cache);
+    goal_cols_init(&view->goals, allocator);
+    ExecStatus status = layout_cache_create(allocator, &view->cache);
     if (status == STATUS_OK) {
-        status = sel_set_clone(allocator_heap(), source->sel, &view->sel);
+        status = sel_set_clone(allocator, source->sel, &view->sel);
     }
     if (status == STATUS_OK) {
         status = goal_cols_reset(&view->goals, sel_set_count(view->sel));
@@ -1317,10 +1327,11 @@ ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     assert(!ws_slot_mut(workspace, ws_view(workspace, view)->buffer)->group_open);
     SelectionSet* fresh = nullptr;
     GoalCols goals = { 0 };
-    goal_cols_init(&goals, allocator_heap());
+    goal_cols_init(&goals, workspace->allocator);
     job_cancel_view(workspace, view);
     filter_view_gone(workspace, view);
-    ExecStatus status = fresh_selection(ws_slot_mut(workspace, buffer)->buf, &fresh);
+    ExecStatus status =
+        fresh_selection(workspace->allocator, ws_slot_mut(workspace, buffer)->buf, &fresh);
     if (status == STATUS_OK) {
         status = goal_cols_reset(&goals, 1);
     }
@@ -1408,7 +1419,7 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
     assert(new_path.len > 0);
     BufferSlot* slot = ws_slot_mut(workspace, id);
     ByteBuffer* real = nullptr;
-    ExecStatus status = resolve_path(scratch, new_path, &real);
+    ExecStatus status = resolve_path(workspace->allocator, scratch, new_path, &real);
     if (status == STATUS_OK) {
         status = buffer_set_path(slot->buf, new_path);
     }
@@ -1710,18 +1721,18 @@ void ws_destroy(Workspace* workspace) {
  */
 static ExecStatus init_pools(Workspace* workspace) {
     ExecStatus status = slab_create(
-        allocator_heap(), static_cast(u32, sizeof(BufferSlot)),
+        workspace->allocator, static_cast(u32, sizeof(BufferSlot)),
         static_cast(u32, alignof(BufferSlot)), WS_INITIAL_POOL_CAP, &workspace->buffers
     );
     if (status == STATUS_OK) {
         status = slab_create(
-            allocator_heap(), static_cast(u32, sizeof(View)), static_cast(u32, alignof(View)),
+            workspace->allocator, static_cast(u32, sizeof(View)), static_cast(u32, alignof(View)),
             WS_INITIAL_POOL_CAP, &workspace->views
         );
     }
     if (status == STATUS_OK) {
         status = slab_create(
-            allocator_heap(), static_cast(u32, sizeof(SplitNode)),
+            workspace->allocator, static_cast(u32, sizeof(SplitNode)),
             static_cast(u32, alignof(SplitNode)), WS_INITIAL_POOL_CAP, &workspace->splits
         );
     }
@@ -1772,21 +1783,21 @@ static void init_scratch(Workspace* workspace) {
  * @return success status STATUS_OK, or an allocation error.
  */
 static ExecStatus init_subsystems(Workspace* workspace) {
-    TRY(theme_create(allocator_heap(), &workspace->theme));
-    TRY(tree_state_init(&workspace->tree));
-    TRY(mouse_state_init(&workspace->mouse));
-    TRY(change_set_create(allocator_heap(), &workspace->changes));
-    TRY(grammar_registry_create(allocator_heap(), &workspace->grammars));
-    TRY(langconf_create(allocator_heap(), &workspace->langconf));
-    TRY(format_state_create(allocator_heap(), &workspace->fmtsave));
-    TRY(lsp_create(allocator_heap(), &workspace->lsp));
-    TRY(lsp_ui_create(allocator_heap(), &workspace->lspui));
+    TRY(theme_create(workspace->allocator, &workspace->theme));
+    TRY(tree_state_init(&workspace->tree, workspace->allocator));
+    TRY(mouse_state_init(&workspace->mouse, workspace->allocator));
+    TRY(change_set_create(workspace->allocator, &workspace->changes));
+    TRY(grammar_registry_create(workspace->allocator, &workspace->grammars));
+    TRY(langconf_create(workspace->allocator, &workspace->langconf));
+    TRY(format_state_create(workspace->allocator, &workspace->fmtsave));
+    TRY(lsp_create(workspace->allocator, &workspace->lsp));
+    TRY(lsp_ui_create(workspace->allocator, &workspace->lspui));
     lsp_bridge_attach(workspace);
-    TRY(byte_buffer_create(allocator_heap(), 0, &workspace->undo_steps));
-    TRY(byte_buffer_create(allocator_heap(), 0, &workspace->job.structural.text));
-    TRY(sel_set_create(allocator_heap(), &workspace->prompt.orig_sel));
-    TRY(sel_set_create(allocator_heap(), &workspace->job.structural.src));
-    TRY(keymap_init_default(&workspace->keymap));
+    TRY(byte_buffer_create(workspace->allocator, 0, &workspace->undo_steps));
+    TRY(byte_buffer_create(workspace->allocator, 0, &workspace->job.structural.text));
+    TRY(sel_set_create(workspace->allocator, &workspace->prompt.orig_sel));
+    TRY(sel_set_create(workspace->allocator, &workspace->job.structural.src));
+    TRY(keymap_init_default(&workspace->keymap, workspace->allocator));
     return init_pools(workspace);
 }
 
@@ -1813,37 +1824,48 @@ WsOptions ws_options_default(void) {
 }
 
 /**
+ * return the allocator injected when initializing workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return allocator used for workspace-owned allocations.
+ */
+[[nodiscard]] Allocator ws_allocator(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->allocator;
+}
+
+/**
  * initialize a workspace opening an initial file or empty scratch buffer.
  *
  * leaves nothing allocated if initialization fails.
  *
  * @param workspace workspace storage to initialize, must not be null.
+ * @param allocator allocator used for all workspace-owned allocations.
  * @param scratch scratch arena for filesystem path resolution.
  * @param path initial file path, or empty for a scratch buffer.
- * @param rows initial terminal height in cells.
- * @param cols initial terminal width in cells.
+ * @param spec terminal dimensions from the open request.
  * @return success status STATUS_OK, or an initialization or file error.
  */
-[[nodiscard]] ExecStatus ws_open(
+[[nodiscard]] static ExecStatus ws_open_initial(
     Workspace* workspace,
+    Allocator allocator,
     Arena* scratch,
     ByteSlice path,
-    u16 rows,
-    u16 cols
+    WsOpenSpec spec
 ) {
     assert(workspace != nullptr);
-    *workspace = (Workspace){ .rows = rows, .cols = cols };
-    reg_init(&workspace->regs);
+    *workspace = (Workspace){ .allocator = allocator, .rows = spec.rows, .cols = spec.cols };
+    reg_init(&workspace->regs, allocator);
     ginst_init(&workspace->ginst);
     gsigns_init(&workspace->gsigns);
-    comp_state_init(&workspace->comp);
-    jumps_init(&workspace->jumps);
+    comp_state_init(&workspace->comp, allocator);
+    jumps_init(&workspace->jumps, allocator);
     init_scratch(workspace);
     workspace->job_step_bytes = JOB_BYTES_UNLIMITED;
     workspace->job_immediate_ns = DEFAULT_STEP_BUDGET_NS;
     workspace->syntax_step_lines = SYNTAX_LINES_UNLIMITED;
     workspace->syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
-    picker_init(&workspace->picker);
+    picker_init(&workspace->picker, allocator);
     workspace->options = ws_options_default();
     workspace->clock_minute = -1;
     workspace->reg = REG_DEFAULT;
@@ -1873,16 +1895,22 @@ WsOptions ws_options_default(void) {
  * leaves nothing allocated if initialization fails.
  *
  * @param workspace workspace storage to initialize, must not be null.
+ * @param allocator allocator used for all workspace-owned allocations.
  * @param scratch scratch arena for filesystem path resolution.
  * @param spec initial file path list and terminal dimensions.
  * @return success status STATUS_OK, or an initialization or file error.
  */
-[[nodiscard]] ExecStatus ws_open_all(Workspace* workspace, Arena* scratch, WsOpenSpec spec) {
+[[nodiscard]] ExecStatus ws_open_all(
+    Workspace* workspace,
+    Allocator allocator,
+    Arena* scratch,
+    WsOpenSpec spec
+) {
     ByteSlice first_path = slice_empty();
     if (spec.count > 0) {
         first_path = spec.paths[0];
     }
-    TRY(ws_open(workspace, scratch, first_path, spec.rows, spec.cols));
+    TRY(ws_open_initial(workspace, allocator, scratch, first_path, spec));
     for (u32 slot = 1; slot < spec.count; slot += 1U) {
         BufferId id = BUFFER_NULL;
         ExecStatus status = ws_open_file(workspace, scratch, spec.paths[slot], &id);
