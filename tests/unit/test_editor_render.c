@@ -4,6 +4,8 @@
  * modified: 2026-12-27
  */
 #include "buffer/buffer.h"
+#include "contract_test_util.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -11,6 +13,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/ex.h"
+#include "editor/highlight_composite.h"
 #include "editor/relex.h"
 #include "editor/render.h"
 #include "ui/theme.h"
@@ -729,6 +732,93 @@ static void test_stale_states_render_while_relex_catches_up(void) {
     heap_buf_destroy(&text);
 }
 
+/**
+ * verify HighlightComposite through the shared HighlightProvider contract for
+ * both primary-active and fallback delegation paths.
+ */
+static void test_highlight_composite_contract(void) {
+    Fx fx = { 0 };
+    fx_init_c(&fx, "int main(void) {\n    /* comment */\n    return 0;\n}\n", ROWS, WIDE_COLS);
+    const Buffer* buffer = fx_slot(&fx)->buf;
+
+    SyntaxCache* primary_cache = nullptr;
+    SyntaxCache* fallback_cache = nullptr;
+    TEST_ASSERT(syntax_cache_create(allocator_heap(), LEXER_C, &primary_cache) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_create(allocator_heap(), LEXER_PLAIN, &fallback_cache) == STATUS_OK);
+
+    HighlightProvider invalid = { 0 };
+    HighlightComposite* composite = nullptr;
+    TEST_ASSERT(
+        highlight_composite_create(allocator_heap(), invalid, invalid, &composite)
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(
+        highlight_composite_create(
+            allocator_heap(), syntax_cache_as_provider(primary_cache),
+            syntax_cache_as_provider(fallback_cache), nullptr
+        )
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(
+        highlight_composite_create(
+            allocator_heap(), syntax_cache_as_provider(primary_cache),
+            syntax_cache_as_provider(fallback_cache), &composite
+        )
+        == STATUS_OK
+    );
+
+    HighlightProvider provider = highlight_composite_provider(composite);
+    verify_highlight_provider_contract(provider, buffer);
+    ByteRange full = range_new(byte_offset(0U), byte_offset(buffer_total_bytes(buffer)));
+    HighlightCollectResult primary_spans = highlight_provider_collect(provider, buffer, full);
+    TEST_ASSERT(primary_spans.status == STATUS_OK);
+    TEST_ASSERT(primary_spans.count > 0U);
+
+    highlight_composite_set_primary(composite, invalid);
+    verify_highlight_provider_contract(provider, buffer);
+    HighlightCollectResult fallback_spans = highlight_provider_collect(provider, buffer, full);
+    TEST_ASSERT(fallback_spans.status == STATUS_OK);
+    TEST_ASSERT(fallback_spans.count == 0U);
+
+    highlight_composite_destroy(composite);
+    syntax_cache_destroy(fallback_cache);
+    syntax_cache_destroy(primary_cache);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify HighlightComposite falls back to a valid secondary provider when
+ * created with an invalid primary handle.
+ */
+static void test_highlight_composite_fallback_spans(void) {
+    Fx fx = { 0 };
+    fx_init_c(&fx, "int value = 42;\n", ROWS, WIDE_COLS);
+    const Buffer* buffer = fx_slot(&fx)->buf;
+
+    SyntaxCache* fallback_cache = nullptr;
+    TEST_ASSERT(syntax_cache_create(allocator_heap(), LEXER_C, &fallback_cache) == STATUS_OK);
+
+    HighlightComposite* composite = nullptr;
+    TEST_ASSERT(
+        highlight_composite_create(
+            allocator_heap(), (HighlightProvider){ 0 }, syntax_cache_as_provider(fallback_cache),
+            &composite
+        )
+        == STATUS_OK
+    );
+
+    HighlightProvider provider = highlight_composite_provider(composite);
+    verify_highlight_provider_contract(provider, buffer);
+    ByteRange full = range_new(byte_offset(0U), byte_offset(buffer_total_bytes(buffer)));
+    HighlightCollectResult spans = highlight_provider_collect(provider, buffer, full);
+    TEST_ASSERT(spans.status == STATUS_OK);
+    TEST_ASSERT(spans.count > 0U);
+
+    highlight_composite_destroy(composite);
+    syntax_cache_destroy(fallback_cache);
+    fx_destroy(&fx);
+}
+
 int main(void) {
     static const TestCase cases[] = {
         { "text_status_and_hardware_cursor", test_text_status_and_hardware_cursor },
@@ -767,6 +857,8 @@ int main(void) {
             test_status_truncates_long_path_keeping_message,
         },
         { "missing_file_opens_as_new_buffer", test_missing_file_opens_as_new_buffer },
+        { "highlight_composite_contract", test_highlight_composite_contract },
+        { "highlight_composite_fallback_spans", test_highlight_composite_fallback_spans },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;

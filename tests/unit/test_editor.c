@@ -896,6 +896,83 @@ static void test_register_store_and_resolution(void) {
     reg_destroy(&regs);
 }
 
+/**
+ * verify allowed and rejected EditorMode FSM transitions preserve state on rejection.
+ */
+static void test_editor_mode_fsm(void) {
+    TEST_ASSERT(editor_mode_transition(nullptr, MODE_EVENT_ESCAPE) == STATUS_ERR_INVALID);
+
+    EditorMode mode = MODE_NORMAL;
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ESCAPE) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(mode == MODE_NORMAL);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_RETURN_SELECT) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(mode == MODE_NORMAL);
+
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ENTER_INSERT) == STATUS_OK);
+    TEST_ASSERT(mode == MODE_INSERT);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ENTER_INSERT) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(mode == MODE_INSERT);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ENTER_PICKER) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(mode == MODE_INSERT);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_TOGGLE_SELECT) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(mode == MODE_INSERT);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ESCAPE) == STATUS_OK);
+    TEST_ASSERT(mode == MODE_NORMAL);
+
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_TOGGLE_SELECT) == STATUS_OK);
+    TEST_ASSERT(mode == MODE_SELECT);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ENTER_SELECT) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(mode == MODE_SELECT);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ENTER_COMMAND) == STATUS_OK);
+    TEST_ASSERT(mode == MODE_COMMAND);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ENTER_COMMAND) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(mode == MODE_COMMAND);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_RETURN_SELECT) == STATUS_OK);
+    TEST_ASSERT(mode == MODE_SELECT);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_TOGGLE_SELECT) == STATUS_OK);
+    TEST_ASSERT(mode == MODE_NORMAL);
+
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ENTER_PICKER) == STATUS_OK);
+    TEST_ASSERT(mode == MODE_PICKER);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ENTER_COMMAND) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(mode == MODE_PICKER);
+    TEST_ASSERT(editor_mode_transition(&mode, MODE_EVENT_ESCAPE) == STATUS_OK);
+    TEST_ASSERT(mode == MODE_NORMAL);
+}
+
+/**
+ * verify allowed and rejected PendingKind FSM transitions preserve state on rejection.
+ */
+static void test_editor_pending_fsm(void) {
+    TEST_ASSERT(editor_pending_transition(nullptr, PENDING_EVENT_CLEAR) == STATUS_ERR_INVALID);
+
+    PendingKind pending = PENDING_NONE;
+    TEST_ASSERT(
+        editor_pending_transition(&pending, PENDING_EVENT_SURROUND_TO) == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(pending == PENDING_NONE);
+
+    TEST_ASSERT(editor_pending_transition(&pending, PENDING_EVENT_GOTO) == STATUS_OK);
+    TEST_ASSERT(pending == PENDING_GOTO);
+    TEST_ASSERT(editor_pending_transition(&pending, PENDING_EVENT_WINDOW) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(pending == PENDING_GOTO);
+    TEST_ASSERT(editor_pending_transition(&pending, PENDING_EVENT_CLEAR) == STATUS_OK);
+    TEST_ASSERT(pending == PENDING_NONE);
+
+    TEST_ASSERT(editor_pending_transition(&pending, PENDING_EVENT_SURROUND_FROM) == STATUS_OK);
+    TEST_ASSERT(pending == PENDING_SURROUND_REPLACE_FROM);
+    TEST_ASSERT(editor_pending_transition(&pending, PENDING_EVENT_REPLACE) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(pending == PENDING_SURROUND_REPLACE_FROM);
+    TEST_ASSERT(editor_pending_transition(&pending, PENDING_EVENT_SURROUND_TO) == STATUS_OK);
+    TEST_ASSERT(pending == PENDING_SURROUND_REPLACE_TO);
+    TEST_ASSERT(
+        editor_pending_transition(&pending, PENDING_EVENT_SURROUND_TO) == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(pending == PENDING_SURROUND_REPLACE_TO);
+    TEST_ASSERT(editor_pending_transition(&pending, PENDING_EVENT_CLEAR) == STATUS_OK);
+    TEST_ASSERT(pending == PENDING_NONE);
+}
+
 int main(void) {
     static const TestCase cases[] = {
         { "hjkl_and_arrows", test_hjkl_and_arrows },
@@ -941,6 +1018,8 @@ int main(void) {
         { "keymap_is_rebindable", test_keymap_is_rebindable },
         { "keymap_chord_normalization", test_keymap_chord_normalization },
         { "register_store_and_resolution", test_register_store_and_resolution },
+        { "editor_mode_fsm", test_editor_mode_fsm },
+        { "editor_pending_fsm", test_editor_pending_fsm },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
     return 0;
