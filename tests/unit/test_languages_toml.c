@@ -550,10 +550,10 @@ static void test_merge_precedence(void) {
     );
     uint32_t cfg = lsp_config_find(&t.fx.ws.lsp, slice_from_cstr("zlang"));
     TEST_ASSERT(cfg != LSP_CONFIG_NONE);
-    const HeapBuf* cmd = &t.fx.ws.lsp.configs[cfg].command;
-    TEST_ASSERT(slice_eq(slice_from_parts(cmd->data, cmd->len), slice_from_cstr("from-rc")));
-    const HeapBuf* markers = &t.fx.ws.lsp.configs[cfg].markers;
-    TEST_ASSERT(markers->len > 0);
+    TEST_ASSERT(
+        slice_eq(byte_buffer_slice(t.fx.ws.lsp.configs[cfg].command), slice_from_cstr("from-rc"))
+    );
+    TEST_ASSERT(byte_buffer_length(t.fx.ws.lsp.configs[cfg].markers) > 0);
     t_destroy(&t);
 }
 

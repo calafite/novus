@@ -72,10 +72,12 @@ static void dump_state(T* t) {
     for (uint32_t i = 0; i < LSP_SERVERS_MAX; i += 1U) {
         const LspServer* s = &t->fx.ws.lsp.servers[i];
         if (s->state != LSP_SRV_FREE) {
+            ByteSlice log = byte_buffer_slice(s->log);
             fprintf(
                 stderr, "server %u state %u pending %llu io_dead %d log: %.*s\n", i,
-                (unsigned)s->state, (unsigned long long)(s->pending.len / sizeof(LspPending)),
-                (int)s->io_dead, (int)s->log.len, (const char*)s->log.data
+                (unsigned)s->state,
+                (unsigned long long)(byte_buffer_length(s->pending) / sizeof(LspPending)),
+                (int)s->io_dead, (int)log.len, (const char*)log.ptr
             );
         }
     }
@@ -317,10 +319,9 @@ static void hover_case(const char* enc) {
     keys(&t.fx, " k");
     WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
     TEST_ASSERT(count_sub(t.log, "textDocument/hover") == 1U);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(t.fx.ws.lspui.hover.text.data, t.fx.ws.lspui.hover.text.len),
-        slice_from_cstr("int x\ndoc")
-    ));
+    TEST_ASSERT(
+        slice_eq(byte_buffer_slice(t.fx.ws.lspui.hover.text), slice_from_cstr("int x\ndoc"))
+    );
     keys(&t.fx, "<Down>");
     TEST_ASSERT(t.fx.ws.lspui.hover.open);
     keys(&t.fx, "<Esc>");
@@ -333,7 +334,7 @@ static void hover_case(const char* enc) {
 
 /* the text of the open hover as a slice. */
 static ByteSlice hover_text(const T* t) {
-    return slice_from_parts(t->fx.ws.lspui.hover.text.data, t->fx.ws.lspui.hover.text.len);
+    return byte_buffer_slice(t->fx.ws.lspui.hover.text);
 }
 
 /* answers the next hover request with json, triggers it and waits until the hover is open. */
@@ -341,7 +342,10 @@ static void hover_show(T* t, const char* json) {
     resp(t, "textDocument_hover", json);
     keys(&t->fx, " k");
     WAIT_UNTIL(t, t->fx.ws.lspui.hover.open);
-    TEST_ASSERT(t->fx.ws.lspui.hover.styles.len == t->fx.ws.lspui.hover.text.len);
+    TEST_ASSERT(
+        byte_buffer_length(t->fx.ws.lspui.hover.styles)
+        == byte_buffer_length(t->fx.ws.lspui.hover.text)
+    );
 }
 
 /* regression test for hover markdown. */
@@ -353,7 +357,7 @@ static void test_hover_markdown(void) {
             "`code` "
             "words.\\n\\n- one\\n- two\"}}"
     );
-    const uint8_t* styles = t.fx.ws.lspui.hover.styles.data;
+    const uint8_t* styles = byte_buffer_data(t.fx.ws.lspui.hover.styles);
     TEST_ASSERT(slice_eq(
         hover_text(&t),
         slice_from_cstr("Title\n\nSome bold and code words.\n\n\xe2\x80\xa2 one\n\xe2\x80\xa2 two")
@@ -362,19 +366,19 @@ static void test_hover_markdown(void) {
     TEST_ASSERT(styles[7] == 0 && styles[12] == MARKUP_BOLD && styles[15] == MARKUP_BOLD);
     TEST_ASSERT(styles[16] == 0 && styles[21] == MARKUP_CODE && styles[24] == MARKUP_CODE);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!t.fx.ws.lspui.hover.open && t.fx.ws.lspui.hover.styles.len == 0);
+    TEST_ASSERT(!t.fx.ws.lspui.hover.open && byte_buffer_length(t.fx.ws.lspui.hover.styles) == 0);
 
     hover_show(
         &t, "{\"contents\":[{\"language\":\"c\",\"value\":\"int f(void)\"},\"plain **x**\"]}"
     );
-    styles = t.fx.ws.lspui.hover.styles.data;
+    styles = byte_buffer_data(t.fx.ws.lspui.hover.styles);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("int f(void)\n\nplain x")));
     TEST_ASSERT(styles[0] == MARKUP_CODE && styles[10] == MARKUP_CODE);
     TEST_ASSERT(styles[19] == MARKUP_BOLD);
     keys(&t.fx, "<Esc>");
 
     hover_show(&t, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"*lit* `raw`\"}}");
-    styles = t.fx.ws.lspui.hover.styles.data;
+    styles = byte_buffer_data(t.fx.ws.lspui.hover.styles);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("*lit* `raw`")));
     TEST_ASSERT(styles[0] == 0);
     keys(&t.fx, "<Esc>");
@@ -409,8 +413,8 @@ static void test_hover_code_fence_length(void) {
     start(&t, "utf-16", "", TEXT);
     hover_show(&t, "{\"contents\":[{\"language\":\"c\",\"value\":\"a\\n~~~~~~~~~~~~\\n**b**\"}]}");
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("a\n~~~~~~~~~~~~\n**b**")));
-    const uint8_t* styles = t.fx.ws.lspui.hover.styles.data;
-    for (uint64_t i = 0; i < t.fx.ws.lspui.hover.styles.len; i += 1U) {
+    const uint8_t* styles = byte_buffer_data(t.fx.ws.lspui.hover.styles);
+    for (uint64_t i = 0; i < byte_buffer_length(t.fx.ws.lspui.hover.styles); i += 1U) {
         TEST_ASSERT(styles[i] == MARKUP_CODE || hover_text(&t).ptr[i] == '\n');
     }
     keys(&t.fx, "<Esc>");
@@ -446,7 +450,7 @@ static void test_hover_truncation_marker(void) {
     TEST_ASSERT(text.len > marker.len + 1U);
     TEST_ASSERT(slice_eq(slice_drop(text, text.len - marker.len), marker));
     TEST_ASSERT(text.ptr[text.len - marker.len - 1U] == '\n');
-    TEST_ASSERT(t.fx.ws.lspui.hover.styles.data[text.len - 1U] == MARKUP_ITALIC);
+    TEST_ASSERT(byte_buffer_data(t.fx.ws.lspui.hover.styles)[text.len - 1U] == MARKUP_ITALIC);
     keys(&t.fx, "<Esc>");
     hover_show(&t, "{\"contents\":\"short\"}");
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("short")));
@@ -1117,7 +1121,7 @@ static void test_inlay_hint_tooltip_exact_anchor(void) {
     WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
     TEST_ASSERT(log_count(&t, "textDocument/hover") == requests);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("type detail")));
-    TEST_ASSERT(t.fx.ws.lspui.hover.styles.data[0] == MARKUP_BOLD);
+    TEST_ASSERT(byte_buffer_data(t.fx.ws.lspui.hover.styles)[0] == MARKUP_BOLD);
     t_destroy(&t);
 }
 

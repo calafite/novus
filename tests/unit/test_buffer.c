@@ -199,7 +199,12 @@ static void test_smart_atomic_save_suite(void) {
     heap_buf_init(&p_peer);
     heap_buf_init(&p_ro_file);
 
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    ByteBuffer* tmp_dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
+    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
+    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
+    byte_buffer_destroy(tmp_dir);
     ByteSlice dir_s = slice_from_parts(dir.data, dir.len);
     TEST_ASSERT(join_path(&p_main, dir_s, slice_from_cstr("real.txt")) == STATUS_OK);
     TEST_ASSERT(join_path(&p_sym, dir_s, slice_from_cstr("sym.txt")) == STATUS_OK);
@@ -707,7 +712,12 @@ static void test_buffer_observer_dispatch(void) {
     HeapBuf file_path = { 0 };
     heap_buf_init(&dir);
     heap_buf_init(&file_path);
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    ByteBuffer* tmp_dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
+    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
+    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
+    byte_buffer_destroy(tmp_dir);
     TEST_ASSERT(
         join_path(&file_path, slice_from_parts(dir.data, dir.len), slice_from_cstr("obs.txt"))
         == STATUS_OK

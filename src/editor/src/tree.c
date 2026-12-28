@@ -6,6 +6,7 @@
 #include "editor/tree.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
@@ -272,17 +273,19 @@ static ExecStatus load_root(Workspace* workspace, Arena* scratch, ByteSlice dire
     assert(workspace != nullptr);
     assert(scratch != nullptr);
     ArenaMark mark = arena_mark(scratch);
-    HeapBuf cwd = { 0 };
-    heap_buf_init(&cwd);
+    ByteBuffer* cwd = nullptr;
     ExecStatus status = STATUS_OK;
     if (directory.len == 0) {
-        status = fs_getcwd(&cwd);
-        directory = slice_from_parts(cwd.data, cwd.len);
+        status = byte_buffer_create(allocator_heap(), 0, &cwd);
+        if (status == STATUS_OK) {
+            status = fs_getcwd(cwd);
+        }
+        directory = byte_buffer_slice(cwd);
     }
     if (status == STATUS_OK) {
         status = ftree_set_root(workspace->tree.model, scratch, directory, show_all(workspace));
     }
-    heap_buf_destroy(&cwd);
+    byte_buffer_destroy(cwd);
     arena_rewind(scratch, mark);
     return status;
 }
@@ -1510,21 +1513,28 @@ static ExecStatus remove_children(DirList* dirs, u32 index, Arena* scratch, u64*
     assert(scratch != nullptr);
     assert(removed != nullptr);
     ByteSlice directory = dir_list_at(dirs, index);
-    HeapBuf names = { 0 };
-    HeapBuf entries = { 0 };
-    heap_buf_init(&names);
-    heap_buf_init(&entries);
+    ByteBuffer* names = nullptr;
+    ByteBuffer* entries = nullptr;
     ByteSlice dir_copy = slice_empty();
-    ExecStatus status = arena_copy_slice(scratch, directory, &dir_copy);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &names);
     if (status == STATUS_OK) {
-        status = fs_list_dir(scratch, dir_copy, &names, &entries);
+        status = byte_buffer_create(allocator_heap(), 0, &entries);
     }
-    u64 found = entries.len / static_cast(u64, sizeof(FsDirEntry));
-    const FsDirEntry* ents = reinterpret_cast(const FsDirEntry*, entries.data);
+    if (status == STATUS_OK) {
+        status = arena_copy_slice(scratch, directory, &dir_copy);
+    }
+    if (status == STATUS_OK) {
+        status = fs_list_dir(scratch, dir_copy, names, entries);
+    }
+    u64 found = byte_buffer_length(entries) / static_cast(u64, sizeof(FsDirEntry));
+    const FsDirEntry* ents = reinterpret_cast(
+        const FsDirEntry*, reinterpret_cast(const void*, byte_buffer_data(entries))
+    );
+    const u8* name_bytes = byte_buffer_data(names);
     for (u64 entry_idx = 0; status == STATUS_OK && entry_idx < found; entry_idx += 1U) {
         ArenaMark mark = arena_mark(scratch);
         ByteSlice name =
-            slice_from_parts(names.data + ents[entry_idx].name_off, ents[entry_idx].name_len);
+            slice_from_parts(name_bytes + ents[entry_idx].name_off, ents[entry_idx].name_len);
         u64 total = dir_copy.len + 1U + name.len;
         void* raw = nullptr;
         status = arena_alloc(scratch, total, 1, &raw);
@@ -1548,8 +1558,8 @@ static ExecStatus remove_children(DirList* dirs, u32 index, Arena* scratch, u64*
         }
         arena_rewind(scratch, mark);
     }
-    heap_buf_destroy(&names);
-    heap_buf_destroy(&entries);
+    byte_buffer_destroy(names);
+    byte_buffer_destroy(entries);
     return status;
 }
 

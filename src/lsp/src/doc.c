@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/lsp.h"
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/types.h"
 #include "lsp/diag.h"
 #include "lsp/mirror.h"
@@ -24,7 +24,7 @@ void lsp_doc_init(LspDoc* document) {
     lsp_hints_init(&document->hints);
     lsp_symbols_init(&document->symbols);
     lsp_sem_init(&document->sem_tokens);
-    heap_buf_init(&document->uri);
+    document->uri = nullptr;
 }
 
 /**
@@ -37,7 +37,8 @@ void lsp_doc_destroy(LspDoc* document) {
     lsp_hints_destroy(&document->hints);
     lsp_symbols_destroy(&document->symbols);
     lsp_sem_destroy(&document->sem_tokens);
-    heap_buf_destroy(&document->uri);
+    byte_buffer_destroy(document->uri);
+    document->uri = nullptr;
 }
 
 /**

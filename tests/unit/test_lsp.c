@@ -67,10 +67,12 @@ static void dump_state(T* t) {
     for (uint32_t i = 0; i < LSP_SERVERS_MAX; i += 1U) {
         const LspServer* s = &t->fx.ws.lsp.servers[i];
         if (s->state != LSP_SRV_FREE) {
+            ByteSlice log = byte_buffer_slice(s->log);
             fprintf(
                 stderr, "server %u state %u pending %llu io_dead %d log: %.*s\n", i,
-                (unsigned)s->state, (unsigned long long)(s->pending.len / sizeof(LspPending)),
-                (int)s->io_dead, (int)s->log.len, (const char*)s->log.data
+                (unsigned)s->state,
+                (unsigned long long)(byte_buffer_length(s->pending) / sizeof(LspPending)),
+                (int)s->io_dead, (int)log.len, (const char*)log.ptr
             );
         }
     }
@@ -454,21 +456,21 @@ static void test_root_detection(void) {
     const LspConfig* cfg = &t.fx.ws.lsp.configs[cfg_idx];
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
-    HeapBuf root = { 0 };
-    heap_buf_init(&root);
+    ByteBuffer* root = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &root) == STATUS_OK);
     test_fmt(path, sizeof(path), "%s/proj/src/a.fk", t.dir);
-    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
+    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, root) == STATUS_OK);
     test_fmt(cmd, sizeof(cmd), "%s/proj", t.dir);
-    TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(root), slice_from_cstr(cmd)));
     test_fmt(path, sizeof(path), "%s/g/x/b.fk", t.dir);
-    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
+    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, root) == STATUS_OK);
     test_fmt(cmd, sizeof(cmd), "%s/g", t.dir);
-    TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(root), slice_from_cstr(cmd)));
     test_fmt(path, sizeof(path), "%s/n/c.fk", t.dir);
-    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, &root) == STATUS_OK);
+    TEST_ASSERT(lsp_find_root(scratch, slice_from_cstr(path), cfg, root) == STATUS_OK);
     test_fmt(cmd, sizeof(cmd), "%s/n", t.dir);
-    TEST_ASSERT(slice_eq(slice_from_parts(root.data, root.len), slice_from_cstr(cmd)));
-    heap_buf_destroy(&root);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(root), slice_from_cstr(cmd)));
+    byte_buffer_destroy(root);
     arena_destroy(scratch);
 
     char line[1500];
@@ -482,9 +484,7 @@ static void test_root_detection(void) {
     exf(&t, "e %s%s", path, "");
     TEST_ASSERT(server_count(&t) == 1U);
     test_fmt(cmd, sizeof(cmd), "%s/proj", t.dir);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(server0(&t)->root.data, server0(&t)->root.len), slice_from_cstr(cmd)
-    ));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(server0(&t)->root), slice_from_cstr(cmd)));
     test_fmt(path, sizeof(path), "%s/n/c.fk", t.dir);
     write_file(path, "z\n");
     exf(&t, "e %s%s", path, "");
@@ -500,9 +500,7 @@ static void test_handshake_and_open(void) {
     LspServer* srv = server0(&t);
     TEST_ASSERT(srv->enc == LSP_ENC_UTF8 && srv->sync == LSP_SYNC_INCREMENTAL);
     TEST_ASSERT(srv->save_notify && (srv->caps & LSP_CAP_HOVER) != 0);
-    TEST_ASSERT(
-        slice_eq(slice_from_parts(srv->name.data, srv->name.len), slice_from_cstr("fake-lsp"))
-    );
+    TEST_ASSERT(slice_eq(byte_buffer_slice(srv->name), slice_from_cstr("fake-lsp")));
     WAIT_UNTIL(&t, count_sub(t.log, "\n") >= 2U);
     TEST_ASSERT(line_has_both(t.log, "\"method\":\"initialize\"", "\"positionEncodings\""));
     TEST_ASSERT(line_has_both(t.log, "\"method\":\"initialize\"", "\"rootUri\":\"file://"));

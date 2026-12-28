@@ -5,7 +5,9 @@
  */
 #include "editor/picker.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -1051,9 +1053,16 @@ static ExecStatus load_level_gitignore(
         return STATUS_OK;
     }
     gi_data->len = 0;
+    ByteBuffer* tmp_data = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &tmp_data));
     ArenaMark read_mark = arena_mark(scratch);
-    ExecStatus read_status = fs_read_file(scratch, path_slice, gi_data);
+    ExecStatus read_status = fs_read_file(scratch, path_slice, tmp_data);
     arena_rewind(scratch, read_mark);
+    if (read_status == STATUS_OK) {
+        ByteSlice content = byte_buffer_slice(tmp_data);
+        read_status = heap_buf_append(gi_data, content.ptr, content.len);
+    }
+    byte_buffer_destroy(tmp_data);
     if (read_status == STATUS_ERR_OOM) {
         return read_status;
     }
@@ -1220,6 +1229,39 @@ static ExecStatus file_walk_handle_entry(
 }
 
 /**
+ * list a directory into transitional HeapBuf buffers via core/fs.h ByteBuffer APIs.
+ */
+static ExecStatus list_dir_bridge(
+    Arena* scratch,
+    ByteSlice dir_path,
+    HeapBuf* out_names,
+    HeapBuf* out_entries
+) {
+    ByteBuffer* tmp_names = nullptr;
+    ByteBuffer* tmp_entries = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &tmp_names));
+    ExecStatus list_status = byte_buffer_create(allocator_heap(), 0, &tmp_entries);
+    ArenaMark mark = arena_mark(scratch);
+    if (list_status == STATUS_OK) {
+        list_status = fs_list_dir(scratch, dir_path, tmp_names, tmp_entries);
+    }
+    arena_rewind(scratch, mark);
+    if (list_status == STATUS_OK) {
+        out_names->len = 0;
+        out_entries->len = 0;
+        ByteSlice names_sl = byte_buffer_slice(tmp_names);
+        ByteSlice entries_sl = byte_buffer_slice(tmp_entries);
+        list_status = heap_buf_append(out_names, names_sl.ptr, names_sl.len);
+        if (list_status == STATUS_OK) {
+            list_status = heap_buf_append(out_entries, entries_sl.ptr, entries_sl.len);
+        }
+    }
+    byte_buffer_destroy(tmp_entries);
+    byte_buffer_destroy(tmp_names);
+    return list_status;
+}
+
+/**
  * list one directory, load its gitignore rules, collect files, and push child dirs onto the stack.
  *
  * @param walk file walk context storing buffers, ignore rules, and results, must not be null.
@@ -1246,9 +1288,7 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
         }
     }
 
-    ArenaMark mark = arena_mark(scratch);
-    ExecStatus list_status = fs_list_dir(scratch, dir_path, &walk->names, &walk->entries);
-    arena_rewind(scratch, mark);
+    ExecStatus list_status = list_dir_bridge(scratch, dir_path, &walk->names, &walk->entries);
     if (list_status != STATUS_OK) {
         if (current.depth == 0U || list_status == STATUS_ERR_OOM) {
             return list_status;
@@ -1606,7 +1646,16 @@ static ExecStatus grammar_status_label(
     heap_buf_init(&strings);
     heap_buf_init(&items);
 
-    ExecStatus cfg_status = fs_config_dir(&ctx.cfg_dir);
+    ByteBuffer* tmp_cfg = nullptr;
+    ExecStatus cfg_status = byte_buffer_create(allocator_heap(), 0, &tmp_cfg);
+    if (cfg_status == STATUS_OK) {
+        cfg_status = fs_config_dir(tmp_cfg);
+    }
+    if (cfg_status == STATUS_OK) {
+        ByteSlice cfg_sl = byte_buffer_slice(tmp_cfg);
+        cfg_status = heap_buf_append(&ctx.cfg_dir, cfg_sl.ptr, cfg_sl.len);
+    }
+    byte_buffer_destroy(tmp_cfg);
     ctx.have_cfg = cfg_status == STATUS_OK;
     ExecStatus status = cfg_status;
     if (cfg_status == STATUS_ERR_NOT_FOUND) {

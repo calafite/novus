@@ -1,13 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/overlay.h"
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
@@ -15,6 +16,16 @@
 #include "term/layout.h"
 
 #include <assert.h>
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * trim a candidate prefix length backward so it does not split a UTF-8 sequence.
@@ -35,12 +46,6 @@ static u64 clamp_utf8(ByteSlice text, u64 take) {
 void lsp_hints_init(LspHints* hints) {
     assert(hints != nullptr);
     *hints = (LspHints){ 0 };
-    heap_buf_init(&hints->items);
-    heap_buf_init(&hints->text);
-    heap_buf_init(&hints->tooltips);
-    heap_buf_init(&hints->tooltip_text);
-    heap_buf_init(&hints->locations);
-    heap_buf_init(&hints->location_uris);
     hints->stale = true;
 }
 
@@ -49,12 +54,13 @@ void lsp_hints_init(LspHints* hints) {
  */
 void lsp_hints_destroy(LspHints* hints) {
     assert(hints != nullptr);
-    heap_buf_destroy(&hints->items);
-    heap_buf_destroy(&hints->text);
-    heap_buf_destroy(&hints->tooltips);
-    heap_buf_destroy(&hints->tooltip_text);
-    heap_buf_destroy(&hints->locations);
-    heap_buf_destroy(&hints->location_uris);
+    byte_buffer_destroy(hints->items);
+    byte_buffer_destroy(hints->text);
+    byte_buffer_destroy(hints->tooltips);
+    byte_buffer_destroy(hints->tooltip_text);
+    byte_buffer_destroy(hints->locations);
+    byte_buffer_destroy(hints->location_uris);
+    *hints = (LspHints){ 0 };
 }
 
 /**
@@ -62,12 +68,12 @@ void lsp_hints_destroy(LspHints* hints) {
  */
 void lsp_hints_clear(LspHints* hints) {
     assert(hints != nullptr);
-    hints->items.len = 0;
-    hints->text.len = 0;
-    hints->tooltips.len = 0;
-    hints->tooltip_text.len = 0;
-    hints->locations.len = 0;
-    hints->location_uris.len = 0;
+    byte_buffer_clear(hints->items);
+    byte_buffer_clear(hints->text);
+    byte_buffer_clear(hints->tooltips);
+    byte_buffer_clear(hints->tooltip_text);
+    byte_buffer_clear(hints->locations);
+    byte_buffer_clear(hints->location_uris);
     hints->due_ns = 0;
     hints->have_range = false;
     hints->stale = true;
@@ -77,21 +83,25 @@ void lsp_hints_clear(LspHints* hints) {
  * return the number of stored inlay hints.
  */
 u64 lsp_hints_count(const LspHints* hints) {
-    return hints->items.len / static_cast(u64, sizeof(LspHint));
+    return byte_buffer_length(hints->items) / static_cast(u64, sizeof(LspHint));
 }
 
 /**
  * return a const pointer to the stored inlay hint array.
  */
 const LspHint* lsp_hints_items(const LspHints* hints) {
-    return reinterpret_cast(const LspHint*, hints->items.data);
+    return reinterpret_cast(
+        const LspHint*, reinterpret_cast(const void*, byte_buffer_data(hints->items))
+    );
 }
 
 /**
  * return a mutable pointer to the stored inlay hint array.
  */
 static LspHint* hints_mut(LspHints* hints) {
-    return reinterpret_cast(LspHint*, hints->items.data);
+    return reinterpret_cast(
+        LspHint*, reinterpret_cast(void*, byte_buffer_mutable_data(hints->items))
+    );
 }
 
 /**
@@ -114,16 +124,20 @@ static LspHint* hints_mut(LspHints* hints) {
     if (lsp_hints_count(hints) >= LSP_HINTS_MAX) {
         return STATUS_OK;
     }
+    TRY(ensure_buf(&hints->text));
+    TRY(ensure_buf(&hints->items));
     u64 take = clamp_utf8(text, min_u64(text.len, LSP_HINT_TEXT_MAX));
     LspHint hint = {
         .byte = byte,
-        .text_off = narrow_u32(hints->text.len),
+        .text_off = narrow_u32(byte_buffer_length(hints->text)),
         .text_len = narrow_u32(take),
         .style = style,
     };
-    ExecStatus status = heap_buf_append(&hints->text, text.ptr, take);
+    ExecStatus status = byte_buffer_append(hints->text, slice_take(text, take));
     if (status == STATUS_OK) {
-        status = heap_buf_append(&hints->items, &hint, sizeof(hint));
+        status = byte_buffer_append(
+            hints->items, slice_from_parts(reinterpret_cast(const u8*, &hint), sizeof(hint))
+        );
     }
     return status;
 }
@@ -138,29 +152,34 @@ static LspHint* hints_mut(LspHints* hints) {
     bool literal
 ) {
     assert(hints != nullptr);
-    u64 count = hints->tooltips.len / static_cast(u64, sizeof(LspHintTooltip));
-    if (count >= LSP_HINT_TOOLTIPS_MAX || hints->tooltip_text.len >= LSP_HINT_TOOLTIP_BYTES_MAX) {
+    u64 count = byte_buffer_length(hints->tooltips) / static_cast(u64, sizeof(LspHintTooltip));
+    u64 text_len = byte_buffer_length(hints->tooltip_text);
+    if (count >= LSP_HINT_TOOLTIPS_MAX || text_len >= LSP_HINT_TOOLTIP_BYTES_MAX) {
         return STATUS_OK;
     }
-    u64 room = LSP_HINT_TOOLTIP_BYTES_MAX - hints->tooltip_text.len;
+    u64 room = LSP_HINT_TOOLTIP_BYTES_MAX - text_len;
     u64 take = min_u64(min_u64(text.len, LSP_HINT_TOOLTIP_TEXT_MAX), room);
     take = clamp_utf8(text, take);
     if (take == 0) {
         return STATUS_OK;
     }
+    TRY(ensure_buf(&hints->tooltip_text));
+    TRY(ensure_buf(&hints->tooltips));
     LspHintTooltip item = {
         .byte = byte,
-        .text_off = narrow_u32(hints->tooltip_text.len),
+        .text_off = narrow_u32(text_len),
         .text_len = narrow_u32(take),
         .literal = literal,
     };
-    ExecStatus status = heap_buf_append(&hints->tooltip_text, text.ptr, take);
+    ExecStatus status = byte_buffer_append(hints->tooltip_text, slice_take(text, take));
     if (status != STATUS_OK) {
         return status;
     }
-    status = heap_buf_append(&hints->tooltips, &item, sizeof(item));
+    status = byte_buffer_append(
+        hints->tooltips, slice_from_parts(reinterpret_cast(const u8*, &item), sizeof(item))
+    );
     if (status != STATUS_OK) {
-        hints->tooltip_text.len = item.text_off;
+        static_cast(void, byte_buffer_resize(hints->tooltip_text, item.text_off));
     }
     return status;
 }
@@ -171,8 +190,10 @@ static LspHint* hints_mut(LspHints* hints) {
 ByteSlice lsp_hint_tooltip_at(const LspHints* hints, u64 byte, bool* literal) {
     assert(hints != nullptr);
     assert(literal != nullptr);
-    const LspHintTooltip* items = reinterpret_cast(const LspHintTooltip*, hints->tooltips.data);
-    u64 count = hints->tooltips.len / static_cast(u64, sizeof(LspHintTooltip));
+    const LspHintTooltip* items = reinterpret_cast(
+        const LspHintTooltip*, reinterpret_cast(const void*, byte_buffer_data(hints->tooltips))
+    );
+    u64 count = byte_buffer_length(hints->tooltips) / static_cast(u64, sizeof(LspHintTooltip));
     const LspHintTooltip* found = nullptr;
     for (u64 index = 0; index < count; index += 1U) {
         if (items[index].byte == byte) {
@@ -183,7 +204,9 @@ ByteSlice lsp_hint_tooltip_at(const LspHints* hints, u64 byte, bool* literal) {
         return slice_empty();
     }
     *literal = found->literal;
-    return slice_from_parts(hints->tooltip_text.data + found->text_off, found->text_len);
+    return slice_from_parts(
+        byte_buffer_data(hints->tooltip_text) + found->text_off, found->text_len
+    );
 }
 
 /**
@@ -197,30 +220,35 @@ ByteSlice lsp_hint_tooltip_at(const LspHints* hints, u64 byte, bool* literal) {
     u32 character
 ) {
     assert(hints != nullptr);
-    u64 count = hints->locations.len / static_cast(u64, sizeof(LspHintLocation));
+    u64 count = byte_buffer_length(hints->locations) / static_cast(u64, sizeof(LspHintLocation));
     if (count >= LSP_HINT_TOOLTIPS_MAX || uri.len == 0) {
         return STATUS_OK;
     }
     if (uri.len > LSP_HINT_TOOLTIP_TEXT_MAX) {
         return STATUS_OK;
     }
-    if (hints->location_uris.len > LSP_HINT_TOOLTIP_BYTES_MAX - uri.len) {
+    u64 uris_len = byte_buffer_length(hints->location_uris);
+    if (uris_len > LSP_HINT_TOOLTIP_BYTES_MAX - uri.len) {
         return STATUS_OK;
     }
+    TRY(ensure_buf(&hints->location_uris));
+    TRY(ensure_buf(&hints->locations));
     LspHintLocation item = {
         .byte = byte,
-        .uri_off = narrow_u32(hints->location_uris.len),
+        .uri_off = narrow_u32(uris_len),
         .uri_len = narrow_u32(uri.len),
         .line = line,
         .character = character,
     };
-    ExecStatus status = heap_buf_append(&hints->location_uris, uri.ptr, uri.len);
+    ExecStatus status = byte_buffer_append(hints->location_uris, uri);
     if (status != STATUS_OK) {
         return status;
     }
-    status = heap_buf_append(&hints->locations, &item, sizeof(item));
+    status = byte_buffer_append(
+        hints->locations, slice_from_parts(reinterpret_cast(const u8*, &item), sizeof(item))
+    );
     if (status != STATUS_OK) {
-        hints->location_uris.len = item.uri_off;
+        static_cast(void, byte_buffer_resize(hints->location_uris, item.uri_off));
     }
     return status;
 }
@@ -230,8 +258,10 @@ ByteSlice lsp_hint_tooltip_at(const LspHints* hints, u64 byte, bool* literal) {
  */
 u64 lsp_hint_location_count_at(const LspHints* hints, u64 byte) {
     assert(hints != nullptr);
-    const LspHintLocation* items = reinterpret_cast(const LspHintLocation*, hints->locations.data);
-    u64 count = hints->locations.len / static_cast(u64, sizeof(LspHintLocation));
+    const LspHintLocation* items = reinterpret_cast(
+        const LspHintLocation*, reinterpret_cast(const void*, byte_buffer_data(hints->locations))
+    );
+    u64 count = byte_buffer_length(hints->locations) / static_cast(u64, sizeof(LspHintLocation));
     u64 found = 0;
     for (u64 index = 0; index < count; index += 1U) {
         if (items[index].byte == byte) {
@@ -247,8 +277,10 @@ u64 lsp_hint_location_count_at(const LspHints* hints, u64 byte) {
 bool lsp_hint_location_at(const LspHints* hints, u64 byte, u64 index, LspHintLoc* out) {
     assert(hints != nullptr);
     assert(out != nullptr);
-    const LspHintLocation* items = reinterpret_cast(const LspHintLocation*, hints->locations.data);
-    u64 count = hints->locations.len / static_cast(u64, sizeof(LspHintLocation));
+    const LspHintLocation* items = reinterpret_cast(
+        const LspHintLocation*, reinterpret_cast(const void*, byte_buffer_data(hints->locations))
+    );
+    u64 count = byte_buffer_length(hints->locations) / static_cast(u64, sizeof(LspHintLocation));
     u64 found = 0;
     for (u64 slot = 0; slot < count; slot += 1U) {
         if (items[slot].byte != byte) {
@@ -256,7 +288,7 @@ bool lsp_hint_location_at(const LspHints* hints, u64 byte, u64 index, LspHintLoc
         }
         if (found == index) {
             out->uri = slice_from_parts(
-                hints->location_uris.data + items[slot].uri_off, items[slot].uri_len
+                byte_buffer_data(hints->location_uris) + items[slot].uri_off, items[slot].uri_len
             );
             out->line = items[slot].line;
             out->character = items[slot].character;
@@ -294,10 +326,10 @@ static void hints_changed(LspHints* hints, u64* epoch_counter) {
     hints->epoch = *epoch_counter;
     hints->stale = true;
     hints->due_ns = 0;
-    hints->tooltips.len = 0;
-    hints->tooltip_text.len = 0;
-    hints->locations.len = 0;
-    hints->location_uris.len = 0;
+    byte_buffer_clear(hints->tooltips);
+    byte_buffer_clear(hints->tooltip_text);
+    byte_buffer_clear(hints->locations);
+    byte_buffer_clear(hints->location_uris);
 }
 
 /**
@@ -344,8 +376,6 @@ void lsp_hints_map_steps(
 void lsp_symbols_init(LspSymbols* symbols) {
     assert(symbols != nullptr);
     *symbols = (LspSymbols){ 0 };
-    heap_buf_init(&symbols->items);
-    heap_buf_init(&symbols->names);
     symbols->stale = true;
 }
 
@@ -354,8 +384,9 @@ void lsp_symbols_init(LspSymbols* symbols) {
  */
 void lsp_symbols_destroy(LspSymbols* symbols) {
     assert(symbols != nullptr);
-    heap_buf_destroy(&symbols->items);
-    heap_buf_destroy(&symbols->names);
+    byte_buffer_destroy(symbols->items);
+    byte_buffer_destroy(symbols->names);
+    *symbols = (LspSymbols){ 0 };
 }
 
 /**
@@ -363,8 +394,8 @@ void lsp_symbols_destroy(LspSymbols* symbols) {
  */
 void lsp_symbols_clear(LspSymbols* symbols) {
     assert(symbols != nullptr);
-    symbols->items.len = 0;
-    symbols->names.len = 0;
+    byte_buffer_clear(symbols->items);
+    byte_buffer_clear(symbols->names);
     symbols->due_ns = 0;
     symbols->stale = true;
 }
@@ -373,7 +404,7 @@ void lsp_symbols_clear(LspSymbols* symbols) {
  * return the number of stored symbol entries.
  */
 u64 lsp_symbols_count(const LspSymbols* symbols) {
-    return symbols->items.len / static_cast(u64, sizeof(LspSymbol));
+    return byte_buffer_length(symbols->items) / static_cast(u64, sizeof(LspSymbol));
 }
 
 /**
@@ -390,17 +421,21 @@ u64 lsp_symbols_count(const LspSymbols* symbols) {
     if (lsp_symbols_count(symbols) >= LSP_SYMBOLS_MAX) {
         return STATUS_OK;
     }
+    TRY(ensure_buf(&symbols->names));
+    TRY(ensure_buf(&symbols->items));
     u64 take = clamp_utf8(name, min_u64(name.len, LSP_SYMBOL_NAME_MAX));
     LspSymbol symbol = {
         .start = start,
         .end = end,
-        .name_off = narrow_u32(symbols->names.len),
+        .name_off = narrow_u32(byte_buffer_length(symbols->names)),
         .name_len = narrow_u32(take),
         .depth = depth,
     };
-    ExecStatus status = heap_buf_append(&symbols->names, name.ptr, take);
+    ExecStatus status = byte_buffer_append(symbols->names, slice_take(name, take));
     if (status == STATUS_OK) {
-        status = heap_buf_append(&symbols->items, &symbol, sizeof(symbol));
+        status = byte_buffer_append(
+            symbols->items, slice_from_parts(reinterpret_cast(const u8*, &symbol), sizeof(symbol))
+        );
     }
     return status;
 }
@@ -409,7 +444,9 @@ u64 lsp_symbols_count(const LspSymbols* symbols) {
  * return a mutable pointer to the stored symbol array.
  */
 static LspSymbol* symbols_mut(LspSymbols* symbols) {
-    return reinterpret_cast(LspSymbol*, symbols->items.data);
+    return reinterpret_cast(
+        LspSymbol*, reinterpret_cast(void*, byte_buffer_mutable_data(symbols->items))
+    );
 }
 
 /**
@@ -460,7 +497,9 @@ void lsp_symbols_map_steps(
  * return the deepest symbol name whose range contains offset.
  */
 ByteSlice lsp_symbol_at(const LspSymbols* symbols, u64 offset) {
-    const LspSymbol* items = reinterpret_cast(const LspSymbol*, symbols->items.data);
+    const LspSymbol* items = reinterpret_cast(
+        const LspSymbol*, reinterpret_cast(const void*, byte_buffer_data(symbols->items))
+    );
     u64 count = lsp_symbols_count(symbols);
     const LspSymbol* best = nullptr;
     for (u64 index = 0; index < count; index += 1U) {
@@ -474,7 +513,7 @@ ByteSlice lsp_symbol_at(const LspSymbols* symbols, u64 offset) {
     if (best == nullptr) {
         return slice_empty();
     }
-    return slice_from_parts(symbols->names.data + best->name_off, best->name_len);
+    return slice_from_parts(byte_buffer_data(symbols->names) + best->name_off, best->name_len);
 }
 
 /**
@@ -522,7 +561,9 @@ u32 lsp_symbol_chain(
     ByteSlice out_names[static LSP_SYMBOL_CHAIN_MAX]
 ) {
     assert(symbols != nullptr);
-    const LspSymbol* items = reinterpret_cast(const LspSymbol*, symbols->items.data);
+    const LspSymbol* items = reinterpret_cast(
+        const LspSymbol*, reinterpret_cast(const void*, byte_buffer_data(symbols->items))
+    );
     u64 count = lsp_symbols_count(symbols);
     const LspSymbol* chain[LSP_SYMBOL_CHAIN_MAX];
     u32 length = 0;
@@ -533,9 +574,10 @@ u32 lsp_symbol_chain(
         }
         chain_insert(chain, &length, symbol);
     }
+    const u8* name_bytes = byte_buffer_data(symbols->names);
     for (u32 slot = 0; slot < length; slot += 1U) {
         out_names[slot] =
-            slice_from_parts(symbols->names.data + chain[slot]->name_off, chain[slot]->name_len);
+            slice_from_parts(name_bytes + chain[slot]->name_off, chain[slot]->name_len);
     }
     return length;
 }
@@ -546,7 +588,6 @@ u32 lsp_symbol_chain(
 void lsp_sem_init(LspSemanticTokens* semantic) {
     assert(semantic != nullptr);
     *semantic = (LspSemanticTokens){ 0 };
-    heap_buf_init(&semantic->spans);
     semantic->stale = true;
 }
 
@@ -555,7 +596,8 @@ void lsp_sem_init(LspSemanticTokens* semantic) {
  */
 void lsp_sem_destroy(LspSemanticTokens* semantic) {
     assert(semantic != nullptr);
-    heap_buf_destroy(&semantic->spans);
+    byte_buffer_destroy(semantic->spans);
+    semantic->spans = nullptr;
 }
 
 /**
@@ -563,7 +605,7 @@ void lsp_sem_destroy(LspSemanticTokens* semantic) {
  */
 void lsp_sem_clear(LspSemanticTokens* semantic) {
     assert(semantic != nullptr);
-    semantic->spans.len = 0;
+    byte_buffer_clear(semantic->spans);
     semantic->due_ns = 0;
     semantic->stale = true;
 }
@@ -572,14 +614,16 @@ void lsp_sem_clear(LspSemanticTokens* semantic) {
  * return the number of stored semantic token spans.
  */
 u64 lsp_sem_count(const LspSemanticTokens* semantic) {
-    return semantic->spans.len / static_cast(u64, sizeof(SyntaxSpan));
+    return byte_buffer_length(semantic->spans) / static_cast(u64, sizeof(SyntaxSpan));
 }
 
 /**
  * return a const pointer to stored semantic token spans.
  */
 const SyntaxSpan* lsp_sem_items(const LspSemanticTokens* semantic) {
-    return reinterpret_cast(const SyntaxSpan*, semantic->spans.data);
+    return reinterpret_cast(
+        const SyntaxSpan*, reinterpret_cast(const void*, byte_buffer_data(semantic->spans))
+    );
 }
 
 /**
@@ -597,7 +641,9 @@ const SyntaxSpan* lsp_sem_items(const LspSemanticTokens* semantic) {
     }
     u64 count = lsp_sem_count(semantic);
     if (count > 0) {
-        SyntaxSpan* spans = reinterpret_cast(SyntaxSpan*, semantic->spans.data);
+        SyntaxSpan* spans = reinterpret_cast(
+            SyntaxSpan*, reinterpret_cast(void*, byte_buffer_mutable_data(semantic->spans))
+        );
         SyntaxSpan* previous = &spans[count - 1U];
         if (start < previous->end) {
             return STATUS_OK;
@@ -610,12 +656,15 @@ const SyntaxSpan* lsp_sem_items(const LspSemanticTokens* semantic) {
     if (count >= LSP_SEM_TOKENS_MAX) {
         return STATUS_OK;
     }
+    TRY(ensure_buf(&semantic->spans));
     SyntaxSpan span = {
         .start = start,
         .end = end,
         .kind = kind,
     };
-    return heap_buf_append(&semantic->spans, &span, sizeof(span));
+    return byte_buffer_append(
+        semantic->spans, slice_from_parts(reinterpret_cast(const u8*, &span), sizeof(span))
+    );
 }
 
 /**
@@ -626,7 +675,9 @@ void lsp_sem_map(LspSemanticTokens* semantic, const ChangeSet* changes) {
     if (change_set_count(changes) == 0) {
         return;
     }
-    SyntaxSpan* items = reinterpret_cast(SyntaxSpan*, semantic->spans.data);
+    SyntaxSpan* items = reinterpret_cast(
+        SyntaxSpan*, reinterpret_cast(void*, byte_buffer_mutable_data(semantic->spans))
+    );
     u64 count = lsp_sem_count(semantic);
     u64 kept = 0;
     for (u64 index = 0; index < count; index += 1U) {
@@ -641,7 +692,11 @@ void lsp_sem_map(LspSemanticTokens* semantic, const ChangeSet* changes) {
             kept += 1U;
         }
     }
-    semantic->spans.len = kept * static_cast(u64, sizeof(SyntaxSpan));
+    if (semantic->spans != nullptr) {
+        static_cast(
+            void, byte_buffer_resize(semantic->spans, kept * static_cast(u64, sizeof(SyntaxSpan)))
+        );
+    }
     semantic->stale = true;
     semantic->due_ns = 0;
 }
@@ -659,7 +714,9 @@ void lsp_sem_map_steps(
     if (count == 0) {
         return;
     }
-    SyntaxSpan* items = reinterpret_cast(SyntaxSpan*, semantic->spans.data);
+    SyntaxSpan* items = reinterpret_cast(
+        SyntaxSpan*, reinterpret_cast(void*, byte_buffer_mutable_data(semantic->spans))
+    );
     u64 total = lsp_sem_count(semantic);
     u64 kept = 0;
     for (u64 index = 0; index < total; index += 1U) {
@@ -674,7 +731,11 @@ void lsp_sem_map_steps(
             kept += 1U;
         }
     }
-    semantic->spans.len = kept * static_cast(u64, sizeof(SyntaxSpan));
+    if (semantic->spans != nullptr) {
+        static_cast(
+            void, byte_buffer_resize(semantic->spans, kept * static_cast(u64, sizeof(SyntaxSpan)))
+        );
+    }
     semantic->stale = true;
     semantic->due_ns = 0;
 }

@@ -7,6 +7,7 @@
 
 #include "buffer/buffer.h"
 #include "config/config.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
@@ -211,12 +212,21 @@ static void bridge_show_hover(void* context, ByteSlice text, ByteSlice styles) {
         lsp_ui_close_hover(&workspace->lspui);
         return;
     }
-    hover->text.len = 0;
-    hover->styles.len = 0;
-    hover->truncated = false;
-    ExecStatus status = heap_buf_append(&hover->text, text.ptr, text.len);
+    ExecStatus status = STATUS_OK;
+    if (hover->text == nullptr) {
+        status = byte_buffer_create(allocator_heap(), 0, &hover->text);
+    }
+    if (status == STATUS_OK && hover->styles == nullptr) {
+        status = byte_buffer_create(allocator_heap(), 0, &hover->styles);
+    }
     if (status == STATUS_OK) {
-        status = heap_buf_append(&hover->styles, styles.ptr, styles.len);
+        byte_buffer_clear(hover->text);
+        byte_buffer_clear(hover->styles);
+        hover->truncated = false;
+        status = byte_buffer_append(hover->text, text);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(hover->styles, styles);
     }
     if (status != STATUS_OK) {
         lsp_ui_close_hover(&workspace->lspui);
@@ -237,8 +247,14 @@ static void bridge_show_signature(void* context, ByteSlice text, u32 hl_start, u
         lsp_ui_close_signature(&workspace->lspui);
         return;
     }
-    sig->text.len = 0;
-    if (heap_buf_append(&sig->text, text.ptr, text.len) != STATUS_OK) {
+    if (sig->text == nullptr) {
+        if (byte_buffer_create(allocator_heap(), 0, &sig->text) != STATUS_OK) {
+            lsp_ui_close_signature(&workspace->lspui);
+            return;
+        }
+    }
+    byte_buffer_clear(sig->text);
+    if (byte_buffer_append(sig->text, text) != STATUS_OK) {
         lsp_ui_close_signature(&workspace->lspui);
         return;
     }
@@ -470,7 +486,7 @@ static ExecStatus bridge_apply_workspace_edit(
     void* context,
     u32 buffer_id,
     const ByteSlice* payload,
-    HeapBuf* out_reason
+    ByteBuffer* out_reason
 ) {
     static_cast(void, context);
     static_cast(void, buffer_id);
@@ -495,7 +511,7 @@ static ExecStatus bridge_word_candidates(
     void* context,
     u32 buffer_id,
     ByteSlice prefix,
-    HeapBuf* out_words
+    ByteBuffer* out_words
 ) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     if (!slab_is_live(workspace->buffers, buffer_id)) {
@@ -515,8 +531,8 @@ static ExecStatus bridge_word_candidates(
         }
         ByteSlice word = slice_from_parts(word_bytes, items[index].len);
         if (prefix.len == 0 || slice_starts_with(word, prefix)) {
-            TRY(heap_buf_append(out_words, word.ptr, word.len));
-            TRY(heap_buf_append(out_words, "\n", 1));
+            TRY(byte_buffer_append(out_words, word));
+            TRY(byte_buffer_append(out_words, SLICE_LIT("\n")));
         }
     }
     return STATUS_OK;

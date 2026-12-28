@@ -6,7 +6,9 @@
 #include "editor/grammar_cmd.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -435,7 +437,15 @@ static ExecStatus expand_path(Workspace* workspace, ByteSlice path, HeapBuf* out
         fail(workspace, "empty path");
         return STATUS_ERR_INVALID;
     }
-    ExecStatus status = fs_expand_home(path, out_path);
+    ByteBuffer* tmp = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &tmp));
+    ExecStatus status = fs_expand_home(path, tmp);
+    if (status == STATUS_OK) {
+        ByteSlice expanded = byte_buffer_slice(tmp);
+        out_path->len = 0;
+        status = heap_buf_append(out_path, expanded.ptr, expanded.len);
+    }
+    byte_buffer_destroy(tmp);
     if (status == STATUS_ERR_NOT_FOUND) {
         fail(workspace, "cannot expand ~: HOME is not set");
         return STATUS_ERR_INVALID;
@@ -453,11 +463,11 @@ static ExecStatus expand_path(Workspace* workspace, ByteSlice path, HeapBuf* out
  */
 static ExecStatus compile_file(Workspace* workspace, Arena* scratch, const CompileFileArgs* args) {
     ByteSlice lang_name = grammar_lang_name(workspace->grammars, args->grammar_id);
-    HeapBuf data = { 0 };
-    heap_buf_init(&data);
-    ExecStatus status = fs_read_file(scratch, args->path, &data);
+    ByteBuffer* data = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &data));
+    ExecStatus status = fs_read_file(scratch, args->path, data);
     if (status != STATUS_OK) {
-        heap_buf_destroy(&data);
+        byte_buffer_destroy(data);
         if (status == STATUS_ERR_OOM) {
             return status;
         }
@@ -473,9 +483,9 @@ static ExecStatus compile_file(Workspace* workspace, Arena* scratch, const Compi
     }
     GrammarReport report = { 0 };
     status = grammar_load_highlights(
-        workspace->grammars, args->grammar_id, slice_from_parts(data.data, data.len), &report
+        workspace->grammars, args->grammar_id, byte_buffer_slice(data), &report
     );
-    heap_buf_destroy(&data);
+    byte_buffer_destroy(data);
     if (status == STATUS_ERR_INVALID) {
         report_failure(workspace, "highlights", lang_name, args->path, &report);
         return STATUS_ERR_INVALID;
@@ -501,35 +511,33 @@ static ExecStatus load_default_highlights(
     GrammarId grammar_id,
     bool report_warnings
 ) {
-    HeapBuf path = { 0 };
-    heap_buf_init(&path);
-    ExecStatus status = fs_config_dir(&path);
+    ByteBuffer* path = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    ExecStatus status = fs_config_dir(path);
     if (status == STATUS_ERR_NOT_FOUND) {
-        heap_buf_destroy(&path);
+        byte_buffer_destroy(path);
         return STATUS_OK;
     }
     if (status == STATUS_OK) {
-        ByteSlice middle = slice_from_cstr("queries/");
-        ByteSlice tail = slice_from_cstr("/highlights.scm");
         ByteSlice name = grammar_lang_name(workspace->grammars, grammar_id);
-        status = heap_buf_append(&path, middle.ptr, middle.len);
+        status = byte_buffer_append(path, SLICE_LIT("queries/"));
         if (status == STATUS_OK) {
-            status = heap_buf_append(&path, name.ptr, name.len);
+            status = byte_buffer_append(path, name);
         }
         if (status == STATUS_OK) {
-            status = heap_buf_append(&path, tail.ptr, tail.len);
+            status = byte_buffer_append(path, SLICE_LIT("/highlights.scm"));
         }
     }
     if (status == STATUS_OK) {
         CompileFileArgs file_args = {
             .grammar_id = grammar_id,
-            .path = slice_from_parts(path.data, path.len),
+            .path = byte_buffer_slice(path),
             .quiet_if_missing = true,
             .report_warnings = report_warnings,
         };
         status = compile_file(workspace, scratch, &file_args);
     }
-    heap_buf_destroy(&path);
+    byte_buffer_destroy(path);
     return status;
 }
 

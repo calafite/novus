@@ -130,13 +130,14 @@ static void drain_install(Fx* fx) {
  * failure: aborts the test when creation or copying fails.
  */
 static void make_temp_dir(Arena* scratch, char* out, size_t cap) {
-    HeapBuf dir = { 0 };
-    heap_buf_init(&dir);
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
-    TEST_ASSERT(dir.len < cap);
-    memcpy(out, dir.data, dir.len);
-    out[dir.len] = '\0';
-    heap_buf_destroy(&dir);
+    ByteBuffer* dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    ByteSlice sl = byte_buffer_slice(dir);
+    TEST_ASSERT(sl.len < cap);
+    memcpy(out, sl.ptr, sl.len);
+    out[sl.len] = '\0';
+    byte_buffer_destroy(dir);
 }
 
 /**

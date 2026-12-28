@@ -1,12 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/diag.h"
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -15,13 +17,21 @@
 #include <stdint.h>
 
 /**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
+
+/**
  * initialize an empty diagnostic set and its backing buffers.
  */
 void lsp_diags_init(LspDiagSet* set) {
     assert(set != nullptr);
     *set = (LspDiagSet){ 0 };
-    heap_buf_init(&set->items);
-    heap_buf_init(&set->msgs);
 }
 
 /**
@@ -29,8 +39,10 @@ void lsp_diags_init(LspDiagSet* set) {
  */
 void lsp_diags_destroy(LspDiagSet* set) {
     assert(set != nullptr);
-    heap_buf_destroy(&set->items);
-    heap_buf_destroy(&set->msgs);
+    byte_buffer_destroy(set->items);
+    byte_buffer_destroy(set->msgs);
+    set->items = nullptr;
+    set->msgs = nullptr;
 }
 
 /**
@@ -38,8 +50,8 @@ void lsp_diags_destroy(LspDiagSet* set) {
  */
 void lsp_diags_clear(LspDiagSet* set) {
     assert(set != nullptr);
-    set->items.len = 0;
-    set->msgs.len = 0;
+    byte_buffer_clear(set->items);
+    byte_buffer_clear(set->msgs);
     for (u32 index = 0; index < LSP_SEV_COUNT; index += 1U) {
         set->counts[index] = 0;
     }
@@ -49,28 +61,32 @@ void lsp_diags_clear(LspDiagSet* set) {
  * return the count of diagnostics currently stored.
  */
 u64 lsp_diags_count(const LspDiagSet* set) {
-    return set->items.len / static_cast(u64, sizeof(LspDiag));
+    return byte_buffer_length(set->items) / static_cast(u64, sizeof(LspDiag));
 }
 
 /**
  * return a const pointer to the stored diagnostic array.
  */
 const LspDiag* lsp_diags_items(const LspDiagSet* set) {
-    return reinterpret_cast(const LspDiag*, set->items.data);
+    return reinterpret_cast(
+        const LspDiag*, reinterpret_cast(const void*, byte_buffer_data(set->items))
+    );
 }
 
 /**
  * return a mutable pointer to the stored diagnostic array.
  */
 static LspDiag* items_mut(LspDiagSet* set) {
-    return reinterpret_cast(LspDiag*, set->items.data);
+    return reinterpret_cast(
+        LspDiag*, reinterpret_cast(void*, byte_buffer_mutable_data(set->items))
+    );
 }
 
 /**
  * borrow the message bytes stored for diag inside set.
  */
 ByteSlice lsp_diag_message(const LspDiagSet* set, const LspDiag* diag) {
-    return slice_from_parts(set->msgs.data + diag->msg_off, diag->msg_len);
+    return slice_from_parts(byte_buffer_data(set->msgs) + diag->msg_off, diag->msg_len);
 }
 
 /**
@@ -99,16 +115,20 @@ u64 lsp_diag_cover_end(const LspDiag* diag) {
         return STATUS_OK;
     }
     ByteSlice text = slice_take(message, LSP_DIAG_MESSAGE_MAX);
+    TRY(ensure_buf(&set->msgs));
+    TRY(ensure_buf(&set->items));
     LspDiag diag = {
         .start = start,
         .end = max_u64(start, end),
-        .msg_off = narrow_u32(set->msgs.len),
+        .msg_off = narrow_u32(byte_buffer_length(set->msgs)),
         .msg_len = narrow_u32(text.len),
         .severity = severity,
     };
-    ExecStatus status = heap_buf_append(&set->msgs, text.ptr, text.len);
+    ExecStatus status = byte_buffer_append(set->msgs, text);
     if (status == STATUS_OK) {
-        status = heap_buf_append(&set->items, &diag, sizeof(diag));
+        status = byte_buffer_append(
+            set->items, slice_from_parts(reinterpret_cast(const u8*, &diag), sizeof(diag))
+        );
     }
     if (status == STATUS_OK) {
         set->counts[severity] += 1U;
@@ -157,11 +177,16 @@ static void merge_run(const LspDiag* source, LspDiag* target, u64 low, u64 middl
  */
 [[nodiscard]] ExecStatus lsp_diags_finish(LspDiagSet* set) {
     u64 count = lsp_diags_count(set);
-    HeapBuf scratch = { 0 };
-    heap_buf_init(&scratch);
-    ExecStatus status = heap_buf_resize(&scratch, set->items.len);
+    if (count < 2U) {
+        return STATUS_OK;
+    }
+    ByteBuffer* scratch = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &scratch));
+    u64 byte_len = byte_buffer_length(set->items);
+    ExecStatus status = byte_buffer_resize(scratch, byte_len);
     LspDiag* source = items_mut(set);
-    LspDiag* target = reinterpret_cast(LspDiag*, scratch.data);
+    LspDiag* target =
+        reinterpret_cast(LspDiag*, reinterpret_cast(void*, byte_buffer_mutable_data(scratch)));
     for (u64 width = 1; status == STATUS_OK && width < count; width *= 2U) {
         for (u64 low = 0; low < count; low += 2U * width) {
             u64 middle = min_u64(low + width, count);
@@ -173,9 +198,9 @@ static void merge_run(const LspDiag* source, LspDiag* target, u64 low, u64 middl
         target = swap;
     }
     if (status == STATUS_OK && source != items_mut(set)) {
-        core_memcpy(set->items.data, source, set->items.len);
+        core_memcpy(byte_buffer_mutable_data(set->items), source, byte_len);
     }
-    heap_buf_destroy(&scratch);
+    byte_buffer_destroy(scratch);
     return status;
 }
 
@@ -217,7 +242,9 @@ void lsp_diags_map(LspDiagSet* set, const ChangeSet* changes) {
         items[kept] = diag;
         kept += 1U;
     }
-    set->items.len = kept * static_cast(u64, sizeof(LspDiag));
+    if (set->items != nullptr) {
+        static_cast(void, byte_buffer_resize(set->items, kept * static_cast(u64, sizeof(LspDiag))));
+    }
     recount(set);
 }
 
@@ -242,7 +269,9 @@ void lsp_diags_map_steps(LspDiagSet* set, const UndoTree* undo, const UndoStep* 
         items[kept] = diag;
         kept += 1U;
     }
-    set->items.len = kept * static_cast(u64, sizeof(LspDiag));
+    if (set->items != nullptr) {
+        static_cast(void, byte_buffer_resize(set->items, kept * static_cast(u64, sizeof(LspDiag))));
+    }
     recount(set);
 }
 

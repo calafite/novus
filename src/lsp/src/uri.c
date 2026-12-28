@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/uri.h"
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -37,17 +37,17 @@ static bool is_unreserved(u8 byte) {
 /**
  * format path as a file URI, percent-encoding reserved and non-ASCII bytes.
  */
-[[nodiscard]] ExecStatus lsp_uri_from_path(ByteSlice path, HeapBuf* out) {
+[[nodiscard]] ExecStatus lsp_uri_from_path(ByteSlice path, ByteBuffer* out) {
     static const u8 HEX[] = "0123456789ABCDEF";
-    out->len = 0;
-    ExecStatus status = heap_buf_append(out, "file://", 7);
+    byte_buffer_clear(out);
+    ExecStatus status = byte_buffer_append(out, SLICE_LIT("file://"));
     for (u64 index = 0; status == STATUS_OK && index < path.len; index += 1U) {
         u8 byte = path.ptr[index];
         if (is_unreserved(byte)) {
-            status = heap_buf_append(out, &byte, 1);
+            status = byte_buffer_append(out, slice_from_parts(&byte, 1));
         } else {
             u8 escaped[3] = { '%', HEX[byte >> 4], HEX[byte & 0xFU] };
-            status = heap_buf_append(out, escaped, 3);
+            status = byte_buffer_append(out, slice_from_parts(escaped, 3));
         }
     }
     return status;
@@ -122,9 +122,9 @@ bool lsp_uri_equal(ByteSlice first, ByteSlice second) {
 /**
  * parse a file URI and write its decoded absolute path into out.
  */
-[[nodiscard]] ExecStatus lsp_uri_to_path(ByteSlice uri, HeapBuf* out) {
+[[nodiscard]] ExecStatus lsp_uri_to_path(ByteSlice uri, ByteBuffer* out) {
     ByteSlice scheme = SLICE_LIT("file://");
-    out->len = 0;
+    byte_buffer_clear(out);
     if (!slice_starts_with(uri, scheme)) {
         return STATUS_ERR_INVALID;
     }
@@ -155,7 +155,7 @@ bool lsp_uri_equal(ByteSlice first, ByteSlice second) {
         if (byte == 0) {
             return STATUS_ERR_INVALID;
         }
-        ExecStatus status = heap_buf_append(out, &byte, 1);
+        ExecStatus status = byte_buffer_append(out, slice_from_parts(&byte, 1));
         if (status != STATUS_OK) {
             return status;
         }

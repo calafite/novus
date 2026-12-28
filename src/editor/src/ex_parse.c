@@ -6,7 +6,9 @@
 #include "editor/ex.h"
 #include "ex_internal.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -829,17 +831,24 @@ void ex_sort_slices(ByteSlice* items, u32 count) {
         }
         name_prefix = slice_drop(prefix, last_slash + 1U);
     }
-    HeapBuf names = { 0 };
-    HeapBuf entries = { 0 };
-    heap_buf_init(&names);
-    heap_buf_init(&entries);
-    ExecStatus status = fs_list_dir(context->frame, open_dir, &names, &entries);
+    ByteBuffer* names = nullptr;
+    ByteBuffer* entries = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &names);
     if (status == STATUS_OK) {
-        u64 count = entries.len / static_cast(u64, sizeof(FsDirEntry));
-        const FsDirEntry* records = reinterpret_cast(const FsDirEntry*, entries.data);
+        status = byte_buffer_create(allocator_heap(), 0, &entries);
+    }
+    if (status == STATUS_OK) {
+        status = fs_list_dir(context->frame, open_dir, names, entries);
+    }
+    if (status == STATUS_OK) {
+        u64 count = byte_buffer_length(entries) / static_cast(u64, sizeof(FsDirEntry));
+        const FsDirEntry* records = reinterpret_cast(
+            const FsDirEntry*, reinterpret_cast(const void*, byte_buffer_data(entries))
+        );
+        const u8* name_bytes = byte_buffer_data(names);
         for (u64 index = 0; index < count; index += 1U) {
             ByteSlice name =
-                slice_from_parts(names.data + records[index].name_off, records[index].name_len);
+                slice_from_parts(name_bytes + records[index].name_off, records[index].name_len);
             if (!slice_starts_with(name, name_prefix)) {
                 continue;
             }
@@ -855,8 +864,8 @@ void ex_sort_slices(ByteSlice* items, u32 count) {
     } else if (status != STATUS_ERR_OOM) {
         status = STATUS_OK;
     }
-    heap_buf_destroy(&entries);
-    heap_buf_destroy(&names);
+    byte_buffer_destroy(entries);
+    byte_buffer_destroy(names);
     return status;
 }
 

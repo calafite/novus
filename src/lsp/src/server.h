@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -17,7 +17,7 @@
 typedef struct {
     yyjson_doc* doc;
     yyjson_val* root;
-    HeapBuf body;
+    ByteBuffer* body;
 } LspMessage;
 
 typedef enum : u8 {

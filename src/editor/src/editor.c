@@ -449,7 +449,7 @@ typedef enum : u8 {
     if (ui->inlay_hints) {
         const LspHints* hints = &context->slot->lsp.hints;
         env.virt = lsp_hints_items(hints);
-        env.virt_text = hints->text.data;
+        env.virt_text = byte_buffer_data(hints->text);
         env.virt_count = lsp_hints_count(hints);
         env.virt_epoch = hints->epoch;
         env.virt_fg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_FG);

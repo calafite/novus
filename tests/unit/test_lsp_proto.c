@@ -354,9 +354,7 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
         .inserted = ins_all,
     };
     TEST_ASSERT(lsp_mirror_apply(&m, &apply, out, &need_full) == STATUS_OK);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(m.text.data, m.text.len), slice_from_parts(expect.data, expect.len)
-    ));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(m.text), slice_from_parts(expect.data, expect.len)));
     TEST_ASSERT(lsp_mirror_line_count(&m) > 0);
     if (incremental && !need_full && count > 0) {
         ByteBuffer* json = nullptr;
@@ -415,7 +413,7 @@ static void test_mirror_conflict_and_full(void) {
         .inserted = slice_empty(),
     };
     TEST_ASSERT(lsp_mirror_apply(&m, &past_apply, out, &need_full) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(slice_eq(slice_from_parts(m.text.data, m.text.len), slice_from_cstr("hello")));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(m.text), slice_from_cstr("hello")));
     LspEdit wrong_ins = { .pos = 0, .del_len = 0, .ins_len = 3, .new_pos = 0 };
     LspMirrorApply wrong_apply = {
         .encoding = LSP_ENC_UTF16,
@@ -463,7 +461,7 @@ static void test_mirror_crlf_split_needs_full(void) {
     };
     TEST_ASSERT(lsp_mirror_apply(&m, &apply, out, &need_full) == STATUS_OK);
     TEST_ASSERT(need_full);
-    TEST_ASSERT(slice_eq(slice_from_parts(m.text.data, m.text.len), slice_from_cstr("a\rX\nb")));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(m.text), slice_from_cstr("a\rX\nb")));
     page_list_destroy(out);
     lsp_mirror_destroy(&m);
 }

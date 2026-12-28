@@ -1,11 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/feature.h"
 
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "feature_internal.h"
@@ -54,9 +55,9 @@ typedef struct {
 } RawItem;
 
 typedef struct {
-    HeapBuf strings;
-    HeapBuf items;
-    HeapBuf extras;
+    ByteBuffer* strings;
+    ByteBuffer* items;
+    ByteBuffer* extras;
     const LspDoc* doc;
     LspEncoding enc;
     LspCompletionCursor cursor;
@@ -102,8 +103,8 @@ static bool is_word_scalar(u32 scalar) {
 /**
  * append a single byte to out.
  */
-static ExecStatus put_byte(HeapBuf* out, u8 byte) {
-    return heap_buf_append(out, &byte, 1);
+static ExecStatus put_byte(ByteBuffer* out, u8 byte) {
+    return byte_buffer_append(out, slice_from_parts(&byte, 1));
 }
 
 /**
@@ -131,7 +132,7 @@ static u64 snippet_open_brace(ByteSlice input, u64 start, bool* out_has_default)
 /**
  * consume a snippet choice expression, appending its first entry to out.
  */
-static ExecStatus consume_choice(ByteSlice input, u64* io_index, HeapBuf* out) {
+static ExecStatus consume_choice(ByteSlice input, u64* io_index, ByteBuffer* out) {
     u64 index = *io_index + 1U;
     while (index < input.len) {
         u8 ch = input.ptr[index];
@@ -172,7 +173,7 @@ static bool is_snippet_escape(ByteSlice input, u64 index) {
 /**
  * handle a "${...}" snippet placeholder, choice, or variable expression.
  */
-static ExecStatus consume_brace(ByteSlice input, u64* io_index, u32* io_depth, HeapBuf* out) {
+static ExecStatus consume_brace(ByteSlice input, u64* io_index, u32* io_depth, ByteBuffer* out) {
     bool has_default = false;
     u64 used = snippet_open_brace(input, *io_index, &has_default);
     if (has_default && *io_depth < SNIPPET_DEPTH_MAX) {
@@ -229,7 +230,7 @@ static bool is_dollar_name(ByteSlice input, u64 index) {
 /**
  * flatten an LSP snippet string into plain inserted text.
  */
-static ExecStatus snippet_to_plain(ByteSlice input, HeapBuf* out) {
+static ExecStatus snippet_to_plain(ByteSlice input, ByteBuffer* out) {
     u32 depth = 0;
     u64 index = 0;
     while (index < input.len) {
@@ -263,13 +264,14 @@ static ExecStatus snippet_to_plain(ByteSlice input, HeapBuf* out) {
 /**
  * return true when scalar matches any length-prefixed UTF-8 trigger entry.
  */
-static bool is_trigger(const HeapBuf* triggers, u32 scalar) {
+static bool is_trigger(const ByteBuffer* triggers, u32 scalar) {
     u8 encoded[4];
     u8 length = utf8_encode(scalar, encoded);
+    ByteSlice bytes = byte_buffer_slice(triggers);
     u64 offset = 0;
-    while (offset < triggers->len) {
-        u64 entry_len = triggers->data[offset];
-        ByteSlice entry = slice_from_parts(triggers->data + offset + 1U, entry_len);
+    while (offset < bytes.len) {
+        u64 entry_len = bytes.ptr[offset];
+        ByteSlice entry = slice_from_parts(bytes.ptr + offset + 1U, entry_len);
         if (entry_len == length && slice_eq(entry, slice_from_parts(encoded, length))) {
             return true;
         }
@@ -282,20 +284,21 @@ static bool is_trigger(const HeapBuf* triggers, u32 scalar) {
  * copy text (or flattened snippet text) into build->strings and return its byte span.
  */
 static ExecStatus store_text(CompBuild* build, ByteSlice text, bool snippet, TextSpan* out) {
-    if (build->strings.len + text.len > LFEAT_COMP_STRINGS_MAX) {
+    u64 cur_len = byte_buffer_length(build->strings);
+    if (cur_len + text.len > LFEAT_COMP_STRINGS_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    u32 offset = narrow_u32(build->strings.len);
+    u32 offset = narrow_u32(cur_len);
     ExecStatus status = STATUS_OK;
     if (snippet) {
-        status = snippet_to_plain(text, &build->strings);
+        status = snippet_to_plain(text, build->strings);
     } else {
-        status = heap_buf_append(&build->strings, text.ptr, text.len);
+        status = byte_buffer_append(build->strings, text);
     }
     if (status == STATUS_OK) {
         *out = (TextSpan){
             .offset = offset,
-            .length = narrow_u32(build->strings.len - offset),
+            .length = narrow_u32(byte_buffer_length(build->strings) - offset),
         };
     }
     return status;
@@ -337,7 +340,8 @@ static bool range_on_request_line(
  * parse additionalTextEdits for one completion item into build->extras.
  */
 static ExecStatus add_extras(CompBuild* build, RawItem* item, yyjson_val* edits) {
-    item->extra_offset = narrow_u32(build->extras.len / static_cast(u64, sizeof(RawExtra)));
+    item->extra_offset =
+        narrow_u32(byte_buffer_length(build->extras) / static_cast(u64, sizeof(RawExtra)));
     if (!yyjson_is_arr(edits)) {
         return STATUS_OK;
     }
@@ -359,7 +363,10 @@ static ExecStatus add_extras(CompBuild* build, RawItem* item, yyjson_val* edits)
             .end_char = parsed.end.character,
         };
         TRY(store_text(build, lsp_json_slice(lsp_json_get(entry, "newText")), false, &extra.text));
-        TRY(heap_buf_append(&build->extras, &extra, static_cast(u64, sizeof(extra))));
+        TRY(byte_buffer_append(
+            build->extras,
+            slice_from_parts(reinterpret_cast(const u8*, &extra), static_cast(u64, sizeof(extra)))
+        ));
         item->extra_count += 1U;
     }
     return STATUS_OK;
@@ -421,29 +428,39 @@ static ExecStatus add_item(CompBuild* build, yyjson_val* value) {
     apply_text_edit(build, lsp_json_get(value, "textEdit"), &item, &text);
     TRY(store_text(build, text, snippet, &item.insert_text));
     TRY(add_extras(build, &item, lsp_json_get(value, "additionalTextEdits")));
-    return heap_buf_append(&build->items, &item, static_cast(u64, sizeof(item)));
+    return byte_buffer_append(
+        build->items,
+        slice_from_parts(reinterpret_cast(const u8*, &item), static_cast(u64, sizeof(item)))
+    );
 }
 
 /**
  * resolve a TextSpan inside build->strings into a ByteSlice.
  */
 static ByteSlice span_slice(const CompBuild* build, TextSpan span) {
-    return slice_from_parts(build->strings.data + span.offset, span.length);
+    return slice_from_parts(byte_buffer_data(build->strings) + span.offset, span.length);
 }
 
 /**
  * materialize DTO arrays and deliver a completed completion batch through the host ui port.
  */
 static ExecStatus deliver_build(Lsp* lsp, const CompBuild* build, bool incomplete) {
-    u32 item_count = narrow_u32(build->items.len / static_cast(u64, sizeof(RawItem)));
-    u32 extra_count = narrow_u32(build->extras.len / static_cast(u64, sizeof(RawExtra)));
-    HeapBuf dto_items = { 0 };
-    HeapBuf dto_extras = { 0 };
-    heap_buf_init(&dto_items);
-    heap_buf_init(&dto_extras);
-    ExecStatus status = STATUS_OK;
-    const RawItem* raw_items = reinterpret_cast(const RawItem*, build->items.data);
-    const RawExtra* raw_extras = reinterpret_cast(const RawExtra*, build->extras.data);
+    u32 item_count =
+        narrow_u32(byte_buffer_length(build->items) / static_cast(u64, sizeof(RawItem)));
+    u32 extra_count =
+        narrow_u32(byte_buffer_length(build->extras) / static_cast(u64, sizeof(RawExtra)));
+    ByteBuffer* dto_items = nullptr;
+    ByteBuffer* dto_extras = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &dto_items);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &dto_extras);
+    }
+    const RawItem* raw_items = reinterpret_cast(
+        const RawItem*, reinterpret_cast(const void*, byte_buffer_data(build->items))
+    );
+    const RawExtra* raw_extras = reinterpret_cast(
+        const RawExtra*, reinterpret_cast(const void*, byte_buffer_data(build->extras))
+    );
     for (u32 index = 0; status == STATUS_OK && index < extra_count; index += 1U) {
         LspCompletionExtra entry = {
             .start_line = raw_extras[index].start_line,
@@ -452,7 +469,10 @@ static ExecStatus deliver_build(Lsp* lsp, const CompBuild* build, bool incomplet
             .end_char = raw_extras[index].end_char,
             .text = span_slice(build, raw_extras[index].text),
         };
-        status = heap_buf_append(&dto_extras, &entry, static_cast(u64, sizeof(entry)));
+        status = byte_buffer_append(
+            dto_extras,
+            slice_from_parts(reinterpret_cast(const u8*, &entry), static_cast(u64, sizeof(entry)))
+        );
     }
     for (u32 index = 0; status == STATUS_OK && index < item_count; index += 1U) {
         LspCompletionItem entry = {
@@ -466,20 +486,28 @@ static ExecStatus deliver_build(Lsp* lsp, const CompBuild* build, bool incomplet
             .extra_count = raw_items[index].extra_count,
             .kind = raw_items[index].kind,
         };
-        status = heap_buf_append(&dto_items, &entry, static_cast(u64, sizeof(entry)));
+        status = byte_buffer_append(
+            dto_items,
+            slice_from_parts(reinterpret_cast(const u8*, &entry), static_cast(u64, sizeof(entry)))
+        );
     }
     if (status == STATUS_OK) {
         LspCompletionBatch batch = {
-            .items = reinterpret_cast(const LspCompletionItem*, dto_items.data),
+            .items = reinterpret_cast(
+                const LspCompletionItem*, reinterpret_cast(const void*, byte_buffer_data(dto_items))
+            ),
             .count = item_count,
-            .extras = reinterpret_cast(const LspCompletionExtra*, dto_extras.data),
+            .extras = reinterpret_cast(
+                const LspCompletionExtra*,
+                reinterpret_cast(const void*, byte_buffer_data(dto_extras))
+            ),
             .extra_count = extra_count,
             .incomplete = incomplete,
         };
         status = lsp->host.ui.deliver_completions(lsp->host.context, &batch);
     }
-    heap_buf_destroy(&dto_extras);
-    heap_buf_destroy(&dto_items);
+    byte_buffer_destroy(dto_extras);
+    byte_buffer_destroy(dto_items);
     return status;
 }
 
@@ -487,9 +515,9 @@ static ExecStatus deliver_build(Lsp* lsp, const CompBuild* build, bool incomplet
  * release temporary buffers accumulated while parsing a completion response.
  */
 static void build_destroy(CompBuild* build) {
-    heap_buf_destroy(&build->extras);
-    heap_buf_destroy(&build->items);
-    heap_buf_destroy(&build->strings);
+    byte_buffer_destroy(build->extras);
+    byte_buffer_destroy(build->items);
+    byte_buffer_destroy(build->strings);
 }
 
 /**
@@ -517,21 +545,25 @@ void lfeat_on_completion(
         .enc = lsp->servers[server_index].enc,
         .cursor = cursor,
     };
-    heap_buf_init(&build.strings);
-    heap_buf_init(&build.items);
-    heap_buf_init(&build.extras);
+    Allocator allocator = allocator_heap();
+    ExecStatus status = byte_buffer_create(allocator, 0, &build.strings);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator, 0, &build.items);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator, 0, &build.extras);
+    }
     yyjson_val* list = result;
     bool incomplete = false;
     if (yyjson_is_obj(result)) {
         list = lsp_json_get(result, "items");
         incomplete = yyjson_get_bool(lsp_json_get(result, "isIncomplete"));
     }
-    ExecStatus status = STATUS_OK;
-    if (yyjson_is_arr(list)) {
+    if (status == STATUS_OK && yyjson_is_arr(list)) {
         yyjson_arr_iter iter = yyjson_arr_iter_with(list);
         yyjson_val* item = nullptr;
         while (status == STATUS_OK) {
-            u64 count = build.items.len / static_cast(u64, sizeof(RawItem));
+            u64 count = byte_buffer_length(build.items) / static_cast(u64, sizeof(RawItem));
             if (count >= LFEAT_COMP_ITEMS_MAX) {
                 break;
             }
@@ -795,14 +827,14 @@ void lfeat_on_signature(Lsp* lsp, u32 server_index, const LspPending* pending, y
         if (word) {
             TRY(request_completion(lsp, TRIGGER_KIND_INCOMPLETE, 0));
         }
-    } else if (!view.comp_open && is_trigger(&server->completion_triggers, scalar)) {
+    } else if (!view.comp_open && is_trigger(server->completion_triggers, scalar)) {
         TRY(request_completion(lsp, TRIGGER_KIND_CHARACTER, scalar));
     }
     if (scalar == ')') {
         lsp->host.ui.show_signature(lsp->host.context, slice_empty(), 0, 0);
         return STATUS_OK;
     }
-    if (is_trigger(&server->signature_triggers, scalar)) {
+    if (is_trigger(server->signature_triggers, scalar)) {
         return lfeat_signature(lsp);
     }
     return STATUS_OK;

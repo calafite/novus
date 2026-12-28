@@ -1,12 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/host.h"
 
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -137,10 +138,11 @@ static yyjson_val* section_value(yyjson_val* root, ByteSlice section) {
  */
 static ExecStatus answer_configuration(LspServer* server, yyjson_val* items, LspJson* message) {
     yyjson_doc* settings = nullptr;
-    if (server->settings.len > 0) {
+    ByteSlice cfg = byte_buffer_slice(server->settings);
+    if (cfg.len > 0) {
         settings = yyjson_read_opts(
-            reinterpret_cast(char*, server->settings.data),
-            static_cast(usize, server->settings.len), YYJSON_READ_NOFLAG, lsp_json_alc(), nullptr
+            reinterpret_cast(char*, byte_buffer_mutable_data(server->settings)),
+            static_cast(usize, cfg.len), YYJSON_READ_NOFLAG, lsp_json_alc(), nullptr
         );
     }
     yyjson_val* root = nullptr;
@@ -184,15 +186,15 @@ static ExecStatus answer_configuration(LspServer* server, yyjson_val* items, Lsp
  * build the single-root response array for a workspace/workspaceFolders server request.
  */
 static ExecStatus answer_workspace_folders(LspServer* server, LspJson* message) {
-    HeapBuf uri = { 0 };
-    heap_buf_init(&uri);
-    ExecStatus status = lsp_uri_from_path(host_heap_slice(&server->root), &uri);
+    ByteBuffer* uri = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &uri));
+    ExecStatus status = lsp_uri_from_path(byte_buffer_slice(server->root), uri);
     yyjson_mut_val* out = yyjson_mut_arr(message->doc);
     yyjson_mut_val* folder = yyjson_mut_arr_add_obj(message->doc, out);
     if (status == STATUS_OK) {
-        status = lsp_json_obj_add_str(message, folder, "uri", host_heap_slice(&uri));
+        status = lsp_json_obj_add_str(message, folder, "uri", byte_buffer_slice(uri));
     }
-    heap_buf_destroy(&uri);
+    byte_buffer_destroy(uri);
     static_cast(void, yyjson_mut_obj_remove_key(message->root, "result"));
     static_cast(void, yyjson_mut_obj_add_val(message->doc, message->root, "result", out));
     return status;
@@ -203,16 +205,16 @@ static ExecStatus answer_workspace_folders(LspServer* server, LspJson* message) 
  */
 static ExecStatus answer_apply_edit(Lsp* lsp, u32 index, yyjson_val* root, LspJson* message) {
     bool applied = false;
-    HeapBuf reason = { 0 };
-    heap_buf_init(&reason);
-    lfeat_apply_edit_request(lsp, index, lsp_json_get(root, "params"), &applied, &reason);
+    ByteBuffer* reason = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &reason));
+    lfeat_apply_edit_request(lsp, index, lsp_json_get(root, "params"), &applied, reason);
     yyjson_mut_val* out = yyjson_mut_obj(message->doc);
     yyjson_mut_obj_add_bool(message->doc, out, "applied", applied);
     ExecStatus status = STATUS_OK;
-    if (!applied && reason.len > 0) {
-        status = lsp_json_obj_add_str(message, out, "failureReason", host_heap_slice(&reason));
+    if (!applied && byte_buffer_length(reason) > 0) {
+        status = lsp_json_obj_add_str(message, out, "failureReason", byte_buffer_slice(reason));
     }
-    heap_buf_destroy(&reason);
+    byte_buffer_destroy(reason);
     static_cast(void, yyjson_mut_obj_remove_key(message->root, "result"));
     static_cast(void, yyjson_mut_obj_add_val(message->doc, message->root, "result", out));
     return status;
@@ -312,7 +314,7 @@ static u32 find_doc_by_uri(const Lsp* lsp, u32 index, ByteSlice uri) {
         if (!host_doc_on(document, index) || document->state != LSP_DOC_OPEN) {
             continue;
         }
-        if (lsp_uri_equal(host_heap_slice(&document->uri), uri)) {
+        if (lsp_uri_equal(byte_buffer_slice(document->uri), uri)) {
             return id;
         }
     }

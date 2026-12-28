@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/types.h"
 #include "lsp/lsp.h"
 
@@ -24,23 +24,23 @@ typedef struct {
 } LspInflight;
 
 typedef struct {
-    HeapBuf text;
-    HeapBuf styles;
+    ByteBuffer* text;
+    ByteBuffer* styles;
     u32 scroll;
     bool open;
     bool truncated;
 } LspHover;
 
 typedef struct {
-    HeapBuf text;
+    ByteBuffer* text;
     u32 hl_start;
     u32 hl_end;
     bool open;
 } LspSignature;
 
 typedef struct {
-    HeapBuf json;
-    HeapBuf spans;
+    ByteBuffer* json;
+    ByteBuffer* spans;
     u32 buffer;
     u32 doc_version;
     bool valid;

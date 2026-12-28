@@ -300,11 +300,12 @@ static void test_fs_wrappers(void) {
     TEST_ASSERT(fs_unlink(scratch, moved_s) == STATUS_OK);
     TEST_ASSERT(fs_rmdir(scratch, dir_s) == STATUS_OK);
 
-    HeapBuf cwd = { 0 };
-    heap_buf_init(&cwd);
-    TEST_ASSERT(fs_getcwd(&cwd) == STATUS_OK);
-    TEST_ASSERT(cwd.len > 0 && cwd.data[0] == '/');
-    heap_buf_destroy(&cwd);
+    ByteBuffer* cwd = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &cwd) == STATUS_OK);
+    TEST_ASSERT(fs_getcwd(cwd) == STATUS_OK);
+    ByteSlice cwd_sl = byte_buffer_slice(cwd);
+    TEST_ASSERT(cwd_sl.len > 0 && cwd_sl.ptr[0] == '/');
+    byte_buffer_destroy(cwd);
     tmp_remove(&t);
     arena_destroy(scratch);
 }

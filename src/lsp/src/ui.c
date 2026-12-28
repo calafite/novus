@@ -1,33 +1,33 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/ui.h"
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 
 /**
  * initialize all backing buffers of an LSP UI state struct.
  */
 void lsp_ui_init(LspUi* ui) {
     *ui = (LspUi){ 0 };
-    heap_buf_init(&ui->hover.text);
-    heap_buf_init(&ui->hover.styles);
-    heap_buf_init(&ui->sig.text);
-    heap_buf_init(&ui->actions.json);
-    heap_buf_init(&ui->actions.spans);
 }
 
 /**
  * free all backing buffers owned by an LSP UI state struct.
  */
 void lsp_ui_destroy(LspUi* ui) {
-    heap_buf_destroy(&ui->hover.text);
-    heap_buf_destroy(&ui->hover.styles);
-    heap_buf_destroy(&ui->sig.text);
-    heap_buf_destroy(&ui->actions.json);
-    heap_buf_destroy(&ui->actions.spans);
+    byte_buffer_destroy(ui->hover.text);
+    byte_buffer_destroy(ui->hover.styles);
+    byte_buffer_destroy(ui->sig.text);
+    byte_buffer_destroy(ui->actions.json);
+    byte_buffer_destroy(ui->actions.spans);
+    ui->hover.text = nullptr;
+    ui->hover.styles = nullptr;
+    ui->sig.text = nullptr;
+    ui->actions.json = nullptr;
+    ui->actions.spans = nullptr;
 }
 
 /**
@@ -36,8 +36,8 @@ void lsp_ui_destroy(LspUi* ui) {
 void lsp_ui_close_hover(LspUi* ui) {
     ui->hover.open = false;
     ui->hover.scroll = 0;
-    ui->hover.text.len = 0;
-    ui->hover.styles.len = 0;
+    byte_buffer_clear(ui->hover.text);
+    byte_buffer_clear(ui->hover.styles);
 }
 
 /**
@@ -45,7 +45,7 @@ void lsp_ui_close_hover(LspUi* ui) {
  */
 void lsp_ui_close_signature(LspUi* ui) {
     ui->sig.open = false;
-    ui->sig.text.len = 0;
+    byte_buffer_clear(ui->sig.text);
     ui->sig.hl_start = 0;
     ui->sig.hl_end = 0;
 }

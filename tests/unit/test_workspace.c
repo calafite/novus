@@ -32,7 +32,12 @@ static void tmp_init(Tmp* tmp) {
     TEST_ASSERT(arena_create(1U << 16, &tmp->scratch) == STATUS_OK);
     heap_buf_init(&tmp->dir);
     heap_buf_init(&tmp->path);
-    TEST_ASSERT(fs_create_temp_dir(tmp->scratch, &tmp->dir) == STATUS_OK);
+    ByteBuffer* tmp_dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(tmp->scratch, tmp_dir) == STATUS_OK);
+    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
+    TEST_ASSERT(heap_buf_append(&tmp->dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
+    byte_buffer_destroy(tmp_dir);
 }
 
 static ByteSlice tmp_path(Tmp* tmp, const char* name) {

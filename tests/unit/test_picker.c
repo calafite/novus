@@ -39,11 +39,21 @@ static void join_cstr(HeapBuf* out, const HeapBuf* dir, const char* rel) {
     out->len -= 1U;
 }
 
+static void make_temp_dir_heap(Arena* scratch, HeapBuf* out) {
+    ByteBuffer* tmp = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, tmp) == STATUS_OK);
+    ByteSlice sl = byte_buffer_slice(tmp);
+    out->len = 0;
+    TEST_ASSERT(heap_buf_append(out, sl.ptr, sl.len) == STATUS_OK);
+    byte_buffer_destroy(tmp);
+}
+
 static void make_subdir(Arena* scratch, const HeapBuf* parent, const char* name, HeapBuf* out) {
     join_cstr(out, parent, name);
     HeapBuf tmp = { 0 };
     heap_buf_init(&tmp);
-    TEST_ASSERT(fs_create_temp_dir(scratch, &tmp) == STATUS_OK);
+    make_temp_dir_heap(scratch, &tmp);
     TEST_ASSERT(
         fs_rename_replace(
             scratch, slice_from_parts(tmp.data, tmp.len), slice_from_parts(out->data, out->len)
@@ -126,7 +136,7 @@ static void test_file_discovery_skips_git_cache_and_symlink_cycles(void) {
     heap_buf_init(&ln_file);
     heap_buf_init(&ln_broken);
 
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    make_temp_dir_heap(scratch, &dir);
     make_subdir(scratch, &dir, "sub", &sub);
     make_subdir(scratch, &sub, "deep", &deep);
     make_subdir(scratch, &dir, ".git", &git_dir);
@@ -264,7 +274,7 @@ static void test_file_discovery_respects_gitignore(void) {
         heap_buf_init(&files[i]);
     }
 
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    make_temp_dir_heap(scratch, &dir);
     make_subdir(scratch, &dir, "build", &build_dir);
     make_subdir(scratch, &dir, "sub", &sub);
     make_subdir(scratch, &dir, ".git", &git_dir);
@@ -341,7 +351,7 @@ static void test_fuzzy_matching_and_ranking(void) {
         heap_buf_init(&files[i]);
     }
 
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    make_temp_dir_heap(scratch, &dir);
     make_subdir(scratch, &dir, "foo", &sub_foo);
     make_subdir(scratch, &dir, "src", &sub_src);
 
@@ -435,7 +445,7 @@ static void test_file_picker_interactive_open_split_and_cancel(void) {
     heap_buf_init(&f1);
     heap_buf_init(&f2);
     heap_buf_init(&f3);
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    make_temp_dir_heap(scratch, &dir);
     make_subdir(scratch, &dir, "sub", &sub);
     join_cstr(&f1, &dir, "one.txt");
     join_cstr(&f2, &sub, "two.txt");
@@ -523,7 +533,7 @@ static void test_buffer_picker_dirty_and_unnamed(void) {
     heap_buf_init(&dir);
     heap_buf_init(&f1);
     heap_buf_init(&f2);
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    make_temp_dir_heap(scratch, &dir);
     join_cstr(&f1, &dir, "alpha.txt");
     join_cstr(&f2, &dir, "beta.txt");
     write_file_bytes((const char*)f1.data, "alpha\n");
@@ -607,7 +617,7 @@ static void test_picker_rendering_and_tiny_terminals(void) {
     for (uint32_t i = 0; i < 12U; i += 1U) {
         heap_buf_init(&files[i]);
     }
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    make_temp_dir_heap(scratch, &dir);
     for (uint32_t i = 0; i < 12U; i += 1U) {
         char name[32];
         snprintf(name, sizeof(name), "item_%02u.txt", i);

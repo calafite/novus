@@ -5,7 +5,9 @@
  */
 #include "editor/comp_paths.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -188,7 +190,25 @@ typedef struct {
     if (status != STATUS_OK || hit) {
         return status;
     }
-    status = fs_list_dir(scratch, path, listing.names, listing.entries);
+    ByteBuffer* tmp_names = nullptr;
+    ByteBuffer* tmp_entries = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &tmp_names));
+    status = byte_buffer_create(allocator_heap(), 0, &tmp_entries);
+    if (status == STATUS_OK) {
+        status = fs_list_dir(scratch, path, tmp_names, tmp_entries);
+    }
+    if (status == STATUS_OK) {
+        listing.names->len = 0;
+        listing.entries->len = 0;
+        ByteSlice names_sl = byte_buffer_slice(tmp_names);
+        ByteSlice entries_sl = byte_buffer_slice(tmp_entries);
+        status = heap_buf_append(listing.names, names_sl.ptr, names_sl.len);
+        if (status == STATUS_OK) {
+            status = heap_buf_append(listing.entries, entries_sl.ptr, entries_sl.len);
+        }
+    }
+    byte_buffer_destroy(tmp_entries);
+    byte_buffer_destroy(tmp_names);
     if (status == STATUS_OK) {
         return cache_add(comp, path, listing);
     }
@@ -260,7 +280,16 @@ typedef struct {
     heap_buf_init(&path);
     ExecStatus status = STATUS_ERR_NOT_FOUND;
     if (dir_text.ptr[0] == '~') {
-        status = fs_expand_home(dir_text, &path);
+        ByteBuffer* tmp_home = nullptr;
+        status = byte_buffer_create(allocator_heap(), 0, &tmp_home);
+        if (status == STATUS_OK) {
+            status = fs_expand_home(dir_text, tmp_home);
+        }
+        if (status == STATUS_OK) {
+            ByteSlice expanded = byte_buffer_slice(tmp_home);
+            status = heap_buf_append(&path, expanded.ptr, expanded.len);
+        }
+        byte_buffer_destroy(tmp_home);
         if (status == STATUS_OK) {
             status = list_cached(comp, scratch, slice_from_parts(path.data, path.len), listing);
         } else if (status != STATUS_ERR_OOM) {

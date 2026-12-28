@@ -1,12 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/feature.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -32,8 +34,8 @@ constexpr u64 SPAN_PROBE_BYTES = 32;
 constexpr u64 RENAME_SCAN_BYTES = 256;
 
 typedef struct {
-    HeapBuf path;
-    HeapBuf edits;
+    ByteBuffer* path;
+    ByteBuffer* edits;
     u32 buffer_id;
     u64 total;
 } EditDoc;
@@ -42,8 +44,8 @@ typedef struct {
     Lsp* lsp;
     u32 srv_idx;
     Arena* arena;
-    HeapBuf docs;
-    HeapBuf* failure;
+    ByteBuffer* docs;
+    ByteBuffer* failure;
     LspMirror temp;
 } EditState;
 
@@ -66,31 +68,30 @@ static bool is_word_byte(u8 byte) {
 /**
  * return a mutable pointer to the EditDoc array in storage.
  */
-static EditDoc* docs_at(const HeapBuf* storage) {
-    return reinterpret_cast(EditDoc*, storage->data);
+static EditDoc* docs_at(ByteBuffer* storage) {
+    return reinterpret_cast(EditDoc*, reinterpret_cast(void*, byte_buffer_mutable_data(storage)));
 }
 
 /**
  * return the number of EditDoc entries in storage.
  */
-static u64 docs_count(const HeapBuf* storage) {
-    return storage->len / static_cast(u64, sizeof(EditDoc));
+static u64 docs_count(const ByteBuffer* storage) {
+    return byte_buffer_length(storage) / static_cast(u64, sizeof(EditDoc));
 }
 
 /**
  * return the number of LspTextEdit entries in storage.
  */
-static u64 edits_count(const HeapBuf* storage) {
-    return storage->len / static_cast(u64, sizeof(LspTextEdit));
+static u64 edits_count(const ByteBuffer* storage) {
+    return byte_buffer_length(storage) / static_cast(u64, sizeof(LspTextEdit));
 }
 
 /**
  * record a human-readable failure reason and return STATUS_ERR_INVALID.
  */
 static ExecStatus fail_edit(EditState* state, const char* text) {
-    state->failure->len = 0;
-    ByteSlice slice = slice_from_cstr(text);
-    ExecStatus status = heap_buf_append(state->failure, slice.ptr, slice.len);
+    byte_buffer_clear(state->failure);
+    ExecStatus status = byte_buffer_append(state->failure, slice_from_cstr(text));
     if (status == STATUS_OK) {
         return STATUS_ERR_INVALID;
     }
@@ -121,12 +122,13 @@ static int compare_edits(const void* left, const void* right) {
 /**
  * sort and verify that all edits stay inside total_bytes without overlapping.
  */
-static bool validate_edits(HeapBuf* storage, u64 total_bytes) {
+static bool validate_edits(ByteBuffer* storage, u64 total_bytes) {
     u64 count = edits_count(storage);
     if (count == 0) {
         return true;
     }
-    LspTextEdit* items = reinterpret_cast(LspTextEdit*, storage->data);
+    LspTextEdit* items =
+        reinterpret_cast(LspTextEdit*, reinterpret_cast(void*, byte_buffer_mutable_data(storage)));
     if (count > 1U) {
         qsort(items, static_cast(usize, count), sizeof(LspTextEdit), compare_edits);
     }
@@ -146,13 +148,13 @@ static bool validate_edits(HeapBuf* storage, u64 total_bytes) {
 }
 
 /**
- * parse a JSON TextEdit array against mirror into a HeapBuf of LspTextEdit entries.
+ * parse a JSON TextEdit array against mirror into a ByteBuffer of LspTextEdit entries.
  */
 [[nodiscard]] ExecStatus lfeat_parse_text_edits(
     yyjson_val* array,
     const LspMirror* mirror,
     LspEncoding encoding,
-    HeapBuf* out_edits
+    ByteBuffer* out_edits
 ) {
     if (!yyjson_is_arr(array)) {
         return STATUS_ERR_INVALID;
@@ -179,7 +181,10 @@ static bool validate_edits(HeapBuf* storage, u64 total_bytes) {
             .delete_len = end - start,
             .insert_text = lsp_json_slice(text),
         };
-        TRY(heap_buf_append(out_edits, &edit, static_cast(u64, sizeof(edit))));
+        TRY(byte_buffer_append(
+            out_edits,
+            slice_from_parts(reinterpret_cast(const u8*, &edit), static_cast(u64, sizeof(edit)))
+        ));
     }
     return STATUS_OK;
 }
@@ -188,13 +193,13 @@ static bool validate_edits(HeapBuf* storage, u64 total_bytes) {
  * release all resources owned by a workspace edit accumulation state.
  */
 static void edit_state_destroy(EditState* state) {
-    u64 count = docs_count(&state->docs);
+    u64 count = docs_count(state->docs);
     for (u64 index = 0; index < count; index += 1U) {
-        EditDoc* doc = &docs_at(&state->docs)[index];
-        heap_buf_destroy(&doc->path);
-        heap_buf_destroy(&doc->edits);
+        EditDoc* doc = &docs_at(state->docs)[index];
+        byte_buffer_destroy(doc->path);
+        byte_buffer_destroy(doc->edits);
     }
-    heap_buf_destroy(&state->docs);
+    byte_buffer_destroy(state->docs);
     lsp_mirror_destroy(&state->temp);
     arena_destroy(state->arena);
 }
@@ -203,10 +208,10 @@ static void edit_state_destroy(EditState* state) {
  * find an existing EditDoc entry matching path, or null.
  */
 static EditDoc* find_edit_doc(EditState* state, ByteSlice path) {
-    u64 count = docs_count(&state->docs);
+    u64 count = docs_count(state->docs);
     for (u64 index = 0; index < count; index += 1U) {
-        EditDoc* doc = &docs_at(&state->docs)[index];
-        if (slice_eq(host_heap_slice(&doc->path), path)) {
+        EditDoc* doc = &docs_at(state->docs)[index];
+        if (slice_eq(byte_buffer_slice(doc->path), path)) {
             return doc;
         }
     }
@@ -235,17 +240,19 @@ static ExecStatus doc_text(
         return status;
     }
     ArenaMark mark = arena_mark(state->arena);
-    HeapBuf data = { 0 };
-    heap_buf_init(&data);
-    ExecStatus status = fs_read_file(state->arena, path, &data);
+    ByteBuffer* data = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &data);
     if (status == STATUS_OK) {
-        entry->total = data.len;
-        status = lsp_mirror_set_text(&state->temp, host_heap_slice(&data));
+        status = fs_read_file(state->arena, path, data);
+    }
+    if (status == STATUS_OK) {
+        entry->total = byte_buffer_length(data);
+        status = lsp_mirror_set_text(&state->temp, byte_buffer_slice(data));
         *out_mirror = &state->temp;
     } else if (status != STATUS_ERR_OOM) {
         status = fail_edit(state, "cannot read a file the edit changes");
     }
-    heap_buf_destroy(&data);
+    byte_buffer_destroy(data);
     arena_rewind(state->arena, mark);
     return status;
 }
@@ -280,22 +287,30 @@ static ExecStatus ensure_edit_doc(EditState* state, ByteSlice path_slice, EditDo
         *out_doc = doc;
         return STATUS_OK;
     }
-    if (docs_count(&state->docs) >= EDIT_DOCS_MAX) {
+    if (docs_count(state->docs) >= EDIT_DOCS_MAX) {
         return fail_edit(state, "the edit changes too many files");
     }
     EditDoc fresh = { .buffer_id = lfeat_find_buffer(state->lsp, state->arena, path_slice) };
-    heap_buf_init(&fresh.path);
-    heap_buf_init(&fresh.edits);
-    ExecStatus status = heap_buf_append(&fresh.path, path_slice.ptr, path_slice.len);
+    Allocator allocator = allocator_heap();
+    ExecStatus status = byte_buffer_create(allocator, 0, &fresh.path);
     if (status == STATUS_OK) {
-        status = heap_buf_append(&state->docs, &fresh, static_cast(u64, sizeof(fresh)));
+        status = byte_buffer_create(allocator, 0, &fresh.edits);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(fresh.path, path_slice);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(
+            state->docs,
+            slice_from_parts(reinterpret_cast(const u8*, &fresh), static_cast(u64, sizeof(fresh)))
+        );
     }
     if (status != STATUS_OK) {
-        heap_buf_destroy(&fresh.path);
-        heap_buf_destroy(&fresh.edits);
+        byte_buffer_destroy(fresh.path);
+        byte_buffer_destroy(fresh.edits);
         return status;
     }
-    *out_doc = &docs_at(&state->docs)[docs_count(&state->docs) - 1U];
+    *out_doc = &docs_at(state->docs)[docs_count(state->docs) - 1U];
     return STATUS_OK;
 }
 
@@ -308,16 +323,16 @@ static ExecStatus gather_doc(
     yyjson_val* version,
     yyjson_val* edits
 ) {
-    HeapBuf path = { 0 };
-    heap_buf_init(&path);
-    ExecStatus status = lsp_uri_to_path(lsp_json_slice(uri), &path);
+    ByteBuffer* path = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    ExecStatus status = lsp_uri_to_path(lsp_json_slice(uri), path);
     if (status == STATUS_ERR_INVALID) {
-        heap_buf_destroy(&path);
+        byte_buffer_destroy(path);
         return fail_edit(state, "an edit names a file that is not local");
     }
     EditDoc* doc = nullptr;
     if (status == STATUS_OK) {
-        status = ensure_edit_doc(state, host_heap_slice(&path), &doc);
+        status = ensure_edit_doc(state, byte_buffer_slice(path), &doc);
     }
     if (status == STATUS_OK && doc->buffer_id != 0) {
         LspDocMeta meta = { 0 };
@@ -329,19 +344,19 @@ static ExecStatus gather_doc(
     }
     const LspMirror* mirror = nullptr;
     if (status == STATUS_OK) {
-        status = doc_text(state, doc, host_heap_slice(&doc->path), &mirror);
+        status = doc_text(state, doc, byte_buffer_slice(doc->path), &mirror);
     }
     if (status == STATUS_OK) {
         status = check_doc_version(state, doc, version);
     }
     if (status == STATUS_OK) {
         LspEncoding encoding = state->lsp->servers[state->srv_idx].enc;
-        status = lfeat_parse_text_edits(edits, mirror, encoding, &doc->edits);
+        status = lfeat_parse_text_edits(edits, mirror, encoding, doc->edits);
         if (status == STATUS_ERR_INVALID) {
             status = fail_edit(state, "the edit has an invalid range");
         }
     }
-    heap_buf_destroy(&path);
+    byte_buffer_destroy(path);
     return status;
 }
 
@@ -380,22 +395,22 @@ static ExecStatus gather_document_changes(EditState* state, yyjson_val* array) {
  * apply validated EditDoc batches, opening closed files through the host document port.
  */
 static ExecStatus commit_edit_docs(Lsp* lsp, EditState* state, LfEditStats* out_stats) {
-    u64 count = docs_count(&state->docs);
+    u64 count = docs_count(state->docs);
     for (u64 index = 0; index < count; index += 1U) {
-        EditDoc* doc = &docs_at(&state->docs)[index];
-        if (!validate_edits(&doc->edits, doc->total)) {
+        EditDoc* doc = &docs_at(state->docs)[index];
+        if (!validate_edits(doc->edits, doc->total)) {
             return fail_edit(state, "the edit has overlapping or out-of-range edits");
         }
     }
     for (u64 index = 0; index < count; index += 1U) {
-        EditDoc* doc = &docs_at(&state->docs)[index];
-        u32 edit_count = narrow_u32(edits_count(&doc->edits));
+        EditDoc* doc = &docs_at(state->docs)[index];
+        u32 edit_count = narrow_u32(edits_count(doc->edits));
         if (edit_count == 0) {
             continue;
         }
         if (doc->buffer_id == 0) {
             ExecStatus open_status = lsp->host.docs.open_file(
-                lsp->host.context, state->arena, host_heap_slice(&doc->path), &doc->buffer_id
+                lsp->host.context, state->arena, byte_buffer_slice(doc->path), &doc->buffer_id
             );
             if (open_status == STATUS_ERR_OOM) {
                 return open_status;
@@ -405,10 +420,11 @@ static ExecStatus commit_edit_docs(Lsp* lsp, EditState* state, LfEditStats* out_
             }
             out_stats->opened += 1U;
         }
-        ExecStatus apply_status = lsp->host.edits.apply_edits(
-            lsp->host.context, doc->buffer_id,
-            reinterpret_cast(const LspTextEdit*, doc->edits.data), edit_count
+        const LspTextEdit* items = reinterpret_cast(
+            const LspTextEdit*, reinterpret_cast(const void*, byte_buffer_data(doc->edits))
         );
+        ExecStatus apply_status =
+            lsp->host.edits.apply_edits(lsp->host.context, doc->buffer_id, items, edit_count);
         if (apply_status == STATUS_ERR_INVALID) {
             return fail_edit(state, "an edit no longer fits its file");
         }
@@ -429,15 +445,17 @@ static ExecStatus commit_edit_docs(Lsp* lsp, EditState* state, LfEditStats* out_
     u32 server_index,
     yyjson_val* edit,
     LfEditStats* out_stats,
-    HeapBuf* out_failure
+    ByteBuffer* out_failure
 ) {
     *out_stats = (LfEditStats){ 0 };
     EditState state = { .lsp = lsp, .srv_idx = server_index, .failure = out_failure };
-    heap_buf_init(&state.docs);
     lsp_mirror_init(&state.temp);
-    ExecStatus status = arena_create(EDIT_ARENA_BYTES, &state.arena);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &state.docs);
+    if (status == STATUS_OK) {
+        status = arena_create(EDIT_ARENA_BYTES, &state.arena);
+    }
     if (status != STATUS_OK) {
-        heap_buf_destroy(&state.docs);
+        byte_buffer_destroy(state.docs);
         lsp_mirror_destroy(&state.temp);
         return status;
     }
@@ -487,20 +505,20 @@ static void report_edit(const Lsp* lsp, const char* what, const LfEditStats* sta
  */
 static ExecStatus apply_and_report(Lsp* lsp, u32 server_index, yyjson_val* edit, const char* what) {
     LfEditStats stats = { 0 };
-    HeapBuf failure = { 0 };
-    heap_buf_init(&failure);
-    ExecStatus status = lfeat_apply_workspace_edit(lsp, server_index, edit, &stats, &failure);
+    ByteBuffer* failure = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &failure));
+    ExecStatus status = lfeat_apply_workspace_edit(lsp, server_index, edit, &stats, failure);
     if (status == STATUS_OK) {
         report_edit(lsp, what, &stats);
     } else if (status == STATUS_ERR_INVALID) {
         HostMsgBuf message = { 0 };
         host_msg_append(&message, slice_from_cstr(what));
         host_msg_append(&message, SLICE_LIT(" aborted: "));
-        host_msg_append(&message, host_heap_slice(&failure));
+        host_msg_append(&message, byte_buffer_slice(failure));
         host_msg_publish(lsp, &message);
         status = STATUS_OK;
     }
-    heap_buf_destroy(&failure);
+    byte_buffer_destroy(failure);
     return status;
 }
 
@@ -512,7 +530,7 @@ void lfeat_apply_edit_request(
     u32 server_index,
     yyjson_val* params,
     bool* out_applied,
-    HeapBuf* reason
+    ByteBuffer* reason
 ) {
     LfEditStats stats = { 0 };
     ExecStatus status =
@@ -706,16 +724,19 @@ void lfeat_on_format(Lsp* lsp, u32 server_index, const LspPending* pending, yyjs
         return;
     }
     const LspDoc* document = host_doc_of(lsp, pending->buffer);
-    HeapBuf edits = { 0 };
-    heap_buf_init(&edits);
-    ExecStatus status =
-        lfeat_parse_text_edits(result, &document->mirror, lsp->servers[server_index].enc, &edits);
-    u32 edit_count = narrow_u32(edits_count(&edits));
-    if (status == STATUS_OK && edit_count > 0) {
-        status = lsp->host.edits.apply_edits(
-            lsp->host.context, pending->buffer, reinterpret_cast(const LspTextEdit*, edits.data),
-            edit_count
+    ByteBuffer* edits = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &edits);
+    if (status == STATUS_OK) {
+        status = lfeat_parse_text_edits(
+            result, &document->mirror, lsp->servers[server_index].enc, edits
         );
+    }
+    u32 edit_count = narrow_u32(edits_count(edits));
+    if (status == STATUS_OK && edit_count > 0) {
+        const LspTextEdit* items = reinterpret_cast(
+            const LspTextEdit*, reinterpret_cast(const void*, byte_buffer_data(edits))
+        );
+        status = lsp->host.edits.apply_edits(lsp->host.context, pending->buffer, items, edit_count);
     }
     if (status == STATUS_ERR_OOM) {
         host_say(lsp, "out of memory");
@@ -728,7 +749,7 @@ void lfeat_on_format(Lsp* lsp, u32 server_index, const LspPending* pending, yyjs
         host_msg_append(&message, SLICE_LIT(" edits)"));
         host_msg_publish(lsp, &message);
     }
-    heap_buf_destroy(&edits);
+    byte_buffer_destroy(edits);
 }
 
 /**
@@ -929,10 +950,24 @@ static ExecStatus keep_action(LspActions* actions, yyjson_val* action) {
     if (text == nullptr) {
         return STATUS_ERR_OOM;
     }
-    u32 span[2] = { narrow_u32(actions->json.len), narrow_u32(length) };
-    ExecStatus status = heap_buf_append(&actions->json, text, length);
+    ExecStatus status = STATUS_OK;
+    if (actions->json == nullptr) {
+        status = byte_buffer_create(allocator_heap(), 0, &actions->json);
+    }
+    if (status == STATUS_OK && actions->spans == nullptr) {
+        status = byte_buffer_create(allocator_heap(), 0, &actions->spans);
+    }
     if (status == STATUS_OK) {
-        status = heap_buf_append(&actions->spans, span, static_cast(u64, sizeof(span)));
+        u32 span[2] = { narrow_u32(byte_buffer_length(actions->json)), narrow_u32(length) };
+        status = byte_buffer_append(
+            actions->json, slice_from_parts(reinterpret_cast(const u8*, text), length)
+        );
+        if (status == STATUS_OK) {
+            status = byte_buffer_append(
+                actions->spans,
+                slice_from_parts(reinterpret_cast(const u8*, span), static_cast(u64, sizeof(span)))
+            );
+        }
     }
     json_free(text);
     return status;
@@ -953,11 +988,10 @@ void lfeat_on_code_actions(
     }
     LspActions* actions = &host_ui(lsp)->actions;
     actions->valid = false;
-    actions->json.len = 0;
-    actions->spans.len = 0;
-    HeapBuf items = { 0 };
-    heap_buf_init(&items);
-    ExecStatus status = STATUS_OK;
+    byte_buffer_clear(actions->json);
+    byte_buffer_clear(actions->spans);
+    ByteBuffer* items = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &items);
     u32 kept = 0;
     yyjson_arr_iter iter = yyjson_arr_iter_with(result);
     while (status == STATUS_OK && yyjson_is_arr(result)) {
@@ -978,7 +1012,11 @@ void lfeat_on_code_actions(
                 .title = slice_take(title, ACTION_TITLE_MAX),
                 .index = kept,
             };
-            status = heap_buf_append(&items, &entry, static_cast(u64, sizeof(entry)));
+            status = byte_buffer_append(
+                items, slice_from_parts(
+                           reinterpret_cast(const u8*, &entry), static_cast(u64, sizeof(entry))
+                       )
+            );
             kept += 1U;
         }
     }
@@ -988,15 +1026,16 @@ void lfeat_on_code_actions(
         actions->buffer = pending->buffer;
         actions->doc_version = pending->doc_version;
         actions->valid = true;
-        status = lsp->host.ui.show_actions(
-            lsp->host.context, reinterpret_cast(const LspActionItem*, items.data), kept
+        const LspActionItem* list = reinterpret_cast(
+            const LspActionItem*, reinterpret_cast(const void*, byte_buffer_data(items))
         );
+        status = lsp->host.ui.show_actions(lsp->host.context, list, kept);
     }
     if (status != STATUS_OK) {
         actions->valid = false;
         host_say(lsp, "out of memory");
     }
-    heap_buf_destroy(&items);
+    byte_buffer_destroy(items);
 }
 
 /**
@@ -1055,7 +1094,7 @@ static ExecStatus run_command(Lsp* lsp, const LfCtx* context, yyjson_val* comman
  */
 [[nodiscard]] ExecStatus lfeat_action_accept(Lsp* lsp, u64 index) {
     LspActions* actions = &host_ui(lsp)->actions;
-    u64 count = actions->spans.len / (2U * sizeof(u32));
+    u64 count = byte_buffer_length(actions->spans) / (2U * sizeof(u32));
     LfCtx context = { 0 };
     if (!actions->valid || index >= count) {
         return STATUS_OK;
@@ -1067,13 +1106,17 @@ static ExecStatus run_command(Lsp* lsp, const LfCtx* context, yyjson_val* comman
         host_say(lsp, "code action discarded: the buffer changed meanwhile");
         return STATUS_OK;
     }
-    const u32* span = reinterpret_cast(const u32*, actions->spans.data) + (index * 2U);
+    const u32* span =
+        reinterpret_cast(
+            const u32*, reinterpret_cast(const void*, byte_buffer_data(actions->spans))
+        )
+        + (index * 2U);
     yyjson_read_err err = { 0 };
     char* copy = reinterpret_cast(char*, core_alloc(static_cast(u64, span[1]) + 1U));
     if (copy == nullptr) {
         return STATUS_ERR_OOM;
     }
-    core_memcpy(copy, actions->json.data + span[0], span[1]);
+    core_memcpy(copy, byte_buffer_data(actions->json) + span[0], span[1]);
     yyjson_doc* doc = yyjson_read_opts(copy, span[1], 0, lsp_json_alc(), &err);
     core_free(copy);
     if (doc == nullptr) {

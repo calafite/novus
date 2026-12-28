@@ -1,13 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/mirror.h"
 
 #include "buffer/buffer.h"
 #include "buffer/text_source.h"
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -20,16 +21,21 @@
 constexpr u64 POS_LIMIT = INT32_MAX;
 
 /**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
+
+/**
  * initialize all backing and scratch buffers of a document mirror.
  */
 void lsp_mirror_init(LspMirror* mirror) {
     assert(mirror != nullptr);
     *mirror = (LspMirror){ 0 };
-    heap_buf_init(&mirror->text);
-    heap_buf_init(&mirror->lines);
-    heap_buf_init(&mirror->text_next);
-    heap_buf_init(&mirror->lines_next);
-    heap_buf_init(&mirror->newlines);
 }
 
 /**
@@ -37,11 +43,12 @@ void lsp_mirror_init(LspMirror* mirror) {
  */
 void lsp_mirror_destroy(LspMirror* mirror) {
     assert(mirror != nullptr);
-    heap_buf_destroy(&mirror->text);
-    heap_buf_destroy(&mirror->lines);
-    heap_buf_destroy(&mirror->text_next);
-    heap_buf_destroy(&mirror->lines_next);
-    heap_buf_destroy(&mirror->newlines);
+    byte_buffer_destroy(mirror->text);
+    byte_buffer_destroy(mirror->lines);
+    byte_buffer_destroy(mirror->text_next);
+    byte_buffer_destroy(mirror->lines_next);
+    byte_buffer_destroy(mirror->newlines);
+    *mirror = (LspMirror){ 0 };
 }
 
 /**
@@ -49,22 +56,24 @@ void lsp_mirror_destroy(LspMirror* mirror) {
  */
 void lsp_mirror_clear(LspMirror* mirror) {
     assert(mirror != nullptr);
-    mirror->text.len = 0;
-    mirror->lines.len = 0;
+    byte_buffer_clear(mirror->text);
+    byte_buffer_clear(mirror->lines);
 }
 
 /**
  * return a const pointer to the array of line start offsets after line zero.
  */
 static const u64* line_starts(const LspMirror* mirror) {
-    return reinterpret_cast(const u64*, mirror->lines.data);
+    return reinterpret_cast(
+        const u64*, reinterpret_cast(const void*, byte_buffer_data(mirror->lines))
+    );
 }
 
 /**
  * return the number of line breaks indexed in mirror.
  */
 static u64 starts_count(const LspMirror* mirror) {
-    return mirror->lines.len / static_cast(u64, sizeof(u64));
+    return byte_buffer_length(mirror->lines) / static_cast(u64, sizeof(u64));
 }
 
 /**
@@ -78,13 +87,16 @@ u64 lsp_mirror_line_count(const LspMirror* mirror) {
  * scan mirrored text and rebuild the table of byte offsets following each LF.
  */
 static ExecStatus index_lines(LspMirror* mirror) {
-    mirror->lines.len = 0;
+    byte_buffer_clear(mirror->lines);
     u64 at = 0;
     u64 found = 0;
-    ByteSlice all = slice_from_parts(mirror->text.data, mirror->text.len);
+    ByteSlice all = byte_buffer_slice(mirror->text);
     while (slice_find_byte(slice_drop(all, at), '\n', &found)) {
         u64 start = at + found + 1U;
-        ExecStatus status = heap_buf_append(&mirror->lines, &start, sizeof(start));
+        TRY(ensure_buf(&mirror->lines));
+        ExecStatus status = byte_buffer_append(
+            mirror->lines, slice_from_parts(reinterpret_cast(const u8*, &start), sizeof(start))
+        );
         if (status != STATUS_OK) {
             return status;
         }
@@ -101,8 +113,9 @@ static ExecStatus index_lines(LspMirror* mirror) {
     if (text.len > LSP_DOC_MAX_BYTES) {
         return STATUS_ERR_OVERFLOW;
     }
-    mirror->text.len = 0;
-    ExecStatus status = heap_buf_append(&mirror->text, text.ptr, text.len);
+    TRY(ensure_buf(&mirror->text));
+    byte_buffer_clear(mirror->text);
+    ExecStatus status = byte_buffer_append(mirror->text, text);
     if (status == STATUS_OK) {
         status = index_lines(mirror);
     }
@@ -120,8 +133,9 @@ static ExecStatus index_lines(LspMirror* mirror) {
     if (total > LSP_DOC_MAX_BYTES) {
         return STATUS_ERR_OVERFLOW;
     }
-    mirror->text.len = 0;
-    ExecStatus status = heap_buf_reserve(&mirror->text, total);
+    TRY(ensure_buf(&mirror->text));
+    byte_buffer_clear(mirror->text);
+    ExecStatus status = byte_buffer_reserve(mirror->text, total);
     u64 offset = 0;
     while (status == STATUS_OK && offset < total) {
         ByteOffset chunk_start = { .raw = 0 };
@@ -133,7 +147,7 @@ static ExecStatus index_lines(LspMirror* mirror) {
         u64 skip = offset - chunk_start.raw;
         assert(skip < chunk.len);
         ByteSlice part = slice_drop(chunk, skip);
-        status = heap_buf_append(&mirror->text, part.ptr, part.len);
+        status = byte_buffer_append(mirror->text, part);
         offset += part.len;
     }
     if (status == STATUS_OK) {
@@ -177,7 +191,7 @@ static u64 line_end_raw(const LspMirror* mirror, u64 line) {
     if (line < starts_count(mirror)) {
         return line_starts(mirror)[line] - 1U;
     }
-    return mirror->text.len;
+    return byte_buffer_length(mirror->text);
 }
 
 /**
@@ -188,7 +202,7 @@ static u64 line_end(const LspMirror* mirror, u64 line) {
     if (line >= starts_count(mirror)) {
         return end;
     }
-    if (end > line_begin(mirror, line) && mirror->text.data[end - 1U] == '\r') {
+    if (end > line_begin(mirror, line) && byte_buffer_data(mirror->text)[end - 1U] == '\r') {
         return end - 1U;
     }
     return end;
@@ -200,7 +214,7 @@ static u64 line_end(const LspMirror* mirror, u64 line) {
 ByteSlice lsp_mirror_line(const LspMirror* mirror, u64 line) {
     assert(line < lsp_mirror_line_count(mirror));
     u64 begin = line_begin(mirror, line);
-    return slice_from_parts(mirror->text.data + begin, line_end(mirror, line) - begin);
+    return slice_from_parts(byte_buffer_data(mirror->text) + begin, line_end(mirror, line) - begin);
 }
 
 /**
@@ -212,14 +226,15 @@ bool lsp_mirror_pos_from_byte(
     u64 byte,
     LspPos* out
 ) {
-    u64 at = min_u64(byte, mirror->text.len);
+    u64 text_len = byte_buffer_length(mirror->text);
+    u64 at = min_u64(byte, text_len);
     u64 line = line_of(mirror, at);
     u64 begin = line_begin(mirror, line);
     u64 end = line_end(mirror, line);
     if (at > end) {
         return false;
     }
-    ByteSlice slice = slice_from_parts(mirror->text.data + begin, end - begin);
+    ByteSlice slice = slice_from_parts(byte_buffer_data(mirror->text) + begin, end - begin);
     u64 column = lsp_col_from_byte(slice, at - begin, encoding);
     if (line > POS_LIMIT || column > POS_LIMIT) {
         return false;
@@ -234,7 +249,7 @@ bool lsp_mirror_pos_from_byte(
 u64 lsp_mirror_byte_from_pos(const LspMirror* mirror, LspEncoding encoding, LspPos target) {
     u64 lines = lsp_mirror_line_count(mirror);
     if (target.line >= lines) {
-        return mirror->text.len;
+        return byte_buffer_length(mirror->text);
     }
     u64 begin = line_begin(mirror, target.line);
     ByteSlice line = lsp_mirror_line(mirror, target.line);
@@ -298,12 +313,13 @@ static ExecStatus emit_change(PageList* out, LspPos start, LspPos end, ByteSlice
  */
 static bool edits_fit(const LspMirror* mirror, const LspEdit* edits, u64 count) {
     u64 end = 0;
+    u64 text_len = byte_buffer_length(mirror->text);
     for (u64 index = 0; index < count; index += 1U) {
         const LspEdit* edit = &edits[index];
-        if (edit->pos < end || edit->del_len > mirror->text.len) {
+        if (edit->pos < end || edit->del_len > text_len) {
             return false;
         }
-        if (edit->pos > mirror->text.len - edit->del_len) {
+        if (edit->pos > text_len - edit->del_len) {
             return false;
         }
         end = edit->pos + edit->del_len;
@@ -350,7 +366,10 @@ static ExecStatus scan_inserted_lines(LspMirror* mirror, const LspEdit* edit, By
     u64 found = 0;
     while (slice_find_byte(slice_drop(text, at), '\n', &found)) {
         u64 start = edit->new_pos + at + found + 1U;
-        ExecStatus status = heap_buf_append(&mirror->newlines, &start, sizeof(start));
+        TRY(ensure_buf(&mirror->newlines));
+        ExecStatus status = byte_buffer_append(
+            mirror->newlines, slice_from_parts(reinterpret_cast(const u8*, &start), sizeof(start))
+        );
         if (status != STATUS_OK) {
             return status;
         }
@@ -369,18 +388,19 @@ static ExecStatus rebuild(LspMirror* mirror, const LspMirrorApply* apply) {
         grown += apply->edits[index].ins_len;
         shrunk += apply->edits[index].del_len;
     }
-    mirror->text_next.len = 0;
-    mirror->newlines.len = 0;
-    ExecStatus status = heap_buf_reserve(&mirror->text_next, mirror->text.len + grown - shrunk);
+    TRY(ensure_buf(&mirror->text_next));
+    byte_buffer_clear(mirror->text_next);
+    byte_buffer_clear(mirror->newlines);
+    ByteSlice text_slice = byte_buffer_slice(mirror->text);
+    ExecStatus status = byte_buffer_reserve(mirror->text_next, text_slice.len + grown - shrunk);
     u64 previous = 0;
     u64 inserted_off = 0;
     for (u64 index = 0; status == STATUS_OK && index < apply->count; index += 1U) {
         const LspEdit* edit = &apply->edits[index];
-        status =
-            heap_buf_append(&mirror->text_next, mirror->text.data + previous, edit->pos - previous);
+        status = byte_buffer_append(mirror->text_next, slice_sub(text_slice, previous, edit->pos));
         ByteSlice piece = slice_sub(apply->inserted, inserted_off, inserted_off + edit->ins_len);
         if (status == STATUS_OK) {
-            status = heap_buf_append(&mirror->text_next, piece.ptr, piece.len);
+            status = byte_buffer_append(mirror->text_next, piece);
         }
         if (status == STATUS_OK) {
             status = scan_inserted_lines(mirror, edit, piece);
@@ -389,9 +409,7 @@ static ExecStatus rebuild(LspMirror* mirror, const LspMirrorApply* apply) {
         inserted_off += edit->ins_len;
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(
-            &mirror->text_next, mirror->text.data + previous, mirror->text.len - previous
-        );
+        status = byte_buffer_append(mirror->text_next, slice_drop(text_slice, previous));
     }
     return status;
 }
@@ -401,15 +419,20 @@ static ExecStatus rebuild(LspMirror* mirror, const LspMirrorApply* apply) {
  */
 static ExecStatus merge_lines(LspMirror* mirror, const LspEdit* edits, u64 count) {
     u64 old_count = starts_count(mirror);
-    u64 new_count = mirror->newlines.len / static_cast(u64, sizeof(u64));
+    u64 new_count = byte_buffer_length(mirror->newlines) / static_cast(u64, sizeof(u64));
     u64 bytes = (old_count + new_count) * static_cast(u64, sizeof(u64));
-    ExecStatus status = heap_buf_resize(&mirror->lines_next, bytes);
+    TRY(ensure_buf(&mirror->lines_next));
+    ExecStatus status = byte_buffer_resize(mirror->lines_next, bytes);
     if (status != STATUS_OK) {
         return status;
     }
     const u64* old_starts = line_starts(mirror);
-    const u64* fresh = reinterpret_cast(const u64*, mirror->newlines.data);
-    u64* target = reinterpret_cast(u64*, mirror->lines_next.data);
+    const u64* fresh = reinterpret_cast(
+        const u64*, reinterpret_cast(const void*, byte_buffer_data(mirror->newlines))
+    );
+    u64* target = reinterpret_cast(
+        u64*, reinterpret_cast(void*, byte_buffer_mutable_data(mirror->lines_next))
+    );
     u64 old_index = 0;
     u64 out_index = 0;
     u64 fresh_index = 0;
@@ -438,15 +461,14 @@ static ExecStatus merge_lines(LspMirror* mirror, const LspEdit* edits, u64 count
         out_index += 1U;
         old_index += 1U;
     }
-    mirror->lines_next.len = out_index * static_cast(u64, sizeof(u64));
-    return STATUS_OK;
+    return byte_buffer_resize(mirror->lines_next, out_index * static_cast(u64, sizeof(u64)));
 }
 
 /**
- * exchange two HeapBuf descriptors without copying their allocations.
+ * exchange two ByteBuffer pointers without copying their allocations.
  */
-static void swap_bufs(HeapBuf* left, HeapBuf* right) {
-    HeapBuf saved = *left;
+static void swap_bufs(ByteBuffer** left, ByteBuffer** right) {
+    ByteBuffer* saved = *left;
     *left = *right;
     *right = saved;
 }
@@ -497,7 +519,7 @@ static void swap_bufs(HeapBuf* left, HeapBuf* right) {
 [[nodiscard]] ExecStatus lsp_mirror_emit_full(const LspMirror* mirror, PageList* out) {
     ExecStatus status = jsonw_raw(out, SLICE_LIT("{\"text\":"));
     if (status == STATUS_OK) {
-        status = jsonw_string(out, slice_from_parts(mirror->text.data, mirror->text.len));
+        status = jsonw_string(out, byte_buffer_slice(mirror->text));
     }
     if (status == STATUS_OK) {
         status = jsonw_raw(out, SLICE_LIT("}"));

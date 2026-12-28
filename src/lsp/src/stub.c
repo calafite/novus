@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/host.h"
 
@@ -9,7 +9,7 @@
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -137,12 +137,12 @@ bool lsp_buffer_language(const Lsp* lsp, u32 buffer_id, ByteSlice* out_lang) {
     Arena* scratch,
     ByteSlice file_path,
     const LspConfig* config,
-    HeapBuf* out_root
+    ByteBuffer* out_root
 ) {
     static_cast(void, scratch);
     static_cast(void, file_path);
     static_cast(void, config);
-    out_root->len = 0;
+    byte_buffer_clear(out_root);
     return STATUS_ERR_INVALID;
 }
 

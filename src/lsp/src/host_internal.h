@@ -1,11 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "buffer/buffer.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/slice.h"
@@ -128,13 +129,6 @@ static inline void host_say(const Lsp* lsp, const char* text) {
  */
 [[nodiscard]] static inline ByteSlice host_server_lang(const Lsp* lsp, const LspServer* server) {
     return host_cfg_lang(&lsp->configs[server->config]);
-}
-
-/**
- * return an immutable byte slice viewing a HeapBuf's live bytes.
- */
-[[nodiscard]] static inline ByteSlice host_heap_slice(const HeapBuf* buffer) {
-    return slice_from_parts(buffer->data, buffer->len);
 }
 
 /**

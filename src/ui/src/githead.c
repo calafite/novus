@@ -150,21 +150,21 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
 }
 
 /**
- * joins a directory path and child component into a reusable heap buffer.
+ * joins a directory path and child component into a reusable byte buffer.
  *
  * @param target destination buffer cleared before writing.
  * @param folder parent directory path.
  * @param name child file or directory name.
  * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
  */
-[[nodiscard]] static ExecStatus join_path(HeapBuf* target, ByteSlice folder, ByteSlice name) {
-    target->len = 0U;
-    TRY(heap_buf_append(target, folder.ptr, folder.len));
+[[nodiscard]] static ExecStatus join_path(ByteBuffer* target, ByteSlice folder, ByteSlice name) {
+    byte_buffer_clear(target);
+    TRY(byte_buffer_append(target, folder));
     bool needs_slash = folder.len == 0U || folder.ptr[folder.len - 1U] != '/';
     if (needs_slash) {
-        TRY(heap_buf_append(target, "/", 1U));
+        TRY(byte_buffer_append(target, SLICE_LIT("/")));
     }
-    return heap_buf_append(target, name.ptr, name.len);
+    return byte_buffer_append(target, name);
 }
 
 /**
@@ -180,21 +180,25 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
     ByteSlice git_dir,
     GitHead* out_head
 ) {
-    HeapBuf path = { 0 };
-    HeapBuf data = { 0 };
-    heap_buf_init(&path);
-    heap_buf_init(&data);
-    ExecStatus status = join_path(&path, git_dir, SLICE_LIT("HEAD"));
+    ByteBuffer* path = nullptr;
+    ByteBuffer* data = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &path);
     if (status == STATUS_OK) {
-        status = fs_read_file(scratch, slice_from_parts(path.data, path.len), &data);
+        status = byte_buffer_create(allocator_heap(), 0, &data);
     }
-    if (status == STATUS_OK && data.len <= GIT_HEAD_FILE_MAX) {
-        *out_head = git_head_parse(slice_from_parts(data.data, data.len));
+    if (status == STATUS_OK) {
+        status = join_path(path, git_dir, SLICE_LIT("HEAD"));
+    }
+    if (status == STATUS_OK) {
+        status = fs_read_file(scratch, byte_buffer_slice(path), data);
+    }
+    if (status == STATUS_OK && byte_buffer_length(data) <= GIT_HEAD_FILE_MAX) {
+        *out_head = git_head_parse(byte_buffer_slice(data));
     } else if (status != STATUS_ERR_OOM) {
         status = STATUS_OK;
     }
-    heap_buf_destroy(&data);
-    heap_buf_destroy(&path);
+    byte_buffer_destroy(data);
+    byte_buffer_destroy(path);
     return status;
 }
 
@@ -213,31 +217,34 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
     ByteSlice container,
     GitHead* out_head
 ) {
-    HeapBuf data = { 0 };
-    HeapBuf target = { 0 };
-    heap_buf_init(&data);
-    heap_buf_init(&target);
-    ExecStatus status = fs_read_file(scratch, marker, &data);
-    if (status == STATUS_OK && data.len <= GIT_HEAD_FILE_MAX) {
-        ByteSlice text = trim_whitespace(slice_from_parts(data.data, data.len));
+    ByteBuffer* data = nullptr;
+    ByteBuffer* target = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &data);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &target);
+    }
+    if (status == STATUS_OK) {
+        status = fs_read_file(scratch, marker, data);
+    }
+    if (status == STATUS_OK && byte_buffer_length(data) <= GIT_HEAD_FILE_MAX) {
+        ByteSlice text = trim_whitespace(byte_buffer_slice(data));
         ByteSlice prefix = SLICE_LIT("gitdir:");
         if (slice_starts_with(text, prefix)) {
             ByteSlice target_dir = trim_whitespace(slice_drop(text, prefix.len));
             if (target_dir.len > 0U && target_dir.ptr[0] == '/') {
-                status = heap_buf_append(&target, target_dir.ptr, target_dir.len);
+                status = byte_buffer_append(target, target_dir);
             } else if (target_dir.len > 0U) {
-                status = join_path(&target, container, target_dir);
+                status = join_path(target, container, target_dir);
             }
-            if (status == STATUS_OK && target.len > 0U) {
-                status =
-                    read_head_file(scratch, slice_from_parts(target.data, target.len), out_head);
+            if (status == STATUS_OK && byte_buffer_length(target) > 0U) {
+                status = read_head_file(scratch, byte_buffer_slice(target), out_head);
             }
         }
     } else if (status != STATUS_ERR_OOM) {
         status = STATUS_OK;
     }
-    heap_buf_destroy(&target);
-    heap_buf_destroy(&data);
+    byte_buffer_destroy(target);
+    byte_buffer_destroy(data);
     return status;
 }
 
@@ -257,9 +264,11 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
         return STATUS_OK;
     }
     ByteBuffer* real = nullptr;
-    HeapBuf candidate = { 0 };
-    heap_buf_init(&candidate);
+    ByteBuffer* candidate = nullptr;
     ExecStatus status = byte_buffer_create(allocator_heap(), 0, &real);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &candidate);
+    }
     if (status != STATUS_OK) {
         goto cleanup;
     }
@@ -273,8 +282,8 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
     ByteSlice real_slice = byte_buffer_slice(real);
     ByteSlice folder = parent_dir(real_slice);
     for (u64 guard = 0U; guard <= real_slice.len; guard += 1U) {
-        TRY_CLEANUP(join_path(&candidate, folder, SLICE_LIT(".git")));
-        ByteSlice marker = slice_from_parts(candidate.data, candidate.len);
+        TRY_CLEANUP(join_path(candidate, folder, SLICE_LIT(".git")));
+        ByteSlice marker = byte_buffer_slice(candidate);
         FileStat info = { 0 };
         if (fs_stat_path(scratch, marker, &info) == STATUS_OK) {
             if (S_ISDIR(static_cast(mode_t, info.mode))) {
@@ -292,7 +301,7 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
     }
 
 cleanup:
-    heap_buf_destroy(&candidate);
+    byte_buffer_destroy(candidate);
     byte_buffer_destroy(real);
     return status;
 }

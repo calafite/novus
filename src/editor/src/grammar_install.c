@@ -7,6 +7,7 @@
 
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/proc.h"
@@ -504,18 +505,18 @@ static void list_known_grammars(Workspace* workspace) {
         ws_set_error(workspace, "unknown grammar: run :grammar-install to list known grammars");
         return STATUS_ERR_INVALID;
     }
-    HeapBuf cfg_dir = { 0 };
-    heap_buf_init(&cfg_dir);
-    ExecStatus status = fs_config_dir(&cfg_dir);
+    ByteBuffer* cfg_dir = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &cfg_dir));
+    ExecStatus status = fs_config_dir(cfg_dir);
     if (status == STATUS_ERR_NOT_FOUND) {
-        heap_buf_destroy(&cfg_dir);
+        byte_buffer_destroy(cfg_dir);
         ws_set_error(workspace, "cannot determine config dir: HOME is not set");
         return STATUS_ERR_INVALID;
     }
     if (status == STATUS_OK) {
-        status = ginst_start_spec(workspace, spec, slice_from_parts(cfg_dir.data, cfg_dir.len));
+        status = ginst_start_spec(workspace, spec, byte_buffer_slice(cfg_dir));
     }
-    heap_buf_destroy(&cfg_dir);
+    byte_buffer_destroy(cfg_dir);
     return status;
 }
 

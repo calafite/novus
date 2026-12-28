@@ -437,7 +437,12 @@ static void test_save_conflict_and_force(void) {
     HeapBuf path = { 0 };
     heap_buf_init(&dir);
     heap_buf_init(&path);
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    ByteBuffer* tmp_dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
+    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
+    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
+    byte_buffer_destroy(tmp_dir);
     TEST_ASSERT(join_cstr_path(&path, slice_from_parts(dir.data, dir.len), "doc.txt") == STATUS_OK);
     write_file(&path, "base\n");
 

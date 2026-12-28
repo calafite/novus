@@ -1,11 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/feature.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -201,7 +203,7 @@ bool lfeat_read_range(yyjson_val* range, LfRange* out) {
     }
     yyjson_mut_val* doc_obj =
         yyjson_mut_obj_add_obj(request->json.doc, *out_params, "textDocument");
-    ByteSlice uri = host_heap_slice(&spec.context->doc->uri);
+    ByteSlice uri = byte_buffer_slice(spec.context->doc->uri);
     bool ok = false;
     if (doc_obj != nullptr) {
         ok = lsp_json_obj_add_str(&request->json, doc_obj, "uri", uri) == STATUS_OK;
@@ -440,8 +442,8 @@ void lfeat_server_gone(Lsp* lsp, u32 server_index) {
     if (length == 0) {
         return STATUS_OK;
     }
-    TRY(heap_buf_append(&hover->text, text, length));
-    return heap_buf_append(&hover->styles, styles, length);
+    TRY(byte_buffer_append(hover->text, slice_from_parts(text, length)));
+    return byte_buffer_append(hover->styles, slice_from_parts(styles, length));
 }
 
 /**
@@ -457,7 +459,7 @@ void lfeat_server_gone(Lsp* lsp, u32 server_index) {
         styles[index] = MARKUP_ITALIC;
     }
     u64 gap = 0;
-    if (hover->text.len > 0) {
+    if (byte_buffer_length(hover->text) > 0) {
         gap = 1U;
     }
     TRY(hover_push(hover, HOVER_NEWLINES, HOVER_PLAIN, gap));
@@ -472,14 +474,15 @@ void lfeat_server_gone(Lsp* lsp, u32 server_index) {
     bool cut = false;
     for (u32 index = 0; status == STATUS_OK && index < document->count; index += 1U) {
         const MarkupLine* line = &document->lines[index];
+        u64 text_len = byte_buffer_length(hover->text);
         u64 gap = 0;
-        if (hover->text.len > 0) {
+        if (text_len > 0) {
             gap = 1U;
             if (index == 0) {
                 gap = 2U;
             }
         }
-        if (hover->text.len + gap + line->text.len + HOVER_RESERVE > LSP_HOVER_MAX_BYTES) {
+        if (text_len + gap + line->text.len + HOVER_RESERVE > LSP_HOVER_MAX_BYTES) {
             cut = true;
             break;
         }
@@ -508,14 +511,15 @@ void lfeat_server_gone(Lsp* lsp, u32 server_index) {
     if (hover->truncated || text.len == 0) {
         return STATUS_OK;
     }
-    if (hover->text.len + HOVER_RESERVE >= LSP_HOVER_MAX_BYTES) {
+    u64 cur_len = byte_buffer_length(hover->text);
+    if (cur_len + HOVER_RESERVE >= LSP_HOVER_MAX_BYTES) {
         return append_marker(hover);
     }
     ArenaMark mark = arena_mark(arena);
     MarkupOptions options = {
         .width = LSP_HOVER_WRAP_COLS,
         .max_lines = LSP_HOVER_MAX_LINES,
-        .max_bytes = LSP_HOVER_MAX_BYTES - narrow_u32(hover->text.len) - narrow_u32(HOVER_RESERVE),
+        .max_bytes = LSP_HOVER_MAX_BYTES - narrow_u32(cur_len) - narrow_u32(HOVER_RESERVE),
         .literal = literal,
     };
     MarkupDoc document = { 0 };
@@ -624,11 +628,16 @@ static void present_hover(Lsp* lsp, LspHover* hover, ExecStatus status, const ch
         host_say(lsp, "out of memory");
         return;
     }
-    while (hover->text.len > 0 && hover->text.data[hover->text.len - 1U] == '\n') {
-        hover->text.len -= 1U;
-        hover->styles.len -= 1U;
+    u64 len = byte_buffer_length(hover->text);
+    const u8* data = byte_buffer_data(hover->text);
+    while (len > 0 && data[len - 1U] == '\n') {
+        len -= 1U;
     }
-    if (hover->text.len == 0) {
+    if (hover->text != nullptr) {
+        static_cast(void, byte_buffer_resize(hover->text, len));
+        static_cast(void, byte_buffer_resize(hover->styles, len));
+    }
+    if (len == 0) {
         lsp->host.ui.show_hover(lsp->host.context, slice_empty(), slice_empty());
         if (empty_msg != nullptr) {
             host_say(lsp, empty_msg);
@@ -636,7 +645,7 @@ static void present_hover(Lsp* lsp, LspHover* hover, ExecStatus status, const ch
         return;
     }
     lsp->host.ui.show_hover(
-        lsp->host.context, host_heap_slice(&hover->text), host_heap_slice(&hover->styles)
+        lsp->host.context, byte_buffer_slice(hover->text), byte_buffer_slice(hover->styles)
     );
 }
 
@@ -645,17 +654,21 @@ static void present_hover(Lsp* lsp, LspHover* hover, ExecStatus status, const ch
  */
 [[nodiscard]] static ExecStatus show_tooltip(Lsp* lsp, ByteSlice text, bool literal) {
     LspHover hover = { 0 };
-    heap_buf_init(&hover.text);
-    heap_buf_init(&hover.styles);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &hover.text);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &hover.styles);
+    }
     Arena* arena = nullptr;
-    ExecStatus status = arena_create(HOVER_ARENA_BYTES, &arena);
+    if (status == STATUS_OK) {
+        status = arena_create(HOVER_ARENA_BYTES, &arena);
+    }
     if (status == STATUS_OK) {
         status = append_markup(arena, &hover, text, literal);
     }
     arena_destroy(arena);
     present_hover(lsp, &hover, status, nullptr);
-    heap_buf_destroy(&hover.text);
-    heap_buf_destroy(&hover.styles);
+    byte_buffer_destroy(hover.text);
+    byte_buffer_destroy(hover.styles);
     return status;
 }
 
@@ -668,12 +681,16 @@ void lfeat_on_hover(Lsp* lsp, u32 server_index, const LspPending* pending, yyjso
         return;
     }
     LspHover hover = { 0 };
-    heap_buf_init(&hover.text);
-    heap_buf_init(&hover.styles);
-    ExecStatus status = build_hover(lsp_json_get(result, "contents"), &hover);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &hover.text);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &hover.styles);
+    }
+    if (status == STATUS_OK) {
+        status = build_hover(lsp_json_get(result, "contents"), &hover);
+    }
     present_hover(lsp, &hover, status, "no hover information");
-    heap_buf_destroy(&hover.text);
-    heap_buf_destroy(&hover.styles);
+    byte_buffer_destroy(hover.text);
+    byte_buffer_destroy(hover.styles);
 }
 
 /**

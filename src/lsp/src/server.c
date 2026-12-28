@@ -1,11 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "server.h"
 
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/proc.h"
@@ -26,14 +27,16 @@ constexpr u32 STDERR_READ_BYTES = 4096;
  * return a mutable pointer to the pending request array stored inside server.
  */
 static LspPending* pending_items(const LspServer* server) {
-    return reinterpret_cast(LspPending*, server->pending.data);
+    return reinterpret_cast(
+        LspPending*, reinterpret_cast(void*, byte_buffer_mutable_data(server->pending))
+    );
 }
 
 /**
  * return the number of pending request entries currently tracked by server.
  */
 u64 lsp_server_pending_count(const LspServer* server) {
-    return server->pending.len / static_cast(u64, sizeof(LspPending));
+    return byte_buffer_length(server->pending) / static_cast(u64, sizeof(LspPending));
 }
 
 /**
@@ -41,42 +44,43 @@ u64 lsp_server_pending_count(const LspServer* server) {
  */
 static ExecStatus server_init(LspServer* server) {
     *server = (LspServer){ 0 };
-    heap_buf_init(&server->root);
-    heap_buf_init(&server->command);
-    heap_buf_init(&server->name);
-    heap_buf_init(&server->settings);
-    heap_buf_init(&server->log);
-    heap_buf_init(&server->pending);
-    heap_buf_init(&server->completion_triggers);
-    heap_buf_init(&server->signature_triggers);
+    Allocator allocator = allocator_heap();
     server->proc = nullptr;
-    TRY(page_list_create(allocator_heap(), &server->in));
-    return page_list_create(allocator_heap(), &server->out);
+    TRY(byte_buffer_create(allocator, 0, &server->root));
+    TRY(byte_buffer_create(allocator, 0, &server->command));
+    TRY(byte_buffer_create(allocator, 0, &server->name));
+    TRY(byte_buffer_create(allocator, 0, &server->settings));
+    TRY(byte_buffer_create(allocator, 0, &server->log));
+    TRY(byte_buffer_create(allocator, 0, &server->pending));
+    TRY(byte_buffer_create(allocator, 0, &server->completion_triggers));
+    TRY(byte_buffer_create(allocator, 0, &server->signature_triggers));
+    TRY(page_list_create(allocator, &server->in));
+    return page_list_create(allocator, &server->out);
 }
 
 /**
  * append text wrapped in POSIX single quotes, escaping embedded single quotes.
  */
-static ExecStatus append_quoted(HeapBuf* target, ByteSlice text) {
-    TRY(heap_buf_append(target, "'", 1));
+static ExecStatus append_quoted(ByteBuffer* target, ByteSlice text) {
+    TRY(byte_buffer_append(target, SLICE_LIT("'")));
     for (u64 index = 0; index < text.len; index += 1U) {
         if (text.ptr[index] == '\'') {
-            TRY(heap_buf_append(target, "'\\''", 4));
+            TRY(byte_buffer_append(target, SLICE_LIT("'\\''")));
         } else {
-            TRY(heap_buf_append(target, &text.ptr[index], 1));
+            TRY(byte_buffer_append(target, slice_from_parts(&text.ptr[index], 1)));
         }
     }
-    return heap_buf_append(target, "'", 1);
+    return byte_buffer_append(target, SLICE_LIT("'"));
 }
 
 /**
  * build the shell command line changing into root before executing command.
  */
-static ExecStatus build_launch_line(HeapBuf* line, ByteSlice command, ByteSlice root) {
-    TRY(heap_buf_append(line, "cd ", 3));
+static ExecStatus build_launch_line(ByteBuffer* line, ByteSlice command, ByteSlice root) {
+    TRY(byte_buffer_append(line, SLICE_LIT("cd ")));
     TRY(append_quoted(line, root));
-    TRY(heap_buf_append(line, " && ", 4));
-    return heap_buf_append(line, command.ptr, command.len);
+    TRY(byte_buffer_append(line, SLICE_LIT(" && ")));
+    return byte_buffer_append(line, command);
 }
 
 /**
@@ -85,16 +89,17 @@ static ExecStatus build_launch_line(HeapBuf* line, ByteSlice command, ByteSlice 
 [[nodiscard]] ExecStatus lsp_server_start(LspServer* server, ByteSlice command, ByteSlice root) {
     assert(server != nullptr);
     ExecStatus status = server_init(server);
-    HeapBuf line = { 0 };
-    heap_buf_init(&line);
+    ByteBuffer* line = nullptr;
     if (status == STATUS_OK) {
-        status = build_launch_line(&line, command, root);
+        status = byte_buffer_create(allocator_heap(), 0, &line);
     }
     if (status == STATUS_OK) {
-        status =
-            process_spawn(allocator_heap(), slice_from_parts(line.data, line.len), &server->proc);
+        status = build_launch_line(line, command, root);
     }
-    heap_buf_destroy(&line);
+    if (status == STATUS_OK) {
+        status = process_spawn(allocator_heap(), byte_buffer_slice(line), &server->proc);
+    }
+    byte_buffer_destroy(line);
     if (status != STATUS_OK) {
         lsp_server_release(server);
         return status;
@@ -116,14 +121,14 @@ void lsp_server_release(LspServer* server) {
     static_cast(void, lsp_server_transition(&server->state, LSP_SRV_EVT_RESET));
     process_destroy(server->proc);
     server->proc = nullptr;
-    heap_buf_destroy(&server->root);
-    heap_buf_destroy(&server->command);
-    heap_buf_destroy(&server->name);
-    heap_buf_destroy(&server->settings);
-    heap_buf_destroy(&server->log);
-    heap_buf_destroy(&server->pending);
-    heap_buf_destroy(&server->completion_triggers);
-    heap_buf_destroy(&server->signature_triggers);
+    byte_buffer_destroy(server->root);
+    byte_buffer_destroy(server->command);
+    byte_buffer_destroy(server->name);
+    byte_buffer_destroy(server->settings);
+    byte_buffer_destroy(server->log);
+    byte_buffer_destroy(server->pending);
+    byte_buffer_destroy(server->completion_triggers);
+    byte_buffer_destroy(server->signature_triggers);
     page_list_destroy(server->in);
     page_list_destroy(server->out);
     *server = (LspServer){ 0 };
@@ -164,18 +169,23 @@ void lsp_server_release(LspServer* server) {
  * append bytes to the capped diagnostic log, dropping oldest bytes when full.
  */
 static void log_append(LspServer* server, const u8* data, u64 length) {
+    if (server->log == nullptr) {
+        return;
+    }
     if (length >= LSP_STDERR_LOG_CAP) {
-        server->log.len = 0;
+        byte_buffer_clear(server->log);
         data += length - LSP_STDERR_LOG_CAP;
         length = LSP_STDERR_LOG_CAP;
     }
-    if (server->log.len + length > LSP_STDERR_LOG_CAP) {
-        u64 drop = server->log.len + length - LSP_STDERR_LOG_CAP;
-        core_memmove(server->log.data, server->log.data + drop, server->log.len - drop);
-        server->log.len -= drop;
+    u64 cur_len = byte_buffer_length(server->log);
+    if (cur_len + length > LSP_STDERR_LOG_CAP) {
+        u64 drop = cur_len + length - LSP_STDERR_LOG_CAP;
+        u8* bytes = byte_buffer_mutable_data(server->log);
+        core_memmove(bytes, bytes + drop, cur_len - drop);
+        static_cast(void, byte_buffer_resize(server->log, cur_len - drop));
     }
-    if (heap_buf_append(&server->log, data, length) != STATUS_OK) {
-        server->log.len = 0;
+    if (byte_buffer_append(server->log, slice_from_parts(data, length)) != STATUS_OK) {
+        byte_buffer_clear(server->log);
     }
 }
 
@@ -335,17 +345,20 @@ LspNext lsp_server_next(LspServer* server, LspMessage* out) {
     case LSP_FRAME_READY:
         break;
     }
-    heap_buf_init(&out->body);
-    if (heap_buf_resize(&out->body, frame.body_len + YYJSON_PADDING_SIZE) != STATUS_OK) {
+    if (byte_buffer_create(allocator_heap(), 0, &out->body) != STATUS_OK) {
         return fail_next(out, LSP_NEXT_ERR_OOM);
     }
-    page_list_read(server->in, frame.body_off, out->body.data, frame.body_len);
-    core_memset(out->body.data + frame.body_len, 0, YYJSON_PADDING_SIZE);
+    if (byte_buffer_resize(out->body, frame.body_len + YYJSON_PADDING_SIZE) != STATUS_OK) {
+        return fail_next(out, LSP_NEXT_ERR_OOM);
+    }
+    u8* body_bytes = byte_buffer_mutable_data(out->body);
+    page_list_read(server->in, frame.body_off, body_bytes, frame.body_len);
+    core_memset(body_bytes + frame.body_len, 0, YYJSON_PADDING_SIZE);
     server->in_off = frame.body_off + frame.body_len;
     yyjson_read_err read_err = { 0 };
     out->doc = yyjson_read_opts(
-        reinterpret_cast(char*, out->body.data), static_cast(usize, frame.body_len),
-        YYJSON_READ_INSITU, lsp_json_alc(), &read_err
+        reinterpret_cast(char*, body_bytes), static_cast(usize, frame.body_len), YYJSON_READ_INSITU,
+        lsp_json_alc(), &read_err
     );
     compact_in(server);
     if (out->doc == nullptr) {
@@ -365,7 +378,7 @@ void lsp_message_free(LspMessage* message) {
     if (message->doc != nullptr) {
         yyjson_doc_free(message->doc);
     }
-    heap_buf_destroy(&message->body);
+    byte_buffer_destroy(message->body);
     *message = (LspMessage){ 0 };
 }
 
@@ -388,7 +401,9 @@ void lsp_message_free(LspMessage* message) {
         .kind = spec.kind,
         .cancelled = false,
     };
-    TRY(heap_buf_append(&server->pending, &entry, sizeof(entry)));
+    TRY(byte_buffer_append(
+        server->pending, slice_from_parts(reinterpret_cast(const u8*, &entry), sizeof(entry))
+    ));
     server->next_id += 1U;
     *out_id = entry.id;
     return STATUS_OK;
@@ -398,7 +413,9 @@ void lsp_message_free(LspMessage* message) {
  * copy a pending request entry by id; return false when absent or cancelled.
  */
 bool lsp_server_find_pending(const LspServer* server, u64 id, LspPending* out) {
-    const LspPending* items = reinterpret_cast(const LspPending*, server->pending.data);
+    const LspPending* items = reinterpret_cast(
+        const LspPending*, reinterpret_cast(const void*, byte_buffer_data(server->pending))
+    );
     u64 count = lsp_server_pending_count(server);
     for (u64 index = 0; index < count; index += 1U) {
         if (items[index].id == id) {
@@ -424,7 +441,10 @@ bool lsp_server_take_pending(LspServer* server, u64 id, LspPending* out) {
             &items[index], &items[index + 1U],
             (count - index - 1U) * static_cast(u64, sizeof(LspPending))
         );
-        server->pending.len -= static_cast(u64, sizeof(LspPending));
+        static_cast(
+            void,
+            byte_buffer_resize(server->pending, (count - 1U) * static_cast(u64, sizeof(LspPending)))
+        );
         return true;
     }
     return false;

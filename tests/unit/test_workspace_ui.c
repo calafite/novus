@@ -378,7 +378,12 @@ static void test_multiple_files_open_as_buffers(void) {
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     HeapBuf dir = { 0 };
     heap_buf_init(&dir);
-    TEST_ASSERT(fs_create_temp_dir(scratch, &dir) == STATUS_OK);
+    ByteBuffer* tmp_dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
+    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
+    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
+    byte_buffer_destroy(tmp_dir);
     const char* names[] = { "one.txt", "two.txt" };
     const char* bodies[] = { "first file\n", "second file\n" };
     HeapBuf paths[2];

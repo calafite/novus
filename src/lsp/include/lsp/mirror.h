@@ -1,12 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "buffer/buffer.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -20,11 +20,11 @@ typedef struct {
 } LspPos;
 
 typedef struct {
-    HeapBuf text;
-    HeapBuf lines;
-    HeapBuf text_next;
-    HeapBuf lines_next;
-    HeapBuf newlines;
+    ByteBuffer* text;
+    ByteBuffer* lines;
+    ByteBuffer* text_next;
+    ByteBuffer* lines_next;
+    ByteBuffer* newlines;
 } LspMirror;
 
 typedef struct {

@@ -1,13 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -32,8 +32,8 @@ typedef struct {
 } LspDiag;
 
 typedef struct {
-    HeapBuf items;
-    HeapBuf msgs;
+    ByteBuffer* items;
+    ByteBuffer* msgs;
     u32 counts[LSP_SEV_COUNT];
 } LspDiagSet;
 

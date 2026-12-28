@@ -147,10 +147,11 @@ typedef struct {
  * @param text source text buffer, must not be null.
  * @return total line count.
  */
-[[nodiscard]] static u32 line_count(const HeapBuf* text) {
+[[nodiscard]] static u32 line_count(const ByteBuffer* text) {
+    ByteSlice slice = byte_buffer_slice(text);
     u32 lines = 1U;
-    for (u64 i = 0; i < text->len; i += 1U) {
-        if (text->data[i] == '\n') {
+    for (u64 i = 0; i < slice.len; i += 1U) {
+        if (slice.ptr[i] == '\n') {
             lines += 1U;
         }
     }
@@ -228,7 +229,7 @@ typedef struct {
  */
 static bool hover_key(Workspace* workspace, const KeyChord* chord) {
     LspHover* hover = &workspace->lspui.hover;
-    u32 lines = line_count(&hover->text);
+    u32 lines = line_count(hover->text);
     u32 page = HOVER_ROWS_MAX / 2U;
     u32 last = 0U;
     if (lines > HOVER_ROWS_MAX) {
@@ -601,10 +602,10 @@ static void hover_look(
     RenderCursor cursor
 ) {
     const LspHover* hover = &workspace->lspui.hover;
-    ByteSlice text = slice_from_parts(hover->text.data, hover->text.len);
-    ByteSlice styles = slice_from_parts(hover->styles.data, hover->styles.len);
+    ByteSlice text = byte_buffer_slice(hover->text);
+    ByteSlice styles = byte_buffer_slice(hover->styles);
     assert(text.len == styles.len);
-    u32 rows = min_u32(line_count(&hover->text), HOVER_ROWS_MAX);
+    u32 rows = min_u32(line_count(hover->text), HOVER_ROWS_MAX);
     u32 max_width = min_u32(HOVER_COLS_MAX, cell_grid_cols(pen->grid));
     u32 width = min_u32(hover_content_width(pen, text, hover->scroll, rows) + 2U, max_width);
     u16 top = 0;
@@ -912,7 +913,7 @@ static void hover_look(
     RenderCursor cursor
 ) {
     const LspSignature* sig = &workspace->lspui.sig;
-    ByteSlice text = slice_from_parts(sig->text.data, sig->text.len);
+    ByteSlice text = byte_buffer_slice(sig->text);
     u32 width = min_u32(text_cols(pen, text) + 2U, cell_grid_cols(pen->grid));
     u16 row = 0U;
     if (cursor.row > 0) {

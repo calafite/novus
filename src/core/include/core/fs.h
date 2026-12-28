@@ -7,7 +7,6 @@
 
 #include "core/arena.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -232,7 +231,7 @@ void fs_close(i32 descriptor);
  * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on buffer growth failure, or
  * STATUS_ERR_IO when mkdtemp fails
  */
-[[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, HeapBuf* out_dir_path);
+[[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, ByteBuffer* out_dir_path);
 
 /**
  * remove an empty directory.
@@ -296,7 +295,7 @@ void fs_close(i32 descriptor);
  * file, STATUS_ERR_NOT_FOUND when missing, STATUS_ERR_OOM on buffer growth failure, or
  * STATUS_ERR_IO on open, fstat, or read failure
  */
-[[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, HeapBuf* out_data);
+[[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, ByteBuffer* out_data);
 
 /**
  * compute the default rc configuration file path from XDG_CONFIG_HOME or HOME.
@@ -305,7 +304,7 @@ void fs_close(i32 descriptor);
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
  * variable is set, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_default_rc_path(HeapBuf* out_path);
+[[nodiscard]] ExecStatus fs_default_rc_path(ByteBuffer* out_path);
 
 /**
  * compute the default languages.toml path from XDG_CONFIG_HOME or HOME.
@@ -314,7 +313,7 @@ void fs_close(i32 descriptor);
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
  * variable is set, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_default_languages_path(HeapBuf* out_path);
+[[nodiscard]] ExecStatus fs_default_languages_path(ByteBuffer* out_path);
 
 /**
  * compute the configuration directory with a trailing slash from XDG_CONFIG_HOME or HOME.
@@ -323,7 +322,7 @@ void fs_close(i32 descriptor);
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
  * variable is set, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_config_dir(HeapBuf* out_dir);
+[[nodiscard]] ExecStatus fs_config_dir(ByteBuffer* out_dir);
 
 /**
  * expand a leading tilde or tilde-slash prefix using the HOME environment variable.
@@ -335,7 +334,7 @@ void fs_close(i32 descriptor);
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when HOME is needed but
  * unset, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_expand_home(ByteSlice path, HeapBuf* out_path);
+[[nodiscard]] ExecStatus fs_expand_home(ByteSlice path, ByteBuffer* out_path);
 
 /**
  * classify what path itself refers to without following a final symlink.
@@ -358,7 +357,7 @@ void fs_close(i32 descriptor);
  * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on buffer growth failure, or
  * STATUS_ERR_IO when getcwd fails
  */
-[[nodiscard]] ExecStatus fs_getcwd(HeapBuf* out_path);
+[[nodiscard]] ExecStatus fs_getcwd(ByteBuffer* out_path);
 
 /**
  * create a directory at path with the requested permission mode.
@@ -422,6 +421,6 @@ void fs_close(i32 descriptor);
 [[nodiscard]] ExecStatus fs_list_dir(
     Arena* scratch,
     ByteSlice dir_path,
-    HeapBuf* out_names,
-    HeapBuf* out_entries
+    ByteBuffer* out_names,
+    ByteBuffer* out_entries
 );

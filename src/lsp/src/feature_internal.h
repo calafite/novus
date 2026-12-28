@@ -1,12 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "lsp/lsp.h"
@@ -204,7 +204,7 @@ void lfeat_apply_edit_request(
     u32 server_index,
     yyjson_val* params,
     bool* out_applied,
-    HeapBuf* reason
+    ByteBuffer* reason
 );
 
 /**
@@ -215,15 +215,15 @@ void lfeat_apply_edit_request(
     u32 server_index,
     yyjson_val* edit,
     LfEditStats* out_stats,
-    HeapBuf* out_failure
+    ByteBuffer* out_failure
 );
 
 /**
- * parse a JSON TextEdit array against mirror into a HeapBuf of LspTextEdit entries.
+ * parse a JSON TextEdit array against mirror into a ByteBuffer of LspTextEdit entries.
  */
 [[nodiscard]] ExecStatus lfeat_parse_text_edits(
     yyjson_val* array,
     const LspMirror* mirror,
     LspEncoding encoding,
-    HeapBuf* out_edits
+    ByteBuffer* out_edits
 );

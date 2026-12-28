@@ -1,13 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
@@ -47,12 +47,12 @@ typedef struct {
 } LspHintLoc;
 
 typedef struct {
-    HeapBuf items;
-    HeapBuf text;
-    HeapBuf tooltips;
-    HeapBuf tooltip_text;
-    HeapBuf locations;
-    HeapBuf location_uris;
+    ByteBuffer* items;
+    ByteBuffer* text;
+    ByteBuffer* tooltips;
+    ByteBuffer* tooltip_text;
+    ByteBuffer* locations;
+    ByteBuffer* location_uris;
     u64 epoch;
     u64 due_ns;
     u32 lo_line;
@@ -167,8 +167,8 @@ typedef struct {
 } LspSymbol;
 
 typedef struct {
-    HeapBuf items;
-    HeapBuf names;
+    ByteBuffer* items;
+    ByteBuffer* names;
     u64 due_ns;
     bool stale;
 } LspSymbols;
@@ -236,7 +236,7 @@ u32 lsp_symbol_chain(
 );
 
 typedef struct {
-    HeapBuf spans;
+    ByteBuffer* spans;
     u64 due_ns;
     bool stale;
 } LspSemanticTokens;

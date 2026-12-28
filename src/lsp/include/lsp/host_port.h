@@ -1,13 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "buffer/buffer.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -133,14 +133,14 @@ typedef struct {
         void* context,
         u32 buffer_id,
         const ByteSlice* payload,
-        HeapBuf* out_reason
+        ByteBuffer* out_reason
     );
     void (*on_format_done)(void* context, u32 buffer_id, u64 request_id, ExecStatus status);
     ExecStatus (*word_candidates)(
         void* context,
         u32 buffer_id,
         ByteSlice prefix,
-        HeapBuf* out_words
+        ByteBuffer* out_words
     );
     ExecStatus (*execute_command)(void* context, ByteSlice name, ByteSlice args_json);
 } LspEditPort;

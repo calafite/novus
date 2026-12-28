@@ -7,7 +7,9 @@
 #include "ex_internal.h"
 
 #include "config/langconf.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -247,15 +249,19 @@ static ExecStatus source_one_line(
     if (skip_rc) {
         return STATUS_OK;
     }
-    HeapBuf path = { 0 };
-    HeapBuf data = { 0 };
-    heap_buf_init(&path);
-    heap_buf_init(&data);
-    ExecStatus status = STATUS_OK;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* data = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &path);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &data);
+    }
     bool is_custom = custom_path.len > 0;
     ByteSlice target = custom_path;
+    if (status != STATUS_OK) {
+        goto cleanup;
+    }
     if (!is_custom) {
-        status = fs_default_rc_path(&path);
+        status = fs_default_rc_path(path);
         if (status == STATUS_ERR_NOT_FOUND) {
             status = STATUS_OK;
             goto cleanup;
@@ -263,9 +269,9 @@ static ExecStatus source_one_line(
         if (status != STATUS_OK) {
             goto cleanup;
         }
-        target = slice_from_parts(path.data, path.len);
+        target = byte_buffer_slice(path);
     }
-    status = fs_read_file(scratch, target, &data);
+    status = fs_read_file(scratch, target, data);
     if (status == STATUS_ERR_NOT_FOUND && !is_custom) {
         status = STATUS_OK;
         goto cleanup;
@@ -276,10 +282,10 @@ static ExecStatus source_one_line(
         }
         goto cleanup;
     }
-    status = ex_source_file_text(workspace, scratch, target, slice_from_parts(data.data, data.len));
+    status = ex_source_file_text(workspace, scratch, target, byte_buffer_slice(data));
 
 cleanup:
-    heap_buf_destroy(&data);
-    heap_buf_destroy(&path);
+    byte_buffer_destroy(data);
+    byte_buffer_destroy(path);
     return status;
 }

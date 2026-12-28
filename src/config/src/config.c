@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "config/config.h"
 
@@ -1127,16 +1127,11 @@ cleanup:
     if (*out_custom) {
         return byte_buffer_append(out_path, override);
     }
-    HeapBuf raw = { 0 };
-    heap_buf_init(&raw);
-    ExecStatus status = fs_default_languages_path(&raw);
+    ExecStatus status = fs_default_languages_path(out_path);
     if (status == STATUS_ERR_NOT_FOUND) {
         *out_present = false;
         status = STATUS_OK;
-    } else if (status == STATUS_OK) {
-        status = byte_buffer_append(out_path, slice_from_parts(raw.data, raw.len));
     }
-    heap_buf_destroy(&raw);
     return status;
 }
 
@@ -1153,14 +1148,17 @@ cleanup:
     bool custom = false;
     bool present = false;
     ExecStatus status = resolve_languages_path(conf, path, &custom, &present);
-    HeapBuf data = { 0 };
-    heap_buf_init(&data);
+    ByteBuffer* data = nullptr;
     TomlDoc* document = nullptr;
     if (status != STATUS_OK || !present) {
         goto cleanup;
     }
+    status = byte_buffer_create(allocator_heap(), 0, &data);
+    if (status != STATUS_OK) {
+        goto cleanup;
+    }
     ByteSlice file = byte_buffer_slice(path);
-    status = fs_read_file(scratch, file, &data);
+    status = fs_read_file(scratch, file, data);
     if (status == STATUS_ERR_NOT_FOUND && !custom) {
         status = STATUS_OK;
         goto cleanup;
@@ -1178,7 +1176,7 @@ cleanup:
         goto cleanup;
     }
     TomlError error = { 0 };
-    status = toml_doc_parse(document, slice_from_parts(data.data, data.len), &error);
+    status = toml_doc_parse(document, byte_buffer_slice(data), &error);
     if (status == STATUS_ERR_INVALID) {
         ByteSlice detail = slice_from_parts(error.text, error.text_len);
         status = langconf_add_error(conf, file, error.line, slice_empty(), detail);
@@ -1188,7 +1186,7 @@ cleanup:
     }
 cleanup:
     toml_doc_destroy(document);
-    heap_buf_destroy(&data);
+    byte_buffer_destroy(data);
     byte_buffer_destroy(path);
     return status;
 }
@@ -1392,18 +1390,18 @@ cleanup:
  * discover and load installed tree-sitter grammars from the config directory.
  */
 [[nodiscard]] static ExecStatus load_installed_grammars(ConfigPort port, Arena* scratch) {
-    HeapBuf raw_dir = { 0 };
-    heap_buf_init(&raw_dir);
-    ExecStatus status = fs_config_dir(&raw_dir);
+    ByteBuffer* raw_dir = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &raw_dir));
+    ExecStatus status = fs_config_dir(raw_dir);
     if (status == STATUS_ERR_NOT_FOUND) {
-        heap_buf_destroy(&raw_dir);
+        byte_buffer_destroy(raw_dir);
         return STATUS_OK;
     }
     if (status != STATUS_OK) {
-        heap_buf_destroy(&raw_dir);
+        byte_buffer_destroy(raw_dir);
         return status;
     }
-    ByteSlice cfg_dir = slice_from_parts(raw_dir.data, raw_dir.len);
+    ByteSlice cfg_dir = byte_buffer_slice(raw_dir);
     u32 count = grammar_catalog_count();
     for (u32 index = 0U; index < count; index += 1U) {
         status = load_one_catalog_grammar(port, scratch, grammar_catalog_at(index), cfg_dir);
@@ -1411,7 +1409,7 @@ cleanup:
             break;
         }
     }
-    heap_buf_destroy(&raw_dir);
+    byte_buffer_destroy(raw_dir);
     return status;
 }
 
@@ -1556,7 +1554,7 @@ cleanup:
 
 typedef struct {
     ByteBuffer* path;
-    HeapBuf data;
+    ByteBuffer* data;
     bool ok;
 } FileCache;
 
@@ -1572,11 +1570,11 @@ typedef struct {
         return STATUS_OK;
     }
     byte_buffer_clear(cache->path);
-    cache->data.len = 0U;
+    byte_buffer_clear(cache->data);
     cache->ok = false;
     TRY(byte_buffer_append(cache->path, path));
     ArenaMark mark = arena_mark(scratch);
-    ExecStatus read_st = fs_read_file(scratch, path, &cache->data);
+    ExecStatus read_st = fs_read_file(scratch, path, cache->data);
     arena_rewind(scratch, mark);
     if (read_st == STATUS_ERR_OOM) {
         return STATUS_ERR_OOM;
@@ -1669,8 +1667,7 @@ typedef struct {
         if (issue.path.len > 0U && has_pos) {
             TRY(ensure_cached_file(scratch, issue.path, &collector->cache));
             if (collector->cache.ok) {
-                ByteSlice data =
-                    slice_from_parts(collector->cache.data.data, collector->cache.data.len);
+                ByteSlice data = byte_buffer_slice(collector->cache.data);
                 offset = jump_offset(data, issue.line, issue.col);
             }
         }
@@ -1701,7 +1698,7 @@ typedef struct {
  */
 static void collector_destroy(ErrorCollector* collector) {
     byte_buffer_destroy(collector->cache.path);
-    heap_buf_destroy(&collector->cache.data);
+    byte_buffer_destroy(collector->cache.data);
     byte_buffer_destroy(collector->label_buf);
     byte_buffer_destroy(collector->items_buf);
     byte_buffer_destroy(collector->pending_buf);
@@ -1714,7 +1711,7 @@ static void collector_destroy(ErrorCollector* collector) {
 [[nodiscard]] static ExecStatus collector_init(ErrorCollector* collector) {
     Allocator allocator = allocator_heap();
     *collector = (ErrorCollector){ 0 };
-    heap_buf_init(&collector->cache.data);
+    TRY(byte_buffer_create(allocator, 0, &collector->cache.data));
     TRY(byte_buffer_create(allocator, 0, &collector->label_pool));
     TRY(byte_buffer_create(allocator, 0, &collector->pending_buf));
     TRY(byte_buffer_create(allocator, 0, &collector->items_buf));

@@ -101,30 +101,6 @@ static ExecStatus set_buf_cstr(ByteBuffer* out, const char* cstr) {
 }
 
 /**
- * join directory and base slices into out with a single slash separator when needed.
- *
- * @param out non-null destination buffer cleared before writing
- * @param directory parent directory slice
- * @param base child entry name slice
- * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
- */
-static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice base) {
-    out->len = 0;
-    ExecStatus st = heap_buf_append(out, directory.ptr, directory.len);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    if (directory.len > 0 && directory.ptr[directory.len - 1] != '/') {
-        u8 slash = '/';
-        st = heap_buf_append(out, &slash, 1);
-        if (st != STATUS_OK) {
-            return st;
-        }
-    }
-    return heap_buf_append(out, base.ptr, base.len);
-}
-
-/**
  * join directory and base slices into a ByteBuffer with a single slash separator when needed.
  *
  * @param out non-null destination buffer cleared before writing
@@ -859,22 +835,24 @@ void fs_close(i32 descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on buffer growth failure, or
  * STATUS_ERR_IO when mkdtemp fails
  */
-[[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, HeapBuf* out_dir_path) {
+[[nodiscard]] ExecStatus fs_create_temp_dir(Arena* scratch, ByteBuffer* out_dir_path) {
     assert(scratch != nullptr);
     assert(out_dir_path != nullptr);
     static_cast(void, scratch);
     const char* tmpl = "/tmp/novus-test-XXXXXX";
-    out_dir_path->len = 0;
-    ExecStatus st = heap_buf_append(out_dir_path, tmpl, static_cast(u64, strlen(tmpl)) + 1ULL);
+    byte_buffer_clear(out_dir_path);
+    u64 tmpl_len = static_cast(u64, strlen(tmpl));
+    ExecStatus st = byte_buffer_append(
+        out_dir_path, slice_from_parts(reinterpret_cast(const u8*, tmpl), tmpl_len + 1ULL)
+    );
     if (st != STATUS_OK) {
         return st;
     }
-    if (mkdtemp(reinterpret_cast(char*, out_dir_path->data)) == nullptr) {
-        out_dir_path->len = 0;
+    if (mkdtemp(reinterpret_cast(char*, byte_buffer_mutable_data(out_dir_path))) == nullptr) {
+        byte_buffer_clear(out_dir_path);
         return STATUS_ERR_IO;
     }
-    out_dir_path->len -= 1ULL;
-    return STATUS_OK;
+    return byte_buffer_resize(out_dir_path, tmpl_len);
 }
 
 /**
@@ -995,7 +973,7 @@ void fs_close(i32 descriptor) {
  * file, STATUS_ERR_NOT_FOUND when missing, STATUS_ERR_OOM on buffer growth failure, or
  * STATUS_ERR_IO on open, fstat, or read failure
  */
-[[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, HeapBuf* out_data) {
+[[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, ByteBuffer* out_data) {
     assert(scratch != nullptr);
     assert(out_data != nullptr);
     if (path.len == 0) {
@@ -1025,9 +1003,9 @@ void fs_close(i32 descriptor) {
         fs_close(fd);
         return STATUS_ERR_INVALID;
     }
-    out_data->len = 0;
+    byte_buffer_clear(out_data);
     if (sb.st_size > 0) {
-        st = heap_buf_reserve(out_data, static_cast(u64, sb.st_size));
+        st = byte_buffer_reserve(out_data, static_cast(u64, sb.st_size));
         if (st != STATUS_OK) {
             fs_close(fd);
             return st;
@@ -1046,7 +1024,7 @@ void fs_close(i32 descriptor) {
         if (n == 0) {
             break;
         }
-        st = heap_buf_append(out_data, buf, static_cast(u64, n));
+        st = byte_buffer_append(out_data, slice_from_parts(buf, static_cast(u64, n)));
         if (st != STATUS_OK) {
             fs_close(fd);
             return st;
@@ -1063,18 +1041,18 @@ void fs_close(i32 descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
  * variable is set, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_default_rc_path(HeapBuf* out_path) {
+[[nodiscard]] ExecStatus fs_default_rc_path(ByteBuffer* out_path) {
     assert(out_path != nullptr);
-    out_path->len = 0;
+    byte_buffer_clear(out_path);
     const char* xdg = getenv("XDG_CONFIG_HOME");
     if (xdg != nullptr && xdg[0] != '\0') {
-        return join_dir_and_base(out_path, slice_from_cstr(xdg), slice_from_cstr("novus/rc"));
+        return join_dir_base_buf(out_path, slice_from_cstr(xdg), slice_from_cstr("novus/rc"));
     }
     const char* home = getenv("HOME");
     if (home == nullptr || home[0] == '\0') {
         return STATUS_ERR_NOT_FOUND;
     }
-    return join_dir_and_base(out_path, slice_from_cstr(home), slice_from_cstr(".config/novus/rc"));
+    return join_dir_base_buf(out_path, slice_from_cstr(home), slice_from_cstr(".config/novus/rc"));
 }
 
 /**
@@ -1084,12 +1062,12 @@ void fs_close(i32 descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
  * variable is set, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_default_languages_path(HeapBuf* out_path) {
+[[nodiscard]] ExecStatus fs_default_languages_path(ByteBuffer* out_path) {
     assert(out_path != nullptr);
-    out_path->len = 0;
+    byte_buffer_clear(out_path);
     const char* xdg = getenv("XDG_CONFIG_HOME");
     if (xdg != nullptr && xdg[0] != '\0') {
-        return join_dir_and_base(
+        return join_dir_base_buf(
             out_path, slice_from_cstr(xdg), slice_from_cstr("novus/languages.toml")
         );
     }
@@ -1097,7 +1075,7 @@ void fs_close(i32 descriptor) {
     if (home == nullptr || home[0] == '\0') {
         return STATUS_ERR_NOT_FOUND;
     }
-    return join_dir_and_base(
+    return join_dir_base_buf(
         out_path, slice_from_cstr(home), slice_from_cstr(".config/novus/languages.toml")
     );
 }
@@ -1109,15 +1087,15 @@ void fs_close(i32 descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when neither environment
  * variable is set, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_config_dir(HeapBuf* out_dir) {
+[[nodiscard]] ExecStatus fs_config_dir(ByteBuffer* out_dir) {
     assert(out_dir != nullptr);
     ExecStatus st = fs_default_rc_path(out_dir);
     if (st != STATUS_OK) {
         return st;
     }
-    assert(out_dir->len >= 2);
-    out_dir->len -= 2;
-    return STATUS_OK;
+    u64 len = byte_buffer_length(out_dir);
+    assert(len >= 2);
+    return byte_buffer_resize(out_dir, len - 2);
 }
 
 /**
@@ -1130,23 +1108,22 @@ void fs_close(i32 descriptor) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when HOME is needed but
  * unset, or STATUS_ERR_OOM on buffer growth failure
  */
-[[nodiscard]] ExecStatus fs_expand_home(ByteSlice path, HeapBuf* out_path) {
+[[nodiscard]] ExecStatus fs_expand_home(ByteSlice path, ByteBuffer* out_path) {
     assert(out_path != nullptr);
-    out_path->len = 0;
+    byte_buffer_clear(out_path);
     bool tilde = path.len > 0 && path.ptr[0] == '~' && (path.len == 1 || path.ptr[1] == '/');
     if (!tilde) {
-        return heap_buf_append(out_path, path.ptr, path.len);
+        return byte_buffer_append(out_path, path);
     }
     const char* home = getenv("HOME");
     if (home == nullptr || home[0] == '\0') {
         return STATUS_ERR_NOT_FOUND;
     }
-    ByteSlice home_text = slice_from_cstr(home);
-    ExecStatus st = heap_buf_append(out_path, home_text.ptr, home_text.len);
+    ExecStatus st = byte_buffer_append(out_path, slice_from_cstr(home));
     if (st != STATUS_OK) {
         return st;
     }
-    return heap_buf_append(out_path, path.ptr + 1, path.len - 1U);
+    return byte_buffer_append(out_path, slice_drop(path, 1U));
 }
 
 /**
@@ -1289,15 +1266,18 @@ static bool entry_is_dir(DIR* stream, const struct dirent* ent) {
 static ExecStatus append_dir_entry(
     DIR* stream,
     const struct dirent* ent,
-    HeapBuf* out_names,
-    HeapBuf* out_entries
+    ByteBuffer* out_names,
+    ByteBuffer* out_entries
 ) {
     u64 name_len = static_cast(u64, strlen(ent->d_name));
-    if (name_len > UINT32_MAX || out_names->len > static_cast(u64, UINT32_MAX) - name_len) {
+    u64 cur_len = byte_buffer_length(out_names);
+    if (name_len > UINT32_MAX || cur_len > static_cast(u64, UINT32_MAX) - name_len) {
         return STATUS_ERR_OVERFLOW;
     }
-    u32 name_off = u32_from_u64(out_names->len);
-    ExecStatus st = heap_buf_append(out_names, ent->d_name, name_len);
+    u32 name_off = u32_from_u64(cur_len);
+    ExecStatus st = byte_buffer_append(
+        out_names, slice_from_parts(reinterpret_cast(const u8*, ent->d_name), name_len)
+    );
     if (st != STATUS_OK) {
         return st;
     }
@@ -1306,7 +1286,9 @@ static ExecStatus append_dir_entry(
         .name_len = u32_from_u64(name_len),
         .is_dir = entry_is_dir(stream, ent),
     };
-    return heap_buf_append(out_entries, &rec, static_cast(u64, sizeof(rec)));
+    return byte_buffer_append(
+        out_entries, slice_from_parts(reinterpret_cast(const u8*, &rec), sizeof(rec))
+    );
 }
 
 /**
@@ -1326,14 +1308,14 @@ static ExecStatus append_dir_entry(
 [[nodiscard]] ExecStatus fs_list_dir(
     Arena* scratch,
     ByteSlice dir_path,
-    HeapBuf* out_names,
-    HeapBuf* out_entries
+    ByteBuffer* out_names,
+    ByteBuffer* out_entries
 ) {
     assert(scratch != nullptr);
     assert(out_names != nullptr);
     assert(out_entries != nullptr);
-    out_names->len = 0;
-    out_entries->len = 0;
+    byte_buffer_clear(out_names);
+    byte_buffer_clear(out_entries);
     if (dir_path.len == 0) {
         return STATUS_ERR_INVALID;
     }
@@ -1358,12 +1340,15 @@ static ExecStatus append_dir_entry(
     }
     closedir(dir);
     if (st != STATUS_OK) {
-        out_names->len = 0;
-        out_entries->len = 0;
+        byte_buffer_clear(out_names);
+        byte_buffer_clear(out_entries);
         return st;
     }
-    u64 count = out_entries->len / static_cast(u64, sizeof(FsDirEntry));
-    sort_dir_entries(out_names->data, reinterpret_cast(FsDirEntry*, out_entries->data), count);
+    u64 count = byte_buffer_length(out_entries) / static_cast(u64, sizeof(FsDirEntry));
+    FsDirEntry* entry_ptr = reinterpret_cast(
+        FsDirEntry*, reinterpret_cast(void*, byte_buffer_mutable_data(out_entries))
+    );
+    sort_dir_entries(byte_buffer_data(out_names), entry_ptr, count);
     return STATUS_OK;
 }
 
@@ -1419,18 +1404,18 @@ static ExecStatus append_dir_entry(
  * @return execution status; STATUS_OK on success, STATUS_ERR_OOM on buffer growth failure, or
  * STATUS_ERR_IO when getcwd fails
  */
-[[nodiscard]] ExecStatus fs_getcwd(HeapBuf* out_path) {
+[[nodiscard]] ExecStatus fs_getcwd(ByteBuffer* out_path) {
     assert(out_path != nullptr);
     char cwd[FS_PATH_BUF_CAP] = { 0 };
     if (getcwd(cwd, sizeof(cwd)) == nullptr) {
         return STATUS_ERR_IO;
     }
-    out_path->len = 0;
+    byte_buffer_clear(out_path);
     u64 len = static_cast(u64, strlen(cwd));
     while (len > 1U && cwd[len - 1U] == '/') {
         len -= 1U;
     }
-    return heap_buf_append(out_path, cwd, len);
+    return byte_buffer_append(out_path, slice_from_parts(reinterpret_cast(const u8*, cwd), len));
 }
 
 /**

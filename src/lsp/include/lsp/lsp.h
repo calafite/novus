@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/pages.h"
 #include "core/proc.h"
 #include "core/types.h"
@@ -47,7 +47,7 @@ typedef struct LspDoc {
     LspHints hints;
     LspSymbols symbols;
     LspSemanticTokens sem_tokens;
-    HeapBuf uri;
+    ByteBuffer* uri;
     u32 version;
     u8 server;
     LspDocState state;
@@ -205,19 +205,19 @@ typedef struct {
 typedef struct {
     LspServerState state;
     u32 config;
-    HeapBuf root;
-    HeapBuf command;
-    HeapBuf name;
-    HeapBuf settings;
+    ByteBuffer* root;
+    ByteBuffer* command;
+    ByteBuffer* name;
+    ByteBuffer* settings;
     ChildProcess* proc;
     PageList* in;
     u64 in_off;
     PageList* out;
     u64 out_off;
-    HeapBuf log;
-    HeapBuf pending;
-    HeapBuf completion_triggers;
-    HeapBuf signature_triggers;
+    ByteBuffer* log;
+    ByteBuffer* pending;
+    ByteBuffer* completion_triggers;
+    ByteBuffer* signature_triggers;
     u64 next_id;
     u64 started_ns;
     u64 deadline_ns;
@@ -239,9 +239,9 @@ typedef struct {
     u8 lang_len;
     u8 crashes;
     u8 lang[GRAMMAR_NAME_MAX];
-    HeapBuf command;
-    HeapBuf markers;
-    HeapBuf settings;
+    ByteBuffer* command;
+    ByteBuffer* markers;
+    ByteBuffer* settings;
     u64 last_start_ns;
 } LspConfig;
 

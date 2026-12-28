@@ -8,6 +8,7 @@
 
 #include "buffer/buffer.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -221,24 +222,26 @@
     TRY(put(out, slice_from_parts(config->lang, config->lang_len)));
     TRY(put_cstr(out, ": "));
     TRY(put_cstr(out, state_name(server->state)));
-    if (server->name.len > 0) {
+    ByteSlice name = byte_buffer_slice(server->name);
+    if (name.len > 0) {
         TRY(put_cstr(out, " ("));
-        TRY(put(out, slice_from_parts(server->name.data, server->name.len)));
+        TRY(put(out, name));
         TRY(put_cstr(out, ")"));
     }
     TRY(put_cstr(out, "\n  root: "));
-    TRY(put(out, slice_from_parts(server->root.data, server->root.len)));
+    TRY(put(out, byte_buffer_slice(server->root)));
     TRY(put_cstr(out, "\n  command: "));
-    TRY(put(out, slice_from_parts(server->command.data, server->command.len)));
+    TRY(put(out, byte_buffer_slice(server->command)));
     TRY(put_cstr(out, "\n  encoding: "));
     TRY(put(out, lsp_encoding_name(server->enc)));
     TRY(put_cstr(out, "\n  pending requests: "));
-    TRY(put_u64(out, server->pending.len / static_cast(u64, sizeof(LspPending))));
+    TRY(put_u64(out, byte_buffer_length(server->pending) / static_cast(u64, sizeof(LspPending))));
     TRY(put_cstr(out, "\n"));
-    if (server->log.len > 0) {
+    ByteSlice log = byte_buffer_slice(server->log);
+    if (log.len > 0) {
         TRY(put_cstr(out, "  log:\n"));
-        TRY(put(out, slice_from_parts(server->log.data, server->log.len)));
-        if (server->log.data[server->log.len - 1U] != '\n') {
+        TRY(put(out, log));
+        if (log.ptr[log.len - 1U] != '\n') {
             TRY(put_cstr(out, "\n"));
         }
     }
@@ -305,7 +308,9 @@
         return put_cstr(out, "  language server: no matching configured server\n");
     }
     u32 config = lsp_config_find(&workspace->lsp, language);
-    if (config == LSP_CONFIG_NONE || workspace->lsp.configs[config].command.len == 0) {
+    bool no_cmd = config == LSP_CONFIG_NONE
+                  || byte_buffer_length(workspace->lsp.configs[config].command) == 0;
+    if (no_cmd) {
         return put_cstr(out, "  language server: no matching configured server\n");
     }
     const LspDoc* doc = &slot->lsp;
@@ -346,7 +351,7 @@
         TRY(put_cstr(out, "configured "));
         TRY(put(out, slice_from_parts(config->lang, config->lang_len)));
         TRY(put_cstr(out, ": "));
-        TRY(put(out, slice_from_parts(config->command.data, config->command.len)));
+        TRY(put(out, byte_buffer_slice(config->command)));
         if (config->crashes > 0) {
             TRY(put_cstr(out, " (crashes: "));
             TRY(put_u64(out, config->crashes));

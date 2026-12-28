@@ -1,11 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/host.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/proc.h"
@@ -26,6 +28,16 @@
 #include <yyjson.h>
 
 constexpr u32 TRIGGER_CHARS_MAX = 64;
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * publish a prefixed LSP status message through the host ui port.
@@ -91,8 +103,9 @@ static ExecStatus config_slot(Lsp* lsp, ByteSlice language, u32* out_index) {
     u32 slot = 0;
     TRY(config_slot(lsp, language, &slot));
     LspConfig* config = &lsp->configs[slot];
-    config->command.len = 0;
-    TRY(heap_buf_append(&config->command, command.ptr, command.len));
+    TRY(ensure_buf(&config->command));
+    byte_buffer_clear(config->command);
+    TRY(byte_buffer_append(config->command, command));
     config->crashes = 0;
     return lsp_sync_all(lsp);
 }
@@ -120,11 +133,12 @@ static ExecStatus config_slot(Lsp* lsp, ByteSlice language, u32* out_index) {
     u32 slot = 0;
     TRY(config_slot(lsp, language, &slot));
     LspConfig* config = &lsp->configs[slot];
-    config->markers.len = 0;
+    TRY(ensure_buf(&config->markers));
+    byte_buffer_clear(config->markers);
     for (u32 index = 0; index < count; index += 1U) {
         u8 length = narrow_u8(markers[index].len);
-        TRY(heap_buf_append(&config->markers, &length, 1));
-        TRY(heap_buf_append(&config->markers, markers[index].ptr, markers[index].len));
+        TRY(byte_buffer_append(config->markers, slice_from_parts(&length, 1)));
+        TRY(byte_buffer_append(config->markers, markers[index]));
     }
     return lsp_sync_all(lsp);
 }
@@ -137,8 +151,9 @@ static ExecStatus config_slot(Lsp* lsp, ByteSlice language, u32* out_index) {
     u32 slot = 0;
     TRY(config_slot(lsp, language, &slot));
     LspConfig* config = &lsp->configs[slot];
-    config->settings.len = 0;
-    return heap_buf_append(&config->settings, json.ptr, json.len);
+    TRY(ensure_buf(&config->settings));
+    byte_buffer_clear(config->settings);
+    return byte_buffer_append(config->settings, json);
 }
 
 /**
@@ -148,9 +163,9 @@ void lsp_clear_configs(Lsp* lsp) {
     assert(lsp != nullptr);
     for (u32 index = 0; index < LSP_CONFIGS_MAX; index += 1U) {
         LspConfig* config = &lsp->configs[index];
-        config->command.len = 0;
-        config->markers.len = 0;
-        config->settings.len = 0;
+        byte_buffer_clear(config->command);
+        byte_buffer_clear(config->markers);
+        byte_buffer_clear(config->settings);
         config->crashes = 0;
     }
 }
@@ -223,11 +238,12 @@ static bool nearest_marker_dir(
     ByteSlice* out_dir
 ) {
     ByteSlice directory = start;
+    ByteSlice markers = byte_buffer_slice(config->markers);
     for (;;) {
         u64 offset = 0;
-        while (offset < config->markers.len) {
-            u64 length = config->markers.data[offset];
-            ByteSlice marker = slice_from_parts(config->markers.data + offset + 1U, length);
+        while (offset < markers.len) {
+            u64 length = markers.ptr[offset];
+            ByteSlice marker = slice_from_parts(markers.ptr + offset + 1U, length);
             if (path_has(scratch, directory, marker)) {
                 *out_dir = directory;
                 return true;
@@ -248,7 +264,7 @@ static bool nearest_marker_dir(
     Arena* scratch,
     ByteSlice file_path,
     const LspConfig* config,
-    HeapBuf* out_root
+    ByteBuffer* out_root
 ) {
     ByteSlice directory = parent_dir(file_path);
     if (directory.len == 0) {
@@ -262,8 +278,8 @@ static bool nearest_marker_dir(
     } else if (walk_for(scratch, directory, git, &found)) {
         root = found;
     }
-    out_root->len = 0;
-    return heap_buf_append(out_root, root.ptr, root.len);
+    byte_buffer_clear(out_root);
+    return byte_buffer_append(out_root, root);
 }
 
 /**
@@ -373,12 +389,13 @@ static void add_semantic_capabilities(yyjson_mut_doc* json_doc, yyjson_mut_val* 
 /**
  * parse and attach configured initializationOptions JSON onto initialize params when present.
  */
-static ExecStatus add_init_options(LspJson* message, yyjson_mut_val* params, HeapBuf* settings) {
-    if (settings->len == 0) {
+static ExecStatus add_init_options(LspJson* message, yyjson_mut_val* params, ByteBuffer* settings) {
+    u64 length = byte_buffer_length(settings);
+    if (length == 0) {
         return STATUS_OK;
     }
     yyjson_doc* parsed = yyjson_read_opts(
-        reinterpret_cast(char*, settings->data), static_cast(usize, settings->len),
+        reinterpret_cast(char*, byte_buffer_mutable_data(settings)), static_cast(usize, length),
         YYJSON_READ_NOFLAG, lsp_json_alc(), nullptr
     );
     if (parsed == nullptr) {
@@ -453,9 +470,10 @@ static ExecStatus populate_initialize_params(
  */
 static ExecStatus send_initialize(Lsp* lsp, u32 index) {
     LspServer* server = host_server_at(lsp, index);
-    HeapBuf root_uri = { 0 };
-    heap_buf_init(&root_uri);
-    ExecStatus status = lsp_uri_from_path(host_heap_slice(&server->root), &root_uri);
+    ByteBuffer* root_uri = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &root_uri));
+    ByteSlice root_slice = byte_buffer_slice(server->root);
+    ExecStatus status = lsp_uri_from_path(root_slice, root_uri);
     u64 id = 0;
     if (status == STATUS_OK) {
         LspPendingSpec spec = { .kind = LSP_REQ_INITIALIZE, .data = lsp_pending_none() };
@@ -467,18 +485,17 @@ static ExecStatus send_initialize(Lsp* lsp, u32 index) {
         status = lsp_json_begin_request(&message, id, SLICE_LIT("initialize"), &params);
     }
     if (status == STATUS_OK) {
-        status = populate_initialize_params(
-            &message, params, host_heap_slice(&server->root), host_heap_slice(&root_uri)
-        );
+        status =
+            populate_initialize_params(&message, params, root_slice, byte_buffer_slice(root_uri));
     }
     if (status == STATUS_OK) {
-        status = add_init_options(&message, params, &server->settings);
+        status = add_init_options(&message, params, server->settings);
     }
     if (status == STATUS_OK) {
         status = lsp_server_send(server, &message);
     }
     lsp_json_free(&message);
-    heap_buf_destroy(&root_uri);
+    byte_buffer_destroy(root_uri);
     if (status == STATUS_OK) {
         server->deadline_ns =
             fs_monotonic_ns() + static_cast(u64, LSP_INIT_TIMEOUT_MS) * HOST_NS_PER_MS;
@@ -507,7 +524,8 @@ static ExecStatus send_initialize(Lsp* lsp, u32 index) {
         return STATUS_ERR_BUSY;
     }
     LspServer* server = host_server_at(lsp, slot);
-    ExecStatus status = lsp_server_start(server, host_heap_slice(&config->command), root);
+    ByteSlice cmd_slice = byte_buffer_slice(config->command);
+    ExecStatus status = lsp_server_start(server, cmd_slice, root);
     if (status != STATUS_OK) {
         if (status != STATUS_ERR_OOM) {
             report_status(lsp, host_cfg_lang(config), "cannot start the server process");
@@ -515,12 +533,12 @@ static ExecStatus send_initialize(Lsp* lsp, u32 index) {
         return status;
     }
     server->config = config_index;
-    status = heap_buf_append(&server->root, root.ptr, root.len);
+    status = byte_buffer_append(server->root, root);
     if (status == STATUS_OK) {
-        status = heap_buf_append(&server->command, config->command.data, config->command.len);
+        status = byte_buffer_append(server->command, cmd_slice);
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(&server->settings, config->settings.data, config->settings.len);
+        status = byte_buffer_append(server->settings, byte_buffer_slice(config->settings));
     }
     if (status == STATUS_OK) {
         server->started_ns = fs_monotonic_ns();
@@ -556,7 +574,7 @@ u32 host_find_server(const Lsp* lsp, u32 config_index, ByteSlice root) {
         const LspServer* server = &lsp->servers[index];
         bool active = server->state != LSP_SRV_FREE && server->state != LSP_SRV_STOPPING;
         if (active && server->config == config_index) {
-            if (slice_eq(host_heap_slice(&server->root), root)) {
+            if (slice_eq(byte_buffer_slice(server->root), root)) {
                 return index;
             }
         }
@@ -709,8 +727,8 @@ static bool read_sync(LspServer* server, yyjson_val* caps) {
 /**
  * copy length-prefixed completion or signature trigger strings into out.
  */
-static ExecStatus read_triggers(HeapBuf* out, yyjson_val* list) {
-    out->len = 0;
+static ExecStatus read_triggers(ByteBuffer* out, yyjson_val* list) {
+    byte_buffer_clear(out);
     if (!yyjson_is_arr(list)) {
         return STATUS_OK;
     }
@@ -723,8 +741,8 @@ static ExecStatus read_triggers(HeapBuf* out, yyjson_val* list) {
             continue;
         }
         u8 length = narrow_u8(text.len);
-        TRY(heap_buf_append(out, &length, 1));
-        TRY(heap_buf_append(out, text.ptr, text.len));
+        TRY(byte_buffer_append(out, slice_from_parts(&length, 1)));
+        TRY(byte_buffer_append(out, text));
         taken += 1U;
     }
     return STATUS_OK;
@@ -841,17 +859,17 @@ bool host_read_capabilities(LspServer* server, yyjson_val* result) {
     read_semantic_tokens(server, caps);
     yyjson_val* comp = lsp_json_get(caps, "completionProvider");
     yyjson_val* sig = lsp_json_get(caps, "signatureHelpProvider");
-    if (read_triggers(&server->completion_triggers, lsp_json_get(comp, "triggerCharacters"))
+    if (read_triggers(server->completion_triggers, lsp_json_get(comp, "triggerCharacters"))
         != STATUS_OK) {
         return false;
     }
-    if (read_triggers(&server->signature_triggers, lsp_json_get(sig, "triggerCharacters"))
+    if (read_triggers(server->signature_triggers, lsp_json_get(sig, "triggerCharacters"))
         != STATUS_OK) {
         return false;
     }
     ByteSlice name = lsp_json_slice(lsp_json_get(lsp_json_get(result, "serverInfo"), "name"));
-    server->name.len = 0;
-    return heap_buf_append(&server->name, name.ptr, min_u64(name.len, 64U)) == STATUS_OK;
+    byte_buffer_clear(server->name);
+    return byte_buffer_append(server->name, slice_take(name, 64U)) == STATUS_OK;
 }
 
 /**
@@ -989,9 +1007,9 @@ void lsp_stop(Lsp* lsp, ByteSlice language) {
         }
         const LspConfig* config = &lsp->configs[server->config];
         bool same_cmd =
-            slice_eq(host_heap_slice(&server->command), host_heap_slice(&config->command));
+            slice_eq(byte_buffer_slice(server->command), byte_buffer_slice(config->command));
         bool same_cfg =
-            slice_eq(host_heap_slice(&server->settings), host_heap_slice(&config->settings));
+            slice_eq(byte_buffer_slice(server->settings), byte_buffer_slice(config->settings));
         if (!same_cmd || !same_cfg) {
             static_cast(void, begin_stop(lsp, index, deadline));
         }
@@ -1040,11 +1058,6 @@ void lsp_shutdown_all(Lsp* lsp, u32 budget_ms) {
 void lsp_init(Lsp* lsp) {
     assert(lsp != nullptr);
     *lsp = (Lsp){ 0 };
-    for (u32 index = 0; index < LSP_CONFIGS_MAX; index += 1U) {
-        heap_buf_init(&lsp->configs[index].command);
-        heap_buf_init(&lsp->configs[index].markers);
-        heap_buf_init(&lsp->configs[index].settings);
-    }
 }
 
 /**
@@ -1066,9 +1079,12 @@ void lsp_destroy(Lsp* lsp) {
         }
     }
     for (u32 index = 0; index < LSP_CONFIGS_MAX; index += 1U) {
-        heap_buf_destroy(&lsp->configs[index].command);
-        heap_buf_destroy(&lsp->configs[index].markers);
-        heap_buf_destroy(&lsp->configs[index].settings);
+        byte_buffer_destroy(lsp->configs[index].command);
+        byte_buffer_destroy(lsp->configs[index].markers);
+        byte_buffer_destroy(lsp->configs[index].settings);
+        lsp->configs[index].command = nullptr;
+        lsp->configs[index].markers = nullptr;
+        lsp->configs[index].settings = nullptr;
     }
 }
 

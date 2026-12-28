@@ -785,13 +785,15 @@ static ExecStatus ignore_chain_load_level(IgnoreChain* chain, Arena* scratch, By
     if (stat.size > FTREE_GITIGNORE_MAX) {
         return STATUS_OK;
     }
-    HeapBuf data = { 0 };
-    heap_buf_init(&data);
-    ExecStatus status = fs_read_file(scratch, file, &data);
+    ByteBuffer* data = nullptr;
+    ExecStatus status = byte_buffer_create(chain->allocator, 0, &data);
     if (status == STATUS_OK) {
-        status = ignore_set_parse(set, slice_from_parts(data.data, data.len));
+        status = fs_read_file(scratch, file, data);
     }
-    heap_buf_destroy(&data);
+    if (status == STATUS_OK) {
+        status = ignore_set_parse(set, byte_buffer_slice(data));
+    }
+    byte_buffer_destroy(data);
     if (status == STATUS_ERR_OOM) {
         return status;
     }
@@ -975,8 +977,8 @@ static ExecStatus insert_entries(const InsertSpec* spec) {
 typedef struct {
     FileTree* tree;
     u32 parent;
-    const HeapBuf* raw_names;
-    const HeapBuf* raw_entries;
+    const ByteBuffer* raw_names;
+    const ByteBuffer* raw_entries;
     const IgnoreChain* ignores;
     const RelPrefix* rel;
     Arena* scratch;
@@ -990,20 +992,22 @@ typedef struct {
  * @return execution status; STATUS_OK on success or error status.
  */
 static ExecStatus filter_and_insert(const FilterInsertSpec* spec) {
-    u64 found = spec->raw_entries->len / static_cast(u64, sizeof(FsDirEntry));
+    u64 found = byte_buffer_length(spec->raw_entries) / static_cast(u64, sizeof(FsDirEntry));
     void* raw_cand = nullptr;
     TRY(arena_alloc(spec->scratch, found * 4U + 4U, 4U, &raw_cand));
     u32* candidates = raw_cand;
     void* raw_query = nullptr;
     TRY(arena_alloc(spec->scratch, spec->rel->prefix.len + FTREE_NAME_MAX + 1U, 1U, &raw_query));
     u8* query_buffer = raw_query;
-    const FsDirEntry* listed =
-        reinterpret_cast(const FsDirEntry*, reinterpret_cast(const void*, spec->raw_entries->data));
+    const FsDirEntry* listed = reinterpret_cast(
+        const FsDirEntry*, reinterpret_cast(const void*, byte_buffer_data(spec->raw_entries))
+    );
+    const u8* raw_name_bytes = byte_buffer_data(spec->raw_names);
     IgnoreQuery query = { .chain = spec->ignores, .rel = spec->rel, .buffer = query_buffer };
     u32 candidate_count = 0U;
     for (u64 step = 0U; step < found; step += 1U) {
         ByteSlice name =
-            slice_from_parts(spec->raw_names->data + listed[step].name_off, listed[step].name_len);
+            slice_from_parts(raw_name_bytes + listed[step].name_off, listed[step].name_len);
         if (!name_listed(name, spec->show_all)) {
             continue;
         }
@@ -1013,7 +1017,7 @@ static ExecStatus filter_and_insert(const FilterInsertSpec* spec) {
         candidates[candidate_count] = narrow_u32(step);
         candidate_count += 1U;
     }
-    SortContext sort = { .names = spec->raw_names->data, .entries = listed };
+    SortContext sort = { .names = raw_name_bytes, .entries = listed };
     sort_candidates(&sort, candidates, candidate_count);
     u32 insert_at = 0U;
     u16 depth = 0U;
@@ -1035,8 +1039,6 @@ static ExecStatus filter_and_insert(const FilterInsertSpec* spec) {
 /**
  * reads, filters, sorts, and splices the direct children of parent into tree.
  *
- * uses scoped HeapBuf bridges solely to invoke core/fs.h fs_list_dir.
- *
  * @param tree non-null file tree handle receiving the listed children.
  * @param scratch non-null scratch arena.
  * @param parent parent directory entry index, or FTREE_NONE for the root.
@@ -1045,14 +1047,15 @@ static ExecStatus filter_and_insert(const FilterInsertSpec* spec) {
  */
 static ExecStatus list_children(FileTree* tree, Arena* scratch, u32 parent, bool show_all) {
     ArenaMark mark = arena_mark(scratch);
-    HeapBuf names = { 0 };
-    HeapBuf listing = { 0 };
+    ByteBuffer* names = nullptr;
+    ByteBuffer* listing = nullptr;
     IgnoreChain ignores = { 0 };
-    heap_buf_init(&names);
-    heap_buf_init(&listing);
     EntryChain path_dirs = { 0 };
-    ExecStatus status = STATUS_OK;
-    if (parent != FTREE_NONE) {
+    ExecStatus status = byte_buffer_create(tree->allocator, 0, &names);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(tree->allocator, 0, &listing);
+    }
+    if (status == STATUS_OK && parent != FTREE_NONE) {
         status = chain_of(tree, parent, &path_dirs);
     }
     ByteSlice dir_path = ftree_root(tree);
@@ -1060,7 +1063,7 @@ static ExecStatus list_children(FileTree* tree, Arena* scratch, u32 parent, bool
         status = path_from_chain(tree, &path_dirs, true, scratch, &dir_path);
     }
     if (status == STATUS_OK) {
-        status = fs_list_dir(scratch, dir_path, &names, &listing);
+        status = fs_list_dir(scratch, dir_path, names, listing);
     }
     RelPrefix rel = { 0 };
     if (status == STATUS_OK) {
@@ -1073,8 +1076,8 @@ static ExecStatus list_children(FileTree* tree, Arena* scratch, u32 parent, bool
         FilterInsertSpec spec = {
             .tree = tree,
             .parent = parent,
-            .raw_names = &names,
-            .raw_entries = &listing,
+            .raw_names = names,
+            .raw_entries = listing,
             .ignores = &ignores,
             .rel = &rel,
             .scratch = scratch,
@@ -1083,8 +1086,8 @@ static ExecStatus list_children(FileTree* tree, Arena* scratch, u32 parent, bool
         status = filter_and_insert(&spec);
     }
     ignore_chain_destroy(&ignores);
-    heap_buf_destroy(&names);
-    heap_buf_destroy(&listing);
+    byte_buffer_destroy(names);
+    byte_buffer_destroy(listing);
     arena_rewind(scratch, mark);
     return status;
 }

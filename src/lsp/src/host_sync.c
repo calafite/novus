@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/host.h"
 
@@ -11,7 +11,7 @@
 #include "buffer/undo.h"
 #include "core/allocator.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -35,8 +35,8 @@ static const char* const LANGUAGE_IDS[][2] = {
 };
 
 typedef struct {
-    HeapBuf edits;
-    HeapBuf ins;
+    ByteBuffer* edits;
+    ByteBuffer* ins;
     PageList* changes;
     bool need_full;
 } StepScratch;
@@ -129,7 +129,7 @@ static ExecStatus send_did_open(Lsp* lsp, u32 buffer_id, LspServer* server) {
     TRY(page_list_create(allocator_heap(), &body));
     ExecStatus status = host_begin_body(body, "textDocument/didOpen");
     if (status == STATUS_OK) {
-        status = jsonw_string(body, host_heap_slice(&document->uri));
+        status = jsonw_string(body, byte_buffer_slice(document->uri));
     }
     if (status == STATUS_OK) {
         status = jsonw_raw(body, SLICE_LIT(",\"languageId\":"));
@@ -147,7 +147,7 @@ static ExecStatus send_did_open(Lsp* lsp, u32 buffer_id, LspServer* server) {
         status = jsonw_raw(body, SLICE_LIT(",\"text\":"));
     }
     if (status == STATUS_OK) {
-        status = jsonw_string(body, host_heap_slice(&document->mirror.text));
+        status = jsonw_string(body, byte_buffer_slice(document->mirror.text));
     }
     if (status == STATUS_OK) {
         status = jsonw_raw(body, SLICE_LIT("}}}"));
@@ -218,7 +218,7 @@ void host_unbind_all(Lsp* lsp, u32 index, bool crashed) {
     TRY(page_list_create(allocator_heap(), &body));
     ExecStatus status = host_begin_body(body, "textDocument/didClose");
     if (status == STATUS_OK) {
-        status = jsonw_string(body, host_heap_slice(&document->uri));
+        status = jsonw_string(body, byte_buffer_slice(document->uri));
     }
     if (status == STATUS_OK) {
         status = jsonw_raw(body, SLICE_LIT("}}}"));
@@ -262,7 +262,7 @@ static bool sync_wants_server(const Lsp* lsp, const LspDocMeta* meta, u32* out_c
     if (config_index == LSP_CONFIG_NONE) {
         return false;
     }
-    if (lsp->configs[config_index].command.len == 0) {
+    if (byte_buffer_length(lsp->configs[config_index].command) == 0) {
         return false;
     }
     *out_config = config_index;
@@ -286,10 +286,10 @@ static bool binding_matches(
     if (bound->config != config_index) {
         return false;
     }
-    if (!slice_eq(host_heap_slice(&bound->root), root)) {
+    if (!slice_eq(byte_buffer_slice(bound->root), root)) {
         return false;
     }
-    return slice_eq(host_heap_slice(&document->uri), uri);
+    return slice_eq(byte_buffer_slice(document->uri), uri);
 }
 
 /**
@@ -316,8 +316,11 @@ static ExecStatus attach_buffer(
         }
     }
     LspDoc* document = host_doc_of(lsp, buffer_id);
-    document->uri.len = 0;
-    TRY(heap_buf_append(&document->uri, uri.ptr, uri.len));
+    if (document->uri == nullptr) {
+        TRY(byte_buffer_create(allocator_heap(), 0, &document->uri));
+    }
+    byte_buffer_clear(document->uri);
+    TRY(byte_buffer_append(document->uri, uri));
     document->server = narrow_u8(slot_index + 1U);
     document->crashed = false;
     static_cast(void, lsp_doc_transition(&document->state, LSP_DOC_EVT_ATTACH));
@@ -348,28 +351,32 @@ static ExecStatus attach_buffer(
     LspDoc* document = host_doc_of(lsp, buffer_id);
     u8 backing[PATH_SCRATCH_BYTES];
     Arena* scratch = nullptr;
-    HeapBuf root = { 0 };
-    HeapBuf uri = { 0 };
-    heap_buf_init(&root);
-    heap_buf_init(&uri);
-    ExecStatus status =
-        arena_create_fixed((MutByteSlice){ .ptr = backing, .len = sizeof(backing) }, &scratch);
+    ByteBuffer* root = nullptr;
+    ByteBuffer* uri = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &root);
     if (status == STATUS_OK) {
-        status = lsp_find_root(scratch, meta.file_path, &lsp->configs[config_index], &root);
+        status = byte_buffer_create(allocator_heap(), 0, &uri);
+    }
+    if (status == STATUS_OK) {
+        status =
+            arena_create_fixed((MutByteSlice){ .ptr = backing, .len = sizeof(backing) }, &scratch);
+    }
+    if (status == STATUS_OK) {
+        status = lsp_find_root(scratch, meta.file_path, &lsp->configs[config_index], root);
         if (status == STATUS_OK) {
-            status = lsp_uri_from_path(meta.file_path, &uri);
+            status = lsp_uri_from_path(meta.file_path, uri);
         }
     }
     if (status == STATUS_OK) {
-        ByteSlice root_slice = host_heap_slice(&root);
-        ByteSlice uri_slice = host_heap_slice(&uri);
+        ByteSlice root_slice = byte_buffer_slice(root);
+        ByteSlice uri_slice = byte_buffer_slice(uri);
         if (!binding_matches(lsp, document, config_index, root_slice, uri_slice)) {
             lsp_detach_buffer(lsp, buffer_id);
             status = attach_buffer(lsp, buffer_id, config_index, root_slice, uri_slice);
         }
     }
-    heap_buf_destroy(&root);
-    heap_buf_destroy(&uri);
+    byte_buffer_destroy(root);
+    byte_buffer_destroy(uri);
     return status;
 }
 
@@ -386,7 +393,7 @@ static ExecStatus attach_buffer(
 /**
  * append inserted bytes from source at offset into out using TextSource.
  */
-static ExecStatus read_inserted(TextSource source, u64 offset, u64 length, HeapBuf* out) {
+static ExecStatus read_inserted(TextSource source, u64 offset, u64 length, ByteBuffer* out) {
     if (length == 0) {
         return STATUS_OK;
     }
@@ -394,9 +401,11 @@ static ExecStatus read_inserted(TextSource source, u64 offset, u64 length, HeapB
     if (offset > total || length > total - offset) {
         return STATUS_ERR_CONFLICT;
     }
-    u64 start = out->len;
-    TRY(heap_buf_resize(out, start + length));
-    return text_source_read_bytes(source, byte_offset(offset), length, out->data + start);
+    u64 start = byte_buffer_length(out);
+    TRY(byte_buffer_resize(out, start + length));
+    return text_source_read_bytes(
+        source, byte_offset(offset), length, byte_buffer_mutable_data(out) + start
+    );
 }
 
 /**
@@ -408,8 +417,8 @@ static ExecStatus gather_step(
     bool inverse,
     StepScratch* scratch
 ) {
-    scratch->edits.len = 0;
-    scratch->ins.len = 0;
+    byte_buffer_clear(scratch->edits);
+    byte_buffer_clear(scratch->ins);
     const Change* items = change_set_items(changes);
     const u64* moved = change_set_new_starts(changes);
     u64 count = change_set_count(changes);
@@ -426,8 +435,10 @@ static ExecStatus gather_step(
             edit.ins_len = items[index].deleted_len;
             edit.new_pos = items[index].pos;
         }
-        TRY(heap_buf_append(&scratch->edits, &edit, sizeof(edit)));
-        TRY(read_inserted(source, edit.new_pos, edit.ins_len, &scratch->ins));
+        TRY(byte_buffer_append(
+            scratch->edits, slice_from_parts(reinterpret_cast(const u8*, &edit), sizeof(edit))
+        ));
+        TRY(read_inserted(source, edit.new_pos, edit.ins_len, scratch->ins));
     }
     return STATUS_OK;
 }
@@ -444,9 +455,11 @@ static ExecStatus apply_step(
     LspMirrorApply apply = {
         .encoding = encoding,
         .incremental = incremental,
-        .edits = reinterpret_cast(const LspEdit*, scratch->edits.data),
-        .count = scratch->edits.len / static_cast(u64, sizeof(LspEdit)),
-        .inserted = host_heap_slice(&scratch->ins),
+        .edits = reinterpret_cast(
+            const LspEdit*, reinterpret_cast(const void*, byte_buffer_data(scratch->edits))
+        ),
+        .count = byte_buffer_length(scratch->edits) / static_cast(u64, sizeof(LspEdit)),
+        .inserted = byte_buffer_slice(scratch->ins),
     };
     return lsp_mirror_apply(&document->mirror, &apply, scratch->changes, &scratch->need_full);
 }
@@ -465,7 +478,7 @@ static ExecStatus send_did_change(
     TRY(page_list_create(allocator_heap(), &body));
     ExecStatus status = host_begin_body(body, "textDocument/didChange");
     if (status == STATUS_OK) {
-        status = jsonw_string(body, host_heap_slice(&document->uri));
+        status = jsonw_string(body, byte_buffer_slice(document->uri));
     }
     if (status == STATUS_OK) {
         status = jsonw_raw(body, SLICE_LIT(",\"version\":"));
@@ -506,7 +519,7 @@ static ExecStatus finish_sync(Lsp* lsp, u32 buffer_id, StepScratch* scratch, boo
     if (!full) {
         full = server->sync == LSP_SYNC_FULL;
     }
-    if (resync || document->mirror.text.len != buffer_total_bytes(backing)) {
+    if (resync || byte_buffer_length(document->mirror.text) != buffer_total_bytes(backing)) {
         ExecStatus status = lsp_mirror_load_buffer(&document->mirror, backing);
         if (status == STATUS_ERR_OVERFLOW) {
             lsp_detach_buffer(lsp, buffer_id);
@@ -526,22 +539,32 @@ static ExecStatus finish_sync(Lsp* lsp, u32 buffer_id, StepScratch* scratch, boo
 }
 
 /**
+ * release scratch buffers allocated for one didChange notification.
+ */
+static void scratch_destroy(StepScratch* scratch) {
+    byte_buffer_destroy(scratch->edits);
+    byte_buffer_destroy(scratch->ins);
+    page_list_destroy(scratch->changes);
+    *scratch = (StepScratch){ 0 };
+}
+
+/**
  * initialize scratch buffers used while assembling one didChange notification.
  */
 static ExecStatus scratch_init(StepScratch* scratch) {
     *scratch = (StepScratch){ 0 };
-    heap_buf_init(&scratch->edits);
-    heap_buf_init(&scratch->ins);
-    return page_list_create(allocator_heap(), &scratch->changes);
-}
-
-/**
- * release scratch buffers allocated for one didChange notification.
- */
-static void scratch_destroy(StepScratch* scratch) {
-    heap_buf_destroy(&scratch->edits);
-    heap_buf_destroy(&scratch->ins);
-    page_list_destroy(scratch->changes);
+    Allocator allocator = allocator_heap();
+    ExecStatus status = byte_buffer_create(allocator, 0, &scratch->edits);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator, 0, &scratch->ins);
+    }
+    if (status == STATUS_OK) {
+        status = page_list_create(allocator, &scratch->changes);
+    }
+    if (status != STATUS_OK) {
+        scratch_destroy(scratch);
+    }
+    return status;
 }
 
 /**
@@ -672,7 +695,7 @@ void lsp_on_saved(Lsp* lsp, u32 buffer_id) {
         status = host_begin_body(body, "textDocument/didSave");
     }
     if (status == STATUS_OK) {
-        status = jsonw_string(body, host_heap_slice(&document->uri));
+        status = jsonw_string(body, byte_buffer_slice(document->uri));
     }
     if (status == STATUS_OK) {
         status = jsonw_raw(body, SLICE_LIT("}"));
@@ -680,7 +703,7 @@ void lsp_on_saved(Lsp* lsp, u32 buffer_id) {
     if (status == STATUS_OK && server->save_text) {
         status = jsonw_raw(body, SLICE_LIT(",\"text\":"));
         if (status == STATUS_OK) {
-            status = jsonw_string(body, host_heap_slice(&document->mirror.text));
+            status = jsonw_string(body, byte_buffer_slice(document->mirror.text));
         }
     }
     if (status == STATUS_OK) {
