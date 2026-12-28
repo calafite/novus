@@ -11,7 +11,7 @@
 #include "editor/editor.h"
 #include "editor/picker.h"
 #include "editor/render.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "term/grid.h"
 #include "term/input.h"
@@ -624,7 +624,7 @@ static void test_picker_rendering_and_tiny_terminals(void) {
 
     keys(&fx, "item");
     fx_render(&fx);
-    const Theme* theme = &fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
 
     uint16_t box_w = 40U;
     uint16_t box_h = 12U;
@@ -645,11 +645,11 @@ static void test_picker_rendering_and_tiny_terminals(void) {
     const Cell* sel_cell = cell_grid_at(fx.grid, first_row, u16_from_u32(box_x + 2U));
     const Cell* unsel_cell = cell_grid_at(fx.grid, second_row, u16_from_u32(box_x + 2U));
     const Cell* match_cell = cell_grid_at(fx.grid, first_row, u16_from_u32(box_x + 3U));
-    TEST_ASSERT(color_eq(sel_cell->bg, theme->picker_sel_bg));
-    TEST_ASSERT(color_eq(unsel_cell->bg, theme->picker_bg));
-    TEST_ASSERT(color_eq(match_cell->fg, theme->picker_match_fg));
+    TEST_ASSERT(color_eq(sel_cell->bg, theme_role_color(theme, THEME_ROLE_PICKER_SEL_BG)));
+    TEST_ASSERT(color_eq(unsel_cell->bg, theme_role_color(theme, THEME_ROLE_PICKER_BG)));
+    TEST_ASSERT(color_eq(match_cell->fg, theme_role_color(theme, THEME_ROLE_PICKER_MATCH_FG)));
     TEST_ASSERT((match_cell->attrs & CELL_ATTR_BOLD) != 0);
-    TEST_ASSERT(color_eq(match_cell->bg, theme->picker_sel_bg));
+    TEST_ASSERT(color_eq(match_cell->bg, theme_role_color(theme, THEME_ROLE_PICKER_SEL_BG)));
 
     keys(&fx, "<PgDn><PgDn>");
     fx_render(&fx);

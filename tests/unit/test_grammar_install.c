@@ -14,7 +14,7 @@
 #include "editor/ex.h"
 #include "editor/grammar_install.h"
 #include "editor/picker.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
@@ -566,9 +566,13 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
 
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme.syn_property));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme.syn_number));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_PROPERTY))
+    );
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER))
+    );
 
     TEST_ASSERT(ginst_start_spec(&fx.ws, &spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
     drain_install(&fx);
@@ -657,9 +661,13 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, bid)->gparse));
         fx.ws.syntax_render_ns = UINT64_MAX;
         fx_render(&fx);
-        Theme theme = fx.ws.theme;
-        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme.syn_property));
-        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme.syn_number));
+        const Theme* theme = fx.ws.theme;
+        TEST_ASSERT(color_eq(
+            cell_grid_at(fx.grid, 0, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_PROPERTY)
+        ));
+        TEST_ASSERT(color_eq(
+            cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER)
+        ));
 
         keys(&fx, ":grammar-install<CR>");
         TEST_ASSERT(fx.ws.mode == MODE_PICKER && fx.ws.picker.kind == PICKER_GRAMMARS);

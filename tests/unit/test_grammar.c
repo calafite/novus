@@ -551,10 +551,14 @@ static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme.syn_number));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 5)->fg, theme.fg));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 12)->fg, theme.syn_keyword));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER))
+    );
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 5)->fg, theme_role_color(theme, THEME_ROLE_FG)));
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 12)->fg, theme_role_color(theme, THEME_ROLE_SYN_KEYWORD))
+    );
     fx_destroy(&fx);
     (void)remove(path);
 }
@@ -569,11 +573,17 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme.syn_property));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme.syn_number));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 16)->fg, theme.syn_constant));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 0)->fg, theme.fg));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_PROPERTY))
+    );
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER))
+    );
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 16)->fg, theme_role_color(theme, THEME_ROLE_SYN_CONSTANT))
+    );
+    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 0)->fg, theme_role_color(theme, THEME_ROLE_FG)));
 
     keys(&fx, "ggi\"x\", <Esc>");
     fx.ws.syntax_render_ns = 0;
@@ -587,10 +597,14 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     keys(&fx, "u");
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme.syn_number));
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER))
+    );
     keys(&fx, "U");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 11)->fg, theme.syn_number));
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 11)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER))
+    );
     fx_destroy(&fx);
 }
 

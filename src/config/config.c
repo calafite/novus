@@ -22,7 +22,7 @@
 #include "editor/keymap.h"
 #include "editor/msgbuf.h"
 #include "editor/picker.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
@@ -1107,7 +1107,7 @@ static ExecStatus reset_defaults(Workspace* ws) {
     ws->options = ws_options_default();
     ws->options.width_mode_overridden = old.width_mode_overridden;
     ws->options.layout.width_mode = old.layout.width_mode;
-    ws->theme = theme_default();
+    theme_reset_default(ws->theme);
     ws_reset_command_state(ws);
     for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_view_next_id(ws, id)) {

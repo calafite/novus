@@ -17,7 +17,7 @@
 #include "editor/lsp_cmd.h"
 #include "editor/picker.h"
 #include "editor/popup.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
 #include "lsp/feature.h"
@@ -815,7 +815,7 @@ static void modern_ui(T* t) {
     t->fx.ws.options.ui.cursorline = false;
     t->fx.ws.options.ui.indent_guides = false;
     t->fx.ws.options.layout.relative_line_numbers = false;
-    t->fx.ws.theme = theme_default();
+    theme_reset_default(t->fx.ws.theme);
     ws_relayout(&t->fx.ws);
     fx_view(&t->fx)->cfg.show_line_numbers = false;
 }
@@ -1138,7 +1138,7 @@ static void test_inlay_hint_tooltip_syntax_color(void) {
     TEST_ASSERT(popup_render(&t.fx.ws, t.fx.grid, cursor, nullptr) == STATUS_OK);
     const Cell* keyword = cell_grid_at(t.fx.grid, 1, 1);
     TEST_ASSERT(keyword != nullptr);
-    TEST_ASSERT(color_eq(keyword->fg, theme_token_color(&t.fx.ws.theme, TOKEN_KEYWORD)));
+    TEST_ASSERT(color_eq(keyword->fg, theme_token_color(t.fx.ws.theme, TOKEN_KEYWORD)));
     t_destroy(&t);
 }
 
@@ -1405,34 +1405,34 @@ static void test_semantic_tokens_highlighting(void) {
     WAIT_UNTIL(&t, lsp_sem_count(&cur_doc(&t)->sem_tokens) == 6U);
     at(&t, 10);
     fx_render(&t.fx);
-    const Theme* th = &t.fx.ws.theme;
-    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, th->syn_keyword));
-    TEST_ASSERT(cell_fg_is(&t.fx, 0, 3, th->syn_function));
-    TEST_ASSERT(cell_fg_is(&t.fx, 0, 7, th->syn_variable));
-    TEST_ASSERT(cell_fg_is(&t.fx, 1, 4, th->syn_keyword));
-    TEST_ASSERT(cell_fg_is(&t.fx, 1, 8, th->syn_variable));
-    TEST_ASSERT(cell_fg_is(&t.fx, 1, 12, th->syn_string));
-    TEST_ASSERT(cell_fg_is(&t.fx, 2, 0, th->fg));
+    const Theme* th = t.fx.ws.theme;
+    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_SYN_KEYWORD)));
+    TEST_ASSERT(cell_fg_is(&t.fx, 0, 3, theme_role_color(th, THEME_ROLE_SYN_FUNCTION)));
+    TEST_ASSERT(cell_fg_is(&t.fx, 0, 7, theme_role_color(th, THEME_ROLE_SYN_VARIABLE)));
+    TEST_ASSERT(cell_fg_is(&t.fx, 1, 4, theme_role_color(th, THEME_ROLE_SYN_KEYWORD)));
+    TEST_ASSERT(cell_fg_is(&t.fx, 1, 8, theme_role_color(th, THEME_ROLE_SYN_VARIABLE)));
+    TEST_ASSERT(cell_fg_is(&t.fx, 1, 12, theme_role_color(th, THEME_ROLE_SYN_STRING)));
+    TEST_ASSERT(cell_fg_is(&t.fx, 2, 0, theme_role_color(th, THEME_ROLE_FG)));
 
     TEST_ASSERT(ex(&t, "set nosemantic_tokens") == STATUS_OK);
     TEST_ASSERT(!t.fx.ws.options.ui.semantic_tokens);
     fx_render(&t.fx);
-    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, th->fg));
-    TEST_ASSERT(cell_fg_is(&t.fx, 0, 3, th->fg));
+    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_FG)));
+    TEST_ASSERT(cell_fg_is(&t.fx, 0, 3, theme_role_color(th, THEME_ROLE_FG)));
 
     TEST_ASSERT(ex(&t, "set semantic_tokens") == STATUS_OK);
     TEST_ASSERT(t.fx.ws.options.ui.semantic_tokens);
     fx_render(&t.fx);
-    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, th->syn_keyword));
+    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_SYN_KEYWORD)));
 
     TEST_ASSERT(ex(&t, "set syntax off") == STATUS_OK);
     fx_render(&t.fx);
-    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, th->fg));
+    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_FG)));
 
     TEST_ASSERT(ex(&t, "set syntax auto") == STATUS_OK);
     WAIT_UNTIL(&t, lsp_sem_count(&cur_doc(&t)->sem_tokens) == 6U);
     fx_render(&t.fx);
-    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, th->syn_keyword));
+    TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_SYN_KEYWORD)));
     t_destroy(&t);
 }
 

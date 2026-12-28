@@ -12,7 +12,7 @@
 #include "editor/editor.h"
 #include "editor/keymap.h"
 #include "editor/render.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "selection/selection.h"
 #include "term/grid.h"
@@ -242,10 +242,12 @@ static void test_vertical_split_renders_border_and_status_rows(void) {
     fx_init_sized(&fx, "hello\nworld\n", ROWS, COLS);
     keys(&fx, "<C-w>v");
     fx_render(&fx);
-    const Theme* theme = &fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     for (uint16_t r = 0; r < ROWS; r += 1U) {
         TEST_ASSERT(fx_cell_is(&fx, r, 20, "\xE2\x94\x82"));
-        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, r, 20)->fg, theme->border_fg));
+        TEST_ASSERT(color_eq(
+            cell_grid_at(fx.grid, r, 20)->fg, theme_role_color(theme, THEME_ROLE_BORDER_FG)
+        ));
     }
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "hello"));
     TEST_ASSERT(fx_cell_is(&fx, 0, 21, "h") && fx_cell_is(&fx, 0, 22, "e"));
@@ -259,11 +261,11 @@ static void test_vertical_split_renders_border_and_status_rows(void) {
     const Cell* focused = cell_grid_at(fx.grid, status, 25);
     const Cell* unfocused = cell_grid_at(fx.grid, status, 5);
     TEST_ASSERT((focused->attrs & CELL_ATTR_REVERSE) != 0);
-    TEST_ASSERT(focused->attrs == theme->status_focused_attrs);
-    TEST_ASSERT(color_eq(focused->bg, theme->status_focused_bg));
-    TEST_ASSERT(unfocused->attrs == theme->status_unfocused_attrs);
-    TEST_ASSERT(color_eq(unfocused->bg, theme->status_unfocused_bg));
-    TEST_ASSERT(color_eq(unfocused->fg, theme->status_unfocused_fg));
+    TEST_ASSERT(focused->attrs == theme_status_attrs(theme, true));
+    TEST_ASSERT(color_eq(focused->bg, theme_role_color(theme, THEME_ROLE_STATUS_FOCUSED_BG)));
+    TEST_ASSERT(unfocused->attrs == theme_status_attrs(theme, false));
+    TEST_ASSERT(color_eq(unfocused->bg, theme_role_color(theme, THEME_ROLE_STATUS_UNFOCUSED_BG)));
+    TEST_ASSERT(color_eq(unfocused->fg, theme_role_color(theme, THEME_ROLE_STATUS_UNFOCUSED_FG)));
     TEST_ASSERT(!color_eq(unfocused->bg, focused->bg));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.col >= 21 && fx.cursor.row == 0);
 
@@ -280,15 +282,17 @@ static void test_horizontal_split_renders_status_row_between_views(void) {
     fx_init_sized(&fx, "alpha\nbeta\n", 11, 20);
     keys(&fx, "<C-w>s");
     fx_render(&fx);
-    const Theme* theme = &fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "alpha"));
     TEST_ASSERT(fx_row_starts_with(&fx, 5, "alpha"));
     TEST_ASSERT(region_contains(&fx, 4, 0, 20, "[No Name]"));
     TEST_ASSERT(region_contains(&fx, 10, 0, 20, "[No Name]"));
     TEST_ASSERT(!region_contains(&fx, 4, 0, 20, "NOR"));
     TEST_ASSERT(region_contains(&fx, 10, 0, 20, "NOR"));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 4, 10)->bg, theme->status_unfocused_bg));
-    TEST_ASSERT(cell_grid_at(fx.grid, 10, 10)->attrs == theme->status_focused_attrs);
+    TEST_ASSERT(color_eq(
+        cell_grid_at(fx.grid, 4, 10)->bg, theme_role_color(theme, THEME_ROLE_STATUS_UNFOCUSED_BG)
+    ));
+    TEST_ASSERT(cell_grid_at(fx.grid, 10, 10)->attrs == theme_status_attrs(theme, true));
     TEST_ASSERT(!fx_cell_is(&fx, 3, 0, "\xE2\x94\x82"));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 5);
     fx_destroy(&fx);
@@ -299,9 +303,13 @@ static void test_unfocused_view_draws_selections_in_secondary_colors(void) {
     fx_init_sized(&fx, "hello\nworld\n", ROWS, COLS);
     keys(&fx, "<C-w>v");
     fx_render(&fx);
-    const Theme* theme = &fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 0)->bg, theme->secondary_cursor_bg));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 21)->bg, theme->cursor_bg));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(color_eq(
+        cell_grid_at(fx.grid, 0, 0)->bg, theme_role_color(theme, THEME_ROLE_SECONDARY_CURSOR_BG)
+    ));
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 0, 21)->bg, theme_role_color(theme, THEME_ROLE_CURSOR_BG))
+    );
     fx_destroy(&fx);
 }
 
@@ -315,7 +323,10 @@ static void test_edit_in_one_view_shows_in_the_other(void) {
     TEST_ASSERT(fx_cell_is(&fx, 1, 21, "A") && fx_cell_is(&fx, 1, 22, "B"));
     TEST_ASSERT(region_contains(&fx, ROWS - 1U, 0, 20, "[+]"));
     TEST_ASSERT(region_contains(&fx, ROWS - 1U, 21, 41, "[+]"));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 21)->bg, fx.ws.theme.secondary_cursor_bg));
+    TEST_ASSERT(color_eq(
+        cell_grid_at(fx.grid, 0, 21)->bg,
+        theme_role_color(fx.ws.theme, THEME_ROLE_SECONDARY_CURSOR_BG)
+    ));
     fx_destroy(&fx);
 }
 

@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-03
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/arena.h"
@@ -82,12 +87,7 @@ uint32_t ftree_parent(const FileTree* tree, uint32_t idx);
 uint32_t ftree_subtree_end(const FileTree* tree, uint32_t idx);
 
 /* STATUS_ERR_OVERFLOW when the tree is full or too deep; nothing changes then. */
-[[nodiscard]] ExecStatus ftree_expand(
-    FileTree* tree,
-    Arena* scratch,
-    uint32_t idx,
-    bool show_all
-);
+[[nodiscard]] ExecStatus ftree_expand(FileTree* tree, Arena* scratch, uint32_t idx, bool show_all);
 void ftree_collapse(FileTree* tree, uint32_t idx);
 
 /* Lists everything again, keeping the expanded directories and the selection by path. */

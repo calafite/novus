@@ -28,7 +28,7 @@
 #include "editor/registers.h"
 #include "editor/search.h"
 #include "editor/structural.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/feature.h"
@@ -147,17 +147,17 @@ typedef enum : uint8_t {
     assert(ed != nullptr);
 
     LayoutEnv env = layout_env_make(ed->view->cache, ed->buf, &ed->view->cfg, editor_view_rect(ed));
-    const Theme* theme = &ed->ws->theme;
-    env.fg = theme->fg;
-    env.bg = theme->bg;
-    env.gutter_fg = theme->gutter_fg;
-    env.gutter_bg = theme->gutter_bg;
-    env.gutter_active_fg = theme->gutter_active_fg;
+    const Theme* theme = ed->ws->theme;
+    env.fg = theme_role_color(theme, THEME_ROLE_FG);
+    env.bg = theme_role_color(theme, THEME_ROLE_BG);
+    env.gutter_fg = theme_role_color(theme, THEME_ROLE_GUTTER_FG);
+    env.gutter_bg = theme_role_color(theme, THEME_ROLE_GUTTER_BG);
+    env.gutter_active_fg = theme_role_color(theme, THEME_ROLE_GUTTER_ACTIVE_FG);
     env.gutter_active_attrs = CELL_ATTR_BOLD;
 
     const UiOptions* ui = &ed->ws->options.ui;
     if (ui->cursorline && view_id_eq(ed->view_id, ed->ws->focus)) {
-        env.cursorline_bg = theme->cursorline_bg;
+        env.cursorline_bg = theme_role_color(theme, THEME_ROLE_CURSORLINE_BG);
     }
     if (ui->inlay_hints) {
         const LspHints* hints = &ed->slot->lsp.hints;
@@ -165,17 +165,17 @@ typedef enum : uint8_t {
         env.virt_text = hints->text.data;
         env.virt_count = lsp_hints_count(hints);
         env.virt_epoch = hints->epoch;
-        env.virt_fg = theme->inlay_hint_fg;
-        env.virt_bg = theme->inlay_hint_bg;
-        env.virt_type_fg = theme->syn_type;
-        env.virt_parameter_fg = theme->syn_variable;
+        env.virt_fg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_FG);
+        env.virt_bg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_BG);
+        env.virt_type_fg = theme_role_color(theme, THEME_ROLE_SYN_TYPE);
+        env.virt_parameter_fg = theme_role_color(theme, THEME_ROLE_SYN_VARIABLE);
         env.virt_attrs = CELL_ATTR_ITALIC;
         env.virt_cursor_before = ed->ws->mode == MODE_INSERT;
     }
     if (ui->indent_guides) {
         const uint32_t width = ws_buffer_indent_width(ed->ws, ed->slot, ed->view->cfg.tabstop);
         env.guide_width = u8_from_u32(min_u32(max_u32(width, 1U), EDITOR_GUIDE_WIDTH_MAX));
-        env.guide_fg = theme->indent_guide_fg;
+        env.guide_fg = theme_role_color(theme, THEME_ROLE_INDENT_GUIDE_FG);
         env.guide_ascii = !ui->icons;
     }
     return env;

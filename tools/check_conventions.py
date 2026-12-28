@@ -270,7 +270,7 @@ ALLOWED_INCLUDES = {
     "syntax": frozenset({"core", "text", "buffer", "syntax"}),
     "grammar": frozenset({"core", "text", "buffer", "regex", "syntax", "grammar"}),
     "term": frozenset({"core", "text", "buffer", "term"}),
-    "ui": frozenset({"core", "text", "buffer", "git", "term", "ui"}),
+    "ui": frozenset({"core", "text", "buffer", "git", "syntax", "term", "ui"}),
     "lsp": frozenset({
         "core",
         "text",

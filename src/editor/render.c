@@ -174,14 +174,22 @@ static ExecStatus build_spans(
         return st;
     }
     *list = (SpanList){ .spans = raw };
-    const Theme* theme = &ed->ws->theme;
+    const Theme* theme = ed->ws->theme;
     for (uint64_t i = first; i < last; i += 1U) {
         bool primary = is_focused(ed) && i == sel_set_primary_index(ed->view->sel);
         Selection sel = items[i];
-        CellColor sel_fg = primary ? theme->selection_fg : theme->secondary_selection_fg;
-        CellColor sel_bg = primary ? theme->selection_bg : theme->secondary_selection_bg;
-        CellColor cur_fg = primary ? theme->cursor_fg : theme->secondary_cursor_fg;
-        CellColor cur_bg = primary ? theme->cursor_bg : theme->secondary_cursor_bg;
+        CellColor sel_fg = theme_role_color(
+            theme, primary ? THEME_ROLE_SELECTION_FG : THEME_ROLE_SECONDARY_SELECTION_FG
+        );
+        CellColor sel_bg = theme_role_color(
+            theme, primary ? THEME_ROLE_SELECTION_BG : THEME_ROLE_SECONDARY_SELECTION_BG
+        );
+        CellColor cur_fg = theme_role_color(
+            theme, primary ? THEME_ROLE_CURSOR_FG : THEME_ROLE_SECONDARY_CURSOR_FG
+        );
+        CellColor cur_bg = theme_role_color(
+            theme, primary ? THEME_ROLE_CURSOR_BG : THEME_ROLE_SECONDARY_CURSOR_BG
+        );
         if (primary && ed->ws->mode == MODE_INSERT) {
             span_emit(list, sel_start(sel), sel_end(sel), sel_fg, sel_bg);
             continue;
@@ -277,7 +285,7 @@ static ExecStatus build_syntax_spans(EditCtx* ed, Arena* frame, SpanList* list) 
         return st;
     }
     LayoutSpan* spans = raw;
-    const Theme* theme = &ed->ws->theme;
+    const Theme* theme = ed->ws->theme;
     for (uint64_t i = 0; i < count; i += 1U) {
         spans[i] = (LayoutSpan){
             .start = found[i].start,
@@ -337,7 +345,7 @@ static ExecStatus build_semantic_spans(EditCtx* ed, Arena* frame, SpanList* list
         return st;
     }
     LayoutSpan* spans = raw;
-    const Theme* theme = &ed->ws->theme;
+    const Theme* theme = ed->ws->theme;
     uint64_t out_count = 0;
     for (uint64_t i = first; i < last; i += 1U) {
         uint64_t start = max_u64(items[i].start, top);
@@ -455,13 +463,13 @@ constexpr uint64_t DIAG_BACKSCAN_MAX = 64;
 static CellColor diag_color(const Theme* theme, LspSeverity severity) {
     switch (severity) {
     case LSP_SEV_ERROR:
-        return theme->diag_error;
+        return theme_role_color(theme, THEME_ROLE_DIAG_ERROR);
     case LSP_SEV_WARNING:
-        return theme->diag_warning;
+        return theme_role_color(theme, THEME_ROLE_DIAG_WARNING);
     case LSP_SEV_INFO:
-        return theme->diag_info;
+        return theme_role_color(theme, THEME_ROLE_DIAG_INFO);
     case LSP_SEV_HINT:
-        return theme->diag_hint;
+        return theme_role_color(theme, THEME_ROLE_DIAG_HINT);
     }
     return color_default();
 }
@@ -543,7 +551,7 @@ static ExecStatus build_diag_spans(
     }
     list->spans = raw_spans;
     marks->marks = raw_marks;
-    const Theme* theme = &ed->ws->theme;
+    const Theme* theme = ed->ws->theme;
     for (uint64_t i = first; i < last; i += 1U) {
         CellColor color = diag_color(theme, items[i].severity);
         if (items[i].start >= top) {
@@ -586,11 +594,11 @@ static uint8_t git_glyph(GitHunkKind kind) {
 static CellColor git_color(const Theme* theme, GitHunkKind kind) {
     switch (kind) {
     case GIT_HUNK_ADDED:
-        return theme->git_add;
+        return theme_role_color(theme, THEME_ROLE_GIT_ADD);
     case GIT_HUNK_MODIFIED:
-        return theme->git_change;
+        return theme_role_color(theme, THEME_ROLE_GIT_CHANGE);
     case GIT_HUNK_REMOVED:
-        return theme->git_delete;
+        return theme_role_color(theme, THEME_ROLE_GIT_DELETE);
     }
     return color_default();
 }
@@ -612,7 +620,7 @@ static ExecStatus push_hunk_marks(
     uint64_t last = first + (hunk->line_count == 0 ? 1U : (uint64_t)hunk->line_count);
     first = first < top_line ? top_line : first;
     last = min_u64(last, end_line);
-    CellColor color = git_color(&ed->ws->theme, hunk->kind);
+    CellColor color = git_color(ed->ws->theme, hunk->kind);
     for (uint64_t line = first; line < last && marks->mark_count < room; line += 1U) {
         uint64_t byte = 0;
         ExecStatus st = buffer_line_start(ed->buf, line, &byte);
@@ -1110,8 +1118,8 @@ static ExecStatus draw_powerline(
     uint16_t row = u16_from_u32((uint32_t)rect.y + rect.h - 1U);
     StatusSpans spans = { 0 };
     st = statusline_draw(
-        grid, row, rect.x, rect.w, &info, &ws->theme, ws->options.ui.icons,
-        ed->view->cfg.width_mode, &spans
+        grid, row, rect.x, rect.w, &info, ws->theme, ws->options.ui.icons, ed->view->cfg.width_mode,
+        &spans
     );
     if (st != STATUS_OK || spans.diag_w == 0) {
         return st;
@@ -1122,15 +1130,19 @@ static ExecStatus draw_powerline(
         .w = spans.diag_w,
         .h = 1,
     };
-    return hit_map_push(&ws->mouse.hits, diag, HIT_STATUS_DIAG, ed->view_id.raw);
+    return hit_map_push(ws->mouse.hits, diag, HIT_STATUS_DIAG, ed->view_id.raw);
 }
 
 static ExecStatus draw_status_row(const EditCtx* ed, CellGrid* grid, ByteSlice text) {
     bool focused = is_focused(ed);
-    const Theme* theme = &ed->ws->theme;
-    CellColor fg = focused ? theme->status_focused_fg : theme->status_unfocused_fg;
-    CellColor bg = focused ? theme->status_focused_bg : theme->status_unfocused_bg;
-    uint8_t attrs = focused ? theme->status_focused_attrs : theme->status_unfocused_attrs;
+    const Theme* theme = ed->ws->theme;
+    CellColor fg = theme_role_color(
+        theme, focused ? THEME_ROLE_STATUS_FOCUSED_FG : THEME_ROLE_STATUS_UNFOCUSED_FG
+    );
+    CellColor bg = theme_role_color(
+        theme, focused ? THEME_ROLE_STATUS_FOCUSED_BG : THEME_ROLE_STATUS_UNFOCUSED_BG
+    );
+    uint8_t attrs = theme_status_attrs(theme, focused);
     ViewRect rect = ed->view->rect;
     uint16_t row = u16_from_u32((uint32_t)rect.y + rect.h - 1U);
     uint64_t col = 0;
@@ -1291,8 +1303,10 @@ static ExecStatus render_view(
 }
 
 static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
-    const Theme* theme = &ws->theme;
-    CellColor border_bg = color_is_default(theme->border_bg) ? theme->bg : theme->border_bg;
+    const Theme* theme = ws->theme;
+    CellColor raw_border_bg = theme_role_color(theme, THEME_ROLE_BORDER_BG);
+    CellColor border_bg =
+        color_is_default(raw_border_bg) ? theme_role_color(theme, THEME_ROLE_BG) : raw_border_bg;
     ByteSlice bar = slice_from_cstr("\xE2\x94\x82");
     for (uint32_t i = 1; i < slab_capacity(ws->splits); i += 1U) {
         if (!slab_is_live(ws->splits, i)) {
@@ -1311,7 +1325,7 @@ static ExecStatus render_borders(const Workspace* ws, CellGrid* grid) {
                     .cluster = bar,
                     .width = 1,
                     .style = {
-                        .foreground = theme->border_fg,
+                        .foreground = theme_role_color(theme, THEME_ROLE_BORDER_FG),
                         .background = border_bg,
                         .attrs = 0U,
                     },
@@ -1385,9 +1399,11 @@ static ExecStatus render_command_bar(
     RenderCursor* out_cursor
 ) {
     uint16_t row = u16_from_u32((uint32_t)ws->rows - 1U);
-    const Theme* theme = &ws->theme;
-    CellColor fg = color_is_default(theme->command_fg) ? theme->fg : theme->command_fg;
-    CellColor bg = color_is_default(theme->command_bg) ? theme->bg : theme->command_bg;
+    const Theme* theme = ws->theme;
+    CellColor raw_fg = theme_role_color(theme, THEME_ROLE_COMMAND_FG);
+    CellColor raw_bg = theme_role_color(theme, THEME_ROLE_COMMAND_BG);
+    CellColor fg = color_is_default(raw_fg) ? theme_role_color(theme, THEME_ROLE_FG) : raw_fg;
+    CellColor bg = color_is_default(raw_bg) ? theme_role_color(theme, THEME_ROLE_BG) : raw_bg;
     ByteSlice space = slice_from_cstr(" ");
     CellStyle cmd_style = { .foreground = fg, .background = bg, .attrs = 0U };
     for (uint16_t c = 0; c < ws->cols; c += 1U) {
@@ -1638,8 +1654,10 @@ static ExecStatus draw_picker_item_row(
     WidthMode width_mode,
     const Theme* theme
 ) {
-    CellColor row_fg = is_selected ? theme->picker_sel_fg : theme->picker_fg;
-    CellColor row_bg = is_selected ? theme->picker_sel_bg : theme->picker_bg;
+    CellColor row_fg =
+        theme_role_color(theme, is_selected ? THEME_ROLE_PICKER_SEL_FG : THEME_ROLE_PICKER_FG);
+    CellColor row_bg =
+        theme_role_color(theme, is_selected ? THEME_ROLE_PICKER_SEL_BG : THEME_ROLE_PICKER_BG);
     ByteSlice space = slice_from_cstr(" ");
     CellStyle row_style = { .foreground = row_fg, .background = row_bg, .attrs = 0U };
     for (uint16_t c = 0U; c < width; c += 1U) {
@@ -1706,7 +1724,7 @@ static ExecStatus draw_picker_item_row(
             mp += 1U;
         }
         bool matched = mp < match_total && match_pos[mp] >= off && match_pos[mp] < next;
-        CellColor fg = matched ? theme->picker_match_fg : row_fg;
+        CellColor fg = matched ? theme_role_color(theme, THEME_ROLE_PICKER_MATCH_FG) : row_fg;
         uint8_t attrs = matched ? CELL_ATTR_BOLD : 0U;
         ExecStatus st = cell_grid_put(
             grid, (CellPutSpec){
@@ -1804,8 +1822,8 @@ static ExecStatus draw_picker_top_border(
     uint32_t match_count,
     const Theme* theme
 ) {
-    CellColor fg = theme->picker_border_fg;
-    CellColor bg = theme->picker_bg;
+    CellColor fg = theme_role_color(theme, THEME_ROLE_PICKER_BORDER_FG);
+    CellColor bg = theme_role_color(theme, THEME_ROLE_PICKER_BG);
     ExecStatus st =
         draw_picker_hline(grid, row, box_x, box_w, "\xE2\x94\x8C", "\xE2\x94\x90", fg, bg);
     if (st != STATUS_OK) {
@@ -1848,14 +1866,14 @@ static ExecStatus draw_picker_top_border(
 
 static ExecStatus render_picker_compact(Workspace* ws, CellGrid* grid, RenderCursor* out_cursor) {
     const PickerState* p = &ws->picker;
-    const Theme* theme = &ws->theme;
+    const Theme* theme = ws->theme;
     WidthMode width_mode = ws->options.layout.width_mode;
     ByteSlice query = slice_from_parts(p->query.data, p->query.len);
     ByteSlice space = slice_from_cstr(" ");
 
     CellStyle picker_style = {
-        .foreground = theme->picker_fg,
-        .background = theme->picker_bg,
+        .foreground = theme_role_color(theme, THEME_ROLE_PICKER_FG),
+        .background = theme_role_color(theme, THEME_ROLE_PICKER_BG),
         .attrs = 0U,
     };
     for (uint16_t c = 0U; c < ws->cols; c += 1U) {
@@ -1893,7 +1911,8 @@ static ExecStatus render_picker_compact(Workspace* ws, CellGrid* grid, RenderCur
     } else {
         st = draw_picker_query_text(
             grid, 0, 2, u16_from_u32((uint32_t)ws->cols - 2U), query, p->cursor, width_mode,
-            theme->picker_fg, theme->picker_bg, out_cursor
+            theme_role_color(theme, THEME_ROLE_PICKER_FG),
+            theme_role_color(theme, THEME_ROLE_PICKER_BG), out_cursor
         );
         if (st != STATUS_OK) {
             return st;
@@ -1911,7 +1930,7 @@ static ExecStatus render_picker_compact(Workspace* ws, CellGrid* grid, RenderCur
             );
             if (st == STATUS_OK) {
                 ViewRect cells = { .x = 0, .y = r, .w = ws->cols, .h = 1 };
-                st = hit_map_push(&ws->mouse.hits, cells, HIT_PICKER_ITEM, idx);
+                st = hit_map_push(ws->mouse.hits, cells, HIT_PICKER_ITEM, idx);
             }
         } else {
             for (uint16_t c = 0U; c < ws->cols; c += 1U) {
@@ -1963,7 +1982,7 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     uint16_t box_x = u16_from_u32(((uint32_t)ws->cols - box_w) / 2U);
     uint16_t box_y = u16_from_u32(((uint32_t)ws->rows - box_h) / 2U);
     uint16_t inner_w = u16_from_u32((uint32_t)box_w - 2U);
-    const Theme* theme = &ws->theme;
+    const Theme* theme = ws->theme;
     WidthMode width_mode = ws->options.layout.width_mode;
     ByteSlice query = slice_from_parts(p->query.data, p->query.len);
     ByteSlice vbar = slice_from_cstr("\xE2\x94\x82");
@@ -1975,13 +1994,13 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     }
 
     CellStyle border_style = {
-        .foreground = theme->picker_border_fg,
-        .background = theme->picker_bg,
+        .foreground = theme_role_color(theme, THEME_ROLE_PICKER_BORDER_FG),
+        .background = theme_role_color(theme, THEME_ROLE_PICKER_BG),
         .attrs = 0U,
     };
     CellStyle picker_style = {
-        .foreground = theme->picker_fg,
-        .background = theme->picker_bg,
+        .foreground = theme_role_color(theme, THEME_ROLE_PICKER_FG),
+        .background = theme_role_color(theme, THEME_ROLE_PICKER_BG),
         .attrs = 0U,
     };
     uint16_t qrow = u16_from_u32((uint32_t)box_y + 1U);
@@ -2020,7 +2039,8 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     }
     st = draw_picker_query_text(
         grid, qrow, u16_from_u32((uint32_t)box_x + 3U), u16_from_u32((uint32_t)inner_w - 2U), query,
-        p->cursor, width_mode, theme->picker_fg, theme->picker_bg, out_cursor
+        p->cursor, width_mode, theme_role_color(theme, THEME_ROLE_PICKER_FG),
+        theme_role_color(theme, THEME_ROLE_PICKER_BG), out_cursor
     );
     if (st != STATUS_OK) {
         return st;
@@ -2040,7 +2060,8 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
 
     st = draw_picker_hline(
         grid, u16_from_u32((uint32_t)box_y + 2U), box_x, box_w, "\xE2\x94\x9C", "\xE2\x94\xA4",
-        theme->picker_border_fg, theme->picker_bg
+        theme_role_color(theme, THEME_ROLE_PICKER_BORDER_FG),
+        theme_role_color(theme, THEME_ROLE_PICKER_BG)
     );
     if (st != STATUS_OK) {
         return st;
@@ -2075,7 +2096,7 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
                     .w = inner_w,
                     .h = 1,
                 };
-                st = hit_map_push(&ws->mouse.hits, cells, HIT_PICKER_ITEM, idx);
+                st = hit_map_push(ws->mouse.hits, cells, HIT_PICKER_ITEM, idx);
             }
         } else {
             for (uint16_t c = 0U; c < inner_w; c += 1U) {
@@ -2112,7 +2133,8 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
 
     return draw_picker_hline(
         grid, u16_from_u32((uint32_t)box_y + box_h - 1U), box_x, box_w, "\xE2\x94\x94",
-        "\xE2\x94\x98", theme->picker_border_fg, theme->picker_bg
+        "\xE2\x94\x98", theme_role_color(theme, THEME_ROLE_PICKER_BORDER_FG),
+        theme_role_color(theme, THEME_ROLE_PICKER_BG)
     );
 }
 
@@ -2128,11 +2150,11 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     assert(cell_grid_rows(grid) == ws->rows && cell_grid_cols(grid) == ws->cols);
     *out_cursor = (RenderCursor){ 0 };
     cell_grid_clear(grid);
-    hit_map_clear(&ws->mouse.hits);
+    hit_map_clear(ws->mouse.hits);
     if (ws->rows == 0 || ws->cols == 0) {
         return STATUS_OK;
     }
-    ExecStatus tab_st = tabline_render(ws, grid, frame, &ws->mouse.hits);
+    ExecStatus tab_st = tabline_render(ws, grid, frame, ws->mouse.hits);
     if (tab_st != STATUS_OK) {
         return tab_st;
     }
@@ -2155,12 +2177,12 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     }
     if (ws->mode == MODE_COMMAND) {
         st = render_command_bar(ws, grid, out_cursor);
-        return st == STATUS_OK ? popup_render_prompt(ws, grid, &ws->mouse.hits) : st;
+        return st == STATUS_OK ? popup_render_prompt(ws, grid, ws->mouse.hits) : st;
     }
     if (ws->mode == MODE_PICKER) {
         return render_picker_overlay(ws, grid, out_cursor);
     }
-    st = popup_render(ws, grid, *out_cursor, &ws->mouse.hits);
+    st = popup_render(ws, grid, *out_cursor, ws->mouse.hits);
     if (st == STATUS_OK) {
         st = popup_render_which_key(ws, grid, frame);
     }

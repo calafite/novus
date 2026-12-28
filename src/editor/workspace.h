@@ -26,7 +26,7 @@
 #include "editor/mouse.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/tree.h"
 #include "editor/words.h"
 #include "grammar/grammar.h"
@@ -507,7 +507,7 @@ typedef struct Workspace {
     ViewId focus;
     Registers regs;
     Keymap keymap;
-    Theme theme;
+    Theme* theme;
     GrammarRegistry* grammars;
     GrammarInstall ginst;
     GitSigns gsigns;

@@ -263,11 +263,11 @@ static void hover_look(
         *attrs |= CELL_ATTR_BOLD | CELL_ATTR_UNDERLINE;
     }
     if (!syntax && (style & MARKUP_CODE) != 0) {
-        *fg = ws->theme.picker_match_fg;
+        *fg = theme_role_color(ws->theme, THEME_ROLE_PICKER_MATCH_FG);
     }
     TokenKind kind = markup_token_kind(style);
     if (kind != TOKEN_PLAIN) {
-        *fg = theme_token_color(&ws->theme, kind);
+        *fg = theme_token_color(ws->theme, kind);
     }
 }
 
@@ -408,7 +408,9 @@ static ExecStatus draw_scrollbar(
     for (uint32_t r = 0; st == STATUS_OK && r < rows; r += 1U) {
         bool on_thumb = r >= thumb_top && r < thumb_top + thumb;
         Pen cell = *pen;
-        cell.fg = on_thumb ? ws->theme.picker_match_fg : ws->theme.picker_border_fg;
+        cell.fg = theme_role_color(
+            ws->theme, on_thumb ? THEME_ROLE_PICKER_MATCH_FG : THEME_ROLE_PICKER_BORDER_FG
+        );
         ByteSlice glyph = icon_text(on_thumb ? ICON_SCROLL_THUMB : ICON_SCROLL_TRACK, box->nerd);
         st = cell_grid_put(
             pen->grid, (CellPutSpec){
@@ -436,8 +438,10 @@ static ExecStatus draw_rows(
     for (uint32_t r = 0; st == STATUS_OK && r < count; r += 1U) {
         bool selected = box->scroll + r == box->selected;
         Pen row_pen = *pen;
-        row_pen.fg = selected ? ws->theme.picker_sel_fg : ws->theme.picker_fg;
-        row_pen.bg = selected ? ws->theme.picker_sel_bg : ws->theme.picker_bg;
+        row_pen.fg =
+            theme_role_color(ws->theme, selected ? THEME_ROLE_PICKER_SEL_FG : THEME_ROLE_PICKER_FG);
+        row_pen.bg =
+            theme_role_color(ws->theme, selected ? THEME_ROLE_PICKER_SEL_BG : THEME_ROLE_PICKER_BG);
         uint16_t row = u16_from_u32((uint32_t)box->top + r);
         st = fill_row(&row_pen, row, box->left, box->width);
         if (st == STATUS_OK) {
@@ -550,7 +554,7 @@ static ExecStatus render_signature(const Workspace* ws, const Pen* pen, RenderCu
         bool hot = i == 1U;
         col += put_text(
             pen, row, u16_from_u32((uint32_t)left + col), width > col ? width - col - 1U : 0U,
-            parts[i], hot ? ws->theme.picker_match_fg : pen->fg,
+            parts[i], hot ? theme_role_color(ws->theme, THEME_ROLE_PICKER_MATCH_FG) : pen->fg,
             hot ? (uint8_t)(CELL_ATTR_BOLD | CELL_ATTR_UNDERLINE) : 0U, &st
         );
     }
@@ -599,8 +603,8 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
     uint32_t scroll = selected != UINT32_MAX && selected >= count ? selected + 1U - count : 0U;
     Pen pen = {
         .grid = grid,
-        .fg = ws->theme.picker_fg,
-        .bg = ws->theme.picker_bg,
+        .fg = theme_role_color(ws->theme, THEME_ROLE_PICKER_FG),
+        .bg = theme_role_color(ws->theme, THEME_ROLE_PICKER_BG),
         .width_mode = ws_focused_view_const(ws)->cfg.width_mode,
     };
     bool nerd = ws->options.ui.icons;
@@ -649,8 +653,8 @@ static IconId prompt_icon(ByteSlice text, bool command, bool nerd) {
     const View* view = ws_focused_view_const(ws);
     Pen pen = {
         .grid = grid,
-        .fg = ws->theme.picker_fg,
-        .bg = ws->theme.picker_bg,
+        .fg = theme_role_color(ws->theme, THEME_ROLE_PICKER_FG),
+        .bg = theme_role_color(ws->theme, THEME_ROLE_PICKER_BG),
         .width_mode = view->cfg.width_mode,
     };
     ExecStatus st = STATUS_OK;
@@ -1099,8 +1103,8 @@ static ExecStatus render_which_key_box(
     uint16_t right_edge = u16_from_u32((uint32_t)grid_cols - margin_x);
     uint16_t box_x = right_edge >= box_w ? u16_from_u32((uint32_t)right_edge - box_w) : 0U;
 
-    CellColor border_fg = ws->theme.picker_border_fg;
-    CellColor key_fg = ws->theme.picker_match_fg;
+    CellColor border_fg = theme_role_color(ws->theme, THEME_ROLE_PICKER_BORDER_FG);
+    CellColor key_fg = theme_role_color(ws->theme, THEME_ROLE_PICKER_MATCH_FG);
     CellColor vbar_fg = border_fg;
     ByteSlice vbar = slice_from_cstr("\xE2\x94\x82");
     ByteSlice space = slice_from_cstr(" ");
@@ -1213,8 +1217,8 @@ static ExecStatus render_which_key_box(
     const View* view = ws_focused_view_const(ws);
     Pen pen = {
         .grid = grid,
-        .fg = ws->theme.picker_fg,
-        .bg = ws->theme.picker_bg,
+        .fg = theme_role_color(ws->theme, THEME_ROLE_PICKER_FG),
+        .bg = theme_role_color(ws->theme, THEME_ROLE_PICKER_BG),
         .width_mode = view->cfg.width_mode,
     };
     ArenaMark mark = arena_mark(scratch);

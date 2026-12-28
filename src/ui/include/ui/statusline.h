@@ -1,8 +1,13 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "term/grid.h"
 #include "text/width.h"
 #include "ui/githead.h"

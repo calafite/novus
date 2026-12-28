@@ -11,7 +11,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/gitsigns.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "git/gitdiff.h"
 #include "lsp/diag.h"
@@ -245,7 +245,7 @@ static void sign_look(Fx* fx) {
     fx->ws.options.ui = ui_options_default();
     fx->ws.options.ui.powerline = false;
     fx->ws.options.ui.tabline = TABLINE_NEVER;
-    fx->ws.theme = theme_default();
+    theme_reset_default(fx->ws.theme);
     ws_relayout(&fx->ws);
     fx_view(fx)->cfg.show_line_numbers = true;
 }
@@ -278,16 +278,22 @@ static void test_render_signs_and_colors(void) {
     set_hunks(&fx, SAMPLE_HUNKS);
     fx_render(&fx);
     uint16_t col = sign_col(&fx);
-    const Theme* theme = &fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, "+"));
-    TEST_ASSERT(sign_fg_is(&fx, text_row(&fx, 0), col, theme->git_add));
+    TEST_ASSERT(
+        sign_fg_is(&fx, text_row(&fx, 0), col, theme_role_color(theme, THEME_ROLE_GIT_ADD))
+    );
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 1), col, " "));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 2), col, "~"));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 3), col, "~"));
-    TEST_ASSERT(sign_fg_is(&fx, text_row(&fx, 3), col, theme->git_change));
+    TEST_ASSERT(
+        sign_fg_is(&fx, text_row(&fx, 3), col, theme_role_color(theme, THEME_ROLE_GIT_CHANGE))
+    );
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 4), col, " "));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 5), col, "_"));
-    TEST_ASSERT(sign_fg_is(&fx, text_row(&fx, 5), col, theme->git_delete));
+    TEST_ASSERT(
+        sign_fg_is(&fx, text_row(&fx, 5), col, theme_role_color(theme, THEME_ROLE_GIT_DELETE))
+    );
     fx_destroy(&fx);
 }
 
@@ -325,7 +331,9 @@ static void test_render_diagnostics_win(void) {
     uint16_t col = sign_col(&fx);
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, "+"));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 2), col, "W"));
-    TEST_ASSERT(sign_fg_is(&fx, text_row(&fx, 2), col, fx.ws.theme.diag_warning));
+    TEST_ASSERT(sign_fg_is(
+        &fx, text_row(&fx, 2), col, theme_role_color(fx.ws.theme, THEME_ROLE_DIAG_WARNING)
+    ));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 3), col, "~"));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 5), col, "E"));
     fx_destroy(&fx);

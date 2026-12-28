@@ -1,0 +1,293 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-01
+ * modified: 2026-12-27
+ */
+#include "ui/githead.h"
+
+#include "core/fs.h"
+#include "core/mem.h"
+
+#include <assert.h>
+#include <sys/stat.h>
+
+constexpr u32 GIT_OBJECT_ID_MIN = 40U;
+constexpr u32 GIT_OBJECT_ID_MAX = 64U;
+constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
+
+/**
+ * tests whether a byte is an ASCII hexadecimal digit.
+ *
+ * @param byte character value to classify.
+ * @return true when byte lies in 0-9, a-f, or A-F.
+ */
+[[nodiscard]] static bool is_hex(u8 byte) {
+    bool is_digit = byte >= '0' && byte <= '9';
+    bool is_lower = byte >= 'a' && byte <= 'f';
+    bool is_upper = byte >= 'A' && byte <= 'F';
+    return is_digit || is_lower || is_upper;
+}
+
+/**
+ * tests whether a byte is an ASCII space or horizontal tab.
+ *
+ * @param byte character value to classify.
+ * @return true when byte is a space or tab.
+ */
+[[nodiscard]] static bool is_space_or_tab(u8 byte) {
+    return byte == ' ' || byte == '\t';
+}
+
+/**
+ * tests whether a byte is ASCII trailing line whitespace.
+ *
+ * @param byte character value to classify.
+ * @return true when byte is space, tab, CR, or LF.
+ */
+[[nodiscard]] static bool is_trim_tail(u8 byte) {
+    if (is_space_or_tab(byte)) {
+        return true;
+    }
+    return byte == '\n' || byte == '\r';
+}
+
+/**
+ * trims leading spaces/tabs and trailing spaces, tabs, CR, and LF bytes.
+ *
+ * @param text input slice to trim.
+ * @return trimmed sub-slice.
+ */
+[[nodiscard]] static ByteSlice trim_whitespace(ByteSlice text) {
+    u64 start = 0U;
+    u64 end = text.len;
+    while (start < end && is_space_or_tab(text.ptr[start])) {
+        start += 1U;
+    }
+    while (end > start && is_trim_tail(text.ptr[end - 1U])) {
+        end -= 1U;
+    }
+    return slice_sub(text, start, end);
+}
+
+/**
+ * constructs a GitHead value copying at most GIT_NAME_CAP bytes from name.
+ *
+ * @param kind resolved HEAD category.
+ * @param name branch name or detached identifier slice.
+ * @return populated GitHead record.
+ */
+[[nodiscard]] static GitHead make_head(GitHeadKind kind, ByteSlice name) {
+    GitHead head = { .kind = kind };
+    u64 take = min_u64(name.len, GIT_NAME_CAP);
+    core_memcpy(head.name, name.ptr, take);
+    head.name_len = narrow_u8(take);
+    return head;
+}
+
+/**
+ * parses the raw contents of a repository HEAD file.
+ *
+ * @param text byte slice containing the HEAD file text.
+ * @return parsed HEAD record, or GIT_HEAD_NONE when invalid.
+ */
+[[nodiscard]] GitHead git_head_parse(ByteSlice text) {
+    ByteSlice line = trim_whitespace(text);
+    u64 line_end = line.len;
+    static_cast(void, slice_find_byte(line, '\n', &line_end));
+    line = trim_whitespace(slice_take(line, line_end));
+    ByteSlice ref_prefix = SLICE_LIT("ref:");
+    if (slice_starts_with(line, ref_prefix)) {
+        ByteSlice ref = trim_whitespace(slice_drop(line, ref_prefix.len));
+        ByteSlice heads = SLICE_LIT("refs/heads/");
+        if (slice_starts_with(ref, heads)) {
+            ref = slice_drop(ref, heads.len);
+        }
+        if (ref.len == 0U) {
+            return (GitHead){ .kind = GIT_HEAD_NONE };
+        }
+        return make_head(GIT_HEAD_BRANCH, ref);
+    }
+    if (line.len < GIT_OBJECT_ID_MIN || line.len > GIT_OBJECT_ID_MAX) {
+        return (GitHead){ .kind = GIT_HEAD_NONE };
+    }
+    for (u64 index = 0U; index < line.len; index += 1U) {
+        if (!is_hex(line.ptr[index])) {
+            return (GitHead){ .kind = GIT_HEAD_NONE };
+        }
+    }
+    return make_head(GIT_HEAD_DETACHED, slice_take(line, GIT_DETACHED_ABBREV));
+}
+
+/**
+ * returns a read-only slice over the branch name or detached identifier in head.
+ *
+ * @param head non-null HEAD record to inspect.
+ * @return byte slice viewing the stored name.
+ */
+[[nodiscard]] ByteSlice git_head_name(const GitHead* head) {
+    return slice_from_parts(head->name, head->name_len);
+}
+
+/**
+ * returns the parent directory slice of a slash-separated path.
+ *
+ * @param path input filesystem path.
+ * @return parent directory slice.
+ */
+[[nodiscard]] static ByteSlice parent_dir(ByteSlice path) {
+    u64 end = path.len;
+    while (end > 1U && path.ptr[end - 1U] == '/') {
+        end -= 1U;
+    }
+    while (end > 0U && path.ptr[end - 1U] != '/') {
+        end -= 1U;
+    }
+    while (end > 1U && path.ptr[end - 1U] == '/') {
+        end -= 1U;
+    }
+    return slice_take(path, end);
+}
+
+/**
+ * joins a directory path and child component into a reusable heap buffer.
+ *
+ * @param target destination buffer cleared before writing.
+ * @param folder parent directory path.
+ * @param name child file or directory name.
+ * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
+ */
+[[nodiscard]] static ExecStatus join_path(HeapBuf* target, ByteSlice folder, ByteSlice name) {
+    target->len = 0U;
+    TRY(heap_buf_append(target, folder.ptr, folder.len));
+    bool needs_slash = folder.len == 0U || folder.ptr[folder.len - 1U] != '/';
+    if (needs_slash) {
+        TRY(heap_buf_append(target, "/", 1U));
+    }
+    return heap_buf_append(target, name.ptr, name.len);
+}
+
+/**
+ * reads and parses the HEAD file inside a resolved git metadata directory.
+ *
+ * @param scratch temporary arena for filesystem calls.
+ * @param git_dir resolved path to the git metadata directory.
+ * @param out_head non-null output receiving the parsed HEAD record.
+ * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
+ */
+[[nodiscard]] static ExecStatus read_head_file(
+    Arena* scratch,
+    ByteSlice git_dir,
+    GitHead* out_head
+) {
+    HeapBuf path = { 0 };
+    HeapBuf data = { 0 };
+    heap_buf_init(&path);
+    heap_buf_init(&data);
+    ExecStatus status = join_path(&path, git_dir, SLICE_LIT("HEAD"));
+    if (status == STATUS_OK) {
+        status = fs_read_file(scratch, slice_from_parts(path.data, path.len), &data);
+    }
+    if (status == STATUS_OK && data.len <= GIT_HEAD_FILE_MAX) {
+        *out_head = git_head_parse(slice_from_parts(data.data, data.len));
+    } else if (status != STATUS_ERR_OOM) {
+        status = STATUS_OK;
+    }
+    heap_buf_destroy(&data);
+    heap_buf_destroy(&path);
+    return status;
+}
+
+/**
+ * follows a gitdir indirection file and parses the referenced HEAD file.
+ *
+ * @param scratch temporary arena for filesystem calls.
+ * @param marker path to the .git indirection file.
+ * @param container directory containing the .git file.
+ * @param out_head non-null output receiving the parsed HEAD record.
+ * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
+ */
+[[nodiscard]] static ExecStatus follow_gitdir(
+    Arena* scratch,
+    ByteSlice marker,
+    ByteSlice container,
+    GitHead* out_head
+) {
+    HeapBuf data = { 0 };
+    HeapBuf target = { 0 };
+    heap_buf_init(&data);
+    heap_buf_init(&target);
+    ExecStatus status = fs_read_file(scratch, marker, &data);
+    if (status == STATUS_OK && data.len <= GIT_HEAD_FILE_MAX) {
+        ByteSlice text = trim_whitespace(slice_from_parts(data.data, data.len));
+        ByteSlice prefix = SLICE_LIT("gitdir:");
+        if (slice_starts_with(text, prefix)) {
+            ByteSlice target_dir = trim_whitespace(slice_drop(text, prefix.len));
+            if (target_dir.len > 0U && target_dir.ptr[0] == '/') {
+                status = heap_buf_append(&target, target_dir.ptr, target_dir.len);
+            } else if (target_dir.len > 0U) {
+                status = join_path(&target, container, target_dir);
+            }
+            if (status == STATUS_OK && target.len > 0U) {
+                status =
+                    read_head_file(scratch, slice_from_parts(target.data, target.len), out_head);
+            }
+        }
+    } else if (status != STATUS_ERR_OOM) {
+        status = STATUS_OK;
+    }
+    heap_buf_destroy(&target);
+    heap_buf_destroy(&data);
+    return status;
+}
+
+/**
+ * walks up from a file path to the nearest repository marker and parses its HEAD.
+ *
+ * @param scratch temporary arena used for filesystem resolution.
+ * @param file_path path of the file whose repository is queried.
+ * @param out_head non-null output receiving the resolved HEAD record.
+ * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
+ */
+[[nodiscard]] ExecStatus git_head_read(Arena* scratch, ByteSlice file_path, GitHead* out_head) {
+    assert(scratch != nullptr);
+    assert(out_head != nullptr);
+    *out_head = (GitHead){ .kind = GIT_HEAD_NONE };
+    if (file_path.len == 0U) {
+        return STATUS_OK;
+    }
+    HeapBuf real = { 0 };
+    HeapBuf candidate = { 0 };
+    heap_buf_init(&real);
+    heap_buf_init(&candidate);
+    ExecStatus status = fs_resolve_target_path(scratch, file_path, &real);
+    if (status != STATUS_OK) {
+        if (status != STATUS_ERR_OOM) {
+            status = STATUS_OK;
+        }
+        goto cleanup;
+    }
+    ByteSlice folder = parent_dir(slice_from_parts(real.data, real.len));
+    for (u64 guard = 0U; guard <= real.len; guard += 1U) {
+        TRY_CLEANUP(join_path(&candidate, folder, SLICE_LIT(".git")));
+        ByteSlice marker = slice_from_parts(candidate.data, candidate.len);
+        FileStat info = { 0 };
+        if (fs_stat_path(scratch, marker, &info) == STATUS_OK) {
+            if (S_ISDIR(static_cast(mode_t, info.mode))) {
+                status = read_head_file(scratch, marker, out_head);
+            } else {
+                status = follow_gitdir(scratch, marker, folder, out_head);
+            }
+            goto cleanup;
+        }
+        ByteSlice upper = parent_dir(folder);
+        if (upper.len == folder.len) {
+            break;
+        }
+        folder = upper;
+    }
+
+cleanup:
+    heap_buf_destroy(&candidate);
+    heap_buf_destroy(&real);
+    return status;
+}

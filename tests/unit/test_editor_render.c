@@ -13,7 +13,7 @@
 #include "editor/ex.h"
 #include "editor/relex.h"
 #include "editor/render.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "selection/selection.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
@@ -84,27 +84,33 @@ static void test_primary_and_secondary_selections_are_distinct(void) {
     fx_init(&fx, "hello world");
     FX_SET(&fx, 0, fwd(0, 3), fwd(6, 8));
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(bg_is(&fx, 0, 0, theme.selection_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 1, theme.selection_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 2, theme.cursor_bg));
-    TEST_ASSERT(fg_is(&fx, 0, 2, theme.cursor_fg));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(bg_is(&fx, 0, 0, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 1, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_CURSOR_BG)));
+    TEST_ASSERT(fg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_CURSOR_FG)));
     TEST_ASSERT(bg_is(&fx, 0, 3, color_default()));
     TEST_ASSERT(bg_is(&fx, 0, 5, color_default()));
-    TEST_ASSERT(bg_is(&fx, 0, 6, theme.secondary_selection_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 7, theme.secondary_cursor_bg));
+    TEST_ASSERT(bg_is(&fx, 0, 6, theme_role_color(theme, THEME_ROLE_SECONDARY_SELECTION_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 7, theme_role_color(theme, THEME_ROLE_SECONDARY_CURSOR_BG)));
     TEST_ASSERT(bg_is(&fx, 0, 8, color_default()));
-    TEST_ASSERT(!color_eq(theme.selection_bg, theme.secondary_selection_bg));
-    TEST_ASSERT(!color_eq(theme.cursor_bg, theme.secondary_cursor_bg));
+    TEST_ASSERT(!color_eq(
+        theme_role_color(theme, THEME_ROLE_SELECTION_BG),
+        theme_role_color(theme, THEME_ROLE_SECONDARY_SELECTION_BG)
+    ));
+    TEST_ASSERT(!color_eq(
+        theme_role_color(theme, THEME_ROLE_CURSOR_BG),
+        theme_role_color(theme, THEME_ROLE_SECONDARY_CURSOR_BG)
+    ));
     TEST_ASSERT(fx_cell_is(&fx, 0, 2, "l"));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 0 && fx.cursor.col == 2);
 
     sel_set_set_primary(fx_view(&fx)->sel, 1);
     fx_render(&fx);
-    TEST_ASSERT(bg_is(&fx, 0, 0, theme.secondary_selection_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 2, theme.secondary_cursor_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 6, theme.selection_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 7, theme.cursor_bg));
+    TEST_ASSERT(bg_is(&fx, 0, 0, theme_role_color(theme, THEME_ROLE_SECONDARY_SELECTION_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_SECONDARY_CURSOR_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 6, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 7, theme_role_color(theme, THEME_ROLE_CURSOR_BG)));
     TEST_ASSERT(fx.cursor.col == 7);
     fx_destroy(&fx);
 }
@@ -117,17 +123,17 @@ static void test_backward_selection_cursor_and_wide_cell(void) {
     );
     FX_SET(&fx, 0, bwd(1, 5));
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     TEST_ASSERT(bg_is(&fx, 0, 0, color_default()));
-    TEST_ASSERT(bg_is(&fx, 0, 1, theme.cursor_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 2, theme.selection_bg));
+    TEST_ASSERT(bg_is(&fx, 0, 1, theme_role_color(theme, THEME_ROLE_CURSOR_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
     TEST_ASSERT(bg_is(&fx, 0, 4, color_default()));
     TEST_ASSERT(fx.cursor.col == 1);
 
     FX_SET(&fx, 0, fwd(0, 5));
     fx_render(&fx);
-    TEST_ASSERT(bg_is(&fx, 0, 1, theme.selection_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 2, theme.cursor_bg));
+    TEST_ASSERT(bg_is(&fx, 0, 1, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_CURSOR_BG)));
     TEST_ASSERT(cell_grid_at(fx.grid, 0, 2)->width == 2);
     TEST_ASSERT(fx.cursor.col == 2);
     fx_destroy(&fx);
@@ -136,12 +142,12 @@ static void test_backward_selection_cursor_and_wide_cell(void) {
 static void test_newline_and_eof_cells_are_drawn(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\n\ncd");
-    Theme theme = fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     FX_SET(&fx, 2, fwd(2, 3), fwd(3, 4), fwd(6, 6));
     fx_render(&fx);
-    TEST_ASSERT(bg_is(&fx, 0, 2, theme.secondary_cursor_bg));
-    TEST_ASSERT(bg_is(&fx, 1, 0, theme.secondary_cursor_bg));
-    TEST_ASSERT(bg_is(&fx, 2, 2, theme.cursor_bg));
+    TEST_ASSERT(bg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_SECONDARY_CURSOR_BG)));
+    TEST_ASSERT(bg_is(&fx, 1, 0, theme_role_color(theme, THEME_ROLE_SECONDARY_CURSOR_BG)));
+    TEST_ASSERT(bg_is(&fx, 2, 2, theme_role_color(theme, THEME_ROLE_CURSOR_BG)));
     TEST_ASSERT(fx.cursor.row == 2 && fx.cursor.col == 2);
     fx_destroy(&fx);
 }
@@ -149,18 +155,18 @@ static void test_newline_and_eof_cells_are_drawn(void) {
 static void test_insert_mode_draws_secondary_cursors_and_primary_range(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc\ndef");
-    Theme theme = fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     keys(&fx, "Ci");
     fx_render(&fx);
-    TEST_ASSERT(bg_is(&fx, 0, 0, theme.secondary_cursor_bg));
-    TEST_ASSERT(bg_is(&fx, 1, 0, theme.selection_bg));
+    TEST_ASSERT(bg_is(&fx, 0, 0, theme_role_color(theme, THEME_ROLE_SECONDARY_CURSOR_BG)));
+    TEST_ASSERT(bg_is(&fx, 1, 0, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
     TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 1 && fx.cursor.col == 0);
     keys(&fx, "XY");
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "XYabc"));
-    TEST_ASSERT(bg_is(&fx, 0, 2, theme.secondary_cursor_bg));
+    TEST_ASSERT(bg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_SECONDARY_CURSOR_BG)));
     TEST_ASSERT(fx_cell_is(&fx, 1, 2, "d"));
-    TEST_ASSERT(bg_is(&fx, 1, 2, theme.selection_bg));
+    TEST_ASSERT(bg_is(&fx, 1, 2, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
     TEST_ASSERT(bg_is(&fx, 1, 1, color_default()));
     TEST_ASSERT(fx.cursor.row == 1 && fx.cursor.col == 2);
     fx_destroy(&fx);
@@ -174,7 +180,7 @@ static void test_selection_spans_scroll_and_wrap(void) {
     }
     text[sizeof(text) - 1U] = 0;
     fx_init_sized(&fx, text, 6, 10);
-    Theme theme = fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     FX_SET(&fx, 1, fwd(0, 2), fwd(100, 130));
     fx_render(&fx);
     TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0 || fx_view(&fx)->anchor.top_visual_row > 0);
@@ -182,12 +188,13 @@ static void test_selection_spans_scroll_and_wrap(void) {
     bool saw_selection = false;
     for (uint16_t r = 0; r < 5U; r += 1U) {
         for (uint16_t c = 0; c < 10U; c += 1U) {
-            saw_selection = saw_selection || bg_is(&fx, r, c, theme.selection_bg)
-                            || bg_is(&fx, r, c, theme.cursor_bg);
+            saw_selection = saw_selection
+                            || bg_is(&fx, r, c, theme_role_color(theme, THEME_ROLE_SELECTION_BG))
+                            || bg_is(&fx, r, c, theme_role_color(theme, THEME_ROLE_CURSOR_BG));
         }
     }
     TEST_ASSERT(saw_selection);
-    TEST_ASSERT(!bg_is(&fx, 0, 0, theme.secondary_selection_bg));
+    TEST_ASSERT(!bg_is(&fx, 0, 0, theme_role_color(theme, THEME_ROLE_SECONDARY_SELECTION_BG)));
     fx_destroy(&fx);
 }
 
@@ -517,26 +524,26 @@ static void test_c_snippet_gets_theme_colors(void) {
     Fx fx = { 0 };
     fx_init_c(&fx, "int x = 42; // hi\nif (f(1)) \"s\";\n#include <a.h>\nNULL", ROWS, WIDE_COLS);
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(fg_is(&fx, 0, 1, theme.syn_type));
-    TEST_ASSERT(fg_is(&fx, 0, 2, theme.syn_type));
-    TEST_ASSERT(fg_is(&fx, 0, 4, theme.fg));
-    TEST_ASSERT(fg_is(&fx, 0, 6, theme.syn_operator));
-    TEST_ASSERT(fg_is(&fx, 0, 8, theme.syn_number));
-    TEST_ASSERT(fg_is(&fx, 0, 9, theme.syn_number));
-    TEST_ASSERT(fg_is(&fx, 0, 10, theme.fg));
-    TEST_ASSERT(fg_is(&fx, 0, 12, theme.syn_comment));
-    TEST_ASSERT(fg_is(&fx, 0, 16, theme.syn_comment));
-    TEST_ASSERT(fg_is(&fx, 1, 0, theme.syn_keyword));
-    TEST_ASSERT(fg_is(&fx, 1, 1, theme.syn_keyword));
-    TEST_ASSERT(fg_is(&fx, 1, 4, theme.syn_function));
-    TEST_ASSERT(fg_is(&fx, 1, 6, theme.syn_number));
-    TEST_ASSERT(fg_is(&fx, 1, 10, theme.syn_string));
-    TEST_ASSERT(fg_is(&fx, 1, 12, theme.syn_string));
-    TEST_ASSERT(fg_is(&fx, 2, 0, theme.syn_keyword));
-    TEST_ASSERT(fg_is(&fx, 2, 9, theme.syn_string));
-    TEST_ASSERT(fg_is(&fx, 3, 0, theme.syn_constant));
-    TEST_ASSERT(bg_is(&fx, 0, 4, theme.bg));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 1, theme_role_color(theme, THEME_ROLE_SYN_TYPE)));
+    TEST_ASSERT(fg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_SYN_TYPE)));
+    TEST_ASSERT(fg_is(&fx, 0, 4, theme_role_color(theme, THEME_ROLE_FG)));
+    TEST_ASSERT(fg_is(&fx, 0, 6, theme_role_color(theme, THEME_ROLE_SYN_OPERATOR)));
+    TEST_ASSERT(fg_is(&fx, 0, 8, theme_role_color(theme, THEME_ROLE_SYN_NUMBER)));
+    TEST_ASSERT(fg_is(&fx, 0, 9, theme_role_color(theme, THEME_ROLE_SYN_NUMBER)));
+    TEST_ASSERT(fg_is(&fx, 0, 10, theme_role_color(theme, THEME_ROLE_FG)));
+    TEST_ASSERT(fg_is(&fx, 0, 12, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
+    TEST_ASSERT(fg_is(&fx, 0, 16, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
+    TEST_ASSERT(fg_is(&fx, 1, 0, theme_role_color(theme, THEME_ROLE_SYN_KEYWORD)));
+    TEST_ASSERT(fg_is(&fx, 1, 1, theme_role_color(theme, THEME_ROLE_SYN_KEYWORD)));
+    TEST_ASSERT(fg_is(&fx, 1, 4, theme_role_color(theme, THEME_ROLE_SYN_FUNCTION)));
+    TEST_ASSERT(fg_is(&fx, 1, 6, theme_role_color(theme, THEME_ROLE_SYN_NUMBER)));
+    TEST_ASSERT(fg_is(&fx, 1, 10, theme_role_color(theme, THEME_ROLE_SYN_STRING)));
+    TEST_ASSERT(fg_is(&fx, 1, 12, theme_role_color(theme, THEME_ROLE_SYN_STRING)));
+    TEST_ASSERT(fg_is(&fx, 2, 0, theme_role_color(theme, THEME_ROLE_SYN_KEYWORD)));
+    TEST_ASSERT(fg_is(&fx, 2, 9, theme_role_color(theme, THEME_ROLE_SYN_STRING)));
+    TEST_ASSERT(fg_is(&fx, 3, 0, theme_role_color(theme, THEME_ROLE_SYN_CONSTANT)));
+    TEST_ASSERT(bg_is(&fx, 0, 4, theme_role_color(theme, THEME_ROLE_BG)));
     fx_destroy(&fx);
 }
 
@@ -549,22 +556,25 @@ static void test_diff_gets_theme_colors(void) {
     Fx fx = { 0 };
     fx_init_kind(&fx, "@@ -1 +1 @@ fn\n-old\n+new\n ctx\n\\ none", LEXER_DIFF);
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(fg_is(&fx, 0, 1, theme.syn_diff_hunk));
-    TEST_ASSERT(fg_is(&fx, 0, 10, theme.syn_diff_hunk));
-    TEST_ASSERT(fg_is(&fx, 0, 12, theme.syn_function));
-    TEST_ASSERT(fg_is(&fx, 1, 0, theme.syn_diff_del));
-    TEST_ASSERT(fg_is(&fx, 1, 3, theme.syn_diff_del));
-    TEST_ASSERT(fg_is(&fx, 2, 0, theme.syn_diff_add));
-    TEST_ASSERT(fg_is(&fx, 3, 1, theme.fg));
-    TEST_ASSERT(fg_is(&fx, 4, 0, theme.syn_comment));
-    TEST_ASSERT(!color_eq(theme.syn_diff_add, theme.syn_diff_del));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 1, theme_role_color(theme, THEME_ROLE_SYN_DIFF_HUNK)));
+    TEST_ASSERT(fg_is(&fx, 0, 10, theme_role_color(theme, THEME_ROLE_SYN_DIFF_HUNK)));
+    TEST_ASSERT(fg_is(&fx, 0, 12, theme_role_color(theme, THEME_ROLE_SYN_FUNCTION)));
+    TEST_ASSERT(fg_is(&fx, 1, 0, theme_role_color(theme, THEME_ROLE_SYN_DIFF_DEL)));
+    TEST_ASSERT(fg_is(&fx, 1, 3, theme_role_color(theme, THEME_ROLE_SYN_DIFF_DEL)));
+    TEST_ASSERT(fg_is(&fx, 2, 0, theme_role_color(theme, THEME_ROLE_SYN_DIFF_ADD)));
+    TEST_ASSERT(fg_is(&fx, 3, 1, theme_role_color(theme, THEME_ROLE_FG)));
+    TEST_ASSERT(fg_is(&fx, 4, 0, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
+    TEST_ASSERT(!color_eq(
+        theme_role_color(theme, THEME_ROLE_SYN_DIFF_ADD),
+        theme_role_color(theme, THEME_ROLE_SYN_DIFF_DEL)
+    ));
     TEST_ASSERT(
         ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("palette diff_add #102030")) == STATUS_OK
     );
     fx_render(&fx);
     TEST_ASSERT(fg_is(&fx, 2, 2, color_rgb(0x10, 0x20, 0x30)));
-    TEST_ASSERT(fg_is(&fx, 1, 2, fx.ws.theme.syn_diff_del));
+    TEST_ASSERT(fg_is(&fx, 1, 2, theme_role_color(fx.ws.theme, THEME_ROLE_SYN_DIFF_DEL)));
     fx_destroy(&fx);
 }
 
@@ -572,17 +582,17 @@ static void test_markdown_with_embedded_fence_gets_theme_colors(void) {
     Fx fx = { 0 };
     fx_init_kind(&fx, "# Head\n```c\nint x;\n```\n`c` **b** *e* [l](u)", LEXER_MARKDOWN);
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(fg_is(&fx, 0, 3, theme.syn_heading));
-    TEST_ASSERT(fg_is(&fx, 1, 0, theme.syn_operator));
-    TEST_ASSERT(fg_is(&fx, 1, 3, theme.syn_constant));
-    TEST_ASSERT(fg_is(&fx, 2, 1, theme.syn_type));
-    TEST_ASSERT(fg_is(&fx, 2, 4, theme.fg));
-    TEST_ASSERT(fg_is(&fx, 4, 1, theme.syn_code));
-    TEST_ASSERT(fg_is(&fx, 4, 6, theme.syn_strong));
-    TEST_ASSERT(fg_is(&fx, 4, 12, theme.syn_emphasis));
-    TEST_ASSERT(fg_is(&fx, 4, 16, theme.syn_link));
-    TEST_ASSERT(fg_is(&fx, 4, 18, theme.syn_string));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 3, theme_role_color(theme, THEME_ROLE_SYN_HEADING)));
+    TEST_ASSERT(fg_is(&fx, 1, 0, theme_role_color(theme, THEME_ROLE_SYN_OPERATOR)));
+    TEST_ASSERT(fg_is(&fx, 1, 3, theme_role_color(theme, THEME_ROLE_SYN_CONSTANT)));
+    TEST_ASSERT(fg_is(&fx, 2, 1, theme_role_color(theme, THEME_ROLE_SYN_TYPE)));
+    TEST_ASSERT(fg_is(&fx, 2, 4, theme_role_color(theme, THEME_ROLE_FG)));
+    TEST_ASSERT(fg_is(&fx, 4, 1, theme_role_color(theme, THEME_ROLE_SYN_CODE)));
+    TEST_ASSERT(fg_is(&fx, 4, 6, theme_role_color(theme, THEME_ROLE_SYN_STRONG)));
+    TEST_ASSERT(fg_is(&fx, 4, 12, theme_role_color(theme, THEME_ROLE_SYN_EMPHASIS)));
+    TEST_ASSERT(fg_is(&fx, 4, 16, theme_role_color(theme, THEME_ROLE_SYN_LINK)));
+    TEST_ASSERT(fg_is(&fx, 4, 18, theme_role_color(theme, THEME_ROLE_SYN_STRING)));
     fx_destroy(&fx);
 }
 
@@ -590,19 +600,19 @@ static void test_shell_and_data_lexers_get_theme_colors(void) {
     Fx fx = { 0 };
     fx_init_kind(&fx, "echo $HOME <<EOF\nraw\nEOF", LEXER_SHELL);
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(fg_is(&fx, 0, 1, theme.syn_function));
-    TEST_ASSERT(fg_is(&fx, 0, 6, theme.syn_variable));
-    TEST_ASSERT(fg_is(&fx, 0, 12, theme.syn_operator));
-    TEST_ASSERT(fg_is(&fx, 1, 1, theme.syn_string));
-    TEST_ASSERT(fg_is(&fx, 2, 1, theme.syn_constant));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(fg_is(&fx, 0, 1, theme_role_color(theme, THEME_ROLE_SYN_FUNCTION)));
+    TEST_ASSERT(fg_is(&fx, 0, 6, theme_role_color(theme, THEME_ROLE_SYN_VARIABLE)));
+    TEST_ASSERT(fg_is(&fx, 0, 12, theme_role_color(theme, THEME_ROLE_SYN_OPERATOR)));
+    TEST_ASSERT(fg_is(&fx, 1, 1, theme_role_color(theme, THEME_ROLE_SYN_STRING)));
+    TEST_ASSERT(fg_is(&fx, 2, 1, theme_role_color(theme, THEME_ROLE_SYN_CONSTANT)));
     fx_destroy(&fx);
 
     fx_init_kind(&fx, "{\"k\": true}", LEXER_JSON);
     fx_render(&fx);
     theme = fx.ws.theme;
-    TEST_ASSERT(fg_is(&fx, 0, 2, theme.syn_property));
-    TEST_ASSERT(fg_is(&fx, 0, 7, theme.syn_constant));
+    TEST_ASSERT(fg_is(&fx, 0, 2, theme_role_color(theme, THEME_ROLE_SYN_PROPERTY)));
+    TEST_ASSERT(fg_is(&fx, 0, 7, theme_role_color(theme, THEME_ROLE_SYN_CONSTANT)));
     fx_destroy(&fx);
 }
 
@@ -620,8 +630,8 @@ static void test_palette_changes_syntax_colors(void) {
     TEST_ASSERT(fg_is(&fx, 0, 7, color_rgb(0x40, 0x50, 0x60)));
     TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax off")) == STATUS_OK);
     fx_render(&fx);
-    TEST_ASSERT(fg_is(&fx, 0, 1, fx.ws.theme.fg));
-    TEST_ASSERT(fg_is(&fx, 0, 7, fx.ws.theme.fg));
+    TEST_ASSERT(fg_is(&fx, 0, 1, theme_role_color(fx.ws.theme, THEME_ROLE_FG)));
+    TEST_ASSERT(fg_is(&fx, 0, 7, theme_role_color(fx.ws.theme, THEME_ROLE_FG)));
     fx_destroy(&fx);
 }
 
@@ -630,18 +640,19 @@ static void test_selection_overrides_syntax_but_keeps_its_color(void) {
     fx_init_c(&fx, "int value = 1;", ROWS, WIDE_COLS);
     FX_SET(&fx, 0, fwd(2, 8));
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(bg_is(&fx, 0, 3, theme.selection_bg));
-    CellColor under_selection =
-        color_is_default(theme.selection_fg) ? theme.fg : theme.selection_fg;
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(bg_is(&fx, 0, 3, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
+    CellColor under_selection = color_is_default(theme_role_color(theme, THEME_ROLE_SELECTION_FG))
+                                    ? theme_role_color(theme, THEME_ROLE_FG)
+                                    : theme_role_color(theme, THEME_ROLE_SELECTION_FG);
     TEST_ASSERT(fg_is(&fx, 0, 3, under_selection));
-    TEST_ASSERT(bg_is(&fx, 0, 6, theme.selection_bg));
-    TEST_ASSERT(bg_is(&fx, 0, 7, theme.cursor_bg));
-    TEST_ASSERT(fg_is(&fx, 0, 10, theme.syn_operator));
-    TEST_ASSERT(bg_is(&fx, 0, 10, theme.bg));
-    TEST_ASSERT(fg_is(&fx, 0, 12, theme.syn_number));
-    TEST_ASSERT(fg_is(&fx, 0, 0, theme.syn_type));
-    TEST_ASSERT(bg_is(&fx, 0, 0, theme.bg));
+    TEST_ASSERT(bg_is(&fx, 0, 6, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
+    TEST_ASSERT(bg_is(&fx, 0, 7, theme_role_color(theme, THEME_ROLE_CURSOR_BG)));
+    TEST_ASSERT(fg_is(&fx, 0, 10, theme_role_color(theme, THEME_ROLE_SYN_OPERATOR)));
+    TEST_ASSERT(bg_is(&fx, 0, 10, theme_role_color(theme, THEME_ROLE_BG)));
+    TEST_ASSERT(fg_is(&fx, 0, 12, theme_role_color(theme, THEME_ROLE_SYN_NUMBER)));
+    TEST_ASSERT(fg_is(&fx, 0, 0, theme_role_color(theme, THEME_ROLE_SYN_TYPE)));
+    TEST_ASSERT(bg_is(&fx, 0, 0, theme_role_color(theme, THEME_ROLE_BG)));
     fx_destroy(&fx);
 }
 
@@ -658,10 +669,10 @@ static void test_viewport_inside_block_comment_is_colored(void) {
     fx_init_c(&fx, (const char*)text.data, ROWS, WIDE_COLS);
     keys(&fx, "30j");
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0);
     for (uint16_t row = 0; row < ROWS - 2U; row += 1U) {
-        TEST_ASSERT(fg_is(&fx, row, 5, theme.syn_comment));
+        TEST_ASSERT(fg_is(&fx, row, 5, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
     }
     keys(&fx, "12j");
     fx_render(&fx);
@@ -669,8 +680,8 @@ static void test_viewport_inside_block_comment_is_colored(void) {
     for (uint16_t row = 0; row < ROWS - 1U; row += 1U) {
         if (fx_cell_is(&fx, row, 0, "*") && fx_cell_is(&fx, row, 1, "/")) {
             found_close = true;
-            TEST_ASSERT(fg_is(&fx, row, 1, theme.syn_comment));
-            TEST_ASSERT(fg_is(&fx, row, 4, theme.syn_type));
+            TEST_ASSERT(fg_is(&fx, row, 1, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
+            TEST_ASSERT(fg_is(&fx, row, 4, theme_role_color(theme, THEME_ROLE_SYN_TYPE)));
         }
     }
     TEST_ASSERT(found_close);
@@ -698,10 +709,10 @@ static void test_stale_states_render_while_relex_catches_up(void) {
     keys(&fx, "300j");
     TEST_ASSERT(editor_has_syntax_work(&fx.ws));
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0);
     TEST_ASSERT(editor_has_syntax_work(&fx.ws));
-    TEST_ASSERT(fg_is(&fx, 1, 1, theme.syn_type));
+    TEST_ASSERT(fg_is(&fx, 1, 1, theme_role_color(theme, THEME_ROLE_SYN_TYPE)));
     uint32_t steps = 0;
     while (editor_has_syntax_work(&fx.ws)) {
         TEST_ASSERT(editor_run_syntax(&fx.ws, 0, UINT64_MAX) == STATUS_OK);
@@ -711,9 +722,9 @@ static void test_stale_states_render_while_relex_catches_up(void) {
     TEST_ASSERT(steps >= 4);
     fx_render(&fx);
     for (uint16_t row = 0; row < ROWS - 1U; row += 1U) {
-        TEST_ASSERT(fg_is(&fx, row, 1, theme.syn_comment));
+        TEST_ASSERT(fg_is(&fx, row, 1, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
     }
-    TEST_ASSERT(fg_is(&fx, 1, 1, theme.syn_comment));
+    TEST_ASSERT(fg_is(&fx, 1, 1, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
     fx_destroy(&fx);
     heap_buf_destroy(&text);
 }

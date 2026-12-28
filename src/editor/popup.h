@@ -1,10 +1,15 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-11-28
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/arena.h"
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/keymap.h"
-#include "editor/mouse.h"
+#include "ui/hit_map.h"
 #include "editor/workspace.h"
 #include "term/grid.h"
 #include "term/layout.h"

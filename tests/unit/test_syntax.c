@@ -8,7 +8,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/ex.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "syntax/lex.h"
 #include "lex_c.h"
@@ -813,11 +813,17 @@ static void test_two_views_share_one_cache(void) {
     TEST_ASSERT(!syntax_is_clean(slot->syntax) || syntax_cache_lines_lexed(slot->syntax) > lexed);
     ws_focus_view(&fx.ws, second);
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     uint16_t right = ws_view_const(&fx.ws, second)->rect.x;
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 1, right)->fg, theme.syn_comment));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 1, 1)->fg, theme.syn_comment));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_comment));
+    TEST_ASSERT(color_eq(
+        cell_grid_at(fx.grid, 1, right)->fg, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)
+    ));
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 1, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_COMMENT))
+    );
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_COMMENT))
+    );
     fx_destroy(&fx);
 }
 
@@ -828,7 +834,7 @@ static CellColor token_fg(const Theme* theme, const RefLex* ref, uint64_t byte) 
             return theme_token_color(theme, spans[i].kind);
         }
     }
-    return theme->fg;
+    return theme_role_color(theme, THEME_ROLE_FG);
 }
 
 static void test_selection_spans_split_syntax_spans_exactly(void) {
@@ -840,7 +846,7 @@ static void test_selection_spans_split_syntax_spans_exactly(void) {
     ByteSlice src = slice_from_cstr(text);
     RefLex ref = { 0 };
     ref_lex(LEXER_C, src.ptr, src.len, &ref);
-    Theme theme = fx.ws.theme;
+    const Theme* theme = fx.ws.theme;
     const Selection* items = sel_set_items(fx_view(&fx)->sel);
     uint64_t count = sel_set_count(fx_view(&fx)->sel);
     for (uint64_t byte = 0; byte < src.len; byte += 1U) {
@@ -857,13 +863,13 @@ static void test_selection_spans_split_syntax_spans_exactly(void) {
         }
         const Cell* cell = cell_grid_at(fx.grid, 0, u16_from_u64(byte));
         if (!in_selection) {
-            TEST_ASSERT(color_eq(cell->bg, theme.bg));
-            TEST_ASSERT(color_eq(cell->fg, token_fg(&theme, &ref, byte)));
+            TEST_ASSERT(color_eq(cell->bg, theme_role_color(theme, THEME_ROLE_BG)));
+            TEST_ASSERT(color_eq(cell->fg, token_fg(theme, &ref, byte)));
         } else if (!is_cursor) {
-            TEST_ASSERT(!color_eq(cell->bg, theme.bg));
-            TEST_ASSERT(color_eq(cell->fg, token_fg(&theme, &ref, byte)));
+            TEST_ASSERT(!color_eq(cell->bg, theme_role_color(theme, THEME_ROLE_BG)));
+            TEST_ASSERT(color_eq(cell->fg, token_fg(theme, &ref, byte)));
         } else {
-            TEST_ASSERT(!color_eq(cell->bg, theme.bg));
+            TEST_ASSERT(!color_eq(cell->bg, theme_role_color(theme, THEME_ROLE_BG)));
         }
     }
     ref_destroy(&ref);
@@ -875,17 +881,25 @@ static void test_editor_undo_redo_update_highlighting(void) {
     make_c_fixture(&fx, "int a;\nint b;\nint c;\n");
     fx.ws.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    Theme theme = fx.ws.theme;
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_type));
+    const Theme* theme = fx.ws.theme;
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_TYPE))
+    );
     keys(&fx, "i/*\n<Esc>");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_comment));
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_COMMENT))
+    );
     keys(&fx, "u");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_type));
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_TYPE))
+    );
     keys(&fx, "U");
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme.syn_comment));
+    TEST_ASSERT(
+        color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_COMMENT))
+    );
     fx_destroy(&fx);
 }
 

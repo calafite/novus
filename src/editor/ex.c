@@ -26,7 +26,7 @@
 #include "editor/picker.h"
 #include "editor/search.h"
 #include "editor/structural.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/toggle_comment.h"
 #include "editor/tree.h"
 #include "editor/workspace.h"
@@ -863,12 +863,10 @@ static ExecStatus exec_palette(Workspace* ws, const ByteSlice* args, uint32_t ar
         return STATUS_ERR_INVALID;
     }
     if (argc == 1U) {
-        Theme t = { 0 };
-        if (!theme_preset(args[0], &t)) {
+        if (!theme_load_preset(ws->theme, args[0])) {
             ws_set_error(ws, "unknown theme preset");
             return STATUS_ERR_INVALID;
         }
-        ws->theme = t;
         return STATUS_OK;
     }
     CellColor color = color_default();
@@ -876,7 +874,7 @@ static ExecStatus exec_palette(Workspace* ws, const ByteSlice* args, uint32_t ar
         ws_set_error(ws, "invalid color (expected #RRGGBB or default)");
         return STATUS_ERR_INVALID;
     }
-    if (!theme_set_slot(&ws->theme, args[0], color)) {
+    if (!theme_set_slot(ws->theme, args[0], color)) {
         ws_set_error(ws, "unknown palette slot");
         return STATUS_ERR_INVALID;
     }
@@ -888,12 +886,10 @@ static ExecStatus exec_theme(Workspace* ws, const ByteSlice* args, uint32_t argc
         ws_set_error(ws, "usage: :theme <preset>");
         return STATUS_ERR_INVALID;
     }
-    Theme t = { 0 };
-    if (!theme_preset(args[0], &t)) {
+    if (!theme_load_preset(ws->theme, args[0])) {
         ws_set_error(ws, "unknown theme");
         return STATUS_ERR_INVALID;
     }
-    ws->theme = t;
     return STATUS_OK;
 }
 

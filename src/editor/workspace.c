@@ -26,7 +26,7 @@
 #include "editor/msgbuf.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/tree.h"
 #include "editor/words.h"
 #include "grammar/catalog.h"
@@ -1567,6 +1567,8 @@ void ws_destroy(Workspace* ws) {
     picker_destroy(&ws->picker);
     tree_state_destroy(&ws->tree);
     mouse_state_destroy(&ws->mouse);
+    theme_destroy(ws->theme);
+    ws->theme = nullptr;
     heap_buf_destroy(&ws->job.search.hits);
     sel_set_destroy(ws->job.structural.src);
     ws->job.structural.src = nullptr;
@@ -1710,12 +1712,17 @@ WsOptions ws_options_default(void) {
     ws->syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
     picker_init(&ws->picker);
     tree_state_init(&ws->tree);
-    mouse_state_init(&ws->mouse);
     ws->options = ws_options_default();
     ws->clock_minute = -1;
-    ws->theme = theme_default();
+    ws->theme = nullptr;
     ws->reg = REG_DEFAULT;
-    ExecStatus st = change_set_create(allocator_heap(), &ws->changes);
+    ExecStatus st = theme_create(allocator_heap(), &ws->theme);
+    if (st == STATUS_OK) {
+        st = mouse_state_init(&ws->mouse);
+    }
+    if (st == STATUS_OK) {
+        st = change_set_create(allocator_heap(), &ws->changes);
+    }
     if (st == STATUS_OK) {
         st = grammar_registry_create(allocator_heap(), &ws->grammars);
     }

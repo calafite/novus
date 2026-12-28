@@ -11,7 +11,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/ex.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
@@ -108,11 +108,11 @@ static void make_project(const TmpDir* t) {
 }
 
 static IgnoreVerdict verdict(const char* rules, const char* path, bool is_dir) {
-    IgnoreSet set;
-    ignore_set_init(&set);
-    TEST_ASSERT(ignore_set_parse(&set, slice_from_cstr(rules)) == STATUS_OK);
-    IgnoreVerdict got = ignore_set_match(&set, slice_from_cstr(path), is_dir);
-    ignore_set_destroy(&set);
+    IgnoreSet* set = nullptr;
+    TEST_ASSERT(ignore_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(ignore_set_parse(set, slice_from_cstr(rules)) == STATUS_OK);
+    IgnoreVerdict got = ignore_set_match(set, slice_from_cstr(path), is_dir);
+    ignore_set_destroy(set);
     return got;
 }
 
@@ -214,13 +214,13 @@ static void test_gitignore_ancestors_and_caps(void) {
     memset(long_rule, 'a', sizeof(long_rule));
     long_rule[sizeof(long_rule) - 2U] = '\n';
     long_rule[sizeof(long_rule) - 1U] = '\0';
-    IgnoreSet set;
-    ignore_set_init(&set);
-    TEST_ASSERT(ignore_set_parse(&set, slice_from_cstr(long_rule)) == STATUS_OK);
-    TEST_ASSERT(ignore_set_count(&set) == 0);
-    TEST_ASSERT(ignore_set_parse(&set, slice_from_cstr("ok\n")) == STATUS_OK);
-    TEST_ASSERT(ignore_set_count(&set) == 1U);
-    ignore_set_destroy(&set);
+    IgnoreSet* set = nullptr;
+    TEST_ASSERT(ignore_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(ignore_set_parse(set, slice_from_cstr(long_rule)) == STATUS_OK);
+    TEST_ASSERT(ignore_set_count(set) == 0);
+    TEST_ASSERT(ignore_set_parse(set, slice_from_cstr("ok\n")) == STATUS_OK);
+    TEST_ASSERT(ignore_set_count(set) == 1U);
+    ignore_set_destroy(set);
 
     char deep[800];
     uint64_t at = 0;
@@ -1202,7 +1202,7 @@ static void use_look(Fx* fx, bool icons) {
     fx->ws.options.ui = ui_options_default();
     fx->ws.options.ui.icons = icons;
     fx->ws.options.ui.clock = false;
-    fx->ws.theme = theme_default();
+    theme_reset_default(fx->ws.theme);
     ws_resize(&fx->ws, fx->ws.rows, fx->ws.cols);
 }
 
@@ -1248,13 +1248,22 @@ static void test_render_ascii_and_nerd(void) {
             TEST_ASSERT((uint32_t)rect.x + rect.w == WIDTHS_UNDER_TEST[w]);
             const Cell* selected_cell = cell_after(fx, (uint16_t)deep, "deep");
             TEST_ASSERT(selected_cell != nullptr);
-            TEST_ASSERT(color_eq(selected_cell->bg, fx->ws.theme.tree_selected_bg));
+            TEST_ASSERT(color_eq(
+                selected_cell->bg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_SELECTED_BG)
+            ));
             const Cell* plain_cell = cell_after(fx, (uint16_t)zeta, "zeta.c");
             TEST_ASSERT(plain_cell != nullptr);
-            TEST_ASSERT(color_eq(plain_cell->bg, fx->ws.theme.tree_bg));
-            TEST_ASSERT(color_eq(plain_cell->fg, fx->ws.theme.tree_file_fg));
+            TEST_ASSERT(
+                color_eq(plain_cell->bg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_BG))
+            );
+            TEST_ASSERT(
+                color_eq(plain_cell->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_FILE_FG))
+            );
             const Cell* dir_cell = cell_after(fx, (uint16_t)alpha, "alpha");
-            TEST_ASSERT(dir_cell != nullptr && color_eq(dir_cell->fg, fx->ws.theme.tree_dir_fg));
+            TEST_ASSERT(
+                dir_cell != nullptr
+                && color_eq(dir_cell->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_DIR_FG))
+            );
             TEST_ASSERT(!fx->cursor.visible);
             tree_fx_destroy(&tf);
         }
@@ -1325,10 +1334,10 @@ static void test_highlighting_open_modified_diagnostics(void) {
     const Cell* c_leaf = cell_after(fx, (uint16_t)leaf_row, "leaf.c");
     const Cell* c_beta = cell_after(fx, (uint16_t)beta_row, "Beta.md");
     TEST_ASSERT(c_zeta != nullptr && c_leaf != nullptr && c_beta != nullptr);
-    TEST_ASSERT(color_eq(c_zeta->fg, fx->ws.theme.tree_current_fg));
+    TEST_ASSERT(color_eq(c_zeta->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_CURRENT_FG)));
     TEST_ASSERT((c_zeta->attrs & CELL_ATTR_BOLD) != 0);
-    TEST_ASSERT(color_eq(c_leaf->fg, fx->ws.theme.tree_open_fg));
-    TEST_ASSERT(color_eq(c_beta->fg, fx->ws.theme.tree_file_fg));
+    TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_OPEN_FG)));
+    TEST_ASSERT(color_eq(c_beta->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_FILE_FG)));
 
     BufferSlot* slot = ws_buffer(&fx->ws, leaf);
     ByteSlice msg = slice_from_cstr("bad");
@@ -1337,16 +1346,18 @@ static void test_highlighting_open_modified_diagnostics(void) {
     fx_render(fx);
     leaf_row = find_row(fx, "leaf.c");
     c_leaf = cell_after(fx, (uint16_t)leaf_row, "leaf.c");
-    TEST_ASSERT(color_eq(c_leaf->fg, fx->ws.theme.tree_warning_fg));
+    TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_WARNING_FG)));
     TEST_ASSERT(row_has(fx, (uint16_t)leaf_row, "W "));
     int32_t deep_row = find_row(fx, "deep");
     int32_t alpha_row = find_row(fx, "alpha");
-    TEST_ASSERT(
-        color_eq(cell_after(fx, (uint16_t)deep_row, "deep")->fg, fx->ws.theme.tree_warning_fg)
-    );
-    TEST_ASSERT(
-        color_eq(cell_after(fx, (uint16_t)alpha_row, "alpha")->fg, fx->ws.theme.tree_warning_fg)
-    );
+    TEST_ASSERT(color_eq(
+        cell_after(fx, (uint16_t)deep_row, "deep")->fg,
+        theme_role_color(fx->ws.theme, THEME_ROLE_TREE_WARNING_FG)
+    ));
+    TEST_ASSERT(color_eq(
+        cell_after(fx, (uint16_t)alpha_row, "alpha")->fg,
+        theme_role_color(fx->ws.theme, THEME_ROLE_TREE_WARNING_FG)
+    ));
     TEST_ASSERT(row_has(fx, (uint16_t)alpha_row, "W "));
     TEST_ASSERT(!row_has(fx, (uint16_t)find_row(fx, "Beta.md"), "W "));
 
@@ -1354,13 +1365,15 @@ static void test_highlighting_open_modified_diagnostics(void) {
     TEST_ASSERT(lsp_diags_finish(&slot->lsp.diags) == STATUS_OK);
     fx_render(fx);
     leaf_row = find_row(fx, "leaf.c");
-    TEST_ASSERT(
-        color_eq(cell_after(fx, (uint16_t)leaf_row, "leaf.c")->fg, fx->ws.theme.tree_error_fg)
-    );
+    TEST_ASSERT(color_eq(
+        cell_after(fx, (uint16_t)leaf_row, "leaf.c")->fg,
+        theme_role_color(fx->ws.theme, THEME_ROLE_TREE_ERROR_FG)
+    ));
     alpha_row = find_row(fx, "alpha");
-    TEST_ASSERT(
-        color_eq(cell_after(fx, (uint16_t)alpha_row, "alpha")->fg, fx->ws.theme.tree_error_fg)
-    );
+    TEST_ASSERT(color_eq(
+        cell_after(fx, (uint16_t)alpha_row, "alpha")->fg,
+        theme_role_color(fx->ws.theme, THEME_ROLE_TREE_ERROR_FG)
+    ));
     TEST_ASSERT(row_has(fx, (uint16_t)alpha_row, "E "));
 
     ws_focus_view(&fx->ws, fx->ws.focus);
@@ -1496,7 +1509,9 @@ static void test_commands_and_options(void) {
     TEST_ASSERT(fx.ws.tree.visible && fx.ws.tree.focused);
 
     ex(&fx, "palette tree_bg #112233");
-    TEST_ASSERT(color_eq(fx.ws.theme.tree_bg, color_rgb(0x11, 0x22, 0x33)));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_TREE_BG), color_rgb(0x11, 0x22, 0x33))
+    );
     TEST_ASSERT(ex_status(&fx, "palette tree_nope #112233") == STATUS_ERR_INVALID);
     fx_destroy(&fx);
     tmp_remove(&tmp);
@@ -1516,24 +1531,30 @@ static void test_palette_slots_in_every_preset(void) {
         }
     }
     TEST_ASSERT(found == 12U);
+    Theme* theme = nullptr;
+    TEST_ASSERT(theme_create(allocator_heap(), &theme) == STATUS_OK);
+    Theme* copy = nullptr;
+    TEST_ASSERT(theme_create(allocator_heap(), &copy) == STATUS_OK);
     for (uint32_t p = 0; p < theme_preset_count(); p += 1U) {
-        Theme theme = { 0 };
-        TEST_ASSERT(theme_preset(theme_preset_name(p), &theme));
-        TEST_ASSERT(!color_is_default(theme.tree_dir_fg));
-        TEST_ASSERT(!color_is_default(theme.tree_error_fg));
-        TEST_ASSERT(!color_is_default(theme.tree_warning_fg));
-        TEST_ASSERT(!color_is_default(theme.tree_guide_fg));
-        TEST_ASSERT(!color_is_default(theme.tree_selected_bg));
-        TEST_ASSERT(!color_is_default(theme.tree_open_fg));
-        TEST_ASSERT(!color_is_default(theme.tree_current_fg));
-        TEST_ASSERT(!color_is_default(theme.tree_modified_fg));
+        TEST_ASSERT(theme_load_preset(theme, theme_preset_name(p)));
+        TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_DIR_FG)));
+        TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_ERROR_FG)));
+        TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_WARNING_FG)));
+        TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_GUIDE_FG)));
+        TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_SELECTED_BG)));
+        TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_OPEN_FG)));
+        TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_CURRENT_FG)));
+        TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_MODIFIED_FG)));
         for (uint32_t s = 0; s < sizeof(SLOTS) / sizeof(SLOTS[0]); s += 1U) {
-            Theme copy = theme;
-            TEST_ASSERT(theme_set_slot(&copy, slice_from_cstr(SLOTS[s]), color_rgb(9, 8, 7)));
+            theme_copy(copy, theme);
+            TEST_ASSERT(theme_set_slot(copy, slice_from_cstr(SLOTS[s]), color_rgb(9, 8, 7)));
         }
     }
-    Theme warm = theme_default();
-    TEST_ASSERT(!color_is_default(warm.tree_bg) && !color_is_default(warm.tree_file_fg));
+    theme_reset_default(theme);
+    TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_BG)));
+    TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_FILE_FG)));
+    theme_destroy(copy);
+    theme_destroy(theme);
 }
 
 static void test_prompt_rendering_and_label(void) {

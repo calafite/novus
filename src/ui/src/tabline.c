@@ -10,7 +10,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
 #include "term/grid.h"
@@ -67,7 +67,8 @@ static TabInfo tab_info(const Workspace* ws, BufferId id) {
     uint64_t warnings = slot->lsp.diags.counts[LSP_SEV_WARNING];
     info.diag_count = errors + warnings;
     info.diag_icon = errors > 0 ? ICON_ERROR : ICON_WARNING;
-    info.diag_color = errors > 0 ? ws->theme.diag_error : ws->theme.diag_warning;
+    info.diag_color =
+        theme_role_color(ws->theme, errors > 0 ? THEME_ROLE_DIAG_ERROR : THEME_ROLE_DIAG_WARNING);
     info.name_cols = ui_text_cols(info.name, wm);
     return info;
 }
@@ -100,10 +101,14 @@ static uint32_t tab_cols(const Workspace* ws, const TabInfo* info) {
 }
 
 static ExecStatus draw_tab(UiRow* row, const Workspace* ws, const TabInfo* info) {
-    const Theme* theme = &ws->theme;
+    const Theme* theme = ws->theme;
     WidthMode wm = ws->options.layout.width_mode;
-    CellColor fg = info->active ? theme->tab_active_fg : theme->tab_inactive_fg;
-    CellColor bg = info->active ? theme->tab_active_bg : theme->tab_inactive_bg;
+    CellColor fg = theme_role_color(
+        theme, info->active ? THEME_ROLE_TAB_ACTIVE_FG : THEME_ROLE_TAB_INACTIVE_FG
+    );
+    CellColor bg = theme_role_color(
+        theme, info->active ? THEME_ROLE_TAB_ACTIVE_BG : THEME_ROLE_TAB_INACTIVE_BG
+    );
     uint8_t attrs = info->active ? (uint8_t)(CELL_ATTR_BOLD | CELL_ATTR_ITALIC) : 0U;
     bool cut = false;
     ByteSlice name = shown_name(info, wm, &cut);
@@ -131,14 +136,18 @@ static ExecStatus draw_tab(UiRow* row, const Workspace* ws, const TabInfo* info)
     if (st == STATUS_OK && info->dirty) {
         st = ui_row_spaces(row, 1, fg, bg, 0);
         if (st == STATUS_OK) {
-            st = ui_row_glyph(row, ICON_MODIFIED, theme->tab_modified, bg, 0);
+            st = ui_row_glyph(
+                row, ICON_MODIFIED, theme_role_color(theme, THEME_ROLE_TAB_MODIFIED), bg, 0
+            );
         }
     }
     if (st == STATUS_OK) {
         st = ui_row_spaces(row, 1, fg, bg, 0);
     }
     if (st == STATUS_OK) {
-        CellColor close_fg = info->active ? theme->tab_close : theme->tab_inactive_fg;
+        CellColor close_fg = theme_role_color(
+            theme, info->active ? THEME_ROLE_TAB_CLOSE : THEME_ROLE_TAB_INACTIVE_FG
+        );
         st = ui_row_glyph(row, ICON_CLOSE, close_fg, bg, 0);
     }
     if (st == STATUS_OK) {
@@ -182,10 +191,19 @@ static ExecStatus record_tab_hits(
     if (ws->top_rows == 0 || ws->cols == 0) {
         return STATUS_OK;
     }
-    const Theme* theme = &ws->theme;
+    const Theme* theme = ws->theme;
+    CellColor bar_fg = theme_role_color(theme, THEME_ROLE_TABLINE_FG);
+    CellColor bar_bg = theme_role_color(theme, THEME_ROLE_TABLINE_BG);
     bool nerd = ws->options.ui.icons;
-    UiRow row = ui_row_make(grid, 0, 0, ws->cols, ws->options.layout.width_mode, nerd);
-    ExecStatus st = ui_row_fill(&row, theme->tabline_fg, theme->tabline_bg, 0);
+    UiRow row = ui_row_make((UiRowSpec){
+        .grid = grid,
+        .row = 0,
+        .x = 0,
+        .width = ws->cols,
+        .width_mode = ws->options.layout.width_mode,
+        .nerd = nerd,
+    });
+    ExecStatus st = ui_row_fill(&row, bar_fg, bar_bg, 0);
     if (st != STATUS_OK) {
         return st;
     }
@@ -229,10 +247,14 @@ static ExecStatus record_tab_hits(
         if (room == 0 || (need > room && room < TAB_MIN_VISIBLE && i > first)) {
             break;
         }
-        UiRow span = ui_row_make(
-            grid, 0, u16_from_u32(x), u16_from_u32(min_u32(need, room)),
-            ws->options.layout.width_mode, nerd
-        );
+        UiRow span = ui_row_make((UiRowSpec){
+            .grid = grid,
+            .row = 0,
+            .x = u16_from_u32(x),
+            .width = u16_from_u32(min_u32(need, room)),
+            .width_mode = ws->options.layout.width_mode,
+            .nerd = nerd,
+        });
         st = draw_tab(&span, ws, &tabs[i]);
         if (st != STATUS_OK) {
             return st;
@@ -250,17 +272,29 @@ static ExecStatus record_tab_hits(
     }
     bool hidden_right = clipped_last || last_shown + 1U < count;
     if (first > 0) {
-        UiRow edge = ui_row_make(grid, 0, 0, 1, ws->options.layout.width_mode, nerd);
-        st = ui_row_glyph(&edge, ICON_SEP_THIN_LEFT, theme->tabline_fg, theme->tabline_bg, 0);
+        UiRow edge = ui_row_make((UiRowSpec){
+            .grid = grid,
+            .row = 0,
+            .x = 0,
+            .width = 1,
+            .width_mode = ws->options.layout.width_mode,
+            .nerd = nerd,
+        });
+        st = ui_row_glyph(&edge, ICON_SEP_THIN_LEFT, bar_fg, bar_bg, 0);
         if (st != STATUS_OK) {
             return st;
         }
     }
     if (hidden_right) {
-        UiRow edge = ui_row_make(
-            grid, 0, u16_from_u32(avail_total - 1U), 1, ws->options.layout.width_mode, nerd
-        );
-        st = ui_row_glyph(&edge, ICON_SEP_THIN_RIGHT, theme->tabline_fg, theme->tabline_bg, 0);
+        UiRow edge = ui_row_make((UiRowSpec){
+            .grid = grid,
+            .row = 0,
+            .x = u16_from_u32(avail_total - 1U),
+            .width = 1,
+            .width_mode = ws->options.layout.width_mode,
+            .nerd = nerd,
+        });
+        st = ui_row_glyph(&edge, ICON_SEP_THIN_RIGHT, bar_fg, bar_bg, 0);
     }
     return st;
 }

@@ -647,7 +647,7 @@ static ExecStatus load_level_gitignore(
 }
 
 static bool is_gitignored(
-    const IgnoreSet* level_sets,
+    IgnoreSet* const* level_sets,
     const uint32_t* prefix_lens,
     uint32_t max_level,
     ByteSlice rel_path,
@@ -655,7 +655,7 @@ static bool is_gitignored(
 ) {
     IgnoreVerdict verdict = IGNORE_UNSET;
     for (uint32_t level = 0; level <= max_level; level += 1U) {
-        const IgnoreSet* set = &level_sets[level];
+        const IgnoreSet* set = level_sets[level];
         if (ignore_set_count(set) == 0U) {
             continue;
         }
@@ -705,7 +705,7 @@ static bool is_gitignored(
     heap_buf_init(&gi_path);
     heap_buf_init(&gi_data);
 
-    IgnoreSet level_sets[PICKER_MAX_DEPTH + 1U] = { 0 };
+    IgnoreSet* level_sets[PICKER_MAX_DEPTH + 1U] = { 0 };
     uint32_t level_prefix_len[PICKER_MAX_DEPTH + 1U] = { 0 };
     uint32_t active_levels = 0U;
 
@@ -718,7 +718,8 @@ static bool is_gitignored(
             ((const DirWorkItem*)work_stack.data)[work_stack.len / (uint64_t)sizeof(DirWorkItem)];
         while (active_levels > cur.depth) {
             active_levels -= 1U;
-            ignore_set_destroy(&level_sets[active_levels]);
+            ignore_set_destroy(level_sets[active_levels]);
+            level_sets[active_levels] = nullptr;
         }
         cur_rel_buf.len = 0;
         if (cur.rel_len > 0) {
@@ -754,10 +755,13 @@ static bool is_gitignored(
 
         assert(cur.depth == active_levels);
         assert(cur.depth <= PICKER_MAX_DEPTH);
-        ignore_set_init(&level_sets[cur.depth]);
+        st = ignore_set_create(allocator_heap(), &level_sets[cur.depth]);
+        if (st != STATUS_OK) {
+            break;
+        }
         level_prefix_len[cur.depth] = cur_rel.len == 0 ? 0U : u32_from_u64(cur_rel.len + 1U);
         active_levels += 1U;
-        st = load_level_gitignore(&level_sets[cur.depth], scratch, dir_path, &gi_path, &gi_data);
+        st = load_level_gitignore(level_sets[cur.depth], scratch, dir_path, &gi_path, &gi_data);
         if (st != STATUS_OK) {
             break;
         }
@@ -844,7 +848,8 @@ static bool is_gitignored(
 
     while (active_levels > 0U) {
         active_levels -= 1U;
-        ignore_set_destroy(&level_sets[active_levels]);
+        ignore_set_destroy(level_sets[active_levels]);
+        level_sets[active_levels] = nullptr;
     }
     heap_buf_destroy(&gi_data);
     heap_buf_destroy(&gi_path);

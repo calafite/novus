@@ -6,6 +6,7 @@
 #include "editor/mouse.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/slab.h"
@@ -41,97 +42,28 @@ typedef struct {
  * reports whether a terminal cell coordinate falls inside a screen rectangle.
  *
  * @param rect screen rectangle to test.
- * @param col zero-based terminal column.
+ * @param column zero-based terminal column.
  * @param row zero-based terminal row.
  * @return true when the cell lies within the rectangle bounds.
  */
-[[nodiscard]] static bool rect_contains(ViewRect rect, uint16_t col, uint16_t row) {
-    const bool in_col = col >= rect.x && (uint32_t)col < (uint32_t)rect.x + rect.w;
-    const bool in_row = row >= rect.y && (uint32_t)row < (uint32_t)rect.y + rect.h;
-    return in_col && in_row;
-}
-
-/**
- * initializes an empty hit map.
- *
- * @param map hit map to initialize, must not be null.
- */
-void hit_map_init(HitMap* map) {
-    assert(map != nullptr);
-
-    heap_buf_init(&map->regions);
-}
-
-/**
- * releases heap storage owned by a hit map.
- *
- * @param map hit map to destroy, must not be null.
- */
-void hit_map_destroy(HitMap* map) {
-    assert(map != nullptr);
-
-    heap_buf_destroy(&map->regions);
-}
-
-/**
- * clears all recorded hit regions without releasing underlying capacity.
- *
- * @param map hit map to reset, must not be null.
- */
-void hit_map_clear(HitMap* map) {
-    assert(map != nullptr);
-
-    map->regions.len = 0;
-}
-
-/**
- * appends a clickable region to the hit map in paint order.
- *
- * @param map hit map to update, must not be null.
- * @param rect screen-space cell rectangle of the interactive element.
- * @param kind interactive element category.
- * @param index element-specific target identifier or list index.
- * @return success on append, or an out-of-memory error.
- */
-[[nodiscard]] ExecStatus hit_map_push(HitMap* map, ViewRect rect, HitKind kind, uint32_t index) {
-    assert(map != nullptr);
-
-    const HitRegion region = { .rect = rect, .kind = kind, .index = index };
-    return heap_buf_append(&map->regions, &region, (uint64_t)sizeof(region));
-}
-
-/**
- * finds the topmost recorded hit region containing a terminal cell.
- *
- * @param map hit map to query, must not be null.
- * @param col zero-based terminal column.
- * @param row zero-based terminal row.
- * @return topmost matching hit region, or null when no region contains the cell.
- */
-[[nodiscard]] const HitRegion* hit_map_find(const HitMap* map, uint16_t col, uint16_t row) {
-    assert(map != nullptr);
-
-    const uint64_t count = map->regions.len / (uint64_t)sizeof(HitRegion);
-    const HitRegion* items = (const HitRegion*)map->regions.data;
-    for (uint64_t index = count; index > 0; index -= 1U) {
-        const HitRegion* region = &items[index - 1U];
-        if (rect_contains(region->rect, col, row)) {
-            return region;
-        }
-    }
-    return nullptr;
+[[nodiscard]] static bool rect_contains(ViewRect rect, u16 column, u16 row) {
+    const bool in_column =
+        column >= rect.x && static_cast(u32, column) < static_cast(u32, rect.x) + rect.w;
+    const bool in_row = row >= rect.y && static_cast(u32, row) < static_cast(u32, rect.y) + rect.h;
+    return in_column && in_row;
 }
 
 /**
  * initializes mouse interaction state and its underlying hit map.
  *
  * @param mouse mouse state to initialize, must not be null.
+ * @return execution status; STATUS_OK on success or error status.
  */
-void mouse_state_init(MouseState* mouse) {
+[[nodiscard]] ExecStatus mouse_state_init(MouseState* mouse) {
     assert(mouse != nullptr);
 
     *mouse = (MouseState){ 0 };
-    hit_map_init(&mouse->hits);
+    return hit_map_create(allocator_heap(), &mouse->hits);
 }
 
 /**
@@ -142,7 +74,8 @@ void mouse_state_init(MouseState* mouse) {
 void mouse_state_destroy(MouseState* mouse) {
     assert(mouse != nullptr);
 
-    hit_map_destroy(&mouse->hits);
+    hit_map_destroy(mouse->hits);
+    mouse->hits = nullptr;
 }
 
 /**
@@ -1054,7 +987,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     *out_handled = true;
     const uint16_t col = u16_from_u32(event->as.mouse.column);
     const uint16_t row = u16_from_u32(event->as.mouse.row);
-    const HitRegion* hit = hit_map_find(&workspace->mouse.hits, col, row);
+    const HitRegion* hit = hit_map_find(workspace->mouse.hits, col, row);
 
     switch (workspace->mode) {
     case MODE_PICKER:
@@ -1155,7 +1088,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
 
     const uint16_t col = u16_from_u32(event->as.mouse.column);
     const uint16_t row = u16_from_u32(event->as.mouse.row);
-    const HitRegion* hit = hit_map_find(&workspace->mouse.hits, col, row);
+    const HitRegion* hit = hit_map_find(workspace->mouse.hits, col, row);
     status = press_chrome_hit(workspace, hit, &handled);
     if (handled || status != STATUS_OK) {
         return status;
@@ -1213,7 +1146,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
 
     switch (workspace->mode) {
     case MODE_PICKER: {
-        const HitRegion* hit = hit_map_find(&workspace->mouse.hits, col, row);
+        const HitRegion* hit = hit_map_find(workspace->mouse.hits, col, row);
         if (hit != nullptr && hit->kind == HIT_PICKER_ITEM) {
             picker_wheel(workspace, down);
         }

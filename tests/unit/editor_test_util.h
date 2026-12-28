@@ -13,7 +13,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/render.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "selection/selection.h"
 #include "term/grid.h"
@@ -65,7 +65,7 @@ static inline const Buffer* fx_buf_c(const Fx* fx) {
 static inline void fx_pin_classic_look(Workspace* ws) {
     ws->options.ui = ui_options_classic();
     ws->options.layout.relative_line_numbers = false;
-    ws->theme = theme_terminal();
+    theme_reset_terminal(ws->theme);
     ws->options.auto_pairs = false;
     ws->options.auto_completion = false;
     ws_relayout(ws);

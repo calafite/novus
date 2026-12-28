@@ -11,7 +11,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/render.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
 #include "lsp/overlay.h"
@@ -63,7 +63,7 @@ static void modern_look(Fx* fx, bool icons) {
     fx->ws.options.ui.icons = icons;
     fx->ws.options.ui.inlay_hints = true;
     fx->ws.options.layout.relative_line_numbers = true;
-    fx->ws.theme = theme_default();
+    theme_reset_default(fx->ws.theme);
     fx->ws.clock_minute = 9 * 60 + 5;
     ws_relayout(&fx->ws);
     fx_view(fx)->cfg.show_line_numbers = true;
@@ -137,13 +137,15 @@ static void test_tabline_active_inactive_and_modified(void) {
             TEST_ASSERT(col >= 0);
             const Cell* a = cell_grid_at(fx.grid, 0, u16_from_u32((uint32_t)col));
             TEST_ASSERT((a->attrs & CELL_ATTR_BOLD) != 0 && (a->attrs & CELL_ATTR_ITALIC) != 0);
-            TEST_ASSERT(color_eq(a->fg, fx.ws.theme.tab_active_fg));
+            TEST_ASSERT(color_eq(a->fg, theme_role_color(fx.ws.theme, THEME_ROLE_TAB_ACTIVE_FG)));
             if (WIDTHS[w] >= 80U) {
                 int32_t icol = find_col(&fx, 0, "lib.rs");
                 TEST_ASSERT(icol >= 0 && find_col(&fx, 0, "notes.md") >= 0);
                 const Cell* ic = cell_grid_at(fx.grid, 0, u16_from_u32((uint32_t)icol));
                 TEST_ASSERT((ic->attrs & CELL_ATTR_BOLD) == 0);
-                TEST_ASSERT(color_eq(ic->fg, fx.ws.theme.tab_inactive_fg));
+                TEST_ASSERT(
+                    color_eq(ic->fg, theme_role_color(fx.ws.theme, THEME_ROLE_TAB_INACTIVE_FG))
+                );
             }
             TEST_ASSERT(!row_has(&fx, 0, "\xE2\x97\x8F") && !row_has(&fx, 0, " + "));
             keys(&fx, "ix<Esc>");
@@ -252,11 +254,20 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
         }
         TEST_ASSERT(other != nullptr && (other->attrs & CELL_ATTR_DIM) != 0);
         uint16_t last = u16_from_u32(WIDTHS[w] - 1U);
-        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 2, last)->bg, fx.ws.theme.cursorline_bg));
-        TEST_ASSERT(!color_eq(cell_grid_at(fx.grid, 1, last)->bg, fx.ws.theme.cursorline_bg));
+        TEST_ASSERT(color_eq(
+            cell_grid_at(fx.grid, 2, last)->bg,
+            theme_role_color(fx.ws.theme, THEME_ROLE_CURSORLINE_BG)
+        ));
+        TEST_ASSERT(!color_eq(
+            cell_grid_at(fx.grid, 1, last)->bg,
+            theme_role_color(fx.ws.theme, THEME_ROLE_CURSORLINE_BG)
+        ));
         fx.ws.options.ui.cursorline = false;
         fx_render(&fx);
-        TEST_ASSERT(!color_eq(cell_grid_at(fx.grid, 2, last)->bg, fx.ws.theme.cursorline_bg));
+        TEST_ASSERT(!color_eq(
+            cell_grid_at(fx.grid, 2, last)->bg,
+            theme_role_color(fx.ws.theme, THEME_ROLE_CURSORLINE_BG)
+        ));
         fx_destroy(&fx);
     }
 }
@@ -292,7 +303,10 @@ static void test_indent_guides(void) {
         TEST_ASSERT(cell_text_is(&fx, 5, 3, "w"));
         TEST_ASSERT(cell_text_is(&fx, 0, 0, "f"));
         TEST_ASSERT(cell_text_is(&fx, 6, 0, "}"));
-        TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 1, 4)->fg, fx.ws.theme.indent_guide_fg));
+        TEST_ASSERT(color_eq(
+            cell_grid_at(fx.grid, 1, 4)->fg,
+            theme_role_color(fx.ws.theme, THEME_ROLE_INDENT_GUIDE_FG)
+        ));
         FX_TEXT(&fx, "fn f() {\n        x\n\ty\n  \t z\n\n   w\n}\n");
 
         const Selection sel = fwd(9, 18);
@@ -368,15 +382,24 @@ static void test_statusline_render_all_widths(void) {
             if (WIDTHS[w] >= 80U) {
                 TEST_ASSERT(row_has(&fx, last, "09:05"));
             }
-            TEST_ASSERT(color_eq(cell_grid_at(fx.grid, last, 1)->bg, fx.ws.theme.mode_normal_bg));
+            TEST_ASSERT(color_eq(
+                cell_grid_at(fx.grid, last, 1)->bg,
+                theme_role_color(fx.ws.theme, THEME_ROLE_MODE_NORMAL_BG)
+            ));
             keys(&fx, "i");
             fx_render(&fx);
             TEST_ASSERT(row_has(&fx, last, "INSERT"));
-            TEST_ASSERT(color_eq(cell_grid_at(fx.grid, last, 1)->bg, fx.ws.theme.mode_insert_bg));
+            TEST_ASSERT(color_eq(
+                cell_grid_at(fx.grid, last, 1)->bg,
+                theme_role_color(fx.ws.theme, THEME_ROLE_MODE_INSERT_BG)
+            ));
             keys(&fx, "<Esc>v");
             fx_render(&fx);
             TEST_ASSERT(row_has(&fx, last, "SELECT"));
-            TEST_ASSERT(color_eq(cell_grid_at(fx.grid, last, 1)->bg, fx.ws.theme.mode_select_bg));
+            TEST_ASSERT(color_eq(
+                cell_grid_at(fx.grid, last, 1)->bg,
+                theme_role_color(fx.ws.theme, THEME_ROLE_MODE_SELECT_BG)
+            ));
             fx.ws.options.ui.clock = false;
             fx_render(&fx);
             TEST_ASSERT(!row_has(&fx, last, "09:05"));
@@ -504,7 +527,10 @@ static void test_command_feedback(void) {
     fx_render(&fx);
     bool found_error_face = false;
     for (uint16_t c = 0; c < cell_grid_cols(fx.grid); c += 1U) {
-        if (color_eq(cell_grid_at(fx.grid, TALL - 1U, c)->fg, fx.ws.theme.message_error_fg)) {
+        if (color_eq(
+                cell_grid_at(fx.grid, TALL - 1U, c)->fg,
+                theme_role_color(fx.ws.theme, THEME_ROLE_MESSAGE_ERROR_FG)
+            )) {
             found_error_face = true;
         }
     }
@@ -562,7 +588,7 @@ static void test_inlay_hint_layout_and_cursor(void) {
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "let x: i32 = 1;"));
     const Cell* hint = cell_grid_at(fx.grid, 0, 5);
     TEST_ASSERT((hint->attrs & CELL_ATTR_ITALIC) != 0);
-    TEST_ASSERT(color_eq(hint->fg, fx.ws.theme.inlay_hint_fg));
+    TEST_ASSERT(color_eq(hint->fg, theme_role_color(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG)));
     FX_TEXT(&fx, "let x = 1;\n");
 
     FX_SET(&fx, 0, fwd(4, 5));
@@ -614,9 +640,9 @@ static void test_inlay_hint_wrap_and_insert_cursor(void) {
 static void test_inlay_hint_kind_colors_and_fallback(void) {
     Fx fx = { 0 };
     hints_fixture(&fx, "ab = 1;\n", 40);
-    fx.ws.theme.inlay_hint_fg = color_rgb(180, 180, 180);
-    fx.ws.theme.syn_type = color_rgb(240, 80, 80);
-    fx.ws.theme.syn_variable = color_rgb(80, 180, 240);
+    theme_set_role(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG, color_rgb(180, 180, 180));
+    theme_set_role(fx.ws.theme, THEME_ROLE_SYN_TYPE, color_rgb(240, 80, 80));
+    theme_set_role(fx.ws.theme, THEME_ROLE_SYN_VARIABLE, color_rgb(80, 180, 240));
     add_styled_hint(&fx, 2, ": T", LAYOUT_VIRT_STYLE_TYPE);
     add_styled_hint(&fx, 2, " p", LAYOUT_VIRT_STYLE_PARAMETER);
     add_hint(&fx, 2, " ?");
@@ -626,18 +652,26 @@ static void test_inlay_hint_kind_colors_and_fallback(void) {
     const Cell* type_cell = cell_grid_at(fx.grid, 0, 4);
     const Cell* parameter_cell = cell_grid_at(fx.grid, 0, 6);
     const Cell* ordinary_cell = cell_grid_at(fx.grid, 0, 8);
-    TEST_ASSERT(color_eq(type_cell->fg, fx.ws.theme.syn_type));
-    TEST_ASSERT(color_eq(parameter_cell->fg, fx.ws.theme.syn_variable));
-    TEST_ASSERT(color_eq(ordinary_cell->fg, fx.ws.theme.inlay_hint_fg));
+    TEST_ASSERT(color_eq(type_cell->fg, theme_role_color(fx.ws.theme, THEME_ROLE_SYN_TYPE)));
+    TEST_ASSERT(
+        color_eq(parameter_cell->fg, theme_role_color(fx.ws.theme, THEME_ROLE_SYN_VARIABLE))
+    );
+    TEST_ASSERT(
+        color_eq(ordinary_cell->fg, theme_role_color(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG))
+    );
     TEST_ASSERT(!color_eq(type_cell->fg, parameter_cell->fg));
     TEST_ASSERT(!color_eq(type_cell->fg, ordinary_cell->fg));
     TEST_ASSERT(!color_eq(parameter_cell->fg, ordinary_cell->fg));
 
-    fx.ws.theme.syn_type = color_default();
-    fx.ws.theme.syn_variable = color_default();
+    theme_set_role(fx.ws.theme, THEME_ROLE_SYN_TYPE, color_default());
+    theme_set_role(fx.ws.theme, THEME_ROLE_SYN_VARIABLE, color_default());
     fx_render(&fx);
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 4)->fg, fx.ws.theme.inlay_hint_fg));
-    TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 6)->fg, fx.ws.theme.inlay_hint_fg));
+    TEST_ASSERT(color_eq(
+        cell_grid_at(fx.grid, 0, 4)->fg, theme_role_color(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG)
+    ));
+    TEST_ASSERT(color_eq(
+        cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG)
+    ));
     fx_destroy(&fx);
 }
 

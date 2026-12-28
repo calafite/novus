@@ -1,92 +1,18 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-10
+ * modified: 2026-12-27
  */
 #pragma once
 
 #include "core/arena.h"
-#include "core/mem.h"
 #include "core/types.h"
 #include "term/input.h"
-#include "term/layout.h"
+#include "ui/hit_map.h"
 
 #include <stdint.h>
 
 typedef struct Workspace Workspace;
-
-/**
- * identifies the interactive UI element represented by a recorded hit region.
- */
-typedef enum : uint8_t {
-    HIT_TAB = 0,
-    HIT_TAB_CLOSE,
-    HIT_STATUS_DIAG,
-    HIT_PICKER_ITEM,
-    HIT_POPUP_ITEM,
-    HIT_PROMPT_ITEM,
-} HitKind;
-
-/**
- * describes a clickable rectangle recorded during the last rendered frame.
- * the index holds a buffer identifier for tab items, a view identifier for
- * status diagnostics, or a match index for list overlays. regions appended later
- * sit on top in paint order.
- */
-typedef struct {
-    ViewRect rect;
-    HitKind kind;
-    uint32_t index;
-} HitRegion;
-
-/**
- * stores the ordered list of clickable regions drawn in the most recent frame.
- */
-typedef struct {
-    HeapBuf regions;
-} HitMap;
-
-/**
- * initializes an empty hit map.
- *
- * @param map hit map to initialize, must not be null.
- */
-void hit_map_init(HitMap* map);
-
-/**
- * releases heap storage owned by a hit map.
- *
- * @param map hit map to destroy, must not be null.
- */
-void hit_map_destroy(HitMap* map);
-
-/**
- * clears all recorded hit regions without releasing underlying capacity.
- *
- * @param map hit map to reset, must not be null.
- */
-void hit_map_clear(HitMap* map);
-
-/**
- * appends a clickable region to the hit map in paint order.
- *
- * @param map hit map to update, must not be null.
- * @param rect screen-space cell rectangle of the interactive element.
- * @param kind interactive element category.
- * @param index element-specific target identifier or list index.
- * @return success on append, or an out-of-memory error.
- */
-[[nodiscard]] ExecStatus hit_map_push(HitMap* map, ViewRect rect, HitKind kind, uint32_t index);
-
-/**
- * finds the topmost recorded hit region containing a terminal cell.
- *
- * @param map hit map to query, must not be null.
- * @param col zero-based terminal column.
- * @param row zero-based terminal row.
- * @return topmost matching hit region, or null when no region contains the cell.
- */
-[[nodiscard]] const HitRegion* hit_map_find(const HitMap* map, uint16_t col, uint16_t row);
 
 /**
  * tracks which drag interaction is currently active across mouse move events.
@@ -105,7 +31,7 @@ constexpr uint32_t MOUSE_WHEEL_ROWS = 3;
  * dirty-tab close confirmation across mouse events.
  */
 typedef struct {
-    HitMap hits;
+    HitMap* hits;
     DragKind drag;
     uint32_t drag_view;
     uint32_t drag_split;
@@ -122,8 +48,9 @@ typedef struct {
  * initializes mouse interaction state and its underlying hit map.
  *
  * @param mouse mouse state to initialize, must not be null.
+ * @return execution status; STATUS_OK on success or error status.
  */
-void mouse_state_init(MouseState* mouse);
+[[nodiscard]] ExecStatus mouse_state_init(MouseState* mouse);
 
 /**
  * releases resources owned by mouse interaction state.

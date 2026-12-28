@@ -15,7 +15,7 @@
 #include "editor/mouse.h"
 #include "editor/picker.h"
 #include "editor/render.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/tree.h"
 #include "editor/workspace.h"
 #include "lsp/diag.h"
@@ -88,7 +88,7 @@ static void modern_look(Fx* fx, bool icons) {
     fx->ws.options.ui.cursorline = false;
     fx->ws.options.ui.indent_guides = false;
     fx->ws.options.ui.clock = false;
-    fx->ws.theme = theme_default();
+    theme_reset_default(fx->ws.theme);
     ws_relayout(&fx->ws);
 }
 
@@ -653,19 +653,22 @@ static void test_tabline_click_focus_and_close(void) {
                 TEST_ASSERT(file_path_ends_with(&fx, "two.rs"));
             }
             uint32_t before = ws_buffer_count(&fx.ws);
-            const HitRegion* items = (const HitRegion*)fx.ws.mouse.hits.regions.data;
-            uint64_t count = fx.ws.mouse.hits.regions.len / sizeof(HitRegion);
-            uint32_t closes = 0;
-            for (uint64_t i = 0; i < count; i += 1U) {
-                closes += items[i].kind == HIT_TAB_CLOSE ? 1U : 0U;
+            u64 count = hit_map_count(fx.ws.mouse.hits);
+            u32 closes = 0;
+            for (u64 i = 0; i < count; i += 1U) {
+                HitRegion region = { 0 };
+                TEST_ASSERT(hit_map_at(fx.ws.mouse.hits, i, &region));
+                closes += region.kind == HIT_TAB_CLOSE ? 1U : 0U;
             }
             TEST_ASSERT(closes >= 1U);
             ViewRect close = { 0 };
-            uint32_t target = 0;
-            for (uint64_t i = 0; i < count; i += 1U) {
-                if (items[i].kind == HIT_TAB_CLOSE) {
-                    close = items[i].rect;
-                    target = items[i].index;
+            u32 target = 0;
+            for (u64 i = 0; i < count; i += 1U) {
+                HitRegion region = { 0 };
+                TEST_ASSERT(hit_map_at(fx.ws.mouse.hits, i, &region));
+                if (region.kind == HIT_TAB_CLOSE) {
+                    close = region.rect;
+                    target = region.index;
                 }
             }
             click_at(&fx, 0, close.x, 0);
@@ -726,11 +729,14 @@ static void test_tree_click_selects_and_opens(void) {
 }
 
 static bool find_hit(const Fx* fx, HitKind kind, uint32_t index, ViewRect* out) {
-    const HitRegion* items = (const HitRegion*)fx->ws.mouse.hits.regions.data;
-    uint64_t count = fx->ws.mouse.hits.regions.len / sizeof(HitRegion);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        if (items[i].kind == kind && items[i].index == index) {
-            *out = items[i].rect;
+    u64 count = hit_map_count(fx->ws.mouse.hits);
+    for (u64 i = 0; i < count; i += 1U) {
+        HitRegion region = { 0 };
+        if (!hit_map_at(fx->ws.mouse.hits, i, &region)) {
+            continue;
+        }
+        if (region.kind == kind && region.index == index) {
+            *out = region.rect;
             return true;
         }
     }
@@ -870,7 +876,8 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
 
 static bool is_hint_cell(const Fx* fx, uint16_t row, uint16_t col) {
     const Cell* cell = cell_grid_at(fx->grid, row, col);
-    return (cell->attrs & CELL_ATTR_ITALIC) != 0 && color_eq(cell->fg, fx->ws.theme.inlay_hint_fg);
+    return (cell->attrs & CELL_ATTR_ITALIC) != 0
+           && color_eq(cell->fg, theme_role_color(fx->ws.theme, THEME_ROLE_INLAY_HINT_FG));
 }
 
 static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {

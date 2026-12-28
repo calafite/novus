@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-03
+ * modified: 2026-12-27
+ */
 #include "ui/file_tree.h"
 
 #include "core/arena.h"
@@ -70,7 +75,6 @@ uint32_t ftree_parent(const FileTree* tree, uint32_t idx) {
     }
     return FTREE_NONE;
 }
-
 
 uint32_t ftree_subtree_end(const FileTree* tree, uint32_t idx) {
     uint32_t count = ftree_count(tree);
@@ -343,25 +347,26 @@ static void sort_candidates(const SortCtx* ctx, uint32_t* cand, uint64_t count) 
 }
 
 typedef struct {
-    IgnoreSet sets[FTREE_LEVELS];
+    IgnoreSet* sets[FTREE_LEVELS];
     uint32_t starts[FTREE_LEVELS];
     uint32_t count;
 } IgnoreChain;
 
 static void ignore_chain_destroy(IgnoreChain* chain) {
     for (uint32_t i = 0; i < chain->count; i += 1U) {
-        ignore_set_destroy(&chain->sets[i]);
+        ignore_set_destroy(chain->sets[i]);
+        chain->sets[i] = nullptr;
     }
     chain->count = 0;
 }
 
-static ExecStatus ignore_chain_load_level(
-    IgnoreChain* chain,
-    Arena* scratch,
-    ByteSlice dir_path
-) {
-    IgnoreSet* set = &chain->sets[chain->count];
-    ignore_set_init(set);
+static ExecStatus ignore_chain_load_level(IgnoreChain* chain, Arena* scratch, ByteSlice dir_path) {
+    IgnoreSet* set = nullptr;
+    ExecStatus create_st = ignore_set_create(allocator_heap(), &set);
+    if (create_st != STATUS_OK) {
+        return create_st;
+    }
+    chain->sets[chain->count] = set;
     chain->count += 1U;
     ByteSlice file = slice_empty();
     ExecStatus st = join_path(scratch, dir_path, slice_from_cstr(".gitignore"), &file);
@@ -451,7 +456,7 @@ static bool entry_excluded(const IgnoreQuery* query, ByteSlice name, bool is_dir
     uint64_t total = prefix_len + name.len;
     IgnoreVerdict verdict = IGNORE_UNSET;
     for (uint32_t level = 0; level < query->chain->count; level += 1U) {
-        const IgnoreSet* set = &query->chain->sets[level];
+        const IgnoreSet* set = query->chain->sets[level];
         if (ignore_set_count(set) == 0) {
             continue;
         }
@@ -525,12 +530,7 @@ static ExecStatus insert_entries(
     return STATUS_OK;
 }
 
-static ExecStatus list_children(
-    FileTree* tree,
-    Arena* scratch,
-    uint32_t parent,
-    bool show_all
-) {
+static ExecStatus list_children(FileTree* tree, Arena* scratch, uint32_t parent, bool show_all) {
     ArenaMark mark = arena_mark(scratch);
     HeapBuf names = { 0 };
     HeapBuf listing = { 0 };
@@ -663,12 +663,7 @@ static void clear_entries(FileTree* tree) {
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus ftree_expand(
-    FileTree* tree,
-    Arena* scratch,
-    uint32_t idx,
-    bool show_all
-) {
+[[nodiscard]] ExecStatus ftree_expand(FileTree* tree, Arena* scratch, uint32_t idx, bool show_all) {
     assert(idx < ftree_count(tree));
     const TreeEntry* entry = ftree_entry(tree, idx);
     if (!entry->is_dir || entry->expanded) {

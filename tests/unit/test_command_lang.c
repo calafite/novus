@@ -14,7 +14,7 @@
 #include "editor/ex.h"
 #include "editor/keymap.h"
 #include "editor/render.h"
-#include "editor/theme.h"
+#include "ui/theme.h"
 #include "editor/workspace.h"
 #include "term/grid.h"
 #include "term/input.h"
@@ -491,10 +491,18 @@ static void test_palette_and_themes(void) {
     keys(&fx, ":palette fg #aabbcc<CR>");
     keys(&fx, ":palette sel_primary #445566<CR>");
     keys(&fx, ":palette keyword #ff00aa<CR>");
-    TEST_ASSERT(color_eq(fx.ws.theme.bg, color_rgb(0x11, 0x22, 0x33)));
-    TEST_ASSERT(color_eq(fx.ws.theme.fg, color_rgb(0xAA, 0xBB, 0xCC)));
-    TEST_ASSERT(color_eq(fx.ws.theme.selection_bg, color_rgb(0x44, 0x55, 0x66)));
-    TEST_ASSERT(color_eq(fx.ws.theme.syn_keyword, color_rgb(0xFF, 0x00, 0xAA)));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x11, 0x22, 0x33))
+    );
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_FG), color_rgb(0xAA, 0xBB, 0xCC))
+    );
+    TEST_ASSERT(color_eq(
+        theme_role_color(fx.ws.theme, THEME_ROLE_SELECTION_BG), color_rgb(0x44, 0x55, 0x66)
+    ));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_SYN_KEYWORD), color_rgb(0xFF, 0x00, 0xAA))
+    );
 
     fx_render(&fx);
     TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->bg, color_rgb(0x11, 0x22, 0x33)));
@@ -507,18 +515,31 @@ static void test_palette_and_themes(void) {
     TEST_ASSERT(fx_message_is(&fx, "unknown palette slot"));
 
     keys(&fx, ":theme gruvbox<CR>");
-    TEST_ASSERT(color_eq(fx.ws.theme.bg, color_rgb(0x28, 0x28, 0x28)));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x28, 0x28, 0x28))
+    );
     keys(&fx, ":palette nord<CR>");
-    TEST_ASSERT(color_eq(fx.ws.theme.bg, color_rgb(0x2E, 0x34, 0x40)));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x2E, 0x34, 0x40))
+    );
     keys(&fx, ":theme light<CR>");
-    TEST_ASSERT(color_eq(fx.ws.theme.bg, color_rgb(0xF8, 0xFA, 0xFC)));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0xF8, 0xFA, 0xFC))
+    );
     keys(&fx, ":theme dark<CR>");
-    TEST_ASSERT(color_eq(fx.ws.theme.bg, color_rgb(0x18, 0x18, 0x1B)));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x18, 0x18, 0x1B))
+    );
     keys(&fx, ":theme default<CR>");
-    TEST_ASSERT(color_eq(fx.ws.theme.bg, theme_default().bg));
-    TEST_ASSERT(!color_is_default(fx.ws.theme.bg));
+    Theme* expected = nullptr;
+    TEST_ASSERT(theme_create(allocator_heap(), &expected) == STATUS_OK);
+    TEST_ASSERT(color_eq(
+        theme_role_color(fx.ws.theme, THEME_ROLE_BG), theme_role_color(expected, THEME_ROLE_BG)
+    ));
+    theme_destroy(expected);
+    TEST_ASSERT(!color_is_default(theme_role_color(fx.ws.theme, THEME_ROLE_BG)));
     keys(&fx, ":theme terminal<CR>");
-    TEST_ASSERT(color_is_default(fx.ws.theme.bg));
+    TEST_ASSERT(color_is_default(theme_role_color(fx.ws.theme, THEME_ROLE_BG)));
 
     keys(&fx, ":set number true<CR>");
     keys(&fx, ":palette bg #102030<CR>");
@@ -770,8 +791,12 @@ static void test_rc_sourcing_and_skip(void) {
     TEST_ASSERT(fx.ws.options.layout.relative_line_numbers);
     TEST_ASSERT(fx.ws.options.layout.width_mode == WIDTH_MODE_LEGACY);
     TEST_ASSERT(fx.ws.options.width_mode_overridden);
-    TEST_ASSERT(color_eq(fx.ws.theme.bg, color_rgb(0x18, 0x18, 0x1B)));
-    TEST_ASSERT(color_eq(fx.ws.theme.selection_bg, color_rgb(0x3F, 0x3F, 0x46)));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x18, 0x18, 0x1B))
+    );
+    TEST_ASSERT(color_eq(
+        theme_role_color(fx.ws.theme, THEME_ROLE_SELECTION_BG), color_rgb(0x3F, 0x3F, 0x46)
+    ));
 
     keys(&fx, " t");
     TEST_ASSERT(fx.ws.options.layout.tabstop == 6U);
@@ -790,7 +815,9 @@ static void test_rc_sourcing_and_skip(void) {
         == STATUS_OK
     );
     TEST_ASSERT(fx.ws.options.layout.tabstop == 4U);
-    TEST_ASSERT(color_eq(fx.ws.theme.fg, color_rgb(0x11, 0x22, 0x33)));
+    TEST_ASSERT(
+        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_FG), color_rgb(0x11, 0x22, 0x33))
+    );
     TEST_ASSERT(
         ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set \"unclosed")) == STATUS_ERR_INVALID
     );
