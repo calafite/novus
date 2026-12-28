@@ -28,7 +28,7 @@
 
 #include <assert.h>
 
-constexpr u32 BORDER_RATIO_MAX = 65535;
+static constexpr u32 BORDER_RATIO_MAX = 65535;
 
 typedef struct {
     u64 line_index;

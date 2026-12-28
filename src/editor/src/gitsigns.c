@@ -20,8 +20,8 @@
 
 #include <assert.h>
 
-constexpr u64 GSIGNS_DRAIN_CHUNK = 4096;
-constexpr u64 NS_PER_MS = 1000000ULL;
+static constexpr u64 GSIGNS_DRAIN_CHUNK = 4096;
+static constexpr u64 NS_PER_MS = 1000000ULL;
 
 /**
  * lazily allocate a ByteBuffer using allocator when slot is null.

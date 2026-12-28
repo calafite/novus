@@ -36,8 +36,8 @@
 
 #include <assert.h>
 
-constexpr u64 NS_PER_MS = 1000000ULL;
-constexpr u32 EDITOR_GUIDE_WIDTH_MAX = 32U;
+static constexpr u64 NS_PER_MS = 1000000ULL;
+static constexpr u32 EDITOR_GUIDE_WIDTH_MAX = 32U;
 
 /**
  * resolve a modal transition originating from MODE_NORMAL.

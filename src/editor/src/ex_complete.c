@@ -19,8 +19,8 @@
 
 #include <assert.h>
 
-constexpr u32 EX_CAND_CAP = 512U;
-constexpr u32 EX_MAX_COMP_TOKENS = 4U;
+static constexpr u32 EX_CAND_CAP = 512U;
+static constexpr u32 EX_MAX_COMP_TOKENS = 4U;
 
 typedef struct {
     u64 token_start;

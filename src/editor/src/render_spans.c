@@ -21,7 +21,7 @@
 #include "term/layout.h"
 #include "ui/theme.h"
 
-constexpr u64 SPANS_PER_SELECTION = 3U;
+static constexpr u64 SPANS_PER_SELECTION = 3U;
 
 typedef struct {
     const LayoutSpan* items;

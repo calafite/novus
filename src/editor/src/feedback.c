@@ -13,8 +13,8 @@
 
 #include <assert.h>
 
-constexpr u64 SIZE_UNIT = 1024;
-constexpr u32 SIZE_UNIT_COUNT = 3;
+static constexpr u64 SIZE_UNIT = 1024;
+static constexpr u32 SIZE_UNIT_COUNT = 3;
 
 typedef struct {
     const char* name;

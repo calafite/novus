@@ -21,10 +21,10 @@
 
 #include <assert.h>
 
-constexpr u32 HOVER_COLS_MAX = LSP_HOVER_WRAP_COLS + 2U;
-constexpr u32 COMP_COLS_MAX = 60;
-constexpr u32 COMP_LABEL_COLS_MAX = 36;
-constexpr u32 PROMPT_POPUP_COLS_MIN = 16;
+static constexpr u32 HOVER_COLS_MAX = LSP_HOVER_WRAP_COLS + 2U;
+static constexpr u32 COMP_COLS_MAX = 60;
+static constexpr u32 COMP_LABEL_COLS_MAX = 36;
+static constexpr u32 PROMPT_POPUP_COLS_MIN = 16;
 
 static const IconId KIND_ICONS[] = {
     ICON_COMP_TEXT,     ICON_COMP_TEXT,     ICON_COMP_FUNCTION, ICON_COMP_FUNCTION,

@@ -19,11 +19,11 @@
 
 #include <assert.h>
 
-constexpr u32 WK_CHORD_MAX = 24;
-constexpr u32 WK_KEY_COLS_MAX = 14;
-constexpr u32 WK_DESC_COLS_MAX = 44;
-constexpr u32 WK_REG_PREVIEW_BYTES = 128;
-constexpr u32 WK_COLS_MAX = 3;
+static constexpr u32 WK_CHORD_MAX = 24;
+static constexpr u32 WK_KEY_COLS_MAX = 14;
+static constexpr u32 WK_DESC_COLS_MAX = 44;
+static constexpr u32 WK_REG_PREVIEW_BYTES = 128;
+static constexpr u32 WK_COLS_MAX = 3;
 
 typedef struct {
     ByteSlice key;

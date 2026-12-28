@@ -12,7 +12,7 @@
 
 #include <assert.h>
 
-constexpr u32 U64_MAX_DIGITS = 20;
+static constexpr u32 U64_MAX_DIGITS = 20;
 
 /**
  * appends a byte slice to the message buffer, truncating at the workspace

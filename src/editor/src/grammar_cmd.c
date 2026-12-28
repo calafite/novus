@@ -20,7 +20,7 @@
 
 #include <assert.h>
 
-constexpr u32 LANGUAGE_ITEMS_MAX = 32;
+static constexpr u32 LANGUAGE_ITEMS_MAX = 32;
 
 typedef struct {
     GrammarId grammar_id;

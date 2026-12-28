@@ -19,11 +19,11 @@
 #include "term/layout.h"
 #include "ui/ui_options.h"
 
-constexpr u32 EX_TABSTOP_MIN = 1U;
-constexpr u32 EX_TABSTOP_MAX = 32U;
-constexpr u32 EX_SYNTAX_MESSAGE_CAP = 32U;
-constexpr u32 EX_COMPLETION_DELAY_MAX = 5000U;
-constexpr u32 EX_COMPLETION_MIN_MAX = 32U;
+static constexpr u32 EX_TABSTOP_MIN = 1U;
+static constexpr u32 EX_TABSTOP_MAX = 32U;
+static constexpr u32 EX_SYNTAX_MESSAGE_CAP = 32U;
+static constexpr u32 EX_COMPLETION_DELAY_MAX = 5000U;
+static constexpr u32 EX_COMPLETION_MIN_MAX = 32U;
 
 typedef enum : u8 {
     EX_OPT_BOOL = 0,
@@ -718,7 +718,8 @@ static const ExOptionSpec OPTION_SPECS[] = {
     BOOL_SPEC("wrap", "nowrap", EX_BOOL_WRAP, EX_OPT_LAYOUT | EX_OPT_RESET_SCROLL),
 };
 
-constexpr u32 OPTION_SPEC_COUNT = static_cast(u32, sizeof(OPTION_SPECS) / sizeof(OPTION_SPECS[0]));
+static constexpr u32 OPTION_SPEC_COUNT =
+    static_cast(u32, sizeof(OPTION_SPECS) / sizeof(OPTION_SPECS[0]));
 
 /**
  * locate the declarative option spec matching name, alias, or negated spelling.

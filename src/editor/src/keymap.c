@@ -184,7 +184,7 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, 'k' }, ACT_LSP_SIGNATURE, 0, 0 },
 };
 
-constexpr u64 DEFAULT_BINDING_COUNT = sizeof(DEFAULT_BINDINGS) / sizeof(DEFAULT_BINDINGS[0]);
+static constexpr u64 DEFAULT_BINDING_COUNT = sizeof(DEFAULT_BINDINGS) / sizeof(DEFAULT_BINDINGS[0]);
 
 typedef struct {
     const char* name;
@@ -197,7 +197,7 @@ static const KeymapIdEntry KEYMAP_ID_TABLE[] = {
     { "select", KEYMAP_SELECT }, { "space", KEYMAP_SPACE },   { "window", KEYMAP_WINDOW },
 };
 
-constexpr u32 KEYMAP_ID_COUNT =
+static constexpr u32 KEYMAP_ID_COUNT =
     static_cast(u32, sizeof(KEYMAP_ID_TABLE) / sizeof(KEYMAP_ID_TABLE[0]));
 
 typedef struct {
@@ -325,7 +325,7 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "append_output", ACT_APPEND_OUTPUT, "Insert a shell command's output after the selection" },
 };
 
-constexpr u64 ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);
+static constexpr u64 ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);
 
 typedef struct {
     const char* name;
@@ -371,7 +371,7 @@ static const NamedKeySpec NAMED_KEY_TABLE[] = {
     { "lt", KEY_CODEPOINT, '<' },
 };
 
-constexpr u64 NAMED_KEY_COUNT = sizeof(NAMED_KEY_TABLE) / sizeof(NAMED_KEY_TABLE[0]);
+static constexpr u64 NAMED_KEY_COUNT = sizeof(NAMED_KEY_TABLE) / sizeof(NAMED_KEY_TABLE[0]);
 
 typedef struct {
     KeyCode code;
@@ -390,7 +390,7 @@ static const KeyDisplay KEY_DISPLAY_TABLE[] = {
     { KEY_F11, "F11" },      { KEY_F12, "F12" },
 };
 
-constexpr u64 KEY_DISPLAY_COUNT = sizeof(KEY_DISPLAY_TABLE) / sizeof(KEY_DISPLAY_TABLE[0]);
+static constexpr u64 KEY_DISPLAY_COUNT = sizeof(KEY_DISPLAY_TABLE) / sizeof(KEY_DISPLAY_TABLE[0]);
 
 typedef struct {
     u8 flag;
@@ -404,7 +404,7 @@ static const ModDisplay MOD_DISPLAY_TABLE[] = {
     { KEY_MOD_SUPER, "Super-" },
 };
 
-constexpr u64 MOD_DISPLAY_COUNT = sizeof(MOD_DISPLAY_TABLE) / sizeof(MOD_DISPLAY_TABLE[0]);
+static constexpr u64 MOD_DISPLAY_COUNT = sizeof(MOD_DISPLAY_TABLE) / sizeof(MOD_DISPLAY_TABLE[0]);
 
 typedef struct {
     KeyChord chord;
@@ -420,7 +420,7 @@ static const PrefixMapEntry PREFIX_MAP_TABLE[] = {
     { { KEY_CODEPOINT, 0, '[' }, KEYMAP_PREV },
 };
 
-constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TABLE[0]);
+static constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TABLE[0]);
 
 /**
  * reports whether two key chords have identical key codes, modifier masks, and

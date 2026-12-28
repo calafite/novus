@@ -29,9 +29,9 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     return byte_buffer_create(allocator, 0, slot);
 }
 
-constexpr u64 SCAN_CHUNK = 4096;
-constexpr u32 HASH_SEED = 2166136261U;
-constexpr u32 HASH_PRIME = 16777619U;
+static constexpr u64 SCAN_CHUNK = 4096;
+static constexpr u32 HASH_SEED = 2166136261U;
+static constexpr u32 HASH_PRIME = 16777619U;
 
 typedef struct {
     u64 start;

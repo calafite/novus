@@ -29,9 +29,9 @@
 
 #include <assert.h>
 
-constexpr u32 HASH_SEED = 2166136261U;
-constexpr u32 HASH_PRIME = 16777619U;
-constexpr u64 NS_PER_MS_U64 = 1000000ULL;
+static constexpr u32 HASH_SEED = 2166136261U;
+static constexpr u32 HASH_PRIME = 16777619U;
+static constexpr u64 NS_PER_MS_U64 = 1000000ULL;
 
 typedef struct {
     ByteBuffer* slots;

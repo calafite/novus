@@ -25,7 +25,7 @@
 
 #include <assert.h>
 
-constexpr u32 MAX_SCALAR = 0x10FFFFU;
+static constexpr u32 MAX_SCALAR = 0x10FFFFU;
 
 /**
  * return true when byte is an ASCII space or horizontal tab.

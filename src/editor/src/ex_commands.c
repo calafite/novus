@@ -1285,7 +1285,7 @@ static const ExCommandSpec COMMAND_SPECS[] = {
     },
 };
 
-constexpr u32 COMMAND_SPEC_COUNT =
+static constexpr u32 COMMAND_SPEC_COUNT =
     static_cast(u32, sizeof(COMMAND_SPECS) / sizeof(COMMAND_SPECS[0]));
 
 /**

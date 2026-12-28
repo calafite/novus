@@ -16,8 +16,8 @@
 #include "term/layout.h"
 #include "ui/theme.h"
 
-constexpr u64 DIAG_BACKSCAN_MAX = 64U;
-constexpr u8 GIT_MARK_RANK = 8U;
+static constexpr u64 DIAG_BACKSCAN_MAX = 64U;
+static constexpr u8 GIT_MARK_RANK = 8U;
 
 typedef struct {
     u64 top_line;

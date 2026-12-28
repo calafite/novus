@@ -26,7 +26,7 @@
 
 #include <assert.h>
 
-constexpr u64 STRUCT_PROGRESS_CAP = 99;
+static constexpr u64 STRUCT_PROGRESS_CAP = 99;
 
 typedef struct {
     ByteSlice pattern;

@@ -28,9 +28,9 @@
 
 #include <assert.h>
 
-constexpr u64 SEARCH_SELECTION_MAX = 16384;
-constexpr u64 SEARCH_PROGRESS_CAP = 99;
-constexpr u64 SEARCH_ESCAPE_FACTOR = 5;
+static constexpr u64 SEARCH_SELECTION_MAX = 16384;
+static constexpr u64 SEARCH_PROGRESS_CAP = 99;
+static constexpr u64 SEARCH_ESCAPE_FACTOR = 5;
 
 typedef struct {
     ByteSlice pattern;

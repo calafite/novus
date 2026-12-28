@@ -19,9 +19,9 @@
 
 #include <assert.h>
 
-constexpr u32 PICKER_MAX_DEPTH = 32;
-constexpr u32 PICKER_MAX_FILES = 65536;
-constexpr u64 PICKER_GITIGNORE_MAX = 1ULL << 20;
+static constexpr u32 PICKER_MAX_DEPTH = 32;
+static constexpr u32 PICKER_MAX_FILES = 65536;
+static constexpr u64 PICKER_GITIGNORE_MAX = 1ULL << 20;
 
 typedef struct {
     u32 rel_off;

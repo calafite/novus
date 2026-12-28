@@ -22,8 +22,8 @@
 
 #include <assert.h>
 
-constexpr u64 GINST_STDERR_CAP = 16384;
-constexpr u64 GINST_DRAIN_CHUNK = 4096;
+static constexpr u64 GINST_STDERR_CAP = 16384;
+static constexpr u64 GINST_DRAIN_CHUNK = 4096;
 
 /**
  * lazily allocate a ByteBuffer using allocator when slot is null.

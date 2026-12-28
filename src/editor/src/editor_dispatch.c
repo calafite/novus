@@ -34,7 +34,7 @@
 
 #include <assert.h>
 
-constexpr u32 MAX_SCALAR = 0x10FFFFU;
+static constexpr u32 MAX_SCALAR = 0x10FFFFU;
 
 /**
  * map a prefix or single-character action to the pending transition event it

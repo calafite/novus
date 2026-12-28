@@ -13,19 +13,19 @@
 
 #include <assert.h>
 
-constexpr u32 PICKER_MAX_QUERY_CPS = 64;
-constexpr u32 PICKER_MAX_LABEL_DP_CPS = 256;
-constexpr i32 PICKER_NEG_INF = -100000000;
+static constexpr u32 PICKER_MAX_QUERY_CPS = 64;
+static constexpr u32 PICKER_MAX_LABEL_DP_CPS = 256;
+static constexpr i32 PICKER_NEG_INF = -100000000;
 
-constexpr i32 SCORE_MATCH = 10;
-constexpr i32 BONUS_CONSECUTIVE = 20;
-constexpr i32 BONUS_BOUNDARY_PATH = 16;
-constexpr i32 BONUS_BOUNDARY_WORD = 12;
-constexpr i32 BONUS_CAMEL = 10;
-constexpr i32 BONUS_BASENAME = 8;
-constexpr i32 PENALTY_GAP_START = -3;
-constexpr i32 PENALTY_GAP_EXTEND = -1;
-constexpr u32 LEAD_PENALTY_CAP = 8;
+static constexpr i32 SCORE_MATCH = 10;
+static constexpr i32 BONUS_CONSECUTIVE = 20;
+static constexpr i32 BONUS_BOUNDARY_PATH = 16;
+static constexpr i32 BONUS_BOUNDARY_WORD = 12;
+static constexpr i32 BONUS_CAMEL = 10;
+static constexpr i32 BONUS_BASENAME = 8;
+static constexpr i32 PENALTY_GAP_START = -3;
+static constexpr i32 PENALTY_GAP_EXTEND = -1;
+static constexpr u32 LEAD_PENALTY_CAP = 8;
 
 typedef struct {
     u32* positions;

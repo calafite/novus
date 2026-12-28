@@ -33,7 +33,6 @@ Checks: >
   -clang-analyzer-unix.StdCLibraryFunctions,
   -cert-err33-c,
   -misc-include-cleaner,
-  -misc-use-internal-linkage,
   -misc-redundant-expression,
   -performance-no-int-to-ptr
 WarningsAsErrors: 'bugprone-*,clang-analyzer-*'

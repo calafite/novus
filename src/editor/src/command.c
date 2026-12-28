@@ -30,8 +30,8 @@
 
 #include <assert.h>
 
-constexpr u64 INDENT_TEXT_CAP = 4096;
-constexpr u64 DEDENT_SPACES_CAP = 256;
+static constexpr u64 INDENT_TEXT_CAP = 4096;
+static constexpr u64 DEDENT_SPACES_CAP = 256;
 
 typedef struct {
     u64 line;

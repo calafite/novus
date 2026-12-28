@@ -24,7 +24,7 @@
 
 #include <assert.h>
 
-constexpr u32 TREE_PAGE_MIN = 1;
+static constexpr u32 TREE_PAGE_MIN = 1;
 
 /**
  * initializes an empty tree state and allocates its backing model.

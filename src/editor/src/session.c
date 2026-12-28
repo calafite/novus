@@ -13,7 +13,7 @@
 
 #include <assert.h>
 
-constexpr u32 SESSION_INITIAL_POOL_CAP = 8;
+static constexpr u32 SESSION_INITIAL_POOL_CAP = 8;
 
 struct Session {
     Allocator allocator;

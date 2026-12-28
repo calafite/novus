@@ -18,11 +18,11 @@
 
 #include <assert.h>
 
-constexpr u32 CHORD_TEXT_MAX = 24;
-constexpr u32 ROW_TEXT_MAX = 256;
-constexpr u32 GROUP_COLUMN_WIDTH = 9;
-constexpr u32 NAME_COLUMN_WIDTH = 24;
-constexpr u32 DESC_COLUMN_WIDTH = 48;
+static constexpr u32 CHORD_TEXT_MAX = 24;
+static constexpr u32 ROW_TEXT_MAX = 256;
+static constexpr u32 GROUP_COLUMN_WIDTH = 9;
+static constexpr u32 NAME_COLUMN_WIDTH = 24;
+static constexpr u32 DESC_COLUMN_WIDTH = 48;
 
 typedef struct {
     const char* name;
@@ -102,7 +102,7 @@ static const TreeHelp TREE_HELP[] = {
     { "Esc", "Return focus to the editor" },
 };
 
-constexpr u32 GROUP_COUNT = 9;
+static constexpr u32 GROUP_COUNT = 9;
 static const KeymapId RANK_TO_MAP[GROUP_COUNT] = {
     KEYMAP_NORMAL, KEYMAP_SELECT, KEYMAP_INSERT, KEYMAP_GOTO, KEYMAP_MATCH,
     KEYMAP_SPACE,  KEYMAP_WINDOW, KEYMAP_NEXT,   KEYMAP_PREV,

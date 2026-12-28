@@ -29,11 +29,11 @@
 
 #include <assert.h>
 
-constexpr u64 STATUS_PATH_MIN = 12U;
-constexpr u64 STATUS_TAIL_LEAD = 3U;
-constexpr u32 CRUMB_MIN_CELLS = 12U;
-constexpr u32 CRUMB_ELLIPSIS_CELLS = 1U;
-constexpr u32 CRUMB_SEP_CELLS = 3U;
+static constexpr u64 STATUS_PATH_MIN = 12U;
+static constexpr u64 STATUS_TAIL_LEAD = 3U;
+static constexpr u32 CRUMB_MIN_CELLS = 12U;
+static constexpr u32 CRUMB_ELLIPSIS_CELLS = 1U;
+static constexpr u32 CRUMB_SEP_CELLS = 3U;
 
 typedef struct {
     const LspSymbols* symbols;

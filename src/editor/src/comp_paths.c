@@ -16,7 +16,7 @@
 
 #include <assert.h>
 
-constexpr u64 PATH_ARENA_BLOCK = 1ULL << 14;
+static constexpr u64 PATH_ARENA_BLOCK = 1ULL << 14;
 
 typedef struct {
     u32 key_len;

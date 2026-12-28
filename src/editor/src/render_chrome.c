@@ -25,7 +25,7 @@
 
 #include <assert.h>
 
-constexpr u32 MATCH_POS_CAP = 64U;
+static constexpr u32 MATCH_POS_CAP = 64U;
 
 typedef struct {
     u16 row;

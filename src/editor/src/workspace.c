@@ -43,7 +43,7 @@
 
 #include <assert.h>
 
-constexpr u64 WS_MMAP_THRESHOLD = 256ULL * 1024ULL;
+static constexpr u64 WS_MMAP_THRESHOLD = 256ULL * 1024ULL;
 
 /**
  * return a read-only view of the active workspace options.

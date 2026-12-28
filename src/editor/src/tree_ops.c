@@ -22,10 +22,10 @@
 
 #include <assert.h>
 
-constexpr u32 TREE_DIR_MODE = 0755;
-constexpr u32 TREE_FILE_MODE = 0644;
-constexpr u32 TREE_DELETE_MAX_DIRS = 1U << 20;
-constexpr u32 TREE_LABEL_NAME_COLS = 28;
+static constexpr u32 TREE_DIR_MODE = 0755;
+static constexpr u32 TREE_FILE_MODE = 0644;
+static constexpr u32 TREE_DELETE_MAX_DIRS = 1U << 20;
+static constexpr u32 TREE_LABEL_NAME_COLS = 28;
 
 typedef struct {
     ByteSlice comps[FTREE_MAX_DEPTH];

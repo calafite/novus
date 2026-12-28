@@ -49,6 +49,7 @@ project_c_args = cc.get_supported_arguments([
     '-Wstrict-prototypes',
     '-Wmissing-prototypes',
     '-Wswitch-enum',
+    '-fvisibility=hidden',
 ]) + ['-D_POSIX_C_SOURCE=200809L']
 
 add_project_arguments(project_c_args, language: 'c')

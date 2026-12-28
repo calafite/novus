@@ -37,14 +37,15 @@
 #include <stdio.h>
 #include <string.h>
 
-constexpr u64 FRAME_ARENA_BLOCK = 1ULL << 20;
-constexpr u64 ARGS_MIN_BLOCK = 4096ULL;
-constexpr u64 NS_PER_MS = 1000000ULL;
-constexpr u64 ESC_TIMEOUT_NS = 30ULL * NS_PER_MS;
-constexpr u16 INITIAL_ROWS = 24U;
-constexpr u16 INITIAL_COLS = 80U;
-constexpr u32 FILTER_POLL_CAP = 3U * FILTER_JOBS_MAX;
-constexpr u32 APP_POLL_CAP = FILTER_POLL_CAP + LSP_POLL_CAP + GINST_POLL_CAP + GSIGNS_POLL_CAP;
+static constexpr u64 FRAME_ARENA_BLOCK = 1ULL << 20;
+static constexpr u64 ARGS_MIN_BLOCK = 4096ULL;
+static constexpr u64 NS_PER_MS = 1000000ULL;
+static constexpr u64 ESC_TIMEOUT_NS = 30ULL * NS_PER_MS;
+static constexpr u16 INITIAL_ROWS = 24U;
+static constexpr u16 INITIAL_COLS = 80U;
+static constexpr u32 FILTER_POLL_CAP = 3U * FILTER_JOBS_MAX;
+static constexpr u32 APP_POLL_CAP =
+    FILTER_POLL_CAP + LSP_POLL_CAP + GINST_POLL_CAP + GSIGNS_POLL_CAP;
 
 static_assert(APP_POLL_CAP <= PROC_POLL_MAX - 2U, "filter and lsp descriptors must fit one poll");
 

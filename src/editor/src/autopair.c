@@ -23,8 +23,8 @@
 
 #include <assert.h>
 
-constexpr u64 INDENT_SCAN_MAX = 256;
-constexpr u32 UNIT_WIDTH_MAX = 32;
+static constexpr u64 INDENT_SCAN_MAX = 256;
+static constexpr u32 UNIT_WIDTH_MAX = 32;
 
 typedef enum : u8 {
     PLAN_PLAIN = 0,

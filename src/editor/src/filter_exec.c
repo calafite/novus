@@ -21,10 +21,10 @@
 
 #include <assert.h>
 
-constexpr u64 FILTER_DRAIN_BYTES = 1ULL << 20;
-constexpr u32 FILTER_TAG_STREAM_BITS = 2;
-constexpr u32 FILTER_TAG_STREAM_MASK = (1U << FILTER_TAG_STREAM_BITS) - 1U;
-constexpr u32 FILTER_ERR_READ_BYTES = 1024;
+static constexpr u64 FILTER_DRAIN_BYTES = 1ULL << 20;
+static constexpr u32 FILTER_TAG_STREAM_BITS = 2;
+static constexpr u32 FILTER_TAG_STREAM_MASK = (1U << FILTER_TAG_STREAM_BITS) - 1U;
+static constexpr u32 FILTER_ERR_READ_BYTES = 1024;
 
 typedef enum : u8 {
     DRAIN_OK = 0,
