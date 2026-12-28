@@ -155,7 +155,7 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            "clang-tidy-${CLANG_FORMAT_VERSION}" gcc-14
+            "clang-${CLANG_FORMAT_VERSION}" "clang-tidy-${CLANG_FORMAT_VERSION}"
 
       - name: Install Meson and Ninja
         run: |
@@ -166,7 +166,7 @@ jobs:
 
       - name: Configure (compile_commands.json)
         env:
-          CC: gcc-14
+          CC: clang-${{ env.CLANG_FORMAT_VERSION }}
         run: meson setup build --buildtype=debug
 
       - name: Run clang-tidy on changed sources
