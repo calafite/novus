@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #include "buffer/buffer.h"
@@ -20,7 +20,7 @@
 #include "editor/filter.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"

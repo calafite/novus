@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-23
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "buffer_test_internal.h"
@@ -12,7 +12,7 @@
 #include "core/types.h"
 #include "editor/ex.h"
 #include "editor/relex.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "grammar/highlight.h"
 #include "grammar/parse.h"

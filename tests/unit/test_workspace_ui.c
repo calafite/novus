@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-25
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -13,7 +13,7 @@
 #include "editor/keymap.h"
 #include "editor/render.h"
 #include "ui/theme.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/selection.h"
 #include "term/grid.h"
 #include "editor_test_util.h"
@@ -396,7 +396,12 @@ static void test_multiple_files_open_as_buffers(void) {
 
     Fx fx = { 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
-    TEST_ASSERT(ws_open_all(&fx.ws, scratch, slices, 2, ROWS, 60) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_all(
+            &fx.ws, scratch, (WsOpenSpec){ .paths = slices, .count = 2, .rows = ROWS, .cols = 60 }
+        )
+        == STATUS_OK
+    );
     fx_pin_classic_look(&fx.ws);
     TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, 60, &fx.grid) == STATUS_OK);
     fx.ws.options.layout.show_line_numbers = false;

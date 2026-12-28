@@ -9,7 +9,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/filter.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 
 constexpr u32 EX_MAX_ARGS = 32U;
 constexpr u32 EX_MAX_SCALAR = 0x10FFFFU;

@@ -15,7 +15,7 @@
 #include "editor/keymap.h"
 #include "editor/lsp_cmd.h"
 #include "editor/msgbuf.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
 #include "lsp/diag.h"
@@ -632,9 +632,9 @@ static void fuzzy_dp_step_row(const FuzzyDpCtx* state, u32 query_idx) {
             }
             i32 prev_gap = table->prev_row[label_idx - 2U];
             if (prev_gap > PICKER_NEG_INF) {
-                i32 cand = prev_gap + PENALTY_GAP_START + PENALTY_GAP_EXTEND;
-                if (cand > gap_best) {
-                    gap_best = cand;
+                i32 candidate = prev_gap + PENALTY_GAP_START + PENALTY_GAP_EXTEND;
+                if (candidate > gap_best) {
+                    gap_best = candidate;
                     gap_idx = narrow_u8(label_idx - 2U);
                 }
             }

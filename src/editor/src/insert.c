@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/insert.h"
+#include "workspace_internal.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"

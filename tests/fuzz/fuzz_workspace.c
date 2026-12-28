@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "../unit/editor_test_util.h"
 #include "../unit/selection_test_util.h"
@@ -16,7 +16,7 @@
 #include "editor/editor.h"
 #include "editor/job.h"
 #include "editor/render.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/selection.h"
 #include "term/grid.h"
 

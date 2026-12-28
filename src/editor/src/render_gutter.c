@@ -10,7 +10,7 @@
 #include "core/types.h"
 #include "editor/editor.h"
 #include "editor/gitsigns.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/diag.h"
 #include "term/grid.h"
 #include "term/layout.h"

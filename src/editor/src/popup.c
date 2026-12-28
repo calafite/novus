@@ -16,7 +16,7 @@
 #include "editor/ex.h"
 #include "editor/keymap.h"
 #include "editor/registers.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/markup.h"
 #include "lsp/ui.h"
 #include "term/grid.h"

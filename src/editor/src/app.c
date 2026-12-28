@@ -24,6 +24,7 @@
 #include "editor/job.h"
 #include "editor/relex.h"
 #include "editor/render.h"
+#include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"
@@ -617,9 +618,13 @@ typedef struct {
     TRY(init_base(app));
     *stage = INIT_BASE;
 
-    TRY(ws_open_all(
-        &app->ws, app->frame, config->paths, config->path_count, INITIAL_ROWS, INITIAL_COLS
-    ));
+    const WsOpenSpec open_spec = {
+        .paths = config->paths,
+        .count = config->path_count,
+        .rows = INITIAL_ROWS,
+        .cols = INITIAL_COLS,
+    };
+    TRY(ws_open_all(&app->ws, app->frame, open_spec));
     *stage = INIT_EDITOR;
     arena_reset(app->frame);
 

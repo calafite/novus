@@ -15,7 +15,7 @@
 #include "editor/feedback.h"
 #include "editor/keymap.h"
 #include "editor/msgbuf.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "term/input.h"
 #include "text/utf8.h"
 #include "ui/file_tree.h"

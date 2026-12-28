@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/autopair.h"
 
@@ -14,7 +14,7 @@
 #include "editor/editor.h"
 #include "editor/insert.h"
 #include "editor/words.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/edit.h"
 #include "selection/selection.h"
 #include "text/utf8.h"

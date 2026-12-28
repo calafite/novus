@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/lsp_bridge.h"
 
@@ -22,7 +22,7 @@
 #include "editor/picker.h"
 #include "editor/textedit.h"
 #include "editor/words.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/host_port.h"
 #include "lsp/lsp.h"
 #include "lsp/ui.h"

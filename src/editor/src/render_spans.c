@@ -10,7 +10,7 @@
 #include "core/fs.h"
 #include "core/types.h"
 #include "editor/editor.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/parse.h"
 #include "lsp/overlay.h"
 #include "selection/cursor.h"

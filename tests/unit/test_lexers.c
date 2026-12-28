@@ -1,14 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/ex.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "syntax/lex.h"
 #include "lex_shell.h"
 #include "state_table.h"

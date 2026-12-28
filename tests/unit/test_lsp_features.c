@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-29
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #include "buffer/buffer.h"
@@ -18,7 +18,7 @@
 #include "editor/picker.h"
 #include "editor/popup.h"
 #include "ui/theme.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/diag.h"
 #include "lsp/feature.h"
 #include "lsp/host.h"

@@ -25,7 +25,7 @@
 #include "editor/picker.h"
 #include "editor/toggle_comment.h"
 #include "editor/tree.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/catalog.h"
 #include "ui/theme.h"
 

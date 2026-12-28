@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "config/config.h"
 #include "config/langconf.h"
@@ -10,7 +10,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/config_bridge.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "test_harness.h"
 
 #include <stdint.h>

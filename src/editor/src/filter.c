@@ -22,7 +22,7 @@
 #include "editor/job.h"
 #include "editor/msgbuf.h"
 #include "editor/search.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/edit.h"
 #include "selection/selection.h"
 

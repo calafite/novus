@@ -16,7 +16,7 @@
 #include "editor/filter.h"
 #include "editor/msgbuf.h"
 #include "editor/structural.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 
 #include <assert.h>
 

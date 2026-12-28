@@ -19,7 +19,7 @@
 #include "editor/picker.h"
 #include "editor/popup.h"
 #include "editor/tree.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/diag.h"
 #include "lsp/overlay.h"
 #include "selection/cursor.h"

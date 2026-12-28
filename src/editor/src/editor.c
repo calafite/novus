@@ -29,7 +29,7 @@
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/tree.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/feature.h"
 #include "selection/motion.h"
 #include "term/input.h"

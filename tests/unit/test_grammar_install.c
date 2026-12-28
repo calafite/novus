@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-07
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/arena.h"
 #include "core/fs.h"
@@ -16,7 +16,7 @@
 #include "editor/grammar_install.h"
 #include "editor/picker.h"
 #include "ui/theme.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
 #include "grammar/parse.h"

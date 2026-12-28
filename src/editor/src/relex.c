@@ -1,13 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/relex.h"
 
 #include "core/fs.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/parse.h"
 #include "syntax/syntax.h"
 

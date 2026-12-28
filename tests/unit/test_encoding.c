@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -9,7 +9,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/ex.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "editor_test_util.h"
 #include "test_harness.h"
 

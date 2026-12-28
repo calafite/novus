@@ -4,6 +4,7 @@
  * modified: 2026-12-28
  */
 #include "editor/command.h"
+#include "workspace_internal.h"
 
 #include "buffer/buffer.h"
 #include "buffer/undo.h"

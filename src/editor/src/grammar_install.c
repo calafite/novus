@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-07
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/grammar_install.h"
 
@@ -15,7 +15,7 @@
 #include "editor/grammar_cmd.h"
 #include "editor/msgbuf.h"
 #include "editor/picker.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
 

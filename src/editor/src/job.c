@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/job.h"
 
@@ -11,7 +11,7 @@
 #include "core/types.h"
 #include "editor/search.h"
 #include "editor/structural.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "regex/regex.h"
 #include "selection/selection.h"
 

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -17,7 +17,7 @@
 #include "editor/render.h"
 #include "ui/theme.h"
 #include "editor/tree.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/diag.h"
 #include "lsp/overlay.h"
 #include "selection/selection.h"

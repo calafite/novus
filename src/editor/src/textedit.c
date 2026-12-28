@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/textedit.h"
 
@@ -11,7 +11,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/ui.h"
 #include "selection/edit.h"
 #include "selection/selection.h"

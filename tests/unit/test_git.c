@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -12,7 +12,7 @@
 #include "editor/editor.h"
 #include "editor/gitsigns.h"
 #include "ui/theme.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "git/gitdiff.h"
 #include "lsp/diag.h"
 #include "term/layout.h"

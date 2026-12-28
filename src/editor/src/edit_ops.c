@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/edit_ops.h"
 
@@ -14,7 +14,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/edit.h"
 #include "selection/motion.h"
 #include "selection/selection.h"

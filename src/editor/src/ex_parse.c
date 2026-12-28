@@ -15,7 +15,7 @@
 #include "editor/search.h"
 #include "editor/structural.h"
 #include "editor/tree.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "lsp/feature.h"
 #include "term/input.h"

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/gitsigns.h"
 
@@ -14,7 +14,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/lsp_cmd.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "git/gitdiff.h"
 #include "selection/selection.h"
 

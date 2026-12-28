@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-16
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "core/mem.h"
@@ -9,7 +9,7 @@
 #include "core/types.h"
 #include "editor/ex.h"
 #include "ui/theme.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "syntax/lex.h"
 #include "lex_c.h"
 #include "state_table.h"

@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/toggle_comment.h"
+#include "workspace_internal.h"
 
 #include "buffer/buffer.h"
 #include "config/langconf.h"

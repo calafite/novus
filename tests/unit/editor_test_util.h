@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-18
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -14,7 +14,7 @@
 #include "editor/editor.h"
 #include "editor/render.h"
 #include "ui/theme.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/selection.h"
 #include "term/grid.h"
 #include "term/input.h"

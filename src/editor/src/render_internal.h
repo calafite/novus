@@ -8,7 +8,7 @@
 #include "core/arena.h"
 #include "core/types.h"
 #include "editor/editor.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/cursor.h"
 #include "term/grid.h"
 #include "term/layout.h"

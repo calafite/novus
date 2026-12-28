@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/feedback.h"
 
@@ -9,7 +9,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/msgbuf.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 
 #include <assert.h>
 

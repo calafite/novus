@@ -17,7 +17,7 @@
 #include "editor/insert.h"
 #include "editor/picker.h"
 #include "editor/tree.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/cursor.h"
 #include "selection/geometry.h"
 #include "selection/scan.h"

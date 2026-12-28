@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -13,7 +13,7 @@
 #include "editor/editor.h"
 #include "editor/filter.h"
 #include "editor/keymap.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/selection.h"
 #include "editor_test_util.h"
 #include "selection_test_util.h"

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/complete.h"
 
@@ -18,7 +18,7 @@
 #include "editor/picker.h"
 #include "editor/textedit.h"
 #include "editor/words.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "lsp/feature.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"

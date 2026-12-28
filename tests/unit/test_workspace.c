@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-25
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -11,7 +11,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "selection/selection.h"
 #include "term/layout.h"
 #include "editor_test_util.h"
@@ -278,7 +278,12 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     };
 
     Workspace ws = { 0 };
-    TEST_ASSERT(ws_open_all(&ws, tmp.scratch, paths, 4, 8, 40) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_all(
+            &ws, tmp.scratch, (WsOpenSpec){ .paths = paths, .count = 4, .rows = 8, .cols = 40 }
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(ws_buffer_count(&ws) == 3 && ws_view_count(&ws) == 1);
     BufferId shown = ws_focused_view(&ws)->buffer;
     TEST_ASSERT(buffer_id_eq(shown, ws_buffer_next_id(&ws, BUFFER_NULL)));
@@ -291,8 +296,18 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     ws_destroy(&ws);
 
     ByteSlice bad[] = { paths[0], slice_from_cstr("/") };
-    TEST_ASSERT(ws_open_all(&ws, tmp.scratch, bad, 2, 8, 40) != STATUS_OK);
-    TEST_ASSERT(ws_open_all(&ws, tmp.scratch, nullptr, 0, 8, 40) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_all(
+            &ws, tmp.scratch, (WsOpenSpec){ .paths = bad, .count = 2, .rows = 8, .cols = 40 }
+        )
+        != STATUS_OK
+    );
+    TEST_ASSERT(
+        ws_open_all(
+            &ws, tmp.scratch, (WsOpenSpec){ .paths = nullptr, .count = 0, .rows = 8, .cols = 40 }
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(ws_buffer_count(&ws) == 1);
     ws_destroy(&ws);
 

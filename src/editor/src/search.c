@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/search.h"
 
@@ -18,7 +18,7 @@
 #include "editor/job.h"
 #include "editor/msgbuf.h"
 #include "editor/registers.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "regex/regex.h"
 #include "selection/motion.h"
 #include "selection/scan.h"

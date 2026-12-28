@@ -11,7 +11,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/filter.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "syntax/lex.h"

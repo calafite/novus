@@ -1,14 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/msgbuf.h"
 
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 
 #include <assert.h>
 

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-05
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "config/langconf.h"
@@ -15,7 +15,7 @@
 #include "editor/keymap.h"
 #include "editor/render.h"
 #include "ui/theme.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "editor_test_util.h"

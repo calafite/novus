@@ -1,9 +1,14 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-05
+ * modified: 2026-12-28
+ */
 #include "core/slice.h"
 #include "editor/editor.h"
 #include "editor/keyhelp.h"
 #include "editor/keymap.h"
 #include "editor/picker.h"
-#include "editor/workspace.h"
+#include "workspace_internal.h"
 #include "editor_test_util.h"
 #include "test_harness.h"
 
