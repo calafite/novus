@@ -9,6 +9,7 @@
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -35,7 +36,7 @@ typedef struct {
     GrammarRegistry* reg;
     GrammarId lang;
     GrammarParse* parse;
-    HeapBuf steps;
+    ByteBuffer* steps;
     Arena* scratch;
 } GFx;
 
@@ -90,11 +91,12 @@ static inline void gfx_init(GFx* fx, const GrammarArgs* args, const char* text) 
     gfx_load_language(fx->reg, fx->scratch, args, &fx->lang);
     TEST_ASSERT(grammar_parse_create(allocator_heap(), &fx->parse) == STATUS_OK);
     TEST_ASSERT(grammar_parse_attach(fx->parse, fx->reg, fx->lang) == STATUS_OK);
-    heap_buf_init(&fx->steps);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &fx->steps) == STATUS_OK);
 }
 
 static inline void gfx_destroy(GFx* fx) {
-    heap_buf_destroy(&fx->steps);
+    byte_buffer_destroy(fx->steps);
+    fx->steps = nullptr;
     grammar_parse_destroy(fx->parse);
     fx->parse = nullptr;
     buffer_destroy(fx->buf);
@@ -145,15 +147,15 @@ static inline void gfx_edit_one(GFx* fx, uint64_t pos, uint64_t del, const char*
 }
 
 static inline bool gfx_history(GFx* fx, bool redo) {
-    ExecStatus st = redo ? buffer_redo(fx->buf, &fx->steps) : buffer_undo(fx->buf, &fx->steps);
+    ExecStatus st = redo ? buffer_redo(fx->buf, fx->steps) : buffer_undo(fx->buf, fx->steps);
     if (st == STATUS_ERR_NOT_FOUND) {
         return false;
     }
     TEST_ASSERT(st == STATUS_OK);
     TEST_ASSERT(
         grammar_parse_on_undo_steps(
-            fx->parse, fx->buf, (const UndoStep*)fx->steps.data,
-            fx->steps.len / (uint64_t)sizeof(UndoStep)
+            fx->parse, fx->buf, (const UndoStep*)byte_buffer_data(fx->steps),
+            byte_buffer_length(fx->steps) / (uint64_t)sizeof(UndoStep)
         )
         == STATUS_OK
     );

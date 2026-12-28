@@ -1,11 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -77,7 +78,7 @@ typedef enum : u8 {
 [[nodiscard]] ExecStatus fs_resolve_target_path(
     Arena* scratch,
     ByteSlice path,
-    HeapBuf* out_real_path
+    ByteBuffer* out_real_path
 );
 
 /**
@@ -123,7 +124,7 @@ typedef enum : u8 {
 [[nodiscard]] ExecStatus fs_create_temp_sibling(
     Arena* scratch,
     ByteSlice target_path,
-    HeapBuf* out_temp_path,
+    ByteBuffer* out_temp_path,
     i32* out_descriptor,
     bool* out_perm_denied
 );

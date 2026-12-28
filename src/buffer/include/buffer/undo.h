@@ -1,13 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "buffer/change.h"
 #include "core/allocator.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -278,7 +278,7 @@ typedef struct {
  * @param out_steps non-null buffer receiving UndoStep elements
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* tree, UndoId target, HeapBuf* out_steps);
+[[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* tree, UndoId target, ByteBuffer* out_steps);
 
 /**
  * map a byte offset sequentially through a slice of undo and redo steps.
@@ -317,7 +317,7 @@ void undo_tree_prune(UndoTree* tree, u32 max_groups);
 [[nodiscard]] ExecStatus undo_tree_collect_piece_roots(
     const UndoTree* tree,
     NodeId extra_root,
-    HeapBuf* out_roots
+    ByteBuffer* out_roots
 );
 
 /**

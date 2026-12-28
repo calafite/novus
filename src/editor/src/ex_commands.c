@@ -8,6 +8,7 @@
 #include "buffer/buffer.h"
 #include "config/config.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slab.h"
@@ -106,15 +107,15 @@ static ExecStatus check_write_collision(
     BufferId current_id,
     ByteSlice path
 ) {
-    HeapBuf real = { 0 };
-    heap_buf_init(&real);
-    ExecStatus status = fs_resolve_target_path(context->scratch, path, &real);
+    ByteBuffer* real = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &real));
+    ExecStatus status = fs_resolve_target_path(context->scratch, path, real);
     ByteSlice key = path;
     if (status == STATUS_OK) {
-        key = slice_from_parts(real.data, real.len);
+        key = byte_buffer_slice(real);
     }
     BufferId other = ws_buffer_find_path(context->workspace, key);
-    heap_buf_destroy(&real);
+    byte_buffer_destroy(real);
     if (!buffer_id_is_null(other) && !buffer_id_eq(other, current_id)) {
         ws_set_error(context->workspace, "file already open in another buffer");
         return STATUS_ERR_CONFLICT;
@@ -276,12 +277,12 @@ static ExecStatus find_buffer_path(
     ByteSlice target,
     BufferId* out_id
 ) {
-    HeapBuf real = { 0 };
-    heap_buf_init(&real);
-    bool have_real = fs_resolve_target_path(scratch, target, &real) == STATUS_OK;
+    ByteBuffer* real = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &real));
+    bool have_real = fs_resolve_target_path(scratch, target, real) == STATUS_OK;
     ByteSlice resolved = slice_empty();
     if (have_real) {
-        resolved = slice_from_parts(real.data, real.len);
+        resolved = byte_buffer_slice(real);
     }
     for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(workspace, id)) {
@@ -296,12 +297,12 @@ static ExecStatus find_buffer_path(
         }
         bool matched = match_file || match_real;
         if (matched || match_resolved) {
-            heap_buf_destroy(&real);
+            byte_buffer_destroy(real);
             *out_id = id;
             return STATUS_OK;
         }
     }
-    heap_buf_destroy(&real);
+    byte_buffer_destroy(real);
     return STATUS_ERR_NOT_FOUND;
 }
 

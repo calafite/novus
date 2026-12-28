@@ -11,6 +11,7 @@
 #include "buffer/undo.h"
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -505,7 +506,7 @@ void buffer_edit_abort(BufferEdit* edit);
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when at root, or error
  * status
  */
-[[nodiscard]] ExecStatus buffer_undo(Buffer* buffer, HeapBuf* out_steps);
+[[nodiscard]] ExecStatus buffer_undo(Buffer* buffer, ByteBuffer* out_steps);
 
 /**
  * step forward along the active redo branch and notify attached observers.
@@ -517,7 +518,7 @@ void buffer_edit_abort(BufferEdit* edit);
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when no redo child exists,
  * or error status
  */
-[[nodiscard]] ExecStatus buffer_redo(Buffer* buffer, HeapBuf* out_steps);
+[[nodiscard]] ExecStatus buffer_redo(Buffer* buffer, ByteBuffer* out_steps);
 
 /**
  * navigate directly to a live undo node and notify attached observers.
@@ -529,7 +530,7 @@ void buffer_edit_abort(BufferEdit* edit);
  * @param out_steps non-null output receiving emitted UndoStep entries
  * @return execution status; STATUS_OK on success or error status on failure
  */
-[[nodiscard]] ExecStatus buffer_checkout_undo(Buffer* buffer, UndoId target, HeapBuf* out_steps);
+[[nodiscard]] ExecStatus buffer_checkout_undo(Buffer* buffer, UndoId target, ByteBuffer* out_steps);
 
 /**
  * persist buffer contents to disk using atomic rename when safe or in-place write otherwise.

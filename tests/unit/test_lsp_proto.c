@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/slice.h"
@@ -114,13 +115,13 @@ static void test_frame_write_header(void) {
     PageList* out = nullptr;
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     TEST_ASSERT(lsp_frame_write_header(out, 12345) == STATUS_OK);
-    HeapBuf flat = { 0 };
-    heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(out, &flat) == STATUS_OK);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(flat.data, flat.len), slice_from_cstr("Content-Length: 12345\r\n\r\n")
-    ));
-    heap_buf_destroy(&flat);
+    ByteBuffer* flat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(out, flat) == STATUS_OK);
+    TEST_ASSERT(
+        slice_eq(byte_buffer_slice(flat), slice_from_cstr("Content-Length: 12345\r\n\r\n"))
+    );
+    byte_buffer_destroy(flat);
     page_list_destroy(out);
 }
 
@@ -358,12 +359,13 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
     ));
     TEST_ASSERT(lsp_mirror_line_count(&m) > 0);
     if (incremental && !need_full && count > 0) {
-        HeapBuf json = { 0 };
-        heap_buf_init(&json);
-        TEST_ASSERT(heap_buf_append(&json, "[", 1) == STATUS_OK);
-        TEST_ASSERT(page_list_flatten(out, &json) == STATUS_OK);
-        TEST_ASSERT(heap_buf_append(&json, "]", 1) == STATUS_OK);
-        yyjson_doc* doc = yyjson_read((const char*)json.data, json.len, 0);
+        ByteBuffer* json = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &json) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(json, SLICE_LIT("[")) == STATUS_OK);
+        TEST_ASSERT(page_list_flatten(out, json) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(json, SLICE_LIT("]")) == STATUS_OK);
+        yyjson_doc* doc =
+            yyjson_read((const char*)byte_buffer_data(json), byte_buffer_length(json), 0);
         TEST_ASSERT(doc != nullptr);
         yyjson_val* arr = yyjson_doc_get_root(doc);
         TEST_ASSERT(yyjson_arr_size(arr) == count);
@@ -377,7 +379,7 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
             slice_from_parts(client.data, client.len), slice_from_parts(expect.data, expect.len)
         ));
         yyjson_doc_free(doc);
-        heap_buf_destroy(&json);
+        byte_buffer_destroy(json);
     }
     page_list_destroy(out);
     heap_buf_destroy(&edits);
@@ -435,13 +437,11 @@ static void test_mirror_conflict_and_full(void) {
     page_list_destroy(out);
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     TEST_ASSERT(lsp_mirror_emit_full(&m, out) == STATUS_OK);
-    HeapBuf flat = { 0 };
-    heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(out, &flat) == STATUS_OK);
-    TEST_ASSERT(
-        slice_eq(slice_from_parts(flat.data, flat.len), slice_from_cstr("{\"text\":\"hello\"}"))
-    );
-    heap_buf_destroy(&flat);
+    ByteBuffer* flat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(out, flat) == STATUS_OK);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(flat), slice_from_cstr("{\"text\":\"hello\"}")));
+    byte_buffer_destroy(flat);
     page_list_destroy(out);
     lsp_mirror_destroy(&m);
 }
@@ -481,10 +481,10 @@ static void test_jsonw_escapes(void) {
     lsp_mirror_init(&m);
     TEST_ASSERT(lsp_mirror_set_text(&m, text) == STATUS_OK);
     TEST_ASSERT(lsp_mirror_emit_full(&m, out) == STATUS_OK);
-    HeapBuf flat = { 0 };
-    heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(out, &flat) == STATUS_OK);
-    yyjson_doc* doc = yyjson_read((const char*)flat.data, flat.len, 0);
+    ByteBuffer* flat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(out, flat) == STATUS_OK);
+    yyjson_doc* doc = yyjson_read((const char*)byte_buffer_data(flat), byte_buffer_length(flat), 0);
     TEST_ASSERT(doc != nullptr);
     const char* got = yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "text"));
     TEST_ASSERT(
@@ -497,7 +497,7 @@ static void test_jsonw_escapes(void) {
         == 0
     );
     yyjson_doc_free(doc);
-    heap_buf_destroy(&flat);
+    byte_buffer_destroy(flat);
     page_list_destroy(out);
     lsp_mirror_destroy(&m);
 }

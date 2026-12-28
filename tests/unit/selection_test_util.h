@@ -120,12 +120,12 @@ static inline MotionCtx make_ctx(const Buffer* buf) {
     return (MotionCtx){ .buf = buf, .tabstop = 4, .width_mode = WIDTH_MODE_UNICODE };
 }
 
-static inline bool restored_set(const Buffer* buf, const HeapBuf* steps, SelectionSet* out) {
-    uint64_t count = steps->len / (uint64_t)sizeof(UndoStep);
+static inline bool restored_set(const Buffer* buf, const ByteBuffer* steps, SelectionSet* out) {
+    uint64_t count = byte_buffer_length(steps) / (uint64_t)sizeof(UndoStep);
     if (count == 0) {
         return false;
     }
-    const UndoStep* last = &((const UndoStep*)steps->data)[count - 1];
+    const UndoStep* last = &((const UndoStep*)byte_buffer_data(steps))[count - 1];
     const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), last->node_id);
     ByteSlice blob =
         last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);

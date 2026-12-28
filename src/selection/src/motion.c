@@ -1,11 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-08
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/motion.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -44,7 +46,7 @@ typedef struct {
  */
 void goal_cols_init(GoalCols* goals) {
     assert(goals != nullptr);
-    heap_buf_init(&goals->cols);
+    goals->cols = nullptr;
 }
 
 /**
@@ -54,7 +56,8 @@ void goal_cols_init(GoalCols* goals) {
  */
 void goal_cols_destroy(GoalCols* goals) {
     assert(goals != nullptr);
-    heap_buf_destroy(&goals->cols);
+    byte_buffer_destroy(goals->cols);
+    goals->cols = nullptr;
 }
 
 /**
@@ -66,8 +69,11 @@ void goal_cols_destroy(GoalCols* goals) {
  */
 [[nodiscard]] ExecStatus goal_cols_reset(GoalCols* goals, u64 count) {
     assert(goals != nullptr);
-    TRY(heap_buf_resize(&goals->cols, count * static_cast(u64, sizeof(u32))));
-    core_memset(goals->cols.data, 0xFF, goals->cols.len);
+    if (goals->cols == nullptr) {
+        TRY(byte_buffer_create(allocator_heap(), 0, &goals->cols));
+    }
+    TRY(byte_buffer_resize(goals->cols, count * static_cast(u64, sizeof(u32))));
+    core_memset(byte_buffer_mutable_data(goals->cols), 0xFF, byte_buffer_length(goals->cols));
     return STATUS_OK;
 }
 
@@ -80,10 +86,10 @@ void goal_cols_destroy(GoalCols* goals) {
  */
 [[nodiscard]] u32 goal_cols_get(const GoalCols* goals, u64 index) {
     assert(goals != nullptr);
-    if ((index + 1U) * static_cast(u64, sizeof(u32)) > goals->cols.len) {
+    if ((index + 1U) * static_cast(u64, sizeof(u32)) > byte_buffer_length(goals->cols)) {
         return GOAL_COL_NONE;
     }
-    return reinterpret_cast(const u32*, goals->cols.data)[index];
+    return reinterpret_cast(const u32*, byte_buffer_data(goals->cols))[index];
 }
 
 /**
@@ -571,16 +577,16 @@ void goal_cols_destroy(GoalCols* goals) {
  */
 [[nodiscard]] static ExecStatus finish_with_goals(SelectionSet* set, GoalCols* goals) {
     const u64 count = sel_set_count(set);
-    HeapBuf scratch = { 0 };
-    heap_buf_init(&scratch);
+    ByteBuffer* scratch = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &scratch));
     ExecStatus status =
-        heap_buf_resize(&scratch, count * static_cast(u64, sizeof(TaggedSelection)));
+        byte_buffer_resize(scratch, count * static_cast(u64, sizeof(TaggedSelection)));
     if (status != STATUS_OK) {
-        heap_buf_destroy(&scratch);
+        byte_buffer_destroy(scratch);
         return status;
     }
-    TaggedSelection* tagged = reinterpret_cast(TaggedSelection*, scratch.data);
-    u32* cols = reinterpret_cast(u32*, goals->cols.data);
+    TaggedSelection* tagged = reinterpret_cast(TaggedSelection*, byte_buffer_mutable_data(scratch));
+    u32* cols = reinterpret_cast(u32*, byte_buffer_mutable_data(goals->cols));
     const Selection* items = sel_set_items(set);
     for (u64 index = 0U; index < count; index += 1U) {
         tagged[index] = (TaggedSelection){
@@ -603,12 +609,12 @@ void goal_cols_destroy(GoalCols* goals) {
     if (status == STATUS_OK && sel_set_count(set) != count) {
         const u64 groups = compact_goals(tagged, count, old_primary, cols);
         if (groups == sel_set_count(set)) {
-            status = heap_buf_resize(&goals->cols, groups * static_cast(u64, sizeof(u32)));
+            status = byte_buffer_resize(goals->cols, groups * static_cast(u64, sizeof(u32)));
         } else {
             status = goal_cols_reset(goals, sel_set_count(set));
         }
     }
-    heap_buf_destroy(&scratch);
+    byte_buffer_destroy(scratch);
     return status;
 }
 
@@ -632,7 +638,8 @@ void goal_cols_destroy(GoalCols* goals) {
     assert(spec.count >= 1U);
     assert(context->tabstop >= 1U);
     const u64 count = sel_set_count(set);
-    if (goals != nullptr && goals->cols.len != count * static_cast(u64, sizeof(u32))) {
+    const u64 want_bytes = count * static_cast(u64, sizeof(u32));
+    if (goals != nullptr && byte_buffer_length(goals->cols) != want_bytes) {
         TRY(goal_cols_reset(goals, count));
     }
     const bool vertical = spec.kind == MOTION_UP || spec.kind == MOTION_DOWN;
@@ -650,10 +657,14 @@ void goal_cols_destroy(GoalCols* goals) {
     };
     u32 scratch_goal = GOAL_COL_NONE;
     Selection* items = sel_set_items_mut(set);
+    u32* goal_items = nullptr;
+    if (goals != nullptr) {
+        goal_items = reinterpret_cast(u32*, byte_buffer_mutable_data(goals->cols));
+    }
     for (u64 index = 0U; index < count; index += 1U) {
         u32* goal = &scratch_goal;
-        if (goals != nullptr) {
-            goal = &reinterpret_cast(u32*, goals->cols.data)[index];
+        if (goal_items != nullptr) {
+            goal = &goal_items[index];
         }
         if (!vertical) {
             *goal = GOAL_COL_NONE;

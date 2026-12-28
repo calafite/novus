@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-18
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/pages.h"
 
@@ -269,22 +269,23 @@ void page_list_commit(PageList* list, u64 count) {
  * append the entire contents of the page list contiguously to dest.
  *
  * @param list source page list handle
- * @param dest non-null destination HeapBuf
+ * @param dest non-null destination ByteBuffer
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null arguments,
  * STATUS_ERR_OVERFLOW on length overflow, or STATUS_ERR_OOM when destination growth fails
  */
-[[nodiscard]] ExecStatus page_list_flatten(const PageList* list, HeapBuf* dest) {
+[[nodiscard]] ExecStatus page_list_flatten(const PageList* list, ByteBuffer* dest) {
     if (list == nullptr || dest == nullptr) {
         return STATUS_ERR_INVALID;
     }
-    if (dest->len > UINT64_MAX - list->length) {
+    u64 dest_len = byte_buffer_length(dest);
+    if (dest_len > UINT64_MAX - list->length) {
         return STATUS_ERR_OVERFLOW;
     }
-    ExecStatus status = heap_buf_reserve(dest, dest->len + list->length);
+    ExecStatus status = byte_buffer_reserve(dest, dest_len + list->length);
     u64 count = page_count(list);
     for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
         PageBlock block = load_page(list, index);
-        status = heap_buf_append(dest, block.data, block.length);
+        status = byte_buffer_append(dest, slice_from_parts(block.data, block.length));
     }
     return status;
 }

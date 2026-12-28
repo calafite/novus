@@ -1,11 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/fs.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -92,10 +94,10 @@ static void split_parent_and_base(ByteSlice path, ByteSlice* out_parent, ByteSli
  * @param cstr non-null null-terminated source string
  * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
  */
-static ExecStatus set_heap_cstr(HeapBuf* out, const char* cstr) {
+static ExecStatus set_buf_cstr(ByteBuffer* out, const char* cstr) {
     u64 len = static_cast(u64, strlen(cstr));
-    out->len = 0;
-    return heap_buf_append(out, cstr, len);
+    byte_buffer_clear(out);
+    return byte_buffer_append(out, slice_from_parts(reinterpret_cast(const u8*, cstr), len));
 }
 
 /**
@@ -120,6 +122,30 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice
         }
     }
     return heap_buf_append(out, base.ptr, base.len);
+}
+
+/**
+ * join directory and base slices into a ByteBuffer with a single slash separator when needed.
+ *
+ * @param out non-null destination buffer cleared before writing
+ * @param directory parent directory slice
+ * @param base child entry name slice
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
+ */
+static ExecStatus join_dir_base_buf(ByteBuffer* out, ByteSlice directory, ByteSlice base) {
+    byte_buffer_clear(out);
+    ExecStatus st = byte_buffer_append(out, directory);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    if (directory.len > 0 && directory.ptr[directory.len - 1] != '/') {
+        u8 slash = '/';
+        st = byte_buffer_append(out, slice_from_parts(&slash, 1));
+        if (st != STATUS_OK) {
+            return st;
+        }
+    }
+    return byte_buffer_append(out, base);
 }
 
 /**
@@ -211,35 +237,37 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice
  * @param comp path component slice without slashes
  * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
  */
-static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
+static ExecStatus push_component(ByteBuffer* out, ByteSlice comp) {
     bool is_dot = comp.len == 1 && comp.ptr[0] == '.';
     if (comp.len == 0 || is_dot) {
         return STATUS_OK;
     }
     bool is_dotdot = comp.len == 2 && comp.ptr[0] == '.' && comp.ptr[1] == '.';
+    u64 len = byte_buffer_length(out);
+    const u8* data = byte_buffer_data(out);
     if (is_dotdot) {
-        while (out->len > 1 && out->data[out->len - 1] != '/') {
-            out->len -= 1;
+        while (len > 1 && data[len - 1] != '/') {
+            len -= 1;
         }
-        if (out->len > 1) {
-            out->len -= 1;
+        if (len > 1) {
+            len -= 1;
         }
-        return STATUS_OK;
+        return byte_buffer_resize(out, len);
     }
-    if (out->len == 0 || out->data[out->len - 1] != '/') {
+    if (len == 0 || data[len - 1] != '/') {
         u8 slash = '/';
-        ExecStatus st = heap_buf_append(out, &slash, 1);
+        ExecStatus st = byte_buffer_append(out, slice_from_parts(&slash, 1));
         if (st != STATUS_OK) {
             return st;
         }
     }
-    return heap_buf_append(out, comp.ptr, comp.len);
+    return byte_buffer_append(out, comp);
 }
 
 typedef struct {
-    HeapBuf* real_path;
-    HeapBuf* rem;
-    HeapBuf* next_rem;
+    ByteBuffer* real_path;
+    ByteBuffer* rem;
+    ByteBuffer* next_rem;
     u64 pos;
     u32 hops;
 } ResolveState;
@@ -253,24 +281,24 @@ typedef struct {
  * failure
  */
 static ExecStatus init_resolve_state(ByteSlice path, ResolveState* state) {
-    state->real_path->len = 0;
+    byte_buffer_clear(state->real_path);
     if (path.ptr[0] == '/') {
         u8 slash = '/';
-        ExecStatus st = heap_buf_append(state->real_path, &slash, 1);
+        ExecStatus st = byte_buffer_append(state->real_path, slice_from_parts(&slash, 1));
         if (st != STATUS_OK) {
             return st;
         }
-        return heap_buf_append(state->rem, path.ptr + 1, path.len - 1);
+        return byte_buffer_append(state->rem, slice_from_parts(path.ptr + 1, path.len - 1));
     }
     char cwd[FS_PATH_BUF_CAP] = { 0 };
     if (getcwd(cwd, sizeof(cwd)) == nullptr) {
         return STATUS_ERR_IO;
     }
-    ExecStatus st = set_heap_cstr(state->real_path, cwd);
+    ExecStatus st = set_buf_cstr(state->real_path, cwd);
     if (st != STATUS_OK) {
         return st;
     }
-    return heap_buf_append(state->rem, path.ptr, path.len);
+    return byte_buffer_append(state->rem, path);
 }
 
 /**
@@ -281,17 +309,19 @@ static ExecStatus init_resolve_state(ByteSlice path, ResolveState* state) {
  * @return true when a component was extracted, false when only slashes or end remain
  */
 static bool next_path_component(ResolveState* state, ByteSlice* out_comp) {
-    while (state->pos < state->rem->len && state->rem->data[state->pos] == '/') {
+    u64 rem_len = byte_buffer_length(state->rem);
+    const u8* rem_data = byte_buffer_data(state->rem);
+    while (state->pos < rem_len && rem_data[state->pos] == '/') {
         state->pos += 1;
     }
-    if (state->pos >= state->rem->len) {
+    if (state->pos >= rem_len) {
         return false;
     }
     u64 end = state->pos;
-    while (end < state->rem->len && state->rem->data[end] != '/') {
+    while (end < rem_len && rem_data[end] != '/') {
         end += 1;
     }
-    *out_comp = slice_from_parts(state->rem->data + state->pos, end - state->pos);
+    *out_comp = slice_from_parts(rem_data + state->pos, end - state->pos);
     state->pos = end;
     return true;
 }
@@ -303,9 +333,11 @@ static bool next_path_component(ResolveState* state, ByteSlice* out_comp) {
  * @param start_offset starting byte offset within rem
  * @return true when no non-slash bytes remain at or after start_offset
  */
-static bool trailing_slashes_only(const HeapBuf* rem, u64 start_offset) {
-    for (u64 index = start_offset; index < rem->len; index += 1) {
-        if (rem->data[index] != '/') {
+static bool trailing_slashes_only(const ByteBuffer* rem, u64 start_offset) {
+    u64 rem_len = byte_buffer_length(rem);
+    const u8* rem_data = byte_buffer_data(rem);
+    for (u64 index = start_offset; index < rem_len; index += 1) {
+        if (rem_data[index] != '/') {
             return false;
         }
     }
@@ -331,14 +363,19 @@ static ExecStatus expand_symlink(const char* cur_c, u64 saved_len, ResolveState*
         return STATUS_ERR_IO;
     }
     state->hops += 1;
-    state->next_rem->len = 0;
-    ExecStatus st = heap_buf_append(state->next_rem, link_buf, static_cast(u64, rlen));
-    if (st == STATUS_OK && state->pos < state->rem->len) {
+    byte_buffer_clear(state->next_rem);
+    ExecStatus st = byte_buffer_append(
+        state->next_rem,
+        slice_from_parts(reinterpret_cast(const u8*, link_buf), static_cast(u64, rlen))
+    );
+    u64 rem_len = byte_buffer_length(state->rem);
+    if (st == STATUS_OK && state->pos < rem_len) {
         u8 slash = '/';
-        st = heap_buf_append(state->next_rem, &slash, 1);
+        st = byte_buffer_append(state->next_rem, slice_from_parts(&slash, 1));
         if (st == STATUS_OK) {
-            st = heap_buf_append(
-                state->next_rem, state->rem->data + state->pos, state->rem->len - state->pos
+            const u8* rem_data = byte_buffer_data(state->rem);
+            st = byte_buffer_append(
+                state->next_rem, slice_from_parts(rem_data + state->pos, rem_len - state->pos)
             );
         }
     }
@@ -346,12 +383,18 @@ static ExecStatus expand_symlink(const char* cur_c, u64 saved_len, ResolveState*
         return st;
     }
     if (link_buf[0] == '/') {
-        state->real_path->len = 1;
-        state->real_path->data[0] = '/';
+        st = byte_buffer_resize(state->real_path, 1);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        byte_buffer_mutable_data(state->real_path)[0] = '/';
     } else {
-        state->real_path->len = saved_len;
+        st = byte_buffer_resize(state->real_path, saved_len);
+        if (st != STATUS_OK) {
+            return st;
+        }
     }
-    HeapBuf* swap = state->rem;
+    ByteBuffer* swap = state->rem;
     state->rem = state->next_rem;
     state->next_rem = swap;
     state->pos = 0;
@@ -377,9 +420,7 @@ static ExecStatus probe_resolved_prefix(
     *out_stop = false;
     ArenaMark mark = arena_mark(scratch);
     const char* cur_c = nullptr;
-    ExecStatus st = arena_push_cstr(
-        scratch, slice_from_parts(state->real_path->data, state->real_path->len), &cur_c
-    );
+    ExecStatus st = arena_push_cstr(scratch, byte_buffer_slice(state->real_path), &cur_c);
     if (st != STATUS_OK) {
         arena_rewind(scratch, mark);
         return st;
@@ -397,7 +438,8 @@ static ExecStatus probe_resolved_prefix(
     if (saved_err != ENOENT) {
         return STATUS_ERR_IO;
     }
-    if (state->pos < state->rem->len && !trailing_slashes_only(state->rem, state->pos)) {
+    bool has_remaining = state->pos < byte_buffer_length(state->rem);
+    if (has_remaining && !trailing_slashes_only(state->rem, state->pos)) {
         return STATUS_ERR_NOT_FOUND;
     }
     *out_stop = true;
@@ -420,7 +462,7 @@ static ExecStatus probe_resolved_prefix(
 [[nodiscard]] ExecStatus fs_resolve_target_path(
     Arena* scratch,
     ByteSlice path,
-    HeapBuf* out_real_path
+    ByteBuffer* out_real_path
 ) {
     assert(scratch != nullptr);
     assert(out_real_path != nullptr);
@@ -428,23 +470,30 @@ static ExecStatus probe_resolved_prefix(
         return STATUS_ERR_INVALID;
     }
 
-    HeapBuf rem = { 0 };
-    HeapBuf next_rem = { 0 };
-    heap_buf_init(&rem);
-    heap_buf_init(&next_rem);
+    ByteBuffer* rem = nullptr;
+    ByteBuffer* next_rem = nullptr;
+    ExecStatus st = byte_buffer_create(allocator_heap(), 0, &rem);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    st = byte_buffer_create(allocator_heap(), 0, &next_rem);
+    if (st != STATUS_OK) {
+        byte_buffer_destroy(rem);
+        return st;
+    }
     ResolveState state = {
         .real_path = out_real_path,
-        .rem = &rem,
-        .next_rem = &next_rem,
+        .rem = rem,
+        .next_rem = next_rem,
         .pos = 0,
         .hops = 0,
     };
-    ExecStatus st = init_resolve_state(path, &state);
+    st = init_resolve_state(path, &state);
     ByteSlice comp = slice_empty();
     while (st == STATUS_OK && next_path_component(&state, &comp)) {
-        u64 saved_len = state.real_path->len;
+        u64 saved_len = byte_buffer_length(state.real_path);
         st = push_component(state.real_path, comp);
-        if (st != STATUS_OK || state.real_path->len == saved_len) {
+        if (st != STATUS_OK || byte_buffer_length(state.real_path) == saved_len) {
             continue;
         }
         bool stop = false;
@@ -453,8 +502,8 @@ static ExecStatus probe_resolved_prefix(
             break;
         }
     }
-    heap_buf_destroy(&next_rem);
-    heap_buf_destroy(&rem);
+    byte_buffer_destroy(next_rem);
+    byte_buffer_destroy(rem);
     return st;
 }
 
@@ -534,7 +583,7 @@ static ExecStatus probe_resolved_prefix(
 [[nodiscard]] ExecStatus fs_create_temp_sibling(
     Arena* scratch,
     ByteSlice target_path,
-    HeapBuf* out_temp_path,
+    ByteBuffer* out_temp_path,
     i32* out_descriptor,
     bool* out_perm_denied
 ) {
@@ -549,25 +598,30 @@ static ExecStatus probe_resolved_prefix(
     ByteSlice base = slice_empty();
     split_parent_and_base(target_path, &parent, &base);
     static_cast(void, base);
-    ExecStatus st = join_dir_and_base(out_temp_path, parent, slice_from_cstr(".novus-tmp-XXXXXX"));
+    ExecStatus st = join_dir_base_buf(out_temp_path, parent, slice_from_cstr(".novus-tmp-XXXXXX"));
     if (st != STATUS_OK) {
         return st;
     }
     u8 nul = 0;
-    st = heap_buf_append(out_temp_path, &nul, 1);
+    st = byte_buffer_append(out_temp_path, slice_from_parts(&nul, 1));
     if (st != STATUS_OK) {
         return st;
     }
-    i32 descriptor = static_cast(i32, mkstemp(reinterpret_cast(char*, out_temp_path->data)));
+    i32 descriptor =
+        static_cast(i32, mkstemp(reinterpret_cast(char*, byte_buffer_mutable_data(out_temp_path))));
     if (descriptor < 0) {
         if (out_perm_denied != nullptr) {
             *out_perm_denied = errno == EACCES || errno == EPERM || errno == EROFS;
         }
-        out_temp_path->len = 0;
+        byte_buffer_clear(out_temp_path);
         return STATUS_ERR_IO;
     }
     static_cast(void, fcntl(static_cast(int, descriptor), F_SETFD, FD_CLOEXEC));
-    out_temp_path->len -= 1;
+    st = byte_buffer_resize(out_temp_path, byte_buffer_length(out_temp_path) - 1U);
+    if (st != STATUS_OK) {
+        fs_close(descriptor);
+        return st;
+    }
     *out_descriptor = descriptor;
     return STATUS_OK;
 }

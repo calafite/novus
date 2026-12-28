@@ -1,10 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/githead.h"
 
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 
@@ -255,19 +256,23 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
     if (file_path.len == 0U) {
         return STATUS_OK;
     }
-    HeapBuf real = { 0 };
+    ByteBuffer* real = nullptr;
     HeapBuf candidate = { 0 };
-    heap_buf_init(&real);
     heap_buf_init(&candidate);
-    ExecStatus status = fs_resolve_target_path(scratch, file_path, &real);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &real);
+    if (status != STATUS_OK) {
+        goto cleanup;
+    }
+    status = fs_resolve_target_path(scratch, file_path, real);
     if (status != STATUS_OK) {
         if (status != STATUS_ERR_OOM) {
             status = STATUS_OK;
         }
         goto cleanup;
     }
-    ByteSlice folder = parent_dir(slice_from_parts(real.data, real.len));
-    for (u64 guard = 0U; guard <= real.len; guard += 1U) {
+    ByteSlice real_slice = byte_buffer_slice(real);
+    ByteSlice folder = parent_dir(real_slice);
+    for (u64 guard = 0U; guard <= real_slice.len; guard += 1U) {
         TRY_CLEANUP(join_path(&candidate, folder, SLICE_LIT(".git")));
         ByteSlice marker = slice_from_parts(candidate.data, candidate.len);
         FileStat info = { 0 };
@@ -288,6 +293,6 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
 
 cleanup:
     heap_buf_destroy(&candidate);
-    heap_buf_destroy(&real);
+    byte_buffer_destroy(real);
     return status;
 }

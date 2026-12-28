@@ -130,8 +130,10 @@
 [[nodiscard]] static ExecStatus restore_after_step(EditCtx* context) {
     assert(context != nullptr);
 
-    const UndoStep* steps = reinterpret_cast(const UndoStep*, context->ws->undo_steps.data);
-    const u64 count = context->ws->undo_steps.len / static_cast(u64, sizeof(UndoStep));
+    const UndoStep* steps =
+        reinterpret_cast(const UndoStep*, byte_buffer_data(context->ws->undo_steps));
+    const u64 count =
+        byte_buffer_length(context->ws->undo_steps) / static_cast(u64, sizeof(UndoStep));
     ExecStatus status = map_through_steps(context, steps, count);
     if (status != STATUS_OK) {
         return status;
@@ -328,9 +330,9 @@
     for (u32 index = 0; index < count; index += 1U) {
         ExecStatus status = STATUS_OK;
         if (redo) {
-            status = buffer_redo(context->buf, &context->ws->undo_steps);
+            status = buffer_redo(context->buf, context->ws->undo_steps);
         } else {
-            status = buffer_undo(context->buf, &context->ws->undo_steps);
+            status = buffer_undo(context->buf, context->ws->undo_steps);
         }
         if (status == STATUS_ERR_NOT_FOUND) {
             ws_set_message(context->ws, boundary_msg);

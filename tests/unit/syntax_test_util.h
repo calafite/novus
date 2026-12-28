@@ -9,6 +9,7 @@
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -34,7 +35,7 @@ typedef struct {
 typedef struct {
     Buffer* buf;
     SyntaxCache* cache;
-    HeapBuf steps;
+    ByteBuffer* steps;
 } SynFx;
 
 static inline const RefLine* ref_lines(const RefLex* ref) {
@@ -122,11 +123,12 @@ static inline void syn_fx_init(SynFx* fx, LexerKind kind, const char* text) {
         );
     }
     TEST_ASSERT(syntax_cache_create(allocator_heap(), kind, &fx->cache) == STATUS_OK);
-    heap_buf_init(&fx->steps);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &fx->steps) == STATUS_OK);
 }
 
 static inline void syn_fx_destroy(SynFx* fx) {
-    heap_buf_destroy(&fx->steps);
+    byte_buffer_destroy(fx->steps);
+    fx->steps = nullptr;
     syntax_cache_destroy(fx->cache);
     fx->cache = nullptr;
     buffer_destroy(fx->buf);
@@ -175,15 +177,15 @@ static inline void syn_apply(SynFx* fx, u64 pos, u64 del, const char* ins) {
 }
 
 static inline bool syn_history(SynFx* fx, bool redo) {
-    ExecStatus st = redo ? buffer_redo(fx->buf, &fx->steps) : buffer_undo(fx->buf, &fx->steps);
+    ExecStatus st = redo ? buffer_redo(fx->buf, fx->steps) : buffer_undo(fx->buf, fx->steps);
     if (st == STATUS_ERR_NOT_FOUND) {
         return false;
     }
     TEST_ASSERT(st == STATUS_OK);
     TEST_ASSERT(
         syntax_on_undo_steps(
-            fx->cache, fx->buf, reinterpret_cast(const UndoStep*, fx->steps.data),
-            fx->steps.len / static_cast(u64, sizeof(UndoStep))
+            fx->cache, fx->buf, reinterpret_cast(const UndoStep*, byte_buffer_data(fx->steps)),
+            byte_buffer_length(fx->steps) / static_cast(u64, sizeof(UndoStep))
         )
         == STATUS_OK
     );

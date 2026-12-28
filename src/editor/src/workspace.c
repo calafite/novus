@@ -11,6 +11,7 @@
 #include "config/langconf.h"
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/scheduler.h"
@@ -730,11 +731,19 @@ static void slot_destroy(Workspace* workspace, BufferId id) {
  * @return success status STATUS_OK, or an out-of-memory error.
  */
 static ExecStatus resolve_path(Arena* scratch, ByteSlice path, HeapBuf* out_path) {
-    if (fs_resolve_target_path(scratch, path, out_path) == STATUS_OK) {
-        return STATUS_OK;
+    ByteBuffer* resolved = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &resolved);
+    if (status == STATUS_OK) {
+        status = fs_resolve_target_path(scratch, path, resolved);
+    }
+    ByteSlice src = path;
+    if (status == STATUS_OK) {
+        src = byte_buffer_slice(resolved);
     }
     out_path->len = 0;
-    return heap_buf_append(out_path, path.ptr, path.len);
+    status = heap_buf_append(out_path, src.ptr, src.len);
+    byte_buffer_destroy(resolved);
+    return status;
 }
 
 /**
@@ -1591,7 +1600,8 @@ static void destroy_scratch(Workspace* workspace) {
     }
     heap_buf_destroy(&workspace->scratch_buf);
     heap_buf_destroy(&workspace->output);
-    heap_buf_destroy(&workspace->undo_steps);
+    byte_buffer_destroy(workspace->undo_steps);
+    workspace->undo_steps = nullptr;
 }
 
 /**
@@ -1692,7 +1702,7 @@ static ExecStatus init_pools(Workspace* workspace) {
  * @param workspace non-null workspace handle.
  */
 static void init_scratch(Workspace* workspace) {
-    heap_buf_init(&workspace->undo_steps);
+    workspace->undo_steps = nullptr;
     heap_buf_init(&workspace->output);
     heap_buf_init(&workspace->scratch_buf);
     heap_buf_init(&workspace->prompt.text);
@@ -1729,6 +1739,7 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(grammar_registry_create(allocator_heap(), &workspace->grammars));
     TRY(langconf_create(allocator_heap(), &workspace->langconf));
     TRY(format_state_create(allocator_heap(), &workspace->fmtsave));
+    TRY(byte_buffer_create(allocator_heap(), 0, &workspace->undo_steps));
     TRY(byte_buffer_create(allocator_heap(), 0, &workspace->job.structural.text));
     TRY(sel_set_create(allocator_heap(), &workspace->prompt.orig_sel));
     TRY(sel_set_create(allocator_heap(), &workspace->job.structural.src));

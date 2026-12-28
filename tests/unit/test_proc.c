@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-18
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/pages.h"
@@ -127,11 +128,11 @@ static void run_command(const char* cmd, ByteSlice input, Run* run) {
 }
 
 static bool page_eq(const PageList* list, const char* text) {
-    HeapBuf flat = { 0 };
-    heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(list, &flat) == STATUS_OK);
-    bool same = slice_eq(slice_from_parts(flat.data, flat.len), slice_from_cstr(text));
-    heap_buf_destroy(&flat);
+    ByteBuffer* flat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(list, flat) == STATUS_OK);
+    bool same = slice_eq(byte_buffer_slice(flat), slice_from_cstr(text));
+    byte_buffer_destroy(flat);
     return same;
 }
 
@@ -150,15 +151,18 @@ static void test_page_list(void) {
     }
     TEST_ASSERT(page_list_length(list) == want.len);
     TEST_ASSERT(page_list_length(list) > 3U * PAGE_LIST_MAX_PAGE_BYTES);
-    HeapBuf flat = { 0 };
-    heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(list, &flat) == STATUS_OK);
-    TEST_ASSERT(flat.len == want.len && memcmp(flat.data, want.data, (size_t)want.len) == 0);
+    ByteBuffer* flat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(list, flat) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_length(flat) == want.len
+        && memcmp(byte_buffer_data(flat), want.data, (size_t)want.len) == 0
+    );
     page_list_clear(list);
     TEST_ASSERT(page_list_length(list) == 0);
     TEST_ASSERT(page_list_append(list, slice_from_cstr("x")) == STATUS_OK);
     TEST_ASSERT(page_eq(list, "x"));
-    heap_buf_destroy(&flat);
+    byte_buffer_destroy(flat);
     heap_buf_destroy(&want);
     page_list_destroy(list);
     page_list_destroy(nullptr);
@@ -237,11 +241,14 @@ static void test_large_bidirectional_cat(void) {
     Run run;
     run_command("cat", slice_from_parts(input.data, input.len), &run);
     TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
-    HeapBuf flat = { 0 };
-    heap_buf_init(&flat);
-    TEST_ASSERT(page_list_flatten(run.out, &flat) == STATUS_OK);
-    TEST_ASSERT(flat.len == input.len && memcmp(flat.data, input.data, (size_t)input.len) == 0);
-    heap_buf_destroy(&flat);
+    ByteBuffer* flat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
+    TEST_ASSERT(page_list_flatten(run.out, flat) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_length(flat) == input.len
+        && memcmp(byte_buffer_data(flat), input.data, (size_t)input.len) == 0
+    );
+    byte_buffer_destroy(flat);
     run_destroy(&run);
     heap_buf_destroy(&input);
 }

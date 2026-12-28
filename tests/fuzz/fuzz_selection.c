@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
@@ -377,7 +377,7 @@ static const Snapshot* snapshot_find(const HeapBuf* snaps, UndoId id) {
 static void verify_navigation(
     Buffer* buf,
     const HeapBuf* snaps,
-    const HeapBuf* steps,
+    const ByteBuffer* steps,
     HeapBuf* ref_text,
     RefSet* live
 ) {
@@ -392,11 +392,11 @@ static void verify_navigation(
         ref_text->len = 0;
     }
     verify_text(buf, ref_text);
-    uint64_t count = steps->len / (uint64_t)sizeof(UndoStep);
+    uint64_t count = byte_buffer_length(steps) / (uint64_t)sizeof(UndoStep);
     if (count == 0) {
         return;
     }
-    const UndoStep* last = &((const UndoStep*)steps->data)[count - 1];
+    const UndoStep* last = &((const UndoStep*)byte_buffer_data(steps))[count - 1];
     const Snapshot* node_snap = snapshot_find(snaps, last->node_id);
     TEST_ASSERT(node_snap != nullptr);
     const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), last->node_id);
@@ -516,10 +516,10 @@ static void run_seed(uint64_t seed) {
     TEST_ASSERT(arena_create(1ULL << 16, &arena) == STATUS_OK);
     HeapBuf ref_text = { 0 };
     HeapBuf snaps = { 0 };
-    HeapBuf steps = { 0 };
+    ByteBuffer* steps = nullptr;
     heap_buf_init(&ref_text);
     heap_buf_init(&snaps);
-    heap_buf_init(&steps);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
     RefSet live = { .count = 1, .primary = 0 };
     live.items[0] = sel_point(0);
 
@@ -528,9 +528,9 @@ static void run_seed(uint64_t seed) {
         if (action < 62 || ref_text.len == 0) {
             run_edit(&rng, buf, &snaps, &ref_text, &live, arena);
         } else if (action < 76) {
-            ExecStatus st = buffer_undo(buf, &steps);
+            ExecStatus st = buffer_undo(buf, steps);
             if (st == STATUS_OK) {
-                verify_navigation(buf, &snaps, &steps, &ref_text, &live);
+                verify_navigation(buf, &snaps, steps, &ref_text, &live);
             } else {
                 TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
             }
@@ -542,9 +542,9 @@ static void run_seed(uint64_t seed) {
                 uint32_t branch = u32_from_u64(rng_range(&rng, children));
                 TEST_ASSERT(buffer_select_undo_branch(buf, branch) == STATUS_OK);
             }
-            ExecStatus st = buffer_redo(buf, &steps);
+            ExecStatus st = buffer_redo(buf, steps);
             if (st == STATUS_OK) {
-                verify_navigation(buf, &snaps, &steps, &ref_text, &live);
+                verify_navigation(buf, &snaps, steps, &ref_text, &live);
             } else {
                 TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
             }
@@ -553,8 +553,8 @@ static void run_seed(uint64_t seed) {
             if (count > 0) {
                 const Snapshot* all = (const Snapshot*)snaps.data;
                 UndoId target = all[rng_range(&rng, count)].id;
-                TEST_ASSERT(buffer_checkout_undo(buf, target, &steps) == STATUS_OK);
-                verify_navigation(buf, &snaps, &steps, &ref_text, &live);
+                TEST_ASSERT(buffer_checkout_undo(buf, target, steps) == STATUS_OK);
+                verify_navigation(buf, &snaps, steps, &ref_text, &live);
             }
         }
     }
@@ -564,7 +564,7 @@ static void run_seed(uint64_t seed) {
     for (uint64_t i = 0; i < count; i += 1) {
         heap_buf_destroy(&all[i].text);
     }
-    heap_buf_destroy(&steps);
+    byte_buffer_destroy(steps);
     heap_buf_destroy(&snaps);
     heap_buf_destroy(&ref_text);
     arena_destroy(arena);

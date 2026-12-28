@@ -233,7 +233,9 @@ static void check_workspace(const Workspace* ws) {
             Selection s = sel_set_items(set)[i];
             TEST_ASSERT(s.anchor <= total && s.head <= total);
         }
-        TEST_ASSERT(v->goals.cols.len == sel_set_count(set) * (uint64_t)sizeof(uint32_t));
+        TEST_ASSERT(
+            byte_buffer_length(v->goals.cols) == sel_set_count(set) * (uint64_t)sizeof(uint32_t)
+        );
         TEST_ASSERT(v->anchor.top_line_byte <= total);
         TEST_ASSERT((uint32_t)v->rect.x + v->rect.w <= ws->cols);
         TEST_ASSERT((uint32_t)v->rect.y + v->rect.h <= area_h);

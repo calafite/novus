@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -252,7 +253,7 @@ static void test_goal_column_multi_and_merge(void) {
     expect_set(set, SELS(fwd(12, 13), fwd(15, 16), fwd(18, 19)));
     TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
     expect_set(set, SELS(fwd(15, 16), fwd(18, 19)));
-    TEST_ASSERT(goals.cols.len == 2 * sizeof(uint32_t));
+    TEST_ASSERT(byte_buffer_length(goals.cols) == 2 * sizeof(uint32_t));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 0);
     TEST_ASSERT(goal_cols_get(&goals, 1) == 3);
     TEST_ASSERT(sel_set_primary_index(set) == 1);
@@ -270,12 +271,12 @@ static void test_goal_column_resorts(void) {
     GoalCols goals = { 0 };
     goal_cols_init(&goals);
     TEST_ASSERT(goal_cols_reset(&goals, 3) == STATUS_OK);
-    ((uint32_t*)goals.cols.data)[0] = 10;
-    ((uint32_t*)goals.cols.data)[1] = 20;
-    ((uint32_t*)goals.cols.data)[2] = 30;
+    ((uint32_t*)byte_buffer_mutable_data(goals.cols))[0] = 10;
+    ((uint32_t*)byte_buffer_mutable_data(goals.cols))[1] = 20;
+    ((uint32_t*)byte_buffer_mutable_data(goals.cols))[2] = 30;
     TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_UP, 1, true)) == STATUS_OK);
     TEST_ASSERT(sel_set_is_normalized(set));
-    TEST_ASSERT(goals.cols.len == sel_set_count(set) * sizeof(uint32_t));
+    TEST_ASSERT(byte_buffer_length(goals.cols) == sel_set_count(set) * sizeof(uint32_t));
     goal_cols_destroy(&goals);
     sel_set_destroy(set);
     buffer_destroy(buf);

@@ -1263,21 +1263,20 @@ void buffer_edit_abort(BufferEdit* edit) {
  */
 [[nodiscard]] ExecStatus buffer_compact_pieces(Buffer* buffer) {
     assert(buffer != nullptr);
-    HeapBuf roots_buf = { 0 };
-    heap_buf_init(&roots_buf);
-    ExecStatus status =
-        undo_tree_collect_piece_roots(buffer->undo, buffer->active_root, &roots_buf);
+    ByteBuffer* roots_buf = nullptr;
+    TRY(byte_buffer_create(buffer->allocator, 0, &roots_buf));
+    ExecStatus status = undo_tree_collect_piece_roots(buffer->undo, buffer->active_root, roots_buf);
     if (status != STATUS_OK) {
-        heap_buf_destroy(&roots_buf);
+        byte_buffer_destroy(roots_buf);
         return status;
     }
-    u64 root_count = roots_buf.len / static_cast(u64, sizeof(NodeId));
-    NodeId* roots = reinterpret_cast(NodeId*, roots_buf.data);
+    u64 root_count = byte_buffer_length(roots_buf) / static_cast(u64, sizeof(NodeId));
+    NodeId* roots = reinterpret_cast(NodeId*, byte_buffer_mutable_data(roots_buf));
     status = piece_tree_compact(&buffer->pieces, roots, root_count);
     if (status == STATUS_OK) {
         undo_tree_apply_remapped_roots(buffer->undo, roots, &buffer->active_root);
     }
-    heap_buf_destroy(&roots_buf);
+    byte_buffer_destroy(roots_buf);
     return status;
 }
 
@@ -1308,7 +1307,7 @@ void buffer_edit_abort(BufferEdit* edit) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when at root, or error
  * status
  */
-[[nodiscard]] ExecStatus buffer_undo(Buffer* buffer, HeapBuf* out_steps) {
+[[nodiscard]] ExecStatus buffer_undo(Buffer* buffer, ByteBuffer* out_steps) {
     assert(buffer != nullptr);
     assert(out_steps != nullptr);
     if (buffer->open_gen != 0) {
@@ -1318,7 +1317,7 @@ void buffer_edit_abort(BufferEdit* edit) {
         }
     }
     if (!undo_tree_can_undo(buffer->undo)) {
-        out_steps->len = 0;
+        byte_buffer_clear(out_steps);
         return STATUS_ERR_NOT_FOUND;
     }
     UndoId target =
@@ -1336,7 +1335,7 @@ void buffer_edit_abort(BufferEdit* edit) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when no redo child exists,
  * or error status
  */
-[[nodiscard]] ExecStatus buffer_redo(Buffer* buffer, HeapBuf* out_steps) {
+[[nodiscard]] ExecStatus buffer_redo(Buffer* buffer, ByteBuffer* out_steps) {
     assert(buffer != nullptr);
     assert(out_steps != nullptr);
     if (buffer->open_gen != 0) {
@@ -1346,7 +1345,7 @@ void buffer_edit_abort(BufferEdit* edit) {
         }
     }
     if (!undo_tree_can_redo(buffer->undo)) {
-        out_steps->len = 0;
+        byte_buffer_clear(out_steps);
         return STATUS_ERR_NOT_FOUND;
     }
     UndoId target =
@@ -1364,7 +1363,11 @@ void buffer_edit_abort(BufferEdit* edit) {
  * @param out_steps non-null output receiving emitted UndoStep entries
  * @return execution status; STATUS_OK on success or error status on failure
  */
-[[nodiscard]] ExecStatus buffer_checkout_undo(Buffer* buffer, UndoId target, HeapBuf* out_steps) {
+[[nodiscard]] ExecStatus buffer_checkout_undo(
+    Buffer* buffer,
+    UndoId target,
+    ByteBuffer* out_steps
+) {
     assert(buffer != nullptr);
     assert(out_steps != nullptr);
     if (buffer->open_gen != 0) {
@@ -1379,8 +1382,8 @@ void buffer_edit_abort(BufferEdit* edit) {
     }
     buffer->active_root =
         undo_node_tree_root(undo_tree_get_const(buffer->undo, undo_tree_current(buffer->undo)));
-    u64 step_count = out_steps->len / static_cast(u64, sizeof(UndoStep));
-    const UndoStep* step_items = reinterpret_cast(const UndoStep*, out_steps->data);
+    u64 step_count = byte_buffer_length(out_steps) / static_cast(u64, sizeof(UndoStep));
+    const UndoStep* step_items = reinterpret_cast(const UndoStep*, byte_buffer_data(out_steps));
     notify_undo_steps(buffer, step_items, step_count);
     return STATUS_OK;
 }
@@ -1444,20 +1447,20 @@ static ExecStatus save_atomic(
     bool* out_did_atomic
 ) {
     *out_did_atomic = false;
-    HeapBuf temp_path = { 0 };
-    heap_buf_init(&temp_path);
+    ByteBuffer* temp_path = nullptr;
+    TRY(byte_buffer_create(buffer->allocator, 0, &temp_path));
     i32 temp_fd = -1;
     bool perm_denied = false;
     ExecStatus status =
-        fs_create_temp_sibling(scratch, target->resolved_path, &temp_path, &temp_fd, &perm_denied);
+        fs_create_temp_sibling(scratch, target->resolved_path, temp_path, &temp_fd, &perm_denied);
     if (status != STATUS_OK) {
-        heap_buf_destroy(&temp_path);
+        byte_buffer_destroy(temp_path);
         if (perm_denied && target->exists) {
             return STATUS_OK;
         }
         return status;
     }
-    ByteSlice temp_slice = slice_from_parts(temp_path.data, temp_path.len);
+    ByteSlice temp_slice = byte_buffer_slice(temp_path);
     u64 written = 0;
     status = write_tree_to_fd(buffer, temp_fd, &written);
     if (status == STATUS_OK) {
@@ -1481,7 +1484,7 @@ static ExecStatus save_atomic(
             *out_did_atomic = true;
         }
     }
-    heap_buf_destroy(&temp_path);
+    byte_buffer_destroy(temp_path);
     return status;
 }
 
@@ -1587,21 +1590,21 @@ static ExecStatus commit_save_metadata(
     if (raw_path.len == 0) {
         return STATUS_ERR_INVALID;
     }
-    HeapBuf resolved_path = { 0 };
-    heap_buf_init(&resolved_path);
-    ExecStatus status = fs_resolve_target_path(scratch, raw_path, &resolved_path);
+    ByteBuffer* resolved_path = nullptr;
+    TRY(byte_buffer_create(buffer->allocator, 0, &resolved_path));
+    ExecStatus status = fs_resolve_target_path(scratch, raw_path, resolved_path);
     if (status != STATUS_OK) {
-        heap_buf_destroy(&resolved_path);
+        byte_buffer_destroy(resolved_path);
         return status;
     }
     SaveTarget target = {
-        .resolved_path = slice_from_parts(resolved_path.data, resolved_path.len),
+        .resolved_path = byte_buffer_slice(resolved_path),
     };
     status = fs_stat_path(scratch, target.resolved_path, &target.stat);
     if (status == STATUS_OK) {
         target.exists = true;
     } else if (status != STATUS_ERR_NOT_FOUND) {
-        heap_buf_destroy(&resolved_path);
+        byte_buffer_destroy(resolved_path);
         return status;
     }
     status = STATUS_OK;
@@ -1623,7 +1626,7 @@ static ExecStatus commit_save_metadata(
     if (status == STATUS_OK) {
         status = commit_save_metadata(buffer, scratch, override_path, target.resolved_path);
     }
-    heap_buf_destroy(&resolved_path);
+    byte_buffer_destroy(resolved_path);
     return status;
 }
 

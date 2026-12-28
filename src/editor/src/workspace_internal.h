@@ -235,7 +235,7 @@ struct Workspace {
     FormatState* fmtsave;
     JumpList jumps;
     WsOptions options;
-    HeapBuf undo_steps;
+    ByteBuffer* undo_steps;
     ChangeSet* changes;
     HeapBuf output;
     HeapBuf scratch_buf;

@@ -10,6 +10,7 @@
 #include "buffer/undo.h"
 #include "config/config.h"
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/proc.h"
@@ -40,7 +41,7 @@ typedef enum : u8 {
 
 typedef struct {
     SelectionSet* edits;
-    HeapBuf text;
+    ByteBuffer* text;
     HeapBuf spans;
     HeapBuf slices;
     u64 kept;
@@ -696,7 +697,7 @@ static void plan_init(ApplyPlan* plan) {
     assert(plan != nullptr);
 
     *plan = (ApplyPlan){ 0 };
-    heap_buf_init(&plan->text);
+    plan->text = nullptr;
     heap_buf_init(&plan->spans);
     heap_buf_init(&plan->slices);
 }
@@ -711,7 +712,8 @@ static void plan_destroy(ApplyPlan* plan) {
 
     sel_set_destroy(plan->edits);
     plan->edits = nullptr;
-    heap_buf_destroy(&plan->text);
+    byte_buffer_destroy(plan->text);
+    plan->text = nullptr;
     heap_buf_destroy(&plan->spans);
     heap_buf_destroy(&plan->slices);
 }
@@ -757,8 +759,14 @@ static void plan_destroy(ApplyPlan* plan) {
     assert(plan != nullptr);
     assert(target != nullptr);
 
-    const ByteSpan span = { .off = plan->text.len, .len = page_list_length(target->out) };
-    TRY(page_list_flatten(target->out, &plan->text));
+    if (plan->text == nullptr) {
+        TRY(byte_buffer_create(allocator_heap(), 0, &plan->text));
+    }
+    const ByteSpan span = {
+        .off = byte_buffer_length(plan->text),
+        .len = page_list_length(target->out),
+    };
+    TRY(page_list_flatten(target->out, plan->text));
     TRY(heap_buf_append(&plan->spans, &span, static_cast(u64, sizeof(span))));
     if (plan->edits == nullptr) {
         TRY(sel_set_create(allocator_heap(), &plan->edits));
@@ -786,7 +794,8 @@ static void plan_destroy(ApplyPlan* plan) {
         if (spans[index].len == 0) {
             slices[index] = slice_empty();
         } else {
-            slices[index] = slice_from_parts(plan->text.data + spans[index].off, spans[index].len);
+            slices[index] =
+                slice_from_parts(byte_buffer_data(plan->text) + spans[index].off, spans[index].len);
         }
     }
     return STATUS_OK;
@@ -1049,7 +1058,10 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
     ApplyPlan plan;
     plan_init(&plan);
     FilterTarget* target = target_at(batch, 0);
-    ExecStatus status = page_list_flatten(target->out, &plan.text);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &plan.text);
+    if (status == STATUS_OK) {
+        status = page_list_flatten(target->out, plan.text);
+    }
     if (status != STATUS_OK) {
         plan_destroy(&plan);
         return status;
@@ -1057,8 +1069,8 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
 
     const u8* old_bytes = batch->input.data;
     const u64 old_len = batch->input.len;
-    const u8* new_bytes = plan.text.data;
-    const u64 new_len = plan.text.len;
+    const u8* new_bytes = byte_buffer_data(plan.text);
+    const u64 new_len = byte_buffer_length(plan.text);
     const u64 prefix = common_utf8_prefix(old_bytes, old_len, new_bytes, new_len);
     const u64 suffix = common_utf8_suffix(old_bytes, old_len, new_bytes, new_len, prefix);
 

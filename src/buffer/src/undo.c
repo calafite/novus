@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/undo.h"
 
@@ -673,14 +673,17 @@ static ExecStatus append_path_steps(
     UndoId from,
     UndoId ancestor,
     bool is_inverse,
-    HeapBuf* out_steps
+    ByteBuffer* out_steps
 ) {
     UndoId cursor = from;
     while (!undo_id_eq(cursor, ancestor)) {
         UndoStep step = { .node_id = cursor, .is_inverse = is_inverse };
-        ExecStatus status = heap_buf_append(out_steps, &step, static_cast(u64, sizeof(UndoStep)));
+        ExecStatus status = byte_buffer_append(
+            out_steps,
+            slice_from_parts(reinterpret_cast(const u8*, &step), static_cast(u64, sizeof(UndoStep)))
+        );
         if (status != STATUS_OK) {
-            out_steps->len = 0;
+            byte_buffer_clear(out_steps);
             return status;
         }
         cursor = get_node_const(tree, cursor)->parent;
@@ -694,9 +697,9 @@ static ExecStatus append_path_steps(
  * @param out_steps non-null buffer storing UndoStep elements
  * @param start_index first element index to include in the reversal
  */
-static void reverse_steps_tail(HeapBuf* out_steps, u64 start_index) {
-    u64 total_steps = out_steps->len / static_cast(u64, sizeof(UndoStep));
-    UndoStep* steps = reinterpret_cast(UndoStep*, out_steps->data);
+static void reverse_steps_tail(ByteBuffer* out_steps, u64 start_index) {
+    u64 total_steps = byte_buffer_length(out_steps) / static_cast(u64, sizeof(UndoStep));
+    UndoStep* steps = reinterpret_cast(UndoStep*, byte_buffer_mutable_data(out_steps));
     u64 low = start_index;
     u64 high = total_steps;
     while (low + 1ULL < high) {
@@ -734,11 +737,11 @@ static void set_active_path(UndoTree* tree, UndoId target, UndoId ancestor) {
  * @param out_steps non-null buffer receiving UndoStep elements
  * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW, or STATUS_ERR_OOM
  */
-[[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* tree, UndoId target, HeapBuf* out_steps) {
+[[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* tree, UndoId target, ByteBuffer* out_steps) {
     assert(tree != nullptr);
     assert(out_steps != nullptr);
     assert(slab_is_live(tree->nodes, target.raw));
-    out_steps->len = 0;
+    byte_buffer_clear(out_steps);
     if (undo_id_eq(tree->current, target)) {
         return STATUS_OK;
     }
@@ -747,7 +750,7 @@ static void set_active_path(UndoTree* tree, UndoId target, UndoId ancestor) {
     if (status != STATUS_OK) {
         return status;
     }
-    u64 down_start = out_steps->len / static_cast(u64, sizeof(UndoStep));
+    u64 down_start = byte_buffer_length(out_steps) / static_cast(u64, sizeof(UndoStep));
     status = append_path_steps(tree, target, ancestor, false, out_steps);
     if (status != STATUS_OK) {
         return status;
@@ -859,12 +862,15 @@ void undo_tree_prune(UndoTree* tree, u32 max_groups) {
 [[nodiscard]] ExecStatus undo_tree_collect_piece_roots(
     const UndoTree* tree,
     NodeId extra_root,
-    HeapBuf* out_roots
+    ByteBuffer* out_roots
 ) {
     assert(tree != nullptr);
     assert(out_roots != nullptr);
-    out_roots->len = 0;
-    ExecStatus status = heap_buf_append(out_roots, &extra_root, static_cast(u64, sizeof(NodeId)));
+    byte_buffer_clear(out_roots);
+    ExecStatus status = byte_buffer_append(
+        out_roots,
+        slice_from_parts(reinterpret_cast(const u8*, &extra_root), static_cast(u64, sizeof(NodeId)))
+    );
     if (status != STATUS_OK) {
         return status;
     }
@@ -872,7 +878,11 @@ void undo_tree_prune(UndoTree* tree, u32 max_groups) {
     for (u32 slot = 1; slot < limit; slot += 1U) {
         if (slab_is_live(tree->nodes, slot)) {
             NodeId root = get_node_const(tree, (UndoId){ .raw = slot })->tree_root;
-            status = heap_buf_append(out_roots, &root, static_cast(u64, sizeof(NodeId)));
+            status = byte_buffer_append(
+                out_roots, slice_from_parts(
+                               reinterpret_cast(const u8*, &root), static_cast(u64, sizeof(NodeId))
+                           )
+            );
             if (status != STATUS_OK) {
                 return status;
             }

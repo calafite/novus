@@ -1,12 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "../unit/selection_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -186,7 +187,7 @@ static void do_motion(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* g
     TEST_ASSERT(sel_set_clone(allocator_heap(), set, &before) == STATUS_OK);
     TEST_ASSERT(motion_apply(&ctx, set, goals, spec) == STATUS_OK);
     check_set(buf, set, true);
-    TEST_ASSERT(goals->cols.len == sel_set_count(set) * sizeof(uint32_t));
+    TEST_ASSERT(byte_buffer_length(goals->cols) == sel_set_count(set) * sizeof(uint32_t));
     if (!spec.extend && always_rewrites(spec.kind)) {
         for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
             Selection s = sel_set_items(set)[i];
@@ -277,11 +278,11 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
         HeapBuf text_after = { 0 };
         heap_buf_init(&text_after);
         read_all(buf, &text_after);
-        HeapBuf steps = { 0 };
-        heap_buf_init(&steps);
+        ByteBuffer* steps = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
         SelectionSet* restored = nullptr;
         TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
-        TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+        TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
         HeapBuf now = { 0 };
         heap_buf_init(&now);
         read_all(buf, &now);
@@ -293,9 +294,9 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
                 slice_from_parts(text_before.data, text_before.len)
             )
         );
-        TEST_ASSERT(restored_set(buf, &steps, restored));
+        TEST_ASSERT(restored_set(buf, steps, restored));
         TEST_ASSERT(sel_set_equal(restored, pre));
-        TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
+        TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
         read_all(buf, &now);
         TEST_ASSERT(now.len == text_after.len);
         TEST_ASSERT(
@@ -305,11 +306,11 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
                 slice_from_parts(text_after.data, text_after.len)
             )
         );
-        TEST_ASSERT(restored_set(buf, &steps, restored));
+        TEST_ASSERT(restored_set(buf, steps, restored));
         TEST_ASSERT(sel_set_equal(restored, post));
         heap_buf_destroy(&now);
         sel_set_destroy(restored);
-        heap_buf_destroy(&steps);
+        byte_buffer_destroy(steps);
         heap_buf_destroy(&text_after);
         sel_set_destroy(post);
     }

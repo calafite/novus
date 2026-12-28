@@ -1,12 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-08
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "buffer/buffer.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "selection/selection.h"
@@ -51,7 +51,7 @@ typedef struct {
 constexpr u32 GOAL_COL_NONE = UINT32_MAX;
 
 typedef struct {
-    HeapBuf cols;
+    ByteBuffer* cols;
 } GoalCols;
 
 /**

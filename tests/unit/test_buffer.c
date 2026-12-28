@@ -10,6 +10,7 @@
 #include "contract_test_util.h"
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -97,10 +98,10 @@ static void test_open_edit_noop_and_branching(void) {
     assert_buffer_eq(buf, slice_from_cstr("hello novus!"));
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 3);
 
-    HeapBuf steps = { 0 };
-    heap_buf_init(&steps);
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     assert_buffer_eq(buf, slice_from_cstr("hello world"));
 
     TEST_ASSERT(
@@ -118,21 +119,21 @@ static void test_open_edit_noop_and_branching(void) {
     TEST_ASSERT(undo_tree_child_count(buffer_undo_tree(buf), u1) == 2);
 
     uint64_t marker = 7;
-    TEST_ASSERT(buffer_checkout_undo(buf, u3, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_checkout_undo(buf, u3, steps) == STATUS_OK);
     assert_buffer_eq(buf, slice_from_cstr("hello novus!"));
-    const UndoStep* step_items = (const UndoStep*)steps.data;
-    uint64_t step_count = steps.len / (uint64_t)sizeof(UndoStep);
+    const UndoStep* step_items = (const UndoStep*)byte_buffer_data(steps);
+    uint64_t step_count = byte_buffer_length(steps) / (uint64_t)sizeof(UndoStep);
     TEST_ASSERT(step_count == 3);
     uint64_t mapped =
         undo_steps_map_pos(buffer_undo_tree(buf), step_items, step_count, marker, ASSOC_BEFORE);
     TEST_ASSERT(mapped == 6);
 
-    TEST_ASSERT(buffer_checkout_undo(buf, u1, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_checkout_undo(buf, u1, steps) == STATUS_OK);
     TEST_ASSERT(buffer_select_undo_branch(buf, 0) == STATUS_OK);
-    TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
     assert_buffer_eq(buf, slice_from_cstr("hello novus"));
 
-    heap_buf_destroy(&steps);
+    byte_buffer_destroy(steps);
     buffer_destroy(buf);
 }
 
@@ -164,10 +165,10 @@ static void test_undo_limit_and_compaction(void) {
     TEST_ASSERT(stats.live_nodes >= 1U);
     assert_buffer_eq(buf, slice_from_cstr("abcdefghijklmnopqrstuvwxyzabcd"));
 
-    HeapBuf steps = { 0 };
-    heap_buf_init(&steps);
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
     uint32_t undos = 0;
-    while (buffer_undo(buf, &steps) == STATUS_OK) {
+    while (buffer_undo(buf, steps) == STATUS_OK) {
         undos += 1;
     }
     TEST_ASSERT(undos == 5);
@@ -177,7 +178,7 @@ static void test_undo_limit_and_compaction(void) {
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 2);
     assert_buffer_eq(buf, slice_from_cstr("abcdefghijklmnopqrstuvwxy"));
 
-    heap_buf_destroy(&steps);
+    byte_buffer_destroy(steps);
     buffer_destroy(buf);
 }
 
@@ -317,12 +318,12 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(peer_after.ino == peer_before.ino);
     TEST_ASSERT(peer_after.size == BIG_LEN + 1ULL);
 
-    HeapBuf steps = { 0 };
-    heap_buf_init(&steps);
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     assert_buffer_eq(buf, slice_from_parts(big_data.data, BIG_LEN));
-    heap_buf_destroy(&steps);
+    byte_buffer_destroy(steps);
     buffer_destroy(buf);
     buf = nullptr;
 
@@ -684,18 +685,18 @@ static void test_buffer_observer_dispatch(void) {
     TEST_ASSERT(spy.change_calls == 2);
     TEST_ASSERT(spy.last_change_count == 1);
 
-    HeapBuf steps = { 0 };
-    heap_buf_init(&steps);
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     TEST_ASSERT(spy.undo_calls == 1);
     TEST_ASSERT(spy.last_step_count == 1);
 
-    TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
     TEST_ASSERT(spy.undo_calls == 2);
     TEST_ASSERT(spy.last_step_count == 1);
 
     TEST_ASSERT(
-        buffer_checkout_undo(buf, undo_tree_root(buffer_undo_tree(buf)), &steps) == STATUS_OK
+        buffer_checkout_undo(buf, undo_tree_root(buffer_undo_tree(buf)), steps) == STATUS_OK
     );
     TEST_ASSERT(spy.undo_calls == 3);
     TEST_ASSERT(spy.last_step_count == 2);
@@ -720,7 +721,7 @@ static void test_buffer_observer_dispatch(void) {
         buffer_apply_edit(buf, (BufferApplySpec){ .text = slice_from_cstr("x") }, nullptr)
         == STATUS_OK
     );
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), true) == STATUS_OK);
     TEST_ASSERT(spy.change_calls == 2);
     TEST_ASSERT(spy.undo_calls == 3);
@@ -734,7 +735,7 @@ static void test_buffer_observer_dispatch(void) {
     heap_buf_destroy(&file_path);
     heap_buf_destroy(&dir);
     arena_destroy(scratch);
-    heap_buf_destroy(&steps);
+    byte_buffer_destroy(steps);
     buffer_destroy(buf);
 }
 

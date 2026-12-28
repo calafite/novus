@@ -1,12 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-18
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/allocator.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -86,11 +86,11 @@ void page_list_commit(PageList* list, u64 count);
  * append the entire contents of the page list contiguously to dest.
  *
  * @param list source page list handle
- * @param dest non-null destination HeapBuf
+ * @param dest non-null destination ByteBuffer
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null arguments,
  * STATUS_ERR_OVERFLOW on length overflow, or STATUS_ERR_OOM when destination growth fails
  */
-[[nodiscard]] ExecStatus page_list_flatten(const PageList* list, HeapBuf* dest);
+[[nodiscard]] ExecStatus page_list_flatten(const PageList* list, ByteBuffer* dest);
 
 /**
  * return the longest contiguous run of stored bytes starting at offset.

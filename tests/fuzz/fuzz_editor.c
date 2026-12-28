@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-20
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "../unit/editor_test_util.h"
 #include "../unit/selection_test_util.h"
@@ -239,7 +239,7 @@ static void check_editor(const Fx* fx) {
         Selection s = sel_set_items(view->sel)[i];
         TEST_ASSERT(s.anchor <= total && s.head <= total);
     }
-    TEST_ASSERT(view->goals.cols.len % (uint64_t)sizeof(uint32_t) == 0);
+    TEST_ASSERT(byte_buffer_length(view->goals.cols) % (uint64_t)sizeof(uint32_t) == 0);
     TEST_ASSERT((ws->mode == MODE_INSERT) || !ws_focused_buffer_const(ws)->group_open);
     TEST_ASSERT(ws->count <= EDITOR_COUNT_MAX);
     TEST_ASSERT(ws->pending_len <= EDITOR_PENDING_CAP);

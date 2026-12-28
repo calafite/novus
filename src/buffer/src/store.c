@@ -1,11 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "store_internal.h"
 
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -102,13 +103,44 @@ void orig_store_destroy(OrigStore* store) {
 }
 
 /**
+ * return the number of allocated page buffers held in an add store.
+ *
+ * @param store non-null add store to inspect
+ * @return count of ByteBuffer* entries stored in store->pages
+ */
+static u64 add_page_count(const AddStore* store) {
+    if (store->pages == nullptr) {
+        return 0;
+    }
+    return byte_buffer_length(store->pages) / static_cast(u64, sizeof(ByteBuffer*));
+}
+
+/**
+ * load the ByteBuffer* page handle stored at index.
+ *
+ * @param store non-null add store containing at least index + 1 pages
+ * @param index zero-based page index
+ * @return borrowed page handle
+ */
+static ByteBuffer* add_page_at(const AddStore* store, u64 index) {
+    assert(index < add_page_count(store));
+    ByteBuffer* page = nullptr;
+    const u8* raw = byte_buffer_data(store->pages);
+    core_memcpy(
+        &page, raw + index * static_cast(u64, sizeof(ByteBuffer*)),
+        static_cast(u64, sizeof(ByteBuffer*))
+    );
+    return page;
+}
+
+/**
  * initialize an append-only add store to the empty state.
  *
  * @param store add store to initialize
  */
 void add_store_init(AddStore* store) {
     assert(store != nullptr);
-    heap_buf_init(&store->pages);
+    store->pages = nullptr;
 }
 
 /**
@@ -118,12 +150,12 @@ void add_store_init(AddStore* store) {
  */
 void add_store_destroy(AddStore* store) {
     assert(store != nullptr);
-    u64 page_count = store->pages.len / static_cast(u64, sizeof(HeapBuf));
-    HeapBuf* pages = reinterpret_cast(HeapBuf*, store->pages.data);
+    u64 page_count = add_page_count(store);
     for (u64 index = 0; index < page_count; index += 1) {
-        heap_buf_destroy(&pages[index]);
+        byte_buffer_destroy(add_page_at(store, index));
     }
-    heap_buf_destroy(&store->pages);
+    byte_buffer_destroy(store->pages);
+    store->pages = nullptr;
 }
 
 /**
@@ -145,15 +177,18 @@ void add_store_destroy(AddStore* store) {
     if (data.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    u64 page_count = store->pages.len / static_cast(u64, sizeof(HeapBuf));
+    u64 page_count = add_page_count(store);
     if (page_count > 0) {
-        HeapBuf* pages = reinterpret_cast(HeapBuf*, store->pages.data);
-        HeapBuf* tail = &pages[page_count - 1];
-        if (tail->cap - tail->len >= data.len && tail->len <= UINT32_MAX - data.len) {
+        ByteBuffer* tail = add_page_at(store, page_count - 1);
+        u64 tail_len = byte_buffer_length(tail);
+        u64 tail_cap = byte_buffer_capacity(tail);
+        if (tail_cap - tail_len >= data.len && tail_len <= UINT32_MAX - data.len) {
             u32 page_idx = u32_from_u64(page_count - 1);
-            u32 page_off = u32_from_u64(tail->len);
-            core_memcpy(tail->data + tail->len, data.ptr, data.len);
-            tail->len += data.len;
+            u32 page_off = u32_from_u64(tail_len);
+            ExecStatus status = byte_buffer_append(tail, data);
+            if (status != STATUS_OK) {
+                return status;
+            }
             *out_src_offset = (static_cast(u64, page_idx) << 32) | static_cast(u64, page_off);
             return STATUS_OK;
         }
@@ -161,18 +196,29 @@ void add_store_destroy(AddStore* store) {
     if (page_count >= UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
+    if (store->pages == nullptr) {
+        ExecStatus status = byte_buffer_create(allocator_heap(), 0, &store->pages);
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
     u64 page_cap = max_u64(static_cast(u64, PIECE_MAX_BYTES), data.len);
-    HeapBuf new_page = { 0 };
-    heap_buf_init(&new_page);
-    ExecStatus status = heap_buf_reserve(&new_page, page_cap);
+    ByteBuffer* new_page = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), page_cap, &new_page);
     if (status != STATUS_OK) {
         return status;
     }
-    core_memcpy(new_page.data, data.ptr, data.len);
-    new_page.len = data.len;
-    status = heap_buf_append(&store->pages, &new_page, static_cast(u64, sizeof(HeapBuf)));
+    status = byte_buffer_append(new_page, data);
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(
+            store->pages,
+            slice_from_parts(
+                reinterpret_cast(const u8*, &new_page), static_cast(u64, sizeof(ByteBuffer*))
+            )
+        );
+    }
     if (status != STATUS_OK) {
-        heap_buf_destroy(&new_page);
+        byte_buffer_destroy(new_page);
         return status;
     }
     u32 new_idx = u32_from_u64(page_count);
@@ -190,18 +236,19 @@ void add_store_destroy(AddStore* store) {
  */
 bool add_store_can_coalesce(const AddStore* store, u64 end_src_offset, u64 add_len) {
     assert(store != nullptr);
-    u64 page_count = store->pages.len / static_cast(u64, sizeof(HeapBuf));
+    u64 page_count = add_page_count(store);
     if (page_count == 0 || add_len == 0) {
         return false;
     }
     u32 tail_idx = u32_from_u64(page_count - 1);
-    const HeapBuf* pages = reinterpret_cast(const HeapBuf*, store->pages.data);
-    const HeapBuf* tail = &pages[tail_idx];
-    u64 expected_end = (static_cast(u64, tail_idx) << 32) | tail->len;
+    const ByteBuffer* tail = add_page_at(store, tail_idx);
+    u64 tail_len = byte_buffer_length(tail);
+    u64 tail_cap = byte_buffer_capacity(tail);
+    u64 expected_end = (static_cast(u64, tail_idx) << 32) | tail_len;
     if (end_src_offset != expected_end) {
         return false;
     }
-    return tail->cap - tail->len >= add_len;
+    return tail_cap - tail_len >= add_len;
 }
 
 /**
@@ -219,10 +266,10 @@ ByteSlice add_store_slice(const AddStore* store, u64 src_offset, u32 length) {
     }
     u32 page_idx = static_cast(u32, src_offset >> 32);
     u32 page_off = static_cast(u32, src_offset & 0xFFFFFFFFU);
-    assert(static_cast(u64, page_idx) < store->pages.len / static_cast(u64, sizeof(HeapBuf)));
-    const HeapBuf* pages = reinterpret_cast(const HeapBuf*, store->pages.data);
-    const HeapBuf* page = &pages[page_idx];
-    assert(static_cast(u64, page_off) <= page->len);
-    assert(static_cast(u64, length) <= page->len - static_cast(u64, page_off));
-    return slice_from_parts(page->data + page_off, static_cast(u64, length));
+    assert(static_cast(u64, page_idx) < add_page_count(store));
+    const ByteBuffer* page = add_page_at(store, page_idx);
+    u64 page_len = byte_buffer_length(page);
+    assert(static_cast(u64, page_off) <= page_len);
+    assert(static_cast(u64, length) <= page_len - static_cast(u64, page_off));
+    return slice_from_parts(byte_buffer_data(page) + page_off, static_cast(u64, length));
 }

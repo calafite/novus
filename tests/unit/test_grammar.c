@@ -325,16 +325,16 @@ static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
     gfx_edit_one(&fx, 0, 0, "{\"a\":\n");
     gfx_edit_one(&fx, 4, 4, "\xC3\xA9\n");
     gfx_finish(&fx);
-    TEST_ASSERT(buffer_undo(fx.buf, &fx.steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(fx.buf, fx.steps) == STATUS_OK);
     TEST_ASSERT(
-        buffer_checkout_undo(fx.buf, undo_tree_root(buffer_undo_tree(fx.buf)), &fx.steps)
+        buffer_checkout_undo(fx.buf, undo_tree_root(buffer_undo_tree(fx.buf)), fx.steps)
         == STATUS_OK
     );
-    TEST_ASSERT(fx.steps.len / sizeof(UndoStep) >= 1U);
+    TEST_ASSERT(byte_buffer_length(fx.steps) / sizeof(UndoStep) >= 1U);
     TEST_ASSERT(
         grammar_parse_on_undo_steps(
-            fx.parse, fx.buf, (const UndoStep*)fx.steps.data,
-            fx.steps.len / (uint64_t)sizeof(UndoStep)
+            fx.parse, fx.buf, (const UndoStep*)byte_buffer_data(fx.steps),
+            byte_buffer_length(fx.steps) / (uint64_t)sizeof(UndoStep)
         )
         == STATUS_OK
     );

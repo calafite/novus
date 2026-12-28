@@ -840,12 +840,12 @@ static void test_sweep_adjacent_changes_merge_in_buffer(void) {
     buffer_destroy(buf);
 }
 
-static bool restored_set(const Buffer* buf, const HeapBuf* steps, SelectionSet* out) {
-    uint64_t count = steps->len / (uint64_t)sizeof(UndoStep);
+static bool restored_set(const Buffer* buf, const ByteBuffer* steps, SelectionSet* out) {
+    uint64_t count = byte_buffer_length(steps) / (uint64_t)sizeof(UndoStep);
     if (count == 0) {
         return false;
     }
-    const UndoStep* last = &((const UndoStep*)steps->data)[count - 1];
+    const UndoStep* last = &((const UndoStep*)byte_buffer_data(steps))[count - 1];
     const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), last->node_id);
     ByteSlice blob =
         last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
@@ -873,20 +873,20 @@ static void test_undo_restores_selection_sets(void) {
     SelectionSet* post = nullptr;
     TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
 
-    HeapBuf steps = { 0 };
-    heap_buf_init(&steps);
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
     SelectionSet* restored = nullptr;
     TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     expect_text(buf, "one two three four");
-    TEST_ASSERT(restored_set(buf, &steps, restored));
+    TEST_ASSERT(restored_set(buf, steps, restored));
     TEST_ASSERT(sel_set_equal(restored, pre));
-    TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
     expect_text(buf, "1 22 333 four4444");
-    TEST_ASSERT(restored_set(buf, &steps, restored));
+    TEST_ASSERT(restored_set(buf, steps, restored));
     TEST_ASSERT(sel_set_equal(restored, post));
 
-    heap_buf_destroy(&steps);
+    byte_buffer_destroy(steps);
     sel_set_destroy(restored);
     sel_set_destroy(post);
     sel_set_destroy(pre);

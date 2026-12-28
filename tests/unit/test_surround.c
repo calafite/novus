@@ -1,10 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -60,21 +61,21 @@ static void run_case(
     SelectionSet* post = nullptr;
     TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
 
-    HeapBuf steps = { 0 };
-    heap_buf_init(&steps);
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
     SelectionSet* restored = nullptr;
     TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     expect_text_at(line, buf, before);
-    TEST_ASSERT(restored_set(buf, &steps, restored));
+    TEST_ASSERT(restored_set(buf, steps, restored));
     TEST_ASSERT(sel_set_equal(restored, pre));
-    TEST_ASSERT(buffer_redo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
     expect_text_at(line, buf, after);
-    TEST_ASSERT(restored_set(buf, &steps, restored));
+    TEST_ASSERT(restored_set(buf, steps, restored));
     TEST_ASSERT(sel_set_equal(restored, post));
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) >= 1);
 
-    heap_buf_destroy(&steps);
+    byte_buffer_destroy(steps);
     sel_set_destroy(restored);
     sel_set_destroy(post);
     sel_set_destroy(pre);
@@ -209,15 +210,15 @@ static void test_undo_branch_after_surround(void) {
     expect_text(buf, "[foo] [bar]");
     TEST_ASSERT(surround_delete(buf, set, '[', nullptr) == STATUS_OK);
     expect_text(buf, "foo bar");
-    HeapBuf steps = { 0 };
-    heap_buf_init(&steps);
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     expect_text(buf, "[foo] [bar]");
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     expect_text(buf, "(foo) (bar)");
-    TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     expect_text(buf, "foo bar");
-    heap_buf_destroy(&steps);
+    byte_buffer_destroy(steps);
     sel_set_destroy(set);
     buffer_destroy(buf);
 }

@@ -8,6 +8,7 @@
 #include "buffer/buffer.h"
 #include "config/config.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slab.h"
@@ -69,12 +70,13 @@ static u32 bridge_find_buffer(void* context, Arena* scratch, ByteSlice path) {
     if (!buffer_id_is_null(found)) {
         return found.raw;
     }
-    HeapBuf resolved = { 0 };
-    heap_buf_init(&resolved);
-    if (fs_resolve_target_path(scratch, path, &resolved) == STATUS_OK) {
-        found = ws_buffer_find_path(workspace, slice_from_parts(resolved.data, resolved.len));
+    ByteBuffer* resolved = nullptr;
+    if (byte_buffer_create(allocator_heap(), 0, &resolved) == STATUS_OK) {
+        if (fs_resolve_target_path(scratch, path, resolved) == STATUS_OK) {
+            found = ws_buffer_find_path(workspace, byte_buffer_slice(resolved));
+        }
+        byte_buffer_destroy(resolved);
     }
-    heap_buf_destroy(&resolved);
     return found.raw;
 }
 

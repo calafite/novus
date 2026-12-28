@@ -1,11 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "piece_tree_internal.h"
 
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
@@ -72,7 +73,7 @@ typedef struct {
 typedef struct {
     NodeId inline_ids[16];
     u64 inline_count;
-    HeapBuf heap_ids;
+    ByteBuffer* heap_ids;
     bool use_heap;
 } PieceIdList;
 
@@ -1072,12 +1073,19 @@ static ExecStatus piece_id_list_push(PieceIdList* list, NodeId id) {
         return STATUS_OK;
     }
     if (!list->use_heap) {
-        TRY(heap_buf_append(
-            &list->heap_ids, list->inline_ids, static_cast(u64, sizeof(list->inline_ids))
+        TRY(byte_buffer_create(allocator_heap(), 0, &list->heap_ids));
+        TRY(byte_buffer_append(
+            list->heap_ids, slice_from_parts(
+                                reinterpret_cast(const u8*, list->inline_ids),
+                                static_cast(u64, sizeof(list->inline_ids))
+                            )
         ));
         list->use_heap = true;
     }
-    return heap_buf_append(&list->heap_ids, &id, static_cast(u64, sizeof(NodeId)));
+    return byte_buffer_append(
+        list->heap_ids,
+        slice_from_parts(reinterpret_cast(const u8*, &id), static_cast(u64, sizeof(NodeId)))
+    );
 }
 
 /**
@@ -1092,8 +1100,8 @@ static const NodeId* piece_id_list_data(const PieceIdList* list, u64* out_count)
         *out_count = list->inline_count;
         return list->inline_ids;
     }
-    *out_count = list->heap_ids.len / static_cast(u64, sizeof(NodeId));
-    return reinterpret_cast(const NodeId*, list->heap_ids.data);
+    *out_count = byte_buffer_length(list->heap_ids) / static_cast(u64, sizeof(NodeId));
+    return reinterpret_cast(const NodeId*, byte_buffer_data(list->heap_ids));
 }
 
 /**
@@ -1112,7 +1120,6 @@ static ExecStatus build_add_pieces_tree(
     NodeId* out_mid
 ) {
     PieceIdList list = { 0 };
-    heap_buf_init(&list.heap_ids);
     u64 offset = 0;
     ExecStatus status = STATUS_OK;
     while (offset < text.len) {
@@ -1140,13 +1147,13 @@ static ExecStatus build_add_pieces_tree(
     u64 count = 0;
     const NodeId* ids = piece_id_list_data(&list, &count);
     *out_mid = build_balanced_from_ids(tree, ids, count);
-    heap_buf_destroy(&list.heap_ids);
+    byte_buffer_destroy(list.heap_ids);
     return STATUS_OK;
 
 cleanup:
     u64 count_cleanup = 0;
     free_node_ids(tree, piece_id_list_data(&list, &count_cleanup), count_cleanup);
-    heap_buf_destroy(&list.heap_ids);
+    byte_buffer_destroy(list.heap_ids);
     return status;
 }
 
@@ -1385,8 +1392,8 @@ void piece_tree_destroy(PieceTree* tree) {
         *out_root = NODE_NULL;
         return STATUS_OK;
     }
-    HeapBuf ids_buf = { 0 };
-    heap_buf_init(&ids_buf);
+    ByteBuffer* ids_buf = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &ids_buf));
     u64 offset = 0;
     ExecStatus status = STATUS_OK;
     while (offset < orig.len) {
@@ -1403,24 +1410,29 @@ void piece_tree_destroy(PieceTree* tree) {
         };
         NodeId id = NODE_NULL;
         TRY_CLEANUP(alloc_piece_node(tree, spec, &id));
-        status = heap_buf_append(&ids_buf, &id, static_cast(u64, sizeof(NodeId)));
+        status = byte_buffer_append(
+            ids_buf,
+            slice_from_parts(reinterpret_cast(const u8*, &id), static_cast(u64, sizeof(NodeId)))
+        );
         if (status != STATUS_OK) {
             slab_free(tree->nodes, id.raw);
             goto cleanup;
         }
         offset += static_cast(u64, chunk_len);
     }
-    u64 count = ids_buf.len / static_cast(u64, sizeof(NodeId));
-    *out_root = build_balanced_from_ids(tree, reinterpret_cast(const NodeId*, ids_buf.data), count);
-    heap_buf_destroy(&ids_buf);
+    u64 count = byte_buffer_length(ids_buf) / static_cast(u64, sizeof(NodeId));
+    *out_root = build_balanced_from_ids(
+        tree, reinterpret_cast(const NodeId*, byte_buffer_data(ids_buf)), count
+    );
+    byte_buffer_destroy(ids_buf);
     return STATUS_OK;
 
 cleanup:
     free_node_ids(
-        tree, reinterpret_cast(const NodeId*, ids_buf.data),
-        ids_buf.len / static_cast(u64, sizeof(NodeId))
+        tree, reinterpret_cast(const NodeId*, byte_buffer_data(ids_buf)),
+        byte_buffer_length(ids_buf) / static_cast(u64, sizeof(NodeId))
     );
-    heap_buf_destroy(&ids_buf);
+    byte_buffer_destroy(ids_buf);
     return status;
 }
 
@@ -1918,7 +1930,7 @@ static ExecStatus split_delete_span(
 static ExecStatus mark_node_if_unseen(
     NodeId id,
     u32* remap,
-    HeapBuf* stack_buf,
+    ByteBuffer* stack_buf,
     u32* out_reachable
 ) {
     if (node_id_is_null(id) || remap[id.raw] != 0) {
@@ -1926,7 +1938,10 @@ static ExecStatus mark_node_if_unseen(
     }
     remap[id.raw] = 1U;
     *out_reachable += 1U;
-    return heap_buf_append(stack_buf, &id.raw, static_cast(u64, sizeof(u32)));
+    return byte_buffer_append(
+        stack_buf,
+        slice_from_parts(reinterpret_cast(const u8*, &id.raw), static_cast(u64, sizeof(u32)))
+    );
 }
 
 /**
@@ -1946,25 +1961,26 @@ static ExecStatus mark_reachable_nodes(
     u32* remap,
     u32* out_reachable
 ) {
-    HeapBuf stack_buf = { 0 };
-    heap_buf_init(&stack_buf);
+    ByteBuffer* stack_buf = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &stack_buf));
     u32 reachable = 0;
     ExecStatus status = STATUS_OK;
     for (u64 root_idx = 0; root_idx < root_count; root_idx += 1U) {
-        TRY_CLEANUP(mark_node_if_unseen(roots[root_idx], remap, &stack_buf, &reachable));
-        while (stack_buf.len > 0) {
-            stack_buf.len -= static_cast(u64, sizeof(u32));
-            u64 top_idx = stack_buf.len / static_cast(u64, sizeof(u32));
-            u32 raw = reinterpret_cast(const u32*, stack_buf.data)[top_idx];
+        TRY_CLEANUP(mark_node_if_unseen(roots[root_idx], remap, stack_buf, &reachable));
+        while (byte_buffer_length(stack_buf) > 0) {
+            u64 next_len = byte_buffer_length(stack_buf) - static_cast(u64, sizeof(u32));
+            u64 top_idx = next_len / static_cast(u64, sizeof(u32));
+            u32 raw = reinterpret_cast(const u32*, byte_buffer_data(stack_buf))[top_idx];
+            TRY_CLEANUP(byte_buffer_resize(stack_buf, next_len));
             const PieceNode* node = get_node_const(tree, (NodeId){ .raw = raw });
-            TRY_CLEANUP(mark_node_if_unseen(node->left, remap, &stack_buf, &reachable));
-            TRY_CLEANUP(mark_node_if_unseen(node->right, remap, &stack_buf, &reachable));
+            TRY_CLEANUP(mark_node_if_unseen(node->left, remap, stack_buf, &reachable));
+            TRY_CLEANUP(mark_node_if_unseen(node->right, remap, stack_buf, &reachable));
         }
     }
     *out_reachable = reachable;
 
 cleanup:
-    heap_buf_destroy(&stack_buf);
+    byte_buffer_destroy(stack_buf);
     return status;
 }
 
@@ -2029,13 +2045,13 @@ static ExecStatus build_compacted_pool(
     assert(tree != nullptr);
     assert(roots != nullptr || root_count == 0);
     u32 old_limit = slab_capacity(tree->nodes);
-    HeapBuf mark_buf = { 0 };
-    heap_buf_init(&mark_buf);
+    ByteBuffer* mark_buf = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &mark_buf));
     ExecStatus status = STATUS_OK;
     TRY_CLEANUP(
-        heap_buf_resize(&mark_buf, static_cast(u64, old_limit) * static_cast(u64, sizeof(u32)))
+        byte_buffer_resize(mark_buf, static_cast(u64, old_limit) * static_cast(u64, sizeof(u32)))
     );
-    u32* remap = reinterpret_cast(u32*, mark_buf.data);
+    u32* remap = reinterpret_cast(u32*, byte_buffer_mutable_data(mark_buf));
     u32 reachable = 0;
     TRY_CLEANUP(mark_reachable_nodes(tree, roots, root_count, remap, &reachable));
     SlabPool* new_pool = nullptr;
@@ -2048,7 +2064,7 @@ static ExecStatus build_compacted_pool(
     tree->nodes = new_pool;
 
 cleanup:
-    heap_buf_destroy(&mark_buf);
+    byte_buffer_destroy(mark_buf);
     return status;
 }
 

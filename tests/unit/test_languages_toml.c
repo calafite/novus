@@ -9,6 +9,7 @@
 #include "config/langconf.h"
 #include "config/toml_doc.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/proc.h"
@@ -1498,13 +1499,14 @@ int main(int argc, char** argv) {
     }
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
-    HeapBuf real = { 0 };
-    heap_buf_init(&real);
-    TEST_ASSERT(fs_resolve_target_path(scratch, slice_from_cstr(argv[1]), &real) == STATUS_OK);
-    TEST_ASSERT(real.len < sizeof(g_fake_path));
-    memcpy(g_fake_path, real.data, real.len);
-    g_fake_path[real.len] = 0;
-    heap_buf_destroy(&real);
+    ByteBuffer* real = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &real) == STATUS_OK);
+    TEST_ASSERT(fs_resolve_target_path(scratch, slice_from_cstr(argv[1]), real) == STATUS_OK);
+    u64 real_len = byte_buffer_length(real);
+    TEST_ASSERT(real_len < sizeof(g_fake_path));
+    memcpy(g_fake_path, byte_buffer_data(real), real_len);
+    g_fake_path[real_len] = 0;
+    byte_buffer_destroy(real);
     arena_destroy(scratch);
     toml_runtime_init();
     test_run_all(CASES, (uint32_t)(sizeof(CASES) / sizeof(CASES[0])));

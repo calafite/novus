@@ -127,7 +127,10 @@ static void check_workspace(const Workspace* ws) {
         TEST_ASSERT((uint32_t)va->rect.x + va->rect.w <= ws->cols);
         TEST_ASSERT((uint32_t)va->rect.y + va->rect.h <= area_h);
         TEST_ASSERT(sel_set_count(va->sel) >= 1 && sel_set_is_normalized(va->sel));
-        TEST_ASSERT(va->goals.cols.len == sel_set_count(va->sel) * (uint64_t)sizeof(uint32_t));
+        TEST_ASSERT(
+            byte_buffer_length(va->goals.cols)
+            == sel_set_count(va->sel) * (uint64_t)sizeof(uint32_t)
+        );
         TEST_ASSERT(
             sel_end(sel_set_items(va->sel)[sel_set_count(va->sel) - 1U])
             <= buffer_total_bytes(ws_buffer_const(ws, va->buffer)->buf)

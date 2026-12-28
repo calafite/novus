@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-03
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/file_tree.h"
 
@@ -1105,8 +1105,6 @@ static void clear_entries(FileTree* tree) {
 /**
  * resolves root_path and validates that it refers to an existing directory.
  *
- * uses a scoped HeapBuf bridge solely to invoke fs_resolve_target_path.
- *
  * @param tree non-null file tree owning the allocator for out_root.
  * @param scratch non-null scratch arena for path resolution.
  * @param root_path candidate directory path.
@@ -1123,31 +1121,24 @@ static ExecStatus resolve_root_buffer(
     if (root_path.len == 0U) {
         return STATUS_ERR_INVALID;
     }
-    HeapBuf resolved = { 0 };
-    heap_buf_init(&resolved);
-    ExecStatus status = fs_resolve_target_path(scratch, root_path, &resolved);
-    ByteSlice resolved_slice = slice_from_parts(resolved.data, resolved.len);
+    ByteBuffer* resolved = nullptr;
+    TRY(byte_buffer_create(tree->allocator, 0, &resolved));
+    ExecStatus status = fs_resolve_target_path(scratch, root_path, resolved);
     if (status == STATUS_OK) {
         FsKind kind = FS_KIND_NONE;
-        status = fs_path_kind(scratch, resolved_slice, &kind);
+        status = fs_path_kind(scratch, byte_buffer_slice(resolved), &kind);
         if (status == STATUS_OK && kind == FS_KIND_NONE) {
             status = STATUS_ERR_NOT_FOUND;
         } else if (status == STATUS_OK && kind != FS_KIND_DIR) {
             status = STATUS_ERR_INVALID;
         }
     }
-    if (status == STATUS_OK) {
-        status = byte_buffer_create(tree->allocator, resolved_slice.len, out_root);
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(resolved);
+        return status;
     }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(*out_root, resolved_slice);
-        if (status != STATUS_OK) {
-            byte_buffer_destroy(*out_root);
-            *out_root = nullptr;
-        }
-    }
-    heap_buf_destroy(&resolved);
-    return status;
+    *out_root = resolved;
+    return STATUS_OK;
 }
 
 /**

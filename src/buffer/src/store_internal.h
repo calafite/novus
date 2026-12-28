@@ -1,10 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -16,7 +17,7 @@ typedef struct OrigStore {
 } OrigStore;
 
 typedef struct AddStore {
-    HeapBuf pages;
+    ByteBuffer* pages;
 } AddStore;
 
 /**

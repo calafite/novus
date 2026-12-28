@@ -7,6 +7,7 @@
 
 #include "buffer/buffer.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -1058,28 +1059,29 @@ static ExecStatus entry_real_path(Arena* scratch, ByteSlice abs_path, ByteSlice*
         parent = slice_take(abs_path, slash);
     }
     ByteSlice name = slice_drop(abs_path, slash + 1U);
-    HeapBuf real = { 0 };
-    heap_buf_init(&real);
-    ExecStatus status = fs_resolve_target_path(scratch, parent, &real);
+    ByteBuffer* real = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &real));
+    ExecStatus status = fs_resolve_target_path(scratch, parent, real);
     if (status == STATUS_OK) {
+        ByteSlice real_slice = byte_buffer_slice(real);
         u64 extra_slash = 0U;
-        if (real.len > 0 && real.data[real.len - 1U] != '/') {
+        if (real_slice.len > 0 && real_slice.ptr[real_slice.len - 1U] != '/') {
             extra_slash = 1U;
         }
-        u64 total = real.len + extra_slash + name.len;
+        u64 total = real_slice.len + extra_slash + name.len;
         void* raw = nullptr;
         status = arena_alloc(scratch, total, 1, &raw);
         if (status == STATUS_OK) {
             u8* dest = raw;
-            core_memcpy(dest, real.data, real.len);
+            core_memcpy(dest, real_slice.ptr, real_slice.len);
             if (extra_slash != 0U) {
-                dest[real.len] = '/';
+                dest[real_slice.len] = '/';
             }
-            core_memcpy(dest + real.len + extra_slash, name.ptr, name.len);
+            core_memcpy(dest + real_slice.len + extra_slash, name.ptr, name.len);
             *out = slice_from_parts(dest, total);
         }
     }
-    heap_buf_destroy(&real);
+    byte_buffer_destroy(real);
     return status;
 }
 
