@@ -146,8 +146,7 @@ typedef enum : uint8_t {
 [[nodiscard]] LayoutEnv editor_layout_env(EditCtx* ed) {
     assert(ed != nullptr);
 
-    LayoutEnv env =
-        layout_env_make(&ed->view->cache, ed->buf, &ed->view->cfg, editor_view_rect(ed));
+    LayoutEnv env = layout_env_make(ed->view->cache, ed->buf, &ed->view->cfg, editor_view_rect(ed));
     const Theme* theme = &ed->ws->theme;
     env.fg = theme->fg;
     env.bg = theme->bg;
@@ -194,7 +193,7 @@ static void toggle_wrap(EditCtx* ed) {
     ed->view->cfg.wrap = !ed->view->cfg.wrap;
     ed->view->anchor.top_visual_row = 0;
     ed->view->anchor.horiz_col = 0;
-    layout_cache_invalidate_all(&ed->view->cache);
+    layout_cache_invalidate_all(ed->view->cache);
 }
 
 /**

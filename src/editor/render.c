@@ -1262,10 +1262,16 @@ static ExecStatus render_view(
             return st;
         }
         RenderCursor cursor = { 0 };
-        st = layout_render_buffer_view_marked(
-            &env, grid, editor_view_rect(&ed), &view->anchor, cursor_byte, merged.spans,
-            merged.count, marks.marks, marks.mark_count, &cursor
-        );
+        LayoutRenderSpec spec = {
+            .rect = editor_view_rect(&ed),
+            .anchor = &view->anchor,
+            .cursor_byte = cursor_byte,
+            .spans = merged.spans,
+            .span_count = merged.count,
+            .marks = marks.marks,
+            .mark_count = marks.mark_count,
+        };
+        st = layout_render_buffer_view(&env, grid, &spec, &cursor);
         if (st != STATUS_OK) {
             return st;
         }

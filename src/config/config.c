@@ -1113,7 +1113,7 @@ static ExecStatus reset_defaults(Workspace* ws) {
          id = ws_view_next_id(ws, id)) {
         View* view = ws_view(ws, id);
         view->cfg = ws_buffer_layout(ws, ws_buffer_const(ws, view->buffer));
-        layout_cache_invalidate_all(&view->cache);
+        layout_cache_invalidate_all(view->cache);
     }
     return STATUS_OK;
 }

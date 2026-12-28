@@ -343,12 +343,12 @@ novus_term = static_library(
         'src/term/src/input.c',
         'src/term/src/grid.c',
         'src/term/src/layout.c',
+        'src/term/src/layout_paint.c',
         'src/term/src/tty.c',
     ],
     include_directories: inc_term_public,
     c_args: strict_c_args,
-    # Transitional legacy dependency until Commit 14b decouples layout.c.
-    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_legacy_dep],
+    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
 )
 
 novus_term_dep = declare_dependency(
@@ -548,12 +548,14 @@ test_term = executable(
     dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep],
 )
 
+layout_test_dep = declare_dependency(sources: ['tests/unit/layout_test_support.c'])
+
 test_layout = executable(
     'test_layout',
     ['tests/unit/test_layout.c'],
     link_with: novus_core,
     include_directories: inc_src,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, layout_test_dep],
 )
 
 test_editor = executable(

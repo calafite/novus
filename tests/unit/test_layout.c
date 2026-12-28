@@ -11,6 +11,7 @@
 #include "core/allocator.h"
 #include "term/grid.h"
 #include "term/layout.h"
+#include "layout_test_support.h"
 #include "test_harness.h"
 
 #include <stdint.h>
@@ -27,7 +28,7 @@ constexpr uint64_t FAMILY_LEN = 18;
 
 typedef struct {
     Buffer* buf;
-    LayoutCache cache;
+    LayoutCache* cache;
     LayoutConfig cfg;
 } Fixture;
 
@@ -39,7 +40,7 @@ static void fixture_init(Fixture* fx, ByteSlice text) {
             == STATUS_OK
         );
     }
-    layout_cache_init(&fx->cache);
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fx->cache) == STATUS_OK);
     fx->cfg = layout_config_default();
     fx->cfg.show_line_numbers = false;
     fx->cfg.wordwrap = false;
@@ -50,13 +51,13 @@ static void fixture_init_cstr(Fixture* fx, const char* text) {
 }
 
 static void fixture_destroy(Fixture* fx) {
-    layout_cache_destroy(&fx->cache);
+    layout_cache_destroy(fx->cache);
     buffer_destroy(fx->buf);
 }
 
 static LayoutEnv env_for(Fixture* fx, uint16_t cols) {
     ViewRect rect = { .x = 0, .y = 0, .w = cols, .h = 10 };
-    return layout_env_make(&fx->cache, fx->buf, &fx->cfg, rect);
+    return layout_env_make(fx->cache, fx->buf, &fx->cfg, rect);
 }
 
 static bool cell_is(const CellGrid* grid, uint16_t row, uint16_t col, ByteSlice expect) {
@@ -97,8 +98,14 @@ static void test_tab_expansion(void) {
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
     fx.cfg.tabstop = 4;
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is_str(grid, 0, 0, "a"));
     TEST_ASSERT(cell_is_str(grid, 0, 1, "b"));
     TEST_ASSERT(cell_is_str(grid, 0, 2, " "));
@@ -150,7 +157,13 @@ static void test_wide_and_zwj(void) {
     ViewRect rect = { .x = 0, .y = 0, .w = 2, .h = 3 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is(grid, 1, 0, slice_from_parts((const uint8_t*)FAMILY, FAMILY_LEN)));
     TEST_ASSERT(cell_grid_at(grid, 1, 0)->width == 2);
     TEST_ASSERT(cell_is_str(grid, 2, 0, "c"));
@@ -177,7 +190,13 @@ static void test_invalid_bytes(void) {
     ViewRect rect = { .x = 0, .y = 0, .w = 20, .h = 1 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     const char* expect = "a<FF>b<C3>";
     for (uint16_t i = 0; i < 10U; i += 1U) {
         char one[2] = { expect[i], 0 };
@@ -264,8 +283,14 @@ static void test_raw_token_render(void) {
     fixture_init(&fx, slice_from_parts(raw, 5));
 
     ViewRect rect = { .x = 0, .y = 0, .w = 7, .h = 4 };
-    LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 2 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "ab<FF>c");
     check_raw_dim(grid, 0, 2);
     TEST_ASSERT(cell_grid_at(grid, 0, 0)->attrs == 0);
@@ -274,8 +299,14 @@ static void test_raw_token_render(void) {
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 2);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 4 };
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 2 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "ab   ");
     check_cells(grid, 1, "<FF>c");
     check_raw_dim(grid, 1, 0);
@@ -283,16 +314,28 @@ static void test_raw_token_render(void) {
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 4, .h = 4 };
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "ab  ");
     check_cells(grid, 1, "<FF>");
     check_cells(grid, 2, "cd  ");
     TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 0);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 3, .h = 4 };
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "ab ");
     TEST_ASSERT(cell_grid_at(grid, 0, 2)->attrs == 0);
     check_cells(grid, 1, "cd ");
@@ -302,9 +345,15 @@ static void test_raw_token_render(void) {
     uint8_t twin[] = { 0xC3, 0xC3 };
     fixture_init(&fx, slice_from_parts(twin, 2));
     rect = (ViewRect){ .x = 0, .y = 0, .w = 7, .h = 4 };
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(layout_count_visual_rows(&env, 0) == 2);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "<C3>   ");
     check_cells(grid, 1, "<C3>");
     fixture_destroy(&fx);
@@ -319,10 +368,16 @@ static void test_raw_token_nowrap_clip(void) {
     CellGrid* grid = nullptr;
     TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 1 };
-    LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { .horiz_col = 3 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "F>b ");
     cell_grid_destroy(grid);
     fixture_destroy(&fx);
@@ -418,8 +473,14 @@ static void test_control_token_render(void) {
     fixture_init(&fx, slice_from_parts(text, 7));
 
     ViewRect rect = { .x = 0, .y = 0, .w = 9, .h = 8 };
-    LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "a^Ab^?c^M");
     check_cells(grid, 1, "d");
     TEST_ASSERT(cell_grid_at(grid, 1, 0)->attrs == 0);
@@ -431,8 +492,14 @@ static void test_control_token_render(void) {
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 4);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 8 };
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "a^Ab ");
     check_cells(grid, 1, "^?c^M");
     check_cells(grid, 2, "d");
@@ -442,9 +509,15 @@ static void test_control_token_render(void) {
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
 
     rect = (ViewRect){ .x = 0, .y = 0, .w = 1, .h = 8 };
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(layout_count_visual_rows(&env, 0) == 7);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 1, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 1 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "a");
     check_cells(grid, 1, " ");
     check_cells(grid, 2, "b");
@@ -456,8 +529,14 @@ static void test_control_token_render(void) {
     const uint8_t c1[] = { 'a', 0xC2, 0x9F, 'b' };
     fixture_init(&fx, slice_from_parts(c1, 4));
     rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 8 };
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 1, &rc) == STATUS_OK);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 1 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "a[9F]");
     check_cells(grid, 1, "b");
     check_dim_span(grid, 0, 1, 4);
@@ -475,17 +554,29 @@ static void test_control_token_nowrap_clip(void) {
     CellGrid* grid = nullptr;
     TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 1 };
-    LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { .horiz_col = 2 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "Ab  ");
     TEST_ASSERT(cell_grid_at(grid, 0, 0)->attrs == CELL_ATTR_DIM);
     TEST_ASSERT(cell_grid_at(grid, 0, 1)->attrs == 0);
     rect.w = 2;
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     anchor.horiz_col = 0;
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "a^");
     check_dim_span(grid, 0, 1, 1);
     fixture_destroy(&fx);
@@ -493,9 +584,15 @@ static void test_control_token_nowrap_clip(void) {
     fixture_init(&fx, slice_from_parts(c1, 4));
     fx.cfg.wrap = false;
     rect.w = 4;
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     anchor.horiz_col = 3;
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     check_cells(grid, 0, "5]b ");
     check_dim_span(grid, 0, 0, 2);
     TEST_ASSERT(cell_grid_at(grid, 0, 2)->attrs == 0);
@@ -579,12 +676,24 @@ static void test_nowrap_horizontal(void) {
     ViewRect rect = { .x = 0, .y = 0, .w = 10, .h = 3 };
     anchor.horiz_col = 15;
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 20, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 20 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is_str(grid, 0, 0, "5"));
     TEST_ASSERT(cell_is_str(grid, 0, 9, "4"));
     TEST_ASSERT(cell_is_str(grid, 1, 0, " "));
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 5);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 2, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 2 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(!rc.visible);
     cell_grid_destroy(grid);
     fixture_destroy(&fx);
@@ -599,7 +708,13 @@ static void test_nowrap_horizontal(void) {
     TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
     ViewRect narrow = { .x = 0, .y = 0, .w = 4, .h = 1 };
     anchor = (ScrollAnchor){ .horiz_col = 2 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, narrow, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = narrow, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is_str(grid, 0, 0, " "));
     TEST_ASSERT(cell_is_str(grid, 0, 1, "b"));
     TEST_ASSERT(cell_is_str(grid, 0, 2, "\xE6\x97\xA5"));
@@ -707,8 +822,8 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
     fx.cfg.wordwrap = wmode == 1U;
     LayoutEnv env = env_for(&fx, u16_from_u32(wmode == 1U ? 73U : 40U));
     compare_envs(&env, &env, line_len);
-    TEST_ASSERT(fx.cache.checkpoints.len >= 3U * sizeof(LayoutCheckpoint));
-    uint64_t before_len = fx.cache.checkpoints.len;
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) >= 3U);
+    uint64_t before_len = layout_test_checkpoint_count(fx.cache);
 
     uint64_t pos = which == 0 ? 9U * 3U : (which == 1 ? 9U * 3500U + 5U : 9U * 7000U);
     uint64_t del = which == 1 ? 7U : 0U;
@@ -718,23 +833,23 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
     ChangeSet* cs = nullptr;
     TEST_ASSERT(change_set_clone(allocator_heap(), buffer_open_changes(fx.buf), &cs) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(fx.buf, slice_empty(), nullptr) == STATUS_OK);
-    layout_cache_on_changes(&fx.cache, fx.buf, cs);
+    layout_cache_on_changes(fx.cache, fx.buf, cs);
     change_set_destroy(cs);
-    TEST_ASSERT(fx.cache.checkpoints.len <= before_len);
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) <= before_len);
     if (which == 2U) {
-        TEST_ASSERT(fx.cache.checkpoints.len > before_len / 2U);
+        TEST_ASSERT(layout_test_checkpoint_count(fx.cache) > before_len / 2U);
     }
     if (which == 0U) {
-        TEST_ASSERT(fx.cache.checkpoints.len == 0);
+        TEST_ASSERT(layout_test_checkpoint_count(fx.cache) == 0);
     }
 
-    LayoutCache fresh_cache = { 0 };
-    layout_cache_init(&fresh_cache);
+    LayoutCache* fresh_cache = nullptr;
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
-    fresh.cache = &fresh_cache;
+    fresh.cache = fresh_cache;
     uint64_t new_len = line_len + ins.len - del;
     compare_envs(&env, &fresh, new_len);
-    layout_cache_destroy(&fresh_cache);
+    layout_cache_destroy(fresh_cache);
     fixture_destroy(&fx);
 }
 
@@ -772,18 +887,18 @@ static void run_hinted_long_line_case(uint32_t wmode) {
     env.virt_count = HINTS;
     env.virt_epoch = 7;
 
-    LayoutCache fresh_cache = { 0 };
-    layout_cache_init(&fresh_cache);
+    LayoutCache* fresh_cache = nullptr;
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
-    fresh.cache = &fresh_cache;
+    fresh.cache = fresh_cache;
     compare_envs(&env, &env, line_len);
-    TEST_ASSERT(fx.cache.checkpoints.len >= 3U * sizeof(LayoutCheckpoint));
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) >= 3U);
 
-    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
-    uint64_t count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    uint64_t count = layout_test_checkpoint_count(fx.cache);
     bool past_hints = false;
     for (uint64_t i = 0; i < count; i += 1U) {
-        past_hints = past_hints || items[i].byte_in_line > (uint64_t)HINTS * 9U * 120U / 2U;
+        LayoutTestCheckpoint item = layout_test_checkpoint_at(fx.cache, i);
+        past_hints = past_hints || item.byte_in_line > (uint64_t)HINTS * 9U * 120U / 2U;
     }
     TEST_ASSERT(past_hints);
 
@@ -792,7 +907,7 @@ static void run_hinted_long_line_case(uint32_t wmode) {
     VisualPos cached = layout_byte_to_visual(&env, 0, late);
     VisualPos plain = layout_byte_to_visual(&fresh, 0, late);
     TEST_ASSERT(cached.row == plain.row && cached.col == plain.col);
-    layout_cache_destroy(&fresh_cache);
+    layout_cache_destroy(fresh_cache);
     fixture_destroy(&fx);
 }
 
@@ -822,12 +937,12 @@ static void test_hinted_line_seek_is_bounded_by_the_checkpoint_gap(void) {
     env.virt_count = 2;
     env.virt_epoch = 3;
     (void)layout_byte_to_visual(&env, 0, 159000);
-    uint64_t count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    uint64_t count = layout_test_checkpoint_count(fx.cache);
     TEST_ASSERT(count >= 30U);
-    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
     uint64_t newest = 0;
     for (uint64_t i = 0; i < count; i += 1U) {
-        newest = max_u64(newest, items[i].byte_in_line);
+        LayoutTestCheckpoint item = layout_test_checkpoint_at(fx.cache, i);
+        newest = max_u64(newest, item.byte_in_line);
     }
     TEST_ASSERT(newest + 2U * 4096U + 64U > 159000U);
     fixture_destroy(&fx);
@@ -958,18 +1073,18 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
                 change_set_clone(allocator_heap(), buffer_open_changes(fx.buf), &cs) == STATUS_OK
             );
             TEST_ASSERT(buffer_commit_edit(fx.buf, slice_empty(), nullptr) == STATUS_OK);
-            layout_cache_on_changes(&fx.cache, fx.buf, cs);
+            layout_cache_on_changes(fx.cache, fx.buf, cs);
             change_set_destroy(cs);
             line_len = line_len - actual_del + ins.len;
             heap_buf_destroy(&ins);
 
-            LayoutCache fresh_cache = { 0 };
-            layout_cache_init(&fresh_cache);
+            LayoutCache* fresh_cache = nullptr;
+            TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
             LayoutEnv fresh = env;
-            fresh.cache = &fresh_cache;
+            fresh.cache = fresh_cache;
             compare_envs(&env, &fresh, line_len);
             check_line_consistency(&env, line_len);
-            layout_cache_destroy(&fresh_cache);
+            layout_cache_destroy(fresh_cache);
         }
         fixture_destroy(&fx);
     }
@@ -1008,7 +1123,7 @@ static void apply_edits_collect(Fixture* fx, const EditSpec* edits, uint32_t n, 
     }
     TEST_ASSERT(change_set_clone(allocator_heap(), buffer_open_changes(fx->buf), out) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(fx->buf, slice_empty(), nullptr) == STATUS_OK);
-    layout_cache_on_changes(&fx->cache, fx->buf, *out);
+    layout_cache_on_changes(fx->cache, fx->buf, *out);
 }
 
 static void apply_edits_and_remap(Fixture* fx, const EditSpec* edits, uint32_t n) {
@@ -1103,7 +1218,7 @@ static void run_multi_change_case(bool wordwrap, uint32_t scenario) {
     uint64_t mid = long1 + LONG_LINE_BYTES + 1U;
     uint64_t long2 = mid + 7U;
     uint64_t tail = long2 + LONG_LINE_BYTES + 1U;
-    TEST_ASSERT(fx.cache.checkpoints.len >= 4U * sizeof(LayoutCheckpoint));
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) >= 4U);
 
     if (scenario == 0U) {
         const EditSpec edits[] = {
@@ -1119,21 +1234,21 @@ static void run_multi_change_case(bool wordwrap, uint32_t scenario) {
             { tail + 8U, 1, "" },
         };
         apply_edits_and_remap(&fx, edits, 3);
-        const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
-        uint64_t count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+        uint64_t count = layout_test_checkpoint_count(fx.cache);
         bool saw_long1 = false;
         for (uint64_t i = 0; i < count; i += 1U) {
-            saw_long1 = saw_long1 || items[i].line_start == long1 + 1U;
+            LayoutTestCheckpoint item = layout_test_checkpoint_at(fx.cache, i);
+            saw_long1 = saw_long1 || item.line_start == long1 + 1U;
         }
         TEST_ASSERT(saw_long1);
     }
 
-    LayoutCache fresh_cache = { 0 };
-    layout_cache_init(&fresh_cache);
+    LayoutCache* fresh_cache = nullptr;
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
-    fresh.cache = &fresh_cache;
+    fresh.cache = fresh_cache;
     compare_all_lines(&env, &fresh);
-    layout_cache_destroy(&fresh_cache);
+    layout_cache_destroy(fresh_cache);
     fixture_destroy(&fx);
 }
 
@@ -1158,51 +1273,51 @@ static void test_cache_checkpoints_shifted(void) {
     fixture_init_long_lines(&fx, "head\n", "\n", "\ntail\n");
     LayoutEnv env = env_for(&fx, 40);
     warm_all_lines(&env);
-    uint64_t before_count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    uint64_t before_count = layout_test_checkpoint_count(fx.cache);
     TEST_ASSERT(before_count >= 6U && before_count <= 64U);
-    LayoutCheckpoint before[64] = { 0 };
-    memcpy(before, fx.cache.checkpoints.data, fx.cache.checkpoints.len);
+    LayoutTestCheckpoint before[64] = { 0 };
+    TEST_ASSERT(layout_test_checkpoints_copy(fx.cache, before, 64U) == before_count);
     TEST_ASSERT(before[0].line_start == 5U);
 
     const EditSpec head_edit[] = { { 2, 0, "XYZ" } };
     apply_edits_and_remap(&fx, head_edit, 1);
-    TEST_ASSERT(fx.cache.checkpoints.len / sizeof(LayoutCheckpoint) == before_count);
-    const LayoutCheckpoint* after = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) == before_count);
     for (uint64_t i = 0; i < before_count; i += 1U) {
-        TEST_ASSERT(after[i].line_start == before[i].line_start + 3U);
-        TEST_ASSERT(after[i].byte_in_line == before[i].byte_in_line);
-        TEST_ASSERT(after[i].visual_row == before[i].visual_row);
-        TEST_ASSERT(after[i].visual_col == before[i].visual_col);
+        LayoutTestCheckpoint after = layout_test_checkpoint_at(fx.cache, i);
+        TEST_ASSERT(after.line_start == before[i].line_start + 3U);
+        TEST_ASSERT(after.byte_in_line == before[i].byte_in_line);
+        TEST_ASSERT(after.visual_row == before[i].visual_row);
+        TEST_ASSERT(after.visual_col == before[i].visual_col);
     }
 
-    LayoutCache fresh_cache = { 0 };
-    layout_cache_init(&fresh_cache);
+    LayoutCache* fresh_cache = nullptr;
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
-    fresh.cache = &fresh_cache;
-    uint64_t kept_len = fx.cache.checkpoints.len;
+    fresh.cache = fresh_cache;
+    uint64_t kept_len = layout_test_checkpoint_count(fx.cache);
     compare_all_lines(&env, &fresh);
-    TEST_ASSERT(fx.cache.checkpoints.len >= kept_len);
-    layout_cache_destroy(&fresh_cache);
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) >= kept_len);
+    layout_cache_destroy(fresh_cache);
 
     uint64_t long2 = 8U + LONG_LINE_BYTES + 1U;
     uint64_t pivot = 6000;
     const EditSpec second_edit[] = { { long2 + pivot, 1, "" } };
-    memcpy(before, fx.cache.checkpoints.data, fx.cache.checkpoints.len);
-    before_count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    before_count = layout_test_checkpoint_count(fx.cache);
+    TEST_ASSERT(layout_test_checkpoints_copy(fx.cache, before, 64U) == before_count);
     apply_edits_and_remap(&fx, second_edit, 1);
-    after = (const LayoutCheckpoint*)fx.cache.checkpoints.data;
-    uint64_t after_count = fx.cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    uint64_t after_count = layout_test_checkpoint_count(fx.cache);
     TEST_ASSERT(after_count < before_count);
     uint64_t long1_kept = 0;
     uint64_t long2_kept = 0;
     for (uint64_t i = 0; i < after_count; i += 1U) {
-        TEST_ASSERT(after[i].line_start == before[i].line_start);
-        TEST_ASSERT(after[i].byte_in_line == before[i].byte_in_line);
-        if (after[i].line_start == 8U) {
+        LayoutTestCheckpoint after = layout_test_checkpoint_at(fx.cache, i);
+        TEST_ASSERT(after.line_start == before[i].line_start);
+        TEST_ASSERT(after.byte_in_line == before[i].byte_in_line);
+        if (after.line_start == 8U) {
             long1_kept += 1U;
         } else {
             long2_kept += 1U;
-            TEST_ASSERT(after[i].byte_in_line < pivot);
+            TEST_ASSERT(after.byte_in_line < pivot);
         }
     }
     TEST_ASSERT(long1_kept >= 3U);
@@ -1238,31 +1353,28 @@ static void retain_fixture(Fixture* fx, const char* const* parts, uint32_t n) {
     warm_all_lines(&env);
 }
 
-static uint64_t snapshot_cache(const Fixture* fx, LayoutCheckpoint* out) {
-    uint64_t count = fx->cache.checkpoints.len / sizeof(LayoutCheckpoint);
+static uint64_t snapshot_cache(const Fixture* fx, LayoutTestCheckpoint* out) {
+    uint64_t count = layout_test_checkpoint_count(fx->cache);
     TEST_ASSERT(count <= SNAP_CAP);
-    if (count > 0) {
-        memcpy(out, fx->cache.checkpoints.data, fx->cache.checkpoints.len);
-    }
-    return count;
+    return layout_test_checkpoints_copy(fx->cache, out, SNAP_CAP);
 }
 
 static uint64_t count_for_line(const Fixture* fx, uint64_t line_start) {
-    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx->cache.checkpoints.data;
-    uint64_t count = fx->cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    uint64_t count = layout_test_checkpoint_count(fx->cache);
     uint64_t found = 0;
     for (uint64_t i = 0; i < count; i += 1U) {
-        found += items[i].line_start == line_start ? 1U : 0U;
+        LayoutTestCheckpoint item = layout_test_checkpoint_at(fx->cache, i);
+        found += item.line_start == line_start ? 1U : 0U;
     }
     return found;
 }
 
-static bool has_checkpoint(const Fixture* fx, LayoutCheckpoint want) {
-    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx->cache.checkpoints.data;
-    uint64_t count = fx->cache.checkpoints.len / sizeof(LayoutCheckpoint);
+static bool has_checkpoint(const Fixture* fx, LayoutTestCheckpoint want) {
+    uint64_t count = layout_test_checkpoint_count(fx->cache);
     for (uint64_t i = 0; i < count; i += 1U) {
-        if (items[i].line_start == want.line_start && items[i].byte_in_line == want.byte_in_line
-            && items[i].visual_row == want.visual_row && items[i].visual_col == want.visual_col) {
+        LayoutTestCheckpoint item = layout_test_checkpoint_at(fx->cache, i);
+        if (item.line_start == want.line_start && item.byte_in_line == want.byte_in_line
+            && item.visual_row == want.visual_row && item.visual_col == want.visual_col) {
             return true;
         }
     }
@@ -1270,31 +1382,30 @@ static bool has_checkpoint(const Fixture* fx, LayoutCheckpoint want) {
 }
 
 static void check_cache_sound(Fixture* fx, uint16_t cols) {
-    LayoutCache fresh_cache = { 0 };
-    layout_cache_init(&fresh_cache);
+    LayoutCache* fresh_cache = nullptr;
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env_for(fx, cols);
-    fresh.cache = &fresh_cache;
-    const LayoutCheckpoint* items = (const LayoutCheckpoint*)fx->cache.checkpoints.data;
-    uint64_t count = fx->cache.checkpoints.len / sizeof(LayoutCheckpoint);
+    fresh.cache = fresh_cache;
+    uint64_t count = layout_test_checkpoint_count(fx->cache);
     for (uint64_t i = 0; i < count; i += 1U) {
+        LayoutTestCheckpoint item = layout_test_checkpoint_at(fx->cache, i);
         uint64_t idx = 0;
         uint64_t begin = 0;
-        TEST_ASSERT(buffer_byte_to_line(fx->buf, items[i].line_start, &idx, &begin) == STATUS_OK);
-        TEST_ASSERT(begin == items[i].line_start);
-        VisualPos p = layout_byte_to_visual(
-            &fresh, items[i].line_start, items[i].line_start + items[i].byte_in_line
-        );
-        TEST_ASSERT(p.row == items[i].visual_row && p.col == items[i].visual_col);
+        TEST_ASSERT(buffer_byte_to_line(fx->buf, item.line_start, &idx, &begin) == STATUS_OK);
+        TEST_ASSERT(begin == item.line_start);
+        VisualPos p =
+            layout_byte_to_visual(&fresh, item.line_start, item.line_start + item.byte_in_line);
+        TEST_ASSERT(p.row == item.visual_row && p.col == item.visual_col);
     }
-    layout_cache_destroy(&fresh_cache);
+    layout_cache_destroy(fresh_cache);
 }
 
 static void compare_lines_quick(Fixture* fx, uint16_t cols) {
-    LayoutCache fresh_cache = { 0 };
-    layout_cache_init(&fresh_cache);
+    LayoutCache* fresh_cache = nullptr;
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
     LayoutEnv env = env_for(fx, cols);
     LayoutEnv fresh = env;
-    fresh.cache = &fresh_cache;
+    fresh.cache = fresh_cache;
     uint64_t lines = buffer_line_count(fx->buf);
     for (uint64_t idx = 0; idx < lines; idx += 1U) {
         uint64_t start = 0;
@@ -1308,25 +1419,25 @@ static void compare_lines_quick(Fixture* fx, uint16_t cols) {
         uint64_t mid = layout_visual_to_byte(&env, start, a.row / 2U, 3);
         TEST_ASSERT(mid == layout_visual_to_byte(&fresh, start, a.row / 2U, 3));
     }
-    layout_cache_destroy(&fresh_cache);
+    layout_cache_destroy(fresh_cache);
 }
 
 static void check_equals_fresh(Fixture* fx) {
     check_cache_sound(fx, u16_from_u64(RETAIN_COLS));
-    LayoutCache fresh_cache = { 0 };
-    layout_cache_init(&fresh_cache);
+    LayoutCache* fresh_cache = nullptr;
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
     LayoutEnv env = env_for(fx, u16_from_u64(RETAIN_COLS));
     LayoutEnv fresh = env;
-    fresh.cache = &fresh_cache;
+    fresh.cache = fresh_cache;
     compare_all_lines(&env, &fresh);
-    layout_cache_destroy(&fresh_cache);
+    layout_cache_destroy(fresh_cache);
 }
 
 static void test_cache_retains_lines_between_edits(void) {
     const char* parts[] = { "a\n", "@", "\nmid\n", "@", "\nend\n" };
     Fixture fx = { 0 };
     retain_fixture(&fx, parts, 5);
-    LayoutCheckpoint before[SNAP_CAP] = { 0 };
+    LayoutTestCheckpoint before[SNAP_CAP] = { 0 };
     uint64_t n = snapshot_cache(&fx, before);
     uint64_t first = 2;
     uint64_t second = first + RETAIN_LINE + 5U;
@@ -1336,9 +1447,9 @@ static void test_cache_retains_lines_between_edits(void) {
 
     const EditSpec edits[] = { { 1, 0, "XY" }, { end + 1U, 1, "" } };
     apply_edits_and_remap(&fx, edits, 2);
-    TEST_ASSERT(fx.cache.checkpoints.len / sizeof(LayoutCheckpoint) == 2U);
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) == 2U);
     for (uint64_t i = 0; i < n; i += 1U) {
-        LayoutCheckpoint want = before[i];
+        LayoutTestCheckpoint want = before[i];
         want.line_start += 2U;
         TEST_ASSERT(has_checkpoint(&fx, want));
     }
@@ -1350,7 +1461,7 @@ static void test_cache_lf_at_line_end_retains_line(void) {
     const char* parts[] = { "@", "\n", "@", "\n" };
     Fixture fx = { 0 };
     retain_fixture(&fx, parts, 4);
-    LayoutCheckpoint before[SNAP_CAP] = { 0 };
+    LayoutTestCheckpoint before[SNAP_CAP] = { 0 };
     uint64_t n = snapshot_cache(&fx, before);
     TEST_ASSERT(n == 2U);
     TEST_ASSERT(before[0].byte_in_line + 4U * RETAIN_COLS + 256U > RETAIN_LINE);
@@ -1358,10 +1469,10 @@ static void test_cache_lf_at_line_end_retains_line(void) {
     const EditSpec edits[] = { { RETAIN_LINE, 0, "\n" } };
     apply_edits_and_remap(&fx, edits, 1);
     TEST_ASSERT(has_checkpoint(&fx, before[0]));
-    LayoutCheckpoint moved = before[1];
+    LayoutTestCheckpoint moved = before[1];
     moved.line_start += 1U;
     TEST_ASSERT(has_checkpoint(&fx, moved));
-    TEST_ASSERT(fx.cache.checkpoints.len / sizeof(LayoutCheckpoint) == 2U);
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) == 2U);
     check_equals_fresh(&fx);
     fixture_destroy(&fx);
 }
@@ -1382,7 +1493,7 @@ static void run_boundary_case(const BoundaryCase* bc, bool trailing_lf) {
     const char* parts[] = { "@", "\n", "@", "\n", "@", trailing_lf ? "\n" : "" };
     Fixture fx = { 0 };
     retain_fixture(&fx, parts, 6);
-    LayoutCheckpoint before[SNAP_CAP] = { 0 };
+    LayoutTestCheckpoint before[SNAP_CAP] = { 0 };
     uint64_t n = snapshot_cache(&fx, before);
     TEST_ASSERT(n == 3U);
     const uint64_t starts[3] = { 0, LINE_B, LINE_C };
@@ -1393,7 +1504,7 @@ static void run_boundary_case(const BoundaryCase* bc, bool trailing_lf) {
         bool before_edit = bc->pos + bc->del <= starts[i];
         uint64_t shifted = before_edit ? starts[i] + ins_len - bc->del : starts[i];
         if (bc->keep[i]) {
-            LayoutCheckpoint want = before[i];
+            LayoutTestCheckpoint want = before[i];
             want.line_start = shifted;
             TEST_ASSERT(has_checkpoint(&fx, want));
         } else {
@@ -1571,7 +1682,7 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
         fx.cfg.wordwrap = iter % 2U == 1U;
         LayoutEnv env = env_for(&fx, cols_list[iter % 4U]);
         warm_all_lines(&env);
-        LayoutCheckpoint before[SNAP_CAP] = { 0 };
+        LayoutTestCheckpoint before[SNAP_CAP] = { 0 };
         uint64_t n = snapshot_cache(&fx, before);
 
         EditSpec edits[4] = { 0 };
@@ -1594,7 +1705,7 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
                 || !oracle_untouched(&text, &after_text, actual, actual_count, at)) {
                 continue;
             }
-            LayoutCheckpoint want = before[i];
+            LayoutTestCheckpoint want = before[i];
             for (uint64_t k = 0; k < actual_count; k += 1U) {
                 if (actual[k].pos + actual[k].deleted_len <= at) {
                     want.line_start += actual[k].inserted_len - actual[k].deleted_len;
@@ -1637,7 +1748,7 @@ static void test_cache_key_change_and_nowrap_cache(void) {
     LayoutEnv env = env_for(&fx, 20);
     VisualPos p = layout_byte_to_visual(&env, 0, 30000);
     TEST_ASSERT(p.col == 10000U * 4U);
-    TEST_ASSERT(fx.cache.checkpoints.len > 0);
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) > 0);
     TEST_ASSERT(layout_visual_to_byte(&env, 0, 0, 20000) == 15000);
     fx.cfg.tabstop = 8;
     env = env_for(&fx, 20);
@@ -1647,18 +1758,18 @@ static void test_cache_key_change_and_nowrap_cache(void) {
     env = env_for(&fx, 20);
     p = layout_byte_to_visual(&env, 0, 30000);
     uint64_t rows = layout_count_visual_rows(&env, 0);
-    LayoutCache fresh_cache = { 0 };
-    layout_cache_init(&fresh_cache);
+    LayoutCache* fresh_cache = nullptr;
+    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
-    fresh.cache = &fresh_cache;
+    fresh.cache = fresh_cache;
     VisualPos q = layout_byte_to_visual(&fresh, 0, 30000);
     TEST_ASSERT(p.row == q.row && p.col == q.col);
     TEST_ASSERT(rows == layout_count_visual_rows(&fresh, 0));
-    layout_cache_invalidate_all(&fx.cache);
-    TEST_ASSERT(fx.cache.checkpoints.len == 0);
+    layout_cache_invalidate_all(fx.cache);
+    TEST_ASSERT(layout_test_checkpoint_count(fx.cache) == 0);
     p = layout_byte_to_visual(&env, 0, 30000);
     TEST_ASSERT(p.row == q.row && p.col == q.col);
-    layout_cache_destroy(&fresh_cache);
+    layout_cache_destroy(fresh_cache);
     fixture_destroy(&fx);
     heap_buf_destroy(&text);
 }
@@ -1719,7 +1830,13 @@ static void test_ensure_visible_within_wrapped_line(void) {
     ViewRect rect = { .x = 0, .y = 0, .w = 10, .h = 5 };
     RenderCursor rc = { 0 };
     anchor = (ScrollAnchor){ .top_line_byte = 0, .top_visual_row = 46 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 500, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 500 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(rc.visible && rc.row == 4 && rc.col == 0);
     TEST_ASSERT(cell_is_str(grid, 0, 0, "x"));
     TEST_ASSERT(cell_is_str(grid, 4, 9, "x"));
@@ -1766,7 +1883,13 @@ static void test_render_nowrap_right_clip(void) {
     ViewRect rect = { .x = 0, .y = 0, .w = 3, .h = 1 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 0, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is_str(grid, 0, 0, "a"));
     TEST_ASSERT(cell_is_str(grid, 0, 1, "b"));
     TEST_ASSERT(cell_is_str(grid, 0, 2, " "));
@@ -1785,12 +1908,18 @@ static void test_render_gutter_and_cursor(void) {
     CellGrid* grid = nullptr;
     TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 30, &grid) == STATUS_OK);
     ViewRect rect = { .x = 3, .y = 1, .w = 20, .h = 6 };
-    LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(layout_gutter_width(fx.buf, &fx.cfg, 20) == 4);
     TEST_ASSERT(env.text_cols == 16);
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 4U + 4U, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid,
+            &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 4U + 4U }, &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is_str(grid, 1, 5, "1"));
     TEST_ASSERT(cell_is_str(grid, 2, 5, "2"));
     TEST_ASSERT(cell_is_str(grid, 4, 5, "4"));
@@ -1809,22 +1938,40 @@ static void test_render_gutter_and_cursor(void) {
     TEST_ASSERT(cell_grid_at(grid, 2, 5)->attrs == 0);
 
     fx.cfg.relative_line_numbers = true;
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 4, &rc) == STATUS_OK);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 4 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is_str(grid, 1, 5, "1"));
     TEST_ASSERT(cell_is_str(grid, 2, 5, "2"));
     TEST_ASSERT(cell_is_str(grid, 3, 5, "1"));
     TEST_ASSERT(cell_is_str(grid, 4, 5, "2"));
 
     anchor = (ScrollAnchor){ .top_line_byte = 4U };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 4, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 4 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is_str(grid, 1, 7, "t"));
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 7);
 
     fx.cfg.show_line_numbers = false;
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     anchor = (ScrollAnchor){ 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 3, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(cell_is_str(grid, 1, 3, "o"));
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 6);
     cell_grid_destroy(grid);
@@ -1841,7 +1988,7 @@ static void test_render_styled_spans(void) {
     CellGrid* grid = nullptr;
     TEST_ASSERT(cell_grid_create(allocator_heap(), 4, 12, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 12, .h = 4 };
-    LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
     CellColor red = color_rgb(200, 0, 0);
@@ -1855,7 +2002,14 @@ static void test_render_styled_spans(void) {
         { .start = 7, .end = 7, .bg = blue },
     };
     TEST_ASSERT(
-        layout_render_buffer_view_styled(&env, grid, rect, &anchor, 0, spans, 5, &rc) == STATUS_OK
+        layout_render_buffer_view(
+            &env, grid,
+            &(
+                LayoutRenderSpec
+            ){ .rect = rect, .anchor = &anchor, .cursor_byte = 0, .spans = spans, .span_count = 5 },
+            &rc
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(cell_bg_is(grid, 0, 0, color_default()));
     TEST_ASSERT(cell_bg_is(grid, 0, 1, red));
@@ -1873,9 +2027,16 @@ static void test_render_styled_spans(void) {
     TEST_ASSERT(cell_bg_is(grid, 3, 0, color_default()));
 
     fx.cfg.wrap = false;
-    env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(
-        layout_render_buffer_view_styled(&env, grid, rect, &anchor, 0, spans, 5, &rc) == STATUS_OK
+        layout_render_buffer_view(
+            &env, grid,
+            &(
+                LayoutRenderSpec
+            ){ .rect = rect, .anchor = &anchor, .cursor_byte = 0, .spans = spans, .span_count = 5 },
+            &rc
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(cell_bg_is(grid, 0, 5, blue));
     TEST_ASSERT(cell_bg_is(grid, 1, 0, red));
@@ -1890,14 +2051,26 @@ static void test_render_wrapped_cursor_and_end(void) {
     CellGrid* grid = nullptr;
     TEST_ASSERT(cell_grid_create(allocator_heap(), 4, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 4 };
-    LayoutEnv env = layout_env_make(&fx.cache, fx.buf, &fx.cfg, rect);
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 9, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 9 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 1);
     TEST_ASSERT(cell_is_str(grid, 2, 1, "j"));
     TEST_ASSERT(cell_is_str(grid, 3, 0, "z"));
-    TEST_ASSERT(layout_render_buffer_view(&env, grid, rect, &anchor, 12, &rc) == STATUS_OK);
+    TEST_ASSERT(
+        layout_render_buffer_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 12 },
+            &rc
+        )
+        == STATUS_OK
+    );
     TEST_ASSERT(rc.visible && rc.row == 3 && rc.col == 1);
     cell_grid_destroy(grid);
     fixture_destroy(&fx);

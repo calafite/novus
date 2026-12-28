@@ -523,7 +523,7 @@ static void apply_layout_to_views(Workspace* ws, bool reset_scroll) {
             view->anchor.top_visual_row = 0;
             view->anchor.horiz_col = 0;
         }
-        layout_cache_invalidate_all(&view->cache);
+        layout_cache_invalidate_all(view->cache);
     }
 }
 

@@ -416,7 +416,7 @@ bool ws_view_visible(const View* view) {
 static void invalidate_all_caches(Workspace* ws) {
     for (uint32_t i = pool_next_live(ws->views, 0); i != 0; i = pool_next_live(ws->views, i)) {
         View* view = slab_get(ws->views, i);
-        layout_cache_invalidate_all(&view->cache);
+        layout_cache_invalidate_all(view->cache);
     }
 }
 
@@ -441,7 +441,7 @@ void ws_set_width_mode(Workspace* ws, WidthMode mode) {
     for (uint32_t i = pool_next_live(ws->views, 0); i != 0; i = pool_next_live(ws->views, i)) {
         View* view = slab_get(ws->views, i);
         view->cfg.width_mode = mode;
-        layout_cache_invalidate_all(&view->cache);
+        layout_cache_invalidate_all(view->cache);
     }
 }
 
@@ -465,7 +465,7 @@ static void sync_view_cfgs(Workspace* ws, const BufferSlot* slot) {
         View* view = slab_get(ws->views, i);
         if (slot_at(ws, view->buffer) == slot) {
             view->cfg.tabstop = ws_buffer_layout(ws, slot).tabstop;
-            layout_cache_invalidate_all(&view->cache);
+            layout_cache_invalidate_all(view->cache);
         }
     }
 }
@@ -946,7 +946,8 @@ static void view_teardown(View* view) {
     sel_set_destroy(view->sel);
     view->sel = nullptr;
     goal_cols_destroy(&view->goals);
-    layout_cache_destroy(&view->cache);
+    layout_cache_destroy(view->cache);
+    view->cache = nullptr;
 }
 
 static ExecStatus fresh_selection(const Buffer* buf, SelectionSet** out) {
@@ -969,8 +970,10 @@ static ExecStatus fresh_selection(const Buffer* buf, SelectionSet** out) {
 static ExecStatus view_init_fresh(Workspace* ws, View* view, BufferId buffer) {
     *view = (View){ .buffer = buffer, .cfg = ws_buffer_layout(ws, slot_at(ws, buffer)) };
     goal_cols_init(&view->goals);
-    layout_cache_init(&view->cache);
-    ExecStatus st = fresh_selection(slot_at(ws, buffer)->buf, &view->sel);
+    ExecStatus st = layout_cache_create(allocator_heap(), &view->cache);
+    if (st == STATUS_OK) {
+        st = fresh_selection(slot_at(ws, buffer)->buf, &view->sel);
+    }
     if (st == STATUS_OK) {
         st = goal_cols_reset(&view->goals, 1);
     }
@@ -983,8 +986,10 @@ static ExecStatus view_init_fresh(Workspace* ws, View* view, BufferId buffer) {
 static ExecStatus view_init_copy(View* view, const View* src) {
     *view = (View){ .buffer = src->buffer, .cfg = src->cfg, .anchor = src->anchor };
     goal_cols_init(&view->goals);
-    layout_cache_init(&view->cache);
-    ExecStatus st = sel_set_clone(allocator_heap(), src->sel, &view->sel);
+    ExecStatus st = layout_cache_create(allocator_heap(), &view->cache);
+    if (st == STATUS_OK) {
+        st = sel_set_clone(allocator_heap(), src->sel, &view->sel);
+    }
     if (st == STATUS_OK) {
         st = goal_cols_reset(&view->goals, sel_set_count(view->sel));
     }
@@ -1041,7 +1046,7 @@ ViewId ws_view_cycle(const Workspace* ws, ViewId from, bool forward) {
     gsign_slot_mark_stale(&slot_at(ws, buffer)->signs);
     v->cfg.tabstop = ws_buffer_layout(ws, slot_at(ws, buffer)).tabstop;
     v->anchor = (ScrollAnchor){ 0 };
-    layout_cache_invalidate_all(&v->cache);
+    layout_cache_invalidate_all(v->cache);
     if (view_id_eq(view, ws->focus)) {
         ws_reset_command_state(ws);
     }
@@ -1396,7 +1401,7 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (st != STATUS_OK) {
         return st;
     }
-    layout_cache_on_changes(&view->cache, buf, changes);
+    layout_cache_on_changes(view->cache, buf, changes);
     view->anchor.top_line_byte = change_map_pos(changes, view->anchor.top_line_byte, ASSOC_BEFORE);
     return goal_cols_reset(&view->goals, sel_set_count(view->sel));
 }
@@ -1469,7 +1474,7 @@ static ExecStatus remap_one_steps(
     }
     view->anchor.top_line_byte =
         undo_steps_map_pos(undo, steps, count, view->anchor.top_line_byte, ASSOC_BEFORE);
-    layout_cache_invalidate_all(&view->cache);
+    layout_cache_invalidate_all(view->cache);
     return goal_cols_reset(&view->goals, sel_set_count(view->sel));
 }
 

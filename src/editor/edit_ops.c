@@ -135,7 +135,7 @@
     ed->view->anchor.top_line_byte = undo_steps_map_pos(
         buffer_undo_tree(ed->buf), steps, count, ed->view->anchor.top_line_byte, ASSOC_BEFORE
     );
-    layout_cache_invalidate_all(&ed->view->cache);
+    layout_cache_invalidate_all(ed->view->cache);
 
     status = ws_remap_views_steps(ed->ws, ed->view->buffer, ed->view_id, steps, count);
     if (status != STATUS_OK) {
@@ -260,7 +260,7 @@
             return status;
         }
     }
-    layout_cache_on_changes(&ed->view->cache, ed->buf, changes);
+    layout_cache_on_changes(ed->view->cache, ed->buf, changes);
     ed->view->anchor.top_line_byte =
         change_map_pos(changes, ed->view->anchor.top_line_byte, ASSOC_BEFORE);
     status = ed_reset_goals(ed);

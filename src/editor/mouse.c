@@ -344,7 +344,7 @@ void mouse_state_destroy(MouseState* mouse) {
     const uint16_t clamped_col = col < rect.x ? rect.x : (col > last_col ? last_col : col);
     const uint16_t clamped_row = row < rect.y ? rect.y : (row > last_row ? last_row : row);
     return layout_hit_test(
-        &env, rect, &context->view->anchor, clamped_col, clamped_row, out_offset
+        &env, rect, &context->view->anchor, (LayoutCell){ clamped_col, clamped_row }, out_offset
     );
 }
 
@@ -598,7 +598,7 @@ void mouse_state_destroy(MouseState* mouse) {
     const uint16_t target_row = above ? rect.y : u16_from_u32((uint32_t)rect.y + rect.h - 1U);
 
     uint64_t byte = 0;
-    status = layout_hit_test(env, rect, anchor, target_col, target_row, &byte);
+    status = layout_hit_test(env, rect, anchor, (LayoutCell){ target_col, target_row }, &byte);
     return status == STATUS_OK ? set_cursor(context, sel_point(byte), false, true) : status;
 }
 

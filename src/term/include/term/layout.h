@@ -1,29 +1,28 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-22
- * modified: 2026-12-12
+ * modified: 2026-12-27
  */
 
 #pragma once
 
-#include "buffer/buffer.h"
-#include "buffer/change.h"
-#include "core/mem.h"
+#include "core/allocator.h"
 #include "core/types.h"
 #include "term/grid.h"
 #include "text/width.h"
 
-#include <stdint.h>
+typedef struct Buffer Buffer;
+typedef struct ChangeSet ChangeSet;
 
 typedef struct {
-    uint16_t x;
-    uint16_t y;
-    uint16_t w;
-    uint16_t h;
+    u16 x;
+    u16 y;
+    u16 w;
+    u16 h;
 } ViewRect;
 
 typedef struct {
-    uint8_t tabstop;
+    u8 tabstop;
     WidthMode width_mode;
     bool wrap;
     bool wordwrap;
@@ -32,199 +31,244 @@ typedef struct {
 } LayoutConfig;
 
 typedef struct {
-    uint64_t top_line_byte;
-    uint64_t top_visual_row;
-    uint64_t horiz_col;
+    u64 top_line_byte;
+    u64 top_visual_row;
+    u64 horiz_col;
 } ScrollAnchor;
 
-typedef struct {
-    uint64_t line_start;
-    uint64_t byte_in_line;
-    uint64_t visual_row;
-    uint64_t visual_col;
-} LayoutCheckpoint;
-
-typedef enum : uint8_t {
+typedef enum : u8 {
     LAYOUT_VIRT_STYLE_DEFAULT = 0,
     LAYOUT_VIRT_STYLE_TYPE,
     LAYOUT_VIRT_STYLE_PARAMETER,
 } LayoutVirtualStyle;
 
-typedef struct {
-    HeapBuf checkpoints;
-    uint64_t key_cols;
-    uint64_t key_virt_epoch;
-    uint64_t key_virt_count;
-    uint8_t key_tabstop;
-    WidthMode key_width_mode;
-    bool key_wrap;
-    bool key_wordwrap;
-    bool key_valid;
-} LayoutCache;
+typedef struct LayoutCache LayoutCache;
 
-/*
- * virtual text: text shown in the layout that is not in the buffer. it sits before the buffer
- * byte it names (a byte past the line's last grapheme sits before the line break), takes layout
- * columns, wraps with the line and is never part of a selection or a byte offset. text points at
- * the bytes of every item back to back. Items are sorted by byte; epoch changes whenever the set
- * does, so cached checkpoints made with another set are dropped.
- */
 typedef struct {
-    uint64_t byte;
-    uint32_t text_off;
-    uint32_t text_len;
+    u64 byte;
+    u32 text_off;
+    u32 text_len;
     LayoutVirtualStyle style;
 } LayoutVirtual;
 
-/*
- * the colors of the environment, plus the extras a view can switch on. cursorline_bg, when not
- * default, fills the text area of the row holding the cursor. guide_width, when not zero, draws
- * a guide glyph in every blank cell of a line's leading whitespace whose column is a multiple of
- * it and lies inside that whitespace, never over a cell a span gave a background. The virtual
- * text uses virt_fg, virt_bg and virt_attrs; with virt_cursor_before a cursor at the byte a hint
- * sits before is placed before the hint, which is where typed text goes.
- */
 typedef struct {
     LayoutCache* cache;
     const Buffer* buf;
     LayoutConfig cfg;
-    uint32_t text_cols;
+    u32 text_cols;
     CellColor fg;
     CellColor bg;
     CellColor gutter_fg;
     CellColor gutter_bg;
     CellColor gutter_active_fg;
-    uint8_t gutter_active_attrs;
+    u8 gutter_active_attrs;
     CellColor cursorline_bg;
     CellColor guide_fg;
-    uint8_t guide_width;
+    u8 guide_width;
     bool guide_ascii;
     const LayoutVirtual* virt;
-    const uint8_t* virt_text;
-    uint64_t virt_count;
-    uint64_t virt_epoch;
+    const u8* virt_text;
+    u64 virt_count;
+    u64 virt_epoch;
     CellColor virt_fg;
     CellColor virt_bg;
-    uint8_t virt_attrs;
+    u8 virt_attrs;
     CellColor virt_type_fg;
     CellColor virt_parameter_fg;
     bool virt_cursor_before;
 } LayoutEnv;
 
 typedef struct {
-    uint64_t row;
-    uint64_t col;
-    uint8_t width;
+    u64 row;
+    u64 col;
+    u8 width;
 } VisualPos;
 
 typedef struct {
-    uint16_t row;
-    uint16_t col;
+    u16 row;
+    u16 col;
     bool visible;
 } RenderCursor;
 
 typedef struct {
-    uint64_t start;
-    uint64_t end;
+    u64 start;
+    u64 end;
     CellColor fg;
     CellColor bg;
-    uint8_t attrs;
+    u8 attrs;
 } LayoutSpan;
 
-/*
- * a gutter mark: the glyph is drawn in the separator column of the line that contains byte, in
- * fg. Of several marks on one line the lowest rank wins. Marks must be sorted by byte.
- */
 typedef struct {
-    uint64_t byte;
+    u64 byte;
     CellColor fg;
-    uint8_t glyph;
-    uint8_t rank;
+    u8 glyph;
+    u8 rank;
 } LayoutMark;
 
-LayoutConfig layout_config_default(void);
+typedef struct {
+    u16 column;
+    u16 row;
+} LayoutCell;
 
-void layout_cache_init(LayoutCache* cache);
+typedef struct {
+    ViewRect rect;
+    const ScrollAnchor* anchor;
+    u64 cursor_byte;
+    const LayoutSpan* spans;
+    u64 span_count;
+    const LayoutMark* marks;
+    u64 mark_count;
+} LayoutRenderSpec;
+
+/**
+ * return default layout settings with wrapping, word wrap, and line numbers enabled.
+ *
+ * @return default layout configuration
+ */
+[[nodiscard]] LayoutConfig layout_config_default(void);
+
+/**
+ * allocate an empty layout cache backed by allocator.
+ *
+ * @param allocator valid allocator owning the cache and checkpoint storage
+ * @param out_cache non-null output receiving the created cache handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments, or
+ * STATUS_ERR_OOM
+ */
+[[nodiscard]] ExecStatus layout_cache_create(Allocator allocator, LayoutCache** out_cache);
+
+/**
+ * release a layout cache and its checkpoint storage.
+ *
+ * @param cache cache handle to destroy, or null for a no-op
+ */
 void layout_cache_destroy(LayoutCache* cache);
-void layout_cache_invalidate_all(LayoutCache* cache);
-void layout_cache_on_changes(LayoutCache* cache, const Buffer* buf, const ChangeSet* changes);
 
-uint16_t layout_gutter_width(const Buffer* buf, const LayoutConfig* cfg, uint16_t rect_w);
-LayoutEnv layout_env_make(
+/**
+ * discard all cached layout checkpoints and mark the cache key invalid.
+ *
+ * @param cache non-null layout cache handle
+ */
+void layout_cache_invalidate_all(LayoutCache* cache);
+
+/**
+ * remap or prune cached layout checkpoints after a batch of buffer edits.
+ *
+ * @param cache non-null layout cache handle
+ * @param buffer non-null buffer holding post-edit contents
+ * @param changes non-null change set describing the edits
+ */
+void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const ChangeSet* changes);
+
+/**
+ * compute the gutter width in columns reserved for line numbers and separator.
+ *
+ * @param buffer non-null buffer supplying the line count
+ * @param config non-null layout configuration
+ * @param rect_w total view width in columns
+ * @return gutter width in columns, or zero when disabled or too narrow
+ */
+[[nodiscard]] u16 layout_gutter_width(const Buffer* buffer, const LayoutConfig* config, u16 rect_w);
+
+/**
+ * create a layout environment with default colors and derived text width.
+ *
+ * @param cache non-null layout cache handle
+ * @param buffer non-null buffer being laid out
+ * @param config non-null layout configuration
+ * @param rect view rectangle with positive width
+ * @return initialized layout environment ready for optional styling configuration
+ */
+[[nodiscard]] LayoutEnv layout_env_make(
     LayoutCache* cache,
-    const Buffer* buf,
-    const LayoutConfig* cfg,
+    const Buffer* buffer,
+    const LayoutConfig* config,
     ViewRect rect
 );
 
-uint64_t layout_count_visual_rows(const LayoutEnv* env, uint64_t line_start);
-VisualPos layout_byte_to_visual(const LayoutEnv* env, uint64_t line_start, uint64_t byte);
-uint64_t layout_visual_to_byte(
+/**
+ * count the visual rows occupied by the logical line beginning at line_start.
+ *
+ * @param env non-null layout environment
+ * @param line_start byte offset of the logical line start
+ * @return number of visual rows, always at least one
+ */
+[[nodiscard]] u64 layout_count_visual_rows(const LayoutEnv* env, u64 line_start);
+
+/**
+ * map a byte offset inside a logical line to its visual row, column, and cell width.
+ *
+ * @param env non-null layout environment
+ * @param line_start byte offset of the logical line start
+ * @param byte_pos target byte offset at or after line_start
+ * @return visual row, column, and display width at byte_pos
+ */
+[[nodiscard]] VisualPos layout_byte_to_visual(const LayoutEnv* env, u64 line_start, u64 byte_pos);
+
+/**
+ * map a visual row and column within a logical line back to a source byte offset.
+ *
+ * @param env non-null layout environment
+ * @param line_start byte offset of the logical line start
+ * @param visual_row zero-based visual row within the logical line
+ * @param visual_col zero-based visual column within the row
+ * @return resolved source byte offset
+ */
+[[nodiscard]] u64 layout_visual_to_byte(
     const LayoutEnv* env,
-    uint64_t line_start,
-    uint64_t row,
-    uint64_t col
+    u64 line_start,
+    u64 visual_row,
+    u64 visual_col
 );
 
-/*
- * resolves a screen cell of a view drawn with layout_render_buffer_view* to a byte offset, by
- * walking the rows from anchor exactly as the renderer does. rect is the rectangle the view was
- * drawn into (gutter included) and the cell must lie inside it. A cell in the gutter or past the
- * end of a line resolves to the line's start or its line break; a hint cell resolves to the byte
- * the hint sits before; a cell below the last line resolves to the end of the buffer.
+/**
+ * resolve a screen cell inside rect to its corresponding buffer byte offset.
+ *
+ * @param env non-null layout environment
+ * @param rect view rectangle previously rendered, including gutter
+ * @param anchor non-null scroll anchor matching the rendered view
+ * @param cell screen cell coordinate inside rect
+ * @param out_byte non-null output receiving the resolved byte offset
+ * @return execution status; STATUS_OK on success, or the first buffer lookup error
  */
 [[nodiscard]] ExecStatus layout_hit_test(
     const LayoutEnv* env,
     ViewRect rect,
     const ScrollAnchor* anchor,
-    uint16_t cell_col,
-    uint16_t cell_row,
-    uint64_t* out_byte
+    LayoutCell cell,
+    u64* out_byte
 );
 
+/**
+ * adjust anchor so cursor_byte falls within a viewport of view_rows rows.
+ *
+ * @param env non-null layout environment
+ * @param view_rows positive viewport height in rows
+ * @param anchor non-null scroll anchor updated in place
+ * @param cursor_byte cursor byte offset to keep visible
+ * @return execution status; STATUS_OK on success, or the first buffer lookup error
+ */
 [[nodiscard]] ExecStatus layout_ensure_cursor_visible(
     const LayoutEnv* env,
-    uint16_t view_rows,
+    u16 view_rows,
     ScrollAnchor* anchor,
-    uint64_t cursor_byte
+    u64 cursor_byte
 );
+
+/**
+ * render a buffer view with optional syntax spans, virtual text, and gutter marks.
+ *
+ * spans must be sorted by start and non-overlapping; marks must be sorted by byte.
+ *
+ * @param env non-null layout environment
+ * @param grid non-null target cell grid
+ * @param spec non-null rendering specification containing rect, anchor, cursor, spans, and marks
+ * @param out_cursor non-null output receiving rendered cursor placement and visibility
+ * @return execution status; STATUS_OK on success, or the first grid or buffer access error
+ */
 [[nodiscard]] ExecStatus layout_render_buffer_view(
     const LayoutEnv* env,
     CellGrid* grid,
-    ViewRect rect,
-    const ScrollAnchor* anchor,
-    uint64_t cursor_byte,
-    RenderCursor* out_cursor
-);
-
-/*
- * same as layout_render_buffer_view, additionally styling cells. spans must be sorted by start
- * and must not overlap. A cell is styled when its source byte lies in [start, end); the
- * terminator cell of a line (the blank cell after its last glyph) is styled when its byte lies
- * in the span or when the span is empty and starts there. Non-default colors and attrs replace
- * or add to the cell's own.
- */
-[[nodiscard]] ExecStatus layout_render_buffer_view_styled(
-    const LayoutEnv* env,
-    CellGrid* grid,
-    ViewRect rect,
-    const ScrollAnchor* anchor,
-    uint64_t cursor_byte,
-    const LayoutSpan* spans,
-    uint64_t span_count,
-    RenderCursor* out_cursor
-);
-
-/* same as layout_render_buffer_view_styled, additionally drawing gutter marks. */
-[[nodiscard]] ExecStatus layout_render_buffer_view_marked(
-    const LayoutEnv* env,
-    CellGrid* grid,
-    ViewRect rect,
-    const ScrollAnchor* anchor,
-    uint64_t cursor_byte,
-    const LayoutSpan* spans,
-    uint64_t span_count,
-    const LayoutMark* marks,
-    uint64_t mark_count,
+    const LayoutRenderSpec* spec,
     RenderCursor* out_cursor
 );

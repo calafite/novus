@@ -4,539 +4,704 @@
  * modified: 2026-12-27
  */
 
-#include "term/layout.h"
+#include "layout_internal.h"
+#include "layout_cache_internal.h"
 
 #include "buffer/buffer.h"
 #include "buffer/change.h"
-#include "buffer/piece_tree.h"
+#include "buffer/text_source.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "term/grid.h"
+#include "term/layout.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
 #include "text/width.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint32_t GLYPH_CAP = 48;
-constexpr uint64_t CHECKPOINT_INTERVAL = 4096;
-constexpr uint64_t CHECKPOINT_LIMIT = 65536;
-constexpr uint64_t INVALIDATE_MARGIN = 256;
-constexpr uint64_t INVALIDATE_BYTES_PER_COL = 4;
-constexpr uint8_t RAW_TOKEN_CELLS = 4;
-constexpr uint64_t UNBOUNDED_COLS = UINT64_MAX / 2;
-constexpr uint32_t GUTTER_MIN_DIGITS = 3;
-constexpr uint8_t SPACE_GLYPH[1] = { ' ' };
-constexpr uint64_t INDENT_SCAN_MAX = 256;
-
-typedef enum : uint8_t {
-    UNIT_GLYPH = 0,
-    UNIT_TAB,
-    UNIT_SYNTH,
-    UNIT_TOKEN,
-    UNIT_EOL,
-    UNIT_VIRT,
-} UnitKind;
-
-typedef enum : uint8_t {
-    SEEK_ROW = 0,
-    SEEK_BYTE,
-    SEEK_COL,
-    SEEK_END,
-} SeekKind;
+constexpr u64 CHECKPOINT_INTERVAL = 4096U;
+constexpr u64 CHECKPOINT_LIMIT = 65536U;
+constexpr u64 INVALIDATE_MARGIN = 256U;
+constexpr u64 INVALIDATE_BYTES_PER_COL = 4U;
+constexpr u8 RAW_TOKEN_CELLS = 4U;
+constexpr u64 UNBOUNDED_COLS = UINT64_MAX / 2U;
+constexpr u32 GUTTER_MIN_DIGITS = 3U;
 
 typedef struct {
-    uint64_t byte;
-    uint32_t byte_len;
-    UnitKind kind;
-    LayoutVirtualStyle virt_style;
-    uint8_t width;
-    uint8_t attrs;
-    bool lead;
-    bool break_after;
-    uint8_t glyph_len;
-    uint8_t glyph[GLYPH_CAP];
-} Unit;
-
-typedef struct {
-    PieceCursor cur;
-    Utf8StreamDecoder dec;
-    ByteSlice chunk;
-    uint64_t pos;
-    bool eof;
-} TokenStream;
-
-typedef struct {
-    uint64_t start;
-    uint32_t byte_len;
+    u64 start;
+    u32 byte_len;
     TextToken first;
-    uint8_t glyph_len;
-    uint8_t glyph[GLYPH_CAP];
+    u8 glyph_len;
+    u8 glyph[LAYOUT_GLYPH_CAP];
 } Cluster;
 
-typedef struct {
-    TokenStream stream;
-    GraphemeState gs;
-    TextToken look;
-    uint64_t look_start;
-    bool has_look;
-} ClusterReader;
+typedef enum : u8 {
+    LINE_DROP = 0,
+    LINE_PREFIX,
+    LINE_KEEP,
+} LineFate;
 
 typedef struct {
-    ClusterReader reader;
-    Unit cur;
-    uint8_t exp_total;
-    uint8_t exp_idx;
-    uint64_t item_byte;
-    uint64_t row;
-    uint64_t col;
-    uint64_t ord;
-    uint64_t consumed_end;
-    uint64_t virt_idx;
-    uint64_t virt_off;
-    bool finished;
-} WalkState;
+    const ChangeSet* changes;
+    const Change* items;
+    u64 count;
+    u64 old_total;
+    TextSource source;
+} RemapCtx;
 
 typedef struct {
-    uint64_t tabstop;
-    uint64_t wrap_cols;
-    WidthMode width_mode;
-    const LayoutVirtual* virt;
-    const uint8_t* virt_text;
-    uint64_t virt_count;
-    bool wordwrap;
-    bool cursor_before_virt;
-} WalkCtx;
+    u64 anchor_line;
+    u64 anchor_rows;
+    u64 cursor_line;
+    const ScrollAnchor* anchor;
+} WrappedDistance;
 
-static void stream_init(TokenStream* s, const Buffer* buf, uint64_t byte) {
-    piece_cursor_seek(&s->cur, buffer_pieces(buf), buffer_active_root(buf), byte);
-    utf8_stream_init(&s->dec);
-    s->chunk = slice_empty();
-    s->pos = s->cur.pos;
-    s->eof = false;
+/**
+ * initialize a UTF-8 token stream over source starting at byte_pos.
+ *
+ * @param stream non-null token stream to initialize
+ * @param source valid text source backing the stream
+ * @param byte_pos starting byte offset, clamped to source length
+ */
+static void token_stream_init(TokenStream* stream, TextSource source, u64 byte_pos) {
+    u64 total = text_source_total_bytes(source);
+    u64 clamped = min_u64(byte_pos, total);
+    *stream = (TokenStream){
+        .source = source,
+        .total_bytes = total,
+        .fetch_pos = clamped,
+        .chunk = slice_empty(),
+        .pos = clamped,
+        .eof = false,
+    };
+    utf8_stream_init(&stream->decoder);
 }
 
-static bool stream_next(TokenStream* s, TextToken* tok, uint64_t* tok_start) {
+/**
+ * refill stream's contiguous chunk from its TextSource or mark EOF.
+ *
+ * @param stream non-null token stream with an empty current chunk
+ */
+static void token_stream_refill(TokenStream* stream) {
+    if (stream->fetch_pos >= stream->total_bytes) {
+        stream->eof = true;
+        return;
+    }
+    ByteOffset chunk_start = byte_offset(0);
+    ByteSlice full =
+        text_source_chunk_at(stream->source, byte_offset(stream->fetch_pos), &chunk_start);
+    if (full.len == 0) {
+        stream->eof = true;
+        return;
+    }
+    assert(chunk_start.raw <= stream->fetch_pos);
+    u64 skip = stream->fetch_pos - chunk_start.raw;
+    assert(skip < full.len);
+    stream->chunk = slice_drop(full, skip);
+    stream->fetch_pos += stream->chunk.len;
+}
+
+/**
+ * decode the next UTF-8 token or raw invalid byte from stream.
+ *
+ * @param stream non-null initialized token stream
+ * @param out_token non-null output receiving the decoded token
+ * @param out_start non-null output receiving the token's starting byte offset
+ * @return true when a token was produced, or false at EOF
+ */
+[[nodiscard]] static bool token_stream_next(
+    TokenStream* stream,
+    TextToken* out_token,
+    u64* out_start
+) {
     for (;;) {
-        if (utf8_stream_next(&s->dec, &s->chunk, s->eof, tok)) {
-            *tok_start = s->pos;
-            s->pos += tok->byte_len;
+        if (utf8_stream_next(&stream->decoder, &stream->chunk, stream->eof, out_token)) {
+            *out_start = stream->pos;
+            stream->pos += out_token->byte_len;
             return true;
         }
-        if (s->chunk.len == 0) {
-            if (s->eof) {
+        if (stream->chunk.len == 0) {
+            if (stream->eof) {
                 return false;
             }
-            ByteSlice next = slice_empty();
-            if (piece_cursor_next_chunk(&s->cur, &next)) {
-                s->chunk = next;
-            } else {
-                s->eof = true;
-            }
+            token_stream_refill(stream);
         }
     }
 }
 
-static void cluster_append(Cluster* c, TextToken tok) {
-    uint8_t enc[4] = { 0 };
-    uint8_t n = 1;
-    if (tok.is_raw_byte) {
-        enc[0] = tok.raw_byte;
+/**
+ * append the UTF-8 encoding or raw byte of token onto cluster up to LAYOUT_GLYPH_CAP.
+ *
+ * @param cluster non-null grapheme cluster accumulator
+ * @param token decoded text token to append
+ */
+static void cluster_append(Cluster* cluster, TextToken token) {
+    u8 encoded[4] = { 0 };
+    u8 count = 1U;
+    if (token.is_raw_byte) {
+        encoded[0] = token.raw_byte;
     } else {
-        n = utf8_encode(tok.codepoint, enc);
+        count = utf8_encode(token.codepoint, encoded);
     }
-    c->byte_len += tok.byte_len;
-    uint32_t next_len = (uint32_t)c->glyph_len + n;
-    if (next_len <= GLYPH_CAP) {
-        core_memcpy(c->glyph + c->glyph_len, enc, n);
-        c->glyph_len = u8_from_u32(next_len);
+    cluster->byte_len += token.byte_len;
+    u32 next_len = static_cast(u32, cluster->glyph_len) + count;
+    if (next_len <= LAYOUT_GLYPH_CAP) {
+        core_memcpy(cluster->glyph + cluster->glyph_len, encoded, count);
+        cluster->glyph_len = narrow_u8(next_len);
     }
 }
 
-static bool cluster_next(ClusterReader* r, Cluster* c) {
-    if (!r->has_look) {
-        if (!stream_next(&r->stream, &r->look, &r->look_start)) {
+/**
+ * read the next extended grapheme cluster from reader.
+ *
+ * @param reader non-null initialized cluster reader
+ * @param out_cluster non-null output receiving the cluster
+ * @return true when a cluster was read, or false at EOF
+ */
+[[nodiscard]] static bool cluster_next(ClusterReader* reader, Cluster* out_cluster) {
+    if (!reader->has_look) {
+        if (!token_stream_next(&reader->stream, &reader->look, &reader->look_start)) {
             return false;
         }
-        (void)grapheme_step(&r->gs, r->look);
-        r->has_look = true;
+        static_cast(void, grapheme_step(&reader->gs, reader->look));
+        reader->has_look = true;
     }
-    *c = (Cluster){ .start = r->look_start, .first = r->look };
-    cluster_append(c, r->look);
+    *out_cluster = (Cluster){ .start = reader->look_start, .first = reader->look };
+    cluster_append(out_cluster, reader->look);
     for (;;) {
-        TextToken next = { 0 };
-        uint64_t next_start = 0;
-        if (!stream_next(&r->stream, &next, &next_start)) {
-            r->has_look = false;
+        TextToken next_token = { 0 };
+        u64 next_start = 0;
+        if (!token_stream_next(&reader->stream, &next_token, &next_start)) {
+            reader->has_look = false;
             return true;
         }
-        r->look = next;
-        r->look_start = next_start;
-        if (grapheme_step(&r->gs, next)) {
+        reader->look = next_token;
+        reader->look_start = next_start;
+        if (grapheme_step(&reader->gs, next_token)) {
             return true;
         }
-        cluster_append(c, next);
+        cluster_append(out_cluster, next_token);
     }
 }
 
-static void gen_expansion(WalkState* w) {
-    w->exp_idx = u8_from_u32((uint32_t)w->exp_idx + 1U);
-    w->cur = (Unit){
-        .byte = w->item_byte,
+/**
+ * emit the next synthetic space cell belonging to a tab expansion.
+ *
+ * @param state non-null walk state with remaining tab expansion cells
+ */
+static void gen_expansion(WalkState* state) {
+    state->exp_idx = narrow_u8(static_cast(u32, state->exp_idx) + 1U);
+    state->cur = (Unit){
+        .byte = state->item_byte,
         .kind = UNIT_SYNTH,
-        .width = 1,
-        .break_after = w->exp_idx == w->exp_total,
-        .glyph_len = 1,
+        .width = 1U,
+        .break_after = state->exp_idx == state->exp_total,
+        .glyph_len = 1U,
     };
-    w->cur.glyph[0] = ' ';
+    state->cur.glyph[0] = ' ';
 }
 
-static void set_eol(WalkState* w, uint64_t byte, uint32_t len) {
-    w->cur = (Unit){ .byte = byte, .byte_len = len, .kind = UNIT_EOL, .lead = true };
+/**
+ * set the current unit to a logical line terminator or EOF marker.
+ *
+ * @param state non-null walk state
+ * @param byte_pos starting byte offset of the terminator
+ * @param length byte length of the terminator (0 for EOF, 1 for LF, 2 for CRLF)
+ */
+static void set_eol(WalkState* state, u64 byte_pos, u32 length) {
+    state->cur = (Unit){ .byte = byte_pos, .byte_len = length, .kind = UNIT_EOL, .lead = true };
 }
 
+/**
+ * emit a dim multi-cell token unit or fall back to a space if wider than wrap_cols.
+ *
+ * @param state non-null walk state
+ * @param context non-null walking context
+ * @param cluster non-null source grapheme cluster
+ * @param chars token ASCII characters
+ * @param count number of cells in chars (1..RAW_TOKEN_CELLS)
+ */
 static void gen_token(
-    WalkState* w,
-    const WalkCtx* ctx,
-    const Cluster* cl,
-    const uint8_t* chars,
-    uint8_t count
+    WalkState* state,
+    const WalkCtx* context,
+    const Cluster* cluster,
+    const u8* chars,
+    u8 count
 ) {
-    assert(count >= 1 && count <= RAW_TOKEN_CELLS);
-    w->cur = (Unit){
-        .byte = cl->start,
-        .byte_len = cl->byte_len,
+    assert(count >= 1U && count <= RAW_TOKEN_CELLS);
+    state->cur = (Unit){
+        .byte = cluster->start,
+        .byte_len = cluster->byte_len,
         .kind = UNIT_TOKEN,
         .width = count,
         .attrs = CELL_ATTR_DIM,
         .lead = true,
         .glyph_len = count,
     };
-    if ((uint64_t)count > ctx->wrap_cols) {
-        w->cur.kind = UNIT_GLYPH;
-        w->cur.width = 1;
-        w->cur.attrs = 0;
-        w->cur.glyph_len = 1;
-        w->cur.glyph[0] = ' ';
+    if (static_cast(u64, count) > context->wrap_cols) {
+        state->cur.kind = UNIT_GLYPH;
+        state->cur.width = 1U;
+        state->cur.attrs = 0U;
+        state->cur.glyph_len = 1U;
+        state->cur.glyph[0] = ' ';
         return;
     }
-    core_memcpy(w->cur.glyph, chars, count);
+    core_memcpy(state->cur.glyph, chars, count);
 }
 
-static void gen_control(WalkState* w, const WalkCtx* ctx, const Cluster* cl, uint32_t cp) {
-    uint8_t chars[4] = { '^', 0, 0, 0 };
-    if (cp == 0x7FU) {
+/**
+ * emit a visible representation of an ASCII or C1 control codepoint.
+ *
+ * @param state non-null walk state
+ * @param context non-null walking context
+ * @param cluster non-null source grapheme cluster
+ * @param codepoint control codepoint value
+ */
+static void gen_control(
+    WalkState* state,
+    const WalkCtx* context,
+    const Cluster* cluster,
+    u32 codepoint
+) {
+    u8 chars[4] = { '^', 0, 0, 0 };
+    if (codepoint == 0x7FU) {
         chars[1] = '?';
-        gen_token(w, ctx, cl, chars, 2);
-    } else if (cp < 0x20U) {
-        chars[1] = u8_from_u32(cp + 0x40U);
-        gen_token(w, ctx, cl, chars, 2);
+        gen_token(state, context, cluster, chars, 2U);
+    } else if (codepoint < 0x20U) {
+        chars[1] = narrow_u8(codepoint + 0x40U);
+        gen_token(state, context, cluster, chars, 2U);
     } else {
-        uint8_t hex[4] = { 0 };
-        raw_byte_format_hex(u8_from_u32(cp), hex);
+        u8 hex[4] = { 0 };
+        raw_byte_format_hex(narrow_u8(codepoint), hex);
         chars[0] = '[';
         chars[1] = hex[1];
         chars[2] = hex[2];
         chars[3] = ']';
-        gen_token(w, ctx, cl, chars, 4);
+        gen_token(state, context, cluster, chars, 4U);
     }
 }
 
-static void gen_glyph(WalkState* w, const WalkCtx* ctx, const Cluster* cl) {
-    uint32_t width = grapheme_width(slice_from_parts(cl->glyph, cl->glyph_len), ctx->width_mode);
+/**
+ * emit a display glyph unit for a printable grapheme cluster.
+ *
+ * @param state non-null walk state
+ * @param context non-null walking context
+ * @param cluster non-null source grapheme cluster
+ */
+static void gen_glyph(WalkState* state, const WalkCtx* context, const Cluster* cluster) {
+    u32 width =
+        grapheme_width(slice_from_parts(cluster->glyph, cluster->glyph_len), context->width_mode);
     width = min_u32(width, 2U);
-    w->cur = (Unit){
-        .byte = cl->start,
-        .byte_len = cl->byte_len,
+    state->cur = (Unit){
+        .byte = cluster->start,
+        .byte_len = cluster->byte_len,
         .kind = UNIT_GLYPH,
         .lead = true,
     };
-    if ((uint64_t)width > ctx->wrap_cols) {
-        w->cur.width = 1;
-        w->cur.glyph_len = 1;
-        w->cur.glyph[0] = ' ';
+    if (static_cast(u64, width) > context->wrap_cols) {
+        state->cur.width = 1U;
+        state->cur.glyph_len = 1U;
+        state->cur.glyph[0] = ' ';
     } else {
-        w->cur.width = u8_from_u32(width);
-        w->cur.glyph_len = cl->glyph_len;
-        core_memcpy(w->cur.glyph, cl->glyph, cl->glyph_len);
+        state->cur.width = narrow_u8(width);
+        state->cur.glyph_len = cluster->glyph_len;
+        core_memcpy(state->cur.glyph, cluster->glyph, cluster->glyph_len);
     }
-    w->cur.break_after = w->cur.glyph_len == 1 && w->cur.glyph[0] == ' ';
+    state->cur.break_after = state->cur.glyph_len == 1U && state->cur.glyph[0] == ' ';
 }
 
-static uint64_t next_cluster_start(const WalkState* w) {
-    return w->reader.has_look ? w->reader.look_start : w->reader.stream.pos;
-}
-
-/*
- * emits the next virtual-text grapheme whose anchor has been reached.
+/**
+ * return the byte offset of the next unread source cluster or stream position.
  *
- * each emitted unit carries its item's style role while preserving existing wrapping and mapping.
- * returns false when the next item is beyond the current source position.
+ * @param state non-null walk state
+ * @return next source byte offset
  */
-static bool gen_virtual(WalkState* w, const WalkCtx* ctx) {
-    while (w->virt_idx < ctx->virt_count) {
-        const LayoutVirtual* item = &ctx->virt[w->virt_idx];
-        if (item->byte > next_cluster_start(w)) {
+[[nodiscard]] static u64 next_cluster_start(const WalkState* state) {
+    return state->reader.has_look ? state->reader.look_start : state->reader.stream.pos;
+}
+
+/**
+ * emit the next virtual-text grapheme whose anchor byte has been reached.
+ *
+ * @param state non-null walk state
+ * @param context non-null walking context
+ * @return true when a virtual unit was emitted, or false otherwise
+ */
+[[nodiscard]] static bool gen_virtual(WalkState* state, const WalkCtx* context) {
+    while (state->virt_idx < context->virt_count) {
+        const LayoutVirtual* item = &context->virt[state->virt_idx];
+        if (item->byte > next_cluster_start(state)) {
             return false;
         }
-        ByteSlice text = slice_from_parts(ctx->virt_text + item->text_off, item->text_len);
-        if (w->virt_off >= text.len) {
-            w->virt_idx += 1U;
-            w->virt_off = 0;
+        ByteSlice text = slice_from_parts(context->virt_text + item->text_off, item->text_len);
+        if (state->virt_off >= text.len) {
+            state->virt_idx += 1U;
+            state->virt_off = 0U;
             continue;
         }
-        uint64_t next = grapheme_next_break(text, w->virt_off);
-        ByteSlice cluster = slice_sub(text, w->virt_off, next);
-        w->virt_off = next;
-        uint32_t width = min_u32(grapheme_width(cluster, ctx->width_mode), 2U);
-        w->cur = (Unit){
+        u64 next_off = grapheme_next_break(text, state->virt_off);
+        ByteSlice cluster = slice_sub(text, state->virt_off, next_off);
+        state->virt_off = next_off;
+        u32 width = min_u32(grapheme_width(cluster, context->width_mode), 2U);
+        state->cur = (Unit){
             .byte = item->byte,
             .kind = UNIT_VIRT,
             .virt_style = item->style,
-            .width = u8_from_u32(width),
-            .glyph_len = u8_from_u64(min_u64(cluster.len, GLYPH_CAP)),
+            .width = narrow_u8(width),
+            .glyph_len = narrow_u8(min_u64(cluster.len, LAYOUT_GLYPH_CAP)),
         };
-        if ((uint64_t)width > ctx->wrap_cols) {
-            w->cur.width = 1;
-            w->cur.glyph_len = 1;
-            w->cur.glyph[0] = ' ';
+        if (static_cast(u64, width) > context->wrap_cols) {
+            state->cur.width = 1U;
+            state->cur.glyph_len = 1U;
+            state->cur.glyph[0] = ' ';
         } else {
-            core_memcpy(w->cur.glyph, cluster.ptr, w->cur.glyph_len);
+            core_memcpy(state->cur.glyph, cluster.ptr, state->cur.glyph_len);
         }
-        w->cur.break_after = w->cur.glyph_len == 1 && w->cur.glyph[0] == ' ';
+        state->cur.break_after = state->cur.glyph_len == 1U && state->cur.glyph[0] == ' ';
         return true;
     }
     return false;
 }
 
-static void gen_next(WalkState* w, const WalkCtx* ctx) {
-    if (w->exp_idx < w->exp_total) {
-        gen_expansion(w);
+/**
+ * populate state->cur with the next layout unit from expansion, virtual text, or source.
+ *
+ * @param state non-null walk state
+ * @param context non-null walking context
+ */
+static void gen_next(WalkState* state, const WalkCtx* context) {
+    if (state->exp_idx < state->exp_total) {
+        gen_expansion(state);
         return;
     }
-    if (gen_virtual(w, ctx)) {
+    if (gen_virtual(state, context)) {
         return;
     }
-    Cluster cl = { 0 };
-    if (!cluster_next(&w->reader, &cl)) {
-        set_eol(w, w->reader.stream.pos, 0);
+    Cluster cluster = { 0 };
+    if (!cluster_next(&state->reader, &cluster)) {
+        set_eol(state, state->reader.stream.pos, 0U);
         return;
     }
-    if (cl.first.is_raw_byte) {
-        uint8_t hex[4] = { 0 };
-        raw_byte_format_hex(cl.first.raw_byte, hex);
-        gen_token(w, ctx, &cl, hex, RAW_TOKEN_CELLS);
+    if (cluster.first.is_raw_byte) {
+        u8 hex[4] = { 0 };
+        raw_byte_format_hex(cluster.first.raw_byte, hex);
+        gen_token(state, context, &cluster, hex, RAW_TOKEN_CELLS);
         return;
     }
-    uint32_t cp = cl.first.codepoint;
-    if (cp == '\n') {
-        set_eol(w, cl.start, 1);
-    } else if (cp == '\r' && cl.byte_len == 2U) {
-        set_eol(w, cl.start, 2);
-    } else if (cp == '\r') {
-        const uint8_t chars[4] = { '^', 'M', 0, 0 };
-        gen_token(w, ctx, &cl, chars, 2);
-    } else if (cp == '\t') {
-        w->cur = (Unit){
-            .byte = cl.start,
-            .byte_len = cl.byte_len,
+    u32 codepoint = cluster.first.codepoint;
+    if (codepoint == '\n') {
+        set_eol(state, cluster.start, 1U);
+    } else if (codepoint == '\r' && cluster.byte_len == 2U) {
+        set_eol(state, cluster.start, 2U);
+    } else if (codepoint == '\r') {
+        const u8 chars[4] = { '^', 'M', 0, 0 };
+        gen_token(state, context, &cluster, chars, 2U);
+    } else if (codepoint == '\t') {
+        state->cur = (Unit){
+            .byte = cluster.start,
+            .byte_len = cluster.byte_len,
             .kind = UNIT_TAB,
-            .width = 1,
+            .width = 1U,
             .lead = true,
-            .glyph_len = 1,
+            .glyph_len = 1U,
         };
-        w->cur.glyph[0] = ' ';
-    } else if (cp < 0x20U || (cp >= 0x7FU && cp <= 0x9FU)) {
-        gen_control(w, ctx, &cl, cp);
+        state->cur.glyph[0] = ' ';
+    } else if (codepoint < 0x20U || (codepoint >= 0x7FU && codepoint <= 0x9FU)) {
+        gen_control(state, context, &cluster, codepoint);
     } else {
-        gen_glyph(w, ctx, &cl);
+        gen_glyph(state, context, &cluster);
     }
 }
 
-static uint64_t virt_first_at(const WalkCtx* ctx, uint64_t byte, bool after) {
-    uint64_t lo = 0;
-    uint64_t hi = ctx->virt_count;
-    while (lo < hi) {
-        uint64_t mid = lo + (hi - lo) / 2U;
-        bool before = after ? ctx->virt[mid].byte <= byte : ctx->virt[mid].byte < byte;
+/**
+ * binary-search the first virtual item at or after byte_pos.
+ *
+ * @param context non-null walking context
+ * @param byte_pos target byte offset
+ * @param after true to skip items strictly equal to byte_pos
+ * @return index in 0..context->virt_count
+ */
+[[nodiscard]] static u64 virt_first_at(const WalkCtx* context, u64 byte_pos, bool after) {
+    u64 low = 0;
+    u64 high = context->virt_count;
+    while (low < high) {
+        u64 mid = low + (high - low) / 2U;
+        bool before =
+            after ? context->virt[mid].byte <= byte_pos : context->virt[mid].byte < byte_pos;
         if (before) {
-            lo = mid + 1U;
+            low = mid + 1U;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    return lo;
+    return low;
 }
 
-static bool virt_at(const WalkCtx* ctx, uint64_t byte) {
-    uint64_t idx = virt_first_at(ctx, byte, false);
-    return idx < ctx->virt_count && ctx->virt[idx].byte == byte;
+/**
+ * test whether any virtual text item is anchored exactly at byte_pos.
+ *
+ * @param context non-null walking context
+ * @param byte_pos target byte offset
+ * @return true when a virtual item starts at byte_pos
+ */
+[[nodiscard]] static bool virt_at(const WalkCtx* context, u64 byte_pos) {
+    u64 index = virt_first_at(context, byte_pos, false);
+    return index < context->virt_count && context->virt[index].byte == byte_pos;
 }
 
-static void walk_init(
-    WalkState* w,
-    const WalkCtx* ctx,
-    const Buffer* buf,
-    uint64_t byte,
-    uint64_t row,
-    uint64_t col,
-    bool resumed
+/**
+ * initialize a walk state at an origin within source.
+ *
+ * @param state non-null walk state to initialize
+ * @param context non-null walking context
+ * @param source valid text source for the buffer
+ * @param origin starting byte, visual coordinates, and checkpoint resume flag
+ */
+void layout_walk_init(
+    WalkState* state,
+    const WalkCtx* context,
+    TextSource source,
+    WalkOrigin origin
 ) {
-    *w = (WalkState){ .row = row, .col = col, .virt_idx = virt_first_at(ctx, byte, resumed) };
-    stream_init(&w->reader.stream, buf, byte);
-    grapheme_state_init(&w->reader.gs);
-    w->consumed_end = w->reader.stream.pos;
-    gen_next(w, ctx);
+    *state = (WalkState){
+        .row = origin.visual_row,
+        .col = origin.visual_col,
+        .virt_idx = virt_first_at(context, origin.byte_pos, origin.resumed),
+    };
+    token_stream_init(&state->reader.stream, source, origin.byte_pos);
+    grapheme_state_init(&state->reader.gs);
+    state->consumed_end = state->reader.stream.pos;
+    gen_next(state, context);
 }
 
-static bool place_current(WalkState* w, const WalkCtx* ctx) {
-    const Unit* u = &w->cur;
-    bool brk = u->break_after;
-    if (u->kind == UNIT_TAB) {
-        uint64_t n = ctx->tabstop - (w->col % ctx->tabstop);
-        w->exp_total = u8_from_u64(n - 1U);
-        w->exp_idx = 0;
-        w->item_byte = u->byte;
-        brk = n == 1U;
+/**
+ * advance state past its current unit and report whether a soft break is allowed after it.
+ *
+ * @param state non-null walk state
+ * @param context non-null walking context
+ * @return true when a word-wrap break opportunity follows the consumed unit
+ */
+[[nodiscard]] bool layout_walk_place_current(WalkState* state, const WalkCtx* context) {
+    const Unit* unit = &state->cur;
+    bool can_break = unit->break_after;
+    if (unit->kind == UNIT_TAB) {
+        u64 width = context->tabstop - (state->col % context->tabstop);
+        state->exp_total = narrow_u8(width - 1U);
+        state->exp_idx = 0U;
+        state->item_byte = unit->byte;
+        can_break = width == 1U;
     }
-    w->col += u->width;
-    w->ord += 1U;
-    w->consumed_end = max_u64(w->consumed_end, u->byte + u->byte_len);
-    if (u->kind == UNIT_EOL) {
-        w->finished = true;
+    state->col += unit->width;
+    state->ord += 1U;
+    state->consumed_end = max_u64(state->consumed_end, unit->byte + unit->byte_len);
+    if (unit->kind == UNIT_EOL) {
+        state->finished = true;
         return false;
     }
-    gen_next(w, ctx);
-    return brk;
+    gen_next(state, context);
+    return can_break;
 }
 
-static bool row_advance(WalkState* w, const WalkCtx* ctx) {
+/**
+ * advance state across one visual row and report whether the logical line ended.
+ *
+ * @param state non-null walk state positioned at the start of a visual row
+ * @param context non-null walking context
+ * @return true when the logical line ended within this row
+ */
+[[nodiscard]] bool layout_walk_row_advance(WalkState* state, const WalkCtx* context) {
     WalkState snap = { 0 };
     bool have_snap = false;
     for (;;) {
-        const Unit* u = &w->cur;
-        if (u->kind != UNIT_EOL && w->col + u->width > ctx->wrap_cols) {
-            if (ctx->wordwrap && have_snap) {
-                *w = snap;
+        const Unit* unit = &state->cur;
+        if (unit->kind != UNIT_EOL && state->col + unit->width > context->wrap_cols) {
+            if (context->wordwrap && have_snap) {
+                *state = snap;
             }
-            w->row += 1U;
-            w->col = 0;
+            state->row += 1U;
+            state->col = 0U;
             return false;
         }
-        bool brk = place_current(w, ctx);
-        if (w->finished) {
+        bool can_break = layout_walk_place_current(state, context);
+        if (state->finished) {
             return true;
         }
-        if (ctx->wordwrap && brk) {
-            snap = *w;
+        if (context->wordwrap && can_break) {
+            snap = *state;
             have_snap = true;
         }
     }
 }
 
-static uint64_t cache_count(const LayoutCache* cache) {
-    return cache->checkpoints.len / (uint64_t)sizeof(LayoutCheckpoint);
+/**
+ * return the number of checkpoints currently stored in cache.
+ *
+ * @param cache non-null layout cache handle
+ * @return stored checkpoint count
+ */
+[[nodiscard]] static u64 cache_checkpoint_count(const LayoutCache* cache) {
+    assert(cache != nullptr);
+    return byte_buffer_length(cache->checkpoints) / static_cast(u64, sizeof(LayoutCheckpoint));
 }
 
-static LayoutCheckpoint* cache_items(const LayoutCache* cache) {
-    return (LayoutCheckpoint*)cache->checkpoints.data;
+/**
+ * return read-only access to the checkpoint array stored in cache.
+ *
+ * @param cache non-null layout cache handle
+ * @return pointer to checkpoint entries, or null when empty
+ */
+[[nodiscard]] static const LayoutCheckpoint* cache_items(const LayoutCache* cache) {
+    assert(cache != nullptr);
+    if (byte_buffer_length(cache->checkpoints) == 0) {
+        return nullptr;
+    }
+    return reinterpret_cast(const LayoutCheckpoint*, byte_buffer_data(cache->checkpoints));
 }
 
-static uint64_t cache_lower_bound(
+/**
+ * return mutable access to the checkpoint array stored in cache.
+ *
+ * @param cache non-null layout cache handle
+ * @return mutable pointer to checkpoint entries
+ */
+[[nodiscard]] static LayoutCheckpoint* cache_mutable_items(LayoutCache* cache) {
+    return reinterpret_cast(LayoutCheckpoint*, byte_buffer_mutable_data(cache->checkpoints));
+}
+
+/**
+ * binary-search the first checkpoint index at or after (line_start, byte_in_line).
+ *
+ * @param cache non-null layout cache handle
+ * @param line_start logical line starting byte offset
+ * @param byte_in_line offset inside the logical line
+ * @return lower-bound index in 0..count
+ */
+[[nodiscard]] static u64 cache_lower_bound(
     const LayoutCache* cache,
-    uint64_t line_start,
-    uint64_t byte_in_line
+    u64 line_start,
+    u64 byte_in_line
 ) {
     const LayoutCheckpoint* items = cache_items(cache);
-    uint64_t lo = 0;
-    uint64_t hi = cache_count(cache);
-    while (lo < hi) {
-        uint64_t mid = lo + (hi - lo) / 2U;
+    u64 low = 0;
+    u64 high = cache_checkpoint_count(cache);
+    while (low < high) {
+        u64 mid = low + (high - low) / 2U;
         bool before =
             items[mid].line_start < line_start
             || (items[mid].line_start == line_start && items[mid].byte_in_line < byte_in_line);
         if (before) {
-            lo = mid + 1U;
+            low = mid + 1U;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    return lo;
+    return low;
 }
 
-static bool checkpoint_at_or_before(const LayoutCheckpoint* e, SeekKind kind, uint64_t target) {
+/**
+ * test whether checkpoint lies at or before target according to kind.
+ *
+ * @param entry non-null checkpoint entry
+ * @param kind seek axis
+ * @param target seek target on that axis
+ * @return true when entry does not exceed target
+ */
+[[nodiscard]] static bool checkpoint_at_or_before(
+    const LayoutCheckpoint* entry,
+    SeekKind kind,
+    u64 target
+) {
     switch (kind) {
     case SEEK_ROW:
-        return e->visual_row <= target;
+        return entry->visual_row <= target;
     case SEEK_BYTE:
-        return e->byte_in_line <= target;
+        return entry->byte_in_line <= target;
     case SEEK_COL:
-        return e->visual_col <= target;
+        return entry->visual_col <= target;
     case SEEK_END:
         return true;
     }
     return false;
 }
 
-static bool cache_find(
+/**
+ * find the latest checkpoint for query.line_start that does not pass query.target.
+ *
+ * @param cache non-null layout cache handle
+ * @param query seek query with relative target for SEEK_BYTE
+ * @param out_checkpoint non-null output receiving the matching checkpoint
+ * @return true when a checkpoint was found
+ */
+[[nodiscard]] static bool cache_find(
     const LayoutCache* cache,
-    uint64_t line_start,
-    SeekKind kind,
-    uint64_t target,
-    LayoutCheckpoint* out
+    SeekQuery query,
+    LayoutCheckpoint* out_checkpoint
 ) {
     const LayoutCheckpoint* items = cache_items(cache);
-    uint64_t first = cache_lower_bound(cache, line_start, 0);
-    uint64_t lo = first;
-    uint64_t hi = cache_lower_bound(cache, line_start + 1U, 0);
-    while (lo < hi) {
-        uint64_t mid = lo + (hi - lo) / 2U;
-        if (checkpoint_at_or_before(&items[mid], kind, target)) {
-            lo = mid + 1U;
+    u64 first = cache_lower_bound(cache, query.line_start, 0U);
+    u64 low = first;
+    u64 high = cache_lower_bound(cache, query.line_start + 1U, 0U);
+    while (low < high) {
+        u64 mid = low + (high - low) / 2U;
+        if (checkpoint_at_or_before(&items[mid], query.kind, query.target)) {
+            low = mid + 1U;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    if (lo == first) {
+    if (low == first) {
         return false;
     }
-    *out = items[lo - 1U];
+    *out_checkpoint = items[low - 1U];
     return true;
 }
 
+/**
+ * insert entry in sorted order into cache, clearing first if CHECKPOINT_LIMIT is reached.
+ *
+ * @param cache non-null layout cache handle
+ * @param entry checkpoint entry to store
+ */
 static void cache_record(LayoutCache* cache, LayoutCheckpoint entry) {
-    uint64_t n = cache_count(cache);
-    if (n >= CHECKPOINT_LIMIT) {
-        cache->checkpoints.len = 0;
-        n = 0;
+    u64 count = cache_checkpoint_count(cache);
+    if (count >= CHECKPOINT_LIMIT) {
+        byte_buffer_clear(cache->checkpoints);
+        count = 0;
     }
-    uint64_t at = cache_lower_bound(cache, entry.line_start, entry.byte_in_line);
+    u64 insert_at = cache_lower_bound(cache, entry.line_start, entry.byte_in_line);
     const LayoutCheckpoint* items = cache_items(cache);
-    if (at < n && items[at].line_start == entry.line_start
-        && items[at].byte_in_line == entry.byte_in_line) {
+    if (insert_at < count && items[insert_at].line_start == entry.line_start
+        && items[insert_at].byte_in_line == entry.byte_in_line) {
         return;
     }
-    uint64_t entry_size = (uint64_t)sizeof(LayoutCheckpoint);
-    if (heap_buf_resize(&cache->checkpoints, (n + 1U) * entry_size) != STATUS_OK) {
+    u64 entry_size = static_cast(u64, sizeof(LayoutCheckpoint));
+    if (byte_buffer_resize(cache->checkpoints, (count + 1U) * entry_size) != STATUS_OK) {
         return;
     }
-    LayoutCheckpoint* grown = cache_items(cache);
-    core_memmove(grown + at + 1U, grown + at, (n - at) * entry_size);
-    grown[at] = entry;
+    LayoutCheckpoint* grown = cache_mutable_items(cache);
+    core_memmove(grown + insert_at + 1U, grown + insert_at, (count - insert_at) * entry_size);
+    grown[insert_at] = entry;
 }
 
+/**
+ * invalidate cached checkpoints if env layout parameters differ from the stored key.
+ *
+ * @param env non-null layout environment with non-null cache
+ */
 static void cache_sync(const LayoutEnv* env) {
     LayoutCache* cache = env->cache;
-    uint64_t cols = env->cfg.wrap ? env->text_cols : 0U;
+    u64 cols = env->cfg.wrap ? static_cast(u64, env->text_cols) : 0U;
     if (cache->key_valid && cache->key_cols == cols && cache->key_tabstop == env->cfg.tabstop
         && cache->key_virt_epoch == env->virt_epoch && cache->key_virt_count == env->virt_count
         && cache->key_width_mode == env->cfg.width_mode && cache->key_wrap == env->cfg.wrap
         && cache->key_wordwrap == env->cfg.wordwrap) {
         return;
     }
-    cache->checkpoints.len = 0;
+    byte_buffer_clear(cache->checkpoints);
     cache->key_cols = cols;
     cache->key_virt_epoch = env->virt_epoch;
     cache->key_virt_count = env->virt_count;
@@ -547,7 +712,13 @@ static void cache_sync(const LayoutEnv* env) {
     cache->key_valid = true;
 }
 
-static WalkCtx ctx_make(const LayoutEnv* env) {
+/**
+ * synchronize the cache key with env and build a walking context.
+ *
+ * @param env non-null layout environment with valid cache, buffer, and text_cols
+ * @return initialized walking context
+ */
+[[nodiscard]] WalkCtx layout_walk_ctx_make(const LayoutEnv* env) {
     assert(env != nullptr);
     assert(env->cache != nullptr);
     assert(env->buf != nullptr);
@@ -555,7 +726,7 @@ static WalkCtx ctx_make(const LayoutEnv* env) {
     cache_sync(env);
     return (WalkCtx){
         .tabstop = max_u32(env->cfg.tabstop, 1U),
-        .wrap_cols = env->cfg.wrap ? (uint64_t)env->text_cols : UNBOUNDED_COLS,
+        .wrap_cols = env->cfg.wrap ? static_cast(u64, env->text_cols) : UNBOUNDED_COLS,
         .width_mode = env->cfg.width_mode,
         .virt = env->virt,
         .virt_text = env->virt_text,
@@ -565,96 +736,128 @@ static WalkCtx ctx_make(const LayoutEnv* env) {
     };
 }
 
-static void seek_rows(
+/**
+ * seek in wrapped mode from cached checkpoints to the visual row satisfying query.
+ *
+ * @param env non-null layout environment
+ * @param context non-null walking context
+ * @param query seek parameters specifying line start, seek kind, and target
+ * @param out_range non-null output receiving row start, row end, and line-end flag
+ */
+void layout_seek_rows(
     const LayoutEnv* env,
-    const WalkCtx* ctx,
-    uint64_t line_start,
-    SeekKind kind,
-    uint64_t target,
-    WalkState* out_start,
-    WalkState* out_next,
-    bool* out_line_end
+    const WalkCtx* context,
+    SeekQuery query,
+    SeekRange* out_range
 ) {
-    LayoutCheckpoint cp = { 0 };
-    uint64_t rel_target = kind == SEEK_BYTE ? target - line_start : target;
-    bool found = cache_find(env->cache, line_start, kind, rel_target, &cp);
-    uint64_t base = found ? cp.byte_in_line : 0U;
-    WalkState w = { 0 };
-    walk_init(&w, ctx, env->buf, line_start + base, found ? cp.visual_row : 0U, 0U, found);
-    uint64_t next_cp = base + CHECKPOINT_INTERVAL;
+    SeekQuery rel_query = query;
+    if (query.kind == SEEK_BYTE) {
+        rel_query.target = query.target - query.line_start;
+    }
+    LayoutCheckpoint checkpoint = { 0 };
+    bool found = cache_find(env->cache, rel_query, &checkpoint);
+    u64 base = found ? checkpoint.byte_in_line : 0U;
+    WalkState state = { 0 };
+    TextSource source = buffer_text_source(env->buf);
+    WalkOrigin origin = {
+        .byte_pos = query.line_start + base,
+        .visual_row = found ? checkpoint.visual_row : 0U,
+        .resumed = found,
+    };
+    layout_walk_init(&state, context, source, origin);
+    u64 next_cp = base + CHECKPOINT_INTERVAL;
     for (;;) {
-        WalkState next = w;
-        bool line_end = row_advance(&next, ctx);
-        bool done = line_end || (kind == SEEK_ROW && w.row >= target)
-                    || (kind == SEEK_BYTE && target < next.consumed_end);
+        WalkState next_state = state;
+        bool line_end = layout_walk_row_advance(&next_state, context);
+        bool done = line_end || (query.kind == SEEK_ROW && state.row >= query.target)
+                    || (query.kind == SEEK_BYTE && query.target < next_state.consumed_end);
         if (done) {
-            *out_start = w;
-            *out_next = next;
-            *out_line_end = line_end;
+            *out_range = (SeekRange){ .start = state, .next = next_state, .line_end = line_end };
             return;
         }
-        w = next;
-        if (w.cur.lead && w.cur.byte - line_start >= next_cp && !virt_at(ctx, w.cur.byte)) {
+        state = next_state;
+        if (state.cur.lead && state.cur.byte - query.line_start >= next_cp
+            && !virt_at(context, state.cur.byte)) {
             cache_record(
                 env->cache, (LayoutCheckpoint){
-                                .line_start = line_start,
-                                .byte_in_line = w.cur.byte - line_start,
-                                .visual_row = w.row,
-                                .visual_col = 0,
+                                .line_start = query.line_start,
+                                .byte_in_line = state.cur.byte - query.line_start,
+                                .visual_row = state.row,
+                                .visual_col = 0U,
                             }
             );
-            next_cp = w.cur.byte - line_start + CHECKPOINT_INTERVAL;
+            next_cp = state.cur.byte - query.line_start + CHECKPOINT_INTERVAL;
         }
     }
 }
 
-static void nowrap_seek(
+/**
+ * seek in unwrapped mode from cached checkpoints to the byte or column satisfying query.
+ *
+ * @param env non-null layout environment
+ * @param context non-null walking context
+ * @param query seek parameters specifying line start, seek kind, and target
+ * @param out_state non-null output receiving the positioned walk state
+ */
+void layout_nowrap_seek(
     const LayoutEnv* env,
-    const WalkCtx* ctx,
-    uint64_t line_start,
-    SeekKind kind,
-    uint64_t target,
-    WalkState* out
+    const WalkCtx* context,
+    SeekQuery query,
+    WalkState* out_state
 ) {
-    assert(kind == SEEK_BYTE || kind == SEEK_COL);
-    LayoutCheckpoint cp = { 0 };
-    uint64_t rel_target = kind == SEEK_BYTE ? target - line_start : target;
-    bool found = cache_find(env->cache, line_start, kind, rel_target, &cp);
-    uint64_t base = found ? cp.byte_in_line : 0U;
-    walk_init(out, ctx, env->buf, line_start + base, 0U, found ? cp.visual_col : 0U, found);
-    uint64_t next_cp = base + CHECKPOINT_INTERVAL;
+    assert(query.kind == SEEK_BYTE || query.kind == SEEK_COL);
+    SeekQuery rel_query = query;
+    if (query.kind == SEEK_BYTE) {
+        rel_query.target = query.target - query.line_start;
+    }
+    LayoutCheckpoint checkpoint = { 0 };
+    bool found = cache_find(env->cache, rel_query, &checkpoint);
+    u64 base = found ? checkpoint.byte_in_line : 0U;
+    TextSource source = buffer_text_source(env->buf);
+    WalkOrigin origin = {
+        .byte_pos = query.line_start + base,
+        .visual_col = found ? checkpoint.visual_col : 0U,
+        .resumed = found,
+    };
+    layout_walk_init(out_state, context, source, origin);
+    u64 next_cp = base + CHECKPOINT_INTERVAL;
     for (;;) {
-        const Unit* u = &out->cur;
-        if (u->kind == UNIT_EOL) {
+        const Unit* unit = &out_state->cur;
+        if (unit->kind == UNIT_EOL) {
             return;
         }
-        bool stop =
-            kind == SEEK_BYTE ? u->byte + u->byte_len > target : out->col + u->width > target;
+        bool stop = query.kind == SEEK_BYTE ? unit->byte + unit->byte_len > query.target
+                                            : out_state->col + unit->width > query.target;
         stop = stop
-               || (kind == SEEK_BYTE && ctx->cursor_before_virt && u->kind == UNIT_VIRT
-                   && u->byte >= target);
+               || (query.kind == SEEK_BYTE && context->cursor_before_virt && unit->kind == UNIT_VIRT
+                   && unit->byte >= query.target);
         if (stop) {
             return;
         }
-        (void)place_current(out, ctx);
-        if (out->cur.lead && out->cur.byte - line_start >= next_cp
-            && !virt_at(ctx, out->cur.byte)) {
+        static_cast(void, layout_walk_place_current(out_state, context));
+        if (out_state->cur.lead && out_state->cur.byte - query.line_start >= next_cp
+            && !virt_at(context, out_state->cur.byte)) {
             cache_record(
                 env->cache, (LayoutCheckpoint){
-                                .line_start = line_start,
-                                .byte_in_line = out->cur.byte - line_start,
-                                .visual_row = 0,
-                                .visual_col = out->col,
+                                .line_start = query.line_start,
+                                .byte_in_line = out_state->cur.byte - query.line_start,
+                                .visual_row = 0U,
+                                .visual_col = out_state->col,
                             }
             );
-            next_cp = out->cur.byte - line_start + CHECKPOINT_INTERVAL;
+            next_cp = out_state->cur.byte - query.line_start + CHECKPOINT_INTERVAL;
         }
     }
 }
 
-LayoutConfig layout_config_default(void) {
+/**
+ * return default layout settings with wrapping, word wrap, and line numbers enabled.
+ *
+ * @return default layout configuration
+ */
+[[nodiscard]] LayoutConfig layout_config_default(void) {
     return (LayoutConfig){
-        .tabstop = 4,
+        .tabstop = 4U,
         .width_mode = WIDTH_MODE_UNICODE,
         .wrap = true,
         .wordwrap = true,
@@ -663,139 +866,212 @@ LayoutConfig layout_config_default(void) {
     };
 }
 
-void layout_cache_init(LayoutCache* cache) {
-    assert(cache != nullptr);
-    *cache = (LayoutCache){ 0 };
-    heap_buf_init(&cache->checkpoints);
+/**
+ * allocate an empty layout cache backed by allocator.
+ *
+ * @param allocator valid allocator owning the cache and checkpoint storage
+ * @param out_cache non-null output receiving the created cache handle
+ * @return execution status: status_ok on success, status_err_invalid for bad arguments, or
+ * status_err_oom
+ */
+[[nodiscard]] ExecStatus layout_cache_create(Allocator allocator, LayoutCache** out_cache) {
+    if (out_cache == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_cache = nullptr;
+    if (!allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    LayoutCache* cache = nullptr;
+    TRY(allocator_new(allocator, LayoutCache, &cache));
+    cache->allocator = allocator;
+    ExecStatus status = byte_buffer_create(allocator, 0, &cache->checkpoints);
+    TRY_CLEANUP(status);
+    *out_cache = cache;
+    return STATUS_OK;
+
+cleanup:
+    layout_cache_destroy(cache);
+    return status;
 }
 
+/**
+ * release a layout cache and its checkpoint storage.
+ *
+ * @param cache cache handle to destroy, or null for a no-op
+ */
 void layout_cache_destroy(LayoutCache* cache) {
-    assert(cache != nullptr);
-    heap_buf_destroy(&cache->checkpoints);
-    *cache = (LayoutCache){ 0 };
+    if (cache == nullptr) {
+        return;
+    }
+    Allocator allocator = cache->allocator;
+    byte_buffer_destroy(cache->checkpoints);
+    allocator_delete(allocator, LayoutCache, cache);
 }
 
+/**
+ * discard all cached layout checkpoints and mark the cache key invalid.
+ *
+ * @param cache non-null layout cache handle
+ */
 void layout_cache_invalidate_all(LayoutCache* cache) {
     assert(cache != nullptr);
-    cache->checkpoints.len = 0;
+    byte_buffer_clear(cache->checkpoints);
     cache->key_valid = false;
 }
 
-typedef enum : uint8_t {
-    LINE_DROP = 0,
-    LINE_PREFIX,
-    LINE_KEEP,
-} LineFate;
-
-typedef struct {
-    const ChangeSet* changes;
-    const Change* items;
-    uint64_t count;
-    uint64_t old_total;
-    const Buffer* buf;
-} RemapCtx;
-
-static uint64_t first_ending_after(const Change* items, uint64_t count, uint64_t start) {
-    uint64_t lo = 0;
-    uint64_t hi = count;
-    while (lo < hi) {
-        uint64_t mid = lo + (hi - lo) / 2U;
-        if (items[mid].pos + items[mid].deleted_len <= start) {
-            lo = mid + 1U;
+/**
+ * binary-search the first change whose deleted range ends strictly after start_pos.
+ *
+ * @param items non-null change array
+ * @param count number of entries in items
+ * @param start_pos old byte offset to compare against
+ * @return index in 0..count
+ */
+[[nodiscard]] static u64 first_ending_after(const Change* items, u64 count, u64 start_pos) {
+    u64 low = 0;
+    u64 high = count;
+    while (low < high) {
+        u64 mid = low + (high - low) / 2U;
+        if (items[mid].pos + items[mid].deleted_len <= start_pos) {
+            low = mid + 1U;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    return lo;
+    return low;
 }
 
-static bool old_byte_is_lf(const RemapCtx* r, uint64_t old_pos) {
-    uint8_t byte = 0;
-    uint64_t at = change_map_pos(r->changes, old_pos, ASSOC_AFTER);
-    return buffer_read(r->buf, at, 1, &byte) == STATUS_OK && byte == '\n';
+/**
+ * check whether an unedited old byte position still holds a line feed after changes.
+ *
+ * @param remap non-null remap context
+ * @param old_pos byte offset in the pre-edit buffer
+ * @return true when the mapped byte exists and equals LF
+ */
+[[nodiscard]] static bool old_byte_is_lf(const RemapCtx* remap, u64 old_pos) {
+    u8 byte_val = 0;
+    u64 mapped = change_map_pos(remap->changes, old_pos, ASSOC_AFTER);
+    return text_source_read_bytes(remap->source, byte_offset(mapped), 1U, &byte_val) == STATUS_OK
+           && byte_val == '\n';
 }
 
-static bool line_bytes_intact(const RemapCtx* r, uint64_t start, uint64_t first, uint64_t len) {
-    uint64_t end = start + len;
-    if (end > r->old_total) {
+/**
+ * check whether the pre-edit bytes covering a line and its terminator were untouched.
+ *
+ * @param remap non-null remap context
+ * @param start_pos old line start offset
+ * @param first first change index ending after start_pos
+ * @param length byte length of the post-edit line excluding LF
+ * @return true when the line bytes and trailing LF are intact
+ */
+[[nodiscard]] static bool line_bytes_intact(
+    const RemapCtx* remap,
+    u64 start_pos,
+    u64 first,
+    u64 length
+) {
+    u64 end_pos = start_pos + length;
+    if (end_pos > remap->old_total) {
         return false;
     }
-    bool has_lf = end < r->old_total;
-    uint64_t extent_end = has_lf ? end + 1U : end;
-    for (uint64_t i = first; i < r->count && r->items[i].pos < extent_end; i += 1U) {
-        if (r->items[i].deleted_len > 0 || r->items[i].pos < end) {
+    bool has_lf = end_pos < remap->old_total;
+    u64 extent_end = has_lf ? end_pos + 1U : end_pos;
+    for (u64 index = first; index < remap->count && remap->items[index].pos < extent_end;
+         index += 1U) {
+        if (remap->items[index].deleted_len > 0 || remap->items[index].pos < end_pos) {
             return false;
         }
     }
-    return !has_lf || old_byte_is_lf(r, end);
+    return !has_lf || old_byte_is_lf(remap, end_pos);
 }
 
-static LineFate line_fate(
-    const RemapCtx* r,
-    uint64_t start,
-    uint64_t* out_start,
-    uint64_t* out_limit
+/**
+ * classify whether checkpoints on the line starting at start_pos are kept, trimmed, or dropped.
+ *
+ * @param remap non-null remap context
+ * @param start_pos old line start offset
+ * @param out_start non-null output receiving the mapped line start offset
+ * @param out_limit non-null output receiving the first affected old offset
+ * @return fate describing how to handle checkpoints on this line
+ */
+[[nodiscard]] static LineFate line_fate(
+    const RemapCtx* remap,
+    u64 start_pos,
+    u64* out_start,
+    u64* out_limit
 ) {
-    uint64_t first = first_ending_after(r->items, r->count, start);
-    uint64_t mapped = change_map_pos(r->changes, start, ASSOC_AFTER);
+    u64 first = first_ending_after(remap->items, remap->count, start_pos);
+    u64 mapped = change_map_pos(remap->changes, start_pos, ASSOC_AFTER);
     *out_start = mapped;
-    *out_limit = first < r->count ? r->items[first].pos : start;
-    if (first == r->count) {
-        const Change* last = &r->items[r->count - 1U];
-        if (last->pos + last->deleted_len < start) {
+    *out_limit = first < remap->count ? remap->items[first].pos : start_pos;
+    if (first == remap->count) {
+        const Change* last = &remap->items[remap->count - 1U];
+        if (last->pos + last->deleted_len < start_pos) {
             return LINE_KEEP;
         }
     }
-    if (*out_limit < start) {
+    if (*out_limit < start_pos) {
         return LINE_DROP;
     }
-    uint64_t line_idx = 0;
-    uint64_t line_begin = 0;
-    uint64_t line_end = 0;
-    if (mapped > buffer_total_bytes(r->buf)
-        || buffer_byte_to_line(r->buf, mapped, &line_idx, &line_begin) != STATUS_OK
-        || line_begin != mapped
-        || buffer_line_range(r->buf, line_idx, &line_begin, &line_end) != STATUS_OK) {
+    if (mapped > text_source_total_bytes(remap->source)) {
         return LINE_DROP;
     }
-    return line_bytes_intact(r, start, first, line_end - mapped) ? LINE_KEEP : LINE_PREFIX;
+    LineLookupResult lookup = text_source_byte_to_line(remap->source, byte_offset(mapped));
+    if (lookup.status != STATUS_OK || lookup.line_start.raw != mapped) {
+        return LINE_DROP;
+    }
+    LineRangeResult range = text_source_line_range(remap->source, lookup.line);
+    if (range.status != STATUS_OK) {
+        return LINE_DROP;
+    }
+    return line_bytes_intact(remap, start_pos, first, range.end.raw - mapped) ? LINE_KEEP
+                                                                              : LINE_PREFIX;
 }
 
-void layout_cache_on_changes(LayoutCache* cache, const Buffer* buf, const ChangeSet* changes) {
+/**
+ * remap or prune cached layout checkpoints after a batch of buffer edits.
+ *
+ * @param cache non-null layout cache handle
+ * @param buffer non-null buffer holding post-edit contents
+ * @param changes non-null change set describing the edits
+ */
+void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const ChangeSet* changes) {
     assert(cache != nullptr);
-    assert(buf != nullptr);
+    assert(buffer != nullptr);
     assert(changes != nullptr);
-    uint64_t count = change_set_count(changes);
+    u64 count = change_set_count(changes);
     if (count == 0) {
         return;
     }
+    TextSource source = buffer_text_source(buffer);
     RemapCtx remap = {
         .changes = changes,
         .items = change_set_items(changes),
         .count = count,
-        .old_total = buffer_total_bytes(buf),
-        .buf = buf,
+        .old_total = text_source_total_bytes(source),
+        .source = source,
     };
-    for (uint64_t i = 0; i < count; i += 1U) {
-        remap.old_total += remap.items[i].deleted_len;
-        remap.old_total -= remap.items[i].inserted_len;
+    for (u64 index = 0; index < count; index += 1U) {
+        remap.old_total += remap.items[index].deleted_len;
+        remap.old_total -= remap.items[index].inserted_len;
     }
-    uint64_t margin = INVALIDATE_MARGIN + cache->key_cols * INVALIDATE_BYTES_PER_COL;
-    LayoutCheckpoint* entries = cache_items(cache);
-    uint64_t total = cache_count(cache);
-    uint64_t kept = 0;
-    uint64_t group = 0;
+    u64 margin = INVALIDATE_MARGIN + cache->key_cols * INVALIDATE_BYTES_PER_COL;
+    LayoutCheckpoint* entries = cache_mutable_items(cache);
+    u64 total = cache_checkpoint_count(cache);
+    u64 kept = 0;
+    u64 group = 0;
     while (group < total) {
-        uint64_t line_start = entries[group].line_start;
-        uint64_t group_end = group;
+        u64 line_start = entries[group].line_start;
+        u64 group_end = group;
         while (group_end < total && entries[group_end].line_start == line_start) {
             group_end += 1U;
         }
-        uint64_t mapped_start = 0;
-        uint64_t limit = 0;
+        u64 mapped_start = 0;
+        u64 limit = 0;
         LineFate fate = line_fate(&remap, line_start, &mapped_start, &limit);
-        for (uint64_t i = group; i < group_end && fate != LINE_DROP; i += 1U) {
-            LayoutCheckpoint entry = entries[i];
+        for (u64 index = group; index < group_end && fate != LINE_DROP; index += 1U) {
+            LayoutCheckpoint entry = entries[index];
             bool before = entry.line_start + entry.byte_in_line + margin < limit;
             if (fate == LINE_KEEP || before) {
                 entry.line_start = mapped_start;
@@ -805,11 +1081,20 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buf, const Change
         }
         group = group_end;
     }
-    cache->checkpoints.len = kept * (uint64_t)sizeof(LayoutCheckpoint);
+    static_cast(
+        void,
+        byte_buffer_resize(cache->checkpoints, kept * static_cast(u64, sizeof(LayoutCheckpoint)))
+    );
 }
 
-static uint32_t count_digits(uint64_t value) {
-    uint32_t digits = 1;
+/**
+ * return the number of base-10 digits required to format value.
+ *
+ * @param value unsigned integer value to measure
+ * @return digit count, always at least one
+ */
+[[nodiscard]] static u32 count_digits(u64 value) {
+    u32 digits = 1U;
     while (value >= 10U) {
         value /= 10U;
         digits += 1U;
@@ -817,45 +1102,62 @@ static uint32_t count_digits(uint64_t value) {
     return digits;
 }
 
-uint16_t layout_gutter_width(const Buffer* buf, const LayoutConfig* cfg, uint16_t rect_w) {
-    assert(buf != nullptr);
-    assert(cfg != nullptr);
-    if (!cfg->show_line_numbers) {
-        return 0;
+/**
+ * compute the gutter width in columns reserved for line numbers and separator.
+ *
+ * @param buffer non-null buffer supplying the line count
+ * @param config non-null layout configuration
+ * @param rect_w total view width in columns
+ * @return gutter width in columns, or zero when disabled or too narrow
+ */
+[[nodiscard]] u16 layout_gutter_width(
+    const Buffer* buffer,
+    const LayoutConfig* config,
+    u16 rect_w
+) {
+    assert(buffer != nullptr);
+    assert(config != nullptr);
+    if (!config->show_line_numbers) {
+        return 0U;
     }
-    uint32_t digits = max_u32(count_digits(buffer_line_count(buf)), GUTTER_MIN_DIGITS);
-    uint32_t width = digits + 1U;
-    if (width >= (uint32_t)rect_w) {
-        return 0;
+    u32 digits = max_u32(
+        count_digits(text_source_line_count(buffer_text_source(buffer))), GUTTER_MIN_DIGITS
+    );
+    u32 width = digits + 1U;
+    if (width >= static_cast(u32, rect_w)) {
+        return 0U;
     }
-    return u16_from_u32(width);
+    return narrow_u16(width);
 }
 
-/*
- * creates a layout environment with neutral colors and view geometry.
+/**
+ * create a layout environment with default colors and derived text width.
  *
- * optional virtual-role colors default to the ordinary virtual foreground during rendering.
- * returns a ready environment that callers may configure for a view.
+ * @param cache non-null layout cache handle
+ * @param buffer non-null buffer being laid out
+ * @param config non-null layout configuration
+ * @param rect view rectangle with positive width
+ * @return initialized layout environment ready for optional styling configuration
  */
-LayoutEnv layout_env_make(
+[[nodiscard]] LayoutEnv layout_env_make(
     LayoutCache* cache,
-    const Buffer* buf,
-    const LayoutConfig* cfg,
+    const Buffer* buffer,
+    const LayoutConfig* config,
     ViewRect rect
 ) {
-    assert(rect.w >= 1);
-    uint16_t gutter = layout_gutter_width(buf, cfg, rect.w);
+    assert(rect.w >= 1U);
+    u16 gutter = layout_gutter_width(buffer, config, rect.w);
     return (LayoutEnv){
         .cache = cache,
-        .buf = buf,
-        .cfg = *cfg,
-        .text_cols = (uint32_t)rect.w - gutter,
+        .buf = buffer,
+        .cfg = *config,
+        .text_cols = static_cast(u32, rect.w) - gutter,
         .fg = color_default(),
         .bg = color_default(),
         .gutter_fg = color_default(),
         .gutter_bg = color_default(),
         .gutter_active_fg = color_default(),
-        .gutter_active_attrs = 0,
+        .gutter_active_attrs = 0U,
         .cursorline_bg = color_default(),
         .guide_fg = color_default(),
         .virt_fg = color_default(),
@@ -865,824 +1167,368 @@ LayoutEnv layout_env_make(
     };
 }
 
-uint64_t layout_count_visual_rows(const LayoutEnv* env, uint64_t line_start) {
-    WalkCtx ctx = ctx_make(env);
+/**
+ * count the visual rows occupied by the logical line beginning at line_start.
+ *
+ * @param env non-null layout environment
+ * @param line_start byte offset of the logical line start
+ * @return number of visual rows, always at least one
+ */
+[[nodiscard]] u64 layout_count_visual_rows(const LayoutEnv* env, u64 line_start) {
+    WalkCtx context = layout_walk_ctx_make(env);
     if (!env->cfg.wrap) {
-        return 1;
+        return 1U;
     }
-    WalkState start = { 0 };
-    WalkState next = { 0 };
-    bool line_end = false;
-    seek_rows(env, &ctx, line_start, SEEK_END, 0, &start, &next, &line_end);
-    return start.row + 1U;
+    SeekRange range = { 0 };
+    layout_seek_rows(
+        env, &context, (SeekQuery){ .line_start = line_start, .kind = SEEK_END }, &range
+    );
+    return range.start.row + 1U;
 }
 
-VisualPos layout_byte_to_visual(const LayoutEnv* env, uint64_t line_start, uint64_t byte) {
-    assert(byte >= line_start);
-    WalkCtx ctx = ctx_make(env);
+/**
+ * map a byte offset inside a logical line to its visual row, column, and cell width.
+ *
+ * @param env non-null layout environment
+ * @param line_start byte offset of the logical line start
+ * @param byte_pos target byte offset at or after line_start
+ * @return visual row, column, and display width at byte_pos
+ */
+[[nodiscard]] VisualPos layout_byte_to_visual(const LayoutEnv* env, u64 line_start, u64 byte_pos) {
+    assert(byte_pos >= line_start);
+    WalkCtx context = layout_walk_ctx_make(env);
+    SeekQuery query = { .line_start = line_start, .kind = SEEK_BYTE, .target = byte_pos };
     if (!env->cfg.wrap) {
-        WalkState w = { 0 };
-        nowrap_seek(env, &ctx, line_start, SEEK_BYTE, byte, &w);
-        return (VisualPos){ .row = 0, .col = w.col, .width = w.cur.width };
+        WalkState state = { 0 };
+        layout_nowrap_seek(env, &context, query, &state);
+        return (VisualPos){ .row = 0U, .col = state.col, .width = state.cur.width };
     }
-    WalkState start = { 0 };
-    WalkState next = { 0 };
-    bool line_end = false;
-    seek_rows(env, &ctx, line_start, SEEK_BYTE, byte, &start, &next, &line_end);
-    WalkState w = start;
-    while (w.ord < next.ord) {
-        if (w.cur.kind == UNIT_EOL || w.cur.byte + w.cur.byte_len > byte) {
+    SeekRange range = { 0 };
+    layout_seek_rows(env, &context, query, &range);
+    WalkState state = range.start;
+    while (state.ord < range.next.ord) {
+        if (state.cur.kind == UNIT_EOL || state.cur.byte + state.cur.byte_len > byte_pos) {
             break;
         }
-        if (ctx.cursor_before_virt && w.cur.kind == UNIT_VIRT && w.cur.byte >= byte) {
+        if (context.cursor_before_virt && state.cur.kind == UNIT_VIRT
+            && state.cur.byte >= byte_pos) {
             break;
         }
-        (void)place_current(&w, &ctx);
+        static_cast(void, layout_walk_place_current(&state, &context));
     }
-    return (VisualPos){ .row = w.row, .col = w.col, .width = w.cur.width };
+    return (VisualPos){ .row = state.row, .col = state.col, .width = state.cur.width };
 }
 
-uint64_t layout_visual_to_byte(
+/**
+ * map a visual row and column within a logical line back to a source byte offset.
+ *
+ * @param env non-null layout environment
+ * @param line_start byte offset of the logical line start
+ * @param visual_row zero-based visual row within the logical line
+ * @param visual_col zero-based visual column within the row
+ * @return resolved source byte offset
+ */
+[[nodiscard]] u64 layout_visual_to_byte(
     const LayoutEnv* env,
-    uint64_t line_start,
-    uint64_t row,
-    uint64_t col
+    u64 line_start,
+    u64 visual_row,
+    u64 visual_col
 ) {
-    WalkCtx ctx = ctx_make(env);
+    WalkCtx context = layout_walk_ctx_make(env);
     if (!env->cfg.wrap) {
-        WalkState w = { 0 };
-        nowrap_seek(env, &ctx, line_start, SEEK_COL, col, &w);
-        return w.cur.byte;
+        WalkState state = { 0 };
+        SeekQuery query = { .line_start = line_start, .kind = SEEK_COL, .target = visual_col };
+        layout_nowrap_seek(env, &context, query, &state);
+        return state.cur.byte;
     }
-    WalkState start = { 0 };
-    WalkState next = { 0 };
-    bool line_end = false;
-    seek_rows(env, &ctx, line_start, SEEK_ROW, row, &start, &next, &line_end);
-    WalkState w = start;
-    uint64_t last_byte = start.cur.byte;
-    while (w.ord < next.ord) {
-        const Unit* u = &w.cur;
-        if (u->kind == UNIT_EOL) {
-            return u->byte;
+    SeekRange range = { 0 };
+    SeekQuery query = { .line_start = line_start, .kind = SEEK_ROW, .target = visual_row };
+    layout_seek_rows(env, &context, query, &range);
+    WalkState state = range.start;
+    u64 last_byte = range.start.cur.byte;
+    while (state.ord < range.next.ord) {
+        const Unit* unit = &state.cur;
+        if (unit->kind == UNIT_EOL) {
+            return unit->byte;
         }
-        if (u->width > 0) {
-            if (col >= w.col && col < w.col + u->width) {
-                return u->byte;
+        if (unit->width > 0U) {
+            if (visual_col >= state.col && visual_col < state.col + unit->width) {
+                return unit->byte;
             }
-            last_byte = u->byte;
+            last_byte = unit->byte;
         }
-        (void)place_current(&w, &ctx);
+        static_cast(void, layout_walk_place_current(&state, &context));
     }
     return last_byte;
 }
 
-static ExecStatus line_of_byte(
-    const LayoutEnv* env,
-    uint64_t byte,
-    uint64_t* out_idx,
-    uint64_t* out_start
+/**
+ * resolve the containing zero-based line index and line start for byte_pos, clamping to EOF.
+ *
+ * @param source valid text source for the buffer
+ * @param byte_pos target byte offset
+ * @param out_idx non-null output receiving line index
+ * @param out_start non-null output receiving line start offset
+ * @return execution status: status_ok on success, or the lookup error
+ */
+[[nodiscard]] ExecStatus layout_line_of_byte(
+    TextSource source,
+    u64 byte_pos,
+    u64* out_idx,
+    u64* out_start
 ) {
-    uint64_t clamped = min_u64(byte, buffer_total_bytes(env->buf));
-    return buffer_byte_to_line(env->buf, clamped, out_idx, out_start);
+    u64 clamped = min_u64(byte_pos, text_source_total_bytes(source));
+    LineLookupResult lookup = text_source_byte_to_line(source, byte_offset(clamped));
+    if (lookup.status != STATUS_OK) {
+        return lookup.status;
+    }
+    *out_idx = lookup.line.raw;
+    *out_start = lookup.line_start.raw;
+    return STATUS_OK;
 }
 
+/**
+ * resolve a screen cell inside rect to its corresponding buffer byte offset.
+ *
+ * @param env non-null layout environment
+ * @param rect view rectangle previously rendered, including gutter
+ * @param anchor non-null scroll anchor matching the rendered view
+ * @param cell screen cell coordinate inside rect
+ * @param out_byte non-null output receiving the resolved byte offset
+ * @return execution status: status_ok on success, or the first buffer lookup error
+ */
 [[nodiscard]] ExecStatus layout_hit_test(
     const LayoutEnv* env,
     ViewRect rect,
     const ScrollAnchor* anchor,
-    uint16_t cell_col,
-    uint16_t cell_row,
-    uint64_t* out_byte
+    LayoutCell cell,
+    u64* out_byte
 ) {
     assert(anchor != nullptr);
     assert(out_byte != nullptr);
-    assert(cell_col >= rect.x && cell_col < (uint32_t)rect.x + rect.w);
-    assert(cell_row >= rect.y && cell_row < (uint32_t)rect.y + rect.h);
-    uint16_t gutter = layout_gutter_width(env->buf, &env->cfg, rect.w);
-    uint64_t rel_col = (uint64_t)cell_col - rect.x;
-    uint64_t col = rel_col > gutter ? rel_col - gutter : 0U;
-    col += env->cfg.wrap ? 0U : anchor->horiz_col;
-    uint64_t remaining = (uint64_t)cell_row - rect.y;
-    uint64_t line_idx = 0;
-    uint64_t line_start = 0;
-    ExecStatus st = line_of_byte(env, anchor->top_line_byte, &line_idx, &line_start);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    uint64_t line_count = buffer_line_count(env->buf);
-    uint64_t row_in_line = env->cfg.wrap ? anchor->top_visual_row : 0U;
+    assert(cell.column >= rect.x && cell.column < static_cast(u32, rect.x) + rect.w);
+    assert(cell.row >= rect.y && cell.row < static_cast(u32, rect.y) + rect.h);
+    TextSource source = buffer_text_source(env->buf);
+    u16 gutter = layout_gutter_width(env->buf, &env->cfg, rect.w);
+    u64 rel_col = static_cast(u64, cell.column) - rect.x;
+    u64 visual_col = rel_col > gutter ? rel_col - gutter : 0U;
+    visual_col += env->cfg.wrap ? 0U : anchor->horiz_col;
+    u64 remaining = static_cast(u64, cell.row) - rect.y;
+    u64 line_idx = 0;
+    u64 line_start = 0;
+    TRY(layout_line_of_byte(source, anchor->top_line_byte, &line_idx, &line_start));
+    u64 line_count = text_source_line_count(source);
+    u64 row_in_line = env->cfg.wrap ? anchor->top_visual_row : 0U;
     for (;;) {
-        uint64_t rows = env->cfg.wrap ? layout_count_visual_rows(env, line_start) : 1U;
-        uint64_t left = rows > row_in_line ? rows - row_in_line : 1U;
+        u64 rows = env->cfg.wrap ? layout_count_visual_rows(env, line_start) : 1U;
+        u64 left = rows > row_in_line ? rows - row_in_line : 1U;
         if (remaining < left) {
-            *out_byte = layout_visual_to_byte(env, line_start, row_in_line + remaining, col);
+            *out_byte = layout_visual_to_byte(env, line_start, row_in_line + remaining, visual_col);
             return STATUS_OK;
         }
         remaining -= left;
-        row_in_line = 0;
+        row_in_line = 0U;
         line_idx += 1U;
         if (line_idx >= line_count) {
-            *out_byte = buffer_total_bytes(env->buf);
+            *out_byte = text_source_total_bytes(source);
             return STATUS_OK;
         }
-        st = buffer_line_start(env->buf, line_idx, &line_start);
-        if (st != STATUS_OK) {
-            return st;
-        }
+        ByteOffsetResult start_res = text_source_line_start(source, line_index(line_idx));
+        TRY(start_res.status);
+        line_start = start_res.offset.raw;
     }
 }
 
-static ExecStatus scroll_up_to_fit(
+/**
+ * walk backward from the cursor row to place the viewport bottom on the cursor row.
+ *
+ * @param env non-null layout environment
+ * @param view_rows positive viewport height in rows
+ * @param cursor_line zero-based logical line holding the cursor
+ * @param cursor_pos visual position of the cursor within cursor_line
+ * @param anchor non-null scroll anchor updated in place
+ * @return execution status: status_ok on success, or the first buffer lookup error
+ */
+[[nodiscard]] static ExecStatus scroll_up_to_fit(
     const LayoutEnv* env,
-    uint16_t view_rows,
-    uint64_t cursor_line,
-    uint64_t cursor_line_start,
-    uint64_t cursor_row,
+    u16 view_rows,
+    u64 cursor_line,
+    VisualPos cursor_pos,
     ScrollAnchor* anchor
 ) {
-    uint64_t remaining = (uint64_t)view_rows - 1U;
-    if (cursor_row >= remaining) {
-        anchor->top_line_byte = cursor_line_start;
-        anchor->top_visual_row = cursor_row - remaining;
+    TextSource source = buffer_text_source(env->buf);
+    u64 remaining = static_cast(u64, view_rows) - 1U;
+    if (cursor_pos.row >= remaining) {
+        ByteOffsetResult start_res = text_source_line_start(source, line_index(cursor_line));
+        TRY(start_res.status);
+        anchor->top_line_byte = start_res.offset.raw;
+        anchor->top_visual_row = cursor_pos.row - remaining;
         return STATUS_OK;
     }
-    remaining -= cursor_row;
-    uint64_t line = cursor_line;
-    while (remaining > 0 && line > 0) {
+    remaining -= cursor_pos.row;
+    u64 line = cursor_line;
+    while (remaining > 0U && line > 0U) {
         line -= 1U;
-        uint64_t start = 0;
-        ExecStatus st = buffer_line_start(env->buf, line, &start);
-        if (st != STATUS_OK) {
-            return st;
-        }
-        uint64_t rows = layout_count_visual_rows(env, start);
+        ByteOffsetResult start_res = text_source_line_start(source, line_index(line));
+        TRY(start_res.status);
+        u64 rows = layout_count_visual_rows(env, start_res.offset.raw);
         if (rows >= remaining) {
-            anchor->top_line_byte = start;
+            anchor->top_line_byte = start_res.offset.raw;
             anchor->top_visual_row = rows - remaining;
             return STATUS_OK;
         }
         remaining -= rows;
     }
-    anchor->top_line_byte = 0;
-    anchor->top_visual_row = 0;
+    anchor->top_line_byte = 0U;
+    anchor->top_visual_row = 0U;
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus layout_ensure_cursor_visible(
-    const LayoutEnv* env,
-    uint16_t view_rows,
-    ScrollAnchor* anchor,
-    uint64_t cursor_byte
-) {
-    assert(anchor != nullptr);
-    assert(view_rows >= 1);
-    uint64_t cursor_line = 0;
-    uint64_t cursor_start = 0;
-    ExecStatus st = line_of_byte(env, cursor_byte, &cursor_line, &cursor_start);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    uint64_t clamped_cursor = min_u64(cursor_byte, buffer_total_bytes(env->buf));
-    VisualPos cp = layout_byte_to_visual(env, cursor_start, clamped_cursor);
-
+/**
+ * update horizontal scroll offset so the cursor cell fits within text_cols when unwrapped.
+ *
+ * @param env non-null layout environment
+ * @param cursor_pos visual position of the cursor
+ * @param anchor non-null scroll anchor updated in place
+ */
+static void update_horiz_scroll(const LayoutEnv* env, VisualPos cursor_pos, ScrollAnchor* anchor) {
     if (env->cfg.wrap) {
-        anchor->horiz_col = 0;
-    } else {
-        uint64_t cell_w = max_u64(cp.width, 1U);
-        if (cp.col < anchor->horiz_col) {
-            anchor->horiz_col = cp.col;
-        } else if (cp.col + cell_w > anchor->horiz_col + env->text_cols) {
-            anchor->horiz_col = cp.col + cell_w - env->text_cols;
+        anchor->horiz_col = 0U;
+        return;
+    }
+    u64 cell_w = max_u64(cursor_pos.width, 1U);
+    if (cursor_pos.col < anchor->horiz_col) {
+        anchor->horiz_col = cursor_pos.col;
+    } else if (cursor_pos.col + cell_w > anchor->horiz_col + env->text_cols) {
+        anchor->horiz_col = cursor_pos.col + cell_w - env->text_cols;
+    }
+}
+
+/**
+ * ensure the cursor line is visible in unwrapped mode.
+ *
+ * @param source valid text source for the buffer
+ * @param view_rows positive viewport height in rows
+ * @param anchor_line current top logical line index
+ * @param cursor_line cursor logical line index
+ * @param anchor non-null scroll anchor updated in place
+ * @return execution status: status_ok on success, or the first buffer lookup error
+ */
+[[nodiscard]] static ExecStatus ensure_visible_nowrap(
+    TextSource source,
+    u16 view_rows,
+    u64 anchor_line,
+    u64 cursor_line,
+    ScrollAnchor* anchor
+) {
+    anchor->top_visual_row = 0U;
+    if (cursor_line < anchor_line) {
+        ByteOffsetResult start_res = text_source_line_start(source, line_index(cursor_line));
+        TRY(start_res.status);
+        anchor->top_line_byte = start_res.offset.raw;
+        return STATUS_OK;
+    }
+    if (cursor_line - anchor_line < view_rows) {
+        return STATUS_OK;
+    }
+    u64 top_line = cursor_line - (static_cast(u64, view_rows) - 1U);
+    ByteOffsetResult start_res = text_source_line_start(source, line_index(top_line));
+    TRY(start_res.status);
+    anchor->top_line_byte = start_res.offset.raw;
+    return STATUS_OK;
+}
+
+/**
+ * count visual rows between anchor and cursor, stopping once view_rows is reached.
+ *
+ * @param env non-null layout environment
+ * @param anchor_line top logical line index
+ * @param anchor_rows visual row count of anchor_line
+ * @param cursor_line cursor logical line index
+ * @param anchor non-null scroll anchor holding top_visual_row
+ * @param cursor_row cursor visual row within cursor_line
+ * @param view_rows viewport height bound
+ * @param out_dist non-null output receiving bounded distance in visual rows
+ * @return execution status: status_ok on success, or the first buffer lookup error
+ */
+[[nodiscard]] static ExecStatus wrapped_row_distance(
+    const LayoutEnv* env,
+    WrappedDistance distance,
+    u64* out_dist
+) {
+    TextSource source = buffer_text_source(env->buf);
+    u64 dist = distance.anchor_rows - distance.anchor->top_visual_row;
+    for (u64 line = distance.anchor_line + 1U; line < distance.cursor_line; line += 1U) {
+        ByteOffsetResult start_res = text_source_line_start(source, line_index(line));
+        TRY(start_res.status);
+        dist += layout_count_visual_rows(env, start_res.offset.raw);
+        if (dist >= UINT32_MAX) {
+            break;
         }
     }
+    *out_dist = dist;
+    return STATUS_OK;
+}
 
-    uint64_t anchor_line = 0;
-    uint64_t anchor_start = 0;
-    st = line_of_byte(env, anchor->top_line_byte, &anchor_line, &anchor_start);
-    if (st != STATUS_OK) {
-        return st;
-    }
+/**
+ * adjust anchor so cursor_byte falls within a viewport of view_rows rows.
+ *
+ * @param env non-null layout environment
+ * @param view_rows positive viewport height in rows
+ * @param anchor non-null scroll anchor updated in place
+ * @param cursor_byte cursor byte offset to keep visible
+ * @return execution status: status_ok on success, or the first buffer lookup error
+ */
+[[nodiscard]] ExecStatus layout_ensure_cursor_visible(
+    const LayoutEnv* env,
+    u16 view_rows,
+    ScrollAnchor* anchor,
+    u64 cursor_byte
+) {
+    assert(anchor != nullptr);
+    assert(view_rows >= 1U);
+    TextSource source = buffer_text_source(env->buf);
+    u64 cursor_line = 0;
+    u64 cursor_start = 0;
+    TRY(layout_line_of_byte(source, cursor_byte, &cursor_line, &cursor_start));
+    u64 clamped_cursor = min_u64(cursor_byte, text_source_total_bytes(source));
+    VisualPos cursor_pos = layout_byte_to_visual(env, cursor_start, clamped_cursor);
+    update_horiz_scroll(env, cursor_pos, anchor);
+
+    u64 anchor_line = 0;
+    u64 anchor_start = 0;
+    TRY(layout_line_of_byte(source, anchor->top_line_byte, &anchor_line, &anchor_start));
     anchor->top_line_byte = anchor_start;
 
     if (!env->cfg.wrap) {
-        anchor->top_visual_row = 0;
-        if (cursor_line < anchor_line) {
-            anchor->top_line_byte = cursor_start;
-            return STATUS_OK;
-        }
-        if (cursor_line - anchor_line < view_rows) {
-            return STATUS_OK;
-        }
-        uint64_t top_line = cursor_line - ((uint64_t)view_rows - 1U);
-        return buffer_line_start(env->buf, top_line, &anchor->top_line_byte);
+        return ensure_visible_nowrap(source, view_rows, anchor_line, cursor_line, anchor);
     }
 
-    uint64_t anchor_rows = layout_count_visual_rows(env, anchor_start);
+    u64 anchor_rows = layout_count_visual_rows(env, anchor_start);
     anchor->top_visual_row = min_u64(anchor->top_visual_row, anchor_rows - 1U);
-
     bool above = cursor_line < anchor_line
-                 || (cursor_line == anchor_line && cp.row < anchor->top_visual_row);
+                 || (cursor_line == anchor_line && cursor_pos.row < anchor->top_visual_row);
     if (above) {
         anchor->top_line_byte = cursor_start;
-        anchor->top_visual_row = cp.row;
+        anchor->top_visual_row = cursor_pos.row;
         return STATUS_OK;
     }
 
-    uint64_t dist = 0;
+    u64 dist = 0;
     if (cursor_line == anchor_line) {
-        dist = cp.row - anchor->top_visual_row;
+        dist = cursor_pos.row - anchor->top_visual_row;
     } else {
-        dist = anchor_rows - anchor->top_visual_row;
-        for (uint64_t line = anchor_line + 1U; line < cursor_line && dist < view_rows; line += 1U) {
-            uint64_t start = 0;
-            st = buffer_line_start(env->buf, line, &start);
-            if (st != STATUS_OK) {
-                return st;
-            }
-            dist += layout_count_visual_rows(env, start);
-        }
-        dist += cp.row;
+        WrappedDistance distance = {
+            .anchor_line = anchor_line,
+            .anchor_rows = anchor_rows,
+            .cursor_line = cursor_line,
+            .anchor = anchor,
+        };
+        TRY(wrapped_row_distance(env, distance, &dist));
+        dist += cursor_pos.row;
     }
     if (dist < view_rows) {
         return STATUS_OK;
     }
-    return scroll_up_to_fit(env, view_rows, cursor_line, cursor_start, cp.row, anchor);
-}
-
-typedef struct {
-    const LayoutSpan* spans;
-    uint64_t count;
-    uint64_t idx;
-} SpanCursor;
-
-static const LayoutSpan* span_lookup(SpanCursor* sc, uint64_t byte, bool is_eol) {
-    while (sc->idx < sc->count) {
-        const LayoutSpan* sp = &sc->spans[sc->idx];
-        bool empty = sp->start == sp->end;
-        if (sp->end < byte || (sp->end == byte && !empty)) {
-            sc->idx += 1U;
-            continue;
-        }
-        bool covers = sp->start <= byte && (byte < sp->end || (empty && is_eol));
-        return covers ? sp : nullptr;
-    }
-    return nullptr;
-}
-
-static ExecStatus put_unit(
-    CellGrid* grid,
-    ViewRect rect,
-    uint16_t gutter,
-    uint16_t y,
-    const Unit* u,
-    uint64_t col,
-    uint64_t horiz,
-    uint32_t text_cols,
-    CellColor base_fg,
-    CellColor base_bg,
-    const LayoutSpan* style
-) {
-    CellColor fg = style != nullptr && !color_is_default(style->fg) ? style->fg : base_fg;
-    CellColor bg = style != nullptr && !color_is_default(style->bg) ? style->bg : base_bg;
-    uint8_t extra = style != nullptr ? style->attrs : 0;
-    if (u->kind == UNIT_EOL) {
-        if (style == nullptr || col < horiz || col >= horiz + text_cols) {
-            return STATUS_OK;
-        }
-        return cell_grid_put(
-            grid, (CellPutSpec){
-                      .row = u16_from_u64((uint64_t)rect.y + y),
-                      .column = u16_from_u64((uint64_t)rect.x + gutter + (col - horiz)),
-                      .cluster = slice_from_parts(SPACE_GLYPH, 1),
-                      .width = 1,
-                      .style = { .foreground = fg, .background = bg, .attrs = extra },
-                  }
-        );
-    }
-    if (u->width == 0) {
-        return STATUS_OK;
-    }
-    if (col + u->width <= horiz || col >= horiz + text_cols) {
-        return STATUS_OK;
-    }
-    if (u->kind == UNIT_TOKEN) {
-        for (uint8_t i = 0; i < u->width; i += 1U) {
-            uint64_t cell_col = col + i;
-            if (cell_col < horiz || cell_col >= horiz + text_cols) {
-                continue;
-            }
-            ExecStatus st = cell_grid_put(
-                grid,
-                (CellPutSpec){
-                    .row = u16_from_u64((uint64_t)rect.y + y),
-                    .column = u16_from_u64((uint64_t)rect.x + gutter + (cell_col - horiz)),
-                    .cluster = slice_from_parts(&u->glyph[i], 1),
-                    .width = 1,
-                    .style = {
-                        .foreground = fg,
-                        .background = bg,
-                        .attrs = u8_from_u32((uint32_t)u->attrs | extra),
-                    },
-                }
-            );
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-        return STATUS_OK;
-    }
-    ByteSlice glyph = slice_from_parts(u->glyph, u->glyph_len);
-    uint8_t width = u->width;
-    uint8_t attrs = u->attrs;
-    uint64_t rel = col >= horiz ? col - horiz : 0U;
-    if (col < horiz || rel + width > text_cols) {
-        glyph = slice_from_parts(SPACE_GLYPH, 1);
-        width = 1;
-        attrs = 0;
-    }
-    return cell_grid_put(
-        grid,
-        (CellPutSpec){
-            .row = u16_from_u64((uint64_t)rect.y + y),
-            .column = u16_from_u64((uint64_t)rect.x + gutter + rel),
-            .cluster = glyph,
-            .width = width,
-            .style = {
-                .foreground = fg,
-                .background = bg,
-                .attrs = u8_from_u32((uint32_t)attrs | extra),
-            },
-        }
-    );
-}
-
-static ExecStatus put_line_number(
-    CellGrid* grid,
-    ViewRect rect,
-    uint16_t gutter,
-    uint16_t y,
-    uint64_t number,
-    CellColor fg,
-    CellColor bg,
-    uint8_t attrs
-) {
-    uint8_t digits[20] = { 0 };
-    uint32_t count = 0;
-    do {
-        digits[count] = u8_from_u64('0' + number % 10U);
-        count += 1U;
-        number /= 10U;
-    } while (number > 0);
-    uint32_t field = (uint32_t)gutter - 1U;
-    for (uint32_t i = 0; i < count && i < field; i += 1U) {
-        ExecStatus st = cell_grid_put(
-            grid, (CellPutSpec){
-                      .row = u16_from_u64((uint64_t)rect.y + y),
-                      .column = u16_from_u32((uint32_t)rect.x + field - 1U - i),
-                      .cluster = slice_from_parts(&digits[i], 1),
-                      .width = 1,
-                      .style = { .foreground = fg, .background = bg, .attrs = attrs },
-                  }
-        );
-        if (st != STATUS_OK) {
-            return st;
-        }
-    }
-    return STATUS_OK;
-}
-
-static ExecStatus fill_blank(CellGrid* grid, ViewRect rect, CellColor fg, CellColor bg) {
-    if (rect.w == 0U || rect.h == 0U) {
-        return STATUS_OK;
-    }
-    ByteSlice space = slice_from_parts(SPACE_GLYPH, 1);
-    CellStyle style = { .foreground = fg, .background = bg, .attrs = 0U };
-    for (uint16_t dy = 0; dy < rect.h; dy += 1U) {
-        uint16_t r = u16_from_u32((uint32_t)rect.y + dy);
-        for (uint16_t dx = 0; dx < rect.w; dx += 1U) {
-            ExecStatus st = cell_grid_put(
-                grid, (CellPutSpec){
-                          .row = r,
-                          .column = u16_from_u32((uint32_t)rect.x + dx),
-                          .cluster = space,
-                          .width = 1,
-                          .style = style,
-                      }
-            );
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-    }
-    return STATUS_OK;
-}
-
-static ExecStatus fill_gutter_bg(
-    CellGrid* grid,
-    ViewRect rect,
-    uint16_t gutter,
-    CellColor fg,
-    CellColor bg
-) {
-    if (gutter == 0U || color_is_default(bg)) {
-        return STATUS_OK;
-    }
-    for (uint16_t dy = 0; dy < rect.h; dy += 1U) {
-        uint16_t r = u16_from_u32((uint32_t)rect.y + dy);
-        for (uint16_t dx = 0; dx < gutter; dx += 1U) {
-            ExecStatus st = cell_grid_put(
-                grid, (CellPutSpec){
-                          .row = r,
-                          .column = u16_from_u32((uint32_t)rect.x + dx),
-                          .cluster = slice_from_parts(SPACE_GLYPH, 1),
-                          .width = 1,
-                          .style = { .foreground = fg, .background = bg, .attrs = 0U },
-                      }
-            );
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-    }
-    return STATUS_OK;
-}
-
-static ExecStatus fill_text_row(
-    CellGrid* grid,
-    ViewRect rect,
-    uint16_t gutter,
-    uint16_t y,
-    uint32_t text_cols,
-    CellColor fg,
-    CellColor bg
-) {
-    for (uint32_t c = 0; c < text_cols; c += 1U) {
-        ExecStatus st = cell_grid_put(
-            grid, (CellPutSpec){
-                      .row = u16_from_u64((uint64_t)rect.y + y),
-                      .column = u16_from_u32((uint32_t)rect.x + gutter + c),
-                      .cluster = slice_from_parts(SPACE_GLYPH, 1),
-                      .width = 1,
-                      .style = { .foreground = fg, .background = bg, .attrs = 0U },
-                  }
-        );
-        if (st != STATUS_OK) {
-            return st;
-        }
-    }
-    return STATUS_OK;
-}
-
-static void place_cursor(
-    RenderCursor* out,
-    ViewRect rect,
-    uint16_t gutter,
-    uint16_t y,
-    uint64_t col,
-    uint64_t horiz,
-    uint32_t text_cols
-) {
-    if (col < horiz) {
-        return;
-    }
-    uint64_t rel = col - horiz;
-    if (rel > text_cols) {
-        return;
-    }
-    if (rel == text_cols) {
-        rel -= 1U;
-    }
-    out->row = u16_from_u64((uint64_t)rect.y + y);
-    out->col = u16_from_u64((uint64_t)rect.x + gutter + rel);
-    out->visible = true;
-}
-
-static void begin_line(
-    const LayoutEnv* env,
-    const WalkCtx* ctx,
-    uint64_t line_start,
-    uint64_t horiz,
-    WalkState* w
-) {
-    if (env->cfg.wrap) {
-        walk_init(w, ctx, env->buf, line_start, 0, 0, false);
-    } else {
-        nowrap_seek(env, ctx, line_start, SEEK_COL, horiz, w);
-    }
-}
-
-/* the columns of a line's leading blanks and whether anything but a line break follows them. */
-static uint64_t leading_indent(const LayoutEnv* env, uint64_t line_start, bool* out_has_text) {
-    uint8_t chunk[INDENT_SCAN_MAX];
-    uint64_t total = buffer_total_bytes(env->buf);
-    uint64_t want = min_u64(INDENT_SCAN_MAX, total - min_u64(line_start, total));
-    *out_has_text = false;
-    if (want == 0 || buffer_read(env->buf, line_start, want, chunk) != STATUS_OK) {
-        return 0;
-    }
-    uint64_t tabstop = max_u32(env->cfg.tabstop, 1U);
-    uint64_t col = 0;
-    for (uint64_t i = 0; i < want; i += 1U) {
-        if (chunk[i] == ' ') {
-            col += 1U;
-        } else if (chunk[i] == '\t') {
-            col += tabstop - col % tabstop;
-        } else {
-            *out_has_text = chunk[i] != '\n' && chunk[i] != '\r';
-            return col;
-        }
-    }
-    *out_has_text = want == INDENT_SCAN_MAX;
-    return col;
-}
-
-static bool is_blank_unit(const Unit* u) {
-    if (u->kind == UNIT_TAB || u->kind == UNIT_SYNTH) {
-        return true;
-    }
-    return u->kind == UNIT_GLYPH && u->glyph_len == 1 && u->glyph[0] == ' ';
-}
-
-static Unit guide_unit(const LayoutEnv* env) {
-    ByteSlice glyph = slice_from_cstr(env->guide_ascii ? "|" : "\xE2\x94\x82");
-    Unit u = { .kind = UNIT_GLYPH, .width = 1, .glyph_len = u8_from_u64(glyph.len) };
-    core_memcpy(u.glyph, glyph.ptr, glyph.len);
-    return u;
-}
-
-[[nodiscard]] ExecStatus layout_render_buffer_view(
-    const LayoutEnv* env,
-    CellGrid* grid,
-    ViewRect rect,
-    const ScrollAnchor* anchor,
-    uint64_t cursor_byte,
-    RenderCursor* out_cursor
-) {
-    return layout_render_buffer_view_styled(
-        env, grid, rect, anchor, cursor_byte, nullptr, 0, out_cursor
-    );
-}
-
-[[nodiscard]] ExecStatus layout_render_buffer_view_styled(
-    const LayoutEnv* env,
-    CellGrid* grid,
-    ViewRect rect,
-    const ScrollAnchor* anchor,
-    uint64_t cursor_byte,
-    const LayoutSpan* spans,
-    uint64_t span_count,
-    RenderCursor* out_cursor
-) {
-    return layout_render_buffer_view_marked(
-        env, grid, rect, anchor, cursor_byte, spans, span_count, nullptr, 0, out_cursor
-    );
-}
-
-static ExecStatus put_mark(
-    CellGrid* grid,
-    ViewRect rect,
-    uint16_t gutter,
-    uint16_t y,
-    const LayoutMark* mark,
-    CellColor bg
-) {
-    return cell_grid_put(
-        grid, (CellPutSpec){
-                  .row = u16_from_u64((uint64_t)rect.y + y),
-                  .column = u16_from_u32((uint32_t)rect.x + (uint32_t)gutter - 1U),
-                  .cluster = slice_from_parts(&mark->glyph, 1),
-                  .width = 1,
-                  .style = { .foreground = mark->fg, .background = bg, .attrs = 0U },
-              }
-    );
-}
-
-/* advances *cursor past marks before line_start and returns the winner inside the line. */
-static const LayoutMark* mark_for_line(
-    const LayoutEnv* env,
-    const LayoutMark* marks,
-    uint64_t count,
-    uint64_t* cursor,
-    uint64_t line_idx,
-    uint64_t line_start
-) {
-    while (*cursor < count && marks[*cursor].byte < line_start) {
-        *cursor += 1U;
-    }
-    uint64_t line_end = UINT64_MAX;
-    if (line_idx + 1U < buffer_line_count(env->buf)
-        && buffer_line_start(env->buf, line_idx + 1U, &line_end) != STATUS_OK) {
-        return nullptr;
-    }
-    const LayoutMark* best = nullptr;
-    for (uint64_t i = *cursor; i < count && marks[i].byte < line_end; i += 1U) {
-        if (best == nullptr || marks[i].rank < best->rank) {
-            best = &marks[i];
-        }
-    }
-    return best;
-}
-
-/*
- * renders a buffer view with syntax spans, virtual text and ranked gutter marks.
- *
- * virtual units select their role-specific foreground without changing their layout geometry.
- * failure: returns the first grid or buffer access error.
- */
-[[nodiscard]] ExecStatus layout_render_buffer_view_marked(
-    const LayoutEnv* env,
-    CellGrid* grid,
-    ViewRect rect,
-    const ScrollAnchor* anchor,
-    uint64_t cursor_byte,
-    const LayoutSpan* spans,
-    uint64_t span_count,
-    const LayoutMark* marks,
-    uint64_t mark_count,
-    RenderCursor* out_cursor
-) {
-    assert(grid != nullptr);
-    assert(spans != nullptr || span_count == 0);
-    assert(marks != nullptr || mark_count == 0);
-    assert(anchor != nullptr);
-    assert(out_cursor != nullptr);
-    assert(rect.w >= 1 && rect.h >= 1);
-    assert((uint32_t)rect.x + rect.w <= cell_grid_cols(grid));
-    assert((uint32_t)rect.y + rect.h <= cell_grid_rows(grid));
-    uint16_t gutter = layout_gutter_width(env->buf, &env->cfg, rect.w);
-    assert(env->text_cols == (uint32_t)rect.w - gutter);
-
-    *out_cursor = (RenderCursor){ 0 };
-    ExecStatus st = fill_blank(grid, rect, env->fg, env->bg);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    CellColor g_fg_base = color_is_default(env->gutter_fg) ? env->fg : env->gutter_fg;
-    CellColor g_bg = color_is_default(env->gutter_bg) ? env->bg : env->gutter_bg;
-    st = fill_gutter_bg(grid, rect, gutter, g_fg_base, env->gutter_bg);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    WalkCtx ctx = ctx_make(env);
-    uint64_t cursor_line = 0;
-    uint64_t cursor_start = 0;
-    st = line_of_byte(env, cursor_byte, &cursor_line, &cursor_start);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    VisualPos cvp = layout_byte_to_visual(
-        env, cursor_start, min_u64(cursor_byte, buffer_total_bytes(env->buf))
-    );
-
-    uint64_t line_idx = 0;
-    uint64_t line_start = 0;
-    st = line_of_byte(env, anchor->top_line_byte, &line_idx, &line_start);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    uint64_t line_count = buffer_line_count(env->buf);
-    uint64_t horiz = env->cfg.wrap ? 0U : anchor->horiz_col;
-
-    SpanCursor sc = { .spans = spans, .count = span_count };
-    uint64_t mark_cursor = 0;
-    WalkState w = { 0 };
-    if (env->cfg.wrap) {
-        WalkState unused = { 0 };
-        bool unused_end = false;
-        seek_rows(
-            env, &ctx, line_start, SEEK_ROW, anchor->top_visual_row, &w, &unused, &unused_end
-        );
-    } else {
-        begin_line(env, &ctx, line_start, horiz, &w);
-    }
-
-    Unit guide = guide_unit(env);
-    LayoutSpan guide_style = {
-        .fg = env->guide_fg,
-        .attrs = color_is_default(env->guide_fg) ? CELL_ATTR_DIM : 0U,
-    };
-    LayoutSpan virt_style = { .fg = env->virt_fg, .bg = env->virt_bg, .attrs = env->virt_attrs };
-    LayoutSpan virt_type_style = {
-        .fg = color_is_default(env->virt_type_fg) ? env->virt_fg : env->virt_type_fg,
-        .bg = env->virt_bg,
-        .attrs = env->virt_attrs,
-    };
-    LayoutSpan virt_parameter_style = {
-        .fg = color_is_default(env->virt_parameter_fg) ? env->virt_fg : env->virt_parameter_fg,
-        .bg = env->virt_bg,
-        .attrs = env->virt_attrs,
-    };
-    uint64_t guide_cols = 0;
-
-    for (uint16_t y = 0; y < rect.h; y += 1U) {
-        bool at_line_top = !env->cfg.wrap || w.row == 0;
-        uint64_t row_idx = w.row;
-        WalkState next = w;
-        bool line_end = true;
-        if (env->cfg.wrap) {
-            line_end = row_advance(&next, &ctx);
-        }
-        if (env->guide_width > 0) {
-            bool has_text = false;
-            guide_cols = at_line_top ? leading_indent(env, line_start, &has_text) : 0U;
-            guide_cols = has_text ? guide_cols : 0U;
-        }
-        CellColor row_bg = env->bg;
-        if (!color_is_default(env->cursorline_bg) && line_idx == cursor_line
-            && (!env->cfg.wrap || cvp.row == row_idx)) {
-            row_bg = env->cursorline_bg;
-            st = fill_text_row(grid, rect, gutter, y, env->text_cols, env->fg, row_bg);
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-        if (gutter > 0 && at_line_top) {
-            bool is_cursor = line_idx == cursor_line;
-            uint64_t number = line_idx + 1U;
-            if (env->cfg.relative_line_numbers && !is_cursor) {
-                number = line_idx > cursor_line ? line_idx - cursor_line : cursor_line - line_idx;
-            }
-            uint8_t attrs = is_cursor ? env->gutter_active_attrs : CELL_ATTR_DIM;
-            CellColor g_fg = is_cursor && !color_is_default(env->gutter_active_fg)
-                                 ? env->gutter_active_fg
-                                 : g_fg_base;
-            st = put_line_number(grid, rect, gutter, y, number, g_fg, g_bg, attrs);
-            if (st != STATUS_OK) {
-                return st;
-            }
-            const LayoutMark* mark =
-                mark_for_line(env, marks, mark_count, &mark_cursor, line_idx, line_start);
-            if (mark != nullptr) {
-                st = put_mark(grid, rect, gutter, y, mark, g_bg);
-                if (st != STATUS_OK) {
-                    return st;
-                }
-            }
-        }
-        while (env->cfg.wrap ? w.ord < next.ord
-                             : (w.cur.kind != UNIT_EOL && w.col < horiz + env->text_cols)) {
-            const Unit* unit = &w.cur;
-            const LayoutSpan* style = nullptr;
-            if (w.cur.kind == UNIT_VIRT) {
-                switch (w.cur.virt_style) {
-                case LAYOUT_VIRT_STYLE_DEFAULT:
-                    style = &virt_style;
-                    break;
-                case LAYOUT_VIRT_STYLE_TYPE:
-                    style = &virt_type_style;
-                    break;
-                case LAYOUT_VIRT_STYLE_PARAMETER:
-                    style = &virt_parameter_style;
-                    break;
-                }
-            } else {
-                style = span_lookup(&sc, w.cur.byte, w.cur.kind == UNIT_EOL);
-                bool plain_bg = style == nullptr || color_is_default(style->bg);
-                if (w.col < guide_cols && w.col % env->guide_width == 0 && plain_bg
-                    && is_blank_unit(&w.cur)) {
-                    unit = &guide;
-                    style = &guide_style;
-                }
-            }
-            st = put_unit(
-                grid, rect, gutter, y, unit, w.col, horiz, env->text_cols, env->fg, row_bg, style
-            );
-            if (st != STATUS_OK) {
-                return st;
-            }
-            (void)place_current(&w, &ctx);
-        }
-        if (!env->cfg.wrap && w.cur.kind == UNIT_EOL) {
-            const LayoutSpan* style = span_lookup(&sc, w.cur.byte, true);
-            st = put_unit(
-                grid, rect, gutter, y, &w.cur, w.col, horiz, env->text_cols, env->fg, row_bg, style
-            );
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-        if (line_idx == cursor_line && (!env->cfg.wrap || cvp.row == row_idx)) {
-            place_cursor(out_cursor, rect, gutter, y, cvp.col, horiz, env->text_cols);
-        }
-        if (!line_end) {
-            w = next;
-            continue;
-        }
-        line_idx += 1U;
-        if (line_idx >= line_count) {
-            break;
-        }
-        if (env->cfg.wrap) {
-            line_start = w.consumed_end;
-        } else if (w.cur.kind == UNIT_EOL) {
-            line_start = w.cur.byte + w.cur.byte_len;
-        } else {
-            st = buffer_line_start(env->buf, line_idx, &line_start);
-            if (st != STATUS_OK) {
-                return st;
-            }
-        }
-        begin_line(env, &ctx, line_start, horiz, &w);
-    }
-    return STATUS_OK;
+    return scroll_up_to_fit(env, view_rows, cursor_line, cursor_pos, anchor);
 }

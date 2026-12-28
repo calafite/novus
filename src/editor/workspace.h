@@ -162,7 +162,7 @@ typedef struct {
     BufferId buffer;
     SelectionSet* sel;
     GoalCols goals;
-    LayoutCache cache;
+    LayoutCache* cache;
     LayoutConfig cfg;
     ScrollAnchor anchor;
     ViewRect rect;
