@@ -237,10 +237,16 @@ cleanup:
     const DelimSite* left = reinterpret_cast(const DelimSite*, lhs);
     const DelimSite* right = reinterpret_cast(const DelimSite*, rhs);
     if (left->position != right->position) {
-        return left->position < right->position ? -1 : 1;
+        if (left->position < right->position) {
+            return -1;
+        }
+        return 1;
     }
     if (left->order != right->order) {
-        return left->order < right->order ? -1 : 1;
+        if (left->order < right->order) {
+            return -1;
+        }
+        return 1;
     }
     return 0;
 }
@@ -272,7 +278,10 @@ cleanup:
         };
         TextObjPairSpan span = { 0 };
         if (!textobj_find_pair(&scan, query, &span)) {
-            return scan.status != STATUS_OK ? scan.status : STATUS_ERR_NOT_FOUND;
+            if (scan.status != STATUS_OK) {
+                return scan.status;
+            }
+            return STATUS_ERR_NOT_FOUND;
         }
         entries[2U * index] = (DelimSite){
             .position = span.open,
@@ -350,7 +359,10 @@ cleanup:
     u64 site_count
 ) {
     const DelimSite* entries = reinterpret_cast(const DelimSite*, byte_buffer_data(scratch->sites));
-    const u64 text_count = request->replacement != nullptr ? site_count : 0U;
+    u64 text_count = 0U;
+    if (request->replacement != nullptr) {
+        text_count = site_count;
+    }
     TRY(byte_buffer_resize(scratch->texts, text_count * static_cast(u64, sizeof(ByteSlice))));
     TRY(byte_buffer_resize(scratch->was_filled, sel_set_count(request->set)));
 
@@ -362,15 +374,20 @@ cleanup:
         };
         TRY(sel_set_push(scratch->targets, target));
         if (request->replacement != nullptr) {
-            const Delim* delim = entries[index].is_close ? &request->replacement->close
-                                                         : &request->replacement->open;
+            const Delim* delim = &request->replacement->open;
+            if (entries[index].is_close) {
+                delim = &request->replacement->close;
+            }
             text_items[index] = slice_from_parts(delim->bytes, delim->len);
         }
     }
     u8* filled = byte_buffer_mutable_data(scratch->was_filled);
     const u64 sel_count = sel_set_count(request->set);
     for (u64 index = 0U; index < sel_count; index += 1U) {
-        filled[index] = static_cast(u8, sel_is_empty(sel_set_items(request->set)[index]) ? 0U : 1U);
+        filled[index] = 1U;
+        if (sel_is_empty(sel_set_items(request->set)[index])) {
+            filled[index] = 0U;
+        }
     }
     return STATUS_OK;
 }
@@ -397,7 +414,10 @@ cleanup:
     scan_init(&scan, buffer);
     Selection* items = sel_set_items_mut(set);
     for (u64 index = 0U; index < original_count; index += 1U) {
-        if (filled[index] != 0U && sel_is_empty(items[index]) && items[index].head < scan.total) {
+        if (filled[index] == 0U || !sel_is_empty(items[index])) {
+            continue;
+        }
+        if (items[index].head < scan.total) {
             items[index] = scan_cell(&scan, items[index].head);
         }
     }
@@ -426,7 +446,10 @@ cleanup:
     TRY_CLEANUP(populate_targets(request, &scratch, site_count));
 
     const u64 original_count = sel_set_count(request->set);
-    const u64 text_count = request->replacement != nullptr ? site_count : 0U;
+    u64 text_count = 0U;
+    if (request->replacement != nullptr) {
+        text_count = site_count;
+    }
     const ByteSlice* text_items =
         reinterpret_cast(const ByteSlice*, byte_buffer_data(scratch.texts));
 

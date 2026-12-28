@@ -142,7 +142,10 @@ void grammar_registry_destroy(GrammarRegistry* registry) {
 [[nodiscard]] GrammarId grammar_next_id(const GrammarRegistry* registry, GrammarId after) {
     assert(registry != nullptr);
     u32 next = after.raw + 1U;
-    return next <= grammar_registry_count(registry) ? (GrammarId){ .raw = next } : GRAMMAR_NULL;
+    if (next <= grammar_registry_count(registry)) {
+        return (GrammarId){ .raw = next };
+    }
+    return GRAMMAR_NULL;
 }
 
 /**
@@ -444,8 +447,10 @@ void grammar_clear_rules(GrammarRegistry* registry) {
     for (u32 index = 0; index < count; index += 1U) {
         const GrammarRule* rule = &rules[index];
         bool usable = !need_loaded || langs[rule->lang.raw - 1U].loaded;
-        if (rule->kind == kind && usable
-            && slice_eq(slice_from_parts(rule->text, rule->len), text)) {
+        if (rule->kind != kind || !usable) {
+            continue;
+        }
+        if (slice_eq(slice_from_parts(rule->text, rule->len), text)) {
             return rule->lang;
         }
     }
@@ -476,12 +481,20 @@ void grammar_clear_rules(GrammarRegistry* registry) {
  * @return next word slice, or empty at end of text
  */
 [[nodiscard]] static ByteSlice next_word(ByteSlice text, u64* cursor) {
-    while (*cursor < text.len && (text.ptr[*cursor] == ' ' || text.ptr[*cursor] == '\t')) {
+    while (*cursor < text.len) {
+        const u8 ch = text.ptr[*cursor];
+        if (ch != ' ' && ch != '\t') {
+            break;
+        }
         *cursor += 1U;
     }
     u64 start = *cursor;
-    while (*cursor < text.len && text.ptr[*cursor] != ' ' && text.ptr[*cursor] != '\t'
-           && text.ptr[*cursor] != '\r') {
+    while (*cursor < text.len) {
+        const u8 ch = text.ptr[*cursor];
+        const bool is_space = ch == ' ' || ch == '\t';
+        if (is_space || ch == '\r') {
+            break;
+        }
         *cursor += 1U;
     }
     return slice_sub(text, start, *cursor);
@@ -494,7 +507,10 @@ void grammar_clear_rules(GrammarRegistry* registry) {
  * @return interpreter basename slice, or empty when absent
  */
 [[nodiscard]] static ByteSlice shebang_interpreter(ByteSlice line) {
-    if (line.len < 2U || line.ptr[0] != '#' || line.ptr[1] != '!') {
+    if (line.len < 2U) {
+        return slice_empty();
+    }
+    if (line.ptr[0] != '#' || line.ptr[1] != '!') {
         return slice_empty();
     }
     u64 pos = 2U;

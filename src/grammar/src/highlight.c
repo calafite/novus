@@ -297,16 +297,16 @@ void ghl_scratch_destroy(GhlScratch* scratch) {
         reinterpret_cast(const Regex* const*, byte_buffer_data(context->query->regexes));
     const Regex* regex = regexes[rec->rhs_first];
     RegexMatch found = { 0 };
-    bool tail_only = rec->anchor_end && !rec->anchor_start;
-    ExecStatus status =
-        tail_only ? regex_find_prev(
-                        context->scratch->allocator, regex, context->source,
-                        (RegexRangeSpec){ .from_offset = end, .bound_offset = start }, &found
-                    )
-                  : regex_find_next(
-                        context->scratch->allocator, regex, context->source,
-                        (RegexRangeSpec){ .from_offset = start, .bound_offset = end }, &found
-                    );
+    const bool tail_only = rec->anchor_end && !rec->anchor_start;
+    const RegexRangeSpec range = { .from_offset = start, .bound_offset = end };
+    ExecStatus status = STATUS_OK;
+    if (tail_only) {
+        const RegexRangeSpec rev = { .from_offset = end, .bound_offset = start };
+        status = regex_find_prev(context->scratch->allocator, regex, context->source, rev, &found);
+    } else {
+        status =
+            regex_find_next(context->scratch->allocator, regex, context->source, range, &found);
+    }
     *out_match = false;
     if (status == STATUS_ERR_NOT_FOUND) {
         return STATUS_OK;
@@ -399,8 +399,10 @@ void ghl_scratch_destroy(GhlScratch* scratch) {
     if (rec->rhs_capture != GRAMMAR_NONE_INDEX) {
         TSNode left = { 0 };
         TSNode right = { 0 };
-        if (!first_capture(match, rec->capture, &left)
-            || !first_capture(match, rec->rhs_capture, &right)) {
+        if (!first_capture(match, rec->capture, &left)) {
+            return STATUS_OK;
+        }
+        if (!first_capture(match, rec->rhs_capture, &right)) {
             return STATUS_OK;
         }
         bool same = false;
@@ -509,8 +511,10 @@ void ghl_scratch_destroy(GhlScratch* scratch) {
     TSQueryMatch match = { 0 };
     const CaptureMap* maps =
         reinterpret_cast(const CaptureMap*, byte_buffer_data(context->query->captures));
-    while (interval_count(context->scratch) < GHL_INTERVAL_MAX
-           && ts_query_cursor_next_match(cursor, &match)) {
+    while (interval_count(context->scratch) < GHL_INTERVAL_MAX) {
+        if (!ts_query_cursor_next_match(cursor, &match)) {
+            break;
+        }
         bool ok = false;
         TRY(match_passes(context, &match, &ok));
         if (!ok) {
@@ -537,7 +541,10 @@ void ghl_scratch_destroy(GhlScratch* scratch) {
  * @return true when left precedes right
  */
 [[nodiscard]] static bool interval_before(const Interval* left, const Interval* right) {
-    return left->start != right->start ? left->start < right->start : left->rank < right->rank;
+    if (left->start != right->start) {
+        return left->start < right->start;
+    }
+    return left->rank < right->rank;
 }
 
 /**
@@ -712,7 +719,10 @@ static void heap_pop(GhlScratch* scratch, const Interval* intervals, u64* size) 
             continue;
         }
         const Interval* top = &intervals[heap_items(scratch)[0]];
-        u64 stop = next < count ? min_u64(top->end, intervals[next].start) : top->end;
+        u64 stop = top->end;
+        if (next < count) {
+            stop = min_u64(top->end, intervals[next].start);
+        }
         TRY(emit_span(scratch, pos, stop, top->kind));
         pos = stop;
     }
@@ -734,8 +744,10 @@ static void heap_pop(GhlScratch* scratch, const Interval* intervals, u64* size) 
     byte_buffer_clear(spec.scratch->out);
     u64 top = spec.range.start.raw;
     u64 bound = spec.range.end.raw;
-    if (spec.query->query == nullptr || spec.tree == nullptr || bound <= top
-        || bound > UINT32_MAX) {
+    if (spec.query->query == nullptr || spec.tree == nullptr) {
+        return STATUS_OK;
+    }
+    if (bound <= top || bound > UINT32_MAX) {
         return STATUS_OK;
     }
     ts_query_cursor_set_byte_range(spec.cursor, narrow_u32(top), narrow_u32(bound));

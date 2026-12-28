@@ -47,12 +47,16 @@ constexpr PairChars BRACKET_PAIRS[] = {
             return true;
         }
     }
-    if (codepoint == '"' || codepoint == '\'' || codepoint == '`') {
+    switch (codepoint) {
+    case '"':
+    case '\'':
+    case '`':
         *out_open = narrow_u8(codepoint);
         *out_close = narrow_u8(codepoint);
         return true;
+    default:
+        return false;
     }
-    return false;
 }
 
 /**
@@ -65,14 +69,20 @@ constexpr PairChars BRACKET_PAIRS[] = {
 [[nodiscard]] bool textobj_spec_from_char(u32 codepoint, TextObjSpec* out_spec) {
     out_spec->open = 0U;
     out_spec->close = 0U;
-    if (codepoint == 'w' || codepoint == 'W' || codepoint == 'p') {
-        out_spec->kind = codepoint == 'w'
-                             ? TEXTOBJ_WORD
-                             : (codepoint == 'W' ? TEXTOBJ_LONG_WORD : TEXTOBJ_PARAGRAPH);
+    switch (codepoint) {
+    case 'w':
+        out_spec->kind = TEXTOBJ_WORD;
         return true;
+    case 'W':
+        out_spec->kind = TEXTOBJ_LONG_WORD;
+        return true;
+    case 'p':
+        out_spec->kind = TEXTOBJ_PARAGRAPH;
+        return true;
+    default:
+        out_spec->kind = TEXTOBJ_PAIR;
+        return textobj_pair_for_char(codepoint, &out_spec->open, &out_spec->close);
     }
-    out_spec->kind = TEXTOBJ_PAIR;
-    return textobj_pair_for_char(codepoint, &out_spec->open, &out_spec->close);
 }
 
 /**
@@ -96,8 +106,14 @@ constexpr PairChars BRACKET_PAIRS[] = {
     if (!scan_byte(scan, position, &byte)) {
         return false;
     }
-    u64 walk = byte == pair.open ? position + 1U : position;
-    const u64 floor = position > TEXTOBJ_SCAN_LIMIT ? position - TEXTOBJ_SCAN_LIMIT : 0U;
+    u64 walk = position;
+    if (byte == pair.open) {
+        walk = position + 1U;
+    }
+    u64 floor = 0U;
+    if (position > TEXTOBJ_SCAN_LIMIT) {
+        floor = position - TEXTOBJ_SCAN_LIMIT;
+    }
     u64 depth = 0U;
     u32 remaining = level;
     while (walk > floor) {
@@ -143,7 +159,10 @@ constexpr PairChars BRACKET_PAIRS[] = {
     if (!scan_byte(scan, position, &byte)) {
         return false;
     }
-    u64 walk = byte == pair.close ? position : position + 1U;
+    u64 walk = position + 1U;
+    if (byte == pair.close) {
+        walk = position;
+    }
     const u64 ceiling = min_u64(scan->total, position + TEXTOBJ_SCAN_LIMIT);
     u64 depth = 0U;
     u32 remaining = level;
@@ -185,7 +204,10 @@ constexpr PairChars BRACKET_PAIRS[] = {
     u32 level,
     u64* out_offset
 ) {
-    const u64 floor = position > TEXTOBJ_SCAN_LIMIT ? position - TEXTOBJ_SCAN_LIMIT : 0U;
+    u64 floor = 0U;
+    if (position > TEXTOBJ_SCAN_LIMIT) {
+        floor = position - TEXTOBJ_SCAN_LIMIT;
+    }
     u64 walk = position;
     u32 remaining = level;
     u8 byte = 0U;
@@ -259,9 +281,13 @@ constexpr PairChars BRACKET_PAIRS[] = {
         return false;
     }
     if (query.open == query.close) {
-        return byte != query.open
-               && find_quote_prev(scan, query.open, query.cursor, query.level, &out_span->open)
-               && find_quote_next(scan, query.close, query.cursor, query.level, &out_span->close);
+        if (byte == query.open) {
+            return false;
+        }
+        if (!find_quote_prev(scan, query.open, query.cursor, query.level, &out_span->open)) {
+            return false;
+        }
+        return find_quote_next(scan, query.close, query.cursor, query.level, &out_span->close);
     }
     const PairChars pair = { .open = query.open, .close = query.close };
     return find_open(scan, pair, query.cursor, query.level, &out_span->open)
@@ -277,7 +303,10 @@ constexpr PairChars BRACKET_PAIRS[] = {
  */
 [[nodiscard]] static WordCat object_class(ScanUnit unit, bool long_word) {
     const WordCat category = word_category(unit);
-    if (long_word && (category == WORD_CAT_PUNCT || category == WORD_CAT_OTHER)) {
+    if (!long_word) {
+        return category;
+    }
+    if (category == WORD_CAT_PUNCT || category == WORD_CAT_OTHER) {
         return WORD_CAT_WORD;
     }
     return category;
@@ -314,10 +343,12 @@ constexpr PairChars BRACKET_PAIRS[] = {
  * @return starting byte offset of the run
  */
 [[nodiscard]] static u64 run_start(Scan* scan, u64 position, WordCat category, bool long_word) {
+    if (category == WORD_CAT_EOL) {
+        return position;
+    }
     u64 walk = position;
     ScanUnit unit = { 0 };
-    while (category != WORD_CAT_EOL && scan_unit_before(scan, walk, &unit)
-           && object_class(unit, long_word) == category) {
+    while (scan_unit_before(scan, walk, &unit) && object_class(unit, long_word) == category) {
         walk = unit.start;
     }
     return walk;
@@ -381,9 +412,12 @@ constexpr PairChars BRACKET_PAIRS[] = {
             trailing = true;
         }
     }
-    if (!trailing && category != WORD_CAT_SPACE && scan_unit_before(scan, start, &unit)
-        && object_class(unit, long_word) == WORD_CAT_SPACE) {
-        start = run_start(scan, start, WORD_CAT_SPACE, long_word);
+    if (!trailing && category != WORD_CAT_SPACE) {
+        if (scan_unit_before(scan, start, &unit)) {
+            if (object_class(unit, long_word) == WORD_CAT_SPACE) {
+                start = run_start(scan, start, WORD_CAT_SPACE, long_word);
+            }
+        }
     }
     *out_selection = (Selection){ .anchor = start, .head = end };
     return true;
@@ -398,10 +432,15 @@ constexpr PairChars BRACKET_PAIRS[] = {
 [[nodiscard]] static u64 line_count_effective(Scan* scan) {
     u64 lines = buffer_line_count(scan->buf);
     u8 byte = 0U;
-    if (scan->total > 0U && scan_byte(scan, scan->total - 1U, &byte) && byte == '\n') {
-        lines -= 1U;
+    if (scan->total > 0U) {
+        if (scan_byte(scan, scan->total - 1U, &byte) && byte == '\n') {
+            lines -= 1U;
+        }
     }
-    return scan->total == 0U ? 0U : lines;
+    if (scan->total == 0U) {
+        return 0U;
+    }
+    return lines;
 }
 
 /**
@@ -496,8 +535,10 @@ constexpr PairChars BRACKET_PAIRS[] = {
             }
         }
         end_line = walk - 1U;
-        if (!trailing && !started_blank && start > 0U && line_is_blank(scan, start - 1U)) {
-            start = para_run_start(scan, start - 1U);
+        if (!trailing && !started_blank) {
+            if (start > 0U && line_is_blank(scan, start - 1U)) {
+                start = para_run_start(scan, start - 1U);
+            }
         }
     }
     *out_selection = (Selection){
@@ -575,7 +616,10 @@ constexpr PairChars BRACKET_PAIRS[] = {
             ok = pair_object(&scan, spec, cursor, &found);
             break;
         }
-        items[index] = ok ? found : current;
+        items[index] = current;
+        if (ok) {
+            items[index] = found;
+        }
     }
     if (scan.status != STATUS_OK) {
         return scan.status;
@@ -633,8 +677,11 @@ constexpr PairChars BRACKET_PAIRS[] = {
         items[index] = current;
         u64 target = 0U;
         if (scan_byte(&scan, cursor, &byte) && find_bracket_partner(&scan, cursor, byte, &target)) {
-            items[index] = extend ? scan_place(&scan, scan_extend_anchor(&scan, current), target)
-                                  : scan_cell(&scan, target);
+            if (extend) {
+                items[index] = scan_place(&scan, scan_extend_anchor(&scan, current), target);
+            } else {
+                items[index] = scan_cell(&scan, target);
+            }
         }
     }
     if (scan.status != STATUS_OK) {

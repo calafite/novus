@@ -94,7 +94,10 @@ void goal_cols_destroy(GoalCols* goals) {
  * @return start of final grapheme, or line start when empty
  */
 [[nodiscard]] static u64 last_cell_of(Scan* scan, ScanLine line) {
-    return line.content_end > line.start ? scan_prev_boundary(scan, line.content_end) : line.start;
+    if (line.content_end > line.start) {
+        return scan_prev_boundary(scan, line.content_end);
+    }
+    return line.start;
 }
 
 /**
@@ -159,8 +162,12 @@ void goal_cols_destroy(GoalCols* goals) {
 [[nodiscard]] static Selection move_horizontal(Scan* scan, MotionSpec spec, Selection selection) {
     u64 cursor = scan_cursor(scan, selection);
     for (u32 step = 0U; step < spec.count; step += 1U) {
-        const u64 next = spec.kind == MOTION_RIGHT ? scan_next_boundary(scan, cursor)
-                                                   : scan_prev_boundary(scan, cursor);
+        u64 next = 0U;
+        if (spec.kind == MOTION_RIGHT) {
+            next = scan_next_boundary(scan, cursor);
+        } else {
+            next = scan_prev_boundary(scan, cursor);
+        }
         if (next == cursor) {
             break;
         }
@@ -188,9 +195,12 @@ void goal_cols_destroy(GoalCols* goals) {
             run->scan, run->context->tabstop, run->context->width_mode, from.start, cursor
         );
     }
-    const u64 target = run->spec.kind == MOTION_DOWN
-                           ? min_u64(scan_last_line(run->scan), line + run->spec.count)
-                           : line - min_u64(line, run->spec.count);
+    u64 target = 0U;
+    if (run->spec.kind == MOTION_DOWN) {
+        target = min_u64(scan_last_line(run->scan), line + run->spec.count);
+    } else {
+        target = line - min_u64(line, run->spec.count);
+    }
     ScanLine destination = { 0 };
     scan_line_at(run->scan, target, &destination);
     const u64 position = position_at_column(run->context, run->scan, destination, goal_col);
@@ -228,7 +238,10 @@ void goal_cols_destroy(GoalCols* goals) {
         }
         return span;
     }
-    const u64 cursor = span.anchor < span.head ? scan_prev_boundary(scan, span.head) : span.head;
+    u64 cursor = span.head;
+    if (span.anchor < span.head) {
+        cursor = scan_prev_boundary(scan, span.head);
+    }
     return scan_place(scan, scan_extend_anchor(scan, selection), cursor);
 }
 
@@ -254,8 +267,10 @@ void goal_cols_destroy(GoalCols* goals) {
 [[nodiscard]] static bool find_forward(const FindRequest* request, ScanUnit* out_unit) {
     u64 position = request->from;
     u32 remaining = request->count;
-    while (position < request->line.content_end
-           && scan_unit_at(request->scan, position, out_unit)) {
+    while (position < request->line.content_end) {
+        if (!scan_unit_at(request->scan, position, out_unit)) {
+            break;
+        }
         if (unit_matches(request->scan, *out_unit, request->target)) {
             remaining -= 1U;
             if (remaining == 0U) {
@@ -317,8 +332,11 @@ void goal_cols_destroy(GoalCols* goals) {
         if (!find_forward(&request, &match)) {
             return selection;
         }
-        target_cursor =
-            spec.kind == MOTION_FIND_NEXT ? match.start : scan_prev_boundary(scan, match.start);
+        if (spec.kind == MOTION_FIND_NEXT) {
+            target_cursor = match.start;
+        } else {
+            target_cursor = scan_prev_boundary(scan, match.start);
+        }
     } else if (spec.kind == MOTION_FIND_PREV || spec.kind == MOTION_TILL_PREV) {
         const FindRequest request = {
             .scan = scan,
@@ -330,11 +348,18 @@ void goal_cols_destroy(GoalCols* goals) {
         if (!find_backward(&request, &match)) {
             return selection;
         }
-        target_cursor = spec.kind == MOTION_FIND_PREV ? match.start : match.end;
+        if (spec.kind == MOTION_FIND_PREV) {
+            target_cursor = match.start;
+        } else {
+            target_cursor = match.end;
+        }
     } else {
         assert(false);
     }
-    const u64 anchor_cell = spec.extend ? scan_extend_anchor(scan, selection) : cursor;
+    u64 anchor_cell = cursor;
+    if (spec.extend) {
+        anchor_cell = scan_extend_anchor(scan, selection);
+    }
     return scan_place(scan, anchor_cell, target_cursor);
 }
 
@@ -356,8 +381,10 @@ void goal_cols_destroy(GoalCols* goals) {
     const u64 full_end = scan_line_start_or_total(scan, last + 1U);
     const bool already_full =
         start < full_end && sel_start(selection) == start && sel_end(selection) == full_end;
-    const u64 reach = already_full ? last + static_cast(u64, spec.count) + 1U
-                                   : last + static_cast(u64, spec.count);
+    u64 reach = last + static_cast(u64, spec.count);
+    if (already_full) {
+        reach += 1U;
+    }
     return (Selection){ .anchor = start, .head = scan_line_start_or_total(scan, reach) };
 }
 
@@ -472,15 +499,24 @@ void goal_cols_destroy(GoalCols* goals) {
     const u64 left_start = sel_start(left->selection);
     const u64 right_start = sel_start(right->selection);
     if (left_start != right_start) {
-        return left_start < right_start ? -1 : 1;
+        if (left_start < right_start) {
+            return -1;
+        }
+        return 1;
     }
     const u64 left_end = sel_end(left->selection);
     const u64 right_end = sel_end(right->selection);
     if (left_end != right_end) {
-        return left_end < right_end ? -1 : 1;
+        if (left_end < right_end) {
+            return -1;
+        }
+        return 1;
     }
     if (left->index != right->index) {
-        return left->index < right->index ? -1 : 1;
+        if (left->index < right->index) {
+            return -1;
+        }
+        return 1;
     }
     return 0;
 }
@@ -615,8 +651,10 @@ void goal_cols_destroy(GoalCols* goals) {
     u32 scratch_goal = GOAL_COL_NONE;
     Selection* items = sel_set_items_mut(set);
     for (u64 index = 0U; index < count; index += 1U) {
-        u32* goal =
-            goals != nullptr ? &reinterpret_cast(u32*, goals->cols.data)[index] : &scratch_goal;
+        u32* goal = &scratch_goal;
+        if (goals != nullptr) {
+            goal = &reinterpret_cast(u32*, goals->cols.data)[index];
+        }
         if (!vertical) {
             *goal = GOAL_COL_NONE;
         }

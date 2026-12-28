@@ -71,6 +71,42 @@ typedef struct {
 } PaintProgress;
 
 /**
+ * return override color when non-default, otherwise fallback.
+ *
+ * @param override candidate override color
+ * @param fallback default color used when override is unset
+ * @return selected cell color
+ */
+[[nodiscard]] static CellColor pick_color(CellColor override, CellColor fallback) {
+    if (color_is_default(override)) {
+        return fallback;
+    }
+    return override;
+}
+
+/**
+ * resolve final foreground, background, and attribute flags for a painted unit.
+ *
+ * @param paint_style base colors and optional span style
+ * @param base_attrs intrinsic unit attribute flags
+ * @return resolved CellStyle
+ */
+[[nodiscard]] static CellStyle resolve_unit_style(UnitPaintStyle paint_style, u8 base_attrs) {
+    if (paint_style.style == nullptr) {
+        return (CellStyle){
+            .foreground = paint_style.base_fg,
+            .background = paint_style.base_bg,
+            .attrs = base_attrs,
+        };
+    }
+    return (CellStyle){
+        .foreground = pick_color(paint_style.style->fg, paint_style.base_fg),
+        .background = pick_color(paint_style.style->bg, paint_style.base_bg),
+        .attrs = narrow_u8(static_cast(u32, base_attrs) | paint_style.style->attrs),
+    };
+}
+
+/**
  * advance cursor to the span covering byte_pos, or return null when none applies.
  *
  * @param cursor non-null span cursor over sorted non-overlapping spans
@@ -82,12 +118,17 @@ typedef struct {
     while (cursor->idx < cursor->count) {
         const LayoutSpan* span = &cursor->spans[cursor->idx];
         bool empty = span->start == span->end;
-        if (span->end < byte_pos || (span->end == byte_pos && !empty)) {
+        bool ended_before = span->end == byte_pos && !empty;
+        if (span->end < byte_pos || ended_before) {
             cursor->idx += 1U;
             continue;
         }
-        bool covers = span->start <= byte_pos && (byte_pos < span->end || (empty && is_eol));
-        return covers ? span : nullptr;
+        bool at_end = empty && is_eol;
+        bool in_span = byte_pos < span->end || at_end;
+        if (span->start <= byte_pos && in_span) {
+            return span;
+        }
+        return nullptr;
     }
     return nullptr;
 }
@@ -107,14 +148,7 @@ typedef struct {
     const Unit* unit,
     UnitPaintStyle paint_style
 ) {
-    CellColor fg = paint_style.style != nullptr && !color_is_default(paint_style.style->fg)
-                       ? paint_style.style->fg
-                       : paint_style.base_fg;
-    CellColor bg = paint_style.style != nullptr && !color_is_default(paint_style.style->bg)
-                       ? paint_style.style->bg
-                       : paint_style.base_bg;
-    u8 extra = paint_style.style != nullptr ? paint_style.style->attrs : 0U;
-    u8 attrs = narrow_u8(static_cast(u32, unit->attrs) | extra);
+    CellStyle style = resolve_unit_style(paint_style, unit->attrs);
     for (u8 index = 0; index < unit->width; index += 1U) {
         u64 cell_col = paint_style.col + index;
         if (cell_col < paint->horiz || cell_col >= paint->horiz + paint->env->text_cols) {
@@ -129,7 +163,7 @@ typedef struct {
                 ),
                 .cluster = slice_from_parts(&unit->glyph[index], 1U),
                 .width = 1U,
-                .style = { .foreground = fg, .background = bg, .attrs = attrs },
+                .style = style,
             }
         ));
     }
@@ -152,18 +186,14 @@ typedef struct {
     UnitPaintStyle paint_style
 ) {
     u64 text_cols = paint->env->text_cols;
-    CellColor fg = paint_style.style != nullptr && !color_is_default(paint_style.style->fg)
-                       ? paint_style.style->fg
-                       : paint_style.base_fg;
-    CellColor bg = paint_style.style != nullptr && !color_is_default(paint_style.style->bg)
-                       ? paint_style.style->bg
-                       : paint_style.base_bg;
-    u8 extra = paint_style.style != nullptr ? paint_style.style->attrs : 0U;
     if (unit->kind == UNIT_EOL) {
-        if (paint_style.style == nullptr || paint_style.col < paint->horiz
-            || paint_style.col >= paint->horiz + text_cols) {
+        if (paint_style.style == nullptr || paint_style.col < paint->horiz) {
             return STATUS_OK;
         }
+        if (paint_style.col >= paint->horiz + text_cols) {
+            return STATUS_OK;
+        }
+        CellStyle eol_style = resolve_unit_style(paint_style, 0U);
         return cell_grid_put(
             paint->grid, (CellPutSpec){
                              .row = narrow_u16(static_cast(u64, paint->rect.y) + row_off),
@@ -173,12 +203,14 @@ typedef struct {
                              ),
                              .cluster = slice_from_parts(LAYOUT_SPACE_GLYPH, 1U),
                              .width = 1U,
-                             .style = { .foreground = fg, .background = bg, .attrs = extra },
+                             .style = eol_style,
                          }
         );
     }
-    if (unit->width == 0U || paint_style.col + unit->width <= paint->horiz
-        || paint_style.col >= paint->horiz + text_cols) {
+    if (unit->width == 0U || paint_style.col + unit->width <= paint->horiz) {
+        return STATUS_OK;
+    }
+    if (paint_style.col >= paint->horiz + text_cols) {
         return STATUS_OK;
     }
     if (unit->kind == UNIT_TOKEN) {
@@ -187,26 +219,24 @@ typedef struct {
     ByteSlice glyph = slice_from_parts(unit->glyph, unit->glyph_len);
     u8 width = unit->width;
     u8 attrs = unit->attrs;
-    u64 rel = paint_style.col >= paint->horiz ? paint_style.col - paint->horiz : 0U;
+    u64 rel = 0U;
+    if (paint_style.col >= paint->horiz) {
+        rel = paint_style.col - paint->horiz;
+    }
     if (paint_style.col < paint->horiz || rel + width > text_cols) {
         glyph = slice_from_parts(LAYOUT_SPACE_GLYPH, 1U);
         width = 1U;
         attrs = 0U;
     }
     return cell_grid_put(
-        paint->grid, (CellPutSpec){
-                         .row = narrow_u16(static_cast(u64, paint->rect.y) + row_off),
-                         .column = narrow_u16(
-                             static_cast(u64, paint->rect.x) + paint->gutter + rel
-                         ),
-                         .cluster = glyph,
-                         .width = width,
-                         .style = {
-                             .foreground = fg,
-                             .background = bg,
-                             .attrs = narrow_u8(static_cast(u32, attrs) | extra),
-                         },
-                     }
+        paint->grid,
+        (CellPutSpec){
+            .row = narrow_u16(static_cast(u64, paint->rect.y) + row_off),
+            .column = narrow_u16(static_cast(u64, paint->rect.x) + paint->gutter + rel),
+            .cluster = glyph,
+            .width = width,
+            .style = resolve_unit_style(paint_style, attrs),
+        }
     );
 }
 
@@ -401,9 +431,10 @@ static void begin_line(
     u64 total = text_source_total_bytes(paint->source);
     u64 want = min_u64(INDENT_SCAN_MAX, total - min_u64(line_start, total));
     *out_has_text = false;
-    if (want == 0U
-        || text_source_read_bytes(paint->source, byte_offset(line_start), want, chunk)
-               != STATUS_OK) {
+    if (want == 0U) {
+        return 0U;
+    }
+    if (text_source_read_bytes(paint->source, byte_offset(line_start), want, chunk) != STATUS_OK) {
         return 0U;
     }
     u64 tabstop = max_u32(paint->env->cfg.tabstop, 1U);
@@ -442,7 +473,10 @@ static void begin_line(
  * @return initialized guide glyph unit
  */
 [[nodiscard]] static Unit guide_unit(const LayoutEnv* env) {
-    ByteSlice glyph = env->guide_ascii ? SLICE_LIT("|") : SLICE_LIT("\xE2\x94\x82");
+    ByteSlice glyph = SLICE_LIT("\xE2\x94\x82");
+    if (env->guide_ascii) {
+        glyph = SLICE_LIT("|");
+    }
     Unit unit = { .kind = UNIT_GLYPH, .width = 1U, .glyph_len = narrow_u8(glyph.len) };
     core_memcpy(unit.glyph, glyph.ptr, glyph.len);
     return unit;
@@ -486,8 +520,10 @@ static void begin_line(
     u64 line_idx,
     u64 line_start
 ) {
-    while (paint->mark_cursor < paint->mark_count
-           && paint->marks[paint->mark_cursor].byte < line_start) {
+    while (paint->mark_cursor < paint->mark_count) {
+        if (paint->marks[paint->mark_cursor].byte >= line_start) {
+            break;
+        }
         paint->mark_cursor += 1U;
     }
     u64 line_end = UINT64_MAX;
@@ -527,13 +563,18 @@ static void begin_line(
     bool is_cursor = line_idx == paint->cursor_line;
     u64 number = line_idx + 1U;
     if (paint->env->cfg.relative_line_numbers && !is_cursor) {
-        number = line_idx > paint->cursor_line ? line_idx - paint->cursor_line
-                                               : paint->cursor_line - line_idx;
+        if (line_idx > paint->cursor_line) {
+            number = line_idx - paint->cursor_line;
+        } else {
+            number = paint->cursor_line - line_idx;
+        }
     }
-    u8 attrs = is_cursor ? paint->env->gutter_active_attrs : CELL_ATTR_DIM;
-    CellColor foreground = is_cursor && !color_is_default(paint->env->gutter_active_fg)
-                               ? paint->env->gutter_active_fg
-                               : paint->gutter_fg;
+    u8 attrs = CELL_ATTR_DIM;
+    CellColor foreground = paint->gutter_fg;
+    if (is_cursor) {
+        attrs = paint->env->gutter_active_attrs;
+        foreground = pick_color(paint->env->gutter_active_fg, paint->gutter_fg);
+    }
     CellStyle style = { .foreground = foreground, .background = paint->gutter_bg, .attrs = attrs };
     TRY(put_line_number(paint, row_off, number, style));
     const LayoutMark* mark = mark_for_line(paint, line_idx, line_start);
@@ -566,6 +607,28 @@ static void begin_line(
 }
 
 /**
+ * report whether another layout unit remains to be painted on the current row.
+ *
+ * @param paint non-null paint context
+ * @param state non-null active walk state
+ * @param stop_ord exclusive ordinal limit used in wrapped mode
+ * @return true while painting should continue on this row
+ */
+[[nodiscard]] static bool row_units_has_more(
+    const PaintCtx* paint,
+    const WalkState* state,
+    u64 stop_ord
+) {
+    if (paint->env->cfg.wrap) {
+        return state->ord < stop_ord;
+    }
+    if (state->cur.kind == UNIT_EOL) {
+        return false;
+    }
+    return state->col < paint->horiz + paint->env->text_cols;
+}
+
+/**
  * paint all layout units belonging to one visual row.
  *
  * @param paint non-null paint context
@@ -580,9 +643,7 @@ static void begin_line(
 ) {
     WalkState* state = row.state;
     bool wrap = paint->env->cfg.wrap;
-    while (wrap ? state->ord < row.stop_ord
-                : (state->cur.kind != UNIT_EOL
-                   && state->col < paint->horiz + paint->env->text_cols)) {
+    while (row_units_has_more(paint, state, row.stop_ord)) {
         const Unit* unit = &state->cur;
         const LayoutSpan* style = nullptr;
         if (state->cur.kind == UNIT_VIRT) {
@@ -590,10 +651,13 @@ static void begin_line(
         } else {
             style = span_lookup(&paint->spans, state->cur.byte, state->cur.kind == UNIT_EOL);
             bool plain_bg = style == nullptr || color_is_default(style->bg);
-            if (state->col < paint->guide_cols && state->col % paint->env->guide_width == 0U
-                && plain_bg && is_blank_unit(&state->cur)) {
-                unit = &paint->guide;
-                style = &paint->guide_style;
+            bool on_guide_col =
+                state->col < paint->guide_cols && state->col % paint->env->guide_width == 0U;
+            if (on_guide_col && plain_bg) {
+                if (is_blank_unit(&state->cur)) {
+                    unit = &paint->guide;
+                    style = &paint->guide_style;
+                }
             }
         }
         UnitPaintStyle paint_style = {
@@ -637,16 +701,25 @@ static void begin_line(
     bool at_line_top = !env->cfg.wrap || progress->state.row == 0U;
     u64 row_idx = progress->state.row;
     WalkState next_state = progress->state;
-    bool line_end = env->cfg.wrap ? layout_walk_row_advance(&next_state, context) : true;
+    bool line_end = true;
+    if (env->cfg.wrap) {
+        line_end = layout_walk_row_advance(&next_state, context);
+    }
     if (env->guide_width > 0U) {
         bool has_text = false;
-        paint->guide_cols =
-            at_line_top ? leading_indent(paint, progress->line_start, &has_text) : 0U;
-        paint->guide_cols = has_text ? paint->guide_cols : 0U;
+        u64 guide_cols = 0U;
+        if (at_line_top) {
+            guide_cols = leading_indent(paint, progress->line_start, &has_text);
+        }
+        paint->guide_cols = 0U;
+        if (has_text) {
+            paint->guide_cols = guide_cols;
+        }
     }
     CellColor row_bg = env->bg;
-    if (!color_is_default(env->cursorline_bg) && progress->line_idx == paint->cursor_line
-        && (!env->cfg.wrap || paint->cursor_pos.row == row_idx)) {
+    bool on_cursor_row = !env->cfg.wrap || paint->cursor_pos.row == row_idx;
+    bool is_cursor_row = progress->line_idx == paint->cursor_line && on_cursor_row;
+    if (!color_is_default(env->cursorline_bg) && is_cursor_row) {
         row_bg = env->cursorline_bg;
         TRY(fill_text_row(paint, row_off, row_bg));
     }
@@ -660,8 +733,7 @@ static void begin_line(
         .background = row_bg,
     };
     TRY(paint_row_units(paint, context, row));
-    if (progress->line_idx == paint->cursor_line
-        && (!env->cfg.wrap || paint->cursor_pos.row == row_idx)) {
+    if (is_cursor_row) {
         place_cursor(paint, row_off, paint->cursor_pos.col, paint->output_cursor);
     }
     if (!line_end) {
@@ -710,27 +782,35 @@ static void begin_line(
     TRY(layout_line_of_byte(source, spec->cursor_byte, &cursor_line, &cursor_start));
     u64 clamped_cursor = min_u64(spec->cursor_byte, text_source_total_bytes(source));
     VisualPos cursor_pos = layout_byte_to_visual(env, cursor_start, clamped_cursor);
+    u64 horiz = 0U;
+    if (!env->cfg.wrap) {
+        horiz = spec->anchor->horiz_col;
+    }
+    u8 guide_attrs = 0U;
+    if (color_is_default(env->guide_fg)) {
+        guide_attrs = CELL_ATTR_DIM;
+    }
     *out_paint = (PaintCtx){
         .env = env,
         .grid = grid,
         .rect = spec->rect,
         .gutter = gutter,
-        .horiz = env->cfg.wrap ? 0U : spec->anchor->horiz_col,
-        .gutter_fg = color_is_default(env->gutter_fg) ? env->fg : env->gutter_fg,
-        .gutter_bg = color_is_default(env->gutter_bg) ? env->bg : env->gutter_bg,
+        .horiz = horiz,
+        .gutter_fg = pick_color(env->gutter_fg, env->fg),
+        .gutter_bg = pick_color(env->gutter_bg, env->bg),
         .guide = guide_unit(env),
         .guide_style = {
             .fg = env->guide_fg,
-            .attrs = color_is_default(env->guide_fg) ? CELL_ATTR_DIM : 0U,
+            .attrs = guide_attrs,
         },
         .virt_style = { .fg = env->virt_fg, .bg = env->virt_bg, .attrs = env->virt_attrs },
         .virt_type_style = {
-            .fg = color_is_default(env->virt_type_fg) ? env->virt_fg : env->virt_type_fg,
+            .fg = pick_color(env->virt_type_fg, env->virt_fg),
             .bg = env->virt_bg,
             .attrs = env->virt_attrs,
         },
         .virt_param_style = {
-            .fg = color_is_default(env->virt_parameter_fg) ? env->virt_fg : env->virt_parameter_fg,
+            .fg = pick_color(env->virt_parameter_fg, env->virt_fg),
             .bg = env->virt_bg,
             .attrs = env->virt_attrs,
         },

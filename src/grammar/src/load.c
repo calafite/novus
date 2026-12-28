@@ -160,7 +160,10 @@ void grammar_query_destroy(GrammarQuery* query) {
     core_memcpy(storage, prefix.ptr, prefix.len);
     for (u32 index = 0; index < language->name_len; index += 1U) {
         u8 ch = language->name[index];
-        storage[prefix.len + index] = ch == '-' ? static_cast(u8, '_') : ch;
+        if (ch == '-') {
+            ch = static_cast(u8, '_');
+        }
+        storage[prefix.len + index] = ch;
     }
     return slice_from_parts(storage, prefix.len + language->name_len);
 }
@@ -236,7 +239,10 @@ void grammar_query_destroy(GrammarQuery* query) {
         return status;
     }
     const TSLanguage* language = reinterpret_cast(LanguageFn, entry)();
-    u32 abi = language == nullptr ? 0 : ts_language_abi_version(language);
+    u32 abi = 0;
+    if (language != nullptr) {
+        abi = ts_language_abi_version(language);
+    }
     if (abi < TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION || abi > TREE_SITTER_LANGUAGE_VERSION) {
         dynamic_lib_close(handle);
         report->error = GRAMMAR_ERR_ABI;
@@ -347,7 +353,8 @@ void grammar_query_destroy(GrammarQuery* query) {
 ) {
     bool anchor_start = pattern.len > 0 && pattern.ptr[0] == '^';
     bool anchor_end = ends_with_anchor(pattern);
-    if ((anchor_start || anchor_end) && has_top_level_alternation(pattern)) {
+    bool anchored = anchor_start || anchor_end;
+    if (anchored && has_top_level_alternation(pattern)) {
         *outcome = PRED_UNSUPPORTED;
         return STATUS_OK;
     }
@@ -390,7 +397,10 @@ void grammar_query_destroy(GrammarQuery* query) {
  */
 [[nodiscard]] static bool is_ignorable(ByteSlice name) {
     bool directive = name.len > 0 && name.ptr[name.len - 1U] == '!';
-    return directive || slice_eq(name, SLICE_LIT("is?")) || slice_eq(name, SLICE_LIT("is-not?"));
+    if (directive) {
+        return true;
+    }
+    return slice_eq(name, SLICE_LIT("is?")) || slice_eq(name, SLICE_LIT("is-not?"));
 }
 
 /**
@@ -444,7 +454,9 @@ void grammar_query_destroy(GrammarQuery* query) {
         }
         u32 str_index = 0;
         TRY(push_string(compile, string_value(compile, steps[index].value_id), &str_index));
-        rec->rhs_first = index == 2U ? str_index : rec->rhs_first;
+        if (index == 2U) {
+            rec->rhs_first = str_index;
+        }
     }
     return STATUS_OK;
 }
@@ -503,8 +515,10 @@ void grammar_query_destroy(GrammarQuery* query) {
         return STATUS_OK;
     }
     PredRec rec = { .rhs_capture = GRAMMAR_NONE_INDEX };
-    if (count < 3U || !parse_kind(name, &rec.kind)
-        || steps[1].type != TSQueryPredicateStepTypeCapture) {
+    if (count < 3U || !parse_kind(name, &rec.kind)) {
+        return STATUS_OK;
+    }
+    if (steps[1].type != TSQueryPredicateStepTypeCapture) {
         return STATUS_OK;
     }
     rec.capture = steps[1].value_id;
@@ -567,9 +581,10 @@ static void note_ignored(QueryCompile* compile, ByteSlice name) {
         TRY(build_pred(compile, steps + begin, index - begin, &outcome));
         if (outcome == PRED_UNSUPPORTED && !rec.disabled) {
             rec.disabled = true;
-            ByteSlice name = steps[begin].type == TSQueryPredicateStepTypeString
-                                 ? string_value(compile, steps[begin].value_id)
-                                 : slice_empty();
+            ByteSlice name = slice_empty();
+            if (steps[begin].type == TSQueryPredicateStepTypeString) {
+                name = string_value(compile, steps[begin].value_id);
+            }
             note_ignored(compile, name);
         }
         begin = index + 1U;

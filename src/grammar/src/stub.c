@@ -157,7 +157,10 @@ void grammar_parse_destroy(GrammarParse* parse) {
 ) {
     static_cast(void, parse);
     static_cast(void, registry);
-    return grammar_id_is_null(id) ? STATUS_OK : STATUS_ERR_INVALID;
+    if (grammar_id_is_null(id)) {
+        return STATUS_OK;
+    }
+    return STATUS_ERR_INVALID;
 }
 
 /**

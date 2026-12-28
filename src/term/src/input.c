@@ -124,6 +124,31 @@ static void compact_if_needed(InputParser* parser) {
 }
 
 /**
+ * validate the second byte of a multi-byte UTF-8 sequence against its lead byte.
+ *
+ * @param first UTF-8 lead byte
+ * @param second following byte to validate
+ * @return true when second can legally follow first
+ */
+[[nodiscard]] static bool utf8_second_byte_valid(u8 first, u8 second) {
+    if ((second & 0xC0U) != 0x80U) {
+        return false;
+    }
+    switch (first) {
+    case 0xE0U:
+        return second >= 0xA0U && second <= 0xBFU;
+    case 0xEDU:
+        return second >= 0x80U && second <= 0x9FU;
+    case 0xF0U:
+        return second >= 0x90U && second <= 0xBFU;
+    case 0xF4U:
+        return second >= 0x80U && second <= 0x8FU;
+    default:
+        return true;
+    }
+}
+
+/**
  * check whether a short byte sequence starts a valid incomplete UTF-8 character.
  *
  * @param bytes pointer to remaining input bytes
@@ -145,20 +170,38 @@ static void compact_if_needed(InputParser* parser) {
     if (available >= needed) {
         return false;
     }
-    if (available >= 2ULL) {
-        u8 second = bytes[1];
-        if ((first == 0xE0U && (second < 0xA0U || second > 0xBFU))
-            || (first == 0xEDU && (second < 0x80U || second > 0x9FU))
-            || (first == 0xF0U && (second < 0x90U || second > 0xBFU))
-            || (first == 0xF4U && (second < 0x80U || second > 0x8FU))
-            || ((second & 0xC0U) != 0x80U)) {
-            return false;
-        }
+    if (available >= 2ULL && !utf8_second_byte_valid(first, bytes[1])) {
+        return false;
     }
     if (available >= 3ULL && (bytes[2] & 0xC0U) != 0x80U) {
         return false;
     }
     return true;
+}
+
+/**
+ * map single-byte control navigation keys to their KeyCode when applicable.
+ *
+ * @param first raw input byte
+ * @param out_code non-null output receiving the matched key code
+ * @return true when first maps to Tab, Enter, or Backspace
+ */
+[[nodiscard]] static bool map_single_ctrl_key(u8 first, KeyCode* out_code) {
+    switch (first) {
+    case 0x09U:
+        *out_code = KEY_TAB;
+        return true;
+    case 0x0DU:
+    case 0x0AU:
+        *out_code = KEY_ENTER;
+        return true;
+    case 0x7FU:
+    case 0x08U:
+        *out_code = KEY_BACKSPACE;
+        return true;
+    default:
+        return false;
+    }
 }
 
 /**
@@ -178,16 +221,11 @@ static void decode_non_esc_key(ByteSlice bytes, DecodeResult* out_result) {
         };
         return;
     }
-    if (first == 0x09U || first == 0x0DU || first == 0x0AU || first == 0x7FU || first == 0x08U) {
-        KeyCode code = KEY_BACKSPACE;
-        if (first == 0x09U) {
-            code = KEY_TAB;
-        } else if (first == 0x0DU || first == 0x0AU) {
-            code = KEY_ENTER;
-        }
+    KeyCode special = KEY_CODEPOINT;
+    if (map_single_ctrl_key(first, &special)) {
         *out_result = (DecodeResult){
             .consumed = 1ULL,
-            .event = make_key_event(code, 0U, 0U),
+            .event = make_key_event(special, 0U, 0U),
             .valid = true,
         };
         return;
@@ -420,14 +458,20 @@ static void decode_non_esc_key(ByteSlice bytes, DecodeResult* out_result) {
 static void parse_csi_fields(ByteSlice body, u8 final, CsiSequence* out) {
     *out = (CsiSequence){ .final = final };
     u64 index = 0;
-    if (index < body.len && body.ptr[index] >= '<' && body.ptr[index] <= '?') {
-        out->prefix = body.ptr[index];
-        index += 1ULL;
+    if (index < body.len) {
+        u8 prefix = body.ptr[index];
+        if (prefix >= '<' && prefix <= '?') {
+            out->prefix = prefix;
+            index += 1ULL;
+        }
     }
     u64 param_end = body.len;
-    while (param_end > index && body.ptr[param_end - 1ULL] >= 0x20U
-           && body.ptr[param_end - 1ULL] <= 0x2FU) {
-        out->intermediate = body.ptr[param_end - 1ULL];
+    while (param_end > index) {
+        u8 ch = body.ptr[param_end - 1ULL];
+        if (ch < 0x20U || ch > 0x2FU) {
+            break;
+        }
+        out->intermediate = ch;
         param_end -= 1ULL;
     }
     if (index >= param_end) {
@@ -476,6 +520,46 @@ static void parse_csi_fields(ByteSlice body, u8 final, CsiSequence* out) {
 }
 
 /**
+ * validate the shape and final byte of a parsed SGR mouse CSI sequence.
+ *
+ * @param sequence parsed CSI sequence with prefix '<'
+ * @return true when parameter counts and final byte match SGR mouse syntax
+ */
+[[nodiscard]] static bool sgr_header_valid(const CsiSequence* sequence) {
+    if (sequence->stray || sequence->param_count != 3U) {
+        return false;
+    }
+    if (sequence->sub_count[0] != 1U || sequence->sub_count[1] != 1U) {
+        return false;
+    }
+    if (sequence->sub_count[2] != 1U) {
+        return false;
+    }
+    return sequence->final == 'M' || sequence->final == 'm';
+}
+
+/**
+ * validate the numeric code and 1-based coordinates of an SGR mouse event.
+ *
+ * @param code raw SGR button and modifier bitfield
+ * @param column 1-based mouse column coordinate
+ * @param row 1-based mouse row coordinate
+ * @return true when code and coordinates lie within supported bounds
+ */
+[[nodiscard]] static bool sgr_coords_valid(u32 code, u32 column, u32 row) {
+    if (column < 1U || row < 1U) {
+        return false;
+    }
+    if (column > MOUSE_COORD_MAX + 1U || row > MOUSE_COORD_MAX + 1U) {
+        return false;
+    }
+    if (code > SGR_KNOWN_BITS) {
+        return false;
+    }
+    return (code & SGR_EXTRA_BUTTONS) == 0U;
+}
+
+/**
  * decode an SGR mouse report (CSI < button ; column ; row M/m) into an InputEvent.
  *
  * @param sequence parsed CSI sequence with prefix '<'
@@ -483,22 +567,25 @@ static void parse_csi_fields(ByteSlice body, u8 final, CsiSequence* out) {
  * @return true when the report is valid and tracked, false to drop it
  */
 [[nodiscard]] static bool decode_sgr_mouse(const CsiSequence* sequence, InputEvent* out_event) {
-    if (sequence->stray || sequence->param_count != 3U || sequence->sub_count[0] != 1U
-        || sequence->sub_count[1] != 1U || sequence->sub_count[2] != 1U
-        || (sequence->final != 'M' && sequence->final != 'm')) {
+    if (!sgr_header_valid(sequence)) {
         return false;
     }
     u32 code = sequence->params[0][0];
     u32 column = sequence->params[1][0];
     u32 row = sequence->params[2][0];
-    if (column < 1U || row < 1U || column > MOUSE_COORD_MAX + 1U || row > MOUSE_COORD_MAX + 1U
-        || code > SGR_KNOWN_BITS || (code & SGR_EXTRA_BUTTONS) != 0U) {
+    if (!sgr_coords_valid(code, column, row)) {
         return false;
     }
     u8 mods = 0U;
-    mods |= (code & SGR_SHIFT) != 0U ? KEY_MOD_SHIFT : 0U;
-    mods |= (code & SGR_ALT) != 0U ? KEY_MOD_ALT : 0U;
-    mods |= (code & SGR_CTRL) != 0U ? KEY_MOD_CTRL : 0U;
+    if ((code & SGR_SHIFT) != 0U) {
+        mods |= KEY_MOD_SHIFT;
+    }
+    if ((code & SGR_ALT) != 0U) {
+        mods |= KEY_MOD_ALT;
+    }
+    if ((code & SGR_CTRL) != 0U) {
+        mods |= KEY_MOD_CTRL;
+    }
     InputMouseEvent mouse = {
         .mods = mods,
         .column = column - 1U,
@@ -520,9 +607,15 @@ static void parse_csi_fields(ByteSlice body, u8 final, CsiSequence* out) {
         *out_event = (InputEvent){ .kind = INPUT_EVENT_MOUSE, .as.mouse = mouse };
         return true;
     }
-    mouse.button = low == 3U ? MOUSE_BUTTON_NONE : static_cast(MouseButton, low);
+    mouse.button = static_cast(MouseButton, low);
+    if (low == 3U) {
+        mouse.button = MOUSE_BUTTON_NONE;
+    }
     if ((code & SGR_MOTION) != 0U) {
-        mouse.action = low == 3U ? MOUSE_MOVE : MOUSE_DRAG;
+        mouse.action = MOUSE_DRAG;
+        if (low == 3U) {
+            mouse.action = MOUSE_MOVE;
+        }
     } else if (sequence->final == 'm') {
         mouse.action = MOUSE_RELEASE;
     } else if (low == 3U) {
@@ -545,20 +638,33 @@ static void parse_csi_fields(ByteSlice body, u8 final, CsiSequence* out) {
     if (sequence->prefix == '<' && sequence->intermediate == 0U) {
         return decode_sgr_mouse(sequence, out_event);
     }
-    if (sequence->prefix == '?' && sequence->intermediate == 0U && sequence->final == 'u') {
+    if (sequence->prefix != '?') {
+        return false;
+    }
+    if (sequence->intermediate == 0U && sequence->final == 'u') {
+        u32 flags = 0U;
+        if (sequence->param_count > 0U) {
+            flags = sequence->params[0][0];
+        }
         *out_event = (InputEvent){
             .kind = INPUT_EVENT_KITTY_CAPS,
-            .as.kitty = { .flags = sequence->param_count > 0U ? sequence->params[0][0] : 0U },
+            .as.kitty = { .flags = flags },
         };
         return true;
     }
-    if (sequence->prefix == '?' && sequence->intermediate == 0U && sequence->final == 'c') {
+    if (sequence->intermediate == 0U && sequence->final == 'c') {
         *out_event = (InputEvent){ .kind = INPUT_EVENT_DA1 };
         return true;
     }
-    if (sequence->prefix == '?' && sequence->intermediate == '$' && sequence->final == 'y') {
-        u32 mode_number = sequence->param_count > 0U ? sequence->params[0][0] : 0U;
-        u32 value = sequence->param_count > 1U ? sequence->params[1][0] : 0U;
+    if (sequence->intermediate == '$' && sequence->final == 'y') {
+        u32 mode_number = 0U;
+        if (sequence->param_count > 0U) {
+            mode_number = sequence->params[0][0];
+        }
+        u32 value = 0U;
+        if (sequence->param_count > 1U) {
+            value = sequence->params[1][0];
+        }
         *out_event = (InputEvent){
             .kind = INPUT_EVENT_DEC_MODE_REPORT,
             .as.dec_mode = {
@@ -597,12 +703,18 @@ static void parse_csi_fields(ByteSlice body, u8 final, CsiSequence* out) {
         };
         return true;
     }
-    u32 raw_mods = sequence->param_count > 1U ? sequence->params[1][0] : 1U;
+    u32 raw_mods = 1U;
+    if (sequence->param_count > 1U) {
+        raw_mods = sequence->params[1][0];
+    }
     if (csi_event_type(sequence) == 3U && sequence->final != '~') {
         return false;
     }
     if (sequence->final == 'u') {
-        u32 key = sequence->param_count > 0U ? sequence->params[0][0] : 0U;
+        u32 key = 0U;
+        if (sequence->param_count > 0U) {
+            key = sequence->params[0][0];
+        }
         if (key == 0U) {
             return false;
         }
@@ -615,7 +727,10 @@ static void parse_csi_fields(ByteSlice body, u8 final, CsiSequence* out) {
         return true;
     }
     if (sequence->final == '~') {
-        u32 number = sequence->param_count > 0U ? sequence->params[0][0] : 0U;
+        u32 number = 0U;
+        if (sequence->param_count > 0U) {
+            number = sequence->params[0][0];
+        }
         if (number == 200U) {
             parser->in_paste = true;
             *out_event = (InputEvent){ .kind = INPUT_EVENT_PASTE_START };
@@ -755,7 +870,10 @@ static void parse_csi_fields(ByteSlice body, u8 final, CsiSequence* out) {
                 return false;
             }
             *out_body_end = index;
-            *out_term_len = remaining.ptr[index + 1ULL] == '\\' ? 2ULL : 0ULL;
+            *out_term_len = 0ULL;
+            if (remaining.ptr[index + 1ULL] == '\\') {
+                *out_term_len = 2ULL;
+            }
             return true;
         }
         index += 1ULL;
@@ -982,7 +1100,10 @@ void input_parser_destroy(InputParser* parser) {
  * STATUS_ERR_OVERFLOW on length overflow, or STATUS_ERR_OOM on growth failure
  */
 [[nodiscard]] ExecStatus input_parser_push(InputParser* parser, ByteSlice bytes) {
-    if (parser == nullptr || (bytes.ptr == nullptr && bytes.len != 0)) {
+    if (parser == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (bytes.ptr == nullptr && bytes.len != 0) {
         return STATUS_ERR_INVALID;
     }
     compact_if_needed(parser);
@@ -1003,7 +1124,10 @@ void input_parser_destroy(InputParser* parser) {
     InputEvent* out_event,
     bool* out_has_event
 ) {
-    if (parser == nullptr || out_event == nullptr || out_has_event == nullptr) {
+    if (parser == nullptr || out_event == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (out_has_event == nullptr) {
         return STATUS_ERR_INVALID;
     }
     *out_has_event = false;
@@ -1067,7 +1191,10 @@ void input_parser_destroy(InputParser* parser) {
     InputEvent* out_event,
     bool* out_has_event
 ) {
-    if (parser == nullptr || out_event == nullptr || out_has_event == nullptr) {
+    if (parser == nullptr || out_event == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (out_has_event == nullptr) {
         return STATUS_ERR_INVALID;
     }
     *out_has_event = false;

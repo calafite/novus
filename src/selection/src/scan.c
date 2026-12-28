@@ -54,13 +54,19 @@ void scan_init(Scan* scan, const Buffer* buffer) {
     if (scan->status != STATUS_OK) {
         return false;
     }
-    const u64 low = position > SCAN_MARGIN ? position - SCAN_MARGIN : 0U;
+    u64 low = 0U;
+    if (position > SCAN_MARGIN) {
+        low = position - SCAN_MARGIN;
+    }
     const u64 high = min_u64(scan->total, position + SCAN_MARGIN);
     if (covers(scan, low, high)) {
         return true;
     }
     const u64 half = SCAN_WINDOW / 2U;
-    const u64 base = position > half ? position - half : 0U;
+    u64 base = 0U;
+    if (position > half) {
+        base = position - half;
+    }
     const u64 length = min_u64(SCAN_WINDOW, scan->total - base);
     const ExecStatus status = buffer_read(scan->buf, base, length, scan->win);
     if (status != STATUS_OK) {
@@ -116,10 +122,14 @@ void scan_init(Scan* scan, const Buffer* buffer) {
     TextToken token = { 0 };
     [[maybe_unused]] const bool decoded = utf8_decode_next(bytes, relative, &token);
     assert(decoded);
+    u32 codepoint = token.codepoint;
+    if (token.is_raw_byte) {
+        codepoint = token.raw_byte;
+    }
     *out_unit = (ScanUnit){
         .start = position,
         .end = scan->base + next,
-        .cp = token.is_raw_byte ? token.raw_byte : token.codepoint,
+        .cp = codepoint,
         .is_raw = token.is_raw_byte,
     };
     return true;
@@ -134,7 +144,10 @@ void scan_init(Scan* scan, const Buffer* buffer) {
  * @return true when a unit was decoded, false at offset zero or on sticky error
  */
 [[nodiscard]] bool scan_unit_before(Scan* scan, u64 position, ScanUnit* out_unit) {
-    if (position == 0U || position > scan->total || !load(scan, position - 1U)) {
+    if (position == 0U || position > scan->total) {
+        return false;
+    }
+    if (!load(scan, position - 1U)) {
         return false;
     }
     const ByteSlice bytes = window(scan);
@@ -143,10 +156,14 @@ void scan_init(Scan* scan, const Buffer* buffer) {
     TextToken token = { 0 };
     [[maybe_unused]] const bool decoded = utf8_decode_next(bytes, prev, &token);
     assert(decoded);
+    u32 codepoint = token.codepoint;
+    if (token.is_raw_byte) {
+        codepoint = token.raw_byte;
+    }
     *out_unit = (ScanUnit){
         .start = scan->base + prev,
         .end = position,
-        .cp = token.is_raw_byte ? token.raw_byte : token.codepoint,
+        .cp = codepoint,
         .is_raw = token.is_raw_byte,
     };
     return true;
@@ -191,7 +208,10 @@ void scan_init(Scan* scan, const Buffer* buffer) {
  */
 [[nodiscard]] u64 scan_next_boundary(Scan* scan, u64 position) {
     ScanUnit unit = { 0 };
-    return scan_unit_at(scan, position, &unit) ? unit.end : position;
+    if (scan_unit_at(scan, position, &unit)) {
+        return unit.end;
+    }
+    return position;
 }
 
 /**
@@ -203,7 +223,10 @@ void scan_init(Scan* scan, const Buffer* buffer) {
  */
 [[nodiscard]] u64 scan_prev_boundary(Scan* scan, u64 position) {
     ScanUnit unit = { 0 };
-    return scan_unit_before(scan, position, &unit) ? unit.start : position;
+    if (scan_unit_before(scan, position, &unit)) {
+        return unit.start;
+    }
+    return position;
 }
 
 /**
@@ -253,13 +276,19 @@ void scan_line_at(Scan* scan, u64 line, ScanLine* out_line) {
     const bool has_lf = end_excl_lf < scan->total;
     u64 content_end = end_excl_lf;
     u8 byte = 0U;
-    if (has_lf && content_end > start && scan_byte(scan, content_end - 1U, &byte) && byte == '\r') {
-        content_end -= 1U;
+    if (has_lf && content_end > start) {
+        if (scan_byte(scan, content_end - 1U, &byte) && byte == '\r') {
+            content_end -= 1U;
+        }
+    }
+    u64 end = end_excl_lf;
+    if (has_lf) {
+        end = end_excl_lf + 1U;
     }
     *out_line = (ScanLine){
         .start = start,
         .content_end = content_end,
-        .end = has_lf ? end_excl_lf + 1U : end_excl_lf,
+        .end = end,
     };
 }
 
@@ -390,7 +419,8 @@ void scan_line_at(Scan* scan, u64 line, ScanLine* out_line) {
     if (unit.cp == '\t') {
         return tabstop - (column % tabstop);
     }
-    if (unit.cp < 0x20U || (unit.cp >= 0x7FU && unit.cp <= 0x9FU)) {
+    const bool is_c1 = unit.cp >= 0x7FU && unit.cp <= 0x9FU;
+    if (unit.cp < 0x20U || is_c1) {
         return 1U;
     }
     return grapheme_width(scan_unit_bytes(scan, unit), mode);

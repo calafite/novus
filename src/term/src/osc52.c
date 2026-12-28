@@ -159,7 +159,10 @@ constexpr u8 BASE64_VALUE_LIMIT = 64U;
  * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on growth failure
  */
 [[nodiscard]] ExecStatus base64_encode(ByteSlice source, ByteBuffer* out) {
-    if (out == nullptr || (source.ptr == nullptr && source.len != 0)) {
+    if (out == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (source.ptr == nullptr && source.len != 0) {
         return STATUS_ERR_INVALID;
     }
     byte_buffer_clear(out);
@@ -175,7 +178,10 @@ constexpr u8 BASE64_VALUE_LIMIT = 64U;
  * or STATUS_ERR_OOM on growth failure
  */
 [[nodiscard]] ExecStatus base64_decode(ByteSlice source, ByteBuffer* out) {
-    if (out == nullptr || (source.ptr == nullptr && source.len != 0)) {
+    if (out == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (source.ptr == nullptr && source.len != 0) {
         return STATUS_ERR_INVALID;
     }
     byte_buffer_clear(out);
@@ -225,7 +231,10 @@ constexpr u8 BASE64_VALUE_LIMIT = 64U;
  * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on growth failure
  */
 [[nodiscard]] ExecStatus osc52_build_copy(ByteSlice text, ByteBuffer* out_sequence) {
-    if (out_sequence == nullptr || (text.ptr == nullptr && text.len != 0)) {
+    if (out_sequence == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (text.ptr == nullptr && text.len != 0) {
         return STATUS_ERR_INVALID;
     }
     byte_buffer_clear(out_sequence);

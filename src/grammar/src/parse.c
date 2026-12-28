@@ -308,7 +308,10 @@ void grammar_parse_reset(GrammarParse* parse) {
             hi = mid;
         }
     }
-    u64 line_start = lo == 0 ? 0 : starts[lo - 1U];
+    u64 line_start = 0;
+    if (lo > 0) {
+        line_start = starts[lo - 1U];
+    }
     return (TSPoint){ .row = narrow_u32(lo), .column = narrow_u32(offset - line_start) };
 }
 
@@ -397,11 +400,19 @@ void grammar_parse_reset(GrammarParse* parse) {
 [[nodiscard]] static EditRec step_edit(const StepView* view, u64 index) {
     const Change* change = &view->items[index];
     u64 moved = view->new_starts[index];
+    if (view->inverse) {
+        return (EditRec){
+            .old_pos = moved,
+            .old_len = change->inserted_len,
+            .new_pos = change->pos,
+            .new_len = change->deleted_len,
+        };
+    }
     return (EditRec){
-        .old_pos = view->inverse ? moved : change->pos,
-        .old_len = view->inverse ? change->inserted_len : change->deleted_len,
-        .new_pos = view->inverse ? change->pos : moved,
-        .new_len = view->inverse ? change->deleted_len : change->inserted_len,
+        .old_pos = change->pos,
+        .old_len = change->deleted_len,
+        .new_pos = moved,
+        .new_len = change->inserted_len,
     };
 }
 
@@ -446,11 +457,13 @@ static void edit_tree(GrammarParse* parse) {
         const EditRec* edit = &recs[index - 1U];
         TSPoint start = point_of(parse, edit->old_pos);
         TSPoint old_end = point_of(parse, edit->old_pos + edit->old_len);
-        TSPoint new_end =
-            edit->nl_count == 0
-                ? (TSPoint){ .row = start.row, .column = start.column + narrow_u32(edit->new_len) }
-                : (TSPoint){ .row = start.row + narrow_u32(edit->nl_count),
-                             .column = narrow_u32(edit->tail) };
+        TSPoint new_end = { .row = start.row, .column = start.column + narrow_u32(edit->new_len) };
+        if (edit->nl_count != 0) {
+            new_end = (TSPoint){
+                .row = start.row + narrow_u32(edit->nl_count),
+                .column = narrow_u32(edit->tail),
+            };
+        }
         TSInputEdit ts_edit = {
             .start_byte = narrow_u32(edit->old_pos),
             .old_end_byte = narrow_u32(edit->old_pos + edit->old_len),
@@ -559,8 +572,11 @@ static void begin_edit(GrammarParse* parse) {
  * @param total total byte length of the post-edit buffer
  */
 static void finish_edit(GrammarParse* parse, u64 total) {
-    if (parse->tree != nullptr
-        && (parse->text_len != total || parse->text_len > GPARSE_MAX_BYTES)) {
+    if (parse->tree == nullptr) {
+        return;
+    }
+    const bool mismatched = parse->text_len != total || parse->text_len > GPARSE_MAX_BYTES;
+    if (mismatched) {
         drop_tree(parse);
     }
 }

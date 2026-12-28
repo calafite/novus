@@ -82,7 +82,10 @@ typedef struct {
     if (texts.count == 0U) {
         return slice_empty();
     }
-    return texts.count == 1U ? texts.items[0] : texts.items[index];
+    if (texts.count == 1U) {
+        return texts.items[0];
+    }
+    return texts.items[index];
 }
 
 typedef struct {

@@ -321,7 +321,10 @@ static void gen_glyph(WalkState* state, const WalkCtx* context, const Cluster* c
  * @return next source byte offset
  */
 [[nodiscard]] static u64 next_cluster_start(const WalkState* state) {
-    return state->reader.has_look ? state->reader.look_start : state->reader.stream.pos;
+    if (state->reader.has_look) {
+        return state->reader.look_start;
+    }
+    return state->reader.stream.pos;
 }
 
 /**
@@ -410,7 +413,9 @@ static void gen_next(WalkState* state, const WalkCtx* context) {
             .glyph_len = 1U,
         };
         state->cur.glyph[0] = ' ';
-    } else if (codepoint < 0x20U || (codepoint >= 0x7FU && codepoint <= 0x9FU)) {
+    } else if (codepoint < 0x20U) {
+        gen_control(state, context, &cluster, codepoint);
+    } else if (codepoint >= 0x7FU && codepoint <= 0x9FU) {
         gen_control(state, context, &cluster, codepoint);
     } else {
         gen_glyph(state, context, &cluster);
@@ -430,8 +435,10 @@ static void gen_next(WalkState* state, const WalkCtx* context) {
     u64 high = context->virt_count;
     while (low < high) {
         u64 mid = low + (high - low) / 2U;
-        bool before =
-            after ? context->virt[mid].byte <= byte_pos : context->virt[mid].byte < byte_pos;
+        bool before = context->virt[mid].byte < byte_pos;
+        if (after) {
+            before = context->virt[mid].byte <= byte_pos;
+        }
         if (before) {
             low = mid + 1U;
         } else {
@@ -674,9 +681,11 @@ static void cache_record(LayoutCache* cache, LayoutCheckpoint entry) {
     }
     u64 insert_at = cache_lower_bound(cache, entry.line_start, entry.byte_in_line);
     const LayoutCheckpoint* items = cache_items(cache);
-    if (insert_at < count && items[insert_at].line_start == entry.line_start
-        && items[insert_at].byte_in_line == entry.byte_in_line) {
-        return;
+    if (insert_at < count) {
+        const bool same_line = items[insert_at].line_start == entry.line_start;
+        if (same_line && items[insert_at].byte_in_line == entry.byte_in_line) {
+            return;
+        }
     }
     u64 entry_size = static_cast(u64, sizeof(LayoutCheckpoint));
     if (byte_buffer_resize(cache->checkpoints, (count + 1U) * entry_size) != STATUS_OK) {
@@ -688,17 +697,42 @@ static void cache_record(LayoutCache* cache, LayoutCheckpoint entry) {
 }
 
 /**
+ * report whether cached checkpoint keys match the active layout environment.
+ *
+ * @param cache non-null layout cache handle
+ * @param env non-null layout environment
+ * @param cols effective wrap column count, or zero when unwrapped
+ * @return true when all layout key parameters match
+ */
+[[nodiscard]] static bool cache_key_matches(
+    const LayoutCache* cache,
+    const LayoutEnv* env,
+    u64 cols
+) {
+    if (!cache->key_valid || cache->key_cols != cols) {
+        return false;
+    }
+    if (cache->key_tabstop != env->cfg.tabstop || cache->key_width_mode != env->cfg.width_mode) {
+        return false;
+    }
+    if (cache->key_virt_epoch != env->virt_epoch || cache->key_virt_count != env->virt_count) {
+        return false;
+    }
+    return cache->key_wrap == env->cfg.wrap && cache->key_wordwrap == env->cfg.wordwrap;
+}
+
+/**
  * invalidate cached checkpoints if env layout parameters differ from the stored key.
  *
  * @param env non-null layout environment with non-null cache
  */
 static void cache_sync(const LayoutEnv* env) {
     LayoutCache* cache = env->cache;
-    u64 cols = env->cfg.wrap ? static_cast(u64, env->text_cols) : 0U;
-    if (cache->key_valid && cache->key_cols == cols && cache->key_tabstop == env->cfg.tabstop
-        && cache->key_virt_epoch == env->virt_epoch && cache->key_virt_count == env->virt_count
-        && cache->key_width_mode == env->cfg.width_mode && cache->key_wrap == env->cfg.wrap
-        && cache->key_wordwrap == env->cfg.wordwrap) {
+    u64 cols = 0U;
+    if (env->cfg.wrap) {
+        cols = static_cast(u64, env->text_cols);
+    }
+    if (cache_key_matches(cache, env, cols)) {
         return;
     }
     byte_buffer_clear(cache->checkpoints);
@@ -724,9 +758,13 @@ static void cache_sync(const LayoutEnv* env) {
     assert(env->buf != nullptr);
     assert(env->text_cols >= 1U);
     cache_sync(env);
+    u64 wrap_cols = UNBOUNDED_COLS;
+    if (env->cfg.wrap) {
+        wrap_cols = static_cast(u64, env->text_cols);
+    }
     return (WalkCtx){
         .tabstop = max_u32(env->cfg.tabstop, 1U),
-        .wrap_cols = env->cfg.wrap ? static_cast(u64, env->text_cols) : UNBOUNDED_COLS,
+        .wrap_cols = wrap_cols,
         .width_mode = env->cfg.width_mode,
         .virt = env->virt,
         .virt_text = env->virt_text,
@@ -756,12 +794,17 @@ void layout_seek_rows(
     }
     LayoutCheckpoint checkpoint = { 0 };
     bool found = cache_find(env->cache, rel_query, &checkpoint);
-    u64 base = found ? checkpoint.byte_in_line : 0U;
+    u64 base = 0U;
+    u64 start_row = 0U;
+    if (found) {
+        base = checkpoint.byte_in_line;
+        start_row = checkpoint.visual_row;
+    }
     WalkState state = { 0 };
     TextSource source = buffer_text_source(env->buf);
     WalkOrigin origin = {
         .byte_pos = query.line_start + base,
-        .visual_row = found ? checkpoint.visual_row : 0U,
+        .visual_row = start_row,
         .resumed = found,
     };
     layout_walk_init(&state, context, source, origin);
@@ -769,24 +812,29 @@ void layout_seek_rows(
     for (;;) {
         WalkState next_state = state;
         bool line_end = layout_walk_row_advance(&next_state, context);
-        bool done = line_end || (query.kind == SEEK_ROW && state.row >= query.target)
-                    || (query.kind == SEEK_BYTE && query.target < next_state.consumed_end);
+        bool row_done = query.kind == SEEK_ROW && state.row >= query.target;
+        bool byte_done = query.kind == SEEK_BYTE && query.target < next_state.consumed_end;
+        bool done = line_end || row_done;
+        if (byte_done) {
+            done = true;
+        }
         if (done) {
             *out_range = (SeekRange){ .start = state, .next = next_state, .line_end = line_end };
             return;
         }
         state = next_state;
-        if (state.cur.lead && state.cur.byte - query.line_start >= next_cp
-            && !virt_at(context, state.cur.byte)) {
-            cache_record(
-                env->cache, (LayoutCheckpoint){
-                                .line_start = query.line_start,
-                                .byte_in_line = state.cur.byte - query.line_start,
-                                .visual_row = state.row,
-                                .visual_col = 0U,
-                            }
-            );
-            next_cp = state.cur.byte - query.line_start + CHECKPOINT_INTERVAL;
+        if (state.cur.lead && state.cur.byte - query.line_start >= next_cp) {
+            if (!virt_at(context, state.cur.byte)) {
+                cache_record(
+                    env->cache, (LayoutCheckpoint){
+                                    .line_start = query.line_start,
+                                    .byte_in_line = state.cur.byte - query.line_start,
+                                    .visual_row = state.row,
+                                    .visual_col = 0U,
+                                }
+                );
+                next_cp = state.cur.byte - query.line_start + CHECKPOINT_INTERVAL;
+            }
         }
     }
 }
@@ -812,11 +860,16 @@ void layout_nowrap_seek(
     }
     LayoutCheckpoint checkpoint = { 0 };
     bool found = cache_find(env->cache, rel_query, &checkpoint);
-    u64 base = found ? checkpoint.byte_in_line : 0U;
+    u64 base = 0U;
+    u64 start_col = 0U;
+    if (found) {
+        base = checkpoint.byte_in_line;
+        start_col = checkpoint.visual_col;
+    }
     TextSource source = buffer_text_source(env->buf);
     WalkOrigin origin = {
         .byte_pos = query.line_start + base,
-        .visual_col = found ? checkpoint.visual_col : 0U,
+        .visual_col = start_col,
         .resumed = found,
     };
     layout_walk_init(out_state, context, source, origin);
@@ -826,26 +879,31 @@ void layout_nowrap_seek(
         if (unit->kind == UNIT_EOL) {
             return;
         }
-        bool stop = query.kind == SEEK_BYTE ? unit->byte + unit->byte_len > query.target
-                                            : out_state->col + unit->width > query.target;
-        stop = stop
-               || (query.kind == SEEK_BYTE && context->cursor_before_virt && unit->kind == UNIT_VIRT
-                   && unit->byte >= query.target);
+        bool stop = out_state->col + unit->width > query.target;
+        if (query.kind == SEEK_BYTE) {
+            stop = unit->byte + unit->byte_len > query.target;
+        }
         if (stop) {
             return;
         }
+        if (query.kind == SEEK_BYTE && context->cursor_before_virt) {
+            if (unit->kind == UNIT_VIRT && unit->byte >= query.target) {
+                return;
+            }
+        }
         static_cast(void, layout_walk_place_current(out_state, context));
-        if (out_state->cur.lead && out_state->cur.byte - query.line_start >= next_cp
-            && !virt_at(context, out_state->cur.byte)) {
-            cache_record(
-                env->cache, (LayoutCheckpoint){
-                                .line_start = query.line_start,
-                                .byte_in_line = out_state->cur.byte - query.line_start,
-                                .visual_row = 0U,
-                                .visual_col = out_state->col,
-                            }
-            );
-            next_cp = out_state->cur.byte - query.line_start + CHECKPOINT_INTERVAL;
+        if (out_state->cur.lead && out_state->cur.byte - query.line_start >= next_cp) {
+            if (!virt_at(context, out_state->cur.byte)) {
+                cache_record(
+                    env->cache, (LayoutCheckpoint){
+                                    .line_start = query.line_start,
+                                    .byte_in_line = out_state->cur.byte - query.line_start,
+                                    .visual_row = 0U,
+                                    .visual_col = out_state->col,
+                                }
+                );
+                next_cp = out_state->cur.byte - query.line_start + CHECKPOINT_INTERVAL;
+            }
         }
     }
 }
@@ -976,7 +1034,10 @@ void layout_cache_invalidate_all(LayoutCache* cache) {
         return false;
     }
     bool has_lf = end_pos < remap->old_total;
-    u64 extent_end = has_lf ? end_pos + 1U : end_pos;
+    u64 extent_end = end_pos;
+    if (has_lf) {
+        extent_end = end_pos + 1U;
+    }
     for (u64 index = first; index < remap->count && remap->items[index].pos < extent_end;
          index += 1U) {
         if (remap->items[index].deleted_len > 0 || remap->items[index].pos < end_pos) {
@@ -1004,7 +1065,10 @@ void layout_cache_invalidate_all(LayoutCache* cache) {
     u64 first = first_ending_after(remap->items, remap->count, start_pos);
     u64 mapped = change_map_pos(remap->changes, start_pos, ASSOC_AFTER);
     *out_start = mapped;
-    *out_limit = first < remap->count ? remap->items[first].pos : start_pos;
+    *out_limit = start_pos;
+    if (first < remap->count) {
+        *out_limit = remap->items[first].pos;
+    }
     if (first == remap->count) {
         const Change* last = &remap->items[remap->count - 1U];
         if (last->pos + last->deleted_len < start_pos) {
@@ -1025,8 +1089,10 @@ void layout_cache_invalidate_all(LayoutCache* cache) {
     if (range.status != STATUS_OK) {
         return LINE_DROP;
     }
-    return line_bytes_intact(remap, start_pos, first, range.end.raw - mapped) ? LINE_KEEP
-                                                                              : LINE_PREFIX;
+    if (line_bytes_intact(remap, start_pos, first, range.end.raw - mapped)) {
+        return LINE_KEEP;
+    }
+    return LINE_PREFIX;
 }
 
 /**
@@ -1210,9 +1276,10 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
         if (state.cur.kind == UNIT_EOL || state.cur.byte + state.cur.byte_len > byte_pos) {
             break;
         }
-        if (context.cursor_before_virt && state.cur.kind == UNIT_VIRT
-            && state.cur.byte >= byte_pos) {
-            break;
+        if (context.cursor_before_virt && state.cur.kind == UNIT_VIRT) {
+            if (state.cur.byte >= byte_pos) {
+                break;
+            }
         }
         static_cast(void, layout_walk_place_current(&state, &context));
     }
@@ -1311,17 +1378,31 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
     TextSource source = buffer_text_source(env->buf);
     u16 gutter = layout_gutter_width(env->buf, &env->cfg, rect.w);
     u64 rel_col = static_cast(u64, cell.column) - rect.x;
-    u64 visual_col = rel_col > gutter ? rel_col - gutter : 0U;
-    visual_col += env->cfg.wrap ? 0U : anchor->horiz_col;
+    u64 visual_col = 0U;
+    if (rel_col > gutter) {
+        visual_col = rel_col - gutter;
+    }
+    if (!env->cfg.wrap) {
+        visual_col += anchor->horiz_col;
+    }
     u64 remaining = static_cast(u64, cell.row) - rect.y;
     u64 line_idx = 0;
     u64 line_start = 0;
     TRY(layout_line_of_byte(source, anchor->top_line_byte, &line_idx, &line_start));
     u64 line_count = text_source_line_count(source);
-    u64 row_in_line = env->cfg.wrap ? anchor->top_visual_row : 0U;
+    u64 row_in_line = 0U;
+    if (env->cfg.wrap) {
+        row_in_line = anchor->top_visual_row;
+    }
     for (;;) {
-        u64 rows = env->cfg.wrap ? layout_count_visual_rows(env, line_start) : 1U;
-        u64 left = rows > row_in_line ? rows - row_in_line : 1U;
+        u64 rows = 1U;
+        if (env->cfg.wrap) {
+            rows = layout_count_visual_rows(env, line_start);
+        }
+        u64 left = 1U;
+        if (rows > row_in_line) {
+            left = rows - row_in_line;
+        }
         if (remaining < left) {
             *out_byte = layout_visual_to_byte(env, line_start, row_in_line + remaining, visual_col);
             return STATUS_OK;

@@ -93,6 +93,51 @@ typedef struct {
 }
 
 /**
+ * compare colors, attributes, and display width of two cells.
+ *
+ * @param left_cell first cell to compare
+ * @param right_cell second cell to compare
+ * @return true when visual style fields and width match
+ */
+[[nodiscard]] static bool cell_style_equal(const Cell* left_cell, const Cell* right_cell) {
+    if (!color_eq(left_cell->fg, right_cell->fg) || !color_eq(left_cell->bg, right_cell->bg)) {
+        return false;
+    }
+    return left_cell->attrs == right_cell->attrs && left_cell->width == right_cell->width;
+}
+
+/**
+ * report whether a cell stores its grapheme bytes inline.
+ *
+ * @param cell non-null cell to inspect
+ * @return true when cell does not reference the overflow pool
+ */
+[[nodiscard]] static bool cell_is_inline(const Cell* cell) {
+    return cell->len_tag != CELL_LEN_OVERFLOW;
+}
+
+/**
+ * compare the inline grapheme bytes of two non-overflow cells.
+ *
+ * @param left_cell first inline cell
+ * @param right_cell second inline cell
+ * @return true when inline byte lengths and contents match
+ */
+[[nodiscard]] static bool inline_bytes_equal(const Cell* left_cell, const Cell* right_cell) {
+    if (left_cell->len_tag != right_cell->len_tag) {
+        return false;
+    }
+    if (left_cell->len_tag == 0U) {
+        return true;
+    }
+    return memcmp(
+               left_cell->cluster.inline_bytes, right_cell->cluster.inline_bytes,
+               static_cast(usize, left_cell->len_tag)
+           )
+           == 0;
+}
+
+/**
  * compare two cells owned by potentially different grids for visual equality.
  *
  * @param left_grid grid owning left_cell
@@ -107,23 +152,15 @@ typedef struct {
     const CellGrid* right_grid,
     const Cell* right_cell
 ) {
-    if (!color_eq(left_cell->fg, right_cell->fg) || !color_eq(left_cell->bg, right_cell->bg)
-        || left_cell->attrs != right_cell->attrs || left_cell->width != right_cell->width) {
+    if (!cell_style_equal(left_cell, right_cell)) {
         return false;
     }
-    if (left_cell->len_tag != CELL_LEN_OVERFLOW && right_cell->len_tag != CELL_LEN_OVERFLOW) {
-        if (left_cell->len_tag != right_cell->len_tag) {
-            return false;
-        }
-        return left_cell->len_tag == 0U
-               || memcmp(
-                      left_cell->cluster.inline_bytes, right_cell->cluster.inline_bytes,
-                      static_cast(usize, left_cell->len_tag)
-                  ) == 0;
+    if (cell_is_inline(left_cell) && cell_is_inline(right_cell)) {
+        return inline_bytes_equal(left_cell, right_cell);
     }
-    return slice_eq(
-        cell_grid_cell_bytes(left_grid, left_cell), cell_grid_cell_bytes(right_grid, right_cell)
-    );
+    ByteSlice left_bytes = cell_grid_cell_bytes(left_grid, left_cell);
+    ByteSlice right_bytes = cell_grid_cell_bytes(right_grid, right_cell);
+    return slice_eq(left_bytes, right_bytes);
 }
 
 /**
@@ -224,9 +261,12 @@ typedef struct {
     CellStyle* current,
     CellStyle target
 ) {
-    if (color_eq(current->foreground, target.foreground)
-        && color_eq(current->background, target.background) && current->attrs == target.attrs) {
-        return STATUS_OK;
+    bool same_fg = color_eq(current->foreground, target.foreground);
+    bool same_bg = color_eq(current->background, target.background);
+    if (same_fg && same_bg) {
+        if (current->attrs == target.attrs) {
+            return STATUS_OK;
+        }
     }
     TRY(byte_buffer_append(out, SLICE_LIT("\x1b[")));
     bool is_first = true;
@@ -352,12 +392,15 @@ static void clear_orphaned_wide_half(CellGrid* grid, u16 row, u16 column) {
     FlushState* state,
     ByteBuffer* out_ansi
 ) {
-    if (!state->hardware_valid || state->hardware_row != dirty.row
-        || state->hardware_col != dirty.column) {
+    if (!state->hardware_valid) {
         TRY(emit_cursor_move(out_ansi, dirty.row, dirty.column));
         state->hardware_row = dirty.row;
         state->hardware_col = dirty.column;
         state->hardware_valid = true;
+    } else if (state->hardware_row != dirty.row || state->hardware_col != dirty.column) {
+        TRY(emit_cursor_move(out_ansi, dirty.row, dirty.column));
+        state->hardware_row = dirty.row;
+        state->hardware_col = dirty.column;
     }
     CellStyle target_style = {
         .foreground = dirty.cell->fg,
@@ -390,22 +433,27 @@ static void clear_orphaned_wide_half(CellGrid* grid, u16 row, u16 column) {
     CellStyle current,
     ByteBuffer* out_ansi
 ) {
-    if (current.attrs != 0U || !color_is_default(current.foreground)
-        || !color_is_default(current.background)) {
+    const bool default_colors =
+        color_is_default(current.foreground) && color_is_default(current.background);
+    if (current.attrs != 0U || !default_colors) {
         TRY(byte_buffer_append(out_ansi, SLICE_LIT("\x1b[0m")));
     }
-    TRY(byte_buffer_append(
-        out_ansi, cursor.visible ? SLICE_LIT("\x1b[?25h\x1b[") : SLICE_LIT("\x1b[?25l\x1b[")
-    ));
+    ByteSlice show_cursor = SLICE_LIT("\x1b[?25l\x1b[");
+    if (cursor.visible) {
+        show_cursor = SLICE_LIT("\x1b[?25h\x1b[");
+    }
+    TRY(byte_buffer_append(out_ansi, show_cursor));
     TRY(append_u32(out_ansi, static_cast(u32, cursor.shape)));
     TRY(byte_buffer_append(out_ansi, SLICE_LIT(" q")));
     if (composer->rows > 0U && composer->cols > 0U) {
-        u16 clamped_row = cursor.row < composer->rows
-                              ? cursor.row
-                              : narrow_u16(static_cast(u32, composer->rows) - 1U);
-        u16 clamped_col = cursor.column < composer->cols
-                              ? cursor.column
-                              : narrow_u16(static_cast(u32, composer->cols) - 1U);
+        u16 clamped_row = narrow_u16(static_cast(u32, composer->rows) - 1U);
+        if (cursor.row < composer->rows) {
+            clamped_row = cursor.row;
+        }
+        u16 clamped_col = narrow_u16(static_cast(u32, composer->cols) - 1U);
+        if (cursor.column < composer->cols) {
+            clamped_col = cursor.column;
+        }
         TRY(emit_cursor_move(out_ansi, clamped_row, clamped_col));
     }
     return byte_buffer_append(out_ansi, SLICE_LIT("\x1b[?2026l"));
@@ -551,7 +599,10 @@ void cell_grid_clear(CellGrid* grid) {
  * STATUS_ERR_OVERFLOW on overflow pool limit, or STATUS_ERR_OOM on pool growth failure
  */
 [[nodiscard]] ExecStatus cell_grid_put(CellGrid* grid, CellPutSpec spec) {
-    if (grid == nullptr || (spec.cluster.ptr == nullptr && spec.cluster.len != 0)) {
+    if (grid == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (spec.cluster.ptr == nullptr && spec.cluster.len != 0) {
         return STATUS_ERR_INVALID;
     }
     if (spec.row >= grid->rows || spec.column >= grid->cols) {
@@ -560,7 +611,10 @@ void cell_grid_clear(CellGrid* grid) {
     clear_orphaned_wide_half(grid, spec.row, spec.column);
 
     Cell* target = mutable_cell_at(grid, spec.row, spec.column);
-    u8 normalized_width = spec.width == 2U ? 2U : 1U;
+    u8 normalized_width = 1U;
+    if (spec.width == 2U) {
+        normalized_width = 2U;
+    }
     if (normalized_width == 2U && static_cast(u32, spec.column) + 1U >= grid->cols) {
         *target = make_blank_cell();
         target->fg = spec.style.foreground;
@@ -801,9 +855,10 @@ void composer_begin_frame(ScreenComposer* composer) {
                 continue;
             }
             const Cell* front_cell = cell_grid_at(composer->front, row, col);
-            if (!composer->force_full
-                && cells_equal(composer->back, back_cell, composer->front, front_cell)) {
-                continue;
+            if (!composer->force_full) {
+                if (cells_equal(composer->back, back_cell, composer->front, front_cell)) {
+                    continue;
+                }
             }
             TRY(emit_dirty_cell(
                 composer, (DirtyCell){ .cell = back_cell, .row = row, .column = col }, &state,

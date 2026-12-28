@@ -211,7 +211,11 @@ static void rebuild_restore_sequence(const TtySession* tty) {
 static void query_window_size(TtySession* tty) {
     struct winsize size;
     memset(&size, 0, sizeof(size));
-    if (ioctl(tty->tty_fd, TIOCGWINSZ, &size) == 0 && size.ws_row > 0 && size.ws_col > 0) {
+    bool has_size = false;
+    if (ioctl(tty->tty_fd, TIOCGWINSZ, &size) == 0) {
+        has_size = size.ws_row > 0 && size.ws_col > 0;
+    }
+    if (has_size) {
         tty->rows = size.ws_row;
         tty->cols = size.ws_col;
     } else if (tty->rows == 0 || tty->cols == 0) {
@@ -356,8 +360,15 @@ static void close_signal_pipe(void) {
     }
     for (u32 index = 0; index < 2U; index += 1U) {
         i32 flags = fcntl(g_sig_pipe[index], F_GETFL, 0);
-        if (flags < 0 || fcntl(g_sig_pipe[index], F_SETFL, flags | O_NONBLOCK) != 0
-            || fcntl(g_sig_pipe[index], F_SETFD, FD_CLOEXEC) != 0) {
+        if (flags < 0) {
+            close_signal_pipe();
+            return STATUS_ERR_IO;
+        }
+        if (fcntl(g_sig_pipe[index], F_SETFL, flags | O_NONBLOCK) != 0) {
+            close_signal_pipe();
+            return STATUS_ERR_IO;
+        }
+        if (fcntl(g_sig_pipe[index], F_SETFD, FD_CLOEXEC) != 0) {
             close_signal_pipe();
             return STATUS_ERR_IO;
         }
@@ -780,7 +791,8 @@ void tty_close(TtySession* tty) {
     CapabilityReplies first = { 0 };
     TRY(await_da1(tty, parser, &first));
 
-    if (first.got_mode_2027 && (first.mode_2027_value == 1U || first.mode_2027_value == 2U)) {
+    bool mode_2027_supported = first.mode_2027_value == 1U || first.mode_2027_value == 2U;
+    if (first.got_mode_2027 && mode_2027_supported) {
         TRY(tty_write_all(tty, SLICE_LIT("\x1b[?2027h")));
         tty->grapheme_mode_enabled = true;
         tty->width_mode = WIDTH_MODE_UNICODE;
@@ -791,7 +803,11 @@ void tty_close(TtySession* tty) {
         CapabilityReplies probe = { 0 };
         TRY(await_da1(tty, parser, &probe));
         bool is_wide = probe.got_cursor_pos && probe.cursor_column >= 3U;
-        tty->width_mode = is_wide ? WIDTH_MODE_UNICODE : WIDTH_MODE_LEGACY;
+        if (is_wide) {
+            tty->width_mode = WIDTH_MODE_UNICODE;
+        } else {
+            tty->width_mode = WIDTH_MODE_LEGACY;
+        }
     }
 
     if (first.got_kitty) {
@@ -815,7 +831,11 @@ void tty_close(TtySession* tty) {
     if (tty->mouse_enabled == enabled) {
         return STATUS_OK;
     }
-    TRY(tty_write_all(tty, slice_from_cstr(enabled ? MOUSE_ENABLE : MOUSE_DISABLE)));
+    const char* sequence = MOUSE_DISABLE;
+    if (enabled) {
+        sequence = MOUSE_ENABLE;
+    }
+    TRY(tty_write_all(tty, slice_from_cstr(sequence)));
     tty->mouse_enabled = enabled;
     rebuild_restore_sequence(tty);
     return STATUS_OK;

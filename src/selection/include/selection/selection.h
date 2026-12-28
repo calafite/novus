@@ -32,7 +32,10 @@ constexpr u8 SEL_BLOB_VERSION = 1;
  * @return minimum of anchor and head
  */
 [[nodiscard]] static inline u64 sel_start(Selection selection) {
-    return selection.anchor < selection.head ? selection.anchor : selection.head;
+    if (selection.anchor < selection.head) {
+        return selection.anchor;
+    }
+    return selection.head;
 }
 
 /**
@@ -42,7 +45,10 @@ constexpr u8 SEL_BLOB_VERSION = 1;
  * @return maximum of anchor and head
  */
 [[nodiscard]] static inline u64 sel_end(Selection selection) {
-    return selection.anchor < selection.head ? selection.head : selection.anchor;
+    if (selection.anchor < selection.head) {
+        return selection.head;
+    }
+    return selection.anchor;
 }
 
 /**
@@ -94,8 +100,10 @@ constexpr u8 SEL_BLOB_VERSION = 1;
  * @return directed selection range
  */
 [[nodiscard]] static inline Selection sel_from_range(u64 start, u64 end, bool forward) {
-    return forward ? (Selection){ .anchor = start, .head = end }
-                   : (Selection){ .anchor = end, .head = start };
+    if (forward) {
+        return (Selection){ .anchor = start, .head = end };
+    }
+    return (Selection){ .anchor = end, .head = start };
 }
 
 /**

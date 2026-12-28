@@ -46,9 +46,14 @@ typedef struct {
     bool* out_touches_edge
 ) {
     const u64 total = buffer_total_bytes(request->buffer);
-    const u64 base = request->position > request->half ? request->position - request->half : 0U;
-    const u64 end =
-        request->position + request->half < total ? request->position + request->half : total;
+    u64 base = 0U;
+    if (request->position > request->half) {
+        base = request->position - request->half;
+    }
+    u64 end = total;
+    if (request->position + request->half < total) {
+        end = request->position + request->half;
+    }
     const u64 length = end - base;
     void* raw = nullptr;
     TRY(arena_alloc(request->scratch, length, 1U, &raw));
@@ -106,7 +111,10 @@ typedef struct {
             .operation = operation,
         };
         status = break_in_window(&request, out_position, &touches_edge);
-        if (status != STATUS_OK || !touches_edge || half >= WINDOW_HALF_MAX) {
+        if (status != STATUS_OK || !touches_edge) {
+            break;
+        }
+        if (half >= WINDOW_HALF_MAX) {
             break;
         }
         half *= 2U;

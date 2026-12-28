@@ -243,12 +243,20 @@ constexpr u32 CATALOG_COUNT = static_cast(u32, sizeof(CATALOG) / sizeof(CATALOG[
  * @return next word slice, or empty at end of text
  */
 [[nodiscard]] static ByteSlice next_word(ByteSlice text, u64* cursor) {
-    while (*cursor < text.len && (text.ptr[*cursor] == ' ' || text.ptr[*cursor] == '\t')) {
+    while (*cursor < text.len) {
+        const u8 ch = text.ptr[*cursor];
+        if (ch != ' ' && ch != '\t') {
+            break;
+        }
         *cursor += 1U;
     }
     u64 start = *cursor;
-    while (*cursor < text.len && text.ptr[*cursor] != ' ' && text.ptr[*cursor] != '\t'
-           && text.ptr[*cursor] != '\r') {
+    while (*cursor < text.len) {
+        const u8 ch = text.ptr[*cursor];
+        const bool is_space = ch == ' ' || ch == '\t';
+        if (is_space || ch == '\r') {
+            break;
+        }
         *cursor += 1U;
     }
     return slice_sub(text, start, *cursor);
@@ -261,7 +269,10 @@ constexpr u32 CATALOG_COUNT = static_cast(u32, sizeof(CATALOG) / sizeof(CATALOG[
  * @return interpreter basename slice, or empty when absent
  */
 [[nodiscard]] static ByteSlice shebang_interpreter(ByteSlice line) {
-    if (line.len < 2U || line.ptr[0] != '#' || line.ptr[1] != '!') {
+    if (line.len < 2U) {
+        return slice_empty();
+    }
+    if (line.ptr[0] != '#' || line.ptr[1] != '!') {
         return slice_empty();
     }
     u64 pos = 2U;

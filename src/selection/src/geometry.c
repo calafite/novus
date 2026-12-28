@@ -122,7 +122,10 @@ typedef struct {
     u64 column = 0U;
     u64 position = line.start;
     ScanUnit unit = { 0 };
-    while (column < goal && position < line.content_end && scan_unit_at(scan, position, &unit)) {
+    while (column < goal && position < line.content_end) {
+        if (!scan_unit_at(scan, position, &unit)) {
+            break;
+        }
         column += scan_unit_width(scan, unit, column, context->tabstop, context->width_mode);
         position = unit.end;
     }
@@ -170,22 +173,28 @@ typedef struct {
  */
 [[nodiscard]] static bool shifted_copy(const CopyRequest* request, Selection* out_copy) {
     const bool down = request->direction == SEL_COPY_DOWN;
-    const u64 anchor_line = down ? request->shape->anchor_line + request->offset
-                                 : request->shape->anchor_line - request->offset;
-    const u64 cursor_line = down ? request->shape->cursor_line + request->offset
-                                 : request->shape->cursor_line - request->offset;
+    u64 anchor_line = request->shape->anchor_line - request->offset;
+    u64 cursor_line = request->shape->cursor_line - request->offset;
+    if (down) {
+        anchor_line = request->shape->anchor_line + request->offset;
+        cursor_line = request->shape->cursor_line + request->offset;
+    }
     ScanLine anchor_info = { 0 };
     ScanLine cursor_info = { 0 };
     scan_line_at(request->scan, anchor_line, &anchor_info);
     scan_line_at(request->scan, cursor_line, &cursor_info);
     u64 anchor_pos = 0U;
     u64 cursor_pos = 0U;
-    if (!position_at_exact_column(
-            request->context, request->scan, anchor_info, request->shape->anchor_col, &anchor_pos
-        )
-        || !position_at_exact_column(
-            request->context, request->scan, cursor_info, request->shape->cursor_col, &cursor_pos
-        )) {
+    const bool anchor_ok = position_at_exact_column(
+        request->context, request->scan, anchor_info, request->shape->anchor_col, &anchor_pos
+    );
+    if (!anchor_ok) {
+        return false;
+    }
+    const bool cursor_ok = position_at_exact_column(
+        request->context, request->scan, cursor_info, request->shape->cursor_col, &cursor_pos
+    );
+    if (!cursor_ok) {
         return false;
     }
     if (request->original.head > request->original.anchor) {
@@ -233,10 +242,10 @@ typedef struct {
         u32 made = 0U;
         for (u64 step = 1U; made < count; step += 1U) {
             const u64 offset = step * shape.height;
-            const bool in_range =
-                direction == SEL_COPY_DOWN
-                    ? max_u64(shape.anchor_line, shape.cursor_line) + offset <= last_line
-                    : min_u64(shape.anchor_line, shape.cursor_line) >= offset;
+            bool in_range = min_u64(shape.anchor_line, shape.cursor_line) >= offset;
+            if (direction == SEL_COPY_DOWN) {
+                in_range = max_u64(shape.anchor_line, shape.cursor_line) + offset <= last_line;
+            }
             if (!in_range) {
                 break;
             }

@@ -247,8 +247,9 @@ void sel_set_set_primary(SelectionSet* set, u64 index) {
     const Selection* left_items = sel_set_items(left);
     const Selection* right_items = sel_set_items(right);
     for (u64 index = 0U; index < count; index += 1U) {
-        if (left_items[index].anchor != right_items[index].anchor
-            || left_items[index].head != right_items[index].head) {
+        const bool same_anchor = left_items[index].anchor == right_items[index].anchor;
+        const bool same_head = left_items[index].head == right_items[index].head;
+        if (!same_anchor || !same_head) {
             return false;
         }
     }
@@ -291,7 +292,8 @@ void sel_set_set_primary(SelectionSet* set, u64 index) {
         if (start < prev_end) {
             return false;
         }
-        if (start == prev_end && sel_is_empty(items[index]) && sel_is_empty(items[index - 1U])) {
+        const bool both_empty = sel_is_empty(items[index]) && sel_is_empty(items[index - 1U]);
+        if (start == prev_end && both_empty) {
             return false;
         }
     }
@@ -442,7 +444,8 @@ static void merge_pass(const SortEntry* source, SortEntry* dest, u64 count, u64 
 static void group_absorb(MergeGroup* group, Selection selection, bool is_primary) {
     const u64 end = sel_end(selection);
     const bool directed = !sel_is_empty(selection);
-    if (directed && (!group->dir_set || end >= group->dir_end)) {
+    const bool replace_dir = !group->dir_set || end >= group->dir_end;
+    if (directed && replace_dir) {
         group->dir_set = true;
         group->dir_end = end;
         group->dir_forward = sel_is_forward(selection);
@@ -649,7 +652,10 @@ static void group_absorb(MergeGroup* group, Selection selection, bool is_primary
         const u64 start = sel_start(items[index]);
         const u64 length = sel_len(items[index]);
         assert(sel_end(items[index]) <= POSITION_LIMIT);
-        const u64 backward = !sel_is_empty(items[index]) && !sel_is_forward(items[index]) ? 1U : 0U;
+        u64 backward = 0U;
+        if (!sel_is_empty(items[index]) && !sel_is_forward(items[index])) {
+            backward = 1U;
+        }
         TRY(put_varint(out_buffer, start - prev_end));
         TRY(put_varint(out_buffer, (length << 1U) | backward));
         prev_end = sel_end(items[index]);
@@ -709,7 +715,10 @@ static void group_absorb(MergeGroup* group, Selection selection, bool is_primary
     if (count > (blob.len - cursor) / BLOB_MIN_SEL_BYTES) {
         return STATUS_ERR_INVALID;
     }
-    if (count == 0U ? primary != 0U : primary >= count) {
+    if (count == 0U && primary != 0U) {
+        return STATUS_ERR_INVALID;
+    }
+    if (count > 0U && primary >= count) {
         return STATUS_ERR_INVALID;
     }
     TRY(byte_buffer_reserve(set->items, count * static_cast(u64, sizeof(Selection))));

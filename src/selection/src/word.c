@@ -38,13 +38,26 @@ typedef struct {
  * @return true when codepoint is whitespace
  */
 [[nodiscard]] static bool is_unicode_space(u32 codepoint) {
-    if (codepoint == ' ' || (codepoint >= 0x09U && codepoint <= 0x0DU)) {
+    if (codepoint >= 0x09U && codepoint <= 0x0DU) {
         return true;
     }
-    return codepoint == 0x85U || codepoint == 0xA0U || codepoint == 0x1680U
-           || (codepoint >= 0x2000U && codepoint <= 0x200AU) || codepoint == 0x2028U
-           || codepoint == 0x2029U || codepoint == 0x202FU || codepoint == 0x205FU
-           || codepoint == 0x3000U;
+    if (codepoint >= 0x2000U && codepoint <= 0x200AU) {
+        return true;
+    }
+    switch (codepoint) {
+    case ' ':
+    case 0x85U:
+    case 0xA0U:
+    case 0x1680U:
+    case 0x2028U:
+    case 0x2029U:
+    case 0x202FU:
+    case 0x205FU:
+    case 0x3000U:
+        return true;
+    default:
+        return false;
+    }
 }
 
 /**
@@ -101,12 +114,18 @@ typedef struct {
         if (is_ascii_word(codepoint)) {
             return WORD_CAT_WORD;
         }
-        return (codepoint < 0x20U || codepoint == 0x7FU) ? WORD_CAT_OTHER : WORD_CAT_PUNCT;
+        if (codepoint < 0x20U || codepoint == 0x7FU) {
+            return WORD_CAT_OTHER;
+        }
+        return WORD_CAT_PUNCT;
     }
     if (codepoint >= 0x80U && codepoint <= 0x9FU) {
         return WORD_CAT_OTHER;
     }
-    return is_non_word_cp(codepoint) ? WORD_CAT_PUNCT : WORD_CAT_WORD;
+    if (is_non_word_cp(codepoint)) {
+        return WORD_CAT_PUNCT;
+    }
+    return WORD_CAT_WORD;
 }
 
 /**
@@ -128,10 +147,12 @@ typedef struct {
  * @return true when a boundary separates left and right
  */
 [[nodiscard]] bool word_cat_boundary(WordCat left, WordCat right, bool long_word) {
-    if (long_word
-        && ((left == WORD_CAT_WORD && right == WORD_CAT_PUNCT)
-            || (left == WORD_CAT_PUNCT && right == WORD_CAT_WORD))) {
-        return false;
+    if (long_word) {
+        const bool word_to_punct = left == WORD_CAT_WORD && right == WORD_CAT_PUNCT;
+        const bool punct_to_word = left == WORD_CAT_PUNCT && right == WORD_CAT_WORD;
+        if (word_to_punct || punct_to_word) {
+            return false;
+        }
     }
     return left != right;
 }
@@ -144,8 +165,10 @@ typedef struct {
  * @return true when a unit exists in the iterator direction
  */
 [[nodiscard]] static bool iter_ahead(UnitIter* iter, ScanUnit* out_unit) {
-    return iter->reverse ? scan_unit_before(iter->scan, iter->position, out_unit)
-                         : scan_unit_at(iter->scan, iter->position, out_unit);
+    if (iter->reverse) {
+        return scan_unit_before(iter->scan, iter->position, out_unit);
+    }
+    return scan_unit_at(iter->scan, iter->position, out_unit);
 }
 
 /**
@@ -156,8 +179,10 @@ typedef struct {
  * @return true when a unit exists opposite the iterator direction
  */
 [[nodiscard]] static bool iter_behind(UnitIter* iter, ScanUnit* out_unit) {
-    return iter->reverse ? scan_unit_at(iter->scan, iter->position, out_unit)
-                         : scan_unit_before(iter->scan, iter->position, out_unit);
+    if (iter->reverse) {
+        return scan_unit_at(iter->scan, iter->position, out_unit);
+    }
+    return scan_unit_before(iter->scan, iter->position, out_unit);
 }
 
 /**
@@ -167,7 +192,11 @@ typedef struct {
  * @param unit unit just consumed
  */
 static void iter_advance(UnitIter* iter, ScanUnit unit) {
-    iter->position = iter->reverse ? unit.start : unit.end;
+    if (iter->reverse) {
+        iter->position = unit.start;
+    } else {
+        iter->position = unit.end;
+    }
 }
 
 /**
@@ -267,14 +296,18 @@ static void iter_advance(UnitIter* iter, ScanUnit unit) {
     u32 count
 ) {
     const bool reverse = target == WORD_PREV_START;
-    if ((reverse && selection.head == 0U) || (!reverse && selection.head == scan->total)) {
+    const bool at_start = reverse && selection.head == 0U;
+    const bool at_end = !reverse && selection.head == scan->total;
+    if (at_start || at_end) {
         return selection;
     }
     Selection span = { 0 };
     if (reverse) {
         span.anchor = selection.head;
-        span.head = selection.anchor < selection.head ? scan_prev_boundary(scan, selection.head)
-                                                      : selection.head;
+        span.head = selection.head;
+        if (selection.anchor < selection.head) {
+            span.head = scan_prev_boundary(scan, selection.head);
+        }
     } else if (selection.anchor < selection.head) {
         span.anchor = scan_prev_boundary(scan, selection.head);
         span.head = selection.head;
