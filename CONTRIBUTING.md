@@ -37,7 +37,7 @@ meson test -C build conventions encapsulation
 python3 -m unittest tests/test_source_headers.py tests/test_conventions.py tests/test_encapsulation.py
 ```
 
-`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length and parameter limits, banned constructs, and the acyclic module DAG across `src/`. `tools/check_encapsulation.py` compiles positive standalone-header probes along with negative probes ensuring `sizeof` fails on opaque types and private `*_internal.h` headers are inaccessible via public include paths.
+`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length and parameter limits, banned constructs (including `no-ambient-heap`), and the acyclic module DAG across `src/`. `tools/check_encapsulation.py` compiles 70 probes (2 positive standalone-header probes, 43 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
 
 Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sending code
 changes. Unit tests and the randomized fuzzers are expected to be clean:
@@ -61,7 +61,9 @@ disabling a test. New behavior needs a test, and a bug fix needs a test that fai
 - The `commit-msg` hook in `tools/git-hooks/` rejects messages that do not match. It is active
   once `core.hooksPath` is set (see Formatting below).
 - CI runs clang-tidy (`.clang-tidy`) on the changed `src/*.c` files only. `bugprone-*` and
-  `clang-analyzer-*` findings fail the build; run it locally with
+  `clang-analyzer-*` findings fail the build, including `bugprone-branch-clone` and
+  `bugprone-easily-swappable-parameters` (`MinimumLength: 3`). `misc-use-internal-linkage` is also
+  enabled; keep file-private definitions `static`. Run it locally with
   `clang-tidy -p build path/to/file.c` after `meson setup build`.
 - Keep pull requests focused. Update the documentation under `docs/` and `CHANGELOG.md` when
   behavior changes.
@@ -72,9 +74,10 @@ Novus is data-oriented C23 with a deliberately small language subset. In short:
 
 **Language and warnings**
 
-- Build with `-std=c23`. Code must be clean under `-Wall -Wextra -Wpedantic -Wconversion -Wshadow
-  -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wswitch-enum -Werror`. Never silence a
-  warning with a pragma; fix its cause.
+- Build with `-std=c23` and `-fvisibility=hidden`. Code must be clean under `-Wall -Wextra
+  -Wpedantic -Wconversion -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wswitch-enum
+  -Werror`. Never silence a warning with a pragma; fix its cause. Shared test fixtures that export
+  symbols explicitly annotate them with `[[gnu::visibility("default")]]`.
 - Use the numeric type aliases from `src/core/include/core/types.h` (`i8..i64`, `u8..u64`,
   `usize`, `isize`, `uptr`, `iptr`, `f32`, `f64`) instead of raw `stdint.h` or `size_t` names
   outside `types.h`.
@@ -143,21 +146,29 @@ check uses the same changed-file scope as the formatting job; to reproduce a run
   ([ADR-0011](docs/adr/0011-acyclic-module-dag-and-ports-adapters.md)). Public headers live in
   `src/<mod>/include/<mod>/*.h`; private headers and sources live in `src/<mod>/src/`. Cross-module
   includes of `*_internal.h` or `src/` paths are rejected by `tools/check_conventions.py`.
+  `novus_editor` exports only `src/editor/include/editor/app.h`; editor internals live in
+  `src/editor/src/` ([ADR-0013](docs/adr/0013-session-decomposition-allocator-di-and-app-port.md)).
 - Expose stateful subsystems as opaque forward-declared ADTs in public headers
   ([ADR-0010](docs/adr/0010-opaque-adts-and-allocator-interface.md)). Pair constructors returning
   `ExecStatus` and an out-pointer with null-safe destroy functions.
 - Pass small value types by value and stateful subsystems as an explicit first-argument pointer.
 - Do not call `malloc`, `calloc`, `realloc` or `free` outside the core allocator modules
-  (`src/core/src/mem.c` and `src/core/src/arena.c`). Allocate through the `Allocator` vtable,
-  typed allocation helpers (`allocator_new`, `allocator_array`, `allocator_delete`, `arena_new`,
-  `arena_array`), arenas (including inline fixed arenas), paged chunks, or slab pools.
+  (`src/core/src/mem.c` and `src/core/src/arena.c`). Allocate through the injected `Allocator`
+  vtable, typed allocation helpers (`allocator_new`, `allocator_array`, `allocator_delete`,
+  `arena_new`, `arena_array`), arenas (including inline fixed arenas), paged chunks, or slab pools.
+  Do not call `allocator_heap()` outside `src/core/src/allocator.c` and `src/editor/src/app.c`
+  (enforced by `no-ambient-heap` in `tools/check_conventions.py`).
+- Test allocation failure paths and leaks with `FaultAllocator` (`tests/unit/fault_allocator.h`)
+  and `tests/unit/test_oom.c`. Drive event-loop scenarios deterministically through `AppHostPort`
+  (`src/editor/src/app_port.h`) and `app_run_with_host` as in `tests/unit/test_app_loop.c`.
 - Use `ByteBuffer` (backed by an `Allocator`) for growable byte storage; `HeapBuf` has been
   removed.
 - Internal text is a length-delimited `ByteSlice`, not a NUL-terminated `char*`. Construct literal
   slices with `SLICE_LIT`. Add a terminating NUL in scratch memory only at the POSIX call that
   needs a path. Avoid `strcpy`, `strcat`, `sprintf`, `strtok` and `gets`.
 - No mutable globals and no function-local mutable statics. State lives in workspace, buffer or
-  view structs. The only exceptions are the signal-handling flags and saved terminal state.
+  view structs. The only exceptions are the signal-handling flags and saved terminal state isolated
+  in `src/term/src/tty_signal.c` (`tty.c` holds zero mutable globals).
 
 **Control flow**
 

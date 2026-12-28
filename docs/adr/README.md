@@ -18,3 +18,4 @@ ADRs 0001-0009 were recorded retroactively from the "Architectural Decisions Sum
 | [0010](0010-opaque-adts-and-allocator-interface.md) | Opaque ADTs and allocator interface | Accepted |
 | [0011](0011-acyclic-module-dag-and-ports-adapters.md) | Acyclic module DAG and ports-and-adapters boundaries | Accepted |
 | [0012](0012-buffer-observer-and-polymorphic-sources.md) | Buffer observer and polymorphic text and highlight interfaces | Accepted |
+| [0013](0013-session-decomposition-allocator-di-and-app-port.md) | Session decomposition, allocator DI, AppHostPort, and visibility hardening | Accepted |

@@ -6,7 +6,7 @@ Build options, dependencies and install layout. The shortest build instructions 
 
 GCC 14 or newer, or Clang 20 or newer; [Meson](https://mesonbuild.com) 1.1 or newer; Ninja; a POSIX system. `meson.build` checks that the compiler supports C23 `constexpr`, fixed-width enums, `nullptr` and `[[nodiscard]]` with a probe compile and stops with a clear message if not, instead of trusting version strings.
 
-Defaults set in `meson.build`: `c_std=c23`, `warning_level=3`, `werror=true`, plus `-Wpedantic -Wconversion -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wswitch-enum` where supported. A change must build without warnings.
+Defaults set in `meson.build`: `c_std=c23`, `warning_level=3`, `werror=true`, `-fvisibility=hidden`, plus `-Wpedantic -Wconversion -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wswitch-enum` where supported. A change must build without warnings. Shared modules that must export symbols (such as `tests/fixtures/abi_fixture.c`) annotate them with `[[gnu::visibility("default")]]`.
 
 ## Feature options
 
@@ -50,7 +50,22 @@ meson test -C build --suite gates --print-errorlogs
 meson test -C build conventions encapsulation
 ```
 
-The `conventions` gate runs `tools/check_conventions.py --all --check-dag`. The `encapsulation` gate runs `tools/check_encapsulation.py` against the configured compiler to verify that every public header compiles standalone, that `sizeof` on opaque types fails as incomplete, and that private `*_internal.h` headers are inaccessible through public include directories.
+The `conventions` gate runs `tools/check_conventions.py --all --check-dag` (including the `no-ambient-heap` rule restricting `allocator_heap()` to `src/core/src/allocator.c` and `src/editor/src/app.c`). The `encapsulation` gate runs `tools/check_encapsulation.py` against the configured compiler to verify 70 probes: every public header compiles standalone, `sizeof` on opaque types fails as incomplete, and private `*_internal.h` headers are inaccessible through public include directories.
+
+Targeted unit suites cover allocator failure injection and headless event-loop execution:
+
+```sh
+meson test -C build oom app_loop --print-errorlogs
+```
+
+`oom` sweeps allocation failures using `FaultAllocator` (`tests/unit/test_oom.c`). `app_loop` drives `app_run_with_host` through `AppHostPort` without a real terminal (`tests/unit/test_app_loop.c`).
+
+Formatting is clean across the tracked tree and can be checked repo-wide, and `clang-tidy` can be run across all translation units once `build/compile_commands.json` exists:
+
+```sh
+tools/format.sh --check
+find src -name '*.c' -print0 | xargs -0 clang-tidy -p build --quiet
+```
 
 ## Debug and release builds
 
