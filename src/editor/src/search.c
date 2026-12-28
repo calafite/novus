@@ -26,11 +26,10 @@
 #include "text/utf8.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint64_t SEARCH_SELECTION_MAX = 16384;
-constexpr uint64_t SEARCH_PROGRESS_CAP = 99;
-constexpr uint64_t SEARCH_ESCAPE_FACTOR = 5;
+constexpr u64 SEARCH_SELECTION_MAX = 16384;
+constexpr u64 SEARCH_PROGRESS_CAP = 99;
+constexpr u64 SEARCH_ESCAPE_FACTOR = 5;
 
 typedef struct {
     ByteSlice pattern;
@@ -39,11 +38,11 @@ typedef struct {
     SearchPurpose purpose;
     bool extend;
     bool from_is_point;
-    uint32_t count;
-    uint64_t from;
+    u32 count;
+    u64 from;
 } SearchSpec;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     NEXT_RUN = 0,
     NEXT_DONE,
 } NextStep;
@@ -75,17 +74,17 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error) {
  * @param offset candidate byte offset to align.
  * @return codepoint-aligned byte offset within the buffer.
  */
-[[nodiscard]] uint64_t search_snap_cp(const Buffer* buffer, uint64_t offset) {
+[[nodiscard]] u64 search_snap_cp(const Buffer* buffer, u64 offset) {
     assert(buffer != nullptr);
 
-    const uint64_t total = buffer_total_bytes(buffer);
+    const u64 total = buffer_total_bytes(buffer);
     if (offset >= total) {
         return total;
     }
-    for (uint64_t back = 1; back <= 3U && back <= offset; back += 1U) {
-        uint8_t bytes[4];
-        const uint64_t start = offset - back;
-        const uint64_t available = min_u64(4U, total - start);
+    for (u64 back = 1; back <= 3U && back <= offset; back += 1U) {
+        u8 bytes[4];
+        const u64 start = offset - back;
+        const u64 available = min_u64(4U, total - start);
         TextToken token = { 0 };
         const bool decoded = buffer_read(buffer, start, available, bytes) == STATUS_OK
                              && utf8_decode_next(slice_from_parts(bytes, available), 0, &token);
@@ -107,15 +106,15 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error) {
  * @param offset starting byte offset.
  * @return byte offset immediately following the codepoint at offset.
  */
-[[nodiscard]] static uint64_t next_codepoint(const Buffer* buffer, uint64_t offset) {
+[[nodiscard]] static u64 next_codepoint(const Buffer* buffer, u64 offset) {
     assert(buffer != nullptr);
 
-    const uint64_t total = buffer_total_bytes(buffer);
+    const u64 total = buffer_total_bytes(buffer);
     if (offset >= total) {
         return total;
     }
-    uint8_t bytes[4];
-    const uint64_t available = min_u64(4U, total - offset);
+    u8 bytes[4];
+    const u64 available = min_u64(4U, total - offset);
     TextToken token = { 0 };
     const bool decoded = buffer_read(buffer, offset, available, bytes) == STATUS_OK
                          && utf8_decode_next(slice_from_parts(bytes, available), 0, &token);
@@ -132,22 +131,25 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error) {
  * @param offset starting byte offset.
  * @return starting byte offset of the preceding codepoint, or zero.
  */
-[[nodiscard]] static uint64_t prev_codepoint(const Buffer* buffer, uint64_t offset) {
+[[nodiscard]] static u64 prev_codepoint(const Buffer* buffer, u64 offset) {
     assert(buffer != nullptr);
 
-    return offset == 0 ? 0 : search_snap_cp(buffer, offset - 1U);
+    if (offset == 0) {
+        return 0;
+    }
+    return search_snap_cp(buffer, offset - 1U);
 }
 
 /**
  * returns the exclusive boundary offset for a search pass in the given
  * direction.
  *
- * @param dir search direction.
+ * @param direction search direction.
  * @param total total byte length of the target buffer.
  * @return buffer end for forward search, or zero for backward search.
  */
-[[nodiscard]] static uint64_t pass_bound(RegexDir dir, uint64_t total) {
-    switch (dir) {
+[[nodiscard]] static u64 pass_bound(RegexDir direction, u64 total) {
+    switch (direction) {
     case REGEX_DIR_FORWARD:
         return total;
     case REGEX_DIR_BACKWARD:
@@ -163,8 +165,11 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error) {
  * @param second second byte offset.
  * @return unsigned difference between the two offsets.
  */
-[[nodiscard]] static uint64_t span_between(uint64_t first, uint64_t second) {
-    return first > second ? first - second : second - first;
+[[nodiscard]] static u64 span_between(u64 first, u64 second) {
+    if (first > second) {
+        return first - second;
+    }
+    return second - first;
 }
 
 /**
@@ -188,13 +193,13 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error) {
  * @param from starting byte offset for this pass.
  * @param skip empty-match offset to suppress once, or sentinel if none.
  */
-static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint64_t skip) {
+static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
     assert(job != nullptr);
 
     job->origin = from;
     job->skip_empty_at = skip;
     job->pass2 = false;
-    const uint64_t bound = pass_bound(job->dir, total);
+    const u64 bound = pass_bound(job->dir, total);
     job->pass_len = span_between(bound, from);
     regex_search_reset(job->search, job->dir, from, bound);
 }
@@ -207,17 +212,25 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
  * @param total total byte length of the buffer.
  * @return true if a second pass was started, or false if wrapping is unneeded.
  */
-[[nodiscard]] static bool begin_second_pass(SearchJob* job, uint64_t total) {
+[[nodiscard]] static bool begin_second_pass(SearchJob* job, u64 total) {
     assert(job != nullptr);
 
-    const bool needed = job->dir == REGEX_DIR_FORWARD ? job->origin > 0 : job->origin < total;
+    bool needed = false;
+    if (job->dir == REGEX_DIR_FORWARD) {
+        needed = job->origin > 0;
+    } else {
+        needed = job->origin < total;
+    }
     if (job->pass2 || !needed) {
         return false;
     }
     job->pass2 = true;
     job->wrapped = true;
     job->skip_empty_at = REGEX_NO_POS;
-    const uint64_t from = job->dir == REGEX_DIR_FORWARD ? 0 : total;
+    u64 from = total;
+    if (job->dir == REGEX_DIR_FORWARD) {
+        from = 0;
+    }
     regex_search_reset(job->search, job->dir, from, pass_bound(job->dir, total));
     return true;
 }
@@ -231,11 +244,11 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
  * @param total total byte length of the buffer.
  * @return true if the search advanced within the current pass, or false at edge.
  */
-[[nodiscard]] static bool skip_past_origin(SearchJob* job, const Buffer* buffer, uint64_t total) {
+[[nodiscard]] static bool skip_past_origin(SearchJob* job, const Buffer* buffer, u64 total) {
     assert(job != nullptr);
     assert(buffer != nullptr);
 
-    uint64_t from = 0;
+    u64 from = 0;
     switch (job->dir) {
     case REGEX_DIR_FORWARD:
         if (job->origin >= total) {
@@ -261,13 +274,17 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
  *
  * @param buffer source text buffer, must not be null.
  * @param span matched byte span.
- * @param dir search direction determining selection orientation.
+ * @param direction search direction determining selection orientation.
  * @return selection covering the match.
  */
-[[nodiscard]] static Selection hit_selection(const Buffer* buffer, RegexSpan span, RegexDir dir) {
+[[nodiscard]] static Selection hit_selection(
+    const Buffer* buffer,
+    RegexSpan span,
+    RegexDir direction
+) {
     assert(buffer != nullptr);
 
-    const bool forward = dir == REGEX_DIR_FORWARD;
+    const bool forward = direction == REGEX_DIR_FORWARD;
     if (span.start != span.end) {
         return sel_from_range(span.start, span.end, forward);
     }
@@ -300,7 +317,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     SelectionSet* fresh = nullptr;
     ExecStatus status = sel_set_clone(allocator_heap(), source, &fresh);
     if (status == STATUS_OK) {
-        const uint64_t total = buffer_total_bytes(ws_buffer_const(workspace, view->buffer)->buf);
+        const u64 total = buffer_total_bytes(ws_buffer_const(workspace, view->buffer)->buf);
         status = sel_set_clamp(fresh, total);
     }
     if (status == STATUS_OK) {
@@ -338,15 +355,11 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
  * @param count number of matched selections.
  * @return success on completion, or an allocation or normalization error.
  */
-[[nodiscard]] static ExecStatus push_hit_selections(
-    View* view,
-    const Selection* hits,
-    uint64_t count
-) {
+[[nodiscard]] static ExecStatus push_hit_selections(View* view, const Selection* hits, u64 count) {
     assert(view != nullptr);
     assert(count == 0 || hits != nullptr);
 
-    for (uint64_t index = 0; index < count; index += 1U) {
+    for (u64 index = 0; index < count; index += 1U) {
         const ExecStatus status = sel_set_push(view->sel, hits[index]);
         if (status != STATUS_OK) {
             return status;
@@ -370,13 +383,16 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     assert(view != nullptr);
     assert(job != nullptr);
 
-    const uint64_t count = job->hits.len / (uint64_t)sizeof(Selection);
+    const u64 count = job->hits.len / static_cast(u64, sizeof(Selection));
     const bool is_preview = job->purpose == SEARCH_PREVIEW;
     if (count == 0) {
-        return is_preview ? search_restore_origin(workspace, view) : STATUS_OK;
+        if (is_preview) {
+            return search_restore_origin(workspace, view);
+        }
+        return STATUS_OK;
     }
 
-    const Selection* hits = (const Selection*)job->hits.data;
+    const Selection* hits = reinterpret_cast(const Selection*, job->hits.data);
     ExecStatus status = STATUS_OK;
     if (is_preview) {
         status = install_clone(workspace, view, workspace->prompt.orig_sel);
@@ -440,7 +456,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
 
     SearchJob* job = &workspace->job.search;
     const Buffer* buffer = job_buffer(workspace);
-    const uint64_t total = buffer_total_bytes(buffer);
+    const u64 total = buffer_total_bytes(buffer);
     *next = NEXT_RUN;
 
     const bool skip_empty = span.start == span.end && span.start == job->skip_empty_at;
@@ -454,7 +470,7 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     }
 
     const Selection hit = hit_selection(buffer, span, job->dir);
-    const ExecStatus status = heap_buf_append(&job->hits, &hit, (uint64_t)sizeof(hit));
+    const ExecStatus status = heap_buf_append(&job->hits, &hit, static_cast(u64, sizeof(hit)));
     if (status != STATUS_OK) {
         return status;
     }
@@ -465,8 +481,14 @@ static void begin_iteration(SearchJob* job, uint64_t total, uint64_t from, uint6
     }
 
     const bool forward = job->dir == REGEX_DIR_FORWARD;
-    const uint64_t from = forward ? sel_end(hit) : sel_start(hit);
-    const uint64_t skip = (!forward || sel_is_empty(hit)) ? from : REGEX_NO_POS;
+    u64 from = sel_start(hit);
+    if (forward) {
+        from = sel_end(hit);
+    }
+    u64 skip = REGEX_NO_POS;
+    if (!forward || sel_is_empty(hit)) {
+        skip = from;
+    }
     begin_iteration(job, total, from, skip);
     return STATUS_OK;
 }
@@ -546,19 +568,19 @@ void search_job_release(SearchJob* job) {
 
     SearchJob* job = &workspace->job.search;
     const Buffer* buffer = job_buffer(workspace);
-    const uint64_t total = buffer_total_bytes(buffer);
-    const uint64_t count = job->hits.len / (uint64_t)sizeof(Selection);
-    Selection* hits = (Selection*)job->hits.data;
-    for (uint64_t index = 0; index < count; index += 1U) {
+    const u64 total = buffer_total_bytes(buffer);
+    const u64 count = job->hits.len / static_cast(u64, sizeof(Selection));
+    Selection* hits = reinterpret_cast(Selection*, job->hits.data);
+    for (u64 index = 0; index < count; index += 1U) {
         hits[index].anchor = min_u64(pos_map_apply(map, hits[index].anchor, ASSOC_BEFORE), total);
         hits[index].head = min_u64(pos_map_apply(map, hits[index].head, ASSOC_BEFORE), total);
     }
 
-    const uint64_t origin = search_snap_cp(buffer, pos_map_apply(map, job->origin, ASSOC_BEFORE));
+    const u64 origin = search_snap_cp(buffer, pos_map_apply(map, job->origin, ASSOC_BEFORE));
     const bool on_second_pass = job->pass2;
     begin_iteration(job, total, origin, REGEX_NO_POS);
     if (on_second_pass) {
-        (void)begin_second_pass(job, total);
+        static_cast(void, begin_second_pass(job, total));
     }
     return STATUS_OK;
 }
@@ -570,20 +592,24 @@ void search_job_release(SearchJob* job) {
  * @param workspace active workspace, must not be null.
  * @return completion percentage in the range zero through ninety-nine.
  */
-[[nodiscard]] uint32_t search_job_progress_percent(const Workspace* workspace) {
+[[nodiscard]] u32 search_job_progress_percent(const Workspace* workspace) {
     assert(workspace != nullptr);
 
     const SearchJob* job = &workspace->job.search;
-    const uint64_t total = buffer_total_bytes(job_buffer(workspace));
+    const u64 total = buffer_total_bytes(job_buffer(workspace));
     if (total == 0) {
         return 0;
     }
 
     const bool forward = job->dir == REGEX_DIR_FORWARD;
-    uint64_t pass_from = job->origin;
-    uint64_t done = 0;
+    u64 pass_from = job->origin;
+    u64 done = 0;
     if (job->pass2) {
-        pass_from = forward ? 0 : total;
+        if (forward) {
+            pass_from = 0;
+        } else {
+            pass_from = total;
+        }
         done = job->pass_len;
     }
     done += span_between(regex_search_pos(job->search), pass_from);
@@ -617,9 +643,9 @@ void search_job_release(SearchJob* job) {
 
     const BufferId buffer_id = ws_view_const(workspace, spec->view)->buffer;
     const Buffer* buffer = ws_buffer_const(workspace, buffer_id)->buf;
-    const uint64_t total = buffer_total_bytes(buffer);
-    const uint64_t from = search_snap_cp(buffer, spec->from);
-    const uint64_t bound = pass_bound(spec->dir, total);
+    const u64 total = buffer_total_bytes(buffer);
+    const u64 from = search_snap_cp(buffer, spec->from);
+    const u64 bound = pass_bound(spec->dir, total);
     RegexSearchSpec search_spec = {
         .direction = spec->dir,
         .from_offset = from,
@@ -640,7 +666,10 @@ void search_job_release(SearchJob* job) {
     job->purpose = spec->purpose;
     job->extend = spec->extend;
     job->wrapped = false;
-    const uint64_t skip = (!forward || spec->from_is_point) ? from : REGEX_NO_POS;
+    u64 skip = REGEX_NO_POS;
+    if (!forward || spec->from_is_point) {
+        skip = from;
+    }
     begin_iteration(job, total, from, skip);
 
     workspace->job.view = spec->view;
@@ -654,11 +683,11 @@ void search_job_release(SearchJob* job) {
  * requested direction so the search begins past or at the selection edge.
  *
  * @param primary primary selection to search from.
- * @param dir search direction.
+ * @param direction search direction.
  * @return selection end for forward searches, or selection start for backward.
  */
-[[nodiscard]] static uint64_t spec_origin(Selection primary, RegexDir dir) {
-    switch (dir) {
+[[nodiscard]] static u64 spec_origin(Selection primary, RegexDir direction) {
+    switch (direction) {
     case REGEX_DIR_FORWARD:
         return sel_end(primary);
     case REGEX_DIR_BACKWARD:
@@ -673,13 +702,13 @@ void search_job_release(SearchJob* job) {
  *
  * @param workspace active workspace, must not be null.
  * @param pattern regular expression pattern bytes to store.
- * @param dir associated search direction.
+ * @param direction associated search direction.
  * @return success on completion, or an out-of-memory error.
  */
 [[nodiscard]] ExecStatus search_commit_last_pattern(
     Workspace* workspace,
     ByteSlice pattern,
-    RegexDir dir
+    RegexDir direction
 ) {
     assert(workspace != nullptr);
 
@@ -691,7 +720,7 @@ void search_job_release(SearchJob* job) {
     if (pattern.len > 0) {
         core_memcpy(workspace->last_search.pattern.data, pattern.ptr, pattern.len);
     }
-    workspace->last_search.dir = dir;
+    workspace->last_search.dir = direction;
     workspace->last_search.has_pattern = true;
 
     RegSlot slot = { 0 };
@@ -715,7 +744,10 @@ void search_job_release(SearchJob* job) {
 [[nodiscard]] static RegexDir prompt_dir(const Workspace* workspace) {
     assert(workspace != nullptr);
 
-    return workspace->prompt.kind == PROMPT_SEARCH_BWD ? REGEX_DIR_BACKWARD : REGEX_DIR_FORWARD;
+    if (workspace->prompt.kind == PROMPT_SEARCH_BWD) {
+        return REGEX_DIR_BACKWARD;
+    }
+    return REGEX_DIR_FORWARD;
 }
 
 /**
@@ -724,11 +756,11 @@ void search_job_release(SearchJob* job) {
  * restoration.
  *
  * @param workspace active workspace, must not be null.
- * @param dir initial search direction.
+ * @param direction initial search direction.
  * @param count repeat count applied when the search is confirmed.
  * @return success on completion, or an allocation or prompt open error.
  */
-[[nodiscard]] ExecStatus search_prompt_open(Workspace* workspace, RegexDir dir, uint32_t count) {
+[[nodiscard]] ExecStatus search_prompt_open(Workspace* workspace, RegexDir direction, u32 count) {
     assert(workspace != nullptr);
 
     job_cancel(workspace);
@@ -744,7 +776,7 @@ void search_job_release(SearchJob* job) {
     workspace->prompt.count = max_u32(count, 1U);
 
     PromptKind kind = PROMPT_SEARCH_FWD;
-    switch (dir) {
+    switch (direction) {
     case REGEX_DIR_FORWARD:
         kind = PROMPT_SEARCH_FWD;
         break;
@@ -836,11 +868,11 @@ void search_job_release(SearchJob* job) {
     }
 
     const Selection primary = sel_set_primary(view->sel);
-    const ByteSlice pattern =
-        has_typed ? slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len)
-                  : slice_from_parts(
-                        workspace->last_search.pattern.data, workspace->last_search.pattern.len
-                    );
+    ByteSlice pattern =
+        slice_from_parts(workspace->last_search.pattern.data, workspace->last_search.pattern.len);
+    if (has_typed) {
+        pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len);
+    }
     const SearchSpec spec = {
         .pattern = pattern,
         .view = workspace->focus,
@@ -863,7 +895,11 @@ void search_job_release(SearchJob* job) {
         return status;
     }
 
-    status = has_typed ? search_commit_last_pattern(workspace, pattern, dir) : STATUS_OK;
+    if (has_typed) {
+        status = search_commit_last_pattern(workspace, pattern, dir);
+    } else {
+        status = STATUS_OK;
+    }
     workspace->last_search.dir = dir;
     ex_prompt_close(workspace);
     if (status != STATUS_OK) {
@@ -881,7 +917,7 @@ void search_job_release(SearchJob* job) {
  * @param count number of matches to advance across.
  * @return success on completion, or an allocation or search startup error.
  */
-[[nodiscard]] ExecStatus search_repeat(EditCtx* edit, bool reverse, uint32_t count) {
+[[nodiscard]] ExecStatus search_repeat(EditCtx* edit, bool reverse, u32 count) {
     assert(edit != nullptr);
 
     Workspace* workspace = edit->ws;
@@ -891,7 +927,10 @@ void search_job_release(SearchJob* job) {
     }
 
     const bool last_forward = workspace->last_search.dir == REGEX_DIR_FORWARD;
-    const RegexDir dir = last_forward != reverse ? REGEX_DIR_FORWARD : REGEX_DIR_BACKWARD;
+    RegexDir dir = REGEX_DIR_BACKWARD;
+    if (last_forward != reverse) {
+        dir = REGEX_DIR_FORWARD;
+    }
     const Selection primary = sel_set_primary(edit->view->sel);
     const SearchSpec spec = {
         .pattern = slice_from_parts(
@@ -924,11 +963,11 @@ void search_job_release(SearchJob* job) {
  * @param byte ASCII byte to classify.
  * @return true if the byte is a regex metacharacter.
  */
-[[nodiscard]] static bool is_regex_meta(uint8_t byte) {
-    constexpr uint8_t META[] = {
+[[nodiscard]] static bool is_regex_meta(u8 byte) {
+    constexpr u8 META[] = {
         '\\', '.', '+', '*', '?', '(', ')', '[', ']', '{', '}', '|', '^', '$',
     };
-    for (uint64_t index = 0; index < sizeof(META); index += 1U) {
+    for (u64 index = 0; index < sizeof(META); index += 1U) {
         if (META[index] == byte) {
             return true;
         }
@@ -946,17 +985,17 @@ void search_job_release(SearchJob* job) {
  * non-empty.
  * @return byte length written to the output buffer.
  */
-[[nodiscard]] static uint64_t escape_pattern(ByteSlice text, uint8_t* output) {
+[[nodiscard]] static u64 escape_pattern(ByteSlice text, u8* output) {
     assert(text.len == 0 || output != nullptr);
 
-    constexpr uint8_t HEX[] = "0123456789ABCDEF";
-    uint64_t length = 0;
-    uint64_t offset = 0;
+    constexpr u8 HEX[] = "0123456789ABCDEF";
+    u64 length = 0;
+    u64 offset = 0;
     while (offset < text.len) {
         TextToken token = { 0 };
         const bool decoded = utf8_decode_next(text, offset, &token);
         assert(decoded);
-        (void)decoded;
+        static_cast(void, decoded);
         if (token.is_raw_byte) {
             output[length] = '\\';
             output[length + 1U] = 'x';
@@ -991,7 +1030,7 @@ void search_job_release(SearchJob* job) {
 
     Workspace* workspace = edit->ws;
     const Selection primary = sel_set_primary(edit->view->sel);
-    const uint64_t length = sel_len(primary);
+    const u64 length = sel_len(primary);
     if (length == 0) {
         ws_set_error(workspace, "no selection to search for");
         return STATUS_OK;
@@ -1006,14 +1045,14 @@ void search_job_release(SearchJob* job) {
     if (status != STATUS_OK) {
         return status;
     }
-    uint8_t* source = raw;
-    uint8_t* escaped = source + length;
+    u8* source = raw;
+    u8* escaped = source + length;
     status = buffer_read(edit->buf, sel_start(primary), length, source);
     if (status != STATUS_OK) {
         return status;
     }
 
-    const uint64_t escaped_length = escape_pattern(slice_from_parts(source, length), escaped);
+    const u64 escaped_length = escape_pattern(slice_from_parts(source, length), escaped);
     const ByteSlice pattern = slice_from_parts(escaped, escaped_length);
     status = search_commit_last_pattern(workspace, pattern, REGEX_DIR_FORWARD);
     if (status != STATUS_OK) {

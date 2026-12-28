@@ -11,8 +11,6 @@
 #include "editor/workspace.h"
 #include "regex/regex.h"
 
-#include <stdint.h>
-
 /**
  * opens a structural selection prompt, cancelling any active background job and
  * capturing the focused view's current selections and scroll anchor for live
@@ -98,4 +96,4 @@ void structural_job_release(StructJob* job);
  * @param workspace active workspace, must not be null.
  * @return completion percentage in the range zero through ninety-nine.
  */
-[[nodiscard]] uint32_t structural_job_progress_percent(const Workspace* workspace);
+[[nodiscard]] u32 structural_job_progress_percent(const Workspace* workspace);

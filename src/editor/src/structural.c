@@ -24,9 +24,8 @@
 #include "selection/selection.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint64_t STRUCT_PROGRESS_CAP = 99;
+constexpr u64 STRUCT_PROGRESS_CAP = 99;
 
 typedef struct {
     ByteSlice pattern;
@@ -57,10 +56,10 @@ typedef struct {
  * @param job structural job to inspect, must not be null.
  * @return count of accumulated selections.
  */
-[[nodiscard]] static uint64_t selection_hits(const StructJob* job) {
+[[nodiscard]] static u64 selection_hits(const StructJob* job) {
     assert(job != nullptr);
 
-    return job->hits.len / (uint64_t)sizeof(Selection);
+    return job->hits.len / static_cast(u64, sizeof(Selection));
 }
 
 /**
@@ -70,10 +69,10 @@ typedef struct {
  * @param job structural job to inspect, must not be null.
  * @return count of accumulated substitution edits.
  */
-[[nodiscard]] static uint64_t edit_hits(const StructJob* job) {
+[[nodiscard]] static u64 edit_hits(const StructJob* job) {
     assert(job != nullptr);
 
-    return job->hits.len / (uint64_t)sizeof(SubstEdit);
+    return job->hits.len / static_cast(u64, sizeof(SubstEdit));
 }
 
 /**
@@ -82,13 +81,13 @@ typedef struct {
  * @param set selection set to measure, must not be null.
  * @return total byte span covered by all selections.
  */
-[[nodiscard]] static uint64_t total_selection_bytes(const SelectionSet* set) {
+[[nodiscard]] static u64 total_selection_bytes(const SelectionSet* set) {
     assert(set != nullptr);
 
-    uint64_t total = 0;
-    const uint64_t count = sel_set_count(set);
+    u64 total = 0;
+    const u64 count = sel_set_count(set);
     const Selection* items = sel_set_items(set);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    for (u64 index = 0; index < count; index += 1U) {
         total += sel_len(items[index]);
     }
     return total;
@@ -128,7 +127,7 @@ static void reset_scan(StructJob* job) {
 [[nodiscard]] static ExecStatus push_selection(StructJob* job, Selection selection) {
     assert(job != nullptr);
 
-    return heap_buf_append(&job->hits, &selection, (uint64_t)sizeof(selection));
+    return heap_buf_append(&job->hits, &selection, static_cast(u64, sizeof(selection)));
 }
 
 /**
@@ -230,10 +229,10 @@ static void reset_scan(StructJob* job) {
     assert(match != nullptr);
 
     const RegexSpan span = match->group[0];
-    const uint64_t count = edit_hits(job);
+    const u64 count = edit_hits(job);
     const bool is_empty_match = span.start == span.end;
     if (is_empty_match && count > 0) {
-        const SubstEdit* previous = &((const SubstEdit*)job->hits.data)[count - 1U];
+        const SubstEdit* previous = &reinterpret_cast(const SubstEdit*, job->hits.data)[count - 1U];
         const bool same_empty = previous->start == previous->end && previous->end == span.start;
         if (same_empty) {
             return STATUS_OK;
@@ -252,7 +251,7 @@ static void reset_scan(StructJob* job) {
         return status;
     }
     edit.text_len = byte_buffer_length(job->text) - edit.text_off;
-    return heap_buf_append(&job->hits, &edit, (uint64_t)sizeof(edit));
+    return heap_buf_append(&job->hits, &edit, static_cast(u64, sizeof(edit)));
 }
 
 /**
@@ -320,13 +319,13 @@ static void reset_scan(StructJob* job) {
     assert(view != nullptr);
     assert(job != nullptr);
 
-    const uint64_t count = selection_hits(job);
+    const u64 count = selection_hits(job);
     assert(count > 0);
 
     SelectionSet* fresh = nullptr;
     ExecStatus status = sel_set_create(allocator_heap(), &fresh);
     const Selection* hits = reinterpret_cast(const Selection*, job->hits.data);
-    for (uint64_t index = 0; index < count && status == STATUS_OK; index += 1U) {
+    for (u64 index = 0; index < count && status == STATUS_OK; index += 1U) {
         status = sel_set_push(fresh, hits[index]);
     }
     if (status == STATUS_OK) {
@@ -375,9 +374,9 @@ static void reset_scan(StructJob* job) {
     assert(job != nullptr);
     assert(edits != nullptr);
 
-    const uint64_t count = edit_hits(job);
-    const SubstEdit* items = (const SubstEdit*)job->hits.data;
-    for (uint64_t index = 0; index < count; index += 1U) {
+    const u64 count = edit_hits(job);
+    const SubstEdit* items = reinterpret_cast(const SubstEdit*, job->hits.data);
+    for (u64 index = 0; index < count; index += 1U) {
         const ExecStatus status =
             sel_set_push(edits, sel_from_range(items[index].start, items[index].end, true));
         if (status != STATUS_OK) {
@@ -397,21 +396,23 @@ static void reset_scan(StructJob* job) {
 [[nodiscard]] static ExecStatus build_slices(StructJob* job) {
     assert(job != nullptr);
 
-    const uint64_t count = edit_hits(job);
-    const ExecStatus status = heap_buf_resize(&job->slices, count * (uint64_t)sizeof(ByteSlice));
+    const u64 count = edit_hits(job);
+    const ExecStatus status =
+        heap_buf_resize(&job->slices, count * static_cast(u64, sizeof(ByteSlice)));
     if (status != STATUS_OK) {
         return status;
     }
 
-    ByteSlice* slices = (ByteSlice*)job->slices.data;
-    const SubstEdit* items = (const SubstEdit*)job->hits.data;
-    for (uint64_t index = 0; index < count; index += 1U) {
-        slices[index] =
-            items[index].text_len == 0
-                ? slice_empty()
-                : slice_from_parts(
-                      byte_buffer_data(job->text) + items[index].text_off, items[index].text_len
-                  );
+    ByteSlice* slices = reinterpret_cast(ByteSlice*, job->slices.data);
+    const SubstEdit* items = reinterpret_cast(const SubstEdit*, job->hits.data);
+    for (u64 index = 0; index < count; index += 1U) {
+        if (items[index].text_len == 0) {
+            slices[index] = slice_empty();
+        } else {
+            slices[index] = slice_from_parts(
+                byte_buffer_data(job->text) + items[index].text_off, items[index].text_len
+            );
+        }
     }
     return STATUS_OK;
 }
@@ -422,12 +423,16 @@ static void reset_scan(StructJob* job) {
  * @param workspace active workspace, must not be null.
  * @param count number of applied substitution edits.
  */
-static void publish_count(Workspace* workspace, uint64_t count) {
+static void publish_count(Workspace* workspace, u64 count) {
     assert(workspace != nullptr);
 
     MsgBuf message = { .len = 0 };
     msgbuf_append_u64(&message, count);
-    msgbuf_append(&message, slice_from_cstr(count == 1U ? " substitution" : " substitutions"));
+    const char* suffix = " substitutions";
+    if (count == 1U) {
+        suffix = " substitution";
+    }
+    msgbuf_append(&message, slice_from_cstr(suffix));
     msgbuf_publish(workspace, &message);
 }
 
@@ -445,7 +450,7 @@ static void publish_count(Workspace* workspace, uint64_t count) {
     EditCtx* edit,
     SelectionSet* edits,
     const ByteSlice* slices,
-    uint64_t count
+    u64 count
 ) {
     assert(edit != nullptr);
     assert(edits != nullptr);
@@ -491,7 +496,7 @@ static void publish_count(Workspace* workspace, uint64_t count) {
         return status;
     }
 
-    const uint64_t count = edit_hits(job);
+    const u64 count = edit_hits(job);
     EditCtx edit = {
         .ws = workspace,
         .view_id = view_id,
@@ -517,7 +522,9 @@ static void publish_count(Workspace* workspace, uint64_t count) {
         goto cleanup;
     }
 
-    status = commit_substitution_edits(&edit, edits, (const ByteSlice*)job->slices.data, count);
+    status = commit_substitution_edits(
+        &edit, edits, reinterpret_cast(const ByteSlice*, job->slices.data), count
+    );
     if (status == STATUS_OK) {
         publish_count(workspace, count);
     }
@@ -543,7 +550,7 @@ cleanup:
     assert(buffer_id_eq(view->buffer, workspace->job.buffer));
 
     const bool is_preview = job->purpose == STRUCT_PREVIEW;
-    const uint64_t count = selection_hits(job);
+    const u64 count = selection_hits(job);
     const bool matched = job->op == STRUCT_KEEP || job->op == STRUCT_REMOVE || job->match_total > 0;
     ExecStatus status = STATUS_OK;
     if (count == 0 || !matched) {
@@ -704,15 +711,15 @@ void structural_job_release(StructJob* job) {
         return status;
     }
 
-    const uint64_t total = buffer_total_bytes(buffer);
+    const u64 total = buffer_total_bytes(buffer);
     status = sel_set_clamp(job->src, total);
     if (status != STATUS_OK) {
         return status;
     }
 
-    const uint64_t count = sel_set_count(job->src);
+    const u64 count = sel_set_count(job->src);
     Selection* items = sel_set_items_mut(job->src);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    for (u64 index = 0; index < count; index += 1U) {
         items[index].anchor = search_snap_cp(buffer, items[index].anchor);
         items[index].head = search_snap_cp(buffer, items[index].head);
     }
@@ -732,7 +739,7 @@ void structural_job_release(StructJob* job) {
  * @param workspace active workspace, must not be null.
  * @return completion percentage in the range zero through ninety-nine.
  */
-[[nodiscard]] uint32_t structural_job_progress_percent(const Workspace* workspace) {
+[[nodiscard]] u32 structural_job_progress_percent(const Workspace* workspace) {
     assert(workspace != nullptr);
 
     const StructJob* job = &workspace->job.structural;
@@ -740,11 +747,11 @@ void structural_job_release(StructJob* job) {
         return 0;
     }
 
-    uint64_t done = job->done_bytes;
+    u64 done = job->done_bytes;
     const bool has_active_source = job->iter != nullptr && job->cur < sel_set_count(job->src);
     if (has_active_source) {
         const Selection selection = sel_set_items(job->src)[job->cur];
-        const uint64_t offset =
+        const u64 offset =
             min_u64(max_u64(regex_iter_pos(job->iter), sel_start(selection)), sel_end(selection));
         done += offset - sel_start(selection);
     }
@@ -843,7 +850,10 @@ void structural_job_release(StructJob* job) {
 [[nodiscard]] static RegexDir last_dir(const Workspace* workspace) {
     assert(workspace != nullptr);
 
-    return workspace->last_search.has_pattern ? workspace->last_search.dir : REGEX_DIR_FORWARD;
+    if (workspace->last_search.has_pattern) {
+        return workspace->last_search.dir;
+    }
+    return REGEX_DIR_FORWARD;
 }
 
 /**
@@ -935,11 +945,11 @@ void structural_job_release(StructJob* job) {
         return STATUS_OK;
     }
 
-    const ByteSlice pattern =
-        has_typed ? slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len)
-                  : slice_from_parts(
-                        workspace->last_search.pattern.data, workspace->last_search.pattern.len
-                    );
+    ByteSlice pattern =
+        slice_from_parts(workspace->last_search.pattern.data, workspace->last_search.pattern.len);
+    if (has_typed) {
+        pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len);
+    }
     const StructSpec spec = {
         .pattern = pattern,
         .replacement = slice_empty(),
@@ -961,8 +971,11 @@ void structural_job_release(StructJob* job) {
         return status;
     }
 
-    status =
-        has_typed ? search_commit_last_pattern(workspace, pattern, last_dir(workspace)) : STATUS_OK;
+    if (has_typed) {
+        status = search_commit_last_pattern(workspace, pattern, last_dir(workspace));
+    } else {
+        status = STATUS_OK;
+    }
     ex_prompt_close(workspace);
     if (status != STATUS_OK) {
         return status;

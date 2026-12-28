@@ -20,342 +20,512 @@
 #include "grammar/grammar.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint64_t GINST_STDERR_CAP = 16384;
-constexpr uint64_t GINST_DRAIN_CHUNK = 4096;
+constexpr u64 GINST_STDERR_CAP = 16384;
+constexpr u64 GINST_DRAIN_CHUNK = 4096;
 
-void ginst_init(GrammarInstall* gi) {
-    assert(gi != nullptr);
-    *gi = (GrammarInstall){
+/**
+ * initialize an empty grammar installer state.
+ *
+ * @param installer installer state to initialize, must not be null.
+ */
+void ginst_init(GrammarInstall* installer) {
+    assert(installer != nullptr);
+    *installer = (GrammarInstall){
         .proc = nullptr,
     };
-    heap_buf_init(&gi->config_dir);
-    heap_buf_init(&gi->err);
+    heap_buf_init(&installer->config_dir);
+    heap_buf_init(&installer->err);
 }
 
-static void reset_active(GrammarInstall* gi) {
-    process_destroy(gi->proc);
-    gi->proc = nullptr;
-    gi->active = false;
-    gi->spec = (GrammarSpec){ 0 };
-    gi->config_dir.len = 0;
-    gi->err.len = 0;
+/**
+ * terminate any running child process and reset active installation fields.
+ *
+ * @param installer installer state to reset.
+ */
+static void reset_active(GrammarInstall* installer) {
+    process_destroy(installer->proc);
+    installer->proc = nullptr;
+    installer->active = false;
+    installer->spec = (GrammarSpec){ 0 };
+    installer->config_dir.len = 0;
+    installer->err.len = 0;
 }
 
-void ginst_destroy(GrammarInstall* gi) {
-    assert(gi != nullptr);
-    reset_active(gi);
-    heap_buf_destroy(&gi->config_dir);
-    heap_buf_destroy(&gi->err);
+/**
+ * cancel any active installer process and free owned buffers.
+ *
+ * @param installer installer state to destroy, must not be null.
+ */
+void ginst_destroy(GrammarInstall* installer) {
+    assert(installer != nullptr);
+    reset_active(installer);
+    heap_buf_destroy(&installer->config_dir);
+    heap_buf_destroy(&installer->err);
 }
 
-void ginst_cancel(Workspace* ws) {
-    assert(ws != nullptr);
-    reset_active(&ws->ginst);
+/**
+ * cancel any active background grammar installation and discard its state.
+ *
+ * @param workspace active workspace owning the installer state.
+ */
+void ginst_cancel(Workspace* workspace) {
+    assert(workspace != nullptr);
+    reset_active(&workspace->ginst);
 }
 
-bool ginst_has_active(const Workspace* ws) {
-    assert(ws != nullptr);
-    return ws->ginst.active;
+/**
+ * report whether a background grammar installation is currently running.
+ *
+ * @param workspace active workspace to inspect.
+ * @return true when an installer process is active.
+ */
+bool ginst_has_active(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->ginst.active;
 }
 
-uint32_t ginst_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
-    assert(ws != nullptr);
-    const GrammarInstall* gi = &ws->ginst;
-    if (!gi->active) {
+/**
+ * populate poll descriptors for open streams of an active grammar install job.
+ *
+ * @param workspace active workspace owning the installer state.
+ * @param out_entries destination array receiving poll entries.
+ * @param capacity maximum number of entries to write into out_entries.
+ * @return number of poll entries populated.
+ */
+u32 ginst_poll_fds(const Workspace* workspace, PollEntry* out_entries, u32 capacity) {
+    assert(workspace != nullptr);
+    const GrammarInstall* installer = &workspace->ginst;
+    if (!installer->active) {
         return 0;
     }
-    uint32_t n = 0;
+    u32 count = 0;
     constexpr ProcStream STREAMS[2] = { PROC_STDOUT, PROC_STDERR };
-    for (uint32_t i = 0; i < 2U && n < cap; i += 1U) {
-        int32_t fd = process_stream_fd(gi->proc, STREAMS[i]);
-        if (fd >= 0) {
-            out[n] = (PollEntry){
-                .fd = fd,
+    for (u32 index = 0; index < 2U; index += 1U) {
+        if (count >= capacity) {
+            break;
+        }
+        i32 stream_fd = process_stream_fd(installer->proc, STREAMS[index]);
+        if (stream_fd >= 0) {
+            out_entries[count] = (PollEntry){
+                .fd = stream_fd,
                 .events = PROC_POLL_IN,
                 .revents = 0,
-                .tag = (uint32_t)STREAMS[i],
+                .tag = static_cast(u32, STREAMS[index]),
             };
-            n += 1U;
+            count += 1U;
         }
     }
-    return n;
+    return count;
 }
 
-int32_t ginst_poll_timeout_ms(const Workspace* ws) {
-    assert(ws != nullptr);
-    return ws->ginst.active ? GINST_REAP_POLL_MS : -1;
+/**
+ * return the event-loop poll timeout required while waiting on an active install.
+ *
+ * @param workspace active workspace to inspect.
+ * @return timeout in milliseconds while active, or -1 when idle.
+ */
+i32 ginst_poll_timeout_ms(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    if (workspace->ginst.active) {
+        return GINST_REAP_POLL_MS;
+    }
+    return -1;
 }
 
-static ExecStatus append_cstr(HeapBuf* out, const char* text) {
-    ByteSlice s = slice_from_cstr(text);
-    return heap_buf_append(out, s.ptr, s.len);
+/**
+ * append a null-terminated string to a heap buffer without its trailing nul.
+ *
+ * @param out_buf destination heap buffer.
+ * @param text null-terminated source string.
+ * @return execution status from appending the bytes.
+ */
+static ExecStatus append_cstr(HeapBuf* out_buf, const char* text) {
+    ByteSlice slice = slice_from_cstr(text);
+    return heap_buf_append(out_buf, slice.ptr, slice.len);
 }
 
-static ExecStatus append_quoted(HeapBuf* out, ByteSlice text) {
-    ExecStatus st = heap_buf_append(out, "'", 1);
-    for (uint64_t i = 0; st == STATUS_OK && i < text.len; i += 1U) {
-        if (text.ptr[i] == '\'') {
-            st = heap_buf_append(out, "'\\''", 4);
+/**
+ * append a byte slice formatted as a single-quoted POSIX shell literal.
+ *
+ * @param out_buf destination heap buffer.
+ * @param text byte slice to quote safely.
+ * @return execution status from appending the quoted bytes.
+ */
+static ExecStatus append_quoted(HeapBuf* out_buf, ByteSlice text) {
+    ExecStatus status = heap_buf_append(out_buf, "'", 1);
+    for (u64 index = 0; index < text.len; index += 1U) {
+        if (status != STATUS_OK) {
+            break;
+        }
+        if (text.ptr[index] == '\'') {
+            status = heap_buf_append(out_buf, "'\\''", 4);
         } else {
-            st = heap_buf_append(out, &text.ptr[i], 1);
+            status = heap_buf_append(out_buf, &text.ptr[index], 1);
         }
     }
-    return st == STATUS_OK ? heap_buf_append(out, "'", 1) : st;
+    if (status != STATUS_OK) {
+        return status;
+    }
+    return heap_buf_append(out_buf, "'", 1);
 }
 
-static ExecStatus append_var(HeapBuf* out, const char* name, ByteSlice val) {
-    ExecStatus st = append_cstr(out, name);
-    if (st == STATUS_OK) {
-        st = heap_buf_append(out, "=", 1);
+/**
+ * append a shell variable assignment with single-quoted value to a script buffer.
+ *
+ * @param out_buf destination heap buffer.
+ * @param name shell variable identifier.
+ * @param value raw value bytes to quote and assign.
+ * @return execution status from appending the assignment.
+ */
+static ExecStatus append_var(HeapBuf* out_buf, const char* name, ByteSlice value) {
+    ExecStatus status = append_cstr(out_buf, name);
+    if (status == STATUS_OK) {
+        status = heap_buf_append(out_buf, "=", 1);
     }
-    if (st == STATUS_OK) {
-        st = append_quoted(out, val);
+    if (status == STATUS_OK) {
+        status = append_quoted(out_buf, value);
     }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(out, "\n", 1);
+    if (status == STATUS_OK) {
+        status = heap_buf_append(out_buf, "\n", 1);
     }
-    return st;
+    return status;
 }
 
-static ExecStatus build_install_script(
+/**
+ * append shell variable assignments describing the grammar source and destination.
+ *
+ * @param spec catalog grammar specification.
+ * @param cfg_no_slash configuration directory without trailing slash.
+ * @param is_local true when spec->url uses a local file URI.
+ * @param out_script destination heap buffer receiving shell assignments.
+ * @return execution status from appending the variable definitions.
+ */
+static ExecStatus append_script_vars(
     const GrammarSpec* spec,
     ByteSlice cfg_no_slash,
-    HeapBuf* cmd
+    bool is_local,
+    HeapBuf* out_script
 ) {
     ByteSlice url = slice_from_cstr(spec->url);
     ByteSlice file_scheme = slice_from_cstr("file://");
-    bool is_local = slice_starts_with(url, file_scheme);
-    const char* hl_rel = spec->highlights_rel != nullptr ? spec->highlights_rel : "";
-
-    ExecStatus st = append_cstr(cmd, "set -eu\n");
-    if (st == STATUS_OK) {
-        st = append_var(cmd, "name", slice_from_cstr(spec->name));
+    const char* hl_rel = "";
+    if (spec->highlights_rel != nullptr) {
+        hl_rel = spec->highlights_rel;
     }
-    if (st == STATUS_OK) {
-        st = append_var(cmd, "sha256", slice_from_cstr(spec->sha256));
+    ExecStatus status = append_cstr(out_script, "set -eu\n");
+    if (status == STATUS_OK) {
+        status = append_var(out_script, "name", slice_from_cstr(spec->name));
     }
-    if (st == STATUS_OK) {
-        st = append_var(cmd, "src_dir", slice_from_cstr(spec->src_dir));
+    if (status == STATUS_OK) {
+        status = append_var(out_script, "sha256", slice_from_cstr(spec->sha256));
     }
-    if (st == STATUS_OK) {
-        st = append_var(cmd, "hl_rel", slice_from_cstr(hl_rel));
+    if (status == STATUS_OK) {
+        status = append_var(out_script, "src_dir", slice_from_cstr(spec->src_dir));
     }
-    if (st == STATUS_OK) {
-        st = append_var(cmd, "cfg", cfg_no_slash);
+    if (status == STATUS_OK) {
+        status = append_var(out_script, "hl_rel", slice_from_cstr(hl_rel));
     }
-    if (st == STATUS_OK) {
-        st = append_var(
-            cmd, is_local ? "src_file" : "url", is_local ? slice_drop(url, file_scheme.len) : url
-        );
+    if (status == STATUS_OK) {
+        status = append_var(out_script, "cfg", cfg_no_slash);
     }
-    if (st == STATUS_OK) {
-        st = append_cstr(
-            cmd, "tmp=$(mktemp -d)\n"
-                 "trap 'rm -rf \"$tmp\"' EXIT\n"
-        );
-    }
-    if (st == STATUS_OK) {
+    if (status == STATUS_OK) {
         if (is_local) {
-            st = append_cstr(cmd, "cp -- \"$src_file\" \"$tmp/src.tar.gz\"\n");
+            status = append_var(out_script, "src_file", slice_drop(url, file_scheme.len));
         } else {
-            st = append_cstr(
-                cmd, "if command -v curl >/dev/null 2>&1; then\n"
-                     "  curl -fsSL \"$url\" -o \"$tmp/src.tar.gz\"\n"
-                     "elif command -v wget >/dev/null 2>&1; then\n"
-                     "  wget -qO \"$tmp/src.tar.gz\" \"$url\"\n"
-                     "else\n"
-                     "  printf '%s\\n' 'neither curl nor wget found' >&2\n"
-                     "  exit 1\n"
-                     "fi\n"
-            );
+            status = append_var(out_script, "url", url);
         }
     }
-    if (st == STATUS_OK) {
-        st = append_cstr(
-            cmd, "if command -v sha256sum >/dev/null 2>&1; then\n"
-                 "  got=$(sha256sum \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
-                 "elif command -v shasum >/dev/null 2>&1; then\n"
-                 "  got=$(shasum -a 256 \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
-                 "elif command -v openssl >/dev/null 2>&1; then\n"
-                 "  got=$(openssl dgst -sha256 \"$tmp/src.tar.gz\" | awk '{print $NF}')\n"
-                 "else\n"
-                 "  printf '%s\\n' 'no sha256 tool found' >&2\n"
-                 "  exit 1\n"
-                 "fi\n"
-                 "got=$(printf '%s' \"$got\" | tr 'A-F' 'a-f')\n"
-                 "if [ \"$got\" != \"$sha256\" ]; then\n"
-                 "  printf '%s\\n' 'checksum mismatch' >&2\n"
-                 "  exit 1\n"
-                 "fi\n"
-                 "mkdir -p \"$tmp/extract\"\n"
-                 "tar -xzf \"$tmp/src.tar.gz\" -C \"$tmp/extract\"\n"
-                 "root=\n"
-                 "if [ -f \"$tmp/extract/$src_dir/parser.c\" ]; then\n"
-                 "  root=\"$tmp/extract\"\n"
-                 "else\n"
-                 "  for d in \"$tmp/extract\"/*; do\n"
-                 "    if [ -d \"$d\" ]; then\n"
-                 "      root=\"$d\"\n"
-                 "      break\n"
-                 "    fi\n"
-                 "  done\n"
-                 "fi\n"
-                 "if [ -z \"$root\" ]; then\n"
-                 "  printf '%s\\n' 'archive has no root directory' >&2\n"
-                 "  exit 1\n"
-                 "fi\n"
-        );
-    }
-    if (st == STATUS_OK) {
-        st = append_cstr(
-            cmd, "${CC:-cc} -shared -fPIC -O2 -I\"$root/$src_dir\" -o \"$tmp/out.so\" "
-                 "\"$root/$src_dir/parser.c\""
-        );
-    }
-    if (st == STATUS_OK && spec->has_scanner) {
-        st = append_cstr(cmd, " \"$root/$src_dir/scanner.c\"");
-    }
-    if (st == STATUS_OK) {
-        st = append_cstr(
-            cmd, "\n"
-                 "mkdir -p \"$cfg/grammars\" \"$cfg/queries/$name\"\n"
-                 "cp \"$tmp/out.so\" \"$cfg/grammars/.$name.so.$$\"\n"
-                 "mv -f \"$cfg/grammars/.$name.so.$$\" \"$cfg/grammars/$name.so\"\n"
-        );
-    }
-    if (st == STATUS_OK && hl_rel[0] != '\0') {
-        st = append_cstr(
-            cmd, "cp \"$root/$hl_rel\" \"$cfg/queries/$name/.highlights.scm.$$\"\n"
-                 "mv -f \"$cfg/queries/$name/.highlights.scm.$$\" "
-                 "\"$cfg/queries/$name/highlights.scm\"\n"
-        );
-    }
-    return st;
+    return status;
 }
 
+/**
+ * append the archive staging step that fetches or copies the source tarball.
+ *
+ * @param is_local true to copy from src_file rather than downloading url.
+ * @param out_script destination heap buffer receiving shell commands.
+ * @return execution status from appending the commands.
+ */
+static ExecStatus append_fetch_step(bool is_local, HeapBuf* out_script) {
+    ExecStatus status = append_cstr(
+        out_script, "tmp=$(mktemp -d)\n"
+                    "trap 'rm -rf \"$tmp\"' EXIT\n"
+    );
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (is_local) {
+        return append_cstr(out_script, "cp -- \"$src_file\" \"$tmp/src.tar.gz\"\n");
+    }
+    return append_cstr(
+        out_script, "if command -v curl >/dev/null 2>&1; then\n"
+                    "  curl -fsSL \"$url\" -o \"$tmp/src.tar.gz\"\n"
+                    "elif command -v wget >/dev/null 2>&1; then\n"
+                    "  wget -qO \"$tmp/src.tar.gz\" \"$url\"\n"
+                    "else\n"
+                    "  printf '%s\\n' 'neither curl nor wget found' >&2\n"
+                    "  exit 1\n"
+                    "fi\n"
+    );
+}
+
+/**
+ * append SHA-256 verification and source archive extraction shell steps.
+ *
+ * @param out_script destination heap buffer receiving shell commands.
+ * @return execution status from appending the commands.
+ */
+static ExecStatus append_verify_extract_step(HeapBuf* out_script) {
+    return append_cstr(
+        out_script, "if command -v sha256sum >/dev/null 2>&1; then\n"
+                    "  got=$(sha256sum \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
+                    "elif command -v shasum >/dev/null 2>&1; then\n"
+                    "  got=$(shasum -a 256 \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
+                    "elif command -v openssl >/dev/null 2>&1; then\n"
+                    "  got=$(openssl dgst -sha256 \"$tmp/src.tar.gz\" | awk '{print $NF}')\n"
+                    "else\n"
+                    "  printf '%s\\n' 'no sha256 tool found' >&2\n"
+                    "  exit 1\n"
+                    "fi\n"
+                    "got=$(printf '%s' \"$got\" | tr 'A-F' 'a-f')\n"
+                    "if [ \"$got\" != \"$sha256\" ]; then\n"
+                    "  printf '%s\\n' 'checksum mismatch' >&2\n"
+                    "  exit 1\n"
+                    "fi\n"
+                    "mkdir -p \"$tmp/extract\"\n"
+                    "tar -xzf \"$tmp/src.tar.gz\" -C \"$tmp/extract\"\n"
+                    "root=\n"
+                    "if [ -f \"$tmp/extract/$src_dir/parser.c\" ]; then\n"
+                    "  root=\"$tmp/extract\"\n"
+                    "else\n"
+                    "  for d in \"$tmp/extract\"/*; do\n"
+                    "    if [ -d \"$d\" ]; then\n"
+                    "      root=\"$d\"\n"
+                    "      break\n"
+                    "    fi\n"
+                    "  done\n"
+                    "fi\n"
+                    "if [ -z \"$root\" ]; then\n"
+                    "  printf '%s\\n' 'archive has no root directory' >&2\n"
+                    "  exit 1\n"
+                    "fi\n"
+    );
+}
+
+/**
+ * append shared library compilation and atomic artifact installation shell steps.
+ *
+ * @param spec catalog grammar specification.
+ * @param out_script destination heap buffer receiving shell commands.
+ * @return execution status from appending the commands.
+ */
+static ExecStatus append_compile_install_step(const GrammarSpec* spec, HeapBuf* out_script) {
+    ExecStatus status = append_cstr(
+        out_script, "${CC:-cc} -shared -fPIC -O2 -I\"$root/$src_dir\" -o \"$tmp/out.so\" "
+                    "\"$root/$src_dir/parser.c\""
+    );
+    if (status == STATUS_OK && spec->has_scanner) {
+        status = append_cstr(out_script, " \"$root/$src_dir/scanner.c\"");
+    }
+    if (status == STATUS_OK) {
+        status = append_cstr(
+            out_script, "\n"
+                        "mkdir -p \"$cfg/grammars\" \"$cfg/queries/$name\"\n"
+                        "cp \"$tmp/out.so\" \"$cfg/grammars/.$name.so.$$\"\n"
+                        "mv -f \"$cfg/grammars/.$name.so.$$\" \"$cfg/grammars/$name.so\"\n"
+        );
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (spec->highlights_rel != nullptr && spec->highlights_rel[0] != '\0') {
+        status = append_cstr(
+            out_script, "cp \"$root/$hl_rel\" \"$cfg/queries/$name/.highlights.scm.$$\"\n"
+                        "mv -f \"$cfg/queries/$name/.highlights.scm.$$\" "
+                        "\"$cfg/queries/$name/highlights.scm\"\n"
+        );
+    }
+    return status;
+}
+
+/**
+ * build the full POSIX shell install script for a catalog grammar specification.
+ *
+ * @param spec catalog grammar specification.
+ * @param cfg_no_slash configuration directory without trailing slash.
+ * @param out_script destination heap buffer receiving the complete script.
+ * @return execution status from constructing the script.
+ */
+static ExecStatus build_install_script(
+    const GrammarSpec* spec,
+    ByteSlice cfg_no_slash,
+    HeapBuf* out_script
+) {
+    ByteSlice url = slice_from_cstr(spec->url);
+    bool is_local = slice_starts_with(url, slice_from_cstr("file://"));
+    ExecStatus status = append_script_vars(spec, cfg_no_slash, is_local, out_script);
+    if (status == STATUS_OK) {
+        status = append_fetch_step(is_local, out_script);
+    }
+    if (status == STATUS_OK) {
+        status = append_verify_extract_step(out_script);
+    }
+    if (status == STATUS_OK) {
+        status = append_compile_install_step(spec, out_script);
+    }
+    return status;
+}
+
+/**
+ * start a background install job for a catalog grammar specification.
+ *
+ * @param workspace active workspace owning the installer state.
+ * @param spec catalog specification to fetch, verify, compile, and install.
+ * @param config_dir target configuration directory receiving compiled artifacts.
+ * @return success, invalid if already running or unconfigured, or an allocation error.
+ */
 [[nodiscard]] ExecStatus ginst_start_spec(
-    Workspace* ws,
+    Workspace* workspace,
     const GrammarSpec* spec,
     ByteSlice config_dir
 ) {
-    assert(ws != nullptr);
+    assert(workspace != nullptr);
     assert(spec != nullptr);
     if (!grammar_supported()) {
-        ws_set_error(ws, "tree-sitter support not built");
+        ws_set_error(workspace, "tree-sitter support not built");
         return STATUS_ERR_INVALID;
     }
-    GrammarInstall* gi = &ws->ginst;
-    if (gi->active) {
-        ws_set_error(ws, "grammar install already running");
+    GrammarInstall* installer = &workspace->ginst;
+    if (installer->active) {
+        ws_set_error(workspace, "grammar install already running");
         return STATUS_ERR_INVALID;
     }
     if (config_dir.len == 0) {
-        ws_set_error(ws, "cannot determine config dir: HOME is not set");
+        ws_set_error(workspace, "cannot determine config dir: HOME is not set");
         return STATUS_ERR_INVALID;
     }
 
-    gi->config_dir.len = 0;
-    gi->err.len = 0;
-    ExecStatus st = heap_buf_append(&gi->config_dir, config_dir.ptr, config_dir.len);
-    if (st == STATUS_OK && gi->config_dir.data[gi->config_dir.len - 1U] != '/') {
-        st = heap_buf_append(&gi->config_dir, "/", 1);
+    installer->config_dir.len = 0;
+    installer->err.len = 0;
+    ExecStatus status = heap_buf_append(&installer->config_dir, config_dir.ptr, config_dir.len);
+    if (status == STATUS_OK && installer->config_dir.data[installer->config_dir.len - 1U] != '/') {
+        status = heap_buf_append(&installer->config_dir, "/", 1);
     }
-    if (st != STATUS_OK) {
-        gi->config_dir.len = 0;
-        return st;
+    if (status != STATUS_OK) {
+        installer->config_dir.len = 0;
+        return status;
     }
 
-    uint64_t cfg_len = gi->config_dir.len;
-    if (cfg_len > 1U && gi->config_dir.data[cfg_len - 1U] == '/') {
+    u64 cfg_len = installer->config_dir.len;
+    if (cfg_len > 1U && installer->config_dir.data[cfg_len - 1U] == '/') {
         cfg_len -= 1U;
     }
-    ByteSlice cfg_no_slash = slice_from_parts(gi->config_dir.data, cfg_len);
+    ByteSlice cfg_no_slash = slice_from_parts(installer->config_dir.data, cfg_len);
 
-    HeapBuf cmd = { 0 };
-    heap_buf_init(&cmd);
-    st = build_install_script(spec, cfg_no_slash, &cmd);
-    if (st == STATUS_OK) {
-        st = process_spawn(allocator_heap(), slice_from_parts(cmd.data, cmd.len), &gi->proc);
-        if (st != STATUS_OK && st != STATUS_ERR_OOM) {
-            ws_set_error(ws, "grammar-install: failed to start installer");
-            st = STATUS_ERR_INVALID;
+    HeapBuf script = { 0 };
+    heap_buf_init(&script);
+    status = build_install_script(spec, cfg_no_slash, &script);
+    if (status == STATUS_OK) {
+        status = process_spawn(
+            allocator_heap(), slice_from_parts(script.data, script.len), &installer->proc
+        );
+        if (status != STATUS_OK && status != STATUS_ERR_OOM) {
+            ws_set_error(workspace, "grammar-install: failed to start installer");
+            status = STATUS_ERR_INVALID;
         }
     }
-    heap_buf_destroy(&cmd);
-    if (st != STATUS_OK) {
-        gi->config_dir.len = 0;
-        return st;
+    heap_buf_destroy(&script);
+    if (status != STATUS_OK) {
+        installer->config_dir.len = 0;
+        return status;
     }
 
-    process_close_stream(gi->proc, PROC_STDIN);
-    gi->spec = *spec;
-    gi->active = true;
+    process_close_stream(installer->proc, PROC_STDIN);
+    installer->spec = *spec;
+    installer->active = true;
     return STATUS_OK;
 }
 
-static void list_known_grammars(Workspace* ws) {
-    MsgBuf msg = { 0 };
-    msgbuf_append(&msg, slice_from_cstr("known grammars: "));
-    uint32_t count = grammar_catalog_count();
-    for (uint32_t i = 0; i < count; i += 1U) {
-        if (i > 0) {
-            msgbuf_append(&msg, slice_from_cstr(", "));
+/**
+ * publish a comma-separated status message listing all catalogued grammar names.
+ *
+ * @param workspace active workspace receiving the message.
+ */
+static void list_known_grammars(Workspace* workspace) {
+    MsgBuf message = { 0 };
+    msgbuf_append(&message, slice_from_cstr("known grammars: "));
+    u32 count = grammar_catalog_count();
+    for (u32 index = 0; index < count; index += 1U) {
+        if (index > 0) {
+            msgbuf_append(&message, slice_from_cstr(", "));
         }
-        msgbuf_append(&msg, slice_from_cstr(grammar_catalog_at(i)->name));
+        msgbuf_append(&message, slice_from_cstr(grammar_catalog_at(index)->name));
     }
-    msgbuf_publish(ws, &msg);
+    msgbuf_publish(workspace, &message);
 }
 
+/**
+ * execute the :grammar-install command with an optional language name argument.
+ *
+ * @param workspace active workspace owning the installer state.
+ * @param scratch scratch arena used when opening the grammar picker.
+ * @param args tokenized command arguments after the command name.
+ * @param argc number of entries in args.
+ * @return success, invalid on bad usage or state, or an allocation error.
+ */
 [[nodiscard]] ExecStatus ginst_command(
-    Workspace* ws,
+    Workspace* workspace,
     Arena* scratch,
     const ByteSlice* args,
-    uint32_t argc
+    u32 argc
 ) {
-    assert(ws != nullptr);
+    assert(workspace != nullptr);
     if (argc == 0) {
         if (!grammar_supported()) {
-            list_known_grammars(ws);
+            list_known_grammars(workspace);
             return STATUS_OK;
         }
-        return picker_open_grammars(ws, scratch);
+        return picker_open_grammars(workspace, scratch);
     }
     if (argc != 1U) {
-        ws_set_error(ws, "usage: :grammar-install [lang]");
+        ws_set_error(workspace, "usage: :grammar-install [lang]");
         return STATUS_ERR_INVALID;
     }
     if (!grammar_supported()) {
-        ws_set_error(ws, "tree-sitter support not built");
+        ws_set_error(workspace, "tree-sitter support not built");
         return STATUS_ERR_INVALID;
     }
-    if (ginst_has_active(ws)) {
-        ws_set_error(ws, "grammar install already running");
+    if (ginst_has_active(workspace)) {
+        ws_set_error(workspace, "grammar install already running");
         return STATUS_ERR_INVALID;
     }
     const GrammarSpec* spec = grammar_catalog_find(args[0]);
     if (spec == nullptr) {
-        ws_set_error(ws, "unknown grammar: run :grammar-install to list known grammars");
+        ws_set_error(workspace, "unknown grammar: run :grammar-install to list known grammars");
         return STATUS_ERR_INVALID;
     }
     HeapBuf cfg_dir = { 0 };
     heap_buf_init(&cfg_dir);
-    ExecStatus st = fs_config_dir(&cfg_dir);
-    if (st == STATUS_ERR_NOT_FOUND) {
+    ExecStatus status = fs_config_dir(&cfg_dir);
+    if (status == STATUS_ERR_NOT_FOUND) {
         heap_buf_destroy(&cfg_dir);
-        ws_set_error(ws, "cannot determine config dir: HOME is not set");
+        ws_set_error(workspace, "cannot determine config dir: HOME is not set");
         return STATUS_ERR_INVALID;
     }
-    if (st == STATUS_OK) {
-        st = ginst_start_spec(ws, spec, slice_from_parts(cfg_dir.data, cfg_dir.len));
+    if (status == STATUS_OK) {
+        status = ginst_start_spec(workspace, spec, slice_from_parts(cfg_dir.data, cfg_dir.len));
     }
     heap_buf_destroy(&cfg_dir);
-    return st;
+    return status;
 }
 
+/**
+ * drain and discard available stdout bytes from the installer child process.
+ *
+ * @param proc active child process handle.
+ */
 static void drain_stdout(ChildProcess* proc) {
-    uint8_t chunk[GINST_DRAIN_CHUNK];
+    u8 chunk[GINST_DRAIN_CHUNK];
     for (;;) {
         ProcIo io = process_read(proc, PROC_STDOUT, chunk, sizeof(chunk));
         switch (io.status) {
@@ -371,28 +541,43 @@ static void drain_stdout(ChildProcess* proc) {
     }
 }
 
-static ExecStatus append_stderr(HeapBuf* err, const uint8_t* data, uint64_t len) {
-    if (len >= GINST_STDERR_CAP) {
-        err->len = 0;
-        return heap_buf_append(err, data + (len - GINST_STDERR_CAP), GINST_STDERR_CAP);
+/**
+ * append stderr bytes to a bounded ring-like tail buffer.
+ *
+ * @param err_buf destination stderr buffer capped at GINST_STDERR_CAP.
+ * @param data newly read stderr bytes.
+ * @param data_len byte count in data.
+ * @return execution status from appending the bytes.
+ */
+static ExecStatus append_stderr(HeapBuf* err_buf, const u8* data, u64 data_len) {
+    if (data_len >= GINST_STDERR_CAP) {
+        err_buf->len = 0;
+        return heap_buf_append(err_buf, data + (data_len - GINST_STDERR_CAP), GINST_STDERR_CAP);
     }
-    if (err->len + len > GINST_STDERR_CAP) {
-        uint64_t drop = err->len + len - GINST_STDERR_CAP;
-        core_memmove(err->data, err->data + drop, err->len - drop);
-        err->len -= drop;
+    if (err_buf->len + data_len > GINST_STDERR_CAP) {
+        u64 drop = err_buf->len + data_len - GINST_STDERR_CAP;
+        core_memmove(err_buf->data, err_buf->data + drop, err_buf->len - drop);
+        err_buf->len -= drop;
     }
-    return heap_buf_append(err, data, len);
+    return heap_buf_append(err_buf, data, data_len);
 }
 
-static ExecStatus drain_stderr(ChildProcess* proc, HeapBuf* err) {
-    uint8_t chunk[GINST_DRAIN_CHUNK];
+/**
+ * drain available stderr bytes from the installer child process into err_buf.
+ *
+ * @param proc active child process handle.
+ * @param err_buf destination stderr buffer.
+ * @return success or an out-of-memory error.
+ */
+static ExecStatus drain_stderr(ChildProcess* proc, HeapBuf* err_buf) {
+    u8 chunk[GINST_DRAIN_CHUNK];
     for (;;) {
         ProcIo io = process_read(proc, PROC_STDERR, chunk, sizeof(chunk));
         switch (io.status) {
         case PROC_IO_OK: {
-            ExecStatus st = append_stderr(err, chunk, io.count);
-            if (st != STATUS_OK) {
-                return st;
+            ExecStatus status = append_stderr(err_buf, chunk, io.count);
+            if (status != STATUS_OK) {
+                return status;
             }
             break;
         }
@@ -406,196 +591,290 @@ static ExecStatus drain_stderr(ChildProcess* proc, HeapBuf* err) {
     }
 }
 
-static bool is_blank_byte(uint8_t ch) {
-    return ch == '\n' || ch == '\r' || ch == ' ' || ch == '\t';
+/**
+ * report whether a byte is ASCII horizontal whitespace or line break.
+ *
+ * @param byte raw byte value to test.
+ * @return true for newline, carriage return, space, or horizontal tab.
+ */
+static bool is_blank_byte(u8 byte) {
+    switch (byte) {
+    case '\n':
+    case '\r':
+    case ' ':
+    case '\t':
+        return true;
+    default:
+        return false;
+    }
 }
 
-static ByteSlice last_nonempty_line(const HeapBuf* err, uint8_t* scratch, uint64_t cap) {
-    uint64_t end = err->len;
+/**
+ * extract and sanitize the last non-empty line from captured installer stderr.
+ *
+ * @param err_buf captured stderr buffer.
+ * @param scratch_buf caller buffer receiving sanitized output bytes.
+ * @param capacity size in bytes of scratch_buf.
+ * @return slice pointing to the sanitized message or a generic failure fallback.
+ */
+static ByteSlice last_nonempty_line(const HeapBuf* err_buf, u8* scratch_buf, u64 capacity) {
+    u64 end = err_buf->len;
     while (end > 0) {
-        while (end > 0 && is_blank_byte(err->data[end - 1U])) {
+        while (end > 0 && is_blank_byte(err_buf->data[end - 1U])) {
             end -= 1U;
         }
         if (end == 0) {
             break;
         }
-        uint64_t start = end;
-        while (start > 0 && err->data[start - 1U] != '\n') {
+        u64 start = end;
+        while (start > 0 && err_buf->data[start - 1U] != '\n') {
             start -= 1U;
         }
-        while (start < end && is_blank_byte(err->data[start])) {
+        while (start < end && is_blank_byte(err_buf->data[start])) {
             start += 1U;
         }
         if (start < end) {
-            uint64_t len = min_u64(end - start, cap);
-            for (uint64_t i = 0; i < len; i += 1U) {
-                uint8_t ch = err->data[start + i];
-                scratch[i] = ch < 0x20U || ch == 0x7FU ? (uint8_t)' ' : ch;
+            u64 line_len = min_u64(end - start, capacity);
+            for (u64 index = 0; index < line_len; index += 1U) {
+                u8 byte = err_buf->data[start + index];
+                if (byte < 0x20U || byte == 0x7FU) {
+                    byte = static_cast(u8, ' ');
+                }
+                scratch_buf[index] = byte;
             }
-            return slice_from_parts(scratch, len);
+            return slice_from_parts(scratch_buf, line_len);
         }
     }
     return slice_from_cstr("install failed");
 }
 
-static void publish_install_error(Workspace* ws, ByteSlice name, const HeapBuf* err) {
-    uint8_t line_buf[EDITOR_MESSAGE_CAP];
-    ByteSlice line = last_nonempty_line(err, line_buf, sizeof(line_buf));
-    MsgBuf msg = { 0 };
-    msgbuf_append(&msg, slice_from_cstr("grammar-install "));
-    msgbuf_append(&msg, name);
-    msgbuf_append(&msg, slice_from_cstr(": "));
-    msgbuf_append(&msg, line);
-    ws_set_error_bytes(ws, slice_from_parts(msg.data, msg.len));
+/**
+ * format and publish the final stderr line as a workspace error message.
+ *
+ * @param workspace active workspace receiving the error.
+ * @param name installed grammar name slice.
+ * @param err_buf captured stderr buffer.
+ */
+static void publish_install_error(Workspace* workspace, ByteSlice name, const HeapBuf* err_buf) {
+    u8 line_buf[EDITOR_MESSAGE_CAP];
+    ByteSlice line = last_nonempty_line(err_buf, line_buf, sizeof(line_buf));
+    MsgBuf message = { 0 };
+    msgbuf_append(&message, slice_from_cstr("grammar-install "));
+    msgbuf_append(&message, name);
+    msgbuf_append(&message, slice_from_cstr(": "));
+    msgbuf_append(&message, line);
+    ws_set_error_bytes(workspace, slice_from_parts(message.data, message.len));
 }
 
-static void publish_installed(Workspace* ws, ByteSlice name, bool already_loaded) {
-    MsgBuf msg = { 0 };
-    msgbuf_append(&msg, slice_from_cstr("grammar "));
-    msgbuf_append(&msg, name);
-    msgbuf_append(
-        &msg, slice_from_cstr(already_loaded ? " installed (restart to reload)" : " installed")
-    );
-    msgbuf_publish(ws, &msg);
+/**
+ * publish a completion status message after a grammar installation succeeds.
+ *
+ * @param workspace active workspace receiving the message.
+ * @param name installed grammar name slice.
+ * @param already_loaded true when an older shared library was already loaded.
+ */
+static void publish_installed(Workspace* workspace, ByteSlice name, bool already_loaded) {
+    MsgBuf message = { 0 };
+    msgbuf_append(&message, slice_from_cstr("grammar "));
+    msgbuf_append(&message, name);
+    if (already_loaded) {
+        msgbuf_append(&message, slice_from_cstr(" installed (restart to reload)"));
+    } else {
+        msgbuf_append(&message, slice_from_cstr(" installed"));
+    }
+    msgbuf_publish(workspace, &message);
 }
 
+/**
+ * build an installed artifact path under cfg_dir from a subdirectory and suffix.
+ *
+ * @param out_buf destination heap buffer cleared and populated with the path.
+ * @param cfg_dir base configuration directory ending with a path separator.
+ * @param subdir null-terminated subdirectory prefix.
+ * @param name language name slice.
+ * @param suffix null-terminated filename suffix.
+ * @return execution status from appending the path components.
+ */
 static ExecStatus build_installed_path(
-    HeapBuf* out,
+    HeapBuf* out_buf,
     ByteSlice cfg_dir,
     const char* subdir,
     ByteSlice name,
     const char* suffix
 ) {
-    out->len = 0;
-    ExecStatus st = heap_buf_append(out, cfg_dir.ptr, cfg_dir.len);
-    if (st == STATUS_OK) {
-        st = append_cstr(out, subdir);
+    out_buf->len = 0;
+    ExecStatus status = heap_buf_append(out_buf, cfg_dir.ptr, cfg_dir.len);
+    if (status == STATUS_OK) {
+        status = append_cstr(out_buf, subdir);
     }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(out, name.ptr, name.len);
+    if (status == STATUS_OK) {
+        status = heap_buf_append(out_buf, name.ptr, name.len);
     }
-    if (st == STATUS_OK) {
-        st = append_cstr(out, suffix);
+    if (status == STATUS_OK) {
+        status = append_cstr(out_buf, suffix);
     }
-    return st;
+    return status;
 }
 
-static ExecStatus finish_install(Workspace* ws, Arena* scratch) {
-    GrammarInstall* gi = &ws->ginst;
-    GrammarSpec spec = gi->spec;
-    ProcExit exit_info = process_exit_status(gi->proc);
-    gi->active = false;
-    gi->spec = (GrammarSpec){ 0 };
-    process_destroy(gi->proc);
-    gi->proc = nullptr;
+/**
+ * reset retained configuration and stderr buffers after an install completes.
+ *
+ * @param installer installer state whose buffers are cleared.
+ */
+static void clear_install_buffers(GrammarInstall* installer) {
+    installer->config_dir.len = 0;
+    installer->err.len = 0;
+}
 
-    ByteSlice name = slice_from_cstr(spec.name);
-    if (exit_info.kind != PROC_EXIT_NORMAL || exit_info.value != 0) {
-        publish_install_error(ws, name, &gi->err);
-        gi->config_dir.len = 0;
-        gi->err.len = 0;
-        return STATUS_OK;
-    }
-
-    GrammarId id = GRAMMAR_NULL;
-    ExecStatus st = grammar_declare(ws->grammars, name, &id);
-    if (st == STATUS_ERR_OOM) {
-        gi->config_dir.len = 0;
-        gi->err.len = 0;
-        return st;
-    }
-    if (st != STATUS_OK) {
-        MsgBuf msg = { 0 };
-        msgbuf_append(&msg, slice_from_cstr("grammar-install "));
-        msgbuf_append(&msg, name);
-        msgbuf_append(&msg, slice_from_cstr(": too many languages"));
-        ws_set_error_bytes(ws, slice_from_parts(msg.data, msg.len));
-        gi->config_dir.len = 0;
-        gi->err.len = 0;
-        return STATUS_OK;
-    }
-
-    st = gcmd_apply_spec_rules(ws, id, &spec);
-    if (st == STATUS_ERR_OOM) {
-        gi->config_dir.len = 0;
-        gi->err.len = 0;
-        return st;
-    }
-
-    if (grammar_lang_is_loaded(ws->grammars, id)) {
-        st = ws_redetect_syntax(ws);
-        gi->config_dir.len = 0;
-        gi->err.len = 0;
-        if (st == STATUS_OK) {
-            publish_installed(ws, name, true);
-        }
-        return st;
-    }
-
+/**
+ * load newly installed shared library and highlight query artifacts into the workspace.
+ *
+ * @param workspace active workspace owning the grammar registry.
+ * @param scratch scratch arena for reading and compiling highlight queries.
+ * @param grammar_id declared language identifier.
+ * @param name language name slice.
+ * @param cfg_dir base configuration directory ending with a path separator.
+ * @return success or an out-of-memory error.
+ */
+static ExecStatus load_installed_grammar(
+    Workspace* workspace,
+    Arena* scratch,
+    GrammarId grammar_id,
+    ByteSlice name,
+    ByteSlice cfg_dir
+) {
     HeapBuf so_path = { 0 };
     HeapBuf hl_path = { 0 };
     heap_buf_init(&so_path);
     heap_buf_init(&hl_path);
-    ByteSlice cfg_dir = slice_from_parts(gi->config_dir.data, gi->config_dir.len);
-    st = build_installed_path(&so_path, cfg_dir, "grammars/", name, ".so");
-    if (st == STATUS_OK) {
-        st = build_installed_path(&hl_path, cfg_dir, "queries/", name, "/highlights.scm");
+    ExecStatus status = build_installed_path(&so_path, cfg_dir, "grammars/", name, ".so");
+    if (status == STATUS_OK) {
+        status = build_installed_path(&hl_path, cfg_dir, "queries/", name, "/highlights.scm");
     }
-    gi->config_dir.len = 0;
-    gi->err.len = 0;
-
-    if (st == STATUS_OK) {
-        st = gcmd_load_installed(
-            ws, scratch, id, slice_from_parts(so_path.data, so_path.len),
-            slice_from_parts(hl_path.data, hl_path.len), true
-        );
+    if (status == STATUS_OK) {
+        GrammarLoadSpec load_spec = {
+            .grammar_id = grammar_id,
+            .so_path = slice_from_parts(so_path.data, so_path.len),
+            .default_hl_path = slice_from_parts(hl_path.data, hl_path.len),
+            .report_warnings = true,
+        };
+        status = gcmd_load_installed_spec(workspace, scratch, &load_spec);
     }
     heap_buf_destroy(&hl_path);
     heap_buf_destroy(&so_path);
-
-    if (st == STATUS_ERR_OOM) {
-        return st;
+    if (status == STATUS_ERR_OOM) {
+        return status;
     }
-    if (grammar_lang_is_loaded(ws->grammars, id)) {
-        ExecStatus detect_st = ws_redetect_syntax(ws);
-        if (detect_st != STATUS_OK) {
-            return detect_st;
+    if (grammar_lang_is_loaded(workspace->grammars, grammar_id)) {
+        ExecStatus detect_status = ws_redetect_syntax(workspace);
+        if (detect_status != STATUS_OK) {
+            return detect_status;
         }
     }
-    if (st == STATUS_OK) {
-        publish_installed(ws, name, false);
+    if (status == STATUS_OK) {
+        publish_installed(workspace, name, false);
     } else {
-        ws->message_is_error = true;
+        workspace->message_is_error = true;
     }
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus ginst_handle_poll(Workspace* ws, Arena* scratch, bool* out_changed) {
-    assert(ws != nullptr);
+/**
+ * finalize a reaped installer process, registering rules and loading installed artifacts.
+ *
+ * @param workspace active workspace owning the installer state.
+ * @param scratch scratch arena for reading and compiling highlight queries.
+ * @return success or an out-of-memory error.
+ */
+static ExecStatus finish_install(Workspace* workspace, Arena* scratch) {
+    GrammarInstall* installer = &workspace->ginst;
+    GrammarSpec spec = installer->spec;
+    ProcExit exit_info = process_exit_status(installer->proc);
+    installer->active = false;
+    installer->spec = (GrammarSpec){ 0 };
+    process_destroy(installer->proc);
+    installer->proc = nullptr;
+
+    ByteSlice name = slice_from_cstr(spec.name);
+    if (exit_info.kind != PROC_EXIT_NORMAL || exit_info.value != 0) {
+        publish_install_error(workspace, name, &installer->err);
+        clear_install_buffers(installer);
+        return STATUS_OK;
+    }
+    GrammarId grammar_id = GRAMMAR_NULL;
+    ExecStatus status = grammar_declare(workspace->grammars, name, &grammar_id);
+    if (status == STATUS_ERR_OOM) {
+        clear_install_buffers(installer);
+        return status;
+    }
+    if (status != STATUS_OK) {
+        MsgBuf message = { 0 };
+        msgbuf_append(&message, slice_from_cstr("grammar-install "));
+        msgbuf_append(&message, name);
+        msgbuf_append(&message, slice_from_cstr(": too many languages"));
+        ws_set_error_bytes(workspace, slice_from_parts(message.data, message.len));
+        clear_install_buffers(installer);
+        return STATUS_OK;
+    }
+    status = gcmd_apply_spec_rules(workspace, grammar_id, &spec);
+    if (status == STATUS_ERR_OOM) {
+        clear_install_buffers(installer);
+        return status;
+    }
+    if (grammar_lang_is_loaded(workspace->grammars, grammar_id)) {
+        status = ws_redetect_syntax(workspace);
+        clear_install_buffers(installer);
+        if (status == STATUS_OK) {
+            publish_installed(workspace, name, true);
+        }
+        return status;
+    }
+    ByteSlice cfg_dir = slice_from_parts(installer->config_dir.data, installer->config_dir.len);
+    status = load_installed_grammar(workspace, scratch, grammar_id, name, cfg_dir);
+    clear_install_buffers(installer);
+    return status;
+}
+
+/**
+ * drain installer pipes, reap an exited child process, and load the installed grammar.
+ *
+ * @param workspace active workspace owning the installer state.
+ * @param scratch scratch arena for loading and compiling the installed grammar.
+ * @param out_changed output set to true when the install finishes and updates state.
+ * @return success or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus ginst_handle_poll(
+    Workspace* workspace,
+    Arena* scratch,
+    bool* out_changed
+) {
+    assert(workspace != nullptr);
     assert(scratch != nullptr);
     assert(out_changed != nullptr);
     *out_changed = false;
-    GrammarInstall* gi = &ws->ginst;
-    if (!gi->active) {
+    GrammarInstall* installer = &workspace->ginst;
+    if (!installer->active) {
         return STATUS_OK;
     }
-    if (process_stream_fd(gi->proc, PROC_STDOUT) >= 0) {
-        drain_stdout(gi->proc);
+    if (process_stream_fd(installer->proc, PROC_STDOUT) >= 0) {
+        drain_stdout(installer->proc);
     }
-    if (process_stream_fd(gi->proc, PROC_STDERR) >= 0) {
-        ExecStatus st = drain_stderr(gi->proc, &gi->err);
-        if (st != STATUS_OK) {
-            return st;
+    if (process_stream_fd(installer->proc, PROC_STDERR) >= 0) {
+        ExecStatus status = drain_stderr(installer->proc, &installer->err);
+        if (status != STATUS_OK) {
+            return status;
         }
     }
-    if (process_stream_fd(gi->proc, PROC_STDOUT) >= 0
-        || process_stream_fd(gi->proc, PROC_STDERR) >= 0) {
+    if (process_stream_fd(installer->proc, PROC_STDOUT) >= 0) {
         return STATUS_OK;
     }
-    if (!process_poll_exit(gi->proc)) {
+    if (process_stream_fd(installer->proc, PROC_STDERR) >= 0) {
         return STATUS_OK;
     }
-    process_close_all(gi->proc);
+    if (!process_poll_exit(installer->proc)) {
+        return STATUS_OK;
+    }
+    process_close_all(installer->proc);
     *out_changed = true;
-    return finish_install(ws, scratch);
+    return finish_install(workspace, scratch);
 }

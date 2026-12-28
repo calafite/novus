@@ -10,12 +10,10 @@
 #include "core/types.h"
 #include "term/input.h"
 
-#include <stdint.h>
-
 /**
  * identifies which modal or prefix binding table a key binding belongs to.
  */
-typedef enum : uint8_t {
+typedef enum : u8 {
     KEYMAP_NORMAL = 0,
     KEYMAP_SELECT,
     KEYMAP_GOTO,
@@ -30,7 +28,7 @@ typedef enum : uint8_t {
 /**
  * identifies the editor command or motion triggered by a key binding.
  */
-typedef enum : uint8_t {
+typedef enum : u8 {
     ACT_NONE = 0,
     ACT_MOVE_LEFT,
     ACT_MOVE_RIGHT,
@@ -155,8 +153,8 @@ typedef enum : uint8_t {
  */
 typedef struct {
     KeyCode code;
-    uint8_t mods;
-    uint32_t codepoint;
+    u8 mods;
+    u32 codepoint;
 } KeyChord;
 
 /**
@@ -167,8 +165,8 @@ typedef struct {
     KeymapId map;
     KeyChord chord;
     Action action;
-    uint32_t cmd_off;
-    uint32_t cmd_len;
+    u32 cmd_off;
+    u32 cmd_len;
 } KeyBinding;
 
 /**
@@ -280,7 +278,7 @@ void keymap_destroy(Keymap* keymap);
  * @param keymap keymap to inspect, must not be null.
  * @return number of stored key bindings.
  */
-[[nodiscard]] uint64_t keymap_count(const Keymap* keymap);
+[[nodiscard]] u64 keymap_count(const Keymap* keymap);
 
 /**
  * resolves a lowercase keymap mode name to its keymap identifier.
@@ -296,7 +294,7 @@ void keymap_destroy(Keymap* keymap);
  *
  * @return count of named keymap modes.
  */
-[[nodiscard]] uint32_t keymap_id_count(void);
+[[nodiscard]] u32 keymap_id_count(void);
 
 /**
  * returns the name of the keymap mode at a given table index.
@@ -304,7 +302,7 @@ void keymap_destroy(Keymap* keymap);
  * @param index zero-based index into the keymap mode table.
  * @return keymap mode name as a byte slice.
  */
-[[nodiscard]] ByteSlice keymap_id_name(uint32_t index);
+[[nodiscard]] ByteSlice keymap_id_name(u32 index);
 
 /**
  * resolves a named editor action to its action enum value.
@@ -355,7 +353,7 @@ void keymap_destroy(Keymap* keymap);
  *
  * @return number of entries in the named action table.
  */
-[[nodiscard]] uint32_t keymap_action_count(void);
+[[nodiscard]] u32 keymap_action_count(void);
 
 /**
  * returns the action name at a given index in the named action table.
@@ -363,14 +361,14 @@ void keymap_destroy(Keymap* keymap);
  * @param index zero-based index into the named action table.
  * @return action name slice at the requested index.
  */
-[[nodiscard]] ByteSlice keymap_action_name_at(uint32_t index);
+[[nodiscard]] ByteSlice keymap_action_name_at(u32 index);
 
 /**
  * returns the number of entries in the named action table.
  *
  * @return count of entries in the named action table.
  */
-[[nodiscard]] uint32_t keymap_action_table_count(void);
+[[nodiscard]] u32 keymap_action_table_count(void);
 
 /**
  * returns the action enum value at a given index in the named action table.
@@ -378,7 +376,7 @@ void keymap_destroy(Keymap* keymap);
  * @param index zero-based index into the named action table.
  * @return action value at the requested index.
  */
-[[nodiscard]] Action keymap_action_table_at(uint32_t index);
+[[nodiscard]] Action keymap_action_table_at(u32 index);
 
 /**
  * copies the binding at a given table index in insertion order.
@@ -388,7 +386,7 @@ void keymap_destroy(Keymap* keymap);
  * @param out_binding destination for the copied binding, must not be null.
  * @return true when the index is within range.
  */
-[[nodiscard]] bool keymap_binding_at(const Keymap* keymap, uint64_t index, KeyBinding* out_binding);
+[[nodiscard]] bool keymap_binding_at(const Keymap* keymap, u64 index, KeyBinding* out_binding);
 
 /**
  * returns the ex command slice associated with a binding, or an empty slice if
@@ -409,4 +407,4 @@ void keymap_destroy(Keymap* keymap);
  * @param capacity maximum number of bytes to write into output.
  * @return number of bytes written to the destination buffer.
  */
-[[nodiscard]] uint32_t keymap_format_chord(KeyChord chord, uint8_t* output, uint32_t capacity);
+[[nodiscard]] u32 keymap_format_chord(KeyChord chord, u8* output, u32 capacity);

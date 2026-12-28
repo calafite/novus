@@ -11,15 +11,13 @@
 #include "editor/keymap.h"
 #include "editor/picker.h"
 
-#include <stdint.h>
-
 typedef struct Workspace Workspace;
 
 /**
  * classifies what happens when the user accepts an entry in the key help
  * picker.
  */
-typedef enum : uint8_t {
+typedef enum : u8 {
     KEYHELP_RUN_ACTION = 0,
     KEYHELP_RUN_COMMAND,
     KEYHELP_PREFILL_COMMAND,
@@ -74,11 +72,11 @@ typedef struct {
  *
  * @return count of documented ex commands.
  */
-[[nodiscard]] uint32_t keyhelp_ex_count(void);
+[[nodiscard]] u32 keyhelp_ex_count(void);
 
 /**
  * returns the number of file tree key entries in the static help table.
  *
  * @return count of documented file tree bindings.
  */
-[[nodiscard]] uint32_t keyhelp_tree_count(void);
+[[nodiscard]] u32 keyhelp_tree_count(void);

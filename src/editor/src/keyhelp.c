@@ -16,13 +16,12 @@
 #include "editor/workspace.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint32_t CHORD_TEXT_MAX = 24;
-constexpr uint32_t ROW_TEXT_MAX = 256;
-constexpr uint32_t GROUP_COLUMN_WIDTH = 9;
-constexpr uint32_t NAME_COLUMN_WIDTH = 24;
-constexpr uint32_t DESC_COLUMN_WIDTH = 48;
+constexpr u32 CHORD_TEXT_MAX = 24;
+constexpr u32 ROW_TEXT_MAX = 256;
+constexpr u32 GROUP_COLUMN_WIDTH = 9;
+constexpr u32 NAME_COLUMN_WIDTH = 24;
+constexpr u32 DESC_COLUMN_WIDTH = 48;
 
 typedef struct {
     const char* name;
@@ -102,15 +101,15 @@ static const TreeHelp TREE_HELP[] = {
     { "Esc", "Return focus to the editor" },
 };
 
-constexpr uint32_t GROUP_COUNT = 9;
+constexpr u32 GROUP_COUNT = 9;
 static const KeymapId RANK_TO_MAP[GROUP_COUNT] = {
     KEYMAP_NORMAL, KEYMAP_SELECT, KEYMAP_INSERT, KEYMAP_GOTO, KEYMAP_MATCH,
     KEYMAP_SPACE,  KEYMAP_WINDOW, KEYMAP_NEXT,   KEYMAP_PREV,
 };
 
 typedef struct {
-    uint8_t bytes[ROW_TEXT_MAX];
-    uint32_t len;
+    u8 bytes[ROW_TEXT_MAX];
+    u32 len;
 } Row;
 
 /**
@@ -124,17 +123,17 @@ static void row_put(Row* row, ByteSlice text) {
     assert(row != nullptr);
     assert(text.len == 0 || text.ptr != nullptr);
 
-    for (uint64_t index = 0; index < text.len && row->len < ROW_TEXT_MAX; index += 1U) {
+    for (u64 index = 0; index < text.len && row->len < ROW_TEXT_MAX; index += 1U) {
         row->bytes[row->len] = text.ptr[index];
         row->len += 1U;
     }
 }
 
 /**
- * appends a NUL-terminated string literal to a help row.
+ * appends a zero-terminated string literal to a help row.
  *
  * @param row target row buffer, must not be null.
- * @param text NUL-terminated string literal, must not be null.
+ * @param text zero-terminated string literal, must not be null.
  */
 static void row_cstr(Row* row, const char* text) {
     assert(row != nullptr);
@@ -150,7 +149,7 @@ static void row_cstr(Row* row, const char* text) {
  * @param row target row buffer, must not be null.
  * @param width target column width before the next field starts.
  */
-static void row_pad(Row* row, uint32_t width) {
+static void row_pad(Row* row, u32 width) {
     assert(row != nullptr);
 
     row_cstr(row, "  ");
@@ -238,8 +237,8 @@ static void row_pad(Row* row, uint32_t width) {
     assert(items != nullptr);
     assert(binding != nullptr);
 
-    uint8_t chord[CHORD_TEXT_MAX];
-    const uint32_t chord_len = keymap_format_chord(binding->chord, chord, CHORD_TEXT_MAX);
+    u8 chord[CHORD_TEXT_MAX];
+    const u32 chord_len = keymap_format_chord(binding->chord, chord, CHORD_TEXT_MAX);
     Row row = { 0 };
     row_cstr(&row, group_name(binding->map));
     row_pad(&row, GROUP_COLUMN_WIDTH);
@@ -258,11 +257,15 @@ static void row_pad(Row* row, uint32_t width) {
     row_pad(&row, DESC_COLUMN_WIDTH);
     row_put(&row, keymap_action_desc(binding->action));
 
-    const uint32_t action_kind =
-        is_command ? (uint32_t)KEYHELP_RUN_COMMAND : (uint32_t)KEYHELP_RUN_ACTION;
+    u32 action_kind = static_cast(u32, KEYHELP_RUN_ACTION);
+    ByteSlice item_path = slice_empty();
+    if (is_command) {
+        action_kind = static_cast(u32, KEYHELP_RUN_COMMAND);
+        item_path = command;
+    }
     return picker_list_push(
-        strings, items, slice_from_parts(row.bytes, row.len), is_command ? command : slice_empty(),
-        action_kind, (uint64_t)binding->action
+        strings, items, slice_from_parts(row.bytes, row.len), item_path, action_kind,
+        static_cast(u64, binding->action)
     );
 }
 
@@ -295,7 +298,7 @@ static void row_pad(Row* row, uint32_t width) {
     row_cstr(&row, entry->desc);
     return picker_list_push(
         strings, items, slice_from_parts(row.bytes, row.len), slice_from_cstr(entry->name),
-        (uint32_t)KEYHELP_PREFILL_COMMAND, 0
+        static_cast(u32, KEYHELP_PREFILL_COMMAND), 0
     );
 }
 
@@ -320,8 +323,8 @@ static void row_pad(Row* row, uint32_t width) {
     row_pad(&row, DESC_COLUMN_WIDTH);
     row_cstr(&row, entry->desc);
     return picker_list_push(
-        strings, items, slice_from_parts(row.bytes, row.len), slice_empty(), (uint32_t)KEYHELP_INFO,
-        0
+        strings, items, slice_from_parts(row.bytes, row.len), slice_empty(),
+        static_cast(u32, KEYHELP_INFO), 0
     );
 }
 
@@ -343,10 +346,10 @@ static void row_pad(Row* row, uint32_t width) {
     assert(strings != nullptr);
     assert(items != nullptr);
 
-    const uint64_t count = keymap_count(keymap);
-    for (uint32_t rank = 0; rank < GROUP_COUNT; rank += 1U) {
+    const u64 count = keymap_count(keymap);
+    for (u32 rank = 0; rank < GROUP_COUNT; rank += 1U) {
         const KeymapId target_map = RANK_TO_MAP[rank];
-        for (uint64_t index = 0; index < count; index += 1U) {
+        for (u64 index = 0; index < count; index += 1U) {
             KeyBinding binding = { 0 };
             if (keymap_binding_at(keymap, index, &binding) && binding.map == target_map) {
                 const ExecStatus status = push_binding(keymap, strings, items, &binding);
@@ -382,16 +385,16 @@ static void row_pad(Row* row, uint32_t width) {
         return status;
     }
 
-    const uint32_t ex_count = keyhelp_ex_count();
-    for (uint32_t index = 0; index < ex_count; index += 1U) {
+    const u32 ex_count = keyhelp_ex_count();
+    for (u32 index = 0; index < ex_count; index += 1U) {
         status = push_ex(strings, items, &EX_HELP[index]);
         if (status != STATUS_OK) {
             return status;
         }
     }
 
-    const uint32_t tree_count = keyhelp_tree_count();
-    for (uint32_t index = 0; index < tree_count; index += 1U) {
+    const u32 tree_count = keyhelp_tree_count();
+    for (u32 index = 0; index < tree_count; index += 1U) {
         status = push_tree(strings, items, &TREE_HELP[index]);
         if (status != STATUS_OK) {
             return status;
@@ -405,8 +408,8 @@ static void row_pad(Row* row, uint32_t width) {
  *
  * @return count of documented ex commands.
  */
-[[nodiscard]] uint32_t keyhelp_ex_count(void) {
-    return (uint32_t)(sizeof(EX_HELP) / sizeof(EX_HELP[0]));
+[[nodiscard]] u32 keyhelp_ex_count(void) {
+    return static_cast(u32, sizeof(EX_HELP) / sizeof(EX_HELP[0]));
 }
 
 /**
@@ -414,8 +417,8 @@ static void row_pad(Row* row, uint32_t width) {
  *
  * @return count of documented file tree bindings.
  */
-[[nodiscard]] uint32_t keyhelp_tree_count(void) {
-    return (uint32_t)(sizeof(TREE_HELP) / sizeof(TREE_HELP[0]));
+[[nodiscard]] u32 keyhelp_tree_count(void) {
+    return static_cast(u32, sizeof(TREE_HELP) / sizeof(TREE_HELP[0]));
 }
 
 /**
@@ -462,10 +465,10 @@ static void row_pad(Row* row, uint32_t width) {
     if (item->buffer_id > KEYHELP_INFO) {
         return help_action;
     }
-    switch ((KeyHelpKind)item->buffer_id) {
+    switch (static_cast(KeyHelpKind, item->buffer_id)) {
     case KEYHELP_RUN_ACTION:
         help_action.kind = KEYHELP_RUN_ACTION;
-        help_action.action = (Action)item->pos;
+        help_action.action = static_cast(Action, item->pos);
         break;
     case KEYHELP_RUN_COMMAND:
         help_action.kind = KEYHELP_RUN_COMMAND;

@@ -14,19 +14,17 @@
 #include "editor/workspace.h"
 #include "regex/regex.h"
 
-#include <stdint.h>
-
 /**
  * opens the interactive search prompt in the requested direction and saves the
  * focused view's current selections and scroll anchor for live preview
  * restoration.
  *
  * @param workspace active workspace, must not be null.
- * @param dir initial search direction.
+ * @param direction initial search direction.
  * @param count repeat count applied when the search is confirmed.
  * @return success on completion, or an allocation or prompt open error.
  */
-[[nodiscard]] ExecStatus search_prompt_open(Workspace* workspace, RegexDir dir, uint32_t count);
+[[nodiscard]] ExecStatus search_prompt_open(Workspace* workspace, RegexDir direction, u32 count);
 
 /**
  * cancels any active search job, restores the selections and scroll anchor
@@ -64,7 +62,7 @@
  * @param count number of matches to advance across.
  * @return success on completion, or an allocation or search startup error.
  */
-[[nodiscard]] ExecStatus search_repeat(EditCtx* edit, bool reverse, uint32_t count);
+[[nodiscard]] ExecStatus search_repeat(EditCtx* edit, bool reverse, u32 count);
 
 /**
  * escapes the primary selection's bytes into a literal regular expression and
@@ -91,13 +89,13 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error);
  *
  * @param workspace active workspace, must not be null.
  * @param pattern regular expression pattern bytes to store.
- * @param dir associated search direction.
+ * @param direction associated search direction.
  * @return success on completion, or an out-of-memory error.
  */
 [[nodiscard]] ExecStatus search_commit_last_pattern(
     Workspace* workspace,
     ByteSlice pattern,
-    RegexDir dir
+    RegexDir direction
 );
 
 /**
@@ -118,7 +116,7 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error);
  * @param offset candidate byte offset to align.
  * @return codepoint-aligned byte offset within the buffer.
  */
-[[nodiscard]] uint64_t search_snap_cp(const Buffer* buffer, uint64_t offset);
+[[nodiscard]] u64 search_snap_cp(const Buffer* buffer, u64 offset);
 
 /**
  * destroys compiled pattern and search state owned by a search job while
@@ -155,4 +153,4 @@ void search_job_release(SearchJob* job);
  * @param workspace active workspace, must not be null.
  * @return completion percentage in the range zero through ninety-nine.
  */
-[[nodiscard]] uint32_t search_job_progress_percent(const Workspace* workspace);
+[[nodiscard]] u32 search_job_progress_percent(const Workspace* workspace);

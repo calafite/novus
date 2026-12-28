@@ -12,7 +12,6 @@
 #include "text/utf8.h"
 
 #include <assert.h>
-#include <stdint.h>
 
 static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'h' }, ACT_MOVE_LEFT, 0, 0 },
@@ -169,7 +168,7 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_INSERT, { KEY_CODEPOINT, KEY_MOD_CTRL, 'k' }, ACT_LSP_SIGNATURE, 0, 0 },
 };
 
-constexpr uint64_t DEFAULT_BINDING_COUNT = sizeof(DEFAULT_BINDINGS) / sizeof(DEFAULT_BINDINGS[0]);
+constexpr u64 DEFAULT_BINDING_COUNT = sizeof(DEFAULT_BINDINGS) / sizeof(DEFAULT_BINDINGS[0]);
 
 typedef struct {
     const char* name;
@@ -182,8 +181,8 @@ static const KeymapIdEntry KEYMAP_ID_TABLE[] = {
     { "select", KEYMAP_SELECT }, { "space", KEYMAP_SPACE },   { "window", KEYMAP_WINDOW },
 };
 
-constexpr uint32_t KEYMAP_ID_COUNT =
-    (uint32_t)(sizeof(KEYMAP_ID_TABLE) / sizeof(KEYMAP_ID_TABLE[0]));
+constexpr u32 KEYMAP_ID_COUNT =
+    static_cast(u32, sizeof(KEYMAP_ID_TABLE) / sizeof(KEYMAP_ID_TABLE[0]));
 
 typedef struct {
     const char* name;
@@ -310,12 +309,12 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "append_output", ACT_APPEND_OUTPUT, "Insert a shell command's output after the selection" },
 };
 
-constexpr uint64_t ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);
+constexpr u64 ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);
 
 typedef struct {
     const char* name;
     KeyCode code;
-    uint32_t codepoint;
+    u32 codepoint;
 } NamedKeySpec;
 
 static const NamedKeySpec NAMED_KEY_TABLE[] = {
@@ -356,7 +355,7 @@ static const NamedKeySpec NAMED_KEY_TABLE[] = {
     { "lt", KEY_CODEPOINT, '<' },
 };
 
-constexpr uint64_t NAMED_KEY_COUNT = sizeof(NAMED_KEY_TABLE) / sizeof(NAMED_KEY_TABLE[0]);
+constexpr u64 NAMED_KEY_COUNT = sizeof(NAMED_KEY_TABLE) / sizeof(NAMED_KEY_TABLE[0]);
 
 typedef struct {
     KeyCode code;
@@ -375,10 +374,10 @@ static const KeyDisplay KEY_DISPLAY_TABLE[] = {
     { KEY_F11, "F11" },      { KEY_F12, "F12" },
 };
 
-constexpr uint64_t KEY_DISPLAY_COUNT = sizeof(KEY_DISPLAY_TABLE) / sizeof(KEY_DISPLAY_TABLE[0]);
+constexpr u64 KEY_DISPLAY_COUNT = sizeof(KEY_DISPLAY_TABLE) / sizeof(KEY_DISPLAY_TABLE[0]);
 
 typedef struct {
-    uint8_t flag;
+    u8 flag;
     const char* prefix;
 } ModDisplay;
 
@@ -389,7 +388,7 @@ static const ModDisplay MOD_DISPLAY_TABLE[] = {
     { KEY_MOD_SUPER, "Super-" },
 };
 
-constexpr uint64_t MOD_DISPLAY_COUNT = sizeof(MOD_DISPLAY_TABLE) / sizeof(MOD_DISPLAY_TABLE[0]);
+constexpr u64 MOD_DISPLAY_COUNT = sizeof(MOD_DISPLAY_TABLE) / sizeof(MOD_DISPLAY_TABLE[0]);
 
 typedef struct {
     KeyChord chord;
@@ -405,7 +404,7 @@ static const PrefixMapEntry PREFIX_MAP_TABLE[] = {
     { { KEY_CODEPOINT, 0, '[' }, KEYMAP_PREV },
 };
 
-constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TABLE[0]);
+constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TABLE[0]);
 
 /**
  * reports whether two key chords have identical key codes, modifier masks, and
@@ -430,7 +429,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
 [[nodiscard]] static KeyBinding* bindings_mut(Keymap* keymap) {
     assert(keymap != nullptr);
 
-    return (KeyBinding*)keymap->bindings.data;
+    return reinterpret_cast(KeyBinding*, keymap->bindings.data);
 }
 
 /**
@@ -448,9 +447,9 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
 ) {
     assert(keymap != nullptr);
 
-    const KeyBinding* items = (const KeyBinding*)keymap->bindings.data;
-    const uint64_t count = keymap_count(keymap);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    const KeyBinding* items = reinterpret_cast(const KeyBinding*, keymap->bindings.data);
+    const u64 count = keymap_count(keymap);
+    for (u64 index = 0; index < count; index += 1U) {
         if (items[index].map == map && chord_eq(items[index].chord, chord)) {
             return &items[index];
         }
@@ -471,7 +470,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
         return chord;
     }
 
-    constexpr uint8_t OTHER_MODS = KEY_MOD_CTRL | KEY_MOD_ALT | KEY_MOD_SUPER;
+    constexpr u8 OTHER_MODS = KEY_MOD_CTRL | KEY_MOD_ALT | KEY_MOD_SUPER;
     const bool ctrl_upper =
         (chord.mods & KEY_MOD_CTRL) != 0 && chord.codepoint >= 'A' && chord.codepoint <= 'Z';
     if (ctrl_upper) {
@@ -485,7 +484,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
         if (lower_shifted) {
             chord.codepoint -= 'a' - 'A';
         }
-        chord.mods = u8_from_u32((uint32_t)chord.mods & ~(uint32_t)KEY_MOD_SHIFT);
+        chord.mods = u8_from_u32(static_cast(u32, chord.mods) & ~static_cast(u32, KEY_MOD_SHIFT));
     }
     return chord;
 }
@@ -494,41 +493,23 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
  * inserts or updates a binding entry in the keymap table.
  *
  * @param keymap keymap to update, must not be null.
- * @param map target keymap mode or prefix table.
- * @param chord normalized key chord to bind.
- * @param action action identifier to store.
- * @param cmd_off byte offset of the ex command in the command pool.
- * @param cmd_len byte length of the ex command in the command pool.
+ * @param entry binding entry to insert or update in place.
  * @return success on update or append, or an out-of-memory error.
  */
-[[nodiscard]] static ExecStatus upsert_binding(
-    Keymap* keymap,
-    KeymapId map,
-    KeyChord chord,
-    Action action,
-    uint32_t cmd_off,
-    uint32_t cmd_len
-) {
+[[nodiscard]] static ExecStatus upsert_binding(Keymap* keymap, KeyBinding entry) {
     assert(keymap != nullptr);
 
-    const KeyBinding* found = find_binding(keymap, map, chord);
+    const KeyBinding* found = find_binding(keymap, entry.map, entry.chord);
     if (found != nullptr) {
         KeyBinding* items = bindings_mut(keymap);
-        const uint64_t index = (uint64_t)(found - items);
-        items[index].action = action;
-        items[index].cmd_off = cmd_off;
-        items[index].cmd_len = cmd_len;
+        const u64 index = static_cast(u64, found - items);
+        items[index].action = entry.action;
+        items[index].cmd_off = entry.cmd_off;
+        items[index].cmd_len = entry.cmd_len;
         return STATUS_OK;
     }
 
-    const KeyBinding binding = {
-        .map = map,
-        .chord = chord,
-        .action = action,
-        .cmd_off = cmd_off,
-        .cmd_len = cmd_len,
-    };
-    return heap_buf_append(&keymap->bindings, &binding, (uint64_t)sizeof(binding));
+    return heap_buf_append(&keymap->bindings, &entry, static_cast(u64, sizeof(entry)));
 }
 
 /**
@@ -538,7 +519,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
  * @return matching action table entry, or null when the action has no table entry.
  */
 [[nodiscard]] static const ActionNameEntry* find_action_entry(Action action) {
-    for (uint64_t index = 0; index < ACTION_NAME_COUNT; index += 1U) {
+    for (u64 index = 0; index < ACTION_NAME_COUNT; index += 1U) {
         if (ACTION_NAME_TABLE[index].action == action) {
             return &ACTION_NAME_TABLE[index];
         }
@@ -555,16 +536,11 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
  * @param text source slice to copy.
  * @return updated byte length written to the destination buffer.
  */
-[[nodiscard]] static uint32_t put_text(
-    uint8_t* output,
-    uint32_t capacity,
-    uint32_t length,
-    ByteSlice text
-) {
+[[nodiscard]] static u32 put_text(u8* output, u32 capacity, u32 length, ByteSlice text) {
     assert(output != nullptr);
     assert(text.len == 0 || text.ptr != nullptr);
 
-    for (uint64_t index = 0; index < text.len && length < capacity; index += 1U) {
+    for (u64 index = 0; index < text.len && length < capacity; index += 1U) {
         output[length] = text.ptr[index];
         length += 1U;
     }
@@ -578,9 +554,9 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
  * @param byte input byte to convert.
  * @return lowercase ASCII byte when uppercase, otherwise the original byte.
  */
-[[nodiscard]] static uint8_t ascii_lower(uint8_t byte) {
+[[nodiscard]] static u8 ascii_lower(u8 byte) {
     if (byte >= 'A' && byte <= 'Z') {
-        return u8_from_u32((uint32_t)byte + ('a' - 'A'));
+        return u8_from_u32(static_cast(u32, byte) + ('a' - 'A'));
     }
     return byte;
 }
@@ -589,7 +565,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
  * compares a byte slice against an ASCII string literal case-insensitively.
  *
  * @param slice input byte slice to compare.
- * @param literal NUL-terminated ASCII string literal, must not be null.
+ * @param literal zero-terminated ASCII string literal, must not be null.
  * @return true when both strings have equal length and ASCII case-folded bytes.
  */
 [[nodiscard]] static bool ascii_ieq(ByteSlice slice, const char* literal) {
@@ -599,7 +575,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
     if (slice.len != other.len) {
         return false;
     }
-    for (uint64_t index = 0; index < slice.len; index += 1U) {
+    for (u64 index = 0; index < slice.len; index += 1U) {
         if (ascii_lower(slice.ptr[index]) != ascii_lower(other.ptr[index])) {
             return false;
         }
@@ -618,18 +594,18 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
 [[nodiscard]] static bool parse_bracketed_chord(ByteSlice inner, KeyChord* out_chord) {
     assert(out_chord != nullptr);
 
-    uint8_t mods = 0;
+    u8 mods = 0;
     while (inner.len >= 2U && inner.ptr[1] == '-') {
-        const uint8_t mod_char = ascii_lower(inner.ptr[0]);
+        const u8 mod_char = ascii_lower(inner.ptr[0]);
         switch (mod_char) {
         case 'c':
-            mods = u8_from_u32((uint32_t)mods | KEY_MOD_CTRL);
+            mods = u8_from_u32(static_cast(u32, mods) | KEY_MOD_CTRL);
             break;
         case 'a':
-            mods = u8_from_u32((uint32_t)mods | KEY_MOD_ALT);
+            mods = u8_from_u32(static_cast(u32, mods) | KEY_MOD_ALT);
             break;
         case 's':
-            mods = u8_from_u32((uint32_t)mods | KEY_MOD_SHIFT);
+            mods = u8_from_u32(static_cast(u32, mods) | KEY_MOD_SHIFT);
             break;
         default:
             return false;
@@ -640,7 +616,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
         return false;
     }
 
-    for (uint64_t index = 0; index < NAMED_KEY_COUNT; index += 1U) {
+    for (u64 index = 0; index < NAMED_KEY_COUNT; index += 1U) {
         if (ascii_ieq(inner, NAMED_KEY_TABLE[index].name)) {
             const KeyChord raw = {
                 .code = NAMED_KEY_TABLE[index].code,
@@ -676,7 +652,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
  * @param out_chord destination for the parsed key chord, must not be null.
  * @return true when a valid chord was parsed at the current offset.
  */
-[[nodiscard]] static bool parse_one_chord(ByteSlice spec, uint64_t* offset, KeyChord* out_chord) {
+[[nodiscard]] static bool parse_one_chord(ByteSlice spec, u64* offset, KeyChord* out_chord) {
     assert(offset != nullptr);
     assert(out_chord != nullptr);
 
@@ -684,7 +660,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
         return false;
     }
     if (spec.ptr[*offset] == '<') {
-        uint64_t close = *offset + 1U;
+        u64 close = *offset + 1U;
         while (close < spec.len && spec.ptr[close] != '>') {
             close += 1U;
         }
@@ -723,7 +699,7 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
 [[nodiscard]] static bool resolve_prefix_map(KeyChord prefix, KeymapId* out_map) {
     assert(out_map != nullptr);
 
-    for (uint64_t index = 0; index < PREFIX_MAP_COUNT; index += 1U) {
+    for (u64 index = 0; index < PREFIX_MAP_COUNT; index += 1U) {
         if (chord_eq(prefix, PREFIX_MAP_TABLE[index].chord)) {
             *out_map = PREFIX_MAP_TABLE[index].map;
             return true;
@@ -738,10 +714,10 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
  * @param keymap keymap to inspect, must not be null.
  * @return number of stored key bindings.
  */
-[[nodiscard]] uint64_t keymap_count(const Keymap* keymap) {
+[[nodiscard]] u64 keymap_count(const Keymap* keymap) {
     assert(keymap != nullptr);
 
-    return keymap->bindings.len / (uint64_t)sizeof(KeyBinding);
+    return keymap->bindings.len / static_cast(u64, sizeof(KeyBinding));
 }
 
 /**
@@ -755,10 +731,14 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
 [[nodiscard]] KeyChord keymap_chord_from_event(const InputEvent* event) {
     assert(event != nullptr);
 
+    u32 codepoint = 0U;
+    if (event->as.key.code == KEY_CODEPOINT) {
+        codepoint = event->as.key.codepoint;
+    }
     const KeyChord raw = {
         .code = event->as.key.code,
         .mods = event->as.key.mods,
-        .codepoint = event->as.key.code == KEY_CODEPOINT ? event->as.key.codepoint : 0U,
+        .codepoint = codepoint,
     };
     return normalize_chord(raw, false);
 }
@@ -775,7 +755,8 @@ constexpr uint64_t PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_M
     heap_buf_init(&keymap->bindings);
     heap_buf_init(&keymap->cmd_pool);
     const ExecStatus status = heap_buf_append(
-        &keymap->bindings, DEFAULT_BINDINGS, DEFAULT_BINDING_COUNT * (uint64_t)sizeof(KeyBinding)
+        &keymap->bindings, DEFAULT_BINDINGS,
+        DEFAULT_BINDING_COUNT * static_cast(u64, sizeof(KeyBinding))
     );
     if (status != STATUS_OK) {
         heap_buf_destroy(&keymap->bindings);
@@ -808,7 +789,10 @@ void keymap_destroy(Keymap* keymap) {
 [[nodiscard]] ExecStatus keymap_bind(Keymap* keymap, KeymapId map, KeyChord chord, Action action) {
     assert(keymap != nullptr);
 
-    return upsert_binding(keymap, map, chord, action, 0U, 0U);
+    return upsert_binding(
+        keymap,
+        (KeyBinding){ .map = map, .chord = chord, .action = action, .cmd_off = 0U, .cmd_len = 0U }
+    );
 }
 
 /**
@@ -830,18 +814,29 @@ void keymap_destroy(Keymap* keymap) {
     assert(keymap != nullptr);
     assert(command.len == 0 || command.ptr != nullptr);
 
-    if (command.len > UINT32_MAX || keymap->cmd_pool.len > (uint64_t)UINT32_MAX - command.len) {
+    if (command.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    const uint32_t cmd_off = u32_from_u64(keymap->cmd_pool.len);
-    const uint32_t cmd_len = u32_from_u64(command.len);
+    if (keymap->cmd_pool.len > static_cast(u64, UINT32_MAX) - command.len) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    const u32 cmd_off = u32_from_u64(keymap->cmd_pool.len);
+    const u32 cmd_len = u32_from_u64(command.len);
     if (command.len > 0) {
         const ExecStatus status = heap_buf_append(&keymap->cmd_pool, command.ptr, command.len);
         if (status != STATUS_OK) {
             return status;
         }
     }
-    return upsert_binding(keymap, map, chord, ACT_EX_COMMAND, cmd_off, cmd_len);
+    return upsert_binding(
+        keymap, (KeyBinding){
+                    .map = map,
+                    .chord = chord,
+                    .action = ACT_EX_COMMAND,
+                    .cmd_off = cmd_off,
+                    .cmd_len = cmd_len,
+                }
+    );
 }
 
 /**
@@ -860,11 +855,11 @@ void keymap_destroy(Keymap* keymap) {
         return false;
     }
     KeyBinding* items = bindings_mut(keymap);
-    const uint64_t index = (uint64_t)(found - items);
-    const uint64_t count = keymap_count(keymap);
-    const uint64_t tail_bytes = (count - index - 1U) * (uint64_t)sizeof(KeyBinding);
+    const u64 index = static_cast(u64, found - items);
+    const u64 count = keymap_count(keymap);
+    const u64 tail_bytes = (count - index - 1U) * static_cast(u64, sizeof(KeyBinding));
     core_memmove(&items[index], &items[index + 1U], tail_bytes);
-    keymap->bindings.len -= (uint64_t)sizeof(KeyBinding);
+    keymap->bindings.len -= static_cast(u64, sizeof(KeyBinding));
     return true;
 }
 
@@ -880,7 +875,10 @@ void keymap_destroy(Keymap* keymap) {
     assert(keymap != nullptr);
 
     const KeyBinding* found = find_binding(keymap, map, chord);
-    return found != nullptr ? found->action : ACT_NONE;
+    if (found == nullptr) {
+        return ACT_NONE;
+    }
+    return found->action;
 }
 
 /**
@@ -920,7 +918,10 @@ void keymap_destroy(Keymap* keymap) {
     if (entry != nullptr) {
         return slice_from_cstr(entry->name);
     }
-    return action == ACT_EX_COMMAND ? slice_from_cstr("ex_command") : slice_empty();
+    if (action == ACT_EX_COMMAND) {
+        return slice_from_cstr("ex_command");
+    }
+    return slice_empty();
 }
 
 /**
@@ -935,7 +936,10 @@ void keymap_destroy(Keymap* keymap) {
     if (entry != nullptr) {
         return slice_from_cstr(entry->desc);
     }
-    return action == ACT_EX_COMMAND ? slice_from_cstr("Run a command") : slice_empty();
+    if (action == ACT_EX_COMMAND) {
+        return slice_from_cstr("Run a command");
+    }
+    return slice_empty();
 }
 
 /**
@@ -943,8 +947,8 @@ void keymap_destroy(Keymap* keymap) {
  *
  * @return number of entries in the named action table.
  */
-[[nodiscard]] uint32_t keymap_action_count(void) {
-    return (uint32_t)ACTION_NAME_COUNT;
+[[nodiscard]] u32 keymap_action_count(void) {
+    return static_cast(u32, ACTION_NAME_COUNT);
 }
 
 /**
@@ -953,7 +957,7 @@ void keymap_destroy(Keymap* keymap) {
  * @param index zero-based index into the named action table.
  * @return action name slice at the requested index.
  */
-[[nodiscard]] ByteSlice keymap_action_name_at(uint32_t index) {
+[[nodiscard]] ByteSlice keymap_action_name_at(u32 index) {
     assert(index < ACTION_NAME_COUNT);
 
     return slice_from_cstr(ACTION_NAME_TABLE[index].name);
@@ -964,8 +968,8 @@ void keymap_destroy(Keymap* keymap) {
  *
  * @return count of entries in the named action table.
  */
-[[nodiscard]] uint32_t keymap_action_table_count(void) {
-    return (uint32_t)ACTION_NAME_COUNT;
+[[nodiscard]] u32 keymap_action_table_count(void) {
+    return static_cast(u32, ACTION_NAME_COUNT);
 }
 
 /**
@@ -974,7 +978,7 @@ void keymap_destroy(Keymap* keymap) {
  * @param index zero-based index into the named action table.
  * @return action value at the requested index.
  */
-[[nodiscard]] Action keymap_action_table_at(uint32_t index) {
+[[nodiscard]] Action keymap_action_table_at(u32 index) {
     assert(index < ACTION_NAME_COUNT);
 
     return ACTION_NAME_TABLE[index].action;
@@ -988,18 +992,14 @@ void keymap_destroy(Keymap* keymap) {
  * @param out_binding destination for the copied binding, must not be null.
  * @return true when the index is within range.
  */
-[[nodiscard]] bool keymap_binding_at(
-    const Keymap* keymap,
-    uint64_t index,
-    KeyBinding* out_binding
-) {
+[[nodiscard]] bool keymap_binding_at(const Keymap* keymap, u64 index, KeyBinding* out_binding) {
     assert(keymap != nullptr);
     assert(out_binding != nullptr);
 
     if (index >= keymap_count(keymap)) {
         return false;
     }
-    *out_binding = ((const KeyBinding*)keymap->bindings.data)[index];
+    *out_binding = reinterpret_cast(const KeyBinding*, keymap->bindings.data)[index];
     return true;
 }
 
@@ -1018,7 +1018,7 @@ void keymap_destroy(Keymap* keymap) {
     if (binding->action != ACT_EX_COMMAND) {
         return slice_empty();
     }
-    assert((uint64_t)binding->cmd_off + binding->cmd_len <= keymap->cmd_pool.len);
+    assert(static_cast(u64, binding->cmd_off) + binding->cmd_len <= keymap->cmd_pool.len);
     return slice_from_parts(keymap->cmd_pool.data + binding->cmd_off, binding->cmd_len);
 }
 
@@ -1031,11 +1031,11 @@ void keymap_destroy(Keymap* keymap) {
  * @param capacity maximum number of bytes to write into output.
  * @return number of bytes written to the destination buffer.
  */
-[[nodiscard]] uint32_t keymap_format_chord(KeyChord chord, uint8_t* output, uint32_t capacity) {
+[[nodiscard]] u32 keymap_format_chord(KeyChord chord, u8* output, u32 capacity) {
     assert(output != nullptr);
 
-    uint32_t length = 0;
-    for (uint64_t index = 0; index < MOD_DISPLAY_COUNT; index += 1U) {
+    u32 length = 0;
+    for (u64 index = 0; index < MOD_DISPLAY_COUNT; index += 1U) {
         if ((chord.mods & MOD_DISPLAY_TABLE[index].flag) != 0) {
             length = put_text(
                 output, capacity, length, slice_from_cstr(MOD_DISPLAY_TABLE[index].prefix)
@@ -1046,11 +1046,11 @@ void keymap_destroy(Keymap* keymap) {
         if (chord.codepoint == ' ') {
             return put_text(output, capacity, length, slice_from_cstr("Space"));
         }
-        uint8_t bytes[4];
-        const uint8_t byte_count = utf8_encode(chord.codepoint, bytes);
+        u8 bytes[4];
+        const u8 byte_count = utf8_encode(chord.codepoint, bytes);
         return put_text(output, capacity, length, slice_from_parts(bytes, byte_count));
     }
-    for (uint64_t index = 0; index < KEY_DISPLAY_COUNT; index += 1U) {
+    for (u64 index = 0; index < KEY_DISPLAY_COUNT; index += 1U) {
         if (KEY_DISPLAY_TABLE[index].code == chord.code) {
             return put_text(
                 output, capacity, length, slice_from_cstr(KEY_DISPLAY_TABLE[index].name)
@@ -1070,7 +1070,7 @@ void keymap_destroy(Keymap* keymap) {
 [[nodiscard]] bool keymap_id_from_name(ByteSlice name, KeymapId* out_id) {
     assert(out_id != nullptr);
 
-    for (uint32_t index = 0; index < KEYMAP_ID_COUNT; index += 1U) {
+    for (u32 index = 0; index < KEYMAP_ID_COUNT; index += 1U) {
         if (slice_eq(name, slice_from_cstr(KEYMAP_ID_TABLE[index].name))) {
             *out_id = KEYMAP_ID_TABLE[index].id;
             return true;
@@ -1084,7 +1084,7 @@ void keymap_destroy(Keymap* keymap) {
  *
  * @return count of named keymap modes.
  */
-[[nodiscard]] uint32_t keymap_id_count(void) {
+[[nodiscard]] u32 keymap_id_count(void) {
     return KEYMAP_ID_COUNT;
 }
 
@@ -1094,7 +1094,7 @@ void keymap_destroy(Keymap* keymap) {
  * @param index zero-based index into the keymap mode table.
  * @return keymap mode name as a byte slice.
  */
-[[nodiscard]] ByteSlice keymap_id_name(uint32_t index) {
+[[nodiscard]] ByteSlice keymap_id_name(u32 index) {
     assert(index < KEYMAP_ID_COUNT);
 
     return slice_from_cstr(KEYMAP_ID_TABLE[index].name);
@@ -1110,7 +1110,7 @@ void keymap_destroy(Keymap* keymap) {
 [[nodiscard]] bool keymap_action_from_name(ByteSlice name, Action* out_action) {
     assert(out_action != nullptr);
 
-    for (uint64_t index = 0; index < ACTION_NAME_COUNT; index += 1U) {
+    for (u64 index = 0; index < ACTION_NAME_COUNT; index += 1U) {
         if (slice_eq(name, slice_from_cstr(ACTION_NAME_TABLE[index].name))) {
             *out_action = ACTION_NAME_TABLE[index].action;
             return true;
@@ -1138,7 +1138,7 @@ void keymap_destroy(Keymap* keymap) {
     assert(out_map != nullptr);
     assert(out_chord != nullptr);
 
-    uint64_t offset = 0;
+    u64 offset = 0;
     KeyChord first = { 0 };
     if (!parse_one_chord(spec, &offset, &first)) {
         return false;

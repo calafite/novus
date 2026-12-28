@@ -20,106 +20,180 @@
 #include "selection/selection.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-static ExecStatus join_command(const ByteSlice* args, uint32_t argc, HeapBuf* out) {
-    ExecStatus st = STATUS_OK;
-    for (uint32_t i = 0; st == STATUS_OK && i < argc; i += 1U) {
-        if (i > 0) {
-            st = heap_buf_append(out, " ", 1);
+/**
+ * joins tokenized command slices with single spaces into a heap buffer.
+ *
+ * @param args argument slice array to concatenate.
+ * @param argc number of slices in args.
+ * @param out destination heap buffer, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus join_command(const ByteSlice* args, u32 argc, HeapBuf* out) {
+    for (u32 index = 0; index < argc; index += 1U) {
+        if (index > 0) {
+            TRY(heap_buf_append(out, " ", 1));
         }
-        if (st == STATUS_OK) {
-            st = heap_buf_append(out, args[i].ptr, args[i].len);
-        }
+        TRY(heap_buf_append(out, args[index].ptr, args[index].len));
     }
-    return st;
+    return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lcmd_lsp(Workspace* ws, const ByteSlice* args, uint32_t argc) {
-    assert(ws != nullptr);
+/**
+ * configures a language server shell command for a language from tokenized command arguments.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param args tokenized command arguments starting with language and command words.
+ * @param argc number of elements in args.
+ * @return success on update, STATUS_ERR_INVALID on bad arguments or missing support, or
+ * STATUS_ERR_OOM.
+ */
+[[nodiscard]] ExecStatus lcmd_lsp(Workspace* workspace, const ByteSlice* args, u32 argc) {
+    assert(workspace != nullptr);
     if (argc < 2U) {
-        ws_set_message(ws, "usage: lsp <language> <command...>");
+        ws_set_message(workspace, "usage: lsp <language> <command...>");
         return STATUS_ERR_INVALID;
     }
     if (!lsp_supported()) {
-        ws_set_message(ws, "lsp support not built");
+        ws_set_message(workspace, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
     HeapBuf command = { 0 };
     heap_buf_init(&command);
-    ExecStatus st = join_command(args + 1, argc - 1U, &command);
-    if (st == STATUS_OK) {
-        st = lsp_set_server(&ws->lsp, args[0], slice_from_parts(command.data, command.len));
+    ExecStatus status = join_command(args + 1, argc - 1U, &command);
+    if (status == STATUS_OK) {
+        status =
+            lsp_set_server(&workspace->lsp, args[0], slice_from_parts(command.data, command.len));
     }
     heap_buf_destroy(&command);
-    return st;
+    return status;
 }
 
-[[nodiscard]] ExecStatus lcmd_lsp_root(Workspace* ws, const ByteSlice* args, uint32_t argc) {
-    assert(ws != nullptr);
+/**
+ * configures project root marker files or directories for a language from tokenized arguments.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param args tokenized command arguments starting with language and marker names.
+ * @param argc number of elements in args.
+ * @return success on update, STATUS_ERR_INVALID on bad arguments or missing support, or
+ * STATUS_ERR_OOM.
+ */
+[[nodiscard]] ExecStatus lcmd_lsp_root(Workspace* workspace, const ByteSlice* args, u32 argc) {
+    assert(workspace != nullptr);
     if (argc < 2U) {
-        ws_set_message(ws, "usage: lsp_root <language> <marker...>");
+        ws_set_message(workspace, "usage: lsp_root <language> <marker...>");
         return STATUS_ERR_INVALID;
     }
     if (!lsp_supported()) {
-        ws_set_message(ws, "lsp support not built");
+        ws_set_message(workspace, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    return lsp_set_root_markers(&ws->lsp, args[0], args + 1, argc - 1U);
+    return lsp_set_root_markers(&workspace->lsp, args[0], args + 1, argc - 1U);
 }
 
-[[nodiscard]] ExecStatus lcmd_restart(Workspace* ws, const ByteSlice* args, uint32_t argc) {
-    assert(ws != nullptr);
+/**
+ * restarts running language servers for an optional language or all configured languages.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param args optional single language argument.
+ * @param argc number of elements in args, zero or one.
+ * @return success on restart, STATUS_ERR_INVALID on bad arguments or missing support, or
+ * STATUS_ERR_OOM.
+ */
+[[nodiscard]] ExecStatus lcmd_restart(Workspace* workspace, const ByteSlice* args, u32 argc) {
+    assert(workspace != nullptr);
     if (argc > 1U) {
-        ws_set_message(ws, "usage: :lsp-restart [language]");
+        ws_set_message(workspace, "usage: :lsp-restart [language]");
         return STATUS_ERR_INVALID;
     }
     if (!lsp_supported()) {
-        ws_set_message(ws, "lsp support not built");
+        ws_set_message(workspace, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    return lsp_restart(&ws->lsp, argc == 1U ? args[0] : slice_empty());
+    ByteSlice language = slice_empty();
+    if (argc == 1U) {
+        language = args[0];
+    }
+    return lsp_restart(&workspace->lsp, language);
 }
 
-[[nodiscard]] ExecStatus lcmd_stop(Workspace* ws, const ByteSlice* args, uint32_t argc) {
-    assert(ws != nullptr);
+/**
+ * begins graceful shutdown for running language servers matching an optional language or all.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param args optional single language argument.
+ * @param argc number of elements in args, zero or one.
+ * @return success on stop, or STATUS_ERR_INVALID on bad arguments or missing support.
+ */
+[[nodiscard]] ExecStatus lcmd_stop(Workspace* workspace, const ByteSlice* args, u32 argc) {
+    assert(workspace != nullptr);
     if (argc > 1U) {
-        ws_set_message(ws, "usage: :lsp-stop [language]");
+        ws_set_message(workspace, "usage: :lsp-stop [language]");
         return STATUS_ERR_INVALID;
     }
     if (!lsp_supported()) {
-        ws_set_message(ws, "lsp support not built");
+        ws_set_message(workspace, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    lsp_stop(&ws->lsp, argc == 1U ? args[0] : slice_empty());
+    ByteSlice language = slice_empty();
+    if (argc == 1U) {
+        language = args[0];
+    }
+    lsp_stop(&workspace->lsp, language);
     return STATUS_OK;
 }
 
-static ExecStatus put(HeapBuf* out, ByteSlice text) {
+/**
+ * appends a byte slice to the report heap buffer.
+ *
+ * @param out destination heap buffer, must not be null.
+ * @param text byte slice to append.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus put(HeapBuf* out, ByteSlice text) {
     return heap_buf_append(out, text.ptr, text.len);
 }
 
-static ExecStatus put_cstr(HeapBuf* out, const char* text) {
+/**
+ * appends a null-terminated string literal to the report heap buffer.
+ *
+ * @param out destination heap buffer, must not be null.
+ * @param text null-terminated C string to append, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus put_cstr(HeapBuf* out, const char* text) {
     return put(out, slice_from_cstr(text));
 }
 
-static ExecStatus put_u64(HeapBuf* out, uint64_t value) {
-    uint8_t digits[20];
-    uint32_t n = 0;
+/**
+ * appends an unsigned 64-bit integer formatted in decimal to the report heap buffer.
+ *
+ * @param out destination heap buffer, must not be null.
+ * @param value integer value to format.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus put_u64(HeapBuf* out, u64 value) {
+    u8 digits[20];
+    u32 count = 0;
     do {
-        digits[n] = u8_from_u64('0' + value % 10U);
+        digits[count] = u8_from_u64(static_cast(u64, '0') + (value % 10U));
         value /= 10U;
-        n += 1U;
+        count += 1U;
     } while (value > 0);
-    ExecStatus st = STATUS_OK;
-    while (st == STATUS_OK && n > 0) {
-        n -= 1U;
-        st = heap_buf_append(out, &digits[n], 1);
+    while (count > 0) {
+        count -= 1U;
+        TRY(heap_buf_append(out, &digits[count], 1));
     }
-    return st;
+    return STATUS_OK;
 }
 
-static const char* state_name(LspServerState state) {
+/**
+ * maps a server lifecycle state enum value to its display label.
+ *
+ * @param state server lifecycle state to describe.
+ * @return static lowercase state name string.
+ */
+[[nodiscard]] static const char* state_name(LspServerState state) {
     switch (state) {
     case LSP_SRV_FREE:
         return "free";
@@ -133,321 +207,382 @@ static const char* state_name(LspServerState state) {
     return "?";
 }
 
-/*
- * appends the configured, runtime and diagnostic details for one live server. the server index
- * must identify a non-free slot, and buffer failures are returned to the caller.
+/**
+ * appends the configured, runtime, and diagnostic details for one live server slot.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param index non-free server slot index.
+ * @param out destination heap buffer, must not be null.
+ * @return success on completion, or an allocation error.
  */
-static ExecStatus report_server(const Workspace* ws, uint32_t index, HeapBuf* out) {
-    const LspServer* srv = &ws->lsp.servers[index];
-    const LspConfig* cfg = &ws->lsp.configs[srv->config];
-    ExecStatus st = put(out, slice_from_parts(cfg->lang, cfg->lang_len));
-    if (st == STATUS_OK) {
-        st = put_cstr(out, ": ");
-        st = st == STATUS_OK ? put_cstr(out, state_name(srv->state)) : st;
+[[nodiscard]] static ExecStatus report_server(const Workspace* workspace, u32 index, HeapBuf* out) {
+    const LspServer* server = &workspace->lsp.servers[index];
+    const LspConfig* config = &workspace->lsp.configs[server->config];
+    TRY(put(out, slice_from_parts(config->lang, config->lang_len)));
+    TRY(put_cstr(out, ": "));
+    TRY(put_cstr(out, state_name(server->state)));
+    if (server->name.len > 0) {
+        TRY(put_cstr(out, " ("));
+        TRY(put(out, slice_from_parts(server->name.data, server->name.len)));
+        TRY(put_cstr(out, ")"));
     }
-    if (st == STATUS_OK && srv->name.len > 0) {
-        st = put_cstr(out, " (");
-        st = st == STATUS_OK ? put(out, slice_from_parts(srv->name.data, srv->name.len)) : st;
-        st = st == STATUS_OK ? put_cstr(out, ")") : st;
-    }
-    if (st == STATUS_OK) {
-        st = put_cstr(out, "\n  root: ");
-        st = st == STATUS_OK ? put(out, slice_from_parts(srv->root.data, srv->root.len)) : st;
-        st = st == STATUS_OK ? put_cstr(out, "\n  command: ") : st;
-        st = st == STATUS_OK ? put(out, slice_from_parts(srv->command.data, srv->command.len)) : st;
-        st = st == STATUS_OK ? put_cstr(out, "\n  encoding: ") : st;
-        st = st == STATUS_OK ? put(out, lsp_encoding_name(srv->enc)) : st;
-        st = st == STATUS_OK ? put_cstr(out, "\n  pending requests: ") : st;
-        st = st == STATUS_OK ? put_u64(out, srv->pending.len / (uint64_t)sizeof(LspPending)) : st;
-        st = st == STATUS_OK ? put_cstr(out, "\n") : st;
-    }
-    if (st == STATUS_OK && srv->log.len > 0) {
-        st = put_cstr(out, "  log:\n");
-        st = st == STATUS_OK ? put(out, slice_from_parts(srv->log.data, srv->log.len)) : st;
-        if (st == STATUS_OK && srv->log.data[srv->log.len - 1U] != '\n') {
-            st = put_cstr(out, "\n");
+    TRY(put_cstr(out, "\n  root: "));
+    TRY(put(out, slice_from_parts(server->root.data, server->root.len)));
+    TRY(put_cstr(out, "\n  command: "));
+    TRY(put(out, slice_from_parts(server->command.data, server->command.len)));
+    TRY(put_cstr(out, "\n  encoding: "));
+    TRY(put(out, lsp_encoding_name(server->enc)));
+    TRY(put_cstr(out, "\n  pending requests: "));
+    TRY(put_u64(out, server->pending.len / static_cast(u64, sizeof(LspPending))));
+    TRY(put_cstr(out, "\n"));
+    if (server->log.len > 0) {
+        TRY(put_cstr(out, "  log:\n"));
+        TRY(put(out, slice_from_parts(server->log.data, server->log.len)));
+        if (server->log.data[server->log.len - 1U] != '\n') {
+            TRY(put_cstr(out, "\n"));
         }
     }
-    return st;
+    return STATUS_OK;
 }
 
-/*
- * describes the focused named document before listing all configuration and live servers.
- * document state is observed without synchronizing buffers or starting processes.
+/**
+ * appends capability status lines for a live running language server attached to a document.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param server running server attached to the document, must not be null.
+ * @param out destination heap buffer, must not be null.
+ * @return success on completion, or an allocation error.
  */
-static ExecStatus report_focused(const Workspace* ws, BufferId buffer, HeapBuf* out) {
-    const BufferSlot* slot = ws_buffer_const(ws, buffer);
+[[nodiscard]] static ExecStatus report_capabilities(
+    const Workspace* workspace,
+    const LspServer* server,
+    HeapBuf* out
+) {
+    bool hover = (server->caps & LSP_CAP_HOVER) != 0;
+    bool inlay = (server->caps & LSP_CAP_INLAY_HINT) != 0;
+    if (hover) {
+        TRY(put_cstr(out, "  symbol hover: supported\n"));
+    } else {
+        TRY(put_cstr(out, "  symbol hover: not supported\n"));
+    }
+    if (!inlay) {
+        return put_cstr(out, "  inlay hints: server does not support them\n");
+    }
+    if (workspace->options.ui.inlay_hints) {
+        TRY(put_cstr(out, "  inlay hints: supported and display enabled\n"));
+    } else {
+        TRY(put_cstr(out, "  inlay hints: server supports them, display is disabled\n"));
+    }
+    return put_cstr(
+        out, "  hint metadata: server support does not guarantee a particular hint has tooltip or "
+             "location metadata\n"
+    );
+}
+
+/**
+ * describes the focused named document without synchronizing buffers or starting processes.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param buffer focused buffer identifier.
+ * @param out destination heap buffer, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus report_focused(
+    const Workspace* workspace,
+    BufferId buffer,
+    HeapBuf* out
+) {
+    const BufferSlot* slot = ws_buffer_const(workspace, buffer);
     ByteSlice path = slice_from_parts(slot->real_path.data, slot->real_path.len);
     if (path.len == 0) {
         return put_cstr(out, "focused document: unnamed\n");
     }
-    ExecStatus status = put_cstr(out, "focused document: ");
-    if (status == STATUS_OK) {
-        status = put(out, path);
-    }
-    if (status == STATUS_OK) {
-        status = put_cstr(out, "\n");
-    }
+    TRY(put_cstr(out, "focused document: "));
+    TRY(put(out, path));
+    TRY(put_cstr(out, "\n"));
     ByteSlice language = slice_empty();
-    if (status != STATUS_OK) {
-        return status;
-    }
-    if (!lsp_buffer_language(&ws->lsp, buffer.raw, &language)) {
+    if (!lsp_buffer_language(&workspace->lsp, buffer.raw, &language)) {
         return put_cstr(out, "  language server: no matching configured server\n");
     }
-    uint32_t config = lsp_config_find(&ws->lsp, language);
-    if (config == LSP_CONFIG_NONE || ws->lsp.configs[config].command.len == 0) {
-        status = put_cstr(out, "  language server: no matching configured server\n");
-        return status;
+    u32 config = lsp_config_find(&workspace->lsp, language);
+    if (config == LSP_CONFIG_NONE || workspace->lsp.configs[config].command.len == 0) {
+        return put_cstr(out, "  language server: no matching configured server\n");
     }
     const LspDoc* doc = &slot->lsp;
     if (doc->server == 0) {
-        status = put_cstr(out, "  language server: configured, not attached or running\n");
-        return status;
+        return put_cstr(out, "  language server: configured, not attached or running\n");
     }
-    const LspServer* server = &ws->lsp.servers[doc->server - 1U];
+    const LspServer* server = &workspace->lsp.servers[doc->server - 1U];
     if (server->state == LSP_SRV_STARTING || doc->state == LSP_DOC_PENDING) {
-        status = put_cstr(out, "  language server: configured, starting; capabilities pending\n");
-        return status;
+        return put_cstr(out, "  language server: configured, starting; capabilities pending\n");
     }
     if (server->state != LSP_SRV_RUNNING || doc->state != LSP_DOC_OPEN) {
-        status = put_cstr(out, "  language server: configured, not attached or running\n");
-        return status;
+        return put_cstr(out, "  language server: configured, not attached or running\n");
     }
-    bool hover = (server->caps & LSP_CAP_HOVER) != 0;
-    bool inlay = (server->caps & LSP_CAP_INLAY_HINT) != 0;
-    status =
-        put_cstr(out, hover ? "  symbol hover: supported\n" : "  symbol hover: not supported\n");
-    if (status == STATUS_OK && inlay && !ws->options.ui.inlay_hints) {
-        status = put_cstr(out, "  inlay hints: server supports them, display is disabled\n");
-    } else if (status == STATUS_OK && inlay) {
-        status = put_cstr(out, "  inlay hints: supported and display enabled\n");
-    } else if (status == STATUS_OK) {
-        status = put_cstr(out, "  inlay hints: server does not support them\n");
+    return report_capabilities(workspace, server, out);
+}
+
+/**
+ * builds the configuration, focused-document, and live-server report from a view snapshot.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param focused focused buffer identifier captured before opening the scratch view.
+ * @param out destination heap buffer, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus build_report(
+    const Workspace* workspace,
+    BufferId focused,
+    HeapBuf* out
+) {
+    TRY(report_focused(workspace, focused, out));
+    TRY(put_cstr(out, "\n"));
+    u32 shown = 0;
+    for (u32 index = 0; index < LSP_CONFIGS_MAX; index += 1U) {
+        const LspConfig* config = &workspace->lsp.configs[index];
+        if (!config->used) {
+            continue;
+        }
+        TRY(put_cstr(out, "configured "));
+        TRY(put(out, slice_from_parts(config->lang, config->lang_len)));
+        TRY(put_cstr(out, ": "));
+        TRY(put(out, slice_from_parts(config->command.data, config->command.len)));
+        if (config->crashes > 0) {
+            TRY(put_cstr(out, " (crashes: "));
+            TRY(put_u64(out, config->crashes));
+            TRY(put_cstr(out, ")"));
+        }
+        TRY(put_cstr(out, "\n"));
+        shown += 1U;
     }
-    if (status == STATUS_OK && inlay) {
-        status = put_cstr(
-            out, "  hint metadata: server support does not guarantee a particular hint has tooltip "
-                 "or location metadata\n"
+    if (shown == 0) {
+        TRY(put_cstr(out, "no language servers configured; see the lsp directive\n"));
+    }
+    for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
+        if (workspace->lsp.servers[index].state != LSP_SRV_FREE) {
+            TRY(put_cstr(out, "\n"));
+            TRY(report_server(workspace, index, out));
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
+ * opens a scratch buffer summarizing the focused document, configured servers, and active servers.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param args unused command arguments.
+ * @param argc number of elements in args, must be zero.
+ * @return success on completion, STATUS_ERR_INVALID on bad arguments or missing support, or
+ * STATUS_ERR_OOM.
+ */
+[[nodiscard]] ExecStatus lcmd_info(
+    Workspace* workspace,
+    [[maybe_unused]] const ByteSlice* args,
+    u32 argc
+) {
+    assert(workspace != nullptr);
+    if (argc != 0) {
+        ws_set_message(workspace, "usage: :lsp-info");
+        return STATUS_ERR_INVALID;
+    }
+    if (!lsp_supported()) {
+        ws_set_message(workspace, "lsp support not built");
+        return STATUS_ERR_INVALID;
+    }
+    const View* focused_view = ws_focused_view_const(workspace);
+    BufferId focused_buffer = focused_view->buffer;
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    ExecStatus status = build_report(workspace, focused_buffer, &text);
+    BufferId id = BUFFER_NULL;
+    if (status == STATUS_OK) {
+        status = ws_new_scratch(workspace, &id);
+    }
+    if (status == STATUS_OK) {
+        status = buffer_apply_edit(
+            ws_buffer(workspace, id)->buf, 0, 0, slice_from_parts(text.data, text.len),
+            slice_empty(), slice_empty(), nullptr
         );
+    }
+    heap_buf_destroy(&text);
+    if (status == STATUS_OK) {
+        status = ws_set_view_buffer(workspace, workspace->focus, id);
     }
     return status;
 }
 
-/*
- * builds the configuration, focused-document and live-server report from a stable view snapshot.
- * it performs no language-server synchronization or requests and returns allocation failures.
+/**
+ * sets the focused view cursor to a clamped byte offset and clears other selections.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param offset requested byte offset within the focused buffer.
+ * @return success on update, or an allocation error.
  */
-static ExecStatus build_report(const Workspace* ws, BufferId focused, HeapBuf* out) {
-    ExecStatus st = STATUS_OK;
-    st = report_focused(ws, focused, out);
-    if (st == STATUS_OK) {
-        st = put_cstr(out, "\n");
-    }
-    uint32_t shown = 0;
-    for (uint32_t index = 0; st == STATUS_OK && index < LSP_CONFIGS_MAX; index += 1U) {
-        const LspConfig* cfg = &ws->lsp.configs[index];
-        if (!cfg->used) {
-            continue;
-        }
-        st = put_cstr(out, "configured ");
-        st = st == STATUS_OK ? put(out, slice_from_parts(cfg->lang, cfg->lang_len)) : st;
-        st = st == STATUS_OK ? put_cstr(out, ": ") : st;
-        st = st == STATUS_OK ? put(out, slice_from_parts(cfg->command.data, cfg->command.len)) : st;
-        if (st == STATUS_OK && cfg->crashes > 0) {
-            st = put_cstr(out, " (crashes: ");
-            st = st == STATUS_OK ? put_u64(out, cfg->crashes) : st;
-            st = st == STATUS_OK ? put_cstr(out, ")") : st;
-        }
-        st = st == STATUS_OK ? put_cstr(out, "\n") : st;
-        shown += 1U;
-    }
-    if (st == STATUS_OK && shown == 0) {
-        st = put_cstr(out, "no language servers configured; see the lsp directive\n");
-    }
-    for (uint32_t index = 0; st == STATUS_OK && index < LSP_SERVERS_MAX; index += 1U) {
-        if (ws->lsp.servers[index].state != LSP_SRV_FREE) {
-            st = put_cstr(out, "\n");
-            st = st == STATUS_OK ? report_server(ws, index, out) : st;
-        }
-    }
-    return st;
-}
-
-/*
- * opens a scratch report using the currently focused buffer as its capability snapshot. the
- * snapshot is collected before focus changes, and no server is synchronized or queried.
- */
-[[nodiscard]] ExecStatus lcmd_info(Workspace* ws, const ByteSlice* args, uint32_t argc) {
-    assert(ws != nullptr);
-    (void)args;
-    if (argc != 0) {
-        ws_set_message(ws, "usage: :lsp-info");
-        return STATUS_ERR_INVALID;
-    }
-    if (!lsp_supported()) {
-        ws_set_message(ws, "lsp support not built");
-        return STATUS_ERR_INVALID;
-    }
-    const View* focused_view = ws_focused_view_const(ws);
-    BufferId focused_buffer = focused_view->buffer;
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    ExecStatus st = build_report(ws, focused_buffer, &text);
-    BufferId id = BUFFER_NULL;
-    if (st == STATUS_OK) {
-        st = ws_new_scratch(ws, &id);
-    }
-    if (st == STATUS_OK) {
-        st = buffer_apply_edit(
-            ws_buffer(ws, id)->buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(),
-            slice_empty(), nullptr
-        );
-    }
-    heap_buf_destroy(&text);
-    if (st == STATUS_OK) {
-        st = ws_set_view_buffer(ws, ws->focus, id);
-    }
-    return st;
-}
-
-[[nodiscard]] ExecStatus lcmd_jump_to(Workspace* ws, uint64_t pos) {
-    View* view = ws_focused_view(ws);
-    uint64_t total = buffer_total_bytes(ws_buffer(ws, view->buffer)->buf);
-    ExecStatus st = sel_set_assign_single(view->sel, sel_point(min_u64(pos, total)));
-    if (st != STATUS_OK) {
-        return st;
-    }
+[[nodiscard]] ExecStatus lcmd_jump_to(Workspace* workspace, u64 offset) {
+    View* view = ws_focused_view(workspace);
+    u64 total = buffer_total_bytes(ws_buffer(workspace, view->buffer)->buf);
+    TRY(sel_set_assign_single(view->sel, sel_point(min_u64(offset, total))));
     return goal_cols_reset(&view->goals, sel_set_count(view->sel));
 }
 
-[[nodiscard]] ExecStatus lcmd_diag_goto(Workspace* ws, bool forward) {
-    assert(ws != nullptr);
-    const View* view = ws_focused_view_const(ws);
-    const LspDiagSet* set = &ws_buffer_const(ws, view->buffer)->lsp.diags;
+/**
+ * moves the focused view cursor to the next or previous diagnostic in the active buffer, wrapping.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param forward true to jump forward, false to jump backward.
+ * @return success on completion or when no diagnostics exist, or an allocation error.
+ */
+[[nodiscard]] ExecStatus lcmd_diag_goto(Workspace* workspace, bool forward) {
+    assert(workspace != nullptr);
+    const View* view = ws_focused_view_const(workspace);
+    const LspDiagSet* set = &ws_buffer_const(workspace, view->buffer)->lsp.diags;
     if (lsp_diags_count(set) == 0) {
-        ws_set_message(ws, "no diagnostics");
+        ws_set_message(workspace, "no diagnostics");
         return STATUS_OK;
     }
-    uint64_t head = sel_set_primary(view->sel).head;
-    uint64_t idx = lsp_diags_neighbor(set, head, forward);
-    if (idx == UINT64_MAX) {
+    u64 head = sel_set_primary(view->sel).head;
+    u64 index = lsp_diags_neighbor(set, head, forward);
+    if (index == UINT64_MAX) {
         return STATUS_OK;
     }
-    const LspDiag* diag = &lsp_diags_items(set)[idx];
-    ExecStatus st = lcmd_jump_to(ws, diag->start);
-    if (st == STATUS_OK) {
-        MsgBuf msg = { 0 };
-        msgbuf_append(&msg, lsp_severity_name(diag->severity));
-        msgbuf_append(&msg, slice_from_cstr(": "));
-        ByteSlice text = lsp_diag_message(set, diag);
-        uint64_t eol = text.len;
-        (void)slice_find_byte(text, '\n', &eol);
-        msgbuf_append(&msg, slice_take(text, eol));
-        msgbuf_publish(ws, &msg);
-    }
-    return st;
+    const LspDiag* diag = &lsp_diags_items(set)[index];
+    TRY(lcmd_jump_to(workspace, diag->start));
+    MsgBuf message = { 0 };
+    msgbuf_append(&message, lsp_severity_name(diag->severity));
+    msgbuf_append(&message, slice_from_cstr(": "));
+    ByteSlice text = lsp_diag_message(set, diag);
+    u64 eol = text.len;
+    static_cast(void, slice_find_byte(text, '\n', &eol));
+    msgbuf_append(&message, slice_take(text, eol));
+    msgbuf_publish(workspace, &message);
+    return STATUS_OK;
 }
 
-static JumpEntry jump_here(const Workspace* ws) {
-    const View* view = ws_focused_view_const(ws);
+/**
+ * captures the focused view's current buffer and primary cursor byte offset as a jump entry.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return jump entry representing the focused cursor location.
+ */
+[[nodiscard]] static JumpEntry jump_here(const Workspace* workspace) {
+    const View* view = ws_focused_view_const(workspace);
     return (JumpEntry){ .pos = sel_set_primary(view->sel).head, .buffer = view->buffer.raw };
 }
 
-/*
- * switches the focused view when needed and sets its cursor to the target byte.
+/**
+ * switches the focused view buffer if needed and sets its cursor to the target byte offset.
  *
- * the view changes before the cursor move when the target buffer differs. failure returns the
- * buffer-switch or cursor-update status.
+ * @param workspace active workspace, must not be null.
+ * @param buffer destination buffer identifier.
+ * @param offset clamped byte offset in the destination buffer.
+ * @return success on update, or a buffer-switch or cursor-update error.
  */
-static ExecStatus jump_move(Workspace* ws, BufferId buffer, uint64_t pos) {
-    View* view = ws_focused_view(ws);
+[[nodiscard]] static ExecStatus jump_move(Workspace* workspace, BufferId buffer, u64 offset) {
+    View* view = ws_focused_view(workspace);
     if (!buffer_id_eq(view->buffer, buffer)) {
-        ExecStatus st = ws_show_opened_buffer(ws, ws->focus, buffer);
-        if (st != STATUS_OK) {
-            return st;
-        }
+        TRY(ws_show_opened_buffer(workspace, workspace->focus, buffer));
     }
-    return lcmd_jump_to(ws, pos);
+    return lcmd_jump_to(workspace, offset);
 }
 
-/*
- * reports whether a navigation jump completed while preserving the ordinary status behavior.
+/**
+ * jumps to a buffer and byte offset, recording jump history and reporting whether the jump ran.
  *
- * an open edit group is a handled no-op and leaves the result false. a jump to the current byte is
- * still a completed action because completion follows the navigation operation, not cursor change.
+ * refuses the jump when an insert edit group is open and leaves out_jumped false.
  *
- * @param ws active workspace, must not be null.
- * @param buffer destination buffer.
- * @param pos requested byte position, clamped to the buffer length.
- * @param notify whether a refused jump should publish its ordinary status message.
- * @param out_jumped receives true only after the destination move completes.
- * @return the usual navigation status; handled no-ops return success.
+ * @param workspace active workspace, must not be null.
+ * @param buffer destination buffer identifier.
+ * @param offset requested byte offset, clamped to the buffer length.
+ * @param notify whether a refused jump publishes its ordinary status message.
+ * @param out_jumped receives true only after the destination move completes, must not be null.
+ * @return navigation status; handled no-ops return success.
  */
 [[nodiscard]] ExecStatus lcmd_jump_buffer_result(
-    Workspace* ws,
+    Workspace* workspace,
     BufferId buffer,
-    uint64_t pos,
+    u64 offset,
     bool notify,
     bool* out_jumped
 ) {
-    assert(ws != nullptr);
+    assert(workspace != nullptr);
     assert(out_jumped != nullptr);
     *out_jumped = false;
-    if (ws_focused_buffer(ws)->group_open) {
+    if (ws_focused_buffer(workspace)->group_open) {
         if (notify) {
-            ws_set_message(ws, "cannot jump while an edit is open");
+            ws_set_message(workspace, "cannot jump while an edit is open");
         }
         return STATUS_OK;
     }
-    uint64_t total = buffer_total_bytes(ws_buffer(ws, buffer)->buf);
-    JumpEntry to = { .pos = min_u64(pos, total), .buffer = buffer.raw };
-    ExecStatus st = jumps_leave(&ws->jumps, jump_here(ws), to);
-    if (st == STATUS_OK) {
-        st = jump_move(ws, buffer, to.pos);
-    }
-    *out_jumped = st == STATUS_OK;
-    return st;
+    u64 total = buffer_total_bytes(ws_buffer(workspace, buffer)->buf);
+    JumpEntry to = { .pos = min_u64(offset, total), .buffer = buffer.raw };
+    TRY(jumps_leave(&workspace->jumps, jump_here(workspace), to));
+    TRY(jump_move(workspace, buffer, to.pos));
+    *out_jumped = true;
+    return STATUS_OK;
 }
 
-/*
- * performs a navigation jump while preserving the command's ordinary status and message.
+/**
+ * jumps to a buffer and byte offset, recording jump history and publishing refusal messages.
  *
- * callers that do not need completion details retain the established command behavior.
- *
- * @param ws active workspace, must not be null.
- * @param buffer destination buffer.
- * @param pos requested byte position.
- * @return the usual navigation status.
+ * @param workspace active workspace, must not be null.
+ * @param buffer destination buffer identifier.
+ * @param offset requested byte offset, clamped to the buffer length.
+ * @return navigation status; handled no-ops return success.
  */
-[[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* ws, BufferId buffer, uint64_t pos) {
+[[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* workspace, BufferId buffer, u64 offset) {
     bool jumped = false;
-    return lcmd_jump_buffer_result(ws, buffer, pos, true, &jumped);
+    return lcmd_jump_buffer_result(workspace, buffer, offset, true, &jumped);
 }
 
-[[nodiscard]] ExecStatus lcmd_jump_path(Workspace* ws, Arena* frame, ByteSlice path, uint64_t pos) {
+/**
+ * opens a file if needed and jumps to the requested byte offset while recording jump history.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param frame frame scratch arena used for path resolution, must not be null.
+ * @param path file path slice to open and navigate to.
+ * @param offset requested byte offset, clamped to the buffer length.
+ * @return navigation status; non-OOM open errors set a status message and return success.
+ */
+[[nodiscard]] ExecStatus lcmd_jump_path(
+    Workspace* workspace,
+    Arena* frame,
+    ByteSlice path,
+    u64 offset
+) {
     BufferId buffer = BUFFER_NULL;
-    ExecStatus st = ws_open_file(ws, frame, path, &buffer);
-    if (st != STATUS_OK) {
-        if (st != STATUS_ERR_OOM) {
-            ws_set_message(ws, "open failed");
+    ExecStatus status = ws_open_file(workspace, frame, path, &buffer);
+    if (status != STATUS_OK) {
+        if (status != STATUS_ERR_OOM) {
+            ws_set_message(workspace, "open failed");
             return STATUS_OK;
         }
-        return st;
+        return status;
     }
-    return lcmd_jump_buffer(ws, buffer, pos);
+    return lcmd_jump_buffer(workspace, buffer, offset);
 }
 
-[[nodiscard]] ExecStatus lcmd_jump_step(Workspace* ws, bool forward) {
-    assert(ws != nullptr);
-    if (ws_focused_buffer(ws)->group_open) {
+/**
+ * steps backward or forward in the workspace jump list and moves the focused view cursor.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param forward true to step to a newer jump, false to step to an older jump.
+ * @return success on completion or when blocked at a boundary, or an allocation error.
+ */
+[[nodiscard]] ExecStatus lcmd_jump_step(Workspace* workspace, bool forward) {
+    assert(workspace != nullptr);
+    if (ws_focused_buffer(workspace)->group_open) {
         return STATUS_OK;
     }
     JumpEntry target = { 0 };
-    if (!jumps_step(&ws->jumps, forward, jump_here(ws), &target)) {
-        ws_set_message(ws, forward ? "no newer jump" : "no older jump");
+    if (!jumps_step(&workspace->jumps, forward, jump_here(workspace), &target)) {
+        if (forward) {
+            ws_set_message(workspace, "no newer jump");
+        } else {
+            ws_set_message(workspace, "no older jump");
+        }
         return STATUS_OK;
     }
     BufferId buffer = { .raw = target.buffer };
-    return jump_move(ws, buffer, target.pos);
+    return jump_move(workspace, buffer, target.pos);
 }
