@@ -344,9 +344,14 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
     ByteSlice ins_all = slice_from_parts(ins.data, ins.len);
-    TEST_ASSERT(
-        lsp_mirror_apply(&m, enc, incremental, list, count, ins_all, out, &need_full) == STATUS_OK
-    );
+    LspMirrorApply apply = {
+        .encoding = enc,
+        .incremental = incremental,
+        .edits = list,
+        .count = count,
+        .inserted = ins_all,
+    };
+    TEST_ASSERT(lsp_mirror_apply(&m, &apply, out, &need_full) == STATUS_OK);
     TEST_ASSERT(slice_eq(
         slice_from_parts(m.text.data, m.text.len), slice_from_parts(expect.data, expect.len)
     ));
@@ -399,23 +404,33 @@ static void test_mirror_conflict_and_full(void) {
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
     LspEdit past_end = { .pos = 4, .del_len = 5, .ins_len = 0, .new_pos = 4 };
-    TEST_ASSERT(
-        lsp_mirror_apply(&m, LSP_ENC_UTF16, true, &past_end, 1, slice_empty(), out, &need_full)
-        == STATUS_ERR_CONFLICT
-    );
+    LspMirrorApply past_apply = {
+        .encoding = LSP_ENC_UTF16,
+        .incremental = true,
+        .edits = &past_end,
+        .count = 1,
+        .inserted = slice_empty(),
+    };
+    TEST_ASSERT(lsp_mirror_apply(&m, &past_apply, out, &need_full) == STATUS_ERR_CONFLICT);
     TEST_ASSERT(slice_eq(slice_from_parts(m.text.data, m.text.len), slice_from_cstr("hello")));
     LspEdit wrong_ins = { .pos = 0, .del_len = 0, .ins_len = 3, .new_pos = 0 };
-    TEST_ASSERT(
-        lsp_mirror_apply(
-            &m, LSP_ENC_UTF16, true, &wrong_ins, 1, slice_from_cstr("ab"), out, &need_full
-        )
-        == STATUS_ERR_CONFLICT
-    );
+    LspMirrorApply wrong_apply = {
+        .encoding = LSP_ENC_UTF16,
+        .incremental = true,
+        .edits = &wrong_ins,
+        .count = 1,
+        .inserted = slice_from_cstr("ab"),
+    };
+    TEST_ASSERT(lsp_mirror_apply(&m, &wrong_apply, out, &need_full) == STATUS_ERR_CONFLICT);
     LspEdit overlap[2] = { { 0, 3, 0, 0 }, { 2, 1, 0, 0 } };
-    TEST_ASSERT(
-        lsp_mirror_apply(&m, LSP_ENC_UTF16, true, overlap, 2, slice_empty(), out, &need_full)
-        == STATUS_ERR_CONFLICT
-    );
+    LspMirrorApply overlap_apply = {
+        .encoding = LSP_ENC_UTF16,
+        .incremental = true,
+        .edits = overlap,
+        .count = 2,
+        .inserted = slice_empty(),
+    };
+    TEST_ASSERT(lsp_mirror_apply(&m, &overlap_apply, out, &need_full) == STATUS_ERR_CONFLICT);
     page_list_destroy(out);
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     TEST_ASSERT(lsp_mirror_emit_full(&m, out) == STATUS_OK);
@@ -438,10 +453,14 @@ static void test_mirror_crlf_split_needs_full(void) {
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
     LspEdit e = { .pos = 2, .del_len = 0, .ins_len = 1, .new_pos = 2 };
-    TEST_ASSERT(
-        lsp_mirror_apply(&m, LSP_ENC_UTF16, true, &e, 1, slice_from_cstr("X"), out, &need_full)
-        == STATUS_OK
-    );
+    LspMirrorApply apply = {
+        .encoding = LSP_ENC_UTF16,
+        .incremental = true,
+        .edits = &e,
+        .count = 1,
+        .inserted = slice_from_cstr("X"),
+    };
+    TEST_ASSERT(lsp_mirror_apply(&m, &apply, out, &need_full) == STATUS_OK);
     TEST_ASSERT(need_full);
     TEST_ASSERT(slice_eq(slice_from_parts(m.text.data, m.text.len), slice_from_cstr("a\rX\nb")));
     page_list_destroy(out);
