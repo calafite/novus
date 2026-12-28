@@ -1286,7 +1286,7 @@ static void cursor_advance_next(PieceCursor* cursor) {
     while (cursor->depth > 1U) {
         NodeId child = cursor->stack[cursor->depth - 1U];
         NodeId parent = cursor->stack[cursor->depth - 2U];
-        cursor->depth -= 1U;
+        cursor->depth = static_cast(u8, cursor->depth - 1U);
         if (node_id_eq(get_node_const(cursor->tree, parent)->left, child)) {
             return;
         }
@@ -1314,7 +1314,7 @@ static void cursor_advance_prev(PieceCursor* cursor) {
     while (cursor->depth > 1U) {
         NodeId child = cursor->stack[cursor->depth - 1U];
         NodeId parent = cursor->stack[cursor->depth - 2U];
-        cursor->depth -= 1U;
+        cursor->depth = static_cast(u8, cursor->depth - 1U);
         if (node_id_eq(get_node_const(cursor->tree, parent)->right, child)) {
             const PieceNode* prev_node = get_node_const(cursor->tree, parent);
             assert(cursor->piece_start >= prev_node->piece_len);
