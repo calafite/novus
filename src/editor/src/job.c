@@ -43,7 +43,7 @@
         }
     }
     return (RegexBudget){
-        .max_bytes = max_u64(workspace->job_step_bytes, 1U),
+        .max_bytes = max_u64(workspace->timing.job_step_bytes, 1U),
         .deadline_ns = deadline,
     };
 }
@@ -118,7 +118,7 @@
 [[nodiscard]] ExecStatus job_first_slice(Workspace* workspace) {
     assert(workspace != nullptr);
 
-    const u64 budget_ns = workspace->job_immediate_ns;
+    const u64 budget_ns = workspace->timing.job_immediate_ns;
     u64 now_ns = 0;
     if (budget_ns != UINT64_MAX) {
         now_ns = fs_monotonic_ns();

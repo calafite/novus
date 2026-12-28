@@ -799,14 +799,12 @@ static void make_c_fixture(Fx* fx, const char* text) {
 static void test_two_views_share_one_cache(void) {
     Fx fx = { 0 };
     make_c_fixture(&fx, "int a;\nint b;\nint c;\n");
-    ViewId first = fx.ws.focus;
+    ViewId first = session_focus(fx.ws->session);
     ViewId second = VIEW_NULL;
-    TEST_ASSERT(
-        ws_split(&fx.ws, first, SPLIT_VERTICAL, fx_view(&fx)->buffer, &second) == STATUS_OK
-    );
-    TEST_ASSERT(buffer_id_eq(ws_view(&fx.ws, first)->buffer, ws_view(&fx.ws, second)->buffer));
-    fx.ws.syntax_render_ns = UINT64_MAX;
-    ws_focus_view(&fx.ws, first);
+    TEST_ASSERT(ws_split(fx.ws, first, SPLIT_VERTICAL, fx_view(&fx)->buffer, &second) == STATUS_OK);
+    TEST_ASSERT(buffer_id_eq(ws_view(fx.ws, first)->buffer, ws_view(fx.ws, second)->buffer));
+    fx.ws->timing.syntax_render_ns = UINT64_MAX;
+    ws_focus_view(fx.ws, first);
     fx_render(&fx);
     BufferSlot* slot = fx_slot(&fx);
     uint64_t lexed = syntax_cache_lines_lexed(slot->syntax);
@@ -818,10 +816,10 @@ static void test_two_views_share_one_cache(void) {
     keys(&fx, "i/*\n<Esc>");
     fx_render(&fx);
     TEST_ASSERT(!syntax_is_clean(slot->syntax) || syntax_cache_lines_lexed(slot->syntax) > lexed);
-    ws_focus_view(&fx.ws, second);
+    ws_focus_view(fx.ws, second);
     fx_render(&fx);
-    const Theme* theme = fx.ws.theme;
-    uint16_t right = ws_view_const(&fx.ws, second)->rect.x;
+    const Theme* theme = fx.ws->theme;
+    uint16_t right = ws_view_const(fx.ws, second)->rect.x;
     TEST_ASSERT(color_eq(
         cell_grid_at(fx.grid, 1, right)->fg, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)
     ));
@@ -853,7 +851,7 @@ static void test_selection_spans_split_syntax_spans_exactly(void) {
     ByteSlice src = slice_from_cstr(text);
     RefLex ref = { 0 };
     ref_lex(LEXER_C, src.ptr, src.len, &ref);
-    const Theme* theme = fx.ws.theme;
+    const Theme* theme = fx.ws->theme;
     const Selection* items = sel_set_items(fx_view(&fx)->sel);
     uint64_t count = sel_set_count(fx_view(&fx)->sel);
     for (uint64_t byte = 0; byte < src.len; byte += 1U) {
@@ -886,9 +884,9 @@ static void test_selection_spans_split_syntax_spans_exactly(void) {
 static void test_editor_undo_redo_update_highlighting(void) {
     Fx fx = { 0 };
     make_c_fixture(&fx, "int a;\nint b;\nint c;\n");
-    fx.ws.syntax_render_ns = UINT64_MAX;
+    fx.ws->timing.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    const Theme* theme = fx.ws.theme;
+    const Theme* theme = fx.ws->theme;
     TEST_ASSERT(
         color_eq(cell_grid_at(fx.grid, 2, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_TYPE))
     );
@@ -915,16 +913,16 @@ static void test_set_syntax_command(void) {
     fx_init(&fx, "int x;\n");
     BufferSlot* slot = fx_slot(&fx);
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax c")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("set syntax c")) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_C && slot->syntax_overridden);
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("set syntax")) == STATUS_OK);
     TEST_ASSERT(fx_message_is(&fx, "syntax: c"));
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax off")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("set syntax off")) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN && slot->syntax_overridden);
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax auto")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("set syntax auto")) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN && !slot->syntax_overridden);
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set syntax cobol")) == STATUS_ERR_INVALID
+        ex_exec_line(fx.ws, fx.frame, slice_from_cstr("set syntax cobol")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx_message_is(&fx, "unknown syntax"));
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
@@ -951,18 +949,18 @@ static void test_open_detects_lexer_and_save_as_redetects(void) {
     fx_init(&fx, "");
     BufferId c_id = BUFFER_NULL;
     BufferId txt_id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(c_path), &c_id) == STATUS_OK);
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(txt_path), &txt_id) == STATUS_OK);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, c_id)->syntax) == LEXER_C);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, txt_id)->syntax) == LEXER_PLAIN);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(c_path), &c_id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(txt_path), &txt_id) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, c_id)->syntax) == LEXER_C);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, txt_id)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(
-        ws_save_buffer(&fx.ws, txt_id, fx.frame, slice_from_cstr(other_path), true) == STATUS_OK
+        ws_save_buffer(fx.ws, txt_id, fx.frame, slice_from_cstr(other_path), true) == STATUS_OK
     );
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, txt_id)->syntax) == LEXER_C);
-    ws_buffer(&fx.ws, c_id)->syntax_overridden = true;
-    syntax_cache_set_kind(ws_buffer(&fx.ws, c_id)->syntax, LEXER_PLAIN);
-    TEST_ASSERT(ws_reload_buffer(&fx.ws, c_id, fx.frame, true) == STATUS_OK);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, c_id)->syntax) == LEXER_PLAIN);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, txt_id)->syntax) == LEXER_C);
+    ws_buffer(fx.ws, c_id)->syntax_overridden = true;
+    syntax_cache_set_kind(ws_buffer(fx.ws, c_id)->syntax, LEXER_PLAIN);
+    TEST_ASSERT(ws_reload_buffer(fx.ws, c_id, fx.frame, true) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, c_id)->syntax) == LEXER_PLAIN);
     fx_destroy(&fx);
     (void)remove(c_path);
     (void)remove(txt_path);

@@ -683,7 +683,7 @@ ExecStatus ex_prompt_comp(Workspace* workspace, Arena* frame, bool backward) {
  * @return true when command mode, command prompt, and auto_completion are active.
  */
 bool ex_popup_enabled(const Workspace* workspace) {
-    if (workspace->mode != MODE_COMMAND || workspace->prompt.kind != PROMPT_COMMAND) {
+    if (workspace->modal.mode != MODE_COMMAND || workspace->prompt.kind != PROMPT_COMMAND) {
         return false;
     }
     return workspace->options.auto_completion;

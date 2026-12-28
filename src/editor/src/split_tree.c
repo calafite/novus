@@ -105,7 +105,7 @@ static SplitId preorder_next(const Workspace* workspace, SplitId id) {
         return node->first;
     }
     SplitId current = id;
-    while (!split_id_eq(current, workspace->root)) {
+    while (!split_id_eq(current, session_root(workspace->session))) {
         SplitId parent = ws_node_ref(workspace, current)->parent;
         if (split_id_eq(ws_node_ref(workspace, parent)->first, current)) {
             return ws_node_ref(workspace, parent)->second;
@@ -142,7 +142,7 @@ static SplitId next_leaf(const Workspace* workspace, SplitId id) {
  */
 static SplitId prev_leaf(const Workspace* workspace, SplitId id) {
     SplitId current = id;
-    while (!split_id_eq(current, workspace->root)) {
+    while (!split_id_eq(current, session_root(workspace->session))) {
         SplitId parent = ws_node_ref(workspace, current)->parent;
         if (split_id_eq(ws_node_ref(workspace, parent)->second, current)) {
             return last_leaf(workspace, ws_node_ref(workspace, parent)->first);
@@ -162,7 +162,7 @@ static void measure_node(Workspace* workspace, SplitNode* node) {
     if (node->kind == SPLIT_LEAF) {
         node->min_w = WS_MIN_VIEW_COLS;
         node->min_h = WS_MIN_VIEW_ROWS;
-        node->has_focus = view_id_eq(node->view, workspace->focus);
+        node->has_focus = view_id_eq(node->view, session_focus(workspace->session));
         return;
     }
     const SplitNode* first = ws_node_ref(workspace, node->first);
@@ -183,11 +183,11 @@ static void measure_node(Workspace* workspace, SplitNode* node) {
  * @param workspace non-null workspace handle.
  */
 static void measure_tree(Workspace* workspace) {
-    SplitId current = first_leaf(workspace, workspace->root);
+    SplitId current = first_leaf(workspace, session_root(workspace->session));
     for (;;) {
         SplitNode* node = ws_node_mut(workspace, current);
         measure_node(workspace, node);
-        if (split_id_eq(current, workspace->root)) {
+        if (split_id_eq(current, session_root(workspace->session))) {
             return;
         }
         SplitId parent = node->parent;
@@ -317,8 +317,8 @@ static void place_node(Workspace* workspace, SplitNode* node) {
  * @return zero or one tabline row.
  */
 static u16 tabline_rows(const Workspace* workspace) {
-    u32 fixed = static_cast(u32, workspace->reserved_rows) + 1U + WS_MIN_VIEW_ROWS;
-    if (workspace->rows < fixed) {
+    u32 fixed = static_cast(u32, workspace->view_dims.reserved_rows) + 1U + WS_MIN_VIEW_ROWS;
+    if (workspace->view_dims.rows < fixed) {
         return 0;
     }
     switch (workspace->options.ui.tabline) {
@@ -343,27 +343,28 @@ static u16 tabline_rows(const Workspace* workspace) {
 void ws_relayout(Workspace* workspace) {
     assert(workspace != nullptr);
     measure_tree(workspace);
-    workspace->top_rows = tabline_rows(workspace);
-    u32 taken = static_cast(u32, workspace->reserved_rows) + workspace->top_rows;
+    workspace->view_dims.top_rows = tabline_rows(workspace);
+    u32 taken =
+        static_cast(u32, workspace->view_dims.reserved_rows) + workspace->view_dims.top_rows;
     u16 area_h = 0;
-    if (workspace->rows > taken) {
-        area_h = u16_from_u32(static_cast(u32, workspace->rows) - taken);
+    if (workspace->view_dims.rows > taken) {
+        area_h = u16_from_u32(static_cast(u32, workspace->view_dims.rows) - taken);
     }
-    workspace->tree_cols = tree_effective_cols(workspace);
-    if (workspace->tree_cols == 0) {
+    workspace->view_dims.tree_cols = tree_effective_cols(workspace);
+    if (workspace->view_dims.tree_cols == 0) {
         workspace->tree.focused = false;
     }
     u16 left = 0;
-    if (workspace->tree_cols > 0) {
-        left = u16_from_u32(static_cast(u32, workspace->tree_cols) + 1U);
+    if (workspace->view_dims.tree_cols > 0) {
+        left = u16_from_u32(static_cast(u32, workspace->view_dims.tree_cols) + 1U);
     }
-    ws_node_mut(workspace, workspace->root)->rect = (ViewRect){
+    ws_node_mut(workspace, session_root(workspace->session))->rect = (ViewRect){
         .x = left,
-        .y = workspace->top_rows,
-        .w = u16_from_u32(static_cast(u32, workspace->cols) - left),
+        .y = workspace->view_dims.top_rows,
+        .w = u16_from_u32(static_cast(u32, workspace->view_dims.cols) - left),
         .h = area_h,
     };
-    SplitId current = workspace->root;
+    SplitId current = session_root(workspace->session);
     while (!split_id_is_null(current)) {
         place_node(workspace, ws_node_mut(workspace, current));
         current = preorder_next(workspace, current);
@@ -376,7 +377,10 @@ void ws_relayout(Workspace* workspace) {
  * @param workspace non-null workspace handle.
  */
 void ws_sync_tabline(Workspace* workspace) {
-    if (!split_id_is_null(workspace->root) && tabline_rows(workspace) != workspace->top_rows) {
+    if (split_id_is_null(session_root(workspace->session))) {
+        return;
+    }
+    if (tabline_rows(workspace) != workspace->view_dims.top_rows) {
         ws_relayout(workspace);
     }
 }
@@ -431,9 +435,9 @@ ViewId ws_view_cycle(const Workspace* workspace, ViewId from, bool forward) {
     }
     if (split_id_is_null(next)) {
         if (forward) {
-            next = first_leaf(workspace, workspace->root);
+            next = first_leaf(workspace, session_root(workspace->session));
         } else {
-            next = last_leaf(workspace, workspace->root);
+            next = last_leaf(workspace, session_root(workspace->session));
         }
     }
     return ws_node_ref(workspace, next)->view;
@@ -447,12 +451,7 @@ ViewId ws_view_cycle(const Workspace* workspace, ViewId from, bool forward) {
  * @return success status STATUS_OK, or an allocation error.
  */
 static ExecStatus alloc_node(Workspace* workspace, SplitId* out_id) {
-    u32 slot = 0;
-    ExecStatus status = slab_alloc(workspace->splits, &slot);
-    if (status == STATUS_OK) {
-        *out_id = (SplitId){ .raw = slot };
-    }
-    return status;
+    return session_alloc_split(workspace->session, out_id);
 }
 
 /**
@@ -470,7 +469,7 @@ static void replace_child(
     SplitId new_child
 ) {
     if (split_id_is_null(parent)) {
-        workspace->root = new_child;
+        session_set_root(workspace->session, new_child);
         return;
     }
     SplitNode* node = ws_node_mut(workspace, parent);
@@ -489,19 +488,19 @@ static void replace_child(
  * @return success status STATUS_OK, or an allocation error.
  */
 [[nodiscard]] ExecStatus ws_first_view(Workspace* workspace, BufferId buffer) {
-    u32 view_slot = 0;
+    ViewId id = VIEW_NULL;
     SplitId leaf = SPLIT_NULL;
-    TRY(slab_alloc(workspace->views, &view_slot));
+    TRY(session_alloc_view(workspace->session, &id));
     ExecStatus status = alloc_node(workspace, &leaf);
     if (status != STATUS_OK) {
-        slab_free(workspace->views, view_slot);
+        session_free_view(workspace->session, id);
         return status;
     }
-    ViewId id = { .raw = view_slot };
-    status = ws_view_fresh(workspace, ws_view(workspace, id), buffer);
+    LayoutConfig layout = ws_buffer_layout(workspace, ws_slot_mut(workspace, buffer));
+    status = session_view_fresh(workspace->session, ws_view(workspace, id), buffer, layout);
     if (status != STATUS_OK) {
-        slab_free(workspace->views, view_slot);
-        slab_free(workspace->splits, leaf.raw);
+        session_free_view(workspace->session, id);
+        session_free_split(workspace->session, leaf);
         return status;
     }
     ws_view(workspace, id)->leaf = leaf;
@@ -510,8 +509,8 @@ static void replace_child(
         .view = id,
         .ratio = WS_RATIO_HALF,
     };
-    workspace->root = leaf;
-    workspace->focus = id;
+    session_set_root(workspace->session, leaf);
+    session_set_focus(workspace->session, id);
     return STATUS_OK;
 }
 
@@ -526,20 +525,20 @@ static void replace_child(
  */
 static ExecStatus alloc_split(
     Workspace* workspace,
-    u32* out_view,
+    ViewId* out_view,
     SplitId* out_inner,
     SplitId* out_leaf
 ) {
-    TRY(slab_alloc(workspace->views, out_view));
+    TRY(session_alloc_view(workspace->session, out_view));
     ExecStatus status = alloc_node(workspace, out_inner);
     if (status != STATUS_OK) {
-        slab_free(workspace->views, *out_view);
+        session_free_view(workspace->session, *out_view);
         return status;
     }
     status = alloc_node(workspace, out_leaf);
     if (status != STATUS_OK) {
-        slab_free(workspace->splits, out_inner->raw);
-        slab_free(workspace->views, *out_view);
+        session_free_split(workspace->session, *out_inner);
+        session_free_view(workspace->session, *out_view);
     }
     return status;
 }
@@ -563,29 +562,28 @@ static ExecStatus alloc_split(
 ) {
     assert(workspace != nullptr);
     assert(kind != SPLIT_LEAF);
-    u32 view_slot = 0;
+    ViewId new_id = VIEW_NULL;
     SplitId inner = SPLIT_NULL;
     SplitId leaf = SPLIT_NULL;
-    TRY(alloc_split(workspace, &view_slot, &inner, &leaf));
-    ViewId new_id = { .raw = view_slot };
+    TRY(alloc_split(workspace, &new_id, &inner, &leaf));
     View* source = ws_view(workspace, view);
     View* target = ws_view(workspace, new_id);
     ExecStatus status = STATUS_OK;
     if (buffer_id_is_null(buffer) || buffer_id_eq(buffer, source->buffer)) {
-        status = ws_view_copy(target, source, workspace->allocator);
+        status = session_view_copy(workspace->session, target, source);
     } else {
         LayoutConfig saved_cfg = source->cfg;
-        status = ws_view_fresh(workspace, target, buffer);
+        LayoutConfig layout = ws_buffer_layout(workspace, ws_slot_mut(workspace, buffer));
+        status = session_view_fresh(workspace->session, target, buffer, layout);
         if (status == STATUS_OK) {
             target->cfg = saved_cfg;
-            target->cfg.tabstop =
-                ws_buffer_layout(workspace, ws_slot_mut(workspace, buffer)).tabstop;
+            target->cfg.tabstop = layout.tabstop;
         }
     }
     if (status != STATUS_OK) {
-        slab_free(workspace->views, view_slot);
-        slab_free(workspace->splits, inner.raw);
-        slab_free(workspace->splits, leaf.raw);
+        session_free_view(workspace->session, new_id);
+        session_free_split(workspace->session, inner);
+        session_free_split(workspace->session, leaf);
         return status;
     }
     SplitId old_leaf = source->leaf;
@@ -608,7 +606,7 @@ static ExecStatus alloc_split(
     if (out_view != nullptr) {
         *out_view = new_id;
     }
-    workspace->focus = new_id;
+    session_set_focus(workspace->session, new_id);
     ws_reset_command(workspace);
     ws_relayout(workspace);
     return STATUS_OK;
@@ -637,11 +635,13 @@ static ExecStatus alloc_split(
     SplitId grand = node->parent;
     replace_child(workspace, grand, parent, sibling);
     ws_node_mut(workspace, sibling)->parent = grand;
-    slab_free(workspace->splits, leaf.raw);
-    slab_free(workspace->splits, parent.raw);
+    session_free_split(workspace->session, (SplitId){ .raw = leaf.raw });
+    session_free_split(workspace->session, (SplitId){ .raw = parent.raw });
     ws_drop_view(workspace, view);
-    if (view_id_eq(workspace->focus, view)) {
-        workspace->focus = ws_node_ref(workspace, first_leaf(workspace, sibling))->view;
+    if (view_id_eq(session_focus(workspace->session), view)) {
+        session_set_focus(
+            workspace->session, ws_node_ref(workspace, first_leaf(workspace, sibling))->view
+        );
         ws_reset_command(workspace);
     }
     ws_relayout(workspace);
@@ -659,22 +659,22 @@ static ExecStatus alloc_split(
     assert(workspace != nullptr);
     assert(!ws_slot_mut(workspace, ws_focused_view(workspace)->buffer)->group_open);
     SplitId keep_leaf = ws_view(workspace, keep)->leaf;
-    for (u32 slot = ws_pool_next(workspace->views, 0); slot != 0;
-         slot = ws_pool_next(workspace->views, slot)) {
+    for (u32 slot = session_next_view(workspace->session, VIEW_NULL).raw; slot != 0;
+         slot = session_next_view(workspace->session, (ViewId){ .raw = slot }).raw) {
         if (slot != keep.raw) {
             ws_drop_view(workspace, (ViewId){ .raw = slot });
         }
     }
-    for (u32 slot = ws_pool_next(workspace->splits, 0); slot != 0;
-         slot = ws_pool_next(workspace->splits, slot)) {
+    for (u32 slot = session_next_split(workspace->session, SPLIT_NULL).raw; slot != 0;
+         slot = session_next_split(workspace->session, (SplitId){ .raw = slot }).raw) {
         if (slot != keep_leaf.raw) {
-            slab_free(workspace->splits, slot);
+            session_free_split(workspace->session, (SplitId){ .raw = slot });
         }
     }
     ws_node_mut(workspace, keep_leaf)->parent = SPLIT_NULL;
-    workspace->root = keep_leaf;
-    if (!view_id_eq(workspace->focus, keep)) {
-        workspace->focus = keep;
+    session_set_root(workspace->session, keep_leaf);
+    if (!view_id_eq(session_focus(workspace->session), keep)) {
+        session_set_focus(workspace->session, keep);
         ws_reset_command(workspace);
     }
     ws_relayout(workspace);
@@ -689,9 +689,9 @@ static ExecStatus alloc_split(
  */
 void ws_focus_view(Workspace* workspace, ViewId view) {
     assert(workspace != nullptr);
-    assert(slab_is_live(workspace->views, view.raw));
+    assert(session_view_live(workspace->session, view.raw));
     assert(!ws_slot_mut(workspace, ws_focused_view(workspace)->buffer)->group_open);
-    workspace->focus = view;
+    session_set_focus(workspace->session, view);
     BufferSlot* slot = ws_slot_mut(workspace, ws_view_const(workspace, view)->buffer);
     slot->git_fresh = false;
     gsign_slot_mark_stale(&slot->signs);
@@ -706,7 +706,7 @@ void ws_focus_view(Workspace* workspace, ViewId view) {
  * @param forward true to cycle forward, false to cycle backward.
  */
 void ws_focus_cycle(Workspace* workspace, bool forward) {
-    ws_focus_view(workspace, ws_view_cycle(workspace, workspace->focus, forward));
+    ws_focus_view(workspace, ws_view_cycle(workspace, session_focus(workspace->session), forward));
 }
 
 /**
@@ -810,7 +810,7 @@ bool ws_focus_direction(Workspace* workspace, FocusDir direction) {
     for (ViewId id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(id);
          id = ws_next_view(workspace, id)) {
         const View* view = ws_view_const(workspace, id);
-        if (view_id_eq(id, workspace->focus) || !ws_view_visible(view)) {
+        if (view_id_eq(id, session_focus(workspace->session)) || !ws_view_visible(view)) {
             continue;
         }
         FocusCandidate candidate = candidate_for(direction, from, view->rect);

@@ -42,7 +42,7 @@ typedef struct {
 
 static ExecStatus run_line(Fx* fx, const char* line) {
     arena_reset(fx->frame);
-    return ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line));
+    return ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line));
 }
 
 static ExecStatus run_linef(Fx* fx, const char* fmt, const char* a, const char* b) {
@@ -53,7 +53,7 @@ static ExecStatus run_linef(Fx* fx, const char* fmt, const char* a, const char* 
 }
 
 static bool message_has(const Fx* fx, const char* needle) {
-    ByteSlice msg = slice_from_parts(fx->ws.message, fx->ws.message_len);
+    ByteSlice msg = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(needle);
     for (uint64_t i = 0; i + want.len <= msg.len; i += 1U) {
         if (slice_eq(slice_sub(msg, i, i + want.len), want)) {
@@ -384,54 +384,54 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
     TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
 
     BufferId before = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_c), &before) == STATUS_OK);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(path_c), &before) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_C);
 
     TEST_ASSERT(
         run_line(&fx, "language json ext c json name Jsonfile shebang jsonint") == STATUS_OK
     );
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_C);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
     TEST_ASSERT(
-        grammar_id_is_null(grammar_detect(fx.ws.grammars, slice_from_cstr(path_c), slice_empty()))
+        grammar_id_is_null(grammar_detect(fx.ws->grammars, slice_from_cstr(path_c), slice_empty()))
     );
 
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
-    BufferSlot* slot = ws_buffer(&fx.ws, before);
+    BufferSlot* slot = ws_buffer(fx.ws, before);
     TEST_ASSERT(grammar_parse_is_active(slot->gparse));
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
 
     BufferId sh = BUFFER_NULL;
     BufferId named = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_sh), &sh) == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, sh)->gparse));
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path_named), &named) == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, named)->gparse));
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(path_sh), &sh) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, sh)->gparse));
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(path_named), &named) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, named)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, sh)->gparse));
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, named)->gparse));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_C);
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, sh)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, named)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext c") == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, sh)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, sh)->gparse));
 
     TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
-    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, before) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), before) == STATUS_OK);
     TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_C);
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
     TEST_ASSERT(run_line(&fx, "set syntax") == STATUS_OK);
     TEST_ASSERT(fx_message_is(&fx, "syntax: json"));
     TEST_ASSERT(run_line(&fx, "set syntax off") == STATUS_OK);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_PLAIN);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(run_line(&fx, "set syntax auto") == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
 
     fx_destroy(&fx);
     (void)remove(path_c);
@@ -454,27 +454,27 @@ static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
     TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
 
     BufferId id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext py") == STATUS_OK);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PLAIN);
 
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
 
-    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), id) == STATUS_OK);
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PLAIN);
     TEST_ASSERT(run_line(&fx, "set syntax python") == STATUS_OK);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
 
     fx_destroy(&fx);
     (void)remove(path);
@@ -497,8 +497,8 @@ static void test_directive_errors(const GrammarArgs* args) {
     TEST_ASSERT(message_has(&fx, "no such file /nonexistent/dir/x.so"));
     TEST_ASSERT(run_line(&fx, "grammar json /etc/hostname") == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "grammar json: "));
-    GrammarId json = grammar_find(fx.ws.grammars, slice_from_cstr("json"));
-    TEST_ASSERT(!grammar_lang_is_loaded(fx.ws.grammars, json));
+    GrammarId json = grammar_find(fx.ws->grammars, slice_from_cstr("json"));
+    TEST_ASSERT(!grammar_lang_is_loaded(fx.ws->grammars, json));
 
     TEST_ASSERT(run_line(&fx, "language other ext o") == STATUS_OK);
     TEST_ASSERT(run_linef(&fx, "grammar other %s%s", args->module_path, "") == STATUS_ERR_INVALID);
@@ -561,9 +561,9 @@ static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
 
     keys(&fx, "i[1, \"abc\", null]<Esc>");
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
-    fx.ws.syntax_render_ns = UINT64_MAX;
+    fx.ws->timing.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    const Theme* theme = fx.ws.theme;
+    const Theme* theme = fx.ws->theme;
     TEST_ASSERT(
         color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER))
     );
@@ -583,9 +583,9 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     TEST_ASSERT(run_linef(&fx, "highlights json %s%s", args->highlights_path, "") == STATUS_OK);
     keys(&fx, "i{\"a\": 12, \"b\": true}<Esc>");
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
-    fx.ws.syntax_render_ns = UINT64_MAX;
+    fx.ws->timing.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    const Theme* theme = fx.ws.theme;
+    const Theme* theme = fx.ws->theme;
     TEST_ASSERT(
         color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_PROPERTY))
     );
@@ -598,16 +598,16 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 0)->fg, theme_role_color(theme, THEME_ROLE_FG)));
 
     keys(&fx, "ggi\"x\", <Esc>");
-    fx.ws.syntax_render_ns = 0;
+    fx.ws->timing.syntax_render_ns = 0;
     fx_render(&fx);
     BufferSlot* slot = fx_slot(&fx);
     TEST_ASSERT(grammar_parse_has_work(slot->gparse) || grammar_parse_has_tree(slot->gparse));
-    while (editor_has_syntax_work(&fx.ws)) {
-        TEST_ASSERT(editor_run_syntax(&fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
+    while (editor_has_syntax_work(fx.ws)) {
+        TEST_ASSERT(editor_run_syntax(fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
     }
     fx_render(&fx);
     keys(&fx, "u");
-    fx.ws.syntax_render_ns = UINT64_MAX;
+    fx.ws->timing.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
     TEST_ASSERT(
         color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER))
@@ -651,10 +651,10 @@ static void test_home_expansion_and_default_highlights(const GrammarArgs* args) 
     char line[400];
     (void)snprintf(line, sizeof(line), "grammar json ~/%s", module_name);
     TEST_ASSERT(run_line(&fx, line) == STATUS_OK);
-    GrammarId json = grammar_find(fx.ws.grammars, slice_from_cstr("json"));
+    GrammarId json = grammar_find(fx.ws->grammars, slice_from_cstr("json"));
     TEST_ASSERT(
-        grammar_lang_is_loaded(fx.ws.grammars, json)
-        && grammar_lang_has_highlights(fx.ws.grammars, json)
+        grammar_lang_is_loaded(fx.ws->grammars, json)
+        && grammar_lang_has_highlights(fx.ws->grammars, json)
     );
     fx_destroy(&fx);
     TEST_ASSERT(unsetenv("XDG_CONFIG_HOME") == 0);
@@ -669,7 +669,7 @@ static void test_home_expansion_and_default_highlights(const GrammarArgs* args) 
 }
 
 static bool prompt_is(const Fx* fx, const char* expect) {
-    return slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr(expect));
+    return slice_eq(byte_buffer_slice(fx->ws->prompt.text), slice_from_cstr(expect));
 }
 
 static void test_completion_lists_user_languages(const GrammarArgs* args) {
@@ -719,19 +719,19 @@ static void test_reload_resets_tree(const GrammarArgs* args) {
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
     TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
     BufferId id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
-    BufferSlot* slot = ws_buffer(&fx.ws, id);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
+    BufferSlot* slot = ws_buffer(fx.ws, id);
     TEST_ASSERT(grammar_parse_is_active(slot->gparse));
-    while (editor_has_syntax_work(&fx.ws)) {
-        TEST_ASSERT(editor_run_syntax(&fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
+    while (editor_has_syntax_work(fx.ws)) {
+        TEST_ASSERT(editor_run_syntax(fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
     }
     TEST_ASSERT(grammar_parse_has_tree(slot->gparse));
     write_text(path, "[1, 2, 3, 4]\n");
-    TEST_ASSERT(ws_reload_buffer(&fx.ws, id, fx.frame, true) == STATUS_OK);
-    slot = ws_buffer(&fx.ws, id);
+    TEST_ASSERT(ws_reload_buffer(fx.ws, id, fx.frame, true) == STATUS_OK);
+    slot = ws_buffer(fx.ws, id);
     TEST_ASSERT(!grammar_parse_has_tree(slot->gparse) && grammar_parse_has_work(slot->gparse));
-    while (editor_has_syntax_work(&fx.ws)) {
-        TEST_ASSERT(editor_run_syntax(&fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
+    while (editor_has_syntax_work(fx.ws)) {
+        TEST_ASSERT(editor_run_syntax(fx.ws, fs_monotonic_ns(), UINT64_MAX) == STATUS_OK);
     }
     char* shape = ts_node_string(ts_tree_root_node(slot->gparse->tree));
     TEST_ASSERT(strstr(shape, "(number) (number) (number) (number)") != nullptr);

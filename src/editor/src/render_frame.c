@@ -31,7 +31,7 @@
 [[nodiscard]] CursorShape render_cursor_shape(const Workspace* workspace) {
     assert(workspace != nullptr);
 
-    switch (workspace->mode) {
+    switch (workspace->modal.mode) {
     case MODE_NORMAL:
     case MODE_SELECT:
         return CURSOR_BLOCK_STEADY;
@@ -61,7 +61,7 @@
     bool* out_has_cell
 ) {
     Selection primary = sel_set_primary(context->view->sel);
-    if (context->ws->mode == MODE_INSERT && render_is_focused(context)) {
+    if (context->ws->modal.mode == MODE_INSERT && render_is_focused(context)) {
         *out_byte = min_u64(primary.head, buffer_total_bytes(context->buf));
         *out_has_cell = false;
         return STATUS_OK;
@@ -189,12 +189,15 @@
     assert(workspace != nullptr);
     assert(grid != nullptr);
     assert(out_cursor != nullptr);
-    assert(cell_grid_rows(grid) == workspace->rows && cell_grid_cols(grid) == workspace->cols);
+    assert(
+        cell_grid_rows(grid) == workspace->view_dims.rows
+        && cell_grid_cols(grid) == workspace->view_dims.cols
+    );
 
     *out_cursor = (RenderCursor){ 0 };
     cell_grid_clear(grid);
     hit_map_clear(workspace->mouse.hits);
-    if (workspace->rows == 0U || workspace->cols == 0U) {
+    if (workspace->view_dims.rows == 0U || workspace->view_dims.cols == 0U) {
         return STATUS_OK;
     }
     TRY(render_tabline_view(workspace, grid, frame));
@@ -205,14 +208,14 @@
     TRY(render_borders(workspace, grid));
     TRY(render_tree_sidebar(workspace, grid, frame));
 
-    if (workspace->tree.focused && workspace->mode != MODE_COMMAND) {
+    if (workspace->tree.focused && workspace->modal.mode != MODE_COMMAND) {
         out_cursor->visible = false;
     }
-    if (workspace->mode == MODE_COMMAND) {
+    if (workspace->modal.mode == MODE_COMMAND) {
         TRY(render_cmd_bar(workspace, grid, out_cursor));
         return popup_render_prompt(workspace, grid, workspace->mouse.hits);
     }
-    if (workspace->mode == MODE_PICKER) {
+    if (workspace->modal.mode == MODE_PICKER) {
         return render_picker_box(workspace, grid, out_cursor);
     }
     TRY(popup_render(workspace, grid, *out_cursor, workspace->mouse.hits));

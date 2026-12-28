@@ -853,7 +853,7 @@ void search_job_release(SearchJob* job) {
     const Selection primary = sel_set_primary(workspace->prompt.orig_sel);
     const SearchSpec spec = {
         .pattern = byte_buffer_slice(workspace->prompt.text),
-        .view = workspace->focus,
+        .view = session_focus(workspace->session),
         .dir = dir,
         .purpose = SEARCH_PREVIEW,
         .extend = workspace->prompt.return_mode == MODE_SELECT,
@@ -904,7 +904,7 @@ void search_job_release(SearchJob* job) {
     }
     const SearchSpec spec = {
         .pattern = pattern,
-        .view = workspace->focus,
+        .view = session_focus(workspace->session),
         .dir = dir,
         .purpose = SEARCH_CONFIRM,
         .extend = workspace->prompt.return_mode == MODE_SELECT,
@@ -966,7 +966,7 @@ void search_job_release(SearchJob* job) {
         .view = edit->view_id,
         .dir = dir,
         .purpose = SEARCH_REPEAT,
-        .extend = workspace->mode == MODE_SELECT,
+        .extend = workspace->modal.mode == MODE_SELECT,
         .from_is_point = sel_is_empty(primary),
         .count = count,
         .from = spec_origin(primary, dir),

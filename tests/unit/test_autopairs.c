@@ -26,12 +26,12 @@
 
 static ExecStatus run_ex(Fx* fx, const char* line) {
     arena_reset(fx->frame);
-    return ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line));
+    return ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line));
 }
 
 static void pairs_init(Fx* fx, const char* text) {
     fx_init(fx, text);
-    fx->ws.options.auto_pairs = true;
+    fx->ws->options.auto_pairs = true;
 }
 
 static void put_cursor(Fx* fx, uint64_t pos) {
@@ -256,7 +256,7 @@ static void test_enter_uses_the_language_indent(void) {
     fx_destroy(&fx);
 
     pairs_init(&fx, "a");
-    fx.ws.options.expandtab = false;
+    fx.ws->options.expandtab = false;
     keys(&fx, "A[<CR>y");
     FX_TEXT(&fx, "a[\n\ty\n]");
     keys(&fx, "<Esc>");
@@ -396,7 +396,7 @@ static void test_option_disables_pairs(void) {
     pairs_init(&fx, "");
     arena_reset(fx.frame);
     TEST_ASSERT(run_ex(&fx, "set auto_pairs false") == STATUS_OK);
-    TEST_ASSERT(!fx.ws.options.auto_pairs);
+    TEST_ASSERT(!fx.ws->options.auto_pairs);
     keys(&fx, "i(x\"");
     FX_TEXT(&fx, "(x\"");
     keys(&fx, ")<BS><CR>");
@@ -411,7 +411,7 @@ static void test_option_disables_pairs(void) {
     FX_TEXT(&fx, ")");
     keys(&fx, "<Esc>");
     TEST_ASSERT(run_ex(&fx, "set auto_pairs true") == STATUS_OK);
-    TEST_ASSERT(fx.ws.options.auto_pairs);
+    TEST_ASSERT(fx.ws->options.auto_pairs);
     TEST_ASSERT(run_ex(&fx, "set auto_pairs maybe") != STATUS_OK);
     fx_destroy(&fx);
 }
@@ -419,7 +419,7 @@ static void test_option_disables_pairs(void) {
 static void test_defaults_are_on_and_fixture_pins_off(void) {
     Fx fx = { 0 };
     fx_init(&fx, "");
-    TEST_ASSERT(!fx.ws.options.auto_pairs && !fx.ws.options.auto_completion);
+    TEST_ASSERT(!fx.ws->options.auto_pairs && !fx.ws->options.auto_completion);
     fx_destroy(&fx);
     WsOptions defaults = ws_options_default();
     TEST_ASSERT(defaults.auto_pairs && defaults.auto_completion);
@@ -429,10 +429,10 @@ static void test_defaults_are_on_and_fixture_pins_off(void) {
 static void test_popup_acceptance_then_pairs(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "foobar\n");
-    fx.ws.options.auto_completion = true;
+    fx.ws->options.auto_completion = true;
     FX_SET(&fx, 0, sel_point(7));
     keys(&fx, "ifo<C-x>");
-    TEST_ASSERT(fx.ws.comp.open);
+    TEST_ASSERT(fx.ws->comp.open);
     keys(&fx, "<Tab>(");
     FX_TEXT(&fx, "foobar\nfoobar()");
     keys(&fx, "<Esc>");
@@ -477,7 +477,7 @@ static void cfg_load(Fx* fx, const Cfg* cfg) {
         .skip_rc = false,
         .skip_languages = false,
     };
-    TEST_ASSERT(config_load(config_bridge_port(&fx->ws), fx->frame, &spec) == STATUS_OK);
+    TEST_ASSERT(config_load(config_bridge_port(fx->ws), fx->frame, &spec) == STATUS_OK);
 }
 
 static void open_in(Fx* fx, const Cfg* cfg, const char* name) {
@@ -487,7 +487,7 @@ static void open_in(Fx* fx, const Cfg* cfg, const char* name) {
     char line[500];
     test_fmt(line, sizeof(line), "e %s", path);
     arena_reset(fx->frame);
-    TEST_ASSERT(ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
     fx_view(fx)->cfg.show_line_numbers = false;
     fx_view(fx)->cfg.wordwrap = false;
 }
@@ -510,8 +510,8 @@ static void test_language_pair_list_overrides_the_defaults(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
     cfg_load(&fx, &cfg);
-    TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 0);
-    const LangEntry* zl = langconf_find(fx.ws.langconf, slice_from_cstr("zl"));
+    TEST_ASSERT(langconf_error_count(fx.ws->langconf) == 0);
+    const LangEntry* zl = langconf_find(fx.ws->langconf, slice_from_cstr("zl"));
     LangPairs zl_pairs = zl != nullptr ? langconf_entry_pairs(zl) : (LangPairs){ 0 };
     TEST_ASSERT(zl != nullptr && zl_pairs.set && zl_pairs.count == 2U);
     TEST_ASSERT(zl_pairs.open[0] == '<' && zl_pairs.close[0] == '>');
@@ -545,7 +545,7 @@ static void test_language_pair_list_overrides_the_defaults(void) {
 }
 
 static bool errors_have(const Fx* fx, const char* needle) {
-    ByteSlice all = langconf_errors(fx->ws.langconf);
+    ByteSlice all = langconf_errors(fx->ws->langconf);
     ByteSlice want = slice_from_cstr(needle);
     for (uint64_t i = 0; i + want.len <= all.len; i += 1U) {
         if (slice_eq(slice_sub(all, i, i + want.len), want)) {
@@ -577,12 +577,12 @@ static void test_language_pair_list_errors_are_reported(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
     cfg_load(&fx, &cfg);
-    TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 3U);
+    TEST_ASSERT(langconf_error_count(fx.ws->langconf) == 3U);
     TEST_ASSERT(errors_have(&fx, "language.bad1.ab: expected distinct ASCII graphic characters"));
     TEST_ASSERT(errors_have(&fx, "language.bad2.auto_pairs: expected a table of opener"));
     TEST_ASSERT(errors_have(&fx, "language.bad3.(: expected a one-character string"));
-    TEST_ASSERT(langconf_find(fx.ws.langconf, slice_from_cstr("bad1")) == nullptr);
-    const LangEntry* good = langconf_find(fx.ws.langconf, slice_from_cstr("good"));
+    TEST_ASSERT(langconf_find(fx.ws->langconf, slice_from_cstr("bad1")) == nullptr);
+    const LangEntry* good = langconf_find(fx.ws->langconf, slice_from_cstr("good"));
     TEST_ASSERT(good != nullptr && langconf_entry_pairs(good).count == 1U);
     fx_destroy(&fx);
     cfg_destroy(&cfg);

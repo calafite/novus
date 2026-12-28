@@ -41,6 +41,7 @@ typedef struct SearchJob SearchJob;
 typedef struct StructJob StructJob;
 typedef struct CommandPrompt CommandPrompt;
 typedef struct FilterTarget FilterTarget;
+typedef struct Lsp Lsp;
 
 typedef enum : u8 {
     MODE_NORMAL = 0,
@@ -325,31 +326,96 @@ WsOptions ws_options_default(void);
 [[nodiscard]] Allocator ws_allocator(const Workspace* workspace);
 
 /**
- * initialize a workspace opening multiple files, deduplicating identical real paths.
+ * allocate and initialize a workspace opening multiple files, deduplicating identical real paths.
  *
- * leaves nothing allocated if initialization fails.
+ * leaves nothing allocated and out_ws unchanged if initialization fails.
  *
- * @param workspace workspace storage to initialize, must not be null.
  * @param allocator allocator used for all workspace-owned allocations.
  * @param scratch scratch arena for filesystem path resolution.
  * @param spec initial file path list and terminal dimensions.
+ * @param out_ws non-null output receiving the allocated opaque workspace handle.
  * @return success status STATUS_OK, or an initialization or file error.
  */
-[[nodiscard]] ExecStatus ws_open_all(
-    Workspace* workspace,
+[[nodiscard]] ExecStatus ws_create(
     Allocator allocator,
     Arena* scratch,
-    WsOpenSpec spec
+    WsOpenSpec spec,
+    Workspace** out_ws
 );
 
 /**
- * release all resources owned by a workspace.
+ * release all resources owned by a workspace and free the workspace handle itself.
  *
  * detaches buffer observers before destroying any syntax cache, grammar parse state, or buffer.
+ * safely ignores null pointers.
  *
- * @param workspace workspace to tear down, must not be null.
+ * @param workspace workspace to tear down, or null for a no-op.
  */
 void ws_destroy(Workspace* workspace);
+
+/**
+ * return a read-only view of the active workspace options.
+ *
+ * @param workspace non-null workspace handle.
+ * @return read-only pointer to workspace options.
+ */
+[[nodiscard]] const WsOptions* ws_options(const Workspace* workspace);
+
+/**
+ * report whether quit has been requested for the workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return true when the event loop should exit.
+ */
+[[nodiscard]] bool ws_quit_requested(const Workspace* workspace);
+
+/**
+ * return the last displayed local clock minute, or negative when unset.
+ *
+ * @param workspace non-null workspace handle.
+ * @return cached local minute of day.
+ */
+[[nodiscard]] i32 ws_clock_minute(const Workspace* workspace);
+
+/**
+ * update the cached local clock minute shown in the status bar.
+ *
+ * @param workspace non-null workspace handle.
+ * @param minute local minute of day.
+ */
+void ws_set_clock_minute(Workspace* workspace, i32 minute);
+
+/**
+ * return the workspace-owned LSP coordinator handle.
+ *
+ * @param workspace non-null workspace handle.
+ * @return mutable LSP handle.
+ */
+[[nodiscard]] Lsp* ws_lsp(Workspace* workspace);
+
+/**
+ * report whether the format-on-save controller is currently idle.
+ *
+ * @param workspace non-null workspace handle.
+ * @return true when no format-on-save run is active.
+ */
+[[nodiscard]] bool ws_format_idle(const Workspace* workspace);
+
+/**
+ * report whether the completion popup is currently open.
+ *
+ * @param workspace non-null workspace handle.
+ * @return true when completion suggestions are open.
+ */
+[[nodiscard]] bool ws_comp_open(const Workspace* workspace);
+
+/**
+ * report whether the focused buffer currently has an open undo edit group.
+ *
+ * @param workspace non-null workspace handle.
+ * @return true when an edit group is open on the focused buffer.
+ */
+[[nodiscard]] bool ws_focused_group_open(const Workspace* workspace);
 
 /**
  * resize the terminal dimensions tracked by the workspace and relayout all views.

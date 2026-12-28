@@ -413,6 +413,7 @@ novus_editor = static_library(
         'src/editor/src/edit_ops.c',
         'src/editor/src/command.c',
         'src/editor/src/insert.c',
+        'src/editor/src/session.c',
         'src/editor/src/split_tree.c',
         'src/editor/src/workspace.c',
         'src/editor/src/job.c',

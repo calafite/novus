@@ -167,7 +167,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     assert(blob != nullptr);
 
     byte_buffer_clear(blob);
-    const View* focused = ws_view_const(workspace, workspace->focus);
+    const View* focused = ws_view_const(workspace, session_focus(workspace->session));
     const SelectionSet* source = fallback;
     if (buffer_id_eq(focused->buffer, buffer)) {
         source = focused->sel;
@@ -212,12 +212,12 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         reinterpret_cast(const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(texts)));
     status = sel_edit_sweep(
         slot->buf, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
-        (SelEditTexts){ slices, count }, workspace->changes
+        (SelEditTexts){ slices, count }, session_changes(workspace->session)
     );
     if (status != STATUS_OK) {
         return status;
     }
-    status = ws_remap_views(workspace, buffer, VIEW_NULL, workspace->changes);
+    status = ws_remap_views(workspace, buffer, VIEW_NULL, session_changes(workspace->session));
     if (status != STATUS_OK) {
         return status;
     }

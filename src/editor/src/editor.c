@@ -331,7 +331,7 @@ constexpr u32 EDITOR_GUIDE_WIDTH_MAX = 32U;
     BufferSlot* slot = ws_buffer(workspace, view->buffer);
     return (EditCtx){
         .ws = workspace,
-        .view_id = workspace->focus,
+        .view_id = session_focus(workspace->session),
         .view = view,
         .slot = slot,
         .buf = slot->buf,
@@ -415,7 +415,7 @@ constexpr u32 EDITOR_GUIDE_WIDTH_MAX = 32U;
     env.colors.gutter_active_attrs = CELL_ATTR_BOLD;
 
     const UiOptions* ui = &context->ws->options.ui;
-    if (ui->cursorline && view_id_eq(context->view_id, context->ws->focus)) {
+    if (ui->cursorline && view_id_eq(context->view_id, session_focus(context->ws->session))) {
         env.colors.cursorline_bg = theme_role_color(theme, THEME_ROLE_CURSORLINE_BG);
     }
     if (ui->inlay_hints) {
@@ -429,7 +429,7 @@ constexpr u32 EDITOR_GUIDE_WIDTH_MAX = 32U;
         env.virt.type_fg = theme_role_color(theme, THEME_ROLE_SYN_TYPE);
         env.virt.parameter_fg = theme_role_color(theme, THEME_ROLE_SYN_VARIABLE);
         env.virt.attrs = CELL_ATTR_ITALIC;
-        env.virt.cursor_before = context->ws->mode == MODE_INSERT;
+        env.virt.cursor_before = context->ws->modal.mode == MODE_INSERT;
     }
     if (ui->indent_guides) {
         const u32 width = ws_indent_width(context->ws, context->slot, context->view->cfg.tabstop);
@@ -466,12 +466,15 @@ void editor_toggle_wrap(EditCtx* context) {
 [[nodiscard]] ExecStatus editor_set_pending(EditCtx* context, PendingEvent event, u32 key) {
     assert(context != nullptr);
 
-    TRY(editor_pending_transition(&context->ws->pending, event));
+    TRY(editor_pending_transition(&context->ws->modal.pending, event));
     u8 bytes[4];
     const u8 length = utf8_encode(key, bytes);
-    if (static_cast(u32, context->ws->pending_len) + length <= EDITOR_PENDING_CAP) {
-        core_memcpy(context->ws->pending_keys + context->ws->pending_len, bytes, length);
-        context->ws->pending_len = narrow_u8(static_cast(u32, context->ws->pending_len) + length);
+    if (static_cast(u32, context->ws->modal.pending_len) + length <= EDITOR_PENDING_CAP) {
+        core_memcpy(
+            context->ws->modal.pending_keys + context->ws->modal.pending_len, bytes, length
+        );
+        context->ws->modal.pending_len =
+            narrow_u8(static_cast(u32, context->ws->modal.pending_len) + length);
     }
     return STATUS_OK;
 }
@@ -493,7 +496,7 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
         break;
     case STATUS_ERR_CONFLICT:
         ws_set_error(context->ws, "file changed on disk: Ctrl-S again to overwrite");
-        context->ws->save_armed = !forced;
+        context->ws->modal.save_armed = !forced;
         break;
     case STATUS_ERR_INVALID:
         ws_set_error(context->ws, "save failed: no usable file name");
@@ -551,7 +554,7 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
 
     TRY(ins_commit(context));
     if (!ws_try_quit(context->ws, dispatch->quit_was)) {
-        context->ws->quit_armed = true;
+        context->ws->modal.quit_armed = true;
         ws_set_message(context->ws, armed_message);
     }
     return STATUS_OK;
@@ -665,10 +668,10 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
 [[nodiscard]] ExecStatus editor_act_motion(EditCtx* context, MotionKind kind) {
     assert(context != nullptr);
 
-    if (context->ws->mode == MODE_INSERT) {
+    if (context->ws->modal.mode == MODE_INSERT) {
         return ins_move(context, kind);
     }
-    return cmd_motion(context, kind, context->ws->count, slice_empty());
+    return cmd_motion(context, kind, context->ws->modal.count, slice_empty());
 }
 
 /**
@@ -683,7 +686,7 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
     assert(context != nullptr);
 
     const u64 rows = max_u64(editor_view_rows(context), 1U);
-    const u64 steps = rows * max_u32(context->ws->count, 1U);
+    const u64 steps = rows * max_u32(context->ws->modal.count, 1U);
     const u32 count = narrow_u32(min_u64(steps, EDITOR_COUNT_MAX));
     MotionKind kind = MOTION_UP;
     if (down) {
@@ -703,7 +706,7 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
     assert(context != nullptr);
 
     TRY(ins_commit(context));
-    return search_prompt_open(context->ws, direction, context->ws->count);
+    return search_prompt_open(context->ws, direction, context->ws->modal.count);
 }
 
 /**
@@ -876,11 +879,11 @@ void editor_act_cancel(EditCtx* context) {
 [[nodiscard]] ExecStatus editor_act_escape(EditCtx* context) {
     assert(context != nullptr);
 
-    switch (context->ws->mode) {
+    switch (context->ws->modal.mode) {
     case MODE_INSERT:
         return ins_escape(context);
     case MODE_SELECT:
-        return editor_mode_transition(&context->ws->mode, MODE_EVENT_ESCAPE);
+        return editor_mode_transition(&context->ws->modal.mode, MODE_EVENT_ESCAPE);
     case MODE_COMMAND:
         return ex_prompt_cancel(context->ws);
     case MODE_PICKER:
@@ -943,7 +946,7 @@ void editor_act_cancel(EditCtx* context) {
     };
     const KeyLookupResult lookup = { .action = action, .command = command };
     const ExecStatus status = editor_dispatch_act(&context, lookup, &dispatch);
-    if (workspace->pending == PENDING_NONE) {
+    if (workspace->modal.pending == PENDING_NONE) {
         ws_reset_command(workspace);
     }
     return status;
@@ -962,13 +965,13 @@ void editor_act_cancel(EditCtx* context) {
 
     TRY(comp_tick(workspace, now_ns));
     EditCtx context = editor_focus(workspace);
-    if (workspace->mode != MODE_INSERT || !context.slot->group_open) {
+    if (workspace->modal.mode != MODE_INSERT || !context.slot->group_open) {
         return STATUS_OK;
     }
-    if (now_ns < workspace->last_edit_ns) {
+    if (now_ns < workspace->timing.last_edit_ns) {
         return STATUS_OK;
     }
-    if (now_ns - workspace->last_edit_ns < EDITOR_IDLE_COMMIT_NS) {
+    if (now_ns - workspace->timing.last_edit_ns < EDITOR_IDLE_COMMIT_NS) {
         return STATUS_OK;
     }
     return ed_group_commit(&context);
@@ -986,10 +989,10 @@ void editor_act_cancel(EditCtx* context) {
     assert(workspace != nullptr);
 
     const i32 complete_ms = comp_timeout_ms(workspace, now_ns);
-    if (workspace->mode != MODE_INSERT || !ws_focused_buffer_const(workspace)->group_open) {
+    if (workspace->modal.mode != MODE_INSERT || !ws_focused_buffer_const(workspace)->group_open) {
         return complete_ms;
     }
-    const u64 deadline = workspace->last_edit_ns + EDITOR_IDLE_COMMIT_NS;
+    const u64 deadline = workspace->timing.last_edit_ns + EDITOR_IDLE_COMMIT_NS;
     i32 commit_ms = 0;
     if (now_ns < deadline) {
         commit_ms = narrow_i32((deadline - now_ns + NS_PER_MS - 1U) / NS_PER_MS);

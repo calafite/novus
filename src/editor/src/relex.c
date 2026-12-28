@@ -78,7 +78,7 @@
     assert(workspace != nullptr);
 
     const u64 deadline = compute_deadline(now_ns, budget_ns);
-    const SyntaxBudget budget = { .max_lines = workspace->syntax_step_lines,
+    const SyntaxBudget budget = { .max_lines = workspace->timing.syntax_step_lines,
                                   .deadline_ns = deadline };
     for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_next_buffer(workspace, id)) {

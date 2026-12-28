@@ -590,12 +590,12 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
 ) {
     u16 grid_rows = cell_grid_rows(pen->grid);
     u16 grid_cols = cell_grid_cols(pen->grid);
-    u32 reserved = workspace->reserved_rows;
+    u32 reserved = workspace->view_dims.reserved_rows;
     u32 bottom_limit = 0U;
     if (grid_rows > reserved + 1U) {
         bottom_limit = static_cast(u32, grid_rows) - reserved - 1U;
     }
-    u32 top_limit = min_u32(static_cast(u32, workspace->top_rows), bottom_limit);
+    u32 top_limit = min_u32(static_cast(u32, workspace->view_dims.top_rows), bottom_limit);
     u32 avail_h = bottom_limit - top_limit;
     u32 margin_x = 0U;
     if (grid_cols >= 44U) {
@@ -880,7 +880,7 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
     if (lsp_ui_hover_open(workspace->lspui)) {
         return STATUS_OK;
     }
-    if (workspace->mode != MODE_NORMAL && workspace->mode != MODE_SELECT) {
+    if (workspace->modal.mode != MODE_NORMAL && workspace->modal.mode != MODE_SELECT) {
         return STATUS_OK;
     }
     const View* view = ws_focused_view_const(workspace);
@@ -893,7 +893,7 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
     ArenaMark mark = arena_mark(scratch);
     PrefixList list = { .entries = nullptr, .count = 0U };
     ExecStatus status = STATUS_OK;
-    if (workspace->pending == PENDING_REGISTER) {
+    if (workspace->modal.pending == PENDING_REGISTER) {
         status = collect_register_entries(workspace, scratch, &list);
         if (status == STATUS_OK) {
             WhichKeyContent content = {
@@ -909,7 +909,7 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
     }
     KeymapId map = KEYMAP_NORMAL;
     ByteSlice title = slice_empty();
-    if (which_key_prefix_info(workspace->pending, &map, &title)) {
+    if (which_key_prefix_info(workspace->modal.pending, &map, &title)) {
         status = collect_prefix_entries(workspace, map, scratch, &list);
         if (status == STATUS_OK) {
             WhichKeyContent content = {

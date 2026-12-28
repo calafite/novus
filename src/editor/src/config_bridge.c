@@ -224,7 +224,7 @@ static void bridge_post_error(void* context, ByteSlice text) {
  */
 [[nodiscard]] static ByteSlice bridge_last_message(void* context) {
     const Workspace* workspace = reinterpret_cast(const Workspace*, context);
-    return slice_from_parts(workspace->message, workspace->message_len);
+    return slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len);
 }
 
 /**
@@ -232,8 +232,8 @@ static void bridge_post_error(void* context, ByteSlice text) {
  */
 static void bridge_clear_message(void* context) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    workspace->message_len = 0U;
-    workspace->message_is_error = false;
+    workspace->msg_log->message_len = 0U;
+    workspace->msg_log->message_is_error = false;
 }
 
 /**
@@ -275,7 +275,7 @@ static void bridge_clear_message(void* context) {
  */
 [[nodiscard]] static bool bridge_is_buffer_live(void* context, u32 buffer_id) {
     const Workspace* workspace = reinterpret_cast(const Workspace*, context);
-    return slab_is_live(workspace->buffers, buffer_id);
+    return session_buffer_live(workspace->session, buffer_id);
 }
 
 /**
@@ -349,7 +349,7 @@ static void bridge_cancel_formatter(void* context) {
 [[nodiscard]] static ExecStatus bridge_request_quit(void* context, bool force) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     if (ws_view_count(workspace) > 1U) {
-        return ws_close_view(workspace, workspace->focus);
+        return ws_close_view(workspace, session_focus(workspace->session));
     }
     static_cast(void, ws_try_quit(workspace, force));
     return STATUS_OK;

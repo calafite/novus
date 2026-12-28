@@ -241,11 +241,11 @@ static void set_hunks(Fx* fx, const char* diff) {
 
 /* switches the fixture to the modern look with line numbers and no status furniture. */
 static void sign_look(Fx* fx) {
-    fx->ws.options.ui = ui_options_default();
-    fx->ws.options.ui.powerline = false;
-    fx->ws.options.ui.tabline = TABLINE_NEVER;
-    theme_reset_default(fx->ws.theme);
-    ws_relayout(&fx->ws);
+    fx->ws->options.ui = ui_options_default();
+    fx->ws->options.ui.powerline = false;
+    fx->ws->options.ui.tabline = TABLINE_NEVER;
+    theme_reset_default(fx->ws->theme);
+    ws_relayout(fx->ws);
     fx_view(fx)->cfg.show_line_numbers = true;
 }
 
@@ -277,7 +277,7 @@ static void test_render_signs_and_colors(void) {
     set_hunks(&fx, SAMPLE_HUNKS);
     fx_render(&fx);
     uint16_t col = sign_col(&fx);
-    const Theme* theme = fx.ws.theme;
+    const Theme* theme = fx.ws->theme;
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, "+"));
     TEST_ASSERT(
         sign_fg_is(&fx, text_row(&fx, 0), col, theme_role_color(theme, THEME_ROLE_GIT_ADD))
@@ -303,13 +303,13 @@ static void test_render_option_off_hides_signs(void) {
     sign_look(&fx);
     set_hunks(&fx, SAMPLE_HUNKS);
     keys(&fx, ":set nogit_signs<CR>");
-    TEST_ASSERT(!fx.ws.options.ui.git_signs);
+    TEST_ASSERT(!fx.ws->options.ui.git_signs);
     fx_render(&fx);
     uint16_t col = sign_col(&fx);
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, " "));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 2), col, " "));
     keys(&fx, ":set git_signs<CR>");
-    TEST_ASSERT(fx.ws.options.ui.git_signs);
+    TEST_ASSERT(fx.ws->options.ui.git_signs);
     fx_render(&fx);
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, "+"));
     fx_destroy(&fx);
@@ -331,7 +331,7 @@ static void test_render_diagnostics_win(void) {
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, "+"));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 2), col, "W"));
     TEST_ASSERT(sign_fg_is(
-        &fx, text_row(&fx, 2), col, theme_role_color(fx.ws.theme, THEME_ROLE_DIAG_WARNING)
+        &fx, text_row(&fx, 2), col, theme_role_color(fx.ws->theme, THEME_ROLE_DIAG_WARNING)
     ));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 3), col, "~"));
     TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 5), col, "E"));
@@ -405,8 +405,8 @@ static void settle(Fx* fx) {
         TEST_ASSERT(now - begin < SERVICE_GUARD_NS);
         bool changed = false;
         arena_reset(fx->frame);
-        TEST_ASSERT(gsigns_service(&fx->ws, fx->frame, now, &changed) == STATUS_OK);
-        if (!gsigns_has_active(&fx->ws) && !fx_slot(fx)->signs.stale) {
+        TEST_ASSERT(gsigns_service(fx->ws, fx->frame, now, &changed) == STATUS_OK);
+        if (!gsigns_has_active(fx->ws) && !fx_slot(fx)->signs.stale) {
             return;
         }
         struct timespec nap = { .tv_sec = 0, .tv_nsec = 5L * 1000000L };
@@ -499,13 +499,13 @@ static void test_service_baseline_invalid_options(void) {
     Fx editor = { 0 };
     fx_init(&editor, "");
     sign_look(&editor);
-    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
+    TEST_ASSERT(editor.ws->options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
     keys(&editor, ":set git_sign_baseline unsupported<CR>");
-    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
-    TEST_ASSERT(editor.ws.message_is_error);
+    TEST_ASSERT(editor.ws->options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
+    TEST_ASSERT(editor.ws->msg_log->message_is_error);
     keys(&editor, ":set git_sign_baseline<CR>");
-    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
-    TEST_ASSERT(editor.ws.message_is_error);
+    TEST_ASSERT(editor.ws->options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
+    TEST_ASSERT(editor.ws->msg_log->message_is_error);
     fx_destroy(&editor);
 }
 
@@ -519,14 +519,14 @@ static void test_service_baseline_comparisons(void) {
     git_repo_make(&temp, command, sizeof(command));
     Fx editor = { 0 };
     git_file_open(&editor, &temp, command, sizeof(command));
-    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
+    TEST_ASSERT(editor.ws->options.ui.git_sign_baseline == GIT_SIGN_BASELINE_INDEX);
     TEST_ASSERT(fx_slot(&editor)->signs.count == 0);
 
     git_repo_run(
         &temp, command, sizeof(command), "printf 'one\\nTWO\\nthree\\nfour\\nfive\\n' > f.txt"
     );
     keys(&editor, ":set git_sign_baseline head<CR>");
-    TEST_ASSERT(editor.ws.options.ui.git_sign_baseline == GIT_SIGN_BASELINE_HEAD);
+    TEST_ASSERT(editor.ws->options.ui.git_sign_baseline == GIT_SIGN_BASELINE_HEAD);
     settle(&editor);
     const GitHunkList* hunks = gsign_slot_list(&fx_slot(&editor)->signs);
     TEST_ASSERT(git_hunk_list_count(hunks) == 1);
@@ -576,16 +576,16 @@ static void test_service_baseline_refresh(void) {
     gsign_slot_mark_stale(&fx_slot(&editor)->signs);
     uint64_t service_ns = fs_monotonic_ns();
     bool changed = false;
-    TEST_ASSERT(gsigns_service(&editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
+    TEST_ASSERT(gsigns_service(editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
     struct timespec debounce = { .tv_sec = 0, .tv_nsec = 200L * 1000000L };
     nanosleep(&debounce, nullptr);
     service_ns = fs_monotonic_ns();
-    TEST_ASSERT(gsigns_service(&editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
-    TEST_ASSERT(gsigns_has_active(&editor.ws));
+    TEST_ASSERT(gsigns_service(editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
+    TEST_ASSERT(gsigns_has_active(editor.ws));
     keys(&editor, ":set git_sign_baseline head<CR>");
     service_ns = fs_monotonic_ns();
-    TEST_ASSERT(gsigns_service(&editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
-    TEST_ASSERT(!gsigns_has_active(&editor.ws));
+    TEST_ASSERT(gsigns_service(editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
+    TEST_ASSERT(!gsigns_has_active(editor.ws));
     TEST_ASSERT(fx_slot(&editor)->signs.count == 0);
     settle(&editor);
     const GitHunkList* hunks = gsign_slot_list(&fx_slot(&editor)->signs);
@@ -622,7 +622,7 @@ static void test_service_baseline_without_head(void) {
     keys(&editor, ":set git_sign_baseline head<CR>");
     settle(&editor);
     TEST_ASSERT(fx_slot(&editor)->signs.count == 0);
-    TEST_ASSERT(!editor.ws.message_is_error);
+    TEST_ASSERT(!editor.ws->msg_log->message_is_error);
     fx_destroy(&editor);
     tmp_remove(&temp);
 }
@@ -641,7 +641,7 @@ static void test_service_quiet_outside_repository(void) {
     keys(&fx, cmd);
     settle(&fx);
     TEST_ASSERT(fx_slot(&fx)->signs.count == 0);
-    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(!fx.ws->msg_log->message_is_error);
     fx_render(&fx);
     fx_destroy(&fx);
     tmp_remove(&t);
@@ -651,13 +651,13 @@ static void test_service_quiet_outside_repository(void) {
 static void test_service_idle_when_option_off(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a\n");
-    fx.ws.options.ui.git_signs = false;
+    fx.ws->options.ui.git_signs = false;
     bool changed = false;
-    TEST_ASSERT(gsigns_poll_timeout_ms(&fx.ws, FX_SECOND_NS) == -1);
-    TEST_ASSERT(gsigns_service(&fx.ws, fx.frame, FX_SECOND_NS, &changed) == STATUS_OK);
-    TEST_ASSERT(!changed && !gsigns_has_active(&fx.ws));
-    fx.ws.options.ui.git_signs = true;
-    TEST_ASSERT(gsigns_poll_timeout_ms(&fx.ws, FX_SECOND_NS) == 0);
+    TEST_ASSERT(gsigns_poll_timeout_ms(fx.ws, FX_SECOND_NS) == -1);
+    TEST_ASSERT(gsigns_service(fx.ws, fx.frame, FX_SECOND_NS, &changed) == STATUS_OK);
+    TEST_ASSERT(!changed && !gsigns_has_active(fx.ws));
+    fx.ws->options.ui.git_signs = true;
+    TEST_ASSERT(gsigns_poll_timeout_ms(fx.ws, FX_SECOND_NS) == 0);
     fx_destroy(&fx);
 }
 

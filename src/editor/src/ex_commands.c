@@ -201,7 +201,7 @@ static ExecStatus write_all(Workspace* workspace, Arena* scratch, bool bang) {
  */
 static ExecStatus quit_one(Workspace* workspace, bool bang) {
     if (ws_view_count(workspace) > 1U) {
-        return ws_close_view(workspace, workspace->focus);
+        return ws_close_view(workspace, session_focus(workspace->session));
     }
     if (!ws_try_quit(workspace, bang)) {
         ws_set_error(workspace, "unsaved changes: use :q! to quit");
@@ -246,7 +246,7 @@ static bool find_buffer_number(Workspace* workspace, ByteSlice target, BufferId*
         return false;
     }
     u32 raw_id = narrow_u32(number);
-    if (slab_is_live(workspace->buffers, raw_id)) {
+    if (session_buffer_live(workspace->session, raw_id)) {
         *out_id = (BufferId){ .raw = raw_id };
         return true;
     }
@@ -431,8 +431,8 @@ static ExecStatus cmd_edit(const ExCmdCtx* context) {
         }
         return status;
     }
-    status = ws_show_opened(workspace, workspace->focus, id);
-    if (status == STATUS_OK && workspace->message_len == 0) {
+    status = ws_show_opened(workspace, session_focus(workspace->session), id);
+    if (status == STATUS_OK && workspace->msg_log->message_len == 0) {
         report_opened(workspace, id);
     }
     return status;
@@ -446,9 +446,9 @@ static ExecStatus cmd_edit(const ExCmdCtx* context) {
  * @return success on success, or STATUS_ERR_OOM.
  */
 static ExecStatus format_messages(const Workspace* workspace, ByteBuffer* text) {
-    for (u32 index = 0; index < workspace->msg_history_count; index += 1U) {
-        u32 slot_index = (workspace->msg_history_head + index) % EDITOR_MSG_HISTORY_CAP;
-        const MsgHistoryEntry* entry = &workspace->msg_history[slot_index];
+    for (u32 index = 0; index < workspace->msg_log->history_count; index += 1U) {
+        u32 slot_index = (workspace->msg_log->history_head + index) % EDITOR_MSG_HISTORY_CAP;
+        const MsgHistoryEntry* entry = &workspace->msg_log->history[slot_index];
         if (entry->is_error) {
             TRY(byte_buffer_append(text, SLICE_LIT("error: ")));
         }
@@ -468,19 +468,19 @@ static ExecStatus format_messages(const Workspace* workspace, ByteBuffer* text) 
  */
 static ExecStatus cmd_messages(const ExCmdCtx* context) {
     Workspace* workspace = context->workspace;
-    if (workspace->msg_history_count == 0) {
+    if (workspace->msg_log->history_count == 0) {
         ws_set_message(workspace, "no messages");
         return STATUS_OK;
     }
     ByteBuffer* text = nullptr;
     TRY(byte_buffer_create(workspace->allocator, 0, &text));
     ExecStatus status = format_messages(workspace, text);
-    BufferId id = workspace->messages_buffer;
-    bool need_new = buffer_id_is_null(id) || !slab_is_live(workspace->buffers, id.raw);
+    BufferId id = workspace->msg_log->messages_buffer;
+    bool need_new = buffer_id_is_null(id) || !session_buffer_live(workspace->session, id.raw);
     if (status == STATUS_OK && need_new) {
         status = ws_new_scratch(workspace, &id);
         if (status == STATUS_OK) {
-            workspace->messages_buffer = id;
+            workspace->msg_log->messages_buffer = id;
         }
     }
     if (status == STATUS_OK) {
@@ -502,11 +502,11 @@ static ExecStatus cmd_messages(const ExCmdCtx* context) {
     for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
          view_id = ws_next_view(workspace, view_id)) {
         bool same_buf = buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id);
-        if (!view_id_eq(view_id, workspace->focus) && same_buf) {
+        if (!view_id_eq(view_id, session_focus(workspace->session)) && same_buf) {
             TRY(ws_bind_buffer(workspace, view_id, id));
         }
     }
-    return ws_show_opened(workspace, workspace->focus, id);
+    return ws_show_opened(workspace, session_focus(workspace->session), id);
 }
 
 /**
@@ -674,7 +674,7 @@ static ExecStatus cmd_config_errors(const ExCmdCtx* context) {
 static ExecStatus cmd_enew(const ExCmdCtx* context) {
     BufferId id = BUFFER_NULL;
     TRY(ws_new_scratch(context->workspace, &id));
-    return ws_bind_buffer(context->workspace, context->workspace->focus, id);
+    return ws_bind_buffer(context->workspace, session_focus(context->workspace->session), id);
 }
 
 /**
@@ -764,7 +764,7 @@ static ExecStatus cmd_buffer(const ExCmdCtx* context) {
     }
     BufferId target = BUFFER_NULL;
     TRY(resolve_buffer(context->workspace, context->scratch, context->command->args[0], &target));
-    return ws_bind_buffer(context->workspace, context->workspace->focus, target);
+    return ws_bind_buffer(context->workspace, session_focus(context->workspace->session), target);
 }
 
 /**
@@ -776,7 +776,7 @@ static ExecStatus cmd_buffer(const ExCmdCtx* context) {
 static ExecStatus cmd_bnext(const ExCmdCtx* context) {
     BufferId current = ws_focused_view_const(context->workspace)->buffer;
     BufferId next = ws_buffer_cycle(context->workspace, current, true);
-    return ws_bind_buffer(context->workspace, context->workspace->focus, next);
+    return ws_bind_buffer(context->workspace, session_focus(context->workspace->session), next);
 }
 
 /**
@@ -788,7 +788,7 @@ static ExecStatus cmd_bnext(const ExCmdCtx* context) {
 static ExecStatus cmd_bprev(const ExCmdCtx* context) {
     BufferId current = ws_focused_view_const(context->workspace)->buffer;
     BufferId prev = ws_buffer_cycle(context->workspace, current, false);
-    return ws_bind_buffer(context->workspace, context->workspace->focus, prev);
+    return ws_bind_buffer(context->workspace, session_focus(context->workspace->session), prev);
 }
 
 /**
@@ -840,7 +840,7 @@ static ExecStatus open_split(const ExCmdCtx* context, bool vertical) {
     if (vertical) {
         direction = SPLIT_VERTICAL;
     }
-    return ws_split(workspace, workspace->focus, direction, target, nullptr);
+    return ws_split(workspace, session_focus(workspace->session), direction, target, nullptr);
 }
 
 /**
@@ -870,7 +870,7 @@ static ExecStatus cmd_split(const ExCmdCtx* context) {
  * @return status from ws_only.
  */
 static ExecStatus cmd_only(const ExCmdCtx* context) {
-    return ws_only(context->workspace, context->workspace->focus);
+    return ws_only(context->workspace, session_focus(context->workspace->session));
 }
 
 /**

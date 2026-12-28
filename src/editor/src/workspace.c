@@ -8,6 +8,7 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "config/format.h"
 #include "config/langconf.h"
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -15,7 +16,6 @@
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/scheduler.h"
-#include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/complete.h"
@@ -44,82 +44,93 @@
 #include <assert.h>
 
 constexpr u64 WS_MMAP_THRESHOLD = 256ULL * 1024ULL;
-constexpr u32 WS_INITIAL_POOL_CAP = 8;
-
-/*
- * observer lifetime invariant:
- * every BufferSlot attaches syntax_obs and grammar_obs to slot->buf immediately
- * after slot->buf is created, opened, or swapped during reload. slot_detach_obs
- * always runs before slot->buf, slot->syntax, or slot->gparse is destroyed so
- * no BufferObserver ever retains a dangling context or bound_buffer pointer.
- */
 
 /**
- * detach and unbind any attached syntax and grammar observers from a buffer slot.
+ * return a read-only view of the active workspace options.
  *
- * @param slot non-null buffer slot whose observers should be detached.
+ * @param workspace non-null workspace handle.
+ * @return read-only pointer to workspace options.
  */
-static void slot_detach_obs(BufferSlot* slot) {
-    assert(slot != nullptr);
-    if (slot->syntax_attached) {
-        if (slot->buf != nullptr) {
-            buffer_detach_observer(slot->buf, slot->syntax_obs);
-        }
-        if (slot->syntax != nullptr) {
-            syntax_cache_bind_buffer(slot->syntax, nullptr);
-        }
-        slot->syntax_obs = (BufferObserver){ 0 };
-        slot->syntax_attached = false;
-    }
-    if (slot->grammar_attached) {
-        if (slot->buf != nullptr) {
-            buffer_detach_observer(slot->buf, slot->grammar_obs);
-        }
-        if (slot->gparse != nullptr) {
-            grammar_parse_bind(slot->gparse, nullptr, nullptr);
-        }
-        slot->grammar_obs = (BufferObserver){ 0 };
-        slot->grammar_attached = false;
-    }
+[[nodiscard]] const WsOptions* ws_options(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return &workspace->options;
 }
 
 /**
- * bind and attach syntax cache and grammar parse observers onto slot->buf.
+ * report whether quit has been requested for the workspace.
  *
- * rolls back both registrations and clears bindings on error.
- *
- * @param workspace non-null workspace owning the grammar registry.
- * @param slot non-null buffer slot with valid buf, syntax, and gparse handles.
- * @return success status STATUS_OK, or an observer registration error.
+ * @param workspace non-null workspace handle.
+ * @return true when the event loop should exit.
  */
-[[nodiscard]] static ExecStatus slot_attach_obs(Workspace* workspace, BufferSlot* slot) {
+[[nodiscard]] bool ws_quit_requested(const Workspace* workspace) {
     assert(workspace != nullptr);
-    assert(slot != nullptr);
-    assert(slot->buf != nullptr);
-    assert(slot->syntax != nullptr);
-    assert(slot->gparse != nullptr);
-    assert(!slot->syntax_attached);
-    assert(!slot->grammar_attached);
+    return workspace->modal.quit_requested;
+}
 
-    BufferObserver syntax_obs = syntax_cache_as_observer(slot->syntax, slot->buf);
-    ExecStatus status = buffer_attach_observer(slot->buf, syntax_obs);
-    if (status != STATUS_OK) {
-        syntax_cache_bind_buffer(slot->syntax, nullptr);
-        return status;
-    }
-    slot->syntax_obs = syntax_obs;
-    slot->syntax_attached = true;
+/**
+ * return the last displayed local clock minute, or negative when unset.
+ *
+ * @param workspace non-null workspace handle.
+ * @return cached local minute of day.
+ */
+[[nodiscard]] i32 ws_clock_minute(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->timing.clock_minute;
+}
 
-    grammar_parse_bind(slot->gparse, workspace->grammars, slot->buf);
-    BufferObserver grammar_obs = grammar_parse_as_observer(slot->gparse);
-    status = buffer_attach_observer(slot->buf, grammar_obs);
-    if (status != STATUS_OK) {
-        slot_detach_obs(slot);
-        return status;
-    }
-    slot->grammar_obs = grammar_obs;
-    slot->grammar_attached = true;
-    return STATUS_OK;
+/**
+ * update the cached local clock minute shown in the status bar.
+ *
+ * @param workspace non-null workspace handle.
+ * @param minute local minute of day.
+ */
+void ws_set_clock_minute(Workspace* workspace, i32 minute) {
+    assert(workspace != nullptr);
+    workspace->timing.clock_minute = minute;
+}
+
+/**
+ * return the workspace-owned LSP coordinator handle.
+ *
+ * @param workspace non-null workspace handle.
+ * @return mutable LSP handle.
+ */
+[[nodiscard]] Lsp* ws_lsp(Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->lsp;
+}
+
+/**
+ * report whether the format-on-save controller is currently idle.
+ *
+ * @param workspace non-null workspace handle.
+ * @return true when no format-on-save run is active.
+ */
+[[nodiscard]] bool ws_format_idle(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return format_state_phase(workspace->fmtsave) == FMTSAVE_IDLE;
+}
+
+/**
+ * report whether the completion popup is currently open.
+ *
+ * @param workspace non-null workspace handle.
+ * @return true when completion suggestions are open.
+ */
+[[nodiscard]] bool ws_comp_open(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->comp.open;
+}
+
+/**
+ * report whether the focused buffer currently has an open undo edit group.
+ *
+ * @param workspace non-null workspace handle.
+ * @return true when an edit group is open on the focused buffer.
+ */
+[[nodiscard]] bool ws_focused_group_open(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return ws_focused_buffer_const(workspace)->group_open;
 }
 
 /**
@@ -131,7 +142,7 @@ static void slot_detach_obs(BufferSlot* slot) {
  */
 BufferSlot* ws_buffer(Workspace* workspace, BufferId id) {
     assert(workspace != nullptr);
-    return ws_slot_mut(workspace, id);
+    return session_buffer_mut(workspace->session, id);
 }
 
 /**
@@ -143,7 +154,7 @@ BufferSlot* ws_buffer(Workspace* workspace, BufferId id) {
  */
 const BufferSlot* ws_buffer_const(const Workspace* workspace, BufferId id) {
     assert(workspace != nullptr);
-    return ws_slot_ref(workspace, id);
+    return session_buffer_ref(workspace->session, id);
 }
 
 /**
@@ -155,7 +166,7 @@ const BufferSlot* ws_buffer_const(const Workspace* workspace, BufferId id) {
  */
 View* ws_view(Workspace* workspace, ViewId id) {
     assert(workspace != nullptr);
-    return slab_get(workspace->views, id.raw);
+    return session_view_mut(workspace->session, id);
 }
 
 /**
@@ -167,7 +178,7 @@ View* ws_view(Workspace* workspace, ViewId id) {
  */
 const View* ws_view_const(const Workspace* workspace, ViewId id) {
     assert(workspace != nullptr);
-    return slab_get_const(workspace->views, id.raw);
+    return session_view_ref(workspace->session, id);
 }
 
 /**
@@ -177,7 +188,8 @@ const View* ws_view_const(const Workspace* workspace, ViewId id) {
  * @return pointer to the focused view.
  */
 View* ws_focused_view(Workspace* workspace) {
-    return ws_view(workspace, workspace->focus);
+    assert(workspace != nullptr);
+    return session_focused_view(workspace->session);
 }
 
 /**
@@ -187,7 +199,8 @@ View* ws_focused_view(Workspace* workspace) {
  * @return read-only pointer to the focused view.
  */
 const View* ws_focused_view_const(const Workspace* workspace) {
-    return ws_view_const(workspace, workspace->focus);
+    assert(workspace != nullptr);
+    return session_focused_view_ref(workspace->session);
 }
 
 /**
@@ -197,7 +210,8 @@ const View* ws_focused_view_const(const Workspace* workspace) {
  * @return pointer to the focused buffer slot.
  */
 BufferSlot* ws_focused_buffer(Workspace* workspace) {
-    return ws_slot_mut(workspace, ws_focused_view(workspace)->buffer);
+    assert(workspace != nullptr);
+    return session_focused_buffer(workspace->session);
 }
 
 /**
@@ -207,7 +221,8 @@ BufferSlot* ws_focused_buffer(Workspace* workspace) {
  * @return read-only pointer to the focused buffer slot.
  */
 const BufferSlot* ws_focused_buffer_const(const Workspace* workspace) {
-    return ws_slot_ref(workspace, ws_focused_view_const(workspace)->buffer);
+    assert(workspace != nullptr);
+    return session_focused_buffer_ref(workspace->session);
 }
 
 /**
@@ -221,16 +236,16 @@ static void record_message(Workspace* workspace, ByteSlice text, bool is_error) 
     if (text.len == 0) {
         return;
     }
+    MsgLog* log = workspace->msg_log;
     u64 copy_len = min_u64(text.len, static_cast(u64, EDITOR_MESSAGE_CAP));
-    u32 slot =
-        (workspace->msg_history_head + workspace->msg_history_count) % EDITOR_MSG_HISTORY_CAP;
-    if (workspace->msg_history_count < EDITOR_MSG_HISTORY_CAP) {
-        workspace->msg_history_count += 1U;
+    u32 slot = (log->history_head + log->history_count) % EDITOR_MSG_HISTORY_CAP;
+    if (log->history_count < EDITOR_MSG_HISTORY_CAP) {
+        log->history_count += 1U;
     } else {
-        slot = workspace->msg_history_head;
-        workspace->msg_history_head = (workspace->msg_history_head + 1U) % EDITOR_MSG_HISTORY_CAP;
+        slot = log->history_head;
+        log->history_head = (log->history_head + 1U) % EDITOR_MSG_HISTORY_CAP;
     }
-    MsgHistoryEntry* entry = &workspace->msg_history[slot];
+    MsgHistoryEntry* entry = &log->history[slot];
     core_memcpy(entry->text, text.ptr, copy_len);
     entry->len = u16_from_u64(copy_len);
     entry->is_error = is_error;
@@ -245,13 +260,14 @@ static void record_message(Workspace* workspace, ByteSlice text, bool is_error) 
  */
 static void set_message_impl(Workspace* workspace, ByteSlice text, bool is_error) {
     assert(workspace != nullptr);
+    MsgLog* log = workspace->msg_log;
     u64 copy_len = min_u64(text.len, static_cast(u64, EDITOR_MESSAGE_CAP));
     if (copy_len > 0) {
-        core_memcpy(workspace->message, text.ptr, copy_len);
+        core_memcpy(log->message, text.ptr, copy_len);
     }
-    workspace->message_len = u16_from_u64(copy_len);
-    workspace->message_is_error = is_error;
-    record_message(workspace, slice_from_parts(workspace->message, copy_len), is_error);
+    log->message_len = u16_from_u64(copy_len);
+    log->message_is_error = is_error;
+    record_message(workspace, slice_from_parts(log->message, copy_len), is_error);
 }
 
 /**
@@ -300,11 +316,11 @@ void ws_set_message(Workspace* workspace, const char* text) {
  * @param workspace non-null workspace handle.
  */
 void ws_reset_command(Workspace* workspace) {
-    workspace->count = 0;
-    workspace->reg = REG_DEFAULT;
-    workspace->reg_char = 0;
-    workspace->pending = PENDING_NONE;
-    workspace->pending_len = 0;
+    workspace->modal.count = 0;
+    workspace->modal.reg = REG_DEFAULT;
+    workspace->modal.reg_char = 0;
+    workspace->modal.pending = PENDING_NONE;
+    workspace->modal.pending_len = 0;
 }
 
 /**
@@ -327,19 +343,6 @@ void ws_clear_output(Workspace* workspace) {
 }
 
 /**
- * invalidate layout caches on every live view in the workspace.
- *
- * @param workspace non-null workspace handle.
- */
-static void clear_view_caches(Workspace* workspace) {
-    for (u32 slot = ws_pool_next(workspace->views, 0); slot != 0;
-         slot = ws_pool_next(workspace->views, slot)) {
-        View* view = slab_get(workspace->views, slot);
-        layout_cache_invalidate_all(view->cache);
-    }
-}
-
-/**
  * resize the terminal dimensions tracked by the workspace and relayout all views.
  *
  * @param workspace non-null workspace handle.
@@ -348,9 +351,9 @@ static void clear_view_caches(Workspace* workspace) {
  */
 void ws_resize(Workspace* workspace, u16 rows, u16 cols) {
     assert(workspace != nullptr);
-    workspace->rows = rows;
-    workspace->cols = cols;
-    clear_view_caches(workspace);
+    workspace->view_dims.rows = rows;
+    workspace->view_dims.cols = cols;
+    session_clear_caches(workspace->session);
     ws_relayout(workspace);
 }
 
@@ -362,8 +365,8 @@ void ws_resize(Workspace* workspace, u16 rows, u16 cols) {
  */
 void ws_reserve_rows(Workspace* workspace, u16 reserved_rows) {
     assert(workspace != nullptr);
-    workspace->reserved_rows = reserved_rows;
-    clear_view_caches(workspace);
+    workspace->view_dims.reserved_rows = reserved_rows;
+    session_clear_caches(workspace->session);
     ws_relayout(workspace);
 }
 
@@ -376,12 +379,7 @@ void ws_reserve_rows(Workspace* workspace, u16 reserved_rows) {
 void ws_set_width(Workspace* workspace, WidthMode mode) {
     assert(workspace != nullptr);
     workspace->options.layout.width_mode = mode;
-    for (u32 slot = ws_pool_next(workspace->views, 0); slot != 0;
-         slot = ws_pool_next(workspace->views, slot)) {
-        View* view = slab_get(workspace->views, slot);
-        view->cfg.width_mode = mode;
-        layout_cache_invalidate_all(view->cache);
-    }
+    session_set_width(workspace->session, mode);
 }
 
 /**
@@ -413,24 +411,6 @@ LayoutConfig ws_buffer_layout(const Workspace* workspace, const BufferSlot* slot
 }
 
 /**
- * propagate updated per-buffer tabstop settings to all views showing slot.
- *
- * @param workspace non-null workspace handle.
- * @param slot non-null buffer slot whose options changed.
- */
-static void sync_view_cfgs(Workspace* workspace, const BufferSlot* slot) {
-    u8 tabstop = ws_buffer_layout(workspace, slot).tabstop;
-    for (u32 view_slot = ws_pool_next(workspace->views, 0); view_slot != 0;
-         view_slot = ws_pool_next(workspace->views, view_slot)) {
-        View* view = slab_get(workspace->views, view_slot);
-        if (ws_slot_mut(workspace, view->buffer) == slot) {
-            view->cfg.tabstop = tabstop;
-            layout_cache_invalidate_all(view->cache);
-        }
-    }
-}
-
-/**
  * apply language configuration indentation and auto-pair rules onto a buffer slot.
  *
  * @param workspace non-null workspace handle.
@@ -449,7 +429,7 @@ static void apply_lang_opts(Workspace* workspace, BufferSlot* slot) {
         slot->indent = (LangIndent){ 0 };
         slot->pairs = (LangPairs){ 0 };
     }
-    sync_view_cfgs(workspace, slot);
+    session_sync_tabstop(workspace->session, slot, ws_buffer_layout(workspace, slot).tabstop);
 }
 
 /**
@@ -607,16 +587,17 @@ static ExecStatus detect_syntax(Workspace* workspace, BufferSlot* slot, ByteSlic
  * @param workspace non-null workspace handle.
  */
 static void clear_grammar_hint(Workspace* workspace) {
-    if (workspace->message_len == 0 || view_id_is_null(workspace->focus)) {
+    MsgLog* log = workspace->msg_log;
+    if (log->message_len == 0 || view_id_is_null(session_focus(workspace->session))) {
         return;
     }
-    ByteSlice message = slice_from_parts(workspace->message, workspace->message_len);
+    ByteSlice message = slice_from_parts(log->message, log->message_len);
     if (!slice_starts_with(message, SLICE_LIT("no grammar for "))) {
         return;
     }
     if (grammar_parse_is_active(ws_focused_buffer_const(workspace)->gparse)) {
-        workspace->message_len = 0;
-        workspace->message_is_error = false;
+        log->message_len = 0;
+        log->message_is_error = false;
     }
 }
 
@@ -642,94 +623,22 @@ static void clear_grammar_hint(Workspace* workspace) {
 }
 
 /**
- * allocate a buffer slot and initialize its syntax cache, grammar parse state, and metadata.
- *
- * @param workspace non-null workspace handle.
- * @param out_id non-null output receiving the allocated buffer identifier.
- * @return success status STATUS_OK, or an allocation error.
- */
-static ExecStatus slot_alloc(Workspace* workspace, BufferId* out_id) {
-    u32 slot_idx = 0;
-    TRY(slab_alloc(workspace->buffers, &slot_idx));
-    BufferSlot* slot = ws_slot_mut(workspace, (BufferId){ .raw = slot_idx });
-    ExecStatus status = syntax_cache_create(workspace->allocator, LEXER_PLAIN, &slot->syntax);
-    if (status != STATUS_OK) {
-        slab_free(workspace->buffers, slot_idx);
-        return status;
-    }
-    status = grammar_parse_create(workspace->allocator, &slot->gparse);
-    if (status != STATUS_OK) {
-        syntax_cache_destroy(slot->syntax);
-        slot->syntax = nullptr;
-        slab_free(workspace->buffers, slot_idx);
-        return status;
-    }
-    status = lsp_doc_create(workspace->allocator, &slot->lsp);
-    if (status != STATUS_OK) {
-        grammar_parse_destroy(slot->gparse);
-        slot->gparse = nullptr;
-        syntax_cache_destroy(slot->syntax);
-        slot->syntax = nullptr;
-        slab_free(workspace->buffers, slot_idx);
-        return status;
-    }
-    slot->real_path = nullptr;
-    words_init(&slot->words, workspace->allocator);
-    gsign_slot_init(&slot->signs);
-    *out_id = (BufferId){ .raw = slot_idx };
-    return STATUS_OK;
-}
-
-/**
- * release all fields of a buffer slot in safe observer-first teardown order.
- *
- * @param slot non-null buffer slot to clear.
- */
-static void slot_clear_fields(BufferSlot* slot) {
-    slot_detach_obs(slot);
-    buffer_destroy(slot->buf);
-    slot->buf = nullptr;
-    byte_buffer_destroy(slot->real_path);
-    slot->real_path = nullptr;
-    syntax_cache_destroy(slot->syntax);
-    slot->syntax = nullptr;
-    grammar_parse_destroy(slot->gparse);
-    slot->gparse = nullptr;
-    lsp_doc_destroy(slot->lsp);
-    slot->lsp = nullptr;
-    words_destroy(&slot->words);
-    gsign_slot_destroy(&slot->signs);
-}
-
-/**
- * release a buffer slot whose Buffer creation failed before completion.
- *
- * @param workspace non-null workspace handle.
- * @param id buffer identifier to release.
- */
-static void slot_release_raw(Workspace* workspace, BufferId id) {
-    slot_clear_fields(ws_slot_mut(workspace, id));
-    slab_free(workspace->buffers, id.raw);
-}
-
-/**
  * cancel buffer-scoped background tasks, detach observers, and destroy a buffer slot.
  *
  * @param workspace non-null workspace handle.
  * @param id live buffer identifier to destroy.
  */
 static void slot_destroy(Workspace* workspace, BufferId id) {
-    if (buffer_id_eq(workspace->messages_buffer, id)) {
-        workspace->messages_buffer = BUFFER_NULL;
+    if (buffer_id_eq(workspace->msg_log->messages_buffer, id)) {
+        workspace->msg_log->messages_buffer = BUFFER_NULL;
     }
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
     gsigns_cancel_buffer(workspace, id.raw);
     lsp_detach_buffer(workspace->lsp, id.raw);
     comp_close_popups(workspace);
-    jumps_forget(&workspace->jumps, id.raw);
-    slot_clear_fields(ws_slot_mut(workspace, id));
-    slab_free(workspace->buffers, id.raw);
+    jumps_forget(session_jumps(workspace->session), id.raw);
+    session_free_slot(workspace->session, id);
 }
 
 /**
@@ -766,14 +675,14 @@ static ExecStatus resolve_path(
     if (status == STATUS_OK) {
         status = fs_resolve_path(scratch, path, resolved);
     }
-    ByteSlice src = path;
+    ByteSlice source = path;
     if (status == STATUS_OK) {
-        src = byte_buffer_slice(resolved);
+        source = byte_buffer_slice(resolved);
     }
     status = ensure_buf(out_path, allocator);
     if (status == STATUS_OK) {
         byte_buffer_clear(*out_path);
-        status = byte_buffer_append(*out_path, src);
+        status = byte_buffer_append(*out_path, source);
     }
     byte_buffer_destroy(resolved);
     return status;
@@ -790,14 +699,14 @@ static ExecStatus resolve_path(
     assert(workspace != nullptr);
     assert(out_id != nullptr);
     BufferId id = BUFFER_NULL;
-    TRY(slot_alloc(workspace, &id));
+    TRY(session_alloc_slot(workspace->session, &id));
     BufferSlot* slot = ws_slot_mut(workspace, id);
     ExecStatus status = buffer_create_empty(workspace->allocator, &slot->buf);
     if (status != STATUS_OK) {
-        slot_release_raw(workspace, id);
+        session_free_slot(workspace->session, id);
         return status;
     }
-    status = slot_attach_obs(workspace, slot);
+    status = session_attach_obs(slot, workspace->grammars);
     if (status != STATUS_OK) {
         slot_destroy(workspace, id);
         return status;
@@ -822,7 +731,7 @@ static ExecStatus resolve_path(
  */
 u32 ws_buffer_count(const Workspace* workspace) {
     assert(workspace != nullptr);
-    return slab_live_count(workspace->buffers);
+    return session_buffer_count(workspace->session);
 }
 
 /**
@@ -834,7 +743,7 @@ u32 ws_buffer_count(const Workspace* workspace) {
  */
 BufferId ws_next_buffer(const Workspace* workspace, BufferId after) {
     assert(workspace != nullptr);
-    return (BufferId){ .raw = ws_pool_next(workspace->buffers, after.raw) };
+    return session_next_buffer(workspace->session, after);
 }
 
 /**
@@ -847,20 +756,7 @@ BufferId ws_next_buffer(const Workspace* workspace, BufferId after) {
  */
 BufferId ws_buffer_cycle(const Workspace* workspace, BufferId from, bool forward) {
     assert(workspace != nullptr);
-    u32 next = 0;
-    if (forward) {
-        next = ws_pool_next(workspace->buffers, from.raw);
-    } else {
-        next = ws_pool_prev(workspace->buffers, from.raw);
-    }
-    if (next == 0) {
-        if (forward) {
-            next = ws_pool_next(workspace->buffers, 0);
-        } else {
-            next = ws_pool_last(workspace->buffers);
-        }
-    }
-    return (BufferId){ .raw = next };
+    return session_buffer_cycle(workspace->session, from, forward);
 }
 
 /**
@@ -872,14 +768,7 @@ BufferId ws_buffer_cycle(const Workspace* workspace, BufferId from, bool forward
  */
 BufferId ws_find_path(const Workspace* workspace, ByteSlice real_path) {
     assert(workspace != nullptr);
-    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_next_buffer(workspace, id)) {
-        ByteSlice have = byte_buffer_slice(ws_slot_ref(workspace, id)->real_path);
-        if (have.len > 0 && slice_eq(have, real_path)) {
-            return id;
-        }
-    }
-    return BUFFER_NULL;
+    return session_find_path(workspace->session, real_path);
 }
 
 /**
@@ -890,15 +779,8 @@ BufferId ws_find_path(const Workspace* workspace, ByteSlice real_path) {
  * @return true when the buffer is dirty.
  */
 bool ws_buffer_dirty(const Workspace* workspace, BufferId id) {
-    const BufferSlot* slot = ws_slot_ref(workspace, id);
-    if (slot->group_open && change_set_count(buffer_open_changes(slot->buf)) > 0) {
-        return true;
-    }
-    if (buffer_format_dirty(slot->buf)) {
-        return true;
-    }
-    UndoId current = undo_tree_current(buffer_undo_tree(slot->buf));
-    return !undo_id_eq(current, buffer_saved_undo(slot->buf));
+    assert(workspace != nullptr);
+    return session_buffer_dirty(workspace->session, id);
 }
 
 /**
@@ -971,6 +853,7 @@ static void hint_missing_grammar(Workspace* workspace, const BufferSlot* slot, B
  * @param workspace non-null workspace handle.
  * @param scratch scratch arena for filesystem path resolution.
  * @param path non-empty file path slice.
+ * @param real destination pointer owning the resolved path buffer, consumed on success.
  * @param out_id non-null output receiving the new buffer identifier.
  * @return success status STATUS_OK, or an error status on failure.
  */
@@ -982,15 +865,15 @@ static ExecStatus load_new_file(
     BufferId* out_id
 ) {
     BufferId id = BUFFER_NULL;
-    TRY(slot_alloc(workspace, &id));
+    TRY(session_alloc_slot(workspace->session, &id));
     BufferSlot* slot = ws_slot_mut(workspace, id);
     ExecStatus status =
         buffer_open_file(workspace->allocator, scratch, path, WS_MMAP_THRESHOLD, &slot->buf);
     if (status != STATUS_OK) {
-        slot_release_raw(workspace, id);
+        session_free_slot(workspace->session, id);
         return status;
     }
-    status = slot_attach_obs(workspace, slot);
+    status = session_attach_obs(slot, workspace->grammars);
     if (status == STATUS_OK && workspace->options.undo_limit < UNDO_LIMIT_UNLIMITED) {
         status = buffer_cap_undo(slot->buf, workspace->options.undo_limit);
     }
@@ -1164,7 +1047,7 @@ static ExecStatus open_reload_buf(
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
     lsp_detach_buffer(workspace->lsp, id.raw);
-    slot_detach_obs(slot);
+    session_detach_obs(slot);
     buffer_destroy(slot->buf);
     byte_buffer_destroy(slot->real_path);
     slot->buf = next;
@@ -1172,7 +1055,7 @@ static ExecStatus open_reload_buf(
     syntax_cache_reset(slot->syntax);
     gsign_slot_mark_stale(&slot->signs);
     grammar_parse_reset(slot->gparse);
-    TRY(slot_attach_obs(workspace, slot));
+    TRY(session_attach_obs(slot, workspace->grammars));
     for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
          view_id = ws_next_view(workspace, view_id)) {
         if (buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {
@@ -1180,102 +1063,6 @@ static ExecStatus open_reload_buf(
         }
     }
     return lsp_sync_buffer(workspace->lsp, id.raw);
-}
-
-/**
- * release selection, goal column, and layout cache resources owned by a view.
- *
- * @param view non-null view to tear down.
- */
-void ws_view_teardown(View* view) {
-    sel_set_destroy(view->sel);
-    view->sel = nullptr;
-    goal_cols_destroy(&view->goals);
-    layout_cache_destroy(view->cache);
-    view->cache = nullptr;
-}
-
-/**
- * allocate a fresh single collapsed selection at byte zero for buffer.
- *
- * @param buffer non-null buffer defining selection bounds.
- * @param out_set non-null output receiving the created selection set.
- * @return success status STATUS_OK, or an allocation error.
- */
-static ExecStatus fresh_selection(
-    Allocator allocator,
-    const Buffer* buffer,
-    SelectionSet** out_set
-) {
-    SelectionSet* set = nullptr;
-    ExecStatus status = sel_set_create(allocator, &set);
-    if (status == STATUS_OK) {
-        status = sel_set_push(set, sel_point(0));
-    }
-    if (status == STATUS_OK) {
-        status = sel_collapse_cursor(buffer, set);
-    }
-    if (status != STATUS_OK) {
-        sel_set_destroy(set);
-        return status;
-    }
-    *out_set = set;
-    return STATUS_OK;
-}
-
-/**
- * initialize a view displaying buffer with a fresh collapsed selection at byte zero.
- *
- * @param workspace non-null workspace handle.
- * @param view non-null view storage to initialize.
- * @param buffer live buffer identifier to display.
- * @return success status STATUS_OK, or an allocation error.
- */
-[[nodiscard]] ExecStatus ws_view_fresh(Workspace* workspace, View* view, BufferId buffer) {
-    *view = (View){
-        .buffer = buffer,
-        .cfg = ws_buffer_layout(workspace, ws_slot_mut(workspace, buffer)),
-    };
-    goal_cols_init(&view->goals, workspace->allocator);
-    ExecStatus status = layout_cache_create(workspace->allocator, &view->cache);
-    if (status == STATUS_OK) {
-        status =
-            fresh_selection(workspace->allocator, ws_slot_mut(workspace, buffer)->buf, &view->sel);
-    }
-    if (status == STATUS_OK) {
-        status = goal_cols_reset(&view->goals, 1);
-    }
-    if (status != STATUS_OK) {
-        ws_view_teardown(view);
-    }
-    return status;
-}
-
-/**
- * initialize a view by cloning buffer, config, anchor, and selections from source.
- *
- * @param view non-null destination view storage.
- * @param source non-null source view to clone.
- * @return success status STATUS_OK, or an allocation error.
- */
-[[nodiscard]] ExecStatus ws_view_copy(View* view, const View* source, Allocator allocator) {
-    *view = (View){
-        .buffer = source->buffer,
-        .cfg = source->cfg,
-        .anchor = source->anchor,
-    };
-    goal_cols_init(&view->goals, allocator);
-    ExecStatus status = layout_cache_create(allocator, &view->cache);
-    if (status == STATUS_OK) {
-        status = sel_set_clone(allocator, source->sel, &view->sel);
-    }
-    if (status == STATUS_OK) {
-        status = goal_cols_reset(&view->goals, sel_set_count(view->sel));
-    }
-    if (status != STATUS_OK) {
-        ws_view_teardown(view);
-    }
-    return status;
 }
 
 /**
@@ -1287,8 +1074,8 @@ static ExecStatus fresh_selection(
 void ws_drop_view(Workspace* workspace, ViewId view) {
     job_cancel_view(workspace, view);
     filter_view_gone(workspace, view);
-    ws_view_teardown(ws_view(workspace, view));
-    slab_free(workspace->views, view.raw);
+    session_view_teardown(ws_view(workspace, view));
+    session_free_view(workspace->session, view);
 }
 
 /**
@@ -1299,7 +1086,7 @@ void ws_drop_view(Workspace* workspace, ViewId view) {
  */
 u32 ws_view_count(const Workspace* workspace) {
     assert(workspace != nullptr);
-    return slab_live_count(workspace->views);
+    return session_view_count(workspace->session);
 }
 
 /**
@@ -1311,7 +1098,7 @@ u32 ws_view_count(const Workspace* workspace) {
  */
 ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     assert(workspace != nullptr);
-    return (ViewId){ .raw = ws_pool_next(workspace->views, after.raw) };
+    return session_next_view(workspace->session, after);
 }
 
 /**
@@ -1331,7 +1118,7 @@ ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     job_cancel_view(workspace, view);
     filter_view_gone(workspace, view);
     ExecStatus status =
-        fresh_selection(workspace->allocator, ws_slot_mut(workspace, buffer)->buf, &fresh);
+        session_fresh_sel(workspace->allocator, ws_slot_mut(workspace, buffer)->buf, &fresh);
     if (status == STATUS_OK) {
         status = goal_cols_reset(&goals, 1);
     }
@@ -1352,7 +1139,7 @@ ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     target->cfg.tabstop = ws_buffer_layout(workspace, slot).tabstop;
     target->anchor = (ScrollAnchor){ 0 };
     layout_cache_invalidate_all(target->cache);
-    if (view_id_eq(view, workspace->focus)) {
+    if (view_id_eq(view, session_focus(workspace->session))) {
         ws_reset_command(workspace);
     }
     return STATUS_OK;
@@ -1479,7 +1266,7 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
 bool ws_try_quit(Workspace* workspace, bool confirmed) {
     assert(workspace != nullptr);
     if (confirmed || ws_dirty_count(workspace) == 0) {
-        workspace->quit_requested = true;
+        workspace->modal.quit_requested = true;
         return true;
     }
     return false;
@@ -1522,7 +1309,7 @@ static ExecStatus remap_one(Workspace* workspace, View* view, const ChangeSet* c
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
     TRY(lsp_on_changes(workspace->lsp, buffer.raw, changes));
     TRY(words_on_changes(&slot->words, slot->buf, changes));
-    jumps_map(&workspace->jumps, buffer.raw, changes);
+    jumps_map(session_jumps(workspace->session), buffer.raw, changes);
     lsp_ui_close_hover(workspace->lspui);
     if (workspace->comp.open && workspace->comp.buffer == buffer.raw) {
         workspace->comp.line_start =
@@ -1594,7 +1381,9 @@ static ExecStatus remap_one_steps(
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
     TRY(lsp_on_steps(workspace->lsp, buffer.raw, steps, count));
     TRY(words_on_steps(&slot->words, slot->buf, steps, count));
-    jumps_map_steps(&workspace->jumps, buffer.raw, buffer_undo_tree(slot->buf), steps, count);
+    jumps_map_steps(
+        session_jumps(workspace->session), buffer.raw, buffer_undo_tree(slot->buf), steps, count
+    );
     comp_close_popups(workspace);
     TRY(job_remap_steps(workspace, buffer, steps, count));
     TRY(filter_remap_steps(workspace, buffer, steps, count));
@@ -1649,42 +1438,23 @@ static void destroy_scratch(Workspace* workspace) {
     workspace->scratch_buf = nullptr;
     byte_buffer_destroy(workspace->output);
     workspace->output = nullptr;
-    byte_buffer_destroy(workspace->undo_steps);
-    workspace->undo_steps = nullptr;
 }
 
 /**
- * release all live views and buffers, detaching observers before slot teardown.
- *
- * @param workspace non-null workspace handle.
- */
-static void destroy_pools(Workspace* workspace) {
-    for (u32 slot = ws_pool_next(workspace->views, 0); slot != 0;
-         slot = ws_pool_next(workspace->views, slot)) {
-        ws_view_teardown(slab_get(workspace->views, slot));
-    }
-    for (u32 slot = ws_pool_next(workspace->buffers, 0); slot != 0;
-         slot = ws_pool_next(workspace->buffers, slot)) {
-        slot_clear_fields(slab_get(workspace->buffers, slot));
-    }
-    slab_destroy(workspace->views);
-    workspace->views = nullptr;
-    slab_destroy(workspace->buffers);
-    workspace->buffers = nullptr;
-    slab_destroy(workspace->splits);
-    workspace->splits = nullptr;
-}
-
-/**
- * release all resources owned by a workspace.
+ * release all resources owned by a workspace and free the workspace handle itself.
  *
  * detaches buffer observers before destroying any syntax cache, grammar parse state, or buffer.
+ * safely ignores null pointers.
  *
- * @param workspace workspace to tear down, must not be null.
+ * @param workspace workspace to tear down, or null for a no-op.
  */
 void ws_destroy(Workspace* workspace) {
-    assert(workspace != nullptr);
-    destroy_pools(workspace);
+    if (workspace == nullptr) {
+        return;
+    }
+    Allocator allocator = workspace->allocator;
+    session_destroy(workspace->session);
+    workspace->session = nullptr;
     lsp_destroy(workspace->lsp);
     workspace->lsp = nullptr;
     lsp_ui_destroy(workspace->lspui);
@@ -1694,57 +1464,23 @@ void ws_destroy(Workspace* workspace) {
     workspace->langconf = nullptr;
     format_state_destroy(workspace->fmtsave);
     workspace->fmtsave = nullptr;
-    jumps_destroy(&workspace->jumps);
     grammar_registry_destroy(workspace->grammars);
     workspace->grammars = nullptr;
     job_cancel(workspace);
     filter_destroy(workspace);
     ginst_destroy(&workspace->ginst);
     gsigns_destroy(&workspace->gsigns);
-    change_set_destroy(workspace->changes);
-    workspace->changes = nullptr;
     picker_destroy(&workspace->picker);
     tree_state_destroy(&workspace->tree);
     mouse_state_destroy(&workspace->mouse);
     theme_destroy(workspace->theme);
     workspace->theme = nullptr;
     destroy_scratch(workspace);
+    allocator_delete(allocator, MsgLog, workspace->msg_log);
+    workspace->msg_log = nullptr;
     keymap_destroy(&workspace->keymap);
     reg_destroy(&workspace->regs);
-}
-
-/**
- * allocate the buffer, view, and split-node slab pools.
- *
- * @param workspace non-null workspace handle.
- * @return success status STATUS_OK, or an allocation error with pools cleaned up.
- */
-static ExecStatus init_pools(Workspace* workspace) {
-    ExecStatus status = slab_create(
-        workspace->allocator, static_cast(u32, sizeof(BufferSlot)),
-        static_cast(u32, alignof(BufferSlot)), WS_INITIAL_POOL_CAP, &workspace->buffers
-    );
-    if (status == STATUS_OK) {
-        status = slab_create(
-            workspace->allocator, static_cast(u32, sizeof(View)), static_cast(u32, alignof(View)),
-            WS_INITIAL_POOL_CAP, &workspace->views
-        );
-    }
-    if (status == STATUS_OK) {
-        status = slab_create(
-            workspace->allocator, static_cast(u32, sizeof(SplitNode)),
-            static_cast(u32, alignof(SplitNode)), WS_INITIAL_POOL_CAP, &workspace->splits
-        );
-    }
-    if (status != STATUS_OK) {
-        slab_destroy(workspace->views);
-        workspace->views = nullptr;
-        slab_destroy(workspace->buffers);
-        workspace->buffers = nullptr;
-        slab_destroy(workspace->splits);
-        workspace->splits = nullptr;
-    }
-    return status;
+    allocator_delete(allocator, Workspace, workspace);
 }
 
 /**
@@ -1753,7 +1489,6 @@ static ExecStatus init_pools(Workspace* workspace) {
  * @param workspace non-null workspace handle.
  */
 static void init_scratch(Workspace* workspace) {
-    workspace->undo_steps = nullptr;
     workspace->output = nullptr;
     workspace->scratch_buf = nullptr;
     workspace->prompt.text = nullptr;
@@ -1777,28 +1512,27 @@ static void init_scratch(Workspace* workspace) {
 }
 
 /**
- * allocate heap-backed workspace subsystems, keymap, and slab pools.
+ * allocate heap-backed workspace subsystems, message log, keymap, and opaque session.
  *
  * @param workspace non-null workspace handle.
  * @return success status STATUS_OK, or an allocation error.
  */
 static ExecStatus init_subsystems(Workspace* workspace) {
+    TRY(allocator_new(workspace->allocator, MsgLog, &workspace->msg_log));
+    TRY(session_create(workspace->allocator, &workspace->session));
     TRY(theme_create(workspace->allocator, &workspace->theme));
     TRY(tree_state_init(&workspace->tree, workspace->allocator));
     TRY(mouse_state_init(&workspace->mouse, workspace->allocator));
-    TRY(change_set_create(workspace->allocator, &workspace->changes));
     TRY(grammar_registry_create(workspace->allocator, &workspace->grammars));
     TRY(langconf_create(workspace->allocator, &workspace->langconf));
     TRY(format_state_create(workspace->allocator, &workspace->fmtsave));
     TRY(lsp_create(workspace->allocator, &workspace->lsp));
     TRY(lsp_ui_create(workspace->allocator, &workspace->lspui));
     lsp_bridge_attach(workspace);
-    TRY(byte_buffer_create(workspace->allocator, 0, &workspace->undo_steps));
     TRY(byte_buffer_create(workspace->allocator, 0, &workspace->job.structural.text));
     TRY(sel_set_create(workspace->allocator, &workspace->prompt.orig_sel));
     TRY(sel_set_create(workspace->allocator, &workspace->job.structural.src));
-    TRY(keymap_init_default(&workspace->keymap, workspace->allocator));
-    return init_pools(workspace);
+    return keymap_init_default(&workspace->keymap, workspace->allocator);
 }
 
 /**
@@ -1837,9 +1571,7 @@ WsOptions ws_options_default(void) {
 /**
  * initialize a workspace opening an initial file or empty scratch buffer.
  *
- * leaves nothing allocated if initialization fails.
- *
- * @param workspace workspace storage to initialize, must not be null.
+ * @param workspace allocated workspace storage to initialize, must not be null.
  * @param allocator allocator used for all workspace-owned allocations.
  * @param scratch scratch arena for filesystem path resolution.
  * @param path initial file path, or empty for a scratch buffer.
@@ -1854,70 +1586,68 @@ WsOptions ws_options_default(void) {
     WsOpenSpec spec
 ) {
     assert(workspace != nullptr);
-    *workspace = (Workspace){ .allocator = allocator, .rows = spec.rows, .cols = spec.cols };
+    *workspace = (Workspace){
+        .allocator = allocator,
+        .view_dims = { .rows = spec.rows, .cols = spec.cols },
+    };
     reg_init(&workspace->regs, allocator);
     ginst_init(&workspace->ginst);
     gsigns_init(&workspace->gsigns);
     comp_state_init(&workspace->comp, allocator);
-    jumps_init(&workspace->jumps, allocator);
     init_scratch(workspace);
-    workspace->job_step_bytes = JOB_BYTES_UNLIMITED;
-    workspace->job_immediate_ns = DEFAULT_STEP_BUDGET_NS;
-    workspace->syntax_step_lines = SYNTAX_LINES_UNLIMITED;
-    workspace->syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
+    workspace->timing.job_step_bytes = JOB_BYTES_UNLIMITED;
+    workspace->timing.job_immediate_ns = DEFAULT_STEP_BUDGET_NS;
+    workspace->timing.syntax_step_lines = SYNTAX_LINES_UNLIMITED;
+    workspace->timing.syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
+    workspace->timing.clock_minute = -1;
     picker_init(&workspace->picker, allocator);
     workspace->options = ws_options_default();
-    workspace->clock_minute = -1;
-    workspace->reg = REG_DEFAULT;
-    ExecStatus status = init_subsystems(workspace);
+    workspace->modal.reg = REG_DEFAULT;
+    TRY(init_subsystems(workspace));
     BufferId first = BUFFER_NULL;
-    if (status == STATUS_OK) {
-        if (path.len == 0) {
-            status = ws_new_scratch(workspace, &first);
-        } else {
-            status = ws_open_file(workspace, scratch, path, &first);
-        }
+    if (path.len == 0) {
+        TRY(ws_new_scratch(workspace, &first));
+    } else {
+        TRY(ws_open_file(workspace, scratch, path, &first));
     }
-    if (status == STATUS_OK) {
-        status = ws_first_view(workspace, first);
-    }
-    if (status != STATUS_OK) {
-        ws_destroy(workspace);
-        return status;
-    }
+    TRY(ws_first_view(workspace, first));
     ws_relayout(workspace);
     return STATUS_OK;
 }
 
 /**
- * initialize a workspace opening multiple files, deduplicating identical real paths.
+ * allocate and initialize a workspace opening multiple files, deduplicating identical real paths.
  *
- * leaves nothing allocated if initialization fails.
+ * leaves nothing allocated and out_ws unchanged if initialization fails.
  *
- * @param workspace workspace storage to initialize, must not be null.
  * @param allocator allocator used for all workspace-owned allocations.
  * @param scratch scratch arena for filesystem path resolution.
  * @param spec initial file path list and terminal dimensions.
+ * @param out_ws non-null output receiving the allocated opaque workspace handle.
  * @return success status STATUS_OK, or an initialization or file error.
  */
-[[nodiscard]] ExecStatus ws_open_all(
-    Workspace* workspace,
+[[nodiscard]] ExecStatus ws_create(
     Allocator allocator,
     Arena* scratch,
-    WsOpenSpec spec
+    WsOpenSpec spec,
+    Workspace** out_ws
 ) {
+    assert(out_ws != nullptr);
+    Workspace* workspace = nullptr;
+    TRY(allocator_new(allocator, Workspace, &workspace));
     ByteSlice first_path = slice_empty();
     if (spec.count > 0) {
         first_path = spec.paths[0];
     }
-    TRY(ws_open_initial(workspace, allocator, scratch, first_path, spec));
-    for (u32 slot = 1; slot < spec.count; slot += 1U) {
+    ExecStatus status = ws_open_initial(workspace, allocator, scratch, first_path, spec);
+    for (u32 slot = 1; status == STATUS_OK && slot < spec.count; slot += 1U) {
         BufferId id = BUFFER_NULL;
-        ExecStatus status = ws_open_file(workspace, scratch, spec.paths[slot], &id);
-        if (status != STATUS_OK) {
-            ws_destroy(workspace);
-            return status;
-        }
+        status = ws_open_file(workspace, scratch, spec.paths[slot], &id);
     }
+    if (status != STATUS_OK) {
+        ws_destroy(workspace);
+        return status;
+    }
+    *out_ws = workspace;
     return STATUS_OK;
 }

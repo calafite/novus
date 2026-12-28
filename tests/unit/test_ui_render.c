@@ -61,13 +61,13 @@ static void tmp_write(const TmpDir* t, const char* name, const char* text) {
 }
 
 static void modern_look(Fx* fx, bool icons) {
-    fx->ws.options.ui = ui_options_default();
-    fx->ws.options.ui.icons = icons;
-    fx->ws.options.ui.inlay_hints = true;
-    fx->ws.options.layout.relative_line_numbers = true;
-    theme_reset_default(fx->ws.theme);
-    fx->ws.clock_minute = 9 * 60 + 5;
-    ws_relayout(&fx->ws);
+    fx->ws->options.ui = ui_options_default();
+    fx->ws->options.ui.icons = icons;
+    fx->ws->options.ui.inlay_hints = true;
+    fx->ws->options.layout.relative_line_numbers = true;
+    theme_reset_default(fx->ws->theme);
+    fx->ws->timing.clock_minute = 9 * 60 + 5;
+    ws_relayout(fx->ws);
     fx_view(fx)->cfg.show_line_numbers = true;
 }
 
@@ -131,7 +131,7 @@ static void test_tabline_active_inactive_and_modified(void) {
             Fx fx = { 0 };
             TmpDir t = { 0 };
             tabs_fixture(&fx, &t, WIDTHS[w], icons != 0);
-            TEST_ASSERT(fx.ws.top_rows == 1U);
+            TEST_ASSERT(fx.ws->view_dims.top_rows == 1U);
             char row[1024];
             (void)row_text(&fx, 0, row, sizeof(row));
             TEST_ASSERT(strstr(row, "main.rs") != nullptr);
@@ -139,14 +139,14 @@ static void test_tabline_active_inactive_and_modified(void) {
             TEST_ASSERT(col >= 0);
             const Cell* a = cell_grid_at(fx.grid, 0, u16_from_u32((uint32_t)col));
             TEST_ASSERT((a->attrs & CELL_ATTR_BOLD) != 0 && (a->attrs & CELL_ATTR_ITALIC) != 0);
-            TEST_ASSERT(color_eq(a->fg, theme_role_color(fx.ws.theme, THEME_ROLE_TAB_ACTIVE_FG)));
+            TEST_ASSERT(color_eq(a->fg, theme_role_color(fx.ws->theme, THEME_ROLE_TAB_ACTIVE_FG)));
             if (WIDTHS[w] >= 80U) {
                 int32_t icol = find_col(&fx, 0, "lib.rs");
                 TEST_ASSERT(icol >= 0 && find_col(&fx, 0, "notes.md") >= 0);
                 const Cell* ic = cell_grid_at(fx.grid, 0, u16_from_u32((uint32_t)icol));
                 TEST_ASSERT((ic->attrs & CELL_ATTR_BOLD) == 0);
                 TEST_ASSERT(
-                    color_eq(ic->fg, theme_role_color(fx.ws.theme, THEME_ROLE_TAB_INACTIVE_FG))
+                    color_eq(ic->fg, theme_role_color(fx.ws->theme, THEME_ROLE_TAB_INACTIVE_FG))
                 );
             }
             TEST_ASSERT(!row_has(&fx, 0, "\xE2\x97\x8F") && !row_has(&fx, 0, " + "));
@@ -172,25 +172,25 @@ static void test_tabline_modes_and_diagnostics(void) {
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, 0, "main.rs W 2"));
 
-    fx.ws.options.ui.tabline = TABLINE_NEVER;
-    ws_relayout(&fx.ws);
+    fx.ws->options.ui.tabline = TABLINE_NEVER;
+    ws_relayout(fx.ws);
     fx_render(&fx);
-    TEST_ASSERT(fx.ws.top_rows == 0);
+    TEST_ASSERT(fx.ws->view_dims.top_rows == 0);
     TEST_ASSERT(!row_has(&fx, 0, "notes.md"));
 
-    fx.ws.options.ui.tabline = TABLINE_ALWAYS;
-    ws_relayout(&fx.ws);
-    TEST_ASSERT(fx.ws.top_rows == 1U);
+    fx.ws->options.ui.tabline = TABLINE_ALWAYS;
+    ws_relayout(fx.ws);
+    TEST_ASSERT(fx.ws->view_dims.top_rows == 1U);
     fx_destroy(&fx);
     tmp_remove(&t);
 
     Fx single = { 0 };
     fx_init_sized(&single, "x\n", TALL, 40);
     modern_look(&single, false);
-    TEST_ASSERT(single.ws.top_rows == 0);
-    single.ws.options.ui.tabline = TABLINE_ALWAYS;
-    ws_relayout(&single.ws);
-    TEST_ASSERT(single.ws.top_rows == 1U);
+    TEST_ASSERT(single.ws->view_dims.top_rows == 0);
+    single.ws->options.ui.tabline = TABLINE_ALWAYS;
+    ws_relayout(single.ws);
+    TEST_ASSERT(single.ws->view_dims.top_rows == 1U);
     fx_destroy(&single);
 }
 
@@ -224,8 +224,8 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "a\nb\nc\nd\ne\n", TALL, u16_from_u32(WIDTHS[w]));
         modern_look(&fx, true);
-        fx.ws.options.ui.tabline = TABLINE_NEVER;
-        ws_relayout(&fx.ws);
+        fx.ws->options.ui.tabline = TABLINE_NEVER;
+        ws_relayout(fx.ws);
         keys(&fx, "jj");
         fx_render(&fx);
         char r2[256];
@@ -259,17 +259,17 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
         uint16_t last = u16_from_u32(WIDTHS[w] - 1U);
         TEST_ASSERT(color_eq(
             cell_grid_at(fx.grid, 2, last)->bg,
-            theme_role_color(fx.ws.theme, THEME_ROLE_CURSORLINE_BG)
+            theme_role_color(fx.ws->theme, THEME_ROLE_CURSORLINE_BG)
         ));
         TEST_ASSERT(!color_eq(
             cell_grid_at(fx.grid, 1, last)->bg,
-            theme_role_color(fx.ws.theme, THEME_ROLE_CURSORLINE_BG)
+            theme_role_color(fx.ws->theme, THEME_ROLE_CURSORLINE_BG)
         ));
-        fx.ws.options.ui.cursorline = false;
+        fx.ws->options.ui.cursorline = false;
         fx_render(&fx);
         TEST_ASSERT(!color_eq(
             cell_grid_at(fx.grid, 2, last)->bg,
-            theme_role_color(fx.ws.theme, THEME_ROLE_CURSORLINE_BG)
+            theme_role_color(fx.ws->theme, THEME_ROLE_CURSORLINE_BG)
         ));
         fx_destroy(&fx);
     }
@@ -284,9 +284,9 @@ static void test_indent_guides(void) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "fn f() {\n        x\n\ty\n  \t z\n\n   w\n}\n", TALL, 40);
         modern_look(&fx, icons != 0);
-        fx.ws.options.ui.tabline = TABLINE_NEVER;
-        fx.ws.options.ui.cursorline = false;
-        ws_relayout(&fx.ws);
+        fx.ws->options.ui.tabline = TABLINE_NEVER;
+        fx.ws->options.ui.cursorline = false;
+        ws_relayout(fx.ws);
         fx_view(&fx)->cfg.show_line_numbers = false;
         fx_view(&fx)->cfg.tabstop = 4;
         keys(&fx, "gg");
@@ -308,7 +308,7 @@ static void test_indent_guides(void) {
         TEST_ASSERT(cell_text_is(&fx, 6, 0, "}"));
         TEST_ASSERT(color_eq(
             cell_grid_at(fx.grid, 1, 4)->fg,
-            theme_role_color(fx.ws.theme, THEME_ROLE_INDENT_GUIDE_FG)
+            theme_role_color(fx.ws->theme, THEME_ROLE_INDENT_GUIDE_FG)
         ));
         FX_TEXT(&fx, "fn f() {\n        x\n\ty\n  \t z\n\n   w\n}\n");
 
@@ -317,7 +317,7 @@ static void test_indent_guides(void) {
         fx_render(&fx);
         TEST_ASSERT(!cell_text_is(&fx, 1, 0, bar));
         TEST_ASSERT(!cell_text_is(&fx, 1, 4, bar));
-        fx.ws.options.ui.indent_guides = false;
+        fx.ws->options.ui.indent_guides = false;
         fx_render(&fx);
         TEST_ASSERT(cell_text_is(&fx, 1, 0, " "));
         fx_destroy(&fx);
@@ -395,26 +395,26 @@ static void test_statusline_render_all_widths(void) {
             }
             TEST_ASSERT(color_eq(
                 cell_grid_at(fx.grid, last, 1)->bg,
-                theme_role_color(fx.ws.theme, THEME_ROLE_MODE_NORMAL_BG)
+                theme_role_color(fx.ws->theme, THEME_ROLE_MODE_NORMAL_BG)
             ));
             keys(&fx, "i");
             fx_render(&fx);
             TEST_ASSERT(row_has(&fx, last, "INSERT"));
             TEST_ASSERT(color_eq(
                 cell_grid_at(fx.grid, last, 1)->bg,
-                theme_role_color(fx.ws.theme, THEME_ROLE_MODE_INSERT_BG)
+                theme_role_color(fx.ws->theme, THEME_ROLE_MODE_INSERT_BG)
             ));
             keys(&fx, "<Esc>v");
             fx_render(&fx);
             TEST_ASSERT(row_has(&fx, last, "SELECT"));
             TEST_ASSERT(color_eq(
                 cell_grid_at(fx.grid, last, 1)->bg,
-                theme_role_color(fx.ws.theme, THEME_ROLE_MODE_SELECT_BG)
+                theme_role_color(fx.ws->theme, THEME_ROLE_MODE_SELECT_BG)
             ));
-            fx.ws.options.ui.clock = false;
+            fx.ws->options.ui.clock = false;
             fx_render(&fx);
             TEST_ASSERT(!row_has(&fx, last, "09:05"));
-            fx.ws.options.ui.powerline = false;
+            fx.ws->options.ui.powerline = false;
             fx_render(&fx);
             TEST_ASSERT(!row_has(&fx, last, "SELECT") && row_has(&fx, last, "SEL"));
             fx_destroy(&fx);
@@ -426,13 +426,13 @@ static void test_clock_is_injected(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x\n", TALL, 80);
     modern_look(&fx, false);
-    fx.ws.clock_minute = 23 * 60 + 59;
+    fx.ws->timing.clock_minute = 23 * 60 + 59;
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, TALL - 1U, "23:59"));
-    fx.ws.clock_minute = 0;
+    fx.ws->timing.clock_minute = 0;
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, TALL - 1U, "00:00"));
-    fx.ws.clock_minute = -1;
+    fx.ws->timing.clock_minute = -1;
     fx_render(&fx);
     TEST_ASSERT(!row_has(&fx, TALL - 1U, ":0"));
     fx_destroy(&fx);
@@ -494,7 +494,7 @@ static void test_git_head_variants(void) {
     fx_init_sized(&fx, "", TALL, 140);
     modern_look(&fx, false);
     open_in(&fx, &t, "a/src/deep/f.c");
-    fx.ws.message_len = 0;
+    fx.ws->msg_log->message_len = 0;
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, TALL - 1U, "git main"));
     char hp[300];
@@ -503,7 +503,7 @@ static void test_git_head_variants(void) {
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, TALL - 1U, "git main"));
     keys(&fx, ":w<CR>");
-    fx.ws.message_len = 0;
+    fx.ws->msg_log->message_len = 0;
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, TALL - 1U, "git other"));
     fx_destroy(&fx);
@@ -525,7 +525,7 @@ static void test_command_feedback(void) {
     keys(&fx, "ix<Esc>:w<CR>");
     test_fmt(want, sizeof(want), "\"%s/one.txt\" 2L, 19B written", t.dir);
     TEST_ASSERT(fx_message_is(&fx, want));
-    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(!fx.ws->msg_log->message_is_error);
     open_in(&fx, &t, "two.txt");
     keys(&fx, ":b one<CR>");
     test_fmt(want, sizeof(want), "buffer 2/2: \"%s/one.txt\"", t.dir);
@@ -538,27 +538,27 @@ static void test_command_feedback(void) {
     keys(&fx, ":set cursorline false<CR>");
     TEST_ASSERT(fx_message_is(&fx, "cursorline = false"));
     keys(&fx, ":map normal H goto_line_start<CR>");
-    TEST_ASSERT(fx.ws.message_len > 0 && !fx.ws.message_is_error);
+    TEST_ASSERT(fx.ws->msg_log->message_len > 0 && !fx.ws->msg_log->message_is_error);
     keys(&fx, ":set nosuch 1<CR>");
-    TEST_ASSERT(fx_message_is(&fx, "unknown option") && fx.ws.message_is_error);
+    TEST_ASSERT(fx_message_is(&fx, "unknown option") && fx.ws->msg_log->message_is_error);
     fx_render(&fx);
     bool found_error_face = false;
     for (uint16_t c = 0; c < cell_grid_cols(fx.grid); c += 1U) {
         if (color_eq(
                 cell_grid_at(fx.grid, TALL - 1U, c)->fg,
-                theme_role_color(fx.ws.theme, THEME_ROLE_MESSAGE_ERROR_FG)
+                theme_role_color(fx.ws->theme, THEME_ROLE_MESSAGE_ERROR_FG)
             )) {
             found_error_face = true;
         }
     }
     TEST_ASSERT(found_error_face);
     keys(&fx, "ix<Esc>:q<CR>");
-    TEST_ASSERT(fx.ws.message_is_error && fx.ws.message_len > 0);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error && fx.ws->msg_log->message_len > 0);
     keys(&fx, ":e<CR>");
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
     keys(&fx, ":e!<CR>");
-    TEST_ASSERT(!fx.ws.message_is_error);
-    TEST_ASSERT(fx_message_is(&fx, "\"x\" ") == false && fx.ws.message_len > 0);
+    TEST_ASSERT(!fx.ws->msg_log->message_is_error);
+    TEST_ASSERT(fx_message_is(&fx, "\"x\" ") == false && fx.ws->msg_log->message_len > 0);
     keys(&fx, "u");
     TEST_ASSERT(fx_message_is(&fx, "already at oldest change") || fx_message_is(&fx, "undo"));
     keys(&fx, "yy");
@@ -583,16 +583,16 @@ static void add_styled_hint(Fx* fx, uint64_t byte, const char* text, LayoutVirtu
 }
 
 static void finish_hints(Fx* fx) {
-    lsp_ui_stamp_hints(fx->ws.lspui, lsp_doc_hints_mut(fx_slot(fx)->lsp));
+    lsp_ui_stamp_hints(fx->ws->lspui, lsp_doc_hints_mut(fx_slot(fx)->lsp));
 }
 
 static void hints_fixture(Fx* fx, const char* text, uint32_t cols) {
     fx_init_sized(fx, text, TALL, u16_from_u32(cols));
     modern_look(fx, true);
-    fx->ws.options.ui.tabline = TABLINE_NEVER;
-    fx->ws.options.ui.cursorline = false;
-    fx->ws.options.ui.indent_guides = false;
-    ws_relayout(&fx->ws);
+    fx->ws->options.ui.tabline = TABLINE_NEVER;
+    fx->ws->options.ui.cursorline = false;
+    fx->ws->options.ui.indent_guides = false;
+    ws_relayout(fx->ws);
     fx_view(fx)->cfg.show_line_numbers = false;
 }
 
@@ -605,7 +605,7 @@ static void test_inlay_hint_layout_and_cursor(void) {
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "let x: i32 = 1;"));
     const Cell* hint = cell_grid_at(fx.grid, 0, 5);
     TEST_ASSERT((hint->attrs & CELL_ATTR_ITALIC) != 0);
-    TEST_ASSERT(color_eq(hint->fg, theme_role_color(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG)));
+    TEST_ASSERT(color_eq(hint->fg, theme_role_color(fx.ws->theme, THEME_ROLE_INLAY_HINT_FG)));
     FX_TEXT(&fx, "let x = 1;\n");
 
     FX_SET(&fx, 0, fwd(4, 5));
@@ -657,9 +657,9 @@ static void test_inlay_hint_wrap_and_insert_cursor(void) {
 static void test_inlay_hint_kind_colors_and_fallback(void) {
     Fx fx = { 0 };
     hints_fixture(&fx, "ab = 1;\n", 40);
-    theme_set_role(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG, color_rgb(180, 180, 180));
-    theme_set_role(fx.ws.theme, THEME_ROLE_SYN_TYPE, color_rgb(240, 80, 80));
-    theme_set_role(fx.ws.theme, THEME_ROLE_SYN_VARIABLE, color_rgb(80, 180, 240));
+    theme_set_role(fx.ws->theme, THEME_ROLE_INLAY_HINT_FG, color_rgb(180, 180, 180));
+    theme_set_role(fx.ws->theme, THEME_ROLE_SYN_TYPE, color_rgb(240, 80, 80));
+    theme_set_role(fx.ws->theme, THEME_ROLE_SYN_VARIABLE, color_rgb(80, 180, 240));
     add_styled_hint(&fx, 2, ": T", LAYOUT_VIRT_STYLE_TYPE);
     add_styled_hint(&fx, 2, " p", LAYOUT_VIRT_STYLE_PARAMETER);
     add_hint(&fx, 2, " ?");
@@ -669,25 +669,25 @@ static void test_inlay_hint_kind_colors_and_fallback(void) {
     const Cell* type_cell = cell_grid_at(fx.grid, 0, 4);
     const Cell* parameter_cell = cell_grid_at(fx.grid, 0, 6);
     const Cell* ordinary_cell = cell_grid_at(fx.grid, 0, 8);
-    TEST_ASSERT(color_eq(type_cell->fg, theme_role_color(fx.ws.theme, THEME_ROLE_SYN_TYPE)));
+    TEST_ASSERT(color_eq(type_cell->fg, theme_role_color(fx.ws->theme, THEME_ROLE_SYN_TYPE)));
     TEST_ASSERT(
-        color_eq(parameter_cell->fg, theme_role_color(fx.ws.theme, THEME_ROLE_SYN_VARIABLE))
+        color_eq(parameter_cell->fg, theme_role_color(fx.ws->theme, THEME_ROLE_SYN_VARIABLE))
     );
     TEST_ASSERT(
-        color_eq(ordinary_cell->fg, theme_role_color(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG))
+        color_eq(ordinary_cell->fg, theme_role_color(fx.ws->theme, THEME_ROLE_INLAY_HINT_FG))
     );
     TEST_ASSERT(!color_eq(type_cell->fg, parameter_cell->fg));
     TEST_ASSERT(!color_eq(type_cell->fg, ordinary_cell->fg));
     TEST_ASSERT(!color_eq(parameter_cell->fg, ordinary_cell->fg));
 
-    theme_set_role(fx.ws.theme, THEME_ROLE_SYN_TYPE, color_default());
-    theme_set_role(fx.ws.theme, THEME_ROLE_SYN_VARIABLE, color_default());
+    theme_set_role(fx.ws->theme, THEME_ROLE_SYN_TYPE, color_default());
+    theme_set_role(fx.ws->theme, THEME_ROLE_SYN_VARIABLE, color_default());
     fx_render(&fx);
     TEST_ASSERT(color_eq(
-        cell_grid_at(fx.grid, 0, 4)->fg, theme_role_color(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG)
+        cell_grid_at(fx.grid, 0, 4)->fg, theme_role_color(fx.ws->theme, THEME_ROLE_INLAY_HINT_FG)
     ));
     TEST_ASSERT(color_eq(
-        cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(fx.ws.theme, THEME_ROLE_INLAY_HINT_FG)
+        cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(fx.ws->theme, THEME_ROLE_INLAY_HINT_FG)
     ));
     fx_destroy(&fx);
 }
@@ -715,10 +715,10 @@ static void test_inlay_hint_remap_and_refresh(void) {
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab: T = 1;"));
 
     lsp_hints_clear(h);
-    lsp_ui_stamp_hints(fx.ws.lspui, h);
+    lsp_ui_stamp_hints(fx.ws->lspui, h);
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab = 1;"));
-    fx.ws.options.ui.inlay_hints = false;
+    fx.ws->options.ui.inlay_hints = false;
     add_hint(&fx, 2, ": T");
     finish_hints(&fx);
     fx_render(&fx);
@@ -730,30 +730,30 @@ static void test_ui_options_roundtrip(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x\n", TALL, 60);
     keys(&fx, ":set tabline always<CR>");
-    TEST_ASSERT(fx.ws.options.ui.tabline == TABLINE_ALWAYS && fx.ws.top_rows == 1U);
+    TEST_ASSERT(fx.ws->options.ui.tabline == TABLINE_ALWAYS && fx.ws->view_dims.top_rows == 1U);
     keys(&fx, ":set tabline never<CR>");
-    TEST_ASSERT(fx.ws.top_rows == 0);
+    TEST_ASSERT(fx.ws->view_dims.top_rows == 0);
     keys(&fx, ":set tabline sometimes<CR>");
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
     keys(&fx, ":set cursorline<CR>");
     keys(&fx, ":set indent_guides true<CR>");
-    TEST_ASSERT(fx.ws.options.ui.indent_guides);
+    TEST_ASSERT(fx.ws->options.ui.indent_guides);
     keys(&fx, ":set inlay_hints false<CR>");
-    TEST_ASSERT(!fx.ws.options.ui.inlay_hints);
+    TEST_ASSERT(!fx.ws->options.ui.inlay_hints);
     keys(&fx, ":set icons false<CR>");
-    TEST_ASSERT(!fx.ws.options.ui.icons);
+    TEST_ASSERT(!fx.ws->options.ui.icons);
     keys(&fx, ":set clock true<CR>");
-    TEST_ASSERT(fx.ws.options.ui.clock);
+    TEST_ASSERT(fx.ws->options.ui.clock);
     keys(&fx, ":set nowhich_key<CR>");
-    TEST_ASSERT(!fx.ws.options.ui.which_key);
+    TEST_ASSERT(!fx.ws->options.ui.which_key);
     keys(&fx, ":set which_key<CR>");
-    TEST_ASSERT(fx.ws.options.ui.which_key);
+    TEST_ASSERT(fx.ws->options.ui.which_key);
     keys(&fx, ":set which_key false<CR>");
-    TEST_ASSERT(!fx.ws.options.ui.which_key);
+    TEST_ASSERT(!fx.ws->options.ui.which_key);
     keys(&fx, ":set relativenumber true<CR>");
-    TEST_ASSERT(fx.ws.options.layout.relative_line_numbers);
+    TEST_ASSERT(fx.ws->options.layout.relative_line_numbers);
     keys(&fx, ":set statusline plain<CR>");
-    TEST_ASSERT(!fx.ws.options.ui.powerline);
+    TEST_ASSERT(!fx.ws->options.ui.powerline);
     fx_destroy(&fx);
 }
 
@@ -852,14 +852,14 @@ static void test_which_key_registers_and_suppression(void) {
     TEST_ASSERT(!grid_has(&fx, "registers"));
 
     keys(&fx, ":set nowhich_key<CR>");
-    TEST_ASSERT(!fx.ws.options.ui.which_key);
+    TEST_ASSERT(!fx.ws->options.ui.which_key);
     keys(&fx, "g");
     fx_render(&fx);
     TEST_ASSERT(!grid_has(&fx, "definition"));
     keys(&fx, "<Esc>");
 
-    fx.ws.options.ui = ui_options_classic();
-    TEST_ASSERT(!fx.ws.options.ui.which_key);
+    fx.ws->options.ui = ui_options_classic();
+    TEST_ASSERT(!fx.ws->options.ui.which_key);
     keys(&fx, "\"");
     fx_render(&fx);
     TEST_ASSERT(!grid_has(&fx, "registers"));

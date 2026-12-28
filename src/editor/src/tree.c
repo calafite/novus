@@ -65,14 +65,14 @@ u16 tree_effective_cols(const Workspace* workspace) {
     if (!workspace->tree.visible) {
         return 0;
     }
-    if (workspace->cols < TREE_AUTOHIDE_COLS) {
+    if (workspace->view_dims.cols < TREE_AUTOHIDE_COLS) {
         return 0;
     }
-    if (workspace->rows < TREE_MIN_ROWS) {
+    if (workspace->view_dims.rows < TREE_MIN_ROWS) {
         return 0;
     }
     u32 want = max_u32(workspace->options.ui.tree_width, TREE_MIN_COLS);
-    return narrow_u16(min_u32(want, static_cast(u32, workspace->cols) / 2U));
+    return narrow_u16(min_u32(want, static_cast(u32, workspace->view_dims.cols) / 2U));
 }
 
 /**
@@ -84,9 +84,10 @@ u16 tree_effective_cols(const Workspace* workspace) {
  */
 static u32 pane_rows(const Workspace* workspace) {
     assert(workspace != nullptr);
-    u32 taken = static_cast(u32, workspace->reserved_rows) + workspace->top_rows;
-    if (workspace->rows > taken) {
-        return static_cast(u32, workspace->rows) - taken;
+    u32 taken =
+        static_cast(u32, workspace->view_dims.reserved_rows) + workspace->view_dims.top_rows;
+    if (workspace->view_dims.rows > taken) {
+        return static_cast(u32, workspace->view_dims.rows) - taken;
     }
     return 0U;
 }
@@ -100,7 +101,7 @@ static u32 pane_rows(const Workspace* workspace) {
  */
 u32 tree_list_rows(const Workspace* workspace) {
     assert(workspace != nullptr);
-    if (workspace->tree_cols == 0) {
+    if (workspace->view_dims.tree_cols == 0) {
         return 0;
     }
     u32 rows = pane_rows(workspace);
@@ -269,7 +270,7 @@ static ExecStatus load_root(Workspace* workspace, Arena* scratch, ByteSlice dire
  */
 static void relayout(Workspace* workspace) {
     assert(workspace != nullptr);
-    ws_resize(workspace, workspace->rows, workspace->cols);
+    ws_resize(workspace, workspace->view_dims.rows, workspace->view_dims.cols);
 }
 
 /**
@@ -331,7 +332,7 @@ void tree_leave_focus(Workspace* workspace) {
     if (!was_visible) {
         relayout(workspace);
     }
-    if (workspace->tree_cols == 0) {
+    if (workspace->view_dims.tree_cols == 0) {
         ws_set_error(workspace, "terminal too narrow for the file tree");
         return STATUS_OK;
     }
@@ -403,7 +404,7 @@ void tree_hide(Workspace* workspace) {
         workspace->tree.visible = true;
         relayout(workspace);
     }
-    if (workspace->tree_cols > 0) {
+    if (workspace->view_dims.tree_cols > 0) {
         workspace->tree.focused = true;
     }
     tree_say(workspace, "tree root ", ftree_root(workspace->tree.model), "", false);
@@ -466,7 +467,7 @@ bool tree_is_command(ByteSlice command) {
             return STATUS_ERR_INVALID;
         }
         ExecStatus status = tree_refresh(workspace, scratch);
-        if (status == STATUS_OK && workspace->message_len == 0) {
+        if (status == STATUS_OK && workspace->msg_log->message_len == 0) {
             ws_set_message(workspace, "tree refreshed");
         }
         return status;
@@ -493,7 +494,7 @@ bool tree_is_command(ByteSlice command) {
 [[nodiscard]] ExecStatus tree_sync(Workspace* workspace, Arena* scratch) {
     assert(workspace != nullptr);
     TreeState* tree = &workspace->tree;
-    if (!tree->visible || workspace->tree_cols == 0) {
+    if (!tree->visible || workspace->view_dims.tree_cols == 0) {
         return STATUS_OK;
     }
     if (!ftree_has_root(tree->model)) {
@@ -617,8 +618,8 @@ static ExecStatus open_selected(Workspace* workspace, Arena* scratch) {
     if (status != STATUS_OK) {
         return tree_soft_error(workspace, status, "path too deep");
     }
-    workspace->message_len = 0;
-    workspace->message_is_error = false;
+    workspace->msg_log->message_len = 0;
+    workspace->msg_log->message_is_error = false;
     BufferId id = BUFFER_NULL;
     status = ws_open_file(workspace, scratch, path, &id);
     if (status != STATUS_OK) {
@@ -629,10 +630,11 @@ static ExecStatus open_selected(Workspace* workspace, Arena* scratch) {
         return tree_soft_error(workspace, status, message);
     }
     if (!buffer_id_eq(ws_focused_view_const(workspace)->buffer, id)) {
-        TRY(ws_show_opened(workspace, workspace->focus, id));
+        TRY(ws_show_opened(workspace, session_focus(workspace->session), id));
     }
     tree_leave_focus(workspace);
-    if (workspace->message_len == 0 && buffer_has_stat(ws_buffer_const(workspace, id)->buf)) {
+    const bool no_message = workspace->msg_log->message_len == 0;
+    if (no_message && buffer_has_stat(ws_buffer_const(workspace, id)->buf)) {
         feedback_file(workspace, id, "opened");
     }
     return STATUS_OK;
@@ -831,7 +833,7 @@ static ExecStatus codepoint_key(Workspace* workspace, Arena* scratch, u32 codepo
     case 'R': {
         ws_set_message(workspace, "");
         ExecStatus status = tree_refresh(workspace, scratch);
-        if (status == STATUS_OK && workspace->message_len == 0) {
+        if (status == STATUS_OK && workspace->msg_log->message_len == 0) {
             ws_set_message(workspace, "tree refreshed");
         }
         return status;

@@ -85,7 +85,7 @@ static const char* cstr_from_buf(const ByteBuffer* buf) {
 }
 
 static bool prompt_text_is(const Fx* fx, const char* expect) {
-    return slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr(expect));
+    return slice_eq(byte_buffer_slice(fx->ws->prompt.text), slice_from_cstr(expect));
 }
 
 static void test_fs_helpers(void) {
@@ -189,7 +189,7 @@ static void test_file_and_quit_commands(void) {
 
     keys(&fx, ":e!<CR>");
     FX_TEXT(&fx, "alpha\n");
-    TEST_ASSERT(!ws_focused_dirty(&fx.ws));
+    TEST_ASSERT(!ws_focused_dirty(fx.ws));
 
     keys(&fx, "iY<Esc>");
     keys(&fx, ":w<CR>");
@@ -207,7 +207,7 @@ static void test_file_and_quit_commands(void) {
     append_nul(cmd);
     keys(&fx, cstr_from_buf(cmd));
     keys(&fx, "<CR>");
-    TEST_ASSERT(ws_view_count(&fx.ws) == 2U);
+    TEST_ASSERT(ws_view_count(fx.ws) == 2U);
     FX_TEXT(&fx, "beta\n");
 
     byte_buffer_clear(cmd);
@@ -219,24 +219,24 @@ static void test_file_and_quit_commands(void) {
     TEST_ASSERT(fx_message_is(&fx, "file already open in another buffer"));
 
     keys(&fx, ":q<CR>");
-    TEST_ASSERT(ws_view_count(&fx.ws) == 1U && !fx.ws.quit_requested);
+    TEST_ASSERT(ws_view_count(fx.ws) == 1U && !fx.ws->modal.quit_requested);
 
     keys(&fx, ":sp<CR>");
-    TEST_ASSERT(ws_view_count(&fx.ws) == 2U);
+    TEST_ASSERT(ws_view_count(fx.ws) == 2U);
     keys(&fx, "iQ<Esc>:qa<CR>");
-    TEST_ASSERT(!fx.ws.quit_requested);
+    TEST_ASSERT(!fx.ws->modal.quit_requested);
     TEST_ASSERT(fx_message_is(&fx, "unsaved changes: use :qa! to quit"));
     keys(&fx, ":qa!<CR>");
-    TEST_ASSERT(fx.ws.quit_requested);
-    fx.ws.quit_requested = false;
+    TEST_ASSERT(fx.ws->modal.quit_requested);
+    fx.ws->modal.quit_requested = false;
 
     keys(&fx, ":only<CR>");
-    TEST_ASSERT(ws_view_count(&fx.ws) == 1U);
+    TEST_ASSERT(ws_view_count(fx.ws) == 1U);
     keys(&fx, ":wq<CR>");
-    TEST_ASSERT(fx.ws.quit_requested);
+    TEST_ASSERT(fx.ws->modal.quit_requested);
     read_file_expect(scratch, cstr_from_buf(pa), "YZQalpha\n");
 
-    fx.ws.quit_requested = false;
+    fx.ws->modal.quit_requested = false;
     keys(&fx, ":enew<CR>");
     FX_TEXT(&fx, "");
     TEST_ASSERT(buffer_file_path(fx_buf_c(&fx)).len == 0);
@@ -247,7 +247,7 @@ static void test_file_and_quit_commands(void) {
     keys(&fx, "iB<Esc>:wa<CR>");
     read_file_expect(scratch, cstr_from_buf(pb), "Bbeta\n");
     keys(&fx, "iC<Esc>:wqa<CR>");
-    TEST_ASSERT(fx.ws.quit_requested);
+    TEST_ASSERT(fx.ws->modal.quit_requested);
     read_file_expect(scratch, cstr_from_buf(pb), "BCbeta\n");
 
     fx_destroy(&fx);
@@ -286,14 +286,14 @@ static void test_buffer_commands(void) {
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 10, 60);
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("e ")) != STATUS_OK);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("e ")) != STATUS_OK);
     BufferId id1 = BUFFER_NULL;
     BufferId id2 = BUFFER_NULL;
     BufferId id3 = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p1), &id1) == STATUS_OK);
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p2), &id2) == STATUS_OK);
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p3), &id3) == STATUS_OK);
-    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, id1) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, byte_buffer_slice(p1), &id1) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, byte_buffer_slice(p2), &id2) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, byte_buffer_slice(p3), &id3) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), id1) == STATUS_OK);
     FX_TEXT(&fx, "one");
 
     keys(&fx, ":bn<CR>");
@@ -320,7 +320,7 @@ static void test_buffer_commands(void) {
     keys(&fx, "ix<Esc>:bd<CR>");
     TEST_ASSERT(fx_message_is(&fx, "unsaved changes: use :bd! to force"));
     keys(&fx, ":bd!<CR>");
-    TEST_ASSERT(ws_buffer_count(&fx.ws) == 3U);
+    TEST_ASSERT(ws_buffer_count(fx.ws) == 3U);
 
     fx_destroy(&fx);
     TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(p3)) == STATUS_OK);
@@ -340,7 +340,7 @@ static void test_set_options_and_propagation(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "a\nb\nc\n", 10, 60);
     keys(&fx, ":vs<CR>");
-    TEST_ASSERT(ws_view_count(&fx.ws) == 2U);
+    TEST_ASSERT(ws_view_count(fx.ws) == 2U);
 
     keys(&fx, ":set tabstop 8<CR>");
     keys(&fx, ":set expandtab false<CR>");
@@ -351,19 +351,19 @@ static void test_set_options_and_propagation(void) {
     keys(&fx, ":set width_mode legacy<CR>");
     keys(&fx, ":set undolimit 5<CR>");
 
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 8U);
-    TEST_ASSERT(!fx.ws.options.expandtab);
-    TEST_ASSERT(!fx.ws.options.layout.wrap);
-    TEST_ASSERT(!fx.ws.options.layout.wordwrap);
-    TEST_ASSERT(fx.ws.options.layout.show_line_numbers);
-    TEST_ASSERT(fx.ws.options.layout.relative_line_numbers);
-    TEST_ASSERT(fx.ws.options.layout.width_mode == WIDTH_MODE_LEGACY);
-    TEST_ASSERT(fx.ws.options.width_mode_overridden);
-    TEST_ASSERT(fx.ws.options.undo_limit == 5U);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 8U);
+    TEST_ASSERT(!fx.ws->options.expandtab);
+    TEST_ASSERT(!fx.ws->options.layout.wrap);
+    TEST_ASSERT(!fx.ws->options.layout.wordwrap);
+    TEST_ASSERT(fx.ws->options.layout.show_line_numbers);
+    TEST_ASSERT(fx.ws->options.layout.relative_line_numbers);
+    TEST_ASSERT(fx.ws->options.layout.width_mode == WIDTH_MODE_LEGACY);
+    TEST_ASSERT(fx.ws->options.width_mode_overridden);
+    TEST_ASSERT(fx.ws->options.undo_limit == 5U);
 
-    for (ViewId v = ws_next_view(&fx.ws, VIEW_NULL); !view_id_is_null(v);
-         v = ws_next_view(&fx.ws, v)) {
-        const View* view = ws_view_const(&fx.ws, v);
+    for (ViewId v = ws_next_view(fx.ws, VIEW_NULL); !view_id_is_null(v);
+         v = ws_next_view(fx.ws, v)) {
+        const View* view = ws_view_const(fx.ws, v);
         TEST_ASSERT(view->cfg.tabstop == 8U);
         TEST_ASSERT(!view->cfg.wrap);
         TEST_ASSERT(!view->cfg.wordwrap);
@@ -374,11 +374,11 @@ static void test_set_options_and_propagation(void) {
     TEST_ASSERT(buffer_undo_limit(fx_buf_c(&fx)) == 5U);
 
     BufferId scratch_id = BUFFER_NULL;
-    TEST_ASSERT(ws_new_scratch(&fx.ws, &scratch_id) == STATUS_OK);
-    TEST_ASSERT(buffer_undo_limit(ws_buffer_const(&fx.ws, scratch_id)->buf) == 5U);
+    TEST_ASSERT(ws_new_scratch(fx.ws, &scratch_id) == STATUS_OK);
+    TEST_ASSERT(buffer_undo_limit(ws_buffer_const(fx.ws, scratch_id)->buf) == 5U);
 
     keys(&fx, ":set undolimit 0<CR>");
-    TEST_ASSERT(fx.ws.options.undo_limit == UNDO_LIMIT_UNLIMITED);
+    TEST_ASSERT(fx.ws->options.undo_limit == UNDO_LIMIT_UNLIMITED);
     TEST_ASSERT(buffer_undo_limit(fx_buf_c(&fx)) == UNDO_LIMIT_UNLIMITED);
 
     keys(&fx, ":set tabstop 99<CR>");
@@ -386,13 +386,13 @@ static void test_set_options_and_propagation(void) {
     keys(&fx, ":set width_mode bogus<CR>");
     TEST_ASSERT(fx_message_is(&fx, "width_mode must be unicode or legacy"));
     keys(&fx, ":set noexpandtab<CR>");
-    TEST_ASSERT(!fx.ws.options.expandtab);
+    TEST_ASSERT(!fx.ws->options.expandtab);
     keys(&fx, ":set expandtab<CR>");
-    TEST_ASSERT(fx.ws.options.expandtab);
+    TEST_ASSERT(fx.ws->options.expandtab);
     keys(&fx, ":set nonumber<CR>");
-    TEST_ASSERT(!fx.ws.options.layout.show_line_numbers);
+    TEST_ASSERT(!fx.ws->options.layout.show_line_numbers);
     keys(&fx, ":set norelativenumber<CR>");
-    TEST_ASSERT(!fx.ws.options.layout.relative_line_numbers);
+    TEST_ASSERT(!fx.ws->options.layout.relative_line_numbers);
 
     fx_destroy(&fx);
 }
@@ -409,8 +409,8 @@ static void test_map_and_unmap(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 10, 60);
     BufferId id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p), &id) == STATUS_OK);
-    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, byte_buffer_slice(p), &id) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), id) == STATUS_OK);
 
     keys(&fx, ":map normal <space>w :write<CR>");
     keys(&fx, ":map normal <space>t :set tabstop 8<CR>");
@@ -422,7 +422,7 @@ static void test_map_and_unmap(void) {
     keys(&fx, "iZ<Esc> w");
     read_file_expect(scratch, cstr_from_buf(p), "Zabc\n");
     keys(&fx, " t");
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 8U);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 8U);
 
     keys(&fx, "]z");
     FX_SELS(&fx, fwd(3, 4));
@@ -465,17 +465,17 @@ static void test_palette_and_themes(void) {
     keys(&fx, ":palette sel_primary #445566<CR>");
     keys(&fx, ":palette keyword #ff00aa<CR>");
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x11, 0x22, 0x33))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_BG), color_rgb(0x11, 0x22, 0x33))
     );
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_FG), color_rgb(0xAA, 0xBB, 0xCC))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_FG), color_rgb(0xAA, 0xBB, 0xCC))
     );
     TEST_ASSERT(color_eq(
-        theme_role_color(fx.ws.theme, THEME_ROLE_SELECTION_BG), color_rgb(0x44, 0x55, 0x66)
+        theme_role_color(fx.ws->theme, THEME_ROLE_SELECTION_BG), color_rgb(0x44, 0x55, 0x66)
     ));
-    TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_SYN_KEYWORD), color_rgb(0xFF, 0x00, 0xAA))
-    );
+    TEST_ASSERT(color_eq(
+        theme_role_color(fx.ws->theme, THEME_ROLE_SYN_KEYWORD), color_rgb(0xFF, 0x00, 0xAA)
+    ));
 
     fx_render(&fx);
     TEST_ASSERT(color_eq(cell_grid_at(fx.grid, 0, 1)->bg, color_rgb(0x11, 0x22, 0x33)));
@@ -489,30 +489,30 @@ static void test_palette_and_themes(void) {
 
     keys(&fx, ":theme gruvbox<CR>");
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x28, 0x28, 0x28))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_BG), color_rgb(0x28, 0x28, 0x28))
     );
     keys(&fx, ":palette nord<CR>");
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x2E, 0x34, 0x40))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_BG), color_rgb(0x2E, 0x34, 0x40))
     );
     keys(&fx, ":theme light<CR>");
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0xF8, 0xFA, 0xFC))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_BG), color_rgb(0xF8, 0xFA, 0xFC))
     );
     keys(&fx, ":theme dark<CR>");
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x18, 0x18, 0x1B))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_BG), color_rgb(0x18, 0x18, 0x1B))
     );
     keys(&fx, ":theme default<CR>");
     Theme* expected = nullptr;
     TEST_ASSERT(theme_create(allocator_heap(), &expected) == STATUS_OK);
     TEST_ASSERT(color_eq(
-        theme_role_color(fx.ws.theme, THEME_ROLE_BG), theme_role_color(expected, THEME_ROLE_BG)
+        theme_role_color(fx.ws->theme, THEME_ROLE_BG), theme_role_color(expected, THEME_ROLE_BG)
     ));
     theme_destroy(expected);
-    TEST_ASSERT(!color_is_default(theme_role_color(fx.ws.theme, THEME_ROLE_BG)));
+    TEST_ASSERT(!color_is_default(theme_role_color(fx.ws->theme, THEME_ROLE_BG)));
     keys(&fx, ":theme terminal<CR>");
-    TEST_ASSERT(color_is_default(theme_role_color(fx.ws.theme, THEME_ROLE_BG)));
+    TEST_ASSERT(color_is_default(theme_role_color(fx.ws->theme, THEME_ROLE_BG)));
 
     keys(&fx, ":set number true<CR>");
     keys(&fx, ":palette bg #102030<CR>");
@@ -567,9 +567,9 @@ static void test_prompt_editing_scroll_and_completion(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", 8, 10);
     keys(&fx, ":");
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
-    TEST_ASSERT(fx.ws.reserved_rows == 1U);
-    TEST_ASSERT(render_cursor_shape(&fx.ws) == CURSOR_BAR_STEADY);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND);
+    TEST_ASSERT(fx.ws->view_dims.reserved_rows == 1U);
+    TEST_ASSERT(render_cursor_shape(fx.ws) == CURSOR_BAR_STEADY);
 
     keys(&fx, "set wrap");
     fx_render(&fx);
@@ -585,24 +585,24 @@ static void test_prompt_editing_scroll_and_completion(void) {
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'w');
     TEST_ASSERT(prompt_text_is(&fx, "set wrap "));
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'a');
-    TEST_ASSERT(fx.ws.prompt.cursor == 0);
+    TEST_ASSERT(fx.ws->prompt.cursor == 0);
     keys(&fx, "x");
     TEST_ASSERT(prompt_text_is(&fx, "xset wrap "));
     keys(&fx, "<Left><Del>");
     TEST_ASSERT(prompt_text_is(&fx, "set wrap "));
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'e');
-    TEST_ASSERT(fx.ws.prompt.cursor == 9U);
+    TEST_ASSERT(fx.ws->prompt.cursor == 9U);
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'u');
     TEST_ASSERT(prompt_text_is(&fx, ""));
 
     keys(&fx, "set tabstop 8<Esc>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(fx.ws.reserved_rows == 0);
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 4U);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->view_dims.reserved_rows == 0);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 4U);
 
     keys(&fx, ":abc");
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'c');
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL && fx.ws.reserved_rows == 0);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL && fx.ws->view_dims.reserved_rows == 0);
 
     keys(&fx, ":e\xCC\x81\xE6\x97\xA5");
     fx_render(&fx);
@@ -611,12 +611,12 @@ static void test_prompt_editing_scroll_and_completion(void) {
     TEST_ASSERT(prompt_text_is(&fx, "\xE6\x97\xA5"));
     keys(&fx, "12345678\xE6\x97\xA5");
     fx_render(&fx);
-    TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 7U && fx.cursor.col < fx.ws.cols);
+    TEST_ASSERT(fx.cursor.visible && fx.cursor.row == 7U && fx.cursor.col < fx.ws->view_dims.cols);
     keys(&fx, "<Esc>");
 
     keys(&fx, ":vs<CR>");
-    TEST_ASSERT(ws_view_count(&fx.ws) == 2U);
-    TEST_ASSERT(fx.ws.reserved_rows == 0);
+    TEST_ASSERT(ws_view_count(fx.ws) == 2U);
+    TEST_ASSERT(fx.ws->view_dims.reserved_rows == 0);
     keys(&fx, ":only<CR>");
 
     keys(&fx, ":se<Tab>");
@@ -628,7 +628,7 @@ static void test_prompt_editing_scroll_and_completion(void) {
     fx_key(&fx, KEY_TAB, KEY_MOD_SHIFT, 0);
     TEST_ASSERT(prompt_text_is(&fx, "set wrap false"));
     keys(&fx, "<CR>");
-    TEST_ASSERT(!fx.ws.options.layout.wrap);
+    TEST_ASSERT(!fx.ws->options.layout.wrap);
 
     keys(&fx, ":set tabs<Tab>");
     TEST_ASSERT(prompt_text_is(&fx, "set tabstop"));
@@ -740,24 +740,24 @@ static void test_rc_sourcing_and_skip(void) {
 
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
-    TEST_ASSERT(ex_load_rc(&fx.ws, fx.frame, byte_buffer_slice(rc), false) == STATUS_OK);
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 2U);
-    TEST_ASSERT(fx.ws.options.layout.relative_line_numbers);
-    TEST_ASSERT(fx.ws.options.layout.width_mode == WIDTH_MODE_LEGACY);
-    TEST_ASSERT(fx.ws.options.width_mode_overridden);
+    TEST_ASSERT(ex_load_rc(fx.ws, fx.frame, byte_buffer_slice(rc), false) == STATUS_OK);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 2U);
+    TEST_ASSERT(fx.ws->options.layout.relative_line_numbers);
+    TEST_ASSERT(fx.ws->options.layout.width_mode == WIDTH_MODE_LEGACY);
+    TEST_ASSERT(fx.ws->options.width_mode_overridden);
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_BG), color_rgb(0x18, 0x18, 0x1B))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_BG), color_rgb(0x18, 0x18, 0x1B))
     );
     TEST_ASSERT(color_eq(
-        theme_role_color(fx.ws.theme, THEME_ROLE_SELECTION_BG), color_rgb(0x3F, 0x3F, 0x46)
+        theme_role_color(fx.ws->theme, THEME_ROLE_SELECTION_BG), color_rgb(0x3F, 0x3F, 0x46)
     ));
 
     keys(&fx, " t");
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 6U);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 6U);
 
     TEST_ASSERT(
         ex_source_text(
-            &fx.ws, fx.frame,
+            fx.ws, fx.frame,
             slice_from_cstr(
                 "\n"
                 "# comment\n"
@@ -768,23 +768,23 @@ static void test_rc_sourcing_and_skip(void) {
         )
         == STATUS_OK
     );
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 4U);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 4U);
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_FG), color_rgb(0x11, 0x22, 0x33))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_FG), color_rgb(0x11, 0x22, 0x33))
     );
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("set \"unclosed")) == STATUS_ERR_INVALID
+        ex_exec_line(fx.ws, fx.frame, slice_from_cstr("set \"unclosed")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx_message_is(&fx, "unclosed quote"));
     fx_destroy(&fx);
 
     fx_init(&fx, "hello\n");
-    TEST_ASSERT(ex_load_rc(&fx.ws, fx.frame, byte_buffer_slice(rc), true) == STATUS_OK);
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 4U);
-    TEST_ASSERT(!fx.ws.options.width_mode_overridden);
+    TEST_ASSERT(ex_load_rc(fx.ws, fx.frame, byte_buffer_slice(rc), true) == STATUS_OK);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 4U);
+    TEST_ASSERT(!fx.ws->options.width_mode_overridden);
 
     TEST_ASSERT(
-        ex_load_rc(&fx.ws, fx.frame, slice_from_cstr("/tmp/novus-no-such-rc-9999"), false)
+        ex_load_rc(fx.ws, fx.frame, slice_from_cstr("/tmp/novus-no-such-rc-9999"), false)
         == STATUS_ERR_NOT_FOUND
     );
     TEST_ASSERT(fx_message_is(&fx, "failed to load rc file"));
@@ -800,17 +800,17 @@ static void test_rc_sourcing_and_skip(void) {
                                "unknown_cmd\n"
     );
     fx_init(&fx, "hello\n");
-    TEST_ASSERT(ex_load_rc(&fx.ws, fx.frame, byte_buffer_slice(bad_rc), false) == STATUS_OK);
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 2U);
-    TEST_ASSERT(!fx.ws.options.layout.show_line_numbers);
-    TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 2U);
+    TEST_ASSERT(ex_load_rc(fx.ws, fx.frame, byte_buffer_slice(bad_rc), false) == STATUS_OK);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 2U);
+    TEST_ASSERT(!fx.ws->options.layout.show_line_numbers);
+    TEST_ASSERT(langconf_error_count(fx.ws->langconf) == 2U);
     ByteBuffer* expect_errs = make_buf();
     TEST_ASSERT(byte_buffer_append(expect_errs, byte_buffer_slice(bad_rc)) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(expect_errs, SLICE_LIT(":2: unknown option\n")) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(expect_errs, byte_buffer_slice(bad_rc)) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(expect_errs, SLICE_LIT(":5: unknown command\n")) == STATUS_OK);
-    TEST_ASSERT(slice_eq(langconf_errors(fx.ws.langconf), byte_buffer_slice(expect_errs)));
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(slice_eq(langconf_errors(fx.ws->langconf), byte_buffer_slice(expect_errs)));
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
     ByteBuffer* expect_summary = make_buf();
     TEST_ASSERT(
         byte_buffer_append(expect_summary, SLICE_LIT("config: 2 errors, :config-errors; first: "))
@@ -819,7 +819,8 @@ static void test_rc_sourcing_and_skip(void) {
     TEST_ASSERT(byte_buffer_append(expect_summary, byte_buffer_slice(bad_rc)) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(expect_summary, SLICE_LIT(":2: unknown option")) == STATUS_OK);
     TEST_ASSERT(slice_eq(
-        slice_from_parts(fx.ws.message, fx.ws.message_len), byte_buffer_slice(expect_summary)
+        slice_from_parts(fx.ws->msg_log->message, fx.ws->msg_log->message_len),
+        byte_buffer_slice(expect_summary)
     ));
     byte_buffer_destroy(expect_summary);
     byte_buffer_destroy(expect_errs);
@@ -828,7 +829,7 @@ static void test_rc_sourcing_and_skip(void) {
     fx_init(&fx, "hello\n");
     TEST_ASSERT(
         ex_source_text(
-            &fx.ws, fx.frame,
+            fx.ws, fx.frame,
             slice_from_cstr(
                 "set tabstop 6\n"
                 "set \"unclosed\n"
@@ -837,13 +838,13 @@ static void test_rc_sourcing_and_skip(void) {
         )
         == STATUS_OK
     );
-    TEST_ASSERT(fx.ws.options.layout.tabstop == 6U);
-    TEST_ASSERT(!fx.ws.options.layout.wrap);
-    TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 1U);
+    TEST_ASSERT(fx.ws->options.layout.tabstop == 6U);
+    TEST_ASSERT(!fx.ws->options.layout.wrap);
+    TEST_ASSERT(langconf_error_count(fx.ws->langconf) == 1U);
     TEST_ASSERT(
-        slice_eq(langconf_errors(fx.ws.langconf), slice_from_cstr("<rc>:2: unclosed quote\n"))
+        slice_eq(langconf_errors(fx.ws->langconf), slice_from_cstr("<rc>:2: unclosed quote\n"))
     );
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
     TEST_ASSERT(
         fx_message_is(&fx, "config: 1 error, :config-errors; first: <rc>:2: unclosed quote")
     );
@@ -862,38 +863,38 @@ static void test_messages_command(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
 
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages!")) == STATUS_ERR_INVALID);
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("messages!")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "usage: :messages"));
 
     fx_destroy(&fx);
     fx_init(&fx, "hello\n");
 
-    TEST_ASSERT(fx.ws.msg_history_count == 0);
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
-    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(fx.ws->msg_log->history_count == 0);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(!fx.ws->msg_log->message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "no messages"));
-    uint32_t after_empty = fx.ws.msg_history_count;
+    uint32_t after_empty = fx.ws->msg_log->history_count;
 
-    ws_set_message(&fx.ws, "");
-    TEST_ASSERT(fx.ws.msg_history_count == after_empty);
+    ws_set_message(fx.ws, "");
+    TEST_ASSERT(fx.ws->msg_log->history_count == after_empty);
 
-    ws_set_message(&fx.ws, "info 1");
-    ws_set_error(&fx.ws, "err 1");
-    ws_post_message(&fx.ws, slice_from_cstr("info 2"));
-    ws_post_error(&fx.ws, slice_from_cstr("err 2"));
-    TEST_ASSERT(fx.ws.msg_history_count == after_empty + 4U);
+    ws_set_message(fx.ws, "info 1");
+    ws_set_error(fx.ws, "err 1");
+    ws_post_message(fx.ws, slice_from_cstr("info 2"));
+    ws_post_error(fx.ws, slice_from_cstr("err 2"));
+    TEST_ASSERT(fx.ws->msg_log->history_count == after_empty + 4U);
 
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages arg")) == STATUS_ERR_INVALID
+        ex_exec_line(fx.ws, fx.frame, slice_from_cstr("messages arg")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx_message_is(&fx, "usage: :messages"));
 
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
-    BufferId msg_buf = fx.ws.messages_buffer;
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    BufferId msg_buf = fx.ws->msg_log->messages_buffer;
     TEST_ASSERT(!buffer_id_is_null(msg_buf));
     TEST_ASSERT(buffer_id_eq(fx_view(&fx)->buffer, msg_buf));
-    TEST_ASSERT(!ws_focused_dirty(&fx.ws));
+    TEST_ASSERT(!ws_focused_dirty(fx.ws));
     FX_TEXT(
         &fx, "no messages\n"
              "info 1\n"
@@ -903,11 +904,11 @@ static void test_messages_command(void) {
              "error: usage: :messages\n"
     );
 
-    uint32_t buf_count = ws_buffer_count(&fx.ws);
-    ws_set_message(&fx.ws, "info 3");
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
-    TEST_ASSERT(ws_buffer_count(&fx.ws) == buf_count);
-    TEST_ASSERT(buffer_id_eq(fx.ws.messages_buffer, msg_buf));
+    uint32_t buf_count = ws_buffer_count(fx.ws);
+    ws_set_message(fx.ws, "info 3");
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(ws_buffer_count(fx.ws) == buf_count);
+    TEST_ASSERT(buffer_id_eq(fx.ws->msg_log->messages_buffer, msg_buf));
     FX_TEXT(
         &fx, "no messages\n"
              "info 1\n"
@@ -918,10 +919,10 @@ static void test_messages_command(void) {
              "info 3\n"
     );
 
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("bd")) == STATUS_OK);
-    TEST_ASSERT(buffer_id_is_null(fx.ws.messages_buffer));
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
-    TEST_ASSERT(!buffer_id_is_null(fx.ws.messages_buffer));
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("bd")) == STATUS_OK);
+    TEST_ASSERT(buffer_id_is_null(fx.ws->msg_log->messages_buffer));
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(!buffer_id_is_null(fx.ws->msg_log->messages_buffer));
 
     fx_destroy(&fx);
     fx_init(&fx, "hello\n");
@@ -929,13 +930,13 @@ static void test_messages_command(void) {
         char buf[32];
         test_fmt(buf, sizeof(buf), "msg %u", i);
         if ((i % 2U) == 0U) {
-            ws_set_message(&fx.ws, buf);
+            ws_set_message(fx.ws, buf);
         } else {
-            ws_set_error(&fx.ws, buf);
+            ws_set_error(fx.ws, buf);
         }
     }
-    TEST_ASSERT(fx.ws.msg_history_count == EDITOR_MSG_HISTORY_CAP);
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
+    TEST_ASSERT(fx.ws->msg_log->history_count == EDITOR_MSG_HISTORY_CAP);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
     ByteBuffer* expected = make_buf();
     for (uint32_t i = 6U; i < 70U; i += 1U) {
         char line[64];
@@ -951,23 +952,23 @@ static void test_messages_command(void) {
 static void test_prompt_history_categories_and_draft(void) {
     Fx fx = { 0 };
     fx_init(&fx, "alpha beta gamma alpha\n");
-    fx.ws.options.auto_completion = true;
+    fx.ws->options.auto_completion = true;
 
     keys(&fx, ":<Up>");
     TEST_ASSERT(prompt_text_is(&fx, ""));
-    TEST_ASSERT(fx.ws.prompt.hist_cursor == -1);
+    TEST_ASSERT(fx.ws->prompt.hist_cursor == -1);
     keys(&fx, "<Esc>");
 
     keys(&fx, ":set tabstop 2<CR>");
     keys(&fx, ":set tabstop 2<CR>");
     keys(&fx, ":set nowrap<CR>");
-    TEST_ASSERT(fx.ws.prompt_hist[PROMPT_HIST_COMMAND].count == 2U);
+    TEST_ASSERT(fx.ws->prompt_hist[PROMPT_HIST_COMMAND].count == 2U);
 
     keys(&fx, ":draft_cmd");
     keys(&fx, "<Up>");
     TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
-    TEST_ASSERT(fx.ws.prompt.cursor == 10U);
-    TEST_ASSERT(!ex_popup_visible(&fx.ws));
+    TEST_ASSERT(fx.ws->prompt.cursor == 10U);
+    TEST_ASSERT(!ex_popup_visible(fx.ws));
     keys(&fx, "<Up>");
     TEST_ASSERT(prompt_text_is(&fx, "set tabstop 2"));
     keys(&fx, "<Up>");
@@ -976,7 +977,7 @@ static void test_prompt_history_categories_and_draft(void) {
     TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
     keys(&fx, "<Down>");
     TEST_ASSERT(prompt_text_is(&fx, "draft_cmd"));
-    TEST_ASSERT(fx.ws.prompt.hist_cursor == -1);
+    TEST_ASSERT(fx.ws->prompt.hist_cursor == -1);
     keys(&fx, "<Down>");
     TEST_ASSERT(prompt_text_is(&fx, "draft_cmd"));
     keys(&fx, "<Esc>");
@@ -1018,7 +1019,7 @@ static void test_prompt_history_categories_and_draft(void) {
 
     keys(&fx, "|tr a-z A-Z<CR>");
     keys(&fx, "<C-c>");
-    TEST_ASSERT(fx.ws.filter.phase == FILTER_IDLE);
+    TEST_ASSERT(fx.ws->filter.phase == FILTER_IDLE);
     keys(&fx, "!<Up>");
     TEST_ASSERT(prompt_text_is(&fx, "tr a-z A-Z"));
     keys(&fx, "<Esc>");
@@ -1027,10 +1028,10 @@ static void test_prompt_history_categories_and_draft(void) {
     TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
     keys(&fx, "<Esc>");
 
-    TEST_ASSERT(ex_prompt_open(&fx.ws, PROMPT_TREE_ADD) == STATUS_OK);
+    TEST_ASSERT(ex_prompt_open(fx.ws, PROMPT_TREE_ADD) == STATUS_OK);
     keys(&fx, "new_file<Up>");
     TEST_ASSERT(prompt_text_is(&fx, "new_file"));
-    ex_prompt_close(&fx.ws);
+    ex_prompt_close(fx.ws);
     keys(&fx, ":<Up>");
     TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
     keys(&fx, "<Esc>");
@@ -1040,7 +1041,7 @@ static void test_prompt_history_categories_and_draft(void) {
         test_fmt(cmd, sizeof(cmd), ":set tabstop %u<CR>", (i % 8U) + 1U);
         keys(&fx, cmd);
     }
-    TEST_ASSERT(fx.ws.prompt_hist[PROMPT_HIST_COMMAND].count == PROMPT_HIST_CAP);
+    TEST_ASSERT(fx.ws->prompt_hist[PROMPT_HIST_COMMAND].count == PROMPT_HIST_CAP);
     keys(&fx, ":<Up>");
     TEST_ASSERT(prompt_text_is(&fx, "set tabstop 8"));
     for (uint32_t i = 0; i < PROMPT_HIST_CAP; i += 1U) {

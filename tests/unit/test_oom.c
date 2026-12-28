@@ -488,13 +488,13 @@ static void test_oom_workspace(void) {
         FaultAllocator fault;
         fault_allocator_init(&fault, nullptr);
         fault_allocator_arm(&fault, fail_point);
-        Workspace workspace = { 0 };
-        ExecStatus status = ws_open_all(
-            &workspace, fault_allocator_iface(&fault), scratch,
-            (WsOpenSpec){ .rows = 24, .cols = 80 }
+        Workspace* workspace = nullptr;
+        ExecStatus status = ws_create(
+            fault_allocator_iface(&fault), scratch, (WsOpenSpec){ .rows = 24, .cols = 80 },
+            &workspace
         );
         if (status == STATUS_OK) {
-            ws_destroy(&workspace);
+            ws_destroy(workspace);
         }
         TEST_ASSERT(fault_allocator_is_clean(&fault));
         if (fault.total_failures == 0) {

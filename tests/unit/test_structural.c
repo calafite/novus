@@ -30,7 +30,7 @@ static const char* const WORDS = "foo bar foo baz foo";
 
 static void sfx_init_sized(Fx* fx, const char* text, uint16_t cols) {
     fx_init_sized(fx, text, FX_ROWS, cols);
-    fx->ws.job_immediate_ns = UINT64_MAX;
+    fx->ws->timing.job_immediate_ns = UINT64_MAX;
 }
 
 static void sfx_init(Fx* fx, const char* text) {
@@ -45,16 +45,16 @@ static void make_haystack(char* out, uint64_t prefix, uint64_t suffix) {
 }
 
 static bool message_starts_with(const Fx* fx, const char* prefix) {
-    ByteSlice msg = slice_from_parts(fx->ws.message, fx->ws.message_len);
+    ByteSlice msg = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(prefix);
     return msg.len >= want.len && slice_eq(slice_take(msg, want.len), want);
 }
 
 static uint32_t run_to_completion(Fx* fx) {
     uint32_t slices = 0;
-    while (editor_has_jobs(&fx->ws)) {
+    while (editor_has_jobs(fx->ws)) {
         TEST_ASSERT(slices < SLICE_LIMIT);
-        TEST_ASSERT(editor_run_jobs(&fx->ws, fx->now, UINT64_MAX) == STATUS_OK);
+        TEST_ASSERT(editor_run_jobs(fx->ws, fx->now, UINT64_MAX) == STATUS_OK);
         slices += 1U;
     }
     return slices;
@@ -64,14 +64,14 @@ static void test_select_finds_all_matches_in_every_selection(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%sfoo");
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
-    TEST_ASSERT(fx.ws.prompt.kind == PROMPT_SELECT);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND);
+    TEST_ASSERT(fx.ws->prompt.kind == PROMPT_SELECT);
     keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(fx.ws.reserved_rows == 0);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->view_dims.reserved_rows == 0);
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11), fwd(16, 19));
     TEST_ASSERT(sel_set_primary_index(fx_view(&fx)->sel) == 0);
-    TEST_ASSERT(!editor_has_jobs(&fx.ws));
+    TEST_ASSERT(!editor_has_jobs(fx.ws));
 
     FX_SET(&fx, 1, fwd(0, 7), fwd(8, 19));
     keys(&fx, "so+<CR>");
@@ -168,7 +168,7 @@ static void test_keep_remove_never_leave_empty_set(void) {
     keys(&fx, "<A-K>o<CR>");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11));
     TEST_ASSERT(fx_message_is(&fx, "all selections match"));
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     fx_destroy(&fx);
 }
 
@@ -182,15 +182,15 @@ static void test_preview_follows_keystrokes_and_cancel_restores(void) {
     FX_SELS(&fx, fwd(4, 6), fwd(12, 14));
     keys(&fx, "(");
     FX_SELS(&fx, fwd(0, 19));
-    TEST_ASSERT(fx.ws.message_len == 0);
+    TEST_ASSERT(fx.ws->msg_log->message_len == 0);
     keys(&fx, "<BS><BS><BS>");
     FX_SELS(&fx, fwd(0, 19));
     keys(&fx, "foo");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11), fwd(16, 19));
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     FX_SELS(&fx, fwd(0, 19));
-    TEST_ASSERT(!fx.ws.last_search.has_pattern);
+    TEST_ASSERT(!fx.ws->last_search.has_pattern);
 
     keys(&fx, "Sbar<C-c>");
     FX_SELS(&fx, fwd(0, 19));
@@ -241,7 +241,7 @@ static void test_empty_pattern_reuses_last_search(void) {
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11), fwd(16, 19));
     keys(&fx, "%sbar<CR>");
     FX_SELS(&fx, fwd(4, 7));
-    TEST_ASSERT(fx.ws.last_search.has_pattern);
+    TEST_ASSERT(fx.ws->last_search.has_pattern);
     TEST_ASSERT(fx_reg_is(&fx, fx_reg('/'), 0, "bar"));
     fx_destroy(&fx);
 }
@@ -253,7 +253,7 @@ static void test_invalid_pattern_reports_on_enter(void) {
     FX_SELS(&fx, fwd(0, 19));
     keys(&fx, "<CR>");
     TEST_ASSERT(message_starts_with(&fx, "invalid pattern: "));
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     FX_SELS(&fx, fwd(0, 19));
     fx_destroy(&fx);
 }
@@ -262,7 +262,7 @@ static void test_select_mode_keeps_mode(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%vsfoo<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_SELECT);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_SELECT);
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11), fwd(16, 19));
     keys(&fx, "3sbaz<CR>");
     FX_SELS(&fx, fwd(0, 3), fwd(8, 11), fwd(16, 19));
@@ -335,16 +335,16 @@ static void test_tiny_budget_matches_immediate_result(void) {
     for (uint32_t i = 0; i < 4U; i += 1U) {
         Fx slow = { 0 };
         sfx_init_sized(&slow, text, WIDE_COLS);
-        slow.ws.job_step_bytes = 16;
+        slow.ws->timing.job_step_bytes = 16;
         keys(&slow, scripts[i]);
-        TEST_ASSERT(editor_has_jobs(&slow.ws));
+        TEST_ASSERT(editor_has_jobs(slow.ws));
         uint32_t n_slices = run_to_completion(&slow);
         TEST_ASSERT(n_slices > 3U);
 
         Fx fast = { 0 };
         sfx_init_sized(&fast, text, WIDE_COLS);
         keys(&fast, scripts[i]);
-        TEST_ASSERT(!editor_has_jobs(&fast.ws));
+        TEST_ASSERT(!editor_has_jobs(fast.ws));
         TEST_ASSERT(sel_set_equal(fx_view(&fast)->sel, fx_view(&slow)->sel));
         fx_destroy(&fast);
         fx_destroy(&slow);
@@ -356,29 +356,29 @@ static void test_progress_status_and_ctrl_c(void) {
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
     sfx_init_sized(&fx, text, WIDE_COLS);
-    fx.ws.job_step_bytes = 16;
+    fx.ws->timing.job_step_bytes = 16;
     keys(&fx, "%s[n]eedle<CR>");
-    TEST_ASSERT(editor_has_jobs(&fx.ws));
-    TEST_ASSERT(editor_run_jobs(&fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
-    uint32_t early = job_progress_percent(&fx.ws);
+    TEST_ASSERT(editor_has_jobs(fx.ws));
+    TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
+    uint32_t early = job_progress_percent(fx.ws);
     for (uint32_t i = 0; i < 6U; i += 1U) {
-        TEST_ASSERT(editor_run_jobs(&fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
+        TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
     }
-    TEST_ASSERT(job_progress_percent(&fx.ws) > early);
+    TEST_ASSERT(job_progress_percent(fx.ws) > early);
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "selecting"));
     TEST_ASSERT(fx_status_contains(&fx, "%"));
     keys(&fx, "<C-c>");
-    TEST_ASSERT(!editor_has_jobs(&fx.ws));
+    TEST_ASSERT(!editor_has_jobs(fx.ws));
     TEST_ASSERT(fx_message_is(&fx, "cancelled"));
     FX_SELS(&fx, fwd(0, 406));
     fx_destroy(&fx);
 }
 
 static void split_second_view(Fx* fx, ViewId* first, ViewId* second) {
-    *first = fx->ws.focus;
-    TEST_ASSERT(ws_split(&fx->ws, *first, SPLIT_VERTICAL, BUFFER_NULL, second) == STATUS_OK);
-    ws_focus_view(&fx->ws, *second);
+    *first = session_focus(fx->ws->session);
+    TEST_ASSERT(ws_split(fx->ws, *first, SPLIT_VERTICAL, BUFFER_NULL, second) == STATUS_OK);
+    ws_focus_view(fx->ws, *second);
 }
 
 static void test_job_follows_edits_from_another_view(void) {
@@ -386,17 +386,17 @@ static void test_job_follows_edits_from_another_view(void) {
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
     sfx_init_sized(&fx, text, WIDE_COLS);
-    fx.ws.job_step_bytes = 16;
+    fx.ws->timing.job_step_bytes = 16;
     keys(&fx, "%s[n]eedle<CR>");
-    TEST_ASSERT(editor_has_jobs(&fx.ws));
-    TEST_ASSERT(editor_run_jobs(&fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
+    TEST_ASSERT(editor_has_jobs(fx.ws));
+    TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
     ViewId first = VIEW_NULL;
     ViewId second = VIEW_NULL;
     split_second_view(&fx, &first, &second);
     keys(&fx, "iQQ<Esc>");
-    TEST_ASSERT(editor_has_jobs(&fx.ws));
+    TEST_ASSERT(editor_has_jobs(fx.ws));
     run_to_completion(&fx);
-    const View* v = ws_view_const(&fx.ws, first);
+    const View* v = ws_view_const(fx.ws, first);
     TEST_ASSERT(sel_set_count(v->sel) == 1);
     Selection got = sel_set_items(v->sel)[0];
     TEST_ASSERT(got.anchor == HAYSTACK_NEEDLE_POS + 2U && got.head == HAYSTACK_NEEDLE_POS + 8U);
@@ -408,15 +408,15 @@ static void test_closing_view_cancels_job(void) {
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
     sfx_init_sized(&fx, text, WIDE_COLS);
-    fx.ws.job_step_bytes = 16;
+    fx.ws->timing.job_step_bytes = 16;
     keys(&fx, "%s[n]eedle<CR>");
-    TEST_ASSERT(editor_has_jobs(&fx.ws));
+    TEST_ASSERT(editor_has_jobs(fx.ws));
     ViewId first = VIEW_NULL;
     ViewId second = VIEW_NULL;
     split_second_view(&fx, &first, &second);
-    TEST_ASSERT(editor_has_jobs(&fx.ws));
-    TEST_ASSERT(ws_close_view(&fx.ws, first) == STATUS_OK);
-    TEST_ASSERT(!editor_has_jobs(&fx.ws));
+    TEST_ASSERT(editor_has_jobs(fx.ws));
+    TEST_ASSERT(ws_close_view(fx.ws, first) == STATUS_OK);
+    TEST_ASSERT(!editor_has_jobs(fx.ws));
     fx_destroy(&fx);
 }
 
@@ -562,7 +562,7 @@ static void test_substitute_remaps_other_views(void) {
     ViewId second = VIEW_NULL;
     split_second_view(&fx, &first, &second);
     keys(&fx, "%:s/foo/XYZW/g<CR>");
-    const View* v = ws_view_const(&fx.ws, first);
+    const View* v = ws_view_const(fx.ws, first);
     TEST_ASSERT(sel_set_count(v->sel) == 2);
     TEST_ASSERT(sel_set_items(v->sel)[0].anchor == 5 && sel_set_items(v->sel)[0].head == 8);
     TEST_ASSERT(sel_set_items(v->sel)[1].anchor == 14 && sel_set_items(v->sel)[1].head == 17);
@@ -574,10 +574,10 @@ static void test_substitute_budgeted_and_remapped(void) {
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
     sfx_init_sized(&fx, text, WIDE_COLS);
-    fx.ws.job_step_bytes = 16;
+    fx.ws->timing.job_step_bytes = 16;
     keys(&fx, "%:s/[n]eedle/N/<CR>");
-    TEST_ASSERT(editor_has_jobs(&fx.ws));
-    TEST_ASSERT(editor_run_jobs(&fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
+    TEST_ASSERT(editor_has_jobs(fx.ws));
+    TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "substituting"));
     FX_TEXT(&fx, text);
@@ -585,7 +585,7 @@ static void test_substitute_budgeted_and_remapped(void) {
     ViewId second = VIEW_NULL;
     split_second_view(&fx, &first, &second);
     keys(&fx, "iQQ<Esc>");
-    TEST_ASSERT(editor_has_jobs(&fx.ws));
+    TEST_ASSERT(editor_has_jobs(fx.ws));
     run_to_completion(&fx);
     char want[512];
     memcpy(want, "QQ", 2);
@@ -607,9 +607,9 @@ static void test_substitute_ctrl_c_cancels(void) {
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
     sfx_init_sized(&fx, text, WIDE_COLS);
-    fx.ws.job_step_bytes = 16;
+    fx.ws->timing.job_step_bytes = 16;
     keys(&fx, "%:s/[n]eedle/N/<CR><C-c>");
-    TEST_ASSERT(!editor_has_jobs(&fx.ws));
+    TEST_ASSERT(!editor_has_jobs(fx.ws));
     FX_TEXT(&fx, text);
     fx_destroy(&fx);
 }
@@ -624,7 +624,7 @@ static void test_substitute_matches_flat_reference(void) {
     text[sizeof(text) - 1U] = '\0';
     Fx fx = { 0 };
     sfx_init_sized(&fx, text, WIDE_COLS);
-    fx.ws.job_step_bytes = 8;
+    fx.ws->timing.job_step_bytes = 8;
     keys(&fx, "%:s/a+|(b)c/<$0|$1>/g<CR>");
     run_to_completion(&fx);
 
@@ -681,7 +681,7 @@ static void test_substitute_completes_in_name_table(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, ":subs<Tab>");
-    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) == 10);
+    TEST_ASSERT(byte_buffer_length(fx.ws->prompt.text) == 10);
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
 }

@@ -173,7 +173,7 @@ void gsigns_destroy(GitSigns* signs) {
  * @return mutable buffer slot pointer.
  */
 [[nodiscard]] static BufferSlot* slot_by_index(Workspace* workspace, u32 index) {
-    return slab_get(workspace->buffers, index);
+    return session_buffer_mut(workspace->session, (BufferId){ .raw = index });
 }
 
 /**
@@ -184,7 +184,7 @@ void gsigns_destroy(GitSigns* signs) {
  * @return read-only buffer slot pointer.
  */
 [[nodiscard]] static const BufferSlot* slot_by_index_const(const Workspace* workspace, u32 index) {
-    return slab_get_const(workspace->buffers, index);
+    return session_buffer_ref(workspace->session, (BufferId){ .raw = index });
 }
 
 /**
@@ -207,8 +207,8 @@ void gsigns_destroy(GitSigns* signs) {
         return GSIGNS_POLL_MS;
     }
     i32 best = -1;
-    for (u32 index = 1; index < slab_capacity(workspace->buffers); index += 1U) {
-        if (!slab_is_live(workspace->buffers, index)) {
+    for (u32 index = 1; index < session_buffer_cap(workspace->session); index += 1U) {
+        if (!session_buffer_live(workspace->session, index)) {
             continue;
         }
         const GitSignSlot* sign = &slot_by_index_const(workspace, index)->signs;
@@ -468,12 +468,12 @@ static void store_hunks(GitSignSlot* sign, GitHunkList* fresh, bool* out_changed
     const bool valid = exited_ok && !signs->overflow;
     GitHunkList* fresh = nullptr;
     ExecStatus status = STATUS_OK;
-    if (valid && slab_is_live(workspace->buffers, index)) {
+    if (valid && session_buffer_live(workspace->session, index)) {
         status = git_diff_parse(workspace->allocator, byte_buffer_slice(signs->out), &fresh);
         if (status == STATUS_OK) {
             store_hunks(&slot_by_index(workspace, index)->signs, fresh, out_changed);
         }
-    } else if (slab_is_live(workspace->buffers, index)) {
+    } else if (session_buffer_live(workspace->session, index)) {
         store_hunks(&slot_by_index(workspace, index)->signs, nullptr, out_changed);
     }
     process_destroy(signs->proc);
@@ -520,8 +520,8 @@ static void store_hunks(GitSignSlot* sign, GitHunkList* fresh, bool* out_changed
  * @return true when a buffer is ready to refresh.
  */
 [[nodiscard]] static bool next_due(Workspace* workspace, u64 now_ns, u32* out_index) {
-    for (u32 index = 1; index < slab_capacity(workspace->buffers); index += 1U) {
-        if (!slab_is_live(workspace->buffers, index)) {
+    for (u32 index = 1; index < session_buffer_cap(workspace->session); index += 1U) {
+        if (!session_buffer_live(workspace->session, index)) {
             continue;
         }
         BufferSlot* slot = slot_by_index(workspace, index);
@@ -559,8 +559,8 @@ static void refresh_baseline(Workspace* workspace, bool* out_changed) {
     }
     reset_active(signs);
     signs->baseline = baseline;
-    for (u32 index = 1; index < slab_capacity(workspace->buffers); index += 1U) {
-        if (!slab_is_live(workspace->buffers, index)) {
+    for (u32 index = 1; index < session_buffer_cap(workspace->session); index += 1U) {
+        if (!session_buffer_live(workspace->session, index)) {
             continue;
         }
         GitSignSlot* sign = &slot_by_index(workspace, index)->signs;

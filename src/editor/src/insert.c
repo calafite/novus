@@ -291,7 +291,7 @@ typedef struct {
     assert(frame != nullptr);
     assert(!context->slot->group_open);
 
-    const bool from_select = context->ws->mode == MODE_SELECT;
+    const bool from_select = context->ws->modal.mode == MODE_SELECT;
     TRY(ed_group_begin(context));
     ExecStatus status = STATUS_OK;
     switch (entry) {
@@ -309,8 +309,8 @@ typedef struct {
         break;
     }
     TRY(status);
-    context->ws->mode = MODE_INSERT;
-    context->ws->insert_from_select = from_select;
+    context->ws->modal.mode = MODE_INSERT;
+    context->ws->modal.insert_from_select = from_select;
     return ed_reset_goals(context);
 }
 
@@ -323,7 +323,7 @@ void ins_resume(EditCtx* context) {
     assert(context != nullptr);
     assert(context->slot->group_open);
 
-    context->ws->mode = MODE_INSERT;
+    context->ws->modal.mode = MODE_INSERT;
 }
 
 /**
@@ -350,7 +350,7 @@ void ins_resume(EditCtx* context) {
  */
 [[nodiscard]] ExecStatus ins_text(EditCtx* context, ByteSlice text) {
     assert(context != nullptr);
-    assert(context->ws->mode == MODE_INSERT);
+    assert(context->ws->modal.mode == MODE_INSERT);
 
     if (text.len == 0) {
         return STATUS_OK;
@@ -477,7 +477,7 @@ void ins_resume(EditCtx* context) {
  */
 [[nodiscard]] ExecStatus ins_delete(EditCtx* context, bool backward) {
     assert(context != nullptr);
-    assert(context->ws->mode == MODE_INSERT);
+    assert(context->ws->modal.mode == MODE_INSERT);
 
     Scan scan = { 0 };
     scan_init(&scan, context->buf);
@@ -583,7 +583,7 @@ void ins_resume(EditCtx* context) {
  */
 [[nodiscard]] ExecStatus ins_move(EditCtx* context, MotionKind kind) {
     assert(context != nullptr);
-    assert(context->ws->mode == MODE_INSERT);
+    assert(context->ws->modal.mode == MODE_INSERT);
 
     TRY(ins_commit(context));
     if (kind == MOTION_GOTO_LINE_END) {
@@ -635,7 +635,7 @@ void ins_resume(EditCtx* context) {
  */
 [[nodiscard]] ExecStatus ins_escape(EditCtx* context) {
     assert(context != nullptr);
-    assert(context->ws->mode == MODE_INSERT);
+    assert(context->ws->modal.mode == MODE_INSERT);
 
     Scan scan = { 0 };
     scan_init(&scan, context->buf);
@@ -646,8 +646,8 @@ void ins_resume(EditCtx* context) {
     }
     TRY(scan.status);
     TRY(sel_set_normalize(context->view->sel));
-    context->ws->mode = MODE_NORMAL;
-    context->ws->insert_from_select = false;
+    context->ws->modal.mode = MODE_NORMAL;
+    context->ws->modal.insert_from_select = false;
     comp_close_popups(context->ws);
     TRY(ins_commit(context));
     return ed_reset_goals(context);

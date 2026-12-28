@@ -24,7 +24,7 @@
 #include "editor/job.h"
 #include "editor/relex.h"
 #include "editor/render.h"
-#include "workspace_internal.h"
+#include "editor/workspace.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"
@@ -60,7 +60,7 @@ typedef enum : u8 {
 
 typedef struct {
     Arena* frame;
-    Workspace ws;
+    Workspace* ws;
     TtySession* tty;
     InputParser* parser;
     ScreenComposer* comp;
@@ -100,8 +100,8 @@ typedef struct {
         if (!has_event) {
             break;
         }
-        TRY(editor_handle_event(&app->ws, &event, fs_monotonic_ns(), app->frame));
-        if (app->ws.quit_requested) {
+        TRY(editor_handle_event(app->ws, &event, fs_monotonic_ns(), app->frame));
+        if (ws_quit_requested(app->ws)) {
             return STATUS_OK;
         }
     }
@@ -141,7 +141,7 @@ typedef struct {
     if (!has_event) {
         return STATUS_OK;
     }
-    return editor_handle_event(&app->ws, &event, now_ns, app->frame);
+    return editor_handle_event(app->ws, &event, now_ns, app->frame);
 }
 
 /**
@@ -174,7 +174,8 @@ typedef struct {
 [[nodiscard]] static bool clock_visible(const Workspace* workspace) {
     assert(workspace != nullptr);
 
-    return workspace->options.ui.clock && workspace->options.ui.powerline;
+    const WsOptions* options = ws_options(workspace);
+    return options->ui.clock && options->ui.powerline;
 }
 
 /**
@@ -194,10 +195,10 @@ typedef struct {
         return false;
     }
     const i32 current_minute = static_cast(i32, minute);
-    if (current_minute == workspace->clock_minute) {
+    if (current_minute == ws_clock_minute(workspace)) {
         return false;
     }
-    workspace->clock_minute = current_minute;
+    ws_set_clock_minute(workspace, current_minute);
     return true;
 }
 
@@ -208,10 +209,10 @@ typedef struct {
  * @return true when the next poll should return immediately.
  */
 [[nodiscard]] static bool has_immediate_work(const App* app) {
-    if (scheduler_has_active(app->sched) || editor_has_jobs(&app->ws)) {
+    if (scheduler_has_active(app->sched) || editor_has_jobs(app->ws)) {
         return true;
     }
-    return editor_has_syntax_work(&app->ws);
+    return editor_has_syntax_work(app->ws);
 }
 
 /**
@@ -229,18 +230,18 @@ typedef struct {
     }
 
     const u64 now_ns = fs_monotonic_ns();
-    i32 timeout_ms = editor_poll_timeout_ms(&app->ws);
-    timeout_ms = earliest_timeout(timeout_ms, lsp_poll_timeout_ms(app->ws.lsp));
-    timeout_ms = earliest_timeout(timeout_ms, ginst_poll_timeout_ms(&app->ws));
-    timeout_ms = earliest_timeout(timeout_ms, gsigns_poll_timeout_ms(&app->ws, now_ns));
+    i32 timeout_ms = editor_poll_timeout_ms(app->ws);
+    timeout_ms = earliest_timeout(timeout_ms, lsp_poll_timeout_ms(ws_lsp(app->ws)));
+    timeout_ms = earliest_timeout(timeout_ms, ginst_poll_timeout_ms(app->ws));
+    timeout_ms = earliest_timeout(timeout_ms, gsigns_poll_timeout_ms(app->ws, now_ns));
     timeout_ms = earliest_timeout(
-        timeout_ms, config_format_timeout_ms(config_bridge_port_const(&app->ws), now_ns)
+        timeout_ms, config_format_timeout_ms(config_bridge_port_const(app->ws), now_ns)
     );
-    if (clock_visible(&app->ws)) {
+    if (clock_visible(app->ws)) {
         timeout_ms = earliest_timeout(timeout_ms, narrow_i32(clock_minute_wait()));
     }
 
-    const i32 idle_ms = earliest_timeout(editor_idle_timeout_ms(&app->ws, now_ns), timeout_ms);
+    const i32 idle_ms = earliest_timeout(editor_idle_timeout_ms(app->ws, now_ns), timeout_ms);
     if (app->esc_deadline_ns == 0U) {
         return idle_ms;
     }
@@ -263,12 +264,12 @@ typedef struct {
 [[nodiscard]] static ExecStatus flush_editor_output(App* app) {
     assert(app != nullptr);
 
-    const ByteSlice output = ws_output(&app->ws);
+    const ByteSlice output = ws_output(app->ws);
     if (output.len == 0U) {
         return STATUS_OK;
     }
     const ExecStatus status = tty_write_all(app->tty, output);
-    ws_clear_output(&app->ws);
+    ws_clear_output(app->ws);
     return status;
 }
 
@@ -285,11 +286,11 @@ typedef struct {
     TRY(flush_editor_output(app));
     composer_begin_frame(app->comp);
     RenderCursor cursor = { 0 };
-    TRY(render_workspace(&app->ws, composer_back(app->comp), app->frame, &cursor));
+    TRY(render_workspace(app->ws, composer_back(app->comp), app->frame, &cursor));
     CursorSpec spec = {
         .row = cursor.row,
         .column = cursor.col,
-        .shape = render_cursor_shape(&app->ws),
+        .shape = render_cursor_shape(app->ws),
         .visible = cursor.visible,
     };
     TRY(composer_flush(app->comp, spec, app->ansi));
@@ -305,7 +306,7 @@ typedef struct {
 [[nodiscard]] static ExecStatus apply_resize(App* app) {
     assert(app != nullptr);
 
-    ws_resize(&app->ws, tty_rows(app->tty), tty_cols(app->tty));
+    ws_resize(app->ws, tty_rows(app->tty), tty_cols(app->tty));
     return composer_resize(app->comp, tty_rows(app->tty), tty_cols(app->tty));
 }
 
@@ -320,8 +321,8 @@ typedef struct {
     assert(app != nullptr);
     assert(needs_render != nullptr);
 
-    TRY(tty_set_mouse(app->tty, app->ws.options.ui.mouse));
-    if (refresh_clock(&app->ws)) {
+    TRY(tty_set_mouse(app->tty, ws_options(app->ws)->ui.mouse));
+    if (refresh_clock(app->ws)) {
         *needs_render = true;
     }
     if (!*needs_render) {
@@ -329,10 +330,11 @@ typedef struct {
     }
     TRY(render_frame(app));
     *needs_render = false;
-    if (!lsp_has_servers(app->ws.lsp)) {
+    Lsp* lsp = ws_lsp(app->ws);
+    if (!lsp_has_servers(lsp)) {
         return STATUS_OK;
     }
-    return lsp_tick(app->ws.lsp);
+    return lsp_tick(lsp);
 }
 
 /**
@@ -348,19 +350,19 @@ typedef struct {
     assert(entries != nullptr);
     assert(filter_count != nullptr);
 
-    u32 count = editor_poll_fds(&app->ws, entries, FILTER_POLL_CAP);
+    u32 count = editor_poll_fds(app->ws, entries, FILTER_POLL_CAP);
     assert(count <= FILTER_POLL_CAP);
     *filter_count = count;
 
-    const u32 lsp_count = lsp_poll_fds(app->ws.lsp, entries + count, LSP_POLL_CAP);
+    const u32 lsp_count = lsp_poll_fds(ws_lsp(app->ws), entries + count, LSP_POLL_CAP);
     assert(lsp_count <= LSP_POLL_CAP);
     count += lsp_count;
 
-    const u32 installer_count = ginst_poll_fds(&app->ws, entries + count, GINST_POLL_CAP);
+    const u32 installer_count = ginst_poll_fds(app->ws, entries + count, GINST_POLL_CAP);
     assert(installer_count <= GINST_POLL_CAP);
     count += installer_count;
 
-    const u32 signs_count = gsigns_poll_fds(&app->ws, entries + count, GSIGNS_POLL_CAP);
+    const u32 signs_count = gsigns_poll_fds(app->ws, entries + count, GSIGNS_POLL_CAP);
     assert(signs_count <= GSIGNS_POLL_CAP);
     count += signs_count;
 
@@ -388,41 +390,42 @@ typedef struct {
     assert(entries != nullptr);
     assert(needs_render != nullptr);
 
-    if (editor_has_filter(&app->ws)) {
+    if (editor_has_filter(app->ws)) {
         bool changed = false;
-        const ExecStatus status = editor_handle_poll(&app->ws, entries, filter_count, &changed);
+        const ExecStatus status = editor_handle_poll(app->ws, entries, filter_count, &changed);
         *needs_render = *needs_render || changed;
         if (status != STATUS_OK) {
             return status;
         }
     }
-    if (ginst_has_active(&app->ws)) {
+    if (ginst_has_active(app->ws)) {
         bool changed = false;
-        const ExecStatus status = ginst_handle_poll(&app->ws, app->frame, &changed);
+        const ExecStatus status = ginst_handle_poll(app->ws, app->frame, &changed);
         *needs_render = *needs_render || changed;
         if (status != STATUS_OK) {
             return status;
         }
     }
-    if (lsp_has_servers(app->ws.lsp)) {
+    Lsp* lsp = ws_lsp(app->ws);
+    if (lsp_has_servers(lsp)) {
         bool changed = false;
-        const ExecStatus status = lsp_handle_poll(app->ws.lsp, &changed);
+        const ExecStatus status = lsp_handle_poll(lsp, &changed);
         *needs_render = *needs_render || changed;
         if (status != STATUS_OK) {
             return status;
         }
     }
     bool signs_changed = false;
-    ExecStatus status = gsigns_service(&app->ws, app->frame, fs_monotonic_ns(), &signs_changed);
+    ExecStatus status = gsigns_service(app->ws, app->frame, fs_monotonic_ns(), &signs_changed);
     *needs_render = *needs_render || signs_changed;
     if (status != STATUS_OK) {
         return status;
     }
-    if (format_state_phase(app->ws.fmtsave) == FMTSAVE_IDLE) {
+    if (ws_format_idle(app->ws)) {
         return STATUS_OK;
     }
-    status = config_format_service(config_bridge_port(&app->ws), app->frame, fs_monotonic_ns());
-    if (format_state_phase(app->ws.fmtsave) == FMTSAVE_IDLE) {
+    status = config_format_service(config_bridge_port(app->ws), app->frame, fs_monotonic_ns());
+    if (ws_format_idle(app->ws)) {
         *needs_render = true;
     }
     return status;
@@ -455,11 +458,11 @@ typedef struct {
     if ((flags & TTY_POLL_TIMEOUT) == 0U) {
         return STATUS_OK;
     }
-    const bool was_open = ws_focused_buffer_const(&app->ws)->group_open;
-    const bool was_popup = app->ws.comp.open;
-    TRY(editor_tick(&app->ws, fs_monotonic_ns()));
-    const bool closed_group = was_open && !ws_focused_buffer_const(&app->ws)->group_open;
-    if (closed_group || was_popup != app->ws.comp.open) {
+    const bool was_open = ws_focused_group_open(app->ws);
+    const bool was_popup = ws_comp_open(app->ws);
+    TRY(editor_tick(app->ws, fs_monotonic_ns()));
+    const bool closed_group = was_open && !ws_focused_group_open(app->ws);
+    if (closed_group || was_popup != ws_comp_open(app->ws)) {
         *needs_render = true;
     }
     return STATUS_OK;
@@ -476,13 +479,13 @@ typedef struct {
     assert(app != nullptr);
     assert(needs_render != nullptr);
 
-    if (editor_has_jobs(&app->ws)) {
+    if (editor_has_jobs(app->ws)) {
         *needs_render = true;
-        TRY(editor_run_jobs(&app->ws, fs_monotonic_ns(), DEFAULT_STEP_BUDGET_NS));
+        TRY(editor_run_jobs(app->ws, fs_monotonic_ns(), DEFAULT_STEP_BUDGET_NS));
     }
-    if (editor_has_syntax_work(&app->ws)) {
+    if (editor_has_syntax_work(app->ws)) {
         *needs_render = true;
-        TRY(editor_run_syntax(&app->ws, fs_monotonic_ns(), DEFAULT_STEP_BUDGET_NS));
+        TRY(editor_run_syntax(app->ws, fs_monotonic_ns(), DEFAULT_STEP_BUDGET_NS));
     }
     if (scheduler_has_active(app->sched)) {
         if (scheduler_run_tick(app->sched, DEFAULT_STEP_BUDGET_NS) > 0U) {
@@ -503,7 +506,7 @@ typedef struct {
 
     bool needs_render = true;
     ExecStatus status = drain_events(app);
-    while (status == STATUS_OK && !app->ws.quit_requested) {
+    while (status == STATUS_OK && !ws_quit_requested(app->ws)) {
         arena_reset(app->frame);
         status = present_frame(app, &needs_render);
         if (status != STATUS_OK) {
@@ -567,10 +570,10 @@ typedef struct {
 
     tty_set_sigbus(first_path);
     TRY(tty_negotiate(app->tty, app->parser));
-    if (!app->ws.options.width_mode_overridden) {
-        ws_set_width(&app->ws, tty_width_mode(app->tty));
+    if (!ws_options(app->ws)->width_mode_overridden) {
+        ws_set_width(app->ws, tty_width_mode(app->tty));
     }
-    ws_resize(&app->ws, tty_rows(app->tty), tty_cols(app->tty));
+    ws_resize(app->ws, tty_rows(app->tty), tty_cols(app->tty));
     return STATUS_OK;
 }
 
@@ -624,7 +627,7 @@ typedef struct {
         .rows = INITIAL_ROWS,
         .cols = INITIAL_COLS,
     };
-    TRY(ws_open_all(&app->ws, allocator_heap(), app->frame, open_spec));
+    TRY(ws_create(allocator_heap(), app->frame, open_spec, &app->ws));
     *stage = INIT_EDITOR;
     arena_reset(app->frame);
 
@@ -634,7 +637,7 @@ typedef struct {
         .skip_rc = config->skip_rc,
         .skip_languages = config->skip_languages,
     };
-    ExecStatus status = config_load(config_bridge_port(&app->ws), app->frame, &load_spec);
+    ExecStatus status = config_load(config_bridge_port(app->ws), app->frame, &load_spec);
     if (config_fatal(status, config->rc_path.len > 0U)) {
         return status;
     }
@@ -678,8 +681,9 @@ static void destroy_app(App* app, InitStage stage) {
         app->tty = nullptr;
         [[fallthrough]];
     case INIT_EDITOR:
-        lsp_shutdown_all(app->ws.lsp, LSP_SHUTDOWN_MS);
-        ws_destroy(&app->ws);
+        lsp_shutdown_all(ws_lsp(app->ws), LSP_SHUTDOWN_MS);
+        ws_destroy(app->ws);
+        app->ws = nullptr;
         [[fallthrough]];
     case INIT_BASE:
         scheduler_destroy(app->sched);

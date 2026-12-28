@@ -72,7 +72,7 @@ static u32 bridge_next_buffer(void* context, u32 after_id) {
  */
 static bool bridge_is_live(void* context, u32 buffer_id) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return slab_is_live(workspace->buffers, buffer_id);
+    return session_buffer_live(workspace->session, buffer_id);
 }
 
 /**
@@ -112,7 +112,7 @@ static ExecStatus bridge_open_file(void* context, Arena* scratch, ByteSlice path
  */
 static bool bridge_get_meta(void* context, u32 buffer_id, LspDocMeta* out_meta) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    if (!slab_is_live(workspace->buffers, buffer_id)) {
+    if (!session_buffer_live(workspace->session, buffer_id)) {
         return false;
     }
     const BufferSlot* slot = ws_buffer_const(workspace, (BufferId){ .raw = buffer_id });
@@ -140,8 +140,8 @@ static bool bridge_focused_view(void* context, LspViewSnapshot* out_view) {
     Selection primary = sel_set_primary(view->sel);
     u64 start = min_u64(primary.head, primary.anchor);
     u64 end = max_u64(primary.head, primary.anchor);
-    bool in_editor = workspace->mode == MODE_INSERT || workspace->mode == MODE_NORMAL;
-    if (!in_editor && workspace->mode == MODE_SELECT) {
+    bool in_editor = workspace->modal.mode == MODE_INSERT || workspace->modal.mode == MODE_NORMAL;
+    if (!in_editor && workspace->modal.mode == MODE_SELECT) {
         in_editor = true;
     }
     *out_view = (LspViewSnapshot){
@@ -152,7 +152,7 @@ static bool bridge_focused_view(void* context, LspViewSnapshot* out_view) {
         .top_line_byte = view->anchor.top_line_byte,
         .view_height = view->rect.h,
         .has_selection = start != end,
-        .in_insert = workspace->mode == MODE_INSERT,
+        .in_insert = workspace->modal.mode == MODE_INSERT,
         .in_editor_mode = in_editor,
         .comp_open = workspace->comp.open,
         .comp_incomplete = workspace->comp.incomplete,
@@ -421,7 +421,7 @@ static void bridge_server_gone(void* context, u32 server_slot) {
     const FormatState* save = workspace->fmtsave;
     bool waiting = format_state_phase(save) == FMTSAVE_WAITING && format_state_is_lsp(save);
     u32 buffer_id = format_state_buffer(save);
-    if (waiting && slab_is_live(workspace->buffers, buffer_id)) {
+    if (waiting && session_buffer_live(workspace->session, buffer_id)) {
         const LspDoc* doc = ws_buffer_const(workspace, (BufferId){ .raw = buffer_id })->lsp;
         if (lsp_doc_server_slot(doc) == server_slot) {
             config_format_lsp_done(config_bridge_port(workspace), buffer_id, false);
@@ -496,7 +496,7 @@ static ExecStatus bridge_word_candidates(
     ByteBuffer* out_words
 ) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    if (!slab_is_live(workspace->buffers, buffer_id)) {
+    if (!session_buffer_live(workspace->session, buffer_id)) {
         return STATUS_ERR_NOT_FOUND;
     }
     BufferSlot* slot = ws_buffer(workspace, (BufferId){ .raw = buffer_id });

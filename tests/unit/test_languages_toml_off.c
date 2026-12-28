@@ -37,10 +37,9 @@ static void test_languages_file_reports_missing_support(void) {
     write_file(rc, "set tabstop 6\n");
     Arena* frame = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
-    Workspace ws = { 0 };
+    Workspace* ws = nullptr;
     TEST_ASSERT(
-        ws_open_all(&ws, allocator_heap(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 })
-        == STATUS_OK
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 }, &ws) == STATUS_OK
     );
     ConfigLoadSpec spec = {
         .languages_path = slice_from_cstr(toml),
@@ -48,18 +47,18 @@ static void test_languages_file_reports_missing_support(void) {
         .skip_rc = false,
         .skip_languages = false,
     };
-    TEST_ASSERT(config_load(config_bridge_port(&ws), frame, &spec) == STATUS_OK);
-    TEST_ASSERT(langconf_error_count(ws.langconf) == 1);
-    TEST_ASSERT(langconf_entry_count(ws.langconf) == 0);
-    TEST_ASSERT(ws.options.layout.tabstop == 6);
-    ByteSlice errors = langconf_errors(ws.langconf);
+    TEST_ASSERT(config_load(config_bridge_port(ws), frame, &spec) == STATUS_OK);
+    TEST_ASSERT(langconf_error_count(ws->langconf) == 1);
+    TEST_ASSERT(langconf_entry_count(ws->langconf) == 0);
+    TEST_ASSERT(ws->options.layout.tabstop == 6);
+    ByteSlice errors = langconf_errors(ws->langconf);
     bool found = false;
     ByteSlice want = slice_from_cstr("toml support not built");
     for (uint64_t i = 0; i + want.len <= errors.len; i += 1U) {
         found = found || slice_eq(slice_sub(errors, i, i + want.len), want);
     }
     TEST_ASSERT(found);
-    ws_destroy(&ws);
+    ws_destroy(ws);
     arena_destroy(frame);
     TEST_ASSERT(unlink(toml) == 0 && unlink(rc) == 0 && rmdir(dir) == 0);
 }

@@ -210,22 +210,23 @@ static bool text_equals(const Buffer* buf, const ByteBuffer* want) {
 static void check_workspace(const Workspace* ws) {
     uint32_t views = ws_view_count(ws);
     TEST_ASSERT(views >= 1 && views <= MAX_VIEWS);
-    TEST_ASSERT(slab_live_count(ws->splits) == 2U * views - 1U);
-    TEST_ASSERT(slab_is_live(ws->views, ws->focus.raw));
+    TEST_ASSERT(session_split_count(ws->session) == 2U * views - 1U);
+    TEST_ASSERT(session_view_live(ws->session, session_focus(ws->session).raw));
     TEST_ASSERT(ws_buffer_count(ws) >= 1);
-    uint16_t area_h =
-        ws->rows > ws->reserved_rows ? u16_from_u32((uint32_t)ws->rows - ws->reserved_rows) : 0;
+    uint16_t area_h = ws->view_dims.rows > ws->view_dims.reserved_rows
+                          ? u16_from_u32((uint32_t)ws->view_dims.rows - ws->view_dims.reserved_rows)
+                          : 0;
     uint32_t group_buffers = 0;
     for (BufferId b = ws_next_buffer(ws, BUFFER_NULL); !buffer_id_is_null(b);
          b = ws_next_buffer(ws, b)) {
         if (ws_buffer_const(ws, b)->group_open) {
             group_buffers += 1U;
             TEST_ASSERT(buffer_id_eq(b, ws_focused_view_const(ws)->buffer));
-            TEST_ASSERT(ws->mode == MODE_INSERT);
+            TEST_ASSERT(ws->modal.mode == MODE_INSERT);
         }
     }
     TEST_ASSERT(group_buffers <= 1);
-    TEST_ASSERT(ws->mode != MODE_INSERT || group_buffers <= 1);
+    TEST_ASSERT(ws->modal.mode != MODE_INSERT || group_buffers <= 1);
     for (ViewId id = ws_next_view(ws, VIEW_NULL); !view_id_is_null(id); id = ws_next_view(ws, id)) {
         const View* v = ws_view_const(ws, id);
         uint64_t total = buffer_total_bytes(ws_buffer_const(ws, v->buffer)->buf);
@@ -241,70 +242,73 @@ static void check_workspace(const Workspace* ws) {
             byte_buffer_length(v->goals.cols) == sel_set_count(set) * (uint64_t)sizeof(uint32_t)
         );
         TEST_ASSERT(v->anchor.top_line_byte <= total);
-        TEST_ASSERT((uint32_t)v->rect.x + v->rect.w <= ws->cols);
+        TEST_ASSERT((uint32_t)v->rect.x + v->rect.w <= ws->view_dims.cols);
         TEST_ASSERT((uint32_t)v->rect.y + v->rect.h <= area_h);
-        TEST_ASSERT(slab_is_live(ws->splits, v->leaf.raw));
+        TEST_ASSERT(session_split_live(ws->session, v->leaf.raw));
         TEST_ASSERT(view_id_eq(ws_split_node_const(ws, v->leaf)->view, id));
     }
-    TEST_ASSERT(ws->count <= EDITOR_COUNT_MAX);
-    TEST_ASSERT(ws->pending_len <= EDITOR_PENDING_CAP);
-    TEST_ASSERT(ws->mode != MODE_COMMAND || ws->reserved_rows == 1);
+    TEST_ASSERT(ws->modal.count <= EDITOR_COUNT_MAX);
+    TEST_ASSERT(ws->modal.pending_len <= EDITOR_PENDING_CAP);
+    TEST_ASSERT(ws->modal.mode != MODE_COMMAND || ws->view_dims.reserved_rows == 1);
     if (editor_has_jobs(ws)) {
-        TEST_ASSERT(slab_is_live(ws->views, ws->job.view.raw));
+        TEST_ASSERT(session_view_live(ws->session, ws->job.view.raw));
         TEST_ASSERT(buffer_id_eq(ws_view_const(ws, ws->job.view)->buffer, ws->job.buffer));
-        TEST_ASSERT(slab_is_live(ws->buffers, ws->job.buffer.raw));
+        TEST_ASSERT(session_buffer_live(ws->session, ws->job.buffer.raw));
     }
-    if (ws->cols > 0 && area_h > 0) {
+    if (ws->view_dims.cols > 0 && area_h > 0) {
         TEST_ASSERT(ws_view_visible(ws_focused_view_const(ws)));
     }
 }
 
 static void resize_grid(Fx* fx, uint16_t rows, uint16_t cols) {
     cell_grid_destroy(fx->grid);
-    ws_resize(&fx->ws, rows, cols);
+    ws_resize(fx->ws, rows, cols);
     TEST_ASSERT(cell_grid_create(allocator_heap(), rows, cols, &fx->grid) == STATUS_OK);
 }
 
 static void leave_insert(Fx* fx) {
     keys(fx, "<Esc>");
-    if (fx->ws.mode == MODE_INSERT || fx->ws.mode == MODE_COMMAND || fx->ws.mode == MODE_PICKER) {
+    if (fx->ws->modal.mode == MODE_INSERT || fx->ws->modal.mode == MODE_COMMAND
+        || fx->ws->modal.mode == MODE_PICKER) {
         keys(fx, "<Esc>");
     }
     TEST_ASSERT(
-        fx->ws.mode != MODE_INSERT && fx->ws.mode != MODE_COMMAND && fx->ws.mode != MODE_PICKER
+        fx->ws->modal.mode != MODE_INSERT && fx->ws->modal.mode != MODE_COMMAND
+        && fx->ws->modal.mode != MODE_PICKER
     );
     keys(fx, "<Esc>");
 }
 
 static void add_buffer_view(Fx* fx, uint64_t* rng) {
     BufferId other = BUFFER_NULL;
-    TEST_ASSERT(ws_new_scratch(&fx->ws, &other) == STATUS_OK);
+    TEST_ASSERT(ws_new_scratch(fx->ws, &other) == STATUS_OK);
     ViewId v = VIEW_NULL;
     SplitKind kind = rng_range(rng, 2) == 0 ? SPLIT_VERTICAL : SPLIT_HORIZONTAL;
-    TEST_ASSERT(ws_split(&fx->ws, fx->ws.focus, kind, other, &v) == STATUS_OK);
+    TEST_ASSERT(ws_split(fx->ws, session_focus(fx->ws->session), kind, other, &v) == STATUS_OK);
 }
 
 static void pick_focus(Fx* fx, uint64_t* rng) {
-    uint32_t views = ws_view_count(&fx->ws);
+    uint32_t views = ws_view_count(fx->ws);
     uint64_t target = rng_range(rng, views);
-    ViewId id = ws_next_view(&fx->ws, VIEW_NULL);
+    ViewId id = ws_next_view(fx->ws, VIEW_NULL);
     for (uint64_t i = 0; i < target; i += 1U) {
-        id = ws_next_view(&fx->ws, id);
+        id = ws_next_view(fx->ws, id);
     }
-    ws_focus_view(&fx->ws, id);
+    ws_focus_view(fx->ws, id);
 }
 
 static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
-    Workspace* ws = &fx->ws;
+    Workspace* ws = fx->ws;
     uint64_t roll = rng_range(rng, 100);
-    bool modal = ws->mode == MODE_INSERT || ws->mode == MODE_COMMAND || ws->mode == MODE_PICKER;
+    bool modal = ws->modal.mode == MODE_INSERT || ws->modal.mode == MODE_COMMAND
+                 || ws->modal.mode == MODE_PICKER;
     if (roll < 7 && !modal) {
         if (ws_view_count(ws) < MAX_VIEWS) {
             keys(fx, SPLIT_TOKENS[rng_range(rng, SPLIT_TOKEN_COUNT)]);
         }
     } else if (roll < 30 && !modal) {
         keys(fx, WINDOW_TOKENS[rng_range(rng, WINDOW_TOKEN_COUNT)]);
-        ws->quit_requested = false;
+        ws->modal.quit_requested = false;
     } else if (roll < 33 && !modal) {
         pick_focus(fx, rng);
     } else if (roll < 35 && !modal && ws_buffer_count(ws) < MAX_BUFFERS
@@ -319,16 +323,16 @@ static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
     } else {
         keys(fx, KEY_TOKENS[rng_range(rng, KEY_TOKEN_COUNT)]);
     }
-    if (step % 3 == 0 && ws->rows > 0 && ws->cols > 0) {
+    if (step % 3 == 0 && ws->view_dims.rows > 0 && ws->view_dims.cols > 0) {
         fx_render(fx);
         if (fx->cursor.visible) {
-            TEST_ASSERT(fx->cursor.row < ws->rows && fx->cursor.col < ws->cols);
+            TEST_ASSERT(fx->cursor.row < ws->view_dims.rows && fx->cursor.col < ws->view_dims.cols);
         }
     }
 }
 
 static void undo_everything(Fx* fx, const ByteBuffer* base_text, UndoId base, BufferId id) {
-    Workspace* ws = &fx->ws;
+    Workspace* ws = fx->ws;
     ViewId target = VIEW_NULL;
     for (ViewId v = ws_next_view(ws, VIEW_NULL); !view_id_is_null(v); v = ws_next_view(ws, v)) {
         if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
@@ -336,8 +340,8 @@ static void undo_everything(Fx* fx, const ByteBuffer* base_text, UndoId base, Bu
         }
     }
     if (view_id_is_null(target)) {
-        TEST_ASSERT(ws_bind_buffer(ws, ws->focus, id) == STATUS_OK);
-        target = ws->focus;
+        TEST_ASSERT(ws_bind_buffer(ws, session_focus(ws->session), id) == STATUS_OK);
+        target = session_focus(ws->session);
     }
     ws_focus_view(ws, target);
     Buffer* buf = ws_buffer(ws, id)->buf;
@@ -365,10 +369,11 @@ static void run_seed(uint64_t seed) {
     uint16_t cols = u16_from_u64(20ULL + rng_range(&rng, 50));
     fx_init_sized(&fx, (const char*)byte_buffer_data(text), rows, cols);
     fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
-    fx.ws.options.layout.show_line_numbers = fx_view(&fx)->cfg.show_line_numbers;
-    fx.ws.options.expandtab = rng_range(&rng, 3) != 0;
-    fx.ws.job_immediate_ns = UINT64_MAX;
-    fx.ws.job_step_bytes = rng_range(&rng, 3) == 0 ? JOB_BYTES_UNLIMITED : 1U + rng_range(&rng, 24);
+    fx.ws->options.layout.show_line_numbers = fx_view(&fx)->cfg.show_line_numbers;
+    fx.ws->options.expandtab = rng_range(&rng, 3) != 0;
+    fx.ws->timing.job_immediate_ns = UINT64_MAX;
+    fx.ws->timing.job_step_bytes =
+        rng_range(&rng, 3) == 0 ? JOB_BYTES_UNLIMITED : 1U + rng_range(&rng, 24);
 
     BaseState bases[MAX_BUFFERS] = { 0 };
     uint32_t base_count = 0;
@@ -379,44 +384,43 @@ static void run_seed(uint64_t seed) {
 
     for (uint32_t step = 0; step < FUZZ_STEPS_PER_SEED; step += 1) {
         fx.now += 1U + rng_range(&rng, 300U * 1000000ULL);
-        uint32_t before = ws_buffer_count(&fx.ws);
+        uint32_t before = ws_buffer_count(fx.ws);
         random_step(&fx, &rng, step);
-        if (ws_buffer_count(&fx.ws) > before) {
-            BufferId added = ws_view_const(&fx.ws, fx.ws.focus)->buffer;
+        if (ws_buffer_count(fx.ws) > before) {
+            BufferId added = ws_view_const(fx.ws, session_focus(fx.ws->session))->buffer;
             bases[base_count].id = added;
-            bases[base_count].base =
-                undo_tree_root(buffer_undo_tree(ws_buffer(&fx.ws, added)->buf));
+            bases[base_count].base = undo_tree_root(buffer_undo_tree(ws_buffer(fx.ws, added)->buf));
             TEST_ASSERT(
                 byte_buffer_create(allocator_heap(), 0, &bases[base_count].text) == STATUS_OK
             );
             base_count += 1U;
         }
-        check_workspace(&fx.ws);
+        check_workspace(fx.ws);
         if (rng_range(&rng, 3) == 0) {
             uint64_t slices = 1U + rng_range(&rng, 4);
             for (uint64_t i = 0; i < slices; i += 1U) {
-                TEST_ASSERT(editor_run_jobs(&fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
+                TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
             }
-            check_workspace(&fx.ws);
+            check_workspace(fx.ws);
         }
         if (step % 61 == 0) {
-            TEST_ASSERT(editor_tick(&fx.ws, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
-            check_workspace(&fx.ws);
+            TEST_ASSERT(editor_tick(fx.ws, fx.now + 2U * FX_SECOND_NS) == STATUS_OK);
+            check_workspace(fx.ws);
         }
-        fx.ws.quit_requested = false;
-        ws_clear_output(&fx.ws);
+        fx.ws->modal.quit_requested = false;
+        ws_clear_output(fx.ws);
     }
 
     leave_insert(&fx);
     keys(&fx, "<C-c>");
-    TEST_ASSERT(!editor_has_jobs(&fx.ws));
+    TEST_ASSERT(!editor_has_jobs(fx.ws));
     resize_grid(&fx, 14, 60);
     for (uint32_t i = 0; i < base_count; i += 1U) {
         undo_everything(&fx, bases[i].text, bases[i].base, bases[i].id);
         byte_buffer_destroy(bases[i].text);
         bases[i].text = nullptr;
     }
-    check_workspace(&fx.ws);
+    check_workspace(fx.ws);
     fx_render(&fx);
     byte_buffer_destroy(text);
     fx_destroy(&fx);

@@ -48,7 +48,7 @@ typedef struct {
  * returns true when the prompt is identical.
  */
 static bool prompt_is(const Fx* fx, const char* expect) {
-    return slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr(expect));
+    return slice_eq(byte_buffer_slice(fx->ws->prompt.text), slice_from_cstr(expect));
 }
 
 /**
@@ -106,16 +106,16 @@ static void compute_sha256(const char* path, char out_hex[65]) {
  */
 static void drain_install(Fx* fx) {
     uint64_t start = fs_monotonic_ns();
-    while (ginst_has_active(&fx->ws)) {
+    while (ginst_has_active(fx->ws)) {
         TEST_ASSERT(fs_monotonic_ns() - start < INSTALL_GUARD_NS);
         PollEntry fds[GINST_POLL_CAP];
-        uint32_t count = ginst_poll_fds(&fx->ws, fds, GINST_POLL_CAP);
-        int32_t timeout = ginst_poll_timeout_ms(&fx->ws);
+        uint32_t count = ginst_poll_fds(fx->ws, fds, GINST_POLL_CAP);
+        int32_t timeout = ginst_poll_timeout_ms(fx->ws);
         bool expired = false;
         TEST_ASSERT(poll_wait(fds, count, timeout, &expired) == STATUS_OK);
         bool changed = false;
         arena_reset(fx->frame);
-        TEST_ASSERT(ginst_handle_poll(&fx->ws, fx->frame, &changed) == STATUS_OK);
+        TEST_ASSERT(ginst_handle_poll(fx->ws, fx->frame, &changed) == STATUS_OK);
     }
 }
 
@@ -297,7 +297,7 @@ static void test_catalog_entries(const InstallArgs* args) {
  * returns true when the label contains the text.
  */
 static bool picker_label_has(const Fx* fx, uint32_t match_idx, const char* needle) {
-    const PickerState* p = &fx->ws.picker;
+    const PickerState* p = &fx->ws->picker;
     const PickerItem* item = picker_item_at(p, picker_match_at(p, match_idx)->item_idx);
     ByteSlice label = picker_item_label(p, item);
     size_t nlen = strlen(needle);
@@ -328,38 +328,38 @@ static void test_command_and_completion(const InstallArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
 
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("grammar-install")) == STATUS_OK);
-    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws.picker.kind == PICKER_GRAMMARS);
-    TEST_ASSERT(picker_item_count(&fx.ws.picker) == grammar_catalog_count());
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("grammar-install")) == STATUS_OK);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fx.ws->picker.kind == PICKER_GRAMMARS);
+    TEST_ASSERT(picker_item_count(&fx.ws->picker) == grammar_catalog_count());
     TEST_ASSERT(picker_label_has(&fx, 0, "css"));
     TEST_ASSERT(picker_label_has(&fx, 0, "available"));
     TEST_ASSERT(picker_label_has(&fx, 0, ".css"));
     fx_render(&fx);
     keys(&fx, "rust");
-    TEST_ASSERT(picker_match_count(&fx.ws.picker) >= 1U);
+    TEST_ASSERT(picker_match_count(&fx.ws->picker) >= 1U);
     TEST_ASSERT(picker_label_has(&fx, 0, "rust"));
     TEST_ASSERT(picker_label_has(&fx, 0, ".rs"));
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
 
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("grammar-install unknown"))
+        ex_exec_line(fx.ws, fx.frame, slice_from_cstr("grammar-install unknown"))
         == STATUS_ERR_INVALID
     );
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "unknown grammar: run :grammar-install to list known grammars"));
 
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("grammar-install css extra"))
+        ex_exec_line(fx.ws, fx.frame, slice_from_cstr("grammar-install css extra"))
         == STATUS_ERR_INVALID
     );
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
 
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("grammar-install!")) == STATUS_ERR_INVALID
+        ex_exec_line(fx.ws, fx.frame, slice_from_cstr("grammar-install!")) == STATUS_ERR_INVALID
     );
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
 
     keys(&fx, ":grammar-i<Tab>");
     TEST_ASSERT(prompt_is(&fx, "grammar-install"));
@@ -388,13 +388,13 @@ static void test_languages_command(const InstallArgs* args) {
     (void)args;
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
-    uint32_t buffers_before = ws_buffer_count(&fx.ws);
-    uint32_t languages_before = grammar_registry_count(fx.ws.grammars);
+    uint32_t buffers_before = ws_buffer_count(fx.ws);
+    uint32_t languages_before = grammar_registry_count(fx.ws->grammars);
     TEST_ASSERT(grammar_supported());
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("languages")) == STATUS_OK);
-    TEST_ASSERT(ws_buffer_count(&fx.ws) == buffers_before + 1U);
-    TEST_ASSERT(grammar_registry_count(fx.ws.grammars) == languages_before);
-    const Buffer* report = ws_buffer_const(&fx.ws, ws_focused_view_const(&fx.ws)->buffer)->buf;
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("languages")) == STATUS_OK);
+    TEST_ASSERT(ws_buffer_count(fx.ws) == buffers_before + 1U);
+    TEST_ASSERT(grammar_registry_count(fx.ws->grammars) == languages_before);
+    const Buffer* report = ws_buffer_const(fx.ws, ws_focused_view_const(fx.ws)->buffer)->buf;
     uint64_t report_len = buffer_total_bytes(report);
     TEST_ASSERT(report_len < 4096U);
     char report_text[4096];
@@ -451,19 +451,18 @@ static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
 
     Fx fx = { 0 };
     fx_init(&fx, "");
-    TEST_ASSERT(ginst_start_spec(&fx.ws, &bad_spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
-    TEST_ASSERT(ginst_has_active(&fx.ws));
+    TEST_ASSERT(ginst_start_spec(fx.ws, &bad_spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
+    TEST_ASSERT(ginst_has_active(fx.ws));
     TEST_ASSERT(
-        ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("grammar-install rust"))
-        == STATUS_ERR_INVALID
+        ex_exec_line(fx.ws, fx.frame, slice_from_cstr("grammar-install rust")) == STATUS_ERR_INVALID
     );
     TEST_ASSERT(fx_message_is(&fx, "grammar install already running"));
 
     drain_install(&fx);
-    TEST_ASSERT(!ginst_has_active(&fx.ws));
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(!ginst_has_active(fx.ws));
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "grammar-install json: checksum mismatch"));
-    TEST_ASSERT(grammar_id_is_null(grammar_find(fx.ws.grammars, slice_from_cstr("json"))));
+    TEST_ASSERT(grammar_id_is_null(grammar_find(fx.ws->grammars, slice_from_cstr("json"))));
 
     char so_path[512];
     n = snprintf(so_path, sizeof(so_path), "%s/grammars/json.so", cfg_dir);
@@ -472,10 +471,10 @@ static void test_checksum_mismatch_and_cancel(const InstallArgs* args) {
     TEST_ASSERT(fs_stat_path(scratch, slice_from_cstr(so_path), &fst) == STATUS_ERR_NOT_FOUND);
 
     bad_spec.sha256 = real_sha;
-    TEST_ASSERT(ginst_start_spec(&fx.ws, &bad_spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
-    TEST_ASSERT(ginst_has_active(&fx.ws));
+    TEST_ASSERT(ginst_start_spec(fx.ws, &bad_spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
+    TEST_ASSERT(ginst_has_active(fx.ws));
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'c');
-    TEST_ASSERT(!ginst_has_active(&fx.ws));
+    TEST_ASSERT(!ginst_has_active(fx.ws));
     TEST_ASSERT(fx_message_is(&fx, "cancelled"));
 
     fx_destroy(&fx);
@@ -532,19 +531,19 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 8, 60);
     BufferId bid = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(json_file), &bid) == STATUS_OK);
-    TEST_ASSERT(ws_show_opened(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, bid)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, bid)->syntax) == LEXER_JSON);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(json_file), &bid) == STATUS_OK);
+    TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, bid)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, bid)->syntax) == LEXER_JSON);
 
-    TEST_ASSERT(ginst_start_spec(&fx.ws, &spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
-    TEST_ASSERT(ginst_has_active(&fx.ws));
+    TEST_ASSERT(ginst_start_spec(fx.ws, &spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
+    TEST_ASSERT(ginst_has_active(fx.ws));
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "installing json"));
 
     drain_install(&fx);
-    TEST_ASSERT(!ginst_has_active(&fx.ws));
-    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(!ginst_has_active(fx.ws));
+    TEST_ASSERT(!fx.ws->msg_log->message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "grammar json installed"));
 
     char so_path[512];
@@ -557,16 +556,16 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     TEST_ASSERT(fs_stat_path(scratch, slice_from_cstr(so_path), &fst) == STATUS_OK && fst.is_reg);
     TEST_ASSERT(fs_stat_path(scratch, slice_from_cstr(hl_path), &fst) == STATUS_OK && fst.is_reg);
 
-    GrammarId gid = grammar_find(fx.ws.grammars, slice_from_cstr("json"));
+    GrammarId gid = grammar_find(fx.ws->grammars, slice_from_cstr("json"));
     TEST_ASSERT(!grammar_id_is_null(gid));
-    TEST_ASSERT(grammar_lang_is_loaded(fx.ws.grammars, gid));
-    BufferSlot* slot = ws_buffer(&fx.ws, bid);
+    TEST_ASSERT(grammar_lang_is_loaded(fx.ws->grammars, gid));
+    BufferSlot* slot = ws_buffer(fx.ws, bid);
     TEST_ASSERT(grammar_parse_is_active(slot->gparse));
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
 
-    fx.ws.syntax_render_ns = UINT64_MAX;
+    fx.ws->timing.syntax_render_ns = UINT64_MAX;
     fx_render(&fx);
-    const Theme* theme = fx.ws.theme;
+    const Theme* theme = fx.ws->theme;
     TEST_ASSERT(
         color_eq(cell_grid_at(fx.grid, 0, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_PROPERTY))
     );
@@ -574,9 +573,9 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
         color_eq(cell_grid_at(fx.grid, 0, 6)->fg, theme_role_color(theme, THEME_ROLE_SYN_NUMBER))
     );
 
-    TEST_ASSERT(ginst_start_spec(&fx.ws, &spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
+    TEST_ASSERT(ginst_start_spec(fx.ws, &spec, slice_from_cstr(cfg_dir)) == STATUS_OK);
     drain_install(&fx);
-    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(!fx.ws->msg_log->message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "grammar json installed (restart to reload)"));
 
     fx_destroy(&fx);
@@ -645,8 +644,8 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
             .skip_rc = true,
             .skip_languages = true,
         };
-        TEST_ASSERT(config_load(config_bridge_port(&fx.ws), fx.frame, &spec) == STATUS_OK);
-        TEST_ASSERT(grammar_id_is_null(grammar_find(fx.ws.grammars, slice_from_cstr("go"))));
+        TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+        TEST_ASSERT(grammar_id_is_null(grammar_find(fx.ws->grammars, slice_from_cstr("go"))));
         fx_destroy(&fx);
     }
 
@@ -654,22 +653,22 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "", 8, 60);
         BufferId bid = BUFFER_NULL;
-        TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(go_file), &bid) == STATUS_OK);
-        TEST_ASSERT(ws_show_opened(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
+        TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(go_file), &bid) == STATUS_OK);
+        TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
         ConfigLoadSpec spec = {
             .languages_path = slice_empty(),
             .rc_path = slice_empty(),
             .skip_rc = false,
             .skip_languages = false,
         };
-        TEST_ASSERT(config_load(config_bridge_port(&fx.ws), fx.frame, &spec) == STATUS_OK);
-        GrammarId gid = grammar_find(fx.ws.grammars, slice_from_cstr("go"));
+        TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+        GrammarId gid = grammar_find(fx.ws->grammars, slice_from_cstr("go"));
         TEST_ASSERT(!grammar_id_is_null(gid));
-        TEST_ASSERT(grammar_lang_is_loaded(fx.ws.grammars, gid));
-        TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, bid)->gparse));
-        fx.ws.syntax_render_ns = UINT64_MAX;
+        TEST_ASSERT(grammar_lang_is_loaded(fx.ws->grammars, gid));
+        TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, bid)->gparse));
+        fx.ws->timing.syntax_render_ns = UINT64_MAX;
         fx_render(&fx);
-        const Theme* theme = fx.ws.theme;
+        const Theme* theme = fx.ws->theme;
         TEST_ASSERT(color_eq(
             cell_grid_at(fx.grid, 0, 1)->fg, theme_role_color(theme, THEME_ROLE_SYN_PROPERTY)
         ));
@@ -678,12 +677,12 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         ));
 
         keys(&fx, ":grammar-install<CR>");
-        TEST_ASSERT(fx.ws.mode == MODE_PICKER && fx.ws.picker.kind == PICKER_GRAMMARS);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER && fx.ws->picker.kind == PICKER_GRAMMARS);
         keys(&fx, "go");
         TEST_ASSERT(picker_label_has(&fx, 0, "go"));
         TEST_ASSERT(picker_label_has(&fx, 0, "loaded"));
         keys(&fx, "<CR>");
-        TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
         TEST_ASSERT(fx_message_is(&fx, "go: grammar already loaded"));
 
         fx_destroy(&fx);
@@ -693,7 +692,7 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "", 8, 60);
         keys(&fx, ":grammar-install<CR>");
-        TEST_ASSERT(fx.ws.mode == MODE_PICKER && fx.ws.picker.kind == PICKER_GRAMMARS);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER && fx.ws->picker.kind == PICKER_GRAMMARS);
         keys(&fx, "go");
         TEST_ASSERT(picker_label_has(&fx, 0, "go"));
         TEST_ASSERT(picker_label_has(&fx, 0, "installed"));
@@ -705,19 +704,19 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "", 8, 60);
         BufferId bid = BUFFER_NULL;
-        TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(gosh_file), &bid) == STATUS_OK);
-        TEST_ASSERT(ws_show_opened(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
+        TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(gosh_file), &bid) == STATUS_OK);
+        TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
         ConfigLoadSpec spec = {
             .languages_path = slice_from_cstr(toml_file),
             .rc_path = slice_empty(),
             .skip_rc = false,
             .skip_languages = false,
         };
-        TEST_ASSERT(config_load(config_bridge_port(&fx.ws), fx.frame, &spec) == STATUS_OK);
-        GrammarId gid = grammar_find(fx.ws.grammars, slice_from_cstr("go"));
+        TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+        GrammarId gid = grammar_find(fx.ws->grammars, slice_from_cstr("go"));
         TEST_ASSERT(!grammar_id_is_null(gid));
-        TEST_ASSERT(grammar_lang_is_loaded(fx.ws.grammars, gid));
-        TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, bid)->gparse));
+        TEST_ASSERT(grammar_lang_is_loaded(fx.ws->grammars, gid));
+        TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, bid)->gparse));
         fx_destroy(&fx);
     }
 
@@ -778,41 +777,41 @@ static void test_open_file_grammar_onboarding_hint(const InstallArgs* args) {
     fx_init_sized(&fx, "", 8, 80);
 
     BufferId id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(txt_path), &id) == STATUS_OK);
-    TEST_ASSERT(fx.ws.message_len == 0);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(txt_path), &id) == STATUS_OK);
+    TEST_ASSERT(fx.ws->msg_log->message_len == 0);
 
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(c_path), &id) == STATUS_OK);
-    TEST_ASSERT(fx.ws.message_len == 0);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(c_path), &id) == STATUS_OK);
+    TEST_ASSERT(fx.ws->msg_log->message_len == 0);
 
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(rs_path), &id) == STATUS_OK);
-    TEST_ASSERT(!fx.ws.message_is_error);
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(rs_path), &id) == STATUS_OK);
+    TEST_ASSERT(!fx.ws->msg_log->message_is_error);
     TEST_ASSERT(fx_message_is(&fx, "no grammar for css; run :grammar-install css"));
 
-    fx.ws.message_len = 0;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(py_path), &id) == STATUS_OK);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
-    TEST_ASSERT(fx.ws.message_len == 0);
+    fx.ws->msg_log->message_len = 0;
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(py_path), &id) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
+    TEST_ASSERT(fx.ws->msg_log->message_len == 0);
 
     char cmd[600];
     TEST_ASSERT(snprintf(cmd, sizeof(cmd), ":e %s<CR>", rs2_path) > 0);
     keys(&fx, cmd);
     TEST_ASSERT(fx_message_is(&fx, "no grammar for html; run :grammar-install html"));
 
-    TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("language go ext go")) == STATUS_OK);
-    GrammarId go_id = grammar_find(fx.ws.grammars, slice_from_cstr("go"));
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("language go ext go")) == STATUS_OK);
+    GrammarId go_id = grammar_find(fx.ws->grammars, slice_from_cstr("go"));
     TEST_ASSERT(!grammar_id_is_null(go_id));
     GrammarReport rep = { 0 };
     TEST_ASSERT(
         grammar_load_library(
-            fx.ws.grammars, go_id, fx.frame, slice_from_cstr(args->go_fixture), &rep
+            fx.ws->grammars, go_id, fx.frame, slice_from_cstr(args->go_fixture), &rep
         )
         == STATUS_OK
     );
-    fx.ws.message_len = 0;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(go_path), &id) == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);
-    TEST_ASSERT(fx.ws.message_len == 0);
+    fx.ws->msg_log->message_len = 0;
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(go_path), &id) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PLAIN);
+    TEST_ASSERT(fx.ws->msg_log->message_len == 0);
 
     fx_destroy(&fx);
     remove_tree(work_dir);

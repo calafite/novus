@@ -127,7 +127,7 @@ void picker_destroy(PickerState* picker) {
 void picker_close(Workspace* workspace) {
     assert(workspace != nullptr);
     picker_reset_contents(&workspace->picker);
-    workspace->mode = MODE_NORMAL;
+    workspace->modal.mode = MODE_NORMAL;
 }
 
 /**
@@ -299,7 +299,7 @@ u32 picker_visible_rows(u16 term_rows, u16 term_cols) {
     *strings = nullptr;
     *items = nullptr;
     workspace->picker.kind = kind;
-    workspace->mode = MODE_PICKER;
+    workspace->modal.mode = MODE_PICKER;
     ExecStatus status = picker_refilter(&workspace->picker);
     if (status != STATUS_OK) {
         picker_close(workspace);
@@ -391,7 +391,8 @@ static void sync_scroll(Workspace* workspace) {
     if (picker->selected >= count) {
         picker->selected = count - 1U;
     }
-    u32 rows = max_u32(picker_visible_rows(workspace->rows, workspace->cols), 1U);
+    u32 rows =
+        max_u32(picker_visible_rows(workspace->view_dims.rows, workspace->view_dims.cols), 1U);
     if (picker->selected < picker->scroll_top) {
         picker->scroll_top = picker->selected;
     } else if (picker->selected >= picker->scroll_top + rows) {
@@ -443,7 +444,7 @@ static ExecStatus accept_diagnostic(
     u64 position = item->pos;
     picker_close(workspace);
     if (open_split) {
-        TRY(ws_split(workspace, workspace->focus, kind, buffer_id, nullptr));
+        TRY(ws_split(workspace, session_focus(workspace->session), kind, buffer_id, nullptr));
     }
     return lcmd_jump_to(workspace, position);
 }
@@ -511,7 +512,9 @@ static ExecStatus accept_location(
                     status = STATUS_OK;
                 }
             } else {
-                status = ws_split(workspace, workspace->focus, kind, buffer_id, nullptr);
+                status = ws_split(
+                    workspace, session_focus(workspace->session), kind, buffer_id, nullptr
+                );
                 if (status == STATUS_OK) {
                     status = lcmd_jump_to(workspace, position);
                 }
@@ -563,9 +566,9 @@ static ExecStatus accept_file(
         return STATUS_OK;
     }
     if (open_split) {
-        return ws_split(workspace, workspace->focus, kind, buffer_id, nullptr);
+        return ws_split(workspace, session_focus(workspace->session), kind, buffer_id, nullptr);
     }
-    return ws_show_opened(workspace, workspace->focus, buffer_id);
+    return ws_show_opened(workspace, session_focus(workspace->session), buffer_id);
 }
 
 /**
@@ -598,9 +601,9 @@ static ExecStatus accept_selection(
         BufferId buffer_id = { .raw = item->buffer_id };
         picker_close(workspace);
         if (open_split) {
-            return ws_split(workspace, workspace->focus, kind, buffer_id, nullptr);
+            return ws_split(workspace, session_focus(workspace->session), kind, buffer_id, nullptr);
         }
-        return ws_bind_buffer(workspace, workspace->focus, buffer_id);
+        return ws_bind_buffer(workspace, session_focus(workspace->session), buffer_id);
     }
     case PICKER_DIAGNOSTICS:
         return accept_diagnostic(workspace, item, open_split, kind);
@@ -835,12 +838,14 @@ static ExecStatus handle_nav_key(
         return STATUS_OK;
     }
     if (chord.code == KEY_PAGE_DOWN) {
-        u32 page = max_u32(picker_visible_rows(workspace->rows, workspace->cols), 1U);
+        u32 page =
+            max_u32(picker_visible_rows(workspace->view_dims.rows, workspace->view_dims.cols), 1U);
         move_selection(workspace, true, page);
         return STATUS_OK;
     }
     if (chord.code == KEY_PAGE_UP) {
-        u32 page = max_u32(picker_visible_rows(workspace->rows, workspace->cols), 1U);
+        u32 page =
+            max_u32(picker_visible_rows(workspace->view_dims.rows, workspace->view_dims.cols), 1U);
         move_selection(workspace, false, page);
         return STATUS_OK;
     }

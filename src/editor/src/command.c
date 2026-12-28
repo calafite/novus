@@ -116,7 +116,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     const MotionSpec spec = {
         .kind = kind,
         .count = max_u32(count, 1U),
-        .extend = edit->ws->mode == MODE_SELECT,
+        .extend = edit->ws->modal.mode == MODE_SELECT,
         .target = target,
     };
     return motion_apply(&motion_ctx, edit->view->sel, &edit->view->goals, spec);
@@ -264,7 +264,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         .buffer = edit->buf,
         .scan = &scan,
         .down = down,
-        .extend = edit->ws->mode == MODE_SELECT,
+        .extend = edit->ws->modal.mode == MODE_SELECT,
         .steps = max_u32(count, 1U),
     };
     Selection* items = sel_set_items_mut(edit->view->sel);
@@ -362,7 +362,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 [[nodiscard]] ExecStatus cmd_match_bracket(EditCtx* edit) {
     assert(edit != nullptr);
 
-    const bool extend = edit->ws->mode == MODE_SELECT;
+    const bool extend = edit->ws->modal.mode == MODE_SELECT;
     TRY(textobj_match_bracket(edit->buf, edit->view->sel, extend));
     return ed_reset_goals(edit);
 }
@@ -427,13 +427,12 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     }
 
     if (undo_id_eq(before, after)) {
-        change_set_clear(edit->ws->changes);
+        change_set_clear(session_changes(edit->ws->session));
     } else {
         const UndoNode* node = undo_tree_get_const(buffer_undo_tree(edit->buf), after);
         ChangeSet* cloned = nullptr;
         TRY(change_set_clone(edit->ws->allocator, undo_node_changes(node), &cloned));
-        change_set_destroy(edit->ws->changes);
-        edit->ws->changes = cloned;
+        session_replace_changes(edit->ws->session, cloned);
     }
     return ed_changes_finish(edit, false, ASSOC_AFTER);
 }
@@ -577,10 +576,10 @@ cleanup:
     assert(edit != nullptr);
     assert(slot != nullptr);
 
-    if (reg_id_eq(edit->ws->reg, REG_CLIPBOARD)) {
+    if (reg_id_eq(edit->ws->modal.reg, REG_CLIPBOARD)) {
         TRY(emit_clipboard(edit, slot));
     }
-    reg_commit(&edit->ws->regs, edit->ws->reg, slot);
+    reg_commit(&edit->ws->regs, edit->ws->modal.reg, slot);
     return STATUS_OK;
 }
 
@@ -712,7 +711,7 @@ cleanup:
     if (context->reg_values == context->sel_count) {
         reg_index = sel_index;
     }
-    ByteSlice value = reg_value(&context->edit->ws->regs, context->edit->ws->reg, reg_index);
+    ByteSlice value = reg_value(&context->edit->ws->regs, context->edit->ws->modal.reg, reg_index);
     u64 offset = sel_start(selection);
     if (context->after) {
         offset = sel_end(selection);
@@ -781,7 +780,7 @@ cleanup:
         .edit = edit,
         .scan = &scan,
         .frame = frame,
-        .reg_values = reg_count(&edit->ws->regs, edit->ws->reg),
+        .reg_values = reg_count(&edit->ws->regs, edit->ws->modal.reg),
         .sel_count = sel_count,
         .after = after,
     };
@@ -824,7 +823,7 @@ cleanup:
     assert(edit != nullptr);
     assert(frame != nullptr);
 
-    if (reg_count(&edit->ws->regs, edit->ws->reg) == 0) {
+    if (reg_count(&edit->ws->regs, edit->ws->modal.reg) == 0) {
         ws_set_error(edit->ws, "register is empty");
         return STATUS_OK;
     }

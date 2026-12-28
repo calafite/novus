@@ -283,10 +283,10 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         return editor_act_page(context, true);
     }
     if (action == ACT_VISUAL_DOWN) {
-        return cmd_visual_rows(context, true, context->ws->count);
+        return cmd_visual_rows(context, true, context->ws->modal.count);
     }
     if (action == ACT_VISUAL_UP) {
-        return cmd_visual_rows(context, false, context->ws->count);
+        return cmd_visual_rows(context, false, context->ws->modal.count);
     }
     if (action == ACT_SELECT_ALL) {
         return cmd_select_all(context);
@@ -301,10 +301,10 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         return cmd_flip(context);
     }
     if (action == ACT_COPY_DOWN) {
-        return cmd_copy_lines(context, true, context->ws->count);
+        return cmd_copy_lines(context, true, context->ws->modal.count);
     }
     if (action == ACT_COPY_UP) {
-        return cmd_copy_lines(context, false, context->ws->count);
+        return cmd_copy_lines(context, false, context->ws->modal.count);
     }
     if (action == ACT_MATCH_BRACKET) {
         return cmd_match_bracket(context);
@@ -325,10 +325,10 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         return cmd_paste(context, false, dispatch->frame);
     }
     if (action == ACT_UNDO) {
-        return cmd_history(context, false, context->ws->count);
+        return cmd_history(context, false, context->ws->modal.count);
     }
     if (action == ACT_REDO) {
-        return cmd_history(context, true, context->ws->count);
+        return cmd_history(context, true, context->ws->modal.count);
     }
     *out_handled = false;
     return STATUS_OK;
@@ -351,13 +351,13 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
 ) {
     *out_handled = true;
     if (action == ACT_INDENT) {
-        return cmd_indent(context, false, context->ws->count, dispatch->frame);
+        return cmd_indent(context, false, context->ws->modal.count, dispatch->frame);
     }
     if (action == ACT_DEDENT) {
-        return cmd_indent(context, true, context->ws->count, dispatch->frame);
+        return cmd_indent(context, true, context->ws->modal.count, dispatch->frame);
     }
     if (action == ACT_TOGGLE_SELECT) {
-        return editor_mode_transition(&context->ws->mode, MODE_EVENT_TOGGLE_SELECT);
+        return editor_mode_transition(&context->ws->modal.mode, MODE_EVENT_TOGGLE_SELECT);
     }
     if (action == ACT_ESCAPE) {
         return editor_act_escape(context);
@@ -462,10 +462,10 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         return editor_open_search(context, REGEX_DIR_BACKWARD);
     }
     if (action == ACT_SEARCH_NEXT) {
-        return search_repeat(context, false, max_u32(context->ws->count, 1U));
+        return search_repeat(context, false, max_u32(context->ws->modal.count, 1U));
     }
     if (action == ACT_SEARCH_PREV) {
-        return search_repeat(context, true, max_u32(context->ws->count, 1U));
+        return search_repeat(context, true, max_u32(context->ws->modal.count, 1U));
     }
     if (action == ACT_SEARCH_SELECTION) {
         return search_selection(context, dispatch->frame);
@@ -655,7 +655,7 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     assert(dispatch != nullptr);
 
     TRY(editor_dispatch_act(context, lookup, dispatch));
-    if (context->ws->mode != MODE_INSERT) {
+    if (context->ws->modal.mode != MODE_INSERT) {
         return STATUS_OK;
     }
     const Action action = lookup.action;
@@ -723,18 +723,18 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         is_digit = chord->codepoint <= '9';
     }
     if (is_digit && chord->codepoint != '0') {
-        const u32 next_count = context->ws->count * 10U + (chord->codepoint - '0');
-        context->ws->count = min_u32(next_count, EDITOR_COUNT_MAX);
+        const u32 next_count = context->ws->modal.count * 10U + (chord->codepoint - '0');
+        context->ws->modal.count = min_u32(next_count, EDITOR_COUNT_MAX);
         return STATUS_OK;
     }
-    if (is_digit && context->ws->count > 0U) {
-        const u32 next_count = context->ws->count * 10U;
-        context->ws->count = min_u32(next_count, EDITOR_COUNT_MAX);
+    if (is_digit && context->ws->modal.count > 0U) {
+        const u32 next_count = context->ws->modal.count * 10U;
+        context->ws->modal.count = min_u32(next_count, EDITOR_COUNT_MAX);
         return STATUS_OK;
     }
 
     KeyLookupResult lookup = { 0 };
-    if (context->ws->mode == MODE_SELECT) {
+    if (context->ws->modal.mode == MODE_SELECT) {
         lookup = keymap_lookup_binding(&context->ws->keymap, KEYMAP_SELECT, *chord);
     }
     if (lookup.action == ACT_NONE) {
@@ -742,7 +742,7 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     }
     dispatch->key = chord->codepoint;
     const ExecStatus status = editor_dispatch_act(context, lookup, dispatch);
-    if (context->ws->pending == PENDING_NONE) {
+    if (context->ws->modal.pending == PENDING_NONE) {
         ws_reset_command(context->ws);
     }
     return status;
@@ -769,10 +769,10 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     assert(dispatch != nullptr);
 
     const KeyLookupResult lookup = keymap_lookup_binding(&context->ws->keymap, map, *chord);
-    TRY(editor_pending_transition(&context->ws->pending, PENDING_EVENT_CLEAR));
+    TRY(editor_pending_transition(&context->ws->modal.pending, PENDING_EVENT_CLEAR));
     dispatch->key = chord->codepoint;
     const ExecStatus status = editor_dispatch_act(context, lookup, dispatch);
-    if (context->ws->pending == PENDING_NONE) {
+    if (context->ws->modal.pending == PENDING_NONE) {
         ws_reset_command(context->ws);
     }
     return status;
@@ -791,15 +791,15 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     assert(chord != nullptr);
 
     RegId id = REG_DEFAULT;
-    TRY(editor_pending_transition(&context->ws->pending, PENDING_EVENT_CLEAR));
+    TRY(editor_pending_transition(&context->ws->modal.pending, PENDING_EVENT_CLEAR));
     if (!is_text_key(chord) || !reg_from_char(chord->codepoint, &id)) {
         ws_set_message(context->ws, "invalid register");
         ws_reset_command(context->ws);
         return STATUS_OK;
     }
-    context->ws->reg = id;
-    context->ws->reg_char = narrow_u8(chord->codepoint);
-    context->ws->pending_len = 0U;
+    context->ws->modal.reg = id;
+    context->ws->modal.reg_char = narrow_u8(chord->codepoint);
+    context->ws->modal.pending_len = 0U;
     return STATUS_OK;
 }
 
@@ -850,21 +850,21 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     assert(chord != nullptr);
     assert(dispatch != nullptr);
 
-    const PendingKind kind = context->ws->pending;
+    const PendingKind kind = context->ws->modal.pending;
     u32 scalar = 0U;
     if (!take_char(context, chord, &scalar)) {
         ws_reset_command(context->ws);
         return STATUS_OK;
     }
     if (kind == PENDING_SURROUND_REPLACE_FROM) {
-        context->ws->surround_from = scalar;
+        context->ws->modal.surround_from = scalar;
         return editor_set_pending(context, PENDING_EVENT_SURROUND_TO, scalar);
     }
-    TRY(editor_pending_transition(&context->ws->pending, PENDING_EVENT_CLEAR));
+    TRY(editor_pending_transition(&context->ws->modal.pending, PENDING_EVENT_CLEAR));
 
     u8 bytes[4];
     const ByteSlice target = slice_from_parts(bytes, utf8_encode(scalar, bytes));
-    const u32 count = context->ws->count;
+    const u32 count = context->ws->modal.count;
     ExecStatus status = STATUS_OK;
     switch (kind) {
     case PENDING_FIND_NEXT:
@@ -887,7 +887,7 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         status = cmd_surround_delete(context, scalar);
         break;
     case PENDING_SURROUND_REPLACE_TO:
-        status = cmd_surround_replace(context, context->ws->surround_from, scalar);
+        status = cmd_surround_replace(context, context->ws->modal.surround_from, scalar);
         break;
     case PENDING_NONE:
     case PENDING_GOTO:
@@ -926,7 +926,7 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         ws_reset_command(context->ws);
         return STATUS_OK;
     }
-    switch (context->ws->pending) {
+    switch (context->ws->modal.pending) {
     case PENDING_NONE:
         return STATUS_OK;
     case PENDING_GOTO:
@@ -935,7 +935,7 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     case PENDING_WINDOW:
     case PENDING_NEXT:
     case PENDING_PREV:
-        return prefix_key(context, keymap_for_pending(context->ws->pending), chord, dispatch);
+        return prefix_key(context, keymap_for_pending(context->ws->modal.pending), chord, dispatch);
     case PENDING_REGISTER:
         return register_key(context, chord);
     case PENDING_FIND_NEXT:
@@ -971,10 +971,10 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     assert(chord != nullptr);
     assert(dispatch != nullptr);
 
-    if (context->ws->mode == MODE_INSERT) {
+    if (context->ws->modal.mode == MODE_INSERT) {
         return insert_key(context, chord, dispatch);
     }
-    if (context->ws->pending != PENDING_NONE) {
+    if (context->ws->modal.pending != PENDING_NONE) {
         return pending_key(context, chord, dispatch);
     }
     return base_key(context, chord, dispatch);
@@ -1002,14 +1002,14 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     EditorDispatch dispatch = {
         .frame = frame,
         .key = 0U,
-        .quit_was = workspace->quit_armed,
-        .save_was = workspace->save_armed,
+        .quit_was = workspace->modal.quit_armed,
+        .save_was = workspace->modal.save_armed,
     };
-    workspace->quit_armed = false;
-    workspace->save_armed = false;
-    workspace->message_len = 0U;
+    workspace->modal.quit_armed = false;
+    workspace->modal.save_armed = false;
+    workspace->msg_log->message_len = 0U;
 
-    switch (workspace->mode) {
+    switch (workspace->modal.mode) {
     case MODE_COMMAND:
         return ex_prompt_key(workspace, frame, event);
     case MODE_PICKER:
@@ -1029,9 +1029,9 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         return popup_status;
     }
     const ExecStatus status = dispatch_key(context, &chord, &dispatch);
-    if (status == STATUS_OK && workspace->pending != PENDING_NONE) {
-        workspace->quit_armed = dispatch.quit_was;
-        workspace->save_armed = dispatch.save_was;
+    if (status == STATUS_OK && workspace->modal.pending != PENDING_NONE) {
+        workspace->modal.quit_armed = dispatch.quit_was;
+        workspace->modal.save_armed = dispatch.save_was;
     }
     return status;
 }
@@ -1057,7 +1057,7 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     assert(frame != nullptr);
 
     Workspace* workspace = context->ws;
-    switch (workspace->mode) {
+    switch (workspace->modal.mode) {
     case MODE_COMMAND:
         return ex_prompt_key(workspace, frame, event);
     case MODE_PICKER:
@@ -1067,7 +1067,7 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
         ws_set_message(workspace, "paste ignored outside insert mode");
         return STATUS_OK;
     case MODE_INSERT:
-        workspace->last_edit_ns = now_ns;
+        workspace->timing.last_edit_ns = now_ns;
         comp_close_popups(workspace);
         return ins_text(context, event->as.data.bytes);
     }
@@ -1096,7 +1096,7 @@ constexpr u32 MAX_SCALAR = 0x10FFFFU;
     EditCtx context = editor_focus(workspace);
     switch (event->kind) {
     case INPUT_EVENT_KEY:
-        workspace->last_edit_ns = now_ns;
+        workspace->timing.last_edit_ns = now_ns;
         return handle_key(&context, event, frame);
     case INPUT_EVENT_PASTE_CHUNK:
         return handle_paste_chunk(&context, event, now_ns, frame);

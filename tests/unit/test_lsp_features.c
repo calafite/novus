@@ -57,22 +57,25 @@ typedef struct {
 
 static void pump(T* t) {
     PollEntry fds[LSP_POLL_CAP];
-    uint32_t count = lsp_poll_fds(t->fx.ws.lsp, fds, LSP_POLL_CAP);
-    int32_t timeout = lsp_poll_timeout_ms(t->fx.ws.lsp);
+    uint32_t count = lsp_poll_fds(t->fx.ws->lsp, fds, LSP_POLL_CAP);
+    int32_t timeout = lsp_poll_timeout_ms(t->fx.ws->lsp);
     bool expired = false;
     TEST_ASSERT(
         poll_wait(fds, count, timeout < 0 || timeout > PUMP_MS ? PUMP_MS : timeout, &expired)
         == STATUS_OK
     );
     bool changed = false;
-    TEST_ASSERT(lsp_handle_poll(t->fx.ws.lsp, &changed) == STATUS_OK);
+    TEST_ASSERT(lsp_handle_poll(t->fx.ws->lsp, &changed) == STATUS_OK);
 }
 
 static void dump_state(T* t) {
-    fprintf(stderr, "message: %.*s\n", (int)t->fx.ws.message_len, (const char*)t->fx.ws.message);
+    fprintf(
+        stderr, "message: %.*s\n", (int)t->fx.ws->msg_log->message_len,
+        (const char*)t->fx.ws->msg_log->message
+    );
     for (uint32_t i = 0; i < LSP_SERVERS_MAX; i += 1U) {
         LspServerInfo info = { 0 };
-        if (lsp_server_info(t->fx.ws.lsp, i, &info)) {
+        if (lsp_server_info(t->fx.ws->lsp, i, &info)) {
             fprintf(
                 stderr, "server %u state %u pending %llu io_dead %d log: %.*s\n", i,
                 (unsigned)info.state, (unsigned long long)info.pending_count, (int)info.io_dead,
@@ -180,7 +183,7 @@ static bool doc_matches(T* t) {
 
 static ExecStatus ex(T* t, const char* line) {
     arena_reset(t->fx.frame);
-    return ex_exec_line(&t->fx.ws, t->fx.frame, slice_from_cstr(line));
+    return ex_exec_line(t->fx.ws, t->fx.frame, slice_from_cstr(line));
 }
 
 static void exf(T* t, const char* fmt, const char* a, const char* b) {
@@ -242,7 +245,7 @@ static void t_open(T* t, const char* name, const char* content) {
 }
 
 static void t_destroy(T* t) {
-    lsp_shutdown_all(t->fx.ws.lsp, 500);
+    lsp_shutdown_all(t->fx.ws->lsp, 500);
     fx_destroy(&t->fx);
     char cmd[400];
     test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
@@ -258,7 +261,7 @@ static void wait_open(T* t) {
 }
 
 static bool message_has(T* t, const char* needle) {
-    ByteSlice msg = slice_from_parts(t->fx.ws.message, t->fx.ws.message_len);
+    ByteSlice msg = slice_from_parts(t->fx.ws->msg_log->message, t->fx.ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(needle);
     for (uint64_t i = 0; i + want.len <= msg.len; i += 1U) {
         if (slice_eq(slice_sub(msg, i, i + want.len), want)) {
@@ -323,13 +326,13 @@ static void hover_case(const char* enc) {
         "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```c\\nint x\\n```\\ndoc\"}}"
     );
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws->lspui));
     TEST_ASSERT(count_sub(t.log, "textDocument/hover") == 1U);
-    TEST_ASSERT(slice_eq(lsp_ui_hover(t.fx.ws.lspui).text, slice_from_cstr("int x\ndoc")));
+    TEST_ASSERT(slice_eq(lsp_ui_hover(t.fx.ws->lspui).text, slice_from_cstr("int x\ndoc")));
     keys(&t.fx, "<Down>");
-    TEST_ASSERT(lsp_ui_hover_open(t.fx.ws.lspui));
+    TEST_ASSERT(lsp_ui_hover_open(t.fx.ws->lspui));
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!lsp_ui_hover_open(t.fx.ws.lspui));
+    TEST_ASSERT(!lsp_ui_hover_open(t.fx.ws->lspui));
     resp(&t, "textDocument_hover", "null");
     keys(&t.fx, " k");
     WAIT_UNTIL(&t, message_has(&t, "no hover"));
@@ -338,15 +341,15 @@ static void hover_case(const char* enc) {
 
 /* the text of the open hover as a slice. */
 static ByteSlice hover_text(const T* t) {
-    return lsp_ui_hover(t->fx.ws.lspui).text;
+    return lsp_ui_hover(t->fx.ws->lspui).text;
 }
 
 /* answers the next hover request with json, triggers it and waits until the hover is open. */
 static void hover_show(T* t, const char* json) {
     resp(t, "textDocument_hover", json);
     keys(&t->fx, " k");
-    WAIT_UNTIL(t, lsp_ui_hover_open(t->fx.ws.lspui));
-    LspHoverView hv = lsp_ui_hover(t->fx.ws.lspui);
+    WAIT_UNTIL(t, lsp_ui_hover_open(t->fx.ws->lspui));
+    LspHoverView hv = lsp_ui_hover(t->fx.ws->lspui);
     TEST_ASSERT(hv.styles.len == hv.text.len);
 }
 
@@ -359,7 +362,7 @@ static void test_hover_markdown(void) {
             "`code` "
             "words.\\n\\n- one\\n- two\"}}"
     );
-    const uint8_t* styles = lsp_ui_hover(t.fx.ws.lspui).styles.ptr;
+    const uint8_t* styles = lsp_ui_hover(t.fx.ws->lspui).styles.ptr;
     TEST_ASSERT(slice_eq(
         hover_text(&t),
         slice_from_cstr("Title\n\nSome bold and code words.\n\n\xe2\x80\xa2 one\n\xe2\x80\xa2 two")
@@ -368,19 +371,19 @@ static void test_hover_markdown(void) {
     TEST_ASSERT(styles[7] == 0 && styles[12] == MARKUP_BOLD && styles[15] == MARKUP_BOLD);
     TEST_ASSERT(styles[16] == 0 && styles[21] == MARKUP_CODE && styles[24] == MARKUP_CODE);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!lsp_ui_hover_open(t.fx.ws.lspui) && lsp_ui_hover(t.fx.ws.lspui).styles.len == 0);
+    TEST_ASSERT(!lsp_ui_hover_open(t.fx.ws->lspui) && lsp_ui_hover(t.fx.ws->lspui).styles.len == 0);
 
     hover_show(
         &t, "{\"contents\":[{\"language\":\"c\",\"value\":\"int f(void)\"},\"plain **x**\"]}"
     );
-    styles = lsp_ui_hover(t.fx.ws.lspui).styles.ptr;
+    styles = lsp_ui_hover(t.fx.ws->lspui).styles.ptr;
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("int f(void)\n\nplain x")));
     TEST_ASSERT(styles[0] == MARKUP_CODE && styles[10] == MARKUP_CODE);
     TEST_ASSERT(styles[19] == MARKUP_BOLD);
     keys(&t.fx, "<Esc>");
 
     hover_show(&t, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"*lit* `raw`\"}}");
-    styles = lsp_ui_hover(t.fx.ws.lspui).styles.ptr;
+    styles = lsp_ui_hover(t.fx.ws->lspui).styles.ptr;
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("*lit* `raw`")));
     TEST_ASSERT(styles[0] == 0);
     keys(&t.fx, "<Esc>");
@@ -415,7 +418,7 @@ static void test_hover_code_fence_length(void) {
     start(&t, "utf-16", "", TEXT);
     hover_show(&t, "{\"contents\":[{\"language\":\"c\",\"value\":\"a\\n~~~~~~~~~~~~\\n**b**\"}]}");
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("a\n~~~~~~~~~~~~\n**b**")));
-    ByteSlice style_slice = lsp_ui_hover(t.fx.ws.lspui).styles;
+    ByteSlice style_slice = lsp_ui_hover(t.fx.ws->lspui).styles;
     for (uint64_t i = 0; i < style_slice.len; i += 1U) {
         TEST_ASSERT(style_slice.ptr[i] == MARKUP_CODE || hover_text(&t).ptr[i] == '\n');
     }
@@ -445,14 +448,14 @@ static void test_hover_truncation_marker(void) {
     memcpy(json + at, "\"}", 3);
     resp(&t, "textDocument_hover", json);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws->lspui));
     ByteSlice text = hover_text(&t);
     TEST_ASSERT(text.len <= LSP_HOVER_MAX_BYTES);
     ByteSlice marker = slice_from_cstr("[truncated]");
     TEST_ASSERT(text.len > marker.len + 1U);
     TEST_ASSERT(slice_eq(slice_drop(text, text.len - marker.len), marker));
     TEST_ASSERT(text.ptr[text.len - marker.len - 1U] == '\n');
-    TEST_ASSERT(lsp_ui_hover(t.fx.ws.lspui).styles.ptr[text.len - 1U] == MARKUP_ITALIC);
+    TEST_ASSERT(lsp_ui_hover(t.fx.ws->lspui).styles.ptr[text.len - 1U] == MARKUP_ITALIC);
     keys(&t.fx, "<Esc>");
     hover_show(&t, "{\"contents\":\"short\"}");
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("short")));
@@ -518,12 +521,12 @@ static void multi_case(const char* enc) {
     test_fmt(body, sizeof(body), "[%s,%s]", a, b);
     resp(&t, "textDocument_references", body);
     keys(&t.fx, "gr");
-    WAIT_UNTIL(&t, t.fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(t.fx.ws.picker.kind == PICKER_LOCATIONS);
-    TEST_ASSERT(picker_match_count(&t.fx.ws.picker) == 2U);
+    WAIT_UNTIL(&t, t.fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(t.fx.ws->picker.kind == PICKER_LOCATIONS);
+    TEST_ASSERT(picker_match_count(&t.fx.ws->picker) == 2U);
     TEST_ASSERT(log_count(&t, "\"includeDeclaration\"") == 1U);
     keys(&t.fx, "<Down><CR>");
-    TEST_ASSERT(t.fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(t.fx.ws->modal.mode == MODE_NORMAL);
     TEST_ASSERT(fx_buf_c(&t.fx) != nullptr && buffer_total_bytes(fx_buf_c(&t.fx)) == 19U);
     TEST_ASSERT(head_of(&t) == 12U);
     keys(&t.fx, "<C-o>");
@@ -564,10 +567,10 @@ static void comp_case(const char* enc) {
     FX_SET(&t.fx, 1, sel_point(2), sel_point(8));
     keys(&t.fx, "i");
     keys(&t.fx, "<C-x>");
-    WAIT_UNTIL(&t, t.fx.ws.comp.open);
-    TEST_ASSERT(comp_match_count(&t.fx.ws.comp) == 2U);
+    WAIT_UNTIL(&t, t.fx.ws->comp.open);
+    TEST_ASSERT(comp_match_count(&t.fx.ws->comp) == 2U);
     keys(&t.fx, "<C-n><C-p><CR>");
-    TEST_ASSERT(!t.fx.ws.comp.open);
+    TEST_ASSERT(!t.fx.ws->comp.open);
     keys(&t.fx, "<Esc>");
     FX_TEXT(&t.fx, "abc\n// zz\nabc");
     keys(&t.fx, "u");
@@ -593,12 +596,12 @@ static void test_completion_filter_snippet_incomplete(void) {
     at(&t, 0);
     keys(&t.fx, "i");
     keys(&t.fx, "<C-x>");
-    WAIT_UNTIL(&t, t.fx.ws.comp.open);
-    TEST_ASSERT(comp_match_count(&t.fx.ws.comp) == 4U);
+    WAIT_UNTIL(&t, t.fx.ws->comp.open);
+    TEST_ASSERT(comp_match_count(&t.fx.ws->comp) == 4U);
     keys(&t.fx, "c");
-    TEST_ASSERT(t.fx.ws.comp.open);
+    TEST_ASSERT(t.fx.ws->comp.open);
     WAIT_UNTIL(&t, log_count(&t, "textDocument/completion") == 2U);
-    WAIT_UNTIL(&t, comp_match_count(&t.fx.ws.comp) >= 1U && t.fx.ws.comp.open);
+    WAIT_UNTIL(&t, comp_match_count(&t.fx.ws->comp) >= 1U && t.fx.ws->comp.open);
     keys(&t.fx, "<Tab>");
     FX_TEXT(&t.fx, "call(arg, )\n");
     keys(&t.fx, "<Esc>");
@@ -617,7 +620,7 @@ static void test_completion_stale_discarded(void) {
     for (uint32_t i = 0; i < 50U; i += 1U) {
         pump(&t);
     }
-    TEST_ASSERT(!t.fx.ws.comp.open);
+    TEST_ASSERT(!t.fx.ws->comp.open);
     keys(&t.fx, "<Esc>");
     t_destroy(&t);
 }
@@ -634,27 +637,27 @@ static void test_trigger_and_signature(void) {
     at(&t, 1);
     keys(&t.fx, "i");
     keys(&t.fx, ".");
-    WAIT_UNTIL(&t, t.fx.ws.comp.open);
+    WAIT_UNTIL(&t, t.fx.ws->comp.open);
     TEST_ASSERT(log_count(&t, "\"triggerKind\":2") == 1U);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!t.fx.ws.comp.open && t.fx.ws.mode == MODE_INSERT);
+    TEST_ASSERT(!t.fx.ws->comp.open && t.fx.ws->modal.mode == MODE_INSERT);
     keys(&t.fx, "@");
-    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws.lspui));
-    LspSignatureView sv = lsp_ui_signature(t.fx.ws.lspui);
+    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws->lspui));
+    LspSignatureView sv = lsp_ui_signature(t.fx.ws->lspui);
     TEST_ASSERT(sv.hl_start == 2U && sv.hl_end == 3U);
     keys(&t.fx, ")");
-    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws.lspui));
+    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws->lspui));
     fx_key(&t.fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'k');
-    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws.lspui));
-    sv = lsp_ui_signature(t.fx.ws.lspui);
+    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws->lspui));
+    sv = lsp_ui_signature(t.fx.ws->lspui);
     TEST_ASSERT(sv.hl_start == 2U && sv.hl_end == 3U);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws.lspui) && t.fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws->lspui) && t.fx.ws->modal.mode == MODE_NORMAL);
     keys(&t.fx, " K");
-    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws.lspui));
+    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws->lspui));
     fx_render(&t.fx);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws.lspui));
+    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws->lspui));
     t_destroy(&t);
 }
 
@@ -717,15 +720,15 @@ static void rename_case(const char* enc) {
     resp(&t, "textDocument_rename", body);
     at(&t, 1);
     keys(&t.fx, " r");
-    TEST_ASSERT(t.fx.ws.mode == MODE_COMMAND && t.fx.ws.prompt.kind == PROMPT_RENAME);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(t.fx.ws.prompt.text), slice_from_cstr("foo")));
+    TEST_ASSERT(t.fx.ws->modal.mode == MODE_COMMAND && t.fx.ws->prompt.kind == PROMPT_RENAME);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(t.fx.ws->prompt.text), slice_from_cstr("foo")));
     keys(&t.fx, "<BS><BS><BS>qux<CR>");
     WAIT_UNTIL(&t, buffer_total_bytes(fx_buf_c(&t.fx)) == 12U && message_has(&t, "unsaved"));
     FX_TEXT(&t.fx, "qux bar\nqux\n");
     TEST_ASSERT(message_has(&t, "2 files changed"));
     arena_reset(t.fx.frame);
-    BufferId other = ws_find_path(&t.fx.ws, slice_from_cstr(bpath));
-    TEST_ASSERT(!buffer_id_is_null(other) && ws_buffer_dirty(&t.fx.ws, other));
+    BufferId other = ws_find_path(t.fx.ws, slice_from_cstr(bpath));
+    TEST_ASSERT(!buffer_id_is_null(other) && ws_buffer_dirty(t.fx.ws, other));
     keys(&t.fx, "u");
     FX_TEXT(&t.fx, "foo bar\nfoo\n");
     test_fmt(
@@ -764,9 +767,9 @@ static void test_code_action_and_apply_edit(void) {
     publish(&t, "diag 0 0 0 3 1 bad\npublish cur\n");
     WAIT_UNTIL(&t, lsp_diags_count(lsp_doc_diags(cur_doc(&t))) == 1U);
     keys(&t.fx, " a");
-    WAIT_UNTIL(&t, t.fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(t.fx.ws.picker.kind == PICKER_ACTIONS);
-    TEST_ASSERT(picker_match_count(&t.fx.ws.picker) == 1U);
+    WAIT_UNTIL(&t, t.fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(t.fx.ws->picker.kind == PICKER_ACTIONS);
+    TEST_ASSERT(picker_match_count(&t.fx.ws->picker) == 1U);
     TEST_ASSERT(log_count(&t, "\"diagnostics\":[{") == 1U);
     keys(&t.fx, "<CR>");
     FX_TEXT(&t.fx, "FOO\nbar\n");
@@ -817,14 +820,14 @@ static void test_errors_and_cancel(void) {
 }
 
 static void modern_ui(T* t) {
-    t->fx.ws.options.ui = ui_options_default();
-    t->fx.ws.options.ui.icons = false;
-    t->fx.ws.options.ui.tabline = TABLINE_NEVER;
-    t->fx.ws.options.ui.cursorline = false;
-    t->fx.ws.options.ui.indent_guides = false;
-    t->fx.ws.options.layout.relative_line_numbers = false;
-    theme_reset_default(t->fx.ws.theme);
-    ws_relayout(&t->fx.ws);
+    t->fx.ws->options.ui = ui_options_default();
+    t->fx.ws->options.ui.icons = false;
+    t->fx.ws->options.ui.tabline = TABLINE_NEVER;
+    t->fx.ws->options.ui.cursorline = false;
+    t->fx.ws->options.ui.indent_guides = false;
+    t->fx.ws->options.layout.relative_line_numbers = false;
+    theme_reset_default(t->fx.ws->theme);
+    ws_relayout(t->fx.ws);
     fx_view(&t->fx)->cfg.show_line_numbers = false;
 }
 
@@ -861,7 +864,7 @@ static void test_inlay_hints_from_server(void) {
     );
     fx_render(&t.fx);
     TEST_ASSERT(fx_row_starts_with(&t.fx, 0, "Zlet x : u8= 1;"));
-    t.fx.ws.options.ui.inlay_hints = false;
+    t.fx.ws->options.ui.inlay_hints = false;
     uint64_t before = log_count(&t, "textDocument/inlayHint");
     keys(&t.fx, "ix<Esc>");
     for (uint32_t i = 0; i < 40U; i += 1U) {
@@ -949,14 +952,14 @@ static void test_inlay_hint_definition_falls_back_during_edit_group(void) {
     WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     at(&t, 5);
     keys(&t.fx, "i");
-    TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
-    ws_set_message(&t.fx.ws, "keep this message");
-    TEST_ASSERT(lfeat_navigate(t.fx.ws.lsp, LFEAT_NAV_DEFINITION) == STATUS_OK);
+    TEST_ASSERT(ws_focused_buffer(t.fx.ws)->group_open);
+    ws_set_message(t.fx.ws, "keep this message");
+    TEST_ASSERT(lfeat_navigate(t.fx.ws->lsp, LFEAT_NAV_DEFINITION) == STATUS_OK);
     TEST_ASSERT(head_of(&t) == 5U);
     TEST_ASSERT(fx_message_is(&t.fx, "keep this message"));
     WAIT_UNTIL(&t, log_count(&t, "textDocument/definition") == 1U);
-    TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
-    TEST_ASSERT(lcmd_jump_buffer(&t.fx.ws, ws_focused_view(&t.fx.ws)->buffer, 7U) == STATUS_OK);
+    TEST_ASSERT(ws_focused_buffer(t.fx.ws)->group_open);
+    TEST_ASSERT(lcmd_jump_buffer(t.fx.ws, ws_focused_view(t.fx.ws)->buffer, 7U) == STATUS_OK);
     TEST_ASSERT(fx_message_is(&t.fx, "cannot jump while an edit is open"));
     keys(&t.fx, "<Esc>");
     t_destroy(&t);
@@ -1120,10 +1123,10 @@ static void test_inlay_hint_tooltip_exact_anchor(void) {
     at(&t, 5);
     uint64_t requests = log_count(&t, "textDocument/hover");
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws->lspui));
     TEST_ASSERT(log_count(&t, "textDocument/hover") == requests);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("type detail")));
-    TEST_ASSERT(lsp_ui_hover(t.fx.ws.lspui).styles.ptr[0] == MARKUP_BOLD);
+    TEST_ASSERT(lsp_ui_hover(t.fx.ws->lspui).styles.ptr[0] == MARKUP_BOLD);
     t_destroy(&t);
 }
 
@@ -1140,13 +1143,13 @@ static void test_inlay_hint_tooltip_syntax_color(void) {
     WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     at(&t, 5);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws->lspui));
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("const int answer = 42;")));
     RenderCursor cursor = { .row = 0, .col = 0, .visible = true };
-    TEST_ASSERT(popup_render(&t.fx.ws, t.fx.grid, cursor, nullptr) == STATUS_OK);
+    TEST_ASSERT(popup_render(t.fx.ws, t.fx.grid, cursor, nullptr) == STATUS_OK);
     const Cell* keyword = cell_grid_at(t.fx.grid, 1, 1);
     TEST_ASSERT(keyword != nullptr);
-    TEST_ASSERT(color_eq(keyword->fg, theme_token_color(t.fx.ws.theme, TOKEN_KEYWORD)));
+    TEST_ASSERT(color_eq(keyword->fg, theme_token_color(t.fx.ws->theme, TOKEN_KEYWORD)));
     t_destroy(&t);
 }
 
@@ -1164,7 +1167,7 @@ static void test_inlay_hint_tooltip_string(void) {
     WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 2U);
     at(&t, 5);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws->lspui));
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("string tooltip")));
     t_destroy(&t);
 }
@@ -1183,7 +1186,7 @@ static void test_inlay_hint_tooltip_nonmatch_falls_back(void) {
     resp(&t, "textDocument_hover", "{\"contents\":\"normal hover\"}");
     at(&t, 4);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws->lspui));
     TEST_ASSERT(log_count(&t, "textDocument/hover") == 1U);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("normal hover")));
     t_destroy(&t);
@@ -1205,7 +1208,7 @@ static void test_inlay_hint_tooltip_stale_after_edit(void) {
     resp(&t, "textDocument_hover", "{\"contents\":\"fresh hover\"}");
     at(&t, 5);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws->lspui));
     TEST_ASSERT(log_count(&t, "textDocument/hover") == 1U);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("fresh hover")));
     t_destroy(&t);
@@ -1289,7 +1292,7 @@ static void test_breadcrumb_symbols(void) {
     T t = { 0 };
     start(&t, "utf-16", "", "mod m {\n    fn inner() {}\n}\nfn other() {}\n");
     modern_ui(&t);
-    t.fx.ws.options.ui.clock = false;
+    t.fx.ws->options.ui.clock = false;
     resp(
         &t, "textDocument_documentSymbol",
         "[{\"name\":\"m\",\"kind\":2,\"range\":{\"start\":{\"line\":0,\"character\":0},"
@@ -1303,7 +1306,7 @@ static void test_breadcrumb_symbols(void) {
         "\"end\":{\"line\":3,\"character\":8}}}]"
     );
     WAIT_UNTIL(&t, lsp_symbols_count(lsp_doc_symbols(cur_doc(&t))) == 3U);
-    t.fx.ws.message_len = 0;
+    t.fx.ws->msg_log->message_len = 0;
     at(&t, 12);
     fx_render(&t.fx);
     TEST_ASSERT(fx_status_contains(&t.fx, "a.fk > inner") || fx_status_contains(&t.fx, "> inner"));
@@ -1337,7 +1340,7 @@ static void test_breadcrumb_chain_from_flat_symbol_information(void) {
     T t = { 0 };
     start(&t, "utf-16", "", "mod m {\nimpl S {\nfn run() {}\n}\n}\nfn other() {}\n");
     modern_ui(&t);
-    t.fx.ws.options.ui.clock = false;
+    t.fx.ws->options.ui.clock = false;
     resp(
         &t, "textDocument_documentSymbol",
         "[{\"name\":\"run\",\"kind\":12," LOC(
@@ -1352,7 +1355,7 @@ static void test_breadcrumb_chain_from_flat_symbol_information(void) {
                                                           ) "}]"
     );
     WAIT_UNTIL(&t, lsp_symbols_count(lsp_doc_symbols(cur_doc(&t))) == 4U);
-    t.fx.ws.message_len = 0;
+    t.fx.ws->msg_log->message_len = 0;
     at(&t, 20);
     fx_render(&t.fx);
     TEST_ASSERT(fx_status_contains(&t.fx, "m > S > run"));
@@ -1378,7 +1381,7 @@ static void test_breadcrumb_chain_truncates_from_the_left(void) {
         "mod outer_module_name {\nimpl InnerImplName {\nfn function_name() {}\n}\n}\n"
     );
     modern_ui(&t);
-    t.fx.ws.options.ui.clock = false;
+    t.fx.ws->options.ui.clock = false;
     resp(
         &t, "textDocument_documentSymbol",
         "[{\"name\":\"outer_module_name\",\"kind\":2," LOC(
@@ -1390,7 +1393,7 @@ static void test_breadcrumb_chain_truncates_from_the_left(void) {
             "{\"name\":\"function_name\",\"kind\":12," LOC(2, 0, 2, 21) "}]"
     );
     WAIT_UNTIL(&t, lsp_symbols_count(lsp_doc_symbols(cur_doc(&t))) == 3U);
-    t.fx.ws.message_len = 0;
+    t.fx.ws->msg_log->message_len = 0;
     at(&t, 50);
     fx_render(&t.fx);
     TEST_ASSERT(fx_status_contains(&t.fx, "function_name"));
@@ -1407,7 +1410,7 @@ static void test_semantic_tokens_highlighting(void) {
     T t = { 0 };
     start(&t, "utf-16", "", "fn foo(x) {\n    let s = \"hi\";\n}\n");
     modern_ui(&t);
-    t.fx.ws.options.layout.show_line_numbers = false;
+    t.fx.ws->options.layout.show_line_numbers = false;
     fx_view(&t.fx)->cfg.show_line_numbers = false;
     resp(
         &t, "textDocument_semanticTokens_full",
@@ -1417,7 +1420,7 @@ static void test_semantic_tokens_highlighting(void) {
     WAIT_UNTIL(&t, lsp_sem_count(lsp_doc_sem_tokens(cur_doc(&t))) == 6U);
     at(&t, 10);
     fx_render(&t.fx);
-    const Theme* th = t.fx.ws.theme;
+    const Theme* th = t.fx.ws->theme;
     TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_SYN_KEYWORD)));
     TEST_ASSERT(cell_fg_is(&t.fx, 0, 3, theme_role_color(th, THEME_ROLE_SYN_FUNCTION)));
     TEST_ASSERT(cell_fg_is(&t.fx, 0, 7, theme_role_color(th, THEME_ROLE_SYN_VARIABLE)));
@@ -1427,13 +1430,13 @@ static void test_semantic_tokens_highlighting(void) {
     TEST_ASSERT(cell_fg_is(&t.fx, 2, 0, theme_role_color(th, THEME_ROLE_FG)));
 
     TEST_ASSERT(ex(&t, "set nosemantic_tokens") == STATUS_OK);
-    TEST_ASSERT(!t.fx.ws.options.ui.semantic_tokens);
+    TEST_ASSERT(!t.fx.ws->options.ui.semantic_tokens);
     fx_render(&t.fx);
     TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_FG)));
     TEST_ASSERT(cell_fg_is(&t.fx, 0, 3, theme_role_color(th, THEME_ROLE_FG)));
 
     TEST_ASSERT(ex(&t, "set semantic_tokens") == STATUS_OK);
-    TEST_ASSERT(t.fx.ws.options.ui.semantic_tokens);
+    TEST_ASSERT(t.fx.ws->options.ui.semantic_tokens);
     fx_render(&t.fx);
     TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_SYN_KEYWORD)));
 
@@ -1466,7 +1469,7 @@ static void test_semantic_tokens_utf16_and_edit_refresh(void) {
     TEST_ASSERT(spans[1].start == 9U && spans[1].end == 12U);
     WAIT_UNTIL(
         &t, log_count(&t, "textDocument/semanticTokens/full") == 2U
-                && !lsp_ui_sem_pending(t.fx.ws.lspui)
+                && !lsp_ui_sem_pending(t.fx.ws->lspui)
                 && !lsp_sem_is_stale(lsp_doc_sem_tokens(cur_doc(&t)))
     );
     spans = lsp_sem_items(lsp_doc_sem_tokens(cur_doc(&t)));
@@ -1492,7 +1495,7 @@ static void test_semantic_tokens_refresh_request(void) {
     WAIT_UNTIL(
         &t, line_has_both(t.log, "\"id\":\"s1\"", "\"result\":null")
                 && log_count(&t, "textDocument/semanticTokens/full") == 2U
-                && !lsp_ui_sem_pending(t.fx.ws.lspui)
+                && !lsp_ui_sem_pending(t.fx.ws->lspui)
                 && !lsp_sem_is_stale(lsp_doc_sem_tokens(cur_doc(&t)))
     );
     TEST_ASSERT(lsp_sem_items(lsp_doc_sem_tokens(cur_doc(&t)))[0].kind == TOKEN_TYPE);

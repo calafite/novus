@@ -16,32 +16,33 @@
 #include <stdio.h>
 
 static bool message_is(const Workspace* ws, const char* expect) {
-    return slice_eq(slice_from_parts(ws->message, ws->message_len), slice_from_cstr(expect));
+    return slice_eq(
+        slice_from_parts(ws->msg_log->message, ws->msg_log->message_len), slice_from_cstr(expect)
+    );
 }
 
 static void test_directives_report_missing_support(void) {
     TEST_ASSERT(!lsp_supported());
     Arena* frame = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
-    Workspace ws = { 0 };
+    Workspace* ws = nullptr;
     TEST_ASSERT(
-        ws_open_all(&ws, allocator_heap(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 })
-        == STATUS_OK
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 }, &ws) == STATUS_OK
     );
     TEST_ASSERT(
-        ex_exec_line(&ws, frame, slice_from_cstr("lsp rust rust-analyzer")) == STATUS_ERR_INVALID
+        ex_exec_line(ws, frame, slice_from_cstr("lsp rust rust-analyzer")) == STATUS_ERR_INVALID
     );
-    TEST_ASSERT(message_is(&ws, "lsp support not built"));
+    TEST_ASSERT(message_is(ws, "lsp support not built"));
     TEST_ASSERT(
-        ex_exec_line(&ws, frame, slice_from_cstr("lsp_root rust Cargo.toml")) == STATUS_ERR_INVALID
+        ex_exec_line(ws, frame, slice_from_cstr("lsp_root rust Cargo.toml")) == STATUS_ERR_INVALID
     );
-    TEST_ASSERT(message_is(&ws, "lsp support not built"));
-    TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("lsp-restart")) == STATUS_ERR_INVALID);
-    TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("lsp-stop")) == STATUS_ERR_INVALID);
-    TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("lsp-info")) == STATUS_ERR_INVALID);
-    TEST_ASSERT(!lsp_has_servers(ws.lsp));
-    lsp_shutdown_all(ws.lsp, 10);
-    ws_destroy(&ws);
+    TEST_ASSERT(message_is(ws, "lsp support not built"));
+    TEST_ASSERT(ex_exec_line(ws, frame, slice_from_cstr("lsp-restart")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ex_exec_line(ws, frame, slice_from_cstr("lsp-stop")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ex_exec_line(ws, frame, slice_from_cstr("lsp-info")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(!lsp_has_servers(ws->lsp));
+    lsp_shutdown_all(ws->lsp, 10);
+    ws_destroy(ws);
     arena_destroy(frame);
 }
 

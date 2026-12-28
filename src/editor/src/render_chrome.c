@@ -87,8 +87,8 @@ typedef struct {
         .attrs = 0U,
     };
     ByteSlice bar = slice_from_cstr("\xE2\x94\x82");
-    for (u32 index = 1U; index < slab_capacity(workspace->splits); index += 1U) {
-        if (!slab_is_live(workspace->splits, index)) {
+    for (u32 index = 1U; index < session_split_cap(workspace->session); index += 1U) {
+        if (!session_split_live(workspace->session, index)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = index });
@@ -303,7 +303,7 @@ typedef struct {
     CellGrid* grid,
     RenderCursor* out_cursor
 ) {
-    u16 row = narrow_u16(static_cast(u32, workspace->rows) - 1U);
+    u16 row = narrow_u16(static_cast(u32, workspace->view_dims.rows) - 1U);
     const Theme* theme = workspace->theme;
     CellColor foreground = theme_role_color(theme, THEME_ROLE_COMMAND_FG);
     if (color_is_default(foreground)) {
@@ -314,10 +314,10 @@ typedef struct {
         background = theme_role_color(theme, THEME_ROLE_BG);
     }
     CellStyle style = { .foreground = foreground, .background = background, .attrs = 0U };
-    TRY(render_fill_spaces(grid, row, 0U, workspace->cols, style));
+    TRY(render_fill_spaces(grid, row, 0U, workspace->view_dims.cols, style));
 
     ByteSlice label = prompt_label(workspace, workspace->prompt.kind);
-    u64 label_cols = min_u64(label.len, workspace->cols);
+    u64 label_cols = min_u64(label.len, workspace->view_dims.cols);
     for (u64 index = 0U; index < label_cols; index += 1U) {
         CellPutSpec put = {
             .row = row,
@@ -328,14 +328,14 @@ typedef struct {
         };
         TRY(cell_grid_put(grid, put));
     }
-    if (workspace->cols <= label.len) {
+    if (workspace->view_dims.cols <= label.len) {
         *out_cursor = (RenderCursor){ .row = row, .col = 0U, .visible = true };
         return STATUS_OK;
     }
     LineDrawSpec spec = {
         .row = row,
         .start_col = narrow_u16(label.len),
-        .avail = narrow_u16(static_cast(u64, workspace->cols) - label.len),
+        .avail = narrow_u16(static_cast(u64, workspace->view_dims.cols) - label.len),
         .text = byte_buffer_slice(workspace->prompt.text),
         .cursor_bytes = workspace->prompt.cursor,
         .width_mode = workspace->options.layout.width_mode,
@@ -616,7 +616,7 @@ typedef struct {
         .background = theme_role_color(theme, THEME_ROLE_PICKER_BG),
         .attrs = 0U,
     };
-    TRY(render_fill_spaces(grid, 0U, 0U, workspace->cols, style));
+    TRY(render_fill_spaces(grid, 0U, 0U, workspace->view_dims.cols, style));
     CellPutSpec prompt = {
         .row = 0U,
         .column = 0U,
@@ -625,14 +625,14 @@ typedef struct {
         .style = style,
     };
     TRY(cell_grid_put(grid, prompt));
-    if (workspace->cols < 3U) {
-        u16 column = narrow_u16(static_cast(u32, workspace->cols) - 1U);
+    if (workspace->view_dims.cols < 3U) {
+        u16 column = narrow_u16(static_cast(u32, workspace->view_dims.cols) - 1U);
         *out_cursor = (RenderCursor){ .row = 0U, .col = column, .visible = true };
     } else {
         LineDrawSpec line = {
             .row = 0U,
             .start_col = 2U,
-            .avail = narrow_u16(static_cast(u32, workspace->cols) - 2U),
+            .avail = narrow_u16(static_cast(u32, workspace->view_dims.cols) - 2U),
             .text = query,
             .cursor_bytes = picker->cursor,
             .width_mode = width_mode,
@@ -641,10 +641,10 @@ typedef struct {
         TRY(draw_scrolled_line(grid, &line, out_cursor));
     }
     u32 match_count = picker_match_count(picker);
-    for (u16 row = 1U; row < workspace->rows; row += 1U) {
+    for (u16 row = 1U; row < workspace->view_dims.rows; row += 1U) {
         u32 index = picker->scroll_top + static_cast(u32, row - 1U);
         if (index >= match_count) {
-            TRY(render_fill_spaces(grid, row, 0U, workspace->cols, style));
+            TRY(render_fill_spaces(grid, row, 0U, workspace->view_dims.cols, style));
             continue;
         }
         const PickerMatch* match = picker_match_at(picker, index);
@@ -652,7 +652,7 @@ typedef struct {
         ItemRowSpec item = {
             .row = row,
             .start_col = 0U,
-            .width = workspace->cols,
+            .width = workspace->view_dims.cols,
             .label = label,
             .query = query,
             .selected = index == picker->selected,
@@ -660,7 +660,7 @@ typedef struct {
             .theme = theme,
         };
         TRY(draw_picker_item(grid, &item));
-        ViewRect cells = { .x = 0U, .y = row, .w = workspace->cols, .h = 1U };
+        ViewRect cells = { .x = 0U, .y = row, .w = workspace->view_dims.cols, .h = 1U };
         TRY(hit_map_push(workspace->mouse.hits, cells, HIT_PICKER_ITEM, index));
     }
     return STATUS_OK;
@@ -836,20 +836,22 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
 ) {
     PickerState* picker = &workspace->picker;
     u32 match_count = picker_match_count(picker);
-    u32 list_rows = picker_visible_rows(workspace->rows, workspace->cols);
+    u32 list_rows = picker_visible_rows(workspace->view_dims.rows, workspace->view_dims.cols);
     clamp_picker_scroll(picker, match_count, list_rows);
-    if (workspace->rows < 5U || workspace->cols < 12U) {
+    if (workspace->view_dims.rows < 5U || workspace->view_dims.cols < 12U) {
         return render_picker_compact(workspace, grid, out_cursor);
     }
-    u16 box_w = narrow_u16(
-        max_u32(12U, min_u32(workspace->cols, (static_cast(u32, workspace->cols) * 4U) / 5U))
-    );
-    u16 box_h = narrow_u16(
-        max_u32(5U, min_u32(workspace->rows, (static_cast(u32, workspace->rows) * 4U) / 5U))
-    );
+    u16 box_w = narrow_u16(max_u32(
+        12U,
+        min_u32(workspace->view_dims.cols, (static_cast(u32, workspace->view_dims.cols) * 4U) / 5U)
+    ));
+    u16 box_h = narrow_u16(max_u32(
+        5U,
+        min_u32(workspace->view_dims.rows, (static_cast(u32, workspace->view_dims.rows) * 4U) / 5U)
+    ));
     PickerBox box = {
-        .box_x = narrow_u16((static_cast(u32, workspace->cols) - box_w) / 2U),
-        .box_y = narrow_u16((static_cast(u32, workspace->rows) - box_h) / 2U),
+        .box_x = narrow_u16((static_cast(u32, workspace->view_dims.cols) - box_w) / 2U),
+        .box_y = narrow_u16((static_cast(u32, workspace->view_dims.rows) - box_h) / 2U),
         .box_w = box_w,
         .box_h = box_h,
         .inner_w = narrow_u16(static_cast(u32, box_w) - 2U),
@@ -911,7 +913,7 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
     CellGrid* grid,
     Arena* frame
 ) {
-    if (workspace->top_rows == 0U || workspace->cols == 0U) {
+    if (workspace->view_dims.top_rows == 0U || workspace->view_dims.cols == 0U) {
         return STATUS_OK;
     }
     u32 total = ws_buffer_count(workspace);
@@ -1028,14 +1030,15 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
  * @return success on completion, or an allocation or tree render error.
  */
 [[nodiscard]] ExecStatus render_tree_sidebar(Workspace* workspace, CellGrid* grid, Arena* frame) {
-    if (workspace->tree_cols == 0U || !ftree_has_root(workspace->tree.model)) {
+    if (workspace->view_dims.tree_cols == 0U || !ftree_has_root(workspace->tree.model)) {
         return STATUS_OK;
     }
-    u32 taken = static_cast(u32, workspace->reserved_rows) + workspace->top_rows;
-    if (workspace->rows <= taken) {
+    u32 taken =
+        static_cast(u32, workspace->view_dims.reserved_rows) + workspace->view_dims.top_rows;
+    if (workspace->view_dims.rows <= taken) {
         return STATUS_OK;
     }
-    u16 height = narrow_u16(static_cast(u32, workspace->rows) - taken);
+    u16 height = narrow_u16(static_cast(u32, workspace->view_dims.rows) - taken);
     tree_reveal_selected(workspace);
     const FileTree* tree = workspace->tree.model;
     u32 list_rows = tree_list_rows(workspace);
@@ -1069,8 +1072,8 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
         .overlay_count = overlay_count,
         .list_rows = list_rows,
         .x = 0U,
-        .y = workspace->top_rows,
-        .width = workspace->tree_cols,
+        .y = workspace->view_dims.top_rows,
+        .width = workspace->view_dims.tree_cols,
         .height = height,
         .theme = workspace->theme,
         .focused = workspace->tree.focused,

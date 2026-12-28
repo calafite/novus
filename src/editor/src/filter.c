@@ -672,7 +672,7 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
 
     batch->kind = kind;
     batch->buffer = view->buffer;
-    batch->view = workspace->focus;
+    batch->view = session_focus(workspace->session);
     batch->primary = sel_set_primary_index(view->sel);
     ExecStatus status = filter_ensure_buf(&batch->command, workspace->allocator);
     if (status == STATUS_OK) {
@@ -747,7 +747,7 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
 
     batch->kind = FILTER_FORMAT;
     batch->buffer = ws_focused_view_const(workspace)->buffer;
-    batch->view = workspace->focus;
+    batch->view = session_focus(workspace->session);
     ExecStatus status = filter_ensure_buf(&batch->command, workspace->allocator);
     if (status == STATUS_OK) {
         status = byte_buffer_append(batch->command, command);

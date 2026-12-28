@@ -99,7 +99,7 @@ static int32_t match_rank_of(const PickerState* p, const char* want) {
 static bool row_contains(const Fx* fx, uint16_t row, const char* needle) {
     uint8_t text[256];
     uint64_t len = 0;
-    for (uint16_t c = 0; c < fx->ws.cols && len < sizeof(text); c += 1U) {
+    for (uint16_t c = 0; c < fx->ws->view_dims.cols && len < sizeof(text); c += 1U) {
         ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
         text[len] = b.len == 1U ? b.ptr[0] : '?';
         len += 1U;
@@ -170,37 +170,37 @@ static void test_file_discovery_skips_git_cache_and_symlink_cycles(void) {
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 16, 60);
-    TEST_ASSERT(picker_open_files(&fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
-    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws.picker.kind == PICKER_FILES);
-    TEST_ASSERT(picker_item_count(&fx.ws.picker) == 4U);
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "alpha.c"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "link_file"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "sub/beta.c"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "sub/deep/gamma.txt"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, ".git/HEAD"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, ".cache/index"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "loop/alpha.c"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "link_sub/beta.c"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "broken"));
+    TEST_ASSERT(picker_open_files(fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fx.ws->picker.kind == PICKER_FILES);
+    TEST_ASSERT(picker_item_count(&fx.ws->picker) == 4U);
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "alpha.c"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "link_file"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "sub/beta.c"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "sub/deep/gamma.txt"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, ".git/HEAD"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, ".cache/index"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "loop/alpha.c"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "link_sub/beta.c"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "broken"));
 
-    const PickerItem* first = picker_item_at(&fx.ws.picker, 0U);
-    TEST_ASSERT(slice_eq(picker_item_label(&fx.ws.picker, first), slice_from_cstr("alpha.c")));
-    TEST_ASSERT(slice_eq(picker_item_path(&fx.ws.picker, first), byte_buffer_slice(f_alpha)));
+    const PickerItem* first = picker_item_at(&fx.ws->picker, 0U);
+    TEST_ASSERT(slice_eq(picker_item_label(&fx.ws->picker, first), slice_from_cstr("alpha.c")));
+    TEST_ASSERT(slice_eq(picker_item_path(&fx.ws->picker, first), byte_buffer_slice(f_alpha)));
 
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
 
     TEST_ASSERT(
-        picker_open_files(&fx.ws, fx.frame, slice_from_cstr("/tmp/novus-no-such-dir-9999"))
+        picker_open_files(fx.ws, fx.frame, slice_from_cstr("/tmp/novus-no-such-dir-9999"))
         == STATUS_ERR_NOT_FOUND
     );
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
 
     TEST_ASSERT(
-        picker_open_files(&fx.ws, fx.frame, byte_buffer_slice(f_alpha)) == STATUS_ERR_INVALID
+        picker_open_files(fx.ws, fx.frame, byte_buffer_slice(f_alpha)) == STATUS_ERR_INVALID
     );
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
 
     fx_destroy(&fx);
     TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(ln_broken)) == STATUS_OK);
@@ -276,18 +276,18 @@ static void test_file_discovery_respects_gitignore(void) {
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 16, 60);
-    TEST_ASSERT(picker_open_files(&fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, ".gitignore"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "main.c"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "keep.log"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "sub/.gitignore"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "sub/app.c"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "sub/subkeep.log"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "debug.log"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "build/out.txt"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, "sub/secret.txt"));
-    TEST_ASSERT(!picker_has_label(&fx.ws.picker, ".git/HEAD"));
-    TEST_ASSERT(picker_item_count(&fx.ws.picker) == 6U);
+    TEST_ASSERT(picker_open_files(fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, ".gitignore"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "main.c"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "keep.log"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "sub/.gitignore"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "sub/app.c"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "sub/subkeep.log"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "debug.log"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "build/out.txt"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "sub/secret.txt"));
+    TEST_ASSERT(!picker_has_label(&fx.ws->picker, ".git/HEAD"));
+    TEST_ASSERT(picker_item_count(&fx.ws->picker) == 6U);
 
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
@@ -336,36 +336,36 @@ static void test_fuzzy_matching_and_ranking(void) {
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 16, 60);
-    TEST_ASSERT(picker_open_files(&fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(picker_open_files(fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
 
     keys(&fx, "abc");
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "abcdef.c") == 0);
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "axbxc.c") == 1);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "abcdef.c") == 0);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "axbxc.c") == 1);
 
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'u');
     keys(&fx, "foo");
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "src/foo.c") >= 0);
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "foo/bar_baz.c") >= 0);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "src/foo.c") >= 0);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "foo/bar_baz.c") >= 0);
     TEST_ASSERT(
-        match_rank_of(&fx.ws.picker, "src/foo.c") < match_rank_of(&fx.ws.picker, "foo/bar_baz.c")
+        match_rank_of(&fx.ws->picker, "src/foo.c") < match_rank_of(&fx.ws->picker, "foo/bar_baz.c")
     );
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "Foo.c") >= 0);
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "foobar.c") >= 0);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "Foo.c") >= 0);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "foobar.c") >= 0);
 
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'u');
     keys(&fx, "fb");
     TEST_ASSERT(
-        match_rank_of(&fx.ws.picker, "foo_bar.c") < match_rank_of(&fx.ws.picker, "foobar.c")
+        match_rank_of(&fx.ws->picker, "foo_bar.c") < match_rank_of(&fx.ws->picker, "foobar.c")
     );
     TEST_ASSERT(
-        match_rank_of(&fx.ws.picker, "fooBar.c") < match_rank_of(&fx.ws.picker, "foobar.c")
+        match_rank_of(&fx.ws->picker, "fooBar.c") < match_rank_of(&fx.ws->picker, "foobar.c")
     );
 
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'u');
     keys(&fx, "Foo");
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "Foo.c") >= 0);
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "foo.c") == -1);
-    TEST_ASSERT(match_rank_of(&fx.ws.picker, "foobar.c") == -1);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "Foo.c") >= 0);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "foo.c") == -1);
+    TEST_ASSERT(match_rank_of(&fx.ws->picker, "foobar.c") == -1);
     keys(&fx, "<Esc>");
 
     uint32_t pos[8] = { 0 };
@@ -423,41 +423,41 @@ static void test_file_picker_interactive_open_split_and_cancel(void) {
 
     keys(&fx, cstr_of(cmd));
     keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(picker_match_count(&fx.ws.picker) == 3U);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(picker_match_count(&fx.ws->picker) == 3U);
 
     keys(&fx, "two<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     FX_TEXT(&fx, "second\n");
 
     keys(&fx, cstr_of(cmd));
     keys(&fx, "<CR>");
     keys(&fx, "thr<C-v>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(ws_view_count(&fx.ws) == 2U);
-    TEST_ASSERT(ws_split_node_const(&fx.ws, fx.ws.root)->kind == SPLIT_VERTICAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(ws_view_count(fx.ws) == 2U);
+    TEST_ASSERT(ws_split_node_const(fx.ws, session_root(fx.ws->session))->kind == SPLIT_VERTICAL);
     FX_TEXT(&fx, "third\n");
 
     keys(&fx, cstr_of(cmd));
     keys(&fx, "<CR>");
     keys(&fx, "one<C-s>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(ws_view_count(&fx.ws) == 3U);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(ws_view_count(fx.ws) == 3U);
     FX_TEXT(&fx, "first\n");
 
     keys(&fx, " f");
-    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws.picker.kind == PICKER_FILES);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fx.ws->picker.kind == PICKER_FILES);
     keys(&fx, "abc<Left><BS>z<Home>q<End>");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.picker.query), slice_from_cstr("qazc")));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->picker.query), slice_from_cstr("qazc")));
     keys(&fx, "<Left><Del>");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.picker.query), slice_from_cstr("qaz")));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->picker.query), slice_from_cstr("qaz")));
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'w');
-    TEST_ASSERT(byte_buffer_length(fx.ws.picker.query) == 0U);
+    TEST_ASSERT(byte_buffer_length(fx.ws->picker.query) == 0U);
     fx_paste(&fx, "hello\nworld");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.picker.query), slice_from_cstr("helloworld")));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->picker.query), slice_from_cstr("helloworld")));
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'c');
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     FX_TEXT(&fx, "first\n");
 
     byte_buffer_destroy(cmd);
@@ -507,39 +507,39 @@ static void test_buffer_picker_dirty_and_unnamed(void) {
     keys(&fx, "i*<Esc>");
 
     keys(&fx, " b");
-    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws.picker.kind == PICKER_BUFFERS);
-    TEST_ASSERT(picker_item_count(&fx.ws.picker) == 3U);
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, "[No Name] [+]"));
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, cstr_of(f1)));
+    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fx.ws->picker.kind == PICKER_BUFFERS);
+    TEST_ASSERT(picker_item_count(&fx.ws->picker) == 3U);
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, "[No Name] [+]"));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, cstr_of(f1)));
 
     ByteBuffer* dirty_f2 = make_buf();
     TEST_ASSERT(byte_buffer_append(dirty_f2, byte_buffer_slice(f2)) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(dirty_f2, SLICE_LIT(" [+]")) == STATUS_OK);
     append_nul(dirty_f2);
-    TEST_ASSERT(picker_has_label(&fx.ws.picker, cstr_of(dirty_f2)));
+    TEST_ASSERT(picker_has_label(&fx.ws->picker, cstr_of(dirty_f2)));
     byte_buffer_destroy(dirty_f2);
 
     keys(&fx, "<Down>");
-    TEST_ASSERT(fx.ws.picker.selected == 1U);
+    TEST_ASSERT(fx.ws->picker.selected == 1U);
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'n');
-    TEST_ASSERT(fx.ws.picker.selected == 2U);
+    TEST_ASSERT(fx.ws->picker.selected == 2U);
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'p');
-    TEST_ASSERT(fx.ws.picker.selected == 1U);
+    TEST_ASSERT(fx.ws->picker.selected == 1U);
     keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     FX_TEXT(&fx, "alpha\n");
 
     keys(&fx, ":ls<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws.picker.kind == PICKER_BUFFERS);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fx.ws->picker.kind == PICKER_BUFFERS);
     keys(&fx, "No Name<CR>");
     FX_TEXT(&fx, "!scratch\n");
 
     keys(&fx, ":buffers<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
     keys(&fx, "beta<C-v>");
-    TEST_ASSERT(ws_view_count(&fx.ws) == 2U);
+    TEST_ASSERT(ws_view_count(fx.ws) == 2U);
     FX_TEXT(&fx, "*beta\n");
 
     byte_buffer_destroy(e2);
@@ -572,12 +572,12 @@ static void test_picker_rendering_and_tiny_terminals(void) {
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\n", 15, 50);
-    TEST_ASSERT(picker_open_files(&fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
-    TEST_ASSERT(render_cursor_shape(&fx.ws) == CURSOR_BAR_STEADY);
+    TEST_ASSERT(picker_open_files(fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(render_cursor_shape(fx.ws) == CURSOR_BAR_STEADY);
 
     keys(&fx, "item");
     fx_render(&fx);
-    const Theme* theme = fx.ws.theme;
+    const Theme* theme = fx.ws->theme;
 
     uint16_t box_w = 40U;
     uint16_t box_h = 12U;
@@ -606,8 +606,8 @@ static void test_picker_rendering_and_tiny_terminals(void) {
 
     keys(&fx, "<PgDn><PgDn>");
     fx_render(&fx);
-    TEST_ASSERT(fx.ws.picker.selected == 11U);
-    TEST_ASSERT(fx.ws.picker.scroll_top > 0U);
+    TEST_ASSERT(fx.ws->picker.selected == 11U);
+    TEST_ASSERT(fx.ws->picker.scroll_top > 0U);
 
     const uint16_t tiny_sizes[][2] = {
         { 4, 10 },
@@ -619,7 +619,7 @@ static void test_picker_rendering_and_tiny_terminals(void) {
         uint16_t r = tiny_sizes[i][0];
         uint16_t c = tiny_sizes[i][1];
         cell_grid_destroy(fx.grid);
-        ws_resize(&fx.ws, r, c);
+        ws_resize(fx.ws, r, c);
         TEST_ASSERT(cell_grid_create(allocator_heap(), r, c, &fx.grid) == STATUS_OK);
         fx_render(&fx);
         if (r > 0U && c > 0U) {

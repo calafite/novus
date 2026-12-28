@@ -685,7 +685,7 @@ static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted
     assert(comp->open);
     EditCtx edit = editor_focus(workspace);
     i64 delta = 0;
-    if (workspace->mode != MODE_INSERT || !cursor_context(&edit, comp, &delta)) {
+    if (workspace->modal.mode != MODE_INSERT || !cursor_context(&edit, comp, &delta)) {
         comp_close(workspace);
         return STATUS_OK;
     }
@@ -802,7 +802,7 @@ static bool has_lsp(Workspace* workspace) {
  * @return success on completion, or a buffer, directory, or LSP error.
  */
 [[nodiscard]] ExecStatus comp_open(Workspace* workspace, bool manual) {
-    if (workspace->mode != MODE_INSERT) {
+    if (workspace->modal.mode != MODE_INSERT) {
         return STATUS_OK;
     }
     EditCtx edit = editor_focus(workspace);
@@ -932,7 +932,7 @@ static void arm_if_eligible(Workspace* workspace, const CompCursor* cursor) {
     bool path = cursor->path_len > 0 && cursor->path_len >= min;
     bool word = cursor->word_back > 0 && cursor->word_back >= min;
     comp->armed = workspace->options.auto_completion && (path || word);
-    comp->armed_ns = workspace->last_edit_ns;
+    comp->armed_ns = workspace->timing.last_edit_ns;
 }
 
 /**
@@ -1031,7 +1031,7 @@ static u64 delay_ns(const Workspace* workspace) {
     if (!comp->armed) {
         return STATUS_OK;
     }
-    if (workspace->mode != MODE_INSERT || comp->open) {
+    if (workspace->modal.mode != MODE_INSERT || comp->open) {
         comp->armed = false;
         return STATUS_OK;
     }
@@ -1056,7 +1056,7 @@ static u64 delay_ns(const Workspace* workspace) {
  */
 i32 comp_timeout_ms(const Workspace* workspace, u64 now_ns) {
     const CompState* comp = &workspace->comp;
-    if (!comp->armed || workspace->mode != MODE_INSERT) {
+    if (!comp->armed || workspace->modal.mode != MODE_INSERT) {
         return -1;
     }
     u64 deadline = comp->armed_ns + delay_ns(workspace);
@@ -1251,7 +1251,9 @@ static ExecStatus apply_accept(Workspace* workspace, EditCtx* edit, AcceptEdit* 
         );
     }
     if (status == STATUS_OK) {
-        status = cursors_after(&accept->list, accept->swept, workspace->changes, accept->cursors);
+        status = cursors_after(
+            &accept->list, accept->swept, session_changes(workspace->session), accept->cursors
+        );
     }
     if (status == STATUS_OK) {
         ed_swap_set(edit, &accept->cursors);
@@ -1322,7 +1324,7 @@ static ExecStatus prepare_accept(
     EditCtx edit = editor_focus(workspace);
     i64 delta = 0;
     u64 matches = comp_match_count(comp);
-    if (workspace->mode != MODE_INSERT || matches == 0) {
+    if (workspace->modal.mode != MODE_INSERT || matches == 0) {
         comp_close(workspace);
         return STATUS_OK;
     }

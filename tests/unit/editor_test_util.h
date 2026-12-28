@@ -34,7 +34,7 @@ constexpr uint16_t FX_COLS = 40;
 constexpr uint64_t FX_SECOND_NS = 1000000000ULL;
 
 typedef struct {
-    Workspace ws;
+    Workspace* ws;
     Arena* frame;
     CellGrid* grid;
     uint64_t now;
@@ -42,23 +42,23 @@ typedef struct {
 } Fx;
 
 static inline View* fx_view(Fx* fx) {
-    return ws_focused_view(&fx->ws);
+    return ws_focused_view(fx->ws);
 }
 
 static inline const View* fx_view_c(const Fx* fx) {
-    return ws_focused_view_const(&fx->ws);
+    return ws_focused_view_const(fx->ws);
 }
 
 static inline BufferSlot* fx_slot(Fx* fx) {
-    return ws_focused_buffer(&fx->ws);
+    return ws_focused_buffer(fx->ws);
 }
 
 static inline Buffer* fx_buf(Fx* fx) {
-    return ws_focused_buffer(&fx->ws)->buf;
+    return ws_focused_buffer(fx->ws)->buf;
 }
 
 static inline const Buffer* fx_buf_c(const Fx* fx) {
-    return ws_focused_buffer_const(&fx->ws)->buf;
+    return ws_focused_buffer_const(fx->ws)->buf;
 }
 
 /* The plain look the editor had before the modern presentation, which most tests pin. */
@@ -75,12 +75,10 @@ static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16
     *fx = (Fx){ .now = FX_SECOND_NS };
     TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
     TEST_ASSERT(
-        ws_open_all(
-            &fx->ws, allocator_heap(), fx->frame, (WsOpenSpec){ .rows = rows, .cols = cols }
-        )
+        ws_create(allocator_heap(), fx->frame, (WsOpenSpec){ .rows = rows, .cols = cols }, &fx->ws)
         == STATUS_OK
     );
-    fx_pin_classic_look(&fx->ws);
+    fx_pin_classic_look(fx->ws);
     fx_view(fx)->cfg.show_line_numbers = false;
     fx_view(fx)->cfg.wordwrap = false;
     ByteSlice src = slice_from_cstr(text);
@@ -103,14 +101,15 @@ static inline void fx_init(Fx* fx, const char* text) {
 static inline void fx_destroy(Fx* fx) {
     cell_grid_destroy(fx->grid);
     fx->grid = nullptr;
-    ws_destroy(&fx->ws);
+    ws_destroy(fx->ws);
+    fx->ws = nullptr;
     arena_destroy(fx->frame);
     fx->frame = nullptr;
 }
 
 static inline void fx_send(Fx* fx, InputEvent ev) {
     arena_reset(fx->frame);
-    ExecStatus st = editor_handle_event(&fx->ws, &ev, fx->now, fx->frame);
+    ExecStatus st = editor_handle_event(fx->ws, &ev, fx->now, fx->frame);
     if (st != STATUS_OK) {
         fprintf(
             stderr, "editor_handle_event status %" PRIu32 " (event kind %" PRIu32 ")\n",
@@ -249,7 +248,7 @@ static inline void fx_expect_text_at(uint32_t line, const Fx* fx, const char* ex
 
 static inline void fx_render(Fx* fx) {
     arena_reset(fx->frame);
-    TEST_ASSERT(render_workspace(&fx->ws, fx->grid, fx->frame, &fx->cursor) == STATUS_OK);
+    TEST_ASSERT(render_workspace(fx->ws, fx->grid, fx->frame, &fx->cursor) == STATUS_OK);
 }
 
 static inline bool fx_cell_is(const Fx* fx, uint16_t row, uint16_t col, const char* expect) {
@@ -271,8 +270,8 @@ static inline bool fx_row_starts_with(const Fx* fx, uint16_t row, const char* ex
 static inline bool fx_status_contains(const Fx* fx, const char* needle) {
     uint8_t row[512];
     uint64_t len = 0;
-    uint16_t last = u16_from_u32((uint32_t)fx->ws.rows - 1U);
-    for (uint16_t c = 0; c < fx->ws.cols; c += 1U) {
+    uint16_t last = u16_from_u32((uint32_t)fx->ws->view_dims.rows - 1U);
+    for (uint16_t c = 0; c < fx->ws->view_dims.cols; c += 1U) {
         ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, last, c));
         if (b.len == 1 && len < sizeof(row)) {
             row[len] = b.ptr[0];
@@ -290,10 +289,10 @@ static inline bool fx_status_contains(const Fx* fx, const char* needle) {
 }
 
 static inline bool fx_reg_is(const Fx* fx, RegId id, uint64_t index, const char* expect) {
-    if (index >= reg_count(&fx->ws.regs, id)) {
+    if (index >= reg_count(&fx->ws->regs, id)) {
         return false;
     }
-    return slice_eq(reg_value(&fx->ws.regs, id, index), slice_from_cstr(expect));
+    return slice_eq(reg_value(&fx->ws->regs, id, index), slice_from_cstr(expect));
 }
 
 static inline RegId fx_reg(char name) {
@@ -303,5 +302,8 @@ static inline RegId fx_reg(char name) {
 }
 
 static inline bool fx_message_is(const Fx* fx, const char* expect) {
-    return slice_eq(slice_from_parts(fx->ws.message, fx->ws.message_len), slice_from_cstr(expect));
+    return slice_eq(
+        slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len),
+        slice_from_cstr(expect)
+    );
 }

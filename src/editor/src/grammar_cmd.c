@@ -144,7 +144,7 @@ static ExecStatus append_language_line(
     }
     byte_buffer_destroy(text);
     if (status == STATUS_OK) {
-        status = ws_bind_buffer(workspace, workspace->focus, buffer_id);
+        status = ws_bind_buffer(workspace, session_focus(workspace->session), buffer_id);
     }
     return status;
 }

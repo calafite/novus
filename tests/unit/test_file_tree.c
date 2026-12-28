@@ -514,12 +514,12 @@ typedef struct {
 
 static void ex(Fx* fx, const char* line) {
     arena_reset(fx->frame);
-    TEST_ASSERT(ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
 }
 
 static ExecStatus ex_status(Fx* fx, const char* line) {
     arena_reset(fx->frame);
-    return ex_exec_line(&fx->ws, fx->frame, slice_from_cstr(line));
+    return ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line));
 }
 
 static void cmdline(Fx* fx, const char* line) {
@@ -529,7 +529,7 @@ static void cmdline(Fx* fx, const char* line) {
 }
 
 static bool message_has(const Fx* fx, const char* needle) {
-    ByteSlice hay = slice_from_parts(fx->ws.message, fx->ws.message_len);
+    ByteSlice hay = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(needle);
     for (uint64_t i = 0; i + want.len <= hay.len; i += 1U) {
         if (slice_eq(slice_sub(hay, i, i + want.len), want)) {
@@ -547,7 +547,7 @@ static void tree_fx_init_sized(TreeFx* tf, uint16_t rows, uint16_t cols) {
     char line[200];
     test_fmt(line, sizeof(line), "tree %s", tf->tmp.dir);
     ex(&tf->fx, line);
-    TEST_ASSERT(tf->fx.ws.tree.visible && tf->fx.ws.tree.focused);
+    TEST_ASSERT(tf->fx.ws->tree.visible && tf->fx.ws->tree.focused);
 }
 
 static void tree_fx_init(TreeFx* tf) {
@@ -560,7 +560,7 @@ static void tree_fx_destroy(TreeFx* tf) {
 }
 
 static const FileTree* model(const TreeFx* tf) {
-    return tf->fx.ws.tree.model;
+    return tf->fx.ws->tree.model;
 }
 
 static uint32_t selected(const TreeFx* tf) {
@@ -578,11 +578,11 @@ static void select_rel(TreeFx* tf, const char* rel) {
     arena_reset(tf->fx.frame);
     uint32_t idx = index_of(model(tf), tf->fx.frame, rel);
     TEST_ASSERT(idx != FTREE_NONE);
-    ftree_set_selected(tf->fx.ws.tree.model, idx);
+    ftree_set_selected(tf->fx.ws->tree.model, idx);
 }
 
 static bool focused_path_is(const TreeFx* tf, const char* rel) {
-    const BufferSlot* slot = ws_focused_buffer_const(&tf->fx.ws);
+    const BufferSlot* slot = ws_focused_buffer_const(tf->fx.ws);
     char want[400];
     test_fmt(want, sizeof(want), "%s/%s", tf->tmp.dir, rel);
     return slice_eq(byte_buffer_slice(slot->real_path), slice_from_cstr(want));
@@ -592,7 +592,7 @@ static void test_navigation_keys(void) {
     TreeFx tf;
     tree_fx_init(&tf);
     Fx* fx = &tf.fx;
-    TEST_ASSERT(fx->ws.tree_cols == 30U);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 30U);
     TEST_ASSERT(selected(&tf) == 0U && selected_is(&tf, "alpha"));
     keys(fx, "j");
     TEST_ASSERT(selected_is(&tf, "Beta.md"));
@@ -648,19 +648,19 @@ static void test_navigation_keys(void) {
     TEST_ASSERT(!ftree_entry(model(&tf), 0)->expanded);
 
     keys(fx, "<Esc>");
-    TEST_ASSERT(!fx->ws.tree.focused && fx->ws.tree.visible);
+    TEST_ASSERT(!fx->ws->tree.focused && fx->ws->tree.visible);
     keys(fx, "j");
     TEST_ASSERT(selected(&tf) == 0U);
     keys(fx, " e");
-    TEST_ASSERT(fx->ws.tree.focused);
+    TEST_ASSERT(fx->ws->tree.focused);
     keys(fx, " e");
-    TEST_ASSERT(!fx->ws.tree.focused && fx->ws.tree.visible);
+    TEST_ASSERT(!fx->ws->tree.focused && fx->ws->tree.visible);
     keys(fx, " e");
-    TEST_ASSERT(fx->ws.tree.focused);
+    TEST_ASSERT(fx->ws->tree.focused);
     keys(fx, " x");
-    TEST_ASSERT(fx->ws.tree.focused && fx->ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx->ws->tree.focused && fx->ws->modal.mode == MODE_NORMAL);
     keys(fx, "<Esc>");
-    TEST_ASSERT(!fx->ws.tree.focused);
+    TEST_ASSERT(!fx->ws->tree.focused);
     tree_fx_destroy(&tf);
 }
 
@@ -674,8 +674,8 @@ static void test_scroll_keeps_selection_visible(void) {
         tmp_write(&tf.tmp, name, "x");
     }
     keys(fx, "R");
-    uint32_t rows = tree_list_rows(&fx->ws);
-    TEST_ASSERT(rows + 2U + fx->ws.reserved_rows + fx->ws.top_rows == 12U);
+    uint32_t rows = tree_list_rows(fx->ws);
+    TEST_ASSERT(rows + 2U + fx->ws->view_dims.reserved_rows + fx->ws->view_dims.top_rows == 12U);
     keys(fx, "G");
     TEST_ASSERT(selected(&tf) + 1U == ftree_count(model(&tf)));
     TEST_ASSERT(ftree_scroll(model(&tf)) + rows == ftree_count(model(&tf)));
@@ -698,33 +698,33 @@ static void test_open_file_into_last_view(void) {
     TreeFx tf;
     tree_fx_init(&tf);
     Fx* fx = &tf.fx;
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 1U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 1U);
     select_rel(&tf, "zeta.c");
     keys(fx, "l");
-    TEST_ASSERT(!fx->ws.tree.focused);
+    TEST_ASSERT(!fx->ws->tree.focused);
     TEST_ASSERT(focused_path_is(&tf, "zeta.c"));
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 1U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 1U);
     TEST_ASSERT(message_has(fx, "zeta.c"));
     FX_TEXT(fx, "int zeta;\n");
 
     ex(fx, "vsplit");
-    ViewId left = fx->ws.focus;
+    ViewId left = session_focus(fx->ws->session);
     keys(fx, " e");
     select_rel(&tf, "Beta.md");
     keys(fx, "<CR>");
-    TEST_ASSERT(view_id_eq(fx->ws.focus, left));
+    TEST_ASSERT(view_id_eq(session_focus(fx->ws->session), left));
     TEST_ASSERT(focused_path_is(&tf, "Beta.md"));
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
-    ViewId other = ws_view_cycle(&fx->ws, left, true);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
+    ViewId other = ws_view_cycle(fx->ws, left, true);
     TEST_ASSERT(!view_id_eq(other, left));
-    const View* lv = ws_view_const(&fx->ws, left);
-    const View* ov = ws_view_const(&fx->ws, other);
+    const View* lv = ws_view_const(fx->ws, left);
+    const View* ov = ws_view_const(fx->ws, other);
     TEST_ASSERT(!buffer_id_eq(ov->buffer, lv->buffer));
 
     keys(fx, " e");
     select_rel(&tf, "Beta.md");
     keys(fx, "l");
-    TEST_ASSERT(focused_path_is(&tf, "Beta.md") && ws_buffer_count(&fx->ws) == 2U);
+    TEST_ASSERT(focused_path_is(&tf, "Beta.md") && ws_buffer_count(fx->ws) == 2U);
 
     char missing[400];
     test_fmt(missing, sizeof(missing), "%s/file2.txt", tf.tmp.dir);
@@ -746,21 +746,21 @@ static void test_scratch_replacement(void) {
     char cmd[400];
     test_fmt(cmd, sizeof(cmd), "e %s/zeta.c", tf.tmp.dir);
     ex(fx, cmd);
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 1U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 1U);
     TEST_ASSERT(focused_path_is(&tf, "zeta.c"));
     test_fmt(cmd, sizeof(cmd), "e %s/Beta.md", tf.tmp.dir);
     ex(fx, cmd);
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
     tree_fx_destroy(&tf);
 
     tree_fx_init(&tf);
     fx = &tf.fx;
     keys(fx, "<Esc>");
     keys(fx, "ihello<Esc>");
-    TEST_ASSERT(ws_focused_dirty(&fx->ws));
+    TEST_ASSERT(ws_focused_dirty(fx->ws));
     test_fmt(cmd, sizeof(cmd), "e %s/zeta.c", tf.tmp.dir);
     ex(fx, cmd);
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
     tree_fx_destroy(&tf);
 
     tree_fx_init(&tf);
@@ -769,20 +769,20 @@ static void test_scratch_replacement(void) {
     ex(fx, "vsplit");
     test_fmt(cmd, sizeof(cmd), "e %s/zeta.c", tf.tmp.dir);
     ex(fx, cmd);
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
     tree_fx_destroy(&tf);
 
     tree_fx_init(&tf);
     fx = &tf.fx;
     keys(fx, "<Esc>");
     ex(fx, "enew");
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
     test_fmt(cmd, sizeof(cmd), "e %s/zeta.c", tf.tmp.dir);
     ex(fx, cmd);
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
     TEST_ASSERT(focused_path_is(&tf, "zeta.c"));
     ex(fx, "bnext");
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
     tree_fx_destroy(&tf);
 
     Fx plain;
@@ -792,16 +792,16 @@ static void test_scratch_replacement(void) {
     tmp_write(&tmp, "one.txt", "one\n");
     test_fmt(cmd, sizeof(cmd), "e %s/one.txt", tmp.dir);
     ex(&plain, cmd);
-    TEST_ASSERT(ws_buffer_count(&plain.ws) == 1U);
+    TEST_ASSERT(ws_buffer_count(plain.ws) == 1U);
     ex(&plain, "enew");
     ex(&plain, "b 1");
-    TEST_ASSERT(ws_buffer_count(&plain.ws) == 2U);
+    TEST_ASSERT(ws_buffer_count(plain.ws) == 2U);
     fx_destroy(&plain);
     tmp_remove(&tmp);
 }
 
 static void clear_prompt(Fx* fx) {
-    while (byte_buffer_length(fx->ws.prompt.text) > 0) {
+    while (byte_buffer_length(fx->ws->prompt.text) > 0) {
         keys(fx, "<BS>");
     }
 }
@@ -812,18 +812,18 @@ static void test_add_file_and_directory(void) {
     Fx* fx = &tf.fx;
     select_rel(&tf, "alpha");
     keys(fx, "a");
-    TEST_ASSERT(fx->ws.mode == MODE_COMMAND && fx->ws.prompt.kind == PROMPT_TREE_ADD);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr("alpha/")));
+    TEST_ASSERT(fx->ws->modal.mode == MODE_COMMAND && fx->ws->prompt.kind == PROMPT_TREE_ADD);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws->prompt.text), slice_from_cstr("alpha/")));
     keys(fx, "new.txt<CR>");
-    TEST_ASSERT(fx->ws.mode == MODE_NORMAL && fx->ws.tree.focused);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL && fx->ws->tree.focused);
     TEST_ASSERT(tmp_exists(&tf.tmp, "alpha/new.txt"));
     TEST_ASSERT(tmp_has_text(&tf.tmp, "alpha/new.txt", ""));
     TEST_ASSERT(selected_is(&tf, "alpha/new.txt"));
-    TEST_ASSERT(message_has(fx, "created") && !fx->ws.message_is_error);
+    TEST_ASSERT(message_has(fx, "created") && !fx->ws->msg_log->message_is_error);
 
     select_rel(&tf, "Beta.md");
     keys(fx, "a");
-    TEST_ASSERT(byte_buffer_length(fx->ws.prompt.text) == 0);
+    TEST_ASSERT(byte_buffer_length(fx->ws->prompt.text) == 0);
     keys(fx, "x/y/z/<CR>");
     TEST_ASSERT(tmp_exists(&tf.tmp, "x/y/z"));
     TEST_ASSERT(selected_is(&tf, "x/y/z"));
@@ -836,32 +836,32 @@ static void test_add_file_and_directory(void) {
     keys(fx, "a");
     clear_prompt(fx);
     keys(fx, "Beta.md<CR>");
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "already exists"));
-    TEST_ASSERT(fx->ws.tree.focused && fx->ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "already exists"));
+    TEST_ASSERT(fx->ws->tree.focused && fx->ws->modal.mode == MODE_NORMAL);
 
     keys(fx, "a");
     clear_prompt(fx);
     keys(fx, "../evil<CR>");
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "invalid name"));
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "invalid name"));
     keys(fx, "a");
     clear_prompt(fx);
     keys(fx, "/abs<CR>");
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "relative"));
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "relative"));
     keys(fx, "a");
     clear_prompt(fx);
     keys(fx, "<CR>");
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "empty"));
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "empty"));
     keys(fx, "a");
     clear_prompt(fx);
     keys(fx, "Beta.md/inside<CR>");
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "not a directory"));
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "not a directory"));
     TEST_ASSERT(!tmp_exists(&tf.tmp, "Beta.md/inside"));
 
     keys(fx, "a");
     clear_prompt(fx);
     keys(fx, "cancelled.txt<Esc>");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "cancelled.txt"));
-    TEST_ASSERT(fx->ws.tree.focused && fx->ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx->ws->tree.focused && fx->ws->modal.mode == MODE_NORMAL);
 
     keys(fx, "a");
     clear_prompt(fx);
@@ -876,19 +876,19 @@ static void test_rename(void) {
     Fx* fx = &tf.fx;
     select_rel(&tf, "file2.txt");
     keys(fx, "r");
-    TEST_ASSERT(fx->ws.prompt.kind == PROMPT_TREE_RENAME);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr("file2.txt")));
+    TEST_ASSERT(fx->ws->prompt.kind == PROMPT_TREE_RENAME);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws->prompt.text), slice_from_cstr("file2.txt")));
     clear_prompt(fx);
     keys(fx, "renamed.txt<CR>");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "file2.txt"));
     TEST_ASSERT(tmp_has_text(&tf.tmp, "renamed.txt", "two\n"));
     TEST_ASSERT(selected_is(&tf, "renamed.txt"));
-    TEST_ASSERT(message_has(fx, "renamed") && !fx->ws.message_is_error);
+    TEST_ASSERT(message_has(fx, "renamed") && !fx->ws->msg_log->message_is_error);
 
     keys(fx, "r");
     clear_prompt(fx);
     keys(fx, "Beta.md<CR>");
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "already exists"));
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "already exists"));
     TEST_ASSERT(tmp_has_text(&tf.tmp, "renamed.txt", "two\n"));
 
     keys(fx, "r<CR>");
@@ -903,12 +903,12 @@ static void test_rename(void) {
     select_rel(&tf, "alpha");
     keys(fx, "r");
     keys(fx, "/inside<CR>");
-    TEST_ASSERT(fx->ws.message_is_error);
+    TEST_ASSERT(fx->ws->msg_log->message_is_error);
     select_rel(&tf, "alpha");
     keys(fx, "r");
     clear_prompt(fx);
     keys(fx, "alpha/deep/alpha<CR>");
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "into itself"));
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "into itself"));
     TEST_ASSERT(tmp_exists(&tf.tmp, "alpha/deep/leaf.c"));
     select_rel(&tf, "alpha");
     keys(fx, "r");
@@ -925,7 +925,7 @@ static void test_rename_updates_open_buffers(void) {
     select_rel(&tf, "zeta.c");
     keys(fx, "l");
     TEST_ASSERT(focused_path_is(&tf, "zeta.c"));
-    BufferId id = ws_focused_view_const(&fx->ws)->buffer;
+    BufferId id = ws_focused_view_const(fx->ws)->buffer;
     keys(fx, " e");
     select_rel(&tf, "zeta.c");
     keys(fx, "r");
@@ -933,30 +933,30 @@ static void test_rename_updates_open_buffers(void) {
     keys(fx, "zed.c<CR>");
     TEST_ASSERT(tmp_exists(&tf.tmp, "zed.c") && !tmp_exists(&tf.tmp, "zeta.c"));
     TEST_ASSERT(focused_path_is(&tf, "zed.c"));
-    const BufferSlot* slot = ws_buffer_const(&fx->ws, id);
+    const BufferSlot* slot = ws_buffer_const(fx->ws, id);
     TEST_ASSERT(slice_ends_with(buffer_file_path(slot->buf), slice_from_cstr("/zed.c")));
-    TEST_ASSERT(!ws_buffer_dirty(&fx->ws, id));
+    TEST_ASSERT(!ws_buffer_dirty(fx->ws, id));
     FX_TEXT(fx, "int zeta;\n");
 
     keys(fx, "<Esc>");
     keys(fx, "Ax<Esc>");
-    TEST_ASSERT(ws_buffer_dirty(&fx->ws, id));
+    TEST_ASSERT(ws_buffer_dirty(fx->ws, id));
     cmdline(fx, "w");
-    TEST_ASSERT(!fx->ws.message_is_error);
+    TEST_ASSERT(!fx->ws->msg_log->message_is_error);
     TEST_ASSERT(tmp_has_text(&tf.tmp, "zed.c", "int zeta;x\n"));
     TEST_ASSERT(!tmp_exists(&tf.tmp, "zeta.c"));
 
     keys(fx, " e");
     select_rel(&tf, "zed.c");
     keys(fx, "d");
-    TEST_ASSERT(fx->ws.mode == MODE_COMMAND);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_COMMAND);
     keys(fx, "n");
     select_rel(&tf, "alpha");
     keys(fx, "l");
     select_rel(&tf, "alpha/inner.txt");
     keys(fx, "l");
     TEST_ASSERT(focused_path_is(&tf, "alpha/inner.txt"));
-    BufferId inner = ws_focused_view_const(&fx->ws)->buffer;
+    BufferId inner = ws_focused_view_const(fx->ws)->buffer;
     keys(fx, " e");
     select_rel(&tf, "alpha");
     keys(fx, "r");
@@ -964,7 +964,7 @@ static void test_rename_updates_open_buffers(void) {
     keys(fx, "gamma<CR>");
     TEST_ASSERT(tmp_exists(&tf.tmp, "gamma/inner.txt"));
     TEST_ASSERT(focused_path_is(&tf, "gamma/inner.txt"));
-    TEST_ASSERT(buffer_id_eq(ws_focused_view_const(&fx->ws)->buffer, inner));
+    TEST_ASSERT(buffer_id_eq(ws_focused_view_const(fx->ws)->buffer, inner));
     tree_fx_destroy(&tf);
 }
 
@@ -978,22 +978,22 @@ static void test_dirty_buffers_block_operations(void) {
     keys(fx, "l");
     TEST_ASSERT(focused_path_is(&tf, "alpha/inner.txt"));
     keys(fx, "ix<Esc>");
-    TEST_ASSERT(ws_focused_dirty(&fx->ws));
+    TEST_ASSERT(ws_focused_dirty(fx->ws));
     keys(fx, " e");
     select_rel(&tf, "alpha/inner.txt");
 
     keys(fx, "r");
-    TEST_ASSERT(fx->ws.mode == MODE_NORMAL);
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "unsaved changes"));
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "unsaved changes"));
     keys(fx, "d");
-    TEST_ASSERT(fx->ws.mode == MODE_NORMAL);
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "unsaved changes"));
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "unsaved changes"));
 
     select_rel(&tf, "alpha");
     keys(fx, "d");
-    TEST_ASSERT(fx->ws.mode == MODE_NORMAL && message_has(fx, "unsaved changes"));
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL && message_has(fx, "unsaved changes"));
     keys(fx, "r");
-    TEST_ASSERT(fx->ws.mode == MODE_NORMAL && message_has(fx, "unsaved changes"));
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL && message_has(fx, "unsaved changes"));
     TEST_ASSERT(tmp_exists(&tf.tmp, "alpha/inner.txt"));
 
     keys(fx, "<Esc>");
@@ -1001,7 +1001,7 @@ static void test_dirty_buffers_block_operations(void) {
     keys(fx, " e");
     select_rel(&tf, "alpha");
     keys(fx, "r");
-    TEST_ASSERT(fx->ws.mode == MODE_COMMAND);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_COMMAND);
     keys(fx, "<Esc>");
 
     keys(fx, "<Esc>");
@@ -1009,7 +1009,7 @@ static void test_dirty_buffers_block_operations(void) {
     keys(fx, " e");
     select_rel(&tf, "alpha");
     keys(fx, "d");
-    TEST_ASSERT(fx->ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL);
     tree_fx_destroy(&tf);
 }
 
@@ -1019,19 +1019,19 @@ static void test_delete(void) {
     Fx* fx = &tf.fx;
     select_rel(&tf, "file10.txt");
     keys(fx, "d");
-    TEST_ASSERT(fx->ws.mode == MODE_COMMAND && fx->ws.prompt.kind == PROMPT_TREE_DELETE);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_COMMAND && fx->ws->prompt.kind == PROMPT_TREE_DELETE);
     keys(fx, "n");
-    TEST_ASSERT(fx->ws.mode == MODE_NORMAL && fx->ws.tree.focused);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL && fx->ws->tree.focused);
     TEST_ASSERT(tmp_exists(&tf.tmp, "file10.txt") && message_has(fx, "cancelled"));
     keys(fx, "d<Esc>");
-    TEST_ASSERT(tmp_exists(&tf.tmp, "file10.txt") && fx->ws.mode == MODE_NORMAL);
+    TEST_ASSERT(tmp_exists(&tf.tmp, "file10.txt") && fx->ws->modal.mode == MODE_NORMAL);
     keys(fx, "d<CR>");
     TEST_ASSERT(tmp_exists(&tf.tmp, "file10.txt"));
     keys(fx, "dx");
     TEST_ASSERT(tmp_exists(&tf.tmp, "file10.txt"));
     keys(fx, "dy");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "file10.txt"));
-    TEST_ASSERT(message_has(fx, "deleted file10.txt") && !fx->ws.message_is_error);
+    TEST_ASSERT(message_has(fx, "deleted file10.txt") && !fx->ws->msg_log->message_is_error);
     TEST_ASSERT(index_of(model(&tf), fx->frame, "file10.txt") == FTREE_NONE);
 
     char outside[400];
@@ -1054,7 +1054,7 @@ static void test_delete(void) {
     keys(fx, "R");
     select_rel(&tf, "victim");
     keys(fx, "d");
-    TEST_ASSERT(fx->ws.mode == MODE_COMMAND);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_COMMAND);
     keys(fx, "y");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "victim"));
     TEST_ASSERT(tmp_has_text(&tf.tmp, "outside.txt", "keep me\n"));
@@ -1064,13 +1064,13 @@ static void test_delete(void) {
     select_rel(&tf, "zeta.c");
     keys(fx, "l");
     TEST_ASSERT(focused_path_is(&tf, "zeta.c"));
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 1U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 1U);
     keys(fx, " e");
     select_rel(&tf, "zeta.c");
     keys(fx, "dy");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "zeta.c"));
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 1U);
-    TEST_ASSERT(buffer_file_path(ws_focused_buffer_const(&fx->ws)->buf).len == 0);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 1U);
+    TEST_ASSERT(buffer_file_path(ws_focused_buffer_const(fx->ws)->buf).len == 0);
 
     select_rel(&tf, "Beta.md");
     keys(fx, "l");
@@ -1080,11 +1080,11 @@ static void test_delete(void) {
     select_rel(&tf, "alpha/inner.txt");
     keys(fx, "l");
     keys(fx, " e");
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
     select_rel(&tf, "alpha");
     keys(fx, "dy");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "alpha"));
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 1U);
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 1U);
     TEST_ASSERT(focused_path_is(&tf, "Beta.md"));
     tree_fx_destroy(&tf);
 }
@@ -1108,7 +1108,7 @@ static void test_reveal_on_focus(void) {
     TEST_ASSERT(selected_is(&tf, "alpha/deep/leaf.c"));
 
     cmdline(fx, "set notree_follow");
-    TEST_ASSERT(!fx->ws.options.ui.tree_follow);
+    TEST_ASSERT(!fx->ws->options.ui.tree_follow);
     test_fmt(cmd, sizeof(cmd), "e %s/Beta.md", tf.tmp.dir);
     cmdline(fx, cmd);
     TEST_ASSERT(selected_is(&tf, "alpha/deep/leaf.c"));
@@ -1129,13 +1129,13 @@ static void test_reveal_on_focus(void) {
     TEST_ASSERT(!selected_is(&tf, "file2.txt"));
 
     keys(fx, ":tree-toggle<CR>");
-    TEST_ASSERT(!fx->ws.tree.visible);
+    TEST_ASSERT(!fx->ws->tree.visible);
     cmdline(fx, "bnext");
     keys(fx, ":tree-toggle<CR>");
-    TEST_ASSERT(fx->ws.tree.visible && !fx->ws.tree.focused);
+    TEST_ASSERT(fx->ws->tree.visible && !fx->ws->tree.focused);
     TEST_ASSERT(
         selected_is(&tf, "alpha/deep/leaf.c")
-        || byte_buffer_length(ws_focused_buffer_const(&fx->ws)->real_path) > 0
+        || byte_buffer_length(ws_focused_buffer_const(fx->ws)->real_path) > 0
     );
     tree_fx_destroy(&tf);
 }
@@ -1161,15 +1161,15 @@ static bool row_has_in(const Fx* fx, uint16_t row, uint16_t cols, const char* ne
 }
 
 static bool row_has(const Fx* fx, uint16_t row, const char* needle) {
-    return row_has_in(fx, row, fx->ws.cols, needle);
+    return row_has_in(fx, row, fx->ws->view_dims.cols, needle);
 }
 
 static bool tree_row_has(const Fx* fx, uint16_t row, const char* needle) {
-    return row_has_in(fx, row, fx->ws.tree_cols, needle);
+    return row_has_in(fx, row, fx->ws->view_dims.tree_cols, needle);
 }
 
 static int32_t find_row(const Fx* fx, const char* needle) {
-    for (uint16_t r = fx->ws.top_rows; r < fx->ws.rows; r += 1U) {
+    for (uint16_t r = fx->ws->view_dims.top_rows; r < fx->ws->view_dims.rows; r += 1U) {
         if (tree_row_has(fx, r, needle)) {
             return (int32_t)r;
         }
@@ -1179,7 +1179,7 @@ static int32_t find_row(const Fx* fx, const char* needle) {
 
 static const Cell* cell_after(const Fx* fx, uint16_t row, const char* name) {
     ByteSlice want = slice_from_cstr(name);
-    for (uint16_t c = 0; c + want.len <= fx->ws.tree_cols; c += 1U) {
+    for (uint16_t c = 0; c + want.len <= fx->ws->view_dims.tree_cols; c += 1U) {
         bool same = true;
         for (uint64_t i = 0; i < want.len && same; i += 1U) {
             ByteSlice b = cell_grid_cell_bytes(
@@ -1195,11 +1195,11 @@ static const Cell* cell_after(const Fx* fx, uint16_t row, const char* name) {
 }
 
 static void use_look(Fx* fx, bool icons) {
-    fx->ws.options.ui = ui_options_default();
-    fx->ws.options.ui.icons = icons;
-    fx->ws.options.ui.clock = false;
-    theme_reset_default(fx->ws.theme);
-    ws_resize(&fx->ws, fx->ws.rows, fx->ws.cols);
+    fx->ws->options.ui = ui_options_default();
+    fx->ws->options.ui.icons = icons;
+    fx->ws->options.ui.clock = false;
+    theme_reset_default(fx->ws->theme);
+    ws_resize(fx->ws, fx->ws->view_dims.rows, fx->ws->view_dims.cols);
 }
 
 static void test_render_ascii_and_nerd(void) {
@@ -1214,7 +1214,7 @@ static void test_render_ascii_and_nerd(void) {
             keys(fx, "l");
             keys(fx, "l");
             fx_render(fx);
-            uint16_t cols = fx->ws.tree_cols;
+            uint16_t cols = fx->ws->view_dims.tree_cols;
             uint16_t want_cols = WIDTHS_UNDER_TEST[w] / 2U < 30U ? WIDTHS_UNDER_TEST[w] / 2U : 30U;
             TEST_ASSERT(cols == want_cols);
             TEST_ASSERT(row_has(fx, 0, "novus-tree-"));
@@ -1239,26 +1239,26 @@ static void test_render_ascii_and_nerd(void) {
                 TEST_ASSERT(row_has(fx, (uint16_t)inner, "` "));
                 TEST_ASSERT(row_has(fx, (uint16_t)alpha, "v alpha"));
             }
-            const ViewRect rect = ws_focused_view_const(&fx->ws)->rect;
+            const ViewRect rect = ws_focused_view_const(fx->ws)->rect;
             TEST_ASSERT(rect.x == cols + 1U);
             TEST_ASSERT((uint32_t)rect.x + rect.w == WIDTHS_UNDER_TEST[w]);
             const Cell* selected_cell = cell_after(fx, (uint16_t)deep, "deep");
             TEST_ASSERT(selected_cell != nullptr);
             TEST_ASSERT(color_eq(
-                selected_cell->bg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_SELECTED_BG)
+                selected_cell->bg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_SELECTED_BG)
             ));
             const Cell* plain_cell = cell_after(fx, (uint16_t)zeta, "zeta.c");
             TEST_ASSERT(plain_cell != nullptr);
             TEST_ASSERT(
-                color_eq(plain_cell->bg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_BG))
+                color_eq(plain_cell->bg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_BG))
             );
             TEST_ASSERT(
-                color_eq(plain_cell->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_FILE_FG))
+                color_eq(plain_cell->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_FILE_FG))
             );
             const Cell* dir_cell = cell_after(fx, (uint16_t)alpha, "alpha");
             TEST_ASSERT(
                 dir_cell != nullptr
-                && color_eq(dir_cell->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_DIR_FG))
+                && color_eq(dir_cell->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_DIR_FG))
             );
             TEST_ASSERT(!fx->cursor.visible);
             tree_fx_destroy(&tf);
@@ -1287,8 +1287,8 @@ static void test_render_long_names_and_odd_bytes(void) {
     TEST_ASSERT(find_row(fx, "~") > 0);
     TEST_ASSERT(find_row(fx, "ctl?name") > 0);
     TEST_ASSERT(find_row(fx, "bad") > 0);
-    for (uint16_t r = 0; r < fx->ws.rows; r += 1U) {
-        for (uint16_t c = 0; c <= fx->ws.tree_cols; c += 1U) {
+    for (uint16_t r = 0; r < fx->ws->view_dims.rows; r += 1U) {
+        for (uint16_t c = 0; c <= fx->ws->view_dims.tree_cols; c += 1U) {
             ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, r, c));
             for (uint64_t i = 0; i < b.len; i += 1U) {
                 TEST_ASSERT(b.ptr[i] >= 0x20U && b.ptr[i] != 0x7FU);
@@ -1297,7 +1297,7 @@ static void test_render_long_names_and_odd_bytes(void) {
     }
     select_rel(&tf, "ctl\x01name");
     keys(fx, "r");
-    TEST_ASSERT(fx->ws.mode == MODE_NORMAL && fx->ws.message_is_error);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL && fx->ws->msg_log->message_is_error);
     tree_fx_destroy(&tf);
 }
 
@@ -1313,12 +1313,12 @@ static void test_highlighting_open_modified_diagnostics(void) {
     select_rel(&tf, "alpha/deep/leaf.c");
     keys(fx, "l");
     TEST_ASSERT(focused_path_is(&tf, "alpha/deep/leaf.c"));
-    BufferId leaf = ws_focused_view_const(&fx->ws)->buffer;
+    BufferId leaf = ws_focused_view_const(fx->ws)->buffer;
     keys(fx, " e");
     select_rel(&tf, "zeta.c");
     keys(fx, "l");
-    BufferId zeta = ws_focused_view_const(&fx->ws)->buffer;
-    TEST_ASSERT(ws_buffer_count(&fx->ws) == 2U);
+    BufferId zeta = ws_focused_view_const(fx->ws)->buffer;
+    TEST_ASSERT(ws_buffer_count(fx->ws) == 2U);
     keys(fx, " e");
     fx_render(fx);
 
@@ -1330,12 +1330,12 @@ static void test_highlighting_open_modified_diagnostics(void) {
     const Cell* c_leaf = cell_after(fx, (uint16_t)leaf_row, "leaf.c");
     const Cell* c_beta = cell_after(fx, (uint16_t)beta_row, "Beta.md");
     TEST_ASSERT(c_zeta != nullptr && c_leaf != nullptr && c_beta != nullptr);
-    TEST_ASSERT(color_eq(c_zeta->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_CURRENT_FG)));
+    TEST_ASSERT(color_eq(c_zeta->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_CURRENT_FG)));
     TEST_ASSERT((c_zeta->attrs & CELL_ATTR_BOLD) != 0);
-    TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_OPEN_FG)));
-    TEST_ASSERT(color_eq(c_beta->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_FILE_FG)));
+    TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_OPEN_FG)));
+    TEST_ASSERT(color_eq(c_beta->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_FILE_FG)));
 
-    BufferSlot* slot = ws_buffer(&fx->ws, leaf);
+    BufferSlot* slot = ws_buffer(fx->ws, leaf);
     ByteSlice msg = slice_from_cstr("bad");
     LspDiagSet* diags = lsp_doc_diags_mut(slot->lsp);
     TEST_ASSERT(lsp_diags_push(diags, 0, 2, LSP_SEV_WARNING, msg) == STATUS_OK);
@@ -1343,17 +1343,17 @@ static void test_highlighting_open_modified_diagnostics(void) {
     fx_render(fx);
     leaf_row = find_row(fx, "leaf.c");
     c_leaf = cell_after(fx, (uint16_t)leaf_row, "leaf.c");
-    TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws.theme, THEME_ROLE_TREE_WARNING_FG)));
+    TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)));
     TEST_ASSERT(row_has(fx, (uint16_t)leaf_row, "W "));
     int32_t deep_row = find_row(fx, "deep");
     int32_t alpha_row = find_row(fx, "alpha");
     TEST_ASSERT(color_eq(
         cell_after(fx, (uint16_t)deep_row, "deep")->fg,
-        theme_role_color(fx->ws.theme, THEME_ROLE_TREE_WARNING_FG)
+        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)
     ));
     TEST_ASSERT(color_eq(
         cell_after(fx, (uint16_t)alpha_row, "alpha")->fg,
-        theme_role_color(fx->ws.theme, THEME_ROLE_TREE_WARNING_FG)
+        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)
     ));
     TEST_ASSERT(row_has(fx, (uint16_t)alpha_row, "W "));
     TEST_ASSERT(!row_has(fx, (uint16_t)find_row(fx, "Beta.md"), "W "));
@@ -1364,26 +1364,26 @@ static void test_highlighting_open_modified_diagnostics(void) {
     leaf_row = find_row(fx, "leaf.c");
     TEST_ASSERT(color_eq(
         cell_after(fx, (uint16_t)leaf_row, "leaf.c")->fg,
-        theme_role_color(fx->ws.theme, THEME_ROLE_TREE_ERROR_FG)
+        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_ERROR_FG)
     ));
     alpha_row = find_row(fx, "alpha");
     TEST_ASSERT(color_eq(
         cell_after(fx, (uint16_t)alpha_row, "alpha")->fg,
-        theme_role_color(fx->ws.theme, THEME_ROLE_TREE_ERROR_FG)
+        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_ERROR_FG)
     ));
     TEST_ASSERT(row_has(fx, (uint16_t)alpha_row, "E "));
 
-    ws_focus_view(&fx->ws, fx->ws.focus);
-    TEST_ASSERT(buffer_id_eq(ws_focused_view_const(&fx->ws)->buffer, zeta));
-    TEST_ASSERT(!ws_buffer_dirty(&fx->ws, zeta));
+    ws_focus_view(fx->ws, session_focus(fx->ws->session));
+    TEST_ASSERT(buffer_id_eq(ws_focused_view_const(fx->ws)->buffer, zeta));
+    TEST_ASSERT(!ws_buffer_dirty(fx->ws, zeta));
     keys(fx, "<Esc>");
     keys(fx, "ix<Esc>");
-    TEST_ASSERT(ws_buffer_dirty(&fx->ws, zeta));
+    TEST_ASSERT(ws_buffer_dirty(fx->ws, zeta));
     fx_render(fx);
     zeta_row = find_row(fx, "zeta.c");
     TEST_ASSERT(row_has(fx, (uint16_t)zeta_row, "+"));
     TEST_ASSERT(!row_has(fx, (uint16_t)beta_row, "+ "));
-    TEST_ASSERT(!ws_buffer_dirty(&fx->ws, leaf));
+    TEST_ASSERT(!ws_buffer_dirty(fx->ws, leaf));
 
     ex(fx, "palette tree_error_fg #010203");
     fx_render(fx);
@@ -1396,42 +1396,42 @@ static void test_narrow_terminal_autohide(void) {
     TreeFx tf;
     tree_fx_init_sized(&tf, 20, 100);
     Fx* fx = &tf.fx;
-    TEST_ASSERT(fx->ws.tree_cols == 30U);
-    ws_resize(&fx->ws, 20, 59);
-    TEST_ASSERT(fx->ws.tree_cols == 0U);
-    TEST_ASSERT(fx->ws.tree.visible && !fx->ws.tree.focused);
-    TEST_ASSERT(ws_focused_view_const(&fx->ws)->rect.x == 0U);
-    TEST_ASSERT(ws_focused_view_const(&fx->ws)->rect.w == 59U);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 30U);
+    ws_resize(fx->ws, 20, 59);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 0U);
+    TEST_ASSERT(fx->ws->tree.visible && !fx->ws->tree.focused);
+    TEST_ASSERT(ws_focused_view_const(fx->ws)->rect.x == 0U);
+    TEST_ASSERT(ws_focused_view_const(fx->ws)->rect.w == 59U);
     cell_grid_destroy(fx->grid);
     TEST_ASSERT(cell_grid_create(allocator_heap(), 20, 59, &fx->grid) == STATUS_OK);
     fx_render(fx);
     TEST_ASSERT(find_row(fx, "Beta.md") < 0);
     keys(fx, " e");
-    TEST_ASSERT(!fx->ws.tree.focused);
-    TEST_ASSERT(fx->ws.message_is_error && message_has(fx, "too narrow"));
-    ws_resize(&fx->ws, 20, 60);
-    TEST_ASSERT(fx->ws.tree_cols == 30U);
+    TEST_ASSERT(!fx->ws->tree.focused);
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "too narrow"));
+    ws_resize(fx->ws, 20, 60);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 30U);
     keys(fx, " e");
-    TEST_ASSERT(fx->ws.tree.focused);
-    ws_resize(&fx->ws, 20, 61);
-    TEST_ASSERT(fx->ws.tree_cols == 30U);
-    ws_resize(&fx->ws, 3, 100);
-    TEST_ASSERT(fx->ws.tree_cols == 0U);
-    ws_resize(&fx->ws, 20, 100);
-    TEST_ASSERT(fx->ws.tree_cols == 30U);
+    TEST_ASSERT(fx->ws->tree.focused);
+    ws_resize(fx->ws, 20, 61);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 30U);
+    ws_resize(fx->ws, 3, 100);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 0U);
+    ws_resize(fx->ws, 20, 100);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 30U);
 
     cmdline(fx, "set tree_width 20");
-    TEST_ASSERT(fx->ws.tree_cols == 20U);
-    TEST_ASSERT(ws_focused_view_const(&fx->ws)->rect.x == 21U);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 20U);
+    TEST_ASSERT(ws_focused_view_const(fx->ws)->rect.x == 21U);
     cmdline(fx, "set tree_width 80");
-    TEST_ASSERT(fx->ws.tree_cols == 50U);
-    ws_resize(&fx->ws, 20, 70);
-    TEST_ASSERT(fx->ws.tree_cols == 35U);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 50U);
+    ws_resize(fx->ws, 20, 70);
+    TEST_ASSERT(fx->ws->view_dims.tree_cols == 35U);
     TEST_ASSERT(ex_status(fx, "set tree_width 5") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex_status(fx, "set tree_width 500") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex_status(fx, "set tree_width abc") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex_status(fx, "set tree_width") == STATUS_ERR_INVALID);
-    TEST_ASSERT(fx->ws.message_is_error);
+    TEST_ASSERT(fx->ws->msg_log->message_is_error);
     tree_fx_destroy(&tf);
 }
 
@@ -1442,37 +1442,37 @@ static void test_commands_and_options(void) {
     tmp_make(&tmp);
     make_project(&tmp);
     char line[300];
-    TEST_ASSERT(!fx.ws.tree.visible);
+    TEST_ASSERT(!fx.ws->tree.visible);
 
     ex(&fx, "tree-toggle");
-    TEST_ASSERT(fx.ws.tree.visible && !fx.ws.tree.focused && fx.ws.tree_cols == 30U);
+    TEST_ASSERT(fx.ws->tree.visible && !fx.ws->tree.focused && fx.ws->view_dims.tree_cols == 30U);
     ex(&fx, "tree-focus");
-    TEST_ASSERT(fx.ws.tree.focused);
+    TEST_ASSERT(fx.ws->tree.focused);
     ex(&fx, "tree");
-    TEST_ASSERT(!fx.ws.tree.visible && !fx.ws.tree.focused && fx.ws.tree_cols == 0U);
+    TEST_ASSERT(!fx.ws->tree.visible && !fx.ws->tree.focused && fx.ws->view_dims.tree_cols == 0U);
     TEST_ASSERT(message_has(&fx, "closed"));
     ex(&fx, "tree");
-    TEST_ASSERT(fx.ws.tree.visible && fx.ws.tree.focused);
+    TEST_ASSERT(fx.ws->tree.visible && fx.ws->tree.focused);
     ex(&fx, "tree-toggle");
-    TEST_ASSERT(!fx.ws.tree.visible);
+    TEST_ASSERT(!fx.ws->tree.visible);
 
     test_fmt(line, sizeof(line), "tree %s/alpha", tmp.dir);
     ex(&fx, line);
-    TEST_ASSERT(fx.ws.tree.visible && fx.ws.tree.focused);
-    TEST_ASSERT(ftree_count(fx.ws.tree.model) == 2U);
-    TEST_ASSERT(slice_ends_with(ftree_root(fx.ws.tree.model), slice_from_cstr("/alpha")));
+    TEST_ASSERT(fx.ws->tree.visible && fx.ws->tree.focused);
+    TEST_ASSERT(ftree_count(fx.ws->tree.model) == 2U);
+    TEST_ASSERT(slice_ends_with(ftree_root(fx.ws->tree.model), slice_from_cstr("/alpha")));
     TEST_ASSERT(message_has(&fx, "tree root"));
 
     test_fmt(line, sizeof(line), "tree %s", tmp.dir);
     ex(&fx, line);
-    TEST_ASSERT(ftree_count(fx.ws.tree.model) == 6U);
+    TEST_ASSERT(ftree_count(fx.ws->tree.model) == 6U);
     test_fmt(line, sizeof(line), "tree %s/nope", tmp.dir);
     TEST_ASSERT(ex_status(&fx, line) == STATUS_OK);
-    TEST_ASSERT(fx.ws.message_is_error && message_has(&fx, "not found"));
-    TEST_ASSERT(ftree_count(fx.ws.tree.model) == 6U);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error && message_has(&fx, "not found"));
+    TEST_ASSERT(ftree_count(fx.ws->tree.model) == 6U);
     test_fmt(line, sizeof(line), "tree %s/Beta.md", tmp.dir);
     TEST_ASSERT(ex_status(&fx, line) == STATUS_OK);
-    TEST_ASSERT(fx.ws.message_is_error && message_has(&fx, "not a directory"));
+    TEST_ASSERT(fx.ws->msg_log->message_is_error && message_has(&fx, "not a directory"));
     TEST_ASSERT(ex_status(&fx, "tree a b") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex_status(&fx, "tree-focus x") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex_status(&fx, "tree! x") == STATUS_ERR_INVALID);
@@ -1483,31 +1483,31 @@ static void test_commands_and_options(void) {
     tmp_write(&tmp, ".dot.txt", "x");
     ex(&fx, "tree-refresh");
     TEST_ASSERT(message_has(&fx, "refreshed"));
-    TEST_ASSERT(index_of(fx.ws.tree.model, fx.frame, ".dot.txt") == FTREE_NONE);
+    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, ".dot.txt") == FTREE_NONE);
     cmdline(&fx, "set tree_hidden");
-    TEST_ASSERT(fx.ws.options.ui.tree_hidden);
-    TEST_ASSERT(index_of(fx.ws.tree.model, fx.frame, ".dot.txt") != FTREE_NONE);
-    TEST_ASSERT(index_of(fx.ws.tree.model, fx.frame, "noise.log") != FTREE_NONE);
-    TEST_ASSERT(index_of(fx.ws.tree.model, fx.frame, ".git") == FTREE_NONE);
+    TEST_ASSERT(fx.ws->options.ui.tree_hidden);
+    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, ".dot.txt") != FTREE_NONE);
+    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, "noise.log") != FTREE_NONE);
+    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, ".git") == FTREE_NONE);
     cmdline(&fx, "set notree_hidden");
-    TEST_ASSERT(index_of(fx.ws.tree.model, fx.frame, ".dot.txt") == FTREE_NONE);
+    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, ".dot.txt") == FTREE_NONE);
     cmdline(&fx, "set tree_hidden true");
-    TEST_ASSERT(fx.ws.options.ui.tree_hidden);
+    TEST_ASSERT(fx.ws->options.ui.tree_hidden);
     cmdline(&fx, "set tree_hidden false");
-    TEST_ASSERT(!fx.ws.options.ui.tree_hidden);
+    TEST_ASSERT(!fx.ws->options.ui.tree_hidden);
     TEST_ASSERT(ex_status(&fx, "set tree_hidden maybe") == STATUS_ERR_INVALID);
 
     ex(&fx, "map normal <space>t tree_focus");
     ex(&fx, "map normal <space>y :tree-toggle");
     keys(&fx, "<Esc>");
     keys(&fx, " y");
-    TEST_ASSERT(!fx.ws.tree.visible);
+    TEST_ASSERT(!fx.ws->tree.visible);
     keys(&fx, " t");
-    TEST_ASSERT(fx.ws.tree.visible && fx.ws.tree.focused);
+    TEST_ASSERT(fx.ws->tree.visible && fx.ws->tree.focused);
 
     ex(&fx, "palette tree_bg #112233");
     TEST_ASSERT(
-        color_eq(theme_role_color(fx.ws.theme, THEME_ROLE_TREE_BG), color_rgb(0x11, 0x22, 0x33))
+        color_eq(theme_role_color(fx.ws->theme, THEME_ROLE_TREE_BG), color_rgb(0x11, 0x22, 0x33))
     );
     TEST_ASSERT(ex_status(&fx, "palette tree_nope #112233") == STATUS_ERR_INVALID);
     fx_destroy(&fx);
@@ -1561,20 +1561,20 @@ static void test_prompt_rendering_and_label(void) {
     select_rel(&tf, "Beta.md");
     keys(fx, "d");
     fx_render(fx);
-    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws.rows - 1U), "delete Beta.md? [y/N]:"));
+    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws->view_dims.rows - 1U), "delete Beta.md? [y/N]:"));
     keys(fx, "n");
     select_rel(&tf, "alpha");
     keys(fx, "d");
     fx_render(fx);
-    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws.rows - 1U), "delete dir alpha? [y/N]:"));
+    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws->view_dims.rows - 1U), "delete dir alpha? [y/N]:"));
     keys(fx, "n");
     keys(fx, "a");
     fx_render(fx);
-    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws.rows - 1U), "add:alpha/"));
+    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws->view_dims.rows - 1U), "add:alpha/"));
     keys(fx, "<Esc>");
     keys(fx, "r");
     fx_render(fx);
-    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws.rows - 1U), "rename to:alpha"));
+    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws->view_dims.rows - 1U), "rename to:alpha"));
     keys(fx, "<Esc>");
     tree_fx_destroy(&tf);
 }
@@ -1587,19 +1587,19 @@ static void test_tree_with_other_modes_and_empty_dir(void) {
     char line[300];
     test_fmt(line, sizeof(line), "tree %s", tmp.dir);
     ex(&fx, line);
-    TEST_ASSERT(ftree_count(fx.ws.tree.model) == 0U);
+    TEST_ASSERT(ftree_count(fx.ws->tree.model) == 0U);
     keys(&fx, "jjkhlGgg<CR>R");
     keys(&fx, "d");
     keys(&fx, "r");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     fx_render(&fx);
     TEST_ASSERT(find_row(&fx, "(empty)") > 0);
     keys(&fx, "a");
     keys(&fx, "first.txt<CR>");
     TEST_ASSERT(tmp_exists(&tmp, "first.txt"));
-    TEST_ASSERT(ftree_count(fx.ws.tree.model) == 1U);
+    TEST_ASSERT(ftree_count(fx.ws->tree.model) == 1U);
     fx_paste(&fx, "ignored");
-    TEST_ASSERT(fx.ws.tree.focused);
+    TEST_ASSERT(fx.ws->tree.focused);
     fx_destroy(&fx);
     tmp_remove(&tmp);
 }

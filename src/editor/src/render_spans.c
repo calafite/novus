@@ -161,7 +161,7 @@ static void selection_colors(
     SpanEntry cursor_style = { 0 };
     selection_colors(context->ws->theme, is_primary, &range_style, &cursor_style);
 
-    if (is_primary && context->ws->mode == MODE_INSERT) {
+    if (is_primary && context->ws->modal.mode == MODE_INSERT) {
         range_style.start = sel_start(selection);
         range_style.end = sel_end(selection);
         render_span_emit(out_list, range_style);
@@ -261,8 +261,8 @@ static void selection_colors(
 ) {
     SyntaxCache* cache = context->slot->syntax;
     SyntaxBudget budget = {
-        .max_lines = context->ws->syntax_step_lines,
-        .deadline_ns = highlight_deadline(context->ws->syntax_render_ns),
+        .max_lines = context->ws->timing.syntax_step_lines,
+        .deadline_ns = highlight_deadline(context->ws->timing.syntax_render_ns),
     };
     syntax_want(cache, bound);
     TRY(syntax_advance(cache, context->buf, budget));
@@ -288,7 +288,7 @@ static void selection_colors(
     u64* out_count
 ) {
     GrammarParse* parse = context->slot->gparse;
-    u64 deadline = highlight_deadline(context->ws->syntax_render_ns);
+    u64 deadline = highlight_deadline(context->ws->timing.syntax_render_ns);
     TRY(grammar_parse_advance(parse, context->buf, deadline));
     GrammarSpanList list = { 0 };
     ByteRange range = range_new(byte_offset(top), byte_offset(bound));

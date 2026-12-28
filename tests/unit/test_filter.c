@@ -32,28 +32,28 @@ constexpr uint32_t FILTER_TEST_POLL_CAP = 3U * FILTER_JOBS_MAX;
 
 static void ffx_init(Fx* fx, const char* text) {
     fx_init_sized(fx, text, FX_ROWS, FILTER_TEST_COLS);
-    fx->ws.options.filter_jobs = 4;
+    fx->ws->options.filter_jobs = 4;
 }
 
 static FilterTarget* ffx_target(Fx* fx, uint64_t index) {
-    return &((FilterTarget*)byte_buffer_mutable_data(fx->ws.filter.targets))[index];
+    return &((FilterTarget*)byte_buffer_mutable_data(fx->ws->filter.targets))[index];
 }
 
 static void pump(Fx* fx) {
     PollEntry fds[FILTER_TEST_POLL_CAP];
-    uint32_t count = editor_poll_fds(&fx->ws, fds, FILTER_TEST_POLL_CAP);
-    int32_t timeout = editor_poll_timeout_ms(&fx->ws);
+    uint32_t count = editor_poll_fds(fx->ws, fds, FILTER_TEST_POLL_CAP);
+    int32_t timeout = editor_poll_timeout_ms(fx->ws);
     bool expired = false;
     TEST_ASSERT(
         poll_wait(fds, count, timeout < 0 ? FILTER_TEST_POLL_MS : timeout, &expired) == STATUS_OK
     );
     bool changed = false;
-    TEST_ASSERT(editor_handle_poll(&fx->ws, fds, count, &changed) == STATUS_OK);
+    TEST_ASSERT(editor_handle_poll(fx->ws, fds, count, &changed) == STATUS_OK);
 }
 
 static void drain(Fx* fx) {
     uint64_t start = fs_monotonic_ns();
-    while (editor_has_filter(&fx->ws)) {
+    while (editor_has_filter(fx->ws)) {
         TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
         pump(fx);
     }
@@ -61,7 +61,7 @@ static void drain(Fx* fx) {
 
 static void pump_until_phase(Fx* fx, FilterPhase phase) {
     uint64_t start = fs_monotonic_ns();
-    while (fx->ws.filter.phase != phase) {
+    while (fx->ws->filter.phase != phase) {
         TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
         pump(fx);
     }
@@ -72,7 +72,7 @@ static bool process_gone(int32_t pid) {
 }
 
 static bool message_has(const Fx* fx, const char* prefix) {
-    ByteSlice msg = slice_from_parts(fx->ws.message, fx->ws.message_len);
+    ByteSlice msg = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(prefix);
     return msg.len >= want.len && slice_eq(slice_take(msg, want.len), want);
 }
@@ -82,10 +82,10 @@ static void test_pipe_uppercases_every_selection_in_one_undo(void) {
     ffx_init(&fx, "abc\ndef\nghi\n");
     FX_SET(&fx, 1, fwd(0, 3), fwd(4, 7), fwd(8, 11));
     keys(&fx, "|");
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND && fx.ws.prompt.kind == PROMPT_PIPE);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND && fx.ws->prompt.kind == PROMPT_PIPE);
     keys(&fx, "tr a-z A-Z<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(editor_has_filter(&fx.ws));
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(editor_has_filter(fx.ws));
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "filtering 0/3"));
     drain(&fx);
@@ -115,7 +115,7 @@ static void test_pipe_works_from_select_mode_and_returns_to_it(void) {
     ffx_init(&fx, "abc def\n");
     FX_SET(&fx, 0, fwd(0, 3));
     keys(&fx, "v|tr a-z A-Z<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_SELECT);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_SELECT);
     drain(&fx);
     FX_TEXT(&fx, "ABC def\n");
     fx_destroy(&fx);
@@ -134,7 +134,7 @@ static void test_insert_and_append_output(void) {
 
     FX_SET(&fx, 0, fwd(0, 2), fwd(3, 5));
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_ALT, '!');
-    TEST_ASSERT(fx.ws.prompt.kind == PROMPT_APPEND_OUTPUT);
+    TEST_ASSERT(fx.ws->prompt.kind == PROMPT_APPEND_OUTPUT);
     keys(&fx, "printf '<'<CR>");
     drain(&fx);
     FX_TEXT(&fx, "ab<\ncd<\n");
@@ -173,28 +173,28 @@ static void test_ex_commands(void) {
 static void test_set_filter_jobs(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "x\n");
-    TEST_ASSERT(fx.ws.options.filter_jobs >= 1U);
+    TEST_ASSERT(fx.ws->options.filter_jobs >= 1U);
     keys(&fx, ":set filter_jobs 7<CR>");
-    TEST_ASSERT(fx.ws.options.filter_jobs == 7U);
+    TEST_ASSERT(fx.ws->options.filter_jobs == 7U);
     keys(&fx, ":set filter_jobs 0<CR>");
-    TEST_ASSERT(fx.ws.options.filter_jobs == 7U);
+    TEST_ASSERT(fx.ws->options.filter_jobs == 7U);
     keys(&fx, ":set filter_jobs 129<CR>");
-    TEST_ASSERT(fx.ws.options.filter_jobs == 7U);
+    TEST_ASSERT(fx.ws->options.filter_jobs == 7U);
     keys(&fx, ":set filter_jobs abc<CR>");
-    TEST_ASSERT(fx.ws.options.filter_jobs == 7U);
+    TEST_ASSERT(fx.ws->options.filter_jobs == 7U);
     fx_destroy(&fx);
 }
 
 static void test_filter_jobs_one_serializes_children(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "a\nb\nc\nd\ne\nf\n");
-    fx.ws.options.filter_jobs = 1;
+    fx.ws->options.filter_jobs = 1;
     FX_SET(&fx, 0, fwd(0, 1), fwd(2, 3), fwd(4, 5), fwd(6, 7), fwd(8, 9), fwd(10, 11));
     keys(&fx, "|sleep 0.02; tr a-z A-Z<CR>");
     uint64_t start = fs_monotonic_ns();
-    while (editor_has_filter(&fx.ws)) {
+    while (editor_has_filter(fx.ws)) {
         TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
-        TEST_ASSERT(fx.ws.filter.live <= 1U);
+        TEST_ASSERT(fx.ws->filter.live <= 1U);
         pump(&fx);
     }
     FX_TEXT(&fx, "A\nB\nC\nD\nE\nF\n");
@@ -204,10 +204,10 @@ static void test_filter_jobs_one_serializes_children(void) {
 static void test_filter_jobs_cap_allows_parallelism(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "a\nb\nc\nd\n");
-    fx.ws.options.filter_jobs = 3;
+    fx.ws->options.filter_jobs = 3;
     FX_SET(&fx, 0, fwd(0, 1), fwd(2, 3), fwd(4, 5), fwd(6, 7));
     keys(&fx, "|sleep 0.1; cat<CR>");
-    TEST_ASSERT(fx.ws.filter.live == 3U);
+    TEST_ASSERT(fx.ws->filter.live == 3U);
     drain(&fx);
     FX_TEXT(&fx, "a\nb\nc\nd\n");
     fx_destroy(&fx);
@@ -258,7 +258,7 @@ static void test_ctrl_c_cancels_whole_batch(void) {
     ffx_init(&fx, "a\nb\nc\n");
     FX_SET(&fx, 0, fwd(0, 1), fwd(2, 3), fwd(4, 5));
     keys(&fx, "|sleep 10; cat<CR>");
-    TEST_ASSERT(fx.ws.filter.live == 3U);
+    TEST_ASSERT(fx.ws->filter.live == 3U);
     int32_t pids[3];
     for (uint64_t i = 0; i < 3U; i += 1U) {
         pids[i] = process_pid(ffx_target(&fx, i)->proc);
@@ -266,7 +266,7 @@ static void test_ctrl_c_cancels_whole_batch(void) {
     uint64_t start = fs_monotonic_ns();
     keys(&fx, "<C-c>");
     TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
-    TEST_ASSERT(!editor_has_filter(&fx.ws));
+    TEST_ASSERT(!editor_has_filter(fx.ws));
     TEST_ASSERT(fx_message_is(&fx, "cancelled"));
     for (uint64_t i = 0; i < 3U; i += 1U) {
         TEST_ASSERT(process_gone(pids[i]));
@@ -281,7 +281,7 @@ static void test_second_filter_is_rejected_while_running(void) {
     FX_SET(&fx, 0, fwd(0, 3));
     keys(&fx, "|sleep 0.1; tr a-z A-Z<CR>");
     keys(&fx, "|");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     TEST_ASSERT(message_has(&fx, "filter already running"));
     keys(&fx, ":pipe cat<CR>");
     TEST_ASSERT(message_has(&fx, "filter already running"));
@@ -295,15 +295,15 @@ static void test_prompt_cancel_and_empty_command(void) {
     ffx_init(&fx, "abc\n");
     FX_SET(&fx, 0, fwd(0, 3));
     keys(&fx, "|sort<Esc>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(!editor_has_filter(&fx.ws));
-    TEST_ASSERT(fx.ws.reserved_rows == 0);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(!editor_has_filter(fx.ws));
+    TEST_ASSERT(fx.ws->view_dims.reserved_rows == 0);
     keys(&fx, "|<CR>");
-    TEST_ASSERT(!editor_has_filter(&fx.ws));
+    TEST_ASSERT(!editor_has_filter(fx.ws));
     TEST_ASSERT(fx_message_is(&fx, "no command"));
     keys(&fx, "!x<C-c>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(!editor_has_filter(&fx.ws));
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(!editor_has_filter(fx.ws));
     FX_TEXT(&fx, "abc\n");
     fx_destroy(&fx);
 }
@@ -325,18 +325,18 @@ static void test_edit_in_another_view_remaps(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "one two three\n");
     FX_SET(&fx, 0, fwd(4, 7));
-    ViewId first = fx.ws.focus;
+    ViewId first = session_focus(fx.ws->session);
     keys(&fx, "|sleep 0.2; tr a-z A-Z<CR>");
     ViewId second = VIEW_NULL;
     TEST_ASSERT(
-        ws_split(&fx.ws, first, SPLIT_VERTICAL, fx_view_c(&fx)->buffer, &second) == STATUS_OK
+        ws_split(fx.ws, first, SPLIT_VERTICAL, fx_view_c(&fx)->buffer, &second) == STATUS_OK
     );
     FX_SET(&fx, 0, fwd(0, 0));
     keys(&fx, "iZZ<Esc>");
     FX_TEXT(&fx, "ZZone two three\n");
     drain(&fx);
     FX_TEXT(&fx, "ZZone TWO three\n");
-    const View* issuing = ws_view_const(&fx.ws, first);
+    const View* issuing = ws_view_const(fx.ws, first);
     expect_set(issuing->sel, (Selection[]){ fwd(6, 9) }, 1);
     fx_destroy(&fx);
 }
@@ -397,15 +397,15 @@ static void test_insert_group_defers_application(void) {
     for (uint32_t i = 0; i < 3U; i += 1U) {
         pump(&fx);
     }
-    TEST_ASSERT(editor_has_filter(&fx.ws));
+    TEST_ASSERT(editor_has_filter(fx.ws));
     FX_TEXT(&fx, "one abtwo\n");
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "filter pending"));
-    TEST_ASSERT(editor_poll_timeout_ms(&fx.ws) == -1);
+    TEST_ASSERT(editor_poll_timeout_ms(fx.ws) == -1);
     keys(&fx, "<Esc>");
-    TEST_ASSERT(editor_poll_timeout_ms(&fx.ws) == 0);
+    TEST_ASSERT(editor_poll_timeout_ms(fx.ws) == 0);
     pump(&fx);
-    TEST_ASSERT(!editor_has_filter(&fx.ws));
+    TEST_ASSERT(!editor_has_filter(fx.ws));
     FX_TEXT(&fx, "one abTWO\n");
     keys(&fx, "u");
     FX_TEXT(&fx, "one abtwo\n");
@@ -422,12 +422,12 @@ static void test_closing_buffer_cancels_batch(void) {
     keys(&fx, "|sleep 10; cat<CR>");
     int32_t pid = process_pid(ffx_target(&fx, 0)->proc);
     BufferId other = BUFFER_NULL;
-    TEST_ASSERT(ws_new_scratch(&fx.ws, &other) == STATUS_OK);
-    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
-    TEST_ASSERT(editor_has_filter(&fx.ws));
-    TEST_ASSERT(view_id_is_null(fx.ws.filter.view));
-    TEST_ASSERT(ws_close_buffer(&fx.ws, doomed, true) == STATUS_OK);
-    TEST_ASSERT(!editor_has_filter(&fx.ws));
+    TEST_ASSERT(ws_new_scratch(fx.ws, &other) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), other) == STATUS_OK);
+    TEST_ASSERT(editor_has_filter(fx.ws));
+    TEST_ASSERT(view_id_is_null(fx.ws->filter.view));
+    TEST_ASSERT(ws_close_buffer(fx.ws, doomed, true) == STATUS_OK);
+    TEST_ASSERT(!editor_has_filter(fx.ws));
     TEST_ASSERT(process_gone(pid));
     fx_destroy(&fx);
 }
@@ -439,11 +439,11 @@ static void test_buffer_without_view_discards_result(void) {
     BufferId first = fx_view(&fx)->buffer;
     keys(&fx, "|tr a-z A-Z<CR>");
     BufferId other = BUFFER_NULL;
-    TEST_ASSERT(ws_new_scratch(&fx.ws, &other) == STATUS_OK);
-    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
+    TEST_ASSERT(ws_new_scratch(fx.ws, &other) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), other) == STATUS_OK);
     drain(&fx);
     TEST_ASSERT(fx_message_is(&fx, "filter discarded: buffer is not shown"));
-    expect_text_at((uint32_t)__LINE__, ws_buffer_const(&fx.ws, first)->buf, "abc\n");
+    expect_text_at((uint32_t)__LINE__, ws_buffer_const(fx.ws, first)->buf, "abc\n");
     fx_destroy(&fx);
 }
 
@@ -451,14 +451,14 @@ static void test_issuing_view_closed_still_applies(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     FX_SET(&fx, 0, fwd(0, 3));
-    ViewId first = fx.ws.focus;
+    ViewId first = session_focus(fx.ws->session);
     keys(&fx, "|tr a-z A-Z<CR>");
     ViewId second = VIEW_NULL;
     TEST_ASSERT(
-        ws_split(&fx.ws, first, SPLIT_VERTICAL, fx_view_c(&fx)->buffer, &second) == STATUS_OK
+        ws_split(fx.ws, first, SPLIT_VERTICAL, fx_view_c(&fx)->buffer, &second) == STATUS_OK
     );
-    TEST_ASSERT(ws_close_view(&fx.ws, first) == STATUS_OK);
-    TEST_ASSERT(view_id_is_null(fx.ws.filter.view));
+    TEST_ASSERT(ws_close_view(fx.ws, first) == STATUS_OK);
+    TEST_ASSERT(view_id_is_null(fx.ws->filter.view));
     drain(&fx);
     FX_TEXT(&fx, "ABC\n");
     fx_destroy(&fx);
@@ -532,11 +532,11 @@ static void test_map_action_names(void) {
     FX_SET(&fx, 0, fwd(0, 3));
     keys(&fx, ":map normal Z pipe<CR>");
     keys(&fx, "Z");
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND && fx.ws.prompt.kind == PROMPT_PIPE);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND && fx.ws->prompt.kind == PROMPT_PIPE);
     keys(&fx, "<Esc>:map normal Y insert_output<CR>Y");
-    TEST_ASSERT(fx.ws.prompt.kind == PROMPT_INSERT_OUTPUT);
+    TEST_ASSERT(fx.ws->prompt.kind == PROMPT_INSERT_OUTPUT);
     keys(&fx, "<Esc>:map normal X append_output<CR>X");
-    TEST_ASSERT(fx.ws.prompt.kind == PROMPT_APPEND_OUTPUT);
+    TEST_ASSERT(fx.ws->prompt.kind == PROMPT_APPEND_OUTPUT);
     keys(&fx, "<Esc>:map normal W :pipe tr a-z A-Z<CR>W");
     drain(&fx);
     FX_TEXT(&fx, "ABC\n");
@@ -547,13 +547,15 @@ static void test_completion_lists_new_commands(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     keys(&fx, ":pi<Tab>");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.prompt.text), slice_from_cstr("pipe")));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->prompt.text), slice_from_cstr("pipe")));
     keys(&fx, "<Esc>:ins<Tab>");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.prompt.text), slice_from_cstr("insert-output")));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->prompt.text), slice_from_cstr("insert-output")));
     keys(&fx, "<Esc>:app<Tab>");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.prompt.text), slice_from_cstr("append-output")));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->prompt.text), slice_from_cstr("append-output")));
     keys(&fx, "<Esc>:set filter<Tab>");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.prompt.text), slice_from_cstr("set filter_jobs")));
+    TEST_ASSERT(
+        slice_eq(byte_buffer_slice(fx.ws->prompt.text), slice_from_cstr("set filter_jobs"))
+    );
     fx_destroy(&fx);
 }
 

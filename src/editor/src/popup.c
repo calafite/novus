@@ -142,13 +142,13 @@ bool popup_key(EditCtx* edit, const KeyChord* chord, ExecStatus* status) {
     if (lsp_ui_hover_open(workspace->lspui) && hover_key(workspace, chord)) {
         return true;
     }
-    if (workspace->mode != MODE_INSERT && lsp_ui_signature_open(workspace->lspui)) {
+    if (workspace->modal.mode != MODE_INSERT && lsp_ui_signature_open(workspace->lspui)) {
         lsp_ui_close_signature(workspace->lspui);
         if (chord->code == KEY_ESC) {
             return true;
         }
     }
-    if (workspace->mode == MODE_INSERT && workspace->comp.open) {
+    if (workspace->modal.mode == MODE_INSERT && workspace->comp.open) {
         return completion_key(edit, chord, status);
     }
     return false;

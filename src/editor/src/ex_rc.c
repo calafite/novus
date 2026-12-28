@@ -76,9 +76,9 @@ static ExecStatus parse_and_exec(Workspace* workspace, Arena* scratch, ByteSlice
     }
 
     TRY(ex_parse_args(workspace, scratch, trimmed, next, &command));
-    workspace->message_len = 0;
+    workspace->msg_log->message_len = 0;
     ExecStatus status = ex_cmd_dispatch(workspace, scratch, &command);
-    if (workspace->message_len == 0) {
+    if (workspace->msg_log->message_len == 0) {
         if (status == STATUS_OK) {
             feedback_command_ok(workspace, command.name, command.args, command.arg_count);
         } else if (status != STATUS_ERR_OOM) {
@@ -151,8 +151,8 @@ static ExecStatus source_one_line(
     ByteSlice line,
     u32 line_number
 ) {
-    workspace->message_len = 0;
-    workspace->message_is_error = false;
+    workspace->msg_log->message_len = 0;
+    workspace->msg_log->message_is_error = false;
     ExecStatus status = ex_exec_line(workspace, scratch, line);
     if (status == STATUS_ERR_OOM) {
         return STATUS_ERR_OOM;
@@ -161,8 +161,8 @@ static ExecStatus source_one_line(
         return STATUS_OK;
     }
     ByteSlice message = SLICE_LIT("command failed");
-    if (workspace->message_len > 0) {
-        message = slice_from_parts(workspace->message, workspace->message_len);
+    if (workspace->msg_log->message_len > 0) {
+        message = slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len);
     }
     TRY(langconf_add_error(workspace->langconf, file, line_number, slice_empty(), message));
     return STATUS_ERR_BUSY;

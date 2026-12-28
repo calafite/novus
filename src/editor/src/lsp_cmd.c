@@ -419,7 +419,7 @@
     }
     byte_buffer_destroy(text);
     if (status == STATUS_OK) {
-        status = ws_bind_buffer(workspace, workspace->focus, id);
+        status = ws_bind_buffer(workspace, session_focus(workspace->session), id);
     }
     return status;
 }
@@ -493,7 +493,7 @@
 [[nodiscard]] static ExecStatus jump_move(Workspace* workspace, BufferId buffer, u64 offset) {
     View* view = ws_focused_view(workspace);
     if (!buffer_id_eq(view->buffer, buffer)) {
-        TRY(ws_show_opened(workspace, workspace->focus, buffer));
+        TRY(ws_show_opened(workspace, session_focus(workspace->session), buffer));
     }
     return lcmd_jump_to(workspace, offset);
 }
@@ -528,7 +528,7 @@
     }
     u64 total = buffer_total_bytes(ws_buffer(workspace, buffer)->buf);
     JumpEntry to = { .pos = min_u64(offset, total), .buffer = buffer.raw };
-    TRY(jumps_leave(&workspace->jumps, jump_here(workspace), to));
+    TRY(jumps_leave(session_jumps(workspace->session), jump_here(workspace), to));
     TRY(jump_move(workspace, buffer, to.pos));
     *out_jumped = true;
     return STATUS_OK;
@@ -587,7 +587,7 @@
         return STATUS_OK;
     }
     JumpEntry target = { 0 };
-    if (!jumps_step(&workspace->jumps, forward, jump_here(workspace), &target)) {
+    if (!jumps_step(session_jumps(workspace->session), forward, jump_here(workspace), &target)) {
         if (forward) {
             ws_set_message(workspace, "no newer jump");
         } else {

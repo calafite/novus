@@ -17,7 +17,7 @@
 #include <string.h>
 
 static bool label_has(const Fx* fx, uint32_t match, const char* needle) {
-    const PickerState* p = &fx->ws.picker;
+    const PickerState* p = &fx->ws->picker;
     const PickerItem* item = picker_item_at(p, picker_match_at(p, match)->item_idx);
     ByteSlice label =
         slice_from_parts(byte_buffer_data(p->strings) + item->label_off, item->label_len);
@@ -30,7 +30,7 @@ static bool label_has(const Fx* fx, uint32_t match, const char* needle) {
 }
 
 static bool any_label_has(const Fx* fx, const char* needle) {
-    for (uint32_t i = 0; i < picker_match_count(&fx->ws.picker); i += 1U) {
+    for (uint32_t i = 0; i < picker_match_count(&fx->ws->picker); i += 1U) {
         if (label_has(fx, i, needle)) {
             return true;
         }
@@ -50,8 +50,8 @@ static void test_screen_lists_groups_and_ex_commands(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
     keys(&fx, ":?<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws.picker.kind == PICKER_KEYHELP);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fx.ws->picker.kind == PICKER_KEYHELP);
     TEST_ASSERT(any_label_has(&fx, "Normal"));
     TEST_ASSERT(any_label_has(&fx, "Insert"));
     TEST_ASSERT(any_label_has(&fx, "Goto"));
@@ -71,7 +71,7 @@ static void test_screen_lists_groups_and_ex_commands(void) {
     TEST_ASSERT(any_label_has(&fx, "[ b"));
     fx_render(&fx);
     keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     fx_destroy(&fx);
 }
 
@@ -82,7 +82,7 @@ static void test_user_remaps_show_up(void) {
     keys(&fx, ":map normal W :set nowrap<CR>");
     keys(&fx, ":?<CR>");
     keys(&fx, "Q  move_down");
-    TEST_ASSERT(picker_match_count(&fx.ws.picker) >= 1U);
+    TEST_ASSERT(picker_match_count(&fx.ws->picker) >= 1U);
     TEST_ASSERT(label_has(&fx, 0, "Normal"));
     TEST_ASSERT(label_has(&fx, 0, "Q"));
     keys(&fx, "<Esc>:?<CR>");
@@ -97,12 +97,12 @@ static void test_filter_narrows_and_enter_runs_action(void) {
     fx_init(&fx, "one two\nthree\n");
     FX_SET(&fx, 0, sel_point(0));
     keys(&fx, ":?<CR>");
-    uint32_t all = picker_match_count(&fx.ws.picker);
+    uint32_t all = picker_match_count(&fx.ws->picker);
     keys(&fx, "select_all");
-    TEST_ASSERT(picker_match_count(&fx.ws.picker) < all);
+    TEST_ASSERT(picker_match_count(&fx.ws->picker) < all);
     TEST_ASSERT(label_has(&fx, 0, "select_all"));
     keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     FX_SELS(&fx, fwd(0, 14));
     fx_destroy(&fx);
 }
@@ -112,11 +112,11 @@ static void test_enter_on_ex_command_prefills_the_prompt(void) {
     fx_init(&fx, "x\n");
     keys(&fx, ":?<CR>");
     keys(&fx, "Ex  :theme");
-    TEST_ASSERT(picker_match_count(&fx.ws.picker) >= 1U);
+    TEST_ASSERT(picker_match_count(&fx.ws->picker) >= 1U);
     keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
-    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) == strlen("theme"));
-    TEST_ASSERT(memcmp(byte_buffer_data(fx.ws.prompt.text), "theme", 5) == 0);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND);
+    TEST_ASSERT(byte_buffer_length(fx.ws->prompt.text) == strlen("theme"));
+    TEST_ASSERT(memcmp(byte_buffer_data(fx.ws->prompt.text), "theme", 5) == 0);
     keys(&fx, "<Esc><Esc>");
     fx_destroy(&fx);
 }
@@ -128,8 +128,8 @@ static void test_enter_on_command_binding_runs_it(void) {
     keys(&fx, ":?<CR>");
     keys(&fx, "Normal  W");
     keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(!fx.ws.options.layout.wrap);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(!fx.ws->options.layout.wrap);
     fx_destroy(&fx);
 }
 
@@ -138,9 +138,9 @@ static void test_tree_rows_only_close_the_screen(void) {
     fx_init(&fx, "x\n");
     keys(&fx, ":?<CR>");
     keys(&fx, "Tree  Rescan");
-    TEST_ASSERT(picker_match_count(&fx.ws.picker) == 1U);
+    TEST_ASSERT(picker_match_count(&fx.ws->picker) == 1U);
     keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     fx_destroy(&fx);
 }
 
@@ -150,8 +150,8 @@ static void test_pending_action_waits_for_its_key(void) {
     keys(&fx, ":?<CR>");
     keys(&fx, "find_next");
     keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    TEST_ASSERT(fx.ws.pending != PENDING_NONE);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(fx.ws->modal.pending != PENDING_NONE);
     keys(&fx, "c");
     FX_SELS(&fx, fwd(0, 3));
     fx_destroy(&fx);

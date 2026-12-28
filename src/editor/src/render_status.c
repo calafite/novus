@@ -134,14 +134,16 @@ static void status_append_path(RenderStatusLine* line, const EditCtx* context) {
  * @param context edit context for the focused view.
  */
 static void status_append_pending(RenderStatusLine* line, const EditCtx* context) {
-    if (context->ws->count > 0U) {
-        status_append_u64(line, context->ws->count);
+    if (context->ws->modal.count > 0U) {
+        status_append_u64(line, context->ws->modal.count);
     }
-    if (context->ws->reg_char != 0U) {
+    if (context->ws->modal.reg_char != 0U) {
         status_append_cstr(line, "\"");
-        status_append(line, slice_from_parts(&context->ws->reg_char, 1U));
+        status_append(line, slice_from_parts(&context->ws->modal.reg_char, 1U));
     }
-    status_append(line, slice_from_parts(context->ws->pending_keys, context->ws->pending_len));
+    status_append(
+        line, slice_from_parts(context->ws->modal.pending_keys, context->ws->modal.pending_len)
+    );
 }
 
 /**
@@ -379,9 +381,11 @@ static void status_append_activity(
         status_append_cstr(line, " | installing ");
         status_append_cstr(line, context->ws->ginst.spec.name);
     }
-    if (context->ws->message_len > 0U) {
+    if (context->ws->msg_log->message_len > 0U) {
         status_append_cstr(line, " | ");
-        status_append(line, slice_from_parts(context->ws->message, context->ws->message_len));
+        status_append(
+            line, slice_from_parts(context->ws->msg_log->message, context->ws->msg_log->message_len)
+        );
     } else {
         status_append_diag_text(line, lsp_doc_diags(context->slot->lsp), cursor_byte);
     }
@@ -395,9 +399,9 @@ static void status_append_activity(
  * @param cursor_byte primary cursor byte offset.
  */
 static void status_append_tail(RenderStatusLine* line, const EditCtx* context, u64 cursor_byte) {
-    bool has_pending = context->ws->count > 0U || context->ws->reg_char != 0U;
+    bool has_pending = context->ws->modal.count > 0U || context->ws->modal.reg_char != 0U;
     if (!has_pending) {
-        has_pending = context->ws->pending != PENDING_NONE;
+        has_pending = context->ws->modal.pending != PENDING_NONE;
     }
     if (has_pending) {
         status_append_cstr(line, " | ");
@@ -458,7 +462,7 @@ static void status_append_tail(RenderStatusLine* line, const EditCtx* context, u
     TRY(cursor_position(context, cursor_byte, &line_index, &column));
     status_append_cstr(line, " ");
     if (focused) {
-        status_append_cstr(line, mode_label(context->ws->mode));
+        status_append_cstr(line, mode_label(context->ws->modal.mode));
         status_append_cstr(line, " ");
     }
     if (buffer_file_path(context->buf).len == 0U) {
@@ -498,7 +502,7 @@ static void status_append_tail(RenderStatusLine* line, const EditCtx* context, u
     if (!render_is_focused(context)) {
         return STATUS_MODE_NORMAL;
     }
-    switch (context->ws->mode) {
+    switch (context->ws->modal.mode) {
     case MODE_NORMAL:
     case MODE_PICKER:
         return STATUS_MODE_NORMAL;
@@ -601,7 +605,7 @@ static void status_append_tail(RenderStatusLine* line, const EditCtx* context, u
     }
     i32 clock_minute = -1;
     if (workspace->options.ui.clock) {
-        clock_minute = workspace->clock_minute;
+        clock_minute = workspace->timing.clock_minute;
     }
     *out_info = (StatusInfo){
         .meta = {
@@ -653,8 +657,8 @@ static void status_append_tail(RenderStatusLine* line, const EditCtx* context, u
         extra = slice_drop(extra, STATUS_TAIL_LEAD);
     }
     info.meta.extra = extra;
-    if (focused && context->ws->message_len > 0U) {
-        info.meta.extra_error = context->ws->message_is_error;
+    if (focused && context->ws->msg_log->message_len > 0U) {
+        info.meta.extra_error = context->ws->msg_log->message_is_error;
     }
     ViewRect rect = context->view->rect;
     u16 row = narrow_u16(static_cast(u32, rect.y) + rect.h - 1U);

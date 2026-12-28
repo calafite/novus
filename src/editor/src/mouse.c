@@ -179,7 +179,10 @@ void mouse_state_destroy(MouseState* mouse) {
 [[nodiscard]] static ExecStatus leave_insert_for_other_view(Workspace* workspace, ViewId target) {
     assert(workspace != nullptr);
 
-    if (workspace->mode != MODE_INSERT || view_id_eq(target, workspace->focus)) {
+    if (workspace->modal.mode != MODE_INSERT) {
+        return STATUS_OK;
+    }
+    if (view_id_eq(target, session_focus(workspace->session))) {
         return STATUS_OK;
     }
     EditCtx context = editor_focus(workspace);
@@ -200,7 +203,7 @@ void mouse_state_destroy(MouseState* mouse) {
     workspace->tree.focused = false;
     TRY(leave_insert_for_other_view(workspace, target));
     comp_close_popups(workspace);
-    if (!view_id_eq(target, workspace->focus)) {
+    if (!view_id_eq(target, session_focus(workspace->session))) {
         ws_focus_view(workspace, target);
     } else {
         ws_reset_command(workspace);
@@ -234,7 +237,7 @@ void mouse_state_destroy(MouseState* mouse) {
         TRY(sel_set_assign_single(set, selection));
     }
 
-    const bool keep_raw_range = context->ws->mode == MODE_INSERT || !as_cell;
+    const bool keep_raw_range = context->ws->modal.mode == MODE_INSERT || !as_cell;
     if (keep_raw_range) {
         TRY(sel_set_normalize(set));
     } else {
@@ -570,7 +573,9 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(out_offset != nullptr);
 
     const Selection primary = sel_set_primary(context->view->sel);
-    if (context->ws->mode == MODE_INSERT && view_id_eq(context->view_id, context->ws->focus)) {
+    const bool focused_insert = context->ws->modal.mode == MODE_INSERT;
+    const bool same_view = view_id_eq(context->view_id, session_focus(context->ws->session));
+    if (focused_insert && same_view) {
         *out_offset = min_u64(primary.head, buffer_total_bytes(context->buf));
         return STATUS_OK;
     }
@@ -724,7 +729,7 @@ void mouse_state_destroy(MouseState* mouse) {
 
     TRY(focus_view(workspace, view_id));
     EditCtx context = editor_focus(workspace);
-    if (workspace->mode == MODE_INSERT) {
+    if (workspace->modal.mode == MODE_INSERT) {
         TRY(ins_commit(&context));
     }
 
@@ -738,7 +743,7 @@ void mouse_state_destroy(MouseState* mouse) {
     workspace->mouse.drag = DRAG_TEXT;
     workspace->mouse.drag_view = view_id.raw;
     workspace->mouse.anchor = byte;
-    if (double_click && workspace->mode != MODE_INSERT) {
+    if (double_click && workspace->modal.mode != MODE_INSERT) {
         return set_cursor(&context, word_at(context.buf, byte), add_cursor, false);
     }
     return set_cursor(&context, sel_point(byte), add_cursor, true);
@@ -793,7 +798,9 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(frame != nullptr);
 
     const ViewId view_id = { .raw = workspace->mouse.drag_view };
-    if (!slab_is_live(workspace->views, view_id.raw) || !view_id_eq(view_id, workspace->focus)) {
+    const bool live_view = session_view_live(workspace->session, view_id.raw);
+    const bool focused = view_id_eq(view_id, session_focus(workspace->session));
+    if (!live_view || !focused) {
         workspace->mouse.drag = DRAG_NONE;
         return STATUS_OK;
     }
@@ -805,7 +812,7 @@ void mouse_state_destroy(MouseState* mouse) {
 
     u64 byte = 0;
     TRY(hit_byte(&context, narrow_u16(event->as.mouse.column), row, &byte));
-    if (workspace->mode == MODE_INSERT) {
+    if (workspace->modal.mode == MODE_INSERT) {
         const u64 anchor = workspace->mouse.anchor;
         return sel_set_assign_single(
             context.view->sel, sel_from_range(anchor, byte, byte >= anchor)
@@ -841,8 +848,8 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(workspace != nullptr);
     assert(out_split != nullptr);
 
-    for (u32 index = 1; index < slab_capacity(workspace->splits); index += 1U) {
-        if (!slab_is_live(workspace->splits, index)) {
+    for (u32 index = 1; index < session_split_cap(workspace->session); index += 1U) {
+        if (!session_split_live(workspace->session, index)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = index });
@@ -880,8 +887,8 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(workspace != nullptr);
     assert(out_split != nullptr);
 
-    for (u32 index = 1; index < slab_capacity(workspace->splits); index += 1U) {
-        if (!slab_is_live(workspace->splits, index)) {
+    for (u32 index = 1; index < session_split_cap(workspace->session); index += 1U) {
+        if (!session_split_live(workspace->session, index)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = index });
@@ -920,7 +927,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     assert(workspace != nullptr);
 
     const SplitId split_id = { .raw = workspace->mouse.drag_split };
-    if (!slab_is_live(workspace->splits, split_id.raw)) {
+    if (!session_split_live(workspace->session, split_id.raw)) {
         workspace->mouse.drag = DRAG_NONE;
         return;
     }
@@ -963,7 +970,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
 [[nodiscard]] static ExecStatus close_tab(Workspace* workspace, BufferId buffer_id) {
     assert(workspace != nullptr);
 
-    if (workspace->mode == MODE_INSERT) {
+    if (workspace->modal.mode == MODE_INSERT) {
         EditCtx context = editor_focus(workspace);
         TRY(ins_escape(&context));
     }
@@ -990,7 +997,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     assert(hit != nullptr);
 
     const BufferId buffer_id = { .raw = hit->index };
-    if (!slab_is_live(workspace->buffers, buffer_id.raw)) {
+    if (!session_buffer_live(workspace->session, buffer_id.raw)) {
         return STATUS_OK;
     }
     if (hit->kind == HIT_TAB_CLOSE) {
@@ -999,13 +1006,13 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
 
     workspace->mouse.armed_close = 0;
     workspace->tree.focused = false;
-    TRY(leave_insert_for_other_view(workspace, workspace->focus));
-    if (workspace->mode == MODE_INSERT) {
+    TRY(leave_insert_for_other_view(workspace, session_focus(workspace->session)));
+    if (workspace->modal.mode == MODE_INSERT) {
         EditCtx context = editor_focus(workspace);
         TRY(ins_escape(&context));
     }
     comp_close_popups(workspace);
-    return ws_bind_buffer(workspace, workspace->focus, buffer_id);
+    return ws_bind_buffer(workspace, session_focus(workspace->session), buffer_id);
 }
 
 /**
@@ -1021,7 +1028,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     assert(hit != nullptr);
 
     const ViewId view_id = { .raw = hit->index };
-    if (!slab_is_live(workspace->views, view_id.raw)) {
+    if (!session_view_live(workspace->session, view_id.raw)) {
         return STATUS_OK;
     }
     TRY(focus_view(workspace, view_id));
@@ -1082,7 +1089,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     const u16 row = narrow_u16(event->as.mouse.row);
     const HitRegion* hit = hit_map_find(workspace->mouse.hits, column, row);
 
-    switch (workspace->mode) {
+    switch (workspace->modal.mode) {
     case MODE_PICKER:
         if (hit != nullptr && hit->kind == HIT_PICKER_ITEM) {
             const bool double_click = consume_double_click(&workspace->mouse, event, now_ns);
@@ -1190,22 +1197,23 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     }
 
     u32 tree_index = 0;
-    const u32 taken = static_cast(u32, workspace->reserved_rows) + workspace->top_rows;
+    const u32 taken =
+        static_cast(u32, workspace->view_dims.reserved_rows) + workspace->view_dims.top_rows;
     u16 tree_height = 0U;
-    if (workspace->rows > taken) {
-        tree_height = narrow_u16(static_cast(u32, workspace->rows) - taken);
+    if (workspace->view_dims.rows > taken) {
+        tree_height = narrow_u16(static_cast(u32, workspace->view_dims.rows) - taken);
     }
     TreeViewModel tree_model = {
         .tree = workspace->tree.model,
         .list_rows = tree_list_rows(workspace),
         .x = 0,
-        .y = workspace->top_rows,
-        .width = workspace->tree_cols,
+        .y = workspace->view_dims.top_rows,
+        .width = workspace->view_dims.tree_cols,
         .height = tree_height,
         .show_chrome = tree_height >= TREE_MIN_ROWS,
     };
     if (tree_view_row_at(&tree_model, column, row, &tree_index)) {
-        TRY(leave_insert_for_other_view(workspace, workspace->focus));
+        TRY(leave_insert_for_other_view(workspace, session_focus(workspace->session)));
         return tree_click(workspace, frame, tree_index);
     }
 
@@ -1250,7 +1258,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     const u16 row = narrow_u16(event->as.mouse.row);
     const bool down = event->as.mouse.action == MOUSE_WHEEL_DOWN;
 
-    switch (workspace->mode) {
+    switch (workspace->modal.mode) {
     case MODE_PICKER: {
         const HitRegion* hit = hit_map_find(workspace->mouse.hits, column, row);
         if (hit != nullptr && hit->kind == HIT_PICKER_ITEM) {
@@ -1270,7 +1278,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     if (down) {
         rows = static_cast(i32, MOUSE_WHEEL_ROWS);
     }
-    if (workspace->tree_cols > 0 && column < workspace->tree_cols) {
+    if (workspace->view_dims.tree_cols > 0 && column < workspace->view_dims.tree_cols) {
         tree_scroll_rows(workspace, rows);
         return STATUS_OK;
     }
@@ -1335,8 +1343,8 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     assert(frame != nullptr);
     assert(event->kind == INPUT_EVENT_MOUSE);
 
-    const bool out_of_bounds =
-        event->as.mouse.column >= workspace->cols || event->as.mouse.row >= workspace->rows;
+    const bool out_of_bounds = event->as.mouse.column >= workspace->view_dims.cols
+                               || event->as.mouse.row >= workspace->view_dims.rows;
     if (!workspace->options.ui.mouse || out_of_bounds) {
         return STATUS_OK;
     }

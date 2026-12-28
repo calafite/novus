@@ -295,7 +295,7 @@ static bool all_selected(const EditCtx* edit) {
     assert(edit != nullptr);
 
     const ExecStatus status = apply_surround(edit, open, close);
-    edit->ws->insert_from_select = false;
+    edit->ws->modal.insert_from_select = false;
     return status;
 }
 
@@ -666,7 +666,8 @@ static u64 texts_begin(const Texts* texts) {
     const u8 typed = static_cast(u8, scalar);
     const LangPairs pairs = pairs_of(edit);
     const i32 index = find_open(&pairs, typed);
-    const bool can_surround = edit->ws->insert_from_select && index >= 0 && all_selected(edit);
+    const bool can_surround =
+        edit->ws->modal.insert_from_select && index >= 0 && all_selected(edit);
     if (can_surround) {
         return surround_selected(edit, typed, pairs.close[index]);
     }

@@ -803,7 +803,7 @@ static ExecStatus load_installed_grammar(
     if (status == STATUS_OK) {
         publish_installed(workspace, name, false);
     } else {
-        workspace->message_is_error = true;
+        workspace->msg_log->message_is_error = true;
     }
     return STATUS_OK;
 }

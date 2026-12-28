@@ -260,7 +260,10 @@ static ExecStatus set_uint(const ExOptRequest* request, const ExOptionSpec* spec
         apply_layout(request->workspace, false);
     }
     if ((spec->flags & EX_OPT_RESIZE) != 0U) {
-        ws_resize(request->workspace, request->workspace->rows, request->workspace->cols);
+        ws_resize(
+            request->workspace, request->workspace->view_dims.rows,
+            request->workspace->view_dims.cols
+        );
     }
     return STATUS_OK;
 }

@@ -570,8 +570,8 @@ ExecStatus ex_scan_arg(
     workspace->prompt.hist_cursor = -1;
     workspace->prompt.edit_gen = 0;
     workspace->prompt.kind = kind;
-    EditorMode return_mode = workspace->mode;
-    if (kind == PROMPT_COMMAND || workspace->mode == MODE_INSERT) {
+    EditorMode return_mode = workspace->modal.mode;
+    if (kind == PROMPT_COMMAND || workspace->modal.mode == MODE_INSERT) {
         return_mode = MODE_NORMAL;
     }
     workspace->prompt.return_mode = return_mode;
@@ -579,7 +579,7 @@ ExecStatus ex_scan_arg(
     byte_buffer_clear(workspace->prompt.cands);
     workspace->prompt.cand_count = 0;
     workspace->prompt.popup_hidden = false;
-    workspace->mode = MODE_COMMAND;
+    workspace->modal.mode = MODE_COMMAND;
     ws_reserve_rows(workspace, 1U);
     return STATUS_OK;
 }
@@ -616,7 +616,7 @@ void ex_prompt_close(Workspace* workspace) {
     ex_reset_comp(workspace);
     byte_buffer_clear(workspace->prompt.cands);
     workspace->prompt.cand_count = 0;
-    workspace->mode = workspace->prompt.return_mode;
+    workspace->modal.mode = workspace->prompt.return_mode;
     workspace->prompt.kind = PROMPT_COMMAND;
     workspace->prompt.return_mode = MODE_NORMAL;
     ws_reserve_rows(workspace, 0U);
@@ -1080,7 +1080,8 @@ static ExecStatus handle_input(
         workspace->prompt.popup_hidden = workspace->prompt.popup_hidden && unchanged;
         status = ex_cache_refresh(workspace, frame);
     }
-    bool searching = workspace->mode == MODE_COMMAND && workspace->prompt.kind != PROMPT_COMMAND;
+    bool searching =
+        workspace->modal.mode == MODE_COMMAND && workspace->prompt.kind != PROMPT_COMMAND;
     bool edited = searching && workspace->prompt.edit_gen != generation;
     if (status == STATUS_OK && edited) {
         return pattern_changed(workspace);

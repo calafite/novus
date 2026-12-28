@@ -40,7 +40,7 @@ typedef struct {
  * @return true when context view id matches workspace focus.
  */
 [[nodiscard]] static inline bool render_is_focused(const EditCtx* context) {
-    return view_id_eq(context->view_id, context->ws->focus);
+    return view_id_eq(context->view_id, session_focus(context->ws->session));
 }
 
 /**

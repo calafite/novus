@@ -144,10 +144,11 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 [[nodiscard]] static ExecStatus restore_after_step(EditCtx* context) {
     assert(context != nullptr);
 
-    const UndoStep* steps =
-        reinterpret_cast(const UndoStep*, byte_buffer_data(context->ws->undo_steps));
-    const u64 count =
-        byte_buffer_length(context->ws->undo_steps) / static_cast(u64, sizeof(UndoStep));
+    const UndoStep* steps = reinterpret_cast(
+        const UndoStep*, byte_buffer_data(session_undo_steps(context->ws->session))
+    );
+    const u64 count = byte_buffer_length(session_undo_steps(context->ws->session))
+                      / static_cast(u64, sizeof(UndoStep));
     ExecStatus status = map_through_steps(context, steps, count);
     if (status != STATUS_OK) {
         return status;
@@ -258,7 +259,8 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     assert(text_count == 0 || texts != nullptr);
 
     return sel_edit_sweep(
-        context->buf, set, spec, (SelEditTexts){ texts, text_count }, context->ws->changes
+        context->buf, set, spec, (SelEditTexts){ texts, text_count },
+        session_changes(context->ws->session)
     );
 }
 
@@ -276,7 +278,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 [[nodiscard]] ExecStatus ed_changes_finish(EditCtx* context, bool map_sel, PosAssoc point_assoc) {
     assert(context != nullptr);
 
-    const ChangeSet* changes = context->ws->changes;
+    const ChangeSet* changes = session_changes(context->ws->session);
     ExecStatus status = STATUS_OK;
     if (map_sel) {
         status = sel_set_map(context->view->sel, changes, SEL_MAP_FORWARD, point_assoc);
@@ -343,9 +345,9 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     for (u32 index = 0; index < count; index += 1U) {
         ExecStatus status = STATUS_OK;
         if (redo) {
-            status = buffer_redo(context->buf, context->ws->undo_steps);
+            status = buffer_redo(context->buf, session_undo_steps(context->ws->session));
         } else {
-            status = buffer_undo(context->buf, context->ws->undo_steps);
+            status = buffer_undo(context->buf, session_undo_steps(context->ws->session));
         }
         if (status == STATUS_ERR_NOT_FOUND) {
             ws_set_message(context->ws, boundary_msg);

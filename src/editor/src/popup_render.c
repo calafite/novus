@@ -708,10 +708,10 @@ static void hover_look(
     RenderCursor cursor,
     HitMap* hits
 ) {
-    if (!cursor.visible || workspace->mode == MODE_PICKER) {
+    if (!cursor.visible || workspace->modal.mode == MODE_PICKER) {
         return STATUS_OK;
     }
-    if (workspace->mode == MODE_COMMAND) {
+    if (workspace->modal.mode == MODE_COMMAND) {
         return STATUS_OK;
     }
     const View* view = ws_focused_view_const(workspace);
@@ -726,7 +726,7 @@ static void hover_look(
         status = render_signature(workspace, &pen, cursor);
     }
     if (status == STATUS_OK && workspace->comp.open) {
-        if (workspace->mode == MODE_INSERT) {
+        if (workspace->modal.mode == MODE_INSERT) {
             status = render_completion(workspace, &pen, cursor, hits);
         }
     }

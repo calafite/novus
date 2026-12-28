@@ -84,18 +84,18 @@ static void open_in(Fx* fx, const TmpDir* t, const char* name) {
 }
 
 static void modern_look(Fx* fx, bool icons) {
-    fx->ws.options.ui = ui_options_default();
-    fx->ws.options.ui.icons = icons;
-    fx->ws.options.ui.cursorline = false;
-    fx->ws.options.ui.indent_guides = false;
-    fx->ws.options.ui.clock = false;
-    theme_reset_default(fx->ws.theme);
-    ws_relayout(&fx->ws);
+    fx->ws->options.ui = ui_options_default();
+    fx->ws->options.ui.icons = icons;
+    fx->ws->options.ui.cursorline = false;
+    fx->ws->options.ui.indent_guides = false;
+    fx->ws->options.ui.clock = false;
+    theme_reset_default(fx->ws->theme);
+    ws_relayout(fx->ws);
 }
 
 static void mouse_fixture(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
     fx_init_sized(fx, text, rows, cols);
-    fx->ws.options.ui.mouse = true;
+    fx->ws->options.ui.mouse = true;
     fx_render(fx);
 }
 
@@ -348,17 +348,17 @@ static void test_mouse_events_are_ignored_out_of_grid_or_disabled(void) {
     press_at(&fx, 0, 0, TALL);
     ev(&fx, MOUSE_WHEEL_DOWN, MOUSE_BUTTON_NONE, 0, 65535, 65535);
     FX_SELS(&fx, fwd(0, 1));
-    fx.ws.options.ui.mouse = false;
+    fx.ws->options.ui.mouse = false;
     click_at(&fx, 0, 6, 0);
     FX_SELS(&fx, fwd(0, 1));
     keys(&fx, ":set mouse<CR>");
-    TEST_ASSERT(fx.ws.options.ui.mouse);
+    TEST_ASSERT(fx.ws->options.ui.mouse);
     fx_view(&fx)->cfg.show_line_numbers = false;
     fx_render(&fx);
     click_at(&fx, 0, 6, 0);
     FX_SELS(&fx, fwd(6, 7));
     keys(&fx, ":set nomouse<CR>");
-    TEST_ASSERT(!fx.ws.options.ui.mouse);
+    TEST_ASSERT(!fx.ws->options.ui.mouse);
     fx_destroy(&fx);
 }
 
@@ -447,9 +447,9 @@ static void test_click_in_insert_mode_commits_and_moves(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "hello\nworld\n", TALL, 40);
     keys(&fx, "ia");
-    TEST_ASSERT(fx.ws.mode == MODE_INSERT);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_INSERT);
     click_at(&fx, 0, 3, 1);
-    TEST_ASSERT(fx.ws.mode == MODE_INSERT);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_INSERT);
     FX_SELS(&fx, pt(10));
     keys(&fx, "b<Esc>");
     FX_TEXT(&fx, "ahello\nworbld\n");
@@ -511,15 +511,15 @@ static void test_wheel_targets_the_view_under_the_pointer(void) {
     mouse_fixture(&fx, text, 12, 41);
     keys(&fx, ":vs<CR>");
     fx_render(&fx);
-    ViewId focused = fx.ws.focus;
-    ViewId other = ws_view_cycle(&fx.ws, focused, true);
+    ViewId focused = session_focus(fx.ws->session);
+    ViewId other = ws_view_cycle(fx.ws, focused, true);
     TEST_ASSERT(!view_id_eq(focused, other));
-    const View* ov = ws_view_const(&fx.ws, other);
+    const View* ov = ws_view_const(fx.ws, other);
     uint16_t col = u16_from_u32((uint32_t)ov->rect.x + 2U);
     wheel_at(&fx, true, col, 1);
-    TEST_ASSERT(ws_view_const(&fx.ws, other)->anchor.top_line_byte > 0);
-    TEST_ASSERT(ws_view_const(&fx.ws, focused)->anchor.top_line_byte == 0);
-    TEST_ASSERT(view_id_eq(fx.ws.focus, focused));
+    TEST_ASSERT(ws_view_const(fx.ws, other)->anchor.top_line_byte > 0);
+    TEST_ASSERT(ws_view_const(fx.ws, focused)->anchor.top_line_byte == 0);
+    TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), focused));
     fx_destroy(&fx);
 }
 
@@ -528,15 +528,15 @@ static void test_click_focuses_the_view_under_the_pointer(void) {
     mouse_fixture(&fx, "one two\nthree\n", TALL, 41);
     keys(&fx, ":vs<CR>");
     fx_render(&fx);
-    ViewId first = fx.ws.focus;
-    ViewId second = ws_view_cycle(&fx.ws, first, true);
-    const View* sv = ws_view_const(&fx.ws, second);
+    ViewId first = session_focus(fx.ws->session);
+    ViewId second = ws_view_cycle(fx.ws, first, true);
+    const View* sv = ws_view_const(fx.ws, second);
     click_at(&fx, 0, u16_from_u32((uint32_t)sv->rect.x + 4U), 0);
-    TEST_ASSERT(view_id_eq(fx.ws.focus, second));
+    TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), second));
     FX_SELS(&fx, fwd(4, 5));
-    const View* fv = ws_view_const(&fx.ws, first);
+    const View* fv = ws_view_const(fx.ws, first);
     click_at(&fx, 0, u16_from_u32((uint32_t)fv->rect.x + 1U), 1);
-    TEST_ASSERT(view_id_eq(fx.ws.focus, first));
+    TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), first));
     FX_SELS(&fx, fwd(9, 10));
     fx_destroy(&fx);
 }
@@ -546,25 +546,25 @@ static void test_split_border_drag_resizes(void) {
     mouse_fixture(&fx, "one\n", TALL, 41);
     keys(&fx, ":vs<CR>");
     fx_render(&fx);
-    SplitId root = fx.ws.root;
-    const SplitNode* node = ws_split_node_const(&fx.ws, root);
+    SplitId root = session_root(fx.ws->session);
+    const SplitNode* node = ws_split_node_const(fx.ws, root);
     TEST_ASSERT(node->kind == SPLIT_VERTICAL && node->has_border);
     uint16_t border = node->border_x;
     TEST_ASSERT(border == 20U);
     fx.now += CLICK_GAP_NS;
     press_at(&fx, 0, border, 3);
     drag_to(&fx, 12, 3);
-    node = ws_split_node_const(&fx.ws, root);
+    node = ws_split_node_const(fx.ws, root);
     TEST_ASSERT(node->border_x == 12U);
     drag_to(&fx, 30, 5);
-    node = ws_split_node_const(&fx.ws, root);
+    node = ws_split_node_const(fx.ws, root);
     TEST_ASSERT(node->border_x == 30U);
     drag_to(&fx, 0, 5);
-    node = ws_split_node_const(&fx.ws, root);
+    node = ws_split_node_const(fx.ws, root);
     TEST_ASSERT(node->border_x == WS_MIN_VIEW_COLS);
     release_at(&fx, 0, 5);
     drag_to(&fx, 25, 5);
-    TEST_ASSERT(ws_split_node_const(&fx.ws, root)->border_x == WS_MIN_VIEW_COLS);
+    TEST_ASSERT(ws_split_node_const(fx.ws, root)->border_x == WS_MIN_VIEW_COLS);
     fx_render(&fx);
     TEST_ASSERT(fx_cell_is(&fx, 3, WS_MIN_VIEW_COLS, "\xE2\x94\x82"));
     fx_destroy(&fx);
@@ -575,15 +575,15 @@ static void test_horizontal_split_edge_drag_resizes(void) {
     mouse_fixture(&fx, "one\n", 20, 40);
     keys(&fx, ":sp<CR>");
     fx_render(&fx);
-    SplitId root = fx.ws.root;
-    const SplitNode* node = ws_split_node_const(&fx.ws, root);
+    SplitId root = session_root(fx.ws->session);
+    const SplitNode* node = ws_split_node_const(fx.ws, root);
     TEST_ASSERT(node->kind == SPLIT_HORIZONTAL);
-    const SplitNode* first = ws_split_node_const(&fx.ws, node->first);
+    const SplitNode* first = ws_split_node_const(fx.ws, node->first);
     uint16_t status_row = u16_from_u32((uint32_t)first->rect.y + first->rect.h - 1U);
     fx.now += CLICK_GAP_NS;
     press_at(&fx, 0, 10, status_row);
     drag_to(&fx, 10, 5);
-    first = ws_split_node_const(&fx.ws, ws_split_node_const(&fx.ws, root)->first);
+    first = ws_split_node_const(fx.ws, ws_split_node_const(fx.ws, root)->first);
     TEST_ASSERT(first->rect.h == 6U);
     release_at(&fx, 10, 5);
     fx_destroy(&fx);
@@ -598,10 +598,10 @@ static void test_picker_click_selects_and_double_click_accepts(void) {
     for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
         Fx fx = { 0 };
         mouse_fixture(&fx, "", 24, u16_from_u32(WIDTHS[w]));
-        TEST_ASSERT(picker_open_files(&fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
-        TEST_ASSERT(fx.ws.mode == MODE_PICKER);
+        TEST_ASSERT(picker_open_files(fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
         fx_render(&fx);
-        uint32_t matches = picker_match_count(&fx.ws.picker);
+        uint32_t matches = picker_match_count(&fx.ws->picker);
         TEST_ASSERT(matches == 3U);
         int32_t at = -1;
         uint16_t target_row = 0;
@@ -616,12 +616,12 @@ static void test_picker_click_selects_and_double_click_accepts(void) {
         press_at(&fx, 0, u16_from_u32((uint32_t)at + 2U), target_row);
         release_at(&fx, 0, target_row);
         fx_render(&fx);
-        TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-        TEST_ASSERT(fx.ws.picker.selected == 1U);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+        TEST_ASSERT(fx.ws->picker.selected == 1U);
         press_at(&fx, 0, 0, 0);
-        TEST_ASSERT(fx.ws.mode == MODE_PICKER && fx.ws.picker.selected == 1U);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER && fx.ws->picker.selected == 1U);
         double_click_at(&fx, u16_from_u32((uint32_t)at + 2U), target_row);
-        TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
         TEST_ASSERT(file_path_ends_with(&fx, "beta.txt"));
         fx_destroy(&fx);
     }
@@ -643,7 +643,7 @@ static void test_tabline_click_focus_and_close(void) {
             open_in(&fx, &t, "two.rs");
             open_in(&fx, &t, "three.rs");
             fx_render(&fx);
-            TEST_ASSERT(fx.ws.top_rows == 1U);
+            TEST_ASSERT(fx.ws->view_dims.top_rows == 1U);
             if (WIDTHS[w] >= 80U) {
                 int32_t col = find_col(&fx, 0, "one.rs");
                 TEST_ASSERT(col >= 0);
@@ -653,12 +653,12 @@ static void test_tabline_click_focus_and_close(void) {
                 click_at(&fx, 0, u16_from_u32((uint32_t)col + 1U), 0);
                 TEST_ASSERT(file_path_ends_with(&fx, "two.rs"));
             }
-            uint32_t before = ws_buffer_count(&fx.ws);
-            u64 count = hit_map_count(fx.ws.mouse.hits);
+            uint32_t before = ws_buffer_count(fx.ws);
+            u64 count = hit_map_count(fx.ws->mouse.hits);
             u32 closes = 0;
             for (u64 i = 0; i < count; i += 1U) {
                 HitRegion region = { 0 };
-                TEST_ASSERT(hit_map_at(fx.ws.mouse.hits, i, &region));
+                TEST_ASSERT(hit_map_at(fx.ws->mouse.hits, i, &region));
                 closes += region.kind == HIT_TAB_CLOSE ? 1U : 0U;
             }
             TEST_ASSERT(closes >= 1U);
@@ -666,15 +666,15 @@ static void test_tabline_click_focus_and_close(void) {
             u32 target = 0;
             for (u64 i = 0; i < count; i += 1U) {
                 HitRegion region = { 0 };
-                TEST_ASSERT(hit_map_at(fx.ws.mouse.hits, i, &region));
+                TEST_ASSERT(hit_map_at(fx.ws->mouse.hits, i, &region));
                 if (region.kind == HIT_TAB_CLOSE) {
                     close = region.rect;
                     target = region.index;
                 }
             }
             click_at(&fx, 0, close.x, 0);
-            TEST_ASSERT(ws_buffer_count(&fx.ws) == before - 1U);
-            TEST_ASSERT(!slab_is_live(fx.ws.buffers, target));
+            TEST_ASSERT(ws_buffer_count(fx.ws) == before - 1U);
+            TEST_ASSERT(!session_buffer_live(fx.ws->session, target));
             fx_destroy(&fx);
         }
     }
@@ -690,11 +690,11 @@ static void test_tree_click_selects_and_opens(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "", 20, 100);
     modern_look(&fx, false);
-    fx.ws.options.ui.tabline = TABLINE_NEVER;
-    ws_relayout(&fx.ws);
-    TEST_ASSERT(tree_set_root(&fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
+    fx.ws->options.ui.tabline = TABLINE_NEVER;
+    ws_relayout(fx.ws);
+    TEST_ASSERT(tree_set_root(fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
     fx_render(&fx);
-    TEST_ASSERT(fx.ws.tree_cols > 0);
+    TEST_ASSERT(fx.ws->view_dims.tree_cols > 0);
     int32_t sub_row = -1;
     int32_t top_row = -1;
     for (uint16_t r = 0; r < 20U; r += 1U) {
@@ -709,8 +709,8 @@ static void test_tree_click_selects_and_opens(void) {
     }
     TEST_ASSERT(sub_row >= 0 && top_row >= 0);
     click_at(&fx, 0, 4, u16_from_u32((uint32_t)sub_row));
-    TEST_ASSERT(fx.ws.tree.focused);
-    TEST_ASSERT(ftree_count(fx.ws.tree.model) == 3U);
+    TEST_ASSERT(fx.ws->tree.focused);
+    TEST_ASSERT(ftree_count(fx.ws->tree.model) == 3U);
     fx_render(&fx);
     int32_t inner_row = -1;
     for (uint16_t r = 0; r < 20U; r += 1U) {
@@ -721,19 +721,19 @@ static void test_tree_click_selects_and_opens(void) {
     TEST_ASSERT(inner_row == sub_row + 1);
     click_at(&fx, 0, 4, u16_from_u32((uint32_t)inner_row));
     TEST_ASSERT(file_path_ends_with(&fx, "inner.txt"));
-    TEST_ASSERT(!fx.ws.tree.focused);
+    TEST_ASSERT(!fx.ws->tree.focused);
     wheel_at(&fx, true, 3, 5);
     click_at(&fx, 0, 50, 3);
-    TEST_ASSERT(!fx.ws.tree.focused);
+    TEST_ASSERT(!fx.ws->tree.focused);
     fx_destroy(&fx);
     tmp_remove(&t);
 }
 
 static bool find_hit(const Fx* fx, HitKind kind, uint32_t index, ViewRect* out) {
-    u64 count = hit_map_count(fx->ws.mouse.hits);
+    u64 count = hit_map_count(fx->ws->mouse.hits);
     for (u64 i = 0; i < count; i += 1U) {
         HitRegion region = { 0 };
-        if (!hit_map_at(fx->ws.mouse.hits, i, &region)) {
+        if (!hit_map_at(fx->ws->mouse.hits, i, &region)) {
             continue;
         }
         if (region.kind == kind && region.index == index) {
@@ -747,11 +747,11 @@ static bool find_hit(const Fx* fx, HitKind kind, uint32_t index, ViewRect* out) 
 static void test_completion_popup_click_selects_and_double_click_accepts(void) {
     Fx fx = { 0 };
     fx_init(&fx, "foobar\nfoobaz\n");
-    fx.ws.options.ui.mouse = true;
-    fx.ws.options.auto_completion = true;
+    fx.ws->options.ui.mouse = true;
+    fx.ws->options.auto_completion = true;
     FX_SET(&fx, 0, sel_point(buffer_total_bytes(fx_buf_c(&fx))));
     keys(&fx, "ofoob<C-x>");
-    TEST_ASSERT(fx.ws.comp.open && comp_match_count(&fx.ws.comp) == 2U);
+    TEST_ASSERT(fx.ws->comp.open && comp_match_count(&fx.ws->comp) == 2U);
     fx_render(&fx);
     ViewRect row0 = { 0 };
     ViewRect row1 = { 0 };
@@ -759,10 +759,10 @@ static void test_completion_popup_click_selects_and_double_click_accepts(void) {
     TEST_ASSERT(find_hit(&fx, HIT_POPUP_ITEM, 1, &row1));
     TEST_ASSERT(row1.y == row0.y + 1U);
     click_at(&fx, 0, row1.x + 2U, row1.y);
-    TEST_ASSERT(fx.ws.comp.open && fx.ws.comp.selected == 1U);
-    TEST_ASSERT(fx.ws.mode == MODE_INSERT);
+    TEST_ASSERT(fx.ws->comp.open && fx.ws->comp.selected == 1U);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_INSERT);
     double_click_at(&fx, row0.x + 2U, row0.y);
-    TEST_ASSERT(!fx.ws.comp.open);
+    TEST_ASSERT(!fx.ws->comp.open);
     TEST_ASSERT(buffer_total_bytes(fx_buf_c(&fx)) == strlen("foobar\nfoobaz\n\nfoobar"));
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
@@ -771,24 +771,24 @@ static void test_completion_popup_click_selects_and_double_click_accepts(void) {
 static void test_command_prompt_popup_click(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
-    fx.ws.options.ui.mouse = true;
-    fx.ws.options.auto_completion = true;
+    fx.ws->options.ui.mouse = true;
+    fx.ws->options.auto_completion = true;
     keys(&fx, ":w");
     fx_render(&fx);
-    TEST_ASSERT(ex_popup_visible(&fx.ws));
+    TEST_ASSERT(ex_popup_visible(fx.ws));
     ViewRect second = { 0 };
-    TEST_ASSERT(fx.ws.prompt.cand_count >= 2U);
+    TEST_ASSERT(fx.ws->prompt.cand_count >= 2U);
     TEST_ASSERT(find_hit(&fx, HIT_PROMPT_ITEM, 1, &second));
     click_at(&fx, 0, second.x + 2U, second.y);
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND && fx.ws.prompt.completing);
-    TEST_ASSERT(fx.ws.prompt.match_idx == 1U);
-    uint64_t typed = byte_buffer_length(fx.ws.prompt.text);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND && fx.ws->prompt.completing);
+    TEST_ASSERT(fx.ws->prompt.match_idx == 1U);
+    uint64_t typed = byte_buffer_length(fx.ws->prompt.text);
     press_at(&fx, 0, 2, 0);
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND && fx.ws.prompt.match_idx == 1U);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND && fx.ws->prompt.match_idx == 1U);
     FX_SELS(&fx, fwd(0, 1));
     double_click_at(&fx, second.x + 2U, second.y);
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND && !fx.ws.prompt.completing);
-    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) >= typed);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND && !fx.ws->prompt.completing);
+    TEST_ASSERT(byte_buffer_length(fx.ws->prompt.text) >= typed);
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
 }
@@ -806,7 +806,7 @@ static void test_statusline_diag_click_opens_diagnostics(void) {
         TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
         fx_render(&fx);
         ViewRect diag = { 0 };
-        bool shown = find_hit(&fx, HIT_STATUS_DIAG, fx.ws.focus.raw, &diag);
+        bool shown = find_hit(&fx, HIT_STATUS_DIAG, session_focus(fx.ws->session).raw, &diag);
         TEST_ASSERT(shown == (WIDTHS[w] >= 80U));
         if (!shown) {
             fx_destroy(&fx);
@@ -815,11 +815,11 @@ static void test_statusline_diag_click_opens_diagnostics(void) {
         uint16_t status_row = u16_from_u32((uint32_t)TALL - 1U);
         TEST_ASSERT(diag.y == status_row);
         click_at(&fx, 0, 1, status_row);
-        TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
         click_at(&fx, 0, diag.x + 1U, diag.y);
-        TEST_ASSERT(fx.ws.mode == MODE_PICKER);
-        TEST_ASSERT(fx.ws.picker.kind == PICKER_DIAGNOSTICS);
-        TEST_ASSERT(picker_item_count(&fx.ws.picker) == 2U);
+        TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
+        TEST_ASSERT(fx.ws->picker.kind == PICKER_DIAGNOSTICS);
+        TEST_ASSERT(picker_item_count(&fx.ws->picker) == 2U);
         keys(&fx, "<Esc>");
         fx_destroy(&fx);
     }
@@ -837,21 +837,21 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
     open_in(&fx, &t, "two.rs");
     keys(&fx, "ix<Esc>");
     fx_render(&fx);
-    uint32_t before = ws_buffer_count(&fx.ws);
-    BufferId dirty = ws_focused_view_const(&fx.ws)->buffer;
+    uint32_t before = ws_buffer_count(fx.ws);
+    BufferId dirty = ws_focused_view_const(fx.ws)->buffer;
     ViewRect close = { 0 };
     TEST_ASSERT(find_hit(&fx, HIT_TAB_CLOSE, dirty.raw, &close));
     click_at(&fx, 0, close.x, 0);
-    TEST_ASSERT(ws_buffer_count(&fx.ws) == before);
-    TEST_ASSERT(fx.ws.message_is_error);
+    TEST_ASSERT(ws_buffer_count(fx.ws) == before);
+    TEST_ASSERT(fx.ws->msg_log->message_is_error);
     ViewRect other = { 0 };
-    BufferId first = ws_next_buffer(&fx.ws, BUFFER_NULL);
+    BufferId first = ws_next_buffer(fx.ws, BUFFER_NULL);
     while (buffer_id_eq(first, dirty)) {
-        first = ws_next_buffer(&fx.ws, first);
+        first = ws_next_buffer(fx.ws, first);
     }
     TEST_ASSERT(find_hit(&fx, HIT_TAB, first.raw, &other));
     click_at(&fx, 0, close.x, 0);
-    TEST_ASSERT(ws_buffer_count(&fx.ws) == before - 1U);
+    TEST_ASSERT(ws_buffer_count(fx.ws) == before - 1U);
     fx_destroy(&fx);
 
     mouse_fixture(&fx, "", TALL, 80);
@@ -860,18 +860,18 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
     open_in(&fx, &t, "two.rs");
     keys(&fx, "ix<Esc>");
     fx_render(&fx);
-    before = ws_buffer_count(&fx.ws);
-    dirty = ws_focused_view_const(&fx.ws)->buffer;
+    before = ws_buffer_count(fx.ws);
+    dirty = ws_focused_view_const(fx.ws)->buffer;
     TEST_ASSERT(find_hit(&fx, HIT_TAB_CLOSE, dirty.raw, &close));
     click_at(&fx, 0, close.x, 0);
-    first = ws_next_buffer(&fx.ws, BUFFER_NULL);
+    first = ws_next_buffer(fx.ws, BUFFER_NULL);
     while (buffer_id_eq(first, dirty)) {
-        first = ws_next_buffer(&fx.ws, first);
+        first = ws_next_buffer(fx.ws, first);
     }
     TEST_ASSERT(find_hit(&fx, HIT_TAB, first.raw, &other));
     click_at(&fx, 0, other.x + 1U, 0);
     click_at(&fx, 0, close.x, 0);
-    TEST_ASSERT(ws_buffer_count(&fx.ws) == before);
+    TEST_ASSERT(ws_buffer_count(fx.ws) == before);
     fx_destroy(&fx);
     tmp_remove(&t);
 }
@@ -879,14 +879,14 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
 static bool is_hint_cell(const Fx* fx, uint16_t row, uint16_t col) {
     const Cell* cell = cell_grid_at(fx->grid, row, col);
     return (cell->attrs & CELL_ATTR_ITALIC) != 0
-           && color_eq(cell->fg, theme_role_color(fx->ws.theme, THEME_ROLE_INLAY_HINT_FG));
+           && color_eq(cell->fg, theme_role_color(fx->ws->theme, THEME_ROLE_INLAY_HINT_FG));
 }
 
 static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {
     uint32_t checked = 0;
-    const View* v = ws_view_const(&fx->ws, id);
+    const View* v = ws_view_const(fx->ws, id);
     uint16_t gutter =
-        layout_gutter_width(ws_buffer_const(&fx->ws, v->buffer)->buf, &v->cfg, text_area.w);
+        layout_gutter_width(ws_buffer_const(fx->ws, v->buffer)->buf, &v->cfg, text_area.w);
     for (uint16_t row = text_area.y; row < text_area.y + text_area.h; row += 1U) {
         for (uint16_t col = u16_from_u32((uint32_t)text_area.x + gutter);
              col < text_area.x + text_area.w; col += 1U) {
@@ -927,17 +927,17 @@ static void test_clicks_agree_with_render_on_wrapped_hinted_wide_text(void) {
             TALL, u16_from_u32(SIZES[w])
         );
         modern_look(&fx, false);
-        fx.ws.options.ui.tabline = TABLINE_NEVER;
-        fx.ws.options.ui.mouse = true;
-        ws_relayout(&fx.ws);
+        fx.ws->options.ui.tabline = TABLINE_NEVER;
+        fx.ws->options.ui.mouse = true;
+        ws_relayout(fx.ws);
         fx_view(&fx)->cfg.show_line_numbers = (w % 2U) == 1U;
         add_hint(&fx, 9, ": i32");
         add_hint(&fx, 20, "arg:");
         add_hint(&fx, 26, "[w]");
-        lsp_ui_stamp_hints(fx.ws.lspui, lsp_doc_hints_mut(fx_slot(&fx)->lsp));
+        lsp_ui_stamp_hints(fx.ws->lspui, lsp_doc_hints_mut(fx_slot(&fx)->lsp));
         fx_render(&fx);
         ViewRect area = { 0, 0, u16_from_u32(SIZES[w]), u16_from_u32((uint32_t)TALL - 2U) };
-        expect_clicks_match_render(&fx, fx.ws.focus, area);
+        expect_clicks_match_render(&fx, session_focus(fx.ws->session), area);
         fx_destroy(&fx);
     }
 }
@@ -951,22 +951,22 @@ static void test_clicks_agree_with_render_with_tree_and_splits(void) {
         &fx, "alpha beta gamma delta epsilon zeta eta theta iota kappa\nsecond\n", TALL, 100
     );
     modern_look(&fx, false);
-    fx.ws.options.ui.tabline = TABLINE_NEVER;
-    fx.ws.options.ui.mouse = true;
-    ws_relayout(&fx.ws);
-    TEST_ASSERT(tree_set_root(&fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
-    tree_leave_focus(&fx.ws);
+    fx.ws->options.ui.tabline = TABLINE_NEVER;
+    fx.ws->options.ui.mouse = true;
+    ws_relayout(fx.ws);
+    TEST_ASSERT(tree_set_root(fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
+    tree_leave_focus(fx.ws);
     keys(&fx, ":vs<CR>");
     fx_render(&fx);
-    TEST_ASSERT(fx.ws.tree_cols > 0);
-    ViewId a = fx.ws.focus;
-    ViewId b = ws_view_cycle(&fx.ws, a, true);
+    TEST_ASSERT(fx.ws->view_dims.tree_cols > 0);
+    ViewId a = session_focus(fx.ws->session);
+    ViewId b = ws_view_cycle(fx.ws, a, true);
     ViewId order[2] = { a, b };
     for (uint32_t i = 0; i < 2U; i += 1U) {
-        const View* v = ws_view_const(&fx.ws, order[i]);
+        const View* v = ws_view_const(fx.ws, order[i]);
         ViewRect area = { v->rect.x, v->rect.y, v->rect.w, u16_from_u32((uint32_t)v->rect.h - 1U) };
         expect_clicks_match_render(&fx, order[i], area);
-        TEST_ASSERT(view_id_eq(fx.ws.focus, order[i]));
+        TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), order[i]));
     }
     fx_destroy(&fx);
     tmp_remove(&t);
@@ -1003,21 +1003,21 @@ static void test_wheel_in_picker_and_prompt_modes(void) {
     tmp_write(&t, "c.txt", "c\n");
     Fx fx = { 0 };
     mouse_fixture(&fx, "", 24, 80);
-    TEST_ASSERT(picker_open_files(&fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
+    TEST_ASSERT(picker_open_files(fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
     fx_render(&fx);
     ViewRect row = { 0 };
     TEST_ASSERT(find_hit(&fx, HIT_PICKER_ITEM, 0, &row));
     wheel_at(&fx, true, row.x + 1U, row.y);
-    TEST_ASSERT(fx.ws.picker.selected == 1U);
+    TEST_ASSERT(fx.ws->picker.selected == 1U);
     wheel_at(&fx, true, 0, 0);
-    TEST_ASSERT(fx.ws.picker.selected == 1U);
+    TEST_ASSERT(fx.ws->picker.selected == 1U);
     wheel_at(&fx, false, row.x + 1U, row.y);
-    TEST_ASSERT(fx.ws.picker.selected == 0U);
+    TEST_ASSERT(fx.ws->picker.selected == 0U);
     keys(&fx, "<Esc>:");
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND);
     click_at(&fx, 0, 3, 0);
     wheel_at(&fx, true, 3, 0);
-    TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND);
     fx_destroy(&fx);
     tmp_remove(&t);
 }
@@ -1028,15 +1028,15 @@ static void test_mouse_keeps_only_the_focused_view_selection_in_normal_mode(void
     keys(&fx, ":vs<CR>");
     fx_render(&fx);
     keys(&fx, "ix<Esc>");
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
-    ViewId first = fx.ws.focus;
-    ViewId second = ws_view_cycle(&fx.ws, first, true);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    ViewId first = session_focus(fx.ws->session);
+    ViewId second = ws_view_cycle(fx.ws, first, true);
     keys(&fx, "i");
-    TEST_ASSERT(fx.ws.mode == MODE_INSERT);
-    const View* sv = ws_view_const(&fx.ws, second);
+    TEST_ASSERT(fx.ws->modal.mode == MODE_INSERT);
+    const View* sv = ws_view_const(fx.ws, second);
     click_at(&fx, 0, u16_from_u32((uint32_t)sv->rect.x + 2U), 0);
-    TEST_ASSERT(view_id_eq(fx.ws.focus, second));
-    TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), second));
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     TEST_ASSERT(!fx_slot(&fx)->group_open);
     fx_destroy(&fx);
 }
