@@ -6,7 +6,7 @@
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/change.h"
-#include "buffer/piece_tree.h"
+#include "buffer_test_internal.h"
 #include "buffer/undo.h"
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -244,7 +244,7 @@ static void expected_text(
 }
 
 static void verify_text(const Buffer* buf, const HeapBuf* ref) {
-    piece_tree_verify_invariants(buffer_pieces(buf), buffer_active_root(buf));
+    buffer_verify_invariants(buf);
     TEST_ASSERT(buffer_total_bytes(buf) == ref->len);
     HeapBuf got = { 0 };
     heap_buf_init(&got);

@@ -17,7 +17,6 @@
 #include "core/types.h"
 
 typedef struct Buffer Buffer;
-typedef struct PieceTree PieceTree;
 
 typedef struct {
     Buffer* buffer;
@@ -572,24 +571,3 @@ void buffer_edit_abort(BufferEdit* edit);
  * @return text source bound to the buffer
  */
 [[nodiscard]] TextSource buffer_text_source(const Buffer* buffer);
-
-/*
- * transitional legacy accessors to be deleted once regex, grammar, term, and lsp
- * migrate to TextSource in Waves 4 through 6.
- */
-
-/**
- * return a read-only pointer to the underlying piece tree.
- *
- * @param buffer non-null buffer handle
- * @return const pointer to the internal piece tree
- */
-[[nodiscard]] const PieceTree* buffer_pieces(const Buffer* buffer);
-
-/**
- * return the active piece tree root identifier.
- *
- * @param buffer non-null buffer handle
- * @return active root node identifier
- */
-[[nodiscard]] NodeId buffer_active_root(const Buffer* buffer);

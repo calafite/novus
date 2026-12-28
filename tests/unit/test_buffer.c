@@ -5,8 +5,8 @@
  */
 #include "buffer/buffer.h"
 #include "buffer/observer.h"
-#include "buffer/piece_tree.h"
 #include "buffer/text_source.h"
+#include "buffer_test_internal.h"
 #include "contract_test_util.h"
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -19,7 +19,7 @@
 #include <stdint.h>
 
 static void assert_buffer_eq(const Buffer* buf, ByteSlice expected) {
-    piece_tree_verify_invariants(buffer_pieces(buf), buffer_active_root(buf));
+    buffer_verify_invariants(buf);
     uint64_t total = buffer_total_bytes(buf);
     TEST_ASSERT(total == expected.len);
     if (total == 0) {
@@ -139,10 +139,9 @@ static void test_undo_limit_and_compaction(void) {
     TEST_ASSERT(buffer_set_undo_limit(buf, 5) == STATUS_OK);
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) == 5);
     TEST_ASSERT(buffer_compact_pieces(buf) == STATUS_OK);
-    TEST_ASSERT(
-        slab_live_count(buffer_pieces(buf)->nodes) <= slab_capacity(buffer_pieces(buf)->nodes)
-    );
-    TEST_ASSERT(slab_live_count(buffer_pieces(buf)->nodes) >= 1U);
+    BufferTreeStats stats = buffer_tree_stats(buf);
+    TEST_ASSERT(stats.live_nodes <= stats.node_capacity);
+    TEST_ASSERT(stats.live_nodes >= 1U);
     assert_buffer_eq(buf, slice_from_cstr("abcdefghijklmnopqrstuvwxyzabcd"));
 
     HeapBuf steps = { 0 };
@@ -557,11 +556,10 @@ static void test_text_source_buffer_parity(void) {
 
         TEST_ASSERT(
             text_source_snap_floor(src, byte_offset(pos)).raw
-            == piece_tree_snap_codepoint_floor(buffer_pieces(buf), buffer_active_root(buf), pos)
+            == buffer_snap_codepoint_floor(buf, pos)
         );
         TEST_ASSERT(
-            text_source_snap_ceil(src, byte_offset(pos)).raw
-            == piece_tree_snap_codepoint_ceil(buffer_pieces(buf), buffer_active_root(buf), pos)
+            text_source_snap_ceil(src, byte_offset(pos)).raw == buffer_snap_codepoint_ceil(buf, pos)
         );
     }
 

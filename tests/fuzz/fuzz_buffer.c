@@ -6,8 +6,9 @@
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/change.h"
-#include "buffer/piece_tree.h"
+#include "buffer/text_source.h"
 #include "buffer/undo.h"
+#include "buffer_test_internal.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -120,17 +121,23 @@ static void generate_payload(uint64_t* rng, HeapBuf* out, bool large) {
 }
 
 static void verify_buffer_and_lines(uint64_t* rng, const Buffer* buf, ByteSlice ref) {
-    piece_tree_verify_invariants(buffer_pieces(buf), buffer_active_root(buf));
+    buffer_verify_invariants(buf);
     uint64_t total = buffer_total_bytes(buf);
     TEST_ASSERT(total == ref.len);
 
     HeapBuf read_buf = { 0 };
     heap_buf_init(&read_buf);
-    PieceCursor cur = { 0 };
-    piece_cursor_seek(&cur, buffer_pieces(buf), buffer_active_root(buf), 0);
-    ByteSlice chunk = slice_empty();
-    while (piece_cursor_next_chunk(&cur, &chunk)) {
-        TEST_ASSERT(heap_buf_append(&read_buf, chunk.ptr, chunk.len) == STATUS_OK);
+    TextSource src = buffer_text_source(buf);
+    uint64_t walk = 0;
+    while (walk < total) {
+        ByteOffset chunk_start = byte_offset(0);
+        ByteSlice chunk = text_source_chunk_at(src, byte_offset(walk), &chunk_start);
+        TEST_ASSERT(chunk.len > 0);
+        TEST_ASSERT(chunk_start.raw <= walk);
+        TEST_ASSERT(chunk_start.raw + chunk.len > walk);
+        uint64_t rel = walk - chunk_start.raw;
+        TEST_ASSERT(heap_buf_append(&read_buf, chunk.ptr + rel, chunk.len - rel) == STATUS_OK);
+        walk = chunk_start.raw + chunk.len;
     }
     TEST_ASSERT(read_buf.len == ref.len);
     TEST_ASSERT(slice_eq(slice_from_parts(read_buf.data, read_buf.len), ref));

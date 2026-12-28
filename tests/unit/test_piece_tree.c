@@ -3,7 +3,7 @@
  * created: 2026-09-12
  * modified: 2026-12-27
  */
-#include "buffer/piece_tree.h"
+#include "piece_tree_internal.h"
 #include "store_internal.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -114,13 +114,12 @@ static void test_large_orig_and_paste_splits(void) {
 
     NodeId root1 = root0;
     uint64_t actual_pos = 0;
-    TEST_ASSERT(
-        piece_tree_insert(
-            &tree, &root1, 1, pos_mid + 1ULL, slice_from_parts(paste_buf.data, PASTE_SIZE),
-            &actual_pos
-        )
-        == STATUS_OK
-    );
+    PieceInsertSpec paste_spec = {
+        .generation = 1,
+        .offset = pos_mid + 1ULL,
+        .text = slice_from_parts(paste_buf.data, PASTE_SIZE),
+    };
+    TEST_ASSERT(piece_tree_insert(&tree, &root1, paste_spec, &actual_pos) == STATUS_OK);
     TEST_ASSERT(actual_pos == pos_mid);
 
     HeapBuf expected1 = { 0 };
@@ -160,11 +159,14 @@ static void test_utf8_snapping_persistence_and_compact(void) {
 
     NodeId gen1 = gen0;
     uint64_t ins_pos = 0;
-    TEST_ASSERT(piece_tree_insert(&tree, &gen1, 1, 2, slice_from_cstr("!"), &ins_pos) == STATUS_OK);
+    PieceInsertSpec ins1 = { .generation = 1, .offset = 2, .text = slice_from_cstr("!") };
+    PieceInsertSpec ins2 = { .generation = 1, .offset = 2, .text = slice_from_cstr("@") };
+    PieceInsertSpec ins3 = { .generation = 1, .offset = 3, .text = slice_from_cstr("#") };
+    TEST_ASSERT(piece_tree_insert(&tree, &gen1, ins1, &ins_pos) == STATUS_OK);
     TEST_ASSERT(ins_pos == 1);
-    TEST_ASSERT(piece_tree_insert(&tree, &gen1, 1, 2, slice_from_cstr("@"), &ins_pos) == STATUS_OK);
+    TEST_ASSERT(piece_tree_insert(&tree, &gen1, ins2, &ins_pos) == STATUS_OK);
     TEST_ASSERT(ins_pos == 2);
-    TEST_ASSERT(piece_tree_insert(&tree, &gen1, 1, 3, slice_from_cstr("#"), &ins_pos) == STATUS_OK);
+    TEST_ASSERT(piece_tree_insert(&tree, &gen1, ins3, &ins_pos) == STATUS_OK);
     TEST_ASSERT(ins_pos == 3);
     ByteSlice gen1_expected = slice_from_cstr(
         "a!@#\xE2\x82\xAC\xF0\x9F\x98\x80"
@@ -174,9 +176,11 @@ static void test_utf8_snapping_persistence_and_compact(void) {
     assert_tree_matches_slice(&tree, gen0, init_s);
 
     NodeId gen2 = gen1;
-    uint64_t del_pos = 0;
-    uint64_t del_len = 0;
-    TEST_ASSERT(piece_tree_delete(&tree, &gen2, 2, 5, 4, &del_pos, &del_len) == STATUS_OK);
+    PieceSpan del_span = { 0 };
+    PieceDeleteSpec del2 = { .generation = 2, .offset = 5, .length = 4 };
+    TEST_ASSERT(piece_tree_delete(&tree, &gen2, del2, &del_span) == STATUS_OK);
+    uint64_t del_pos = del_span.offset;
+    uint64_t del_len = del_span.length;
     TEST_ASSERT(del_pos == 4);
     TEST_ASSERT(del_len == 7);
     ByteSlice gen2_expected = slice_from_cstr("a!@#b\nline2\nline3");
@@ -185,12 +189,15 @@ static void test_utf8_snapping_persistence_and_compact(void) {
     assert_tree_matches_slice(&tree, gen0, init_s);
 
     NodeId gen3 = gen2;
-    TEST_ASSERT(
-        piece_tree_replace(
-            &tree, &gen3, 3, 6, 5, slice_from_cstr("MIDDLE\nNEW"), &del_pos, &del_len
-        )
-        == STATUS_OK
-    );
+    PieceReplaceSpec rep3 = {
+        .generation = 3,
+        .offset = 6,
+        .delete_length = 5,
+        .text = slice_from_cstr("MIDDLE\nNEW"),
+    };
+    TEST_ASSERT(piece_tree_replace(&tree, &gen3, rep3, &del_span) == STATUS_OK);
+    del_pos = del_span.offset;
+    del_len = del_span.length;
     TEST_ASSERT(del_pos == 6);
     TEST_ASSERT(del_len == 5);
     ByteSlice gen3_expected = slice_from_cstr("a!@#b\nMIDDLE\nNEW\nline3");
@@ -198,10 +205,10 @@ static void test_utf8_snapping_persistence_and_compact(void) {
 
     NodeId gen4 = gen3;
     uint32_t live_before_open = slab_live_count(tree.nodes);
-    TEST_ASSERT(
-        piece_tree_insert(&tree, &gen4, 4, 0, slice_from_cstr("TEMP"), &ins_pos) == STATUS_OK
-    );
-    TEST_ASSERT(piece_tree_delete(&tree, &gen4, 4, 0, 4, &del_pos, &del_len) == STATUS_OK);
+    PieceInsertSpec ins4 = { .generation = 4, .offset = 0, .text = slice_from_cstr("TEMP") };
+    PieceDeleteSpec del4 = { .generation = 4, .offset = 0, .length = 4 };
+    TEST_ASSERT(piece_tree_insert(&tree, &gen4, ins4, &ins_pos) == STATUS_OK);
+    TEST_ASSERT(piece_tree_delete(&tree, &gen4, del4, &del_span) == STATUS_OK);
     uint32_t live_before_compact = slab_live_count(tree.nodes);
     TEST_ASSERT(live_before_compact >= live_before_open);
     assert_tree_matches_slice(&tree, gen4, gen3_expected);
@@ -216,9 +223,8 @@ static void test_utf8_snapping_persistence_and_compact(void) {
     assert_tree_matches_slice(&tree, roots[3], gen3_expected);
 
     NodeId emptied = roots[3];
-    TEST_ASSERT(
-        piece_tree_delete(&tree, &emptied, 5, 0, gen3_expected.len, &del_pos, &del_len) == STATUS_OK
-    );
+    PieceDeleteSpec del5 = { .generation = 5, .offset = 0, .length = gen3_expected.len };
+    TEST_ASSERT(piece_tree_delete(&tree, &emptied, del5, &del_span) == STATUS_OK);
     TEST_ASSERT(node_id_is_null(emptied));
     assert_tree_matches_slice(&tree, emptied, slice_empty());
 
@@ -238,19 +244,20 @@ static void test_lines_and_streaming_cursor(void) {
 
     NodeId root = NODE_NULL;
     TEST_ASSERT(piece_tree_build_orig(&tree, &root) == STATUS_OK);
-    TEST_ASSERT(
-        piece_tree_insert(&tree, &root, 1, 7, slice_from_cstr("123"), nullptr) == STATUS_OK
-    );
-    TEST_ASSERT(
-        piece_tree_insert(
-            &tree, &root, 2, 10, slice_from_cstr("\xF0\x9F\x91\xA8\xE2\x80\x8D"), nullptr
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        piece_tree_insert(&tree, &root, 3, 17, slice_from_cstr("\xF0\x9F\x91\xA9"), nullptr)
-        == STATUS_OK
-    );
+    PieceInsertSpec ins_num = { .generation = 1, .offset = 7, .text = slice_from_cstr("123") };
+    PieceInsertSpec ins_man = {
+        .generation = 2,
+        .offset = 10,
+        .text = slice_from_cstr("\xF0\x9F\x91\xA8\xE2\x80\x8D"),
+    };
+    PieceInsertSpec ins_woman = {
+        .generation = 3,
+        .offset = 17,
+        .text = slice_from_cstr("\xF0\x9F\x91\xA9"),
+    };
+    TEST_ASSERT(piece_tree_insert(&tree, &root, ins_num, nullptr) == STATUS_OK);
+    TEST_ASSERT(piece_tree_insert(&tree, &root, ins_man, nullptr) == STATUS_OK);
+    TEST_ASSERT(piece_tree_insert(&tree, &root, ins_woman, nullptr) == STATUS_OK);
 
     ByteSlice full = slice_from_cstr(
         "alpha\nb123\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"

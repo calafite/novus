@@ -7,9 +7,9 @@
 
 #include "buffer/change.h"
 #include "buffer/observer.h"
-#include "buffer/piece_tree.h"
 #include "buffer/text_source.h"
 #include "buffer/undo.h"
+#include "buffer_test_internal.h"
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
@@ -18,6 +18,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "piece_tree_internal.h"
 #include "store_internal.h"
 
 #include <assert.h>
@@ -1048,15 +1049,20 @@ void buffer_mark_saved(Buffer* buffer) {
 ) {
     assert(buffer != nullptr);
     assert(buffer->open_gen != 0);
-    u64 actual_pos = 0;
-    u64 actual_del = 0;
-    ExecStatus status = piece_tree_replace(
-        &buffer->pieces, &buffer->active_root, buffer->open_gen, offset, deleted_length,
-        inserted_text, &actual_pos, &actual_del
-    );
+    PieceReplaceSpec replace_spec = {
+        .generation = buffer->open_gen,
+        .offset = offset,
+        .delete_length = deleted_length,
+        .text = inserted_text,
+    };
+    PieceSpan snapped = { 0 };
+    ExecStatus status =
+        piece_tree_replace(&buffer->pieces, &buffer->active_root, replace_spec, &snapped);
     if (status != STATUS_OK) {
         return status;
     }
+    u64 actual_pos = snapped.offset;
+    u64 actual_del = snapped.length;
     status =
         change_set_record_open(buffer->open_changes, actual_pos, actual_del, inserted_text.len);
     if (status != STATUS_OK) {
@@ -1860,23 +1866,49 @@ static const TextSourceVtable BUFFER_TEXT_VTABLE = {
 }
 
 /**
- * return a read-only pointer to the underlying piece tree.
+ * assert structural, balance, line count, and backing slice invariants on the active piece tree.
  *
- * @param buffer non-null buffer handle
- * @return const pointer to the internal piece tree
+ * @param buffer non-null buffer handle to verify
  */
-[[nodiscard]] const PieceTree* buffer_pieces(const Buffer* buffer) {
+void buffer_verify_invariants(const Buffer* buffer) {
     assert(buffer != nullptr);
-    return &buffer->pieces;
+    piece_tree_verify_invariants(&buffer->pieces, buffer->active_root);
 }
 
 /**
- * return the active piece tree root identifier.
+ * return live node count and backing slab capacity for the buffer piece tree.
+ *
+ * @param buffer non-null buffer handle to inspect
+ * @return value copy of the piece tree slab counters
+ */
+[[nodiscard]] BufferTreeStats buffer_tree_stats(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return (BufferTreeStats){
+        .live_nodes = slab_live_count(buffer->pieces.nodes),
+        .node_capacity = slab_capacity(buffer->pieces.nodes),
+    };
+}
+
+/**
+ * snap a buffer byte offset downward to a UTF-8 codepoint boundary.
  *
  * @param buffer non-null buffer handle
- * @return active root node identifier
+ * @param offset byte offset to snap
+ * @return snapped byte offset at or before offset
  */
-[[nodiscard]] NodeId buffer_active_root(const Buffer* buffer) {
+[[nodiscard]] u64 buffer_snap_codepoint_floor(const Buffer* buffer, u64 offset) {
     assert(buffer != nullptr);
-    return buffer->active_root;
+    return piece_tree_snap_codepoint_floor(&buffer->pieces, buffer->active_root, offset);
+}
+
+/**
+ * snap a buffer byte offset upward to a UTF-8 codepoint boundary.
+ *
+ * @param buffer non-null buffer handle
+ * @param offset byte offset to snap
+ * @return snapped byte offset at or after offset
+ */
+[[nodiscard]] u64 buffer_snap_codepoint_ceil(const Buffer* buffer, u64 offset) {
+    assert(buffer != nullptr);
+    return piece_tree_snap_codepoint_ceil(&buffer->pieces, buffer->active_root, offset);
 }

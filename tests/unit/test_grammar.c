@@ -4,7 +4,7 @@
  * modified: 2026-12-27
  */
 #include "buffer/buffer.h"
-#include "buffer/piece_tree.h"
+#include "buffer_test_internal.h"
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/mem.h"
@@ -232,7 +232,7 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
             == STATUS_OK
         );
     }
-    TEST_ASSERT(slab_live_count(buffer_pieces(fx.buf)->nodes) > 100);
+    TEST_ASSERT(buffer_tree_stats(fx.buf).live_nodes > 100U);
     grammar_parse_reset(fx.parse);
     gfx_finish(&fx);
     HeapBuf text = { 0 };
