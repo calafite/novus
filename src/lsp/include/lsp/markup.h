@@ -1,10 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -103,6 +104,7 @@ typedef struct {
  * keeping line wrapping. fails only when arena allocation fails.
  */
 [[nodiscard]] ExecStatus markup_render(
+    Allocator allocator,
     Arena* arena,
     ByteSlice markdown,
     MarkupOptions options,

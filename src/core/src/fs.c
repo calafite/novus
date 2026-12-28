@@ -446,13 +446,14 @@ static ExecStatus probe_resolved_prefix(
         return STATUS_ERR_INVALID;
     }
 
+    Allocator allocator = byte_buffer_allocator(out_real_path);
     ByteBuffer* rem = nullptr;
     ByteBuffer* next_rem = nullptr;
-    ExecStatus st = byte_buffer_create(allocator_heap(), 0, &rem);
+    ExecStatus st = byte_buffer_create(allocator, 0, &rem);
     if (st != STATUS_OK) {
         return st;
     }
-    st = byte_buffer_create(allocator_heap(), 0, &next_rem);
+    st = byte_buffer_create(allocator, 0, &next_rem);
     if (st != STATUS_OK) {
         byte_buffer_destroy(rem);
         return st;

@@ -203,7 +203,7 @@ typedef struct {
     assert(buffer != nullptr);
     assert(set != nullptr);
     ByteBuffer* scratch = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0U, &scratch));
+    TRY(byte_buffer_create(buffer_allocator(buffer), 0U, &scratch));
     ExecStatus status = STATUS_OK;
 
     TRY_CLEANUP(sel_set_encode(set, scratch));

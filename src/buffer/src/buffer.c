@@ -324,8 +324,8 @@ static ExecStatus buffer_alloc_shell(Allocator allocator, Buffer** out_buffer) {
     }
     Buffer* buffer = static_cast(Buffer*, raw_buffer);
     buffer->allocator = allocator;
-    orig_store_init_empty(&buffer->orig);
-    add_store_init(&buffer->add);
+    orig_store_init_empty(&buffer->orig, allocator);
+    add_store_init(&buffer->add, allocator);
 
     status = byte_buffer_create(allocator, 0, &buffer->file_path);
     if (status != STATUS_OK) {
@@ -374,7 +374,7 @@ fail:
     if (status != STATUS_OK) {
         goto fail;
     }
-    status = piece_tree_init(&buffer->pieces, &buffer->orig, &buffer->add, 16);
+    status = piece_tree_init(&buffer->pieces, allocator, &buffer->orig, &buffer->add, 16);
     if (status != STATUS_OK) {
         goto fail;
     }
@@ -463,7 +463,8 @@ static ExecStatus load_orig_file(
 static ExecStatus init_loaded_trees(Buffer* buffer, ByteSlice path, NodeId* out_root) {
     ExecStatus status = change_set_create(buffer->allocator, &buffer->open_changes);
     if (status == STATUS_OK) {
-        status = piece_tree_init(&buffer->pieces, &buffer->orig, &buffer->add, 16);
+        status =
+            piece_tree_init(&buffer->pieces, buffer->allocator, &buffer->orig, &buffer->add, 16);
     }
     NodeId initial_root = NODE_NULL;
     if (status == STATUS_OK) {
@@ -1885,4 +1886,15 @@ void buffer_verify_invariants(const Buffer* buffer) {
 [[nodiscard]] u64 buffer_snap_codepoint_ceil(const Buffer* buffer, u64 offset) {
     assert(buffer != nullptr);
     return piece_tree_snap_codepoint_ceil(&buffer->pieces, buffer->active_root, offset);
+}
+
+/**
+ * return the allocator owning a buffer handle and its managed state.
+ *
+ * @param buffer non-null buffer handle
+ * @return owning allocator copy
+ */
+[[nodiscard]] Allocator buffer_allocator(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->allocator;
 }

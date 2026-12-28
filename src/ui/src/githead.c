@@ -170,21 +170,23 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
 /**
  * reads and parses the HEAD file inside a resolved git metadata directory.
  *
+ * @param allocator valid allocator owning temporary buffers.
  * @param scratch temporary arena for filesystem calls.
  * @param git_dir resolved path to the git metadata directory.
  * @param out_head non-null output receiving the parsed HEAD record.
  * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
  */
 [[nodiscard]] static ExecStatus read_head_file(
+    Allocator allocator,
     Arena* scratch,
     ByteSlice git_dir,
     GitHead* out_head
 ) {
     ByteBuffer* path = nullptr;
     ByteBuffer* data = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &path);
+    ExecStatus status = byte_buffer_create(allocator, 0, &path);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &data);
+        status = byte_buffer_create(allocator, 0, &data);
     }
     if (status == STATUS_OK) {
         status = join_path(path, git_dir, SLICE_LIT("HEAD"));
@@ -205,6 +207,7 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
 /**
  * follows a gitdir indirection file and parses the referenced HEAD file.
  *
+ * @param allocator valid allocator owning temporary buffers.
  * @param scratch temporary arena for filesystem calls.
  * @param marker path to the .git indirection file.
  * @param container directory containing the .git file.
@@ -212,6 +215,7 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
  * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
  */
 [[nodiscard]] static ExecStatus follow_gitdir(
+    Allocator allocator,
     Arena* scratch,
     ByteSlice marker,
     ByteSlice container,
@@ -219,9 +223,9 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
 ) {
     ByteBuffer* data = nullptr;
     ByteBuffer* target = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &data);
+    ExecStatus status = byte_buffer_create(allocator, 0, &data);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &target);
+        status = byte_buffer_create(allocator, 0, &target);
     }
     if (status == STATUS_OK) {
         status = fs_read_file(scratch, marker, data);
@@ -237,7 +241,7 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
                 status = join_path(target, container, target_dir);
             }
             if (status == STATUS_OK && byte_buffer_length(target) > 0U) {
-                status = read_head_file(scratch, byte_buffer_slice(target), out_head);
+                status = read_head_file(allocator, scratch, byte_buffer_slice(target), out_head);
             }
         }
     } else if (status != STATUS_ERR_OOM) {
@@ -251,12 +255,19 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
 /**
  * walks up from a file path to the nearest repository marker and parses its HEAD.
  *
+ * @param allocator valid allocator owning temporary buffers.
  * @param scratch temporary arena used for filesystem resolution.
  * @param file_path path of the file whose repository is queried.
  * @param out_head non-null output receiving the resolved HEAD record.
  * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
  */
-[[nodiscard]] ExecStatus git_head_read(Arena* scratch, ByteSlice file_path, GitHead* out_head) {
+[[nodiscard]] ExecStatus git_head_read(
+    Allocator allocator,
+    Arena* scratch,
+    ByteSlice file_path,
+    GitHead* out_head
+) {
+    assert(allocator_is_valid(allocator));
     assert(scratch != nullptr);
     assert(out_head != nullptr);
     *out_head = (GitHead){ .kind = GIT_HEAD_NONE };
@@ -265,9 +276,9 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
     }
     ByteBuffer* real = nullptr;
     ByteBuffer* candidate = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &real);
+    ExecStatus status = byte_buffer_create(allocator, 0, &real);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &candidate);
+        status = byte_buffer_create(allocator, 0, &candidate);
     }
     if (status != STATUS_OK) {
         goto cleanup;
@@ -287,9 +298,9 @@ constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
         FileStat info = { 0 };
         if (fs_stat_path(scratch, marker, &info) == STATUS_OK) {
             if (S_ISDIR(static_cast(mode_t, info.mode))) {
-                status = read_head_file(scratch, marker, out_head);
+                status = read_head_file(allocator, scratch, marker, out_head);
             } else {
-                status = follow_gitdir(scratch, marker, folder, out_head);
+                status = follow_gitdir(allocator, scratch, marker, folder, out_head);
             }
             goto cleanup;
         }

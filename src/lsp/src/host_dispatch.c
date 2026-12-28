@@ -187,7 +187,7 @@ static ExecStatus answer_configuration(LspServer* server, yyjson_val* items, Lsp
  */
 static ExecStatus answer_workspace_folders(LspServer* server, LspJson* message) {
     ByteBuffer* uri = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &uri));
+    TRY(byte_buffer_create(server->allocator, 0, &uri));
     ExecStatus status = lsp_uri_from_path(byte_buffer_slice(server->root), uri);
     yyjson_mut_val* out = yyjson_mut_arr(message->doc);
     yyjson_mut_val* folder = yyjson_mut_arr_add_obj(message->doc, out);
@@ -206,7 +206,7 @@ static ExecStatus answer_workspace_folders(LspServer* server, LspJson* message) 
 static ExecStatus answer_apply_edit(Lsp* lsp, u32 index, yyjson_val* root, LspJson* message) {
     bool applied = false;
     ByteBuffer* reason = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &reason));
+    TRY(byte_buffer_create(lsp->allocator, 0, &reason));
     lfeat_apply_edit_request(lsp, index, lsp_json_get(root, "params"), &applied, reason);
     yyjson_mut_val* out = yyjson_mut_obj(message->doc);
     yyjson_mut_obj_add_bool(message->doc, out, "applied", applied);

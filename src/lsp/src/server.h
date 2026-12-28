@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/pages.h"
 #include "core/slice.h"
@@ -40,7 +41,12 @@ typedef struct {
 /**
  * spawn command in directory root with piped stdio streams and enter starting state.
  */
-[[nodiscard]] ExecStatus lsp_server_start(LspServer* server, ByteSlice command, ByteSlice root);
+[[nodiscard]] ExecStatus lsp_server_start(
+    LspServer* server,
+    Allocator allocator,
+    ByteSlice command,
+    ByteSlice root
+);
 
 /**
  * kill and reap the child process if live and release every owned buffer.

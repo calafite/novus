@@ -40,12 +40,15 @@ typedef struct {
 } MotionRun;
 
 /**
- * initialize an empty goal-column array.
+ * initialize an empty goal-column array bound to allocator.
  *
  * @param goals non-null goal column store to initialize
+ * @param allocator valid allocator owning goal column storage
  */
-void goal_cols_init(GoalCols* goals) {
+void goal_cols_init(GoalCols* goals, Allocator allocator) {
     assert(goals != nullptr);
+    assert(allocator_is_valid(allocator));
+    goals->allocator = allocator;
     goals->cols = nullptr;
 }
 
@@ -70,7 +73,7 @@ void goal_cols_destroy(GoalCols* goals) {
 [[nodiscard]] ExecStatus goal_cols_reset(GoalCols* goals, u64 count) {
     assert(goals != nullptr);
     if (goals->cols == nullptr) {
-        TRY(byte_buffer_create(allocator_heap(), 0, &goals->cols));
+        TRY(byte_buffer_create(goals->allocator, 0, &goals->cols));
     }
     TRY(byte_buffer_resize(goals->cols, count * static_cast(u64, sizeof(u32))));
     core_memset(byte_buffer_mutable_data(goals->cols), 0xFF, byte_buffer_length(goals->cols));
@@ -578,7 +581,7 @@ void goal_cols_destroy(GoalCols* goals) {
 [[nodiscard]] static ExecStatus finish_with_goals(SelectionSet* set, GoalCols* goals) {
     const u64 count = sel_set_count(set);
     ByteBuffer* scratch = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &scratch));
+    TRY(byte_buffer_create(goals->allocator, 0, &scratch));
     ExecStatus status =
         byte_buffer_resize(scratch, count * static_cast(u64, sizeof(TaggedSelection)));
     if (status != STATUS_OK) {

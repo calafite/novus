@@ -31,13 +31,13 @@
 constexpr u32 TRIGGER_CHARS_MAX = 64;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer owned by allocator when slot is null.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(Allocator allocator, ByteBuffer** slot) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -104,7 +104,7 @@ static ExecStatus config_slot(Lsp* lsp, ByteSlice language, u32* out_index) {
     u32 slot = 0;
     TRY(config_slot(lsp, language, &slot));
     LspConfig* config = &lsp->configs[slot];
-    TRY(ensure_buf(&config->command));
+    TRY(ensure_buf(lsp->allocator, &config->command));
     byte_buffer_clear(config->command);
     TRY(byte_buffer_append(config->command, command));
     config->crashes = 0;
@@ -134,7 +134,7 @@ static ExecStatus config_slot(Lsp* lsp, ByteSlice language, u32* out_index) {
     u32 slot = 0;
     TRY(config_slot(lsp, language, &slot));
     LspConfig* config = &lsp->configs[slot];
-    TRY(ensure_buf(&config->markers));
+    TRY(ensure_buf(lsp->allocator, &config->markers));
     byte_buffer_clear(config->markers);
     for (u32 index = 0; index < count; index += 1U) {
         u8 length = narrow_u8(markers[index].len);
@@ -152,7 +152,7 @@ static ExecStatus config_slot(Lsp* lsp, ByteSlice language, u32* out_index) {
     u32 slot = 0;
     TRY(config_slot(lsp, language, &slot));
     LspConfig* config = &lsp->configs[slot];
-    TRY(ensure_buf(&config->settings));
+    TRY(ensure_buf(lsp->allocator, &config->settings));
     byte_buffer_clear(config->settings);
     return byte_buffer_append(config->settings, json);
 }
@@ -474,7 +474,7 @@ static ExecStatus populate_initialize_params(
 static ExecStatus send_initialize(Lsp* lsp, u32 index) {
     LspServer* server = host_server_at(lsp, index);
     ByteBuffer* root_uri = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &root_uri));
+    TRY(byte_buffer_create(lsp->allocator, 0, &root_uri));
     ByteSlice root_slice = byte_buffer_slice(server->root);
     ExecStatus status = lsp_uri_from_path(root_slice, root_uri);
     u64 id = 0;
@@ -528,7 +528,7 @@ static ExecStatus send_initialize(Lsp* lsp, u32 index) {
     }
     LspServer* server = host_server_at(lsp, slot);
     ByteSlice cmd_slice = byte_buffer_slice(config->command);
-    ExecStatus status = lsp_server_start(server, cmd_slice, root);
+    ExecStatus status = lsp_server_start(server, lsp->allocator, cmd_slice, root);
     if (status != STATUS_OK) {
         if (status != STATUS_ERR_OOM) {
             report_status(lsp, host_cfg_lang(config), "cannot start the server process");

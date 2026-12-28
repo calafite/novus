@@ -1063,17 +1063,18 @@ static void free_node_ids(PieceTree* tree, const NodeId* ids, u64 count) {
  * append a node identifier to an inline-then-heap identifier list.
  *
  * @param list target identifier list
+ * @param allocator valid allocator used if list spills to heap storage
  * @param id node identifier to append
  * @return execution status; STATUS_OK on success or allocation failure status
  */
-static ExecStatus piece_id_list_push(PieceIdList* list, NodeId id) {
+static ExecStatus piece_id_list_push(PieceIdList* list, Allocator allocator, NodeId id) {
     if (!list->use_heap && list->inline_count < 16U) {
         list->inline_ids[list->inline_count] = id;
         list->inline_count += 1U;
         return STATUS_OK;
     }
     if (!list->use_heap) {
-        TRY(byte_buffer_create(allocator_heap(), 0, &list->heap_ids));
+        TRY(byte_buffer_create(allocator, 0, &list->heap_ids));
         TRY(byte_buffer_append(
             list->heap_ids, slice_from_parts(
                                 reinterpret_cast(const u8*, list->inline_ids),
@@ -1137,7 +1138,7 @@ static ExecStatus build_add_pieces_tree(
         };
         NodeId id = NODE_NULL;
         TRY_CLEANUP(alloc_piece_node(tree, spec, &id));
-        status = piece_id_list_push(&list, id);
+        status = piece_id_list_push(&list, tree->allocator, id);
         if (status != STATUS_OK) {
             slab_free(tree->nodes, id.raw);
             goto cleanup;
@@ -1343,21 +1344,24 @@ static void cursor_advance_prev(PieceCursor* cursor) {
  */
 [[nodiscard]] ExecStatus piece_tree_init(
     PieceTree* tree,
+    Allocator allocator,
     OrigStore* orig,
     AddStore* add,
     u32 initial_cap
 ) {
     assert(tree != nullptr);
+    assert(allocator_is_valid(allocator));
     assert(orig != nullptr);
     assert(add != nullptr);
     *tree = (PieceTree){
+        .allocator = allocator,
         .nodes = nullptr,
         .last_compact_cap = 0,
         .orig = orig,
         .add = add,
     };
     ExecStatus status = slab_create(
-        allocator_heap(), static_cast(u32, sizeof(PieceNode)), static_cast(u32, alignof(PieceNode)),
+        allocator, static_cast(u32, sizeof(PieceNode)), static_cast(u32, alignof(PieceNode)),
         initial_cap, &tree->nodes
     );
     if (status == STATUS_OK) {
@@ -1393,7 +1397,7 @@ void piece_tree_destroy(PieceTree* tree) {
         return STATUS_OK;
     }
     ByteBuffer* ids_buf = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &ids_buf));
+    TRY(byte_buffer_create(tree->allocator, 0, &ids_buf));
     u64 offset = 0;
     ExecStatus status = STATUS_OK;
     while (offset < orig.len) {
@@ -1962,7 +1966,7 @@ static ExecStatus mark_reachable_nodes(
     u32* out_reachable
 ) {
     ByteBuffer* stack_buf = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &stack_buf));
+    TRY(byte_buffer_create(tree->allocator, 0, &stack_buf));
     u32 reachable = 0;
     ExecStatus status = STATUS_OK;
     for (u64 root_idx = 0; root_idx < root_count; root_idx += 1U) {
@@ -2004,7 +2008,7 @@ static ExecStatus build_compacted_pool(
     u32 new_cap = max_u32(16U, reachable + 1U);
     SlabPool* new_pool = nullptr;
     TRY(slab_create(
-        allocator_heap(), static_cast(u32, sizeof(PieceNode)), static_cast(u32, alignof(PieceNode)),
+        tree->allocator, static_cast(u32, sizeof(PieceNode)), static_cast(u32, alignof(PieceNode)),
         new_cap, &new_pool
     ));
     for (u32 index = 1U; index < old_limit; index += 1U) {
@@ -2046,7 +2050,7 @@ static ExecStatus build_compacted_pool(
     assert(roots != nullptr || root_count == 0);
     u32 old_limit = slab_capacity(tree->nodes);
     ByteBuffer* mark_buf = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &mark_buf));
+    TRY(byte_buffer_create(tree->allocator, 0, &mark_buf));
     ExecStatus status = STATUS_OK;
     TRY_CLEANUP(
         byte_buffer_resize(mark_buf, static_cast(u64, old_limit) * static_cast(u64, sizeof(u32)))

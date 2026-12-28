@@ -71,6 +71,14 @@ constexpr u64 DEFAULT_MMAP_THRESHOLD = 1024ULL * 1024ULL;
 [[nodiscard]] ExecStatus buffer_create_empty(Allocator allocator, Buffer** out_buffer);
 
 /**
+ * return the allocator owning a buffer handle and its managed state.
+ *
+ * @param buffer non-null buffer handle
+ * @return owning allocator copy
+ */
+[[nodiscard]] Allocator buffer_allocator(const Buffer* buffer);
+
+/**
  * open a file into a newly allocated buffer, creating an empty named buffer when missing.
  *
  * leaves out_buffer set to null on error.

@@ -43,6 +43,7 @@ struct LspDoc {
 };
 
 struct LspServer {
+    Allocator allocator;
     LspServerState state;
     u32 config;
     ByteBuffer* root;

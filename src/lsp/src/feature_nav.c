@@ -127,8 +127,8 @@ static ExecStatus nav_text_init(NavText* loader, Lsp* lsp, u32 server_index, Are
         .srv_idx = server_index,
         .arena = arena,
     };
-    lsp_mirror_init(&loader->temp, allocator_heap());
-    return byte_buffer_create(allocator_heap(), 0, &loader->path);
+    lsp_mirror_init(&loader->temp, lsp->allocator);
+    return byte_buffer_create(lsp->allocator, 0, &loader->path);
 }
 
 /**
@@ -167,7 +167,7 @@ static ExecStatus nav_text_load(NavText* loader, ByteSlice path) {
     } else {
         ArenaMark mark = arena_mark(loader->arena);
         ByteBuffer* data = nullptr;
-        status = byte_buffer_create(allocator_heap(), 0, &data);
+        status = byte_buffer_create(loader->lsp->allocator, 0, &data);
         if (status == STATUS_OK) {
             status = fs_read_file(loader->arena, path, data);
         }
@@ -331,9 +331,9 @@ static ExecStatus push_location_entry(
 ) {
     ByteBuffer* label_copy = nullptr;
     ByteBuffer* path_copy = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &label_copy);
+    ExecStatus status = byte_buffer_create(loader->lsp->allocator, 0, &label_copy);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &path_copy);
+        status = byte_buffer_create(loader->lsp->allocator, 0, &path_copy);
     }
     if (status == STATUS_OK) {
         status = build_label(loader, local_path, target->point, label_copy);
@@ -385,7 +385,7 @@ static ExecStatus push_location_entry(
 static ExecStatus list_targets(NavText* loader, const ByteBuffer* uris, const ByteBuffer* targets) {
     LocationLists lists = { 0 };
     ByteBuffer* path = nullptr;
-    Allocator allocator = allocator_heap();
+    Allocator allocator = loader->lsp->allocator;
     ExecStatus status = byte_buffer_create(allocator, 0, &lists.labels);
     if (status == STATUS_OK) {
         status = byte_buffer_create(allocator, 0, &lists.paths);
@@ -471,7 +471,7 @@ static ExecStatus open_single_target(
     const NavTarget* target
 ) {
     ByteBuffer* path = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    TRY(byte_buffer_create(loader->lsp->allocator, 0, &path));
     ExecStatus status = lsp_uri_to_path(
         slice_from_parts(byte_buffer_data(uris) + target->uri_off, target->uri_len), path
     );
@@ -498,9 +498,9 @@ void lfeat_on_navigate(Lsp* lsp, u32 server_index, const LspPending* pending, yy
     ByteBuffer* targets = nullptr;
     Arena* arena = nullptr;
     NavText loader = { 0 };
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &uris);
+    ExecStatus status = byte_buffer_create(lsp->allocator, 0, &uris);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &targets);
+        status = byte_buffer_create(lsp->allocator, 0, &targets);
     }
     if (status == STATUS_OK) {
         status = arena_create(NAV_ARENA_BYTES, &arena);
@@ -634,7 +634,7 @@ static ExecStatus try_hint_target(
     ExecStatus status = nav_text_init(&loader, lsp, context->srv_idx, arena);
     ByteBuffer* path = nullptr;
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &path);
+        status = byte_buffer_create(lsp->allocator, 0, &path);
     }
     for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
         LspHintLoc target = { 0 };

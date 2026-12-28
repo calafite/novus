@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -22,7 +23,9 @@ static MarkupDoc render(Arena** arena, const char* md, uint32_t width) {
     TEST_ASSERT(arena_create(1U << 16, arena) == STATUS_OK);
     MarkupOptions options = { .width = width, .max_lines = 64, .max_bytes = 4096 };
     MarkupDoc doc = { 0 };
-    TEST_ASSERT(markup_render(*arena, slice_from_cstr(md), options, &doc) == STATUS_OK);
+    TEST_ASSERT(
+        markup_render(allocator_heap(), *arena, slice_from_cstr(md), options, &doc) == STATUS_OK
+    );
     for (uint32_t i = 0; i < doc.count; i += 1U) {
         TEST_ASSERT(doc.lines[i].text.len == doc.lines[i].styles.len);
     }
@@ -185,7 +188,10 @@ static void test_fenced_tabs_over_lexer_limit(void) {
     TEST_ASSERT(arena_create(1U << 20, &arena) == STATUS_OK);
     MarkupOptions options = { .width = WIDE, .max_lines = 512, .max_bytes = 1U << 18 };
     MarkupDoc doc = { 0 };
-    TEST_ASSERT(markup_render(arena, slice_from_parts(input, len), options, &doc) == STATUS_OK);
+    TEST_ASSERT(
+        markup_render(allocator_heap(), arena, slice_from_parts(input, len), options, &doc)
+        == STATUS_OK
+    );
     bool found_type = false;
     for (uint32_t line = 0; line < doc.count; line += 1U) {
         if (span_token(&doc, line, "int", TOKEN_TYPE)) {
@@ -207,7 +213,10 @@ static void test_fenced_tabs_over_lexer_limit(void) {
     TEST_ASSERT(arena_create(1U << 22, &arena) == STATUS_OK);
     options.max_lines = 1024;
     options.max_bytes = 1U << 20;
-    TEST_ASSERT(markup_render(arena, slice_from_parts(input, len), options, &doc) == STATUS_OK);
+    TEST_ASSERT(
+        markup_render(allocator_heap(), arena, slice_from_parts(input, len), options, &doc)
+        == STATUS_OK
+    );
     found_type = false;
     for (uint32_t line = 0; line < doc.count; line += 1U) {
         if (span_token(&doc, line, "int", TOKEN_TYPE)) {
@@ -237,7 +246,10 @@ static void test_fenced_syntax_state_and_fallback(void) {
     TEST_ASSERT(arena_create(1U << 16, &arena) == STATUS_OK);
     MarkupOptions options = { .width = WIDE, .max_lines = 64, .max_bytes = 4096, .literal = true };
     TEST_ASSERT(
-        markup_render(arena, slice_from_cstr("```c\nconst x = 1;\n```"), options, &doc) == STATUS_OK
+        markup_render(
+            allocator_heap(), arena, slice_from_cstr("```c\nconst x = 1;\n```"), options, &doc
+        )
+        == STATUS_OK
     );
     TEST_ASSERT(doc.count == 3U && all_style(&doc, 1, 0));
     arena_destroy(arena);
@@ -407,10 +419,10 @@ static void test_limits(void) {
     MarkupOptions lines = { .width = 20, .max_lines = 3, .max_bytes = 4096 };
     MarkupDoc doc = { 0 };
     ByteSlice md = slice_from_cstr("a\nb\nc\nd\ne\nf");
-    TEST_ASSERT(markup_render(arena, md, lines, &doc) == STATUS_OK);
+    TEST_ASSERT(markup_render(allocator_heap(), arena, md, lines, &doc) == STATUS_OK);
     TEST_ASSERT(doc.count == 3U);
     MarkupOptions bytes = { .width = 20, .max_lines = 64, .max_bytes = 5 };
-    TEST_ASSERT(markup_render(arena, md, bytes, &doc) == STATUS_OK);
+    TEST_ASSERT(markup_render(allocator_heap(), arena, md, bytes, &doc) == STATUS_OK);
     TEST_ASSERT(doc.count == 5U);
     arena_destroy(arena);
 }
@@ -542,7 +554,8 @@ static void test_input_cut_on_char_boundary(void) {
     MarkupOptions options = { .width = 80, .max_lines = 20000, .max_bytes = 1U << 21 };
     MarkupDoc doc = { 0 };
     TEST_ASSERT(
-        markup_render(arena, slice_from_parts(input, CUT + 2U), options, &doc) == STATUS_OK
+        markup_render(allocator_heap(), arena, slice_from_parts(input, CUT + 2U), options, &doc)
+        == STATUS_OK
     );
     TEST_ASSERT(doc.count > 0U && lines_valid(&doc, 80) && doc.truncated);
     arena_destroy(arena);
@@ -565,7 +578,8 @@ static void test_long_line_cut(void) {
     MarkupOptions options = { .width = 80, .max_lines = 400, .max_bytes = 1U << 16 };
     MarkupDoc doc = { 0 };
     TEST_ASSERT(
-        markup_render(arena, slice_from_parts(input, CUT + 4U), options, &doc) == STATUS_OK
+        markup_render(allocator_heap(), arena, slice_from_parts(input, CUT + 4U), options, &doc)
+        == STATUS_OK
     );
     TEST_ASSERT(doc.truncated && lines_valid(&doc, 80));
     TEST_ASSERT(doc.count > 1U && line_is(&doc, doc.count - 1U, "b"));
@@ -579,7 +593,7 @@ static void test_truncated_flag(void) {
     MarkupOptions options = { .width = 10, .max_lines = 2, .max_bytes = 4096 };
     MarkupDoc doc = { 0 };
     ByteSlice input = slice_from_cstr("one\n\ntwo\n\nthree");
-    TEST_ASSERT(markup_render(arena, input, options, &doc) == STATUS_OK);
+    TEST_ASSERT(markup_render(allocator_heap(), arena, input, options, &doc) == STATUS_OK);
     TEST_ASSERT(doc.truncated && doc.count == 1U);
     arena_destroy(arena);
     doc = render(&arena, "one\n\ntwo", WIDE);
@@ -642,7 +656,7 @@ static void test_literal_wrap(void) {
     MarkupOptions options = { .width = 6, .max_lines = 16, .max_bytes = 1024, .literal = true };
     MarkupDoc doc = { 0 };
     ByteSlice input = slice_from_cstr("  *a* `b`\tc  \n\n\n  d eeeeeeee");
-    TEST_ASSERT(markup_render(arena, input, options, &doc) == STATUS_OK);
+    TEST_ASSERT(markup_render(allocator_heap(), arena, input, options, &doc) == STATUS_OK);
     TEST_ASSERT(doc.count == 6U);
     TEST_ASSERT(line_is(&doc, 0, "*a*") && line_is(&doc, 1, "`b` c") && line_is(&doc, 2, ""));
     TEST_ASSERT(line_is(&doc, 3, "d") && line_is(&doc, 4, "eeeeee") && line_is(&doc, 5, "ee"));

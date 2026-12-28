@@ -14,13 +14,15 @@
 #include <assert.h>
 
 /**
- * initialize an original store to the empty state.
+ * initialize an original store to the empty state bound to allocator.
  *
  * @param store original store to initialize
+ * @param allocator valid allocator owning backing allocations
  */
-void orig_store_init_empty(OrigStore* store) {
+void orig_store_init_empty(OrigStore* store, Allocator allocator) {
     assert(store != nullptr);
-    *store = (OrigStore){ 0 };
+    assert(allocator_is_valid(allocator));
+    *store = (OrigStore){ .allocator = allocator };
 }
 
 /**
@@ -40,7 +42,7 @@ void orig_store_init_empty(OrigStore* store) {
 ) {
     assert(store != nullptr);
     orig_store_destroy(store);
-    return mapped_buffer_load(allocator_heap(), descriptor, size, mmap_threshold, &store->backing);
+    return mapped_buffer_load(store->allocator, descriptor, size, mmap_threshold, &store->backing);
 }
 
 /**
@@ -53,7 +55,7 @@ void orig_store_init_empty(OrigStore* store) {
 [[nodiscard]] ExecStatus orig_store_from_slice(OrigStore* store, ByteSlice source) {
     assert(store != nullptr);
     orig_store_destroy(store);
-    return mapped_buffer_from_slice(allocator_heap(), source, &store->backing);
+    return mapped_buffer_from_slice(store->allocator, source, &store->backing);
 }
 
 /**
@@ -132,12 +134,15 @@ static ByteBuffer* add_page_at(const AddStore* store, u64 index) {
 }
 
 /**
- * initialize an append-only add store to the empty state.
+ * initialize an append-only add store to the empty state bound to allocator.
  *
  * @param store add store to initialize
+ * @param allocator valid allocator owning page buffers
  */
-void add_store_init(AddStore* store) {
+void add_store_init(AddStore* store, Allocator allocator) {
     assert(store != nullptr);
+    assert(allocator_is_valid(allocator));
+    store->allocator = allocator;
     store->pages = nullptr;
 }
 
@@ -195,14 +200,14 @@ void add_store_destroy(AddStore* store) {
         return STATUS_ERR_OVERFLOW;
     }
     if (store->pages == nullptr) {
-        ExecStatus status = byte_buffer_create(allocator_heap(), 0, &store->pages);
+        ExecStatus status = byte_buffer_create(store->allocator, 0, &store->pages);
         if (status != STATUS_OK) {
             return status;
         }
     }
     u64 page_cap = max_u64(static_cast(u64, PIECE_MAX_BYTES), data.len);
     ByteBuffer* new_page = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), page_cap, &new_page);
+    ExecStatus status = byte_buffer_create(store->allocator, page_cap, &new_page);
     if (status != STATUS_OK) {
         return status;
     }

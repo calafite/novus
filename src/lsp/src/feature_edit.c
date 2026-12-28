@@ -241,7 +241,7 @@ static ExecStatus doc_text(
     }
     ArenaMark mark = arena_mark(state->arena);
     ByteBuffer* data = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &data);
+    ExecStatus status = byte_buffer_create(state->lsp->allocator, 0, &data);
     if (status == STATUS_OK) {
         status = fs_read_file(state->arena, path, data);
     }
@@ -291,7 +291,7 @@ static ExecStatus ensure_edit_doc(EditState* state, ByteSlice path_slice, EditDo
         return fail_edit(state, "the edit changes too many files");
     }
     EditDoc fresh = { .buffer_id = lfeat_find_buffer(state->lsp, state->arena, path_slice) };
-    Allocator allocator = allocator_heap();
+    Allocator allocator = state->lsp->allocator;
     ExecStatus status = byte_buffer_create(allocator, 0, &fresh.path);
     if (status == STATUS_OK) {
         status = byte_buffer_create(allocator, 0, &fresh.edits);
@@ -324,7 +324,7 @@ static ExecStatus gather_doc(
     yyjson_val* edits
 ) {
     ByteBuffer* path = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    TRY(byte_buffer_create(state->lsp->allocator, 0, &path));
     ExecStatus status = lsp_uri_to_path(lsp_json_slice(uri), path);
     if (status == STATUS_ERR_INVALID) {
         byte_buffer_destroy(path);
@@ -449,8 +449,8 @@ static ExecStatus commit_edit_docs(Lsp* lsp, EditState* state, LfEditStats* out_
 ) {
     *out_stats = (LfEditStats){ 0 };
     EditState state = { .lsp = lsp, .srv_idx = server_index, .failure = out_failure };
-    lsp_mirror_init(&state.temp, allocator_heap());
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &state.docs);
+    lsp_mirror_init(&state.temp, lsp->allocator);
+    ExecStatus status = byte_buffer_create(lsp->allocator, 0, &state.docs);
     if (status == STATUS_OK) {
         status = arena_create(EDIT_ARENA_BYTES, &state.arena);
     }
@@ -506,7 +506,7 @@ static void report_edit(const Lsp* lsp, const char* what, const LfEditStats* sta
 static ExecStatus apply_and_report(Lsp* lsp, u32 server_index, yyjson_val* edit, const char* what) {
     LfEditStats stats = { 0 };
     ByteBuffer* failure = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &failure));
+    TRY(byte_buffer_create(lsp->allocator, 0, &failure));
     ExecStatus status = lfeat_apply_workspace_edit(lsp, server_index, edit, &stats, failure);
     if (status == STATUS_OK) {
         report_edit(lsp, what, &stats);
@@ -725,7 +725,7 @@ void lfeat_on_format(Lsp* lsp, u32 server_index, const LspPending* pending, yyjs
     }
     const LspDoc* document = host_doc_of(lsp, pending->buffer);
     ByteBuffer* edits = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &edits);
+    ExecStatus status = byte_buffer_create(lsp->allocator, 0, &edits);
     if (status == STATUS_OK) {
         status = lfeat_parse_text_edits(
             result, &document->mirror, lsp->servers[server_index].enc, edits
@@ -944,7 +944,7 @@ static ExecStatus add_diagnostics(
 /**
  * serialize one enabled code action JSON value into actions storage.
  */
-static ExecStatus keep_action(LspActions* actions, yyjson_val* action) {
+static ExecStatus keep_action(LspActions* actions, Allocator allocator, yyjson_val* action) {
     usize length = 0;
     char* text = yyjson_val_write_opts(action, 0, lsp_json_alc(), &length, nullptr);
     if (text == nullptr) {
@@ -952,10 +952,10 @@ static ExecStatus keep_action(LspActions* actions, yyjson_val* action) {
     }
     ExecStatus status = STATUS_OK;
     if (actions->json == nullptr) {
-        status = byte_buffer_create(allocator_heap(), 0, &actions->json);
+        status = byte_buffer_create(allocator, 0, &actions->json);
     }
     if (status == STATUS_OK && actions->spans == nullptr) {
-        status = byte_buffer_create(allocator_heap(), 0, &actions->spans);
+        status = byte_buffer_create(allocator, 0, &actions->spans);
     }
     if (status == STATUS_OK) {
         u32 span[2] = { narrow_u32(byte_buffer_length(actions->json)), narrow_u32(length) };
@@ -986,12 +986,13 @@ void lfeat_on_code_actions(
     if (!lsp_response_current(lsp, pending) || !lfeat_focus_is(lsp, pending->buffer)) {
         return;
     }
-    LspActions* actions = &host_ui(lsp)->actions;
+    LspUi* ui = host_ui(lsp);
+    LspActions* actions = &ui->actions;
     actions->valid = false;
     byte_buffer_clear(actions->json);
     byte_buffer_clear(actions->spans);
     ByteBuffer* items = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &items);
+    ExecStatus status = byte_buffer_create(lsp->allocator, 0, &items);
     u32 kept = 0;
     yyjson_arr_iter iter = yyjson_arr_iter_with(result);
     while (status == STATUS_OK && yyjson_is_arr(result)) {
@@ -1006,7 +1007,7 @@ void lfeat_on_code_actions(
         if (title.len == 0 || lsp_json_get(one, "disabled") != nullptr) {
             continue;
         }
-        status = keep_action(actions, one);
+        status = keep_action(actions, ui->allocator, one);
         if (status == STATUS_OK) {
             LspActionItem entry = {
                 .title = slice_take(title, ACTION_TITLE_MAX),

@@ -801,7 +801,8 @@ typedef struct {
     if (status != STATUS_OK || scope->bad) {
         return status;
     }
-    Allocator allocator = allocator_heap();
+    LangConf* conf = load->port.runtime.langconf(load->port.context);
+    Allocator allocator = langconf_allocator(conf);
     ByteBuffer* cmd_buf = nullptr;
     ByteBuffer* json_buf = nullptr;
     TRY(byte_buffer_create(allocator, 0, &cmd_buf));
@@ -817,7 +818,6 @@ typedef struct {
         }
     }
     if (status == STATUS_OK) {
-        LangConf* conf = load->port.runtime.langconf(load->port.context);
         status = langconf_server_put(
             conf, name, byte_buffer_slice(cmd_buf), byte_buffer_slice(json_buf)
         );
@@ -998,12 +998,16 @@ cleanup:
 /**
  * format and store the optional external formatter command line on entry.
  */
-[[nodiscard]] static ExecStatus apply_formatter(LangEntry* entry, const PendingLang* pending) {
+[[nodiscard]] static ExecStatus apply_formatter(
+    Allocator allocator,
+    LangEntry* entry,
+    const PendingLang* pending
+) {
     if (!pending->has_formatter) {
         return STATUS_OK;
     }
     ByteBuffer* command = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &command));
+    TRY(byte_buffer_create(allocator, 0, &command));
     ExecStatus status =
         build_command(command, pending->formatter, pending->args, pending->arg_count);
     if (status == STATUS_OK) {
@@ -1052,7 +1056,7 @@ cleanup:
     if (pending->has_prefer) {
         langconf_prefer_tool(entry, pending->prefer_formatter);
     }
-    TRY(apply_formatter(entry, pending));
+    TRY(apply_formatter(langconf_allocator(conf), entry, pending));
     TRY(apply_servers(scope, pending));
     return apply_grammar(scope, pending);
 }
@@ -1143,8 +1147,9 @@ cleanup:
     if (langconf_skip_languages(conf)) {
         return STATUS_OK;
     }
+    Allocator allocator = langconf_allocator(conf);
     ByteBuffer* path = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    TRY(byte_buffer_create(allocator, 0, &path));
     bool custom = false;
     bool present = false;
     ExecStatus status = resolve_languages_path(conf, path, &custom, &present);
@@ -1153,7 +1158,7 @@ cleanup:
     if (status != STATUS_OK || !present) {
         goto cleanup;
     }
-    status = byte_buffer_create(allocator_heap(), 0, &data);
+    status = byte_buffer_create(allocator, 0, &data);
     if (status != STATUS_OK) {
         goto cleanup;
     }
@@ -1171,7 +1176,7 @@ cleanup:
     if (status != STATUS_OK) {
         goto cleanup;
     }
-    status = toml_doc_create(allocator_heap(), &document);
+    status = toml_doc_create(allocator, &document);
     if (status != STATUS_OK) {
         goto cleanup;
     }
@@ -1331,10 +1336,11 @@ static void announce_reload(ConfigPort port) {
     if (!grammar_id_is_null(existing) && grammar_lang_is_loaded(grammars, existing)) {
         return STATUS_OK;
     }
+    Allocator allocator = langconf_allocator(conf);
     ByteBuffer* so_buf = nullptr;
     ByteBuffer* hl_buf = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &so_buf));
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &hl_buf);
+    TRY(byte_buffer_create(allocator, 0, &so_buf));
+    ExecStatus status = byte_buffer_create(allocator, 0, &hl_buf);
     ArenaMark mark = arena_mark(scratch);
     if (status == STATUS_OK) {
         status = build_subpath(so_buf, cfg_dir, "grammars/", name, ".so");
@@ -1390,8 +1396,9 @@ cleanup:
  * discover and load installed tree-sitter grammars from the config directory.
  */
 [[nodiscard]] static ExecStatus load_installed_grammars(ConfigPort port, Arena* scratch) {
+    const LangConf* conf = port.runtime.langconf_const(port.context);
     ByteBuffer* raw_dir = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &raw_dir));
+    TRY(byte_buffer_create(langconf_allocator(conf), 0, &raw_dir));
     ExecStatus status = fs_config_dir(raw_dir);
     if (status == STATUS_ERR_NOT_FOUND) {
         byte_buffer_destroy(raw_dir);
@@ -1708,8 +1715,7 @@ static void collector_destroy(ErrorCollector* collector) {
 /**
  * allocate the scratch buffers required by an ErrorCollector instance.
  */
-[[nodiscard]] static ExecStatus collector_init(ErrorCollector* collector) {
-    Allocator allocator = allocator_heap();
+[[nodiscard]] static ExecStatus collector_init(Allocator allocator, ErrorCollector* collector) {
     *collector = (ErrorCollector){ 0 };
     TRY(byte_buffer_create(allocator, 0, &collector->cache.data));
     TRY(byte_buffer_create(allocator, 0, &collector->label_pool));
@@ -1731,7 +1737,7 @@ static void collector_destroy(ErrorCollector* collector) {
         return STATUS_OK;
     }
     ErrorCollector collector = { 0 };
-    ExecStatus status = collector_init(&collector);
+    ExecStatus status = collector_init(langconf_allocator(conf), &collector);
     u32 total = 0U;
     if (status == STATUS_OK) {
         status = collect_error_items(port, scratch, &collector, &total);

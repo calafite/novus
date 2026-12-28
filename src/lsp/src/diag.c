@@ -223,7 +223,7 @@ static void merge_run(const LspDiag* source, LspDiag* target, u64 low, u64 middl
         return STATUS_OK;
     }
     ByteBuffer* scratch = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &scratch));
+    TRY(byte_buffer_create(set->allocator, 0, &scratch));
     u64 byte_len = byte_buffer_length(set->items);
     ExecStatus status = byte_buffer_resize(scratch, byte_len);
     LspDiag* source = items_mut(set);

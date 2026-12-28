@@ -5,6 +5,7 @@
  */
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -453,24 +454,30 @@ static void test_git_head_variants(void) {
     GitHead head = { 0 };
 
     test_fmt(path, sizeof(path), "%s/a/src/deep/f.c", t.dir);
-    TEST_ASSERT(git_head_read(scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(
+        git_head_read(allocator_heap(), scratch, slice_from_cstr(path), &head) == STATUS_OK
+    );
     TEST_ASSERT(head.kind == GIT_HEAD_BRANCH);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("main")));
 
     test_fmt(path, sizeof(path), "%s/b/src/g.c", t.dir);
-    TEST_ASSERT(git_head_read(scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(
+        git_head_read(allocator_heap(), scratch, slice_from_cstr(path), &head) == STATUS_OK
+    );
     TEST_ASSERT(head.kind == GIT_HEAD_BRANCH);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("wt-branch")));
 
     test_fmt(path, sizeof(path), "%s/c/h.c", t.dir);
-    TEST_ASSERT(git_head_read(scratch, slice_from_cstr(path), &head) == STATUS_OK);
+    TEST_ASSERT(
+        git_head_read(allocator_heap(), scratch, slice_from_cstr(path), &head) == STATUS_OK
+    );
     TEST_ASSERT(head.kind == GIT_HEAD_DETACHED);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("0123456")));
 
     ByteSlice nowhere = slice_from_cstr("/nonexistent-novus/x.c");
-    TEST_ASSERT(git_head_read(scratch, nowhere, &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(allocator_heap(), scratch, nowhere, &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_NONE);
-    TEST_ASSERT(git_head_read(scratch, slice_empty(), &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(allocator_heap(), scratch, slice_empty(), &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_NONE);
     TEST_ASSERT(git_head_parse(slice_from_cstr("garbage")).kind == GIT_HEAD_NONE);
     arena_destroy(scratch);

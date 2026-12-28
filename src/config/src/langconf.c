@@ -1002,3 +1002,11 @@ void langconf_cap_pool(LangConf* conf, u64 limit) {
     pairs->set = true;
     return true;
 }
+
+/**
+ * return the allocator owning a language configuration store.
+ */
+[[nodiscard]] Allocator langconf_allocator(const LangConf* conf) {
+    assert(conf != nullptr);
+    return conf->allocator;
+}

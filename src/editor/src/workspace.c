@@ -1227,7 +1227,7 @@ static ExecStatus fresh_selection(const Buffer* buffer, SelectionSet** out_set) 
         .buffer = buffer,
         .cfg = ws_buffer_layout(workspace, ws_slot_mut(workspace, buffer)),
     };
-    goal_cols_init(&view->goals);
+    goal_cols_init(&view->goals, allocator_heap());
     ExecStatus status = layout_cache_create(allocator_heap(), &view->cache);
     if (status == STATUS_OK) {
         status = fresh_selection(ws_slot_mut(workspace, buffer)->buf, &view->sel);
@@ -1254,7 +1254,7 @@ static ExecStatus fresh_selection(const Buffer* buffer, SelectionSet** out_set) 
         .cfg = source->cfg,
         .anchor = source->anchor,
     };
-    goal_cols_init(&view->goals);
+    goal_cols_init(&view->goals, allocator_heap());
     ExecStatus status = layout_cache_create(allocator_heap(), &view->cache);
     if (status == STATUS_OK) {
         status = sel_set_clone(allocator_heap(), source->sel, &view->sel);
@@ -1317,7 +1317,7 @@ ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     assert(!ws_slot_mut(workspace, ws_view(workspace, view)->buffer)->group_open);
     SelectionSet* fresh = nullptr;
     GoalCols goals = { 0 };
-    goal_cols_init(&goals);
+    goal_cols_init(&goals, allocator_heap());
     job_cancel_view(workspace, view);
     filter_view_gone(workspace, view);
     ExecStatus status = fresh_selection(ws_slot_mut(workspace, buffer)->buf, &fresh);

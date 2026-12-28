@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/markup.h"
 
@@ -798,14 +798,21 @@ static u64 longest_line(ByteSlice text) {
 /**
  * render markdown into bounded, styled, wrapped display lines allocated from arena.
  */
-ExecStatus markup_render(Arena* arena, ByteSlice markdown, MarkupOptions options, MarkupDoc* out) {
+ExecStatus markup_render(
+    Allocator allocator,
+    Arena* arena,
+    ByteSlice markdown,
+    MarkupOptions options,
+    MarkupDoc* out
+) {
+    assert(allocator_is_valid(allocator));
     assert(arena != nullptr && out != nullptr);
     assert(options.width >= 1U && options.max_lines >= 1U);
     *out = (MarkupDoc){ 0 };
     bool cut = markdown.len > INPUT_BYTES_MAX;
     markdown = cut_boundary(markdown, INPUT_BYTES_MAX);
     StateTable* states = nullptr;
-    ExecStatus status = syntax_state_table_create(allocator_heap(), &states);
+    ExecStatus status = syntax_state_table_create(allocator, &states);
     if (status != STATUS_OK) {
         return status;
     }

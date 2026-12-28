@@ -1,10 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -35,6 +36,7 @@ typedef struct {
 static_assert(sizeof(PieceNode) == 48);
 
 typedef struct PieceTree {
+    Allocator allocator;
     SlabPool* nodes;
     u32 last_compact_cap;
     OrigStore* orig;
@@ -76,9 +78,10 @@ typedef struct {
 } PieceReplaceSpec;
 
 /**
- * initialize a piece tree bound to original and add stores.
+ * initialize a piece tree bound to allocator, original store, and add store.
  *
  * @param tree piece tree to initialize
+ * @param allocator valid allocator owning slab and scratch allocations
  * @param orig non-null original backing store
  * @param add non-null append-only add store
  * @param initial_cap initial slab node capacity
@@ -86,6 +89,7 @@ typedef struct {
  */
 [[nodiscard]] ExecStatus piece_tree_init(
     PieceTree* tree,
+    Allocator allocator,
     OrigStore* orig,
     AddStore* add,
     u32 initial_cap

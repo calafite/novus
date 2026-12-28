@@ -126,7 +126,7 @@ static ExecStatus send_did_open(Lsp* lsp, u32 buffer_id, LspServer* server) {
     ByteSlice language = slice_empty();
     static_cast(void, lsp_buffer_language(lsp, buffer_id, &language));
     PageList* body = nullptr;
-    TRY(page_list_create(allocator_heap(), &body));
+    TRY(page_list_create(lsp->allocator, &body));
     ExecStatus status = host_begin_body(body, "textDocument/didOpen");
     if (status == STATUS_OK) {
         status = jsonw_string(body, byte_buffer_slice(document->uri));
@@ -215,7 +215,7 @@ void host_unbind_all(Lsp* lsp, u32 index, bool crashed) {
 [[nodiscard]] ExecStatus host_send_did_close(Lsp* lsp, u32 buffer_id, LspServer* server) {
     LspDoc* document = host_doc_of(lsp, buffer_id);
     PageList* body = nullptr;
-    TRY(page_list_create(allocator_heap(), &body));
+    TRY(page_list_create(lsp->allocator, &body));
     ExecStatus status = host_begin_body(body, "textDocument/didClose");
     if (status == STATUS_OK) {
         status = jsonw_string(body, byte_buffer_slice(document->uri));
@@ -317,7 +317,7 @@ static ExecStatus attach_buffer(
     }
     LspDoc* document = host_doc_of(lsp, buffer_id);
     if (document->uri == nullptr) {
-        TRY(byte_buffer_create(allocator_heap(), 0, &document->uri));
+        TRY(byte_buffer_create(document->allocator, 0, &document->uri));
     }
     byte_buffer_clear(document->uri);
     TRY(byte_buffer_append(document->uri, uri));
@@ -353,9 +353,9 @@ static ExecStatus attach_buffer(
     Arena* scratch = nullptr;
     ByteBuffer* root = nullptr;
     ByteBuffer* uri = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &root);
+    ExecStatus status = byte_buffer_create(lsp->allocator, 0, &root);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &uri);
+        status = byte_buffer_create(lsp->allocator, 0, &uri);
     }
     if (status == STATUS_OK) {
         status =
@@ -475,7 +475,7 @@ static ExecStatus send_did_change(
     bool full
 ) {
     PageList* body = nullptr;
-    TRY(page_list_create(allocator_heap(), &body));
+    TRY(page_list_create(server->allocator, &body));
     ExecStatus status = host_begin_body(body, "textDocument/didChange");
     if (status == STATUS_OK) {
         status = jsonw_string(body, byte_buffer_slice(document->uri));
@@ -551,9 +551,8 @@ static void scratch_destroy(StepScratch* scratch) {
 /**
  * initialize scratch buffers used while assembling one didChange notification.
  */
-static ExecStatus scratch_init(StepScratch* scratch) {
+static ExecStatus scratch_init(StepScratch* scratch, Allocator allocator) {
     *scratch = (StepScratch){ 0 };
-    Allocator allocator = allocator_heap();
     ExecStatus status = byte_buffer_create(allocator, 0, &scratch->edits);
     if (status == STATUS_OK) {
         status = byte_buffer_create(allocator, 0, &scratch->ins);
@@ -608,7 +607,7 @@ static ExecStatus revive_if_crashed(Lsp* lsp, u32 buffer_id) {
     const Buffer* backing = host_buf_of(lsp, buffer_id);
     LspServer* server = host_server_at(lsp, static_cast(u32, document->server) - 1U);
     StepScratch scratch = { 0 };
-    TRY(scratch_init(&scratch));
+    TRY(scratch_init(&scratch, lsp->allocator));
     bool incremental = server->sync == LSP_SYNC_INCREMENTAL;
     ExecStatus status = gather_step(buffer_text_source(backing), changes, false, &scratch);
     bool resync = false;
@@ -647,7 +646,7 @@ static ExecStatus revive_if_crashed(Lsp* lsp, u32 buffer_id) {
     }
     LspServer* server = host_server_at(lsp, static_cast(u32, document->server) - 1U);
     StepScratch scratch = { 0 };
-    TRY(scratch_init(&scratch));
+    TRY(scratch_init(&scratch, lsp->allocator));
     bool resync = count != 1U;
     ExecStatus status = STATUS_OK;
     if (!resync) {
@@ -685,7 +684,7 @@ void lsp_on_saved(Lsp* lsp, u32 buffer_id) {
         return;
     }
     PageList* body = nullptr;
-    ExecStatus status = page_list_create(allocator_heap(), &body);
+    ExecStatus status = page_list_create(lsp->allocator, &body);
     if (status == STATUS_OK) {
         status = host_begin_body(body, "textDocument/didSave");
     }

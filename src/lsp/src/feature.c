@@ -503,6 +503,7 @@ void lfeat_server_gone(Lsp* lsp, u32 server_index) {
  * render one markdown or plaintext segment and append it to hover.
  */
 [[nodiscard]] static ExecStatus append_markup(
+    Allocator allocator,
     Arena* arena,
     LspHover* hover,
     ByteSlice text,
@@ -523,7 +524,7 @@ void lfeat_server_gone(Lsp* lsp, u32 server_index) {
         .literal = literal,
     };
     MarkupDoc document = { 0 };
-    ExecStatus status = markup_render(arena, text, options, &document);
+    ExecStatus status = markup_render(allocator, arena, text, options, &document);
     if (status == STATUS_OK) {
         status = append_doc(hover, &document);
     }
@@ -553,7 +554,12 @@ static u64 tilde_run(ByteSlice text) {
 /**
  * wrap a legacy MarkedString code block in a tilde fence longer than any internal run.
  */
-[[nodiscard]] static ExecStatus append_code(Arena* arena, LspHover* hover, ByteSlice code) {
+[[nodiscard]] static ExecStatus append_code(
+    Allocator allocator,
+    Arena* arena,
+    LspHover* hover,
+    ByteSlice code
+) {
     u64 fence = max_u64(tilde_run(code) + 1U, FENCE_TILDES_MIN);
     u64 total = (2U * fence) + 2U + code.len;
     ArenaMark mark = arena_mark(arena);
@@ -576,7 +582,7 @@ static u64 tilde_run(ByteSlice text) {
     for (u64 index = 0; index < fence; index += 1U) {
         out[cursor + index] = '~';
     }
-    ExecStatus status = append_markup(arena, hover, slice_from_parts(out, total), false);
+    ExecStatus status = append_markup(allocator, arena, hover, slice_from_parts(out, total), false);
     arena_rewind(arena, mark);
     return status;
 }
@@ -584,25 +590,34 @@ static u64 tilde_run(ByteSlice text) {
 /**
  * append one hover contents entry (string, legacy code object, or MarkupContent).
  */
-[[nodiscard]] static ExecStatus append_content(Arena* arena, LspHover* hover, yyjson_val* value) {
+[[nodiscard]] static ExecStatus append_content(
+    Allocator allocator,
+    Arena* arena,
+    LspHover* hover,
+    yyjson_val* value
+) {
     if (yyjson_is_str(value)) {
-        return append_markup(arena, hover, lsp_json_slice(value), false);
+        return append_markup(allocator, arena, hover, lsp_json_slice(value), false);
     }
     if (!yyjson_is_obj(value)) {
         return STATUS_OK;
     }
     ByteSlice text = lsp_json_slice(lsp_json_get(value, "value"));
     if (yyjson_is_str(lsp_json_get(value, "language"))) {
-        return append_code(arena, hover, text);
+        return append_code(allocator, arena, hover, text);
     }
     ByteSlice kind = lsp_json_slice(lsp_json_get(value, "kind"));
-    return append_markup(arena, hover, text, slice_eq(kind, SLICE_LIT("plaintext")));
+    return append_markup(allocator, arena, hover, text, slice_eq(kind, SLICE_LIT("plaintext")));
 }
 
 /**
  * build styled hover text and styles from a hover response contents field.
  */
-[[nodiscard]] static ExecStatus build_hover(yyjson_val* contents, LspHover* hover) {
+[[nodiscard]] static ExecStatus build_hover(
+    Allocator allocator,
+    yyjson_val* contents,
+    LspHover* hover
+) {
     Arena* arena = nullptr;
     TRY(arena_create(HOVER_ARENA_BYTES, &arena));
     ExecStatus status = STATUS_OK;
@@ -610,10 +625,10 @@ static u64 tilde_run(ByteSlice text) {
         yyjson_arr_iter iter = yyjson_arr_iter_with(contents);
         yyjson_val* item = nullptr;
         while (status == STATUS_OK && (item = yyjson_arr_iter_next(&iter)) != nullptr) {
-            status = append_content(arena, hover, item);
+            status = append_content(allocator, arena, hover, item);
         }
     } else {
-        status = append_content(arena, hover, contents);
+        status = append_content(allocator, arena, hover, contents);
     }
     arena_destroy(arena);
     return status;
@@ -654,16 +669,16 @@ static void present_hover(Lsp* lsp, LspHover* hover, ExecStatus status, const ch
  */
 [[nodiscard]] static ExecStatus show_tooltip(Lsp* lsp, ByteSlice text, bool literal) {
     LspHover hover = { 0 };
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &hover.text);
+    ExecStatus status = byte_buffer_create(lsp->allocator, 0, &hover.text);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &hover.styles);
+        status = byte_buffer_create(lsp->allocator, 0, &hover.styles);
     }
     Arena* arena = nullptr;
     if (status == STATUS_OK) {
         status = arena_create(HOVER_ARENA_BYTES, &arena);
     }
     if (status == STATUS_OK) {
-        status = append_markup(arena, &hover, text, literal);
+        status = append_markup(lsp->allocator, arena, &hover, text, literal);
     }
     arena_destroy(arena);
     present_hover(lsp, &hover, status, nullptr);
@@ -681,12 +696,12 @@ void lfeat_on_hover(Lsp* lsp, u32 server_index, const LspPending* pending, yyjso
         return;
     }
     LspHover hover = { 0 };
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &hover.text);
+    ExecStatus status = byte_buffer_create(lsp->allocator, 0, &hover.text);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &hover.styles);
+        status = byte_buffer_create(lsp->allocator, 0, &hover.styles);
     }
     if (status == STATUS_OK) {
-        status = build_hover(lsp_json_get(result, "contents"), &hover);
+        status = build_hover(lsp->allocator, lsp_json_get(result, "contents"), &hover);
     }
     present_hover(lsp, &hover, status, "no hover information");
     byte_buffer_destroy(hover.text);

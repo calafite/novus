@@ -35,9 +35,9 @@ static void test_empty_tree_and_queries(void) {
     OrigStore orig = { 0 };
     AddStore add = { 0 };
     PieceTree tree = { 0 };
-    orig_store_init_empty(&orig);
-    add_store_init(&add);
-    TEST_ASSERT(piece_tree_init(&tree, &orig, &add, 16) == STATUS_OK);
+    orig_store_init_empty(&orig, allocator_heap());
+    add_store_init(&add, allocator_heap());
+    TEST_ASSERT(piece_tree_init(&tree, allocator_heap(), &orig, &add, 16) == STATUS_OK);
 
     NodeId root = NODE_NULL;
     TEST_ASSERT(piece_tree_build_orig(&tree, &root) == STATUS_OK);
@@ -95,13 +95,13 @@ static void test_large_orig_and_paste_splits(void) {
     OrigStore orig = { 0 };
     AddStore add = { 0 };
     PieceTree tree = { 0 };
-    orig_store_init_empty(&orig);
+    orig_store_init_empty(&orig, allocator_heap());
     TEST_ASSERT(
         orig_store_from_slice(&orig, slice_from_parts(byte_buffer_data(orig_buf), ORIG_SIZE))
         == STATUS_OK
     );
-    add_store_init(&add);
-    TEST_ASSERT(piece_tree_init(&tree, &orig, &add, 16) == STATUS_OK);
+    add_store_init(&add, allocator_heap());
+    TEST_ASSERT(piece_tree_init(&tree, allocator_heap(), &orig, &add, 16) == STATUS_OK);
 
     NodeId root0 = NODE_NULL;
     TEST_ASSERT(piece_tree_build_orig(&tree, &root0) == STATUS_OK);
@@ -166,10 +166,10 @@ static void test_utf8_snapping_persistence_and_compact(void) {
     OrigStore orig = { 0 };
     AddStore add = { 0 };
     PieceTree tree = { 0 };
-    orig_store_init_empty(&orig);
+    orig_store_init_empty(&orig, allocator_heap());
     TEST_ASSERT(orig_store_from_slice(&orig, init_s) == STATUS_OK);
-    add_store_init(&add);
-    TEST_ASSERT(piece_tree_init(&tree, &orig, &add, 8) == STATUS_OK);
+    add_store_init(&add, allocator_heap());
+    TEST_ASSERT(piece_tree_init(&tree, allocator_heap(), &orig, &add, 8) == STATUS_OK);
 
     NodeId gen0 = NODE_NULL;
     TEST_ASSERT(piece_tree_build_orig(&tree, &gen0) == STATUS_OK);
@@ -255,10 +255,10 @@ static void test_lines_and_streaming_cursor(void) {
     OrigStore orig = { 0 };
     AddStore add = { 0 };
     PieceTree tree = { 0 };
-    orig_store_init_empty(&orig);
-    add_store_init(&add);
+    orig_store_init_empty(&orig, allocator_heap());
+    add_store_init(&add, allocator_heap());
     TEST_ASSERT(orig_store_from_slice(&orig, slice_from_cstr("alpha\nbeta\n\ngamma")) == STATUS_OK);
-    TEST_ASSERT(piece_tree_init(&tree, &orig, &add, 16) == STATUS_OK);
+    TEST_ASSERT(piece_tree_init(&tree, allocator_heap(), &orig, &add, 16) == STATUS_OK);
 
     NodeId root = NODE_NULL;
     TEST_ASSERT(piece_tree_build_orig(&tree, &root) == STATUS_OK);

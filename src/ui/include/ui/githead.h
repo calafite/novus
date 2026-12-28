@@ -1,10 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -35,12 +36,18 @@ typedef struct {
  * and submodules. missing repositories or unreadable files yield GIT_HEAD_NONE
  * with STATUS_OK; only allocation failure returns STATUS_ERR_OOM.
  *
+ * @param allocator valid allocator owning temporary path buffers.
  * @param scratch temporary arena used for filesystem resolution.
  * @param file_path path of the file whose repository is queried.
  * @param out_head non-null output receiving the resolved HEAD record.
  * @return execution status; STATUS_OK on success or STATUS_ERR_OOM.
  */
-[[nodiscard]] ExecStatus git_head_read(Arena* scratch, ByteSlice file_path, GitHead* out_head);
+[[nodiscard]] ExecStatus git_head_read(
+    Allocator allocator,
+    Arena* scratch,
+    ByteSlice file_path,
+    GitHead* out_head
+);
 
 /**
  * parses the raw contents of a repository HEAD file.

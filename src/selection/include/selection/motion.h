@@ -6,6 +6,7 @@
 #pragma once
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -51,15 +52,17 @@ typedef struct {
 constexpr u32 GOAL_COL_NONE = UINT32_MAX;
 
 typedef struct {
+    Allocator allocator;
     ByteBuffer* cols;
 } GoalCols;
 
 /**
- * initialize an empty goal-column array.
+ * initialize an empty goal-column array bound to allocator.
  *
  * @param goals non-null goal column store to initialize
+ * @param allocator valid allocator owning goal column storage
  */
-void goal_cols_init(GoalCols* goals);
+void goal_cols_init(GoalCols* goals, Allocator allocator);
 
 /**
  * release memory owned by a goal-column array.

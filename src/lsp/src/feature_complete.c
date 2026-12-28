@@ -451,9 +451,9 @@ static ExecStatus deliver_build(Lsp* lsp, const CompBuild* build, bool incomplet
         narrow_u32(byte_buffer_length(build->extras) / static_cast(u64, sizeof(RawExtra)));
     ByteBuffer* dto_items = nullptr;
     ByteBuffer* dto_extras = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &dto_items);
+    ExecStatus status = byte_buffer_create(lsp->allocator, 0, &dto_items);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &dto_extras);
+        status = byte_buffer_create(lsp->allocator, 0, &dto_extras);
     }
     const RawItem* raw_items = reinterpret_cast(
         const RawItem*, reinterpret_cast(const void*, byte_buffer_data(build->items))
@@ -545,7 +545,7 @@ void lfeat_on_completion(
         .enc = lsp->servers[server_index].enc,
         .cursor = cursor,
     };
-    Allocator allocator = allocator_heap();
+    Allocator allocator = lsp->allocator;
     ExecStatus status = byte_buffer_create(allocator, 0, &build.strings);
     if (status == STATUS_OK) {
         status = byte_buffer_create(allocator, 0, &build.items);

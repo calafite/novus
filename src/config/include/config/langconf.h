@@ -81,6 +81,11 @@ typedef struct LangConf LangConf;
 [[nodiscard]] ExecStatus langconf_create(Allocator allocator, LangConf** out_conf);
 
 /**
+ * return the allocator owning a language configuration store.
+ */
+[[nodiscard]] Allocator langconf_allocator(const LangConf* conf);
+
+/**
  * release a language configuration store and all owned buffers, ignoring null.
  */
 void langconf_destroy(LangConf* conf);

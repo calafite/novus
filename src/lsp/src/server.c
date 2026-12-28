@@ -42,9 +42,8 @@ u64 lsp_server_pending_count(const LspServer* server) {
 /**
  * reset all buffers and page lists owned by a fresh server slot.
  */
-static ExecStatus server_init(LspServer* server) {
-    *server = (LspServer){ 0 };
-    Allocator allocator = allocator_heap();
+static ExecStatus server_init(LspServer* server, Allocator allocator) {
+    *server = (LspServer){ .allocator = allocator };
     server->proc = nullptr;
     TRY(byte_buffer_create(allocator, 0, &server->root));
     TRY(byte_buffer_create(allocator, 0, &server->command));
@@ -86,18 +85,24 @@ static ExecStatus build_launch_line(ByteBuffer* line, ByteSlice command, ByteSli
 /**
  * spawn command in directory root with piped stdio streams and enter starting state.
  */
-[[nodiscard]] ExecStatus lsp_server_start(LspServer* server, ByteSlice command, ByteSlice root) {
+[[nodiscard]] ExecStatus lsp_server_start(
+    LspServer* server,
+    Allocator allocator,
+    ByteSlice command,
+    ByteSlice root
+) {
     assert(server != nullptr);
-    ExecStatus status = server_init(server);
+    assert(allocator_is_valid(allocator));
+    ExecStatus status = server_init(server, allocator);
     ByteBuffer* line = nullptr;
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0, &line);
+        status = byte_buffer_create(allocator, 0, &line);
     }
     if (status == STATUS_OK) {
         status = build_launch_line(line, command, root);
     }
     if (status == STATUS_OK) {
-        status = process_spawn(allocator_heap(), byte_buffer_slice(line), &server->proc);
+        status = process_spawn(allocator, byte_buffer_slice(line), &server->proc);
     }
     byte_buffer_destroy(line);
     if (status != STATUS_OK) {
@@ -156,7 +161,7 @@ void lsp_server_release(LspServer* server) {
  */
 [[nodiscard]] ExecStatus lsp_server_send(LspServer* server, const LspJson* message) {
     PageList* body = nullptr;
-    TRY(page_list_create(allocator_heap(), &body));
+    TRY(page_list_create(server->allocator, &body));
     ExecStatus status = lsp_json_serialize(message, body);
     if (status == STATUS_OK) {
         status = lsp_server_send_body(server, body);
@@ -303,7 +308,7 @@ static void compact_in(LspServer* server) {
         return;
     }
     PageList* fresh = nullptr;
-    ExecStatus status = page_list_create(allocator_heap(), &fresh);
+    ExecStatus status = page_list_create(server->allocator, &fresh);
     for (u64 offset = server->in_off; status == STATUS_OK && offset < in_len;) {
         ByteSlice chunk = page_list_chunk(server->in, offset);
         status = page_list_append(fresh, chunk);
@@ -345,7 +350,7 @@ LspNext lsp_server_next(LspServer* server, LspMessage* out) {
     case LSP_FRAME_READY:
         break;
     }
-    if (byte_buffer_create(allocator_heap(), 0, &out->body) != STATUS_OK) {
+    if (byte_buffer_create(server->allocator, 0, &out->body) != STATUS_OK) {
         return fail_next(out, LSP_NEXT_ERR_OOM);
     }
     if (byte_buffer_resize(out->body, frame.body_len + YYJSON_PADDING_SIZE) != STATUS_OK) {

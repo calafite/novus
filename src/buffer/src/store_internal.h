@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -13,19 +14,22 @@
 constexpr u32 PIECE_MAX_BYTES = 65536U;
 
 typedef struct OrigStore {
+    Allocator allocator;
     MappedBuffer* backing;
 } OrigStore;
 
 typedef struct AddStore {
+    Allocator allocator;
     ByteBuffer* pages;
 } AddStore;
 
 /**
- * initialize an original store to the empty state.
+ * initialize an original store to the empty state bound to allocator.
  *
  * @param store original store to initialize
+ * @param allocator valid allocator owning backing allocations
  */
-void orig_store_init_empty(OrigStore* store);
+void orig_store_init_empty(OrigStore* store, Allocator allocator);
 
 /**
  * replace an original store backing with bytes loaded or mapped from a file descriptor.
@@ -78,11 +82,12 @@ ByteSlice orig_store_slice(const OrigStore* store, u64 offset, u32 length);
 void orig_store_destroy(OrigStore* store);
 
 /**
- * initialize an append-only add store to the empty state.
+ * initialize an append-only add store to the empty state bound to allocator.
  *
  * @param store add store to initialize
+ * @param allocator valid allocator owning page buffers
  */
-void add_store_init(AddStore* store);
+void add_store_init(AddStore* store, Allocator allocator);
 
 /**
  * release all backing pages owned by an add store.

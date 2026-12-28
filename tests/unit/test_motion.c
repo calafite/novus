@@ -4,6 +4,7 @@
  * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -211,7 +212,7 @@ static void test_goal_column(void) {
     SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(4, 5)), 0);
     GoalCols goals = { 0 };
-    goal_cols_init(&goals);
+    goal_cols_init(&goals, allocator_heap());
     TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
     expect_set(set, SELS(fwd(8, 9)));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 4);
@@ -243,7 +244,7 @@ static void test_goal_column_multi_and_merge(void) {
     SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(3, 4), fwd(9, 10), fwd(18, 19)), 2);
     GoalCols goals = { 0 };
-    goal_cols_init(&goals);
+    goal_cols_init(&goals, allocator_heap());
     TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
     expect_set(set, SELS(fwd(7, 8), fwd(15, 16), fwd(18, 19)));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 3);
@@ -269,7 +270,7 @@ static void test_goal_column_resorts(void) {
     SelectionSet* set = nullptr;
     set_fill(&set, SELS(bwd(1, 2), fwd(8, 9), fwd(18, 19)), 1);
     GoalCols goals = { 0 };
-    goal_cols_init(&goals);
+    goal_cols_init(&goals, allocator_heap());
     TEST_ASSERT(goal_cols_reset(&goals, 3) == STATUS_OK);
     ((uint32_t*)byte_buffer_mutable_data(goals.cols))[0] = 10;
     ((uint32_t*)byte_buffer_mutable_data(goals.cols))[1] = 20;

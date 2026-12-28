@@ -344,7 +344,7 @@ static void run_seed(uint64_t seed) {
     SelectionSet* set = nullptr;
     random_set(&rng, buffer_total_bytes(buf), &set);
     GoalCols goals = { 0 };
-    goal_cols_init(&goals);
+    goal_cols_init(&goals, allocator_heap());
     TEST_ASSERT(goal_cols_reset(&goals, sel_set_count(set)) == STATUS_OK);
 
     for (uint32_t op = 0; op < FUZZ_OPS_PER_SEED; op += 1) {

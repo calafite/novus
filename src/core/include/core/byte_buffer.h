@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -123,3 +123,11 @@ void byte_buffer_clear(ByteBuffer* buffer);
  * @return byte slice over the buffer contents, or an empty slice when null or empty
  */
 [[nodiscard]] ByteSlice byte_buffer_slice(const ByteBuffer* buffer);
+
+/**
+ * return the allocator backing a byte buffer, or an invalid allocator when null.
+ *
+ * @param buffer target byte buffer handle, or null
+ * @return owning allocator copy, or a zero-initialized invalid allocator when buffer is null
+ */
+[[nodiscard]] Allocator byte_buffer_allocator(const ByteBuffer* buffer);

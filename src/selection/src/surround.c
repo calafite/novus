@@ -193,7 +193,7 @@ static void snap_set(Scan* scan, SelectionSet* set) {
     }
     TRY(prepare(buffer, set));
 
-    const Allocator allocator = allocator_heap();
+    const Allocator allocator = buffer_allocator(buffer);
     ByteBuffer* pre_blob = nullptr;
     ByteBuffer* post_blob = nullptr;
     ExecStatus status = STATUS_OK;
@@ -325,10 +325,10 @@ static void destroy_scratch(RewriteScratch* scratch) {
  * allocate all temporary buffers needed for a delimiter rewrite operation.
  *
  * @param scratch destination scratch bundle initialized to null on failure
+ * @param allocator valid allocator owning the scratch buffers
  * @return execution status; STATUS_OK on success or OOM error
  */
-[[nodiscard]] static ExecStatus init_scratch(RewriteScratch* scratch) {
-    const Allocator allocator = allocator_heap();
+[[nodiscard]] static ExecStatus init_scratch(RewriteScratch* scratch, Allocator allocator) {
     *scratch = (RewriteScratch){ 0 };
     ExecStatus status = STATUS_OK;
     TRY_CLEANUP(byte_buffer_create(allocator, 0U, &scratch->sites));
@@ -439,7 +439,7 @@ cleanup:
     UndoId* out_undo_id
 ) {
     RewriteScratch scratch = { 0 };
-    TRY(init_scratch(&scratch));
+    TRY(init_scratch(&scratch, buffer_allocator(request->buffer)));
     ExecStatus status = STATUS_OK;
     u64 site_count = 0U;
     TRY_CLEANUP(collect_sites(request, scratch.sites, &site_count));

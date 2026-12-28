@@ -7,6 +7,7 @@
 #include "render_internal.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/mem.h"
@@ -638,7 +639,7 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
     TRY(cursor_position(context, cursor_byte, &line_index, &column));
     ByteSlice path = buffer_file_path(context->buf);
     if (!slot->git_fresh) {
-        TRY(git_head_read(frame, path, &slot->git));
+        TRY(git_head_read(allocator_heap(), frame, path, &slot->git));
         slot->git_fresh = true;
     }
     ByteSlice language = slice_empty();
