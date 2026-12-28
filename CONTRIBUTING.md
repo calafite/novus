@@ -19,8 +19,9 @@ Optional features can be switched off to check that every combination still buil
 meson setup build-min -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled
 ```
 
-The build uses `warning_level=3` and `werror=true`. A change must compile with zero warnings on
-both GCC and Clang.
+The build defaults to `buildtype=release` (`-O3`) and `b_ndebug=if-release` (`-DNDEBUG` on release
+builds, assertions active in debug and sanitizer builds), with `warning_level=3` and `werror=true`.
+A change must compile with zero warnings on both GCC and Clang.
 
 ## Running the tests
 
@@ -43,7 +44,7 @@ Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sendi
 changes. Unit tests and the randomized fuzzers are expected to be clean:
 
 ```sh
-CC=clang meson setup build-asan -Db_sanitize=address,undefined -Db_lundef=false
+CC=clang meson setup build-asan --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false
 meson test -C build-asan --print-errorlogs --timeout-multiplier 4
 ```
 
@@ -74,10 +75,18 @@ Novus is data-oriented C23 with a deliberately small language subset. In short:
 
 **Language and warnings**
 
-- Build with `-std=c23` and `-fvisibility=hidden`. Code must be clean under `-Wall -Wextra
-  -Wpedantic -Wconversion -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wswitch-enum
-  -Werror`. Never silence a warning with a pragma; fix its cause. Shared test fixtures that export
-  symbols explicitly annotate them with `[[gnu::visibility("default")]]`.
+- Build with `-std=c23`, `-fvisibility=hidden`, `-Wall -Wextra -Werror`, and the full supported
+  strict warning set in `meson.build`: `-Wpedantic -Wconversion -Wsign-conversion -Wshadow
+  -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wmissing-declarations
+  -Wold-style-definition -Wredundant-decls -Wnested-externs -Wswitch-enum -Wdouble-promotion
+  -Wfloat-equal -Wformat=2 -Wundef -Wnull-dereference -Wwrite-strings -Wpointer-arith
+  -Wbad-function-cast -Wvla -Winit-self -Wimplicit-fallthrough -Wstrict-overflow=5`, plus
+  GCC-only `-Wduplicated-cond -Wduplicated-branches -Wlogical-op -Walloc-zero -Wtrampolines` and
+  Clang-only `-Wcomma -Wconditional-uninitialized -Wshorten-64-to-32 -Wshift-sign-overflow`.
+  (`-Wcast-align` and `-Wcast-align=strict` are omitted because `Arena` and `ByteBuffer` perform
+  alignment-checked casts from `u8*`.) Never silence a warning with a pragma; fix its cause.
+  Shared test fixtures that export symbols explicitly annotate them with
+  `[[gnu::visibility("default")]]`.
 - Use the numeric type aliases from `src/core/include/core/types.h` (`i8..i64`, `u8..u64`,
   `usize`, `isize`, `uptr`, `iptr`, `f32`, `f64`) instead of raw `stdint.h` or `size_t` names
   outside `types.h`.
@@ -191,7 +200,9 @@ check uses the same changed-file scope as the formatting job; to reproduce a run
   `[[nodiscard]]` `ExecStatus` enum or a small by-value result struct. Propagate errors cleanly
   with `TRY` and `TRY_CLEANUP`. Do not abort on recoverable failures.
 - Programmer errors are checked densely with `assert`, and layout and limits with
-  `static_assert`. Assertions stay enabled in release builds unless `-Db_ndebug=true` is passed.
+  `static_assert`. Release builds (the default) compile out `assert` via `b_ndebug=if-release`;
+  debug and sanitizer builds keep assertions active. Pass `-Db_ndebug=false` to keep assertions
+  enabled in a release build.
 
 **Dependencies**
 

@@ -6,7 +6,15 @@ Build options, dependencies and install layout. The shortest build instructions 
 
 GCC 14 or newer, or Clang 20 or newer; [Meson](https://mesonbuild.com) 1.1 or newer; Ninja; a POSIX system. `meson.build` checks that the compiler supports C23 `constexpr`, fixed-width enums, `nullptr` and `[[nodiscard]]` with a probe compile and stops with a clear message if not, instead of trusting version strings.
 
-Defaults set in `meson.build`: `c_std=c23`, `warning_level=3`, `werror=true`, `-fvisibility=hidden`, plus `-Wpedantic -Wconversion -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wswitch-enum` where supported. A change must build without warnings. Shared modules that must export symbols (such as `tests/fixtures/abi_fixture.c`) annotate them with `[[gnu::visibility("default")]]`.
+Defaults set in `meson.build`: `c_std=c23`, `buildtype=release` (`-O3`), `b_ndebug=if-release` (`-DNDEBUG` on release builds, assertions active in debug and sanitizer builds), `warning_level=3`, `werror=true`, and `-fvisibility=hidden`, plus the strict warning flags supported by the active compiler:
+
+- Common (GCC 14+ and Clang 20+): `-Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wmissing-declarations -Wold-style-definition -Wredundant-decls -Wnested-externs -Wswitch-enum -Wdouble-promotion -Wfloat-equal -Wformat=2 -Wundef -Wnull-dereference -Wwrite-strings -Wpointer-arith -Wbad-function-cast -Wvla -Winit-self -Wimplicit-fallthrough -Wstrict-overflow=5`
+- GCC-only: `-Wduplicated-cond -Wduplicated-branches -Wlogical-op -Walloc-zero -Wtrampolines`
+- Clang-only: `-Wcomma -Wconditional-uninitialized -Wshorten-64-to-32 -Wshift-sign-overflow`
+
+`-Wcast-align` and `-Wcast-align=strict` are omitted because `Arena` and `ByteBuffer` intentionally perform alignment-checked casts from `u8*` backing storage.
+
+A change must build without warnings. Shared modules that must export symbols (such as `tests/fixtures/abi_fixture.c`) annotate them with `[[gnu::visibility("default")]]`.
 
 ## Feature options
 
@@ -70,18 +78,19 @@ find src -name '*.c' -print0 | xargs -0 clang-tidy -p build --quiet
 ## Debug and release builds
 
 ```sh
-meson setup build                                          # debug, assertions on
-meson setup build-release --buildtype=release -Db_ndebug=true
-meson compile -C build-release
+meson setup build                                                        # release (default), -O3 -DNDEBUG
+meson setup build-debug --buildtype=debug                                # debug, assertions on
+meson setup build-asan --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false
+meson compile -C build
 ```
 
-| | Debug (default) | Release |
+| | Release (default) | Debug |
 | :--- | :--- | :--- |
-| Symbols and low optimisation | yes | no |
-| `assert` | active | compiled out only with `-Db_ndebug=true`; omit it to keep assertions in a release build |
-| Intended use | development, tests, sanitizers | installed binary |
+| Symbols and low optimisation | no (`-O3`) | yes |
+| `assert` | compiled out via `b_ndebug=if-release` (`-DNDEBUG`); pass `-Db_ndebug=false` to keep assertions in a release build | active |
+| Intended use | default build, installed binary | development, tests, sanitizers |
 
-Sanitizer builds: `-Db_sanitize=address,undefined -Db_lundef=false` (see [debugging](debugging.md)).
+Sanitizer builds: `--buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false` (see [debugging](debugging.md)).
 
 ## Install
 
