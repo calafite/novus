@@ -326,22 +326,30 @@ static void test_indent_guides(void) {
 
 static void test_statusline_segment_drop_order(void) {
     StatusInfo info = {
-        .mode = STATUS_MODE_NORMAL,
-        .focused = true,
-        .git = git_head_parse(slice_from_cstr("ref: refs/heads/feature\n")),
-        .errors = 1,
-        .warnings = 2,
-        .path = slice_from_cstr("src/main.rs"),
-        .symbol = slice_from_cstr("main"),
-        .language = slice_from_cstr("rust"),
-        .encoding = slice_from_cstr("BOM CRLF"),
-        .language_icon = ICON_FILE_RUST,
-        .file_icon = ICON_FILE_RUST,
-        .selections = 1,
-        .percent = 42,
-        .line = 12,
-        .column = 7,
-        .clock_minute = 125,
+        .meta = {
+            .mode = STATUS_MODE_NORMAL,
+            .focused = true,
+            .git = git_head_parse(slice_from_cstr("ref: refs/heads/feature\n")),
+            .clock_minute = 125,
+        },
+        .doc = {
+            .path = slice_from_cstr("src/main.rs"),
+            .symbol = slice_from_cstr("main"),
+            .language = slice_from_cstr("rust"),
+            .encoding = slice_from_cstr("BOM CRLF"),
+            .language_icon = ICON_FILE_RUST,
+            .file_icon = ICON_FILE_RUST,
+        },
+        .cursor = {
+            .selections = 1,
+            .percent = 42,
+            .line = 12,
+            .column = 7,
+        },
+        .diag = {
+            .errors = 1,
+            .warnings = 2,
+        },
     };
     uint32_t all = (1U << STATUS_SEG_COUNT) - 1U;
     TEST_ASSERT(statusline_plan(&info, 200, false, WIDTH_MODE_UNICODE) == all);
@@ -363,7 +371,7 @@ static void test_statusline_segment_drop_order(void) {
     TEST_ASSERT(plan40 != all);
     TEST_ASSERT((plan40 & STATUS_SEG_PATH) != 0);
     TEST_ASSERT((plan40 & STATUS_SEG_CLOCK) == 0);
-    info.encoding = slice_empty();
+    info.doc.encoding = slice_empty();
     uint32_t plan40_plain = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
     TEST_ASSERT(
         (plan40_plain & (STATUS_SEG_PATH | STATUS_SEG_DIAG)) == (STATUS_SEG_PATH | STATUS_SEG_DIAG)

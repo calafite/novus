@@ -715,7 +715,7 @@ static void cache_record(LayoutCache* cache, LayoutCheckpoint entry) {
     if (cache->key_tabstop != env->cfg.tabstop || cache->key_width_mode != env->cfg.width_mode) {
         return false;
     }
-    if (cache->key_virt_epoch != env->virt_epoch || cache->key_virt_count != env->virt_count) {
+    if (cache->key_virt_epoch != env->virt.epoch || cache->key_virt_count != env->virt.count) {
         return false;
     }
     return cache->key_wrap == env->cfg.wrap && cache->key_wordwrap == env->cfg.wordwrap;
@@ -737,8 +737,8 @@ static void cache_sync(const LayoutEnv* env) {
     }
     byte_buffer_clear(cache->checkpoints);
     cache->key_cols = cols;
-    cache->key_virt_epoch = env->virt_epoch;
-    cache->key_virt_count = env->virt_count;
+    cache->key_virt_epoch = env->virt.epoch;
+    cache->key_virt_count = env->virt.count;
     cache->key_tabstop = env->cfg.tabstop;
     cache->key_width_mode = env->cfg.width_mode;
     cache->key_wrap = env->cfg.wrap;
@@ -766,11 +766,11 @@ static void cache_sync(const LayoutEnv* env) {
         .tabstop = max_u32(env->cfg.tabstop, 1U),
         .wrap_cols = wrap_cols,
         .width_mode = env->cfg.width_mode,
-        .virt = env->virt,
-        .virt_text = env->virt_text,
-        .virt_count = env->virt_count,
+        .virt = env->virt.items,
+        .virt_text = env->virt.text,
+        .virt_count = env->virt.count,
         .wordwrap = env->cfg.wrap && env->cfg.wordwrap,
-        .cursor_before_virt = env->virt_cursor_before,
+        .cursor_before_virt = env->virt.cursor_before,
     };
 }
 
@@ -1218,18 +1218,26 @@ void layout_cache_on_changes(LayoutCache* cache, const Buffer* buffer, const Cha
         .buf = buffer,
         .cfg = *config,
         .text_cols = static_cast(u32, rect.w) - gutter,
-        .fg = color_default(),
-        .bg = color_default(),
-        .gutter_fg = color_default(),
-        .gutter_bg = color_default(),
-        .gutter_active_fg = color_default(),
-        .gutter_active_attrs = 0U,
-        .cursorline_bg = color_default(),
-        .guide_fg = color_default(),
-        .virt_fg = color_default(),
-        .virt_bg = color_default(),
-        .virt_type_fg = color_default(),
-        .virt_parameter_fg = color_default(),
+        .colors = {
+            .fg = color_default(),
+            .bg = color_default(),
+            .gutter_fg = color_default(),
+            .gutter_bg = color_default(),
+            .gutter_active_fg = color_default(),
+            .gutter_active_attrs = 0U,
+            .cursorline_bg = color_default(),
+        },
+        .guides = {
+            .fg = color_default(),
+            .width = 0U,
+            .ascii = false,
+        },
+        .virt = {
+            .fg = color_default(),
+            .bg = color_default(),
+            .type_fg = color_default(),
+            .parameter_fg = color_default(),
+        },
     };
 }
 

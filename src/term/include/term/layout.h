@@ -52,10 +52,6 @@ typedef struct {
 } LayoutVirtual;
 
 typedef struct {
-    LayoutCache* cache;
-    const Buffer* buf;
-    LayoutConfig cfg;
-    u32 text_cols;
     CellColor fg;
     CellColor bg;
     CellColor gutter_fg;
@@ -63,19 +59,35 @@ typedef struct {
     CellColor gutter_active_fg;
     u8 gutter_active_attrs;
     CellColor cursorline_bg;
-    CellColor guide_fg;
-    u8 guide_width;
-    bool guide_ascii;
-    const LayoutVirtual* virt;
-    const u8* virt_text;
-    u64 virt_count;
-    u64 virt_epoch;
-    CellColor virt_fg;
-    CellColor virt_bg;
-    u8 virt_attrs;
-    CellColor virt_type_fg;
-    CellColor virt_parameter_fg;
-    bool virt_cursor_before;
+} LayoutColors;
+
+typedef struct {
+    CellColor fg;
+    u8 width;
+    bool ascii;
+} LayoutGuides;
+
+typedef struct {
+    const LayoutVirtual* items;
+    const u8* text;
+    u64 count;
+    u64 epoch;
+    CellColor fg;
+    CellColor bg;
+    u8 attrs;
+    CellColor type_fg;
+    CellColor parameter_fg;
+    bool cursor_before;
+} LayoutVirtualEnv;
+
+typedef struct {
+    LayoutCache* cache;
+    const Buffer* buf;
+    LayoutConfig cfg;
+    u32 text_cols;
+    LayoutColors colors;
+    LayoutGuides guides;
+    LayoutVirtualEnv virt;
 } LayoutEnv;
 
 typedef struct {

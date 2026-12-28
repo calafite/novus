@@ -618,30 +618,23 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
 }
 
 /**
- * populate the powerline metadata struct for one rendered view.
+ * populate the document section of a powerline status row.
  *
  * @param context edit context for the target view.
  * @param frame scratch arena backing breadcrumb text.
  * @param cursor_byte primary cursor byte offset.
- * @param out_info destination statusline info struct.
- * @return success on completion, or a cursor, git, or breadcrumb error.
+ * @param out_doc destination document status sub-struct.
+ * @return success on completion, or a breadcrumb allocation error.
  */
-[[nodiscard]] static ExecStatus fill_status_info(
+[[nodiscard]] static ExecStatus build_status_doc(
     const EditCtx* context,
     Arena* frame,
     u64 cursor_byte,
-    StatusInfo* out_info
+    StatusDocument* out_doc
 ) {
     Workspace* workspace = context->ws;
     BufferSlot* slot = context->slot;
-    u64 line_index = 0U;
-    u64 column = 0U;
-    TRY(cursor_position(context, cursor_byte, &line_index, &column));
     ByteSlice path = buffer_file_path(context->buf);
-    if (!slot->git_fresh) {
-        TRY(git_head_read(workspace->allocator, frame, path, &slot->git));
-        slot->git_fresh = true;
-    }
     ByteSlice language = slice_empty();
     bool has_language = ws_buffer_language(workspace, slot, &language);
     ByteSlice symbol = slice_empty();
@@ -667,6 +660,45 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
         display_lang = language;
         lang_icon = icon_for_language(language);
     }
+    *out_doc = (StatusDocument){
+        .path = display_path,
+        .symbol = symbol,
+        .language = display_lang,
+        .encoding = encoding_label(context->buf),
+        .language_icon = lang_icon,
+        .file_icon = file_icon,
+        .dirty = ws_buffer_dirty(workspace, context->view->buffer),
+    };
+    return STATUS_OK;
+}
+
+/**
+ * populate the powerline metadata struct for one rendered view.
+ *
+ * @param context edit context for the target view.
+ * @param frame scratch arena backing breadcrumb text.
+ * @param cursor_byte primary cursor byte offset.
+ * @param out_info destination statusline info struct.
+ * @return success on completion, or a cursor, git, or breadcrumb error.
+ */
+[[nodiscard]] static ExecStatus fill_status_info(
+    const EditCtx* context,
+    Arena* frame,
+    u64 cursor_byte,
+    StatusInfo* out_info
+) {
+    Workspace* workspace = context->ws;
+    BufferSlot* slot = context->slot;
+    u64 line_index = 0U;
+    u64 column = 0U;
+    TRY(cursor_position(context, cursor_byte, &line_index, &column));
+    ByteSlice path = buffer_file_path(context->buf);
+    if (!slot->git_fresh) {
+        TRY(git_head_read(workspace->allocator, frame, path, &slot->git));
+        slot->git_fresh = true;
+    }
+    StatusDocument doc = { 0 };
+    TRY(build_status_doc(context, frame, cursor_byte, &doc));
     u64 lines = buffer_line_count(context->buf);
     u64 percent = 0U;
     if (lines > 0U) {
@@ -677,24 +709,24 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
         clock_minute = workspace->clock_minute;
     }
     *out_info = (StatusInfo){
-        .mode = status_mode(context),
-        .focused = render_is_focused(context),
-        .git = slot->git,
-        .errors = lsp_diags_severity_count(lsp_doc_diags(slot->lsp), LSP_SEV_ERROR),
-        .warnings = lsp_diags_severity_count(lsp_doc_diags(slot->lsp), LSP_SEV_WARNING),
-        .path = display_path,
-        .symbol = symbol,
-        .language = display_lang,
-        .encoding = encoding_label(context->buf),
-        .language_icon = lang_icon,
-        .file_icon = file_icon,
-        .selections = sel_set_count(context->view->sel),
-        .percent = narrow_u32(percent),
-        .line = line_index + 1U,
-        .column = column + 1U,
-        .clock_minute = clock_minute,
-        .extra_error = false,
-        .dirty = ws_buffer_dirty(workspace, context->view->buffer),
+        .meta = {
+            .mode = status_mode(context),
+            .focused = render_is_focused(context),
+            .git = slot->git,
+            .clock_minute = clock_minute,
+            .extra_error = false,
+        },
+        .doc = doc,
+        .cursor = {
+            .selections = sel_set_count(context->view->sel),
+            .percent = narrow_u32(percent),
+            .line = line_index + 1U,
+            .column = column + 1U,
+        },
+        .diag = {
+            .errors = lsp_diags_severity_count(lsp_doc_diags(slot->lsp), LSP_SEV_ERROR),
+            .warnings = lsp_diags_severity_count(lsp_doc_diags(slot->lsp), LSP_SEV_WARNING),
+        },
     };
     return STATUS_OK;
 }
@@ -725,9 +757,9 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
     if (extra.len >= STATUS_TAIL_LEAD) {
         extra = slice_drop(extra, STATUS_TAIL_LEAD);
     }
-    info.extra = extra;
+    info.meta.extra = extra;
     if (focused && context->ws->message_len > 0U) {
-        info.extra_error = context->ws->message_is_error;
+        info.meta.extra_error = context->ws->message_is_error;
     }
     ViewRect rect = context->view->rect;
     u16 row = narrow_u16(static_cast(u32, rect.y) + rect.h - 1U);

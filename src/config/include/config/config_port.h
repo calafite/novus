@@ -39,18 +39,30 @@ typedef struct {
     const LangConf* (*langconf_const)(void* context);
     GrammarRegistry* (*grammars)(void* context);
     Lsp* (*lsp)(void* context);
+    void (*refresh_options)(void* context);
+    bool (*icons_enabled)(void* context);
+} ConfigStatePort;
+
+typedef struct {
     ExecStatus (*apply_spec_rules)(void* context, GrammarId grammar_id, const GrammarSpec* spec);
     ExecStatus (*load_grammar)(void* context, Arena* scratch, ByteSlice name, ByteSlice path);
     ExecStatus (*load_highlights)(void* context, Arena* scratch, ByteSlice name, ByteSlice path);
     ExecStatus (*load_installed)(void* context, Arena* scratch, const ConfigGrammarSpec* spec);
     ExecStatus (*redetect_syntax)(void* context);
-    void (*refresh_options)(void* context);
-    bool (*icons_enabled)(void* context);
+} ConfigGrammarPort;
+
+typedef struct {
     ExecStatus (*show_errors)(void* context, const ConfigErrorItem* items, u32 count);
     void (*post_message)(void* context, ByteSlice text);
     void (*post_error)(void* context, ByteSlice text);
     ByteSlice (*last_message)(void* context);
     void (*clear_message)(void* context);
+} ConfigFeedbackPort;
+
+typedef struct {
+    ConfigStatePort state;
+    ConfigGrammarPort grammar;
+    ConfigFeedbackPort feedback;
 } ConfigRuntimePort;
 
 typedef struct {
@@ -75,9 +87,9 @@ typedef struct {
 } ConfigPort;
 
 /**
- * return true when every callback in the runtime sub-port is populated.
+ * return true when every callback in the state sub-port is populated.
  */
-[[nodiscard]] static inline bool config_runtime_valid(ConfigRuntimePort port) {
+[[nodiscard]] static inline bool config_state_valid(ConfigStatePort port) {
     if (port.reset_defaults == nullptr || port.load_rc == nullptr) {
         return false;
     }
@@ -87,22 +99,46 @@ typedef struct {
     if (port.grammars == nullptr || port.lsp == nullptr) {
         return false;
     }
+    return port.refresh_options != nullptr && port.icons_enabled != nullptr;
+}
+
+/**
+ * return true when every callback in the grammar sub-port is populated.
+ */
+[[nodiscard]] static inline bool config_grammar_valid(ConfigGrammarPort port) {
     if (port.apply_spec_rules == nullptr || port.load_grammar == nullptr) {
         return false;
     }
     if (port.load_highlights == nullptr || port.load_installed == nullptr) {
         return false;
     }
-    if (port.redetect_syntax == nullptr || port.refresh_options == nullptr) {
+    return port.redetect_syntax != nullptr;
+}
+
+/**
+ * return true when every callback in the feedback sub-port is populated.
+ */
+[[nodiscard]] static inline bool config_feedback_valid(ConfigFeedbackPort port) {
+    if (port.show_errors == nullptr || port.post_message == nullptr) {
         return false;
     }
-    if (port.icons_enabled == nullptr || port.show_errors == nullptr) {
+    if (port.post_error == nullptr || port.last_message == nullptr) {
         return false;
     }
-    if (port.post_message == nullptr || port.post_error == nullptr) {
+    return port.clear_message != nullptr;
+}
+
+/**
+ * return true when every callback in the runtime sub-port is populated.
+ */
+[[nodiscard]] static inline bool config_runtime_valid(ConfigRuntimePort port) {
+    if (!config_state_valid(port.state)) {
         return false;
     }
-    return port.last_message != nullptr && port.clear_message != nullptr;
+    if (!config_grammar_valid(port.grammar)) {
+        return false;
+    }
+    return config_feedback_valid(port.feedback);
 }
 
 /**

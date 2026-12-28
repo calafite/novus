@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/statusline.h"
 
@@ -82,7 +82,7 @@ static u32 digits_of(u64 value) {
  * @return width in cells.
  */
 static u32 pos_cells(const StatusInfo* info) {
-    return 2U + digits_of(info->line) + 1U + digits_of(info->column);
+    return 2U + digits_of(info->cursor.line) + 1U + digits_of(info->cursor.column);
 }
 
 /**
@@ -94,11 +94,11 @@ static u32 pos_cells(const StatusInfo* info) {
  */
 static u32 diag_cells(const StatusInfo* info, bool nerd) {
     u32 cells = 0U;
-    if (info->errors > 0U) {
-        cells += icon_slot_cells(ICON_ERROR, nerd) + digits_of(info->errors) + 1U;
+    if (info->diag.errors > 0U) {
+        cells += icon_slot_cells(ICON_ERROR, nerd) + digits_of(info->diag.errors) + 1U;
     }
-    if (info->warnings > 0U) {
-        cells += icon_slot_cells(ICON_WARNING, nerd) + digits_of(info->warnings) + 1U;
+    if (info->diag.warnings > 0U) {
+        cells += icon_slot_cells(ICON_WARNING, nerd) + digits_of(info->diag.warnings) + 1U;
     }
     if (cells > 0U) {
         return cells + 1U;
@@ -118,43 +118,43 @@ static u32 diag_cells(const StatusInfo* info, bool nerd) {
 static u32 seg_cells(StatusSeg segment, const StatusInfo* info, bool nerd, WidthMode width_mode) {
     switch (segment) {
     case STATUS_SEG_SYMBOL:
-        if (info->symbol.len == 0U) {
+        if (info->doc.symbol.len == 0U) {
             return 0U;
         }
         return 1U + icon_cells(ICON_SEP_THIN_RIGHT, nerd) + 1U
-               + ui_text_cols(info->symbol, width_mode);
+               + ui_text_cols(info->doc.symbol, width_mode);
     case STATUS_SEG_PATH: {
         u32 dirty_cells = 0U;
-        if (info->dirty) {
+        if (info->doc.dirty) {
             dirty_cells = 4U;
         }
-        return 1U + icon_slot_cells(info->file_icon, nerd) + ui_text_cols(info->path, width_mode)
-               + dirty_cells;
+        return 1U + icon_slot_cells(info->doc.file_icon, nerd)
+               + ui_text_cols(info->doc.path, width_mode) + dirty_cells;
     }
     case STATUS_SEG_GIT:
-        if (info->git.kind == GIT_HEAD_NONE) {
+        if (info->meta.git.kind == GIT_HEAD_NONE) {
             return 0U;
         }
-        return 1U + icon_slot_cells(ICON_BRANCH, nerd) + info->git.name_len + 1U;
+        return 1U + icon_slot_cells(ICON_BRANCH, nerd) + info->meta.git.name_len + 1U;
     case STATUS_SEG_LANG:
-        if (info->language.len == 0U) {
+        if (info->doc.language.len == 0U) {
             return 0U;
         }
-        return icon_slot_cells(info->language_icon, nerd) + ui_text_cols(info->language, width_mode)
-               + 1U;
+        return icon_slot_cells(info->doc.language_icon, nerd)
+               + ui_text_cols(info->doc.language, width_mode) + 1U;
     case STATUS_SEG_ENCODING:
-        if (info->encoding.len == 0U) {
+        if (info->doc.encoding.len == 0U) {
             return 0U;
         }
-        return ui_text_cols(info->encoding, width_mode) + 1U;
+        return ui_text_cols(info->doc.encoding, width_mode) + 1U;
     case STATUS_SEG_DIAG:
         return diag_cells(info, nerd);
     case STATUS_SEG_SEL:
-        return icon_slot_cells(ICON_SELECTION, nerd) + digits_of(info->selections) + 1U;
+        return icon_slot_cells(ICON_SELECTION, nerd) + digits_of(info->cursor.selections) + 1U;
     case STATUS_SEG_PERCENT:
-        return digits_of(info->percent) + 2U;
+        return digits_of(info->cursor.percent) + 2U;
     case STATUS_SEG_CLOCK:
-        if (info->clock_minute < 0) {
+        if (info->meta.clock_minute < 0) {
             return 0U;
         }
         return icon_cells(ICON_SEP_LEFT, nerd) + CLOCK_TEXT_CELLS
@@ -173,7 +173,7 @@ static u32 seg_cells(StatusSeg segment, const StatusInfo* info, bool nerd, Width
  * @return total cell width excluding the extra message area.
  */
 static u32 fixed_cells(const StatusInfo* info, u32 shown, bool nerd, WidthMode width_mode) {
-    u32 cells = MODE_PAD_CELLS + ui_text_cols(mode_name(info->mode), width_mode)
+    u32 cells = MODE_PAD_CELLS + ui_text_cols(mode_name(info->meta.mode), width_mode)
                 + icon_cells(ICON_SEP_RIGHT, nerd) + icon_cells(ICON_SEP_LEFT, nerd)
                 + pos_cells(info);
     for (u32 step = 0U; step < STATUS_SEG_COUNT; step += 1U) {
@@ -208,8 +208,8 @@ static u32 fixed_cells(const StatusInfo* info, u32 shown, bool nerd, WidthMode w
         }
     }
     u32 extra_cells = 0U;
-    if (info->extra.len > 0U) {
-        extra_cells = min_u32(ui_text_cols(info->extra, width_mode) + 2U, cols / 2U);
+    if (info->meta.extra.len > 0U) {
+        extra_cells = min_u32(ui_text_cols(info->meta.extra, width_mode) + 2U, cols / 2U);
     }
     for (u32 step = 0U; step < STATUS_SEG_COUNT; step += 1U) {
         if (fixed_cells(info, shown, nerd, width_mode) + extra_cells <= cols) {
@@ -252,7 +252,7 @@ static ExecStatus draw_digits(
 static ExecStatus draw_mode_badge(UiRow* row, const StatusDrawContext* context) {
     TRY(ui_row_spaces(row, 1U, context->mode_fg, context->mode_bg, 0U));
     TRY(ui_row_text(
-        row, mode_name(context->info->mode), context->mode_fg, context->mode_bg, CELL_ATTR_BOLD
+        row, mode_name(context->info->meta.mode), context->mode_fg, context->mode_bg, CELL_ATTR_BOLD
     ));
     TRY(ui_row_spaces(row, 1U, context->mode_fg, context->mode_bg, 0U));
     return ui_row_glyph(row, ICON_SEP_RIGHT, context->mode_bg, context->mid_bg, 0U);
@@ -270,7 +270,8 @@ static ExecStatus draw_git_segment(UiRow* row, const StatusDrawContext* context)
         return STATUS_OK;
     }
     CellColor git_fg = theme_role_color(context->theme, THEME_ROLE_STATUS_GIT_FG);
-    ByteSlice branch = slice_from_parts(context->info->git.name, context->info->git.name_len);
+    ByteSlice branch =
+        slice_from_parts(context->info->meta.git.name, context->info->meta.git.name_len);
     TRY(ui_row_spaces(row, 1U, context->mid_fg, context->mid_bg, 0U));
     TRY(ui_row_icon(row, ICON_BRANCH, git_fg, context->mid_bg, 0U));
     TRY(ui_row_text(row, branch, git_fg, context->mid_bg, 0U));
@@ -315,13 +316,13 @@ static ExecStatus draw_diag_segment(UiRow* row, const StatusDrawContext* context
     }
     u32 start = static_cast(u32, row->used);
     TRY(ui_row_spaces(row, 1U, context->mid_fg, context->mid_bg, 0U));
-    if (context->info->errors > 0U) {
+    if (context->info->diag.errors > 0U) {
         CellColor err_fg = theme_role_color(context->theme, THEME_ROLE_DIAG_ERROR);
-        TRY(draw_diag_pair(row, ICON_ERROR, context->info->errors, err_fg, context));
+        TRY(draw_diag_pair(row, ICON_ERROR, context->info->diag.errors, err_fg, context));
     }
-    if (context->info->warnings > 0U) {
+    if (context->info->diag.warnings > 0U) {
         CellColor warn_fg = theme_role_color(context->theme, THEME_ROLE_DIAG_WARNING);
-        TRY(draw_diag_pair(row, ICON_WARNING, context->info->warnings, warn_fg, context));
+        TRY(draw_diag_pair(row, ICON_WARNING, context->info->diag.warnings, warn_fg, context));
     }
     context->spans->diag_x = narrow_u16(start);
     context->spans->diag_w = narrow_u16(static_cast(u32, row->used) - start);
@@ -338,9 +339,9 @@ static ExecStatus draw_diag_segment(UiRow* row, const StatusDrawContext* context
 static ExecStatus draw_path_and_symbol(UiRow* row, const StatusDrawContext* context) {
     if ((context->shown & STATUS_SEG_PATH) != 0U) {
         TRY(ui_row_spaces(row, 1U, context->mid_fg, context->mid_bg, 0U));
-        TRY(ui_row_icon(row, context->info->file_icon, context->mid_fg, context->mid_bg, 0U));
-        TRY(ui_row_text(row, context->info->path, context->mid_fg, context->mid_bg, 0U));
-        if (context->info->dirty) {
+        TRY(ui_row_icon(row, context->info->doc.file_icon, context->mid_fg, context->mid_bg, 0U));
+        TRY(ui_row_text(row, context->info->doc.path, context->mid_fg, context->mid_bg, 0U));
+        if (context->info->doc.dirty) {
             CellColor dirty_fg = theme_role_color(context->theme, THEME_ROLE_TAB_MODIFIED);
             TRY(ui_row_text(row, SLICE_LIT(" [+]"), dirty_fg, context->mid_bg, 0U));
         }
@@ -351,7 +352,7 @@ static ExecStatus draw_path_and_symbol(UiRow* row, const StatusDrawContext* cont
         TRY(ui_row_spaces(row, 1U, context->mid_fg, context->mid_bg, 0U));
         TRY(ui_row_glyph(row, ICON_SEP_THIN_RIGHT, sep_fg, context->mid_bg, 0U));
         TRY(ui_row_spaces(row, 1U, context->mid_fg, context->mid_bg, 0U));
-        TRY(ui_row_text(row, context->info->symbol, sym_fg, context->mid_bg, 0U));
+        TRY(ui_row_text(row, context->info->doc.symbol, sym_fg, context->mid_bg, 0U));
     }
     return STATUS_OK;
 }
@@ -366,21 +367,21 @@ static ExecStatus draw_path_and_symbol(UiRow* row, const StatusDrawContext* cont
 static ExecStatus draw_right_meta(UiRow* row, const StatusDrawContext* context) {
     const StatusInfo* info = context->info;
     if ((context->shown & STATUS_SEG_ENCODING) != 0U) {
-        TRY(ui_row_text(row, info->encoding, context->mid_fg, context->mid_bg, 0U));
+        TRY(ui_row_text(row, info->doc.encoding, context->mid_fg, context->mid_bg, 0U));
         TRY(ui_row_spaces(row, 1U, context->mid_fg, context->mid_bg, 0U));
     }
     if ((context->shown & STATUS_SEG_LANG) != 0U) {
-        TRY(ui_row_icon(row, info->language_icon, context->mid_fg, context->mid_bg, 0U));
-        TRY(ui_row_text(row, info->language, context->mid_fg, context->mid_bg, 0U));
+        TRY(ui_row_icon(row, info->doc.language_icon, context->mid_fg, context->mid_bg, 0U));
+        TRY(ui_row_text(row, info->doc.language, context->mid_fg, context->mid_bg, 0U));
         TRY(ui_row_spaces(row, 1U, context->mid_fg, context->mid_bg, 0U));
     }
     if ((context->shown & STATUS_SEG_SEL) != 0U) {
         TRY(ui_row_icon(row, ICON_SELECTION, context->mid_fg, context->mid_bg, 0U));
-        TRY(draw_digits(row, info->selections, context->mid_fg, context->mid_bg, 0U));
+        TRY(draw_digits(row, info->cursor.selections, context->mid_fg, context->mid_bg, 0U));
         TRY(ui_row_spaces(row, 1U, context->mid_fg, context->mid_bg, 0U));
     }
     if ((context->shown & STATUS_SEG_PERCENT) != 0U) {
-        TRY(draw_digits(row, info->percent, context->mid_fg, context->mid_bg, 0U));
+        TRY(draw_digits(row, info->cursor.percent, context->mid_fg, context->mid_bg, 0U));
         TRY(ui_row_text(row, SLICE_LIT("% "), context->mid_fg, context->mid_bg, 0U));
     }
     return STATUS_OK;
@@ -397,9 +398,9 @@ static ExecStatus draw_position_and_clock(UiRow* row, const StatusDrawContext* c
     const StatusInfo* info = context->info;
     TRY(ui_row_glyph(row, ICON_SEP_LEFT, context->mode_bg, context->mid_bg, 0U));
     TRY(ui_row_spaces(row, 1U, context->mode_fg, context->mode_bg, 0U));
-    TRY(draw_digits(row, info->line, context->mode_fg, context->mode_bg, CELL_ATTR_BOLD));
+    TRY(draw_digits(row, info->cursor.line, context->mode_fg, context->mode_bg, CELL_ATTR_BOLD));
     TRY(ui_row_text(row, SLICE_LIT(":"), context->mode_fg, context->mode_bg, 0U));
-    TRY(draw_digits(row, info->column, context->mode_fg, context->mode_bg, 0U));
+    TRY(draw_digits(row, info->cursor.column, context->mode_fg, context->mode_bg, 0U));
     TRY(ui_row_spaces(row, 1U, context->mode_fg, context->mode_bg, 0U));
     if ((context->shown & STATUS_SEG_CLOCK) == 0U) {
         return STATUS_OK;
@@ -408,7 +409,7 @@ static ExecStatus draw_position_and_clock(UiRow* row, const StatusDrawContext* c
     CellColor clock_bg = theme_role_color(context->theme, THEME_ROLE_STATUS_CLOCK_BG);
     TRY(ui_row_glyph(row, ICON_SEP_LEFT, clock_bg, context->mode_bg, 0U));
     TRY(ui_row_icon(row, ICON_CLOCK, clock_fg, clock_bg, 0U));
-    u32 minutes = static_cast(u32, info->clock_minute);
+    u32 minutes = static_cast(u32, info->meta.clock_minute);
     u8 text[5] = {
         narrow_u8(minutes / 60U / 10U + '0'), narrow_u8(minutes / 60U % 10U + '0'), ':',
         narrow_u8(minutes % 60U / 10U + '0'), narrow_u8(minutes % 60U % 10U + '0'),
@@ -475,8 +476,8 @@ static u32 right_section_cells(StatusDrawRequest request, u32 shown) {
     assert(request.info != nullptr);
     assert(out_spans != nullptr);
     *out_spans = (StatusSpans){ 0 };
-    CellColor mode_bg = mode_color(request.theme, request.info->mode);
-    if (!request.info->focused) {
+    CellColor mode_bg = mode_color(request.theme, request.info->meta.mode);
+    if (!request.info->meta.focused) {
         mode_bg = theme_role_color(request.theme, THEME_ROLE_STATUS_UNFOCUSED_BG);
     }
     StatusDrawContext context = {
@@ -507,15 +508,15 @@ static u32 right_section_cells(StatusDrawRequest request, u32 shown) {
         right_section_cells(request, context.shown), static_cast(u32, request.cols) - left_used
     );
     u32 mid_cells = static_cast(u32, request.cols) - left_used - right_cells;
-    if (request.info->extra.len > 0U && mid_cells > 2U) {
+    if (request.info->meta.extra.len > 0U && mid_cells > 2U) {
         CellColor extra_fg = context.mid_fg;
         u8 extra_attrs = 0U;
-        if (request.info->extra_error) {
+        if (request.info->meta.extra_error) {
             extra_fg = theme_role_color(request.theme, THEME_ROLE_MESSAGE_ERROR_FG);
             extra_attrs = CELL_ATTR_BOLD;
         }
         TRY(ui_row_spaces(&row, 1U, extra_fg, context.mid_bg, 0U));
-        ByteSlice fit = ui_text_fit(request.info->extra, mid_cells - 2U, request.width_mode);
+        ByteSlice fit = ui_text_fit(request.info->meta.extra, mid_cells - 2U, request.width_mode);
         TRY(ui_row_text(&row, fit, extra_fg, context.mid_bg, extra_attrs));
     }
     UiRow right_row = ui_row_make((UiRowSpec){

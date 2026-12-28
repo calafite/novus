@@ -225,7 +225,7 @@ bool format_lsp_done(FormatState* state, u32 buffer_id, bool formatted) {
     if (out_info != nullptr) {
         *out_info = info;
     }
-    const LangConf* conf = port.runtime.langconf_const(port.context);
+    const LangConf* conf = port.runtime.state.langconf_const(port.context);
     return langconf_find(conf, info.language);
 }
 
@@ -258,7 +258,9 @@ bool format_lsp_done(FormatState* state, u32 buffer_id, bool formatted) {
     assert(config_port_valid(port));
     const FormatState* state = port.format.state_const(port.context);
     if (format_state_phase(state) != FMTSAVE_IDLE) {
-        port.runtime.post_message(port.context, SLICE_LIT("a format-on-save write is pending"));
+        port.runtime.feedback.post_message(
+            port.context, SLICE_LIT("a format-on-save write is pending")
+        );
         return STATUS_OK;
     }
     const LangEntry* entry = focused_entry(port, nullptr);
@@ -268,7 +270,7 @@ bool format_lsp_done(FormatState* state, u32 buffer_id, bool formatted) {
         ByteSlice command = langconf_entry_formatter(entry);
         ExecStatus status = port.format.start_formatter(port.context, command, &started);
         if (status == STATUS_OK && !started) {
-            port.runtime.post_message(
+            port.runtime.feedback.post_message(
                 port.context,
                 SLICE_LIT("cannot format now: a filter is running or the buffer is empty")
             );
@@ -391,33 +393,33 @@ static void report_save(ConfigPort port, ExecStatus status, bool formatted, bool
     switch (status) {
     case STATUS_OK:
         if (timed_out) {
-            port.runtime.post_message(
+            port.runtime.feedback.post_message(
                 port.context, SLICE_LIT("format timed out: written unformatted")
             );
         } else if (formatted) {
-            port.runtime.post_message(port.context, SLICE_LIT("formatted and written"));
+            port.runtime.feedback.post_message(port.context, SLICE_LIT("formatted and written"));
         } else {
-            port.runtime.post_message(port.context, SLICE_LIT("written (not formatted)"));
+            port.runtime.feedback.post_message(port.context, SLICE_LIT("written (not formatted)"));
         }
         return;
     case STATUS_ERR_CONFLICT:
-        port.runtime.post_error(
+        port.runtime.feedback.post_error(
             port.context, SLICE_LIT("file changed on disk: use :w! to overwrite")
         );
         return;
     case STATUS_ERR_INVALID:
-        port.runtime.post_error(port.context, SLICE_LIT("no file name"));
+        port.runtime.feedback.post_error(port.context, SLICE_LIT("no file name"));
         return;
     case STATUS_ERR_NOT_FOUND:
-        port.runtime.post_error(port.context, SLICE_LIT("save failed: path not found"));
+        port.runtime.feedback.post_error(port.context, SLICE_LIT("save failed: path not found"));
         return;
     case STATUS_ERR_OOM:
-        port.runtime.post_error(port.context, SLICE_LIT("out of memory"));
+        port.runtime.feedback.post_error(port.context, SLICE_LIT("out of memory"));
         return;
     case STATUS_ERR_IO:
     case STATUS_ERR_OVERFLOW:
     case STATUS_ERR_BUSY:
-        port.runtime.post_error(port.context, SLICE_LIT("save failed: I/O error"));
+        port.runtime.feedback.post_error(port.context, SLICE_LIT("save failed: I/O error"));
         return;
     }
 }

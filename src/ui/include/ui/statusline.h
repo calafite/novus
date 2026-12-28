@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -34,6 +34,37 @@ typedef enum : u32 {
 
 constexpr u32 STATUS_SEG_COUNT = 9U;
 
+typedef struct {
+    ByteSlice path;
+    ByteSlice symbol;
+    ByteSlice language;
+    ByteSlice encoding;
+    IconId language_icon;
+    IconId file_icon;
+    bool dirty;
+} StatusDocument;
+
+typedef struct {
+    u64 selections;
+    u32 percent;
+    u64 line;
+    u64 column;
+} StatusCursor;
+
+typedef struct {
+    u64 errors;
+    u64 warnings;
+} StatusDiagnostics;
+
+typedef struct {
+    StatusMode mode;
+    bool focused;
+    GitHead git;
+    i32 clock_minute;
+    ByteSlice extra;
+    bool extra_error;
+} StatusMeta;
+
 /**
  * holds resolved status row data ready for powerline planning and drawing.
  *
@@ -41,25 +72,10 @@ constexpr u32 STATUS_SEG_COUNT = 9U;
  * important according to StatusSeg bit order as the row narrows.
  */
 typedef struct {
-    StatusMode mode;
-    bool focused;
-    GitHead git;
-    u64 errors;
-    u64 warnings;
-    ByteSlice path;
-    ByteSlice symbol;
-    ByteSlice language;
-    ByteSlice encoding;
-    IconId language_icon;
-    IconId file_icon;
-    u64 selections;
-    u32 percent;
-    u64 line;
-    u64 column;
-    i32 clock_minute;
-    ByteSlice extra;
-    bool extra_error;
-    bool dirty;
+    StatusMeta meta;
+    StatusDocument doc;
+    StatusCursor cursor;
+    StatusDiagnostics diag;
 } StatusInfo;
 
 /**

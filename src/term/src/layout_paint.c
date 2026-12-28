@@ -349,7 +349,11 @@ typedef struct {
     CellColor background
 ) {
     ByteSlice space = slice_from_parts(LAYOUT_SPACE_GLYPH, 1U);
-    CellStyle style = { .foreground = paint->env->fg, .background = background, .attrs = 0U };
+    CellStyle style = {
+        .foreground = paint->env->colors.fg,
+        .background = background,
+        .attrs = 0U,
+    };
     u16 grid_row = narrow_u16(static_cast(u64, paint->rect.y) + row_off);
     for (u32 col = 0; col < paint->env->text_cols; col += 1U) {
         TRY(cell_grid_put(
@@ -474,7 +478,7 @@ static void begin_line(
  */
 [[nodiscard]] static Unit guide_unit(const LayoutEnv* env) {
     ByteSlice glyph = SLICE_LIT("\xE2\x94\x82");
-    if (env->guide_ascii) {
+    if (env->guides.ascii) {
         glyph = SLICE_LIT("|");
     }
     Unit unit = { .kind = UNIT_GLYPH, .width = 1U, .glyph_len = narrow_u8(glyph.len) };
@@ -572,8 +576,8 @@ static void begin_line(
     u8 attrs = CELL_ATTR_DIM;
     CellColor foreground = paint->gutter_fg;
     if (is_cursor) {
-        attrs = paint->env->gutter_active_attrs;
-        foreground = pick_color(paint->env->gutter_active_fg, paint->gutter_fg);
+        attrs = paint->env->colors.gutter_active_attrs;
+        foreground = pick_color(paint->env->colors.gutter_active_fg, paint->gutter_fg);
     }
     CellStyle style = { .foreground = foreground, .background = paint->gutter_bg, .attrs = attrs };
     TRY(put_line_number(paint, row_off, number, style));
@@ -652,7 +656,7 @@ static void begin_line(
             style = span_lookup(&paint->spans, state->cur.byte, state->cur.kind == UNIT_EOL);
             bool plain_bg = style == nullptr || color_is_default(style->bg);
             bool on_guide_col =
-                state->col < paint->guide_cols && state->col % paint->env->guide_width == 0U;
+                state->col < paint->guide_cols && state->col % paint->env->guides.width == 0U;
             if (on_guide_col && plain_bg) {
                 if (is_blank_unit(&state->cur)) {
                     unit = &paint->guide;
@@ -662,7 +666,7 @@ static void begin_line(
         }
         UnitPaintStyle paint_style = {
             .col = state->col,
-            .base_fg = paint->env->fg,
+            .base_fg = paint->env->colors.fg,
             .base_bg = row.background,
             .style = style,
         };
@@ -673,7 +677,7 @@ static void begin_line(
         const LayoutSpan* style = span_lookup(&paint->spans, state->cur.byte, true);
         UnitPaintStyle paint_style = {
             .col = state->col,
-            .base_fg = paint->env->fg,
+            .base_fg = paint->env->colors.fg,
             .base_bg = row.background,
             .style = style,
         };
@@ -705,7 +709,7 @@ static void begin_line(
     if (env->cfg.wrap) {
         line_end = layout_walk_row_advance(&next_state, context);
     }
-    if (env->guide_width > 0U) {
+    if (env->guides.width > 0U) {
         bool has_text = false;
         u64 guide_cols = 0U;
         if (at_line_top) {
@@ -716,11 +720,11 @@ static void begin_line(
             paint->guide_cols = guide_cols;
         }
     }
-    CellColor row_bg = env->bg;
+    CellColor row_bg = env->colors.bg;
     bool on_cursor_row = !env->cfg.wrap || paint->cursor_pos.row == row_idx;
     bool is_cursor_row = progress->line_idx == paint->cursor_line && on_cursor_row;
-    if (!color_is_default(env->cursorline_bg) && is_cursor_row) {
-        row_bg = env->cursorline_bg;
+    if (!color_is_default(env->colors.cursorline_bg) && is_cursor_row) {
+        row_bg = env->colors.cursorline_bg;
         TRY(fill_text_row(paint, row_off, row_bg));
     }
     if (paint->gutter > 0U && at_line_top) {
@@ -787,7 +791,7 @@ static void begin_line(
         horiz = spec->anchor->horiz_col;
     }
     u8 guide_attrs = 0U;
-    if (color_is_default(env->guide_fg)) {
+    if (color_is_default(env->guides.fg)) {
         guide_attrs = CELL_ATTR_DIM;
     }
     *out_paint = (PaintCtx){
@@ -796,23 +800,23 @@ static void begin_line(
         .rect = spec->rect,
         .gutter = gutter,
         .horiz = horiz,
-        .gutter_fg = pick_color(env->gutter_fg, env->fg),
-        .gutter_bg = pick_color(env->gutter_bg, env->bg),
+        .gutter_fg = pick_color(env->colors.gutter_fg, env->colors.fg),
+        .gutter_bg = pick_color(env->colors.gutter_bg, env->colors.bg),
         .guide = guide_unit(env),
         .guide_style = {
-            .fg = env->guide_fg,
+            .fg = env->guides.fg,
             .attrs = guide_attrs,
         },
-        .virt_style = { .fg = env->virt_fg, .bg = env->virt_bg, .attrs = env->virt_attrs },
+        .virt_style = { .fg = env->virt.fg, .bg = env->virt.bg, .attrs = env->virt.attrs },
         .virt_type_style = {
-            .fg = pick_color(env->virt_type_fg, env->virt_fg),
-            .bg = env->virt_bg,
-            .attrs = env->virt_attrs,
+            .fg = pick_color(env->virt.type_fg, env->virt.fg),
+            .bg = env->virt.bg,
+            .attrs = env->virt.attrs,
         },
         .virt_param_style = {
-            .fg = pick_color(env->virt_parameter_fg, env->virt_fg),
-            .bg = env->virt_bg,
-            .attrs = env->virt_attrs,
+            .fg = pick_color(env->virt.parameter_fg, env->virt.fg),
+            .bg = env->virt.bg,
+            .attrs = env->virt.attrs,
         },
         .marks = spec->marks,
         .mark_count = spec->mark_count,
@@ -851,12 +855,12 @@ static void begin_line(
     assert(static_cast(u32, spec->rect.y) + spec->rect.h <= cell_grid_rows(grid));
 
     *out_cursor = (RenderCursor){ 0 };
-    TRY(fill_blank(grid, spec->rect, env->fg, env->bg));
+    TRY(fill_blank(grid, spec->rect, env->colors.fg, env->colors.bg));
     WalkCtx context = layout_walk_ctx_make(env);
     PaintCtx paint = { 0 };
     TRY(paint_ctx_init(env, grid, spec, &paint));
     paint.output_cursor = out_cursor;
-    TRY(fill_gutter_bg(&paint, env->gutter_bg));
+    TRY(fill_gutter_bg(&paint, env->colors.gutter_bg));
 
     PaintProgress progress = { 0 };
     TRY(layout_line_of_byte(

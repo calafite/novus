@@ -887,10 +887,10 @@ static void run_hinted_long_line_case(uint32_t wmode) {
     fx.cfg.wrap = wmode != 2U;
     fx.cfg.wordwrap = wmode == 1U;
     LayoutEnv env = env_for(&fx, u16_from_u32(wmode == 1U ? 73U : 40U));
-    env.virt = virt;
-    env.virt_text = virt_text;
-    env.virt_count = HINTS;
-    env.virt_epoch = 7;
+    env.virt.items = virt;
+    env.virt.text = virt_text;
+    env.virt.count = HINTS;
+    env.virt.epoch = 7;
 
     LayoutCache* fresh_cache = nullptr;
     TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
@@ -937,10 +937,10 @@ static void test_hinted_line_seek_is_bounded_by_the_checkpoint_gap(void) {
     fixture_init(&fx, byte_buffer_slice(text));
     byte_buffer_destroy(text);
     LayoutEnv env = env_for(&fx, 50);
-    env.virt = virt;
-    env.virt_text = (const uint8_t*)": x: y";
-    env.virt_count = 2;
-    env.virt_epoch = 3;
+    env.virt.items = virt;
+    env.virt.text = (const uint8_t*)": x: y";
+    env.virt.count = 2;
+    env.virt.epoch = 3;
     (void)layout_to_visual(&env, 0, 159000);
     uint64_t count = layout_test_checkpoint_count(fx.cache);
     TEST_ASSERT(count >= 30U);

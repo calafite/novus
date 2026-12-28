@@ -435,35 +435,35 @@ typedef enum : u8 {
         context->view->cache, context->buf, &context->view->cfg, editor_view_rect(context)
     );
     const Theme* theme = context->ws->theme;
-    env.fg = theme_role_color(theme, THEME_ROLE_FG);
-    env.bg = theme_role_color(theme, THEME_ROLE_BG);
-    env.gutter_fg = theme_role_color(theme, THEME_ROLE_GUTTER_FG);
-    env.gutter_bg = theme_role_color(theme, THEME_ROLE_GUTTER_BG);
-    env.gutter_active_fg = theme_role_color(theme, THEME_ROLE_GUTTER_ACTIVE_FG);
-    env.gutter_active_attrs = CELL_ATTR_BOLD;
+    env.colors.fg = theme_role_color(theme, THEME_ROLE_FG);
+    env.colors.bg = theme_role_color(theme, THEME_ROLE_BG);
+    env.colors.gutter_fg = theme_role_color(theme, THEME_ROLE_GUTTER_FG);
+    env.colors.gutter_bg = theme_role_color(theme, THEME_ROLE_GUTTER_BG);
+    env.colors.gutter_active_fg = theme_role_color(theme, THEME_ROLE_GUTTER_ACTIVE_FG);
+    env.colors.gutter_active_attrs = CELL_ATTR_BOLD;
 
     const UiOptions* ui = &context->ws->options.ui;
     if (ui->cursorline && view_id_eq(context->view_id, context->ws->focus)) {
-        env.cursorline_bg = theme_role_color(theme, THEME_ROLE_CURSORLINE_BG);
+        env.colors.cursorline_bg = theme_role_color(theme, THEME_ROLE_CURSORLINE_BG);
     }
     if (ui->inlay_hints) {
         const LspHints* hints = lsp_doc_hints(context->slot->lsp);
-        env.virt = lsp_hints_items(hints);
-        env.virt_text = lsp_hints_text(hints);
-        env.virt_count = lsp_hints_count(hints);
-        env.virt_epoch = lsp_hints_epoch(hints);
-        env.virt_fg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_FG);
-        env.virt_bg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_BG);
-        env.virt_type_fg = theme_role_color(theme, THEME_ROLE_SYN_TYPE);
-        env.virt_parameter_fg = theme_role_color(theme, THEME_ROLE_SYN_VARIABLE);
-        env.virt_attrs = CELL_ATTR_ITALIC;
-        env.virt_cursor_before = context->ws->mode == MODE_INSERT;
+        env.virt.items = lsp_hints_items(hints);
+        env.virt.text = lsp_hints_text(hints);
+        env.virt.count = lsp_hints_count(hints);
+        env.virt.epoch = lsp_hints_epoch(hints);
+        env.virt.fg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_FG);
+        env.virt.bg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_BG);
+        env.virt.type_fg = theme_role_color(theme, THEME_ROLE_SYN_TYPE);
+        env.virt.parameter_fg = theme_role_color(theme, THEME_ROLE_SYN_VARIABLE);
+        env.virt.attrs = CELL_ATTR_ITALIC;
+        env.virt.cursor_before = context->ws->mode == MODE_INSERT;
     }
     if (ui->indent_guides) {
         const u32 width = ws_indent_width(context->ws, context->slot, context->view->cfg.tabstop);
-        env.guide_width = narrow_u8(min_u32(max_u32(width, 1U), EDITOR_GUIDE_WIDTH_MAX));
-        env.guide_fg = theme_role_color(theme, THEME_ROLE_INDENT_GUIDE_FG);
-        env.guide_ascii = !ui->icons;
+        env.guides.width = narrow_u8(min_u32(max_u32(width, 1U), EDITOR_GUIDE_WIDTH_MAX));
+        env.guides.fg = theme_role_color(theme, THEME_ROLE_INDENT_GUIDE_FG);
+        env.guides.ascii = !ui->icons;
     }
     return env;
 }

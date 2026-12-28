@@ -217,7 +217,7 @@ static void text_append_u64(ConfigText* target, u64 value) {
         .key = text_slice(&path),
         .message = spec->message,
     };
-    LangConf* conf = scope->load->port.runtime.langconf(scope->load->port.context);
+    LangConf* conf = scope->load->port.runtime.state.langconf(scope->load->port.context);
     return langconf_add_issue(conf, &full);
 }
 
@@ -686,7 +686,8 @@ typedef struct {
     ConfigScope* scope,
     const PendingLang* pending
 ) {
-    const LangConf* conf = scope->load->port.runtime.langconf_const(scope->load->port.context);
+    const LangConf* conf =
+        scope->load->port.runtime.state.langconf_const(scope->load->port.context);
     for (u32 index = 0U; index < pending->server_count; index += 1U) {
         if (langconf_server_find(conf, pending->servers[index]) != nullptr) {
             continue;
@@ -801,7 +802,7 @@ typedef struct {
     if (status != STATUS_OK || scope->bad) {
         return status;
     }
-    LangConf* conf = load->port.runtime.langconf(load->port.context);
+    LangConf* conf = load->port.runtime.state.langconf(load->port.context);
     Allocator allocator = langconf_allocator(conf);
     ByteBuffer* cmd_buf = nullptr;
     ByteBuffer* json_buf = nullptr;
@@ -872,7 +873,7 @@ cleanup:
     const PendingLang* pending,
     const char* key_name
 ) {
-    ByteSlice message = scope->load->port.runtime.last_message(scope->load->port.context);
+    ByteSlice message = scope->load->port.runtime.feedback.last_message(scope->load->port.context);
     return report_at(scope, pending->line, pending->column, slice_from_cstr(key_name), message);
 }
 
@@ -884,7 +885,7 @@ cleanup:
     const PendingLang* pending,
     GrammarId grammar_id
 ) {
-    GrammarRegistry* grammars = scope->load->port.runtime.grammars(scope->load->port.context);
+    GrammarRegistry* grammars = scope->load->port.runtime.state.grammars(scope->load->port.context);
     ExecStatus status = STATUS_OK;
     if (pending->has_ext) {
         status = grammar_set_rules(
@@ -915,7 +916,7 @@ cleanup:
  */
 [[nodiscard]] static ExecStatus apply_servers(ConfigScope* scope, const PendingLang* pending) {
     ConfigPort port = scope->load->port;
-    Lsp* lsp = port.runtime.lsp(port.context);
+    Lsp* lsp = port.runtime.state.lsp(port.context);
     if (pending->has_roots && pending->root_count > 0U) {
         if (lsp_supported()) {
             ExecStatus status =
@@ -937,7 +938,7 @@ cleanup:
             SLICE_LIT("lsp support not built")
         );
     }
-    const LangConf* conf = port.runtime.langconf_const(port.context);
+    const LangConf* conf = port.runtime.state.langconf_const(port.context);
     const LangServerDef* def = langconf_server_find(conf, pending->servers[0]);
     assert(def != nullptr);
     ExecStatus status = lsp_set_server(lsp, pending->name, langconf_server_command(def));
@@ -970,8 +971,9 @@ cleanup:
     ConfigPort port = scope->load->port;
     Arena* scratch = scope->load->scratch;
     if (pending->has_highlights) {
-        ExecStatus status =
-            port.runtime.load_highlights(port.context, scratch, pending->name, pending->highlights);
+        ExecStatus status = port.runtime.grammar.load_highlights(
+            port.context, scratch, pending->name, pending->highlights
+        );
         if (status == STATUS_ERR_OOM) {
             return status;
         }
@@ -979,13 +981,13 @@ cleanup:
             TRY(report_host_message(scope, pending, "highlights"));
         }
     }
-    GrammarRegistry* grammars = port.runtime.grammars(port.context);
+    GrammarRegistry* grammars = port.runtime.state.grammars(port.context);
     GrammarId grammar_id = grammar_find(grammars, pending->name);
     if (!pending->has_grammar || grammar_lang_is_loaded(grammars, grammar_id)) {
         return STATUS_OK;
     }
     ExecStatus status =
-        port.runtime.load_grammar(port.context, scratch, pending->name, pending->grammar);
+        port.runtime.grammar.load_grammar(port.context, scratch, pending->name, pending->grammar);
     if (status == STATUS_ERR_OOM) {
         return status;
     }
@@ -1022,7 +1024,7 @@ cleanup:
  */
 [[nodiscard]] static ExecStatus apply_entry(ConfigScope* scope, const PendingLang* pending) {
     ConfigPort port = scope->load->port;
-    GrammarRegistry* grammars = port.runtime.grammars(port.context);
+    GrammarRegistry* grammars = port.runtime.state.grammars(port.context);
     GrammarId grammar_id = GRAMMAR_NULL;
     ExecStatus status = grammar_declare(grammars, pending->name, &grammar_id);
     if (status == STATUS_ERR_OVERFLOW) {
@@ -1032,7 +1034,7 @@ cleanup:
     }
     TRY(status);
     TRY(apply_rules(scope, pending, grammar_id));
-    LangConf* conf = port.runtime.langconf(port.context);
+    LangConf* conf = port.runtime.state.langconf(port.context);
     LangEntry* entry = nullptr;
     status = langconf_entry(conf, pending->name, &entry);
     if (status == STATUS_ERR_OVERFLOW) {
@@ -1143,7 +1145,7 @@ cleanup:
  * read and parse languages.toml when enabled and present.
  */
 [[nodiscard]] static ExecStatus load_languages_file(ConfigPort port, Arena* scratch) {
-    LangConf* conf = port.runtime.langconf(port.context);
+    LangConf* conf = port.runtime.state.langconf(port.context);
     if (langconf_skip_languages(conf)) {
         return STATUS_OK;
     }
@@ -1235,7 +1237,7 @@ static void append_counts(ConfigText* target, const LangConf* conf) {
  * post a summary status message when loading recorded any problems.
  */
 static void summarize(ConfigPort port) {
-    const LangConf* conf = port.runtime.langconf_const(port.context);
+    const LangConf* conf = port.runtime.state.langconf_const(port.context);
     if (langconf_problem_count(conf) == 0U) {
         return;
     }
@@ -1248,9 +1250,9 @@ static void summarize(ConfigPort port) {
     text_append(&message, SLICE_LIT(", :config-errors; first: "));
     text_append(&message, slice_take(all, eol));
     if (langconf_error_count(conf) > 0U) {
-        port.runtime.post_error(port.context, text_slice(&message));
+        port.runtime.feedback.post_error(port.context, text_slice(&message));
     } else {
-        port.runtime.post_message(port.context, text_slice(&message));
+        port.runtime.feedback.post_message(port.context, text_slice(&message));
     }
 }
 
@@ -1258,7 +1260,7 @@ static void summarize(ConfigPort port) {
  * post the reload completion message when no errors were recorded.
  */
 static void announce_reload(ConfigPort port) {
-    const LangConf* conf = port.runtime.langconf_const(port.context);
+    const LangConf* conf = port.runtime.state.langconf_const(port.context);
     if (langconf_error_count(conf) > 0U) {
         return;
     }
@@ -1269,7 +1271,7 @@ static void announce_reload(ConfigPort port) {
         append_counts(&message, conf);
         text_append(&message, SLICE_LIT(", :config-errors"));
     }
-    port.runtime.post_message(port.context, text_slice(&message));
+    port.runtime.feedback.post_message(port.context, text_slice(&message));
 }
 
 /**
@@ -1298,8 +1300,8 @@ static void announce_reload(ConfigPort port) {
     ByteSlice so_path,
     GrammarId* out_id
 ) {
-    GrammarRegistry* grammars = port.runtime.grammars(port.context);
-    LangConf* conf = port.runtime.langconf(port.context);
+    GrammarRegistry* grammars = port.runtime.state.grammars(port.context);
+    LangConf* conf = port.runtime.state.langconf(port.context);
     ByteSlice name = slice_from_cstr(spec->name);
     ExecStatus dec_st = grammar_declare(grammars, name, out_id);
     if (dec_st == STATUS_ERR_OOM) {
@@ -1310,7 +1312,7 @@ static void announce_reload(ConfigPort port) {
         *out_id = GRAMMAR_NULL;
         return STATUS_OK;
     }
-    ExecStatus rule_st = port.runtime.apply_spec_rules(port.context, *out_id, spec);
+    ExecStatus rule_st = port.runtime.grammar.apply_spec_rules(port.context, *out_id, spec);
     if (rule_st == STATUS_ERR_OOM) {
         return STATUS_ERR_OOM;
     }
@@ -1329,8 +1331,8 @@ static void announce_reload(ConfigPort port) {
     const GrammarSpec* spec,
     ByteSlice cfg_dir
 ) {
-    GrammarRegistry* grammars = port.runtime.grammars(port.context);
-    LangConf* conf = port.runtime.langconf(port.context);
+    GrammarRegistry* grammars = port.runtime.state.grammars(port.context);
+    LangConf* conf = port.runtime.state.langconf(port.context);
     ByteSlice name = slice_from_cstr(spec->name);
     GrammarId existing = grammar_find(grammars, name);
     if (!grammar_id_is_null(existing) && grammar_lang_is_loaded(grammars, existing)) {
@@ -1372,18 +1374,18 @@ static void announce_reload(ConfigPort port) {
         .library_path = so_path,
         .query_path = byte_buffer_slice(hl_buf),
     };
-    ExecStatus load_st = port.runtime.load_installed(port.context, scratch, &load_spec);
+    ExecStatus load_st = port.runtime.grammar.load_installed(port.context, scratch, &load_spec);
     if (load_st == STATUS_ERR_OOM) {
         status = STATUS_ERR_OOM;
         goto cleanup;
     }
     if (load_st != STATUS_OK) {
-        ByteSlice detail = port.runtime.last_message(port.context);
+        ByteSlice detail = port.runtime.feedback.last_message(port.context);
         if (detail.len == 0U) {
             detail = SLICE_LIT("cannot load grammar");
         }
         status = langconf_add_error(conf, so_path, 0U, name, detail);
-        port.runtime.clear_message(port.context);
+        port.runtime.feedback.clear_message(port.context);
     }
 cleanup:
     arena_rewind(scratch, mark);
@@ -1396,7 +1398,7 @@ cleanup:
  * discover and load installed tree-sitter grammars from the config directory.
  */
 [[nodiscard]] static ExecStatus load_installed_grammars(ConfigPort port, Arena* scratch) {
-    const LangConf* conf = port.runtime.langconf_const(port.context);
+    const LangConf* conf = port.runtime.state.langconf_const(port.context);
     ByteBuffer* raw_dir = nullptr;
     TRY(byte_buffer_create(langconf_allocator(conf), 0, &raw_dir));
     ExecStatus status = fs_config_dir(raw_dir);
@@ -1424,13 +1426,13 @@ cleanup:
  * load languages.toml, rc file, and installed grammars, then refresh state.
  */
 [[nodiscard]] static ExecStatus apply_files(ConfigPort port, Arena* scratch) {
-    Lsp* lsp = port.runtime.lsp(port.context);
-    const LangConf* conf = port.runtime.langconf_const(port.context);
+    Lsp* lsp = port.runtime.state.lsp(port.context);
+    const LangConf* conf = port.runtime.state.langconf_const(port.context);
     lsp_set_defer_sync(lsp, true);
     ExecStatus status = load_languages_file(port, scratch);
     ExecStatus rc_status = STATUS_OK;
     if (status == STATUS_OK) {
-        rc_status = port.runtime.load_rc(
+        rc_status = port.runtime.state.load_rc(
             port.context, scratch, langconf_rc_path(conf), langconf_skip_rc(conf)
         );
     }
@@ -1442,10 +1444,10 @@ cleanup:
     }
     lsp_set_defer_sync(lsp, false);
     if (status == STATUS_OK && rc_status != STATUS_ERR_OOM) {
-        status = port.runtime.redetect_syntax(port.context);
+        status = port.runtime.grammar.redetect_syntax(port.context);
     }
     if (status == STATUS_OK && rc_status != STATUS_ERR_OOM) {
-        port.runtime.refresh_options(port.context);
+        port.runtime.state.refresh_options(port.context);
         status = lsp_restart_changed(lsp);
     }
     if (status != STATUS_OK) {
@@ -1461,7 +1463,7 @@ cleanup:
 [[nodiscard]] ExecStatus config_load(ConfigPort port, Arena* scratch, const ConfigLoadSpec* spec) {
     assert(config_port_valid(port));
     assert(spec != nullptr);
-    LangConf* conf = port.runtime.langconf(port.context);
+    LangConf* conf = port.runtime.state.langconf(port.context);
     ConfigPathsSpec paths = {
         .languages_path = spec->languages_path,
         .rc_path = spec->rc_path,
@@ -1478,10 +1480,10 @@ cleanup:
  */
 [[nodiscard]] ExecStatus config_reload(ConfigPort port, Arena* scratch) {
     assert(config_port_valid(port));
-    TRY(port.runtime.reset_defaults(port.context));
-    langconf_clear(port.runtime.langconf(port.context));
-    grammar_clear_rules(port.runtime.grammars(port.context));
-    lsp_clear_configs(port.runtime.lsp(port.context));
+    TRY(port.runtime.state.reset_defaults(port.context));
+    langconf_clear(port.runtime.state.langconf(port.context));
+    grammar_clear_rules(port.runtime.state.grammars(port.context));
+    lsp_clear_configs(port.runtime.state.lsp(port.context));
     TRY(apply_files(port, scratch));
     announce_reload(port);
     return STATUS_OK;
@@ -1664,9 +1666,9 @@ typedef struct {
     ErrorCollector* collector,
     u32* out_total
 ) {
-    const LangConf* conf = port.runtime.langconf_const(port.context);
+    const LangConf* conf = port.runtime.state.langconf_const(port.context);
     u32 count = langconf_issue_count(conf);
-    bool icons = port.runtime.icons_enabled(port.context);
+    bool icons = port.runtime.state.icons_enabled(port.context);
     for (u32 index = 0U; index < count; index += 1U) {
         ConfigIssue issue = langconf_issue_at(conf, index);
         u64 offset = 0ULL;
@@ -1731,9 +1733,9 @@ static void collector_destroy(ErrorCollector* collector) {
 [[nodiscard]] ExecStatus config_show_errors(ConfigPort port, Arena* scratch) {
     assert(config_port_valid(port));
     assert(scratch != nullptr);
-    const LangConf* conf = port.runtime.langconf_const(port.context);
+    const LangConf* conf = port.runtime.state.langconf_const(port.context);
     if (langconf_problem_count(conf) == 0U) {
-        port.runtime.post_message(port.context, SLICE_LIT("no configuration errors"));
+        port.runtime.feedback.post_message(port.context, SLICE_LIT("no configuration errors"));
         return STATUS_OK;
     }
     ErrorCollector collector = { 0 };
@@ -1750,7 +1752,7 @@ static void collector_destroy(ErrorCollector* collector) {
     if (status == STATUS_OK) {
         const ConfigErrorItem* items =
             reinterpret_cast(const ConfigErrorItem*, byte_buffer_data(collector.items_buf));
-        status = port.runtime.show_errors(port.context, items, total);
+        status = port.runtime.feedback.show_errors(port.context, items, total);
     }
     collector_destroy(&collector);
     return status;
