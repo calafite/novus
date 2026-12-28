@@ -1,10 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "piece_tree_internal.h"
 #include "store_internal.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -21,12 +23,12 @@ static void assert_tree_matches_slice(const PieceTree* tree, NodeId root, ByteSl
     if (total == 0) {
         return;
     }
-    HeapBuf buf = { 0 };
-    heap_buf_init(&buf);
-    TEST_ASSERT(heap_buf_resize(&buf, total) == STATUS_OK);
-    TEST_ASSERT(piece_tree_read(tree, root, 0, total, buf.data) == STATUS_OK);
-    TEST_ASSERT(slice_eq(slice_from_parts(buf.data, total), expected));
-    heap_buf_destroy(&buf);
+    ByteBuffer* buf = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &buf) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(buf, total) == STATUS_OK);
+    TEST_ASSERT(piece_tree_read(tree, root, 0, total, byte_buffer_mutable_data(buf)) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_parts(byte_buffer_data(buf), total), expected));
+    byte_buffer_destroy(buf);
 }
 
 static void test_empty_tree_and_queries(void) {
@@ -69,23 +71,24 @@ static void test_empty_tree_and_queries(void) {
 
 static void test_large_orig_and_paste_splits(void) {
     constexpr uint64_t ORIG_SIZE = 200000ULL;
-    HeapBuf orig_buf = { 0 };
-    heap_buf_init(&orig_buf);
-    TEST_ASSERT(heap_buf_resize(&orig_buf, ORIG_SIZE) == STATUS_OK);
+    ByteBuffer* orig_buf = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &orig_buf) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(orig_buf, ORIG_SIZE) == STATUS_OK);
+    u8* orig_data = byte_buffer_mutable_data(orig_buf);
     for (uint64_t i = 0; i < ORIG_SIZE; i += 1) {
         if ((i % 73ULL) == 72ULL) {
-            orig_buf.data[i] = '\n';
+            orig_data[i] = '\n';
         } else {
-            orig_buf.data[i] = (uint8_t)('a' + (i % 26ULL));
+            orig_data[i] = (uint8_t)('a' + (i % 26ULL));
         }
     }
     uint64_t pos_mid = 65534ULL;
-    orig_buf.data[pos_mid] = 0xE2U;
-    orig_buf.data[pos_mid + 1ULL] = 0x82U;
-    orig_buf.data[pos_mid + 2ULL] = 0xACU;
+    orig_data[pos_mid] = 0xE2U;
+    orig_data[pos_mid + 1ULL] = 0x82U;
+    orig_data[pos_mid + 2ULL] = 0xACU;
     for (uint64_t i = 61000ULL; i < 66000ULL; i += 1) {
-        if (orig_buf.data[i] == '\n') {
-            orig_buf.data[i] = 'z';
+        if (orig_data[i] == '\n') {
+            orig_data[i] = 'z';
         }
     }
 
@@ -94,22 +97,26 @@ static void test_large_orig_and_paste_splits(void) {
     PieceTree tree = { 0 };
     orig_store_init_empty(&orig);
     TEST_ASSERT(
-        orig_store_from_slice(&orig, slice_from_parts(orig_buf.data, ORIG_SIZE)) == STATUS_OK
+        orig_store_from_slice(&orig, slice_from_parts(byte_buffer_data(orig_buf), ORIG_SIZE))
+        == STATUS_OK
     );
     add_store_init(&add);
     TEST_ASSERT(piece_tree_init(&tree, &orig, &add, 16) == STATUS_OK);
 
     NodeId root0 = NODE_NULL;
     TEST_ASSERT(piece_tree_build_orig(&tree, &root0) == STATUS_OK);
-    assert_tree_matches_slice(&tree, root0, slice_from_parts(orig_buf.data, ORIG_SIZE));
+    assert_tree_matches_slice(
+        &tree, root0, slice_from_parts(byte_buffer_data(orig_buf), ORIG_SIZE)
+    );
     TEST_ASSERT(slab_live_count(tree.nodes) >= 4);
 
     constexpr uint64_t PASTE_SIZE = 150000ULL;
-    HeapBuf paste_buf = { 0 };
-    heap_buf_init(&paste_buf);
-    TEST_ASSERT(heap_buf_resize(&paste_buf, PASTE_SIZE) == STATUS_OK);
+    ByteBuffer* paste_buf = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &paste_buf) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(paste_buf, PASTE_SIZE) == STATUS_OK);
+    u8* paste_data = byte_buffer_mutable_data(paste_buf);
     for (uint64_t i = 0; i < PASTE_SIZE; i += 1) {
-        paste_buf.data[i] = (i % 120ULL == 119ULL) ? '\n' : 'X';
+        paste_data[i] = (i % 120ULL == 119ULL) ? '\n' : 'X';
     }
 
     NodeId root1 = root0;
@@ -117,24 +124,35 @@ static void test_large_orig_and_paste_splits(void) {
     PieceInsertSpec paste_spec = {
         .generation = 1,
         .offset = pos_mid + 1ULL,
-        .text = slice_from_parts(paste_buf.data, PASTE_SIZE),
+        .text = slice_from_parts(byte_buffer_data(paste_buf), PASTE_SIZE),
     };
     TEST_ASSERT(piece_tree_insert(&tree, &root1, paste_spec, &actual_pos) == STATUS_OK);
     TEST_ASSERT(actual_pos == pos_mid);
 
-    HeapBuf expected1 = { 0 };
-    heap_buf_init(&expected1);
-    TEST_ASSERT(heap_buf_append(&expected1, orig_buf.data, pos_mid) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expected1, paste_buf.data, PASTE_SIZE) == STATUS_OK);
+    ByteBuffer* expected1 = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &expected1) == STATUS_OK);
     TEST_ASSERT(
-        heap_buf_append(&expected1, orig_buf.data + pos_mid, ORIG_SIZE - pos_mid) == STATUS_OK
+        byte_buffer_append(expected1, slice_from_parts(byte_buffer_data(orig_buf), pos_mid))
+        == STATUS_OK
     );
-    assert_tree_matches_slice(&tree, root1, slice_from_parts(expected1.data, expected1.len));
-    assert_tree_matches_slice(&tree, root0, slice_from_parts(orig_buf.data, ORIG_SIZE));
+    TEST_ASSERT(
+        byte_buffer_append(expected1, slice_from_parts(byte_buffer_data(paste_buf), PASTE_SIZE))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        byte_buffer_append(
+            expected1, slice_from_parts(byte_buffer_data(orig_buf) + pos_mid, ORIG_SIZE - pos_mid)
+        )
+        == STATUS_OK
+    );
+    assert_tree_matches_slice(&tree, root1, byte_buffer_slice(expected1));
+    assert_tree_matches_slice(
+        &tree, root0, slice_from_parts(byte_buffer_data(orig_buf), ORIG_SIZE)
+    );
 
-    heap_buf_destroy(&expected1);
-    heap_buf_destroy(&paste_buf);
-    heap_buf_destroy(&orig_buf);
+    byte_buffer_destroy(expected1);
+    byte_buffer_destroy(paste_buf);
+    byte_buffer_destroy(orig_buf);
     piece_tree_destroy(&tree);
     add_store_destroy(&add);
     orig_store_destroy(&orig);
@@ -327,20 +345,21 @@ static void test_lines_and_streaming_cursor(void) {
     }
     TEST_ASSERT(flat_idx == stream_break_count);
 
-    HeapBuf rev_buf = { 0 };
-    heap_buf_init(&rev_buf);
-    TEST_ASSERT(heap_buf_resize(&rev_buf, full.len) == STATUS_OK);
+    ByteBuffer* rev_buf = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &rev_buf) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(rev_buf, full.len) == STATUS_OK);
+    u8* rev_data = byte_buffer_mutable_data(rev_buf);
     uint64_t rev_write = full.len;
     piece_cursor_seek(&cur, &tree, root, full.len);
     while (piece_cursor_prev_chunk(&cur, &chunk)) {
         TEST_ASSERT(chunk.len <= rev_write);
         rev_write -= chunk.len;
-        core_memcpy(rev_buf.data + rev_write, chunk.ptr, chunk.len);
+        core_memcpy(rev_data + rev_write, chunk.ptr, chunk.len);
     }
     TEST_ASSERT(rev_write == 0);
-    TEST_ASSERT(slice_eq(slice_from_parts(rev_buf.data, full.len), full));
+    TEST_ASSERT(slice_eq(slice_from_parts(byte_buffer_data(rev_buf), full.len), full));
 
-    heap_buf_destroy(&rev_buf);
+    byte_buffer_destroy(rev_buf);
     piece_tree_destroy(&tree);
     add_store_destroy(&add);
     orig_store_destroy(&orig);

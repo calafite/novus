@@ -5,10 +5,10 @@
  */
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -98,8 +98,8 @@ static void dump_state(T* t) {
  * reads a file into an initialized buffer. read or allocation failures fail the test rather than
  * returning incomplete fixture data.
  */
-static void read_file(const char* path, HeapBuf* out) {
-    heap_buf_init(out);
+static void read_file(const char* path, ByteBuffer* out) {
+    byte_buffer_clear(out);
     FILE* f = fopen(path, "rb");
     if (f == nullptr) {
         return;
@@ -110,7 +110,7 @@ static void read_file(const char* path, HeapBuf* out) {
         size_t bytes_read = fread(chunk, 1, sizeof(chunk), f);
         bool interrupted = ferror(f) && errno == EINTR;
         if (bytes_read > 0) {
-            TEST_ASSERT(heap_buf_append(out, chunk, bytes_read) == STATUS_OK);
+            TEST_ASSERT(byte_buffer_append(out, slice_from_parts(chunk, bytes_read)) == STATUS_OK);
         }
         if (interrupted) {
             clearerr(f);
@@ -132,54 +132,61 @@ static void write_file(const char* path, const char* text) {
 }
 
 static uint64_t count_sub(const char* path, const char* needle) {
-    HeapBuf data = { 0 };
-    read_file(path, &data);
+    ByteBuffer* data = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &data) == STATUS_OK);
+    read_file(path, data);
+    const u8* buf = byte_buffer_data(data);
+    uint64_t len = byte_buffer_length(data);
     uint64_t found = 0;
     uint64_t n = strlen(needle);
-    for (uint64_t i = 0; i + n <= data.len; i += 1U) {
-        if (memcmp(data.data + i, needle, n) == 0) {
+    for (uint64_t i = 0; i + n <= len; i += 1U) {
+        if (memcmp(buf + i, needle, n) == 0) {
             found += 1U;
         }
     }
-    heap_buf_destroy(&data);
+    byte_buffer_destroy(data);
     return found;
 }
 
 static bool line_has_both(const char* path, const char* a, const char* b) {
-    HeapBuf data = { 0 };
-    read_file(path, &data);
+    ByteBuffer* data = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &data) == STATUS_OK);
+    read_file(path, data);
+    const u8* buf = byte_buffer_data(data);
+    uint64_t len = byte_buffer_length(data);
     bool hit = false;
     uint64_t start = 0;
-    for (uint64_t i = 0; i <= data.len && !hit; i += 1U) {
-        if (i == data.len || data.data[i] == '\n') {
+    for (uint64_t i = 0; i <= len && !hit; i += 1U) {
+        if (i == len || buf[i] == '\n') {
             char* line = malloc(i - start + 1U);
             TEST_ASSERT(line != nullptr);
-            memcpy(line, data.data + start, i - start);
+            memcpy(line, buf + start, i - start);
             line[i - start] = 0;
             hit = strstr(line, a) != nullptr && strstr(line, b) != nullptr;
             free(line);
             start = i + 1U;
         }
     }
-    heap_buf_destroy(&data);
+    byte_buffer_destroy(data);
     return hit;
 }
 
 static bool doc_matches(T* t) {
-    HeapBuf doc = { 0 };
-    read_file(t->doc, &doc);
+    ByteBuffer* doc = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &doc) == STATUS_OK);
+    read_file(t->doc, doc);
     const Buffer* buf = fx_buf_c(&t->fx);
     uint64_t total = buffer_total_bytes(buf);
-    bool same = doc.len == total;
+    bool same = byte_buffer_length(doc) == total;
     if (same && total > 0) {
-        HeapBuf text = { 0 };
-        heap_buf_init(&text);
-        TEST_ASSERT(heap_buf_resize(&text, total) == STATUS_OK);
-        TEST_ASSERT(buffer_read(buf, 0, total, text.data) == STATUS_OK);
-        same = memcmp(text.data, doc.data, total) == 0;
-        heap_buf_destroy(&text);
+        ByteBuffer* text = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_resize(text, total) == STATUS_OK);
+        TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(text)) == STATUS_OK);
+        same = memcmp(byte_buffer_data(text), byte_buffer_data(doc), total) == 0;
+        byte_buffer_destroy(text);
     }
-    heap_buf_destroy(&doc);
+    byte_buffer_destroy(doc);
     return same;
 }
 
@@ -319,16 +326,16 @@ static void test_config_and_lazy_start(void) {
     TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
     const Buffer* info = fx_buf_c(&t.fx);
     uint64_t info_len = buffer_total_bytes(info);
-    HeapBuf info_text = { 0 };
-    heap_buf_init(&info_text);
-    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
-    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
-    ByteSlice report = slice_from_parts(info_text.data, info_text.len);
+    ByteBuffer* info_text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &info_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, byte_buffer_mutable_data(info_text)) == STATUS_OK);
+    ByteSlice report = byte_buffer_slice(info_text);
     TEST_ASSERT(slice_has(report, slice_from_cstr("focused document: ")));
     TEST_ASSERT(slice_has(report, slice_from_cstr("/a.fk")));
     TEST_ASSERT(slice_has(report, slice_from_cstr("symbol hover: supported")));
     TEST_ASSERT(slice_has(report, slice_from_cstr("inlay hints: server does not support")));
-    heap_buf_destroy(&info_text);
+    byte_buffer_destroy(info_text);
     t_destroy(&t);
 }
 
@@ -347,11 +354,11 @@ static void test_info_reports_inlay_display_state(void) {
     TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
     const Buffer* info = fx_buf_c(&t.fx);
     uint64_t info_len = buffer_total_bytes(info);
-    HeapBuf info_text = { 0 };
-    heap_buf_init(&info_text);
-    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
-    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
-    ByteSlice report = slice_from_parts(info_text.data, info_text.len);
+    ByteBuffer* info_text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &info_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, byte_buffer_mutable_data(info_text)) == STATUS_OK);
+    ByteSlice report = byte_buffer_slice(info_text);
     TEST_ASSERT(slice_has(report, slice_from_cstr("symbol hover: supported")));
     TEST_ASSERT(
         slice_has(report, slice_from_cstr("inlay hints: server supports them, display is disabled"))
@@ -360,7 +367,7 @@ static void test_info_reports_inlay_display_state(void) {
         report,
         slice_from_cstr("does not guarantee a particular hint has tooltip or location metadata")
     ));
-    heap_buf_destroy(&info_text);
+    byte_buffer_destroy(info_text);
     t_destroy(&t);
 }
 
@@ -378,15 +385,14 @@ static void test_info_reports_starting_server(void) {
     TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
     const Buffer* info = fx_buf_c(&t.fx);
     uint64_t info_len = buffer_total_bytes(info);
-    HeapBuf info_text = { 0 };
-    heap_buf_init(&info_text);
-    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
-    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
+    ByteBuffer* info_text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &info_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, byte_buffer_mutable_data(info_text)) == STATUS_OK);
     TEST_ASSERT(slice_has(
-        slice_from_parts(info_text.data, info_text.len),
-        slice_from_cstr("configured, starting; capabilities pending")
+        byte_buffer_slice(info_text), slice_from_cstr("configured, starting; capabilities pending")
     ));
-    heap_buf_destroy(&info_text);
+    byte_buffer_destroy(info_text);
     t_destroy(&t);
 }
 
@@ -404,15 +410,15 @@ static void test_info_reports_configured_unattached_server(void) {
     TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
     const Buffer* info = fx_buf_c(&t.fx);
     uint64_t info_len = buffer_total_bytes(info);
-    HeapBuf info_text = { 0 };
-    heap_buf_init(&info_text);
-    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
-    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
-    ByteSlice report = slice_from_parts(info_text.data, info_text.len);
+    ByteBuffer* info_text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &info_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, byte_buffer_mutable_data(info_text)) == STATUS_OK);
+    ByteSlice report = byte_buffer_slice(info_text);
     TEST_ASSERT(
         slice_has(report, slice_from_cstr("language server: configured, not attached or running"))
     );
-    heap_buf_destroy(&info_text);
+    byte_buffer_destroy(info_text);
     t_destroy(&t);
 }
 
@@ -427,15 +433,14 @@ static void test_other_language_is_ignored(void) {
     TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
     const Buffer* info = fx_buf_c(&t.fx);
     uint64_t info_len = buffer_total_bytes(info);
-    HeapBuf info_text = { 0 };
-    heap_buf_init(&info_text);
-    TEST_ASSERT(heap_buf_resize(&info_text, info_len) == STATUS_OK);
-    TEST_ASSERT(buffer_read(info, 0, info_len, info_text.data) == STATUS_OK);
-    TEST_ASSERT(slice_has(
-        slice_from_parts(info_text.data, info_text.len),
-        slice_from_cstr("no matching configured server")
-    ));
-    heap_buf_destroy(&info_text);
+    ByteBuffer* info_text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &info_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(info_text, info_len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(info, 0, info_len, byte_buffer_mutable_data(info_text)) == STATUS_OK);
+    TEST_ASSERT(
+        slice_has(byte_buffer_slice(info_text), slice_from_cstr("no matching configured server"))
+    );
+    byte_buffer_destroy(info_text);
     t_destroy(&t);
 }
 

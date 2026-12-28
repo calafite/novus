@@ -1,10 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/keymap.h"
 
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -12,6 +14,19 @@
 #include "text/utf8.h"
 
 #include <assert.h>
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, 'h' }, ACT_MOVE_LEFT, 0, 0 },
@@ -429,7 +444,9 @@ constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TA
 [[nodiscard]] static KeyBinding* bindings_mut(Keymap* keymap) {
     assert(keymap != nullptr);
 
-    return reinterpret_cast(KeyBinding*, keymap->bindings.data);
+    return reinterpret_cast(
+        KeyBinding*, reinterpret_cast(void*, byte_buffer_mutable_data(keymap->bindings))
+    );
 }
 
 /**
@@ -447,7 +464,9 @@ constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TA
 ) {
     assert(keymap != nullptr);
 
-    const KeyBinding* items = reinterpret_cast(const KeyBinding*, keymap->bindings.data);
+    const KeyBinding* items = reinterpret_cast(
+        const KeyBinding*, reinterpret_cast(const void*, byte_buffer_data(keymap->bindings))
+    );
     const u64 count = keymap_count(keymap);
     for (u64 index = 0; index < count; index += 1U) {
         if (items[index].map == map && chord_eq(items[index].chord, chord)) {
@@ -509,7 +528,10 @@ constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TA
         return STATUS_OK;
     }
 
-    return heap_buf_append(&keymap->bindings, &entry, static_cast(u64, sizeof(entry)));
+    TRY(ensure_buf(&keymap->bindings));
+    return byte_buffer_append(
+        keymap->bindings, slice_from_parts(reinterpret_cast(const u8*, &entry), sizeof(entry))
+    );
 }
 
 /**
@@ -717,7 +739,7 @@ constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TA
 [[nodiscard]] u64 keymap_count(const Keymap* keymap) {
     assert(keymap != nullptr);
 
-    return keymap->bindings.len / static_cast(u64, sizeof(KeyBinding));
+    return byte_buffer_length(keymap->bindings) / static_cast(u64, sizeof(KeyBinding));
 }
 
 /**
@@ -752,15 +774,18 @@ constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TA
 [[nodiscard]] ExecStatus keymap_init_default(Keymap* keymap) {
     assert(keymap != nullptr);
 
-    heap_buf_init(&keymap->bindings);
-    heap_buf_init(&keymap->cmd_pool);
-    const ExecStatus status = heap_buf_append(
-        &keymap->bindings, DEFAULT_BINDINGS,
-        DEFAULT_BINDING_COUNT * static_cast(u64, sizeof(KeyBinding))
-    );
+    *keymap = (Keymap){ 0 };
+    ExecStatus status = ensure_buf(&keymap->bindings);
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(
+            keymap->bindings, slice_from_parts(
+                                  reinterpret_cast(const u8*, DEFAULT_BINDINGS),
+                                  DEFAULT_BINDING_COUNT * static_cast(u64, sizeof(KeyBinding))
+                              )
+        );
+    }
     if (status != STATUS_OK) {
-        heap_buf_destroy(&keymap->bindings);
-        heap_buf_destroy(&keymap->cmd_pool);
+        keymap_destroy(keymap);
     }
     return status;
 }
@@ -773,8 +798,10 @@ constexpr u64 PREFIX_MAP_COUNT = sizeof(PREFIX_MAP_TABLE) / sizeof(PREFIX_MAP_TA
 void keymap_destroy(Keymap* keymap) {
     assert(keymap != nullptr);
 
-    heap_buf_destroy(&keymap->bindings);
-    heap_buf_destroy(&keymap->cmd_pool);
+    byte_buffer_destroy(keymap->bindings);
+    byte_buffer_destroy(keymap->cmd_pool);
+    keymap->bindings = nullptr;
+    keymap->cmd_pool = nullptr;
 }
 
 /**
@@ -817,16 +844,15 @@ void keymap_destroy(Keymap* keymap) {
     if (command.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    if (keymap->cmd_pool.len > static_cast(u64, UINT32_MAX) - command.len) {
+    const u64 pool_len = byte_buffer_length(keymap->cmd_pool);
+    if (pool_len > static_cast(u64, UINT32_MAX) - command.len) {
         return STATUS_ERR_OVERFLOW;
     }
-    const u32 cmd_off = u32_from_u64(keymap->cmd_pool.len);
+    const u32 cmd_off = u32_from_u64(pool_len);
     const u32 cmd_len = u32_from_u64(command.len);
     if (command.len > 0) {
-        const ExecStatus status = heap_buf_append(&keymap->cmd_pool, command.ptr, command.len);
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(ensure_buf(&keymap->cmd_pool));
+        TRY(byte_buffer_append(keymap->cmd_pool, command));
     }
     return upsert_binding(
         keymap, (KeyBinding){
@@ -858,8 +884,13 @@ void keymap_destroy(Keymap* keymap) {
     const u64 index = static_cast(u64, found - items);
     const u64 count = keymap_count(keymap);
     const u64 tail_bytes = (count - index - 1U) * static_cast(u64, sizeof(KeyBinding));
-    core_memmove(&items[index], &items[index + 1U], tail_bytes);
-    keymap->bindings.len -= static_cast(u64, sizeof(KeyBinding));
+    if (tail_bytes > 0) {
+        core_memmove(&items[index], &items[index + 1U], tail_bytes);
+    }
+    const ExecStatus status =
+        byte_buffer_resize(keymap->bindings, (count - 1U) * static_cast(u64, sizeof(KeyBinding)));
+    assert(status == STATUS_OK);
+    static_cast(void, status);
     return true;
 }
 
@@ -999,7 +1030,9 @@ void keymap_destroy(Keymap* keymap) {
     if (index >= keymap_count(keymap)) {
         return false;
     }
-    *out_binding = reinterpret_cast(const KeyBinding*, keymap->bindings.data)[index];
+    *out_binding = reinterpret_cast(
+        const KeyBinding*, reinterpret_cast(const void*, byte_buffer_data(keymap->bindings))
+    )[index];
     return true;
 }
 
@@ -1015,11 +1048,16 @@ void keymap_destroy(Keymap* keymap) {
     assert(keymap != nullptr);
     assert(binding != nullptr);
 
-    if (binding->action != ACT_EX_COMMAND) {
+    if (binding->action != ACT_EX_COMMAND || binding->cmd_len == 0) {
         return slice_empty();
     }
-    assert(static_cast(u64, binding->cmd_off) + binding->cmd_len <= keymap->cmd_pool.len);
-    return slice_from_parts(keymap->cmd_pool.data + binding->cmd_off, binding->cmd_len);
+    assert(
+        static_cast(u64, binding->cmd_off) + binding->cmd_len
+        <= byte_buffer_length(keymap->cmd_pool)
+    );
+    return slice_from_parts(
+        byte_buffer_data(keymap->cmd_pool) + binding->cmd_off, binding->cmd_len
+    );
 }
 
 /**

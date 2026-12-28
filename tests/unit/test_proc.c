@@ -6,7 +6,6 @@
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/pages.h"
 #include "core/proc.h"
 #include "core/slice.h"
@@ -139,31 +138,32 @@ static bool page_eq(const PageList* list, const char* text) {
 static void test_page_list(void) {
     PageList* list = nullptr;
     TEST_ASSERT(page_list_create(allocator_heap(), &list) == STATUS_OK);
-    HeapBuf want = { 0 };
-    heap_buf_init(&want);
+    ByteBuffer* want = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &want) == STATUS_OK);
     uint8_t chunk[1000];
     for (uint32_t round = 0; round < 200U; round += 1U) {
         for (uint32_t i = 0; i < sizeof(chunk); i += 1U) {
             chunk[i] = u8_from_u32((round * 7U + i) & 0xFFU);
         }
         TEST_ASSERT(page_list_append(list, slice_from_parts(chunk, sizeof(chunk))) == STATUS_OK);
-        TEST_ASSERT(heap_buf_append(&want, chunk, sizeof(chunk)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(want, slice_from_parts(chunk, sizeof(chunk))) == STATUS_OK);
     }
-    TEST_ASSERT(page_list_length(list) == want.len);
+    uint64_t want_len = byte_buffer_length(want);
+    TEST_ASSERT(page_list_length(list) == want_len);
     TEST_ASSERT(page_list_length(list) > 3U * PAGE_LIST_MAX_PAGE_BYTES);
     ByteBuffer* flat = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
     TEST_ASSERT(page_list_flatten(list, flat) == STATUS_OK);
     TEST_ASSERT(
-        byte_buffer_length(flat) == want.len
-        && memcmp(byte_buffer_data(flat), want.data, (size_t)want.len) == 0
+        byte_buffer_length(flat) == want_len
+        && memcmp(byte_buffer_data(flat), byte_buffer_data(want), (size_t)want_len) == 0
     );
     page_list_clear(list);
     TEST_ASSERT(page_list_length(list) == 0);
     TEST_ASSERT(page_list_append(list, slice_from_cstr("x")) == STATUS_OK);
     TEST_ASSERT(page_eq(list, "x"));
     byte_buffer_destroy(flat);
-    heap_buf_destroy(&want);
+    byte_buffer_destroy(want);
     page_list_destroy(list);
     page_list_destroy(nullptr);
     TEST_ASSERT(page_list_length(nullptr) == 0);
@@ -207,16 +207,16 @@ static void test_stderr_capture(void) {
 }
 
 static void test_child_never_reads_large_stdin(void) {
-    HeapBuf input = { 0 };
-    heap_buf_init(&input);
-    TEST_ASSERT(heap_buf_resize(&input, 4U * 1024U * 1024U) == STATUS_OK);
+    ByteBuffer* input = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &input) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(input, 4U * 1024U * 1024U) == STATUS_OK);
     Run run;
-    run_command("true", slice_from_parts(input.data, input.len), &run);
+    run_command("true", byte_buffer_slice(input), &run);
     TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
     TEST_ASSERT(run.stdin_closed_by_child);
-    TEST_ASSERT(run.sent < input.len);
+    TEST_ASSERT(run.sent < byte_buffer_length(input));
     run_destroy(&run);
-    heap_buf_destroy(&input);
+    byte_buffer_destroy(input);
 }
 
 static void test_large_output(void) {
@@ -232,25 +232,27 @@ static void test_large_output(void) {
 }
 
 static void test_large_bidirectional_cat(void) {
-    HeapBuf input = { 0 };
-    heap_buf_init(&input);
-    TEST_ASSERT(heap_buf_resize(&input, 3U * 1024U * 1024U) == STATUS_OK);
-    for (uint64_t i = 0; i < input.len; i += 1U) {
-        input.data[i] = u8_from_u64('a' + i % 26U);
+    ByteBuffer* input = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &input) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(input, 3U * 1024U * 1024U) == STATUS_OK);
+    uint64_t input_len = byte_buffer_length(input);
+    u8* input_data = byte_buffer_mutable_data(input);
+    for (uint64_t i = 0; i < input_len; i += 1U) {
+        input_data[i] = u8_from_u64('a' + i % 26U);
     }
     Run run;
-    run_command("cat", slice_from_parts(input.data, input.len), &run);
+    run_command("cat", byte_buffer_slice(input), &run);
     TEST_ASSERT(run.exit.kind == PROC_EXIT_NORMAL && run.exit.value == 0);
     ByteBuffer* flat = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
     TEST_ASSERT(page_list_flatten(run.out, flat) == STATUS_OK);
     TEST_ASSERT(
-        byte_buffer_length(flat) == input.len
-        && memcmp(byte_buffer_data(flat), input.data, (size_t)input.len) == 0
+        byte_buffer_length(flat) == input_len
+        && memcmp(byte_buffer_data(flat), byte_buffer_data(input), (size_t)input_len) == 0
     );
     byte_buffer_destroy(flat);
     run_destroy(&run);
-    heap_buf_destroy(&input);
+    byte_buffer_destroy(input);
 }
 
 static void test_kill_sleeping_child(void) {

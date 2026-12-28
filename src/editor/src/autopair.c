@@ -7,6 +7,8 @@
 
 #include "buffer/buffer.h"
 #include "config/langconf.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -38,9 +40,9 @@ typedef struct {
 } Around;
 
 typedef struct {
-    HeapBuf blob;
-    HeapBuf spans;
-    HeapBuf slices;
+    ByteBuffer* blob;
+    ByteBuffer* spans;
+    ByteBuffer* slices;
 } Texts;
 
 typedef struct {
@@ -50,7 +52,7 @@ typedef struct {
 
 typedef struct {
     Texts texts;
-    HeapBuf plans;
+    ByteBuffer* plans;
     TypeCounts counts;
 } TypeState;
 
@@ -302,25 +304,38 @@ static bool all_selected(const EditCtx* edit) {
  *
  * @param texts builder storage to initialize, must not be null.
  */
-static void texts_init(Texts* texts) {
-    assert(texts != nullptr);
-
-    heap_buf_init(&texts->blob);
-    heap_buf_init(&texts->spans);
-    heap_buf_init(&texts->slices);
-}
-
-/**
- * releases all heap buffers owned by a multi-slice text builder.
- *
- * @param texts builder storage to destroy, must not be null.
- */
 static void texts_destroy(Texts* texts) {
     assert(texts != nullptr);
 
-    heap_buf_destroy(&texts->blob);
-    heap_buf_destroy(&texts->spans);
-    heap_buf_destroy(&texts->slices);
+    byte_buffer_destroy(texts->blob);
+    texts->blob = nullptr;
+    byte_buffer_destroy(texts->spans);
+    texts->spans = nullptr;
+    byte_buffer_destroy(texts->slices);
+    texts->slices = nullptr;
+}
+
+/**
+ * initializes an empty multi-slice text builder.
+ *
+ * @param texts builder storage to initialize, must not be null.
+ * @return success on allocation, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus texts_init(Texts* texts) {
+    assert(texts != nullptr);
+
+    *texts = (Texts){ 0 };
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &texts->blob);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &texts->spans);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &texts->slices);
+    }
+    if (status != STATUS_OK) {
+        texts_destroy(texts);
+    }
+    return status;
 }
 
 /**
@@ -332,7 +347,7 @@ static void texts_destroy(Texts* texts) {
 static u64 texts_begin(const Texts* texts) {
     assert(texts != nullptr);
 
-    return texts->blob.len;
+    return byte_buffer_length(texts->blob);
 }
 
 /**
@@ -344,10 +359,14 @@ static u64 texts_begin(const Texts* texts) {
  */
 [[nodiscard]] static ExecStatus texts_end(Texts* texts, u64 offset) {
     assert(texts != nullptr);
-    assert(offset <= texts->blob.len);
+    const u64 blob_len = byte_buffer_length(texts->blob);
+    assert(offset <= blob_len);
 
-    const ByteSpan span = { .off = offset, .len = texts->blob.len - offset };
-    return heap_buf_append(&texts->spans, &span, static_cast(u64, sizeof(span)));
+    const ByteSpan span = { .off = offset, .len = blob_len - offset };
+    return byte_buffer_append(
+        texts->spans,
+        slice_from_parts(reinterpret_cast(const u8*, &span), static_cast(u64, sizeof(span)))
+    );
 }
 
 /**
@@ -360,16 +379,21 @@ static u64 texts_begin(const Texts* texts) {
 [[nodiscard]] static ExecStatus texts_slices(Texts* texts) {
     assert(texts != nullptr);
 
-    const u64 count = texts->spans.len / static_cast(u64, sizeof(ByteSpan));
+    const u64 count = byte_buffer_length(texts->spans) / static_cast(u64, sizeof(ByteSpan));
     const ExecStatus status =
-        heap_buf_resize(&texts->slices, count * static_cast(u64, sizeof(ByteSlice)));
+        byte_buffer_resize(texts->slices, count * static_cast(u64, sizeof(ByteSlice)));
     if (status != STATUS_OK) {
         return status;
     }
-    const ByteSpan* spans = reinterpret_cast(const ByteSpan*, texts->spans.data);
-    ByteSlice* slices = reinterpret_cast(ByteSlice*, texts->slices.data);
+    const ByteSpan* spans = reinterpret_cast(
+        const ByteSpan*, reinterpret_cast(const void*, byte_buffer_data(texts->spans))
+    );
+    ByteSlice* slices = reinterpret_cast(
+        ByteSlice*, reinterpret_cast(void*, byte_buffer_mutable_data(texts->slices))
+    );
+    const u8* blob_data = byte_buffer_data(texts->blob);
     for (u64 index = 0; index < count; index += 1U) {
-        slices[index] = slice_from_parts(texts->blob.data + spans[index].off, spans[index].len);
+        slices[index] = slice_from_parts(blob_data + spans[index].off, spans[index].len);
     }
     return STATUS_OK;
 }
@@ -397,7 +421,10 @@ static u64 texts_begin(const Texts* texts) {
     }
     return ed_sweep(
         edit, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP },
-        reinterpret_cast(const ByteSlice*, texts->slices.data), count
+        reinterpret_cast(
+            const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(texts->slices))
+        ),
+        count
     );
 }
 
@@ -442,21 +469,21 @@ static u64 texts_begin(const Texts* texts) {
     case PLAN_SKIP:
         break;
     case PLAN_PLAIN: {
-        const ExecStatus status = heap_buf_append(&texts->blob, &typed, 1);
+        const ExecStatus status = byte_buffer_append(texts->blob, slice_from_parts(&typed, 1));
         if (status != STATUS_OK) {
             return status;
         }
         break;
     }
     case PLAN_PAIR: {
-        ExecStatus status = heap_buf_append(&texts->blob, &typed, 1);
+        ExecStatus status = byte_buffer_append(texts->blob, slice_from_parts(&typed, 1));
         if (status != STATUS_OK) {
             return status;
         }
         const i32 open_index = find_open(pairs, typed);
         assert(open_index >= 0);
         const u8 close = pairs->close[open_index];
-        status = heap_buf_append(&texts->blob, &close, 1);
+        status = byte_buffer_append(texts->blob, slice_from_parts(&close, 1));
         if (status != STATUS_OK) {
             return status;
         }
@@ -488,14 +515,15 @@ static u64 texts_begin(const Texts* texts) {
 
     const Selection* items = sel_set_items(edit->view->sel);
     const u64 count = sel_set_count(edit->view->sel);
-    const ExecStatus resize_status = heap_buf_resize(&state->plans, count);
+    const ExecStatus resize_status = byte_buffer_resize(state->plans, count);
     if (resize_status != STATUS_OK) {
         return resize_status;
     }
 
+    u8* plan_bytes = byte_buffer_mutable_data(state->plans);
     for (u64 index = 0; index < count; index += 1U) {
         const TypePlan plan = plan_for(pairs, typed, around_head(edit, items[index].head));
-        state->plans.data[index] = static_cast(u8, plan);
+        plan_bytes[index] = static_cast(u8, plan);
         const ExecStatus entry_status = append_plan(&state->texts, pairs, typed, plan);
         if (entry_status != STATUS_OK) {
             return entry_status;
@@ -585,7 +613,7 @@ static u64 texts_begin(const Texts* texts) {
     if (!moved) {
         return STATUS_OK;
     }
-    return adjust_heads(edit, state->plans.data, count);
+    return adjust_heads(edit, byte_buffer_data(state->plans), count);
 }
 
 /**
@@ -602,12 +630,15 @@ static u64 texts_begin(const Texts* texts) {
     assert(pairs != nullptr);
 
     TypeState state = { 0 };
-    texts_init(&state.texts);
-    heap_buf_init(&state.plans);
+    ExecStatus status = texts_init(&state.texts);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &state.plans);
+    }
+    if (status == STATUS_OK) {
+        status = apply_types(edit, typed, pairs, &state);
+    }
 
-    const ExecStatus status = apply_types(edit, typed, pairs, &state);
-
-    heap_buf_destroy(&state.plans);
+    byte_buffer_destroy(state.plans);
     texts_destroy(&state.texts);
     return status;
 }
@@ -752,14 +783,14 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
  * @param length byte length of the indentation prefix.
  * @return success on append or empty prefix, or an out-of-memory error.
  */
-[[nodiscard]] static ExecStatus append_indent(HeapBuf* buffer, const u8* indent, u64 length) {
+[[nodiscard]] static ExecStatus append_indent(ByteBuffer* buffer, const u8* indent, u64 length) {
     assert(buffer != nullptr);
     assert(length == 0 || indent != nullptr);
 
     if (length == 0) {
         return STATUS_OK;
     }
-    return heap_buf_append(buffer, indent, length);
+    return byte_buffer_append(buffer, slice_from_parts(indent, length));
 }
 
 /**
@@ -784,23 +815,23 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
     assert(indent_length == 0 || indent != nullptr);
 
     static const u8 LF = '\n';
-    ExecStatus status = heap_buf_append(&texts->blob, &LF, 1);
+    ExecStatus status = byte_buffer_append(texts->blob, slice_from_parts(&LF, 1));
     if (status != STATUS_OK || !expand) {
         return status;
     }
-    status = append_indent(&texts->blob, indent, indent_length);
+    status = append_indent(texts->blob, indent, indent_length);
     if (status != STATUS_OK) {
         return status;
     }
-    status = heap_buf_append(&texts->blob, unit.ptr, unit.len);
+    status = byte_buffer_append(texts->blob, unit);
     if (status != STATUS_OK) {
         return status;
     }
-    status = heap_buf_append(&texts->blob, &LF, 1);
+    status = byte_buffer_append(texts->blob, slice_from_parts(&LF, 1));
     if (status != STATUS_OK) {
         return status;
     }
-    return append_indent(&texts->blob, indent, indent_length);
+    return append_indent(texts->blob, indent, indent_length);
 }
 
 /**
@@ -818,7 +849,7 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
     const EditCtx* edit,
     const LangPairs* pairs,
     Texts* texts,
-    HeapBuf* back,
+    ByteBuffer* back,
     u64* expanded
 ) {
     assert(edit != nullptr);
@@ -829,14 +860,15 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
 
     const Selection* items = sel_set_items(edit->view->sel);
     const u64 count = sel_set_count(edit->view->sel);
-    const ExecStatus resize_status = heap_buf_resize(back, count * static_cast(u64, sizeof(u64)));
+    const ExecStatus resize_status =
+        byte_buffer_resize(back, count * static_cast(u64, sizeof(u64)));
     if (resize_status != STATUS_OK) {
         return resize_status;
     }
 
     u8 unit_storage[UNIT_WIDTH_MAX];
     const ByteSlice unit = indent_unit(edit, unit_storage);
-    u64* back_by = reinterpret_cast(u64*, back->data);
+    u64* back_by = reinterpret_cast(u64*, reinterpret_cast(void*, byte_buffer_mutable_data(back)));
 
     for (u64 index = 0; index < count; index += 1U) {
         const u64 head = items[index].head;
@@ -908,7 +940,7 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
     EditCtx* edit,
     const LangPairs* pairs,
     Texts* texts,
-    HeapBuf* back
+    ByteBuffer* back
 ) {
     assert(edit != nullptr);
     assert(pairs != nullptr);
@@ -926,7 +958,10 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
     if (status != STATUS_OK || expanded == 0) {
         return status;
     }
-    return rewind_heads(edit, reinterpret_cast(const u64*, back->data), count);
+    return rewind_heads(
+        edit, reinterpret_cast(const u64*, reinterpret_cast(const void*, byte_buffer_data(back))),
+        count
+    );
 }
 
 /**
@@ -946,13 +981,16 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
 
     const LangPairs pairs = pairs_of(edit);
     Texts texts = { 0 };
-    HeapBuf back = { 0 };
-    texts_init(&texts);
-    heap_buf_init(&back);
+    ByteBuffer* back = nullptr;
+    ExecStatus status = texts_init(&texts);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &back);
+    }
+    if (status == STATUS_OK) {
+        status = run_newline(edit, &pairs, &texts, back);
+    }
 
-    const ExecStatus status = run_newline(edit, &pairs, &texts, &back);
-
-    heap_buf_destroy(&back);
+    byte_buffer_destroy(back);
     texts_destroy(&texts);
     return status;
 }

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "contract_test_util.h"
 #include "core/allocator.h"
@@ -462,21 +462,8 @@ static void test_byte_buffer(void) {
     byte_buffer_destroy(reserved);
 }
 
-static void test_heap_and_mapped_buf(void) {
+static void test_mapped_buf(void) {
     Allocator heap = allocator_heap();
-    HeapBuf hb = { 0 };
-    heap_buf_init(&hb);
-    TEST_ASSERT(heap_buf_append(&hb, "abc", 3) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&hb, "defg", 4) == STATUS_OK);
-    TEST_ASSERT(hb.len == 7);
-    TEST_ASSERT(slice_eq(slice_from_parts(hb.data, hb.len), slice_from_cstr("abcdefg")));
-    TEST_ASSERT(heap_buf_resize(&hb, 12) == STATUS_OK);
-    for (uint32_t i = 7; i < 12; i += 1) {
-        TEST_ASSERT(hb.data[i] == 0);
-    }
-    heap_buf_destroy(&hb);
-    TEST_ASSERT(hb.data == nullptr && hb.len == 0 && hb.cap == 0);
-
     mapped_buffer_destroy(nullptr);
     TEST_ASSERT(!mapped_buffer_is_mapped(nullptr));
     TEST_ASSERT(slice_eq(mapped_buffer_slice(nullptr), slice_empty()));
@@ -962,7 +949,7 @@ int main(void) {
         { "arena_fixed_buffer_and_cstr", test_arena_fixed_buffer_and_cstr },
         { "slab_pool", test_slab_pool },
         { "byte_buffer", test_byte_buffer },
-        { "heap_and_mapped_buf", test_heap_and_mapped_buf },
+        { "mapped_buf", test_mapped_buf },
         { "task_scheduler_core", test_task_scheduler_core },
     };
     test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));

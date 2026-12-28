@@ -8,6 +8,7 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
@@ -40,8 +41,8 @@ typedef struct {
     Arena* scratch;
 } GFx;
 
-static inline void gfx_read_file(const char* path, HeapBuf* out) {
-    heap_buf_init(out);
+static inline void gfx_read_file(const char* path, ByteBuffer* out) {
+    byte_buffer_clear(out);
     FILE* f = fopen(path, "rb");
     TEST_ASSERT(f != nullptr);
     uint8_t chunk[4096];
@@ -50,7 +51,7 @@ static inline void gfx_read_file(const char* path, HeapBuf* out) {
         if (n == 0) {
             break;
         }
-        TEST_ASSERT(heap_buf_append(out, chunk, (uint64_t)n) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(out, slice_from_parts(chunk, (uint64_t)n)) == STATUS_OK);
     }
     TEST_ASSERT(fclose(f) == 0);
 }
@@ -67,14 +68,12 @@ static inline void gfx_load_language(
         grammar_load_library(reg, *out, scratch, slice_from_cstr(args->module_path), &rep)
         == STATUS_OK
     );
-    HeapBuf source = { 0 };
-    gfx_read_file(args->highlights_path, &source);
-    TEST_ASSERT(
-        grammar_load_highlights(reg, *out, slice_from_parts(source.data, source.len), &rep)
-        == STATUS_OK
-    );
+    ByteBuffer* source = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &source) == STATUS_OK);
+    gfx_read_file(args->highlights_path, source);
+    TEST_ASSERT(grammar_load_highlights(reg, *out, byte_buffer_slice(source), &rep) == STATUS_OK);
     TEST_ASSERT(rep.ignored_patterns == 0);
-    heap_buf_destroy(&source);
+    byte_buffer_destroy(source);
 }
 
 static inline void gfx_init(GFx* fx, const GrammarArgs* args, const char* text) {
@@ -162,19 +161,22 @@ static inline bool gfx_history(GFx* fx, bool redo) {
     return true;
 }
 
-static inline void gfx_flat(const GFx* fx, HeapBuf* out) {
-    heap_buf_init(out);
+static inline void gfx_flat(const GFx* fx, ByteBuffer* out) {
     uint64_t total = buffer_total_bytes(fx->buf);
-    TEST_ASSERT(heap_buf_resize(out, total) == STATUS_OK);
-    TEST_ASSERT(buffer_read(fx->buf, 0, total, out->data) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
+    if (total > 0) {
+        TEST_ASSERT(buffer_read(fx->buf, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
+    }
 }
 
-static inline TSTree* gfx_parse_flat(const GFx* fx, const HeapBuf* text) {
+static inline TSTree* gfx_parse_flat(const GFx* fx, const ByteBuffer* text) {
     TSParser* parser = ts_parser_new();
     TEST_ASSERT(parser != nullptr);
     TEST_ASSERT(ts_parser_set_language(parser, grammar_lang(fx->reg, fx->lang)->language));
-    TSTree* tree =
-        ts_parser_parse_string(parser, nullptr, (const char*)text->data, (uint32_t)text->len);
+    TSTree* tree = ts_parser_parse_string(
+        parser, nullptr, reinterpret_cast(const char*, byte_buffer_data(text)),
+        static_cast(uint32_t, byte_buffer_length(text))
+    );
     TEST_ASSERT(tree != nullptr);
     ts_parser_delete(parser);
     return tree;
@@ -251,16 +253,20 @@ typedef enum : uint8_t {
  */
 static inline bool gfx_check_tree(GFx* fx, TreeCheck mode) {
     gfx_finish(fx);
-    HeapBuf text = { 0 };
-    gfx_flat(fx, &text);
-    TSTree* fresh = gfx_parse_flat(fx, &text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    gfx_flat(fx, text);
+    TSTree* fresh = gfx_parse_flat(fx, text);
     TEST_ASSERT(fx->parse->tree != nullptr);
     TSNode fresh_root = ts_tree_root_node(fresh);
     TSNode inc_root = ts_tree_root_node(fx->parse->tree);
     bool clean = !ts_node_has_error(fresh_root);
     if (mode == TREE_CHECK_VALID) {
         if (!clean) {
-            fprintf(stderr, "INVALID TEXT:\n%.*s\n", (int)text.len, (const char*)text.data);
+            fprintf(
+                stderr, "INVALID TEXT:\n%.*s\n", static_cast(int, byte_buffer_length(text)),
+                reinterpret_cast(const char*, byte_buffer_data(text))
+            );
         }
         TEST_ASSERT(clean);
     }
@@ -275,7 +281,7 @@ static inline bool gfx_check_tree(GFx* fx, TreeCheck mode) {
     }
     gfx_check_mirror(fx);
     ts_tree_delete(fresh);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
     return clean;
 }
 
@@ -283,11 +289,12 @@ static inline void gfx_check_equals_fresh(GFx* fx) {
     (void)gfx_check_tree(fx, TREE_CHECK_STRICT);
 }
 
-static inline TSPoint gfx_point_in(const HeapBuf* text, uint64_t byte) {
+static inline TSPoint gfx_point_in(const ByteBuffer* text, uint64_t byte) {
+    const u8* data = byte_buffer_data(text);
     uint32_t row = 0;
     uint64_t line_start = 0;
     for (uint64_t i = 0; i < byte; i += 1U) {
-        if (text->data[i] == '\n') {
+        if (data[i] == '\n') {
             row += 1U;
             line_start = i + 1U;
         }
@@ -307,8 +314,10 @@ static inline void gfx_check_edited_points(GFx* fx) {
     if (fx->parse->tree == nullptr) {
         return;
     }
-    HeapBuf text = { 0 };
-    gfx_flat(fx, &text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    gfx_flat(fx, text);
+    uint64_t text_len = byte_buffer_length(text);
     TSTreeCursor cur = ts_tree_cursor_new(ts_tree_root_node(fx->parse->tree));
     bool walking = true;
     while (walking) {
@@ -316,9 +325,9 @@ static inline void gfx_check_edited_points(GFx* fx) {
         if (!ts_node_has_changes(node)) {
             uint64_t start = ts_node_start_byte(node);
             uint64_t end = ts_node_end_byte(node);
-            TEST_ASSERT(end <= text.len);
-            TEST_ASSERT(gfx_point_is(ts_node_start_point(node), gfx_point_in(&text, start)));
-            TEST_ASSERT(gfx_point_is(ts_node_end_point(node), gfx_point_in(&text, end)));
+            TEST_ASSERT(end <= text_len);
+            TEST_ASSERT(gfx_point_is(ts_node_start_point(node), gfx_point_in(text, start)));
+            TEST_ASSERT(gfx_point_is(ts_node_end_point(node), gfx_point_in(text, end)));
         }
         bool moved = ts_tree_cursor_goto_first_child(&cur);
         while (!moved && walking) {
@@ -329,5 +338,5 @@ static inline void gfx_check_edited_points(GFx* fx) {
         }
     }
     ts_tree_cursor_delete(&cur);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }

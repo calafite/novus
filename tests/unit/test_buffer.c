@@ -12,7 +12,6 @@
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "test_harness.h"
@@ -26,26 +25,25 @@ static void assert_buffer_eq(const Buffer* buf, ByteSlice expected) {
     if (total == 0) {
         return;
     }
-    HeapBuf tmp = { 0 };
-    heap_buf_init(&tmp);
-    TEST_ASSERT(heap_buf_resize(&tmp, total) == STATUS_OK);
-    TEST_ASSERT(buffer_read(buf, 0, total, tmp.data) == STATUS_OK);
-    TEST_ASSERT(slice_eq(slice_from_parts(tmp.data, total), expected));
-    heap_buf_destroy(&tmp);
+    ByteBuffer* tmp = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(tmp, total) == STATUS_OK);
+    TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(tmp)) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_parts(byte_buffer_data(tmp), total), expected));
+    byte_buffer_destroy(tmp);
 }
 
-static ExecStatus join_path(HeapBuf* out, ByteSlice dir, ByteSlice name) {
-    out->len = 0;
-    ExecStatus st = heap_buf_append(out, dir.ptr, dir.len);
+static ExecStatus join_path(ByteBuffer* out, ByteSlice dir, ByteSlice name) {
+    byte_buffer_clear(out);
+    ExecStatus st = byte_buffer_append(out, dir);
     if (st != STATUS_OK) {
         return st;
     }
-    uint8_t slash = '/';
-    st = heap_buf_append(out, &slash, 1);
+    st = byte_buffer_append(out, SLICE_LIT("/"));
     if (st != STATUS_OK) {
         return st;
     }
-    return heap_buf_append(out, name.ptr, name.len);
+    return byte_buffer_append(out, name);
 }
 
 static void test_open_edit_noop_and_branching(void) {
@@ -186,35 +184,30 @@ static void test_smart_atomic_save_suite(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
 
-    HeapBuf dir = { 0 };
-    HeapBuf p_main = { 0 };
-    HeapBuf p_sym = { 0 };
-    HeapBuf p_big = { 0 };
-    HeapBuf p_peer = { 0 };
-    HeapBuf p_ro_file = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&p_main);
-    heap_buf_init(&p_sym);
-    heap_buf_init(&p_big);
-    heap_buf_init(&p_peer);
-    heap_buf_init(&p_ro_file);
+    ByteBuffer* dir = nullptr;
+    ByteBuffer* p_main = nullptr;
+    ByteBuffer* p_sym = nullptr;
+    ByteBuffer* p_big = nullptr;
+    ByteBuffer* p_peer = nullptr;
+    ByteBuffer* p_ro_file = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p_main) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p_sym) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p_big) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p_peer) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p_ro_file) == STATUS_OK);
 
-    ByteBuffer* tmp_dir = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
-    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
-    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
-    byte_buffer_destroy(tmp_dir);
-    ByteSlice dir_s = slice_from_parts(dir.data, dir.len);
-    TEST_ASSERT(join_path(&p_main, dir_s, slice_from_cstr("real.txt")) == STATUS_OK);
-    TEST_ASSERT(join_path(&p_sym, dir_s, slice_from_cstr("sym.txt")) == STATUS_OK);
-    TEST_ASSERT(join_path(&p_big, dir_s, slice_from_cstr("big.txt")) == STATUS_OK);
-    TEST_ASSERT(join_path(&p_peer, dir_s, slice_from_cstr("peer.txt")) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    ByteSlice dir_s = byte_buffer_slice(dir);
+    TEST_ASSERT(join_path(p_main, dir_s, slice_from_cstr("real.txt")) == STATUS_OK);
+    TEST_ASSERT(join_path(p_sym, dir_s, slice_from_cstr("sym.txt")) == STATUS_OK);
+    TEST_ASSERT(join_path(p_big, dir_s, slice_from_cstr("big.txt")) == STATUS_OK);
+    TEST_ASSERT(join_path(p_peer, dir_s, slice_from_cstr("peer.txt")) == STATUS_OK);
 
-    ByteSlice main_s = slice_from_parts(p_main.data, p_main.len);
-    ByteSlice sym_s = slice_from_parts(p_sym.data, p_sym.len);
-    ByteSlice big_s = slice_from_parts(p_big.data, p_big.len);
-    ByteSlice peer_s = slice_from_parts(p_peer.data, p_peer.len);
+    ByteSlice main_s = byte_buffer_slice(p_main);
+    ByteSlice sym_s = byte_buffer_slice(p_sym);
+    ByteSlice big_s = byte_buffer_slice(p_big);
+    ByteSlice peer_s = byte_buffer_slice(p_peer);
 
     Buffer* buf = nullptr;
     TEST_ASSERT(
@@ -279,15 +272,16 @@ static void test_smart_atomic_save_suite(void) {
     buf = nullptr;
 
     constexpr uint64_t BIG_LEN = 20480ULL;
-    HeapBuf big_data = { 0 };
-    heap_buf_init(&big_data);
-    TEST_ASSERT(heap_buf_resize(&big_data, BIG_LEN) == STATUS_OK);
+    ByteBuffer* big_data = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &big_data) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(big_data, BIG_LEN) == STATUS_OK);
+    u8* big_ptr = byte_buffer_mutable_data(big_data);
     for (uint64_t i = 0; i < BIG_LEN; i += 1) {
-        big_data.data[i] = (uint8_t)('a' + (i % 26ULL));
+        big_ptr[i] = (uint8_t)('a' + (i % 26ULL));
     }
     int32_t big_fd = -1;
     TEST_ASSERT(fs_open_write_inplace(scratch, big_s, 0644U, &big_fd) == STATUS_OK);
-    TEST_ASSERT(fs_write_all(big_fd, slice_from_parts(big_data.data, BIG_LEN)) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(big_fd, byte_buffer_slice(big_data)) == STATUS_OK);
     fs_close(big_fd);
 
     TEST_ASSERT(fs_create_hardlink(scratch, big_s, peer_s) == STATUS_OK);
@@ -327,7 +321,7 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
     TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
-    assert_buffer_eq(buf, slice_from_parts(big_data.data, BIG_LEN));
+    assert_buffer_eq(buf, slice_from_parts(byte_buffer_data(big_data), BIG_LEN));
     byte_buffer_destroy(steps);
     buffer_destroy(buf);
     buf = nullptr;
@@ -345,8 +339,8 @@ static void test_smart_atomic_save_suite(void) {
 
     if (!fs_is_euid_root()) {
         int32_t ro_fd = -1;
-        TEST_ASSERT(join_path(&p_ro_file, dir_s, slice_from_cstr("rofile.txt")) == STATUS_OK);
-        ByteSlice ro_file_s = slice_from_parts(p_ro_file.data, p_ro_file.len);
+        TEST_ASSERT(join_path(p_ro_file, dir_s, slice_from_cstr("rofile.txt")) == STATUS_OK);
+        ByteSlice ro_file_s = byte_buffer_slice(p_ro_file);
         TEST_ASSERT(fs_open_write_inplace(scratch, ro_file_s, 0644U, &ro_fd) == STATUS_OK);
         TEST_ASSERT(fs_write_all(ro_fd, slice_from_cstr("old")) == STATUS_OK);
         fs_close(ro_fd);
@@ -387,13 +381,13 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(fs_unlink(scratch, peer_s) == STATUS_OK);
     TEST_ASSERT(fs_remove_dir(scratch, dir_s) == STATUS_OK);
 
-    heap_buf_destroy(&big_data);
-    heap_buf_destroy(&p_ro_file);
-    heap_buf_destroy(&p_peer);
-    heap_buf_destroy(&p_big);
-    heap_buf_destroy(&p_sym);
-    heap_buf_destroy(&p_main);
-    heap_buf_destroy(&dir);
+    byte_buffer_destroy(big_data);
+    byte_buffer_destroy(p_ro_file);
+    byte_buffer_destroy(p_peer);
+    byte_buffer_destroy(p_big);
+    byte_buffer_destroy(p_sym);
+    byte_buffer_destroy(p_main);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 
@@ -583,11 +577,15 @@ static void test_text_source_buffer_parity(void) {
         }
     }
 
-    HeapBuf full = { 0 };
-    heap_buf_init(&full);
-    TEST_ASSERT(heap_buf_resize(&full, total) == STATUS_OK);
-    TEST_ASSERT(text_source_read_bytes(src, byte_offset(0), total, full.data) == STATUS_OK);
-    assert_buffer_eq(buf, slice_from_parts(full.data, total));
+    ByteBuffer* full = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &full) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(full, total) == STATUS_OK);
+    TEST_ASSERT(
+        text_source_read_bytes(src, byte_offset(0), total, byte_buffer_mutable_data(full))
+        == STATUS_OK
+    );
+    ByteSlice full_s = byte_buffer_slice(full);
+    assert_buffer_eq(buf, full_s);
 
     for (u64 pos = 0; pos <= total + 1; pos += 1) {
         u64 exp_line = 0;
@@ -622,8 +620,7 @@ static void test_text_source_buffer_parity(void) {
         TEST_ASSERT(chunk_start.raw + chunk.len > walk);
         u64 rel = walk - chunk_start.raw;
         TEST_ASSERT(slice_eq(
-            slice_sub(chunk, rel, chunk.len),
-            slice_sub(slice_from_parts(full.data, total), walk, chunk_start.raw + chunk.len)
+            slice_sub(chunk, rel, chunk.len), slice_sub(full_s, walk, chunk_start.raw + chunk.len)
         ));
         walk = chunk_start.raw + chunk.len;
     }
@@ -638,14 +635,12 @@ static void test_text_source_buffer_parity(void) {
         TEST_ASSERT(chunk.len > 0);
         TEST_ASSERT(chunk_start.raw < back);
         TEST_ASSERT(chunk_start.raw + chunk.len == back);
-        TEST_ASSERT(
-            slice_eq(chunk, slice_sub(slice_from_parts(full.data, total), chunk_start.raw, back))
-        );
+        TEST_ASSERT(slice_eq(chunk, slice_sub(full_s, chunk_start.raw, back)));
         back = chunk_start.raw;
     }
     TEST_ASSERT(text_source_chunk_before(src, byte_offset(0), &eof_start).len == 0);
 
-    heap_buf_destroy(&full);
+    byte_buffer_destroy(full);
     buffer_destroy(buf);
 }
 
@@ -708,21 +703,15 @@ static void test_buffer_observer_dispatch(void) {
 
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf file_path = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&file_path);
-    ByteBuffer* tmp_dir = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
-    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
-    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
-    byte_buffer_destroy(tmp_dir);
+    ByteBuffer* dir = nullptr;
+    ByteBuffer* file_path = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &file_path) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
     TEST_ASSERT(
-        join_path(&file_path, slice_from_parts(dir.data, dir.len), slice_from_cstr("obs.txt"))
-        == STATUS_OK
+        join_path(file_path, byte_buffer_slice(dir), slice_from_cstr("obs.txt")) == STATUS_OK
     );
-    ByteSlice path_s = slice_from_parts(file_path.data, file_path.len);
+    ByteSlice path_s = byte_buffer_slice(file_path);
     TEST_ASSERT(buffer_save(buf, scratch, path_s, true) == STATUS_OK);
     TEST_ASSERT(spy.saved_calls == 1);
 
@@ -741,9 +730,9 @@ static void test_buffer_observer_dispatch(void) {
     buffer_detach_observer(buf, observer);
 
     TEST_ASSERT(fs_unlink(scratch, path_s) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&file_path);
-    heap_buf_destroy(&dir);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(file_path);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
     byte_buffer_destroy(steps);
     buffer_destroy(buf);

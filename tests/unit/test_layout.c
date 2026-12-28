@@ -5,7 +5,7 @@
  */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "core/allocator.h"
@@ -803,20 +803,20 @@ static void compare_envs(const LayoutEnv* a, const LayoutEnv* b, uint64_t line_l
 }
 
 static void run_long_line_case(uint32_t wmode, uint32_t which) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     const char* unit = "word \xE6\x97\xA5\t";
-    uint64_t unit_len = (uint64_t)strlen(unit);
+    ByteSlice unit_s = slice_from_cstr(unit);
     for (uint32_t i = 0; i < 7500U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, unit, unit_len) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, unit_s) == STATUS_OK);
     }
-    uint64_t line_len = text.len;
+    uint64_t line_len = byte_buffer_length(text);
     TEST_ASSERT(line_len > 65536U);
-    TEST_ASSERT(heap_buf_append(&text, "\nsecond\n", 8) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\nsecond\n")) == STATUS_OK);
 
     Fixture fx = { 0 };
-    fixture_init(&fx, slice_from_parts(text.data, text.len));
-    heap_buf_destroy(&text);
+    fixture_init(&fx, byte_buffer_slice(text));
+    byte_buffer_destroy(text);
     fx.cfg.wrap = wmode != 2U;
     fx.cfg.wordwrap = wmode == 1U;
     LayoutEnv env = env_for(&fx, u16_from_u32(wmode == 1U ? 73U : 40U));
@@ -859,15 +859,15 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
 }
 
 static void run_hinted_long_line_case(uint32_t wmode) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     const char* unit = "word \xE6\x97\xA5\t";
-    uint64_t unit_len = (uint64_t)strlen(unit);
+    ByteSlice unit_s = slice_from_cstr(unit);
     for (uint32_t i = 0; i < 7500U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, unit, unit_len) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, unit_s) == STATUS_OK);
     }
-    uint64_t line_len = text.len;
-    TEST_ASSERT(heap_buf_append(&text, "\nsecond\n", 8) == STATUS_OK);
+    uint64_t line_len = byte_buffer_length(text);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\nsecond\n")) == STATUS_OK);
 
     constexpr uint32_t HINTS = 60;
     LayoutVirtual virt[HINTS];
@@ -882,8 +882,8 @@ static void run_hinted_long_line_case(uint32_t wmode) {
     }
 
     Fixture fx = { 0 };
-    fixture_init(&fx, slice_from_parts(text.data, text.len));
-    heap_buf_destroy(&text);
+    fixture_init(&fx, byte_buffer_slice(text));
+    byte_buffer_destroy(text);
     fx.cfg.wrap = wmode != 2U;
     fx.cfg.wordwrap = wmode == 1U;
     LayoutEnv env = env_for(&fx, u16_from_u32(wmode == 1U ? 73U : 40U));
@@ -923,19 +923,19 @@ static void test_hinted_long_line_uses_checkpoints(void) {
 }
 
 static void test_hinted_line_seek_is_bounded_by_the_checkpoint_gap(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint32_t i = 0; i < 20000U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, "abcdefgh", 8) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("abcdefgh")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&text, "\n", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\n")) == STATUS_OK);
     LayoutVirtual virt[2] = {
         { .byte = 100, .text_off = 0, .text_len = 3 },
         { .byte = 150000, .text_off = 3, .text_len = 3 },
     };
     Fixture fx = { 0 };
-    fixture_init(&fx, slice_from_parts(text.data, text.len));
-    heap_buf_destroy(&text);
+    fixture_init(&fx, byte_buffer_slice(text));
+    byte_buffer_destroy(text);
     LayoutEnv env = env_for(&fx, 50);
     env.virt = virt;
     env.virt_text = (const uint8_t*)": x: y";
@@ -994,7 +994,7 @@ static uint32_t rng_next(uint32_t* state) {
     return *state >> 8;
 }
 
-static void append_random_piece(HeapBuf* out, uint32_t* rng) {
+static void append_random_piece(ByteBuffer* out, uint32_t* rng) {
     static const char* const pieces[] = {
         "w",
         "o",
@@ -1013,7 +1013,7 @@ static void append_random_piece(HeapBuf* out, uint32_t* rng) {
     };
     uint32_t count = (uint32_t)(sizeof(pieces) / sizeof(pieces[0]));
     const char* piece = pieces[rng_next(rng) % count];
-    TEST_ASSERT(heap_buf_append(out, piece, (uint64_t)strlen(piece)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(piece)) == STATUS_OK);
 }
 
 static void check_line_consistency(const LayoutEnv* env, uint64_t line_len) {
@@ -1037,17 +1037,17 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
     static const uint8_t tab_list[8] = { 8, 4, 4, 8, 4, 8, 4, 4 };
     uint32_t rng = seed;
     for (uint32_t iter = first_iter; iter < first_iter + 2U; iter += 1U) {
-        HeapBuf text = { 0 };
-        heap_buf_init(&text);
+        ByteBuffer* text = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
         uint32_t target = 4500U + rng_next(&rng) % 2000U;
-        while (text.len < target) {
-            append_random_piece(&text, &rng);
+        while (byte_buffer_length(text) < target) {
+            append_random_piece(text, &rng);
         }
-        uint64_t line_len = text.len;
-        TEST_ASSERT(heap_buf_append(&text, "\ntail\n", 6) == STATUS_OK);
+        uint64_t line_len = byte_buffer_length(text);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\ntail\n")) == STATUS_OK);
         Fixture fx = { 0 };
-        fixture_init(&fx, slice_from_parts(text.data, text.len));
-        heap_buf_destroy(&text);
+        fixture_init(&fx, byte_buffer_slice(text));
+        byte_buffer_destroy(text);
         fx.cfg.wrap = wrap_list[iter];
         fx.cfg.wordwrap = word_list[iter];
         fx.cfg.tabstop = tab_list[iter];
@@ -1055,11 +1055,11 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
         check_line_consistency(&env, line_len);
 
         for (uint32_t round = 0; round < 2U; round += 1U) {
-            HeapBuf ins = { 0 };
-            heap_buf_init(&ins);
+            ByteBuffer* ins = nullptr;
+            TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &ins) == STATUS_OK);
             uint32_t pieces = 1U + rng_next(&rng) % 40U;
             for (uint32_t k = 0; k < pieces; k += 1U) {
-                append_random_piece(&ins, &rng);
+                append_random_piece(ins, &rng);
             }
             uint64_t pos = rng_next(&rng) % (line_len + 1U);
             uint64_t del = rng_next(&rng) % 3U == 0U ? rng_next(&rng) % 400U : 0U;
@@ -1069,7 +1069,7 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
                 fx.buf, (BufferReplaceSpec){
                             .offset = pos,
                             .delete_length = del,
-                            .text = slice_from_parts(ins.data, ins.len),
+                            .text = byte_buffer_slice(ins),
                         }
             );
             TEST_ASSERT(replaced.status == STATUS_OK);
@@ -1081,8 +1081,8 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
             TEST_ASSERT(buffer_commit_edit(fx.buf, slice_empty(), nullptr) == STATUS_OK);
             layout_cache_on_changes(fx.cache, fx.buf, cs);
             change_set_destroy(cs);
-            line_len = line_len - actual_del + ins.len;
-            heap_buf_destroy(&ins);
+            line_len = line_len - actual_del + byte_buffer_length(ins);
+            byte_buffer_destroy(ins);
 
             LayoutCache* fresh_cache = nullptr;
             TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
@@ -1194,9 +1194,10 @@ static void warm_all_lines(const LayoutEnv* env) {
     }
 }
 
-static void append_repeated(HeapBuf* out, const char* unit, uint32_t reps) {
+static void append_repeated(ByteBuffer* out, const char* unit, uint32_t reps) {
+    ByteSlice slice = slice_from_cstr(unit);
     for (uint32_t i = 0; i < reps; i += 1U) {
-        TEST_ASSERT(heap_buf_append(out, unit, (uint64_t)strlen(unit)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(out, slice) == STATUS_OK);
     }
 }
 
@@ -1210,16 +1211,16 @@ static void fixture_init_long_lines(
     const char* mid,
     const char* tail
 ) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     const char* unit = "word \xE6\x97\xA5\t";
-    TEST_ASSERT(heap_buf_append(&text, head, (uint64_t)strlen(head)) == STATUS_OK);
-    append_repeated(&text, unit, LONG_UNIT_REPS);
-    TEST_ASSERT(heap_buf_append(&text, mid, (uint64_t)strlen(mid)) == STATUS_OK);
-    append_repeated(&text, unit, LONG_UNIT_REPS);
-    TEST_ASSERT(heap_buf_append(&text, tail, (uint64_t)strlen(tail)) == STATUS_OK);
-    fixture_init(fx, slice_from_parts(text.data, text.len));
-    heap_buf_destroy(&text);
+    TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(head)) == STATUS_OK);
+    append_repeated(text, unit, LONG_UNIT_REPS);
+    TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(mid)) == STATUS_OK);
+    append_repeated(text, unit, LONG_UNIT_REPS);
+    TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(tail)) == STATUS_OK);
+    fixture_init(fx, byte_buffer_slice(text));
+    byte_buffer_destroy(text);
 }
 
 static void run_multi_change_case(bool wordwrap, uint32_t scenario) {
@@ -1344,25 +1345,25 @@ constexpr uint64_t RETAIN_LINE = LONG_UNIT_BYTES * RETAIN_REPS;
 constexpr uint64_t RETAIN_COLS = 40;
 constexpr uint64_t SNAP_CAP = 256;
 
-static void append_retain_line(HeapBuf* out) {
+static void append_retain_line(ByteBuffer* out) {
     append_repeated(out, "word \xE6\x97\xA5\t", (uint32_t)RETAIN_REPS);
 }
 
 static void retain_fixture(Fixture* fx, const char* const* parts, uint32_t n) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint32_t i = 0; i < n; i += 1U) {
         if (parts[i][0] == 0) {
             continue;
         }
         if (parts[i][0] == '@') {
-            append_retain_line(&text);
+            append_retain_line(text);
         } else {
-            TEST_ASSERT(heap_buf_append(&text, parts[i], (uint64_t)strlen(parts[i])) == STATUS_OK);
+            TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(parts[i])) == STATUS_OK);
         }
     }
-    fixture_init(fx, slice_from_parts(text.data, text.len));
-    heap_buf_destroy(&text);
+    fixture_init(fx, byte_buffer_slice(text));
+    byte_buffer_destroy(text);
     LayoutEnv env = env_for(fx, u16_from_u64(RETAIN_COLS));
     warm_all_lines(&env);
 }
@@ -1573,24 +1574,27 @@ static void test_cache_last_line_without_lf(void) {
     }
 }
 
-static uint64_t text_line_end(const HeapBuf* text, uint64_t start) {
-    const uint8_t* bytes = (const uint8_t*)text->data;
+static uint64_t text_line_end(const ByteBuffer* text, uint64_t start) {
+    const uint8_t* bytes = byte_buffer_data(text);
+    uint64_t len = byte_buffer_length(text);
     uint64_t end = start;
-    while (end < text->len && bytes[end] != '\n') {
+    while (end < len && bytes[end] != '\n') {
         end += 1U;
     }
     return end;
 }
 
 static bool oracle_untouched(
-    const HeapBuf* old_text,
-    const HeapBuf* new_text,
+    const ByteBuffer* old_text,
+    const ByteBuffer* new_text,
     const Change* edits,
     uint64_t n,
     uint64_t start
 ) {
+    uint64_t old_len = byte_buffer_length(old_text);
+    uint64_t new_len = byte_buffer_length(new_text);
     uint64_t end = text_line_end(old_text, start);
-    uint64_t extent_end = end < old_text->len ? end + 1U : end;
+    uint64_t extent_end = end < old_len ? end + 1U : end;
     uint64_t shifted = start;
     for (uint64_t i = 0; i < n; i += 1U) {
         const Change* e = &edits[i];
@@ -1604,23 +1608,23 @@ static bool oracle_untouched(
             shifted = shifted + e->inserted_len - e->deleted_len;
         }
     }
-    const uint8_t* bytes = (const uint8_t*)new_text->data;
+    const uint8_t* bytes = byte_buffer_data(new_text);
     if (shifted > 0 && bytes[shifted - 1U] != '\n') {
         return false;
     }
     uint64_t new_end = shifted + (end - start);
-    return new_end == new_text->len || (new_end < new_text->len && bytes[new_end] == '\n');
+    return new_end == new_len || (new_end < new_len && bytes[new_end] == '\n');
 }
 
-static void read_all(const Buffer* buf, HeapBuf* out) {
+static void read_all(const Buffer* buf, ByteBuffer* out) {
     uint64_t total = buffer_total_bytes(buf);
-    TEST_ASSERT(heap_buf_resize(out, total) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
     if (total > 0) {
-        TEST_ASSERT(buffer_read(buf, 0, total, (uint8_t*)out->data) == STATUS_OK);
+        TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
     }
 }
 
-static void build_random_lines(HeapBuf* text, uint32_t* rng) {
+static void build_random_lines(ByteBuffer* text, uint32_t* rng) {
     uint32_t lines = 5U + rng_next(rng) % 4U;
     for (uint32_t i = 0; i < lines; i += 1U) {
         if (rng_next(rng) % 2U == 0U) {
@@ -1632,32 +1636,34 @@ static void build_random_lines(HeapBuf* text, uint32_t* rng) {
             }
         }
         if (i + 1U < lines || rng_next(rng) % 2U == 0U) {
-            TEST_ASSERT(heap_buf_append(text, "\n", 1) == STATUS_OK);
+            TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\n")) == STATUS_OK);
         }
     }
 }
 
 static uint32_t build_random_edits(
-    const HeapBuf* text,
+    const ByteBuffer* text,
     uint32_t* rng,
     EditSpec* edits,
     uint32_t cap
 ) {
     static const char* const inserts[] = { "", "x", "\n", "x\n", "\n\n", "\nx", "ab" };
+    const uint8_t* bytes = byte_buffer_data(text);
+    uint64_t text_len = byte_buffer_length(text);
     uint64_t picks[4] = { 0 };
     uint32_t want = 1U + rng_next(rng) % cap;
     for (uint32_t i = 0; i < want; i += 1U) {
-        uint64_t anchor = rng_next(rng) % (text->len + 1U);
+        uint64_t anchor = rng_next(rng) % (text_len + 1U);
         uint64_t line_end = text_line_end(text, anchor);
         uint32_t mode = rng_next(rng) % 5U;
         uint64_t line_start = anchor;
-        while (line_start > 0 && ((const uint8_t*)text->data)[line_start - 1U] != '\n') {
+        while (line_start > 0 && bytes[line_start - 1U] != '\n') {
             line_start -= 1U;
         }
         picks[i] = mode == 0U
                        ? line_start
                        : (mode == 1U ? line_end
-                                     : (mode == 2U ? min_u64(line_end + 1U, text->len) : anchor));
+                                     : (mode == 2U ? min_u64(line_end + 1U, text_len) : anchor));
     }
     for (uint32_t i = 1; i < want; i += 1U) {
         for (uint32_t j = i; j > 0 && picks[j - 1U] > picks[j]; j -= 1U) {
@@ -1670,7 +1676,7 @@ static uint32_t build_random_edits(
     uint64_t floor = 0;
     for (uint32_t i = 0; i < want; i += 1U) {
         uint64_t del = rng_next(rng) % 3U == 0U ? 1U + rng_next(rng) % 3U : 0U;
-        del = min_u64(del, text->len - picks[i]);
+        del = min_u64(del, text_len - picks[i]);
         const char* ins = inserts[rng_next(rng) % (sizeof(inserts) / sizeof(inserts[0]))];
         bool fresh = count == 0 || picks[i] > floor;
         if (fresh && (del > 0 || ins[0] != 0)) {
@@ -1687,11 +1693,11 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
     uint32_t rng = seed;
     uint32_t retained_checks = 0;
     for (uint32_t iter = 0; iter < iterations; iter += 1U) {
-        HeapBuf text = { 0 };
-        heap_buf_init(&text);
-        build_random_lines(&text, &rng);
+        ByteBuffer* text = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+        build_random_lines(text, &rng);
         Fixture fx = { 0 };
-        fixture_init(&fx, slice_from_parts(text.data, text.len));
+        fixture_init(&fx, byte_buffer_slice(text));
         fx.cfg.wrap = iter % 4U != 3U;
         fx.cfg.wordwrap = iter % 2U == 1U;
         LayoutEnv env = env_for(&fx, cols_list[iter % 4U]);
@@ -1700,7 +1706,7 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
         uint64_t n = snapshot_cache(&fx, before);
 
         EditSpec edits[4] = { 0 };
-        uint32_t count = build_random_edits(&text, &rng, edits, 4);
+        uint32_t count = build_random_edits(text, &rng, edits, 4);
         ChangeSet* cs = nullptr;
         if (count > 0) {
             apply_edits_collect(&fx, edits, count, &cs);
@@ -1709,14 +1715,14 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
         }
         const Change* actual = change_set_items(cs);
         uint64_t actual_count = change_set_count(cs);
-        HeapBuf after_text = { 0 };
-        heap_buf_init(&after_text);
-        read_all(fx.buf, &after_text);
+        ByteBuffer* after_text = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &after_text) == STATUS_OK);
+        read_all(fx.buf, after_text);
 
         for (uint64_t i = 0; i < n; i += 1U) {
             uint64_t at = before[i].line_start;
             if (actual_count == 0
-                || !oracle_untouched(&text, &after_text, actual, actual_count, at)) {
+                || !oracle_untouched(text, after_text, actual, actual_count, at)) {
                 continue;
             }
             LayoutTestCheckpoint want = before[i];
@@ -1731,8 +1737,8 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
         check_cache_sound(&fx, cols_list[iter % 4U]);
         compare_lines_quick(&fx, cols_list[iter % 4U]);
         change_set_destroy(cs);
-        heap_buf_destroy(&after_text);
-        heap_buf_destroy(&text);
+        byte_buffer_destroy(after_text);
+        byte_buffer_destroy(text);
         fixture_destroy(&fx);
     }
     TEST_ASSERT(retained_checks >= 5U);
@@ -1751,13 +1757,13 @@ static void test_cache_random_retention_c(void) {
 }
 
 static void test_cache_key_change_and_nowrap_cache(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint32_t i = 0; i < 10000U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, "ab\t", 3) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("ab\t")) == STATUS_OK);
     }
     Fixture fx = { 0 };
-    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    fixture_init(&fx, byte_buffer_slice(text));
     fx.cfg.wrap = false;
     LayoutEnv env = env_for(&fx, 20);
     VisualPos p = layout_byte_to_visual(&env, 0, 30000);
@@ -1785,17 +1791,17 @@ static void test_cache_key_change_and_nowrap_cache(void) {
     TEST_ASSERT(p.row == q.row && p.col == q.col);
     layout_cache_destroy(fresh_cache);
     fixture_destroy(&fx);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static void test_ensure_visible_lines(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint32_t i = 0; i < 100U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, "line\n", 5) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("line\n")) == STATUS_OK);
     }
     Fixture fx = { 0 };
-    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    fixture_init(&fx, byte_buffer_slice(text));
     LayoutEnv env = env_for(&fx, 20);
     ScrollAnchor anchor = { 0 };
     TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 5U * 9U) == STATUS_OK);
@@ -1813,18 +1819,18 @@ static void test_ensure_visible_lines(void) {
     TEST_ASSERT(layout_ensure_cursor_visible(&env, 10, &anchor, 500) == STATUS_OK);
     TEST_ASSERT(anchor.top_line_byte == 5U * 91U);
     fixture_destroy(&fx);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static void test_ensure_visible_within_wrapped_line(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint32_t i = 0; i < 1000U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, "x", 1) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("x")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&text, "\nnext\n", 6) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\nnext\n")) == STATUS_OK);
     Fixture fx = { 0 };
-    fixture_init(&fx, slice_from_parts(text.data, text.len));
+    fixture_init(&fx, byte_buffer_slice(text));
     LayoutEnv env = env_for(&fx, 10);
     TEST_ASSERT(layout_count_visual_rows(&env, 0) == 100);
     ScrollAnchor anchor = { 0 };
@@ -1856,7 +1862,7 @@ static void test_ensure_visible_within_wrapped_line(void) {
     TEST_ASSERT(cell_is_str(grid, 4, 9, "x"));
     cell_grid_destroy(grid);
     fixture_destroy(&fx);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static void test_wordwrap_wide_and_tabs(void) {

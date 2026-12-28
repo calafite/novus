@@ -6,8 +6,8 @@
 #include "buffer/buffer.h"
 #include "config/langconf.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -34,14 +34,19 @@ static void write_file_bytes(const char* path, const char* data) {
     TEST_ASSERT(fclose(f) == 0);
 }
 
-static void make_temp_dir_heap(Arena* scratch, HeapBuf* out) {
-    ByteBuffer* tmp = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, tmp) == STATUS_OK);
-    ByteSlice sl = byte_buffer_slice(tmp);
-    out->len = 0;
-    TEST_ASSERT(heap_buf_append(out, sl.ptr, sl.len) == STATUS_OK);
-    byte_buffer_destroy(tmp);
+static ByteBuffer* make_buf(void) {
+    ByteBuffer* buf = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &buf) == STATUS_OK);
+    return buf;
+}
+
+static void append_nul(ByteBuffer* buf) {
+    TEST_ASSERT(byte_buffer_append(buf, slice_from_parts((const uint8_t*)"", 1)) == STATUS_OK);
+}
+
+static void make_temp_dir_heap(Arena* scratch, ByteBuffer* out) {
+    byte_buffer_clear(out);
+    TEST_ASSERT(fs_create_temp_dir(scratch, out) == STATUS_OK);
 }
 
 static void read_file_expect_at(
@@ -50,8 +55,7 @@ static void read_file_expect_at(
     const char* path,
     const char* expected
 ) {
-    ByteBuffer* data = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &data) == STATUS_OK);
+    ByteBuffer* data = make_buf();
     TEST_ASSERT(fs_read_file(scratch, slice_from_cstr(path), data) == STATUS_OK);
     ByteSlice sl = byte_buffer_slice(data);
     if (!slice_eq(sl, slice_from_cstr(expected))) {
@@ -67,75 +71,57 @@ static void read_file_expect_at(
 #define read_file_expect(scratch, path, expected) \
     read_file_expect_at((uint32_t)__LINE__, scratch, path, expected)
 
-static void join_path(HeapBuf* out, const HeapBuf* dir, const char* rel) {
-    out->len = 0;
-    TEST_ASSERT(heap_buf_append(out, dir->data, dir->len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(out, "/", 1) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(out, rel, (uint64_t)strlen(rel)) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(out, "", 1) == STATUS_OK);
-    out->len -= 1U;
+static void join_path(ByteBuffer* out, const ByteBuffer* dir, const char* rel) {
+    byte_buffer_clear(out);
+    TEST_ASSERT(byte_buffer_append(out, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, SLICE_LIT("/")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(rel)) == STATUS_OK);
+    append_nul(out);
+    TEST_ASSERT(byte_buffer_resize(out, byte_buffer_length(out) - 1U) == STATUS_OK);
 }
 
-static const char* cstr_from_buf(const HeapBuf* buf) {
-    return (const char*)buf->data;
+static const char* cstr_from_buf(const ByteBuffer* buf) {
+    return (const char*)byte_buffer_data(buf);
 }
 
 static bool prompt_text_is(const Fx* fx, const char* expect) {
-    return slice_eq(
-        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len), slice_from_cstr(expect)
-    );
+    return slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr(expect));
 }
 
 static void test_fs_helpers(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf f1 = { 0 };
-    HeapBuf f2 = { 0 };
-    HeapBuf sub = { 0 };
-    ByteBuffer* data = nullptr;
-    ByteBuffer* names = nullptr;
-    ByteBuffer* entries = nullptr;
-    heap_buf_init(&dir);
-    heap_buf_init(&f1);
-    heap_buf_init(&f2);
-    heap_buf_init(&sub);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &data) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &names) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &entries) == STATUS_OK);
+    ByteBuffer* dir = make_buf();
+    ByteBuffer* f1 = make_buf();
+    ByteBuffer* f2 = make_buf();
+    ByteBuffer* sub = make_buf();
+    ByteBuffer* data = make_buf();
+    ByteBuffer* names = make_buf();
+    ByteBuffer* entries = make_buf();
 
-    make_temp_dir_heap(scratch, &dir);
-    join_path(&f1, &dir, "zeta.txt");
-    join_path(&f2, &dir, "alpha.txt");
-    join_path(&sub, &dir, "mid_dir");
-    write_file_bytes(cstr_from_buf(&f1), "z");
-    write_file_bytes(cstr_from_buf(&f2), "hello world");
+    make_temp_dir_heap(scratch, dir);
+    join_path(f1, dir, "zeta.txt");
+    join_path(f2, dir, "alpha.txt");
+    join_path(sub, dir, "mid_dir");
+    write_file_bytes(cstr_from_buf(f1), "z");
+    write_file_bytes(cstr_from_buf(f2), "hello world");
 
-    HeapBuf tmp_sub = { 0 };
-    heap_buf_init(&tmp_sub);
-    make_temp_dir_heap(scratch, &tmp_sub);
+    ByteBuffer* tmp_sub = make_buf();
+    make_temp_dir_heap(scratch, tmp_sub);
     TEST_ASSERT(
-        fs_rename_replace(
-            scratch, slice_from_parts(tmp_sub.data, tmp_sub.len),
-            slice_from_parts(sub.data, sub.len)
-        )
-        == STATUS_OK
+        fs_rename_replace(scratch, byte_buffer_slice(tmp_sub), byte_buffer_slice(sub)) == STATUS_OK
     );
-    heap_buf_destroy(&tmp_sub);
+    byte_buffer_destroy(tmp_sub);
 
-    TEST_ASSERT(fs_read_file(scratch, slice_from_parts(f2.data, f2.len), data) == STATUS_OK);
+    TEST_ASSERT(fs_read_file(scratch, byte_buffer_slice(f2), data) == STATUS_OK);
     TEST_ASSERT(slice_eq(byte_buffer_slice(data), slice_from_cstr("hello world")));
-    TEST_ASSERT(
-        fs_read_file(scratch, slice_from_parts(sub.data, sub.len), data) == STATUS_ERR_INVALID
-    );
+    TEST_ASSERT(fs_read_file(scratch, byte_buffer_slice(sub), data) == STATUS_ERR_INVALID);
     TEST_ASSERT(
         fs_read_file(scratch, slice_from_cstr("/tmp/novus-does-not-exist-9999"), data)
         == STATUS_ERR_NOT_FOUND
     );
 
-    TEST_ASSERT(
-        fs_list_dir(scratch, slice_from_parts(dir.data, dir.len), names, entries) == STATUS_OK
-    );
+    TEST_ASSERT(fs_list_dir(scratch, byte_buffer_slice(dir), names, entries) == STATUS_OK);
     uint64_t count = byte_buffer_length(entries) / (uint64_t)sizeof(FsDirEntry);
     TEST_ASSERT(count == 3U);
     const FsDirEntry* recs = (const FsDirEntry*)byte_buffer_data(entries);
@@ -147,8 +133,7 @@ static void test_fs_helpers(void) {
     TEST_ASSERT(slice_eq(n1, slice_from_cstr("mid_dir")) && recs[1].is_dir);
     TEST_ASSERT(slice_eq(n2, slice_from_cstr("zeta.txt")) && !recs[2].is_dir);
 
-    ByteBuffer* rc_path = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &rc_path) == STATUS_OK);
+    ByteBuffer* rc_path = make_buf();
     ExecStatus rc_st = fs_default_rc_path(rc_path);
     const char* xdg = getenv("XDG_CONFIG_HOME");
     const char* home = getenv("HOME");
@@ -158,45 +143,41 @@ static void test_fs_helpers(void) {
     }
     byte_buffer_destroy(rc_path);
 
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(f1.data, f1.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(f2.data, f2.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f1)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f2)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
 
     byte_buffer_destroy(entries);
     byte_buffer_destroy(names);
     byte_buffer_destroy(data);
-    heap_buf_destroy(&sub);
-    heap_buf_destroy(&f2);
-    heap_buf_destroy(&f1);
-    heap_buf_destroy(&dir);
+    byte_buffer_destroy(sub);
+    byte_buffer_destroy(f2);
+    byte_buffer_destroy(f1);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 
 static void test_file_and_quit_commands(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf pa = { 0 };
-    HeapBuf pb = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&pa);
-    heap_buf_init(&pb);
-    make_temp_dir_heap(scratch, &dir);
-    join_path(&pa, &dir, "a.txt");
-    join_path(&pb, &dir, "b.txt");
-    write_file_bytes(cstr_from_buf(&pa), "alpha\n");
-    write_file_bytes(cstr_from_buf(&pb), "beta\n");
+    ByteBuffer* dir = make_buf();
+    ByteBuffer* pa = make_buf();
+    ByteBuffer* pb = make_buf();
+    make_temp_dir_heap(scratch, dir);
+    join_path(pa, dir, "a.txt");
+    join_path(pb, dir, "b.txt");
+    write_file_bytes(cstr_from_buf(pa), "alpha\n");
+    write_file_bytes(cstr_from_buf(pb), "beta\n");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 10, 60);
 
-    HeapBuf cmd = { 0 };
-    heap_buf_init(&cmd);
-    TEST_ASSERT(heap_buf_append(&cmd, ":e ", 3) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, pa.data, pa.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "", 1) == STATUS_OK);
-    keys(&fx, (const char*)cmd.data);
+    ByteBuffer* cmd = make_buf();
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT(":e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(pa)) == STATUS_OK);
+    append_nul(cmd);
+    keys(&fx, cstr_from_buf(cmd));
     keys(&fx, "<CR>");
     FX_TEXT(&fx, "alpha\n");
 
@@ -212,28 +193,28 @@ static void test_file_and_quit_commands(void) {
 
     keys(&fx, "iY<Esc>");
     keys(&fx, ":w<CR>");
-    read_file_expect(scratch, cstr_from_buf(&pa), "Yalpha\n");
+    read_file_expect(scratch, cstr_from_buf(pa), "Yalpha\n");
 
-    write_file_bytes(cstr_from_buf(&pa), "external\n");
+    write_file_bytes(cstr_from_buf(pa), "external\n");
     keys(&fx, "iZ<Esc>:w<CR>");
     TEST_ASSERT(fx_message_is(&fx, "file changed on disk: use :w! to overwrite"));
     keys(&fx, ":w!<CR>");
-    read_file_expect(scratch, cstr_from_buf(&pa), "YZalpha\n");
+    read_file_expect(scratch, cstr_from_buf(pa), "YZalpha\n");
 
-    cmd.len = 0;
-    TEST_ASSERT(heap_buf_append(&cmd, ":vs ", 4) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, pb.data, pb.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "", 1) == STATUS_OK);
-    keys(&fx, (const char*)cmd.data);
+    byte_buffer_clear(cmd);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT(":vs ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(pb)) == STATUS_OK);
+    append_nul(cmd);
+    keys(&fx, cstr_from_buf(cmd));
     keys(&fx, "<CR>");
     TEST_ASSERT(ws_view_count(&fx.ws) == 2U);
     FX_TEXT(&fx, "beta\n");
 
-    cmd.len = 0;
-    TEST_ASSERT(heap_buf_append(&cmd, ":w ", 3) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, pa.data, pa.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "", 1) == STATUS_OK);
-    keys(&fx, (const char*)cmd.data);
+    byte_buffer_clear(cmd);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT(":w ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(pa)) == STATUS_OK);
+    append_nul(cmd);
+    keys(&fx, cstr_from_buf(cmd));
     keys(&fx, "<CR>");
     TEST_ASSERT(fx_message_is(&fx, "file already open in another buffer"));
 
@@ -253,7 +234,7 @@ static void test_file_and_quit_commands(void) {
     TEST_ASSERT(ws_view_count(&fx.ws) == 1U);
     keys(&fx, ":wq<CR>");
     TEST_ASSERT(fx.ws.quit_requested);
-    read_file_expect(scratch, cstr_from_buf(&pa), "YZQalpha\n");
+    read_file_expect(scratch, cstr_from_buf(pa), "YZQalpha\n");
 
     fx.ws.quit_requested = false;
     keys(&fx, ":enew<CR>");
@@ -264,54 +245,44 @@ static void test_file_and_quit_commands(void) {
     keys(&fx, ":b b.txt<CR>");
     FX_TEXT(&fx, "beta\n");
     keys(&fx, "iB<Esc>:wa<CR>");
-    read_file_expect(scratch, cstr_from_buf(&pb), "Bbeta\n");
+    read_file_expect(scratch, cstr_from_buf(pb), "Bbeta\n");
     keys(&fx, "iC<Esc>:wqa<CR>");
     TEST_ASSERT(fx.ws.quit_requested);
-    read_file_expect(scratch, cstr_from_buf(&pb), "BCbeta\n");
+    read_file_expect(scratch, cstr_from_buf(pb), "BCbeta\n");
 
     fx_destroy(&fx);
-    heap_buf_destroy(&cmd);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(pa.data, pa.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(pb.data, pb.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&pb);
-    heap_buf_destroy(&pa);
-    heap_buf_destroy(&dir);
+    byte_buffer_destroy(cmd);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(pa)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(pb)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(pb);
+    byte_buffer_destroy(pa);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 
 static void test_buffer_commands(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf p1 = { 0 };
-    HeapBuf p2 = { 0 };
-    HeapBuf sub = { 0 };
-    HeapBuf p3 = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&p1);
-    heap_buf_init(&p2);
-    heap_buf_init(&sub);
-    heap_buf_init(&p3);
-    make_temp_dir_heap(scratch, &dir);
-    join_path(&p1, &dir, "first.c");
-    join_path(&p2, &dir, "second.c");
-    join_path(&sub, &dir, "sub");
-    HeapBuf tmp_sub = { 0 };
-    heap_buf_init(&tmp_sub);
-    make_temp_dir_heap(scratch, &tmp_sub);
+    ByteBuffer* dir = make_buf();
+    ByteBuffer* p1 = make_buf();
+    ByteBuffer* p2 = make_buf();
+    ByteBuffer* sub = make_buf();
+    ByteBuffer* p3 = make_buf();
+    make_temp_dir_heap(scratch, dir);
+    join_path(p1, dir, "first.c");
+    join_path(p2, dir, "second.c");
+    join_path(sub, dir, "sub");
+    ByteBuffer* tmp_sub = make_buf();
+    make_temp_dir_heap(scratch, tmp_sub);
     TEST_ASSERT(
-        fs_rename_replace(
-            scratch, slice_from_parts(tmp_sub.data, tmp_sub.len),
-            slice_from_parts(sub.data, sub.len)
-        )
-        == STATUS_OK
+        fs_rename_replace(scratch, byte_buffer_slice(tmp_sub), byte_buffer_slice(sub)) == STATUS_OK
     );
-    heap_buf_destroy(&tmp_sub);
-    join_path(&p3, &sub, "first.c");
-    write_file_bytes(cstr_from_buf(&p1), "one");
-    write_file_bytes(cstr_from_buf(&p2), "two");
-    write_file_bytes(cstr_from_buf(&p3), "three");
+    byte_buffer_destroy(tmp_sub);
+    join_path(p3, sub, "first.c");
+    write_file_bytes(cstr_from_buf(p1), "one");
+    write_file_bytes(cstr_from_buf(p2), "two");
+    write_file_bytes(cstr_from_buf(p3), "three");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 10, 60);
@@ -319,15 +290,9 @@ static void test_buffer_commands(void) {
     BufferId id1 = BUFFER_NULL;
     BufferId id2 = BUFFER_NULL;
     BufferId id3 = BUFFER_NULL;
-    TEST_ASSERT(
-        ws_open_file(&fx.ws, fx.frame, slice_from_parts(p1.data, p1.len), &id1) == STATUS_OK
-    );
-    TEST_ASSERT(
-        ws_open_file(&fx.ws, fx.frame, slice_from_parts(p2.data, p2.len), &id2) == STATUS_OK
-    );
-    TEST_ASSERT(
-        ws_open_file(&fx.ws, fx.frame, slice_from_parts(p3.data, p3.len), &id3) == STATUS_OK
-    );
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p1), &id1) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p2), &id2) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p3), &id3) == STATUS_OK);
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id1) == STATUS_OK);
     FX_TEXT(&fx, "one");
 
@@ -358,16 +323,16 @@ static void test_buffer_commands(void) {
     TEST_ASSERT(ws_buffer_count(&fx.ws) == 3U);
 
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(p3.data, p3.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(p1.data, p1.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(p2.data, p2.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&p3);
-    heap_buf_destroy(&sub);
-    heap_buf_destroy(&p2);
-    heap_buf_destroy(&p1);
-    heap_buf_destroy(&dir);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(p3)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(p1)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(p2)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(p3);
+    byte_buffer_destroy(sub);
+    byte_buffer_destroy(p2);
+    byte_buffer_destroy(p1);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 
@@ -435,18 +400,16 @@ static void test_set_options_and_propagation(void) {
 static void test_map_and_unmap(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf p = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&p);
-    make_temp_dir_heap(scratch, &dir);
-    join_path(&p, &dir, "mapped.txt");
-    write_file_bytes(cstr_from_buf(&p), "abc\n");
+    ByteBuffer* dir = make_buf();
+    ByteBuffer* p = make_buf();
+    make_temp_dir_heap(scratch, dir);
+    join_path(p, dir, "mapped.txt");
+    write_file_bytes(cstr_from_buf(p), "abc\n");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 10, 60);
     BufferId id = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_parts(p.data, p.len), &id) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p), &id) == STATUS_OK);
     TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
 
     keys(&fx, ":map normal <space>w :write<CR>");
@@ -457,7 +420,7 @@ static void test_map_and_unmap(void) {
     keys(&fx, ":map select j move_up<CR>");
 
     keys(&fx, "iZ<Esc> w");
-    read_file_expect(scratch, cstr_from_buf(&p), "Zabc\n");
+    read_file_expect(scratch, cstr_from_buf(p), "Zabc\n");
     keys(&fx, " t");
     TEST_ASSERT(fx.ws.options.layout.tabstop == 8U);
 
@@ -486,10 +449,10 @@ static void test_map_and_unmap(void) {
     FX_SELS(&fx, fwd(6, 7));
 
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(p.data, p.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&p);
-    heap_buf_destroy(&dir);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(p)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(p);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 
@@ -581,35 +544,25 @@ static void test_palette_and_themes(void) {
 static void test_prompt_editing_scroll_and_completion(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf fa = { 0 };
-    HeapBuf fb = { 0 };
-    HeapBuf sub = { 0 };
-    HeapBuf fc = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&fa);
-    heap_buf_init(&fb);
-    heap_buf_init(&sub);
-    heap_buf_init(&fc);
-    make_temp_dir_heap(scratch, &dir);
-    join_path(&fa, &dir, "alpha.txt");
-    join_path(&fb, &dir, "apricot.txt");
-    join_path(&sub, &dir, "assets");
-    HeapBuf tmp_sub = { 0 };
-    heap_buf_init(&tmp_sub);
-    make_temp_dir_heap(scratch, &tmp_sub);
+    ByteBuffer* dir = make_buf();
+    ByteBuffer* fa = make_buf();
+    ByteBuffer* fb = make_buf();
+    ByteBuffer* sub = make_buf();
+    ByteBuffer* fc = make_buf();
+    make_temp_dir_heap(scratch, dir);
+    join_path(fa, dir, "alpha.txt");
+    join_path(fb, dir, "apricot.txt");
+    join_path(sub, dir, "assets");
+    ByteBuffer* tmp_sub = make_buf();
+    make_temp_dir_heap(scratch, tmp_sub);
     TEST_ASSERT(
-        fs_rename_replace(
-            scratch, slice_from_parts(tmp_sub.data, tmp_sub.len),
-            slice_from_parts(sub.data, sub.len)
-        )
-        == STATUS_OK
+        fs_rename_replace(scratch, byte_buffer_slice(tmp_sub), byte_buffer_slice(sub)) == STATUS_OK
     );
-    heap_buf_destroy(&tmp_sub);
-    join_path(&fc, &sub, "nested.txt");
-    write_file_bytes(cstr_from_buf(&fa), "alpha");
-    write_file_bytes(cstr_from_buf(&fb), "apricot");
-    write_file_bytes(cstr_from_buf(&fc), "nested");
+    byte_buffer_destroy(tmp_sub);
+    join_path(fc, sub, "nested.txt");
+    write_file_bytes(cstr_from_buf(fa), "alpha");
+    write_file_bytes(cstr_from_buf(fb), "apricot");
+    write_file_bytes(cstr_from_buf(fc), "nested");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", 8, 10);
@@ -700,103 +653,94 @@ static void test_prompt_editing_scroll_and_completion(void) {
     TEST_ASSERT(prompt_text_is(&fx, "theme nord"));
     keys(&fx, "<Esc>");
 
-    HeapBuf prefix_cmd = { 0 };
-    heap_buf_init(&prefix_cmd);
-    TEST_ASSERT(heap_buf_append(&prefix_cmd, ":e ", 3) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&prefix_cmd, dir.data, dir.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&prefix_cmd, "/a", 2) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&prefix_cmd, "", 1) == STATUS_OK);
-    keys(&fx, (const char*)prefix_cmd.data);
+    ByteBuffer* prefix_cmd = make_buf();
+    TEST_ASSERT(byte_buffer_append(prefix_cmd, SLICE_LIT(":e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(prefix_cmd, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(prefix_cmd, SLICE_LIT("/a")) == STATUS_OK);
+    append_nul(prefix_cmd);
+    keys(&fx, cstr_from_buf(prefix_cmd));
     keys(&fx, "<Tab>");
-    HeapBuf expect_a = { 0 };
-    heap_buf_init(&expect_a);
-    TEST_ASSERT(heap_buf_append(&expect_a, "e ", 2) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_a, fa.data, fa.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_a, "", 1) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect_a.data));
+    ByteBuffer* expect_a = make_buf();
+    TEST_ASSERT(byte_buffer_append(expect_a, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_a, byte_buffer_slice(fa)) == STATUS_OK);
+    append_nul(expect_a);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect_a)));
 
     keys(&fx, "<Tab>");
-    HeapBuf expect_b = { 0 };
-    heap_buf_init(&expect_b);
-    TEST_ASSERT(heap_buf_append(&expect_b, "e ", 2) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_b, fb.data, fb.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_b, "", 1) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect_b.data));
+    ByteBuffer* expect_b = make_buf();
+    TEST_ASSERT(byte_buffer_append(expect_b, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_b, byte_buffer_slice(fb)) == STATUS_OK);
+    append_nul(expect_b);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect_b)));
 
     keys(&fx, "<Tab>");
-    HeapBuf expect_dir = { 0 };
-    heap_buf_init(&expect_dir);
-    TEST_ASSERT(heap_buf_append(&expect_dir, "e ", 2) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_dir, sub.data, sub.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_dir, "/", 1) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_dir, "", 1) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect_dir.data));
+    ByteBuffer* expect_dir = make_buf();
+    TEST_ASSERT(byte_buffer_append(expect_dir, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_dir, byte_buffer_slice(sub)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_dir, SLICE_LIT("/")) == STATUS_OK);
+    append_nul(expect_dir);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect_dir)));
 
     keys(&fx, "<Tab>");
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect_a.data));
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect_a)));
     keys(&fx, "<CR>");
     FX_TEXT(&fx, "alpha");
 
     keys(&fx, ":enew<CR>");
     FX_TEXT(&fx, "");
 
-    HeapBuf expect_b_buf = { 0 };
-    heap_buf_init(&expect_b_buf);
-    TEST_ASSERT(heap_buf_append(&expect_b_buf, "b ", 2) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_b_buf, fa.data, fa.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_b_buf, "", 1) == STATUS_OK);
+    ByteBuffer* expect_b_buf = make_buf();
+    TEST_ASSERT(byte_buffer_append(expect_b_buf, SLICE_LIT("b ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_b_buf, byte_buffer_slice(fa)) == STATUS_OK);
+    append_nul(expect_b_buf);
     keys(&fx, ":b a<Tab>");
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect_b_buf.data));
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect_b_buf)));
     keys(&fx, "<Esc>");
 
     keys(&fx, ":b alpha<Tab><CR>");
     FX_TEXT(&fx, "alpha");
 
-    heap_buf_destroy(&expect_b_buf);
-    heap_buf_destroy(&expect_dir);
-    heap_buf_destroy(&expect_b);
-    heap_buf_destroy(&expect_a);
-    heap_buf_destroy(&prefix_cmd);
+    byte_buffer_destroy(expect_b_buf);
+    byte_buffer_destroy(expect_dir);
+    byte_buffer_destroy(expect_b);
+    byte_buffer_destroy(expect_a);
+    byte_buffer_destroy(prefix_cmd);
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fc.data, fc.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fa.data, fa.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fb.data, fb.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&fc);
-    heap_buf_destroy(&sub);
-    heap_buf_destroy(&fb);
-    heap_buf_destroy(&fa);
-    heap_buf_destroy(&dir);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(fc)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(fa)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(fb)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(fc);
+    byte_buffer_destroy(sub);
+    byte_buffer_destroy(fb);
+    byte_buffer_destroy(fa);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 
 static void test_rc_sourcing_and_skip(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf rc = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&rc);
-    make_temp_dir_heap(scratch, &dir);
-    join_path(&rc, &dir, "custom.rc");
+    ByteBuffer* dir = make_buf();
+    ByteBuffer* rc = make_buf();
+    make_temp_dir_heap(scratch, dir);
+    join_path(rc, dir, "custom.rc");
     write_file_bytes(
-        cstr_from_buf(&rc), "# comment line\n"
-                            "\n"
-                            "   # indented comment\n"
-                            "set tabstop 2\n"
-                            "set relativenumber true\n"
-                            "set width_mode legacy\n"
-                            "map normal <space>t :set tabstop 6\n"
-                            "palette bg #18181b\n"
-                            "palette sel_primary #3f3f46\n"
+        cstr_from_buf(rc), "# comment line\n"
+                           "\n"
+                           "   # indented comment\n"
+                           "set tabstop 2\n"
+                           "set relativenumber true\n"
+                           "set width_mode legacy\n"
+                           "map normal <space>t :set tabstop 6\n"
+                           "palette bg #18181b\n"
+                           "palette sel_primary #3f3f46\n"
     );
 
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
-    TEST_ASSERT(
-        ex_load_rc(&fx.ws, fx.frame, slice_from_parts(rc.data, rc.len), false) == STATUS_OK
-    );
+    TEST_ASSERT(ex_load_rc(&fx.ws, fx.frame, byte_buffer_slice(rc), false) == STATUS_OK);
     TEST_ASSERT(fx.ws.options.layout.tabstop == 2U);
     TEST_ASSERT(fx.ws.options.layout.relative_line_numbers);
     TEST_ASSERT(fx.ws.options.layout.width_mode == WIDTH_MODE_LEGACY);
@@ -835,7 +779,7 @@ static void test_rc_sourcing_and_skip(void) {
     fx_destroy(&fx);
 
     fx_init(&fx, "hello\n");
-    TEST_ASSERT(ex_load_rc(&fx.ws, fx.frame, slice_from_parts(rc.data, rc.len), true) == STATUS_OK);
+    TEST_ASSERT(ex_load_rc(&fx.ws, fx.frame, byte_buffer_slice(rc), true) == STATUS_OK);
     TEST_ASSERT(fx.ws.options.layout.tabstop == 4U);
     TEST_ASSERT(!fx.ws.options.width_mode_overridden);
 
@@ -846,47 +790,39 @@ static void test_rc_sourcing_and_skip(void) {
     TEST_ASSERT(fx_message_is(&fx, "failed to load rc file"));
     fx_destroy(&fx);
 
-    HeapBuf bad_rc = { 0 };
-    heap_buf_init(&bad_rc);
-    join_path(&bad_rc, &dir, "bad.rc");
+    ByteBuffer* bad_rc = make_buf();
+    join_path(bad_rc, dir, "bad.rc");
     write_file_bytes(
-        cstr_from_buf(&bad_rc), "set tabstop 2\n"
-                                "set bogus_opt 1\n"
-                                "# comment on line 3\n"
-                                "set number false\n"
-                                "unknown_cmd\n"
+        cstr_from_buf(bad_rc), "set tabstop 2\n"
+                               "set bogus_opt 1\n"
+                               "# comment on line 3\n"
+                               "set number false\n"
+                               "unknown_cmd\n"
     );
     fx_init(&fx, "hello\n");
-    TEST_ASSERT(
-        ex_load_rc(&fx.ws, fx.frame, slice_from_parts(bad_rc.data, bad_rc.len), false) == STATUS_OK
-    );
+    TEST_ASSERT(ex_load_rc(&fx.ws, fx.frame, byte_buffer_slice(bad_rc), false) == STATUS_OK);
     TEST_ASSERT(fx.ws.options.layout.tabstop == 2U);
     TEST_ASSERT(!fx.ws.options.layout.show_line_numbers);
     TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 2U);
-    HeapBuf expect_errs = { 0 };
-    heap_buf_init(&expect_errs);
-    TEST_ASSERT(heap_buf_append(&expect_errs, bad_rc.data, bad_rc.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_errs, ":2: unknown option\n", 19) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_errs, bad_rc.data, bad_rc.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_errs, ":5: unknown command\n", 20) == STATUS_OK);
-    TEST_ASSERT(slice_eq(
-        langconf_errors(fx.ws.langconf), slice_from_parts(expect_errs.data, expect_errs.len)
-    ));
+    ByteBuffer* expect_errs = make_buf();
+    TEST_ASSERT(byte_buffer_append(expect_errs, byte_buffer_slice(bad_rc)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_errs, SLICE_LIT(":2: unknown option\n")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_errs, byte_buffer_slice(bad_rc)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_errs, SLICE_LIT(":5: unknown command\n")) == STATUS_OK);
+    TEST_ASSERT(slice_eq(langconf_errors(fx.ws.langconf), byte_buffer_slice(expect_errs)));
     TEST_ASSERT(fx.ws.message_is_error);
-    HeapBuf expect_summary = { 0 };
-    heap_buf_init(&expect_summary);
+    ByteBuffer* expect_summary = make_buf();
     TEST_ASSERT(
-        heap_buf_append(&expect_summary, "config: 2 errors, :config-errors; first: ", 41)
+        byte_buffer_append(expect_summary, SLICE_LIT("config: 2 errors, :config-errors; first: "))
         == STATUS_OK
     );
-    TEST_ASSERT(heap_buf_append(&expect_summary, bad_rc.data, bad_rc.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect_summary, ":2: unknown option", 18) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_summary, byte_buffer_slice(bad_rc)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect_summary, SLICE_LIT(":2: unknown option")) == STATUS_OK);
     TEST_ASSERT(slice_eq(
-        slice_from_parts(fx.ws.message, fx.ws.message_len),
-        slice_from_parts(expect_summary.data, expect_summary.len)
+        slice_from_parts(fx.ws.message, fx.ws.message_len), byte_buffer_slice(expect_summary)
     ));
-    heap_buf_destroy(&expect_summary);
-    heap_buf_destroy(&expect_errs);
+    byte_buffer_destroy(expect_summary);
+    byte_buffer_destroy(expect_errs);
     fx_destroy(&fx);
 
     fx_init(&fx, "hello\n");
@@ -913,12 +849,12 @@ static void test_rc_sourcing_and_skip(void) {
     );
     fx_destroy(&fx);
 
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(bad_rc.data, bad_rc.len)) == STATUS_OK);
-    heap_buf_destroy(&bad_rc);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(rc.data, rc.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&rc);
-    heap_buf_destroy(&dir);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(bad_rc)) == STATUS_OK);
+    byte_buffer_destroy(bad_rc);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(rc)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(rc);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 
@@ -1000,16 +936,15 @@ static void test_messages_command(void) {
     }
     TEST_ASSERT(fx.ws.msg_history_count == EDITOR_MSG_HISTORY_CAP);
     TEST_ASSERT(ex_exec_line(&fx.ws, fx.frame, slice_from_cstr("messages")) == STATUS_OK);
-    HeapBuf expected = { 0 };
-    heap_buf_init(&expected);
+    ByteBuffer* expected = make_buf();
     for (uint32_t i = 6U; i < 70U; i += 1U) {
         char line[64];
         test_fmt(line, sizeof(line), "%smsg %u\n", (i % 2U) != 0U ? "error: " : "", i);
-        TEST_ASSERT(heap_buf_append(&expected, line, strlen(line)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(expected, slice_from_cstr(line)) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&expected, "", 1U) == STATUS_OK);
-    FX_TEXT(&fx, (const char*)expected.data);
-    heap_buf_destroy(&expected);
+    append_nul(expected);
+    FX_TEXT(&fx, cstr_from_buf(expected));
+    byte_buffer_destroy(expected);
     fx_destroy(&fx);
 }
 
@@ -1117,122 +1052,110 @@ static void test_prompt_history_categories_and_draft(void) {
     fx_destroy(&fx);
 }
 
-static void make_dir(Arena* scratch, const HeapBuf* parent, const char* name, HeapBuf* out) {
+static void make_dir(Arena* scratch, const ByteBuffer* parent, const char* name, ByteBuffer* out) {
     join_path(out, parent, name);
-    HeapBuf tmp = { 0 };
-    heap_buf_init(&tmp);
-    make_temp_dir_heap(scratch, &tmp);
+    ByteBuffer* tmp = make_buf();
+    make_temp_dir_heap(scratch, tmp);
     TEST_ASSERT(
-        fs_rename_replace(
-            scratch, slice_from_parts(tmp.data, tmp.len), slice_from_parts(out->data, out->len)
-        )
-        == STATUS_OK
+        fs_rename_replace(scratch, byte_buffer_slice(tmp), byte_buffer_slice(out)) == STATUS_OK
     );
-    heap_buf_destroy(&tmp);
+    byte_buffer_destroy(tmp);
 }
 
 static void test_quote_aware_and_map_action_completion(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf sub = { 0 };
-    HeapBuf nested = { 0 };
-    HeapBuf fa = { 0 };
-    HeapBuf fb = { 0 };
-    HeapBuf fc = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&sub);
-    heap_buf_init(&nested);
-    heap_buf_init(&fa);
-    heap_buf_init(&fb);
-    heap_buf_init(&fc);
+    ByteBuffer* dir = make_buf();
+    ByteBuffer* sub = make_buf();
+    ByteBuffer* nested = make_buf();
+    ByteBuffer* fa = make_buf();
+    ByteBuffer* fb = make_buf();
+    ByteBuffer* fc = make_buf();
 
-    make_temp_dir_heap(scratch, &dir);
-    make_dir(scratch, &dir, "sub dir", &sub);
-    make_dir(scratch, &sub, "nested dir", &nested);
-    join_path(&fa, &sub, "alpha file.txt");
-    join_path(&fb, &sub, "apricot.txt");
-    join_path(&fc, &nested, "inside.txt");
-    write_file_bytes(cstr_from_buf(&fa), "alpha space");
-    write_file_bytes(cstr_from_buf(&fb), "apricot");
-    write_file_bytes(cstr_from_buf(&fc), "inside nested");
+    make_temp_dir_heap(scratch, dir);
+    make_dir(scratch, dir, "sub dir", sub);
+    make_dir(scratch, sub, "nested dir", nested);
+    join_path(fa, sub, "alpha file.txt");
+    join_path(fb, sub, "apricot.txt");
+    join_path(fc, nested, "inside.txt");
+    write_file_bytes(cstr_from_buf(fa), "alpha space");
+    write_file_bytes(cstr_from_buf(fb), "apricot");
+    write_file_bytes(cstr_from_buf(fc), "inside nested");
 
     Fx fx = { 0 };
     fx_init(&fx, "start\n");
 
-    HeapBuf cmd = { 0 };
-    HeapBuf expect = { 0 };
-    heap_buf_init(&cmd);
-    heap_buf_init(&expect);
+    ByteBuffer* cmd = make_buf();
+    ByteBuffer* expect = make_buf();
 
-    TEST_ASSERT(heap_buf_append(&cmd, ":e \"", 4U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, sub.data, sub.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "/a", 2U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "", 1U) == STATUS_OK);
-    keys(&fx, (const char*)cmd.data);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT(":e \"")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(sub)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT("/a")) == STATUS_OK);
+    append_nul(cmd);
+    keys(&fx, cstr_from_buf(cmd));
     keys(&fx, "<Tab>");
 
-    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, fa.data, fa.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "\"", 1U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("e \"")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, byte_buffer_slice(fa)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("\"")) == STATUS_OK);
+    append_nul(expect);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect)));
 
     keys(&fx, "<Tab>");
-    expect.len = 0;
-    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, fb.data, fb.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "\"", 1U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    byte_buffer_clear(expect);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("e \"")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, byte_buffer_slice(fb)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("\"")) == STATUS_OK);
+    append_nul(expect);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect)));
     keys(&fx, "<CR>");
     FX_TEXT(&fx, "apricot");
 
-    cmd.len = 0;
-    expect.len = 0;
-    TEST_ASSERT(heap_buf_append(&cmd, ":e '", 4U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, sub.data, sub.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "/a", 2U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "", 1U) == STATUS_OK);
-    keys(&fx, (const char*)cmd.data);
+    byte_buffer_clear(cmd);
+    byte_buffer_clear(expect);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT(":e '")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(sub)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT("/a")) == STATUS_OK);
+    append_nul(cmd);
+    keys(&fx, cstr_from_buf(cmd));
     keys(&fx, "<Tab>");
-    TEST_ASSERT(heap_buf_append(&expect, "e '", 3U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, fa.data, fa.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "'", 1U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("e '")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, byte_buffer_slice(fa)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("'")) == STATUS_OK);
+    append_nul(expect);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect)));
     keys(&fx, "<CR>");
     FX_TEXT(&fx, "alpha space");
 
-    cmd.len = 0;
-    expect.len = 0;
-    TEST_ASSERT(heap_buf_append(&cmd, ":e ", 3U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, dir.data, dir.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "/s", 2U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&cmd, "", 1U) == STATUS_OK);
-    keys(&fx, (const char*)cmd.data);
+    byte_buffer_clear(cmd);
+    byte_buffer_clear(expect);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT(":e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT("/s")) == STATUS_OK);
+    append_nul(cmd);
+    keys(&fx, cstr_from_buf(cmd));
     keys(&fx, "<Tab>");
-    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, sub.data, sub.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "/", 1U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("e \"")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, byte_buffer_slice(sub)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("/")) == STATUS_OK);
+    append_nul(expect);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect)));
 
     keys(&fx, "n<Tab>");
-    expect.len = 0;
-    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, nested.data, nested.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "/", 1U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    byte_buffer_clear(expect);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("e \"")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, byte_buffer_slice(nested)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("/")) == STATUS_OK);
+    append_nul(expect);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect)));
 
     keys(&fx, "in<Tab>");
-    expect.len = 0;
-    TEST_ASSERT(heap_buf_append(&expect, "e \"", 3U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, fc.data, fc.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "\"", 1U) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&expect, "", 1U) == STATUS_OK);
-    TEST_ASSERT(prompt_text_is(&fx, (const char*)expect.data));
+    byte_buffer_clear(expect);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("e \"")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, byte_buffer_slice(fc)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(expect, SLICE_LIT("\"")) == STATUS_OK);
+    append_nul(expect);
+    TEST_ASSERT(prompt_text_is(&fx, cstr_from_buf(expect)));
     keys(&fx, "<CR>");
     FX_TEXT(&fx, "inside nested");
 
@@ -1248,22 +1171,22 @@ static void test_quote_aware_and_map_action_completion(void) {
     keys(&fx, "ggH");
     FX_SELS(&fx, fwd(12, 13));
 
-    heap_buf_destroy(&expect);
-    heap_buf_destroy(&cmd);
+    byte_buffer_destroy(expect);
+    byte_buffer_destroy(cmd);
     fx_destroy(&fx);
 
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fc.data, fc.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(nested.data, nested.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fa.data, fa.len)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(fb.data, fb.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(sub.data, sub.len)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&fc);
-    heap_buf_destroy(&fb);
-    heap_buf_destroy(&fa);
-    heap_buf_destroy(&nested);
-    heap_buf_destroy(&sub);
-    heap_buf_destroy(&dir);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(fc)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(nested)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(fa)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(fb)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(fc);
+    byte_buffer_destroy(fb);
+    byte_buffer_destroy(fa);
+    byte_buffer_destroy(nested);
+    byte_buffer_destroy(sub);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 

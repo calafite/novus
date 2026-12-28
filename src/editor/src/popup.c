@@ -7,6 +7,7 @@
 #include "editor/popup.h"
 
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -966,14 +967,15 @@ static void hover_look(
  * @param index zero-based candidate index required to be in bounds.
  * @return byte slice viewing the candidate text.
  */
-[[nodiscard]] static ByteSlice prompt_candidate(const HeapBuf* cands, u32 index) {
+[[nodiscard]] static ByteSlice prompt_candidate(const ByteBuffer* cands, u32 index) {
+    const u8* data = byte_buffer_data(cands);
     u64 off = 0;
     for (u32 i = 0;; i += 1U) {
         u32 len = 0;
-        core_memcpy(&len, cands->data + off, static_cast(u64, sizeof(len)));
+        core_memcpy(&len, data + off, static_cast(u64, sizeof(len)));
         off += sizeof(len);
         if (i == index) {
-            return slice_from_parts(cands->data + off, len);
+            return slice_from_parts(data + off, len);
         }
         off += len;
     }
@@ -1060,12 +1062,13 @@ static void hover_look(
         .width_mode = ws_focused_view_const(workspace)->cfg.width_mode,
     };
     bool nerd = workspace->options.ui.icons;
-    ByteSlice typed = slice_from_parts(workspace->prompt.text.data, workspace->prompt.cand_token);
+    ByteSlice typed =
+        slice_from_parts(byte_buffer_data(workspace->prompt.text), workspace->prompt.cand_token);
     bool command = is_command_prefix(typed);
     PopupRow rows[COMP_ROWS];
     u32 widest = 0;
     for (u32 offset = 0; offset < count; offset += 1U) {
-        ByteSlice text = prompt_candidate(&workspace->prompt.cands, scroll + offset);
+        ByteSlice text = prompt_candidate(workspace->prompt.cands, scroll + offset);
         rows[offset] = (PopupRow){
             .label = text,
             .icon = prompt_icon(text, command, nerd),

@@ -5,7 +5,9 @@
  */
 #include "buffer/buffer.h"
 #include "buffer_test_internal.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/mem.h"
 #include "core/slice.h"
@@ -185,15 +187,18 @@ static void test_highlight_spans_are_flat_and_utf8_safe(const GrammarArgs* args)
     uint64_t count = 0;
     collect_all(&fx, &spans, &count);
     TEST_ASSERT(count >= 4);
-    HeapBuf text = { 0 };
-    gfx_flat(&fx, &text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    gfx_flat(&fx, text);
+    const u8* text_data = byte_buffer_data(text);
+    uint64_t text_len = byte_buffer_length(text);
     for (uint64_t i = 0; i < count; i += 1U) {
         TEST_ASSERT(spans[i].start < spans[i].end);
         TEST_ASSERT(i == 0 || spans[i - 1U].end <= spans[i].start);
-        TEST_ASSERT(spans[i].start == 0 || (text.data[spans[i].start] & 0xC0U) != 0x80U);
-        TEST_ASSERT(spans[i].end >= text.len || (text.data[spans[i].end] & 0xC0U) != 0x80U);
+        TEST_ASSERT(spans[i].start == 0 || (text_data[spans[i].start] & 0xC0U) != 0x80U);
+        TEST_ASSERT(spans[i].end >= text_len || (text_data[spans[i].end] & 0xC0U) != 0x80U);
     }
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
     gfx_destroy(&fx);
 }
 
@@ -239,9 +244,10 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
     TEST_ASSERT(buffer_tree_stats(fx.buf).live_nodes > 100U);
     grammar_parse_reset(fx.parse);
     gfx_finish(&fx);
-    HeapBuf text = { 0 };
-    gfx_flat(&fx, &text);
-    TSTree* flat = gfx_parse_flat(&fx, &text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    gfx_flat(&fx, text);
+    TSTree* flat = gfx_parse_flat(&fx, text);
     char* a = ts_node_string(ts_tree_root_node(fx.parse->tree));
     char* b = ts_node_string(ts_tree_root_node(flat));
     TEST_ASSERT(strcmp(a, b) == 0);
@@ -249,20 +255,20 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
     core_free(a);
     core_free(b);
     ts_tree_delete(flat);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
     gfx_destroy(&fx);
 }
 
 static void test_budgeted_parse_resumes(const GrammarArgs* args) {
-    HeapBuf doc = { 0 };
-    heap_buf_init(&doc);
-    TEST_ASSERT(heap_buf_append(&doc, "[", 1) == STATUS_OK);
+    ByteBuffer* doc = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &doc) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(doc, SLICE_LIT("[")) == STATUS_OK);
     for (uint32_t i = 0; i < 20000U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&doc, "{\"k\": [1, true]},\n", 18) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(doc, SLICE_LIT("{\"k\": [1, true]},\n")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&doc, "null]\0", 6) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(doc, slice_from_parts((const u8*)"null]\0", 6)) == STATUS_OK);
     GFx fx = { 0 };
-    gfx_init(&fx, args, (const char*)doc.data);
+    gfx_init(&fx, args, (const char*)byte_buffer_data(doc));
     uint32_t steps = 0;
     bool saw_halt = false;
     while (grammar_parse_has_work(fx.parse)) {
@@ -281,7 +287,7 @@ static void test_budgeted_parse_resumes(const GrammarArgs* args) {
     TEST_ASSERT(!grammar_parse_in_progress(fx.parse));
     gfx_check_equals_fresh(&fx);
     gfx_destroy(&fx);
-    heap_buf_destroy(&doc);
+    byte_buffer_destroy(doc);
 }
 
 static void test_incremental_edit_cases(const GrammarArgs* args) {
@@ -663,9 +669,7 @@ static void test_home_expansion_and_default_highlights(const GrammarArgs* args) 
 }
 
 static bool prompt_is(const Fx* fx, const char* expect) {
-    return slice_eq(
-        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len), slice_from_cstr(expect)
-    );
+    return slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr(expect));
 }
 
 static void test_completion_lists_user_languages(const GrammarArgs* args) {

@@ -8,10 +8,10 @@
 #include "config/config.h"
 #include "config/langconf.h"
 #include "config/toml_doc.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -58,8 +58,8 @@ static void write_file(const char* path, const char* text) {
     fclose(f);
 }
 
-static void read_file(const char* path, HeapBuf* out) {
-    heap_buf_init(out);
+static void read_file(const char* path, ByteBuffer* out) {
+    byte_buffer_clear(out);
     FILE* f = fopen(path, "rb");
     if (f == nullptr) {
         return;
@@ -67,30 +67,34 @@ static void read_file(const char* path, HeapBuf* out) {
     uint8_t chunk[4096];
     size_t n = 0;
     while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
-        TEST_ASSERT(heap_buf_append(out, chunk, n) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(out, slice_from_parts(chunk, n)) == STATUS_OK);
     }
     fclose(f);
 }
 
 static bool file_is(const char* path, const char* expect) {
-    HeapBuf data = { 0 };
-    read_file(path, &data);
-    bool same = slice_eq(slice_from_parts(data.data, data.len), slice_from_cstr(expect));
-    heap_buf_destroy(&data);
+    ByteBuffer* data = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &data) == STATUS_OK);
+    read_file(path, data);
+    bool same = slice_eq(byte_buffer_slice(data), slice_from_cstr(expect));
+    byte_buffer_destroy(data);
     return same;
 }
 
 static uint64_t count_sub(const char* path, const char* needle) {
-    HeapBuf data = { 0 };
-    read_file(path, &data);
+    ByteBuffer* data = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &data) == STATUS_OK);
+    read_file(path, data);
+    const u8* buf = byte_buffer_data(data);
+    uint64_t len = byte_buffer_length(data);
     uint64_t found = 0;
     uint64_t n = strlen(needle);
-    for (uint64_t i = 0; i + n <= data.len; i += 1U) {
-        if (memcmp(data.data + i, needle, n) == 0) {
+    for (uint64_t i = 0; i + n <= len; i += 1U) {
+        if (memcmp(buf + i, needle, n) == 0) {
             found += 1U;
         }
     }
-    heap_buf_destroy(&data);
+    byte_buffer_destroy(data);
     return found;
 }
 

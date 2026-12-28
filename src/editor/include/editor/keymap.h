@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "term/input.h"
@@ -173,8 +173,8 @@ typedef struct {
  * stores the active bindings table and pooled command strings for ex bindings.
  */
 typedef struct {
-    HeapBuf bindings;
-    HeapBuf cmd_pool;
+    ByteBuffer* bindings;
+    ByteBuffer* cmd_pool;
 } Keymap;
 
 /**

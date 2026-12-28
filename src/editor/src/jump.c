@@ -1,16 +1,32 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/jump.h"
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
+#include "core/slice.h"
 #include "core/types.h"
 
 #include <assert.h>
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * returns a mutable pointer to the jump list entry array.
@@ -21,7 +37,9 @@
 [[nodiscard]] static JumpEntry* entries_mut(JumpList* list) {
     assert(list != nullptr);
 
-    return reinterpret_cast(JumpEntry*, list->entries.data);
+    return reinterpret_cast(
+        JumpEntry*, reinterpret_cast(void*, byte_buffer_mutable_data(list->entries))
+    );
 }
 
 /**
@@ -33,7 +51,6 @@ void jumps_init(JumpList* list) {
     assert(list != nullptr);
 
     *list = (JumpList){ 0 };
-    heap_buf_init(&list->entries);
 }
 
 /**
@@ -45,7 +62,8 @@ void jumps_init(JumpList* list) {
 void jumps_destroy(JumpList* list) {
     assert(list != nullptr);
 
-    heap_buf_destroy(&list->entries);
+    byte_buffer_destroy(list->entries);
+    list->entries = nullptr;
     list->cur = 0;
 }
 
@@ -58,7 +76,7 @@ void jumps_destroy(JumpList* list) {
 [[nodiscard]] u64 jumps_count(const JumpList* list) {
     assert(list != nullptr);
 
-    return list->entries.len / static_cast(u64, sizeof(JumpEntry));
+    return byte_buffer_length(list->entries) / static_cast(u64, sizeof(JumpEntry));
 }
 
 /**
@@ -70,7 +88,9 @@ void jumps_destroy(JumpList* list) {
 [[nodiscard]] const JumpEntry* jumps_items(const JumpList* list) {
     assert(list != nullptr);
 
-    return reinterpret_cast(const JumpEntry*, list->entries.data);
+    return reinterpret_cast(
+        const JumpEntry*, reinterpret_cast(const void*, byte_buffer_data(list->entries))
+    );
 }
 
 /**
@@ -86,32 +106,30 @@ void jumps_destroy(JumpList* list) {
 [[nodiscard]] ExecStatus jumps_leave(JumpList* list, JumpEntry from, JumpEntry to) {
     assert(list != nullptr);
 
+    TRY(ensure_buf(&list->entries));
     const u64 entry_size = static_cast(u64, sizeof(JumpEntry));
     const u64 count = jumps_count(list);
     if (count == 0) {
-        const ExecStatus status = heap_buf_append(&list->entries, &from, entry_size);
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(byte_buffer_append(
+            list->entries, slice_from_parts(reinterpret_cast(const u8*, &from), entry_size)
+        ));
         list->cur = 0;
     } else {
         assert(list->cur < count);
         entries_mut(list)[list->cur] = from;
-        list->entries.len = (list->cur + 1U) * entry_size;
+        TRY(byte_buffer_resize(list->entries, (list->cur + 1U) * entry_size));
     }
 
-    const ExecStatus status = heap_buf_append(&list->entries, &to, entry_size);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    TRY(byte_buffer_append(
+        list->entries, slice_from_parts(reinterpret_cast(const u8*, &to), entry_size)
+    ));
 
     const u64 updated_count = jumps_count(list);
     list->cur = updated_count - 1U;
     if (updated_count > JUMPS_MAX) {
-        core_memmove(
-            list->entries.data, list->entries.data + entry_size, (updated_count - 1U) * entry_size
-        );
-        list->entries.len -= entry_size;
+        u8* data = byte_buffer_mutable_data(list->entries);
+        core_memmove(data, data + entry_size, (updated_count - 1U) * entry_size);
+        TRY(byte_buffer_resize(list->entries, (updated_count - 1U) * entry_size));
         list->cur -= 1U;
     }
     return STATUS_OK;
@@ -228,7 +246,12 @@ void jumps_forget(JumpList* list, u32 buffer) {
             kept += 1U;
         }
     }
-    list->entries.len = kept * static_cast(u64, sizeof(JumpEntry));
+    if (list->entries != nullptr) {
+        const ExecStatus status =
+            byte_buffer_resize(list->entries, kept * static_cast(u64, sizeof(JumpEntry)));
+        assert(status == STATUS_OK);
+        static_cast(void, status);
+    }
     if (kept == 0) {
         list->cur = 0;
     } else {

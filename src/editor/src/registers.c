@@ -1,15 +1,29 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/registers.h"
 
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
 #include <assert.h>
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * resolves reads against a register identifier, falling back from an empty
@@ -40,8 +54,7 @@
 void reg_slot_init(RegSlot* slot) {
     assert(slot != nullptr);
 
-    heap_buf_init(&slot->bytes);
-    heap_buf_init(&slot->spans);
+    *slot = (RegSlot){ 0 };
 }
 
 /**
@@ -52,8 +65,10 @@ void reg_slot_init(RegSlot* slot) {
 void reg_slot_destroy(RegSlot* slot) {
     assert(slot != nullptr);
 
-    heap_buf_destroy(&slot->bytes);
-    heap_buf_destroy(&slot->spans);
+    byte_buffer_destroy(slot->bytes);
+    byte_buffer_destroy(slot->spans);
+    slot->bytes = nullptr;
+    slot->spans = nullptr;
 }
 
 /**
@@ -68,14 +83,20 @@ void reg_slot_destroy(RegSlot* slot) {
     assert(slot != nullptr);
     assert(value.len == 0 || value.ptr != nullptr);
 
-    const ByteSpan span = { .off = slot->bytes.len, .len = value.len };
-    ExecStatus status = heap_buf_append(&slot->bytes, value.ptr, value.len);
+    TRY(ensure_buf(&slot->bytes));
+    TRY(ensure_buf(&slot->spans));
+    const ByteSpan span = { .off = byte_buffer_length(slot->bytes), .len = value.len };
+    ExecStatus status = byte_buffer_append(slot->bytes, value);
     if (status != STATUS_OK) {
         return status;
     }
-    status = heap_buf_append(&slot->spans, &span, static_cast(u64, sizeof(span)));
+    status = byte_buffer_append(
+        slot->spans, slice_from_parts(reinterpret_cast(const u8*, &span), sizeof(span))
+    );
     if (status != STATUS_OK) {
-        slot->bytes.len = span.off;
+        const ExecStatus rollback = byte_buffer_resize(slot->bytes, span.off);
+        assert(rollback == STATUS_OK);
+        static_cast(void, rollback);
     }
     return status;
 }
@@ -89,7 +110,7 @@ void reg_slot_destroy(RegSlot* slot) {
 [[nodiscard]] u64 reg_slot_count(const RegSlot* slot) {
     assert(slot != nullptr);
 
-    return slot->spans.len / static_cast(u64, sizeof(ByteSpan));
+    return byte_buffer_length(slot->spans) / static_cast(u64, sizeof(ByteSpan));
 }
 
 /**
@@ -103,9 +124,14 @@ void reg_slot_destroy(RegSlot* slot) {
     assert(slot != nullptr);
     assert(index < reg_slot_count(slot));
 
-    const ByteSpan* spans = reinterpret_cast(const ByteSpan*, slot->spans.data);
+    const ByteSpan* spans = reinterpret_cast(
+        const ByteSpan*, reinterpret_cast(const void*, byte_buffer_data(slot->spans))
+    );
     const ByteSpan span = spans[index];
-    return slice_from_parts(slot->bytes.data + span.off, span.len);
+    if (span.len == 0) {
+        return slice_empty();
+    }
+    return slice_from_parts(byte_buffer_data(slot->bytes) + span.off, span.len);
 }
 
 /**

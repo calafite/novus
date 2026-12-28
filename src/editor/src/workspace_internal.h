@@ -9,7 +9,6 @@
 #include "config/format.h"
 #include "config/langconf.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/pages.h"
 #include "core/proc.h"
 #include "core/slab.h"
@@ -42,7 +41,7 @@
  */
 struct BufferSlot {
     Buffer* buf;
-    HeapBuf real_path;
+    ByteBuffer* real_path;
     SyntaxCache* syntax;
     GrammarParse* gparse;
     BufferObserver syntax_obs;
@@ -96,24 +95,24 @@ struct SplitNode {
 };
 
 typedef struct {
-    HeapBuf entries[PROMPT_HIST_CAP];
+    ByteBuffer* entries[PROMPT_HIST_CAP];
     u32 head;
     u32 count;
 } PromptHistory;
 
 struct CommandPrompt {
-    HeapBuf text;
+    ByteBuffer* text;
     u32 cursor;
-    HeapBuf draft;
+    ByteBuffer* draft;
     i32 hist_cursor;
-    HeapBuf seed;
+    ByteBuffer* seed;
     u32 match_idx;
     bool completing;
     PromptKind kind;
     EditorMode return_mode;
     u32 count;
     u32 edit_gen;
-    HeapBuf cands;
+    ByteBuffer* cands;
     u32 cand_count;
     u32 cand_token;
     bool popup_hidden;
@@ -123,7 +122,7 @@ struct CommandPrompt {
 };
 
 typedef struct {
-    HeapBuf pattern;
+    ByteBuffer* pattern;
     RegexDir dir;
     bool has_pattern;
 } LastSearch;
@@ -131,7 +130,7 @@ typedef struct {
 struct SearchJob {
     Regex* re;
     RegexSearch* search;
-    HeapBuf hits;
+    ByteBuffer* hits;
     u64 origin;
     u64 skip_empty_at;
     u64 pass_len;
@@ -154,10 +153,10 @@ struct StructJob {
     Regex* re;
     RegexIter* iter;
     SelectionSet* src;
-    HeapBuf hits;
+    ByteBuffer* hits;
     ByteBuffer* text;
-    HeapBuf tmpl;
-    HeapBuf slices;
+    ByteBuffer* tmpl;
+    ByteBuffer* slices;
     u64 cur;
     u64 piece_from;
     u64 done_bytes;
@@ -185,7 +184,7 @@ struct FilterTarget {
     u64 input_sent;
     ChildProcess* proc;
     PageList* out;
-    HeapBuf err;
+    ByteBuffer* err;
     FilterTargetState state;
 };
 
@@ -194,9 +193,9 @@ typedef struct {
     FilterKind kind;
     BufferId buffer;
     ViewId view;
-    HeapBuf targets;
-    HeapBuf input;
-    HeapBuf command;
+    ByteBuffer* targets;
+    ByteBuffer* input;
+    ByteBuffer* command;
     u64 next;
     u64 live;
     u64 finished;
@@ -237,8 +236,8 @@ struct Workspace {
     WsOptions options;
     ByteBuffer* undo_steps;
     ChangeSet* changes;
-    HeapBuf output;
-    HeapBuf scratch_buf;
+    ByteBuffer* output;
+    ByteBuffer* scratch_buf;
     CommandPrompt prompt;
     PromptHistory prompt_hist[PROMPT_HIST_COUNT];
     LastSearch last_search;

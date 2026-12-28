@@ -3,6 +3,7 @@
  * created: 2026-12-05
  * modified: 2026-12-28
  */
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "editor/editor.h"
 #include "editor/keyhelp.h"
@@ -18,7 +19,8 @@
 static bool label_has(const Fx* fx, uint32_t match, const char* needle) {
     const PickerState* p = &fx->ws.picker;
     const PickerItem* item = picker_item_at(p, picker_match_at(p, match)->item_idx);
-    ByteSlice label = slice_from_parts(p->strings.data + item->label_off, item->label_len);
+    ByteSlice label =
+        slice_from_parts(byte_buffer_data(p->strings) + item->label_off, item->label_len);
     for (uint64_t i = 0; i + strlen(needle) <= label.len; i += 1U) {
         if (memcmp(label.ptr + i, needle, strlen(needle)) == 0) {
             return true;
@@ -113,8 +115,8 @@ static void test_enter_on_ex_command_prefills_the_prompt(void) {
     TEST_ASSERT(picker_match_count(&fx.ws.picker) >= 1U);
     keys(&fx, "<CR>");
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
-    TEST_ASSERT(fx.ws.prompt.text.len == strlen("theme"));
-    TEST_ASSERT(memcmp(fx.ws.prompt.text.data, "theme", 5) == 0);
+    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) == strlen("theme"));
+    TEST_ASSERT(memcmp(byte_buffer_data(fx.ws.prompt.text), "theme", 5) == 0);
     keys(&fx, "<Esc><Esc>");
     fx_destroy(&fx);
 }

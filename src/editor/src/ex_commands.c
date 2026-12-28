@@ -7,10 +7,10 @@
 
 #include "buffer/buffer.h"
 #include "config/config.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -288,7 +288,7 @@ static ExecStatus find_buffer_path(
          id = ws_buffer_next_id(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice file_path = buffer_file_path(slot->buf);
-        ByteSlice real_path = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        ByteSlice real_path = byte_buffer_slice(slot->real_path);
         bool match_file = file_path.len > 0 && slice_eq(file_path, target);
         bool match_real = real_path.len > 0 && slice_eq(real_path, target);
         bool match_resolved = have_real && real_path.len > 0;
@@ -327,7 +327,7 @@ static ExecStatus find_buffer_fuzzy(
          id = ws_buffer_next_id(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice file_path = buffer_file_path(slot->buf);
-        ByteSlice real_path = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        ByteSlice real_path = byte_buffer_slice(slot->real_path);
         bool hit = false;
         if (basename_only) {
             hit = file_path.len > 0 && slice_eq(ex_path_base(file_path), target);
@@ -445,17 +445,17 @@ static ExecStatus cmd_edit(const ExCmdCtx* context) {
  * @param text destination buffer receiving newline-delimited message history.
  * @return success on success, or STATUS_ERR_OOM.
  */
-static ExecStatus format_messages(const Workspace* workspace, HeapBuf* text) {
+static ExecStatus format_messages(const Workspace* workspace, ByteBuffer* text) {
     for (u32 index = 0; index < workspace->msg_history_count; index += 1U) {
         u32 slot_index = (workspace->msg_history_head + index) % EDITOR_MSG_HISTORY_CAP;
         const MsgHistoryEntry* entry = &workspace->msg_history[slot_index];
         if (entry->is_error) {
-            TRY(heap_buf_append(text, "error: ", 7U));
+            TRY(byte_buffer_append(text, SLICE_LIT("error: ")));
         }
         if (entry->len > 0) {
-            TRY(heap_buf_append(text, entry->text, entry->len));
+            TRY(byte_buffer_append(text, slice_from_parts(entry->text, entry->len)));
         }
-        TRY(heap_buf_append(text, "\n", 1U));
+        TRY(byte_buffer_append(text, SLICE_LIT("\n")));
     }
     return STATUS_OK;
 }
@@ -472,9 +472,9 @@ static ExecStatus cmd_messages(const ExCmdCtx* context) {
         ws_set_message(workspace, "no messages");
         return STATUS_OK;
     }
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    ExecStatus status = format_messages(workspace, &text);
+    ByteBuffer* text = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &text));
+    ExecStatus status = format_messages(workspace, text);
     BufferId id = workspace->messages_buffer;
     bool need_new = buffer_id_is_null(id) || !slab_is_live(workspace->buffers, id.raw);
     if (status == STATUS_OK && need_new) {
@@ -488,14 +488,14 @@ static ExecStatus cmd_messages(const ExCmdCtx* context) {
         u64 old_len = buffer_total_bytes(slot->buf);
         BufferApplySpec spec = {
             .delete_length = old_len,
-            .text = slice_from_parts(text.data, text.len),
+            .text = byte_buffer_slice(text),
         };
         status = buffer_apply_edit(slot->buf, spec, nullptr);
         if (status == STATUS_OK) {
             buffer_mark_saved(slot->buf);
         }
     }
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
     if (status != STATUS_OK) {
         return status;
     }

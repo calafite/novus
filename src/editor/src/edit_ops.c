@@ -10,7 +10,6 @@
 #include "buffer/undo.h"
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -21,6 +20,19 @@
 #include "term/layout.h"
 
 #include <assert.h>
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * encodes the focused view's selection set into the workspace scratch buffer
@@ -41,13 +53,14 @@
     }
     status = sel_set_encode(context->view->sel, encoded);
     if (status == STATUS_OK) {
-        HeapBuf* blob = &context->ws->scratch_buf;
-        blob->len = 0;
-        const ByteSlice bytes = byte_buffer_slice(encoded);
-        status = heap_buf_append(blob, bytes.ptr, bytes.len);
-        if (status == STATUS_OK) {
-            *out_blob = slice_from_parts(blob->data, blob->len);
-        }
+        status = ensure_buf(&context->ws->scratch_buf);
+    }
+    if (status == STATUS_OK) {
+        byte_buffer_clear(context->ws->scratch_buf);
+        status = byte_buffer_append(context->ws->scratch_buf, byte_buffer_slice(encoded));
+    }
+    if (status == STATUS_OK) {
+        *out_blob = byte_buffer_slice(context->ws->scratch_buf);
     }
     byte_buffer_destroy(encoded);
     return status;

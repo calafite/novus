@@ -10,6 +10,7 @@
 #include "core/arena.h"
 #include "core/fs.h"
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -46,6 +47,19 @@ typedef enum : u8 {
     NEXT_RUN = 0,
     NEXT_DONE,
 } NextStep;
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * publishes a diagnostic message describing a regular expression compilation
@@ -383,7 +397,7 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
     assert(view != nullptr);
     assert(job != nullptr);
 
-    const u64 count = job->hits.len / static_cast(u64, sizeof(Selection));
+    const u64 count = byte_buffer_length(job->hits) / static_cast(u64, sizeof(Selection));
     const bool is_preview = job->purpose == SEARCH_PREVIEW;
     if (count == 0) {
         if (is_preview) {
@@ -392,7 +406,9 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
         return STATUS_OK;
     }
 
-    const Selection* hits = reinterpret_cast(const Selection*, job->hits.data);
+    const Selection* hits = reinterpret_cast(
+        const Selection*, reinterpret_cast(const void*, byte_buffer_data(job->hits))
+    );
     ExecStatus status = STATUS_OK;
     if (is_preview) {
         status = install_clone(workspace, view, workspace->prompt.orig_sel);
@@ -427,7 +443,7 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
     View* view = ws_view(workspace, job->view);
     assert(buffer_id_eq(view->buffer, job->buffer));
 
-    const bool found = search_job->hits.len > 0;
+    const bool found = byte_buffer_length(search_job->hits) > 0;
     const ExecStatus status = apply_hits(workspace, view, search_job);
     const bool report_status = search_job->purpose != SEARCH_PREVIEW && status == STATUS_OK;
     if (report_status) {
@@ -470,7 +486,13 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
     }
 
     const Selection hit = hit_selection(buffer, span, job->dir);
-    const ExecStatus status = heap_buf_append(&job->hits, &hit, static_cast(u64, sizeof(hit)));
+    ExecStatus status = ensure_buf(&job->hits);
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(
+            job->hits,
+            slice_from_parts(reinterpret_cast(const u8*, &hit), static_cast(u64, sizeof(hit)))
+        );
+    }
     if (status != STATUS_OK) {
         return status;
     }
@@ -550,7 +572,7 @@ void search_job_release(SearchJob* job) {
     job->search = nullptr;
     regex_destroy(job->re);
     job->re = nullptr;
-    job->hits.len = 0;
+    byte_buffer_clear(job->hits);
 }
 
 /**
@@ -569,8 +591,9 @@ void search_job_release(SearchJob* job) {
     SearchJob* job = &workspace->job.search;
     const Buffer* buffer = job_buffer(workspace);
     const u64 total = buffer_total_bytes(buffer);
-    const u64 count = job->hits.len / static_cast(u64, sizeof(Selection));
-    Selection* hits = reinterpret_cast(Selection*, job->hits.data);
+    const u64 count = byte_buffer_length(job->hits) / static_cast(u64, sizeof(Selection));
+    Selection* hits =
+        reinterpret_cast(Selection*, reinterpret_cast(void*, byte_buffer_mutable_data(job->hits)));
     for (u64 index = 0; index < count; index += 1U) {
         hits[index].anchor = min_u64(pos_map_apply(map, hits[index].anchor, ASSOC_BEFORE), total);
         hits[index].head = min_u64(pos_map_apply(map, hits[index].head, ASSOC_BEFORE), total);
@@ -660,7 +683,7 @@ void search_job_release(SearchJob* job) {
     }
 
     const bool forward = spec->dir == REGEX_DIR_FORWARD;
-    job->hits.len = 0;
+    byte_buffer_clear(job->hits);
     job->remaining = max_u32(spec->count, 1U);
     job->dir = spec->dir;
     job->purpose = spec->purpose;
@@ -712,13 +735,18 @@ void search_job_release(SearchJob* job) {
 ) {
     assert(workspace != nullptr);
 
-    ExecStatus status = heap_buf_resize(&workspace->last_search.pattern, pattern.len);
+    ExecStatus status = ensure_buf(&workspace->last_search.pattern);
+    if (status == STATUS_OK) {
+        status = byte_buffer_resize(workspace->last_search.pattern, pattern.len);
+    }
     if (status != STATUS_OK) {
         workspace->last_search.has_pattern = false;
         return status;
     }
     if (pattern.len > 0) {
-        core_memcpy(workspace->last_search.pattern.data, pattern.ptr, pattern.len);
+        core_memcpy(
+            byte_buffer_mutable_data(workspace->last_search.pattern), pattern.ptr, pattern.len
+        );
     }
     workspace->last_search.dir = direction;
     workspace->last_search.has_pattern = true;
@@ -815,14 +843,14 @@ void search_job_release(SearchJob* job) {
 
     job_cancel(workspace);
     View* view = ws_focused_view(workspace);
-    if (workspace->prompt.text.len == 0) {
+    if (byte_buffer_length(workspace->prompt.text) == 0) {
         return search_restore_origin(workspace, view);
     }
 
     const RegexDir dir = prompt_dir(workspace);
     const Selection primary = sel_set_primary(workspace->prompt.orig_sel);
     const SearchSpec spec = {
-        .pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len),
+        .pattern = byte_buffer_slice(workspace->prompt.text),
         .view = workspace->focus,
         .dir = dir,
         .purpose = SEARCH_PREVIEW,
@@ -855,7 +883,7 @@ void search_job_release(SearchJob* job) {
     job_cancel(workspace);
     View* view = ws_focused_view(workspace);
     const RegexDir dir = prompt_dir(workspace);
-    const bool has_typed = workspace->prompt.text.len > 0;
+    const bool has_typed = byte_buffer_length(workspace->prompt.text) > 0;
     ExecStatus status = search_restore_origin(workspace, view);
     if (status != STATUS_OK) {
         ex_prompt_close(workspace);
@@ -868,10 +896,9 @@ void search_job_release(SearchJob* job) {
     }
 
     const Selection primary = sel_set_primary(view->sel);
-    ByteSlice pattern =
-        slice_from_parts(workspace->last_search.pattern.data, workspace->last_search.pattern.len);
+    ByteSlice pattern = byte_buffer_slice(workspace->last_search.pattern);
     if (has_typed) {
-        pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len);
+        pattern = byte_buffer_slice(workspace->prompt.text);
     }
     const SearchSpec spec = {
         .pattern = pattern,
@@ -933,9 +960,7 @@ void search_job_release(SearchJob* job) {
     }
     const Selection primary = sel_set_primary(edit->view->sel);
     const SearchSpec spec = {
-        .pattern = slice_from_parts(
-            workspace->last_search.pattern.data, workspace->last_search.pattern.len
-        ),
+        .pattern = byte_buffer_slice(workspace->last_search.pattern),
         .view = edit->view_id,
         .dir = dir,
         .purpose = SEARCH_REPEAT,

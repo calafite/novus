@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/mem.h"
 
@@ -16,8 +16,6 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
-
-constexpr u64 HEAP_BUF_INITIAL_CAP = 64;
 
 struct MappedBuffer {
     Allocator allocator;
@@ -182,118 +180,6 @@ void core_memset(void* target, u8 value, u64 length) {
     assert(target != nullptr);
     assert(length <= static_cast(u64, SIZE_MAX));
     memset(target, static_cast(int, value), static_cast(usize, length));
-}
-
-/**
- * initialize a transitional HeapBuf to the empty state.
- *
- * @param buffer non-null buffer to initialize
- */
-void heap_buf_init(HeapBuf* buffer) {
-    assert(buffer != nullptr);
-    *buffer = (HeapBuf){ 0 };
-}
-
-/**
- * reserve capacity for at least needed_capacity bytes in a transitional HeapBuf.
- *
- * @param buffer non-null buffer to grow
- * @param needed_capacity minimum byte capacity required
- * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size overflow, or
- * STATUS_ERR_OOM
- */
-[[nodiscard]] ExecStatus heap_buf_reserve(HeapBuf* buffer, u64 needed_capacity) {
-    assert(buffer != nullptr);
-    if (needed_capacity <= buffer->cap) {
-        return STATUS_OK;
-    }
-    if (needed_capacity > static_cast(u64, SIZE_MAX)) {
-        return STATUS_ERR_OVERFLOW;
-    }
-    u64 new_capacity = buffer->cap;
-    if (new_capacity == 0) {
-        new_capacity = HEAP_BUF_INITIAL_CAP;
-    }
-    if (new_capacity < needed_capacity) {
-        if (buffer->cap > static_cast(u64, SIZE_MAX) / 2) {
-            new_capacity = needed_capacity;
-        } else {
-            u64 doubled = HEAP_BUF_INITIAL_CAP;
-            if (buffer->cap != 0) {
-                doubled = buffer->cap * 2;
-            }
-            new_capacity = max_u64(needed_capacity, doubled);
-        }
-    }
-    u8* next_data = realloc(buffer->data, static_cast(usize, new_capacity));
-    if (next_data == nullptr) {
-        return STATUS_ERR_OOM;
-    }
-    buffer->data = next_data;
-    buffer->cap = new_capacity;
-    return STATUS_OK;
-}
-
-/**
- * resize a transitional HeapBuf to new_length bytes, zero-filling newly grown bytes.
- *
- * @param buffer non-null buffer to resize
- * @param new_length desired logical length in bytes
- * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size overflow, or
- * STATUS_ERR_OOM
- */
-[[nodiscard]] ExecStatus heap_buf_resize(HeapBuf* buffer, u64 new_length) {
-    assert(buffer != nullptr);
-    if (new_length > buffer->cap) {
-        ExecStatus status = heap_buf_reserve(buffer, new_length);
-        if (status != STATUS_OK) {
-            return status;
-        }
-    }
-    if (new_length > buffer->len && buffer->data != nullptr) {
-        memset(buffer->data + buffer->len, 0, static_cast(usize, new_length - buffer->len));
-    }
-    buffer->len = new_length;
-    return STATUS_OK;
-}
-
-/**
- * append length raw bytes to a transitional HeapBuf.
- *
- * @param buffer non-null destination buffer
- * @param data source bytes, must be non-null when length is nonzero
- * @param length number of bytes to append
- * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on overflow, or
- * STATUS_ERR_OOM
- */
-[[nodiscard]] ExecStatus heap_buf_append(HeapBuf* buffer, const void* data, u64 length) {
-    assert(buffer != nullptr);
-    if (length == 0) {
-        return STATUS_OK;
-    }
-    assert(data != nullptr);
-    if (buffer->len > UINT64_MAX - length) {
-        return STATUS_ERR_OVERFLOW;
-    }
-    ExecStatus status = heap_buf_reserve(buffer, buffer->len + length);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    assert(length <= static_cast(u64, SIZE_MAX));
-    memcpy(buffer->data + buffer->len, data, static_cast(usize, length));
-    buffer->len += length;
-    return STATUS_OK;
-}
-
-/**
- * release backing storage of a transitional HeapBuf and reset its fields to zero.
- *
- * @param buffer non-null buffer to destroy
- */
-void heap_buf_destroy(HeapBuf* buffer) {
-    assert(buffer != nullptr);
-    free(buffer->data);
-    *buffer = (HeapBuf){ 0 };
 }
 
 /**

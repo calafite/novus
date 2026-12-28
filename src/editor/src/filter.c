@@ -11,7 +11,6 @@
 #include "config/config.h"
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/pages.h"
 #include "core/proc.h"
 #include "core/slice.h"
@@ -42,11 +41,24 @@ typedef enum : u8 {
 typedef struct {
     SelectionSet* edits;
     ByteBuffer* text;
-    HeapBuf spans;
-    HeapBuf slices;
+    ByteBuffer* spans;
+    ByteBuffer* slices;
     u64 kept;
     u64 primary;
 } ApplyPlan;
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * returns a mutable pointer to the filter target at the given index.
@@ -57,9 +69,11 @@ typedef struct {
  */
 [[nodiscard]] static FilterTarget* target_at(FilterBatch* batch, u64 index) {
     assert(batch != nullptr);
-    assert(index < batch->targets.len / static_cast(u64, sizeof(FilterTarget)));
+    assert(index < byte_buffer_length(batch->targets) / static_cast(u64, sizeof(FilterTarget)));
 
-    return &reinterpret_cast(FilterTarget*, batch->targets.data)[index];
+    return &reinterpret_cast(
+        FilterTarget*, reinterpret_cast(void*, byte_buffer_mutable_data(batch->targets))
+    )[index];
 }
 
 /**
@@ -71,9 +85,11 @@ typedef struct {
  */
 [[nodiscard]] static const FilterTarget* target_at_const(const FilterBatch* batch, u64 index) {
     assert(batch != nullptr);
-    assert(index < batch->targets.len / static_cast(u64, sizeof(FilterTarget)));
+    assert(index < byte_buffer_length(batch->targets) / static_cast(u64, sizeof(FilterTarget)));
 
-    return &reinterpret_cast(const FilterTarget*, batch->targets.data)[index];
+    return &reinterpret_cast(
+        const FilterTarget*, reinterpret_cast(const void*, byte_buffer_data(batch->targets))
+    )[index];
 }
 
 /**
@@ -85,7 +101,7 @@ typedef struct {
 [[nodiscard]] static u64 target_count(const FilterBatch* batch) {
     assert(batch != nullptr);
 
-    return batch->targets.len / static_cast(u64, sizeof(FilterTarget));
+    return byte_buffer_length(batch->targets) / static_cast(u64, sizeof(FilterTarget));
 }
 
 /**
@@ -133,7 +149,7 @@ typedef struct {
         .out = nullptr,
         .state = FILTER_TARGET_QUEUED,
     };
-    heap_buf_init(&target->err);
+    target->err = nullptr;
     return page_list_create(allocator_heap(), &target->out);
 }
 
@@ -150,7 +166,8 @@ static void target_release(FilterTarget* target) {
     target->proc = nullptr;
     page_list_destroy(target->out);
     target->out = nullptr;
-    heap_buf_destroy(&target->err);
+    byte_buffer_destroy(target->err);
+    target->err = nullptr;
 }
 
 /**
@@ -172,9 +189,9 @@ static void reset_batch(Workspace* workspace) {
         target_release(target_at(batch, index));
     }
 
-    batch->targets.len = 0;
-    batch->input.len = 0;
-    batch->command.len = 0;
+    byte_buffer_clear(batch->targets);
+    byte_buffer_clear(batch->input);
+    byte_buffer_clear(batch->command);
     batch->phase = FILTER_IDLE;
     batch->buffer = BUFFER_NULL;
     batch->view = VIEW_NULL;
@@ -251,9 +268,12 @@ void filter_destroy(Workspace* workspace) {
     assert(workspace != nullptr);
 
     filter_cancel(workspace);
-    heap_buf_destroy(&workspace->filter.targets);
-    heap_buf_destroy(&workspace->filter.input);
-    heap_buf_destroy(&workspace->filter.command);
+    byte_buffer_destroy(workspace->filter.targets);
+    workspace->filter.targets = nullptr;
+    byte_buffer_destroy(workspace->filter.input);
+    workspace->filter.input = nullptr;
+    byte_buffer_destroy(workspace->filter.command);
+    workspace->filter.command = nullptr;
 }
 
 /**
@@ -312,19 +332,19 @@ void filter_progress(const Workspace* workspace, u64* out_done, u64* out_total) 
  * @param message status message builder to append into, must not be null.
  * @param stderr_buf captured stderr bytes from a failing child, must not be null.
  */
-static void first_line_into(MsgBuf* message, const HeapBuf* stderr_buf) {
+static void first_line_into(MsgBuf* message, const ByteBuffer* stderr_buf) {
     assert(message != nullptr);
-    assert(stderr_buf != nullptr);
 
+    const ByteSlice bytes = byte_buffer_slice(stderr_buf);
     u64 offset = 0;
-    while (offset < stderr_buf->len && is_leading_whitespace(stderr_buf->data[offset])) {
+    while (offset < bytes.len && is_leading_whitespace(bytes.ptr[offset])) {
         offset += 1U;
     }
 
     u8 line[EDITOR_MESSAGE_CAP];
     u64 length = 0;
-    while (offset < stderr_buf->len && length < sizeof(line)) {
-        const u8 byte = stderr_buf->data[offset];
+    while (offset < bytes.len && length < sizeof(line)) {
+        const u8 byte = bytes.ptr[offset];
         if (byte == '\n') {
             break;
         }
@@ -373,7 +393,7 @@ static void fail_with_exit(Workspace* workspace, const FilterTarget* target) {
         msgbuf_append(&message, SLICE_LIT("filter status lost"));
         break;
     }
-    first_line_into(&message, &target->err);
+    first_line_into(&message, target->err);
     filter_cancel(workspace);
     msgbuf_publish(workspace, &message);
 }
@@ -410,7 +430,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
             process_close_stream(target->proc, PROC_STDIN);
             return STATUS_OK;
         }
-        const u8* from = batch->input.data + target->input_off + target->input_sent;
+        const u8* from = byte_buffer_data(batch->input) + target->input_off + target->input_sent;
         const ProcIo io = process_write(target->proc, slice_from_parts(from, remaining));
         switch (io.status) {
         case PROC_IO_OK:
@@ -487,8 +507,13 @@ static void fail_with_text(Workspace* workspace, const char* text) {
         const ProcIo io = process_read(target->proc, PROC_STDERR, chunk, sizeof(chunk));
         switch (io.status) {
         case PROC_IO_OK: {
-            const u64 room = FILTER_STDERR_CAP - min_u64(target->err.len, FILTER_STDERR_CAP);
-            TRY(heap_buf_append(&target->err, chunk, min_u64(io.count, room)));
+            const u64 err_len = byte_buffer_length(target->err);
+            const u64 room = FILTER_STDERR_CAP - min_u64(err_len, FILTER_STDERR_CAP);
+            const u64 take = min_u64(io.count, room);
+            if (take > 0) {
+                TRY(ensure_buf(&target->err));
+                TRY(byte_buffer_append(target->err, slice_from_parts(chunk, take)));
+            }
             break;
         }
         case PROC_IO_AGAIN:
@@ -537,7 +562,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
             batch->next += 1U;
             continue;
         }
-        const ByteSlice command = slice_from_parts(batch->command.data, batch->command.len);
+        const ByteSlice command = byte_buffer_slice(batch->command);
         const ExecStatus spawn_status = process_spawn(allocator_heap(), command, &target->proc);
         if (spawn_status == STATUS_ERR_BUSY) {
             if (batch->live > 0) {
@@ -642,7 +667,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
 [[nodiscard]] static ExecStatus byte_range_snapshot(
     const Buffer* buffer,
     const SelectionSet* set,
-    HeapBuf* input,
+    ByteBuffer* input,
     FilterBatch* batch
 ) {
     assert(buffer != nullptr);
@@ -655,15 +680,17 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     for (u64 index = 0; index < count; index += 1U) {
         FilterTarget* target = target_at(batch, index);
         const u64 length = sel_len(items[index]);
-        target->input_off = input->len;
+        const u64 offset = byte_buffer_length(input);
+        target->input_off = offset;
         target->input_len = length;
         if (length == 0) {
             continue;
         }
 
-        const u64 offset = input->len;
-        TRY(heap_buf_resize(input, offset + length));
-        TRY(buffer_read(buffer, sel_start(items[index]), length, input->data + offset));
+        TRY(byte_buffer_resize(input, offset + length));
+        TRY(buffer_read(
+            buffer, sel_start(items[index]), length, byte_buffer_mutable_data(input) + offset
+        ));
     }
     return STATUS_OK;
 }
@@ -697,9 +724,6 @@ static void plan_init(ApplyPlan* plan) {
     assert(plan != nullptr);
 
     *plan = (ApplyPlan){ 0 };
-    plan->text = nullptr;
-    heap_buf_init(&plan->spans);
-    heap_buf_init(&plan->slices);
 }
 
 /**
@@ -714,8 +738,10 @@ static void plan_destroy(ApplyPlan* plan) {
     plan->edits = nullptr;
     byte_buffer_destroy(plan->text);
     plan->text = nullptr;
-    heap_buf_destroy(&plan->spans);
-    heap_buf_destroy(&plan->slices);
+    byte_buffer_destroy(plan->spans);
+    plan->spans = nullptr;
+    byte_buffer_destroy(plan->slices);
+    plan->slices = nullptr;
 }
 
 /**
@@ -759,15 +785,17 @@ static void plan_destroy(ApplyPlan* plan) {
     assert(plan != nullptr);
     assert(target != nullptr);
 
-    if (plan->text == nullptr) {
-        TRY(byte_buffer_create(allocator_heap(), 0, &plan->text));
-    }
+    TRY(ensure_buf(&plan->text));
     const ByteSpan span = {
         .off = byte_buffer_length(plan->text),
         .len = page_list_length(target->out),
     };
     TRY(page_list_flatten(target->out, plan->text));
-    TRY(heap_buf_append(&plan->spans, &span, static_cast(u64, sizeof(span))));
+    TRY(ensure_buf(&plan->spans));
+    TRY(byte_buffer_append(
+        plan->spans,
+        slice_from_parts(reinterpret_cast(const u8*, &span), static_cast(u64, sizeof(span)))
+    ));
     if (plan->edits == nullptr) {
         TRY(sel_set_create(allocator_heap(), &plan->edits));
     }
@@ -786,10 +814,18 @@ static void plan_destroy(ApplyPlan* plan) {
 [[nodiscard]] static ExecStatus materialize_plan_slices(ApplyPlan* plan) {
     assert(plan != nullptr);
 
-    TRY(heap_buf_resize(&plan->slices, plan->kept * static_cast(u64, sizeof(ByteSlice))));
+    if (plan->kept == 0) {
+        return STATUS_OK;
+    }
+    TRY(ensure_buf(&plan->slices));
+    TRY(byte_buffer_resize(plan->slices, plan->kept * static_cast(u64, sizeof(ByteSlice))));
 
-    ByteSlice* slices = reinterpret_cast(ByteSlice*, plan->slices.data);
-    const ByteSpan* spans = reinterpret_cast(const ByteSpan*, plan->spans.data);
+    ByteSlice* slices = reinterpret_cast(
+        ByteSlice*, reinterpret_cast(void*, byte_buffer_mutable_data(plan->slices))
+    );
+    const ByteSpan* spans = reinterpret_cast(
+        const ByteSpan*, reinterpret_cast(const void*, byte_buffer_data(plan->spans))
+    );
     for (u64 index = 0; index < plan->kept; index += 1U) {
         if (spans[index].len == 0) {
             slices[index] = slice_empty();
@@ -951,7 +987,11 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
 
     TRY(ed_group_begin(&edit));
     TRY(ed_sweep_other(
-        &edit, plan->edits, spec, reinterpret_cast(const ByteSlice*, plan->slices.data), plan->kept
+        &edit, plan->edits, spec,
+        reinterpret_cast(
+            const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(plan->slices))
+        ),
+        plan->kept
     ));
     if (is_issuer) {
         ed_swap_set(&edit, &plan->edits);
@@ -1067,8 +1107,8 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
         return status;
     }
 
-    const u8* old_bytes = batch->input.data;
-    const u64 old_len = batch->input.len;
+    const u8* old_bytes = byte_buffer_data(batch->input);
+    const u64 old_len = byte_buffer_length(batch->input);
     const u8* new_bytes = byte_buffer_data(plan.text);
     const u64 new_len = byte_buffer_length(plan.text);
     const u64 prefix = common_utf8_prefix(old_bytes, old_len, new_bytes, new_len);
@@ -1088,7 +1128,13 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
         status = sel_set_push(plan.edits, sel_from_range(prefix, old_len - suffix, true));
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(&plan.slices, &middle, static_cast(u64, sizeof(middle)));
+        status = ensure_buf(&plan.slices);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(
+            plan.slices,
+            slice_from_parts(reinterpret_cast(const u8*, &middle), static_cast(u64, sizeof(middle)))
+        );
     }
     plan.kept = 1;
     plan.primary = 0;
@@ -1402,12 +1448,18 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
     batch->buffer = view->buffer;
     batch->view = workspace->focus;
     batch->primary = sel_set_primary_index(view->sel);
-    ExecStatus status = heap_buf_append(&batch->command, command.ptr, command.len);
+    ExecStatus status = ensure_buf(&batch->command);
     if (status == STATUS_OK) {
-        status = heap_buf_resize(&batch->targets, count * static_cast(u64, sizeof(FilterTarget)));
+        status = byte_buffer_append(batch->command, command);
+    }
+    if (status == STATUS_OK) {
+        status = ensure_buf(&batch->targets);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_resize(batch->targets, count * static_cast(u64, sizeof(FilterTarget)));
     }
     if (status != STATUS_OK) {
-        batch->targets.len = 0;
+        byte_buffer_clear(batch->targets);
         reset_batch(workspace);
         return status;
     }
@@ -1422,7 +1474,10 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
         }
     }
     if (kind == FILTER_PIPE) {
-        status = byte_range_snapshot(slot->buf, view->sel, &batch->input, batch);
+        status = ensure_buf(&batch->input);
+        if (status == STATUS_OK) {
+            status = byte_range_snapshot(slot->buf, view->sel, batch->input, batch);
+        }
     }
     if (status != STATUS_OK) {
         reset_batch(workspace);
@@ -1471,22 +1526,31 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
     batch->kind = FILTER_FORMAT;
     batch->buffer = ws_focused_view_const(workspace)->buffer;
     batch->view = workspace->focus;
-    ExecStatus status = heap_buf_append(&batch->command, command.ptr, command.len);
+    ExecStatus status = ensure_buf(&batch->command);
     if (status == STATUS_OK) {
-        status = heap_buf_resize(&batch->targets, static_cast(u64, sizeof(FilterTarget)));
+        status = byte_buffer_append(batch->command, command);
+    }
+    if (status == STATUS_OK) {
+        status = ensure_buf(&batch->targets);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_resize(batch->targets, static_cast(u64, sizeof(FilterTarget)));
     }
     if (status == STATUS_OK) {
         status = target_init(target_at(batch, 0), 0, total_bytes);
     }
     if (status == STATUS_OK) {
-        target_at(batch, 0)->input_len = total_bytes;
-        status = heap_buf_resize(&batch->input, total_bytes);
+        status = ensure_buf(&batch->input);
     }
     if (status == STATUS_OK) {
-        status = buffer_read(slot->buf, 0, total_bytes, batch->input.data);
+        target_at(batch, 0)->input_len = total_bytes;
+        status = byte_buffer_resize(batch->input, total_bytes);
+    }
+    if (status == STATUS_OK) {
+        status = buffer_read(slot->buf, 0, total_bytes, byte_buffer_mutable_data(batch->input));
     }
     if (status != STATUS_OK) {
-        batch->targets.len = 0;
+        byte_buffer_clear(batch->targets);
         batch->kind = FILTER_PIPE;
         reset_batch(workspace);
         return status;
@@ -1562,8 +1626,7 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
     assert(prompt_kind_is_filter(workspace->prompt.kind));
 
     const FilterKind kind = kind_for_prompt(workspace->prompt.kind);
-    const ByteSlice command =
-        slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len);
+    const ByteSlice command = byte_buffer_slice(workspace->prompt.text);
     const ExecStatus status = filter_start(workspace, kind, command);
     ex_prompt_close(workspace);
     return status;
@@ -1585,7 +1648,7 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
     }
     process_close_all(target->proc);
     page_list_clear(target->out);
-    target->err.len = 0;
+    byte_buffer_clear(target->err);
     if (target->state == FILTER_TARGET_DONE) {
         batch->finished -= 1U;
     }

@@ -6,7 +6,7 @@
 #pragma once
 
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "term/input.h"
@@ -39,11 +39,11 @@ typedef struct {
 
 typedef struct {
     PickerKind kind;
-    HeapBuf query;
+    ByteBuffer* query;
     u32 cursor;
-    HeapBuf strings;
-    HeapBuf items;
-    HeapBuf matches;
+    ByteBuffer* strings;
+    ByteBuffer* items;
+    ByteBuffer* matches;
     u32 selected;
     u32 scroll_top;
 } PickerState;
@@ -125,15 +125,17 @@ void picker_close(Workspace* workspace);
  *
  * @param workspace active workspace to switch into picker mode, must not be null.
  * @param kind picker behavior variant controlling accept handling.
- * @param strings heap buffer holding label and path bytes, cleared on transfer, must not be null.
- * @param items heap buffer holding PickerItem records, cleared on transfer, must not be null.
+ * @param strings byte buffer holding label and path bytes, cleared to null on transfer, must not be
+ * null.
+ * @param items byte buffer holding PickerItem records, cleared to null on transfer, must not be
+ * null.
  * @return success on completion, or an allocation error during initial filtering.
  */
 [[nodiscard]] ExecStatus picker_open_list(
     Workspace* workspace,
     PickerKind kind,
-    HeapBuf* strings,
-    HeapBuf* items
+    ByteBuffer** strings,
+    ByteBuffer** items
 );
 
 /**
@@ -145,8 +147,8 @@ void picker_close(Workspace* workspace);
  * @return success on completion, overflow if offsets exceed u32, or an allocation error.
  */
 [[nodiscard]] ExecStatus picker_list_push_spec(
-    HeapBuf* strings,
-    HeapBuf* items,
+    ByteBuffer* strings,
+    ByteBuffer* items,
     const PickerItemSpec* spec
 );
 

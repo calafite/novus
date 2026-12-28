@@ -7,7 +7,8 @@
 
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "selection/motion.h"
@@ -49,23 +50,25 @@ static inline void buf_from(Buffer** buf_out, const char* text) {
 
 static inline void expect_text_at(uint32_t line, const Buffer* buf, const char* expected) {
     ByteSlice want = slice_from_cstr(expected);
-    HeapBuf got = { 0 };
-    heap_buf_init(&got);
+    ByteBuffer* got = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &got) == STATUS_OK);
     uint64_t total = buffer_total_bytes(buf);
-    TEST_ASSERT(heap_buf_resize(&got, total) == STATUS_OK);
-    TEST_ASSERT(buffer_read(buf, 0, total, got.data) == STATUS_OK);
-    bool ok =
-        total == want.len && (want.len == 0 || slice_eq(slice_from_parts(got.data, got.len), want));
+    TEST_ASSERT(byte_buffer_resize(got, total) == STATUS_OK);
+    if (total > 0) {
+        TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(got)) == STATUS_OK);
+    }
+    bool ok = total == want.len && (want.len == 0 || slice_eq(byte_buffer_slice(got), want));
     if (!ok) {
+        const u8* got_data = byte_buffer_data(got);
         fprintf(stderr, "text mismatch at line %u: got '", line);
         for (uint64_t i = 0; i < total; i += 1) {
-            bool plain = got.data[i] >= 0x20 && got.data[i] < 0x7F;
-            fprintf(stderr, plain ? "%c" : "\\x%02x", got.data[i]);
+            bool plain = got_data[i] >= 0x20 && got_data[i] < 0x7F;
+            fprintf(stderr, plain ? "%c" : "\\x%02x", got_data[i]);
         }
         fprintf(stderr, "'\n");
         test_fail_at(__FILE__, line, "expect_text");
     }
-    heap_buf_destroy(&got);
+    byte_buffer_destroy(got);
 }
 
 #define expect_text(buf, expected) expect_text_at((uint32_t)__LINE__, buf, expected)

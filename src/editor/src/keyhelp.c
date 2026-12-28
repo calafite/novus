@@ -5,8 +5,9 @@
  */
 #include "editor/keyhelp.h"
 
+#include "core/allocator.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -228,8 +229,8 @@ static void row_pad(Row* row, u32 width) {
  */
 [[nodiscard]] static ExecStatus push_binding(
     const Keymap* keymap,
-    HeapBuf* strings,
-    HeapBuf* items,
+    ByteBuffer* strings,
+    ByteBuffer* items,
     const KeyBinding* binding
 ) {
     assert(keymap != nullptr);
@@ -278,7 +279,11 @@ static void row_pad(Row* row, u32 width) {
  * @param entry ex help entry to format, must not be null.
  * @return success on append, or an out-of-memory error.
  */
-[[nodiscard]] static ExecStatus push_ex(HeapBuf* strings, HeapBuf* items, const ExHelp* entry) {
+[[nodiscard]] static ExecStatus push_ex(
+    ByteBuffer* strings,
+    ByteBuffer* items,
+    const ExHelp* entry
+) {
     assert(strings != nullptr);
     assert(items != nullptr);
     assert(entry != nullptr);
@@ -311,7 +316,11 @@ static void row_pad(Row* row, u32 width) {
  * @param entry tree help entry to format, must not be null.
  * @return success on append, or an out-of-memory error.
  */
-[[nodiscard]] static ExecStatus push_tree(HeapBuf* strings, HeapBuf* items, const TreeHelp* entry) {
+[[nodiscard]] static ExecStatus push_tree(
+    ByteBuffer* strings,
+    ByteBuffer* items,
+    const TreeHelp* entry
+) {
     assert(strings != nullptr);
     assert(items != nullptr);
     assert(entry != nullptr);
@@ -339,8 +348,8 @@ static void row_pad(Row* row, u32 width) {
  */
 [[nodiscard]] static ExecStatus populate_bindings(
     const Keymap* keymap,
-    HeapBuf* strings,
-    HeapBuf* items
+    ByteBuffer* strings,
+    ByteBuffer* items
 ) {
     assert(keymap != nullptr);
     assert(strings != nullptr);
@@ -373,8 +382,8 @@ static void row_pad(Row* row, u32 width) {
  */
 [[nodiscard]] static ExecStatus populate_items(
     const Workspace* workspace,
-    HeapBuf* strings,
-    HeapBuf* items
+    ByteBuffer* strings,
+    ByteBuffer* items
 ) {
     assert(workspace != nullptr);
     assert(strings != nullptr);
@@ -431,18 +440,21 @@ static void row_pad(Row* row, u32 width) {
 [[nodiscard]] ExecStatus keyhelp_open(Workspace* workspace) {
     assert(workspace != nullptr);
 
-    HeapBuf strings = { 0 };
-    HeapBuf items = { 0 };
-    heap_buf_init(&strings);
-    heap_buf_init(&items);
-
-    ExecStatus status = populate_items(workspace, &strings, &items);
+    ByteBuffer* strings = nullptr;
+    ByteBuffer* items = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &items);
+    }
+    if (status == STATUS_OK) {
+        status = populate_items(workspace, strings, items);
+    }
     if (status == STATUS_OK) {
         status = picker_open_list(workspace, PICKER_KEYHELP, &strings, &items);
     }
 
-    heap_buf_destroy(&items);
-    heap_buf_destroy(&strings);
+    byte_buffer_destroy(items);
+    byte_buffer_destroy(strings);
     return status;
 }
 

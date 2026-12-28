@@ -8,7 +8,6 @@
 #include "buffer/buffer.h"
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "workspace_internal.h"
@@ -18,6 +17,19 @@
 
 #include <assert.h>
 #include <stdlib.h>
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * compares two staged text edits by start offset, then end offset, then
@@ -83,25 +95,26 @@
 [[nodiscard]] static ExecStatus merge_edits(TextEditList* list) {
     assert(list != nullptr);
 
-    TextEdit* items = reinterpret_cast(TextEdit*, list->edits.data);
+    TextEdit* items =
+        reinterpret_cast(TextEdit*, reinterpret_cast(void*, byte_buffer_mutable_data(list->edits)));
     const u64 count = tedit_count(list);
-    HeapBuf merged_text = { 0 };
-    heap_buf_init(&merged_text);
+    ByteBuffer* merged_text = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &merged_text));
 
     u64 kept = 0;
     ExecStatus status = STATUS_OK;
     for (u64 index = 0; index < count; index += 1U) {
         TextEdit current = items[index];
         const ByteSlice current_text = tedit_text(list, &current);
-        const u64 text_offset = merged_text.len;
-        status = heap_buf_append(&merged_text, current_text.ptr, current_text.len);
+        const u64 text_offset = byte_buffer_length(merged_text);
+        status = byte_buffer_append(merged_text, current_text);
         if (status != STATUS_OK) {
             break;
         }
         while (index + 1U < count && edits_can_merge(&current, &items[index + 1U])) {
             const TextEdit next = items[index + 1U];
             const ByteSlice next_text = tedit_text(list, &next);
-            status = heap_buf_append(&merged_text, next_text.ptr, next_text.len);
+            status = byte_buffer_append(merged_text, next_text);
             if (status != STATUS_OK) {
                 break;
             }
@@ -118,11 +131,16 @@
     }
 
     if (status != STATUS_OK) {
-        heap_buf_destroy(&merged_text);
+        byte_buffer_destroy(merged_text);
         return status;
     }
-    list->edits.len = kept * static_cast(u64, sizeof(TextEdit));
-    heap_buf_destroy(&list->text);
+    if (list->edits != nullptr) {
+        const ExecStatus resize_status =
+            byte_buffer_resize(list->edits, kept * static_cast(u64, sizeof(TextEdit)));
+        assert(resize_status == STATUS_OK);
+        static_cast(void, resize_status);
+    }
+    byte_buffer_destroy(list->text);
     list->text = merged_text;
     return STATUS_OK;
 }
@@ -141,30 +159,19 @@
     const Workspace* workspace,
     BufferId buffer,
     const SelectionSet* fallback,
-    HeapBuf* blob
+    ByteBuffer* blob
 ) {
     assert(workspace != nullptr);
     assert(fallback != nullptr);
     assert(blob != nullptr);
 
-    blob->len = 0;
+    byte_buffer_clear(blob);
     const View* focused = ws_view_const(workspace, workspace->focus);
     const SelectionSet* source = fallback;
     if (buffer_id_eq(focused->buffer, buffer)) {
         source = focused->sel;
     }
-    ByteBuffer* encoded = nullptr;
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0U, &encoded);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    status = sel_set_encode(source, encoded);
-    if (status == STATUS_OK) {
-        const ByteSlice bytes = byte_buffer_slice(encoded);
-        status = heap_buf_append(blob, bytes.ptr, bytes.len);
-    }
-    byte_buffer_destroy(encoded);
-    return status;
+    return sel_set_encode(source, blob);
 }
 
 /**
@@ -182,7 +189,7 @@
     Workspace* workspace,
     BufferId buffer,
     SelectionSet* edits,
-    const HeapBuf* texts,
+    const ByteBuffer* texts,
     u64 count
 ) {
     assert(workspace != nullptr);
@@ -190,16 +197,18 @@
     assert(texts != nullptr);
 
     BufferSlot* slot = ws_buffer(workspace, buffer);
-    HeapBuf* blob = &workspace->scratch_buf;
+    TRY(ensure_buf(&workspace->scratch_buf));
+    ByteBuffer* blob = workspace->scratch_buf;
     ExecStatus status = encode_undo_selections(workspace, buffer, edits, blob);
     if (status != STATUS_OK) {
         return status;
     }
-    status = buffer_begin_edit(slot->buf, slice_from_parts(blob->data, blob->len));
+    status = buffer_begin_edit(slot->buf, byte_buffer_slice(blob));
     if (status != STATUS_OK) {
         return status;
     }
-    const ByteSlice* slices = reinterpret_cast(const ByteSlice*, texts->data);
+    const ByteSlice* slices =
+        reinterpret_cast(const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(texts)));
     status = sel_edit_sweep(
         slot->buf, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
         (SelEditTexts){ slices, count }, workspace->changes
@@ -215,7 +224,7 @@
     if (status != STATUS_OK) {
         return status;
     }
-    return buffer_commit_edit(slot->buf, slice_from_parts(blob->data, blob->len), nullptr);
+    return buffer_commit_edit(slot->buf, byte_buffer_slice(blob), nullptr);
 }
 
 /**
@@ -226,8 +235,7 @@
 void tedit_init(TextEditList* list) {
     assert(list != nullptr);
 
-    heap_buf_init(&list->edits);
-    heap_buf_init(&list->text);
+    *list = (TextEditList){ 0 };
 }
 
 /**
@@ -238,8 +246,10 @@ void tedit_init(TextEditList* list) {
 void tedit_destroy(TextEditList* list) {
     assert(list != nullptr);
 
-    heap_buf_destroy(&list->edits);
-    heap_buf_destroy(&list->text);
+    byte_buffer_destroy(list->edits);
+    byte_buffer_destroy(list->text);
+    list->edits = nullptr;
+    list->text = nullptr;
 }
 
 /**
@@ -250,8 +260,8 @@ void tedit_destroy(TextEditList* list) {
 void tedit_clear(TextEditList* list) {
     assert(list != nullptr);
 
-    list->edits.len = 0;
-    list->text.len = 0;
+    byte_buffer_clear(list->edits);
+    byte_buffer_clear(list->text);
 }
 
 /**
@@ -263,7 +273,7 @@ void tedit_clear(TextEditList* list) {
 [[nodiscard]] u64 tedit_count(const TextEditList* list) {
     assert(list != nullptr);
 
-    return list->edits.len / static_cast(u64, sizeof(TextEdit));
+    return byte_buffer_length(list->edits) / static_cast(u64, sizeof(TextEdit));
 }
 
 /**
@@ -275,7 +285,9 @@ void tedit_clear(TextEditList* list) {
 [[nodiscard]] const TextEdit* tedit_items(const TextEditList* list) {
     assert(list != nullptr);
 
-    return reinterpret_cast(const TextEdit*, list->edits.data);
+    return reinterpret_cast(
+        const TextEdit*, reinterpret_cast(const void*, byte_buffer_data(list->edits))
+    );
 }
 
 /**
@@ -288,10 +300,14 @@ void tedit_clear(TextEditList* list) {
 [[nodiscard]] ByteSlice tedit_text(const TextEditList* list, const TextEdit* edit) {
     assert(list != nullptr);
     assert(edit != nullptr);
-    assert(edit->text_off <= list->text.len);
-    assert(edit->text_len <= list->text.len - edit->text_off);
+    const u64 text_len = byte_buffer_length(list->text);
+    assert(edit->text_off <= text_len);
+    assert(edit->text_len <= text_len - edit->text_off);
 
-    return slice_from_parts(list->text.data + edit->text_off, edit->text_len);
+    if (edit->text_len == 0) {
+        return slice_empty();
+    }
+    return slice_from_parts(byte_buffer_data(list->text) + edit->text_off, edit->text_len);
 }
 
 /**
@@ -321,21 +337,27 @@ void tedit_clear(TextEditList* list) {
         return STATUS_ERR_OVERFLOW;
     }
 
+    TRY(ensure_buf(&list->text));
+    TRY(ensure_buf(&list->edits));
     const TextEdit edit = {
         .start = start,
         .end = end,
-        .text_off = list->text.len,
+        .text_off = byte_buffer_length(list->text),
         .text_len = text.len,
         .order = u32_from_u64(count),
         .tag = tag,
     };
-    ExecStatus status = heap_buf_append(&list->text, text.ptr, text.len);
+    ExecStatus status = byte_buffer_append(list->text, text);
     if (status != STATUS_OK) {
         return status;
     }
-    status = heap_buf_append(&list->edits, &edit, static_cast(u64, sizeof(edit)));
+    status = byte_buffer_append(
+        list->edits, slice_from_parts(reinterpret_cast(const u8*, &edit), sizeof(edit))
+    );
     if (status != STATUS_OK) {
-        list->text.len = edit.text_off;
+        const ExecStatus rollback = byte_buffer_resize(list->text, edit.text_off);
+        assert(rollback == STATUS_OK);
+        static_cast(void, rollback);
     }
     return status;
 }
@@ -352,7 +374,8 @@ void tedit_clear(TextEditList* list) {
 [[nodiscard]] ExecStatus tedit_prepare(TextEditList* list, u64 total, bool merge_touching) {
     assert(list != nullptr);
 
-    TextEdit* items = reinterpret_cast(TextEdit*, list->edits.data);
+    TextEdit* items =
+        reinterpret_cast(TextEdit*, reinterpret_cast(void*, byte_buffer_mutable_data(list->edits)));
     const u64 count = tedit_count(list);
     if (count > 1U) {
         qsort(items, static_cast(usize, count), sizeof(TextEdit), compare_edits);
@@ -385,7 +408,7 @@ void tedit_clear(TextEditList* list) {
 [[nodiscard]] ExecStatus tedit_to_set(
     const TextEditList* list,
     SelectionSet* out_set,
-    HeapBuf* out_texts
+    ByteBuffer* out_texts
 ) {
     assert(list != nullptr);
     assert(out_set != nullptr);
@@ -393,12 +416,13 @@ void tedit_clear(TextEditList* list) {
 
     const TextEdit* items = tedit_items(list);
     const u64 count = tedit_count(list);
-    ExecStatus status = heap_buf_resize(out_texts, count * static_cast(u64, sizeof(ByteSlice)));
+    ExecStatus status = byte_buffer_resize(out_texts, count * static_cast(u64, sizeof(ByteSlice)));
     if (status != STATUS_OK) {
         return status;
     }
 
-    ByteSlice* texts = reinterpret_cast(ByteSlice*, out_texts->data);
+    ByteSlice* texts =
+        reinterpret_cast(ByteSlice*, reinterpret_cast(void*, byte_buffer_mutable_data(out_texts)));
     for (u64 index = 0; index < count; index += 1U) {
         texts[index] = tedit_text(list, &items[index]);
         status = sel_set_push(out_set, sel_from_range(items[index].start, items[index].end, true));
@@ -439,17 +463,19 @@ void tedit_clear(TextEditList* list) {
     }
 
     SelectionSet* edits = nullptr;
-    HeapBuf texts = { 0 };
-    heap_buf_init(&texts);
-    status = sel_set_create(allocator_heap(), &edits);
+    ByteBuffer* texts = nullptr;
+    status = byte_buffer_create(allocator_heap(), 0, &texts);
     if (status == STATUS_OK) {
-        status = tedit_to_set(list, edits, &texts);
+        status = sel_set_create(allocator_heap(), &edits);
     }
     if (status == STATUS_OK) {
-        status = apply_group(workspace, buffer, edits, &texts, tedit_count(list));
+        status = tedit_to_set(list, edits, texts);
+    }
+    if (status == STATUS_OK) {
+        status = apply_group(workspace, buffer, edits, texts, tedit_count(list));
     }
 
-    heap_buf_destroy(&texts);
+    byte_buffer_destroy(texts);
     sel_set_destroy(edits);
     return status;
 }

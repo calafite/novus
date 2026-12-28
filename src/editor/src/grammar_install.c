@@ -26,6 +26,19 @@ constexpr u64 GINST_STDERR_CAP = 16384;
 constexpr u64 GINST_DRAIN_CHUNK = 4096;
 
 /**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
+
+/**
  * initialize an empty grammar installer state.
  *
  * @param installer installer state to initialize, must not be null.
@@ -35,8 +48,6 @@ void ginst_init(GrammarInstall* installer) {
     *installer = (GrammarInstall){
         .proc = nullptr,
     };
-    heap_buf_init(&installer->config_dir);
-    heap_buf_init(&installer->err);
 }
 
 /**
@@ -49,8 +60,8 @@ static void reset_active(GrammarInstall* installer) {
     installer->proc = nullptr;
     installer->active = false;
     installer->spec = (GrammarSpec){ 0 };
-    installer->config_dir.len = 0;
-    installer->err.len = 0;
+    byte_buffer_clear(installer->config_dir);
+    byte_buffer_clear(installer->err);
 }
 
 /**
@@ -61,8 +72,10 @@ static void reset_active(GrammarInstall* installer) {
 void ginst_destroy(GrammarInstall* installer) {
     assert(installer != nullptr);
     reset_active(installer);
-    heap_buf_destroy(&installer->config_dir);
-    heap_buf_destroy(&installer->err);
+    byte_buffer_destroy(installer->config_dir);
+    byte_buffer_destroy(installer->err);
+    installer->config_dir = nullptr;
+    installer->err = nullptr;
 }
 
 /**
@@ -141,9 +154,8 @@ i32 ginst_poll_timeout_ms(const Workspace* workspace) {
  * @param text null-terminated source string.
  * @return execution status from appending the bytes.
  */
-static ExecStatus append_cstr(HeapBuf* out_buf, const char* text) {
-    ByteSlice slice = slice_from_cstr(text);
-    return heap_buf_append(out_buf, slice.ptr, slice.len);
+static ExecStatus append_cstr(ByteBuffer* out_buf, const char* text) {
+    return byte_buffer_append(out_buf, slice_from_cstr(text));
 }
 
 /**
@@ -153,22 +165,22 @@ static ExecStatus append_cstr(HeapBuf* out_buf, const char* text) {
  * @param text byte slice to quote safely.
  * @return execution status from appending the quoted bytes.
  */
-static ExecStatus append_quoted(HeapBuf* out_buf, ByteSlice text) {
-    ExecStatus status = heap_buf_append(out_buf, "'", 1);
+static ExecStatus append_quoted(ByteBuffer* out_buf, ByteSlice text) {
+    ExecStatus status = byte_buffer_append(out_buf, SLICE_LIT("'"));
     for (u64 index = 0; index < text.len; index += 1U) {
         if (status != STATUS_OK) {
             break;
         }
         if (text.ptr[index] == '\'') {
-            status = heap_buf_append(out_buf, "'\\''", 4);
+            status = byte_buffer_append(out_buf, SLICE_LIT("'\\''"));
         } else {
-            status = heap_buf_append(out_buf, &text.ptr[index], 1);
+            status = byte_buffer_append(out_buf, slice_from_parts(&text.ptr[index], 1));
         }
     }
     if (status != STATUS_OK) {
         return status;
     }
-    return heap_buf_append(out_buf, "'", 1);
+    return byte_buffer_append(out_buf, SLICE_LIT("'"));
 }
 
 /**
@@ -179,16 +191,16 @@ static ExecStatus append_quoted(HeapBuf* out_buf, ByteSlice text) {
  * @param value raw value bytes to quote and assign.
  * @return execution status from appending the assignment.
  */
-static ExecStatus append_var(HeapBuf* out_buf, const char* name, ByteSlice value) {
+static ExecStatus append_var(ByteBuffer* out_buf, const char* name, ByteSlice value) {
     ExecStatus status = append_cstr(out_buf, name);
     if (status == STATUS_OK) {
-        status = heap_buf_append(out_buf, "=", 1);
+        status = byte_buffer_append(out_buf, SLICE_LIT("="));
     }
     if (status == STATUS_OK) {
         status = append_quoted(out_buf, value);
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(out_buf, "\n", 1);
+        status = byte_buffer_append(out_buf, SLICE_LIT("\n"));
     }
     return status;
 }
@@ -206,7 +218,7 @@ static ExecStatus append_script_vars(
     const GrammarSpec* spec,
     ByteSlice cfg_no_slash,
     bool is_local,
-    HeapBuf* out_script
+    ByteBuffer* out_script
 ) {
     ByteSlice url = slice_from_cstr(spec->url);
     ByteSlice file_scheme = slice_from_cstr("file://");
@@ -247,7 +259,7 @@ static ExecStatus append_script_vars(
  * @param out_script destination heap buffer receiving shell commands.
  * @return execution status from appending the commands.
  */
-static ExecStatus append_fetch_step(bool is_local, HeapBuf* out_script) {
+static ExecStatus append_fetch_step(bool is_local, ByteBuffer* out_script) {
     ExecStatus status = append_cstr(
         out_script, "tmp=$(mktemp -d)\n"
                     "trap 'rm -rf \"$tmp\"' EXIT\n"
@@ -276,7 +288,7 @@ static ExecStatus append_fetch_step(bool is_local, HeapBuf* out_script) {
  * @param out_script destination heap buffer receiving shell commands.
  * @return execution status from appending the commands.
  */
-static ExecStatus append_verify_extract_step(HeapBuf* out_script) {
+static ExecStatus append_verify_extract_step(ByteBuffer* out_script) {
     return append_cstr(
         out_script, "if command -v sha256sum >/dev/null 2>&1; then\n"
                     "  got=$(sha256sum \"$tmp/src.tar.gz\" | awk '{print $1}')\n"
@@ -320,7 +332,7 @@ static ExecStatus append_verify_extract_step(HeapBuf* out_script) {
  * @param out_script destination heap buffer receiving shell commands.
  * @return execution status from appending the commands.
  */
-static ExecStatus append_compile_install_step(const GrammarSpec* spec, HeapBuf* out_script) {
+static ExecStatus append_compile_install_step(const GrammarSpec* spec, ByteBuffer* out_script) {
     ExecStatus status = append_cstr(
         out_script, "${CC:-cc} -shared -fPIC -O2 -I\"$root/$src_dir\" -o \"$tmp/out.so\" "
                     "\"$root/$src_dir/parser.c\""
@@ -360,7 +372,7 @@ static ExecStatus append_compile_install_step(const GrammarSpec* spec, HeapBuf* 
 static ExecStatus build_install_script(
     const GrammarSpec* spec,
     ByteSlice cfg_no_slash,
-    HeapBuf* out_script
+    ByteBuffer* out_script
 ) {
     ByteSlice url = slice_from_cstr(spec->url);
     bool is_local = slice_starts_with(url, slice_from_cstr("file://"));
@@ -406,38 +418,44 @@ static ExecStatus build_install_script(
         return STATUS_ERR_INVALID;
     }
 
-    installer->config_dir.len = 0;
-    installer->err.len = 0;
-    ExecStatus status = heap_buf_append(&installer->config_dir, config_dir.ptr, config_dir.len);
-    if (status == STATUS_OK && installer->config_dir.data[installer->config_dir.len - 1U] != '/') {
-        status = heap_buf_append(&installer->config_dir, "/", 1);
+    TRY(ensure_buf(&installer->config_dir));
+    byte_buffer_clear(installer->config_dir);
+    byte_buffer_clear(installer->err);
+    ExecStatus status = byte_buffer_append(installer->config_dir, config_dir);
+    if (status == STATUS_OK) {
+        const u64 cur_len = byte_buffer_length(installer->config_dir);
+        const u8* cur_data = byte_buffer_data(installer->config_dir);
+        if (cur_data[cur_len - 1U] != '/') {
+            status = byte_buffer_append(installer->config_dir, SLICE_LIT("/"));
+        }
     }
     if (status != STATUS_OK) {
-        installer->config_dir.len = 0;
+        byte_buffer_clear(installer->config_dir);
         return status;
     }
 
-    u64 cfg_len = installer->config_dir.len;
-    if (cfg_len > 1U && installer->config_dir.data[cfg_len - 1U] == '/') {
+    u64 cfg_len = byte_buffer_length(installer->config_dir);
+    const u8* cfg_data = byte_buffer_data(installer->config_dir);
+    if (cfg_len > 1U && cfg_data[cfg_len - 1U] == '/') {
         cfg_len -= 1U;
     }
-    ByteSlice cfg_no_slash = slice_from_parts(installer->config_dir.data, cfg_len);
+    ByteSlice cfg_no_slash = slice_from_parts(cfg_data, cfg_len);
 
-    HeapBuf script = { 0 };
-    heap_buf_init(&script);
-    status = build_install_script(spec, cfg_no_slash, &script);
+    ByteBuffer* script = nullptr;
+    status = byte_buffer_create(allocator_heap(), 0, &script);
     if (status == STATUS_OK) {
-        status = process_spawn(
-            allocator_heap(), slice_from_parts(script.data, script.len), &installer->proc
-        );
+        status = build_install_script(spec, cfg_no_slash, script);
+    }
+    if (status == STATUS_OK) {
+        status = process_spawn(allocator_heap(), byte_buffer_slice(script), &installer->proc);
         if (status != STATUS_OK && status != STATUS_ERR_OOM) {
             ws_set_error(workspace, "grammar-install: failed to start installer");
             status = STATUS_ERR_INVALID;
         }
     }
-    heap_buf_destroy(&script);
+    byte_buffer_destroy(script);
     if (status != STATUS_OK) {
-        installer->config_dir.len = 0;
+        byte_buffer_clear(installer->config_dir);
         return status;
     }
 
@@ -550,17 +568,21 @@ static void drain_stdout(ChildProcess* proc) {
  * @param data_len byte count in data.
  * @return execution status from appending the bytes.
  */
-static ExecStatus append_stderr(HeapBuf* err_buf, const u8* data, u64 data_len) {
+static ExecStatus append_stderr(ByteBuffer* err_buf, const u8* data, u64 data_len) {
     if (data_len >= GINST_STDERR_CAP) {
-        err_buf->len = 0;
-        return heap_buf_append(err_buf, data + (data_len - GINST_STDERR_CAP), GINST_STDERR_CAP);
+        byte_buffer_clear(err_buf);
+        return byte_buffer_append(
+            err_buf, slice_from_parts(data + (data_len - GINST_STDERR_CAP), GINST_STDERR_CAP)
+        );
     }
-    if (err_buf->len + data_len > GINST_STDERR_CAP) {
-        u64 drop = err_buf->len + data_len - GINST_STDERR_CAP;
-        core_memmove(err_buf->data, err_buf->data + drop, err_buf->len - drop);
-        err_buf->len -= drop;
+    const u64 cur_len = byte_buffer_length(err_buf);
+    if (cur_len + data_len > GINST_STDERR_CAP) {
+        u64 drop = cur_len + data_len - GINST_STDERR_CAP;
+        u8* err_data = byte_buffer_mutable_data(err_buf);
+        core_memmove(err_data, err_data + drop, cur_len - drop);
+        TRY(byte_buffer_resize(err_buf, cur_len - drop));
     }
-    return heap_buf_append(err_buf, data, data_len);
+    return byte_buffer_append(err_buf, slice_from_parts(data, data_len));
 }
 
 /**
@@ -570,7 +592,7 @@ static ExecStatus append_stderr(HeapBuf* err_buf, const u8* data, u64 data_len) 
  * @param err_buf destination stderr buffer.
  * @return success or an out-of-memory error.
  */
-static ExecStatus drain_stderr(ChildProcess* proc, HeapBuf* err_buf) {
+static ExecStatus drain_stderr(ChildProcess* proc, ByteBuffer* err_buf) {
     u8 chunk[GINST_DRAIN_CHUNK];
     for (;;) {
         ProcIo io = process_read(proc, PROC_STDERR, chunk, sizeof(chunk));
@@ -618,26 +640,27 @@ static bool is_blank_byte(u8 byte) {
  * @param capacity size in bytes of scratch_buf.
  * @return slice pointing to the sanitized message or a generic failure fallback.
  */
-static ByteSlice last_nonempty_line(const HeapBuf* err_buf, u8* scratch_buf, u64 capacity) {
-    u64 end = err_buf->len;
+static ByteSlice last_nonempty_line(const ByteBuffer* err_buf, u8* scratch_buf, u64 capacity) {
+    u64 end = byte_buffer_length(err_buf);
+    const u8* err_data = byte_buffer_data(err_buf);
     while (end > 0) {
-        while (end > 0 && is_blank_byte(err_buf->data[end - 1U])) {
+        while (end > 0 && is_blank_byte(err_data[end - 1U])) {
             end -= 1U;
         }
         if (end == 0) {
             break;
         }
         u64 start = end;
-        while (start > 0 && err_buf->data[start - 1U] != '\n') {
+        while (start > 0 && err_data[start - 1U] != '\n') {
             start -= 1U;
         }
-        while (start < end && is_blank_byte(err_buf->data[start])) {
+        while (start < end && is_blank_byte(err_data[start])) {
             start += 1U;
         }
         if (start < end) {
             u64 line_len = min_u64(end - start, capacity);
             for (u64 index = 0; index < line_len; index += 1U) {
-                u8 byte = err_buf->data[start + index];
+                u8 byte = err_data[start + index];
                 if (byte < 0x20U || byte == 0x7FU) {
                     byte = static_cast(u8, ' ');
                 }
@@ -656,7 +679,7 @@ static ByteSlice last_nonempty_line(const HeapBuf* err_buf, u8* scratch_buf, u64
  * @param name installed grammar name slice.
  * @param err_buf captured stderr buffer.
  */
-static void publish_install_error(Workspace* workspace, ByteSlice name, const HeapBuf* err_buf) {
+static void publish_install_error(Workspace* workspace, ByteSlice name, const ByteBuffer* err_buf) {
     u8 line_buf[EDITOR_MESSAGE_CAP];
     ByteSlice line = last_nonempty_line(err_buf, line_buf, sizeof(line_buf));
     MsgBuf message = { 0 };
@@ -697,19 +720,19 @@ static void publish_installed(Workspace* workspace, ByteSlice name, bool already
  * @return execution status from appending the path components.
  */
 static ExecStatus build_installed_path(
-    HeapBuf* out_buf,
+    ByteBuffer* out_buf,
     ByteSlice cfg_dir,
     const char* subdir,
     ByteSlice name,
     const char* suffix
 ) {
-    out_buf->len = 0;
-    ExecStatus status = heap_buf_append(out_buf, cfg_dir.ptr, cfg_dir.len);
+    byte_buffer_clear(out_buf);
+    ExecStatus status = byte_buffer_append(out_buf, cfg_dir);
     if (status == STATUS_OK) {
         status = append_cstr(out_buf, subdir);
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(out_buf, name.ptr, name.len);
+        status = byte_buffer_append(out_buf, name);
     }
     if (status == STATUS_OK) {
         status = append_cstr(out_buf, suffix);
@@ -723,8 +746,8 @@ static ExecStatus build_installed_path(
  * @param installer installer state whose buffers are cleared.
  */
 static void clear_install_buffers(GrammarInstall* installer) {
-    installer->config_dir.len = 0;
-    installer->err.len = 0;
+    byte_buffer_clear(installer->config_dir);
+    byte_buffer_clear(installer->err);
 }
 
 /**
@@ -744,25 +767,29 @@ static ExecStatus load_installed_grammar(
     ByteSlice name,
     ByteSlice cfg_dir
 ) {
-    HeapBuf so_path = { 0 };
-    HeapBuf hl_path = { 0 };
-    heap_buf_init(&so_path);
-    heap_buf_init(&hl_path);
-    ExecStatus status = build_installed_path(&so_path, cfg_dir, "grammars/", name, ".so");
+    ByteBuffer* so_path = nullptr;
+    ByteBuffer* hl_path = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &so_path);
     if (status == STATUS_OK) {
-        status = build_installed_path(&hl_path, cfg_dir, "queries/", name, "/highlights.scm");
+        status = byte_buffer_create(allocator_heap(), 0, &hl_path);
+    }
+    if (status == STATUS_OK) {
+        status = build_installed_path(so_path, cfg_dir, "grammars/", name, ".so");
+    }
+    if (status == STATUS_OK) {
+        status = build_installed_path(hl_path, cfg_dir, "queries/", name, "/highlights.scm");
     }
     if (status == STATUS_OK) {
         GrammarLoadSpec load_spec = {
             .grammar_id = grammar_id,
-            .so_path = slice_from_parts(so_path.data, so_path.len),
-            .default_hl_path = slice_from_parts(hl_path.data, hl_path.len),
+            .so_path = byte_buffer_slice(so_path),
+            .default_hl_path = byte_buffer_slice(hl_path),
             .report_warnings = true,
         };
         status = gcmd_load_installed_spec(workspace, scratch, &load_spec);
     }
-    heap_buf_destroy(&hl_path);
-    heap_buf_destroy(&so_path);
+    byte_buffer_destroy(hl_path);
+    byte_buffer_destroy(so_path);
     if (status == STATUS_ERR_OOM) {
         return status;
     }
@@ -798,7 +825,7 @@ static ExecStatus finish_install(Workspace* workspace, Arena* scratch) {
 
     ByteSlice name = slice_from_cstr(spec.name);
     if (exit_info.kind != PROC_EXIT_NORMAL || exit_info.value != 0) {
-        publish_install_error(workspace, name, &installer->err);
+        publish_install_error(workspace, name, installer->err);
         clear_install_buffers(installer);
         return STATUS_OK;
     }
@@ -830,7 +857,7 @@ static ExecStatus finish_install(Workspace* workspace, Arena* scratch) {
         }
         return status;
     }
-    ByteSlice cfg_dir = slice_from_parts(installer->config_dir.data, installer->config_dir.len);
+    ByteSlice cfg_dir = byte_buffer_slice(installer->config_dir);
     status = load_installed_grammar(workspace, scratch, grammar_id, name, cfg_dir);
     clear_install_buffers(installer);
     return status;
@@ -861,7 +888,8 @@ static ExecStatus finish_install(Workspace* workspace, Arena* scratch) {
         drain_stdout(installer->proc);
     }
     if (process_stream_fd(installer->proc, PROC_STDERR) >= 0) {
-        ExecStatus status = drain_stderr(installer->proc, &installer->err);
+        TRY(ensure_buf(&installer->err));
+        ExecStatus status = drain_stderr(installer->proc, installer->err);
         if (status != STATUS_OK) {
             return status;
         }

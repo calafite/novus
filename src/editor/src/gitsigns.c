@@ -8,7 +8,7 @@
 #include "buffer/buffer.h"
 #include "core/allocator.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/proc.h"
 #include "core/slab.h"
 #include "core/slice.h"
@@ -22,6 +22,19 @@
 
 constexpr u64 GSIGNS_DRAIN_CHUNK = 4096;
 constexpr u64 NS_PER_MS = 1000000ULL;
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * initializes a sign slot with no stored hunks and a pending first refresh.
@@ -79,7 +92,6 @@ void gsigns_init(GitSigns* signs) {
     assert(signs != nullptr);
 
     *signs = (GitSigns){ .proc = nullptr };
-    heap_buf_init(&signs->out);
 }
 
 /**
@@ -95,7 +107,7 @@ static void reset_active(GitSigns* signs) {
     signs->proc = nullptr;
     signs->active = false;
     signs->overflow = false;
-    signs->out.len = 0;
+    byte_buffer_clear(signs->out);
 }
 
 /**
@@ -107,7 +119,8 @@ void gsigns_destroy(GitSigns* signs) {
     assert(signs != nullptr);
 
     reset_active(signs);
-    heap_buf_destroy(&signs->out);
+    byte_buffer_destroy(signs->out);
+    signs->out = nullptr;
 }
 
 /**
@@ -219,9 +232,8 @@ void gsigns_destroy(GitSigns* signs) {
  * @param text null-terminated text to append.
  * @return success or out-of-memory.
  */
-[[nodiscard]] static ExecStatus append_cstr(HeapBuf* out, const char* text) {
-    const ByteSlice slice = slice_from_cstr(text);
-    return heap_buf_append(out, slice.ptr, slice.len);
+[[nodiscard]] static ExecStatus append_cstr(ByteBuffer* out, const char* text) {
+    return byte_buffer_append(out, slice_from_cstr(text));
 }
 
 /**
@@ -231,13 +243,13 @@ void gsigns_destroy(GitSigns* signs) {
  * @param text raw text slice to quote.
  * @return success or out-of-memory.
  */
-[[nodiscard]] static ExecStatus append_quoted(HeapBuf* out, ByteSlice text) {
+[[nodiscard]] static ExecStatus append_quoted(ByteBuffer* out, ByteSlice text) {
     ExecStatus status = append_cstr(out, "'");
     for (u64 index = 0; status == STATUS_OK && index < text.len; index += 1U) {
         if (text.ptr[index] == '\'') {
             status = append_cstr(out, "'\\''");
         } else {
-            status = heap_buf_append(out, &text.ptr[index], 1);
+            status = byte_buffer_append(out, slice_from_parts(&text.ptr[index], 1));
         }
     }
     if (status == STATUS_OK) {
@@ -278,7 +290,7 @@ static void split_path(ByteSlice path, ByteSlice* folder, ByteSlice* name) {
  * @return success or out-of-memory.
  */
 [[nodiscard]] static ExecStatus build_command(
-    HeapBuf* command,
+    ByteBuffer* command,
     ByteSlice path,
     GitSignBaseline baseline
 ) {
@@ -318,15 +330,15 @@ static void split_path(ByteSlice path, ByteSlice* folder, ByteSlice* name) {
     const ByteSlice path = buffer_file_path(slot->buf);
     GitSigns* signs = &workspace->gsigns;
     const GitSignBaseline baseline = workspace->options.ui.git_sign_baseline;
-    HeapBuf command = { 0 };
-    heap_buf_init(&command);
-    ExecStatus status = build_command(&command, path, baseline);
+    ByteBuffer* command = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &command);
     if (status == STATUS_OK) {
-        status = process_spawn(
-            allocator_heap(), slice_from_parts(command.data, command.len), &signs->proc
-        );
+        status = build_command(command, path, baseline);
     }
-    heap_buf_destroy(&command);
+    if (status == STATUS_OK) {
+        status = process_spawn(allocator_heap(), byte_buffer_slice(command), &signs->proc);
+    }
+    byte_buffer_destroy(command);
     slot->signs.stale = false;
     slot->signs.due_ns = 0;
     if (status == STATUS_ERR_OOM) {
@@ -346,7 +358,7 @@ static void split_path(ByteSlice path, ByteSlice* folder, ByteSlice* name) {
     signs->buffer = index;
     signs->started_ns = now_ns;
     signs->baseline = baseline;
-    signs->out.len = 0;
+    byte_buffer_clear(signs->out);
     return STATUS_OK;
 }
 
@@ -363,10 +375,12 @@ static void split_path(ByteSlice path, ByteSlice* folder, ByteSlice* name) {
         const ProcIo io = process_read(signs->proc, PROC_STDOUT, chunk, sizeof(chunk));
         switch (io.status) {
         case PROC_IO_OK:
-            if (signs->out.len + io.count > GSIGNS_OUT_CAP) {
+            if (byte_buffer_length(signs->out) + io.count > GSIGNS_OUT_CAP) {
                 signs->overflow = true;
             } else {
-                const ExecStatus status = heap_buf_append(&signs->out, chunk, io.count);
+                TRY(ensure_buf(&signs->out));
+                const ExecStatus status =
+                    byte_buffer_append(signs->out, slice_from_parts(chunk, io.count));
                 if (status != STATUS_OK) {
                     return status;
                 }
@@ -453,9 +467,7 @@ static void store_hunks(GitSignSlot* sign, GitHunkList* fresh, bool* out_changed
     GitHunkList* fresh = nullptr;
     ExecStatus status = STATUS_OK;
     if (valid && slab_is_live(workspace->buffers, index)) {
-        status = git_diff_parse(
-            allocator_heap(), slice_from_parts(signs->out.data, signs->out.len), &fresh
-        );
+        status = git_diff_parse(allocator_heap(), byte_buffer_slice(signs->out), &fresh);
         if (status == STATUS_OK) {
             store_hunks(&slot_by_index(workspace, index)->signs, fresh, out_changed);
         }
@@ -465,7 +477,7 @@ static void store_hunks(GitSignSlot* sign, GitHunkList* fresh, bool* out_changed
     process_destroy(signs->proc);
     signs->proc = nullptr;
     signs->active = false;
-    signs->out.len = 0;
+    byte_buffer_clear(signs->out);
     return status;
 }
 

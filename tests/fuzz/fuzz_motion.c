@@ -7,8 +7,8 @@
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "selection/cursor.h"
@@ -74,12 +74,11 @@ static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
     return bound == 0 ? 0 : splitmix64(rng) % bound;
 }
 
-static void random_text(uint64_t* rng, HeapBuf* out) {
+static void random_text(uint64_t* rng, ByteBuffer* out) {
     uint64_t tokens = 1 + rng_range(rng, 60);
     for (uint64_t i = 0; i < tokens; i += 1) {
         const char* t = TOKENS[rng_range(rng, TOKEN_COUNT)];
-        ByteSlice s = slice_from_cstr(t);
-        TEST_ASSERT(heap_buf_append(out, s.ptr, s.len) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(t)) == STATUS_OK);
     }
 }
 
@@ -118,9 +117,12 @@ static void check_set(const Buffer* buf, const SelectionSet* set, bool boundarie
     arena_destroy(arena);
 }
 
-static void read_all(const Buffer* buf, HeapBuf* out) {
-    TEST_ASSERT(heap_buf_resize(out, buffer_total_bytes(buf)) == STATUS_OK);
-    TEST_ASSERT(buffer_read(buf, 0, out->len, out->data) == STATUS_OK);
+static void read_all(const Buffer* buf, ByteBuffer* out) {
+    u64 total = buffer_total_bytes(buf);
+    TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
+    if (total > 0) {
+        TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
+    }
 }
 
 static void differential_horizontal(
@@ -129,17 +131,17 @@ static void differential_horizontal(
     MotionKind kind,
     Selection after
 ) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    read_all(buf, &text);
-    ByteSlice all = slice_from_parts(text.data, text.len);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    read_all(buf, text);
+    ByteSlice all = byte_buffer_slice(text);
     uint64_t anchor = grapheme_snap_boundary_floor(all, before.anchor);
     uint64_t head = grapheme_snap_boundary_floor(all, before.head);
     uint64_t c = head > anchor ? grapheme_prev_break(all, head) : head;
     c = kind == MOTION_RIGHT ? grapheme_next_break(all, c) : grapheme_prev_break(all, c);
     Selection want = { .anchor = c, .head = grapheme_next_break(all, c) };
     TEST_ASSERT(after.anchor == want.anchor && after.head == want.head);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static MotionSpec random_motion(uint64_t* rng) {
@@ -252,9 +254,9 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
     uint32_t key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
     uint32_t to_key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
     uint64_t op = rng_range(rng, 3);
-    HeapBuf text_before = { 0 };
-    heap_buf_init(&text_before);
-    read_all(buf, &text_before);
+    ByteBuffer* text_before = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text_before) == STATUS_OK);
+    read_all(buf, text_before);
     SelectionSet* pre = nullptr;
     TEST_ASSERT(sel_set_clone(allocator_heap(), set, &pre) == STATUS_OK);
     UndoId undo_before = undo_tree_current(buffer_undo_tree(buf));
@@ -275,47 +277,41 @@ static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
         check_set(buf, set, false);
         SelectionSet* post = nullptr;
         TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
-        HeapBuf text_after = { 0 };
-        heap_buf_init(&text_after);
-        read_all(buf, &text_after);
+        ByteBuffer* text_after = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text_after) == STATUS_OK);
+        read_all(buf, text_after);
         ByteBuffer* steps = nullptr;
         TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
         SelectionSet* restored = nullptr;
         TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
         TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
-        HeapBuf now = { 0 };
-        heap_buf_init(&now);
-        read_all(buf, &now);
-        TEST_ASSERT(now.len == text_before.len);
+        ByteBuffer* now = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &now) == STATUS_OK);
+        read_all(buf, now);
+        TEST_ASSERT(byte_buffer_length(now) == byte_buffer_length(text_before));
         TEST_ASSERT(
-            now.len == 0
-            || slice_eq(
-                slice_from_parts(now.data, now.len),
-                slice_from_parts(text_before.data, text_before.len)
-            )
+            byte_buffer_length(now) == 0
+            || slice_eq(byte_buffer_slice(now), byte_buffer_slice(text_before))
         );
         TEST_ASSERT(restored_set(buf, steps, restored));
         TEST_ASSERT(sel_set_equal(restored, pre));
         TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
-        read_all(buf, &now);
-        TEST_ASSERT(now.len == text_after.len);
+        read_all(buf, now);
+        TEST_ASSERT(byte_buffer_length(now) == byte_buffer_length(text_after));
         TEST_ASSERT(
-            now.len == 0
-            || slice_eq(
-                slice_from_parts(now.data, now.len),
-                slice_from_parts(text_after.data, text_after.len)
-            )
+            byte_buffer_length(now) == 0
+            || slice_eq(byte_buffer_slice(now), byte_buffer_slice(text_after))
         );
         TEST_ASSERT(restored_set(buf, steps, restored));
         TEST_ASSERT(sel_set_equal(restored, post));
-        heap_buf_destroy(&now);
+        byte_buffer_destroy(now);
         sel_set_destroy(restored);
         byte_buffer_destroy(steps);
-        heap_buf_destroy(&text_after);
+        byte_buffer_destroy(text_after);
         sel_set_destroy(post);
     }
     sel_set_destroy(pre);
-    heap_buf_destroy(&text_before);
+    byte_buffer_destroy(text_before);
     TEST_ASSERT(goal_cols_reset(goals, sel_set_count(set)) == STATUS_OK);
 }
 
@@ -339,12 +335,12 @@ static void do_edit(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* goa
 
 static void run_seed(uint64_t seed) {
     uint64_t rng = seed * 0x1234567ULL + 99;
-    HeapBuf initial = { 0 };
-    heap_buf_init(&initial);
-    random_text(&rng, &initial);
+    ByteBuffer* initial = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &initial) == STATUS_OK);
+    random_text(&rng, initial);
     Buffer* buf = nullptr;
-    buf_from_bytes(&buf, slice_from_parts(initial.data, initial.len));
-    heap_buf_destroy(&initial);
+    buf_from_bytes(&buf, byte_buffer_slice(initial));
+    byte_buffer_destroy(initial);
     SelectionSet* set = nullptr;
     random_set(&rng, buffer_total_bytes(buf), &set);
     GoalCols goals = { 0 };

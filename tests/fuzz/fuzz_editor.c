@@ -8,9 +8,10 @@
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "core/proc.h"
@@ -202,29 +203,33 @@ static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
     return bound == 0 ? 0 : splitmix64(rng) % bound;
 }
 
-static void random_text(uint64_t* rng, HeapBuf* out) {
+static void random_text(uint64_t* rng, ByteBuffer* out) {
     uint64_t tokens = 1 + rng_range(rng, 50);
     for (uint64_t i = 0; i < tokens; i += 1) {
         ByteSlice s = slice_from_cstr(TEXT_TOKENS[rng_range(rng, TEXT_TOKEN_COUNT)]);
-        TEST_ASSERT(heap_buf_append(out, s.ptr, s.len) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(out, s) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(out, "", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
 }
 
-static void read_all(const Buffer* buf, HeapBuf* out) {
-    TEST_ASSERT(heap_buf_resize(out, buffer_total_bytes(buf)) == STATUS_OK);
-    if (out->len > 0) {
-        TEST_ASSERT(buffer_read(buf, 0, out->len, out->data) == STATUS_OK);
+static void read_all(const Buffer* buf, ByteBuffer* out) {
+    u64 total = buffer_total_bytes(buf);
+    TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
+    if (total > 0) {
+        TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
     }
 }
 
-static bool text_equals(const Buffer* buf, const HeapBuf* want) {
-    HeapBuf got = { 0 };
-    heap_buf_init(&got);
-    read_all(buf, &got);
+static bool text_equals(const Buffer* buf, const ByteBuffer* want) {
+    ByteBuffer* got = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &got) == STATUS_OK);
+    read_all(buf, got);
+    u64 got_len = byte_buffer_length(got);
+    u64 want_len = byte_buffer_length(want);
     bool same =
-        got.len == want->len && (got.len == 0 || memcmp(got.data, want->data, got.len) == 0);
-    heap_buf_destroy(&got);
+        got_len == want_len
+        && (got_len == 0 || memcmp(byte_buffer_data(got), byte_buffer_data(want), got_len) == 0);
+    byte_buffer_destroy(got);
     return same;
 }
 
@@ -260,14 +265,15 @@ static void check_editor(const Fx* fx) {
 }
 
 typedef struct {
-    HeapBuf text;
+    ByteBuffer* text;
     SelectionSet* sel;
     uint32_t groups;
     bool armed;
 } Snapshot;
 
 static void snapshot_take(Snapshot* snap, const Fx* fx) {
-    heap_buf_init(&snap->text);
+    snap->text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &snap->text) == STATUS_OK);
     snap->sel = nullptr;
     snap->armed = false;
     const Workspace* ws = &fx->ws;
@@ -276,35 +282,36 @@ static void snapshot_take(Snapshot* snap, const Fx* fx) {
         || ws_focused_buffer_const(ws)->group_open) {
         return;
     }
-    read_all(fx_buf_c(fx), &snap->text);
+    read_all(fx_buf_c(fx), snap->text);
     TEST_ASSERT(sel_set_clone(allocator_heap(), fx_view_c(fx)->sel, &snap->sel) == STATUS_OK);
     snap->groups = undo_tree_group_count(buffer_undo_tree(fx_buf_c(fx)));
     snap->armed = true;
 }
 
 static void snapshot_release(Snapshot* snap) {
-    heap_buf_destroy(&snap->text);
+    byte_buffer_destroy(snap->text);
+    snap->text = nullptr;
     sel_set_destroy(snap->sel);
     snap->sel = nullptr;
 }
 
 static void roundtrip_check(Fx* fx, const Snapshot* before) {
-    HeapBuf after_text = { 0 };
+    ByteBuffer* after_text = nullptr;
     SelectionSet* after_sel = nullptr;
     TEST_ASSERT(sel_set_clone(allocator_heap(), fx_view(fx)->sel, &after_sel) == STATUS_OK);
-    heap_buf_init(&after_text);
-    read_all(fx_buf(fx), &after_text);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &after_text) == STATUS_OK);
+    read_all(fx_buf(fx), after_text);
 
     keys(fx, "u");
-    TEST_ASSERT(text_equals(fx_buf(fx), &before->text));
+    TEST_ASSERT(text_equals(fx_buf(fx), before->text));
     TEST_ASSERT(sel_set_equal(fx_view(fx)->sel, before->sel));
     check_editor(fx);
     keys(fx, "U");
-    TEST_ASSERT(text_equals(fx_buf(fx), &after_text));
+    TEST_ASSERT(text_equals(fx_buf(fx), after_text));
     TEST_ASSERT(sel_set_equal(fx_view(fx)->sel, after_sel));
     check_editor(fx);
 
-    heap_buf_destroy(&after_text);
+    byte_buffer_destroy(after_text);
     sel_set_destroy(after_sel);
 }
 
@@ -324,11 +331,11 @@ static void drain_filter(Fx* fx) {
 
 static void send_random_key(Fx* fx, uint64_t* rng) {
     if (rng_range(rng, 40) == 0) {
-        HeapBuf pasted = { 0 };
-        heap_buf_init(&pasted);
-        random_text(rng, &pasted);
-        fx_paste(fx, (const char*)pasted.data);
-        heap_buf_destroy(&pasted);
+        ByteBuffer* pasted = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pasted) == STATUS_OK);
+        random_text(rng, pasted);
+        fx_paste(fx, (const char*)byte_buffer_data(pasted));
+        byte_buffer_destroy(pasted);
         return;
     }
     if (fx->ws.mode == MODE_INSERT && rng_range(rng, 4) == 0) {
@@ -339,25 +346,30 @@ static void send_random_key(Fx* fx, uint64_t* rng) {
     drain_filter(fx);
 }
 
-static void open_fixture(Fx* fx, const HeapBuf* text, const HeapBuf* path, uint16_t cols) {
-    FILE* f = fopen((const char*)path->data, "wb");
+static void open_fixture(Fx* fx, const ByteBuffer* text, const ByteBuffer* path, uint16_t cols) {
+    const u8* path_data = byte_buffer_data(path);
+    u64 path_len = byte_buffer_length(path);
+    u64 text_len = byte_buffer_length(text);
+    FILE* f = fopen((const char*)path_data, "wb");
     TEST_ASSERT(f != nullptr);
-    TEST_ASSERT(fwrite(text->data, 1, (size_t)text->len - 1U, f) == (size_t)text->len - 1U);
+    TEST_ASSERT(
+        fwrite(byte_buffer_data(text), 1, (size_t)text_len - 1U, f) == (size_t)text_len - 1U
+    );
     TEST_ASSERT(fclose(f) == 0);
     *fx = (Fx){ .now = FX_SECOND_NS };
     TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
-    ByteSlice path_s = slice_from_parts(path->data, path->len - 1U);
+    ByteSlice path_s = slice_from_parts(path_data, path_len - 1U);
     TEST_ASSERT(ws_open(&fx->ws, fx->frame, path_s, 6, cols) == STATUS_OK);
     TEST_ASSERT(cell_grid_create(allocator_heap(), 6, cols, &fx->grid) == STATUS_OK);
 }
 
-static void run_seed(uint64_t seed, const HeapBuf* path) {
+static void run_seed(uint64_t seed, const ByteBuffer* path) {
     uint64_t rng = seed * 0x2545F4914F6CDD1DULL + 1U;
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    random_text(&rng, &text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    random_text(&rng, text);
     Fx fx = { 0 };
-    open_fixture(&fx, &text, path, u16_from_u64(8ULL + rng_range(&rng, 30)));
+    open_fixture(&fx, text, path, u16_from_u64(8ULL + rng_range(&rng, 30)));
     fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
     fx_view(&fx)->cfg.wordwrap = rng_range(&rng, 2) == 0;
     fx.ws.options.expandtab = rng_range(&rng, 3) != 0;
@@ -366,9 +378,9 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
     fx.ws.job_step_bytes = rng_range(&rng, 3) == 0 ? JOB_BYTES_UNLIMITED : 1U + rng_range(&rng, 24);
     UndoId base = undo_tree_current(buffer_undo_tree(fx_buf(&fx)));
     TEST_ASSERT(undo_id_eq(base, undo_tree_root(buffer_undo_tree(fx_buf(&fx)))));
-    HeapBuf base_text = { 0 };
-    heap_buf_init(&base_text);
-    read_all(fx_buf(&fx), &base_text);
+    ByteBuffer* base_text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &base_text) == STATUS_OK);
+    read_all(fx_buf(&fx), base_text);
 
     for (uint32_t step = 0; step < FUZZ_KEYS_PER_SEED; step += 1) {
         Snapshot snap = { 0 };
@@ -417,16 +429,16 @@ static void run_seed(uint64_t seed, const HeapBuf* path) {
         check_editor(&fx);
     }
     TEST_ASSERT(undo_id_eq(undo_tree_current(buffer_undo_tree(fx_buf(&fx))), base));
-    TEST_ASSERT(text_equals(fx_buf(&fx), &base_text));
-    heap_buf_destroy(&base_text);
-    heap_buf_destroy(&text);
+    TEST_ASSERT(text_equals(fx_buf(&fx), base_text));
+    byte_buffer_destroy(base_text);
+    byte_buffer_destroy(text);
     fx_destroy(&fx);
 }
 
-static ExecStatus make_path(HeapBuf* path, const HeapBuf* dir) {
-    ExecStatus st = heap_buf_append(path, dir->data, dir->len);
+static ExecStatus make_path(ByteBuffer* path, const ByteBuffer* dir) {
+    ExecStatus st = byte_buffer_append(path, byte_buffer_slice(dir));
     if (st == STATUS_OK) {
-        st = heap_buf_append(path, "/fuzz.txt", 10);
+        st = byte_buffer_append(path, slice_from_parts((const u8*)"/fuzz.txt", 10));
     }
     return st;
 }
@@ -434,24 +446,21 @@ static ExecStatus make_path(HeapBuf* path, const HeapBuf* dir) {
 int main(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf path = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&path);
-    ByteBuffer* tmp_dir = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
-    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
-    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
-    byte_buffer_destroy(tmp_dir);
-    TEST_ASSERT(make_path(&path, &dir) == STATUS_OK);
+    ByteBuffer* dir = nullptr;
+    ByteBuffer* path = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    TEST_ASSERT(make_path(path, dir) == STATUS_OK);
     for (uint32_t seed = 1; seed <= FUZZ_SEEDS; seed += 1) {
-        run_seed(seed, &path);
+        run_seed(seed, path);
     }
-    (void)fs_unlink(scratch, slice_from_parts(path.data, path.len - 1U));
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&path);
-    heap_buf_destroy(&dir);
+    (void)fs_unlink(
+        scratch, slice_from_parts(byte_buffer_data(path), byte_buffer_length(path) - 1U)
+    );
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
     fprintf(stdout, "Ran %u seeds x %u keys successfully.\n", FUZZ_SEEDS, FUZZ_KEYS_PER_SEED);
     return 0;

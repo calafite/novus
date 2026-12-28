@@ -5,7 +5,7 @@
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -54,10 +54,7 @@ static bool message_starts_with(const Fx* fx, const char* prefix) {
 
 static bool last_pattern_is(const Fx* fx, const char* expect) {
     return fx->ws.last_search.has_pattern
-           && slice_eq(
-               slice_from_parts(fx->ws.last_search.pattern.data, fx->ws.last_search.pattern.len),
-               slice_from_cstr(expect)
-           );
+           && slice_eq(byte_buffer_slice(fx->ws.last_search.pattern), slice_from_cstr(expect));
 }
 
 static uint32_t run_to_completion(Fx* fx) {
@@ -198,7 +195,7 @@ static void test_search_prompt_ignores_tab_completion(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/q<Tab>");
-    TEST_ASSERT(fx.ws.prompt.text.len == 1);
+    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) == 1);
     TEST_ASSERT(!fx.ws.prompt.completing);
     keys(&fx, "<Esc>");
     fx_destroy(&fx);

@@ -1,9 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -248,14 +250,15 @@ static void test_match_bracket(void) {
 
 static void test_scan_limit(void) {
     uint64_t body = TEXTOBJ_SCAN_LIMIT + 4096;
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    TEST_ASSERT(heap_buf_resize(&text, body + 2) == STATUS_OK);
-    core_memset(text.data, 'x', text.len);
-    text.data[0] = '(';
-    text.data[body + 1] = ')';
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(text, body + 2) == STATUS_OK);
+    u8* text_data = byte_buffer_mutable_data(text);
+    core_memset(text_data, 'x', byte_buffer_length(text));
+    text_data[0] = '(';
+    text_data[body + 1] = ')';
     Buffer* buf = nullptr;
-    buf_from_bytes(&buf, slice_from_parts(text.data, text.len));
+    buf_from_bytes(&buf, byte_buffer_slice(text));
     SelectionSet* set = nullptr;
     TextObjSpec spec = { 0 };
     TEST_ASSERT(textobj_spec_from_char('(', &spec));
@@ -271,7 +274,7 @@ static void test_scan_limit(void) {
     expect_set(set, SELS(fwd(body, body + 1)));
     sel_set_destroy(set);
     buffer_destroy(buf);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 int main(void) {

@@ -5,7 +5,7 @@
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -681,7 +681,7 @@ static void test_substitute_completes_in_name_table(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, ":subs<Tab>");
-    TEST_ASSERT(fx.ws.prompt.text.len == 10);
+    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) == 10);
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
 }

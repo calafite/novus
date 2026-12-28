@@ -5,8 +5,8 @@
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -584,9 +584,7 @@ static bool focused_path_is(const TreeFx* tf, const char* rel) {
     const BufferSlot* slot = ws_focused_buffer_const(&tf->fx.ws);
     char want[400];
     test_fmt(want, sizeof(want), "%s/%s", tf->tmp.dir, rel);
-    return slice_eq(
-        slice_from_parts(slot->real_path.data, slot->real_path.len), slice_from_cstr(want)
-    );
+    return slice_eq(byte_buffer_slice(slot->real_path), slice_from_cstr(want));
 }
 
 static void test_navigation_keys(void) {
@@ -802,7 +800,7 @@ static void test_scratch_replacement(void) {
 }
 
 static void clear_prompt(Fx* fx) {
-    while (fx->ws.prompt.text.len > 0) {
+    while (byte_buffer_length(fx->ws.prompt.text) > 0) {
         keys(fx, "<BS>");
     }
 }
@@ -814,9 +812,7 @@ static void test_add_file_and_directory(void) {
     select_rel(&tf, "alpha");
     keys(fx, "a");
     TEST_ASSERT(fx->ws.mode == MODE_COMMAND && fx->ws.prompt.kind == PROMPT_TREE_ADD);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len), slice_from_cstr("alpha/")
-    ));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr("alpha/")));
     keys(fx, "new.txt<CR>");
     TEST_ASSERT(fx->ws.mode == MODE_NORMAL && fx->ws.tree.focused);
     TEST_ASSERT(tmp_exists(&tf.tmp, "alpha/new.txt"));
@@ -826,7 +822,7 @@ static void test_add_file_and_directory(void) {
 
     select_rel(&tf, "Beta.md");
     keys(fx, "a");
-    TEST_ASSERT(fx->ws.prompt.text.len == 0);
+    TEST_ASSERT(byte_buffer_length(fx->ws.prompt.text) == 0);
     keys(fx, "x/y/z/<CR>");
     TEST_ASSERT(tmp_exists(&tf.tmp, "x/y/z"));
     TEST_ASSERT(selected_is(&tf, "x/y/z"));
@@ -880,10 +876,7 @@ static void test_rename(void) {
     select_rel(&tf, "file2.txt");
     keys(fx, "r");
     TEST_ASSERT(fx->ws.prompt.kind == PROMPT_TREE_RENAME);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len),
-        slice_from_cstr("file2.txt")
-    ));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr("file2.txt")));
     clear_prompt(fx);
     keys(fx, "renamed.txt<CR>");
     TEST_ASSERT(!tmp_exists(&tf.tmp, "file2.txt"));
@@ -1140,7 +1133,8 @@ static void test_reveal_on_focus(void) {
     keys(fx, ":tree-toggle<CR>");
     TEST_ASSERT(fx->ws.tree.visible && !fx->ws.tree.focused);
     TEST_ASSERT(
-        selected_is(&tf, "alpha/deep/leaf.c") || ws_focused_buffer_const(&fx->ws)->real_path.len > 0
+        selected_is(&tf, "alpha/deep/leaf.c")
+        || byte_buffer_length(ws_focused_buffer_const(&fx->ws)->real_path) > 0
     );
     tree_fx_destroy(&tf);
 }

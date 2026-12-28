@@ -314,7 +314,7 @@ void ws_reset_command_state(Workspace* workspace) {
  * @return borrowed slice viewing current output bytes.
  */
 ByteSlice ws_output(const Workspace* workspace) {
-    return slice_from_parts(workspace->output.data, workspace->output.len);
+    return byte_buffer_slice(workspace->output);
 }
 
 /**
@@ -323,7 +323,7 @@ ByteSlice ws_output(const Workspace* workspace) {
  * @param workspace non-null workspace handle.
  */
 void ws_clear_output(Workspace* workspace) {
-    workspace->output.len = 0;
+    byte_buffer_clear(workspace->output);
 }
 
 /**
@@ -664,7 +664,7 @@ static ExecStatus slot_alloc(Workspace* workspace, BufferId* out_id) {
         slab_free(workspace->buffers, slot_idx);
         return status;
     }
-    heap_buf_init(&slot->real_path);
+    slot->real_path = nullptr;
     lsp_doc_init(&slot->lsp);
     words_init(&slot->words);
     gsign_slot_init(&slot->signs);
@@ -681,7 +681,8 @@ static void slot_clear_fields(BufferSlot* slot) {
     slot_detach_obs(slot);
     buffer_destroy(slot->buf);
     slot->buf = nullptr;
-    heap_buf_destroy(&slot->real_path);
+    byte_buffer_destroy(slot->real_path);
+    slot->real_path = nullptr;
     syntax_cache_destroy(slot->syntax);
     slot->syntax = nullptr;
     grammar_parse_destroy(slot->gparse);
@@ -730,7 +731,22 @@ static void slot_destroy(Workspace* workspace, BufferId id) {
  * @param out_path non-null heap buffer receiving the resolved path.
  * @return success status STATUS_OK, or an out-of-memory error.
  */
-static ExecStatus resolve_path(Arena* scratch, ByteSlice path, HeapBuf* out_path) {
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
+
+/**
+ * resolve a target file path to its canonical path, falling back to the raw input path.
+ *
+ * @param scratch scratch arena for filesystem resolution.
+ * @param path file path to resolve.
+ * @param out_path non-null byte buffer handle receiving the resolved path.
+ * @return success status STATUS_OK, or an out-of-memory error.
+ */
+static ExecStatus resolve_path(Arena* scratch, ByteSlice path, ByteBuffer** out_path) {
     ByteBuffer* resolved = nullptr;
     ExecStatus status = byte_buffer_create(allocator_heap(), 0, &resolved);
     if (status == STATUS_OK) {
@@ -740,8 +756,11 @@ static ExecStatus resolve_path(Arena* scratch, ByteSlice path, HeapBuf* out_path
     if (status == STATUS_OK) {
         src = byte_buffer_slice(resolved);
     }
-    out_path->len = 0;
-    status = heap_buf_append(out_path, src.ptr, src.len);
+    status = ensure_buf(out_path);
+    if (status == STATUS_OK) {
+        byte_buffer_clear(*out_path);
+        status = byte_buffer_append(*out_path, src);
+    }
     byte_buffer_destroy(resolved);
     return status;
 }
@@ -841,8 +860,8 @@ BufferId ws_buffer_find_path(const Workspace* workspace, ByteSlice real_path) {
     assert(workspace != nullptr);
     for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(workspace, id)) {
-        const HeapBuf* have = &ws_slot_ref(workspace, id)->real_path;
-        if (have->len > 0 && slice_eq(slice_from_parts(have->data, have->len), real_path)) {
+        ByteSlice have = byte_buffer_slice(ws_slot_ref(workspace, id)->real_path);
+        if (have.len > 0 && slice_eq(have, real_path)) {
             return id;
         }
     }
@@ -945,7 +964,7 @@ static ExecStatus load_new_file(
     Workspace* workspace,
     Arena* scratch,
     ByteSlice path,
-    HeapBuf* real,
+    ByteBuffer** real,
     BufferId* out_id
 ) {
     BufferId id = BUFFER_NULL;
@@ -965,9 +984,9 @@ static ExecStatus load_new_file(
         slot_destroy(workspace, id);
         return status;
     }
-    heap_buf_destroy(&slot->real_path);
+    byte_buffer_destroy(slot->real_path);
     slot->real_path = *real;
-    *real = (HeapBuf){ 0 };
+    *real = nullptr;
     status = detect_syntax(workspace, slot, path);
     if (status == STATUS_OK) {
         status = lsp_sync_buffer(&workspace->lsp, id.raw);
@@ -1002,22 +1021,21 @@ static ExecStatus load_new_file(
     if (path.len == 0) {
         return STATUS_ERR_INVALID;
     }
-    HeapBuf real = { 0 };
-    heap_buf_init(&real);
+    ByteBuffer* real = nullptr;
     ExecStatus status = resolve_path(scratch, path, &real);
     if (status != STATUS_OK) {
-        heap_buf_destroy(&real);
+        byte_buffer_destroy(real);
         return status;
     }
-    BufferId found = ws_buffer_find_path(workspace, slice_from_parts(real.data, real.len));
+    BufferId found = ws_buffer_find_path(workspace, byte_buffer_slice(real));
     if (!buffer_id_is_null(found)) {
-        heap_buf_destroy(&real);
+        byte_buffer_destroy(real);
         *out_id = found;
         return STATUS_OK;
     }
     BufferId id = BUFFER_NULL;
     status = load_new_file(workspace, scratch, path, &real, &id);
-    heap_buf_destroy(&real);
+    byte_buffer_destroy(real);
     if (status != STATUS_OK) {
         return status;
     }
@@ -1077,7 +1095,7 @@ static ExecStatus open_reload_buf(
     Arena* scratch,
     ByteSlice path,
     Buffer** out_buf,
-    HeapBuf* out_real
+    ByteBuffer** out_real
 ) {
     Buffer* next = nullptr;
     TRY(buffer_open_file(allocator_heap(), scratch, path, WS_MMAP_THRESHOLD, &next));
@@ -1090,7 +1108,8 @@ static ExecStatus open_reload_buf(
     }
     ExecStatus status = resolve_path(scratch, path, out_real);
     if (status != STATUS_OK) {
-        heap_buf_destroy(out_real);
+        byte_buffer_destroy(*out_real);
+        *out_real = nullptr;
         buffer_destroy(next);
         return status;
     }
@@ -1126,15 +1145,14 @@ static ExecStatus open_reload_buf(
     ByteSlice path_copy = slice_empty();
     TRY(arena_copy_slice(scratch, buffer_file_path(slot->buf), &path_copy));
     Buffer* next = nullptr;
-    HeapBuf real = { 0 };
-    heap_buf_init(&real);
+    ByteBuffer* real = nullptr;
     TRY(open_reload_buf(workspace, scratch, path_copy, &next, &real));
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
     lsp_detach_buffer(&workspace->lsp, id.raw);
     slot_detach_obs(slot);
     buffer_destroy(slot->buf);
-    heap_buf_destroy(&slot->real_path);
+    byte_buffer_destroy(slot->real_path);
     slot->buf = next;
     slot->real_path = real;
     syntax_cache_reset(slot->syntax);
@@ -1380,17 +1398,16 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
     assert(workspace != nullptr);
     assert(new_path.len > 0);
     BufferSlot* slot = ws_slot_mut(workspace, id);
-    HeapBuf real = { 0 };
-    heap_buf_init(&real);
+    ByteBuffer* real = nullptr;
     ExecStatus status = resolve_path(scratch, new_path, &real);
     if (status == STATUS_OK) {
         status = buffer_set_file_path(slot->buf, new_path);
     }
     if (status != STATUS_OK) {
-        heap_buf_destroy(&real);
+        byte_buffer_destroy(real);
         return status;
     }
-    heap_buf_destroy(&slot->real_path);
+    byte_buffer_destroy(slot->real_path);
     slot->real_path = real;
     slot->git_fresh = false;
     gsign_slot_mark_stale(&slot->signs);
@@ -1578,28 +1595,40 @@ static ExecStatus remap_one_steps(
  * @param workspace non-null workspace handle.
  */
 static void destroy_scratch(Workspace* workspace) {
-    heap_buf_destroy(&workspace->job.search.hits);
+    byte_buffer_destroy(workspace->job.search.hits);
+    workspace->job.search.hits = nullptr;
     sel_set_destroy(workspace->job.structural.src);
     workspace->job.structural.src = nullptr;
-    heap_buf_destroy(&workspace->job.structural.hits);
+    byte_buffer_destroy(workspace->job.structural.hits);
+    workspace->job.structural.hits = nullptr;
     byte_buffer_destroy(workspace->job.structural.text);
     workspace->job.structural.text = nullptr;
-    heap_buf_destroy(&workspace->job.structural.tmpl);
-    heap_buf_destroy(&workspace->job.structural.slices);
-    heap_buf_destroy(&workspace->last_search.pattern);
+    byte_buffer_destroy(workspace->job.structural.tmpl);
+    workspace->job.structural.tmpl = nullptr;
+    byte_buffer_destroy(workspace->job.structural.slices);
+    workspace->job.structural.slices = nullptr;
+    byte_buffer_destroy(workspace->last_search.pattern);
+    workspace->last_search.pattern = nullptr;
     sel_set_destroy(workspace->prompt.orig_sel);
     workspace->prompt.orig_sel = nullptr;
-    heap_buf_destroy(&workspace->prompt.seed);
-    heap_buf_destroy(&workspace->prompt.cands);
-    heap_buf_destroy(&workspace->prompt.draft);
-    heap_buf_destroy(&workspace->prompt.text);
+    byte_buffer_destroy(workspace->prompt.seed);
+    workspace->prompt.seed = nullptr;
+    byte_buffer_destroy(workspace->prompt.cands);
+    workspace->prompt.cands = nullptr;
+    byte_buffer_destroy(workspace->prompt.draft);
+    workspace->prompt.draft = nullptr;
+    byte_buffer_destroy(workspace->prompt.text);
+    workspace->prompt.text = nullptr;
     for (u32 kind = 0; kind < PROMPT_HIST_COUNT; kind += 1U) {
         for (u32 entry = 0; entry < PROMPT_HIST_CAP; entry += 1U) {
-            heap_buf_destroy(&workspace->prompt_hist[kind].entries[entry]);
+            byte_buffer_destroy(workspace->prompt_hist[kind].entries[entry]);
+            workspace->prompt_hist[kind].entries[entry] = nullptr;
         }
     }
-    heap_buf_destroy(&workspace->scratch_buf);
-    heap_buf_destroy(&workspace->output);
+    byte_buffer_destroy(workspace->scratch_buf);
+    workspace->scratch_buf = nullptr;
+    byte_buffer_destroy(workspace->output);
+    workspace->output = nullptr;
     byte_buffer_destroy(workspace->undo_steps);
     workspace->undo_steps = nullptr;
 }
@@ -1703,26 +1732,26 @@ static ExecStatus init_pools(Workspace* workspace) {
  */
 static void init_scratch(Workspace* workspace) {
     workspace->undo_steps = nullptr;
-    heap_buf_init(&workspace->output);
-    heap_buf_init(&workspace->scratch_buf);
-    heap_buf_init(&workspace->prompt.text);
-    heap_buf_init(&workspace->prompt.draft);
+    workspace->output = nullptr;
+    workspace->scratch_buf = nullptr;
+    workspace->prompt.text = nullptr;
+    workspace->prompt.draft = nullptr;
     workspace->prompt.hist_cursor = -1;
-    heap_buf_init(&workspace->prompt.seed);
-    heap_buf_init(&workspace->prompt.cands);
+    workspace->prompt.seed = nullptr;
+    workspace->prompt.cands = nullptr;
     workspace->prompt.orig_sel = nullptr;
     for (u32 kind = 0; kind < PROMPT_HIST_COUNT; kind += 1U) {
         for (u32 entry = 0; entry < PROMPT_HIST_CAP; entry += 1U) {
-            heap_buf_init(&workspace->prompt_hist[kind].entries[entry]);
+            workspace->prompt_hist[kind].entries[entry] = nullptr;
         }
     }
-    heap_buf_init(&workspace->last_search.pattern);
-    heap_buf_init(&workspace->job.search.hits);
+    workspace->last_search.pattern = nullptr;
+    workspace->job.search.hits = nullptr;
     workspace->job.structural.src = nullptr;
-    heap_buf_init(&workspace->job.structural.hits);
+    workspace->job.structural.hits = nullptr;
     workspace->job.structural.text = nullptr;
-    heap_buf_init(&workspace->job.structural.tmpl);
-    heap_buf_init(&workspace->job.structural.slices);
+    workspace->job.structural.tmpl = nullptr;
+    workspace->job.structural.slices = nullptr;
 }
 
 /**

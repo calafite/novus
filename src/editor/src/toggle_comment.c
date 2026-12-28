@@ -8,6 +8,8 @@
 
 #include "buffer/buffer.h"
 #include "config/langconf.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -64,15 +66,18 @@
  * @param line index to add.
  * @return success on append or allocation failure.
  */
-[[nodiscard]] static ExecStatus add_line(HeapBuf* lines, u64* line_count, u64 line) {
+[[nodiscard]] static ExecStatus add_line(ByteBuffer* lines, u64* line_count, u64 line) {
     const u64 count = *line_count;
-    const u64* items = reinterpret_cast(const u64*, lines->data);
+    const u64* items =
+        reinterpret_cast(const u64*, reinterpret_cast(const void*, byte_buffer_data(lines)));
     for (u64 index = 0; index < count; index += 1U) {
         if (items[index] == line) {
             return STATUS_OK;
         }
     }
-    ExecStatus status = heap_buf_append(lines, &line, static_cast(u64, sizeof(line)));
+    ExecStatus status = byte_buffer_append(
+        lines, slice_from_parts(reinterpret_cast(const u8*, &line), static_cast(u64, sizeof(line)))
+    );
     if (status == STATUS_OK) {
         *line_count += 1U;
     }
@@ -90,7 +95,7 @@
 [[nodiscard]] static ExecStatus collect_lines(
     const Buffer* buffer,
     const SelectionSet* selections,
-    HeapBuf* lines
+    ByteBuffer* lines
 ) {
     u64 line_count = 0;
     const Selection* items = sel_set_items(selections);
@@ -288,13 +293,16 @@
     }
     BufferSlot* slot = ws_focused_buffer(workspace);
     View* view = ws_focused_view(workspace);
-    HeapBuf lines = { 0 };
+    ByteBuffer* lines = nullptr;
     TextEditList edits = { 0 };
-    heap_buf_init(&lines);
     tedit_init(&edits);
-    ExecStatus status = collect_lines(slot->buf, view->sel, &lines);
-    const u64 count = lines.len / static_cast(u64, sizeof(u64));
-    const u64* indexes = reinterpret_cast(const u64*, lines.data);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &lines);
+    if (status == STATUS_OK) {
+        status = collect_lines(slot->buf, view->sel, lines);
+    }
+    const u64 count = byte_buffer_length(lines) / static_cast(u64, sizeof(u64));
+    const u64* indexes =
+        reinterpret_cast(const u64*, reinterpret_cast(const void*, byte_buffer_data(lines)));
     bool all_commented = count > 0U;
     for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
         u64 start = 0;
@@ -320,6 +328,6 @@
         status = tedit_apply(workspace, view->buffer, &edits);
     }
     tedit_destroy(&edits);
-    heap_buf_destroy(&lines);
+    byte_buffer_destroy(lines);
     return status;
 }

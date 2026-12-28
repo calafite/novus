@@ -8,6 +8,7 @@
 
 #include "buffer/buffer.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
@@ -1239,7 +1240,7 @@ typedef struct {
         .row = row,
         .start_col = narrow_u16(label.len),
         .avail = narrow_u16(static_cast(u64, workspace->cols) - label.len),
-        .text = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len),
+        .text = byte_buffer_slice(workspace->prompt.text),
         .cursor_bytes = workspace->prompt.cursor,
         .width_mode = workspace->options.layout.width_mode,
         .style = style,
@@ -1513,7 +1514,7 @@ typedef struct {
     const PickerState* picker = &workspace->picker;
     const Theme* theme = workspace->theme;
     WidthMode width_mode = workspace->options.layout.width_mode;
-    ByteSlice query = slice_from_parts(picker->query.data, picker->query.len);
+    ByteSlice query = byte_buffer_slice(picker->query);
     CellStyle style = {
         .foreground = theme_role_color(theme, THEME_ROLE_PICKER_FG),
         .background = theme_role_color(theme, THEME_ROLE_PICKER_BG),
@@ -1644,7 +1645,7 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
         .row = query_row,
         .start_col = narrow_u16(static_cast(u32, box->box_x) + 3U),
         .avail = narrow_u16(static_cast(u32, box->inner_w) - 2U),
-        .text = slice_from_parts(picker->query.data, picker->query.len),
+        .text = byte_buffer_slice(picker->query),
         .cursor_bytes = picker->cursor,
         .width_mode = workspace->options.layout.width_mode,
         .style = picker_style,
@@ -1686,7 +1687,7 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
         .attrs = 0U,
     };
     ByteSlice vbar = slice_from_cstr("\xE2\x94\x82");
-    ByteSlice query = slice_from_parts(picker->query.data, picker->query.len);
+    ByteSlice query = byte_buffer_slice(picker->query);
     u16 inner_x = narrow_u16(static_cast(u32, box->box_x) + 1U);
     u16 right_x = narrow_u16(static_cast(u32, box->box_x) + box->box_w - 1U);
 
@@ -1908,7 +1909,7 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
     for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_buffer_next_id(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
-        ByteSlice real = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        ByteSlice real = byte_buffer_slice(slot->real_path);
         if (real.len == 0U || !tree_path_covers(path, real, is_dir)) {
             continue;
         }

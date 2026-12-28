@@ -1,20 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/allocator.h"
 #include "core/slice.h"
 #include "core/types.h"
-
-/* Transitional dynamic buffer retained until upper modules migrate to ByteBuffer. */
-typedef struct {
-    u8* data;
-    u64 len;
-    u64 cap;
-} HeapBuf;
 
 typedef struct MappedBuffer MappedBuffer;
 
@@ -85,51 +78,6 @@ void core_memmove(void* target, const void* source, u64 length);
  * @param length number of bytes to fill
  */
 void core_memset(void* target, u8 value, u64 length);
-
-/**
- * initialize a transitional HeapBuf to the empty state.
- *
- * @param buffer non-null buffer to initialize
- */
-void heap_buf_init(HeapBuf* buffer);
-
-/**
- * reserve capacity for at least needed_capacity bytes in a transitional HeapBuf.
- *
- * @param buffer non-null buffer to grow
- * @param needed_capacity minimum byte capacity required
- * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size overflow, or
- * STATUS_ERR_OOM
- */
-[[nodiscard]] ExecStatus heap_buf_reserve(HeapBuf* buffer, u64 needed_capacity);
-
-/**
- * resize a transitional HeapBuf to new_length bytes, zero-filling newly grown bytes.
- *
- * @param buffer non-null buffer to resize
- * @param new_length desired logical length in bytes
- * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on size overflow, or
- * STATUS_ERR_OOM
- */
-[[nodiscard]] ExecStatus heap_buf_resize(HeapBuf* buffer, u64 new_length);
-
-/**
- * append length raw bytes to a transitional HeapBuf.
- *
- * @param buffer non-null destination buffer
- * @param data source bytes, must be non-null when length is nonzero
- * @param length number of bytes to append
- * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on overflow, or
- * STATUS_ERR_OOM
- */
-[[nodiscard]] ExecStatus heap_buf_append(HeapBuf* buffer, const void* data, u64 length);
-
-/**
- * release backing storage of a transitional HeapBuf and reset its fields to zero.
- *
- * @param buffer non-null buffer to destroy
- */
-void heap_buf_destroy(HeapBuf* buffer);
 
 /**
  * create an empty MappedBuffer handle owned by allocator.

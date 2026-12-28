@@ -5,8 +5,8 @@
  */
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -190,20 +190,18 @@ static void test_parse_keeps_order_and_bounds(void) {
     expect_hunk(list, 1, 20, 1, GIT_HUNK_MODIFIED);
 
     uint64_t headers = (uint64_t)GIT_HUNK_MAX + 100U;
-    HeapBuf big = { 0 };
-    heap_buf_init(&big);
+    ByteBuffer* big = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &big) == STATUS_OK);
     for (uint64_t i = 0; i < headers; i += 1U) {
         char line[64];
         test_fmt(line, sizeof(line), "@@ -%" PRIu64 " +%" PRIu64 " @@\n", i + 1U, i + 1U);
-        TEST_ASSERT(heap_buf_append(&big, line, strlen(line)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(big, slice_from_cstr(line)) == STATUS_OK);
     }
-    TEST_ASSERT(
-        git_diff_parse(allocator_heap(), slice_from_parts(big.data, big.len), &list) == STATUS_OK
-    );
+    TEST_ASSERT(git_diff_parse(allocator_heap(), byte_buffer_slice(big), &list) == STATUS_OK);
     TEST_ASSERT(git_hunk_list_count(list) == GIT_HUNK_MAX);
     expect_hunk(list, GIT_HUNK_MAX - 1U, GIT_HUNK_MAX, 1, GIT_HUNK_MODIFIED);
     git_hunk_list_destroy(list);
-    heap_buf_destroy(&big);
+    byte_buffer_destroy(big);
     arena_destroy(arena);
 }
 

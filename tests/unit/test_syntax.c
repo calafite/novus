@@ -4,6 +4,8 @@
  * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -357,22 +359,24 @@ static void test_c_span_capacity_is_bounded(void) {
     syntax_state_table_destroy(table);
 }
 
-static void append_lines(HeapBuf* text, uint32_t count, const char* format) {
+static void append_lines(ByteBuffer* text, uint32_t count, const char* format) {
     for (uint32_t i = 0; i < count; i += 1U) {
         char line[128];
         int32_t len = snprintf(line, sizeof(line), format, i, i);
         TEST_ASSERT(len > 0);
-        TEST_ASSERT(heap_buf_append(text, line, (uint64_t)len) == STATUS_OK);
+        TEST_ASSERT(
+            byte_buffer_append(text, slice_from_parts((const u8*)line, (uint64_t)len)) == STATUS_OK
+        );
     }
 }
 
 static void fx_init_lines(SynFx* fx, uint32_t count, const char* format) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    append_lines(&text, count, format);
-    TEST_ASSERT(heap_buf_append(&text, "", 1) == STATUS_OK);
-    syn_fx_init(fx, LEXER_C, (const char*)text.data);
-    heap_buf_destroy(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    append_lines(text, count, format);
+    TEST_ASSERT(byte_buffer_append(text, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
+    syn_fx_init(fx, LEXER_C, (const char*)byte_buffer_data(text));
+    byte_buffer_destroy(text);
 }
 
 static uint64_t line_start_of(const SynFx* fx, uint64_t line) {
@@ -562,13 +566,14 @@ static void test_engine_comment_opened_at_top_of_large_buffer(void) {
     while (!syntax_is_clean(fx.cache)) {
         TEST_ASSERT(syntax_advance(fx.cache, fx.buf, step) == STATUS_OK);
         steps += 1U;
-        HeapBuf text = { 0 };
-        syn_read_all(&fx, &text);
+        ByteBuffer* text = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+        syn_read_all(&fx, text);
         RefLex ref = { 0 };
-        ref_lex(LEXER_C, text.data, text.len, &ref);
+        ref_lex(LEXER_C, byte_buffer_data(text), byte_buffer_length(text), &ref);
         syn_check_exact_checkpoints(&fx, &ref);
         ref_destroy(&ref);
-        heap_buf_destroy(&text);
+        byte_buffer_destroy(text);
         TEST_ASSERT(steps < 1000);
     }
     TEST_ASSERT(steps >= BIG_LINES / 500U);
@@ -719,19 +724,21 @@ static void test_engine_dirty_edits_accumulate(void) {
 }
 
 static void test_engine_long_lines(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    TEST_ASSERT(heap_buf_append(&text, "/* open ", 8) == STATUS_OK);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("/* open ")) == STATUS_OK);
     for (uint32_t i = 0; i < 20000U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, "a ", 2) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("a ")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&text, "*/ int x;\nint y;\n\"", 18) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("*/ int x;\nint y;\n\"")) == STATUS_OK);
     for (uint32_t i = 0; i < 9000U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, "\xC3\xA9", 2) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\xC3\xA9")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&text, "\"\nint z;", 9) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(text, slice_from_parts((const u8*)"\"\nint z;", 9)) == STATUS_OK
+    );
     SynFx fx = { 0 };
-    syn_fx_init(&fx, LEXER_C, (const char*)text.data);
+    syn_fx_init(&fx, LEXER_C, (const char*)byte_buffer_data(text));
     syn_check_clean(&fx, 1);
     const SyntaxSpan* spans = nullptr;
     uint64_t count = 0;
@@ -752,7 +759,7 @@ static void test_engine_long_lines(void) {
         }
     }
     syn_fx_destroy(&fx);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static void test_engine_reset_and_kind_change(void) {

@@ -5,7 +5,7 @@
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -781,13 +781,13 @@ static void test_command_prompt_popup_click(void) {
     click_at(&fx, 0, second.x + 2U, second.y);
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND && fx.ws.prompt.completing);
     TEST_ASSERT(fx.ws.prompt.match_idx == 1U);
-    uint64_t typed = fx.ws.prompt.text.len;
+    uint64_t typed = byte_buffer_length(fx.ws.prompt.text);
     press_at(&fx, 0, 2, 0);
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND && fx.ws.prompt.match_idx == 1U);
     FX_SELS(&fx, fwd(0, 1));
     double_click_at(&fx, second.x + 2U, second.y);
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND && !fx.ws.prompt.completing);
-    TEST_ASSERT(fx.ws.prompt.text.len >= typed);
+    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) >= typed);
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
 }

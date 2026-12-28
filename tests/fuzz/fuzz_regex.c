@@ -6,7 +6,8 @@
 #include "../unit/regex_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "regex/regex.h"
@@ -77,11 +78,11 @@ static uint32_t rng_below(uint64_t* rng, uint32_t bound) {
     return (uint32_t)(splitmix64(rng) % bound);
 }
 
-static void* zeroed_alloc(HeapBuf* mem, uint64_t size) {
-    heap_buf_init(mem);
-    TEST_ASSERT(heap_buf_resize(mem, size) == STATUS_OK);
-    memset(mem->data, 0, size);
-    return mem->data;
+static void* zeroed_alloc(ByteBuffer** mem, uint64_t size) {
+    *mem = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, mem) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(*mem, size) == STATUS_OK);
+    return byte_buffer_mutable_data(*mem);
 }
 
 static void put_pat(Frag* f, const char* s) {
@@ -503,8 +504,8 @@ typedef struct {
 } RefEnt;
 
 typedef struct {
-    HeapBuf visited;
-    HeapBuf stack;
+    ByteBuffer* visited;
+    ByteBuffer* stack;
 } RefScratch;
 
 static bool ref_token_matches(const RefInst* in, uint32_t cp, bool raw) {
@@ -540,10 +541,11 @@ static bool ref_run(
     uint32_t* out_pos
 ) {
     uint64_t cells = (uint64_t)len * (t->n + 1U);
-    TEST_ASSERT(heap_buf_resize(&sc->visited, cells) == STATUS_OK);
-    memset(sc->visited.data, 0, cells);
-    TEST_ASSERT(heap_buf_resize(&sc->stack, (cells * 2 + 4) * sizeof(RefEnt)) == STATUS_OK);
-    RefEnt* stack = (RefEnt*)(void*)sc->stack.data;
+    TEST_ASSERT(byte_buffer_resize(sc->visited, cells) == STATUS_OK);
+    uint8_t* visited = byte_buffer_mutable_data(sc->visited);
+    memset(visited, 0, cells);
+    TEST_ASSERT(byte_buffer_resize(sc->stack, (cells * 2 + 4) * sizeof(RefEnt)) == STATUS_OK);
+    RefEnt* stack = (RefEnt*)(void*)byte_buffer_mutable_data(sc->stack);
     uint32_t sp = 0;
     stack[sp++] = (RefEnt){ .pc = 0, .pos = start, .slot = REF_NONE, .val = 0 };
     while (sp > 0) {
@@ -555,10 +557,10 @@ static bool ref_run(
         uint32_t pc = e.pc;
         uint32_t pos = e.pos;
         for (;;) {
-            if (sc->visited.data[(uint64_t)pc * (t->n + 1U) + pos] != 0) {
+            if (visited[(uint64_t)pc * (t->n + 1U) + pos] != 0) {
                 break;
             }
-            sc->visited.data[(uint64_t)pc * (t->n + 1U) + pos] = 1;
+            visited[(uint64_t)pc * (t->n + 1U) + pos] = 1;
             const RefInst* in = &code[pc];
             bool done = false;
             switch ((RefOp)in->op) {
@@ -953,7 +955,7 @@ static void check_iteration(
 
 static void run_case(uint64_t seed, uint32_t case_idx) {
     uint64_t rng = seed * 0x100000001B3ULL + case_idx;
-    HeapBuf gen_mem;
+    ByteBuffer* gen_mem = nullptr;
     Gen* g = (Gen*)zeroed_alloc(&gen_mem, sizeof(Gen));
     uint32_t steps = 1 + rng_below(&rng, 14);
     for (uint32_t i = 0; i < steps; i += 1) {
@@ -964,7 +966,7 @@ static void run_case(uint64_t seed, uint32_t case_idx) {
         g->count = 1;
     }
     gen_finish(g, &rng);
-    HeapBuf prog_mem;
+    ByteBuffer* prog_mem = nullptr;
     RefProg* p = (RefProg*)zeroed_alloc(&prog_mem, sizeof(RefProg));
     build_prog(g, p);
 
@@ -981,13 +983,13 @@ static void run_case(uint64_t seed, uint32_t case_idx) {
     TEST_ASSERT(st == STATUS_OK);
     TEST_ASSERT(regex_group_count(re) == p->groups + 1);
 
-    RefScratch sc;
-    heap_buf_init(&sc.visited);
-    heap_buf_init(&sc.stack);
+    RefScratch sc = { 0 };
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &sc.visited) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &sc.stack) == STATUS_OK);
     for (uint32_t round = 0; round < 3; round += 1) {
         uint8_t bytes[TEXT_MAX + 1];
         uint32_t n = gen_text(bytes, &rng);
-        HeapBuf text_mem;
+        ByteBuffer* text_mem = nullptr;
         RefText* t = (RefText*)zeroed_alloc(&text_mem, sizeof(RefText));
         ref_text_init(t, bytes, n);
         RegexFixture fx;
@@ -1003,13 +1005,13 @@ static void run_case(uint64_t seed, uint32_t case_idx) {
         }
         TEST_ASSERT(ok);
         regex_fixture_destroy(&fx);
-        heap_buf_destroy(&text_mem);
+        byte_buffer_destroy(text_mem);
     }
-    heap_buf_destroy(&sc.visited);
-    heap_buf_destroy(&sc.stack);
+    byte_buffer_destroy(sc.visited);
+    byte_buffer_destroy(sc.stack);
     regex_destroy(re);
-    heap_buf_destroy(&prog_mem);
-    heap_buf_destroy(&gen_mem);
+    byte_buffer_destroy(prog_mem);
+    byte_buffer_destroy(gen_mem);
 }
 
 int main(void) {

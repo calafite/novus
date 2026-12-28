@@ -4,9 +4,10 @@
  * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -23,34 +24,29 @@
 
 typedef struct {
     Arena* scratch;
-    HeapBuf dir;
-    HeapBuf path;
+    ByteBuffer* dir;
+    ByteBuffer* path;
 } Tmp;
 
 static void tmp_init(Tmp* tmp) {
     *tmp = (Tmp){ 0 };
     TEST_ASSERT(arena_create(1U << 16, &tmp->scratch) == STATUS_OK);
-    heap_buf_init(&tmp->dir);
-    heap_buf_init(&tmp->path);
-    ByteBuffer* tmp_dir = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(tmp->scratch, tmp_dir) == STATUS_OK);
-    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
-    TEST_ASSERT(heap_buf_append(&tmp->dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
-    byte_buffer_destroy(tmp_dir);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp->dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp->path) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(tmp->scratch, tmp->dir) == STATUS_OK);
 }
 
 static ByteSlice tmp_path(Tmp* tmp, const char* name) {
-    tmp->path.len = 0;
-    TEST_ASSERT(heap_buf_append(&tmp->path, tmp->dir.data, tmp->dir.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&tmp->path, "/", 1) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&tmp->path, name, strlen(name)) == STATUS_OK);
-    return slice_from_parts(tmp->path.data, tmp->path.len);
+    byte_buffer_clear(tmp->path);
+    TEST_ASSERT(byte_buffer_append(tmp->path, byte_buffer_slice(tmp->dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(tmp->path, SLICE_LIT("/")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(tmp->path, slice_from_cstr(name)) == STATUS_OK);
+    return byte_buffer_slice(tmp->path);
 }
 
 static void tmp_write(Tmp* tmp, const char* name, const char* text) {
     ByteSlice path = tmp_path(tmp, name);
-    TEST_ASSERT(heap_buf_append(&tmp->path, "", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(tmp->path, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
     FILE* f = fopen((const char*)path.ptr, "wb");
     TEST_ASSERT(f != nullptr);
     TEST_ASSERT(fputs(text, f) >= 0);
@@ -59,7 +55,7 @@ static void tmp_write(Tmp* tmp, const char* name, const char* text) {
 
 static bool tmp_file_is(Tmp* tmp, const char* name, const char* expect) {
     ByteSlice path = tmp_path(tmp, name);
-    TEST_ASSERT(heap_buf_append(&tmp->path, "", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(tmp->path, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
     uint8_t got[256];
     FILE* f = fopen((const char*)path.ptr, "rb");
     TEST_ASSERT(f != nullptr);
@@ -72,10 +68,9 @@ static void tmp_cleanup(Tmp* tmp, const char* const* names, uint32_t count) {
     for (uint32_t i = 0; i < count; i += 1U) {
         TEST_ASSERT(fs_unlink(tmp->scratch, tmp_path(tmp, names[i])) == STATUS_OK);
     }
-    ByteSlice dir = slice_from_parts(tmp->dir.data, tmp->dir.len);
-    TEST_ASSERT(fs_remove_dir(tmp->scratch, dir) == STATUS_OK);
-    heap_buf_destroy(&tmp->path);
-    heap_buf_destroy(&tmp->dir);
+    TEST_ASSERT(fs_remove_dir(tmp->scratch, byte_buffer_slice(tmp->dir)) == STATUS_OK);
+    byte_buffer_destroy(tmp->path);
+    byte_buffer_destroy(tmp->dir);
     arena_destroy(tmp->scratch);
 }
 
@@ -196,43 +191,33 @@ static void test_open_file_reuses_buffer_for_same_real_path(void) {
     tmp_init(&tmp);
     tmp_write(&tmp, "a.txt", "alpha\n");
     tmp_write(&tmp, "b.txt", "beta\n");
-    HeapBuf link = { 0 };
-    heap_buf_init(&link);
+    ByteBuffer* link = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &link) == STATUS_OK);
     ByteSlice real = tmp_path(&tmp, "a.txt");
-    HeapBuf real_copy = { 0 };
-    heap_buf_init(&real_copy);
-    TEST_ASSERT(heap_buf_append(&real_copy, real.ptr, real.len) == STATUS_OK);
+    ByteBuffer* real_copy = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &real_copy) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(real_copy, real) == STATUS_OK);
     ByteSlice link_path = tmp_path(&tmp, "link.txt");
     TEST_ASSERT(
-        fs_create_symlink(tmp.scratch, slice_from_parts(real_copy.data, real_copy.len), link_path)
-        == STATUS_OK
+        fs_create_symlink(tmp.scratch, byte_buffer_slice(real_copy), link_path) == STATUS_OK
     );
 
     Fx fx = { 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 40, &fx.grid) == STATUS_OK);
-    TEST_ASSERT(
-        ws_open(&fx.ws, fx.frame, slice_from_parts(real_copy.data, real_copy.len), 8, 40)
-        == STATUS_OK
-    );
+    TEST_ASSERT(ws_open(&fx.ws, fx.frame, byte_buffer_slice(real_copy), 8, 40) == STATUS_OK);
     Workspace* ws = &fx.ws;
     BufferId a = ws_focused_view(ws)->buffer;
     BufferId again = BUFFER_NULL;
-    TEST_ASSERT(
-        ws_open_file(ws, tmp.scratch, slice_from_parts(real_copy.data, real_copy.len), &again)
-        == STATUS_OK
-    );
+    TEST_ASSERT(ws_open_file(ws, tmp.scratch, byte_buffer_slice(real_copy), &again) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(a, again));
     TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "link.txt"), &again) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(a, again));
-    HeapBuf dotted = { 0 };
-    heap_buf_init(&dotted);
-    TEST_ASSERT(heap_buf_append(&dotted, tmp.dir.data, tmp.dir.len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&dotted, "/./a.txt", 8) == STATUS_OK);
-    TEST_ASSERT(
-        ws_open_file(ws, tmp.scratch, slice_from_parts(dotted.data, dotted.len), &again)
-        == STATUS_OK
-    );
+    ByteBuffer* dotted = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dotted) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(dotted, byte_buffer_slice(tmp.dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(dotted, SLICE_LIT("/./a.txt")) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(ws, tmp.scratch, byte_buffer_slice(dotted), &again) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(a, again));
     TEST_ASSERT(ws_buffer_count(ws) == 1);
 
@@ -253,9 +238,9 @@ static void test_open_file_reuses_buffer_for_same_real_path(void) {
     TEST_ASSERT(ws_buffer_count(ws) == 3);
 
     fx_destroy(&fx);
-    heap_buf_destroy(&dotted);
-    heap_buf_destroy(&real_copy);
-    heap_buf_destroy(&link);
+    byte_buffer_destroy(dotted);
+    byte_buffer_destroy(real_copy);
+    byte_buffer_destroy(link);
     const char* names[] = { "a.txt", "b.txt", "link.txt" };
     tmp_cleanup(&tmp, names, 3);
 }
@@ -266,23 +251,23 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     tmp_write(&tmp, "a.txt", "alpha\n");
     tmp_write(&tmp, "b.txt", "beta\n");
     tmp_write(&tmp, "c.txt", "gamma\n");
-    HeapBuf p0 = { 0 };
-    HeapBuf p1 = { 0 };
-    HeapBuf p2 = { 0 };
-    heap_buf_init(&p0);
-    heap_buf_init(&p1);
-    heap_buf_init(&p2);
+    ByteBuffer* p0 = nullptr;
+    ByteBuffer* p1 = nullptr;
+    ByteBuffer* p2 = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p0) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p2) == STATUS_OK);
     ByteSlice s = tmp_path(&tmp, "a.txt");
-    TEST_ASSERT(heap_buf_append(&p0, s.ptr, s.len) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(p0, s) == STATUS_OK);
     s = tmp_path(&tmp, "b.txt");
-    TEST_ASSERT(heap_buf_append(&p1, s.ptr, s.len) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(p1, s) == STATUS_OK);
     s = tmp_path(&tmp, "c.txt");
-    TEST_ASSERT(heap_buf_append(&p2, s.ptr, s.len) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(p2, s) == STATUS_OK);
     ByteSlice paths[] = {
-        slice_from_parts(p0.data, p0.len),
-        slice_from_parts(p1.data, p1.len),
-        slice_from_parts(p2.data, p2.len),
-        slice_from_parts(p1.data, p1.len),
+        byte_buffer_slice(p0),
+        byte_buffer_slice(p1),
+        byte_buffer_slice(p2),
+        byte_buffer_slice(p1),
     };
 
     Workspace ws = { 0 };
@@ -319,9 +304,9 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     TEST_ASSERT(ws_buffer_count(&ws) == 1);
     ws_destroy(&ws);
 
-    heap_buf_destroy(&p0);
-    heap_buf_destroy(&p1);
-    heap_buf_destroy(&p2);
+    byte_buffer_destroy(p0);
+    byte_buffer_destroy(p1);
+    byte_buffer_destroy(p2);
     const char* names[] = { "a.txt", "b.txt", "c.txt" };
     tmp_cleanup(&tmp, names, 3);
 }

@@ -5,7 +5,7 @@
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/comp_paths.h"
@@ -294,7 +294,13 @@ static void push_lsp_item(Fx* fx, const char* label, uint32_t back) {
     it.filter_len = it.label_len;
     it.text_off = it.label_off;
     it.text_len = it.label_len;
-    TEST_ASSERT(heap_buf_append(&comp->items, &it, sizeof(it)) == STATUS_OK);
+    if (comp->items == nullptr) {
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &comp->items) == STATUS_OK);
+    }
+    TEST_ASSERT(
+        byte_buffer_append(comp->items, slice_from_parts((const uint8_t*)&it, sizeof(it)))
+        == STATUS_OK
+    );
 }
 
 static void test_ranking_and_merging_across_sources(void) {
@@ -478,15 +484,15 @@ static void test_cmdline_popup_filters_accepts_and_executes(void) {
 
     keys(&fx, ":se<C-n>");
     TEST_ASSERT(fx.ws.prompt.completing);
-    uint64_t typed = fx.ws.prompt.text.len;
+    uint64_t typed = byte_buffer_length(fx.ws.prompt.text);
     keys(&fx, "<CR>");
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
-    TEST_ASSERT(fx.ws.prompt.text.len >= typed);
+    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) >= typed);
     TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
     keys(&fx, "<Esc>");
 
     keys(&fx, ":set auto_pairs t<Tab>");
-    TEST_ASSERT(fx.ws.prompt.text.len > 0);
+    TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) > 0);
     keys(&fx, "<Esc><Esc>");
     keys(&fx, ":set noauto_completion<CR>");
     TEST_ASSERT(!fx.ws.options.auto_completion);

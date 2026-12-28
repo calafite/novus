@@ -6,7 +6,7 @@
 #pragma once
 
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "term/input.h"
@@ -35,8 +35,8 @@ typedef enum : u8 {
  */
 typedef struct {
     FileTree* model;
-    HeapBuf op_path;
-    HeapBuf op_label;
+    ByteBuffer* op_path;
+    ByteBuffer* op_label;
     u32 count;
     u32 followed;
     TreePending pending;

@@ -74,7 +74,7 @@ typedef struct {
     u32 tabstop;
     u64 allowed;
     SelectionSet* edits;
-    HeapBuf* overshoot;
+    ByteBuffer* overshoot;
 } DedentCtx;
 
 typedef struct {
@@ -82,8 +82,21 @@ typedef struct {
     u32 count;
     Arena* frame;
     SelectionSet* edits;
-    const HeapBuf* overshoot;
+    const ByteBuffer* overshoot;
 } IndentPlan;
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * applies a cursor or selection motion across all active selections, extending
@@ -490,22 +503,23 @@ typedef struct {
     assert(edit != nullptr);
     assert(slot != nullptr);
 
-    HeapBuf scratch = { 0 };
-    heap_buf_init(&scratch);
+    ByteBuffer* scratch = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &scratch);
     const Selection* items = sel_set_items(edit->view->sel);
     const u64 count = sel_set_count(edit->view->sel);
-    ExecStatus status = STATUS_OK;
 
-    for (u64 index = 0; index < count; index += 1U) {
+    for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
         const u64 length = sel_len(items[index]);
-        TRY_CLEANUP(heap_buf_resize(&scratch, length));
+        TRY_CLEANUP(byte_buffer_resize(scratch, length));
         if (length > 0) {
-            TRY_CLEANUP(buffer_read(edit->buf, sel_start(items[index]), length, scratch.data));
+            TRY_CLEANUP(buffer_read(
+                edit->buf, sel_start(items[index]), length, byte_buffer_mutable_data(scratch)
+            ));
         }
-        TRY_CLEANUP(reg_slot_push(slot, slice_from_parts(scratch.data, length)));
+        TRY_CLEANUP(reg_slot_push(slot, byte_buffer_slice(scratch)));
     }
 cleanup:
-    heap_buf_destroy(&scratch);
+    byte_buffer_destroy(scratch);
     return status;
 }
 
@@ -521,10 +535,12 @@ cleanup:
     assert(edit != nullptr);
     assert(slot != nullptr);
 
-    HeapBuf joined = { 0 };
+    ByteBuffer* joined = nullptr;
     ByteBuffer* sequence = nullptr;
-    heap_buf_init(&joined);
-    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &sequence);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &joined);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &sequence);
+    }
     if (status != STATUS_OK) {
         goto cleanup;
     }
@@ -533,17 +549,17 @@ cleanup:
     const ByteSlice newline = SLICE_LIT("\n");
     for (u64 index = 0; index < count; index += 1U) {
         const ByteSlice value = reg_slot_value(slot, index);
-        TRY_CLEANUP(heap_buf_append(&joined, value.ptr, value.len));
+        TRY_CLEANUP(byte_buffer_append(joined, value));
         if (index + 1U < count) {
-            TRY_CLEANUP(heap_buf_append(&joined, newline.ptr, newline.len));
+            TRY_CLEANUP(byte_buffer_append(joined, newline));
         }
     }
-    TRY_CLEANUP(osc52_build_copy(slice_from_parts(joined.data, joined.len), sequence));
-    const ByteSlice encoded = byte_buffer_slice(sequence);
-    status = heap_buf_append(&edit->ws->output, encoded.ptr, encoded.len);
+    TRY_CLEANUP(osc52_build_copy(byte_buffer_slice(joined), sequence));
+    TRY_CLEANUP(ensure_buf(&edit->ws->output));
+    status = byte_buffer_append(edit->ws->output, byte_buffer_slice(sequence));
 
 cleanup:
-    heap_buf_destroy(&joined);
+    byte_buffer_destroy(joined);
     byte_buffer_destroy(sequence);
     return status;
 }
@@ -856,12 +872,12 @@ cleanup:
     Scan* scan,
     Selection selection,
     ByteSlice replacement,
-    HeapBuf* scratch
+    ByteBuffer* scratch
 ) {
     assert(scan != nullptr);
     assert(scratch != nullptr);
 
-    scratch->len = 0;
+    byte_buffer_clear(scratch);
     const u64 end = sel_end(selection);
     u64 offset = sel_start(selection);
     ScanUnit unit = { 0 };
@@ -874,7 +890,7 @@ cleanup:
         if (scan_unit_is_eol(unit)) {
             keep = scan_unit_bytes(scan, unit);
         }
-        TRY(heap_buf_append(scratch, keep.ptr, keep.len));
+        TRY(byte_buffer_append(scratch, keep));
         offset = unit.end;
     }
     return STATUS_OK;
@@ -898,20 +914,21 @@ cleanup:
 
     Scan scan = { 0 };
     scan_init(&scan, edit->buf);
-    HeapBuf scratch = { 0 };
-    heap_buf_init(&scratch);
+    ByteBuffer* scratch = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &scratch);
     const Selection* items = sel_set_items(edit->view->sel);
     const u64 count = sel_set_count(edit->view->sel);
-    ExecStatus status = STATUS_OK;
 
-    for (u64 index = 0; index < count; index += 1U) {
-        TRY_CLEANUP(append_replacement_for(&scan, items[index], replacement, &scratch));
-        TRY_CLEANUP(reg_slot_push(texts, slice_from_parts(scratch.data, scratch.len)));
+    for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
+        TRY_CLEANUP(append_replacement_for(&scan, items[index], replacement, scratch));
+        TRY_CLEANUP(reg_slot_push(texts, byte_buffer_slice(scratch)));
     }
-    status = scan.status;
+    if (status == STATUS_OK) {
+        status = scan.status;
+    }
 
 cleanup:
-    heap_buf_destroy(&scratch);
+    byte_buffer_destroy(scratch);
     return status;
 }
 
@@ -994,7 +1011,7 @@ cleanup:
         return STATUS_OK;
     }
     TRY(sel_set_push(context->edits, sel_from_range(line.start, offset, true)));
-    return heap_buf_append(context->overshoot, &overshoot_bytes, 1);
+    return byte_buffer_append(context->overshoot, slice_from_parts(&overshoot_bytes, 1));
 }
 
 /**
@@ -1013,7 +1030,7 @@ cleanup:
     bool dedent,
     u32 count,
     SelectionSet* edits,
-    HeapBuf* overshoot
+    ByteBuffer* overshoot
 ) {
     assert(edit != nullptr);
     assert(edits != nullptr);
@@ -1069,7 +1086,7 @@ cleanup:
 [[nodiscard]] static ExecStatus build_dedent_texts(
     Arena* frame,
     u64 edit_count,
-    const HeapBuf* overshoot,
+    const ByteBuffer* overshoot,
     const ByteSlice** out_texts,
     u64* out_count
 ) {
@@ -1078,9 +1095,10 @@ cleanup:
     assert(out_texts != nullptr);
     assert(out_count != nullptr);
 
+    const u8* overshoot_data = byte_buffer_data(overshoot);
     bool has_overshoot = false;
     for (u64 index = 0; index < edit_count; index += 1U) {
-        if (overshoot->data[index] > 0) {
+        if (overshoot_data[index] > 0) {
             has_overshoot = true;
             break;
         }
@@ -1099,7 +1117,7 @@ cleanup:
     core_memset(raw_spaces, ' ', DEDENT_SPACES_CAP);
     ByteSlice* texts = raw_texts;
     for (u64 index = 0; index < edit_count; index += 1U) {
-        texts[index] = slice_from_parts(raw_spaces, overshoot->data[index]);
+        texts[index] = slice_from_parts(raw_spaces, overshoot_data[index]);
     }
     *out_texts = texts;
     *out_count = edit_count;
@@ -1197,11 +1215,13 @@ cleanup:
 
     const u32 steps = max_u32(count, 1U);
     SelectionSet* edits = nullptr;
-    HeapBuf overshoot = { 0 };
-    heap_buf_init(&overshoot);
-    ExecStatus status = sel_set_create(allocator_heap(), &edits);
+    ByteBuffer* overshoot = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &overshoot);
     if (status == STATUS_OK) {
-        status = collect_line_edits(edit, dedent, steps, edits, &overshoot);
+        status = sel_set_create(allocator_heap(), &edits);
+    }
+    if (status == STATUS_OK) {
+        status = collect_line_edits(edit, dedent, steps, edits, overshoot);
     }
     const bool has_edits = status == STATUS_OK && sel_set_count(edits) > 0;
     if (has_edits) {
@@ -1210,12 +1230,12 @@ cleanup:
             .count = steps,
             .frame = frame,
             .edits = edits,
-            .overshoot = &overshoot,
+            .overshoot = overshoot,
         };
         status = apply_indent_sweep(edit, &plan);
     }
     sel_set_destroy(edits);
-    heap_buf_destroy(&overshoot);
+    byte_buffer_destroy(overshoot);
 
     if (!has_edits || status != STATUS_OK) {
         return status;

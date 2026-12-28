@@ -38,7 +38,7 @@ typedef struct {
 
 typedef struct {
     UndoId id;
-    HeapBuf text;
+    ByteBuffer* text;
     RefSet pre;
     RefSet post;
 } Snapshot;
@@ -96,22 +96,31 @@ static bool set_matches_ref(const SelectionSet* set, const RefSet* ref) {
     return ref_equal(&got, ref);
 }
 
-static void ref_replace(HeapBuf* ref, uint64_t pos, uint64_t del_len, ByteSlice ins) {
-    uint64_t old_len = ref->len;
+static void ref_replace(ByteBuffer* ref, uint64_t pos, uint64_t del_len, ByteSlice ins) {
+    uint64_t old_len = byte_buffer_length(ref);
     uint64_t tail_len = old_len - (pos + del_len);
+    uint64_t new_len = old_len - del_len + ins.len;
     if (ins.len > del_len) {
-        TEST_ASSERT(heap_buf_resize(ref, old_len - del_len + ins.len) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_resize(ref, new_len) == STATUS_OK);
     }
-    core_memmove(ref->data + pos + ins.len, ref->data + pos + del_len, tail_len);
-    core_memcpy(ref->data + pos, ins.ptr, ins.len);
-    ref->len = old_len - del_len + ins.len;
+    u8* data = byte_buffer_mutable_data(ref);
+    if (tail_len > 0) {
+        core_memmove(data + pos + ins.len, data + pos + del_len, tail_len);
+    }
+    if (ins.len > 0) {
+        core_memcpy(data + pos, ins.ptr, ins.len);
+    }
+    if (ins.len < del_len) {
+        TEST_ASSERT(byte_buffer_resize(ref, new_len) == STATUS_OK);
+    }
 }
 
-static bool is_boundary(const HeapBuf* text, uint64_t pos) {
-    return pos == 0 || pos >= text->len || (text->data[pos] & 0xC0U) != 0x80U;
+static bool is_boundary(const ByteBuffer* text, uint64_t pos) {
+    return pos == 0 || pos >= byte_buffer_length(text)
+           || (byte_buffer_data(text)[pos] & 0xC0U) != 0x80U;
 }
 
-static uint64_t snap_down(const HeapBuf* text, uint64_t pos) {
+static uint64_t snap_down(const ByteBuffer* text, uint64_t pos) {
     while (!is_boundary(text, pos)) {
         pos -= 1;
     }
@@ -130,11 +139,12 @@ static void sort_u64(uint64_t* values, uint64_t count) {
     }
 }
 
-static void gen_set(uint64_t* rng, const HeapBuf* text, SelectionSet** out_set) {
+static void gen_set(uint64_t* rng, const ByteBuffer* text, SelectionSet** out_set) {
     uint64_t k = 1 + rng_range(rng, MAX_SELS);
     uint64_t bounds[2 * MAX_SELS];
+    uint64_t len = byte_buffer_length(text);
     for (uint64_t i = 0; i < 2 * k; i += 1) {
-        bounds[i] = snap_down(text, rng_range(rng, text->len + 1U));
+        bounds[i] = snap_down(text, rng_range(rng, len + 1U));
     }
     sort_u64(bounds, 2 * k);
     SelectionSet* out = nullptr;
@@ -226,7 +236,7 @@ static void expected_edit(
 }
 
 static void expected_text(
-    HeapBuf* text,
+    ByteBuffer* text,
     const RefSet* in,
     SelEditSpec spec,
     const ByteSlice* texts,
@@ -243,16 +253,18 @@ static void expected_text(
     }
 }
 
-static void verify_text(const Buffer* buf, const HeapBuf* ref) {
+static void verify_text(const Buffer* buf, const ByteBuffer* ref) {
     buffer_verify_invariants(buf);
-    TEST_ASSERT(buffer_total_bytes(buf) == ref->len);
-    HeapBuf got = { 0 };
-    heap_buf_init(&got);
-    TEST_ASSERT(heap_buf_resize(&got, ref->len) == STATUS_OK);
-    TEST_ASSERT(buffer_read(buf, 0, ref->len, got.data) == STATUS_OK);
-    ByteSlice got_slice = slice_from_parts(got.data, got.len);
-    TEST_ASSERT(ref->len == 0 || slice_eq(got_slice, slice_from_parts(ref->data, ref->len)));
-    heap_buf_destroy(&got);
+    uint64_t ref_len = byte_buffer_length(ref);
+    TEST_ASSERT(buffer_total_bytes(buf) == ref_len);
+    ByteBuffer* got = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &got) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(got, ref_len) == STATUS_OK);
+    if (ref_len > 0) {
+        TEST_ASSERT(buffer_read(buf, 0, ref_len, byte_buffer_mutable_data(got)) == STATUS_OK);
+    }
+    TEST_ASSERT(ref_len == 0 || slice_eq(byte_buffer_slice(got), byte_buffer_slice(ref)));
+    byte_buffer_destroy(got);
 }
 
 static PosAssoc point_assoc_for(uint64_t pick) {
@@ -291,7 +303,7 @@ static bool ref_expected_map(
 
 static void check_other_view_mapping(
     uint64_t* rng,
-    const HeapBuf* text_before,
+    const ByteBuffer* text_before,
     const ChangeSet* cs,
     bool inverse,
     uint64_t text_after_len
@@ -320,12 +332,12 @@ static void check_other_view_mapping(
 static void verify_cursor_cells(
     uint64_t* rng,
     const Buffer* buf,
-    const HeapBuf* text,
+    const ByteBuffer* text,
     Arena* arena
 ) {
-    ByteSlice all = slice_from_parts(text->data, text->len);
+    ByteSlice all = byte_buffer_slice(text);
     for (uint32_t q = 0; q < 3; q += 1) {
-        uint64_t pos = rng_range(rng, text->len + 1U);
+        uint64_t pos = rng_range(rng, all.len + 1U);
         uint64_t floor_b = grapheme_snap_boundary_floor(all, pos);
         uint64_t snapped = 0;
         TEST_ASSERT(sel_snap_grapheme(buf, arena, pos, &snapped) == STATUS_OK);
@@ -338,10 +350,10 @@ static void verify_cursor_cells(
             TEST_ASSERT(cell.start == grapheme_prev_break(all, floor_b));
             TEST_ASSERT(!cell.is_eof);
         }
-        Selection back = sel_from_range(pos, text->len, false);
+        Selection back = sel_from_range(pos, all.len, false);
         TEST_ASSERT(sel_cursor_cell(buf, arena, back, &cell) == STATUS_OK);
-        if (floor_b >= text->len) {
-            TEST_ASSERT(cell.is_eof && cell.start == text->len && cell.end == text->len);
+        if (floor_b >= all.len) {
+            TEST_ASSERT(cell.is_eof && cell.start == all.len && cell.end == all.len);
         } else {
             TEST_ASSERT(!cell.is_eof);
             TEST_ASSERT(cell.start == floor_b);
@@ -351,21 +363,24 @@ static void verify_cursor_cells(
 }
 
 static void snapshot_add(
-    HeapBuf* snaps,
+    ByteBuffer* snaps,
     UndoId id,
-    const HeapBuf* text,
+    const ByteBuffer* text,
     const RefSet* pre,
     const RefSet* post
 ) {
     Snapshot s = { .id = id, .pre = *pre, .post = *post };
-    heap_buf_init(&s.text);
-    TEST_ASSERT(heap_buf_append(&s.text, text->data, text->len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(snaps, &s, (uint64_t)sizeof(Snapshot)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &s.text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(s.text, byte_buffer_slice(text)) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(snaps, slice_from_parts((const u8*)&s, (uint64_t)sizeof(Snapshot)))
+        == STATUS_OK
+    );
 }
 
-static const Snapshot* snapshot_find(const HeapBuf* snaps, UndoId id) {
-    uint64_t count = snaps->len / (uint64_t)sizeof(Snapshot);
-    const Snapshot* all = (const Snapshot*)snaps->data;
+static const Snapshot* snapshot_find(const ByteBuffer* snaps, UndoId id) {
+    uint64_t count = byte_buffer_length(snaps) / (uint64_t)sizeof(Snapshot);
+    const Snapshot* all = (const Snapshot*)byte_buffer_data(snaps);
     for (uint64_t i = 0; i < count; i += 1) {
         if (undo_id_eq(all[i].id, id)) {
             return &all[i];
@@ -376,20 +391,20 @@ static const Snapshot* snapshot_find(const HeapBuf* snaps, UndoId id) {
 
 static void verify_navigation(
     Buffer* buf,
-    const HeapBuf* snaps,
+    const ByteBuffer* snaps,
     const ByteBuffer* steps,
-    HeapBuf* ref_text,
+    ByteBuffer* ref_text,
     RefSet* live
 ) {
     const Snapshot* snap = snapshot_find(snaps, undo_tree_current(buffer_undo_tree(buf)));
     if (snap != nullptr) {
-        ref_text->len = 0;
-        TEST_ASSERT(heap_buf_append(ref_text, snap->text.data, snap->text.len) == STATUS_OK);
+        byte_buffer_clear(ref_text);
+        TEST_ASSERT(byte_buffer_append(ref_text, byte_buffer_slice(snap->text)) == STATUS_OK);
     } else {
         TEST_ASSERT(undo_id_eq(
             undo_tree_current(buffer_undo_tree(buf)), undo_tree_root(buffer_undo_tree(buf))
         ));
-        ref_text->len = 0;
+        byte_buffer_clear(ref_text);
     }
     verify_text(buf, ref_text);
     uint64_t count = byte_buffer_length(steps) / (uint64_t)sizeof(UndoStep);
@@ -414,8 +429,8 @@ static void verify_navigation(
 static void run_edit(
     uint64_t* rng,
     Buffer* buf,
-    HeapBuf* snaps,
-    HeapBuf* ref_text,
+    ByteBuffer* snaps,
+    ByteBuffer* ref_text,
     RefSet* live,
     Arena* arena
 ) {
@@ -431,7 +446,7 @@ static void run_edit(
     ByteSlice texts[MAX_SELS];
     uint64_t text_count = 0;
     uint64_t mode = rng_range(rng, 4);
-    if (ref_text->len > TEXT_SOFT_CAP) {
+    if (byte_buffer_length(ref_text) > TEXT_SOFT_CAP) {
         spec.kind = SEL_EDIT_REPLACE;
         mode = 0;
     }
@@ -445,9 +460,9 @@ static void run_edit(
         }
     }
 
-    HeapBuf text_before = { 0 };
-    heap_buf_init(&text_before);
-    TEST_ASSERT(heap_buf_append(&text_before, ref_text->data, ref_text->len) == STATUS_OK);
+    ByteBuffer* text_before = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text_before) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text_before, byte_buffer_slice(ref_text)) == STATUS_OK);
     RefSet expected = { 0 };
     expected_edit(&pre, spec, texts, text_count, &expected);
     expected_text(ref_text, &pre, spec, texts, text_count);
@@ -484,6 +499,8 @@ static void run_edit(
     set_to_ref(set, live);
 
     bool changed = !undo_id_eq(id, before_id);
+    uint64_t ref_len = byte_buffer_length(ref_text);
+    uint64_t before_len = byte_buffer_length(text_before);
     if (changed) {
         const ChangeSet* node_changes =
             undo_node_changes(undo_tree_get_const(buffer_undo_tree(buf), id));
@@ -496,15 +513,15 @@ static void run_edit(
                 TEST_ASSERT(a.inserted_len == b.inserted_len);
             }
         }
-        check_other_view_mapping(rng, &text_before, node_changes, false, ref_text->len);
-        check_other_view_mapping(rng, ref_text, node_changes, true, text_before.len);
+        check_other_view_mapping(rng, text_before, node_changes, false, ref_len);
+        check_other_view_mapping(rng, ref_text, node_changes, true, before_len);
         snapshot_add(snaps, id, ref_text, &pre, &expected);
     } else {
-        TEST_ASSERT(text_before.len == ref_text->len);
+        TEST_ASSERT(before_len == ref_len);
     }
     verify_cursor_cells(rng, buf, ref_text, arena);
     change_set_destroy(sweep_changes);
-    heap_buf_destroy(&text_before);
+    byte_buffer_destroy(text_before);
     sel_set_destroy(set);
 }
 
@@ -514,23 +531,23 @@ static void run_seed(uint64_t seed) {
     TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1ULL << 16, &arena) == STATUS_OK);
-    HeapBuf ref_text = { 0 };
-    HeapBuf snaps = { 0 };
+    ByteBuffer* ref_text = nullptr;
+    ByteBuffer* snaps = nullptr;
     ByteBuffer* steps = nullptr;
-    heap_buf_init(&ref_text);
-    heap_buf_init(&snaps);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &ref_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &snaps) == STATUS_OK);
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
     RefSet live = { .count = 1, .primary = 0 };
     live.items[0] = sel_point(0);
 
     for (uint32_t op = 0; op < FUZZ_OPS_PER_SEED; op += 1) {
         uint64_t action = rng_range(&rng, 100);
-        if (action < 62 || ref_text.len == 0) {
-            run_edit(&rng, buf, &snaps, &ref_text, &live, arena);
+        if (action < 62 || byte_buffer_length(ref_text) == 0) {
+            run_edit(&rng, buf, snaps, ref_text, &live, arena);
         } else if (action < 76) {
             ExecStatus st = buffer_undo(buf, steps);
             if (st == STATUS_OK) {
-                verify_navigation(buf, &snaps, steps, &ref_text, &live);
+                verify_navigation(buf, snaps, steps, ref_text, &live);
             } else {
                 TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
             }
@@ -544,29 +561,30 @@ static void run_seed(uint64_t seed) {
             }
             ExecStatus st = buffer_redo(buf, steps);
             if (st == STATUS_OK) {
-                verify_navigation(buf, &snaps, steps, &ref_text, &live);
+                verify_navigation(buf, snaps, steps, ref_text, &live);
             } else {
                 TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
             }
         } else {
-            uint64_t count = snaps.len / (uint64_t)sizeof(Snapshot);
+            uint64_t count = byte_buffer_length(snaps) / (uint64_t)sizeof(Snapshot);
             if (count > 0) {
-                const Snapshot* all = (const Snapshot*)snaps.data;
+                const Snapshot* all = (const Snapshot*)byte_buffer_data(snaps);
                 UndoId target = all[rng_range(&rng, count)].id;
                 TEST_ASSERT(buffer_checkout_undo(buf, target, steps) == STATUS_OK);
-                verify_navigation(buf, &snaps, steps, &ref_text, &live);
+                verify_navigation(buf, snaps, steps, ref_text, &live);
             }
         }
     }
 
-    uint64_t count = snaps.len / (uint64_t)sizeof(Snapshot);
-    Snapshot* all = (Snapshot*)snaps.data;
+    uint64_t count = byte_buffer_length(snaps) / (uint64_t)sizeof(Snapshot);
+    Snapshot* all = (Snapshot*)byte_buffer_mutable_data(snaps);
     for (uint64_t i = 0; i < count; i += 1) {
-        heap_buf_destroy(&all[i].text);
+        byte_buffer_destroy(all[i].text);
+        all[i].text = nullptr;
     }
     byte_buffer_destroy(steps);
-    heap_buf_destroy(&snaps);
-    heap_buf_destroy(&ref_text);
+    byte_buffer_destroy(snaps);
+    byte_buffer_destroy(ref_text);
     arena_destroy(arena);
     buffer_destroy(buf);
 }

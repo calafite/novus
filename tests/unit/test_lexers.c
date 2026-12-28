@@ -4,7 +4,8 @@
  * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/ex.h"
@@ -565,31 +566,33 @@ static void test_all_lexers_survive_binary_and_invalid_bytes(void) {
     }
 }
 
-static void fill_pattern(HeapBuf* buf, const char* unit) {
-    heap_buf_init(buf);
+static void fill_pattern(ByteBuffer* buf, const char* unit) {
+    byte_buffer_clear(buf);
     uint64_t unit_len = strlen(unit);
+    ByteSlice slice = slice_from_parts((const u8*)unit, unit_len);
     for (uint64_t i = 0; i + unit_len <= LEX_LINE_MAX; i += unit_len) {
-        TEST_ASSERT(heap_buf_append(buf, unit, unit_len) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(buf, slice) == STATUS_OK);
     }
 }
 
 static void test_all_lexers_handle_long_lines_and_span_caps(void) {
     const char* units[] = { "1 \"a", "*a [b `c <d $(e ${f \"g 'h ", "@@ -1 +1 @@ +- \xC3\xA9" };
     for (uint32_t u = 0; u < sizeof(units) / sizeof(units[0]); u += 1U) {
-        HeapBuf big = { 0 };
-        fill_pattern(&big, units[u]);
+        ByteBuffer* big = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &big) == STATUS_OK);
+        fill_pattern(big, units[u]);
         for (uint32_t k = 0; k < ALL_KIND_COUNT; k += 1U) {
-            check_spans_sane(ALL_KINDS[k], big.data, big.len, u != 2U);
+            check_spans_sane(ALL_KINDS[k], byte_buffer_data(big), byte_buffer_length(big), u != 2U);
             StateTable* table = nullptr;
             TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
             TokenSpan spans[3];
             LexOut out = { .spans = spans, .cap = 3 };
-            ByteSlice head = slice_from_parts(big.data, 2000);
+            ByteSlice head = slice_from_parts(byte_buffer_data(big), 2000);
             TEST_ASSERT(lex_line(ALL_KINDS[k], table, LINE_STATE_DEFAULT, head, &out) == STATUS_OK);
             TEST_ASSERT(out.count <= 3);
             syntax_state_table_destroy(table);
         }
-        heap_buf_destroy(&big);
+        byte_buffer_destroy(big);
     }
 }
 
@@ -702,23 +705,25 @@ static void test_open_and_set_syntax_use_the_shebang(void) {
     (void)remove("/tmp/novus-lexers-4343-x.md");
 }
 
-static void append_text(HeapBuf* text, const char* s) {
-    TEST_ASSERT(heap_buf_append(text, s, strlen(s)) == STATUS_OK);
+static void append_text(ByteBuffer* text, const char* s) {
+    TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(s)) == STATUS_OK);
 }
 
-static void append_numbered(HeapBuf* text, uint32_t count, const char* format) {
+static void append_numbered(ByteBuffer* text, uint32_t count, const char* format) {
     for (uint32_t i = 0; i < count; i += 1U) {
         char line[160];
         int32_t len = snprintf(line, sizeof(line), format, i, i);
         TEST_ASSERT(len > 0);
-        TEST_ASSERT(heap_buf_append(text, line, (uint64_t)len) == STATUS_OK);
+        TEST_ASSERT(
+            byte_buffer_append(text, slice_from_parts((const u8*)line, (uint64_t)len)) == STATUS_OK
+        );
     }
 }
 
-static void fx_from_heap(SynFx* fx, LexerKind kind, HeapBuf* text) {
-    TEST_ASSERT(heap_buf_append(text, "", 1) == STATUS_OK);
-    syn_fx_init(fx, kind, (const char*)text->data);
-    heap_buf_destroy(text);
+static void fx_from_heap(SynFx* fx, LexerKind kind, ByteBuffer* text) {
+    TEST_ASSERT(byte_buffer_append(text, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
+    syn_fx_init(fx, kind, (const char*)byte_buffer_data(text));
+    byte_buffer_destroy(text);
 }
 
 static uint64_t line_start_of(const SynFx* fx, uint64_t line) {
@@ -768,14 +773,14 @@ static void test_engine_all_lexers_match_reference(void) {
 }
 
 static void test_engine_shell_heredoc_across_checkpoints(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    append_text(&text, "cat <<EOF | tr a b\n");
-    append_numbered(&text, 300, "body line %u $x%u 'q'\n");
-    append_text(&text, "EOF\n");
-    append_numbered(&text, 200, "echo after %u %u\n");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    append_text(text, "cat <<EOF | tr a b\n");
+    append_numbered(text, 300, "body line %u $x%u 'q'\n");
+    append_text(text, "EOF\n");
+    append_numbered(text, 200, "echo after %u %u\n");
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_SHELL, &text);
+    fx_from_heap(&fx, LEXER_SHELL, text);
     syn_check_clean(&fx, 7);
     const uint8_t rec[] = { 3, 0, 'E', 'O', 'F' };
     TEST_ASSERT(checkpoints_with_record(&fx, rec, sizeof(rec)) >= 4);
@@ -806,14 +811,14 @@ static void test_engine_shell_heredoc_across_checkpoints(void) {
 }
 
 static void test_engine_shell_heredoc_terminator_edits(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    append_text(&text, "cat <<-'END'\n");
-    append_numbered(&text, 150, "\tbody %u $x%u\n");
-    append_text(&text, "\tEND\n");
-    append_numbered(&text, 150, "echo \"s %u\" %u\n");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    append_text(text, "cat <<-'END'\n");
+    append_numbered(text, 150, "\tbody %u $x%u\n");
+    append_text(text, "\tEND\n");
+    append_numbered(text, 150, "echo \"s %u\" %u\n");
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_SHELL, &text);
+    fx_from_heap(&fx, LEXER_SHELL, text);
     syn_check_clean(&fx, 9);
     syn_apply(&fx, 9, 3, "STOP");
     syn_check_clean(&fx, 9);
@@ -830,13 +835,13 @@ static void test_engine_shell_heredoc_terminator_edits(void) {
 }
 
 static void test_engine_markdown_fence_with_embedded_c_across_checkpoints(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    append_text(&text, "# doc\n\n```c\n");
-    append_numbered(&text, 200, "int v%u = %u; // note\n");
-    append_text(&text, "```\n\ntail *text*\n");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    append_text(text, "# doc\n\n```c\n");
+    append_numbered(text, 200, "int v%u = %u; // note\n");
+    append_text(text, "```\n\ntail *text*\n");
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_MARKDOWN, &text);
+    fx_from_heap(&fx, LEXER_MARKDOWN, text);
     syn_check_clean(&fx, 7);
     const uint8_t fence_c[] = { 1, 0, '`', 3, LEXER_C };
     TEST_ASSERT(checkpoints_with_record(&fx, fence_c, sizeof(fence_c)) >= 3);
@@ -876,16 +881,16 @@ static void test_engine_markdown_fence_with_embedded_c_across_checkpoints(void) 
 }
 
 static void test_engine_markdown_nested_fence_state_converges(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    append_text(&text, "```sh\n");
-    append_numbered(&text, 150, "echo \"line %u\" # %u\n");
-    append_text(&text, "cat <<EOF\n");
-    append_numbered(&text, 150, "hd %u $v%u\n");
-    append_text(&text, "EOF\n```\n");
-    append_numbered(&text, 100, "para %u *e* %u\n");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    append_text(text, "```sh\n");
+    append_numbered(text, 150, "echo \"line %u\" # %u\n");
+    append_text(text, "cat <<EOF\n");
+    append_numbered(text, 150, "hd %u $v%u\n");
+    append_text(text, "EOF\n```\n");
+    append_numbered(text, 100, "para %u *e* %u\n");
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_MARKDOWN, &text);
+    fx_from_heap(&fx, LEXER_MARKDOWN, text);
     syn_check_clean(&fx, 7);
     uint64_t before = syntax_cache_lines_lexed(fx.cache);
     syn_apply(&fx, line_start_of(&fx, 10), 0, "true; ");
@@ -903,11 +908,11 @@ static void test_engine_markdown_nested_fence_state_converges(void) {
 }
 
 static void test_engine_toml_multiline_string_at_top(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    append_numbered(&text, 400, "key%u = \"value %u\" # c\n");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    append_numbered(text, 400, "key%u = \"value %u\" # c\n");
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_TOML, &text);
+    fx_from_heap(&fx, LEXER_TOML, text);
     syn_check_clean(&fx, 17);
     syn_apply(&fx, 0, 0, "s = \"\"\"\n");
     uint64_t relexed = relex_count(&fx);
@@ -926,11 +931,11 @@ static void test_engine_toml_multiline_string_at_top(void) {
 }
 
 static void test_engine_json_block_comment_at_top(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    append_numbered(&text, 300, "  \"k%u\": [%u, true],\n");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    append_numbered(text, 300, "  \"k%u\": [%u, true],\n");
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_JSON, &text);
+    fx_from_heap(&fx, LEXER_JSON, text);
     syn_check_clean(&fx, 13);
     syn_apply(&fx, 0, 0, "/*\n");
     TEST_ASSERT(relex_count(&fx) >= 300);
@@ -941,13 +946,13 @@ static void test_engine_json_block_comment_at_top(void) {
 }
 
 static void test_engine_diff_hunk_counts_across_checkpoints(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    append_text(&text, "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,150 +1,150 @@\n");
-    append_numbered(&text, 150, " ctx %u %u\n");
-    append_text(&text, "--- a/g\n+++ b/g\n@@ -1 +1 @@\n-a\n+b\n");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    append_text(text, "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,150 +1,150 @@\n");
+    append_numbered(text, 150, " ctx %u %u\n");
+    append_text(text, "--- a/g\n+++ b/g\n@@ -1 +1 @@\n-a\n+b\n");
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_DIFF, &text);
+    fx_from_heap(&fx, LEXER_DIFF, text);
     syn_check_clean(&fx, 5);
     syn_apply(&fx, line_start_of(&fx, 3), 0, "@@ -1,2 +1,2 @@\n-x\n+y\n");
     syn_check_clean(&fx, 5);
@@ -967,11 +972,11 @@ static const LexerKind KIND_LINE_KINDS[] = {
 
 static void test_engine_stateless_edits_converge_for_every_lexer(void) {
     for (uint32_t k = 0; k < 6U; k += 1U) {
-        HeapBuf text = { 0 };
-        heap_buf_init(&text);
-        append_numbered(&text, 1000, KIND_LINE_FORMATS[k]);
+        ByteBuffer* text = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+        append_numbered(text, 1000, KIND_LINE_FORMATS[k]);
         SynFx fx = { 0 };
-        fx_from_heap(&fx, KIND_LINE_KINDS[k], &text);
+        fx_from_heap(&fx, KIND_LINE_KINDS[k], text);
         syn_finish(&fx);
         uint64_t before = syntax_cache_lines_lexed(fx.cache);
         syn_apply(&fx, line_start_of(&fx, 300) + 1, 0, "zz");
@@ -985,15 +990,15 @@ static void test_engine_stateless_edits_converge_for_every_lexer(void) {
 }
 
 static void test_engine_state_table_stays_small_for_repeated_states(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint32_t i = 0; i < 40U; i += 1U) {
-        append_text(&text, "cat <<EOF\n");
-        append_numbered(&text, 20, "line %u %u\n");
-        append_text(&text, "EOF\n");
+        append_text(text, "cat <<EOF\n");
+        append_numbered(text, 20, "line %u %u\n");
+        append_text(text, "EOF\n");
     }
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_SHELL, &text);
+    fx_from_heap(&fx, LEXER_SHELL, text);
     syn_finish(&fx);
     TEST_ASSERT(state_table_count(syntax_cache_state_table(fx.cache)) <= 4);
     syn_fx_destroy(&fx);
@@ -1417,11 +1422,11 @@ static const LexerKind GENERIC_LINE_KINDS[] = {
 
 static void test_engine_generic_edits_converge(void) {
     for (uint32_t k = 0; k < 9U; k += 1U) {
-        HeapBuf text = { 0 };
-        heap_buf_init(&text);
-        append_numbered(&text, 1000, GENERIC_LINE_FORMATS[k]);
+        ByteBuffer* text = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+        append_numbered(text, 1000, GENERIC_LINE_FORMATS[k]);
         SynFx fx = { 0 };
-        fx_from_heap(&fx, GENERIC_LINE_KINDS[k], &text);
+        fx_from_heap(&fx, GENERIC_LINE_KINDS[k], text);
         syn_finish(&fx);
         uint64_t before = syntax_cache_lines_lexed(fx.cache);
         syn_apply(&fx, line_start_of(&fx, 300) + 1, 0, "zz");
@@ -1435,15 +1440,15 @@ static void test_engine_generic_edits_converge(void) {
 }
 
 static void test_engine_generic_multiline_state_across_checkpoints(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint32_t i = 0; i < 30U; i += 1U) {
-        append_text(&text, "x = \"\"\"\n");
-        append_numbered(&text, 40, "line %u %u\n");
-        append_text(&text, "\"\"\"\n");
+        append_text(text, "x = \"\"\"\n");
+        append_numbered(text, 40, "line %u %u\n");
+        append_text(text, "\"\"\"\n");
     }
     SynFx fx = { 0 };
-    fx_from_heap(&fx, LEXER_PYTHON, &text);
+    fx_from_heap(&fx, LEXER_PYTHON, text);
     syn_finish(&fx);
     TEST_ASSERT(state_table_count(syntax_cache_state_table(fx.cache)) <= 4);
     syn_apply(&fx, line_start_of(&fx, 100), 0, "\"\"\"\n");
@@ -1451,15 +1456,15 @@ static void test_engine_generic_multiline_state_across_checkpoints(void) {
     syn_check_against_reference(&fx, 29);
     syn_fx_destroy(&fx);
 
-    HeapBuf nested = { 0 };
-    heap_buf_init(&nested);
+    ByteBuffer* nested = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &nested) == STATUS_OK);
     for (uint32_t i = 0; i < 20U; i += 1U) {
-        append_text(&nested, "/* a /* b\n");
-        append_numbered(&nested, 50, "inner %u %u\n");
-        append_text(&nested, "*/ */\n");
+        append_text(nested, "/* a /* b\n");
+        append_numbered(nested, 50, "inner %u %u\n");
+        append_text(nested, "*/ */\n");
     }
     SynFx rust = { 0 };
-    fx_from_heap(&rust, LEXER_RUST, &nested);
+    fx_from_heap(&rust, LEXER_RUST, nested);
     syn_finish(&rust);
     TEST_ASSERT(state_table_count(syntax_cache_state_table(rust.cache)) <= 4);
     syn_apply(&rust, line_start_of(&rust, 70), 0, "*/\n");

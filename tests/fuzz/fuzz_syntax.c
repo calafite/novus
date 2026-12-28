@@ -1,19 +1,19 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-16
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "../unit/syntax_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
 
 #include <stdint.h>
-#include <string.h>
 
 constexpr uint32_t FUZZ_SEEDS = 5;
 constexpr uint32_t FUZZ_OPS = 500;
@@ -303,16 +303,16 @@ static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
     return bound == 0 ? 0 : splitmix64(rng) % bound;
 }
 
-static void random_text(const FuzzTarget* target, uint64_t* rng, uint32_t pieces, HeapBuf* out) {
-    heap_buf_init(out);
+static void random_text(const FuzzTarget* target, uint64_t* rng, uint32_t pieces, ByteBuffer* out) {
+    byte_buffer_clear(out);
     for (uint32_t i = 0; i < pieces; i += 1U) {
         const char* snippet = target->items[rng_range(rng, target->count)];
-        TEST_ASSERT(heap_buf_append(out, snippet, strlen(snippet)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(snippet)) == STATUS_OK);
         if (rng_range(rng, 3) != 0) {
-            TEST_ASSERT(heap_buf_append(out, " ", 1) == STATUS_OK);
+            TEST_ASSERT(byte_buffer_append(out, SLICE_LIT(" ")) == STATUS_OK);
         }
     }
-    TEST_ASSERT(heap_buf_append(out, "", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
 }
 
 static void random_edit(const FuzzTarget* target, SynFx* fx, uint64_t* rng) {
@@ -386,11 +386,12 @@ static void check_window_sane(SynFx* fx, const RefLex* ref, uint64_t* rng) {
 
 static void run_seed(const FuzzTarget* target, uint64_t seed, uint32_t pieces) {
     uint64_t rng = seed * 0x1234567ULL + 99U + (uint64_t)target->kind * 0x9E3779B1ULL;
-    HeapBuf initial = { 0 };
-    random_text(target, &rng, pieces, &initial);
+    ByteBuffer* initial = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &initial) == STATUS_OK);
+    random_text(target, &rng, pieces, initial);
     SynFx fx = { 0 };
-    syn_fx_init(&fx, target->kind, (const char*)initial.data);
-    heap_buf_destroy(&initial);
+    syn_fx_init(&fx, target->kind, (const char*)byte_buffer_data(initial));
+    byte_buffer_destroy(initial);
     for (uint32_t op = 0; op < FUZZ_OPS; op += 1U) {
         switch (rng_range(&rng, 10)) {
         case 0:
@@ -433,14 +434,15 @@ static void run_seed(const FuzzTarget* target, uint64_t seed, uint32_t pieces) {
             syn_check_clean(&fx, 1U + rng_range(&rng, 9));
             continue;
         }
-        HeapBuf text = { 0 };
-        syn_read_all(&fx, &text);
+        ByteBuffer* text = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+        syn_read_all(&fx, text);
         RefLex ref = { 0 };
-        ref_lex(target->kind, text.data, text.len, &ref);
+        ref_lex(target->kind, byte_buffer_data(text), byte_buffer_length(text), &ref);
         syn_check_exact_checkpoints(&fx, &ref);
         check_window_sane(&fx, &ref, &rng);
         ref_destroy(&ref);
-        heap_buf_destroy(&text);
+        byte_buffer_destroy(text);
     }
     syn_check_clean(&fx, 1);
     syn_fx_destroy(&fx);

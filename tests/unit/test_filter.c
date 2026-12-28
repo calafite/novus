@@ -4,9 +4,10 @@
  * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -35,7 +36,7 @@ static void ffx_init(Fx* fx, const char* text) {
 }
 
 static FilterTarget* ffx_target(Fx* fx, uint64_t index) {
-    return &((FilterTarget*)fx->ws.filter.targets.data)[index];
+    return &((FilterTarget*)byte_buffer_mutable_data(fx->ws.filter.targets))[index];
 }
 
 static void pump(Fx* fx) {
@@ -484,17 +485,15 @@ static void test_large_output_and_input(void) {
 static void test_child_that_ignores_stdin_with_large_selection(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "");
-    HeapBuf big = { 0 };
-    heap_buf_init(&big);
-    TEST_ASSERT(heap_buf_resize(&big, 2U * 1024U * 1024U) == STATUS_OK);
-    memset(big.data, 'q', (size_t)big.len);
+    ByteBuffer* big = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &big) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(big, 2U * 1024U * 1024U) == STATUS_OK);
+    memset(byte_buffer_mutable_data(big), 'q', (size_t)byte_buffer_length(big));
     TEST_ASSERT(
-        buffer_apply_edit(
-            fx_buf(&fx), (BufferApplySpec){ .text = slice_from_parts(big.data, big.len) }, nullptr
-        )
+        buffer_apply_edit(fx_buf(&fx), (BufferApplySpec){ .text = byte_buffer_slice(big) }, nullptr)
         == STATUS_OK
     );
-    heap_buf_destroy(&big);
+    byte_buffer_destroy(big);
     FX_SET(&fx, 0, fwd(0, 2U * 1024U * 1024U));
     keys(&fx, "|echo done<CR>");
     drain(&fx);
@@ -548,24 +547,13 @@ static void test_completion_lists_new_commands(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     keys(&fx, ":pi<Tab>");
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(fx.ws.prompt.text.data, fx.ws.prompt.text.len), slice_from_cstr("pipe")
-    ));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.prompt.text), slice_from_cstr("pipe")));
     keys(&fx, "<Esc>:ins<Tab>");
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(fx.ws.prompt.text.data, fx.ws.prompt.text.len),
-        slice_from_cstr("insert-output")
-    ));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.prompt.text), slice_from_cstr("insert-output")));
     keys(&fx, "<Esc>:app<Tab>");
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(fx.ws.prompt.text.data, fx.ws.prompt.text.len),
-        slice_from_cstr("append-output")
-    ));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.prompt.text), slice_from_cstr("append-output")));
     keys(&fx, "<Esc>:set filter<Tab>");
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(fx.ws.prompt.text.data, fx.ws.prompt.text.len),
-        slice_from_cstr("set filter_jobs")
-    ));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws.prompt.text), slice_from_cstr("set filter_jobs")));
     fx_destroy(&fx);
 }
 

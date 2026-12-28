@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/comp_paths.h"
 
@@ -25,9 +25,22 @@ typedef struct {
 } DirHeader;
 
 typedef struct {
-    HeapBuf* names;
-    HeapBuf* entries;
+    ByteBuffer* names;
+    ByteBuffer* entries;
 } DirListing;
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * reports whether a byte can appear in a path completion token.
@@ -118,17 +131,25 @@ typedef struct {
     bool* out_hit
 ) {
     *out_hit = false;
+    const u64 dirs_len = byte_buffer_length(comp->dirs);
+    const u8* dirs_data = byte_buffer_data(comp->dirs);
     u64 offset = 0;
-    while (offset + sizeof(DirHeader) <= comp->dirs.len) {
+    while (offset + sizeof(DirHeader) <= dirs_len) {
         DirHeader head = { 0 };
-        core_memcpy(&head, comp->dirs.data + offset, static_cast(u64, sizeof(head)));
-        const u8* key_at = comp->dirs.data + offset + sizeof(head);
+        core_memcpy(&head, dirs_data + offset, static_cast(u64, sizeof(head)));
+        const u8* key_at = dirs_data + offset + sizeof(head);
         const u8* names_at = key_at + head.key_len;
         const u8* entries_at = names_at + head.names_len;
         if (slice_eq(slice_from_parts(key_at, head.key_len), key)) {
-            ExecStatus status = heap_buf_append(listing.names, names_at, head.names_len);
-            if (status == STATUS_OK) {
-                status = heap_buf_append(listing.entries, entries_at, head.entries_len);
+            ExecStatus status = STATUS_OK;
+            if (head.names_len > 0) {
+                status =
+                    byte_buffer_append(listing.names, slice_from_parts(names_at, head.names_len));
+            }
+            if (status == STATUS_OK && head.entries_len > 0) {
+                status = byte_buffer_append(
+                    listing.entries, slice_from_parts(entries_at, head.entries_len)
+                );
             }
             *out_hit = status == STATUS_OK;
             return status;
@@ -147,24 +168,29 @@ typedef struct {
  * @return success or out-of-memory.
  */
 [[nodiscard]] static ExecStatus cache_add(CompState* comp, ByteSlice key, DirListing listing) {
-    const u64 need = sizeof(DirHeader) + key.len + listing.names->len + listing.entries->len;
-    if (comp->dirs.len + need > COMP_DIR_CACHE_MAX) {
+    const u64 names_len = byte_buffer_length(listing.names);
+    const u64 entries_len = byte_buffer_length(listing.entries);
+    const u64 need = sizeof(DirHeader) + key.len + names_len + entries_len;
+    if (byte_buffer_length(comp->dirs) + need > COMP_DIR_CACHE_MAX) {
         return STATUS_OK;
     }
+    TRY(ensure_buf(&comp->dirs));
     const DirHeader head = {
         .key_len = u32_from_u64(key.len),
-        .names_len = u32_from_u64(listing.names->len),
-        .entries_len = u32_from_u64(listing.entries->len),
+        .names_len = u32_from_u64(names_len),
+        .entries_len = u32_from_u64(entries_len),
     };
-    ExecStatus status = heap_buf_append(&comp->dirs, &head, static_cast(u64, sizeof(head)));
+    ExecStatus status = byte_buffer_append(
+        comp->dirs, slice_from_parts(reinterpret_cast(const u8*, &head), sizeof(head))
+    );
     if (status == STATUS_OK && key.len > 0) {
-        status = heap_buf_append(&comp->dirs, key.ptr, key.len);
+        status = byte_buffer_append(comp->dirs, key);
     }
-    if (status == STATUS_OK && listing.names->len > 0) {
-        status = heap_buf_append(&comp->dirs, listing.names->data, listing.names->len);
+    if (status == STATUS_OK && names_len > 0) {
+        status = byte_buffer_append(comp->dirs, byte_buffer_slice(listing.names));
     }
-    if (status == STATUS_OK && listing.entries->len > 0) {
-        status = heap_buf_append(&comp->dirs, listing.entries->data, listing.entries->len);
+    if (status == STATUS_OK && entries_len > 0) {
+        status = byte_buffer_append(comp->dirs, byte_buffer_slice(listing.entries));
     }
     return status;
 }
@@ -198,13 +224,11 @@ typedef struct {
         status = fs_list_dir(scratch, path, tmp_names, tmp_entries);
     }
     if (status == STATUS_OK) {
-        listing.names->len = 0;
-        listing.entries->len = 0;
-        ByteSlice names_sl = byte_buffer_slice(tmp_names);
-        ByteSlice entries_sl = byte_buffer_slice(tmp_entries);
-        status = heap_buf_append(listing.names, names_sl.ptr, names_sl.len);
+        byte_buffer_clear(listing.names);
+        byte_buffer_clear(listing.entries);
+        status = byte_buffer_append(listing.names, byte_buffer_slice(tmp_names));
         if (status == STATUS_OK) {
-            status = heap_buf_append(listing.entries, entries_sl.ptr, entries_sl.len);
+            status = byte_buffer_append(listing.entries, byte_buffer_slice(tmp_entries));
         }
     }
     byte_buffer_destroy(tmp_entries);
@@ -245,15 +269,15 @@ typedef struct {
  * @param rel relative path slice.
  * @return success or out-of-memory.
  */
-[[nodiscard]] static ExecStatus join_dir(HeapBuf* out, ByteSlice base, ByteSlice rel) {
-    out->len = 0;
-    ExecStatus status = heap_buf_append(out, base.ptr, base.len);
+[[nodiscard]] static ExecStatus join_dir(ByteBuffer* out, ByteSlice base, ByteSlice rel) {
+    byte_buffer_clear(out);
+    ExecStatus status = byte_buffer_append(out, base);
     const bool needs_slash = base.len > 0 && base.ptr[base.len - 1U] != '/';
     if (status == STATUS_OK && needs_slash) {
-        status = heap_buf_append(out, "/", 1);
+        status = byte_buffer_append(out, SLICE_LIT("/"));
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(out, rel.ptr, rel.len);
+        status = byte_buffer_append(out, rel);
     }
     return status;
 }
@@ -276,8 +300,8 @@ typedef struct {
     ByteSlice file_path,
     DirListing listing
 ) {
-    HeapBuf path = { 0 };
-    heap_buf_init(&path);
+    ByteBuffer* path = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &path));
     ExecStatus status = STATUS_ERR_NOT_FOUND;
     if (dir_text.ptr[0] == '~') {
         ByteBuffer* tmp_home = nullptr;
@@ -286,12 +310,11 @@ typedef struct {
             status = fs_expand_home(dir_text, tmp_home);
         }
         if (status == STATUS_OK) {
-            ByteSlice expanded = byte_buffer_slice(tmp_home);
-            status = heap_buf_append(&path, expanded.ptr, expanded.len);
+            status = byte_buffer_append(path, byte_buffer_slice(tmp_home));
         }
         byte_buffer_destroy(tmp_home);
         if (status == STATUS_OK) {
-            status = list_cached(comp, scratch, slice_from_parts(path.data, path.len), listing);
+            status = list_cached(comp, scratch, byte_buffer_slice(path), listing);
         } else if (status != STATUS_ERR_OOM) {
             status = STATUS_ERR_NOT_FOUND;
         }
@@ -300,16 +323,16 @@ typedef struct {
     } else {
         ByteSlice base = dir_of(file_path);
         if (base.len > 0) {
-            status = join_dir(&path, base, dir_text);
+            status = join_dir(path, base, dir_text);
             if (status == STATUS_OK) {
-                status = list_cached(comp, scratch, slice_from_parts(path.data, path.len), listing);
+                status = list_cached(comp, scratch, byte_buffer_slice(path), listing);
             }
         }
         if (status == STATUS_ERR_NOT_FOUND) {
             status = list_cached(comp, scratch, dir_text, listing);
         }
     }
-    heap_buf_destroy(&path);
+    byte_buffer_destroy(path);
     return status;
 }
 
@@ -355,7 +378,12 @@ typedef struct {
         }
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(&comp->items, &item, static_cast(u64, sizeof(item)));
+        status = ensure_buf(&comp->items);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(
+            comp->items, slice_from_parts(reinterpret_cast(const u8*, &item), sizeof(item))
+        );
         *seq += 1U;
     }
     return status;
@@ -391,26 +419,35 @@ typedef struct {
     if (status != STATUS_OK) {
         return status;
     }
-    HeapBuf names = { 0 };
-    HeapBuf entries = { 0 };
-    heap_buf_init(&names);
-    heap_buf_init(&entries);
-    const DirListing listing = { .names = &names, .entries = &entries };
-    status = list_token_dir(comp, scratch, slice_take(token, dir_len), file_path, listing);
+    ByteBuffer* names = nullptr;
+    ByteBuffer* entries = nullptr;
+    status = byte_buffer_create(allocator_heap(), 0, &names);
     if (status == STATUS_OK) {
-        const u64 total = entries.len / static_cast(u64, sizeof(FsDirEntry));
+        status = byte_buffer_create(allocator_heap(), 0, &entries);
+    }
+    if (status == STATUS_OK) {
+        const DirListing listing = { .names = names, .entries = entries };
+        status = list_token_dir(comp, scratch, slice_take(token, dir_len), file_path, listing);
+    }
+    if (status == STATUS_OK) {
+        const u64 total = byte_buffer_length(entries) / static_cast(u64, sizeof(FsDirEntry));
         const u64 count = min_u64(total, COMP_PATH_ITEMS_MAX);
-        const FsDirEntry* recs = reinterpret_cast(const FsDirEntry*, entries.data);
+        const FsDirEntry* recs = reinterpret_cast(
+            const FsDirEntry*, reinterpret_cast(const void*, byte_buffer_data(entries))
+        );
+        const u8* name_data = byte_buffer_data(names);
         for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
-            ByteSlice name =
-                slice_from_parts(names.data + recs[index].name_off, recs[index].name_len);
+            ByteSlice name = slice_empty();
+            if (recs[index].name_len > 0) {
+                name = slice_from_parts(name_data + recs[index].name_off, recs[index].name_len);
+            }
             status = add_entry(comp, name, recs[index].is_dir, back, seq);
         }
     } else if (status == STATUS_ERR_NOT_FOUND) {
         status = STATUS_OK;
     }
-    heap_buf_destroy(&entries);
-    heap_buf_destroy(&names);
+    byte_buffer_destroy(entries);
+    byte_buffer_destroy(names);
     arena_destroy(scratch);
     return status;
 }

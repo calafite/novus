@@ -1,12 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-07
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -24,8 +24,8 @@ typedef struct {
     bool active;
     GrammarSpec spec;
     ChildProcess* proc;
-    HeapBuf config_dir;
-    HeapBuf err;
+    ByteBuffer* config_dir;
+    ByteBuffer* err;
 } GrammarInstall;
 
 /**

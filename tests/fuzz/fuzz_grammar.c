@@ -1,12 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-23
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "../unit/grammar_test_util.h"
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "grammar/grammar.h"
@@ -14,7 +15,6 @@
 
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
 
 constexpr uint32_t VALID_SEEDS = 6;
 constexpr uint32_t GARBAGE_SEEDS = 4;
@@ -135,20 +135,23 @@ typedef struct {
 } PendingEdit;
 
 static void scan_layout(const GFx* fx, Layout* out) {
-    HeapBuf text = { 0 };
-    gfx_flat(fx, &text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    gfx_flat(fx, text);
+    const u8* data = byte_buffer_data(text);
+    uint64_t len = byte_buffer_length(text);
     out->count = 0;
-    out->terminator = text.len;
+    out->terminator = len;
     uint64_t pos = 0;
-    while (pos < text.len) {
+    while (pos < len) {
         uint64_t end = pos;
-        while (end < text.len && text.data[end] != '\n') {
+        while (end < len && data[end] != '\n') {
             end += 1U;
         }
-        uint64_t next = end < text.len ? end + 1U : end;
-        bool head = end - pos >= 3U && text.data[pos] == ' ' && text.data[pos + 1U] == ' '
-                    && text.data[pos + 2U] != ' ';
-        bool indented = end > pos && text.data[pos] == ' ';
+        uint64_t next = end < len ? end + 1U : end;
+        bool head =
+            end - pos >= 3U && data[pos] == ' ' && data[pos + 1U] == ' ' && data[pos + 2U] != ' ';
+        bool indented = end > pos && data[pos] == ' ';
         if (head && out->count < ITEMS_MAX) {
             out->items[out->count] = (Item){ .line_start = pos, .value_start = pos + 2U };
             out->count += 1U;
@@ -163,7 +166,7 @@ static void scan_layout(const GFx* fx, Layout* out) {
         }
         pos = next;
     }
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static PendingEdit pending_edit(
@@ -171,24 +174,24 @@ static PendingEdit pending_edit(
     const Layout* lay,
     uint32_t kind,
     uint32_t idx,
-    HeapBuf* store
+    ByteBuffer* store
 ) {
     const char* tmpl = ITEMS[rng_below(rng, ITEM_COUNT)];
-    PendingEdit edit = { .off = store->len };
+    PendingEdit edit = { .off = byte_buffer_length(store) };
     if (kind == 0) {
         edit.pos = idx < lay->count ? lay->items[idx].line_start : lay->terminator;
-        TEST_ASSERT(heap_buf_append(store, "  ", 2) == STATUS_OK);
-        TEST_ASSERT(heap_buf_append(store, tmpl, strlen(tmpl)) == STATUS_OK);
-        TEST_ASSERT(heap_buf_append(store, ",\n", 2) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(store, SLICE_LIT("  ")) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(store, slice_from_cstr(tmpl)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(store, SLICE_LIT(",\n")) == STATUS_OK);
     } else if (kind == 1) {
         edit.pos = lay->items[idx].line_start;
         edit.del = lay->items[idx].line_end - lay->items[idx].line_start;
     } else {
         edit.pos = lay->items[idx].value_start;
         edit.del = lay->items[idx].comma - lay->items[idx].value_start;
-        TEST_ASSERT(heap_buf_append(store, tmpl, strlen(tmpl)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(store, slice_from_cstr(tmpl)) == STATUS_OK);
     }
-    edit.len = store->len - edit.off;
+    edit.len = byte_buffer_length(store) - edit.off;
     return edit;
 }
 
@@ -207,8 +210,8 @@ static void sort_descending(PendingEdit* edits, uint64_t count) {
 static void valid_op(Rng* rng, GFx* fx) {
     Layout lay = { 0 };
     scan_layout(fx, &lay);
-    HeapBuf store = { 0 };
-    heap_buf_init(&store);
+    ByteBuffer* store = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &store) == STATUS_OK);
     PendingEdit pending[4];
     uint32_t picked[4];
     uint64_t made = 0;
@@ -225,7 +228,7 @@ static void valid_op(Rng* rng, GFx* fx) {
         }
         if (!clash) {
             picked[made] = idx;
-            pending[made] = pending_edit(rng, &lay, kind, idx, &store);
+            pending[made] = pending_edit(rng, &lay, kind, idx, store);
             made += 1U;
         }
     }
@@ -234,19 +237,20 @@ static void valid_op(Rng* rng, GFx* fx) {
     GEdit edits[4];
     uint64_t grown = 0;
     uint64_t shrunk = 0;
+    const u8* store_data = byte_buffer_data(store);
     for (uint64_t i = 0; i < made; i += 1U) {
         const PendingEdit* src = &pending[ascending ? made - 1U - i : i];
         uint64_t pos = ascending ? src->pos + grown - shrunk : src->pos;
         edits[i] = (GEdit){ .pos = pos,
                             .del = src->del,
-                            .ins = slice_from_parts(store.data + src->off, src->len) };
+                            .ins = slice_from_parts(store_data + src->off, src->len) };
         grown += src->len;
         shrunk += src->del;
     }
     if (made > 0) {
         gfx_edit(fx, edits, made);
     }
-    heap_buf_destroy(&store);
+    byte_buffer_destroy(store);
 }
 
 static void garbage_op(Rng* rng, GFx* fx) {

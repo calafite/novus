@@ -8,8 +8,9 @@
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -176,29 +177,33 @@ static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
     return bound == 0 ? 0 : splitmix64(rng) % bound;
 }
 
-static void random_text(uint64_t* rng, HeapBuf* out) {
+static void random_text(uint64_t* rng, ByteBuffer* out) {
     uint64_t tokens = 4 + rng_range(rng, 70);
     for (uint64_t i = 0; i < tokens; i += 1) {
         ByteSlice s = slice_from_cstr(TEXT_TOKENS[rng_range(rng, TEXT_TOKEN_COUNT)]);
-        TEST_ASSERT(heap_buf_append(out, s.ptr, s.len) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(out, s) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(out, "", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
 }
 
-static void read_all(const Buffer* buf, HeapBuf* out) {
-    TEST_ASSERT(heap_buf_resize(out, buffer_total_bytes(buf)) == STATUS_OK);
-    if (out->len > 0) {
-        TEST_ASSERT(buffer_read(buf, 0, out->len, out->data) == STATUS_OK);
+static void read_all(const Buffer* buf, ByteBuffer* out) {
+    u64 total = buffer_total_bytes(buf);
+    TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
+    if (total > 0) {
+        TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
     }
 }
 
-static bool text_equals(const Buffer* buf, const HeapBuf* want) {
-    HeapBuf got = { 0 };
-    heap_buf_init(&got);
-    read_all(buf, &got);
+static bool text_equals(const Buffer* buf, const ByteBuffer* want) {
+    ByteBuffer* got = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &got) == STATUS_OK);
+    read_all(buf, got);
+    u64 got_len = byte_buffer_length(got);
+    u64 want_len = byte_buffer_length(want);
     bool same =
-        got.len == want->len && (got.len == 0 || memcmp(got.data, want->data, got.len) == 0);
-    heap_buf_destroy(&got);
+        got_len == want_len
+        && (got_len == 0 || memcmp(byte_buffer_data(got), byte_buffer_data(want), got_len) == 0);
+    byte_buffer_destroy(got);
     return same;
 }
 
@@ -323,7 +328,7 @@ static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
     }
 }
 
-static void undo_everything(Fx* fx, const HeapBuf* base_text, UndoId base, BufferId id) {
+static void undo_everything(Fx* fx, const ByteBuffer* base_text, UndoId base, BufferId id) {
     Workspace* ws = &fx->ws;
     ViewId target = VIEW_NULL;
     for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
@@ -349,18 +354,18 @@ static void undo_everything(Fx* fx, const HeapBuf* base_text, UndoId base, Buffe
 typedef struct {
     BufferId id;
     UndoId base;
-    HeapBuf text;
+    ByteBuffer* text;
 } BaseState;
 
 static void run_seed(uint64_t seed) {
     uint64_t rng = seed * 0x2545F4914F6CDD1DULL + 7U;
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    random_text(&rng, &text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    random_text(&rng, text);
     Fx fx = { 0 };
     uint16_t rows = u16_from_u64(6ULL + rng_range(&rng, 14));
     uint16_t cols = u16_from_u64(20ULL + rng_range(&rng, 50));
-    fx_init_sized(&fx, (const char*)text.data, rows, cols);
+    fx_init_sized(&fx, (const char*)byte_buffer_data(text), rows, cols);
     fx_view(&fx)->cfg.show_line_numbers = rng_range(&rng, 2) == 0;
     fx.ws.options.layout.show_line_numbers = fx_view(&fx)->cfg.show_line_numbers;
     fx.ws.options.expandtab = rng_range(&rng, 3) != 0;
@@ -371,7 +376,7 @@ static void run_seed(uint64_t seed) {
     uint32_t base_count = 0;
     bases[0].id = fx_view(&fx)->buffer;
     bases[0].base = undo_tree_root(buffer_undo_tree(fx_buf(&fx)));
-    heap_buf_init(&bases[0].text);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &bases[0].text) == STATUS_OK);
     base_count = 1;
 
     for (uint32_t step = 0; step < FUZZ_STEPS_PER_SEED; step += 1) {
@@ -383,7 +388,9 @@ static void run_seed(uint64_t seed) {
             bases[base_count].id = added;
             bases[base_count].base =
                 undo_tree_root(buffer_undo_tree(ws_buffer(&fx.ws, added)->buf));
-            heap_buf_init(&bases[base_count].text);
+            TEST_ASSERT(
+                byte_buffer_create(allocator_heap(), 0, &bases[base_count].text) == STATUS_OK
+            );
             base_count += 1U;
         }
         check_workspace(&fx.ws);
@@ -407,12 +414,13 @@ static void run_seed(uint64_t seed) {
     TEST_ASSERT(!editor_has_jobs(&fx.ws));
     resize_grid(&fx, 14, 60);
     for (uint32_t i = 0; i < base_count; i += 1U) {
-        undo_everything(&fx, &bases[i].text, bases[i].base, bases[i].id);
-        heap_buf_destroy(&bases[i].text);
+        undo_everything(&fx, bases[i].text, bases[i].base, bases[i].id);
+        byte_buffer_destroy(bases[i].text);
+        bases[i].text = nullptr;
     }
     check_workspace(&fx.ws);
     fx_render(&fx);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
     fx_destroy(&fx);
 }
 

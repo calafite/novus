@@ -5,7 +5,6 @@
  */
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -229,11 +228,11 @@ static uint64_t ref_byte(ByteSlice text, uint32_t line, uint32_t col, LspEncodin
     return at < end ? at : end;
 }
 
-static void ref_apply(HeapBuf* text, yyjson_val* change, LspEncoding enc) {
+static void ref_apply(ByteBuffer** text, yyjson_val* change, LspEncoding enc) {
     yyjson_val* range = yyjson_obj_get(change, "range");
     const char* ins = yyjson_get_str(yyjson_obj_get(change, "text"));
     uint64_t ins_len = yyjson_get_len(yyjson_obj_get(change, "text"));
-    ByteSlice cur = slice_from_parts(text->data, text->len);
+    ByteSlice cur = byte_buffer_slice(*text);
     uint64_t from = 0;
     uint64_t to = cur.len;
     if (range != nullptr) {
@@ -248,12 +247,14 @@ static void ref_apply(HeapBuf* text, yyjson_val* change, LspEncoding enc) {
             (uint32_t)yyjson_get_uint(yyjson_obj_get(b, "character")), enc
         );
     }
-    HeapBuf next = { 0 };
-    heap_buf_init(&next);
-    TEST_ASSERT(heap_buf_append(&next, cur.ptr, from) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&next, ins, ins_len) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&next, cur.ptr + to, cur.len - to) == STATUS_OK);
-    heap_buf_destroy(text);
+    ByteBuffer* next = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &next) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(next, slice_from_parts(cur.ptr, from)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(next, slice_from_parts((const u8*)ins, ins_len)) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(next, slice_from_parts(cur.ptr + to, cur.len - to)) == STATUS_OK
+    );
+    byte_buffer_destroy(*text);
     *text = next;
 }
 
@@ -270,10 +271,10 @@ static const char* const PIECES[] = {
     "a", "b", "x", " ", "\n", "\r\n", "\xC3\xA9", "\xF0\x9F\x98\x80", "foo",
 };
 
-static void random_text(uint64_t* rng, HeapBuf* out, uint32_t pieces) {
+static void random_text(uint64_t* rng, ByteBuffer* out, uint32_t pieces) {
     for (uint32_t i = 0; i < pieces; i += 1U) {
         const char* p = PIECES[rng_next(rng) % (sizeof(PIECES) / sizeof(PIECES[0]))];
-        TEST_ASSERT(heap_buf_append(out, p, strlen(p)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(p)) == STATUS_OK);
     }
 }
 
@@ -285,26 +286,26 @@ static uint64_t boundary_at_or_after(ByteSlice text, uint64_t pos) {
 }
 
 static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    random_text(rng, &text, 1U + (uint32_t)(rng_next(rng) % 24U));
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    random_text(rng, text, 1U + (uint32_t)(rng_next(rng) % 24U));
     LspMirror m = { 0 };
     lsp_mirror_init(&m);
-    TEST_ASSERT(lsp_mirror_set_text(&m, slice_from_parts(text.data, text.len)) == STATUS_OK);
-    HeapBuf client = { 0 };
-    heap_buf_init(&client);
-    TEST_ASSERT(heap_buf_append(&client, text.data, text.len) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_set_text(&m, byte_buffer_slice(text)) == STATUS_OK);
+    ByteBuffer* client = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &client) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(client, byte_buffer_slice(text)) == STATUS_OK);
 
     uint32_t want = 1U + (uint32_t)(rng_next(rng) % 5U);
-    HeapBuf edits = { 0 };
-    HeapBuf ins = { 0 };
-    HeapBuf expect = { 0 };
-    heap_buf_init(&edits);
-    heap_buf_init(&ins);
-    heap_buf_init(&expect);
+    ByteBuffer* edits = nullptr;
+    ByteBuffer* ins = nullptr;
+    ByteBuffer* expect = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &edits) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &ins) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &expect) == STATUS_OK);
     uint64_t pos = 0;
     int64_t delta = 0;
-    ByteSlice cur = slice_from_parts(text.data, text.len);
+    ByteSlice cur = byte_buffer_slice(text);
     for (uint32_t i = 0; i < want && pos <= cur.len; i += 1U) {
         uint64_t start = boundary_at_or_after(cur, pos + rng_next(rng) % 6U);
         if (start > cur.len) {
@@ -312,40 +313,52 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
         }
         uint64_t stop = boundary_at_or_after(cur, start + rng_next(rng) % 5U);
         stop = stop > cur.len ? cur.len : stop;
-        HeapBuf piece = { 0 };
-        heap_buf_init(&piece);
+        ByteBuffer* piece = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &piece) == STATUS_OK);
         if (rng_next(rng) % 3U != 0) {
-            random_text(rng, &piece, 1U + (uint32_t)(rng_next(rng) % 3U));
+            random_text(rng, piece, 1U + (uint32_t)(rng_next(rng) % 3U));
         }
+        uint64_t piece_len = byte_buffer_length(piece);
         LspEdit e = {
             .pos = start,
             .del_len = stop - start,
-            .ins_len = piece.len,
+            .ins_len = piece_len,
             .new_pos = (uint64_t)((int64_t)start + delta),
         };
-        TEST_ASSERT(heap_buf_append(&edits, &e, sizeof(e)) == STATUS_OK);
-        TEST_ASSERT(heap_buf_append(&ins, piece.data, piece.len) == STATUS_OK);
-        delta += (int64_t)piece.len - (int64_t)(stop - start);
+        TEST_ASSERT(
+            byte_buffer_append(edits, slice_from_parts((const u8*)&e, sizeof(e))) == STATUS_OK
+        );
+        TEST_ASSERT(byte_buffer_append(ins, byte_buffer_slice(piece)) == STATUS_OK);
+        delta += (int64_t)piece_len - (int64_t)(stop - start);
         pos = stop;
-        heap_buf_destroy(&piece);
+        byte_buffer_destroy(piece);
     }
-    uint64_t count = edits.len / sizeof(LspEdit);
-    const LspEdit* list = (const LspEdit*)edits.data;
+    uint64_t count = byte_buffer_length(edits) / sizeof(LspEdit);
+    const LspEdit* list = (const LspEdit*)byte_buffer_data(edits);
+    const u8* ins_data = byte_buffer_data(ins);
     uint64_t at = 0;
     uint64_t in_at = 0;
-    expect.len = 0;
+    byte_buffer_clear(expect);
     for (uint64_t i = 0; i < count; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&expect, cur.ptr + at, list[i].pos - at) == STATUS_OK);
-        TEST_ASSERT(heap_buf_append(&expect, ins.data + in_at, list[i].ins_len) == STATUS_OK);
+        TEST_ASSERT(
+            byte_buffer_append(expect, slice_from_parts(cur.ptr + at, list[i].pos - at))
+            == STATUS_OK
+        );
+        TEST_ASSERT(
+            byte_buffer_append(expect, slice_from_parts(ins_data + in_at, list[i].ins_len))
+            == STATUS_OK
+        );
         in_at += list[i].ins_len;
         at = list[i].pos + list[i].del_len;
     }
-    TEST_ASSERT(heap_buf_append(&expect, cur.ptr + at, cur.len - at) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(expect, slice_from_parts(cur.ptr + at, cur.len - at)) == STATUS_OK
+    );
 
     PageList* out = nullptr;
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
-    ByteSlice ins_all = slice_from_parts(ins.data, ins.len);
+    ByteSlice ins_all = byte_buffer_slice(ins);
     LspMirrorApply apply = {
         .encoding = enc,
         .incremental = incremental,
@@ -354,7 +367,7 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
         .inserted = ins_all,
     };
     TEST_ASSERT(lsp_mirror_apply(&m, &apply, out, &need_full) == STATUS_OK);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(m.text), slice_from_parts(expect.data, expect.len)));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(m.text), byte_buffer_slice(expect)));
     TEST_ASSERT(lsp_mirror_line_count(&m) > 0);
     if (incremental && !need_full && count > 0) {
         ByteBuffer* json = nullptr;
@@ -373,18 +386,16 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
         yyjson_arr_foreach(arr, idx, max, item) {
             ref_apply(&client, item, enc);
         }
-        TEST_ASSERT(slice_eq(
-            slice_from_parts(client.data, client.len), slice_from_parts(expect.data, expect.len)
-        ));
+        TEST_ASSERT(slice_eq(byte_buffer_slice(client), byte_buffer_slice(expect)));
         yyjson_doc_free(doc);
         byte_buffer_destroy(json);
     }
     page_list_destroy(out);
-    heap_buf_destroy(&edits);
-    heap_buf_destroy(&ins);
-    heap_buf_destroy(&expect);
-    heap_buf_destroy(&client);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(edits);
+    byte_buffer_destroy(ins);
+    byte_buffer_destroy(expect);
+    byte_buffer_destroy(client);
+    byte_buffer_destroy(text);
     lsp_mirror_destroy(&m);
 }
 

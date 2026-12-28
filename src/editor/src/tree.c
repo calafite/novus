@@ -43,10 +43,23 @@ typedef struct {
 } Affected;
 
 typedef struct {
-    HeapBuf blob;
-    HeapBuf spans;
+    ByteBuffer* blob;
+    ByteBuffer* spans;
     u32 count;
 } DirList;
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * initializes an empty tree state and allocates its backing model.
@@ -57,8 +70,6 @@ typedef struct {
 [[nodiscard]] ExecStatus tree_state_init(TreeState* tree) {
     assert(tree != nullptr);
     *tree = (TreeState){ 0 };
-    heap_buf_init(&tree->op_path);
-    heap_buf_init(&tree->op_label);
     return ftree_create(allocator_heap(), &tree->model);
 }
 
@@ -71,8 +82,10 @@ void tree_state_destroy(TreeState* tree) {
     assert(tree != nullptr);
     ftree_destroy(tree->model);
     tree->model = nullptr;
-    heap_buf_destroy(&tree->op_path);
-    heap_buf_destroy(&tree->op_label);
+    byte_buffer_destroy(tree->op_path);
+    byte_buffer_destroy(tree->op_label);
+    tree->op_path = nullptr;
+    tree->op_label = nullptr;
 }
 
 /**
@@ -536,14 +549,12 @@ bool tree_is_command(ByteSlice command) {
     }
     tree->followed = current.raw;
     const BufferSlot* slot = ws_buffer_const(workspace, current);
-    if (slot->real_path.len == 0) {
+    ByteSlice real_path = byte_buffer_slice(slot->real_path);
+    if (real_path.len == 0) {
         return STATUS_OK;
     }
     u32 index = 0;
-    ExecStatus status = ftree_reveal(
-        tree->model, scratch, slice_from_parts(slot->real_path.data, slot->real_path.len),
-        show_all(workspace), &index
-    );
+    ExecStatus status = ftree_reveal(tree->model, scratch, real_path, show_all(workspace), &index);
     if (status == STATUS_OK) {
         ftree_set_selected(tree->model, index);
         tree_scroll_selected_into_view(workspace);
@@ -785,8 +796,9 @@ static ExecStatus prefill_prompt(Workspace* workspace, PromptKind kind, ByteSlic
     assert(workspace != nullptr);
     ExecStatus status = ex_prompt_open(workspace, kind);
     if (status == STATUS_OK && text.len > 0) {
-        status = heap_buf_append(&workspace->prompt.text, text.ptr, text.len);
-        workspace->prompt.cursor = narrow_u32(workspace->prompt.text.len);
+        TRY(ensure_buf(&workspace->prompt.text));
+        status = byte_buffer_append(workspace->prompt.text, text);
+        workspace->prompt.cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
     }
     return status;
 }
@@ -816,16 +828,16 @@ static ExecStatus add_prompt(Workspace* workspace, Arena* scratch) {
             }
         }
     }
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    ExecStatus status = heap_buf_append(&text, directory.ptr, directory.len);
+    ByteBuffer* text = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &text));
+    ExecStatus status = byte_buffer_append(text, directory);
     if (status == STATUS_OK && directory.len > 0) {
-        status = heap_buf_append(&text, "/", 1);
+        status = byte_buffer_append(text, SLICE_LIT("/"));
     }
     if (status == STATUS_OK) {
-        status = prefill_prompt(workspace, PROMPT_TREE_ADD, slice_from_parts(text.data, text.len));
+        status = prefill_prompt(workspace, PROMPT_TREE_ADD, byte_buffer_slice(text));
     }
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
     return status;
 }
 
@@ -1099,7 +1111,7 @@ static ExecStatus entry_real_path(Arena* scratch, ByteSlice abs_path, ByteSlice*
  */
 static bool buffer_covered(const BufferSlot* slot, ByteSlice real, bool is_dir) {
     assert(slot != nullptr);
-    ByteSlice have = slice_from_parts(slot->real_path.data, slot->real_path.len);
+    ByteSlice have = byte_buffer_slice(slot->real_path);
     if (have.len == 0) {
         return false;
     }
@@ -1224,8 +1236,9 @@ static bool rel_is_plain(ByteSlice rel) {
  */
 static ExecStatus remember_target(Workspace* workspace, ByteSlice abs_path) {
     assert(workspace != nullptr);
-    workspace->tree.op_path.len = 0;
-    return heap_buf_append(&workspace->tree.op_path, abs_path.ptr, abs_path.len);
+    TRY(ensure_buf(&workspace->tree.op_path));
+    byte_buffer_clear(workspace->tree.op_path);
+    return byte_buffer_append(workspace->tree.op_path, abs_path);
 }
 
 /**
@@ -1296,7 +1309,7 @@ static ExecStatus rename_update_buffers(
     for (u32 index = 0; index < affected->count; index += 1U) {
         BufferId id = { .raw = affected->ids[index] };
         const BufferSlot* slot = ws_buffer_const(workspace, id);
-        ByteSlice have = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        ByteSlice have = byte_buffer_slice(slot->real_path);
         ByteSlice suffix = slice_drop(have, old_real.len);
         u64 total = new_abs.len + suffix.len;
         void* raw = nullptr;
@@ -1322,10 +1335,7 @@ static ExecStatus rename_update_buffers(
 static ExecStatus rename_confirm(Workspace* workspace, Arena* scratch, ByteSlice text) {
     assert(workspace != nullptr);
     ByteSlice old_abs = slice_empty();
-    TRY(arena_copy_slice(
-        scratch, slice_from_parts(workspace->tree.op_path.data, workspace->tree.op_path.len),
-        &old_abs
-    ));
+    TRY(arena_copy_slice(scratch, byte_buffer_slice(workspace->tree.op_path), &old_abs));
     TypedPath path = { 0 };
     const char* error = typed_path_parse(text, &path);
     if (error != nullptr) {
@@ -1441,7 +1451,8 @@ static ExecStatus delete_prompt(Workspace* workspace, Arena* scratch) {
         return STATUS_OK;
     }
     ByteSlice name = ftree_name(tree, entry);
-    workspace->tree.op_label.len = 0;
+    TRY(ensure_buf(&workspace->tree.op_label));
+    byte_buffer_clear(workspace->tree.op_label);
     MsgBuf label = { 0 };
     ByteSlice verb = SLICE_LIT("delete ");
     if (entry->is_dir) {
@@ -1450,7 +1461,7 @@ static ExecStatus delete_prompt(Workspace* workspace, Arena* scratch) {
     msgbuf_append(&label, verb);
     append_label_name(&label, name);
     msgbuf_append(&label, SLICE_LIT("? [y/N]:"));
-    status = heap_buf_append(&workspace->tree.op_label, label.data, label.len);
+    status = byte_buffer_append(workspace->tree.op_label, slice_from_parts(label.data, label.len));
     if (status == STATUS_OK) {
         status = remember_target(workspace, abs_path);
     }
@@ -1472,10 +1483,14 @@ static ExecStatus dir_list_push(DirList* list, ByteSlice path) {
     if (list->count >= TREE_DELETE_MAX_DIRS) {
         return STATUS_ERR_OVERFLOW;
     }
-    ByteSpan span = { .off = list->blob.len, .len = path.len };
-    ExecStatus status = heap_buf_append(&list->blob, path.ptr, path.len);
+    TRY(ensure_buf(&list->blob));
+    TRY(ensure_buf(&list->spans));
+    ByteSpan span = { .off = byte_buffer_length(list->blob), .len = path.len };
+    ExecStatus status = byte_buffer_append(list->blob, path);
     if (status == STATUS_OK) {
-        status = heap_buf_append(&list->spans, &span, static_cast(u64, sizeof(span)));
+        status = byte_buffer_append(
+            list->spans, slice_from_parts(reinterpret_cast(const u8*, &span), sizeof(span))
+        );
     }
     if (status == STATUS_OK) {
         list->count += 1U;
@@ -1494,8 +1509,11 @@ static ByteSlice dir_list_at(const DirList* list, u32 index) {
     assert(list != nullptr);
     ByteSpan span = { 0 };
     u64 offset = static_cast(u64, index) * static_cast(u64, sizeof(span));
-    core_memcpy(&span, list->spans.data + offset, static_cast(u64, sizeof(span)));
-    return slice_from_parts(list->blob.data + span.off, span.len);
+    core_memcpy(&span, byte_buffer_data(list->spans) + offset, static_cast(u64, sizeof(span)));
+    if (span.len == 0) {
+        return slice_empty();
+    }
+    return slice_from_parts(byte_buffer_data(list->blob) + span.off, span.len);
 }
 
 /**
@@ -1576,8 +1594,6 @@ static ExecStatus remove_tree(Arena* scratch, ByteSlice root, u64* removed) {
     assert(scratch != nullptr);
     assert(removed != nullptr);
     DirList dirs = { 0 };
-    heap_buf_init(&dirs.blob);
-    heap_buf_init(&dirs.spans);
     ExecStatus status = dir_list_push(&dirs, root);
     for (u32 next = 0; status == STATUS_OK && next < dirs.count; next += 1U) {
         status = remove_children(&dirs, next, scratch, removed);
@@ -1594,8 +1610,8 @@ static ExecStatus remove_tree(Arena* scratch, ByteSlice root, u64* removed) {
         }
         arena_rewind(scratch, mark);
     }
-    heap_buf_destroy(&dirs.blob);
-    heap_buf_destroy(&dirs.spans);
+    byte_buffer_destroy(dirs.blob);
+    byte_buffer_destroy(dirs.spans);
     return status;
 }
 
@@ -1642,10 +1658,7 @@ static void publish_deleted_message(
 static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
     assert(workspace != nullptr);
     ByteSlice abs_path = slice_empty();
-    TRY(arena_copy_slice(
-        scratch, slice_from_parts(workspace->tree.op_path.data, workspace->tree.op_path.len),
-        &abs_path
-    ));
+    TRY(arena_copy_slice(scratch, byte_buffer_slice(workspace->tree.op_path), &abs_path));
     FsKind kind = FS_KIND_NONE;
     ExecStatus status = fs_path_kind(scratch, abs_path, &kind);
     if (status != STATUS_OK || kind == FS_KIND_NONE) {
@@ -1699,9 +1712,7 @@ static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
     assert(workspace != nullptr);
     PromptKind kind = workspace->prompt.kind;
     ByteSlice text = slice_empty();
-    TRY(arena_copy_slice(
-        scratch, slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len), &text
-    ));
+    TRY(arena_copy_slice(scratch, byte_buffer_slice(workspace->prompt.text), &text));
     ex_prompt_close(workspace);
     switch (kind) {
     case PROMPT_TREE_ADD:
@@ -1759,7 +1770,7 @@ static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
  */
 ByteSlice tree_prompt_label(const Workspace* workspace) {
     assert(workspace != nullptr);
-    return slice_from_parts(workspace->tree.op_label.data, workspace->tree.op_label.len);
+    return byte_buffer_slice(workspace->tree.op_label);
 }
 
 /**

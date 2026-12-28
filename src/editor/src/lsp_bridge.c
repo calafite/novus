@@ -11,7 +11,6 @@
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -29,6 +28,19 @@
 #include "lsp/lsp.h"
 #include "lsp/ui.h"
 #include "selection/selection.h"
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * return the Buffer pointer backing buffer_id.
@@ -108,7 +120,7 @@ static bool bridge_get_meta(void* context, u32 buffer_id, LspDocMeta* out_meta) 
     LayoutConfig layout = ws_buffer_layout(workspace, slot);
     *out_meta = (LspDocMeta){
         .language = language,
-        .file_path = slice_from_parts(slot->real_path.data, slot->real_path.len),
+        .file_path = byte_buffer_slice(slot->real_path),
         .tab_size = ws_buffer_indent_width(workspace, slot, layout.tabstop),
         .insert_spaces = ws_buffer_expandtab(workspace, slot),
         .saved = buffer_file_path(slot->buf).len > 0,
@@ -268,22 +280,23 @@ static void bridge_show_signature(void* context, ByteSlice text, u32 hl_start, u
  */
 static ExecStatus bridge_show_locations(void* context, const LspLocation* items, u32 count) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    HeapBuf strings = { 0 };
-    HeapBuf entries = { 0 };
-    heap_buf_init(&strings);
-    heap_buf_init(&entries);
-    ExecStatus status = STATUS_OK;
+    ByteBuffer* strings = nullptr;
+    ByteBuffer* entries = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &entries);
+    }
     for (u32 index = 0; status == STATUS_OK && index < count; index += 1U) {
         status = picker_list_push(
-            &strings, &entries, items[index].label, items[index].file_path, items[index].buffer_id,
+            strings, entries, items[index].label, items[index].file_path, items[index].buffer_id,
             items[index].byte_offset
         );
     }
     if (status == STATUS_OK) {
         status = picker_open_list(workspace, PICKER_LOCATIONS, &strings, &entries);
     }
-    heap_buf_destroy(&entries);
-    heap_buf_destroy(&strings);
+    byte_buffer_destroy(entries);
+    byte_buffer_destroy(strings);
     return status;
 }
 
@@ -292,21 +305,22 @@ static ExecStatus bridge_show_locations(void* context, const LspLocation* items,
  */
 static ExecStatus bridge_show_actions(void* context, const LspActionItem* items, u32 count) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    HeapBuf strings = { 0 };
-    HeapBuf entries = { 0 };
-    heap_buf_init(&strings);
-    heap_buf_init(&entries);
-    ExecStatus status = STATUS_OK;
+    ByteBuffer* strings = nullptr;
+    ByteBuffer* entries = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &entries);
+    }
     for (u32 index = 0; status == STATUS_OK && index < count; index += 1U) {
         status = picker_list_push(
-            &strings, &entries, items[index].title, slice_empty(), 0, items[index].index
+            strings, entries, items[index].title, slice_empty(), 0, items[index].index
         );
     }
     if (status == STATUS_OK) {
         status = picker_open_list(workspace, PICKER_ACTIONS, &strings, &entries);
     }
-    heap_buf_destroy(&entries);
-    heap_buf_destroy(&strings);
+    byte_buffer_destroy(entries);
+    byte_buffer_destroy(strings);
     return status;
 }
 
@@ -330,12 +344,14 @@ static ExecStatus bridge_jump_to(
  * copy text into the completion engine's shared string arena.
  */
 static ExecStatus push_comp_string(CompState* comp, ByteSlice text, u32* out_off, u32* out_len) {
-    if (comp->strings.len + text.len > COMP_STRINGS_MAX) {
+    u64 before = byte_buffer_length(comp->strings);
+    if (before + text.len > COMP_STRINGS_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    *out_off = narrow_u32(comp->strings.len);
-    TRY(heap_buf_append(&comp->strings, text.ptr, text.len));
-    *out_len = narrow_u32(comp->strings.len - *out_off);
+    TRY(ensure_buf(&comp->strings));
+    *out_off = narrow_u32(before);
+    TRY(byte_buffer_append(comp->strings, text));
+    *out_len = narrow_u32(byte_buffer_length(comp->strings) - *out_off);
     return STATUS_OK;
 }
 
@@ -360,7 +376,8 @@ static ExecStatus push_comp_item(
     TRY(push_comp_string(comp, source->filter, &item.filter_off, &item.filter_len));
     TRY(push_comp_string(comp, source->detail, &item.detail_off, &item.detail_len));
     TRY(push_comp_string(comp, source->insert_text, &item.text_off, &item.text_len));
-    item.extra_off = narrow_u32(comp->extras.len / static_cast(u64, sizeof(CompExtra)));
+    item.extra_off =
+        narrow_u32(byte_buffer_length(comp->extras) / static_cast(u64, sizeof(CompExtra)));
     for (u32 offset = 0; offset < source->extra_count; offset += 1U) {
         if (source->extra_offset + offset >= extra_total) {
             break;
@@ -373,10 +390,18 @@ static ExecStatus push_comp_item(
             .end_char = extra_src->end_char,
         };
         TRY(push_comp_string(comp, extra_src->text, &extra.text_off, &extra.text_len));
-        TRY(heap_buf_append(&comp->extras, &extra, static_cast(u64, sizeof(extra))));
+        TRY(ensure_buf(&comp->extras));
+        TRY(byte_buffer_append(
+            comp->extras,
+            slice_from_parts(reinterpret_cast(const u8*, &extra), static_cast(u64, sizeof(extra)))
+        ));
         item.extra_count += 1U;
     }
-    return heap_buf_append(&comp->items, &item, static_cast(u64, sizeof(item)));
+    TRY(ensure_buf(&comp->items));
+    return byte_buffer_append(
+        comp->items,
+        slice_from_parts(reinterpret_cast(const u8*, &item), static_cast(u64, sizeof(item)))
+    );
 }
 
 /**
@@ -425,8 +450,9 @@ static ExecStatus bridge_update_completions(void* context, const LspCompletionBa
 static ExecStatus bridge_prompt_rename(void* context, ByteSlice current_name) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     TRY(ex_prompt_open(workspace, PROMPT_RENAME));
-    TRY(heap_buf_append(&workspace->prompt.text, current_name.ptr, current_name.len));
-    workspace->prompt.cursor = narrow_u32(workspace->prompt.text.len);
+    TRY(ensure_buf(&workspace->prompt.text));
+    TRY(byte_buffer_append(workspace->prompt.text, current_name));
+    workspace->prompt.cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
     return STATUS_OK;
 }
 

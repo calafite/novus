@@ -4,9 +4,10 @@
  * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -376,26 +377,21 @@ static void test_resize_relayouts_and_renders(void) {
 static void test_multiple_files_open_as_buffers(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    heap_buf_init(&dir);
-    ByteBuffer* tmp_dir = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
-    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
-    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
-    byte_buffer_destroy(tmp_dir);
+    ByteBuffer* dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
     const char* names[] = { "one.txt", "two.txt" };
     const char* bodies[] = { "first file\n", "second file\n" };
-    HeapBuf paths[2];
+    ByteBuffer* paths[2] = { nullptr, nullptr };
     ByteSlice slices[2];
     for (uint32_t i = 0; i < 2; i += 1U) {
-        heap_buf_init(&paths[i]);
-        TEST_ASSERT(heap_buf_append(&paths[i], dir.data, dir.len) == STATUS_OK);
-        TEST_ASSERT(heap_buf_append(&paths[i], "/", 1) == STATUS_OK);
-        TEST_ASSERT(heap_buf_append(&paths[i], names[i], strlen(names[i])) == STATUS_OK);
-        slices[i] = slice_from_parts(paths[i].data, paths[i].len);
-        TEST_ASSERT(heap_buf_append(&paths[i], "", 1) == STATUS_OK);
-        FILE* f = fopen((const char*)paths[i].data, "wb");
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &paths[i]) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(paths[i], byte_buffer_slice(dir)) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(paths[i], SLICE_LIT("/")) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(paths[i], slice_from_cstr(names[i])) == STATUS_OK);
+        slices[i] = byte_buffer_slice(paths[i]);
+        TEST_ASSERT(byte_buffer_append(paths[i], slice_from_parts((const u8*)"", 1)) == STATUS_OK);
+        FILE* f = fopen((const char*)byte_buffer_data(paths[i]), "wb");
         TEST_ASSERT(f != nullptr && fputs(bodies[i], f) >= 0 && fclose(f) == 0);
     }
 
@@ -435,10 +431,10 @@ static void test_multiple_files_open_as_buffers(void) {
     fx_destroy(&fx);
     for (uint32_t i = 0; i < 2; i += 1U) {
         TEST_ASSERT(fs_unlink(scratch, slices[i]) == STATUS_OK);
-        heap_buf_destroy(&paths[i]);
+        byte_buffer_destroy(paths[i]);
     }
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&dir);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 

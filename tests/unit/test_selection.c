@@ -9,7 +9,6 @@
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "selection/cursor.h"
@@ -99,12 +98,12 @@ static void buf_from(Buffer** buf_out, const char* text) {
 static void expect_text(const Buffer* buf, const char* expected) {
     ByteSlice want = slice_from_cstr(expected);
     TEST_ASSERT(buffer_total_bytes(buf) == want.len);
-    HeapBuf got = { 0 };
-    heap_buf_init(&got);
-    TEST_ASSERT(heap_buf_resize(&got, want.len) == STATUS_OK);
-    TEST_ASSERT(buffer_read(buf, 0, want.len, got.data) == STATUS_OK);
-    TEST_ASSERT(want.len == 0 || slice_eq(slice_from_parts(got.data, got.len), want));
-    heap_buf_destroy(&got);
+    ByteBuffer* got = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &got) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(got, want.len) == STATUS_OK);
+    TEST_ASSERT(buffer_read(buf, 0, want.len, byte_buffer_mutable_data(got)) == STATUS_OK);
+    TEST_ASSERT(want.len == 0 || slice_eq(byte_buffer_slice(got), want));
+    byte_buffer_destroy(got);
 }
 
 static void test_selection_basics(void) {
@@ -362,19 +361,17 @@ static void test_snap_grapheme(void) {
 }
 
 static void test_cursor_long_cluster_grows_window(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    TEST_ASSERT(heap_buf_append(&text, "a", 1) == STATUS_OK);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("a")) == STATUS_OK);
     for (uint32_t i = 0; i < 400; i += 1) {
-        TEST_ASSERT(heap_buf_append(&text, "\xCC\x81", 2) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\xCC\x81")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&text, "b", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("b")) == STATUS_OK);
     Buffer* buf = nullptr;
     TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
     TEST_ASSERT(
-        buffer_apply_edit(
-            buf, (BufferApplySpec){ .text = slice_from_parts(text.data, text.len) }, nullptr
-        )
+        buffer_apply_edit(buf, (BufferApplySpec){ .text = byte_buffer_slice(text) }, nullptr)
         == STATUS_OK
     );
     Arena* arena = nullptr;
@@ -384,7 +381,7 @@ static void test_cursor_long_cluster_grows_window(void) {
     expect_cell(buf, arena, fwd(0, 801), 0, 801, false);
     arena_destroy(arena);
     buffer_destroy(buf);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static ChangeSet* make_changes(const Change* items, uint64_t count) {
@@ -916,17 +913,15 @@ static void test_no_op_sweep_creates_no_node(void) {
 
 static void test_sweep_large_k_linear(void) {
     constexpr uint64_t K = 20000;
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint64_t i = 0; i < K; i += 1) {
-        TEST_ASSERT(heap_buf_append(&text, "ab ", 3) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("ab ")) == STATUS_OK);
     }
     Buffer* buf = nullptr;
     TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
     TEST_ASSERT(
-        buffer_apply_edit(
-            buf, (BufferApplySpec){ .text = slice_from_parts(text.data, text.len) }, nullptr
-        )
+        buffer_apply_edit(buf, (BufferApplySpec){ .text = byte_buffer_slice(text) }, nullptr)
         == STATUS_OK
     );
     SelectionSet* set = nullptr;
@@ -951,7 +946,7 @@ static void test_sweep_large_k_linear(void) {
     TEST_ASSERT(items[K - 1].anchor == (K - 1) * 4 && items[K - 1].head == (K - 1) * 4 + 3);
     sel_set_destroy(set);
     buffer_destroy(buf);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 int main(void) {

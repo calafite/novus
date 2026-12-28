@@ -7,8 +7,8 @@
 #include "contract_test_util.h"
 #include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/editor.h"
@@ -394,36 +394,35 @@ static void test_quit_requires_confirmation_when_dirty(void) {
     fx_destroy(&fx);
 }
 
-static ExecStatus join_cstr_path(HeapBuf* out, ByteSlice dir, const char* name) {
-    out->len = 0;
-    ExecStatus st = heap_buf_append(out, dir.ptr, dir.len);
+static ExecStatus join_cstr_path(ByteBuffer* out, ByteSlice dir, const char* name) {
+    byte_buffer_clear(out);
+    ExecStatus st = byte_buffer_append(out, dir);
     if (st != STATUS_OK) {
         return st;
     }
     ByteSlice tail = slice_from_cstr(name);
-    uint8_t slash = '/';
-    st = heap_buf_append(out, &slash, 1);
+    st = byte_buffer_append(out, SLICE_LIT("/"));
     if (st != STATUS_OK) {
         return st;
     }
-    st = heap_buf_append(out, tail.ptr, tail.len);
+    st = byte_buffer_append(out, tail);
     if (st != STATUS_OK) {
         return st;
     }
     uint8_t nul = 0;
-    return heap_buf_append(out, &nul, 1);
+    return byte_buffer_append(out, slice_from_parts(&nul, 1));
 }
 
-static void write_file(const HeapBuf* path, const char* text) {
-    FILE* f = fopen((const char*)path->data, "wb");
+static void write_file(const ByteBuffer* path, const char* text) {
+    FILE* f = fopen((const char*)byte_buffer_data(path), "wb");
     TEST_ASSERT(f != nullptr);
     TEST_ASSERT(fputs(text, f) >= 0);
     TEST_ASSERT(fclose(f) == 0);
 }
 
-static bool file_is(const HeapBuf* path, const char* expect) {
+static bool file_is(const ByteBuffer* path, const char* expect) {
     uint8_t got[128];
-    FILE* f = fopen((const char*)path->data, "rb");
+    FILE* f = fopen((const char*)byte_buffer_data(path), "rb");
     TEST_ASSERT(f != nullptr);
     uint64_t n = (uint64_t)fread(got, 1, sizeof(got), f);
     TEST_ASSERT(fclose(f) == 0);
@@ -433,22 +432,17 @@ static bool file_is(const HeapBuf* path, const char* expect) {
 static void test_save_conflict_and_force(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    HeapBuf dir = { 0 };
-    HeapBuf path = { 0 };
-    heap_buf_init(&dir);
-    heap_buf_init(&path);
-    ByteBuffer* tmp_dir = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp_dir) == STATUS_OK);
-    TEST_ASSERT(fs_create_temp_dir(scratch, tmp_dir) == STATUS_OK);
-    ByteSlice tmp_sl = byte_buffer_slice(tmp_dir);
-    TEST_ASSERT(heap_buf_append(&dir, tmp_sl.ptr, tmp_sl.len) == STATUS_OK);
-    byte_buffer_destroy(tmp_dir);
-    TEST_ASSERT(join_cstr_path(&path, slice_from_parts(dir.data, dir.len), "doc.txt") == STATUS_OK);
-    write_file(&path, "base\n");
+    ByteBuffer* dir = nullptr;
+    ByteBuffer* path = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_create_temp_dir(scratch, dir) == STATUS_OK);
+    TEST_ASSERT(join_cstr_path(path, byte_buffer_slice(dir), "doc.txt") == STATUS_OK);
+    write_file(path, "base\n");
 
     Fx fx = { 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
-    ByteSlice path_s = slice_from_parts(path.data, path.len - 1U);
+    ByteSlice path_s = slice_from_parts(byte_buffer_data(path), byte_buffer_length(path) - 1U);
     TEST_ASSERT(ws_open(&fx.ws, fx.frame, path_s, ROWS, 200) == STATUS_OK);
     TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, 200, &fx.grid) == STATUS_OK);
     fx_expect_text_at(__LINE__, &fx, "base\n");
@@ -456,27 +450,27 @@ static void test_save_conflict_and_force(void) {
     keys(&fx, "iA");
     keys(&fx, "<C-s>");
     TEST_ASSERT(!buffer_is_dirty(fx_buf(&fx)));
-    TEST_ASSERT(file_is(&path, "Abase\n"));
+    TEST_ASSERT(file_is(path, "Abase\n"));
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "saved"));
     TEST_ASSERT(fx_status_contains(&fx, "INS"));
 
-    write_file(&path, "external change\n");
+    write_file(path, "external change\n");
     keys(&fx, "B");
     keys(&fx, "<C-s>");
     TEST_ASSERT(ws_focused_dirty(&fx.ws));
-    TEST_ASSERT(file_is(&path, "external change\n"));
+    TEST_ASSERT(file_is(path, "external change\n"));
     fx_render(&fx);
     TEST_ASSERT(fx_status_contains(&fx, "changed on disk"));
     keys(&fx, "<C-s>");
     TEST_ASSERT(!buffer_is_dirty(fx_buf(&fx)));
-    TEST_ASSERT(file_is(&path, "ABbase\n"));
+    TEST_ASSERT(file_is(path, "ABbase\n"));
 
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(scratch, slice_from_parts(path.data, path.len - 1U)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, slice_from_parts(dir.data, dir.len)) == STATUS_OK);
-    heap_buf_destroy(&path);
-    heap_buf_destroy(&dir);
+    TEST_ASSERT(fs_unlink(scratch, path_s) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(dir);
     arena_destroy(scratch);
 }
 
@@ -665,16 +659,16 @@ static void test_selection_overrides_syntax_but_keeps_its_color(void) {
 }
 
 static void test_viewport_inside_block_comment_is_colored(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    TEST_ASSERT(heap_buf_append(&text, "/* start\n", 9) == STATUS_OK);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("/* start\n")) == STATUS_OK);
     for (uint32_t i = 0; i < 40U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, "int inside;\n", 12) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("int inside;\n")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&text, "*/ int out;\n", 12) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&text, "", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("*/ int out;\n")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
     Fx fx = { 0 };
-    fx_init_c(&fx, (const char*)text.data, ROWS, WIDE_COLS);
+    fx_init_c(&fx, (const char*)byte_buffer_data(text), ROWS, WIDE_COLS);
     keys(&fx, "30j");
     fx_render(&fx);
     const Theme* theme = fx.ws.theme;
@@ -694,18 +688,18 @@ static void test_viewport_inside_block_comment_is_colored(void) {
     }
     TEST_ASSERT(found_close);
     fx_destroy(&fx);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static void test_stale_states_render_while_relex_catches_up(void) {
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     for (uint32_t i = 0; i < 400U; i += 1U) {
-        TEST_ASSERT(heap_buf_append(&text, "int a;\n", 7) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("int a;\n")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&text, "", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
     Fx fx = { 0 };
-    fx_init_c(&fx, (const char*)text.data, ROWS, WIDE_COLS);
+    fx_init_c(&fx, (const char*)byte_buffer_data(text), ROWS, WIDE_COLS);
     fx.ws.syntax_step_lines = 50;
     fx.ws.syntax_render_ns = UINT64_MAX;
     syntax_want_all(fx_slot(&fx)->syntax);
@@ -734,7 +728,7 @@ static void test_stale_states_render_while_relex_catches_up(void) {
     }
     TEST_ASSERT(fg_is(&fx, 1, 1, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
     fx_destroy(&fx);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 /**

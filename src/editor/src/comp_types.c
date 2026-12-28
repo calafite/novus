@@ -1,15 +1,29 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/comp_types.h"
 
-#include "core/mem.h"
+#include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
 #include <assert.h>
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * initializes an empty completion state and all owned buffers.
@@ -20,11 +34,6 @@ void comp_state_init(CompState* comp) {
     assert(comp != nullptr);
 
     *comp = (CompState){ 0 };
-    heap_buf_init(&comp->strings);
-    heap_buf_init(&comp->items);
-    heap_buf_init(&comp->extras);
-    heap_buf_init(&comp->matches);
-    heap_buf_init(&comp->dirs);
 }
 
 /**
@@ -35,11 +44,16 @@ void comp_state_init(CompState* comp) {
 void comp_state_destroy(CompState* comp) {
     assert(comp != nullptr);
 
-    heap_buf_destroy(&comp->strings);
-    heap_buf_destroy(&comp->items);
-    heap_buf_destroy(&comp->extras);
-    heap_buf_destroy(&comp->matches);
-    heap_buf_destroy(&comp->dirs);
+    byte_buffer_destroy(comp->strings);
+    byte_buffer_destroy(comp->items);
+    byte_buffer_destroy(comp->extras);
+    byte_buffer_destroy(comp->matches);
+    byte_buffer_destroy(comp->dirs);
+    comp->strings = nullptr;
+    comp->items = nullptr;
+    comp->extras = nullptr;
+    comp->matches = nullptr;
+    comp->dirs = nullptr;
 }
 
 /**
@@ -51,10 +65,10 @@ void comp_state_destroy(CompState* comp) {
 void comp_state_reset(CompState* comp) {
     assert(comp != nullptr);
 
-    comp->strings.len = 0;
-    comp->items.len = 0;
-    comp->extras.len = 0;
-    comp->matches.len = 0;
+    byte_buffer_clear(comp->strings);
+    byte_buffer_clear(comp->items);
+    byte_buffer_clear(comp->extras);
+    byte_buffer_clear(comp->matches);
     comp->selected = 0;
     comp->scroll = 0;
     comp->seq = 0;
@@ -74,7 +88,7 @@ void comp_state_reset(CompState* comp) {
 [[nodiscard]] u64 comp_item_count(const CompState* comp) {
     assert(comp != nullptr);
 
-    return comp->items.len / static_cast(u64, sizeof(CompItem));
+    return byte_buffer_length(comp->items) / static_cast(u64, sizeof(CompItem));
 }
 
 /**
@@ -86,7 +100,9 @@ void comp_state_reset(CompState* comp) {
 [[nodiscard]] const CompItem* comp_items(const CompState* comp) {
     assert(comp != nullptr);
 
-    return reinterpret_cast(const CompItem*, comp->items.data);
+    return reinterpret_cast(
+        const CompItem*, reinterpret_cast(const void*, byte_buffer_data(comp->items))
+    );
 }
 
 /**
@@ -98,7 +114,7 @@ void comp_state_reset(CompState* comp) {
 [[nodiscard]] u64 comp_match_count(const CompState* comp) {
     assert(comp != nullptr);
 
-    return comp->matches.len / static_cast(u64, sizeof(CompMatch));
+    return byte_buffer_length(comp->matches) / static_cast(u64, sizeof(CompMatch));
 }
 
 /**
@@ -110,7 +126,9 @@ void comp_state_reset(CompState* comp) {
 [[nodiscard]] const CompMatch* comp_matches(const CompState* comp) {
     assert(comp != nullptr);
 
-    return reinterpret_cast(const CompMatch*, comp->matches.data);
+    return reinterpret_cast(
+        const CompMatch*, reinterpret_cast(const void*, byte_buffer_data(comp->matches))
+    );
 }
 
 /**
@@ -124,7 +142,10 @@ void comp_state_reset(CompState* comp) {
 [[nodiscard]] ByteSlice comp_string(const CompState* comp, u32 offset, u32 length) {
     assert(comp != nullptr);
 
-    return slice_from_parts(comp->strings.data + offset, length);
+    if (length == 0) {
+        return slice_empty();
+    }
+    return slice_from_parts(byte_buffer_data(comp->strings) + offset, length);
 }
 
 /**
@@ -141,14 +162,16 @@ void comp_state_reset(CompState* comp) {
     assert(offset != nullptr);
     assert(length != nullptr);
 
-    if (comp->strings.len + text.len > COMP_STRINGS_MAX) {
+    const u64 cur_len = byte_buffer_length(comp->strings);
+    if (cur_len + text.len > COMP_STRINGS_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    *offset = u32_from_u64(comp->strings.len);
+    *offset = u32_from_u64(cur_len);
     ExecStatus status = STATUS_OK;
     if (text.len > 0) {
-        status = heap_buf_append(&comp->strings, text.ptr, text.len);
+        TRY(ensure_buf(&comp->strings));
+        status = byte_buffer_append(comp->strings, text);
     }
-    *length = u32_from_u64(comp->strings.len - *offset);
+    *length = u32_from_u64(byte_buffer_length(comp->strings) - *offset);
     return status;
 }

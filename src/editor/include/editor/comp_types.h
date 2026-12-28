@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -80,11 +80,11 @@ typedef struct {
  * pending auto-open scheduling metadata.
  */
 typedef struct {
-    HeapBuf strings;
-    HeapBuf items;
-    HeapBuf extras;
-    HeapBuf matches;
-    HeapBuf dirs;
+    ByteBuffer* strings;
+    ByteBuffer* items;
+    ByteBuffer* extras;
+    ByteBuffer* matches;
+    ByteBuffer* dirs;
     u64 line_start;
     u64 armed_ns;
     u64 lsp_items;

@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -41,8 +41,8 @@ constexpr u8 REG_COUNT = 29;
  * payloads contiguously with per-selection byte spans.
  */
 typedef struct {
-    HeapBuf bytes;
-    HeapBuf spans;
+    ByteBuffer* bytes;
+    ByteBuffer* spans;
 } RegSlot;
 
 /**

@@ -4,8 +4,8 @@
  * modified: 2026-12-28
  */
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -48,9 +48,7 @@ typedef struct {
  * returns true when the prompt is identical.
  */
 static bool prompt_is(const Fx* fx, const char* expect) {
-    return slice_eq(
-        slice_from_parts(fx->ws.prompt.text.data, fx->ws.prompt.text.len), slice_from_cstr(expect)
-    );
+    return slice_eq(byte_buffer_slice(fx->ws.prompt.text), slice_from_cstr(expect));
 }
 
 /**

@@ -84,19 +84,19 @@ typedef struct {
 } FuzzyDpCtx;
 
 typedef struct {
-    HeapBuf strings;
-    HeapBuf items;
-    HeapBuf work_str;
-    HeapBuf work_stack;
-    HeapBuf pending_dirs;
-    HeapBuf names;
-    HeapBuf entries;
-    HeapBuf dir_buf;
-    HeapBuf cur_rel_buf;
-    HeapBuf rel_buf;
-    HeapBuf open_buf;
-    HeapBuf gi_path;
-    HeapBuf gi_data;
+    ByteBuffer* strings;
+    ByteBuffer* items;
+    ByteBuffer* work_str;
+    ByteBuffer* work_stack;
+    ByteBuffer* pending_dirs;
+    ByteBuffer* names;
+    ByteBuffer* entries;
+    ByteBuffer* dir_buf;
+    ByteBuffer* cur_rel_buf;
+    ByteBuffer* rel_buf;
+    ByteBuffer* open_buf;
+    ByteBuffer* gi_path;
+    ByteBuffer* gi_data;
     IgnoreSet* level_sets[PICKER_MAX_DEPTH + 1U];
     u32 level_prefix_len[PICKER_MAX_DEPTH + 1U];
     u32 active_levels;
@@ -106,11 +106,36 @@ typedef struct {
 } FileWalkCtx;
 
 typedef struct {
-    HeapBuf cfg_dir;
-    HeapBuf so_path;
-    HeapBuf label_buf;
+    ByteBuffer* cfg_dir;
+    ByteBuffer* so_path;
+    ByteBuffer* label_buf;
     bool have_cfg;
 } GrammarScanCtx;
+
+/**
+ * lazily allocate a heap byte buffer into slot when it is currently null.
+ *
+ * @param slot pointer to a byte buffer handle slot, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
+
+/**
+ * append length raw bytes from data onto buffer.
+ *
+ * @param buffer destination byte buffer, must not be null.
+ * @param data source bytes pointer, must be non-null when length is nonzero.
+ * @param length number of bytes to append.
+ * @return success on completion, overflow, or an allocation error.
+ */
+static ExecStatus append_raw(ByteBuffer* buffer, const void* data, u64 length) {
+    return byte_buffer_append(buffer, slice_from_parts(reinterpret_cast(const u8*, data), length));
+}
 
 /**
  * return true when byte is an ASCII space or horizontal tab.
@@ -170,11 +195,11 @@ static bool is_picker_text_key(const KeyChord* chord) {
  * @param picker picker state to reset, must not be null.
  */
 static void picker_reset_contents(PickerState* picker) {
-    picker->query.len = 0;
+    byte_buffer_clear(picker->query);
     picker->cursor = 0;
-    picker->strings.len = 0;
-    picker->items.len = 0;
-    picker->matches.len = 0;
+    byte_buffer_clear(picker->strings);
+    byte_buffer_clear(picker->items);
+    byte_buffer_clear(picker->matches);
     picker->selected = 0;
     picker->scroll_top = 0;
 }
@@ -187,10 +212,6 @@ static void picker_reset_contents(PickerState* picker) {
 void picker_init(PickerState* picker) {
     assert(picker != nullptr);
     *picker = (PickerState){ 0 };
-    heap_buf_init(&picker->query);
-    heap_buf_init(&picker->strings);
-    heap_buf_init(&picker->items);
-    heap_buf_init(&picker->matches);
 }
 
 /**
@@ -200,10 +221,10 @@ void picker_init(PickerState* picker) {
  */
 void picker_destroy(PickerState* picker) {
     assert(picker != nullptr);
-    heap_buf_destroy(&picker->matches);
-    heap_buf_destroy(&picker->items);
-    heap_buf_destroy(&picker->strings);
-    heap_buf_destroy(&picker->query);
+    byte_buffer_destroy(picker->matches);
+    byte_buffer_destroy(picker->items);
+    byte_buffer_destroy(picker->strings);
+    byte_buffer_destroy(picker->query);
     *picker = (PickerState){ 0 };
 }
 
@@ -226,7 +247,7 @@ void picker_close(Workspace* workspace) {
  */
 u32 picker_item_count(const PickerState* picker) {
     assert(picker != nullptr);
-    return narrow_u32(picker->items.len / static_cast(u64, sizeof(PickerItem)));
+    return narrow_u32(byte_buffer_length(picker->items) / static_cast(u64, sizeof(PickerItem)));
 }
 
 /**
@@ -237,7 +258,7 @@ u32 picker_item_count(const PickerState* picker) {
  */
 u32 picker_match_count(const PickerState* picker) {
     assert(picker != nullptr);
-    return narrow_u32(picker->matches.len / static_cast(u64, sizeof(PickerMatch)));
+    return narrow_u32(byte_buffer_length(picker->matches) / static_cast(u64, sizeof(PickerMatch)));
 }
 
 /**
@@ -252,7 +273,7 @@ u32 picker_match_count(const PickerState* picker) {
 const PickerItem* picker_item_at(const PickerState* picker, u32 index) {
     assert(picker != nullptr);
     assert(index < picker_item_count(picker));
-    return &reinterpret_cast(const PickerItem*, picker->items.data)[index];
+    return &reinterpret_cast(const PickerItem*, byte_buffer_data(picker->items))[index];
 }
 
 /**
@@ -267,7 +288,7 @@ const PickerItem* picker_item_at(const PickerState* picker, u32 index) {
 const PickerMatch* picker_match_at(const PickerState* picker, u32 index) {
     assert(picker != nullptr);
     assert(index < picker_match_count(picker));
-    return &reinterpret_cast(const PickerMatch*, picker->matches.data)[index];
+    return &reinterpret_cast(const PickerMatch*, byte_buffer_data(picker->matches))[index];
 }
 
 /**
@@ -280,7 +301,10 @@ const PickerMatch* picker_match_at(const PickerState* picker, u32 index) {
 ByteSlice picker_item_label(const PickerState* picker, const PickerItem* item) {
     assert(picker != nullptr);
     assert(item != nullptr);
-    return slice_from_parts(picker->strings.data + item->label_off, item->label_len);
+    if (item->label_len == 0U) {
+        return slice_empty();
+    }
+    return slice_from_parts(byte_buffer_data(picker->strings) + item->label_off, item->label_len);
 }
 
 /**
@@ -293,7 +317,10 @@ ByteSlice picker_item_label(const PickerState* picker, const PickerItem* item) {
 ByteSlice picker_item_path(const PickerState* picker, const PickerItem* item) {
     assert(picker != nullptr);
     assert(item != nullptr);
-    return slice_from_parts(picker->strings.data + item->path_off, item->path_len);
+    if (item->path_len == 0U) {
+        return slice_empty();
+    }
+    return slice_from_parts(byte_buffer_data(picker->strings) + item->path_off, item->path_len);
 }
 
 /**
@@ -903,26 +930,33 @@ static void sort_matches(const PickerItem* items, PickerMatch* matches, u32 coun
  * @return success on completion, or an allocation error.
  */
 static ExecStatus picker_refilter(PickerState* picker) {
-    picker->matches.len = 0;
+    byte_buffer_clear(picker->matches);
     picker->selected = 0;
     picker->scroll_top = 0;
     u32 count = picker_item_count(picker);
-    ByteSlice query = slice_from_parts(picker->query.data, picker->query.len);
-    const PickerItem* items = reinterpret_cast(const PickerItem*, picker->items.data);
+    ByteSlice query = byte_buffer_slice(picker->query);
+    const PickerItem* items = reinterpret_cast(const PickerItem*, byte_buffer_data(picker->items));
     for (u32 index = 0; index < count; index += 1U) {
         ByteSlice label = picker_item_label(picker, &items[index]);
         MatchOutput output = { 0 };
         if (query.len == 0) {
+            TRY(ensure_buf(&picker->matches));
             PickerMatch rec = { .item_idx = index, .score = 0 };
-            TRY(heap_buf_append(&picker->matches, &rec, static_cast(u64, sizeof(rec))));
+            TRY(append_raw(picker->matches, &rec, static_cast(u64, sizeof(rec))));
         } else if (fuzzy_match_dp(label, query, &output)) {
+            TRY(ensure_buf(&picker->matches));
             PickerMatch rec = { .item_idx = index, .score = output.score };
-            TRY(heap_buf_append(&picker->matches, &rec, static_cast(u64, sizeof(rec))));
+            TRY(append_raw(picker->matches, &rec, static_cast(u64, sizeof(rec))));
         }
     }
     if (query.len > 0) {
         u32 match_count = picker_match_count(picker);
-        sort_matches(items, reinterpret_cast(PickerMatch*, picker->matches.data), match_count);
+        if (match_count >= 2U) {
+            sort_matches(
+                items, reinterpret_cast(PickerMatch*, byte_buffer_mutable_data(picker->matches)),
+                match_count
+            );
+        }
     }
     return STATUS_OK;
 }
@@ -930,22 +964,21 @@ static ExecStatus picker_refilter(PickerState* picker) {
 /**
  * join base and relative path segments into out, inserting a slash when needed.
  *
- * @param out destination heap buffer overwritten with the joined path, must not be null.
+ * @param out destination byte buffer overwritten with the joined path, must not be null.
  * @param base leading path segment.
  * @param rel trailing relative path segment.
  * @return success on completion, or an allocation error.
  */
-static ExecStatus join_path_parts(HeapBuf* out, ByteSlice base, ByteSlice rel) {
-    out->len = 0;
+static ExecStatus join_path_parts(ByteBuffer* out, ByteSlice base, ByteSlice rel) {
+    byte_buffer_clear(out);
     if (base.len > 0) {
-        TRY(heap_buf_append(out, base.ptr, base.len));
+        TRY(byte_buffer_append(out, base));
         if (rel.len > 0 && base.ptr[base.len - 1U] != '/') {
-            u8 slash = '/';
-            TRY(heap_buf_append(out, &slash, 1U));
+            TRY(byte_buffer_append(out, SLICE_LIT("/")));
         }
     }
     if (rel.len > 0) {
-        return heap_buf_append(out, rel.ptr, rel.len);
+        return byte_buffer_append(out, rel);
     }
     return STATUS_OK;
 }
@@ -961,8 +994,8 @@ static ExecStatus join_path_parts(HeapBuf* out, ByteSlice base, ByteSlice rel) {
  * @return success on completion, overflow if offsets exceed u32, or an allocation error.
  */
 static ExecStatus push_file_item(
-    HeapBuf* strings,
-    HeapBuf* items,
+    ByteBuffer* strings,
+    ByteBuffer* items,
     ByteSlice label,
     ByteSlice open_path,
     bool same_str
@@ -970,21 +1003,23 @@ static ExecStatus push_file_item(
     if (label.len > UINT32_MAX || open_path.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    if (strings->len > static_cast(u64, UINT32_MAX) - label.len) {
+    u64 strings_len = byte_buffer_length(strings);
+    if (strings_len > static_cast(u64, UINT32_MAX) - label.len) {
         return STATUS_ERR_OVERFLOW;
     }
-    u32 label_off = narrow_u32(strings->len);
+    u32 label_off = narrow_u32(strings_len);
     u32 label_len = narrow_u32(label.len);
-    TRY(heap_buf_append(strings, label.ptr, label.len));
+    TRY(byte_buffer_append(strings, label));
     u32 path_off = label_off;
     u32 path_len = label_len;
     if (!same_str) {
-        if (strings->len > static_cast(u64, UINT32_MAX) - open_path.len) {
+        strings_len = byte_buffer_length(strings);
+        if (strings_len > static_cast(u64, UINT32_MAX) - open_path.len) {
             return STATUS_ERR_OVERFLOW;
         }
-        path_off = narrow_u32(strings->len);
+        path_off = narrow_u32(strings_len);
         path_len = narrow_u32(open_path.len);
-        TRY(heap_buf_append(strings, open_path.ptr, open_path.len));
+        TRY(byte_buffer_append(strings, open_path));
     }
     PickerItem item = {
         .label_off = label_off,
@@ -993,7 +1028,7 @@ static ExecStatus push_file_item(
         .path_len = path_len,
         .buffer_id = 0,
     };
-    return heap_buf_append(items, &item, static_cast(u64, sizeof(item)));
+    return append_raw(items, &item, static_cast(u64, sizeof(item)));
 }
 
 /**
@@ -1005,19 +1040,25 @@ static ExecStatus push_file_item(
  * @param depth recursion depth of the directory relative to the walk root.
  * @return success on completion, overflow if offsets exceed u32, or an allocation error.
  */
-static ExecStatus push_work_dir(HeapBuf* work_str, HeapBuf* work_stack, ByteSlice rel, u32 depth) {
+static ExecStatus push_work_dir(
+    ByteBuffer* work_str,
+    ByteBuffer* work_stack,
+    ByteSlice rel,
+    u32 depth
+) {
     if (rel.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    if (work_str->len > static_cast(u64, UINT32_MAX) - rel.len) {
+    u64 work_len = byte_buffer_length(work_str);
+    if (work_len > static_cast(u64, UINT32_MAX) - rel.len) {
         return STATUS_ERR_OVERFLOW;
     }
-    u32 off = narrow_u32(work_str->len);
+    u32 off = narrow_u32(work_len);
     if (rel.len > 0) {
-        TRY(heap_buf_append(work_str, rel.ptr, rel.len));
+        TRY(byte_buffer_append(work_str, rel));
     }
     DirWorkItem work_item = { .rel_off = off, .rel_len = narrow_u32(rel.len), .depth = depth };
-    return heap_buf_append(work_stack, &work_item, static_cast(u64, sizeof(work_item)));
+    return append_raw(work_stack, &work_item, static_cast(u64, sizeof(work_item)));
 }
 
 /**
@@ -1034,11 +1075,11 @@ static ExecStatus load_level_gitignore(
     IgnoreSet* set,
     Arena* scratch,
     ByteSlice dir_path,
-    HeapBuf* gi_path,
-    HeapBuf* gi_data
+    ByteBuffer* gi_path,
+    ByteBuffer* gi_data
 ) {
     TRY(join_path_parts(gi_path, dir_path, SLICE_LIT(".gitignore")));
-    ByteSlice path_slice = slice_from_parts(gi_path->data, gi_path->len);
+    ByteSlice path_slice = byte_buffer_slice(gi_path);
     ArenaMark mark = arena_mark(scratch);
     FileStat file_stat = { 0 };
     ExecStatus stat_status = fs_stat_path(scratch, path_slice, &file_stat);
@@ -1052,24 +1093,17 @@ static ExecStatus load_level_gitignore(
     if (file_stat.size > PICKER_GITIGNORE_MAX) {
         return STATUS_OK;
     }
-    gi_data->len = 0;
-    ByteBuffer* tmp_data = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &tmp_data));
+    byte_buffer_clear(gi_data);
     ArenaMark read_mark = arena_mark(scratch);
-    ExecStatus read_status = fs_read_file(scratch, path_slice, tmp_data);
+    ExecStatus read_status = fs_read_file(scratch, path_slice, gi_data);
     arena_rewind(scratch, read_mark);
-    if (read_status == STATUS_OK) {
-        ByteSlice content = byte_buffer_slice(tmp_data);
-        read_status = heap_buf_append(gi_data, content.ptr, content.len);
-    }
-    byte_buffer_destroy(tmp_data);
     if (read_status == STATUS_ERR_OOM) {
         return read_status;
     }
     if (read_status != STATUS_OK) {
         return STATUS_OK;
     }
-    return ignore_set_parse(set, slice_from_parts(gi_data->data, gi_data->len));
+    return ignore_set_parse(set, byte_buffer_slice(gi_data));
 }
 
 /**
@@ -1109,21 +1143,21 @@ static bool is_gitignored(
  *
  * @param walk file walk context to initialize, must not be null.
  */
-static void file_walk_init(FileWalkCtx* walk) {
+static ExecStatus file_walk_init(FileWalkCtx* walk) {
     *walk = (FileWalkCtx){ 0 };
-    heap_buf_init(&walk->strings);
-    heap_buf_init(&walk->items);
-    heap_buf_init(&walk->work_str);
-    heap_buf_init(&walk->work_stack);
-    heap_buf_init(&walk->pending_dirs);
-    heap_buf_init(&walk->names);
-    heap_buf_init(&walk->entries);
-    heap_buf_init(&walk->dir_buf);
-    heap_buf_init(&walk->cur_rel_buf);
-    heap_buf_init(&walk->rel_buf);
-    heap_buf_init(&walk->open_buf);
-    heap_buf_init(&walk->gi_path);
-    heap_buf_init(&walk->gi_data);
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->strings));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->items));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->work_str));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->work_stack));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->pending_dirs));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->names));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->entries));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->dir_buf));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->cur_rel_buf));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->rel_buf));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->open_buf));
+    TRY(byte_buffer_create(allocator_heap(), 0, &walk->gi_path));
+    return byte_buffer_create(allocator_heap(), 0, &walk->gi_data);
 }
 
 /**
@@ -1147,19 +1181,19 @@ static void file_walk_pop_levels(FileWalkCtx* walk, u32 target_depth) {
  */
 static void file_walk_destroy(FileWalkCtx* walk) {
     file_walk_pop_levels(walk, 0U);
-    heap_buf_destroy(&walk->gi_data);
-    heap_buf_destroy(&walk->gi_path);
-    heap_buf_destroy(&walk->open_buf);
-    heap_buf_destroy(&walk->rel_buf);
-    heap_buf_destroy(&walk->cur_rel_buf);
-    heap_buf_destroy(&walk->dir_buf);
-    heap_buf_destroy(&walk->entries);
-    heap_buf_destroy(&walk->names);
-    heap_buf_destroy(&walk->pending_dirs);
-    heap_buf_destroy(&walk->work_stack);
-    heap_buf_destroy(&walk->work_str);
-    heap_buf_destroy(&walk->items);
-    heap_buf_destroy(&walk->strings);
+    byte_buffer_destroy(walk->gi_data);
+    byte_buffer_destroy(walk->gi_path);
+    byte_buffer_destroy(walk->open_buf);
+    byte_buffer_destroy(walk->rel_buf);
+    byte_buffer_destroy(walk->cur_rel_buf);
+    byte_buffer_destroy(walk->dir_buf);
+    byte_buffer_destroy(walk->entries);
+    byte_buffer_destroy(walk->names);
+    byte_buffer_destroy(walk->pending_dirs);
+    byte_buffer_destroy(walk->work_stack);
+    byte_buffer_destroy(walk->work_str);
+    byte_buffer_destroy(walk->items);
+    byte_buffer_destroy(walk->strings);
 }
 
 /**
@@ -1177,14 +1211,17 @@ static ExecStatus file_walk_handle_entry(
     const FsDirEntry* entry,
     u32 depth
 ) {
-    ByteSlice name = slice_from_parts(walk->names.data + entry->name_off, entry->name_len);
-    ByteSlice cur_rel = slice_from_parts(walk->cur_rel_buf.data, walk->cur_rel_buf.len);
-    TRY(join_path_parts(&walk->rel_buf, cur_rel, name));
-    ByteSlice rel_slice = slice_from_parts(walk->rel_buf.data, walk->rel_buf.len);
+    ByteSlice name = slice_empty();
+    if (entry->name_len > 0U) {
+        name = slice_from_parts(byte_buffer_data(walk->names) + entry->name_off, entry->name_len);
+    }
+    ByteSlice cur_rel = byte_buffer_slice(walk->cur_rel_buf);
+    TRY(join_path_parts(walk->rel_buf, cur_rel, name));
+    ByteSlice rel_slice = byte_buffer_slice(walk->rel_buf);
     ByteSlice open_slice = rel_slice;
     if (walk->custom_root) {
-        TRY(join_path_parts(&walk->open_buf, walk->walk_root, rel_slice));
-        open_slice = slice_from_parts(walk->open_buf.data, walk->open_buf.len);
+        TRY(join_path_parts(walk->open_buf, walk->walk_root, rel_slice));
+        open_slice = byte_buffer_slice(walk->open_buf);
     }
 
     if (entry->is_dir) {
@@ -1207,7 +1244,7 @@ static ExecStatus file_walk_handle_entry(
         if (sym_status != STATUS_OK || is_link) {
             return STATUS_OK;
         }
-        return push_work_dir(&walk->work_str, &walk->pending_dirs, rel_slice, depth + 1U);
+        return push_work_dir(walk->work_str, walk->pending_dirs, rel_slice, depth + 1U);
     }
 
     if (is_gitignored(walk->level_sets, walk->level_prefix_len, depth, rel_slice, false)) {
@@ -1223,42 +1260,9 @@ static ExecStatus file_walk_handle_entry(
     if (stat_status != STATUS_OK || !file_stat.is_reg) {
         return STATUS_OK;
     }
-    TRY(push_file_item(&walk->strings, &walk->items, rel_slice, open_slice, !walk->custom_root));
+    TRY(push_file_item(walk->strings, walk->items, rel_slice, open_slice, !walk->custom_root));
     walk->file_count += 1U;
     return STATUS_OK;
-}
-
-/**
- * list a directory into transitional HeapBuf buffers via core/fs.h ByteBuffer APIs.
- */
-static ExecStatus list_dir_bridge(
-    Arena* scratch,
-    ByteSlice dir_path,
-    HeapBuf* out_names,
-    HeapBuf* out_entries
-) {
-    ByteBuffer* tmp_names = nullptr;
-    ByteBuffer* tmp_entries = nullptr;
-    TRY(byte_buffer_create(allocator_heap(), 0, &tmp_names));
-    ExecStatus list_status = byte_buffer_create(allocator_heap(), 0, &tmp_entries);
-    ArenaMark mark = arena_mark(scratch);
-    if (list_status == STATUS_OK) {
-        list_status = fs_list_dir(scratch, dir_path, tmp_names, tmp_entries);
-    }
-    arena_rewind(scratch, mark);
-    if (list_status == STATUS_OK) {
-        out_names->len = 0;
-        out_entries->len = 0;
-        ByteSlice names_sl = byte_buffer_slice(tmp_names);
-        ByteSlice entries_sl = byte_buffer_slice(tmp_entries);
-        list_status = heap_buf_append(out_names, names_sl.ptr, names_sl.len);
-        if (list_status == STATUS_OK) {
-            list_status = heap_buf_append(out_entries, entries_sl.ptr, entries_sl.len);
-        }
-    }
-    byte_buffer_destroy(tmp_entries);
-    byte_buffer_destroy(tmp_names);
-    return list_status;
 }
 
 /**
@@ -1271,24 +1275,26 @@ static ExecStatus list_dir_bridge(
  */
 static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWorkItem current) {
     file_walk_pop_levels(walk, current.depth);
-    walk->cur_rel_buf.len = 0;
+    byte_buffer_clear(walk->cur_rel_buf);
     if (current.rel_len > 0) {
-        TRY(heap_buf_append(
-            &walk->cur_rel_buf, walk->work_str.data + current.rel_off, current.rel_len
-        ));
+        ByteSlice rel_part =
+            slice_from_parts(byte_buffer_data(walk->work_str) + current.rel_off, current.rel_len);
+        TRY(byte_buffer_append(walk->cur_rel_buf, rel_part));
     }
-    ByteSlice cur_rel = slice_from_parts(walk->cur_rel_buf.data, walk->cur_rel_buf.len);
+    ByteSlice cur_rel = byte_buffer_slice(walk->cur_rel_buf);
     ByteSlice dir_path = walk->walk_root;
     if (current.rel_len > 0) {
         if (!walk->custom_root) {
             dir_path = cur_rel;
         } else {
-            TRY(join_path_parts(&walk->dir_buf, walk->walk_root, cur_rel));
-            dir_path = slice_from_parts(walk->dir_buf.data, walk->dir_buf.len);
+            TRY(join_path_parts(walk->dir_buf, walk->walk_root, cur_rel));
+            dir_path = byte_buffer_slice(walk->dir_buf);
         }
     }
 
-    ExecStatus list_status = list_dir_bridge(scratch, dir_path, &walk->names, &walk->entries);
+    ArenaMark list_mark = arena_mark(scratch);
+    ExecStatus list_status = fs_list_dir(scratch, dir_path, walk->names, walk->entries);
+    arena_rewind(scratch, list_mark);
     if (list_status != STATUS_OK) {
         if (current.depth == 0U || list_status == STATUS_ERR_OOM) {
             return list_status;
@@ -1306,12 +1312,12 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
     }
     walk->active_levels += 1U;
     TRY(load_level_gitignore(
-        walk->level_sets[current.depth], scratch, dir_path, &walk->gi_path, &walk->gi_data
+        walk->level_sets[current.depth], scratch, dir_path, walk->gi_path, walk->gi_data
     ));
 
-    walk->pending_dirs.len = 0;
-    u64 count = walk->entries.len / static_cast(u64, sizeof(FsDirEntry));
-    const FsDirEntry* recs = reinterpret_cast(const FsDirEntry*, walk->entries.data);
+    byte_buffer_clear(walk->pending_dirs);
+    u64 count = byte_buffer_length(walk->entries) / static_cast(u64, sizeof(FsDirEntry));
+    const FsDirEntry* recs = reinterpret_cast(const FsDirEntry*, byte_buffer_data(walk->entries));
     for (u64 index = 0; index < count; index += 1U) {
         if (walk->file_count >= PICKER_MAX_FILES) {
             break;
@@ -1319,11 +1325,12 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
         TRY(file_walk_handle_entry(walk, scratch, &recs[index], current.depth));
     }
 
-    u64 dir_count = walk->pending_dirs.len / static_cast(u64, sizeof(DirWorkItem));
-    const DirWorkItem* pending = reinterpret_cast(const DirWorkItem*, walk->pending_dirs.data);
+    u64 dir_count = byte_buffer_length(walk->pending_dirs) / static_cast(u64, sizeof(DirWorkItem));
+    const DirWorkItem* pending =
+        reinterpret_cast(const DirWorkItem*, byte_buffer_data(walk->pending_dirs));
     for (u64 index = dir_count; index > 0; index -= 1U) {
-        TRY(heap_buf_append(
-            &walk->work_stack, &pending[index - 1U], static_cast(u64, sizeof(DirWorkItem))
+        TRY(append_raw(
+            walk->work_stack, &pending[index - 1U], static_cast(u64, sizeof(DirWorkItem))
         ));
     }
     return STATUS_OK;
@@ -1353,8 +1360,8 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
         is_default_root = root_dir.ptr[0] == '.';
     }
 
-    FileWalkCtx ctx;
-    file_walk_init(&ctx);
+    FileWalkCtx ctx = { 0 };
+    ExecStatus status = file_walk_init(&ctx);
     ctx.custom_root = !is_default_root;
     if (ctx.custom_root) {
         ctx.walk_root = root_dir;
@@ -1362,15 +1369,21 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
         ctx.walk_root = SLICE_LIT(".");
     }
 
-    ExecStatus status = push_work_dir(&ctx.work_str, &ctx.work_stack, slice_empty(), 0);
-    while (status == STATUS_OK && ctx.work_stack.len > 0) {
+    if (status == STATUS_OK) {
+        status = push_work_dir(ctx.work_str, ctx.work_stack, slice_empty(), 0);
+    }
+    while (status == STATUS_OK && byte_buffer_length(ctx.work_stack) > 0) {
         if (ctx.file_count >= PICKER_MAX_FILES) {
             break;
         }
-        ctx.work_stack.len -= static_cast(u64, sizeof(DirWorkItem));
-        u64 item_idx = ctx.work_stack.len / static_cast(u64, sizeof(DirWorkItem));
-        DirWorkItem current = reinterpret_cast(const DirWorkItem*, ctx.work_stack.data)[item_idx];
-        status = file_walk_visit_dir(&ctx, scratch, current);
+        u64 new_len = byte_buffer_length(ctx.work_stack) - static_cast(u64, sizeof(DirWorkItem));
+        u64 item_idx = new_len / static_cast(u64, sizeof(DirWorkItem));
+        DirWorkItem current =
+            reinterpret_cast(const DirWorkItem*, byte_buffer_data(ctx.work_stack))[item_idx];
+        status = byte_buffer_resize(ctx.work_stack, new_len);
+        if (status == STATUS_OK) {
+            status = file_walk_visit_dir(&ctx, scratch, current);
+        }
     }
 
     if (status == STATUS_OK) {
@@ -1389,59 +1402,60 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
 [[nodiscard]] ExecStatus picker_open_buffers(Workspace* workspace) {
     assert(workspace != nullptr);
 
-    HeapBuf strings = { 0 };
-    HeapBuf items = { 0 };
-    HeapBuf label_buf = { 0 };
-    heap_buf_init(&strings);
-    heap_buf_init(&items);
-    heap_buf_init(&label_buf);
+    ByteBuffer* strings = nullptr;
+    ByteBuffer* items = nullptr;
+    ByteBuffer* label_buf = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &items);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &label_buf);
+    }
 
-    ExecStatus status = STATUS_OK;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL);
+         status == STATUS_OK && !buffer_id_is_null(id); id = ws_buffer_next_id(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice file_path = buffer_file_path(slot->buf);
         ByteSlice base = SLICE_LIT("[No Name]");
         if (file_path.len > 0) {
             base = file_path;
         }
-        label_buf.len = 0;
-        status = heap_buf_append(&label_buf, base.ptr, base.len);
+        byte_buffer_clear(label_buf);
+        status = byte_buffer_append(label_buf, base);
         if (status == STATUS_OK && ws_buffer_dirty(workspace, id)) {
-            status = heap_buf_append(&label_buf, " [+]", 4U);
+            status = byte_buffer_append(label_buf, SLICE_LIT(" [+]"));
         }
         if (status != STATUS_OK) {
             break;
         }
-        bool label_overflow = label_buf.len > UINT32_MAX;
-        if (label_overflow || strings.len > static_cast(u64, UINT32_MAX) - label_buf.len) {
+        u64 label_len = byte_buffer_length(label_buf);
+        u64 strings_len = byte_buffer_length(strings);
+        if (label_len > UINT32_MAX || strings_len > static_cast(u64, UINT32_MAX) - label_len) {
             status = STATUS_ERR_OVERFLOW;
             break;
         }
-        u32 off = narrow_u32(strings.len);
-        status = heap_buf_append(&strings, label_buf.data, label_buf.len);
+        u32 off = narrow_u32(strings_len);
+        status = byte_buffer_append(strings, byte_buffer_slice(label_buf));
         if (status != STATUS_OK) {
             break;
         }
         PickerItem item = {
             .label_off = off,
-            .label_len = narrow_u32(label_buf.len),
+            .label_len = narrow_u32(label_len),
             .path_off = 0,
             .path_len = 0,
             .buffer_id = id.raw,
         };
-        status = heap_buf_append(&items, &item, static_cast(u64, sizeof(item)));
-        if (status != STATUS_OK) {
-            break;
-        }
+        status = append_raw(items, &item, static_cast(u64, sizeof(item)));
     }
-    heap_buf_destroy(&label_buf);
+    byte_buffer_destroy(label_buf);
 
     if (status == STATUS_OK) {
         status = picker_open_list(workspace, PICKER_BUFFERS, &strings, &items);
     }
-    heap_buf_destroy(&items);
-    heap_buf_destroy(&strings);
+    byte_buffer_destroy(items);
+    byte_buffer_destroy(strings);
     return status;
 }
 
@@ -1451,14 +1465,14 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
  * @param buffer source text buffer owning the diagnostic offset, must not be null.
  * @param set diagnostic collection owning message strings, must not be null.
  * @param diag diagnostic record to format, must not be null.
- * @param out destination heap buffer overwritten with the formatted label, must not be null.
+ * @param out destination byte buffer overwritten with the formatted label, must not be null.
  * @return success on completion, or a buffer lookup or allocation error.
  */
 static ExecStatus diag_label(
     const Buffer* buffer,
     const LspDiagSet* set,
     const LspDiag* diag,
-    HeapBuf* out
+    ByteBuffer* out
 ) {
     u64 line = 0;
     u64 line_start = 0;
@@ -1473,19 +1487,19 @@ static ExecStatus diag_label(
         count += 1U;
         value /= 10U;
     } while (value > 0);
-    out->len = 0;
+    byte_buffer_clear(out);
     while (count > 0) {
         count -= 1U;
-        TRY(heap_buf_append(out, &digits[count], 1));
+        TRY(byte_buffer_append(out, slice_from_parts(&digits[count], 1U)));
     }
     ByteSlice name = lsp_severity_name(diag->severity);
     ByteSlice text = lsp_diag_message(set, diag);
     u64 eol = text.len;
     static_cast(void, slice_find_byte(text, '\n', &eol));
-    TRY(heap_buf_append(out, " ", 1));
-    TRY(heap_buf_append(out, name.ptr, name.len));
-    TRY(heap_buf_append(out, ": ", 2));
-    return heap_buf_append(out, text.ptr, eol);
+    TRY(byte_buffer_append(out, SLICE_LIT(" ")));
+    TRY(byte_buffer_append(out, name));
+    TRY(byte_buffer_append(out, SLICE_LIT(": ")));
+    return byte_buffer_append(out, slice_take(text, eol));
 }
 
 /**
@@ -1503,77 +1517,80 @@ static ExecStatus diag_label(
         ws_set_message(workspace, "no diagnostics");
         return STATUS_OK;
     }
-    HeapBuf strings = { 0 };
-    HeapBuf items = { 0 };
-    HeapBuf label_buf = { 0 };
-    heap_buf_init(&strings);
-    heap_buf_init(&items);
-    heap_buf_init(&label_buf);
-    ExecStatus status = STATUS_OK;
+    ByteBuffer* strings = nullptr;
+    ByteBuffer* items = nullptr;
+    ByteBuffer* label_buf = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &items);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &label_buf);
+    }
     const LspDiag* all = lsp_diags_items(set);
     for (u64 index = 0; status == STATUS_OK && index < lsp_diags_count(set); index += 1U) {
-        status = diag_label(slot->buf, set, &all[index], &label_buf);
+        status = diag_label(slot->buf, set, &all[index], label_buf);
         if (status != STATUS_OK) {
             break;
         }
-        bool label_overflow = label_buf.len > UINT32_MAX;
-        if (label_overflow || strings.len > static_cast(u64, UINT32_MAX) - label_buf.len) {
+        u64 label_len = byte_buffer_length(label_buf);
+        u64 strings_len = byte_buffer_length(strings);
+        if (label_len > UINT32_MAX || strings_len > static_cast(u64, UINT32_MAX) - label_len) {
             status = STATUS_ERR_OVERFLOW;
             break;
         }
         PickerItem item = {
-            .label_off = narrow_u32(strings.len),
-            .label_len = narrow_u32(label_buf.len),
+            .label_off = narrow_u32(strings_len),
+            .label_len = narrow_u32(label_len),
             .path_off = 0,
             .path_len = 0,
             .buffer_id = id.raw,
             .pos = all[index].start,
         };
-        status = heap_buf_append(&strings, label_buf.data, label_buf.len);
+        status = byte_buffer_append(strings, byte_buffer_slice(label_buf));
         if (status == STATUS_OK) {
-            status = heap_buf_append(&items, &item, static_cast(u64, sizeof(item)));
+            status = append_raw(items, &item, static_cast(u64, sizeof(item)));
         }
     }
-    heap_buf_destroy(&label_buf);
+    byte_buffer_destroy(label_buf);
     if (status == STATUS_OK) {
         status = picker_open_list(workspace, PICKER_DIAGNOSTICS, &strings, &items);
     }
-    heap_buf_destroy(&items);
-    heap_buf_destroy(&strings);
+    byte_buffer_destroy(items);
+    byte_buffer_destroy(strings);
     return status;
 }
 
 /**
  * format a grammar catalog entry into padded name, status, and extension columns.
  *
- * @param out destination heap buffer overwritten with the formatted label, must not be null.
+ * @param out destination byte buffer overwritten with the formatted label, must not be null.
  * @param spec grammar catalog specification, must not be null.
  * @param status_text nul-terminated status word ("loaded", "installed", or "available").
  * @return success on completion, or an allocation error.
  */
 static ExecStatus format_grammar_label(
-    HeapBuf* out,
+    ByteBuffer* out,
     const GrammarSpec* spec,
     const char* status_text
 ) {
-    out->len = 0;
+    byte_buffer_clear(out);
     ByteSlice name = slice_from_cstr(spec->name);
-    TRY(heap_buf_append(out, name.ptr, name.len));
+    TRY(byte_buffer_append(out, name));
     for (u64 col = name.len; col < 12U; col += 1U) {
-        TRY(heap_buf_append(out, " ", 1U));
+        TRY(byte_buffer_append(out, SLICE_LIT(" ")));
     }
     ByteSlice st_slice = slice_from_cstr(status_text);
-    TRY(heap_buf_append(out, st_slice.ptr, st_slice.len));
+    TRY(byte_buffer_append(out, st_slice));
     for (u64 col = st_slice.len; col < 11U; col += 1U) {
-        TRY(heap_buf_append(out, " ", 1U));
+        TRY(byte_buffer_append(out, SLICE_LIT(" ")));
     }
     for (u32 index = 0; index < spec->ext_count; index += 1U) {
         if (index > 0) {
-            TRY(heap_buf_append(out, ", ", 2U));
+            TRY(byte_buffer_append(out, SLICE_LIT(", ")));
         }
-        TRY(heap_buf_append(out, ".", 1U));
-        ByteSlice ext = slice_from_cstr(spec->exts[index]);
-        TRY(heap_buf_append(out, ext.ptr, ext.len));
+        TRY(byte_buffer_append(out, SLICE_LIT(".")));
+        TRY(byte_buffer_append(out, slice_from_cstr(spec->exts[index])));
     }
     return STATUS_OK;
 }
@@ -1605,18 +1622,18 @@ static ExecStatus grammar_status_label(
     if (!scan->have_cfg) {
         return STATUS_OK;
     }
-    scan->so_path.len = 0;
-    TRY(heap_buf_append(&scan->so_path, scan->cfg_dir.data, scan->cfg_dir.len));
-    if (scan->so_path.len > 0 && scan->so_path.data[scan->so_path.len - 1U] != '/') {
-        TRY(heap_buf_append(&scan->so_path, "/", 1U));
+    byte_buffer_clear(scan->so_path);
+    ByteSlice cfg_dir = byte_buffer_slice(scan->cfg_dir);
+    TRY(byte_buffer_append(scan->so_path, cfg_dir));
+    if (cfg_dir.len > 0 && cfg_dir.ptr[cfg_dir.len - 1U] != '/') {
+        TRY(byte_buffer_append(scan->so_path, SLICE_LIT("/")));
     }
-    TRY(heap_buf_append(&scan->so_path, "grammars/", 9U));
-    TRY(heap_buf_append(&scan->so_path, name.ptr, name.len));
-    TRY(heap_buf_append(&scan->so_path, ".so", 3U));
+    TRY(byte_buffer_append(scan->so_path, SLICE_LIT("grammars/")));
+    TRY(byte_buffer_append(scan->so_path, name));
+    TRY(byte_buffer_append(scan->so_path, SLICE_LIT(".so")));
     ArenaMark mark = arena_mark(scratch);
     FileStat file_stat = { 0 };
-    ExecStatus stat_status =
-        fs_stat_path(scratch, slice_from_parts(scan->so_path.data, scan->so_path.len), &file_stat);
+    ExecStatus stat_status = fs_stat_path(scratch, byte_buffer_slice(scan->so_path), &file_stat);
     arena_rewind(scratch, mark);
     if (stat_status == STATUS_ERR_OOM) {
         return STATUS_ERR_OOM;
@@ -1638,28 +1655,28 @@ static ExecStatus grammar_status_label(
     assert(workspace != nullptr);
     assert(scratch != nullptr);
     GrammarScanCtx ctx = { 0 };
-    HeapBuf strings = { 0 };
-    HeapBuf items = { 0 };
-    heap_buf_init(&ctx.cfg_dir);
-    heap_buf_init(&ctx.so_path);
-    heap_buf_init(&ctx.label_buf);
-    heap_buf_init(&strings);
-    heap_buf_init(&items);
+    ByteBuffer* strings = nullptr;
+    ByteBuffer* items = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &ctx.cfg_dir);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &ctx.so_path);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &ctx.label_buf);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &strings);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &items);
+    }
 
-    ByteBuffer* tmp_cfg = nullptr;
-    ExecStatus cfg_status = byte_buffer_create(allocator_heap(), 0, &tmp_cfg);
-    if (cfg_status == STATUS_OK) {
-        cfg_status = fs_config_dir(tmp_cfg);
-    }
-    if (cfg_status == STATUS_OK) {
-        ByteSlice cfg_sl = byte_buffer_slice(tmp_cfg);
-        cfg_status = heap_buf_append(&ctx.cfg_dir, cfg_sl.ptr, cfg_sl.len);
-    }
-    byte_buffer_destroy(tmp_cfg);
-    ctx.have_cfg = cfg_status == STATUS_OK;
-    ExecStatus status = cfg_status;
-    if (cfg_status == STATUS_ERR_NOT_FOUND) {
-        status = STATUS_OK;
+    if (status == STATUS_OK) {
+        ExecStatus cfg_status = fs_config_dir(ctx.cfg_dir);
+        ctx.have_cfg = cfg_status == STATUS_OK;
+        if (cfg_status != STATUS_ERR_NOT_FOUND) {
+            status = cfg_status;
+        }
     }
 
     u32 count = grammar_catalog_count();
@@ -1669,25 +1686,24 @@ static ExecStatus grammar_status_label(
         const char* status_text = "available";
         status = grammar_status_label(workspace, scratch, &ctx, name, &status_text);
         if (status == STATUS_OK) {
-            status = format_grammar_label(&ctx.label_buf, spec, status_text);
+            status = format_grammar_label(ctx.label_buf, spec, status_text);
         }
         if (status == STATUS_OK) {
             status = picker_list_push(
-                &strings, &items, slice_from_parts(ctx.label_buf.data, ctx.label_buf.len), name, 0U,
-                static_cast(u64, index)
+                strings, items, byte_buffer_slice(ctx.label_buf), name, 0U, static_cast(u64, index)
             );
         }
     }
 
-    heap_buf_destroy(&ctx.label_buf);
-    heap_buf_destroy(&ctx.so_path);
-    heap_buf_destroy(&ctx.cfg_dir);
+    byte_buffer_destroy(ctx.label_buf);
+    byte_buffer_destroy(ctx.so_path);
+    byte_buffer_destroy(ctx.cfg_dir);
 
     if (status == STATUS_OK) {
         status = picker_open_list(workspace, PICKER_GRAMMARS, &strings, &items);
     }
-    heap_buf_destroy(&items);
-    heap_buf_destroy(&strings);
+    byte_buffer_destroy(items);
+    byte_buffer_destroy(strings);
     return status;
 }
 
@@ -1700,8 +1716,8 @@ static ExecStatus grammar_status_label(
  * @return success on completion, overflow if offsets exceed u32, or an allocation error.
  */
 [[nodiscard]] ExecStatus picker_list_push_spec(
-    HeapBuf* strings,
-    HeapBuf* items,
+    ByteBuffer* strings,
+    ByteBuffer* items,
     const PickerItemSpec* spec
 ) {
     assert(strings != nullptr);
@@ -1710,23 +1726,24 @@ static ExecStatus grammar_status_label(
     if (spec->label.len > UINT32_MAX || spec->path.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    if (strings->len > static_cast(u64, UINT32_MAX) - spec->label.len) {
+    u64 strings_len = byte_buffer_length(strings);
+    if (strings_len > static_cast(u64, UINT32_MAX) - spec->label.len) {
         return STATUS_ERR_OVERFLOW;
     }
-    if (strings->len + spec->label.len > static_cast(u64, UINT32_MAX) - spec->path.len) {
+    if (strings_len + spec->label.len > static_cast(u64, UINT32_MAX) - spec->path.len) {
         return STATUS_ERR_OVERFLOW;
     }
     PickerItem item = {
-        .label_off = narrow_u32(strings->len),
+        .label_off = narrow_u32(strings_len),
         .label_len = narrow_u32(spec->label.len),
-        .path_off = narrow_u32(strings->len + spec->label.len),
+        .path_off = narrow_u32(strings_len + spec->label.len),
         .path_len = narrow_u32(spec->path.len),
         .buffer_id = spec->buffer_id,
         .pos = spec->position,
     };
-    TRY(heap_buf_append(strings, spec->label.ptr, spec->label.len));
-    TRY(heap_buf_append(strings, spec->path.ptr, spec->path.len));
-    return heap_buf_append(items, &item, static_cast(u64, sizeof(item)));
+    TRY(byte_buffer_append(strings, spec->label));
+    TRY(byte_buffer_append(strings, spec->path));
+    return append_raw(items, &item, static_cast(u64, sizeof(item)));
 }
 
 /**
@@ -1734,24 +1751,28 @@ static ExecStatus grammar_status_label(
  *
  * @param workspace active workspace to switch into picker mode, must not be null.
  * @param kind picker behavior variant controlling accept handling.
- * @param strings heap buffer holding label and path bytes, cleared on transfer, must not be null.
- * @param items heap buffer holding PickerItem records, cleared on transfer, must not be null.
+ * @param strings byte buffer holding label and path bytes, cleared to null on transfer, must not be
+ * null.
+ * @param items byte buffer holding PickerItem records, cleared to null on transfer, must not be
+ * null.
  * @return success on completion, or an allocation error during initial filtering.
  */
 [[nodiscard]] ExecStatus picker_open_list(
     Workspace* workspace,
     PickerKind kind,
-    HeapBuf* strings,
-    HeapBuf* items
+    ByteBuffer** strings,
+    ByteBuffer** items
 ) {
     assert(workspace != nullptr);
+    assert(strings != nullptr);
+    assert(items != nullptr);
     picker_reset_contents(&workspace->picker);
-    heap_buf_destroy(&workspace->picker.strings);
-    heap_buf_destroy(&workspace->picker.items);
+    byte_buffer_destroy(workspace->picker.strings);
+    byte_buffer_destroy(workspace->picker.items);
     workspace->picker.strings = *strings;
     workspace->picker.items = *items;
-    *strings = (HeapBuf){ 0 };
-    *items = (HeapBuf){ 0 };
+    *strings = nullptr;
+    *items = nullptr;
     workspace->picker.kind = kind;
     workspace->mode = MODE_PICKER;
     ExecStatus status = picker_refilter(&workspace->picker);
@@ -1769,13 +1790,17 @@ static ExecStatus grammar_status_label(
  * @return success on completion, or an allocation error.
  */
 static ExecStatus query_insert(PickerState* picker, ByteSlice bytes) {
-    u64 old_len = picker->query.len;
+    TRY(ensure_buf(&picker->query));
+    u64 old_len = byte_buffer_length(picker->query);
     u32 cur = picker->cursor;
-    TRY(heap_buf_resize(&picker->query, old_len + bytes.len));
+    TRY(byte_buffer_resize(picker->query, old_len + bytes.len));
+    u8* data = byte_buffer_mutable_data(picker->query);
     if (cur < old_len) {
-        core_memmove(picker->query.data + cur + bytes.len, picker->query.data + cur, old_len - cur);
+        core_memmove(data + cur + bytes.len, data + cur, old_len - cur);
     }
-    core_memcpy(picker->query.data + cur, bytes.ptr, bytes.len);
+    if (bytes.len > 0) {
+        core_memcpy(data + cur, bytes.ptr, bytes.len);
+    }
     picker->cursor = narrow_u32(static_cast(u64, cur) + bytes.len);
     return picker_refilter(picker);
 }
@@ -1790,12 +1815,15 @@ static ExecStatus query_insert(PickerState* picker, ByteSlice bytes) {
  */
 static ExecStatus query_erase_span(PickerState* picker, u32 start, u32 end) {
     assert(start <= end);
-    assert(end <= picker->query.len);
-    u64 len = picker->query.len;
-    if (end < len) {
-        core_memmove(picker->query.data + start, picker->query.data + end, len - end);
+    u64 len = byte_buffer_length(picker->query);
+    assert(end <= len);
+    if (start < end) {
+        u8* data = byte_buffer_mutable_data(picker->query);
+        if (end < len) {
+            core_memmove(data + start, data + end, len - end);
+        }
+        TRY(byte_buffer_resize(picker->query, len - static_cast(u64, end - start)));
     }
-    picker->query.len -= static_cast(u64, end - start);
     picker->cursor = start;
     return picker_refilter(picker);
 }
@@ -2303,7 +2331,7 @@ static ExecStatus handle_nav_key(
  * @return success on completion, or an allocation error during refiltering.
  */
 static ExecStatus handle_edit_key(PickerState* picker, KeyChord chord) {
-    ByteSlice text = slice_from_parts(picker->query.data, picker->query.len);
+    ByteSlice text = byte_buffer_slice(picker->query);
     u32 cur = picker->cursor;
 
     if (is_backspace_chord(chord)) {

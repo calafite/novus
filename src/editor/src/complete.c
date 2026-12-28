@@ -8,7 +8,7 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "core/allocator.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/comp_paths.h"
@@ -34,7 +34,7 @@ constexpr u32 HASH_PRIME = 16777619U;
 constexpr u64 NS_PER_MS_U64 = 1000000ULL;
 
 typedef struct {
-    HeapBuf slots;
+    ByteBuffer* slots;
     u64 mask;
 } TextSet;
 
@@ -57,8 +57,21 @@ typedef struct {
     TextEditList list;
     SelectionSet* swept;
     SelectionSet* cursors;
-    HeapBuf texts;
+    ByteBuffer* texts;
 } AcceptEdit;
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 /**
  * inspects the primary cursor to record its line bounds, column, identifier
@@ -257,11 +270,11 @@ static ExecStatus set_init(TextSet* set, u64 expected) {
     while (cap < expected * 2U) {
         cap *= 2U;
     }
-    heap_buf_init(&set->slots);
+    set->slots = nullptr;
     set->mask = cap - 1U;
-    ExecStatus status = heap_buf_resize(&set->slots, cap * static_cast(u64, sizeof(u32)));
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &set->slots);
     if (status == STATUS_OK) {
-        core_memset(set->slots.data, 0, set->slots.len);
+        status = byte_buffer_resize(set->slots, cap * static_cast(u64, sizeof(u32)));
     }
     return status;
 }
@@ -287,7 +300,8 @@ static ByteSlice item_text(const CompState* comp, u64 index) {
  * @return true when text is already present in the set.
  */
 static bool set_has(const TextSet* set, const CompState* comp, ByteSlice text) {
-    const u32* slots = reinterpret_cast(const u32*, set->slots.data);
+    const u32* slots =
+        reinterpret_cast(const u32*, reinterpret_cast(const void*, byte_buffer_data(set->slots)));
     u64 slot = hash_text(text) & set->mask;
     while (slots[slot] != 0) {
         if (slice_eq(item_text(comp, slots[slot] - 1U), text)) {
@@ -306,7 +320,8 @@ static bool set_has(const TextSet* set, const CompState* comp, ByteSlice text) {
  * @param index candidate item index to record.
  */
 static void set_add(TextSet* set, const CompState* comp, u64 index) {
-    u32* slots = reinterpret_cast(u32*, set->slots.data);
+    u32* slots =
+        reinterpret_cast(u32*, reinterpret_cast(void*, byte_buffer_mutable_data(set->slots)));
     u64 slot = hash_text(item_text(comp, index)) & set->mask;
     while (slots[slot] != 0) {
         slot = (slot + 1U) & set->mask;
@@ -332,7 +347,10 @@ static ExecStatus add_word_item(CompState* comp, ByteSlice text, u32 back) {
     item.label_len = item.filter_len;
     item.text_off = item.filter_off;
     item.text_len = item.filter_len;
-    status = heap_buf_append(&comp->items, &item, static_cast(u64, sizeof(item)));
+    TRY(ensure_buf(&comp->items));
+    status = byte_buffer_append(
+        comp->items, slice_from_parts(reinterpret_cast(const u8*, &item), sizeof(item))
+    );
     comp->seq += 1U;
     return status;
 }
@@ -517,7 +535,7 @@ static ExecStatus add_words(Workspace* workspace, const EditCtx* edit, const Com
         }
     }
     comp->gather_plen = u32_from_u64(plen);
-    heap_buf_destroy(&pass.set.slots);
+    byte_buffer_destroy(pass.set.slots);
     return status;
 }
 
@@ -568,8 +586,17 @@ static ExecStatus add_local(Workspace* workspace, const EditCtx* edit, const Com
  * @param comp completion state to truncate, must not be null.
  */
 static void truncate_local(CompState* comp) {
-    comp->items.len = comp->lsp_items * static_cast(u64, sizeof(CompItem));
-    comp->strings.len = comp->lsp_strings;
+    if (comp->items != nullptr) {
+        const ExecStatus status =
+            byte_buffer_resize(comp->items, comp->lsp_items * static_cast(u64, sizeof(CompItem)));
+        assert(status == STATUS_OK);
+        static_cast(void, status);
+    }
+    if (comp->strings != nullptr) {
+        const ExecStatus status = byte_buffer_resize(comp->strings, comp->lsp_strings);
+        assert(status == STATUS_OK);
+        static_cast(void, status);
+    }
     comp->seq = u32_from_u64(comp->lsp_items);
 }
 
@@ -610,7 +637,7 @@ static ExecStatus regather_words(Workspace* workspace, const EditCtx* edit, u64 
  * @return success on completion, or out-of-memory.
  */
 static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted) {
-    comp->matches.len = 0;
+    byte_buffer_clear(comp->matches);
     const CompItem* items = comp_items(comp);
     u64 count = comp_item_count(comp);
     for (u64 i = 0; i < count; i += 1U) {
@@ -634,8 +661,10 @@ static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted
             match_score = 0;
         }
         CompMatch match = { .item = u32_from_u64(i), .score = match_score };
-        ExecStatus status =
-            heap_buf_append(&comp->matches, &match, static_cast(u64, sizeof(match)));
+        TRY(ensure_buf(&comp->matches));
+        ExecStatus status = byte_buffer_append(
+            comp->matches, slice_from_parts(reinterpret_cast(const u8*, &match), sizeof(match))
+        );
         if (status != STATUS_OK) {
             return status;
         }
@@ -687,7 +716,11 @@ static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted
     }
     if (comp_match_count(comp) > 1U) {
         sort_matches(
-            comp, reinterpret_cast(CompMatch*, comp->matches.data), comp_match_count(comp)
+            comp,
+            reinterpret_cast(
+                CompMatch*, reinterpret_cast(void*, byte_buffer_mutable_data(comp->matches))
+            ),
+            comp_match_count(comp)
         );
     }
     comp->selected = 0;
@@ -735,7 +768,7 @@ void comp_move(Workspace* workspace, bool down) {
  */
 void comp_close(Workspace* workspace) {
     comp_state_reset(&workspace->comp);
-    workspace->comp.dirs.len = 0;
+    byte_buffer_clear(workspace->comp.dirs);
     workspace->comp.armed = false;
 }
 
@@ -781,7 +814,7 @@ static bool has_lsp(Workspace* workspace) {
     bool continuing = comp->open && comp->path_mode && cursor.path_len > 0;
     comp_state_reset(comp);
     if (!continuing) {
-        comp->dirs.len = 0;
+        byte_buffer_clear(comp->dirs);
     }
     bool path = cursor.path_len > 0;
     comp->armed = false;
@@ -856,7 +889,7 @@ static bool has_lsp(Workspace* workspace) {
         return status;
     }
     comp->lsp_items = comp_item_count(comp);
-    comp->lsp_strings = comp->strings.len;
+    comp->lsp_strings = byte_buffer_length(comp->strings);
     comp->seq = u32_from_u64(comp->lsp_items);
     comp->incomplete = incomplete;
     status = add_local(workspace, &edit, &cursor);
@@ -1129,7 +1162,9 @@ static ExecStatus push_extra_edits(
         return STATUS_OK;
     }
     const CompState* comp = &workspace->comp;
-    const CompExtra* extras = reinterpret_cast(const CompExtra*, comp->extras.data);
+    const CompExtra* extras = reinterpret_cast(
+        const CompExtra*, reinterpret_cast(const void*, byte_buffer_data(comp->extras))
+    );
     u64 line_count = lsp_mirror_line_count(&doc->mirror);
     for (u32 k = 0; k < item->extra_count; k += 1U) {
         const CompExtra* extra = &extras[item->extra_off + k];
@@ -1210,7 +1245,10 @@ static ExecStatus apply_accept(Workspace* workspace, EditCtx* edit, AcceptEdit* 
     if (status == STATUS_OK) {
         status = ed_sweep_other(
             edit, accept->swept, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
-            reinterpret_cast(const ByteSlice*, accept->texts.data), tedit_count(&accept->list)
+            reinterpret_cast(
+                const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(accept->texts))
+            ),
+            tedit_count(&accept->list)
         );
     }
     if (status == STATUS_OK) {
@@ -1263,7 +1301,7 @@ static ExecStatus prepare_accept(
     if (status != STATUS_OK) {
         return status;
     }
-    status = tedit_to_set(&accept->list, accept->swept, &accept->texts);
+    status = tedit_to_set(&accept->list, accept->swept, accept->texts);
     if (status == STATUS_ERR_INVALID) {
         *out_fit = false;
         return STATUS_OK;
@@ -1297,8 +1335,10 @@ static ExecStatus prepare_accept(
     const CompItem item = comp_items(comp)[match->item];
     AcceptEdit accept = { 0 };
     tedit_init(&accept.list);
-    heap_buf_init(&accept.texts);
-    ExecStatus status = sel_set_create(allocator_heap(), &accept.swept);
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &accept.texts);
+    if (status == STATUS_OK) {
+        status = sel_set_create(allocator_heap(), &accept.swept);
+    }
     if (status == STATUS_OK) {
         status = sel_set_create(allocator_heap(), &accept.cursors);
     }
@@ -1320,7 +1360,7 @@ static ExecStatus prepare_accept(
         status = apply_accept(workspace, &edit, &accept);
         comp_close(workspace);
     }
-    heap_buf_destroy(&accept.texts);
+    byte_buffer_destroy(accept.texts);
     sel_set_destroy(accept.cursors);
     sel_set_destroy(accept.swept);
     tedit_destroy(&accept.list);

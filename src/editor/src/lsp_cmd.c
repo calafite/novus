@@ -7,9 +7,9 @@
 #include "editor/lsp_cmd.h"
 
 #include "buffer/buffer.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/jump.h"
@@ -30,12 +30,12 @@
  * @param out destination heap buffer, must not be null.
  * @return success on completion, or an allocation error.
  */
-[[nodiscard]] static ExecStatus join_command(const ByteSlice* args, u32 argc, HeapBuf* out) {
+[[nodiscard]] static ExecStatus join_command(const ByteSlice* args, u32 argc, ByteBuffer* out) {
     for (u32 index = 0; index < argc; index += 1U) {
         if (index > 0) {
-            TRY(heap_buf_append(out, " ", 1));
+            TRY(byte_buffer_append(out, SLICE_LIT(" ")));
         }
-        TRY(heap_buf_append(out, args[index].ptr, args[index].len));
+        TRY(byte_buffer_append(out, args[index]));
     }
     return STATUS_OK;
 }
@@ -59,14 +59,13 @@
         ws_set_message(workspace, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    HeapBuf command = { 0 };
-    heap_buf_init(&command);
-    ExecStatus status = join_command(args + 1, argc - 1U, &command);
+    ByteBuffer* command = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &command));
+    ExecStatus status = join_command(args + 1, argc - 1U, command);
     if (status == STATUS_OK) {
-        status =
-            lsp_set_server(&workspace->lsp, args[0], slice_from_parts(command.data, command.len));
+        status = lsp_set_server(&workspace->lsp, args[0], byte_buffer_slice(command));
     }
-    heap_buf_destroy(&command);
+    byte_buffer_destroy(command);
     return status;
 }
 
@@ -151,8 +150,8 @@
  * @param text byte slice to append.
  * @return success on completion, or an allocation error.
  */
-[[nodiscard]] static ExecStatus put(HeapBuf* out, ByteSlice text) {
-    return heap_buf_append(out, text.ptr, text.len);
+[[nodiscard]] static ExecStatus put(ByteBuffer* out, ByteSlice text) {
+    return byte_buffer_append(out, text);
 }
 
 /**
@@ -162,7 +161,7 @@
  * @param text null-terminated C string to append, must not be null.
  * @return success on completion, or an allocation error.
  */
-[[nodiscard]] static ExecStatus put_cstr(HeapBuf* out, const char* text) {
+[[nodiscard]] static ExecStatus put_cstr(ByteBuffer* out, const char* text) {
     return put(out, slice_from_cstr(text));
 }
 
@@ -173,7 +172,7 @@
  * @param value integer value to format.
  * @return success on completion, or an allocation error.
  */
-[[nodiscard]] static ExecStatus put_u64(HeapBuf* out, u64 value) {
+[[nodiscard]] static ExecStatus put_u64(ByteBuffer* out, u64 value) {
     u8 digits[20];
     u32 count = 0;
     do {
@@ -183,7 +182,7 @@
     } while (value > 0);
     while (count > 0) {
         count -= 1U;
-        TRY(heap_buf_append(out, &digits[count], 1));
+        TRY(byte_buffer_append(out, slice_from_parts(&digits[count], 1)));
     }
     return STATUS_OK;
 }
@@ -216,7 +215,11 @@
  * @param out destination heap buffer, must not be null.
  * @return success on completion, or an allocation error.
  */
-[[nodiscard]] static ExecStatus report_server(const Workspace* workspace, u32 index, HeapBuf* out) {
+[[nodiscard]] static ExecStatus report_server(
+    const Workspace* workspace,
+    u32 index,
+    ByteBuffer* out
+) {
     const LspServer* server = &workspace->lsp.servers[index];
     const LspConfig* config = &workspace->lsp.configs[server->config];
     TRY(put(out, slice_from_parts(config->lang, config->lang_len)));
@@ -259,7 +262,7 @@
 [[nodiscard]] static ExecStatus report_capabilities(
     const Workspace* workspace,
     const LspServer* server,
-    HeapBuf* out
+    ByteBuffer* out
 ) {
     bool hover = (server->caps & LSP_CAP_HOVER) != 0;
     bool inlay = (server->caps & LSP_CAP_INLAY_HINT) != 0;
@@ -293,10 +296,10 @@
 [[nodiscard]] static ExecStatus report_focused(
     const Workspace* workspace,
     BufferId buffer,
-    HeapBuf* out
+    ByteBuffer* out
 ) {
     const BufferSlot* slot = ws_buffer_const(workspace, buffer);
-    ByteSlice path = slice_from_parts(slot->real_path.data, slot->real_path.len);
+    ByteSlice path = byte_buffer_slice(slot->real_path);
     if (path.len == 0) {
         return put_cstr(out, "focused document: unnamed\n");
     }
@@ -338,7 +341,7 @@
 [[nodiscard]] static ExecStatus build_report(
     const Workspace* workspace,
     BufferId focused,
-    HeapBuf* out
+    ByteBuffer* out
 ) {
     TRY(report_focused(workspace, focused, out));
     TRY(put_cstr(out, "\n"));
@@ -397,18 +400,18 @@
     }
     const View* focused_view = ws_focused_view_const(workspace);
     BufferId focused_buffer = focused_view->buffer;
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    ExecStatus status = build_report(workspace, focused_buffer, &text);
+    ByteBuffer* text = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &text));
+    ExecStatus status = build_report(workspace, focused_buffer, text);
     BufferId id = BUFFER_NULL;
     if (status == STATUS_OK) {
         status = ws_new_scratch(workspace, &id);
     }
     if (status == STATUS_OK) {
-        BufferApplySpec spec = { .text = slice_from_parts(text.data, text.len) };
+        BufferApplySpec spec = { .text = byte_buffer_slice(text) };
         status = buffer_apply_edit(ws_buffer(workspace, id)->buf, spec, nullptr);
     }
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
     if (status == STATUS_OK) {
         status = ws_set_view_buffer(workspace, workspace->focus, id);
     }

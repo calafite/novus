@@ -53,6 +53,19 @@ typedef struct {
 } ArgScan;
 
 /**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
+
+/**
  * report whether byte is an ASCII space or horizontal tab.
  *
  * @param byte input byte to classify.
@@ -586,7 +599,7 @@ static ExecStatus scan_one_arg(
 static void reset_completion(Workspace* workspace) {
     workspace->prompt.completing = false;
     workspace->prompt.filled = false;
-    workspace->prompt.seed.len = 0;
+    byte_buffer_clear(workspace->prompt.seed);
     workspace->prompt.match_idx = 0;
 }
 
@@ -600,9 +613,9 @@ static void reset_completion(Workspace* workspace) {
 [[nodiscard]] ExecStatus ex_prompt_open(Workspace* workspace, PromptKind kind) {
     assert(workspace != nullptr);
     ws_reset_command_state(workspace);
-    workspace->prompt.text.len = 0;
+    byte_buffer_clear(workspace->prompt.text);
     workspace->prompt.cursor = 0;
-    workspace->prompt.draft.len = 0;
+    byte_buffer_clear(workspace->prompt.draft);
     workspace->prompt.hist_cursor = -1;
     workspace->prompt.edit_gen = 0;
     workspace->prompt.kind = kind;
@@ -612,7 +625,7 @@ static void reset_completion(Workspace* workspace) {
     }
     workspace->prompt.return_mode = return_mode;
     reset_completion(workspace);
-    workspace->prompt.cands.len = 0;
+    byte_buffer_clear(workspace->prompt.cands);
     workspace->prompt.cand_count = 0;
     workspace->prompt.popup_hidden = false;
     workspace->mode = MODE_COMMAND;
@@ -631,8 +644,9 @@ static void reset_completion(Workspace* workspace) {
     assert(workspace != nullptr);
     TRY(ex_prompt_open(workspace, PROMPT_COMMAND));
     if (text.len > 0) {
-        TRY(heap_buf_append(&workspace->prompt.text, text.ptr, text.len));
-        workspace->prompt.cursor = narrow_u32(workspace->prompt.text.len);
+        TRY(ensure_buf(&workspace->prompt.text));
+        TRY(byte_buffer_append(workspace->prompt.text, text));
+        workspace->prompt.cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
     }
     return STATUS_OK;
 }
@@ -644,12 +658,12 @@ static void reset_completion(Workspace* workspace) {
  */
 void ex_prompt_close(Workspace* workspace) {
     assert(workspace != nullptr);
-    workspace->prompt.text.len = 0;
+    byte_buffer_clear(workspace->prompt.text);
     workspace->prompt.cursor = 0;
-    workspace->prompt.draft.len = 0;
+    byte_buffer_clear(workspace->prompt.draft);
     workspace->prompt.hist_cursor = -1;
     reset_completion(workspace);
-    workspace->prompt.cands.len = 0;
+    byte_buffer_clear(workspace->prompt.cands);
     workspace->prompt.cand_count = 0;
     workspace->mode = workspace->prompt.return_mode;
     workspace->prompt.kind = PROMPT_COMMAND;
@@ -1050,12 +1064,14 @@ static ExecStatus gather_candidates(
  * @return success on success, or an OOM error.
  */
 static ExecStatus capture_seed(Workspace* workspace) {
-    workspace->prompt.seed.len = 0;
+    byte_buffer_clear(workspace->prompt.seed);
     if (workspace->prompt.cursor == 0) {
         return STATUS_OK;
     }
-    return heap_buf_append(
-        &workspace->prompt.seed, workspace->prompt.text.data, workspace->prompt.cursor
+    TRY(ensure_buf(&workspace->prompt.seed));
+    return byte_buffer_append(
+        workspace->prompt.seed,
+        slice_from_parts(byte_buffer_data(workspace->prompt.text), workspace->prompt.cursor)
     );
 }
 
@@ -1077,7 +1093,7 @@ static ExecStatus gather_for_seed(
     void* raw = nullptr;
     TRY(arena_alloc(frame, EX_CAND_CAP * static_cast(u64, sizeof(ByteSlice)), 8U, &raw));
     *list = (ExCandList){ .items = raw, .count = 0, .capacity = EX_CAND_CAP };
-    ByteSlice seed = slice_from_parts(workspace->prompt.seed.data, workspace->prompt.seed.len);
+    ByteSlice seed = byte_buffer_slice(workspace->prompt.seed);
     return gather_candidates(workspace, frame, seed, out_ctx, list);
 }
 
@@ -1090,18 +1106,25 @@ static ExecStatus gather_for_seed(
  * @return success on success, or an OOM error.
  */
 static ExecStatus cache_store(Workspace* workspace, const ExCandList* list, u64 token_start) {
-    workspace->prompt.cands.len = 0;
+    byte_buffer_clear(workspace->prompt.cands);
     workspace->prompt.cand_count = 0;
     workspace->prompt.cand_token = narrow_u32(token_start);
+    if (list->count > 0) {
+        TRY(ensure_buf(&workspace->prompt.cands));
+    }
     for (u32 index = 0; index < list->count; index += 1U) {
         u32 length = narrow_u32(list->items[index].len);
-        ExecStatus status =
-            heap_buf_append(&workspace->prompt.cands, &length, static_cast(u64, sizeof(length)));
+        ExecStatus status = byte_buffer_append(
+            workspace->prompt.cands,
+            slice_from_parts(reinterpret_cast(const u8*, &length), static_cast(u64, sizeof(length)))
+        );
         if (status == STATUS_OK && length > 0) {
-            status = heap_buf_append(&workspace->prompt.cands, list->items[index].ptr, length);
+            status = byte_buffer_append(
+                workspace->prompt.cands, slice_from_parts(list->items[index].ptr, length)
+            );
         }
         if (status != STATUS_OK) {
-            workspace->prompt.cands.len = 0;
+            byte_buffer_clear(workspace->prompt.cands);
             workspace->prompt.cand_count = 0;
             return status;
         }
@@ -1157,7 +1180,7 @@ static bool needs_quotes(ByteSlice text) {
  * @param open_quote quote byte already opening the token, or zero.
  * @return success on success, or an OOM error.
  */
-static ExecStatus append_candidate(HeapBuf* target, ByteSlice chosen, u8 open_quote) {
+static ExecStatus append_candidate(ByteBuffer* target, ByteSlice chosen, u8 open_quote) {
     u8 quote = open_quote;
     if (quote == 0 && needs_quotes(chosen)) {
         quote = '"';
@@ -1169,34 +1192,34 @@ static ExecStatus append_candidate(HeapBuf* target, ByteSlice chosen, u8 open_qu
         if (chosen.len == 0) {
             return STATUS_OK;
         }
-        return heap_buf_append(target, chosen.ptr, chosen.len);
+        return byte_buffer_append(target, chosen);
     }
-    TRY(heap_buf_append(target, &quote, 1U));
+    TRY(byte_buffer_append(target, slice_from_parts(&quote, 1U)));
     ExecStatus status = STATUS_OK;
     if (quote == '\'') {
         if (chosen.len > 0) {
-            status = heap_buf_append(target, chosen.ptr, chosen.len);
+            status = byte_buffer_append(target, chosen);
         }
     } else {
         for (u64 index = 0; status == STATUS_OK && index < chosen.len; index += 1U) {
             u8 byte = chosen.ptr[index];
             if (byte == '"' || byte == '\\') {
                 u8 escaped[2] = { '\\', byte };
-                status = heap_buf_append(target, escaped, 2U);
+                status = byte_buffer_append(target, slice_from_parts(escaped, 2U));
             } else if (byte == '\n') {
-                status = heap_buf_append(target, "\\n", 2U);
+                status = byte_buffer_append(target, SLICE_LIT("\\n"));
             } else if (byte == '\t') {
-                status = heap_buf_append(target, "\\t", 2U);
+                status = byte_buffer_append(target, SLICE_LIT("\\t"));
             } else if (byte == '\r') {
-                status = heap_buf_append(target, "\\r", 2U);
+                status = byte_buffer_append(target, SLICE_LIT("\\r"));
             } else {
-                status = heap_buf_append(target, &byte, 1U);
+                status = byte_buffer_append(target, slice_from_parts(&byte, 1U));
             }
         }
     }
     bool is_dir = chosen.len > 0 && chosen.ptr[chosen.len - 1U] == '/';
     if (status == STATUS_OK && !is_dir) {
-        status = heap_buf_append(target, &quote, 1U);
+        status = byte_buffer_append(target, slice_from_parts(&quote, 1U));
     }
     return status;
 }
@@ -1219,18 +1242,21 @@ static ExecStatus fill_candidate(
     u32 index
 ) {
     ByteSlice chosen = list->items[index];
-    u64 tail_len = workspace->prompt.text.len - workspace->prompt.cursor;
+    u64 text_len = byte_buffer_length(workspace->prompt.text);
+    u64 tail_len = text_len - workspace->prompt.cursor;
     ByteSlice tail = slice_empty();
     if (tail_len > 0) {
-        ByteSlice src =
-            slice_from_parts(workspace->prompt.text.data + workspace->prompt.cursor, tail_len);
+        ByteSlice src = slice_from_parts(
+            byte_buffer_data(workspace->prompt.text) + workspace->prompt.cursor, tail_len
+        );
         TRY(arena_copy_slice(frame, src, &tail));
     }
-    workspace->prompt.text.len = context.token_start;
-    TRY(append_candidate(&workspace->prompt.text, chosen, context.quote_char));
-    u32 new_cursor = narrow_u32(workspace->prompt.text.len);
+    TRY(ensure_buf(&workspace->prompt.text));
+    TRY(byte_buffer_resize(workspace->prompt.text, context.token_start));
+    TRY(append_candidate(workspace->prompt.text, chosen, context.quote_char));
+    u32 new_cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
     if (tail.len > 0) {
-        TRY(heap_buf_append(&workspace->prompt.text, tail.ptr, tail.len));
+        TRY(byte_buffer_append(workspace->prompt.text, tail));
     }
     workspace->prompt.cursor = new_cursor;
     return STATUS_OK;
@@ -1325,7 +1351,7 @@ bool ex_prompt_popup_visible(const Workspace* workspace) {
     if (workspace->prompt.popup_hidden) {
         return false;
     }
-    return workspace->prompt.text.len > 0 || workspace->prompt.completing;
+    return byte_buffer_length(workspace->prompt.text) > 0 || workspace->prompt.completing;
 }
 
 /**
@@ -1446,16 +1472,17 @@ static bool is_prompt_text_key(const KeyChord* chord) {
  * @return success on success, or an OOM error.
  */
 static ExecStatus prompt_insert(Workspace* workspace, ByteSlice bytes) {
-    u64 old_len = workspace->prompt.text.len;
+    TRY(ensure_buf(&workspace->prompt.text));
+    u64 old_len = byte_buffer_length(workspace->prompt.text);
     u32 cursor = workspace->prompt.cursor;
-    TRY(heap_buf_resize(&workspace->prompt.text, old_len + bytes.len));
+    TRY(byte_buffer_resize(workspace->prompt.text, old_len + bytes.len));
+    u8* data = byte_buffer_mutable_data(workspace->prompt.text);
     if (cursor < old_len) {
-        core_memmove(
-            workspace->prompt.text.data + cursor + bytes.len, workspace->prompt.text.data + cursor,
-            old_len - cursor
-        );
+        core_memmove(data + cursor + bytes.len, data + cursor, old_len - cursor);
     }
-    core_memcpy(workspace->prompt.text.data + cursor, bytes.ptr, bytes.len);
+    if (bytes.len > 0) {
+        core_memcpy(data + cursor, bytes.ptr, bytes.len);
+    }
     workspace->prompt.cursor = narrow_u32(static_cast(u64, cursor) + bytes.len);
     workspace->prompt.edit_gen += 1U;
     return STATUS_OK;
@@ -1469,14 +1496,15 @@ static ExecStatus prompt_insert(Workspace* workspace, ByteSlice bytes) {
  * @param end exclusive ending byte offset.
  */
 static void prompt_erase(Workspace* workspace, u32 start, u32 end) {
-    assert(start <= end && end <= workspace->prompt.text.len);
-    u64 length = workspace->prompt.text.len;
+    u64 length = byte_buffer_length(workspace->prompt.text);
+    assert(start <= end && end <= length);
+    u8* data = byte_buffer_mutable_data(workspace->prompt.text);
     if (end < length) {
-        core_memmove(
-            workspace->prompt.text.data + start, workspace->prompt.text.data + end, length - end
-        );
+        core_memmove(data + start, data + end, length - end);
     }
-    workspace->prompt.text.len -= static_cast(u64, end - start);
+    [[maybe_unused]] ExecStatus status =
+        byte_buffer_resize(workspace->prompt.text, length - static_cast(u64, end - start));
+    assert(status == STATUS_OK);
     workspace->prompt.cursor = start;
     workspace->prompt.edit_gen += 1U;
 }
@@ -1529,15 +1557,16 @@ static ExecStatus paste_chunk(Workspace* workspace, Arena* frame, ByteSlice data
  * @return status from buffer copy or lfeat_rename.
  */
 static ExecStatus rename_confirm(Workspace* workspace) {
-    HeapBuf name = { 0 };
-    heap_buf_init(&name);
-    ExecStatus status =
-        heap_buf_append(&name, workspace->prompt.text.data, workspace->prompt.text.len);
-    ex_prompt_close(workspace);
-    if (status == STATUS_OK && name.len > 0) {
-        status = lfeat_rename(&workspace->lsp, slice_from_parts(name.data, name.len));
+    ByteBuffer* name = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &name);
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(name, byte_buffer_slice(workspace->prompt.text));
     }
-    heap_buf_destroy(&name);
+    ex_prompt_close(workspace);
+    if (status == STATUS_OK && byte_buffer_length(name) > 0) {
+        status = lfeat_rename(&workspace->lsp, byte_buffer_slice(name));
+    }
+    byte_buffer_destroy(name);
     return status;
 }
 
@@ -1656,8 +1685,7 @@ static ExecStatus history_push(Workspace* workspace, PromptKind kind, ByteSlice 
     PromptHistory* history = &workspace->prompt_hist[category];
     if (history->count > 0U) {
         u32 newest = (history->head + history->count - 1U) % PROMPT_HIST_CAP;
-        const HeapBuf* last = &history->entries[newest];
-        if (slice_eq(slice_from_parts(last->data, last->len), text)) {
+        if (slice_eq(byte_buffer_slice(history->entries[newest]), text)) {
             return STATUS_OK;
         }
     }
@@ -1669,9 +1697,9 @@ static ExecStatus history_push(Workspace* workspace, PromptKind kind, ByteSlice 
         slot_index = history->head;
         history->head = (history->head + 1U) % PROMPT_HIST_CAP;
     }
-    HeapBuf* target = &history->entries[slot_index];
-    target->len = 0;
-    return heap_buf_append(target, text.ptr, text.len);
+    TRY(ensure_buf(&history->entries[slot_index]));
+    byte_buffer_clear(history->entries[slot_index]);
+    return byte_buffer_append(history->entries[slot_index], text);
 }
 
 /**
@@ -1682,14 +1710,15 @@ static ExecStatus history_push(Workspace* workspace, PromptKind kind, ByteSlice 
  * @return success on success, or an OOM error.
  */
 static ExecStatus set_prompt_text(Workspace* workspace, ByteSlice text) {
-    workspace->prompt.text.len = 0;
+    byte_buffer_clear(workspace->prompt.text);
     if (text.len > 0) {
-        TRY(heap_buf_append(&workspace->prompt.text, text.ptr, text.len));
+        TRY(ensure_buf(&workspace->prompt.text));
+        TRY(byte_buffer_append(workspace->prompt.text, text));
     }
-    workspace->prompt.cursor = narrow_u32(workspace->prompt.text.len);
+    workspace->prompt.cursor = narrow_u32(byte_buffer_length(workspace->prompt.text));
     workspace->prompt.edit_gen += 1U;
     reset_completion(workspace);
-    workspace->prompt.cands.len = 0;
+    byte_buffer_clear(workspace->prompt.cands);
     workspace->prompt.cand_count = 0;
     workspace->prompt.popup_hidden = true;
     return STATUS_OK;
@@ -1713,11 +1742,11 @@ static ExecStatus history_step(Workspace* workspace, bool move_up) {
             return STATUS_OK;
         }
         if (workspace->prompt.hist_cursor < 0) {
-            workspace->prompt.draft.len = 0;
-            if (workspace->prompt.text.len > 0) {
-                TRY(heap_buf_append(
-                    &workspace->prompt.draft, workspace->prompt.text.data,
-                    workspace->prompt.text.len
+            byte_buffer_clear(workspace->prompt.draft);
+            if (byte_buffer_length(workspace->prompt.text) > 0) {
+                TRY(ensure_buf(&workspace->prompt.draft));
+                TRY(byte_buffer_append(
+                    workspace->prompt.draft, byte_buffer_slice(workspace->prompt.text)
                 ));
             }
             workspace->prompt.hist_cursor = narrow_i32(static_cast(u64, history->count) - 1U);
@@ -1728,8 +1757,7 @@ static ExecStatus history_step(Workspace* workspace, bool move_up) {
         }
         u32 offset = static_cast(u32, workspace->prompt.hist_cursor);
         u32 phys = (history->head + offset) % PROMPT_HIST_CAP;
-        const HeapBuf* entry = &history->entries[phys];
-        return set_prompt_text(workspace, slice_from_parts(entry->data, entry->len));
+        return set_prompt_text(workspace, byte_buffer_slice(history->entries[phys]));
     }
     if (workspace->prompt.hist_cursor < 0) {
         return STATUS_OK;
@@ -1738,13 +1766,10 @@ static ExecStatus history_step(Workspace* workspace, bool move_up) {
         workspace->prompt.hist_cursor += 1;
         u32 offset = static_cast(u32, workspace->prompt.hist_cursor);
         u32 phys = (history->head + offset) % PROMPT_HIST_CAP;
-        const HeapBuf* entry = &history->entries[phys];
-        return set_prompt_text(workspace, slice_from_parts(entry->data, entry->len));
+        return set_prompt_text(workspace, byte_buffer_slice(history->entries[phys]));
     }
     workspace->prompt.hist_cursor = -1;
-    return set_prompt_text(
-        workspace, slice_from_parts(workspace->prompt.draft.data, workspace->prompt.draft.len)
-    );
+    return set_prompt_text(workspace, byte_buffer_slice(workspace->prompt.draft));
 }
 
 /**
@@ -1756,8 +1781,8 @@ static ExecStatus history_step(Workspace* workspace, bool move_up) {
  */
 static ExecStatus submit_command(Workspace* workspace, Arena* frame) {
     ByteSlice command = slice_empty();
-    if (workspace->prompt.text.len > 0) {
-        ByteSlice src = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len);
+    if (byte_buffer_length(workspace->prompt.text) > 0) {
+        ByteSlice src = byte_buffer_slice(workspace->prompt.text);
         TRY(arena_copy_slice(frame, src, &command));
         TRY(history_push(workspace, PROMPT_COMMAND, command));
     }
@@ -1791,7 +1816,7 @@ static bool is_ctrl_key(KeyChord chord, u32 letter) {
  * @return true when chord was handled, false otherwise.
  */
 static bool handle_edit_key(Workspace* workspace, KeyChord chord) {
-    ByteSlice text = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len);
+    ByteSlice text = byte_buffer_slice(workspace->prompt.text);
     u32 cursor = workspace->prompt.cursor;
     if (chord.code == KEY_BACKSPACE || is_ctrl_key(chord, 'h')) {
         if (cursor > 0) {
@@ -1907,9 +1932,8 @@ static bool handle_action_key(
     if (chord.code == KEY_ENTER) {
         if (!is_cmd) {
             ExecStatus status = STATUS_OK;
-            if (workspace->prompt.text.len > 0) {
-                ByteSlice entry =
-                    slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len);
+            if (byte_buffer_length(workspace->prompt.text) > 0) {
+                ByteSlice entry = byte_buffer_slice(workspace->prompt.text);
                 status = history_push(workspace, workspace->prompt.kind, entry);
             }
             if (status == STATUS_OK) {

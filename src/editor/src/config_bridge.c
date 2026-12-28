@@ -8,8 +8,9 @@
 #include "config/config_port.h"
 #include "config/format.h"
 #include "config/langconf.h"
+#include "core/allocator.h"
 #include "core/arena.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -182,25 +183,23 @@ static void bridge_refresh_options(void* context) {
     u32 count
 ) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    HeapBuf strings = { 0 };
-    HeapBuf picker_items = { 0 };
-    heap_buf_init(&strings);
-    heap_buf_init(&picker_items);
-    ExecStatus status = STATUS_OK;
-    for (u32 index = 0U; index < count; index += 1U) {
+    ByteBuffer* strings = nullptr;
+    ByteBuffer* picker_items = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &strings);
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &picker_items);
+    }
+    for (u32 index = 0U; status == STATUS_OK && index < count; index += 1U) {
         status = picker_list_push(
-            &strings, &picker_items, items[index].label, items[index].path, 0U,
+            strings, picker_items, items[index].label, items[index].path, 0U,
             items[index].byte_offset
         );
-        if (status != STATUS_OK) {
-            break;
-        }
     }
     if (status == STATUS_OK) {
-        return picker_open_list(workspace, PICKER_LOCATIONS, &strings, &picker_items);
+        status = picker_open_list(workspace, PICKER_LOCATIONS, &strings, &picker_items);
     }
-    heap_buf_destroy(&picker_items);
-    heap_buf_destroy(&strings);
+    byte_buffer_destroy(picker_items);
+    byte_buffer_destroy(strings);
     return status;
 }
 

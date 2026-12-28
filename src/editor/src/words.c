@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/words.h"
 
@@ -9,10 +9,24 @@
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "core/allocator.h"
-#include "core/mem.h"
+#include "core/byte_buffer.h"
+#include "core/slice.h"
 #include "core/types.h"
 
 #include <assert.h>
+
+/**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
 
 constexpr u64 SCAN_CHUNK = 4096;
 constexpr u32 HASH_SEED = 2166136261U;
@@ -59,7 +73,6 @@ void words_init(WordIndex* index) {
     assert(index != nullptr);
 
     *index = (WordIndex){ 0 };
-    heap_buf_init(&index->occ);
 }
 
 /**
@@ -70,7 +83,8 @@ void words_init(WordIndex* index) {
 void words_destroy(WordIndex* index) {
     assert(index != nullptr);
 
-    heap_buf_destroy(&index->occ);
+    byte_buffer_destroy(index->occ);
+    index->occ = nullptr;
     index->valid = false;
 }
 
@@ -83,7 +97,7 @@ void words_invalidate(WordIndex* index) {
     assert(index != nullptr);
 
     index->valid = false;
-    index->occ.len = 0;
+    byte_buffer_clear(index->occ);
 }
 
 /**
@@ -95,7 +109,7 @@ void words_invalidate(WordIndex* index) {
 [[nodiscard]] u64 words_count(const WordIndex* index) {
     assert(index != nullptr);
 
-    return index->occ.len / static_cast(u64, sizeof(WordOcc));
+    return byte_buffer_length(index->occ) / static_cast(u64, sizeof(WordOcc));
 }
 
 /**
@@ -107,7 +121,9 @@ void words_invalidate(WordIndex* index) {
 [[nodiscard]] const WordOcc* words_items(const WordIndex* index) {
     assert(index != nullptr);
 
-    return reinterpret_cast(const WordOcc*, index->occ.data);
+    return reinterpret_cast(
+        const WordOcc*, reinterpret_cast(const void*, byte_buffer_data(index->occ))
+    );
 }
 
 /**
@@ -117,13 +133,13 @@ void words_invalidate(WordIndex* index) {
  * @param run completed word run to emit.
  * @return success, overflow when WORD_OCC_MAX is reached, or out-of-memory.
  */
-[[nodiscard]] static ExecStatus emit_run(HeapBuf* out, const Run* run) {
+[[nodiscard]] static ExecStatus emit_run(ByteBuffer* out, const Run* run) {
     const bool valid_len = run->length >= WORD_LEN_MIN && run->length <= WORD_LEN_MAX;
     const bool starts_digit = run->first >= '0' && run->first <= '9';
     if (!valid_len || starts_digit) {
         return STATUS_OK;
     }
-    if (out->len / static_cast(u64, sizeof(WordOcc)) >= WORD_OCC_MAX) {
+    if (byte_buffer_length(out) / static_cast(u64, sizeof(WordOcc)) >= WORD_OCC_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
     const WordOcc occ = {
@@ -131,7 +147,9 @@ void words_invalidate(WordIndex* index) {
         .len = u32_from_u64(run->length),
         .hash = run->hash,
     };
-    return heap_buf_append(out, &occ, static_cast(u64, sizeof(occ)));
+    return byte_buffer_append(
+        out, slice_from_parts(reinterpret_cast(const u8*, &occ), sizeof(occ))
+    );
 }
 
 /**
@@ -143,7 +161,12 @@ void words_invalidate(WordIndex* index) {
  * @param out destination buffer receiving WordOcc entries.
  * @return success, overflow, or a buffer read/OOM error.
  */
-[[nodiscard]] static ExecStatus scan_range(const Buffer* buffer, u64 start, u64 end, HeapBuf* out) {
+[[nodiscard]] static ExecStatus scan_range(
+    const Buffer* buffer,
+    u64 start,
+    u64 end,
+    ByteBuffer* out
+) {
     u8 chunk[SCAN_CHUNK];
     Run run = { 0 };
     ExecStatus status = STATUS_OK;
@@ -193,7 +216,8 @@ void words_invalidate(WordIndex* index) {
     if (total > WORD_BUFFER_BYTES_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    const ExecStatus status = scan_range(buffer, 0, total, &index->occ);
+    TRY(ensure_buf(&index->occ));
+    const ExecStatus status = scan_range(buffer, 0, total, index->occ);
     if (status != STATUS_OK) {
         words_invalidate(index);
         return status;
@@ -240,10 +264,11 @@ void words_invalidate(WordIndex* index) {
  * @param hi exclusive end byte offset.
  * @return success or out-of-memory.
  */
-[[nodiscard]] static ExecStatus push_span(HeapBuf* spans, u64 lo, u64 hi) {
-    const u64 count = spans->len / static_cast(u64, sizeof(Span));
+[[nodiscard]] static ExecStatus push_span(ByteBuffer* spans, u64 lo, u64 hi) {
+    const u64 count = byte_buffer_length(spans) / static_cast(u64, sizeof(Span));
     if (count > 0) {
-        Span* list = reinterpret_cast(Span*, spans->data);
+        Span* list =
+            reinterpret_cast(Span*, reinterpret_cast(void*, byte_buffer_mutable_data(spans)));
         Span* last = &list[count - 1U];
         if (lo <= last->hi) {
             last->hi = max_u64(hi, last->hi);
@@ -251,7 +276,9 @@ void words_invalidate(WordIndex* index) {
         }
     }
     const Span span = { .lo = lo, .hi = hi };
-    return heap_buf_append(spans, &span, static_cast(u64, sizeof(span)));
+    return byte_buffer_append(
+        spans, slice_from_parts(reinterpret_cast(const u8*, &span), sizeof(span))
+    );
 }
 
 /**
@@ -265,7 +292,7 @@ void words_invalidate(WordIndex* index) {
 [[nodiscard]] static ExecStatus dirty_spans(
     const Buffer* buffer,
     const ChangeSet* changes,
-    HeapBuf* spans
+    ByteBuffer* spans
 ) {
     const u64 total = buffer_total_bytes(buffer);
     const Change* items = change_set_items(changes);
@@ -322,7 +349,7 @@ void words_invalidate(WordIndex* index) {
 [[nodiscard]] static ExecStatus keep_survivors(
     const WordIndex* index,
     const ChangeSet* changes,
-    HeapBuf* kept
+    ByteBuffer* kept
 ) {
     const Change* items = change_set_items(changes);
     const u64 count = change_set_count(changes);
@@ -338,7 +365,9 @@ void words_invalidate(WordIndex* index) {
         }
         WordOcc moved = occ[item_index];
         moved.start = change_cursor_map(&map, occ[item_index].start, ASSOC_BEFORE);
-        status = heap_buf_append(kept, &moved, static_cast(u64, sizeof(moved)));
+        status = byte_buffer_append(
+            kept, slice_from_parts(reinterpret_cast(const u8*, &moved), sizeof(moved))
+        );
     }
     return status;
 }
@@ -376,18 +405,20 @@ void words_invalidate(WordIndex* index) {
  * @return success, overflow when caps are exceeded, or out-of-memory.
  */
 [[nodiscard]] static ExecStatus merge_sorted(
-    const HeapBuf* first,
-    const HeapBuf* second,
-    HeapBuf* out
+    const ByteBuffer* first,
+    const ByteBuffer* second,
+    ByteBuffer* out
 ) {
-    const WordOcc* left = reinterpret_cast(const WordOcc*, first->data);
-    const WordOcc* right = reinterpret_cast(const WordOcc*, second->data);
-    const u64 left_count = first->len / static_cast(u64, sizeof(WordOcc));
-    const u64 right_count = second->len / static_cast(u64, sizeof(WordOcc));
+    const WordOcc* left =
+        reinterpret_cast(const WordOcc*, reinterpret_cast(const void*, byte_buffer_data(first)));
+    const WordOcc* right =
+        reinterpret_cast(const WordOcc*, reinterpret_cast(const void*, byte_buffer_data(second)));
+    const u64 left_count = byte_buffer_length(first) / static_cast(u64, sizeof(WordOcc));
+    const u64 right_count = byte_buffer_length(second) / static_cast(u64, sizeof(WordOcc));
     if (left_count + right_count > WORD_OCC_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    ExecStatus status = heap_buf_reserve(out, (left_count + right_count) * sizeof(WordOcc));
+    ExecStatus status = byte_buffer_reserve(out, (left_count + right_count) * sizeof(WordOcc));
     u64 left_pos = 0;
     u64 right_pos = 0;
     while (status == STATUS_OK) {
@@ -406,7 +437,9 @@ void words_invalidate(WordIndex* index) {
             chosen = &right[right_pos];
             right_pos += 1U;
         }
-        status = heap_buf_append(out, chosen, static_cast(u64, sizeof(WordOcc)));
+        status = byte_buffer_append(
+            out, slice_from_parts(reinterpret_cast(const u8*, chosen), sizeof(WordOcc))
+        );
     }
     return status;
 }
@@ -437,28 +470,37 @@ void words_invalidate(WordIndex* index) {
         words_invalidate(index);
         return STATUS_OK;
     }
-    HeapBuf kept = { 0 };
-    HeapBuf fresh = { 0 };
-    HeapBuf spans = { 0 };
-    HeapBuf merged = { 0 };
-    heap_buf_init(&kept);
-    heap_buf_init(&fresh);
-    heap_buf_init(&spans);
-    heap_buf_init(&merged);
-    ExecStatus status = keep_survivors(index, changes, &kept);
+    ByteBuffer* kept = nullptr;
+    ByteBuffer* fresh = nullptr;
+    ByteBuffer* spans = nullptr;
+    ByteBuffer* merged = nullptr;
+    ExecStatus status = byte_buffer_create(allocator_heap(), 0, &kept);
     if (status == STATUS_OK) {
-        status = dirty_spans(buffer, changes, &spans);
+        status = byte_buffer_create(allocator_heap(), 0, &fresh);
     }
-    const Span* list = reinterpret_cast(const Span*, spans.data);
-    const u64 span_count = spans.len / static_cast(u64, sizeof(Span));
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &spans);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(allocator_heap(), 0, &merged);
+    }
+    if (status == STATUS_OK) {
+        status = keep_survivors(index, changes, kept);
+    }
+    if (status == STATUS_OK) {
+        status = dirty_spans(buffer, changes, spans);
+    }
+    const Span* list =
+        reinterpret_cast(const Span*, reinterpret_cast(const void*, byte_buffer_data(spans)));
+    const u64 span_count = byte_buffer_length(spans) / static_cast(u64, sizeof(Span));
     for (u64 span_index = 0; status == STATUS_OK && span_index < span_count; span_index += 1U) {
-        status = scan_range(buffer, list[span_index].lo, list[span_index].hi, &fresh);
+        status = scan_range(buffer, list[span_index].lo, list[span_index].hi, fresh);
     }
     if (status == STATUS_OK) {
-        status = merge_sorted(&kept, &fresh, &merged);
+        status = merge_sorted(kept, fresh, merged);
     }
     if (status == STATUS_OK) {
-        HeapBuf previous = index->occ;
+        ByteBuffer* previous = index->occ;
         index->occ = merged;
         merged = previous;
         index->total = total;
@@ -466,10 +508,10 @@ void words_invalidate(WordIndex* index) {
         words_invalidate(index);
         status = STATUS_OK;
     }
-    heap_buf_destroy(&kept);
-    heap_buf_destroy(&fresh);
-    heap_buf_destroy(&spans);
-    heap_buf_destroy(&merged);
+    byte_buffer_destroy(kept);
+    byte_buffer_destroy(fresh);
+    byte_buffer_destroy(spans);
+    byte_buffer_destroy(merged);
     return status;
 }
 

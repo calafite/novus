@@ -9,6 +9,7 @@
 #include "buffer/change.h"
 #include "core/fs.h"
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -38,6 +39,19 @@ typedef struct {
 } StructSpec;
 
 /**
+ * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus ensure_buf(ByteBuffer** slot) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator_heap(), 0, slot);
+}
+
+/**
  * returns the buffer targeted by the workspace's active structural job.
  *
  * @param workspace active workspace, must not be null.
@@ -59,7 +73,7 @@ typedef struct {
 [[nodiscard]] static u64 selection_hits(const StructJob* job) {
     assert(job != nullptr);
 
-    return job->hits.len / static_cast(u64, sizeof(Selection));
+    return byte_buffer_length(job->hits) / static_cast(u64, sizeof(Selection));
 }
 
 /**
@@ -72,7 +86,7 @@ typedef struct {
 [[nodiscard]] static u64 edit_hits(const StructJob* job) {
     assert(job != nullptr);
 
-    return job->hits.len / static_cast(u64, sizeof(SubstEdit));
+    return byte_buffer_length(job->hits) / static_cast(u64, sizeof(SubstEdit));
 }
 
 /**
@@ -106,9 +120,9 @@ static void reset_scan(StructJob* job) {
         regex_iter_destroy(job->iter);
         job->iter = nullptr;
     }
-    job->hits.len = 0;
+    byte_buffer_clear(job->hits);
     byte_buffer_clear(job->text);
-    job->slices.len = 0;
+    byte_buffer_clear(job->slices);
     job->cur = 0;
     job->piece_from = 0;
     job->done_bytes = 0;
@@ -127,7 +141,12 @@ static void reset_scan(StructJob* job) {
 [[nodiscard]] static ExecStatus push_selection(StructJob* job, Selection selection) {
     assert(job != nullptr);
 
-    return heap_buf_append(&job->hits, &selection, static_cast(u64, sizeof(selection)));
+    TRY(ensure_buf(&job->hits));
+    return byte_buffer_append(
+        job->hits, slice_from_parts(
+                       reinterpret_cast(const u8*, &selection), static_cast(u64, sizeof(selection))
+                   )
+    );
 }
 
 /**
@@ -232,26 +251,33 @@ static void reset_scan(StructJob* job) {
     const u64 count = edit_hits(job);
     const bool is_empty_match = span.start == span.end;
     if (is_empty_match && count > 0) {
-        const SubstEdit* previous = &reinterpret_cast(const SubstEdit*, job->hits.data)[count - 1U];
+        const SubstEdit* previous = &reinterpret_cast(
+            const SubstEdit*, reinterpret_cast(const void*, byte_buffer_data(job->hits))
+        )[count - 1U];
         const bool same_empty = previous->start == previous->end && previous->end == span.start;
         if (same_empty) {
             return STATUS_OK;
         }
     }
 
+    TRY(ensure_buf(&job->text));
+    TRY(ensure_buf(&job->hits));
     SubstEdit edit = {
         .start = span.start,
         .end = span.end,
         .text_off = byte_buffer_length(job->text),
         .text_len = 0,
     };
-    const ByteSlice template_slice = slice_from_parts(job->tmpl.data, job->tmpl.len);
+    const ByteSlice template_slice = byte_buffer_slice(job->tmpl);
     const ExecStatus status = regex_expand(job->text, template_slice, match, text);
     if (status != STATUS_OK) {
         return status;
     }
     edit.text_len = byte_buffer_length(job->text) - edit.text_off;
-    return heap_buf_append(&job->hits, &edit, static_cast(u64, sizeof(edit)));
+    return byte_buffer_append(
+        job->hits,
+        slice_from_parts(reinterpret_cast(const u8*, &edit), static_cast(u64, sizeof(edit)))
+    );
 }
 
 /**
@@ -324,7 +350,9 @@ static void reset_scan(StructJob* job) {
 
     SelectionSet* fresh = nullptr;
     ExecStatus status = sel_set_create(allocator_heap(), &fresh);
-    const Selection* hits = reinterpret_cast(const Selection*, job->hits.data);
+    const Selection* hits = reinterpret_cast(
+        const Selection*, reinterpret_cast(const void*, byte_buffer_data(job->hits))
+    );
     for (u64 index = 0; index < count && status == STATUS_OK; index += 1U) {
         status = sel_set_push(fresh, hits[index]);
     }
@@ -375,7 +403,9 @@ static void reset_scan(StructJob* job) {
     assert(edits != nullptr);
 
     const u64 count = edit_hits(job);
-    const SubstEdit* items = reinterpret_cast(const SubstEdit*, job->hits.data);
+    const SubstEdit* items = reinterpret_cast(
+        const SubstEdit*, reinterpret_cast(const void*, byte_buffer_data(job->hits))
+    );
     for (u64 index = 0; index < count; index += 1U) {
         const ExecStatus status =
             sel_set_push(edits, sel_from_range(items[index].start, items[index].end, true));
@@ -397,14 +427,20 @@ static void reset_scan(StructJob* job) {
     assert(job != nullptr);
 
     const u64 count = edit_hits(job);
-    const ExecStatus status =
-        heap_buf_resize(&job->slices, count * static_cast(u64, sizeof(ByteSlice)));
+    ExecStatus status = ensure_buf(&job->slices);
+    if (status == STATUS_OK) {
+        status = byte_buffer_resize(job->slices, count * static_cast(u64, sizeof(ByteSlice)));
+    }
     if (status != STATUS_OK) {
         return status;
     }
 
-    ByteSlice* slices = reinterpret_cast(ByteSlice*, job->slices.data);
-    const SubstEdit* items = reinterpret_cast(const SubstEdit*, job->hits.data);
+    ByteSlice* slices = reinterpret_cast(
+        ByteSlice*, reinterpret_cast(void*, byte_buffer_mutable_data(job->slices))
+    );
+    const SubstEdit* items = reinterpret_cast(
+        const SubstEdit*, reinterpret_cast(const void*, byte_buffer_data(job->hits))
+    );
     for (u64 index = 0; index < count; index += 1U) {
         if (items[index].text_len == 0) {
             slices[index] = slice_empty();
@@ -523,7 +559,11 @@ static void publish_count(Workspace* workspace, u64 count) {
     }
 
     status = commit_substitution_edits(
-        &edit, edits, reinterpret_cast(const ByteSlice*, job->slices.data), count
+        &edit, edits,
+        reinterpret_cast(
+            const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(job->slices))
+        ),
+        count
     );
     if (status == STATUS_OK) {
         publish_count(workspace, count);
@@ -686,9 +726,9 @@ void structural_job_release(StructJob* job) {
     }
     regex_destroy(job->re);
     job->re = nullptr;
-    job->hits.len = 0;
+    byte_buffer_clear(job->hits);
     byte_buffer_clear(job->text);
-    job->slices.len = 0;
+    byte_buffer_clear(job->slices);
 }
 
 /**
@@ -786,7 +826,10 @@ void structural_job_release(StructJob* job) {
     SelectionSet* cloned = nullptr;
     status = sel_set_clone(allocator_heap(), spec->source, &cloned);
     if (status == STATUS_OK) {
-        status = heap_buf_resize(&job->tmpl, spec->replacement.len);
+        status = ensure_buf(&job->tmpl);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_resize(job->tmpl, spec->replacement.len);
     }
     if (status != STATUS_OK) {
         sel_set_destroy(cloned);
@@ -797,7 +840,9 @@ void structural_job_release(StructJob* job) {
     sel_set_destroy(job->src);
     job->src = cloned;
     if (spec->replacement.len > 0) {
-        core_memcpy(job->tmpl.data, spec->replacement.ptr, spec->replacement.len);
+        core_memcpy(
+            byte_buffer_mutable_data(job->tmpl), spec->replacement.ptr, spec->replacement.len
+        );
     }
 
     reset_scan(job);
@@ -895,12 +940,12 @@ void structural_job_release(StructJob* job) {
 
     job_cancel(workspace);
     View* view = ws_focused_view(workspace);
-    if (workspace->prompt.text.len == 0) {
+    if (byte_buffer_length(workspace->prompt.text) == 0) {
         return search_restore_origin(workspace, view);
     }
 
     const StructSpec spec = {
-        .pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len),
+        .pattern = byte_buffer_slice(workspace->prompt.text),
         .replacement = slice_empty(),
         .source = workspace->prompt.orig_sel,
         .view = workspace->focus,
@@ -932,7 +977,7 @@ void structural_job_release(StructJob* job) {
 
     job_cancel(workspace);
     View* view = ws_focused_view(workspace);
-    const bool has_typed = workspace->prompt.text.len > 0;
+    const bool has_typed = byte_buffer_length(workspace->prompt.text) > 0;
     const PromptKind kind = workspace->prompt.kind;
     ExecStatus status = search_restore_origin(workspace, view);
     if (status != STATUS_OK) {
@@ -945,10 +990,9 @@ void structural_job_release(StructJob* job) {
         return STATUS_OK;
     }
 
-    ByteSlice pattern =
-        slice_from_parts(workspace->last_search.pattern.data, workspace->last_search.pattern.len);
+    ByteSlice pattern = byte_buffer_slice(workspace->last_search.pattern);
     if (has_typed) {
-        pattern = slice_from_parts(workspace->prompt.text.data, workspace->prompt.text.len);
+        pattern = byte_buffer_slice(workspace->prompt.text);
     }
     const StructSpec spec = {
         .pattern = pattern,
@@ -1009,9 +1053,7 @@ void structural_job_release(StructJob* job) {
             ws_set_message(workspace, "no previous search pattern");
             return STATUS_ERR_INVALID;
         }
-        pattern = slice_from_parts(
-            workspace->last_search.pattern.data, workspace->last_search.pattern.len
-        );
+        pattern = byte_buffer_slice(workspace->last_search.pattern);
     }
 
     View* view = ws_focused_view(workspace);

@@ -28,8 +28,8 @@ typedef struct {
 } RefLine;
 
 typedef struct {
-    HeapBuf lines;
-    HeapBuf spans;
+    ByteBuffer* lines;
+    ByteBuffer* spans;
 } RefLex;
 
 typedef struct {
@@ -39,24 +39,26 @@ typedef struct {
 } SynFx;
 
 static inline const RefLine* ref_lines(const RefLex* ref) {
-    return reinterpret_cast(const RefLine*, ref->lines.data);
+    return reinterpret_cast(const RefLine*, byte_buffer_data(ref->lines));
 }
 
 static inline u64 ref_line_count(const RefLex* ref) {
-    return ref->lines.len / static_cast(u64, sizeof(RefLine));
+    return byte_buffer_length(ref->lines) / static_cast(u64, sizeof(RefLine));
 }
 
 static inline const SyntaxSpan* ref_spans(const RefLex* ref) {
-    return reinterpret_cast(const SyntaxSpan*, ref->spans.data);
+    return reinterpret_cast(const SyntaxSpan*, byte_buffer_data(ref->spans));
 }
 
 static inline u64 ref_span_count(const RefLex* ref) {
-    return ref->spans.len / static_cast(u64, sizeof(SyntaxSpan));
+    return byte_buffer_length(ref->spans) / static_cast(u64, sizeof(SyntaxSpan));
 }
 
 static inline void ref_destroy(RefLex* ref) {
-    heap_buf_destroy(&ref->lines);
-    heap_buf_destroy(&ref->spans);
+    byte_buffer_destroy(ref->lines);
+    ref->lines = nullptr;
+    byte_buffer_destroy(ref->spans);
+    ref->spans = nullptr;
 }
 
 static inline u64 ref_cut_len(const u8* line, u64 len) {
@@ -74,8 +76,10 @@ static inline u64 ref_cut_len(const u8* line, u64 len) {
 }
 
 static inline void ref_lex(LexerKind kind, const u8* text, u64 len, RefLex* out) {
-    heap_buf_init(&out->lines);
-    heap_buf_init(&out->spans);
+    out->lines = nullptr;
+    out->spans = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &out->lines) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &out->spans) == STATUS_OK);
     StateTable* table = nullptr;
     TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
     TokenSpan token_spans[LEX_SPANS_MAX];
@@ -90,7 +94,13 @@ static inline void ref_lex(LexerKind kind, const u8* text, u64 len, RefLex* out)
         ByteSlice rec = state_table_get(table, state);
         rec_line.rec_len = narrow_u8(rec.len);
         core_memcpy(rec_line.rec, rec.ptr, rec.len);
-        TEST_ASSERT(heap_buf_append(&out->lines, &rec_line, sizeof(rec_line)) == STATUS_OK);
+        TEST_ASSERT(
+            byte_buffer_append(
+                out->lines,
+                slice_from_parts(reinterpret_cast(const u8*, &rec_line), sizeof(rec_line))
+            )
+            == STATUS_OK
+        );
         u64 lex_len = ref_cut_len(text + pos, end - pos);
         LexOut lex = { .spans = token_spans, .cap = LEX_SPANS_MAX };
         TEST_ASSERT(
@@ -102,7 +112,12 @@ static inline void ref_lex(LexerKind kind, const u8* text, u64 len, RefLex* out)
                 .end = pos + lex.spans[i].end,
                 .kind = lex.spans[i].kind,
             };
-            TEST_ASSERT(heap_buf_append(&out->spans, &span, sizeof(span)) == STATUS_OK);
+            TEST_ASSERT(
+                byte_buffer_append(
+                    out->spans, slice_from_parts(reinterpret_cast(const u8*, &span), sizeof(span))
+                )
+                == STATUS_OK
+            );
         }
         state = lex.state;
         if (end >= len) {
@@ -192,11 +207,12 @@ static inline bool syn_history(SynFx* fx, bool redo) {
     return true;
 }
 
-static inline void syn_read_all(const SynFx* fx, HeapBuf* out) {
-    heap_buf_init(out);
+static inline void syn_read_all(const SynFx* fx, ByteBuffer* out) {
     u64 total = buffer_total_bytes(fx->buf);
-    TEST_ASSERT(heap_buf_resize(out, total) == STATUS_OK);
-    TEST_ASSERT(buffer_read(fx->buf, 0, total, out->data) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
+    if (total > 0) {
+        TEST_ASSERT(buffer_read(fx->buf, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
+    }
 }
 
 static inline const RefLine* ref_find_line(const RefLex* ref, u64 start) {
@@ -259,20 +275,22 @@ static inline void syn_check_window(SynFx* fx, const RefLex* ref, u64 top, u64 b
 }
 
 static inline void syn_check_against_reference(SynFx* fx, u64 window_stride) {
-    HeapBuf text = { 0 };
-    syn_read_all(fx, &text);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    syn_read_all(fx, text);
+    u64 text_len = byte_buffer_length(text);
     RefLex ref = { 0 };
-    ref_lex(syntax_cache_kind(fx->cache), text.data, text.len, &ref);
+    ref_lex(syntax_cache_kind(fx->cache), byte_buffer_data(text), text_len, &ref);
     syn_check_exact_checkpoints(fx, &ref);
     u64 lines = ref_line_count(&ref);
     for (u64 i = 0; i < lines; i += window_stride) {
         u64 top = ref_lines(&ref)[i].start;
         u64 end_idx = i + 40U < lines ? i + 40U : lines;
-        u64 bound = end_idx < lines ? ref_lines(&ref)[end_idx].start : text.len + 1U;
+        u64 bound = end_idx < lines ? ref_lines(&ref)[end_idx].start : text_len + 1U;
         syn_check_window(fx, &ref, top, bound);
     }
     ref_destroy(&ref);
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
 }
 
 static inline void syn_check_clean(SynFx* fx, u64 window_stride) {

@@ -1,14 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-08
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "regex_test_util.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "regex/regex.h"
@@ -183,50 +182,53 @@ static void test_errors(void) {
 }
 
 static void test_nesting_and_size_caps(void) {
-    HeapBuf pat;
-    heap_buf_init(&pat);
+    ByteBuffer* pat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pat) == STATUS_OK);
     for (uint32_t i = 0; i < REGEX_MAX_NEST; i += 1) {
-        TEST_ASSERT(heap_buf_append(&pat, "(?:", 3) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("(?:")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&pat, "a", 1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("a")) == STATUS_OK);
     for (uint32_t i = 0; i < REGEX_MAX_NEST; i += 1) {
-        TEST_ASSERT(heap_buf_append(&pat, ")", 1) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT(")")) == STATUS_OK);
     }
-    expect_ok(slice_from_parts(pat.data, pat.len));
-    heap_buf_destroy(&pat);
+    expect_ok(byte_buffer_slice(pat));
+    byte_buffer_destroy(pat);
 
-    heap_buf_init(&pat);
+    pat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pat) == STATUS_OK);
     for (uint32_t i = 0; i < REGEX_MAX_NEST + 1; i += 1) {
-        TEST_ASSERT(heap_buf_append(&pat, "(?:", 3) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("(?:")) == STATUS_OK);
     }
-    expect_error(slice_from_parts(pat.data, pat.len), REGEX_ERR_NESTING, 3ULL * REGEX_MAX_NEST);
-    heap_buf_destroy(&pat);
+    expect_error(byte_buffer_slice(pat), REGEX_ERR_NESTING, 3ULL * REGEX_MAX_NEST);
+    byte_buffer_destroy(pat);
 
     expect_error(str("(a{1000}){1000}"), REGEX_ERR_TOO_LARGE, 0);
     expect_error(str("(?:(?:(?:(?:){1000}){1000}){1000}){1000}"), REGEX_ERR_TOO_LARGE, 0);
-    heap_buf_init(&pat);
+    pat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pat) == STATUS_OK);
     for (uint32_t i = 0; i < 66; i += 1) {
-        TEST_ASSERT(heap_buf_append(&pat, "a{1000}", 7) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("a{1000}")) == STATUS_OK);
     }
-    expect_error(slice_from_parts(pat.data, pat.len), REGEX_ERR_TOO_LARGE, 0);
-    heap_buf_destroy(&pat);
+    expect_error(byte_buffer_slice(pat), REGEX_ERR_TOO_LARGE, 0);
+    byte_buffer_destroy(pat);
     expect_ok(str("[a-z]{1000}"));
 
-    heap_buf_init(&pat);
+    pat = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pat) == STATUS_OK);
     for (uint32_t i = 0; i < REGEX_MAX_PATTERN + 1; i += 1) {
-        TEST_ASSERT(heap_buf_append(&pat, "a", 1) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("a")) == STATUS_OK);
     }
-    expect_error(slice_from_parts(pat.data, pat.len), REGEX_ERR_TOO_LONG, 0);
-    heap_buf_destroy(&pat);
+    expect_error(byte_buffer_slice(pat), REGEX_ERR_TOO_LONG, 0);
+    byte_buffer_destroy(pat);
 
-    HeapBuf long_alt;
-    heap_buf_init(&long_alt);
+    ByteBuffer* long_alt = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &long_alt) == STATUS_OK);
     for (uint32_t i = 0; i < 5000; i += 1) {
-        TEST_ASSERT(heap_buf_append(&long_alt, "a|", 2) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(long_alt, SLICE_LIT("a|")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&long_alt, "b", 1) == STATUS_OK);
-    expect_ok(slice_from_parts(long_alt.data, long_alt.len));
-    heap_buf_destroy(&long_alt);
+    TEST_ASSERT(byte_buffer_append(long_alt, SLICE_LIT("b")) == STATUS_OK);
+    expect_ok(byte_buffer_slice(long_alt));
+    byte_buffer_destroy(long_alt);
 }
 
 static void test_literals_and_escapes(void) {
@@ -693,14 +695,14 @@ static void test_resumable_stepping(void) {
 }
 
 static void test_prefix_scan_and_deadline(void) {
-    HeapBuf hay;
-    heap_buf_init(&hay);
+    ByteBuffer* hay = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &hay) == STATUS_OK);
     for (uint32_t i = 0; i < 300; i += 1) {
-        TEST_ASSERT(heap_buf_append(&hay, "x", 1) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(hay, SLICE_LIT("x")) == STATUS_OK);
     }
-    TEST_ASSERT(heap_buf_append(&hay, "fooba", 5) == STATUS_OK);
-    TEST_ASSERT(heap_buf_append(&hay, "foobar!", 7) == STATUS_OK);
-    ByteSlice text = slice_from_parts(hay.data, hay.len);
+    TEST_ASSERT(byte_buffer_append(hay, SLICE_LIT("fooba")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(hay, SLICE_LIT("foobar!")) == STATUS_OK);
+    ByteSlice text = byte_buffer_slice(hay);
     Regex* re = compile_ok(str("foobar"));
     TEST_ASSERT(regex_prefix(re).len == 6);
     for (uint32_t c = 0; c < CHUNK_SIZE_COUNT; c += 1) {
@@ -744,7 +746,7 @@ static void test_prefix_scan_and_deadline(void) {
     re = compile_ok(str("^abc"));
     TEST_ASSERT(regex_prefix(re).len == 0);
     regex_destroy(re);
-    heap_buf_destroy(&hay);
+    byte_buffer_destroy(hay);
 }
 
 static uint32_t collect(const char* pat, ByteSlice text, uint64_t chunk, uint64_t spans[][2]) {

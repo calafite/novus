@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
-#include "core/mem.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/workspace.h"
@@ -29,8 +29,8 @@ typedef struct {
  * replacement text blob.
  */
 typedef struct {
-    HeapBuf edits;
-    HeapBuf text;
+    ByteBuffer* edits;
+    ByteBuffer* text;
 } TextEditList;
 
 /**
@@ -125,7 +125,7 @@ void tedit_clear(TextEditList* list);
 [[nodiscard]] ExecStatus tedit_to_set(
     const TextEditList* list,
     SelectionSet* out_set,
-    HeapBuf* out_texts
+    ByteBuffer* out_texts
 );
 
 /**

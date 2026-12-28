@@ -10,7 +10,6 @@
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/msgbuf.h"
@@ -47,9 +46,8 @@ static void fail(Workspace* workspace, const char* text) {
  * @param value null-terminated source string.
  * @return execution status from appending the bytes.
  */
-static ExecStatus append_text(HeapBuf* out_buf, const char* value) {
-    ByteSlice slice = slice_from_cstr(value);
-    return heap_buf_append(out_buf, slice.ptr, slice.len);
+static ExecStatus append_text(ByteBuffer* out_buf, const char* value) {
+    return byte_buffer_append(out_buf, slice_from_cstr(value));
 }
 
 /**
@@ -62,12 +60,12 @@ static ExecStatus append_text(HeapBuf* out_buf, const char* value) {
  * @return execution status from appending the formatted line.
  */
 static ExecStatus append_language_line(
-    HeapBuf* out_buf,
+    ByteBuffer* out_buf,
     ByteSlice name,
     bool builtin,
     bool catalog_entry
 ) {
-    ExecStatus status = heap_buf_append(out_buf, name.ptr, name.len);
+    ExecStatus status = byte_buffer_append(out_buf, name);
     if (status != STATUS_OK) {
         return status;
     }
@@ -86,7 +84,7 @@ static ExecStatus append_language_line(
         }
     }
     if (!catalog_entry) {
-        return heap_buf_append(out_buf, "\n", 1U);
+        return byte_buffer_append(out_buf, SLICE_LIT("\n"));
     }
     if (grammar_supported()) {
         status = append_text(out_buf, "optional Tree-sitter grammar; run :grammar-install ");
@@ -97,11 +95,11 @@ static ExecStatus append_language_line(
     if (status != STATUS_OK) {
         return status;
     }
-    status = heap_buf_append(out_buf, name.ptr, name.len);
+    status = byte_buffer_append(out_buf, name);
     if (status != STATUS_OK) {
         return status;
     }
-    return heap_buf_append(out_buf, "\n", 1U);
+    return byte_buffer_append(out_buf, SLICE_LIT("\n"));
 }
 
 /**
@@ -112,16 +110,16 @@ static ExecStatus append_language_line(
  */
 [[nodiscard]] ExecStatus gcmd_languages(Workspace* workspace) {
     assert(workspace != nullptr);
-    HeapBuf text = { 0 };
-    heap_buf_init(&text);
-    ExecStatus status = append_text(&text, "Built-in lexers and optional grammars\n\n");
+    ByteBuffer* text = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &text));
+    ExecStatus status = append_text(text, "Built-in lexers and optional grammars\n\n");
     for (u32 index = 0; index < lexer_selectable_count(); index += 1U) {
         if (status != STATUS_OK) {
             break;
         }
         ByteSlice name = lexer_name(lexer_selectable(index));
         bool catalog_entry = grammar_catalog_find(name) != nullptr;
-        status = append_language_line(&text, name, true, catalog_entry);
+        status = append_language_line(text, name, true, catalog_entry);
     }
     for (u32 index = 0; index < grammar_catalog_count(); index += 1U) {
         if (status != STATUS_OK) {
@@ -130,21 +128,21 @@ static ExecStatus append_language_line(
         ByteSlice name = slice_from_cstr(grammar_catalog_at(index)->name);
         LexerKind kind = LEXER_PLAIN;
         if (!lexer_from_name(name, &kind)) {
-            status = append_language_line(&text, name, false, true);
+            status = append_language_line(text, name, false, true);
         }
     }
     if (status == STATUS_OK && !grammar_supported()) {
-        status = append_text(&text, "\nTree-sitter support was disabled in this build.\n");
+        status = append_text(text, "\nTree-sitter support was disabled in this build.\n");
     }
     BufferId buffer_id = BUFFER_NULL;
     if (status == STATUS_OK) {
         status = ws_new_scratch(workspace, &buffer_id);
     }
     if (status == STATUS_OK) {
-        BufferApplySpec spec = { .text = slice_from_parts(text.data, text.len) };
+        BufferApplySpec spec = { .text = byte_buffer_slice(text) };
         status = buffer_apply_edit(ws_buffer(workspace, buffer_id)->buf, spec, nullptr);
     }
-    heap_buf_destroy(&text);
+    byte_buffer_destroy(text);
     if (status == STATUS_OK) {
         status = ws_set_view_buffer(workspace, workspace->focus, buffer_id);
     }
@@ -432,7 +430,7 @@ static ExecStatus find_lang(Workspace* workspace, ByteSlice name, GrammarId* out
  * @param out_path destination heap buffer receiving the expanded path.
  * @return success, invalid when empty or HOME is unset, or an allocation error.
  */
-static ExecStatus expand_path(Workspace* workspace, ByteSlice path, HeapBuf* out_path) {
+static ExecStatus expand_path(Workspace* workspace, ByteSlice path, ByteBuffer* out_path) {
     if (path.len == 0) {
         fail(workspace, "empty path");
         return STATUS_ERR_INVALID;
@@ -441,9 +439,8 @@ static ExecStatus expand_path(Workspace* workspace, ByteSlice path, HeapBuf* out
     TRY(byte_buffer_create(allocator_heap(), 0, &tmp));
     ExecStatus status = fs_expand_home(path, tmp);
     if (status == STATUS_OK) {
-        ByteSlice expanded = byte_buffer_slice(tmp);
-        out_path->len = 0;
-        status = heap_buf_append(out_path, expanded.ptr, expanded.len);
+        byte_buffer_clear(out_path);
+        status = byte_buffer_append(out_path, byte_buffer_slice(tmp));
     }
     byte_buffer_destroy(tmp);
     if (status == STATUS_ERR_NOT_FOUND) {
@@ -590,23 +587,28 @@ static ExecStatus load_highlights_for(
  * @param path heap buffer holding the expanded library path.
  * @return success or an allocation error.
  */
-static ExecStatus ensure_relative_prefix(HeapBuf* path) {
-    if (path->len == 0) {
+static ExecStatus ensure_relative_prefix(ByteBuffer** path) {
+    const u64 path_len = byte_buffer_length(*path);
+    if (path_len == 0) {
         return STATUS_OK;
     }
-    if (path->data[0] == '/' || path->data[0] == '.') {
+    const u8 first = byte_buffer_data(*path)[0];
+    if (first == '/' || first == '.') {
         return STATUS_OK;
     }
-    static constexpr u8 DOT_SLASH[] = { '.', '/' };
-    HeapBuf prefixed = { 0 };
-    heap_buf_init(&prefixed);
-    ExecStatus status = heap_buf_append(&prefixed, DOT_SLASH, sizeof(DOT_SLASH));
+    ByteBuffer* prefixed = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &prefixed));
+    ExecStatus status = byte_buffer_append(prefixed, SLICE_LIT("./"));
     if (status == STATUS_OK) {
-        status = heap_buf_append(&prefixed, path->data, path->len);
+        status = byte_buffer_append(prefixed, byte_buffer_slice(*path));
     }
-    heap_buf_destroy(path);
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(prefixed);
+        return status;
+    }
+    byte_buffer_destroy(*path);
     *path = prefixed;
-    return status;
+    return STATUS_OK;
 }
 
 /**
@@ -638,21 +640,21 @@ static ExecStatus ensure_relative_prefix(HeapBuf* path) {
     if (status != STATUS_OK) {
         return status;
     }
-    HeapBuf path = { 0 };
-    heap_buf_init(&path);
-    status = expand_path(workspace, args[1], &path);
+    ByteBuffer* path = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    status = expand_path(workspace, args[1], path);
     if (status == STATUS_OK) {
         status = ensure_relative_prefix(&path);
     }
     GrammarReport report = { 0 };
-    ByteSlice full = slice_from_parts(path.data, path.len);
+    ByteSlice full = byte_buffer_slice(path);
     if (status == STATUS_OK) {
         status = grammar_load_library(workspace->grammars, grammar_id, scratch, full, &report);
         if (status == STATUS_ERR_INVALID) {
             report_failure(workspace, "grammar", args[0], full, &report);
         }
     }
-    heap_buf_destroy(&path);
+    byte_buffer_destroy(path);
     if (status != STATUS_OK) {
         return status;
     }
@@ -701,24 +703,23 @@ static ExecStatus ensure_relative_prefix(HeapBuf* path) {
     if (status != STATUS_OK) {
         return status;
     }
-    HeapBuf path = { 0 };
-    heap_buf_init(&path);
-    status = expand_path(workspace, args[1], &path);
+    ByteBuffer* path = nullptr;
+    TRY(byte_buffer_create(allocator_heap(), 0, &path));
+    status = expand_path(workspace, args[1], path);
     if (status == STATUS_OK) {
-        status = grammar_set_highlights_path(
-            workspace->grammars, grammar_id, slice_from_parts(path.data, path.len)
-        );
+        status =
+            grammar_set_highlights_path(workspace->grammars, grammar_id, byte_buffer_slice(path));
     }
     if (status == STATUS_OK && grammar_lang_is_loaded(workspace->grammars, grammar_id)) {
         CompileFileArgs file_args = {
             .grammar_id = grammar_id,
-            .path = slice_from_parts(path.data, path.len),
+            .path = byte_buffer_slice(path),
             .quiet_if_missing = false,
             .report_warnings = true,
         };
         status = compile_file(workspace, scratch, &file_args);
     }
-    heap_buf_destroy(&path);
+    byte_buffer_destroy(path);
     return status;
 }
 
