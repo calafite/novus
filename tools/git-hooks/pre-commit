@@ -12,11 +12,6 @@
 set -euo pipefail
 
 clang_format="${CLANG_FORMAT:-clang-format}"
-if ! command -v "$clang_format" >/dev/null 2>&1; then
-    echo "pre-commit: $clang_format not found; skipping format check" >&2
-    exit 0
-fi
-
 mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACM -- 'src/*.c' 'src/*.h' 'tests/*.c' 'tests/*.h')
 if [ "${#staged[@]}" -eq 0 ]; then
     exit 0
@@ -24,29 +19,42 @@ fi
 
 dirty=0
 formatted=0
-for file in "${staged[@]}"; do
-    [ -f "$file" ] || continue
-    # refuse to touch a file that also has unstaged changes, to avoid staging
-    # edits the author did not intend to commit.
-    if ! git diff --quiet -- "$file"; then
-        echo "pre-commit: $file has unstaged changes; stage or stash them first" >&2
-        dirty=1
-        continue
-    fi
-    before="$(git hash-object "$file")"
-    "$clang_format" -i "$file"
-    after="$(git hash-object "$file")"
-    if [ "$before" != "$after" ]; then
-        git add -- "$file"
-        formatted=$((formatted + 1))
-        echo "pre-commit: reformatted $file" >&2
-    fi
-done
+if command -v "$clang_format" >/dev/null 2>&1; then
+    for file in "${staged[@]}"; do
+        [ -f "$file" ] || continue
+        # refuse to touch a file that also has unstaged changes, to avoid staging
+        # edits the author did not intend to commit.
+        if ! git diff --quiet -- "$file"; then
+            echo "pre-commit: $file has unstaged changes; stage or stash them first" >&2
+            dirty=1
+            continue
+        fi
+        before="$(git hash-object "$file")"
+        "$clang_format" -i "$file"
+        after="$(git hash-object "$file")"
+        if [ "$before" != "$after" ]; then
+            git add -- "$file"
+            formatted=$((formatted + 1))
+            echo "pre-commit: reformatted $file" >&2
+        fi
+    done
+else
+    echo "pre-commit: $clang_format not found; skipping format check" >&2
+fi
 
 if [ "$dirty" -ne 0 ]; then
     exit 1
 fi
 if [ "$formatted" -ne 0 ]; then
     echo "pre-commit: $formatted file(s) reformatted and re-staged" >&2
+fi
+
+mapfile -t src_staged < <(git diff --cached --name-only --diff-filter=ACM -- 'src/*.c' 'src/*.h')
+if [ "${#src_staged[@]}" -gt 0 ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        python3 tools/check_conventions.py --paths "${src_staged[@]}" --check-dag
+    else
+        echo "pre-commit: python3 not found; skipping conventions check" >&2
+    fi
 fi
 exit 0

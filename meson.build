@@ -45,16 +45,13 @@ project_c_args = cc.get_supported_arguments([
     '-Wpedantic',
     '-Wconversion',
     '-Wshadow',
-]) + ['-D_POSIX_C_SOURCE=200809L']
-
-add_project_arguments(project_c_args, language: 'c')
-
-strict_c_args = cc.get_supported_arguments([
     '-Wcast-qual',
     '-Wstrict-prototypes',
     '-Wmissing-prototypes',
     '-Wswitch-enum',
-])
+]) + ['-D_POSIX_C_SOURCE=200809L']
+
+add_project_arguments(project_c_args, language: 'c')
 
 inc_src = include_directories('src')
 inc_core_public = include_directories('src/core/include')
@@ -96,7 +93,6 @@ novus_core_base = static_library(
         'src/core/src/slice.c',
     ],
     include_directories: inc_core_public,
-    c_args: strict_c_args,
 )
 
 novus_core_base_dep = declare_dependency(
@@ -110,7 +106,6 @@ novus_git = static_library(
         'src/git/src/gitdiff.c',
     ],
     include_directories: inc_git_public,
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep],
 )
 
@@ -129,7 +124,6 @@ novus_text = static_library(
         'src/text/src/width.c',
     ],
     include_directories: [inc_text_public, inc_text_private],
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep],
 )
 
@@ -156,7 +150,6 @@ novus_buffer = static_library(
         'src/buffer/src/text_source.c',
     ],
     include_directories: [inc_buffer_public, inc_buffer_private],
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep],
 )
 
@@ -181,7 +174,6 @@ novus_regex = static_library(
         'src/regex/src/regex.c',
     ],
     include_directories: [inc_regex_public, inc_regex_private],
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
 )
 
@@ -205,7 +197,6 @@ novus_selection = static_library(
         'src/selection/src/surround.c',
     ],
     include_directories: inc_selection_public,
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
 )
 
@@ -231,7 +222,6 @@ novus_syntax = static_library(
         'src/syntax/src/syntax.c',
     ],
     include_directories: [inc_syntax_public, inc_syntax_private],
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
 )
 
@@ -271,7 +261,6 @@ novus_grammar = static_library(
     'novus_grammar',
     grammar_sources,
     include_directories: [inc_grammar_public, inc_grammar_private],
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_syntax_dep, ts_dep, dl_dep],
 )
 
@@ -347,7 +336,6 @@ novus_term = static_library(
         'src/term/src/tty.c',
     ],
     include_directories: inc_term_public,
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep],
 )
 
@@ -361,7 +349,6 @@ novus_lsp = static_library(
     'novus_lsp',
     lsp_sources,
     include_directories: [inc_lsp_public, inc_lsp_private],
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, yy_dep],
 )
 
@@ -387,7 +374,6 @@ novus_ui = static_library(
         'src/ui/src/tree_view.c',
     ],
     include_directories: inc_ui_public,
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_syntax_dep, novus_term_dep],
 )
 
@@ -401,7 +387,6 @@ novus_config = static_library(
     'novus_config',
     config_sources,
     include_directories: [inc_config_public, inc_config_private],
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_grammar_dep, novus_lsp_dep, novus_term_dep, novus_ui_dep, toml_dep],
 )
 
@@ -459,7 +444,6 @@ novus_editor = static_library(
         'src/editor/src/app.c',
     ],
     include_directories: [inc_editor_public, inc_editor_private],
-    c_args: strict_c_args,
     dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, novus_config_dep],
 )
 
@@ -771,6 +755,25 @@ test('lexers', test_lexers)
 test('fuzz_syntax', fuzz_syntax, timeout: 300)
 test('regex', test_regex)
 test('fuzz_regex', fuzz_regex, timeout: 300)
+
+python3 = find_program('python3')
+test(
+    'conventions',
+    python3,
+    args: [files('tools/check_conventions.py'), '--all', '--check-dag'],
+    workdir: meson.project_source_root(),
+    suite: 'gates',
+    timeout: 60,
+)
+test(
+    'encapsulation',
+    python3,
+    args: [files('tools/check_encapsulation.py')],
+    env: {'CC': ' '.join(cc.cmd_array())},
+    workdir: meson.project_source_root(),
+    suite: 'gates',
+    timeout: 120,
+)
 
 if yy_dep.found()
     test_lsp_proto = executable(

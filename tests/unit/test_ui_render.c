@@ -109,8 +109,8 @@ static void open_in(Fx* fx, const TmpDir* t, const char* name) {
     keys(fx, cmd);
 }
 
-static void tabs_fixture(Fx* fx, const TmpDir* t, uint32_t cols, bool icons) {
-    tmp_make((TmpDir*)t);
+static void tabs_fixture(Fx* fx, TmpDir* t, uint32_t cols, bool icons) {
+    tmp_make(t);
     tmp_write(t, "main.rs", "fn main() {}\n");
     tmp_write(t, "lib.rs", "pub fn x() {}\n");
     tmp_write(t, "notes.md", "# notes\n");

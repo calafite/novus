@@ -101,6 +101,34 @@ jobs:
           fi
           python3 tools/check_source_headers.py "$base" "$HEAD_SHA"
 
+  conventions:
+    name: conventions and encapsulation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CC: gcc-14
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-14
+
+      - name: Run gate unit tests
+        run: >-
+          python3 -m unittest tests/test_source_headers.py
+          tests/test_conventions.py tests/test_encapsulation.py
+
+      - name: Check conventions and module DAG
+        run: python3 tools/check_conventions.py --all --check-dag
+
+      - name: Check public header encapsulation
+        run: python3 tools/check_encapsulation.py
+
   tidy:
     name: clang-tidy (changed files)
     runs-on: ubuntu-24.04
