@@ -370,7 +370,7 @@ cleanup:
     u8* filled = byte_buffer_mutable_data(scratch->was_filled);
     const u64 sel_count = sel_set_count(request->set);
     for (u64 index = 0U; index < sel_count; index += 1U) {
-        filled[index] = sel_is_empty(sel_set_items(request->set)[index]) ? 0U : 1U;
+        filled[index] = static_cast(u8, sel_is_empty(sel_set_items(request->set)[index]) ? 0U : 1U);
     }
     return STATUS_OK;
 }
