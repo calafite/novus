@@ -300,8 +300,12 @@ void regex_iter_destroy(RegexIter* iter) {
         RegexMatch match = regex_search_match(iter->search);
         RegexSpan whole = match.group[0];
         bool empty = whole.start == whole.end;
-        u64 skip = empty ? rx_token_len_at(source, whole.end) : 0;
-        if (empty && iter->has_last && whole.start == iter->last_end) {
+        u64 skip = 0;
+        if (empty) {
+            skip = rx_token_len_at(source, whole.end);
+        }
+        bool repeat_empty = empty && iter->has_last;
+        if (repeat_empty && whole.start == iter->last_end) {
             if (skip == 0 || whole.end >= iter->end_offset) {
                 iter->done = true;
                 return REGEX_STEP_NOT_FOUND;
@@ -312,7 +316,8 @@ void regex_iter_destroy(RegexIter* iter) {
         iter->has_last = true;
         iter->last_end = whole.end;
         iter->next_from = whole.end + skip;
-        if (empty && (skip == 0 || whole.end >= iter->end_offset)) {
+        bool at_end = skip == 0 || whole.end >= iter->end_offset;
+        if (empty && at_end) {
             iter->done = true;
         }
         *out_match = match;
@@ -368,6 +373,16 @@ void regex_iter_destroy(RegexIter* iter) {
 }
 
 /**
+ * test whether a byte is an ASCII decimal digit.
+ *
+ * @param byte input byte to classify
+ * @return true when byte lies between '0' and '9' inclusive
+ */
+static bool is_digit(u8 byte) {
+    return byte >= '0' && byte <= '9';
+}
+
+/**
  * expand template_slice into output, replacing group references with matched text.
  *
  * @param output non-null destination byte buffer receiving expanded bytes
@@ -389,11 +404,11 @@ void regex_iter_destroy(RegexIter* iter) {
         u8 byte = template_slice.ptr[index];
         index += 1;
         ExecStatus status = STATUS_OK;
-        if (byte == '$' && index < template_slice.len && template_slice.ptr[index] == '$') {
+        bool is_dollar = byte == '$' && index < template_slice.len;
+        if (is_dollar && template_slice.ptr[index] == '$') {
             index += 1;
             status = byte_buffer_append(output, slice_from_parts(&byte, 1));
-        } else if (byte == '$' && index < template_slice.len && template_slice.ptr[index] >= '0'
-                   && template_slice.ptr[index] <= '9') {
+        } else if (is_dollar && is_digit(template_slice.ptr[index])) {
             RegexSpan span = match->group[template_slice.ptr[index] - '0'];
             index += 1;
             if (span.set) {

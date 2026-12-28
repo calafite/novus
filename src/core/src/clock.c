@@ -31,7 +31,9 @@ constexpr u32 CLOCK_MINUTES_PER_HOUR = 60;
     if (now == static_cast(time_t, -1) || localtime_r(&now, &local) == nullptr) {
         return STATUS_ERR_IO;
     }
-    if (local.tm_hour < 0 || local.tm_hour > 23 || local.tm_min < 0 || local.tm_min > 59) {
+    bool hour_ok = local.tm_hour >= 0 && local.tm_hour <= 23;
+    bool min_ok = local.tm_min >= 0 && local.tm_min <= 59;
+    if (!hour_ok || !min_ok) {
         return STATUS_ERR_IO;
     }
     u32 minute =

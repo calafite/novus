@@ -122,7 +122,10 @@ struct ChangeSet {
     u64 new_start = starts[index];
     u64 old_end = record.pos + record.deleted_len;
     if (record.deleted_len == 0 && offset == record.pos) {
-        return assoc == ASSOC_BEFORE ? new_start : new_start + record.inserted_len;
+        if (assoc == ASSOC_BEFORE) {
+            return new_start;
+        }
+        return new_start + record.inserted_len;
     }
     if (offset >= old_end) {
         return new_start + record.inserted_len + (offset - old_end);
@@ -130,7 +133,10 @@ struct ChangeSet {
     if (offset == record.pos) {
         return new_start;
     }
-    return assoc == ASSOC_BEFORE ? new_start : new_start + record.inserted_len;
+    if (assoc == ASSOC_BEFORE) {
+        return new_start;
+    }
+    return new_start + record.inserted_len;
 }
 
 /**
@@ -216,7 +222,10 @@ struct ChangeSet {
     }
 
     u64 edit_end = edit_start + deleted_length;
-    u64 orig_after = edit_end > last_end ? edit_end - last_end : 0;
+    u64 orig_after = 0;
+    if (edit_end > last_end) {
+        orig_after = edit_end - last_end;
+    }
     u64 span_len = max_u64(last_end, edit_end) - last_start;
     u64 merged_del = last.deleted_len + orig_after;
     u64 merged_ins = (span_len - deleted_length) + inserted_length;
@@ -508,8 +517,14 @@ typedef struct {
     u64 edit_end = edit.start + edit.deleted_len;
     u64 low_start = starts[low];
     u64 high_end = starts[high] + items[high].inserted_len;
-    u64 orig_before = edit.start < low_start ? low_start - edit.start : 0;
-    u64 orig_after = edit_end > high_end ? edit_end - high_end : 0;
+    u64 orig_before = 0;
+    if (edit.start < low_start) {
+        orig_before = low_start - edit.start;
+    }
+    u64 orig_after = 0;
+    if (edit_end > high_end) {
+        orig_after = edit_end - high_end;
+    }
     u64 merged_pos = items[low].pos - orig_before;
     u64 merged_del =
         orig_before + ((items[high].pos + items[high].deleted_len) - items[low].pos) + orig_after;
@@ -745,8 +760,10 @@ void change_map_positions(const ChangeSet* changes, u64* positions, u64 count, P
         while (record_index + 1 < change_count && items[record_index + 1].pos <= value) {
             record_index += 1;
         }
-        u64 mapped =
-            value < items[0].pos ? value : map_at_index(items, starts, record_index, value, assoc);
+        u64 mapped = value;
+        if (value >= items[0].pos) {
+            mapped = map_at_index(items, starts, record_index, value, assoc);
+        }
         assert(mapped == change_map_pos(changes, value, assoc));
         positions[index] = mapped;
     }

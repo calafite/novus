@@ -37,7 +37,7 @@ struct TaskScheduler {
  * STATUS_ERR_OOM
  */
 [[nodiscard]] static ExecStatus scheduler_grow(TaskScheduler* scheduler) {
-    u64 new_capacity = scheduler->capacity == 0 ? SCHEDULER_INITIAL_CAPACITY : scheduler->capacity;
+    u64 new_capacity = SCHEDULER_INITIAL_CAPACITY;
     if (scheduler->capacity > 0) {
         if (scheduler->capacity > UINT64_MAX / 2) {
             return STATUS_ERR_OVERFLOW;
@@ -136,11 +136,18 @@ void scheduler_destroy(TaskScheduler* scheduler) {
     void* context,
     u64* out_task_id
 ) {
-    if (scheduler == nullptr || vtable == nullptr || vtable->step == nullptr) {
+    if (scheduler == nullptr || vtable == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (vtable->step == nullptr) {
         return STATUS_ERR_INVALID;
     }
     u64 assigned_id = scheduler->next_id;
-    scheduler->next_id = assigned_id == UINT64_MAX ? 1 : assigned_id + 1;
+    if (assigned_id == UINT64_MAX) {
+        scheduler->next_id = 1;
+    } else {
+        scheduler->next_id = assigned_id + 1;
+    }
     ScheduledTask task = {
         .vtable = vtable,
         .context = context,
@@ -229,7 +236,10 @@ void scheduler_cancel_all(TaskScheduler* scheduler) {
         return 0;
     }
     u64 start_ns = fs_monotonic_ns();
-    u64 deadline_ns = start_ns > UINT64_MAX - budget_ns ? UINT64_MAX : start_ns + budget_ns;
+    u64 deadline_ns = UINT64_MAX;
+    if (start_ns <= UINT64_MAX - budget_ns) {
+        deadline_ns = start_ns + budget_ns;
+    }
     u64 steps_done = 0;
 
     for (;;) {

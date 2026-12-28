@@ -24,8 +24,8 @@
  */
 static void* heap_alloc(void* context, u64 size, u64 alignment) {
     static_cast(void, context);
-    if (size == 0 || !is_pow2_u64(alignment)
-        || alignment > static_cast(u64, alignof(max_align_t))) {
+    bool align_ok = is_pow2_u64(alignment) && alignment <= static_cast(u64, alignof(max_align_t));
+    if (size == 0 || !align_ok) {
         return nullptr;
     }
     return core_alloc(size);
@@ -78,7 +78,10 @@ static void heap_free(void* context, void* memory, u64 size) {
  * @return allocated pointer, or null when context is null, arguments are invalid, or arena fails
  */
 static void* arena_vtable_alloc(void* context, u64 size, u64 alignment) {
-    if (context == nullptr || size == 0 || !is_pow2_u64(alignment)) {
+    if (context == nullptr || size == 0) {
+        return nullptr;
+    }
+    if (!is_pow2_u64(alignment)) {
         return nullptr;
     }
     void* memory = nullptr;
@@ -107,7 +110,10 @@ static void* arena_vtable_realloc(
     u64 new_size,
     u64 alignment
 ) {
-    if (context == nullptr || new_size == 0 || !is_pow2_u64(alignment)) {
+    if (context == nullptr || new_size == 0) {
+        return nullptr;
+    }
+    if (!is_pow2_u64(alignment)) {
         return nullptr;
     }
     void* replacement = nullptr;
@@ -274,7 +280,10 @@ static const AllocatorVtable ARENA_VTABLE = {
     void** out_memory
 ) {
     assert(out_memory != nullptr);
-    if (!allocator_is_valid(allocator) || element_size == 0 || !is_pow2_u64(alignment)) {
+    if (!allocator_is_valid(allocator) || element_size == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    if (!is_pow2_u64(alignment)) {
         return STATUS_ERR_INVALID;
     }
     if (count == 0) {

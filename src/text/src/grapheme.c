@@ -76,8 +76,10 @@ static u64 find_safe_anchor(ByteSlice slice, u64 limit) {
         if (byte == 0x0AU) {
             return cursor;
         }
-        if (cursor >= 2 && is_ascii_printable(byte) && is_ascii_printable(slice.ptr[cursor - 2])) {
-            return cursor - 1;
+        if (cursor >= 2 && is_ascii_printable(byte)) {
+            if (is_ascii_printable(slice.ptr[cursor - 2])) {
+                return cursor - 1;
+            }
         }
         cursor -= 1;
     }
@@ -92,6 +94,19 @@ static u64 find_safe_anchor(ByteSlice slice, u64 limit) {
 void grapheme_state_init(GraphemeState* state) {
     assert(state != nullptr);
     *state = (GraphemeState){ 0 };
+}
+
+/**
+ * tests whether a grapheme break property continues a Hangul leading jamo without breaking.
+ *
+ * @param prop grapheme break property following GBP_L.
+ * @return true for GBP_L, GBP_V, GBP_LV, or GBP_LVT.
+ */
+static bool is_hangul_after_l(GraphemeBreakProp prop) {
+    if (prop == GBP_L || prop == GBP_V) {
+        return true;
+    }
+    return prop == GBP_LV || prop == GBP_LVT;
 }
 
 /**
@@ -113,18 +128,21 @@ static bool should_break_before(const GraphemeState* state, UcdProps props) {
     if (is_control_or_newline(previous) || is_control_or_newline(current)) {
         return true;
     }
-    if (previous == GBP_L
-        && (current == GBP_L || current == GBP_V || current == GBP_LV || current == GBP_LVT)) {
+    if (previous == GBP_L && is_hangul_after_l(current)) {
         return false;
     }
-    if ((previous == GBP_LV || previous == GBP_V) && (current == GBP_V || current == GBP_T)) {
+    bool is_lv_or_v = previous == GBP_LV || previous == GBP_V;
+    bool is_v_or_t = current == GBP_V || current == GBP_T;
+    if (is_lv_or_v && is_v_or_t) {
         return false;
     }
-    if ((previous == GBP_LVT || previous == GBP_T) && current == GBP_T) {
+    bool is_lvt_or_t = previous == GBP_LVT || previous == GBP_T;
+    if (is_lvt_or_t && current == GBP_T) {
         return false;
     }
-    if (current == GBP_EXTEND || current == GBP_ZWJ || current == GBP_SPACING_MARK
-        || previous == GBP_PREPEND) {
+    bool is_extending = current == GBP_EXTEND || current == GBP_ZWJ;
+    bool is_attached = current == GBP_SPACING_MARK || previous == GBP_PREPEND;
+    if (is_extending || is_attached) {
         return false;
     }
     if (state->incb_state == INCB_STATE_LINKER && props.incb == INCB_CONSONANT) {
@@ -171,8 +189,11 @@ static void update_emoji_state(GraphemeState* state, UcdProps props) {
             state->emoji_state = EMOJI_STATE_NONE;
         }
     } else if (props.gbp == GBP_ZWJ) {
-        state->emoji_state =
-            state->emoji_state == EMOJI_STATE_EXT_PICT ? EMOJI_STATE_ZWJ : EMOJI_STATE_NONE;
+        if (state->emoji_state == EMOJI_STATE_EXT_PICT) {
+            state->emoji_state = EMOJI_STATE_ZWJ;
+        } else {
+            state->emoji_state = EMOJI_STATE_NONE;
+        }
     } else {
         state->emoji_state = EMOJI_STATE_NONE;
     }
@@ -200,15 +221,24 @@ static void update_emoji_state(GraphemeState* state, UcdProps props) {
     state->prev_raw = false;
     state->prev_break = static_cast(u8, props.gbp);
     if (is_break) {
-        state->incb_state = props.incb == INCB_CONSONANT ? INCB_STATE_CONSONANT : INCB_STATE_NONE;
-        state->emoji_state =
-            props.is_extended_pictographic ? EMOJI_STATE_EXT_PICT : EMOJI_STATE_NONE;
+        state->incb_state = INCB_STATE_NONE;
+        if (props.incb == INCB_CONSONANT) {
+            state->incb_state = INCB_STATE_CONSONANT;
+        }
+        state->emoji_state = EMOJI_STATE_NONE;
+        if (props.is_extended_pictographic) {
+            state->emoji_state = EMOJI_STATE_EXT_PICT;
+        }
         state->ri_odd = props.gbp == GBP_REGIONAL_INDICATOR;
         return true;
     }
     update_incb_state(state, props);
     update_emoji_state(state, props);
-    state->ri_odd = props.gbp == GBP_REGIONAL_INDICATOR ? !state->ri_odd : false;
+    if (props.gbp == GBP_REGIONAL_INDICATOR) {
+        state->ri_odd = !state->ri_odd;
+    } else {
+        state->ri_odd = false;
+    }
     return false;
 }
 
@@ -225,8 +255,10 @@ static void update_emoji_state(GraphemeState* state, UcdProps props) {
         return slice.len;
     }
     if (is_ascii_printable(slice.ptr[offset])) {
-        if (offset + 1ULL >= slice.len
-            || is_ascii_break_after_printable(slice.ptr[offset + 1ULL])) {
+        if (offset + 1ULL >= slice.len) {
+            return offset + 1ULL;
+        }
+        if (is_ascii_break_after_printable(slice.ptr[offset + 1ULL])) {
             return offset + 1ULL;
         }
     }
@@ -292,9 +324,10 @@ static void update_emoji_state(GraphemeState* state, UcdProps props) {
     if (offset >= slice.len) {
         return slice.len;
     }
-    if (is_ascii_printable(slice.ptr[offset])
-        && is_ascii_non_prepend_prev(slice.ptr[offset - 1ULL])) {
-        return offset;
+    if (is_ascii_printable(slice.ptr[offset])) {
+        if (is_ascii_non_prepend_prev(slice.ptr[offset - 1ULL])) {
+            return offset;
+        }
     }
     u64 anchor = find_safe_anchor(slice, offset);
     GraphemeState state = { 0 };

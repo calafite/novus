@@ -36,8 +36,10 @@ static u64 slice_source_line_count(const void* context) {
     u64 lines = 1;
     u64 offset = 0;
     u64 found = 0;
-    while (offset < slice->len
-           && slice_find_byte(slice_sub(*slice, offset, slice->len), '\n', &found)) {
+    while (offset < slice->len) {
+        if (!slice_find_byte(slice_sub(*slice, offset, slice->len), '\n', &found)) {
+            break;
+        }
         lines += 1;
         offset += found + 1;
     }
@@ -60,8 +62,10 @@ static ByteOffsetResult slice_source_line_start(const void* context, LineIndex l
     u64 remaining = line.raw;
     u64 offset = 0;
     u64 found = 0;
-    while (offset < slice->len
-           && slice_find_byte(slice_sub(*slice, offset, slice->len), '\n', &found)) {
+    while (offset < slice->len) {
+        if (!slice_find_byte(slice_sub(*slice, offset, slice->len), '\n', &found)) {
+            break;
+        }
         offset += found + 1;
         remaining -= 1;
         if (remaining == 0) {
@@ -91,7 +95,10 @@ static LineRangeResult slice_source_line_range(const void* context, LineIndex li
     }
     u64 found = 0;
     ByteSlice tail = slice_sub(*slice, start.offset.raw, slice->len);
-    u64 end = slice_find_byte(tail, '\n', &found) ? start.offset.raw + found : slice->len;
+    u64 end = slice->len;
+    if (slice_find_byte(tail, '\n', &found)) {
+        end = start.offset.raw + found;
+    }
     return (LineRangeResult){
         .status = STATUS_OK,
         .start = start.offset,
@@ -121,8 +128,10 @@ static LineLookupResult slice_source_byte_to_line(const void* context, ByteOffse
     u64 line_start = 0;
     u64 scan = 0;
     u64 found = 0;
-    while (scan < prefix.len
-           && slice_find_byte(slice_sub(prefix, scan, prefix.len), '\n', &found)) {
+    while (scan < prefix.len) {
+        if (!slice_find_byte(slice_sub(prefix, scan, prefix.len), '\n', &found)) {
+            break;
+        }
         lines += 1;
         scan += found + 1;
         line_start = scan;
@@ -233,7 +242,10 @@ static ByteOffset slice_snap_codepoint(ByteSlice slice, ByteOffset offset, bool 
         return offset;
     }
     u64 back = 1;
-    while (back < 4 && pos >= back && (slice.ptr[pos - back] & 0xC0U) == 0x80U) {
+    while (back < 4 && pos >= back) {
+        if ((slice.ptr[pos - back] & 0xC0U) != 0x80U) {
+            break;
+        }
         back += 1;
     }
     if (pos < back) {
@@ -241,9 +253,14 @@ static ByteOffset slice_snap_codepoint(ByteSlice slice, ByteOffset offset, bool 
     }
     u64 lead = pos - back;
     TextToken token = { 0 };
-    if (utf8_decode_next(slice, lead, &token) && !token.is_raw_byte
-        && lead + token.byte_len > pos) {
-        return byte_offset(ceil_dir ? lead + token.byte_len : lead);
+    bool decoded = utf8_decode_next(slice, lead, &token);
+    if (decoded && !token.is_raw_byte) {
+        if (lead + token.byte_len > pos) {
+            if (ceil_dir) {
+                return byte_offset(lead + token.byte_len);
+            }
+            return byte_offset(lead);
+        }
     }
     return offset;
 }

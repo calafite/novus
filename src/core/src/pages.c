@@ -246,7 +246,8 @@ void page_list_commit(PageList* list, u64 count) {
  * non-empty data, or STATUS_ERR_OOM when allocating a new page fails
  */
 [[nodiscard]] ExecStatus page_list_append(PageList* list, ByteSlice data) {
-    if (list == nullptr || (data.ptr == nullptr && data.len > 0)) {
+    bool null_data = data.ptr == nullptr && data.len > 0;
+    if (list == nullptr || null_data) {
         return STATUS_ERR_INVALID;
     }
     u64 offset = 0;
@@ -344,5 +345,8 @@ void page_list_read(const PageList* list, u64 offset, u8* dest, u64 length) {
  * @return total stored byte length, or zero when list is null
  */
 [[nodiscard]] u64 page_list_length(const PageList* list) {
-    return list == nullptr ? 0 : list->length;
+    if (list == nullptr) {
+        return 0;
+    }
+    return list->length;
 }

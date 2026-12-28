@@ -90,7 +90,10 @@ static ExecStatus status_from_errno(i32 error_code) {
     *out_expired = false;
     i32 ready = poll(poll_fds, static_cast(nfds_t, count), timeout_ms);
     if (ready < 0) {
-        return errno == EINTR ? STATUS_OK : STATUS_ERR_IO;
+        if (errno == EINTR) {
+            return STATUS_OK;
+        }
+        return STATUS_ERR_IO;
     }
     *out_expired = ready == 0;
     for (u32 index = 0; index < count && ready > 0; index += 1U) {
@@ -389,7 +392,8 @@ static ExecStatus launch_child_pipes(
         return STATUS_ERR_INVALID;
     }
     *out_process = nullptr;
-    if (!allocator_is_valid(allocator) || (command.ptr == nullptr && command.len > 0)) {
+    bool null_cmd = command.ptr == nullptr && command.len > 0;
+    if (!allocator_is_valid(allocator) || null_cmd) {
         return STATUS_ERR_INVALID;
     }
     if (command.len >= UINT64_MAX) {
@@ -720,7 +724,10 @@ void process_destroy(ChildProcess* process) {
  * @return operating system PID, or -1 when unavailable
  */
 [[nodiscard]] i32 process_pid(const ChildProcess* process) {
-    return process == nullptr ? -1 : process->process_id;
+    if (process == nullptr) {
+        return -1;
+    }
+    return process->process_id;
 }
 
 /**

@@ -105,12 +105,16 @@ typedef struct {
  * @return execution status from rx_buffer_append
  */
 [[nodiscard]] static ExecStatus push_task(Emitter* emitter, CompileTask spec) {
+    u8 greedy_flag = 0U;
+    if (spec.greedy) {
+        greedy_flag = 1U;
+    }
     Task task = {
         .node = spec.node,
         .first = spec.first,
         .second = spec.second,
         .kind = spec.kind,
-        .greedy = spec.greedy ? 1U : 0U,
+        .greedy = greedy_flag,
     };
     return rx_buffer_append(emitter->tasks, &task, static_cast(u64, sizeof(Task)));
 }
@@ -159,9 +163,13 @@ typedef struct {
     if (node->maximum == RX_REPEAT_INF && node->minimum == 0) {
         u32 split = 0;
         u32 next = emitter->count + 1;
-        status = emit_inst(
-            emitter, RXOP_SPLIT, greedy ? next : RX_NONE, greedy ? RX_NONE : next, &split
-        );
+        u32 first_target = RX_NONE;
+        u32 second_target = next;
+        if (greedy) {
+            first_target = next;
+            second_target = RX_NONE;
+        }
+        status = emit_inst(emitter, RXOP_SPLIT, first_target, second_target, &split);
         if (status != STATUS_OK) {
             return status;
         }
@@ -225,8 +233,12 @@ typedef struct {
     case RXN_ASSERT:
         return emit_leaf(emitter, node);
     case RXN_CAT: {
-        u32 first = emitter->reverse ? node->second : node->first;
-        u32 second = emitter->reverse ? node->first : node->second;
+        u32 first = node->first;
+        u32 second = node->second;
+        if (emitter->reverse) {
+            first = node->second;
+            second = node->first;
+        }
         ExecStatus status = push_task(emitter, (CompileTask){ .kind = TK_EMIT, .node = second });
         if (status != STATUS_OK) {
             return status;
@@ -281,9 +293,13 @@ typedef struct {
     if (task->first > 0) {
         u32 split = 0;
         u32 next = emitter->count + 1;
-        ExecStatus status = emit_inst(
-            emitter, RXOP_SPLIT, greedy ? next : task->second, greedy ? task->second : next, &split
-        );
+        u32 first_target = task->second;
+        u32 second_target = next;
+        if (greedy) {
+            first_target = next;
+            second_target = task->second;
+        }
+        ExecStatus status = emit_inst(emitter, RXOP_SPLIT, first_target, second_target, &split);
         if (status != STATUS_OK) {
             return status;
         }
@@ -304,7 +320,10 @@ typedef struct {
     u32 cursor = task->second;
     while (cursor != RX_NONE) {
         RxInst* inst = inst_at(emitter, cursor);
-        u32* field = greedy ? &inst->second : &inst->first;
+        u32* field = &inst->first;
+        if (greedy) {
+            field = &inst->second;
+        }
         u32 next = *field;
         *field = emitter->count;
         cursor = next;
@@ -508,8 +527,10 @@ static void extract_prefix(Regex* regex) {
         }
         u8 encoded[4] = { 0 };
         u8 byte_count = utf8_encode(program[pc].first, encoded);
-        if (byte_count == 0
-            || static_cast(u32, regex->prefix_length) + byte_count > REGEX_PREFIX_MAX) {
+        if (byte_count == 0) {
+            return;
+        }
+        if (static_cast(u32, regex->prefix_length) + byte_count > REGEX_PREFIX_MAX) {
             return;
         }
         for (u8 index = 0; index < byte_count; index += 1) {

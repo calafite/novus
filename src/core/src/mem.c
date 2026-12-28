@@ -210,12 +210,18 @@ void heap_buf_init(HeapBuf* buffer) {
     if (needed_capacity > static_cast(u64, SIZE_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
-    u64 new_capacity = buffer->cap == 0 ? HEAP_BUF_INITIAL_CAP : buffer->cap;
+    u64 new_capacity = buffer->cap;
+    if (new_capacity == 0) {
+        new_capacity = HEAP_BUF_INITIAL_CAP;
+    }
     if (new_capacity < needed_capacity) {
         if (buffer->cap > static_cast(u64, SIZE_MAX) / 2) {
             new_capacity = needed_capacity;
         } else {
-            u64 doubled = buffer->cap == 0 ? HEAP_BUF_INITIAL_CAP : buffer->cap * 2;
+            u64 doubled = HEAP_BUF_INITIAL_CAP;
+            if (buffer->cap != 0) {
+                doubled = buffer->cap * 2;
+            }
             new_capacity = max_u64(needed_capacity, doubled);
         }
     }
@@ -351,7 +357,8 @@ void heap_buf_destroy(HeapBuf* buffer) {
         return STATUS_ERR_INVALID;
     }
     *out_buffer = nullptr;
-    if (!allocator_is_valid(allocator) || (size > 0 && descriptor < 0)) {
+    bool missing_fd = size > 0 && descriptor < 0;
+    if (!allocator_is_valid(allocator) || missing_fd) {
         return STATUS_ERR_INVALID;
     }
     if (size > static_cast(u64, SIZE_MAX)) {
@@ -412,7 +419,8 @@ void heap_buf_destroy(HeapBuf* buffer) {
         return STATUS_ERR_INVALID;
     }
     *out_buffer = nullptr;
-    if (!allocator_is_valid(allocator) || (source.len > 0 && source.ptr == nullptr)) {
+    bool null_data = source.len > 0 && source.ptr == nullptr;
+    if (!allocator_is_valid(allocator) || null_data) {
         return STATUS_ERR_INVALID;
     }
     if (source.len > static_cast(u64, SIZE_MAX)) {
@@ -481,7 +489,10 @@ void heap_buf_destroy(HeapBuf* buffer) {
  * @return byte slice over the contents, or an empty slice when null or empty
  */
 [[nodiscard]] ByteSlice mapped_buffer_slice(const MappedBuffer* buffer) {
-    if (buffer == nullptr || buffer->length == 0 || buffer->data == nullptr) {
+    if (buffer == nullptr || buffer->length == 0) {
+        return slice_empty();
+    }
+    if (buffer->data == nullptr) {
         return slice_empty();
     }
     return slice_from_parts(buffer->data, buffer->length);

@@ -502,7 +502,10 @@ typedef struct {
  * @return reduced byte offset, clamped to zero
  */
 [[nodiscard]] static inline ByteOffset offset_sub(ByteOffset offset, ByteLength length) {
-    return byte_offset(offset.raw > length.raw ? offset.raw - length.raw : 0U);
+    if (offset.raw <= length.raw) {
+        return byte_offset(0U);
+    }
+    return byte_offset(offset.raw - length.raw);
 }
 
 /**
@@ -513,7 +516,10 @@ typedef struct {
  * @return byte length separating start and end
  */
 [[nodiscard]] static inline ByteLength offset_diff(ByteOffset end, ByteOffset start) {
-    return byte_length(end.raw > start.raw ? end.raw - start.raw : 0U);
+    if (end.raw <= start.raw) {
+        return byte_length(0U);
+    }
+    return byte_length(end.raw - start.raw);
 }
 
 /**
@@ -546,7 +552,10 @@ typedef struct {
  * @return minimum byte offset
  */
 [[nodiscard]] static inline ByteOffset offset_min(ByteOffset left, ByteOffset right) {
-    return offset_lt(left, right) ? left : right;
+    if (offset_lt(left, right)) {
+        return left;
+    }
+    return right;
 }
 
 /**
@@ -557,7 +566,10 @@ typedef struct {
  * @return maximum byte offset
  */
 [[nodiscard]] static inline ByteOffset offset_max(ByteOffset left, ByteOffset right) {
-    return offset_lt(right, left) ? left : right;
+    if (offset_lt(right, left)) {
+        return left;
+    }
+    return right;
 }
 
 /**
@@ -661,7 +673,10 @@ typedef struct {
  * @return previous line index, clamped to zero
  */
 [[nodiscard]] static inline LineIndex line_prev(LineIndex line) {
-    return line_index(line.raw > 0U ? line.raw - 1U : 0U);
+    if (line.raw == 0U) {
+        return line_index(0U);
+    }
+    return line_index(line.raw - 1U);
 }
 
 /**
@@ -714,7 +729,10 @@ typedef struct {
  * @return minimum of left and right
  */
 [[nodiscard]] static inline u32 min_u32(u32 left, u32 right) {
-    return left < right ? left : right;
+    if (left < right) {
+        return left;
+    }
+    return right;
 }
 
 /**
@@ -725,7 +743,10 @@ typedef struct {
  * @return maximum of left and right
  */
 [[nodiscard]] static inline u32 max_u32(u32 left, u32 right) {
-    return left > right ? left : right;
+    if (left > right) {
+        return left;
+    }
+    return right;
 }
 
 /**
@@ -736,7 +757,10 @@ typedef struct {
  * @return minimum of left and right
  */
 [[nodiscard]] static inline u64 min_u64(u64 left, u64 right) {
-    return left < right ? left : right;
+    if (left < right) {
+        return left;
+    }
+    return right;
 }
 
 /**
@@ -747,5 +771,8 @@ typedef struct {
  * @return maximum of left and right
  */
 [[nodiscard]] static inline u64 max_u64(u64 left, u64 right) {
-    return left > right ? left : right;
+    if (left > right) {
+        return left;
+    }
+    return right;
 }

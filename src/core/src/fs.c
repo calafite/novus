@@ -147,10 +147,18 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice
         }
         return STATUS_ERR_IO;
     }
+    u64 file_size = 0;
+    if (sb.st_size >= 0) {
+        file_size = static_cast(u64, sb.st_size);
+    }
+    bool has_xattr = false;
+    if (S_ISREG(sb.st_mode)) {
+        has_xattr = path_has_xattr(cpath);
+    }
     *out_stat = (FileStat){
         .dev = static_cast(u64, sb.st_dev),
         .ino = static_cast(u64, sb.st_ino),
-        .size = sb.st_size >= 0 ? static_cast(u64, sb.st_size) : 0,
+        .size = file_size,
 #if defined(__APPLE__)
         .mtime_sec = static_cast(i64, sb.st_mtimespec.tv_sec),
         .mtime_nsec = static_cast(i64, sb.st_mtimespec.tv_nsec),
@@ -163,7 +171,7 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice
         .uid = static_cast(u32, sb.st_uid),
         .gid = static_cast(u32, sb.st_gid),
         .is_reg = S_ISREG(sb.st_mode),
-        .has_xattr = S_ISREG(sb.st_mode) ? path_has_xattr(cpath) : false,
+        .has_xattr = has_xattr,
     };
     return STATUS_OK;
 }
@@ -204,10 +212,12 @@ static ExecStatus join_dir_and_base(HeapBuf* out, ByteSlice directory, ByteSlice
  * @return execution status; STATUS_OK on success, or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM
  */
 static ExecStatus push_component(HeapBuf* out, ByteSlice comp) {
-    if (comp.len == 0 || (comp.len == 1 && comp.ptr[0] == '.')) {
+    bool is_dot = comp.len == 1 && comp.ptr[0] == '.';
+    if (comp.len == 0 || is_dot) {
         return STATUS_OK;
     }
-    if (comp.len == 2 && comp.ptr[0] == '.' && comp.ptr[1] == '.') {
+    bool is_dotdot = comp.len == 2 && comp.ptr[0] == '.' && comp.ptr[1] == '.';
+    if (is_dotdot) {
         while (out->len > 1 && out->data[out->len - 1] != '/') {
             out->len -= 1;
         }
@@ -467,7 +477,10 @@ static ExecStatus probe_resolved_prefix(
     }
     i32 descriptor = static_cast(i32, open(cpath, O_RDONLY | O_CLOEXEC));
     if (descriptor < 0) {
-        return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        return STATUS_ERR_IO;
     }
     *out_descriptor = descriptor;
     return STATUS_OK;
@@ -658,7 +671,8 @@ static ExecStatus probe_resolved_prefix(
         if (errno == EINTR) {
             continue;
         }
-        if (errno == EINVAL || errno == EBADF || errno == EROFS) {
+        bool unsupported_sync = errno == EINVAL || errno == EBADF;
+        if (unsupported_sync || errno == EROFS) {
             break;
         }
         res = STATUS_ERR_IO;
@@ -751,7 +765,10 @@ static ExecStatus probe_resolved_prefix(
         return st;
     }
     if (unlink(cpath) != 0) {
-        return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        return STATUS_ERR_IO;
     }
     return STATUS_OK;
 }
@@ -940,7 +957,10 @@ void fs_close(i32 descriptor) {
     i32 fd = static_cast(i32, open(cpath, O_RDONLY | O_CLOEXEC));
     arena_rewind(scratch, mark);
     if (fd < 0) {
-        return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        return STATUS_ERR_IO;
     }
     struct stat sb = { 0 };
     if (fstat(static_cast(int, fd), &sb) != 0) {
@@ -1089,13 +1109,19 @@ static i32 cmp_dir_entry(const u8* names, FsDirEntry left, FsDirEntry right) {
         u8 ca = names[left.name_off + i];
         u8 cb = names[right.name_off + i];
         if (ca != cb) {
-            return ca < cb ? -1 : 1;
+            if (ca < cb) {
+                return -1;
+            }
+            return 1;
         }
     }
     if (left.name_len == right.name_len) {
         return 0;
     }
-    return left.name_len < right.name_len ? -1 : 1;
+    if (left.name_len < right.name_len) {
+        return -1;
+    }
+    return 1;
 }
 
 /**
@@ -1315,7 +1341,10 @@ static ExecStatus append_dir_entry(
     i32 err = errno;
     arena_rewind(scratch, mark);
     if (rc != 0) {
-        return err == ENOENT || err == ENOTDIR ? STATUS_OK : STATUS_ERR_IO;
+        if (err == ENOENT || err == ENOTDIR) {
+            return STATUS_OK;
+        }
+        return STATUS_ERR_IO;
     }
     if (S_ISREG(sb.st_mode)) {
         *out_kind = FS_KIND_FILE;
@@ -1450,7 +1479,10 @@ static ExecStatus create_status(i32 error_code) {
         return st;
     }
     if (rename(src_c, dst_c) != 0) {
-        return errno == ENOENT ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        return STATUS_ERR_IO;
     }
     return STATUS_OK;
 }

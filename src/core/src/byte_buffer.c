@@ -102,13 +102,18 @@ void byte_buffer_destroy(ByteBuffer* buffer) {
     if (needed_capacity > static_cast(u64, SIZE_MAX)) {
         return STATUS_ERR_OVERFLOW;
     }
-    u64 new_capacity = buffer->capacity == 0 ? BYTE_BUFFER_INITIAL_CAPACITY : buffer->capacity;
+    u64 new_capacity = buffer->capacity;
+    if (new_capacity == 0) {
+        new_capacity = BYTE_BUFFER_INITIAL_CAPACITY;
+    }
     if (new_capacity < needed_capacity) {
         if (buffer->capacity > static_cast(u64, SIZE_MAX) / 2) {
             new_capacity = needed_capacity;
         } else {
-            u64 doubled =
-                buffer->capacity == 0 ? BYTE_BUFFER_INITIAL_CAPACITY : buffer->capacity * 2;
+            u64 doubled = BYTE_BUFFER_INITIAL_CAPACITY;
+            if (buffer->capacity != 0) {
+                doubled = buffer->capacity * 2;
+            }
             new_capacity = max_u64(needed_capacity, doubled);
         }
     }
@@ -209,7 +214,10 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @return pointer to the first byte, or null when buffer is null or unallocated
  */
 [[nodiscard]] const u8* byte_buffer_data(const ByteBuffer* buffer) {
-    return buffer == nullptr ? nullptr : buffer->data;
+    if (buffer == nullptr) {
+        return nullptr;
+    }
+    return buffer->data;
 }
 
 /**
@@ -219,7 +227,10 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @return mutable pointer to the first byte, or null when buffer is null or unallocated
  */
 [[nodiscard]] u8* byte_buffer_mutable_data(ByteBuffer* buffer) {
-    return buffer == nullptr ? nullptr : buffer->data;
+    if (buffer == nullptr) {
+        return nullptr;
+    }
+    return buffer->data;
 }
 
 /**
@@ -229,7 +240,10 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @return byte length, or zero when buffer is null
  */
 [[nodiscard]] u64 byte_buffer_length(const ByteBuffer* buffer) {
-    return buffer == nullptr ? 0 : buffer->length;
+    if (buffer == nullptr) {
+        return 0;
+    }
+    return buffer->length;
 }
 
 /**
@@ -239,7 +253,10 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @return byte capacity, or zero when buffer is null
  */
 [[nodiscard]] u64 byte_buffer_capacity(const ByteBuffer* buffer) {
-    return buffer == nullptr ? 0 : buffer->capacity;
+    if (buffer == nullptr) {
+        return 0;
+    }
+    return buffer->capacity;
 }
 
 /**
@@ -249,7 +266,10 @@ void byte_buffer_clear(ByteBuffer* buffer) {
  * @return byte slice over the buffer contents, or an empty slice when null or empty
  */
 [[nodiscard]] ByteSlice byte_buffer_slice(const ByteBuffer* buffer) {
-    if (buffer == nullptr || buffer->length == 0 || buffer->data == nullptr) {
+    if (buffer == nullptr || buffer->length == 0) {
+        return slice_empty();
+    }
+    if (buffer->data == nullptr) {
         return slice_empty();
     }
     return slice_from_parts(buffer->data, buffer->length);

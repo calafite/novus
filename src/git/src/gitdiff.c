@@ -117,13 +117,18 @@ static bool parse_header(ByteSlice line, GitHunk* out_hunk) {
               && eat_byte(&cursor, ' ') && eat_byte(&cursor, '+')
               && read_range(&cursor, &new_start, &new_count) && eat_byte(&cursor, ' ')
               && eat_byte(&cursor, '@') && eat_byte(&cursor, '@');
-    if (!ok || (old_count == 0 && new_count == 0)) {
+    bool empty_pair = old_count == 0 && new_count == 0;
+    if (!ok || empty_pair) {
         return false;
     }
     if (old_count == 0) {
         *out_hunk = (GitHunk){ new_start, new_count, GIT_HUNK_ADDED };
     } else if (new_count == 0) {
-        *out_hunk = (GitHunk){ new_start == 0 ? 1U : new_start, 0, GIT_HUNK_REMOVED };
+        u32 clamped_start = new_start;
+        if (clamped_start == 0) {
+            clamped_start = 1U;
+        }
+        *out_hunk = (GitHunk){ clamped_start, 0, GIT_HUNK_REMOVED };
     } else {
         *out_hunk = (GitHunk){ new_start, new_count, GIT_HUNK_MODIFIED };
     }
@@ -142,7 +147,10 @@ static ByteSlice next_line(DiffCursor* cursor) {
     while (end < cursor->text.len && cursor->text.ptr[end] != '\n') {
         end += 1U;
     }
-    cursor->offset = end < cursor->text.len ? end + 1U : end;
+    cursor->offset = end;
+    if (end < cursor->text.len) {
+        cursor->offset = end + 1U;
+    }
     return slice_sub(cursor->text, start, end);
 }
 
@@ -268,7 +276,10 @@ void git_hunk_list_destroy(GitHunkList* list) {
  * @return region count, or zero when list is null
  */
 [[nodiscard]] u32 git_hunk_list_count(const GitHunkList* list) {
-    return list == nullptr ? 0 : list->count;
+    if (list == nullptr) {
+        return 0;
+    }
+    return list->count;
 }
 
 /**

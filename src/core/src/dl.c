@@ -33,8 +33,11 @@ static void capture_error(DlError* out_error) {
         return;
     }
     const char* message = dlerror();
-    u64 length = message == nullptr ? 0 : static_cast(u64, strlen(message));
-    length = min_u64(length, DL_ERROR_CAP);
+    if (message == nullptr) {
+        out_error->len = 0;
+        return;
+    }
+    u64 length = min_u64(static_cast(u64, strlen(message)), DL_ERROR_CAP);
     core_memcpy(out_error->text, message, length);
     out_error->len = u32_from_u64(length);
 }
@@ -81,7 +84,10 @@ static void capture_error(DlError* out_error) {
     void* handle = dlopen(c_path, RTLD_NOW | RTLD_LOCAL);
     if (handle == nullptr) {
         capture_error(out_error);
-        return stat_status == STATUS_ERR_NOT_FOUND ? STATUS_ERR_NOT_FOUND : STATUS_ERR_IO;
+        if (stat_status == STATUS_ERR_NOT_FOUND) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        return STATUS_ERR_IO;
     }
     void* raw_library = nullptr;
     status = allocator_alloc_zero(
@@ -115,8 +121,10 @@ static void capture_error(DlError* out_error) {
     ByteSlice name,
     DlFn* out_symbol
 ) {
-    if (library == nullptr || library->handle == nullptr || scratch == nullptr
-        || out_symbol == nullptr) {
+    if (library == nullptr || library->handle == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (scratch == nullptr || out_symbol == nullptr) {
         return STATUS_ERR_INVALID;
     }
     const char* c_name = nullptr;

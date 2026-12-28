@@ -65,7 +65,10 @@ constexpr u32 CP_VS16 = 0xFE0FU;
     bool has_vs15 = false;
     bool has_vs16 = false;
     bool has_ext_pict = first_props.is_extended_pictographic;
-    u32 ri_count = first_props.gbp == GBP_REGIONAL_INDICATOR ? 1U : 0U;
+    u32 ri_count = 0U;
+    if (first_props.gbp == GBP_REGIONAL_INDICATOR) {
+        ri_count = 1U;
+    }
     u32 max_width = first_props.base_width;
     u64 cursor = token.byte_len;
     while (cursor < cluster.len && utf8_decode_next(cluster, cursor, &token)) {
@@ -99,7 +102,8 @@ constexpr u32 CP_VS16 = 0xFE0FU;
     if (has_vs16 && has_ext_pict) {
         return 2U;
     }
-    if (has_vs15 && (has_ext_pict || first_props.has_emoji_presentation)) {
+    bool emoji_like = has_ext_pict || first_props.has_emoji_presentation;
+    if (has_vs15 && emoji_like) {
         return 1U;
     }
     return max_width;

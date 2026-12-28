@@ -144,8 +144,9 @@ static const RxRange SPACE_RANGES[] = { { 0x09, 0x0D }, { 0x20, 0x20 } };
     }
     u32 out_count = 0;
     for (u32 index = 1; index < count; index += 1) {
-        if (ranges[index].low <= ranges[out_count].high
-            || ranges[index].low == ranges[out_count].high + 1) {
+        bool overlaps = ranges[index].low <= ranges[out_count].high;
+        bool adjacent = ranges[index].low == ranges[out_count].high + 1;
+        if (overlaps || adjacent) {
             ranges[out_count].high = max_u32(ranges[out_count].high, ranges[index].high);
         } else {
             out_count += 1;
@@ -620,7 +621,11 @@ typedef struct {
         if (!parse_hex_byte(parser, &byte)) {
             return fail_parse(parser, REGEX_ERR_BAD_ESCAPE, slash_offset);
         }
-        return make_node(parser, byte >= 0x80U ? RXN_RAW : RXN_CHAR, byte, 0, out_atom);
+        RxNodeKind kind = RXN_CHAR;
+        if (byte >= 0x80U) {
+            kind = RXN_RAW;
+        }
+        return make_node(parser, kind, byte, 0, out_atom);
     }
     if (is_ascii_alnum(codepoint)) {
         return fail_parse(parser, REGEX_ERR_BAD_ESCAPE, slash_offset);
@@ -646,9 +651,12 @@ typedef struct {
     u32 low = 0;
     u32 high = 0;
     u32 digits = 0;
-    while (index < parser->pattern.len && parser->pattern.ptr[index] >= '0'
-           && parser->pattern.ptr[index] <= '9') {
-        low = min_u32(low * 10U + static_cast(u32, parser->pattern.ptr[index] - '0'), 100000U);
+    while (index < parser->pattern.len) {
+        u8 ch = parser->pattern.ptr[index];
+        if (ch < '0' || ch > '9') {
+            break;
+        }
+        low = min_u32(low * 10U + static_cast(u32, ch - '0'), 100000U);
         digits += 1;
         index += 1;
     }
@@ -659,10 +667,12 @@ typedef struct {
     u32 high_digits = 0;
     if (parser->pattern.ptr[index] == ',') {
         index += 1;
-        while (index < parser->pattern.len && parser->pattern.ptr[index] >= '0'
-               && parser->pattern.ptr[index] <= '9') {
-            high =
-                min_u32(high * 10U + static_cast(u32, parser->pattern.ptr[index] - '0'), 100000U);
+        while (index < parser->pattern.len) {
+            u8 ch = parser->pattern.ptr[index];
+            if (ch < '0' || ch > '9') {
+                break;
+            }
+            high = min_u32(high * 10U + static_cast(u32, ch - '0'), 100000U);
             high_digits += 1;
             index += 1;
         }
@@ -679,7 +689,11 @@ typedef struct {
     braces.next_offset = index + 1;
     if (!too_large) {
         braces.minimum = u16_from_u32(low);
-        braces.maximum = open_ended ? RX_REPEAT_INF : u16_from_u32(high);
+        u16 max_val = u16_from_u32(high);
+        if (open_ended) {
+            max_val = RX_REPEAT_INF;
+        }
+        braces.maximum = max_val;
     }
     return braces;
 }
@@ -709,7 +723,10 @@ typedef struct {
     RxNode* node = rx_ast_node_mut(parser->ast, repeat_index);
     node->minimum = minimum;
     node->maximum = maximum;
-    node->flag = greedy ? 1U : 0U;
+    node->flag = 0U;
+    if (greedy) {
+        node->flag = 1U;
+    }
     *atom = repeat_index;
     return STATUS_OK;
 }
@@ -771,7 +788,10 @@ typedef struct {
  * @return valid node index representing the sequence
  */
 [[nodiscard]] static u32 finish_cat(u32 cat) {
-    return cat == RX_NONE ? RX_EMPTY_NODE : cat;
+    if (cat == RX_NONE) {
+        return RX_EMPTY_NODE;
+    }
+    return cat;
 }
 
 /**
@@ -823,8 +843,10 @@ typedef struct {
     }
     bool capturing = true;
     if (parser->cursor < parser->pattern.len && parser->pattern.ptr[parser->cursor] == '?') {
-        if (parser->cursor + 1 >= parser->pattern.len
-            || parser->pattern.ptr[parser->cursor + 1] != ':') {
+        if (parser->cursor + 1 >= parser->pattern.len) {
+            return fail_parse(parser, REGEX_ERR_BAD_GROUP_SYNTAX, open_offset);
+        }
+        if (parser->pattern.ptr[parser->cursor + 1] != ':') {
             return fail_parse(parser, REGEX_ERR_BAD_GROUP_SYNTAX, open_offset);
         }
         capturing = false;

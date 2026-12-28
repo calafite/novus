@@ -137,8 +137,11 @@ static void reader_init(Reader* reader, TextSource source) {
  */
 static void load_forward(Reader* reader, u64 offset) {
     assert(offset < reader->total);
-    if (reader->loaded && offset >= reader->base && offset - reader->base < reader->chunk.len) {
-        return;
+    if (reader->loaded) {
+        bool in_chunk = offset >= reader->base && offset - reader->base < reader->chunk.len;
+        if (in_chunk) {
+            return;
+        }
     }
     ByteOffset chunk_start = byte_offset(0);
     reader->chunk = text_source_chunk_at(reader->source, byte_offset(offset), &chunk_start);
@@ -156,8 +159,11 @@ static void load_forward(Reader* reader, u64 offset) {
  */
 static void load_backward(Reader* reader, u64 offset) {
     assert(offset > 0 && offset <= reader->total);
-    if (reader->loaded && offset > reader->base && offset - reader->base <= reader->chunk.len) {
-        return;
+    if (reader->loaded) {
+        bool in_chunk = offset > reader->base && offset - reader->base <= reader->chunk.len;
+        if (in_chunk) {
+            return;
+        }
     }
     ByteOffset chunk_start = byte_offset(0);
     reader->chunk = text_source_chunk_before(reader->source, byte_offset(offset), &chunk_start);
@@ -180,9 +186,12 @@ static void load_backward(Reader* reader, u64 offset) {
     ByteSlice source,
     u64 start_offset
 ) {
+    u32 codepoint = decoded->codepoint;
+    if (decoded->is_raw_byte) {
+        codepoint = static_cast(u32, decoded->raw_byte);
+    }
     return (DecodedToken){
-        .codepoint =
-            decoded->is_raw_byte ? static_cast(u32, decoded->raw_byte) : decoded->codepoint,
+        .codepoint = codepoint,
         .byte_count = decoded->byte_len,
         .raw = decoded->is_raw_byte,
         .first_byte = source.ptr[start_offset],
@@ -227,7 +236,10 @@ static void load_backward(Reader* reader, u64 offset) {
     ByteSlice source = reader->chunk;
     u8 window[4] = { 0 };
     if (local_offset < 4 && reader->base > 0) {
-        u64 start = offset > 4 ? offset - 4 : 0;
+        u64 start = 0;
+        if (offset > 4) {
+            start = offset - 4;
+        }
         u32 read_count = read_window(reader, start, u32_from_u64(offset - start), window);
         source = slice_from_parts(window, read_count);
         local_offset = read_count;
@@ -461,7 +473,9 @@ static void expand_closure_thread(ClosureCtx* closure, u32 initial_pc) {
                 break;
             case RXOP_ASSERT:
                 running = assertion_holds(u8_from_u32(inst->first), closure->context);
-                pc += running ? 1U : 0U;
+                if (running) {
+                    pc += 1U;
+                }
                 break;
             case RXOP_CHAR:
             case RXOP_RAW:
@@ -639,9 +653,15 @@ static void fill_result(RegexSearch* search) {
         u64 start = search->best[2U * group_index];
         u64 end = search->best[2U * group_index + 1U];
         bool is_set = start != REGEX_NO_POS && end != REGEX_NO_POS;
+        u64 span_start = 0;
+        u64 span_end = 0;
+        if (is_set) {
+            span_start = start;
+            span_end = end;
+        }
         search->result.group[group_index] = (RegexSpan){
-            .start = is_set ? start : 0,
-            .end = is_set ? end : 0,
+            .start = span_start,
+            .end = span_end,
             .set = is_set,
         };
     }
@@ -691,7 +711,10 @@ static void begin_recapture(RegexSearch* search) {
     search->finished = true;
     search->phase = REGEX_PHASE_DONE;
     search->matched = found;
-    return found ? REGEX_STEP_FOUND : REGEX_STEP_NOT_FOUND;
+    if (found) {
+        return REGEX_STEP_FOUND;
+    }
+    return REGEX_STEP_NOT_FOUND;
 }
 
 typedef struct {
@@ -723,7 +746,10 @@ static bool load_step_token(
     DecodedToken* out_token
 ) {
     bool forward = search->direction == REGEX_DIR_FORWARD;
-    bool have_token = forward ? offset < run->reader.total : offset > 0;
+    bool have_token = offset > 0;
+    if (forward) {
+        have_token = offset < run->reader.total;
+    }
     if (!have_token) {
         if (forward) {
             run->context.has_next = false;
@@ -732,8 +758,11 @@ static bool load_step_token(
         }
         return false;
     }
-    *out_token =
-        forward ? decode_forward(&run->reader, offset) : decode_backward(&run->reader, offset);
+    if (forward) {
+        *out_token = decode_forward(&run->reader, offset);
+    } else {
+        *out_token = decode_backward(&run->reader, offset);
+    }
     if (forward) {
         run->context.has_next = true;
         run->context.next_byte = out_token->first_byte;
@@ -750,7 +779,10 @@ static bool load_step_token(
  * @param search non-null search cursor
  */
 static void seed_start_thread(RegexSearch* search) {
-    if (search->matched || (search->anchored && search->started)) {
+    if (search->matched) {
+        return;
+    }
+    if (search->anchored && search->started) {
         return;
     }
     u64* start =
@@ -776,15 +808,18 @@ static void seed_start_thread(RegexSearch* search) {
     RegexBudget budget
 ) {
     bool forward = search->direction == REGEX_DIR_FORWARD;
-    if (forward && !search->anchored && !search->matched && search->pending_count == 0
-        && search->regex->prefix_length > 0) {
-        SkipResult skip = skip_to_prefix(search, &run->reader, budget, &run->spent);
-        if (skip == SKIP_NONE) {
-            return POS_DONE;
-        }
-        run->context = fetch_context(&run->reader, search->position);
-        if (skip == SKIP_BUDGET) {
-            return POS_BUDGET;
+    bool can_skip = forward && !search->anchored;
+    bool need_skip = !search->matched && search->pending_count == 0;
+    if (can_skip && need_skip) {
+        if (search->regex->prefix_length > 0) {
+            SkipResult skip = skip_to_prefix(search, &run->reader, budget, &run->spent);
+            if (skip == SKIP_NONE) {
+                return POS_DONE;
+            }
+            run->context = fetch_context(&run->reader, search->position);
+            if (skip == SKIP_BUDGET) {
+                return POS_BUDGET;
+            }
         }
     }
     u64 offset = search->position;
@@ -814,11 +849,15 @@ static void seed_start_thread(RegexSearch* search) {
         run->context.has_next = true;
         run->context.next_byte = token.first_byte;
     }
-    if (search->pending_count == 0 && (search->matched || search->anchored)) {
+    bool at_end = search->matched || search->anchored;
+    if (search->pending_count == 0 && at_end) {
         return POS_DONE;
     }
     run->iterations += 1;
-    return budget_hit(budget, run->spent, run->iterations) ? POS_BUDGET : POS_CONTINUE;
+    if (budget_hit(budget, run->spent, run->iterations)) {
+        return POS_BUDGET;
+    }
+    return POS_CONTINUE;
 }
 
 /**
@@ -871,7 +910,10 @@ static void seed_start_thread(RegexSearch* search) {
 ) {
     assert(search != nullptr);
     if (search->finished) {
-        return search->matched ? REGEX_STEP_FOUND : REGEX_STEP_NOT_FOUND;
+        if (search->matched) {
+            return REGEX_STEP_FOUND;
+        }
+        return REGEX_STEP_NOT_FOUND;
     }
     SearchRun run = { .spent = 0, .iterations = 0 };
     reader_init(&run.reader, source);

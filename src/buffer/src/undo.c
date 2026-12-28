@@ -121,7 +121,11 @@ static void free_subtree_detached(UndoTree* tree, UndoId sub_root) {
         slab_free(tree->nodes, cursor.raw);
         assert(tree->group_count > 0);
         tree->group_count -= 1U;
-        cursor = !undo_id_is_null(next) ? next : parent;
+        if (!undo_id_is_null(next)) {
+            cursor = next;
+        } else {
+            cursor = parent;
+        }
     }
 }
 
@@ -515,8 +519,9 @@ static void link_new_child(UndoTree* tree, UndoId parent_id, UndoId child_id) {
     if (tree == nullptr || spec.changes == nullptr) {
         return STATUS_ERR_INVALID;
     }
-    if ((spec.pre_selection.ptr == nullptr && spec.pre_selection.len != 0)
-        || (spec.post_selection.ptr == nullptr && spec.post_selection.len != 0)) {
+    bool bad_pre = spec.pre_selection.ptr == nullptr && spec.pre_selection.len != 0;
+    bool bad_post = spec.post_selection.ptr == nullptr && spec.post_selection.len != 0;
+    if (bad_pre || bad_post) {
         return STATUS_ERR_INVALID;
     }
 

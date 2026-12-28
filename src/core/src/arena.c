@@ -72,7 +72,10 @@ static bool try_alloc_in_block(ArenaBlock* block, u64 size, u64 alignment, void*
     uptr current_addr = reinterpret_cast(uptr, block->base) + static_cast(uptr, block->used);
     uptr mask = static_cast(uptr, alignment - 1);
     u64 remainder = static_cast(u64, current_addr & mask);
-    u64 padding = remainder == 0 ? 0 : alignment - remainder;
+    u64 padding = 0;
+    if (remainder != 0) {
+        padding = alignment - remainder;
+    }
     u64 available = block->capacity - block->used;
     if (padding > available || size > available - padding) {
         return false;
@@ -145,14 +148,20 @@ static bool try_alloc_in_block(ArenaBlock* block, u64 size, u64 alignment, void*
     }
     uptr start_addr = reinterpret_cast(uptr, backing.ptr);
     uptr remainder = start_addr & static_cast(uptr, BLOCK_HDR_MASK);
-    u64 padding = remainder == 0 ? 0 : BLOCK_HDR_ALIGN - static_cast(u64, remainder);
+    u64 padding = 0;
+    if (remainder != 0) {
+        padding = BLOCK_HDR_ALIGN - static_cast(u64, remainder);
+    }
     if (padding > backing.len || backing.len - padding < ARENA_HDR_SIZE) {
         return STATUS_ERR_INVALID;
     }
     Arena* arena = reinterpret_cast(Arena*, backing.ptr + padding);
     u64 payload_offset = padding + ARENA_HDR_SIZE;
     u64 payload_capacity = backing.len - payload_offset;
-    u8* payload_base = payload_capacity > 0 ? backing.ptr + payload_offset : nullptr;
+    u8* payload_base = nullptr;
+    if (payload_capacity > 0) {
+        payload_base = backing.ptr + payload_offset;
+    }
     *arena = (Arena){
         .head = nullptr,
         .current = nullptr,

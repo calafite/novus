@@ -81,7 +81,9 @@ static bool is_valid_second_byte(u8 lead, u8 second) {
     if (lead == 0xEDU) {
         return second >= 0x80U && second <= 0x9FU;
     }
-    if ((lead >= 0xE1U && lead <= 0xECU) || (lead >= 0xEEU && lead <= 0xEFU)) {
+    bool mid_three = lead >= 0xE1U && lead <= 0xECU;
+    bool hi_three = lead >= 0xEEU && lead <= 0xEFU;
+    if (mid_three || hi_three) {
         return is_continuation(second);
     }
     if (lead == 0xF0U) {
@@ -164,7 +166,10 @@ static TextToken decode_window(const u8* bytes, u64 available) {
         return make_codepoint_token(codepoint, 2);
     }
     if (lead >= 0xE0U && lead <= 0xEFU) {
-        if (available < 3 || !is_valid_second_byte(lead, bytes[1]) || !is_continuation(bytes[2])) {
+        if (available < 3 || !is_valid_second_byte(lead, bytes[1])) {
+            return make_raw_token(lead);
+        }
+        if (!is_continuation(bytes[2])) {
             return make_raw_token(lead);
         }
         u32 codepoint = ((static_cast(u32, lead) & 0x0FU) << 12)
@@ -173,8 +178,10 @@ static TextToken decode_window(const u8* bytes, u64 available) {
         return make_codepoint_token(codepoint, 3);
     }
     if (lead >= 0xF0U && lead <= 0xF4U) {
-        if (available < 4 || !is_valid_second_byte(lead, bytes[1]) || !is_continuation(bytes[2])
-            || !is_continuation(bytes[3])) {
+        if (available < 4 || !is_valid_second_byte(lead, bytes[1])) {
+            return make_raw_token(lead);
+        }
+        if (!is_continuation(bytes[2]) || !is_continuation(bytes[3])) {
             return make_raw_token(lead);
         }
         u32 codepoint =
@@ -219,14 +226,19 @@ static TextToken decode_window(const u8* bytes, u64 available) {
     }
     assert(offset <= slice.len);
     u64 backtrack = 1;
-    while (backtrack < 4 && backtrack < offset && is_continuation(slice.ptr[offset - backtrack])) {
+    while (backtrack < 4 && backtrack < offset) {
+        if (!is_continuation(slice.ptr[offset - backtrack])) {
+            break;
+        }
         backtrack += 1;
     }
     TextToken candidate = { 0 };
-    if (utf8_decode_next(slice, offset - backtrack, &candidate) && !candidate.is_raw_byte
-        && candidate.byte_len == backtrack) {
-        *out_token = candidate;
-        return true;
+    bool decoded = utf8_decode_next(slice, offset - backtrack, &candidate);
+    if (decoded && !candidate.is_raw_byte) {
+        if (candidate.byte_len == backtrack) {
+            *out_token = candidate;
+            return true;
+        }
     }
     *out_token = make_raw_token(slice.ptr[offset - 1]);
     return true;
@@ -344,10 +356,11 @@ void utf8_stream_reset(Utf8StreamDecoder* decoder) {
     }
     TextToken token = decode_window(window, window_len);
     if (token.byte_len <= old_pending) {
-        u8 remaining =
-            old_pending <= 3U
-                ? u8_from_u32(static_cast(u32, old_pending) - static_cast(u32, token.byte_len))
-                : 0U;
+        u8 remaining = 0U;
+        if (old_pending <= 3U) {
+            remaining =
+                u8_from_u32(static_cast(u32, old_pending) - static_cast(u32, token.byte_len));
+        }
         for (u8 index = 0; index < remaining; index += 1) {
             decoder->pending[index] = decoder->pending[token.byte_len + index];
         }

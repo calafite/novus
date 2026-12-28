@@ -121,8 +121,12 @@ struct SlabPool {
         return STATUS_ERR_INVALID;
     }
     *out_pool = nullptr;
-    if (!allocator_is_valid(allocator) || element_size == 0 || !is_pow2_u32(element_align)
-        || element_align > static_cast(u32, alignof(max_align_t))) {
+    bool align_ok =
+        is_pow2_u32(element_align) && element_align <= static_cast(u32, alignof(max_align_t));
+    if (!allocator_is_valid(allocator) || element_size == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    if (!align_ok) {
         return STATUS_ERR_INVALID;
     }
     u32 min_stride = max_u32(element_size, static_cast(u32, sizeof(u32)));
@@ -131,9 +135,8 @@ struct SlabPool {
         return STATUS_ERR_OVERFLOW;
     }
     u32 stride = (min_stride + align_mask) & ~align_mask;
-    if (initial_capacity > 0
-        && static_cast(u64, initial_capacity)
-               > static_cast(u64, SIZE_MAX) / static_cast(u64, stride)) {
+    u64 max_cap = static_cast(u64, SIZE_MAX) / static_cast(u64, stride);
+    if (static_cast(u64, initial_capacity) > max_cap) {
         return STATUS_ERR_OVERFLOW;
     }
     void* raw_pool = nullptr;
@@ -322,7 +325,10 @@ void slab_free(SlabPool* pool, u32 index) {
  * @return true when the slot is currently allocated, false otherwise
  */
 [[nodiscard]] bool slab_is_live(const SlabPool* pool, u32 index) {
-    if (pool == nullptr || index == 0 || index >= pool->bump_end) {
+    if (pool == nullptr || index == 0) {
+        return false;
+    }
+    if (index >= pool->bump_end) {
         return false;
     }
     return pool->slot_live[index] == 1;
@@ -335,7 +341,10 @@ void slab_free(SlabPool* pool, u32 index) {
  * @return slot capacity including reserved slot zero, or zero when pool is null
  */
 [[nodiscard]] u32 slab_capacity(const SlabPool* pool) {
-    return pool == nullptr ? 0 : pool->capacity;
+    if (pool == nullptr) {
+        return 0;
+    }
+    return pool->capacity;
 }
 
 /**
@@ -345,5 +354,8 @@ void slab_free(SlabPool* pool, u32 index) {
  * @return live slot count, or zero when pool is null
  */
 [[nodiscard]] u32 slab_live_count(const SlabPool* pool) {
-    return pool == nullptr ? 0 : pool->live_count;
+    if (pool == nullptr) {
+        return 0;
+    }
+    return pool->live_count;
 }

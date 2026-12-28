@@ -79,7 +79,10 @@ static ExecStatus writer_flush(Writer* writer) {
 static ExecStatus writer_put(Writer* writer, u8 byte) {
     writer->block[writer->length] = byte;
     writer->length += 1U;
-    return writer->length + 2U > WRITE_BLOCK ? writer_flush(writer) : STATUS_OK;
+    if (writer->length + 2U > WRITE_BLOCK) {
+        return writer_flush(writer);
+    }
+    return STATUS_OK;
 }
 
 /**
@@ -152,9 +155,17 @@ static bool prefers_crlf(ByteSlice text) {
             continue;
         }
         bool is_crlf = index > 0 && text.ptr[index - 1U] == '\r';
-        crlf_count += is_crlf ? 1U : 0U;
-        bare_count += is_crlf ? 0U : 1U;
-        first_kind = first_kind < 0 ? (is_crlf ? 1 : 0) : first_kind;
+        if (is_crlf) {
+            crlf_count += 1U;
+            if (first_kind < 0) {
+                first_kind = 1;
+            }
+        } else {
+            bare_count += 1U;
+            if (first_kind < 0) {
+                first_kind = 0;
+            }
+        }
     }
     return crlf_count > bare_count || (crlf_count == bare_count && first_kind == 1);
 }
@@ -172,7 +183,10 @@ static ExecStatus normalize_loaded(Buffer* buffer) {
     if (!buffer->bom && !buffer->crlf) {
         return STATUS_OK;
     }
-    u64 skip = buffer->bom ? BOM_LEN : 0U;
+    u64 skip = 0U;
+    if (buffer->bom) {
+        skip = BOM_LEN;
+    }
     ByteBuffer* clean = nullptr;
     ExecStatus status = byte_buffer_create(buffer->allocator, raw.len - skip, &clean);
     if (status != STATUS_OK) {
@@ -217,9 +231,11 @@ static bool stat_matches_disk(const FileStat* left, const FileStat* right) {
  * @return execution status; STATUS_OK on success or compaction error status
  */
 static ExecStatus maybe_auto_compact(Buffer* buffer) {
-    if (buffer->undo_limit < UNDO_LIMIT_UNLIMITED && buffer->pieces.last_compact_cap > 0
-        && static_cast(u64, slab_capacity(buffer->pieces.nodes))
-               >= static_cast(u64, buffer->pieces.last_compact_cap) * 2ULL) {
+    if (buffer->undo_limit >= UNDO_LIMIT_UNLIMITED || buffer->pieces.last_compact_cap == 0) {
+        return STATUS_OK;
+    }
+    u64 cap = static_cast(u64, slab_capacity(buffer->pieces.nodes));
+    if (cap >= static_cast(u64, buffer->pieces.last_compact_cap) * 2ULL) {
         return buffer_compact_pieces(buffer);
     }
     return STATUS_OK;
@@ -487,8 +503,10 @@ static ExecStatus init_loaded_trees(Buffer* buffer, ByteSlice path, NodeId* out_
         return STATUS_ERR_INVALID;
     }
     *out_buffer = nullptr;
-    if (!allocator_is_valid(allocator) || scratch == nullptr || path.len == 0
-        || path.ptr == nullptr) {
+    if (!allocator_is_valid(allocator) || scratch == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (path.len == 0 || path.ptr == nullptr) {
         return STATUS_ERR_INVALID;
     }
     FileStat disk_stat = { 0 };
@@ -1184,7 +1202,10 @@ void buffer_mark_saved(Buffer* buffer) {
  * @return execution status and snapped actual offset and delete length
  */
 [[nodiscard]] BufferReplaceResult buffer_edit_replace_in(BufferEdit* edit, BufferReplaceSpec spec) {
-    if (edit == nullptr || !edit->active || edit->buffer == nullptr) {
+    if (edit == nullptr || !edit->active) {
+        return (BufferReplaceResult){ .status = STATUS_ERR_INVALID };
+    }
+    if (edit->buffer == nullptr) {
         return (BufferReplaceResult){ .status = STATUS_ERR_INVALID };
     }
     assert(edit->buffer->open_gen == edit->generation);
@@ -1215,7 +1236,10 @@ void buffer_mark_saved(Buffer* buffer) {
     ByteSlice post_selection,
     UndoId* out_undo_id
 ) {
-    if (edit == nullptr || !edit->active || edit->buffer == nullptr) {
+    if (edit == nullptr || !edit->active) {
+        return STATUS_ERR_INVALID;
+    }
+    if (edit->buffer == nullptr) {
         return STATUS_ERR_INVALID;
     }
     Buffer* buffer = edit->buffer;
@@ -1235,7 +1259,10 @@ void buffer_mark_saved(Buffer* buffer) {
  * @param edit transaction handle to abort, or null for a no-op
  */
 void buffer_edit_abort(BufferEdit* edit) {
-    if (edit == nullptr || !edit->active || edit->buffer == nullptr) {
+    if (edit == nullptr || !edit->active) {
+        return;
+    }
+    if (edit->buffer == nullptr) {
         return;
     }
     Buffer* buffer = edit->buffer;
@@ -1402,7 +1429,10 @@ static ExecStatus check_save_conflict(
 ) {
     bool saving_own_path = override_path.len == 0 || slice_eq(override_path, current_path);
     if (!saving_own_path) {
-        return target->exists ? STATUS_ERR_CONFLICT : STATUS_OK;
+        if (target->exists) {
+            return STATUS_ERR_CONFLICT;
+        }
+        return STATUS_OK;
     }
     if (buffer->has_disk_stat) {
         if (!target->exists || !stat_matches_disk(&target->stat, &buffer->disk_stat)) {
@@ -1410,7 +1440,10 @@ static ExecStatus check_save_conflict(
         }
         return STATUS_OK;
     }
-    return target->exists ? STATUS_ERR_CONFLICT : STATUS_OK;
+    if (target->exists) {
+        return STATUS_ERR_CONFLICT;
+    }
+    return STATUS_OK;
 }
 
 /**
@@ -1440,7 +1473,10 @@ static ExecStatus save_atomic(
         fs_create_temp_sibling(scratch, target->resolved_path, &temp_path, &temp_fd, &perm_denied);
     if (status != STATUS_OK) {
         heap_buf_destroy(&temp_path);
-        return (perm_denied && target->exists) ? STATUS_OK : status;
+        if (perm_denied && target->exists) {
+            return STATUS_OK;
+        }
+        return status;
     }
     ByteSlice temp_slice = slice_from_parts(temp_path.data, temp_path.len);
     u64 written = 0;
@@ -1483,7 +1519,10 @@ static ExecStatus save_inplace(Buffer* buffer, Arena* scratch, const SaveTarget*
     if (status != STATUS_OK) {
         return status;
     }
-    u32 create_mode = target->exists ? target->stat.mode : 0644U;
+    u32 create_mode = 0644U;
+    if (target->exists) {
+        create_mode = target->stat.mode;
+    }
     i32 out_fd = -1;
     status = fs_open_write_inplace(scratch, target->resolved_path, create_mode, &out_fd);
     if (status != STATUS_OK) {
@@ -1491,7 +1530,8 @@ static ExecStatus save_inplace(Buffer* buffer, Arena* scratch, const SaveTarget*
     }
     u64 written = 0;
     status = write_tree_to_fd(buffer, out_fd, &written);
-    if (status == STATUS_OK && (!target->exists || target->stat.is_reg)) {
+    bool can_truncate = !target->exists || target->stat.is_reg;
+    if (status == STATUS_OK && can_truncate) {
         status = fs_truncate(out_fd, written);
     }
     if (status == STATUS_OK) {
@@ -1561,7 +1601,10 @@ static ExecStatus commit_save_metadata(
         }
     }
     ByteSlice current_path = byte_buffer_slice(buffer->file_path);
-    ByteSlice raw_path = override_path.len > 0 ? override_path : current_path;
+    ByteSlice raw_path = current_path;
+    if (override_path.len > 0) {
+        raw_path = override_path;
+    }
     if (raw_path.len == 0) {
         return STATUS_ERR_INVALID;
     }
