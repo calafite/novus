@@ -491,9 +491,9 @@ static ExecStatus probe_resolved_prefix(
     assert(scratch != nullptr);
     assert(out_descriptor != nullptr);
     const char* cpath = nullptr;
-    ExecStatus st = arena_push_cstr(scratch, path, &cpath);
-    if (st != STATUS_OK) {
-        return st;
+    ExecStatus status = arena_push_cstr(scratch, path, &cpath);
+    if (status != STATUS_OK) {
+        return status;
     }
     i32 descriptor = static_cast(
         i32, open(cpath, O_WRONLY | O_CREAT | O_CLOEXEC, static_cast(mode_t, create_mode & 07777U))
