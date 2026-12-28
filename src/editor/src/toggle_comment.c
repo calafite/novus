@@ -3,7 +3,7 @@
  * created: 2026-12-12
  * modified: 2026-12-28
  */
-#include "editor/toggle_comment.h"
+#include "toggle_comment.h"
 #include "workspace_internal.h"
 
 #include "buffer/buffer.h"
@@ -13,7 +13,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/textedit.h"
+#include "textedit.h"
 #include "selection/selection.h"
 
 #include <assert.h>

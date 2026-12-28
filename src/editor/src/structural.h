@@ -7,8 +7,8 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/job.h"
-#include "editor/workspace.h"
+#include "job.h"
+#include "workspace.h"
 #include "regex/regex.h"
 
 /**

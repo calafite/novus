@@ -9,7 +9,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/ex.h"
+#include "ex.h"
 #include "ui/theme.h"
 #include "workspace_internal.h"
 #include "syntax/lex.h"

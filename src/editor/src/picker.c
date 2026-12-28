@@ -3,7 +3,7 @@
  * created: 2026-11-06
  * modified: 2026-12-28
  */
-#include "editor/picker.h"
+#include "picker.h"
 
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -11,11 +11,11 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/grammar_install.h"
-#include "editor/keyhelp.h"
-#include "editor/keymap.h"
-#include "editor/lsp_cmd.h"
-#include "editor/msgbuf.h"
+#include "grammar_install.h"
+#include "keyhelp.h"
+#include "keymap.h"
+#include "lsp_cmd.h"
+#include "msgbuf.h"
 #include "lsp/feature.h"
 #include "picker_internal.h"
 #include "term/input.h"

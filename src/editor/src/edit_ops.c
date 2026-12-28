@@ -3,7 +3,7 @@
  * created: 2026-10-17
  * modified: 2026-12-28
  */
-#include "editor/edit_ops.h"
+#include "edit_ops.h"
 
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -12,7 +12,7 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
+#include "editor.h"
 #include "workspace_internal.h"
 #include "selection/edit.h"
 #include "selection/motion.h"

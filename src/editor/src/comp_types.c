@@ -3,7 +3,7 @@
  * created: 2026-12-04
  * modified: 2026-12-28
  */
-#include "editor/comp_types.h"
+#include "comp_types.h"
 
 #include "core/allocator.h"
 #include "core/byte_buffer.h"

@@ -3,7 +3,7 @@
  * created: 2026-11-19
  * modified: 2026-12-28
  */
-#include "editor/filter.h"
+#include "filter.h"
 #include "filter_internal.h"
 
 #include "buffer/buffer.h"
@@ -14,12 +14,12 @@
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/edit_ops.h"
-#include "editor/editor.h"
-#include "editor/ex.h"
-#include "editor/job.h"
-#include "editor/msgbuf.h"
-#include "editor/search.h"
+#include "edit_ops.h"
+#include "editor.h"
+#include "ex.h"
+#include "job.h"
+#include "msgbuf.h"
+#include "search.h"
 #include "selection/edit.h"
 #include "selection/selection.h"
 #include "workspace_internal.h"

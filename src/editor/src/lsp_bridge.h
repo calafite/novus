@@ -1,11 +1,11 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
-#include "editor/workspace.h"
+#include "workspace.h"
 #include "lsp/host_port.h"
 
 /**

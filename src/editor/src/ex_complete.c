@@ -3,7 +3,7 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "editor/ex.h"
+#include "ex.h"
 #include "ex_internal.h"
 
 #include "core/allocator.h"

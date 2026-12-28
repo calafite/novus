@@ -3,7 +3,7 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "editor/ex.h"
+#include "ex.h"
 #include "ex_internal.h"
 
 #include "core/allocator.h"
@@ -12,10 +12,10 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/keymap.h"
-#include "editor/search.h"
-#include "editor/structural.h"
-#include "editor/tree.h"
+#include "keymap.h"
+#include "search.h"
+#include "structural.h"
+#include "tree.h"
 #include "lsp/feature.h"
 #include "term/input.h"
 #include "text/grapheme.h"

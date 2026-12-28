@@ -9,7 +9,7 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/picker.h"
+#include "picker.h"
 
 /**
  * lazily allocate a byte buffer using allocator when slot is null.

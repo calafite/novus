@@ -3,7 +3,7 @@
  * created: 2026-12-27
  * modified: 2026-12-28
  */
-#include "editor/lsp_bridge.h"
+#include "lsp_bridge.h"
 
 #include "buffer/buffer.h"
 #include "config/config.h"
@@ -14,15 +14,15 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/comp_types.h"
-#include "editor/complete.h"
-#include "editor/config_bridge.h"
-#include "editor/editor.h"
-#include "editor/ex.h"
-#include "editor/lsp_cmd.h"
-#include "editor/picker.h"
-#include "editor/textedit.h"
-#include "editor/words.h"
+#include "comp_types.h"
+#include "complete.h"
+#include "config_bridge.h"
+#include "editor.h"
+#include "ex.h"
+#include "lsp_cmd.h"
+#include "picker.h"
+#include "textedit.h"
+#include "words.h"
 #include "workspace_internal.h"
 #include "lsp/host_port.h"
 #include "lsp/lsp.h"

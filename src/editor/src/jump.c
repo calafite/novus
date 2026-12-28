@@ -3,7 +3,7 @@
  * created: 2026-11-28
  * modified: 2026-12-28
  */
-#include "editor/jump.h"
+#include "jump.h"
 
 #include "buffer/change.h"
 #include "buffer/undo.h"

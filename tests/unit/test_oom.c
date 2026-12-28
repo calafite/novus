@@ -12,7 +12,7 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace.h"
 #include "fault_allocator.h"
 #include "lsp/lsp.h"
 #include "lsp/ui.h"

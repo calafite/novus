@@ -10,7 +10,7 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace.h"
 
 constexpr u32 FILTER_JOBS_MAX = 128;
 constexpr u32 FILTER_STDERR_CAP = 4096;

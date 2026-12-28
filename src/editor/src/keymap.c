@@ -3,7 +3,7 @@
  * created: 2026-10-17
  * modified: 2026-12-28
  */
-#include "editor/keymap.h"
+#include "keymap.h"
 
 #include "core/allocator.h"
 #include "core/byte_buffer.h"

@@ -8,7 +8,7 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
+#include "editor.h"
 #include "selection/motion.h"
 
 /**

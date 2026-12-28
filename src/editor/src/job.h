@@ -8,7 +8,7 @@
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace.h"
 #include "selection/selection.h"
 
 /**

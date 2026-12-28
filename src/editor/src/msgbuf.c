@@ -3,7 +3,7 @@
  * created: 2026-11-12
  * modified: 2026-12-28
  */
-#include "editor/msgbuf.h"
+#include "msgbuf.h"
 
 #include "core/mem.h"
 #include "core/slice.h"

@@ -10,7 +10,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/filter.h"
+#include "filter.h"
 #include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"

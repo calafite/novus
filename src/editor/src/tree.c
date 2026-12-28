@@ -3,7 +3,7 @@
  * created: 2026-12-03
  * modified: 2026-12-28
  */
-#include "editor/tree.h"
+#include "tree.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -12,10 +12,10 @@
 #include "core/fs.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/ex.h"
-#include "editor/feedback.h"
-#include "editor/keymap.h"
-#include "editor/msgbuf.h"
+#include "ex.h"
+#include "feedback.h"
+#include "keymap.h"
+#include "msgbuf.h"
 #include "term/input.h"
 #include "text/utf8.h"
 #include "tree_internal.h"

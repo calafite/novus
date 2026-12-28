@@ -8,7 +8,7 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/keymap.h"
+#include "keymap.h"
 #include "lsp/feature.h"
 #include "selection/motion.h"
 #include "term/input.h"

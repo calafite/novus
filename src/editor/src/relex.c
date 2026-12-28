@@ -3,7 +3,7 @@
  * created: 2026-11-15
  * modified: 2026-12-28
  */
-#include "editor/relex.h"
+#include "relex.h"
 
 #include "core/fs.h"
 #include "core/types.h"

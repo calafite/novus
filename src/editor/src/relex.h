@@ -1,12 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace.h"
 
 /**
  * reports whether any open buffer has pending incremental lexing or Tree-sitter

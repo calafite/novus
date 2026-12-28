@@ -6,7 +6,7 @@
 #include "workspace_internal.h"
 
 #include "core/slab.h"
-#include "editor/tree.h"
+#include "tree.h"
 #include "term/layout.h"
 
 #include <assert.h>

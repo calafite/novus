@@ -6,7 +6,7 @@
 #include "buffer/buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
+#include "editor.h"
 #include "selection/selection.h"
 #include "term/input.h"
 #include "editor_test_util.h"

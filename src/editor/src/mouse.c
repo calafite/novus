@@ -3,20 +3,20 @@
  * created: 2026-12-05
  * modified: 2026-12-28
  */
-#include "editor/mouse.h"
+#include "mouse.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/slab.h"
 #include "core/types.h"
-#include "editor/complete.h"
-#include "editor/edit_ops.h"
-#include "editor/editor.h"
-#include "editor/ex.h"
-#include "editor/insert.h"
-#include "editor/picker.h"
-#include "editor/tree.h"
+#include "complete.h"
+#include "edit_ops.h"
+#include "editor.h"
+#include "ex.h"
+#include "insert.h"
+#include "picker.h"
+#include "tree.h"
 #include "workspace_internal.h"
 #include "selection/cursor.h"
 #include "selection/geometry.h"

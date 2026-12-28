@@ -1,12 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace.h"
 
 /**
  * toggles line comments across all selected lines as one undoable edit.

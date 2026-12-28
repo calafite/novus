@@ -1,14 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
+#include "editor.h"
 #include "selection/motion.h"
 
 /**

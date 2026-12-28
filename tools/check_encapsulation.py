@@ -79,7 +79,6 @@ POSITIVE_HEADERS = (
     "config/langconf.h",
     "config/format.h",
     "editor/app.h",
-    "editor/workspace.h",
 )
 
 OPAQUE_TYPES = (
@@ -126,13 +125,21 @@ OPAQUE_TYPES = (
     ("config/toml_doc.h", "TomlDoc"),
     ("config/langconf.h", "LangConf"),
     ("config/format.h", "FormatState"),
-    ("editor/workspace.h", "Workspace"),
 )
 
 PRIVATE_HEADERS = (
     "piece_tree_internal.h",
     "store_internal.h",
     "workspace_internal.h",
+    "workspace.h",
+    "editor.h",
+    "session.h",
+    "picker.h",
+    "tree.h",
+    "render.h",
+    "ex.h",
+    "complete.h",
+    "keymap.h",
     "ucd_tables.h",
     "regex_internal.h",
     "syntax_internal.h",
@@ -192,6 +199,23 @@ def positive_probe_source(headers):
     return "\n".join(lines)
 
 
+def app_config_probe_source():
+    """build a positive probe verifying AppConfig is exposed by editor/app.h."""
+    return (
+        '#include "editor/app.h"\n'
+        "\n"
+        "int novus_app_config_probe(void);\n"
+        "\n"
+        "int novus_app_config_probe(void) {\n"
+        "    AppConfig config = {};\n"
+        "    if (config.skip_rc || config.skip_languages) {\n"
+        "        return 1;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+
 def opaque_probe_source(header, type_name):
     """build a negative probe applying sizeof to an opaque type."""
     return (
@@ -238,6 +262,12 @@ def run_all_probes(root, compiler):
     if positive.returncode != 0:
         detail = positive.stderr.strip() or f"exit {positive.returncode}"
         failures.append(f"positive client probe failed:\n{detail}")
+
+    probe_count += 1
+    app_config = run_compiler(compiler, include_flags, app_config_probe_source())
+    if app_config.returncode != 0:
+        detail = app_config.stderr.strip() or f"exit {app_config.returncode}"
+        failures.append(f"AppConfig probe failed:\n{detail}")
 
     for header, type_name in OPAQUE_TYPES:
         probe_count += 1

@@ -3,7 +3,7 @@
  * created: 2026-12-07
  * modified: 2026-12-28
  */
-#include "editor/grammar_install.h"
+#include "grammar_install.h"
 
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -13,9 +13,9 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/grammar_cmd.h"
-#include "editor/msgbuf.h"
-#include "editor/picker.h"
+#include "grammar_cmd.h"
+#include "msgbuf.h"
+#include "picker.h"
 #include "workspace_internal.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"

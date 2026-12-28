@@ -3,7 +3,7 @@
  * created: 2026-10-15
  * modified: 2026-12-28
  */
-#include "editor/registers.h"
+#include "registers.h"
 
 #include "core/allocator.h"
 #include "core/byte_buffer.h"

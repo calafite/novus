@@ -9,9 +9,9 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
-#include "editor/job.h"
-#include "editor/workspace.h"
+#include "editor.h"
+#include "job.h"
+#include "workspace.h"
 #include "regex/regex.h"
 
 /**

@@ -6,7 +6,7 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/ex.h"
+#include "ex.h"
 #include "workspace_internal.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"

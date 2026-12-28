@@ -3,7 +3,7 @@
  * created: 2026-12-27
  * modified: 2026-12-28
  */
-#include "editor/config_bridge.h"
+#include "config_bridge.h"
 
 #include "config/config_port.h"
 #include "config/format.h"
@@ -14,11 +14,11 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/ex.h"
-#include "editor/filter.h"
-#include "editor/grammar_cmd.h"
-#include "editor/keymap.h"
-#include "editor/picker.h"
+#include "ex.h"
+#include "filter.h"
+#include "grammar_cmd.h"
+#include "keymap.h"
+#include "picker.h"
 #include "workspace_internal.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"

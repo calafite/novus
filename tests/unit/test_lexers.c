@@ -8,7 +8,7 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/ex.h"
+#include "ex.h"
 #include "workspace_internal.h"
 #include "syntax/lex.h"
 #include "lex_shell.h"

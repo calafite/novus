@@ -3,7 +3,7 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "editor/render.h"
+#include "render.h"
 #include "render_internal.h"
 
 #include "buffer/buffer.h"
@@ -12,8 +12,8 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/picker.h"
-#include "editor/tree.h"
+#include "picker.h"
+#include "tree.h"
 #include "term/grid.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"

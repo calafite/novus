@@ -3,7 +3,7 @@
  * created: 2026-12-04
  * modified: 2026-12-28
  */
-#include "editor/words.h"
+#include "words.h"
 
 #include "buffer/buffer.h"
 #include "buffer/change.h"

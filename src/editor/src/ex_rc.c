@@ -3,7 +3,7 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "editor/ex.h"
+#include "ex.h"
 #include "ex_internal.h"
 
 #include "config/langconf.h"
@@ -14,10 +14,10 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/feedback.h"
-#include "editor/filter.h"
-#include "editor/msgbuf.h"
-#include "editor/structural.h"
+#include "feedback.h"
+#include "filter.h"
+#include "msgbuf.h"
+#include "structural.h"
 #include "workspace_internal.h"
 
 #include <assert.h>

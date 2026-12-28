@@ -1,14 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/msgbuf.h"
-#include "editor/workspace.h"
+#include "msgbuf.h"
+#include "workspace.h"
 
 /**
  * appends a byte count formatted with binary size units for status messages,

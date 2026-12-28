@@ -9,7 +9,7 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace.h"
 
 /**
  * configures a language server shell command for a language from tokenized command arguments.

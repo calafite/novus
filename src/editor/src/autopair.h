@@ -1,12 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/types.h"
-#include "editor/editor.h"
+#include "editor.h"
 
 /**
  * inserts a typed scalar across all active cursors while applying automatic

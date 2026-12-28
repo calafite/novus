@@ -9,7 +9,7 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/config_bridge.h"
+#include "config_bridge.h"
 #include "workspace_internal.h"
 #include "test_harness.h"
 

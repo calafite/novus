@@ -1,15 +1,15 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/keymap.h"
-#include "editor/picker.h"
+#include "keymap.h"
+#include "picker.h"
 
 typedef struct Workspace Workspace;
 

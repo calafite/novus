@@ -3,7 +3,7 @@
  * created: 2026-11-10
  * modified: 2026-12-28
  */
-#include "editor/search.h"
+#include "search.h"
 
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -14,11 +14,11 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
-#include "editor/ex.h"
-#include "editor/job.h"
-#include "editor/msgbuf.h"
-#include "editor/registers.h"
+#include "editor.h"
+#include "ex.h"
+#include "job.h"
+#include "msgbuf.h"
+#include "registers.h"
 #include "workspace_internal.h"
 #include "regex/regex.h"
 #include "selection/motion.h"

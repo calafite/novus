@@ -3,17 +3,17 @@
  * created: 2026-12-05
  * modified: 2026-12-28
  */
-#include "editor/keyhelp.h"
+#include "keyhelp.h"
 
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
-#include "editor/ex.h"
-#include "editor/keymap.h"
-#include "editor/picker.h"
+#include "editor.h"
+#include "ex.h"
+#include "keymap.h"
+#include "picker.h"
 #include "workspace_internal.h"
 
 #include <assert.h>

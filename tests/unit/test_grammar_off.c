@@ -7,7 +7,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "buffer/buffer.h"
-#include "editor/ex.h"
+#include "ex.h"
 #include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "test_harness.h"

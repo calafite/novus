@@ -51,6 +51,8 @@ class EncapsulationCheckTest(unittest.TestCase):
         for header in self.tool.POSITIVE_HEADERS:
             module, rel = header.split("/", 1)
             lines = ["#pragma once"]
+            if header == "editor/app.h":
+                lines.append("typedef struct { bool skip_rc; bool skip_languages; } AppConfig;")
             for type_name in types_by_header.get(header, []):
                 lines.append(f"typedef struct {type_name} {type_name};")
             self.write_header(f"{module}/include/{module}/{rel}", "\n".join(lines) + "\n")
@@ -73,7 +75,7 @@ class EncapsulationCheckTest(unittest.TestCase):
         """accept the real repository headers and reject all private internals."""
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = 1 + len(self.tool.OPAQUE_TYPES) + len(self.tool.PRIVATE_HEADERS)
+        expected = 2 + len(self.tool.OPAQUE_TYPES) + len(self.tool.PRIVATE_HEADERS)
         self.assertIn(f"{expected}/{expected} probes passed", result.stdout)
 
     def test_minimal_compliant_fixture_passes(self):

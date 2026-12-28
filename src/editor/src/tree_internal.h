@@ -10,8 +10,8 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/msgbuf.h"
-#include "editor/tree.h"
+#include "msgbuf.h"
+#include "tree.h"
 #include "workspace_internal.h"
 
 #include <assert.h>

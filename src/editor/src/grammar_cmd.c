@@ -3,7 +3,7 @@
  * created: 2026-11-22
  * modified: 2026-12-28
  */
-#include "editor/grammar_cmd.h"
+#include "grammar_cmd.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -12,7 +12,7 @@
 #include "core/fs.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/msgbuf.h"
+#include "msgbuf.h"
 #include "workspace_internal.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"

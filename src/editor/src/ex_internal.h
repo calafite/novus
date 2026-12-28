@@ -10,7 +10,7 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/filter.h"
+#include "filter.h"
 #include "workspace_internal.h"
 
 constexpr u32 EX_MAX_ARGS = 32U;

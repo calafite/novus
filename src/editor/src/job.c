@@ -3,14 +3,14 @@
  * created: 2026-11-10
  * modified: 2026-12-28
  */
-#include "editor/job.h"
+#include "job.h"
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "core/fs.h"
 #include "core/types.h"
-#include "editor/search.h"
-#include "editor/structural.h"
+#include "search.h"
+#include "structural.h"
 #include "workspace_internal.h"
 #include "regex/regex.h"
 #include "selection/selection.h"

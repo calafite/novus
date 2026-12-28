@@ -3,12 +3,12 @@
  * created: 2026-12-01
  * modified: 2026-12-28
  */
-#include "editor/feedback.h"
+#include "feedback.h"
 
 #include "buffer/buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/msgbuf.h"
+#include "msgbuf.h"
 #include "workspace_internal.h"
 
 #include <assert.h>

@@ -7,7 +7,7 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/popup.h"
+#include "popup.h"
 #include "term/grid.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"

@@ -3,7 +3,7 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "editor/render.h"
+#include "render.h"
 #include "render_internal.h"
 
 #include "buffer/buffer.h"
@@ -12,10 +12,10 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
-#include "editor/filter.h"
-#include "editor/grammar_install.h"
-#include "editor/job.h"
+#include "editor.h"
+#include "filter.h"
+#include "grammar_install.h"
+#include "job.h"
 #include "lsp/diag.h"
 #include "lsp/overlay.h"
 #include "selection/scan.h"

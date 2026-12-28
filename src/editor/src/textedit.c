@@ -3,7 +3,7 @@
  * created: 2026-11-28
  * modified: 2026-12-28
  */
-#include "editor/textedit.h"
+#include "textedit.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"

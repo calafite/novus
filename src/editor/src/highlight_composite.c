@@ -3,7 +3,7 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "editor/highlight_composite.h"
+#include "highlight_composite.h"
 
 #include "core/allocator.h"
 #include "core/types.h"

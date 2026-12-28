@@ -3,7 +3,7 @@
  * created: 2026-11-28
  * modified: 2026-12-28
  */
-#include "editor/complete.h"
+#include "complete.h"
 
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -11,13 +11,13 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/comp_paths.h"
-#include "editor/comp_types.h"
-#include "editor/edit_ops.h"
-#include "editor/editor.h"
-#include "editor/picker.h"
-#include "editor/textedit.h"
-#include "editor/words.h"
+#include "comp_paths.h"
+#include "comp_types.h"
+#include "edit_ops.h"
+#include "editor.h"
+#include "picker.h"
+#include "textedit.h"
+#include "words.h"
 #include "workspace_internal.h"
 #include "lsp/feature.h"
 #include "lsp/host.h"

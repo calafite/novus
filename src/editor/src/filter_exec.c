@@ -3,7 +3,7 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "editor/filter.h"
+#include "filter.h"
 #include "filter_internal.h"
 
 #include "config/config.h"
@@ -13,10 +13,10 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/config_bridge.h"
-#include "editor/editor.h"
-#include "editor/job.h"
-#include "editor/msgbuf.h"
+#include "config_bridge.h"
+#include "editor.h"
+#include "job.h"
+#include "msgbuf.h"
 #include "workspace_internal.h"
 
 #include <assert.h>

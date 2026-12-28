@@ -3,7 +3,7 @@
  * created: 2026-12-10
  * modified: 2026-12-28
  */
-#include "editor/gitsigns.h"
+#include "gitsigns.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -13,7 +13,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/lsp_cmd.h"
+#include "lsp_cmd.h"
 #include "workspace_internal.h"
 #include "git/gitdiff.h"
 #include "selection/selection.h"

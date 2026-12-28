@@ -7,9 +7,9 @@
 
 #include "core/arena.h"
 #include "core/types.h"
-#include "editor/editor.h"
-#include "editor/keymap.h"
-#include "editor/workspace.h"
+#include "editor.h"
+#include "keymap.h"
+#include "workspace.h"
 #include "term/grid.h"
 #include "term/layout.h"
 #include "ui/hit_map.h"

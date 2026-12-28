@@ -8,7 +8,7 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace.h"
 #include "term/input.h"
 
 /**

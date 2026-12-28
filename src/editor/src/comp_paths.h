@@ -1,13 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/comp_types.h"
+#include "comp_types.h"
 
 constexpr u32 COMP_PATH_SCAN_MAX = 512;
 

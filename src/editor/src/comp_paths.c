@@ -3,7 +3,7 @@
  * created: 2026-12-04
  * modified: 2026-12-28
  */
-#include "editor/comp_paths.h"
+#include "comp_paths.h"
 
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -12,7 +12,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/comp_types.h"
+#include "comp_types.h"
 
 #include <assert.h>
 

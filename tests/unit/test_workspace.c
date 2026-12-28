@@ -11,7 +11,7 @@
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/editor.h"
+#include "editor.h"
 #include "workspace_internal.h"
 #include "selection/selection.h"
 #include "term/layout.h"

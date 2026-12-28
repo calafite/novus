@@ -8,7 +8,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/ex.h"
+#include "ex.h"
 #include "workspace_internal.h"
 #include "editor_test_util.h"
 #include "test_harness.h"

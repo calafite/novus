@@ -7,12 +7,12 @@
 
 #include "core/arena.h"
 #include "core/types.h"
-#include "editor/editor.h"
+#include "editor.h"
 #include "workspace_internal.h"
 #include "selection/cursor.h"
 #include "term/grid.h"
 #include "term/layout.h"
-#include "editor/render.h"
+#include "render.h"
 #include "text/width.h"
 
 typedef struct {

@@ -1,13 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-12
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "workspace.h"
 
 /**
  * fixed-capacity scratch buffer for composing a single status line message

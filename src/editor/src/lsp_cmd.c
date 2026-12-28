@@ -4,7 +4,7 @@
  * modified: 2026-12-28
  */
 
-#include "editor/lsp_cmd.h"
+#include "lsp_cmd.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -12,8 +12,8 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/jump.h"
-#include "editor/msgbuf.h"
+#include "jump.h"
+#include "msgbuf.h"
 #include "workspace_internal.h"
 #include "lsp/diag.h"
 #include "lsp/host.h"

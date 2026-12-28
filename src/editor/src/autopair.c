@@ -3,7 +3,7 @@
  * created: 2026-12-04
  * modified: 2026-12-28
  */
-#include "editor/autopair.h"
+#include "autopair.h"
 
 #include "buffer/buffer.h"
 #include "config/langconf.h"
@@ -12,10 +12,10 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/edit_ops.h"
-#include "editor/editor.h"
-#include "editor/insert.h"
-#include "editor/words.h"
+#include "edit_ops.h"
+#include "editor.h"
+#include "insert.h"
+#include "words.h"
 #include "workspace_internal.h"
 #include "selection/edit.h"
 #include "selection/selection.h"

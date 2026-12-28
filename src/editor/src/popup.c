@@ -3,11 +3,11 @@
  * created: 2026-11-28
  * modified: 2026-12-28
  */
-#include "editor/popup.h"
+#include "popup.h"
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/complete.h"
+#include "complete.h"
 #include "lsp/ui.h"
 #include "popup_internal.h"
 #include "term/grid.h"
