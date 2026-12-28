@@ -1,4 +1,9 @@
 /*
+ * author: Walter Linhares
+ * created: 2026-11-27
+ * modified: 2026-12-28
+ */
+/*
  * A scripted language server for the client tests. It speaks Content-Length framed JSON-RPC on
  * stdio and rebuilds the document from what it receives, so a test can compare that copy with
  * the editor's buffer.
@@ -398,20 +403,24 @@ static void reply_scripted(const char* method, yyjson_val* id) {
                 bytes_add(&raw, chunk, got);
             }
             fclose(f);
-            char* at = raw.data != nullptr ? raw.data : "";
-            while (*at == '#') {
-                char* nl = strchr(at, '\n');
-                if (nl != nullptr) {
-                    *nl = 0;
+            if (raw.data != nullptr) {
+                char* at = raw.data;
+                while (*at == '#') {
+                    char* nl = strchr(at, '\n');
+                    if (nl != nullptr) {
+                        *nl = 0;
+                    }
+                    if (strncmp(at, "#delay ", 7) == 0) {
+                        delay_ms = (uint32_t)strtoul(at + 7, nullptr, 10);
+                    } else if (strncmp(at, "#error ", 7) == 0) {
+                        error = strdup(at + 7);
+                    }
+                    at = nl != nullptr ? nl + 1 : at + strlen(at);
                 }
-                if (strncmp(at, "#delay ", 7) == 0) {
-                    delay_ms = (uint32_t)strtoul(at + 7, nullptr, 10);
-                } else if (strncmp(at, "#error ", 7) == 0) {
-                    error = strdup(at + 7);
-                }
-                at = nl != nullptr ? nl + 1 : at + strlen(at);
+                replace_uri(&result, at);
+            } else {
+                replace_uri(&result, "");
             }
-            replace_uri(&result, at);
             free(raw.data);
         }
     }

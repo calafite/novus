@@ -84,9 +84,8 @@ static void dump_state(T* t) {
         }
     }
     const LspDoc* doc = fx_slot(&t->fx)->lsp;
-    fprintf(
-        stderr, "doc state %u version %u\n", (unsigned)lsp_doc_state(doc), lsp_doc_version(doc)
-    );
+    LspDocState state = lsp_doc_state(doc);
+    fprintf(stderr, "doc state %u version %u\n", (unsigned)state, lsp_doc_version(doc));
 }
 
 #define WAIT_UNTIL(t, cond) \
@@ -186,9 +185,9 @@ static ExecStatus ex(T* t, const char* line) {
     return ex_exec_line(t->fx.ws, t->fx.frame, slice_from_cstr(line));
 }
 
-static void exf(T* t, const char* fmt, const char* a, const char* b) {
+static void ex_open(T* t, const char* path) {
     char line[2048];
-    test_fmt(line, sizeof(line), fmt, a, b);
+    test_fmt(line, sizeof(line), "e %s", path);
     TEST_ASSERT(ex(t, line) == STATUS_OK);
 }
 
@@ -239,7 +238,7 @@ static void t_init(T* t, const char* flags) {
 static void t_open(T* t, const char* name, const char* content) {
     test_fmt(t->file, sizeof(t->file), "%s/%s", t->dir, name);
     write_file(t->file, content);
-    exf(t, "e %s%s", t->file, "");
+    ex_open(t, t->file);
     fx_view(&t->fx)->cfg.show_line_numbers = false;
     fx_view(&t->fx)->cfg.wordwrap = false;
 }
@@ -971,7 +970,7 @@ static void test_inlay_hint_definition_falls_back_during_edit_group(void) {
  * optional editing invalidates the response metadata before navigation. the fake server supplies
  * a normal definition and the test verifies its jump and request.
  */
-static void hint_fallback_case(const char* part, bool edit) {
+static void hint_fallback_case(const char* prefix, const char* suffix, bool edit) {
     T t = { 0 };
     start(&t, "utf-16", "", "let x = 1;\n");
     modern_ui(&t);
@@ -982,7 +981,11 @@ static void hint_fallback_case(const char* part, bool edit) {
     char definition[800];
     test_fmt(uri, sizeof(uri), "file://%s", t.file);
     test_fmt(definition_uri, sizeof(definition_uri), "file://%s", t.file);
-    test_fmt(label_part, sizeof(label_part), part, uri);
+    if (suffix != nullptr) {
+        test_fmt(label_part, sizeof(label_part), "%s%s%s", prefix, uri, suffix);
+    } else {
+        test_fmt(label_part, sizeof(label_part), "%s", prefix);
+    }
     test_fmt(
         hint, sizeof(hint), "[{\"position\":{\"line\":0,\"character\":5},\"label\":[%s]}]",
         label_part
@@ -1005,15 +1008,14 @@ static void hint_fallback_case(const char* part, bool edit) {
 
 /* verifies fallback for absent, malformed, non-file and stale locations. */
 static void test_inlay_hint_definition_fallbacks(void) {
-    hint_fallback_case("{\"value\":\"label\"}", false);
+    hint_fallback_case("{\"value\":\"label\"}", nullptr, false);
     hint_fallback_case(
-        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
-        "\"range\":{\"start\":{},\"end\":{}}}}",
-        false
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://",
+        "\",\"range\":{\"start\":{},\"end\":{}}}}", false
     );
     hint_fallback_case(
-        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
-        "\"range\":{\"start\":{\"line\":0,\"character\":99},"
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://",
+        "\",\"range\":{\"start\":{\"line\":0,\"character\":99},"
         "\"end\":{\"line\":0,\"character\":100}}}}",
         false
     );
@@ -1021,11 +1023,11 @@ static void test_inlay_hint_definition_fallbacks(void) {
         "{\"value\":\"label\",\"location\":{\"uri\":\"https://example.test/a\","
         "\"range\":{\"start\":{\"line\":0,\"character\":7},"
         "\"end\":{\"line\":0,\"character\":8}}}}",
-        false
+        nullptr, false
     );
     hint_fallback_case(
-        "{\"value\":\"label\",\"location\":{\"uri\":\"file://%s\","
-        "\"range\":{\"start\":{\"line\":0,\"character\":7},"
+        "{\"value\":\"label\",\"location\":{\"uri\":\"file://",
+        "\",\"range\":{\"start\":{\"line\":0,\"character\":7},"
         "\"end\":{\"line\":0,\"character\":8}}}}",
         true
     );

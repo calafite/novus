@@ -145,8 +145,9 @@ static void differential_horizontal(
 }
 
 static MotionSpec random_motion(uint64_t* rng) {
+    uint64_t kind_raw = rng_range(rng, MOTION_GOTO_FIRST_NONBLANK + 1);
     MotionSpec spec = {
-        .kind = (MotionKind)rng_range(rng, MOTION_GOTO_FIRST_NONBLANK + 1),
+        .kind = (MotionKind)kind_raw,
         .count = (uint32_t)(1 + rng_range(rng, 3)),
         .extend = rng_range(rng, 2) == 0,
         .target = slice_from_cstr(TARGETS[rng_range(rng, TARGET_COUNT)]),

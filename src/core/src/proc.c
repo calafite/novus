@@ -428,6 +428,23 @@ static ExecStatus launch_child_pipes(
 }
 
 /**
+ * return true when error_code indicates a non-blocking operation would block.
+ *
+ * guards against EAGAIN and EWOULDBLOCK sharing a value on Linux glibc.
+ *
+ * @param error_code POSIX errno value captured from read or write
+ * @return true when the caller should retry after readiness notification
+ */
+[[nodiscard]] static bool is_would_block(i32 error_code) {
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+    if (error_code == EWOULDBLOCK) {
+        return true;
+    }
+#endif
+    return error_code == EAGAIN;
+}
+
+/**
  * read available bytes from a child stdout or stderr pipe without blocking.
  *
  * returns PROC_IO_CLOSED when process is null, the stream is closed, or EOF is reached.
@@ -466,7 +483,7 @@ static ExecStatus launch_child_pipes(
         if (error_code == EINTR) {
             continue;
         }
-        if (error_code == EAGAIN || error_code == EWOULDBLOCK) {
+        if (is_would_block(error_code)) {
             return (ProcIo){ .count = 0, .status = PROC_IO_AGAIN };
         }
         return (ProcIo){ .count = 0, .status = PROC_IO_ERROR };
@@ -500,7 +517,7 @@ static ExecStatus launch_child_pipes(
         if (error_code == EINTR) {
             continue;
         }
-        if (error_code == EAGAIN || error_code == EWOULDBLOCK) {
+        if (is_would_block(error_code)) {
             return (ProcIo){ .count = 0, .status = PROC_IO_AGAIN };
         }
         if (error_code == EPIPE) {

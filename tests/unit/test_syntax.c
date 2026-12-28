@@ -361,12 +361,22 @@ static void test_c_span_capacity_is_bounded(void) {
 
 static void append_lines(ByteBuffer* text, uint32_t count, const char* format) {
     for (uint32_t i = 0; i < count; i += 1U) {
-        char line[128];
-        int32_t len = snprintf(line, sizeof(line), format, i, i);
-        TEST_ASSERT(len > 0);
-        TEST_ASSERT(
-            byte_buffer_append(text, slice_from_parts((const u8*)line, (uint64_t)len)) == STATUS_OK
-        );
+        char num[16];
+        int32_t num_len = snprintf(num, sizeof(num), "%u", i);
+        TEST_ASSERT(num_len > 0);
+        ByteSlice num_slice = slice_from_parts((const u8*)num, (uint64_t)num_len);
+        const char* cur = format;
+        for (;;) {
+            const char* ph = strstr(cur, "%u");
+            if (ph == nullptr) {
+                TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(cur)) == STATUS_OK);
+                break;
+            }
+            ByteSlice prefix = slice_from_parts((const u8*)cur, (uint64_t)(ph - cur));
+            TEST_ASSERT(byte_buffer_append(text, prefix) == STATUS_OK);
+            TEST_ASSERT(byte_buffer_append(text, num_slice) == STATUS_OK);
+            cur = ph + 2;
+        }
     }
 }
 

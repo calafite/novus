@@ -216,6 +216,9 @@ void arena_rewind(Arena* arena, ArenaMark mark) {
         target = target->next;
     }
     assert(target != nullptr);
+    if (target == nullptr) {
+        return;
+    }
     assert(mark.used <= target->capacity);
     if (target == arena->current) {
         assert(mark.used <= target->used);

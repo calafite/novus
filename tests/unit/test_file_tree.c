@@ -1226,7 +1226,7 @@ static void test_render_ascii_and_nerd(void) {
             TEST_ASSERT(find_row(fx, "noise.log") < 0 && find_row(fx, "build") < 0);
             TEST_ASSERT(find_row(fx, ".hidden") < 0);
             TEST_ASSERT(row_has(fx, 19, " TREE "));
-            TEST_ASSERT(fx_cell_is(fx, 5, cols, icons ? "\xE2\x94\x82" : "\xE2\x94\x82"));
+            TEST_ASSERT(fx_cell_is(fx, 5, cols, "\xE2\x94\x82"));
             TEST_ASSERT(fx_cell_is(fx, 12, cols, "\xE2\x94\x82"));
             if (icons) {
                 TEST_ASSERT(row_has(fx, (uint16_t)deep, "\xE2\x94\x9C"));

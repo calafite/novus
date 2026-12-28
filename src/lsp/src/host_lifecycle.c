@@ -836,8 +836,8 @@ static void read_semantic_tokens(LspServer* server, yyjson_val* caps) {
         if (item == nullptr) {
             break;
         }
-        server->sem_legend[server->sem_legend_len] =
-            static_cast(u8, sem_token_kind(lsp_json_slice(item)));
+        TokenKind kind = sem_token_kind(lsp_json_slice(item));
+        server->sem_legend[server->sem_legend_len] = static_cast(u8, kind);
         server->sem_legend_len += 1U;
     }
 }

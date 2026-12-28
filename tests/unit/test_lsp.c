@@ -79,9 +79,8 @@ static void dump_state(T* t) {
         }
     }
     const LspDoc* doc = fx_slot(&t->fx)->lsp;
-    fprintf(
-        stderr, "doc state %u version %u\n", (unsigned)lsp_doc_state(doc), lsp_doc_version(doc)
-    );
+    LspDocState state = lsp_doc_state(doc);
+    fprintf(stderr, "doc state %u version %u\n", (unsigned)state, lsp_doc_version(doc));
 }
 
 #define WAIT_UNTIL(t, cond) \
@@ -197,9 +196,9 @@ static ExecStatus ex(T* t, const char* line) {
     return ex_exec_line(t->fx.ws, t->fx.frame, slice_from_cstr(line));
 }
 
-static void exf(T* t, const char* fmt, const char* a, const char* b) {
+static void ex_open(T* t, const char* path) {
     char line[2048];
-    test_fmt(line, sizeof(line), fmt, a, b);
+    test_fmt(line, sizeof(line), "e %s", path);
     TEST_ASSERT(ex(t, line) == STATUS_OK);
 }
 
@@ -247,7 +246,7 @@ static void t_init(T* t, const char* flags) {
 static void t_open(T* t, const char* name, const char* content) {
     test_fmt(t->file, sizeof(t->file), "%s/%s", t->dir, name);
     write_file(t->file, content);
-    exf(t, "e %s%s", t->file, "");
+    ex_open(t, t->file);
     t->fx.ws->msg_log->message_len = 0;
     fx_view(&t->fx)->cfg.show_line_numbers = false;
     fx_view(&t->fx)->cfg.wordwrap = false;
@@ -495,10 +494,10 @@ static void test_root_detection(void) {
     TEST_ASSERT(ex(&t, line) == STATUS_OK);
     test_fmt(path, sizeof(path), "%s/proj/src/a.fk", t.dir);
     write_file(path, "x\n");
-    exf(&t, "e %s%s", path, "");
+    ex_open(&t, path);
     test_fmt(path, sizeof(path), "%s/proj/src/b.fk", t.dir);
     write_file(path, "y\n");
-    exf(&t, "e %s%s", path, "");
+    ex_open(&t, path);
     TEST_ASSERT(server_count(&t) == 1U);
     test_fmt(cmd, sizeof(cmd), "%s/proj", t.dir);
     LspServerInfo s0 = { 0 };
@@ -506,7 +505,7 @@ static void test_root_detection(void) {
     TEST_ASSERT(slice_eq(s0.root, slice_from_cstr(cmd)));
     test_fmt(path, sizeof(path), "%s/n/c.fk", t.dir);
     write_file(path, "z\n");
-    exf(&t, "e %s%s", path, "");
+    ex_open(&t, path);
     TEST_ASSERT(server_count(&t) == 2U);
     t_destroy(&t);
 }

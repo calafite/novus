@@ -45,9 +45,9 @@ static ExecStatus run_line(Fx* fx, const char* line) {
     return ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line));
 }
 
-static ExecStatus run_linef(Fx* fx, const char* fmt, const char* a, const char* b) {
+static ExecStatus run_line_arg(Fx* fx, const char* cmd, const char* arg) {
     char line[512];
-    int32_t n = snprintf(line, sizeof(line), fmt, a, b);
+    int32_t n = snprintf(line, sizeof(line), "%s %s", cmd, arg);
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(line));
     return run_line(fx, line);
 }
@@ -396,7 +396,7 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
         grammar_id_is_null(grammar_detect(fx.ws->grammars, slice_from_cstr(path_c), slice_empty()))
     );
 
-    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_OK);
     BufferSlot* slot = ws_buffer(fx.ws, before);
     TEST_ASSERT(grammar_parse_is_active(slot->gparse));
     TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PLAIN);
@@ -460,7 +460,7 @@ static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
 
     TEST_ASSERT(run_line(&fx, "language json ext py") == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
-    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_OK);
     TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PLAIN);
 
@@ -501,24 +501,24 @@ static void test_directive_errors(const GrammarArgs* args) {
     TEST_ASSERT(!grammar_lang_is_loaded(fx.ws->grammars, json));
 
     TEST_ASSERT(run_line(&fx, "language other ext o") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "grammar other %s%s", args->module_path, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "grammar other", args->module_path) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "missing symbol tree_sitter_other"));
 
     const char* fixture_dir = args->abi_path;
     TEST_ASSERT(run_line(&fx, "language too-new ext n") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "grammar too-new %s%s", fixture_dir, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "grammar too-new", fixture_dir) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "missing symbol tree_sitter_too_new"));
     TEST_ASSERT(run_line(&fx, "language toonew ext n") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "grammar toonew %s%s", fixture_dir, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "grammar toonew", fixture_dir) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "ABI version 99 outside supported 13..15"));
     TEST_ASSERT(run_line(&fx, "language tooold ext n") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "grammar tooold %s%s", fixture_dir, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "grammar tooold", fixture_dir) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "ABI version 12 outside supported 13..15"));
 
     TEST_ASSERT(run_line(&fx, "highlights json /nonexistent.scm") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "no such file /nonexistent.scm"));
-    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "already loaded"));
     fx_destroy(&fx);
 }
@@ -536,19 +536,19 @@ static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_OK);
 
     write_text(path, "(string) @string\n(bogus_node) @x\n");
-    TEST_ASSERT(run_linef(&fx, "highlights json %s%s", path, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "highlights json", path) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "highlights json: unknown node type at offset 18"));
     TEST_ASSERT(message_has(&fx, "line 2"));
 
     write_text(path, "(string @string\n");
-    TEST_ASSERT(run_linef(&fx, "highlights json %s%s", path, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "highlights json", path) == STATUS_ERR_INVALID);
     TEST_ASSERT(message_has(&fx, "syntax error at offset"));
 
     write_text(path, "(pair key: (string) @bad.field.nope extra) @y\n");
-    TEST_ASSERT(run_linef(&fx, "highlights json %s%s", path, "") == STATUS_ERR_INVALID);
+    TEST_ASSERT(run_line_arg(&fx, "highlights json", path) == STATUS_ERR_INVALID);
 
     write_text(
         path, "(number) @number\n"
@@ -556,7 +556,7 @@ static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
               "((string) @type (#match? @type \"(\"))\n"
               "((null) @keyword (#set! priority 105) (#is-not? local))\n"
     );
-    TEST_ASSERT(run_linef(&fx, "highlights json %s%s", path, "") == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "highlights json", path) == STATUS_OK);
     TEST_ASSERT(message_has(&fx, "2 pattern(s) ignored"));
 
     keys(&fx, "i[1, \"abc\", null]<Esc>");
@@ -579,8 +579,8 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 8, 60);
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "highlights json %s%s", args->highlights_path, "") == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "highlights json", args->highlights_path) == STATUS_OK);
     keys(&fx, "i{\"a\": 12, \"b\": true}<Esc>");
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
     fx.ws->timing.syntax_render_ns = UINT64_MAX;
@@ -692,11 +692,11 @@ static void test_completion_lists_user_languages(const GrammarArgs* args) {
     keys(&fx, ":set syntax jsona<Tab>");
     TEST_ASSERT(prompt_is(&fx, "set syntax jsona"));
     keys(&fx, "<Esc>");
-    TEST_ASSERT(run_linef(&fx, "grammar jsonalt %s%s", args->alias_path, "") == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "grammar jsonalt", args->alias_path) == STATUS_OK);
     keys(&fx, ":set syntax jsona<Tab>");
     TEST_ASSERT(prompt_is(&fx, "set syntax jsonalt"));
     keys(&fx, "<Esc>");
-    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_OK);
     keys(&fx, ":set syntax js<Tab>");
     bool first_is_json = prompt_is(&fx, "set syntax json");
     TEST_ASSERT(first_is_json || prompt_is(&fx, "set syntax jsonalt"));
@@ -717,7 +717,7 @@ static void test_reload_resets_tree(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
-    TEST_ASSERT(run_linef(&fx, "grammar json %s%s", args->module_path, "") == STATUS_OK);
+    TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_OK);
     BufferId id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
     BufferSlot* slot = ws_buffer(fx.ws, id);

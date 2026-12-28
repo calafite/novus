@@ -439,9 +439,11 @@ static void run_edit(
     RefSet pre = { 0 };
     set_to_ref(set, &pre);
 
+    uint64_t kind_raw = rng_range(rng, 3);
+    uint64_t landing_raw = rng_range(rng, 4);
     SelEditSpec spec = {
-        .kind = (SelEditKind)rng_range(rng, 3),
-        .landing = (SelLanding)rng_range(rng, 4),
+        .kind = (SelEditKind)kind_raw,
+        .landing = (SelLanding)landing_raw,
     };
     ByteSlice texts[MAX_SELS];
     uint64_t text_count = 0;

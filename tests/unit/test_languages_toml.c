@@ -151,9 +151,9 @@ static ExecStatus ex(T* t, const char* line) {
     return ex_exec_line(t->fx.ws, t->fx.frame, slice_from_cstr(line));
 }
 
-static void exf(T* t, const char* fmt, const char* a) {
+static void ex_cmd(T* t, const char* cmd, const char* arg) {
     char line[2048];
-    int32_t n = snprintf(line, sizeof(line), fmt, a);
+    int32_t n = snprintf(line, sizeof(line), "%s %s", cmd, arg);
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(line));
     TEST_ASSERT(ex(t, line) == STATUS_OK);
 }
@@ -210,7 +210,7 @@ static void t_open(T* t, const char* name, const char* content) {
     char path[400];
     path_in(t, path, sizeof(path), name);
     write_file(path, content);
-    exf(t, "e %s", path);
+    ex_cmd(t, "e", path);
     fx_view(&t->fx)->cfg.show_line_numbers = false;
     fx_view(&t->fx)->cfg.wordwrap = false;
 }
@@ -678,11 +678,11 @@ static void test_split_takes_tabstop_from_new_buffer(void) {
     );
     t_open(&t, "plain.txt", "p\n");
     TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == t.fx.ws->options.layout.tabstop);
-    exf(&t, "vsplit %s", t.toml);
+    ex_cmd(&t, "vsplit", t.toml);
     char path[400];
     path_in(&t, path, sizeof(path), "b.zz");
     write_file(path, "b\n");
-    exf(&t, "e %s", path);
+    ex_cmd(&t, "e", path);
     TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 2);
     t_destroy(&t);
 }

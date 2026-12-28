@@ -486,6 +486,23 @@ void tty_close(TtySession* tty) {
 }
 
 /**
+ * return true when error_code indicates a non-blocking operation would block.
+ *
+ * guards against EAGAIN and EWOULDBLOCK sharing a value on Linux glibc.
+ *
+ * @param error_code POSIX errno value captured from read or write
+ * @return true when the caller should retry after readiness notification
+ */
+[[nodiscard]] static bool is_would_block(i32 error_code) {
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+    if (error_code == EWOULDBLOCK) {
+        return true;
+    }
+#endif
+    return error_code == EAGAIN;
+}
+
+/**
  * write an entire byte slice to the open terminal descriptor, retrying partial writes.
  *
  * @param tty non-null open session handle
@@ -503,7 +520,7 @@ void tty_close(TtySession* tty) {
             if (errno == EINTR) {
                 continue;
             }
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (is_would_block(errno)) {
                 struct pollfd descriptor = { .fd = tty->tty_fd, .events = POLLOUT };
                 static_cast(void, poll(&descriptor, 1, 50));
                 continue;
@@ -537,7 +554,7 @@ void tty_close(TtySession* tty) {
             if (errno == EINTR) {
                 continue;
             }
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (is_would_block(errno)) {
                 return STATUS_OK;
             }
             return STATUS_ERR_IO;
