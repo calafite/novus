@@ -17,8 +17,12 @@
         } \
     } while (0)
 
-[[gnu::format(printf, 3, 4)]] static inline void test_fmt(char* buf, uint64_t cap, const char* fmt,
-                                                           ...) {
+[[gnu::format(printf, 3, 4)]] static inline void test_fmt(
+    char* buf,
+    uint64_t cap,
+    const char* fmt,
+    ...
+) {
     va_list args;
     va_start(args, fmt);
     int32_t written = vsnprintf(buf, (size_t)cap, fmt, args);

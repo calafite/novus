@@ -306,8 +306,7 @@ static void add_feature_caps(yyjson_mut_doc* d, yyjson_mut_val* caps) {
         yyjson_mut_val* types = yyjson_mut_arr(d);
         yyjson_mut_obj_add_val(d, legend, "tokenTypes", types);
         static const char* const SEM_TYPES[] = {
-            "keyword", "function", "variable", "string", "number", "comment", "type",
-            "unknownType",
+            "keyword", "function", "variable", "string", "number", "comment", "type", "unknownType",
         };
         for (size_t i = 0; i < sizeof(SEM_TYPES) / sizeof(SEM_TYPES[0]); i += 1U) {
             yyjson_mut_arr_add_str(d, types, SEM_TYPES[i]);
@@ -535,8 +534,9 @@ static void send_diagnostics(const char* version) {
     } else if (strcmp(version, "none") != 0) {
         yyjson_mut_obj_add_uint(d, p, "version", strtoull(version, nullptr, 10));
     }
-    yyjson_doc* list = yyjson_read(g_queued.data != nullptr ? g_queued.data : "[]",
-                                   g_queued.len > 0 ? g_queued.len : 2U, 0);
+    yyjson_doc* list = yyjson_read(
+        g_queued.data != nullptr ? g_queued.data : "[]", g_queued.len > 0 ? g_queued.len : 2U, 0
+    );
     yyjson_mut_obj_add_val(d, p, "diagnostics", yyjson_val_mut_copy(d, yyjson_doc_get_root(list)));
     yyjson_doc_free(list);
     g_queued.len = 0;
@@ -555,10 +555,12 @@ static void queue_diag(char* rest) {
         return;
     }
     char item[2048];
-    int n = snprintf(item, sizeof(item),
-                     "{\"range\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,"
-                     "\"character\":%d}},\"severity\":%d,\"message\":\"%s\"}",
-                     sl, sc, el, ec, sev, rest + used);
+    int n = snprintf(
+        item, sizeof(item),
+        "{\"range\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,"
+        "\"character\":%d}},\"severity\":%d,\"message\":\"%s\"}",
+        sl, sc, el, ec, sev, rest + used
+    );
     if (g_diag_count == 0) {
         bytes_add(&g_queued, "[", 1);
     } else {
@@ -592,9 +594,11 @@ static void run_command(char* line) {
             params += 1;
         }
         char body[4096];
-        int n = snprintf(body, sizeof(body),
-                         "{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"method\":\"%s\",\"params\":%s}",
-                         rest, params != nullptr ? params : "null");
+        int n = snprintf(
+            body, sizeof(body),
+            "{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"method\":\"%s\",\"params\":%s}", rest,
+            params != nullptr ? params : "null"
+        );
         send_body(body, (size_t)n);
     } else if (strcmp(line, "crash") == 0) {
         _exit(3);
