@@ -27,12 +27,13 @@
     ByteSlice language = slice_empty();
     BufferSlot* slot = ws_focused_buffer(workspace);
     const bool has_language = ws_buffer_language(workspace, slot, &language);
-    const LangEntry* entry = has_language ? langconf_find(&workspace->langconf, language) : nullptr;
-    if (entry != nullptr && entry->has_comment) {
-        if (entry->comment_len == 0U) {
+    const LangEntry* entry = has_language ? langconf_find(workspace->langconf, language) : nullptr;
+    if (entry != nullptr && langconf_entry_has_comment(entry)) {
+        ByteSlice prefix = langconf_entry_comment(entry);
+        if (prefix.len == 0U) {
             return false;
         }
-        *out_prefix = slice_from_parts(entry->comment, entry->comment_len);
+        *out_prefix = prefix;
         return true;
     }
     if (!has_language) {

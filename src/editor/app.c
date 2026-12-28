@@ -16,6 +16,7 @@
 #include "core/scheduler.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/config_bridge.h"
 #include "editor/editor.h"
 #include "editor/filter.h"
 #include "editor/gitsigns.h"
@@ -214,7 +215,9 @@ static int32_t poll_timeout_ms(const App* app) {
     timeout_ms = earliest_timeout(timeout_ms, lsp_poll_timeout_ms(&app->ws.lsp));
     timeout_ms = earliest_timeout(timeout_ms, ginst_poll_timeout_ms(&app->ws));
     timeout_ms = earliest_timeout(timeout_ms, gsigns_poll_timeout_ms(&app->ws, now_ns));
-    timeout_ms = earliest_timeout(timeout_ms, config_format_timeout_ms(&app->ws, now_ns));
+    timeout_ms = earliest_timeout(
+        timeout_ms, config_format_timeout_ms(config_bridge_port_const(&app->ws), now_ns)
+    );
     if (clock_visible(&app->ws)) {
         const int32_t clock_ms = i32_from_u64(clock_ms_until_next_minute());
         timeout_ms = earliest_timeout(timeout_ms, clock_ms);
@@ -425,13 +428,13 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
         return status;
     }
 
-    const bool format_active = app->ws.fmtsave.phase != FMTSAVE_IDLE;
+    const bool format_active = format_state_phase(app->ws.fmtsave) != FMTSAVE_IDLE;
     if (!format_active) {
         return STATUS_OK;
     }
 
-    status = config_format_service(&app->ws, app->frame, fs_monotonic_ns());
-    const bool format_finished = app->ws.fmtsave.phase == FMTSAVE_IDLE;
+    status = config_format_service(config_bridge_port(&app->ws), app->frame, fs_monotonic_ns());
+    const bool format_finished = format_state_phase(app->ws.fmtsave) == FMTSAVE_IDLE;
     if (format_finished) {
         *needs_render = true;
     }
@@ -697,7 +700,13 @@ static bool config_fatal(ExecStatus status, bool explicit_config) {
     *stage = INIT_EDITOR;
     arena_reset(app->frame);
 
-    status = config_load(&app->ws, app->frame, languages_path, rc_path, skip_rc, skip_languages);
+    const ConfigLoadSpec load_spec = {
+        .languages_path = languages_path,
+        .rc_path = rc_path,
+        .skip_rc = skip_rc,
+        .skip_languages = skip_languages,
+    };
+    status = config_load(config_bridge_port(&app->ws), app->frame, &load_spec);
     const bool explicit_config = rc_path.len > 0;
     if (config_fatal(status, explicit_config)) {
         return status;

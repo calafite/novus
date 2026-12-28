@@ -475,11 +475,11 @@ static void apply_language_options(Workspace* ws, BufferSlot* slot) {
     ByteSlice name = slice_empty();
     const LangEntry* entry = nullptr;
     if (ws_buffer_language(ws, slot, &name)) {
-        entry = langconf_find(&ws->langconf, name);
+        entry = langconf_find(ws->langconf, name);
     }
-    LangIndent indent = entry != nullptr ? entry->indent : (LangIndent){ 0 };
+    LangIndent indent = entry != nullptr ? langconf_entry_indent(entry) : (LangIndent){ 0 };
     slot->indent = indent;
-    slot->pairs = entry != nullptr ? entry->pairs : (LangPairs){ 0 };
+    slot->pairs = entry != nullptr ? langconf_entry_pairs(entry) : (LangPairs){ 0 };
     sync_view_cfgs(ws, slot);
 }
 
@@ -1549,7 +1549,10 @@ void ws_destroy(Workspace* ws) {
     lsp_destroy(&ws->lsp);
     lsp_ui_destroy(&ws->lspui);
     comp_state_destroy(&ws->comp);
-    langconf_destroy(&ws->langconf);
+    langconf_destroy(ws->langconf);
+    ws->langconf = nullptr;
+    format_state_destroy(ws->fmtsave);
+    ws->fmtsave = nullptr;
     jumps_destroy(&ws->jumps);
     grammar_registry_destroy(ws->grammars);
     ws->grammars = nullptr;
@@ -1685,7 +1688,8 @@ WsOptions ws_options_default(void) {
     lsp_bridge_attach(ws);
     lsp_ui_init(&ws->lspui);
     comp_state_init(&ws->comp);
-    langconf_init(&ws->langconf);
+    ws->langconf = nullptr;
+    ws->fmtsave = nullptr;
     jumps_init(&ws->jumps);
     heap_buf_init(&ws->undo_steps);
     heap_buf_init(&ws->output);
@@ -1730,6 +1734,12 @@ WsOptions ws_options_default(void) {
     }
     if (st == STATUS_OK) {
         st = grammar_registry_create(allocator_heap(), &ws->grammars);
+    }
+    if (st == STATUS_OK) {
+        st = langconf_create(allocator_heap(), &ws->langconf);
+    }
+    if (st == STATUS_OK) {
+        st = format_state_create(allocator_heap(), &ws->fmtsave);
     }
     if (st == STATUS_OK) {
         st = byte_buffer_create(allocator_heap(), 0, &ws->job.structural.text);

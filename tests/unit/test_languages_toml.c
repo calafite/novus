@@ -14,6 +14,7 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/config_bridge.h"
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/filter.h"
@@ -109,7 +110,7 @@ static void pump(T* t) {
     uint32_t count = editor_count;
     count += lsp_poll_fds(&t->fx.ws.lsp, fds + count, POLL_CAP - count);
     int32_t timeout = PUMP_MS;
-    int32_t fmt = config_format_timeout_ms(&t->fx.ws, fs_monotonic_ns());
+    int32_t fmt = config_format_timeout_ms(config_bridge_port(&t->fx.ws), fs_monotonic_ns());
     if (fmt >= 0 && fmt < timeout) {
         timeout = fmt;
     }
@@ -119,7 +120,10 @@ static void pump(T* t) {
     TEST_ASSERT(editor_handle_poll(&t->fx.ws, fds, editor_count, &changed) == STATUS_OK);
     TEST_ASSERT(lsp_handle_poll(&t->fx.ws.lsp, &changed) == STATUS_OK);
     arena_reset(t->fx.frame);
-    TEST_ASSERT(config_format_service(&t->fx.ws, t->fx.frame, fs_monotonic_ns()) == STATUS_OK);
+    TEST_ASSERT(
+        config_format_service(config_bridge_port(&t->fx.ws), t->fx.frame, fs_monotonic_ns())
+        == STATUS_OK
+    );
 }
 
 #define WAIT_UNTIL(t, cond) \
@@ -156,10 +160,13 @@ static void path_in(T* t, char* out, size_t cap, const char* name) {
 
 static ExecStatus load_flags(T* t, bool skip_rc, bool skip_languages) {
     arena_reset(t->fx.frame);
-    return config_load(
-        &t->fx.ws, t->fx.frame, slice_from_cstr(t->toml), slice_from_cstr(t->rc), skip_rc,
-        skip_languages
-    );
+    ConfigLoadSpec spec = {
+        .languages_path = slice_from_cstr(t->toml),
+        .rc_path = slice_from_cstr(t->rc),
+        .skip_rc = skip_rc,
+        .skip_languages = skip_languages,
+    };
+    return config_load(config_bridge_port(&t->fx.ws), t->fx.frame, &spec);
 }
 
 static ExecStatus load(T* t, bool skip) {
@@ -204,11 +211,11 @@ static void t_open(T* t, const char* name, const char* content) {
 }
 
 static const LangEntry* entry(T* t, const char* name) {
-    return langconf_find(&t->fx.ws.langconf, slice_from_cstr(name));
+    return langconf_find(t->fx.ws.langconf, slice_from_cstr(name));
 }
 
 static bool errors_have(T* t, const char* needle) {
-    ByteSlice all = langconf_errors(&t->fx.ws.langconf);
+    ByteSlice all = langconf_errors(t->fx.ws.langconf);
     ByteSlice want = slice_from_cstr(needle);
     for (uint64_t i = 0; i + want.len <= all.len; i += 1U) {
         if (slice_eq(slice_sub(all, i, i + want.len), want)) {
@@ -241,26 +248,22 @@ static void test_schema_parses(void) {
         "format_on_save = true\n",
         ""
     );
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 0);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 0);
     const LangEntry* e = entry(&t, "zlang");
     TEST_ASSERT(e != nullptr);
-    TEST_ASSERT(e->comment_len == 2 && memcmp(e->comment, "//", 2) == 0);
-    TEST_ASSERT(e->indent.set && e->indent.tab_width == 2 && e->indent.unit_len == 2);
-    TEST_ASSERT(e->indent.expandtab);
-    TEST_ASSERT(e->format_on_save);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(e->formatter.data, e->formatter.len), slice_from_cstr("'fmt' '-w'")
-    ));
-    const LangServerDef* def = langconf_server_find(&t.fx.ws.langconf, slice_from_cstr("fake"));
+    ByteSlice comment = langconf_entry_comment(e);
+    TEST_ASSERT(comment.len == 2 && memcmp(comment.ptr, "//", 2) == 0);
+    LangIndent indent = langconf_entry_indent(e);
+    TEST_ASSERT(indent.set && indent.tab_width == 2 && indent.unit_len == 2);
+    TEST_ASSERT(indent.expandtab);
+    TEST_ASSERT(langconf_entry_format_on_save(e));
+    TEST_ASSERT(slice_eq(langconf_entry_formatter(e), slice_from_cstr("'fmt' '-w'")));
+    const LangServerDef* def = langconf_server_find(t.fx.ws.langconf, slice_from_cstr("fake"));
     TEST_ASSERT(def != nullptr);
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(def->command.data, def->command.len),
-        slice_from_cstr("'srv' '--stdio' 'it'\\''s'")
-    ));
-    TEST_ASSERT(slice_eq(
-        slice_from_parts(def->config_json.data, def->config_json.len),
-        slice_from_cstr("{\"level\":3}")
-    ));
+    TEST_ASSERT(
+        slice_eq(langconf_server_command(def), slice_from_cstr("'srv' '--stdio' 'it'\\''s'"))
+    );
+    TEST_ASSERT(slice_eq(langconf_server_config_json(def), slice_from_cstr("{\"level\":3}")));
     const GrammarRegistry* reg = t.fx.ws.grammars;
     TEST_ASSERT(
         !grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("/x/a.zz"), slice_empty()))
@@ -304,7 +307,7 @@ static void test_errors_skip_entry_and_report_lines(void) {
         "args = []\n",
         ""
     );
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 5);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 5);
     TEST_ASSERT(errors_have(&t, "languages.toml:4: language.bad.indent.tab_width"));
     TEST_ASSERT(errors_have(&t, "languages.toml:7: language.worse.comment"));
     TEST_ASSERT(errors_have(&t, "languages.toml:14: language.typo.indnt: unknown key"));
@@ -355,7 +358,7 @@ static void test_issue_fields_and_column_jump(void) {
         "indent = { tab_width = 99 }\n",
         ""
     );
-    LangConf* conf = &t.fx.ws.langconf;
+    LangConf* conf = t.fx.ws.langconf;
     TEST_ASSERT(langconf_issue_count(conf) == 1U);
     ConfigIssue issue = langconf_issue_at(conf, 0U);
     TEST_ASSERT(slice_is(issue.path, t.toml));
@@ -383,7 +386,7 @@ static void test_issue_fields_and_column_jump(void) {
 static void test_rc_issue_has_no_column(void) {
     T t;
     t_init(&t, "", "set tabstop 6\nunknown_command\n");
-    LangConf* conf = &t.fx.ws.langconf;
+    LangConf* conf = t.fx.ws.langconf;
     TEST_ASSERT(langconf_issue_count(conf) == 1U);
     ConfigIssue issue = langconf_issue_at(conf, 0U);
     TEST_ASSERT(issue.line == 2U);
@@ -411,7 +414,7 @@ static void test_warning_has_severity_and_glyph(void) {
         "language_servers = [\"a\", \"b\"]\n",
         ""
     );
-    LangConf* conf = &t.fx.ws.langconf;
+    LangConf* conf = t.fx.ws.langconf;
     TEST_ASSERT(langconf_issue_count(conf) == 1U);
     ConfigIssue issue = langconf_issue_at(conf, 0U);
     TEST_ASSERT(issue.severity == CONFIG_SEVERITY_WARNING);
@@ -479,7 +482,7 @@ static void test_unknown_key_suggests_known_key(void) {
         "command = \"c\"\n",
         ""
     );
-    LangConf* conf = &t.fx.ws.langconf;
+    LangConf* conf = t.fx.ws.langconf;
     TEST_ASSERT(langconf_issue_count(conf) == 3U);
     TEST_ASSERT(slice_is(langconf_issue_at(conf, 0U).message, "unknown key; did you mean indent?"));
     TEST_ASSERT(
@@ -496,7 +499,7 @@ static void test_unknown_key_suggests_known_key(void) {
 static void test_unknown_key_far_from_all_has_no_hint(void) {
     T t;
     t_init(&t, "[[language]]\nname = \"far\"\nunrelated_setting = 2\n", "");
-    LangConf* conf = &t.fx.ws.langconf;
+    LangConf* conf = t.fx.ws.langconf;
     TEST_ASSERT(langconf_issue_count(conf) == 1U);
     TEST_ASSERT(slice_is(langconf_issue_at(conf, 0U).message, "unknown key"));
     t_destroy(&t);
@@ -506,7 +509,7 @@ static void test_unknown_key_far_from_all_has_no_hint(void) {
 static void test_syntax_error_has_line(void) {
     T t;
     t_init(&t, "[[language]]\nname = \"a\"\nextensions = [\n", "");
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 1);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 1);
     TEST_ASSERT(errors_have(&t, "languages.toml:"));
     TEST_ASSERT(message_has(&t, "languages.toml:"));
     t_destroy(&t);
@@ -518,7 +521,7 @@ static void test_missing_file_is_silent_and_skip_ignores_it(void) {
     t_init(&t, "", "");
     TEST_ASSERT(unlink(t.toml) == 0);
     TEST_ASSERT(load(&t, false) == STATUS_OK);
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 1);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 1);
     write_file(t.toml, "[[language]]\nname = \"zlang\"\ncomment = \"#\"\n");
     TEST_ASSERT(load(&t, true) == STATUS_OK);
     TEST_ASSERT(entry(&t, "zlang") == nullptr);
@@ -754,7 +757,7 @@ static void test_format_on_save_external(void) {
     TEST_ASSERT(ex(&t, "w") == STATUS_OK);
     WAIT_UNTIL(&t, file_is(path, "XHELLO\n"));
     FX_TEXT(&t.fx, "XHELLO\n");
-    WAIT_UNTIL(&t, t.fx.ws.fmtsave.phase == FMTSAVE_IDLE);
+    WAIT_UNTIL(&t, format_state_phase(t.fx.ws.fmtsave) == FMTSAVE_IDLE);
     t_destroy(&t);
 }
 
@@ -790,8 +793,8 @@ static void test_format_on_save_timeout_is_bounded(void) {
     path_in(&t, path, sizeof(path), "a.zz");
     keys(&t.fx, "ix<Esc>");
     TEST_ASSERT(ex(&t, "w") == STATUS_OK);
-    TEST_ASSERT(t.fx.ws.fmtsave.phase == FMTSAVE_WAITING);
-    t.fx.ws.fmtsave.deadline_ns = fs_monotonic_ns();
+    TEST_ASSERT(format_state_phase(t.fx.ws.fmtsave) == FMTSAVE_WAITING);
+    format_state_set_deadline(t.fx.ws.fmtsave, fs_monotonic_ns());
     WAIT_UNTIL(&t, file_is(path, "xhello\n"));
     TEST_ASSERT(message_has(&t, "timed out"));
     t_destroy(&t);
@@ -847,7 +850,7 @@ static void test_server_config_reaches_initialize_and_configuration(void) {
     t_init(&t, "", "");
     write_server_toml(&t, "alpha = { beta = 7 }\nname = \"x\"", "");
     TEST_ASSERT(load(&t, false) == STATUS_OK);
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 0);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 0);
     t_open(&t, "a.fk", "x\n");
     WAIT_UNTIL(&t, doc_open(&t));
     TEST_ASSERT(
@@ -964,7 +967,7 @@ static void test_reload_reapplies_everything(void) {
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
     TEST_ASSERT(message_has(&t, "config: 1 error"));
     TEST_ASSERT(fx_view(&t.fx)->cfg.tabstop == 4);
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 1);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 1);
     t_destroy(&t);
 }
 
@@ -999,7 +1002,7 @@ static void test_rc_errors_combine_and_reload(void) {
         "# comment on line 3\n"
         "set relativenumber false\n"
     );
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 2U);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 2U);
     TEST_ASSERT(t.fx.ws.options.layout.tabstop == 2U);
     TEST_ASSERT(!t.fx.ws.options.layout.relative_line_numbers);
     TEST_ASSERT(t.fx.ws.message_is_error);
@@ -1014,7 +1017,7 @@ static void test_rc_errors_combine_and_reload(void) {
         t.toml, t.rc
     );
     TEST_ASSERT(n > 0 && (size_t)n < sizeof(expect));
-    TEST_ASSERT(slice_eq(langconf_errors(&t.fx.ws.langconf), slice_from_cstr(expect)));
+    TEST_ASSERT(slice_eq(langconf_errors(t.fx.ws.langconf), slice_from_cstr(expect)));
 
     char line0[512];
     char line1[512];
@@ -1072,7 +1075,7 @@ static void test_rc_errors_combine_and_reload(void) {
               "set nowrap\n"
     );
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 1U);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 1U);
     TEST_ASSERT(t.fx.ws.options.layout.tabstop == 6U);
     TEST_ASSERT(!t.fx.ws.options.layout.wrap);
     TEST_ASSERT(!message_has(&t, "config reloaded"));
@@ -1106,8 +1109,8 @@ static void test_rc_errors_combine_and_reload(void) {
               "set nowrap\n"
     );
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
-    TEST_ASSERT(t.fx.ws.langconf.error_count == 0U);
-    TEST_ASSERT(langconf_errors(&t.fx.ws.langconf).len == 0U);
+    TEST_ASSERT(langconf_error_count(t.fx.ws.langconf) == 0U);
+    TEST_ASSERT(langconf_errors(t.fx.ws.langconf).len == 0U);
     TEST_ASSERT(message_has(&t, "config reloaded"));
     TEST_ASSERT(!t.fx.ws.message_is_error);
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
@@ -1148,9 +1151,9 @@ static void test_warning_only_counts_as_warning(void) {
     }
     T t;
     t_init(&t, WARN_TOML, "");
-    LangConf* conf = &t.fx.ws.langconf;
-    TEST_ASSERT(conf->error_count == 0U);
-    TEST_ASSERT(conf->warning_count == 1U);
+    LangConf* conf = t.fx.ws.langconf;
+    TEST_ASSERT(langconf_error_count(conf) == 0U);
+    TEST_ASSERT(langconf_warning_count(conf) == 1U);
     TEST_ASSERT(langconf_problem_count(conf) == 1U);
     TEST_ASSERT(!t.fx.ws.message_is_error);
     TEST_ASSERT(message_has(&t, "config: 1 warning, :config-errors; first: "));
@@ -1158,8 +1161,8 @@ static void test_warning_only_counts_as_warning(void) {
     TEST_ASSERT(message_has(&t, "only the first language server is used"));
 
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
-    TEST_ASSERT(conf->error_count == 0U);
-    TEST_ASSERT(conf->warning_count == 1U);
+    TEST_ASSERT(langconf_error_count(conf) == 0U);
+    TEST_ASSERT(langconf_warning_count(conf) == 1U);
     TEST_ASSERT(!t.fx.ws.message_is_error);
     TEST_ASSERT(message_has(&t, "config reloaded, 1 warning, :config-errors"));
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
@@ -1173,9 +1176,9 @@ static void test_warning_only_counts_as_warning(void) {
 static void test_error_only_has_no_warning(void) {
     T t;
     t_init(&t, "", "unknown_command\nbogus_command\n");
-    LangConf* conf = &t.fx.ws.langconf;
-    TEST_ASSERT(conf->error_count == 2U);
-    TEST_ASSERT(conf->warning_count == 0U);
+    LangConf* conf = t.fx.ws.langconf;
+    TEST_ASSERT(langconf_error_count(conf) == 2U);
+    TEST_ASSERT(langconf_warning_count(conf) == 0U);
     TEST_ASSERT(t.fx.ws.message_is_error);
     TEST_ASSERT(message_has(&t, "config: 2 errors, :config-errors; first: "));
     TEST_ASSERT(!message_has(&t, "warning"));
@@ -1192,9 +1195,9 @@ static void test_mixed_reports_both_as_error(void) {
     }
     T t;
     t_init(&t, WARN_TOML, "unknown_command\n");
-    LangConf* conf = &t.fx.ws.langconf;
-    TEST_ASSERT(conf->error_count == 1U);
-    TEST_ASSERT(conf->warning_count == 1U);
+    LangConf* conf = t.fx.ws.langconf;
+    TEST_ASSERT(langconf_error_count(conf) == 1U);
+    TEST_ASSERT(langconf_warning_count(conf) == 1U);
     TEST_ASSERT(langconf_problem_count(conf) == 2U);
     TEST_ASSERT(langconf_issue_count(conf) == 2U);
     TEST_ASSERT(t.fx.ws.message_is_error);
@@ -1209,7 +1212,7 @@ static void test_mixed_reports_both_as_error(void) {
 static void test_no_problems_stays_quiet(void) {
     T t;
     t_init(&t, "", "set tabstop 6\n");
-    LangConf* conf = &t.fx.ws.langconf;
+    LangConf* conf = t.fx.ws.langconf;
     TEST_ASSERT(langconf_problem_count(conf) == 0U);
     TEST_ASSERT(langconf_unlisted_count(conf) == 0U);
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
@@ -1234,8 +1237,8 @@ static void test_issue_overflow_is_reported(void) {
     }
     T t;
     t_init(&t, "", rc);
-    LangConf* conf = &t.fx.ws.langconf;
-    TEST_ASSERT(conf->error_count == LANGCONF_ERRORS_MAX + EXTRA);
+    LangConf* conf = t.fx.ws.langconf;
+    TEST_ASSERT(langconf_error_count(conf) == LANGCONF_ERRORS_MAX + EXTRA);
     TEST_ASSERT(langconf_issue_count(conf) == LANGCONF_ERRORS_MAX);
     TEST_ASSERT(langconf_unlisted_count(conf) == EXTRA);
     TEST_ASSERT(message_has(&t, "config: 70 errors, :config-errors; first: "));
@@ -1264,7 +1267,7 @@ static void test_issue_cap_exact_has_no_overflow_row(void) {
     }
     T t;
     t_init(&t, "", rc);
-    LangConf* conf = &t.fx.ws.langconf;
+    LangConf* conf = t.fx.ws.langconf;
     TEST_ASSERT(langconf_issue_count(conf) == LANGCONF_ERRORS_MAX);
     TEST_ASSERT(langconf_unlisted_count(conf) == 0U);
     TEST_ASSERT(ex(&t, "config-errors") == STATUS_OK);
@@ -1290,7 +1293,7 @@ static void test_edit_distance_length_bounds(void) {
 static void test_reload_does_not_keep_stale_issue_text(void) {
     T t;
     t_init(&t, "", "bogus_command\n");
-    LangConf* conf = &t.fx.ws.langconf;
+    LangConf* conf = t.fx.ws.langconf;
     TEST_ASSERT(langconf_issue_count(conf) == 1U);
     write_file(t.rc, "set tabstop 6\nfirst_bad\nsecond_bad\n");
     TEST_ASSERT(ex(&t, "config-reload") == STATUS_OK);
@@ -1309,68 +1312,69 @@ static void test_reload_does_not_keep_stale_issue_text(void) {
 
 /* adds many warnings and then errors straight to the store; the cap must keep room for errors. */
 static void test_warnings_cannot_crowd_out_errors(void) {
-    LangConf conf = { 0 };
-    langconf_init(&conf);
+    LangConf* conf = nullptr;
+    TEST_ASSERT(langconf_create(allocator_heap(), &conf) == STATUS_OK);
     ByteSlice file = slice_from_cstr("f");
     for (uint32_t i = 0; i < 60U; i += 1U) {
-        TEST_ASSERT(
-            langconf_add_issue(
-                &conf, CONFIG_SEVERITY_WARNING, file, i + 1U, 0U, slice_empty(),
-                slice_from_cstr("w")
-            )
-            == STATUS_OK
-        );
+        ConfigIssueSpec spec = {
+            .severity = CONFIG_SEVERITY_WARNING,
+            .file = file,
+            .line = i + 1U,
+            .column = 0U,
+            .key = slice_empty(),
+            .message = slice_from_cstr("w"),
+        };
+        TEST_ASSERT(langconf_add_issue(conf, &spec) == STATUS_OK);
     }
-    TEST_ASSERT(langconf_issue_count(&conf) == LANGCONF_WARNINGS_MAX);
+    TEST_ASSERT(langconf_issue_count(conf) == LANGCONF_WARNINGS_MAX);
     for (uint32_t i = 0; i < 10U; i += 1U) {
         TEST_ASSERT(
-            langconf_add_error(&conf, file, i + 1U, slice_empty(), slice_from_cstr("e"))
-            == STATUS_OK
+            langconf_add_error(conf, file, i + 1U, slice_empty(), slice_from_cstr("e")) == STATUS_OK
         );
     }
-    TEST_ASSERT(conf.warning_count == 60U);
-    TEST_ASSERT(conf.error_count == 10U);
-    TEST_ASSERT(langconf_problem_count(&conf) == 70U);
-    TEST_ASSERT(langconf_issue_count(&conf) == LANGCONF_WARNINGS_MAX + 10U);
-    TEST_ASSERT(langconf_unlisted_count(&conf) == 12U);
+    TEST_ASSERT(langconf_warning_count(conf) == 60U);
+    TEST_ASSERT(langconf_error_count(conf) == 10U);
+    TEST_ASSERT(langconf_problem_count(conf) == 70U);
+    TEST_ASSERT(langconf_issue_count(conf) == LANGCONF_WARNINGS_MAX + 10U);
+    TEST_ASSERT(langconf_unlisted_count(conf) == 12U);
     uint32_t errors = 0;
-    for (uint32_t i = 0; i < langconf_issue_count(&conf); i += 1U) {
-        errors += langconf_issue_at(&conf, i).severity == CONFIG_SEVERITY_ERROR ? 1U : 0U;
+    for (uint32_t i = 0; i < langconf_issue_count(conf); i += 1U) {
+        errors += langconf_issue_at(conf, i).severity == CONFIG_SEVERITY_ERROR ? 1U : 0U;
     }
     TEST_ASSERT(errors == 10U);
-    TEST_ASSERT(ends_with_line(langconf_errors(&conf), "... and 12 more\n"));
-    TEST_ASSERT(count_lines(langconf_errors(&conf)) == langconf_issue_count(&conf) + 1U);
-    langconf_destroy(&conf);
+    TEST_ASSERT(ends_with_line(langconf_errors(conf), "... and 12 more\n"));
+    TEST_ASSERT(count_lines(langconf_errors(conf)) == langconf_issue_count(conf) + 1U);
+    langconf_destroy(conf);
 }
 
 /* a failed store keeps the earlier issues intact and reports the lost one as left out. */
 static void test_failed_store_rolls_back(void) {
-    LangConf conf = { 0 };
-    langconf_init(&conf);
+    LangConf* conf = nullptr;
+    TEST_ASSERT(langconf_create(allocator_heap(), &conf) == STATUS_OK);
     ByteSlice file = slice_from_cstr("file");
     TEST_ASSERT(
-        langconf_add_error(&conf, file, 1U, slice_empty(), slice_from_cstr("first")) == STATUS_OK
+        langconf_add_error(conf, file, 1U, slice_empty(), slice_from_cstr("first")) == STATUS_OK
     );
-    uint64_t pool_before = conf.issue_text.len;
-    uint64_t text_before = conf.errors.len;
-    conf.issue_text.len = (uint64_t)UINT32_MAX - 2U;
-    ExecStatus st = langconf_add_error(&conf, file, 2U, slice_empty(), slice_from_cstr("second"));
+    uint64_t pool_before = langconf_issue_pool_len(conf);
+    uint64_t text_before = langconf_errors_body_len(conf);
+    langconf_set_issue_pool_cap(conf, pool_before + 2U);
+    ExecStatus st = langconf_add_error(conf, file, 2U, slice_empty(), slice_from_cstr("second"));
     TEST_ASSERT(st == STATUS_ERR_OVERFLOW);
-    TEST_ASSERT(conf.issue_text.len == (uint64_t)UINT32_MAX - 2U);
-    conf.issue_text.len = pool_before;
-    TEST_ASSERT(langconf_issue_count(&conf) == 1U);
-    TEST_ASSERT(conf.error_count == 2U);
-    TEST_ASSERT(langconf_unlisted_count(&conf) == 1U);
-    TEST_ASSERT(conf.errors_body_len == text_before);
-    TEST_ASSERT(ends_with_line(langconf_errors(&conf), "... and 1 more\n"));
-    TEST_ASSERT(slice_is(langconf_issue_at(&conf, 0U).message, "first"));
+    TEST_ASSERT(langconf_issue_pool_len(conf) == pool_before);
+    langconf_set_issue_pool_cap(conf, UINT32_MAX);
+    TEST_ASSERT(langconf_issue_count(conf) == 1U);
+    TEST_ASSERT(langconf_error_count(conf) == 2U);
+    TEST_ASSERT(langconf_unlisted_count(conf) == 1U);
+    TEST_ASSERT(langconf_errors_body_len(conf) == text_before);
+    TEST_ASSERT(ends_with_line(langconf_errors(conf), "... and 1 more\n"));
+    TEST_ASSERT(slice_is(langconf_issue_at(conf, 0U).message, "first"));
     TEST_ASSERT(
-        langconf_add_error(&conf, file, 3U, slice_empty(), slice_from_cstr("third")) == STATUS_OK
+        langconf_add_error(conf, file, 3U, slice_empty(), slice_from_cstr("third")) == STATUS_OK
     );
-    TEST_ASSERT(langconf_issue_count(&conf) == 2U);
-    TEST_ASSERT(ends_with_line(langconf_errors(&conf), "... and 1 more\n"));
-    TEST_ASSERT(count_lines(langconf_errors(&conf)) == 3U);
-    langconf_destroy(&conf);
+    TEST_ASSERT(langconf_issue_count(conf) == 2U);
+    TEST_ASSERT(ends_with_line(langconf_errors(conf), "... and 1 more\n"));
+    TEST_ASSERT(count_lines(langconf_errors(conf)) == 3U);
+    langconf_destroy(conf);
 }
 
 /* the severity marker is a symbol with icons on and a plain letter with icons off. */
@@ -1413,7 +1417,7 @@ static void check_keys_accepted(const char* header, const char* const* names, ui
         TEST_ASSERT(n > 0 && (size_t)n < sizeof(toml));
         T t;
         t_init(&t, toml, "");
-        LangConf* conf = &t.fx.ws.langconf;
+        LangConf* conf = t.fx.ws.langconf;
         for (uint32_t k = 0; k < langconf_issue_count(conf); k += 1U) {
             ConfigIssue issue = langconf_issue_at(conf, k);
             TEST_ASSERT(!slice_starts_with(issue.message, slice_from_cstr("unknown key")));

@@ -15,6 +15,7 @@
 #include "core/types.h"
 #include "config/config.h"
 #include "config/langconf.h"
+#include "editor/config_bridge.h"
 #include "editor/feedback.h"
 #include "editor/filter.h"
 #include "editor/grammar_cmd.h"
@@ -372,7 +373,7 @@ static ExecStatus exec_write(
     BufferId cur_id = ws_focused_view_const(ws)->buffer;
     if (!has_path) {
         bool deferred = false;
-        ExecStatus fst = config_write(ws, bang, then_quit, &deferred);
+        ExecStatus fst = config_write(config_bridge_port(ws), bang, then_quit, &deferred);
         if (fst != STATUS_OK || deferred) {
             *out_deferred = deferred;
             return fst;
@@ -1083,7 +1084,7 @@ static ExecStatus dispatch_command(
     }
 
     if (slice_eq(cmd, slice_from_cstr("format")) || slice_eq(cmd, slice_from_cstr("fmt"))) {
-        return config_format(ws);
+        return config_format(config_bridge_port(ws));
     }
 
     if (slice_eq(cmd, slice_from_cstr("config-reload"))) {
@@ -1091,7 +1092,7 @@ static ExecStatus dispatch_command(
             ws_set_error(ws, "usage: :config-reload");
             return STATUS_ERR_INVALID;
         }
-        return config_reload(ws, scratch);
+        return config_reload(config_bridge_port(ws), scratch);
     }
 
     if (slice_eq(cmd, slice_from_cstr("config-errors"))) {
@@ -1099,7 +1100,7 @@ static ExecStatus dispatch_command(
             ws_set_error(ws, "usage: :config-errors");
             return STATUS_ERR_INVALID;
         }
-        return config_show_errors(ws, scratch);
+        return config_show_errors(config_bridge_port(ws), scratch);
     }
     if (slice_eq(cmd, slice_from_cstr("lsp-info"))) {
         return lcmd_info(ws, args, argc);
@@ -1666,7 +1667,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
     uint64_t pos = 0;
     uint32_t line_num = 1;
     uint32_t local_errors = 0;
-    uint64_t first_err_off = ws->langconf.errors_body_len;
+    uint64_t first_err_off = langconf_errors_body_len(ws->langconf);
     while (pos < text.len) {
         uint64_t nl = pos;
         while (nl < text.len && text.ptr[nl] != '\n') {
@@ -1683,7 +1684,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
             ByteSlice msg = ws->message_len > 0 ? slice_from_parts(ws->message, ws->message_len)
                                                 : slice_from_cstr("command failed");
             ExecStatus err_st =
-                langconf_add_error(&ws->langconf, file, line_num, slice_empty(), msg);
+                langconf_add_error(ws->langconf, file, line_num, slice_empty(), msg);
             if (err_st == STATUS_ERR_OOM) {
                 return STATUS_ERR_OOM;
             }
@@ -1695,7 +1696,7 @@ static ExecStatus parse_and_exec(Workspace* ws, Arena* scratch, ByteSlice line) 
         }
     }
     if (local_errors > 0) {
-        ByteSlice added = slice_drop(langconf_errors(&ws->langconf), first_err_off);
+        ByteSlice added = slice_drop(langconf_errors(ws->langconf), first_err_off);
         MsgBuf msg = { 0 };
         msgbuf_append(&msg, slice_from_cstr("config: "));
         msgbuf_append_u64(&msg, local_errors);

@@ -15,6 +15,7 @@
 #include "core/types.h"
 #include "editor/comp_types.h"
 #include "editor/complete.h"
+#include "editor/config_bridge.h"
 #include "editor/editor.h"
 #include "editor/ex.h"
 #include "editor/lsp_cmd.h"
@@ -417,12 +418,13 @@ static ExecStatus bridge_prompt_rename(void* context, ByteSlice current_name) {
 static void bridge_server_gone(void* context, u32 server_slot) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
     comp_close(workspace);
-    const FormatSave* save = &workspace->fmtsave;
-    bool waiting = save->phase == FMTSAVE_WAITING && save->lsp_route;
-    if (waiting && slab_is_live(workspace->buffers, save->buffer)) {
-        if (ws_buffer_const(workspace, (BufferId){ .raw = save->buffer })->lsp.server
+    const FormatState* save = workspace->fmtsave;
+    bool waiting = format_state_phase(save) == FMTSAVE_WAITING && format_state_is_lsp(save);
+    u32 buffer_id = format_state_buffer(save);
+    if (waiting && slab_is_live(workspace->buffers, buffer_id)) {
+        if (ws_buffer_const(workspace, (BufferId){ .raw = buffer_id })->lsp.server
             == server_slot + 1U) {
-            config_format_lsp_done(workspace, save->buffer, false);
+            config_format_lsp_done(config_bridge_port(workspace), buffer_id, false);
         }
     }
 }
@@ -481,7 +483,7 @@ static ExecStatus bridge_apply_workspace_edit(
 static void bridge_on_format_done(void* context, u32 buffer_id, u64 request_id, ExecStatus status) {
     static_cast(void, request_id);
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    config_format_lsp_done(workspace, buffer_id, status == STATUS_OK);
+    config_format_lsp_done(config_bridge_port(workspace), buffer_id, status == STATUS_OK);
 }
 
 /**

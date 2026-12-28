@@ -514,8 +514,8 @@ typedef struct Workspace {
     Lsp lsp;
     LspUi lspui;
     CompState comp;
-    LangConf langconf;
-    FormatSave fmtsave;
+    LangConf* langconf;
+    FormatState* fmtsave;
     JumpList jumps;
     WsOptions options;
     HeapBuf undo_steps;

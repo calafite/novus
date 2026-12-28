@@ -15,6 +15,7 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/config_bridge.h"
 #include "editor/edit_ops.h"
 #include "editor/editor.h"
 #include "editor/ex.h"
@@ -187,7 +188,7 @@ static void reset_batch(Workspace* workspace) {
     batch->format_ok = false;
     batch->kind = FILTER_PIPE;
     if (was_format) {
-        config_format_done(workspace, format_buffer, format_ok);
+        config_format_done(config_bridge_port(workspace), format_buffer, format_ok);
     }
 }
 

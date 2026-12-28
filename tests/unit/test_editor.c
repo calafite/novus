@@ -507,14 +507,11 @@ static void test_toggle_comment_custom_and_disabled_prefix(void) {
     fx_init(&fx, "alpha");
     keys(&fx, ":set syntax c<CR>");
     LangEntry* entry = nullptr;
-    TEST_ASSERT(langconf_entry(&fx.ws.langconf, slice_from_cstr("c"), &entry) == STATUS_OK);
-    entry->has_comment = true;
-    entry->comment_len = 2;
-    entry->comment[0] = ';';
-    entry->comment[1] = ';';
+    TEST_ASSERT(langconf_entry(fx.ws.langconf, slice_from_cstr("c"), &entry) == STATUS_OK);
+    langconf_entry_set_comment(entry, slice_from_cstr(";;"));
     keys(&fx, ":toggle-comment<CR>");
     FX_TEXT(&fx, ";; alpha");
-    entry->comment_len = 0;
+    langconf_entry_set_comment(entry, slice_empty());
     keys(&fx, ":toggle-comment<CR>");
     FX_TEXT(&fx, ";; alpha");
     fx_destroy(&fx);

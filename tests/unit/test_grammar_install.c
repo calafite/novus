@@ -11,6 +11,7 @@
 #include "core/types.h"
 #include "buffer/buffer.h"
 #include "config/config.h"
+#include "editor/config_bridge.h"
 #include "editor/ex.h"
 #include "editor/grammar_install.h"
 #include "editor/picker.h"
@@ -639,9 +640,13 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
     {
         Fx fx = { 0 };
         fx_init_sized(&fx, "", 8, 60);
-        TEST_ASSERT(
-            config_load(&fx.ws, fx.frame, slice_empty(), slice_empty(), true, true) == STATUS_OK
-        );
+        ConfigLoadSpec spec = {
+            .languages_path = slice_empty(),
+            .rc_path = slice_empty(),
+            .skip_rc = true,
+            .skip_languages = true,
+        };
+        TEST_ASSERT(config_load(config_bridge_port(&fx.ws), fx.frame, &spec) == STATUS_OK);
         TEST_ASSERT(grammar_id_is_null(grammar_find(fx.ws.grammars, slice_from_cstr("go"))));
         fx_destroy(&fx);
     }
@@ -652,9 +657,13 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         BufferId bid = BUFFER_NULL;
         TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(go_file), &bid) == STATUS_OK);
         TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
-        TEST_ASSERT(
-            config_load(&fx.ws, fx.frame, slice_empty(), slice_empty(), false, false) == STATUS_OK
-        );
+        ConfigLoadSpec spec = {
+            .languages_path = slice_empty(),
+            .rc_path = slice_empty(),
+            .skip_rc = false,
+            .skip_languages = false,
+        };
+        TEST_ASSERT(config_load(config_bridge_port(&fx.ws), fx.frame, &spec) == STATUS_OK);
         GrammarId gid = grammar_find(fx.ws.grammars, slice_from_cstr("go"));
         TEST_ASSERT(!grammar_id_is_null(gid));
         TEST_ASSERT(grammar_lang_is_loaded(fx.ws.grammars, gid));
@@ -699,10 +708,13 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         BufferId bid = BUFFER_NULL;
         TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(gosh_file), &bid) == STATUS_OK);
         TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
-        TEST_ASSERT(
-            config_load(&fx.ws, fx.frame, slice_from_cstr(toml_file), slice_empty(), false, false)
-            == STATUS_OK
-        );
+        ConfigLoadSpec spec = {
+            .languages_path = slice_from_cstr(toml_file),
+            .rc_path = slice_empty(),
+            .skip_rc = false,
+            .skip_languages = false,
+        };
+        TEST_ASSERT(config_load(config_bridge_port(&fx.ws), fx.frame, &spec) == STATUS_OK);
         GrammarId gid = grammar_find(fx.ws.grammars, slice_from_cstr("go"));
         TEST_ASSERT(!grammar_id_is_null(gid));
         TEST_ASSERT(grammar_lang_is_loaded(fx.ws.grammars, gid));

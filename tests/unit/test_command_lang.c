@@ -852,7 +852,7 @@ static void test_rc_sourcing_and_skip(void) {
     );
     TEST_ASSERT(fx.ws.options.layout.tabstop == 2U);
     TEST_ASSERT(!fx.ws.options.layout.show_line_numbers);
-    TEST_ASSERT(fx.ws.langconf.error_count == 2U);
+    TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 2U);
     HeapBuf expect_errs = { 0 };
     heap_buf_init(&expect_errs);
     TEST_ASSERT(heap_buf_append(&expect_errs, bad_rc.data, bad_rc.len) == STATUS_OK);
@@ -860,7 +860,7 @@ static void test_rc_sourcing_and_skip(void) {
     TEST_ASSERT(heap_buf_append(&expect_errs, bad_rc.data, bad_rc.len) == STATUS_OK);
     TEST_ASSERT(heap_buf_append(&expect_errs, ":5: unknown command\n", 20) == STATUS_OK);
     TEST_ASSERT(slice_eq(
-        langconf_errors(&fx.ws.langconf), slice_from_parts(expect_errs.data, expect_errs.len)
+        langconf_errors(fx.ws.langconf), slice_from_parts(expect_errs.data, expect_errs.len)
     ));
     TEST_ASSERT(fx.ws.message_is_error);
     HeapBuf expect_summary = { 0 };
@@ -893,9 +893,9 @@ static void test_rc_sourcing_and_skip(void) {
     );
     TEST_ASSERT(fx.ws.options.layout.tabstop == 6U);
     TEST_ASSERT(!fx.ws.options.layout.wrap);
-    TEST_ASSERT(fx.ws.langconf.error_count == 1U);
+    TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 1U);
     TEST_ASSERT(
-        slice_eq(langconf_errors(&fx.ws.langconf), slice_from_cstr("<rc>:2: unclosed quote\n"))
+        slice_eq(langconf_errors(fx.ws.langconf), slice_from_cstr("<rc>:2: unclosed quote\n"))
     );
     TEST_ASSERT(fx.ws.message_is_error);
     TEST_ASSERT(

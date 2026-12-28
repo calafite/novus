@@ -9,6 +9,7 @@
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor/config_bridge.h"
 #include "editor/workspace.h"
 #include "test_harness.h"
 
@@ -38,14 +39,17 @@ static void test_languages_file_reports_missing_support(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace ws = { 0 };
     TEST_ASSERT(ws_open(&ws, frame, slice_empty(), 8, 40) == STATUS_OK);
-    TEST_ASSERT(
-        config_load(&ws, frame, slice_from_cstr(toml), slice_from_cstr(rc), false, false)
-        == STATUS_OK
-    );
-    TEST_ASSERT(ws.langconf.error_count == 1);
-    TEST_ASSERT(langconf_entry_count(&ws.langconf) == 0);
+    ConfigLoadSpec spec = {
+        .languages_path = slice_from_cstr(toml),
+        .rc_path = slice_from_cstr(rc),
+        .skip_rc = false,
+        .skip_languages = false,
+    };
+    TEST_ASSERT(config_load(config_bridge_port(&ws), frame, &spec) == STATUS_OK);
+    TEST_ASSERT(langconf_error_count(ws.langconf) == 1);
+    TEST_ASSERT(langconf_entry_count(ws.langconf) == 0);
     TEST_ASSERT(ws.options.layout.tabstop == 6);
-    ByteSlice errors = langconf_errors(&ws.langconf);
+    ByteSlice errors = langconf_errors(ws.langconf);
     bool found = false;
     ByteSlice want = slice_from_cstr("toml support not built");
     for (uint64_t i = 0; i + want.len <= errors.len; i += 1U) {

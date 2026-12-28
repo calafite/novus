@@ -7,6 +7,7 @@
 #include "config/config.h"
 #include "config/langconf.h"
 #include "config/toml_doc.h"
+#include "editor/config_bridge.h"
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -470,12 +471,13 @@ static void cfg_destroy(Cfg* cfg) {
 
 static void cfg_load(Fx* fx, const Cfg* cfg) {
     arena_reset(fx->frame);
-    TEST_ASSERT(
-        config_load(
-            &fx->ws, fx->frame, slice_from_cstr(cfg->toml), slice_from_cstr(cfg->rc), false, false
-        )
-        == STATUS_OK
-    );
+    ConfigLoadSpec spec = {
+        .languages_path = slice_from_cstr(cfg->toml),
+        .rc_path = slice_from_cstr(cfg->rc),
+        .skip_rc = false,
+        .skip_languages = false,
+    };
+    TEST_ASSERT(config_load(config_bridge_port(&fx->ws), fx->frame, &spec) == STATUS_OK);
 }
 
 static void open_in(Fx* fx, const Cfg* cfg, const char* name) {
@@ -508,10 +510,11 @@ static void test_language_pair_list_overrides_the_defaults(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
     cfg_load(&fx, &cfg);
-    TEST_ASSERT(fx.ws.langconf.error_count == 0);
-    const LangEntry* zl = langconf_find(&fx.ws.langconf, slice_from_cstr("zl"));
-    TEST_ASSERT(zl != nullptr && zl->pairs.set && zl->pairs.count == 2U);
-    TEST_ASSERT(zl->pairs.open[0] == '<' && zl->pairs.close[0] == '>');
+    TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 0);
+    const LangEntry* zl = langconf_find(fx.ws.langconf, slice_from_cstr("zl"));
+    LangPairs zl_pairs = zl != nullptr ? langconf_entry_pairs(zl) : (LangPairs){ 0 };
+    TEST_ASSERT(zl != nullptr && zl_pairs.set && zl_pairs.count == 2U);
+    TEST_ASSERT(zl_pairs.open[0] == '<' && zl_pairs.close[0] == '>');
 
     open_in(&fx, &cfg, "a.zl");
     TEST_ASSERT(fx_slot(&fx)->pairs.set);
@@ -542,7 +545,7 @@ static void test_language_pair_list_overrides_the_defaults(void) {
 }
 
 static bool errors_have(const Fx* fx, const char* needle) {
-    ByteSlice all = langconf_errors(&fx->ws.langconf);
+    ByteSlice all = langconf_errors(fx->ws.langconf);
     ByteSlice want = slice_from_cstr(needle);
     for (uint64_t i = 0; i + want.len <= all.len; i += 1U) {
         if (slice_eq(slice_sub(all, i, i + want.len), want)) {
@@ -574,13 +577,13 @@ static void test_language_pair_list_errors_are_reported(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
     cfg_load(&fx, &cfg);
-    TEST_ASSERT(fx.ws.langconf.error_count == 3U);
+    TEST_ASSERT(langconf_error_count(fx.ws.langconf) == 3U);
     TEST_ASSERT(errors_have(&fx, "language.bad1.ab: expected distinct ASCII graphic characters"));
     TEST_ASSERT(errors_have(&fx, "language.bad2.auto_pairs: expected a table of opener"));
     TEST_ASSERT(errors_have(&fx, "language.bad3.(: expected a one-character string"));
-    TEST_ASSERT(langconf_find(&fx.ws.langconf, slice_from_cstr("bad1")) == nullptr);
-    const LangEntry* good = langconf_find(&fx.ws.langconf, slice_from_cstr("good"));
-    TEST_ASSERT(good != nullptr && good->pairs.count == 1U);
+    TEST_ASSERT(langconf_find(fx.ws.langconf, slice_from_cstr("bad1")) == nullptr);
+    const LangEntry* good = langconf_find(fx.ws.langconf, slice_from_cstr("good"));
+    TEST_ASSERT(good != nullptr && langconf_entry_pairs(good).count == 1U);
     fx_destroy(&fx);
     cfg_destroy(&cfg);
 }
