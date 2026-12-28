@@ -596,6 +596,12 @@ test_layout = executable(
     dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, layout_test_dep],
 )
 
+test_app_loop = executable(
+    'test_app_loop',
+    ['tests/unit/test_app_loop.c'],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_term_dep],
+)
+
 test_editor = executable(
     'test_editor',
     ['tests/unit/test_editor.c'],
@@ -758,6 +764,7 @@ test('textobj', test_textobj)
 test('surround', test_surround)
 test('term', test_term)
 test('layout', test_layout, timeout: 120)
+test('app_loop', test_app_loop)
 test('editor', test_editor)
 test('editor_insert', test_editor_insert)
 test('editor_render', test_editor_render)

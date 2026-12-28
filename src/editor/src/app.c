@@ -5,6 +5,7 @@
  */
 #include "editor/app.h"
 
+#include "app_port.h"
 #include "config/config.h"
 #include "config/toml_doc.h"
 #include "core/allocator.h"
@@ -59,15 +60,19 @@ typedef enum : u8 {
 } InitStage;
 
 typedef struct {
+    AppHostPort host;
     Arena* frame;
     Workspace* ws;
-    TtySession* tty;
     InputParser* parser;
     ScreenComposer* comp;
     ByteBuffer* ansi;
     TaskScheduler* sched;
     u64 esc_deadline_ns;
 } App;
+
+typedef struct {
+    TtySession* tty;
+} TtyHostState;
 
 typedef struct {
     ByteSlice* paths;
@@ -80,6 +85,17 @@ typedef struct {
     bool end_of_flags;
     const char* error_message;
 } CliState;
+
+/**
+ * read the current monotonic timestamp in nanoseconds from the active host.
+ *
+ * @param app active application state, must not be null.
+ * @return monotonic timestamp in nanoseconds.
+ */
+[[nodiscard]] static u64 host_now_ns(const App* app) {
+    assert(app != nullptr);
+    return app->host.clock.now_ns(app->host.context);
+}
 
 /**
  * drain queued input events and dispatch them to the editor until empty or quit.
@@ -100,7 +116,7 @@ typedef struct {
         if (!has_event) {
             break;
         }
-        TRY(editor_handle_event(app->ws, &event, fs_monotonic_ns(), app->frame));
+        TRY(editor_handle_event(app->ws, &event, host_now_ns(app), app->frame));
         if (ws_quit_requested(app->ws)) {
             return STATUS_OK;
         }
@@ -111,7 +127,7 @@ typedef struct {
         return STATUS_OK;
     }
     if (app->esc_deadline_ns == 0U) {
-        app->esc_deadline_ns = fs_monotonic_ns() + ESC_TIMEOUT_NS;
+        app->esc_deadline_ns = host_now_ns(app) + ESC_TIMEOUT_NS;
     }
     return STATUS_OK;
 }
@@ -121,15 +137,17 @@ typedef struct {
  * has elapsed.
  *
  * @param app active application state, must not be null.
+ * @param needs_render dirty flag set when a standalone escape key is dispatched.
  * @return success if nothing was due or dispatch succeeded, otherwise an error.
  */
-[[nodiscard]] static ExecStatus flush_pending_esc(App* app) {
+[[nodiscard]] static ExecStatus flush_pending_esc(App* app, bool* needs_render) {
     assert(app != nullptr);
+    assert(needs_render != nullptr);
 
     if (app->esc_deadline_ns == 0U) {
         return STATUS_OK;
     }
-    const u64 now_ns = fs_monotonic_ns();
+    const u64 now_ns = host_now_ns(app);
     if (now_ns < app->esc_deadline_ns) {
         return STATUS_OK;
     }
@@ -141,6 +159,7 @@ typedef struct {
     if (!has_event) {
         return STATUS_OK;
     }
+    *needs_render = true;
     return editor_handle_event(app->ws, &event, now_ns, app->frame);
 }
 
@@ -229,7 +248,7 @@ typedef struct {
         return 0;
     }
 
-    const u64 now_ns = fs_monotonic_ns();
+    const u64 now_ns = host_now_ns(app);
     i32 timeout_ms = editor_poll_timeout_ms(app->ws);
     timeout_ms = earliest_timeout(timeout_ms, lsp_poll_timeout_ms(ws_lsp(app->ws)));
     timeout_ms = earliest_timeout(timeout_ms, ginst_poll_timeout_ms(app->ws));
@@ -268,7 +287,7 @@ typedef struct {
     if (output.len == 0U) {
         return STATUS_OK;
     }
-    const ExecStatus status = tty_write_all(app->tty, output);
+    const ExecStatus status = app->host.io.write_all(app->host.context, output);
     ws_clear_output(app->ws);
     return status;
 }
@@ -294,7 +313,7 @@ typedef struct {
         .visible = cursor.visible,
     };
     TRY(composer_flush(app->comp, spec, app->ansi));
-    return tty_write_all(app->tty, byte_buffer_slice(app->ansi));
+    return app->host.io.write_all(app->host.context, byte_buffer_slice(app->ansi));
 }
 
 /**
@@ -306,8 +325,10 @@ typedef struct {
 [[nodiscard]] static ExecStatus apply_resize(App* app) {
     assert(app != nullptr);
 
-    ws_resize(app->ws, tty_rows(app->tty), tty_cols(app->tty));
-    return composer_resize(app->comp, tty_rows(app->tty), tty_cols(app->tty));
+    const u16 rows = app->host.term.rows(app->host.context);
+    const u16 cols = app->host.term.cols(app->host.context);
+    ws_resize(app->ws, rows, cols);
+    return composer_resize(app->comp, rows, cols);
 }
 
 /**
@@ -321,7 +342,7 @@ typedef struct {
     assert(app != nullptr);
     assert(needs_render != nullptr);
 
-    TRY(tty_set_mouse(app->tty, ws_options(app->ws)->ui.mouse));
+    TRY(app->host.term.set_mouse(app->host.context, ws_options(app->ws)->ui.mouse));
     if (refresh_clock(app->ws)) {
         *needs_render = true;
     }
@@ -416,7 +437,7 @@ typedef struct {
         }
     }
     bool signs_changed = false;
-    ExecStatus status = gsigns_service(app->ws, app->frame, fs_monotonic_ns(), &signs_changed);
+    ExecStatus status = gsigns_service(app->ws, app->frame, host_now_ns(app), &signs_changed);
     *needs_render = *needs_render || signs_changed;
     if (status != STATUS_OK) {
         return status;
@@ -424,7 +445,7 @@ typedef struct {
     if (ws_format_idle(app->ws)) {
         return STATUS_OK;
     }
-    status = config_format_service(config_bridge_port(app->ws), app->frame, fs_monotonic_ns());
+    status = config_format_service(config_bridge_port(app->ws), app->frame, host_now_ns(app));
     if (ws_format_idle(app->ws)) {
         *needs_render = true;
     }
@@ -451,16 +472,16 @@ typedef struct {
     if ((flags & TTY_POLL_INPUT) != 0U) {
         app->esc_deadline_ns = 0U;
         *needs_render = true;
-        TRY(tty_read_input(app->tty, app->parser));
+        TRY(app->host.io.read_input(app->host.context, app->parser));
         TRY(drain_events(app));
     }
-    TRY(flush_pending_esc(app));
+    TRY(flush_pending_esc(app, needs_render));
     if ((flags & TTY_POLL_TIMEOUT) == 0U) {
         return STATUS_OK;
     }
     const bool was_open = ws_focused_group_open(app->ws);
     const bool was_popup = ws_comp_open(app->ws);
-    TRY(editor_tick(app->ws, fs_monotonic_ns()));
+    TRY(editor_tick(app->ws, host_now_ns(app)));
     const bool closed_group = was_open && !ws_focused_group_open(app->ws);
     if (closed_group || was_popup != ws_comp_open(app->ws)) {
         *needs_render = true;
@@ -481,11 +502,11 @@ typedef struct {
 
     if (editor_has_jobs(app->ws)) {
         *needs_render = true;
-        TRY(editor_run_jobs(app->ws, fs_monotonic_ns(), DEFAULT_STEP_BUDGET_NS));
+        TRY(editor_run_jobs(app->ws, host_now_ns(app), DEFAULT_STEP_BUDGET_NS));
     }
     if (editor_has_syntax_work(app->ws)) {
         *needs_render = true;
-        TRY(editor_run_syntax(app->ws, fs_monotonic_ns(), DEFAULT_STEP_BUDGET_NS));
+        TRY(editor_run_syntax(app->ws, host_now_ns(app), DEFAULT_STEP_BUDGET_NS));
     }
     if (scheduler_has_active(app->sched)) {
         if (scheduler_run_tick(app->sched, DEFAULT_STEP_BUDGET_NS) > 0U) {
@@ -516,7 +537,8 @@ typedef struct {
         u32 filter_count = 0U;
         const u32 poll_count = collect_descriptors(app, entries, &filter_count);
         u32 flags = 0U;
-        status = tty_poll(app->tty, entries, poll_count, poll_timeout_ms(app), &flags);
+        status =
+            app->host.io.poll(app->host.context, entries, poll_count, poll_timeout_ms(app), &flags);
         if (status != STATUS_OK) {
             break;
         }
@@ -568,29 +590,31 @@ typedef struct {
 [[nodiscard]] static ExecStatus setup_terminal(App* app, ByteSlice first_path) {
     assert(app != nullptr);
 
-    tty_set_sigbus(first_path);
-    TRY(tty_negotiate(app->tty, app->parser));
+    app->host.term.set_sigbus(app->host.context, first_path);
+    TRY(app->host.term.negotiate(app->host.context, app->parser));
     if (!ws_options(app->ws)->width_mode_overridden) {
-        ws_set_width(app->ws, tty_width_mode(app->tty));
+        ws_set_width(app->ws, app->host.term.width_mode(app->host.context));
     }
-    ws_resize(app->ws, tty_rows(app->tty), tty_cols(app->tty));
+    const u16 rows = app->host.term.rows(app->host.context);
+    const u16 cols = app->host.term.cols(app->host.context);
+    ws_resize(app->ws, rows, cols);
     return STATUS_OK;
 }
 
 /**
  * allocate foundational frame arena, input parser, output buffer, and scheduler.
  *
- * @param app zero-initialized application state.
+ * @param app application state with a valid host port.
  * @return success when all base resources are initialized, or allocation error.
  */
 [[nodiscard]] static ExecStatus init_base(App* app) {
     TRY(arena_create(FRAME_ARENA_BLOCK, &app->frame));
-    ExecStatus status = input_parser_create(allocator_heap(), &app->parser);
+    ExecStatus status = input_parser_create(app->host.allocator, &app->parser);
     if (status == STATUS_OK) {
-        status = byte_buffer_create(allocator_heap(), 0U, &app->ansi);
+        status = byte_buffer_create(app->host.allocator, 0U, &app->ansi);
     }
     if (status == STATUS_OK) {
-        status = scheduler_create(allocator_heap(), &app->sched);
+        status = scheduler_create(app->host.allocator, &app->sched);
     }
     if (status != STATUS_OK) {
         byte_buffer_destroy(app->ansi);
@@ -607,7 +631,7 @@ typedef struct {
  * initialize all application subsystems in dependency order and record the
  * highest completed stage for deterministic reverse teardown.
  *
- * @param app zero-initialized application state, must not be null.
+ * @param app application state with a valid host port, must not be null.
  * @param stage output progress tracker updated after each acquisition.
  * @param config startup paths and configuration overrides, must not be null.
  * @return success when all subsystems are ready, or the first startup error.
@@ -627,7 +651,7 @@ typedef struct {
         .rows = INITIAL_ROWS,
         .cols = INITIAL_COLS,
     };
-    TRY(ws_create(allocator_heap(), app->frame, open_spec, &app->ws));
+    TRY(ws_create(app->host.allocator, app->frame, open_spec, &app->ws));
     *stage = INIT_EDITOR;
     arena_reset(app->frame);
 
@@ -643,13 +667,7 @@ typedef struct {
     }
     arena_reset(app->frame);
 
-    TRY(tty_create(allocator_heap(), &app->tty));
-    status = tty_open(app->tty);
-    if (status != STATUS_OK) {
-        tty_destroy(app->tty);
-        app->tty = nullptr;
-        return status;
-    }
+    TRY(app->host.term.open(app->host.context, app->host.allocator));
     *stage = INIT_TTY;
 
     ByteSlice first_path = slice_empty();
@@ -657,7 +675,9 @@ typedef struct {
         first_path = config->paths[0];
     }
     TRY(setup_terminal(app, first_path));
-    TRY(composer_create(allocator_heap(), tty_rows(app->tty), tty_cols(app->tty), &app->comp));
+    const u16 rows = app->host.term.rows(app->host.context);
+    const u16 cols = app->host.term.cols(app->host.context);
+    TRY(composer_create(app->host.allocator, rows, cols, &app->comp));
     *stage = INIT_COMPOSER;
     return STATUS_OK;
 }
@@ -677,8 +697,7 @@ static void destroy_app(App* app, InitStage stage) {
         app->comp = nullptr;
         [[fallthrough]];
     case INIT_TTY:
-        tty_destroy(app->tty);
-        app->tty = nullptr;
+        app->host.term.close(app->host.context);
         [[fallthrough]];
     case INIT_EDITOR:
         lsp_shutdown_all(ws_lsp(app->ws), LSP_SHUTDOWN_MS);
@@ -701,17 +720,216 @@ static void destroy_app(App* app, InitStage stage) {
 }
 
 /**
- * initialize the editor with explicit configuration options, run the
- * interactive event loop, and clean up all acquired resources on exit.
+ * open and initialize the POSIX terminal backing the default host port.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @param allocator allocator owning the terminal session handle.
+ * @return success when opened, or the first creation or device open error.
+ */
+[[nodiscard]] static ExecStatus tty_host_open(void* context, Allocator allocator) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    TRY(tty_create(allocator, &state->tty));
+    const ExecStatus status = tty_open(state->tty);
+    if (status != STATUS_OK) {
+        tty_destroy(state->tty);
+        state->tty = nullptr;
+        return status;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * close and release the POSIX terminal owned by the default host port.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ */
+static void tty_host_close(void* context) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    tty_destroy(state->tty);
+    state->tty = nullptr;
+}
+
+/**
+ * report whether standard streams are attached to interactive terminals.
+ *
+ * @param context unused host context pointer.
+ * @return true when both stdin and stdout refer to interactive terminals.
+ */
+[[nodiscard]] static bool tty_host_interactive(void* context) {
+    static_cast(void, context);
+    return tty_is_interactive();
+}
+
+/**
+ * record the file path emitted on SIGBUS crash diagnostics.
+ *
+ * @param context unused host context pointer.
+ * @param path first opened file path slice.
+ */
+static void tty_host_sigbus(void* context, ByteSlice path) {
+    static_cast(void, context);
+    tty_set_sigbus(path);
+}
+
+/**
+ * negotiate alternate screen and terminal capabilities on the POSIX TTY.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @param parser input parser receiving capability query replies.
+ * @return success on completion, or the first I/O or parser error.
+ */
+[[nodiscard]] static ExecStatus tty_host_negotiate(void* context, InputParser* parser) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    return tty_negotiate(state->tty, parser);
+}
+
+/**
+ * return the current row count of the POSIX terminal session.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @return terminal row count.
+ */
+[[nodiscard]] static u16 tty_host_rows(void* context) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    return tty_rows(state->tty);
+}
+
+/**
+ * return the current column count of the POSIX terminal session.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @return terminal column count.
+ */
+[[nodiscard]] static u16 tty_host_cols(void* context) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    return tty_cols(state->tty);
+}
+
+/**
+ * return the negotiated Unicode display width mode of the POSIX terminal.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @return negotiated width mode.
+ */
+[[nodiscard]] static WidthMode tty_host_width(void* context) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    return tty_width_mode(state->tty);
+}
+
+/**
+ * enable or disable SGR mouse reporting on the POSIX terminal session.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @param enabled true to enable mouse reporting, false to disable.
+ * @return success on completion, or STATUS_ERR_IO on write failure.
+ */
+[[nodiscard]] static ExecStatus tty_host_mouse(void* context, bool enabled) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    return tty_set_mouse(state->tty, enabled);
+}
+
+/**
+ * write all bytes to the POSIX terminal descriptor.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @param bytes byte slice to transmit.
+ * @return success on completion, or STATUS_ERR_IO on write failure.
+ */
+[[nodiscard]] static ExecStatus tty_host_write(void* context, ByteSlice bytes) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    return tty_write_all(state->tty, bytes);
+}
+
+/**
+ * drain pending bytes from the POSIX terminal into the input parser.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @param parser input parser receiving terminal bytes.
+ * @return success on completion, or the first read or parser error.
+ */
+[[nodiscard]] static ExecStatus tty_host_read(void* context, InputParser* parser) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    return tty_read_input(state->tty, parser);
+}
+
+/**
+ * wait for POSIX terminal readiness, signals, or extra subsystem descriptors.
+ *
+ * @param context pointer to TtyHostState, must not be null.
+ * @param extra optional array of subsystem poll entries.
+ * @param extra_count number of entries in extra.
+ * @param timeout_ms maximum wait in milliseconds, or negative for unbounded.
+ * @param out_flags output receiving TTY_POLL_* readiness flags.
+ * @return success on completion, or the first poll or signal error.
+ */
+[[nodiscard]] static ExecStatus tty_host_poll(
+    void* context,
+    PollEntry* extra,
+    u32 extra_count,
+    i32 timeout_ms,
+    u32* out_flags
+) {
+    TtyHostState* state = static_cast(TtyHostState*, context);
+    return tty_poll(state->tty, extra, extra_count, timeout_ms, out_flags);
+}
+
+/**
+ * read the POSIX monotonic clock in nanoseconds.
+ *
+ * @param context unused host context pointer.
+ * @return monotonic timestamp in nanoseconds.
+ */
+[[nodiscard]] static u64 tty_host_now(void* context) {
+    static_cast(void, context);
+    return fs_monotonic_ns();
+}
+
+/**
+ * build the default POSIX TTY host port bound to caller-owned terminal state.
+ *
+ * @param state caller-owned TtyHostState outliving the app loop, must not be null.
+ * @return populated AppHostPort backed by POSIX TTY, monotonic clock, and heap allocator.
+ */
+[[nodiscard]] static AppHostPort app_host_tty(TtyHostState* state) {
+    assert(state != nullptr);
+    return (AppHostPort){
+        .context = state,
+        .allocator = allocator_heap(),
+        .term = {
+            .open = tty_host_open,
+            .close = tty_host_close,
+            .is_interactive = tty_host_interactive,
+            .set_sigbus = tty_host_sigbus,
+            .negotiate = tty_host_negotiate,
+            .rows = tty_host_rows,
+            .cols = tty_host_cols,
+            .width_mode = tty_host_width,
+            .set_mouse = tty_host_mouse,
+        },
+        .io = {
+            .write_all = tty_host_write,
+            .read_input = tty_host_read,
+            .poll = tty_host_poll,
+        },
+        .clock = {
+            .now_ns = tty_host_now,
+        },
+    };
+}
+
+/**
+ * initialize and run the editor loop exclusively through the supplied host port.
  *
  * @param config startup configuration and initial file paths, must not be null.
+ * @param host fully populated host environment port, must not be null.
  * @return success on normal quit, or the first fatal startup or runtime error.
  */
-[[nodiscard]] ExecStatus app_run_config(const AppConfig* config) {
+[[nodiscard]] ExecStatus app_run_with_host(const AppConfig* config, const AppHostPort* host) {
     assert(config != nullptr);
     assert(config->path_count == 0U || config->paths != nullptr);
+    assert(app_host_valid(host));
 
-    App app = { 0 };
+    App app = { .host = *host };
     InitStage stage = INIT_NONE;
     ExecStatus status = init_app(&app, &stage, config);
     if (status == STATUS_OK) {
@@ -719,6 +937,19 @@ static void destroy_app(App* app, InitStage stage) {
     }
     destroy_app(&app, stage);
     return status;
+}
+
+/**
+ * initialize the editor with explicit configuration options, run the
+ * interactive event loop, and clean up all acquired resources on exit.
+ *
+ * @param config startup configuration and initial file paths, must not be null.
+ * @return success on normal quit, or the first fatal startup or runtime error.
+ */
+[[nodiscard]] ExecStatus app_run_config(const AppConfig* config) {
+    TtyHostState state = { 0 };
+    const AppHostPort host = app_host_tty(&state);
+    return app_run_with_host(config, &host);
 }
 
 /**
