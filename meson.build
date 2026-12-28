@@ -145,6 +145,8 @@ novus_buffer = static_library(
         'src/buffer/src/change.c',
         'src/buffer/src/store.c',
         'src/buffer/src/piece_tree.c',
+        'src/buffer/src/piece_tree_avl.c',
+        'src/buffer/src/piece_tree_query.c',
         'src/buffer/src/undo.c',
         'src/buffer/src/buffer.c',
         'src/buffer/src/text_source.c',

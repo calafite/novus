@@ -77,6 +77,151 @@ typedef struct {
     ByteSlice text;
 } PieceReplaceSpec;
 
+typedef struct {
+    u8 source_kind;
+    u64 src_offset;
+    u32 piece_len;
+    u32 piece_lines;
+    u32 generation;
+} NodeAllocSpec;
+
+typedef struct {
+    NodeId root;
+    u32 generation;
+    u64 offset;
+} SplitSpec;
+
+/**
+ * return a mutable pointer to a piece node by identifier.
+ *
+ * @param tree non-null piece tree
+ * @param id live node identifier
+ * @return mutable pointer to the piece node
+ */
+PieceNode* piece_tree_get_node(PieceTree* tree, NodeId id);
+
+/**
+ * return a read-only pointer to a piece node by identifier.
+ *
+ * @param tree non-null piece tree
+ * @param id live node identifier
+ * @return const pointer to the piece node
+ */
+const PieceNode* piece_tree_get_node_const(const PieceTree* tree, NodeId id);
+
+/**
+ * return the byte count of a subtree, or zero for NODE_NULL.
+ *
+ * @param tree non-null piece tree
+ * @param id subtree root identifier
+ * @return subtree byte length
+ */
+u64 piece_tree_node_bytes(const PieceTree* tree, NodeId id);
+
+/**
+ * return the line-feed count of a subtree, or zero for NODE_NULL.
+ *
+ * @param tree non-null piece tree
+ * @param id subtree root identifier
+ * @return subtree line-feed count
+ */
+u64 piece_tree_node_lines(const PieceTree* tree, NodeId id);
+
+/**
+ * return the backing byte slice spanned by a single piece node.
+ *
+ * @param tree non-null piece tree
+ * @param node non-null piece node
+ * @return immutable byte slice for node
+ */
+ByteSlice piece_tree_node_slice(const PieceTree* tree, const PieceNode* node);
+
+/**
+ * count LF bytes inside a byte slice.
+ *
+ * @param slice byte slice to scan
+ * @return number of LF bytes found
+ */
+u32 piece_tree_count_lf(ByteSlice slice);
+
+/**
+ * recompute height, subtree byte length, and subtree line count for a node.
+ *
+ * @param tree non-null piece tree
+ * @param id live node identifier to refresh
+ */
+void piece_tree_refresh_node(PieceTree* tree, NodeId id);
+
+/**
+ * allocate and initialize a new leaf piece node in the slab pool.
+ *
+ * @param tree non-null piece tree
+ * @param spec node metadata and generation stamp
+ * @param out_id non-null output receiving the allocated node identifier
+ * @return execution status; STATUS_OK on success or allocation failure status
+ */
+[[nodiscard]] ExecStatus piece_tree_alloc_node(PieceTree* tree, NodeAllocSpec spec, NodeId* out_id);
+
+/**
+ * return a mutable node identifier stamped with generation, cloning if shared.
+ *
+ * @param tree non-null piece tree
+ * @param id node identifier to make mutable
+ * @param generation active write generation
+ * @param out_id non-null output receiving the mutable node identifier
+ * @return execution status; STATUS_OK on success or allocation failure status
+ */
+[[nodiscard]] ExecStatus piece_tree_ensure_mutable(
+    PieceTree* tree,
+    NodeId id,
+    u32 generation,
+    NodeId* out_id
+);
+
+/**
+ * join two balanced AVL subtrees in order.
+ *
+ * @param tree non-null piece tree
+ * @param left left subtree root
+ * @param right right subtree root
+ * @param generation active write generation
+ * @param out_root non-null output receiving the joined subtree root
+ * @return execution status; STATUS_OK on success or allocation failure status
+ */
+[[nodiscard]] ExecStatus piece_tree_avl_join(
+    PieceTree* tree,
+    NodeId left,
+    NodeId right,
+    u32 generation,
+    NodeId* out_root
+);
+
+/**
+ * split a balanced tree at a byte offset into left and right subtrees.
+ *
+ * @param tree non-null piece tree
+ * @param spec root node, write generation, and split byte offset
+ * @param out_left non-null output receiving the prefix subtree root
+ * @param out_right non-null output receiving the suffix subtree root
+ * @return execution status; STATUS_OK on success or allocation failure status
+ */
+[[nodiscard]] ExecStatus piece_tree_avl_split(
+    PieceTree* tree,
+    SplitSpec spec,
+    NodeId* out_left,
+    NodeId* out_right
+);
+
+/**
+ * link an array of piece identifiers into a balanced AVL tree without recursion.
+ *
+ * @param tree non-null piece tree
+ * @param ids contiguous array of allocated piece node identifiers
+ * @param count number of identifiers in ids
+ * @return root node identifier of the balanced tree, or NODE_NULL when empty
+ */
+NodeId piece_tree_build_balanced(PieceTree* tree, const NodeId* ids, u64 count);
+
 /**
  * initialize a piece tree bound to allocator, original store, and add store.
  *
