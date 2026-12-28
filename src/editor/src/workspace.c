@@ -635,7 +635,7 @@ static void clear_grammar_hint(Workspace* workspace) {
             continue;
         }
         TRY(detect_syntax(workspace, slot, buffer_file_path(slot->buf)));
-        TRY(lsp_sync_buffer(&workspace->lsp, id.raw));
+        TRY(lsp_sync_buffer(workspace->lsp, id.raw));
     }
     clear_grammar_hint(workspace);
     return STATUS_OK;
@@ -664,8 +664,16 @@ static ExecStatus slot_alloc(Workspace* workspace, BufferId* out_id) {
         slab_free(workspace->buffers, slot_idx);
         return status;
     }
+    status = lsp_doc_create(allocator_heap(), &slot->lsp);
+    if (status != STATUS_OK) {
+        grammar_parse_destroy(slot->gparse);
+        slot->gparse = nullptr;
+        syntax_cache_destroy(slot->syntax);
+        slot->syntax = nullptr;
+        slab_free(workspace->buffers, slot_idx);
+        return status;
+    }
     slot->real_path = nullptr;
-    lsp_doc_init(&slot->lsp);
     words_init(&slot->words);
     gsign_slot_init(&slot->signs);
     *out_id = (BufferId){ .raw = slot_idx };
@@ -687,7 +695,8 @@ static void slot_clear_fields(BufferSlot* slot) {
     slot->syntax = nullptr;
     grammar_parse_destroy(slot->gparse);
     slot->gparse = nullptr;
-    lsp_doc_destroy(&slot->lsp);
+    lsp_doc_destroy(slot->lsp);
+    slot->lsp = nullptr;
     words_destroy(&slot->words);
     gsign_slot_destroy(&slot->signs);
 }
@@ -716,7 +725,7 @@ static void slot_destroy(Workspace* workspace, BufferId id) {
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
     gsigns_cancel_buffer(workspace, id.raw);
-    lsp_detach_buffer(&workspace->lsp, id.raw);
+    lsp_detach_buffer(workspace->lsp, id.raw);
     comp_close_popups(workspace);
     jumps_forget(&workspace->jumps, id.raw);
     slot_clear_fields(ws_slot_mut(workspace, id));
@@ -989,7 +998,7 @@ static ExecStatus load_new_file(
     *real = nullptr;
     status = detect_syntax(workspace, slot, path);
     if (status == STATUS_OK) {
-        status = lsp_sync_buffer(&workspace->lsp, id.raw);
+        status = lsp_sync_buffer(workspace->lsp, id.raw);
     }
     if (status != STATUS_OK) {
         slot_destroy(workspace, id);
@@ -1069,15 +1078,15 @@ static ExecStatus load_new_file(
     slot->git_fresh = false;
     gsign_slot_mark_stale(&slot->signs);
     if (override_path.len == 0) {
-        lsp_on_saved(&workspace->lsp, id.raw);
+        lsp_on_saved(workspace->lsp, id.raw);
         return STATUS_OK;
     }
-    lsp_detach_buffer(&workspace->lsp, id.raw);
+    lsp_detach_buffer(workspace->lsp, id.raw);
     if (!slot->syntax_overridden) {
         TRY(detect_syntax(workspace, slot, override_path));
     }
     TRY(resolve_path(scratch, override_path, &slot->real_path));
-    return lsp_sync_buffer(&workspace->lsp, id.raw);
+    return lsp_sync_buffer(workspace->lsp, id.raw);
 }
 
 /**
@@ -1149,7 +1158,7 @@ static ExecStatus open_reload_buf(
     TRY(open_reload_buf(workspace, scratch, path_copy, &next, &real));
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
-    lsp_detach_buffer(&workspace->lsp, id.raw);
+    lsp_detach_buffer(workspace->lsp, id.raw);
     slot_detach_obs(slot);
     buffer_destroy(slot->buf);
     byte_buffer_destroy(slot->real_path);
@@ -1165,7 +1174,7 @@ static ExecStatus open_reload_buf(
             TRY(ws_bind_buffer(workspace, view_id, id));
         }
     }
-    return lsp_sync_buffer(&workspace->lsp, id.raw);
+    return lsp_sync_buffer(workspace->lsp, id.raw);
 }
 
 /**
@@ -1411,11 +1420,11 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
     slot->real_path = real;
     slot->git_fresh = false;
     gsign_slot_mark_stale(&slot->signs);
-    lsp_detach_buffer(&workspace->lsp, id.raw);
+    lsp_detach_buffer(workspace->lsp, id.raw);
     if (!slot->syntax_overridden) {
         TRY(detect_syntax(workspace, slot, new_path));
     }
-    return lsp_sync_buffer(&workspace->lsp, id.raw);
+    return lsp_sync_buffer(workspace->lsp, id.raw);
 }
 
 /**
@@ -1500,10 +1509,10 @@ static ExecStatus remap_one(Workspace* workspace, View* view, const ChangeSet* c
 ) {
     assert(workspace != nullptr);
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
-    TRY(lsp_on_changes(&workspace->lsp, buffer.raw, changes));
+    TRY(lsp_on_changes(workspace->lsp, buffer.raw, changes));
     TRY(words_on_changes(&slot->words, slot->buf, changes));
     jumps_map(&workspace->jumps, buffer.raw, changes);
-    lsp_ui_close_hover(&workspace->lspui);
+    lsp_ui_close_hover(workspace->lspui);
     if (workspace->comp.open && workspace->comp.buffer == buffer.raw) {
         workspace->comp.line_start =
             change_map_pos(changes, workspace->comp.line_start, ASSOC_BEFORE);
@@ -1572,7 +1581,7 @@ static ExecStatus remap_one_steps(
 ) {
     assert(workspace != nullptr);
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
-    TRY(lsp_on_steps(&workspace->lsp, buffer.raw, steps, count));
+    TRY(lsp_on_steps(workspace->lsp, buffer.raw, steps, count));
     TRY(words_on_steps(&slot->words, slot->buf, steps, count));
     jumps_map_steps(&workspace->jumps, buffer.raw, buffer_undo_tree(slot->buf), steps, count);
     comp_close_popups(workspace);
@@ -1665,8 +1674,10 @@ static void destroy_pools(Workspace* workspace) {
 void ws_destroy(Workspace* workspace) {
     assert(workspace != nullptr);
     destroy_pools(workspace);
-    lsp_destroy(&workspace->lsp);
-    lsp_ui_destroy(&workspace->lspui);
+    lsp_destroy(workspace->lsp);
+    workspace->lsp = nullptr;
+    lsp_ui_destroy(workspace->lspui);
+    workspace->lspui = nullptr;
     comp_state_destroy(&workspace->comp);
     langconf_destroy(workspace->langconf);
     workspace->langconf = nullptr;
@@ -1768,6 +1779,9 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(grammar_registry_create(allocator_heap(), &workspace->grammars));
     TRY(langconf_create(allocator_heap(), &workspace->langconf));
     TRY(format_state_create(allocator_heap(), &workspace->fmtsave));
+    TRY(lsp_create(allocator_heap(), &workspace->lsp));
+    TRY(lsp_ui_create(allocator_heap(), &workspace->lspui));
+    lsp_bridge_attach(workspace);
     TRY(byte_buffer_create(allocator_heap(), 0, &workspace->undo_steps));
     TRY(byte_buffer_create(allocator_heap(), 0, &workspace->job.structural.text));
     TRY(sel_set_create(allocator_heap(), &workspace->prompt.orig_sel));
@@ -1822,9 +1836,6 @@ WsOptions ws_options_default(void) {
     reg_init(&workspace->regs);
     ginst_init(&workspace->ginst);
     gsigns_init(&workspace->gsigns);
-    lsp_init(&workspace->lsp);
-    lsp_bridge_attach(workspace);
-    lsp_ui_init(&workspace->lspui);
     comp_state_init(&workspace->comp);
     jumps_init(&workspace->jumps);
     init_scratch(workspace);

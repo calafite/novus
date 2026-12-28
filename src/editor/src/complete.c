@@ -778,7 +778,7 @@ void comp_close(Workspace* workspace) {
  * @param workspace active workspace, must not be null.
  */
 void comp_close_popups(Workspace* workspace) {
-    lsp_ui_close_all(&workspace->lspui);
+    lsp_ui_close_all(workspace->lspui);
     comp_close(workspace);
 }
 
@@ -789,7 +789,7 @@ void comp_close_popups(Workspace* workspace) {
  * @return true when LSP completion can be requested.
  */
 static bool has_lsp(Workspace* workspace) {
-    return lfeat_can_complete(&workspace->lsp);
+    return lfeat_can_complete(workspace->lsp);
 }
 
 /**
@@ -844,7 +844,7 @@ static bool has_lsp(Workspace* workspace) {
     }
     bool lsp = !path && has_lsp(workspace);
     if (lsp) {
-        status = lfeat_complete(&workspace->lsp);
+        status = lfeat_complete(workspace->lsp);
     } else if (manual && !comp->open) {
         ws_set_message(workspace, "no completions");
     }
@@ -1152,12 +1152,9 @@ static ExecStatus push_extra_edits(
     if (item->extra_count == 0) {
         return STATUS_OK;
     }
-    const LspDoc* doc = &ws_buffer_const(workspace, edit->view->buffer)->lsp;
-    const LspServer* server = nullptr;
-    if (doc->server != 0) {
-        server = &workspace->lsp.servers[doc->server - 1U];
-    }
-    if (server == nullptr || doc->state != LSP_DOC_OPEN) {
+    const LspDoc* doc = ws_buffer_const(workspace, edit->view->buffer)->lsp;
+    LspEncoding enc = LSP_ENC_UTF16;
+    if (!lsp_doc_encoding(workspace->lsp, doc, &enc)) {
         *out_fit = false;
         return STATUS_OK;
     }
@@ -1165,7 +1162,8 @@ static ExecStatus push_extra_edits(
     const CompExtra* extras = reinterpret_cast(
         const CompExtra*, reinterpret_cast(const void*, byte_buffer_data(comp->extras))
     );
-    u64 line_count = lsp_mirror_line_count(&doc->mirror);
+    const LspMirror* mirror = lsp_doc_mirror(doc);
+    u64 line_count = lsp_mirror_line_count(mirror);
     for (u32 k = 0; k < item->extra_count; k += 1U) {
         const CompExtra* extra = &extras[item->extra_off + k];
         LspPos from = { .line = extra->start_line, .character = extra->start_char };
@@ -1174,8 +1172,8 @@ static ExecStatus push_extra_edits(
             *out_fit = false;
             return STATUS_OK;
         }
-        u64 start = lsp_mirror_byte_from_pos(&doc->mirror, server->enc, from);
-        u64 end = lsp_mirror_byte_from_pos(&doc->mirror, server->enc, to);
+        u64 start = lsp_mirror_byte_from_pos(mirror, enc, from);
+        u64 end = lsp_mirror_byte_from_pos(mirror, enc, to);
         ByteSlice text = comp_string(comp, extra->text_off, extra->text_len);
         ExecStatus status = tedit_push(list, start, end, text, 0);
         if (status != STATUS_OK) {

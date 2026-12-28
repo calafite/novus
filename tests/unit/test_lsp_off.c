@@ -36,8 +36,8 @@ static void test_directives_report_missing_support(void) {
     TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("lsp-restart")) == STATUS_ERR_INVALID);
     TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("lsp-stop")) == STATUS_ERR_INVALID);
     TEST_ASSERT(ex_exec_line(&ws, frame, slice_from_cstr("lsp-info")) == STATUS_ERR_INVALID);
-    TEST_ASSERT(!lsp_has_servers(&ws.lsp));
-    lsp_shutdown_all(&ws.lsp, 10);
+    TEST_ASSERT(!lsp_has_servers(ws.lsp));
+    lsp_shutdown_all(ws.lsp, 10);
     ws_destroy(&ws);
     arena_destroy(frame);
 }

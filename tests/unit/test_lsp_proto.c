@@ -13,6 +13,7 @@
 #include "lsp/frame.h"
 #include "lsp/lsp.h"
 #include "lsp/mirror.h"
+#include "lsp_test_internal.h"
 #include "test_harness.h"
 
 #include <stdint.h>
@@ -168,37 +169,37 @@ static void test_encoding_names(void) {
 }
 
 static void test_mirror_lines_and_crlf(void) {
-    LspMirror m = { 0 };
-    lsp_mirror_init(&m);
-    TEST_ASSERT(lsp_mirror_set_text(&m, slice_from_cstr("ab\r\ncd\nef")) == STATUS_OK);
-    TEST_ASSERT(lsp_mirror_line_count(&m) == 3U);
-    TEST_ASSERT(slice_eq(lsp_mirror_line(&m, 0), slice_from_cstr("ab")));
-    TEST_ASSERT(slice_eq(lsp_mirror_line(&m, 1), slice_from_cstr("cd")));
-    TEST_ASSERT(slice_eq(lsp_mirror_line(&m, 2), slice_from_cstr("ef")));
+    LspMirror* m = nullptr;
+    TEST_ASSERT(lsp_mirror_create(allocator_heap(), &m) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_set_text(m, slice_from_cstr("ab\r\ncd\nef")) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_line_count(m) == 3U);
+    TEST_ASSERT(slice_eq(lsp_mirror_line(m, 0), slice_from_cstr("ab")));
+    TEST_ASSERT(slice_eq(lsp_mirror_line(m, 1), slice_from_cstr("cd")));
+    TEST_ASSERT(slice_eq(lsp_mirror_line(m, 2), slice_from_cstr("ef")));
     LspPos pos = { 0 };
-    TEST_ASSERT(lsp_mirror_pos_from_byte(&m, LSP_ENC_UTF16, 2, &pos));
+    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 2, &pos));
     TEST_ASSERT(pos.line == 0 && pos.character == 2);
-    TEST_ASSERT(!lsp_mirror_pos_from_byte(&m, LSP_ENC_UTF16, 3, &pos));
-    TEST_ASSERT(lsp_mirror_pos_from_byte(&m, LSP_ENC_UTF16, 4, &pos));
+    TEST_ASSERT(!lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 3, &pos));
+    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 4, &pos));
     TEST_ASSERT(pos.line == 1 && pos.character == 0);
-    TEST_ASSERT(lsp_mirror_pos_from_byte(&m, LSP_ENC_UTF16, 9999, &pos));
+    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 9999, &pos));
     TEST_ASSERT(pos.line == 2 && pos.character == 2);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(&m, LSP_ENC_UTF16, (LspPos){ 0, 99 }) == 2);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(&m, LSP_ENC_UTF16, (LspPos){ 1, 1 }) == 5);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(&m, LSP_ENC_UTF16, (LspPos){ 99, 0 }) == 9);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(&m, LSP_ENC_UTF16, (LspPos){ 2, 99 }) == 9);
-    lsp_mirror_destroy(&m);
+    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 0, 99 }) == 2);
+    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 1, 1 }) == 5);
+    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 99, 0 }) == 9);
+    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 2, 99 }) == 9);
+    lsp_mirror_destroy(m);
 }
 
 static void test_mirror_astral_positions(void) {
-    LspMirror m = { 0 };
-    lsp_mirror_init(&m);
-    TEST_ASSERT(lsp_mirror_set_text(&m, slice_from_cstr("x\xF0\x9F\x98\x80y\nz")) == STATUS_OK);
+    LspMirror* m = nullptr;
+    TEST_ASSERT(lsp_mirror_create(allocator_heap(), &m) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_set_text(m, slice_from_cstr("x\xF0\x9F\x98\x80y\nz")) == STATUS_OK);
     LspPos pos = { 0 };
-    TEST_ASSERT(lsp_mirror_pos_from_byte(&m, LSP_ENC_UTF16, 5, &pos) && pos.character == 3);
-    TEST_ASSERT(lsp_mirror_pos_from_byte(&m, LSP_ENC_UTF8, 5, &pos) && pos.character == 5);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(&m, LSP_ENC_UTF16, (LspPos){ 0, 3 }) == 5);
-    lsp_mirror_destroy(&m);
+    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 5, &pos) && pos.character == 3);
+    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF8, 5, &pos) && pos.character == 5);
+    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 0, 3 }) == 5);
+    lsp_mirror_destroy(m);
 }
 
 /* The client side of the protocol, written independently of the library under test. */
@@ -289,9 +290,9 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
     ByteBuffer* text = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
     random_text(rng, text, 1U + (uint32_t)(rng_next(rng) % 24U));
-    LspMirror m = { 0 };
-    lsp_mirror_init(&m);
-    TEST_ASSERT(lsp_mirror_set_text(&m, byte_buffer_slice(text)) == STATUS_OK);
+    LspMirror* m = nullptr;
+    TEST_ASSERT(lsp_mirror_create(allocator_heap(), &m) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_set_text(m, byte_buffer_slice(text)) == STATUS_OK);
     ByteBuffer* client = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &client) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(client, byte_buffer_slice(text)) == STATUS_OK);
@@ -366,9 +367,9 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
         .count = count,
         .inserted = ins_all,
     };
-    TEST_ASSERT(lsp_mirror_apply(&m, &apply, out, &need_full) == STATUS_OK);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(m.text), byte_buffer_slice(expect)));
-    TEST_ASSERT(lsp_mirror_line_count(&m) > 0);
+    TEST_ASSERT(lsp_mirror_apply(m, &apply, out, &need_full) == STATUS_OK);
+    TEST_ASSERT(slice_eq(lsp_mirror_text(m), byte_buffer_slice(expect)));
+    TEST_ASSERT(lsp_mirror_line_count(m) > 0);
     if (incremental && !need_full && count > 0) {
         ByteBuffer* json = nullptr;
         TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &json) == STATUS_OK);
@@ -396,7 +397,7 @@ static void check_round(uint64_t* rng, LspEncoding enc, bool incremental) {
     byte_buffer_destroy(expect);
     byte_buffer_destroy(client);
     byte_buffer_destroy(text);
-    lsp_mirror_destroy(&m);
+    lsp_mirror_destroy(m);
 }
 
 static void test_mirror_random_edit_sets(void) {
@@ -409,9 +410,9 @@ static void test_mirror_random_edit_sets(void) {
 }
 
 static void test_mirror_conflict_and_full(void) {
-    LspMirror m = { 0 };
-    lsp_mirror_init(&m);
-    TEST_ASSERT(lsp_mirror_set_text(&m, slice_from_cstr("hello")) == STATUS_OK);
+    LspMirror* m = nullptr;
+    TEST_ASSERT(lsp_mirror_create(allocator_heap(), &m) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_set_text(m, slice_from_cstr("hello")) == STATUS_OK);
     PageList* out = nullptr;
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
@@ -423,8 +424,8 @@ static void test_mirror_conflict_and_full(void) {
         .count = 1,
         .inserted = slice_empty(),
     };
-    TEST_ASSERT(lsp_mirror_apply(&m, &past_apply, out, &need_full) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(m.text), slice_from_cstr("hello")));
+    TEST_ASSERT(lsp_mirror_apply(m, &past_apply, out, &need_full) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(slice_eq(lsp_mirror_text(m), slice_from_cstr("hello")));
     LspEdit wrong_ins = { .pos = 0, .del_len = 0, .ins_len = 3, .new_pos = 0 };
     LspMirrorApply wrong_apply = {
         .encoding = LSP_ENC_UTF16,
@@ -433,7 +434,7 @@ static void test_mirror_conflict_and_full(void) {
         .count = 1,
         .inserted = slice_from_cstr("ab"),
     };
-    TEST_ASSERT(lsp_mirror_apply(&m, &wrong_apply, out, &need_full) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(lsp_mirror_apply(m, &wrong_apply, out, &need_full) == STATUS_ERR_CONFLICT);
     LspEdit overlap[2] = { { 0, 3, 0, 0 }, { 2, 1, 0, 0 } };
     LspMirrorApply overlap_apply = {
         .encoding = LSP_ENC_UTF16,
@@ -442,23 +443,23 @@ static void test_mirror_conflict_and_full(void) {
         .count = 2,
         .inserted = slice_empty(),
     };
-    TEST_ASSERT(lsp_mirror_apply(&m, &overlap_apply, out, &need_full) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(lsp_mirror_apply(m, &overlap_apply, out, &need_full) == STATUS_ERR_CONFLICT);
     page_list_destroy(out);
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
-    TEST_ASSERT(lsp_mirror_emit_full(&m, out) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_emit_full(m, out) == STATUS_OK);
     ByteBuffer* flat = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
     TEST_ASSERT(page_list_flatten(out, flat) == STATUS_OK);
     TEST_ASSERT(slice_eq(byte_buffer_slice(flat), slice_from_cstr("{\"text\":\"hello\"}")));
     byte_buffer_destroy(flat);
     page_list_destroy(out);
-    lsp_mirror_destroy(&m);
+    lsp_mirror_destroy(m);
 }
 
 static void test_mirror_crlf_split_needs_full(void) {
-    LspMirror m = { 0 };
-    lsp_mirror_init(&m);
-    TEST_ASSERT(lsp_mirror_set_text(&m, slice_from_cstr("a\r\nb")) == STATUS_OK);
+    LspMirror* m = nullptr;
+    TEST_ASSERT(lsp_mirror_create(allocator_heap(), &m) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_set_text(m, slice_from_cstr("a\r\nb")) == STATUS_OK);
     PageList* out = nullptr;
     TEST_ASSERT(page_list_create(allocator_heap(), &out) == STATUS_OK);
     bool need_full = false;
@@ -470,11 +471,11 @@ static void test_mirror_crlf_split_needs_full(void) {
         .count = 1,
         .inserted = slice_from_cstr("X"),
     };
-    TEST_ASSERT(lsp_mirror_apply(&m, &apply, out, &need_full) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_apply(m, &apply, out, &need_full) == STATUS_OK);
     TEST_ASSERT(need_full);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(m.text), slice_from_cstr("a\rX\nb")));
+    TEST_ASSERT(slice_eq(lsp_mirror_text(m), slice_from_cstr("a\rX\nb")));
     page_list_destroy(out);
-    lsp_mirror_destroy(&m);
+    lsp_mirror_destroy(m);
 }
 
 static void test_jsonw_escapes(void) {
@@ -486,10 +487,10 @@ static void test_jsonw_escapes(void) {
         10
     );
     TEST_ASSERT(page_list_append(out, slice_empty()) == STATUS_OK);
-    LspMirror m = { 0 };
-    lsp_mirror_init(&m);
-    TEST_ASSERT(lsp_mirror_set_text(&m, text) == STATUS_OK);
-    TEST_ASSERT(lsp_mirror_emit_full(&m, out) == STATUS_OK);
+    LspMirror* m = nullptr;
+    TEST_ASSERT(lsp_mirror_create(allocator_heap(), &m) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_set_text(m, text) == STATUS_OK);
+    TEST_ASSERT(lsp_mirror_emit_full(m, out) == STATUS_OK);
     ByteBuffer* flat = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &flat) == STATUS_OK);
     TEST_ASSERT(page_list_flatten(out, flat) == STATUS_OK);
@@ -508,7 +509,7 @@ static void test_jsonw_escapes(void) {
     yyjson_doc_free(doc);
     byte_buffer_destroy(flat);
     page_list_destroy(out);
-    lsp_mirror_destroy(&m);
+    lsp_mirror_destroy(m);
 }
 
 static void push_diag(
@@ -522,48 +523,54 @@ static void push_diag(
 }
 
 static void test_diags_sorted_and_navigation(void) {
-    LspDiagSet set = { 0 };
-    lsp_diags_init(&set);
-    push_diag(&set, 30, 35, LSP_SEV_WARNING, "late");
-    push_diag(&set, 5, 9, LSP_SEV_ERROR, "early");
-    push_diag(&set, 5, 20, LSP_SEV_HINT, "wide");
-    TEST_ASSERT(lsp_diags_finish(&set) == STATUS_OK);
-    TEST_ASSERT(lsp_diags_count(&set) == 3U);
-    const LspDiag* items = lsp_diags_items(&set);
+    LspDiagSet* set = nullptr;
+    TEST_ASSERT(lsp_diags_create(allocator_heap(), &set) == STATUS_OK);
+    push_diag(set, 30, 35, LSP_SEV_WARNING, "late");
+    push_diag(set, 5, 9, LSP_SEV_ERROR, "early");
+    push_diag(set, 5, 20, LSP_SEV_HINT, "wide");
+    TEST_ASSERT(lsp_diags_finish(set) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_count(set) == 3U);
+    const LspDiag* items = lsp_diags_items(set);
     TEST_ASSERT(items[0].start <= items[1].start && items[1].start <= items[2].start);
-    TEST_ASSERT(set.counts[LSP_SEV_ERROR] == 1U && set.counts[LSP_SEV_WARNING] == 1U);
-    TEST_ASSERT(set.counts[LSP_SEV_HINT] == 1U && set.counts[LSP_SEV_INFO] == 0);
-    uint64_t at = lsp_diags_at(&set, 6);
+    TEST_ASSERT(
+        lsp_diags_severity_count(set, LSP_SEV_ERROR) == 1U
+        && lsp_diags_severity_count(set, LSP_SEV_WARNING) == 1U
+    );
+    TEST_ASSERT(
+        lsp_diags_severity_count(set, LSP_SEV_HINT) == 1U
+        && lsp_diags_severity_count(set, LSP_SEV_INFO) == 0
+    );
+    uint64_t at = lsp_diags_at(set, 6);
     TEST_ASSERT(at != UINT64_MAX && items[at].severity == LSP_SEV_ERROR);
-    TEST_ASSERT(lsp_diags_at(&set, 100) == UINT64_MAX);
-    uint64_t next = lsp_diags_neighbor(&set, 5, true);
+    TEST_ASSERT(lsp_diags_at(set, 100) == UINT64_MAX);
+    uint64_t next = lsp_diags_neighbor(set, 5, true);
     TEST_ASSERT(items[next].start == 30U);
-    uint64_t wrap = lsp_diags_neighbor(&set, 30, true);
+    uint64_t wrap = lsp_diags_neighbor(set, 30, true);
     TEST_ASSERT(items[wrap].start == 5U);
-    uint64_t prev = lsp_diags_neighbor(&set, 30, false);
+    uint64_t prev = lsp_diags_neighbor(set, 30, false);
     TEST_ASSERT(items[prev].start == 5U);
-    TEST_ASSERT(slice_eq(lsp_diag_message(&set, &items[2]), slice_from_cstr("late")));
-    lsp_diags_clear(&set);
-    TEST_ASSERT(lsp_diags_count(&set) == 0 && set.counts[LSP_SEV_ERROR] == 0);
-    lsp_diags_destroy(&set);
+    TEST_ASSERT(slice_eq(lsp_diag_message(set, &items[2]), slice_from_cstr("late")));
+    lsp_diags_clear(set);
+    TEST_ASSERT(lsp_diags_count(set) == 0 && lsp_diags_severity_count(set, LSP_SEV_ERROR) == 0);
+    lsp_diags_destroy(set);
 }
 
 static void test_diags_limits(void) {
-    LspDiagSet set = { 0 };
-    lsp_diags_init(&set);
+    LspDiagSet* set = nullptr;
+    TEST_ASSERT(lsp_diags_create(allocator_heap(), &set) == STATUS_OK);
     for (uint32_t i = 0; i < LSP_DIAGS_MAX + 50U; i += 1U) {
-        push_diag(&set, i, i + 1U, LSP_SEV_INFO, "m");
+        push_diag(set, i, i + 1U, LSP_SEV_INFO, "m");
     }
-    TEST_ASSERT(lsp_diags_finish(&set) == STATUS_OK);
-    TEST_ASSERT(lsp_diags_count(&set) == LSP_DIAGS_MAX);
-    lsp_diags_clear(&set);
+    TEST_ASSERT(lsp_diags_finish(set) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_count(set) == LSP_DIAGS_MAX);
+    lsp_diags_clear(set);
     char big[LSP_DIAG_MESSAGE_MAX + 100U];
     memset(big, 'q', sizeof(big) - 1U);
     big[sizeof(big) - 1U] = 0;
-    push_diag(&set, 0, 1, LSP_SEV_ERROR, big);
-    TEST_ASSERT(lsp_diags_finish(&set) == STATUS_OK);
-    TEST_ASSERT(lsp_diag_message(&set, &lsp_diags_items(&set)[0]).len <= LSP_DIAG_MESSAGE_MAX);
-    lsp_diags_destroy(&set);
+    push_diag(set, 0, 1, LSP_SEV_ERROR, big);
+    TEST_ASSERT(lsp_diags_finish(set) == STATUS_OK);
+    TEST_ASSERT(lsp_diag_message(set, &lsp_diags_items(set)[0]).len <= LSP_DIAG_MESSAGE_MAX);
+    lsp_diags_destroy(set);
 }
 
 static void test_server_fsm_transitions(void) {

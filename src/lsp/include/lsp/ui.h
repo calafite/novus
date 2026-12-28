@@ -5,7 +5,8 @@
  */
 #pragma once
 
-#include "core/byte_buffer.h"
+#include "core/allocator.h"
+#include "core/slice.h"
 #include "core/types.h"
 #include "lsp/lsp.h"
 
@@ -24,57 +25,29 @@ typedef struct {
 } LspInflight;
 
 typedef struct {
-    ByteBuffer* text;
-    ByteBuffer* styles;
+    ByteSlice text;
+    ByteSlice styles;
     u32 scroll;
     bool open;
     bool truncated;
-} LspHover;
+} LspHoverView;
 
 typedef struct {
-    ByteBuffer* text;
+    ByteSlice text;
     u32 hl_start;
     u32 hl_end;
     bool open;
-} LspSignature;
+} LspSignatureView;
 
-typedef struct {
-    ByteBuffer* json;
-    ByteBuffer* spans;
-    u32 buffer;
-    u32 doc_version;
-    bool valid;
-} LspActions;
-
-typedef struct {
-    u64 pos;
-    u32 buffer;
-    u32 doc_version;
-    bool valid;
-} LspRenameTarget;
-
-typedef struct LspUi {
-    LspHover hover;
-    LspSignature sig;
-    LspActions actions;
-    LspRenameTarget rename;
-    LspInflight hover_req;
-    LspInflight nav_req;
-    LspInflight comp_req;
-    LspInflight sig_req;
-    LspInflight hint_req;
-    LspInflight sym_req;
-    LspInflight sem_req;
-    u64 virt_epoch;
-} LspUi;
+typedef struct LspUi LspUi;
 
 /**
- * initialize all LSP UI popup and cached request buffers to empty.
+ * allocate an opaque empty LSP UI popup and inflight request tracker backed by allocator.
  */
-void lsp_ui_init(LspUi* ui);
+[[nodiscard]] ExecStatus lsp_ui_create(Allocator allocator, LspUi** out_ui);
 
 /**
- * release all heap buffers owned by the LSP UI state.
+ * release all heap buffers owned by ui and free ui itself; ignores null.
  */
 void lsp_ui_destroy(LspUi* ui);
 
@@ -96,4 +69,39 @@ void lsp_ui_close_all(LspUi* ui);
 /**
  * return true when either the hover or signature help popup is currently open.
  */
-bool lsp_ui_any_open(const LspUi* ui);
+[[nodiscard]] bool lsp_ui_any_open(const LspUi* ui);
+
+/**
+ * return true when the hover popup is currently open.
+ */
+[[nodiscard]] bool lsp_ui_hover_open(const LspUi* ui);
+
+/**
+ * return a read-only snapshot of the hover popup state and borrowed slices.
+ */
+[[nodiscard]] LspHoverView lsp_ui_hover(const LspUi* ui);
+
+/**
+ * replace hover popup content and open it, or close it when text is empty.
+ */
+[[nodiscard]] ExecStatus lsp_ui_show_hover(LspUi* ui, ByteSlice text, ByteSlice styles);
+
+/**
+ * set the vertical scroll offset of the hover popup.
+ */
+void lsp_ui_set_hover_scroll(LspUi* ui, u32 scroll);
+
+/**
+ * return true when the signature help popup is currently open.
+ */
+[[nodiscard]] bool lsp_ui_signature_open(const LspUi* ui);
+
+/**
+ * return a read-only snapshot of the signature help popup state and borrowed slice.
+ */
+[[nodiscard]] LspSignatureView lsp_ui_signature(const LspUi* ui);
+
+/**
+ * replace signature help content and open it, or close it when text is empty.
+ */
+[[nodiscard]] ExecStatus lsp_ui_show_signature(LspUi* ui, ByteSlice text, u32 hl_start, u32 hl_end);

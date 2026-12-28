@@ -14,6 +14,8 @@
 #include "core/types.h"
 #include "jsonw.h"
 #include "lsp/encoding.h"
+#include "lsp_test_internal.h"
+#include "mirror_internal.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -21,34 +23,64 @@
 constexpr u64 POS_LIMIT = INT32_MAX;
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer owned by allocator when slot is null.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(Allocator allocator, ByteBuffer** slot) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
- * initialize all backing and scratch buffers of a document mirror.
+ * initialize an embedded or stack-local document mirror using allocator.
  */
-void lsp_mirror_init(LspMirror* mirror) {
+void lsp_mirror_init(LspMirror* mirror, Allocator allocator) {
     assert(mirror != nullptr);
-    *mirror = (LspMirror){ 0 };
+    assert(allocator_is_valid(allocator));
+    *mirror = (LspMirror){ .allocator = allocator };
 }
 
 /**
- * free all heap buffers owned by a document mirror.
+ * release all heap buffers owned by mirror without freeing mirror itself.
  */
-void lsp_mirror_destroy(LspMirror* mirror) {
+void lsp_mirror_deinit(LspMirror* mirror) {
     assert(mirror != nullptr);
+    Allocator allocator = mirror->allocator;
     byte_buffer_destroy(mirror->text);
     byte_buffer_destroy(mirror->lines);
     byte_buffer_destroy(mirror->text_next);
     byte_buffer_destroy(mirror->lines_next);
     byte_buffer_destroy(mirror->newlines);
-    *mirror = (LspMirror){ 0 };
+    *mirror = (LspMirror){ .allocator = allocator };
+}
+
+/**
+ * allocate an opaque empty document mirror backed by allocator.
+ */
+[[nodiscard]] ExecStatus lsp_mirror_create(Allocator allocator, LspMirror** out_mirror) {
+    if (out_mirror == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_mirror = nullptr;
+    void* raw = nullptr;
+    TRY(allocator_alloc(allocator, sizeof(LspMirror), alignof(LspMirror), &raw));
+    LspMirror* mirror = reinterpret_cast(LspMirror*, raw);
+    lsp_mirror_init(mirror, allocator);
+    *out_mirror = mirror;
+    return STATUS_OK;
+}
+
+/**
+ * release all heap buffers owned by mirror and free mirror itself; ignores null.
+ */
+void lsp_mirror_destroy(LspMirror* mirror) {
+    if (mirror == nullptr) {
+        return;
+    }
+    Allocator allocator = mirror->allocator;
+    lsp_mirror_deinit(mirror);
+    allocator_free(allocator, mirror, sizeof(LspMirror));
 }
 
 /**
@@ -77,6 +109,14 @@ static u64 starts_count(const LspMirror* mirror) {
 }
 
 /**
+ * return a read-only view of the full mirrored document text for whitebox tests.
+ */
+[[nodiscard]] ByteSlice lsp_mirror_text(const LspMirror* mirror) {
+    assert(mirror != nullptr);
+    return byte_buffer_slice(mirror->text);
+}
+
+/**
  * return the total number of lines represented by mirror.
  */
 u64 lsp_mirror_line_count(const LspMirror* mirror) {
@@ -93,7 +133,7 @@ static ExecStatus index_lines(LspMirror* mirror) {
     ByteSlice all = byte_buffer_slice(mirror->text);
     while (slice_find_byte(slice_drop(all, at), '\n', &found)) {
         u64 start = at + found + 1U;
-        TRY(ensure_buf(&mirror->lines));
+        TRY(ensure_buf(mirror->allocator, &mirror->lines));
         ExecStatus status = byte_buffer_append(
             mirror->lines, slice_from_parts(reinterpret_cast(const u8*, &start), sizeof(start))
         );
@@ -113,7 +153,7 @@ static ExecStatus index_lines(LspMirror* mirror) {
     if (text.len > LSP_DOC_MAX_BYTES) {
         return STATUS_ERR_OVERFLOW;
     }
-    TRY(ensure_buf(&mirror->text));
+    TRY(ensure_buf(mirror->allocator, &mirror->text));
     byte_buffer_clear(mirror->text);
     ExecStatus status = byte_buffer_append(mirror->text, text);
     if (status == STATUS_OK) {
@@ -133,7 +173,7 @@ static ExecStatus index_lines(LspMirror* mirror) {
     if (total > LSP_DOC_MAX_BYTES) {
         return STATUS_ERR_OVERFLOW;
     }
-    TRY(ensure_buf(&mirror->text));
+    TRY(ensure_buf(mirror->allocator, &mirror->text));
     byte_buffer_clear(mirror->text);
     ExecStatus status = byte_buffer_reserve(mirror->text, total);
     u64 offset = 0;
@@ -366,7 +406,7 @@ static ExecStatus scan_inserted_lines(LspMirror* mirror, const LspEdit* edit, By
     u64 found = 0;
     while (slice_find_byte(slice_drop(text, at), '\n', &found)) {
         u64 start = edit->new_pos + at + found + 1U;
-        TRY(ensure_buf(&mirror->newlines));
+        TRY(ensure_buf(mirror->allocator, &mirror->newlines));
         ExecStatus status = byte_buffer_append(
             mirror->newlines, slice_from_parts(reinterpret_cast(const u8*, &start), sizeof(start))
         );
@@ -388,7 +428,7 @@ static ExecStatus rebuild(LspMirror* mirror, const LspMirrorApply* apply) {
         grown += apply->edits[index].ins_len;
         shrunk += apply->edits[index].del_len;
     }
-    TRY(ensure_buf(&mirror->text_next));
+    TRY(ensure_buf(mirror->allocator, &mirror->text_next));
     byte_buffer_clear(mirror->text_next);
     byte_buffer_clear(mirror->newlines);
     ByteSlice text_slice = byte_buffer_slice(mirror->text);
@@ -421,7 +461,7 @@ static ExecStatus merge_lines(LspMirror* mirror, const LspEdit* edits, u64 count
     u64 old_count = starts_count(mirror);
     u64 new_count = byte_buffer_length(mirror->newlines) / static_cast(u64, sizeof(u64));
     u64 bytes = (old_count + new_count) * static_cast(u64, sizeof(u64));
-    TRY(ensure_buf(&mirror->lines_next));
+    TRY(ensure_buf(mirror->allocator, &mirror->lines_next));
     ExecStatus status = byte_buffer_resize(mirror->lines_next, bytes);
     if (status != STATUS_OK) {
         return status;

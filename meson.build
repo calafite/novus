@@ -358,6 +358,12 @@ novus_lsp_dep = declare_dependency(
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, yy_dep],
 )
 
+novus_lsp_test_dep = declare_dependency(
+    link_with: novus_lsp,
+    include_directories: [inc_lsp_public, inc_lsp_private],
+    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, yy_dep],
+)
+
 novus_ui = static_library(
     'novus_ui',
     [
@@ -480,7 +486,7 @@ test_core = executable(
 test_git = executable(
     'test_git',
     ['tests/unit/test_git.c'],
-    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_test_dep],
 )
 
 test_proc = executable(
@@ -622,7 +628,7 @@ test_mouse = executable(
     'test_mouse',
     ['tests/unit/test_mouse.c'],
     c_args: ['-D_XOPEN_SOURCE=600'],
-    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_test_dep, ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
 test_keyhelp = executable(
@@ -640,13 +646,13 @@ test_encoding = executable(
 test_ui_render = executable(
     'test_ui_render',
     ['tests/unit/test_ui_render.c'],
-    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_test_dep],
 )
 
 test_file_tree = executable(
     'test_file_tree',
     ['tests/unit/test_file_tree.c'],
-    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_test_dep],
 )
 
 test_autopairs = executable(
@@ -779,7 +785,7 @@ if yy_dep.found()
     test_lsp_proto = executable(
         'test_lsp_proto',
         ['tests/unit/test_lsp_proto.c'],
-        dependencies: [novus_editor_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, yy_dep, dl_dep],
+        dependencies: [novus_editor_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_test_dep, yy_dep, dl_dep],
     )
     test('lsp_proto', test_lsp_proto)
 
@@ -799,14 +805,14 @@ if yy_dep.found()
     test_lsp = executable(
         'test_lsp',
         ['tests/unit/test_lsp.c'],
-        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, dl_dep],
+        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_test_dep, ts_dep, yy_dep, dl_dep],
     )
     test('lsp', test_lsp, args: [fake_lsp], depends: [fake_lsp], timeout: 180)
 
     test_lsp_features = executable(
         'test_lsp_features',
         ['tests/unit/test_lsp_features.c'],
-        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, dl_dep],
+        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_test_dep, ts_dep, yy_dep, dl_dep],
     )
     test(
         'lsp_features',

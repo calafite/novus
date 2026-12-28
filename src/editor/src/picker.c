@@ -1512,7 +1512,7 @@ static ExecStatus diag_label(
     assert(workspace != nullptr);
     BufferId id = ws_focused_view_const(workspace)->buffer;
     const BufferSlot* slot = ws_buffer_const(workspace, id);
-    const LspDiagSet* set = &slot->lsp.diags;
+    const LspDiagSet* set = lsp_doc_diags(slot->lsp);
     if (lsp_diags_count(set) == 0) {
         ws_set_message(workspace, "no diagnostics");
         return STATUS_OK;
@@ -2082,7 +2082,7 @@ static ExecStatus accept_selection(
     case PICKER_ACTIONS: {
         u64 index = item->pos;
         picker_close(workspace);
-        return lfeat_action_accept(&workspace->lsp, index);
+        return lfeat_action_accept(workspace->lsp, index);
     }
     case PICKER_KEYHELP: {
         KeyHelpAction act = keyhelp_item_action(picker, item);

@@ -15,6 +15,7 @@
 #include "workspace_internal.h"
 #include "lsp/diag.h"
 #include "lsp/overlay.h"
+#include "lsp_test_internal.h"
 #include "selection/selection.h"
 #include "term/grid.h"
 #include "ui/githead.h"
@@ -163,9 +164,10 @@ static void test_tabline_modes_and_diagnostics(void) {
     tabs_fixture(&fx, &t, 80, false);
     BufferSlot* slot = fx_slot(&fx);
     ByteSlice msg = slice_from_cstr("w");
-    TEST_ASSERT(lsp_diags_push(&slot->lsp.diags, 0, 2, LSP_SEV_WARNING, msg) == STATUS_OK);
-    TEST_ASSERT(lsp_diags_push(&slot->lsp.diags, 3, 4, LSP_SEV_WARNING, msg) == STATUS_OK);
-    TEST_ASSERT(lsp_diags_finish(&slot->lsp.diags) == STATUS_OK);
+    LspDiagSet* diags = lsp_doc_diags_mut(slot->lsp);
+    TEST_ASSERT(lsp_diags_push(diags, 0, 2, LSP_SEV_WARNING, msg) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_push(diags, 3, 4, LSP_SEV_WARNING, msg) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(row_has(&fx, 0, "main.rs W 2"));
 
@@ -551,7 +553,7 @@ static void test_command_feedback(void) {
 }
 
 static void add_hint(Fx* fx, uint64_t byte, const char* text) {
-    LspHints* h = &fx_slot(fx)->lsp.hints;
+    LspHints* h = lsp_doc_hints_mut(fx_slot(fx)->lsp);
     TEST_ASSERT(lsp_hints_push(h, byte, slice_from_cstr(text)) == STATUS_OK);
 }
 
@@ -561,12 +563,12 @@ static void add_hint(Fx* fx, uint64_t byte, const char* text) {
  * the role is layout metadata and does not change the label or anchor.
  */
 static void add_styled_hint(Fx* fx, uint64_t byte, const char* text, LayoutVirtualStyle style) {
-    LspHints* hints = &fx_slot(fx)->lsp.hints;
+    LspHints* hints = lsp_doc_hints_mut(fx_slot(fx)->lsp);
     TEST_ASSERT(lsp_hints_push_kind(hints, byte, slice_from_cstr(text), style) == STATUS_OK);
 }
 
 static void finish_hints(Fx* fx) {
-    lsp_hints_finish(&fx_slot(fx)->lsp.hints, &fx->ws.lspui.virt_epoch);
+    lsp_ui_stamp_hints(fx->ws.lspui, lsp_doc_hints_mut(fx_slot(fx)->lsp));
 }
 
 static void hints_fixture(Fx* fx, const char* text, uint32_t cols) {
@@ -680,16 +682,16 @@ static void test_inlay_hint_remap_and_refresh(void) {
     hints_fixture(&fx, "ab = 1;\n", 40);
     add_hint(&fx, 2, ": T");
     finish_hints(&fx);
-    LspHints* h = &fx_slot(&fx)->lsp.hints;
-    h->stale = false;
-    uint64_t epoch = h->epoch;
+    LspHints* h = lsp_doc_hints_mut(fx_slot(&fx)->lsp);
+    lsp_hints_set_stale(h, false);
+    uint64_t epoch = lsp_hints_epoch(h);
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab: T = 1;"));
     FX_SET(&fx, 0, fwd(0, 1));
     keys(&fx, "iZZ<Esc>");
     TEST_ASSERT(lsp_hints_items(h)[0].byte == 4U);
-    TEST_ASSERT(h->stale);
-    TEST_ASSERT(h->epoch != epoch);
+    TEST_ASSERT(lsp_hints_is_stale(h));
+    TEST_ASSERT(lsp_hints_epoch(h) != epoch);
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "ZZab: T = 1;"));
     keys(&fx, "u");
@@ -698,7 +700,7 @@ static void test_inlay_hint_remap_and_refresh(void) {
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab: T = 1;"));
 
     lsp_hints_clear(h);
-    lsp_hints_finish(h, &fx.ws.lspui.virt_epoch);
+    lsp_ui_stamp_hints(fx.ws.lspui, h);
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab = 1;"));
     fx.ws.options.ui.inlay_hints = false;

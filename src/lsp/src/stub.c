@@ -8,6 +8,7 @@
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
+#include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/proc.h"
@@ -18,6 +19,7 @@
 #include "lsp/lsp.h"
 #include "lsp/overlay.h"
 #include "lsp/ui.h"
+#include "lsp_internal.h"
 
 #include <assert.h>
 
@@ -38,11 +40,19 @@ bool lsp_supported(void) {
 }
 
 /**
- * initialize LSP state slots to empty.
+ * allocate an opaque empty LSP client state backed by allocator.
  */
-void lsp_init(Lsp* lsp) {
-    assert(lsp != nullptr);
-    *lsp = (Lsp){ 0 };
+[[nodiscard]] ExecStatus lsp_create(Allocator allocator, Lsp** out_lsp) {
+    if (out_lsp == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_lsp = nullptr;
+    void* raw = nullptr;
+    TRY(allocator_alloc(allocator, sizeof(Lsp), alignof(Lsp), &raw));
+    Lsp* lsp = reinterpret_cast(Lsp*, raw);
+    *lsp = (Lsp){ .allocator = allocator };
+    *out_lsp = lsp;
+    return STATUS_OK;
 }
 
 /**
@@ -54,10 +64,60 @@ void lsp_set_port(Lsp* lsp, LspHostPort port) {
 }
 
 /**
- * release LSP state resources (no-op in stub build).
+ * defer or resume automatic server synchronization while batching config reloads.
+ */
+void lsp_set_defer_sync(Lsp* lsp, bool defer) {
+    assert(lsp != nullptr);
+    lsp->defer_sync = defer;
+}
+
+/**
+ * release LSP state resources and free lsp; ignores null.
  */
 void lsp_destroy(Lsp* lsp) {
+    if (lsp == nullptr) {
+        return;
+    }
+    allocator_free(lsp->allocator, lsp, sizeof(Lsp));
+}
+
+/**
+ * return false because no servers run when LSP support is disabled.
+ */
+[[nodiscard]] bool lsp_server_info(const Lsp* lsp, u32 index, LspServerInfo* out_info) {
     static_cast(void, lsp);
+    static_cast(void, index);
+    static_cast(void, out_info);
+    return false;
+}
+
+/**
+ * return false because no configurations are stored when LSP support is disabled.
+ */
+[[nodiscard]] bool lsp_config_info(const Lsp* lsp, u32 index, LspConfigInfo* out_info) {
+    static_cast(void, lsp);
+    static_cast(void, index);
+    static_cast(void, out_info);
+    return false;
+}
+
+/**
+ * return null because no configurations are stored when LSP support is disabled.
+ */
+[[nodiscard]] const LspConfig* lsp_config_at(const Lsp* lsp, u32 index) {
+    static_cast(void, lsp);
+    static_cast(void, index);
+    return nullptr;
+}
+
+/**
+ * return false because no server is bound when LSP support is disabled.
+ */
+[[nodiscard]] bool lsp_doc_encoding(const Lsp* lsp, const LspDoc* document, LspEncoding* out_enc) {
+    static_cast(void, lsp);
+    static_cast(void, document);
+    static_cast(void, out_enc);
+    return false;
 }
 
 /**

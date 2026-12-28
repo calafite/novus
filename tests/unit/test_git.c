@@ -15,6 +15,7 @@
 #include "workspace_internal.h"
 #include "git/gitdiff.h"
 #include "lsp/diag.h"
+#include "lsp_test_internal.h"
 #include "term/layout.h"
 #include "ui/ui_options.h"
 #include "editor_test_util.h"
@@ -320,7 +321,7 @@ static void test_render_diagnostics_win(void) {
     fx_init(&fx, SIX_LINES);
     sign_look(&fx);
     set_hunks(&fx, SAMPLE_HUNKS);
-    LspDiagSet* diags = &fx_slot(&fx)->lsp.diags;
+    LspDiagSet* diags = lsp_doc_diags_mut(fx_slot(&fx)->lsp);
     ByteSlice msg = slice_from_cstr("careful");
     TEST_ASSERT(lsp_diags_push(diags, 4, 5, LSP_SEV_WARNING, msg) == STATUS_OK);
     TEST_ASSERT(lsp_diags_push(diags, 10, 11, LSP_SEV_ERROR, msg) == STATUS_OK);

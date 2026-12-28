@@ -200,7 +200,7 @@ static void edit_state_destroy(EditState* state) {
         byte_buffer_destroy(doc->edits);
     }
     byte_buffer_destroy(state->docs);
-    lsp_mirror_destroy(&state->temp);
+    lsp_mirror_deinit(&state->temp);
     arena_destroy(state->arena);
 }
 
@@ -449,14 +449,14 @@ static ExecStatus commit_edit_docs(Lsp* lsp, EditState* state, LfEditStats* out_
 ) {
     *out_stats = (LfEditStats){ 0 };
     EditState state = { .lsp = lsp, .srv_idx = server_index, .failure = out_failure };
-    lsp_mirror_init(&state.temp);
+    lsp_mirror_init(&state.temp, allocator_heap());
     ExecStatus status = byte_buffer_create(allocator_heap(), 0, &state.docs);
     if (status == STATUS_OK) {
         status = arena_create(EDIT_ARENA_BYTES, &state.arena);
     }
     if (status != STATUS_OK) {
         byte_buffer_destroy(state.docs);
-        lsp_mirror_destroy(&state.temp);
+        lsp_mirror_deinit(&state.temp);
         return status;
     }
     yyjson_val* doc_changes = lsp_json_get(edit, "documentChanges");

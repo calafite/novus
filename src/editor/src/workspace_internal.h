@@ -48,7 +48,7 @@ struct BufferSlot {
     BufferObserver grammar_obs;
     bool syntax_attached;
     bool grammar_attached;
-    LspDoc lsp;
+    LspDoc* lsp;
     LangIndent indent;
     LangPairs pairs;
     WordIndex words;
@@ -227,8 +227,8 @@ struct Workspace {
     GrammarRegistry* grammars;
     GrammarInstall ginst;
     GitSigns gsigns;
-    Lsp lsp;
-    LspUi lspui;
+    Lsp* lsp;
+    LspUi* lspui;
     CompState comp;
     LangConf* langconf;
     FormatState* fmtsave;

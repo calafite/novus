@@ -6,7 +6,7 @@
 #pragma once
 
 #include "buffer/buffer.h"
-#include "core/byte_buffer.h"
+#include "core/allocator.h"
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -19,13 +19,7 @@ typedef struct {
     u32 character;
 } LspPos;
 
-typedef struct {
-    ByteBuffer* text;
-    ByteBuffer* lines;
-    ByteBuffer* text_next;
-    ByteBuffer* lines_next;
-    ByteBuffer* newlines;
-} LspMirror;
+typedef struct LspMirror LspMirror;
 
 typedef struct {
     u64 pos;
@@ -43,12 +37,12 @@ typedef struct {
 } LspMirrorApply;
 
 /**
- * initialize an empty document mirror and its scratch buffers.
+ * allocate an opaque empty document mirror backed by allocator.
  */
-void lsp_mirror_init(LspMirror* mirror);
+[[nodiscard]] ExecStatus lsp_mirror_create(Allocator allocator, LspMirror** out_mirror);
 
 /**
- * release all heap buffers owned by a document mirror.
+ * release all heap buffers owned by mirror and free mirror itself; ignores null.
  */
 void lsp_mirror_destroy(LspMirror* mirror);
 

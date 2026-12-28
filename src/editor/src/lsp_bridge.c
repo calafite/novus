@@ -55,7 +55,7 @@ static Buffer* bridge_get_buffer(void* context, u32 buffer_id) {
  */
 static LspDoc* bridge_get_doc(void* context, u32 buffer_id) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return &ws_buffer(workspace, (BufferId){ .raw = buffer_id })->lsp;
+    return ws_buffer(workspace, (BufferId){ .raw = buffer_id })->lsp;
 }
 
 /**
@@ -195,7 +195,7 @@ static TextSource bridge_text_source(void* context, u32 buffer_id) {
  */
 static LspUi* bridge_get_ui(void* context) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return &workspace->lspui;
+    return workspace->lspui;
 }
 
 /**
@@ -219,34 +219,9 @@ static void bridge_post_error(void* context, ByteSlice text) {
  */
 static void bridge_show_hover(void* context, ByteSlice text, ByteSlice styles) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    LspHover* hover = &workspace->lspui.hover;
-    if (text.len == 0) {
-        lsp_ui_close_hover(&workspace->lspui);
-        return;
-    }
-    ExecStatus status = STATUS_OK;
-    if (hover->text == nullptr) {
-        status = byte_buffer_create(allocator_heap(), 0, &hover->text);
-    }
-    if (status == STATUS_OK && hover->styles == nullptr) {
-        status = byte_buffer_create(allocator_heap(), 0, &hover->styles);
-    }
-    if (status == STATUS_OK) {
-        byte_buffer_clear(hover->text);
-        byte_buffer_clear(hover->styles);
-        hover->truncated = false;
-        status = byte_buffer_append(hover->text, text);
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(hover->styles, styles);
-    }
-    if (status != STATUS_OK) {
-        lsp_ui_close_hover(&workspace->lspui);
+    if (lsp_ui_show_hover(workspace->lspui, text, styles) != STATUS_OK) {
         ws_set_message(workspace, "out of memory");
-        return;
     }
-    hover->scroll = 0;
-    hover->open = true;
 }
 
 /**
@@ -254,25 +229,7 @@ static void bridge_show_hover(void* context, ByteSlice text, ByteSlice styles) {
  */
 static void bridge_show_signature(void* context, ByteSlice text, u32 hl_start, u32 hl_end) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    LspSignature* sig = &workspace->lspui.sig;
-    if (text.len == 0) {
-        lsp_ui_close_signature(&workspace->lspui);
-        return;
-    }
-    if (sig->text == nullptr) {
-        if (byte_buffer_create(allocator_heap(), 0, &sig->text) != STATUS_OK) {
-            lsp_ui_close_signature(&workspace->lspui);
-            return;
-        }
-    }
-    byte_buffer_clear(sig->text);
-    if (byte_buffer_append(sig->text, text) != STATUS_OK) {
-        lsp_ui_close_signature(&workspace->lspui);
-        return;
-    }
-    sig->hl_start = hl_start;
-    sig->hl_end = hl_end;
-    sig->open = true;
+    static_cast(void, lsp_ui_show_signature(workspace->lspui, text, hl_start, hl_end));
 }
 
 /**
@@ -464,8 +421,8 @@ static void bridge_server_gone(void* context, u32 server_slot) {
     bool waiting = format_state_phase(save) == FMTSAVE_WAITING && format_state_is_lsp(save);
     u32 buffer_id = format_state_buffer(save);
     if (waiting && slab_is_live(workspace->buffers, buffer_id)) {
-        if (ws_buffer_const(workspace, (BufferId){ .raw = buffer_id })->lsp.server
-            == server_slot + 1U) {
+        const LspDoc* doc = ws_buffer_const(workspace, (BufferId){ .raw = buffer_id })->lsp;
+        if (lsp_doc_server_slot(doc) == server_slot) {
             config_format_lsp_done(config_bridge_port(workspace), buffer_id, false);
         }
     }
@@ -619,5 +576,5 @@ LspHostPort lsp_bridge_port(Workspace* workspace) {
  * bind workspace's LspHostPort adapter onto workspace->lsp.
  */
 void lsp_bridge_attach(Workspace* workspace) {
-    lsp_set_port(&workspace->lsp, lsp_bridge_port(workspace));
+    lsp_set_port(workspace->lsp, lsp_bridge_port(workspace));
 }

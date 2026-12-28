@@ -11,6 +11,8 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "lsp_test_internal.h"
+#include "overlay_internal.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
 #include "term/layout.h"
@@ -18,13 +20,13 @@
 #include <assert.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer owned by allocator when slot is null.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(Allocator allocator, ByteBuffer** slot) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
@@ -41,26 +43,104 @@ static u64 clamp_utf8(ByteSlice text, u64 take) {
 }
 
 /**
- * initialize empty hint, label, tooltip, and location storage for one document.
+ * initialize embedded inlay hint storage using allocator.
  */
-void lsp_hints_init(LspHints* hints) {
+void lsp_hints_init(LspHints* hints, Allocator allocator) {
     assert(hints != nullptr);
-    *hints = (LspHints){ 0 };
-    hints->stale = true;
+    assert(allocator_is_valid(allocator));
+    *hints = (LspHints){ .allocator = allocator, .stale = true };
 }
 
 /**
- * release all owned hint, label, tooltip, and location storage for one document.
+ * release all buffers owned by hints without freeing hints itself.
  */
-void lsp_hints_destroy(LspHints* hints) {
+void lsp_hints_deinit(LspHints* hints) {
     assert(hints != nullptr);
+    Allocator allocator = hints->allocator;
     byte_buffer_destroy(hints->items);
     byte_buffer_destroy(hints->text);
     byte_buffer_destroy(hints->tooltips);
     byte_buffer_destroy(hints->tooltip_text);
     byte_buffer_destroy(hints->locations);
     byte_buffer_destroy(hints->location_uris);
-    *hints = (LspHints){ 0 };
+    *hints = (LspHints){ .allocator = allocator };
+}
+
+/**
+ * allocate an opaque empty inlay hint store backed by allocator.
+ */
+[[nodiscard]] ExecStatus lsp_hints_create(Allocator allocator, LspHints** out_hints) {
+    if (out_hints == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_hints = nullptr;
+    void* raw = nullptr;
+    TRY(allocator_alloc(allocator, sizeof(LspHints), alignof(LspHints), &raw));
+    LspHints* hints = reinterpret_cast(LspHints*, raw);
+    lsp_hints_init(hints, allocator);
+    *out_hints = hints;
+    return STATUS_OK;
+}
+
+/**
+ * release all heap storage owned by hints and free hints itself; ignores null.
+ */
+void lsp_hints_destroy(LspHints* hints) {
+    if (hints == nullptr) {
+        return;
+    }
+    Allocator allocator = hints->allocator;
+    lsp_hints_deinit(hints);
+    allocator_free(allocator, hints, sizeof(LspHints));
+}
+
+/**
+ * return a read-only pointer to the packed hint label text bytes.
+ */
+[[nodiscard]] const u8* lsp_hints_text(const LspHints* hints) {
+    assert(hints != nullptr);
+    return byte_buffer_data(hints->text);
+}
+
+/**
+ * return the monotonic layout epoch associated with hints.
+ */
+[[nodiscard]] u64 lsp_hints_epoch(const LspHints* hints) {
+    assert(hints != nullptr);
+    return hints->epoch;
+}
+
+/**
+ * return true when hints are marked stale and awaiting refresh.
+ */
+[[nodiscard]] bool lsp_hints_is_stale(const LspHints* hints) {
+    assert(hints != nullptr);
+    return hints->stale;
+}
+
+/**
+ * override the stale flag on hints for whitebox test setup.
+ */
+void lsp_hints_set_stale(LspHints* hints, bool stale) {
+    assert(hints != nullptr);
+    hints->stale = stale;
+}
+
+/**
+ * return the last requested hint line range for whitebox test assertions.
+ */
+void lsp_hints_range(const LspHints* hints, u32* out_lo, u32* out_hi) {
+    assert(hints != nullptr);
+    *out_lo = hints->lo_line;
+    *out_hi = hints->hi_line;
+}
+
+/**
+ * return true when stored document symbols are marked stale.
+ */
+[[nodiscard]] bool lsp_symbols_is_stale(const LspSymbols* symbols) {
+    assert(symbols != nullptr);
+    return symbols->stale;
 }
 
 /**
@@ -124,8 +204,8 @@ static LspHint* hints_mut(LspHints* hints) {
     if (lsp_hints_count(hints) >= LSP_HINTS_MAX) {
         return STATUS_OK;
     }
-    TRY(ensure_buf(&hints->text));
-    TRY(ensure_buf(&hints->items));
+    TRY(ensure_buf(hints->allocator, &hints->text));
+    TRY(ensure_buf(hints->allocator, &hints->items));
     u64 take = clamp_utf8(text, min_u64(text.len, LSP_HINT_TEXT_MAX));
     LspHint hint = {
         .byte = byte,
@@ -163,8 +243,8 @@ static LspHint* hints_mut(LspHints* hints) {
     if (take == 0) {
         return STATUS_OK;
     }
-    TRY(ensure_buf(&hints->tooltip_text));
-    TRY(ensure_buf(&hints->tooltips));
+    TRY(ensure_buf(hints->allocator, &hints->tooltip_text));
+    TRY(ensure_buf(hints->allocator, &hints->tooltips));
     LspHintTooltip item = {
         .byte = byte,
         .text_off = narrow_u32(text_len),
@@ -231,8 +311,8 @@ ByteSlice lsp_hint_tooltip_at(const LspHints* hints, u64 byte, bool* literal) {
     if (uris_len > LSP_HINT_TOOLTIP_BYTES_MAX - uri.len) {
         return STATUS_OK;
     }
-    TRY(ensure_buf(&hints->location_uris));
-    TRY(ensure_buf(&hints->locations));
+    TRY(ensure_buf(hints->allocator, &hints->location_uris));
+    TRY(ensure_buf(hints->allocator, &hints->locations));
     LspHintLocation item = {
         .byte = byte,
         .uri_off = narrow_u32(uris_len),
@@ -371,22 +451,51 @@ void lsp_hints_map_steps(
 }
 
 /**
- * initialize empty symbol outline storage.
+ * initialize embedded symbol outline storage using allocator.
  */
-void lsp_symbols_init(LspSymbols* symbols) {
+void lsp_symbols_init(LspSymbols* symbols, Allocator allocator) {
     assert(symbols != nullptr);
-    *symbols = (LspSymbols){ 0 };
-    symbols->stale = true;
+    assert(allocator_is_valid(allocator));
+    *symbols = (LspSymbols){ .allocator = allocator, .stale = true };
 }
 
 /**
- * free backing buffers owned by symbols.
+ * release all buffers owned by symbols without freeing symbols itself.
  */
-void lsp_symbols_destroy(LspSymbols* symbols) {
+void lsp_symbols_deinit(LspSymbols* symbols) {
     assert(symbols != nullptr);
+    Allocator allocator = symbols->allocator;
     byte_buffer_destroy(symbols->items);
     byte_buffer_destroy(symbols->names);
-    *symbols = (LspSymbols){ 0 };
+    *symbols = (LspSymbols){ .allocator = allocator };
+}
+
+/**
+ * allocate an opaque empty symbol outline store backed by allocator.
+ */
+[[nodiscard]] ExecStatus lsp_symbols_create(Allocator allocator, LspSymbols** out_symbols) {
+    if (out_symbols == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_symbols = nullptr;
+    void* raw = nullptr;
+    TRY(allocator_alloc(allocator, sizeof(LspSymbols), alignof(LspSymbols), &raw));
+    LspSymbols* symbols = reinterpret_cast(LspSymbols*, raw);
+    lsp_symbols_init(symbols, allocator);
+    *out_symbols = symbols;
+    return STATUS_OK;
+}
+
+/**
+ * release all heap storage owned by symbols and free symbols itself; ignores null.
+ */
+void lsp_symbols_destroy(LspSymbols* symbols) {
+    if (symbols == nullptr) {
+        return;
+    }
+    Allocator allocator = symbols->allocator;
+    lsp_symbols_deinit(symbols);
+    allocator_free(allocator, symbols, sizeof(LspSymbols));
 }
 
 /**
@@ -421,8 +530,8 @@ u64 lsp_symbols_count(const LspSymbols* symbols) {
     if (lsp_symbols_count(symbols) >= LSP_SYMBOLS_MAX) {
         return STATUS_OK;
     }
-    TRY(ensure_buf(&symbols->names));
-    TRY(ensure_buf(&symbols->items));
+    TRY(ensure_buf(symbols->allocator, &symbols->names));
+    TRY(ensure_buf(symbols->allocator, &symbols->items));
     u64 take = clamp_utf8(name, min_u64(name.len, LSP_SYMBOL_NAME_MAX));
     LspSymbol symbol = {
         .start = start,
@@ -583,21 +692,58 @@ u32 lsp_symbol_chain(
 }
 
 /**
- * initialize empty semantic token span storage.
+ * initialize embedded semantic token storage using allocator.
  */
-void lsp_sem_init(LspSemanticTokens* semantic) {
+void lsp_sem_init(LspSemanticTokens* semantic, Allocator allocator) {
     assert(semantic != nullptr);
-    *semantic = (LspSemanticTokens){ 0 };
-    semantic->stale = true;
+    assert(allocator_is_valid(allocator));
+    *semantic = (LspSemanticTokens){ .allocator = allocator, .stale = true };
 }
 
 /**
- * free backing storage owned by semantic token spans.
+ * release all buffers owned by semantic without freeing semantic itself.
+ */
+void lsp_sem_deinit(LspSemanticTokens* semantic) {
+    assert(semantic != nullptr);
+    Allocator allocator = semantic->allocator;
+    byte_buffer_destroy(semantic->spans);
+    *semantic = (LspSemanticTokens){ .allocator = allocator };
+}
+
+/**
+ * allocate an opaque empty semantic token store backed by allocator.
+ */
+[[nodiscard]] ExecStatus lsp_sem_create(Allocator allocator, LspSemanticTokens** out_semantic) {
+    if (out_semantic == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_semantic = nullptr;
+    void* raw = nullptr;
+    TRY(allocator_alloc(allocator, sizeof(LspSemanticTokens), alignof(LspSemanticTokens), &raw));
+    LspSemanticTokens* semantic = reinterpret_cast(LspSemanticTokens*, raw);
+    lsp_sem_init(semantic, allocator);
+    *out_semantic = semantic;
+    return STATUS_OK;
+}
+
+/**
+ * release all heap storage owned by semantic and free semantic itself; ignores null.
  */
 void lsp_sem_destroy(LspSemanticTokens* semantic) {
+    if (semantic == nullptr) {
+        return;
+    }
+    Allocator allocator = semantic->allocator;
+    lsp_sem_deinit(semantic);
+    allocator_free(allocator, semantic, sizeof(LspSemanticTokens));
+}
+
+/**
+ * return true when the stored semantic tokens are marked stale and awaiting refresh.
+ */
+[[nodiscard]] bool lsp_sem_is_stale(const LspSemanticTokens* semantic) {
     assert(semantic != nullptr);
-    byte_buffer_destroy(semantic->spans);
-    semantic->spans = nullptr;
+    return semantic->stale;
 }
 
 /**
@@ -656,7 +802,7 @@ const SyntaxSpan* lsp_sem_items(const LspSemanticTokens* semantic) {
     if (count >= LSP_SEM_TOKENS_MAX) {
         return STATUS_OK;
     }
-    TRY(ensure_buf(&semantic->spans));
+    TRY(ensure_buf(semantic->allocator, &semantic->spans));
     SyntaxSpan span = {
         .start = start,
         .end = end,

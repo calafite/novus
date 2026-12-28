@@ -113,7 +113,7 @@ static void pump(T* t) {
     PollEntry fds[POLL_CAP];
     uint32_t editor_count = editor_poll_fds(&t->fx.ws, fds, POLL_CAP);
     uint32_t count = editor_count;
-    count += lsp_poll_fds(&t->fx.ws.lsp, fds + count, POLL_CAP - count);
+    count += lsp_poll_fds(t->fx.ws.lsp, fds + count, POLL_CAP - count);
     int32_t timeout = PUMP_MS;
     int32_t fmt = config_format_timeout_ms(config_bridge_port(&t->fx.ws), fs_monotonic_ns());
     if (fmt >= 0 && fmt < timeout) {
@@ -123,7 +123,7 @@ static void pump(T* t) {
     TEST_ASSERT(poll_wait(fds, count, timeout, &expired) == STATUS_OK);
     bool changed = false;
     TEST_ASSERT(editor_handle_poll(&t->fx.ws, fds, editor_count, &changed) == STATUS_OK);
-    TEST_ASSERT(lsp_handle_poll(&t->fx.ws.lsp, &changed) == STATUS_OK);
+    TEST_ASSERT(lsp_handle_poll(t->fx.ws.lsp, &changed) == STATUS_OK);
     arena_reset(t->fx.frame);
     TEST_ASSERT(
         config_format_service(config_bridge_port(&t->fx.ws), t->fx.frame, fs_monotonic_ns())
@@ -199,7 +199,7 @@ static void t_init(T* t, const char* toml, const char* rc) {
 }
 
 static void t_destroy(T* t) {
-    lsp_shutdown_all(&t->fx.ws.lsp, 500);
+    lsp_shutdown_all(t->fx.ws.lsp, 500);
     fx_destroy(&t->fx);
     char cmd[400];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
@@ -282,7 +282,7 @@ static void test_schema_parses(void) {
     TEST_ASSERT(!grammar_id_is_null(grammar_detect_declared(
         reg, slice_from_cstr("/x/q"), slice_from_cstr("#!/usr/bin/env zrun")
     )));
-    uint32_t cfg = lsp_config_find(&t.fx.ws.lsp, slice_from_cstr("zlang"));
+    uint32_t cfg = lsp_config_find(t.fx.ws.lsp, slice_from_cstr("zlang"));
     TEST_ASSERT(cfg != LSP_CONFIG_NONE);
     t_destroy(&t);
 }
@@ -552,12 +552,12 @@ static void test_merge_precedence(void) {
     TEST_ASSERT(
         !grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("a.qq"), slice_empty()))
     );
-    uint32_t cfg = lsp_config_find(&t.fx.ws.lsp, slice_from_cstr("zlang"));
+    uint32_t cfg = lsp_config_find(t.fx.ws.lsp, slice_from_cstr("zlang"));
     TEST_ASSERT(cfg != LSP_CONFIG_NONE);
-    TEST_ASSERT(
-        slice_eq(byte_buffer_slice(t.fx.ws.lsp.configs[cfg].command), slice_from_cstr("from-rc"))
-    );
-    TEST_ASSERT(byte_buffer_length(t.fx.ws.lsp.configs[cfg].markers) > 0);
+    LspConfigInfo cfg_info = { 0 };
+    TEST_ASSERT(lsp_config_info(t.fx.ws.lsp, cfg, &cfg_info));
+    TEST_ASSERT(slice_eq(cfg_info.command, slice_from_cstr("from-rc")));
+    TEST_ASSERT(cfg_info.has_markers);
     t_destroy(&t);
 }
 
@@ -846,7 +846,7 @@ static void write_server_toml(T* t, const char* extra_config, const char* extra_
 }
 
 static bool doc_open(T* t) {
-    return fx_slot(&t->fx)->lsp.state == LSP_DOC_OPEN;
+    return lsp_doc_state(fx_slot(&t->fx)->lsp) == LSP_DOC_OPEN;
 }
 
 /* checks the case: server config reaches initialize and configuration. */

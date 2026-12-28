@@ -7,7 +7,7 @@
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
-#include "core/byte_buffer.h"
+#include "core/allocator.h"
 #include "core/slice.h"
 #include "core/types.h"
 
@@ -31,21 +31,22 @@ typedef struct {
     LspSeverity severity;
 } LspDiag;
 
-typedef struct {
-    ByteBuffer* items;
-    ByteBuffer* msgs;
-    u32 counts[LSP_SEV_COUNT];
-} LspDiagSet;
+typedef struct LspDiagSet LspDiagSet;
 
 /**
- * initialize an empty diagnostic set for one document.
+ * allocate an opaque empty diagnostic set backed by allocator.
  */
-void lsp_diags_init(LspDiagSet* set);
+[[nodiscard]] ExecStatus lsp_diags_create(Allocator allocator, LspDiagSet** out_set);
 
 /**
- * release all memory owned by a diagnostic set.
+ * release all memory owned by set and free set itself; ignores null.
  */
 void lsp_diags_destroy(LspDiagSet* set);
+
+/**
+ * return the number of stored diagnostics with severity.
+ */
+[[nodiscard]] u32 lsp_diags_severity_count(const LspDiagSet* set, LspSeverity severity);
 
 /**
  * clear all stored diagnostics and reset severity counts to zero.

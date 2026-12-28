@@ -13,6 +13,7 @@
 #include "core/types.h"
 #include "lsp/lsp.h"
 #include "lsp/ui.h"
+#include "lsp_internal.h"
 
 #include <yyjson.h>
 

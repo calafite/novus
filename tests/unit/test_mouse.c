@@ -17,6 +17,7 @@
 #include "editor/render.h"
 #include "ui/theme.h"
 #include "editor/tree.h"
+#include "lsp_test_internal.h"
 #include "workspace_internal.h"
 #include "lsp/diag.h"
 #include "lsp/overlay.h"
@@ -799,9 +800,10 @@ static void test_statusline_diag_click_opens_diagnostics(void) {
         modern_look(&fx, false);
         BufferSlot* slot = fx_slot(&fx);
         ByteSlice msg = slice_from_cstr("careful");
-        TEST_ASSERT(lsp_diags_push(&slot->lsp.diags, 0, 3, LSP_SEV_WARNING, msg) == STATUS_OK);
-        TEST_ASSERT(lsp_diags_push(&slot->lsp.diags, 11, 14, LSP_SEV_ERROR, msg) == STATUS_OK);
-        TEST_ASSERT(lsp_diags_finish(&slot->lsp.diags) == STATUS_OK);
+        LspDiagSet* diags = lsp_doc_diags_mut(slot->lsp);
+        TEST_ASSERT(lsp_diags_push(diags, 0, 3, LSP_SEV_WARNING, msg) == STATUS_OK);
+        TEST_ASSERT(lsp_diags_push(diags, 11, 14, LSP_SEV_ERROR, msg) == STATUS_OK);
+        TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
         fx_render(&fx);
         ViewRect diag = { 0 };
         bool shown = find_hit(&fx, HIT_STATUS_DIAG, fx.ws.focus.raw, &diag);
@@ -910,7 +912,7 @@ static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {
 }
 
 static void add_hint(Fx* fx, uint64_t byte, const char* text) {
-    LspHints* h = &fx_slot(fx)->lsp.hints;
+    LspHints* h = lsp_doc_hints_mut(fx_slot(fx)->lsp);
     TEST_ASSERT(lsp_hints_push(h, byte, slice_from_cstr(text)) == STATUS_OK);
 }
 
@@ -932,7 +934,7 @@ static void test_clicks_agree_with_render_on_wrapped_hinted_wide_text(void) {
         add_hint(&fx, 9, ": i32");
         add_hint(&fx, 20, "arg:");
         add_hint(&fx, 26, "[w]");
-        lsp_hints_finish(&fx_slot(&fx)->lsp.hints, &fx.ws.lspui.virt_epoch);
+        lsp_ui_stamp_hints(fx.ws.lspui, lsp_doc_hints_mut(fx_slot(&fx)->lsp));
         fx_render(&fx);
         ViewRect area = { 0, 0, u16_from_u32(SIZES[w]), u16_from_u32((uint32_t)TALL - 2U) };
         expect_clicks_match_render(&fx, fx.ws.focus, area);

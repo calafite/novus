@@ -12,37 +12,79 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "diag_internal.h"
 
 #include <assert.h>
 #include <stdint.h>
 
 /**
- * lazily allocate a ByteBuffer owned by the heap allocator when slot is null.
+ * lazily allocate a ByteBuffer owned by allocator when slot is null.
  */
-static ExecStatus ensure_buf(ByteBuffer** slot) {
+static ExecStatus ensure_buf(Allocator allocator, ByteBuffer** slot) {
     if (*slot != nullptr) {
         return STATUS_OK;
     }
-    return byte_buffer_create(allocator_heap(), 0, slot);
+    return byte_buffer_create(allocator, 0, slot);
 }
 
 /**
- * initialize an empty diagnostic set and its backing buffers.
+ * initialize an embedded diagnostic set using allocator.
  */
-void lsp_diags_init(LspDiagSet* set) {
+void lsp_diags_init(LspDiagSet* set, Allocator allocator) {
     assert(set != nullptr);
-    *set = (LspDiagSet){ 0 };
+    assert(allocator_is_valid(allocator));
+    *set = (LspDiagSet){ .allocator = allocator };
 }
 
 /**
- * free the backing buffers owned by a diagnostic set.
+ * release all buffers owned by set without freeing set itself.
  */
-void lsp_diags_destroy(LspDiagSet* set) {
+void lsp_diags_deinit(LspDiagSet* set) {
     assert(set != nullptr);
+    Allocator allocator = set->allocator;
     byte_buffer_destroy(set->items);
     byte_buffer_destroy(set->msgs);
-    set->items = nullptr;
-    set->msgs = nullptr;
+    *set = (LspDiagSet){ .allocator = allocator };
+}
+
+/**
+ * allocate an opaque empty diagnostic set backed by allocator.
+ */
+[[nodiscard]] ExecStatus lsp_diags_create(Allocator allocator, LspDiagSet** out_set) {
+    if (out_set == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_set = nullptr;
+    void* raw = nullptr;
+    TRY(allocator_alloc(allocator, sizeof(LspDiagSet), alignof(LspDiagSet), &raw));
+    LspDiagSet* set = reinterpret_cast(LspDiagSet*, raw);
+    lsp_diags_init(set, allocator);
+    *out_set = set;
+    return STATUS_OK;
+}
+
+/**
+ * release all memory owned by set and free set itself; ignores null.
+ */
+void lsp_diags_destroy(LspDiagSet* set) {
+    if (set == nullptr) {
+        return;
+    }
+    Allocator allocator = set->allocator;
+    lsp_diags_deinit(set);
+    allocator_free(allocator, set, sizeof(LspDiagSet));
+}
+
+/**
+ * return the number of stored diagnostics with severity.
+ */
+[[nodiscard]] u32 lsp_diags_severity_count(const LspDiagSet* set, LspSeverity severity) {
+    assert(set != nullptr);
+    u32 index = static_cast(u32, severity);
+    if (index >= LSP_SEV_COUNT) {
+        return 0;
+    }
+    return set->counts[index];
 }
 
 /**
@@ -115,8 +157,8 @@ u64 lsp_diag_cover_end(const LspDiag* diag) {
         return STATUS_OK;
     }
     ByteSlice text = slice_take(message, LSP_DIAG_MESSAGE_MAX);
-    TRY(ensure_buf(&set->msgs));
-    TRY(ensure_buf(&set->items));
+    TRY(ensure_buf(set->allocator, &set->msgs));
+    TRY(ensure_buf(set->allocator, &set->items));
     LspDiag diag = {
         .start = start,
         .end = max_u64(start, end),

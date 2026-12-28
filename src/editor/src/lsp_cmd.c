@@ -63,7 +63,7 @@
     TRY(byte_buffer_create(allocator_heap(), 0, &command));
     ExecStatus status = join_command(args + 1, argc - 1U, command);
     if (status == STATUS_OK) {
-        status = lsp_set_server(&workspace->lsp, args[0], byte_buffer_slice(command));
+        status = lsp_set_server(workspace->lsp, args[0], byte_buffer_slice(command));
     }
     byte_buffer_destroy(command);
     return status;
@@ -88,7 +88,7 @@
         ws_set_message(workspace, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    return lsp_set_markers(&workspace->lsp, args[0], args + 1, argc - 1U);
+    return lsp_set_markers(workspace->lsp, args[0], args + 1, argc - 1U);
 }
 
 /**
@@ -114,7 +114,7 @@
     if (argc == 1U) {
         language = args[0];
     }
-    return lsp_restart(&workspace->lsp, language);
+    return lsp_restart(workspace->lsp, language);
 }
 
 /**
@@ -139,7 +139,7 @@
     if (argc == 1U) {
         language = args[0];
     }
-    lsp_stop(&workspace->lsp, language);
+    lsp_stop(workspace->lsp, language);
     return STATUS_OK;
 }
 
@@ -220,31 +220,31 @@
     u32 index,
     ByteBuffer* out
 ) {
-    const LspServer* server = &workspace->lsp.servers[index];
-    const LspConfig* config = &workspace->lsp.configs[server->config];
-    TRY(put(out, slice_from_parts(config->lang, config->lang_len)));
+    LspServerInfo info = { 0 };
+    if (!lsp_server_info(workspace->lsp, index, &info)) {
+        return STATUS_OK;
+    }
+    TRY(put(out, info.lang));
     TRY(put_cstr(out, ": "));
-    TRY(put_cstr(out, state_name(server->state)));
-    ByteSlice name = byte_buffer_slice(server->name);
-    if (name.len > 0) {
+    TRY(put_cstr(out, state_name(info.state)));
+    if (info.name.len > 0) {
         TRY(put_cstr(out, " ("));
-        TRY(put(out, name));
+        TRY(put(out, info.name));
         TRY(put_cstr(out, ")"));
     }
     TRY(put_cstr(out, "\n  root: "));
-    TRY(put(out, byte_buffer_slice(server->root)));
+    TRY(put(out, info.root));
     TRY(put_cstr(out, "\n  command: "));
-    TRY(put(out, byte_buffer_slice(server->command)));
+    TRY(put(out, info.command));
     TRY(put_cstr(out, "\n  encoding: "));
-    TRY(put(out, lsp_encoding_name(server->enc)));
+    TRY(put(out, lsp_encoding_name(info.enc)));
     TRY(put_cstr(out, "\n  pending requests: "));
-    TRY(put_u64(out, byte_buffer_length(server->pending) / static_cast(u64, sizeof(LspPending))));
+    TRY(put_u64(out, info.pending_count));
     TRY(put_cstr(out, "\n"));
-    ByteSlice log = byte_buffer_slice(server->log);
-    if (log.len > 0) {
+    if (info.log.len > 0) {
         TRY(put_cstr(out, "  log:\n"));
-        TRY(put(out, log));
-        if (log.ptr[log.len - 1U] != '\n') {
+        TRY(put(out, info.log));
+        if (info.log.ptr[info.log.len - 1U] != '\n') {
             TRY(put_cstr(out, "\n"));
         }
     }
@@ -255,17 +255,17 @@
  * appends capability status lines for a live running language server attached to a document.
  *
  * @param workspace active workspace, must not be null.
- * @param server running server attached to the document, must not be null.
+ * @param caps server capability bitmask.
  * @param out destination heap buffer, must not be null.
  * @return success on completion, or an allocation error.
  */
 [[nodiscard]] static ExecStatus report_capabilities(
     const Workspace* workspace,
-    const LspServer* server,
+    u32 caps,
     ByteBuffer* out
 ) {
-    bool hover = (server->caps & LSP_CAP_HOVER) != 0;
-    bool inlay = (server->caps & LSP_CAP_INLAY_HINT) != 0;
+    bool hover = (caps & LSP_CAP_HOVER) != 0;
+    bool inlay = (caps & LSP_CAP_INLAY_HINT) != 0;
     if (hover) {
         TRY(put_cstr(out, "  symbol hover: supported\n"));
     } else {
@@ -307,27 +307,32 @@
     TRY(put(out, path));
     TRY(put_cstr(out, "\n"));
     ByteSlice language = slice_empty();
-    if (!lsp_buffer_language(&workspace->lsp, buffer.raw, &language)) {
+    if (!lsp_buffer_language(workspace->lsp, buffer.raw, &language)) {
         return put_cstr(out, "  language server: no matching configured server\n");
     }
-    u32 config = lsp_config_find(&workspace->lsp, language);
-    bool no_cmd = config == LSP_CONFIG_NONE
-                  || byte_buffer_length(workspace->lsp.configs[config].command) == 0;
+    u32 config = lsp_config_find(workspace->lsp, language);
+    LspConfigInfo cfg_info = { 0 };
+    bool no_cmd = !lsp_config_info(workspace->lsp, config, &cfg_info) || cfg_info.command.len == 0;
     if (no_cmd) {
         return put_cstr(out, "  language server: no matching configured server\n");
     }
-    const LspDoc* doc = &slot->lsp;
-    if (doc->server == 0) {
+    const LspDoc* doc = slot->lsp;
+    u32 srv_slot = lsp_doc_server_slot(doc);
+    if (srv_slot == LSP_SERVERS_MAX) {
         return put_cstr(out, "  language server: configured, not attached or running\n");
     }
-    const LspServer* server = &workspace->lsp.servers[doc->server - 1U];
-    if (server->state == LSP_SRV_STARTING || doc->state == LSP_DOC_PENDING) {
+    LspServerInfo srv_info = { 0 };
+    if (!lsp_server_info(workspace->lsp, srv_slot, &srv_info)) {
+        return put_cstr(out, "  language server: configured, not attached or running\n");
+    }
+    LspDocState doc_state = lsp_doc_state(doc);
+    if (srv_info.state == LSP_SRV_STARTING || doc_state == LSP_DOC_PENDING) {
         return put_cstr(out, "  language server: configured, starting; capabilities pending\n");
     }
-    if (server->state != LSP_SRV_RUNNING || doc->state != LSP_DOC_OPEN) {
+    if (srv_info.state != LSP_SRV_RUNNING || doc_state != LSP_DOC_OPEN) {
         return put_cstr(out, "  language server: configured, not attached or running\n");
     }
-    return report_capabilities(workspace, server, out);
+    return report_capabilities(workspace, srv_info.caps, out);
 }
 
 /**
@@ -347,17 +352,17 @@
     TRY(put_cstr(out, "\n"));
     u32 shown = 0;
     for (u32 index = 0; index < LSP_CONFIGS_MAX; index += 1U) {
-        const LspConfig* config = &workspace->lsp.configs[index];
-        if (!config->used) {
+        LspConfigInfo config = { 0 };
+        if (!lsp_config_info(workspace->lsp, index, &config)) {
             continue;
         }
         TRY(put_cstr(out, "configured "));
-        TRY(put(out, slice_from_parts(config->lang, config->lang_len)));
+        TRY(put(out, config.lang));
         TRY(put_cstr(out, ": "));
-        TRY(put(out, byte_buffer_slice(config->command)));
-        if (config->crashes > 0) {
+        TRY(put(out, config.command));
+        if (config.crashes > 0) {
             TRY(put_cstr(out, " (crashes: "));
-            TRY(put_u64(out, config->crashes));
+            TRY(put_u64(out, config.crashes));
             TRY(put_cstr(out, ")"));
         }
         TRY(put_cstr(out, "\n"));
@@ -367,7 +372,8 @@
         TRY(put_cstr(out, "no language servers configured; see the lsp directive\n"));
     }
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        if (workspace->lsp.servers[index].state != LSP_SRV_FREE) {
+        LspServerInfo info = { 0 };
+        if (lsp_server_info(workspace->lsp, index, &info)) {
             TRY(put_cstr(out, "\n"));
             TRY(report_server(workspace, index, out));
         }
@@ -442,7 +448,7 @@
 [[nodiscard]] ExecStatus lcmd_diag_goto(Workspace* workspace, bool forward) {
     assert(workspace != nullptr);
     const View* view = ws_focused_view_const(workspace);
-    const LspDiagSet* set = &ws_buffer_const(workspace, view->buffer)->lsp.diags;
+    const LspDiagSet* set = lsp_doc_diags(ws_buffer_const(workspace, view->buffer)->lsp);
     if (lsp_diags_count(set) == 0) {
         ws_set_message(workspace, "no diagnostics");
         return STATUS_OK;

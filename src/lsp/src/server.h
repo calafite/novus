@@ -11,6 +11,7 @@
 #include "core/types.h"
 #include "json.h"
 #include "lsp/lsp.h"
+#include "lsp_internal.h"
 
 #include <yyjson.h>
 

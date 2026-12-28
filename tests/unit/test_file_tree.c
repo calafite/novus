@@ -15,6 +15,7 @@
 #include "editor/tree.h"
 #include "workspace_internal.h"
 #include "lsp/diag.h"
+#include "lsp_test_internal.h"
 #include "term/grid.h"
 #include "ui/file_tree.h"
 #include "ui/gitignore.h"
@@ -1336,8 +1337,9 @@ static void test_highlighting_open_modified_diagnostics(void) {
 
     BufferSlot* slot = ws_buffer(&fx->ws, leaf);
     ByteSlice msg = slice_from_cstr("bad");
-    TEST_ASSERT(lsp_diags_push(&slot->lsp.diags, 0, 2, LSP_SEV_WARNING, msg) == STATUS_OK);
-    TEST_ASSERT(lsp_diags_finish(&slot->lsp.diags) == STATUS_OK);
+    LspDiagSet* diags = lsp_doc_diags_mut(slot->lsp);
+    TEST_ASSERT(lsp_diags_push(diags, 0, 2, LSP_SEV_WARNING, msg) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
     fx_render(fx);
     leaf_row = find_row(fx, "leaf.c");
     c_leaf = cell_after(fx, (uint16_t)leaf_row, "leaf.c");
@@ -1356,8 +1358,8 @@ static void test_highlighting_open_modified_diagnostics(void) {
     TEST_ASSERT(row_has(fx, (uint16_t)alpha_row, "W "));
     TEST_ASSERT(!row_has(fx, (uint16_t)find_row(fx, "Beta.md"), "W "));
 
-    TEST_ASSERT(lsp_diags_push(&slot->lsp.diags, 3, 4, LSP_SEV_ERROR, msg) == STATUS_OK);
-    TEST_ASSERT(lsp_diags_finish(&slot->lsp.diags) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_push(diags, 3, 4, LSP_SEV_ERROR, msg) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
     fx_render(fx);
     leaf_row = find_row(fx, "leaf.c");
     TEST_ASSERT(color_eq(

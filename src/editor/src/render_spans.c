@@ -384,7 +384,7 @@ static void selection_colors(
     if (plain_override && syntax_cache_kind(context->slot->syntax) == LEXER_PLAIN) {
         return false;
     }
-    return lsp_sem_count(&context->slot->lsp.sem_tokens) > 0U;
+    return lsp_sem_count(lsp_doc_sem_tokens(context->slot->lsp)) > 0U;
 }
 
 /**
@@ -406,7 +406,7 @@ static void selection_colors(
     if (top >= bound) {
         return STATUS_OK;
     }
-    const LspSemanticTokens* tokens = &context->slot->lsp.sem_tokens;
+    const LspSemanticTokens* tokens = lsp_doc_sem_tokens(context->slot->lsp);
     const SyntaxSpan* items = lsp_sem_items(tokens);
     u64 total = lsp_sem_count(tokens);
     u64 first = first_semantic_visible(items, total, top);

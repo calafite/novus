@@ -230,7 +230,7 @@ typedef struct {
 
     const u64 now_ns = fs_monotonic_ns();
     i32 timeout_ms = editor_poll_timeout_ms(&app->ws);
-    timeout_ms = earliest_timeout(timeout_ms, lsp_poll_timeout_ms(&app->ws.lsp));
+    timeout_ms = earliest_timeout(timeout_ms, lsp_poll_timeout_ms(app->ws.lsp));
     timeout_ms = earliest_timeout(timeout_ms, ginst_poll_timeout_ms(&app->ws));
     timeout_ms = earliest_timeout(timeout_ms, gsigns_poll_timeout_ms(&app->ws, now_ns));
     timeout_ms = earliest_timeout(
@@ -329,10 +329,10 @@ typedef struct {
     }
     TRY(render_frame(app));
     *needs_render = false;
-    if (!lsp_has_servers(&app->ws.lsp)) {
+    if (!lsp_has_servers(app->ws.lsp)) {
         return STATUS_OK;
     }
-    return lsp_tick(&app->ws.lsp);
+    return lsp_tick(app->ws.lsp);
 }
 
 /**
@@ -352,7 +352,7 @@ typedef struct {
     assert(count <= FILTER_POLL_CAP);
     *filter_count = count;
 
-    const u32 lsp_count = lsp_poll_fds(&app->ws.lsp, entries + count, LSP_POLL_CAP);
+    const u32 lsp_count = lsp_poll_fds(app->ws.lsp, entries + count, LSP_POLL_CAP);
     assert(lsp_count <= LSP_POLL_CAP);
     count += lsp_count;
 
@@ -404,9 +404,9 @@ typedef struct {
             return status;
         }
     }
-    if (lsp_has_servers(&app->ws.lsp)) {
+    if (lsp_has_servers(app->ws.lsp)) {
         bool changed = false;
-        const ExecStatus status = lsp_handle_poll(&app->ws.lsp, &changed);
+        const ExecStatus status = lsp_handle_poll(app->ws.lsp, &changed);
         *needs_render = *needs_render || changed;
         if (status != STATUS_OK) {
             return status;
@@ -678,7 +678,7 @@ static void destroy_app(App* app, InitStage stage) {
         app->tty = nullptr;
         [[fallthrough]];
     case INIT_EDITOR:
-        lsp_shutdown_all(&app->ws.lsp, LSP_SHUTDOWN_MS);
+        lsp_shutdown_all(app->ws.lsp, LSP_SHUTDOWN_MS);
         ws_destroy(&app->ws);
         [[fallthrough]];
     case INIT_BASE:

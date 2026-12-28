@@ -7,7 +7,7 @@
 
 #include "buffer/change.h"
 #include "buffer/undo.h"
-#include "core/byte_buffer.h"
+#include "core/allocator.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "syntax/lex.h"
@@ -26,50 +26,32 @@ constexpr u32 LSP_SEM_TOKENS_MAX = 32768;
 typedef LayoutVirtual LspHint;
 
 typedef struct {
-    u64 byte;
-    u32 text_off;
-    u32 text_len;
-    bool literal;
-} LspHintTooltip;
-
-typedef struct {
-    u64 byte;
-    u32 uri_off;
-    u32 uri_len;
-    u32 line;
-    u32 character;
-} LspHintLocation;
-
-typedef struct {
     ByteSlice uri;
     u32 line;
     u32 character;
 } LspHintLoc;
 
-typedef struct {
-    ByteBuffer* items;
-    ByteBuffer* text;
-    ByteBuffer* tooltips;
-    ByteBuffer* tooltip_text;
-    ByteBuffer* locations;
-    ByteBuffer* location_uris;
-    u64 epoch;
-    u64 due_ns;
-    u32 lo_line;
-    u32 hi_line;
-    bool have_range;
-    bool stale;
-} LspHints;
+typedef struct LspHints LspHints;
 
 /**
- * initialize empty inlay hint, tooltip, and location storage for one document.
+ * allocate an opaque empty inlay hint store backed by allocator.
  */
-void lsp_hints_init(LspHints* hints);
+[[nodiscard]] ExecStatus lsp_hints_create(Allocator allocator, LspHints** out_hints);
 
 /**
- * release all heap storage owned by hints.
+ * release all heap storage owned by hints and free hints itself; ignores null.
  */
 void lsp_hints_destroy(LspHints* hints);
+
+/**
+ * return a read-only pointer to the packed hint label text bytes.
+ */
+[[nodiscard]] const u8* lsp_hints_text(const LspHints* hints);
+
+/**
+ * return the monotonic layout epoch associated with hints.
+ */
+[[nodiscard]] u64 lsp_hints_epoch(const LspHints* hints);
 
 /**
  * clear all stored hints, tooltips, and locations and mark the set stale.
@@ -166,20 +148,15 @@ typedef struct {
     u32 depth;
 } LspSymbol;
 
-typedef struct {
-    ByteBuffer* items;
-    ByteBuffer* names;
-    u64 due_ns;
-    bool stale;
-} LspSymbols;
+typedef struct LspSymbols LspSymbols;
 
 /**
- * initialize empty symbol outline storage for one document.
+ * allocate an opaque empty symbol outline store backed by allocator.
  */
-void lsp_symbols_init(LspSymbols* symbols);
+[[nodiscard]] ExecStatus lsp_symbols_create(Allocator allocator, LspSymbols** out_symbols);
 
 /**
- * release all heap storage owned by symbols.
+ * release all heap storage owned by symbols and free symbols itself; ignores null.
  */
 void lsp_symbols_destroy(LspSymbols* symbols);
 
@@ -235,21 +212,22 @@ u32 lsp_symbol_chain(
     ByteSlice out_names[static LSP_SYMBOL_CHAIN_MAX]
 );
 
-typedef struct {
-    ByteBuffer* spans;
-    u64 due_ns;
-    bool stale;
-} LspSemanticTokens;
+typedef struct LspSemanticTokens LspSemanticTokens;
 
 /**
- * initialize empty semantic token storage for one document.
+ * allocate an opaque empty semantic token store backed by allocator.
  */
-void lsp_sem_init(LspSemanticTokens* semantic);
+[[nodiscard]] ExecStatus lsp_sem_create(Allocator allocator, LspSemanticTokens** out_semantic);
 
 /**
- * release all heap storage owned by semantic token storage.
+ * release all heap storage owned by semantic and free semantic itself; ignores null.
  */
 void lsp_sem_destroy(LspSemanticTokens* semantic);
+
+/**
+ * return true when the stored semantic tokens are marked stale and awaiting refresh.
+ */
+[[nodiscard]] bool lsp_sem_is_stale(const LspSemanticTokens* semantic);
 
 /**
  * clear all stored semantic token spans and mark them stale.

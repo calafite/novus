@@ -19,6 +19,7 @@
 #include "json.h"
 #include "lsp/encoding.h"
 #include "lsp/lsp.h"
+#include "lsp_test_internal.h"
 #include "server.h"
 #include "syntax/lex.h"
 #include "uri.h"
@@ -1025,7 +1026,9 @@ void lsp_stop(Lsp* lsp, ByteSlice language) {
  * shut down every running server within budget_ms, then force-release any survivors.
  */
 void lsp_shutdown_all(Lsp* lsp, u32 budget_ms) {
-    assert(lsp != nullptr);
+    if (lsp == nullptr) {
+        return;
+    }
     u64 start = fs_monotonic_ns();
     u64 deadline = start + static_cast(u64, budget_ms) * HOST_NS_PER_MS;
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
@@ -1057,11 +1060,19 @@ void lsp_shutdown_all(Lsp* lsp, u32 budget_ms) {
 }
 
 /**
- * initialize configuration and server slots to empty state.
+ * allocate an opaque empty LSP client state backed by allocator.
  */
-void lsp_init(Lsp* lsp) {
-    assert(lsp != nullptr);
-    *lsp = (Lsp){ 0 };
+[[nodiscard]] ExecStatus lsp_create(Allocator allocator, Lsp** out_lsp) {
+    if (out_lsp == nullptr || !allocator_is_valid(allocator)) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_lsp = nullptr;
+    void* raw = nullptr;
+    TRY(allocator_alloc(allocator, sizeof(Lsp), alignof(Lsp), &raw));
+    Lsp* lsp = reinterpret_cast(Lsp*, raw);
+    *lsp = (Lsp){ .allocator = allocator };
+    *out_lsp = lsp;
+    return STATUS_OK;
 }
 
 /**
@@ -1073,10 +1084,21 @@ void lsp_set_port(Lsp* lsp, LspHostPort port) {
 }
 
 /**
- * terminate all running servers and release every owned allocation.
+ * defer or resume automatic server synchronization while batching config reloads.
+ */
+void lsp_set_defer_sync(Lsp* lsp, bool defer) {
+    assert(lsp != nullptr);
+    lsp->defer_sync = defer;
+}
+
+/**
+ * terminate all running servers, release owned allocations, and free lsp; ignores null.
  */
 void lsp_destroy(Lsp* lsp) {
-    assert(lsp != nullptr);
+    if (lsp == nullptr) {
+        return;
+    }
+    Allocator allocator = lsp->allocator;
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
         if (lsp->servers[index].state != LSP_SRV_FREE) {
             lsp_server_release(&lsp->servers[index]);
@@ -1090,6 +1112,114 @@ void lsp_destroy(Lsp* lsp) {
         lsp->configs[index].markers = nullptr;
         lsp->configs[index].settings = nullptr;
     }
+    allocator_free(allocator, lsp, sizeof(Lsp));
+}
+
+/**
+ * return true and populate out_info for a live non-free server slot at index.
+ */
+[[nodiscard]] bool lsp_server_info(const Lsp* lsp, u32 index, LspServerInfo* out_info) {
+    if (lsp == nullptr || out_info == nullptr) {
+        return false;
+    }
+    if (index >= LSP_SERVERS_MAX) {
+        return false;
+    }
+    const LspServer* server = &lsp->servers[index];
+    if (server->state == LSP_SRV_FREE) {
+        return false;
+    }
+    const LspConfig* config = &lsp->configs[server->config];
+    *out_info = (LspServerInfo){
+        .state = server->state,
+        .config = server->config,
+        .lang = host_cfg_lang(config),
+        .name = byte_buffer_slice(server->name),
+        .root = byte_buffer_slice(server->root),
+        .command = byte_buffer_slice(server->command),
+        .log = byte_buffer_slice(server->log),
+        .pending_count = byte_buffer_length(server->pending) / static_cast(u64, sizeof(LspPending)),
+        .caps = server->caps,
+        .enc = server->enc,
+        .sync = server->sync,
+        .save_notify = server->save_notify,
+        .save_text = server->save_text,
+        .io_dead = server->io_dead,
+    };
+    return true;
+}
+
+/**
+ * return true and populate out_info for an occupied configuration slot at index.
+ */
+[[nodiscard]] bool lsp_config_info(const Lsp* lsp, u32 index, LspConfigInfo* out_info) {
+    if (lsp == nullptr || out_info == nullptr) {
+        return false;
+    }
+    if (index >= LSP_CONFIGS_MAX) {
+        return false;
+    }
+    const LspConfig* config = &lsp->configs[index];
+    if (!config->used) {
+        return false;
+    }
+    *out_info = (LspConfigInfo){
+        .used = config->used,
+        .lang = host_cfg_lang(config),
+        .command = byte_buffer_slice(config->command),
+        .crashes = config->crashes,
+        .has_markers = byte_buffer_length(config->markers) > 0,
+    };
+    return true;
+}
+
+/**
+ * return an opaque handle to the occupied configuration slot at index, or null.
+ */
+[[nodiscard]] const LspConfig* lsp_config_at(const Lsp* lsp, u32 index) {
+    if (lsp == nullptr || index >= LSP_CONFIGS_MAX) {
+        return nullptr;
+    }
+    const LspConfig* config = &lsp->configs[index];
+    if (!config->used) {
+        return nullptr;
+    }
+    return config;
+}
+
+/**
+ * return true and store the bound server's position encoding when document is open.
+ */
+[[nodiscard]] bool lsp_doc_encoding(const Lsp* lsp, const LspDoc* document, LspEncoding* out_enc) {
+    if (lsp == nullptr || document == nullptr) {
+        return false;
+    }
+    if (out_enc == nullptr) {
+        return false;
+    }
+    if (document->server == 0 || document->state != LSP_DOC_OPEN) {
+        return false;
+    }
+    const LspServer* server = &lsp->servers[static_cast(u32, document->server) - 1U];
+    if (server->state != LSP_SRV_RUNNING) {
+        return false;
+    }
+    *out_enc = server->enc;
+    return true;
+}
+
+/**
+ * return the child process id of a non-free server slot, or -1 when unavailable.
+ */
+[[nodiscard]] i32 lsp_server_pid(const Lsp* lsp, u32 index) {
+    if (lsp == nullptr || index >= LSP_SERVERS_MAX) {
+        return -1;
+    }
+    const LspServer* server = &lsp->servers[index];
+    if (server->state == LSP_SRV_FREE || server->proc == nullptr) {
+        return -1;
+    }
+    return process_pid(server->proc);
 }
 
 /**

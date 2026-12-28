@@ -114,7 +114,7 @@ typedef struct {
 ) {
     *out_spans = (SpanList){ 0 };
     *out_marks = (MarkList){ 0 };
-    const LspDiagSet* diags = &context->slot->lsp.diags;
+    const LspDiagSet* diags = lsp_doc_diags(context->slot->lsp);
     u64 total = lsp_diags_count(diags);
     if (total == 0U) {
         return STATUS_OK;

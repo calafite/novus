@@ -148,8 +148,7 @@ typedef struct {
  * @param text source text buffer, must not be null.
  * @return total line count.
  */
-[[nodiscard]] static u32 line_count(const ByteBuffer* text) {
-    ByteSlice slice = byte_buffer_slice(text);
+[[nodiscard]] static u32 line_count(ByteSlice slice) {
     u32 lines = 1U;
     for (u64 i = 0; i < slice.len; i += 1U) {
         if (slice.ptr[i] == '\n') {
@@ -229,40 +228,40 @@ typedef struct {
  * @return true when the hover popup consumed the key.
  */
 static bool hover_key(Workspace* workspace, const KeyChord* chord) {
-    LspHover* hover = &workspace->lspui.hover;
-    u32 lines = line_count(hover->text);
+    LspHoverView hover = lsp_ui_hover(workspace->lspui);
+    u32 lines = line_count(hover.text);
     u32 page = HOVER_ROWS_MAX / 2U;
     u32 last = 0U;
     if (lines > HOVER_ROWS_MAX) {
         last = lines - HOVER_ROWS_MAX;
     }
     if (chord->code == KEY_ESC) {
-        lsp_ui_close_hover(&workspace->lspui);
+        lsp_ui_close_hover(workspace->lspui);
         return true;
     }
     if (is_plain(chord, KEY_DOWN)) {
-        hover->scroll = min_u32(hover->scroll + 1U, last);
+        lsp_ui_set_hover_scroll(workspace->lspui, min_u32(hover.scroll + 1U, last));
         return true;
     }
     if (is_plain(chord, KEY_UP)) {
-        if (hover->scroll > 0) {
-            hover->scroll -= 1U;
+        if (hover.scroll > 0) {
+            lsp_ui_set_hover_scroll(workspace->lspui, hover.scroll - 1U);
         }
         return true;
     }
     if (is_plain(chord, KEY_PAGE_DOWN) || is_ctrl(chord, 'd')) {
-        hover->scroll = min_u32(hover->scroll + page, last);
+        lsp_ui_set_hover_scroll(workspace->lspui, min_u32(hover.scroll + page, last));
         return true;
     }
     if (is_plain(chord, KEY_PAGE_UP) || is_ctrl(chord, 'u')) {
-        if (hover->scroll > page) {
-            hover->scroll -= page;
+        if (hover.scroll > page) {
+            lsp_ui_set_hover_scroll(workspace->lspui, hover.scroll - page);
         } else {
-            hover->scroll = 0U;
+            lsp_ui_set_hover_scroll(workspace->lspui, 0U);
         }
         return true;
     }
-    lsp_ui_close_hover(&workspace->lspui);
+    lsp_ui_close_hover(workspace->lspui);
     return false;
 }
 
@@ -311,11 +310,11 @@ static bool completion_key(EditCtx* edit, const KeyChord* chord, ExecStatus* sta
 bool popup_key(EditCtx* edit, const KeyChord* chord, ExecStatus* status) {
     Workspace* workspace = edit->ws;
     *status = STATUS_OK;
-    if (workspace->lspui.hover.open && hover_key(workspace, chord)) {
+    if (lsp_ui_hover_open(workspace->lspui) && hover_key(workspace, chord)) {
         return true;
     }
-    if (workspace->mode != MODE_INSERT && workspace->lspui.sig.open) {
-        lsp_ui_close_signature(&workspace->lspui);
+    if (workspace->mode != MODE_INSERT && lsp_ui_signature_open(workspace->lspui)) {
+        lsp_ui_close_signature(workspace->lspui);
         if (chord->code == KEY_ESC) {
             return true;
         }
@@ -602,13 +601,13 @@ static void hover_look(
     const Pen* pen,
     RenderCursor cursor
 ) {
-    const LspHover* hover = &workspace->lspui.hover;
-    ByteSlice text = byte_buffer_slice(hover->text);
-    ByteSlice styles = byte_buffer_slice(hover->styles);
+    LspHoverView hover = lsp_ui_hover(workspace->lspui);
+    ByteSlice text = hover.text;
+    ByteSlice styles = hover.styles;
     assert(text.len == styles.len);
-    u32 rows = min_u32(line_count(hover->text), HOVER_ROWS_MAX);
+    u32 rows = min_u32(line_count(text), HOVER_ROWS_MAX);
     u32 max_width = min_u32(HOVER_COLS_MAX, cell_grid_cols(pen->grid));
-    u32 width = min_u32(hover_content_width(pen, text, hover->scroll, rows) + 2U, max_width);
+    u32 width = min_u32(hover_content_width(pen, text, hover.scroll, rows) + 2U, max_width);
     u16 top = 0;
     if (!place_rows(pen->grid, cursor.row, rows, &top)) {
         return STATUS_OK;
@@ -618,12 +617,12 @@ static void hover_look(
     u32 line_no = 0;
     ExecStatus status = STATUS_OK;
     while (status == STATUS_OK && pos <= text.len) {
-        if (line_no >= hover->scroll + rows) {
+        if (line_no >= hover.scroll + rows) {
             break;
         }
         u64 end = line_end_offset(text, pos);
-        if (line_no >= hover->scroll) {
-            u16 row = narrow_u16(static_cast(u32, top) + (line_no - hover->scroll));
+        if (line_no >= hover.scroll) {
+            u16 row = narrow_u16(static_cast(u32, top) + (line_no - hover.scroll));
             status = fill_row(pen, row, left, width);
             if (status == STATUS_OK) {
                 StyledRunSpec run = {
@@ -913,8 +912,8 @@ static void hover_look(
     const Pen* pen,
     RenderCursor cursor
 ) {
-    const LspSignature* sig = &workspace->lspui.sig;
-    ByteSlice text = byte_buffer_slice(sig->text);
+    LspSignatureView sig = lsp_ui_signature(workspace->lspui);
+    ByteSlice text = sig.text;
     u32 width = min_u32(text_cols(pen, text) + 2U, cell_grid_cols(pen->grid));
     u16 row = 0U;
     if (cursor.row > 0) {
@@ -927,8 +926,8 @@ static void hover_look(
     }
     u16 left = place_col(pen->grid, cursor.col, width);
     ExecStatus status = fill_row(pen, row, left, width);
-    u32 hl_start = min_u32(sig->hl_start, narrow_u32(text.len));
-    u32 hl_end = min_u32(max_u32(sig->hl_end, hl_start), narrow_u32(text.len));
+    u32 hl_start = min_u32(sig.hl_start, narrow_u32(text.len));
+    u32 hl_end = min_u32(max_u32(sig.hl_end, hl_start), narrow_u32(text.len));
     u32 column = 1U;
     ByteSlice parts[3] = {
         slice_take(text, hl_start),
@@ -1128,7 +1127,7 @@ static void hover_look(
         .width_mode = view->cfg.width_mode,
     };
     ExecStatus status = STATUS_OK;
-    if (workspace->lspui.sig.open) {
+    if (lsp_ui_signature_open(workspace->lspui)) {
         status = render_signature(workspace, &pen, cursor);
     }
     if (status == STATUS_OK && workspace->comp.open) {
@@ -1136,7 +1135,7 @@ static void hover_look(
             status = render_completion(workspace, &pen, cursor, hits);
         }
     }
-    if (status == STATUS_OK && workspace->lspui.hover.open) {
+    if (status == STATUS_OK && lsp_ui_hover_open(workspace->lspui)) {
         status = render_hover(workspace, &pen, cursor);
     }
     return status;
@@ -1945,7 +1944,7 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
     if (!workspace->options.ui.which_key || workspace->tree.focused) {
         return STATUS_OK;
     }
-    if (workspace->lspui.hover.open) {
+    if (lsp_ui_hover_open(workspace->lspui)) {
         return STATUS_OK;
     }
     if (workspace->mode != MODE_NORMAL && workspace->mode != MODE_SELECT) {

@@ -127,7 +127,7 @@ static ExecStatus nav_text_init(NavText* loader, Lsp* lsp, u32 server_index, Are
         .srv_idx = server_index,
         .arena = arena,
     };
-    lsp_mirror_init(&loader->temp);
+    lsp_mirror_init(&loader->temp, allocator_heap());
     return byte_buffer_create(allocator_heap(), 0, &loader->path);
 }
 
@@ -137,7 +137,7 @@ static ExecStatus nav_text_init(NavText* loader, Lsp* lsp, u32 server_index, Are
 static void nav_text_destroy(NavText* loader) {
     byte_buffer_destroy(loader->path);
     loader->path = nullptr;
-    lsp_mirror_destroy(&loader->temp);
+    lsp_mirror_deinit(&loader->temp);
 }
 
 /**

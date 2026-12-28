@@ -5,11 +5,9 @@
  */
 #pragma once
 
-#include "core/byte_buffer.h"
-#include "core/pages.h"
-#include "core/proc.h"
+#include "core/allocator.h"
+#include "core/slice.h"
 #include "core/types.h"
-#include "grammar/grammar.h"
 #include "lsp/diag.h"
 #include "lsp/encoding.h"
 #include "lsp/host_port.h"
@@ -41,28 +39,57 @@ typedef enum : u8 {
     LSP_DOC_EVT_RESET,
 } LspDocEvent;
 
-typedef struct LspDoc {
-    LspMirror mirror;
-    LspDiagSet diags;
-    LspHints hints;
-    LspSymbols symbols;
-    LspSemanticTokens sem_tokens;
-    ByteBuffer* uri;
-    u32 version;
-    u8 server;
-    LspDocState state;
-    bool crashed;
-} LspDoc;
+typedef struct LspDoc LspDoc;
 
 /**
- * initialize all per-document LSP state containers to empty.
+ * allocate an opaque empty per-document LSP state backed by allocator.
  */
-void lsp_doc_init(LspDoc* document);
+[[nodiscard]] ExecStatus lsp_doc_create(Allocator allocator, LspDoc** out_doc);
 
 /**
- * release all memory owned by a document's LSP state containers.
+ * release all memory owned by document and free document itself; ignores null.
  */
 void lsp_doc_destroy(LspDoc* document);
+
+/**
+ * return the current document synchronization lifecycle state.
+ */
+[[nodiscard]] LspDocState lsp_doc_state(const LspDoc* document);
+
+/**
+ * return the monotonically increasing LSP document version counter.
+ */
+[[nodiscard]] u32 lsp_doc_version(const LspDoc* document);
+
+/**
+ * return the zero-based server slot index bound to document, or LSP_SERVERS_MAX when unbound.
+ */
+[[nodiscard]] u32 lsp_doc_server_slot(const LspDoc* document);
+
+/**
+ * return a read-only handle to the document's synchronized text mirror.
+ */
+[[nodiscard]] const LspMirror* lsp_doc_mirror(const LspDoc* document);
+
+/**
+ * return a read-only handle to the document's diagnostic set.
+ */
+[[nodiscard]] const LspDiagSet* lsp_doc_diags(const LspDoc* document);
+
+/**
+ * return a read-only handle to the document's inlay hint store.
+ */
+[[nodiscard]] const LspHints* lsp_doc_hints(const LspDoc* document);
+
+/**
+ * return a read-only handle to the document's symbol outline store.
+ */
+[[nodiscard]] const LspSymbols* lsp_doc_symbols(const LspDoc* document);
+
+/**
+ * return a read-only handle to the document's semantic token store.
+ */
+[[nodiscard]] const LspSemanticTokens* lsp_doc_sem_tokens(const LspDoc* document);
 
 /**
  * advance a document lifecycle state, returning STATUS_ERR_CONFLICT without mutation on invalid
@@ -156,15 +183,6 @@ typedef struct {
     LspPendingValue value;
 } LspPendingData;
 
-typedef struct {
-    u64 id;
-    LspPendingData data;
-    u32 buffer;
-    u32 doc_version;
-    LspReqKind kind;
-    bool cancelled;
-} LspPending;
-
 /**
  * build an empty pending request payload.
  */
@@ -202,60 +220,39 @@ typedef struct {
     };
 }
 
+typedef struct LspServer LspServer;
+typedef struct LspConfig LspConfig;
+typedef struct Lsp Lsp;
+
 typedef struct {
     LspServerState state;
     u32 config;
-    ByteBuffer* root;
-    ByteBuffer* command;
-    ByteBuffer* name;
-    ByteBuffer* settings;
-    ChildProcess* proc;
-    PageList* in;
-    u64 in_off;
-    PageList* out;
-    u64 out_off;
-    ByteBuffer* log;
-    ByteBuffer* pending;
-    ByteBuffer* completion_triggers;
-    ByteBuffer* signature_triggers;
-    u64 next_id;
-    u64 started_ns;
-    u64 deadline_ns;
+    ByteSlice lang;
+    ByteSlice name;
+    ByteSlice root;
+    ByteSlice command;
+    ByteSlice log;
+    u64 pending_count;
     u32 caps;
-    u32 sem_legend_len;
-    u8 sem_legend[LSP_SEM_LEGEND_MAX];
     LspEncoding enc;
     LspSyncKind sync;
     bool save_notify;
     bool save_text;
-    bool shutdown_sent;
-    bool exit_sent;
     bool io_dead;
-    bool initialized;
-} LspServer;
+} LspServerInfo;
 
 typedef struct {
     bool used;
-    u8 lang_len;
+    ByteSlice lang;
+    ByteSlice command;
     u8 crashes;
-    u8 lang[GRAMMAR_NAME_MAX];
-    ByteBuffer* command;
-    ByteBuffer* markers;
-    ByteBuffer* settings;
-    u64 last_start_ns;
-} LspConfig;
-
-typedef struct {
-    LspConfig configs[LSP_CONFIGS_MAX];
-    LspServer servers[LSP_SERVERS_MAX];
-    LspHostPort host;
-    bool defer_sync;
-} Lsp;
+    bool has_markers;
+} LspConfigInfo;
 
 /**
- * initialize configuration and server slots to empty state.
+ * allocate an opaque empty LSP client state backed by allocator.
  */
-void lsp_init(Lsp* lsp);
+[[nodiscard]] ExecStatus lsp_create(Allocator allocator, Lsp** out_lsp);
 
 /**
  * bind host document, ui, and edit callbacks to an LSP client instance.
@@ -263,7 +260,12 @@ void lsp_init(Lsp* lsp);
 void lsp_set_port(Lsp* lsp, LspHostPort port);
 
 /**
- * terminate all running servers and release every owned allocation.
+ * defer or resume automatic server synchronization while batching config reloads.
+ */
+void lsp_set_defer_sync(Lsp* lsp, bool defer);
+
+/**
+ * terminate all running servers, release owned allocations, and free lsp; ignores null.
  */
 void lsp_destroy(Lsp* lsp);
 

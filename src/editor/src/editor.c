@@ -447,11 +447,11 @@ typedef enum : u8 {
         env.cursorline_bg = theme_role_color(theme, THEME_ROLE_CURSORLINE_BG);
     }
     if (ui->inlay_hints) {
-        const LspHints* hints = &context->slot->lsp.hints;
+        const LspHints* hints = lsp_doc_hints(context->slot->lsp);
         env.virt = lsp_hints_items(hints);
-        env.virt_text = byte_buffer_data(hints->text);
+        env.virt_text = lsp_hints_text(hints);
         env.virt_count = lsp_hints_count(hints);
-        env.virt_epoch = hints->epoch;
+        env.virt_epoch = lsp_hints_epoch(hints);
         env.virt_fg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_FG);
         env.virt_bg = theme_role_color(theme, THEME_ROLE_INLAY_HINT_BG);
         env.virt_type_fg = theme_role_color(theme, THEME_ROLE_SYN_TYPE);
@@ -819,7 +819,7 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
     assert(context != nullptr);
 
     TRY(ins_commit(context));
-    return lfeat_navigate(&context->ws->lsp, kind);
+    return lfeat_navigate(context->ws->lsp, kind);
 }
 
 /**
@@ -850,15 +850,15 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
     case COMMIT_GIT_PREV:
         return gsigns_goto(context->ws, false);
     case COMMIT_LSP_HOVER:
-        return lfeat_hover(&context->ws->lsp);
+        return lfeat_hover(context->ws->lsp);
     case COMMIT_LSP_SIGNATURE:
-        return lfeat_signature(&context->ws->lsp);
+        return lfeat_signature(context->ws->lsp);
     case COMMIT_LSP_FORMAT:
-        return lfeat_format(&context->ws->lsp);
+        return lfeat_format(context->ws->lsp);
     case COMMIT_LSP_RENAME:
-        return lfeat_rename_prompt(&context->ws->lsp);
+        return lfeat_rename_prompt(context->ws->lsp);
     case COMMIT_LSP_CODE_ACTION:
-        return lfeat_code_actions(&context->ws->lsp);
+        return lfeat_code_actions(context->ws->lsp);
     case COMMIT_JUMP_BACK:
         return lcmd_jump_step(context->ws, false);
     case COMMIT_JUMP_FORWARD:
@@ -1545,7 +1545,7 @@ static void action_cancel(EditCtx* context) {
     const Action action = lookup.action;
     if (action == ACT_DELETE_BACKWARD || action == ACT_DELETE_FORWARD) {
         TRY(comp_on_deleted(context->ws));
-        return lfeat_text_deleted(&context->ws->lsp);
+        return lfeat_text_deleted(context->ws->lsp);
     }
     if (action_closes_popups(action)) {
         comp_close_popups(context->ws);
@@ -1581,7 +1581,7 @@ static void action_cancel(EditCtx* context) {
     }
     TRY(autopair_type(context, chord->codepoint));
     TRY(comp_on_typed(context->ws, chord->codepoint));
-    return lfeat_text_typed(&context->ws->lsp, chord->codepoint);
+    return lfeat_text_typed(context->ws->lsp, chord->codepoint);
 }
 
 /**

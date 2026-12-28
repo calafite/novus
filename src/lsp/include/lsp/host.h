@@ -139,6 +139,26 @@ i32 lsp_poll_timeout_ms(const Lsp* lsp);
 [[nodiscard]] ExecStatus lsp_tick(Lsp* lsp);
 
 /**
+ * return true and populate out_info for a live non-free server slot at index.
+ */
+[[nodiscard]] bool lsp_server_info(const Lsp* lsp, u32 index, LspServerInfo* out_info);
+
+/**
+ * return true and populate out_info for an occupied configuration slot at index.
+ */
+[[nodiscard]] bool lsp_config_info(const Lsp* lsp, u32 index, LspConfigInfo* out_info);
+
+/**
+ * return an opaque handle to the occupied configuration slot at index, or null.
+ */
+[[nodiscard]] const LspConfig* lsp_config_at(const Lsp* lsp, u32 index);
+
+/**
+ * return true and store the bound server's position encoding when document is open.
+ */
+[[nodiscard]] bool lsp_doc_encoding(const Lsp* lsp, const LspDoc* document, LspEncoding* out_enc);
+
+/**
  * shut down every running server within budget_ms, then force-release any survivors.
  */
 void lsp_shutdown_all(Lsp* lsp, u32 budget_ms);

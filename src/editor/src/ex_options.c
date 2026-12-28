@@ -450,7 +450,7 @@ static ExecStatus set_syntax(
     }
     slot->syntax_overridden = true;
     TRY(ws_set_language(workspace, slot, grammar, kind));
-    return lsp_sync_buffer(&workspace->lsp, ws_focused_view_const(workspace)->buffer.raw);
+    return lsp_sync_buffer(workspace->lsp, ws_focused_view_const(workspace)->buffer.raw);
 }
 
 /**

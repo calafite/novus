@@ -593,6 +593,9 @@ u32 lsp_poll_fds(const Lsp* lsp, PollEntry* out, u32 capacity) {
  * compute the shortest wait timeout in milliseconds across servers and overlay debounces.
  */
 i32 lsp_poll_timeout_ms(const Lsp* lsp) {
+    if (lsp == nullptr) {
+        return -1;
+    }
     i32 best = -1;
     u64 now = fs_monotonic_ns();
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {

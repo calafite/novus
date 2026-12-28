@@ -301,7 +301,8 @@ static void status_append_diags(StatusLine* line, const LspDiagSet* diags) {
     static const char LETTERS[] = "EWIH";
     bool first = true;
     for (u32 sev = LSP_SEV_ERROR; sev <= static_cast(u32, LSP_SEV_HINT); sev += 1U) {
-        if (diags->counts[sev] == 0U) {
+        u32 count = lsp_diags_severity_count(diags, static_cast(LspSeverity, sev));
+        if (count == 0U) {
             continue;
         }
         if (first) {
@@ -312,7 +313,7 @@ static void status_append_diags(StatusLine* line, const LspDiagSet* diags) {
         first = false;
         const u8* letter = reinterpret_cast(const u8*, &LETTERS[sev - 1U]);
         status_append(line, slice_from_parts(letter, 1U));
-        status_append_u64(line, diags->counts[sev]);
+        status_append_u64(line, count);
     }
 }
 
@@ -486,7 +487,7 @@ static void status_append_activity(StatusLine* line, const EditCtx* context, u64
         status_append_cstr(line, " | ");
         status_append(line, slice_from_parts(context->ws->message, context->ws->message_len));
     } else {
-        status_append_diag_text(line, &context->slot->lsp.diags, cursor_byte);
+        status_append_diag_text(line, lsp_doc_diags(context->slot->lsp), cursor_byte);
     }
 }
 
@@ -584,7 +585,7 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
     } else {
         status_append_cstr(line, " sels");
     }
-    status_append_diags(line, &context->slot->lsp.diags);
+    status_append_diags(line, lsp_doc_diags(context->slot->lsp));
     if (focused) {
         status_append_tail(line, context, cursor_byte);
     }
@@ -643,9 +644,9 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
     ByteSlice language = slice_empty();
     bool has_language = ws_buffer_language(workspace, slot, &language);
     ByteSlice symbol = slice_empty();
-    if (slot->lsp.state == LSP_DOC_OPEN) {
+    if (lsp_doc_state(slot->lsp) == LSP_DOC_OPEN) {
         CrumbSpec crumb = {
-            .symbols = &slot->lsp.symbols,
+            .symbols = lsp_doc_symbols(slot->lsp),
             .position = cursor_byte,
             .budget = max_u32(CRUMB_MIN_CELLS, context->view->rect.w / 3U),
             .width_mode = context->view->cfg.width_mode,
@@ -678,8 +679,8 @@ static void status_append_tail(StatusLine* line, const EditCtx* context, u64 cur
         .mode = status_mode(context),
         .focused = render_is_focused(context),
         .git = slot->git,
-        .errors = slot->lsp.diags.counts[LSP_SEV_ERROR],
-        .warnings = slot->lsp.diags.counts[LSP_SEV_WARNING],
+        .errors = lsp_diags_severity_count(lsp_doc_diags(slot->lsp), LSP_SEV_ERROR),
+        .warnings = lsp_diags_severity_count(lsp_doc_diags(slot->lsp), LSP_SEV_WARNING),
         .path = display_path,
         .symbol = symbol,
         .language = display_lang,
@@ -1852,8 +1853,8 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
             .buffer_id = id.raw,
             .name = name,
             .icon = icon,
-            .errors = slot->lsp.diags.counts[LSP_SEV_ERROR],
-            .warnings = slot->lsp.diags.counts[LSP_SEV_WARNING],
+            .errors = lsp_diags_severity_count(lsp_doc_diags(slot->lsp), LSP_SEV_ERROR),
+            .warnings = lsp_diags_severity_count(lsp_doc_diags(slot->lsp), LSP_SEV_WARNING),
             .dirty = ws_buffer_dirty(workspace, id),
             .active = active,
         };
@@ -1916,8 +1917,9 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
         overlay.open = true;
         overlay.current = overlay.current || buffer_id_eq(id, focused);
         overlay.modified = overlay.modified || ws_buffer_dirty(workspace, id);
-        overlay.error = overlay.error || slot->lsp.diags.counts[LSP_SEV_ERROR] > 0U;
-        overlay.warning = overlay.warning || slot->lsp.diags.counts[LSP_SEV_WARNING] > 0U;
+        const LspDiagSet* diags = lsp_doc_diags(slot->lsp);
+        overlay.error = overlay.error || lsp_diags_severity_count(diags, LSP_SEV_ERROR) > 0U;
+        overlay.warning = overlay.warning || lsp_diags_severity_count(diags, LSP_SEV_WARNING) > 0U;
     }
     return overlay;
 }

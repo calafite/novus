@@ -93,7 +93,7 @@
  */
 [[nodiscard]] static Lsp* bridge_lsp(void* context) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return &workspace->lsp;
+    return workspace->lsp;
 }
 
 /**
@@ -283,7 +283,7 @@ static void bridge_clear_message(void* context) {
  */
 [[nodiscard]] static bool bridge_can_lsp_format(void* context) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return lfeat_can_format(&workspace->lsp);
+    return lfeat_can_format(workspace->lsp);
 }
 
 /**
@@ -291,7 +291,7 @@ static void bridge_clear_message(void* context) {
  */
 [[nodiscard]] static ExecStatus bridge_lsp_format(void* context) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return lfeat_format(&workspace->lsp);
+    return lfeat_format(workspace->lsp);
 }
 
 /**
@@ -299,7 +299,7 @@ static void bridge_clear_message(void* context) {
  */
 [[nodiscard]] static ExecStatus bridge_request_lsp_format(void* context, u64* out_request_id) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return lfeat_format_request(&workspace->lsp, out_request_id);
+    return lfeat_format_request(workspace->lsp, out_request_id);
 }
 
 /**
@@ -307,7 +307,7 @@ static void bridge_clear_message(void* context) {
  */
 static void bridge_cancel_lsp_format(void* context, u32 buffer_id, u64 request_id) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    lfeat_format_cancel(&workspace->lsp, buffer_id, request_id);
+    lfeat_format_cancel(workspace->lsp, buffer_id, request_id);
 }
 
 /**

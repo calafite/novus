@@ -1564,7 +1564,7 @@ static ExecStatus rename_confirm(Workspace* workspace) {
     }
     ex_prompt_close(workspace);
     if (status == STATUS_OK && byte_buffer_length(name) > 0) {
-        status = lfeat_rename(&workspace->lsp, byte_buffer_slice(name));
+        status = lfeat_rename(workspace->lsp, byte_buffer_slice(name));
     }
     byte_buffer_destroy(name);
     return status;

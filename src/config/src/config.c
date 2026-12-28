@@ -1419,7 +1419,7 @@ cleanup:
 [[nodiscard]] static ExecStatus apply_files(ConfigPort port, Arena* scratch) {
     Lsp* lsp = port.runtime.lsp(port.context);
     const LangConf* conf = port.runtime.langconf_const(port.context);
-    lsp->defer_sync = true;
+    lsp_set_defer_sync(lsp, true);
     ExecStatus status = load_languages_file(port, scratch);
     ExecStatus rc_status = STATUS_OK;
     if (status == STATUS_OK) {
@@ -1433,7 +1433,7 @@ cleanup:
             status = load_installed_grammars(port, scratch);
         }
     }
-    lsp->defer_sync = false;
+    lsp_set_defer_sync(lsp, false);
     if (status == STATUS_OK && rc_status != STATUS_ERR_OOM) {
         status = port.runtime.redetect_syntax(port.context);
     }

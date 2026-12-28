@@ -18,6 +18,7 @@
 #include "editor/lsp_cmd.h"
 #include "editor/picker.h"
 #include "editor/popup.h"
+#include "lsp_test_internal.h"
 #include "ui/theme.h"
 #include "workspace_internal.h"
 #include "lsp/diag.h"
@@ -56,34 +57,32 @@ typedef struct {
 
 static void pump(T* t) {
     PollEntry fds[LSP_POLL_CAP];
-    uint32_t count = lsp_poll_fds(&t->fx.ws.lsp, fds, LSP_POLL_CAP);
-    int32_t timeout = lsp_poll_timeout_ms(&t->fx.ws.lsp);
+    uint32_t count = lsp_poll_fds(t->fx.ws.lsp, fds, LSP_POLL_CAP);
+    int32_t timeout = lsp_poll_timeout_ms(t->fx.ws.lsp);
     bool expired = false;
     TEST_ASSERT(
         poll_wait(fds, count, timeout < 0 || timeout > PUMP_MS ? PUMP_MS : timeout, &expired)
         == STATUS_OK
     );
     bool changed = false;
-    TEST_ASSERT(lsp_handle_poll(&t->fx.ws.lsp, &changed) == STATUS_OK);
+    TEST_ASSERT(lsp_handle_poll(t->fx.ws.lsp, &changed) == STATUS_OK);
 }
 
 static void dump_state(T* t) {
     fprintf(stderr, "message: %.*s\n", (int)t->fx.ws.message_len, (const char*)t->fx.ws.message);
     for (uint32_t i = 0; i < LSP_SERVERS_MAX; i += 1U) {
-        const LspServer* s = &t->fx.ws.lsp.servers[i];
-        if (s->state != LSP_SRV_FREE) {
-            ByteSlice log = byte_buffer_slice(s->log);
+        LspServerInfo info = { 0 };
+        if (lsp_server_info(t->fx.ws.lsp, i, &info)) {
             fprintf(
                 stderr, "server %u state %u pending %llu io_dead %d log: %.*s\n", i,
-                (unsigned)s->state,
-                (unsigned long long)(byte_buffer_length(s->pending) / sizeof(LspPending)),
-                (int)s->io_dead, (int)log.len, (const char*)log.ptr
+                (unsigned)info.state, (unsigned long long)info.pending_count, (int)info.io_dead,
+                (int)info.log.len, (const char*)info.log.ptr
             );
         }
     }
+    const LspDoc* doc = fx_slot(&t->fx)->lsp;
     fprintf(
-        stderr, "doc state %u version %u\n", (unsigned)fx_slot(&t->fx)->lsp.state,
-        fx_slot(&t->fx)->lsp.version
+        stderr, "doc state %u version %u\n", (unsigned)lsp_doc_state(doc), lsp_doc_version(doc)
     );
 }
 
@@ -243,7 +242,7 @@ static void t_open(T* t, const char* name, const char* content) {
 }
 
 static void t_destroy(T* t) {
-    lsp_shutdown_all(&t->fx.ws.lsp, 500);
+    lsp_shutdown_all(t->fx.ws.lsp, 500);
     fx_destroy(&t->fx);
     char cmd[400];
     test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
@@ -251,11 +250,11 @@ static void t_destroy(T* t) {
 }
 
 static LspDoc* cur_doc(T* t) {
-    return &fx_slot(&t->fx)->lsp;
+    return fx_slot(&t->fx)->lsp;
 }
 
 static void wait_open(T* t) {
-    WAIT_UNTIL(t, cur_doc(t)->state == LSP_DOC_OPEN && doc_matches(t));
+    WAIT_UNTIL(t, lsp_doc_state(cur_doc(t)) == LSP_DOC_OPEN && doc_matches(t));
 }
 
 static bool message_has(T* t, const char* needle) {
@@ -324,15 +323,13 @@ static void hover_case(const char* enc) {
         "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```c\\nint x\\n```\\ndoc\"}}"
     );
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
     TEST_ASSERT(count_sub(t.log, "textDocument/hover") == 1U);
-    TEST_ASSERT(
-        slice_eq(byte_buffer_slice(t.fx.ws.lspui.hover.text), slice_from_cstr("int x\ndoc"))
-    );
+    TEST_ASSERT(slice_eq(lsp_ui_hover(t.fx.ws.lspui).text, slice_from_cstr("int x\ndoc")));
     keys(&t.fx, "<Down>");
-    TEST_ASSERT(t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(lsp_ui_hover_open(t.fx.ws.lspui));
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!t.fx.ws.lspui.hover.open);
+    TEST_ASSERT(!lsp_ui_hover_open(t.fx.ws.lspui));
     resp(&t, "textDocument_hover", "null");
     keys(&t.fx, " k");
     WAIT_UNTIL(&t, message_has(&t, "no hover"));
@@ -341,18 +338,16 @@ static void hover_case(const char* enc) {
 
 /* the text of the open hover as a slice. */
 static ByteSlice hover_text(const T* t) {
-    return byte_buffer_slice(t->fx.ws.lspui.hover.text);
+    return lsp_ui_hover(t->fx.ws.lspui).text;
 }
 
 /* answers the next hover request with json, triggers it and waits until the hover is open. */
 static void hover_show(T* t, const char* json) {
     resp(t, "textDocument_hover", json);
     keys(&t->fx, " k");
-    WAIT_UNTIL(t, t->fx.ws.lspui.hover.open);
-    TEST_ASSERT(
-        byte_buffer_length(t->fx.ws.lspui.hover.styles)
-        == byte_buffer_length(t->fx.ws.lspui.hover.text)
-    );
+    WAIT_UNTIL(t, lsp_ui_hover_open(t->fx.ws.lspui));
+    LspHoverView hv = lsp_ui_hover(t->fx.ws.lspui);
+    TEST_ASSERT(hv.styles.len == hv.text.len);
 }
 
 /* regression test for hover markdown. */
@@ -364,7 +359,7 @@ static void test_hover_markdown(void) {
             "`code` "
             "words.\\n\\n- one\\n- two\"}}"
     );
-    const uint8_t* styles = byte_buffer_data(t.fx.ws.lspui.hover.styles);
+    const uint8_t* styles = lsp_ui_hover(t.fx.ws.lspui).styles.ptr;
     TEST_ASSERT(slice_eq(
         hover_text(&t),
         slice_from_cstr("Title\n\nSome bold and code words.\n\n\xe2\x80\xa2 one\n\xe2\x80\xa2 two")
@@ -373,19 +368,19 @@ static void test_hover_markdown(void) {
     TEST_ASSERT(styles[7] == 0 && styles[12] == MARKUP_BOLD && styles[15] == MARKUP_BOLD);
     TEST_ASSERT(styles[16] == 0 && styles[21] == MARKUP_CODE && styles[24] == MARKUP_CODE);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!t.fx.ws.lspui.hover.open && byte_buffer_length(t.fx.ws.lspui.hover.styles) == 0);
+    TEST_ASSERT(!lsp_ui_hover_open(t.fx.ws.lspui) && lsp_ui_hover(t.fx.ws.lspui).styles.len == 0);
 
     hover_show(
         &t, "{\"contents\":[{\"language\":\"c\",\"value\":\"int f(void)\"},\"plain **x**\"]}"
     );
-    styles = byte_buffer_data(t.fx.ws.lspui.hover.styles);
+    styles = lsp_ui_hover(t.fx.ws.lspui).styles.ptr;
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("int f(void)\n\nplain x")));
     TEST_ASSERT(styles[0] == MARKUP_CODE && styles[10] == MARKUP_CODE);
     TEST_ASSERT(styles[19] == MARKUP_BOLD);
     keys(&t.fx, "<Esc>");
 
     hover_show(&t, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"*lit* `raw`\"}}");
-    styles = byte_buffer_data(t.fx.ws.lspui.hover.styles);
+    styles = lsp_ui_hover(t.fx.ws.lspui).styles.ptr;
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("*lit* `raw`")));
     TEST_ASSERT(styles[0] == 0);
     keys(&t.fx, "<Esc>");
@@ -420,9 +415,9 @@ static void test_hover_code_fence_length(void) {
     start(&t, "utf-16", "", TEXT);
     hover_show(&t, "{\"contents\":[{\"language\":\"c\",\"value\":\"a\\n~~~~~~~~~~~~\\n**b**\"}]}");
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("a\n~~~~~~~~~~~~\n**b**")));
-    const uint8_t* styles = byte_buffer_data(t.fx.ws.lspui.hover.styles);
-    for (uint64_t i = 0; i < byte_buffer_length(t.fx.ws.lspui.hover.styles); i += 1U) {
-        TEST_ASSERT(styles[i] == MARKUP_CODE || hover_text(&t).ptr[i] == '\n');
+    ByteSlice style_slice = lsp_ui_hover(t.fx.ws.lspui).styles;
+    for (uint64_t i = 0; i < style_slice.len; i += 1U) {
+        TEST_ASSERT(style_slice.ptr[i] == MARKUP_CODE || hover_text(&t).ptr[i] == '\n');
     }
     keys(&t.fx, "<Esc>");
     hover_show(&t, "{\"contents\":[{\"language\":\"c\",\"value\":\"x\"}]}");
@@ -450,14 +445,14 @@ static void test_hover_truncation_marker(void) {
     memcpy(json + at, "\"}", 3);
     resp(&t, "textDocument_hover", json);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
     ByteSlice text = hover_text(&t);
     TEST_ASSERT(text.len <= LSP_HOVER_MAX_BYTES);
     ByteSlice marker = slice_from_cstr("[truncated]");
     TEST_ASSERT(text.len > marker.len + 1U);
     TEST_ASSERT(slice_eq(slice_drop(text, text.len - marker.len), marker));
     TEST_ASSERT(text.ptr[text.len - marker.len - 1U] == '\n');
-    TEST_ASSERT(byte_buffer_data(t.fx.ws.lspui.hover.styles)[text.len - 1U] == MARKUP_ITALIC);
+    TEST_ASSERT(lsp_ui_hover(t.fx.ws.lspui).styles.ptr[text.len - 1U] == MARKUP_ITALIC);
     keys(&t.fx, "<Esc>");
     hover_show(&t, "{\"contents\":\"short\"}");
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("short")));
@@ -644,20 +639,22 @@ static void test_trigger_and_signature(void) {
     keys(&t.fx, "<Esc>");
     TEST_ASSERT(!t.fx.ws.comp.open && t.fx.ws.mode == MODE_INSERT);
     keys(&t.fx, "@");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.sig.open);
-    TEST_ASSERT(t.fx.ws.lspui.sig.hl_start == 2U && t.fx.ws.lspui.sig.hl_end == 3U);
+    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws.lspui));
+    LspSignatureView sv = lsp_ui_signature(t.fx.ws.lspui);
+    TEST_ASSERT(sv.hl_start == 2U && sv.hl_end == 3U);
     keys(&t.fx, ")");
-    TEST_ASSERT(!t.fx.ws.lspui.sig.open);
+    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws.lspui));
     fx_key(&t.fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'k');
-    WAIT_UNTIL(&t, t.fx.ws.lspui.sig.open);
-    TEST_ASSERT(t.fx.ws.lspui.sig.hl_start == 2U && t.fx.ws.lspui.sig.hl_end == 3U);
+    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws.lspui));
+    sv = lsp_ui_signature(t.fx.ws.lspui);
+    TEST_ASSERT(sv.hl_start == 2U && sv.hl_end == 3U);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!t.fx.ws.lspui.sig.open && t.fx.ws.mode == MODE_NORMAL);
+    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws.lspui) && t.fx.ws.mode == MODE_NORMAL);
     keys(&t.fx, " K");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.sig.open);
+    WAIT_UNTIL(&t, lsp_ui_signature_open(t.fx.ws.lspui));
     fx_render(&t.fx);
     keys(&t.fx, "<Esc>");
-    TEST_ASSERT(!t.fx.ws.lspui.sig.open);
+    TEST_ASSERT(!lsp_ui_signature_open(t.fx.ws.lspui));
     t_destroy(&t);
 }
 
@@ -765,7 +762,7 @@ static void test_code_action_and_apply_edit(void) {
     );
     resp(&t, "textDocument_codeAction", body);
     publish(&t, "diag 0 0 0 3 1 bad\npublish cur\n");
-    WAIT_UNTIL(&t, lsp_diags_count(&cur_doc(&t)->diags) == 1U);
+    WAIT_UNTIL(&t, lsp_diags_count(lsp_doc_diags(cur_doc(&t))) == 1U);
     keys(&t.fx, " a");
     WAIT_UNTIL(&t, t.fx.ws.mode == MODE_PICKER);
     TEST_ASSERT(t.fx.ws.picker.kind == PICKER_ACTIONS);
@@ -841,9 +838,9 @@ static void test_inlay_hints_from_server(void) {
         "{\"position\":{\"line\":1,\"character\":7},\"label\":[{\"value\":\"a\"},"
         "{\"value\":\"b\"}],\"paddingLeft\":true}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 2U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 2U);
     TEST_ASSERT(log_count(&t, "textDocument/inlayHint") == 1U);
-    TEST_ASSERT(!cur_doc(&t)->hints.stale);
+    TEST_ASSERT(!lsp_hints_is_stale(lsp_doc_hints(cur_doc(&t))));
     fx_render(&t.fx);
     TEST_ASSERT(fx_row_starts_with(&t.fx, 0, "let x: i32 = 1;"));
     TEST_ASSERT(fx_row_starts_with(&t.fx, 1, "fn main ab() {}"));
@@ -853,14 +850,14 @@ static void test_inlay_hints_from_server(void) {
         "[{\"position\":{\"line\":0,\"character\":7},\"label\":\": u8\"}]"
     );
     keys(&t.fx, "ggiZ<Esc>");
-    TEST_ASSERT(lsp_hints_items(&cur_doc(&t)->hints)[0].byte == 6U);
-    TEST_ASSERT(cur_doc(&t)->hints.stale);
+    TEST_ASSERT(lsp_hints_items(lsp_doc_hints(cur_doc(&t)))[0].byte == 6U);
+    TEST_ASSERT(lsp_hints_is_stale(lsp_doc_hints(cur_doc(&t))));
     fx_render(&t.fx);
     TEST_ASSERT(fx_row_starts_with(&t.fx, 0, "Zlet x: i32 = 1;"));
     WAIT_UNTIL(&t, log_count(&t, "textDocument/inlayHint") == 2U);
     WAIT_UNTIL(
-        &t, lsp_hints_count(&cur_doc(&t)->hints) == 1U
-                && lsp_hints_items(&cur_doc(&t)->hints)[0].byte == 7U
+        &t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U
+                && lsp_hints_items(lsp_doc_hints(cur_doc(&t)))[0].byte == 7U
     );
     fx_render(&t.fx);
     TEST_ASSERT(fx_row_starts_with(&t.fx, 0, "Zlet x : u8= 1;"));
@@ -891,8 +888,8 @@ static void test_inlay_hint_kind_mapping(void) {
         "{\"position\":{\"line\":0,\"character\":3},\"label\":\"missing\"},"
         "{\"position\":{\"line\":0,\"character\":4},\"label\":\"fraction\",\"kind\":1.5}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 5U);
-    const LspHint* hints = lsp_hints_items(&cur_doc(&t)->hints);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 5U);
+    const LspHint* hints = lsp_hints_items(lsp_doc_hints(cur_doc(&t)));
     TEST_ASSERT(hints[0].style == LAYOUT_VIRT_STYLE_TYPE);
     TEST_ASSERT(hints[1].style == LAYOUT_VIRT_STYLE_PARAMETER);
     TEST_ASSERT(hints[2].style == LAYOUT_VIRT_STYLE_DEFAULT);
@@ -919,7 +916,7 @@ static void test_inlay_hint_definition_exact_anchor(void) {
         uri, uri
     );
     resp(&t, "textDocument_inlayHint", hint);
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     at(&t, 5);
     keys(&t.fx, "gd");
     TEST_ASSERT(head_of(&t) == 5U);
@@ -949,12 +946,12 @@ static void test_inlay_hint_definition_falls_back_during_edit_group(void) {
         uri
     );
     resp(&t, "textDocument_inlayHint", hint);
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     at(&t, 5);
     keys(&t.fx, "i");
     TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
     ws_set_message(&t.fx.ws, "keep this message");
-    TEST_ASSERT(lfeat_navigate(&t.fx.ws.lsp, LFEAT_NAV_DEFINITION) == STATUS_OK);
+    TEST_ASSERT(lfeat_navigate(t.fx.ws.lsp, LFEAT_NAV_DEFINITION) == STATUS_OK);
     TEST_ASSERT(head_of(&t) == 5U);
     TEST_ASSERT(fx_message_is(&t.fx, "keep this message"));
     WAIT_UNTIL(&t, log_count(&t, "textDocument/definition") == 1U);
@@ -988,7 +985,7 @@ static void hint_fallback_case(const char* part, bool edit) {
         label_part
     );
     resp(&t, "textDocument_inlayHint", hint);
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     if (edit) {
         keys(&t.fx, "ggix<Esc>");
         at(&t, 6);
@@ -1061,7 +1058,7 @@ static void test_inlay_hint_definition_skips_unusable_locations(void) {
         missing_uri, uri, uri
     );
     resp(&t, "textDocument_inlayHint", hint);
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     at(&t, 5);
     keys(&t.fx, "gd");
     TEST_ASSERT(head_of(&t) == 7U);
@@ -1099,7 +1096,7 @@ static void test_inlay_hint_definition_falls_back_after_unusable_locations(void)
         missing_uri, uri
     );
     resp(&t, "textDocument_inlayHint", hint);
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     loc_json(definition, sizeof(definition), uri, 0, 9);
     resp(&t, "textDocument_definition", definition);
     at(&t, 5);
@@ -1119,14 +1116,14 @@ static void test_inlay_hint_tooltip_exact_anchor(void) {
         "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
         "\"tooltip\":{\"kind\":\"markdown\",\"value\":\"**type** detail\"}}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     at(&t, 5);
     uint64_t requests = log_count(&t, "textDocument/hover");
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
     TEST_ASSERT(log_count(&t, "textDocument/hover") == requests);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("type detail")));
-    TEST_ASSERT(byte_buffer_data(t.fx.ws.lspui.hover.styles)[0] == MARKUP_BOLD);
+    TEST_ASSERT(lsp_ui_hover(t.fx.ws.lspui).styles.ptr[0] == MARKUP_BOLD);
     t_destroy(&t);
 }
 
@@ -1140,10 +1137,10 @@ static void test_inlay_hint_tooltip_syntax_color(void) {
         "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
         "\"tooltip\":{\"kind\":\"markdown\",\"value\":\"```c\\nconst int answer = 42;\\n```\"}}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     at(&t, 5);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("const int answer = 42;")));
     RenderCursor cursor = { .row = 0, .col = 0, .visible = true };
     TEST_ASSERT(popup_render(&t.fx.ws, t.fx.grid, cursor, nullptr) == STATUS_OK);
@@ -1164,10 +1161,10 @@ static void test_inlay_hint_tooltip_string(void) {
         "\"tooltip\":\"earlier tooltip\"},{\"position\":{\"line\":0,\"character\":5},"
         "\"label\":\": u8\",\"tooltip\":\"string tooltip\"}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 2U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 2U);
     at(&t, 5);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("string tooltip")));
     t_destroy(&t);
 }
@@ -1182,11 +1179,11 @@ static void test_inlay_hint_tooltip_nonmatch_falls_back(void) {
         "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
         "\"tooltip\":\"hint detail\"}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     resp(&t, "textDocument_hover", "{\"contents\":\"normal hover\"}");
     at(&t, 4);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
     TEST_ASSERT(log_count(&t, "textDocument/hover") == 1U);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("normal hover")));
     t_destroy(&t);
@@ -1202,13 +1199,13 @@ static void test_inlay_hint_tooltip_stale_after_edit(void) {
         "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
         "\"tooltip\":\"stale tooltip\"}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     keys(&t.fx, "ggix<Esc>");
-    TEST_ASSERT(cur_doc(&t)->hints.stale);
+    TEST_ASSERT(lsp_hints_is_stale(lsp_doc_hints(cur_doc(&t))));
     resp(&t, "textDocument_hover", "{\"contents\":\"fresh hover\"}");
     at(&t, 5);
     keys(&t.fx, " k");
-    WAIT_UNTIL(&t, t.fx.ws.lspui.hover.open);
+    WAIT_UNTIL(&t, lsp_ui_hover_open(t.fx.ws.lspui));
     TEST_ASSERT(log_count(&t, "textDocument/hover") == 1U);
     TEST_ASSERT(slice_eq(hover_text(&t), slice_from_cstr("fresh hover")));
     t_destroy(&t);
@@ -1228,7 +1225,7 @@ static void test_inlay_hint_tooltip_wins_over_older_hover(void) {
         "[{\"position\":{\"line\":0,\"character\":5},\"label\":\": i32\","
         "\"tooltip\":\"new tooltip\"}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     keys(&t.fx, " k");
     WAIT_UNTIL(&t, slice_eq(hover_text(&t), slice_from_cstr("new tooltip")));
     for (uint32_t i = 0; i < 60U; i += 1U) {
@@ -1252,14 +1249,17 @@ static void test_inlay_hints_rerequest_when_the_view_scrolls(void) {
         &t, "textDocument_inlayHint",
         "[{\"position\":{\"line\":0,\"character\":6},\"label\":\": i32\"}]"
     );
-    WAIT_UNTIL(&t, lsp_hints_count(&cur_doc(&t)->hints) == 1U);
+    WAIT_UNTIL(&t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U);
     TEST_ASSERT(log_count(&t, "textDocument/inlayHint") == 1U);
-    TEST_ASSERT(cur_doc(&t)->hints.lo_line == 0U);
+    uint32_t lo_line = 0;
+    uint32_t hi_line = 0;
+    lsp_hints_range(lsp_doc_hints(cur_doc(&t)), &lo_line, &hi_line);
+    TEST_ASSERT(lo_line == 0U);
     for (uint32_t i = 0; i < 40U; i += 1U) {
         pump(&t);
     }
     TEST_ASSERT(log_count(&t, "textDocument/inlayHint") == 1U);
-    TEST_ASSERT(!cur_doc(&t)->hints.stale);
+    TEST_ASSERT(!lsp_hints_is_stale(lsp_doc_hints(cur_doc(&t))));
 
     resp(
         &t, "textDocument_inlayHint",
@@ -1270,12 +1270,13 @@ static void test_inlay_hints_rerequest_when_the_view_scrolls(void) {
     TEST_ASSERT(fx_view(&t.fx)->anchor.top_line_byte > 0U);
     WAIT_UNTIL(&t, log_count(&t, "textDocument/inlayHint") == 2U);
     WAIT_UNTIL(
-        &t, lsp_hints_count(&cur_doc(&t)->hints) == 1U
-                && lsp_hints_items(&cur_doc(&t)->hints)[0].byte > 0U
+        &t, lsp_hints_count(lsp_doc_hints(cur_doc(&t))) == 1U
+                && lsp_hints_items(lsp_doc_hints(cur_doc(&t)))[0].byte > 0U
     );
-    TEST_ASSERT(cur_doc(&t)->hints.lo_line > 0U);
-    TEST_ASSERT(cur_doc(&t)->hints.hi_line > cur_doc(&t)->hints.lo_line);
-    TEST_ASSERT(!cur_doc(&t)->hints.stale);
+    lsp_hints_range(lsp_doc_hints(cur_doc(&t)), &lo_line, &hi_line);
+    TEST_ASSERT(lo_line > 0U);
+    TEST_ASSERT(hi_line > lo_line);
+    TEST_ASSERT(!lsp_hints_is_stale(lsp_doc_hints(cur_doc(&t))));
     uint64_t settled = log_count(&t, "textDocument/inlayHint");
     for (uint32_t i = 0; i < 40U; i += 1U) {
         pump(&t);
@@ -1301,7 +1302,7 @@ static void test_breadcrumb_symbols(void) {
         "\"character\":14}},\"selectionRange\":{\"start\":{\"line\":3,\"character\":3},"
         "\"end\":{\"line\":3,\"character\":8}}}]"
     );
-    WAIT_UNTIL(&t, lsp_symbols_count(&cur_doc(&t)->symbols) == 3U);
+    WAIT_UNTIL(&t, lsp_symbols_count(lsp_doc_symbols(cur_doc(&t))) == 3U);
     t.fx.ws.message_len = 0;
     at(&t, 12);
     fx_render(&t.fx);
@@ -1316,7 +1317,7 @@ static void test_breadcrumb_symbols(void) {
     keys(&t.fx, "ggO<Esc>");
     at(&t, 0);
     fx_render(&t.fx);
-    TEST_ASSERT(cur_doc(&t)->symbols.stale);
+    TEST_ASSERT(lsp_symbols_is_stale(lsp_doc_symbols(cur_doc(&t))));
     WAIT_UNTIL(&t, log_count(&t, "textDocument/documentSymbol") == 2U);
     t_destroy(&t);
     T plain = { 0 };
@@ -1350,7 +1351,7 @@ static void test_breadcrumb_chain_from_flat_symbol_information(void) {
                                                               5, 0, 5, 13
                                                           ) "}]"
     );
-    WAIT_UNTIL(&t, lsp_symbols_count(&cur_doc(&t)->symbols) == 4U);
+    WAIT_UNTIL(&t, lsp_symbols_count(lsp_doc_symbols(cur_doc(&t))) == 4U);
     t.fx.ws.message_len = 0;
     at(&t, 20);
     fx_render(&t.fx);
@@ -1388,7 +1389,7 @@ static void test_breadcrumb_chain_truncates_from_the_left(void) {
           ) "},"
             "{\"name\":\"function_name\",\"kind\":12," LOC(2, 0, 2, 21) "}]"
     );
-    WAIT_UNTIL(&t, lsp_symbols_count(&cur_doc(&t)->symbols) == 3U);
+    WAIT_UNTIL(&t, lsp_symbols_count(lsp_doc_symbols(cur_doc(&t))) == 3U);
     t.fx.ws.message_len = 0;
     at(&t, 50);
     fx_render(&t.fx);
@@ -1413,7 +1414,7 @@ static void test_semantic_tokens_highlighting(void) {
         "{\"data\":[0,0,2,0,0, 0,3,3,1,0, 0,4,1,2,0, 1,4,3,0,0, 0,4,1,2,0, 0,4,4,3,0, "
         "1,0,1,7,0]}"
     );
-    WAIT_UNTIL(&t, lsp_sem_count(&cur_doc(&t)->sem_tokens) == 6U);
+    WAIT_UNTIL(&t, lsp_sem_count(lsp_doc_sem_tokens(cur_doc(&t))) == 6U);
     at(&t, 10);
     fx_render(&t.fx);
     const Theme* th = t.fx.ws.theme;
@@ -1441,7 +1442,7 @@ static void test_semantic_tokens_highlighting(void) {
     TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_FG)));
 
     TEST_ASSERT(ex(&t, "set syntax auto") == STATUS_OK);
-    WAIT_UNTIL(&t, lsp_sem_count(&cur_doc(&t)->sem_tokens) == 6U);
+    WAIT_UNTIL(&t, lsp_sem_count(lsp_doc_sem_tokens(cur_doc(&t))) == 6U);
     fx_render(&t.fx);
     TEST_ASSERT(cell_fg_is(&t.fx, 0, 0, theme_role_color(th, THEME_ROLE_SYN_KEYWORD)));
     t_destroy(&t);
@@ -1452,23 +1453,24 @@ static void test_semantic_tokens_utf16_and_edit_refresh(void) {
     start(&t, "utf-16", "", "\xf0\x9f\x98\x80 fn bar\n");
     modern_ui(&t);
     resp(&t, "textDocument_semanticTokens_full", "{\"data\":[0,3,2,0,0, 0,3,3,1,0]}");
-    WAIT_UNTIL(&t, lsp_sem_count(&cur_doc(&t)->sem_tokens) == 2U);
-    const SyntaxSpan* spans = lsp_sem_items(&cur_doc(&t)->sem_tokens);
+    WAIT_UNTIL(&t, lsp_sem_count(lsp_doc_sem_tokens(cur_doc(&t))) == 2U);
+    const SyntaxSpan* spans = lsp_sem_items(lsp_doc_sem_tokens(cur_doc(&t)));
     TEST_ASSERT(spans[0].start == 5U && spans[0].end == 7U && spans[0].kind == TOKEN_KEYWORD);
     TEST_ASSERT(spans[1].start == 8U && spans[1].end == 11U && spans[1].kind == TOKEN_FUNCTION);
 
     resp(&t, "textDocument_semanticTokens_full", "{\"data\":[0,4,2,6,0, 0,3,3,1,0]}");
     keys(&t.fx, "ggiZ<Esc>");
-    TEST_ASSERT(cur_doc(&t)->sem_tokens.stale);
-    spans = lsp_sem_items(&cur_doc(&t)->sem_tokens);
+    TEST_ASSERT(lsp_sem_is_stale(lsp_doc_sem_tokens(cur_doc(&t))));
+    spans = lsp_sem_items(lsp_doc_sem_tokens(cur_doc(&t)));
     TEST_ASSERT(spans[0].start == 6U && spans[0].end == 8U);
     TEST_ASSERT(spans[1].start == 9U && spans[1].end == 12U);
     WAIT_UNTIL(
-        &t, log_count(&t, "textDocument/semanticTokens/full") == 2U && t.fx.ws.lspui.sem_req.id == 0
-                && !cur_doc(&t)->sem_tokens.stale
+        &t, log_count(&t, "textDocument/semanticTokens/full") == 2U
+                && !lsp_ui_sem_pending(t.fx.ws.lspui)
+                && !lsp_sem_is_stale(lsp_doc_sem_tokens(cur_doc(&t)))
     );
-    spans = lsp_sem_items(&cur_doc(&t)->sem_tokens);
-    TEST_ASSERT(lsp_sem_count(&cur_doc(&t)->sem_tokens) == 2U);
+    spans = lsp_sem_items(lsp_doc_sem_tokens(cur_doc(&t)));
+    TEST_ASSERT(lsp_sem_count(lsp_doc_sem_tokens(cur_doc(&t))) == 2U);
     TEST_ASSERT(spans[0].start == 6U && spans[0].end == 8U && spans[0].kind == TOKEN_TYPE);
     TEST_ASSERT(spans[1].start == 9U && spans[1].end == 12U && spans[1].kind == TOKEN_FUNCTION);
     t_destroy(&t);
@@ -1479,17 +1481,21 @@ static void test_semantic_tokens_refresh_request(void) {
     start(&t, "utf-16", "", "foo\n");
     modern_ui(&t);
     resp(&t, "textDocument_semanticTokens_full", "{\"data\":[0,0,3,0,0]}");
-    WAIT_UNTIL(&t, lsp_sem_count(&cur_doc(&t)->sem_tokens) == 1U && !cur_doc(&t)->sem_tokens.stale);
-    TEST_ASSERT(lsp_sem_items(&cur_doc(&t)->sem_tokens)[0].kind == TOKEN_KEYWORD);
+    WAIT_UNTIL(
+        &t, lsp_sem_count(lsp_doc_sem_tokens(cur_doc(&t))) == 1U
+                && !lsp_sem_is_stale(lsp_doc_sem_tokens(cur_doc(&t)))
+    );
+    TEST_ASSERT(lsp_sem_items(lsp_doc_sem_tokens(cur_doc(&t)))[0].kind == TOKEN_KEYWORD);
 
     resp(&t, "textDocument_semanticTokens_full", "{\"data\":[0,0,3,6,0]}");
     ctl(&t, "request workspace/semanticTokens/refresh\n");
     WAIT_UNTIL(
         &t, line_has_both(t.log, "\"id\":\"s1\"", "\"result\":null")
                 && log_count(&t, "textDocument/semanticTokens/full") == 2U
-                && t.fx.ws.lspui.sem_req.id == 0 && !cur_doc(&t)->sem_tokens.stale
+                && !lsp_ui_sem_pending(t.fx.ws.lspui)
+                && !lsp_sem_is_stale(lsp_doc_sem_tokens(cur_doc(&t)))
     );
-    TEST_ASSERT(lsp_sem_items(&cur_doc(&t)->sem_tokens)[0].kind == TOKEN_TYPE);
+    TEST_ASSERT(lsp_sem_items(lsp_doc_sem_tokens(cur_doc(&t)))[0].kind == TOKEN_TYPE);
     t_destroy(&t);
 }
 
