@@ -246,7 +246,11 @@ void syntax_cache_reset(SyntaxCache* cache) {
     state_table_clear(cache->states);
     byte_buffer_clear(cache->checkpoints);
     byte_buffer_clear(cache->collected);
-    cache->dirty = cache->kind == LEXER_PLAIN ? SYNTAX_CLEAN : 0;
+    if (cache->kind == LEXER_PLAIN) {
+        cache->dirty = SYNTAX_CLEAN;
+    } else {
+        cache->dirty = 0;
+    }
     cache->want = 0;
 }
 
@@ -567,7 +571,10 @@ void syntax_want_all(SyntaxCache* cache) {
  * @return pre-step byte offset
  */
 [[nodiscard]] static u64 step_old_pos(const StepView* view, u64 index) {
-    return view->inverse ? view->new_starts[index] : view->items[index].pos;
+    if (view->inverse) {
+        return view->new_starts[index];
+    }
+    return view->items[index].pos;
 }
 
 /**
@@ -578,7 +585,10 @@ void syntax_want_all(SyntaxCache* cache) {
  * @return pre-step byte length
  */
 [[nodiscard]] static u64 step_old_len(const StepView* view, u64 index) {
-    return view->inverse ? view->items[index].inserted_len : view->items[index].deleted_len;
+    if (view->inverse) {
+        return view->items[index].inserted_len;
+    }
+    return view->items[index].deleted_len;
 }
 
 /**
@@ -589,7 +599,10 @@ void syntax_want_all(SyntaxCache* cache) {
  * @return post-step byte offset
  */
 [[nodiscard]] static u64 step_new_pos(const StepView* view, u64 index) {
-    return view->inverse ? view->items[index].pos : view->new_starts[index];
+    if (view->inverse) {
+        return view->items[index].pos;
+    }
+    return view->new_starts[index];
 }
 
 /**
@@ -600,7 +613,10 @@ void syntax_want_all(SyntaxCache* cache) {
  * @return post-step byte length
  */
 [[nodiscard]] static u64 step_new_len(const StepView* view, u64 index) {
-    return view->inverse ? view->items[index].deleted_len : view->items[index].inserted_len;
+    if (view->inverse) {
+        return view->items[index].deleted_len;
+    }
+    return view->items[index].inserted_len;
 }
 
 /**
@@ -658,8 +674,11 @@ static void apply_step(SyntaxCache* cache, const ChangeSet* changes, bool invers
     if (was_clean) {
         cache->want = SYNTAX_CLEAN;
     } else if (cache->want != SYNTAX_CLEAN) {
-        cache->want = inverse ? change_map_pos_inverse(changes, cache->want, ASSOC_AFTER)
-                              : change_map_pos(changes, cache->want, ASSOC_AFTER);
+        if (inverse) {
+            cache->want = change_map_pos_inverse(changes, cache->want, ASSOC_AFTER);
+        } else {
+            cache->want = change_map_pos(changes, cache->want, ASSOC_AFTER);
+        }
     }
 }
 
@@ -954,8 +973,10 @@ static void clamp_to_buffer(SyntaxCache* cache, u64 total) {
     bool* should_stop
 ) {
     *should_stop = false;
-    while (cursor->next_idx < cp_count(cache)
-           && cps_const(cache)[cursor->next_idx].byte < line_start) {
+    while (cursor->next_idx < cp_count(cache)) {
+        if (cps_const(cache)[cursor->next_idx].byte >= line_start) {
+            break;
+        }
         cursor->next_idx += 1U;
     }
     bool at_cp =
@@ -1118,7 +1139,10 @@ static void clamp_to_buffer(SyntaxCache* cache, u64 total) {
     *out_spans = nullptr;
     *out_count = 0;
     u64 total = buffer_total_bytes(buffer);
-    if (cache->kind == LEXER_PLAIN || range.top > total || range.bound <= range.top) {
+    if (cache->kind == LEXER_PLAIN) {
+        return STATUS_OK;
+    }
+    if (range.top > total || range.bound <= range.top) {
         return STATUS_OK;
     }
     SyntaxCheckpoint entry = cp_floor(cache, range.top);

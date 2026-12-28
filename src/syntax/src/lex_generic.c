@@ -166,8 +166,10 @@ typedef struct {
     }
     u32 step = 0;
     while (pattern[step] != '\0') {
-        if (offset + step >= scanner->count
-            || scanner->line.ptr[offset + step] != static_cast(u8, pattern[step])) {
+        if (offset + step >= scanner->count) {
+            return 0;
+        }
+        if (scanner->line.ptr[offset + step] != static_cast(u8, pattern[step])) {
             return 0;
         }
         step += 1U;
@@ -189,7 +191,10 @@ typedef struct {
         if (want == 0) {
             return false;
         }
-        u8 have = fold ? fold_byte(word.ptr[index]) : word.ptr[index];
+        u8 have = word.ptr[index];
+        if (fold) {
+            have = fold_byte(have);
+        }
         if (have != want) {
             return false;
         }
@@ -260,9 +265,14 @@ typedef struct {
             }
             continue;
         }
-        u32 open_len = spec->nest_blocks ? match_at(scanner, cursor, spec->block_open) : 0;
+        u32 open_len = 0;
+        if (spec->nest_blocks) {
+            open_len = match_at(scanner, cursor, spec->block_open);
+        }
         if (open_len > 0) {
-            depth = depth < GEN_DEPTH_MAX ? depth + 1U : depth;
+            if (depth < GEN_DEPTH_MAX) {
+                depth += 1U;
+            }
             cursor += open_len;
             continue;
         }
@@ -318,9 +328,27 @@ typedef struct {
     if (start < scanner->count) {
         lex_out_push(scanner->out, start, scanner->count, TOKEN_STRING);
     }
-    scanner->state = rule->multiline ? (GenState){ .mode = GEN_MODE_QUOTE, .detail = rule->quote }
-                                     : (GenState){ .mode = GEN_MODE_NORMAL };
+    if (rule->multiline) {
+        scanner->state = (GenState){ .mode = GEN_MODE_QUOTE, .detail = rule->quote };
+    } else {
+        scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
+    }
     return scanner->count;
+}
+
+/**
+ * test whether three consecutive quote bytes fit and match starting at offset.
+ *
+ * @param scanner generic scanner state
+ * @param offset starting byte offset
+ * @param quote quote delimiter byte
+ * @return true when three matching quotes start at offset
+ */
+[[nodiscard]] static bool is_triple_quote(const GenScanner* scanner, u32 offset, u8 quote) {
+    if (offset + 2U >= scanner->count || scanner->line.ptr[offset] != quote) {
+        return false;
+    }
+    return scanner->line.ptr[offset + 1U] == quote && scanner->line.ptr[offset + 2U] == quote;
 }
 
 /**
@@ -340,8 +368,7 @@ typedef struct {
             cursor += 2U;
             continue;
         }
-        if (byte == quote && cursor + 2U < scanner->count && scanner->line.ptr[cursor + 1U] == quote
-            && scanner->line.ptr[cursor + 2U] == quote) {
+        if (is_triple_quote(scanner, cursor, quote)) {
             lex_out_push(scanner->out, start, cursor + 3U, TOKEN_STRING);
             scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
             return cursor + 3U;
@@ -373,7 +400,10 @@ typedef struct {
         equals += 1U;
         cursor += 1U;
     }
-    if (cursor >= scanner->count || scanner->line.ptr[cursor] != '[' || equals > GEN_DEPTH_MAX) {
+    if (cursor >= scanner->count || scanner->line.ptr[cursor] != '[') {
+        return 0;
+    }
+    if (equals > GEN_DEPTH_MAX) {
         return 0;
     }
     *level = narrow_u8(equals);
@@ -397,20 +427,30 @@ typedef struct {
     u8 level,
     bool is_comment
 ) {
-    TokenKind kind = is_comment ? TOKEN_COMMENT : TOKEN_STRING;
+    TokenKind kind = TOKEN_STRING;
+    GenMode open_mode = GEN_MODE_LONG_STRING;
+    if (is_comment) {
+        kind = TOKEN_COMMENT;
+        open_mode = GEN_MODE_LONG_COMMENT;
+    }
     u32 cursor = from;
     while (cursor < scanner->count) {
         if (scanner->line.ptr[cursor] == ']') {
             u32 probe = cursor + 1U;
             u32 equals = 0;
-            while (probe < scanner->count && scanner->line.ptr[probe] == '=' && equals < level) {
+            while (probe < scanner->count && equals < level) {
+                if (scanner->line.ptr[probe] != '=') {
+                    break;
+                }
                 equals += 1U;
                 probe += 1U;
             }
-            if (equals == level && probe < scanner->count && scanner->line.ptr[probe] == ']') {
-                lex_out_push(scanner->out, start, probe + 1U, kind);
-                scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
-                return probe + 1U;
+            if (equals == level && probe < scanner->count) {
+                if (scanner->line.ptr[probe] == ']') {
+                    lex_out_push(scanner->out, start, probe + 1U, kind);
+                    scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
+                    return probe + 1U;
+                }
             }
         }
         cursor += 1U;
@@ -418,10 +458,7 @@ typedef struct {
     if (start < scanner->count) {
         lex_out_push(scanner->out, start, scanner->count, kind);
     }
-    scanner->state = (GenState){
-        .mode = is_comment ? GEN_MODE_LONG_COMMENT : GEN_MODE_LONG_STRING,
-        .detail = level,
-    };
+    scanner->state = (GenState){ .mode = open_mode, .detail = level };
     return scanner->count;
 }
 
@@ -440,7 +477,10 @@ typedef struct {
         if (scanner->line.ptr[cursor] == '"') {
             u32 probe = cursor + 1U;
             u32 seen = 0;
-            while (probe < scanner->count && scanner->line.ptr[probe] == '#' && seen < hashes) {
+            while (probe < scanner->count && seen < hashes) {
+                if (scanner->line.ptr[probe] != '#') {
+                    break;
+                }
                 seen += 1U;
                 probe += 1U;
             }
@@ -498,16 +538,18 @@ typedef struct {
     u32 probe = body;
     if (byte == '\\') {
         probe = body + 2U;
-        while (probe < scanner->count && probe < body + GEN_CHAR_ESCAPE_MAX
-               && scanner->line.ptr[probe] != '\'') {
+        u32 limit = min_u32(scanner->count, body + GEN_CHAR_ESCAPE_MAX);
+        while (probe < limit && scanner->line.ptr[probe] != '\'') {
             probe += 1U;
         }
     } else if (byte != '\'') {
         probe = body + utf8_len(byte);
     }
-    if (probe > body && probe < scanner->count && scanner->line.ptr[probe] == '\'') {
-        lex_out_push(scanner->out, start, probe + 1U, TOKEN_STRING);
-        return probe + 1U;
+    if (probe > body && probe < scanner->count) {
+        if (scanner->line.ptr[probe] == '\'') {
+            lex_out_push(scanner->out, start, probe + 1U, TOKEN_STRING);
+            return probe + 1U;
+        }
     }
     u32 end = quote_at + 1U;
     while (end < scanner->count && is_ident_byte(spec, scanner->line.ptr[end])) {
@@ -527,8 +569,7 @@ typedef struct {
 [[nodiscard]] static u32 lex_string_at(GenScanner* scanner, u32 start, u32 quote_at) {
     const LangSpec* spec = scanner->spec;
     u8 quote = scanner->line.ptr[quote_at];
-    if (has_char(spec->triples, quote) && quote_at + 2U < scanner->count
-        && scanner->line.ptr[quote_at + 1U] == quote && scanner->line.ptr[quote_at + 2U] == quote) {
+    if (has_char(spec->triples, quote) && is_triple_quote(scanner, quote_at, quote)) {
         return scan_triple(scanner, start, quote_at + 3U, quote);
     }
     const QuoteRule* rule = find_rule(spec, quote);
@@ -553,12 +594,16 @@ typedef struct {
             if (length == 0) {
                 continue;
             }
-            if (spec->comment_after_blank && offset > 0
-                && !lex_is_blank(scanner->line.ptr[offset - 1U])) {
-                continue;
+            if (spec->comment_after_blank && offset > 0) {
+                if (!lex_is_blank(scanner->line.ptr[offset - 1U])) {
+                    continue;
+                }
             }
             u8 level = 0;
-            u32 after = spec->long_brackets ? long_open(scanner, offset + length, &level) : 0;
+            u32 after = 0;
+            if (spec->long_brackets) {
+                after = long_open(scanner, offset + length, &level);
+            }
             if (after > 0) {
                 return scan_long(scanner, offset, after, level, true);
             }
@@ -599,7 +644,10 @@ typedef struct {
     if (spec->long_brackets && byte == '[') {
         u8 level = 0;
         u32 after = long_open(scanner, offset, &level);
-        return after > 0 ? scan_long(scanner, offset, after, level, false) : 0;
+        if (after > 0) {
+            return scan_long(scanner, offset, after, level, false);
+        }
+        return 0;
     }
     if (!is_quote_start(spec, byte)) {
         return 0;
@@ -608,6 +656,39 @@ typedef struct {
         return 0;
     }
     return lex_string_at(scanner, offset, offset);
+}
+
+/**
+ * test whether byte at offset starts a decorator annotation under spec.
+ *
+ * @param scanner generic scanner state
+ * @param offset current byte offset
+ * @param byte byte at offset
+ * @return true when a decorator begins at offset
+ */
+[[nodiscard]] static bool starts_decorator(const GenScanner* scanner, u32 offset, u8 byte) {
+    const LangSpec* spec = scanner->spec;
+    if (spec->decorator == 0 || byte != spec->decorator) {
+        return false;
+    }
+    if (offset + 1U >= scanner->count) {
+        return false;
+    }
+    u8 next = scanner->line.ptr[offset + 1U];
+    return lex_is_alpha(next) || next == '_';
+}
+
+/**
+ * test whether byte can continue a decorator annotation name.
+ *
+ * @param byte byte value to classify
+ * @return true for ASCII alphanumerics, underscore, or dot
+ */
+[[nodiscard]] static bool is_decorator_byte(u8 byte) {
+    if (lex_is_alnum(byte)) {
+        return true;
+    }
+    return byte == '_' || byte == '.';
 }
 
 /**
@@ -620,16 +701,12 @@ typedef struct {
  */
 [[nodiscard]] static u32 lex_annotation(GenScanner* scanner, u32 offset, u8 byte) {
     const LangSpec* spec = scanner->spec;
-    if (spec->decorator != 0 && byte == spec->decorator && offset + 1U < scanner->count
-        && (lex_is_alpha(scanner->line.ptr[offset + 1U])
-            || scanner->line.ptr[offset + 1U] == '_')) {
+    if (starts_decorator(scanner, offset, byte)) {
         if (spec->decorator_line_start && offset != scanner->first) {
             return 0;
         }
         u32 cursor = offset + 1U;
-        while (cursor < scanner->count
-               && (lex_is_alnum(scanner->line.ptr[cursor]) || scanner->line.ptr[cursor] == '_'
-                   || scanner->line.ptr[cursor] == '.')) {
+        while (cursor < scanner->count && is_decorator_byte(scanner->line.ptr[cursor])) {
             cursor += 1U;
         }
         lex_out_push(scanner->out, offset, cursor, TOKEN_PROPERTY);
@@ -677,7 +754,10 @@ typedef struct {
     u8 next = scanner->line.ptr[body];
     u32 end = 0;
     if (next == '(' || next == '{') {
-        u8 closer = next == '(' ? static_cast(u8, ')') : static_cast(u8, '}');
+        u8 closer = '}';
+        if (next == '(') {
+            closer = ')';
+        }
         u32 depth = 1;
         end = body + 1U;
         while (end < scanner->count && depth > 0) {
@@ -696,6 +776,37 @@ typedef struct {
 }
 
 /**
+ * test whether byte is a yaml block scalar modifier character.
+ *
+ * @param byte byte value to classify
+ * @return true for '-', '+', or an ASCII digit
+ */
+[[nodiscard]] static bool is_scalar_mod(u8 byte) {
+    if (lex_is_digit(byte)) {
+        return true;
+    }
+    return byte == '-' || byte == '+';
+}
+
+/**
+ * test whether prev permits a yaml block scalar header immediately after it.
+ *
+ * @param prev nearest preceding non-blank byte or zero at line start
+ * @return true for line start, ':', '-', or '?'
+ */
+[[nodiscard]] static bool is_scalar_prev(u8 prev) {
+    switch (prev) {
+    case 0:
+    case ':':
+    case '-':
+    case '?':
+        return true;
+    default:
+        return false;
+    }
+}
+
+/**
  * test whether a yaml '|' or '>' indicator introduces a block scalar header.
  *
  * @param scanner generic scanner state
@@ -705,21 +816,50 @@ typedef struct {
  */
 [[nodiscard]] static bool scalar_header(const GenScanner* scanner, u32 offset, u32* end) {
     u32 cursor = offset + 1U;
-    while (cursor < scanner->count
-           && (scanner->line.ptr[cursor] == '-' || scanner->line.ptr[cursor] == '+'
-               || lex_is_digit(scanner->line.ptr[cursor]))) {
+    while (cursor < scanner->count && is_scalar_mod(scanner->line.ptr[cursor])) {
         cursor += 1U;
     }
     u32 after = lex_skip_blanks(scanner->line, cursor, scanner->count);
-    if (after < scanner->count && !(scanner->line.ptr[after] == '#' && after > cursor)) {
-        return false;
+    if (after < scanner->count) {
+        if (scanner->line.ptr[after] != '#' || after == cursor) {
+            return false;
+        }
     }
-    u8 prev = prev_byte(scanner, offset);
-    if (prev != 0 && prev != ':' && prev != '-' && prev != '?') {
+    if (!is_scalar_prev(prev_byte(scanner, offset))) {
         return false;
     }
     *end = cursor;
     return true;
+}
+
+/**
+ * test whether byte starts a yaml anchor, alias, or tag token.
+ *
+ * @param byte byte value to classify
+ * @return true for '&', '*', or '!'
+ */
+[[nodiscard]] static bool is_yaml_sigil(u8 byte) {
+    return byte == '&' || byte == '*' || byte == '!';
+}
+
+/**
+ * test whether byte terminates a yaml anchor, alias, or tag token.
+ *
+ * @param byte byte value to classify
+ * @return true for blanks, ',', ']', or '}'
+ */
+[[nodiscard]] static bool is_yaml_sigil_stop(u8 byte) {
+    if (lex_is_blank(byte)) {
+        return true;
+    }
+    switch (byte) {
+    case ',':
+    case ']':
+    case '}':
+        return true;
+    default:
+        return false;
+    }
 }
 
 /**
@@ -736,30 +876,89 @@ typedef struct {
     case LANG_STYLE_CODE:
         return 0;
     case LANG_STYLE_MAKE:
-        return byte == '$' ? make_ref(scanner, offset) : 0;
+        if (byte == '$') {
+            return make_ref(scanner, offset);
+        }
+        return 0;
     case LANG_STYLE_YAML:
         break;
     }
     bool at_word = offset == 0 || lex_is_blank(scanner->line.ptr[offset - 1U]);
     bool has_next = offset + 1U < scanner->count && !lex_is_blank(scanner->line.ptr[offset + 1U]);
-    if ((byte == '&' || byte == '*' || byte == '!') && at_word && has_next) {
+    const bool sigil_ready = at_word && has_next;
+    if (is_yaml_sigil(byte) && sigil_ready) {
         u32 cursor = offset + 1U;
-        while (cursor < scanner->count && !lex_is_blank(scanner->line.ptr[cursor])
-               && scanner->line.ptr[cursor] != ',' && scanner->line.ptr[cursor] != ']'
-               && scanner->line.ptr[cursor] != '}') {
+        while (cursor < scanner->count && !is_yaml_sigil_stop(scanner->line.ptr[cursor])) {
             cursor += 1U;
         }
-        lex_out_push(scanner->out, offset, cursor, byte == '!' ? TOKEN_TYPE : TOKEN_VARIABLE);
+        TokenKind kind = TOKEN_VARIABLE;
+        if (byte == '!') {
+            kind = TOKEN_TYPE;
+        }
+        lex_out_push(scanner->out, offset, cursor, kind);
         return cursor;
     }
     u32 header_end = 0;
-    if ((byte == '|' || byte == '>') && scalar_header(scanner, offset, &header_end)) {
+    const bool is_block = byte == '|' || byte == '>';
+    if (is_block && scalar_header(scanner, offset, &header_end)) {
         lex_out_push(scanner->out, offset, header_end, TOKEN_OPERATOR);
         scanner->state =
             (GenState){ .mode = GEN_MODE_SCALAR, .detail = narrow_u8(scanner->parent_col) };
         return header_end;
     }
     return 0;
+}
+
+/**
+ * test whether offset starts a 0x or 0X hexadecimal literal prefix.
+ *
+ * @param scanner generic scanner state
+ * @param offset starting byte offset of the number
+ * @return true when a hex prefix appears at offset
+ */
+[[nodiscard]] static bool is_hex_start(const GenScanner* scanner, u32 offset) {
+    if (scanner->line.ptr[offset] != '0' || offset + 1U >= scanner->count) {
+        return false;
+    }
+    u8 next = scanner->line.ptr[offset + 1U];
+    return next == 'x' || next == 'X';
+}
+
+/**
+ * test whether the byte immediately after cursor is an ASCII decimal digit.
+ *
+ * @param scanner generic scanner state
+ * @param cursor current byte offset
+ * @return true when cursor + 1 is in bounds and holds a digit
+ */
+[[nodiscard]] static bool has_digit_after(const GenScanner* scanner, u32 cursor) {
+    if (cursor + 1U >= scanner->count) {
+        return false;
+    }
+    return lex_is_digit(scanner->line.ptr[cursor + 1U]);
+}
+
+/**
+ * test whether cursor sits on a signed decimal exponent marker such as e+1.
+ *
+ * @param scanner generic scanner state
+ * @param cursor current byte offset
+ * @param hex true when scanning a hexadecimal literal
+ * @return true when e/E followed by +/- and a digit starts at cursor
+ */
+[[nodiscard]] static bool is_exponent_sign(const GenScanner* scanner, u32 cursor, bool hex) {
+    if (hex || cursor + 2U >= scanner->count) {
+        return false;
+    }
+    u8 byte = scanner->line.ptr[cursor];
+    if (byte != 'e' && byte != 'E') {
+        return false;
+    }
+    u8 sign = scanner->line.ptr[cursor + 1U];
+    if (sign != '+' && sign != '-') {
+        return false;
+    }
+    return lex_is_digit(scanner->line.ptr[cursor + 2U]);
 }
 
 /**
@@ -771,17 +970,12 @@ typedef struct {
  */
 [[nodiscard]] static u32 lex_number(GenScanner* scanner, u32 offset) {
     u32 cursor = offset;
-    bool hex = scanner->line.ptr[offset] == '0' && offset + 1U < scanner->count
-               && (scanner->line.ptr[offset + 1U] == 'x' || scanner->line.ptr[offset + 1U] == 'X');
+    bool hex = is_hex_start(scanner, offset);
     while (cursor < scanner->count) {
         u8 byte = scanner->line.ptr[cursor];
-        if (byte == '.' && cursor + 1U < scanner->count
-            && lex_is_digit(scanner->line.ptr[cursor + 1U])) {
+        if (byte == '.' && has_digit_after(scanner, cursor)) {
             cursor += 1U;
-        } else if ((byte == 'e' || byte == 'E') && !hex && cursor + 2U < scanner->count
-                   && (scanner->line.ptr[cursor + 1U] == '+'
-                       || scanner->line.ptr[cursor + 1U] == '-')
-                   && lex_is_digit(scanner->line.ptr[cursor + 2U])) {
+        } else if (is_exponent_sign(scanner, cursor, hex)) {
             cursor += 2U;
         } else if (lex_is_alnum(byte) || byte == '_') {
             cursor += 1U;
@@ -808,12 +1002,44 @@ typedef struct {
     if (lex_is_digit(byte)) {
         return true;
     }
-    if (byte != '.' || offset + 1U >= scanner->count
-        || !lex_is_digit(scanner->line.ptr[offset + 1U])) {
+    if (byte != '.' || !has_digit_after(scanner, offset)) {
         return false;
     }
-    u8 before = offset > 0 ? scanner->line.ptr[offset - 1U] : static_cast(u8, ' ');
+    u8 before = ' ';
+    if (offset > 0) {
+        before = scanner->line.ptr[offset - 1U];
+    }
     return !is_ident_byte(scanner->spec, before) && before != ')' && before != ']';
+}
+
+/**
+ * classify an identifier beginning with an uppercase ASCII letter as type or constant.
+ *
+ * @param word non-empty identifier byte slice starting with 'A'..'Z'
+ * @return resolved token kind: TOKEN_TYPE, TOKEN_CONSTANT, or TOKEN_PLAIN
+ */
+[[nodiscard]] static TokenKind classify_case_word(ByteSlice word) {
+    bool has_lower = false;
+    bool all_caps = true;
+    for (u64 index = 0; index < word.len; index += 1U) {
+        u8 byte = word.ptr[index];
+        const bool is_lower = byte >= 'a' && byte <= 'z';
+        if (is_lower || byte >= 0x80U) {
+            has_lower = true;
+        }
+        const bool is_upper = byte >= 'A' && byte <= 'Z';
+        const bool is_caps_tail = lex_is_digit(byte) || byte == '_';
+        if (!is_upper && !is_caps_tail) {
+            all_caps = false;
+        }
+    }
+    if (has_lower || word.len == 1U) {
+        return TOKEN_TYPE;
+    }
+    if (all_caps) {
+        return TOKEN_CONSTANT;
+    }
+    return TOKEN_PLAIN;
 }
 
 /**
@@ -841,34 +1067,40 @@ typedef struct {
         }
     }
     u8 lead = word.ptr[0];
-    if (spec->case_classes && lead >= 'A' && lead <= 'Z') {
-        bool has_lower = false;
-        bool all_caps = true;
-        for (u64 index = 0; index < word.len; index += 1U) {
-            u8 byte = word.ptr[index];
-            if ((byte >= 'a' && byte <= 'z') || byte >= 0x80U) {
-                has_lower = true;
-            }
-            if (!((byte >= 'A' && byte <= 'Z') || lex_is_digit(byte) || byte == '_')) {
-                all_caps = false;
-            }
-        }
-        if (has_lower || word.len == 1U) {
-            return TOKEN_TYPE;
-        }
-        if (all_caps) {
-            return TOKEN_CONSTANT;
+    const bool upper_lead = lead >= 'A' && lead <= 'Z';
+    if (spec->case_classes && upper_lead) {
+        TokenKind case_kind = classify_case_word(word);
+        if (case_kind != TOKEN_PLAIN) {
+            return case_kind;
         }
     }
-    u8 after = end < scanner->count ? scanner->line.ptr[end] : 0;
+    u8 after = 0;
+    if (end < scanner->count) {
+        after = scanner->line.ptr[end];
+    }
     if (spec->calls && after == '(') {
         return TOKEN_FUNCTION;
     }
-    if (spec->bang_calls && after == '!'
-        && !(end + 1U < scanner->count && scanner->line.ptr[end + 1U] == '=')) {
-        return TOKEN_FUNCTION;
+    if (spec->bang_calls && after == '!') {
+        const bool is_neq = end + 1U < scanner->count && scanner->line.ptr[end + 1U] == '=';
+        if (!is_neq) {
+            return TOKEN_FUNCTION;
+        }
     }
     return TOKEN_PLAIN;
+}
+
+/**
+ * test whether word is a rust raw string prefix.
+ *
+ * @param word identifier slice preceding a quote or hash
+ * @return true for r, br, or cr
+ */
+[[nodiscard]] static bool is_raw_prefix(ByteSlice word) {
+    if (slice_eq(word, SLICE_LIT("r")) || slice_eq(word, SLICE_LIT("br"))) {
+        return true;
+    }
+    return slice_eq(word, SLICE_LIT("cr"));
 }
 
 /**
@@ -883,22 +1115,25 @@ typedef struct {
     const LangSpec* spec = scanner->spec;
     ByteSlice word = slice_sub(scanner->line, start, end);
     u8 next = scanner->line.ptr[end];
-    if (spec->hash_raw && (next == '"' || next == '#')
-        && (slice_eq(word, SLICE_LIT("r")) || slice_eq(word, SLICE_LIT("br"))
-            || slice_eq(word, SLICE_LIT("cr")))) {
+    const bool raw_delim = next == '"' || next == '#';
+    const bool raw_ready = spec->hash_raw && raw_delim;
+    if (raw_ready && is_raw_prefix(word)) {
         u32 cursor = end;
         u32 hashes = 0;
         while (cursor < scanner->count && scanner->line.ptr[cursor] == '#') {
             hashes += 1U;
             cursor += 1U;
         }
-        if (cursor < scanner->count && scanner->line.ptr[cursor] == '"'
-            && hashes <= GEN_DEPTH_MAX) {
-            return scan_raw(scanner, start, cursor + 1U, narrow_u8(hashes));
+        if (cursor < scanner->count && hashes <= GEN_DEPTH_MAX) {
+            if (scanner->line.ptr[cursor] == '"') {
+                return scan_raw(scanner, start, cursor + 1U, narrow_u8(hashes));
+            }
         }
     }
-    if (spec->prefixes != nullptr && word.len <= GEN_PREFIX_MAX && is_quote_start(spec, next)
-        && word_in(spec->prefixes, word, true)) {
+    if (spec->prefixes == nullptr || word.len > GEN_PREFIX_MAX) {
+        return 0;
+    }
+    if (is_quote_start(spec, next) && word_in(spec->prefixes, word, true)) {
         return lex_string_at(scanner, start, end);
     }
     return 0;
@@ -964,6 +1199,85 @@ typedef struct {
 }
 
 /**
+ * test whether byte at offset is a yaml colon followed by end-of-line or a blank.
+ *
+ * @param scanner generic scanner state
+ * @param offset byte offset to test
+ * @return true when offset points at a mapping key colon terminator
+ */
+[[nodiscard]] static bool is_colon_end(const GenScanner* scanner, u32 offset) {
+    if (offset >= scanner->count || scanner->line.ptr[offset] != ':') {
+        return false;
+    }
+    if (offset + 1U == scanner->count) {
+        return true;
+    }
+    return lex_is_blank(scanner->line.ptr[offset + 1U]);
+}
+
+/**
+ * test whether lead byte cannot start an unquoted yaml mapping key.
+ *
+ * @param lead first byte of the candidate key
+ * @return true when lead introduces another yaml construct
+ */
+[[nodiscard]] static bool is_yaml_key_blocked(u8 lead) {
+    switch (lead) {
+    case '#':
+    case '[':
+    case '{':
+    case '|':
+    case '>':
+    case '&':
+    case '*':
+    case '!':
+    case '%':
+    case '@':
+    case '`':
+    case ',':
+        return true;
+    default:
+        return false;
+    }
+}
+
+/**
+ * scan a single- or double-quoted yaml mapping key and return its colon offset.
+ *
+ * @param scanner generic scanner state
+ * @param lead opening quote byte
+ * @param offset offset of the opening quote
+ * @return offset of the terminating colon, or zero when absent
+ */
+[[nodiscard]] static u32 scan_yaml_quoted_key(const GenScanner* scanner, u8 lead, u32 offset) {
+    u32 cursor = offset + 1U;
+    while (cursor < scanner->count) {
+        u8 byte = scanner->line.ptr[cursor];
+        if (lead == '"' && byte == '\\') {
+            cursor += 2U;
+            continue;
+        }
+        if (byte == lead) {
+            const bool dbl_squote = lead == '\'' && cursor + 1U < scanner->count;
+            if (dbl_squote && scanner->line.ptr[cursor + 1U] == '\'') {
+                cursor += 2U;
+                continue;
+            }
+            break;
+        }
+        cursor += 1U;
+    }
+    u32 after = scanner->count;
+    if (cursor < scanner->count) {
+        after = lex_skip_blanks(scanner->line, cursor + 1U, scanner->count);
+    }
+    if (is_colon_end(scanner, after)) {
+        return after;
+    }
+    return 0;
+}
+
+/**
  * locate the colon ending a yaml mapping key starting at offset.
  *
  * @param scanner generic scanner state
@@ -973,46 +1287,37 @@ typedef struct {
 [[nodiscard]] static u32 yaml_key_colon(const GenScanner* scanner, u32 offset) {
     u8 lead = scanner->line.ptr[offset];
     if (lead == '"' || lead == '\'') {
-        u32 cursor = offset + 1U;
-        while (cursor < scanner->count) {
-            u8 byte = scanner->line.ptr[cursor];
-            if (lead == '"' && byte == '\\') {
-                cursor += 2U;
-                continue;
-            }
-            if (byte == lead) {
-                if (lead == '\'' && cursor + 1U < scanner->count
-                    && scanner->line.ptr[cursor + 1U] == '\'') {
-                    cursor += 2U;
-                    continue;
-                }
-                break;
-            }
-            cursor += 1U;
-        }
-        u32 after = cursor < scanner->count
-                        ? lex_skip_blanks(scanner->line, cursor + 1U, scanner->count)
-                        : scanner->count;
-        bool colon =
-            after < scanner->count && scanner->line.ptr[after] == ':'
-            && (after + 1U == scanner->count || lex_is_blank(scanner->line.ptr[after + 1U]));
-        return colon ? after : 0;
+        return scan_yaml_quoted_key(scanner, lead, offset);
     }
-    if (lead == '#' || lead == '[' || lead == '{' || lead == '|' || lead == '>' || lead == '&'
-        || lead == '*' || lead == '!' || lead == '%' || lead == '@' || lead == '`' || lead == ',') {
+    if (is_yaml_key_blocked(lead)) {
         return 0;
     }
     for (u32 cursor = offset + 1U; cursor < scanner->count; cursor += 1U) {
-        u8 byte = scanner->line.ptr[cursor];
-        if (byte == ':'
-            && (cursor + 1U == scanner->count || lex_is_blank(scanner->line.ptr[cursor + 1U]))) {
+        if (is_colon_end(scanner, cursor)) {
             return cursor;
         }
-        if (byte == '#' && lex_is_blank(scanner->line.ptr[cursor - 1U])) {
+        if (scanner->line.ptr[cursor] == '#' && lex_is_blank(scanner->line.ptr[cursor - 1U])) {
             return 0;
         }
     }
     return 0;
+}
+
+/**
+ * test whether offset sits on a yaml sequence dash followed by end-of-line or blank.
+ *
+ * @param scanner generic scanner state
+ * @param offset byte offset to check
+ * @return true when a sequence indicator starts at offset
+ */
+[[nodiscard]] static bool is_seq_dash(const GenScanner* scanner, u32 offset) {
+    if (offset >= scanner->count || scanner->line.ptr[offset] != '-') {
+        return false;
+    }
+    if (offset + 1U == scanner->count) {
+        return true;
+    }
+    return lex_is_blank(scanner->line.ptr[offset + 1U]);
 }
 
 /**
@@ -1027,13 +1332,15 @@ typedef struct {
         return scanner->count;
     }
     bool marker = match_at(scanner, 0, "---") > 0 || match_at(scanner, 0, "...") > 0;
-    if (offset == 0 && marker && (scanner->count == 3U || lex_is_blank(scanner->line.ptr[3]))) {
-        lex_out_push(scanner->out, 0, 3, TOKEN_OPERATOR);
-        return 3;
+    if (offset == 0 && marker) {
+        const bool doc_end = scanner->count == 3U || lex_is_blank(scanner->line.ptr[3]);
+        if (doc_end) {
+            lex_out_push(scanner->out, 0, 3, TOKEN_OPERATOR);
+            return 3;
+        }
     }
     scanner->parent_col = offset;
-    while (offset < scanner->count && scanner->line.ptr[offset] == '-'
-           && (offset + 1U == scanner->count || lex_is_blank(scanner->line.ptr[offset + 1U]))) {
+    while (is_seq_dash(scanner, offset)) {
         lex_out_push(scanner->out, offset, offset + 1U, TOKEN_OPERATOR);
         scanner->parent_col = offset;
         offset = lex_skip_blanks(scanner->line, offset + 1U, scanner->count);
@@ -1073,8 +1380,11 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
             cursor = make_ref(scanner, cursor);
         } else {
             u32 word_end = cursor;
-            while (word_end < end && !lex_is_blank(scanner->line.ptr[word_end])
-                   && scanner->line.ptr[word_end] != '$') {
+            while (word_end < end) {
+                const u8 part = scanner->line.ptr[word_end];
+                if (lex_is_blank(part) || part == '$') {
+                    break;
+                }
                 word_end += 1U;
             }
             lex_out_push(scanner->out, cursor, word_end, kind);
@@ -1091,7 +1401,10 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
  * @return true when the leading word matches a make directive
  */
 [[nodiscard]] static bool make_directive(const GenScanner* scanner, u32 offset) {
-    u32 start = scanner->line.ptr[offset] == '-' ? offset + 1U : offset;
+    u32 start = offset;
+    if (scanner->line.ptr[offset] == '-') {
+        start = offset + 1U;
+    }
     u32 end = start;
     while (end < scanner->count && lex_is_alpha(scanner->line.ptr[end])) {
         end += 1U;
@@ -1113,7 +1426,10 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
     u32 cursor = offset + 1U;
     u32 depth = 0;
     u8 open = scanner->line.ptr[cursor];
-    u8 closer = open == '(' ? static_cast(u8, ')') : static_cast(u8, '}');
+    u8 closer = '}';
+    if (open == '(') {
+        closer = ')';
+    }
     while (cursor < scanner->count) {
         if (scanner->line.ptr[cursor] == open) {
             depth += 1U;
@@ -1129,6 +1445,24 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
 }
 
 /**
+ * test whether byte is a make compound assignment prefix before '='.
+ *
+ * @param byte byte value to classify
+ * @return true for ':', '?', '+', or '!'
+ */
+[[nodiscard]] static bool is_make_assign_mod(u8 byte) {
+    switch (byte) {
+    case ':':
+    case '?':
+    case '+':
+    case '!':
+        return true;
+    default:
+        return false;
+    }
+}
+
+/**
  * style a make assignment operator or rule colon at its detected position.
  *
  * @param scanner mutable generic scanner state
@@ -1139,11 +1473,7 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
 [[nodiscard]] static u32 emit_make_head(GenScanner* scanner, u32 start, u32 operator_at) {
     if (scanner->line.ptr[operator_at] == '=') {
         u32 op_start = operator_at;
-        while (op_start > start
-               && (scanner->line.ptr[op_start - 1U] == ':'
-                   || scanner->line.ptr[op_start - 1U] == '?'
-                   || scanner->line.ptr[op_start - 1U] == '+'
-                   || scanner->line.ptr[op_start - 1U] == '!')) {
+        while (op_start > start && is_make_assign_mod(scanner->line.ptr[op_start - 1U])) {
             op_start -= 1U;
         }
         make_name(scanner, start, op_start, TOKEN_VARIABLE);
@@ -1172,17 +1502,21 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
  */
 [[nodiscard]] static u32 make_prefix(GenScanner* scanner) {
     u32 start = scanner->first;
-    if (start >= scanner->count || scanner->line.ptr[0] == '\t' || scanner->line.ptr[start] == '#'
-        || make_directive(scanner, start)) {
+    if (start >= scanner->count || scanner->line.ptr[0] == '\t') {
+        return 0;
+    }
+    if (scanner->line.ptr[start] == '#' || make_directive(scanner, start)) {
         return 0;
     }
     u32 cursor = start;
     while (cursor < scanner->count) {
         u8 byte = scanner->line.ptr[cursor];
-        if (byte == '$' && cursor + 1U < scanner->count
-            && (scanner->line.ptr[cursor + 1U] == '(' || scanner->line.ptr[cursor + 1U] == '{')) {
-            cursor = skip_make_expansion(scanner, cursor);
-            continue;
+        if (byte == '$' && cursor + 1U < scanner->count) {
+            u8 next = scanner->line.ptr[cursor + 1U];
+            if (next == '(' || next == '{') {
+                cursor = skip_make_expansion(scanner, cursor);
+                continue;
+            }
         }
         if (byte == '$') {
             cursor += 2U;
@@ -1214,8 +1548,10 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
 ) {
     GenState plain = { .mode = GEN_MODE_NORMAL };
     ByteSlice record = state_table_get(table, incoming);
-    if (record.len != GEN_RECORD_LEN || record.ptr[0] == 0 || record.ptr[0] > GEN_MODE_LAST
-        || record.ptr[2] != 0) {
+    if (record.len != GEN_RECORD_LEN || record.ptr[0] == 0) {
+        return plain;
+    }
+    if (record.ptr[0] > GEN_MODE_LAST || record.ptr[2] != 0) {
         return plain;
     }
     GenState state = { .mode = static_cast(GenMode, record.ptr[0]), .detail = record.ptr[1] };
@@ -1223,10 +1559,15 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
     switch (state.mode) {
     case GEN_MODE_NORMAL:
         break;
-    case GEN_MODE_BLOCK:
-        valid = spec->block_open != nullptr && state.detail >= 1U
-                && state.detail <= (spec->nest_blocks ? GEN_DEPTH_MAX : 1U);
+    case GEN_MODE_BLOCK: {
+        u8 limit = 1U;
+        if (spec->nest_blocks) {
+            limit = GEN_DEPTH_MAX;
+        }
+        const bool in_range = state.detail >= 1U && state.detail <= limit;
+        valid = spec->block_open != nullptr && in_range;
         break;
+    }
     case GEN_MODE_QUOTE:
         valid = find_rule(spec, state.detail) != nullptr;
         break;
@@ -1244,7 +1585,10 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
         valid = spec->style == LANG_STYLE_YAML;
         break;
     }
-    return valid ? state : plain;
+    if (valid) {
+        return state;
+    }
+    return plain;
 }
 
 /**
@@ -1366,6 +1710,19 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
 }
 
 /**
+ * test whether name matches a JavaScript runtime interpreter basename.
+ *
+ * @param name interpreter basename slice
+ * @return true for node, nodejs, deno, or bun
+ */
+[[nodiscard]] static bool is_js_interpreter(ByteSlice name) {
+    if (slice_eq(name, SLICE_LIT("node")) || slice_eq(name, SLICE_LIT("nodejs"))) {
+        return true;
+    }
+    return slice_eq(name, SLICE_LIT("deno")) || slice_eq(name, SLICE_LIT("bun"));
+}
+
+/**
  * map a shebang interpreter basename to its matching generic lexer kind.
  *
  * @param name interpreter basename returned by lex_shell_interpreter
@@ -1378,8 +1735,7 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
     if (versioned(name, "lua") || slice_eq(name, SLICE_LIT("luajit"))) {
         return LEXER_LUA;
     }
-    if (slice_eq(name, SLICE_LIT("node")) || slice_eq(name, SLICE_LIT("nodejs"))
-        || slice_eq(name, SLICE_LIT("deno")) || slice_eq(name, SLICE_LIT("bun"))) {
+    if (is_js_interpreter(name)) {
         return LEXER_JAVASCRIPT;
     }
     if (slice_eq(name, SLICE_LIT("ts-node")) || slice_eq(name, SLICE_LIT("tsx"))) {

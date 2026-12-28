@@ -181,19 +181,31 @@ typedef struct {
  */
 [[nodiscard]] static LexerKind language_from_info(ByteSlice line, u32 from, u32 count) {
     u32 cursor = lex_skip_blanks(line, from, count);
-    while (cursor < count && (line.ptr[cursor] == '{' || line.ptr[cursor] == '.')) {
+    while (cursor < count) {
+        const u8 byte = line.ptr[cursor];
+        if (byte != '{' && byte != '.') {
+            break;
+        }
         cursor += 1U;
     }
     u8 name[MD_LANG_MAX];
     u32 length = 0;
-    while (cursor < count && !lex_is_blank(line.ptr[cursor]) && line.ptr[cursor] != '}'
-           && line.ptr[cursor] != ',') {
+    while (cursor < count) {
+        const u8 byte = line.ptr[cursor];
+        if (lex_is_blank(byte) || byte == '}') {
+            break;
+        }
+        if (byte == ',') {
+            break;
+        }
         if (length == MD_LANG_MAX) {
             return LEXER_PLAIN;
         }
-        u8 byte = line.ptr[cursor];
-        name[length] =
-            (byte >= 'A' && byte <= 'Z') ? narrow_u8(static_cast(u32, byte) + 32U) : byte;
+        u8 lower = byte;
+        if (byte >= 'A' && byte <= 'Z') {
+            lower = narrow_u8(static_cast(u32, byte) + 32U);
+        }
+        name[length] = lower;
         length += 1U;
         cursor += 1U;
     }
@@ -231,7 +243,12 @@ typedef struct {
  */
 [[nodiscard]] static bool is_thematic_break(ByteSlice line, u32 count, u32 from) {
     u8 marker = line.ptr[from];
-    if (marker != '-' && marker != '*' && marker != '_') {
+    switch (marker) {
+    case '-':
+    case '*':
+    case '_':
+        break;
+    default:
         return false;
     }
     u32 seen = 0;
@@ -366,10 +383,17 @@ typedef struct {
         return 0;
     }
     u32 after = close + 1U;
-    if (after < count && (line.ptr[after] == '(' || line.ptr[after] == '[')) {
-        u8 opener = line.ptr[after];
+    if (after >= count) {
+        return 0;
+    }
+    u8 opener = line.ptr[after];
+    if (opener == '(' || opener == '[') {
+        u8 closer = ']';
+        if (opener == '(') {
+            closer = ')';
+        }
         u32 reach = min_u32(count, after + MD_SCAN_MAX);
-        u32 end = find_close(line, reach, after + 1U, opener, opener == '(' ? ')' : ']');
+        u32 end = find_close(line, reach, after + 1U, opener, closer);
         if (end >= reach) {
             return 0;
         }
@@ -377,7 +401,7 @@ typedef struct {
         lex_out_push(scanner->out, after, end + 1U, TOKEN_STRING);
         return end + 1U;
     }
-    if (at_line_start && after < count && line.ptr[after] == ':') {
+    if (at_line_start && opener == ':') {
         lex_out_push(scanner->out, start, after, TOKEN_LINK);
         u32 destination = lex_skip_blanks(line, after + 1U, count);
         if (destination < count) {
@@ -401,14 +425,25 @@ typedef struct {
     u32 cursor = offset + 1U;
     bool has_scheme = false;
     bool has_at = false;
-    while (cursor < count && !lex_is_blank(line.ptr[cursor]) && line.ptr[cursor] != '<'
-           && line.ptr[cursor] != '>') {
-        has_scheme = has_scheme || (line.ptr[cursor] == ':' && cursor > offset + 1U);
-        has_at = has_at || line.ptr[cursor] == '@';
+    while (cursor < count) {
+        const u8 byte = line.ptr[cursor];
+        if (lex_is_blank(byte) || byte == '<') {
+            break;
+        }
+        if (byte == '>') {
+            break;
+        }
+        has_scheme = has_scheme || (byte == ':' && cursor > offset + 1U);
+        has_at = has_at || byte == '@';
         cursor += 1U;
     }
-    if (cursor >= count || line.ptr[cursor] != '>' || cursor == offset + 1U
-        || (!has_scheme && !has_at)) {
+    if (cursor >= count || line.ptr[cursor] != '>') {
+        return 0;
+    }
+    if (cursor == offset + 1U) {
+        return 0;
+    }
+    if (!has_scheme && !has_at) {
         return 0;
     }
     lex_out_push(scanner->out, offset, cursor + 1U, TOKEN_LINK);
@@ -457,7 +492,10 @@ typedef struct {
     u32 open_len = run_length(line, count, offset, marker);
     u32 content = offset + open_len;
     bool intraword = marker == '_' && offset > 0 && lex_is_alnum(line.ptr[offset - 1U]);
-    if (open_len > 3U || content >= count || lex_is_blank(line.ptr[content]) || intraword) {
+    if (open_len > 3U || content >= count) {
+        return offset + open_len;
+    }
+    if (lex_is_blank(line.ptr[content]) || intraword) {
         return offset + open_len;
     }
     u32 limit = min_u32(count, offset + MD_SCAN_MAX);
@@ -474,12 +512,14 @@ typedef struct {
         u32 close_len = run_length(line, count, cursor, marker);
         bool word_after = marker == '_' && cursor + close_len < count
                           && lex_is_alnum(line.ptr[cursor + close_len]);
-        if (close_len == open_len && cursor > content && !lex_is_blank(line.ptr[cursor - 1U])
-            && !word_after) {
-            lex_out_push(
-                scanner->out, offset, cursor + open_len,
-                open_len == 1U ? TOKEN_EMPHASIS : TOKEN_STRONG
-            );
+        bool can_close = close_len == open_len && cursor > content;
+        const bool clear_close = can_close && !word_after;
+        if (clear_close && !lex_is_blank(line.ptr[cursor - 1U])) {
+            TokenKind kind = TOKEN_STRONG;
+            if (open_len == 1U) {
+                kind = TOKEN_EMPHASIS;
+            }
+            lex_out_push(scanner->out, offset, cursor + open_len, kind);
             return cursor + open_len;
         }
         cursor += close_len;
@@ -499,8 +539,8 @@ typedef struct {
     ByteSlice line = scanner->line;
     u32 count = scanner->count;
     for (u32 cursor = from; cursor + 2U < count; cursor += 1U) {
-        if (line.ptr[cursor] == '-' && line.ptr[cursor + 1U] == '-'
-            && line.ptr[cursor + 2U] == '>') {
+        const bool dashes = line.ptr[cursor] == '-' && line.ptr[cursor + 1U] == '-';
+        if (dashes && line.ptr[cursor + 2U] == '>') {
             lex_out_push(scanner->out, start, cursor + 3U, TOKEN_COMMENT);
             scanner->state.mode = MD_MODE_TEXT;
             return cursor + 3U;
@@ -569,8 +609,37 @@ static void lex_inline(MdScanner* scanner, u32 from, bool at_line_start) {
         default:
             break;
         }
-        cursor = next > cursor ? next : cursor + 1U;
+        if (next > cursor) {
+            cursor = next;
+        } else {
+            cursor += 1U;
+        }
     }
+}
+
+/**
+ * test whether offset is at line end or points at a blank separator byte.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param offset byte offset to check
+ * @return true at end of line or when the byte is blank
+ */
+[[nodiscard]] static bool ends_marker_gap(ByteSlice line, u32 count, u32 offset) {
+    if (offset == count) {
+        return true;
+    }
+    return lex_is_blank(line.ptr[offset]);
+}
+
+/**
+ * test whether byte is a markdown bullet list marker.
+ *
+ * @param byte byte value to classify
+ * @return true for '-', '*', or '+'
+ */
+[[nodiscard]] static bool is_bullet_byte(u8 byte) {
+    return byte == '-' || byte == '*' || byte == '+';
 }
 
 /**
@@ -583,17 +652,22 @@ static void lex_inline(MdScanner* scanner, u32 from, bool at_line_start) {
  */
 [[nodiscard]] static u32 list_marker_end(ByteSlice line, u32 count, u32 offset) {
     u8 byte = line.ptr[offset];
-    if ((byte == '-' || byte == '*' || byte == '+')
-        && (offset + 1U == count || lex_is_blank(line.ptr[offset + 1U]))) {
+    if (is_bullet_byte(byte) && ends_marker_gap(line, count, offset + 1U)) {
         return offset + 1U;
     }
     u32 cursor = offset;
-    while (cursor < count && cursor - offset < 9U && lex_is_digit(line.ptr[cursor])) {
+    while (cursor < count && cursor - offset < 9U) {
+        if (!lex_is_digit(line.ptr[cursor])) {
+            break;
+        }
         cursor += 1U;
     }
-    if (cursor > offset && cursor < count && (line.ptr[cursor] == '.' || line.ptr[cursor] == ')')
-        && (cursor + 1U == count || lex_is_blank(line.ptr[cursor + 1U]))) {
-        return cursor + 1U;
+    if (cursor > offset && cursor < count) {
+        const u8 punct = line.ptr[cursor];
+        const bool is_delim = punct == '.' || punct == ')';
+        if (is_delim && ends_marker_gap(line, count, cursor + 1U)) {
+            return cursor + 1U;
+        }
     }
     return offset;
 }
@@ -613,13 +687,13 @@ static void lex_text_line(MdScanner* scanner) {
     u8 byte = line.ptr[offset];
     if (byte == '#') {
         u32 run = run_length(line, count, offset, '#');
-        if (run <= MD_HEADING_MAX
-            && (offset + run == count || lex_is_blank(line.ptr[offset + run]))) {
+        if (run <= MD_HEADING_MAX && ends_marker_gap(line, count, offset + run)) {
             lex_out_push(scanner->out, offset, count, TOKEN_HEADING);
             return;
         }
     }
-    if ((byte == '`' || byte == '~') && open_fence(scanner, offset)) {
+    const bool is_fence = byte == '`' || byte == '~';
+    if (is_fence && open_fence(scanner, offset)) {
         return;
     }
     if (is_thematic_break(line, count, offset)) {
@@ -634,7 +708,10 @@ static void lex_text_line(MdScanner* scanner) {
         lex_out_push(scanner->out, offset, offset + 1U, TOKEN_OPERATOR);
         offset = lex_skip_blanks(line, offset + 1U, count);
     }
-    u32 marker = offset < count ? list_marker_end(line, count, offset) : offset;
+    u32 marker = offset;
+    if (offset < count) {
+        marker = list_marker_end(line, count, offset);
+    }
     if (marker > offset) {
         lex_out_push(scanner->out, offset, marker, TOKEN_OPERATOR);
         offset = lex_skip_blanks(line, marker, count);

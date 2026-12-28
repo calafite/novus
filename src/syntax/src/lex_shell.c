@@ -455,9 +455,11 @@ static void note_separator(ShScanner* scanner) {
 [[nodiscard]] static u32 lex_dquote(ShScanner* scanner, u32 start, u32 from) {
     u32 end = scanner->count;
     bool closed = lex_quoted_body(scanner, start, from, '"', &end);
-    scanner->state.mode = closed ? SH_MODE_CODE : SH_MODE_DQUOTE;
     if (closed) {
+        scanner->state.mode = SH_MODE_CODE;
         note_word(scanner);
+    } else {
+        scanner->state.mode = SH_MODE_DQUOTE;
     }
     return end;
 }
@@ -472,11 +474,13 @@ static void note_separator(ShScanner* scanner) {
 [[nodiscard]] static u32 lex_dollar(ShScanner* scanner, u32 offset) {
     ByteSlice line = scanner->line;
     u32 count = scanner->count;
-    if (offset + 2U < count && line.ptr[offset + 1U] == '(' && line.ptr[offset + 2U] == '(') {
-        lex_out_push(scanner->out, offset, offset + 3U, TOKEN_OPERATOR);
-        scanner->arith += 2U;
-        scanner->cmd_pos = false;
-        return offset + 3U;
+    if (offset + 2U < count) {
+        if (line.ptr[offset + 1U] == '(' && line.ptr[offset + 2U] == '(') {
+            lex_out_push(scanner->out, offset, offset + 3U, TOKEN_OPERATOR);
+            scanner->arith += 2U;
+            scanner->cmd_pos = false;
+            return offset + 3U;
+        }
     }
     if (offset + 1U < count && line.ptr[offset + 1U] == '(') {
         lex_out_push(scanner->out, offset, offset + 2U, TOKEN_OPERATOR);
@@ -533,14 +537,17 @@ static void delim_push(Delim* delim, u8 byte) {
             cursor += 1U;
             while (cursor < count && line.ptr[cursor] != byte) {
                 u8 inner = line.ptr[cursor];
-                if (byte == '"' && inner == '\\' && cursor + 1U < count) {
+                const bool escaped = byte == '"' && inner == '\\';
+                if (escaped && cursor + 1U < count) {
                     cursor += 1U;
                     inner = line.ptr[cursor];
                 }
                 delim_push(&delim, inner);
                 cursor += 1U;
             }
-            cursor = cursor < count ? cursor + 1U : cursor;
+            if (cursor < count) {
+                cursor += 1U;
+            }
             continue;
         }
         if (byte == '\\') {
@@ -581,15 +588,53 @@ static void delim_push(Delim* delim, u8 byte) {
         return op_end;
     }
     lex_out_push(scanner->out, word_start, delim.end, TOKEN_CONSTANT);
-    if (!scanner->has_pending && delim.length > 0 && !delim.too_long) {
+    const bool ready = !scanner->has_pending && !delim.too_long;
+    if (ready && delim.length > 0) {
+        u8 flags = 0;
+        if (strip) {
+            flags |= SH_FLAG_STRIP_TABS;
+        }
+        if (delim.quoted) {
+            flags |= SH_FLAG_RAW;
+        }
         scanner->has_pending = true;
-        scanner->pending =
-            (ShState){ .mode = SH_MODE_HEREDOC, .term_len = narrow_u8(delim.length) };
-        scanner->pending.flags =
-            narrow_u8((strip ? SH_FLAG_STRIP_TABS : 0U) | (delim.quoted ? SH_FLAG_RAW : 0U));
+        scanner->pending = (ShState){
+            .mode = SH_MODE_HEREDOC,
+            .flags = flags,
+            .term_len = narrow_u8(delim.length),
+        };
         core_memcpy(scanner->pending.term, delim.text, delim.length);
     }
     return delim.end;
+}
+
+/**
+ * lex a '<' redirection, here-string, heredoc opener, or process substitution operator.
+ *
+ * @param scanner mutable shell scanner state
+ * @param offset offset of the leading '<'
+ * @param next following byte, or zero at end of line
+ * @return offset immediately after the consumed operator
+ */
+[[nodiscard]] static u32 lex_lt_operator(ShScanner* scanner, u32 offset, u8 next) {
+    if (next == '<') {
+        if (offset + 2U < scanner->count && scanner->line.ptr[offset + 2U] == '<') {
+            lex_out_push(scanner->out, offset, offset + 3U, TOKEN_OPERATOR);
+            return offset + 3U;
+        }
+        if (scanner->arith == 0) {
+            return lex_heredoc_open(scanner, offset);
+        }
+        lex_out_push(scanner->out, offset, offset + 2U, TOKEN_OPERATOR);
+        return offset + 2U;
+    }
+    if (next == '(') {
+        lex_out_push(scanner->out, offset, offset + 2U, TOKEN_OPERATOR);
+        note_separator(scanner);
+        return offset + 2U;
+    }
+    lex_out_push(scanner->out, offset, offset + 1U, TOKEN_OPERATOR);
+    return offset + 1U;
 }
 
 /**
@@ -603,27 +648,13 @@ static void delim_push(Delim* delim, u8 byte) {
     ByteSlice line = scanner->line;
     u32 count = scanner->count;
     u8 byte = line.ptr[offset];
-    u8 next = offset + 1U < count ? line.ptr[offset + 1U] : 0;
+    u8 next = 0;
+    if (offset + 1U < count) {
+        next = line.ptr[offset + 1U];
+    }
     switch (byte) {
     case '<':
-        if (next == '<') {
-            if (offset + 2U < count && line.ptr[offset + 2U] == '<') {
-                lex_out_push(scanner->out, offset, offset + 3U, TOKEN_OPERATOR);
-                return offset + 3U;
-            }
-            if (scanner->arith == 0) {
-                return lex_heredoc_open(scanner, offset);
-            }
-            lex_out_push(scanner->out, offset, offset + 2U, TOKEN_OPERATOR);
-            return offset + 2U;
-        }
-        if (next == '(') {
-            lex_out_push(scanner->out, offset, offset + 2U, TOKEN_OPERATOR);
-            note_separator(scanner);
-            return offset + 2U;
-        }
-        lex_out_push(scanner->out, offset, offset + 1U, TOKEN_OPERATOR);
-        return offset + 1U;
+        return lex_lt_operator(scanner, offset, next);
     case '>':
         if (next == '(') {
             lex_out_push(scanner->out, offset, offset + 2U, TOKEN_OPERATOR);
@@ -653,8 +684,11 @@ static void delim_push(Delim* delim, u8 byte) {
         return offset + 1U;
     case '&':
         lex_out_push(scanner->out, offset, offset + 1U, TOKEN_OPERATOR);
-        if (offset > 0 && (line.ptr[offset - 1U] == '>' || line.ptr[offset - 1U] == '<')) {
-            return offset + 1U;
+        if (offset > 0) {
+            const u8 prev = line.ptr[offset - 1U];
+            if (prev == '>' || prev == '<') {
+                return offset + 1U;
+            }
         }
         note_separator(scanner);
         return offset + 1U;
@@ -686,6 +720,19 @@ static void delim_push(Delim* delim, u8 byte) {
 }
 
 /**
+ * test whether word begins with a hexadecimal prefix 0x or 0X followed by digits.
+ *
+ * @param word candidate word slice
+ * @return true when word starts with a hex prefix and has at least one more byte
+ */
+[[nodiscard]] static bool has_hex_prefix(ByteSlice word) {
+    if (word.len <= 2U || word.ptr[0] != '0') {
+        return false;
+    }
+    return word.ptr[1] == 'x' || word.ptr[1] == 'X';
+}
+
+/**
  * test whether word is an unsigned decimal or hexadecimal integer literal.
  *
  * @param word candidate word slice
@@ -695,7 +742,7 @@ static void delim_push(Delim* delim, u8 byte) {
     if (word.len == 0) {
         return false;
     }
-    if (word.len > 2U && word.ptr[0] == '0' && (word.ptr[1] == 'x' || word.ptr[1] == 'X')) {
+    if (has_hex_prefix(word)) {
         for (u64 index = 2; index < word.len; index += 1U) {
             if (!lex_is_hex_digit(word.ptr[index])) {
                 return false;
@@ -776,7 +823,10 @@ static void delim_push(Delim* delim, u8 byte) {
  * @return offset immediately after '='
  */
 [[nodiscard]] static u32 lex_assignment(ShScanner* scanner, u32 start, u32 eq_offset) {
-    u32 var_end = scanner->line.ptr[eq_offset - 1U] == '+' ? eq_offset - 1U : eq_offset;
+    u32 var_end = eq_offset;
+    if (scanner->line.ptr[eq_offset - 1U] == '+') {
+        var_end = eq_offset - 1U;
+    }
     lex_out_push(scanner->out, start, var_end, TOKEN_VARIABLE);
     lex_out_push(scanner->out, var_end, eq_offset + 1U, TOKEN_OPERATOR);
     scanner->assign_end = eq_offset + 1U;
@@ -810,12 +860,31 @@ static void delim_push(Delim* delim, u8 byte) {
                           || slice_eq(word, SLICE_LIT("case"));
         bool closes = slice_eq(word, SLICE_LIT("fi")) || slice_eq(word, SLICE_LIT("esac"))
                       || slice_eq(word, SLICE_LIT("done")) || slice_eq(word, SLICE_LIT("}"));
-        scanner->in_wait = opens_name ? 1U : 0;
+        if (opens_name) {
+            scanner->in_wait = 1U;
+        } else {
+            scanner->in_wait = 0;
+        }
         scanner->fn_name = slice_eq(word, SLICE_LIT("function"));
         scanner->cmd_pos = !(opens_name || closes || scanner->fn_name);
         return end;
     }
     return 0;
+}
+
+/**
+ * test whether end points at a shell redirection operator '<' or '>'.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param end offset immediately after a numeric word
+ * @return true when end is in bounds and holds a redirection operator
+ */
+[[nodiscard]] static bool is_redir_byte(ByteSlice line, u32 count, u32 end) {
+    if (end >= count) {
+        return false;
+    }
+    return line.ptr[end] == '<' || line.ptr[end] == '>';
 }
 
 /**
@@ -830,7 +899,8 @@ static void delim_push(Delim* delim, u8 byte) {
     u32 end = scan_word(line, scanner->count, offset);
     ByteSlice word = slice_sub(line, offset, end);
     bool value_of_assignment = offset == scanner->assign_end;
-    if (!value_of_assignment && (scanner->cmd_pos || scanner->decl)) {
+    const bool can_assign = scanner->cmd_pos || scanner->decl;
+    if (!value_of_assignment && can_assign) {
         u32 eq_offset = assignment_eq(line, offset, end);
         if (eq_offset > 0) {
             return lex_assignment(scanner, offset, eq_offset);
@@ -848,8 +918,7 @@ static void delim_push(Delim* delim, u8 byte) {
         }
         return end;
     }
-    if (is_all_digits(word) && end < scanner->count
-        && (line.ptr[end] == '<' || line.ptr[end] == '>')) {
+    if (is_all_digits(word) && is_redir_byte(line, scanner->count, end)) {
         lex_out_push(scanner->out, offset, end, TOKEN_OPERATOR);
         return end;
     }
@@ -1013,12 +1082,20 @@ static void lex_heredoc_line(ShScanner* scanner) {
  */
 [[nodiscard]] static ByteSlice word_at(ByteSlice text, u64* offset) {
     u64 cursor = *offset;
-    while (cursor < text.len && (text.ptr[cursor] == ' ' || text.ptr[cursor] == '\t')) {
+    while (cursor < text.len) {
+        const u8 byte = text.ptr[cursor];
+        if (byte != ' ' && byte != '\t') {
+            break;
+        }
         cursor += 1U;
     }
     u64 start = cursor;
-    while (cursor < text.len && text.ptr[cursor] != ' ' && text.ptr[cursor] != '\t'
-           && text.ptr[cursor] != '\r') {
+    while (cursor < text.len) {
+        const u8 byte = text.ptr[cursor];
+        const bool is_space = byte == ' ' || byte == '\t';
+        if (is_space || byte == '\r') {
+            break;
+        }
         cursor += 1U;
     }
     *offset = cursor;
@@ -1058,7 +1135,10 @@ static void lex_heredoc_line(ShScanner* scanner) {
  * @return interpreter basename slice, or an empty slice when absent
  */
 [[nodiscard]] ByteSlice lex_shell_interpreter(ByteSlice first_line) {
-    if (first_line.len < 3U || first_line.ptr[0] != '#' || first_line.ptr[1] != '!') {
+    if (first_line.len < 3U) {
+        return slice_empty();
+    }
+    if (first_line.ptr[0] != '#' || first_line.ptr[1] != '!') {
         return slice_empty();
     }
     u64 offset = 2;

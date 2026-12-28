@@ -114,7 +114,10 @@ static void write_u32_le(u8* target, u32 value) {
     LineState* out
 ) {
     *out = LINE_STATE_DEFAULT;
-    if (!state->in_hunk || (state->old_left == 0 && state->new_left == 0)) {
+    if (!state->in_hunk) {
+        return STATUS_OK;
+    }
+    if (state->old_left == 0 && state->new_left == 0) {
         return STATUS_OK;
     }
     u8 record[DIFF_RECORD_LEN];
@@ -147,7 +150,8 @@ static void write_u32_le(u8* target, u32 value) {
     if (has_prefix(line, count, "--- ") || has_prefix(line, count, "+++ ")) {
         return true;
     }
-    if (count == 3U && (has_prefix(line, count, "---") || has_prefix(line, count, "+++"))) {
+    const bool short_marker = has_prefix(line, count, "---") || has_prefix(line, count, "+++");
+    if (count == 3U && short_marker) {
         return true;
     }
     for (u32 index = 0; index < HEADER_PREFIX_COUNT; index += 1U) {
@@ -219,13 +223,19 @@ static void write_u32_le(u8* target, u32 value) {
     cursor += 1U;
     header.old_count = parse_range(line, count, &cursor, &ok);
     cursor = lex_skip_blanks(line, cursor, count);
-    if (!ok || cursor >= count || line.ptr[cursor] != '+') {
+    if (!ok || cursor >= count) {
+        return header;
+    }
+    if (line.ptr[cursor] != '+') {
         return header;
     }
     cursor += 1U;
     header.new_count = parse_range(line, count, &cursor, &ok);
     cursor = lex_skip_blanks(line, cursor, count);
-    if (!ok || cursor + 1U >= count || line.ptr[cursor] != '@' || line.ptr[cursor + 1U] != '@') {
+    if (!ok || cursor + 1U >= count) {
+        return header;
+    }
+    if (line.ptr[cursor] != '@' || line.ptr[cursor + 1U] != '@') {
         return header;
     }
     header.ok = true;
@@ -242,8 +252,8 @@ static void write_u32_le(u8* target, u32 value) {
  */
 [[nodiscard]] static u32 combined_header_end(ByteSlice line, u32 count) {
     for (u32 cursor = 3U; cursor + 2U < count; cursor += 1U) {
-        if (line.ptr[cursor] == '@' && line.ptr[cursor + 1U] == '@'
-            && line.ptr[cursor + 2U] == '@') {
+        const bool pair = line.ptr[cursor] == '@' && line.ptr[cursor + 1U] == '@';
+        if (pair && line.ptr[cursor + 2U] == '@') {
             return cursor + 3U;
         }
     }
@@ -269,7 +279,10 @@ static void lex_hunk_header(DiffState* state, ByteSlice line, u32 count, LexOut*
         return;
     }
     HunkHeader header = parse_hunk_header(line, count);
-    u32 end = header.ok ? header.end : count;
+    u32 end = count;
+    if (header.ok) {
+        end = header.end;
+    }
     lex_out_push(out, 0, end, TOKEN_DIFF_HUNK);
     u32 rest = lex_skip_blanks(line, end, count);
     if (rest < count) {
@@ -303,7 +316,10 @@ static void count_down(u32* left) {
  * @return true when the line was consumed as hunk content
  */
 [[nodiscard]] static bool lex_in_hunk(DiffState* state, ByteSlice line, u32 count, LexOut* out) {
-    u8 sigil = count > 0 ? line.ptr[0] : static_cast(u8, ' ');
+    u8 sigil = ' ';
+    if (count > 0) {
+        sigil = line.ptr[0];
+    }
     switch (sigil) {
     case ' ':
         count_down(&state->old_left);
@@ -351,7 +367,8 @@ static void count_down(u32* left) {
             return intern_state(table, &state, &out->state);
         }
         u8 lead = line.ptr[0];
-        if (lead == '@' && count >= 2U && line.ptr[1] == '@') {
+        const bool at_pair = count >= 2U && line.ptr[1] == '@';
+        if (lead == '@' && at_pair) {
             lex_hunk_header(&state, line, count, out);
         } else if (is_header_line(line, count)) {
             lex_out_push(out, 0, count, TOKEN_DIFF_HEADER);

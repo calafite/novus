@@ -137,7 +137,10 @@ static void slots_insert(StateTable* table, u32 handle, u32 hash) {
  */
 [[nodiscard]] static ExecStatus slots_grow(StateTable* table) {
     u32 capacity = slot_capacity(table);
-    u32 next_cap = capacity == 0 ? SLOTS_MIN_CAP : capacity * 2U;
+    u32 next_cap = SLOTS_MIN_CAP;
+    if (capacity != 0) {
+        next_cap = capacity * 2U;
+    }
     u64 next_bytes = static_cast(u64, next_cap) * static_cast(u64, sizeof(u32));
     TRY(byte_buffer_reserve(table->slots, next_bytes));
     byte_buffer_clear(table->slots);

@@ -76,8 +76,34 @@ typedef struct {
         u32 after = lex_skip_blanks(line, end, count);
         is_key = after < count && line.ptr[after] == ':';
     }
-    lex_out_push(scanner->out, start, end, is_key ? TOKEN_PROPERTY : TOKEN_STRING);
+    TokenKind kind = TOKEN_STRING;
+    if (is_key) {
+        kind = TOKEN_PROPERTY;
+    }
+    lex_out_push(scanner->out, start, end, kind);
     return end;
+}
+
+/**
+ * test whether byte can continue a JSON numeric literal after its leading byte.
+ *
+ * @param byte byte value to classify
+ * @return true for ASCII digits, decimal point, exponent marker, or sign
+ */
+[[nodiscard]] static bool is_number_byte(u8 byte) {
+    if (lex_is_digit(byte)) {
+        return true;
+    }
+    switch (byte) {
+    case '.':
+    case 'e':
+    case 'E':
+    case '+':
+    case '-':
+        return true;
+    default:
+        return false;
+    }
 }
 
 /**
@@ -90,15 +116,29 @@ typedef struct {
 [[nodiscard]] static u32 lex_number(JsonScanner* scanner, u32 start) {
     u32 cursor = start + 1U;
     while (cursor < scanner->count) {
-        u8 byte = scanner->line.ptr[cursor];
-        if (!lex_is_digit(byte) && byte != '.' && byte != 'e' && byte != 'E' && byte != '+'
-            && byte != '-') {
+        if (!is_number_byte(scanner->line.ptr[cursor])) {
             break;
         }
         cursor += 1U;
     }
     lex_out_push(scanner->out, start, cursor, TOKEN_NUMBER);
     return cursor;
+}
+
+/**
+ * test whether word is a JSON constant keyword.
+ *
+ * @param word candidate alphabetic word slice
+ * @return true for true, false, or null
+ */
+[[nodiscard]] static bool is_literal_word(ByteSlice word) {
+    if (slice_eq(word, SLICE_LIT("true"))) {
+        return true;
+    }
+    if (slice_eq(word, SLICE_LIT("false"))) {
+        return true;
+    }
+    return slice_eq(word, SLICE_LIT("null"));
 }
 
 /**
@@ -114,8 +154,7 @@ typedef struct {
         cursor += 1U;
     }
     ByteSlice word = slice_sub(scanner->line, start, cursor);
-    if (slice_eq(word, SLICE_LIT("true")) || slice_eq(word, SLICE_LIT("false"))
-        || slice_eq(word, SLICE_LIT("null"))) {
+    if (is_literal_word(word)) {
         lex_out_push(scanner->out, start, cursor, TOKEN_CONSTANT);
     }
     return cursor;
@@ -131,7 +170,10 @@ typedef struct {
 [[nodiscard]] static u32 lex_token(JsonScanner* scanner, u32 offset) {
     ByteSlice line = scanner->line;
     u8 byte = line.ptr[offset];
-    u8 next = offset + 1U < scanner->count ? line.ptr[offset + 1U] : 0;
+    u8 next = 0;
+    if (offset + 1U < scanner->count) {
+        next = line.ptr[offset + 1U];
+    }
     if (byte == '"') {
         return lex_string(scanner, offset);
     }
@@ -154,7 +196,8 @@ typedef struct {
     default:
         break;
     }
-    if (lex_is_digit(byte) || (byte == '-' && lex_is_digit(next))) {
+    const bool neg_digit = byte == '-' && lex_is_digit(next);
+    if (lex_is_digit(byte) || neg_digit) {
         return lex_number(scanner, offset);
     }
     if (lex_is_alpha(byte)) {

@@ -274,7 +274,10 @@ constexpr u32 WORD_COUNT = static_cast(u32, sizeof(WORDS) / sizeof(WORDS[0]));
     u8 record[STATE_HEADER_LEN + RAW_DELIM_MAX];
     u64 length = STATE_HEADER_LEN;
     record[0] = state->mode;
-    record[1] = narrow_u8(state->directive ? 1U : 0U);
+    record[1] = 0;
+    if (state->directive) {
+        record[1] = 1U;
+    }
     switch (state->mode) {
     case C_MODE_STRING:
         record[length] = state->quote;
@@ -307,13 +310,19 @@ constexpr u32 WORD_COUNT = static_cast(u32, sizeof(WORDS) / sizeof(WORDS[0]));
         u8 left = word.ptr[index];
         u8 right = static_cast(u8, entry->text[index]);
         if (left != right) {
-            return left < right ? -1 : 1;
+            if (left < right) {
+                return -1;
+            }
+            return 1;
         }
     }
     if (word.len == entry->length) {
         return 0;
     }
-    return word.len < entry->length ? -1 : 1;
+    if (word.len < entry->length) {
+        return -1;
+    }
+    return 1;
 }
 
 /**
@@ -381,7 +390,11 @@ constexpr u32 WORD_COUNT = static_cast(u32, sizeof(WORDS) / sizeof(WORDS[0]));
  */
 [[nodiscard]] static u32 skip_horizontal_blanks(ByteSlice line, u32 from) {
     u32 cursor = from;
-    while (cursor < line.len && (line.ptr[cursor] == ' ' || line.ptr[cursor] == '\t')) {
+    while (cursor < line.len) {
+        const u8 byte = line.ptr[cursor];
+        if (byte != ' ' && byte != '\t') {
+            break;
+        }
         cursor += 1U;
     }
     return cursor;
@@ -422,7 +435,10 @@ constexpr u32 WORD_COUNT = static_cast(u32, sizeof(WORDS) / sizeof(WORDS[0]));
     if (called) {
         return TOKEN_FUNCTION;
     }
-    return is_all_caps(word) ? TOKEN_CONSTANT : TOKEN_PLAIN;
+    if (is_all_caps(word)) {
+        return TOKEN_CONSTANT;
+    }
+    return TOKEN_PLAIN;
 }
 
 /**
@@ -501,7 +517,11 @@ typedef struct {
 [[nodiscard]] static u32 lex_quoted(CScanner* scanner, u32 start, u32 body, u8 quote) {
     QuotedScan scan = scan_quoted(scanner->line, body, quote);
     lex_out_push(scanner->out, start, scan.end, TOKEN_STRING);
-    scanner->state.mode = scan.closed ? C_MODE_CODE : C_MODE_STRING;
+    if (scan.closed) {
+        scanner->state.mode = C_MODE_CODE;
+    } else {
+        scanner->state.mode = C_MODE_STRING;
+    }
     scanner->state.quote = quote;
     return scan.end;
 }
@@ -642,14 +662,18 @@ typedef struct {
         end += 1U;
     }
     ByteSlice word = slice_sub(line, start, end);
-    if (end < count && (line.ptr[end] == '"' || line.ptr[end] == '\'')) {
-        u32 next = 0;
-        if (line.ptr[end] == '"' && is_raw_prefix(word)
-            && lex_raw_open(scanner, start, end, &next)) {
-            return next;
-        }
-        if (is_encoding_prefix(word) || is_raw_prefix(word)) {
-            return lex_quoted(scanner, start, end + 1U, line.ptr[end]);
+    if (end < count) {
+        const u8 next = line.ptr[end];
+        if (next == '"' || next == '\'') {
+            u32 raw_end = 0;
+            if (next == '"' && is_raw_prefix(word)) {
+                if (lex_raw_open(scanner, start, end, &raw_end)) {
+                    return raw_end;
+                }
+            }
+            if (is_encoding_prefix(word) || is_raw_prefix(word)) {
+                return lex_quoted(scanner, start, end + 1U, next);
+            }
         }
     }
     u32 after = skip_horizontal_blanks(line, end);
@@ -659,6 +683,32 @@ typedef struct {
         lex_out_push(scanner->out, start, end, kind);
     }
     return end;
+}
+
+/**
+ * test whether byte is an ASCII sign character starting a numeric exponent.
+ *
+ * @param byte byte value to classify
+ * @return true for '+' or '-'
+ */
+[[nodiscard]] static bool is_sign(u8 byte) {
+    return byte == '+' || byte == '-';
+}
+
+/**
+ * test whether cursor points at a c++ digit separator followed by an ASCII identifier byte.
+ *
+ * @param line line byte slice
+ * @param cursor current byte offset
+ * @param count total byte length of line
+ * @return true when a digit separator starts at cursor
+ */
+[[nodiscard]] static bool is_digit_sep(ByteSlice line, u32 cursor, u32 count) {
+    if (line.ptr[cursor] != '\'' || cursor + 1U >= count) {
+        return false;
+    }
+    const u8 next = line.ptr[cursor + 1U];
+    return is_ident_char(next) && next < 0x80U;
 }
 
 /**
@@ -675,13 +725,12 @@ typedef struct {
         u8 byte = line.ptr[cursor];
         bool exponent = byte == 'e' || byte == 'E' || byte == 'p' || byte == 'P';
         bool plain_digit = is_ident_char(byte) && byte < 0x80U;
-        if (exponent && cursor + 1U < count
-            && (line.ptr[cursor + 1U] == '+' || line.ptr[cursor + 1U] == '-')) {
+        const bool exp_next = exponent && cursor + 1U < count;
+        if (exp_next && is_sign(line.ptr[cursor + 1U])) {
             cursor += 2U;
         } else if (plain_digit || byte == '.') {
             cursor += 1U;
-        } else if (byte == '\'' && cursor + 1U < count && is_ident_char(line.ptr[cursor + 1U])
-                   && line.ptr[cursor + 1U] < 0x80U) {
+        } else if (is_digit_sep(line, cursor, count)) {
             cursor += 2U;
         } else {
             break;
@@ -741,12 +790,16 @@ typedef struct {
     if (lex_is_blank(byte)) {
         return offset + 1U;
     }
-    if (byte == '/' && offset + 1U < count && line.ptr[offset + 1U] == '/') {
+    u8 next = 0;
+    if (offset + 1U < count) {
+        next = line.ptr[offset + 1U];
+    }
+    if (byte == '/' && next == '/') {
         lex_out_push(scanner->out, offset, count, TOKEN_COMMENT);
         scanner->state.mode = C_MODE_LINE_COMMENT;
         return count;
     }
-    if (byte == '/' && offset + 1U < count && line.ptr[offset + 1U] == '*') {
+    if (byte == '/' && next == '*') {
         return lex_block(scanner, offset, offset + 2U);
     }
     bool first = scanner->at_start;
@@ -757,8 +810,8 @@ typedef struct {
     if (is_ident_start(byte)) {
         return lex_ident(scanner, offset);
     }
-    if (lex_is_digit(byte)
-        || (byte == '.' && offset + 1U < count && lex_is_digit(line.ptr[offset + 1U]))) {
+    const bool dot_digit = byte == '.' && lex_is_digit(next);
+    if (lex_is_digit(byte) || dot_digit) {
         u32 end = scan_number(line, offset);
         lex_out_push(scanner->out, offset, end, TOKEN_NUMBER);
         return end;

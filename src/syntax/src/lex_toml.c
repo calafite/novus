@@ -57,7 +57,11 @@ static void stack_push(TomlScanner* scanner, bool is_table) {
         return;
     }
     u64 bit = static_cast(u64, 1) << scanner->depth;
-    scanner->bits = is_table ? (scanner->bits | bit) : (scanner->bits & ~bit);
+    if (is_table) {
+        scanner->bits |= bit;
+    } else {
+        scanner->bits &= ~bit;
+    }
     scanner->depth += 1U;
 }
 
@@ -81,8 +85,10 @@ static void stack_pop(TomlScanner* scanner) {
  */
 static void decode_state(const StateTable* table, LineState incoming, TomlScanner* scanner) {
     ByteSlice record = state_table_get(table, incoming);
-    if (record.len != TOML_RECORD_LEN || record.ptr[0] > TOML_MODE_LAST
-        || record.ptr[2] > TOML_DEPTH_MAX) {
+    if (record.len != TOML_RECORD_LEN) {
+        return;
+    }
+    if (record.ptr[0] > TOML_MODE_LAST || record.ptr[2] > TOML_DEPTH_MAX) {
         return;
     }
     scanner->mode = static_cast(TomlMode, record.ptr[0]);
@@ -189,8 +195,26 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
  * @return offset immediately after the closing quote, or line end when unclosed
  */
 [[nodiscard]] static u32 scan_quoted(const TomlScanner* scanner, u32 offset) {
-    return scanner->line.ptr[offset] == '"' ? scan_basic(scanner, offset + 1U)
-                                            : scan_literal(scanner, offset + 1U);
+    if (scanner->line.ptr[offset] == '"') {
+        return scan_basic(scanner, offset + 1U);
+    }
+    return scan_literal(scanner, offset + 1U);
+}
+
+/**
+ * test whether three consecutive quote bytes match at offset.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param offset starting byte offset
+ * @param quote delimiter quote byte
+ * @return true when three matching quotes fit starting at offset
+ */
+[[nodiscard]] static bool is_triple_quote(ByteSlice line, u32 count, u32 offset, u8 quote) {
+    if (offset + 2U >= count || line.ptr[offset] != quote) {
+        return false;
+    }
+    return line.ptr[offset + 1U] == quote && line.ptr[offset + 2U] == quote;
 }
 
 /**
@@ -215,11 +239,12 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
             cursor += 2U;
             continue;
         }
-        if (byte == quote && cursor + 2U < scanner->count && scanner->line.ptr[cursor + 1U] == quote
-            && scanner->line.ptr[cursor + 2U] == quote) {
+        if (is_triple_quote(scanner->line, scanner->count, cursor, quote)) {
             u32 run = 3;
-            while (run < TOML_QUOTE_RUN_MAX && cursor + run < scanner->count
-                   && scanner->line.ptr[cursor + run] == quote) {
+            while (run < TOML_QUOTE_RUN_MAX && cursor + run < scanner->count) {
+                if (scanner->line.ptr[cursor + run] != quote) {
+                    break;
+                }
                 run += 1U;
             }
             *end = cursor + run;
@@ -248,8 +273,10 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
     }
     if (closed) {
         scanner->mode = TOML_MODE_NORMAL;
+    } else if (quote == '"') {
+        scanner->mode = TOML_MODE_ML_BASIC;
     } else {
-        scanner->mode = quote == '"' ? TOML_MODE_ML_BASIC : TOML_MODE_ML_LITERAL;
+        scanner->mode = TOML_MODE_ML_LITERAL;
     }
     return end;
 }
@@ -265,11 +292,51 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
     for (u32 step = 0; step < 10U; step += 1U) {
         u8 byte = line.ptr[offset + step];
         bool dash = step == 4U || step == 7U;
-        if (dash ? byte != '-' : !lex_is_digit(byte)) {
+        if (dash) {
+            if (byte != '-') {
+                return false;
+            }
+        } else if (!lex_is_digit(byte)) {
             return false;
         }
     }
     return true;
+}
+
+/**
+ * test whether cursor follows a YYYY-MM-DD prefix with a space and time digit.
+ *
+ * @param line line byte slice
+ * @param count content length excluding trailing CR
+ * @param offset starting byte offset of the date token
+ * @param cursor offset immediately after the date token
+ * @return true when a space-separated time component follows
+ */
+[[nodiscard]] static bool has_time_tail(ByteSlice line, u32 count, u32 offset, u32 cursor) {
+    if (cursor - offset != 10U || cursor + 1U >= count) {
+        return false;
+    }
+    if (!is_date_prefix(line, offset)) {
+        return false;
+    }
+    return line.ptr[cursor] == ' ' && lex_is_digit(line.ptr[cursor + 1U]);
+}
+
+/**
+ * test whether a bare TOML value represents a number, inf, or nan.
+ *
+ * @param lead first byte of the value token
+ * @param word full byte slice of the value token
+ * @return true when the value should be styled as TOKEN_NUMBER
+ */
+[[nodiscard]] static bool is_numeric_bare(u8 lead, ByteSlice word) {
+    if (lex_is_digit(lead) || lead == '+') {
+        return true;
+    }
+    if (lead == '-') {
+        return true;
+    }
+    return slice_eq(word, SLICE_LIT("inf")) || slice_eq(word, SLICE_LIT("nan"));
 }
 
 /**
@@ -289,8 +356,7 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
     if (cursor == offset) {
         return offset + 1U;
     }
-    if (cursor - offset == 10U && is_date_prefix(line, offset) && cursor + 1U < count
-        && line.ptr[cursor] == ' ' && lex_is_digit(line.ptr[cursor + 1U])) {
+    if (has_time_tail(line, count, offset, cursor)) {
         cursor += 1U;
         while (cursor < count && is_value_char(line.ptr[cursor])) {
             cursor += 1U;
@@ -300,8 +366,7 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
     u8 lead = line.ptr[offset];
     if (slice_eq(word, SLICE_LIT("true")) || slice_eq(word, SLICE_LIT("false"))) {
         lex_out_push(scanner->out, offset, cursor, TOKEN_CONSTANT);
-    } else if (lex_is_digit(lead) || lead == '+' || lead == '-' || slice_eq(word, SLICE_LIT("inf"))
-               || slice_eq(word, SLICE_LIT("nan"))) {
+    } else if (is_numeric_bare(lead, word)) {
         lex_out_push(scanner->out, offset, cursor, TOKEN_NUMBER);
     }
     return cursor;
@@ -317,14 +382,21 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
 [[nodiscard]] static u32 lex_header(TomlScanner* scanner, u32 offset) {
     ByteSlice line = scanner->line;
     u32 count = scanner->count;
-    u32 open_len = offset + 1U < count && line.ptr[offset + 1U] == '[' ? 2U : 1U;
+    u32 open_len = 1U;
+    if (offset + 1U < count && line.ptr[offset + 1U] == '[') {
+        open_len = 2U;
+    }
     lex_out_push(scanner->out, offset, offset + open_len, TOKEN_OPERATOR);
     u32 cursor = offset + open_len;
     while (cursor < count) {
         u8 byte = line.ptr[cursor];
         if (byte == ']') {
-            u32 close_len =
-                open_len == 2U && cursor + 1U < count && line.ptr[cursor + 1U] == ']' ? 2U : 1U;
+            u32 close_len = 1U;
+            if (open_len == 2U && cursor + 1U < count) {
+                if (line.ptr[cursor + 1U] == ']') {
+                    close_len = 2U;
+                }
+            }
             lex_out_push(scanner->out, cursor, cursor + close_len, TOKEN_OPERATOR);
             return cursor + close_len;
         }
@@ -395,8 +467,7 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
 [[nodiscard]] static u32 lex_quoted_value(TomlScanner* scanner, u32 offset) {
     ByteSlice line = scanner->line;
     u8 quote = line.ptr[offset];
-    if (offset + 2U < scanner->count && line.ptr[offset + 1U] == quote
-        && line.ptr[offset + 2U] == quote) {
+    if (is_triple_quote(line, scanner->count, offset, quote)) {
         return lex_multiline(scanner, offset, offset + 3U, quote);
     }
     u32 end = scan_quoted(scanner, offset);
@@ -466,7 +537,10 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
             return lex_header(scanner, offset);
         }
     }
-    return scanner->key_context ? lex_key_token(scanner, offset) : lex_value_token(scanner, offset);
+    if (scanner->key_context) {
+        return lex_key_token(scanner, offset);
+    }
+    return lex_value_token(scanner, offset);
 }
 
 /**
@@ -492,7 +566,10 @@ static void decode_state(const StateTable* table, LineState incoming, TomlScanne
     scanner.stmt_start = scanner.depth == 0 && scanner.mode == TOML_MODE_NORMAL;
     scanner.key_context = scanner.depth == 0 || top_is_table(&scanner);
     if (scanner.mode != TOML_MODE_NORMAL) {
-        u8 quote = scanner.mode == TOML_MODE_ML_BASIC ? '"' : '\'';
+        u8 quote = '\'';
+        if (scanner.mode == TOML_MODE_ML_BASIC) {
+            quote = '"';
+        }
         offset = lex_multiline(&scanner, 0, 0, quote);
         scanner.key_context = false;
     }
