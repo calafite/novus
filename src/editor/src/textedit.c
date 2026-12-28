@@ -301,9 +301,8 @@ void tedit_clear(TextEditList* list) {
 [[nodiscard]] ByteSlice tedit_text(const TextEditList* list, const TextEdit* edit) {
     assert(list != nullptr);
     assert(edit != nullptr);
-    const u64 text_len = byte_buffer_length(list->text);
-    assert(edit->text_off <= text_len);
-    assert(edit->text_len <= text_len - edit->text_off);
+    assert(edit->text_off <= byte_buffer_length(list->text));
+    assert(edit->text_len <= byte_buffer_length(list->text) - edit->text_off);
 
     if (edit->text_len == 0) {
         return slice_empty();

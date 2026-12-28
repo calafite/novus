@@ -807,13 +807,11 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
  * extract an accepted scalar argument for single-character pending commands,
  * accepting printable scalars, enter as newline, and plain tab.
  *
- * @param context active edit context, must not be null.
  * @param chord incoming key chord, must not be null.
  * @param out_scalar output scalar value on success, must not be null.
  * @return true if the chord yielded a valid target scalar.
  */
-[[nodiscard]] static bool take_char(EditCtx* context, const KeyChord* chord, u32* out_scalar) {
-    assert(context != nullptr);
+[[nodiscard]] static bool take_char(const KeyChord* chord, u32* out_scalar) {
     assert(chord != nullptr);
     assert(out_scalar != nullptr);
 
@@ -852,7 +850,7 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
 
     const PendingKind kind = context->ws->modal.pending;
     u32 scalar = 0U;
-    if (!take_char(context, chord, &scalar)) {
+    if (!take_char(chord, &scalar)) {
         ws_reset_command(context->ws);
         return STATUS_OK;
     }

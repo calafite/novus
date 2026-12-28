@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "term/grid.h"
 
@@ -670,8 +670,8 @@ void cell_grid_clear(CellGrid* grid) {
     if (cell->len_tag == CELL_LEN_OVERFLOW) {
         u64 offset = cell->cluster.overflow.off;
         u64 length = cell->cluster.overflow.len;
-        u64 pool_len = byte_buffer_length(grid->overflow_pool);
-        assert(offset <= pool_len && length <= pool_len - offset);
+        assert(offset <= byte_buffer_length(grid->overflow_pool));
+        assert(length <= byte_buffer_length(grid->overflow_pool) - offset);
         return slice_from_parts(byte_buffer_data(grid->overflow_pool) + offset, length);
     }
     assert(cell->len_tag <= CELL_INLINE_CAP);

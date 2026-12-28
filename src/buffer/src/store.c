@@ -271,8 +271,7 @@ ByteSlice add_store_slice(const AddStore* store, u64 src_offset, u32 length) {
     u32 page_off = static_cast(u32, src_offset & 0xFFFFFFFFU);
     assert(static_cast(u64, page_idx) < add_page_count(store));
     const ByteBuffer* page = add_page_at(store, page_idx);
-    u64 page_len = byte_buffer_length(page);
-    assert(static_cast(u64, page_off) <= page_len);
-    assert(static_cast(u64, length) <= page_len - static_cast(u64, page_off));
+    assert(static_cast(u64, page_off) <= byte_buffer_length(page));
+    assert(static_cast(u64, length) <= byte_buffer_length(page) - static_cast(u64, page_off));
     return slice_from_parts(byte_buffer_data(page) + page_off, static_cast(u64, length));
 }

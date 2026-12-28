@@ -14,7 +14,7 @@
 static constexpr u8 BASE64_ALPHABET[65] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static constexpr u8 BASE64_INVALID_CHAR = 0xFFU;
-static constexpr u8 BASE64_VALUE_LIMIT = 64U;
+[[maybe_unused]] static constexpr u8 BASE64_VALUE_LIMIT = 64U;
 
 /**
  * map one ASCII base64 character to its 6-bit value, or return BASE64_INVALID_CHAR.
