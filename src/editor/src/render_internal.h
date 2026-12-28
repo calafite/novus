@@ -12,6 +12,8 @@
 #include "selection/cursor.h"
 #include "term/grid.h"
 #include "term/layout.h"
+#include "editor/render.h"
+#include "text/width.h"
 
 typedef struct {
     LayoutSpan* spans;
@@ -161,3 +163,147 @@ void render_span_emit(SpanList* list, SpanEntry entry);
     MarkList second,
     MarkList* out_marks
 );
+
+constexpr u32 RENDER_STATUS_CAP = 1024U;
+
+typedef struct {
+    u8 data[RENDER_STATUS_CAP];
+    u32 length;
+} RenderStatusLine;
+
+/**
+ * fill a horizontal cell span on one grid row with spaces using style.
+ *
+ * @param grid destination cell grid.
+ * @param row target zero-based row.
+ * @param start_col starting column index.
+ * @param count number of cells to fill.
+ * @param style cell colors and attributes to write.
+ * @return success on completion, or a grid write error.
+ */
+[[nodiscard]] ExecStatus render_fill_spaces(
+    CellGrid* grid,
+    u16 row,
+    u16 start_col,
+    u16 count,
+    CellStyle style
+);
+
+/**
+ * decode one grapheme cluster from text and return its clipped display width.
+ *
+ * @param text source UTF-8 slice.
+ * @param offset byte offset of the cluster start.
+ * @param width_mode active terminal display width mode.
+ * @param out_next output receiving byte offset after the cluster.
+ * @param out_cluster output receiving sanitized cluster bytes.
+ * @return clamped display width in cells (0, 1, or 2).
+ */
+[[nodiscard]] u32 render_cluster_width(
+    ByteSlice text,
+    u64 offset,
+    WidthMode width_mode,
+    u64* out_next,
+    ByteSlice* out_cluster
+);
+
+/**
+ * compose the plain single-row status line text for one view.
+ *
+ * @param context edit context for the target view.
+ * @param cursor_byte primary cursor byte offset.
+ * @param line destination status line buffer.
+ * @return success on completion, or a cursor position lookup error.
+ */
+[[nodiscard]] ExecStatus render_build_status(
+    const EditCtx* context,
+    u64 cursor_byte,
+    RenderStatusLine* line
+);
+
+/**
+ * render the powerline status row for one view and record diagnostic hit areas.
+ *
+ * @param context edit context for the target view.
+ * @param grid destination cell grid.
+ * @param frame scratch arena backing temporary status text.
+ * @param cursor_byte primary cursor byte offset.
+ * @return success on completion, or a layout, git, or grid error.
+ */
+[[nodiscard]] ExecStatus render_draw_powerline(
+    const EditCtx* context,
+    CellGrid* grid,
+    Arena* frame,
+    u64 cursor_byte
+);
+
+/**
+ * render the plain single-row status bar for one view and pad remaining width.
+ *
+ * @param context edit context for the target view.
+ * @param grid destination cell grid.
+ * @param text formatted status line bytes.
+ * @return success on completion, or a grid write error.
+ */
+[[nodiscard]] ExecStatus render_draw_status(const EditCtx* context, CellGrid* grid, ByteSlice text);
+
+/**
+ * draw vertical split separator columns between side-by-side workspace panes.
+ *
+ * @param workspace active workspace supplying split geometry and theme.
+ * @param grid destination cell grid.
+ * @return success on completion, or a grid write error.
+ */
+[[nodiscard]] ExecStatus render_borders(const Workspace* workspace, CellGrid* grid);
+
+/**
+ * render the bottom command or search prompt bar and place the hardware cursor.
+ *
+ * @param workspace active workspace supplying prompt text and theme.
+ * @param grid destination cell grid.
+ * @param out_cursor output receiving the prompt cursor position.
+ * @return success on completion, or a grid write error.
+ */
+[[nodiscard]] ExecStatus render_cmd_bar(
+    const Workspace* workspace,
+    CellGrid* grid,
+    RenderCursor* out_cursor
+);
+
+/**
+ * render the fuzzy picker overlay centered over the workspace grid.
+ *
+ * @param workspace active workspace supplying picker state and theme.
+ * @param grid destination cell grid.
+ * @param out_cursor output receiving the query cursor position.
+ * @return success on completion, or a grid or hit-map error.
+ */
+[[nodiscard]] ExecStatus render_picker_box(
+    Workspace* workspace,
+    CellGrid* grid,
+    RenderCursor* out_cursor
+);
+
+/**
+ * render the top buffer tabline when enabled and workspace columns are positive.
+ *
+ * @param workspace active workspace supplying open buffers and theme.
+ * @param grid destination cell grid.
+ * @param frame scratch arena backing the tab item view array.
+ * @return success on completion, or an allocation or tabline error.
+ */
+[[nodiscard]] ExecStatus render_tabline_view(
+    const Workspace* workspace,
+    CellGrid* grid,
+    Arena* frame
+);
+
+/**
+ * render the left file tree sidebar when visible and backed by a root directory.
+ *
+ * @param workspace active workspace supplying tree state and theme.
+ * @param grid destination cell grid.
+ * @param frame scratch arena backing row overlays and temporary paths.
+ * @return success on completion, or an allocation or tree render error.
+ */
+[[nodiscard]] ExecStatus render_tree_sidebar(Workspace* workspace, CellGrid* grid, Arena* frame);

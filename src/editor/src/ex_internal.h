@@ -5,7 +5,9 @@
  */
 #pragma once
 
+#include "core/allocator.h"
 #include "core/arena.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor/filter.h"
@@ -45,6 +47,33 @@ typedef struct {
     Arena* scratch;
     const ExCommand* command;
 } ExCmdCtx;
+
+typedef struct {
+    u8* data;
+    u64 used;
+} ExTokBuf;
+
+typedef struct {
+    ByteSlice line;
+    u64 cursor;
+    bool in_single;
+    bool in_double;
+    bool strict;
+} ExArgScan;
+
+/**
+ * lazily allocate a ByteBuffer using allocator when slot is null.
+ *
+ * @param slot pointer to the destination buffer handle, must not be null.
+ * @param allocator allocator used when creating the buffer.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] static inline ExecStatus ex_ensure_buf(ByteBuffer** slot, Allocator allocator) {
+    if (*slot != nullptr) {
+        return STATUS_OK;
+    }
+    return byte_buffer_create(allocator, 0, slot);
+}
 
 /**
  * report whether byte is an ASCII space or horizontal tab.
@@ -288,3 +317,90 @@ bool ex_cmd_filter_kind(ByteSlice name, FilterKind* out_kind);
  * @return success on success, or an OOM error.
  */
 [[nodiscard]] ExecStatus ex_complete_langs(const ExCompleteCtx* context, bool syntax_only);
+
+/**
+ * decode one quoted or unquoted argument token into output.
+ *
+ * @param scan active tokenizer scanner state.
+ * @param output destination token byte buffer.
+ * @param workspace optional workspace for strict error reporting.
+ * @param out_token destination receiving the decoded token slice.
+ * @return success on success, or STATUS_ERR_INVALID for malformed quotes or escapes.
+ */
+[[nodiscard]] ExecStatus ex_scan_arg(
+    ExArgScan* scan,
+    ExTokBuf* output,
+    Workspace* workspace,
+    ByteSlice* out_token
+);
+
+/**
+ * clear active completion cycling state without erasing the prompt text.
+ *
+ * @param workspace active editor workspace.
+ */
+void ex_reset_comp(Workspace* workspace);
+
+/**
+ * refresh the cached completion popup entries for the current prompt cursor.
+ *
+ * @param workspace active editor workspace.
+ * @param frame temporary frame arena.
+ * @return success on success, or an OOM error.
+ */
+[[nodiscard]] ExecStatus ex_cache_refresh(Workspace* workspace, Arena* frame);
+
+/**
+ * advance tab completion and insert the selected candidate into the prompt.
+ *
+ * @param workspace active editor workspace.
+ * @param frame temporary frame arena.
+ * @param backward true for shift-tab cycling.
+ * @return success on success, or an OOM error.
+ */
+[[nodiscard]] ExecStatus ex_prompt_comp(Workspace* workspace, Arena* frame, bool backward);
+
+/**
+ * report whether automatic completion popups are enabled for the active prompt.
+ *
+ * @param workspace active editor workspace.
+ * @return true when command mode, command prompt, and auto_completion are active.
+ */
+[[nodiscard]] bool ex_popup_enabled(const Workspace* workspace);
+
+/**
+ * move the popup highlight without overwriting the prompt text yet.
+ *
+ * @param workspace active editor workspace.
+ * @param backward true to highlight the previous candidate.
+ * @return success on success, or an OOM error.
+ */
+[[nodiscard]] ExecStatus ex_prompt_mark(Workspace* workspace, bool backward);
+
+/**
+ * insert the currently highlighted popup candidate and hide the popup.
+ *
+ * @param workspace active editor workspace.
+ * @param frame temporary frame arena.
+ * @return success on success, or an OOM error.
+ */
+[[nodiscard]] ExecStatus ex_accept_mark(Workspace* workspace, Arena* frame);
+
+/**
+ * append text to the prompt history ring, deduplicating consecutive matches.
+ *
+ * @param workspace active editor workspace.
+ * @param kind prompt variant whose history ring is updated.
+ * @param text entry bytes to record.
+ * @return success on success, or an OOM error.
+ */
+[[nodiscard]] ExecStatus ex_history_push(Workspace* workspace, PromptKind kind, ByteSlice text);
+
+/**
+ * step backward or forward through prompt history while preserving the draft line.
+ *
+ * @param workspace active editor workspace.
+ * @param move_up true to step to an older entry, false for newer.
+ * @return success on success, or an OOM error.
+ */
+[[nodiscard]] ExecStatus ex_history_step(Workspace* workspace, bool move_up);
