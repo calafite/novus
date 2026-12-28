@@ -360,10 +360,9 @@ static void merge_pass(const SortEntry* source, SortEntry* dest, u64 count, u64 
  */
 [[nodiscard]] static ExecStatus stable_sort(SelectionSet* set) {
     const u64 count = sel_set_count(set);
-    SortEntry inline_buf[SORT_INLINE_COUNT * 2U] = { 0 };
+    SortEntry inline_entries[SORT_INLINE_COUNT * 2U] = { 0 };
     ByteBuffer* scratch = nullptr;
-    SortEntry* source = inline_buf;
-    SortEntry* dest = inline_buf + count;
+    SortEntry* source = inline_entries;
     if (count > SORT_INLINE_COUNT) {
         const u64 bytes = 2U * count * static_cast(u64, sizeof(SortEntry));
         TRY(byte_buffer_create(set->allocator, bytes, &scratch));
@@ -373,8 +372,8 @@ static void merge_pass(const SortEntry* source, SortEntry* dest, u64 count, u64 
             return status;
         }
         source = reinterpret_cast(SortEntry*, byte_buffer_mutable_data(scratch));
-        dest = source + count;
     }
+    SortEntry* dest = source + count;
 
     Selection* items = sel_set_items_mut(set);
     for (u64 index = 0U; index < count; index += 1U) {

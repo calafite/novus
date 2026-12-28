@@ -156,6 +156,33 @@ static void test_normalize_sort_merge_adjacency(void) {
     sel_set_destroy(empty);
 }
 
+/**
+ * verify normalization preserves order and primary beyond inline storage.
+ */
+static void test_large_sort(void) {
+    constexpr u64 count = 65U;
+    constexpr u64 primary = 7U;
+    Selection input[count] = { 0 };
+    for (u64 index = 0U; index < count; index += 1U) {
+        const u64 start = (count - index) * 2U;
+        input[index] = fwd(start, start + 1U);
+    }
+
+    SelectionSet* set = nullptr;
+    set_fill(&set, input, count, primary);
+    TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
+    TEST_ASSERT(sel_set_count(set) == count);
+    TEST_ASSERT(sel_set_primary_index(set) == count - 1U - primary);
+    const Selection* items = sel_set_items(set);
+    for (u64 index = 0U; index < count; index += 1U) {
+        const u64 start = (index + 1U) * 2U;
+        TEST_ASSERT(items[index].anchor == start);
+        TEST_ASSERT(items[index].head == start + 1U);
+    }
+    TEST_ASSERT(sel_set_is_normalized(set));
+    sel_set_destroy(set);
+}
+
 static void test_normalize_direction(void) {
     normalize_case(SELS(bwd(0, 5), bwd(3, 8)), 0, SELS(bwd(0, 8)), 0);
     normalize_case(SELS(fwd(0, 5), fwd(3, 8)), 1, SELS(fwd(0, 8)), 0);
@@ -933,6 +960,7 @@ int main(void) {
     const TestCase cases[] = {
         { "selection_basics", test_selection_basics },
         { "normalize_sort_merge_adjacency", test_normalize_sort_merge_adjacency },
+        { "large_sort", test_large_sort },
         { "normalize_direction", test_normalize_direction },
         { "normalize_zero_width", test_normalize_zero_width },
         { "normalize_predicate", test_normalize_is_normalized_predicate },
