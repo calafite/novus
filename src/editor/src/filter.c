@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/filter.h"
 
@@ -27,14 +27,13 @@
 #include "selection/selection.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint64_t FILTER_DRAIN_BYTES = 1ULL << 20;
-constexpr uint32_t FILTER_TAG_STREAM_BITS = 2;
-constexpr uint32_t FILTER_TAG_STREAM_MASK = (1U << FILTER_TAG_STREAM_BITS) - 1U;
-constexpr uint32_t FILTER_ERR_READ_BYTES = 1024;
+constexpr u64 FILTER_DRAIN_BYTES = 1ULL << 20;
+constexpr u32 FILTER_TAG_STREAM_BITS = 2;
+constexpr u32 FILTER_TAG_STREAM_MASK = (1U << FILTER_TAG_STREAM_BITS) - 1U;
+constexpr u32 FILTER_ERR_READ_BYTES = 1024;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     DRAIN_OK = 0,
     DRAIN_TOO_LARGE,
 } DrainResult;
@@ -44,8 +43,8 @@ typedef struct {
     HeapBuf text;
     HeapBuf spans;
     HeapBuf slices;
-    uint64_t kept;
-    uint64_t primary;
+    u64 kept;
+    u64 primary;
 } ApplyPlan;
 
 /**
@@ -55,11 +54,11 @@ typedef struct {
  * @param index zero-based target index within bounds.
  * @return mutable pointer to the indexed target.
  */
-[[nodiscard]] static FilterTarget* target_at(FilterBatch* batch, uint64_t index) {
+[[nodiscard]] static FilterTarget* target_at(FilterBatch* batch, u64 index) {
     assert(batch != nullptr);
-    assert(index < batch->targets.len / (uint64_t)sizeof(FilterTarget));
+    assert(index < batch->targets.len / static_cast(u64, sizeof(FilterTarget)));
 
-    return &((FilterTarget*)batch->targets.data)[index];
+    return &reinterpret_cast(FilterTarget*, batch->targets.data)[index];
 }
 
 /**
@@ -69,11 +68,11 @@ typedef struct {
  * @param index zero-based target index within bounds.
  * @return read-only pointer to the indexed target.
  */
-[[nodiscard]] static const FilterTarget* target_at_const(const FilterBatch* batch, uint64_t index) {
+[[nodiscard]] static const FilterTarget* target_at_const(const FilterBatch* batch, u64 index) {
     assert(batch != nullptr);
-    assert(index < batch->targets.len / (uint64_t)sizeof(FilterTarget));
+    assert(index < batch->targets.len / static_cast(u64, sizeof(FilterTarget)));
 
-    return &((const FilterTarget*)batch->targets.data)[index];
+    return &reinterpret_cast(const FilterTarget*, batch->targets.data)[index];
 }
 
 /**
@@ -82,10 +81,10 @@ typedef struct {
  * @param batch filter batch to inspect, must not be null.
  * @return count of targets in the batch.
  */
-[[nodiscard]] static uint64_t target_count(const FilterBatch* batch) {
+[[nodiscard]] static u64 target_count(const FilterBatch* batch) {
     assert(batch != nullptr);
 
-    return batch->targets.len / (uint64_t)sizeof(FilterTarget);
+    return batch->targets.len / static_cast(u64, sizeof(FilterTarget));
 }
 
 /**
@@ -123,7 +122,7 @@ typedef struct {
  * @param end exclusive ending byte offset in the buffer.
  * @return execution status from creating the output page list.
  */
-[[nodiscard]] static ExecStatus target_init(FilterTarget* target, uint64_t start, uint64_t end) {
+[[nodiscard]] static ExecStatus target_init(FilterTarget* target, u64 start, u64 end) {
     assert(target != nullptr);
 
     *target = (FilterTarget){
@@ -165,10 +164,10 @@ static void reset_batch(Workspace* workspace) {
 
     FilterBatch* batch = &workspace->filter;
     const bool was_format = batch->kind == FILTER_FORMAT;
-    const uint32_t format_buffer = batch->buffer.raw;
+    const u32 format_buffer = batch->buffer.raw;
     const bool format_ok = batch->format_ok;
-    const uint64_t count = target_count(batch);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    const u64 count = target_count(batch);
+    for (u64 index = 0; index < count; index += 1U) {
         target_release(target_at(batch, index));
     }
 
@@ -202,8 +201,8 @@ void filter_cancel(Workspace* workspace) {
     assert(workspace != nullptr);
 
     FilterBatch* batch = &workspace->filter;
-    const uint64_t count = target_count(batch);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    const u64 count = target_count(batch);
+    for (u64 index = 0; index < count; index += 1U) {
         process_signal_term(target_at(batch, index)->proc);
     }
     reset_batch(workspace);
@@ -277,7 +276,7 @@ void filter_destroy(Workspace* workspace) {
  * @param out_done output count of finished and dropped targets, must not be null.
  * @param out_total output total target count in the batch, must not be null.
  */
-void filter_progress(const Workspace* workspace, uint64_t* out_done, uint64_t* out_total) {
+void filter_progress(const Workspace* workspace, u64* out_done, u64* out_total) {
     assert(workspace != nullptr);
     assert(out_done != nullptr);
     assert(out_total != nullptr);
@@ -293,7 +292,7 @@ void filter_progress(const Workspace* workspace, uint64_t* out_done, uint64_t* o
  * @param byte byte value to classify.
  * @return true for newline, carriage return, space, or horizontal tab.
  */
-[[nodiscard]] static bool is_leading_whitespace(uint8_t byte) {
+[[nodiscard]] static bool is_leading_whitespace(u8 byte) {
     switch (byte) {
     case '\n':
     case '\r':
@@ -316,17 +315,24 @@ static void first_line_into(MsgBuf* message, const HeapBuf* stderr_buf) {
     assert(message != nullptr);
     assert(stderr_buf != nullptr);
 
-    uint64_t offset = 0;
+    u64 offset = 0;
     while (offset < stderr_buf->len && is_leading_whitespace(stderr_buf->data[offset])) {
         offset += 1U;
     }
 
-    uint8_t line[EDITOR_MESSAGE_CAP];
-    uint64_t length = 0;
-    while (offset < stderr_buf->len && stderr_buf->data[offset] != '\n' && length < sizeof(line)) {
-        const uint8_t byte = stderr_buf->data[offset];
+    u8 line[EDITOR_MESSAGE_CAP];
+    u64 length = 0;
+    while (offset < stderr_buf->len && length < sizeof(line)) {
+        const u8 byte = stderr_buf->data[offset];
+        if (byte == '\n') {
+            break;
+        }
         const bool is_control = byte < 0x20U || byte == 0x7FU;
-        line[length] = is_control ? (uint8_t)' ' : byte;
+        if (is_control) {
+            line[length] = static_cast(u8, ' ');
+        } else {
+            line[length] = byte;
+        }
         length += 1U;
         offset += 1U;
     }
@@ -334,7 +340,7 @@ static void first_line_into(MsgBuf* message, const HeapBuf* stderr_buf) {
         length -= 1U;
     }
     if (length > 0) {
-        msgbuf_append(message, slice_from_cstr(": "));
+        msgbuf_append(message, SLICE_LIT(": "));
         msgbuf_append(message, slice_from_parts(line, length));
     }
 }
@@ -354,16 +360,16 @@ static void fail_with_exit(Workspace* workspace, const FilterTarget* target) {
     const ProcExit exit_info = process_exit_status(target->proc);
     switch (exit_info.kind) {
     case PROC_EXIT_NORMAL:
-        msgbuf_append(&message, slice_from_cstr("filter failed (exit "));
+        msgbuf_append(&message, SLICE_LIT("filter failed (exit "));
         msgbuf_append_u64(&message, exit_info.value);
-        msgbuf_append(&message, slice_from_cstr(")"));
+        msgbuf_append(&message, SLICE_LIT(")"));
         break;
     case PROC_EXIT_SIGNALED:
-        msgbuf_append(&message, slice_from_cstr("filter killed by signal "));
+        msgbuf_append(&message, SLICE_LIT("filter killed by signal "));
         msgbuf_append_u64(&message, exit_info.value);
         break;
     case PROC_EXIT_LOST:
-        msgbuf_append(&message, slice_from_cstr("filter status lost"));
+        msgbuf_append(&message, SLICE_LIT("filter status lost"));
         break;
     }
     first_line_into(&message, &target->err);
@@ -398,12 +404,12 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     assert(target != nullptr);
 
     while (process_stream_fd(target->proc, PROC_STDIN) >= 0) {
-        const uint64_t remaining = target->input_len - target->input_sent;
+        const u64 remaining = target->input_len - target->input_sent;
         if (remaining == 0) {
             process_close_stream(target->proc, PROC_STDIN);
             return STATUS_OK;
         }
-        const uint8_t* from = batch->input.data + target->input_off + target->input_sent;
+        const u8* from = batch->input.data + target->input_off + target->input_sent;
         const ProcIo io = process_write(target->proc, slice_from_parts(from, remaining));
         switch (io.status) {
         case PROC_IO_OK:
@@ -438,14 +444,11 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     assert(target != nullptr);
     assert(result != nullptr);
 
-    uint64_t budget = FILTER_DRAIN_BYTES;
+    u64 budget = FILTER_DRAIN_BYTES;
     *result = DRAIN_OK;
     while (budget > 0) {
         MutByteSlice room = { 0 };
-        const ExecStatus status = page_list_tail(target->out, &room);
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(page_list_tail(target->out, &room));
         const ProcIo io = process_read(target->proc, PROC_STDOUT, room.ptr, room.len);
         switch (io.status) {
         case PROC_IO_OK:
@@ -478,16 +481,13 @@ static void fail_with_text(Workspace* workspace, const char* text) {
 [[nodiscard]] static ExecStatus drain_stderr(FilterTarget* target) {
     assert(target != nullptr);
 
-    uint8_t chunk[FILTER_ERR_READ_BYTES];
+    u8 chunk[FILTER_ERR_READ_BYTES];
     while (true) {
         const ProcIo io = process_read(target->proc, PROC_STDERR, chunk, sizeof(chunk));
         switch (io.status) {
         case PROC_IO_OK: {
-            const uint64_t room = FILTER_STDERR_CAP - min_u64(target->err.len, FILTER_STDERR_CAP);
-            const ExecStatus status = heap_buf_append(&target->err, chunk, min_u64(io.count, room));
-            if (status != STATUS_OK) {
-                return status;
-            }
+            const u64 room = FILTER_STDERR_CAP - min_u64(target->err.len, FILTER_STDERR_CAP);
+            TRY(heap_buf_append(&target->err, chunk, min_u64(io.count, room)));
             break;
         }
         case PROC_IO_AGAIN:
@@ -507,7 +507,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
  * @param workspace active workspace, must not be null.
  * @return maximum simultaneous child processes allowed for a filter batch.
  */
-[[nodiscard]] static uint32_t job_cap(const Workspace* workspace) {
+[[nodiscard]] static u32 job_cap(const Workspace* workspace) {
     assert(workspace != nullptr);
 
     return max_u32(min_u32(workspace->options.filter_jobs, FILTER_JOBS_MAX), 1U);
@@ -525,9 +525,12 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     assert(workspace != nullptr);
 
     FilterBatch* batch = &workspace->filter;
-    const uint64_t count = target_count(batch);
-    const uint32_t limit = job_cap(workspace);
-    while (batch->phase == FILTER_RUNNING && batch->next < count && batch->live < limit) {
+    const u64 count = target_count(batch);
+    const u32 limit = job_cap(workspace);
+    while (batch->phase == FILTER_RUNNING) {
+        if (batch->next >= count || batch->live >= limit) {
+            return STATUS_OK;
+        }
         FilterTarget* target = target_at(batch, batch->next);
         if (target->state == FILTER_TARGET_DROPPED) {
             batch->next += 1U;
@@ -535,19 +538,18 @@ static void fail_with_text(Workspace* workspace, const char* text) {
         }
         const ByteSlice command = slice_from_parts(batch->command.data, batch->command.len);
         const ExecStatus spawn_status = process_spawn(allocator_heap(), command, &target->proc);
-        switch (spawn_status) {
-        case STATUS_OK:
-            break;
-        case STATUS_ERR_BUSY:
+        if (spawn_status == STATUS_ERR_BUSY) {
             if (batch->live > 0) {
                 return STATUS_OK;
             }
             fail_with_text(workspace, "filter: too many open files");
             return STATUS_OK;
-        case STATUS_ERR_OOM:
+        }
+        if (spawn_status == STATUS_ERR_OOM) {
             filter_cancel(workspace);
             return STATUS_ERR_OOM;
-        default:
+        }
+        if (spawn_status != STATUS_OK) {
             fail_with_text(workspace, "cannot start filter");
             return STATUS_OK;
         }
@@ -555,10 +557,7 @@ static void fail_with_text(Workspace* workspace, const char* text) {
         target->state = FILTER_TARGET_RUNNING;
         batch->live += 1U;
         batch->next += 1U;
-        const ExecStatus feed_status = feed_stdin(batch, target);
-        if (feed_status != STATUS_OK) {
-            return feed_status;
-        }
+        TRY(feed_stdin(batch, target));
     }
     return STATUS_OK;
 }
@@ -576,8 +575,8 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     assert(changed != nullptr);
 
     FilterBatch* batch = &workspace->filter;
-    const uint64_t count = target_count(batch);
-    for (uint64_t index = 0; index < count && batch->phase == FILTER_RUNNING; index += 1U) {
+    const u64 count = target_count(batch);
+    for (u64 index = 0; index < count && batch->phase == FILTER_RUNNING; index += 1U) {
         FilterTarget* target = target_at(batch, index);
         const bool can_reap = has_live_child(target) && outputs_closed(target);
         if (!can_reap || !process_poll_exit(target->proc)) {
@@ -615,8 +614,8 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     if (batch->live > 0) {
         return false;
     }
-    const uint64_t count = target_count(batch);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    const u64 count = target_count(batch);
+    for (u64 index = 0; index < count; index += 1U) {
         switch (target_at_const(batch, index)->state) {
         case FILTER_TARGET_QUEUED:
         case FILTER_TARGET_RUNNING:
@@ -650,25 +649,20 @@ static void fail_with_text(Workspace* workspace, const char* text) {
     assert(input != nullptr);
     assert(batch != nullptr);
 
-    const uint64_t count = sel_set_count(set);
+    const u64 count = sel_set_count(set);
     const Selection* items = sel_set_items(set);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    for (u64 index = 0; index < count; index += 1U) {
         FilterTarget* target = target_at(batch, index);
-        const uint64_t length = sel_len(items[index]);
+        const u64 length = sel_len(items[index]);
         target->input_off = input->len;
         target->input_len = length;
         if (length == 0) {
             continue;
         }
 
-        const uint64_t offset = input->len;
-        ExecStatus status = heap_buf_resize(input, offset + length);
-        if (status == STATUS_OK) {
-            status = buffer_read(buffer, sel_start(items[index]), length, input->data + offset);
-        }
-        if (status != STATUS_OK) {
-            return status;
-        }
+        const u64 offset = input->len;
+        TRY(heap_buf_resize(input, offset + length));
+        TRY(buffer_read(buffer, sel_start(items[index]), length, input->data + offset));
     }
     return STATUS_OK;
 }
@@ -742,9 +736,13 @@ static void plan_destroy(ApplyPlan* plan) {
     if (target->start < previous->end) {
         return true;
     }
-    const bool same_point = target->start == target->end && previous->start == previous->end
-                            && target->start == previous->start;
-    return same_point;
+    if (target->start != target->end) {
+        return false;
+    }
+    if (previous->start != previous->end) {
+        return false;
+    }
+    return target->start == previous->start;
 }
 
 /**
@@ -760,20 +758,14 @@ static void plan_destroy(ApplyPlan* plan) {
     assert(target != nullptr);
 
     const ByteSpan span = { .off = plan->text.len, .len = page_list_length(target->out) };
-    ExecStatus status = page_list_flatten(target->out, &plan->text);
-    if (status == STATUS_OK) {
-        status = heap_buf_append(&plan->spans, &span, (uint64_t)sizeof(span));
+    TRY(page_list_flatten(target->out, &plan->text));
+    TRY(heap_buf_append(&plan->spans, &span, static_cast(u64, sizeof(span))));
+    if (plan->edits == nullptr) {
+        TRY(sel_set_create(allocator_heap(), &plan->edits));
     }
-    if (status == STATUS_OK && plan->edits == nullptr) {
-        status = sel_set_create(allocator_heap(), &plan->edits);
-    }
-    if (status == STATUS_OK) {
-        status = sel_set_push(plan->edits, sel_from_range(target->start, target->end, true));
-    }
-    if (status == STATUS_OK) {
-        page_list_clear(target->out);
-    }
-    return status;
+    TRY(sel_set_push(plan->edits, sel_from_range(target->start, target->end, true)));
+    page_list_clear(target->out);
+    return STATUS_OK;
 }
 
 /**
@@ -786,19 +778,16 @@ static void plan_destroy(ApplyPlan* plan) {
 [[nodiscard]] static ExecStatus materialize_plan_slices(ApplyPlan* plan) {
     assert(plan != nullptr);
 
-    const ExecStatus status =
-        heap_buf_resize(&plan->slices, plan->kept * (uint64_t)sizeof(ByteSlice));
-    if (status != STATUS_OK) {
-        return status;
-    }
+    TRY(heap_buf_resize(&plan->slices, plan->kept * static_cast(u64, sizeof(ByteSlice))));
 
-    ByteSlice* slices = (ByteSlice*)plan->slices.data;
-    const ByteSpan* spans = (const ByteSpan*)plan->spans.data;
-    for (uint64_t index = 0; index < plan->kept; index += 1U) {
-        slices[index] =
-            spans[index].len == 0
-                ? slice_empty()
-                : slice_from_parts(plan->text.data + spans[index].off, spans[index].len);
+    ByteSlice* slices = reinterpret_cast(ByteSlice*, plan->slices.data);
+    const ByteSpan* spans = reinterpret_cast(const ByteSpan*, plan->spans.data);
+    for (u64 index = 0; index < plan->kept; index += 1U) {
+        if (spans[index].len == 0) {
+            slices[index] = slice_empty();
+        } else {
+            slices[index] = slice_from_parts(plan->text.data + spans[index].off, spans[index].len);
+        }
     }
     return STATUS_OK;
 }
@@ -812,19 +801,15 @@ static void plan_destroy(ApplyPlan* plan) {
  * @param out_dropped counter incremented for overlapping targets dropped here, must not be null.
  * @return success on completion, or an out-of-memory error.
  */
-[[nodiscard]] static ExecStatus plan_build(
-    FilterBatch* batch,
-    ApplyPlan* plan,
-    uint64_t* out_dropped
-) {
+[[nodiscard]] static ExecStatus plan_build(FilterBatch* batch, ApplyPlan* plan, u64* out_dropped) {
     assert(batch != nullptr);
     assert(plan != nullptr);
     assert(out_dropped != nullptr);
 
-    const uint64_t count = target_count(batch);
+    const u64 count = target_count(batch);
     const FilterTarget* previous = nullptr;
     bool primary_set = false;
-    for (uint64_t index = 0; index < count; index += 1U) {
+    for (u64 index = 0; index < count; index += 1U) {
         FilterTarget* target = target_at(batch, index);
         if (target->state == FILTER_TARGET_DROPPED) {
             continue;
@@ -834,10 +819,7 @@ static void plan_destroy(ApplyPlan* plan) {
             continue;
         }
         previous = target;
-        const ExecStatus status = append_plan_target(plan, target);
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(append_plan_target(plan, target));
         if (!primary_set && index >= batch->primary) {
             plan->primary = plan->kept;
             primary_set = true;
@@ -890,37 +872,38 @@ static void plan_destroy(ApplyPlan* plan) {
  * @param applied count of applied targets.
  * @param dropped count of dropped targets.
  */
-static void publish_result(
-    Workspace* workspace,
-    FilterKind kind,
-    uint64_t applied,
-    uint64_t dropped
-) {
+static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u64 dropped) {
     assert(workspace != nullptr);
 
     MsgBuf message = { .len = 0 };
     switch (kind) {
     case FILTER_PIPE:
-        msgbuf_append(&message, slice_from_cstr("filtered "));
+        msgbuf_append(&message, SLICE_LIT("filtered "));
         break;
     case FILTER_INSERT_OUTPUT:
-        msgbuf_append(&message, slice_from_cstr("inserted output at "));
+        msgbuf_append(&message, SLICE_LIT("inserted output at "));
         break;
     case FILTER_APPEND_OUTPUT:
-        msgbuf_append(&message, slice_from_cstr("appended output at "));
+        msgbuf_append(&message, SLICE_LIT("appended output at "));
         break;
     case FILTER_FORMAT:
-        msgbuf_append(&message, slice_from_cstr("formatted "));
+        msgbuf_append(&message, SLICE_LIT("formatted "));
         break;
     }
     msgbuf_append_u64(&message, applied);
-    msgbuf_append(&message, slice_from_cstr(applied == 1U ? " selection" : " selections"));
+    if (applied == 1U) {
+        msgbuf_append(&message, SLICE_LIT(" selection"));
+    } else {
+        msgbuf_append(&message, SLICE_LIT(" selections"));
+    }
     if (dropped > 0) {
-        msgbuf_append(&message, slice_from_cstr(", "));
+        msgbuf_append(&message, SLICE_LIT(", "));
         msgbuf_append_u64(&message, dropped);
-        msgbuf_append(
-            &message, slice_from_cstr(dropped == 1U ? " target dropped" : " targets dropped")
-        );
+        if (dropped == 1U) {
+            msgbuf_append(&message, SLICE_LIT(" target dropped"));
+        } else {
+            msgbuf_append(&message, SLICE_LIT(" targets dropped"));
+        }
     }
     msgbuf_publish(workspace, &message);
 }
@@ -957,22 +940,15 @@ static void publish_result(
     const SelEditSpec spec = { edit_kind_for(workspace->filter.kind), SEL_LAND_COVER };
     sel_set_set_primary(plan->edits, plan->primary);
 
-    ExecStatus status = ed_group_begin(&edit);
-    if (status == STATUS_OK) {
-        status = ed_sweep_other(
-            &edit, plan->edits, spec, (const ByteSlice*)plan->slices.data, plan->kept
-        );
-    }
-    if (status == STATUS_OK && is_issuer) {
+    TRY(ed_group_begin(&edit));
+    TRY(ed_sweep_other(
+        &edit, plan->edits, spec, reinterpret_cast(const ByteSlice*, plan->slices.data), plan->kept
+    ));
+    if (is_issuer) {
         ed_swap_set(&edit, &plan->edits);
     }
-    if (status == STATUS_OK) {
-        status = ed_changes_finish(&edit, !is_issuer, ASSOC_AFTER);
-    }
-    if (status == STATUS_OK) {
-        status = ed_group_commit(&edit);
-    }
-    return status;
+    TRY(ed_changes_finish(&edit, !is_issuer, ASSOC_AFTER));
+    return ed_group_commit(&edit);
 }
 
 /**
@@ -981,7 +957,7 @@ static void publish_result(
  * @param byte byte value to classify.
  * @return true when the top two bits match a UTF-8 continuation byte.
  */
-[[nodiscard]] static bool is_continuation(uint8_t byte) {
+[[nodiscard]] static bool is_continuation(u8 byte) {
     return (byte & 0xC0U) == 0x80U;
 }
 
@@ -993,23 +969,26 @@ static void publish_result(
  * @param old_len byte length of old_bytes.
  * @param new_bytes formatted buffer bytes, must not be null when new_len is nonzero.
  * @param new_len byte length of new_bytes.
- * @return UTF-8-aligned shared prefix length in bytes.
+ * @return utf-8-aligned shared prefix length in bytes.
  */
-[[nodiscard]] static uint64_t common_utf8_prefix(
-    const uint8_t* old_bytes,
-    uint64_t old_len,
-    const uint8_t* new_bytes,
-    uint64_t new_len
+[[nodiscard]] static u64 common_utf8_prefix(
+    const u8* old_bytes,
+    u64 old_len,
+    const u8* new_bytes,
+    u64 new_len
 ) {
     assert(old_len == 0 || old_bytes != nullptr);
     assert(new_len == 0 || new_bytes != nullptr);
 
-    const uint64_t limit = min_u64(old_len, new_len);
-    uint64_t prefix = 0;
+    const u64 limit = min_u64(old_len, new_len);
+    u64 prefix = 0;
     while (prefix < limit && old_bytes[prefix] == new_bytes[prefix]) {
         prefix += 1U;
     }
-    while (prefix > 0 && prefix < old_len && is_continuation(old_bytes[prefix])) {
+    while (prefix > 0 && prefix < old_len) {
+        if (!is_continuation(old_bytes[prefix])) {
+            break;
+        }
         prefix -= 1U;
     }
     return prefix;
@@ -1024,22 +1003,24 @@ static void publish_result(
  * @param new_bytes formatted buffer bytes, must not be null when new_len is nonzero.
  * @param new_len byte length of new_bytes.
  * @param prefix shared prefix byte length that suffix matching must not cross.
- * @return UTF-8-aligned shared suffix length in bytes.
+ * @return utf-8-aligned shared suffix length in bytes.
  */
-[[nodiscard]] static uint64_t common_utf8_suffix(
-    const uint8_t* old_bytes,
-    uint64_t old_len,
-    const uint8_t* new_bytes,
-    uint64_t new_len,
-    uint64_t prefix
+[[nodiscard]] static u64 common_utf8_suffix(
+    const u8* old_bytes,
+    u64 old_len,
+    const u8* new_bytes,
+    u64 new_len,
+    u64 prefix
 ) {
     assert(old_len == 0 || old_bytes != nullptr);
     assert(new_len == 0 || new_bytes != nullptr);
 
-    const uint64_t limit = min_u64(old_len, new_len);
-    uint64_t suffix = 0;
-    while (suffix < limit - prefix
-           && old_bytes[old_len - 1U - suffix] == new_bytes[new_len - 1U - suffix]) {
+    const u64 limit = min_u64(old_len, new_len);
+    u64 suffix = 0;
+    while (suffix < limit - prefix) {
+        if (old_bytes[old_len - 1U - suffix] != new_bytes[new_len - 1U - suffix]) {
+            break;
+        }
         suffix += 1U;
     }
     while (suffix > 0 && is_continuation(old_bytes[old_len - suffix])) {
@@ -1074,12 +1055,12 @@ static void publish_result(
         return status;
     }
 
-    const uint8_t* old_bytes = batch->input.data;
-    const uint64_t old_len = batch->input.len;
-    const uint8_t* new_bytes = plan.text.data;
-    const uint64_t new_len = plan.text.len;
-    const uint64_t prefix = common_utf8_prefix(old_bytes, old_len, new_bytes, new_len);
-    const uint64_t suffix = common_utf8_suffix(old_bytes, old_len, new_bytes, new_len, prefix);
+    const u8* old_bytes = batch->input.data;
+    const u64 old_len = batch->input.len;
+    const u8* new_bytes = plan.text.data;
+    const u64 new_len = plan.text.len;
+    const u64 prefix = common_utf8_prefix(old_bytes, old_len, new_bytes, new_len);
+    const u64 suffix = common_utf8_suffix(old_bytes, old_len, new_bytes, new_len, prefix);
 
     if (prefix == old_len && old_len == new_len) {
         batch->format_ok = true;
@@ -1095,7 +1076,7 @@ static void publish_result(
         status = sel_set_push(plan.edits, sel_from_range(prefix, old_len - suffix, true));
     }
     if (status == STATUS_OK) {
-        status = heap_buf_append(&plan.slices, &middle, (uint64_t)sizeof(middle));
+        status = heap_buf_append(&plan.slices, &middle, static_cast(u64, sizeof(middle)));
     }
     plan.kept = 1;
     plan.primary = 0;
@@ -1142,7 +1123,7 @@ static void publish_result(
         return format_status;
     }
 
-    uint64_t dropped = batch->dropped;
+    u64 dropped = batch->dropped;
     ApplyPlan plan;
     plan_init(&plan);
     ExecStatus status = plan_build(batch, &plan, &dropped);
@@ -1222,22 +1203,23 @@ static void publish_result(
     if (entry.revents == 0) {
         return STATUS_OK;
     }
-    const uint32_t index = entry.tag >> FILTER_TAG_STREAM_BITS;
-    const uint32_t stream = entry.tag & FILTER_TAG_STREAM_MASK;
+    const u32 index = entry.tag >> FILTER_TAG_STREAM_BITS;
+    const u32 stream = entry.tag & FILTER_TAG_STREAM_MASK;
     if (index >= target_count(batch) || stream >= PROC_STREAM_COUNT) {
         return STATUS_OK;
     }
 
     FilterTarget* target = target_at(batch, index);
+    const ProcStream proc_stream = static_cast(ProcStream, stream);
     const bool valid_target = target->state == FILTER_TARGET_RUNNING
-                              && process_stream_fd(target->proc, (ProcStream)stream) == entry.fd;
+                              && process_stream_fd(target->proc, proc_stream) == entry.fd;
     if (!valid_target) {
         return STATUS_OK;
     }
 
     ExecStatus status = STATUS_OK;
     DrainResult drained = DRAIN_OK;
-    switch ((ProcStream)stream) {
+    switch (proc_stream) {
     case PROC_STDIN:
         status = feed_stdin(batch, target);
         break;
@@ -1272,7 +1254,7 @@ static void publish_result(
 [[nodiscard]] ExecStatus editor_handle_poll(
     Workspace* workspace,
     const PollEntry* ready,
-    uint32_t count,
+    u32 count,
     bool* out_changed
 ) {
     assert(workspace != nullptr);
@@ -1281,7 +1263,7 @@ static void publish_result(
 
     FilterBatch* batch = &workspace->filter;
     *out_changed = false;
-    for (uint32_t index = 0; index < count && batch->phase == FILTER_RUNNING; index += 1U) {
+    for (u32 index = 0; index < count && batch->phase == FILTER_RUNNING; index += 1U) {
         bool stop = false;
         const ExecStatus status =
             service_ready_entry(workspace, batch, ready[index], out_changed, &stop);
@@ -1298,39 +1280,44 @@ static void publish_result(
  *
  * @param workspace active workspace, must not be null.
  * @param out destination poll entry array, must not be null when capacity is nonzero.
- * @param cap maximum number of entries to write.
+ * @param capacity maximum number of entries to write.
  * @return number of poll descriptors written.
  */
-[[nodiscard]] uint32_t editor_poll_fds(const Workspace* workspace, PollEntry* out, uint32_t cap) {
+[[nodiscard]] u32 editor_poll_fds(const Workspace* workspace, PollEntry* out, u32 capacity) {
     assert(workspace != nullptr);
-    assert(cap == 0 || out != nullptr);
+    assert(capacity == 0 || out != nullptr);
 
     const FilterBatch* batch = &workspace->filter;
     if (batch->phase != FILTER_RUNNING) {
         return 0;
     }
 
-    uint32_t written = 0;
-    const uint64_t count = target_count(batch);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    u32 written = 0;
+    const u64 count = target_count(batch);
+    for (u64 index = 0; index < count; index += 1U) {
         const FilterTarget* target = target_at_const(batch, index);
         if (target->state != FILTER_TARGET_RUNNING) {
             continue;
         }
-        for (uint32_t stream = 0; stream < PROC_STREAM_COUNT; stream += 1U) {
-            const int32_t stream_fd = process_stream_fd(target->proc, (ProcStream)stream);
+        for (u32 stream = 0; stream < PROC_STREAM_COUNT; stream += 1U) {
+            const ProcStream proc_stream = static_cast(ProcStream, stream);
+            const i32 stream_fd = process_stream_fd(target->proc, proc_stream);
             if (stream_fd < 0) {
                 continue;
             }
-            if (written >= cap) {
+            if (written >= capacity) {
                 return written;
             }
             assert(index < (UINT32_MAX >> FILTER_TAG_STREAM_BITS));
+            u16 events = PROC_POLL_IN;
+            if (proc_stream == PROC_STDIN) {
+                events = PROC_POLL_OUT;
+            }
             out[written] = (PollEntry){
                 .fd = stream_fd,
-                .events = stream == (uint32_t)PROC_STDIN ? PROC_POLL_OUT : PROC_POLL_IN,
+                .events = events,
                 .revents = 0,
-                .tag = (u32_from_u64(index) << FILTER_TAG_STREAM_BITS) | stream,
+                .tag = (narrow_u32(index) << FILTER_TAG_STREAM_BITS) | stream,
             };
             written += 1U;
         }
@@ -1345,7 +1332,7 @@ static void publish_result(
  * @param workspace active workspace, must not be null.
  * @return timeout in milliseconds, zero when ready to apply, or negative one.
  */
-[[nodiscard]] int32_t editor_poll_timeout_ms(const Workspace* workspace) {
+[[nodiscard]] i32 editor_poll_timeout_ms(const Workspace* workspace) {
     assert(workspace != nullptr);
 
     const FilterBatch* batch = &workspace->filter;
@@ -1353,10 +1340,13 @@ static void publish_result(
     case FILTER_IDLE:
         return -1;
     case FILTER_READY:
-        return ws_buffer_const(workspace, batch->buffer)->group_open ? -1 : 0;
+        if (ws_buffer_const(workspace, batch->buffer)->group_open) {
+            return -1;
+        }
+        return 0;
     case FILTER_RUNNING: {
-        const uint64_t count = target_count(batch);
-        for (uint64_t index = 0; index < count; index += 1U) {
+        const u64 count = target_count(batch);
+        for (u64 index = 0; index < count; index += 1U) {
             const FilterTarget* target = target_at_const(batch, index);
             if (has_live_child(target) && outputs_closed(target)) {
                 return FILTER_REAP_POLL_MS;
@@ -1393,7 +1383,7 @@ static void publish_result(
 
     View* view = ws_focused_view(workspace);
     const BufferSlot* slot = ws_focused_buffer(workspace);
-    const uint64_t count = sel_set_count(view->sel);
+    const u64 count = sel_set_count(view->sel);
     assert(count > 0);
 
     batch->kind = kind;
@@ -1402,7 +1392,7 @@ static void publish_result(
     batch->primary = sel_set_primary_index(view->sel);
     ExecStatus status = heap_buf_append(&batch->command, command.ptr, command.len);
     if (status == STATUS_OK) {
-        status = heap_buf_resize(&batch->targets, count * (uint64_t)sizeof(FilterTarget));
+        status = heap_buf_resize(&batch->targets, count * static_cast(u64, sizeof(FilterTarget)));
     }
     if (status != STATUS_OK) {
         batch->targets.len = 0;
@@ -1411,7 +1401,7 @@ static void publish_result(
     }
 
     const Selection* items = sel_set_items(view->sel);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    for (u64 index = 0; index < count; index += 1U) {
         status =
             target_init(target_at(batch, index), sel_start(items[index]), sel_end(items[index]));
         if (status != STATUS_OK) {
@@ -1461,7 +1451,7 @@ static void publish_result(
     }
 
     const BufferSlot* slot = ws_focused_buffer(workspace);
-    const uint64_t total_bytes = buffer_total_bytes(slot->buf);
+    const u64 total_bytes = buffer_total_bytes(slot->buf);
     if (total_bytes == 0 || slot->group_open) {
         return STATUS_OK;
     }
@@ -1471,7 +1461,7 @@ static void publish_result(
     batch->view = workspace->focus;
     ExecStatus status = heap_buf_append(&batch->command, command.ptr, command.len);
     if (status == STATUS_OK) {
-        status = heap_buf_resize(&batch->targets, (uint64_t)sizeof(FilterTarget));
+        status = heap_buf_resize(&batch->targets, static_cast(u64, sizeof(FilterTarget)));
     }
     if (status == STATUS_OK) {
         status = target_init(target_at(batch, 0), 0, total_bytes);
@@ -1606,16 +1596,16 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
     FilterBatch* batch = &workspace->filter;
     batch->stale = true;
     const Buffer* buffer = ws_buffer_const(workspace, batch->buffer)->buf;
-    const uint64_t total = buffer_total_bytes(buffer);
-    const uint64_t count = target_count(batch);
-    for (uint64_t index = 0; index < count; index += 1U) {
+    const u64 total = buffer_total_bytes(buffer);
+    const u64 count = target_count(batch);
+    for (u64 index = 0; index < count; index += 1U) {
         FilterTarget* target = target_at(batch, index);
         if (target->state == FILTER_TARGET_DROPPED) {
             continue;
         }
         const bool was_empty = target->start == target->end;
-        uint64_t start = 0;
-        uint64_t end = 0;
+        u64 start = 0;
+        u64 end = 0;
         if (was_empty) {
             start = pos_map_apply(map, target->start, ASSOC_BEFORE);
             end = start;
@@ -1630,7 +1620,11 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
             continue;
         }
         target->start = start;
-        target->end = was_empty ? start : end;
+        if (was_empty) {
+            target->end = start;
+        } else {
+            target->end = end;
+        }
     }
     return STATUS_OK;
 }
@@ -1680,7 +1674,7 @@ static void drop_target(FilterBatch* batch, FilterTarget* target) {
     Workspace* workspace,
     BufferId buffer,
     const UndoStep* steps,
-    uint64_t count
+    u64 count
 ) {
     assert(workspace != nullptr);
     assert(count == 0 || steps != nullptr);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -12,12 +12,10 @@
 #include "core/types.h"
 #include "editor/workspace.h"
 
-#include <stdint.h>
-
-constexpr uint32_t FILTER_JOBS_MAX = 128;
-constexpr uint32_t FILTER_STDERR_CAP = 4096;
-constexpr uint64_t FILTER_OUTPUT_CAP = 512ULL * 1024ULL * 1024ULL;
-constexpr int32_t FILTER_REAP_POLL_MS = 5;
+constexpr u32 FILTER_JOBS_MAX = 128;
+constexpr u32 FILTER_STDERR_CAP = 4096;
+constexpr u64 FILTER_OUTPUT_CAP = 512ULL * 1024ULL * 1024ULL;
+constexpr i32 FILTER_REAP_POLL_MS = 5;
 
 static_assert(3U * FILTER_JOBS_MAX <= PROC_POLL_MAX - 2U);
 
@@ -129,7 +127,7 @@ void filter_destroy(Workspace* workspace);
     Workspace* workspace,
     BufferId buffer,
     const UndoStep* steps,
-    uint64_t count
+    u64 count
 );
 
 /**
@@ -140,7 +138,7 @@ void filter_destroy(Workspace* workspace);
  * @param out_done output count of finished and dropped targets, must not be null.
  * @param out_total output total target count in the batch, must not be null.
  */
-void filter_progress(const Workspace* workspace, uint64_t* out_done, uint64_t* out_total);
+void filter_progress(const Workspace* workspace, u64* out_done, u64* out_total);
 
 /**
  * reports whether an asynchronous filter batch is currently active or waiting
@@ -157,10 +155,10 @@ void filter_progress(const Workspace* workspace, uint64_t* out_done, uint64_t* o
  *
  * @param workspace active workspace, must not be null.
  * @param out destination poll entry array, must not be null when capacity is nonzero.
- * @param cap maximum number of entries to write.
+ * @param capacity maximum number of entries to write.
  * @return number of poll descriptors written.
  */
-[[nodiscard]] uint32_t editor_poll_fds(const Workspace* workspace, PollEntry* out, uint32_t cap);
+[[nodiscard]] u32 editor_poll_fds(const Workspace* workspace, PollEntry* out, u32 capacity);
 
 /**
  * returns the maximum poll sleep timeout in milliseconds required by the
@@ -169,7 +167,7 @@ void filter_progress(const Workspace* workspace, uint64_t* out_done, uint64_t* o
  * @param workspace active workspace, must not be null.
  * @return timeout in milliseconds, zero when ready to apply, or negative one.
  */
-[[nodiscard]] int32_t editor_poll_timeout_ms(const Workspace* workspace);
+[[nodiscard]] i32 editor_poll_timeout_ms(const Workspace* workspace);
 
 /**
  * services ready child descriptors, reaps exited processes, spawns queued
@@ -184,6 +182,6 @@ void filter_progress(const Workspace* workspace, uint64_t* out_done, uint64_t* o
 [[nodiscard]] ExecStatus editor_handle_poll(
     Workspace* workspace,
     const PollEntry* ready,
-    uint32_t count,
+    u32 count,
     bool* out_changed
 );

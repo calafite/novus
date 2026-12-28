@@ -1,14 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "editor/mouse.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"
 #include "core/arena.h"
-#include "core/mem.h"
 #include "core/slab.h"
 #include "core/types.h"
 #include "editor/complete.h"
@@ -28,15 +27,49 @@
 #include "ui/tree_view.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint32_t BORDER_RATIO_MAX = 65535;
+constexpr u32 BORDER_RATIO_MAX = 65535;
 
 typedef struct {
-    uint64_t line_index;
-    uint64_t line_start;
-    uint64_t row;
+    u64 line_index;
+    u64 line_start;
+    u64 row;
 } AnchorPosition;
+
+/**
+ * clamps an unsigned 16-bit coordinate to the inclusive range from low to high.
+ *
+ * @param value coordinate to clamp.
+ * @param low inclusive lower bound.
+ * @param high inclusive upper bound.
+ * @return clamped coordinate within bounds.
+ */
+[[nodiscard]] static u16 clamp_u16(u16 value, u16 low, u16 high) {
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+/**
+ * returns the number of visual rows occupied by a logical line under the
+ * current layout wrap configuration.
+ *
+ * @param env layout environment for the target view, must not be null.
+ * @param line_start byte offset of the logical line start.
+ * @return visual row count, at least one.
+ */
+[[nodiscard]] static u64 visual_row_count(const LayoutEnv* env, u64 line_start) {
+    assert(env != nullptr);
+
+    if (env->cfg.wrap) {
+        return layout_count_visual_rows(env, line_start);
+    }
+    return 1U;
+}
 
 /**
  * reports whether a terminal cell coordinate falls inside a screen rectangle.
@@ -47,9 +80,10 @@ typedef struct {
  * @return true when the cell lies within the rectangle bounds.
  */
 [[nodiscard]] static bool rect_contains(ViewRect rect, u16 column, u16 row) {
-    const bool in_column =
-        column >= rect.x && static_cast(u32, column) < static_cast(u32, rect.x) + rect.w;
-    const bool in_row = row >= rect.y && static_cast(u32, row) < static_cast(u32, rect.y) + rect.h;
+    const u32 right = static_cast(u32, rect.x) + rect.w;
+    const u32 bottom = static_cast(u32, rect.y) + rect.h;
+    const bool in_column = column >= rect.x && static_cast(u32, column) < right;
+    const bool in_row = row >= rect.y && static_cast(u32, row) < bottom;
     return in_column && in_row;
 }
 
@@ -103,17 +137,17 @@ void mouse_state_destroy(MouseState* mouse) {
  * finds the visible workspace view whose screen rectangle contains a cell.
  *
  * @param workspace active workspace, must not be null.
- * @param col zero-based terminal column.
+ * @param column zero-based terminal column.
  * @param row zero-based terminal row.
  * @return matching view identifier, or the null view identifier if none matches.
  */
-[[nodiscard]] static ViewId view_at(const Workspace* workspace, uint16_t col, uint16_t row) {
+[[nodiscard]] static ViewId view_at(const Workspace* workspace, u16 column, u16 row) {
     assert(workspace != nullptr);
 
     for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
          view_id = ws_view_next_id(workspace, view_id)) {
         const View* view = ws_view_const(workspace, view_id);
-        if (ws_view_visible(view) && rect_contains(view->rect, col, row)) {
+        if (ws_view_visible(view) && rect_contains(view->rect, column, row)) {
             return view_id;
         }
     }
@@ -127,10 +161,10 @@ void mouse_state_destroy(MouseState* mouse) {
  * @param row zero-based terminal row.
  * @return true when the row is the bottom row of the view rectangle.
  */
-[[nodiscard]] static bool is_status_row(const View* view, uint16_t row) {
+[[nodiscard]] static bool is_status_row(const View* view, u16 row) {
     assert(view != nullptr);
 
-    return (uint32_t)row + 1U == (uint32_t)view->rect.y + view->rect.h;
+    return static_cast(u32, row) + 1U == static_cast(u32, view->rect.y) + view->rect.h;
 }
 
 /**
@@ -163,10 +197,7 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(workspace != nullptr);
 
     workspace->tree.focused = false;
-    const ExecStatus status = leave_insert_for_other_view(workspace, target);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    TRY(leave_insert_for_other_view(workspace, target));
     comp_close_popups(workspace);
     if (!view_id_eq(target, workspace->focus)) {
         ws_focus_view(workspace, target);
@@ -195,22 +226,70 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(context != nullptr);
 
     SelectionSet* set = context->view->sel;
-    ExecStatus status = STATUS_OK;
     if (add_cursor) {
-        status = sel_set_push(set, selection);
-        if (status == STATUS_OK) {
-            sel_set_set_primary(set, sel_set_count(set) - 1U);
-        }
+        TRY(sel_set_push(set, selection));
+        sel_set_set_primary(set, sel_set_count(set) - 1U);
     } else {
-        status = sel_set_assign_single(set, selection);
-    }
-    if (status != STATUS_OK) {
-        return status;
+        TRY(sel_set_assign_single(set, selection));
     }
 
     const bool keep_raw_range = context->ws->mode == MODE_INSERT || !as_cell;
-    status = keep_raw_range ? sel_set_normalize(set) : sel_collapse_to_cursor(context->buf, set);
-    return status == STATUS_OK ? ed_reset_goals(context) : status;
+    if (keep_raw_range) {
+        TRY(sel_set_normalize(set));
+    } else {
+        TRY(sel_collapse_to_cursor(context->buf, set));
+    }
+    return ed_reset_goals(context);
+}
+
+/**
+ * reports whether the unit immediately preceding start shares the target word
+ * category, storing it in out_unit when matched.
+ *
+ * @param scan initialized buffer scanner, must not be null.
+ * @param start byte offset to inspect before.
+ * @param category expected word category.
+ * @param out_unit destination for the preceding unit, must not be null.
+ * @return true when a preceding unit exists with the matching category.
+ */
+[[nodiscard]] static bool prev_unit_in_category(
+    Scan* scan,
+    u64 start,
+    WordCat category,
+    ScanUnit* out_unit
+) {
+    assert(scan != nullptr);
+    assert(out_unit != nullptr);
+
+    if (!scan_unit_before(scan, start, out_unit)) {
+        return false;
+    }
+    return word_category(*out_unit) == category;
+}
+
+/**
+ * reports whether the unit starting at offset shares the target word category,
+ * storing it in out_unit when matched.
+ *
+ * @param scan initialized buffer scanner, must not be null.
+ * @param offset byte offset to inspect.
+ * @param category expected word category.
+ * @param out_unit destination for the unit at offset, must not be null.
+ * @return true when a unit exists at offset with the matching category.
+ */
+[[nodiscard]] static bool next_unit_in_category(
+    Scan* scan,
+    u64 offset,
+    WordCat category,
+    ScanUnit* out_unit
+) {
+    assert(scan != nullptr);
+    assert(out_unit != nullptr);
+
+    if (!scan_unit_at(scan, offset, out_unit)) {
+        return false;
+    }
+    return word_category(*out_unit) == category;
 }
 
 /**
@@ -222,12 +301,12 @@ void mouse_state_destroy(MouseState* mouse) {
  * @param offset byte offset under the pointer.
  * @return forward selection spanning the unit group or cell.
  */
-[[nodiscard]] static Selection word_at(const Buffer* buffer, uint64_t offset) {
+[[nodiscard]] static Selection word_at(const Buffer* buffer, u64 offset) {
     assert(buffer != nullptr);
 
     Scan scan = { 0 };
     scan_init(&scan, buffer);
-    const uint64_t snapped = scan_snap(&scan, offset);
+    const u64 snapped = scan_snap(&scan, offset);
     ScanUnit unit = { 0 };
     if (!scan_unit_at(&scan, snapped, &unit)) {
         return scan_cell(&scan, snapped);
@@ -237,13 +316,13 @@ void mouse_state_destroy(MouseState* mouse) {
         return scan_cell(&scan, snapped);
     }
 
-    uint64_t start = unit.start;
-    uint64_t end = unit.end;
+    u64 start = unit.start;
+    u64 end = unit.end;
     ScanUnit neighbor = { 0 };
-    while (scan_unit_before(&scan, start, &neighbor) && word_category(neighbor) == category) {
+    while (prev_unit_in_category(&scan, start, category, &neighbor)) {
         start = neighbor.start;
     }
-    while (scan_unit_at(&scan, end, &neighbor) && word_category(neighbor) == category) {
+    while (next_unit_in_category(&scan, end, category, &neighbor)) {
         end = neighbor.end;
     }
     return sel_from_range(start, end, true);
@@ -254,17 +333,12 @@ void mouse_state_destroy(MouseState* mouse) {
  * buffer byte offset.
  *
  * @param context edit context for the target view, must not be null.
- * @param col zero-based terminal column.
+ * @param column zero-based terminal column.
  * @param row zero-based terminal row.
  * @param out_offset destination for the resolved buffer byte offset, must not be null.
  * @return success on hit test, or a layout or buffer read error.
  */
-[[nodiscard]] static ExecStatus hit_byte(
-    EditCtx* context,
-    uint16_t col,
-    uint16_t row,
-    uint64_t* out_offset
-) {
+[[nodiscard]] static ExecStatus hit_byte(EditCtx* context, u16 column, u16 row, u64* out_offset) {
     assert(context != nullptr);
     assert(out_offset != nullptr);
 
@@ -272,10 +346,10 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(rect.w > 0);
     assert(rect.h > 0);
     const LayoutEnv env = editor_layout_env(context);
-    const uint16_t last_col = u16_from_u32((uint32_t)rect.x + rect.w - 1U);
-    const uint16_t last_row = u16_from_u32((uint32_t)rect.y + rect.h - 1U);
-    const uint16_t clamped_col = col < rect.x ? rect.x : (col > last_col ? last_col : col);
-    const uint16_t clamped_row = row < rect.y ? rect.y : (row > last_row ? last_row : row);
+    const u16 last_col = narrow_u16(static_cast(u32, rect.x) + rect.w - 1U);
+    const u16 last_row = narrow_u16(static_cast(u32, rect.y) + rect.h - 1U);
+    const u16 clamped_col = clamp_u16(column, rect.x, last_col);
+    const u16 clamped_row = clamp_u16(row, rect.y, last_row);
     return layout_hit_test(
         &env, rect, &context->view->anchor, (LayoutCell){ clamped_col, clamped_row }, out_offset
     );
@@ -290,23 +364,25 @@ void mouse_state_destroy(MouseState* mouse) {
  * @param now_ns monotonic timestamp in nanoseconds.
  * @return updated click count of one or two.
  */
-[[nodiscard]] static uint8_t count_click(
-    MouseState* mouse,
-    const InputEvent* event,
-    uint64_t now_ns
-) {
+[[nodiscard]] static u8 count_click(MouseState* mouse, const InputEvent* event, u64 now_ns) {
     assert(mouse != nullptr);
     assert(event != nullptr);
 
-    const uint16_t col = u16_from_u32(event->as.mouse.column);
-    const uint16_t row = u16_from_u32(event->as.mouse.row);
-    const bool same_cell = mouse->last_col == col && mouse->last_row == row;
-    const bool within_window =
-        now_ns >= mouse->last_press_ns && now_ns - mouse->last_press_ns <= MOUSE_DOUBLE_CLICK_NS;
-    const bool repeat = mouse->clicks == 1U && same_cell && within_window;
-    mouse->clicks = repeat ? 2U : 1U;
+    const u16 column = narrow_u16(event->as.mouse.column);
+    const u16 row = narrow_u16(event->as.mouse.row);
+    const bool same_cell = mouse->last_col == column && mouse->last_row == row;
+    bool within_window = false;
+    if (now_ns >= mouse->last_press_ns) {
+        within_window = now_ns - mouse->last_press_ns <= MOUSE_DOUBLE_CLICK_NS;
+    }
+    const bool first_match = mouse->clicks == 1U && same_cell;
+    if (first_match && within_window) {
+        mouse->clicks = 2U;
+    } else {
+        mouse->clicks = 1U;
+    }
     mouse->last_press_ns = now_ns;
-    mouse->last_col = col;
+    mouse->last_col = column;
     mouse->last_row = row;
     return mouse->clicks;
 }
@@ -323,7 +399,7 @@ void mouse_state_destroy(MouseState* mouse) {
 [[nodiscard]] static bool consume_double_click(
     MouseState* mouse,
     const InputEvent* event,
-    uint64_t now_ns
+    u64 now_ns
 ) {
     assert(mouse != nullptr);
     assert(event != nullptr);
@@ -341,22 +417,26 @@ void mouse_state_destroy(MouseState* mouse) {
  *
  * @param env layout environment for the target view, must not be null.
  * @param anchor scroll anchor to resolve, must not be null.
- * @param out_pos destination for the resolved anchor position, must not be null.
+ * @param out_position destination for the resolved anchor position, must not be null.
  * @return success on lookup, or a buffer offset lookup error.
  */
 [[nodiscard]] static ExecStatus anchor_position(
     const LayoutEnv* env,
     const ScrollAnchor* anchor,
-    AnchorPosition* out_pos
+    AnchorPosition* out_position
 ) {
     assert(env != nullptr);
     assert(anchor != nullptr);
-    assert(out_pos != nullptr);
+    assert(out_position != nullptr);
 
-    const uint64_t clamped_byte = min_u64(anchor->top_line_byte, buffer_total_bytes(env->buf));
-    const ExecStatus status =
-        buffer_byte_to_line(env->buf, clamped_byte, &out_pos->line_index, &out_pos->line_start);
-    out_pos->row = env->cfg.wrap ? anchor->top_visual_row : 0U;
+    const u64 clamped_byte = min_u64(anchor->top_line_byte, buffer_total_bytes(env->buf));
+    const ExecStatus status = buffer_byte_to_line(
+        env->buf, clamped_byte, &out_position->line_index, &out_position->line_start
+    );
+    out_position->row = 0U;
+    if (env->cfg.wrap) {
+        out_position->row = anchor->top_visual_row;
+    }
     return status;
 }
 
@@ -372,33 +452,39 @@ void mouse_state_destroy(MouseState* mouse) {
 [[nodiscard]] static ExecStatus scroll_anchor_down(
     const LayoutEnv* env,
     ScrollAnchor* anchor,
-    uint64_t rows
+    u64 rows
 ) {
     assert(env != nullptr);
     assert(anchor != nullptr);
 
-    AnchorPosition pos = { 0 };
-    ExecStatus status = anchor_position(env, anchor, &pos);
-    const uint64_t line_count = buffer_line_count(env->buf);
+    AnchorPosition position = { 0 };
+    ExecStatus status = anchor_position(env, anchor, &position);
+    const u64 line_count = buffer_line_count(env->buf);
     while (status == STATUS_OK && rows > 0) {
-        const uint64_t in_line = env->cfg.wrap ? layout_count_visual_rows(env, pos.line_start) : 1U;
+        const u64 in_line = visual_row_count(env, position.line_start);
         assert(in_line >= 1U);
-        const uint64_t room = in_line > pos.row ? in_line - pos.row - 1U : 0U;
+        u64 room = 0U;
+        if (in_line > position.row) {
+            room = in_line - position.row - 1U;
+        }
         if (rows <= room) {
-            pos.row += rows;
+            position.row += rows;
             break;
         }
-        if (pos.line_index + 1U >= line_count) {
-            pos.row = in_line - 1U;
+        if (position.line_index + 1U >= line_count) {
+            position.row = in_line - 1U;
             break;
         }
         rows -= room + 1U;
-        pos.line_index += 1U;
-        pos.row = 0;
-        status = buffer_line_start(env->buf, pos.line_index, &pos.line_start);
+        position.line_index += 1U;
+        position.row = 0;
+        status = buffer_line_start(env->buf, position.line_index, &position.line_start);
     }
-    anchor->top_line_byte = pos.line_start;
-    anchor->top_visual_row = env->cfg.wrap ? pos.row : 0U;
+    anchor->top_line_byte = position.line_start;
+    anchor->top_visual_row = 0U;
+    if (env->cfg.wrap) {
+        anchor->top_visual_row = position.row;
+    }
     return status;
 }
 
@@ -414,34 +500,36 @@ void mouse_state_destroy(MouseState* mouse) {
 [[nodiscard]] static ExecStatus scroll_anchor_up(
     const LayoutEnv* env,
     ScrollAnchor* anchor,
-    uint64_t rows
+    u64 rows
 ) {
     assert(env != nullptr);
     assert(anchor != nullptr);
 
-    AnchorPosition pos = { 0 };
-    ExecStatus status = anchor_position(env, anchor, &pos);
+    AnchorPosition position = { 0 };
+    ExecStatus status = anchor_position(env, anchor, &position);
     while (status == STATUS_OK && rows > 0) {
-        if (pos.row >= rows) {
-            pos.row -= rows;
+        if (position.row >= rows) {
+            position.row -= rows;
             break;
         }
-        if (pos.line_index == 0) {
-            pos.row = 0;
+        if (position.line_index == 0) {
+            position.row = 0;
             break;
         }
-        rows -= pos.row + 1U;
-        pos.line_index -= 1U;
-        status = buffer_line_start(env->buf, pos.line_index, &pos.line_start);
+        rows -= position.row + 1U;
+        position.line_index -= 1U;
+        status = buffer_line_start(env->buf, position.line_index, &position.line_start);
         if (status == STATUS_OK) {
-            const uint64_t in_line =
-                env->cfg.wrap ? layout_count_visual_rows(env, pos.line_start) : 1U;
+            const u64 in_line = visual_row_count(env, position.line_start);
             assert(in_line >= 1U);
-            pos.row = in_line - 1U;
+            position.row = in_line - 1U;
         }
     }
-    anchor->top_line_byte = pos.line_start;
-    anchor->top_visual_row = env->cfg.wrap ? pos.row : 0U;
+    anchor->top_line_byte = position.line_start;
+    anchor->top_visual_row = 0U;
+    if (env->cfg.wrap) {
+        anchor->top_visual_row = position.row;
+    }
     return status;
 }
 
@@ -474,7 +562,7 @@ void mouse_state_destroy(MouseState* mouse) {
 [[nodiscard]] static ExecStatus cursor_byte_of(
     const EditCtx* context,
     Arena* frame,
-    uint64_t* out_offset
+    u64* out_offset
 ) {
     assert(context != nullptr);
     assert(frame != nullptr);
@@ -506,33 +594,46 @@ void mouse_state_destroy(MouseState* mouse) {
     EditCtx* context,
     ViewRect rect,
     const LayoutEnv* env,
-    uint64_t cursor,
+    u64 cursor,
     bool above
 ) {
     assert(context != nullptr);
     assert(env != nullptr);
     assert(rect.h > 0);
 
-    uint64_t line_index = 0;
-    uint64_t line_start = 0;
-    ExecStatus status = buffer_byte_to_line(context->buf, cursor, &line_index, &line_start);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    u64 line_index = 0;
+    u64 line_start = 0;
+    TRY(buffer_byte_to_line(context->buf, cursor, &line_index, &line_start));
 
     const VisualPos visual = layout_byte_to_visual(env, line_start, cursor);
-    const uint16_t gutter = layout_gutter_width(context->buf, &env->cfg, rect.w);
+    const u16 gutter = layout_gutter_width(context->buf, &env->cfg, rect.w);
     const ScrollAnchor* anchor = &context->view->anchor;
-    const uint64_t horiz_col = env->cfg.wrap ? 0U : anchor->horiz_col;
-    const uint64_t raw_rel = visual.col > horiz_col ? visual.col - horiz_col : 0U;
-    const uint32_t text_cols = rect.w > gutter ? (uint32_t)rect.w - gutter : 0U;
-    const uint64_t rel_col = min_u64(raw_rel, text_cols > 0 ? text_cols - 1U : 0U);
-    const uint16_t target_col = u16_from_u32((uint32_t)rect.x + gutter + (uint32_t)rel_col);
-    const uint16_t target_row = above ? rect.y : u16_from_u32((uint32_t)rect.y + rect.h - 1U);
+    u64 horiz_col = anchor->horiz_col;
+    if (env->cfg.wrap) {
+        horiz_col = 0U;
+    }
+    u64 raw_rel = 0U;
+    if (visual.col > horiz_col) {
+        raw_rel = visual.col - horiz_col;
+    }
+    u32 text_cols = 0U;
+    if (rect.w > gutter) {
+        text_cols = static_cast(u32, rect.w) - gutter;
+    }
+    u32 max_rel = 0U;
+    if (text_cols > 0U) {
+        max_rel = text_cols - 1U;
+    }
+    const u64 rel_col = min_u64(raw_rel, max_rel);
+    const u16 target_col = narrow_u16(static_cast(u32, rect.x) + gutter + narrow_u32(rel_col));
+    u16 target_row = narrow_u16(static_cast(u32, rect.y) + rect.h - 1U);
+    if (above) {
+        target_row = rect.y;
+    }
 
-    uint64_t byte = 0;
-    status = layout_hit_test(env, rect, anchor, (LayoutCell){ target_col, target_row }, &byte);
-    return status == STATUS_OK ? set_cursor(context, sel_point(byte), false, true) : status;
+    u64 byte = 0;
+    TRY(layout_hit_test(env, rect, anchor, (LayoutCell){ target_col, target_row }, &byte));
+    return set_cursor(context, sel_point(byte), false, true);
 }
 
 /**
@@ -549,17 +650,11 @@ void mouse_state_destroy(MouseState* mouse) {
 
     const ViewRect rect = editor_view_rect(context);
     const LayoutEnv env = editor_layout_env(context);
-    uint64_t cursor = 0;
-    ExecStatus status = cursor_byte_of(context, frame, &cursor);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    u64 cursor = 0;
+    TRY(cursor_byte_of(context, frame, &cursor));
 
     ScrollAnchor probe = context->view->anchor;
-    status = layout_ensure_cursor_visible(&env, rect.h, &probe, cursor);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    TRY(layout_ensure_cursor_visible(&env, rect.h, &probe, cursor));
 
     const ScrollAnchor* anchor = &context->view->anchor;
     const bool already_visible = probe.top_line_byte == anchor->top_line_byte
@@ -585,7 +680,7 @@ void mouse_state_destroy(MouseState* mouse) {
 [[nodiscard]] static ExecStatus scroll_view(
     Workspace* workspace,
     ViewId view_id,
-    int32_t rows,
+    i32 rows,
     Arena* frame
 ) {
     assert(workspace != nullptr);
@@ -597,10 +692,10 @@ void mouse_state_destroy(MouseState* mouse) {
     }
     const LayoutEnv env = editor_layout_env(&context);
     ScrollAnchor next = context.view->anchor;
-    const ExecStatus status = rows > 0 ? scroll_anchor_down(&env, &next, (uint64_t)rows)
-                                       : scroll_anchor_up(&env, &next, (uint64_t)-(int64_t)rows);
-    if (status != STATUS_OK) {
-        return status;
+    if (rows > 0) {
+        TRY(scroll_anchor_down(&env, &next, static_cast(u64, rows)));
+    } else {
+        TRY(scroll_anchor_up(&env, &next, static_cast(u64, -static_cast(i64, rows))));
     }
     context.view->anchor = next;
     return keep_cursor_in_view(&context, frame);
@@ -621,30 +716,21 @@ void mouse_state_destroy(MouseState* mouse) {
     Workspace* workspace,
     const InputEvent* event,
     ViewId view_id,
-    uint64_t now_ns
+    u64 now_ns
 ) {
     assert(workspace != nullptr);
     assert(event != nullptr);
 
-    ExecStatus status = focus_view(workspace, view_id);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    TRY(focus_view(workspace, view_id));
     EditCtx context = editor_focus(workspace);
     if (workspace->mode == MODE_INSERT) {
-        status = ins_commit(&context);
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(ins_commit(&context));
     }
 
-    uint64_t byte = 0;
-    status = hit_byte(
-        &context, u16_from_u32(event->as.mouse.column), u16_from_u32(event->as.mouse.row), &byte
-    );
-    if (status != STATUS_OK) {
-        return status;
-    }
+    u64 byte = 0;
+    TRY(hit_byte(
+        &context, narrow_u16(event->as.mouse.column), narrow_u16(event->as.mouse.row), &byte
+    ));
 
     const bool double_click = consume_double_click(&workspace->mouse, event, now_ns);
     const bool add_cursor = (event->as.mouse.mods & KEY_MOD_ALT) != 0;
@@ -672,7 +758,7 @@ void mouse_state_destroy(MouseState* mouse) {
     Workspace* workspace,
     ViewId view_id,
     ViewRect rect,
-    uint16_t row,
+    u16 row,
     Arena* frame
 ) {
     assert(workspace != nullptr);
@@ -681,7 +767,7 @@ void mouse_state_destroy(MouseState* mouse) {
     if (row < rect.y) {
         return scroll_view(workspace, view_id, -1, frame);
     }
-    if ((uint32_t)row >= (uint32_t)rect.y + rect.h) {
+    if (static_cast(u32, row) >= static_cast(u32, rect.y) + rect.h) {
         return scroll_view(workspace, view_id, 1, frame);
     }
     return STATUS_OK;
@@ -713,19 +799,13 @@ void mouse_state_destroy(MouseState* mouse) {
 
     EditCtx context = editor_focus(workspace);
     const ViewRect rect = editor_view_rect(&context);
-    const uint16_t row = u16_from_u32(event->as.mouse.row);
-    ExecStatus status = scroll_drag_edge(workspace, view_id, rect, row, frame);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    const u16 row = narrow_u16(event->as.mouse.row);
+    TRY(scroll_drag_edge(workspace, view_id, rect, row, frame));
 
-    uint64_t byte = 0;
-    status = hit_byte(&context, u16_from_u32(event->as.mouse.column), row, &byte);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    u64 byte = 0;
+    TRY(hit_byte(&context, narrow_u16(event->as.mouse.column), row, &byte));
     if (workspace->mode == MODE_INSERT) {
-        const uint64_t anchor = workspace->mouse.anchor;
+        const u64 anchor = workspace->mouse.anchor;
         return sel_set_assign_single(
             context.view->sel, sel_from_range(anchor, byte, byte >= anchor)
         );
@@ -738,37 +818,41 @@ void mouse_state_destroy(MouseState* mouse) {
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
-    status = sel_set_assign_single(context.view->sel, selection);
-    return status == STATUS_OK ? ed_reset_goals(&context) : status;
+    TRY(sel_set_assign_single(context.view->sel, selection));
+    return ed_reset_goals(&context);
 }
 
 /**
  * finds a live vertical split border drawn at the given terminal cell.
  *
  * @param workspace active workspace, must not be null.
- * @param col zero-based terminal column.
+ * @param column zero-based terminal column.
  * @param row zero-based terminal row.
  * @param out_split destination for the matched split identifier, must not be null.
  * @return true when a vertical split divider occupies the cell.
  */
 [[nodiscard]] static bool vertical_border_at(
     const Workspace* workspace,
-    uint16_t col,
-    uint16_t row,
+    u16 column,
+    u16 row,
     SplitId* out_split
 ) {
     assert(workspace != nullptr);
     assert(out_split != nullptr);
 
-    for (uint32_t index = 1; index < slab_capacity(workspace->splits); index += 1U) {
+    for (u32 index = 1; index < slab_capacity(workspace->splits); index += 1U) {
         if (!slab_is_live(workspace->splits, index)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = index });
-        const bool on_border = node->kind == SPLIT_VERTICAL && node->has_border
-                               && node->border_x == col && row >= node->rect.y
-                               && (uint32_t)row < (uint32_t)node->rect.y + node->rect.h;
-        if (on_border) {
+        if (node->kind != SPLIT_VERTICAL || !node->has_border) {
+            continue;
+        }
+        if (node->border_x != column) {
+            continue;
+        }
+        const u32 node_bottom = static_cast(u32, node->rect.y) + node->rect.h;
+        if (row >= node->rect.y && static_cast(u32, row) < node_bottom) {
             *out_split = (SplitId){ .raw = index };
             return true;
         }
@@ -781,36 +865,42 @@ void mouse_state_destroy(MouseState* mouse) {
  * status cell.
  *
  * @param workspace active workspace, must not be null.
- * @param col zero-based terminal column.
+ * @param column zero-based terminal column.
  * @param row zero-based terminal row.
  * @param out_split destination for the matched split identifier, must not be null.
  * @return true when a horizontal split edge lies on the cell.
  */
 [[nodiscard]] static bool horizontal_edge_at(
     const Workspace* workspace,
-    uint16_t col,
-    uint16_t row,
+    u16 column,
+    u16 row,
     SplitId* out_split
 ) {
     assert(workspace != nullptr);
     assert(out_split != nullptr);
 
-    for (uint32_t index = 1; index < slab_capacity(workspace->splits); index += 1U) {
+    for (u32 index = 1; index < slab_capacity(workspace->splits); index += 1U) {
         if (!slab_is_live(workspace->splits, index)) {
             continue;
         }
         const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = index });
-        if (node->kind != SPLIT_HORIZONTAL || node->rect.w == 0 || node->rect.h == 0) {
+        if (node->kind != SPLIT_HORIZONTAL) {
+            continue;
+        }
+        if (node->rect.w == 0 || node->rect.h == 0) {
             continue;
         }
         const SplitNode* first = ws_split_node_const(workspace, node->first);
         const SplitNode* second = ws_split_node_const(workspace, node->second);
-        const bool split_shown = first->rect.h > 0 && second->rect.h > 0;
-        const uint32_t edge = (uint32_t)first->rect.y + first->rect.h;
-        const bool on_edge = split_shown && edge > 0 && (uint32_t)row + 1U == edge
-                             && col >= node->rect.x
-                             && (uint32_t)col < (uint32_t)node->rect.x + node->rect.w;
-        if (on_edge) {
+        if (first->rect.h == 0 || second->rect.h == 0) {
+            continue;
+        }
+        const u32 edge = static_cast(u32, first->rect.y) + first->rect.h;
+        if (edge == 0 || static_cast(u32, row) + 1U != edge) {
+            continue;
+        }
+        const u32 node_right = static_cast(u32, node->rect.x) + node->rect.w;
+        if (column >= node->rect.x && static_cast(u32, column) < node_right) {
             *out_split = (SplitId){ .raw = index };
             return true;
         }
@@ -822,10 +912,10 @@ void mouse_state_destroy(MouseState* mouse) {
  * updates the split ratio of a dragged split node and re-runs workspace layout.
  *
  * @param workspace active workspace, must not be null.
- * @param col current pointer column.
+ * @param column current pointer column.
  * @param row current pointer row.
  */
-static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
+static void border_drag(Workspace* workspace, u16 column, u16 row) {
     assert(workspace != nullptr);
 
     const SplitId split_id = { .raw = workspace->mouse.drag_split };
@@ -835,24 +925,29 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     }
 
     SplitNode* node = ws_split_node(workspace, split_id);
-    uint32_t span = 0;
-    uint32_t first = 0;
+    u32 span = 0;
+    u32 first = 0;
     if (workspace->mouse.border_vertical) {
         if (node->kind != SPLIT_VERTICAL || node->rect.w < 2U) {
             return;
         }
-        span = (uint32_t)node->rect.w - 1U;
-        first = col > node->rect.x ? (uint32_t)col - node->rect.x : 0U;
+        span = static_cast(u32, node->rect.w) - 1U;
+        if (column > node->rect.x) {
+            first = static_cast(u32, column) - node->rect.x;
+        }
     } else {
         if (node->kind != SPLIT_HORIZONTAL || node->rect.h < 1U) {
             return;
         }
         span = node->rect.h;
-        first = row + 1U > node->rect.y ? (uint32_t)row + 1U - node->rect.y : 0U;
+        const u32 row_end = static_cast(u32, row) + 1U;
+        if (row_end > node->rect.y) {
+            first = row_end - node->rect.y;
+        }
     }
     first = min_u32(first, span);
-    const uint32_t ratio = (first * WS_RATIO_DEN + span - 1U) / span;
-    node->ratio = u16_from_u32(max_u32(1U, min_u32(ratio, BORDER_RATIO_MAX)));
+    const u32 ratio = (first * WS_RATIO_DEN + span - 1U) / span;
+    node->ratio = narrow_u16(max_u32(1U, min_u32(ratio, BORDER_RATIO_MAX)));
     ws_relayout(workspace);
 }
 
@@ -869,10 +964,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
 
     if (workspace->mode == MODE_INSERT) {
         EditCtx context = editor_focus(workspace);
-        const ExecStatus escape_status = ins_escape(&context);
-        if (escape_status != STATUS_OK) {
-            return escape_status;
-        }
+        TRY(ins_escape(&context));
     }
     const bool armed = workspace->mouse.armed_close == buffer_id.raw;
     workspace->mouse.armed_close = 0;
@@ -906,13 +998,10 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
 
     workspace->mouse.armed_close = 0;
     workspace->tree.focused = false;
-    ExecStatus status = leave_insert_for_other_view(workspace, workspace->focus);
-    if (status == STATUS_OK && workspace->mode == MODE_INSERT) {
+    TRY(leave_insert_for_other_view(workspace, workspace->focus));
+    if (workspace->mode == MODE_INSERT) {
         EditCtx context = editor_focus(workspace);
-        status = ins_escape(&context);
-    }
-    if (status != STATUS_OK) {
-        return status;
+        TRY(ins_escape(&context));
     }
     comp_close_popups(workspace);
     return ws_set_view_buffer(workspace, workspace->focus, buffer_id);
@@ -934,8 +1023,8 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     if (!slab_is_live(workspace->views, view_id.raw)) {
         return STATUS_OK;
     }
-    const ExecStatus status = focus_view(workspace, view_id);
-    return status == STATUS_OK ? picker_open_diagnostics(workspace) : status;
+    TRY(focus_view(workspace, view_id));
+    return picker_open_diagnostics(workspace);
 }
 
 /**
@@ -958,7 +1047,10 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
         return STATUS_OK;
     }
     workspace->comp.selected = hit->index;
-    return double_click ? comp_accept(workspace) : STATUS_OK;
+    if (double_click) {
+        return comp_accept(workspace);
+    }
+    return STATUS_OK;
 }
 
 /**
@@ -975,7 +1067,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
 [[nodiscard]] static ExecStatus press_overlay(
     Workspace* workspace,
     const InputEvent* event,
-    uint64_t now_ns,
+    u64 now_ns,
     Arena* frame,
     bool* out_handled
 ) {
@@ -985,9 +1077,9 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(out_handled != nullptr);
 
     *out_handled = true;
-    const uint16_t col = u16_from_u32(event->as.mouse.column);
-    const uint16_t row = u16_from_u32(event->as.mouse.row);
-    const HitRegion* hit = hit_map_find(workspace->mouse.hits, col, row);
+    const u16 column = narrow_u16(event->as.mouse.column);
+    const u16 row = narrow_u16(event->as.mouse.row);
+    const HitRegion* hit = hit_map_find(workspace->mouse.hits, column, row);
 
     switch (workspace->mode) {
     case MODE_PICKER:
@@ -1005,9 +1097,11 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     case MODE_NORMAL:
     case MODE_INSERT:
     case MODE_SELECT:
-        if (hit != nullptr && hit->kind == HIT_POPUP_ITEM && workspace->comp.open) {
-            const bool double_click = consume_double_click(&workspace->mouse, event, now_ns);
-            return popup_press(workspace, hit, double_click);
+        if (workspace->comp.open && hit != nullptr) {
+            if (hit->kind == HIT_POPUP_ITEM) {
+                const bool double_click = consume_double_click(&workspace->mouse, event, now_ns);
+                return popup_press(workspace, hit, double_click);
+            }
         }
         break;
     }
@@ -1073,7 +1167,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
 [[nodiscard]] static ExecStatus press(
     Workspace* workspace,
     const InputEvent* event,
-    uint64_t now_ns,
+    u64 now_ns,
     Arena* frame
 ) {
     assert(workspace != nullptr);
@@ -1086,18 +1180,20 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
         return status;
     }
 
-    const uint16_t col = u16_from_u32(event->as.mouse.column);
-    const uint16_t row = u16_from_u32(event->as.mouse.row);
-    const HitRegion* hit = hit_map_find(workspace->mouse.hits, col, row);
+    const u16 column = narrow_u16(event->as.mouse.column);
+    const u16 row = narrow_u16(event->as.mouse.row);
+    const HitRegion* hit = hit_map_find(workspace->mouse.hits, column, row);
     status = press_chrome_hit(workspace, hit, &handled);
     if (handled || status != STATUS_OK) {
         return status;
     }
 
-    uint32_t tree_index = 0;
-    uint32_t taken = (uint32_t)workspace->reserved_rows + workspace->top_rows;
-    uint16_t tree_height =
-        workspace->rows > taken ? u16_from_u32((uint32_t)workspace->rows - taken) : 0U;
+    u32 tree_index = 0;
+    const u32 taken = static_cast(u32, workspace->reserved_rows) + workspace->top_rows;
+    u16 tree_height = 0U;
+    if (workspace->rows > taken) {
+        tree_height = narrow_u16(static_cast(u32, workspace->rows) - taken);
+    }
     TreeViewModel tree_model = {
         .tree = workspace->tree.model,
         .list_rows = tree_list_rows(workspace),
@@ -1107,28 +1203,25 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
         .height = tree_height,
         .show_chrome = tree_height >= TREE_MIN_ROWS,
     };
-    if (tree_view_row_at(&tree_model, col, row, &tree_index)) {
-        status = leave_insert_for_other_view(workspace, workspace->focus);
-        if (status != STATUS_OK) {
-            return status;
-        }
+    if (tree_view_row_at(&tree_model, column, row, &tree_index)) {
+        TRY(leave_insert_for_other_view(workspace, workspace->focus));
         return tree_click(workspace, frame, tree_index);
     }
 
     SplitId split = SPLIT_NULL;
-    if (vertical_border_at(workspace, col, row, &split)) {
+    if (vertical_border_at(workspace, column, row, &split)) {
         workspace->mouse.drag = DRAG_BORDER;
         workspace->mouse.drag_split = split.raw;
         workspace->mouse.border_vertical = true;
         return STATUS_OK;
     }
 
-    const ViewId view = view_at(workspace, col, row);
+    const ViewId view = view_at(workspace, column, row);
     if (view_id_is_null(view)) {
         return STATUS_OK;
     }
     if (is_status_row(ws_view_const(workspace, view), row)) {
-        if (horizontal_edge_at(workspace, col, row, &split)) {
+        if (horizontal_edge_at(workspace, column, row, &split)) {
             workspace->mouse.drag = DRAG_BORDER;
             workspace->mouse.drag_split = split.raw;
             workspace->mouse.border_vertical = false;
@@ -1152,13 +1245,13 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     assert(event != nullptr);
     assert(frame != nullptr);
 
-    const uint16_t col = u16_from_u32(event->as.mouse.column);
-    const uint16_t row = u16_from_u32(event->as.mouse.row);
+    const u16 column = narrow_u16(event->as.mouse.column);
+    const u16 row = narrow_u16(event->as.mouse.row);
     const bool down = event->as.mouse.action == MOUSE_WHEEL_DOWN;
 
     switch (workspace->mode) {
     case MODE_PICKER: {
-        const HitRegion* hit = hit_map_find(workspace->mouse.hits, col, row);
+        const HitRegion* hit = hit_map_find(workspace->mouse.hits, column, row);
         if (hit != nullptr && hit->kind == HIT_PICKER_ITEM) {
             picker_wheel(workspace, down);
         }
@@ -1172,13 +1265,19 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
         break;
     }
 
-    const int32_t rows = down ? (int32_t)MOUSE_WHEEL_ROWS : -(int32_t)MOUSE_WHEEL_ROWS;
-    if (workspace->tree_cols > 0 && col < workspace->tree_cols) {
+    i32 rows = -static_cast(i32, MOUSE_WHEEL_ROWS);
+    if (down) {
+        rows = static_cast(i32, MOUSE_WHEEL_ROWS);
+    }
+    if (workspace->tree_cols > 0 && column < workspace->tree_cols) {
         tree_scroll_rows(workspace, rows);
         return STATUS_OK;
     }
-    const ViewId view_id = view_at(workspace, col, row);
-    return view_id_is_null(view_id) ? STATUS_OK : scroll_view(workspace, view_id, rows, frame);
+    const ViewId view_id = view_at(workspace, column, row);
+    if (view_id_is_null(view_id)) {
+        return STATUS_OK;
+    }
+    return scroll_view(workspace, view_id, rows, frame);
 }
 
 /**
@@ -1208,9 +1307,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     case DRAG_TEXT:
         return text_drag(workspace, event, frame);
     case DRAG_BORDER:
-        border_drag(
-            workspace, u16_from_u32(event->as.mouse.column), u16_from_u32(event->as.mouse.row)
-        );
+        border_drag(workspace, narrow_u16(event->as.mouse.column), narrow_u16(event->as.mouse.row));
         return STATUS_OK;
     }
     return STATUS_OK;
@@ -1229,7 +1326,7 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
 [[nodiscard]] ExecStatus mouse_handle(
     Workspace* workspace,
     const InputEvent* event,
-    uint64_t now_ns,
+    u64 now_ns,
     Arena* frame
 ) {
     assert(workspace != nullptr);

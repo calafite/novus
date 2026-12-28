@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -10,21 +10,19 @@
 #include "term/input.h"
 #include "ui/hit_map.h"
 
-#include <stdint.h>
-
 typedef struct Workspace Workspace;
 
 /**
  * tracks which drag interaction is currently active across mouse move events.
  */
-typedef enum : uint8_t {
+typedef enum : u8 {
     DRAG_NONE = 0,
     DRAG_TEXT,
     DRAG_BORDER,
 } DragKind;
 
-constexpr uint64_t MOUSE_DOUBLE_CLICK_NS = 400000000ULL;
-constexpr uint32_t MOUSE_WHEEL_ROWS = 3;
+constexpr u64 MOUSE_DOUBLE_CLICK_NS = 400000000ULL;
+constexpr u32 MOUSE_WHEEL_ROWS = 3;
 
 /**
  * tracks per-frame hit regions, active drag state, double-click timing, and
@@ -33,14 +31,14 @@ constexpr uint32_t MOUSE_WHEEL_ROWS = 3;
 typedef struct {
     HitMap* hits;
     DragKind drag;
-    uint32_t drag_view;
-    uint32_t drag_split;
-    uint64_t anchor;
-    uint64_t last_press_ns;
-    uint16_t last_col;
-    uint16_t last_row;
-    uint8_t clicks;
-    uint32_t armed_close;
+    u32 drag_view;
+    u32 drag_split;
+    u64 anchor;
+    u64 last_press_ns;
+    u16 last_col;
+    u16 last_row;
+    u8 clicks;
+    u32 armed_close;
     bool border_vertical;
 } MouseState;
 
@@ -72,6 +70,6 @@ void mouse_state_destroy(MouseState* mouse);
 [[nodiscard]] ExecStatus mouse_handle(
     Workspace* workspace,
     const InputEvent* event,
-    uint64_t now_ns,
+    u64 now_ns,
     Arena* frame
 );

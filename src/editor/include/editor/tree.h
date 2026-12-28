@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-03
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -12,96 +12,236 @@
 #include "term/input.h"
 #include "ui/file_tree.h"
 
-#include <stdint.h>
-
 typedef struct Workspace Workspace;
 
-constexpr uint16_t TREE_MIN_COLS = 12;
-constexpr uint16_t TREE_AUTOHIDE_COLS = 60;
-constexpr uint16_t TREE_MIN_ROWS = 5;
-constexpr uint16_t TREE_WIDTH_MIN = 12;
-constexpr uint16_t TREE_WIDTH_MAX = 80;
+constexpr u16 TREE_MIN_COLS = 12;
+constexpr u16 TREE_AUTOHIDE_COLS = 60;
+constexpr u16 TREE_MIN_ROWS = 5;
+constexpr u16 TREE_WIDTH_MIN = 12;
+constexpr u16 TREE_WIDTH_MAX = 80;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     TREE_PENDING_NONE = 0,
     TREE_PENDING_G,
     TREE_PENDING_SPACE,
 } TreePending;
 
-/*
- * The sidebar. visible says the user wants it; the layout hides it anyway while the terminal is
- * too narrow (Workspace.tree_cols is zero then) and focus returns to the editor. focused routes
- * keys to the tree instead of the focused view; ws->focus never moves, so a file opened from
- * the tree lands in the view that was focused before. op_path is the unresolved absolute path
- * a rename or delete prompt acts on, and op_label the text its prompt shows. followed is the
- * buffer last revealed; stale asks for a refresh the next time the tree is looked at.
+/**
+ * sidebar state for the file tree panel.
+ *
+ * visible records user intent while layout still hides the panel when the
+ * terminal is too narrow. focused routes keys to the tree without moving
+ * workspace focus so opened files land in the previously focused view.
  */
 typedef struct {
     FileTree* model;
     HeapBuf op_path;
     HeapBuf op_label;
-    uint32_t count;
-    uint32_t followed;
+    u32 count;
+    u32 followed;
     TreePending pending;
     bool visible;
     bool focused;
     bool stale;
 } TreeState;
 
+/**
+ * initializes an empty tree state and allocates its backing model.
+ *
+ * @param tree target tree state to initialize, must not be null.
+ * @return success on completion, or an allocation error.
+ */
 [[nodiscard]] ExecStatus tree_state_init(TreeState* tree);
+
+/**
+ * releases the tree model and heap buffers owned by the tree state.
+ *
+ * @param tree target tree state to destroy, must not be null.
+ */
 void tree_state_destroy(TreeState* tree);
 
-/* Columns of the sidebar without its border; zero while it is hidden or the terminal is small. */
-uint16_t tree_effective_cols(const Workspace* ws);
-
-/* Rows of the entry list inside the sidebar, below its header and above its footer. */
-uint32_t tree_list_rows(const Workspace* ws);
-
-/* Keeps the selected entry inside the visible list rows. */
-void tree_scroll_selected_into_view(Workspace* ws);
-
-/* Shows the sidebar, loading the working directory the first time, and optionally focuses it. */
-[[nodiscard]] ExecStatus tree_show(Workspace* ws, Arena* scratch, bool focus);
-void tree_hide(Workspace* ws);
-
-/* Space e: shows, focuses, or returns focus to the editor. */
-[[nodiscard]] ExecStatus tree_space_e(Workspace* ws, Arena* scratch);
-void tree_leave_focus(Workspace* ws);
-
-[[nodiscard]] ExecStatus tree_set_root(Workspace* ws, Arena* scratch, ByteSlice dir);
-[[nodiscard]] ExecStatus tree_refresh(Workspace* ws, Arena* scratch);
-
-/* Keys while the tree has focus; a prompt it opened handles its own keys. */
-[[nodiscard]] ExecStatus tree_handle_key(Workspace* ws, Arena* scratch, const InputEvent* ev);
-
-/*
- * A click on entry index: focuses the tree, selects the entry and activates it like Enter, so a
- * file opens in the focused view and a directory expands or collapses.
+/**
+ * returns the sidebar column width excluding its border, or zero when hidden
+ * or when the terminal is too small.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return effective sidebar width in columns.
  */
-[[nodiscard]] ExecStatus tree_click(Workspace* ws, Arena* scratch, uint32_t index);
+u16 tree_effective_cols(const Workspace* workspace);
 
-/* Scrolls the entry list by rows (negative scrolls up); the selection stays inside the list. */
-void tree_scroll_rows(Workspace* ws, int32_t rows);
+/**
+ * returns the number of entry rows visible between the sidebar header and
+ * footer.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return visible entry row count, or zero when the sidebar is hidden.
+ */
+u32 tree_list_rows(const Workspace* workspace);
 
-/* Reveals the focused buffer's file when the focused buffer changed; refreshes a stale tree. */
-[[nodiscard]] ExecStatus tree_sync(Workspace* ws, Arena* scratch);
+/**
+ * adjusts scroll offset so the selected entry stays within the visible list
+ * rows.
+ *
+ * @param workspace active workspace, must not be null.
+ */
+void tree_scroll_selected_into_view(Workspace* workspace);
 
-/* The Enter key of a PROMPT_TREE_* prompt; the prompt is closed before the action runs. */
-[[nodiscard]] ExecStatus tree_prompt_confirm(Workspace* ws, Arena* scratch);
+/**
+ * shows the sidebar, loading the working directory on first open, and
+ * optionally gives it keyboard focus.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @param focus true to move keyboard focus to the sidebar.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus tree_show(Workspace* workspace, Arena* scratch, bool focus);
 
-/* The y/N key of the delete prompt; any other key cancels. */
-[[nodiscard]] ExecStatus tree_delete_key(Workspace* ws, Arena* scratch, const InputEvent* ev);
+/**
+ * hides the sidebar, clears its focus, and relayouts the workspace.
+ *
+ * @param workspace active workspace, must not be null.
+ */
+void tree_hide(Workspace* workspace);
 
-/* The text the delete prompt shows in front of the cursor. */
-ByteSlice tree_prompt_label(const Workspace* ws);
+/**
+ * toggles tree focus for the space-e shortcut, showing and focusing the tree
+ * when it is hidden or unfocused.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus tree_space_e(Workspace* workspace, Arena* scratch);
 
-/* :tree [dir], :tree-toggle, :tree-focus and :tree-refresh. */
-[[nodiscard]] ExecStatus tree_command(
-    Workspace* ws,
+/**
+ * returns keyboard focus from the sidebar to the editor and clears pending
+ * key state and repeat count.
+ *
+ * @param workspace active workspace, must not be null.
+ */
+void tree_leave_focus(Workspace* workspace);
+
+/**
+ * switches the sidebar root directory, opens and focuses the sidebar when
+ * space permits, and syncs the active buffer selection.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @param directory target directory path, or empty for the working directory.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus tree_set_root(Workspace* workspace, Arena* scratch, ByteSlice directory);
+
+/**
+ * refreshes the loaded tree model from disk while reporting non-OOM failures
+ * as workspace errors.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus tree_refresh(Workspace* workspace, Arena* scratch);
+
+/**
+ * handles an input event while the sidebar has keyboard focus.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @param event input event to handle, must not be null.
+ * @return success on completion, or an out-of-memory or open error.
+ */
+[[nodiscard]] ExecStatus tree_handle_key(
+    Workspace* workspace,
     Arena* scratch,
-    ByteSlice cmd,
-    const ByteSlice* args,
-    uint32_t argc
+    const InputEvent* event
 );
 
-bool tree_is_command(ByteSlice cmd);
+/**
+ * focuses the tree, selects the clicked entry, and activates it like enter so
+ * files open and directories toggle expansion.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @param index visible entry index that was clicked.
+ * @return success on completion, or an out-of-memory or open error.
+ */
+[[nodiscard]] ExecStatus tree_click(Workspace* workspace, Arena* scratch, u32 index);
+
+/**
+ * scrolls the entry list by the signed row delta while keeping selection
+ * inside the visible range.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param rows signed row delta where negative values scroll up.
+ */
+void tree_scroll_rows(Workspace* workspace, i32 rows);
+
+/**
+ * refreshes a stale sidebar and reveals the focused buffer path when the
+ * focused buffer changes and follow mode is enabled.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus tree_sync(Workspace* workspace, Arena* scratch);
+
+/**
+ * executes the confirmed add or rename prompt action after closing the prompt.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus tree_prompt_confirm(Workspace* workspace, Arena* scratch);
+
+/**
+ * handles the confirmation key for the delete prompt, deleting on y or Y and
+ * cancelling on any other key.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @param event key event received while the delete prompt is open.
+ * @return success on completion, or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus tree_delete_key(
+    Workspace* workspace,
+    Arena* scratch,
+    const InputEvent* event
+);
+
+/**
+ * returns the prompt label shown ahead of the cursor for delete confirmation.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return byte slice viewing the stored prompt label.
+ */
+ByteSlice tree_prompt_label(const Workspace* workspace);
+
+/**
+ * dispatches the tree ex commands including root changes, toggle, focus, and
+ * refresh.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param scratch scratch arena for filesystem work, must not be null.
+ * @param command ex command name without leading colon.
+ * @param args array of command argument slices.
+ * @param argc number of entries in args.
+ * @return success on completion, invalid status on bad arguments, or OOM.
+ */
+[[nodiscard]] ExecStatus tree_command(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteSlice command,
+    const ByteSlice* args,
+    u32 argc
+);
+
+/**
+ * reports whether an ex command name belongs to the file tree command set.
+ *
+ * @param command ex command name without leading colon.
+ * @return true for tree, tree-toggle, tree-focus, or tree-refresh.
+ */
+bool tree_is_command(ByteSlice command);
