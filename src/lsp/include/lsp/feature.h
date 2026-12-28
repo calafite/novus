@@ -7,11 +7,9 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "lsp/lsp.h"
 
-#include <stdint.h>
-
-typedef enum : uint8_t {
+typedef enum : u8 {
     LFEAT_NAV_DEFINITION = 0,
     LFEAT_NAV_DECLARATION,
     LFEAT_NAV_TYPE_DEFINITION,
@@ -19,53 +17,87 @@ typedef enum : uint8_t {
     LFEAT_NAV_IMPLEMENTATION,
 } LfeatNav;
 
-/*
- * The editor-facing language server features. Each acts on the focused view and buffer, sends
- * its request and returns at once; the answer is applied from the host's poll loop. Problems the
- * user can act on (no server, unsupported by it, nothing found, an error answer) become status
- * messages and the call still returns STATUS_OK; only STATUS_ERR_OOM is an error. Without client
- * support each call only says so.
+/**
+ * open an inlay tooltip at the cursor or send a textDocument/hover request.
  */
-[[nodiscard]] ExecStatus lfeat_hover(Workspace* ws);
-[[nodiscard]] ExecStatus lfeat_navigate(Workspace* ws, LfeatNav kind);
+[[nodiscard]] ExecStatus lfeat_hover(Lsp* lsp);
 
-/* Requests completion at the primary cursor; the answer joins the popup (see comp_lsp_finish). */
-[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws);
-/* True when the focused buffer has a ready language server that offers completion. */
-[[nodiscard]] bool lfeat_can_complete(Workspace* ws);
-[[nodiscard]] ExecStatus lfeat_signature(Workspace* ws);
-
-/*
- * Insert-mode hooks, called after text was typed (one scalar) or deleted at the cursors. They
- * cancel a completion request the edit superseded and issue the requests the server's trigger
- * characters ask for; the popup itself is the completion engine's (see comp_on_typed).
+/**
+ * navigate to a definition, declaration, type definition, references, or implementation.
  */
-[[nodiscard]] ExecStatus lfeat_text_typed(Workspace* ws, uint32_t scalar);
-[[nodiscard]] ExecStatus lfeat_text_deleted(Workspace* ws);
+[[nodiscard]] ExecStatus lfeat_navigate(Lsp* lsp, LfeatNav kind);
 
-[[nodiscard]] ExecStatus lfeat_format(Workspace* ws);
-
-/* True when the focused buffer has a ready language server that can format it. */
-bool lfeat_can_format(Workspace* ws);
-
-/*
- * Like lfeat_format, and reports the id of the request it sent (0 when none was sent) so that
- * the caller can wait for or cancel it.
+/**
+ * request completion at the primary cursor while in insert mode.
  */
-[[nodiscard]] ExecStatus lfeat_format_request(Workspace* ws, uint64_t* out_id);
-void lfeat_format_cancel(Workspace* ws, BufferId buffer, uint64_t id);
-[[nodiscard]] ExecStatus lfeat_rename(Workspace* ws, ByteSlice new_name);
-[[nodiscard]] ExecStatus lfeat_code_actions(Workspace* ws);
-[[nodiscard]] ExecStatus lfeat_action_accept(Workspace* ws, uint64_t index);
+[[nodiscard]] ExecStatus lfeat_complete(Lsp* lsp);
 
-/* Opens the rename prompt, prefilled with the identifier under the cursor. */
-[[nodiscard]] ExecStatus lfeat_rename_prompt(Workspace* ws);
-
-/*
- * Keeps the focused buffer's inlay hints and symbol outline current: arms a debounce when the
- * text changed or the view moved and sends the request once it has passed. Requests are silent
- * and a server without the capability costs nothing. lfeat_overlay_timeout_ms is how long the
- * host may sleep before a debounce falls due (-1 for as long as it likes).
+/**
+ * return true when the focused buffer has a ready server offering completion.
  */
-[[nodiscard]] ExecStatus lfeat_overlay_tick(Workspace* ws);
-int32_t lfeat_overlay_timeout_ms(const Workspace* ws);
+[[nodiscard]] bool lfeat_can_complete(Lsp* lsp);
+
+/**
+ * request signature help at the primary cursor.
+ */
+[[nodiscard]] ExecStatus lfeat_signature(Lsp* lsp);
+
+/**
+ * cancel superseded requests and fire trigger-character requests after typing scalar.
+ */
+[[nodiscard]] ExecStatus lfeat_text_typed(Lsp* lsp, u32 scalar);
+
+/**
+ * cancel superseded completion and signature requests after deleting text.
+ */
+[[nodiscard]] ExecStatus lfeat_text_deleted(Lsp* lsp);
+
+/**
+ * request document or range formatting for the focused buffer.
+ */
+[[nodiscard]] ExecStatus lfeat_format(Lsp* lsp);
+
+/**
+ * return true when the focused buffer has a ready server offering formatting.
+ */
+bool lfeat_can_format(Lsp* lsp);
+
+/**
+ * request formatting and store the sent request id, or 0 when none was sent.
+ */
+[[nodiscard]] ExecStatus lfeat_format_request(Lsp* lsp, u64* out_id);
+
+/**
+ * cancel an inflight formatting request for buffer_id if still pending.
+ */
+void lfeat_format_cancel(Lsp* lsp, u32 buffer_id, u64 id);
+
+/**
+ * send a textDocument/rename request for new_name at the primary cursor.
+ */
+[[nodiscard]] ExecStatus lfeat_rename(Lsp* lsp, ByteSlice new_name);
+
+/**
+ * request code actions covering the primary selection.
+ */
+[[nodiscard]] ExecStatus lfeat_code_actions(Lsp* lsp);
+
+/**
+ * accept and execute the cached code action at index.
+ */
+[[nodiscard]] ExecStatus lfeat_action_accept(Lsp* lsp, u64 index);
+
+/**
+ * open the rename prompt prefilled with the identifier under the cursor.
+ */
+[[nodiscard]] ExecStatus lfeat_rename_prompt(Lsp* lsp);
+
+/**
+ * run debounced inlay hint, document symbol, and semantic token requests.
+ */
+[[nodiscard]] ExecStatus lfeat_overlay_tick(Lsp* lsp);
+
+/**
+ * return milliseconds until the next overlay debounce expires, or -1 when idle.
+ */
+i32 lfeat_overlay_timeout_ms(const Lsp* lsp);

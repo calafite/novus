@@ -15,7 +15,6 @@
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
 #include "host_internal.h"
 #include "lsp/diag.h"
 #include "lsp/encoding.h"
@@ -85,11 +84,16 @@ static ByteSlice language_id(ByteSlice language, ByteSlice path) {
 /**
  * resolve the LSP configuration language name for a saved buffer slot.
  */
-bool lsp_buffer_language(const Workspace* workspace, const BufferSlot* slot, ByteSlice* out_lang) {
-    if (buffer_file_path(slot->buf).len == 0) {
+bool lsp_buffer_language(const Lsp* lsp, u32 buffer_id, ByteSlice* out_lang) {
+    LspDocMeta meta = { 0 };
+    if (!lsp->host.docs.get_meta(lsp->host.context, buffer_id, &meta)) {
         return false;
     }
-    return ws_buffer_language(workspace, slot, out_lang);
+    if (!meta.saved || meta.language.len == 0) {
+        return false;
+    }
+    *out_lang = meta.language;
+    return true;
 }
 
 /**
@@ -116,11 +120,11 @@ bool lsp_buffer_language(const Workspace* workspace, const BufferSlot* slot, Byt
 /**
  * serialize and queue a textDocument/didOpen notification for buffer id.
  */
-static ExecStatus send_did_open(Workspace* workspace, BufferId id, LspServer* server) {
-    LspDoc* document = host_doc_of(workspace, id);
-    const BufferSlot* slot = ws_buffer_const(workspace, id);
+static ExecStatus send_did_open(Lsp* lsp, u32 buffer_id, LspServer* server) {
+    LspDoc* document = host_doc_of(lsp, buffer_id);
+    const Buffer* backing = host_buf_of(lsp, buffer_id);
     ByteSlice language = slice_empty();
-    static_cast(void, lsp_buffer_language(workspace, slot, &language));
+    static_cast(void, lsp_buffer_language(lsp, buffer_id, &language));
     PageList* body = nullptr;
     TRY(page_list_create(allocator_heap(), &body));
     ExecStatus status = host_begin_body(body, "textDocument/didOpen");
@@ -131,7 +135,7 @@ static ExecStatus send_did_open(Workspace* workspace, BufferId id, LspServer* se
         status = jsonw_raw(body, SLICE_LIT(",\"languageId\":"));
     }
     if (status == STATUS_OK) {
-        status = jsonw_string(body, language_id(language, buffer_file_path(slot->buf)));
+        status = jsonw_string(body, language_id(language, buffer_file_path(backing)));
     }
     if (status == STATUS_OK) {
         status = jsonw_raw(body, SLICE_LIT(",\"version\":"));
@@ -172,10 +176,9 @@ void host_unbind_doc(LspDoc* document, bool crashed) {
 /**
  * unbind every open buffer currently attached to server slot index.
  */
-void host_unbind_all(Workspace* workspace, u32 index, bool crashed) {
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
-        LspDoc* document = host_doc_of(workspace, id);
+void host_unbind_all(Lsp* lsp, u32 index, bool crashed) {
+    for (u32 id = host_next_doc(lsp, 0); id != 0; id = host_next_doc(lsp, id)) {
+        LspDoc* document = host_doc_of(lsp, id);
         if (host_doc_on(document, index)) {
             host_unbind_doc(document, crashed);
         }
@@ -185,13 +188,13 @@ void host_unbind_all(Workspace* workspace, u32 index, bool crashed) {
 /**
  * load buffer text into the document mirror, send didOpen, and advance the document state.
  */
-[[nodiscard]] ExecStatus host_open_doc(Workspace* workspace, BufferId id, u32 index) {
-    LspServer* server = host_server_at(workspace, index);
-    LspDoc* document = host_doc_of(workspace, id);
-    BufferSlot* slot = ws_buffer(workspace, id);
-    ExecStatus status = lsp_mirror_load_buffer(&document->mirror, slot->buf);
+[[nodiscard]] ExecStatus host_open_doc(Lsp* lsp, u32 buffer_id, u32 index) {
+    LspServer* server = host_server_at(lsp, index);
+    LspDoc* document = host_doc_of(lsp, buffer_id);
+    Buffer* backing = host_buf_of(lsp, buffer_id);
+    ExecStatus status = lsp_mirror_load_buffer(&document->mirror, backing);
     if (status == STATUS_ERR_OVERFLOW) {
-        ws_set_message(workspace, "lsp: buffer too large to sync (over 64 MiB)");
+        host_say(lsp, "lsp: buffer too large to sync (over 64 MiB)");
         host_unbind_doc(document, false);
         return STATUS_OK;
     }
@@ -199,7 +202,7 @@ void host_unbind_all(Workspace* workspace, u32 index, bool crashed) {
         return status;
     }
     document->version += 1U;
-    status = send_did_open(workspace, id, server);
+    status = send_did_open(lsp, buffer_id, server);
     if (status == STATUS_OK) {
         static_cast(void, lsp_doc_transition(&document->state, LSP_DOC_EVT_OPENED));
     }
@@ -209,8 +212,8 @@ void host_unbind_all(Workspace* workspace, u32 index, bool crashed) {
 /**
  * send textDocument/didClose for a bound document.
  */
-[[nodiscard]] ExecStatus host_send_did_close(Workspace* workspace, BufferId id, LspServer* server) {
-    LspDoc* document = host_doc_of(workspace, id);
+[[nodiscard]] ExecStatus host_send_did_close(Lsp* lsp, u32 buffer_id, LspServer* server) {
+    LspDoc* document = host_doc_of(lsp, buffer_id);
     PageList* body = nullptr;
     TRY(page_list_create(allocator_heap(), &body));
     ExecStatus status = host_begin_body(body, "textDocument/didClose");
@@ -228,39 +231,38 @@ void host_unbind_all(Workspace* workspace, u32 index, bool crashed) {
 }
 
 /**
- * send didClose when open and clear the server binding and diagnostics for buffer.
+ * send didClose when open and clear the server binding and diagnostics for buffer_id.
  */
-void lsp_detach_buffer(Workspace* workspace, BufferId buffer) {
-    assert(workspace != nullptr);
-    LspDoc* document = host_doc_of(workspace, buffer);
+void lsp_detach_buffer(Lsp* lsp, u32 buffer_id) {
+    assert(lsp != nullptr);
+    LspDoc* document = host_doc_of(lsp, buffer_id);
     if (document->server == 0) {
         document->crashed = false;
         return;
     }
-    LspServer* server = host_server_at(workspace, static_cast(u32, document->server) - 1U);
+    LspServer* server = host_server_at(lsp, static_cast(u32, document->server) - 1U);
     if (document->state == LSP_DOC_OPEN && server->state == LSP_SRV_RUNNING) {
-        static_cast(void, host_send_did_close(workspace, buffer, server));
+        static_cast(void, host_send_did_close(lsp, buffer_id, server));
     }
     static_cast(void, lsp_doc_transition(&document->state, LSP_DOC_EVT_DETACH));
     host_unbind_doc(document, false);
 }
 
 /**
- * determine whether buffer slot wants an LSP server and return its configuration index.
+ * determine whether buffer meta wants an LSP server and return its configuration index.
  */
-static bool sync_wants_server(const Workspace* workspace, const BufferSlot* slot, u32* out_config) {
-    if (slot->real_path.len == 0 || slot->real_path.data[0] != '/') {
+static bool sync_wants_server(const Lsp* lsp, const LspDocMeta* meta, u32* out_config) {
+    if (meta->file_path.len == 0 || meta->file_path.ptr[0] != '/') {
         return false;
     }
-    ByteSlice language = slice_empty();
-    if (!lsp_buffer_language(workspace, slot, &language)) {
+    if (!meta->saved || meta->language.len == 0) {
         return false;
     }
-    u32 config_index = lsp_config_find(&workspace->lsp, language);
+    u32 config_index = lsp_config_find(lsp, meta->language);
     if (config_index == LSP_CONFIG_NONE) {
         return false;
     }
-    if (workspace->lsp.configs[config_index].command.len == 0) {
+    if (lsp->configs[config_index].command.len == 0) {
         return false;
     }
     *out_config = config_index;
@@ -271,7 +273,7 @@ static bool sync_wants_server(const Workspace* workspace, const BufferSlot* slot
  * return true when document is already bound to the requested config, root, and URI.
  */
 static bool binding_matches(
-    const Workspace* workspace,
+    const Lsp* lsp,
     const LspDoc* document,
     u32 config_index,
     ByteSlice root,
@@ -280,7 +282,7 @@ static bool binding_matches(
     if (document->server == 0) {
         return false;
     }
-    const LspServer* bound = &workspace->lsp.servers[static_cast(u32, document->server) - 1U];
+    const LspServer* bound = &lsp->servers[static_cast(u32, document->server) - 1U];
     if (bound->config != config_index) {
         return false;
     }
@@ -294,18 +296,18 @@ static bool binding_matches(
  * attach buffer to an existing or newly started server matching config_index and root.
  */
 static ExecStatus attach_buffer(
-    Workspace* workspace,
-    BufferId buffer,
+    Lsp* lsp,
+    u32 buffer_id,
     u32 config_index,
     ByteSlice root,
     ByteSlice uri
 ) {
-    u32 slot_index = host_find_server(workspace, config_index, root);
+    u32 slot_index = host_find_server(lsp, config_index, root);
     if (slot_index == LSP_SERVERS_MAX) {
-        if (!host_starts_allowed(&workspace->lsp.configs[config_index])) {
+        if (!host_starts_allowed(&lsp->configs[config_index])) {
             return STATUS_OK;
         }
-        ExecStatus status = host_start_server(workspace, config_index, root, &slot_index);
+        ExecStatus status = host_start_server(lsp, config_index, root, &slot_index);
         if (status != STATUS_OK) {
             if (status == STATUS_ERR_OOM) {
                 return status;
@@ -313,14 +315,14 @@ static ExecStatus attach_buffer(
             return STATUS_OK;
         }
     }
-    LspDoc* document = host_doc_of(workspace, buffer);
+    LspDoc* document = host_doc_of(lsp, buffer_id);
     document->uri.len = 0;
     TRY(heap_buf_append(&document->uri, uri.ptr, uri.len));
     document->server = narrow_u8(slot_index + 1U);
     document->crashed = false;
     static_cast(void, lsp_doc_transition(&document->state, LSP_DOC_EVT_ATTACH));
-    if (host_server_at(workspace, slot_index)->state == LSP_SRV_RUNNING) {
-        return host_open_doc(workspace, buffer, slot_index);
+    if (host_server_at(lsp, slot_index)->state == LSP_SRV_RUNNING) {
+        return host_open_doc(lsp, buffer_id, slot_index);
     }
     return STATUS_OK;
 }
@@ -328,17 +330,22 @@ static ExecStatus attach_buffer(
 /**
  * re-evaluate and synchronize the server binding for one buffer.
  */
-[[nodiscard]] ExecStatus lsp_sync_buffer(Workspace* workspace, BufferId buffer) {
-    assert(workspace != nullptr);
-    if (workspace->lsp.defer_sync) {
+[[nodiscard]] ExecStatus lsp_sync_buffer(Lsp* lsp, u32 buffer_id) {
+    assert(lsp != nullptr);
+    if (lsp->defer_sync) {
         return STATUS_OK;
     }
-    BufferSlot* slot = ws_buffer(workspace, buffer);
+    LspDocMeta meta = { 0 };
+    if (!lsp->host.docs.get_meta(lsp->host.context, buffer_id, &meta)) {
+        lsp_detach_buffer(lsp, buffer_id);
+        return STATUS_OK;
+    }
     u32 config_index = LSP_CONFIG_NONE;
-    if (!sync_wants_server(workspace, slot, &config_index)) {
-        lsp_detach_buffer(workspace, buffer);
+    if (!sync_wants_server(lsp, &meta, &config_index)) {
+        lsp_detach_buffer(lsp, buffer_id);
         return STATUS_OK;
     }
+    LspDoc* document = host_doc_of(lsp, buffer_id);
     u8 backing[PATH_SCRATCH_BYTES];
     Arena* scratch = nullptr;
     HeapBuf root = { 0 };
@@ -348,18 +355,17 @@ static ExecStatus attach_buffer(
     ExecStatus status =
         arena_create_fixed((MutByteSlice){ .ptr = backing, .len = sizeof(backing) }, &scratch);
     if (status == STATUS_OK) {
-        ByteSlice real_path = host_heap_slice(&slot->real_path);
-        status = lsp_find_root(scratch, real_path, &workspace->lsp.configs[config_index], &root);
+        status = lsp_find_root(scratch, meta.file_path, &lsp->configs[config_index], &root);
         if (status == STATUS_OK) {
-            status = lsp_uri_from_path(real_path, &uri);
+            status = lsp_uri_from_path(meta.file_path, &uri);
         }
     }
     if (status == STATUS_OK) {
         ByteSlice root_slice = host_heap_slice(&root);
         ByteSlice uri_slice = host_heap_slice(&uri);
-        if (!binding_matches(workspace, &slot->lsp, config_index, root_slice, uri_slice)) {
-            lsp_detach_buffer(workspace, buffer);
-            status = attach_buffer(workspace, buffer, config_index, root_slice, uri_slice);
+        if (!binding_matches(lsp, document, config_index, root_slice, uri_slice)) {
+            lsp_detach_buffer(lsp, buffer_id);
+            status = attach_buffer(lsp, buffer_id, config_index, root_slice, uri_slice);
         }
     }
     heap_buf_destroy(&root);
@@ -370,10 +376,9 @@ static ExecStatus attach_buffer(
 /**
  * re-evaluate and synchronize server bindings for every live buffer.
  */
-[[nodiscard]] ExecStatus lsp_sync_all(Workspace* workspace) {
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
-        TRY(lsp_sync_buffer(workspace, id));
+[[nodiscard]] ExecStatus lsp_sync_all(Lsp* lsp) {
+    for (u32 id = host_next_doc(lsp, 0); id != 0; id = host_next_doc(lsp, id)) {
+        TRY(lsp_sync_buffer(lsp, id));
     }
     return STATUS_OK;
 }
@@ -493,24 +498,19 @@ static ExecStatus send_did_change(
 /**
  * reload mirror when out of sync and emit a full or incremental didChange notification.
  */
-static ExecStatus finish_sync(
-    Workspace* workspace,
-    BufferId id,
-    StepScratch* scratch,
-    bool resync
-) {
-    LspDoc* document = host_doc_of(workspace, id);
-    LspServer* server = host_server_at(workspace, static_cast(u32, document->server) - 1U);
-    const Buffer* buffer = ws_buffer_const(workspace, id)->buf;
+static ExecStatus finish_sync(Lsp* lsp, u32 buffer_id, StepScratch* scratch, bool resync) {
+    LspDoc* document = host_doc_of(lsp, buffer_id);
+    LspServer* server = host_server_at(lsp, static_cast(u32, document->server) - 1U);
+    const Buffer* backing = host_buf_of(lsp, buffer_id);
     bool full = scratch->need_full || resync;
     if (!full) {
         full = server->sync == LSP_SYNC_FULL;
     }
-    if (resync || document->mirror.text.len != buffer_total_bytes(buffer)) {
-        ExecStatus status = lsp_mirror_load_buffer(&document->mirror, buffer);
+    if (resync || document->mirror.text.len != buffer_total_bytes(backing)) {
+        ExecStatus status = lsp_mirror_load_buffer(&document->mirror, backing);
         if (status == STATUS_ERR_OVERFLOW) {
-            lsp_detach_buffer(workspace, id);
-            ws_set_message(workspace, "lsp: buffer too large to sync (over 64 MiB)");
+            lsp_detach_buffer(lsp, buffer_id);
+            host_say(lsp, "lsp: buffer too large to sync (over 64 MiB)");
             return STATUS_OK;
         }
         if (status != STATUS_OK) {
@@ -547,47 +547,43 @@ static void scratch_destroy(StepScratch* scratch) {
 /**
  * return true when buffer is open on a running server.
  */
-static bool doc_live(Workspace* workspace, BufferId id) {
-    LspDoc* document = host_doc_of(workspace, id);
+static bool doc_live(Lsp* lsp, u32 buffer_id) {
+    LspDoc* document = host_doc_of(lsp, buffer_id);
     if (document->state != LSP_DOC_OPEN || document->server == 0) {
         return false;
     }
-    return host_server_at(workspace, static_cast(u32, document->server) - 1U)->state
-           == LSP_SRV_RUNNING;
+    return host_server_at(lsp, static_cast(u32, document->server) - 1U)->state == LSP_SRV_RUNNING;
 }
 
 /**
  * retry binding buffer when its previous server crashed.
  */
-static ExecStatus revive_if_crashed(Workspace* workspace, BufferId id) {
-    if (!host_doc_of(workspace, id)->crashed) {
+static ExecStatus revive_if_crashed(Lsp* lsp, u32 buffer_id) {
+    if (!host_doc_of(lsp, buffer_id)->crashed) {
         return STATUS_OK;
     }
-    return lsp_sync_buffer(workspace, id);
+    return lsp_sync_buffer(lsp, buffer_id);
 }
 
 /**
  * remap overlays and mirror committed buffer edits to the bound server.
  */
-[[nodiscard]] ExecStatus lsp_on_changes(
-    Workspace* workspace,
-    BufferId buffer,
-    const ChangeSet* changes
-) {
-    assert(workspace != nullptr);
-    LspDoc* document = host_doc_of(workspace, buffer);
+[[nodiscard]] ExecStatus lsp_on_changes(Lsp* lsp, u32 buffer_id, const ChangeSet* changes) {
+    assert(lsp != nullptr);
+    LspDoc* document = host_doc_of(lsp, buffer_id);
+    LspUi* ui = host_ui(lsp);
     lsp_diags_map(&document->diags, changes);
-    lsp_hints_map(&document->hints, changes, &workspace->lspui.virt_epoch);
+    lsp_hints_map(&document->hints, changes, &ui->virt_epoch);
     lsp_symbols_map(&document->symbols, changes);
     lsp_sem_map(&document->sem_tokens, changes);
-    if (!doc_live(workspace, buffer)) {
-        return revive_if_crashed(workspace, buffer);
+    if (!doc_live(lsp, buffer_id)) {
+        return revive_if_crashed(lsp, buffer_id);
     }
     if (change_set_count(changes) == 0) {
         return STATUS_OK;
     }
-    const Buffer* backing = ws_buffer_const(workspace, buffer)->buf;
-    LspServer* server = host_server_at(workspace, static_cast(u32, document->server) - 1U);
+    const Buffer* backing = host_buf_of(lsp, buffer_id);
+    LspServer* server = host_server_at(lsp, static_cast(u32, document->server) - 1U);
     StepScratch scratch = { 0 };
     TRY(scratch_init(&scratch));
     bool incremental = server->sync == LSP_SYNC_INCREMENTAL;
@@ -601,7 +597,7 @@ static ExecStatus revive_if_crashed(Workspace* workspace, BufferId id) {
         status = STATUS_OK;
     }
     if (status == STATUS_OK) {
-        status = finish_sync(workspace, buffer, &scratch, resync);
+        status = finish_sync(lsp, buffer_id, &scratch, resync);
     }
     scratch_destroy(&scratch);
     return status;
@@ -611,26 +607,27 @@ static ExecStatus revive_if_crashed(Workspace* workspace, BufferId id) {
  * remap overlays and synchronize undo or redo transitions using TextSource.
  */
 [[nodiscard]] ExecStatus lsp_on_undo_steps(
-    Workspace* workspace,
-    BufferId buffer,
+    Lsp* lsp,
+    u32 buffer_id,
     const UndoStep* steps,
     u64 count
 ) {
-    assert(workspace != nullptr);
-    LspDoc* document = host_doc_of(workspace, buffer);
-    const Buffer* backing = ws_buffer_const(workspace, buffer)->buf;
+    assert(lsp != nullptr);
+    LspDoc* document = host_doc_of(lsp, buffer_id);
+    const Buffer* backing = host_buf_of(lsp, buffer_id);
+    LspUi* ui = host_ui(lsp);
     const UndoTree* tree = buffer_undo_tree(backing);
     lsp_diags_map_steps(&document->diags, tree, steps, count);
-    lsp_hints_map_steps(&document->hints, tree, steps, count, &workspace->lspui.virt_epoch);
+    lsp_hints_map_steps(&document->hints, tree, steps, count, &ui->virt_epoch);
     lsp_symbols_map_steps(&document->symbols, tree, steps, count);
     lsp_sem_map_steps(&document->sem_tokens, tree, steps, count);
-    if (!doc_live(workspace, buffer)) {
-        return revive_if_crashed(workspace, buffer);
+    if (!doc_live(lsp, buffer_id)) {
+        return revive_if_crashed(lsp, buffer_id);
     }
     if (count == 0) {
         return STATUS_OK;
     }
-    LspServer* server = host_server_at(workspace, static_cast(u32, document->server) - 1U);
+    LspServer* server = host_server_at(lsp, static_cast(u32, document->server) - 1U);
     StepScratch scratch = { 0 };
     TRY(scratch_init(&scratch));
     bool resync = count != 1U;
@@ -650,7 +647,7 @@ static ExecStatus revive_if_crashed(Workspace* workspace, BufferId id) {
         }
     }
     if (status == STATUS_OK) {
-        status = finish_sync(workspace, buffer, &scratch, resync);
+        status = finish_sync(lsp, buffer_id, &scratch, resync);
     }
     scratch_destroy(&scratch);
     return status;
@@ -659,13 +656,13 @@ static ExecStatus revive_if_crashed(Workspace* workspace, BufferId id) {
 /**
  * send textDocument/didSave when the bound server requested save notifications.
  */
-void lsp_on_saved(Workspace* workspace, BufferId buffer) {
-    assert(workspace != nullptr);
-    if (!doc_live(workspace, buffer)) {
+void lsp_on_saved(Lsp* lsp, u32 buffer_id) {
+    assert(lsp != nullptr);
+    if (!doc_live(lsp, buffer_id)) {
         return;
     }
-    LspDoc* document = host_doc_of(workspace, buffer);
-    LspServer* server = host_server_at(workspace, static_cast(u32, document->server) - 1U);
+    LspDoc* document = host_doc_of(lsp, buffer_id);
+    LspServer* server = host_server_at(lsp, static_cast(u32, document->server) - 1U);
     if (!server->save_notify) {
         return;
     }

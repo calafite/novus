@@ -9,187 +9,221 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/textedit.h"
-#include "editor/workspace.h"
 #include "lsp/lsp.h"
+#include "lsp/ui.h"
 #include "request.h"
 
-#include <stdint.h>
 #include <yyjson.h>
 
-/* The focused buffer's server and the primary cursor, resolved for one feature call. */
 typedef struct {
-    BufferId buffer;
+    u32 buffer_id;
     LspDoc* doc;
     LspServer* srv;
-    uint32_t srv_idx;
-    uint64_t head;
+    u32 srv_idx;
+    u64 head;
 } LfCtx;
-
-/* False, with a message saying why, unless the buffer has a ready server with every cap bit. */
-bool lfeat_context(Workspace* ws, uint32_t caps, const char* what, LfCtx* out);
-
-/*
- * Starts a request for the context's buffer with textDocument already filled in. Failure has
- * been reported; the request is then not live.
- */
-[[nodiscard]] bool lfeat_begin(
-    Workspace* ws,
-    const LfCtx* ctx,
-    LspReqKind kind,
-    const char* method,
-    LspPendingData data,
-    LspRequest* req,
-    yyjson_mut_val** out_params
-);
-
-/* The position of a byte offset of the context's document as {line, character}. */
-[[nodiscard]] bool lfeat_add_position(
-    LspRequest* req,
-    yyjson_mut_val* obj,
-    const char* key,
-    const LfCtx* ctx,
-    uint64_t byte
-);
-
-/* Sends and, when slot is given, records the request as the one in flight for it. */
-[[nodiscard]] ExecStatus lfeat_send(
-    Workspace* ws,
-    const LfCtx* ctx,
-    LspRequest* req,
-    LspInflight* slot,
-    LspReqKind kind
-);
-
-/* Cancels the request a slot holds if the server still has it pending, and clears the slot. */
-void lfeat_supersede(Workspace* ws, LspInflight* slot);
-
-/* The open buffer for a file, matched by path as given and by its resolved path. */
-BufferId lfeat_find_buffer(Workspace* ws, Arena* scratch, ByteSlice path);
-
-void lfeat_report_error(Workspace* ws, uint32_t srv_idx, yyjson_val* error);
-void lfeat_say(Workspace* ws, uint32_t srv_idx, const char* text);
-ByteSlice lfeat_lang(const Workspace* ws, uint32_t srv_idx);
-
-/* The answer is for the buffer in focus, issued at the cursor's present offset. */
-bool lfeat_answer_in_place(const Workspace* ws, const LspPending* pending);
-
-/* The focused view shows the buffer with that raw id. */
-bool lfeat_focus_is(const Workspace* ws, uint32_t buffer);
-
-/* Reads a position object; false unless line and character are 32-bit integers. */
-bool lfeat_read_pos(yyjson_val* pos, LspPos* out);
 
 typedef struct {
     LspPos start;
     LspPos end;
 } LfRange;
+
+typedef struct {
+    u32 files;
+    u32 edits;
+    u32 opened;
+} LfEditStats;
+
+typedef struct {
+    Lsp* lsp;
+    const LfCtx* context;
+    LspRequest* request;
+    LspInflight* slot;
+    LspReqKind kind;
+} LfSendSpec;
+
+typedef struct {
+    Lsp* lsp;
+    const LfCtx* context;
+    LspReqKind kind;
+    const char* method;
+    LspPendingData data;
+} LfBeginSpec;
+
+/**
+ * resolve the focused buffer's ready server and cursor offset, reporting why when unavailable.
+ */
+bool lfeat_context(Lsp* lsp, u32 caps, const char* what, LfCtx* out);
+
+/**
+ * start a request with textDocument.uri populated, reporting any failure to the host.
+ */
+[[nodiscard]] bool lfeat_begin(LfBeginSpec spec, LspRequest* request, yyjson_mut_val** out_params);
+
+/**
+ * encode a document byte offset as a JSON {line, character} object under key.
+ */
+[[nodiscard]] bool lfeat_add_position(
+    LspRequest* request,
+    yyjson_mut_val* object,
+    const char* key,
+    const LfCtx* context,
+    u64 byte_offset
+);
+
+/**
+ * queue a request and record it as the active inflight request when slot is non-null.
+ */
+[[nodiscard]] ExecStatus lfeat_send(LfSendSpec spec);
+
+/**
+ * cancel the request tracked by slot if still pending on its server, then clear slot.
+ */
+void lfeat_supersede(Lsp* lsp, LspInflight* slot);
+
+/**
+ * find an open buffer matching path verbatim or after symlink resolution.
+ */
+u32 lfeat_find_buffer(const Lsp* lsp, Arena* scratch, ByteSlice path);
+
+/**
+ * publish a formatted JSON-RPC error message for server index.
+ */
+void lfeat_report_error(const Lsp* lsp, u32 server_index, yyjson_val* error);
+
+/**
+ * publish a language-prefixed status message for server index.
+ */
+void lfeat_say(const Lsp* lsp, u32 server_index, const char* text);
+
+/**
+ * return the configured language name for server index.
+ */
+ByteSlice lfeat_lang(const Lsp* lsp, u32 server_index);
+
+/**
+ * return true when pending belongs to the focused buffer at its current cursor offset.
+ */
+bool lfeat_answer_in_place(const Lsp* lsp, const LspPending* pending);
+
+/**
+ * return true when the focused view displays buffer_id.
+ */
+bool lfeat_focus_is(const Lsp* lsp, u32 buffer_id);
+
+/**
+ * read a JSON {line, character} position object into out.
+ */
+bool lfeat_read_pos(yyjson_val* value, LspPos* out);
+
+/**
+ * read and order-check a JSON {start, end} range object into out.
+ */
 bool lfeat_read_range(yyjson_val* range, LfRange* out);
 
-/* Dispatch from host.c for every request kind a feature issues. */
-void lfeat_on_response(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* root
-);
+/**
+ * dispatch a JSON-RPC response message to its matching feature handler.
+ */
+void lfeat_on_response(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* root);
 
-/* Forgets what the dead server's requests left behind. */
-void lfeat_server_gone(Workspace* ws, uint32_t srv_idx);
+/**
+ * clear inflight feature state belonging to terminated server_index.
+ */
+void lfeat_server_gone(Lsp* lsp, u32 server_index);
 
-/* Feature handlers, one per request kind, called by lfeat_on_response with the result. */
-void lfeat_on_hover(Workspace* ws, uint32_t srv_idx, const LspPending* pending, yyjson_val* result);
-void lfeat_on_navigate(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
-);
-void lfeat_on_completion(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
-);
-void lfeat_on_signature(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
-);
-void lfeat_on_format(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
-);
-void lfeat_on_rename(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
-);
+/**
+ * apply a hover response payload to the host hover popup.
+ */
+void lfeat_on_hover(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result);
+
+/**
+ * apply a navigation response by jumping directly or opening a location picker.
+ */
+void lfeat_on_navigate(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result);
+
+/**
+ * parse a completion response and deliver it to the host completion popup.
+ */
+void lfeat_on_completion(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result);
+
+/**
+ * parse a signature help response and display it through the host ui port.
+ */
+void lfeat_on_signature(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result);
+
+/**
+ * apply a document or range formatting response to the target buffer.
+ */
+void lfeat_on_format(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result);
+
+/**
+ * apply a rename workspace edit response and report statistics.
+ */
+void lfeat_on_rename(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result);
+
+/**
+ * cache executable code actions and present them through the host action picker.
+ */
 void lfeat_on_code_actions(
-    Workspace* ws,
-    uint32_t srv_idx,
+    Lsp* lsp,
+    u32 server_index,
     const LspPending* pending,
     yyjson_val* result
 );
 
+/**
+ * replace cached inlay hints and tooltips for the response buffer.
+ */
 void lfeat_on_inlay_hints(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
-);
-void lfeat_on_symbols(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
-);
-void lfeat_on_semantic_tokens(
-    Workspace* ws,
-    uint32_t srv_idx,
+    Lsp* lsp,
+    u32 server_index,
     const LspPending* pending,
     yyjson_val* result
 );
 
-/*
- * workspace/applyEdit from the server. *out_applied says whether the edit went in whole; when
- * it did not, reason holds a short explanation.
+/**
+ * replace cached document symbols for the response buffer.
+ */
+void lfeat_on_symbols(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result);
+
+/**
+ * decode and replace cached semantic tokens for the response buffer.
+ */
+void lfeat_on_semantic_tokens(
+    Lsp* lsp,
+    u32 server_index,
+    const LspPending* pending,
+    yyjson_val* result
+);
+
+/**
+ * execute a server-initiated workspace/applyEdit request and report outcome.
  */
 void lfeat_apply_edit_request(
-    Workspace* ws,
-    uint32_t srv_idx,
+    Lsp* lsp,
+    u32 server_index,
     yyjson_val* params,
     bool* out_applied,
     HeapBuf* reason
 );
 
-/*
- * Applies a WorkspaceEdit: every document's edits are read and checked first and nothing is
- * changed when one is wrong. Files that are not open are opened (and left unsaved).
- * what names the operation in messages. On success the counts say what changed.
+/**
+ * validate and atomically apply a WorkspaceEdit JSON object across all referenced documents.
  */
-typedef struct {
-    uint32_t files;
-    uint32_t edits;
-    uint32_t opened;
-} LfEditStats;
-
 [[nodiscard]] ExecStatus lfeat_apply_workspace_edit(
-    Workspace* ws,
-    uint32_t srv_idx,
+    Lsp* lsp,
+    u32 server_index,
     yyjson_val* edit,
     LfEditStats* out_stats,
     HeapBuf* out_failure
 );
 
-/* The server-sent TextEdit[] of one document into a prepared list, ranges checked. */
+/**
+ * parse a JSON TextEdit array against mirror into a HeapBuf of LspTextEdit entries.
+ */
 [[nodiscard]] ExecStatus lfeat_parse_text_edits(
     yyjson_val* array,
     const LspMirror* mirror,
-    LspEncoding enc,
-    TextEditList* out
+    LspEncoding encoding,
+    HeapBuf* out_edits
 );

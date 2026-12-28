@@ -5,530 +5,815 @@
  */
 #include "lsp/feature.h"
 
-#include "buffer/buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/comp_types.h"
-#include "editor/complete.h"
-#include "editor/editor.h"
-#include "editor/words.h"
-#include "editor/workspace.h"
 #include "feature_internal.h"
+#include "host_internal.h"
+#include "lsp/host.h"
 #include "lsp/json.h"
 #include "lsp/lsp.h"
 #include "lsp/mirror.h"
 #include "lsp/ui.h"
-#include "selection/selection.h"
 #include "text/utf8.h"
 
-#include <assert.h>
-#include <stdint.h>
 #include <yyjson.h>
 
-constexpr uint32_t SNIPPET_DEPTH_MAX = 32;
-constexpr uint32_t TRIGGER_KIND_INVOKED = 1;
-constexpr uint32_t TRIGGER_KIND_CHARACTER = 2;
-constexpr uint32_t TRIGGER_KIND_INCOMPLETE = 3;
-constexpr uint32_t COMP_KIND_MAX = 25;
+constexpr u32 SNIPPET_DEPTH_MAX = 32;
+constexpr u32 TRIGGER_KIND_INVOKED = 1;
+constexpr u32 TRIGGER_KIND_CHARACTER = 2;
+constexpr u32 TRIGGER_KIND_INCOMPLETE = 3;
+constexpr u32 COMP_KIND_MAX = 25;
+constexpr u32 LFEAT_COMP_ITEMS_MAX = 2000;
+constexpr u32 LFEAT_COMP_EXTRA_MAX = 32;
+constexpr u32 LFEAT_COMP_STRINGS_MAX = 4U * 1024U * 1024U;
 
-static bool is_digit(uint8_t ch) {
-    return ch >= '0' && ch <= '9';
+typedef struct {
+    u32 offset;
+    u32 length;
+} TextSpan;
+
+typedef struct {
+    u32 start_line;
+    u32 start_char;
+    u32 end_line;
+    u32 end_char;
+    TextSpan text;
+} RawExtra;
+
+typedef struct {
+    TextSpan label;
+    TextSpan filter;
+    TextSpan detail;
+    TextSpan insert_text;
+    u32 back;
+    u32 fwd;
+    u32 extra_offset;
+    u32 extra_count;
+    u8 kind;
+} RawItem;
+
+typedef struct {
+    HeapBuf strings;
+    HeapBuf items;
+    HeapBuf extras;
+    const LspDoc* doc;
+    LspEncoding enc;
+    LspCompletionCursor cursor;
+} CompBuild;
+
+/**
+ * return true when ch is an ASCII decimal digit.
+ */
+static bool is_digit(u8 byte) {
+    return byte >= '0' && byte <= '9';
 }
 
-static bool is_name_start(uint8_t ch) {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
+/**
+ * return true when byte is an ASCII letter or underscore.
+ */
+static bool is_name_start(u8 byte) {
+    if (byte >= 'a' && byte <= 'z') {
+        return true;
+    }
+    if (byte >= 'A' && byte <= 'Z') {
+        return true;
+    }
+    return byte == '_';
 }
 
-static bool is_name_char(uint8_t ch) {
-    return is_name_start(ch) || is_digit(ch);
+/**
+ * return true when byte is an identifier character.
+ */
+static bool is_name_char(u8 byte) {
+    return is_name_start(byte) || is_digit(byte);
 }
 
-static ExecStatus put(HeapBuf* out, uint8_t ch) {
-    return heap_buf_append(out, &ch, 1);
+/**
+ * return true when scalar represents a word character for completion retriggering.
+ */
+static bool is_word_scalar(u32 scalar) {
+    if (scalar >= 0x80U) {
+        return true;
+    }
+    return is_name_char(narrow_u8(scalar));
 }
 
-/* Reads "${" followed by a tabstop or variable head; returns how many bytes it consumed. */
-static uint64_t snippet_open_brace(ByteSlice in, uint64_t at, bool* out_has_default) {
-    uint64_t i = at + 2U;
+/**
+ * append a single byte to out.
+ */
+static ExecStatus put_byte(HeapBuf* out, u8 byte) {
+    return heap_buf_append(out, &byte, 1);
+}
+
+/**
+ * consume "${" followed by a tabstop or variable header and report whether a default exists.
+ */
+static u64 snippet_open_brace(ByteSlice input, u64 start, bool* out_has_default) {
+    u64 index = start + 2U;
     *out_has_default = false;
-    if (i < in.len && is_digit(in.ptr[i])) {
-        while (i < in.len && is_digit(in.ptr[i])) {
-            i += 1U;
+    if (index < input.len && is_digit(input.ptr[index])) {
+        while (index < input.len && is_digit(input.ptr[index])) {
+            index += 1U;
         }
     } else {
-        while (i < in.len && is_name_char(in.ptr[i])) {
-            i += 1U;
+        while (index < input.len && is_name_char(input.ptr[index])) {
+            index += 1U;
         }
     }
-    if (i < in.len && in.ptr[i] == ':') {
+    if (index < input.len && input.ptr[index] == ':') {
         *out_has_default = true;
-        return i + 1U - at;
+        return (index + 1U) - start;
     }
-    return i - at;
+    return index - start;
 }
 
-/*
- * Reduces an LSP snippet to the text it inserts when every tabstop is dropped: placeholders
- * keep their default, a choice keeps its first entry, variables and bare tabstops vanish.
+/**
+ * consume a snippet choice expression, appending its first entry to out.
  */
-static ExecStatus snippet_to_plain(ByteSlice in, HeapBuf* out) {
-    uint32_t depth = 0;
-    uint64_t i = 0;
-    ExecStatus st = STATUS_OK;
-    while (st == STATUS_OK && i < in.len) {
-        uint8_t ch = in.ptr[i];
-        if (ch == '\\' && i + 1U < in.len
-            && (in.ptr[i + 1U] == '$' || in.ptr[i + 1U] == '}' || in.ptr[i + 1U] == '\\')) {
-            st = put(out, in.ptr[i + 1U]);
-            i += 2U;
-        } else if (ch == '}' && depth > 0) {
+static ExecStatus consume_choice(ByteSlice input, u64* io_index, HeapBuf* out) {
+    u64 index = *io_index + 1U;
+    while (index < input.len) {
+        u8 ch = input.ptr[index];
+        if (ch == ',' || ch == '|') {
+            break;
+        }
+        TRY(put_byte(out, ch));
+        index += 1U;
+    }
+    while (index + 1U < input.len) {
+        if (input.ptr[index] == '|' && input.ptr[index + 1U] == '}') {
+            break;
+        }
+        index += 1U;
+    }
+    if (index + 2U <= input.len) {
+        *io_index = index + 2U;
+    } else {
+        *io_index = input.len;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * consume a snippet escape sequence at index when pointing to an escapable character.
+ */
+static bool is_snippet_escape(ByteSlice input, u64 index) {
+    if (index + 1U >= input.len || input.ptr[index] != '\\') {
+        return false;
+    }
+    u8 next = input.ptr[index + 1U];
+    if (next == '$' || next == '}') {
+        return true;
+    }
+    return next == '\\';
+}
+
+/**
+ * handle a "${...}" snippet placeholder, choice, or variable expression.
+ */
+static ExecStatus consume_brace(ByteSlice input, u64* io_index, u32* io_depth, HeapBuf* out) {
+    bool has_default = false;
+    u64 used = snippet_open_brace(input, *io_index, &has_default);
+    if (has_default && *io_depth < SNIPPET_DEPTH_MAX) {
+        *io_depth += 1U;
+        *io_index += used;
+        return STATUS_OK;
+    }
+    if (*io_index + used < input.len && input.ptr[*io_index + used] == '|') {
+        *io_index += used;
+        return consume_choice(input, io_index, out);
+    }
+    u64 index = *io_index + used;
+    while (index < input.len && input.ptr[index] != '}') {
+        index += 1U;
+    }
+    if (index < input.len) {
+        *io_index = index + 1U;
+    } else {
+        *io_index = input.len;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * flatten an LSP snippet string into plain inserted text.
+ */
+static bool is_dollar_next(ByteSlice input, u64 index, u8 expected) {
+    if (index + 1U >= input.len || input.ptr[index] != '$') {
+        return false;
+    }
+    return input.ptr[index + 1U] == expected;
+}
+
+/**
+ * return true when index starts a numeric tabstop token.
+ */
+static bool is_dollar_digit(ByteSlice input, u64 index) {
+    if (index + 1U >= input.len || input.ptr[index] != '$') {
+        return false;
+    }
+    return is_digit(input.ptr[index + 1U]);
+}
+
+/**
+ * return true when index starts a named snippet variable token.
+ */
+static bool is_dollar_name(ByteSlice input, u64 index) {
+    if (index + 1U >= input.len || input.ptr[index] != '$') {
+        return false;
+    }
+    return is_name_start(input.ptr[index + 1U]);
+}
+
+/**
+ * flatten an LSP snippet string into plain inserted text.
+ */
+static ExecStatus snippet_to_plain(ByteSlice input, HeapBuf* out) {
+    u32 depth = 0;
+    u64 index = 0;
+    while (index < input.len) {
+        u8 byte = input.ptr[index];
+        if (is_snippet_escape(input, index)) {
+            TRY(put_byte(out, input.ptr[index + 1U]));
+            index += 2U;
+        } else if (byte == '}' && depth > 0) {
             depth -= 1U;
-            i += 1U;
-        } else if (ch == '$' && i + 1U < in.len && in.ptr[i + 1U] == '{') {
-            bool has_default = false;
-            uint64_t used = snippet_open_brace(in, i, &has_default);
-            if (has_default && depth < SNIPPET_DEPTH_MAX) {
-                depth += 1U;
-                i += used;
-            } else if (i + used < in.len && in.ptr[i + used] == '|') {
-                i += used + 1U;
-                while (st == STATUS_OK && i < in.len && in.ptr[i] != ',' && in.ptr[i] != '|') {
-                    st = put(out, in.ptr[i]);
-                    i += 1U;
-                }
-                while (i + 1U < in.len && !(in.ptr[i] == '|' && in.ptr[i + 1U] == '}')) {
-                    i += 1U;
-                }
-                i = i + 2U <= in.len ? i + 2U : in.len;
-            } else {
-                i += used;
-                while (i < in.len && in.ptr[i] != '}') {
-                    i += 1U;
-                }
-                i = i < in.len ? i + 1U : in.len;
+            index += 1U;
+        } else if (is_dollar_next(input, index, '{')) {
+            TRY(consume_brace(input, &index, &depth, out));
+        } else if (is_dollar_digit(input, index)) {
+            index += 1U;
+            while (index < input.len && is_digit(input.ptr[index])) {
+                index += 1U;
             }
-        } else if (ch == '$' && i + 1U < in.len && is_digit(in.ptr[i + 1U])) {
-            i += 1U;
-            while (i < in.len && is_digit(in.ptr[i])) {
-                i += 1U;
-            }
-        } else if (ch == '$' && i + 1U < in.len && is_name_start(in.ptr[i + 1U])) {
-            i += 1U;
-            while (i < in.len && is_name_char(in.ptr[i])) {
-                i += 1U;
+        } else if (is_dollar_name(input, index)) {
+            index += 1U;
+            while (index < input.len && is_name_char(input.ptr[index])) {
+                index += 1U;
             }
         } else {
-            st = put(out, ch);
-            i += 1U;
+            TRY(put_byte(out, byte));
+            index += 1U;
         }
     }
-    return st;
+    return STATUS_OK;
 }
 
-static bool is_trigger(const HeapBuf* triggers, uint32_t scalar) {
-    uint8_t enc[4];
-    uint8_t len = utf8_encode(scalar, enc);
-    uint64_t off = 0;
-    while (off < triggers->len) {
-        uint64_t n = triggers->data[off];
-        ByteSlice entry = slice_from_parts(triggers->data + off + 1U, n);
-        if (n == len && slice_eq(entry, slice_from_parts(enc, len))) {
+/**
+ * return true when scalar matches any length-prefixed UTF-8 trigger entry.
+ */
+static bool is_trigger(const HeapBuf* triggers, u32 scalar) {
+    u8 encoded[4];
+    u8 length = utf8_encode(scalar, encoded);
+    u64 offset = 0;
+    while (offset < triggers->len) {
+        u64 entry_len = triggers->data[offset];
+        ByteSlice entry = slice_from_parts(triggers->data + offset + 1U, entry_len);
+        if (entry_len == length && slice_eq(entry, slice_from_parts(encoded, length))) {
             return true;
         }
-        off += n + 1U;
+        offset += entry_len + 1U;
     }
     return false;
 }
 
-static ExecStatus lsp_comp_store(
-    CompState* comp,
-    ByteSlice text,
-    bool snippet,
-    uint32_t* off,
-    uint32_t* len
-) {
-    if (comp->strings.len + text.len > COMP_STRINGS_MAX) {
+/**
+ * copy text (or flattened snippet text) into build->strings and return its byte span.
+ */
+static ExecStatus store_text(CompBuild* build, ByteSlice text, bool snippet, TextSpan* out) {
+    if (build->strings.len + text.len > LFEAT_COMP_STRINGS_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
-    *off = u32_from_u64(comp->strings.len);
-    ExecStatus st = snippet ? snippet_to_plain(text, &comp->strings)
-                            : heap_buf_append(&comp->strings, text.ptr, text.len);
-    *len = u32_from_u64(comp->strings.len - *off);
-    return st;
+    u32 offset = narrow_u32(build->strings.len);
+    ExecStatus status = STATUS_OK;
+    if (snippet) {
+        status = snippet_to_plain(text, &build->strings);
+    } else {
+        status = heap_buf_append(&build->strings, text.ptr, text.len);
+    }
+    if (status == STATUS_OK) {
+        *out = (TextSpan){
+            .offset = offset,
+            .length = narrow_u32(build->strings.len - offset),
+        };
+    }
+    return status;
 }
 
-typedef struct {
-    const LspDoc* doc;
-    LspEncoding enc;
-    uint64_t head;
-    uint64_t line_start;
-    uint64_t line_end;
-} CompReq;
-
+/**
+ * return true when range stays on the request line and covers the request cursor.
+ */
 static bool range_on_request_line(
-    const CompReq* rq,
+    const CompBuild* build,
     yyjson_val* range,
-    uint64_t* out_s,
-    uint64_t* out_e
+    u64* out_start,
+    u64* out_end
 ) {
-    LfRange r = { 0 };
-    if (!lfeat_read_range(range, &r) || r.start.line != r.end.line
-        || r.start.line >= lsp_mirror_line_count(&rq->doc->mirror)) {
+    LfRange parsed = { 0 };
+    if (!lfeat_read_range(range, &parsed)) {
         return false;
     }
-    uint64_t s = lsp_mirror_byte_from_pos(&rq->doc->mirror, rq->enc, r.start);
-    uint64_t e = lsp_mirror_byte_from_pos(&rq->doc->mirror, rq->enc, r.end);
-    if (s < rq->line_start || e > rq->line_end || s > rq->head || e < rq->head) {
+    if (parsed.start.line != parsed.end.line) {
         return false;
     }
-    *out_s = s;
-    *out_e = e;
+    if (parsed.start.line >= lsp_mirror_line_count(&build->doc->mirror)) {
+        return false;
+    }
+    u64 start = lsp_mirror_byte_from_pos(&build->doc->mirror, build->enc, parsed.start);
+    u64 end = lsp_mirror_byte_from_pos(&build->doc->mirror, build->enc, parsed.end);
+    if (start < build->cursor.line_start || end > build->cursor.line_end) {
+        return false;
+    }
+    if (start > build->cursor.head || end < build->cursor.head) {
+        return false;
+    }
+    *out_start = start;
+    *out_end = end;
     return true;
 }
 
-static ExecStatus add_extras(
-    CompState* comp,
-    CompItem* item,
-    yyjson_val* edits,
-    const CompReq* rq
-) {
-    item->extra_off = u32_from_u64(comp->extras.len / (uint64_t)sizeof(CompExtra));
+/**
+ * parse additionalTextEdits for one completion item into build->extras.
+ */
+static ExecStatus add_extras(CompBuild* build, RawItem* item, yyjson_val* edits) {
+    item->extra_offset = narrow_u32(build->extras.len / static_cast(u64, sizeof(RawExtra)));
     if (!yyjson_is_arr(edits)) {
         return STATUS_OK;
     }
     yyjson_arr_iter iter = yyjson_arr_iter_with(edits);
-    yyjson_val* e = nullptr;
-    ExecStatus st = STATUS_OK;
-    while (st == STATUS_OK && item->extra_count < COMP_EXTRA_MAX
-           && (e = yyjson_arr_iter_next(&iter)) != nullptr) {
-        LfRange r = { 0 };
-        if (!lfeat_read_range(lsp_json_get(e, "range"), &r)) {
+    yyjson_val* entry = nullptr;
+    while (item->extra_count < LFEAT_COMP_EXTRA_MAX) {
+        entry = yyjson_arr_iter_next(&iter);
+        if (entry == nullptr) {
+            break;
+        }
+        LfRange parsed = { 0 };
+        if (!lfeat_read_range(lsp_json_get(entry, "range"), &parsed)) {
             continue;
         }
-        (void)rq;
-        CompExtra extra = {
-            .start_line = r.start.line,
-            .start_char = r.start.character,
-            .end_line = r.end.line,
-            .end_char = r.end.character,
+        RawExtra extra = {
+            .start_line = parsed.start.line,
+            .start_char = parsed.start.character,
+            .end_line = parsed.end.line,
+            .end_char = parsed.end.character,
         };
-        st = lsp_comp_store(
-            comp, lsp_json_slice(lsp_json_get(e, "newText")), false, &extra.text_off,
-            &extra.text_len
-        );
-        if (st == STATUS_OK) {
-            st = heap_buf_append(&comp->extras, &extra, (uint64_t)sizeof(extra));
-            item->extra_count += 1U;
-        }
+        TRY(store_text(build, lsp_json_slice(lsp_json_get(entry, "newText")), false, &extra.text));
+        TRY(heap_buf_append(&build->extras, &extra, static_cast(u64, sizeof(extra))));
+        item->extra_count += 1U;
     }
-    return st;
+    return STATUS_OK;
 }
 
-static ExecStatus add_item(CompState* comp, yyjson_val* in, const CompReq* rq, uint32_t word_back) {
-    ByteSlice label = lsp_json_slice(lsp_json_get(in, "label"));
+/**
+ * apply a textEdit range override onto item when it fits the request line.
+ */
+static void apply_text_edit(
+    const CompBuild* build,
+    yyjson_val* entry,
+    RawItem* item,
+    ByteSlice* io_text
+) {
+    if (!yyjson_is_obj(entry)) {
+        return;
+    }
+    yyjson_val* range = lsp_json_get(entry, "range");
+    if (range == nullptr) {
+        range = lsp_json_get(entry, "insert");
+    }
+    u64 start = 0;
+    u64 end = 0;
+    if (range_on_request_line(build, range, &start, &end)) {
+        item->back = narrow_u32(build->cursor.head - start);
+        item->fwd = narrow_u32(end - build->cursor.head);
+        *io_text = lsp_json_slice(lsp_json_get(entry, "newText"));
+    }
+}
+
+/**
+ * parse one JSON CompletionItem into build->items and build->strings.
+ */
+static ExecStatus add_item(CompBuild* build, yyjson_val* value) {
+    ByteSlice label = lsp_json_slice(lsp_json_get(value, "label"));
     if (label.len == 0) {
         return STATUS_OK;
     }
-    CompItem item = { .back = word_back, .source = COMP_SRC_LSP, .seq = comp->seq };
-    comp->seq += 1U;
-    uint32_t kind = 0;
-    if (lsp_json_u32(lsp_json_get(in, "kind"), &kind) && kind <= COMP_KIND_MAX) {
-        item.kind = (uint8_t)kind;
+    RawItem item = { .back = build->cursor.word_back };
+    u32 kind = 0;
+    if (lsp_json_u32(lsp_json_get(value, "kind"), &kind) && kind <= COMP_KIND_MAX) {
+        item.kind = narrow_u8(kind);
     }
-    uint32_t format = 0;
-    bool snippet = lsp_json_u32(lsp_json_get(in, "insertTextFormat"), &format) && format == 2U;
-    ExecStatus st = lsp_comp_store(comp, label, false, &item.label_off, &item.label_len);
-    ByteSlice filter = lsp_json_slice(lsp_json_get(in, "filterText"));
-    if (st == STATUS_OK) {
-        st = filter.len > 0
-                 ? lsp_comp_store(comp, filter, false, &item.filter_off, &item.filter_len)
-                 : STATUS_OK;
-        if (filter.len == 0) {
-            item.filter_off = item.label_off;
-            item.filter_len = item.label_len;
-        }
+    u32 format = 0;
+    bool snippet = lsp_json_u32(lsp_json_get(value, "insertTextFormat"), &format) && format == 2U;
+    TRY(store_text(build, label, false, &item.label));
+    ByteSlice filter = lsp_json_slice(lsp_json_get(value, "filterText"));
+    if (filter.len > 0) {
+        TRY(store_text(build, filter, false, &item.filter));
+    } else {
+        item.filter = item.label;
     }
-    ByteSlice detail = lsp_json_slice(lsp_json_get(in, "detail"));
-    if (st == STATUS_OK) {
-        st =
-            lsp_comp_store(comp, slice_take(detail, 80), false, &item.detail_off, &item.detail_len);
-    }
-    yyjson_val* te = lsp_json_get(in, "textEdit");
-    ByteSlice text = lsp_json_slice(lsp_json_get(in, "insertText"));
+    ByteSlice detail = slice_take(lsp_json_slice(lsp_json_get(value, "detail")), 80);
+    TRY(store_text(build, detail, false, &item.detail));
+    ByteSlice text = lsp_json_slice(lsp_json_get(value, "insertText"));
     if (text.len == 0) {
         text = label;
     }
-    if (yyjson_is_obj(te)) {
-        yyjson_val* range = lsp_json_get(te, "range");
-        if (range == nullptr) {
-            range = lsp_json_get(te, "insert");
-        }
-        uint64_t s = 0;
-        uint64_t e = 0;
-        if (range_on_request_line(rq, range, &s, &e)) {
-            item.back = u32_from_u64(rq->head - s);
-            item.fwd = u32_from_u64(e - rq->head);
-            text = lsp_json_slice(lsp_json_get(te, "newText"));
-        }
-    }
-    if (st == STATUS_OK) {
-        st = lsp_comp_store(comp, text, snippet, &item.text_off, &item.text_len);
-    }
-    if (st == STATUS_OK) {
-        st = add_extras(comp, &item, lsp_json_get(in, "additionalTextEdits"), rq);
-    }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(&comp->items, &item, (uint64_t)sizeof(item));
-    }
-    return st;
+    apply_text_edit(build, lsp_json_get(value, "textEdit"), &item, &text);
+    TRY(store_text(build, text, snippet, &item.insert_text));
+    TRY(add_extras(build, &item, lsp_json_get(value, "additionalTextEdits")));
+    return heap_buf_append(&build->items, &item, static_cast(u64, sizeof(item)));
 }
 
+/**
+ * resolve a TextSpan inside build->strings into a ByteSlice.
+ */
+static ByteSlice span_slice(const CompBuild* build, TextSpan span) {
+    return slice_from_parts(build->strings.data + span.offset, span.length);
+}
+
+/**
+ * materialize DTO arrays and deliver a completed completion batch through the host ui port.
+ */
+static ExecStatus deliver_build(Lsp* lsp, const CompBuild* build, bool incomplete) {
+    u32 item_count = narrow_u32(build->items.len / static_cast(u64, sizeof(RawItem)));
+    u32 extra_count = narrow_u32(build->extras.len / static_cast(u64, sizeof(RawExtra)));
+    HeapBuf dto_items = { 0 };
+    HeapBuf dto_extras = { 0 };
+    heap_buf_init(&dto_items);
+    heap_buf_init(&dto_extras);
+    ExecStatus status = STATUS_OK;
+    const RawItem* raw_items = reinterpret_cast(const RawItem*, build->items.data);
+    const RawExtra* raw_extras = reinterpret_cast(const RawExtra*, build->extras.data);
+    for (u32 index = 0; status == STATUS_OK && index < extra_count; index += 1U) {
+        LspCompletionExtra entry = {
+            .start_line = raw_extras[index].start_line,
+            .start_char = raw_extras[index].start_char,
+            .end_line = raw_extras[index].end_line,
+            .end_char = raw_extras[index].end_char,
+            .text = span_slice(build, raw_extras[index].text),
+        };
+        status = heap_buf_append(&dto_extras, &entry, static_cast(u64, sizeof(entry)));
+    }
+    for (u32 index = 0; status == STATUS_OK && index < item_count; index += 1U) {
+        LspCompletionItem entry = {
+            .label = span_slice(build, raw_items[index].label),
+            .filter = span_slice(build, raw_items[index].filter),
+            .detail = span_slice(build, raw_items[index].detail),
+            .insert_text = span_slice(build, raw_items[index].insert_text),
+            .back = raw_items[index].back,
+            .fwd = raw_items[index].fwd,
+            .extra_offset = raw_items[index].extra_offset,
+            .extra_count = raw_items[index].extra_count,
+            .kind = raw_items[index].kind,
+        };
+        status = heap_buf_append(&dto_items, &entry, static_cast(u64, sizeof(entry)));
+    }
+    if (status == STATUS_OK) {
+        LspCompletionBatch batch = {
+            .items = reinterpret_cast(const LspCompletionItem*, dto_items.data),
+            .count = item_count,
+            .extras = reinterpret_cast(const LspCompletionExtra*, dto_extras.data),
+            .extra_count = extra_count,
+            .incomplete = incomplete,
+        };
+        status = lsp->host.ui.deliver_completions(lsp->host.context, &batch);
+    }
+    heap_buf_destroy(&dto_extras);
+    heap_buf_destroy(&dto_items);
+    return status;
+}
+
+/**
+ * release temporary buffers accumulated while parsing a completion response.
+ */
+static void build_destroy(CompBuild* build) {
+    heap_buf_destroy(&build->extras);
+    heap_buf_destroy(&build->items);
+    heap_buf_destroy(&build->strings);
+}
+
+/**
+ * parse a completion response and deliver it to the host completion popup.
+ */
 void lfeat_on_completion(
-    Workspace* ws,
-    uint32_t srv_idx,
+    Lsp* lsp,
+    u32 server_index,
     const LspPending* pending,
     yyjson_val* result
 ) {
-    if (ws->mode != MODE_INSERT || !lfeat_answer_in_place(ws, pending)) {
+    LspViewSnapshot view = { 0 };
+    if (!lsp->host.docs.focused_view(lsp->host.context, &view) || !view.in_insert) {
         return;
     }
-    CompState* comp = &ws->comp;
-    EditCtx ed = editor_focus(ws);
-    CompCursor cur = { 0 };
-    if (comp_cursor(&ed, &cur) != STATUS_OK || comp_lsp_begin(ws, &cur) != STATUS_OK) {
+    if (!lfeat_answer_in_place(lsp, pending)) {
         return;
     }
-    const LspDoc* doc = &ws_buffer_const(ws, ed.view->buffer)->lsp;
-    CompReq rq = {
-        .doc = doc,
-        .enc = ws->lsp.servers[srv_idx].enc,
-        .head = cur.head,
-        .line_start = cur.line_start,
-        .line_end = cur.line_end,
+    LspCompletionCursor cursor = { 0 };
+    if (!lsp->host.docs.completion_cursor(lsp->host.context, &cursor)) {
+        return;
+    }
+    CompBuild build = {
+        .doc = host_doc_of(lsp, view.buffer_id),
+        .enc = lsp->servers[server_index].enc,
+        .cursor = cursor,
     };
+    heap_buf_init(&build.strings);
+    heap_buf_init(&build.items);
+    heap_buf_init(&build.extras);
     yyjson_val* list = result;
     bool incomplete = false;
     if (yyjson_is_obj(result)) {
         list = lsp_json_get(result, "items");
         incomplete = yyjson_get_bool(lsp_json_get(result, "isIncomplete"));
     }
-    ExecStatus st = STATUS_OK;
+    ExecStatus status = STATUS_OK;
     if (yyjson_is_arr(list)) {
         yyjson_arr_iter iter = yyjson_arr_iter_with(list);
         yyjson_val* item = nullptr;
-        while (st == STATUS_OK && comp_item_count(comp) < COMP_LSP_ITEMS_MAX
-               && (item = yyjson_arr_iter_next(&iter)) != nullptr) {
-            st = add_item(comp, item, &rq, cur.word_back);
+        while (status == STATUS_OK) {
+            u64 count = build.items.len / static_cast(u64, sizeof(RawItem));
+            if (count >= LFEAT_COMP_ITEMS_MAX) {
+                break;
+            }
+            item = yyjson_arr_iter_next(&iter);
+            if (item == nullptr) {
+                break;
+            }
+            status = add_item(&build, item);
         }
     }
-    if (st != STATUS_OK) {
-        comp_close(ws);
-        ws_set_message(
-            ws, st == STATUS_ERR_OVERFLOW ? "completion list too large" : "out of memory"
-        );
-        return;
+    if (status == STATUS_OK) {
+        status = deliver_build(lsp, &build, incomplete);
     }
-    if (comp_lsp_finish(ws, incomplete) != STATUS_OK) {
-        comp_close(ws);
+    build_destroy(&build);
+    if (status == STATUS_ERR_OVERFLOW) {
+        host_say(lsp, "completion list too large");
+    } else if (status != STATUS_OK) {
+        host_say(lsp, "out of memory");
     }
 }
 
-bool lfeat_can_complete(Workspace* ws) {
-    BufferId id = ws_focused_view_const(ws)->buffer;
-    const LspDoc* doc = &ws_buffer_const(ws, id)->lsp;
-    const LspServer* srv = lsp_server_of(ws, id);
-    return srv != nullptr && doc->state == LSP_DOC_OPEN
-           && (srv->caps & LSP_CAP_COMPLETION) == LSP_CAP_COMPLETION;
+/**
+ * return true when the focused buffer has a ready server offering completion.
+ */
+[[nodiscard]] bool lfeat_can_complete(Lsp* lsp) {
+    LspViewSnapshot view = { 0 };
+    if (!lsp->host.docs.focused_view(lsp->host.context, &view)) {
+        return false;
+    }
+    const LspDoc* document = host_doc_of(lsp, view.buffer_id);
+    const LspServer* server = lsp_server_of(lsp, view.buffer_id);
+    if (server == nullptr || document->state != LSP_DOC_OPEN) {
+        return false;
+    }
+    return (server->caps & LSP_CAP_COMPLETION) == LSP_CAP_COMPLETION;
 }
 
-static ExecStatus request_completion(Workspace* ws, uint32_t trigger_kind, uint32_t scalar) {
-    LfCtx ctx = { 0 };
-    if (!lfeat_context(ws, LSP_CAP_COMPLETION, "completion", &ctx)) {
+/**
+ * send a textDocument/completion request with triggerKind and optional trigger character.
+ */
+static ExecStatus request_completion(Lsp* lsp, u32 trigger_kind, u32 scalar) {
+    LfCtx context = { 0 };
+    if (!lfeat_context(lsp, LSP_CAP_COMPLETION, "completion", &context)) {
         return STATUS_OK;
     }
-    lfeat_supersede(ws, &ws->lspui.comp_req);
-    LspRequest req = { 0 };
+    LspUi* ui = host_ui(lsp);
+    lfeat_supersede(lsp, &ui->comp_req);
+    LspRequest request = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_COMPLETION, "textDocument/completion", lsp_pending_cursor(ctx.head),
-            &req, &params
-        )) {
+    LfBeginSpec begin = {
+        .lsp = lsp,
+        .context = &context,
+        .kind = LSP_REQ_COMPLETION,
+        .method = "textDocument/completion",
+        .data = lsp_pending_cursor(context.head),
+    };
+    if (!lfeat_begin(begin, &request, &params)) {
         return STATUS_OK;
     }
-    yyjson_mut_val* context = yyjson_mut_obj_add_obj(req.json.doc, params, "context");
-    bool ok = lfeat_add_position(&req, params, "position", &ctx, ctx.head) && context != nullptr
-              && yyjson_mut_obj_add_uint(req.json.doc, context, "triggerKind", trigger_kind);
+    yyjson_mut_val* req_ctx = yyjson_mut_obj_add_obj(request.json.doc, params, "context");
+    bool ok = lfeat_add_position(&request, params, "position", &context, context.head);
+    if (ok) {
+        ok = req_ctx != nullptr
+             && yyjson_mut_obj_add_uint(request.json.doc, req_ctx, "triggerKind", trigger_kind);
+    }
     if (ok && trigger_kind == TRIGGER_KIND_CHARACTER) {
-        uint8_t enc[4];
-        uint8_t len = utf8_encode(scalar, enc);
-        ok =
-            lsp_json_obj_add_str(&req.json, context, "triggerCharacter", slice_from_parts(enc, len))
-            == STATUS_OK;
+        u8 encoded[4];
+        u8 length = utf8_encode(scalar, encoded);
+        ok = lsp_json_obj_add_str(
+                 &request.json, req_ctx, "triggerCharacter", slice_from_parts(encoded, length)
+             )
+             == STATUS_OK;
     }
     if (!ok) {
-        lsp_request_abort(ws, &req);
-        ws_set_message(ws, "cannot build the request");
+        lsp_request_abort(lsp, &request);
+        host_say(lsp, "cannot build the request");
         return STATUS_OK;
     }
     if (trigger_kind == TRIGGER_KIND_CHARACTER) {
-        ws->comp.manual = false;
-        ws->comp.want_local = false;
+        LspCompletionBatch update = { .clear_manual = true };
+        static_cast(void, lsp->host.ui.update_completions(lsp->host.context, &update));
     }
-    return lfeat_send(ws, &ctx, &req, &ws->lspui.comp_req, LSP_REQ_COMPLETION);
+    LfSendSpec send = {
+        .lsp = lsp,
+        .context = &context,
+        .request = &request,
+        .slot = &ui->comp_req,
+        .kind = LSP_REQ_COMPLETION,
+    };
+    return lfeat_send(send);
 }
 
-[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws) {
-    if (ws->mode != MODE_INSERT) {
+/**
+ * request completion at the primary cursor while in insert mode.
+ */
+[[nodiscard]] ExecStatus lfeat_complete(Lsp* lsp) {
+    LspViewSnapshot view = { 0 };
+    if (!lsp->host.docs.focused_view(lsp->host.context, &view) || !view.in_insert) {
         return STATUS_OK;
     }
-    return request_completion(ws, TRIGGER_KIND_INVOKED, 0);
+    return request_completion(lsp, TRIGGER_KIND_INVOKED, 0);
 }
 
-/* The UTF-16 unit offset of a label offset in the signature text, for labelOffsetSupport. */
-static uint32_t utf8_from_utf16_off(ByteSlice text, uint32_t units) {
-    uint64_t pos = 0;
-    uint32_t seen = 0;
-    while (pos < text.len && seen < units) {
-        TextToken tok = { 0 };
-        if (!utf8_decode_next(text, pos, &tok)) {
+/**
+ * convert a UTF-16 code-unit offset inside text into a UTF-8 byte offset.
+ */
+static u32 utf8_from_utf16_off(ByteSlice text, u32 units) {
+    u64 offset = 0;
+    u32 seen = 0;
+    while (offset < text.len && seen < units) {
+        TextToken token = { 0 };
+        if (!utf8_decode_next(text, offset, &token)) {
             break;
         }
-        seen += tok.codepoint >= 0x10000U ? 2U : 1U;
-        pos += tok.byte_len;
+        if (token.codepoint >= 0x10000U) {
+            seen += 2U;
+        } else {
+            seen += 1U;
+        }
+        offset += token.byte_len;
     }
-    return u32_from_u64(pos);
+    return narrow_u32(offset);
 }
 
-static void sig_highlight(
-    LspSignature* sig,
-    yyjson_val* label_obj,
-    yyjson_val* param,
-    ByteSlice label
-) {
-    yyjson_val* pl = lsp_json_get(param, "label");
-    sig->hl_start = 0;
-    sig->hl_end = 0;
-    if (yyjson_is_arr(pl) && yyjson_arr_size(pl) == 2U) {
-        uint32_t a = 0;
-        uint32_t b = 0;
-        if (lsp_json_u32(yyjson_arr_get(pl, 0), &a) && lsp_json_u32(yyjson_arr_get(pl, 1), &b)
-            && a <= b) {
-            sig->hl_start = utf8_from_utf16_off(label, a);
-            sig->hl_end = utf8_from_utf16_off(label, b);
+/**
+ * compute the active parameter highlight byte span inside label.
+ */
+static void sig_highlight(yyjson_val* param, ByteSlice label, u32* out_start, u32* out_end) {
+    yyjson_val* plabel = lsp_json_get(param, "label");
+    *out_start = 0;
+    *out_end = 0;
+    if (yyjson_is_arr(plabel) && yyjson_arr_size(plabel) == 2U) {
+        u32 start_u16 = 0;
+        u32 end_u16 = 0;
+        bool ok = lsp_json_u32(yyjson_arr_get(plabel, 0), &start_u16);
+        if (ok) {
+            ok = lsp_json_u32(yyjson_arr_get(plabel, 1), &end_u16);
         }
-    } else if (yyjson_is_str(pl)) {
-        ByteSlice needle = lsp_json_slice(pl);
-        for (uint64_t i = 0; needle.len > 0 && i + needle.len <= label.len; i += 1U) {
-            if (slice_eq(slice_sub(label, i, i + needle.len), needle)) {
-                sig->hl_start = u32_from_u64(i);
-                sig->hl_end = u32_from_u64(i + needle.len);
-                break;
-            }
+        if (ok && start_u16 <= end_u16) {
+            *out_start = utf8_from_utf16_off(label, start_u16);
+            *out_end = utf8_from_utf16_off(label, end_u16);
+        }
+        return;
+    }
+    if (!yyjson_is_str(plabel)) {
+        return;
+    }
+    ByteSlice needle = lsp_json_slice(plabel);
+    if (needle.len == 0) {
+        return;
+    }
+    for (u64 index = 0; index + needle.len <= label.len; index += 1U) {
+        if (slice_eq(slice_sub(label, index, index + needle.len), needle)) {
+            *out_start = narrow_u32(index);
+            *out_end = narrow_u32(index + needle.len);
+            return;
         }
     }
-    (void)label_obj;
 }
 
-void lfeat_on_signature(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
-) {
-    (void)srv_idx;
-    if (!lsp_response_current(ws, pending) || !lfeat_focus_is(ws, pending->buffer)) {
+/**
+ * parse a signature help response and display it through the host ui port.
+ */
+void lfeat_on_signature(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result) {
+    static_cast(void, server_index);
+    if (!lsp_response_current(lsp, pending) || !lfeat_focus_is(lsp, pending->buffer)) {
         return;
     }
-    if (ws->mode != MODE_INSERT && ws->mode != MODE_NORMAL && ws->mode != MODE_SELECT) {
+    LspViewSnapshot view = { 0 };
+    if (!lsp->host.docs.focused_view(lsp->host.context, &view) || !view.in_editor_mode) {
         return;
     }
-    LspSignature* sig = &ws->lspui.sig;
     yyjson_val* sigs = lsp_json_get(result, "signatures");
-    uint32_t active = 0;
     if (!yyjson_is_arr(sigs) || yyjson_arr_size(sigs) == 0) {
-        lsp_ui_close_signature(&ws->lspui);
+        lsp->host.ui.show_signature(lsp->host.context, slice_empty(), 0, 0);
         return;
     }
-    if (!lsp_json_u32(lsp_json_get(result, "activeSignature"), &active)
-        || active >= yyjson_arr_size(sigs)) {
+    u32 active = 0;
+    if (!lsp_json_u32(lsp_json_get(result, "activeSignature"), &active)) {
+        active = 0;
+    } else if (active >= yyjson_arr_size(sigs)) {
         active = 0;
     }
     yyjson_val* one = yyjson_arr_get(sigs, active);
     ByteSlice label =
         slice_take(lsp_json_slice(lsp_json_get(one, "label")), LSP_SIGNATURE_MAX_BYTES);
-    uint32_t param_idx = 0;
-    if (!lsp_json_u32(lsp_json_get(one, "activeParameter"), &param_idx)
-        && !lsp_json_u32(lsp_json_get(result, "activeParameter"), &param_idx)) {
-        param_idx = UINT32_MAX;
-    }
-    sig->text.len = 0;
-    if (label.len == 0 || heap_buf_append(&sig->text, label.ptr, label.len) != STATUS_OK) {
-        lsp_ui_close_signature(&ws->lspui);
+    if (label.len == 0) {
+        lsp->host.ui.show_signature(lsp->host.context, slice_empty(), 0, 0);
         return;
     }
+    u32 param_idx = UINT32_MAX;
+    if (!lsp_json_u32(lsp_json_get(one, "activeParameter"), &param_idx)) {
+        if (!lsp_json_u32(lsp_json_get(result, "activeParameter"), &param_idx)) {
+            param_idx = UINT32_MAX;
+        }
+    }
     yyjson_val* params = lsp_json_get(one, "parameters");
-    sig->hl_start = 0;
-    sig->hl_end = 0;
+    u32 hl_start = 0;
+    u32 hl_end = 0;
     if (yyjson_is_arr(params) && param_idx < yyjson_arr_size(params)) {
-        sig_highlight(sig, one, yyjson_arr_get(params, param_idx), label);
+        sig_highlight(yyjson_arr_get(params, param_idx), label, &hl_start, &hl_end);
     }
-    sig->open = true;
+    lsp->host.ui.show_signature(lsp->host.context, label, hl_start, hl_end);
 }
 
-[[nodiscard]] ExecStatus lfeat_signature(Workspace* ws) {
-    LfCtx ctx = { 0 };
-    if (!lfeat_context(ws, LSP_CAP_SIGNATURE, "signature help", &ctx)) {
+/**
+ * request signature help at the primary cursor.
+ */
+[[nodiscard]] ExecStatus lfeat_signature(Lsp* lsp) {
+    LfCtx context = { 0 };
+    if (!lfeat_context(lsp, LSP_CAP_SIGNATURE, "signature help", &context)) {
         return STATUS_OK;
     }
-    lfeat_supersede(ws, &ws->lspui.sig_req);
-    LspRequest req = { 0 };
+    LspUi* ui = host_ui(lsp);
+    lfeat_supersede(lsp, &ui->sig_req);
+    LspRequest request = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_SIGNATURE, "textDocument/signatureHelp", lsp_pending_cursor(ctx.head),
-            &req, &params
-        )) {
+    LfBeginSpec begin = {
+        .lsp = lsp,
+        .context = &context,
+        .kind = LSP_REQ_SIGNATURE,
+        .method = "textDocument/signatureHelp",
+        .data = lsp_pending_cursor(context.head),
+    };
+    if (!lfeat_begin(begin, &request, &params)) {
         return STATUS_OK;
     }
-    if (!lfeat_add_position(&req, params, "position", &ctx, ctx.head)) {
-        lsp_request_abort(ws, &req);
+    if (!lfeat_add_position(&request, params, "position", &context, context.head)) {
+        lsp_request_abort(lsp, &request);
         return STATUS_OK;
     }
-    return lfeat_send(ws, &ctx, &req, &ws->lspui.sig_req, LSP_REQ_SIGNATURE);
+    LfSendSpec send = {
+        .lsp = lsp,
+        .context = &context,
+        .request = &request,
+        .slot = &ui->sig_req,
+        .kind = LSP_REQ_SIGNATURE,
+    };
+    return lfeat_send(send);
 }
 
-[[nodiscard]] ExecStatus lfeat_text_typed(Workspace* ws, uint32_t scalar) {
-    LspUi* ui = &ws->lspui;
-    lfeat_supersede(ws, &ui->comp_req);
-    lfeat_supersede(ws, &ui->sig_req);
-    BufferId id = ws_focused_view_const(ws)->buffer;
-    const LspDoc* doc = &ws_buffer_const(ws, id)->lsp;
-    if (doc->server == 0) {
+/**
+ * cancel superseded requests and fire trigger-character requests after typing scalar.
+ */
+[[nodiscard]] ExecStatus lfeat_text_typed(Lsp* lsp, u32 scalar) {
+    LspUi* ui = host_ui(lsp);
+    lfeat_supersede(lsp, &ui->comp_req);
+    lfeat_supersede(lsp, &ui->sig_req);
+    LspViewSnapshot view = { 0 };
+    if (!lsp->host.docs.focused_view(lsp->host.context, &view)) {
         return STATUS_OK;
     }
-    const LspServer* srv = &ws->lsp.servers[doc->server - 1U];
-    bool word = scalar < 0x80U ? word_is_byte((uint8_t)scalar) : true;
-    ExecStatus st = STATUS_OK;
-    if (ws->comp.open && ws->comp.incomplete && word && !ws->comp.path_mode) {
-        st = request_completion(ws, TRIGGER_KIND_INCOMPLETE, 0);
+    const LspDoc* document = host_doc_of(lsp, view.buffer_id);
+    if (document->server == 0) {
+        return STATUS_OK;
     }
-    if (st == STATUS_OK && !ws->comp.open && is_trigger(&srv->completion_triggers, scalar)) {
-        st = request_completion(ws, TRIGGER_KIND_CHARACTER, scalar);
-    }
-    if (st != STATUS_OK) {
-        return st;
+    const LspServer* server = &lsp->servers[static_cast(u32, document->server) - 1U];
+    bool word = is_word_scalar(scalar);
+    bool retrigger = view.comp_open && view.comp_incomplete;
+    if (retrigger && !view.comp_path_mode) {
+        if (word) {
+            TRY(request_completion(lsp, TRIGGER_KIND_INCOMPLETE, 0));
+        }
+    } else if (!view.comp_open && is_trigger(&server->completion_triggers, scalar)) {
+        TRY(request_completion(lsp, TRIGGER_KIND_CHARACTER, scalar));
     }
     if (scalar == ')') {
-        lsp_ui_close_signature(ui);
-    } else if (is_trigger(&srv->signature_triggers, scalar)) {
-        st = lfeat_signature(ws);
+        lsp->host.ui.show_signature(lsp->host.context, slice_empty(), 0, 0);
+        return STATUS_OK;
     }
-    return st;
+    if (is_trigger(&server->signature_triggers, scalar)) {
+        return lfeat_signature(lsp);
+    }
+    return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_text_deleted(Workspace* ws) {
-    LspUi* ui = &ws->lspui;
-    lfeat_supersede(ws, &ui->comp_req);
-    lfeat_supersede(ws, &ui->sig_req);
+/**
+ * cancel superseded completion and signature requests after deleting text.
+ */
+[[nodiscard]] ExecStatus lfeat_text_deleted(Lsp* lsp) {
+    LspUi* ui = host_ui(lsp);
+    lfeat_supersede(lsp, &ui->comp_req);
+    lfeat_supersede(lsp, &ui->sig_req);
     return STATUS_OK;
 }

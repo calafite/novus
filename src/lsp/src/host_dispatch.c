@@ -10,8 +10,6 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/msgbuf.h"
-#include "editor/workspace.h"
 #include "feature_internal.h"
 #include "host_internal.h"
 #include "lsp/diag.h"
@@ -37,11 +35,11 @@ constexpr u32 SHOW_MESSAGE_INFO = 3;
 /**
  * complete handshake by moving server to running and opening pending bound documents.
  */
-static ExecStatus on_initialized(Workspace* workspace, u32 index, yyjson_val* response) {
-    LspServer* server = host_server_at(workspace, index);
+static ExecStatus on_initialized(Lsp* lsp, u32 index, yyjson_val* response) {
+    LspServer* server = host_server_at(lsp, index);
     yyjson_val* result = lsp_json_get(response, "result");
     if (lsp_json_get(response, "error") != nullptr || !host_read_capabilities(server, result)) {
-        host_server_gone(workspace, index, HOST_DEATH_REJECTED);
+        host_server_gone(lsp, index, HOST_DEATH_REJECTED);
         return STATUS_OK;
     }
     TRY(host_send_initialized(server));
@@ -51,11 +49,10 @@ static ExecStatus on_initialized(Workspace* workspace, u32 index, yyjson_val* re
     }
     server->initialized = true;
     server->deadline_ns = 0;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
-        LspDoc* document = host_doc_of(workspace, id);
+    for (u32 id = host_next_doc(lsp, 0); id != 0; id = host_next_doc(lsp, id)) {
+        LspDoc* document = host_doc_of(lsp, id);
         if (host_doc_on(document, index) && document->state == LSP_DOC_PENDING) {
-            TRY(host_open_doc(workspace, id, index));
+            TRY(host_open_doc(lsp, id, index));
         }
     }
     return STATUS_OK;
@@ -64,19 +61,19 @@ static ExecStatus on_initialized(Workspace* workspace, u32 index, yyjson_val* re
 /**
  * route an inbound JSON-RPC response by its recorded request kind.
  */
-static void on_response(Workspace* workspace, u32 index, yyjson_val* root) {
+static void on_response(Lsp* lsp, u32 index, yyjson_val* root) {
     yyjson_val* id_val = lsp_json_get(root, "id");
     if (!yyjson_is_uint(id_val)) {
         return;
     }
-    LspServer* server = host_server_at(workspace, index);
+    LspServer* server = host_server_at(lsp, index);
     LspPending pending = { 0 };
     if (!lsp_server_take_pending(server, yyjson_get_uint(id_val), &pending) || pending.cancelled) {
         return;
     }
     switch (pending.kind) {
     case LSP_REQ_INITIALIZE:
-        static_cast(void, on_initialized(workspace, index, root));
+        static_cast(void, on_initialized(lsp, index, root));
         break;
     case LSP_REQ_SHUTDOWN:
         static_cast(void, host_send_exit(server));
@@ -96,7 +93,7 @@ static void on_response(Workspace* workspace, u32 index, yyjson_val* root) {
     case LSP_REQ_INLAY_HINT:
     case LSP_REQ_DOCUMENT_SYMBOL:
     case LSP_REQ_SEMANTIC_TOKENS:
-        lfeat_on_response(workspace, index, &pending, root);
+        lfeat_on_response(lsp, index, &pending, root);
         break;
     }
 }
@@ -204,16 +201,11 @@ static ExecStatus answer_workspace_folders(LspServer* server, LspJson* message) 
 /**
  * execute and encode the result of a workspace/applyEdit server request.
  */
-static ExecStatus answer_apply_edit(
-    Workspace* workspace,
-    u32 index,
-    yyjson_val* root,
-    LspJson* message
-) {
+static ExecStatus answer_apply_edit(Lsp* lsp, u32 index, yyjson_val* root, LspJson* message) {
     bool applied = false;
     HeapBuf reason = { 0 };
     heap_buf_init(&reason);
-    lfeat_apply_edit_request(workspace, index, lsp_json_get(root, "params"), &applied, &reason);
+    lfeat_apply_edit_request(lsp, index, lsp_json_get(root, "params"), &applied, &reason);
     yyjson_mut_val* out = yyjson_mut_obj(message->doc);
     yyjson_mut_obj_add_bool(message->doc, out, "applied", applied);
     ExecStatus status = STATUS_OK;
@@ -229,10 +221,9 @@ static ExecStatus answer_apply_edit(
 /**
  * mark all open documents bound to server slot index for semantic token refresh.
  */
-static void refresh_semantic_tokens(Workspace* workspace, u32 index) {
-    for (BufferId buf_id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(buf_id);
-         buf_id = ws_buffer_next_id(workspace, buf_id)) {
-        LspDoc* document = host_doc_of(workspace, buf_id);
+static void refresh_semantic_tokens(Lsp* lsp, u32 index) {
+    for (u32 id = host_next_doc(lsp, 0); id != 0; id = host_next_doc(lsp, id)) {
+        LspDoc* document = host_doc_of(lsp, id);
         if (host_doc_on(document, index) && document->state == LSP_DOC_OPEN) {
             document->sem_tokens.stale = true;
             document->sem_tokens.due_ns = 0;
@@ -261,13 +252,8 @@ static bool is_ignored_request(ByteSlice method) {
 /**
  * dispatch and reply to a server-initiated JSON-RPC request.
  */
-static ExecStatus answer_request(
-    Workspace* workspace,
-    u32 index,
-    yyjson_val* root,
-    ByteSlice method
-) {
-    LspServer* server = host_server_at(workspace, index);
+static ExecStatus answer_request(Lsp* lsp, u32 index, yyjson_val* root, ByteSlice method) {
+    LspServer* server = host_server_at(lsp, index);
     LspJson message = { 0 };
     TRY(lsp_json_begin_response(&message, lsp_json_get(root, "id")));
     ExecStatus status = STATUS_OK;
@@ -277,9 +263,9 @@ static ExecStatus answer_request(
     } else if (slice_eq(method, SLICE_LIT("workspace/workspaceFolders"))) {
         status = answer_workspace_folders(server, &message);
     } else if (slice_eq(method, SLICE_LIT("workspace/applyEdit"))) {
-        status = answer_apply_edit(workspace, index, root, &message);
+        status = answer_apply_edit(lsp, index, root, &message);
     } else if (slice_eq(method, SLICE_LIT("workspace/semanticTokens/refresh"))) {
-        refresh_semantic_tokens(workspace, index);
+        refresh_semantic_tokens(lsp, index);
     } else if (!is_ignored_request(method)) {
         status = lsp_json_set_error(&message, RPC_METHOD_NOT_FOUND, SLICE_LIT("method not found"));
     }
@@ -320,10 +306,9 @@ static LspSeverity read_severity(yyjson_val* value) {
 /**
  * find the open buffer bound to server slot index whose URI matches uri.
  */
-static BufferId find_doc_by_uri(Workspace* workspace, u32 index, ByteSlice uri) {
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
-        const LspDoc* document = host_doc_of(workspace, id);
+static u32 find_doc_by_uri(const Lsp* lsp, u32 index, ByteSlice uri) {
+    for (u32 id = host_next_doc(lsp, 0); id != 0; id = host_next_doc(lsp, id)) {
+        const LspDoc* document = host_doc_of(lsp, id);
         if (!host_doc_on(document, index) || document->state != LSP_DOC_OPEN) {
             continue;
         }
@@ -331,20 +316,15 @@ static BufferId find_doc_by_uri(Workspace* workspace, u32 index, ByteSlice uri) 
             return id;
         }
     }
-    return BUFFER_NULL;
+    return 0;
 }
 
 /**
- * replace diagnostics on buffer id from a publishDiagnostics JSON array.
+ * replace diagnostics on buffer_id from a publishDiagnostics JSON array.
  */
-static ExecStatus store_diagnostics(
-    Workspace* workspace,
-    u32 index,
-    BufferId id,
-    yyjson_val* list
-) {
-    LspDoc* document = host_doc_of(workspace, id);
-    LspEncoding encoding = host_server_at(workspace, index)->enc;
+static ExecStatus store_diagnostics(Lsp* lsp, u32 index, u32 buffer_id, yyjson_val* list) {
+    LspDoc* document = host_doc_of(lsp, buffer_id);
+    LspEncoding encoding = host_server_at(lsp, index)->enc;
     lsp_diags_clear(&document->diags);
     yyjson_arr_iter iter = yyjson_arr_iter_with(list);
     yyjson_val* item = nullptr;
@@ -370,42 +350,37 @@ static ExecStatus store_diagnostics(
 /**
  * handle a textDocument/publishDiagnostics notification when its version is current.
  */
-static ExecStatus on_publish(
-    Workspace* workspace,
-    u32 index,
-    yyjson_val* params,
-    bool* out_changed
-) {
+static ExecStatus on_publish(Lsp* lsp, u32 index, yyjson_val* params, bool* out_changed) {
     ByteSlice uri = lsp_json_slice(lsp_json_get(params, "uri"));
     yyjson_val* list = lsp_json_get(params, "diagnostics");
     if (uri.len == 0 || !yyjson_is_arr(list)) {
         return STATUS_OK;
     }
-    BufferId id = find_doc_by_uri(workspace, index, uri);
-    if (buffer_id_is_null(id)) {
+    u32 buffer_id = find_doc_by_uri(lsp, index, uri);
+    if (buffer_id == 0) {
         return STATUS_OK;
     }
     yyjson_val* version = lsp_json_get(params, "version");
     u32 seen = 0;
     if (yyjson_is_int(version)) {
-        if (!lsp_json_u32(version, &seen) || seen != host_doc_of(workspace, id)->version) {
+        if (!lsp_json_u32(version, &seen) || seen != host_doc_of(lsp, buffer_id)->version) {
             return STATUS_OK;
         }
     } else if (version != nullptr && !yyjson_is_null(version)) {
         return STATUS_OK;
     }
     *out_changed = true;
-    return store_diagnostics(workspace, index, id, list);
+    return store_diagnostics(lsp, index, buffer_id, list);
 }
 
 /**
  * log window/logMessage and window/showMessage text and surface user-visible messages.
  */
-static void on_show_message(Workspace* workspace, u32 index, yyjson_val* params, bool log_only) {
+static void on_show_message(Lsp* lsp, u32 index, yyjson_val* params, bool log_only) {
     ByteSlice text = lsp_json_slice(lsp_json_get(params, "message"));
     u32 type = 0;
     static_cast(void, lsp_json_u32(lsp_json_get(params, "type"), &type));
-    LspServer* server = host_server_at(workspace, index);
+    LspServer* server = host_server_at(lsp, index);
     lsp_server_log(server, text);
     lsp_server_log(server, SLICE_LIT("\n"));
     if (log_only || type > SHOW_MESSAGE_INFO) {
@@ -416,25 +391,25 @@ static void on_show_message(Workspace* workspace, u32 index, yyjson_val* params,
     }
     u64 eol = text.len;
     static_cast(void, slice_find_byte(text, '\n', &eol));
-    MsgBuf buffer = { 0 };
-    msgbuf_append(&buffer, SLICE_LIT("lsp "));
-    msgbuf_append(&buffer, host_server_lang(workspace, server));
+    HostMsgBuf buffer = { 0 };
+    host_msg_append(&buffer, SLICE_LIT("lsp "));
+    host_msg_append(&buffer, host_server_lang(lsp, server));
     if (type == SHOW_MESSAGE_ERROR) {
-        msgbuf_append(&buffer, SLICE_LIT(" error: "));
+        host_msg_append(&buffer, SLICE_LIT(" error: "));
     } else if (type == SHOW_MESSAGE_WARNING) {
-        msgbuf_append(&buffer, SLICE_LIT(" warning: "));
+        host_msg_append(&buffer, SLICE_LIT(" warning: "));
     } else {
-        msgbuf_append(&buffer, SLICE_LIT(": "));
+        host_msg_append(&buffer, SLICE_LIT(": "));
     }
-    msgbuf_append(&buffer, slice_take(text, eol));
-    msgbuf_publish(workspace, &buffer);
+    host_msg_append(&buffer, slice_take(text, eol));
+    host_msg_publish(lsp, &buffer);
 }
 
 /**
  * dispatch a server notification without an id field.
  */
 static ExecStatus on_notification(
-    Workspace* workspace,
+    Lsp* lsp,
     u32 index,
     yyjson_val* root,
     ByteSlice method,
@@ -442,13 +417,13 @@ static ExecStatus on_notification(
 ) {
     yyjson_val* params = lsp_json_get(root, "params");
     if (slice_eq(method, SLICE_LIT("textDocument/publishDiagnostics"))) {
-        return on_publish(workspace, index, params, out_changed);
+        return on_publish(lsp, index, params, out_changed);
     }
     if (slice_eq(method, SLICE_LIT("window/showMessage"))) {
-        on_show_message(workspace, index, params, false);
+        on_show_message(lsp, index, params, false);
         *out_changed = true;
     } else if (slice_eq(method, SLICE_LIT("window/logMessage"))) {
-        on_show_message(workspace, index, params, true);
+        on_show_message(lsp, index, params, true);
     }
     return STATUS_OK;
 }
@@ -463,12 +438,7 @@ static bool valid_id(yyjson_val* id) {
 /**
  * route one decoded JSON-RPC message as a notification, server request, or response.
  */
-static ExecStatus handle_message(
-    Workspace* workspace,
-    u32 index,
-    yyjson_val* root,
-    bool* out_changed
-) {
+static ExecStatus handle_message(Lsp* lsp, u32 index, yyjson_val* root, bool* out_changed) {
     if (!yyjson_is_obj(root)) {
         return STATUS_OK;
     }
@@ -476,16 +446,16 @@ static ExecStatus handle_message(
     yyjson_val* id = lsp_json_get(root, "id");
     if (yyjson_is_str(method)) {
         if (id == nullptr) {
-            return on_notification(workspace, index, root, lsp_json_slice(method), out_changed);
+            return on_notification(lsp, index, root, lsp_json_slice(method), out_changed);
         }
         if (!valid_id(id)) {
             return STATUS_OK;
         }
         *out_changed = true;
-        return answer_request(workspace, index, root, lsp_json_slice(method));
+        return answer_request(lsp, index, root, lsp_json_slice(method));
     }
     if (id != nullptr) {
-        on_response(workspace, index, root);
+        on_response(lsp, index, root);
         *out_changed = true;
     }
     return STATUS_OK;
@@ -494,13 +464,8 @@ static ExecStatus handle_message(
 /**
  * drain up to MESSAGES_PER_PASS buffered messages from server slot index.
  */
-static ExecStatus drain_messages(
-    Workspace* workspace,
-    u32 index,
-    bool* out_changed,
-    bool* out_gone
-) {
-    LspServer* server = host_server_at(workspace, index);
+static ExecStatus drain_messages(Lsp* lsp, u32 index, bool* out_changed, bool* out_gone) {
+    LspServer* server = host_server_at(lsp, index);
     for (u32 count = 0; count < MESSAGES_PER_PASS; count += 1U) {
         LspMessage message = { 0 };
         LspNext next = lsp_server_next(server, &message);
@@ -511,11 +476,11 @@ static ExecStatus drain_messages(
             return STATUS_ERR_OOM;
         }
         if (next != LSP_NEXT_MESSAGE) {
-            host_server_gone(workspace, index, HOST_DEATH_PROTOCOL);
+            host_server_gone(lsp, index, HOST_DEATH_PROTOCOL);
             *out_gone = true;
             return STATUS_OK;
         }
-        ExecStatus status = handle_message(workspace, index, message.root, out_changed);
+        ExecStatus status = handle_message(lsp, index, message.root, out_changed);
         lsp_message_free(&message);
         if (status != STATUS_OK) {
             return status;
@@ -531,8 +496,8 @@ static ExecStatus drain_messages(
 /**
  * check exit status, broken pipes, and deadlines for one active server.
  */
-static void check_server_health(Workspace* workspace, u32 index, bool* out_changed) {
-    LspServer* server = host_server_at(workspace, index);
+static void check_server_health(Lsp* lsp, u32 index, bool* out_changed) {
+    LspServer* server = host_server_at(lsp, index);
     if (server->exit_sent && !lsp_server_wants_write(server)) {
         if (process_stream_fd(server->proc, PROC_STDIN) >= 0) {
             process_close_stream(server->proc, PROC_STDIN);
@@ -540,12 +505,12 @@ static void check_server_health(Workspace* workspace, u32 index, bool* out_chang
     }
     u64 now = fs_monotonic_ns();
     if (process_poll_exit(server->proc)) {
-        host_server_gone(workspace, index, HOST_DEATH_EXITED);
+        host_server_gone(lsp, index, HOST_DEATH_EXITED);
         *out_changed = true;
         return;
     }
     if (server->io_dead && server->state != LSP_SRV_STOPPING) {
-        host_server_gone(workspace, index, HOST_DEATH_EXITED);
+        host_server_gone(lsp, index, HOST_DEATH_EXITED);
         *out_changed = true;
         return;
     }
@@ -554,7 +519,7 @@ static void check_server_health(Workspace* workspace, u32 index, bool* out_chang
         if (server->state == LSP_SRV_STARTING) {
             reason = HOST_DEATH_TIMEOUT;
         }
-        host_server_gone(workspace, index, reason);
+        host_server_gone(lsp, index, reason);
         *out_changed = true;
     }
 }
@@ -562,27 +527,27 @@ static void check_server_health(Workspace* workspace, u32 index, bool* out_chang
 /**
  * pump stdio, drain messages, and check lifecycle health for server slot index.
  */
-static ExecStatus service_server(Workspace* workspace, u32 index, bool* out_changed) {
-    LspServer* server = host_server_at(workspace, index);
+static ExecStatus service_server(Lsp* lsp, u32 index, bool* out_changed) {
+    LspServer* server = host_server_at(lsp, index);
     if (server->state == LSP_SRV_FREE) {
         return STATUS_OK;
     }
     lsp_server_pump(server);
     bool gone = false;
-    TRY(drain_messages(workspace, index, out_changed, &gone));
+    TRY(drain_messages(lsp, index, out_changed, &gone));
     if (gone) {
         return STATUS_OK;
     }
-    check_server_health(workspace, index, out_changed);
+    check_server_health(lsp, index, out_changed);
     return STATUS_OK;
 }
 
 /**
  * return true when at least one server slot is not free.
  */
-bool lsp_has_servers(const Workspace* workspace) {
+bool lsp_has_servers(const Lsp* lsp) {
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        if (workspace->lsp.servers[index].state != LSP_SRV_FREE) {
+        if (lsp->servers[index].state != LSP_SRV_FREE) {
             return true;
         }
     }
@@ -592,10 +557,10 @@ bool lsp_has_servers(const Workspace* workspace) {
 /**
  * populate poll entries for every active server pipe descriptor worth waiting on.
  */
-u32 lsp_poll_fds(const Workspace* workspace, PollEntry* out, u32 capacity) {
+u32 lsp_poll_fds(const Lsp* lsp, PollEntry* out, u32 capacity) {
     u32 count = 0;
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        const LspServer* server = &workspace->lsp.servers[index];
+        const LspServer* server = &lsp->servers[index];
         if (server->state == LSP_SRV_FREE) {
             continue;
         }
@@ -625,11 +590,11 @@ u32 lsp_poll_fds(const Workspace* workspace, PollEntry* out, u32 capacity) {
 /**
  * compute the shortest wait timeout in milliseconds across servers and overlay debounces.
  */
-i32 lsp_poll_timeout_ms(const Workspace* workspace) {
+i32 lsp_poll_timeout_ms(const Lsp* lsp) {
     i32 best = -1;
     u64 now = fs_monotonic_ns();
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        const LspServer* server = &workspace->lsp.servers[index];
+        const LspServer* server = &lsp->servers[index];
         if (server->state == LSP_SRV_FREE) {
             continue;
         }
@@ -655,7 +620,7 @@ i32 lsp_poll_timeout_ms(const Workspace* workspace) {
             }
         }
     }
-    i32 overlay = lfeat_overlay_timeout_ms(workspace);
+    i32 overlay = lfeat_overlay_timeout_ms(lsp);
     if (overlay >= 0) {
         if (best < 0 || overlay < best) {
             best = overlay;
@@ -667,42 +632,42 @@ i32 lsp_poll_timeout_ms(const Workspace* workspace) {
 /**
  * service every active server slot and run debounced overlay ticks.
  */
-[[nodiscard]] ExecStatus lsp_handle_poll(Workspace* workspace, bool* out_changed) {
-    assert(workspace != nullptr);
+[[nodiscard]] ExecStatus lsp_handle_poll(Lsp* lsp, bool* out_changed) {
+    assert(lsp != nullptr);
     assert(out_changed != nullptr);
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        TRY(service_server(workspace, index, out_changed));
+        TRY(service_server(lsp, index, out_changed));
     }
-    return lfeat_overlay_tick(workspace);
+    return lfeat_overlay_tick(lsp);
 }
 
 /**
  * run debounced background overlay requests for the current editor view.
  */
-[[nodiscard]] ExecStatus lsp_tick(Workspace* workspace) {
-    assert(workspace != nullptr);
-    return lfeat_overlay_tick(workspace);
+[[nodiscard]] ExecStatus lsp_tick(Lsp* lsp) {
+    assert(lsp != nullptr);
+    return lfeat_overlay_tick(lsp);
 }
 
 /**
  * allocate a request id, record version and typed payload, and begin a JSON-RPC request object.
  */
 [[nodiscard]] ExecStatus lsp_request_begin(
-    Workspace* workspace,
+    Lsp* lsp,
     LspRequestSpec spec,
     LspRequest* request,
     yyjson_mut_val** out_params
 ) {
-    assert(workspace != nullptr);
+    assert(lsp != nullptr);
     *request = (LspRequest){ 0 };
-    LspServer* server = lsp_server_of(workspace, spec.buffer);
-    LspDoc* document = host_doc_of(workspace, spec.buffer);
+    LspServer* server = lsp_server_of(lsp, spec.buffer_id);
+    LspDoc* document = host_doc_of(lsp, spec.buffer_id);
     if (server == nullptr || document->state != LSP_DOC_OPEN) {
         return STATUS_ERR_NOT_FOUND;
     }
     LspPendingSpec pending_spec = {
         .kind = spec.kind,
-        .buffer = spec.buffer.raw,
+        .buffer = spec.buffer_id,
         .doc_version = document->version,
         .data = spec.data,
     };
@@ -723,11 +688,11 @@ i32 lsp_poll_timeout_ms(const Workspace* workspace) {
 /**
  * queue an initialized request for sending and release its JSON builder state.
  */
-[[nodiscard]] ExecStatus lsp_request_send(Workspace* workspace, LspRequest* request) {
-    LspServer* server = host_server_at(workspace, static_cast(u32, request->server) - 1U);
+[[nodiscard]] ExecStatus lsp_request_send(Lsp* lsp, LspRequest* request) {
+    LspServer* server = host_server_at(lsp, static_cast(u32, request->server) - 1U);
     ExecStatus status = lsp_server_send(server, &request->json);
     if (status != STATUS_OK) {
-        lsp_request_abort(workspace, request);
+        lsp_request_abort(lsp, request);
         return status;
     }
     lsp_json_free(&request->json);
@@ -737,18 +702,18 @@ i32 lsp_poll_timeout_ms(const Workspace* workspace) {
 /**
  * drop an unsent request's pending entry and release its JSON builder state.
  */
-void lsp_request_abort(Workspace* workspace, LspRequest* request) {
-    LspServer* server = host_server_at(workspace, static_cast(u32, request->server) - 1U);
+void lsp_request_abort(Lsp* lsp, LspRequest* request) {
+    LspServer* server = host_server_at(lsp, static_cast(u32, request->server) - 1U);
     LspPending dropped = { 0 };
     static_cast(void, lsp_server_take_pending(server, request->id, &dropped));
     lsp_json_free(&request->json);
 }
 
 /**
- * cancel an inflight request on the server currently bound to buffer.
+ * cancel an inflight request on the server currently bound to buffer_id.
  */
-[[nodiscard]] ExecStatus lsp_request_cancel(Workspace* workspace, BufferId buffer, u64 id) {
-    LspServer* server = lsp_server_of(workspace, buffer);
+[[nodiscard]] ExecStatus lsp_request_cancel(Lsp* lsp, u32 buffer_id, u64 id) {
+    LspServer* server = lsp_server_of(lsp, buffer_id);
     if (server == nullptr) {
         return STATUS_ERR_NOT_FOUND;
     }
@@ -758,10 +723,9 @@ void lsp_request_abort(Workspace* workspace, LspRequest* request) {
 /**
  * return true when the target buffer still exists and matches the pending request version.
  */
-bool lsp_response_current(const Workspace* workspace, const LspPending* pending) {
-    BufferId id = { .raw = pending->buffer };
-    if (!slab_is_live(workspace->buffers, id.raw)) {
+bool lsp_response_current(const Lsp* lsp, const LspPending* pending) {
+    if (!host_is_live(lsp, pending->buffer)) {
         return false;
     }
-    return ws_buffer_const(workspace, id)->lsp.version == pending->doc_version;
+    return host_doc_of(lsp, pending->buffer)->version == pending->doc_version;
 }

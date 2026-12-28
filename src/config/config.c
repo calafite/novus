@@ -632,7 +632,7 @@ static ExecStatus apply_rules(Scope* sc, const Pending* p, GrammarId lang) {
 static ExecStatus apply_servers(Scope* sc, const Pending* p) {
     Workspace* ws = sc->load->ws;
     if (p->has_roots && p->n_roots > 0 && lsp_supported()) {
-        ExecStatus st = lsp_set_root_markers(ws, p->name, p->roots, p->n_roots);
+        ExecStatus st = lsp_set_root_markers(&ws->lsp, p->name, p->roots, p->n_roots);
         if (st != STATUS_OK && st != STATUS_ERR_OOM) {
             return report_ws_message(sc, p, "roots");
         }
@@ -649,10 +649,10 @@ static ExecStatus apply_servers(Scope* sc, const Pending* p) {
     const LangServerDef* def = langconf_server_find(&ws->langconf, p->servers[0]);
     assert(def != nullptr);
     ExecStatus st =
-        lsp_set_server(ws, p->name, slice_from_parts(def->command.data, def->command.len));
+        lsp_set_server(&ws->lsp, p->name, slice_from_parts(def->command.data, def->command.len));
     if (st == STATUS_OK) {
         st = lsp_set_settings(
-            ws, p->name, slice_from_parts(def->config_json.data, def->config_json.len)
+            &ws->lsp, p->name, slice_from_parts(def->config_json.data, def->config_json.len)
         );
     }
     if (st != STATUS_OK && st != STATUS_ERR_OOM) {
@@ -1052,7 +1052,7 @@ static ExecStatus apply_files(Workspace* ws, Arena* scratch) {
     }
     if (st == STATUS_OK && rc_st != STATUS_ERR_OOM) {
         ws_refresh_language_options(ws);
-        st = lsp_restart_changed(ws);
+        st = lsp_restart_changed(&ws->lsp);
     }
     if (st != STATUS_OK) {
         return st;
@@ -1126,7 +1126,7 @@ static ExecStatus reset_defaults(Workspace* ws) {
     }
     langconf_clear(&ws->langconf);
     grammar_clear_rules(ws->grammars);
-    lsp_clear_configs(ws);
+    lsp_clear_configs(&ws->lsp);
     st = apply_files(ws, scratch);
     if (st == STATUS_OK) {
         announce_reload(ws);

@@ -49,7 +49,7 @@ static ExecStatus join_command(const ByteSlice* args, uint32_t argc, HeapBuf* ou
     heap_buf_init(&command);
     ExecStatus st = join_command(args + 1, argc - 1U, &command);
     if (st == STATUS_OK) {
-        st = lsp_set_server(ws, args[0], slice_from_parts(command.data, command.len));
+        st = lsp_set_server(&ws->lsp, args[0], slice_from_parts(command.data, command.len));
     }
     heap_buf_destroy(&command);
     return st;
@@ -65,7 +65,7 @@ static ExecStatus join_command(const ByteSlice* args, uint32_t argc, HeapBuf* ou
         ws_set_message(ws, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    return lsp_set_root_markers(ws, args[0], args + 1, argc - 1U);
+    return lsp_set_root_markers(&ws->lsp, args[0], args + 1, argc - 1U);
 }
 
 [[nodiscard]] ExecStatus lcmd_restart(Workspace* ws, const ByteSlice* args, uint32_t argc) {
@@ -78,7 +78,7 @@ static ExecStatus join_command(const ByteSlice* args, uint32_t argc, HeapBuf* ou
         ws_set_message(ws, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    return lsp_restart(ws, argc == 1U ? args[0] : slice_empty());
+    return lsp_restart(&ws->lsp, argc == 1U ? args[0] : slice_empty());
 }
 
 [[nodiscard]] ExecStatus lcmd_stop(Workspace* ws, const ByteSlice* args, uint32_t argc) {
@@ -91,7 +91,7 @@ static ExecStatus join_command(const ByteSlice* args, uint32_t argc, HeapBuf* ou
         ws_set_message(ws, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    lsp_stop(ws, argc == 1U ? args[0] : slice_empty());
+    lsp_stop(&ws->lsp, argc == 1U ? args[0] : slice_empty());
     return STATUS_OK;
 }
 
@@ -192,7 +192,7 @@ static ExecStatus report_focused(const Workspace* ws, BufferId buffer, HeapBuf* 
     if (status != STATUS_OK) {
         return status;
     }
-    if (!lsp_buffer_language(ws, slot, &language)) {
+    if (!lsp_buffer_language(&ws->lsp, buffer.raw, &language)) {
         return put_cstr(out, "  language server: no matching configured server\n");
     }
     uint32_t config = lsp_config_find(&ws->lsp, language);

@@ -3,7 +3,6 @@
  * created: 2026-11-28
  * modified: 2026-12-27
  */
-
 #include "lsp/feature.h"
 
 #include "buffer/buffer.h"
@@ -12,43 +11,55 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/lsp_cmd.h"
-#include "editor/msgbuf.h"
-#include "editor/picker.h"
-#include "editor/workspace.h"
 #include "feature_internal.h"
+#include "host_internal.h"
 #include "lsp/json.h"
 #include "lsp/lsp.h"
 #include "lsp/mirror.h"
+#include "lsp/overlay.h"
 #include "lsp/ui.h"
 #include "lsp/uri.h"
 
-#include <assert.h>
-#include <stdint.h>
 #include <yyjson.h>
 
-constexpr uint64_t NAV_ARENA_BYTES = 1ULL << 16;
-constexpr uint64_t NAV_LABEL_TEXT_MAX = 120;
+constexpr u64 NAV_ARENA_BYTES = 1ULL << 16;
+constexpr u64 NAV_LABEL_TEXT_MAX = 120;
 
 typedef struct {
-    uint32_t uri_off;
-    uint32_t uri_len;
-    LspPos pos;
+    u32 uri_off;
+    u32 uri_len;
+    LspPos point;
 } NavTarget;
 
 typedef struct {
-    NavTarget* items;
-    uint64_t count;
-} NavTargets;
+    Lsp* lsp;
+    const LspServer* srv;
+    u32 srv_idx;
+    Arena* arena;
+    HeapBuf path;
+    LspMirror temp;
+    const LspMirror* mirror;
+    u32 buffer_id;
+    bool loaded;
+} NavText;
 
-static NavTarget* targets_items(const HeapBuf* buf) {
-    return (NavTarget*)buf->data;
+/**
+ * return a mutable pointer to the NavTarget array stored in storage.
+ */
+static NavTarget* targets_items(const HeapBuf* storage) {
+    return reinterpret_cast(NavTarget*, storage->data);
 }
 
-static uint64_t targets_count(const HeapBuf* buf) {
-    return buf->len / (uint64_t)sizeof(NavTarget);
+/**
+ * return the number of NavTarget entries stored in storage.
+ */
+static u64 targets_count(const HeapBuf* storage) {
+    return storage->len / static_cast(u64, sizeof(NavTarget));
 }
 
+/**
+ * parse one Location or LocationLink entry and append it to uris and targets.
+ */
 static ExecStatus push_target(HeapBuf* uris, HeapBuf* targets, yyjson_val* item) {
     yyjson_val* uri = lsp_json_get(item, "uri");
     yyjson_val* range = lsp_json_get(item, "range");
@@ -61,22 +72,24 @@ static ExecStatus push_target(HeapBuf* uris, HeapBuf* targets, yyjson_val* item)
     }
     ByteSlice text = lsp_json_slice(uri);
     LfRange parsed = { 0 };
-    if (text.len == 0 || text.len > UINT32_MAX || uris->len > UINT32_MAX - text.len
-        || !lfeat_read_range(range, &parsed)) {
+    if (text.len == 0 || text.len > UINT32_MAX) {
+        return STATUS_OK;
+    }
+    if (uris->len > UINT32_MAX - text.len || !lfeat_read_range(range, &parsed)) {
         return STATUS_OK;
     }
     NavTarget target = {
-        .uri_off = u32_from_u64(uris->len),
-        .uri_len = u32_from_u64(text.len),
-        .pos = parsed.start,
+        .uri_off = narrow_u32(uris->len),
+        .uri_len = narrow_u32(text.len),
+        .point = parsed.start,
     };
-    ExecStatus st = heap_buf_append(uris, text.ptr, text.len);
-    if (st == STATUS_OK) {
-        st = heap_buf_append(targets, &target, (uint64_t)sizeof(target));
-    }
-    return st;
+    TRY(heap_buf_append(uris, text.ptr, text.len));
+    return heap_buf_append(targets, &target, static_cast(u64, sizeof(target)));
 }
 
+/**
+ * gather Location or LocationLink targets from a navigation response value.
+ */
 static ExecStatus collect_targets(yyjson_val* result, HeapBuf* uris, HeapBuf* targets) {
     if (yyjson_is_obj(result)) {
         return push_target(uris, targets, result);
@@ -86,231 +99,296 @@ static ExecStatus collect_targets(yyjson_val* result, HeapBuf* uris, HeapBuf* ta
     }
     yyjson_arr_iter iter = yyjson_arr_iter_with(result);
     yyjson_val* item = nullptr;
-    ExecStatus st = STATUS_OK;
-    while (st == STATUS_OK && targets_count(targets) < LSP_NAV_MAX_TARGETS
-           && (item = yyjson_arr_iter_next(&iter)) != nullptr) {
-        st = push_target(uris, targets, item);
+    ExecStatus status = STATUS_OK;
+    while (status == STATUS_OK && targets_count(targets) < LSP_NAV_MAX_TARGETS) {
+        item = yyjson_arr_iter_next(&iter);
+        if (item == nullptr) {
+            break;
+        }
+        status = push_target(uris, targets, item);
     }
-    return st;
+    return status;
 }
 
-/*
- * the text a target's positions refer to: the server's own copy when the file is open and
- * synced with it, else the buffer's text or the file's content on disk.
+/**
+ * initialize a cached target-text loader bound to server_index.
  */
-typedef struct {
-    Workspace* ws;
-    const LspServer* srv;
-    uint32_t srv_idx;
-    Arena* arena;
-    HeapBuf path;
-    LspMirror temp;
-    const LspMirror* mirror;
-    BufferId buffer;
-    bool loaded;
-} NavText;
-
-static void nav_text_init(NavText* nt, Workspace* ws, uint32_t srv_idx, Arena* arena) {
-    *nt = (NavText){
-        .ws = ws,
-        .srv = &ws->lsp.servers[srv_idx],
-        .srv_idx = srv_idx,
+static void nav_text_init(NavText* loader, Lsp* lsp, u32 server_index, Arena* arena) {
+    *loader = (NavText){
+        .lsp = lsp,
+        .srv = &lsp->servers[server_index],
+        .srv_idx = server_index,
         .arena = arena,
     };
-    heap_buf_init(&nt->path);
-    lsp_mirror_init(&nt->temp);
+    heap_buf_init(&loader->path);
+    lsp_mirror_init(&loader->temp);
 }
 
-static void nav_text_destroy(NavText* nt) {
-    heap_buf_destroy(&nt->path);
-    lsp_mirror_destroy(&nt->temp);
+/**
+ * release buffers owned by a target-text loader.
+ */
+static void nav_text_destroy(NavText* loader) {
+    heap_buf_destroy(&loader->path);
+    lsp_mirror_destroy(&loader->temp);
 }
 
-static ExecStatus nav_text_load(NavText* nt, ByteSlice path) {
-    ByteSlice cached = slice_from_parts(nt->path.data, nt->path.len);
-    if (nt->loaded && slice_eq(cached, path)) {
+/**
+ * load text for path from its synced mirror, open buffer, or disk file.
+ */
+static ExecStatus nav_text_load(NavText* loader, ByteSlice path) {
+    if (loader->loaded && slice_eq(host_heap_slice(&loader->path), path)) {
         return STATUS_OK;
     }
-    nt->loaded = false;
-    nt->mirror = nullptr;
-    nt->buffer = lfeat_find_buffer(nt->ws, nt->arena, path);
-    nt->path.len = 0;
-    ExecStatus st = heap_buf_append(&nt->path, path.ptr, path.len);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    if (!buffer_id_is_null(nt->buffer)) {
-        const BufferSlot* slot = ws_buffer_const(nt->ws, nt->buffer);
-        if (slot->lsp.state == LSP_DOC_OPEN && slot->lsp.server == nt->srv_idx + 1U) {
-            nt->mirror = &slot->lsp.mirror;
+    loader->loaded = false;
+    loader->mirror = nullptr;
+    loader->buffer_id = lfeat_find_buffer(loader->lsp, loader->arena, path);
+    loader->path.len = 0;
+    TRY(heap_buf_append(&loader->path, path.ptr, path.len));
+    ExecStatus status = STATUS_OK;
+    if (loader->buffer_id != 0) {
+        const LspDoc* document = host_doc_of(loader->lsp, loader->buffer_id);
+        if (document->state == LSP_DOC_OPEN && document->server == loader->srv_idx + 1U) {
+            loader->mirror = &document->mirror;
         } else {
-            st = lsp_mirror_load_buffer(&nt->temp, slot->buf);
-            nt->mirror = st == STATUS_OK ? &nt->temp : nullptr;
+            status =
+                lsp_mirror_load_buffer(&loader->temp, host_buf_of(loader->lsp, loader->buffer_id));
+            if (status == STATUS_OK) {
+                loader->mirror = &loader->temp;
+            }
         }
     } else {
-        ArenaMark mark = arena_mark(nt->arena);
+        ArenaMark mark = arena_mark(loader->arena);
         HeapBuf data = { 0 };
         heap_buf_init(&data);
-        st = fs_read_file(nt->arena, path, &data);
-        if (st == STATUS_OK) {
-            st = lsp_mirror_set_text(&nt->temp, slice_from_parts(data.data, data.len));
-            nt->mirror = st == STATUS_OK ? &nt->temp : nullptr;
+        status = fs_read_file(loader->arena, path, &data);
+        if (status == STATUS_OK) {
+            status = lsp_mirror_set_text(&loader->temp, host_heap_slice(&data));
+            if (status == STATUS_OK) {
+                loader->mirror = &loader->temp;
+            }
         }
         heap_buf_destroy(&data);
-        arena_rewind(nt->arena, mark);
-        st = st == STATUS_ERR_OOM ? st : STATUS_OK;
+        arena_rewind(loader->arena, mark);
     }
-    nt->loaded = nt->mirror != nullptr;
-    return st == STATUS_ERR_OOM ? st : STATUS_OK;
-}
-
-static ByteSlice display_path(const LspServer* srv, ByteSlice path) {
-    ByteSlice root = slice_from_parts(srv->root.data, srv->root.len);
-    if (root.len > 0 && path.len > root.len + 1U && slice_starts_with(path, root)
-        && path.ptr[root.len] == '/') {
-        return slice_drop(path, root.len + 1U);
+    loader->loaded = loader->mirror != nullptr;
+    if (status == STATUS_ERR_OOM) {
+        return status;
     }
-    return path;
+    return STATUS_OK;
 }
 
-static ExecStatus append_number(HeapBuf* out, uint64_t value) {
-    MsgBuf digits = { 0 };
-    msgbuf_append_u64(&digits, value);
-    return heap_buf_append(out, digits.data, digits.len);
+/**
+ * strip the server root prefix from path when path resides beneath root.
+ */
+static ByteSlice display_path(const LspServer* server, ByteSlice path) {
+    ByteSlice root = host_heap_slice(&server->root);
+    if (root.len == 0 || path.len <= root.len + 1U) {
+        return path;
+    }
+    if (!slice_starts_with(path, root) || path.ptr[root.len] != '/') {
+        return path;
+    }
+    return slice_drop(path, root.len + 1U);
 }
 
-static ExecStatus build_label(const NavText* nt, ByteSlice path, LspPos pos, HeapBuf* label) {
+/**
+ * format a location label containing relative path, 1-based line, and trimmed preview text.
+ */
+static ExecStatus build_label(const NavText* loader, ByteSlice path, LspPos point, HeapBuf* label) {
     label->len = 0;
-    ByteSlice shown = display_path(nt->srv, path);
-    ExecStatus st = heap_buf_append(label, shown.ptr, shown.len);
-    if (st == STATUS_OK) {
-        st = heap_buf_append(label, ":", 1);
-    }
-    if (st == STATUS_OK) {
-        st = append_number(label, (uint64_t)pos.line + 1U);
-    }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(label, ": ", 2);
-    }
-    ByteSlice line = lsp_mirror_line(nt->mirror, pos.line);
-    uint64_t skip = 0;
-    while (skip < line.len && (line.ptr[skip] == ' ' || line.ptr[skip] == '\t')) {
+    ByteSlice shown = display_path(loader->srv, path);
+    TRY(heap_buf_append(label, shown.ptr, shown.len));
+    TRY(heap_buf_append(label, ":", 1));
+    HostMsgBuf digits = { 0 };
+    host_msg_u64(&digits, static_cast(u64, point.line) + 1U);
+    TRY(heap_buf_append(label, digits.data, digits.length));
+    TRY(heap_buf_append(label, ": ", 2));
+    ByteSlice line = lsp_mirror_line(loader->mirror, point.line);
+    u64 skip = 0;
+    while (skip < line.len) {
+        if (line.ptr[skip] != ' ' && line.ptr[skip] != '\t') {
+            break;
+        }
         skip += 1U;
     }
     line = slice_take(slice_drop(line, skip), NAV_LABEL_TEXT_MAX);
-    for (uint64_t i = 0; st == STATUS_OK && i < line.len; i += 1U) {
-        uint8_t ch = line.ptr[i] == '\t' ? ' ' : line.ptr[i];
-        st = heap_buf_append(label, &ch, 1);
+    for (u64 index = 0; index < line.len; index += 1U) {
+        u8 ch = line.ptr[index];
+        if (ch == '\t') {
+            ch = ' ';
+        }
+        TRY(heap_buf_append(label, &ch, 1));
     }
-    return st;
+    return STATUS_OK;
 }
 
-static bool pos_in_text(const LspMirror* m, LspPos pos) {
-    return pos.line < lsp_mirror_line_count(m);
+/**
+ * return true when point.line lies within mirror.
+ */
+static bool pos_in_text(const LspMirror* mirror, LspPos point) {
+    return point.line < lsp_mirror_line_count(mirror);
 }
 
-/*
- * opens a target when needed and moves the cursor to its encoded position.
- *
- * the jump flag is set only after the editor accepts the cursor move. recoverable open and position
- * failures remain handled statuses; callers choose whether to show their diagnostics.
- * failure returns an allocation or navigation status.
+/**
+ * open path when closed and jump the focused view to point.
  */
 [[nodiscard]] static ExecStatus jump_single(
-    Workspace* ws,
-    uint32_t srv_idx,
-    Arena* arena,
-    NavText* nt,
+    NavText* loader,
     ByteSlice path,
-    LspPos pos,
+    LspPos point,
     bool notify,
     bool* jumped
 ) {
     *jumped = false;
-    ExecStatus st = nav_text_load(nt, path);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    if (buffer_id_is_null(nt->buffer)) {
-        BufferId id = BUFFER_NULL;
-        st = ws_open_file(ws, arena, path, &id);
-        if (st == STATUS_ERR_OOM) {
-            return st;
+    TRY(nav_text_load(loader, path));
+    if (loader->buffer_id == 0) {
+        u32 opened_id = 0;
+        ExecStatus status = loader->lsp->host.docs.open_file(
+            loader->lsp->host.context, loader->arena, path, &opened_id
+        );
+        if (status == STATUS_ERR_OOM) {
+            return status;
         }
-        if (st != STATUS_OK) {
+        if (status != STATUS_OK) {
             if (notify) {
-                lfeat_say(ws, srv_idx, "cannot open the target file");
+                lfeat_say(loader->lsp, loader->srv_idx, "cannot open the target file");
             }
             return STATUS_OK;
         }
-        nt->loaded = false;
-        st = nav_text_load(nt, path);
-        if (st != STATUS_OK) {
-            return st;
-        }
+        loader->loaded = false;
+        TRY(nav_text_load(loader, path));
     }
-    if (nt->mirror == nullptr || !pos_in_text(nt->mirror, pos) || buffer_id_is_null(nt->buffer)) {
+    if (loader->mirror == nullptr || loader->buffer_id == 0) {
         if (notify) {
-            lfeat_say(ws, srv_idx, "target position is outside the file");
+            lfeat_say(loader->lsp, loader->srv_idx, "target position is outside the file");
         }
         return STATUS_OK;
     }
-    uint64_t byte = lsp_mirror_byte_from_pos(nt->mirror, nt->srv->enc, pos);
-    st = lcmd_jump_buffer_result(ws, nt->buffer, byte, notify, jumped);
-    return st;
+    if (!pos_in_text(loader->mirror, point)) {
+        if (notify) {
+            lfeat_say(loader->lsp, loader->srv_idx, "target position is outside the file");
+        }
+        return STATUS_OK;
+    }
+    u64 offset = lsp_mirror_byte_from_pos(loader->mirror, loader->srv->enc, point);
+    return loader->lsp->host.ui.jump_to(
+        loader->lsp->host.context, loader->buffer_id, offset, notify, jumped
+    );
 }
 
-static ExecStatus list_targets(
-    Workspace* ws,
-    uint32_t srv_idx,
-    Arena* arena,
-    NavText* nt,
-    const HeapBuf* uris,
-    const HeapBuf* targets
+/**
+ * release owned label and path buffers accumulated for a location list.
+ */
+typedef struct {
+    HeapBuf labels;
+    HeapBuf paths;
+    HeapBuf entries;
+} LocationLists;
+
+/**
+ * release owned label and path buffers accumulated for a location list.
+ */
+static void free_locations(LocationLists* lists) {
+    u64 count = lists->labels.len / static_cast(u64, sizeof(HeapBuf));
+    HeapBuf* label_items = reinterpret_cast(HeapBuf*, lists->labels.data);
+    HeapBuf* path_items = reinterpret_cast(HeapBuf*, lists->paths.data);
+    for (u64 index = 0; index < count; index += 1U) {
+        heap_buf_destroy(&label_items[index]);
+        heap_buf_destroy(&path_items[index]);
+    }
+    heap_buf_destroy(&lists->labels);
+    heap_buf_destroy(&lists->paths);
+    heap_buf_destroy(&lists->entries);
+}
+
+/**
+ * append one resolved location entry to parallel label, path, and DTO buffers.
+ */
+static ExecStatus push_location_entry(
+    NavText* loader,
+    ByteSlice local_path,
+    const NavTarget* target,
+    LocationLists* lists
 ) {
-    HeapBuf strings = { 0 };
-    HeapBuf items = { 0 };
-    HeapBuf label = { 0 };
+    HeapBuf label_copy = { 0 };
+    HeapBuf path_copy = { 0 };
+    heap_buf_init(&label_copy);
+    heap_buf_init(&path_copy);
+    ExecStatus status = build_label(loader, local_path, target->point, &label_copy);
+    if (status == STATUS_OK) {
+        status = heap_buf_append(&path_copy, local_path.ptr, local_path.len);
+    }
+    if (status == STATUS_OK) {
+        u64 offset = lsp_mirror_byte_from_pos(loader->mirror, loader->srv->enc, target->point);
+        LspLocation entry = {
+            .file_path = host_heap_slice(&path_copy),
+            .buffer_id = loader->buffer_id,
+            .byte_offset = offset,
+            .line = target->point.line,
+            .column = target->point.character,
+            .label = host_heap_slice(&label_copy),
+        };
+        status = heap_buf_append(&lists->entries, &entry, static_cast(u64, sizeof(entry)));
+    }
+    if (status == STATUS_OK) {
+        status = heap_buf_append(&lists->labels, &label_copy, static_cast(u64, sizeof(label_copy)));
+    }
+    if (status == STATUS_OK) {
+        status = heap_buf_append(&lists->paths, &path_copy, static_cast(u64, sizeof(path_copy)));
+    }
+    if (status != STATUS_OK) {
+        heap_buf_destroy(&label_copy);
+        heap_buf_destroy(&path_copy);
+    }
+    return status;
+}
+
+/**
+ * resolve collected navigation targets and open them in the host location picker.
+ */
+static ExecStatus list_targets(NavText* loader, const HeapBuf* uris, const HeapBuf* targets) {
+    LocationLists lists = { 0 };
     HeapBuf path = { 0 };
-    heap_buf_init(&strings);
-    heap_buf_init(&items);
-    heap_buf_init(&label);
+    heap_buf_init(&lists.labels);
+    heap_buf_init(&lists.paths);
+    heap_buf_init(&lists.entries);
     heap_buf_init(&path);
-    ExecStatus st = STATUS_OK;
-    uint64_t count = targets_count(targets);
-    for (uint64_t i = 0; st == STATUS_OK && i < count; i += 1U) {
-        const NavTarget* t = &targets_items(targets)[i];
-        if (lsp_uri_to_path(slice_from_parts(uris->data + t->uri_off, t->uri_len), &path)
+    ExecStatus status = STATUS_OK;
+    u64 count = targets_count(targets);
+    for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
+        const NavTarget* target = &targets_items(targets)[index];
+        path.len = 0;
+        if (lsp_uri_to_path(slice_from_parts(uris->data + target->uri_off, target->uri_len), &path)
             != STATUS_OK) {
             continue;
         }
-        ByteSlice path_slice = slice_from_parts(path.data, path.len);
-        st = nav_text_load(nt, path_slice);
-        if (st != STATUS_OK || nt->mirror == nullptr || !pos_in_text(nt->mirror, t->pos)) {
+        ByteSlice local_path = host_heap_slice(&path);
+        status = nav_text_load(loader, local_path);
+        if (status != STATUS_OK || loader->mirror == nullptr) {
             continue;
         }
-        uint64_t byte = lsp_mirror_byte_from_pos(nt->mirror, nt->srv->enc, t->pos);
-        st = build_label(nt, path_slice, t->pos, &label);
-        if (st == STATUS_OK) {
-            st = picker_list_push(
-                &strings, &items, slice_from_parts(label.data, label.len), path_slice,
-                nt->buffer.raw, byte
-            );
+        if (!pos_in_text(loader->mirror, target->point)) {
+            continue;
         }
+        status = push_location_entry(loader, local_path, target, &lists);
     }
-    if (st == STATUS_OK && items.len == 0) {
-        lfeat_say(ws, srv_idx, "no usable locations");
-    } else if (st == STATUS_OK) {
-        st = picker_open_list(ws, PICKER_LOCATIONS, &strings, &items);
+    u32 entry_count = narrow_u32(lists.entries.len / static_cast(u64, sizeof(LspLocation)));
+    if (status == STATUS_OK && entry_count == 0) {
+        lfeat_say(loader->lsp, loader->srv_idx, "no usable locations");
+    } else if (status == STATUS_OK) {
+        status = loader->lsp->host.ui.show_locations(
+            loader->lsp->host.context, reinterpret_cast(const LspLocation*, lists.entries.data),
+            entry_count
+        );
     }
-    (void)arena;
     heap_buf_destroy(&path);
-    heap_buf_destroy(&label);
-    heap_buf_destroy(&items);
-    heap_buf_destroy(&strings);
-    return st;
+    free_locations(&lists);
+    return status;
 }
 
+/**
+ * return the empty-result message matching a navigation request kind.
+ */
 static const char* none_message(LspReqKind kind) {
     switch (kind) {
     case LSP_REQ_DEFINITION:
@@ -340,93 +418,99 @@ static const char* none_message(LspReqKind kind) {
     return "no results";
 }
 
-void lfeat_on_navigate(
-    Workspace* ws,
-    uint32_t srv_idx,
-    const LspPending* pending,
-    yyjson_val* result
+/**
+ * open a single navigation target from its URI and position.
+ */
+static ExecStatus open_single_target(
+    NavText* loader,
+    const HeapBuf* uris,
+    const NavTarget* target
 ) {
-    if (!lfeat_answer_in_place(ws, pending)) {
+    HeapBuf path = { 0 };
+    heap_buf_init(&path);
+    ExecStatus status =
+        lsp_uri_to_path(slice_from_parts(uris->data + target->uri_off, target->uri_len), &path);
+    if (status == STATUS_OK) {
+        bool did_jump = false;
+        status = jump_single(loader, host_heap_slice(&path), target->point, true, &did_jump);
+        static_cast(void, did_jump);
+    } else if (status == STATUS_ERR_INVALID) {
+        lfeat_say(loader->lsp, loader->srv_idx, "target is not a local file");
+        status = STATUS_OK;
+    }
+    heap_buf_destroy(&path);
+    return status;
+}
+
+/**
+ * apply a navigation response by jumping directly or opening a location picker.
+ */
+void lfeat_on_navigate(Lsp* lsp, u32 server_index, const LspPending* pending, yyjson_val* result) {
+    if (!lfeat_answer_in_place(lsp, pending)) {
         return;
     }
     HeapBuf uris = { 0 };
     HeapBuf targets = { 0 };
     heap_buf_init(&uris);
     heap_buf_init(&targets);
-    uint64_t count = 0;
     Arena* arena = nullptr;
-    NavText nt = { 0 };
-    ExecStatus st = arena_create(NAV_ARENA_BYTES, &arena);
-    if (st != STATUS_OK) {
-        goto cleanup;
+    NavText loader = { 0 };
+    ExecStatus status = arena_create(NAV_ARENA_BYTES, &arena);
+    if (status == STATUS_OK) {
+        nav_text_init(&loader, lsp, server_index, arena);
+        status = collect_targets(result, &uris, &targets);
     }
-    nav_text_init(&nt, ws, srv_idx, arena);
-    st = collect_targets(result, &uris, &targets);
-    if (st != STATUS_OK) {
-        goto cleanup;
+    u64 count = targets_count(&targets);
+    if (status == STATUS_OK && count == 0) {
+        host_say(lsp, none_message(pending->kind));
+    } else if (status == STATUS_OK && count == 1U) {
+        status = open_single_target(&loader, &uris, targets_items(&targets));
+    } else if (status == STATUS_OK) {
+        status = list_targets(&loader, &uris, &targets);
     }
-    count = targets_count(&targets);
-    if (count == 0) {
-        ws_set_message(ws, none_message(pending->kind));
-    } else if (count == 1U) {
-        const NavTarget* t = targets_items(&targets);
-        HeapBuf path = { 0 };
-        heap_buf_init(&path);
-        st = lsp_uri_to_path(slice_from_parts(uris.data + t->uri_off, t->uri_len), &path);
-        if (st == STATUS_OK) {
-            bool did_jump = false;
-            st = jump_single(
-                ws, srv_idx, arena, &nt, slice_from_parts(path.data, path.len), t->pos, true,
-                &did_jump
-            );
-            (void)did_jump;
-        } else if (st == STATUS_ERR_INVALID) {
-            lfeat_say(ws, srv_idx, "target is not a local file");
-            st = STATUS_OK;
-        }
-        heap_buf_destroy(&path);
-    } else {
-        st = list_targets(ws, srv_idx, arena, &nt, &uris, &targets);
+    if (status == STATUS_ERR_OOM) {
+        host_say(lsp, "out of memory");
     }
-
-cleanup:
-    if (st == STATUS_ERR_OOM) {
-        ws_set_message(ws, "out of memory");
-    }
-    nav_text_destroy(&nt);
+    nav_text_destroy(&loader);
     arena_destroy(arena);
     heap_buf_destroy(&targets);
     heap_buf_destroy(&uris);
 }
 
-static LspReqKind req_kind_for(LfeatNav nav, const char** method, uint32_t* cap) {
+/**
+ * map a navigation enum value to its request kind, LSP method, and capability bit.
+ */
+static LspReqKind req_kind_for(LfeatNav nav, const char** method, u32* capability) {
     switch (nav) {
     case LFEAT_NAV_DEFINITION:
         *method = "textDocument/definition";
-        *cap = LSP_CAP_DEFINITION;
+        *capability = LSP_CAP_DEFINITION;
         return LSP_REQ_DEFINITION;
     case LFEAT_NAV_DECLARATION:
         *method = "textDocument/declaration";
-        *cap = LSP_CAP_DECLARATION;
+        *capability = LSP_CAP_DECLARATION;
         return LSP_REQ_DECLARATION;
     case LFEAT_NAV_TYPE_DEFINITION:
         *method = "textDocument/typeDefinition";
-        *cap = LSP_CAP_TYPE_DEFINITION;
+        *capability = LSP_CAP_TYPE_DEFINITION;
         return LSP_REQ_TYPE_DEFINITION;
     case LFEAT_NAV_REFERENCES:
         *method = "textDocument/references";
-        *cap = LSP_CAP_REFERENCES;
+        *capability = LSP_CAP_REFERENCES;
         return LSP_REQ_REFERENCES;
     case LFEAT_NAV_IMPLEMENTATION:
         *method = "textDocument/implementation";
-        *cap = LSP_CAP_IMPLEMENTATION;
+        *capability = LSP_CAP_IMPLEMENTATION;
         return LSP_REQ_IMPLEMENTATION;
     }
     *method = "textDocument/definition";
-    *cap = LSP_CAP_DEFINITION;
+    *capability = LSP_CAP_DEFINITION;
     return LSP_REQ_DEFINITION;
 }
 
+/**
+ * return the user-facing name for a navigation request kind.
+ */
 static const char* nav_what(LfeatNav nav) {
     switch (nav) {
     case LFEAT_NAV_DEFINITION:
@@ -443,124 +527,142 @@ static const char* nav_what(LfeatNav nav) {
     return "navigation";
 }
 
-/*
- * jumps to the first usable label-part location at the current exact anchor.
- *
- * locations are checked in display order against validated local file uris, loaded text and the
- * negotiated encoding. unusable entries are skipped so ordinary definition navigation can run.
- * failure returns an allocation or jump status; jumped reports whether a target was used.
+/**
+ * attempt to jump to one inlay hint location entry when it maps cleanly to the target text.
  */
-[[nodiscard]] static ExecStatus hint_definition(Workspace* ws, const LfCtx* ctx, bool* jumped) {
+static ExecStatus try_hint_target(
+    NavText* loader,
+    const LspHintLoc* target,
+    HeapBuf* path,
+    bool* jumped
+) {
+    path->len = 0;
+    ExecStatus status = lsp_uri_to_path(target->uri, path);
+    if (status == STATUS_ERR_INVALID) {
+        return STATUS_OK;
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    ByteSlice local_path = host_heap_slice(path);
+    status = nav_text_load(loader, local_path);
+    if (status == STATUS_ERR_OOM) {
+        return status;
+    }
+    if (status != STATUS_OK || loader->mirror == nullptr) {
+        return STATUS_OK;
+    }
+    if (target->line >= lsp_mirror_line_count(loader->mirror)) {
+        return STATUS_OK;
+    }
+    LspPos requested = { .line = target->line, .character = target->character };
+    u64 offset = lsp_mirror_byte_from_pos(loader->mirror, loader->srv->enc, requested);
+    LspPos actual = { 0 };
+    if (!lsp_mirror_pos_from_byte(loader->mirror, loader->srv->enc, offset, &actual)) {
+        return STATUS_OK;
+    }
+    if (actual.line != requested.line || actual.character != requested.character) {
+        return STATUS_OK;
+    }
+    return jump_single(loader, local_path, requested, false, jumped);
+}
+
+/**
+ * try jumping to any inlay hint location anchored at the primary cursor.
+ */
+[[nodiscard]] static ExecStatus hint_definition(Lsp* lsp, const LfCtx* context, bool* jumped) {
     *jumped = false;
-    LspHints* hints = &ctx->doc->hints;
-    uint64_t count = lsp_hint_location_count_at(hints, ctx->head);
+    LspHints* hints = &context->doc->hints;
+    u64 count = lsp_hint_location_count_at(hints, context->head);
     if (count == 0) {
         return STATUS_OK;
     }
     Arena* arena = nullptr;
-    ExecStatus st = arena_create(NAV_ARENA_BYTES, &arena);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    NavText nt = { 0 };
-    nav_text_init(&nt, ws, ctx->srv_idx, arena);
+    TRY(arena_create(NAV_ARENA_BYTES, &arena));
+    NavText loader = { 0 };
+    nav_text_init(&loader, lsp, context->srv_idx, arena);
     HeapBuf path = { 0 };
     heap_buf_init(&path);
-    for (uint64_t i = 0; st == STATUS_OK && i < count; i += 1U) {
+    ExecStatus status = STATUS_OK;
+    for (u64 index = 0; status == STATUS_OK && index < count; index += 1U) {
         LspHintLoc target = { 0 };
-        if (!lsp_hint_location_at(hints, ctx->head, i, &target)) {
+        if (!lsp_hint_location_at(hints, context->head, index, &target)) {
             continue;
         }
-        path.len = 0;
-        st = lsp_uri_to_path(target.uri, &path);
-        if (st == STATUS_ERR_INVALID) {
-            st = STATUS_OK;
-            continue;
-        }
-        if (st != STATUS_OK) {
+        status = try_hint_target(&loader, &target, &path, jumped);
+        if (*jumped) {
             break;
         }
-        ByteSlice local_path = slice_from_parts(path.data, path.len);
-        st = nav_text_load(&nt, local_path);
-        if (st == STATUS_ERR_OOM) {
-            break;
-        }
-        if (st != STATUS_OK || nt.mirror == nullptr
-            || target.line >= lsp_mirror_line_count(nt.mirror)) {
-            st = STATUS_OK;
-            continue;
-        }
-        LspPos requested = { .line = target.line, .character = target.character };
-        uint64_t byte = lsp_mirror_byte_from_pos(nt.mirror, nt.srv->enc, requested);
-        LspPos actual = { 0 };
-        if (!lsp_mirror_pos_from_byte(nt.mirror, nt.srv->enc, byte, &actual)
-            || actual.line != requested.line || actual.character != requested.character) {
-            continue;
-        }
-        bool did_jump = false;
-        st = jump_single(ws, ctx->srv_idx, arena, &nt, local_path, requested, false, &did_jump);
-        if (st != STATUS_OK) {
-            break;
-        }
-        if (did_jump) {
-            *jumped = true;
-            break;
-        }
-        st = STATUS_OK;
     }
     heap_buf_destroy(&path);
-    nav_text_destroy(&nt);
+    nav_text_destroy(&loader);
     arena_destroy(arena);
-    return st;
+    return status;
 }
 
-/*
- * navigates to the requested language-server result.
- *
- * explicit definition navigation first tries exact-anchor inlay locations; all other navigation
- * kinds retain their regular request path. unsupported definition falls back to its existing
- * server-capability message.
- * failure returns the request or jump status.
+/**
+ * navigate to a definition, declaration, type definition, references, or implementation.
  */
-[[nodiscard]] ExecStatus lfeat_navigate(Workspace* ws, LfeatNav nav) {
+[[nodiscard]] ExecStatus lfeat_navigate(Lsp* lsp, LfeatNav nav) {
     const char* method = nullptr;
-    uint32_t cap = 0;
-    LspReqKind kind = req_kind_for(nav, &method, &cap);
-    LfCtx ctx = { 0 };
-    if (!lfeat_context(ws, nav == LFEAT_NAV_DEFINITION ? 0U : cap, nav_what(nav), &ctx)) {
+    u32 capability = 0;
+    LspReqKind kind = req_kind_for(nav, &method, &capability);
+    u32 required_cap = capability;
+    if (nav == LFEAT_NAV_DEFINITION) {
+        required_cap = 0;
+    }
+    LfCtx context = { 0 };
+    if (!lfeat_context(lsp, required_cap, nav_what(nav), &context)) {
         return STATUS_OK;
     }
+    LspUi* ui = host_ui(lsp);
+    lfeat_supersede(lsp, &ui->nav_req);
     if (nav == LFEAT_NAV_DEFINITION) {
-        lfeat_supersede(ws, &ws->lspui.nav_req);
         bool jumped = false;
-        ExecStatus st = hint_definition(ws, &ctx, &jumped);
-        if (st != STATUS_OK || jumped) {
-            return st;
+        ExecStatus status = hint_definition(lsp, &context, &jumped);
+        if (status != STATUS_OK || jumped) {
+            return status;
         }
-        if ((ctx.srv->caps & cap) != cap) {
-            ws_set_message(ws, "go to definition is not supported by the server");
+        if ((context.srv->caps & capability) != capability) {
+            host_say(lsp, "go to definition is not supported by the server");
             return STATUS_OK;
         }
     }
-    lfeat_supersede(ws, &ws->lspui.nav_req);
-    LspRequest req = { 0 };
+    LspRequest request = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(ws, &ctx, kind, method, lsp_pending_cursor(ctx.head), &req, &params)) {
+    LfBeginSpec begin = {
+        .lsp = lsp,
+        .context = &context,
+        .kind = kind,
+        .method = method,
+        .data = lsp_pending_cursor(context.head),
+    };
+    if (!lfeat_begin(begin, &request, &params)) {
         return STATUS_OK;
     }
-    if (!lfeat_add_position(&req, params, "position", &ctx, ctx.head)) {
-        lsp_request_abort(ws, &req);
-        ws_set_message(ws, "cursor has no position");
+    if (!lfeat_add_position(&request, params, "position", &context, context.head)) {
+        lsp_request_abort(lsp, &request);
+        host_say(lsp, "cursor has no position");
         return STATUS_OK;
     }
     if (nav == LFEAT_NAV_REFERENCES) {
-        yyjson_mut_val* context = yyjson_mut_obj_add_obj(req.json.doc, params, "context");
-        if (context == nullptr
-            || !yyjson_mut_obj_add_bool(req.json.doc, context, "includeDeclaration", true)) {
-            lsp_request_abort(ws, &req);
-            ws_set_message(ws, "out of memory");
+        yyjson_mut_val* ref_ctx = yyjson_mut_obj_add_obj(request.json.doc, params, "context");
+        bool added = false;
+        if (ref_ctx != nullptr) {
+            added = yyjson_mut_obj_add_bool(request.json.doc, ref_ctx, "includeDeclaration", true);
+        }
+        if (!added) {
+            lsp_request_abort(lsp, &request);
+            host_say(lsp, "out of memory");
             return STATUS_ERR_OOM;
         }
     }
-    return lfeat_send(ws, &ctx, &req, &ws->lspui.nav_req, kind);
+    LfSendSpec send = {
+        .lsp = lsp,
+        .context = &context,
+        .request = &request,
+        .slot = &ui->nav_req,
+        .kind = kind,
+    };
+    return lfeat_send(send);
 }

@@ -12,6 +12,7 @@
 #include "grammar/grammar.h"
 #include "lsp/diag.h"
 #include "lsp/encoding.h"
+#include "lsp/host_port.h"
 #include "lsp/mirror.h"
 #include "lsp/overlay.h"
 
@@ -40,7 +41,7 @@ typedef enum : u8 {
     LSP_DOC_EVT_RESET,
 } LspDocEvent;
 
-typedef struct {
+typedef struct LspDoc {
     LspMirror mirror;
     LspDiagSet diags;
     LspHints hints;
@@ -247,6 +248,7 @@ typedef struct {
 typedef struct {
     LspConfig configs[LSP_CONFIGS_MAX];
     LspServer servers[LSP_SERVERS_MAX];
+    LspHostPort host;
     bool defer_sync;
 } Lsp;
 
@@ -254,6 +256,11 @@ typedef struct {
  * initialize configuration and server slots to empty state.
  */
 void lsp_init(Lsp* lsp);
+
+/**
+ * bind host document, ui, and edit callbacks to an LSP client instance.
+ */
+void lsp_set_host_port(Lsp* lsp, LspHostPort port);
 
 /**
  * terminate all running servers and release every owned allocation.

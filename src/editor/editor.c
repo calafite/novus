@@ -567,7 +567,7 @@ static void report_save(EditCtx* ed, ExecStatus status, bool forced) {
     if (status != STATUS_OK) {
         return status;
     }
-    return lfeat_navigate(ed->ws, kind);
+    return lfeat_navigate(&ed->ws->lsp, kind);
 }
 
 /**
@@ -601,15 +601,15 @@ static void report_save(EditCtx* ed, ExecStatus status, bool forced) {
     case COMMIT_GIT_PREV:
         return gsigns_goto(ed->ws, false);
     case COMMIT_LSP_HOVER:
-        return lfeat_hover(ed->ws);
+        return lfeat_hover(&ed->ws->lsp);
     case COMMIT_LSP_SIGNATURE:
-        return lfeat_signature(ed->ws);
+        return lfeat_signature(&ed->ws->lsp);
     case COMMIT_LSP_FORMAT:
-        return lfeat_format(ed->ws);
+        return lfeat_format(&ed->ws->lsp);
     case COMMIT_LSP_RENAME:
-        return lfeat_rename_prompt(ed->ws);
+        return lfeat_rename_prompt(&ed->ws->lsp);
     case COMMIT_LSP_CODE_ACTION:
-        return lfeat_code_actions(ed->ws);
+        return lfeat_code_actions(&ed->ws->lsp);
     case COMMIT_JUMP_BACK:
         return lcmd_jump_step(ed->ws, false);
     case COMMIT_JUMP_FORWARD:
@@ -1041,7 +1041,7 @@ static void action_cancel(EditCtx* ed) {
     const bool is_delete = action == ACT_DELETE_BACKWARD || action == ACT_DELETE_FORWARD;
     if (is_delete) {
         status = comp_on_deleted(ed->ws);
-        return status == STATUS_OK ? lfeat_text_deleted(ed->ws) : status;
+        return status == STATUS_OK ? lfeat_text_deleted(&ed->ws->lsp) : status;
     }
 
     const bool closes_popups = action == ACT_INSERT_NEWLINE || action == ACT_INSERT_TAB
@@ -1083,7 +1083,7 @@ static void action_cancel(EditCtx* ed) {
     if (status == STATUS_OK) {
         status = comp_on_typed(ed->ws, chord->codepoint);
     }
-    return status == STATUS_OK ? lfeat_text_typed(ed->ws, chord->codepoint) : status;
+    return status == STATUS_OK ? lfeat_text_typed(&ed->ws->lsp, chord->codepoint) : status;
 }
 
 /**

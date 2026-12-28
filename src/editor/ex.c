@@ -583,7 +583,7 @@ static ExecStatus exec_set_syntax(Workspace* ws, ByteSlice val, bool has_val) {
     }
     ExecStatus st = ws_set_buffer_language(ws, slot, lang, kind);
     if (st == STATUS_OK) {
-        st = lsp_sync_buffer(ws, ws_focused_view_const(ws)->buffer);
+        st = lsp_sync_buffer(&ws->lsp, ws_focused_view_const(ws)->buffer.raw);
     }
     return st;
 }
@@ -2828,7 +2828,7 @@ static ExecStatus rename_prompt_confirm(Workspace* ws) {
     ExecStatus st = heap_buf_append(&name, ws->prompt.text.data, ws->prompt.text.len);
     ex_prompt_close(ws);
     if (st == STATUS_OK && name.len > 0) {
-        st = lfeat_rename(ws, slice_from_parts(name.data, name.len));
+        st = lfeat_rename(&ws->lsp, slice_from_parts(name.data, name.len));
     }
     heap_buf_destroy(&name);
     return st;

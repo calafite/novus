@@ -53,7 +53,7 @@ typedef struct {
     bool valid;
 } LspRenameTarget;
 
-typedef struct {
+typedef struct LspUi {
     LspHover hover;
     LspSignature sig;
     LspActions actions;

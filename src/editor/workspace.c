@@ -23,6 +23,7 @@
 #include "editor/grammar_install.h"
 #include "editor/job.h"
 #include "editor/keymap.h"
+#include "editor/lsp_bridge.h"
 #include "editor/msgbuf.h"
 #include "editor/picker.h"
 #include "editor/registers.h"
@@ -588,7 +589,7 @@ static ExecStatus detect_syntax(Workspace* ws, BufferSlot* slot, ByteSlice path)
         }
         ExecStatus st = detect_syntax(ws, slot, buffer_file_path(slot->buf));
         if (st == STATUS_OK) {
-            st = lsp_sync_buffer(ws, id);
+            st = lsp_sync_buffer(&ws->lsp, id.raw);
         }
         if (st != STATUS_OK) {
             return st;
@@ -652,7 +653,7 @@ static void slot_destroy(Workspace* ws, BufferId id) {
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
     gsigns_cancel_buffer(ws, id.raw);
-    lsp_detach_buffer(ws, id);
+    lsp_detach_buffer(&ws->lsp, id.raw);
     comp_close_popups(ws);
     jumps_forget(&ws->jumps, id.raw);
     BufferSlot* slot = slot_at(ws, id);
@@ -839,7 +840,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     slot_at(ws, id)->real_path = real;
     st = detect_syntax(ws, slot_at(ws, id), path);
     if (st == STATUS_OK) {
-        st = lsp_sync_buffer(ws, id);
+        st = lsp_sync_buffer(&ws->lsp, id.raw);
     }
     if (st != STATUS_OK) {
         slot_destroy(ws, id);
@@ -867,10 +868,10 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     slot->git_fresh = false;
     gsign_slot_mark_stale(&slot->signs);
     if (override_path.len == 0) {
-        lsp_on_saved(ws, id);
+        lsp_on_saved(&ws->lsp, id.raw);
         return STATUS_OK;
     }
-    lsp_detach_buffer(ws, id);
+    lsp_detach_buffer(&ws->lsp, id.raw);
     if (!slot->syntax_overridden) {
         st = detect_syntax(ws, slot, override_path);
         if (st != STATUS_OK) {
@@ -879,7 +880,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     }
     st = resolve_real_path(scratch, override_path, &slot->real_path);
     if (st == STATUS_OK) {
-        st = lsp_sync_buffer(ws, id);
+        st = lsp_sync_buffer(&ws->lsp, id.raw);
     }
     return st;
 }
@@ -922,7 +923,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
     }
     job_cancel_buffer(ws, id);
     filter_cancel_buffer(ws, id);
-    lsp_detach_buffer(ws, id);
+    lsp_detach_buffer(&ws->lsp, id.raw);
     buffer_destroy(slot->buf);
     heap_buf_destroy(&slot->real_path);
     slot->buf = next;
@@ -939,7 +940,7 @@ static void hint_missing_grammar(Workspace* ws, const BufferSlot* slot, ByteSlic
             }
         }
     }
-    return lsp_sync_buffer(ws, id);
+    return lsp_sync_buffer(&ws->lsp, id.raw);
 }
 
 static void view_teardown(View* view) {
@@ -1101,12 +1102,12 @@ static bool pristine_scratch(const Workspace* ws, BufferId id) {
     slot->real_path = real;
     slot->git_fresh = false;
     gsign_slot_mark_stale(&slot->signs);
-    lsp_detach_buffer(ws, id);
+    lsp_detach_buffer(&ws->lsp, id.raw);
     if (!slot->syntax_overridden) {
         st = detect_syntax(ws, slot, new_path);
     }
     if (st == STATUS_OK) {
-        st = lsp_sync_buffer(ws, id);
+        st = lsp_sync_buffer(&ws->lsp, id.raw);
     }
     return st;
 }
@@ -1422,7 +1423,7 @@ static ExecStatus remap_one(Workspace* ws, View* view, const ChangeSet* changes)
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    syntax_st = lsp_on_changes(ws, buffer, changes);
+    syntax_st = lsp_on_changes(&ws->lsp, buffer.raw, changes);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1495,7 +1496,7 @@ static ExecStatus remap_one_steps(
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
-    syntax_st = lsp_on_undo_steps(ws, buffer, steps, count);
+    syntax_st = lsp_on_undo_steps(&ws->lsp, buffer.raw, steps, count);
     if (syntax_st != STATUS_OK) {
         return syntax_st;
     }
@@ -1681,6 +1682,7 @@ WsOptions ws_options_default(void) {
     ginst_init(&ws->ginst);
     gsigns_init(&ws->gsigns);
     lsp_init(&ws->lsp);
+    lsp_bridge_attach(ws);
     lsp_ui_init(&ws->lspui);
     comp_state_init(&ws->comp);
     langconf_init(&ws->langconf);

@@ -11,8 +11,6 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/msgbuf.h"
-#include "editor/workspace.h"
 #include "feature_internal.h"
 #include "grammar/grammar.h"
 #include "host_internal.h"
@@ -30,15 +28,15 @@
 constexpr u32 TRIGGER_CHARS_MAX = 64;
 
 /**
- * publish a prefixed LSP status message to the workspace message log.
+ * publish a prefixed LSP status message through the host ui port.
  */
-static void report_status(Workspace* workspace, ByteSlice language, const char* text) {
-    MsgBuf buffer = { 0 };
-    msgbuf_append(&buffer, SLICE_LIT("lsp "));
-    msgbuf_append(&buffer, language);
-    msgbuf_append(&buffer, SLICE_LIT(": "));
-    msgbuf_append(&buffer, slice_from_cstr(text));
-    msgbuf_publish(workspace, &buffer);
+static void report_status(const Lsp* lsp, ByteSlice language, const char* text) {
+    HostMsgBuf buffer = { 0 };
+    host_msg_append(&buffer, SLICE_LIT("lsp "));
+    host_msg_append(&buffer, language);
+    host_msg_append(&buffer, SLICE_LIT(": "));
+    host_msg_append(&buffer, slice_from_cstr(text));
+    host_msg_publish(lsp, &buffer);
 }
 
 /**
@@ -56,23 +54,23 @@ u32 lsp_config_find(const Lsp* lsp, ByteSlice language) {
 /**
  * find or allocate a configuration slot for language, reporting invalid names or overflow.
  */
-static ExecStatus config_slot(Workspace* workspace, ByteSlice language, u32* out_index) {
+static ExecStatus config_slot(Lsp* lsp, ByteSlice language, u32* out_index) {
     if (!grammar_name_valid(language)) {
-        ws_set_message(workspace, "lsp: language must be 1-32 letters, digits, '-' or '_'");
+        host_say(lsp, "lsp: language must be 1-32 letters, digits, '-' or '_'");
         return STATUS_ERR_INVALID;
     }
-    u32 slot = lsp_config_find(&workspace->lsp, language);
+    u32 slot = lsp_config_find(lsp, language);
     if (slot == LSP_CONFIG_NONE) {
         for (u32 index = 0; index < LSP_CONFIGS_MAX && slot == LSP_CONFIG_NONE; index += 1U) {
-            if (!workspace->lsp.configs[index].used) {
+            if (!lsp->configs[index].used) {
                 slot = index;
             }
         }
         if (slot == LSP_CONFIG_NONE) {
-            ws_set_message(workspace, "lsp: too many configured languages");
+            host_say(lsp, "lsp: too many configured languages");
             return STATUS_ERR_OVERFLOW;
         }
-        LspConfig* config = &workspace->lsp.configs[slot];
+        LspConfig* config = &lsp->configs[slot];
         config->used = true;
         config->lang_len = narrow_u8(language.len);
         core_memcpy(config->lang, language.ptr, language.len);
@@ -84,69 +82,61 @@ static ExecStatus config_slot(Workspace* workspace, ByteSlice language, u32* out
 /**
  * configure the server command for language and resynchronize all open buffers.
  */
-[[nodiscard]] ExecStatus lsp_set_server(
-    Workspace* workspace,
-    ByteSlice language,
-    ByteSlice command
-) {
-    assert(workspace != nullptr);
+[[nodiscard]] ExecStatus lsp_set_server(Lsp* lsp, ByteSlice language, ByteSlice command) {
+    assert(lsp != nullptr);
     if (command.len == 0) {
-        ws_set_message(workspace, "usage: lsp <language> <command...>");
+        host_say(lsp, "usage: lsp <language> <command...>");
         return STATUS_ERR_INVALID;
     }
     u32 slot = 0;
-    TRY(config_slot(workspace, language, &slot));
-    LspConfig* config = &workspace->lsp.configs[slot];
+    TRY(config_slot(lsp, language, &slot));
+    LspConfig* config = &lsp->configs[slot];
     config->command.len = 0;
     TRY(heap_buf_append(&config->command, command.ptr, command.len));
     config->crashes = 0;
-    return lsp_sync_all(workspace);
+    return lsp_sync_all(lsp);
 }
 
 /**
  * configure workspace root markers for language and resynchronize all open buffers.
  */
 [[nodiscard]] ExecStatus lsp_set_root_markers(
-    Workspace* workspace,
+    Lsp* lsp,
     ByteSlice language,
     const ByteSlice* markers,
     u32 count
 ) {
-    assert(workspace != nullptr);
+    assert(lsp != nullptr);
     if (count == 0 || count > LSP_MARKERS_MAX) {
-        ws_set_message(workspace, "usage: lsp_root <language> <marker...> (at most 8)");
+        host_say(lsp, "usage: lsp_root <language> <marker...> (at most 8)");
         return STATUS_ERR_INVALID;
     }
     for (u32 index = 0; index < count; index += 1U) {
         if (markers[index].len == 0 || markers[index].len > LSP_MARKER_MAX) {
-            ws_set_message(workspace, "lsp_root: marker must be 1-64 bytes");
+            host_say(lsp, "lsp_root: marker must be 1-64 bytes");
             return STATUS_ERR_INVALID;
         }
     }
     u32 slot = 0;
-    TRY(config_slot(workspace, language, &slot));
-    LspConfig* config = &workspace->lsp.configs[slot];
+    TRY(config_slot(lsp, language, &slot));
+    LspConfig* config = &lsp->configs[slot];
     config->markers.len = 0;
     for (u32 index = 0; index < count; index += 1U) {
         u8 length = narrow_u8(markers[index].len);
         TRY(heap_buf_append(&config->markers, &length, 1));
         TRY(heap_buf_append(&config->markers, markers[index].ptr, markers[index].len));
     }
-    return lsp_sync_all(workspace);
+    return lsp_sync_all(lsp);
 }
 
 /**
  * store raw JSON initialization and configuration settings for language.
  */
-[[nodiscard]] ExecStatus lsp_set_settings(
-    Workspace* workspace,
-    ByteSlice language,
-    ByteSlice json
-) {
-    assert(workspace != nullptr);
+[[nodiscard]] ExecStatus lsp_set_settings(Lsp* lsp, ByteSlice language, ByteSlice json) {
+    assert(lsp != nullptr);
     u32 slot = 0;
-    TRY(config_slot(workspace, language, &slot));
-    LspConfig* config = &workspace->lsp.configs[slot];
+    TRY(config_slot(lsp, language, &slot));
+    LspConfig* config = &lsp->configs[slot];
     config->settings.len = 0;
     return heap_buf_append(&config->settings, json.ptr, json.len);
 }
@@ -154,10 +144,10 @@ static ExecStatus config_slot(Workspace* workspace, ByteSlice language, u32* out
 /**
  * clear all configured server commands, root markers, and settings without stopping servers.
  */
-void lsp_clear_configs(Workspace* workspace) {
-    assert(workspace != nullptr);
+void lsp_clear_configs(Lsp* lsp) {
+    assert(lsp != nullptr);
     for (u32 index = 0; index < LSP_CONFIGS_MAX; index += 1U) {
-        LspConfig* config = &workspace->lsp.configs[index];
+        LspConfig* config = &lsp->configs[index];
         config->command.len = 0;
         config->markers.len = 0;
         config->settings.len = 0;
@@ -461,8 +451,8 @@ static ExecStatus populate_initialize_params(
 /**
  * send the LSP initialize request for server slot index and arm its handshake deadline.
  */
-static ExecStatus send_initialize(Workspace* workspace, u32 index) {
-    LspServer* server = host_server_at(workspace, index);
+static ExecStatus send_initialize(Lsp* lsp, u32 index) {
+    LspServer* server = host_server_at(lsp, index);
     HeapBuf root_uri = { 0 };
     heap_buf_init(&root_uri);
     ExecStatus status = lsp_uri_from_path(host_heap_slice(&server->root), &root_uri);
@@ -500,27 +490,27 @@ static ExecStatus send_initialize(Workspace* workspace, u32 index) {
  * start a server process for config_index and root directory, returning the assigned slot index.
  */
 [[nodiscard]] ExecStatus host_start_server(
-    Workspace* workspace,
+    Lsp* lsp,
     u32 config_index,
     ByteSlice root,
     u32* out_index
 ) {
-    LspConfig* config = &workspace->lsp.configs[config_index];
+    LspConfig* config = &lsp->configs[config_index];
     u32 slot = LSP_SERVERS_MAX;
     for (u32 index = 0; index < LSP_SERVERS_MAX && slot == LSP_SERVERS_MAX; index += 1U) {
-        if (workspace->lsp.servers[index].state == LSP_SRV_FREE) {
+        if (lsp->servers[index].state == LSP_SRV_FREE) {
             slot = index;
         }
     }
     if (slot == LSP_SERVERS_MAX) {
-        ws_set_message(workspace, "lsp: too many running servers");
+        host_say(lsp, "lsp: too many running servers");
         return STATUS_ERR_BUSY;
     }
-    LspServer* server = host_server_at(workspace, slot);
+    LspServer* server = host_server_at(lsp, slot);
     ExecStatus status = lsp_server_start(server, host_heap_slice(&config->command), root);
     if (status != STATUS_OK) {
         if (status != STATUS_ERR_OOM) {
-            report_status(workspace, host_cfg_lang(config), "cannot start the server process");
+            report_status(lsp, host_cfg_lang(config), "cannot start the server process");
         }
         return status;
     }
@@ -535,7 +525,7 @@ static ExecStatus send_initialize(Workspace* workspace, u32 index) {
     if (status == STATUS_OK) {
         server->started_ns = fs_monotonic_ns();
         config->last_start_ns = server->started_ns;
-        status = send_initialize(workspace, slot);
+        status = send_initialize(lsp, slot);
     }
     if (status != STATUS_OK) {
         lsp_server_release(server);
@@ -561,9 +551,9 @@ bool host_starts_allowed(const LspConfig* config) {
 /**
  * find a live non-stopping server matching config_index and root path, or LSP_SERVERS_MAX.
  */
-u32 host_find_server(const Workspace* workspace, u32 config_index, ByteSlice root) {
+u32 host_find_server(const Lsp* lsp, u32 config_index, ByteSlice root) {
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        const LspServer* server = &workspace->lsp.servers[index];
+        const LspServer* server = &lsp->servers[index];
         bool active = server->state != LSP_SRV_FREE && server->state != LSP_SRV_STOPPING;
         if (active && server->config == config_index) {
             if (slice_eq(host_heap_slice(&server->root), root)) {
@@ -578,15 +568,15 @@ u32 host_find_server(const Workspace* workspace, u32 config_index, ByteSlice roo
  * format the child process exit code or signal into caller-provided storage.
  */
 static ByteSlice exit_text(const ChildProcess* process, u8* storage, u32 capacity) {
-    MsgBuf buffer = { 0 };
+    HostMsgBuf buffer = { 0 };
     ProcExit exit_info = process_exit_status(process);
     if (exit_info.kind == PROC_EXIT_NORMAL) {
-        msgbuf_append(&buffer, SLICE_LIT("exit "));
+        host_msg_append(&buffer, SLICE_LIT("exit "));
     } else {
-        msgbuf_append(&buffer, SLICE_LIT("signal "));
+        host_msg_append(&buffer, SLICE_LIT("signal "));
     }
-    msgbuf_append_u64(&buffer, exit_info.value);
-    u64 length = min_u64(buffer.len, capacity);
+    host_msg_u64(&buffer, exit_info.value);
+    u64 length = min_u64(buffer.length, capacity);
     core_memcpy(storage, buffer.data, length);
     return slice_from_parts(storage, length);
 }
@@ -595,40 +585,40 @@ static ByteSlice exit_text(const ChildProcess* process, u8* storage, u32 capacit
  * publish an unexpected server termination message matching reason.
  */
 static void report_death(
-    Workspace* workspace,
+    const Lsp* lsp,
     const LspConfig* config,
     const LspServer* server,
     HostDeathKind reason
 ) {
     u8 storage[32];
-    MsgBuf buffer = { 0 };
-    msgbuf_append(&buffer, SLICE_LIT("lsp "));
-    msgbuf_append(&buffer, host_cfg_lang(config));
+    HostMsgBuf buffer = { 0 };
+    host_msg_append(&buffer, SLICE_LIT("lsp "));
+    host_msg_append(&buffer, host_cfg_lang(config));
     switch (reason) {
     case HOST_DEATH_EXITED:
-        msgbuf_append(&buffer, SLICE_LIT(": server exited ("));
-        msgbuf_append(&buffer, exit_text(server->proc, storage, sizeof(storage)));
-        msgbuf_append(&buffer, SLICE_LIT("); see :lsp-info"));
+        host_msg_append(&buffer, SLICE_LIT(": server exited ("));
+        host_msg_append(&buffer, exit_text(server->proc, storage, sizeof(storage)));
+        host_msg_append(&buffer, SLICE_LIT("); see :lsp-info"));
         break;
     case HOST_DEATH_PROTOCOL:
-        msgbuf_append(&buffer, SLICE_LIT(": protocol error, server stopped"));
+        host_msg_append(&buffer, SLICE_LIT(": protocol error, server stopped"));
         break;
     case HOST_DEATH_TIMEOUT:
-        msgbuf_append(&buffer, SLICE_LIT(": initialize timed out"));
+        host_msg_append(&buffer, SLICE_LIT(": initialize timed out"));
         break;
     case HOST_DEATH_REJECTED:
-        msgbuf_append(&buffer, SLICE_LIT(": server rejected initialize"));
+        host_msg_append(&buffer, SLICE_LIT(": server rejected initialize"));
         break;
     }
-    msgbuf_publish(workspace, &buffer);
+    host_msg_publish(lsp, &buffer);
 }
 
 /**
  * mark a server slot terminated, report unexpected deaths, unbind documents, and release state.
  */
-void host_server_gone(Workspace* workspace, u32 index, HostDeathKind reason) {
-    LspServer* server = host_server_at(workspace, index);
-    LspConfig* config = &workspace->lsp.configs[server->config];
+void host_server_gone(Lsp* lsp, u32 index, HostDeathKind reason) {
+    LspServer* server = host_server_at(lsp, index);
+    LspConfig* config = &lsp->configs[server->config];
     bool expected = server->state == LSP_SRV_STOPPING;
     static_cast(void, lsp_server_transition(&server->state, LSP_SRV_EVT_EXITED));
     if (!process_is_reaped(server->proc)) {
@@ -637,10 +627,10 @@ void host_server_gone(Workspace* workspace, u32 index, HostDeathKind reason) {
     if (!expected) {
         u32 next_crashes = min_u32(static_cast(u32, config->crashes) + 1U, UINT8_MAX);
         config->crashes = narrow_u8(next_crashes);
-        report_death(workspace, config, server, reason);
+        report_death(lsp, config, server, reason);
     }
-    lfeat_server_gone(workspace, index);
-    host_unbind_all(workspace, index, !expected);
+    lfeat_server_gone(lsp, index);
+    host_unbind_all(lsp, index, !expected);
     lsp_server_release(server);
 }
 
@@ -896,16 +886,15 @@ bool host_read_capabilities(LspServer* server, yyjson_val* result) {
 /**
  * detach all documents attached to server slot index, sending didClose when handshaken.
  */
-static void close_bound_docs(Workspace* workspace, u32 index, bool handshaken) {
-    LspServer* server = host_server_at(workspace, index);
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
-        LspDoc* document = host_doc_of(workspace, id);
+static void close_bound_docs(Lsp* lsp, u32 index, bool handshaken) {
+    LspServer* server = host_server_at(lsp, index);
+    for (u32 id = host_next_doc(lsp, 0); id != 0; id = host_next_doc(lsp, id)) {
+        LspDoc* document = host_doc_of(lsp, id);
         if (!host_doc_on(document, index)) {
             continue;
         }
         if (handshaken && document->state == LSP_DOC_OPEN) {
-            static_cast(void, host_send_did_close(workspace, id, server));
+            static_cast(void, host_send_did_close(lsp, id, server));
         }
         host_unbind_doc(document, false);
     }
@@ -936,13 +925,13 @@ static ExecStatus send_shutdown_request(LspServer* server) {
 /**
  * transition a live server to stopping, close bound documents, and initiate shutdown.
  */
-static ExecStatus begin_stop(Workspace* workspace, u32 index, u64 deadline_ns) {
-    LspServer* server = host_server_at(workspace, index);
+static ExecStatus begin_stop(Lsp* lsp, u32 index, u64 deadline_ns) {
+    LspServer* server = host_server_at(lsp, index);
     bool handshaken = server->state == LSP_SRV_RUNNING;
     if (lsp_server_transition(&server->state, LSP_SRV_EVT_STOP) != STATUS_OK) {
         return STATUS_OK;
     }
-    close_bound_docs(workspace, index, handshaken);
+    close_bound_docs(lsp, index, handshaken);
     server->deadline_ns = deadline_ns;
     if (!handshaken) {
         process_signal_term(server->proc);
@@ -954,17 +943,17 @@ static ExecStatus begin_stop(Workspace* workspace, u32 index, u64 deadline_ns) {
 /**
  * begin graceful shutdown for servers matching language, or all servers when empty.
  */
-void lsp_stop(Workspace* workspace, ByteSlice language) {
-    assert(workspace != nullptr);
+void lsp_stop(Lsp* lsp, ByteSlice language) {
+    assert(lsp != nullptr);
     u64 deadline = fs_monotonic_ns() + static_cast(u64, LSP_SHUTDOWN_MS) * HOST_NS_PER_MS;
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        const LspServer* server = &workspace->lsp.servers[index];
+        const LspServer* server = &lsp->servers[index];
         if (server->state == LSP_SRV_FREE) {
             continue;
         }
-        bool matches = language.len == 0 || slice_eq(host_server_lang(workspace, server), language);
+        bool matches = language.len == 0 || slice_eq(host_server_lang(lsp, server), language);
         if (matches) {
-            static_cast(void, begin_stop(workspace, index, deadline));
+            static_cast(void, begin_stop(lsp, index, deadline));
         }
     }
 }
@@ -972,11 +961,11 @@ void lsp_stop(Workspace* workspace, ByteSlice language) {
 /**
  * stop servers matching language (or all when empty), clear crash counters, and resync buffers.
  */
-[[nodiscard]] ExecStatus lsp_restart(Workspace* workspace, ByteSlice language) {
-    assert(workspace != nullptr);
-    lsp_stop(workspace, language);
+[[nodiscard]] ExecStatus lsp_restart(Lsp* lsp, ByteSlice language) {
+    assert(lsp != nullptr);
+    lsp_stop(lsp, language);
     for (u32 index = 0; index < LSP_CONFIGS_MAX; index += 1U) {
-        LspConfig* config = &workspace->lsp.configs[index];
+        LspConfig* config = &lsp->configs[index];
         if (!config->used) {
             continue;
         }
@@ -984,46 +973,46 @@ void lsp_stop(Workspace* workspace, ByteSlice language) {
             config->crashes = 0;
         }
     }
-    return lsp_sync_all(workspace);
+    return lsp_sync_all(lsp);
 }
 
 /**
  * restart running servers whose command or settings differ from current configuration.
  */
-[[nodiscard]] ExecStatus lsp_restart_changed(Workspace* workspace) {
-    assert(workspace != nullptr);
+[[nodiscard]] ExecStatus lsp_restart_changed(Lsp* lsp) {
+    assert(lsp != nullptr);
     u64 deadline = fs_monotonic_ns() + static_cast(u64, LSP_SHUTDOWN_MS) * HOST_NS_PER_MS;
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        const LspServer* server = &workspace->lsp.servers[index];
+        const LspServer* server = &lsp->servers[index];
         if (server->state == LSP_SRV_FREE || server->state == LSP_SRV_STOPPING) {
             continue;
         }
-        const LspConfig* config = &workspace->lsp.configs[server->config];
+        const LspConfig* config = &lsp->configs[server->config];
         bool same_cmd =
             slice_eq(host_heap_slice(&server->command), host_heap_slice(&config->command));
         bool same_cfg =
             slice_eq(host_heap_slice(&server->settings), host_heap_slice(&config->settings));
         if (!same_cmd || !same_cfg) {
-            static_cast(void, begin_stop(workspace, index, deadline));
+            static_cast(void, begin_stop(lsp, index, deadline));
         }
     }
-    return lsp_sync_all(workspace);
+    return lsp_sync_all(lsp);
 }
 
 /**
  * shut down every running server within budget_ms, then force-release any survivors.
  */
-void lsp_shutdown_all(Workspace* workspace, u32 budget_ms) {
-    assert(workspace != nullptr);
+void lsp_shutdown_all(Lsp* lsp, u32 budget_ms) {
+    assert(lsp != nullptr);
     u64 start = fs_monotonic_ns();
     u64 deadline = start + static_cast(u64, budget_ms) * HOST_NS_PER_MS;
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        static_cast(void, begin_stop(workspace, index, deadline));
+        static_cast(void, begin_stop(lsp, index, deadline));
     }
-    while (lsp_has_servers(workspace) && fs_monotonic_ns() < deadline) {
+    while (lsp_has_servers(lsp) && fs_monotonic_ns() < deadline) {
         PollEntry entries[LSP_POLL_CAP];
-        u32 count = lsp_poll_fds(workspace, entries, LSP_POLL_CAP);
-        i32 timeout = lsp_poll_timeout_ms(workspace);
+        u32 count = lsp_poll_fds(lsp, entries, LSP_POLL_CAP);
+        i32 timeout = lsp_poll_timeout_ms(lsp);
         if (timeout < 0) {
             timeout = narrow_i32(static_cast(u64, HOST_STOPPING_POLL_MS));
         }
@@ -1032,14 +1021,14 @@ void lsp_shutdown_all(Workspace* workspace, u32 budget_ms) {
             break;
         }
         bool changed = false;
-        if (lsp_handle_poll(workspace, &changed) != STATUS_OK) {
+        if (lsp_handle_poll(lsp, &changed) != STATUS_OK) {
             break;
         }
     }
     for (u32 index = 0; index < LSP_SERVERS_MAX; index += 1U) {
-        LspServer* server = host_server_at(workspace, index);
+        LspServer* server = host_server_at(lsp, index);
         if (server->state != LSP_SRV_FREE) {
-            host_unbind_all(workspace, index, false);
+            host_unbind_all(lsp, index, false);
             lsp_server_release(server);
         }
     }
@@ -1056,6 +1045,14 @@ void lsp_init(Lsp* lsp) {
         heap_buf_init(&lsp->configs[index].markers);
         heap_buf_init(&lsp->configs[index].settings);
     }
+}
+
+/**
+ * bind host document, ui, and edit callbacks to an LSP client instance.
+ */
+void lsp_set_host_port(Lsp* lsp, LspHostPort port) {
+    assert(lsp != nullptr);
+    lsp->host = port;
 }
 
 /**
@@ -1083,14 +1080,14 @@ bool lsp_supported(void) {
 }
 
 /**
- * return the running server bound to buffer, or null when unbound or not ready.
+ * return the running server bound to buffer_id, or null when unbound or not ready.
  */
-LspServer* lsp_server_of(Workspace* workspace, BufferId buffer) {
-    LspDoc* document = host_doc_of(workspace, buffer);
+LspServer* lsp_server_of(Lsp* lsp, u32 buffer_id) {
+    LspDoc* document = host_doc_of(lsp, buffer_id);
     if (document->server == 0) {
         return nullptr;
     }
-    LspServer* server = host_server_at(workspace, static_cast(u32, document->server) - 1U);
+    LspServer* server = host_server_at(lsp, static_cast(u32, document->server) - 1U);
     if (server->state != LSP_SRV_RUNNING) {
         return nullptr;
     }

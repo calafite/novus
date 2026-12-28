@@ -211,7 +211,7 @@ static int32_t poll_timeout_ms(const App* app) {
 
     const uint64_t now_ns = fs_monotonic_ns();
     int32_t timeout_ms = editor_poll_timeout_ms(&app->ws);
-    timeout_ms = earliest_timeout(timeout_ms, lsp_poll_timeout_ms(&app->ws));
+    timeout_ms = earliest_timeout(timeout_ms, lsp_poll_timeout_ms(&app->ws.lsp));
     timeout_ms = earliest_timeout(timeout_ms, ginst_poll_timeout_ms(&app->ws));
     timeout_ms = earliest_timeout(timeout_ms, gsigns_poll_timeout_ms(&app->ws, now_ns));
     timeout_ms = earliest_timeout(timeout_ms, config_format_timeout_ms(&app->ws, now_ns));
@@ -331,10 +331,10 @@ static int32_t poll_timeout_ms(const App* app) {
     }
     *needs_render = false;
 
-    if (!lsp_has_servers(&app->ws)) {
+    if (!lsp_has_servers(&app->ws.lsp)) {
         return STATUS_OK;
     }
-    return lsp_tick(&app->ws);
+    return lsp_tick(&app->ws.lsp);
 }
 
 /**
@@ -355,7 +355,7 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
     assert(count <= FILTER_POLL_CAP);
     *filter_count = count;
 
-    const uint32_t lsp_count = lsp_poll_fds(&app->ws, entries + count, LSP_POLL_CAP);
+    const uint32_t lsp_count = lsp_poll_fds(&app->ws.lsp, entries + count, LSP_POLL_CAP);
     assert(lsp_count <= LSP_POLL_CAP);
     count += lsp_count;
 
@@ -409,9 +409,9 @@ static uint32_t collect_descriptors(App* app, PollEntry* entries, uint32_t* filt
         }
     }
 
-    if (lsp_has_servers(&app->ws)) {
+    if (lsp_has_servers(&app->ws.lsp)) {
         bool changed = false;
-        const ExecStatus status = lsp_handle_poll(&app->ws, &changed);
+        const ExecStatus status = lsp_handle_poll(&app->ws.lsp, &changed);
         *needs_render = *needs_render || changed;
         if (status != STATUS_OK) {
             return status;
@@ -750,7 +750,7 @@ static void destroy_app(App* app, InitStage stage) {
         app->tty = nullptr;
         [[fallthrough]];
     case INIT_EDITOR:
-        lsp_shutdown_all(&app->ws, LSP_SHUTDOWN_MS);
+        lsp_shutdown_all(&app->ws.lsp, LSP_SHUTDOWN_MS);
         ws_destroy(&app->ws);
         [[fallthrough]];
     case INIT_BASE:

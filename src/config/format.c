@@ -36,7 +36,7 @@ static const LangEntry* focused_entry(const Workspace* ws) {
 
 static Route choose_route(Workspace* ws, const LangEntry* entry) {
     bool external = entry != nullptr && entry->formatter.len > 0;
-    bool lsp = lfeat_can_format(ws);
+    bool lsp = lfeat_can_format(&ws->lsp);
     if (external && (entry->prefer_formatter || !lsp)) {
         return ROUTE_EXTERNAL;
     }
@@ -63,7 +63,7 @@ static Route choose_route(Workspace* ws, const LangEntry* entry) {
     }
     case ROUTE_LSP:
     case ROUTE_NONE:
-        return lfeat_format(ws);
+        return lfeat_format(&ws->lsp);
     }
     return STATUS_OK;
 }
@@ -101,7 +101,7 @@ static Route choose_route(Workspace* ws, const LangEntry* entry) {
     }
     case ROUTE_LSP: {
         uint64_t id = 0;
-        st = lfeat_format_request(ws, &id);
+        st = lfeat_format_request(&ws->lsp, &id);
         ws->fmtsave.lsp_route = true;
         ws->fmtsave.request_id = id;
         *out_deferred = st == STATUS_OK && id != 0;
@@ -180,7 +180,7 @@ static void say_save(Workspace* ws, ExecStatus st, bool formatted, bool timed_ou
         timed_out = true;
         BufferId buffer = { .raw = save->buffer };
         if (save->lsp_route) {
-            lfeat_format_cancel(ws, buffer, save->request_id);
+            lfeat_format_cancel(&ws->lsp, buffer.raw, save->request_id);
         } else {
             filter_cancel(ws);
         }

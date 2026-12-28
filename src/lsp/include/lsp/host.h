@@ -5,121 +5,145 @@
  */
 #pragma once
 
+#include "buffer/change.h"
+#include "buffer/undo.h"
 #include "core/arena.h"
 #include "core/mem.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
 #include "lsp/lsp.h"
 
-#include <stdint.h>
+constexpr u32 LSP_INIT_TIMEOUT_MS = 60000;
+constexpr u32 LSP_SHUTDOWN_MS = 1500;
+constexpr u32 LSP_CONFIG_NONE = UINT32_MAX;
 
-constexpr uint32_t LSP_INIT_TIMEOUT_MS = 60000;
-constexpr uint32_t LSP_SHUTDOWN_MS = 1500;
-constexpr uint32_t LSP_CONFIG_NONE = UINT32_MAX;
-
-/*
- * The language server client as the editor sees it. Servers are configured per language,
- * started when a buffer of that language needs one and driven by the host's poll loop; every
- * function either returns at once or does a bounded amount of non-blocking work, except
- * lsp_shutdown_all, which is the one bounded wait at teardown. Recoverable problems (a server
- * that cannot start, crashes, or speaks nonsense) become status messages; only
- * STATUS_ERR_OOM is returned as an error.
- *
- * Each buffer binds to at most one server, chosen by its language name and workspace root.
- * lsp_sync_buffer re-evaluates that binding and is safe to call whenever the language, path or
- * configuration may have changed.
+/**
+ * configure the server command for language and resynchronize all open buffers.
  */
+[[nodiscard]] ExecStatus lsp_set_server(Lsp* lsp, ByteSlice language, ByteSlice command);
 
-[[nodiscard]] ExecStatus lsp_set_server(Workspace* ws, ByteSlice lang, ByteSlice command);
+/**
+ * configure workspace root markers for language and resynchronize all open buffers.
+ */
 [[nodiscard]] ExecStatus lsp_set_root_markers(
-    Workspace* ws,
-    ByteSlice lang,
+    Lsp* lsp,
+    ByteSlice language,
     const ByteSlice* markers,
-    uint32_t count
+    u32 count
 );
-uint32_t lsp_config_find(const Lsp* lsp, ByteSlice lang);
 
-/*
- * Sets the server configuration of a language as JSON text (it must be one JSON value): sent as
- * initializationOptions and answered to workspace/configuration requests by section path. It
- * binds no buffer; running servers keep what they started with.
+/**
+ * return the configuration slot index for language, or LSP_CONFIG_NONE when absent.
  */
-[[nodiscard]] ExecStatus lsp_set_settings(Workspace* ws, ByteSlice lang, ByteSlice json);
+u32 lsp_config_find(const Lsp* lsp, ByteSlice language);
 
-/* Forgets every configured command, root marker and setting, keeping the running servers. */
-void lsp_clear_configs(Workspace* ws);
-
-/*
- * Stops the running servers whose command or settings differ from the configuration and binds
- * buffers again, which starts a fresh server where one is still configured.
+/**
+ * store raw JSON initialization and configuration settings for language.
  */
-[[nodiscard]] ExecStatus lsp_restart_changed(Workspace* ws);
+[[nodiscard]] ExecStatus lsp_set_settings(Lsp* lsp, ByteSlice language, ByteSlice json);
 
-/*
- * The name a buffer's language server is configured under: a user language's name, else the
- * name of the built-in lexer; false for plain text and unsaved buffers.
+/**
+ * clear all configured server commands, root markers, and settings without stopping servers.
  */
-bool lsp_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_lang);
+void lsp_clear_configs(Lsp* lsp);
 
-/* Nearest ancestor of the file holding a marker of cfg, else one holding .git, else its dir. */
+/**
+ * restart running servers whose command or settings differ from current configuration.
+ */
+[[nodiscard]] ExecStatus lsp_restart_changed(Lsp* lsp);
+
+/**
+ * resolve the LSP configuration language name for a saved buffer id.
+ */
+bool lsp_buffer_language(const Lsp* lsp, u32 buffer_id, ByteSlice* out_lang);
+
+/**
+ * resolve the workspace root directory for file_path using markers, .git, or its parent folder.
+ */
 [[nodiscard]] ExecStatus lsp_find_root(
     Arena* scratch,
     ByteSlice file_path,
-    const LspConfig* cfg,
+    const LspConfig* config,
     HeapBuf* out_root
 );
 
-[[nodiscard]] ExecStatus lsp_sync_buffer(Workspace* ws, BufferId buffer);
-[[nodiscard]] ExecStatus lsp_sync_all(Workspace* ws);
-
-/* The server a buffer is bound to and that has finished its handshake, or null. */
-LspServer* lsp_server_of(Workspace* ws, BufferId buffer);
-
-/* Sends didClose and forgets the server; the buffer keeps no diagnostics. */
-void lsp_detach_buffer(Workspace* ws, BufferId buffer);
-
-/* Stops the servers of lang (all when empty) and starts them again for their buffers. */
-[[nodiscard]] ExecStatus lsp_restart(Workspace* ws, ByteSlice lang);
-
-/* Begins a graceful shutdown of the servers of lang (all when empty). */
-void lsp_stop(Workspace* ws, ByteSlice lang);
-
-/*
- * The buffer's text changed. Every committed change set, undo step chain and save must come
- * through here so the server's copy never diverges and diagnostics keep their place.
+/**
+ * re-evaluate and synchronize the server binding for one buffer.
  */
-[[nodiscard]] ExecStatus lsp_on_changes(Workspace* ws, BufferId buffer, const ChangeSet* changes);
+[[nodiscard]] ExecStatus lsp_sync_buffer(Lsp* lsp, u32 buffer_id);
+
+/**
+ * re-evaluate and synchronize server bindings for every live buffer.
+ */
+[[nodiscard]] ExecStatus lsp_sync_all(Lsp* lsp);
+
+/**
+ * return the running server bound to buffer_id, or null when unbound or not ready.
+ */
+LspServer* lsp_server_of(Lsp* lsp, u32 buffer_id);
+
+/**
+ * send didClose when open and clear the server binding and diagnostics for buffer_id.
+ */
+void lsp_detach_buffer(Lsp* lsp, u32 buffer_id);
+
+/**
+ * stop servers matching language (or all when empty), clear crash counters, and resync buffers.
+ */
+[[nodiscard]] ExecStatus lsp_restart(Lsp* lsp, ByteSlice language);
+
+/**
+ * begin graceful shutdown for servers matching language, or all servers when empty.
+ */
+void lsp_stop(Lsp* lsp, ByteSlice language);
+
+/**
+ * remap overlays and mirror committed buffer edits to the bound server.
+ */
+[[nodiscard]] ExecStatus lsp_on_changes(Lsp* lsp, u32 buffer_id, const ChangeSet* changes);
+
+/**
+ * remap overlays and synchronize undo or redo transitions using TextSource.
+ */
 [[nodiscard]] ExecStatus lsp_on_undo_steps(
-    Workspace* ws,
-    BufferId buffer,
+    Lsp* lsp,
+    u32 buffer_id,
     const UndoStep* steps,
-    uint64_t count
+    u64 count
 );
-void lsp_on_saved(Workspace* ws, BufferId buffer);
 
-/*
- * Poll integration, called once per host loop iteration while lsp_has_servers holds.
- * lsp_poll_fds lists the descriptors worth waiting on (stdin only while output is queued),
- * lsp_poll_timeout_ms is how long the host may sleep (-1 for as long as it likes) and
- * lsp_handle_poll services every server regardless of which descriptor woke the host:
- * reads, writes, completed handshakes, deadlines and exits. *out_changed tells the host the
- * visible state changed.
+/**
+ * send textDocument/didSave when the bound server requested save notifications.
  */
-bool lsp_has_servers(const Workspace* ws);
-uint32_t lsp_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap);
-int32_t lsp_poll_timeout_ms(const Workspace* ws);
-[[nodiscard]] ExecStatus lsp_handle_poll(Workspace* ws, bool* out_changed);
+void lsp_on_saved(Lsp* lsp, u32 buffer_id);
 
-/*
- * Runs the debounced background requests (inlay hints, the symbol outline) that the editor's
- * current view calls for; the host calls it after each render so a scroll arms its debounce.
+/**
+ * return true when at least one server slot is not free.
  */
-[[nodiscard]] ExecStatus lsp_tick(Workspace* ws);
+bool lsp_has_servers(const Lsp* lsp);
 
-/*
- * Asks every server to shut down and services them until all are gone or budget_ms has
- * passed in total, then kills what is left. This blocks for at most the budget.
+/**
+ * populate poll entries for every active server pipe descriptor worth waiting on.
  */
-void lsp_shutdown_all(Workspace* ws, uint32_t budget_ms);
+u32 lsp_poll_fds(const Lsp* lsp, PollEntry* out, u32 capacity);
+
+/**
+ * compute the shortest wait timeout in milliseconds across servers and overlay debounces.
+ */
+i32 lsp_poll_timeout_ms(const Lsp* lsp);
+
+/**
+ * service every active server slot and run debounced overlay ticks.
+ */
+[[nodiscard]] ExecStatus lsp_handle_poll(Lsp* lsp, bool* out_changed);
+
+/**
+ * run debounced background overlay requests for the current editor view.
+ */
+[[nodiscard]] ExecStatus lsp_tick(Lsp* lsp);
+
+/**
+ * shut down every running server within budget_ms, then force-release any survivors.
+ */
+void lsp_shutdown_all(Lsp* lsp, u32 budget_ms);

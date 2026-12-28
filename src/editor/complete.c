@@ -467,7 +467,7 @@ void comp_close_popups(Workspace* ws) {
 }
 
 static bool has_lsp(Workspace* ws) {
-    return lfeat_can_complete(ws);
+    return lfeat_can_complete(&ws->lsp);
 }
 
 [[nodiscard]] ExecStatus comp_open(Workspace* ws, bool manual) {
@@ -509,7 +509,7 @@ static bool has_lsp(Workspace* ws) {
     }
     bool lsp = !path && has_lsp(ws);
     if (lsp) {
-        st = lfeat_complete(ws);
+        st = lfeat_complete(&ws->lsp);
     } else if (manual && !comp->open) {
         ws_set_message(ws, "no completions");
     }

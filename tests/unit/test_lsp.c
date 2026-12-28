@@ -50,15 +50,15 @@ typedef struct {
 
 static void pump(T* t) {
     PollEntry fds[LSP_POLL_CAP];
-    uint32_t count = lsp_poll_fds(&t->fx.ws, fds, LSP_POLL_CAP);
-    int32_t timeout = lsp_poll_timeout_ms(&t->fx.ws);
+    uint32_t count = lsp_poll_fds(&t->fx.ws.lsp, fds, LSP_POLL_CAP);
+    int32_t timeout = lsp_poll_timeout_ms(&t->fx.ws.lsp);
     bool expired = false;
     TEST_ASSERT(
         poll_wait(fds, count, timeout < 0 || timeout > PUMP_MS ? PUMP_MS : timeout, &expired)
         == STATUS_OK
     );
     bool changed = false;
-    TEST_ASSERT(lsp_handle_poll(&t->fx.ws, &changed) == STATUS_OK);
+    TEST_ASSERT(lsp_handle_poll(&t->fx.ws.lsp, &changed) == STATUS_OK);
 }
 
 static void dump_state(T* t) {
@@ -241,7 +241,7 @@ static void t_open(T* t, const char* name, const char* content) {
 }
 
 static void t_destroy(T* t) {
-    lsp_shutdown_all(&t->fx.ws, 500);
+    lsp_shutdown_all(&t->fx.ws.lsp, 500);
     fx_destroy(&t->fx);
     char cmd[400];
     test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
@@ -298,17 +298,17 @@ static void test_config_and_lazy_start(void) {
     T t = { 0 };
     t_init_with(&t, "", false);
     t_open(&t, "a.fk", "one\n");
-    TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(!lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(cur_doc(&t)->state == LSP_DOC_NONE);
     TEST_ASSERT(ex(&t, "lsp") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex(&t, "lsp fake") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex(&t, "lsp bad/name cmd") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex(&t, "lsp_root fake") == STATUS_ERR_INVALID);
-    TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(!lsp_has_servers(&t.fx.ws.lsp));
     char line[1024];
     test_fmt(line, sizeof(line), "lsp fake %s --doc=%s", g_fake_path, t.doc);
     TEST_ASSERT(ex(&t, line) == STATUS_OK);
-    TEST_ASSERT(lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(cur_doc(&t)->state == LSP_DOC_PENDING);
     wait_open(&t);
     TEST_ASSERT(server0(&t)->state == LSP_SRV_RUNNING);
@@ -419,7 +419,7 @@ static void test_other_language_is_ignored(void) {
     T t = { 0 };
     t_init(&t, "");
     t_open(&t, "a.txt", "plain\n");
-    TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(!lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(ex(&t, "lsp-info") == STATUS_OK);
     const Buffer* info = fx_buf_c(&t.fx);
     uint64_t info_len = buffer_total_bytes(info);
@@ -805,7 +805,7 @@ static void test_delayed_handshake_stays_responsive(void) {
     while (server0(&t)->state != LSP_SRV_RUNNING) {
         uint64_t start = fs_monotonic_ns();
         bool changed = false;
-        TEST_ASSERT(lsp_handle_poll(&t.fx.ws, &changed) == STATUS_OK);
+        TEST_ASSERT(lsp_handle_poll(&t.fx.ws.lsp, &changed) == STATUS_OK);
         worst = fs_monotonic_ns() - start > worst ? fs_monotonic_ns() - start : worst;
         pump(&t);
     }
@@ -824,7 +824,7 @@ static void test_crash_then_restart(void) {
     WAIT_UNTIL(&t, lsp_diags_count(&cur_doc(&t)->diags) == 1U);
     uint32_t before = cur_doc(&t)->version;
     publish(&t, "crash\n");
-    WAIT_UNTIL(&t, !lsp_has_servers(&t.fx.ws));
+    WAIT_UNTIL(&t, !lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(message_has(&t, "server exited"));
     TEST_ASSERT(cur_doc(&t)->state == LSP_DOC_NONE);
     TEST_ASSERT(lsp_diags_count(&cur_doc(&t)->diags) == 0);
@@ -833,20 +833,20 @@ static void test_crash_then_restart(void) {
     for (uint32_t i = 0; i < 4U; i += 1U) {
         pump(&t);
     }
-    TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(!lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(ex(&t, "lsp-restart") == STATUS_OK);
-    TEST_ASSERT(lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(lsp_has_servers(&t.fx.ws.lsp));
     wait_open(&t);
     TEST_ASSERT(cur_doc(&t)->version > before);
     TEST_ASSERT(t.fx.ws.lsp.configs[0].crashes == 0);
     TEST_ASSERT(ex(&t, "lsp-stop") == STATUS_OK);
-    WAIT_UNTIL(&t, !lsp_has_servers(&t.fx.ws));
+    WAIT_UNTIL(&t, !lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(cur_doc(&t)->state == LSP_DOC_NONE);
     keys(&t.fx, "iy<Esc>");
     for (uint32_t i = 0; i < 4U; i += 1U) {
         pump(&t);
     }
-    TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(!lsp_has_servers(&t.fx.ws.lsp));
     t_destroy(&t);
 }
 
@@ -855,7 +855,7 @@ static void test_missing_server_binary(void) {
     t_init_with(&t, "", false);
     t_open(&t, "a.fk", "x\n");
     TEST_ASSERT(ex(&t, "lsp fake /nonexistent/novus-no-such-server") == STATUS_OK);
-    WAIT_UNTIL(&t, !lsp_has_servers(&t.fx.ws));
+    WAIT_UNTIL(&t, !lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(message_has(&t, "server exited"));
     t_destroy(&t);
 }
@@ -867,9 +867,9 @@ static void test_shutdown_is_graceful(void) {
     wait_open(&t);
     int32_t pid = process_pid(server0(&t)->proc);
     uint64_t start = fs_monotonic_ns();
-    lsp_shutdown_all(&t.fx.ws, 2000);
+    lsp_shutdown_all(&t.fx.ws.lsp, 2000);
     TEST_ASSERT(fs_monotonic_ns() - start < 1500U * NS_PER_MS_T);
-    TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(!lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(count_sub(t.log, "\"method\":\"shutdown\"") == 1U);
     TEST_ASSERT(count_sub(t.log, "\"method\":\"exit\"") == 1U);
     TEST_ASSERT(kill((pid_t)pid, 0) != 0);
@@ -883,11 +883,11 @@ static void test_shutdown_is_bounded_without_answer(void) {
     wait_open(&t);
     int32_t pid = process_pid(server0(&t)->proc);
     uint64_t start = fs_monotonic_ns();
-    lsp_shutdown_all(&t.fx.ws, 300);
+    lsp_shutdown_all(&t.fx.ws.lsp, 300);
     uint64_t took = fs_monotonic_ns() - start;
     TEST_ASSERT(took < 1500U * NS_PER_MS_T);
     TEST_ASSERT(took >= 250U * NS_PER_MS_T);
-    TEST_ASSERT(!lsp_has_servers(&t.fx.ws));
+    TEST_ASSERT(!lsp_has_servers(&t.fx.ws.lsp));
     TEST_ASSERT(kill((pid_t)pid, 0) != 0);
     t_destroy(&t);
 }

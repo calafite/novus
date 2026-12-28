@@ -107,7 +107,7 @@ static void pump(T* t) {
     PollEntry fds[POLL_CAP];
     uint32_t editor_count = editor_poll_fds(&t->fx.ws, fds, POLL_CAP);
     uint32_t count = editor_count;
-    count += lsp_poll_fds(&t->fx.ws, fds + count, POLL_CAP - count);
+    count += lsp_poll_fds(&t->fx.ws.lsp, fds + count, POLL_CAP - count);
     int32_t timeout = PUMP_MS;
     int32_t fmt = config_format_timeout_ms(&t->fx.ws, fs_monotonic_ns());
     if (fmt >= 0 && fmt < timeout) {
@@ -117,7 +117,7 @@ static void pump(T* t) {
     TEST_ASSERT(poll_wait(fds, count, timeout, &expired) == STATUS_OK);
     bool changed = false;
     TEST_ASSERT(editor_handle_poll(&t->fx.ws, fds, editor_count, &changed) == STATUS_OK);
-    TEST_ASSERT(lsp_handle_poll(&t->fx.ws, &changed) == STATUS_OK);
+    TEST_ASSERT(lsp_handle_poll(&t->fx.ws.lsp, &changed) == STATUS_OK);
     arena_reset(t->fx.frame);
     TEST_ASSERT(config_format_service(&t->fx.ws, t->fx.frame, fs_monotonic_ns()) == STATUS_OK);
 }
@@ -187,7 +187,7 @@ static void t_init(T* t, const char* toml, const char* rc) {
 }
 
 static void t_destroy(T* t) {
-    lsp_shutdown_all(&t->fx.ws, 500);
+    lsp_shutdown_all(&t->fx.ws.lsp, 500);
     fx_destroy(&t->fx);
     char cmd[400];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);

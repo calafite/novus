@@ -5,259 +5,430 @@
  */
 #include "lsp/host.h"
 
+#include "buffer/buffer.h"
+#include "buffer/change.h"
+#include "buffer/undo.h"
 #include "core/arena.h"
+#include "core/mem.h"
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "editor/workspace.h"
+#include "lsp/diag.h"
 #include "lsp/feature.h"
 #include "lsp/lsp.h"
+#include "lsp/overlay.h"
+#include "lsp/ui.h"
 
 #include <assert.h>
-#include <stdint.h>
 
+/**
+ * report that this build omits live LSP support through the host message port.
+ */
+static void report_unsupported(const Lsp* lsp) {
+    if (lsp != nullptr && lsp->host.ui.post_message != nullptr) {
+        lsp->host.ui.post_message(lsp->host.context, SLICE_LIT("lsp support not built"));
+    }
+}
+
+/**
+ * return false when the build omits live LSP protocol support.
+ */
 bool lsp_supported(void) {
     return false;
 }
 
+/**
+ * initialize LSP state slots to empty.
+ */
 void lsp_init(Lsp* lsp) {
     assert(lsp != nullptr);
     *lsp = (Lsp){ 0 };
 }
 
+/**
+ * bind host document, ui, and edit callbacks to an LSP client instance.
+ */
+void lsp_set_host_port(Lsp* lsp, LspHostPort port) {
+    assert(lsp != nullptr);
+    lsp->host = port;
+}
+
+/**
+ * release LSP state resources (no-op in stub build).
+ */
 void lsp_destroy(Lsp* lsp) {
-    (void)lsp;
+    static_cast(void, lsp);
 }
 
-[[nodiscard]] ExecStatus lsp_set_server(Workspace* ws, ByteSlice lang, ByteSlice command) {
-    (void)lang;
-    (void)command;
-    ws_set_message(ws, "lsp support not built");
+/**
+ * reject server configuration when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lsp_set_server(Lsp* lsp, ByteSlice language, ByteSlice command) {
+    static_cast(void, language);
+    static_cast(void, command);
+    report_unsupported(lsp);
     return STATUS_ERR_INVALID;
 }
 
+/**
+ * reject root marker configuration when LSP support is disabled.
+ */
 [[nodiscard]] ExecStatus lsp_set_root_markers(
-    Workspace* ws,
-    ByteSlice lang,
+    Lsp* lsp,
+    ByteSlice language,
     const ByteSlice* markers,
-    uint32_t count
+    u32 count
 ) {
-    (void)lang;
-    (void)markers;
-    (void)count;
-    ws_set_message(ws, "lsp support not built");
+    static_cast(void, language);
+    static_cast(void, markers);
+    static_cast(void, count);
+    report_unsupported(lsp);
     return STATUS_ERR_INVALID;
 }
 
-uint32_t lsp_config_find(const Lsp* lsp, ByteSlice lang) {
-    (void)lsp;
-    (void)lang;
+/**
+ * return LSP_CONFIG_NONE when LSP support is disabled.
+ */
+u32 lsp_config_find(const Lsp* lsp, ByteSlice language) {
+    static_cast(void, lsp);
+    static_cast(void, language);
     return LSP_CONFIG_NONE;
 }
 
-[[nodiscard]] ExecStatus lsp_set_settings(Workspace* ws, ByteSlice lang, ByteSlice json) {
-    (void)ws;
-    (void)lang;
-    (void)json;
+/**
+ * ignore raw settings updates when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lsp_set_settings(Lsp* lsp, ByteSlice language, ByteSlice json) {
+    static_cast(void, lsp);
+    static_cast(void, language);
+    static_cast(void, json);
     return STATUS_OK;
 }
 
-void lsp_clear_configs(Workspace* ws) {
-    (void)ws;
+/**
+ * ignore config clears when LSP support is disabled.
+ */
+void lsp_clear_configs(Lsp* lsp) {
+    static_cast(void, lsp);
 }
 
-[[nodiscard]] ExecStatus lsp_restart_changed(Workspace* ws) {
-    (void)ws;
+/**
+ * perform no restarts when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lsp_restart_changed(Lsp* lsp) {
+    static_cast(void, lsp);
     return STATUS_OK;
 }
 
-bool lsp_buffer_language(const Workspace* ws, const BufferSlot* slot, ByteSlice* out_lang) {
-    (void)ws;
-    (void)slot;
-    (void)out_lang;
+/**
+ * report no buffer language binding when LSP support is disabled.
+ */
+bool lsp_buffer_language(const Lsp* lsp, u32 buffer_id, ByteSlice* out_lang) {
+    static_cast(void, lsp);
+    static_cast(void, buffer_id);
+    static_cast(void, out_lang);
     return false;
 }
 
+/**
+ * fail root lookup when LSP support is disabled.
+ */
 [[nodiscard]] ExecStatus lsp_find_root(
     Arena* scratch,
     ByteSlice file_path,
-    const LspConfig* cfg,
+    const LspConfig* config,
     HeapBuf* out_root
 ) {
-    (void)scratch;
-    (void)file_path;
-    (void)cfg;
+    static_cast(void, scratch);
+    static_cast(void, file_path);
+    static_cast(void, config);
     out_root->len = 0;
     return STATUS_ERR_INVALID;
 }
 
-[[nodiscard]] ExecStatus lsp_sync_buffer(Workspace* ws, BufferId buffer) {
-    (void)ws;
-    (void)buffer;
+/**
+ * skip buffer synchronization when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lsp_sync_buffer(Lsp* lsp, u32 buffer_id) {
+    static_cast(void, lsp);
+    static_cast(void, buffer_id);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lsp_sync_all(Workspace* ws) {
-    (void)ws;
+/**
+ * skip full buffer synchronization when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lsp_sync_all(Lsp* lsp) {
+    static_cast(void, lsp);
     return STATUS_OK;
 }
 
-void lsp_detach_buffer(Workspace* ws, BufferId buffer) {
-    (void)ws;
-    (void)buffer;
+/**
+ * return null because no server runs when LSP support is disabled.
+ */
+LspServer* lsp_server_of(Lsp* lsp, u32 buffer_id) {
+    static_cast(void, lsp);
+    static_cast(void, buffer_id);
+    return nullptr;
 }
 
-[[nodiscard]] ExecStatus lsp_restart(Workspace* ws, ByteSlice lang) {
-    (void)lang;
-    ws_set_message(ws, "lsp support not built");
+/**
+ * skip buffer detach when LSP support is disabled.
+ */
+void lsp_detach_buffer(Lsp* lsp, u32 buffer_id) {
+    static_cast(void, lsp);
+    static_cast(void, buffer_id);
+}
+
+/**
+ * reject server restart requests when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lsp_restart(Lsp* lsp, ByteSlice language) {
+    static_cast(void, language);
+    report_unsupported(lsp);
     return STATUS_ERR_INVALID;
 }
 
-void lsp_stop(Workspace* ws, ByteSlice lang) {
-    (void)lang;
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing support when stopping servers in a disabled build.
+ */
+void lsp_stop(Lsp* lsp, ByteSlice language) {
+    static_cast(void, language);
+    report_unsupported(lsp);
 }
 
-[[nodiscard]] ExecStatus lsp_on_changes(Workspace* ws, BufferId buffer, const ChangeSet* changes) {
-    BufferSlot* slot = ws_buffer(ws, buffer);
-    lsp_diags_map(&slot->lsp.diags, changes);
-    lsp_hints_map(&slot->lsp.hints, changes, &ws->lspui.virt_epoch);
-    lsp_symbols_map(&slot->lsp.symbols, changes);
-    lsp_sem_map(&slot->lsp.sem_tokens, changes);
+/**
+ * remap existing diagnostics and overlays across committed buffer changes.
+ */
+[[nodiscard]] ExecStatus lsp_on_changes(Lsp* lsp, u32 buffer_id, const ChangeSet* changes) {
+    assert(lsp != nullptr);
+    LspDoc* document = lsp->host.docs.get_doc(lsp->host.context, buffer_id);
+    LspUi* ui = lsp->host.ui.get_ui(lsp->host.context);
+    lsp_diags_map(&document->diags, changes);
+    lsp_hints_map(&document->hints, changes, &ui->virt_epoch);
+    lsp_symbols_map(&document->symbols, changes);
+    lsp_sem_map(&document->sem_tokens, changes);
     return STATUS_OK;
 }
 
+/**
+ * remap existing diagnostics and overlays across undo or redo steps.
+ */
 [[nodiscard]] ExecStatus lsp_on_undo_steps(
-    Workspace* ws,
-    BufferId buffer,
+    Lsp* lsp,
+    u32 buffer_id,
     const UndoStep* steps,
-    uint64_t count
+    u64 count
 ) {
-    BufferSlot* slot = ws_buffer(ws, buffer);
-    lsp_diags_map_steps(&slot->lsp.diags, buffer_undo_tree(slot->buf), steps, count);
-    lsp_hints_map_steps(
-        &slot->lsp.hints, buffer_undo_tree(slot->buf), steps, count, &ws->lspui.virt_epoch
-    );
-    lsp_symbols_map_steps(&slot->lsp.symbols, buffer_undo_tree(slot->buf), steps, count);
-    lsp_sem_map_steps(&slot->lsp.sem_tokens, buffer_undo_tree(slot->buf), steps, count);
+    assert(lsp != nullptr);
+    LspDoc* document = lsp->host.docs.get_doc(lsp->host.context, buffer_id);
+    const Buffer* backing = lsp->host.docs.get_buffer(lsp->host.context, buffer_id);
+    LspUi* ui = lsp->host.ui.get_ui(lsp->host.context);
+    const UndoTree* tree = buffer_undo_tree(backing);
+    lsp_diags_map_steps(&document->diags, tree, steps, count);
+    lsp_hints_map_steps(&document->hints, tree, steps, count, &ui->virt_epoch);
+    lsp_symbols_map_steps(&document->symbols, tree, steps, count);
+    lsp_sem_map_steps(&document->sem_tokens, tree, steps, count);
     return STATUS_OK;
 }
 
-void lsp_on_saved(Workspace* ws, BufferId buffer) {
-    (void)ws;
-    (void)buffer;
+/**
+ * ignore save notifications when LSP support is disabled.
+ */
+void lsp_on_saved(Lsp* lsp, u32 buffer_id) {
+    static_cast(void, lsp);
+    static_cast(void, buffer_id);
 }
 
-bool lsp_has_servers(const Workspace* ws) {
-    (void)ws;
+/**
+ * return false because no servers can run when LSP support is disabled.
+ */
+bool lsp_has_servers(const Lsp* lsp) {
+    static_cast(void, lsp);
     return false;
 }
 
-uint32_t lsp_poll_fds(const Workspace* ws, PollEntry* out, uint32_t cap) {
-    (void)ws;
-    (void)out;
-    (void)cap;
+/**
+ * register no poll entries when LSP support is disabled.
+ */
+u32 lsp_poll_fds(const Lsp* lsp, PollEntry* out, u32 capacity) {
+    static_cast(void, lsp);
+    static_cast(void, out);
+    static_cast(void, capacity);
     return 0;
 }
 
-int32_t lsp_poll_timeout_ms(const Workspace* ws) {
-    (void)ws;
+/**
+ * return -1 to indicate no active poll timeout when LSP support is disabled.
+ */
+i32 lsp_poll_timeout_ms(const Lsp* lsp) {
+    static_cast(void, lsp);
     return -1;
 }
 
-[[nodiscard]] ExecStatus lsp_handle_poll(Workspace* ws, bool* out_changed) {
-    (void)ws;
-    (void)out_changed;
+/**
+ * skip poll servicing when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lsp_handle_poll(Lsp* lsp, bool* out_changed) {
+    static_cast(void, lsp);
+    static_cast(void, out_changed);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lsp_tick(Workspace* ws) {
-    (void)ws;
+/**
+ * skip background ticks when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lsp_tick(Lsp* lsp) {
+    static_cast(void, lsp);
     return STATUS_OK;
 }
 
-void lsp_shutdown_all(Workspace* ws, uint32_t budget_ms) {
-    (void)ws;
-    (void)budget_ms;
+/**
+ * skip shutdown waits when LSP support is disabled.
+ */
+void lsp_shutdown_all(Lsp* lsp, u32 budget_ms) {
+    static_cast(void, lsp);
+    static_cast(void, budget_ms);
 }
 
-[[nodiscard]] ExecStatus lfeat_hover(Workspace* ws) {
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing LSP support for hover requests.
+ */
+[[nodiscard]] ExecStatus lfeat_hover(Lsp* lsp) {
+    report_unsupported(lsp);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_navigate(Workspace* ws, LfeatNav kind) {
-    (void)kind;
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing LSP support for navigation requests.
+ */
+[[nodiscard]] ExecStatus lfeat_navigate(Lsp* lsp, LfeatNav kind) {
+    static_cast(void, kind);
+    report_unsupported(lsp);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_complete(Workspace* ws) {
-    (void)ws;
+/**
+ * ignore completion requests when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lfeat_complete(Lsp* lsp) {
+    static_cast(void, lsp);
     return STATUS_OK;
 }
 
-bool lfeat_can_complete(Workspace* ws) {
-    (void)ws;
+/**
+ * return false because LSP completion is unavailable in stub builds.
+ */
+bool lfeat_can_complete(Lsp* lsp) {
+    static_cast(void, lsp);
     return false;
 }
 
-[[nodiscard]] ExecStatus lfeat_signature(Workspace* ws) {
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing LSP support for signature help requests.
+ */
+[[nodiscard]] ExecStatus lfeat_signature(Lsp* lsp) {
+    report_unsupported(lsp);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_text_typed(Workspace* ws, uint32_t scalar) {
-    (void)ws;
-    (void)scalar;
+/**
+ * ignore typed-character hooks when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lfeat_text_typed(Lsp* lsp, u32 scalar) {
+    static_cast(void, lsp);
+    static_cast(void, scalar);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_text_deleted(Workspace* ws) {
-    (void)ws;
+/**
+ * ignore delete hooks when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lfeat_text_deleted(Lsp* lsp) {
+    static_cast(void, lsp);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_format(Workspace* ws) {
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing LSP support for formatting requests.
+ */
+[[nodiscard]] ExecStatus lfeat_format(Lsp* lsp) {
+    report_unsupported(lsp);
     return STATUS_OK;
 }
 
-bool lfeat_can_format(Workspace* ws) {
-    (void)ws;
+/**
+ * return false because LSP formatting is unavailable in stub builds.
+ */
+bool lfeat_can_format(Lsp* lsp) {
+    static_cast(void, lsp);
     return false;
 }
 
-[[nodiscard]] ExecStatus lfeat_format_request(Workspace* ws, uint64_t* out_id) {
+/**
+ * clear out_id and report missing LSP support for tracked formatting requests.
+ */
+[[nodiscard]] ExecStatus lfeat_format_request(Lsp* lsp, u64* out_id) {
     *out_id = 0;
-    ws_set_message(ws, "lsp support not built");
+    report_unsupported(lsp);
     return STATUS_OK;
 }
 
-void lfeat_format_cancel(Workspace* ws, BufferId buffer, uint64_t id) {
-    (void)ws;
-    (void)buffer;
-    (void)id;
+/**
+ * ignore formatting cancellation when LSP support is disabled.
+ */
+void lfeat_format_cancel(Lsp* lsp, u32 buffer_id, u64 id) {
+    static_cast(void, lsp);
+    static_cast(void, buffer_id);
+    static_cast(void, id);
 }
 
-[[nodiscard]] ExecStatus lfeat_rename(Workspace* ws, ByteSlice new_name) {
-    (void)new_name;
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing LSP support for rename requests.
+ */
+[[nodiscard]] ExecStatus lfeat_rename(Lsp* lsp, ByteSlice new_name) {
+    static_cast(void, new_name);
+    report_unsupported(lsp);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_rename_prompt(Workspace* ws) {
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing LSP support for rename prompt requests.
+ */
+[[nodiscard]] ExecStatus lfeat_rename_prompt(Lsp* lsp) {
+    report_unsupported(lsp);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_code_actions(Workspace* ws) {
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing LSP support for code action requests.
+ */
+[[nodiscard]] ExecStatus lfeat_code_actions(Lsp* lsp) {
+    report_unsupported(lsp);
     return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lfeat_action_accept(Workspace* ws, uint64_t index) {
-    (void)index;
-    ws_set_message(ws, "lsp support not built");
+/**
+ * report missing LSP support for accepting code actions.
+ */
+[[nodiscard]] ExecStatus lfeat_action_accept(Lsp* lsp, u64 index) {
+    static_cast(void, index);
+    report_unsupported(lsp);
     return STATUS_OK;
+}
+
+/**
+ * skip overlay ticks when LSP support is disabled.
+ */
+[[nodiscard]] ExecStatus lfeat_overlay_tick(Lsp* lsp) {
+    static_cast(void, lsp);
+    return STATUS_OK;
+}
+
+/**
+ * return -1 to indicate no overlay debounce timeout when LSP support is disabled.
+ */
+i32 lfeat_overlay_timeout_ms(const Lsp* lsp) {
+    static_cast(void, lsp);
+    return -1;
 }

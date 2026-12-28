@@ -1307,7 +1307,7 @@ static ExecStatus accept_selection(Workspace* ws, Arena* frame, bool open_split,
     if (p->kind == PICKER_ACTIONS) {
         uint64_t index = item->pos;
         picker_close(ws);
-        return lfeat_action_accept(ws, index);
+        return lfeat_action_accept(&ws->lsp, index);
     }
 
     if (p->kind == PICKER_KEYHELP) {

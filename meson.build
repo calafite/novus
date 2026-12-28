@@ -362,6 +362,20 @@ novus_term_dep = declare_dependency(
     dependencies: [novus_core_base_dep, novus_text_dep],
 )
 
+novus_lsp = static_library(
+    'novus_lsp',
+    lsp_sources,
+    include_directories: [inc_lsp_public, inc_lsp_private],
+    c_args: strict_c_args,
+    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, yy_dep],
+)
+
+novus_lsp_dep = declare_dependency(
+    link_with: novus_lsp,
+    include_directories: inc_lsp_public,
+    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, yy_dep],
+)
+
 novus_ui = static_library(
     'novus_ui',
     [
@@ -406,6 +420,7 @@ novus_core = static_library(
         'src/editor/feedback.c',
         'src/editor/grammar_cmd.c',
         'src/editor/grammar_install.c',
+        'src/editor/lsp_bridge.c',
         'src/editor/lsp_cmd.c',
         'src/editor/gitsigns.c',
         'src/editor/jump.c',
@@ -425,15 +440,15 @@ novus_core = static_library(
         'src/editor/mouse.c',
         'src/editor/render.c',
         'src/editor/app.c',
-    ] + lsp_sources + config_sources,
-    include_directories: [inc_src, inc_ui_public, inc_lsp_public, inc_lsp_private],
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    ] + config_sources,
+    include_directories: [inc_src, inc_ui_public, inc_lsp_public],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
 novus_core_dep = declare_dependency(
     link_with: novus_core,
     include_directories: inc_lsp_public,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
 novus_exe = executable(
@@ -441,7 +456,7 @@ novus_exe = executable(
     ['src/main.c'],
     link_with: novus_core,
     include_directories: [inc_src, inc_ui_public, inc_lsp_public],
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, toml_dep, dl_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_legacy_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, ts_dep, yy_dep, toml_dep, dl_dep],
     install: true,
 )
 

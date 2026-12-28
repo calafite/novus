@@ -55,15 +55,15 @@ typedef struct {
 
 static void pump(T* t) {
     PollEntry fds[LSP_POLL_CAP];
-    uint32_t count = lsp_poll_fds(&t->fx.ws, fds, LSP_POLL_CAP);
-    int32_t timeout = lsp_poll_timeout_ms(&t->fx.ws);
+    uint32_t count = lsp_poll_fds(&t->fx.ws.lsp, fds, LSP_POLL_CAP);
+    int32_t timeout = lsp_poll_timeout_ms(&t->fx.ws.lsp);
     bool expired = false;
     TEST_ASSERT(
         poll_wait(fds, count, timeout < 0 || timeout > PUMP_MS ? PUMP_MS : timeout, &expired)
         == STATUS_OK
     );
     bool changed = false;
-    TEST_ASSERT(lsp_handle_poll(&t->fx.ws, &changed) == STATUS_OK);
+    TEST_ASSERT(lsp_handle_poll(&t->fx.ws.lsp, &changed) == STATUS_OK);
 }
 
 static void dump_state(T* t) {
@@ -232,7 +232,7 @@ static void t_open(T* t, const char* name, const char* content) {
 }
 
 static void t_destroy(T* t) {
-    lsp_shutdown_all(&t->fx.ws, 500);
+    lsp_shutdown_all(&t->fx.ws.lsp, 500);
     fx_destroy(&t->fx);
     char cmd[400];
     test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
@@ -943,7 +943,7 @@ static void test_inlay_hint_definition_falls_back_during_edit_group(void) {
     keys(&t.fx, "i");
     TEST_ASSERT(ws_focused_buffer(&t.fx.ws)->group_open);
     ws_set_message(&t.fx.ws, "keep this message");
-    TEST_ASSERT(lfeat_navigate(&t.fx.ws, LFEAT_NAV_DEFINITION) == STATUS_OK);
+    TEST_ASSERT(lfeat_navigate(&t.fx.ws.lsp, LFEAT_NAV_DEFINITION) == STATUS_OK);
     TEST_ASSERT(head_of(&t) == 5U);
     TEST_ASSERT(fx_message_is(&t.fx, "keep this message"));
     WAIT_UNTIL(&t, log_count(&t, "textDocument/definition") == 1U);
