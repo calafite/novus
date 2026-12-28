@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/scheduler.h"
 
@@ -11,7 +11,7 @@
 
 #include <stddef.h>
 
-constexpr u64 SCHEDULER_INITIAL_CAPACITY = 8;
+static constexpr u64 SCHEDULER_INITIAL_CAPACITY = 8;
 
 typedef struct {
     const TaskVtable* vtable;

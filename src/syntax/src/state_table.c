@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "state_table.h"
 
@@ -13,9 +13,9 @@
 
 #include <assert.h>
 
-constexpr u32 SLOTS_MIN_CAP = 16;
-constexpr u32 FNV_OFFSET = 2166136261U;
-constexpr u32 FNV_PRIME = 16777619U;
+static constexpr u32 SLOTS_MIN_CAP = 16;
+static constexpr u32 FNV_OFFSET = 2166136261U;
+static constexpr u32 FNV_PRIME = 16777619U;
 
 typedef struct {
     u32 offset;

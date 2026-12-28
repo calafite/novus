@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/paint.h"
 
@@ -10,7 +10,7 @@
 
 #include <assert.h>
 
-constexpr u32 UI_CLUSTER_MAX_CELLS = 2U;
+static constexpr u32 UI_CLUSTER_MAX_CELLS = 2U;
 
 /**
  * constructs a row writer initialized at column offset zero within spec.

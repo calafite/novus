@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-07
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "grammar/catalog.h"
 
@@ -182,7 +182,7 @@ static const GrammarSpec CATALOG[] = {
     },
 };
 
-constexpr u32 CATALOG_COUNT = static_cast(u32, sizeof(CATALOG) / sizeof(CATALOG[0]));
+static constexpr u32 CATALOG_COUNT = static_cast(u32, sizeof(CATALOG) / sizeof(CATALOG[0]));
 
 /**
  * return the number of pinned grammar specifications in the built-in catalog.

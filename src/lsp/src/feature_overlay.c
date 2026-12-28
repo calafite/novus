@@ -23,12 +23,12 @@
 #include <assert.h>
 #include <yyjson.h>
 
-constexpr u64 NS_PER_MS = 1000000ULL;
-constexpr u64 HINT_DEBOUNCE_MS = 150;
-constexpr u64 SYMBOL_DEBOUNCE_MS = 400;
-constexpr u64 SEM_DEBOUNCE_MS = 150;
-constexpr u32 SYMBOL_DEPTH_MAX = 16;
-constexpr u32 HINT_LABEL_CAP = LSP_HINT_TEXT_MAX + 8;
+static constexpr u64 NS_PER_MS = 1000000ULL;
+static constexpr u64 HINT_DEBOUNCE_MS = 150;
+static constexpr u64 SYMBOL_DEBOUNCE_MS = 400;
+static constexpr u64 SEM_DEBOUNCE_MS = 150;
+static constexpr u32 SYMBOL_DEPTH_MAX = 16;
+static constexpr u32 HINT_LABEL_CAP = LSP_HINT_TEXT_MAX + 8;
 
 /**
  * resolve focused buffer server context silently when cap is supported.

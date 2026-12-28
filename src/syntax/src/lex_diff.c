@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lex_diff.h"
 
@@ -13,9 +13,9 @@
 
 #include <assert.h>
 
-constexpr u8 DIFF_MODE_HUNK = 1;
-constexpr u32 DIFF_RECORD_LEN = 9;
-constexpr u32 DIFF_COUNT_MAX = 1000000000;
+static constexpr u8 DIFF_MODE_HUNK = 1;
+static constexpr u32 DIFF_RECORD_LEN = 9;
+static constexpr u32 DIFF_COUNT_MAX = 1000000000;
 
 typedef struct {
     bool in_hunk;
@@ -52,7 +52,7 @@ static const char* const HEADER_PREFIXES[] = {
     "Only in ",
 };
 
-constexpr u32 HEADER_PREFIX_COUNT =
+static constexpr u32 HEADER_PREFIX_COUNT =
     static_cast(u32, sizeof(HEADER_PREFIXES) / sizeof(HEADER_PREFIXES[0]));
 
 /**

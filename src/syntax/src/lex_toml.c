@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lex_toml.h"
 
@@ -13,9 +13,9 @@
 
 #include <assert.h>
 
-constexpr u32 TOML_RECORD_LEN = 11;
-constexpr u32 TOML_DEPTH_MAX = 64;
-constexpr u32 TOML_QUOTE_RUN_MAX = 5;
+static constexpr u32 TOML_RECORD_LEN = 11;
+static constexpr u32 TOML_DEPTH_MAX = 64;
+static constexpr u32 TOML_QUOTE_RUN_MAX = 5;
 
 typedef enum : u8 {
     TOML_MODE_NORMAL = 0,
@@ -23,7 +23,7 @@ typedef enum : u8 {
     TOML_MODE_ML_LITERAL,
 } TomlMode;
 
-constexpr u8 TOML_MODE_LAST = TOML_MODE_ML_LITERAL;
+static constexpr u8 TOML_MODE_LAST = TOML_MODE_ML_LITERAL;
 
 typedef struct {
     ByteSlice line;

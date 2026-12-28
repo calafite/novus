@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lex_json.h"
 
@@ -13,8 +13,8 @@
 
 #include <assert.h>
 
-constexpr u8 JSON_MODE_BLOCK = 1;
-constexpr u32 JSON_RECORD_LEN = 2;
+static constexpr u8 JSON_MODE_BLOCK = 1;
+static constexpr u32 JSON_RECORD_LEN = 2;
 
 typedef struct {
     ByteSlice line;

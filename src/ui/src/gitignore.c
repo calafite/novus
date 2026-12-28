@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-03
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/gitignore.h"
 
@@ -10,7 +10,7 @@
 
 #include <assert.h>
 
-constexpr u32 CLASS_RAW_BASE = 0x110000U;
+static constexpr u32 CLASS_RAW_BASE = 0x110000U;
 
 typedef struct {
     u32 offset;

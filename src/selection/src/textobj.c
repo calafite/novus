@@ -18,7 +18,7 @@ typedef struct {
     u8 close;
 } PairChars;
 
-constexpr PairChars BRACKET_PAIRS[] = {
+static constexpr PairChars BRACKET_PAIRS[] = {
     { '(', ')' },
     { '[', ']' },
     { '{', '}' },

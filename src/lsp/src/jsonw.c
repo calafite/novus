@@ -10,7 +10,7 @@
 #include "core/types.h"
 #include "text/utf8.h"
 
-constexpr u32 ESCAPE_CAP = 8;
+static constexpr u32 ESCAPE_CAP = 8;
 
 /**
  * append raw bytes directly to the page list without escaping.

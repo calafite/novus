@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/selection.h"
 
@@ -13,10 +13,10 @@
 
 #include <assert.h>
 
-constexpr u64 VARINT_MAX_BYTES = 10U;
-constexpr u64 BLOB_MIN_SEL_BYTES = 2U;
-constexpr u64 POSITION_LIMIT = UINT64_MAX >> 1U;
-constexpr u64 SORT_INLINE_COUNT = 32U;
+static constexpr u64 VARINT_MAX_BYTES = 10U;
+static constexpr u64 BLOB_MIN_SEL_BYTES = 2U;
+static constexpr u64 POSITION_LIMIT = UINT64_MAX >> 1U;
+static constexpr u64 SORT_INLINE_COUNT = 32U;
 
 struct SelectionSet {
     Allocator allocator;

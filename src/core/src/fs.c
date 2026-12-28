@@ -28,12 +28,12 @@
 #include <unistd.h>
 
 #ifdef PATH_MAX
-constexpr u64 FS_PATH_BUF_CAP = static_cast(u64, PATH_MAX);
+static constexpr u64 FS_PATH_BUF_CAP = static_cast(u64, PATH_MAX);
 #else
 constexpr u64 FS_PATH_BUF_CAP = 4096;
 #endif
 
-constexpr u32 FS_MAX_SYMLINK_HOPS = 32;
+static constexpr u32 FS_MAX_SYMLINK_HOPS = 32;
 
 /**
  * test whether the file at cpath carries any extended attributes.

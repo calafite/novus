@@ -22,9 +22,9 @@
 
 #include <assert.h>
 
-constexpr u64 READ_WINDOW = 32768;
-constexpr u64 DEADLINE_CHECK_MASK = 15;
-constexpr u32 UTF8_BACKOFF_MAX = 3;
+static constexpr u64 READ_WINDOW = 32768;
+static constexpr u64 DEADLINE_CHECK_MASK = 15;
+static constexpr u32 UTF8_BACKOFF_MAX = 3;
 
 struct SyntaxCache {
     Allocator allocator;

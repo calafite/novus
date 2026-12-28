@@ -13,13 +13,13 @@
 
 static_assert(sizeof(GraphemeBreakProp) == sizeof(u8));
 
-constexpr u8 INCB_STATE_NONE = 0;
-constexpr u8 INCB_STATE_CONSONANT = 1;
-constexpr u8 INCB_STATE_LINKER = 2;
+static constexpr u8 INCB_STATE_NONE = 0;
+static constexpr u8 INCB_STATE_CONSONANT = 1;
+static constexpr u8 INCB_STATE_LINKER = 2;
 
-constexpr u8 EMOJI_STATE_NONE = 0;
-constexpr u8 EMOJI_STATE_EXT_PICT = 1;
-constexpr u8 EMOJI_STATE_ZWJ = 2;
+static constexpr u8 EMOJI_STATE_NONE = 0;
+static constexpr u8 EMOJI_STATE_EXT_PICT = 1;
+static constexpr u8 EMOJI_STATE_ZWJ = 2;
 
 /**
  * tests whether a grapheme break property belongs to Control, CR, or LF.

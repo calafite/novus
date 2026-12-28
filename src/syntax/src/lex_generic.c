@@ -14,10 +14,10 @@
 
 #include <assert.h>
 
-constexpr u32 GEN_RECORD_LEN = 3;
-constexpr u8 GEN_DEPTH_MAX = 250;
-constexpr u32 GEN_CHAR_ESCAPE_MAX = 12;
-constexpr u32 GEN_PREFIX_MAX = 3;
+static constexpr u32 GEN_RECORD_LEN = 3;
+static constexpr u8 GEN_DEPTH_MAX = 250;
+static constexpr u32 GEN_CHAR_ESCAPE_MAX = 12;
+static constexpr u32 GEN_PREFIX_MAX = 3;
 
 typedef enum : u8 {
     GEN_MODE_NORMAL = 0,
@@ -30,7 +30,7 @@ typedef enum : u8 {
     GEN_MODE_SCALAR,
 } GenMode;
 
-constexpr u8 GEN_MODE_LAST = GEN_MODE_SCALAR;
+static constexpr u8 GEN_MODE_LAST = GEN_MODE_SCALAR;
 
 typedef struct {
     GenMode mode;

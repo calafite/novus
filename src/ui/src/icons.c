@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/icons.h"
 
@@ -61,7 +61,8 @@ static const IconEntry ICON_TABLE[] = {
     { ICON_SCROLL_THUMB, "\xE2\x96\x88", "#" },
 };
 
-constexpr u32 ICON_TABLE_COUNT = static_cast(u32, sizeof(ICON_TABLE) / sizeof(ICON_TABLE[0]));
+static constexpr u32 ICON_TABLE_COUNT =
+    static_cast(u32, sizeof(ICON_TABLE) / sizeof(ICON_TABLE[0]));
 
 static const IconName LANGUAGE_NAMES[] = {
     { "rust", ICON_FILE_RUST },         { "c", ICON_FILE_C },

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-06
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #include "text/width.h"
@@ -11,9 +11,9 @@
 
 #include <assert.h>
 
-constexpr u32 CP_ZWJ = 0x200DU;
-constexpr u32 CP_VS15 = 0xFE0EU;
-constexpr u32 CP_VS16 = 0xFE0FU;
+static constexpr u32 CP_ZWJ = 0x200DU;
+static constexpr u32 CP_VS15 = 0xFE0EU;
+static constexpr u32 CP_VS16 = 0xFE0FU;
 
 /**
  * returns the base terminal column width of a single Unicode codepoint.

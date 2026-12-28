@@ -22,7 +22,7 @@
 
 #include <assert.h>
 
-constexpr u32 CONFIG_TEXT_CAP = 256;
+static constexpr u32 CONFIG_TEXT_CAP = 256;
 
 typedef struct {
     u8 data[CONFIG_TEXT_CAP];
@@ -97,11 +97,11 @@ static const char* const FORMATTER_KEYS[] = { "command", "args" };
 static const char* const SERVER_KEYS[] = { "command", "args", "config" };
 static const char* const TOP_KEYS[] = { "language", "language_server" };
 
-constexpr u32 LANGUAGE_KEY_COUNT = 14;
-constexpr u32 INDENT_KEY_COUNT = 2;
-constexpr u32 FORMATTER_KEY_COUNT = 2;
-constexpr u32 SERVER_KEY_COUNT = 3;
-constexpr u32 TOP_KEY_COUNT = 2;
+static constexpr u32 LANGUAGE_KEY_COUNT = 14;
+static constexpr u32 INDENT_KEY_COUNT = 2;
+static constexpr u32 FORMATTER_KEY_COUNT = 2;
+static constexpr u32 SERVER_KEY_COUNT = 3;
+static constexpr u32 TOP_KEY_COUNT = 2;
 
 static_assert(sizeof(LANGUAGE_KEYS) / sizeof(LANGUAGE_KEYS[0]) == LANGUAGE_KEY_COUNT);
 static_assert(sizeof(INDENT_KEYS) / sizeof(INDENT_KEYS[0]) == INDENT_KEY_COUNT);

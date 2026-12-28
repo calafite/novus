@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-08
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "regex/regex.h"
 
@@ -18,8 +18,8 @@
 #include <assert.h>
 #include <stdint.h>
 
-constexpr u32 STACK_EXPLORE = UINT32_MAX;
-constexpr u32 DEADLINE_CHECK_MASK = 63;
+static constexpr u32 STACK_EXPLORE = UINT32_MAX;
+static constexpr u32 DEADLINE_CHECK_MASK = 63;
 
 typedef struct {
     TextSource source;

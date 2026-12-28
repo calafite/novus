@@ -10,10 +10,10 @@
 #include <assert.h>
 #include <time.h>
 
-constexpr u32 CLOCK_MS_PER_MINUTE = 60000;
-constexpr u32 CLOCK_NS_PER_MS = 1000000;
-constexpr u32 CLOCK_SECONDS_PER_MINUTE = 60;
-constexpr u32 CLOCK_MINUTES_PER_HOUR = 60;
+static constexpr u32 CLOCK_MS_PER_MINUTE = 60000;
+static constexpr u32 CLOCK_NS_PER_MS = 1000000;
+static constexpr u32 CLOCK_SECONDS_PER_MINUTE = 60;
+static constexpr u32 CLOCK_MINUTES_PER_HOUR = 60;
 
 /**
  * read the local wall-clock time as minutes since midnight.

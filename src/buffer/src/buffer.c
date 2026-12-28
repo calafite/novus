@@ -23,8 +23,8 @@
 
 #include <assert.h>
 
-constexpr u64 WRITE_BLOCK = 8192;
-constexpr u64 BOM_LEN = 3;
+static constexpr u64 WRITE_BLOCK = 8192;
+static constexpr u64 BOM_LEN = 3;
 static const u8 BOM_BYTES[BOM_LEN] = { 0xEF, 0xBB, 0xBF };
 
 struct Buffer {

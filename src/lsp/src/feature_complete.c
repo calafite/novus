@@ -20,14 +20,14 @@
 
 #include <yyjson.h>
 
-constexpr u32 SNIPPET_DEPTH_MAX = 32;
-constexpr u32 TRIGGER_KIND_INVOKED = 1;
-constexpr u32 TRIGGER_KIND_CHARACTER = 2;
-constexpr u32 TRIGGER_KIND_INCOMPLETE = 3;
-constexpr u32 COMP_KIND_MAX = 25;
-constexpr u32 LFEAT_COMP_ITEMS_MAX = 2000;
-constexpr u32 LFEAT_COMP_EXTRA_MAX = 32;
-constexpr u32 LFEAT_COMP_STRINGS_MAX = 4U * 1024U * 1024U;
+static constexpr u32 SNIPPET_DEPTH_MAX = 32;
+static constexpr u32 TRIGGER_KIND_INVOKED = 1;
+static constexpr u32 TRIGGER_KIND_CHARACTER = 2;
+static constexpr u32 TRIGGER_KIND_INCOMPLETE = 3;
+static constexpr u32 COMP_KIND_MAX = 25;
+static constexpr u32 LFEAT_COMP_ITEMS_MAX = 2000;
+static constexpr u32 LFEAT_COMP_EXTRA_MAX = 32;
+static constexpr u32 LFEAT_COMP_STRINGS_MAX = 4U * 1024U * 1024U;
 
 typedef struct {
     u32 offset;

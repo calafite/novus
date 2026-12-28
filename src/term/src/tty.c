@@ -22,9 +22,9 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-constexpr u32 TTY_NEGOTIATE_TIMEOUT_MS = 100U;
-constexpr u16 TTY_FALLBACK_ROWS = 24U;
-constexpr u16 TTY_FALLBACK_COLS = 80U;
+static constexpr u32 TTY_NEGOTIATE_TIMEOUT_MS = 100U;
+static constexpr u16 TTY_FALLBACK_ROWS = 24U;
+static constexpr u16 TTY_FALLBACK_COLS = 80U;
 static const char MOUSE_ENABLE[] = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 static const char MOUSE_DISABLE[] = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 

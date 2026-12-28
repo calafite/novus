@@ -27,11 +27,11 @@
 #include <stdlib.h>
 #include <yyjson.h>
 
-constexpr u32 EDIT_DOCS_MAX = 256;
-constexpr u64 EDIT_ARENA_BYTES = 1ULL << 16;
-constexpr u32 ACTION_TITLE_MAX = 200;
-constexpr u64 SPAN_PROBE_BYTES = 32;
-constexpr u64 RENAME_SCAN_BYTES = 256;
+static constexpr u32 EDIT_DOCS_MAX = 256;
+static constexpr u64 EDIT_ARENA_BYTES = 1ULL << 16;
+static constexpr u32 ACTION_TITLE_MAX = 200;
+static constexpr u64 SPAN_PROBE_BYTES = 32;
+static constexpr u64 RENAME_SCAN_BYTES = 256;
 
 typedef struct {
     ByteBuffer* path;

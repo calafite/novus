@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lex_shell.h"
 
@@ -14,9 +14,9 @@
 
 #include <assert.h>
 
-constexpr u32 HEREDOC_TERM_MAX = 32;
-constexpr u32 SH_HEADER_LEN = 2;
-constexpr u32 SH_NONE = UINT32_MAX;
+static constexpr u32 HEREDOC_TERM_MAX = 32;
+static constexpr u32 SH_HEADER_LEN = 2;
+static constexpr u32 SH_NONE = UINT32_MAX;
 
 typedef enum : u8 {
     SH_MODE_CODE = 0,
@@ -25,9 +25,9 @@ typedef enum : u8 {
     SH_MODE_HEREDOC,
 } ShMode;
 
-constexpr u8 SH_MODE_LAST = SH_MODE_HEREDOC;
-constexpr u8 SH_FLAG_STRIP_TABS = 1U << 0;
-constexpr u8 SH_FLAG_RAW = 1U << 1;
+static constexpr u8 SH_MODE_LAST = SH_MODE_HEREDOC;
+static constexpr u8 SH_FLAG_STRIP_TABS = 1U << 0;
+static constexpr u8 SH_FLAG_RAW = 1U << 1;
 
 typedef struct {
     ShMode mode;
@@ -84,10 +84,12 @@ static const char* const INTERPRETERS[] = {
     "ash", "bash", "dash", "ksh", "mksh", "pdksh", "sh", "zsh",
 };
 
-constexpr u32 KEYWORD_COUNT = static_cast(u32, sizeof(KEYWORDS) / sizeof(KEYWORDS[0]));
-constexpr u32 BUILTIN_COUNT = static_cast(u32, sizeof(BUILTINS) / sizeof(BUILTINS[0]));
-constexpr u32 DECLARATION_COUNT = static_cast(u32, sizeof(DECLARATIONS) / sizeof(DECLARATIONS[0]));
-constexpr u32 INTERPRETER_COUNT = static_cast(u32, sizeof(INTERPRETERS) / sizeof(INTERPRETERS[0]));
+static constexpr u32 KEYWORD_COUNT = static_cast(u32, sizeof(KEYWORDS) / sizeof(KEYWORDS[0]));
+static constexpr u32 BUILTIN_COUNT = static_cast(u32, sizeof(BUILTINS) / sizeof(BUILTINS[0]));
+static constexpr u32 DECLARATION_COUNT =
+    static_cast(u32, sizeof(DECLARATIONS) / sizeof(DECLARATIONS[0]));
+static constexpr u32 INTERPRETER_COUNT =
+    static_cast(u32, sizeof(INTERPRETERS) / sizeof(INTERPRETERS[0]));
 
 /**
  * test whether word appears in a fixed-length string table.

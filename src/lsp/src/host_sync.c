@@ -27,7 +27,7 @@
 
 #include <assert.h>
 
-constexpr u32 PATH_SCRATCH_BYTES = 16384;
+static constexpr u32 PATH_SCRATCH_BYTES = 16384;
 
 static const char* const LANGUAGE_IDS[][2] = {
     { "shell", "shellscript" },

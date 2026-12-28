@@ -20,7 +20,7 @@
 #include <assert.h>
 #include <stdint.h>
 
-constexpr u64 POS_LIMIT = INT32_MAX;
+static constexpr u64 POS_LIMIT = INT32_MAX;
 
 /**
  * lazily allocate a ByteBuffer owned by allocator when slot is null.

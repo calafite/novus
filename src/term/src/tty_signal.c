@@ -15,7 +15,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-constexpr u32 TTY_SIGNAL_SIGBUS_CAP = 4096U;
+static constexpr u32 TTY_SIGNAL_SIGBUS_CAP = 4096U;
 
 /*
  * process-wide signal and crash restoration state accessed from async-signal-safe handlers.

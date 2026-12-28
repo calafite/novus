@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-16
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/theme.h"
 
@@ -442,14 +442,15 @@ static const ThemeSlotEntry SLOT_TABLE[] = {
     { "variable", THEME_ROLE_SYN_VARIABLE, SLOT_KIND_ROLE },
 };
 
-constexpr u32 SLOT_COUNT = static_cast(u32, sizeof(SLOT_TABLE) / sizeof(SLOT_TABLE[0]));
+static constexpr u32 SLOT_COUNT = static_cast(u32, sizeof(SLOT_TABLE) / sizeof(SLOT_TABLE[0]));
 
 static const ThemePresetEntry PRESET_TABLE[] = {
     { "dark", PRESET_DARK },   { "default", PRESET_DEFAULT }, { "gruvbox", PRESET_GRUVBOX },
     { "light", PRESET_LIGHT }, { "nord", PRESET_NORD },       { "terminal", PRESET_TERMINAL },
 };
 
-constexpr u32 PRESET_COUNT = static_cast(u32, sizeof(PRESET_TABLE) / sizeof(PRESET_TABLE[0]));
+static constexpr u32 PRESET_COUNT =
+    static_cast(u32, sizeof(PRESET_TABLE) / sizeof(PRESET_TABLE[0]));
 
 /**
  * converts a packed 24-bit RGB integer into a cell color.

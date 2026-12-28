@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "term/osc52.h"
 
@@ -11,10 +11,10 @@
 
 #include <assert.h>
 
-constexpr u8 BASE64_ALPHABET[65] =
+static constexpr u8 BASE64_ALPHABET[65] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-constexpr u8 BASE64_INVALID_CHAR = 0xFFU;
-constexpr u8 BASE64_VALUE_LIMIT = 64U;
+static constexpr u8 BASE64_INVALID_CHAR = 0xFFU;
+static constexpr u8 BASE64_VALUE_LIMIT = 64U;
 
 /**
  * map one ASCII base64 character to its 6-bit value, or return BASE64_INVALID_CHAR.

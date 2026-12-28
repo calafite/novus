@@ -23,8 +23,8 @@
 
 #include <yyjson.h>
 
-constexpr u64 NAV_ARENA_BYTES = 1ULL << 16;
-constexpr u64 NAV_LABEL_TEXT_MAX = 120;
+static constexpr u64 NAV_ARENA_BYTES = 1ULL << 16;
+static constexpr u64 NAV_LABEL_TEXT_MAX = 120;
 
 typedef struct {
     u32 uri_off;

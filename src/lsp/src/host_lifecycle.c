@@ -28,7 +28,7 @@
 #include <unistd.h>
 #include <yyjson.h>
 
-constexpr u32 TRIGGER_CHARS_MAX = 64;
+static constexpr u32 TRIGGER_CHARS_MAX = 64;
 
 /**
  * lazily allocate a ByteBuffer owned by allocator when slot is null.

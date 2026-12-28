@@ -26,14 +26,14 @@
 #include <assert.h>
 #include <yyjson.h>
 
-constexpr u32 HOVER_ARENA_BYTES = 1U << 18;
+static constexpr u32 HOVER_ARENA_BYTES = 1U << 18;
 
 static const u8 HOVER_NEWLINES[] = { '\n', '\n' };
 static const u8 HOVER_PLAIN[] = { 0, 0 };
 static const u8 HOVER_MARKER[] = "[truncated]";
-constexpr u64 HOVER_MARKER_LEN = sizeof(HOVER_MARKER) - 1U;
-constexpr u64 HOVER_RESERVE = HOVER_MARKER_LEN + 2U;
-constexpr u64 FENCE_TILDES_MIN = 3;
+static constexpr u64 HOVER_MARKER_LEN = sizeof(HOVER_MARKER) - 1U;
+static constexpr u64 HOVER_RESERVE = HOVER_MARKER_LEN + 2U;
+static constexpr u64 FENCE_TILDES_MIN = 3;
 
 /**
  * return the configured language name for server_index.

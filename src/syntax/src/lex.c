@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "syntax/lex.h"
 
@@ -64,7 +64,7 @@ static const NameEntry EXTENSIONS[] = {
     { "yml", LEXER_YAML },
 };
 
-constexpr u32 EXTENSION_COUNT = static_cast(u32, sizeof(EXTENSIONS) / sizeof(EXTENSIONS[0]));
+static constexpr u32 EXTENSION_COUNT = static_cast(u32, sizeof(EXTENSIONS) / sizeof(EXTENSIONS[0]));
 
 static const NameEntry FILE_NAMES[] = {
     { ".bash_aliases", LEXER_SHELL },  { ".bash_login", LEXER_SHELL },
@@ -79,7 +79,7 @@ static const NameEntry FILE_NAMES[] = {
     { "makefile", LEXER_MAKEFILE },
 };
 
-constexpr u32 FILE_NAME_COUNT = static_cast(u32, sizeof(FILE_NAMES) / sizeof(FILE_NAMES[0]));
+static constexpr u32 FILE_NAME_COUNT = static_cast(u32, sizeof(FILE_NAMES) / sizeof(FILE_NAMES[0]));
 
 static const NameEntry ALIASES[] = {
     { "bash", LEXER_SHELL },    { "c++", LEXER_C },         { "cpp", LEXER_C },
@@ -89,7 +89,7 @@ static const NameEntry ALIASES[] = {
     { "rs", LEXER_RUST },       { "ts", LEXER_TYPESCRIPT }, { "yml", LEXER_YAML },
 };
 
-constexpr u32 ALIAS_COUNT = static_cast(u32, sizeof(ALIASES) / sizeof(ALIASES[0]));
+static constexpr u32 ALIAS_COUNT = static_cast(u32, sizeof(ALIASES) / sizeof(ALIASES[0]));
 
 static const LexerKind SELECTABLE[] = {
     LEXER_PLAIN, LEXER_C,      LEXER_SHELL,    LEXER_MARKDOWN, LEXER_DIFF,       LEXER_JSON,
@@ -97,7 +97,8 @@ static const LexerKind SELECTABLE[] = {
     LEXER_YAML,  LEXER_LUA,    LEXER_MAKEFILE, LEXER_SQL,
 };
 
-constexpr u32 SELECTABLE_COUNT = static_cast(u32, sizeof(SELECTABLE) / sizeof(SELECTABLE[0]));
+static constexpr u32 SELECTABLE_COUNT =
+    static_cast(u32, sizeof(SELECTABLE) / sizeof(SELECTABLE[0]));
 
 /**
  * dispatch a line to the c and c++ lexer.
@@ -188,7 +189,7 @@ static const LexerStrategy STRATEGIES[] = {
     [LEXER_SQL] = { .name = "sql", .lex_line = dispatch_generic },
 };
 
-constexpr u32 STRATEGY_COUNT = static_cast(u32, sizeof(STRATEGIES) / sizeof(STRATEGIES[0]));
+static constexpr u32 STRATEGY_COUNT = static_cast(u32, sizeof(STRATEGIES) / sizeof(STRATEGIES[0]));
 static_assert(STRATEGY_COUNT == static_cast(u32, LEXER_KIND_LAST) + 1U);
 
 /**

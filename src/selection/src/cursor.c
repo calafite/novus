@@ -14,9 +14,9 @@
 
 #include <assert.h>
 
-constexpr u64 WINDOW_HALF_INITIAL = 256U;
-constexpr u64 WINDOW_HALF_MAX = 1ULL << 20U;
-constexpr u64 WINDOW_EDGE_MARGIN = 16U;
+static constexpr u64 WINDOW_HALF_INITIAL = 256U;
+static constexpr u64 WINDOW_HALF_MAX = 1ULL << 20U;
+static constexpr u64 WINDOW_EDGE_MARGIN = 16U;
 
 typedef enum : u8 {
     BREAK_SNAP_FLOOR = 0,

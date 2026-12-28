@@ -13,9 +13,9 @@
 
 #include <assert.h>
 
-constexpr u64 FTREE_GITIGNORE_MAX = 1ULL << 20;
-constexpr u64 FTREE_NAMES_COMPACT_MIN = 1ULL << 16;
-constexpr u32 FTREE_LEVELS = FTREE_MAX_DEPTH + 1U;
+static constexpr u64 FTREE_GITIGNORE_MAX = 1ULL << 20;
+static constexpr u64 FTREE_NAMES_COMPACT_MIN = 1ULL << 16;
+static constexpr u32 FTREE_LEVELS = FTREE_MAX_DEPTH + 1U;
 
 struct FileTree {
     Allocator allocator;

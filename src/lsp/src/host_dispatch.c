@@ -26,12 +26,12 @@
 #include <assert.h>
 #include <yyjson.h>
 
-constexpr u32 MESSAGES_PER_PASS = 128;
-constexpr u32 CONFIG_ITEMS_MAX = 256;
-constexpr i32 RPC_METHOD_NOT_FOUND = -32601;
-constexpr u32 SHOW_MESSAGE_ERROR = 1;
-constexpr u32 SHOW_MESSAGE_WARNING = 2;
-constexpr u32 SHOW_MESSAGE_INFO = 3;
+static constexpr u32 MESSAGES_PER_PASS = 128;
+static constexpr u32 CONFIG_ITEMS_MAX = 256;
+static constexpr i32 RPC_METHOD_NOT_FOUND = -32601;
+static constexpr u32 SHOW_MESSAGE_ERROR = 1;
+static constexpr u32 SHOW_MESSAGE_WARNING = 2;
+static constexpr u32 SHOW_MESSAGE_INFO = 3;
 
 /**
  * complete handshake by moving server to running and opening pending bound documents.

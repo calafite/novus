@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "grammar/grammar.h"
 
@@ -20,7 +20,7 @@
 
 typedef const TSLanguage* (*LanguageFn)(void);
 
-constexpr u32 SYMBOL_PREFIX_MAX = 12;
+static constexpr u32 SYMBOL_PREFIX_MAX = 12;
 
 typedef enum : u8 {
     PRED_PARSED = 0,

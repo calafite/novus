@@ -13,8 +13,8 @@
 
 #include <assert.h>
 
-constexpr u32 RAW_DELIM_MAX = 16;
-constexpr u32 STATE_HEADER_LEN = 2;
+static constexpr u32 RAW_DELIM_MAX = 16;
+static constexpr u32 STATE_HEADER_LEN = 2;
 
 typedef enum : u8 {
     C_MODE_CODE = 0,
@@ -24,7 +24,7 @@ typedef enum : u8 {
     C_MODE_LINE_COMMENT,
 } CMode;
 
-constexpr u8 C_MODE_LAST = C_MODE_LINE_COMMENT;
+static constexpr u8 C_MODE_LAST = C_MODE_LINE_COMMENT;
 
 typedef struct {
     CMode mode;
@@ -160,7 +160,7 @@ static const WordEntry WORDS[] = {
     { "while", 5, TOKEN_KEYWORD },
 };
 
-constexpr u32 WORD_COUNT = static_cast(u32, sizeof(WORDS) / sizeof(WORDS[0]));
+static constexpr u32 WORD_COUNT = static_cast(u32, sizeof(WORDS) / sizeof(WORDS[0]));
 
 /**
  * test whether byte can begin a c or c++ identifier.

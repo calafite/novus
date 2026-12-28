@@ -15,16 +15,16 @@
 
 #include <assert.h>
 
-constexpr u64 INPUT_BYTES_MAX = 1U << 20;
-constexpr u64 LINE_BYTES_MAX = 1U << 14;
-constexpr u32 CODE_TAB_COLUMNS = 4;
-constexpr u32 LIST_INDENT_MAX = 8;
-constexpr u32 PREFIX_BYTES_MAX = 32;
-constexpr u32 HEADING_LEVEL_MAX = 6;
-constexpr u32 FENCE_MIN = 3;
-constexpr u64 FENCE_INDENT_MAX = 3;
-constexpr u32 STAR_RUN_MAX = 3;
-constexpr u64 LANG_NAME_MAX = 16;
+static constexpr u64 INPUT_BYTES_MAX = 1U << 20;
+static constexpr u64 LINE_BYTES_MAX = 1U << 14;
+static constexpr u32 CODE_TAB_COLUMNS = 4;
+static constexpr u32 LIST_INDENT_MAX = 8;
+static constexpr u32 PREFIX_BYTES_MAX = 32;
+static constexpr u32 HEADING_LEVEL_MAX = 6;
+static constexpr u32 FENCE_MIN = 3;
+static constexpr u64 FENCE_INDENT_MAX = 3;
+static constexpr u32 STAR_RUN_MAX = 3;
+static constexpr u64 LANG_NAME_MAX = 16;
 
 typedef struct {
     Arena* arena;

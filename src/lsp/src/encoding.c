@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lsp/encoding.h"
 
@@ -9,7 +9,7 @@
 #include "core/types.h"
 #include "text/utf8.h"
 
-constexpr u32 ASTRAL_MIN = 0x10000;
+static constexpr u32 ASTRAL_MIN = 0x10000;
 
 /**
  * return the number of encoding column units occupied by one decoded token.

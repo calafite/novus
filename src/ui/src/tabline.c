@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/tabline.h"
 
@@ -9,8 +9,8 @@
 
 #include <assert.h>
 
-constexpr u16 TAB_GAP = 1U;
-constexpr u16 TAB_MIN_VISIBLE = 4U;
+static constexpr u16 TAB_GAP = 1U;
+static constexpr u16 TAB_MIN_VISIBLE = 4U;
 
 typedef struct {
     u32 buffer_id;

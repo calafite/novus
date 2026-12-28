@@ -12,7 +12,7 @@
 
 #include <stddef.h>
 
-constexpr u64 BYTE_BUFFER_INITIAL_CAPACITY = 64;
+static constexpr u64 BYTE_BUFFER_INITIAL_CAPACITY = 64;
 
 struct ByteBuffer {
     Allocator allocator;

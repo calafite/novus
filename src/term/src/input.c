@@ -15,19 +15,19 @@
 
 #include <assert.h>
 
-constexpr u64 INPUT_COMPACT_THRESHOLD = 4096ULL;
-constexpr u64 INPUT_MAX_CSI_LEN = 256ULL;
-constexpr u64 INPUT_MAX_OSC_LEN = 1048576ULL;
-constexpr u8 PASTE_END_SEQ[6] = { 0x1BU, '[', '2', '0', '1', '~' };
+static constexpr u64 INPUT_COMPACT_THRESHOLD = 4096ULL;
+static constexpr u64 INPUT_MAX_CSI_LEN = 256ULL;
+static constexpr u64 INPUT_MAX_OSC_LEN = 1048576ULL;
+static constexpr u8 PASTE_END_SEQ[6] = { 0x1BU, '[', '2', '0', '1', '~' };
 
-constexpr u32 SGR_BUTTON_MASK = 3U;
-constexpr u32 SGR_SHIFT = 4U;
-constexpr u32 SGR_ALT = 8U;
-constexpr u32 SGR_CTRL = 16U;
-constexpr u32 SGR_MOTION = 32U;
-constexpr u32 SGR_WHEEL = 64U;
-constexpr u32 SGR_EXTRA_BUTTONS = 128U;
-constexpr u32 SGR_KNOWN_BITS = 255U;
+static constexpr u32 SGR_BUTTON_MASK = 3U;
+static constexpr u32 SGR_SHIFT = 4U;
+static constexpr u32 SGR_ALT = 8U;
+static constexpr u32 SGR_CTRL = 16U;
+static constexpr u32 SGR_MOTION = 32U;
+static constexpr u32 SGR_WHEEL = 64U;
+static constexpr u32 SGR_EXTRA_BUTTONS = 128U;
+static constexpr u32 SGR_KNOWN_BITS = 255U;
 
 struct InputParser {
     Allocator allocator;

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-18
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/proc.h"
 
@@ -23,7 +23,7 @@
 
 extern char** environ;
 
-constexpr i32 PROC_FIRST_SAFE_FD = 3;
+static constexpr i32 PROC_FIRST_SAFE_FD = 3;
 
 struct ChildProcess {
     Allocator allocator;

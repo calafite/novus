@@ -23,13 +23,13 @@
 
 #include <assert.h>
 
-constexpr u64 CHECKPOINT_INTERVAL = 4096U;
-constexpr u64 CHECKPOINT_LIMIT = 65536U;
-constexpr u64 INVALIDATE_MARGIN = 256U;
-constexpr u64 INVALIDATE_BYTES_PER_COL = 4U;
-constexpr u8 RAW_TOKEN_CELLS = 4U;
-constexpr u64 UNBOUNDED_COLS = UINT64_MAX / 2U;
-constexpr u32 GUTTER_MIN_DIGITS = 3U;
+static constexpr u64 CHECKPOINT_INTERVAL = 4096U;
+static constexpr u64 CHECKPOINT_LIMIT = 65536U;
+static constexpr u64 INVALIDATE_MARGIN = 256U;
+static constexpr u64 INVALIDATE_BYTES_PER_COL = 4U;
+static constexpr u8 RAW_TOKEN_CELLS = 4U;
+static constexpr u64 UNBOUNDED_COLS = UINT64_MAX / 2U;
+static constexpr u32 GUTTER_MIN_DIGITS = 3U;
 
 typedef struct {
     u64 start;

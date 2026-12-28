@@ -16,7 +16,7 @@
 
 #include <assert.h>
 
-constexpr u64 LF_SEARCH_TAIL = 4096;
+static constexpr u64 LF_SEARCH_TAIL = 4096;
 
 typedef struct {
     NodeId root;

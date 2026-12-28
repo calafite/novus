@@ -12,9 +12,9 @@
 #include <assert.h>
 #include <sys/stat.h>
 
-constexpr u32 GIT_OBJECT_ID_MIN = 40U;
-constexpr u32 GIT_OBJECT_ID_MAX = 64U;
-constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
+static constexpr u32 GIT_OBJECT_ID_MIN = 40U;
+static constexpr u32 GIT_OBJECT_ID_MAX = 64U;
+static constexpr u64 GIT_HEAD_FILE_MAX = 4096U;
 
 /**
  * tests whether a byte is an ASCII hexadecimal digit.

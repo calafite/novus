@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "grammar/highlight.h"
 
@@ -69,10 +69,10 @@ static const CaptureName CAPTURE_NAMES[] = {
     { "none", TOKEN_PLAIN, true },
 };
 
-constexpr u32 CAPTURE_NAME_COUNT =
+static constexpr u32 CAPTURE_NAME_COUNT =
     static_cast(u32, sizeof(CAPTURE_NAMES) / sizeof(CAPTURE_NAMES[0]));
 
-constexpr u64 RANK_CAPTURE_BITS = 6;
+static constexpr u64 RANK_CAPTURE_BITS = 6;
 
 typedef struct {
     u64 start;

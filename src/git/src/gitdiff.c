@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "git/gitdiff.h"
 
@@ -12,7 +12,7 @@
 #include <assert.h>
 #include <stdint.h>
 
-constexpr u64 GIT_HUNK_NUM_MAX = UINT32_MAX;
+static constexpr u64 GIT_HUNK_NUM_MAX = UINT32_MAX;
 
 struct GitHunkList {
     Allocator allocator;

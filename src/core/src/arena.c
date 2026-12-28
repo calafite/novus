@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/arena.h"
 
@@ -28,10 +28,10 @@ struct Arena {
     bool owns_blocks;
 };
 
-constexpr u64 BLOCK_HDR_ALIGN = static_cast(u64, alignof(max_align_t));
-constexpr u64 BLOCK_HDR_MASK = BLOCK_HDR_ALIGN - 1;
-constexpr u64 BLOCK_HDR_SIZE = (sizeof(ArenaBlock) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
-constexpr u64 ARENA_HDR_SIZE = (sizeof(Arena) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
+static constexpr u64 BLOCK_HDR_ALIGN = static_cast(u64, alignof(max_align_t));
+static constexpr u64 BLOCK_HDR_MASK = BLOCK_HDR_ALIGN - 1;
+static constexpr u64 BLOCK_HDR_SIZE = (sizeof(ArenaBlock) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
+static constexpr u64 ARENA_HDR_SIZE = (sizeof(Arena) + BLOCK_HDR_MASK) & ~BLOCK_HDR_MASK;
 
 /**
  * allocate a heap-backed arena block with the requested payload capacity.

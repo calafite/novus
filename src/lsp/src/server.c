@@ -19,9 +19,9 @@
 #include <assert.h>
 #include <yyjson.h>
 
-constexpr u64 READ_BUDGET_BYTES = 4ULL * 1024ULL * 1024ULL;
-constexpr u64 COMPACT_BYTES = 1024ULL * 1024ULL;
-constexpr u32 STDERR_READ_BYTES = 4096;
+static constexpr u64 READ_BUDGET_BYTES = 4ULL * 1024ULL * 1024ULL;
+static constexpr u64 COMPACT_BYTES = 1024ULL * 1024ULL;
+static constexpr u32 STDERR_READ_BYTES = 4096;
 
 /**
  * return a mutable pointer to the pending request array stored inside server.

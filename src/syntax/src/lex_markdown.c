@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lex_markdown.h"
 
@@ -15,12 +15,12 @@
 
 #include <assert.h>
 
-constexpr u32 MD_HEADER_LEN = 5;
-constexpr u32 MD_INNER_MAX = STATE_RECORD_MAX - MD_HEADER_LEN;
-constexpr u32 MD_FENCE_MIN = 3;
-constexpr u32 MD_LANG_MAX = 16;
-constexpr u32 MD_HEADING_MAX = 6;
-constexpr u32 MD_SCAN_MAX = 2048;
+static constexpr u32 MD_HEADER_LEN = 5;
+static constexpr u32 MD_INNER_MAX = STATE_RECORD_MAX - MD_HEADER_LEN;
+static constexpr u32 MD_FENCE_MIN = 3;
+static constexpr u32 MD_LANG_MAX = 16;
+static constexpr u32 MD_HEADING_MAX = 6;
+static constexpr u32 MD_SCAN_MAX = 2048;
 
 typedef enum : u8 {
     MD_MODE_TEXT = 0,
@@ -28,7 +28,7 @@ typedef enum : u8 {
     MD_MODE_COMMENT,
 } MdMode;
 
-constexpr u8 MD_MODE_LAST = MD_MODE_COMMENT;
+static constexpr u8 MD_MODE_LAST = MD_MODE_COMMENT;
 
 typedef struct {
     MdMode mode;

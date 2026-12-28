@@ -16,7 +16,7 @@
 
 #include <assert.h>
 
-constexpr u64 INDENT_SCAN_MAX = 256U;
+static constexpr u64 INDENT_SCAN_MAX = 256U;
 
 typedef struct {
     const LayoutSpan* spans;

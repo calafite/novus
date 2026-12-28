@@ -9,8 +9,8 @@
 
 #include <assert.h>
 
-constexpr u32 CLOCK_TEXT_CELLS = 6U;
-constexpr u32 MODE_PAD_CELLS = 2U;
+static constexpr u32 CLOCK_TEXT_CELLS = 6U;
+static constexpr u32 MODE_PAD_CELLS = 2U;
 
 typedef struct {
     const StatusInfo* info;

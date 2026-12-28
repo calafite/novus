@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/slab.h"
 
@@ -12,7 +12,7 @@
 #include <assert.h>
 #include <stddef.h>
 
-constexpr u32 SLAB_DEFAULT_GROW_CAP = 16;
+static constexpr u32 SLAB_DEFAULT_GROW_CAP = 16;
 
 struct SlabPool {
     Allocator allocator;
