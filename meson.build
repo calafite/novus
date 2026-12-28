@@ -483,6 +483,12 @@ test_core = executable(
     dependencies: [novus_editor_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
 )
 
+test_oom = executable(
+    'test_oom',
+    ['tests/unit/test_oom.c'],
+    dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep],
+)
+
 test_git = executable(
     'test_git',
     ['tests/unit/test_git.c'],
@@ -722,6 +728,7 @@ fuzz_regex = executable(
 )
 
 test('core', test_core)
+test('oom', test_oom)
 test('proc', test_proc, timeout: 60)
 test('git', test_git)
 test('text', test_text)

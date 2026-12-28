@@ -8,12 +8,15 @@
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/mem.h"
+#include "core/pages.h"
 #include "core/scheduler.h"
 #include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "fault_allocator.h"
 #include "test_harness.h"
 
+#include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -933,6 +936,216 @@ static void test_allocator_contracts(void) {
     arena_destroy(arena);
 }
 
+/**
+ * verify FaultAllocator contract compliance, exact fail points, realloc preservation, and leaks.
+ */
+static void test_fault_allocator(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Allocator iface = fault_allocator_iface(&fault);
+    verify_allocator_contract(iface);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+
+    fault_allocator_reset_stats(&fault);
+    TEST_ASSERT(fault.total_allocs == 0 && fault.total_failures == 0);
+    fault_allocator_arm(&fault, 1U);
+    void* first = nullptr;
+    TEST_ASSERT(allocator_alloc(iface, 16U, 8U, &first) == STATUS_OK);
+    TEST_ASSERT(first != nullptr && fault.live_allocs == 1U && fault.live_bytes == 16U);
+    TEST_ASSERT(fault.total_allocs == 1U && fault.total_failures == 0);
+
+    u8* bytes = static_cast(u8*, first);
+    for (u64 index = 0; index < 16U; index += 1U) {
+        bytes[index] = narrow_u8(index + 0x20U);
+    }
+
+    void* sentinel = reinterpret_cast(void*, static_cast(uptr, 1));
+    void* blocked = sentinel;
+    TEST_ASSERT(allocator_alloc(iface, 32U, 8U, &blocked) == STATUS_ERR_OOM);
+    TEST_ASSERT(blocked == sentinel && fault.total_failures == 1U);
+
+    void* grown = sentinel;
+    ReallocSpec grow_spec = { .memory = first, .old_size = 16U, .new_size = 64U, .alignment = 8U };
+    TEST_ASSERT(allocator_realloc(iface, grow_spec, &grown) == STATUS_ERR_OOM);
+    TEST_ASSERT(grown == sentinel && fault.live_allocs == 1U && fault.live_bytes == 16U);
+    for (u64 index = 0; index < 16U; index += 1U) {
+        TEST_ASSERT(bytes[index] == narrow_u8(index + 0x20U));
+    }
+
+    void* same = nullptr;
+    ReallocSpec same_spec = { .memory = first, .old_size = 16U, .new_size = 16U, .alignment = 8U };
+    TEST_ASSERT(allocator_realloc(iface, same_spec, &same) == STATUS_OK);
+    void* shrunk = nullptr;
+    ReallocSpec shrink_spec = { .memory = same, .old_size = 16U, .new_size = 8U, .alignment = 8U };
+    TEST_ASSERT(allocator_realloc(iface, shrink_spec, &shrunk) == STATUS_OK);
+    TEST_ASSERT(fault.live_allocs == 1U && fault.live_bytes == 8U);
+    TEST_ASSERT(!fault_allocator_is_clean(&fault));
+
+    fault_allocator_reset_stats(&fault);
+    TEST_ASSERT(fault.total_allocs == 0 && fault.total_failures == 0);
+    TEST_ASSERT(!fault_allocator_is_clean(&fault));
+
+    allocator_free(iface, shrunk, 8U);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+
+    fault_allocator_disarm(&fault);
+    void* recovered = nullptr;
+    TEST_ASSERT(allocator_alloc(iface, 24U, 8U, &recovered) == STATUS_OK);
+    allocator_free(iface, recovered, 24U);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+
+    Arena* backing_arena = nullptr;
+    TEST_ASSERT(arena_create(1024U, &backing_arena) == STATUS_OK);
+    Allocator arena_alloc = allocator_from_arena(backing_arena);
+    FaultAllocator wrapped;
+    fault_allocator_init(&wrapped, &arena_alloc);
+    verify_allocator_contract(fault_allocator_iface(&wrapped));
+    arena_destroy(backing_arena);
+}
+
+/**
+ * exercise ByteBuffer creation, growth, resize, and teardown under allocator.
+ *
+ * @param allocator allocator under test
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
+static ExecStatus run_byte_buffer_cycle(Allocator allocator) {
+    ExecStatus status = STATUS_OK;
+    ByteBuffer* buffer = nullptr;
+    TRY_CLEANUP(byte_buffer_create(allocator, 16U, &buffer));
+    for (u64 index = 0; index < 8U; index += 1U) {
+        TRY_CLEANUP(byte_buffer_append(buffer, SLICE_LIT("0123456789abcdef")));
+    }
+    TRY_CLEANUP(byte_buffer_resize(buffer, 260U));
+    byte_buffer_clear(buffer);
+
+cleanup:
+    byte_buffer_destroy(buffer);
+    return status;
+}
+
+/**
+ * sweep OOM fail points across ByteBuffer operations.
+ */
+static void test_oom_byte_buffer(void) {
+    u64 fail_point = 0;
+    while (fail_point < 512U) {
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        fault_allocator_arm(&fault, fail_point);
+        ExecStatus status = run_byte_buffer_cycle(fault_allocator_iface(&fault));
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        if (fault.total_failures == 0) {
+            TEST_ASSERT(status == STATUS_OK);
+            fprintf(stdout, "  oom sweep byte_buffer: %" PRIu64 " fail-points\n", fail_point);
+            return;
+        }
+        TEST_ASSERT(status == STATUS_ERR_OOM);
+        fail_point += 1U;
+    }
+    TEST_ASSERT(false);
+}
+
+/**
+ * exercise SlabPool creation, growth, free-list reuse, reset, and teardown under allocator.
+ *
+ * @param allocator allocator under test
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
+static ExecStatus run_slab_pool_cycle(Allocator allocator) {
+    ExecStatus status = STATUS_OK;
+    SlabPool* pool = nullptr;
+    TRY_CLEANUP(slab_create(
+        allocator, static_cast(u32, sizeof(TestPieceNode)),
+        static_cast(u32, alignof(TestPieceNode)), 4U, &pool
+    ));
+    u32 ids[40] = { 0 };
+    for (u32 index = 0; index < 40U; index += 1U) {
+        TRY_CLEANUP(slab_alloc(pool, &ids[index]));
+    }
+    slab_free(pool, ids[5]);
+    slab_free(pool, ids[19]);
+    u32 reused = 0;
+    TRY_CLEANUP(slab_alloc(pool, &reused));
+    slab_reset(pool);
+
+cleanup:
+    slab_destroy(pool);
+    return status;
+}
+
+/**
+ * sweep OOM fail points across SlabPool operations.
+ */
+static void test_oom_slab_pool(void) {
+    u64 fail_point = 0;
+    while (fail_point < 512U) {
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        fault_allocator_arm(&fault, fail_point);
+        ExecStatus status = run_slab_pool_cycle(fault_allocator_iface(&fault));
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        if (fault.total_failures == 0) {
+            TEST_ASSERT(status == STATUS_OK);
+            fprintf(stdout, "  oom sweep slab_pool: %" PRIu64 " fail-points\n", fail_point);
+            return;
+        }
+        TEST_ASSERT(status == STATUS_ERR_OOM);
+        fail_point += 1U;
+    }
+    TEST_ASSERT(false);
+}
+
+/**
+ * exercise PageList append, tail/commit, flatten, clear, and teardown under allocator.
+ *
+ * @param allocator allocator under test
+ * @return execution status; STATUS_OK on success or error status on failure
+ */
+static ExecStatus run_page_list_cycle(Allocator allocator) {
+    ExecStatus status = STATUS_OK;
+    PageList* list = nullptr;
+    ByteBuffer* flat = nullptr;
+    TRY_CLEANUP(page_list_create(allocator, &list));
+    TRY_CLEANUP(byte_buffer_create(allocator, 0, &flat));
+    for (u64 index = 0; index < 60U; index += 1U) {
+        TRY_CLEANUP(page_list_append(list, SLICE_LIT("0123456789abcdef")));
+    }
+    MutByteSlice room = { 0 };
+    TRY_CLEANUP(page_list_tail(list, &room));
+    room.ptr[0] = 'Z';
+    page_list_commit(list, 1U);
+    TRY_CLEANUP(page_list_flatten(list, flat));
+    page_list_clear(list);
+
+cleanup:
+    byte_buffer_destroy(flat);
+    page_list_destroy(list);
+    return status;
+}
+
+/**
+ * sweep OOM fail points across PageList operations.
+ */
+static void test_oom_page_list(void) {
+    u64 fail_point = 0;
+    while (fail_point < 512U) {
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        fault_allocator_arm(&fault, fail_point);
+        ExecStatus status = run_page_list_cycle(fault_allocator_iface(&fault));
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        if (fault.total_failures == 0) {
+            TEST_ASSERT(status == STATUS_OK);
+            fprintf(stdout, "  oom sweep page_list: %" PRIu64 " fail-points\n", fail_point);
+            return;
+        }
+        TEST_ASSERT(status == STATUS_ERR_OOM);
+        fail_point += 1U;
+    }
+    TEST_ASSERT(false);
+}
+
 int main(void) {
     const TestCase cases[] = {
         { "types_and_helpers", test_types_and_helpers },
@@ -941,6 +1154,10 @@ int main(void) {
         { "allocator_heap", test_allocator_heap },
         { "allocator_arena", test_allocator_arena },
         { "allocator_contracts", test_allocator_contracts },
+        { "fault_allocator", test_fault_allocator },
+        { "oom_byte_buffer", test_oom_byte_buffer },
+        { "oom_slab_pool", test_oom_slab_pool },
+        { "oom_page_list", test_oom_page_list },
         { "value_algebra_and_try", test_value_algebra_and_try },
         { "slice_lit_and_arena_typed", test_slice_lit_and_arena_typed },
         { "arena_growable_and_marks", test_arena_growable_and_marks },
