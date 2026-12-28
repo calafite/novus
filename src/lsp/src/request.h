@@ -1,14 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/slice.h"
 #include "core/types.h"
+#include "json.h"
 #include "lsp/host.h"
-#include "lsp/json.h"
 #include "lsp/lsp.h"
 
 #include <yyjson.h>

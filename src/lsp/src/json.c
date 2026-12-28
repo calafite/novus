@@ -3,7 +3,7 @@
  * created: 2026-11-26
  * modified: 2026-12-28
  */
-#include "lsp/json.h"
+#include "json.h"
 
 #include "core/mem.h"
 #include "core/pages.h"

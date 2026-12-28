@@ -16,14 +16,14 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "host_internal.h"
+#include "jsonw.h"
 #include "lsp/diag.h"
 #include "lsp/encoding.h"
-#include "lsp/jsonw.h"
 #include "lsp/lsp.h"
 #include "lsp/mirror.h"
 #include "lsp/overlay.h"
-#include "lsp/uri.h"
 #include "server.h"
+#include "uri.h"
 
 #include <assert.h>
 

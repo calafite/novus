@@ -3,7 +3,7 @@
  * created: 2026-11-28
  * modified: 2026-12-28
  */
-#include "lsp/uri.h"
+#include "uri.h"
 
 #include "core/byte_buffer.h"
 #include "core/slice.h"

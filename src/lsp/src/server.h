@@ -9,7 +9,7 @@
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "lsp/json.h"
+#include "json.h"
 #include "lsp/lsp.h"
 
 #include <yyjson.h>

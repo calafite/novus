@@ -16,12 +16,12 @@
 #include "feature_internal.h"
 #include "grammar/grammar.h"
 #include "host_internal.h"
+#include "json.h"
 #include "lsp/encoding.h"
-#include "lsp/json.h"
 #include "lsp/lsp.h"
-#include "lsp/uri.h"
 #include "server.h"
 #include "syntax/lex.h"
+#include "uri.h"
 
 #include <assert.h>
 #include <unistd.h>

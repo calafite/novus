@@ -12,8 +12,8 @@
 #include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "json.h"
 #include "lsp/frame.h"
-#include "lsp/json.h"
 #include "lsp/lsp.h"
 
 #include <assert.h>

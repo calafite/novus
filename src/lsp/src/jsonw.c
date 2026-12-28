@@ -1,9 +1,9 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
-#include "lsp/jsonw.h"
+#include "jsonw.h"
 
 #include "core/pages.h"
 #include "core/slice.h"

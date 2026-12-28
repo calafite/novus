@@ -15,14 +15,14 @@
 #include "core/types.h"
 #include "feature_internal.h"
 #include "host_internal.h"
+#include "json.h"
 #include "lsp/diag.h"
-#include "lsp/json.h"
 #include "lsp/lsp.h"
 #include "lsp/mirror.h"
 #include "lsp/ui.h"
-#include "lsp/uri.h"
 #include "server.h"
 #include "text/grapheme.h"
+#include "uri.h"
 
 #include <stdlib.h>
 #include <yyjson.h>

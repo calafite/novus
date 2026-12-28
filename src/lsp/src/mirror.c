@@ -12,8 +12,8 @@
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "jsonw.h"
 #include "lsp/encoding.h"
-#include "lsp/jsonw.h"
 
 #include <assert.h>
 #include <stdint.h>
