@@ -198,8 +198,8 @@ void feedback_buffer_switched(Workspace* workspace) {
     const BufferId current = ws_focused_view_const(workspace)->buffer;
     u64 ordinal = 0;
     u64 total = 0;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         total += 1U;
         if (buffer_id_eq(id, current)) {
             ordinal = total;

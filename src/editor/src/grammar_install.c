@@ -687,7 +687,7 @@ static void publish_install_error(Workspace* workspace, ByteSlice name, const By
     msgbuf_append(&message, name);
     msgbuf_append(&message, slice_from_cstr(": "));
     msgbuf_append(&message, line);
-    ws_set_error_bytes(workspace, slice_from_parts(message.data, message.len));
+    ws_post_error(workspace, slice_from_parts(message.data, message.len));
 }
 
 /**
@@ -840,11 +840,11 @@ static ExecStatus finish_install(Workspace* workspace, Arena* scratch) {
         msgbuf_append(&message, slice_from_cstr("grammar-install "));
         msgbuf_append(&message, name);
         msgbuf_append(&message, slice_from_cstr(": too many languages"));
-        ws_set_error_bytes(workspace, slice_from_parts(message.data, message.len));
+        ws_post_error(workspace, slice_from_parts(message.data, message.len));
         clear_install_buffers(installer);
         return STATUS_OK;
     }
-    status = gcmd_apply_spec_rules(workspace, grammar_id, &spec);
+    status = gcmd_apply_spec(workspace, grammar_id, &spec);
     if (status == STATUS_ERR_OOM) {
         clear_install_buffers(installer);
         return status;

@@ -463,8 +463,7 @@ bool lsp_server_take_pending(LspServer* server, u64 id, LspPending* out) {
         items[index].cancelled = true;
         LspJson message = { 0 };
         yyjson_mut_val* params = nullptr;
-        ExecStatus status =
-            lsp_json_begin_notification(&message, SLICE_LIT("$/cancelRequest"), &params);
+        ExecStatus status = lsp_json_notify(&message, SLICE_LIT("$/cancelRequest"), &params);
         if (status == STATUS_OK && !yyjson_mut_obj_add_uint(message.doc, params, "id", id)) {
             status = STATUS_ERR_OOM;
         }

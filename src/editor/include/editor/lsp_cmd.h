@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 
 #pragma once
@@ -95,7 +95,7 @@
  * @param out_jumped receives true only after the destination move completes, must not be null.
  * @return navigation status; handled no-ops return success.
  */
-[[nodiscard]] ExecStatus lcmd_jump_buffer_result(
+[[nodiscard]] ExecStatus lcmd_jump_result(
     Workspace* workspace,
     BufferId buffer,
     u64 offset,

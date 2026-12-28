@@ -1039,8 +1039,7 @@ cleanup:
     Scan scan = { 0 };
     scan_init(&scan, edit->buf);
     const u32 tabstop = edit->view->cfg.tabstop;
-    const u64 allowed =
-        static_cast(u64, count) * ws_buffer_indent_width(edit->ws, edit->slot, tabstop);
+    const u64 allowed = static_cast(u64, count) * ws_indent_width(edit->ws, edit->slot, tabstop);
     DedentCtx dedent_ctx = {
         .scan = &scan,
         .tabstop = tabstop,
@@ -1148,7 +1147,7 @@ cleanup:
     const u32 tabstop = edit->view->cfg.tabstop;
     u64 unit = 1U;
     if (expand_tabs) {
-        unit = ws_buffer_indent_width(edit->ws, edit->slot, tabstop);
+        unit = ws_indent_width(edit->ws, edit->slot, tabstop);
     }
     const u64 length = min_u64(unit * count, INDENT_TEXT_CAP);
     void* raw = nullptr;

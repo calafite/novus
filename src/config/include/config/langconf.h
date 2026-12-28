@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -143,7 +143,7 @@ void langconf_clear(LangConf* conf);
 /**
  * return whether entry defines an explicit comment prefix override.
  */
-[[nodiscard]] bool langconf_entry_has_comment(const LangEntry* entry);
+[[nodiscard]] bool langconf_has_comment(const LangEntry* entry);
 
 /**
  * return the configured comment prefix for entry.
@@ -178,22 +178,22 @@ void langconf_entry_set_pairs(LangEntry* entry, LangPairs pairs);
 /**
  * return whether format-on-save is enabled on entry.
  */
-[[nodiscard]] bool langconf_entry_format_on_save(const LangEntry* entry);
+[[nodiscard]] bool langconf_autosave(const LangEntry* entry);
 
 /**
  * update whether format-on-save is enabled on entry.
  */
-void langconf_entry_set_format_on_save(LangEntry* entry, bool enabled);
+void langconf_set_autosave(LangEntry* entry, bool enabled);
 
 /**
  * return whether external formatting takes priority over LSP on entry.
  */
-[[nodiscard]] bool langconf_entry_prefer_formatter(const LangEntry* entry);
+[[nodiscard]] bool langconf_prefers_tool(const LangEntry* entry);
 
 /**
  * update whether external formatting takes priority over LSP on entry.
  */
-void langconf_entry_set_prefer_formatter(LangEntry* entry, bool enabled);
+void langconf_prefer_tool(LangEntry* entry, bool enabled);
 
 /**
  * return the quoted external formatter command line for entry.
@@ -238,7 +238,7 @@ void langconf_entry_set_prefer_formatter(LangEntry* entry, bool enabled);
 /**
  * return the serialized JSON configuration stored in definition.
  */
-[[nodiscard]] ByteSlice langconf_server_config_json(const LangServerDef* definition);
+[[nodiscard]] ByteSlice langconf_server_json(const LangServerDef* definition);
 
 /**
  * record one configuration issue according to spec.
@@ -284,7 +284,7 @@ void langconf_entry_set_prefer_formatter(LangEntry* entry, bool enabled);
 /**
  * return the stored length of the rendered errors text excluding the overflow line.
  */
-[[nodiscard]] u64 langconf_errors_body_len(const LangConf* conf);
+[[nodiscard]] u64 langconf_errors_len(const LangConf* conf);
 
 /**
  * return the stored issue at index.
@@ -304,12 +304,12 @@ void langconf_entry_set_prefer_formatter(LangEntry* entry, bool enabled);
 /**
  * return the current byte length of the issue text pool.
  */
-[[nodiscard]] u64 langconf_issue_pool_len(const LangConf* conf);
+[[nodiscard]] u64 langconf_pool_len(const LangConf* conf);
 
 /**
  * override the maximum byte capacity of the issue text pool for rollback testing.
  */
-void langconf_set_issue_pool_cap(LangConf* conf, u64 limit);
+void langconf_cap_pool(LangConf* conf, u64 limit);
 
 /**
  * return the bounded edit distance between first and second up to limit.

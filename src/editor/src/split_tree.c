@@ -387,7 +387,7 @@ void ws_sync_tabline(Workspace* workspace) {
  * @param view non-null view handle.
  * @return text rectangle for rendering buffer lines.
  */
-ViewRect ws_view_text_rect(const View* view) {
+ViewRect ws_view_rect(const View* view) {
     assert(view != nullptr);
     u16 height = 0;
     if (view->rect.h > 0) {
@@ -609,7 +609,7 @@ static ExecStatus alloc_split(
         *out_view = new_id;
     }
     workspace->focus = new_id;
-    ws_reset_command_state(workspace);
+    ws_reset_command(workspace);
     ws_relayout(workspace);
     return STATUS_OK;
 }
@@ -642,7 +642,7 @@ static ExecStatus alloc_split(
     ws_drop_view(workspace, view);
     if (view_id_eq(workspace->focus, view)) {
         workspace->focus = ws_node_ref(workspace, first_leaf(workspace, sibling))->view;
-        ws_reset_command_state(workspace);
+        ws_reset_command(workspace);
     }
     ws_relayout(workspace);
     return STATUS_OK;
@@ -675,7 +675,7 @@ static ExecStatus alloc_split(
     workspace->root = keep_leaf;
     if (!view_id_eq(workspace->focus, keep)) {
         workspace->focus = keep;
-        ws_reset_command_state(workspace);
+        ws_reset_command(workspace);
     }
     ws_relayout(workspace);
     return STATUS_OK;
@@ -695,7 +695,7 @@ void ws_focus_view(Workspace* workspace, ViewId view) {
     BufferSlot* slot = ws_slot_mut(workspace, ws_view_const(workspace, view)->buffer);
     slot->git_fresh = false;
     gsign_slot_mark_stale(&slot->signs);
-    ws_reset_command_state(workspace);
+    ws_reset_command(workspace);
     ws_relayout(workspace);
 }
 
@@ -807,8 +807,8 @@ bool ws_focus_direction(Workspace* workspace, FocusDir direction) {
     ViewRect from = ws_focused_view_const(workspace)->rect;
     ViewId best = VIEW_NULL;
     FocusCandidate best_cand = { 0 };
-    for (ViewId id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(workspace, id)) {
+    for (ViewId id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(workspace, id)) {
         const View* view = ws_view_const(workspace, id);
         if (view_id_eq(id, workspace->focus) || !ws_view_visible(view)) {
             continue;

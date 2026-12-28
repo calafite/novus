@@ -256,7 +256,7 @@ ByteSlice lsp_hint_tooltip_at(const LspHints* hints, u64 byte, bool* literal) {
 /**
  * count locations belonging to one exact source byte.
  */
-u64 lsp_hint_location_count_at(const LspHints* hints, u64 byte) {
+u64 lsp_hint_locations(const LspHints* hints, u64 byte) {
     assert(hints != nullptr);
     const LspHintLocation* items = reinterpret_cast(
         const LspHintLocation*, reinterpret_cast(const void*, byte_buffer_data(hints->locations))

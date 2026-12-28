@@ -158,8 +158,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
     );
     layout_cache_invalidate_all(context->view->cache);
 
-    status =
-        ws_remap_views_steps(context->ws, context->view->buffer, context->view_id, steps, count);
+    status = ws_remap_steps(context->ws, context->view->buffer, context->view_id, steps, count);
     if (status != STATUS_OK) {
         return status;
     }

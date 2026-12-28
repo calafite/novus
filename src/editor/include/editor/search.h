@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -81,7 +81,7 @@
  * @param workspace active workspace, must not be null.
  * @param error compilation error details and failing byte offset.
  */
-void search_report_invalid_pattern(Workspace* workspace, RegexError error);
+void search_report_invalid(Workspace* workspace, RegexError error);
 
 /**
  * stores the given pattern and direction as the workspace's last search and
@@ -92,7 +92,7 @@ void search_report_invalid_pattern(Workspace* workspace, RegexError error);
  * @param direction associated search direction.
  * @return success on completion, or an out-of-memory error.
  */
-[[nodiscard]] ExecStatus search_commit_last_pattern(
+[[nodiscard]] ExecStatus search_commit_pattern(
     Workspace* workspace,
     ByteSlice pattern,
     RegexDir direction
@@ -153,4 +153,4 @@ void search_job_release(SearchJob* job);
  * @param workspace active workspace, must not be null.
  * @return completion percentage in the range zero through ninety-nine.
  */
-[[nodiscard]] u32 search_job_progress_percent(const Workspace* workspace);
+[[nodiscard]] u32 search_job_progress(const Workspace* workspace);

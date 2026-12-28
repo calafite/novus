@@ -372,7 +372,7 @@ void ws_resize(Workspace* workspace, u16 rows, u16 cols);
  * @param workspace non-null workspace handle.
  * @param reserved_rows number of bottom rows reserved for status or prompt UI.
  */
-void ws_set_reserved_rows(Workspace* workspace, u16 reserved_rows);
+void ws_reserve_rows(Workspace* workspace, u16 reserved_rows);
 
 /**
  * update the active character width mode across all views and invalidate layout caches.
@@ -380,7 +380,7 @@ void ws_set_reserved_rows(Workspace* workspace, u16 reserved_rows);
  * @param workspace non-null workspace handle.
  * @param mode character width calculation mode to apply.
  */
-void ws_set_width_mode(Workspace* workspace, WidthMode mode);
+void ws_set_width(Workspace* workspace, WidthMode mode);
 
 /**
  * override the width mode explicitly so later configuration reloads preserve it.
@@ -388,7 +388,7 @@ void ws_set_width_mode(Workspace* workspace, WidthMode mode);
  * @param workspace non-null workspace handle.
  * @param mode character width calculation mode to lock in.
  */
-void ws_override_width_mode(Workspace* workspace, WidthMode mode);
+void ws_override_width(Workspace* workspace, WidthMode mode);
 
 /**
  * recompute split-tree minimum sizes, divider borders, and view rectangles.
@@ -411,7 +411,7 @@ void ws_set_message(Workspace* workspace, const char* text);
  * @param workspace non-null workspace handle.
  * @param text message bytes to copy and record in history.
  */
-void ws_set_message_bytes(Workspace* workspace, ByteSlice text);
+void ws_post_message(Workspace* workspace, ByteSlice text);
 
 /**
  * publish an error status message from a zero-terminated string.
@@ -427,14 +427,14 @@ void ws_set_error(Workspace* workspace, const char* text);
  * @param workspace non-null workspace handle.
  * @param text error message bytes to copy and record in history.
  */
-void ws_set_error_bytes(Workspace* workspace, ByteSlice text);
+void ws_post_error(Workspace* workspace, ByteSlice text);
 
 /**
  * clear pending operator prefix, numeric count, and register selection state.
  *
  * @param workspace non-null workspace handle.
  */
-void ws_reset_command_state(Workspace* workspace);
+void ws_reset_command(Workspace* workspace);
 
 /**
  * return the accumulated workspace output byte slice.
@@ -552,7 +552,7 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
  * @param after previous buffer identifier, or BUFFER_NULL for the first live buffer.
  * @return next live buffer identifier, or BUFFER_NULL at the end.
  */
-[[nodiscard]] BufferId ws_buffer_next_id(const Workspace* workspace, BufferId after);
+[[nodiscard]] BufferId ws_next_buffer(const Workspace* workspace, BufferId after);
 
 /**
  * cycle forward or backward through live buffers, wrapping around ends.
@@ -571,7 +571,7 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
  * @param real_path symlink-resolved absolute path to match.
  * @return matching buffer identifier, or BUFFER_NULL when absent.
  */
-[[nodiscard]] BufferId ws_buffer_find_path(const Workspace* workspace, ByteSlice real_path);
+[[nodiscard]] BufferId ws_find_path(const Workspace* workspace, ByteSlice real_path);
 
 /**
  * report whether a buffer has unsaved edits or format changes.
@@ -633,7 +633,7 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
  * @param buffer buffer identifier to display.
  * @return success status STATUS_OK, or an error status on failure.
  */
-[[nodiscard]] ExecStatus ws_show_opened_buffer(Workspace* workspace, ViewId view, BufferId buffer);
+[[nodiscard]] ExecStatus ws_show_opened(Workspace* workspace, ViewId view, BufferId buffer);
 
 /**
  * update a buffer's stored path and language detection after a file rename or move.
@@ -713,7 +713,7 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
  * @param after previous view identifier, or VIEW_NULL for the first live view.
  * @return next live view identifier, or VIEW_NULL at the end.
  */
-[[nodiscard]] ViewId ws_view_next_id(const Workspace* workspace, ViewId after);
+[[nodiscard]] ViewId ws_next_view(const Workspace* workspace, ViewId after);
 
 /**
  * cycle forward or backward through views in split-tree order, wrapping around ends.
@@ -739,7 +739,7 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
  * @param view non-null view handle.
  * @return text rectangle for rendering buffer lines.
  */
-[[nodiscard]] ViewRect ws_view_text_rect(const View* view);
+[[nodiscard]] ViewRect ws_view_rect(const View* view);
 
 /**
  * switch a view to show another buffer with a fresh selection at byte zero.
@@ -749,7 +749,7 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
  * @param buffer live buffer identifier to display.
  * @return success status STATUS_OK, or an allocation error.
  */
-[[nodiscard]] ExecStatus ws_set_view_buffer(Workspace* workspace, ViewId view, BufferId buffer);
+[[nodiscard]] ExecStatus ws_bind_buffer(Workspace* workspace, ViewId view, BufferId buffer);
 
 /**
  * split a view horizontally or vertically, focusing the newly created sibling view.
@@ -838,7 +838,7 @@ bool ws_try_quit(Workspace* workspace, bool confirmed);
  * @param kind built-in lexer kind used when grammar is GRAMMAR_NULL.
  * @return success status STATUS_OK, or a grammar attach error.
  */
-[[nodiscard]] ExecStatus ws_set_buffer_language(
+[[nodiscard]] ExecStatus ws_set_language(
     Workspace* workspace,
     BufferSlot* slot,
     GrammarId grammar,
@@ -864,7 +864,7 @@ bool ws_try_quit(Workspace* workspace, bool confirmed);
  *
  * @param workspace non-null workspace handle.
  */
-void ws_refresh_language_options(Workspace* workspace);
+void ws_refresh_language(Workspace* workspace);
 
 /**
  * compute the effective layout configuration for a buffer slot.
@@ -892,11 +892,7 @@ void ws_refresh_language_options(Workspace* workspace);
  * @param tabstop fallback tabstop width when expandtab indentation is not overridden.
  * @return effective indentation width in columns.
  */
-[[nodiscard]] u32 ws_buffer_indent_width(
-    const Workspace* workspace,
-    const BufferSlot* slot,
-    u32 tabstop
-);
+[[nodiscard]] u32 ws_indent_width(const Workspace* workspace, const BufferSlot* slot, u32 tabstop);
 
 /**
  * fan out a forward change set to LSP, word index, jumps, jobs, filters, and sibling views.
@@ -928,7 +924,7 @@ void ws_refresh_language_options(Workspace* workspace);
  * @param count number of entries in steps.
  * @return success status STATUS_OK, or a remap error.
  */
-[[nodiscard]] ExecStatus ws_remap_views_steps(
+[[nodiscard]] ExecStatus ws_remap_steps(
     Workspace* workspace,
     BufferId buffer,
     ViewId skip,

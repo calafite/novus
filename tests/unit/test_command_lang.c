@@ -293,7 +293,7 @@ static void test_buffer_commands(void) {
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p1), &id1) == STATUS_OK);
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p2), &id2) == STATUS_OK);
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p3), &id3) == STATUS_OK);
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id1) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, id1) == STATUS_OK);
     FX_TEXT(&fx, "one");
 
     keys(&fx, ":bn<CR>");
@@ -361,8 +361,8 @@ static void test_set_options_and_propagation(void) {
     TEST_ASSERT(fx.ws.options.width_mode_overridden);
     TEST_ASSERT(fx.ws.options.undo_limit == 5U);
 
-    for (ViewId v = ws_view_next_id(&fx.ws, VIEW_NULL); !view_id_is_null(v);
-         v = ws_view_next_id(&fx.ws, v)) {
+    for (ViewId v = ws_next_view(&fx.ws, VIEW_NULL); !view_id_is_null(v);
+         v = ws_next_view(&fx.ws, v)) {
         const View* view = ws_view_const(&fx.ws, v);
         TEST_ASSERT(view->cfg.tabstop == 8U);
         TEST_ASSERT(!view->cfg.wrap);
@@ -410,7 +410,7 @@ static void test_map_and_unmap(void) {
     fx_init_sized(&fx, "", 10, 60);
     BufferId id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, byte_buffer_slice(p), &id) == STATUS_OK);
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
 
     keys(&fx, ":map normal <space>w :write<CR>");
     keys(&fx, ":map normal <space>t :set tabstop 8<CR>");
@@ -880,8 +880,8 @@ static void test_messages_command(void) {
 
     ws_set_message(&fx.ws, "info 1");
     ws_set_error(&fx.ws, "err 1");
-    ws_set_message_bytes(&fx.ws, slice_from_cstr("info 2"));
-    ws_set_error_bytes(&fx.ws, slice_from_cstr("err 2"));
+    ws_post_message(&fx.ws, slice_from_cstr("info 2"));
+    ws_post_error(&fx.ws, slice_from_cstr("err 2"));
     TEST_ASSERT(fx.ws.msg_history_count == after_empty + 4U);
 
     TEST_ASSERT(
@@ -967,7 +967,7 @@ static void test_prompt_history_categories_and_draft(void) {
     keys(&fx, "<Up>");
     TEST_ASSERT(prompt_text_is(&fx, "set nowrap"));
     TEST_ASSERT(fx.ws.prompt.cursor == 10U);
-    TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(!ex_popup_visible(&fx.ws));
     keys(&fx, "<Up>");
     TEST_ASSERT(prompt_text_is(&fx, "set tabstop 2"));
     keys(&fx, "<Up>");

@@ -151,18 +151,18 @@ u32 tree_list_rows(const Workspace* workspace) {
  *
  * @param workspace active workspace, must not be null.
  */
-void tree_scroll_selected_into_view(Workspace* workspace) {
+void tree_reveal_selected(Workspace* workspace) {
     assert(workspace != nullptr);
     FileTree* tree = workspace->tree.model;
     u32 count = ftree_count(tree);
     u32 rows = tree_list_rows(workspace);
     if (count == 0 || rows == 0) {
         ftree_set_selected(tree, 0U);
-        ftree_set_scroll_top(tree, 0U);
+        ftree_set_scroll(tree, 0U);
         return;
     }
     u32 selected = min_u32(ftree_selected(tree), count - 1U);
-    u32 scroll_top = ftree_scroll_top(tree);
+    u32 scroll_top = ftree_scroll(tree);
     if (selected < scroll_top) {
         scroll_top = selected;
     } else if (selected >= scroll_top + rows) {
@@ -172,7 +172,7 @@ void tree_scroll_selected_into_view(Workspace* workspace) {
         scroll_top = count - rows;
     }
     ftree_set_selected(tree, selected);
-    ftree_set_scroll_top(tree, scroll_top);
+    ftree_set_scroll(tree, scroll_top);
 }
 
 /**
@@ -250,7 +250,7 @@ static void say(
     append_clean(&message, name);
     msgbuf_append(&message, slice_from_cstr(tail));
     if (is_error) {
-        ws_set_error_bytes(workspace, slice_from_parts(message.data, message.len));
+        ws_post_error(workspace, slice_from_parts(message.data, message.len));
     } else {
         msgbuf_publish(workspace, &message);
     }
@@ -557,7 +557,7 @@ bool tree_is_command(ByteSlice command) {
     ExecStatus status = ftree_reveal(tree->model, scratch, real_path, show_all(workspace), &index);
     if (status == STATUS_OK) {
         ftree_set_selected(tree->model, index);
-        tree_scroll_selected_into_view(workspace);
+        tree_reveal_selected(workspace);
     }
     if (status == STATUS_ERR_OOM) {
         return status;
@@ -603,7 +603,7 @@ static void move_selection(Workspace* workspace, u32 count, bool down) {
         selected = 0U;
     }
     ftree_set_selected(tree, selected);
-    tree_scroll_selected_into_view(workspace);
+    tree_reveal_selected(workspace);
 }
 
 /**
@@ -620,7 +620,7 @@ static void select_last(Workspace* workspace) {
         target = count - 1U;
     }
     ftree_set_selected(tree, target);
-    tree_scroll_selected_into_view(workspace);
+    tree_reveal_selected(workspace);
 }
 
 /**
@@ -638,7 +638,7 @@ static void expand_selected(Workspace* workspace, Arena* scratch) {
     } else if (status != STATUS_OK && status != STATUS_ERR_OOM) {
         ws_set_error(workspace, "cannot read directory");
     }
-    tree_scroll_selected_into_view(workspace);
+    tree_reveal_selected(workspace);
 }
 
 /**
@@ -669,7 +669,7 @@ static ExecStatus open_selected(Workspace* workspace, Arena* scratch) {
         return soft_error(workspace, status, message);
     }
     if (!buffer_id_eq(ws_focused_view_const(workspace)->buffer, id)) {
-        TRY(ws_show_opened_buffer(workspace, workspace->focus, id));
+        TRY(ws_show_opened(workspace, workspace->focus, id));
     }
     tree_leave_focus(workspace);
     if (workspace->message_len == 0 && buffer_has_stat(ws_buffer_const(workspace, id)->buf)) {
@@ -705,7 +705,7 @@ static ExecStatus activate(Workspace* workspace, Arena* scratch, bool enter) {
     } else if (ftree_subtree_end(tree, selected) > selected + 1U) {
         ftree_set_selected(tree, selected + 1U);
     }
-    tree_scroll_selected_into_view(workspace);
+    tree_reveal_selected(workspace);
     return STATUS_OK;
 }
 
@@ -747,12 +747,12 @@ void tree_scroll_rows(Workspace* workspace, i32 rows) {
     if (count > visible) {
         max_top = count - visible;
     }
-    i64 top = static_cast(i64, ftree_scroll_top(tree)) + rows;
+    i64 top = static_cast(i64, ftree_scroll(tree)) + rows;
     if (top < 0) {
         top = 0;
     }
     u32 scroll_top = min_u32(narrow_u32(static_cast(u64, top)), max_top);
-    ftree_set_scroll_top(tree, scroll_top);
+    ftree_set_scroll(tree, scroll_top);
     if (visible > 0 && count > 0) {
         u32 selected = max_u32(ftree_selected(tree), scroll_top);
         selected = min_u32(selected, scroll_top + visible - 1U);
@@ -781,7 +781,7 @@ static void go_left(Workspace* workspace) {
             ftree_set_selected(tree, parent);
         }
     }
-    tree_scroll_selected_into_view(workspace);
+    tree_reveal_selected(workspace);
 }
 
 /**
@@ -866,7 +866,7 @@ static const char* typed_path_parse(ByteSlice text, TypedPath* out) {
         }
         if (end > offset) {
             ByteSlice component = slice_sub(text, offset, end);
-            if (!ftree_name_is_plain(component)) {
+            if (!ftree_name_plain(component)) {
                 return "invalid name";
             }
             if (out->count + 1U >= FTREE_MAX_DEPTH) {
@@ -981,7 +981,7 @@ static void reselect(Workspace* workspace, Arena* scratch, ByteSlice abs_path) {
         ftree_reveal(workspace->tree.model, scratch, abs_path, show_all(workspace), &index);
     if (status == STATUS_OK) {
         ftree_set_selected(workspace->tree.model, index);
-        tree_scroll_selected_into_view(workspace);
+        tree_reveal_selected(workspace);
     }
 }
 
@@ -1147,8 +1147,8 @@ static ExecStatus collect_affected(
     void* raw = nullptr;
     TRY(arena_alloc(scratch, static_cast(u64, total) * 4U + 4U, 4, &raw));
     out->ids = raw;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         if (!buffer_covered(slot, real, is_dir)) {
             continue;
@@ -1219,7 +1219,7 @@ static bool rel_is_plain(ByteSlice rel) {
         while (end < rel.len && rel.ptr[end] != '/') {
             end += 1U;
         }
-        if (!ftree_name_is_plain(slice_sub(rel, offset, end))) {
+        if (!ftree_name_plain(slice_sub(rel, offset, end))) {
             return false;
         }
         offset = end + 1U;
@@ -1788,7 +1788,7 @@ static ExecStatus handle_pending(Workspace* workspace, TreePending pending, cons
         tree_leave_focus(workspace);
     } else if (pending == TREE_PENDING_G && is_char(chord, 'g')) {
         ftree_set_selected(workspace->tree.model, 0U);
-        tree_scroll_selected_into_view(workspace);
+        tree_reveal_selected(workspace);
     }
     workspace->tree.count = 0;
     return STATUS_OK;
@@ -1904,7 +1904,7 @@ static ExecStatus dispatch_key_code(
         return STATUS_OK;
     case KEY_HOME:
         ftree_set_selected(workspace->tree.model, 0U);
-        tree_scroll_selected_into_view(workspace);
+        tree_reveal_selected(workspace);
         return STATUS_OK;
     case KEY_END:
         select_last(workspace);

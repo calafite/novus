@@ -216,8 +216,8 @@ static void check_workspace(const Workspace* ws) {
     uint16_t area_h =
         ws->rows > ws->reserved_rows ? u16_from_u32((uint32_t)ws->rows - ws->reserved_rows) : 0;
     uint32_t group_buffers = 0;
-    for (BufferId b = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(b);
-         b = ws_buffer_next_id(ws, b)) {
+    for (BufferId b = ws_next_buffer(ws, BUFFER_NULL); !buffer_id_is_null(b);
+         b = ws_next_buffer(ws, b)) {
         if (ws_buffer_const(ws, b)->group_open) {
             group_buffers += 1U;
             TEST_ASSERT(buffer_id_eq(b, ws_focused_view_const(ws)->buffer));
@@ -226,8 +226,7 @@ static void check_workspace(const Workspace* ws) {
     }
     TEST_ASSERT(group_buffers <= 1);
     TEST_ASSERT(ws->mode != MODE_INSERT || group_buffers <= 1);
-    for (ViewId id = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(ws, id)) {
+    for (ViewId id = ws_next_view(ws, VIEW_NULL); !view_id_is_null(id); id = ws_next_view(ws, id)) {
         const View* v = ws_view_const(ws, id);
         uint64_t total = buffer_total_bytes(ws_buffer_const(ws, v->buffer)->buf);
         const SelectionSet* set = v->sel;
@@ -288,9 +287,9 @@ static void add_buffer_view(Fx* fx, uint64_t* rng) {
 static void pick_focus(Fx* fx, uint64_t* rng) {
     uint32_t views = ws_view_count(&fx->ws);
     uint64_t target = rng_range(rng, views);
-    ViewId id = ws_view_next_id(&fx->ws, VIEW_NULL);
+    ViewId id = ws_next_view(&fx->ws, VIEW_NULL);
     for (uint64_t i = 0; i < target; i += 1U) {
-        id = ws_view_next_id(&fx->ws, id);
+        id = ws_next_view(&fx->ws, id);
     }
     ws_focus_view(&fx->ws, id);
 }
@@ -331,14 +330,13 @@ static void random_step(Fx* fx, uint64_t* rng, uint32_t step) {
 static void undo_everything(Fx* fx, const ByteBuffer* base_text, UndoId base, BufferId id) {
     Workspace* ws = &fx->ws;
     ViewId target = VIEW_NULL;
-    for (ViewId v = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(v);
-         v = ws_view_next_id(ws, v)) {
+    for (ViewId v = ws_next_view(ws, VIEW_NULL); !view_id_is_null(v); v = ws_next_view(ws, v)) {
         if (buffer_id_eq(ws_view_const(ws, v)->buffer, id)) {
             target = v;
         }
     }
     if (view_id_is_null(target)) {
-        TEST_ASSERT(ws_set_view_buffer(ws, ws->focus, id) == STATUS_OK);
+        TEST_ASSERT(ws_bind_buffer(ws, ws->focus, id) == STATUS_OK);
         target = ws->focus;
     }
     ws_focus_view(ws, target);

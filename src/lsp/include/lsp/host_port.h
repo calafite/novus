@@ -155,7 +155,7 @@ typedef struct {
 /**
  * return true when every callback in the document sub-port is populated.
  */
-[[nodiscard]] static inline bool lsp_document_port_is_valid(LspDocumentPort port) {
+[[nodiscard]] static inline bool lsp_document_valid(LspDocumentPort port) {
     if (port.get_buffer == nullptr || port.get_doc == nullptr) {
         return false;
     }
@@ -177,7 +177,7 @@ typedef struct {
 /**
  * return true when every callback in the ui sub-port is populated.
  */
-[[nodiscard]] static inline bool lsp_ui_port_is_valid(LspUiPort port) {
+[[nodiscard]] static inline bool lsp_ui_valid(LspUiPort port) {
     if (port.get_ui == nullptr || port.post_message == nullptr) {
         return false;
     }
@@ -202,7 +202,7 @@ typedef struct {
 /**
  * return true when every callback in the edit sub-port is populated.
  */
-[[nodiscard]] static inline bool lsp_edit_port_is_valid(LspEditPort port) {
+[[nodiscard]] static inline bool lsp_edit_valid(LspEditPort port) {
     if (port.apply_edits == nullptr || port.apply_workspace_edit == nullptr) {
         return false;
     }
@@ -215,12 +215,12 @@ typedef struct {
 /**
  * return true when all three host sub-ports have every required callback bound.
  */
-[[nodiscard]] static inline bool lsp_host_port_is_valid(LspHostPort port) {
-    if (!lsp_document_port_is_valid(port.docs)) {
+[[nodiscard]] static inline bool lsp_host_valid(LspHostPort port) {
+    if (!lsp_document_valid(port.docs)) {
         return false;
     }
-    if (!lsp_ui_port_is_valid(port.ui)) {
+    if (!lsp_ui_valid(port.ui)) {
         return false;
     }
-    return lsp_edit_port_is_valid(port.edits);
+    return lsp_edit_valid(port.edits);
 }

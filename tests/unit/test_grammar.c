@@ -419,7 +419,7 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
     TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, sh)->gparse));
 
     TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, before) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, before) == STATUS_OK);
     TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
     TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, before)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, before)->syntax) == LEXER_C);
@@ -468,7 +468,7 @@ static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
     TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PYTHON);
 
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
     TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
     TEST_ASSERT(grammar_parse_is_active(ws_buffer(&fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, id)->syntax) == LEXER_PLAIN);

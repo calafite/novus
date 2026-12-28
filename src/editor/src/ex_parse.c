@@ -612,7 +612,7 @@ static void reset_completion(Workspace* workspace) {
  */
 [[nodiscard]] ExecStatus ex_prompt_open(Workspace* workspace, PromptKind kind) {
     assert(workspace != nullptr);
-    ws_reset_command_state(workspace);
+    ws_reset_command(workspace);
     byte_buffer_clear(workspace->prompt.text);
     workspace->prompt.cursor = 0;
     byte_buffer_clear(workspace->prompt.draft);
@@ -629,7 +629,7 @@ static void reset_completion(Workspace* workspace) {
     workspace->prompt.cand_count = 0;
     workspace->prompt.popup_hidden = false;
     workspace->mode = MODE_COMMAND;
-    ws_set_reserved_rows(workspace, 1U);
+    ws_reserve_rows(workspace, 1U);
     return STATUS_OK;
 }
 
@@ -668,7 +668,7 @@ void ex_prompt_close(Workspace* workspace) {
     workspace->mode = workspace->prompt.return_mode;
     workspace->prompt.kind = PROMPT_COMMAND;
     workspace->prompt.return_mode = MODE_NORMAL;
-    ws_set_reserved_rows(workspace, 0U);
+    ws_reserve_rows(workspace, 0U);
 }
 
 /**
@@ -1343,7 +1343,7 @@ static bool popup_enabled(const Workspace* workspace) {
  * @param workspace active editor workspace to inspect.
  * @return true when the completion popup is visible.
  */
-bool ex_prompt_popup_visible(const Workspace* workspace) {
+bool ex_popup_visible(const Workspace* workspace) {
     assert(workspace != nullptr);
     if (!popup_enabled(workspace) || workspace->prompt.cand_count == 0) {
         return false;
@@ -1408,14 +1408,14 @@ static ExecStatus accept_highlight(Workspace* workspace, Arena* frame) {
  * @param accept true to fill the candidate into the prompt as if enter were pressed.
  * @return success on success, or an allocation error.
  */
-[[nodiscard]] ExecStatus ex_prompt_click_candidate(
+[[nodiscard]] ExecStatus ex_prompt_click(
     Workspace* workspace,
     Arena* frame,
     u32 index,
     bool accept
 ) {
     assert(workspace != nullptr);
-    if (!ex_prompt_popup_visible(workspace) || index >= workspace->prompt.cand_count) {
+    if (!ex_popup_visible(workspace) || index >= workspace->prompt.cand_count) {
         return STATUS_OK;
     }
     if (!workspace->prompt.completing) {
@@ -1898,7 +1898,7 @@ static bool handle_action_key(
         *out_status = prompt_complete(workspace, frame, (chord.mods & KEY_MOD_SHIFT) != 0U);
         return true;
     }
-    bool shown = ex_prompt_popup_visible(workspace);
+    bool shown = ex_popup_visible(workspace);
     bool ctrl_n = is_ctrl_key(chord, 'n');
     bool ctrl_p = is_ctrl_key(chord, 'p');
     bool nav_key = ctrl_n || ctrl_p;
@@ -1998,7 +1998,7 @@ static ExecStatus handle_input(
  * @param event incoming input event.
  * @return success on success, or an allocation or handler error.
  */
-[[nodiscard]] ExecStatus ex_prompt_handle_key(
+[[nodiscard]] ExecStatus ex_prompt_key(
     Workspace* workspace,
     Arena* frame,
     const InputEvent* event

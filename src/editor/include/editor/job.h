@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -137,4 +137,4 @@ void job_cancel_view(Workspace* workspace, ViewId view);
  * @param workspace workspace owning the newly started job, must not be null.
  * @return success on completion, or a job execution error.
  */
-[[nodiscard]] ExecStatus job_run_first_slice(Workspace* workspace);
+[[nodiscard]] ExecStatus job_first_slice(Workspace* workspace);

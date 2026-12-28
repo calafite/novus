@@ -84,7 +84,7 @@ u32 tree_list_rows(const Workspace* workspace);
  *
  * @param workspace active workspace, must not be null.
  */
-void tree_scroll_selected_into_view(Workspace* workspace);
+void tree_reveal_selected(Workspace* workspace);
 
 /**
  * shows the sidebar, loading the working directory on first open, and

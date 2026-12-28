@@ -206,7 +206,7 @@ bool lfeat_read_range(yyjson_val* range, LfRange* out) {
     ByteSlice uri = byte_buffer_slice(spec.context->doc->uri);
     bool ok = false;
     if (doc_obj != nullptr) {
-        ok = lsp_json_obj_add_str(&request->json, doc_obj, "uri", uri) == STATUS_OK;
+        ok = lsp_json_add_text(&request->json, doc_obj, "uri", uri) == STATUS_OK;
     }
     if (!ok) {
         lsp_request_abort(spec.lsp, request);

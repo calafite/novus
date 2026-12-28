@@ -629,12 +629,7 @@ static ExecStatus revive_if_crashed(Lsp* lsp, u32 buffer_id) {
 /**
  * remap overlays and synchronize undo or redo transitions using TextSource.
  */
-[[nodiscard]] ExecStatus lsp_on_undo_steps(
-    Lsp* lsp,
-    u32 buffer_id,
-    const UndoStep* steps,
-    u64 count
-) {
+[[nodiscard]] ExecStatus lsp_on_steps(Lsp* lsp, u32 buffer_id, const UndoStep* steps, u64 count) {
     assert(lsp != nullptr);
     LspDoc* document = host_doc_of(lsp, buffer_id);
     const Buffer* backing = host_buf_of(lsp, buffer_id);

@@ -131,7 +131,7 @@ static void publish_source_summary(Workspace* workspace, u64 first_offset, u32 e
         msgbuf_append(&buffer, SLICE_LIT("; first: "));
         msgbuf_append(&buffer, slice_take(added, line_end));
     }
-    ws_set_error_bytes(workspace, slice_from_parts(buffer.data, buffer.len));
+    ws_post_error(workspace, slice_from_parts(buffer.data, buffer.len));
 }
 
 /**
@@ -177,7 +177,7 @@ static ExecStatus source_one_line(
  * @param text script text containing ex commands and optional comments.
  * @return success unless an out-of-memory error occurs.
  */
-[[nodiscard]] ExecStatus ex_source_file_text(
+[[nodiscard]] ExecStatus ex_source_file(
     Workspace* workspace,
     Arena* scratch,
     ByteSlice file,
@@ -188,7 +188,7 @@ static ExecStatus source_one_line(
     u64 offset = 0;
     u32 line_number = 1U;
     u32 error_count = 0;
-    u64 first_offset = langconf_errors_body_len(workspace->langconf);
+    u64 first_offset = langconf_errors_len(workspace->langconf);
     while (offset < text.len) {
         u64 newline = offset;
         while (newline < text.len && text.ptr[newline] != '\n') {
@@ -226,7 +226,7 @@ static ExecStatus source_one_line(
  * @return success unless an out-of-memory error occurs.
  */
 [[nodiscard]] ExecStatus ex_source_text(Workspace* workspace, Arena* scratch, ByteSlice text) {
-    return ex_source_file_text(workspace, scratch, SLICE_LIT("<rc>"), text);
+    return ex_source_file(workspace, scratch, SLICE_LIT("<rc>"), text);
 }
 
 /**
@@ -282,7 +282,7 @@ static ExecStatus source_one_line(
         }
         goto cleanup;
     }
-    status = ex_source_file_text(workspace, scratch, target, byte_buffer_slice(data));
+    status = ex_source_file(workspace, scratch, target, byte_buffer_slice(data));
 
 cleanup:
     byte_buffer_destroy(data);

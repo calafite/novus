@@ -988,7 +988,7 @@ void keymap_destroy(Keymap* keymap) {
  * @param index zero-based index into the named action table.
  * @return action name slice at the requested index.
  */
-[[nodiscard]] ByteSlice keymap_action_name_at(u32 index) {
+[[nodiscard]] ByteSlice keymap_table_name(u32 index) {
     assert(index < ACTION_NAME_COUNT);
 
     return slice_from_cstr(ACTION_NAME_TABLE[index].name);
@@ -999,7 +999,7 @@ void keymap_destroy(Keymap* keymap) {
  *
  * @return count of entries in the named action table.
  */
-[[nodiscard]] u32 keymap_action_table_count(void) {
+[[nodiscard]] u32 keymap_table_count(void) {
     return static_cast(u32, ACTION_NAME_COUNT);
 }
 
@@ -1009,7 +1009,7 @@ void keymap_destroy(Keymap* keymap) {
  * @param index zero-based index into the named action table.
  * @return action value at the requested index.
  */
-[[nodiscard]] Action keymap_action_table_at(u32 index) {
+[[nodiscard]] Action keymap_table_at(u32 index) {
     assert(index < ACTION_NAME_COUNT);
 
     return ACTION_NAME_TABLE[index].action;

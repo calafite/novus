@@ -192,7 +192,7 @@ static ExecStatus answer_workspace_folders(LspServer* server, LspJson* message) 
     yyjson_mut_val* out = yyjson_mut_arr(message->doc);
     yyjson_mut_val* folder = yyjson_mut_arr_add_obj(message->doc, out);
     if (status == STATUS_OK) {
-        status = lsp_json_obj_add_str(message, folder, "uri", byte_buffer_slice(uri));
+        status = lsp_json_add_text(message, folder, "uri", byte_buffer_slice(uri));
     }
     byte_buffer_destroy(uri);
     static_cast(void, yyjson_mut_obj_remove_key(message->root, "result"));
@@ -212,7 +212,7 @@ static ExecStatus answer_apply_edit(Lsp* lsp, u32 index, yyjson_val* root, LspJs
     yyjson_mut_obj_add_bool(message->doc, out, "applied", applied);
     ExecStatus status = STATUS_OK;
     if (!applied && byte_buffer_length(reason) > 0) {
-        status = lsp_json_obj_add_str(message, out, "failureReason", byte_buffer_slice(reason));
+        status = lsp_json_add_text(message, out, "failureReason", byte_buffer_slice(reason));
     }
     byte_buffer_destroy(reason);
     static_cast(void, yyjson_mut_obj_remove_key(message->root, "result"));
@@ -257,7 +257,7 @@ static bool is_ignored_request(ByteSlice method) {
 static ExecStatus answer_request(Lsp* lsp, u32 index, yyjson_val* root, ByteSlice method) {
     LspServer* server = host_server_at(lsp, index);
     LspJson message = { 0 };
-    TRY(lsp_json_begin_response(&message, lsp_json_get(root, "id")));
+    TRY(lsp_json_response(&message, lsp_json_get(root, "id")));
     ExecStatus status = STATUS_OK;
     if (slice_eq(method, SLICE_LIT("workspace/configuration"))) {
         yyjson_val* items = lsp_json_get(lsp_json_get(root, "params"), "items");
@@ -674,8 +674,7 @@ i32 lsp_poll_timeout_ms(const Lsp* lsp) {
         .data = spec.data,
     };
     TRY(lsp_server_add_pending(server, pending_spec, &request->id));
-    ExecStatus status =
-        lsp_json_begin_request(&request->json, request->id, spec.method, out_params);
+    ExecStatus status = lsp_json_request(&request->json, request->id, spec.method, out_params);
     if (status != STATUS_OK) {
         LspPending dropped = { 0 };
         if (request->id != 0) {

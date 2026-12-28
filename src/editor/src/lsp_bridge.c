@@ -63,7 +63,7 @@ static LspDoc* bridge_get_doc(void* context, u32 buffer_id) {
  */
 static u32 bridge_next_buffer(void* context, u32 after_id) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return ws_buffer_next_id(workspace, (BufferId){ .raw = after_id }).raw;
+    return ws_next_buffer(workspace, (BufferId){ .raw = after_id }).raw;
 }
 
 /**
@@ -79,14 +79,14 @@ static bool bridge_is_live(void* context, u32 buffer_id) {
  */
 static u32 bridge_find_buffer(void* context, Arena* scratch, ByteSlice path) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    BufferId found = ws_buffer_find_path(workspace, path);
+    BufferId found = ws_find_path(workspace, path);
     if (!buffer_id_is_null(found)) {
         return found.raw;
     }
     ByteBuffer* resolved = nullptr;
     if (byte_buffer_create(allocator_heap(), 0, &resolved) == STATUS_OK) {
         if (fs_resolve_path(scratch, path, resolved) == STATUS_OK) {
-            found = ws_buffer_find_path(workspace, byte_buffer_slice(resolved));
+            found = ws_find_path(workspace, byte_buffer_slice(resolved));
         }
         byte_buffer_destroy(resolved);
     }
@@ -121,7 +121,7 @@ static bool bridge_get_meta(void* context, u32 buffer_id, LspDocMeta* out_meta) 
     *out_meta = (LspDocMeta){
         .language = language,
         .file_path = byte_buffer_slice(slot->real_path),
-        .tab_size = ws_buffer_indent_width(workspace, slot, layout.tabstop),
+        .tab_size = ws_indent_width(workspace, slot, layout.tabstop),
         .insert_spaces = ws_buffer_expandtab(workspace, slot),
         .saved = buffer_file_path(slot->buf).len > 0,
         .is_dirty = buffer_is_dirty(slot->buf),
@@ -203,7 +203,7 @@ static LspUi* bridge_get_ui(void* context) {
  */
 static void bridge_post_message(void* context, ByteSlice text) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    ws_set_message_bytes(workspace, text);
+    ws_post_message(workspace, text);
 }
 
 /**
@@ -211,7 +211,7 @@ static void bridge_post_message(void* context, ByteSlice text) {
  */
 static void bridge_post_error(void* context, ByteSlice text) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    ws_set_error_bytes(workspace, text);
+    ws_post_error(workspace, text);
 }
 
 /**
@@ -335,9 +335,7 @@ static ExecStatus bridge_jump_to(
     bool* out_jumped
 ) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return lcmd_jump_buffer_result(
-        workspace, (BufferId){ .raw = buffer_id }, offset, notify, out_jumped
-    );
+    return lcmd_jump_result(workspace, (BufferId){ .raw = buffer_id }, offset, notify, out_jumped);
 }
 
 /**
@@ -621,5 +619,5 @@ LspHostPort lsp_bridge_port(Workspace* workspace) {
  * bind workspace's LspHostPort adapter onto workspace->lsp.
  */
 void lsp_bridge_attach(Workspace* workspace) {
-    lsp_set_host_port(&workspace->lsp, lsp_bridge_port(workspace));
+    lsp_set_port(&workspace->lsp, lsp_bridge_port(workspace));
 }

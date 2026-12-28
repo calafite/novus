@@ -40,7 +40,7 @@
  * @param text script text containing ex commands and optional comments.
  * @return success unless an out-of-memory error occurs.
  */
-[[nodiscard]] ExecStatus ex_source_file_text(
+[[nodiscard]] ExecStatus ex_source_file(
     Workspace* workspace,
     Arena* scratch,
     ByteSlice file,
@@ -104,11 +104,7 @@ void ex_prompt_close(Workspace* workspace);
  * @param event incoming input event.
  * @return success on success, or an allocation or handler error.
  */
-[[nodiscard]] ExecStatus ex_prompt_handle_key(
-    Workspace* workspace,
-    Arena* frame,
-    const InputEvent* event
-);
+[[nodiscard]] ExecStatus ex_prompt_key(Workspace* workspace, Arena* frame, const InputEvent* event);
 
 /**
  * report whether the command prompt completion popup should be displayed.
@@ -119,7 +115,7 @@ void ex_prompt_close(Workspace* workspace);
  * @param workspace active editor workspace to inspect.
  * @return true when the completion popup is visible.
  */
-bool ex_prompt_popup_visible(const Workspace* workspace);
+bool ex_popup_visible(const Workspace* workspace);
 
 /**
  * highlight a completion popup candidate and optionally accept it into the prompt.
@@ -130,7 +126,7 @@ bool ex_prompt_popup_visible(const Workspace* workspace);
  * @param accept true to fill the candidate into the prompt as if enter were pressed.
  * @return success on success, or an allocation error.
  */
-[[nodiscard]] ExecStatus ex_prompt_click_candidate(
+[[nodiscard]] ExecStatus ex_prompt_click(
     Workspace* workspace,
     Arena* frame,
     u32 index,

@@ -769,7 +769,7 @@ static ByteSlice indent_unit(const EditCtx* edit, u8* storage) {
     if (!ws_buffer_expandtab(workspace, edit->slot)) {
         return slice_from_parts(TAB, 1);
     }
-    const u32 raw_width = ws_buffer_indent_width(workspace, edit->slot, edit->view->cfg.tabstop);
+    const u32 raw_width = ws_indent_width(workspace, edit->slot, edit->view->cfg.tabstop);
     const u32 width = min_u32(raw_width, UNIT_WIDTH_MAX);
     core_memset(storage, ' ', width);
     return slice_from_parts(storage, width);

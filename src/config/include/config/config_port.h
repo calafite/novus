@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -77,7 +77,7 @@ typedef struct {
 /**
  * return true when every callback in the runtime sub-port is populated.
  */
-[[nodiscard]] static inline bool config_runtime_port_is_valid(ConfigRuntimePort port) {
+[[nodiscard]] static inline bool config_runtime_valid(ConfigRuntimePort port) {
     if (port.reset_defaults == nullptr || port.load_rc == nullptr) {
         return false;
     }
@@ -108,7 +108,7 @@ typedef struct {
 /**
  * return true when every callback in the format sub-port is populated.
  */
-[[nodiscard]] static inline bool config_format_port_is_valid(ConfigFormatPort port) {
+[[nodiscard]] static inline bool config_format_valid(ConfigFormatPort port) {
     if (port.state == nullptr || port.state_const == nullptr) {
         return false;
     }
@@ -130,9 +130,9 @@ typedef struct {
 /**
  * return true when both config sub-ports have every required callback bound.
  */
-[[nodiscard]] static inline bool config_port_is_valid(ConfigPort port) {
-    if (!config_runtime_port_is_valid(port.runtime)) {
+[[nodiscard]] static inline bool config_port_valid(ConfigPort port) {
+    if (!config_runtime_valid(port.runtime)) {
         return false;
     }
-    return config_format_port_is_valid(port.format);
+    return config_format_valid(port.format);
 }

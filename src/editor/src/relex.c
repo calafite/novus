@@ -55,8 +55,8 @@
 [[nodiscard]] bool editor_has_syntax_work(const Workspace* workspace) {
     assert(workspace != nullptr);
 
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         if (slot_has_work(ws_buffer_const(workspace, id))) {
             return true;
         }
@@ -80,8 +80,8 @@
     const u64 deadline = compute_deadline(now_ns, budget_ns);
     const SyntaxBudget budget = { .max_lines = workspace->syntax_step_lines,
                                   .deadline_ns = deadline };
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         BufferSlot* slot = ws_buffer(workspace, id);
         if (!slot_has_work(slot)) {
             continue;

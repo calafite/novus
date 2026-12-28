@@ -261,14 +261,14 @@ static void test_schema_parses(void) {
     LangIndent indent = langconf_entry_indent(e);
     TEST_ASSERT(indent.set && indent.tab_width == 2 && indent.unit_len == 2);
     TEST_ASSERT(indent.expandtab);
-    TEST_ASSERT(langconf_entry_format_on_save(e));
+    TEST_ASSERT(langconf_autosave(e));
     TEST_ASSERT(slice_eq(langconf_entry_formatter(e), slice_from_cstr("'fmt' '-w'")));
     const LangServerDef* def = langconf_server_find(t.fx.ws.langconf, slice_from_cstr("fake"));
     TEST_ASSERT(def != nullptr);
     TEST_ASSERT(
         slice_eq(langconf_server_command(def), slice_from_cstr("'srv' '--stdio' 'it'\\''s'"))
     );
-    TEST_ASSERT(slice_eq(langconf_server_config_json(def), slice_from_cstr("{\"level\":3}")));
+    TEST_ASSERT(slice_eq(langconf_server_json(def), slice_from_cstr("{\"level\":3}")));
     const GrammarRegistry* reg = t.fx.ws.grammars;
     TEST_ASSERT(
         !grammar_id_is_null(grammar_detect_declared(reg, slice_from_cstr("/x/a.zz"), slice_empty()))
@@ -799,7 +799,7 @@ static void test_format_on_save_timeout_is_bounded(void) {
     keys(&t.fx, "ix<Esc>");
     TEST_ASSERT(ex(&t, "w") == STATUS_OK);
     TEST_ASSERT(format_state_phase(t.fx.ws.fmtsave) == FMTSAVE_WAITING);
-    format_state_set_deadline(t.fx.ws.fmtsave, fs_monotonic_ns());
+    format_set_deadline(t.fx.ws.fmtsave, fs_monotonic_ns());
     WAIT_UNTIL(&t, file_is(path, "xhello\n"));
     TEST_ASSERT(message_has(&t, "timed out"));
     t_destroy(&t);
@@ -1360,17 +1360,17 @@ static void test_failed_store_rolls_back(void) {
     TEST_ASSERT(
         langconf_add_error(conf, file, 1U, slice_empty(), slice_from_cstr("first")) == STATUS_OK
     );
-    uint64_t pool_before = langconf_issue_pool_len(conf);
-    uint64_t text_before = langconf_errors_body_len(conf);
-    langconf_set_issue_pool_cap(conf, pool_before + 2U);
+    uint64_t pool_before = langconf_pool_len(conf);
+    uint64_t text_before = langconf_errors_len(conf);
+    langconf_cap_pool(conf, pool_before + 2U);
     ExecStatus st = langconf_add_error(conf, file, 2U, slice_empty(), slice_from_cstr("second"));
     TEST_ASSERT(st == STATUS_ERR_OVERFLOW);
-    TEST_ASSERT(langconf_issue_pool_len(conf) == pool_before);
-    langconf_set_issue_pool_cap(conf, UINT32_MAX);
+    TEST_ASSERT(langconf_pool_len(conf) == pool_before);
+    langconf_cap_pool(conf, UINT32_MAX);
     TEST_ASSERT(langconf_issue_count(conf) == 1U);
     TEST_ASSERT(langconf_error_count(conf) == 2U);
     TEST_ASSERT(langconf_unlisted_count(conf) == 1U);
-    TEST_ASSERT(langconf_errors_body_len(conf) == text_before);
+    TEST_ASSERT(langconf_errors_len(conf) == text_before);
     TEST_ASSERT(ends_with_line(langconf_errors(conf), "... and 1 more\n"));
     TEST_ASSERT(slice_is(langconf_issue_at(conf, 0U).message, "first"));
     TEST_ASSERT(

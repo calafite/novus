@@ -39,8 +39,8 @@ static bool any_label_has(const Fx* fx, const char* needle) {
 }
 
 static void test_every_action_has_a_description(void) {
-    for (uint32_t i = 0; i < keymap_action_table_count(); i += 1U) {
-        Action a = keymap_action_table_at(i);
+    for (uint32_t i = 0; i < keymap_table_count(); i += 1U) {
+        Action a = keymap_table_at(i);
         TEST_ASSERT(keymap_action_name(a).len > 0);
         TEST_ASSERT(keymap_action_desc(a).len >= 8);
     }

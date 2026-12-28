@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "config/langconf.h"
 
@@ -313,7 +313,7 @@ void langconf_clear(LangConf* conf) {
 /**
  * return whether entry defines an explicit comment prefix override.
  */
-[[nodiscard]] bool langconf_entry_has_comment(const LangEntry* entry) {
+[[nodiscard]] bool langconf_has_comment(const LangEntry* entry) {
     assert(entry != nullptr);
     return entry->has_comment;
 }
@@ -374,7 +374,7 @@ void langconf_entry_set_pairs(LangEntry* entry, LangPairs pairs) {
 /**
  * return whether format-on-save is enabled on entry.
  */
-[[nodiscard]] bool langconf_entry_format_on_save(const LangEntry* entry) {
+[[nodiscard]] bool langconf_autosave(const LangEntry* entry) {
     assert(entry != nullptr);
     return entry->format_on_save;
 }
@@ -382,7 +382,7 @@ void langconf_entry_set_pairs(LangEntry* entry, LangPairs pairs) {
 /**
  * update whether format-on-save is enabled on entry.
  */
-void langconf_entry_set_format_on_save(LangEntry* entry, bool enabled) {
+void langconf_set_autosave(LangEntry* entry, bool enabled) {
     assert(entry != nullptr);
     entry->format_on_save = enabled;
 }
@@ -390,7 +390,7 @@ void langconf_entry_set_format_on_save(LangEntry* entry, bool enabled) {
 /**
  * return whether external formatting takes priority over LSP on entry.
  */
-[[nodiscard]] bool langconf_entry_prefer_formatter(const LangEntry* entry) {
+[[nodiscard]] bool langconf_prefers_tool(const LangEntry* entry) {
     assert(entry != nullptr);
     return entry->prefer_formatter;
 }
@@ -398,7 +398,7 @@ void langconf_entry_set_format_on_save(LangEntry* entry, bool enabled) {
 /**
  * update whether external formatting takes priority over LSP on entry.
  */
-void langconf_entry_set_prefer_formatter(LangEntry* entry, bool enabled) {
+void langconf_prefer_tool(LangEntry* entry, bool enabled) {
     assert(entry != nullptr);
     entry->prefer_formatter = enabled;
 }
@@ -538,7 +538,7 @@ void langconf_entry_set_prefer_formatter(LangEntry* entry, bool enabled) {
 /**
  * return the serialized JSON configuration stored in definition.
  */
-[[nodiscard]] ByteSlice langconf_server_config_json(const LangServerDef* definition) {
+[[nodiscard]] ByteSlice langconf_server_json(const LangServerDef* definition) {
     assert(definition != nullptr);
     return byte_buffer_slice(definition->config_json);
 }
@@ -793,7 +793,7 @@ static void count_issue(LangConf* conf, ConfigSeverity severity) {
 /**
  * return the stored length of the rendered errors text excluding the overflow line.
  */
-[[nodiscard]] u64 langconf_errors_body_len(const LangConf* conf) {
+[[nodiscard]] u64 langconf_errors_len(const LangConf* conf) {
     assert(conf != nullptr);
     return conf->errors_body_len;
 }
@@ -837,7 +837,7 @@ static void count_issue(LangConf* conf, ConfigSeverity severity) {
 /**
  * return the current byte length of the issue text pool.
  */
-[[nodiscard]] u64 langconf_issue_pool_len(const LangConf* conf) {
+[[nodiscard]] u64 langconf_pool_len(const LangConf* conf) {
     assert(conf != nullptr);
     return byte_buffer_length(conf->issue_text);
 }
@@ -845,7 +845,7 @@ static void count_issue(LangConf* conf, ConfigSeverity severity) {
 /**
  * override the maximum byte capacity of the issue text pool for rollback testing.
  */
-void langconf_set_issue_pool_cap(LangConf* conf, u64 limit) {
+void langconf_cap_pool(LangConf* conf, u64 limit) {
     assert(conf != nullptr);
     conf->issue_pool_cap = limit;
 }

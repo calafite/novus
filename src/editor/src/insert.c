@@ -413,8 +413,7 @@ void ins_resume(EditCtx* context) {
     if (!ws_buffer_expandtab(context->ws, context->slot)) {
         return ins_text(context, slice_from_cstr("\t"));
     }
-    const u32 width =
-        ws_buffer_indent_width(context->ws, context->slot, context->view->cfg.tabstop);
+    const u32 width = ws_indent_width(context->ws, context->slot, context->view->cfg.tabstop);
     const u64 count = sel_set_count(context->view->sel);
     ByteSlice* texts = nullptr;
     u8* spaces = nullptr;

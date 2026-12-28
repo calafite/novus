@@ -361,14 +361,14 @@ void keymap_destroy(Keymap* keymap);
  * @param index zero-based index into the named action table.
  * @return action name slice at the requested index.
  */
-[[nodiscard]] ByteSlice keymap_action_name_at(u32 index);
+[[nodiscard]] ByteSlice keymap_table_name(u32 index);
 
 /**
  * returns the number of entries in the named action table.
  *
  * @return count of entries in the named action table.
  */
-[[nodiscard]] u32 keymap_action_table_count(void);
+[[nodiscard]] u32 keymap_table_count(void);
 
 /**
  * returns the action enum value at a given index in the named action table.
@@ -376,7 +376,7 @@ void keymap_destroy(Keymap* keymap);
  * @param index zero-based index into the named action table.
  * @return action value at the requested index.
  */
-[[nodiscard]] Action keymap_action_table_at(u32 index);
+[[nodiscard]] Action keymap_table_at(u32 index);
 
 /**
  * copies the binding at a given table index in insertion order.

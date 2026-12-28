@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-13
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -96,4 +96,4 @@ void structural_job_release(StructJob* job);
  * @param workspace active workspace, must not be null.
  * @return completion percentage in the range zero through ninety-nine.
  */
-[[nodiscard]] u32 structural_job_progress_percent(const Workspace* workspace);
+[[nodiscard]] u32 structural_job_progress(const Workspace* workspace);

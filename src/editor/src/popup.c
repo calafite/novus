@@ -1041,7 +1041,7 @@ static void hover_look(
 ) {
     u16 grid_rows = cell_grid_rows(grid);
     u16 grid_cols = cell_grid_cols(grid);
-    if (!ex_prompt_popup_visible(workspace) || grid_rows < 2U) {
+    if (!ex_popup_visible(workspace) || grid_rows < 2U) {
         return STATUS_OK;
     }
     u32 total = workspace->prompt.cand_count;

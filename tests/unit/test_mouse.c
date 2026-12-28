@@ -774,7 +774,7 @@ static void test_command_prompt_popup_click(void) {
     fx.ws.options.auto_completion = true;
     keys(&fx, ":w");
     fx_render(&fx);
-    TEST_ASSERT(ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(ex_popup_visible(&fx.ws));
     ViewRect second = { 0 };
     TEST_ASSERT(fx.ws.prompt.cand_count >= 2U);
     TEST_ASSERT(find_hit(&fx, HIT_PROMPT_ITEM, 1, &second));
@@ -843,9 +843,9 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
     TEST_ASSERT(ws_buffer_count(&fx.ws) == before);
     TEST_ASSERT(fx.ws.message_is_error);
     ViewRect other = { 0 };
-    BufferId first = ws_buffer_next_id(&fx.ws, BUFFER_NULL);
+    BufferId first = ws_next_buffer(&fx.ws, BUFFER_NULL);
     while (buffer_id_eq(first, dirty)) {
-        first = ws_buffer_next_id(&fx.ws, first);
+        first = ws_next_buffer(&fx.ws, first);
     }
     TEST_ASSERT(find_hit(&fx, HIT_TAB, first.raw, &other));
     click_at(&fx, 0, close.x, 0);
@@ -862,9 +862,9 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
     dirty = ws_focused_view_const(&fx.ws)->buffer;
     TEST_ASSERT(find_hit(&fx, HIT_TAB_CLOSE, dirty.raw, &close));
     click_at(&fx, 0, close.x, 0);
-    first = ws_buffer_next_id(&fx.ws, BUFFER_NULL);
+    first = ws_next_buffer(&fx.ws, BUFFER_NULL);
     while (buffer_id_eq(first, dirty)) {
-        first = ws_buffer_next_id(&fx.ws, first);
+        first = ws_next_buffer(&fx.ws, first);
     }
     TEST_ASSERT(find_hit(&fx, HIT_TAB, first.raw, &other));
     click_at(&fx, 0, other.x + 1U, 0);

@@ -48,7 +48,7 @@ void lsp_init(Lsp* lsp) {
 /**
  * bind host document, ui, and edit callbacks to an LSP client instance.
  */
-void lsp_set_host_port(Lsp* lsp, LspHostPort port) {
+void lsp_set_port(Lsp* lsp, LspHostPort port) {
     assert(lsp != nullptr);
     lsp->host = port;
 }
@@ -73,7 +73,7 @@ void lsp_destroy(Lsp* lsp) {
 /**
  * reject root marker configuration when LSP support is disabled.
  */
-[[nodiscard]] ExecStatus lsp_set_root_markers(
+[[nodiscard]] ExecStatus lsp_set_markers(
     Lsp* lsp,
     ByteSlice language,
     const ByteSlice* markers,
@@ -214,12 +214,7 @@ void lsp_stop(Lsp* lsp, ByteSlice language) {
 /**
  * remap existing diagnostics and overlays across undo or redo steps.
  */
-[[nodiscard]] ExecStatus lsp_on_undo_steps(
-    Lsp* lsp,
-    u32 buffer_id,
-    const UndoStep* steps,
-    u64 count
-) {
+[[nodiscard]] ExecStatus lsp_on_steps(Lsp* lsp, u32 buffer_id, const UndoStep* steps, u64 count) {
     assert(lsp != nullptr);
     LspDoc* document = lsp->host.docs.get_doc(lsp->host.context, buffer_id);
     const Buffer* backing = lsp->host.docs.get_buffer(lsp->host.context, buffer_id);

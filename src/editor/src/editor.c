@@ -391,7 +391,7 @@ typedef enum : u8 {
 [[nodiscard]] u16 editor_view_rows(const EditCtx* context) {
     assert(context != nullptr);
 
-    return ws_view_text_rect(context->view).h;
+    return ws_view_rect(context->view).h;
 }
 
 /**
@@ -404,7 +404,7 @@ typedef enum : u8 {
 [[nodiscard]] ViewRect editor_view_rect(const EditCtx* context) {
     assert(context != nullptr);
 
-    const ViewRect rect = ws_view_text_rect(context->view);
+    const ViewRect rect = ws_view_rect(context->view);
     u16 width = rect.w;
     if (width == 0U) {
         width = 1U;
@@ -460,8 +460,7 @@ typedef enum : u8 {
         env.virt_cursor_before = context->ws->mode == MODE_INSERT;
     }
     if (ui->indent_guides) {
-        const u32 width =
-            ws_buffer_indent_width(context->ws, context->slot, context->view->cfg.tabstop);
+        const u32 width = ws_indent_width(context->ws, context->slot, context->view->cfg.tabstop);
         env.guide_width = narrow_u8(min_u32(max_u32(width, 1U), EDITOR_GUIDE_WIDTH_MAX));
         env.guide_fg = theme_role_color(theme, THEME_ROLE_INDENT_GUIDE_FG);
         env.guide_ascii = !ui->icons;
@@ -678,7 +677,7 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
 
     TRY(ins_commit(context));
     const BufferId next_buffer = ws_buffer_cycle(context->ws, context->view->buffer, forward);
-    TRY(ws_set_view_buffer(context->ws, context->view_id, next_buffer));
+    TRY(ws_bind_buffer(context->ws, context->view_id, next_buffer));
     feedback_buffer_switched(context->ws);
     return STATUS_OK;
 }
@@ -1628,7 +1627,7 @@ static void action_cancel(EditCtx* context) {
     dispatch->key = chord->codepoint;
     const ExecStatus status = run_action(context, lookup, dispatch);
     if (context->ws->pending == PENDING_NONE) {
-        ws_reset_command_state(context->ws);
+        ws_reset_command(context->ws);
     }
     return status;
 }
@@ -1658,7 +1657,7 @@ static void action_cancel(EditCtx* context) {
     dispatch->key = chord->codepoint;
     const ExecStatus status = run_action(context, lookup, dispatch);
     if (context->ws->pending == PENDING_NONE) {
-        ws_reset_command_state(context->ws);
+        ws_reset_command(context->ws);
     }
     return status;
 }
@@ -1679,7 +1678,7 @@ static void action_cancel(EditCtx* context) {
     TRY(editor_pending_transition(&context->ws->pending, PENDING_EVENT_CLEAR));
     if (!is_text_key(chord) || !reg_from_char(chord->codepoint, &id)) {
         ws_set_message(context->ws, "invalid register");
-        ws_reset_command_state(context->ws);
+        ws_reset_command(context->ws);
         return STATUS_OK;
     }
     context->ws->reg = id;
@@ -1738,7 +1737,7 @@ static void action_cancel(EditCtx* context) {
     const PendingKind kind = context->ws->pending;
     u32 scalar = 0U;
     if (!take_char(context, chord, &scalar)) {
-        ws_reset_command_state(context->ws);
+        ws_reset_command(context->ws);
         return STATUS_OK;
     }
     if (kind == PENDING_SURROUND_REPLACE_FROM) {
@@ -1785,7 +1784,7 @@ static void action_cancel(EditCtx* context) {
     case PENDING_SURROUND_REPLACE_FROM:
         break;
     }
-    ws_reset_command_state(context->ws);
+    ws_reset_command(context->ws);
     return status;
 }
 
@@ -1808,7 +1807,7 @@ static void action_cancel(EditCtx* context) {
     assert(dispatch != nullptr);
 
     if (chord->code == KEY_ESC) {
-        ws_reset_command_state(context->ws);
+        ws_reset_command(context->ws);
         return STATUS_OK;
     }
     switch (context->ws->pending) {
@@ -1896,7 +1895,7 @@ static void action_cancel(EditCtx* context) {
 
     switch (workspace->mode) {
     case MODE_COMMAND:
-        return ex_prompt_handle_key(workspace, frame, event);
+        return ex_prompt_key(workspace, frame, event);
     case MODE_PICKER:
         return picker_handle_key(workspace, frame, event);
     case MODE_NORMAL:
@@ -1944,7 +1943,7 @@ static void action_cancel(EditCtx* context) {
     Workspace* workspace = context->ws;
     switch (workspace->mode) {
     case MODE_COMMAND:
-        return ex_prompt_handle_key(workspace, frame, event);
+        return ex_prompt_key(workspace, frame, event);
     case MODE_PICKER:
         return picker_handle_key(workspace, frame, event);
     case MODE_NORMAL:
@@ -2052,7 +2051,7 @@ static void action_cancel(EditCtx* context) {
     const KeyLookupResult lookup = { .action = action, .command = command };
     const ExecStatus status = run_action(&context, lookup, &dispatch);
     if (workspace->pending == PENDING_NONE) {
-        ws_reset_command_state(workspace);
+        ws_reset_command(workspace);
     }
     return status;
 }

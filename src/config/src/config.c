@@ -919,7 +919,7 @@ cleanup:
     if (pending->has_roots && pending->root_count > 0U) {
         if (lsp_supported()) {
             ExecStatus status =
-                lsp_set_root_markers(lsp, pending->name, pending->roots, pending->root_count);
+                lsp_set_markers(lsp, pending->name, pending->roots, pending->root_count);
             if (status == STATUS_ERR_OOM) {
                 return status;
             }
@@ -942,7 +942,7 @@ cleanup:
     assert(def != nullptr);
     ExecStatus status = lsp_set_server(lsp, pending->name, langconf_server_command(def));
     if (status == STATUS_OK) {
-        status = lsp_set_settings(lsp, pending->name, langconf_server_config_json(def));
+        status = lsp_set_settings(lsp, pending->name, langconf_server_json(def));
     }
     if (status == STATUS_ERR_OOM) {
         return status;
@@ -1047,10 +1047,10 @@ cleanup:
         langconf_entry_set_pairs(entry, pending->pairs);
     }
     if (pending->has_format_on_save) {
-        langconf_entry_set_format_on_save(entry, pending->format_on_save);
+        langconf_set_autosave(entry, pending->format_on_save);
     }
     if (pending->has_prefer) {
-        langconf_entry_set_prefer_formatter(entry, pending->prefer_formatter);
+        langconf_prefer_tool(entry, pending->prefer_formatter);
     }
     TRY(apply_formatter(entry, pending));
     TRY(apply_servers(scope, pending));
@@ -1452,7 +1452,7 @@ cleanup:
  * load languages.toml followed by the rc file and remember paths for reload.
  */
 [[nodiscard]] ExecStatus config_load(ConfigPort port, Arena* scratch, const ConfigLoadSpec* spec) {
-    assert(config_port_is_valid(port));
+    assert(config_port_valid(port));
     assert(spec != nullptr);
     LangConf* conf = port.runtime.langconf(port.context);
     ConfigPathsSpec paths = {
@@ -1470,7 +1470,7 @@ cleanup:
  * reset defaults, clear language and server configs, and reload both files.
  */
 [[nodiscard]] ExecStatus config_reload(ConfigPort port, Arena* scratch) {
-    assert(config_port_is_valid(port));
+    assert(config_port_valid(port));
     TRY(port.runtime.reset_defaults(port.context));
     langconf_clear(port.runtime.langconf(port.context));
     grammar_clear_rules(port.runtime.grammars(port.context));
@@ -1723,7 +1723,7 @@ static void collector_destroy(ErrorCollector* collector) {
  * open a location picker listing problems from the most recent config load.
  */
 [[nodiscard]] ExecStatus config_show_errors(ConfigPort port, Arena* scratch) {
-    assert(config_port_is_valid(port));
+    assert(config_port_valid(port));
     assert(scratch != nullptr);
     const LangConf* conf = port.runtime.langconf_const(port.context);
     if (langconf_problem_count(conf) == 0U) {

@@ -463,22 +463,22 @@ static void test_cmdline_popup_filters_accepts_and_executes(void) {
     comp_fx(&fx, "hello\n");
     keys(&fx, ":");
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
-    TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(!ex_popup_visible(&fx.ws));
     keys(&fx, "wri");
-    TEST_ASSERT(ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(ex_popup_visible(&fx.ws));
     uint32_t wide = fx.ws.prompt.cand_count;
     TEST_ASSERT(wide >= 1U);
     keys(&fx, "t");
-    TEST_ASSERT(ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(ex_popup_visible(&fx.ws));
     TEST_ASSERT(fx.ws.prompt.cand_count <= wide);
     keys(&fx, "<BS><BS><BS><BS>");
-    TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(!ex_popup_visible(&fx.ws));
     keys(&fx, "w");
-    TEST_ASSERT(ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(ex_popup_visible(&fx.ws));
     TEST_ASSERT(fx.ws.prompt.cand_count > 1U);
     keys(&fx, "<Esc>");
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
-    TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(!ex_popup_visible(&fx.ws));
     keys(&fx, "<Esc>");
     TEST_ASSERT(fx.ws.mode == MODE_NORMAL);
 
@@ -488,7 +488,7 @@ static void test_cmdline_popup_filters_accepts_and_executes(void) {
     keys(&fx, "<CR>");
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
     TEST_ASSERT(byte_buffer_length(fx.ws.prompt.text) >= typed);
-    TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(!ex_popup_visible(&fx.ws));
     keys(&fx, "<Esc>");
 
     keys(&fx, ":set auto_pairs t<Tab>");
@@ -497,7 +497,7 @@ static void test_cmdline_popup_filters_accepts_and_executes(void) {
     keys(&fx, ":set noauto_completion<CR>");
     TEST_ASSERT(!fx.ws.options.auto_completion);
     keys(&fx, ":se");
-    TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(!ex_popup_visible(&fx.ws));
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
 }
@@ -527,7 +527,7 @@ static void test_search_prompt_has_no_popup(void) {
     comp_fx(&fx, "hello\n");
     keys(&fx, "/he");
     TEST_ASSERT(fx.ws.mode == MODE_COMMAND);
-    TEST_ASSERT(!ex_prompt_popup_visible(&fx.ws));
+    TEST_ASSERT(!ex_popup_visible(&fx.ws));
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
 }

@@ -121,8 +121,7 @@ static void check_workspace(const Workspace* ws) {
     TEST_ASSERT(leaves == views);
     uint16_t area_h =
         ws->rows > ws->reserved_rows ? u16_from_u32((uint32_t)ws->rows - ws->reserved_rows) : 0;
-    for (ViewId a = ws_view_next_id(ws, VIEW_NULL); !view_id_is_null(a);
-         a = ws_view_next_id(ws, a)) {
+    for (ViewId a = ws_next_view(ws, VIEW_NULL); !view_id_is_null(a); a = ws_next_view(ws, a)) {
         const View* va = ws_view_const(ws, a);
         TEST_ASSERT((uint32_t)va->rect.x + va->rect.w <= ws->cols);
         TEST_ASSERT((uint32_t)va->rect.y + va->rect.h <= area_h);
@@ -135,7 +134,7 @@ static void check_workspace(const Workspace* ws) {
             sel_end(sel_set_items(va->sel)[sel_set_count(va->sel) - 1U])
             <= buffer_total_bytes(ws_buffer_const(ws, va->buffer)->buf)
         );
-        for (ViewId b = ws_view_next_id(ws, a); !view_id_is_null(b); b = ws_view_next_id(ws, b)) {
+        for (ViewId b = ws_next_view(ws, a); !view_id_is_null(b); b = ws_next_view(ws, b)) {
             const View* vb = ws_view_const(ws, b);
             TEST_ASSERT(!rects_overlap(va->rect, vb->rect));
         }
@@ -167,12 +166,12 @@ static void test_open_lifecycle(void) {
     TEST_ASSERT(rect_is(rect_of(&fx, ws->focus), 0, 0, 30, 10));
     TEST_ASSERT(ws_split_node_const(ws, ws->root)->kind == SPLIT_LEAF);
 
-    BufferId first = ws_buffer_next_id(ws, BUFFER_NULL);
+    BufferId first = ws_next_buffer(ws, BUFFER_NULL);
     BufferId scratch = BUFFER_NULL;
     TEST_ASSERT(ws_new_scratch(ws, &scratch) == STATUS_OK);
     TEST_ASSERT(ws_buffer_count(ws) == 2);
-    TEST_ASSERT(buffer_id_eq(ws_buffer_next_id(ws, first), scratch));
-    TEST_ASSERT(buffer_id_is_null(ws_buffer_next_id(ws, scratch)));
+    TEST_ASSERT(buffer_id_eq(ws_next_buffer(ws, first), scratch));
+    TEST_ASSERT(buffer_id_is_null(ws_next_buffer(ws, scratch)));
     TEST_ASSERT(buffer_id_eq(ws_buffer_cycle(ws, first, true), scratch));
     TEST_ASSERT(buffer_id_eq(ws_buffer_cycle(ws, scratch, true), first));
     TEST_ASSERT(buffer_id_eq(ws_buffer_cycle(ws, first, false), scratch));
@@ -279,11 +278,11 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     );
     TEST_ASSERT(ws_buffer_count(&ws) == 3 && ws_view_count(&ws) == 1);
     BufferId shown = ws_focused_view(&ws)->buffer;
-    TEST_ASSERT(buffer_id_eq(shown, ws_buffer_next_id(&ws, BUFFER_NULL)));
+    TEST_ASSERT(buffer_id_eq(shown, ws_next_buffer(&ws, BUFFER_NULL)));
     expect_text_at(__LINE__, ws_buffer(&ws, shown)->buf, "alpha\n");
     BufferId second = ws_buffer_cycle(&ws, shown, true);
     expect_text_at(__LINE__, ws_buffer(&ws, second)->buf, "beta\n");
-    TEST_ASSERT(ws_set_view_buffer(&ws, ws.focus, second) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&ws, ws.focus, second) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(ws_focused_view(&ws)->buffer, second));
     check_workspace(&ws);
     ws_destroy(&ws);
@@ -320,7 +319,7 @@ static void test_close_buffer_rules(void) {
     TEST_ASSERT(ws_new_scratch(ws, &b) == STATUS_OK);
     ViewId v1 = ws->focus;
     ViewId v2 = split(&fx, v1, SPLIT_VERTICAL);
-    TEST_ASSERT(ws_set_view_buffer(ws, v2, b) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(ws, v2, b) == STATUS_OK);
 
     keys(&fx, "ix<Esc>");
     TEST_ASSERT(buffer_id_eq(ws_view(ws, v2)->buffer, b));
@@ -395,7 +394,7 @@ static void test_vertical_split_rects(void) {
     TEST_ASSERT(rect_is(rect_of(&fx, b), 21, 0, 20, 10));
     const SplitNode* root = ws_split_node_const(&fx.ws, fx.ws.root);
     TEST_ASSERT(root->has_border && root->border_x == 20);
-    ViewRect text = ws_view_text_rect(ws_view_const(&fx.ws, b));
+    ViewRect text = ws_view_rect(ws_view_const(&fx.ws, b));
     TEST_ASSERT(rect_is(text, 21, 0, 20, 9));
 
     ws_resize(&fx.ws, 10, 40);
@@ -413,7 +412,7 @@ static void test_horizontal_split_rects_have_no_border_row(void) {
     TEST_ASSERT(rect_is(rect_of(&fx, a), 0, 0, 20, 5));
     TEST_ASSERT(rect_is(rect_of(&fx, b), 0, 5, 20, 6));
     TEST_ASSERT(!ws_split_node_const(&fx.ws, fx.ws.root)->has_border);
-    TEST_ASSERT(rect_is(ws_view_text_rect(ws_view_const(&fx.ws, a)), 0, 0, 20, 4));
+    TEST_ASSERT(rect_is(ws_view_rect(ws_view_const(&fx.ws, a)), 0, 0, 20, 4));
     check_workspace(&fx.ws);
     fx_destroy(&fx);
 }
@@ -454,8 +453,8 @@ static void test_layout_invariants_at_many_sizes(void) {
     build_four_views(&fx);
     ViewId all[4];
     uint32_t n = 0;
-    for (ViewId id = ws_view_next_id(&fx.ws, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(&fx.ws, id)) {
+    for (ViewId id = ws_next_view(&fx.ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(&fx.ws, id)) {
         all[n] = id;
         n += 1U;
     }
@@ -489,8 +488,8 @@ static void test_ample_terminal_shows_every_view(void) {
     build_four_views(&fx);
     ws_resize(&fx.ws, 4, 9);
     uint32_t visible = 0;
-    for (ViewId id = ws_view_next_id(&fx.ws, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(&fx.ws, id)) {
+    for (ViewId id = ws_next_view(&fx.ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(&fx.ws, id)) {
         if (ws_view_visible(ws_view_const(&fx.ws, id))) {
             visible += 1U;
         }
@@ -508,16 +507,16 @@ static void test_tiny_terminal_keeps_focused_view_visible(void) {
     ws_resize(&fx.ws, 3, 5);
     check_workspace(&fx.ws);
     uint32_t visible = 0;
-    for (ViewId id = ws_view_next_id(&fx.ws, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(&fx.ws, id)) {
+    for (ViewId id = ws_next_view(&fx.ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(&fx.ws, id)) {
         if (ws_view_visible(ws_view_const(&fx.ws, id))) {
             visible += 1U;
         }
     }
     TEST_ASSERT(visible >= 1 && visible < 4);
     ViewId hidden = VIEW_NULL;
-    for (ViewId id = ws_view_next_id(&fx.ws, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(&fx.ws, id)) {
+    for (ViewId id = ws_next_view(&fx.ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(&fx.ws, id)) {
         if (!ws_view_visible(ws_view_const(&fx.ws, id))) {
             hidden = id;
         }
@@ -532,7 +531,7 @@ static void test_tiny_terminal_keeps_focused_view_visible(void) {
     TEST_ASSERT(rect_is(rect_of(&fx, fx.ws.focus), 0, 0, 1, 1));
     ws_resize(&fx.ws, 0, 0);
     TEST_ASSERT(!ws_view_visible(ws_focused_view_const(&fx.ws)));
-    ws_set_reserved_rows(&fx.ws, 2);
+    ws_reserve_rows(&fx.ws, 2);
     ws_resize(&fx.ws, 10, 30);
     check_workspace(&fx.ws);
     TEST_ASSERT((uint32_t)rect_of(&fx, fx.ws.focus).y + rect_of(&fx, fx.ws.focus).h <= 8U);

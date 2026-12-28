@@ -115,8 +115,8 @@ static const char* const UNDO_VALUES[] = { "unlimited" };
  * @param reset_scroll true to reset vertical and horizontal scroll anchors.
  */
 static void apply_layout(Workspace* workspace, bool reset_scroll) {
-    for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_view_next_id(workspace, view_id)) {
+    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_next_view(workspace, view_id)) {
         View* view = ws_view(workspace, view_id);
         view->cfg = ws_buffer_layout(workspace, ws_buffer_const(workspace, view->buffer));
         if (reset_scroll) {
@@ -341,11 +341,11 @@ static ExecStatus set_width_mode(const ExOptRequest* request, const ExOptionSpec
         return STATUS_ERR_INVALID;
     }
     if (slice_eq(request->value, SLICE_LIT("unicode"))) {
-        ws_override_width_mode(request->workspace, WIDTH_MODE_UNICODE);
+        ws_override_width(request->workspace, WIDTH_MODE_UNICODE);
         return STATUS_OK;
     }
     if (slice_eq(request->value, SLICE_LIT("legacy"))) {
-        ws_override_width_mode(request->workspace, WIDTH_MODE_LEGACY);
+        ws_override_width(request->workspace, WIDTH_MODE_LEGACY);
         return STATUS_OK;
     }
     ws_set_error(request->workspace, spec->error_msg);
@@ -408,7 +408,7 @@ static void show_syntax(Workspace* workspace, const BufferSlot* slot) {
     name = slice_take(name, EX_SYNTAX_MESSAGE_CAP - label.len);
     core_memcpy(message, label.ptr, label.len);
     core_memcpy(message + label.len, name.ptr, name.len);
-    ws_set_message_bytes(workspace, slice_from_parts(message, label.len + name.len));
+    ws_post_message(workspace, slice_from_parts(message, label.len + name.len));
 }
 
 /**
@@ -446,7 +446,7 @@ static ExecStatus set_syntax(
         ws_set_error(workspace, "unknown syntax");
         return STATUS_ERR_INVALID;
     }
-    TRY(ws_set_buffer_language(workspace, slot, grammar, kind));
+    TRY(ws_set_language(workspace, slot, grammar, kind));
     return lsp_sync_buffer(&workspace->lsp, ws_focused_view_const(workspace)->buffer.raw);
 }
 
@@ -475,8 +475,8 @@ static ExecStatus set_undolimit(const ExOptRequest* request, const ExOptionSpec*
         }
     }
     workspace->options.undo_limit = limit;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         ExecStatus status = buffer_cap_undo(ws_buffer(workspace, id)->buf, limit);
         if (status != STATUS_OK) {
             ws_set_error(workspace, "failed to update undolimit");

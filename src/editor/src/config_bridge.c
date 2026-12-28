@@ -41,9 +41,9 @@
     workspace->options.width_mode_overridden = previous.width_mode_overridden;
     workspace->options.layout.width_mode = previous.layout.width_mode;
     theme_reset_default(workspace->theme);
-    ws_reset_command_state(workspace);
-    for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_view_next_id(workspace, view_id)) {
+    ws_reset_command(workspace);
+    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_next_view(workspace, view_id)) {
         View* view = ws_view(workspace, view_id);
         view->cfg = ws_buffer_layout(workspace, ws_buffer_const(workspace, view->buffer));
         layout_cache_invalidate_all(view->cache);
@@ -105,7 +105,7 @@
     const GrammarSpec* spec
 ) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    return gcmd_apply_spec_rules(workspace, grammar_id, spec);
+    return gcmd_apply_spec(workspace, grammar_id, spec);
 }
 
 /**
@@ -163,7 +163,7 @@
  */
 static void bridge_refresh_options(void* context) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    ws_refresh_language_options(workspace);
+    ws_refresh_language(workspace);
 }
 
 /**
@@ -208,7 +208,7 @@ static void bridge_refresh_options(void* context) {
  */
 static void bridge_post_message(void* context, ByteSlice text) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    ws_set_message_bytes(workspace, text);
+    ws_post_message(workspace, text);
 }
 
 /**
@@ -216,7 +216,7 @@ static void bridge_post_message(void* context, ByteSlice text) {
  */
 static void bridge_post_error(void* context, ByteSlice text) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
-    ws_set_error_bytes(workspace, text);
+    ws_post_error(workspace, text);
 }
 
 /**

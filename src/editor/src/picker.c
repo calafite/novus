@@ -330,7 +330,7 @@ ByteSlice picker_item_path(const PickerState* picker, const PickerItem* item) {
  * @param term_cols terminal width in columns.
  * @return number of visible list rows, or zero when either dimension is zero.
  */
-u32 picker_visible_list_rows(u16 term_rows, u16 term_cols) {
+u32 picker_visible_rows(u16 term_rows, u16 term_cols) {
     if (term_rows == 0U || term_cols == 0U) {
         return 0U;
     }
@@ -1413,8 +1413,8 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
         status = byte_buffer_create(allocator_heap(), 0, &label_buf);
     }
 
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL);
-         status == STATUS_OK && !buffer_id_is_null(id); id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL);
+         status == STATUS_OK && !buffer_id_is_null(id); id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice file_path = buffer_file_path(slot->buf);
         ByteSlice base = SLICE_LIT("[No Name]");
@@ -1715,7 +1715,7 @@ static ExecStatus grammar_status_label(
  * @param spec item label, path, buffer identifier, and payload position, must not be null.
  * @return success on completion, overflow if offsets exceed u32, or an allocation error.
  */
-[[nodiscard]] ExecStatus picker_list_push_spec(
+[[nodiscard]] ExecStatus picker_push_spec(
     ByteBuffer* strings,
     ByteBuffer* items,
     const PickerItemSpec* spec
@@ -1866,7 +1866,7 @@ static void sync_scroll(Workspace* workspace) {
     if (picker->selected >= count) {
         picker->selected = count - 1U;
     }
-    u32 rows = max_u32(picker_visible_list_rows(workspace->rows, workspace->cols), 1U);
+    u32 rows = max_u32(picker_visible_rows(workspace->rows, workspace->cols), 1U);
     if (picker->selected < picker->scroll_top) {
         picker->scroll_top = picker->selected;
     } else if (picker->selected >= picker->scroll_top + rows) {
@@ -2040,7 +2040,7 @@ static ExecStatus accept_file(
     if (open_split) {
         return ws_split(workspace, workspace->focus, kind, buffer_id, nullptr);
     }
-    return ws_show_opened_buffer(workspace, workspace->focus, buffer_id);
+    return ws_show_opened(workspace, workspace->focus, buffer_id);
 }
 
 /**
@@ -2075,7 +2075,7 @@ static ExecStatus accept_selection(
         if (open_split) {
             return ws_split(workspace, workspace->focus, kind, buffer_id, nullptr);
         }
-        return ws_set_view_buffer(workspace, workspace->focus, buffer_id);
+        return ws_bind_buffer(workspace, workspace->focus, buffer_id);
     }
     case PICKER_DIAGNOSTICS:
         return accept_diagnostic(workspace, item, open_split, kind);
@@ -2310,12 +2310,12 @@ static ExecStatus handle_nav_key(
         return STATUS_OK;
     }
     if (chord.code == KEY_PAGE_DOWN) {
-        u32 page = max_u32(picker_visible_list_rows(workspace->rows, workspace->cols), 1U);
+        u32 page = max_u32(picker_visible_rows(workspace->rows, workspace->cols), 1U);
         move_selection(workspace, true, page);
         return STATUS_OK;
     }
     if (chord.code == KEY_PAGE_UP) {
-        u32 page = max_u32(picker_visible_list_rows(workspace->rows, workspace->cols), 1U);
+        u32 page = max_u32(picker_visible_rows(workspace->rows, workspace->cols), 1U);
         move_selection(workspace, false, page);
         return STATUS_OK;
     }

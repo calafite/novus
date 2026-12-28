@@ -144,7 +144,7 @@ static ExecStatus append_language_line(
     }
     byte_buffer_destroy(text);
     if (status == STATUS_OK) {
-        status = ws_set_view_buffer(workspace, workspace->focus, buffer_id);
+        status = ws_bind_buffer(workspace, workspace->focus, buffer_id);
     }
     return status;
 }
@@ -731,7 +731,7 @@ static ExecStatus ensure_relative_prefix(ByteBuffer** path) {
  * @param spec catalog specification supplying default extension and shebang rules.
  * @return success or an error from rule registration.
  */
-[[nodiscard]] ExecStatus gcmd_apply_spec_rules(
+[[nodiscard]] ExecStatus gcmd_apply_spec(
     Workspace* workspace,
     GrammarId grammar_id,
     const GrammarSpec* spec

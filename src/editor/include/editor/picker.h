@@ -146,14 +146,14 @@ void picker_close(Workspace* workspace);
  * @param spec item label, path, buffer identifier, and payload position, must not be null.
  * @return success on completion, overflow if offsets exceed u32, or an allocation error.
  */
-[[nodiscard]] ExecStatus picker_list_push_spec(
+[[nodiscard]] ExecStatus picker_push_spec(
     ByteBuffer* strings,
     ByteBuffer* items,
     const PickerItemSpec* spec
 );
 
 /**
- * compatibility macro forwarding six-argument item pushes to picker_list_push_spec.
+ * compatibility macro forwarding six-argument item pushes to picker_push_spec.
  *
  * @param strings_ptr destination byte buffer for label and path bytes.
  * @param items_ptr destination array buffer for PickerItem entries.
@@ -163,7 +163,7 @@ void picker_close(Workspace* workspace);
  * @param pos_val byte offset or action index stored in PickerItem.pos.
  */
 #define picker_list_push(strings_ptr, items_ptr, label_val, path_val, buffer_id_val, pos_val) \
-    picker_list_push_spec( \
+    picker_push_spec( \
         (strings_ptr), (items_ptr), \
         &(const PickerItemSpec){ \
             .label = (label_val), \
@@ -281,7 +281,7 @@ ByteSlice picker_item_path(const PickerState* picker, const PickerItem* item);
  * @param term_cols terminal width in columns.
  * @return number of visible list rows, or zero when either dimension is zero.
  */
-u32 picker_visible_list_rows(u16 term_rows, u16 term_cols);
+u32 picker_visible_rows(u16 term_rows, u16 term_cols);
 
 /**
  * record byte offsets in label corresponding to the optimal fuzzy match of query.

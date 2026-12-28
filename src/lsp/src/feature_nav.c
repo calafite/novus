@@ -624,7 +624,7 @@ static ExecStatus try_hint_target(
 [[nodiscard]] static ExecStatus hint_definition(Lsp* lsp, const LfCtx* context, bool* jumped) {
     *jumped = false;
     LspHints* hints = &context->doc->hints;
-    u64 count = lsp_hint_location_count_at(hints, context->head);
+    u64 count = lsp_hint_locations(hints, context->head);
     if (count == 0) {
         return STATUS_OK;
     }

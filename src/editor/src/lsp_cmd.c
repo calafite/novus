@@ -88,7 +88,7 @@
         ws_set_message(workspace, "lsp support not built");
         return STATUS_ERR_INVALID;
     }
-    return lsp_set_root_markers(&workspace->lsp, args[0], args + 1, argc - 1U);
+    return lsp_set_markers(&workspace->lsp, args[0], args + 1, argc - 1U);
 }
 
 /**
@@ -413,7 +413,7 @@
     }
     byte_buffer_destroy(text);
     if (status == STATUS_OK) {
-        status = ws_set_view_buffer(workspace, workspace->focus, id);
+        status = ws_bind_buffer(workspace, workspace->focus, id);
     }
     return status;
 }
@@ -487,7 +487,7 @@
 [[nodiscard]] static ExecStatus jump_move(Workspace* workspace, BufferId buffer, u64 offset) {
     View* view = ws_focused_view(workspace);
     if (!buffer_id_eq(view->buffer, buffer)) {
-        TRY(ws_show_opened_buffer(workspace, workspace->focus, buffer));
+        TRY(ws_show_opened(workspace, workspace->focus, buffer));
     }
     return lcmd_jump_to(workspace, offset);
 }
@@ -504,7 +504,7 @@
  * @param out_jumped receives true only after the destination move completes, must not be null.
  * @return navigation status; handled no-ops return success.
  */
-[[nodiscard]] ExecStatus lcmd_jump_buffer_result(
+[[nodiscard]] ExecStatus lcmd_jump_result(
     Workspace* workspace,
     BufferId buffer,
     u64 offset,
@@ -538,7 +538,7 @@
  */
 [[nodiscard]] ExecStatus lcmd_jump_buffer(Workspace* workspace, BufferId buffer, u64 offset) {
     bool jumped = false;
-    return lcmd_jump_buffer_result(workspace, buffer, offset, true, &jumped);
+    return lcmd_jump_result(workspace, buffer, offset, true, &jumped);
 }
 
 /**

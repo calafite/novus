@@ -774,7 +774,7 @@ void lfeat_on_format(Lsp* lsp, u32 server_index, const LspPending* pending, yyjs
     }
     bool ok = lfeat_add_position(&request, params, "position", &context, context.head);
     if (ok) {
-        ok = lsp_json_obj_add_str(&request.json, params, "newName", new_name) == STATUS_OK;
+        ok = lsp_json_add_text(&request.json, params, "newName", new_name) == STATUS_OK;
     }
     if (!ok) {
         lsp_request_abort(lsp, &request);
@@ -884,7 +884,7 @@ static ExecStatus add_diagnostics(
         if (!yyjson_mut_obj_add_uint(request->json.doc, obj, "severity", diag->severity)) {
             return STATUS_ERR_INVALID;
         }
-        TRY(lsp_json_obj_add_str(&request->json, obj, "message", lsp_diag_message(set, diag)));
+        TRY(lsp_json_add_text(&request->json, obj, "message", lsp_diag_message(set, diag)));
     }
     return STATUS_OK;
 }
@@ -1063,7 +1063,7 @@ static ExecStatus run_command(Lsp* lsp, const LfCtx* context, yyjson_val* comman
         }
         return STATUS_OK;
     }
-    status = lsp_json_obj_add_str(&request.json, params, "command", name);
+    status = lsp_json_add_text(&request.json, params, "command", name);
     yyjson_val* args = lsp_json_get(command, "arguments");
     if (status == STATUS_OK && yyjson_is_arr(args)) {
         yyjson_mut_val* copy = yyjson_val_mut_copy(request.json.doc, args);

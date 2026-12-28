@@ -144,8 +144,8 @@ void mouse_state_destroy(MouseState* mouse) {
 [[nodiscard]] static ViewId view_at(const Workspace* workspace, u16 column, u16 row) {
     assert(workspace != nullptr);
 
-    for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_view_next_id(workspace, view_id)) {
+    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_next_view(workspace, view_id)) {
         const View* view = ws_view_const(workspace, view_id);
         if (ws_view_visible(view) && rect_contains(view->rect, column, row)) {
             return view_id;
@@ -202,7 +202,7 @@ void mouse_state_destroy(MouseState* mouse) {
     if (!view_id_eq(target, workspace->focus)) {
         ws_focus_view(workspace, target);
     } else {
-        ws_reset_command_state(workspace);
+        ws_reset_command(workspace);
     }
     return STATUS_OK;
 }
@@ -687,7 +687,7 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(frame != nullptr);
 
     EditCtx context = context_for(workspace, view_id);
-    if (rows == 0 || ws_view_text_rect(context.view).h == 0) {
+    if (rows == 0 || ws_view_rect(context.view).h == 0) {
         return STATUS_OK;
     }
     const LayoutEnv env = editor_layout_env(&context);
@@ -1004,7 +1004,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
         TRY(ins_escape(&context));
     }
     comp_close_popups(workspace);
-    return ws_set_view_buffer(workspace, workspace->focus, buffer_id);
+    return ws_bind_buffer(workspace, workspace->focus, buffer_id);
 }
 
 /**
@@ -1091,7 +1091,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     case MODE_COMMAND:
         if (hit != nullptr && hit->kind == HIT_PROMPT_ITEM) {
             const bool double_click = consume_double_click(&workspace->mouse, event, now_ns);
-            return ex_prompt_click_candidate(workspace, frame, hit->index, double_click);
+            return ex_prompt_click(workspace, frame, hit->index, double_click);
         }
         return STATUS_OK;
     case MODE_NORMAL:

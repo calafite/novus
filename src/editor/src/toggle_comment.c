@@ -34,7 +34,7 @@
     if (has_language) {
         entry = langconf_find(workspace->langconf, language);
     }
-    if (entry != nullptr && langconf_entry_has_comment(entry)) {
+    if (entry != nullptr && langconf_has_comment(entry)) {
         ByteSlice prefix = langconf_entry_comment(entry);
         if (prefix.len == 0U) {
             return false;

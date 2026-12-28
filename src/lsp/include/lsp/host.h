@@ -26,7 +26,7 @@ constexpr u32 LSP_CONFIG_NONE = UINT32_MAX;
 /**
  * configure workspace root markers for language and resynchronize all open buffers.
  */
-[[nodiscard]] ExecStatus lsp_set_root_markers(
+[[nodiscard]] ExecStatus lsp_set_markers(
     Lsp* lsp,
     ByteSlice language,
     const ByteSlice* markers,
@@ -106,12 +106,7 @@ void lsp_stop(Lsp* lsp, ByteSlice language);
 /**
  * remap overlays and synchronize undo or redo transitions using TextSource.
  */
-[[nodiscard]] ExecStatus lsp_on_undo_steps(
-    Lsp* lsp,
-    u32 buffer_id,
-    const UndoStep* steps,
-    u64 count
-);
+[[nodiscard]] ExecStatus lsp_on_steps(Lsp* lsp, u32 buffer_id, const UndoStep* steps, u64 count);
 
 /**
  * send textDocument/didSave when the bound server requested save notifications.

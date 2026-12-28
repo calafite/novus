@@ -113,7 +113,7 @@ static ExecStatus config_slot(Lsp* lsp, ByteSlice language, u32* out_index) {
 /**
  * configure workspace root markers for language and resynchronize all open buffers.
  */
-[[nodiscard]] ExecStatus lsp_set_root_markers(
+[[nodiscard]] ExecStatus lsp_set_markers(
     Lsp* lsp,
     ByteSlice language,
     const ByteSlice* markers,
@@ -426,17 +426,17 @@ static ExecStatus populate_initialize_params(
     yyjson_mut_val* info = yyjson_mut_obj_add_obj(json_doc, params, "clientInfo");
     yyjson_mut_obj_add_str(json_doc, info, "name", "novus");
     yyjson_mut_obj_add_str(json_doc, info, "version", "0.1.0");
-    TRY(lsp_json_obj_add_str(message, params, "rootUri", root_uri));
+    TRY(lsp_json_add_text(message, params, "rootUri", root_uri));
     yyjson_mut_val* folders = yyjson_mut_obj_add_arr(json_doc, params, "workspaceFolders");
     yyjson_mut_val* folder = yyjson_mut_arr_add_obj(json_doc, folders);
-    TRY(lsp_json_obj_add_str(message, folder, "uri", root_uri));
+    TRY(lsp_json_add_text(message, folder, "uri", root_uri));
     u64 slash = 0;
     for (u64 index = 0; index < root.len; index += 1U) {
         if (root.ptr[index] == '/') {
             slash = index + 1U;
         }
     }
-    TRY(lsp_json_obj_add_str(message, folder, "name", slice_drop(root, slash)));
+    TRY(lsp_json_add_text(message, folder, "name", slice_drop(root, slash)));
     yyjson_mut_val* caps = yyjson_mut_obj_add_obj(json_doc, params, "capabilities");
     yyjson_mut_val* general = yyjson_mut_obj_add_obj(json_doc, caps, "general");
     yyjson_mut_val* encs = yyjson_mut_obj_add_arr(json_doc, general, "positionEncodings");
@@ -482,7 +482,7 @@ static ExecStatus send_initialize(Lsp* lsp, u32 index) {
     LspJson message = { 0 };
     yyjson_mut_val* params = nullptr;
     if (status == STATUS_OK) {
-        status = lsp_json_begin_request(&message, id, SLICE_LIT("initialize"), &params);
+        status = lsp_json_request(&message, id, SLICE_LIT("initialize"), &params);
     }
     if (status == STATUS_OK) {
         status =
@@ -878,7 +878,7 @@ bool host_read_capabilities(LspServer* server, yyjson_val* result) {
 [[nodiscard]] ExecStatus host_send_initialized(LspServer* server) {
     LspJson message = { 0 };
     yyjson_mut_val* params = nullptr;
-    ExecStatus status = lsp_json_begin_notification(&message, SLICE_LIT("initialized"), &params);
+    ExecStatus status = lsp_json_notify(&message, SLICE_LIT("initialized"), &params);
     if (status == STATUS_OK) {
         status = lsp_server_send(server, &message);
     }
@@ -892,7 +892,7 @@ bool host_read_capabilities(LspServer* server, yyjson_val* result) {
 [[nodiscard]] ExecStatus host_send_exit(LspServer* server) {
     LspJson message = { 0 };
     yyjson_mut_val* params = nullptr;
-    ExecStatus status = lsp_json_begin_notification(&message, SLICE_LIT("exit"), &params);
+    ExecStatus status = lsp_json_notify(&message, SLICE_LIT("exit"), &params);
     if (status == STATUS_OK) {
         status = lsp_server_send(server, &message);
     }
@@ -928,7 +928,7 @@ static ExecStatus send_shutdown_request(LspServer* server) {
     LspJson message = { 0 };
     yyjson_mut_val* params = nullptr;
     if (status == STATUS_OK) {
-        status = lsp_json_begin_request(&message, id, SLICE_LIT("shutdown"), &params);
+        status = lsp_json_request(&message, id, SLICE_LIT("shutdown"), &params);
     }
     if (status == STATUS_OK) {
         static_cast(void, yyjson_mut_obj_remove_key(message.root, "params"));
@@ -1063,7 +1063,7 @@ void lsp_init(Lsp* lsp) {
 /**
  * bind host document, ui, and edit callbacks to an LSP client instance.
  */
-void lsp_set_host_port(Lsp* lsp, LspHostPort port) {
+void lsp_set_port(Lsp* lsp, LspHostPort port) {
     assert(lsp != nullptr);
     lsp->host = port;
 }

@@ -414,7 +414,7 @@ static void test_multiple_files_open_as_buffers(void) {
 
     BufferId second = ws_buffer_cycle(&fx.ws, fx_view(&fx)->buffer, true);
     keys(&fx, "<C-w>v");
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, second) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, second) == STATUS_OK);
     keys(&fx, "ix<Esc>");
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "first file"));

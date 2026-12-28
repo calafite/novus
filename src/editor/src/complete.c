@@ -520,9 +520,9 @@ static ExecStatus add_words(Workspace* workspace, const EditCtx* edit, const Com
     } else if (status == STATUS_ERR_OVERFLOW) {
         status = STATUS_OK;
     }
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL);
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL);
          status == STATUS_OK && !buffer_id_is_null(id) && pass.added < COMP_WORD_ITEMS_MAX;
-         id = ws_buffer_next_id(workspace, id)) {
+         id = ws_next_buffer(workspace, id)) {
         BufferSlot* slot = ws_buffer(workspace, id);
         if (slot == focus) {
             continue;

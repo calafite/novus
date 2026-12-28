@@ -115,7 +115,7 @@
  * @param workspace workspace owning the newly started job, must not be null.
  * @return success on completion, or a job execution error.
  */
-[[nodiscard]] ExecStatus job_run_first_slice(Workspace* workspace) {
+[[nodiscard]] ExecStatus job_first_slice(Workspace* workspace) {
     assert(workspace != nullptr);
 
     const u64 budget_ns = workspace->job_immediate_ns;
@@ -241,9 +241,9 @@ void job_cancel_view(Workspace* workspace, ViewId view) {
     case JOB_NONE:
         return 0;
     case JOB_SEARCH:
-        return search_job_progress_percent(workspace);
+        return search_job_progress(workspace);
     case JOB_STRUCTURAL:
-        return structural_job_progress_percent(workspace);
+        return structural_job_progress(workspace);
     }
     return 0;
 }

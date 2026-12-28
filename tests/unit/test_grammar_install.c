@@ -533,7 +533,7 @@ static void test_valid_install_loads_redetects_and_highlights(const InstallArgs*
     fx_init_sized(&fx, "", 8, 60);
     BufferId bid = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(json_file), &bid) == STATUS_OK);
-    TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
+    TEST_ASSERT(ws_show_opened(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
     TEST_ASSERT(!grammar_parse_is_active(ws_buffer(&fx.ws, bid)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(&fx.ws, bid)->syntax) == LEXER_JSON);
 
@@ -655,7 +655,7 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         fx_init_sized(&fx, "", 8, 60);
         BufferId bid = BUFFER_NULL;
         TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(go_file), &bid) == STATUS_OK);
-        TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
+        TEST_ASSERT(ws_show_opened(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
         ConfigLoadSpec spec = {
             .languages_path = slice_empty(),
             .rc_path = slice_empty(),
@@ -706,7 +706,7 @@ static void test_autoload_installed_catalog_grammars(const InstallArgs* args) {
         fx_init_sized(&fx, "", 8, 60);
         BufferId bid = BUFFER_NULL;
         TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, slice_from_cstr(gosh_file), &bid) == STATUS_OK);
-        TEST_ASSERT(ws_show_opened_buffer(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
+        TEST_ASSERT(ws_show_opened(&fx.ws, fx.ws.focus, bid) == STATUS_OK);
         ConfigLoadSpec spec = {
             .languages_path = slice_from_cstr(toml_file),
             .rc_path = slice_empty(),

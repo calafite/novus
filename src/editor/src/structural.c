@@ -779,7 +779,7 @@ void structural_job_release(StructJob* job) {
  * @param workspace active workspace, must not be null.
  * @return completion percentage in the range zero through ninety-nine.
  */
-[[nodiscard]] u32 structural_job_progress_percent(const Workspace* workspace) {
+[[nodiscard]] u32 structural_job_progress(const Workspace* workspace) {
     assert(workspace != nullptr);
 
     const StructJob* job = &workspace->job.structural;
@@ -961,7 +961,7 @@ void structural_job_release(StructJob* job) {
     if (status != STATUS_OK) {
         return status;
     }
-    return job_run_first_slice(workspace);
+    return job_first_slice(workspace);
 }
 
 /**
@@ -1007,7 +1007,7 @@ void structural_job_release(StructJob* job) {
     status = structural_begin(workspace, &spec, &error);
     if (status == STATUS_ERR_INVALID) {
         ex_prompt_close(workspace);
-        search_report_invalid_pattern(workspace, error);
+        search_report_invalid(workspace, error);
         return STATUS_OK;
     }
     if (status != STATUS_OK) {
@@ -1016,7 +1016,7 @@ void structural_job_release(StructJob* job) {
     }
 
     if (has_typed) {
-        status = search_commit_last_pattern(workspace, pattern, last_dir(workspace));
+        status = search_commit_pattern(workspace, pattern, last_dir(workspace));
     } else {
         status = STATUS_OK;
     }
@@ -1024,7 +1024,7 @@ void structural_job_release(StructJob* job) {
     if (status != STATUS_OK) {
         return status;
     }
-    return job_run_first_slice(workspace);
+    return job_first_slice(workspace);
 }
 
 /**
@@ -1069,17 +1069,17 @@ void structural_job_release(StructJob* job) {
     RegexError error = { 0 };
     ExecStatus status = structural_begin(workspace, &spec, &error);
     if (status == STATUS_ERR_INVALID) {
-        search_report_invalid_pattern(workspace, error);
+        search_report_invalid(workspace, error);
         return STATUS_ERR_INVALID;
     }
     if (status != STATUS_OK) {
         return status;
     }
     if (has_typed) {
-        status = search_commit_last_pattern(workspace, pattern, last_dir(workspace));
+        status = search_commit_pattern(workspace, pattern, last_dir(workspace));
         if (status != STATUS_OK) {
             return status;
         }
     }
-    return job_run_first_slice(workspace);
+    return job_first_slice(workspace);
 }

@@ -568,7 +568,7 @@ typedef struct {
     tty_set_sigbus(first_path);
     TRY(tty_negotiate(app->tty, app->parser));
     if (!app->ws.options.width_mode_overridden) {
-        ws_set_width_mode(&app->ws, tty_width_mode(app->tty));
+        ws_set_width(&app->ws, tty_width_mode(app->tty));
     }
     ws_resize(&app->ws, tty_rows(app->tty), tty_cols(app->tty));
     return STATUS_OK;

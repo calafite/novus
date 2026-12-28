@@ -114,7 +114,7 @@ static ExecStatus check_write_collision(
     if (status == STATUS_OK) {
         key = byte_buffer_slice(real);
     }
-    BufferId other = ws_buffer_find_path(context->workspace, key);
+    BufferId other = ws_find_path(context->workspace, key);
     byte_buffer_destroy(real);
     if (!buffer_id_is_null(other) && !buffer_id_eq(other, current_id)) {
         ws_set_error(context->workspace, "file already open in another buffer");
@@ -175,8 +175,8 @@ static ExecStatus write_focused(const ExCmdCtx* context, bool then_quit, bool* o
  * @return success when all dirty buffers save cleanly, or the first save error.
  */
 static ExecStatus write_all(Workspace* workspace, Arena* scratch, bool bang) {
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         bool dirty = ws_buffer_dirty(workspace, id);
         bool named = buffer_file_path(slot->buf).len > 0;
@@ -251,8 +251,8 @@ static bool find_buffer_number(Workspace* workspace, ByteSlice target, BufferId*
         return true;
     }
     u64 ordinal = 1U;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         if (ordinal == number) {
             *out_id = id;
             return true;
@@ -284,8 +284,8 @@ static ExecStatus find_buffer_path(
     if (have_real) {
         resolved = byte_buffer_slice(real);
     }
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice file_path = buffer_file_path(slot->buf);
         ByteSlice real_path = byte_buffer_slice(slot->real_path);
@@ -323,8 +323,8 @@ static ExecStatus find_buffer_fuzzy(
 ) {
     BufferId match = BUFFER_NULL;
     u32 matches = 0;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice file_path = buffer_file_path(slot->buf);
         ByteSlice real_path = byte_buffer_slice(slot->real_path);
@@ -431,7 +431,7 @@ static ExecStatus cmd_edit(const ExCmdCtx* context) {
         }
         return status;
     }
-    status = ws_show_opened_buffer(workspace, workspace->focus, id);
+    status = ws_show_opened(workspace, workspace->focus, id);
     if (status == STATUS_OK && workspace->message_len == 0) {
         report_opened(workspace, id);
     }
@@ -499,14 +499,14 @@ static ExecStatus cmd_messages(const ExCmdCtx* context) {
     if (status != STATUS_OK) {
         return status;
     }
-    for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_view_next_id(workspace, view_id)) {
+    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_next_view(workspace, view_id)) {
         bool same_buf = buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id);
         if (!view_id_eq(view_id, workspace->focus) && same_buf) {
-            TRY(ws_set_view_buffer(workspace, view_id, id));
+            TRY(ws_bind_buffer(workspace, view_id, id));
         }
     }
-    return ws_show_opened_buffer(workspace, workspace->focus, id);
+    return ws_show_opened(workspace, workspace->focus, id);
 }
 
 /**
@@ -674,7 +674,7 @@ static ExecStatus cmd_config_errors(const ExCmdCtx* context) {
 static ExecStatus cmd_enew(const ExCmdCtx* context) {
     BufferId id = BUFFER_NULL;
     TRY(ws_new_scratch(context->workspace, &id));
-    return ws_set_view_buffer(context->workspace, context->workspace->focus, id);
+    return ws_bind_buffer(context->workspace, context->workspace->focus, id);
 }
 
 /**
@@ -764,31 +764,31 @@ static ExecStatus cmd_buffer(const ExCmdCtx* context) {
     }
     BufferId target = BUFFER_NULL;
     TRY(resolve_buffer(context->workspace, context->scratch, context->command->args[0], &target));
-    return ws_set_view_buffer(context->workspace, context->workspace->focus, target);
+    return ws_bind_buffer(context->workspace, context->workspace->focus, target);
 }
 
 /**
  * handle :bn and :bnext by cycling forward through open buffers.
  *
  * @param context active command context.
- * @return status from ws_set_view_buffer.
+ * @return status from ws_bind_buffer.
  */
 static ExecStatus cmd_bnext(const ExCmdCtx* context) {
     BufferId current = ws_focused_view_const(context->workspace)->buffer;
     BufferId next = ws_buffer_cycle(context->workspace, current, true);
-    return ws_set_view_buffer(context->workspace, context->workspace->focus, next);
+    return ws_bind_buffer(context->workspace, context->workspace->focus, next);
 }
 
 /**
  * handle :bp and :bprev by cycling backward through open buffers.
  *
  * @param context active command context.
- * @return status from ws_set_view_buffer.
+ * @return status from ws_bind_buffer.
  */
 static ExecStatus cmd_bprev(const ExCmdCtx* context) {
     BufferId current = ws_focused_view_const(context->workspace)->buffer;
     BufferId prev = ws_buffer_cycle(context->workspace, current, false);
-    return ws_set_view_buffer(context->workspace, context->workspace->focus, prev);
+    return ws_bind_buffer(context->workspace, context->workspace->focus, prev);
 }
 
 /**
@@ -1420,8 +1420,8 @@ static ExecStatus push_buffer_id(const ExCompleteCtx* context, u32 raw_id) {
  */
 static ExecStatus complete_buffers(const ExCompleteCtx* context) {
     const Workspace* workspace = context->workspace;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice file_path = buffer_file_path(slot->buf);
         if (file_path.len > 0) {
@@ -1513,7 +1513,7 @@ static ExecStatus complete_map(const ExCompleteCtx* context, u32 token_index) {
     }
     u32 count = keymap_action_count();
     for (u32 index = 0; index < count; index += 1U) {
-        ByteSlice name = keymap_action_name_at(index);
+        ByteSlice name = keymap_table_name(index);
         if (slice_starts_with(name, context->prefix)) {
             TRY(ex_cand_push(context->list, context->frame, name));
         }

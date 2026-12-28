@@ -247,19 +247,19 @@ static void test_name_order_and_plainness(void) {
     TEST_ASSERT(ftree_name_compare(slice_from_cstr("ab"), slice_from_cstr("abc")) < 0);
     TEST_ASSERT(ftree_name_compare(slice_from_cstr("x9y"), slice_from_cstr("x10y")) < 0);
 
-    TEST_ASSERT(ftree_name_is_plain(slice_from_cstr("plain name.txt")));
-    TEST_ASSERT(ftree_name_is_plain(slice_from_cstr("caf\xC3\xA9")));
-    TEST_ASSERT(!ftree_name_is_plain(slice_empty()));
-    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr(".")));
-    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("..")));
-    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("a/b")));
-    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr(
+    TEST_ASSERT(ftree_name_plain(slice_from_cstr("plain name.txt")));
+    TEST_ASSERT(ftree_name_plain(slice_from_cstr("caf\xC3\xA9")));
+    TEST_ASSERT(!ftree_name_plain(slice_empty()));
+    TEST_ASSERT(!ftree_name_plain(slice_from_cstr(".")));
+    TEST_ASSERT(!ftree_name_plain(slice_from_cstr("..")));
+    TEST_ASSERT(!ftree_name_plain(slice_from_cstr("a/b")));
+    TEST_ASSERT(!ftree_name_plain(slice_from_cstr(
         "a\x01"
         "b"
     )));
-    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("a\x1b[0m")));
-    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("bad\xFF")));
-    TEST_ASSERT(!ftree_name_is_plain(slice_from_cstr("c1\xC2\x85")));
+    TEST_ASSERT(!ftree_name_plain(slice_from_cstr("a\x1b[0m")));
+    TEST_ASSERT(!ftree_name_plain(slice_from_cstr("bad\xFF")));
+    TEST_ASSERT(!ftree_name_plain(slice_from_cstr("c1\xC2\x85")));
 }
 
 static void test_fs_wrappers(void) {
@@ -474,7 +474,7 @@ static void test_odd_names_and_depth_cap(void) {
     TEST_ASSERT(ftree_set_root(tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
     TEST_ASSERT(ftree_count(tree) == 3U);
     for (uint32_t i = 0; i < 3U; i += 1U) {
-        TEST_ASSERT(!ftree_name_is_plain(ftree_name(tree, ftree_entry(tree, i))));
+        TEST_ASSERT(!ftree_name_plain(ftree_name(tree, ftree_entry(tree, i))));
     }
     ftree_destroy(tree);
     tmp_remove(&t);
@@ -677,9 +677,9 @@ static void test_scroll_keeps_selection_visible(void) {
     TEST_ASSERT(rows + 2U + fx->ws.reserved_rows + fx->ws.top_rows == 12U);
     keys(fx, "G");
     TEST_ASSERT(selected(&tf) + 1U == ftree_count(model(&tf)));
-    TEST_ASSERT(ftree_scroll_top(model(&tf)) + rows == ftree_count(model(&tf)));
+    TEST_ASSERT(ftree_scroll(model(&tf)) + rows == ftree_count(model(&tf)));
     keys(fx, "gg");
-    TEST_ASSERT(ftree_scroll_top(model(&tf)) == 0U);
+    TEST_ASSERT(ftree_scroll(model(&tf)) == 0U);
     keys(fx, "<PgDn>");
     TEST_ASSERT(selected(&tf) == rows / 2U);
     keys(fx, "<PgUp>");
@@ -687,8 +687,8 @@ static void test_scroll_keeps_selection_visible(void) {
     for (uint32_t i = 0; i < rows + 3U; i += 1U) {
         keys(fx, "j");
     }
-    TEST_ASSERT(selected(&tf) >= ftree_scroll_top(model(&tf)));
-    TEST_ASSERT(selected(&tf) < ftree_scroll_top(model(&tf)) + rows);
+    TEST_ASSERT(selected(&tf) >= ftree_scroll(model(&tf)));
+    TEST_ASSERT(selected(&tf) < ftree_scroll(model(&tf)) + rows);
     fx_render(fx);
     tree_fx_destroy(&tf);
 }

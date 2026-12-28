@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-03
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -116,7 +116,7 @@ void ftree_set_selected(FileTree* tree, u32 index);
  * @param tree file tree handle to inspect, or null.
  * @return current scroll offset, or zero when tree is null.
  */
-[[nodiscard]] u32 ftree_scroll_top(const FileTree* tree);
+[[nodiscard]] u32 ftree_scroll(const FileTree* tree);
 
 /**
  * updates the index of the first scrolled row.
@@ -124,7 +124,7 @@ void ftree_set_selected(FileTree* tree, u32 index);
  * @param tree non-null file tree handle to update.
  * @param index new scroll offset.
  */
-void ftree_set_scroll_top(FileTree* tree, u32 index);
+void ftree_set_scroll(FileTree* tree, u32 index);
 
 /**
  * returns a read-only pointer to the visible entry at index.
@@ -251,7 +251,7 @@ void ftree_collapse(FileTree* tree, u32 index);
  * @param name candidate component name slice.
  * @return true when non-empty, bounded, non-dot, slash-free, and free of control bytes.
  */
-[[nodiscard]] bool ftree_name_is_plain(ByteSlice name);
+[[nodiscard]] bool ftree_name_plain(ByteSlice name);
 
 /**
  * compares two entry names ignoring ASCII case with natural digit-run ordering.

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-03
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -25,7 +25,7 @@ typedef struct {
 /**
  * describes the read-only geometry, tree handle, overlays, and styling for tree_view.
  *
- * overlays holds overlay_count items starting at ftree_scroll_top(tree). hit testing
+ * overlays holds overlay_count items starting at ftree_scroll(tree). hit testing
  * with tree_view_row_at requires only tree, x, y, width, list_rows, and show_chrome.
  */
 typedef struct {

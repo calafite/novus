@@ -632,7 +632,7 @@ static ExecStatus request_completion(Lsp* lsp, u32 trigger_kind, u32 scalar) {
     if (ok && trigger_kind == TRIGGER_KIND_CHARACTER) {
         u8 encoded[4];
         u8 length = utf8_encode(scalar, encoded);
-        ok = lsp_json_obj_add_str(
+        ok = lsp_json_add_text(
                  &request.json, req_ctx, "triggerCharacter", slice_from_parts(encoded, length)
              )
              == STATUS_OK;

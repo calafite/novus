@@ -70,5 +70,5 @@ void msgbuf_publish(Workspace* workspace, const MsgBuf* message) {
     assert(message != nullptr);
     assert(message->len <= EDITOR_MESSAGE_CAP);
 
-    ws_set_message_bytes(workspace, slice_from_parts(message->data, message->len));
+    ws_post_message(workspace, slice_from_parts(message->data, message->len));
 }

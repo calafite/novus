@@ -899,8 +899,8 @@ static void plan_destroy(ApplyPlan* plan) {
     if (preferred_valid) {
         return preferred;
     }
-    for (ViewId id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(workspace, id)) {
+    for (ViewId id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(workspace, id)) {
         if (buffer_id_eq(ws_view_const(workspace, id)->buffer, buffer)) {
             return id;
         }

@@ -260,7 +260,7 @@ static void set_message_impl(Workspace* workspace, ByteSlice text, bool is_error
  * @param workspace non-null workspace handle.
  * @param text message bytes to copy and record in history.
  */
-void ws_set_message_bytes(Workspace* workspace, ByteSlice text) {
+void ws_post_message(Workspace* workspace, ByteSlice text) {
     set_message_impl(workspace, text, false);
 }
 
@@ -271,7 +271,7 @@ void ws_set_message_bytes(Workspace* workspace, ByteSlice text) {
  * @param text zero-terminated error text.
  */
 void ws_set_error(Workspace* workspace, const char* text) {
-    ws_set_error_bytes(workspace, slice_from_cstr(text));
+    ws_post_error(workspace, slice_from_cstr(text));
 }
 
 /**
@@ -280,7 +280,7 @@ void ws_set_error(Workspace* workspace, const char* text) {
  * @param workspace non-null workspace handle.
  * @param text error message bytes to copy and record in history.
  */
-void ws_set_error_bytes(Workspace* workspace, ByteSlice text) {
+void ws_post_error(Workspace* workspace, ByteSlice text) {
     set_message_impl(workspace, text, true);
 }
 
@@ -291,7 +291,7 @@ void ws_set_error_bytes(Workspace* workspace, ByteSlice text) {
  * @param text zero-terminated message text.
  */
 void ws_set_message(Workspace* workspace, const char* text) {
-    ws_set_message_bytes(workspace, slice_from_cstr(text));
+    ws_post_message(workspace, slice_from_cstr(text));
 }
 
 /**
@@ -299,7 +299,7 @@ void ws_set_message(Workspace* workspace, const char* text) {
  *
  * @param workspace non-null workspace handle.
  */
-void ws_reset_command_state(Workspace* workspace) {
+void ws_reset_command(Workspace* workspace) {
     workspace->count = 0;
     workspace->reg = REG_DEFAULT;
     workspace->reg_char = 0;
@@ -360,7 +360,7 @@ void ws_resize(Workspace* workspace, u16 rows, u16 cols) {
  * @param workspace non-null workspace handle.
  * @param reserved_rows number of bottom rows reserved for status or prompt UI.
  */
-void ws_set_reserved_rows(Workspace* workspace, u16 reserved_rows) {
+void ws_reserve_rows(Workspace* workspace, u16 reserved_rows) {
     assert(workspace != nullptr);
     workspace->reserved_rows = reserved_rows;
     clear_view_caches(workspace);
@@ -373,7 +373,7 @@ void ws_set_reserved_rows(Workspace* workspace, u16 reserved_rows) {
  * @param workspace non-null workspace handle.
  * @param mode character width calculation mode to apply.
  */
-void ws_set_width_mode(Workspace* workspace, WidthMode mode) {
+void ws_set_width(Workspace* workspace, WidthMode mode) {
     assert(workspace != nullptr);
     workspace->options.layout.width_mode = mode;
     for (u32 slot = ws_pool_next(workspace->views, 0); slot != 0;
@@ -390,10 +390,10 @@ void ws_set_width_mode(Workspace* workspace, WidthMode mode) {
  * @param workspace non-null workspace handle.
  * @param mode character width calculation mode to lock in.
  */
-void ws_override_width_mode(Workspace* workspace, WidthMode mode) {
+void ws_override_width(Workspace* workspace, WidthMode mode) {
     assert(workspace != nullptr);
     workspace->options.width_mode_overridden = true;
-    ws_set_width_mode(workspace, mode);
+    ws_set_width(workspace, mode);
 }
 
 /**
@@ -457,10 +457,10 @@ static void apply_lang_opts(Workspace* workspace, BufferSlot* slot) {
  *
  * @param workspace non-null workspace handle.
  */
-void ws_refresh_language_options(Workspace* workspace) {
+void ws_refresh_language(Workspace* workspace) {
     assert(workspace != nullptr);
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         apply_lang_opts(workspace, ws_slot_mut(workspace, id));
     }
 }
@@ -488,7 +488,7 @@ bool ws_buffer_expandtab(const Workspace* workspace, const BufferSlot* slot) {
  * @param tabstop fallback tabstop width when expandtab indentation is not overridden.
  * @return effective indentation width in columns.
  */
-u32 ws_buffer_indent_width(const Workspace* workspace, const BufferSlot* slot, u32 tabstop) {
+u32 ws_indent_width(const Workspace* workspace, const BufferSlot* slot, u32 tabstop) {
     assert(workspace != nullptr);
     static_cast(void, workspace);
     if (slot->indent.set && slot->indent.expandtab) {
@@ -506,7 +506,7 @@ u32 ws_buffer_indent_width(const Workspace* workspace, const BufferSlot* slot, u
  * @param kind built-in lexer kind used when grammar is GRAMMAR_NULL.
  * @return success status STATUS_OK, or a grammar attach error.
  */
-[[nodiscard]] ExecStatus ws_set_buffer_language(
+[[nodiscard]] ExecStatus ws_set_language(
     Workspace* workspace,
     BufferSlot* slot,
     GrammarId grammar,
@@ -598,7 +598,7 @@ static ExecStatus detect_syntax(Workspace* workspace, BufferSlot* slot, ByteSlic
     if (grammar_id_is_null(grammar)) {
         kind = syntax_detect(slot->buf, path);
     }
-    return ws_set_buffer_language(workspace, slot, grammar, kind);
+    return ws_set_language(workspace, slot, grammar, kind);
 }
 
 /**
@@ -628,8 +628,8 @@ static void clear_grammar_hint(Workspace* workspace) {
  */
 [[nodiscard]] ExecStatus ws_redetect_syntax(Workspace* workspace) {
     assert(workspace != nullptr);
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         BufferSlot* slot = ws_slot_mut(workspace, id);
         if (slot->syntax_overridden) {
             continue;
@@ -818,7 +818,7 @@ u32 ws_buffer_count(const Workspace* workspace) {
  * @param after previous buffer identifier, or BUFFER_NULL for the first live buffer.
  * @return next live buffer identifier, or BUFFER_NULL at the end.
  */
-BufferId ws_buffer_next_id(const Workspace* workspace, BufferId after) {
+BufferId ws_next_buffer(const Workspace* workspace, BufferId after) {
     assert(workspace != nullptr);
     return (BufferId){ .raw = ws_pool_next(workspace->buffers, after.raw) };
 }
@@ -856,10 +856,10 @@ BufferId ws_buffer_cycle(const Workspace* workspace, BufferId from, bool forward
  * @param real_path symlink-resolved absolute path to match.
  * @return matching buffer identifier, or BUFFER_NULL when absent.
  */
-BufferId ws_buffer_find_path(const Workspace* workspace, ByteSlice real_path) {
+BufferId ws_find_path(const Workspace* workspace, ByteSlice real_path) {
     assert(workspace != nullptr);
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         ByteSlice have = byte_buffer_slice(ws_slot_ref(workspace, id)->real_path);
         if (have.len > 0 && slice_eq(have, real_path)) {
             return id;
@@ -905,8 +905,8 @@ bool ws_focused_dirty(const Workspace* workspace) {
  */
 u32 ws_dirty_count(const Workspace* workspace) {
     u32 dirty = 0;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         if (ws_buffer_dirty(workspace, id)) {
             dirty += 1U;
         }
@@ -1027,7 +1027,7 @@ static ExecStatus load_new_file(
         byte_buffer_destroy(real);
         return status;
     }
-    BufferId found = ws_buffer_find_path(workspace, byte_buffer_slice(real));
+    BufferId found = ws_find_path(workspace, byte_buffer_slice(real));
     if (!buffer_id_is_null(found)) {
         byte_buffer_destroy(real);
         *out_id = found;
@@ -1159,10 +1159,10 @@ static ExecStatus open_reload_buf(
     gsign_slot_mark_stale(&slot->signs);
     grammar_parse_reset(slot->gparse);
     TRY(slot_attach_obs(workspace, slot));
-    for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_view_next_id(workspace, view_id)) {
+    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_next_view(workspace, view_id)) {
         if (buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {
-            TRY(ws_set_view_buffer(workspace, view_id, id));
+            TRY(ws_bind_buffer(workspace, view_id, id));
         }
     }
     return lsp_sync_buffer(&workspace->lsp, id.raw);
@@ -1290,7 +1290,7 @@ u32 ws_view_count(const Workspace* workspace) {
  * @param after previous view identifier, or VIEW_NULL for the first live view.
  * @return next live view identifier, or VIEW_NULL at the end.
  */
-ViewId ws_view_next_id(const Workspace* workspace, ViewId after) {
+ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     assert(workspace != nullptr);
     return (ViewId){ .raw = ws_pool_next(workspace->views, after.raw) };
 }
@@ -1303,7 +1303,7 @@ ViewId ws_view_next_id(const Workspace* workspace, ViewId after) {
  * @param buffer live buffer identifier to display.
  * @return success status STATUS_OK, or an allocation error.
  */
-[[nodiscard]] ExecStatus ws_set_view_buffer(Workspace* workspace, ViewId view, BufferId buffer) {
+[[nodiscard]] ExecStatus ws_bind_buffer(Workspace* workspace, ViewId view, BufferId buffer) {
     assert(workspace != nullptr);
     assert(!ws_slot_mut(workspace, ws_view(workspace, view)->buffer)->group_open);
     SelectionSet* fresh = nullptr;
@@ -1333,7 +1333,7 @@ ViewId ws_view_next_id(const Workspace* workspace, ViewId after) {
     target->anchor = (ScrollAnchor){ 0 };
     layout_cache_invalidate_all(target->cache);
     if (view_id_eq(view, workspace->focus)) {
-        ws_reset_command_state(workspace);
+        ws_reset_command(workspace);
     }
     return STATUS_OK;
 }
@@ -1353,8 +1353,8 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
     if (ws_buffer_dirty(workspace, id) || buffer_total_bytes(slot->buf) > 0) {
         return false;
     }
-    for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_view_next_id(workspace, view_id)) {
+    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_next_view(workspace, view_id)) {
         if (buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {
             return false;
         }
@@ -1370,10 +1370,10 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
  * @param buffer buffer identifier to display.
  * @return success status STATUS_OK, or an error status on failure.
  */
-[[nodiscard]] ExecStatus ws_show_opened_buffer(Workspace* workspace, ViewId view, BufferId buffer) {
+[[nodiscard]] ExecStatus ws_show_opened(Workspace* workspace, ViewId view, BufferId buffer) {
     assert(workspace != nullptr);
     BufferId previous = ws_view_const(workspace, view)->buffer;
-    TRY(ws_set_view_buffer(workspace, view, buffer));
+    TRY(ws_bind_buffer(workspace, view, buffer));
     if (buffer_id_eq(previous, buffer) || !pristine_scratch(workspace, previous)) {
         return STATUS_OK;
     }
@@ -1438,10 +1438,10 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
     if (buffer_id_eq(replacement, id)) {
         TRY(ws_new_scratch(workspace, &replacement));
     }
-    for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_view_next_id(workspace, view_id)) {
+    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_next_view(workspace, view_id)) {
         if (buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {
-            TRY(ws_set_view_buffer(workspace, view_id, replacement));
+            TRY(ws_bind_buffer(workspace, view_id, replacement));
         }
     }
     slot_destroy(workspace, id);
@@ -1510,8 +1510,8 @@ static ExecStatus remap_one(Workspace* workspace, View* view, const ChangeSet* c
     }
     TRY(job_remap_changes(workspace, buffer, changes));
     TRY(filter_remap_changes(workspace, buffer, changes));
-    for (ViewId id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(workspace, id)) {
+    for (ViewId id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(workspace, id)) {
         View* view = ws_view(workspace, id);
         if (view_id_eq(id, skip) || !buffer_id_eq(view->buffer, buffer)) {
             continue;
@@ -1563,7 +1563,7 @@ static ExecStatus remap_one_steps(
  * @param count number of entries in steps.
  * @return success status STATUS_OK, or a remap error.
  */
-[[nodiscard]] ExecStatus ws_remap_views_steps(
+[[nodiscard]] ExecStatus ws_remap_steps(
     Workspace* workspace,
     BufferId buffer,
     ViewId skip,
@@ -1572,14 +1572,14 @@ static ExecStatus remap_one_steps(
 ) {
     assert(workspace != nullptr);
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
-    TRY(lsp_on_undo_steps(&workspace->lsp, buffer.raw, steps, count));
+    TRY(lsp_on_steps(&workspace->lsp, buffer.raw, steps, count));
     TRY(words_on_steps(&slot->words, slot->buf, steps, count));
     jumps_map_steps(&workspace->jumps, buffer.raw, buffer_undo_tree(slot->buf), steps, count);
     comp_close_popups(workspace);
     TRY(job_remap_steps(workspace, buffer, steps, count));
     TRY(filter_remap_steps(workspace, buffer, steps, count));
-    for (ViewId id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(workspace, id)) {
+    for (ViewId id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(workspace, id)) {
         View* view = ws_view(workspace, id);
         if (view_id_eq(id, skip) || !buffer_id_eq(view->buffer, buffer)) {
             continue;

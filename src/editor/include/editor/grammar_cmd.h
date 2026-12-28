@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -80,7 +80,7 @@ typedef struct {
  * @param spec catalog specification supplying default extension and shebang rules.
  * @return success or an error from rule registration.
  */
-[[nodiscard]] ExecStatus gcmd_apply_spec_rules(
+[[nodiscard]] ExecStatus gcmd_apply_spec(
     Workspace* workspace,
     GrammarId grammar_id,
     const GrammarSpec* spec

@@ -423,7 +423,7 @@ static void test_closing_buffer_cancels_batch(void) {
     int32_t pid = process_pid(ffx_target(&fx, 0)->proc);
     BufferId other = BUFFER_NULL;
     TEST_ASSERT(ws_new_scratch(&fx.ws, &other) == STATUS_OK);
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
     TEST_ASSERT(editor_has_filter(&fx.ws));
     TEST_ASSERT(view_id_is_null(fx.ws.filter.view));
     TEST_ASSERT(ws_close_buffer(&fx.ws, doomed, true) == STATUS_OK);
@@ -440,7 +440,7 @@ static void test_buffer_without_view_discards_result(void) {
     keys(&fx, "|tr a-z A-Z<CR>");
     BufferId other = BUFFER_NULL;
     TEST_ASSERT(ws_new_scratch(&fx.ws, &other) == STATUS_OK);
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
     drain(&fx);
     TEST_ASSERT(fx_message_is(&fx, "filter discarded: buffer is not shown"));
     expect_text_at((uint32_t)__LINE__, ws_buffer_const(&fx.ws, first)->buf, "abc\n");

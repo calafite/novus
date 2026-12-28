@@ -68,7 +68,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot) {
  * @param workspace active workspace, must not be null.
  * @param error regular expression error kind and failing offset.
  */
-void search_report_invalid_pattern(Workspace* workspace, RegexError error) {
+void search_report_invalid(Workspace* workspace, RegexError error) {
     assert(workspace != nullptr);
 
     MsgBuf message = { .len = 0 };
@@ -615,7 +615,7 @@ void search_job_release(SearchJob* job) {
  * @param workspace active workspace, must not be null.
  * @return completion percentage in the range zero through ninety-nine.
  */
-[[nodiscard]] u32 search_job_progress_percent(const Workspace* workspace) {
+[[nodiscard]] u32 search_job_progress(const Workspace* workspace) {
     assert(workspace != nullptr);
 
     const SearchJob* job = &workspace->job.search;
@@ -728,7 +728,7 @@ void search_job_release(SearchJob* job) {
  * @param direction associated search direction.
  * @return success on completion, or an out-of-memory error.
  */
-[[nodiscard]] ExecStatus search_commit_last_pattern(
+[[nodiscard]] ExecStatus search_commit_pattern(
     Workspace* workspace,
     ByteSlice pattern,
     RegexDir direction
@@ -867,7 +867,7 @@ void search_job_release(SearchJob* job) {
     if (status != STATUS_OK) {
         return status;
     }
-    return job_run_first_slice(workspace);
+    return job_first_slice(workspace);
 }
 
 /**
@@ -914,7 +914,7 @@ void search_job_release(SearchJob* job) {
     status = search_begin(workspace, &spec, &error);
     if (status == STATUS_ERR_INVALID) {
         ex_prompt_close(workspace);
-        search_report_invalid_pattern(workspace, error);
+        search_report_invalid(workspace, error);
         return STATUS_OK;
     }
     if (status != STATUS_OK) {
@@ -923,7 +923,7 @@ void search_job_release(SearchJob* job) {
     }
 
     if (has_typed) {
-        status = search_commit_last_pattern(workspace, pattern, dir);
+        status = search_commit_pattern(workspace, pattern, dir);
     } else {
         status = STATUS_OK;
     }
@@ -932,7 +932,7 @@ void search_job_release(SearchJob* job) {
     if (status != STATUS_OK) {
         return status;
     }
-    return job_run_first_slice(workspace);
+    return job_first_slice(workspace);
 }
 
 /**
@@ -972,13 +972,13 @@ void search_job_release(SearchJob* job) {
     RegexError error = { 0 };
     const ExecStatus status = search_begin(workspace, &spec, &error);
     if (status == STATUS_ERR_INVALID) {
-        search_report_invalid_pattern(workspace, error);
+        search_report_invalid(workspace, error);
         return STATUS_OK;
     }
     if (status != STATUS_OK) {
         return status;
     }
-    return job_run_first_slice(workspace);
+    return job_first_slice(workspace);
 }
 
 /**
@@ -1079,7 +1079,7 @@ void search_job_release(SearchJob* job) {
 
     const u64 escaped_length = escape_pattern(slice_from_parts(source, length), escaped);
     const ByteSlice pattern = slice_from_parts(escaped, escaped_length);
-    status = search_commit_last_pattern(workspace, pattern, REGEX_DIR_FORWARD);
+    status = search_commit_pattern(workspace, pattern, REGEX_DIR_FORWARD);
     if (status != STATUS_OK) {
         return status;
     }

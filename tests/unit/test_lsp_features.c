@@ -727,7 +727,7 @@ static void rename_case(const char* enc) {
     FX_TEXT(&t.fx, "qux bar\nqux\n");
     TEST_ASSERT(message_has(&t, "2 files changed"));
     arena_reset(t.fx.frame);
-    BufferId other = ws_buffer_find_path(&t.fx.ws, slice_from_cstr(bpath));
+    BufferId other = ws_find_path(&t.fx.ws, slice_from_cstr(bpath));
     TEST_ASSERT(!buffer_id_is_null(other) && ws_buffer_dirty(&t.fx.ws, other));
     keys(&t.fx, "u");
     FX_TEXT(&t.fx, "foo bar\nfoo\n");

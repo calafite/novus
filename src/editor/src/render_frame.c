@@ -1740,7 +1740,7 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
 ) {
     PickerState* picker = &workspace->picker;
     u32 match_count = picker_match_count(picker);
-    u32 list_rows = picker_visible_list_rows(workspace->rows, workspace->cols);
+    u32 list_rows = picker_visible_rows(workspace->rows, workspace->cols);
     clamp_picker_scroll(picker, match_count, list_rows);
     if (workspace->rows < 5U || workspace->cols < 12U) {
         return render_picker_compact(workspace, grid, out_cursor);
@@ -1830,8 +1830,8 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
     BufferId focused = ws_focused_view_const(workspace)->buffer;
     u32 active_index = 0U;
     u32 count = 0U;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice path = buffer_file_path(slot->buf);
         IconId icon = ICON_FILE_GENERIC;
@@ -1906,8 +1906,8 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
 ) {
     TreeRowOverlay overlay = { 0 };
     BufferId focused = ws_focused_view_const(workspace)->buffer;
-    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(workspace, id)) {
+    for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         ByteSlice real = byte_buffer_slice(slot->real_path);
         if (real.len == 0U || !tree_path_covers(path, real, is_dir)) {
@@ -1943,11 +1943,11 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
         return STATUS_OK;
     }
     u16 height = narrow_u16(static_cast(u32, workspace->rows) - taken);
-    tree_scroll_selected_into_view(workspace);
+    tree_reveal_selected(workspace);
     const FileTree* tree = workspace->tree.model;
     u32 list_rows = tree_list_rows(workspace);
     u32 count = ftree_count(tree);
-    u32 scroll_top = ftree_scroll_top(tree);
+    u32 scroll_top = ftree_scroll(tree);
     u32 overlay_count = 0U;
     TreeRowOverlay* overlays = nullptr;
     if (scroll_top < count && list_rows > 0U) {
@@ -2016,8 +2016,8 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
         return STATUS_OK;
     }
     TRY(render_tabline_view(workspace, grid, frame));
-    for (ViewId id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(id);
-         id = ws_view_next_id(workspace, id)) {
+    for (ViewId id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(workspace, id)) {
         TRY(render_view(workspace, id, grid, frame, out_cursor));
     }
     TRY(render_borders(workspace, grid));

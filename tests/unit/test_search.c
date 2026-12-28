@@ -697,7 +697,7 @@ static void test_closing_view_or_buffer_cancels_job(void) {
     TEST_ASSERT(editor_has_jobs(&fx.ws));
     BufferId other = BUFFER_NULL;
     TEST_ASSERT(ws_new_scratch(&fx.ws, &other) == STATUS_OK);
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, other) == STATUS_OK);
     TEST_ASSERT(!editor_has_jobs(&fx.ws));
     fx_destroy(&fx);
 }

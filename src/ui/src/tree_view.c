@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-03
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "ui/tree_view.h"
 
@@ -84,7 +84,7 @@ static u16 list_first_row(const TreeViewModel* model) {
  * returns the overlay flags for the visible row at offset from scroll_top.
  *
  * @param model non-null tree view model.
- * @param row_offset zero-based offset from ftree_scroll_top(model->tree).
+ * @param row_offset zero-based offset from ftree_scroll(model->tree).
  * @return overlay flags, or all false when overlays is null or shorter.
  */
 static TreeRowOverlay overlay_at(const TreeViewModel* model, u32 row_offset) {
@@ -311,7 +311,7 @@ static ExecStatus draw_entry_icon(UiRow* row, const PaneContext* pane, const Ent
  *
  * @param pane non-null pane context.
  * @param target_row zero-based grid row to draw.
- * @param row_offset zero-based offset from ftree_scroll_top(pane->model->tree).
+ * @param row_offset zero-based offset from ftree_scroll(pane->model->tree).
  * @param guides non-null ancestor continuation flags.
  * @return execution status; STATUS_OK on success or error status.
  */
@@ -322,7 +322,7 @@ static ExecStatus draw_entry(
     const GuideState* guides
 ) {
     const TreeViewModel* model = pane->model;
-    u32 entry_index = ftree_scroll_top(model->tree) + row_offset;
+    u32 entry_index = ftree_scroll(model->tree) + row_offset;
     EntryStyle style = resolve_entry_style(model, entry_index, overlay_at(model, row_offset));
     UiRow row = make_pane_row(pane, target_row);
     TRY(
@@ -431,7 +431,7 @@ static ExecStatus draw_empty(const PaneContext* pane, u16 target_row) {
     if (row < first || static_cast(u32, row) - first >= model->list_rows) {
         return false;
     }
-    u32 index = ftree_scroll_top(model->tree) + (static_cast(u32, row) - first);
+    u32 index = ftree_scroll(model->tree) + (static_cast(u32, row) - first);
     if (index >= ftree_count(model->tree)) {
         return false;
     }
@@ -469,7 +469,7 @@ static ExecStatus draw_empty(const PaneContext* pane, u16 target_row) {
         }
         return STATUS_OK;
     }
-    u32 scroll_top = ftree_scroll_top(model->tree);
+    u32 scroll_top = ftree_scroll(model->tree);
     GuideState guides = { 0 };
     u32 pre_limit = min_u32(scroll_top, count);
     for (u32 step = 0U; step < pre_limit; step += 1U) {

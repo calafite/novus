@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "config/format.h"
 
@@ -94,7 +94,7 @@ void format_state_destroy(FormatState* state) {
 /**
  * return the language server request id associated with the active format.
  */
-[[nodiscard]] u64 format_state_request_id(const FormatState* state) {
+[[nodiscard]] u64 format_request_id(const FormatState* state) {
     if (state == nullptr) {
         return 0ULL;
     }
@@ -104,7 +104,7 @@ void format_state_destroy(FormatState* state) {
 /**
  * return the monotonic deadline in nanoseconds for the active format wait.
  */
-[[nodiscard]] u64 format_state_deadline_ns(const FormatState* state) {
+[[nodiscard]] u64 format_deadline_ns(const FormatState* state) {
     if (state == nullptr) {
         return 0ULL;
     }
@@ -114,7 +114,7 @@ void format_state_destroy(FormatState* state) {
 /**
  * override the monotonic deadline for the active format wait.
  */
-void format_state_set_deadline(FormatState* state, u64 deadline_ns) {
+void format_set_deadline(FormatState* state, u64 deadline_ns) {
     if (state == nullptr) {
         return;
     }
@@ -151,7 +151,7 @@ void format_state_begin(FormatState* state, const FormatBeginSpec* spec) {
 /**
  * record the language server request id on an active waiting format state.
  */
-void format_state_set_request(FormatState* state, u64 request_id) {
+void format_set_request(FormatState* state, u64 request_id) {
     assert(state != nullptr);
     state->request_id = request_id;
 }
@@ -159,7 +159,7 @@ void format_state_set_request(FormatState* state, u64 request_id) {
 /**
  * mark a waiting external formatter request ready when buffer_id matches.
  */
-bool format_state_finish_external(FormatState* state, u32 buffer_id, bool formatted) {
+bool format_external_done(FormatState* state, u32 buffer_id, bool formatted) {
     if (state == nullptr || state->phase != FMTSAVE_WAITING) {
         return false;
     }
@@ -174,7 +174,7 @@ bool format_state_finish_external(FormatState* state, u32 buffer_id, bool format
 /**
  * mark a waiting LSP formatter request ready when buffer_id matches.
  */
-bool format_state_finish_lsp(FormatState* state, u32 buffer_id, bool formatted) {
+bool format_lsp_done(FormatState* state, u32 buffer_id, bool formatted) {
     if (state == nullptr || state->phase != FMTSAVE_WAITING) {
         return false;
     }
@@ -189,11 +189,7 @@ bool format_state_finish_lsp(FormatState* state, u32 buffer_id, bool formatted) 
 /**
  * consume a ready or timed-out format state into out_info and reset to idle.
  */
-[[nodiscard]] bool format_state_take_ready(
-    FormatState* state,
-    u64 now_ns,
-    FormatDoneInfo* out_info
-) {
+[[nodiscard]] bool format_take_ready(FormatState* state, u64 now_ns, FormatDoneInfo* out_info) {
     assert(out_info != nullptr);
     if (state == nullptr || state->phase == FMTSAVE_IDLE) {
         return false;
@@ -241,7 +237,7 @@ bool format_state_finish_lsp(FormatState* state, u32 buffer_id, bool formatted) 
     bool prefer = false;
     if (entry != nullptr) {
         external = langconf_entry_formatter(entry).len > 0U;
-        prefer = langconf_entry_prefer_formatter(entry);
+        prefer = langconf_prefers_tool(entry);
     }
     bool lsp_ready = port.format.can_lsp_format(port.context);
     if (external) {
@@ -259,7 +255,7 @@ bool format_state_finish_lsp(FormatState* state, u32 buffer_id, bool formatted) 
  * format the focused buffer via external formatter or language server.
  */
 [[nodiscard]] ExecStatus config_format(ConfigPort port) {
-    assert(config_port_is_valid(port));
+    assert(config_port_valid(port));
     const FormatState* state = port.format.state_const(port.context);
     if (format_state_phase(state) != FMTSAVE_IDLE) {
         port.runtime.post_message(port.context, SLICE_LIT("a format-on-save write is pending"));
@@ -307,7 +303,7 @@ bool format_state_finish_lsp(FormatState* state, u32 buffer_id, bool formatted) 
     case ROUTE_LSP: {
         u64 request_id = 0ULL;
         ExecStatus status = port.format.request_lsp_format(port.context, &request_id);
-        format_state_set_request(state, request_id);
+        format_set_request(state, request_id);
         *out_deferred = status == STATUS_OK && request_id != 0ULL;
         return status;
     }
@@ -326,12 +322,12 @@ bool format_state_finish_lsp(FormatState* state, u32 buffer_id, bool formatted) 
     bool then_quit,
     bool* out_deferred
 ) {
-    assert(config_port_is_valid(port));
+    assert(config_port_valid(port));
     assert(out_deferred != nullptr);
     *out_deferred = false;
     ConfigBufferInfo info = { 0 };
     const LangEntry* entry = focused_entry(port, &info);
-    if (entry == nullptr || !langconf_entry_format_on_save(entry)) {
+    if (entry == nullptr || !langconf_autosave(entry)) {
         return STATUS_OK;
     }
     FormatState* state = port.format.state(port.context);
@@ -358,33 +354,29 @@ bool format_state_finish_lsp(FormatState* state, u32 buffer_id, bool formatted) 
  * notify format-on-save that an external formatter finished for buffer_id.
  */
 void config_format_done(ConfigPort port, u32 buffer_id, bool formatted) {
-    assert(config_port_is_valid(port));
-    static_cast(
-        void, format_state_finish_external(port.format.state(port.context), buffer_id, formatted)
-    );
+    assert(config_port_valid(port));
+    static_cast(void, format_external_done(port.format.state(port.context), buffer_id, formatted));
 }
 
 /**
  * notify format-on-save that an LSP formatter finished for buffer_id.
  */
 void config_format_lsp_done(ConfigPort port, u32 buffer_id, bool formatted) {
-    assert(config_port_is_valid(port));
-    static_cast(
-        void, format_state_finish_lsp(port.format.state(port.context), buffer_id, formatted)
-    );
+    assert(config_port_valid(port));
+    static_cast(void, format_lsp_done(port.format.state(port.context), buffer_id, formatted));
 }
 
 /**
  * return milliseconds until format servicing is due, or -1 when idle.
  */
 [[nodiscard]] i32 config_format_timeout_ms(ConfigPort port, u64 now_ns) {
-    assert(config_port_is_valid(port));
+    assert(config_port_valid(port));
     const FormatState* state = port.format.state_const(port.context);
     FmtSavePhase phase = format_state_phase(state);
     if (phase == FMTSAVE_IDLE) {
         return -1;
     }
-    u64 deadline = format_state_deadline_ns(state);
+    u64 deadline = format_deadline_ns(state);
     if (phase == FMTSAVE_READY || now_ns >= deadline) {
         return 0;
     }
@@ -434,10 +426,10 @@ static void report_save(ConfigPort port, ExecStatus status, bool formatted, bool
  * save the buffer of a finished or timed-out format-on-save write.
  */
 [[nodiscard]] ExecStatus config_format_service(ConfigPort port, Arena* scratch, u64 now_ns) {
-    assert(config_port_is_valid(port));
+    assert(config_port_valid(port));
     FormatState* state = port.format.state(port.context);
     FormatDoneInfo done = { 0 };
-    if (!format_state_take_ready(state, now_ns, &done)) {
+    if (!format_take_ready(state, now_ns, &done)) {
         return STATUS_OK;
     }
     if (done.timed_out) {

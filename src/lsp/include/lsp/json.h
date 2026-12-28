@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -26,7 +26,7 @@ const yyjson_alc* lsp_json_alc(void);
  *
  * caller must call lsp_json_free whether or not serialization succeeds.
  */
-[[nodiscard]] ExecStatus lsp_json_begin_request(
+[[nodiscard]] ExecStatus lsp_json_request(
     LspJson* json,
     u64 id,
     ByteSlice method,
@@ -38,7 +38,7 @@ const yyjson_alc* lsp_json_alc(void);
  *
  * caller must call lsp_json_free whether or not serialization succeeds.
  */
-[[nodiscard]] ExecStatus lsp_json_begin_notification(
+[[nodiscard]] ExecStatus lsp_json_notify(
     LspJson* json,
     ByteSlice method,
     yyjson_mut_val** out_params
@@ -47,7 +47,7 @@ const yyjson_alc* lsp_json_alc(void);
 /**
  * begin a JSON-RPC response envelope copying id and initializing result to null.
  */
-[[nodiscard]] ExecStatus lsp_json_begin_response(LspJson* json, yyjson_val* id);
+[[nodiscard]] ExecStatus lsp_json_response(LspJson* json, yyjson_val* id);
 
 /**
  * replace the response result member with a JSON-RPC error object.
@@ -72,7 +72,7 @@ yyjson_mut_val* lsp_json_str(LspJson* json, ByteSlice text);
 /**
  * copy a byte slice as a named string member on obj.
  */
-[[nodiscard]] ExecStatus lsp_json_obj_add_str(
+[[nodiscard]] ExecStatus lsp_json_add_text(
     LspJson* json,
     yyjson_mut_val* obj,
     const char* key,

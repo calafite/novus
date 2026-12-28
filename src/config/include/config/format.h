@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -64,17 +64,17 @@ void format_state_destroy(FormatState* state);
 /**
  * return the language server request id associated with the active format.
  */
-[[nodiscard]] u64 format_state_request_id(const FormatState* state);
+[[nodiscard]] u64 format_request_id(const FormatState* state);
 
 /**
  * return the monotonic deadline in nanoseconds for the active format wait.
  */
-[[nodiscard]] u64 format_state_deadline_ns(const FormatState* state);
+[[nodiscard]] u64 format_deadline_ns(const FormatState* state);
 
 /**
  * override the monotonic deadline for the active format wait.
  */
-void format_state_set_deadline(FormatState* state, u64 deadline_ns);
+void format_set_deadline(FormatState* state, u64 deadline_ns);
 
 /**
  * reset the format-on-save state machine back to FMTSAVE_IDLE.
@@ -89,23 +89,19 @@ void format_state_begin(FormatState* state, const FormatBeginSpec* spec);
 /**
  * record the language server request id on an active waiting format state.
  */
-void format_state_set_request(FormatState* state, u64 request_id);
+void format_set_request(FormatState* state, u64 request_id);
 
 /**
  * mark a waiting external formatter request ready when buffer_id matches.
  */
-bool format_state_finish_external(FormatState* state, u32 buffer_id, bool formatted);
+bool format_external_done(FormatState* state, u32 buffer_id, bool formatted);
 
 /**
  * mark a waiting LSP formatter request ready when buffer_id matches.
  */
-bool format_state_finish_lsp(FormatState* state, u32 buffer_id, bool formatted);
+bool format_lsp_done(FormatState* state, u32 buffer_id, bool formatted);
 
 /**
  * consume a ready or timed-out format state into out_info and reset to idle.
  */
-[[nodiscard]] bool format_state_take_ready(
-    FormatState* state,
-    u64 now_ns,
-    FormatDoneInfo* out_info
-);
+[[nodiscard]] bool format_take_ready(FormatState* state, u64 now_ns, FormatDoneInfo* out_info);

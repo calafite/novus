@@ -260,7 +260,7 @@ void lsp_init(Lsp* lsp);
 /**
  * bind host document, ui, and edit callbacks to an LSP client instance.
  */
-void lsp_set_host_port(Lsp* lsp, LspHostPort port);
+void lsp_set_port(Lsp* lsp, LspHostPort port);
 
 /**
  * terminate all running servers and release every owned allocation.

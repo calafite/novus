@@ -130,7 +130,7 @@ ByteSlice lsp_hint_tooltip_at(const LspHints* hints, u64 byte, bool* literal);
 /**
  * count the locations attached to an exact byte anchor.
  */
-u64 lsp_hint_location_count_at(const LspHints* hints, u64 byte);
+u64 lsp_hint_locations(const LspHints* hints, u64 byte);
 
 /**
  * retrieve the indexed location at an exact anchor in display order.

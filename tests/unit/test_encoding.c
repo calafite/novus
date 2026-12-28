@@ -182,7 +182,7 @@ static void test_set_fileformat_and_bom_convert_on_save(void) {
     ByteSlice path = path_of(&t, "f.txt", store, sizeof(store));
     BufferId id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(&fx.ws, fx.frame, path, &id) == STATUS_OK);
-    TEST_ASSERT(ws_set_view_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(&fx.ws, fx.ws.focus, id) == STATUS_OK);
     const Buffer* buf = ws_buffer_const(&fx.ws, id)->buf;
     TEST_ASSERT(!buffer_is_crlf(buf) && !buffer_has_bom(buf));
     keys(&fx, ":set fileformat dos<CR>");
