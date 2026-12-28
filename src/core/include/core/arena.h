@@ -210,7 +210,7 @@ void arena_destroy(Arena* arena);
  */
 /* NOLINTBEGIN(bugprone-macro-parentheses) */
 #define arena_new(arena, type, out_ptr) \
-    (static_cast(void, (true ? (out_ptr) : static_cast(type**, nullptr))), \
+    (static_cast(void, _Generic((out_ptr), type * *: 0)), \
      arena_new_raw( \
          (arena), static_cast(u64, sizeof(type)), static_cast(u64, alignof(type)), (out_ptr) \
      ))
@@ -224,7 +224,7 @@ void arena_destroy(Arena* arena);
  * @param out_ptr non-null pointer of type type** receiving the allocated array
  */
 #define arena_array(arena, type, count, out_ptr) \
-    (static_cast(void, (true ? (out_ptr) : static_cast(type**, nullptr))), \
+    (static_cast(void, _Generic((out_ptr), type * *: 0)), \
      arena_array_raw( \
          (arena), (count), static_cast(u64, sizeof(type)), static_cast(u64, alignof(type)), \
          (out_ptr) \

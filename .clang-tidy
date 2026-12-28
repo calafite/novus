@@ -15,6 +15,7 @@ Checks: >
   misc-*,
   performance-*,
   readability-avoid-const-params-in-decls,
+  readability-avoid-nested-conditional-operator,
   readability-braces-around-statements,
   readability-duplicate-include,
   readability-misleading-indentation,

@@ -210,7 +210,7 @@ void allocator_free(Allocator allocator, void* memory, u64 size);
  */
 /* NOLINTBEGIN(bugprone-macro-parentheses) */
 #define allocator_new(allocator, type, out_ptr) \
-    (static_cast(void, (true ? (out_ptr) : static_cast(type**, nullptr))), \
+    (static_cast(void, _Generic((out_ptr), type * *: 0)), \
      allocator_new_raw( \
          (allocator), static_cast(u64, sizeof(type)), static_cast(u64, alignof(type)), (out_ptr) \
      ))
@@ -224,7 +224,7 @@ void allocator_free(Allocator allocator, void* memory, u64 size);
  * @param out_ptr non-null pointer of type type** receiving the allocated array
  */
 #define allocator_array(allocator, type, count, out_ptr) \
-    (static_cast(void, (true ? (out_ptr) : static_cast(type**, nullptr))), \
+    (static_cast(void, _Generic((out_ptr), type * *: 0)), \
      allocator_array_raw( \
          (allocator), (count), static_cast(u64, sizeof(type)), static_cast(u64, alignof(type)), \
          (out_ptr) \

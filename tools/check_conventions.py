@@ -30,6 +30,8 @@ WORD_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PARAM_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\*")
 CAST_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\*|[^ \t\r\n]")
 PROSE_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+CONDITION_KEYWORD = re.compile(r"\b(?:if|while)\s*\(")
+BOOL_OPERATOR = re.compile(r"&&|\|\|")
 SIG_PREFIX = re.compile(r"\ASIG(?:[A-Z0-9_]+)?(?:\b|(?=\W))")
 FN_PTR_PARAM = re.compile(r"\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
 SOURCE_SUFFIXES = (".c", ".h")
@@ -1083,6 +1085,57 @@ def check_density(path, body_code, functions, offsets, max_func_lines, max_param
     return issues
 
 
+def check_no_ternary(path, masked, offsets):
+    """reject every ternary operator token outside comments and literals."""
+    issues = []
+    for index, char in enumerate(masked):
+        if char == "?":
+            line = line_number(offsets, index)
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "no-ternary",
+                    "ternary operator is forbidden; use if/else or a helper",
+                )
+            )
+    return issues
+
+
+def check_complex_conditions(path, body_code, offsets):
+    """reject if and while conditions with stacked or multi-line boolean clauses."""
+    issues = []
+    for match in CONDITION_KEYWORD.finditer(body_code):
+        open_paren = match.end() - 1
+        close_paren = find_matching(body_code, open_paren, "(", ")")
+        if close_paren == -1:
+            continue
+        condition = body_code[open_paren + 1:close_paren]
+        bool_count = len(BOOL_OPERATOR.findall(condition))
+        if bool_count == 0:
+            continue
+        line = line_number(offsets, match.start())
+        if bool_count >= 2:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "complex-condition",
+                    "condition stacks 3 or more boolean clauses; split into guards, locals, or a helper",
+                )
+            )
+        elif "\n" in condition:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "complex-condition",
+                    "multi-line boolean condition; split into guards, locals, or a helper",
+                )
+            )
+    return issues
+
+
 def check_file(root, path, strict_names, density_limits):
     """Run all file-level convention checks on one repository source path."""
     full_path = root / path
@@ -1107,6 +1160,8 @@ def check_file(root, path, strict_names, density_limits):
     if density_limits is not None:
         max_func_lines, max_params = density_limits
         issues.extend(check_density(path, body_code, functions, offsets, max_func_lines, max_params))
+        issues.extend(check_no_ternary(path, masked, offsets))
+        issues.extend(check_complex_conditions(path, body_code, offsets))
     return issues
 
 
@@ -1221,7 +1276,7 @@ def build_parser():
     parser.add_argument(
         "--no-density",
         action="store_true",
-        help="disable function length and parameter count checks",
+        help="disable function length, parameter count, ternary, and complex condition checks",
     )
     return parser
 

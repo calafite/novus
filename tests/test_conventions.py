@@ -312,7 +312,7 @@ class ConventionsCheckTest(unittest.TestCase):
             + "#define static_cast(type, value) ((type)(value))\n",
         )
         result = self.run_check(
-            "--paths", "src/core/casts.c", "src/core/include/core/types.h"
+            "--paths", "src/core/casts.c", "src/core/include/core/types.h", "--no-density"
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("src/core/casts.c:24: raw-cast:", result.stderr)
@@ -390,6 +390,106 @@ class ConventionsCheckTest(unittest.TestCase):
         raised = self.run_check("--paths", "src/core/params_density.c", "--max-params", "6")
         self.assertEqual(raised.returncode, 0, raised.stderr)
         disabled = self.run_check("--paths", "src/core/params_density.c", "--no-density")
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+
+    def test_no_ternary_rule_and_masking(self):
+        """reject ternary operators in code and macros while ignoring comments and literals."""
+        self.add_file(
+            "src/core/ternary.c",
+            HEADER
+            + "#define PICK(first, second) ((first) ? (first) : (second))\n"
+            + "/**\n * checks ternary handling.\n */\n"
+            + "u32 check_ternary(bool flag, u32 first, u32 second) {\n"
+            + '    const char* text = "a?b";\n'
+            + "    char mark = '?';\n"
+            + "    // flag ? first : second\n"
+            + "    /* flag ? second : first */\n"
+            + "    static_cast(void, text);\n"
+            + "    static_cast(void, mark);\n"
+            + "    return flag ? first : second;\n"
+            + "}\n",
+        )
+        result = self.run_check("--paths", "src/core/ternary.c")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "src/core/ternary.c:6: no-ternary: ternary operator is forbidden; use if/else or a helper",
+            result.stderr,
+        )
+        self.assertIn(
+            "src/core/ternary.c:17: no-ternary: ternary operator is forbidden; use if/else or a helper",
+            result.stderr,
+        )
+        for ignored_line in (11, 12, 13, 14):
+            self.assertNotIn(f"src/core/ternary.c:{ignored_line}:", result.stderr)
+        disabled = self.run_check("--paths", "src/core/ternary.c", "--no-density")
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+
+    def test_complex_condition_rule(self):
+        """reject stacked or multi-line boolean conditions while allowing simple guards."""
+        self.add_file(
+            "src/core/cond_ok.c",
+            HEADER
+            + "/**\n * keeps conditions simple.\n */\n"
+            + "u32 simple_conditions(u32 first, u32 second, u32 mask) {\n"
+            + "    if (first && second) {\n"
+            + "        return 1;\n"
+            + "    }\n"
+            + "    if ((first & mask) && second) {\n"
+            + "        return 2;\n"
+            + "    }\n"
+            + "    if (some_fn(\n"
+            + "        first, second\n"
+            + "    )) {\n"
+            + "        return 3;\n"
+            + "    }\n"
+            + "    do {\n"
+            + "        break;\n"
+            + "    } while (false);\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        self.add_file(
+            "src/core/cond_bad.c",
+            HEADER
+            + "/**\n * stacks and wraps boolean conditions.\n */\n"
+            + "u32 bad_conditions(bool alpha, bool beta, bool gamma) {\n"
+            + "    if (alpha && beta && gamma) {\n"
+            + "        return 1;\n"
+            + "    }\n"
+            + "    if (alpha || beta && gamma) {\n"
+            + "        return 2;\n"
+            + "    }\n"
+            + "    if (alpha\n"
+            + "        && beta) {\n"
+            + "        return 3;\n"
+            + "    }\n"
+            + "    while (alpha && beta && gamma) {\n"
+            + "        return 4;\n"
+            + "    }\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        ok_result = self.run_check("--paths", "src/core/cond_ok.c")
+        self.assertEqual(ok_result.returncode, 0, ok_result.stderr)
+        bad_result = self.run_check("--paths", "src/core/cond_bad.c")
+        self.assertEqual(bad_result.returncode, 1)
+        self.assertIn(
+            "src/core/cond_bad.c:10: complex-condition: condition stacks 3 or more boolean clauses; split into guards, locals, or a helper",
+            bad_result.stderr,
+        )
+        self.assertIn(
+            "src/core/cond_bad.c:13: complex-condition: condition stacks 3 or more boolean clauses; split into guards, locals, or a helper",
+            bad_result.stderr,
+        )
+        self.assertIn(
+            "src/core/cond_bad.c:16: complex-condition: multi-line boolean condition; split into guards, locals, or a helper",
+            bad_result.stderr,
+        )
+        self.assertIn(
+            "src/core/cond_bad.c:20: complex-condition: condition stacks 3 or more boolean clauses; split into guards, locals, or a helper",
+            bad_result.stderr,
+        )
+        disabled = self.run_check("--paths", "src/core/cond_bad.c", "--no-density")
         self.assertEqual(disabled.returncode, 0, disabled.stderr)
 
 
