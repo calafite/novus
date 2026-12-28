@@ -1,0 +1,1653 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-28
+ * modified: 2026-12-28
+ */
+#include "ex_internal.h"
+
+#include "buffer/buffer.h"
+#include "config/config.h"
+#include "core/arena.h"
+#include "core/fs.h"
+#include "core/mem.h"
+#include "core/slab.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "editor/config_bridge.h"
+#include "editor/feedback.h"
+#include "editor/filter.h"
+#include "editor/grammar_cmd.h"
+#include "editor/grammar_install.h"
+#include "editor/keyhelp.h"
+#include "editor/keymap.h"
+#include "editor/lsp_cmd.h"
+#include "editor/msgbuf.h"
+#include "editor/picker.h"
+#include "editor/toggle_comment.h"
+#include "editor/tree.h"
+#include "editor/workspace.h"
+#include "grammar/catalog.h"
+#include "ui/theme.h"
+
+typedef enum : u8 {
+    EX_CMD_ALLOW_BANG = 1U << 0,
+    EX_CMD_CHECK_ARGC = 1U << 1,
+    EX_CMD_FILTER = 1U << 2,
+} ExCmdFlag;
+
+typedef enum : u8 {
+    EX_ARG_NONE = 0,
+    EX_ARG_PATH,
+    EX_ARG_BUFFER,
+    EX_ARG_LANG,
+    EX_ARG_GRAMMAR_CAT,
+    EX_ARG_LANG_SUB,
+    EX_ARG_SET,
+    EX_ARG_MAP,
+    EX_ARG_UNMAP,
+    EX_ARG_PALETTE,
+    EX_ARG_THEME,
+} ExArgKind;
+
+typedef ExecStatus (*ExCmdHandler)(const ExCmdCtx* context);
+
+typedef struct {
+    const char* name;
+    const char* alias;
+    u8 min_args;
+    u8 max_args;
+    u8 flags;
+    FilterKind filter_kind;
+    const char* usage;
+    ExCmdHandler run;
+    ExArgKind complete;
+} ExCommandSpec;
+
+/**
+ * map save error status codes to user-facing statusline error messages.
+ *
+ * @param workspace active editor workspace.
+ * @param status status returned by buffer save.
+ */
+static void report_save_error(Workspace* workspace, ExecStatus status) {
+    switch (status) {
+    case STATUS_OK:
+        break;
+    case STATUS_ERR_CONFLICT:
+        ws_set_error(workspace, "file changed on disk: use :w! to overwrite");
+        break;
+    case STATUS_ERR_INVALID:
+        ws_set_error(workspace, "no file name");
+        break;
+    case STATUS_ERR_NOT_FOUND:
+        ws_set_error(workspace, "save failed: path not found");
+        break;
+    case STATUS_ERR_OOM:
+        ws_set_error(workspace, "out of memory");
+        break;
+    case STATUS_ERR_IO:
+    case STATUS_ERR_OVERFLOW:
+    case STATUS_ERR_BUSY:
+        ws_set_error(workspace, "save failed: I/O error");
+        break;
+    }
+}
+
+/**
+ * verify that saving to path does not collide with another open buffer.
+ *
+ * @param context command context providing workspace and scratch arena.
+ * @param current_id buffer being saved.
+ * @param path destination path requested by the user.
+ * @return success when safe, or STATUS_ERR_CONFLICT if another buffer owns the file.
+ */
+static ExecStatus check_write_collision(
+    const ExCmdCtx* context,
+    BufferId current_id,
+    ByteSlice path
+) {
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    ExecStatus status = fs_resolve_target_path(context->scratch, path, &real);
+    ByteSlice key = path;
+    if (status == STATUS_OK) {
+        key = slice_from_parts(real.data, real.len);
+    }
+    BufferId other = ws_buffer_find_path(context->workspace, key);
+    heap_buf_destroy(&real);
+    if (!buffer_id_is_null(other) && !buffer_id_eq(other, current_id)) {
+        ws_set_error(context->workspace, "file already open in another buffer");
+        return STATUS_ERR_CONFLICT;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * write the focused buffer to its current path or an explicit destination path.
+ *
+ * @param context command context providing workspace, scratch arena, and parsed command.
+ * @param then_quit true when invoked from :wq or :x so deferred config writes can quit later.
+ * @param out_deferred destination set to true when the write is deferred asynchronously.
+ * @return success on success or deferral, or a save or validation error.
+ */
+static ExecStatus write_focused(const ExCmdCtx* context, bool then_quit, bool* out_deferred) {
+    *out_deferred = false;
+    Workspace* workspace = context->workspace;
+    const ExCommand* command = context->command;
+    BufferId current_id = ws_focused_view_const(workspace)->buffer;
+    bool has_path = command->arg_count == 1U;
+    ByteSlice path = slice_empty();
+    if (has_path) {
+        path = command->args[0];
+    }
+    if (!has_path) {
+        bool deferred = false;
+        ExecStatus cfg_status =
+            config_write(config_bridge_port(workspace), command->bang, then_quit, &deferred);
+        if (cfg_status != STATUS_OK || deferred) {
+            *out_deferred = deferred;
+            return cfg_status;
+        }
+    }
+    if (has_path) {
+        if (path.len == 0) {
+            ws_set_error(workspace, "no file name");
+            return STATUS_ERR_INVALID;
+        }
+        TRY(check_write_collision(context, current_id, path));
+    }
+    ExecStatus status =
+        ws_save_buffer(workspace, current_id, context->scratch, path, command->bang);
+    report_save_error(workspace, status);
+    if (status == STATUS_OK) {
+        feedback_file(workspace, current_id, "written");
+    }
+    return status;
+}
+
+/**
+ * save every dirty buffer that already has a file path.
+ *
+ * @param workspace active editor workspace.
+ * @param scratch temporary arena used during saves.
+ * @param bang true to overwrite externally modified files.
+ * @return success when all dirty buffers save cleanly, or the first save error.
+ */
+static ExecStatus write_all(Workspace* workspace, Arena* scratch, bool bang) {
+    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(workspace, id)) {
+        const BufferSlot* slot = ws_buffer_const(workspace, id);
+        bool dirty = ws_buffer_dirty(workspace, id);
+        bool named = buffer_file_path(slot->buf).len > 0;
+        if (dirty && named) {
+            ExecStatus status = ws_save_buffer(workspace, id, scratch, slice_empty(), bang);
+            if (status != STATUS_OK) {
+                report_save_error(workspace, status);
+                return status;
+            }
+        }
+    }
+    ws_set_message(workspace, "all saved");
+    return STATUS_OK;
+}
+
+/**
+ * close the focused split or request workspace exit when only one view remains.
+ *
+ * @param workspace active editor workspace.
+ * @param bang true to ignore unsaved changes when quitting.
+ * @return success on success, or STATUS_ERR_BUSY when unsaved changes block exit.
+ */
+static ExecStatus quit_one(Workspace* workspace, bool bang) {
+    if (ws_view_count(workspace) > 1U) {
+        return ws_close_view(workspace, workspace->focus);
+    }
+    if (!ws_try_quit(workspace, bang)) {
+        ws_set_error(workspace, "unsaved changes: use :q! to quit");
+        return STATUS_ERR_BUSY;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * report a newly opened buffer or an empty named file using the statusline.
+ *
+ * @param workspace active editor workspace.
+ * @param id buffer identifier that was opened.
+ */
+static void report_opened(Workspace* workspace, BufferId id) {
+    const Buffer* buffer = ws_buffer_const(workspace, id)->buf;
+    if (buffer_has_disk_stat(buffer)) {
+        feedback_file(workspace, id, "opened");
+        return;
+    }
+    MsgBuf message = { 0 };
+    msgbuf_append(&message, SLICE_LIT("\""));
+    msgbuf_append(&message, buffer_file_path(buffer));
+    msgbuf_append(&message, SLICE_LIT("\" [New]"));
+    msgbuf_publish(workspace, &message);
+}
+
+/**
+ * match a numeric buffer identifier or one-based buffer ordinal.
+ *
+ * @param workspace active editor workspace.
+ * @param target numeric buffer specifier.
+ * @param out_id destination receiving the matched buffer id.
+ * @return true when a live buffer matched target.
+ */
+static bool find_buffer_number(Workspace* workspace, ByteSlice target, BufferId* out_id) {
+    u64 number = 0;
+    if (!ex_parse_u64(target, &number) || number == 0) {
+        return false;
+    }
+    if (number > UINT32_MAX) {
+        return false;
+    }
+    u32 raw_id = narrow_u32(number);
+    if (slab_is_live(workspace->buffers, raw_id)) {
+        *out_id = (BufferId){ .raw = raw_id };
+        return true;
+    }
+    u64 ordinal = 1U;
+    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(workspace, id)) {
+        if (ordinal == number) {
+            *out_id = id;
+            return true;
+        }
+        ordinal += 1U;
+    }
+    return false;
+}
+
+/**
+ * match a buffer by exact path, resolved real path, or unique basename/substring.
+ *
+ * @param workspace active editor workspace.
+ * @param scratch temporary arena for path resolution.
+ * @param target user-supplied buffer path or fragment.
+ * @param out_id destination receiving the resolved buffer id.
+ * @return success, STATUS_ERR_CONFLICT for ambiguity, or STATUS_ERR_NOT_FOUND.
+ */
+static ExecStatus find_buffer_path(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteSlice target,
+    BufferId* out_id
+) {
+    HeapBuf real = { 0 };
+    heap_buf_init(&real);
+    bool have_real = fs_resolve_target_path(scratch, target, &real) == STATUS_OK;
+    ByteSlice resolved = slice_empty();
+    if (have_real) {
+        resolved = slice_from_parts(real.data, real.len);
+    }
+    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(workspace, id)) {
+        const BufferSlot* slot = ws_buffer_const(workspace, id);
+        ByteSlice file_path = buffer_file_path(slot->buf);
+        ByteSlice real_path = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        bool match_file = file_path.len > 0 && slice_eq(file_path, target);
+        bool match_real = real_path.len > 0 && slice_eq(real_path, target);
+        bool match_resolved = have_real && real_path.len > 0;
+        if (match_resolved) {
+            match_resolved = slice_eq(real_path, resolved);
+        }
+        bool matched = match_file || match_real;
+        if (matched || match_resolved) {
+            heap_buf_destroy(&real);
+            *out_id = id;
+            return STATUS_OK;
+        }
+    }
+    heap_buf_destroy(&real);
+    return STATUS_ERR_NOT_FOUND;
+}
+
+/**
+ * resolve a buffer target by matching basename or substring uniqueness.
+ *
+ * @param workspace active editor workspace.
+ * @param target user-supplied basename or substring fragment.
+ * @param basename_only true to compare only path basenames.
+ * @param out_id destination receiving the unique match.
+ * @return success, STATUS_ERR_CONFLICT for multiple matches, or STATUS_ERR_NOT_FOUND.
+ */
+static ExecStatus find_buffer_fuzzy(
+    Workspace* workspace,
+    ByteSlice target,
+    bool basename_only,
+    BufferId* out_id
+) {
+    BufferId match = BUFFER_NULL;
+    u32 matches = 0;
+    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(workspace, id)) {
+        const BufferSlot* slot = ws_buffer_const(workspace, id);
+        ByteSlice file_path = buffer_file_path(slot->buf);
+        ByteSlice real_path = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        bool hit = false;
+        if (basename_only) {
+            hit = file_path.len > 0 && slice_eq(ex_path_base(file_path), target);
+        } else {
+            ByteSlice haystack = real_path;
+            if (file_path.len > 0) {
+                haystack = file_path;
+            }
+            hit = haystack.len > 0 && ex_slice_contains(haystack, target);
+        }
+        if (hit) {
+            match = id;
+            matches += 1U;
+        }
+    }
+    if (matches == 1U) {
+        *out_id = match;
+        return STATUS_OK;
+    }
+    if (matches > 1U) {
+        ws_set_error(workspace, "ambiguous buffer match");
+        return STATUS_ERR_CONFLICT;
+    }
+    return STATUS_ERR_NOT_FOUND;
+}
+
+/**
+ * resolve a buffer target using id, exact path, basename, then substring matching.
+ *
+ * @param workspace active editor workspace.
+ * @param scratch temporary arena for path resolution.
+ * @param target user-supplied buffer target slice.
+ * @param out_id destination receiving the resolved buffer id.
+ * @return success, STATUS_ERR_CONFLICT, or STATUS_ERR_NOT_FOUND.
+ */
+static ExecStatus resolve_buffer(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteSlice target,
+    BufferId* out_id
+) {
+    if (target.len == 0) {
+        ws_set_error(workspace, "buffer not found");
+        return STATUS_ERR_NOT_FOUND;
+    }
+    if (find_buffer_number(workspace, target, out_id)) {
+        return STATUS_OK;
+    }
+    if (find_buffer_path(workspace, scratch, target, out_id) == STATUS_OK) {
+        return STATUS_OK;
+    }
+    ExecStatus status = find_buffer_fuzzy(workspace, target, true, out_id);
+    if (status != STATUS_ERR_NOT_FOUND) {
+        return status;
+    }
+    status = find_buffer_fuzzy(workspace, target, false, out_id);
+    if (status != STATUS_ERR_NOT_FOUND) {
+        return status;
+    }
+    ws_set_error(workspace, "buffer not found");
+    return STATUS_ERR_NOT_FOUND;
+}
+
+/**
+ * handle :e and :edit by reloading the focused buffer or opening a file path.
+ *
+ * @param context active command context.
+ * @return success on success, or a reload or open error.
+ */
+static ExecStatus cmd_edit(const ExCmdCtx* context) {
+    Workspace* workspace = context->workspace;
+    const ExCommand* command = context->command;
+    if (command->arg_count == 0) {
+        BufferId current_id = ws_focused_view_const(workspace)->buffer;
+        ExecStatus status =
+            ws_reload_buffer(workspace, current_id, context->scratch, command->bang);
+        if (status == STATUS_ERR_INVALID) {
+            ws_set_error(workspace, "no file name");
+        } else if (status == STATUS_ERR_BUSY) {
+            ws_set_error(workspace, "unsaved changes: use :e! to reload");
+        } else if (status == STATUS_ERR_NOT_FOUND) {
+            ws_set_error(workspace, "file not found");
+        } else if (status != STATUS_OK) {
+            ws_set_error(workspace, "reload failed");
+        } else {
+            feedback_file(workspace, current_id, "reloaded");
+        }
+        return status;
+    }
+    if (command->args[0].len == 0) {
+        ws_set_error(workspace, "invalid file name");
+        return STATUS_ERR_INVALID;
+    }
+    BufferId id = BUFFER_NULL;
+    ExecStatus status = ws_open_file(workspace, context->scratch, command->args[0], &id);
+    if (status != STATUS_OK) {
+        if (status == STATUS_ERR_INVALID) {
+            ws_set_error(workspace, "not a regular file");
+        } else {
+            ws_set_error(workspace, "open failed");
+        }
+        return status;
+    }
+    status = ws_show_opened_buffer(workspace, workspace->focus, id);
+    if (status == STATUS_OK && workspace->message_len == 0) {
+        report_opened(workspace, id);
+    }
+    return status;
+}
+
+/**
+ * serialize recorded message history entries into a heap buffer.
+ *
+ * @param workspace active editor workspace.
+ * @param text destination buffer receiving newline-delimited message history.
+ * @return success on success, or STATUS_ERR_OOM.
+ */
+static ExecStatus format_messages(const Workspace* workspace, HeapBuf* text) {
+    for (u32 index = 0; index < workspace->msg_history_count; index += 1U) {
+        u32 slot_index = (workspace->msg_history_head + index) % EDITOR_MSG_HISTORY_CAP;
+        const MsgHistoryEntry* entry = &workspace->msg_history[slot_index];
+        if (entry->is_error) {
+            TRY(heap_buf_append(text, "error: ", 7U));
+        }
+        if (entry->len > 0) {
+            TRY(heap_buf_append(text, entry->text, entry->len));
+        }
+        TRY(heap_buf_append(text, "\n", 1U));
+    }
+    return STATUS_OK;
+}
+
+/**
+ * open or refresh the scratch buffer showing recent workspace messages.
+ *
+ * @param context active command context.
+ * @return success on success, or an allocation or buffer edit error.
+ */
+static ExecStatus cmd_messages(const ExCmdCtx* context) {
+    Workspace* workspace = context->workspace;
+    if (workspace->msg_history_count == 0) {
+        ws_set_message(workspace, "no messages");
+        return STATUS_OK;
+    }
+    HeapBuf text = { 0 };
+    heap_buf_init(&text);
+    ExecStatus status = format_messages(workspace, &text);
+    BufferId id = workspace->messages_buffer;
+    bool need_new = buffer_id_is_null(id) || !slab_is_live(workspace->buffers, id.raw);
+    if (status == STATUS_OK && need_new) {
+        status = ws_new_scratch(workspace, &id);
+        if (status == STATUS_OK) {
+            workspace->messages_buffer = id;
+        }
+    }
+    if (status == STATUS_OK) {
+        BufferSlot* slot = ws_buffer(workspace, id);
+        u64 old_len = buffer_total_bytes(slot->buf);
+        status = buffer_apply_edit(
+            slot->buf, 0, old_len, slice_from_parts(text.data, text.len), slice_empty(),
+            slice_empty(), nullptr
+        );
+        if (status == STATUS_OK) {
+            buffer_mark_saved(slot->buf);
+        }
+    }
+    heap_buf_destroy(&text);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    for (ViewId view_id = ws_view_next_id(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_view_next_id(workspace, view_id)) {
+        bool same_buf = buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id);
+        if (!view_id_eq(view_id, workspace->focus) && same_buf) {
+            TRY(ws_set_view_buffer(workspace, view_id, id));
+        }
+    }
+    return ws_show_opened_buffer(workspace, workspace->focus, id);
+}
+
+/**
+ * open the interactive keybinding help overlay.
+ *
+ * @param context active command context.
+ * @return status from keyhelp_open.
+ */
+static ExecStatus cmd_keyhelp(const ExCmdCtx* context) {
+    return keyhelp_open(context->workspace);
+}
+
+/**
+ * configure language matching rules via the grammar command module.
+ *
+ * @param context active command context.
+ * @return status from gcmd_language.
+ */
+static ExecStatus cmd_language(const ExCmdCtx* context) {
+    return gcmd_language(context->workspace, context->command->args, context->command->arg_count);
+}
+
+/**
+ * list all registered languages in the workspace.
+ *
+ * @param context active command context.
+ * @return status from gcmd_languages.
+ */
+static ExecStatus cmd_languages(const ExCmdCtx* context) {
+    return gcmd_languages(context->workspace);
+}
+
+/**
+ * manage tree-sitter grammars via the grammar command module.
+ *
+ * @param context active command context.
+ * @return status from gcmd_grammar.
+ */
+static ExecStatus cmd_grammar(const ExCmdCtx* context) {
+    return gcmd_grammar(
+        context->workspace, context->scratch, context->command->args, context->command->arg_count
+    );
+}
+
+/**
+ * install tree-sitter grammars from the builtin catalog.
+ *
+ * @param context active command context.
+ * @return status from ginst_command.
+ */
+static ExecStatus cmd_grammar_install(const ExCmdCtx* context) {
+    return ginst_command(
+        context->workspace, context->scratch, context->command->args, context->command->arg_count
+    );
+}
+
+/**
+ * inspect or reload tree-sitter highlight queries.
+ *
+ * @param context active command context.
+ * @return status from gcmd_highlights.
+ */
+static ExecStatus cmd_highlights(const ExCmdCtx* context) {
+    return gcmd_highlights(
+        context->workspace, context->scratch, context->command->args, context->command->arg_count
+    );
+}
+
+/**
+ * configure or inspect LSP server definitions.
+ *
+ * @param context active command context.
+ * @return status from lcmd_lsp.
+ */
+static ExecStatus cmd_lsp(const ExCmdCtx* context) {
+    return lcmd_lsp(context->workspace, context->command->args, context->command->arg_count);
+}
+
+/**
+ * configure root markers for an LSP server.
+ *
+ * @param context active command context.
+ * @return status from lcmd_lsp_root.
+ */
+static ExecStatus cmd_lsp_root(const ExCmdCtx* context) {
+    return lcmd_lsp_root(context->workspace, context->command->args, context->command->arg_count);
+}
+
+/**
+ * restart one or all active LSP servers.
+ *
+ * @param context active command context.
+ * @return status from lcmd_restart.
+ */
+static ExecStatus cmd_lsp_restart(const ExCmdCtx* context) {
+    return lcmd_restart(context->workspace, context->command->args, context->command->arg_count);
+}
+
+/**
+ * stop one or all active LSP servers.
+ *
+ * @param context active command context.
+ * @return status from lcmd_stop.
+ */
+static ExecStatus cmd_lsp_stop(const ExCmdCtx* context) {
+    return lcmd_stop(context->workspace, context->command->args, context->command->arg_count);
+}
+
+/**
+ * display status information for active LSP servers.
+ *
+ * @param context active command context.
+ * @return status from lcmd_info.
+ */
+static ExecStatus cmd_lsp_info(const ExCmdCtx* context) {
+    return lcmd_info(context->workspace, context->command->args, context->command->arg_count);
+}
+
+/**
+ * toggle line comments across the active selection.
+ *
+ * @param context active command context.
+ * @return status from toggle_comment.
+ */
+static ExecStatus cmd_toggle_comment(const ExCmdCtx* context) {
+    return toggle_comment(context->workspace);
+}
+
+/**
+ * format the focused buffer using the configured formatter.
+ *
+ * @param context active command context.
+ * @return status from config_format.
+ */
+static ExecStatus cmd_format(const ExCmdCtx* context) {
+    return config_format(config_bridge_port(context->workspace));
+}
+
+/**
+ * reload user configuration files into the workspace.
+ *
+ * @param context active command context.
+ * @return status from config_reload.
+ */
+static ExecStatus cmd_config_reload(const ExCmdCtx* context) {
+    return config_reload(config_bridge_port(context->workspace), context->scratch);
+}
+
+/**
+ * open the recorded configuration error diagnostics view.
+ *
+ * @param context active command context.
+ * @return status from config_show_errors.
+ */
+static ExecStatus cmd_config_errors(const ExCmdCtx* context) {
+    return config_show_errors(config_bridge_port(context->workspace), context->scratch);
+}
+
+/**
+ * create a new unnamed scratch buffer and focus it in the active view.
+ *
+ * @param context active command context.
+ * @return success on success, or an allocation error.
+ */
+static ExecStatus cmd_enew(const ExCmdCtx* context) {
+    BufferId id = BUFFER_NULL;
+    TRY(ws_new_scratch(context->workspace, &id));
+    return ws_set_view_buffer(context->workspace, context->workspace->focus, id);
+}
+
+/**
+ * handle :w and :write for the focused buffer.
+ *
+ * @param context active command context.
+ * @return status from write_focused.
+ */
+static ExecStatus cmd_write(const ExCmdCtx* context) {
+    bool deferred = false;
+    return write_focused(context, false, &deferred);
+}
+
+/**
+ * handle :wa and :wall by saving all dirty named buffers.
+ *
+ * @param context active command context.
+ * @return status from write_all.
+ */
+static ExecStatus cmd_write_all(const ExCmdCtx* context) {
+    return write_all(context->workspace, context->scratch, context->command->bang);
+}
+
+/**
+ * handle :q and :quit for the focused view or workspace.
+ *
+ * @param context active command context.
+ * @return status from quit_one.
+ */
+static ExecStatus cmd_quit(const ExCmdCtx* context) {
+    return quit_one(context->workspace, context->command->bang);
+}
+
+/**
+ * handle :qa and :qall by requesting full workspace exit.
+ *
+ * @param context active command context.
+ * @return success on exit, or STATUS_ERR_BUSY when unsaved changes exist.
+ */
+static ExecStatus cmd_quit_all(const ExCmdCtx* context) {
+    if (!ws_try_quit(context->workspace, context->command->bang)) {
+        ws_set_error(context->workspace, "unsaved changes: use :qa! to quit");
+        return STATUS_ERR_BUSY;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * handle :wq and :x by writing the focused buffer then quitting unless deferred.
+ *
+ * @param context active command context.
+ * @return status from write or quit.
+ */
+static ExecStatus cmd_write_quit(const ExCmdCtx* context) {
+    bool deferred = false;
+    ExecStatus status = write_focused(context, true, &deferred);
+    if (status != STATUS_OK || deferred) {
+        return status;
+    }
+    return quit_one(context->workspace, context->command->bang);
+}
+
+/**
+ * handle :wqa and :xa by saving all named dirty buffers then quitting.
+ *
+ * @param context active command context.
+ * @return success on exit, or a save or unsaved-changes error.
+ */
+static ExecStatus cmd_write_quit_all(const ExCmdCtx* context) {
+    TRY(write_all(context->workspace, context->scratch, context->command->bang));
+    if (!ws_try_quit(context->workspace, context->command->bang)) {
+        ws_set_error(context->workspace, "unsaved changes: use :wqa! to quit");
+        return STATUS_ERR_BUSY;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * handle :b and :buffer by switching the focused view to the resolved buffer.
+ *
+ * @param context active command context.
+ * @return success on success, or a buffer lookup error.
+ */
+static ExecStatus cmd_buffer(const ExCmdCtx* context) {
+    if (context->command->arg_count == 0) {
+        return STATUS_OK;
+    }
+    BufferId target = BUFFER_NULL;
+    TRY(resolve_buffer(context->workspace, context->scratch, context->command->args[0], &target));
+    return ws_set_view_buffer(context->workspace, context->workspace->focus, target);
+}
+
+/**
+ * handle :bn and :bnext by cycling forward through open buffers.
+ *
+ * @param context active command context.
+ * @return status from ws_set_view_buffer.
+ */
+static ExecStatus cmd_bnext(const ExCmdCtx* context) {
+    BufferId current = ws_focused_view_const(context->workspace)->buffer;
+    BufferId next = ws_buffer_cycle(context->workspace, current, true);
+    return ws_set_view_buffer(context->workspace, context->workspace->focus, next);
+}
+
+/**
+ * handle :bp and :bprev by cycling backward through open buffers.
+ *
+ * @param context active command context.
+ * @return status from ws_set_view_buffer.
+ */
+static ExecStatus cmd_bprev(const ExCmdCtx* context) {
+    BufferId current = ws_focused_view_const(context->workspace)->buffer;
+    BufferId prev = ws_buffer_cycle(context->workspace, current, false);
+    return ws_set_view_buffer(context->workspace, context->workspace->focus, prev);
+}
+
+/**
+ * handle :bd and :bdelete by closing the focused or targeted buffer.
+ *
+ * @param context active command context.
+ * @return success on success, or a lookup or dirty-buffer error.
+ */
+static ExecStatus cmd_bdelete(const ExCmdCtx* context) {
+    Workspace* workspace = context->workspace;
+    BufferId target = ws_focused_view_const(workspace)->buffer;
+    if (context->command->arg_count == 1U) {
+        TRY(resolve_buffer(workspace, context->scratch, context->command->args[0], &target));
+    }
+    ExecStatus status = ws_close_buffer(workspace, target, context->command->bang);
+    if (status == STATUS_ERR_BUSY) {
+        ws_set_error(workspace, "unsaved changes: use :bd! to force");
+    }
+    return status;
+}
+
+/**
+ * open a vertical or horizontal split showing either the current buffer or a file.
+ *
+ * @param context active command context.
+ * @param vertical true for a vertical split, false for horizontal.
+ * @return success on success, or an open or split error.
+ */
+static ExecStatus open_split(const ExCmdCtx* context, bool vertical) {
+    Workspace* workspace = context->workspace;
+    BufferId target = BUFFER_NULL;
+    if (context->command->arg_count == 1U) {
+        ByteSlice path = context->command->args[0];
+        if (path.len == 0) {
+            ws_set_error(workspace, "invalid file name");
+            return STATUS_ERR_INVALID;
+        }
+        ExecStatus status = ws_open_file(workspace, context->scratch, path, &target);
+        if (status != STATUS_OK) {
+            if (status == STATUS_ERR_INVALID) {
+                ws_set_error(workspace, "not a regular file");
+            } else {
+                ws_set_error(workspace, "open failed");
+            }
+            return status;
+        }
+    }
+    SplitKind direction = SPLIT_HORIZONTAL;
+    if (vertical) {
+        direction = SPLIT_VERTICAL;
+    }
+    return ws_split(workspace, workspace->focus, direction, target, nullptr);
+}
+
+/**
+ * handle :vs and :vsplit commands.
+ *
+ * @param context active command context.
+ * @return status from open_split.
+ */
+static ExecStatus cmd_vsplit(const ExCmdCtx* context) {
+    return open_split(context, true);
+}
+
+/**
+ * handle :sp and :split commands.
+ *
+ * @param context active command context.
+ * @return status from open_split.
+ */
+static ExecStatus cmd_split(const ExCmdCtx* context) {
+    return open_split(context, false);
+}
+
+/**
+ * close every split except the currently focused view.
+ *
+ * @param context active command context.
+ * @return status from ws_only.
+ */
+static ExecStatus cmd_only(const ExCmdCtx* context) {
+    return ws_only(context->workspace, context->workspace->focus);
+}
+
+/**
+ * delegate :set option updates to the declarative option module.
+ *
+ * @param context active command context.
+ * @return status from ex_option_set.
+ */
+static ExecStatus cmd_set(const ExCmdCtx* context) {
+    return ex_option_set(context->workspace, context->command->args, context->command->arg_count);
+}
+
+/**
+ * bind a key sequence to an action or ex command string.
+ *
+ * @param context active command context.
+ * @return success on success, or a parse or lookup error.
+ */
+static ExecStatus cmd_map(const ExCmdCtx* context) {
+    Workspace* workspace = context->workspace;
+    const ByteSlice* args = context->command->args;
+    KeymapId base_map = KEYMAP_NORMAL;
+    if (!keymap_id_from_name(args[0], &base_map)) {
+        ws_set_error(workspace, "unknown keymap mode");
+        return STATUS_ERR_INVALID;
+    }
+    KeymapId target_map = KEYMAP_NORMAL;
+    KeyChord chord = { 0 };
+    if (!keymap_parse_lhs(base_map, args[1], &target_map, &chord)) {
+        ws_set_error(workspace, "invalid key binding");
+        return STATUS_ERR_INVALID;
+    }
+    if (args[2].len > 0 && args[2].ptr[0] == ':') {
+        return keymap_bind_command(&workspace->keymap, target_map, chord, args[2]);
+    }
+    Action action = ACT_NONE;
+    if (!keymap_action_from_name(args[2], &action)) {
+        ws_set_error(workspace, "unknown action");
+        return STATUS_ERR_INVALID;
+    }
+    return keymap_bind(&workspace->keymap, target_map, chord, action);
+}
+
+/**
+ * remove an existing key binding from the specified keymap mode.
+ *
+ * @param context active command context.
+ * @return success on success, or an invalid or not-found error.
+ */
+static ExecStatus cmd_unmap(const ExCmdCtx* context) {
+    Workspace* workspace = context->workspace;
+    const ByteSlice* args = context->command->args;
+    KeymapId base_map = KEYMAP_NORMAL;
+    if (!keymap_id_from_name(args[0], &base_map)) {
+        ws_set_error(workspace, "unknown keymap mode");
+        return STATUS_ERR_INVALID;
+    }
+    KeymapId target_map = KEYMAP_NORMAL;
+    KeyChord chord = { 0 };
+    if (!keymap_parse_lhs(base_map, args[1], &target_map, &chord)) {
+        ws_set_error(workspace, "invalid key binding");
+        return STATUS_ERR_INVALID;
+    }
+    if (!keymap_unbind(&workspace->keymap, target_map, chord)) {
+        ws_set_error(workspace, "mapping not found");
+        return STATUS_ERR_NOT_FOUND;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * load a theme preset or override a single palette slot color.
+ *
+ * @param context active command context.
+ * @return success on success, or STATUS_ERR_INVALID on unknown preset, slot, or color.
+ */
+static ExecStatus cmd_palette(const ExCmdCtx* context) {
+    Workspace* workspace = context->workspace;
+    const ExCommand* command = context->command;
+    if (command->arg_count == 1U) {
+        if (!theme_load_preset(workspace->theme, command->args[0])) {
+            ws_set_error(workspace, "unknown theme preset");
+            return STATUS_ERR_INVALID;
+        }
+        return STATUS_OK;
+    }
+    CellColor color = color_default();
+    if (!theme_parse_color(command->args[1], &color)) {
+        ws_set_error(workspace, "invalid color (expected #RRGGBB or default)");
+        return STATUS_ERR_INVALID;
+    }
+    if (!theme_set_slot(workspace->theme, command->args[0], color)) {
+        ws_set_error(workspace, "unknown palette slot");
+        return STATUS_ERR_INVALID;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * load a named color theme preset into the workspace.
+ *
+ * @param context active command context.
+ * @return success on success, or STATUS_ERR_INVALID for an unknown preset.
+ */
+static ExecStatus cmd_theme(const ExCmdCtx* context) {
+    if (!theme_load_preset(context->workspace->theme, context->command->args[0])) {
+        ws_set_error(context->workspace, "unknown theme");
+        return STATUS_ERR_INVALID;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * dispatch file-tree ex commands to the tree module.
+ *
+ * @param context active command context.
+ * @return status from tree_command.
+ */
+static ExecStatus cmd_tree(const ExCmdCtx* context) {
+    return tree_command(
+        context->workspace, context->scratch, context->command->name, context->command->args,
+        context->command->arg_count
+    );
+}
+
+/**
+ * open the fuzzy file picker rooted at the workspace or supplied directory.
+ *
+ * @param context active command context.
+ * @return success on success, or a directory open error.
+ */
+static ExecStatus cmd_files(const ExCmdCtx* context) {
+    Workspace* workspace = context->workspace;
+    ByteSlice root = slice_empty();
+    if (context->command->arg_count == 1U) {
+        if (context->command->args[0].len == 0) {
+            ws_set_error(workspace, "invalid directory");
+            return STATUS_ERR_INVALID;
+        }
+        root = context->command->args[0];
+    }
+    ExecStatus status = picker_open_files(workspace, context->scratch, root);
+    if (status != STATUS_OK && status != STATUS_ERR_OOM) {
+        if (status == STATUS_ERR_NOT_FOUND) {
+            ws_set_error(workspace, "directory not found");
+        } else {
+            ws_set_error(workspace, "cannot open directory");
+        }
+    }
+    return status;
+}
+
+/**
+ * open the interactive buffer list picker.
+ *
+ * @param context active command context.
+ * @return status from picker_open_buffers.
+ */
+static ExecStatus cmd_buffers(const ExCmdCtx* context) {
+    return picker_open_buffers(context->workspace);
+}
+
+#define TREE_USAGE "usage: :tree [dir], :tree-toggle, :tree-focus, :tree-refresh"
+
+static const ExCommandSpec COMMAND_SPECS[] = {
+    { .name = "?", .flags = EX_CMD_CHECK_ARGC, .usage = "usage: :?", .run = cmd_keyhelp },
+    { .name = "append-output", .flags = EX_CMD_FILTER, .filter_kind = FILTER_APPEND_OUTPUT },
+    {
+        .name = "b",
+        .alias = "buffer",
+        .max_args = 1U,
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :b [target]",
+        .run = cmd_buffer,
+        .complete = EX_ARG_BUFFER,
+    },
+    {
+        .name = "bd",
+        .alias = "bdelete",
+        .max_args = 1U,
+        .flags = EX_CMD_ALLOW_BANG | EX_CMD_CHECK_ARGC,
+        .usage = "usage: :bd[!] [target]",
+        .run = cmd_bdelete,
+        .complete = EX_ARG_BUFFER,
+    },
+    {
+        .name = "bn",
+        .alias = "bnext",
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :bn",
+        .run = cmd_bnext,
+    },
+    {
+        .name = "bp",
+        .alias = "bprev",
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :bp",
+        .run = cmd_bprev,
+    },
+    {
+        .name = "buffers",
+        .alias = "ls",
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :buffers",
+        .run = cmd_buffers,
+    },
+    {
+        .name = "config-errors",
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :config-errors",
+        .run = cmd_config_errors,
+    },
+    {
+        .name = "config-reload",
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :config-reload",
+        .run = cmd_config_reload,
+    },
+    {
+        .name = "e",
+        .alias = "edit",
+        .max_args = 1U,
+        .flags = EX_CMD_ALLOW_BANG | EX_CMD_CHECK_ARGC,
+        .usage = "usage: :e[!] [path]",
+        .run = cmd_edit,
+        .complete = EX_ARG_PATH,
+    },
+    { .name = "enew", .flags = EX_CMD_CHECK_ARGC, .usage = "usage: :enew", .run = cmd_enew },
+    {
+        .name = "files",
+        .max_args = 1U,
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :files [dir]",
+        .run = cmd_files,
+        .complete = EX_ARG_PATH,
+    },
+    { .name = "fmt", .alias = "format", .flags = EX_CMD_ALLOW_BANG, .run = cmd_format },
+    {
+        .name = "grammar",
+        .flags = EX_CMD_ALLOW_BANG,
+        .run = cmd_grammar,
+        .complete = EX_ARG_LANG,
+    },
+    {
+        .name = "grammar-install",
+        .usage = "usage: :grammar-install [lang]",
+        .run = cmd_grammar_install,
+        .complete = EX_ARG_GRAMMAR_CAT,
+    },
+    {
+        .name = "highlights",
+        .flags = EX_CMD_ALLOW_BANG,
+        .run = cmd_highlights,
+        .complete = EX_ARG_LANG,
+    },
+    { .name = "insert-output", .flags = EX_CMD_FILTER, .filter_kind = FILTER_INSERT_OUTPUT },
+    {
+        .name = "language",
+        .flags = EX_CMD_ALLOW_BANG,
+        .run = cmd_language,
+        .complete = EX_ARG_LANG_SUB,
+    },
+    {
+        .name = "languages",
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :languages",
+        .run = cmd_languages,
+    },
+    { .name = "lsp", .flags = EX_CMD_ALLOW_BANG, .run = cmd_lsp, .complete = EX_ARG_LANG },
+    { .name = "lsp-info", .flags = EX_CMD_ALLOW_BANG, .run = cmd_lsp_info },
+    {
+        .name = "lsp-restart",
+        .flags = EX_CMD_ALLOW_BANG,
+        .run = cmd_lsp_restart,
+        .complete = EX_ARG_LANG,
+    },
+    {
+        .name = "lsp-stop",
+        .flags = EX_CMD_ALLOW_BANG,
+        .run = cmd_lsp_stop,
+        .complete = EX_ARG_LANG,
+    },
+    {
+        .name = "lsp_root",
+        .flags = EX_CMD_ALLOW_BANG,
+        .run = cmd_lsp_root,
+        .complete = EX_ARG_LANG,
+    },
+    {
+        .name = "map",
+        .min_args = 3U,
+        .max_args = 3U,
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :map <mode> <lhs> <rhs>",
+        .run = cmd_map,
+        .complete = EX_ARG_MAP,
+    },
+    {
+        .name = "messages",
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :messages",
+        .run = cmd_messages,
+    },
+    { .name = "only", .flags = EX_CMD_CHECK_ARGC, .usage = "usage: :only", .run = cmd_only },
+    {
+        .name = "palette",
+        .min_args = 1U,
+        .max_args = 2U,
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :palette <slot> <color> or :palette <preset>",
+        .run = cmd_palette,
+        .complete = EX_ARG_PALETTE,
+    },
+    { .name = "pipe", .flags = EX_CMD_FILTER, .filter_kind = FILTER_PIPE },
+    {
+        .name = "q",
+        .alias = "quit",
+        .flags = EX_CMD_ALLOW_BANG | EX_CMD_CHECK_ARGC,
+        .usage = "usage: :q[!]",
+        .run = cmd_quit,
+    },
+    {
+        .name = "qa",
+        .alias = "qall",
+        .flags = EX_CMD_ALLOW_BANG | EX_CMD_CHECK_ARGC,
+        .usage = "usage: :qa[!]",
+        .run = cmd_quit_all,
+    },
+    { .name = "s", .alias = "substitute" },
+    {
+        .name = "set",
+        .usage = "usage: :set <option> [value]",
+        .run = cmd_set,
+        .complete = EX_ARG_SET,
+    },
+    {
+        .name = "sp",
+        .alias = "split",
+        .max_args = 1U,
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :vs [path] / :sp [path]",
+        .run = cmd_split,
+        .complete = EX_ARG_PATH,
+    },
+    {
+        .name = "theme",
+        .min_args = 1U,
+        .max_args = 1U,
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :theme <preset>",
+        .run = cmd_theme,
+        .complete = EX_ARG_THEME,
+    },
+    {
+        .name = "toggle-comment",
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :toggle-comment",
+        .run = cmd_toggle_comment,
+    },
+    { .name = "tree", .usage = TREE_USAGE, .run = cmd_tree, .complete = EX_ARG_PATH },
+    { .name = "tree-focus", .usage = TREE_USAGE, .run = cmd_tree },
+    { .name = "tree-refresh", .usage = TREE_USAGE, .run = cmd_tree },
+    { .name = "tree-toggle", .usage = TREE_USAGE, .run = cmd_tree },
+    {
+        .name = "unmap",
+        .min_args = 2U,
+        .max_args = 2U,
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :unmap <mode> <lhs>",
+        .run = cmd_unmap,
+        .complete = EX_ARG_UNMAP,
+    },
+    {
+        .name = "vs",
+        .alias = "vsplit",
+        .max_args = 1U,
+        .flags = EX_CMD_CHECK_ARGC,
+        .usage = "usage: :vs [path] / :sp [path]",
+        .run = cmd_vsplit,
+        .complete = EX_ARG_PATH,
+    },
+    {
+        .name = "w",
+        .alias = "write",
+        .max_args = 1U,
+        .flags = EX_CMD_ALLOW_BANG | EX_CMD_CHECK_ARGC,
+        .usage = "usage: :w[!] [path]",
+        .run = cmd_write,
+        .complete = EX_ARG_PATH,
+    },
+    {
+        .name = "wa",
+        .alias = "wall",
+        .flags = EX_CMD_ALLOW_BANG | EX_CMD_CHECK_ARGC,
+        .usage = "usage: :wa[!]",
+        .run = cmd_write_all,
+    },
+    {
+        .name = "wq",
+        .alias = "x",
+        .max_args = 1U,
+        .flags = EX_CMD_ALLOW_BANG | EX_CMD_CHECK_ARGC,
+        .usage = "usage: :wq[!] [path]",
+        .run = cmd_write_quit,
+    },
+    {
+        .name = "wqa",
+        .alias = "xa",
+        .flags = EX_CMD_ALLOW_BANG | EX_CMD_CHECK_ARGC,
+        .usage = "usage: :wqa[!]",
+        .run = cmd_write_quit_all,
+    },
+};
+
+constexpr u32 COMMAND_SPEC_COUNT =
+    static_cast(u32, sizeof(COMMAND_SPECS) / sizeof(COMMAND_SPECS[0]));
+
+/**
+ * find a command registry entry by primary name or alias.
+ *
+ * @param name command token slice.
+ * @return matching spec pointer, or nullptr when unregistered.
+ */
+static const ExCommandSpec* find_command(ByteSlice name) {
+    for (u32 index = 0; index < COMMAND_SPEC_COUNT; index += 1U) {
+        const ExCommandSpec* spec = &COMMAND_SPECS[index];
+        if (slice_eq(name, slice_from_cstr(spec->name))) {
+            return spec;
+        }
+        bool has_alias = spec->alias != nullptr;
+        if (has_alias && slice_eq(name, slice_from_cstr(spec->alias))) {
+            return spec;
+        }
+    }
+    return nullptr;
+}
+
+/**
+ * report whether name identifies a shell filter ex command.
+ *
+ * @param name parsed command name slice.
+ * @param out_kind destination receiving the matching filter kind.
+ * @return true when name maps to pipe, insert-output, or append-output.
+ */
+bool ex_cmd_filter_kind(ByteSlice name, FilterKind* out_kind) {
+    const ExCommandSpec* spec = find_command(name);
+    if (spec == nullptr || (spec->flags & EX_CMD_FILTER) == 0U) {
+        return false;
+    }
+    *out_kind = spec->filter_kind;
+    return true;
+}
+
+/**
+ * dispatch one parsed ex command through the declarative command registry.
+ *
+ * @param workspace active editor workspace.
+ * @param scratch temporary arena for command execution.
+ * @param command parsed command name, bang flag, and arguments.
+ * @return handler status or a validation error.
+ */
+[[nodiscard]] ExecStatus ex_cmd_dispatch(
+    Workspace* workspace,
+    Arena* scratch,
+    const ExCommand* command
+) {
+    const ExCommandSpec* spec = find_command(command->name);
+    if (spec == nullptr || spec->run == nullptr) {
+        ws_set_error(workspace, "unknown command");
+        return STATUS_ERR_INVALID;
+    }
+    bool allow_bang = (spec->flags & EX_CMD_ALLOW_BANG) != 0U;
+    if (command->bang && !allow_bang) {
+        ws_set_error(workspace, spec->usage);
+        return STATUS_ERR_INVALID;
+    }
+    if ((spec->flags & EX_CMD_CHECK_ARGC) != 0U) {
+        if (command->arg_count < spec->min_args || command->arg_count > spec->max_args) {
+            ws_set_error(workspace, spec->usage);
+            return STATUS_ERR_INVALID;
+        }
+    }
+    ExCmdCtx context = {
+        .workspace = workspace,
+        .scratch = scratch,
+        .command = command,
+    };
+    return spec->run(&context);
+}
+
+/**
+ * collect sorted command names and aliases matching the completion prefix.
+ *
+ * @param context shared completion state and prefix.
+ * @return success on success, or an OOM error.
+ */
+[[nodiscard]] ExecStatus ex_cmd_complete_name(const ExCompleteCtx* context) {
+    for (u32 index = 0; index < COMMAND_SPEC_COUNT; index += 1U) {
+        const ExCommandSpec* spec = &COMMAND_SPECS[index];
+        ByteSlice name = slice_from_cstr(spec->name);
+        if (slice_starts_with(name, context->prefix)) {
+            TRY(ex_cand_push(context->list, context->frame, name));
+        }
+        if (spec->alias != nullptr) {
+            ByteSlice alias = slice_from_cstr(spec->alias);
+            if (slice_starts_with(alias, context->prefix)) {
+                TRY(ex_cand_push(context->list, context->frame, alias));
+            }
+        }
+    }
+    ex_sort_slices(context->list->items, context->list->count);
+    return STATUS_OK;
+}
+
+/**
+ * format a numeric buffer id as ASCII decimal bytes and append when matching prefix.
+ *
+ * @param context shared completion state and prefix.
+ * @param raw_id live buffer slab id.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus push_buffer_id(const ExCompleteCtx* context, u32 raw_id) {
+    u8 digits[16];
+    u32 count = 0;
+    u32 remaining = raw_id;
+    do {
+        digits[count] = narrow_u8('0' + remaining % 10U);
+        count += 1U;
+        remaining /= 10U;
+    } while (remaining > 0);
+    u8 ordered[16];
+    for (u32 index = 0; index < count; index += 1U) {
+        ordered[index] = digits[count - 1U - index];
+    }
+    ByteSlice text = slice_from_parts(ordered, count);
+    if (slice_starts_with(text, context->prefix)) {
+        return ex_cand_push(context->list, context->frame, text);
+    }
+    return STATUS_OK;
+}
+
+/**
+ * complete open buffer paths, basenames, or numeric ids for unnamed buffers.
+ *
+ * @param context shared completion state and prefix.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus complete_buffers(const ExCompleteCtx* context) {
+    const Workspace* workspace = context->workspace;
+    for (BufferId id = ws_buffer_next_id(workspace, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(workspace, id)) {
+        const BufferSlot* slot = ws_buffer_const(workspace, id);
+        ByteSlice file_path = buffer_file_path(slot->buf);
+        if (file_path.len > 0) {
+            bool match_full = slice_starts_with(file_path, context->prefix);
+            bool match_base = slice_starts_with(ex_path_base(file_path), context->prefix);
+            if (match_full || match_base) {
+                TRY(ex_cand_push(context->list, context->frame, file_path));
+            }
+        } else {
+            TRY(push_buffer_id(context, id.raw));
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
+ * complete keymap mode names for :map and :unmap.
+ *
+ * @param context shared completion state and prefix.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus complete_keymap_modes(const ExCompleteCtx* context) {
+    u32 count = keymap_id_count();
+    for (u32 index = 0; index < count; index += 1U) {
+        ByteSlice name = keymap_id_name(index);
+        if (slice_starts_with(name, context->prefix)) {
+            TRY(ex_cand_push(context->list, context->frame, name));
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
+ * complete theme preset names matching context->prefix.
+ *
+ * @param context shared completion state and prefix.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus complete_themes(const ExCompleteCtx* context) {
+    u32 count = theme_preset_count();
+    for (u32 index = 0; index < count; index += 1U) {
+        ByteSlice name = theme_preset_name(index);
+        if (slice_starts_with(name, context->prefix)) {
+            TRY(ex_cand_push(context->list, context->frame, name));
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
+ * complete palette slot names, theme presets, or the default color keyword.
+ *
+ * @param context shared completion state and prefix.
+ * @param token_index argument position inside the :palette command.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus complete_palette(const ExCompleteCtx* context, u32 token_index) {
+    if (token_index == 1U) {
+        u32 slot_count = theme_slot_count();
+        for (u32 index = 0; index < slot_count; index += 1U) {
+            ByteSlice name = theme_slot_name(index);
+            if (slice_starts_with(name, context->prefix)) {
+                TRY(ex_cand_push(context->list, context->frame, name));
+            }
+        }
+        TRY(complete_themes(context));
+        ex_sort_slices(context->list->items, context->list->count);
+        return STATUS_OK;
+    }
+    if (token_index == 2U && slice_starts_with(SLICE_LIT("default"), context->prefix)) {
+        return ex_cand_push(context->list, context->frame, SLICE_LIT("default"));
+    }
+    return STATUS_OK;
+}
+
+/**
+ * complete :map mode names at token one and action names at token three.
+ *
+ * @param context shared completion state and prefix.
+ * @param token_index argument position inside the :map command.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus complete_map(const ExCompleteCtx* context, u32 token_index) {
+    if (token_index == 1U) {
+        return complete_keymap_modes(context);
+    }
+    if (token_index != 3U) {
+        return STATUS_OK;
+    }
+    u32 count = keymap_action_count();
+    for (u32 index = 0; index < count; index += 1U) {
+        ByteSlice name = keymap_action_name_at(index);
+        if (slice_starts_with(name, context->prefix)) {
+            TRY(ex_cand_push(context->list, context->frame, name));
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
+ * complete builtin grammar catalog names for :grammar-install.
+ *
+ * @param context shared completion state and prefix.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus complete_catalog(const ExCompleteCtx* context) {
+    u32 count = grammar_catalog_count();
+    for (u32 index = 0; index < count; index += 1U) {
+        ByteSlice name = slice_from_cstr(grammar_catalog_at(index)->name);
+        if (slice_starts_with(name, context->prefix)) {
+            TRY(ex_cand_push(context->list, context->frame, name));
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
+ * complete :language matcher subcommands at token two.
+ *
+ * @param context shared completion state and prefix.
+ * @param token_index argument position inside the :language command.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus complete_lang_sub(const ExCompleteCtx* context, u32 token_index) {
+    if (token_index != 2U) {
+        return STATUS_OK;
+    }
+    static const char* const KEYWORDS[] = { "ext", "name", "shebang" };
+    for (u32 index = 0; index < 3U; index += 1U) {
+        ByteSlice word = slice_from_cstr(KEYWORDS[index]);
+        if (slice_starts_with(word, context->prefix)) {
+            TRY(ex_cand_push(context->list, context->frame, word));
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
+ * complete argument tokens for :grammar, :highlights, and lsp commands.
+ *
+ * @param context shared completion state and prefix.
+ * @param name command name slice with any trailing bang removed.
+ * @param token_index argument position being completed.
+ * @return success on success, or an OOM error.
+ */
+static ExecStatus complete_lang_arg(const ExCompleteCtx* context, ByteSlice name, u32 token_index) {
+    if (token_index == 1U) {
+        return ex_complete_langs(context, false);
+    }
+    bool is_grammar = slice_eq(name, SLICE_LIT("grammar"));
+    bool is_highlights = slice_eq(name, SLICE_LIT("highlights"));
+    bool wants_path = is_grammar || is_highlights;
+    if (token_index == 2U && wants_path) {
+        return ex_complete_paths(context);
+    }
+    return STATUS_OK;
+}
+
+/**
+ * collect argument completions for the command in tokens at token_index.
+ *
+ * @param context shared completion state and prefix.
+ * @param tokens tokenized command line prefix.
+ * @param token_count number of populated entries in tokens.
+ * @param token_index zero-based index of the token being completed.
+ * @return success on success, or an OOM error.
+ */
+[[nodiscard]] ExecStatus ex_cmd_complete_arg(
+    const ExCompleteCtx* context,
+    const ByteSlice* tokens,
+    u32 token_count,
+    u32 token_index
+) {
+    if (token_count == 0) {
+        return STATUS_OK;
+    }
+    ByteSlice name = tokens[0];
+    if (name.len > 0 && name.ptr[name.len - 1U] == '!') {
+        name = slice_take(name, name.len - 1U);
+    }
+    const ExCommandSpec* spec = find_command(name);
+    if (spec == nullptr) {
+        return STATUS_OK;
+    }
+    switch (spec->complete) {
+    case EX_ARG_NONE:
+        return STATUS_OK;
+    case EX_ARG_PATH:
+        if (token_index == 1U) {
+            return ex_complete_paths(context);
+        }
+        return STATUS_OK;
+    case EX_ARG_BUFFER:
+        if (token_index == 1U) {
+            return complete_buffers(context);
+        }
+        return STATUS_OK;
+    case EX_ARG_LANG:
+        return complete_lang_arg(context, name, token_index);
+    case EX_ARG_GRAMMAR_CAT:
+        if (token_index == 1U) {
+            return complete_catalog(context);
+        }
+        return STATUS_OK;
+    case EX_ARG_LANG_SUB:
+        return complete_lang_sub(context, token_index);
+    case EX_ARG_SET:
+        if (token_index == 1U) {
+            return ex_option_complete_name(context);
+        }
+        if (token_index == 2U && token_count >= 2U) {
+            return ex_option_complete_value(context, tokens[1]);
+        }
+        return STATUS_OK;
+    case EX_ARG_MAP:
+        return complete_map(context, token_index);
+    case EX_ARG_UNMAP:
+        if (token_index == 1U) {
+            return complete_keymap_modes(context);
+        }
+        return STATUS_OK;
+    case EX_ARG_PALETTE:
+        return complete_palette(context, token_index);
+    case EX_ARG_THEME:
+        if (token_index == 1U) {
+            return complete_themes(context);
+        }
+        return STATUS_OK;
+    }
+    return STATUS_OK;
+}
