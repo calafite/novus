@@ -298,10 +298,11 @@ void lsp_diags_map_steps(LspDiagSet* set, const UndoTree* undo, const UndoStep* 
     LspDiag* items = items_mut(set);
     u64 total = lsp_diags_count(set);
     u64 kept = 0;
+    UndoStepSlice step_slice = { .items = steps, .count = count };
     for (u64 index = 0; index < total; index += 1U) {
         LspDiag diag = items[index];
-        u64 start = undo_steps_map_pos(undo, steps, count, diag.start, ASSOC_AFTER);
-        u64 end = undo_steps_map_pos(undo, steps, count, diag.end, ASSOC_BEFORE);
+        u64 start = undo_steps_map_pos(undo, step_slice, diag.start, ASSOC_AFTER);
+        u64 end = undo_steps_map_pos(undo, step_slice, diag.end, ASSOC_BEFORE);
         bool erased = diag.end > diag.start && end <= start;
         if (erased) {
             continue;

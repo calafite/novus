@@ -154,8 +154,9 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         return status;
     }
 
+    UndoStepSlice step_slice = { .items = steps, .count = count };
     context->view->anchor.top_line_byte = undo_steps_map_pos(
-        buffer_undo_tree(context->buf), steps, count, context->view->anchor.top_line_byte,
+        buffer_undo_tree(context->buf), step_slice, context->view->anchor.top_line_byte,
         ASSOC_BEFORE
     );
     layout_cache_invalidate_all(context->view->cache);

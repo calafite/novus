@@ -348,10 +348,12 @@ cleanup:
         .orig = orig,
         .add = add,
     };
-    ExecStatus status = slab_create(
-        allocator, static_cast(u32, sizeof(PieceNode)), static_cast(u32, alignof(PieceNode)),
-        initial_cap, &tree->nodes
-    );
+    SlabSpec spec = {
+        .elem_size = static_cast(u32, sizeof(PieceNode)),
+        .elem_align = static_cast(u32, alignof(PieceNode)),
+        .initial_cap = initial_cap,
+    };
+    ExecStatus status = slab_create(allocator, spec, &tree->nodes);
     if (status == STATUS_OK) {
         tree->last_compact_cap = slab_capacity(tree->nodes);
     }
@@ -716,10 +718,12 @@ static ExecStatus build_compacted_pool(
 ) {
     u32 new_cap = max_u32(16U, reachable + 1U);
     SlabPool* new_pool = nullptr;
-    TRY(slab_create(
-        tree->allocator, static_cast(u32, sizeof(PieceNode)), static_cast(u32, alignof(PieceNode)),
-        new_cap, &new_pool
-    ));
+    SlabSpec spec = {
+        .elem_size = static_cast(u32, sizeof(PieceNode)),
+        .elem_align = static_cast(u32, alignof(PieceNode)),
+        .initial_cap = new_cap,
+    };
+    TRY(slab_create(tree->allocator, spec, &new_pool));
     for (u32 index = 1U; index < old_limit; index += 1U) {
         if (remap[index] == 0) {
             continue;

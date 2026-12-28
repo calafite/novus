@@ -314,18 +314,19 @@ static ExecStatus ensure_edit_doc(EditState* state, ByteSlice path_slice, EditDo
     return STATUS_OK;
 }
 
+typedef struct {
+    yyjson_val* uri;
+    yyjson_val* version;
+    yyjson_val* edits;
+} DocEditJson;
+
 /**
  * parse and append all TextEdits targeting one URI into state->docs.
  */
-static ExecStatus gather_doc(
-    EditState* state,
-    yyjson_val* uri,
-    yyjson_val* version,
-    yyjson_val* edits
-) {
+static ExecStatus gather_doc(EditState* state, DocEditJson spec) {
     ByteBuffer* path = nullptr;
     TRY(byte_buffer_create(state->lsp->allocator, 0, &path));
-    ExecStatus status = lsp_uri_to_path(lsp_json_slice(uri), path);
+    ExecStatus status = lsp_uri_to_path(lsp_json_slice(spec.uri), path);
     if (status == STATUS_ERR_INVALID) {
         byte_buffer_destroy(path);
         return fail_edit(state, "an edit names a file that is not local");
@@ -347,11 +348,11 @@ static ExecStatus gather_doc(
         status = doc_text(state, doc, byte_buffer_slice(doc->path), &mirror);
     }
     if (status == STATUS_OK) {
-        status = check_doc_version(state, doc, version);
+        status = check_doc_version(state, doc, spec.version);
     }
     if (status == STATUS_OK) {
         LspEncoding encoding = state->lsp->servers[state->srv_idx].enc;
-        status = lfeat_parse_text_edits(edits, mirror, encoding, doc->edits);
+        status = lfeat_parse_text_edits(spec.edits, mirror, encoding, doc->edits);
         if (status == STATUS_ERR_INVALID) {
             status = fail_edit(state, "the edit has an invalid range");
         }
@@ -367,7 +368,12 @@ static ExecStatus gather_changes(EditState* state, yyjson_val* changes) {
     yyjson_obj_iter iter = yyjson_obj_iter_with(changes);
     yyjson_val* key = nullptr;
     while ((key = yyjson_obj_iter_next(&iter)) != nullptr) {
-        TRY(gather_doc(state, key, nullptr, yyjson_obj_iter_get_val(key)));
+        DocEditJson spec = {
+            .uri = key,
+            .version = nullptr,
+            .edits = yyjson_obj_iter_get_val(key),
+        };
+        TRY(gather_doc(state, spec));
     }
     return STATUS_OK;
 }
@@ -383,10 +389,12 @@ static ExecStatus gather_document_changes(EditState* state, yyjson_val* array) {
         if (doc_obj == nullptr || lsp_json_get(item, "kind") != nullptr) {
             return fail_edit(state, "file operations (create, rename, delete) are not supported");
         }
-        TRY(gather_doc(
-            state, lsp_json_get(doc_obj, "uri"), lsp_json_get(doc_obj, "version"),
-            lsp_json_get(item, "edits")
-        ));
+        DocEditJson spec = {
+            .uri = lsp_json_get(doc_obj, "uri"),
+            .version = lsp_json_get(doc_obj, "version"),
+            .edits = lsp_json_get(item, "edits"),
+        };
+        TRY(gather_doc(state, spec));
     }
     return STATUS_OK;
 }

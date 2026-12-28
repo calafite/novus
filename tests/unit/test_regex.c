@@ -879,7 +879,8 @@ static void test_null_safety_and_anchored(void) {
     };
     TEST_ASSERT(regex_search_create(allocator_heap(), re, start_spec, &s) == STATUS_OK);
     TEST_ASSERT(regex_search_step(s, src, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_NOT_FOUND);
-    regex_search_reset(s, REGEX_DIR_FORWARD, 0, text.len);
+    RegexRangeSpec range = { .from_offset = 0, .bound_offset = text.len };
+    regex_search_reset(s, REGEX_DIR_FORWARD, range);
     TEST_ASSERT(regex_search_step(s, src, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_FOUND);
     expect_span(regex_search_match(s).group[0], 2, 5);
     regex_search_destroy(s);

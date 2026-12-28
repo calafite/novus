@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "core/allocator.h"
 
@@ -32,28 +32,26 @@ static void* heap_alloc(void* context, u64 size, u64 alignment) {
 }
 
 /**
- * resize heap memory via core_realloc, or free it when new_size is zero.
+ * resize heap memory via core_realloc, or free it when resize.new_size is zero.
  *
  * rejects non-power-of-two alignments and alignments exceeding alignof(max_align_t).
  *
  * @param context unused heap context pointer
  * @param memory existing allocation pointer, or null
- * @param old_size unused previous allocation size
- * @param new_size requested allocation size in bytes
- * @param alignment required power-of-two byte alignment
+ * @param resize previous size, requested size, and power-of-two alignment
  * @return resized pointer, or null when freed, unsupported, or out of memory
  */
-static void* heap_realloc(void* context, void* memory, u64 old_size, u64 new_size, u64 alignment) {
+static void* heap_realloc(void* context, void* memory, AllocResize resize) {
     static_cast(void, context);
-    static_cast(void, old_size);
-    if (!is_pow2_u64(alignment) || alignment > static_cast(u64, alignof(max_align_t))) {
+    static_cast(void, resize.old_size);
+    if (!is_pow2_u64(resize.align) || resize.align > static_cast(u64, alignof(max_align_t))) {
         return nullptr;
     }
-    if (new_size == 0) {
+    if (resize.new_size == 0) {
         core_free(memory);
         return nullptr;
     }
-    return core_realloc(memory, new_size);
+    return core_realloc(memory, resize.new_size);
 }
 
 /**
@@ -98,30 +96,23 @@ static void* arena_vtable_alloc(void* context, u64 size, u64 alignment) {
  *
  * @param context non-null pointer to an initialized Arena
  * @param memory previous allocation pointer, or null
- * @param old_size byte length of memory
- * @param new_size requested byte length of the new slice
- * @param alignment required power-of-two byte alignment
+ * @param resize previous size, requested size, and power-of-two alignment
  * @return replacement pointer, or null when context is null, arguments are invalid, or arena fails
  */
-static void* arena_vtable_realloc(
-    void* context,
-    void* memory,
-    u64 old_size,
-    u64 new_size,
-    u64 alignment
-) {
-    if (context == nullptr || new_size == 0) {
+static void* arena_vtable_realloc(void* context, void* memory, AllocResize resize) {
+    if (context == nullptr || resize.new_size == 0) {
         return nullptr;
     }
-    if (!is_pow2_u64(alignment)) {
+    if (!is_pow2_u64(resize.align)) {
         return nullptr;
     }
     void* replacement = nullptr;
-    if (arena_alloc(static_cast(Arena*, context), new_size, alignment, &replacement) != STATUS_OK) {
+    if (arena_alloc(static_cast(Arena*, context), resize.new_size, resize.align, &replacement)
+        != STATUS_OK) {
         return nullptr;
     }
-    if (memory != nullptr && old_size > 0) {
-        u64 copy_size = min_u64(old_size, new_size);
+    if (memory != nullptr && resize.old_size > 0) {
+        u64 copy_size = min_u64(resize.old_size, resize.new_size);
         core_memcpy(replacement, memory, copy_size);
     }
     return replacement;
@@ -328,9 +319,12 @@ static const AllocatorVtable ARENA_VTABLE = {
     if (spec.memory == nullptr) {
         return allocator_alloc(allocator, spec.new_size, spec.alignment, out_memory);
     }
-    void* replacement = allocator.vtable->realloc(
-        allocator.context, spec.memory, spec.old_size, spec.new_size, spec.alignment
-    );
+    AllocResize resize = {
+        .old_size = spec.old_size,
+        .new_size = spec.new_size,
+        .align = spec.alignment,
+    };
+    void* replacement = allocator.vtable->realloc(allocator.context, spec.memory, resize);
     if (replacement == nullptr) {
         return STATUS_ERR_OOM;
     }

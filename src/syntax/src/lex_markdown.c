@@ -333,17 +333,21 @@ typedef struct {
     return true;
 }
 
+typedef struct {
+    u8 open;
+    u8 close;
+} DelimPair;
+
 /**
  * find the matching closing delimiter respecting backslash escapes and nesting.
  *
  * @param line line byte slice
  * @param limit exclusive upper bound for the search
  * @param from inclusive starting offset inside the delimited range
- * @param open opening delimiter byte
- * @param close closing delimiter byte
+ * @param pair opening and closing delimiter bytes
  * @return offset of the matching close delimiter, or limit when not found
  */
-[[nodiscard]] static u32 find_close(ByteSlice line, u32 limit, u32 from, u8 open, u8 close) {
+[[nodiscard]] static u32 find_close(ByteSlice line, u32 limit, u32 from, DelimPair pair) {
     u32 depth = 1;
     u32 cursor = from;
     while (cursor < limit) {
@@ -352,9 +356,9 @@ typedef struct {
             cursor += 2U;
             continue;
         }
-        if (byte == open) {
+        if (byte == pair.open) {
             depth += 1U;
-        } else if (byte == close) {
+        } else if (byte == pair.close) {
             depth -= 1U;
             if (depth == 0) {
                 return cursor;
@@ -378,7 +382,8 @@ typedef struct {
     ByteSlice line = scanner->line;
     u32 count = scanner->count;
     u32 limit = min_u32(count, start + MD_SCAN_MAX);
-    u32 close = find_close(line, limit, open + 1U, '[', ']');
+    DelimPair bracket_pair = { .open = '[', .close = ']' };
+    u32 close = find_close(line, limit, open + 1U, bracket_pair);
     if (close >= limit) {
         return 0;
     }
@@ -393,7 +398,8 @@ typedef struct {
             closer = ')';
         }
         u32 reach = min_u32(count, after + MD_SCAN_MAX);
-        u32 end = find_close(line, reach, after + 1U, opener, closer);
+        DelimPair dest_pair = { .open = opener, .close = closer };
+        u32 end = find_close(line, reach, after + 1U, dest_pair);
         if (end >= reach) {
             return 0;
         }

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-08
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -173,10 +173,9 @@ typedef struct {
  *
  * @param search non-null search handle to reset
  * @param direction forward or backward scan direction
- * @param from_offset starting byte offset
- * @param bound_offset inclusive search boundary offset
+ * @param range starting and inclusive boundary byte offsets
  */
-void regex_search_reset(RegexSearch* search, RegexDir direction, u64 from_offset, u64 bound_offset);
+void regex_search_reset(RegexSearch* search, RegexDir direction, RegexRangeSpec range);
 
 /**
  * release a resumable search cursor and its working storage.

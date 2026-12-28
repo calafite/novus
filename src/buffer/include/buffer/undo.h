@@ -280,20 +280,23 @@ typedef struct {
  */
 [[nodiscard]] ExecStatus undo_tree_navigate(UndoTree* tree, UndoId target, ByteBuffer* out_steps);
 
+typedef struct {
+    const UndoStep* items;
+    u64 count;
+} UndoStepSlice;
+
 /**
  * map a byte offset sequentially through a slice of undo and redo steps.
  *
  * @param tree non-null undo tree handle owning the referenced nodes
- * @param steps step sequence to traverse
- * @param step_count number of entries in steps
+ * @param steps step sequence slice to traverse
  * @param offset starting byte offset
  * @param assoc side bias applied at edit boundaries
  * @return mapped byte offset after all steps
  */
 [[nodiscard]] u64 undo_steps_map_pos(
     const UndoTree* tree,
-    const UndoStep* steps,
-    u64 step_count,
+    UndoStepSlice steps,
     u64 offset,
     PosAssoc assoc
 );

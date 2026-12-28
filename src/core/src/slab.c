@@ -99,44 +99,36 @@ struct SlabPool {
 /**
  * create an allocator-backed fixed-stride slot pool with slot zero reserved as null.
  *
- * requires a nonzero element_size and a power-of-two element_align no greater than
+ * requires a nonzero spec.elem_size and a power-of-two spec.elem_align no greater than
  * alignof(max_align_t). leaves out_pool set to null on error.
  *
  * @param allocator valid allocator owning the pool handle and slot arrays
- * @param element_size size of each element in bytes, must be nonzero
- * @param element_align required element alignment, must be a power of two at most max_align_t
- * @param initial_capacity initial number of slots to allocate, or zero to defer allocation
+ * @param spec element size, alignment, and initial slot capacity
  * @param out_pool non-null output receiving the created pool handle
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
  * STATUS_ERR_OVERFLOW on stride or capacity overflow, or STATUS_ERR_OOM on allocation failure
  */
-[[nodiscard]] ExecStatus slab_create(
-    Allocator allocator,
-    u32 element_size,
-    u32 element_align,
-    u32 initial_capacity,
-    SlabPool** out_pool
-) {
+[[nodiscard]] ExecStatus slab_create(Allocator allocator, SlabSpec spec, SlabPool** out_pool) {
     if (out_pool == nullptr) {
         return STATUS_ERR_INVALID;
     }
     *out_pool = nullptr;
     bool align_ok =
-        is_pow2_u32(element_align) && element_align <= static_cast(u32, alignof(max_align_t));
-    if (!allocator_is_valid(allocator) || element_size == 0) {
+        is_pow2_u32(spec.elem_align) && spec.elem_align <= static_cast(u32, alignof(max_align_t));
+    if (!allocator_is_valid(allocator) || spec.elem_size == 0) {
         return STATUS_ERR_INVALID;
     }
     if (!align_ok) {
         return STATUS_ERR_INVALID;
     }
-    u32 min_stride = max_u32(element_size, static_cast(u32, sizeof(u32)));
-    u32 align_mask = element_align - 1;
+    u32 min_stride = max_u32(spec.elem_size, static_cast(u32, sizeof(u32)));
+    u32 align_mask = spec.elem_align - 1;
     if (min_stride > UINT32_MAX - align_mask) {
         return STATUS_ERR_OVERFLOW;
     }
     u32 stride = (min_stride + align_mask) & ~align_mask;
     u64 max_cap = static_cast(u64, SIZE_MAX) / static_cast(u64, stride);
-    if (static_cast(u64, initial_capacity) > max_cap) {
+    if (static_cast(u64, spec.initial_cap) > max_cap) {
         return STATUS_ERR_OVERFLOW;
     }
     void* raw_pool = nullptr;
@@ -149,21 +141,21 @@ struct SlabPool {
     }
     SlabPool* pool = static_cast(SlabPool*, raw_pool);
     pool->allocator = allocator;
-    pool->element_size = element_size;
-    pool->element_align = element_align;
+    pool->element_size = spec.elem_size;
+    pool->element_align = spec.elem_align;
     pool->stride = stride;
     pool->bump_end = 1;
-    if (initial_capacity > 0) {
-        u64 slots_bytes = static_cast(u64, initial_capacity) * static_cast(u64, stride);
+    if (spec.initial_cap > 0) {
+        u64 slots_bytes = static_cast(u64, spec.initial_cap) * static_cast(u64, stride);
         void* slots = nullptr;
         void* slot_live = nullptr;
         status =
-            allocator_alloc_zero(allocator, slots_bytes, static_cast(u64, element_align), &slots);
+            allocator_alloc_zero(allocator, slots_bytes, static_cast(u64, spec.elem_align), &slots);
         if (status != STATUS_OK) {
             allocator_free(allocator, pool, static_cast(u64, sizeof(SlabPool)));
             return status;
         }
-        status = allocator_alloc_zero(allocator, static_cast(u64, initial_capacity), 1, &slot_live);
+        status = allocator_alloc_zero(allocator, static_cast(u64, spec.initial_cap), 1, &slot_live);
         if (status != STATUS_OK) {
             allocator_free(allocator, slots, slots_bytes);
             allocator_free(allocator, pool, static_cast(u64, sizeof(SlabPool)));
@@ -171,9 +163,9 @@ struct SlabPool {
         }
         pool->slots = static_cast(u8*, slots);
         pool->slot_live = static_cast(u8*, slot_live);
-        pool->capacity = initial_capacity;
-        pool->slots_capacity = initial_capacity;
-        pool->live_capacity = initial_capacity;
+        pool->capacity = spec.initial_cap;
+        pool->slots_capacity = spec.initial_cap;
+        pool->live_capacity = spec.initial_cap;
     }
     *out_pool = pool;
     return STATUS_OK;

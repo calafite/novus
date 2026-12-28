@@ -1352,8 +1352,9 @@ static ExecStatus remap_one_steps(
         }
         TRY(sel_set_map(view->sel, undo_node_changes(node), direction, ASSOC_BEFORE));
     }
+    UndoStepSlice step_slice = { .items = steps, .count = count };
     view->anchor.top_line_byte =
-        undo_steps_map_pos(undo, steps, count, view->anchor.top_line_byte, ASSOC_BEFORE);
+        undo_steps_map_pos(undo, step_slice, view->anchor.top_line_byte, ASSOC_BEFORE);
     layout_cache_invalidate_all(view->cache);
     return goal_cols_reset(&view->goals, sel_set_count(view->sel));
 }

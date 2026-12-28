@@ -187,36 +187,34 @@ static constexpr PairChars BRACKET_PAIRS[] = {
     return false;
 }
 
+typedef struct {
+    u8 quote;
+    u64 position;
+    u32 level;
+} QuoteQuery;
+
 /**
- * scan backward from position to locate the level-th preceding quote byte.
+ * scan backward from query.position to locate the query.level-th preceding quote byte.
  *
  * @param scan active buffer scanner
- * @param quote ASCII quote byte
- * @param position starting byte offset
- * @param level nesting occurrence count
+ * @param query ASCII quote byte, starting offset, and nesting count
  * @param out_offset non-null output receiving the matched offset
  * @return true when found within TEXTOBJ_SCAN_LIMIT
  */
-[[nodiscard]] static bool find_quote_prev(
-    Scan* scan,
-    u8 quote,
-    u64 position,
-    u32 level,
-    u64* out_offset
-) {
+[[nodiscard]] static bool find_quote_prev(Scan* scan, QuoteQuery query, u64* out_offset) {
     u64 floor = 0U;
-    if (position > TEXTOBJ_SCAN_LIMIT) {
-        floor = position - TEXTOBJ_SCAN_LIMIT;
+    if (query.position > TEXTOBJ_SCAN_LIMIT) {
+        floor = query.position - TEXTOBJ_SCAN_LIMIT;
     }
-    u64 walk = position;
-    u32 remaining = level;
+    u64 walk = query.position;
+    u32 remaining = query.level;
     u8 byte = 0U;
     while (walk > floor) {
         walk -= 1U;
         if (!scan_byte(scan, walk, &byte)) {
             return false;
         }
-        if (byte == quote) {
+        if (byte == query.quote) {
             remaining -= 1U;
             if (remaining == 0U) {
                 *out_offset = walk;
@@ -228,30 +226,22 @@ static constexpr PairChars BRACKET_PAIRS[] = {
 }
 
 /**
- * scan forward from position to locate the level-th following quote byte.
+ * scan forward from query.position to locate the query.level-th following quote byte.
  *
  * @param scan active buffer scanner
- * @param quote ASCII quote byte
- * @param position starting byte offset
- * @param level nesting occurrence count
+ * @param query ASCII quote byte, starting offset, and nesting count
  * @param out_offset non-null output receiving the matched offset
  * @return true when found within TEXTOBJ_SCAN_LIMIT
  */
-[[nodiscard]] static bool find_quote_next(
-    Scan* scan,
-    u8 quote,
-    u64 position,
-    u32 level,
-    u64* out_offset
-) {
-    const u64 ceiling = min_u64(scan->total, position + TEXTOBJ_SCAN_LIMIT);
-    u32 remaining = level;
+[[nodiscard]] static bool find_quote_next(Scan* scan, QuoteQuery query, u64* out_offset) {
+    const u64 ceiling = min_u64(scan->total, query.position + TEXTOBJ_SCAN_LIMIT);
+    u32 remaining = query.level;
     u8 byte = 0U;
-    for (u64 walk = position + 1U; walk < ceiling; walk += 1U) {
+    for (u64 walk = query.position + 1U; walk < ceiling; walk += 1U) {
         if (!scan_byte(scan, walk, &byte)) {
             return false;
         }
-        if (byte == quote) {
+        if (byte == query.quote) {
             remaining -= 1U;
             if (remaining == 0U) {
                 *out_offset = walk;
@@ -284,10 +274,20 @@ static constexpr PairChars BRACKET_PAIRS[] = {
         if (byte == query.open) {
             return false;
         }
-        if (!find_quote_prev(scan, query.open, query.cursor, query.level, &out_span->open)) {
+        QuoteQuery open_query = {
+            .quote = query.open,
+            .position = query.cursor,
+            .level = query.level,
+        };
+        if (!find_quote_prev(scan, open_query, &out_span->open)) {
             return false;
         }
-        return find_quote_next(scan, query.close, query.cursor, query.level, &out_span->close);
+        QuoteQuery close_query = {
+            .quote = query.close,
+            .position = query.cursor,
+            .level = query.level,
+        };
+        return find_quote_next(scan, close_query, &out_span->close);
     }
     const PairChars pair = { .open = query.open, .close = query.close };
     return find_open(scan, pair, query.cursor, query.level, &out_span->open)

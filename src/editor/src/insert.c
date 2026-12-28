@@ -390,9 +390,8 @@ void ins_resume(EditCtx* context) {
         u64 line = 0;
         u64 line_start = 0;
         TRY(buffer_line_at(context->buf, items[index].head, &line, &line_start));
-        const u64 column = scan_column_of(
-            &scan, tabstop, context->view->cfg.width_mode, line_start, items[index].head
-        );
+        ScanSpan span = { .line_start = line_start, .position = items[index].head };
+        const u64 column = scan_column_of(&scan, tabstop, context->view->cfg.width_mode, span);
         texts[index] = slice_from_parts(spaces, width - (column % width));
     }
     return scan.status;
@@ -544,7 +543,8 @@ void ins_resume(EditCtx* context) {
         if (!scan_unit_at(&scan, offset, &unit) || unit.end != line.content_end) {
             continue;
         }
-        const u64 column = scan_column_of(&scan, tabstop, width_mode, line.start, offset);
+        ScanSpan span = { .line_start = line.start, .position = offset };
+        const u64 column = scan_column_of(&scan, tabstop, width_mode, span);
         const u64 width = scan_unit_width(&scan, unit, column, tabstop, width_mode);
         if (goal >= column + width) {
             items[index] = sel_point(line.content_end);

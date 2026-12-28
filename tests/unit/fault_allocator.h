@@ -98,42 +98,32 @@ static inline void fault_free_cb(void* context, void* memory, u64 size) {
  *
  * @param context non-null pointer to FaultAllocator state
  * @param memory existing block pointer, or null to allocate fresh storage
- * @param old_size previous block size in bytes
- * @param new_size requested block size in bytes
- * @param alignment required power-of-two byte alignment
+ * @param resize previous size, requested size, and power-of-two alignment
  * @return resized pointer, or null when freed or when growth fails
  */
-static inline void* fault_realloc_cb(
-    void* context,
-    void* memory,
-    u64 old_size,
-    u64 new_size,
-    u64 alignment
-) {
+static inline void* fault_realloc_cb(void* context, void* memory, AllocResize resize) {
     FaultAllocator* fault = static_cast(FaultAllocator*, context);
-    if (new_size == 0) {
-        fault_free_cb(context, memory, old_size);
+    if (resize.new_size == 0) {
+        fault_free_cb(context, memory, resize.old_size);
         return nullptr;
     }
     if (memory == nullptr) {
-        return fault_alloc_cb(context, new_size, alignment);
+        return fault_alloc_cb(context, resize.new_size, resize.align);
     }
-    if (new_size > old_size) {
+    if (resize.new_size > resize.old_size) {
         if (fault_should_fail(fault)) {
             return nullptr;
         }
     }
-    void* next = fault->backing.vtable->realloc(
-        fault->backing.context, memory, old_size, new_size, alignment
-    );
+    void* next = fault->backing.vtable->realloc(fault->backing.context, memory, resize);
     if (next == nullptr) {
         fault->total_failures += 1U;
         return nullptr;
     }
-    assert(fault->live_bytes >= old_size);
-    fault->live_bytes -= old_size;
-    fault->live_bytes += new_size;
-    if (new_size > old_size) {
+    assert(fault->live_bytes >= resize.old_size);
+    fault->live_bytes -= resize.old_size;
+    fault->live_bytes += resize.new_size;
+    if (resize.new_size > resize.old_size) {
         fault->total_allocs += 1U;
     }
     return next;

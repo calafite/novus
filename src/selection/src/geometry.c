@@ -151,12 +151,12 @@ typedef struct {
     ScanLine line = { 0 };
     shape.anchor_line = scan_line_of(scan, selection.anchor);
     scan_line_at(scan, shape.anchor_line, &line);
-    shape.anchor_col =
-        scan_column_of(scan, context->tabstop, context->width_mode, line.start, selection.anchor);
+    ScanSpan anchor_span = { .line_start = line.start, .position = selection.anchor };
+    shape.anchor_col = scan_column_of(scan, context->tabstop, context->width_mode, anchor_span);
     shape.cursor_line = scan_line_of(scan, cursor);
     scan_line_at(scan, shape.cursor_line, &line);
-    shape.cursor_col =
-        scan_column_of(scan, context->tabstop, context->width_mode, line.start, cursor);
+    ScanSpan cursor_span = { .line_start = line.start, .position = cursor };
+    shape.cursor_col = scan_column_of(scan, context->tabstop, context->width_mode, cursor_span);
     const u64 low = min_u64(shape.anchor_line, shape.cursor_line);
     const u64 high = max_u64(shape.anchor_line, shape.cursor_line);
     shape.height = high - low + 1U;

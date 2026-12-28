@@ -1002,21 +1002,15 @@ static void seed_start_thread(RegexSearch* search) {
  *
  * @param search non-null search handle to reset
  * @param direction forward or backward scan direction
- * @param from_offset starting byte offset
- * @param bound_offset inclusive search boundary offset
+ * @param range starting and inclusive boundary byte offsets
  */
-void regex_search_reset(
-    RegexSearch* search,
-    RegexDir direction,
-    u64 from_offset,
-    u64 bound_offset
-) {
+void regex_search_reset(RegexSearch* search, RegexDir direction, RegexRangeSpec range) {
     assert(search != nullptr);
     clear_run(search);
     search->direction = direction;
     search->phase = REGEX_PHASE_MAIN;
-    search->position = from_offset;
-    search->bound = bound_offset;
+    search->position = range.from_offset;
+    search->bound = range.bound_offset;
     search->finished = false;
 }
 
@@ -1073,7 +1067,8 @@ void regex_search_reset(
         regex_search_destroy(search);
         return status;
     }
-    regex_search_reset(search, spec.direction, spec.from_offset, spec.bound_offset);
+    RegexRangeSpec range = { .from_offset = spec.from_offset, .bound_offset = spec.bound_offset };
+    regex_search_reset(search, spec.direction, range);
     search->anchored = spec.anchored;
     *out_search = search;
     return STATUS_OK;

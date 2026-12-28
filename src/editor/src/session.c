@@ -67,21 +67,27 @@ static u32 pool_prev(const SlabPool* pool, u32 before) {
  * @return success status STATUS_OK, or an allocation error with pools cleaned up.
  */
 [[nodiscard]] static ExecStatus init_pools(Session* session) {
-    ExecStatus status = slab_create(
-        session->allocator, static_cast(u32, sizeof(BufferSlot)),
-        static_cast(u32, alignof(BufferSlot)), SESSION_INITIAL_POOL_CAP, &session->buffers
-    );
+    SlabSpec buf_spec = {
+        .elem_size = static_cast(u32, sizeof(BufferSlot)),
+        .elem_align = static_cast(u32, alignof(BufferSlot)),
+        .initial_cap = SESSION_INITIAL_POOL_CAP,
+    };
+    ExecStatus status = slab_create(session->allocator, buf_spec, &session->buffers);
     if (status == STATUS_OK) {
-        status = slab_create(
-            session->allocator, static_cast(u32, sizeof(View)), static_cast(u32, alignof(View)),
-            SESSION_INITIAL_POOL_CAP, &session->views
-        );
+        SlabSpec view_spec = {
+            .elem_size = static_cast(u32, sizeof(View)),
+            .elem_align = static_cast(u32, alignof(View)),
+            .initial_cap = SESSION_INITIAL_POOL_CAP,
+        };
+        status = slab_create(session->allocator, view_spec, &session->views);
     }
     if (status == STATUS_OK) {
-        status = slab_create(
-            session->allocator, static_cast(u32, sizeof(SplitNode)),
-            static_cast(u32, alignof(SplitNode)), SESSION_INITIAL_POOL_CAP, &session->splits
-        );
+        SlabSpec split_spec = {
+            .elem_size = static_cast(u32, sizeof(SplitNode)),
+            .elem_align = static_cast(u32, alignof(SplitNode)),
+            .initial_cap = SESSION_INITIAL_POOL_CAP,
+        };
+        status = slab_create(session->allocator, split_spec, &session->splits);
     }
     if (status != STATUS_OK) {
         slab_destroy(session->views);

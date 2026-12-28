@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -10,27 +10,25 @@
 
 typedef struct SlabPool SlabPool;
 
+typedef struct {
+    u32 elem_size;
+    u32 elem_align;
+    u32 initial_cap;
+} SlabSpec;
+
 /**
  * create an allocator-backed fixed-stride slot pool with slot zero reserved as null.
  *
- * requires a nonzero element_size and a power-of-two element_align no greater than
+ * requires a nonzero spec.elem_size and a power-of-two spec.elem_align no greater than
  * alignof(max_align_t). leaves out_pool set to null on error.
  *
  * @param allocator valid allocator owning the pool handle and slot arrays
- * @param element_size size of each element in bytes, must be nonzero
- * @param element_align required element alignment, must be a power of two at most max_align_t
- * @param initial_capacity initial number of slots to allocate, or zero to defer allocation
+ * @param spec element size, alignment, and initial slot capacity
  * @param out_pool non-null output receiving the created pool handle
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
  * STATUS_ERR_OVERFLOW on stride or capacity overflow, or STATUS_ERR_OOM on allocation failure
  */
-[[nodiscard]] ExecStatus slab_create(
-    Allocator allocator,
-    u32 element_size,
-    u32 element_align,
-    u32 initial_capacity,
-    SlabPool** out_pool
-);
+[[nodiscard]] ExecStatus slab_create(Allocator allocator, SlabSpec spec, SlabPool** out_pool);
 
 /**
  * release a slab pool and all backing slot storage.

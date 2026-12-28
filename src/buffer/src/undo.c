@@ -327,10 +327,12 @@ static void detach_leaf(UndoTree* tree, UndoId leaf_id) {
     UndoTree* tree = static_cast(UndoTree*, raw);
     tree->allocator = allocator;
 
-    status = slab_create(
-        allocator, static_cast(u32, sizeof(UndoNode)), static_cast(u32, alignof(UndoNode)), 16,
-        &tree->nodes
-    );
+    SlabSpec spec = {
+        .elem_size = static_cast(u32, sizeof(UndoNode)),
+        .elem_align = static_cast(u32, alignof(UndoNode)),
+        .initial_cap = 16,
+    };
+    status = slab_create(allocator, spec, &tree->nodes);
     if (status != STATUS_OK) {
         undo_tree_destroy(tree);
         return status;
@@ -765,25 +767,23 @@ static void set_active_path(UndoTree* tree, UndoId target, UndoId ancestor) {
  * map a byte offset sequentially through a slice of undo and redo steps.
  *
  * @param tree non-null undo tree handle owning the referenced nodes
- * @param steps step sequence to traverse
- * @param step_count number of entries in steps
+ * @param steps step sequence slice to traverse
  * @param offset starting byte offset
  * @param assoc side bias applied at edit boundaries
  * @return mapped byte offset after all steps
  */
 [[nodiscard]] u64 undo_steps_map_pos(
     const UndoTree* tree,
-    const UndoStep* steps,
-    u64 step_count,
+    UndoStepSlice steps,
     u64 offset,
     PosAssoc assoc
 ) {
     assert(tree != nullptr);
-    assert(steps != nullptr || step_count == 0);
+    assert(steps.items != nullptr || steps.count == 0);
     u64 current = offset;
-    for (u64 index = 0; index < step_count; index += 1) {
-        const UndoNode* node = get_node_const(tree, steps[index].node_id);
-        if (steps[index].is_inverse) {
+    for (u64 index = 0; index < steps.count; index += 1) {
+        const UndoNode* node = get_node_const(tree, steps.items[index].node_id);
+        if (steps.items[index].is_inverse) {
             current = change_map_inverse(node->changes, current, assoc);
         } else {
             current = change_map_pos(node->changes, current, assoc);

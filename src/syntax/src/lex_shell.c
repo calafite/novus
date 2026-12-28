@@ -238,17 +238,26 @@ static constexpr u32 INTERPRETER_COUNT =
     return lex_intern_record(table, record, length, out);
 }
 
+typedef struct {
+    u8 open;
+    u8 close;
+} DelimPair;
+
+typedef struct {
+    u32 start;
+    u32 from;
+} ScanSpan;
+
 /**
  * find the exclusive offset past the delimiter matching an already opened pair.
  *
  * @param line line byte slice
  * @param count content length excluding trailing CR
  * @param from inclusive offset after the opening delimiter
- * @param open opening delimiter byte
- * @param close closing delimiter byte
+ * @param pair opening and closing delimiter bytes
  * @return offset immediately after the matching close, or count when unclosed
  */
-[[nodiscard]] static u32 close_depth(ByteSlice line, u32 count, u32 from, u8 open, u8 close) {
+[[nodiscard]] static u32 close_depth(ByteSlice line, u32 count, u32 from, DelimPair pair) {
     u32 depth = 1;
     u32 cursor = from;
     while (cursor < count) {
@@ -257,9 +266,9 @@ static constexpr u32 INTERPRETER_COUNT =
             cursor += 2U;
             continue;
         }
-        if (byte == open) {
+        if (byte == pair.open) {
             depth += 1U;
-        } else if (byte == close) {
+        } else if (byte == pair.close) {
             depth -= 1U;
             if (depth == 0) {
                 return cursor + 1U;
@@ -284,10 +293,12 @@ static constexpr u32 INTERPRETER_COUNT =
     }
     u8 next = line.ptr[offset + 1U];
     if (next == '{') {
-        return close_depth(line, count, offset + 2U, '{', '}');
+        DelimPair pair = { .open = '{', .close = '}' };
+        return close_depth(line, count, offset + 2U, pair);
     }
     if (next == '(') {
-        return close_depth(line, count, offset + 2U, '(', ')');
+        DelimPair pair = { .open = '(', .close = ')' };
+        return close_depth(line, count, offset + 2U, pair);
     }
     if (is_name_start(next)) {
         u32 cursor = offset + 2U;
@@ -370,23 +381,16 @@ static void note_separator(ShScanner* scanner) {
  * scan double-quoted or unquoted heredoc content, highlighting embedded expansions.
  *
  * @param scanner mutable shell scanner state
- * @param seg_start inclusive start offset of the current literal segment
- * @param from inclusive search start offset
+ * @param span inclusive segment start and search start offsets
  * @param quote closing quote byte, or zero for an expanding heredoc body
  * @param end non-null output receiving the exclusive end offset
  * @return true when a closing quote was matched
  */
-[[nodiscard]] static bool lex_quoted_body(
-    ShScanner* scanner,
-    u32 seg_start,
-    u32 from,
-    u8 quote,
-    u32* end
-) {
+[[nodiscard]] static bool lex_quoted_body(ShScanner* scanner, ScanSpan span, u8 quote, u32* end) {
     ByteSlice line = scanner->line;
     u32 count = scanner->count;
-    u32 segment = seg_start;
-    u32 cursor = from;
+    u32 segment = span.start;
+    u32 cursor = span.from;
     while (cursor < count) {
         u8 byte = line.ptr[cursor];
         if (byte == '\\') {
@@ -456,7 +460,8 @@ static void note_separator(ShScanner* scanner) {
  */
 [[nodiscard]] static u32 lex_dquote(ShScanner* scanner, u32 start, u32 from) {
     u32 end = scanner->count;
-    bool closed = lex_quoted_body(scanner, start, from, '"', &end);
+    ScanSpan span = { .start = start, .from = from };
+    bool closed = lex_quoted_body(scanner, span, '"', &end);
     if (closed) {
         scanner->state.mode = SH_MODE_CODE;
         note_word(scanner);
@@ -1020,7 +1025,8 @@ static void lex_heredoc_line(ShScanner* scanner) {
         return;
     }
     u32 end = count;
-    static_cast(void, lex_quoted_body(scanner, 0, 0, 0, &end));
+    ScanSpan span = { .start = 0, .from = 0 };
+    static_cast(void, lex_quoted_body(scanner, span, 0, &end));
 }
 
 /**

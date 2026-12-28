@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-08
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "regex/regex.h"
 
@@ -285,7 +285,11 @@ void regex_iter_destroy(RegexIter* iter) {
             if (iter->done) {
                 return REGEX_STEP_NOT_FOUND;
             }
-            regex_search_reset(iter->search, REGEX_DIR_FORWARD, iter->next_from, iter->end_offset);
+            RegexRangeSpec range = {
+                .from_offset = iter->next_from,
+                .bound_offset = iter->end_offset,
+            };
+            regex_search_reset(iter->search, REGEX_DIR_FORWARD, range);
             iter->searching = true;
         }
         RegexStep step = regex_search_step(iter->search, source, budget);

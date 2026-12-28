@@ -240,26 +240,30 @@ typedef struct {
     return 0;
 }
 
+typedef struct {
+    u32 start;
+    u32 from;
+} ScanSpan;
+
 /**
  * scan a block comment supporting optional nesting and update scanner->state.
  *
  * @param scanner mutable generic scanner state
- * @param start inclusive span start offset
- * @param from inclusive search start offset inside the comment body
+ * @param span inclusive span start and body search start offsets
  * @param depth_in incoming nesting depth
  * @return exclusive end offset of the emitted comment span
  */
-[[nodiscard]] static u32 scan_block(GenScanner* scanner, u32 start, u32 from, u8 depth_in) {
+[[nodiscard]] static u32 scan_block(GenScanner* scanner, ScanSpan span, u8 depth_in) {
     const LangSpec* spec = scanner->spec;
     u32 depth = depth_in;
-    u32 cursor = from;
+    u32 cursor = span.from;
     while (cursor < scanner->count) {
         u32 close_len = match_at(scanner, cursor, spec->block_close);
         if (close_len > 0) {
             cursor += close_len;
             depth -= 1U;
             if (depth == 0) {
-                lex_out_push(scanner->out, start, cursor, TOKEN_COMMENT);
+                lex_out_push(scanner->out, span.start, cursor, TOKEN_COMMENT);
                 scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
                 return cursor;
             }
@@ -278,8 +282,8 @@ typedef struct {
         }
         cursor += 1U;
     }
-    if (start < scanner->count) {
-        lex_out_push(scanner->out, start, scanner->count, TOKEN_COMMENT);
+    if (span.start < scanner->count) {
+        lex_out_push(scanner->out, span.start, scanner->count, TOKEN_COMMENT);
     }
     scanner->state = (GenState){ .mode = GEN_MODE_BLOCK, .detail = narrow_u8(depth) };
     return scanner->count;
@@ -355,13 +359,12 @@ typedef struct {
  * scan a triple-quoted multiline string and update scanner->state.
  *
  * @param scanner mutable generic scanner state
- * @param start inclusive span start offset
- * @param from inclusive search start offset inside the string body
+ * @param span inclusive span start and body search start offsets
  * @param quote delimiter quote byte
  * @return exclusive end offset of the emitted string span
  */
-[[nodiscard]] static u32 scan_triple(GenScanner* scanner, u32 start, u32 from, u8 quote) {
-    u32 cursor = from;
+[[nodiscard]] static u32 scan_triple(GenScanner* scanner, ScanSpan span, u8 quote) {
+    u32 cursor = span.from;
     while (cursor < scanner->count) {
         u8 byte = scanner->line.ptr[cursor];
         if (byte == '\\') {
@@ -369,14 +372,14 @@ typedef struct {
             continue;
         }
         if (is_triple_quote(scanner, cursor, quote)) {
-            lex_out_push(scanner->out, start, cursor + 3U, TOKEN_STRING);
+            lex_out_push(scanner->out, span.start, cursor + 3U, TOKEN_STRING);
             scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
             return cursor + 3U;
         }
         cursor += 1U;
     }
-    if (start < scanner->count) {
-        lex_out_push(scanner->out, start, scanner->count, TOKEN_STRING);
+    if (span.start < scanner->count) {
+        lex_out_push(scanner->out, span.start, scanner->count, TOKEN_STRING);
     }
     scanner->state = (GenState){ .mode = GEN_MODE_TRIPLE, .detail = quote };
     return scanner->count;
@@ -414,26 +417,19 @@ typedef struct {
  * scan a lua long bracket comment or string up to the matching closing level.
  *
  * @param scanner mutable generic scanner state
- * @param start inclusive span start offset
- * @param from inclusive search start offset inside the bracket body
+ * @param span inclusive span start and body search start offsets
  * @param level equals count required in the closer
  * @param is_comment true to style as comment, false for string
  * @return exclusive end offset of the emitted span
  */
-[[nodiscard]] static u32 scan_long(
-    GenScanner* scanner,
-    u32 start,
-    u32 from,
-    u8 level,
-    bool is_comment
-) {
+[[nodiscard]] static u32 scan_long(GenScanner* scanner, ScanSpan span, u8 level, bool is_comment) {
     TokenKind kind = TOKEN_STRING;
     GenMode open_mode = GEN_MODE_LONG_STRING;
     if (is_comment) {
         kind = TOKEN_COMMENT;
         open_mode = GEN_MODE_LONG_COMMENT;
     }
-    u32 cursor = from;
+    u32 cursor = span.from;
     while (cursor < scanner->count) {
         if (scanner->line.ptr[cursor] == ']') {
             u32 probe = cursor + 1U;
@@ -447,7 +443,7 @@ typedef struct {
             }
             if (equals == level && probe < scanner->count) {
                 if (scanner->line.ptr[probe] == ']') {
-                    lex_out_push(scanner->out, start, probe + 1U, kind);
+                    lex_out_push(scanner->out, span.start, probe + 1U, kind);
                     scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
                     return probe + 1U;
                 }
@@ -455,8 +451,8 @@ typedef struct {
         }
         cursor += 1U;
     }
-    if (start < scanner->count) {
-        lex_out_push(scanner->out, start, scanner->count, kind);
+    if (span.start < scanner->count) {
+        lex_out_push(scanner->out, span.start, scanner->count, kind);
     }
     scanner->state = (GenState){ .mode = open_mode, .detail = level };
     return scanner->count;
@@ -466,13 +462,12 @@ typedef struct {
  * scan a rust raw string closing at a quote followed by hashes '#' characters.
  *
  * @param scanner mutable generic scanner state
- * @param start inclusive span start offset including prefix
- * @param from inclusive search start offset inside the raw string body
+ * @param span inclusive span start and body search start offsets
  * @param hashes number of closing '#' characters required
  * @return exclusive end offset of the emitted string span
  */
-[[nodiscard]] static u32 scan_raw(GenScanner* scanner, u32 start, u32 from, u8 hashes) {
-    u32 cursor = from;
+[[nodiscard]] static u32 scan_raw(GenScanner* scanner, ScanSpan span, u8 hashes) {
+    u32 cursor = span.from;
     while (cursor < scanner->count) {
         if (scanner->line.ptr[cursor] == '"') {
             u32 probe = cursor + 1U;
@@ -485,15 +480,15 @@ typedef struct {
                 probe += 1U;
             }
             if (seen == hashes) {
-                lex_out_push(scanner->out, start, probe, TOKEN_STRING);
+                lex_out_push(scanner->out, span.start, probe, TOKEN_STRING);
                 scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
                 return probe;
             }
         }
         cursor += 1U;
     }
-    if (start < scanner->count) {
-        lex_out_push(scanner->out, start, scanner->count, TOKEN_STRING);
+    if (span.start < scanner->count) {
+        lex_out_push(scanner->out, span.start, scanner->count, TOKEN_STRING);
     }
     scanner->state = (GenState){ .mode = GEN_MODE_RAW, .detail = hashes };
     return scanner->count;
@@ -570,7 +565,8 @@ typedef struct {
     const LangSpec* spec = scanner->spec;
     u8 quote = scanner->line.ptr[quote_at];
     if (has_char(spec->triples, quote) && is_triple_quote(scanner, quote_at, quote)) {
-        return scan_triple(scanner, start, quote_at + 3U, quote);
+        ScanSpan span = { .start = start, .from = quote_at + 3U };
+        return scan_triple(scanner, span, quote);
     }
     const QuoteRule* rule = find_rule(spec, quote);
     if (rule == nullptr) {
@@ -605,7 +601,8 @@ typedef struct {
                 after = long_open(scanner, offset + length, &level);
             }
             if (after > 0) {
-                return scan_long(scanner, offset, after, level, true);
+                ScanSpan span = { .start = offset, .from = after };
+                return scan_long(scanner, span, level, true);
             }
             lex_out_push(scanner->out, offset, scanner->count, TOKEN_COMMENT);
             return scanner->count;
@@ -613,7 +610,8 @@ typedef struct {
     }
     u32 open_len = match_at(scanner, offset, spec->block_open);
     if (open_len > 0) {
-        return scan_block(scanner, offset, offset + open_len, 1);
+        ScanSpan span = { .start = offset, .from = offset + open_len };
+        return scan_block(scanner, span, 1);
     }
     return 0;
 }
@@ -645,7 +643,8 @@ typedef struct {
         u8 level = 0;
         u32 after = long_open(scanner, offset, &level);
         if (after > 0) {
-            return scan_long(scanner, offset, after, level, false);
+            ScanSpan span = { .start = offset, .from = after };
+            return scan_long(scanner, span, level, false);
         }
         return 0;
     }
@@ -1126,7 +1125,8 @@ typedef struct {
         }
         if (cursor < scanner->count && hashes <= GEN_DEPTH_MAX) {
             if (scanner->line.ptr[cursor] == '"') {
-                return scan_raw(scanner, start, cursor + 1U, narrow_u8(hashes));
+                ScanSpan span = { .start = start, .from = cursor + 1U };
+                return scan_raw(scanner, span, narrow_u8(hashes));
             }
         }
     }
@@ -1603,17 +1603,17 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
     case GEN_MODE_NORMAL:
         return 0;
     case GEN_MODE_BLOCK:
-        return scan_block(scanner, 0, 0, incoming.detail);
+        return scan_block(scanner, (ScanSpan){ .start = 0, .from = 0 }, incoming.detail);
     case GEN_MODE_QUOTE:
         return scan_quote(scanner, 0, 0, find_rule(scanner->spec, incoming.detail));
     case GEN_MODE_TRIPLE:
-        return scan_triple(scanner, 0, 0, incoming.detail);
+        return scan_triple(scanner, (ScanSpan){ .start = 0, .from = 0 }, incoming.detail);
     case GEN_MODE_LONG_COMMENT:
-        return scan_long(scanner, 0, 0, incoming.detail, true);
+        return scan_long(scanner, (ScanSpan){ .start = 0, .from = 0 }, incoming.detail, true);
     case GEN_MODE_LONG_STRING:
-        return scan_long(scanner, 0, 0, incoming.detail, false);
+        return scan_long(scanner, (ScanSpan){ .start = 0, .from = 0 }, incoming.detail, false);
     case GEN_MODE_RAW:
-        return scan_raw(scanner, 0, 0, incoming.detail);
+        return scan_raw(scanner, (ScanSpan){ .start = 0, .from = 0 }, incoming.detail);
     case GEN_MODE_SCALAR:
         return scan_scalar(scanner, incoming.detail);
     }

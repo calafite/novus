@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -12,8 +12,14 @@
 typedef struct Arena Arena;
 
 typedef struct {
+    u64 old_size;
+    u64 new_size;
+    u64 align;
+} AllocResize;
+
+typedef struct {
     void* (*alloc)(void* context, u64 size, u64 alignment);
-    void* (*realloc)(void* context, void* memory, u64 old_size, u64 new_size, u64 alignment);
+    void* (*realloc)(void* context, void* memory, AllocResize resize);
     void (*free)(void* context, void* memory, u64 size);
 } AllocatorVtable;
 

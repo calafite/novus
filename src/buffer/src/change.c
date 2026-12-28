@@ -101,68 +101,59 @@ struct ChangeSet {
     return rebuild_prefix_from(changes, 0);
 }
 
+typedef struct {
+    u64 index;
+    u64 offset;
+    PosAssoc assoc;
+} MapQuery;
+
 /**
- * map a pre-edit offset against the change record at index.
+ * map a pre-edit offset against the change record at query.index.
  *
  * @param items sorted change records
  * @param starts cached post-edit start offsets matching items
- * @param index record index governing offset
- * @param offset pre-edit byte offset at or after items[index].pos
- * @param assoc side bias applied at edit boundaries
+ * @param query record index, pre-edit byte offset, and boundary association
  * @return mapped post-edit byte offset
  */
-[[nodiscard]] static u64 map_at_index(
-    const Change* items,
-    const u64* starts,
-    u64 index,
-    u64 offset,
-    PosAssoc assoc
-) {
-    Change record = items[index];
-    u64 new_start = starts[index];
+[[nodiscard]] static u64 map_at_index(const Change* items, const u64* starts, MapQuery query) {
+    Change record = items[query.index];
+    u64 new_start = starts[query.index];
     u64 old_end = record.pos + record.deleted_len;
-    if (record.deleted_len == 0 && offset == record.pos) {
-        if (assoc == ASSOC_BEFORE) {
+    if (record.deleted_len == 0 && query.offset == record.pos) {
+        if (query.assoc == ASSOC_BEFORE) {
             return new_start;
         }
         return new_start + record.inserted_len;
     }
-    if (offset >= old_end) {
-        return new_start + record.inserted_len + (offset - old_end);
+    if (query.offset >= old_end) {
+        return new_start + record.inserted_len + (query.offset - old_end);
     }
-    if (offset == record.pos) {
+    if (query.offset == record.pos) {
         return new_start;
     }
-    if (assoc == ASSOC_BEFORE) {
+    if (query.assoc == ASSOC_BEFORE) {
         return new_start;
     }
     return new_start + record.inserted_len;
 }
 
 /**
- * map a post-edit offset back to pre-edit coordinates against the record at index.
+ * map a post-edit offset back to pre-edit coordinates against the record at query.index.
  *
  * @param items sorted change records
  * @param starts cached post-edit start offsets matching items
- * @param index record index governing offset
- * @param offset post-edit byte offset at or after starts[index]
- * @param assoc side bias applied at edit boundaries
+ * @param query record index, post-edit byte offset, and boundary association
  * @return mapped pre-edit byte offset
  */
-[[nodiscard]] static u64 map_inverse_at(
-    const Change* items,
-    const u64* starts,
-    u64 index,
-    u64 offset,
-    PosAssoc assoc
-) {
+[[nodiscard]] static u64 map_inverse_at(const Change* items, const u64* starts, MapQuery query) {
     Change inverted = {
-        .pos = starts[index],
-        .deleted_len = items[index].inserted_len,
-        .inserted_len = items[index].deleted_len,
+        .pos = starts[query.index],
+        .deleted_len = items[query.index].inserted_len,
+        .inserted_len = items[query.index].deleted_len,
     };
-    u64 inv_start = items[index].pos;
-    return map_at_index(&inverted, &inv_start, 0, offset, assoc);
+    u64 inv_start = items[query.index].pos;
+    MapQuery inverted_query = { .index = 0, .offset = query.offset, .assoc = query.assoc };
+    return map_at_index(&inverted, &inv_start, inverted_query);
 }
 
 /**
@@ -696,7 +687,8 @@ typedef struct {
             high = mid;
         }
     }
-    return map_at_index(items, change_set_new_starts(changes), low, offset, assoc);
+    MapQuery query = { .index = low, .offset = offset, .assoc = assoc };
+    return map_at_index(items, change_set_new_starts(changes), query);
 }
 
 /**
@@ -728,7 +720,8 @@ typedef struct {
             high = mid;
         }
     }
-    return map_inverse_at(items, starts, low, offset, assoc);
+    MapQuery query = { .index = low, .offset = offset, .assoc = assoc };
+    return map_inverse_at(items, starts, query);
 }
 
 /**
@@ -762,7 +755,8 @@ void change_map_positions(const ChangeSet* changes, u64* positions, u64 count, P
         }
         u64 mapped = value;
         if (value >= items[0].pos) {
-            mapped = map_at_index(items, starts, record_index, value, assoc);
+            MapQuery query = { .index = record_index, .offset = value, .assoc = assoc };
+            mapped = map_at_index(items, starts, query);
         }
         assert(mapped == change_map_pos(changes, value, assoc));
         positions[index] = mapped;
@@ -815,7 +809,8 @@ void change_cursor_init(ChangeCursor* cursor, const ChangeSet* changes, bool inv
         while (cursor->index + 1 < count && starts[cursor->index + 1] <= offset) {
             cursor->index += 1;
         }
-        return map_inverse_at(items, starts, cursor->index, offset, assoc);
+        MapQuery query = { .index = cursor->index, .offset = offset, .assoc = assoc };
+        return map_inverse_at(items, starts, query);
     }
     if (offset < items[0].pos) {
         return offset;
@@ -823,5 +818,6 @@ void change_cursor_init(ChangeCursor* cursor, const ChangeSet* changes, bool inv
     while (cursor->index + 1 < count && items[cursor->index + 1].pos <= offset) {
         cursor->index += 1;
     }
-    return map_at_index(items, starts, cursor->index, offset, assoc);
+    MapQuery query = { .index = cursor->index, .offset = offset, .assoc = assoc };
+    return map_at_index(items, starts, query);
 }

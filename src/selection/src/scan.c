@@ -432,21 +432,14 @@ void scan_line_at(Scan* scan, u64 line, ScanLine* out_line) {
  * @param scan non-null scanner state
  * @param tabstop positive spaces per tab stop
  * @param mode terminal width measurement mode
- * @param line_start byte offset where the line begins
- * @param position target byte offset on the line
+ * @param span line start and target byte offset on the line
  * @return accumulated display column width
  */
-[[nodiscard]] u64 scan_column_of(
-    Scan* scan,
-    u32 tabstop,
-    WidthMode mode,
-    u64 line_start,
-    u64 position
-) {
+[[nodiscard]] u64 scan_column_of(Scan* scan, u32 tabstop, WidthMode mode, ScanSpan span) {
     u64 column = 0U;
-    u64 walk = line_start;
+    u64 walk = span.line_start;
     ScanUnit unit = { 0 };
-    while (walk < position && scan_unit_at(scan, walk, &unit)) {
+    while (walk < span.position && scan_unit_at(scan, walk, &unit)) {
         column += scan_unit_width(scan, unit, column, tabstop, mode);
         walk = unit.end;
     }

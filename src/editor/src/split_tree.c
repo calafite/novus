@@ -454,29 +454,28 @@ static ExecStatus alloc_node(Workspace* workspace, SplitId* out_id) {
     return session_alloc_split(workspace->session, out_id);
 }
 
+typedef struct {
+    SplitId old_child;
+    SplitId new_child;
+} ChildSwap;
+
 /**
  * replace one child edge on a parent split node, or update the root when parent is null.
  *
  * @param workspace non-null workspace handle.
  * @param parent parent split node identifier, or SPLIT_NULL for root replacement.
- * @param old_child previous child split identifier.
- * @param new_child replacement child split identifier.
+ * @param swap previous and replacement child split identifiers.
  */
-static void replace_child(
-    Workspace* workspace,
-    SplitId parent,
-    SplitId old_child,
-    SplitId new_child
-) {
+static void replace_child(Workspace* workspace, SplitId parent, ChildSwap swap) {
     if (split_id_is_null(parent)) {
-        session_set_root(workspace->session, new_child);
+        session_set_root(workspace->session, swap.new_child);
         return;
     }
     SplitNode* node = ws_node_mut(workspace, parent);
-    if (split_id_eq(node->first, old_child)) {
-        node->first = new_child;
+    if (split_id_eq(node->first, swap.old_child)) {
+        node->first = swap.new_child;
     } else {
-        node->second = new_child;
+        node->second = swap.new_child;
     }
 }
 
@@ -600,7 +599,8 @@ static ExecStatus alloc_split(
         .parent = inner,
         .view = new_id,
     };
-    replace_child(workspace, parent, old_leaf, inner);
+    ChildSwap swap = { .old_child = old_leaf, .new_child = inner };
+    replace_child(workspace, parent, swap);
     ws_node_mut(workspace, old_leaf)->parent = inner;
     target->leaf = leaf;
     if (out_view != nullptr) {
@@ -633,7 +633,8 @@ static ExecStatus alloc_split(
         sibling = node->second;
     }
     SplitId grand = node->parent;
-    replace_child(workspace, grand, parent, sibling);
+    ChildSwap swap = { .old_child = parent, .new_child = sibling };
+    replace_child(workspace, grand, swap);
     ws_node_mut(workspace, sibling)->parent = grand;
     session_free_split(workspace->session, (SplitId){ .raw = leaf.raw });
     session_free_split(workspace->session, (SplitId){ .raw = parent.raw });

@@ -319,15 +319,20 @@ static void test_arena_fixed_buffer_and_cstr(void) {
 static void test_slab_pool(void) {
     Allocator heap = allocator_heap();
     SlabPool* invalid_pool = (SlabPool*)0x1;
-    TEST_ASSERT(slab_create((Allocator){ 0 }, 8, 8, 4, &invalid_pool) == STATUS_ERR_INVALID);
+    SlabSpec base = { .elem_size = 8, .elem_align = 8, .initial_cap = 4 };
+    TEST_ASSERT(slab_create((Allocator){ 0 }, base, &invalid_pool) == STATUS_ERR_INVALID);
     TEST_ASSERT(invalid_pool == nullptr);
-    TEST_ASSERT(slab_create(heap, 0, 8, 4, &invalid_pool) == STATUS_ERR_INVALID);
-    TEST_ASSERT(slab_create(heap, 8, 3, 4, &invalid_pool) == STATUS_ERR_INVALID);
-    TEST_ASSERT(
-        slab_create(heap, 8, (uint32_t)alignof(max_align_t) * 2U, 4, &invalid_pool)
-        == STATUS_ERR_INVALID
-    );
-    TEST_ASSERT(slab_create(heap, 8, 8, 4, nullptr) == STATUS_ERR_INVALID);
+    SlabSpec zero_size = { .elem_size = 0, .elem_align = 8, .initial_cap = 4 };
+    TEST_ASSERT(slab_create(heap, zero_size, &invalid_pool) == STATUS_ERR_INVALID);
+    SlabSpec odd_align = { .elem_size = 8, .elem_align = 3, .initial_cap = 4 };
+    TEST_ASSERT(slab_create(heap, odd_align, &invalid_pool) == STATUS_ERR_INVALID);
+    SlabSpec over_align = {
+        .elem_size = 8,
+        .elem_align = (uint32_t)alignof(max_align_t) * 2U,
+        .initial_cap = 4,
+    };
+    TEST_ASSERT(slab_create(heap, over_align, &invalid_pool) == STATUS_ERR_INVALID);
+    TEST_ASSERT(slab_create(heap, base, nullptr) == STATUS_ERR_INVALID);
     slab_destroy(nullptr);
     slab_reset(nullptr);
     TEST_ASSERT(!slab_is_live(nullptr, 1));
@@ -335,12 +340,12 @@ static void test_slab_pool(void) {
     TEST_ASSERT(slab_live_count(nullptr) == 0);
 
     SlabPool* pool = nullptr;
-    TEST_ASSERT(
-        slab_create(
-            heap, (uint32_t)sizeof(TestPieceNode), (uint32_t)alignof(TestPieceNode), 4, &pool
-        )
-        == STATUS_OK
-    );
+    SlabSpec node_spec = {
+        .elem_size = (uint32_t)sizeof(TestPieceNode),
+        .elem_align = (uint32_t)alignof(TestPieceNode),
+        .initial_cap = 4,
+    };
+    TEST_ASSERT(slab_create(heap, node_spec, &pool) == STATUS_OK);
     TEST_ASSERT(pool != nullptr);
     TEST_ASSERT(slab_capacity(pool) == 4);
     TEST_ASSERT(slab_live_count(pool) == 0);
@@ -1055,10 +1060,12 @@ static void test_oom_byte_buffer(void) {
 static ExecStatus run_slab_pool_cycle(Allocator allocator) {
     ExecStatus status = STATUS_OK;
     SlabPool* pool = nullptr;
-    TRY_CLEANUP(slab_create(
-        allocator, static_cast(u32, sizeof(TestPieceNode)),
-        static_cast(u32, alignof(TestPieceNode)), 4U, &pool
-    ));
+    SlabSpec spec = {
+        .elem_size = static_cast(u32, sizeof(TestPieceNode)),
+        .elem_align = static_cast(u32, alignof(TestPieceNode)),
+        .initial_cap = 4U,
+    };
+    TRY_CLEANUP(slab_create(allocator, spec, &pool));
     u32 ids[40] = { 0 };
     for (u32 index = 0; index < 40U; index += 1U) {
         TRY_CLEANUP(slab_alloc(pool, &ids[index]));

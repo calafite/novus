@@ -219,8 +219,8 @@ void jumps_map_steps(
     const u64 total = jumps_count(list);
     for (u64 index = 0; index < total; index += 1U) {
         if (items[index].buffer == buffer) {
-            items[index].pos =
-                undo_steps_map_pos(undo, steps, count, items[index].pos, ASSOC_BEFORE);
+            UndoStepSlice step_slice = { .items = steps, .count = count };
+            items[index].pos = undo_steps_map_pos(undo, step_slice, items[index].pos, ASSOC_BEFORE);
         }
     }
 }

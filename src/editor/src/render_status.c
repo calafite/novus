@@ -437,9 +437,9 @@ static void status_append_tail(RenderStatusLine* line, const EditCtx* context, u
     TRY(buffer_line_at(context->buf, cursor_byte, out_line, &line_start));
     Scan scan = { 0 };
     scan_init(&scan, context->buf);
-    *out_column = scan_column_of(
-        &scan, context->view->cfg.tabstop, context->view->cfg.width_mode, line_start, cursor_byte
-    );
+    ScanSpan span = { .line_start = line_start, .position = cursor_byte };
+    *out_column =
+        scan_column_of(&scan, context->view->cfg.tabstop, context->view->cfg.width_mode, span);
     return scan.status;
 }
 

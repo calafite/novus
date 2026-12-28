@@ -122,8 +122,8 @@ static void test_open_edit_noop_and_branching(void) {
     const UndoStep* step_items = (const UndoStep*)byte_buffer_data(steps);
     uint64_t step_count = byte_buffer_length(steps) / (uint64_t)sizeof(UndoStep);
     TEST_ASSERT(step_count == 3);
-    uint64_t mapped =
-        undo_steps_map_pos(buffer_undo_tree(buf), step_items, step_count, marker, ASSOC_BEFORE);
+    UndoStepSlice step_slice = { .items = step_items, .count = step_count };
+    uint64_t mapped = undo_steps_map_pos(buffer_undo_tree(buf), step_slice, marker, ASSOC_BEFORE);
     TEST_ASSERT(mapped == 6);
 
     TEST_ASSERT(buffer_checkout_undo(buf, u1, steps) == STATUS_OK);

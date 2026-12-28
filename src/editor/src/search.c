@@ -199,24 +199,29 @@ void search_report_invalid(Workspace* workspace, RegexError error) {
     return ws_buffer_const(workspace, workspace->job.buffer)->buf;
 }
 
+typedef struct {
+    u64 total;
+    u64 from;
+    u64 skip;
+} IterSpec;
+
 /**
  * initializes a single search iteration from the given starting offset to the
  * directional buffer boundary.
  *
  * @param job active search job state, must not be null.
- * @param total total byte length of the buffer.
- * @param from starting byte offset for this pass.
- * @param skip empty-match offset to suppress once, or sentinel if none.
+ * @param spec buffer length, starting offset, and suppressed empty-match offset.
  */
-static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
+static void begin_iteration(SearchJob* job, IterSpec spec) {
     assert(job != nullptr);
 
-    job->origin = from;
-    job->skip_empty_at = skip;
+    job->origin = spec.from;
+    job->skip_empty_at = spec.skip;
     job->pass2 = false;
-    const u64 bound = pass_bound(job->dir, total);
-    job->pass_len = span_between(bound, from);
-    regex_search_reset(job->search, job->dir, from, bound);
+    const u64 bound = pass_bound(job->dir, spec.total);
+    job->pass_len = span_between(bound, spec.from);
+    RegexRangeSpec range = { .from_offset = spec.from, .bound_offset = bound };
+    regex_search_reset(job->search, job->dir, range);
 }
 
 /**
@@ -246,7 +251,8 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
     if (job->dir == REGEX_DIR_FORWARD) {
         from = 0;
     }
-    regex_search_reset(job->search, job->dir, from, pass_bound(job->dir, total));
+    RegexRangeSpec range = { .from_offset = from, .bound_offset = pass_bound(job->dir, total) };
+    regex_search_reset(job->search, job->dir, range);
     return true;
 }
 
@@ -279,7 +285,8 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
         break;
     }
     job->skip_empty_at = REGEX_NO_POS;
-    regex_search_reset(job->search, job->dir, from, pass_bound(job->dir, total));
+    RegexRangeSpec range = { .from_offset = from, .bound_offset = pass_bound(job->dir, total) };
+    regex_search_reset(job->search, job->dir, range);
     return true;
 }
 
@@ -512,7 +519,8 @@ static void begin_iteration(SearchJob* job, u64 total, u64 from, u64 skip) {
     if (!forward || sel_is_empty(hit)) {
         skip = from;
     }
-    begin_iteration(job, total, from, skip);
+    IterSpec iter_spec = { .total = total, .from = from, .skip = skip };
+    begin_iteration(job, iter_spec);
     return STATUS_OK;
 }
 
@@ -602,7 +610,8 @@ void search_job_release(SearchJob* job) {
 
     const u64 origin = search_snap_cp(buffer, pos_map_apply(map, job->origin, ASSOC_BEFORE));
     const bool on_second_pass = job->pass2;
-    begin_iteration(job, total, origin, REGEX_NO_POS);
+    IterSpec iter_spec = { .total = total, .from = origin, .skip = REGEX_NO_POS };
+    begin_iteration(job, iter_spec);
     if (on_second_pass) {
         static_cast(void, begin_second_pass(job, total));
     }
@@ -695,7 +704,8 @@ void search_job_release(SearchJob* job) {
     if (!forward || spec->from_is_point) {
         skip = from;
     }
-    begin_iteration(job, total, from, skip);
+    IterSpec iter_spec = { .total = total, .from = from, .skip = skip };
+    begin_iteration(job, iter_spec);
 
     workspace->job.view = spec->view;
     workspace->job.buffer = buffer_id;

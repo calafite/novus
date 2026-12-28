@@ -138,23 +138,21 @@ void scan_init(Scan* scan, const Buffer* buffer);
     WidthMode mode
 );
 
+typedef struct {
+    u64 line_start;
+    u64 position;
+} ScanSpan;
+
 /**
  * compute the display column of a position relative to a line start.
  *
  * @param scan non-null scanner state
  * @param tabstop positive spaces per tab stop
  * @param mode terminal width measurement mode
- * @param line_start byte offset where the line begins
- * @param position target byte offset on the line
+ * @param span line start and target byte offset on the line
  * @return accumulated display column width
  */
-[[nodiscard]] u64 scan_column_of(
-    Scan* scan,
-    u32 tabstop,
-    WidthMode mode,
-    u64 line_start,
-    u64 position
-);
+[[nodiscard]] u64 scan_column_of(Scan* scan, u32 tabstop, WidthMode mode, ScanSpan span);
 
 /**
  * populate byte offsets for a zero-based line index.

@@ -200,9 +200,8 @@ void goal_cols_destroy(GoalCols* goals) {
     if (*goal == GOAL_COL_NONE) {
         ScanLine from = { 0 };
         scan_line_at(run->scan, line, &from);
-        goal_col = scan_column_of(
-            run->scan, run->context->tabstop, run->context->width_mode, from.start, cursor
-        );
+        ScanSpan span = { .line_start = from.start, .position = cursor };
+        goal_col = scan_column_of(run->scan, run->context->tabstop, run->context->width_mode, span);
     }
     u64 target = 0U;
     if (run->spec.kind == MOTION_DOWN) {

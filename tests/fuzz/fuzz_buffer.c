@@ -269,7 +269,8 @@ static void verify_steps_mapping(
     for (uint32_t m = 0; m < MARKER_COUNT; m += 1) {
         uint64_t p0 = rng_range(rng, start_len + 1ULL);
         PosAssoc assoc = (m % 2U == 0U) ? ASSOC_BEFORE : ASSOC_AFTER;
-        uint64_t via_undo = undo_steps_map_pos(buffer_undo_tree(buf), steps, step_count, p0, assoc);
+        UndoStepSlice step_slice = { .items = steps, .count = step_count };
+        uint64_t via_undo = undo_steps_map_pos(buffer_undo_tree(buf), step_slice, p0, assoc);
         uint64_t manual = p0;
         for (uint64_t s = 0; s < step_count; s += 1) {
             const UndoNode* un = undo_tree_get_const(buffer_undo_tree(buf), steps[s].node_id);

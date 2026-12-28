@@ -444,8 +444,9 @@ void lsp_hints_map_steps(
     }
     LspHint* items = hints_mut(hints);
     u64 total = lsp_hints_count(hints);
+    UndoStepSlice step_slice = { .items = steps, .count = count };
     for (u64 index = 0; index < total; index += 1U) {
-        items[index].byte = undo_steps_map_pos(undo, steps, count, items[index].byte, ASSOC_AFTER);
+        items[index].byte = undo_steps_map_pos(undo, step_slice, items[index].byte, ASSOC_AFTER);
     }
     hints_changed(hints, epoch_counter);
 }
@@ -592,10 +593,10 @@ void lsp_symbols_map_steps(
     }
     LspSymbol* items = symbols_mut(symbols);
     u64 total = lsp_symbols_count(symbols);
+    UndoStepSlice step_slice = { .items = steps, .count = count };
     for (u64 index = 0; index < total; index += 1U) {
-        items[index].start =
-            undo_steps_map_pos(undo, steps, count, items[index].start, ASSOC_AFTER);
-        u64 mapped_end = undo_steps_map_pos(undo, steps, count, items[index].end, ASSOC_BEFORE);
+        items[index].start = undo_steps_map_pos(undo, step_slice, items[index].start, ASSOC_AFTER);
+        u64 mapped_end = undo_steps_map_pos(undo, step_slice, items[index].end, ASSOC_BEFORE);
         items[index].end = max_u64(items[index].start, mapped_end);
     }
     symbols->stale = true;
@@ -865,9 +866,10 @@ void lsp_sem_map_steps(
     );
     u64 total = lsp_sem_count(semantic);
     u64 kept = 0;
+    UndoStepSlice step_slice = { .items = steps, .count = count };
     for (u64 index = 0; index < total; index += 1U) {
-        u64 start = undo_steps_map_pos(undo, steps, count, items[index].start, ASSOC_AFTER);
-        u64 end = undo_steps_map_pos(undo, steps, count, items[index].end, ASSOC_BEFORE);
+        u64 start = undo_steps_map_pos(undo, step_slice, items[index].start, ASSOC_AFTER);
+        u64 end = undo_steps_map_pos(undo, step_slice, items[index].end, ASSOC_BEFORE);
         if (start < end) {
             items[kept] = (SyntaxSpan){
                 .start = start,

@@ -192,7 +192,8 @@ void job_cancel_view(Workspace* workspace, ViewId view) {
     }
     assert(map->undo != nullptr);
     assert(map->step_count == 0 || map->steps != nullptr);
-    return undo_steps_map_pos(map->undo, map->steps, map->step_count, offset, assoc);
+    UndoStepSlice step_slice = { .items = map->steps, .count = map->step_count };
+    return undo_steps_map_pos(map->undo, step_slice, offset, assoc);
 }
 
 /**
