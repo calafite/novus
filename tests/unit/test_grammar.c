@@ -226,8 +226,12 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
         uint64_t pos = total == 0 ? 0 : (seed >> 33) % (total + 1U);
         TEST_ASSERT(
             buffer_apply_edit(
-                fx.buf, pos, 0, slice_from_cstr(pieces[(seed >> 20) % 8U]), slice_empty(),
-                slice_empty(), nullptr
+                fx.buf,
+                (BufferApplySpec){
+                    .offset = pos,
+                    .text = slice_from_cstr(pieces[(seed >> 20) % 8U]),
+                },
+                nullptr
             )
             == STATUS_OK
         );
@@ -343,7 +347,9 @@ static void test_desync_drops_tree_and_recovers(const GrammarArgs* args) {
     gfx_init(&fx, args, "[1, 2, 3]");
     gfx_finish(&fx);
     TEST_ASSERT(
-        buffer_apply_edit(fx.buf, 1, 0, slice_from_cstr("0"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(
+            fx.buf, (BufferApplySpec){ .offset = 1, .text = slice_from_cstr("0") }, nullptr
+        )
         == STATUS_OK
     );
     gfx_edit_one(&fx, 0, 0, " ");
@@ -739,7 +745,7 @@ static void test_highlight_provider_contract(const GrammarArgs* args) {
     TEST_ASSERT(buffer_attach_observer(fx.buf, observer) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
-            fx.buf, 1, 0, SLICE_LIT("\"z\": 2, "), slice_empty(), slice_empty(), nullptr
+            fx.buf, (BufferApplySpec){ .offset = 1, .text = SLICE_LIT("\"z\": 2, ") }, nullptr
         )
         == STATUS_OK
     );

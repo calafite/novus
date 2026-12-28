@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 
@@ -1032,49 +1032,34 @@ void buffer_mark_saved(Buffer* buffer) {
  * replace a byte range within the currently open edit transaction.
  *
  * @param buffer non-null buffer handle with an active open transaction
- * @param offset starting byte offset for the replacement
- * @param deleted_length number of bytes to remove
- * @param inserted_text replacement text slice
- * @param out_actual_pos optional output receiving the snapped edit offset
- * @param out_actual_del_len optional output receiving the snapped deletion length
- * @return execution status; STATUS_OK on success or error status on failure
+ * @param spec replacement offset, delete length, and inserted text
+ * @return execution status and snapped actual offset and delete length
  */
-[[nodiscard]] ExecStatus buffer_edit_replace(
-    Buffer* buffer,
-    u64 offset,
-    u64 deleted_length,
-    ByteSlice inserted_text,
-    u64* out_actual_pos,
-    u64* out_actual_del_len
-) {
+[[nodiscard]] BufferReplaceResult buffer_edit_replace(Buffer* buffer, BufferReplaceSpec spec) {
     assert(buffer != nullptr);
     assert(buffer->open_gen != 0);
     PieceReplaceSpec replace_spec = {
         .generation = buffer->open_gen,
-        .offset = offset,
-        .delete_length = deleted_length,
-        .text = inserted_text,
+        .offset = spec.offset,
+        .delete_length = spec.delete_length,
+        .text = spec.text,
     };
     PieceSpan snapped = { 0 };
     ExecStatus status =
         piece_tree_replace(&buffer->pieces, &buffer->active_root, replace_spec, &snapped);
     if (status != STATUS_OK) {
-        return status;
+        return (BufferReplaceResult){ .status = status };
     }
-    u64 actual_pos = snapped.offset;
-    u64 actual_del = snapped.length;
     status =
-        change_set_record_open(buffer->open_changes, actual_pos, actual_del, inserted_text.len);
+        change_set_record_open(buffer->open_changes, snapped.offset, snapped.length, spec.text.len);
     if (status != STATUS_OK) {
-        return status;
+        return (BufferReplaceResult){ .status = status };
     }
-    if (out_actual_pos != nullptr) {
-        *out_actual_pos = actual_pos;
-    }
-    if (out_actual_del_len != nullptr) {
-        *out_actual_del_len = actual_del;
-    }
-    return STATUS_OK;
+    return (BufferReplaceResult){
+        .status = STATUS_OK,
+        .actual_offset = snapped.offset,
+        .actual_delete = snapped.length,
+    };
 }
 
 /**
@@ -1140,32 +1125,29 @@ void buffer_mark_saved(Buffer* buffer) {
  * apply a single begin, replace, and commit edit transaction.
  *
  * @param buffer non-null buffer handle with no currently open transaction
- * @param offset starting byte offset for the replacement
- * @param deleted_length number of bytes to remove
- * @param inserted_text replacement text slice
- * @param pre_selection encoded selection bytes before the edit
- * @param post_selection encoded selection bytes after the edit
+ * @param spec replacement range, inserted text, and pre/post selection snapshots
  * @param out_undo_id optional output receiving the resulting undo node identifier
  * @return execution status; STATUS_OK on success or error status on failure
  */
 [[nodiscard]] ExecStatus buffer_apply_edit(
     Buffer* buffer,
-    u64 offset,
-    u64 deleted_length,
-    ByteSlice inserted_text,
-    ByteSlice pre_selection,
-    ByteSlice post_selection,
+    BufferApplySpec spec,
     UndoId* out_undo_id
 ) {
-    ExecStatus status = buffer_begin_edit(buffer, pre_selection);
+    ExecStatus status = buffer_begin_edit(buffer, spec.pre_selection);
     if (status != STATUS_OK) {
         return status;
     }
-    status = buffer_edit_replace(buffer, offset, deleted_length, inserted_text, nullptr, nullptr);
-    if (status != STATUS_OK) {
-        return status;
+    BufferReplaceSpec replace_spec = {
+        .offset = spec.offset,
+        .delete_length = spec.delete_length,
+        .text = spec.text,
+    };
+    BufferReplaceResult replaced = buffer_edit_replace(buffer, replace_spec);
+    if (replaced.status != STATUS_OK) {
+        return replaced.status;
     }
-    return buffer_commit_edit(buffer, post_selection, out_undo_id);
+    return buffer_commit_edit(buffer, spec.post_selection, out_undo_id);
 }
 
 /**
@@ -1215,16 +1197,7 @@ void buffer_mark_saved(Buffer* buffer) {
         return (BufferReplaceResult){ .status = STATUS_ERR_INVALID };
     }
     assert(edit->buffer->open_gen == edit->generation);
-    u64 actual_offset = 0;
-    u64 actual_delete = 0;
-    ExecStatus status = buffer_edit_replace(
-        edit->buffer, spec.offset, spec.delete_length, spec.text, &actual_offset, &actual_delete
-    );
-    return (BufferReplaceResult){
-        .status = status,
-        .actual_offset = actual_offset,
-        .actual_delete = actual_delete,
-    };
+    return buffer_edit_replace(edit->buffer, spec);
 }
 
 /**

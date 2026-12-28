@@ -841,8 +841,7 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
     BufferId id = ws_focused_view(&ws)->buffer;
     TEST_ASSERT(
         buffer_apply_edit(
-            ws_buffer(&ws, id)->buf, 0, 0, slice_from_cstr("A"), slice_empty(), slice_empty(),
-            nullptr
+            ws_buffer(&ws, id)->buf, (BufferApplySpec){ .text = slice_from_cstr("A") }, nullptr
         )
         == STATUS_OK
     );
@@ -854,8 +853,7 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
     tmp_write(&tmp, "doc.txt", "external change\n");
     TEST_ASSERT(
         buffer_apply_edit(
-            ws_buffer(&ws, id)->buf, 0, 0, slice_from_cstr("B"), slice_empty(), slice_empty(),
-            nullptr
+            ws_buffer(&ws, id)->buf, (BufferApplySpec){ .text = slice_from_cstr("B") }, nullptr
         )
         == STATUS_OK
     );
@@ -885,8 +883,7 @@ static void test_quit_check_counts_every_buffer(void) {
     TEST_ASSERT(ws_dirty_count(ws) == 0);
     TEST_ASSERT(
         buffer_apply_edit(
-            ws_buffer(ws, other)->buf, 0, 0, slice_from_cstr("z"), slice_empty(), slice_empty(),
-            nullptr
+            ws_buffer(ws, other)->buf, (BufferApplySpec){ .text = slice_from_cstr("z") }, nullptr
         )
         == STATUS_OK
     );

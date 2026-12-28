@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-03
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -92,9 +92,7 @@ static void buf_from(Buffer** buf_out, const char* text) {
     Buffer* buf = *buf_out;
     ByteSlice s = slice_from_cstr(text);
     if (s.len > 0) {
-        TEST_ASSERT(
-            buffer_apply_edit(buf, 0, 0, s, slice_empty(), slice_empty(), nullptr) == STATUS_OK
-        );
+        TEST_ASSERT(buffer_apply_edit(buf, (BufferApplySpec){ .text = s }, nullptr) == STATUS_OK);
     }
 }
 
@@ -375,7 +373,7 @@ static void test_cursor_long_cluster_grows_window(void) {
     TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(), slice_empty(), nullptr
+            buf, (BufferApplySpec){ .text = slice_from_parts(text.data, text.len) }, nullptr
         )
         == STATUS_OK
     );
@@ -927,7 +925,7 @@ static void test_sweep_large_k_linear(void) {
     TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 0, 0, slice_from_parts(text.data, text.len), slice_empty(), slice_empty(), nullptr
+            buf, (BufferApplySpec){ .text = slice_from_parts(text.data, text.len) }, nullptr
         )
         == STATUS_OK
     );

@@ -139,10 +139,8 @@ static ExecStatus append_language_line(
         status = ws_new_scratch(workspace, &buffer_id);
     }
     if (status == STATUS_OK) {
-        status = buffer_apply_edit(
-            ws_buffer(workspace, buffer_id)->buf, 0, 0, slice_from_parts(text.data, text.len),
-            slice_empty(), slice_empty(), nullptr
-        );
+        BufferApplySpec spec = { .text = slice_from_parts(text.data, text.len) };
+        status = buffer_apply_edit(ws_buffer(workspace, buffer_id)->buf, spec, nullptr);
     }
     heap_buf_destroy(&text);
     if (status == STATUS_OK) {

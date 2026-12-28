@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-16
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -118,8 +118,7 @@ static inline void syn_fx_init(SynFx* fx, LexerKind kind, const char* text) {
     ByteSlice src = slice_from_cstr(text);
     if (src.len > 0) {
         TEST_ASSERT(
-            buffer_apply_edit(fx->buf, 0, 0, src, slice_empty(), slice_empty(), nullptr)
-            == STATUS_OK
+            buffer_apply_edit(fx->buf, (BufferApplySpec){ .text = src }, nullptr) == STATUS_OK
         );
     }
     TEST_ASSERT(syntax_cache_create(allocator_heap(), kind, &fx->cache) == STATUS_OK);
@@ -152,7 +151,15 @@ static inline void syn_apply_multi(SynFx* fx, const SynEdit* edits, u64 count) {
     for (u64 i = 0; i < count; i += 1U) {
         const SynEdit* edit = &edits[i];
         TEST_ASSERT(
-            buffer_edit_replace(fx->buf, edit->pos, edit->del, edit->ins, nullptr, nullptr)
+            buffer_edit_replace(
+                fx->buf,
+                (BufferReplaceSpec){
+                    .offset = edit->pos,
+                    .delete_length = edit->del,
+                    .text = edit->ins,
+                }
+            )
+                .status
             == STATUS_OK
         );
     }

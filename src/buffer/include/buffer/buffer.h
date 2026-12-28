@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -35,6 +35,14 @@ typedef struct {
     u64 actual_offset;
     u64 actual_delete;
 } BufferReplaceResult;
+
+typedef struct {
+    u64 offset;
+    u64 delete_length;
+    ByteSlice text;
+    ByteSlice pre_selection;
+    ByteSlice post_selection;
+} BufferApplySpec;
 
 constexpr u32 UNDO_LIMIT_UNLIMITED = UINT32_MAX;
 constexpr u64 DEFAULT_MMAP_THRESHOLD = 1024ULL * 1024ULL;
@@ -385,21 +393,10 @@ void buffer_mark_saved(Buffer* buffer);
  * replace a byte range within the currently open edit transaction.
  *
  * @param buffer non-null buffer handle with an active open transaction
- * @param offset starting byte offset for the replacement
- * @param deleted_length number of bytes to remove
- * @param inserted_text replacement text slice
- * @param out_actual_pos optional output receiving the snapped edit offset
- * @param out_actual_del_len optional output receiving the snapped deletion length
- * @return execution status; STATUS_OK on success or error status on failure
+ * @param spec replacement offset, delete length, and inserted text
+ * @return execution status and snapped actual offset and delete length
  */
-[[nodiscard]] ExecStatus buffer_edit_replace(
-    Buffer* buffer,
-    u64 offset,
-    u64 deleted_length,
-    ByteSlice inserted_text,
-    u64* out_actual_pos,
-    u64* out_actual_del_len
-);
+[[nodiscard]] BufferReplaceResult buffer_edit_replace(Buffer* buffer, BufferReplaceSpec spec);
 
 /**
  * commit the open edit transaction into the undo tree and notify observers.
@@ -421,21 +418,13 @@ void buffer_mark_saved(Buffer* buffer);
  * apply a single begin, replace, and commit edit transaction.
  *
  * @param buffer non-null buffer handle with no currently open transaction
- * @param offset starting byte offset for the replacement
- * @param deleted_length number of bytes to remove
- * @param inserted_text replacement text slice
- * @param pre_selection encoded selection bytes before the edit
- * @param post_selection encoded selection bytes after the edit
+ * @param spec replacement range, inserted text, and pre/post selection snapshots
  * @param out_undo_id optional output receiving the resulting undo node identifier
  * @return execution status; STATUS_OK on success or error status on failure
  */
 [[nodiscard]] ExecStatus buffer_apply_edit(
     Buffer* buffer,
-    u64 offset,
-    u64 deleted_length,
-    ByteSlice inserted_text,
-    ByteSlice pre_selection,
-    ByteSlice post_selection,
+    BufferApplySpec spec,
     UndoId* out_undo_id
 );
 

@@ -158,7 +158,7 @@ static void test_edits_keep_the_ending_and_offsets_stay_lf(void) {
     TEST_ASSERT(start == 4U && end == 7U);
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 4, 0, slice_from_cstr("new\n"), slice_empty(), slice_empty(), nullptr
+            buf, (BufferApplySpec){ .offset = 4, .text = slice_from_cstr("new\n") }, nullptr
         )
         == STATUS_OK
     );

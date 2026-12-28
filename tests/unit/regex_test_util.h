@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-08
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -25,8 +25,7 @@ static inline void regex_fixture_init(RegexFixture* fx, ByteSlice text, uint64_t
         if (text.len > 0) {
             UndoId id = UNDO_NULL;
             TEST_ASSERT(
-                buffer_apply_edit(fx->buf, 0, 0, text, slice_empty(), slice_empty(), &id)
-                == STATUS_OK
+                buffer_apply_edit(fx->buf, (BufferApplySpec){ .text = text }, &id) == STATUS_OK
             );
         }
     } else {
@@ -37,7 +36,7 @@ static inline void regex_fixture_init(RegexFixture* fx, ByteSlice text, uint64_t
             UndoId id = UNDO_NULL;
             TEST_ASSERT(
                 buffer_apply_edit(
-                    fx->buf, 0, 0, slice_sub(text, start, end), slice_empty(), slice_empty(), &id
+                    fx->buf, (BufferApplySpec){ .text = slice_sub(text, start, end) }, &id
                 )
                 == STATUS_OK
             );

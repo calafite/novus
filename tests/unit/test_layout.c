@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-23
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -36,8 +36,7 @@ static void fixture_init(Fixture* fx, ByteSlice text) {
     TEST_ASSERT(buffer_create_empty(allocator_heap(), &fx->buf) == STATUS_OK);
     if (text.len > 0) {
         TEST_ASSERT(
-            buffer_apply_edit(fx->buf, 0, 0, text, slice_empty(), slice_empty(), nullptr)
-            == STATUS_OK
+            buffer_apply_edit(fx->buf, (BufferApplySpec){ .text = text }, nullptr) == STATUS_OK
         );
     }
     TEST_ASSERT(layout_cache_create(allocator_heap(), &fx->cache) == STATUS_OK);
@@ -829,7 +828,13 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
     uint64_t del = which == 1 ? 7U : 0U;
     ByteSlice ins = which == 1 ? slice_from_cstr("q\t") : slice_from_cstr("zz ");
     TEST_ASSERT(buffer_begin_edit(fx.buf, slice_empty()) == STATUS_OK);
-    TEST_ASSERT(buffer_edit_replace(fx.buf, pos, del, ins, nullptr, nullptr) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_edit_replace(
+            fx.buf, (BufferReplaceSpec){ .offset = pos, .delete_length = del, .text = ins }
+        )
+            .status
+        == STATUS_OK
+    );
     ChangeSet* cs = nullptr;
     TEST_ASSERT(change_set_clone(allocator_heap(), buffer_open_changes(fx.buf), &cs) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(fx.buf, slice_empty(), nullptr) == STATUS_OK);
@@ -1059,15 +1064,16 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
             uint64_t pos = rng_next(&rng) % (line_len + 1U);
             uint64_t del = rng_next(&rng) % 3U == 0U ? rng_next(&rng) % 400U : 0U;
             del = min_u64(del, line_len - pos);
-            uint64_t actual_pos = 0;
-            uint64_t actual_del = 0;
             TEST_ASSERT(buffer_begin_edit(fx.buf, slice_empty()) == STATUS_OK);
-            TEST_ASSERT(
-                buffer_edit_replace(
-                    fx.buf, pos, del, slice_from_parts(ins.data, ins.len), &actual_pos, &actual_del
-                )
-                == STATUS_OK
+            BufferReplaceResult replaced = buffer_edit_replace(
+                fx.buf, (BufferReplaceSpec){
+                            .offset = pos,
+                            .delete_length = del,
+                            .text = slice_from_parts(ins.data, ins.len),
+                        }
             );
+            TEST_ASSERT(replaced.status == STATUS_OK);
+            uint64_t actual_del = replaced.actual_delete;
             ChangeSet* cs = nullptr;
             TEST_ASSERT(
                 change_set_clone(allocator_heap(), buffer_open_changes(fx.buf), &cs) == STATUS_OK
@@ -1117,7 +1123,15 @@ static void apply_edits_collect(Fixture* fx, const EditSpec* edits, uint32_t n, 
     for (uint32_t i = n; i > 0; i -= 1U) {
         const EditSpec* e = &edits[i - 1U];
         TEST_ASSERT(
-            buffer_edit_replace(fx->buf, e->pos, e->del, slice_from_cstr(e->ins), nullptr, nullptr)
+            buffer_edit_replace(
+                fx->buf,
+                (BufferReplaceSpec){
+                    .offset = e->pos,
+                    .delete_length = e->del,
+                    .text = slice_from_cstr(e->ins),
+                }
+            )
+                .status
             == STATUS_OK
         );
     }

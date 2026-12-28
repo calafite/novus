@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "selection/edit.h"
 
@@ -122,11 +122,15 @@ typedef struct {
         pre_pos = sel_end(original);
         break;
     }
-    u64 actual_pos = 0U;
-    u64 actual_del = 0U;
-    TRY(buffer_edit_replace(
-        target->buffer, shifted(pre_pos, *delta), pre_del, text, &actual_pos, &actual_del
-    ));
+    BufferReplaceSpec replace_spec = {
+        .offset = shifted(pre_pos, *delta),
+        .delete_length = pre_del,
+        .text = text,
+    };
+    BufferReplaceResult replaced = buffer_edit_replace(target->buffer, replace_spec);
+    TRY(replaced.status);
+    u64 actual_pos = replaced.actual_offset;
+    u64 actual_del = replaced.actual_delete;
     if (target->out_changes != nullptr) {
         TRY(change_set_record_open(target->out_changes, actual_pos, actual_del, text.len));
     }

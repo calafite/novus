@@ -490,8 +490,7 @@ static void test_child_that_ignores_stdin_with_large_selection(void) {
     memset(big.data, 'q', (size_t)big.len);
     TEST_ASSERT(
         buffer_apply_edit(
-            fx_buf(&fx), 0, 0, slice_from_parts(big.data, big.len), slice_empty(), slice_empty(),
-            nullptr
+            fx_buf(&fx), (BufferApplySpec){ .text = slice_from_parts(big.data, big.len) }, nullptr
         )
         == STATUS_OK
     );

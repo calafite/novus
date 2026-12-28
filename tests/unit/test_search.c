@@ -471,23 +471,31 @@ static void test_search_spans_fragmented_pieces(void) {
     sfx_init(&fx, "foo");
     Buffer* buf = fx_buf(&fx);
     TEST_ASSERT(
-        buffer_apply_edit(buf, 3, 0, slice_from_cstr("ba"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(
+            buf, (BufferApplySpec){ .offset = 3, .text = slice_from_cstr("ba") }, nullptr
+        )
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(buf, 5, 0, slice_from_cstr("r "), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(
+            buf, (BufferApplySpec){ .offset = 5, .text = slice_from_cstr("r ") }, nullptr
+        )
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(buf, 7, 0, slice_from_cstr("foo"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(
+            buf, (BufferApplySpec){ .offset = 7, .text = slice_from_cstr("foo") }, nullptr
+        )
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(buf, 1, 0, slice_from_cstr("-"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(
+            buf, (BufferApplySpec){ .offset = 1, .text = slice_from_cstr("-") }, nullptr
+        )
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(buf, 1, 1, slice_empty(), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(buf, (BufferApplySpec){ .offset = 1, .delete_length = 1 }, nullptr)
         == STATUS_OK
     );
     FX_TEXT(&fx, "foobar foo");

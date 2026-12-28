@@ -485,10 +485,11 @@ static ExecStatus cmd_messages(const ExCmdCtx* context) {
     if (status == STATUS_OK) {
         BufferSlot* slot = ws_buffer(workspace, id);
         u64 old_len = buffer_total_bytes(slot->buf);
-        status = buffer_apply_edit(
-            slot->buf, 0, old_len, slice_from_parts(text.data, text.len), slice_empty(),
-            slice_empty(), nullptr
-        );
+        BufferApplySpec spec = {
+            .delete_length = old_len,
+            .text = slice_from_parts(text.data, text.len),
+        };
+        status = buffer_apply_edit(slot->buf, spec, nullptr);
         if (status == STATUS_OK) {
             buffer_mark_saved(slot->buf);
         }

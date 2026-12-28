@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-08
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "../unit/regex_test_util.h"
 #include "../unit/test_harness.h"
@@ -751,7 +751,7 @@ static void build_fragmented(RegexFixture* fx, const uint8_t* bytes, uint32_t n,
         uint32_t lo = starts[k - 1];
         ByteSlice piece = slice_from_parts(bytes + lo, starts[k] - lo);
         TEST_ASSERT(
-            buffer_apply_edit(fx->buf, 0, 0, piece, slice_empty(), slice_empty(), &id) == STATUS_OK
+            buffer_apply_edit(fx->buf, (BufferApplySpec){ .text = piece }, &id) == STATUS_OK
         );
     }
     TEST_ASSERT(buffer_total_bytes(fx->buf) == n);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-14
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "buffer/observer.h"
@@ -57,9 +57,12 @@ static void test_open_edit_noop_and_branching(void) {
     TEST_ASSERT(buffer_begin_edit(buf, slice_from_cstr("s0")) == STATUS_OK);
     TEST_ASSERT(buffer_is_dirty(buf));
     TEST_ASSERT(
-        buffer_edit_replace(buf, 0, 0, slice_from_cstr("abc"), nullptr, nullptr) == STATUS_OK
+        buffer_edit_replace(buf, (BufferReplaceSpec){ .text = slice_from_cstr("abc") }).status
+        == STATUS_OK
     );
-    TEST_ASSERT(buffer_edit_replace(buf, 0, 3, slice_empty(), nullptr, nullptr) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_edit_replace(buf, (BufferReplaceSpec){ .delete_length = 3 }).status == STATUS_OK
+    );
     UndoId noop_id = UNDO_NULL;
     TEST_ASSERT(buffer_commit_edit(buf, slice_from_cstr("s0"), &noop_id) == STATUS_OK);
     TEST_ASSERT(undo_id_eq(noop_id, undo_tree_root(buffer_undo_tree(buf))));
@@ -72,17 +75,23 @@ static void test_open_edit_noop_and_branching(void) {
     UndoId u3 = UNDO_NULL;
     UndoId u_branch = UNDO_NULL;
     TEST_ASSERT(
+        buffer_apply_edit(buf, (BufferApplySpec){ .text = slice_from_cstr("hello world") }, &u1)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
         buffer_apply_edit(
-            buf, 0, 0, slice_from_cstr("hello world"), slice_empty(), slice_empty(), &u1
+            buf,
+            (BufferApplySpec){
+                .offset = 6,
+                .delete_length = 5,
+                .text = slice_from_cstr("novus"),
+            },
+            &u2
         )
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(buf, 6, 5, slice_from_cstr("novus"), slice_empty(), slice_empty(), &u2)
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        buffer_apply_edit(buf, 11, 0, slice_from_cstr("!"), slice_empty(), slice_empty(), &u3)
+        buffer_apply_edit(buf, (BufferApplySpec){ .offset = 11, .text = slice_from_cstr("!") }, &u3)
         == STATUS_OK
     );
     assert_buffer_eq(buf, slice_from_cstr("hello novus!"));
@@ -95,7 +104,14 @@ static void test_open_edit_noop_and_branching(void) {
     assert_buffer_eq(buf, slice_from_cstr("hello world"));
 
     TEST_ASSERT(
-        buffer_apply_edit(buf, 0, 5, slice_from_cstr("hi"), slice_empty(), slice_empty(), &u_branch)
+        buffer_apply_edit(
+            buf,
+            (BufferApplySpec){
+                .delete_length = 5,
+                .text = slice_from_cstr("hi"),
+            },
+            &u_branch
+        )
         == STATUS_OK
     );
     assert_buffer_eq(buf, slice_from_cstr("hi world"));
@@ -128,8 +144,12 @@ static void test_undo_limit_and_compaction(void) {
         uint8_t ch = (uint8_t)('a' + (i % 26U));
         TEST_ASSERT(
             buffer_apply_edit(
-                buf, buffer_total_bytes(buf), 0, slice_from_parts(&ch, 1), slice_empty(),
-                slice_empty(), nullptr
+                buf,
+                (BufferApplySpec){
+                    .offset = buffer_total_bytes(buf),
+                    .text = slice_from_parts(&ch, 1),
+                },
+                nullptr
             )
             == STATUS_OK
         );
@@ -197,7 +217,7 @@ static void test_smart_atomic_save_suite(void) {
     );
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 0, 0, slice_from_cstr("initial content\n"), slice_empty(), slice_empty(), nullptr
+            buf, (BufferApplySpec){ .text = slice_from_cstr("initial content\n") }, nullptr
         )
         == STATUS_OK
     );
@@ -214,7 +234,13 @@ static void test_smart_atomic_save_suite(void) {
     assert_buffer_eq(buf, slice_from_cstr("initial content\n"));
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 8, 7, slice_from_cstr("SYMLINK"), slice_empty(), slice_empty(), nullptr
+            buf,
+            (BufferApplySpec){
+                .offset = 8,
+                .delete_length = 7,
+                .text = slice_from_cstr("SYMLINK"),
+            },
+            nullptr
         )
         == STATUS_OK
     );
@@ -238,7 +264,7 @@ static void test_smart_atomic_save_suite(void) {
     fs_close(ext_fd);
 
     TEST_ASSERT(
-        buffer_apply_edit(buf, 0, 0, slice_from_cstr("A"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(buf, (BufferApplySpec){ .text = slice_from_cstr("A") }, nullptr)
         == STATUS_OK
     );
     TEST_ASSERT(buffer_save(buf, scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
@@ -267,13 +293,19 @@ static void test_smart_atomic_save_suite(void) {
     TEST_ASSERT(buffer_is_mapped(buf));
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 0, 5, slice_from_cstr("HEAD1"), slice_empty(), slice_empty(), nullptr
+            buf, (BufferApplySpec){ .delete_length = 5, .text = slice_from_cstr("HEAD1") }, nullptr
         )
         == STATUS_OK
     );
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 100, 4, slice_from_cstr("TAIL2"), slice_empty(), slice_empty(), nullptr
+            buf,
+            (BufferApplySpec){
+                .offset = 100,
+                .delete_length = 4,
+                .text = slice_from_cstr("TAIL2"),
+            },
+            nullptr
         )
         == STATUS_OK
     );
@@ -319,7 +351,12 @@ static void test_smart_atomic_save_suite(void) {
         );
         TEST_ASSERT(
             buffer_apply_edit(
-                buf, 0, 3, slice_from_cstr("new-inplace"), slice_empty(), slice_empty(), nullptr
+                buf,
+                (BufferApplySpec){
+                    .delete_length = 3,
+                    .text = slice_from_cstr("new-inplace"),
+                },
+                nullptr
             )
             == STATUS_OK
         );
@@ -484,20 +521,27 @@ static void test_text_source_buffer_parity(void) {
     static const u8 PART2[] = { '\n', 0xF0, 0x9F, 0x98, 0x80, '!', '\n', 'z' };
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 0, 0, slice_from_parts(PART1, static_cast(u64, sizeof(PART1))), slice_empty(),
-            slice_empty(), nullptr
+            buf,
+            (BufferApplySpec){ .text = slice_from_parts(PART1, static_cast(u64, sizeof(PART1))) },
+            nullptr
         )
         == STATUS_OK
     );
     TEST_ASSERT(
         buffer_apply_edit(
-            buf, 8, 0, slice_from_parts(PART2, static_cast(u64, sizeof(PART2))), slice_empty(),
-            slice_empty(), nullptr
+            buf,
+            (BufferApplySpec){
+                .offset = 8,
+                .text = slice_from_parts(PART2, static_cast(u64, sizeof(PART2))),
+            },
+            nullptr
         )
         == STATUS_OK
     );
     TEST_ASSERT(
-        buffer_apply_edit(buf, 5, 0, slice_from_cstr("!!"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(
+            buf, (BufferApplySpec){ .offset = 5, .text = slice_from_cstr("!!") }, nullptr
+        )
         == STATUS_OK
     );
 
@@ -621,7 +665,7 @@ static void test_buffer_observer_dispatch(void) {
 
     UndoId u1 = UNDO_NULL;
     TEST_ASSERT(
-        buffer_apply_edit(buf, 0, 0, slice_from_cstr("alpha"), slice_empty(), slice_empty(), &u1)
+        buffer_apply_edit(buf, (BufferApplySpec){ .text = slice_from_cstr("alpha") }, &u1)
         == STATUS_OK
     );
     TEST_ASSERT(spy.change_calls == 1);
@@ -629,7 +673,11 @@ static void test_buffer_observer_dispatch(void) {
 
     TEST_ASSERT(buffer_begin_edit(buf, slice_empty()) == STATUS_OK);
     TEST_ASSERT(
-        buffer_edit_replace(buf, 5, 0, slice_from_cstr(" beta"), nullptr, nullptr) == STATUS_OK
+        buffer_edit_replace(
+            buf, (BufferReplaceSpec){ .offset = 5, .text = slice_from_cstr(" beta") }
+        )
+            .status
+        == STATUS_OK
     );
     UndoId u2 = UNDO_NULL;
     TEST_ASSERT(buffer_commit_edit(buf, slice_empty(), &u2) == STATUS_OK);
@@ -669,7 +717,7 @@ static void test_buffer_observer_dispatch(void) {
 
     buffer_detach_observer(buf, observer);
     TEST_ASSERT(
-        buffer_apply_edit(buf, 0, 0, slice_from_cstr("x"), slice_empty(), slice_empty(), nullptr)
+        buffer_apply_edit(buf, (BufferApplySpec){ .text = slice_from_cstr("x") }, nullptr)
         == STATUS_OK
     );
     TEST_ASSERT(buffer_undo(buf, &steps) == STATUS_OK);
@@ -705,15 +753,16 @@ static void test_text_source_contracts(void) {
     verify_text_source_contract(text_source_from_slice(&sample), sample);
 
     TEST_ASSERT(
-        buffer_apply_edit(
-            buffer, 0U, 0U, SLICE_LIT("alpha\n"), slice_empty(), slice_empty(), nullptr
-        )
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("alpha\n") }, nullptr)
         == STATUS_OK
     );
     TEST_ASSERT(
         buffer_apply_edit(
-            buffer, buffer_total_bytes(buffer), 0U,
-            SLICE_LIT("b\xC3\xA9ta \xF0\x9F\x9A\x80\n\ngamma"), slice_empty(), slice_empty(),
+            buffer,
+            (BufferApplySpec){
+                .offset = buffer_total_bytes(buffer),
+                .text = SLICE_LIT("b\xC3\xA9ta \xF0\x9F\x9A\x80\n\ngamma"),
+            },
             nullptr
         )
         == STATUS_OK

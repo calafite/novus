@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -38,7 +38,7 @@ static inline void buf_from_bytes(Buffer** buf_out, ByteSlice text) {
     Buffer* buf = *buf_out;
     if (text.len > 0) {
         TEST_ASSERT(
-            buffer_apply_edit(buf, 0, 0, text, slice_empty(), slice_empty(), nullptr) == STATUS_OK
+            buffer_apply_edit(buf, (BufferApplySpec){ .text = text }, nullptr) == STATUS_OK
         );
     }
 }

@@ -81,8 +81,7 @@ static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16
     ByteSlice src = slice_from_cstr(text);
     if (src.len > 0) {
         TEST_ASSERT(
-            buffer_apply_edit(fx_buf(fx), 0, 0, src, slice_empty(), slice_empty(), nullptr)
-            == STATUS_OK
+            buffer_apply_edit(fx_buf(fx), (BufferApplySpec){ .text = src }, nullptr) == STATUS_OK
         );
         uint64_t first = grapheme_next_break(src, 0);
         TEST_ASSERT(sel_set_assign_single(fx_view(fx)->sel, fwd(0, first)) == STATUS_OK);

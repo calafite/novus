@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-14
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
@@ -301,12 +301,12 @@ static void run_seed(uint64_t seed) {
                 generate_payload(&rng, &payload, large);
                 ByteSlice ins = slice_from_parts(payload.data, payload.len);
 
-                uint64_t actual_pos = 0;
-                uint64_t actual_del = 0;
-                TEST_ASSERT(
-                    buffer_edit_replace(buf, pos, del_len, ins, &actual_pos, &actual_del)
-                    == STATUS_OK
+                BufferReplaceResult replaced = buffer_edit_replace(
+                    buf, (BufferReplaceSpec){ .offset = pos, .delete_length = del_len, .text = ins }
                 );
+                TEST_ASSERT(replaced.status == STATUS_OK);
+                uint64_t actual_pos = replaced.actual_offset;
+                uint64_t actual_del = replaced.actual_delete;
                 ref_apply_edit(&ref_text, actual_pos, actual_del, ins);
                 for (uint32_t m = 0; m < MARKER_COUNT; m += 1) {
                     markers_before[m] = flat_map_single_edit(

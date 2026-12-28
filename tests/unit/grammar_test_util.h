@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-23
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -83,8 +83,7 @@ static inline void gfx_init(GFx* fx, const GrammarArgs* args, const char* text) 
     ByteSlice src = slice_from_cstr(text);
     if (src.len > 0) {
         TEST_ASSERT(
-            buffer_apply_edit(fx->buf, 0, 0, src, slice_empty(), slice_empty(), nullptr)
-            == STATUS_OK
+            buffer_apply_edit(fx->buf, (BufferApplySpec){ .text = src }, nullptr) == STATUS_OK
         );
     }
     TEST_ASSERT(grammar_registry_create(allocator_heap(), &fx->reg) == STATUS_OK);
@@ -121,7 +120,15 @@ static inline void gfx_edit(GFx* fx, const GEdit* edits, uint64_t count) {
     TEST_ASSERT(buffer_begin_edit(fx->buf, slice_empty()) == STATUS_OK);
     for (uint64_t i = 0; i < count; i += 1U) {
         TEST_ASSERT(
-            buffer_edit_replace(fx->buf, edits[i].pos, edits[i].del, edits[i].ins, nullptr, nullptr)
+            buffer_edit_replace(
+                fx->buf,
+                (BufferReplaceSpec){
+                    .offset = edits[i].pos,
+                    .delete_length = edits[i].del,
+                    .text = edits[i].ins,
+                }
+            )
+                .status
             == STATUS_OK
         );
     }

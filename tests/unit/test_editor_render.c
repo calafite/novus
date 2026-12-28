@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-19
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "buffer/buffer.h"
 #include "contract_test_util.h"
@@ -261,7 +261,7 @@ static void test_raw_bytes_render(void) {
     uint8_t raw[] = { 0xFF, 'b' };
     TEST_ASSERT(
         buffer_apply_edit(
-            fx_buf(&fx), 1, 0, slice_from_parts(raw, 2), slice_empty(), slice_empty(), nullptr
+            fx_buf(&fx), (BufferApplySpec){ .offset = 1, .text = slice_from_parts(raw, 2) }, nullptr
         )
         == STATUS_OK
     );
@@ -341,7 +341,7 @@ static void test_resize_and_edit_consistency(void) {
     TEST_ASSERT(buffer_read(fx_buf(&fx), 0, total, all) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
-            fx_buf(&ref), 0, 0, slice_from_parts(all, total), slice_empty(), slice_empty(), nullptr
+            fx_buf(&ref), (BufferApplySpec){ .text = slice_from_parts(all, total) }, nullptr
         )
         == STATUS_OK
     );
