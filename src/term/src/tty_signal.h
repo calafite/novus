@@ -5,7 +5,6 @@
  */
 #pragma once
 
-#include "core/proc.h"
 #include "core/slice.h"
 #include "core/types.h"
 
