@@ -11,6 +11,7 @@
 #include "lsp/diag.h"
 #include "lsp/encoding.h"
 #include "lsp/frame.h"
+#include "lsp/lsp.h"
 #include "lsp/mirror.h"
 #include "test_harness.h"
 
@@ -556,6 +557,72 @@ static void test_diags_limits(void) {
     lsp_diags_destroy(&set);
 }
 
+static void test_server_fsm_transitions(void) {
+    static const struct {
+        LspServerState from;
+        LspServerEvent event;
+        ExecStatus status;
+        LspServerState to;
+    } TABLE[] = {
+        { LSP_SRV_FREE, LSP_SRV_EVT_START, STATUS_OK, LSP_SRV_STARTING },
+        { LSP_SRV_FREE, LSP_SRV_EVT_READY, STATUS_ERR_CONFLICT, LSP_SRV_FREE },
+        { LSP_SRV_FREE, LSP_SRV_EVT_STOP, STATUS_ERR_CONFLICT, LSP_SRV_FREE },
+        { LSP_SRV_FREE, LSP_SRV_EVT_EXITED, STATUS_ERR_CONFLICT, LSP_SRV_FREE },
+        { LSP_SRV_FREE, LSP_SRV_EVT_RESET, STATUS_OK, LSP_SRV_FREE },
+        { LSP_SRV_STARTING, LSP_SRV_EVT_START, STATUS_ERR_CONFLICT, LSP_SRV_STARTING },
+        { LSP_SRV_STARTING, LSP_SRV_EVT_READY, STATUS_OK, LSP_SRV_RUNNING },
+        { LSP_SRV_STARTING, LSP_SRV_EVT_STOP, STATUS_OK, LSP_SRV_STOPPING },
+        { LSP_SRV_STARTING, LSP_SRV_EVT_EXITED, STATUS_OK, LSP_SRV_FREE },
+        { LSP_SRV_STARTING, LSP_SRV_EVT_RESET, STATUS_OK, LSP_SRV_FREE },
+        { LSP_SRV_RUNNING, LSP_SRV_EVT_START, STATUS_ERR_CONFLICT, LSP_SRV_RUNNING },
+        { LSP_SRV_RUNNING, LSP_SRV_EVT_READY, STATUS_ERR_CONFLICT, LSP_SRV_RUNNING },
+        { LSP_SRV_RUNNING, LSP_SRV_EVT_STOP, STATUS_OK, LSP_SRV_STOPPING },
+        { LSP_SRV_RUNNING, LSP_SRV_EVT_EXITED, STATUS_OK, LSP_SRV_FREE },
+        { LSP_SRV_RUNNING, LSP_SRV_EVT_RESET, STATUS_OK, LSP_SRV_FREE },
+        { LSP_SRV_STOPPING, LSP_SRV_EVT_START, STATUS_ERR_CONFLICT, LSP_SRV_STOPPING },
+        { LSP_SRV_STOPPING, LSP_SRV_EVT_READY, STATUS_ERR_CONFLICT, LSP_SRV_STOPPING },
+        { LSP_SRV_STOPPING, LSP_SRV_EVT_STOP, STATUS_ERR_CONFLICT, LSP_SRV_STOPPING },
+        { LSP_SRV_STOPPING, LSP_SRV_EVT_EXITED, STATUS_OK, LSP_SRV_FREE },
+        { LSP_SRV_STOPPING, LSP_SRV_EVT_RESET, STATUS_OK, LSP_SRV_FREE },
+    };
+    TEST_ASSERT(lsp_server_transition(nullptr, LSP_SRV_EVT_START) == STATUS_ERR_INVALID);
+    for (u32 index = 0; index < sizeof(TABLE) / sizeof(TABLE[0]); index += 1U) {
+        LspServerState state = TABLE[index].from;
+        ExecStatus got = lsp_server_transition(&state, TABLE[index].event);
+        TEST_ASSERT(got == TABLE[index].status);
+        TEST_ASSERT(state == TABLE[index].to);
+    }
+}
+
+static void test_doc_fsm_transitions(void) {
+    static const struct {
+        LspDocState from;
+        LspDocEvent event;
+        ExecStatus status;
+        LspDocState to;
+    } TABLE[] = {
+        { LSP_DOC_NONE, LSP_DOC_EVT_ATTACH, STATUS_OK, LSP_DOC_PENDING },
+        { LSP_DOC_NONE, LSP_DOC_EVT_OPENED, STATUS_ERR_CONFLICT, LSP_DOC_NONE },
+        { LSP_DOC_NONE, LSP_DOC_EVT_DETACH, STATUS_ERR_CONFLICT, LSP_DOC_NONE },
+        { LSP_DOC_NONE, LSP_DOC_EVT_RESET, STATUS_OK, LSP_DOC_NONE },
+        { LSP_DOC_PENDING, LSP_DOC_EVT_ATTACH, STATUS_ERR_CONFLICT, LSP_DOC_PENDING },
+        { LSP_DOC_PENDING, LSP_DOC_EVT_OPENED, STATUS_OK, LSP_DOC_OPEN },
+        { LSP_DOC_PENDING, LSP_DOC_EVT_DETACH, STATUS_OK, LSP_DOC_NONE },
+        { LSP_DOC_PENDING, LSP_DOC_EVT_RESET, STATUS_OK, LSP_DOC_NONE },
+        { LSP_DOC_OPEN, LSP_DOC_EVT_ATTACH, STATUS_ERR_CONFLICT, LSP_DOC_OPEN },
+        { LSP_DOC_OPEN, LSP_DOC_EVT_OPENED, STATUS_ERR_CONFLICT, LSP_DOC_OPEN },
+        { LSP_DOC_OPEN, LSP_DOC_EVT_DETACH, STATUS_OK, LSP_DOC_NONE },
+        { LSP_DOC_OPEN, LSP_DOC_EVT_RESET, STATUS_OK, LSP_DOC_NONE },
+    };
+    TEST_ASSERT(lsp_doc_transition(nullptr, LSP_DOC_EVT_ATTACH) == STATUS_ERR_INVALID);
+    for (u32 index = 0; index < sizeof(TABLE) / sizeof(TABLE[0]); index += 1U) {
+        LspDocState state = TABLE[index].from;
+        ExecStatus got = lsp_doc_transition(&state, TABLE[index].event);
+        TEST_ASSERT(got == TABLE[index].status);
+        TEST_ASSERT(state == TABLE[index].to);
+    }
+}
+
 static const TestCase CASES[] = {
     { "frame_ready_and_split", test_frame_ready_and_split },
     { "frame_coalesced", test_frame_coalesced },
@@ -574,6 +641,8 @@ static const TestCase CASES[] = {
     { "jsonw_escapes", test_jsonw_escapes },
     { "diags_sorted_and_navigation", test_diags_sorted_and_navigation },
     { "diags_limits", test_diags_limits },
+    { "server_fsm_transitions", test_server_fsm_transitions },
+    { "doc_fsm_transitions", test_doc_fsm_transitions },
 };
 
 int main(void) {

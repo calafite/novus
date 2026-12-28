@@ -73,9 +73,9 @@ static ExecStatus request_hints(Workspace* ws, const LfCtx* ctx, uint32_t lo, ui
     LspHints* hints = &ctx->doc->hints;
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
-    uint64_t aux = ((uint64_t)lo << 32) | hi;
+    LspPendingData data = lsp_pending_lines(lo, hi);
     lfeat_supersede(ws, &ws->lspui.hint_req);
-    if (!lfeat_begin(ws, ctx, LSP_REQ_INLAY_HINT, "textDocument/inlayHint", aux, &req, &params)) {
+    if (!lfeat_begin(ws, ctx, LSP_REQ_INLAY_HINT, "textDocument/inlayHint", data, &req, &params)) {
         return STATUS_OK;
     }
     yyjson_mut_doc* d = req.json.doc;
@@ -149,7 +149,8 @@ static ExecStatus tick_symbols(Workspace* ws, uint64_t now) {
     yyjson_mut_val* params = nullptr;
     lfeat_supersede(ws, &ws->lspui.sym_req);
     if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_DOCUMENT_SYMBOL, "textDocument/documentSymbol", 0, &req, &params
+            ws, &ctx, LSP_REQ_DOCUMENT_SYMBOL, "textDocument/documentSymbol", lsp_pending_none(),
+            &req, &params
         )) {
         return STATUS_OK;
     }
@@ -179,7 +180,8 @@ static ExecStatus tick_semantic_tokens(Workspace* ws, uint64_t now) {
     yyjson_mut_val* params = nullptr;
     lfeat_supersede(ws, &ws->lspui.sem_req);
     if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_SEMANTIC_TOKENS, "textDocument/semanticTokens/full", 0, &req, &params
+            ws, &ctx, LSP_REQ_SEMANTIC_TOKENS, "textDocument/semanticTokens/full",
+            lsp_pending_none(), &req, &params
         )) {
         return STATUS_OK;
     }
@@ -343,8 +345,11 @@ void lfeat_on_inlay_hints(
     }
     lsp_hints_clear(&doc->hints);
     doc->hints.have_range = true;
-    doc->hints.lo_line = u32_from_u64(pending->aux >> 32);
-    doc->hints.hi_line = u32_from_u64(pending->aux & UINT32_MAX);
+    if (pending->data.kind != LSP_PENDING_LINE_RANGE) {
+        return;
+    }
+    doc->hints.lo_line = pending->data.value.lines.lo_line;
+    doc->hints.hi_line = pending->data.value.lines.hi_line;
     doc->hints.stale = false;
     if (yyjson_is_arr(result)) {
         yyjson_arr_iter iter = yyjson_arr_iter_with(result);

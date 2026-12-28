@@ -351,7 +351,8 @@ static ExecStatus request_completion(Workspace* ws, uint32_t trigger_kind, uint3
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
     if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_COMPLETION, "textDocument/completion", ctx.head, &req, &params
+            ws, &ctx, LSP_REQ_COMPLETION, "textDocument/completion", lsp_pending_cursor(ctx.head),
+            &req, &params
         )) {
         return STATUS_OK;
     }
@@ -484,7 +485,8 @@ void lfeat_on_signature(
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
     if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_SIGNATURE, "textDocument/signatureHelp", ctx.head, &req, &params
+            ws, &ctx, LSP_REQ_SIGNATURE, "textDocument/signatureHelp", lsp_pending_cursor(ctx.head),
+            &req, &params
         )) {
         return STATUS_OK;
     }

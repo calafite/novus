@@ -16,259 +16,316 @@
 #include "lsp/lsp.h"
 
 #include <assert.h>
-#include <stdint.h>
 #include <yyjson.h>
 
-constexpr uint64_t READ_BUDGET_BYTES = 4ULL * 1024ULL * 1024ULL;
-constexpr uint64_t COMPACT_BYTES = 1024ULL * 1024ULL;
-constexpr uint32_t STDERR_READ_BYTES = 4096;
+constexpr u64 READ_BUDGET_BYTES = 4ULL * 1024ULL * 1024ULL;
+constexpr u64 COMPACT_BYTES = 1024ULL * 1024ULL;
+constexpr u32 STDERR_READ_BYTES = 4096;
 
-static LspPending* pending_items(const LspServer* s) {
-    return (LspPending*)s->pending.data;
+/**
+ * return a mutable pointer to the pending request array stored inside server.
+ */
+static LspPending* pending_items(const LspServer* server) {
+    return reinterpret_cast(LspPending*, server->pending.data);
 }
 
-uint64_t lsp_server_pending_count(const LspServer* s) {
-    return s->pending.len / (uint64_t)sizeof(LspPending);
+/**
+ * return the number of pending request entries currently tracked by server.
+ */
+u64 lsp_server_pending_count(const LspServer* server) {
+    return server->pending.len / static_cast(u64, sizeof(LspPending));
 }
 
-static ExecStatus server_init(LspServer* s) {
-    *s = (LspServer){ 0 };
-    heap_buf_init(&s->root);
-    heap_buf_init(&s->command);
-    heap_buf_init(&s->name);
-    heap_buf_init(&s->settings);
-    heap_buf_init(&s->log);
-    heap_buf_init(&s->pending);
-    heap_buf_init(&s->completion_triggers);
-    heap_buf_init(&s->signature_triggers);
-    s->proc = nullptr;
-    ExecStatus st = page_list_create(allocator_heap(), &s->in);
-    if (st == STATUS_OK) {
-        st = page_list_create(allocator_heap(), &s->out);
-    }
-    return st;
+/**
+ * reset all buffers and page lists owned by a fresh server slot.
+ */
+static ExecStatus server_init(LspServer* server) {
+    *server = (LspServer){ 0 };
+    heap_buf_init(&server->root);
+    heap_buf_init(&server->command);
+    heap_buf_init(&server->name);
+    heap_buf_init(&server->settings);
+    heap_buf_init(&server->log);
+    heap_buf_init(&server->pending);
+    heap_buf_init(&server->completion_triggers);
+    heap_buf_init(&server->signature_triggers);
+    server->proc = nullptr;
+    TRY(page_list_create(allocator_heap(), &server->in));
+    return page_list_create(allocator_heap(), &server->out);
 }
 
-static ExecStatus append_quoted(HeapBuf* buf, ByteSlice text) {
-    ExecStatus st = heap_buf_append(buf, "'", 1);
-    for (uint64_t i = 0; st == STATUS_OK && i < text.len; i += 1U) {
-        if (text.ptr[i] == '\'') {
-            st = heap_buf_append(buf, "'\\''", 4);
+/**
+ * append text wrapped in POSIX single quotes, escaping embedded single quotes.
+ */
+static ExecStatus append_quoted(HeapBuf* target, ByteSlice text) {
+    TRY(heap_buf_append(target, "'", 1));
+    for (u64 index = 0; index < text.len; index += 1U) {
+        if (text.ptr[index] == '\'') {
+            TRY(heap_buf_append(target, "'\\''", 4));
         } else {
-            st = heap_buf_append(buf, &text.ptr[i], 1);
+            TRY(heap_buf_append(target, &text.ptr[index], 1));
         }
     }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(buf, "'", 1);
-    }
-    return st;
+    return heap_buf_append(target, "'", 1);
 }
 
-[[nodiscard]] ExecStatus lsp_server_start(LspServer* s, ByteSlice command, ByteSlice root) {
-    assert(s != nullptr);
-    ExecStatus st = server_init(s);
+/**
+ * build the shell command line changing into root before executing command.
+ */
+static ExecStatus build_launch_line(HeapBuf* line, ByteSlice command, ByteSlice root) {
+    TRY(heap_buf_append(line, "cd ", 3));
+    TRY(append_quoted(line, root));
+    TRY(heap_buf_append(line, " && ", 4));
+    return heap_buf_append(line, command.ptr, command.len);
+}
+
+/**
+ * spawn command in directory root with piped stdio streams and enter starting state.
+ */
+[[nodiscard]] ExecStatus lsp_server_start(LspServer* server, ByteSlice command, ByteSlice root) {
+    assert(server != nullptr);
+    ExecStatus status = server_init(server);
     HeapBuf line = { 0 };
     heap_buf_init(&line);
-    if (st == STATUS_OK) {
-        st = heap_buf_append(&line, "cd ", 3);
+    if (status == STATUS_OK) {
+        status = build_launch_line(&line, command, root);
     }
-    if (st == STATUS_OK) {
-        st = append_quoted(&line, root);
-    }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(&line, " && ", 4);
-    }
-    if (st == STATUS_OK) {
-        st = heap_buf_append(&line, command.ptr, command.len);
-    }
-    if (st == STATUS_OK) {
-        st = process_spawn(allocator_heap(), slice_from_parts(line.data, line.len), &s->proc);
+    if (status == STATUS_OK) {
+        status =
+            process_spawn(allocator_heap(), slice_from_parts(line.data, line.len), &server->proc);
     }
     heap_buf_destroy(&line);
-    if (st != STATUS_OK) {
-        lsp_server_release(s);
-        return st;
+    if (status != STATUS_OK) {
+        lsp_server_release(server);
+        return status;
     }
-    s->state = LSP_SRV_STARTING;
-    s->next_id = 1;
+    status = lsp_server_transition(&server->state, LSP_SRV_EVT_START);
+    if (status != STATUS_OK) {
+        lsp_server_release(server);
+        return status;
+    }
+    server->next_id = 1;
     return STATUS_OK;
 }
 
-void lsp_server_release(LspServer* s) {
-    assert(s != nullptr);
-    process_destroy(s->proc);
-    s->proc = nullptr;
-    heap_buf_destroy(&s->root);
-    heap_buf_destroy(&s->command);
-    heap_buf_destroy(&s->name);
-    heap_buf_destroy(&s->settings);
-    heap_buf_destroy(&s->log);
-    heap_buf_destroy(&s->pending);
-    heap_buf_destroy(&s->completion_triggers);
-    heap_buf_destroy(&s->signature_triggers);
-    page_list_destroy(s->in);
-    page_list_destroy(s->out);
-    *s = (LspServer){ 0 };
+/**
+ * kill and reap the child process if live and release every owned buffer.
+ */
+void lsp_server_release(LspServer* server) {
+    assert(server != nullptr);
+    static_cast(void, lsp_server_transition(&server->state, LSP_SRV_EVT_RESET));
+    process_destroy(server->proc);
+    server->proc = nullptr;
+    heap_buf_destroy(&server->root);
+    heap_buf_destroy(&server->command);
+    heap_buf_destroy(&server->name);
+    heap_buf_destroy(&server->settings);
+    heap_buf_destroy(&server->log);
+    heap_buf_destroy(&server->pending);
+    heap_buf_destroy(&server->completion_triggers);
+    heap_buf_destroy(&server->signature_triggers);
+    page_list_destroy(server->in);
+    page_list_destroy(server->out);
+    *server = (LspServer){ 0 };
 }
 
-[[nodiscard]] ExecStatus lsp_server_send_body(LspServer* s, const PageList* body) {
-    uint64_t body_len = page_list_length(body);
-    if (page_list_length(s->out) + body_len > LSP_OUT_MAX_BYTES) {
+/**
+ * frame a pre-serialized JSON body and append it to the outbound queue.
+ */
+[[nodiscard]] ExecStatus lsp_server_send_body(LspServer* server, const PageList* body) {
+    u64 body_len = page_list_length(body);
+    if (page_list_length(server->out) + body_len > LSP_OUT_MAX_BYTES) {
         return STATUS_ERR_OVERFLOW;
     }
-    ExecStatus st = lsp_frame_write_header(s->out, body_len);
-    for (uint64_t off = 0; st == STATUS_OK && off < body_len;) {
-        ByteSlice chunk = page_list_chunk(body, off);
-        st = page_list_append(s->out, chunk);
-        off += chunk.len;
+    TRY(lsp_frame_write_header(server->out, body_len));
+    for (u64 offset = 0; offset < body_len;) {
+        ByteSlice chunk = page_list_chunk(body, offset);
+        TRY(page_list_append(server->out, chunk));
+        offset += chunk.len;
     }
-    return st;
+    return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus lsp_server_send(LspServer* s, const LspJson* msg) {
+/**
+ * serialize a JSON message and append its framed bytes to the outbound queue.
+ */
+[[nodiscard]] ExecStatus lsp_server_send(LspServer* server, const LspJson* message) {
     PageList* body = nullptr;
-    ExecStatus st = page_list_create(allocator_heap(), &body);
-    if (st == STATUS_OK) {
-        st = lsp_json_serialize(msg, body);
-    }
-    if (st == STATUS_OK) {
-        st = lsp_server_send_body(s, body);
+    TRY(page_list_create(allocator_heap(), &body));
+    ExecStatus status = lsp_json_serialize(message, body);
+    if (status == STATUS_OK) {
+        status = lsp_server_send_body(server, body);
     }
     page_list_destroy(body);
-    return st;
+    return status;
 }
 
-static void log_append(LspServer* s, const uint8_t* data, uint64_t len) {
-    if (len >= LSP_STDERR_LOG_CAP) {
-        s->log.len = 0;
-        data += len - LSP_STDERR_LOG_CAP;
-        len = LSP_STDERR_LOG_CAP;
+/**
+ * append bytes to the capped diagnostic log, dropping oldest bytes when full.
+ */
+static void log_append(LspServer* server, const u8* data, u64 length) {
+    if (length >= LSP_STDERR_LOG_CAP) {
+        server->log.len = 0;
+        data += length - LSP_STDERR_LOG_CAP;
+        length = LSP_STDERR_LOG_CAP;
     }
-    if (s->log.len + len > LSP_STDERR_LOG_CAP) {
-        uint64_t drop = s->log.len + len - LSP_STDERR_LOG_CAP;
-        core_memmove(s->log.data, s->log.data + drop, s->log.len - drop);
-        s->log.len -= drop;
+    if (server->log.len + length > LSP_STDERR_LOG_CAP) {
+        u64 drop = server->log.len + length - LSP_STDERR_LOG_CAP;
+        core_memmove(server->log.data, server->log.data + drop, server->log.len - drop);
+        server->log.len -= drop;
     }
-    if (heap_buf_append(&s->log, data, len) != STATUS_OK) {
-        s->log.len = 0;
+    if (heap_buf_append(&server->log, data, length) != STATUS_OK) {
+        server->log.len = 0;
     }
 }
 
-void lsp_server_log(LspServer* s, ByteSlice text) {
-    log_append(s, text.ptr, text.len);
+/**
+ * append text to the server's capped diagnostic log buffer.
+ */
+void lsp_server_log(LspServer* server, ByteSlice text) {
+    log_append(server, text.ptr, text.len);
 }
 
-static void pump_stderr(LspServer* s) {
-    uint8_t chunk[STDERR_READ_BYTES];
+/**
+ * drain available stderr bytes from the child process into the capped log.
+ */
+static void pump_stderr(LspServer* server) {
+    u8 chunk[STDERR_READ_BYTES];
     for (;;) {
-        ProcIo io = process_read(s->proc, PROC_STDERR, chunk, sizeof(chunk));
-        if (io.status == PROC_IO_OK) {
-            log_append(s, chunk, io.count);
+        ProcIo result = process_read(server->proc, PROC_STDERR, chunk, sizeof(chunk));
+        if (result.status == PROC_IO_OK) {
+            log_append(server, chunk, result.count);
             continue;
         }
-        if (io.status != PROC_IO_AGAIN) {
-            process_close_stream(s->proc, PROC_STDERR);
+        if (result.status != PROC_IO_AGAIN) {
+            process_close_stream(server->proc, PROC_STDERR);
         }
         return;
     }
 }
 
-static void pump_stdout(LspServer* s) {
-    uint64_t budget = READ_BUDGET_BYTES;
-    while (budget > 0 && process_stream_fd(s->proc, PROC_STDOUT) >= 0) {
+/**
+ * drain up to READ_BUDGET_BYTES from child stdout into the inbound page list.
+ */
+static void pump_stdout(LspServer* server) {
+    u64 budget = READ_BUDGET_BYTES;
+    while (budget > 0 && process_stream_fd(server->proc, PROC_STDOUT) >= 0) {
         MutByteSlice room = { 0 };
-        if (page_list_tail(s->in, &room) != STATUS_OK) {
-            s->io_dead = true;
+        if (page_list_tail(server->in, &room) != STATUS_OK) {
+            server->io_dead = true;
             return;
         }
-        ProcIo io = process_read(s->proc, PROC_STDOUT, room.ptr, min_u64(room.len, budget));
-        if (io.status == PROC_IO_OK) {
-            page_list_commit(s->in, io.count);
-            budget -= io.count;
+        ProcIo result =
+            process_read(server->proc, PROC_STDOUT, room.ptr, min_u64(room.len, budget));
+        if (result.status == PROC_IO_OK) {
+            page_list_commit(server->in, result.count);
+            budget -= result.count;
             continue;
         }
-        if (io.status != PROC_IO_AGAIN) {
-            process_close_stream(s->proc, PROC_STDOUT);
-            s->io_dead = true;
+        if (result.status != PROC_IO_AGAIN) {
+            process_close_stream(server->proc, PROC_STDOUT);
+            server->io_dead = true;
         }
         return;
     }
 }
 
-static void flush_out(LspServer* s) {
-    uint64_t out_len = page_list_length(s->out);
-    while (s->out_off < out_len && process_stream_fd(s->proc, PROC_STDIN) >= 0) {
-        ByteSlice chunk = page_list_chunk(s->out, s->out_off);
-        ProcIo io = process_write(s->proc, chunk);
-        if (io.status == PROC_IO_AGAIN) {
+/**
+ * write as many queued outbound bytes as the child stdin pipe currently accepts.
+ */
+static void flush_out(LspServer* server) {
+    u64 out_len = page_list_length(server->out);
+    while (server->out_off < out_len && process_stream_fd(server->proc, PROC_STDIN) >= 0) {
+        ByteSlice chunk = page_list_chunk(server->out, server->out_off);
+        ProcIo result = process_write(server->proc, chunk);
+        if (result.status == PROC_IO_AGAIN) {
             return;
         }
-        if (io.status != PROC_IO_OK) {
-            process_close_stream(s->proc, PROC_STDIN);
-            s->io_dead = true;
+        if (result.status != PROC_IO_OK) {
+            process_close_stream(server->proc, PROC_STDIN);
+            server->io_dead = true;
             return;
         }
-        s->out_off += io.count;
+        server->out_off += result.count;
     }
-    if (s->out_off >= out_len) {
-        page_list_clear(s->out);
-        s->out_off = 0;
+    if (server->out_off >= out_len) {
+        page_list_clear(server->out);
+        server->out_off = 0;
     }
 }
 
-void lsp_server_pump(LspServer* s) {
-    assert(s != nullptr);
-    pump_stderr(s);
-    pump_stdout(s);
-    flush_out(s);
+/**
+ * perform non-blocking stderr, stdout, and stdin pipe transfers for a server.
+ */
+void lsp_server_pump(LspServer* server) {
+    assert(server != nullptr);
+    pump_stderr(server);
+    pump_stdout(server);
+    flush_out(server);
 }
 
-bool lsp_server_wants_write(const LspServer* s) {
-    return s->out_off < page_list_length(s->out) && process_stream_fd(s->proc, PROC_STDIN) >= 0;
+/**
+ * return true when outbound bytes are queued and stdin remains writable.
+ */
+bool lsp_server_wants_write(const LspServer* server) {
+    return server->out_off < page_list_length(server->out)
+           && process_stream_fd(server->proc, PROC_STDIN) >= 0;
 }
 
-bool lsp_server_has_buffered(const LspServer* s) {
-    return page_list_length(s->in) > s->in_off;
+/**
+ * return true when unread bytes remain buffered in the inbound page list.
+ */
+bool lsp_server_has_buffered(const LspServer* server) {
+    return page_list_length(server->in) > server->in_off;
 }
 
-static void compact_in(LspServer* s) {
-    uint64_t in_len = page_list_length(s->in);
-    if (s->in_off >= in_len) {
-        page_list_clear(s->in);
-        s->in_off = 0;
+/**
+ * discard consumed inbound pages once fully drained or past the compaction threshold.
+ */
+static void compact_in(LspServer* server) {
+    u64 in_len = page_list_length(server->in);
+    if (server->in_off >= in_len) {
+        page_list_clear(server->in);
+        server->in_off = 0;
         return;
     }
-    if (s->in_off < COMPACT_BYTES) {
+    if (server->in_off < COMPACT_BYTES) {
         return;
     }
     PageList* fresh = nullptr;
-    ExecStatus st = page_list_create(allocator_heap(), &fresh);
-    for (uint64_t off = s->in_off; st == STATUS_OK && off < in_len;) {
-        ByteSlice chunk = page_list_chunk(s->in, off);
-        st = page_list_append(fresh, chunk);
-        off += chunk.len;
+    ExecStatus status = page_list_create(allocator_heap(), &fresh);
+    for (u64 offset = server->in_off; status == STATUS_OK && offset < in_len;) {
+        ByteSlice chunk = page_list_chunk(server->in, offset);
+        status = page_list_append(fresh, chunk);
+        offset += chunk.len;
     }
-    if (st != STATUS_OK) {
+    if (status != STATUS_OK) {
         page_list_destroy(fresh);
         return;
     }
-    page_list_destroy(s->in);
-    s->in = fresh;
-    s->in_off = 0;
+    page_list_destroy(server->in);
+    server->in = fresh;
+    server->in_off = 0;
 }
 
-static LspNext fail_next(LspMessage* out, LspNext why) {
+/**
+ * release partial message state and return the given failure code.
+ */
+static LspNext fail_next(LspMessage* out, LspNext reason) {
     lsp_message_free(out);
-    return why;
+    return reason;
 }
 
-LspNext lsp_server_next(LspServer* s, LspMessage* out) {
-    assert(s != nullptr);
+/**
+ * parse the next complete inbound JSON-RPC message; caller frees it with lsp_message_free.
+ */
+LspNext lsp_server_next(LspServer* server, LspMessage* out) {
+    assert(server != nullptr);
     assert(out != nullptr);
     *out = (LspMessage){ 0 };
     LspFrame frame = { 0 };
-    LspFrameStatus fs = lsp_frame_parse(s->in, s->in_off, &frame);
-    switch (fs) {
+    LspFrameStatus frame_status = lsp_frame_parse(server->in, server->in_off, &frame);
+    switch (frame_status) {
     case LSP_FRAME_NEED_MORE:
         return LSP_NEXT_NONE;
     case LSP_FRAME_ERR_HEADER:
@@ -279,109 +336,123 @@ LspNext lsp_server_next(LspServer* s, LspMessage* out) {
         break;
     }
     heap_buf_init(&out->body);
-    ExecStatus st = heap_buf_resize(&out->body, frame.body_len + YYJSON_PADDING_SIZE);
-    if (st != STATUS_OK) {
+    if (heap_buf_resize(&out->body, frame.body_len + YYJSON_PADDING_SIZE) != STATUS_OK) {
         return fail_next(out, LSP_NEXT_ERR_OOM);
     }
-    page_list_read(s->in, frame.body_off, out->body.data, frame.body_len);
+    page_list_read(server->in, frame.body_off, out->body.data, frame.body_len);
     core_memset(out->body.data + frame.body_len, 0, YYJSON_PADDING_SIZE);
-    s->in_off = frame.body_off + frame.body_len;
-    yyjson_read_err err = { 0 };
+    server->in_off = frame.body_off + frame.body_len;
+    yyjson_read_err read_err = { 0 };
     out->doc = yyjson_read_opts(
-        (char*)out->body.data, (size_t)frame.body_len, YYJSON_READ_INSITU, lsp_json_alc(), &err
+        reinterpret_cast(char*, out->body.data), static_cast(usize, frame.body_len),
+        YYJSON_READ_INSITU, lsp_json_alc(), &read_err
     );
-    compact_in(s);
+    compact_in(server);
     if (out->doc == nullptr) {
-        LspNext why =
-            err.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION ? LSP_NEXT_ERR_OOM : LSP_NEXT_ERR_JSON;
-        return fail_next(out, why);
+        if (read_err.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION) {
+            return fail_next(out, LSP_NEXT_ERR_OOM);
+        }
+        return fail_next(out, LSP_NEXT_ERR_JSON);
     }
     out->root = yyjson_doc_get_root(out->doc);
     return LSP_NEXT_MESSAGE;
 }
 
-void lsp_message_free(LspMessage* msg) {
-    if (msg->doc != nullptr) {
-        yyjson_doc_free(msg->doc);
+/**
+ * release memory owned by a decoded inbound message.
+ */
+void lsp_message_free(LspMessage* message) {
+    if (message->doc != nullptr) {
+        yyjson_doc_free(message->doc);
     }
-    heap_buf_destroy(&msg->body);
-    *msg = (LspMessage){ 0 };
+    heap_buf_destroy(&message->body);
+    *message = (LspMessage){ 0 };
 }
 
+/**
+ * record a pending outbound request and assign its monotonically increasing identifier.
+ */
 [[nodiscard]] ExecStatus lsp_server_add_pending(
-    LspServer* s,
-    LspReqKind kind,
-    uint32_t buffer,
-    uint32_t doc_version,
-    uint64_t aux,
-    uint64_t* out_id
+    LspServer* server,
+    LspPendingSpec spec,
+    u64* out_id
 ) {
-    if (lsp_server_pending_count(s) >= LSP_PENDING_MAX) {
+    if (lsp_server_pending_count(server) >= LSP_PENDING_MAX) {
         return STATUS_ERR_BUSY;
     }
     LspPending entry = {
-        .id = s->next_id,
-        .buffer = buffer,
-        .doc_version = doc_version,
-        .aux = aux,
-        .kind = kind,
+        .id = server->next_id,
+        .data = spec.data,
+        .buffer = spec.buffer,
+        .doc_version = spec.doc_version,
+        .kind = spec.kind,
         .cancelled = false,
     };
-    ExecStatus st = heap_buf_append(&s->pending, &entry, sizeof(entry));
-    if (st == STATUS_OK) {
-        s->next_id += 1U;
-        *out_id = entry.id;
-    }
-    return st;
+    TRY(heap_buf_append(&server->pending, &entry, sizeof(entry)));
+    server->next_id += 1U;
+    *out_id = entry.id;
+    return STATUS_OK;
 }
 
-bool lsp_server_find_pending(const LspServer* s, uint64_t id, LspPending* out) {
-    const LspPending* items = (const LspPending*)s->pending.data;
-    uint64_t count = lsp_server_pending_count(s);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        if (items[i].id == id) {
-            *out = items[i];
-            return !items[i].cancelled;
+/**
+ * copy a pending request entry by id; return false when absent or cancelled.
+ */
+bool lsp_server_find_pending(const LspServer* server, u64 id, LspPending* out) {
+    const LspPending* items = reinterpret_cast(const LspPending*, server->pending.data);
+    u64 count = lsp_server_pending_count(server);
+    for (u64 index = 0; index < count; index += 1U) {
+        if (items[index].id == id) {
+            *out = items[index];
+            return !items[index].cancelled;
         }
     }
     return false;
 }
 
-bool lsp_server_take_pending(LspServer* s, uint64_t id, LspPending* out) {
-    LspPending* items = pending_items(s);
-    uint64_t count = lsp_server_pending_count(s);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        if (items[i].id != id) {
+/**
+ * remove and return a pending request entry by id; return false when absent.
+ */
+bool lsp_server_take_pending(LspServer* server, u64 id, LspPending* out) {
+    LspPending* items = pending_items(server);
+    u64 count = lsp_server_pending_count(server);
+    for (u64 index = 0; index < count; index += 1U) {
+        if (items[index].id != id) {
             continue;
         }
-        *out = items[i];
-        core_memmove(&items[i], &items[i + 1U], (count - i - 1U) * (uint64_t)sizeof(LspPending));
-        s->pending.len -= (uint64_t)sizeof(LspPending);
+        *out = items[index];
+        core_memmove(
+            &items[index], &items[index + 1U],
+            (count - index - 1U) * static_cast(u64, sizeof(LspPending))
+        );
+        server->pending.len -= static_cast(u64, sizeof(LspPending));
         return true;
     }
     return false;
 }
 
-[[nodiscard]] ExecStatus lsp_server_cancel(LspServer* s, uint64_t id) {
-    LspPending* items = pending_items(s);
-    uint64_t count = lsp_server_pending_count(s);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        if (items[i].id != id || items[i].cancelled) {
+/**
+ * send a cancel notification and mark the pending entry so late replies are dropped.
+ */
+[[nodiscard]] ExecStatus lsp_server_cancel(LspServer* server, u64 id) {
+    LspPending* items = pending_items(server);
+    u64 count = lsp_server_pending_count(server);
+    for (u64 index = 0; index < count; index += 1U) {
+        if (items[index].id != id || items[index].cancelled) {
             continue;
         }
-        items[i].cancelled = true;
-        LspJson msg = { 0 };
+        items[index].cancelled = true;
+        LspJson message = { 0 };
         yyjson_mut_val* params = nullptr;
-        ExecStatus st =
-            lsp_json_begin_notification(&msg, slice_from_cstr("$/cancelRequest"), &params);
-        if (st == STATUS_OK && !yyjson_mut_obj_add_uint(msg.doc, params, "id", id)) {
-            st = STATUS_ERR_OOM;
+        ExecStatus status =
+            lsp_json_begin_notification(&message, SLICE_LIT("$/cancelRequest"), &params);
+        if (status == STATUS_OK && !yyjson_mut_obj_add_uint(message.doc, params, "id", id)) {
+            status = STATUS_ERR_OOM;
         }
-        if (st == STATUS_OK) {
-            st = lsp_server_send(s, &msg);
+        if (status == STATUS_OK) {
+            status = lsp_server_send(server, &message);
         }
-        lsp_json_free(&msg);
-        return st;
+        lsp_json_free(&message);
+        return status;
     }
     return STATUS_ERR_NOT_FOUND;
 }

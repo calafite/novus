@@ -409,7 +409,7 @@ void lfeat_format_cancel(Workspace* ws, BufferId buffer, uint64_t id) {
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
     const char* method = range ? "textDocument/rangeFormatting" : "textDocument/formatting";
-    if (!lfeat_begin(ws, &ctx, LSP_REQ_FORMATTING, method, 0, &req, &params)) {
+    if (!lfeat_begin(ws, &ctx, LSP_REQ_FORMATTING, method, lsp_pending_none(), &req, &params)) {
         return STATUS_OK;
     }
     const BufferSlot* fmt_slot = ws_buffer_const(ws, ctx.buffer);
@@ -490,7 +490,10 @@ void lfeat_on_format(
     }
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(ws, &ctx, LSP_REQ_RENAME, "textDocument/rename", ctx.head, &req, &params)) {
+    if (!lfeat_begin(
+            ws, &ctx, LSP_REQ_RENAME, "textDocument/rename", lsp_pending_cursor(ctx.head), &req,
+            &params
+        )) {
         return STATUS_OK;
     }
     if (!lfeat_add_position(&req, params, "position", &ctx, ctx.head)
@@ -601,7 +604,8 @@ static ExecStatus add_diagnostics(
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
     if (!lfeat_begin(
-            ws, &ctx, LSP_REQ_CODE_ACTION, "textDocument/codeAction", ctx.head, &req, &params
+            ws, &ctx, LSP_REQ_CODE_ACTION, "textDocument/codeAction", lsp_pending_cursor(ctx.head),
+            &req, &params
         )) {
         return STATUS_OK;
     }
@@ -694,10 +698,13 @@ static ExecStatus run_command(Workspace* ws, const LfCtx* ctx, yyjson_val* cmd) 
     }
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
-    ExecStatus st = lsp_request_begin(
-        ws, ctx->buffer, LSP_REQ_EXECUTE_COMMAND, slice_from_cstr("workspace/executeCommand"), 0,
-        &req, &params
-    );
+    LspRequestSpec spec = {
+        .buffer = ctx->buffer,
+        .kind = LSP_REQ_EXECUTE_COMMAND,
+        .method = SLICE_LIT("workspace/executeCommand"),
+        .data = lsp_pending_none(),
+    };
+    ExecStatus st = lsp_request_begin(ws, spec, &req, &params);
     if (st != STATUS_OK) {
         ws_set_message(ws, "cannot send the command");
         return st == STATUS_ERR_OOM ? st : STATUS_OK;

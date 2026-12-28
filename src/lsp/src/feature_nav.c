@@ -545,7 +545,7 @@ static const char* nav_what(LfeatNav nav) {
     lfeat_supersede(ws, &ws->lspui.nav_req);
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(ws, &ctx, kind, method, ctx.head, &req, &params)) {
+    if (!lfeat_begin(ws, &ctx, kind, method, lsp_pending_cursor(ctx.head), &req, &params)) {
         return STATUS_OK;
     }
     if (!lfeat_add_position(&req, params, "position", &ctx, ctx.head)) {

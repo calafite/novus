@@ -5,21 +5,14 @@
  */
 #pragma once
 
+#include "core/mem.h"
 #include "core/pages.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "lsp/json.h"
 #include "lsp/lsp.h"
 
-#include <stdint.h>
 #include <yyjson.h>
-
-/*
- * The transport of one language server process: the child, the paged buffers of its stdio,
- * Content-Length framing, request ids and the table of requests awaiting an answer. It knows
- * nothing about documents or the editor. Nothing here blocks; every read and write is
- * non-blocking and left for the next poll when it would wait.
- */
 
 typedef struct {
     yyjson_doc* doc;
@@ -27,7 +20,7 @@ typedef struct {
     HeapBuf body;
 } LspMessage;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     LSP_NEXT_NONE = 0,
     LSP_NEXT_MESSAGE,
     LSP_NEXT_ERR_FRAME,
@@ -36,49 +29,88 @@ typedef enum : uint8_t {
     LSP_NEXT_ERR_OOM,
 } LspNext;
 
-/* Starts `command` in the directory root with its three streams piped. */
-[[nodiscard]] ExecStatus lsp_server_start(LspServer* s, ByteSlice command, ByteSlice root);
+typedef struct {
+    LspReqKind kind;
+    u32 buffer;
+    u32 doc_version;
+    LspPendingData data;
+} LspPendingSpec;
 
-/* Kills the process group if still running, reaps it and releases every buffer. */
-void lsp_server_release(LspServer* s);
-
-/* Serializes and queues a message; the write itself happens in lsp_server_pump. */
-[[nodiscard]] ExecStatus lsp_server_send(LspServer* s, const LspJson* msg);
-[[nodiscard]] ExecStatus lsp_server_send_body(LspServer* s, const PageList* body);
-
-/*
- * Reads what the child has written (stdout into the frame buffer, stderr into the capped log)
- * and writes as much of the queue as the pipe takes. io_dead is set once stdout reached end of
- * file or the child stopped reading.
+/**
+ * spawn command in directory root with piped stdio streams and enter starting state.
  */
-void lsp_server_pump(LspServer* s);
-bool lsp_server_wants_write(const LspServer* s);
+[[nodiscard]] ExecStatus lsp_server_start(LspServer* server, ByteSlice command, ByteSlice root);
 
-/* True when a complete frame may already be buffered, so another next call is worthwhile. */
-bool lsp_server_has_buffered(const LspServer* s);
+/**
+ * kill and reap the child process if live and release every owned buffer.
+ */
+void lsp_server_release(LspServer* server);
 
-/* Takes the next complete message; the caller releases it with lsp_message_free. */
-LspNext lsp_server_next(LspServer* s, LspMessage* out);
-void lsp_message_free(LspMessage* msg);
+/**
+ * serialize a JSON message and append its framed bytes to the outbound queue.
+ */
+[[nodiscard]] ExecStatus lsp_server_send(LspServer* server, const LspJson* message);
 
+/**
+ * frame a pre-serialized JSON body and append it to the outbound queue.
+ */
+[[nodiscard]] ExecStatus lsp_server_send_body(LspServer* server, const PageList* body);
+
+/**
+ * perform non-blocking stderr, stdout, and stdin pipe transfers for a server.
+ */
+void lsp_server_pump(LspServer* server);
+
+/**
+ * return true when outbound bytes are queued and stdin remains writable.
+ */
+bool lsp_server_wants_write(const LspServer* server);
+
+/**
+ * return true when unread bytes remain buffered in the inbound page list.
+ */
+bool lsp_server_has_buffered(const LspServer* server);
+
+/**
+ * parse the next complete inbound JSON-RPC message; caller frees it with lsp_message_free.
+ */
+LspNext lsp_server_next(LspServer* server, LspMessage* out);
+
+/**
+ * release memory owned by a decoded inbound message.
+ */
+void lsp_message_free(LspMessage* message);
+
+/**
+ * record a pending outbound request and assign its monotonically increasing identifier.
+ */
 [[nodiscard]] ExecStatus lsp_server_add_pending(
-    LspServer* s,
-    LspReqKind kind,
-    uint32_t buffer,
-    uint32_t doc_version,
-    uint64_t aux,
-    uint64_t* out_id
+    LspServer* server,
+    LspPendingSpec spec,
+    u64* out_id
 );
 
-/* Copies the entry for id; false when there is none or it was cancelled. */
-bool lsp_server_find_pending(const LspServer* s, uint64_t id, LspPending* out);
+/**
+ * copy a pending request entry by id; return false when absent or cancelled.
+ */
+bool lsp_server_find_pending(const LspServer* server, u64 id, LspPending* out);
 
-/* Removes the entry for id; false when there is none (an unsolicited or repeated response). */
-bool lsp_server_take_pending(LspServer* s, uint64_t id, LspPending* out);
+/**
+ * remove and return a pending request entry by id; return false when absent.
+ */
+bool lsp_server_take_pending(LspServer* server, u64 id, LspPending* out);
 
-/* Sends $/cancelRequest and keeps the entry flagged so the late answer is dropped. */
-[[nodiscard]] ExecStatus lsp_server_cancel(LspServer* s, uint64_t id);
-uint64_t lsp_server_pending_count(const LspServer* s);
+/**
+ * send a cancel notification and mark the pending entry so late replies are dropped.
+ */
+[[nodiscard]] ExecStatus lsp_server_cancel(LspServer* server, u64 id);
 
-/* Appends text to the capped log that also receives the child's stderr. */
-void lsp_server_log(LspServer* s, ByteSlice text);
+/**
+ * return the number of pending request entries currently tracked by server.
+ */
+u64 lsp_server_pending_count(const LspServer* server);
+
+/**
+ * append text to the server's capped diagnostic log buffer.
+ */
+void lsp_server_log(LspServer* server, ByteSlice text);

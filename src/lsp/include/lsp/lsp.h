@@ -8,7 +8,6 @@
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/proc.h"
-#include "core/slice.h"
 #include "core/types.h"
 #include "grammar/grammar.h"
 #include "lsp/diag.h"
@@ -16,32 +15,31 @@
 #include "lsp/mirror.h"
 #include "lsp/overlay.h"
 
-#include <stdint.h>
+constexpr u32 LSP_SERVERS_MAX = 8;
+constexpr u32 LSP_CONFIGS_MAX = 32;
+constexpr u32 LSP_POLL_CAP = 3U * LSP_SERVERS_MAX;
+constexpr u32 LSP_PENDING_MAX = 256;
+constexpr u32 LSP_STDERR_LOG_CAP = 16384;
+constexpr u32 LSP_MARKER_MAX = 64;
+constexpr u32 LSP_MARKERS_MAX = 8;
+constexpr u32 LSP_CRASH_RETRY_MAX = 3;
+constexpr u32 LSP_SEM_LEGEND_MAX = 128;
+constexpr u64 LSP_RESTART_BACKOFF_NS = 2ULL * 1000000000ULL;
+constexpr u64 LSP_OUT_MAX_BYTES = 256ULL * 1024ULL * 1024ULL;
 
-constexpr uint32_t LSP_SERVERS_MAX = 8;
-constexpr uint32_t LSP_CONFIGS_MAX = 32;
-constexpr uint32_t LSP_POLL_CAP = 3U * LSP_SERVERS_MAX;
-constexpr uint32_t LSP_PENDING_MAX = 256;
-constexpr uint32_t LSP_STDERR_LOG_CAP = 16384;
-constexpr uint32_t LSP_MARKER_MAX = 64;
-constexpr uint32_t LSP_MARKERS_MAX = 8;
-constexpr uint32_t LSP_CRASH_RETRY_MAX = 3;
-constexpr uint32_t LSP_SEM_LEGEND_MAX = 128;
-constexpr uint64_t LSP_RESTART_BACKOFF_NS = 2ULL * 1000000000ULL;
-constexpr uint64_t LSP_OUT_MAX_BYTES = 256ULL * 1024ULL * 1024ULL;
-
-typedef enum : uint8_t {
+typedef enum : u8 {
     LSP_DOC_NONE = 0,
     LSP_DOC_PENDING,
     LSP_DOC_OPEN,
 } LspDocState;
 
-/*
- * The language server state of one buffer. server is the slot index plus one (0 when none);
- * state is PENDING while that server has not finished its handshake, and OPEN once the server
- * holds the document and the mirror tracks what it was sent. version is the one of the last
- * didOpen or didChange sent and never decreases for the life of the buffer.
- */
+typedef enum : u8 {
+    LSP_DOC_EVT_ATTACH = 0,
+    LSP_DOC_EVT_OPENED,
+    LSP_DOC_EVT_DETACH,
+    LSP_DOC_EVT_RESET,
+} LspDocEvent;
+
 typedef struct {
     LspMirror mirror;
     LspDiagSet diags;
@@ -49,30 +47,56 @@ typedef struct {
     LspSymbols symbols;
     LspSemanticTokens sem_tokens;
     HeapBuf uri;
-    uint32_t version;
-    uint8_t server;
+    u32 version;
+    u8 server;
     LspDocState state;
     bool crashed;
 } LspDoc;
 
-void lsp_doc_init(LspDoc* doc);
-void lsp_doc_destroy(LspDoc* doc);
+/**
+ * initialize all per-document LSP state containers to empty.
+ */
+void lsp_doc_init(LspDoc* document);
 
-typedef enum : uint8_t {
+/**
+ * release all memory owned by a document's LSP state containers.
+ */
+void lsp_doc_destroy(LspDoc* document);
+
+/**
+ * advance a document lifecycle state, returning STATUS_ERR_CONFLICT without mutation on invalid
+ * events.
+ */
+[[nodiscard]] ExecStatus lsp_doc_transition(LspDocState* state, LspDocEvent event);
+
+typedef enum : u8 {
     LSP_SRV_FREE = 0,
     LSP_SRV_STARTING,
     LSP_SRV_RUNNING,
     LSP_SRV_STOPPING,
 } LspServerState;
 
-typedef enum : uint8_t {
+typedef enum : u8 {
+    LSP_SRV_EVT_START = 0,
+    LSP_SRV_EVT_READY,
+    LSP_SRV_EVT_STOP,
+    LSP_SRV_EVT_EXITED,
+    LSP_SRV_EVT_RESET,
+} LspServerEvent;
+
+/**
+ * advance a server lifecycle state, returning STATUS_ERR_CONFLICT without mutation on invalid
+ * events.
+ */
+[[nodiscard]] ExecStatus lsp_server_transition(LspServerState* state, LspServerEvent event);
+
+typedef enum : u8 {
     LSP_SYNC_NONE = 0,
     LSP_SYNC_FULL,
     LSP_SYNC_INCREMENTAL,
 } LspSyncKind;
 
-/* What a request was issued for; the response is routed by a switch over this. */
-typedef enum : uint8_t {
+typedef enum : u8 {
     LSP_REQ_INITIALIZE = 0,
     LSP_REQ_SHUTDOWN,
     LSP_REQ_HOVER,
@@ -92,59 +116,113 @@ typedef enum : uint8_t {
     LSP_REQ_SEMANTIC_TOKENS,
 } LspReqKind;
 
-constexpr uint32_t LSP_CAP_HOVER = 1U << 0;
-constexpr uint32_t LSP_CAP_DEFINITION = 1U << 1;
-constexpr uint32_t LSP_CAP_REFERENCES = 1U << 2;
-constexpr uint32_t LSP_CAP_COMPLETION = 1U << 3;
-constexpr uint32_t LSP_CAP_SIGNATURE = 1U << 4;
-constexpr uint32_t LSP_CAP_FORMATTING = 1U << 5;
-constexpr uint32_t LSP_CAP_RENAME = 1U << 6;
-constexpr uint32_t LSP_CAP_CODE_ACTION = 1U << 7;
-constexpr uint32_t LSP_CAP_DECLARATION = 1U << 8;
-constexpr uint32_t LSP_CAP_TYPE_DEFINITION = 1U << 9;
-constexpr uint32_t LSP_CAP_IMPLEMENTATION = 1U << 10;
-constexpr uint32_t LSP_CAP_RANGE_FORMATTING = 1U << 11;
-constexpr uint32_t LSP_CAP_INLAY_HINT = 1U << 12;
-constexpr uint32_t LSP_CAP_DOCUMENT_SYMBOL = 1U << 13;
-constexpr uint32_t LSP_CAP_SEMANTIC_TOKENS = 1U << 14;
+constexpr u32 LSP_CAP_HOVER = 1U << 0;
+constexpr u32 LSP_CAP_DEFINITION = 1U << 1;
+constexpr u32 LSP_CAP_REFERENCES = 1U << 2;
+constexpr u32 LSP_CAP_COMPLETION = 1U << 3;
+constexpr u32 LSP_CAP_SIGNATURE = 1U << 4;
+constexpr u32 LSP_CAP_FORMATTING = 1U << 5;
+constexpr u32 LSP_CAP_RENAME = 1U << 6;
+constexpr u32 LSP_CAP_CODE_ACTION = 1U << 7;
+constexpr u32 LSP_CAP_DECLARATION = 1U << 8;
+constexpr u32 LSP_CAP_TYPE_DEFINITION = 1U << 9;
+constexpr u32 LSP_CAP_IMPLEMENTATION = 1U << 10;
+constexpr u32 LSP_CAP_RANGE_FORMATTING = 1U << 11;
+constexpr u32 LSP_CAP_INLAY_HINT = 1U << 12;
+constexpr u32 LSP_CAP_DOCUMENT_SYMBOL = 1U << 13;
+constexpr u32 LSP_CAP_SEMANTIC_TOKENS = 1U << 14;
 
-/*
- * A request awaiting its response. buffer is a BufferId's raw value and doc_version the
- * document version the request was issued against. aux is whatever the feature that issued the
- * request needs back with the answer, such as the byte offset it was made at. A cancelled entry
- * stays until the server answers so the late answer is dropped.
- */
+typedef enum : u8 {
+    LSP_PENDING_NONE = 0,
+    LSP_PENDING_CURSOR,
+    LSP_PENDING_LINE_RANGE,
+    LSP_PENDING_FLAGS,
+} LspPendingKind;
+
 typedef struct {
-    uint64_t id;
-    uint64_t aux;
-    uint32_t buffer;
-    uint32_t doc_version;
+    u32 lo_line;
+    u32 hi_line;
+} LspPendingLines;
+
+typedef union {
+    u64 cursor_offset;
+    LspPendingLines lines;
+    u64 flags;
+} LspPendingValue;
+
+typedef struct {
+    LspPendingKind kind;
+    LspPendingValue value;
+} LspPendingData;
+
+typedef struct {
+    u64 id;
+    LspPendingData data;
+    u32 buffer;
+    u32 doc_version;
     LspReqKind kind;
     bool cancelled;
 } LspPending;
 
+/**
+ * build an empty pending request payload.
+ */
+[[nodiscard]] static inline LspPendingData lsp_pending_none(void) {
+    return (LspPendingData){ .kind = LSP_PENDING_NONE };
+}
+
+/**
+ * build a pending request payload storing the cursor byte offset.
+ */
+[[nodiscard]] static inline LspPendingData lsp_pending_cursor(u64 offset) {
+    return (LspPendingData){
+        .kind = LSP_PENDING_CURSOR,
+        .value = { .cursor_offset = offset },
+    };
+}
+
+/**
+ * build a pending request payload storing an inclusive-exclusive line range.
+ */
+[[nodiscard]] static inline LspPendingData lsp_pending_lines(u32 lo_line, u32 hi_line) {
+    return (LspPendingData){
+        .kind = LSP_PENDING_LINE_RANGE,
+        .value = { .lines = { .lo_line = lo_line, .hi_line = hi_line } },
+    };
+}
+
+/**
+ * build a pending request payload storing feature-specific flag bits.
+ */
+[[nodiscard]] static inline LspPendingData lsp_pending_flags(u64 flags) {
+    return (LspPendingData){
+        .kind = LSP_PENDING_FLAGS,
+        .value = { .flags = flags },
+    };
+}
+
 typedef struct {
     LspServerState state;
-    uint32_t config;
+    u32 config;
     HeapBuf root;
     HeapBuf command;
     HeapBuf name;
     HeapBuf settings;
     ChildProcess* proc;
     PageList* in;
-    uint64_t in_off;
+    u64 in_off;
     PageList* out;
-    uint64_t out_off;
+    u64 out_off;
     HeapBuf log;
     HeapBuf pending;
     HeapBuf completion_triggers;
     HeapBuf signature_triggers;
-    uint64_t next_id;
-    uint64_t started_ns;
-    uint64_t deadline_ns;
-    uint32_t caps;
-    uint32_t sem_legend_len;
-    uint8_t sem_legend[LSP_SEM_LEGEND_MAX];
+    u64 next_id;
+    u64 started_ns;
+    u64 deadline_ns;
+    u32 caps;
+    u32 sem_legend_len;
+    u8 sem_legend[LSP_SEM_LEGEND_MAX];
     LspEncoding enc;
     LspSyncKind sync;
     bool save_notify;
@@ -157,30 +235,32 @@ typedef struct {
 
 typedef struct {
     bool used;
-    uint8_t lang_len;
-    uint8_t crashes;
-    uint8_t lang[GRAMMAR_NAME_MAX];
+    u8 lang_len;
+    u8 crashes;
+    u8 lang[GRAMMAR_NAME_MAX];
     HeapBuf command;
     HeapBuf markers;
     HeapBuf settings;
-    uint64_t last_start_ns;
+    u64 last_start_ns;
 } LspConfig;
 
-/*
- * settings is the JSON text of a language's server configuration (empty for none): it is sent
- * as initializationOptions and answers workspace/configuration. A server keeps the copy it was
- * started with. While defer_sync is set, configuration changes do not bind or unbind buffers;
- * the party that set it syncs once when done.
- */
 typedef struct {
     LspConfig configs[LSP_CONFIGS_MAX];
     LspServer servers[LSP_SERVERS_MAX];
     bool defer_sync;
 } Lsp;
 
+/**
+ * initialize configuration and server slots to empty state.
+ */
 void lsp_init(Lsp* lsp);
 
-/* Kills and reaps every server without ceremony and frees all state. */
+/**
+ * terminate all running servers and release every owned allocation.
+ */
 void lsp_destroy(Lsp* lsp);
 
+/**
+ * return true when the build includes live LSP protocol support.
+ */
 bool lsp_supported(void);

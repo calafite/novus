@@ -327,7 +327,9 @@ if yy_dep.found()
     lsp_sources += [
         'src/lsp/src/json.c',
         'src/lsp/src/server.c',
-        'src/lsp/src/host.c',
+        'src/lsp/src/host_lifecycle.c',
+        'src/lsp/src/host_sync.c',
+        'src/lsp/src/host_dispatch.c',
         'src/lsp/src/markup.c',
         'src/lsp/src/feature.c',
         'src/lsp/src/feature_nav.c',

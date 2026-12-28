@@ -141,12 +141,17 @@ bool lfeat_add_position(
     const LfCtx* ctx,
     LspReqKind kind,
     const char* method,
-    uint64_t aux,
+    LspPendingData data,
     LspRequest* req,
     yyjson_mut_val** out_params
 ) {
-    ExecStatus st =
-        lsp_request_begin(ws, ctx->buffer, kind, slice_from_cstr(method), aux, req, out_params);
+    LspRequestSpec spec = {
+        .buffer = ctx->buffer,
+        .kind = kind,
+        .method = slice_from_cstr(method),
+        .data = data,
+    };
+    ExecStatus st = lsp_request_begin(ws, spec, req, out_params);
     if (st != STATUS_OK) {
         ws_set_message(
             ws, st == STATUS_ERR_BUSY ? "language server has too many pending requests"
@@ -202,11 +207,12 @@ void lfeat_supersede(Workspace* ws, LspInflight* slot) {
 }
 
 bool lfeat_answer_in_place(const Workspace* ws, const LspPending* pending) {
-    if (!lsp_response_current(ws, pending)) {
+    if (!lsp_response_current(ws, pending) || pending->data.kind != LSP_PENDING_CURSOR) {
         return false;
     }
     const View* view = ws_focused_view_const(ws);
-    return view->buffer.raw == pending->buffer && sel_set_primary(view->sel).head == pending->aux;
+    return view->buffer.raw == pending->buffer
+           && sel_set_primary(view->sel).head == pending->data.value.cursor_offset;
 }
 
 bool lfeat_focus_is(const Workspace* ws, uint32_t buffer) {
@@ -626,7 +632,10 @@ void lfeat_on_hover(
     lfeat_supersede(ws, &ws->lspui.hover_req);
     LspRequest req = { 0 };
     yyjson_mut_val* params = nullptr;
-    if (!lfeat_begin(ws, &ctx, LSP_REQ_HOVER, "textDocument/hover", ctx.head, &req, &params)) {
+    if (!lfeat_begin(
+            ws, &ctx, LSP_REQ_HOVER, "textDocument/hover", lsp_pending_cursor(ctx.head), &req,
+            &params
+        )) {
         return STATUS_OK;
     }
     if (!lfeat_add_position(&req, params, "position", &ctx, ctx.head)) {

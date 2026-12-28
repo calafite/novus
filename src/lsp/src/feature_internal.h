@@ -38,7 +38,7 @@ bool lfeat_context(Workspace* ws, uint32_t caps, const char* what, LfCtx* out);
     const LfCtx* ctx,
     LspReqKind kind,
     const char* method,
-    uint64_t aux,
+    LspPendingData data,
     LspRequest* req,
     yyjson_mut_val** out_params
 );
