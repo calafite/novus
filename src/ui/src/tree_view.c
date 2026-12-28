@@ -5,440 +5,490 @@
  */
 #include "ui/tree_view.h"
 
-#include "buffer/buffer.h"
-#include "core/arena.h"
-#include "core/slice.h"
-#include "core/types.h"
-#include "ui/theme.h"
-#include "editor/tree.h"
-#include "editor/workspace.h"
-#include "lsp/diag.h"
-#include "term/grid.h"
-#include "ui/file_tree.h"
-#include "ui/icons.h"
 #include "ui/paint.h"
 
 #include <assert.h>
-#include <stdint.h>
-
-typedef struct {
-    bool open;
-    bool current;
-    bool modified;
-    bool error;
-    bool warning;
-} EntryMarks;
-
-typedef struct {
-    const Workspace* ws;
-    CellGrid* grid;
-    uint16_t x;
-    uint16_t y;
-    uint16_t w;
-    uint16_t h;
-    bool nerd;
-    bool chrome;
-    WidthMode width_mode;
-} Pane;
-
-static bool path_covers(ByteSlice entry_path, ByteSlice real, bool is_dir) {
-    if (!is_dir) {
-        return slice_eq(entry_path, real);
-    }
-    return real.len > entry_path.len && slice_starts_with(real, entry_path)
-           && real.ptr[entry_path.len] == '/';
-}
-
-static EntryMarks marks_for(const Workspace* ws, ByteSlice path, bool is_dir) {
-    EntryMarks marks = { 0 };
-    BufferId focused = ws_focused_view_const(ws)->buffer;
-    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(ws, id)) {
-        const BufferSlot* slot = ws_buffer_const(ws, id);
-        ByteSlice real = slice_from_parts(slot->real_path.data, slot->real_path.len);
-        if (real.len == 0 || !path_covers(path, real, is_dir)) {
-            continue;
-        }
-        marks.open = true;
-        marks.current = marks.current || buffer_id_eq(id, focused);
-        marks.modified = marks.modified || ws_buffer_dirty(ws, id);
-        marks.error = marks.error || slot->lsp.diags.counts[LSP_SEV_ERROR] > 0;
-        marks.warning = marks.warning || slot->lsp.diags.counts[LSP_SEV_WARNING] > 0;
-    }
-    return marks;
-}
-
-static ByteSlice base_name(ByteSlice path) {
-    uint64_t base = 0;
-    for (uint64_t i = 0; i + 1U < path.len; i += 1U) {
-        if (path.ptr[i] == '/') {
-            base = i + 1U;
-        }
-    }
-    return slice_drop(path, base);
-}
-
-static ExecStatus draw_header(const Pane* pane, const Workspace* ws) {
-    const Theme* theme = ws->theme;
-    CellColor dir_fg = theme_role_color(theme, THEME_ROLE_TREE_DIR_FG);
-    CellColor bg = theme_role_color(theme, THEME_ROLE_TREE_BG);
-    UiRow row = ui_row_make((UiRowSpec){
-        .grid = pane->grid,
-        .row = pane->y,
-        .x = pane->x,
-        .width = pane->w,
-        .width_mode = pane->width_mode,
-        .nerd = pane->nerd,
-    });
-    ExecStatus st = ui_row_fill(&row, dir_fg, bg, 0);
-    if (st == STATUS_OK) {
-        st = ui_row_spaces(&row, 1, dir_fg, bg, 0);
-    }
-    if (st == STATUS_OK) {
-        st = ui_row_icon(&row, ICON_FOLDER_OPEN, dir_fg, bg, CELL_ATTR_BOLD);
-    }
-    if (st == STATUS_OK) {
-        ByteSlice name = base_name(ftree_root(&ws->tree.model));
-        st = ui_row_text(
-            &row, ui_text_fit(name, ui_row_free(&row), pane->width_mode), dir_fg, bg, CELL_ATTR_BOLD
-        );
-    }
-    return st;
-}
-
-static ExecStatus draw_footer(const Pane* pane, const Workspace* ws) {
-    const Theme* theme = ws->theme;
-    bool focused = ws->tree.focused;
-    CellColor fg = theme_role_color(
-        theme, focused ? THEME_ROLE_STATUS_FOCUSED_FG : THEME_ROLE_STATUS_UNFOCUSED_FG
-    );
-    CellColor bg = theme_role_color(
-        theme, focused ? THEME_ROLE_STATUS_FOCUSED_BG : THEME_ROLE_STATUS_UNFOCUSED_BG
-    );
-    uint16_t at = u16_from_u32((uint32_t)pane->y + pane->h - 1U);
-    UiRow row = ui_row_make((UiRowSpec){
-        .grid = pane->grid,
-        .row = at,
-        .x = pane->x,
-        .width = pane->w,
-        .width_mode = pane->width_mode,
-        .nerd = pane->nerd,
-    });
-    ExecStatus st = ui_row_fill(&row, fg, bg, 0);
-    if (st != STATUS_OK || !focused) {
-        return st;
-    }
-    st = ui_row_text(
-        &row, slice_from_cstr(" TREE "), theme_role_color(theme, THEME_ROLE_MODE_FG),
-        theme_role_color(theme, THEME_ROLE_MODE_NORMAL_BG), CELL_ATTR_BOLD
-    );
-    if (st == STATUS_OK) {
-        st = ui_row_text(&row, slice_from_cstr(" a r d R"), fg, bg, 0);
-    }
-    return st;
-}
 
 typedef struct {
     bool more[FTREE_MAX_DEPTH];
 } GuideState;
 
-static ExecStatus draw_guides(
-    UiRow* row,
-    const Workspace* ws,
-    const Pane* pane,
-    const TreeEntry* entry,
-    const GuideState* guides,
-    CellColor bg
-) {
-    const Theme* theme = ws->theme;
-    CellColor guide_fg = theme_role_color(theme, THEME_ROLE_TREE_GUIDE_FG);
-    ByteSlice vert = pane->nerd ? slice_from_cstr("\xE2\x94\x82") : slice_from_cstr("|");
-    ByteSlice branch = pane->nerd ? slice_from_cstr("\xE2\x94\x9C") : slice_from_cstr("+");
-    ByteSlice last = pane->nerd ? slice_from_cstr("\xE2\x94\x94") : slice_from_cstr("`");
-    ExecStatus st = STATUS_OK;
-    for (uint16_t level = 1; st == STATUS_OK && level < entry->depth; level += 1U) {
-        if (guides->more[level]) {
-            st = ui_row_text(row, vert, guide_fg, bg, 0);
-        } else {
-            st = ui_row_spaces(row, 1, guide_fg, bg, 0);
-        }
-        if (st == STATUS_OK) {
-            st = ui_row_spaces(row, 1, guide_fg, bg, 0);
+typedef struct {
+    const TreeViewModel* model;
+    CellGrid* grid;
+} PaneContext;
+
+typedef struct {
+    const TreeEntry* entry;
+    const GuideState* guides;
+    CellColor background;
+} GuideDrawSpec;
+
+typedef struct {
+    u32 entry_index;
+    const TreeEntry* entry;
+    TreeRowOverlay overlay;
+    CellColor foreground;
+    CellColor background;
+    u8 attrs;
+} EntryStyle;
+
+/**
+ * returns the final path component of path, ignoring a single trailing slash.
+ *
+ * @param path absolute or relative path slice.
+ * @return basename slice.
+ */
+static ByteSlice base_name(ByteSlice path) {
+    u64 base = 0U;
+    for (u64 step = 0U; step + 1U < path.len; step += 1U) {
+        if (path.ptr[step] == '/') {
+            base = step + 1U;
         }
     }
-    if (st == STATUS_OK && entry->depth > 0) {
-        st = ui_row_text(row, entry->is_last ? last : branch, guide_fg, bg, 0);
-        if (st == STATUS_OK) {
-            st = ui_row_spaces(row, 1, guide_fg, bg, 0);
-        }
-    }
-    return st;
+    return slice_drop(path, base);
 }
 
-static uint32_t marker_cols(const EntryMarks* marks) {
-    uint32_t cols = 0;
-    if (marks->error || marks->warning) {
+/**
+ * constructs a row writer spanning the sidebar width at grid row target_row.
+ *
+ * @param pane non-null pane context.
+ * @param target_row zero-based grid row.
+ * @return initialized row writer.
+ */
+static UiRow make_pane_row(const PaneContext* pane, u16 target_row) {
+    return ui_row_make((UiRowSpec){
+        .grid = pane->grid,
+        .row = target_row,
+        .x = pane->model->x,
+        .width = pane->model->width,
+        .width_mode = pane->model->width_mode,
+        .nerd = pane->model->nerd_icons,
+    });
+}
+
+/**
+ * computes the first grid row holding tree entries below any optional header.
+ *
+ * @param model non-null tree view model.
+ * @return zero-based first entry row.
+ */
+static u16 list_first_row(const TreeViewModel* model) {
+    if (model->show_chrome) {
+        return narrow_u16(static_cast(u32, model->y) + 1U);
+    }
+    return model->y;
+}
+
+/**
+ * returns the overlay flags for the visible row at offset from scroll_top.
+ *
+ * @param model non-null tree view model.
+ * @param row_offset zero-based offset from ftree_scroll_top(model->tree).
+ * @return overlay flags, or all false when overlays is null or shorter.
+ */
+static TreeRowOverlay overlay_at(const TreeViewModel* model, u32 row_offset) {
+    if (model->overlays == nullptr || row_offset >= model->overlay_count) {
+        return (TreeRowOverlay){ 0 };
+    }
+    return model->overlays[row_offset];
+}
+
+/**
+ * draws the sidebar header displaying the root folder icon and basename.
+ *
+ * @param pane non-null pane context.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_header(const PaneContext* pane) {
+    const Theme* theme = pane->model->theme;
+    CellColor dir_fg = theme_role_color(theme, THEME_ROLE_TREE_DIR_FG);
+    CellColor background = theme_role_color(theme, THEME_ROLE_TREE_BG);
+    UiRow row = make_pane_row(pane, pane->model->y);
+    TRY(ui_row_fill(&row, dir_fg, background, 0U));
+    TRY(ui_row_spaces(&row, 1U, dir_fg, background, 0U));
+    TRY(ui_row_icon(&row, ICON_FOLDER_OPEN, dir_fg, background, CELL_ATTR_BOLD));
+    ByteSlice name = base_name(ftree_root(pane->model->tree));
+    ByteSlice fit = ui_text_fit(name, ui_row_free(&row), pane->model->width_mode);
+    return ui_row_text(&row, fit, dir_fg, background, CELL_ATTR_BOLD);
+}
+
+/**
+ * draws the sidebar footer showing the mode badge when focused.
+ *
+ * @param pane non-null pane context.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_footer(const PaneContext* pane) {
+    const Theme* theme = pane->model->theme;
+    ThemeRole fg_role = THEME_ROLE_STATUS_UNFOCUSED_FG;
+    ThemeRole bg_role = THEME_ROLE_STATUS_UNFOCUSED_BG;
+    if (pane->model->focused) {
+        fg_role = THEME_ROLE_STATUS_FOCUSED_FG;
+        bg_role = THEME_ROLE_STATUS_FOCUSED_BG;
+    }
+    CellColor foreground = theme_role_color(theme, fg_role);
+    CellColor background = theme_role_color(theme, bg_role);
+    u16 at_row = narrow_u16(static_cast(u32, pane->model->y) + pane->model->height - 1U);
+    UiRow row = make_pane_row(pane, at_row);
+    TRY(ui_row_fill(&row, foreground, background, 0U));
+    if (!pane->model->focused) {
+        return STATUS_OK;
+    }
+    TRY(ui_row_text(
+        &row, SLICE_LIT(" TREE "), theme_role_color(theme, THEME_ROLE_MODE_FG),
+        theme_role_color(theme, THEME_ROLE_MODE_NORMAL_BG), CELL_ATTR_BOLD
+    ));
+    return ui_row_text(&row, SLICE_LIT(" a r d R"), foreground, background, 0U);
+}
+
+/**
+ * draws tree indentation guides for one entry row.
+ *
+ * @param row non-null target row writer.
+ * @param pane non-null pane context.
+ * @param spec guide depth, sibling continuation flags, and background color.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_guides(UiRow* row, const PaneContext* pane, GuideDrawSpec spec) {
+    CellColor guide_fg = theme_role_color(pane->model->theme, THEME_ROLE_TREE_GUIDE_FG);
+    ByteSlice vertical = SLICE_LIT("|");
+    ByteSlice branch = SLICE_LIT("+");
+    ByteSlice last = SLICE_LIT("`");
+    if (pane->model->nerd_icons) {
+        vertical = SLICE_LIT("\xE2\x94\x82");
+        branch = SLICE_LIT("\xE2\x94\x9C");
+        last = SLICE_LIT("\xE2\x94\x94");
+    }
+    for (u16 level = 1U; level < spec.entry->depth; level += 1U) {
+        if (spec.guides->more[level]) {
+            TRY(ui_row_text(row, vertical, guide_fg, spec.background, 0U));
+        } else {
+            TRY(ui_row_spaces(row, 1U, guide_fg, spec.background, 0U));
+        }
+        TRY(ui_row_spaces(row, 1U, guide_fg, spec.background, 0U));
+    }
+    if (spec.entry->depth > 0U) {
+        ByteSlice elbow = branch;
+        if (spec.entry->is_last) {
+            elbow = last;
+        }
+        TRY(ui_row_text(row, elbow, guide_fg, spec.background, 0U));
+        TRY(ui_row_spaces(row, 1U, guide_fg, spec.background, 0U));
+    }
+    return STATUS_OK;
+}
+
+/**
+ * counts columns reserved for right-aligned diagnostic and modified markers.
+ *
+ * @param overlay entry overlay flags.
+ * @return reserved column count.
+ */
+static u32 marker_cols(TreeRowOverlay overlay) {
+    u32 cols = 0U;
+    if (overlay.error || overlay.warning) {
         cols += 2U;
     }
-    if (marks->modified) {
+    if (overlay.modified) {
         cols += 2U;
     }
     return cols;
 }
 
+/**
+ * draws right-aligned diagnostic and modified markers at the end of row.
+ *
+ * @param row non-null target row writer.
+ * @param theme non-null active theme.
+ * @param overlay entry overlay flags.
+ * @param background row background color.
+ * @return execution status; STATUS_OK on success or error status.
+ */
 static ExecStatus draw_markers(
     UiRow* row,
-    const Workspace* ws,
-    const EntryMarks* marks,
-    CellColor bg
+    const Theme* theme,
+    TreeRowOverlay overlay,
+    CellColor background
 ) {
-    const Theme* theme = ws->theme;
-    uint32_t total = marker_cols(marks);
-    if (total == 0 || total >= row->width) {
+    u32 total = marker_cols(overlay);
+    if (total == 0U || total >= row->width) {
         return STATUS_OK;
     }
-    ui_row_seek(row, u16_from_u32((uint32_t)row->width - total));
-    ExecStatus st = STATUS_OK;
-    if (marks->error || marks->warning) {
-        IconId icon = marks->error ? ICON_ERROR : ICON_WARNING;
-        CellColor color = theme_role_color(
-            theme, marks->error ? THEME_ROLE_TREE_ERROR_FG : THEME_ROLE_TREE_WARNING_FG
-        );
-        st = ui_row_icon(row, icon, color, bg, 0);
-    }
-    if (st == STATUS_OK && marks->modified) {
-        st = ui_row_icon(
-            row, ICON_MODIFIED, theme_role_color(theme, THEME_ROLE_TREE_MODIFIED_FG), bg, 0
-        );
-    }
-    return st;
-}
-
-static ExecStatus draw_entry(
-    const Pane* pane,
-    const Workspace* ws,
-    Arena* frame,
-    uint16_t at,
-    uint32_t idx,
-    const GuideState* guides
-) {
-    const Theme* theme = ws->theme;
-    const FileTree* tree = &ws->tree.model;
-    const TreeEntry* entry = ftree_entry(tree, idx);
-    bool selected = idx == tree->selected;
-    CellColor bg =
-        theme_role_color(theme, selected ? THEME_ROLE_TREE_SELECTED_BG : THEME_ROLE_TREE_BG);
-    ArenaMark mark = arena_mark(frame);
-    ByteSlice path = slice_empty();
-    ExecStatus st = ftree_path(tree, idx, frame, &path);
-    if (st != STATUS_OK) {
-        arena_rewind(frame, mark);
-        return st;
-    }
-    EntryMarks marks = marks_for(ws, path, entry->is_dir);
-    arena_rewind(frame, mark);
-
-    CellColor fg =
-        theme_role_color(theme, entry->is_dir ? THEME_ROLE_TREE_DIR_FG : THEME_ROLE_TREE_FILE_FG);
-    uint8_t attrs = 0;
-    if (marks.error) {
-        fg = theme_role_color(theme, THEME_ROLE_TREE_ERROR_FG);
-    } else if (marks.warning) {
-        fg = theme_role_color(theme, THEME_ROLE_TREE_WARNING_FG);
-    } else if (!entry->is_dir && marks.current) {
-        fg = theme_role_color(theme, THEME_ROLE_TREE_CURRENT_FG);
-        attrs = CELL_ATTR_BOLD;
-    } else if (!entry->is_dir && marks.open) {
-        fg = theme_role_color(theme, THEME_ROLE_TREE_OPEN_FG);
-    } else if (selected && ws->tree.focused) {
-        fg = theme_role_color(theme, THEME_ROLE_TREE_SELECTED_FG);
-    }
-    if (selected && ws->tree.focused) {
-        attrs |= CELL_ATTR_BOLD;
-    }
-
-    UiRow row = ui_row_make((UiRowSpec){
-        .grid = pane->grid,
-        .row = at,
-        .x = pane->x,
-        .width = pane->w,
-        .width_mode = pane->width_mode,
-        .nerd = pane->nerd,
-    });
-    st = ui_row_fill(&row, theme_role_color(theme, THEME_ROLE_TREE_FG), bg, 0);
-    if (st == STATUS_OK) {
-        st = draw_guides(&row, ws, pane, entry, guides, bg);
-    }
-    if (st == STATUS_OK && entry->is_dir) {
-        IconId icon = entry->expanded ? ICON_FOLDER_OPEN : ICON_FOLDER_CLOSED;
-        st = ui_row_icon(&row, icon, theme_role_color(theme, THEME_ROLE_TREE_DIR_FG), bg, 0);
-    } else if (st == STATUS_OK && pane->nerd) {
-        st = ui_row_icon(&row, icon_for_path(ftree_name(tree, entry)), fg, bg, 0);
-    } else if (st == STATUS_OK) {
-        st = ui_row_spaces(&row, 2, fg, bg, 0);
-    }
-    if (st != STATUS_OK) {
-        return st;
-    }
-    ByteSlice name = ftree_name(tree, entry);
-    uint32_t reserve = marker_cols(&marks);
-    uint32_t room = ui_row_free(&row) > reserve ? ui_row_free(&row) - reserve : 0U;
-    uint32_t cols = ui_text_cols(name, pane->width_mode);
-    if (cols > room && room > 0) {
-        uint32_t dots = icon_cells(ICON_ELLIPSIS, pane->nerd);
-        st = ui_row_text(
-            &row, ui_text_fit(name, room > dots ? room - dots : 0U, pane->width_mode), fg, bg, attrs
-        );
-        if (st == STATUS_OK) {
-            st = ui_row_glyph(&row, ICON_ELLIPSIS, fg, bg, attrs);
+    ui_row_seek(row, narrow_u16(static_cast(u32, row->width) - total));
+    if (overlay.error || overlay.warning) {
+        IconId icon = ICON_WARNING;
+        ThemeRole role = THEME_ROLE_TREE_WARNING_FG;
+        if (overlay.error) {
+            icon = ICON_ERROR;
+            role = THEME_ROLE_TREE_ERROR_FG;
         }
-    } else {
-        st = ui_row_text(&row, name, fg, bg, attrs);
+        TRY(ui_row_icon(row, icon, theme_role_color(theme, role), background, 0U));
     }
-    if (st == STATUS_OK) {
-        st = draw_markers(&row, ws, &marks, bg);
-    }
-    return st;
-}
-
-static ExecStatus draw_border(const Pane* pane, const Workspace* ws) {
-    const Theme* theme = ws->theme;
-    CellColor border_bg = theme_role_color(theme, THEME_ROLE_BORDER_BG);
-    CellColor bg = color_is_default(border_bg) ? theme_role_color(theme, THEME_ROLE_BG) : border_bg;
-    ByteSlice bar = slice_from_cstr("\xE2\x94\x82");
-    for (uint16_t r = 0; r < pane->h; r += 1U) {
-        uint16_t row = u16_from_u32((uint32_t)pane->y + r);
-        uint16_t col = u16_from_u32((uint32_t)pane->x + pane->w);
-        ExecStatus st = cell_grid_put(
-            pane->grid,
-            (CellPutSpec){
-                .row = row,
-                .column = col,
-                .cluster = bar,
-                .width = 1,
-                .style = {
-                    .foreground = theme_role_color(theme, THEME_ROLE_BORDER_FG),
-                    .background = bg,
-                    .attrs = 0U,
-                },
-            }
-        );
-        if (st != STATUS_OK) {
-            return st;
-        }
+    if (overlay.modified) {
+        CellColor mod_fg = theme_role_color(theme, THEME_ROLE_TREE_MODIFIED_FG);
+        TRY(ui_row_icon(row, ICON_MODIFIED, mod_fg, background, 0U));
     }
     return STATUS_OK;
 }
 
-static ExecStatus draw_empty(const Pane* pane, const Workspace* ws, uint16_t at) {
-    const Theme* theme = ws->theme;
+/**
+ * resolves foreground color, background color, and text attributes for one tree entry.
+ *
+ * @param model non-null tree view model.
+ * @param entry_index index of the entry in model->tree.
+ * @param overlay overlay flags for the entry.
+ * @return computed colors and attributes for rendering.
+ */
+static EntryStyle resolve_entry_style(
+    const TreeViewModel* model,
+    u32 entry_index,
+    TreeRowOverlay overlay
+) {
+    const Theme* theme = model->theme;
+    const TreeEntry* entry = ftree_entry(model->tree, entry_index);
+    bool selected = entry_index == ftree_selected(model->tree);
+    ThemeRole bg_role = THEME_ROLE_TREE_BG;
+    if (selected) {
+        bg_role = THEME_ROLE_TREE_SELECTED_BG;
+    }
+    ThemeRole fg_role = THEME_ROLE_TREE_FILE_FG;
+    if (entry->is_dir) {
+        fg_role = THEME_ROLE_TREE_DIR_FG;
+    }
+    u8 attrs = 0U;
+    if (overlay.error) {
+        fg_role = THEME_ROLE_TREE_ERROR_FG;
+    } else if (overlay.warning) {
+        fg_role = THEME_ROLE_TREE_WARNING_FG;
+    } else if (!entry->is_dir && overlay.current) {
+        fg_role = THEME_ROLE_TREE_CURRENT_FG;
+        attrs = CELL_ATTR_BOLD;
+    } else if (!entry->is_dir && overlay.open) {
+        fg_role = THEME_ROLE_TREE_OPEN_FG;
+    } else if (selected && model->focused) {
+        fg_role = THEME_ROLE_TREE_SELECTED_FG;
+    }
+    if (selected && model->focused) {
+        attrs = narrow_u8(static_cast(u32, attrs) | static_cast(u32, CELL_ATTR_BOLD));
+    }
+    return (EntryStyle){
+        .entry_index = entry_index,
+        .entry = entry,
+        .overlay = overlay,
+        .foreground = theme_role_color(theme, fg_role),
+        .background = theme_role_color(theme, bg_role),
+        .attrs = attrs,
+    };
+}
+
+/**
+ * draws the folder or file icon preceding an entry name.
+ *
+ * @param row non-null target row writer.
+ * @param pane non-null pane context.
+ * @param style non-null resolved entry style.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_entry_icon(UiRow* row, const PaneContext* pane, const EntryStyle* style) {
+    if (style->entry->is_dir) {
+        IconId icon = ICON_FOLDER_CLOSED;
+        if (style->entry->expanded) {
+            icon = ICON_FOLDER_OPEN;
+        }
+        CellColor dir_fg = theme_role_color(pane->model->theme, THEME_ROLE_TREE_DIR_FG);
+        return ui_row_icon(row, icon, dir_fg, style->background, 0U);
+    }
+    if (pane->model->nerd_icons) {
+        ByteSlice name = ftree_name(pane->model->tree, style->entry);
+        return ui_row_icon(row, icon_for_path(name), style->foreground, style->background, 0U);
+    }
+    return ui_row_spaces(row, 2U, style->foreground, style->background, 0U);
+}
+
+/**
+ * draws one visible tree entry row including guides, icon, name, and markers.
+ *
+ * @param pane non-null pane context.
+ * @param target_row zero-based grid row to draw.
+ * @param row_offset zero-based offset from ftree_scroll_top(pane->model->tree).
+ * @param guides non-null ancestor continuation flags.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_entry(
+    const PaneContext* pane,
+    u16 target_row,
+    u32 row_offset,
+    const GuideState* guides
+) {
+    const TreeViewModel* model = pane->model;
+    u32 entry_index = ftree_scroll_top(model->tree) + row_offset;
+    EntryStyle style = resolve_entry_style(model, entry_index, overlay_at(model, row_offset));
+    UiRow row = make_pane_row(pane, target_row);
+    TRY(
+        ui_row_fill(&row, theme_role_color(model->theme, THEME_ROLE_TREE_FG), style.background, 0U)
+    );
+    TRY(draw_guides(
+        &row, pane,
+        (GuideDrawSpec){ .entry = style.entry, .guides = guides, .background = style.background }
+    ));
+    TRY(draw_entry_icon(&row, pane, &style));
+    ByteSlice name = ftree_name(model->tree, style.entry);
+    u32 reserve = marker_cols(style.overlay);
+    u32 free_cols = ui_row_free(&row);
+    u32 room = 0U;
+    if (free_cols > reserve) {
+        room = free_cols - reserve;
+    }
+    if (ui_text_cols(name, model->width_mode) > room && room > 0U) {
+        u32 dots = icon_cells(ICON_ELLIPSIS, model->nerd_icons);
+        u32 text_room = 0U;
+        if (room > dots) {
+            text_room = room - dots;
+        }
+        ByteSlice fit = ui_text_fit(name, text_room, model->width_mode);
+        TRY(ui_row_text(&row, fit, style.foreground, style.background, style.attrs));
+        TRY(ui_row_glyph(&row, ICON_ELLIPSIS, style.foreground, style.background, style.attrs));
+    } else {
+        TRY(ui_row_text(&row, name, style.foreground, style.background, style.attrs));
+    }
+    return draw_markers(&row, model->theme, style.overlay, style.background);
+}
+
+/**
+ * draws the vertical separator border immediately right of the sidebar.
+ *
+ * @param pane non-null pane context.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_border(const PaneContext* pane) {
+    const Theme* theme = pane->model->theme;
+    CellColor border_bg = theme_role_color(theme, THEME_ROLE_BORDER_BG);
+    if (color_is_default(border_bg)) {
+        border_bg = theme_role_color(theme, THEME_ROLE_BG);
+    }
+    CellStyle style = {
+        .foreground = theme_role_color(theme, THEME_ROLE_BORDER_FG),
+        .background = border_bg,
+        .attrs = 0U,
+    };
+    u16 border_col = narrow_u16(static_cast(u32, pane->model->x) + pane->model->width);
+    for (u16 step = 0U; step < pane->model->height; step += 1U) {
+        CellPutSpec spec = {
+            .row = narrow_u16(static_cast(u32, pane->model->y) + step),
+            .column = border_col,
+            .cluster = SLICE_LIT("\xE2\x94\x82"),
+            .width = 1U,
+            .style = style,
+        };
+        TRY(cell_grid_put(pane->grid, spec));
+    }
+    return STATUS_OK;
+}
+
+/**
+ * draws the placeholder row displayed when the tree root directory is empty.
+ *
+ * @param pane non-null pane context.
+ * @param target_row zero-based grid row to draw.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_empty(const PaneContext* pane, u16 target_row) {
+    const Theme* theme = pane->model->theme;
     CellColor tree_fg = theme_role_color(theme, THEME_ROLE_TREE_FG);
     CellColor tree_bg = theme_role_color(theme, THEME_ROLE_TREE_BG);
-    UiRow row = ui_row_make((UiRowSpec){
-        .grid = pane->grid,
-        .row = at,
-        .x = pane->x,
-        .width = pane->w,
-        .width_mode = pane->width_mode,
-        .nerd = pane->nerd,
-    });
-    ExecStatus st = ui_row_fill(&row, tree_fg, tree_bg, 0);
-    if (st == STATUS_OK) {
-        st = ui_row_text(
-            &row, slice_from_cstr("  (empty)"), theme_role_color(theme, THEME_ROLE_TREE_GUIDE_FG),
-            tree_bg, 0
-        );
-    }
-    return st;
+    UiRow row = make_pane_row(pane, target_row);
+    TRY(ui_row_fill(&row, tree_fg, tree_bg, 0U));
+    return ui_row_text(
+        &row, SLICE_LIT("  (empty)"), theme_role_color(theme, THEME_ROLE_TREE_GUIDE_FG), tree_bg, 0U
+    );
 }
 
-static uint16_t list_first_row(const Workspace* ws) {
-    uint32_t taken = (uint32_t)ws->reserved_rows + ws->top_rows;
-    uint32_t height = ws->rows > taken ? (uint32_t)ws->rows - taken : 0U;
-    return u16_from_u32((uint32_t)ws->top_rows + (height >= TREE_MIN_ROWS ? 1U : 0U));
-}
-
-bool tree_view_row_at(const Workspace* ws, uint16_t col, uint16_t row, uint32_t* out_index) {
-    assert(ws != nullptr);
+/**
+ * resolves the entry index displayed at grid cell (column, row).
+ *
+ * @param model non-null tree view model carrying geometry and tree handle.
+ * @param column zero-based grid column.
+ * @param row zero-based grid row.
+ * @param out_index non-null output receiving the matching entry index.
+ * @return true when the cell maps to a visible tree entry.
+ */
+[[nodiscard]] bool tree_view_row_at(
+    const TreeViewModel* model,
+    u16 column,
+    u16 row,
+    u32* out_index
+) {
+    assert(model != nullptr);
     assert(out_index != nullptr);
-    if (ws->tree_cols == 0 || col >= ws->tree_cols || !ftree_has_root(&ws->tree.model)) {
+    if (model->width == 0U || !ftree_has_root(model->tree)) {
         return false;
     }
-    uint16_t first = list_first_row(ws);
-    if (row < first || (uint32_t)row - first >= tree_list_rows(ws)) {
+    if (column < model->x || column >= model->x + model->width) {
         return false;
     }
-    uint32_t index = ws->tree.model.scroll_top + ((uint32_t)row - first);
-    if (index >= ftree_count(&ws->tree.model)) {
+    u16 first = list_first_row(model);
+    if (row < first || static_cast(u32, row) - first >= model->list_rows) {
+        return false;
+    }
+    u32 index = ftree_scroll_top(model->tree) + (static_cast(u32, row) - first);
+    if (index >= ftree_count(model->tree)) {
         return false;
     }
     *out_index = index;
     return true;
 }
 
-[[nodiscard]] ExecStatus tree_view_render(Workspace* ws, CellGrid* grid, Arena* frame) {
-    assert(ws != nullptr);
-    if (ws->tree_cols == 0 || !ftree_has_root(&ws->tree.model)) {
+/**
+ * draws the file tree sidebar, guides, icons, markers, and border into grid.
+ *
+ * @param model non-null read-only tree view model.
+ * @param grid non-null target cell grid.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+[[nodiscard]] ExecStatus tree_view_render(const TreeViewModel* model, CellGrid* grid) {
+    assert(model != nullptr);
+    assert(grid != nullptr);
+    if (model->width == 0U || model->height == 0U) {
         return STATUS_OK;
     }
-    uint32_t taken = (uint32_t)ws->reserved_rows + ws->top_rows;
-    Pane pane = {
-        .ws = ws,
-        .grid = grid,
-        .x = 0,
-        .y = ws->top_rows,
-        .w = ws->tree_cols,
-        .h = ws->rows > taken ? u16_from_u32((uint32_t)ws->rows - taken) : 0U,
-        .nerd = ws->options.ui.icons,
-        .width_mode = ws->options.layout.width_mode,
-    };
-    if (pane.h == 0) {
+    if (!ftree_has_root(model->tree)) {
         return STATUS_OK;
     }
-    pane.chrome = pane.h >= TREE_MIN_ROWS;
-    ExecStatus st = draw_border(&pane, ws);
-    if (st == STATUS_OK && pane.chrome) {
-        st = draw_header(&pane, ws);
+    PaneContext pane = { .model = model, .grid = grid };
+    TRY(draw_border(&pane));
+    if (model->show_chrome) {
+        TRY(draw_header(&pane));
+        TRY(draw_footer(&pane));
     }
-    if (st == STATUS_OK && pane.chrome) {
-        st = draw_footer(&pane, ws);
+    u16 first_row = list_first_row(model);
+    u32 count = ftree_count(model->tree);
+    if (count == 0U) {
+        if (model->list_rows > 0U) {
+            return draw_empty(&pane, first_row);
+        }
+        return STATUS_OK;
     }
-    if (st != STATUS_OK) {
-        return st;
-    }
-    tree_scroll_selected_into_view(ws);
-    FileTree* tree = &ws->tree.model;
-    uint32_t list_rows = tree_list_rows(ws);
-    uint16_t first_row = list_first_row(ws);
-    uint32_t count = ftree_count(tree);
-    if (count == 0) {
-        return list_rows > 0 ? draw_empty(&pane, ws, first_row) : STATUS_OK;
-    }
+    u32 scroll_top = ftree_scroll_top(model->tree);
     GuideState guides = { 0 };
-    for (uint32_t i = 0; i < tree->scroll_top && i < count; i += 1U) {
-        const TreeEntry* entry = ftree_entry(tree, i);
+    u32 pre_limit = min_u32(scroll_top, count);
+    for (u32 step = 0U; step < pre_limit; step += 1U) {
+        const TreeEntry* entry = ftree_entry(model->tree, step);
         guides.more[entry->depth] = !entry->is_last;
     }
-    for (uint32_t r = 0; st == STATUS_OK && r < list_rows; r += 1U) {
-        uint32_t idx = tree->scroll_top + r;
-        if (idx >= count) {
-            UiRow blank = ui_row_make((UiRowSpec){
-                .grid = grid,
-                .row = u16_from_u32((uint32_t)first_row + r),
-                .x = pane.x,
-                .width = pane.w,
-                .width_mode = pane.width_mode,
-                .nerd = pane.nerd,
-            });
-            st = ui_row_fill(
-                &blank, theme_role_color(ws->theme, THEME_ROLE_TREE_FG),
-                theme_role_color(ws->theme, THEME_ROLE_TREE_BG), 0
-            );
+    CellColor tree_fg = theme_role_color(model->theme, THEME_ROLE_TREE_FG);
+    CellColor tree_bg = theme_role_color(model->theme, THEME_ROLE_TREE_BG);
+    for (u32 step = 0U; step < model->list_rows; step += 1U) {
+        u16 target_row = narrow_u16(static_cast(u32, first_row) + step);
+        u32 index = scroll_top + step;
+        if (index >= count) {
+            UiRow blank = make_pane_row(&pane, target_row);
+            TRY(ui_row_fill(&blank, tree_fg, tree_bg, 0U));
             continue;
         }
-        st = draw_entry(&pane, ws, frame, u16_from_u32((uint32_t)first_row + r), idx, &guides);
-        const TreeEntry* entry = ftree_entry(tree, idx);
+        TRY(draw_entry(&pane, target_row, step, &guides));
+        const TreeEntry* entry = ftree_entry(model->tree, index);
         guides.more[entry->depth] = !entry->is_last;
     }
-    return st;
+    return STATUS_OK;
 }

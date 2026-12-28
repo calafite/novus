@@ -1095,7 +1095,19 @@ static void border_drag(Workspace* workspace, uint16_t col, uint16_t row) {
     }
 
     uint32_t tree_index = 0;
-    if (tree_view_row_at(workspace, col, row, &tree_index)) {
+    uint32_t taken = (uint32_t)workspace->reserved_rows + workspace->top_rows;
+    uint16_t tree_height =
+        workspace->rows > taken ? u16_from_u32((uint32_t)workspace->rows - taken) : 0U;
+    TreeViewModel tree_model = {
+        .tree = workspace->tree.model,
+        .list_rows = tree_list_rows(workspace),
+        .x = 0,
+        .y = workspace->top_rows,
+        .width = workspace->tree_cols,
+        .height = tree_height,
+        .show_chrome = tree_height >= TREE_MIN_ROWS,
+    };
+    if (tree_view_row_at(&tree_model, col, row, &tree_index)) {
         status = leave_insert_for_other_view(workspace, workspace->focus);
         if (status != STATUS_OK) {
             return status;

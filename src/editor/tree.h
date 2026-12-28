@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-03
+ * modified: 2026-12-27
+ */
 #pragma once
 
 #include "core/arena.h"
@@ -32,7 +37,7 @@ typedef enum : uint8_t {
  * buffer last revealed; stale asks for a refresh the next time the tree is looked at.
  */
 typedef struct {
-    FileTree model;
+    FileTree* model;
     HeapBuf op_path;
     HeapBuf op_label;
     uint32_t count;
@@ -43,7 +48,7 @@ typedef struct {
     bool stale;
 } TreeState;
 
-void tree_state_init(TreeState* tree);
+[[nodiscard]] ExecStatus tree_state_init(TreeState* tree);
 void tree_state_destroy(TreeState* tree);
 
 /* Columns of the sidebar without its border; zero while it is hidden or the terminal is small. */

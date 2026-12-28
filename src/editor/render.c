@@ -1108,7 +1108,7 @@ static ExecStatus draw_powerline(
         .selections = sel_set_count(ed->view->sel),
         .percent = u32_from_u64(lines == 0 ? 0U : (line_idx + 1U) * 100U / lines),
         .line = line_idx + 1U,
-        .col = col + 1U,
+        .column = col + 1U,
         .clock_minute = ws->options.ui.clock ? ws->clock_minute : -1,
         .extra = extra,
         .extra_error = is_focused(ed) && ws->message_len > 0 && ws->message_is_error,
@@ -1117,10 +1117,16 @@ static ExecStatus draw_powerline(
     ViewRect rect = ed->view->rect;
     uint16_t row = u16_from_u32((uint32_t)rect.y + rect.h - 1U);
     StatusSpans spans = { 0 };
-    st = statusline_draw(
-        grid, row, rect.x, rect.w, &info, ws->theme, ws->options.ui.icons, ed->view->cfg.width_mode,
-        &spans
-    );
+    StatusDrawRequest request = {
+        .row = row,
+        .column = rect.x,
+        .cols = rect.w,
+        .info = &info,
+        .theme = ws->theme,
+        .nerd = ws->options.ui.icons,
+        .width_mode = ed->view->cfg.width_mode,
+    };
+    st = statusline_draw(grid, request, &spans);
     if (st != STATUS_OK || spans.diag_w == 0) {
         return st;
     }
@@ -2138,6 +2144,155 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     );
 }
 
+static ByteSlice path_base_name(ByteSlice path) {
+    uint64_t base = 0;
+    for (uint64_t i = 0; i < path.len; i += 1U) {
+        if (path.ptr[i] == '/') {
+            base = i + 1U;
+        }
+    }
+    return slice_drop(path, base);
+}
+
+static ExecStatus render_tabline_view(const Workspace* ws, CellGrid* grid, Arena* frame) {
+    if (ws->top_rows == 0 || ws->cols == 0) {
+        return STATUS_OK;
+    }
+    uint32_t total = ws_buffer_count(ws);
+    if (total == 0) {
+        return STATUS_OK;
+    }
+    void* raw = nullptr;
+    ExecStatus st = arena_alloc(frame, (uint64_t)total * (uint64_t)sizeof(TabItemView), 8, &raw);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    TabItemView* items = raw;
+    BufferId focused = ws_focused_view_const(ws)->buffer;
+    uint32_t active_index = 0;
+    uint32_t count = 0;
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        const BufferSlot* slot = ws_buffer_const(ws, id);
+        ByteSlice path = buffer_file_path(slot->buf);
+        IconId icon = path.len == 0 ? ICON_FILE_GENERIC : icon_for_path(path);
+        ByteSlice language = slice_empty();
+        if (ws_buffer_language(ws, slot, &language)) {
+            IconId by_language = icon_for_language(language);
+            if (by_language != ICON_FILE_GENERIC) {
+                icon = by_language;
+            }
+        }
+        bool active = buffer_id_eq(id, focused);
+        items[count] = (TabItemView){
+            .buffer_id = id.raw,
+            .name = path.len == 0 ? slice_from_cstr("[No Name]") : path_base_name(path),
+            .icon = icon,
+            .errors = slot->lsp.diags.counts[LSP_SEV_ERROR],
+            .warnings = slot->lsp.diags.counts[LSP_SEV_WARNING],
+            .dirty = ws_buffer_dirty(ws, id),
+            .active = active,
+        };
+        if (active) {
+            active_index = count;
+        }
+        count += 1U;
+    }
+    TabListView view = {
+        .items = items,
+        .count = count,
+        .active_index = active_index,
+        .theme = ws->theme,
+        .nerd_icons = ws->options.ui.icons,
+        .width_mode = ws->options.layout.width_mode,
+    };
+    return tabline_render(&view, grid, ws->mouse.hits);
+}
+
+static bool tree_path_covers(ByteSlice entry_path, ByteSlice real, bool is_dir) {
+    if (!is_dir) {
+        return slice_eq(entry_path, real);
+    }
+    return real.len > entry_path.len && slice_starts_with(real, entry_path)
+           && real.ptr[entry_path.len] == '/';
+}
+
+static TreeRowOverlay tree_row_overlay_for(const Workspace* ws, ByteSlice path, bool is_dir) {
+    TreeRowOverlay overlay = { 0 };
+    BufferId focused = ws_focused_view_const(ws)->buffer;
+    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_buffer_next_id(ws, id)) {
+        const BufferSlot* slot = ws_buffer_const(ws, id);
+        ByteSlice real = slice_from_parts(slot->real_path.data, slot->real_path.len);
+        if (real.len == 0 || !tree_path_covers(path, real, is_dir)) {
+            continue;
+        }
+        overlay.open = true;
+        overlay.current = overlay.current || buffer_id_eq(id, focused);
+        overlay.modified = overlay.modified || ws_buffer_dirty(ws, id);
+        overlay.error = overlay.error || slot->lsp.diags.counts[LSP_SEV_ERROR] > 0;
+        overlay.warning = overlay.warning || slot->lsp.diags.counts[LSP_SEV_WARNING] > 0;
+    }
+    return overlay;
+}
+
+static ExecStatus render_tree_sidebar(Workspace* ws, CellGrid* grid, Arena* frame) {
+    if (ws->tree_cols == 0 || !ftree_has_root(ws->tree.model)) {
+        return STATUS_OK;
+    }
+    uint32_t taken = (uint32_t)ws->reserved_rows + ws->top_rows;
+    uint16_t height = ws->rows > taken ? u16_from_u32((uint32_t)ws->rows - taken) : 0U;
+    if (height == 0) {
+        return STATUS_OK;
+    }
+    tree_scroll_selected_into_view(ws);
+    const FileTree* tree = ws->tree.model;
+    uint32_t list_rows = tree_list_rows(ws);
+    uint32_t count = ftree_count(tree);
+    uint32_t scroll_top = ftree_scroll_top(tree);
+    uint32_t overlay_count = 0;
+    TreeRowOverlay* overlays = nullptr;
+    if (scroll_top < count && list_rows > 0) {
+        overlay_count = min_u32(list_rows, count - scroll_top);
+        void* raw = nullptr;
+        ExecStatus st =
+            arena_alloc(frame, (uint64_t)overlay_count * (uint64_t)sizeof(TreeRowOverlay), 8, &raw);
+        if (st != STATUS_OK) {
+            return st;
+        }
+        overlays = raw;
+        for (uint32_t i = 0; i < overlay_count; i += 1U) {
+            uint32_t idx = scroll_top + i;
+            ArenaMark mark = arena_mark(frame);
+            ByteSlice path = slice_empty();
+            st = ftree_path(tree, idx, frame, &path);
+            if (st != STATUS_OK) {
+                arena_rewind(frame, mark);
+                return st;
+            }
+            const TreeEntry* entry = ftree_entry(tree, idx);
+            overlays[i] = tree_row_overlay_for(ws, path, entry->is_dir);
+            arena_rewind(frame, mark);
+        }
+    }
+    TreeViewModel model = {
+        .tree = tree,
+        .overlays = overlays,
+        .overlay_count = overlay_count,
+        .list_rows = list_rows,
+        .x = 0,
+        .y = ws->top_rows,
+        .width = ws->tree_cols,
+        .height = height,
+        .theme = ws->theme,
+        .focused = ws->tree.focused,
+        .show_chrome = height >= TREE_MIN_ROWS,
+        .nerd_icons = ws->options.ui.icons,
+        .width_mode = ws->options.layout.width_mode,
+    };
+    return tree_view_render(&model, grid);
+}
+
 [[nodiscard]] ExecStatus render_workspace(
     Workspace* ws,
     CellGrid* grid,
@@ -2154,7 +2309,7 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     if (ws->rows == 0 || ws->cols == 0) {
         return STATUS_OK;
     }
-    ExecStatus tab_st = tabline_render(ws, grid, frame, ws->mouse.hits);
+    ExecStatus tab_st = render_tabline_view(ws, grid, frame);
     if (tab_st != STATUS_OK) {
         return tab_st;
     }
@@ -2167,7 +2322,7 @@ static ExecStatus render_picker_overlay(Workspace* ws, CellGrid* grid, RenderCur
     }
     ExecStatus st = render_borders(ws, grid);
     if (st == STATUS_OK) {
-        st = tree_view_render(ws, grid, frame);
+        st = render_tree_sidebar(ws, grid, frame);
     }
     if (st != STATUS_OK) {
         return st;

@@ -5,296 +5,339 @@
  */
 #include "ui/tabline.h"
 
-#include "buffer/buffer.h"
-#include "core/arena.h"
-#include "core/mem.h"
-#include "core/slice.h"
-#include "core/types.h"
-#include "ui/theme.h"
-#include "editor/workspace.h"
-#include "lsp/diag.h"
-#include "term/grid.h"
-#include "ui/icons.h"
 #include "ui/paint.h"
 
 #include <assert.h>
-#include <stdint.h>
 
-constexpr uint16_t TAB_GAP = 1;
-constexpr uint16_t TAB_MIN_VISIBLE = 4;
+constexpr u16 TAB_GAP = 1U;
+constexpr u16 TAB_MIN_VISIBLE = 4U;
 
 typedef struct {
-    BufferId id;
+    u32 buffer_id;
     ByteSlice name;
-    uint32_t name_cols;
+    bool cut;
     IconId file_icon;
     IconId diag_icon;
-    uint64_t diag_count;
+    u64 diag_count;
     bool dirty;
     bool active;
     CellColor diag_color;
-} TabInfo;
+} TabLayout;
 
-static ByteSlice base_name(ByteSlice path) {
-    uint64_t base = 0;
-    for (uint64_t i = 0; i < path.len; i += 1U) {
-        if (path.ptr[i] == '/') {
-            base = i + 1U;
-        }
+typedef struct {
+    const TabListView* view;
+    CellGrid* grid;
+    HitMap* hits;
+    u16 total_cols;
+} TabDrawContext;
+
+/**
+ * builds display metrics and truncated name for one tab item.
+ *
+ * @param view non-null tab list view model holding theme and width policy.
+ * @param item non-null read-only tab item.
+ * @return computed layout data for drawing and hit testing.
+ */
+static TabLayout make_tab_layout(const TabListView* view, const TabItemView* item) {
+    u32 name_cols = ui_text_cols(item->name, view->width_mode);
+    bool cut = name_cols > TABLINE_NAME_MAX_CELLS;
+    ByteSlice name = item->name;
+    if (cut) {
+        name = ui_text_fit(item->name, TABLINE_NAME_MAX_CELLS - 1U, view->width_mode);
     }
-    return slice_drop(path, base);
-}
-
-static TabInfo tab_info(const Workspace* ws, BufferId id) {
-    const BufferSlot* slot = ws_buffer_const(ws, id);
-    WidthMode wm = ws->options.layout.width_mode;
-    ByteSlice path = buffer_file_path(slot->buf);
-    TabInfo info = {
-        .id = id,
-        .name = path.len == 0 ? slice_from_cstr("[No Name]") : base_name(path),
-        .file_icon = path.len == 0 ? ICON_FILE_GENERIC : icon_for_path(path),
-        .dirty = ws_buffer_dirty(ws, id),
-        .active = buffer_id_eq(id, ws_focused_view_const(ws)->buffer),
+    IconId diag_icon = ICON_WARNING;
+    ThemeRole diag_role = THEME_ROLE_DIAG_WARNING;
+    if (item->errors > 0U) {
+        diag_icon = ICON_ERROR;
+        diag_role = THEME_ROLE_DIAG_ERROR;
+    }
+    return (TabLayout){
+        .buffer_id = item->buffer_id,
+        .name = name,
+        .cut = cut,
+        .file_icon = item->icon,
+        .diag_icon = diag_icon,
+        .diag_count = item->errors + item->warnings,
+        .dirty = item->dirty,
+        .active = item->active,
+        .diag_color = theme_role_color(view->theme, diag_role),
     };
-    ByteSlice language = slice_empty();
-    if (ws_buffer_language(ws, slot, &language)) {
-        IconId by_language = icon_for_language(language);
-        if (by_language != ICON_FILE_GENERIC) {
-            info.file_icon = by_language;
-        }
-    }
-    uint64_t errors = slot->lsp.diags.counts[LSP_SEV_ERROR];
-    uint64_t warnings = slot->lsp.diags.counts[LSP_SEV_WARNING];
-    info.diag_count = errors + warnings;
-    info.diag_icon = errors > 0 ? ICON_ERROR : ICON_WARNING;
-    info.diag_color =
-        theme_role_color(ws->theme, errors > 0 ? THEME_ROLE_DIAG_ERROR : THEME_ROLE_DIAG_WARNING);
-    info.name_cols = ui_text_cols(info.name, wm);
-    return info;
 }
 
-static ByteSlice shown_name(const TabInfo* info, WidthMode wm, bool* out_cut) {
-    *out_cut = info->name_cols > TABLINE_NAME_MAX_CELLS;
-    if (!*out_cut) {
-        return info->name;
+/**
+ * computes the total cell width required to render one tab without clipping.
+ *
+ * @param view non-null tab list view model.
+ * @param layout non-null tab layout descriptor.
+ * @return required width in cells.
+ */
+static u32 tab_cols(const TabListView* view, const TabLayout* layout) {
+    bool nerd = view->nerd_icons;
+    u32 cols = 1U + icon_slot_cells(layout->file_icon, nerd)
+               + ui_text_cols(layout->name, view->width_mode);
+    if (layout->cut) {
+        cols += icon_cells(ICON_ELLIPSIS, nerd);
     }
-    return ui_text_fit(info->name, TABLINE_NAME_MAX_CELLS - 1U, wm);
-}
-
-static uint32_t tab_cols(const Workspace* ws, const TabInfo* info) {
-    bool nerd = ws->options.ui.icons;
-    WidthMode wm = ws->options.layout.width_mode;
-    bool cut = false;
-    ByteSlice name = shown_name(info, wm, &cut);
-    uint32_t cols = 1U + icon_slot_cells(info->file_icon, nerd) + ui_text_cols(name, wm);
-    cols += cut ? icon_cells(ICON_ELLIPSIS, nerd) : 0U;
-    if (info->diag_count > 0) {
-        uint8_t digits[UI_U64_DIGITS_MAX];
-        cols += 1U + icon_slot_cells(info->diag_icon, nerd);
-        cols += ui_u64_text(digits, info->diag_count);
+    if (layout->diag_count > 0U) {
+        u8 digits[UI_U64_DIGITS_MAX];
+        cols += 1U + icon_slot_cells(layout->diag_icon, nerd);
+        cols += ui_u64_text(digits, layout->diag_count);
     }
-    if (info->dirty) {
+    if (layout->dirty) {
         cols += 1U + icon_cells(ICON_MODIFIED, nerd);
     }
-    cols += 1U + icon_cells(ICON_CLOSE, nerd) + 1U;
-    return cols;
+    return cols + 1U + icon_cells(ICON_CLOSE, nerd) + 1U;
 }
 
-static ExecStatus draw_tab(UiRow* row, const Workspace* ws, const TabInfo* info) {
-    const Theme* theme = ws->theme;
-    WidthMode wm = ws->options.layout.width_mode;
-    CellColor fg = theme_role_color(
-        theme, info->active ? THEME_ROLE_TAB_ACTIVE_FG : THEME_ROLE_TAB_INACTIVE_FG
-    );
-    CellColor bg = theme_role_color(
-        theme, info->active ? THEME_ROLE_TAB_ACTIVE_BG : THEME_ROLE_TAB_INACTIVE_BG
-    );
-    uint8_t attrs = info->active ? (uint8_t)(CELL_ATTR_BOLD | CELL_ATTR_ITALIC) : 0U;
-    bool cut = false;
-    ByteSlice name = shown_name(info, wm, &cut);
-    ExecStatus st = ui_row_spaces(row, 1, fg, bg, 0);
-    if (st == STATUS_OK) {
-        st = ui_row_icon(row, info->file_icon, fg, bg, attrs);
+/**
+ * draws one tab span into row using active or inactive theme roles.
+ *
+ * @param row non-null row writer bounded to the visible tab span.
+ * @param view non-null tab list view model.
+ * @param layout non-null tab layout descriptor.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_tab(UiRow* row, const TabListView* view, const TabLayout* layout) {
+    ThemeRole fg_role = THEME_ROLE_TAB_INACTIVE_FG;
+    ThemeRole bg_role = THEME_ROLE_TAB_INACTIVE_BG;
+    ThemeRole close_role = THEME_ROLE_TAB_INACTIVE_FG;
+    u8 attrs = 0U;
+    if (layout->active) {
+        fg_role = THEME_ROLE_TAB_ACTIVE_FG;
+        bg_role = THEME_ROLE_TAB_ACTIVE_BG;
+        close_role = THEME_ROLE_TAB_CLOSE;
+        attrs = narrow_u8(static_cast(u32, CELL_ATTR_BOLD) | static_cast(u32, CELL_ATTR_ITALIC));
     }
-    if (st == STATUS_OK) {
-        st = ui_row_text(row, name, fg, bg, attrs);
+    CellColor foreground = theme_role_color(view->theme, fg_role);
+    CellColor background = theme_role_color(view->theme, bg_role);
+    TRY(ui_row_spaces(row, 1U, foreground, background, 0U));
+    TRY(ui_row_icon(row, layout->file_icon, foreground, background, attrs));
+    TRY(ui_row_text(row, layout->name, foreground, background, attrs));
+    if (layout->cut) {
+        TRY(ui_row_glyph(row, ICON_ELLIPSIS, foreground, background, attrs));
     }
-    if (st == STATUS_OK && cut) {
-        st = ui_row_glyph(row, ICON_ELLIPSIS, fg, bg, attrs);
+    if (layout->diag_count > 0U) {
+        u8 digits[UI_U64_DIGITS_MAX];
+        u32 length = ui_u64_text(digits, layout->diag_count);
+        TRY(ui_row_spaces(row, 1U, foreground, background, 0U));
+        TRY(ui_row_icon(row, layout->diag_icon, layout->diag_color, background, 0U));
+        TRY(ui_row_text(
+            row, slice_from_parts(digits, length), layout->diag_color, background, attrs
+        ));
     }
-    if (st == STATUS_OK && info->diag_count > 0) {
-        uint8_t digits[UI_U64_DIGITS_MAX];
-        uint32_t len = ui_u64_text(digits, info->diag_count);
-        st = ui_row_spaces(row, 1, fg, bg, 0);
-        if (st == STATUS_OK) {
-            st = ui_row_icon(row, info->diag_icon, info->diag_color, bg, 0);
-        }
-        if (st == STATUS_OK) {
-            st = ui_row_text(row, slice_from_parts(digits, len), info->diag_color, bg, attrs);
-        }
+    if (layout->dirty) {
+        CellColor modified_fg = theme_role_color(view->theme, THEME_ROLE_TAB_MODIFIED);
+        TRY(ui_row_spaces(row, 1U, foreground, background, 0U));
+        TRY(ui_row_glyph(row, ICON_MODIFIED, modified_fg, background, 0U));
     }
-    if (st == STATUS_OK && info->dirty) {
-        st = ui_row_spaces(row, 1, fg, bg, 0);
-        if (st == STATUS_OK) {
-            st = ui_row_glyph(
-                row, ICON_MODIFIED, theme_role_color(theme, THEME_ROLE_TAB_MODIFIED), bg, 0
-            );
-        }
-    }
-    if (st == STATUS_OK) {
-        st = ui_row_spaces(row, 1, fg, bg, 0);
-    }
-    if (st == STATUS_OK) {
-        CellColor close_fg = theme_role_color(
-            theme, info->active ? THEME_ROLE_TAB_CLOSE : THEME_ROLE_TAB_INACTIVE_FG
-        );
-        st = ui_row_glyph(row, ICON_CLOSE, close_fg, bg, 0);
-    }
-    if (st == STATUS_OK) {
-        st = ui_row_spaces(row, 1, fg, bg, 0);
-    }
-    return st;
+    TRY(ui_row_spaces(row, 1U, foreground, background, 0U));
+    TRY(ui_row_glyph(row, ICON_CLOSE, theme_role_color(view->theme, close_role), background, 0U));
+    return ui_row_spaces(row, 1U, foreground, background, 0U);
 }
 
+/**
+ * pushes tab and optional close-button hit regions for one rendered tab.
+ *
+ * @param context non-null tab draw context.
+ * @param layout non-null tab layout descriptor.
+ * @param start_x starting column of the tab on row zero.
+ * @param need full unclipped width of the tab.
+ * @param shown clipped visible width of the tab.
+ * @return execution status; STATUS_OK on success or error status.
+ */
 static ExecStatus record_tab_hits(
-    const Workspace* ws,
-    HitMap* hits,
-    const TabInfo* info,
-    uint32_t x,
-    uint32_t need,
-    uint32_t shown
+    const TabDrawContext* context,
+    const TabLayout* layout,
+    u32 start_x,
+    u32 need,
+    u32 shown
 ) {
-    ViewRect tab = { .x = u16_from_u32(x), .y = 0, .w = u16_from_u32(shown), .h = 1 };
-    ExecStatus st = hit_map_push(hits, tab, HIT_TAB, info->id.raw);
-    uint32_t close_w = icon_cells(ICON_CLOSE, ws->options.ui.icons);
-    uint32_t close_at = x + need - 1U - close_w;
-    if (st == STATUS_OK && need >= close_w + 2U && close_at + close_w + 1U <= x + shown) {
+    ViewRect tab = {
+        .x = narrow_u16(start_x),
+        .y = 0U,
+        .w = narrow_u16(shown),
+        .h = 1U,
+    };
+    TRY(hit_map_push(context->hits, tab, HIT_TAB, layout->buffer_id));
+    u32 close_w = icon_cells(ICON_CLOSE, context->view->nerd_icons);
+    u32 close_at = start_x + need - 1U - close_w;
+    if (need >= close_w + 2U && close_at + close_w + 1U <= start_x + shown) {
         ViewRect close = {
-            .x = u16_from_u32(close_at),
-            .y = 0,
-            .w = u16_from_u32(close_w + 1U),
-            .h = 1,
+            .x = narrow_u16(close_at),
+            .y = 0U,
+            .w = narrow_u16(close_w + 1U),
+            .h = 1U,
         };
-        st = hit_map_push(hits, close, HIT_TAB_CLOSE, info->id.raw);
+        TRY(hit_map_push(context->hits, close, HIT_TAB_CLOSE, layout->buffer_id));
     }
-    return st;
+    return STATUS_OK;
 }
 
-[[nodiscard]] ExecStatus tabline_render(
-    const Workspace* ws,
-    CellGrid* grid,
-    Arena* frame,
-    HitMap* hits
+/**
+ * finds the first tab index allowing active_index to stay fully visible.
+ *
+ * @param view non-null tab list view model.
+ * @param total_cols total row width available in cells.
+ * @return index of the first tab to display.
+ */
+static u32 choose_first_tab(const TabListView* view, u32 total_cols) {
+    u32 active = min_u32(view->active_index, view->count - 1U);
+    u32 right_reserve = 0U;
+    if (active + 1U < view->count) {
+        right_reserve = 1U;
+    }
+    for (u32 first = 0U; first < active; first += 1U) {
+        u32 need = 0U;
+        for (u32 step = first; step <= active; step += 1U) {
+            TabLayout layout = make_tab_layout(view, &view->items[step]);
+            need += tab_cols(view, &layout);
+            if (step > first) {
+                need += TAB_GAP;
+            }
+        }
+        u32 left_reserve = 0U;
+        if (first > 0U) {
+            left_reserve = 1U;
+        }
+        if (need + left_reserve + right_reserve <= total_cols) {
+            return first;
+        }
+    }
+    return active;
+}
+
+/**
+ * draws one overflow edge arrow at column edge_x on row zero.
+ *
+ * @param context non-null tab draw context.
+ * @param edge_x column coordinate for the arrow cell.
+ * @param icon arrow glyph identifier.
+ * @param foreground arrow foreground color.
+ * @param background arrow background color.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_edge_arrow(
+    const TabDrawContext* context,
+    u16 edge_x,
+    IconId icon,
+    CellColor foreground,
+    CellColor background
 ) {
-    assert(ws != nullptr);
-    assert(grid != nullptr);
-    if (ws->top_rows == 0 || ws->cols == 0) {
-        return STATUS_OK;
-    }
-    const Theme* theme = ws->theme;
-    CellColor bar_fg = theme_role_color(theme, THEME_ROLE_TABLINE_FG);
-    CellColor bar_bg = theme_role_color(theme, THEME_ROLE_TABLINE_BG);
-    bool nerd = ws->options.ui.icons;
-    UiRow row = ui_row_make((UiRowSpec){
-        .grid = grid,
-        .row = 0,
-        .x = 0,
-        .width = ws->cols,
-        .width_mode = ws->options.layout.width_mode,
-        .nerd = nerd,
+    UiRow edge = ui_row_make((UiRowSpec){
+        .grid = context->grid,
+        .row = 0U,
+        .x = edge_x,
+        .width = 1U,
+        .width_mode = context->view->width_mode,
+        .nerd = context->view->nerd_icons,
     });
-    ExecStatus st = ui_row_fill(&row, bar_fg, bar_bg, 0);
-    if (st != STATUS_OK) {
-        return st;
+    return ui_row_glyph(&edge, icon, foreground, background, 0U);
+}
+
+/**
+ * draws visible tabs from first onward and reports whether tabs remain hidden on the right.
+ *
+ * @param context non-null tab draw context.
+ * @param first index of the first tab to render.
+ * @param out_hidden_right non-null output set true when tabs are clipped or omitted on the right.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+static ExecStatus draw_visible_tabs(
+    const TabDrawContext* context,
+    u32 first,
+    bool* out_hidden_right
+) {
+    const TabListView* view = context->view;
+    u32 start_x = 0U;
+    if (first > 0U) {
+        start_x = 1U;
     }
-    uint32_t total = ws_buffer_count(ws);
-    void* raw = nullptr;
-    st = arena_alloc(frame, (uint64_t)total * (uint64_t)sizeof(TabInfo), 8, &raw);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    TabInfo* tabs = raw;
-    uint32_t active = 0;
-    uint32_t count = 0;
-    for (BufferId id = ws_buffer_next_id(ws, BUFFER_NULL); !buffer_id_is_null(id);
-         id = ws_buffer_next_id(ws, id)) {
-        tabs[count] = tab_info(ws, id);
-        if (tabs[count].active) {
-            active = count;
-        }
-        count += 1U;
-    }
-    uint32_t avail_total = ws->cols;
-    uint32_t right_reserve = active + 1U < count ? 1U : 0U;
-    uint32_t first = 0;
-    for (; first < active; first += 1U) {
-        uint32_t need = 0;
-        for (uint32_t i = first; i <= active; i += 1U) {
-            need += tab_cols(ws, &tabs[i]) + (i > first ? TAB_GAP : 0U);
-        }
-        uint32_t left_reserve = first > 0 ? 1U : 0U;
-        if (need + left_reserve + right_reserve <= avail_total) {
-            break;
-        }
-    }
-    uint32_t x = first > 0 ? 1U : 0U;
-    uint32_t last_shown = first;
+    u32 last_shown = first;
     bool clipped_last = false;
-    for (uint32_t i = first; i < count; i += 1U) {
-        uint32_t need = tab_cols(ws, &tabs[i]);
-        uint32_t room_limit = i + 1U < count ? avail_total - 1U : avail_total;
-        uint32_t room = x < room_limit ? room_limit - x : 0U;
-        if (room == 0 || (need > room && room < TAB_MIN_VISIBLE && i > first)) {
+    for (u32 step = first; step < view->count; step += 1U) {
+        TabLayout layout = make_tab_layout(view, &view->items[step]);
+        u32 need = tab_cols(view, &layout);
+        u32 room_limit = context->total_cols;
+        if (step + 1U < view->count) {
+            room_limit = context->total_cols - 1U;
+        }
+        u32 room = 0U;
+        if (start_x < room_limit) {
+            room = room_limit - start_x;
+        }
+        if (room == 0U) {
             break;
         }
+        if (need > room && room < TAB_MIN_VISIBLE) {
+            if (step > first) {
+                break;
+            }
+        }
+        u32 shown = min_u32(need, room);
         UiRow span = ui_row_make((UiRowSpec){
-            .grid = grid,
-            .row = 0,
-            .x = u16_from_u32(x),
-            .width = u16_from_u32(min_u32(need, room)),
-            .width_mode = ws->options.layout.width_mode,
-            .nerd = nerd,
+            .grid = context->grid,
+            .row = 0U,
+            .x = narrow_u16(start_x),
+            .width = narrow_u16(shown),
+            .width_mode = view->width_mode,
+            .nerd = view->nerd_icons,
         });
-        st = draw_tab(&span, ws, &tabs[i]);
-        if (st != STATUS_OK) {
-            return st;
-        }
-        st = record_tab_hits(ws, hits, &tabs[i], x, need, min_u32(need, room));
-        if (st != STATUS_OK) {
-            return st;
-        }
-        last_shown = i;
-        x += need + TAB_GAP;
+        TRY(draw_tab(&span, view, &layout));
+        TRY(record_tab_hits(context, &layout, start_x, need, shown));
+        last_shown = step;
+        start_x += need + TAB_GAP;
         if (need > room) {
             clipped_last = true;
             break;
         }
     }
-    bool hidden_right = clipped_last || last_shown + 1U < count;
-    if (first > 0) {
-        UiRow edge = ui_row_make((UiRowSpec){
-            .grid = grid,
-            .row = 0,
-            .x = 0,
-            .width = 1,
-            .width_mode = ws->options.layout.width_mode,
-            .nerd = nerd,
-        });
-        st = ui_row_glyph(&edge, ICON_SEP_THIN_LEFT, bar_fg, bar_bg, 0);
-        if (st != STATUS_OK) {
-            return st;
-        }
+    *out_hidden_right = clipped_last || last_shown + 1U < view->count;
+    return STATUS_OK;
+}
+
+/**
+ * renders row zero of grid with visible buffer tabs and records click hit regions.
+ *
+ * @param view non-null read-only tab list view model.
+ * @param grid non-null target cell grid whose row zero receives the tabline.
+ * @param hits non-null hit map receiving HIT_TAB and HIT_TAB_CLOSE regions.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+[[nodiscard]] ExecStatus tabline_render(const TabListView* view, CellGrid* grid, HitMap* hits) {
+    assert(view != nullptr);
+    assert(grid != nullptr);
+    u16 total_cols = cell_grid_cols(grid);
+    if (view->count == 0U || total_cols == 0U) {
+        return STATUS_OK;
+    }
+    CellColor bar_fg = theme_role_color(view->theme, THEME_ROLE_TABLINE_FG);
+    CellColor bar_bg = theme_role_color(view->theme, THEME_ROLE_TABLINE_BG);
+    UiRow row = ui_row_make((UiRowSpec){
+        .grid = grid,
+        .row = 0U,
+        .x = 0U,
+        .width = total_cols,
+        .width_mode = view->width_mode,
+        .nerd = view->nerd_icons,
+    });
+    TRY(ui_row_fill(&row, bar_fg, bar_bg, 0U));
+    TabDrawContext context = {
+        .view = view,
+        .grid = grid,
+        .hits = hits,
+        .total_cols = total_cols,
+    };
+    u32 first = choose_first_tab(view, total_cols);
+    bool hidden_right = false;
+    TRY(draw_visible_tabs(&context, first, &hidden_right));
+    if (first > 0U) {
+        TRY(draw_edge_arrow(&context, 0U, ICON_SEP_THIN_LEFT, bar_fg, bar_bg));
     }
     if (hidden_right) {
-        UiRow edge = ui_row_make((UiRowSpec){
-            .grid = grid,
-            .row = 0,
-            .x = u16_from_u32(avail_total - 1U),
-            .width = 1,
-            .width_mode = ws->options.layout.width_mode,
-            .nerd = nerd,
-        });
-        st = ui_row_glyph(&edge, ICON_SEP_THIN_RIGHT, bar_fg, bar_bg, 0);
+        TRY(draw_edge_arrow(
+            &context, narrow_u16(static_cast(u32, total_cols) - 1U), ICON_SEP_THIN_RIGHT, bar_fg,
+            bar_bg
+        ));
     }
-    return st;
+    return STATUS_OK;
 }

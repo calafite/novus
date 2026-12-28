@@ -29,17 +29,18 @@ constexpr uint32_t TREE_DELETE_MAX_DIRS = 1U << 20;
 constexpr uint32_t TREE_LABEL_NAME_COLS = 28;
 constexpr uint32_t TREE_PAGE_MIN = 1;
 
-void tree_state_init(TreeState* tree) {
+[[nodiscard]] ExecStatus tree_state_init(TreeState* tree) {
     assert(tree != nullptr);
     *tree = (TreeState){ 0 };
-    ftree_init(&tree->model);
     heap_buf_init(&tree->op_path);
     heap_buf_init(&tree->op_label);
+    return ftree_create(allocator_heap(), &tree->model);
 }
 
 void tree_state_destroy(TreeState* tree) {
     assert(tree != nullptr);
-    ftree_destroy(&tree->model);
+    ftree_destroy(tree->model);
+    tree->model = nullptr;
     heap_buf_destroy(&tree->op_path);
     heap_buf_destroy(&tree->op_label);
 }
@@ -66,23 +67,26 @@ uint32_t tree_list_rows(const Workspace* ws) {
 }
 
 void tree_scroll_selected_into_view(Workspace* ws) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     uint32_t count = ftree_count(tree);
     uint32_t rows = tree_list_rows(ws);
     if (count == 0 || rows == 0) {
-        tree->selected = 0;
-        tree->scroll_top = 0;
+        ftree_set_selected(tree, 0U);
+        ftree_set_scroll_top(tree, 0U);
         return;
     }
-    tree->selected = min_u32(tree->selected, count - 1U);
-    if (tree->selected < tree->scroll_top) {
-        tree->scroll_top = tree->selected;
-    } else if (tree->selected >= tree->scroll_top + rows) {
-        tree->scroll_top = tree->selected + 1U - rows;
+    uint32_t selected = min_u32(ftree_selected(tree), count - 1U);
+    uint32_t scroll_top = ftree_scroll_top(tree);
+    if (selected < scroll_top) {
+        scroll_top = selected;
+    } else if (selected >= scroll_top + rows) {
+        scroll_top = selected + 1U - rows;
     }
-    if (count > rows && tree->scroll_top > count - rows) {
-        tree->scroll_top = count - rows;
+    if (count > rows && scroll_top > count - rows) {
+        scroll_top = count - rows;
     }
+    ftree_set_selected(tree, selected);
+    ftree_set_scroll_top(tree, scroll_top);
 }
 
 static bool show_all(const Workspace* ws) {
@@ -137,7 +141,7 @@ static ExecStatus load_root(Workspace* ws, Arena* scratch, ByteSlice dir) {
         dir = slice_from_parts(cwd.data, cwd.len);
     }
     if (st == STATUS_OK) {
-        st = ftree_set_root(&ws->tree.model, scratch, dir, show_all(ws));
+        st = ftree_set_root(ws->tree.model, scratch, dir, show_all(ws));
     }
     heap_buf_destroy(&cwd);
     arena_rewind(scratch, mark);
@@ -156,10 +160,10 @@ void tree_leave_focus(Workspace* ws) {
 
 [[nodiscard]] ExecStatus tree_refresh(Workspace* ws, Arena* scratch) {
     assert(ws != nullptr);
-    if (!ftree_has_root(&ws->tree.model)) {
+    if (!ftree_has_root(ws->tree.model)) {
         return STATUS_OK;
     }
-    ExecStatus st = ftree_refresh(&ws->tree.model, scratch, show_all(ws));
+    ExecStatus st = ftree_refresh(ws->tree.model, scratch, show_all(ws));
     ws->tree.stale = false;
     if (st != STATUS_OK) {
         return soft_error(ws, st, "tree refresh failed");
@@ -170,7 +174,7 @@ void tree_leave_focus(Workspace* ws) {
 [[nodiscard]] ExecStatus tree_show(Workspace* ws, Arena* scratch, bool focus) {
     assert(ws != nullptr);
     bool loaded_now = false;
-    if (!ftree_has_root(&ws->tree.model)) {
+    if (!ftree_has_root(ws->tree.model)) {
         ExecStatus st = load_root(ws, scratch, slice_empty());
         if (st != STATUS_OK) {
             return soft_error(ws, st, "cannot read the working directory");
@@ -234,7 +238,7 @@ void tree_hide(Workspace* ws) {
     if (ws->tree_cols > 0) {
         ws->tree.focused = true;
     }
-    say(ws, "tree root ", ftree_root(&ws->tree.model), "", false);
+    say(ws, "tree root ", ftree_root(ws->tree.model), "", false);
     return tree_sync(ws, scratch);
 }
 
@@ -289,7 +293,7 @@ bool tree_is_command(ByteSlice cmd) {
 [[nodiscard]] ExecStatus tree_sync(Workspace* ws, Arena* scratch) {
     assert(ws != nullptr);
     TreeState* tree = &ws->tree;
-    if (!tree->visible || ws->tree_cols == 0 || !ftree_has_root(&tree->model)) {
+    if (!tree->visible || ws->tree_cols == 0 || !ftree_has_root(tree->model)) {
         return STATUS_OK;
     }
     if (tree->stale) {
@@ -309,11 +313,11 @@ bool tree_is_command(ByteSlice cmd) {
     }
     uint32_t idx = 0;
     ExecStatus st = ftree_reveal(
-        &tree->model, scratch, slice_from_parts(slot->real_path.data, slot->real_path.len),
+        tree->model, scratch, slice_from_parts(slot->real_path.data, slot->real_path.len),
         show_all(ws), &idx
     );
     if (st == STATUS_OK) {
-        tree->model.selected = idx;
+        ftree_set_selected(tree->model, idx);
         tree_scroll_selected_into_view(ws);
     }
     return st == STATUS_ERR_OOM ? st : STATUS_OK;
@@ -324,22 +328,24 @@ static bool is_char(const KeyChord* chord, uint32_t cp) {
 }
 
 static void move_selection(Workspace* ws, uint32_t count, bool down) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     uint32_t total = ftree_count(tree);
     if (total == 0) {
         return;
     }
+    uint32_t selected = ftree_selected(tree);
     if (down) {
-        tree->selected = min_u32(tree->selected + min_u32(count, total), total - 1U);
+        selected = min_u32(selected + min_u32(count, total), total - 1U);
     } else {
-        tree->selected = tree->selected > count ? tree->selected - count : 0U;
+        selected = selected > count ? selected - count : 0U;
     }
+    ftree_set_selected(tree, selected);
     tree_scroll_selected_into_view(ws);
 }
 
 static void expand_selected(Workspace* ws, Arena* scratch) {
-    FileTree* tree = &ws->tree.model;
-    ExecStatus st = ftree_expand(tree, scratch, tree->selected, show_all(ws));
+    FileTree* tree = ws->tree.model;
+    ExecStatus st = ftree_expand(tree, scratch, ftree_selected(tree), show_all(ws));
     if (st == STATUS_ERR_OVERFLOW) {
         ws_set_error(ws, "the tree is too large or too deep to expand");
     } else if (st != STATUS_OK && st != STATUS_ERR_OOM) {
@@ -349,9 +355,9 @@ static void expand_selected(Workspace* ws, Arena* scratch) {
 }
 
 static ExecStatus open_selected(Workspace* ws, Arena* scratch) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     ByteSlice path = slice_empty();
-    ExecStatus st = ftree_path(tree, tree->selected, scratch, &path);
+    ExecStatus st = ftree_path(tree, ftree_selected(tree), scratch, &path);
     if (st != STATUS_OK) {
         return soft_error(ws, st, "path too deep");
     }
@@ -376,20 +382,21 @@ static ExecStatus open_selected(Workspace* ws, Arena* scratch) {
 }
 
 static ExecStatus activate(Workspace* ws, Arena* scratch, bool enter) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     if (ftree_count(tree) == 0) {
         return STATUS_OK;
     }
-    const TreeEntry* entry = ftree_entry(tree, tree->selected);
+    uint32_t selected = ftree_selected(tree);
+    const TreeEntry* entry = ftree_entry(tree, selected);
     if (!entry->is_dir) {
         return open_selected(ws, scratch);
     }
     if (!entry->expanded) {
         expand_selected(ws, scratch);
     } else if (enter) {
-        ftree_collapse(tree, tree->selected);
-    } else if (ftree_subtree_end(tree, tree->selected) > tree->selected + 1U) {
-        tree->selected += 1U;
+        ftree_collapse(tree, selected);
+    } else if (ftree_subtree_end(tree, selected) > selected + 1U) {
+        ftree_set_selected(tree, selected + 1U);
     }
     tree_scroll_selected_into_view(ws);
     return STATUS_OK;
@@ -397,44 +404,47 @@ static ExecStatus activate(Workspace* ws, Arena* scratch, bool enter) {
 
 [[nodiscard]] ExecStatus tree_click(Workspace* ws, Arena* scratch, uint32_t index) {
     assert(ws != nullptr);
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     if (index >= ftree_count(tree)) {
         return STATUS_OK;
     }
     ws->tree.focused = true;
     ws->tree.pending = TREE_PENDING_NONE;
     ws->tree.count = 0;
-    tree->selected = index;
+    ftree_set_selected(tree, index);
     return activate(ws, scratch, true);
 }
 
 void tree_scroll_rows(Workspace* ws, int32_t rows) {
     assert(ws != nullptr);
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     uint32_t count = ftree_count(tree);
     uint32_t visible = tree_list_rows(ws);
     uint32_t max_top = count > visible ? count - visible : 0U;
-    int64_t top = (int64_t)tree->scroll_top + rows;
+    int64_t top = (int64_t)ftree_scroll_top(tree) + rows;
     top = top < 0 ? 0 : top;
-    tree->scroll_top = min_u32(u32_from_u64((uint64_t)top), max_top);
+    uint32_t scroll_top = min_u32(u32_from_u64((uint64_t)top), max_top);
+    ftree_set_scroll_top(tree, scroll_top);
     if (visible > 0 && count > 0) {
-        tree->selected = max_u32(tree->selected, tree->scroll_top);
-        tree->selected = min_u32(tree->selected, tree->scroll_top + visible - 1U);
+        uint32_t selected = max_u32(ftree_selected(tree), scroll_top);
+        selected = min_u32(selected, scroll_top + visible - 1U);
+        ftree_set_selected(tree, selected);
     }
 }
 
 static void go_left(Workspace* ws) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     if (ftree_count(tree) == 0) {
         return;
     }
-    const TreeEntry* entry = ftree_entry(tree, tree->selected);
+    uint32_t selected = ftree_selected(tree);
+    const TreeEntry* entry = ftree_entry(tree, selected);
     if (entry->is_dir && entry->expanded) {
-        ftree_collapse(tree, tree->selected);
+        ftree_collapse(tree, selected);
     } else {
-        uint32_t parent = ftree_parent(tree, tree->selected);
+        uint32_t parent = ftree_parent(tree, selected);
         if (parent != FTREE_NONE) {
-            tree->selected = parent;
+            ftree_set_selected(tree, parent);
         }
     }
     tree_scroll_selected_into_view(ws);
@@ -450,9 +460,9 @@ static ExecStatus prefill_prompt(Workspace* ws, PromptKind kind, ByteSlice text)
 }
 
 static ExecStatus add_prompt(Workspace* ws, Arena* scratch) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     ByteSlice dir = slice_empty();
-    uint32_t sel = tree->selected;
+    uint32_t sel = ftree_selected(tree);
     if (ftree_count(tree) > 0) {
         const TreeEntry* entry = ftree_entry(tree, sel);
         uint32_t target = entry->is_dir ? sel : ftree_parent(tree, sel);
@@ -543,7 +553,7 @@ static ExecStatus join_typed(
 }
 
 static ExecStatus make_parents(Workspace* ws, Arena* scratch, const TypedPath* path, bool* out_ok) {
-    ByteSlice root = ftree_root(&ws->tree.model);
+    ByteSlice root = ftree_root(ws->tree.model);
     *out_ok = false;
     for (uint32_t i = 1; i < path->count; i += 1U) {
         ByteSlice dir = slice_empty();
@@ -571,9 +581,9 @@ static ExecStatus make_parents(Workspace* ws, Arena* scratch, const TypedPath* p
 
 static void reselect(Workspace* ws, Arena* scratch, ByteSlice abs_path) {
     uint32_t idx = 0;
-    ExecStatus st = ftree_reveal(&ws->tree.model, scratch, abs_path, show_all(ws), &idx);
+    ExecStatus st = ftree_reveal(ws->tree.model, scratch, abs_path, show_all(ws), &idx);
     if (st == STATUS_OK) {
-        ws->tree.model.selected = idx;
+        ftree_set_selected(ws->tree.model, idx);
         tree_scroll_selected_into_view(ws);
     }
 }
@@ -591,7 +601,7 @@ static ExecStatus add_confirm(Workspace* ws, Arena* scratch, ByteSlice text) {
         return st;
     }
     ByteSlice abs_path = slice_empty();
-    st = join_typed(scratch, ftree_root(&ws->tree.model), &path, path.count, &abs_path);
+    st = join_typed(scratch, ftree_root(ws->tree.model), &path, path.count, &abs_path);
     if (st != STATUS_OK) {
         return st;
     }
@@ -706,7 +716,7 @@ static ExecStatus entry_target(
     ByteSlice* out_abs,
     ByteSlice* out_rel
 ) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     ExecStatus st = ftree_path(tree, idx, scratch, out_abs);
     if (st == STATUS_OK) {
         st = ftree_rel_path(tree, idx, scratch, out_rel);
@@ -735,13 +745,14 @@ static ExecStatus remember_target(Workspace* ws, ByteSlice abs_path) {
 }
 
 static ExecStatus rename_prompt(Workspace* ws, Arena* scratch) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     if (ftree_count(tree) == 0) {
         return STATUS_OK;
     }
+    uint32_t selected = ftree_selected(tree);
     ByteSlice abs_path = slice_empty();
     ByteSlice rel = slice_empty();
-    ExecStatus st = entry_target(ws, scratch, tree->selected, &abs_path, &rel);
+    ExecStatus st = entry_target(ws, scratch, selected, &abs_path, &rel);
     if (st != STATUS_OK || rel.len == 0) {
         return st;
     }
@@ -749,7 +760,7 @@ static ExecStatus rename_prompt(Workspace* ws, Arena* scratch) {
         ws_set_error(ws, "this name cannot be edited here");
         return STATUS_OK;
     }
-    bool is_dir = ftree_entry(tree, tree->selected)->is_dir;
+    bool is_dir = ftree_entry(tree, selected)->is_dir;
     ByteSlice real = slice_empty();
     Affected affected = { 0 };
     st = entry_real_path(scratch, abs_path, &real);
@@ -785,7 +796,7 @@ static ExecStatus rename_confirm(Workspace* ws, Arena* scratch, ByteSlice text) 
         return STATUS_OK;
     }
     ByteSlice new_abs = slice_empty();
-    st = join_typed(scratch, ftree_root(&ws->tree.model), &path, path.count, &new_abs);
+    st = join_typed(scratch, ftree_root(ws->tree.model), &path, path.count, &new_abs);
     if (st != STATUS_OK) {
         return st;
     }
@@ -869,17 +880,18 @@ static void append_label_name(MsgBuf* label, ByteSlice name) {
 }
 
 static ExecStatus delete_prompt(Workspace* ws, Arena* scratch) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     if (ftree_count(tree) == 0) {
         return STATUS_OK;
     }
+    uint32_t selected = ftree_selected(tree);
     ByteSlice abs_path = slice_empty();
     ByteSlice rel = slice_empty();
-    ExecStatus st = entry_target(ws, scratch, tree->selected, &abs_path, &rel);
+    ExecStatus st = entry_target(ws, scratch, selected, &abs_path, &rel);
     if (st != STATUS_OK || rel.len == 0) {
         return st;
     }
-    const TreeEntry* entry = ftree_entry(tree, tree->selected);
+    const TreeEntry* entry = ftree_entry(tree, selected);
     ByteSlice real = slice_empty();
     Affected affected = { 0 };
     st = entry_real_path(scratch, abs_path, &real);
@@ -1115,7 +1127,7 @@ static ExecStatus handle_pending(Workspace* ws, TreePending pending, const KeyCh
     if (pending == TREE_PENDING_SPACE && is_char(chord, 'e')) {
         tree_leave_focus(ws);
     } else if (pending == TREE_PENDING_G && is_char(chord, 'g')) {
-        ws->tree.model.selected = 0;
+        ftree_set_selected(ws->tree.model, 0U);
         tree_scroll_selected_into_view(ws);
     }
     ws->tree.count = 0;
@@ -1133,7 +1145,7 @@ static bool take_count_digit(TreeState* tree, const KeyChord* chord) {
 }
 
 static ExecStatus codepoint_key(Workspace* ws, Arena* scratch, uint32_t cp, uint32_t count) {
-    FileTree* tree = &ws->tree.model;
+    FileTree* tree = ws->tree.model;
     switch (cp) {
     case 'j':
         move_selection(ws, count, true);
@@ -1150,7 +1162,7 @@ static ExecStatus codepoint_key(Workspace* ws, Arena* scratch, uint32_t cp, uint
         ws->tree.pending = TREE_PENDING_G;
         return STATUS_OK;
     case 'G':
-        tree->selected = ftree_count(tree) > 0 ? ftree_count(tree) - 1U : 0U;
+        ftree_set_selected(tree, ftree_count(tree) > 0 ? ftree_count(tree) - 1U : 0U);
         tree_scroll_selected_into_view(ws);
         return STATUS_OK;
     case ':':
@@ -1213,11 +1225,13 @@ static ExecStatus codepoint_key(Workspace* ws, Arena* scratch, uint32_t cp, uint
         move_selection(ws, page, false);
         return STATUS_OK;
     case KEY_HOME:
-        tree->model.selected = 0;
+        ftree_set_selected(tree->model, 0U);
         tree_scroll_selected_into_view(ws);
         return STATUS_OK;
     case KEY_END:
-        tree->model.selected = ftree_count(&tree->model) > 0 ? ftree_count(&tree->model) - 1U : 0U;
+        ftree_set_selected(
+            tree->model, ftree_count(tree->model) > 0 ? ftree_count(tree->model) - 1U : 0U
+        );
         tree_scroll_selected_into_view(ws);
         return STATUS_OK;
     case KEY_ENTER:

@@ -1711,12 +1711,15 @@ WsOptions ws_options_default(void) {
     ws->syntax_step_lines = SYNTAX_LINES_UNLIMITED;
     ws->syntax_render_ns = DEFAULT_STEP_BUDGET_NS / 2U;
     picker_init(&ws->picker);
-    tree_state_init(&ws->tree);
+    ws->tree = (TreeState){ 0 };
     ws->options = ws_options_default();
     ws->clock_minute = -1;
     ws->theme = nullptr;
     ws->reg = REG_DEFAULT;
     ExecStatus st = theme_create(allocator_heap(), &ws->theme);
+    if (st == STATUS_OK) {
+        st = tree_state_init(&ws->tree);
+    }
     if (st == STATUS_OK) {
         st = mouse_state_init(&ws->mouse);
     }

@@ -7,22 +7,20 @@
 
 #include "core/slice.h"
 #include "core/types.h"
-#include "ui/theme.h"
 #include "term/grid.h"
 #include "text/width.h"
 #include "ui/githead.h"
 #include "ui/icons.h"
+#include "ui/theme.h"
 
-#include <stdint.h>
-
-typedef enum : uint8_t {
+typedef enum : u8 {
     STATUS_MODE_NORMAL = 0,
     STATUS_MODE_INSERT,
     STATUS_MODE_SELECT,
     STATUS_MODE_COMMAND,
 } StatusMode;
 
-typedef enum : uint32_t {
+typedef enum : u32 {
     STATUS_SEG_CLOCK = 1U << 0,
     STATUS_SEG_PERCENT = 1U << 1,
     STATUS_SEG_SYMBOL = 1U << 2,
@@ -34,64 +32,83 @@ typedef enum : uint32_t {
     STATUS_SEG_ENCODING = 1U << 8,
 } StatusSeg;
 
-constexpr uint32_t STATUS_SEG_COUNT = 9;
+constexpr u32 STATUS_SEG_COUNT = 9U;
 
-/*
- * Everything the powerline status row shows, already resolved by the caller. The mode block and
- * the line:col block are always drawn. The other segments are dropped from least to most
- * important while the row is too narrow, in the order of StatusSeg: the clock, the scroll
- * percent, the breadcrumb symbol, the language, the selection count, the git branch, the
- * diagnostics and the breadcrumb path. The encoding segment ("BOM", "CRLF" or both) is empty for
- * plain UTF-8 with LF endings and then takes no room; it is dropped last because it only appears
- * when the file differs from the default. extra is the message and pending-state text; it takes
- * the room that is left, at most half the row, and is dropped only after every segment above.
+/**
+ * holds resolved status row data ready for powerline planning and drawing.
+ *
+ * mode and line:col always appear. optional segments drop from least to most
+ * important according to StatusSeg bit order as the row narrows.
  */
 typedef struct {
     StatusMode mode;
     bool focused;
     GitHead git;
-    uint64_t errors;
-    uint64_t warnings;
+    u64 errors;
+    u64 warnings;
     ByteSlice path;
     ByteSlice symbol;
     ByteSlice language;
     ByteSlice encoding;
     IconId language_icon;
     IconId file_icon;
-    uint64_t selections;
-    uint32_t percent;
-    uint64_t line;
-    uint64_t col;
-    int32_t clock_minute;
+    u64 selections;
+    u32 percent;
+    u64 line;
+    u64 column;
+    i32 clock_minute;
     ByteSlice extra;
     bool extra_error;
     bool dirty;
 } StatusInfo;
 
-/*
- * Where statusline_draw put the clickable segments, in cells from the row's first column. A
- * zero width means the segment was not drawn.
+/**
+ * groups the target coordinates, data, theme, and rendering flags for statusline_draw.
  */
 typedef struct {
-    uint16_t diag_x;
-    uint16_t diag_w;
+    u16 row;
+    u16 column;
+    u16 cols;
+    const StatusInfo* info;
+    const Theme* theme;
+    bool nerd;
+    WidthMode width_mode;
+} StatusDrawRequest;
+
+/**
+ * reports cell spans of clickable segments relative to the status row origin.
+ */
+typedef struct {
+    u16 diag_x;
+    u16 diag_w;
 } StatusSpans;
 
-[[nodiscard]] uint32_t statusline_plan(
+/**
+ * computes the bitmask of optional StatusSeg segments fitting within cols cells.
+ *
+ * @param info non-null resolved status metadata.
+ * @param cols available row width in terminal cells.
+ * @param nerd true when Nerd Font glyphs are enabled.
+ * @param width_mode terminal grapheme width policy.
+ * @return bitmask of StatusSeg values to draw.
+ */
+[[nodiscard]] u32 statusline_plan(
     const StatusInfo* info,
-    uint32_t cols,
+    u32 cols,
     bool nerd,
     WidthMode width_mode
 );
 
+/**
+ * draws one powerline status row into grid and reports clickable spans.
+ *
+ * @param grid non-null target cell grid.
+ * @param request row position, width, data, theme, and display options.
+ * @param out_spans non-null output receiving clickable segment spans.
+ * @return execution status; STATUS_OK on success or error status.
+ */
 [[nodiscard]] ExecStatus statusline_draw(
     CellGrid* grid,
-    uint16_t row,
-    uint16_t x,
-    uint16_t cols,
-    const StatusInfo* info,
-    const Theme* theme,
-    bool nerd,
-    WidthMode width_mode,
+    StatusDrawRequest request,
     StatusSpans* out_spans
 );

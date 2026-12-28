@@ -5,28 +5,50 @@
  */
 #pragma once
 
-#include "core/arena.h"
+#include "core/slice.h"
 #include "core/types.h"
-#include "ui/hit_map.h"
-#include "editor/workspace.h"
 #include "term/grid.h"
+#include "text/width.h"
+#include "ui/hit_map.h"
+#include "ui/icons.h"
+#include "ui/theme.h"
 
-#include <stdint.h>
+constexpr u32 TABLINE_NAME_MAX_CELLS = 24U;
 
-constexpr uint32_t TABLINE_NAME_MAX_CELLS = 24;
-
-/*
- * The tabline is row 0 of the grid whenever ws->top_rows is 1. It shows one tab per buffer in
- * open order: file-type icon, name, the error and warning count of the buffer's diagnostics, a
- * dot while it has unsaved changes and a close mark. The focused view's buffer is the active
- * tab, drawn bold and italic in the bright colors. When the tabs do not fit, the row starts at
- * the first tab that lets the active one stay fully visible, and an arrow marks each side that
- * has hidden tabs. Every drawn tab pushes a HIT_TAB region (index: its buffer id) and, when its
- * close mark is fully visible, a HIT_TAB_CLOSE region over the mark and the cell after it.
+/**
+ * describes the read-only presentation data for one open tab.
  */
-[[nodiscard]] ExecStatus tabline_render(
-    const Workspace* ws,
-    CellGrid* grid,
-    Arena* frame,
-    HitMap* hits
-);
+typedef struct {
+    u32 buffer_id;
+    ByteSlice name;
+    IconId icon;
+    u64 errors;
+    u64 warnings;
+    bool dirty;
+    bool active;
+} TabItemView;
+
+/**
+ * groups the ordered tab list, active index, theme, and rendering flags for tabline_render.
+ */
+typedef struct {
+    const TabItemView* items;
+    u32 count;
+    u32 active_index;
+    const Theme* theme;
+    bool nerd_icons;
+    WidthMode width_mode;
+} TabListView;
+
+/**
+ * renders row zero of grid with visible buffer tabs and records click hit regions.
+ *
+ * scrolls the starting tab so the active tab remains fully visible when tabs overflow,
+ * drawing thin arrows at edges with hidden tabs.
+ *
+ * @param view non-null read-only tab list view model.
+ * @param grid non-null target cell grid whose row zero receives the tabline.
+ * @param hits non-null hit map receiving HIT_TAB and HIT_TAB_CLOSE regions.
+ * @return execution status; STATUS_OK on success or error status.
+ */
+[[nodiscard]] ExecStatus tabline_render(const TabListView* view, CellGrid* grid, HitMap* hits);

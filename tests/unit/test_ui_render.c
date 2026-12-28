@@ -337,7 +337,7 @@ static void test_statusline_segment_drop_order(void) {
         .selections = 1,
         .percent = 42,
         .line = 12,
-        .col = 7,
+        .column = 7,
         .clock_minute = 125,
     };
     uint32_t all = (1U << STATUS_SEG_COUNT) - 1U;

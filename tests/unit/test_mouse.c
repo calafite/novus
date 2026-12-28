@@ -709,7 +709,7 @@ static void test_tree_click_selects_and_opens(void) {
     TEST_ASSERT(sub_row >= 0 && top_row >= 0);
     click_at(&fx, 0, 4, u16_from_u32((uint32_t)sub_row));
     TEST_ASSERT(fx.ws.tree.focused);
-    TEST_ASSERT(ftree_count(&fx.ws.tree.model) == 3U);
+    TEST_ASSERT(ftree_count(fx.ws.tree.model) == 3U);
     fx_render(&fx);
     int32_t inner_row = -1;
     for (uint16_t r = 0; r < 20U; r += 1U) {
