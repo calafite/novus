@@ -12,20 +12,17 @@
 #include "core/types.h"
 #include "term/input.h"
 #include "text/width.h"
+#include "tty_signal.h"
 
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <signal.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <termios.h>
 #include <unistd.h>
 
 constexpr u32 TTY_NEGOTIATE_TIMEOUT_MS = 100U;
-constexpr u32 TTY_RESTORE_CAP = 128U;
-constexpr u32 TTY_SIGBUS_PATH_CAP = 4096U;
 constexpr u16 TTY_FALLBACK_ROWS = 24U;
 constexpr u16 TTY_FALLBACK_COLS = 80U;
 static const char MOUSE_ENABLE[] = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
@@ -53,113 +50,18 @@ typedef struct {
     u32 cursor_column;
 } CapabilityReplies;
 
-/*
- * process-wide signal and crash restoration state accessed from async-signal-safe handlers.
- * only one interactive terminal session is active per process.
- */
-static volatile sig_atomic_t g_winch_pending = 0;
-static volatile sig_atomic_t g_tstp_pending = 0;
-static volatile sig_atomic_t g_cont_pending = 0;
-static volatile sig_atomic_t g_crash_armed = 0;
-
-static i32 g_sig_pipe[2] = { -1, -1 };
-static i32 g_tty_fd = -1;
-static struct termios g_saved_termios;
-static u8 g_restore_bytes[TTY_RESTORE_CAP];
-static u32 g_restore_len = 0;
-static u8 g_sigbus_path[TTY_SIGBUS_PATH_CAP];
-static u32 g_sigbus_path_len = 0;
-
 /**
- * write bytes directly to a file descriptor in an async-signal-safe retry loop.
+ * append a NUL-terminated escape sequence fragment to a local restore buffer.
  *
- * @param descriptor target file descriptor
- * @param bytes source buffer pointer
- * @param length number of bytes to write
- */
-static void write_raw(i32 descriptor, const u8* bytes, u32 length) {
-    u32 offset = 0;
-    while (offset < length) {
-        i64 written = write(descriptor, bytes + offset, static_cast(usize, length - offset));
-        if (written < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return;
-        }
-        if (written == 0) {
-            return;
-        }
-        offset += narrow_u32(static_cast(u64, written));
-    }
-}
-
-/**
- * write an ASCII diagnostic literal directly to stderr.
- *
- * @param text non-null byte pointer
- * @param length byte count to emit
- */
-static void write_diag(const char* text, u32 length) {
-    write_raw(STDERR_FILENO, reinterpret_cast(const u8*, text), length);
-}
-
-/**
- * async-signal-safe handler recording resize, suspend, and resume notifications.
- *
- * @param sig POSIX signal number delivered to the process
- */
-static void on_notify_signal(i32 sig) {
-    i32 saved_errno = errno;
-    if (sig == SIGWINCH) {
-        g_winch_pending = 1;
-    } else if (sig == SIGTSTP) {
-        g_tstp_pending = 1;
-    } else if (sig == SIGCONT) {
-        g_cont_pending = 1;
-    }
-    if (g_sig_pipe[1] >= 0) {
-        u8 byte = 1U;
-        i64 ignored = write(g_sig_pipe[1], &byte, 1);
-        static_cast(void, ignored);
-    }
-    errno = saved_errno;
-}
-
-/**
- * async-signal-safe handler restoring terminal modes before re-raising a fatal signal.
- *
- * @param sig fatal POSIX signal number
- */
-static void on_crash_signal(i32 sig) {
-    if (g_crash_armed != 0 && g_tty_fd >= 0) {
-        write_raw(g_tty_fd, g_restore_bytes, g_restore_len);
-        static_cast(void, tcsetattr(g_tty_fd, TCSAFLUSH, &g_saved_termios));
-    }
-    if (sig == SIGBUS) {
-        constexpr char PREFIX[] = "novus: mapped file was truncated (SIGBUS): ";
-        write_diag(PREFIX, static_cast(u32, sizeof(PREFIX) - 1U));
-        write_raw(STDERR_FILENO, g_sigbus_path, g_sigbus_path_len);
-        write_diag("\n", 1U);
-    }
-    struct sigaction default_action;
-    memset(&default_action, 0, sizeof(default_action));
-    default_action.sa_handler = SIG_DFL;
-    sigemptyset(&default_action.sa_mask);
-    static_cast(void, sigaction(sig, &default_action, nullptr));
-    raise(sig);
-}
-
-/**
- * append a NUL-terminated escape sequence fragment to the crash restore buffer.
- *
+ * @param buffer destination buffer holding TTY_SIGNAL_RESTORE_CAP bytes
+ * @param length current byte offset updated in place
  * @param text null-terminated restore sequence fragment
  */
-static void append_restore(const char* text) {
-    u32 length = narrow_u32(static_cast(u64, strlen(text)));
-    assert(g_restore_len + length <= TTY_RESTORE_CAP);
-    memcpy(g_restore_bytes + g_restore_len, text, static_cast(usize, length));
-    g_restore_len += length;
+static void append_restore(u8* buffer, u32* length, const char* text) {
+    u32 fragment_len = narrow_u32(static_cast(u64, strlen(text)));
+    assert(*length + fragment_len <= TTY_SIGNAL_RESTORE_CAP);
+    memcpy(buffer + *length, text, static_cast(usize, fragment_len));
+    *length += fragment_len;
 }
 
 /**
@@ -168,39 +70,19 @@ static void append_restore(const char* text) {
  * @param tty non-null session describing active terminal modes
  */
 static void rebuild_restore_sequence(const TtySession* tty) {
-    g_restore_len = 0;
+    u8 buffer[TTY_SIGNAL_RESTORE_CAP];
+    u32 length = 0;
     if (tty->mouse_enabled) {
-        append_restore(MOUSE_DISABLE);
+        append_restore(buffer, &length, MOUSE_DISABLE);
     }
     if (tty->kitty_enabled) {
-        append_restore("\x1b[<u");
+        append_restore(buffer, &length, "\x1b[<u");
     }
     if (tty->grapheme_mode_enabled) {
-        append_restore("\x1b[?2027l");
+        append_restore(buffer, &length, "\x1b[?2027l");
     }
-    append_restore("\x1b[?2004l\x1b[0 q\x1b[?25h\x1b[0m\x1b[?1049l");
-}
-
-/**
- * configure the given terminal descriptor into raw non-echo input mode.
- *
- * @param descriptor open terminal descriptor
- * @return execution status; STATUS_OK on success or STATUS_ERR_IO on tcsetattr failure
- */
-[[nodiscard]] static ExecStatus set_raw_mode(i32 descriptor) {
-    struct termios raw = g_saved_termios;
-    raw.c_iflag &=
-        static_cast(tcflag_t, ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON));
-    raw.c_oflag &= static_cast(tcflag_t, ~OPOST);
-    raw.c_lflag &= static_cast(tcflag_t, ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN));
-    raw.c_cflag &= static_cast(tcflag_t, ~(CSIZE | PARENB));
-    raw.c_cflag |= CS8;
-    raw.c_cc[VMIN] = 1;
-    raw.c_cc[VTIME] = 0;
-    if (tcsetattr(descriptor, TCSAFLUSH, &raw) != 0) {
-        return STATUS_ERR_IO;
-    }
-    return STATUS_OK;
+    append_restore(buffer, &length, "\x1b[?2004l\x1b[0 q\x1b[?25h\x1b[0m\x1b[?1049l");
+    tty_signal_set_restore(slice_from_parts(buffer, static_cast(u64, length)));
 }
 
 /**
@@ -225,53 +107,13 @@ static void query_window_size(TtySession* tty) {
 }
 
 /**
- * install a signal handler with the specified sigaction flags.
- *
- * @param sig POSIX signal number
- * @param handler signal callback function
- * @param flags sigaction sa_flags bitmask
- * @return execution status; STATUS_OK on success or STATUS_ERR_IO on sigaction failure
- */
-[[nodiscard]] static ExecStatus install_handler(i32 sig, void (*handler)(i32), i32 flags) {
-    struct sigaction action;
-    memset(&action, 0, sizeof(action));
-    action.sa_handler = handler;
-    sigemptyset(&action.sa_mask);
-    action.sa_flags = flags;
-    if (sigaction(sig, &action, nullptr) != 0) {
-        return STATUS_ERR_IO;
-    }
-    return STATUS_OK;
-}
-
-/**
- * restore the default POSIX action for the given signal.
- *
- * @param sig POSIX signal number
- */
-static void reset_handler(i32 sig) {
-    struct sigaction action;
-    memset(&action, 0, sizeof(action));
-    action.sa_handler = SIG_DFL;
-    sigemptyset(&action.sa_mask);
-    static_cast(void, sigaction(sig, &action, nullptr));
-}
-
-/**
- * install all notification and crash restoration signal handlers.
+ * install all notification and crash restoration signal handlers and arm restoration.
  *
  * @return execution status; STATUS_OK on success or STATUS_ERR_IO on failure
  */
 [[nodiscard]] static ExecStatus install_handlers(void) {
-    constexpr i32 NOTIFY_SIGNALS[3] = { SIGWINCH, SIGTSTP, SIGCONT };
-    constexpr i32 CRASH_SIGNALS[4] = { SIGABRT, SIGSEGV, SIGBUS, SIGFPE };
-    for (u32 index = 0; index < 3U; index += 1U) {
-        TRY(install_handler(NOTIFY_SIGNALS[index], on_notify_signal, SA_RESTART));
-    }
-    for (u32 index = 0; index < 4U; index += 1U) {
-        TRY(install_handler(CRASH_SIGNALS[index], on_crash_signal, 0));
-    }
-    g_crash_armed = 1;
+    TRY(tty_signal_install());
+    tty_signal_arm_crash();
     return STATUS_OK;
 }
 
@@ -279,13 +121,8 @@ static void reset_handler(i32 sig) {
  * disarm crash restoration and reset all installed signal handlers to default.
  */
 static void uninstall_handlers(void) {
-    constexpr i32 ALL_SIGNALS[7] = {
-        SIGWINCH, SIGTSTP, SIGCONT, SIGABRT, SIGSEGV, SIGBUS, SIGFPE,
-    };
-    g_crash_armed = 0;
-    for (u32 index = 0; index < 7U; index += 1U) {
-        reset_handler(ALL_SIGNALS[index]);
-    }
+    tty_signal_disarm_crash();
+    tty_signal_uninstall();
 }
 
 /**
@@ -316,63 +153,9 @@ static void uninstall_handlers(void) {
  */
 [[nodiscard]] static ExecStatus resume_terminal(TtySession* tty) {
     TRY(install_handlers());
-    TRY(set_raw_mode(tty->tty_fd));
+    TRY(tty_signal_apply_raw(tty->tty_fd));
     TRY(emit_enter_sequences(tty));
     query_window_size(tty);
-    return STATUS_OK;
-}
-
-/**
- * drain pending notification bytes from the non-blocking signal pipe.
- */
-static void drain_signal_pipe(void) {
-    u8 sink[64];
-    for (;;) {
-        i64 count = read(g_sig_pipe[0], sink, sizeof(sink));
-        if (count <= 0) {
-            return;
-        }
-    }
-}
-
-/**
- * close both ends of the signal notification pipe if open.
- */
-static void close_signal_pipe(void) {
-    for (u32 index = 0; index < 2U; index += 1U) {
-        if (g_sig_pipe[index] >= 0) {
-            close(g_sig_pipe[index]);
-            g_sig_pipe[index] = -1;
-        }
-    }
-}
-
-/**
- * create the non-blocking close-on-exec signal self-pipe.
- *
- * @return execution status; STATUS_OK on success or STATUS_ERR_IO on failure
- */
-[[nodiscard]] static ExecStatus open_signal_pipe(void) {
-    if (pipe(g_sig_pipe) != 0) {
-        g_sig_pipe[0] = -1;
-        g_sig_pipe[1] = -1;
-        return STATUS_ERR_IO;
-    }
-    for (u32 index = 0; index < 2U; index += 1U) {
-        i32 flags = fcntl(g_sig_pipe[index], F_GETFL, 0);
-        if (flags < 0) {
-            close_signal_pipe();
-            return STATUS_ERR_IO;
-        }
-        if (fcntl(g_sig_pipe[index], F_SETFL, flags | O_NONBLOCK) != 0) {
-            close_signal_pipe();
-            return STATUS_ERR_IO;
-        }
-        if (fcntl(g_sig_pipe[index], F_SETFD, FD_CLOEXEC) != 0) {
-            close_signal_pipe();
-            return STATUS_ERR_IO;
-        }
-    }
     return STATUS_OK;
 }
 
@@ -466,22 +249,20 @@ static void close_signal_pipe(void) {
  * @return execution status; STATUS_OK on success or resume/suspend error
  */
 [[nodiscard]] static ExecStatus collect_signals(TtySession* tty, u32* flags) {
-    drain_signal_pipe();
-    if (g_tstp_pending != 0) {
-        g_tstp_pending = 0;
+    tty_signal_drain();
+    if (tty_signal_take_tstp()) {
         TRY(tty_suspend(tty));
     }
-    if (g_cont_pending != 0 || tty->resume_done) {
+    bool cont_pending = tty_signal_take_cont();
+    if (cont_pending || tty->resume_done) {
         bool already_resumed = tty->resume_done;
-        g_cont_pending = 0;
         tty->resume_done = false;
         if (!already_resumed) {
             TRY(resume_terminal(tty));
         }
         *flags |= TTY_POLL_RESUMED | TTY_POLL_RESIZED;
     }
-    if (g_winch_pending != 0) {
-        g_winch_pending = 0;
+    if (tty_signal_take_winch()) {
         query_window_size(tty);
         *flags |= TTY_POLL_RESIZED;
     }
@@ -544,12 +325,7 @@ void tty_destroy(TtySession* tty) {
  * @param path file path byte slice, truncated internally to the diagnostic buffer size
  */
 void tty_set_sigbus(ByteSlice path) {
-    assert(path.ptr != nullptr || path.len == 0);
-    u32 length = narrow_u32(min_u64(path.len, static_cast(u64, TTY_SIGBUS_PATH_CAP)));
-    if (length > 0U) {
-        memcpy(g_sigbus_path, path.ptr, static_cast(usize, length));
-    }
-    g_sigbus_path_len = length;
+    tty_signal_set_sigbus(path);
 }
 
 /**
@@ -571,18 +347,19 @@ void tty_set_sigbus(ByteSlice path) {
     if (fd < 0) {
         return STATUS_ERR_IO;
     }
-    if (tcgetattr(fd, &g_saved_termios) != 0) {
-        close(fd);
-        return STATUS_ERR_IO;
-    }
-    ExecStatus status = open_signal_pipe();
+    ExecStatus status = tty_signal_capture_termios(fd);
     if (status != STATUS_OK) {
         close(fd);
         return status;
     }
-    status = set_raw_mode(fd);
+    status = tty_signal_open_pipe();
     if (status != STATUS_OK) {
-        close_signal_pipe();
+        close(fd);
+        return status;
+    }
+    status = tty_signal_apply_raw(fd);
+    if (status != STATUS_OK) {
+        tty_signal_close_pipe();
         close(fd);
         return status;
     }
@@ -590,10 +367,7 @@ void tty_set_sigbus(ByteSlice path) {
     tty->is_open = true;
     query_window_size(tty);
     rebuild_restore_sequence(tty);
-    g_tty_fd = fd;
-    g_winch_pending = 0;
-    g_tstp_pending = 0;
-    g_cont_pending = 0;
+    tty_signal_bind_fd(fd);
 
     status = install_handlers();
     if (status != STATUS_OK) {
@@ -615,11 +389,10 @@ void tty_close(TtySession* tty) {
     }
     uninstall_handlers();
     rebuild_restore_sequence(tty);
-    write_raw(tty->tty_fd, g_restore_bytes, g_restore_len);
-    static_cast(void, tcsetattr(tty->tty_fd, TCSAFLUSH, &g_saved_termios));
-    close_signal_pipe();
+    tty_signal_restore_tty(tty->tty_fd);
+    tty_signal_close_pipe();
     close(tty->tty_fd);
-    g_tty_fd = -1;
+    tty_signal_bind_fd(-1);
     Allocator allocator = tty->allocator;
     *tty = (TtySession){ .allocator = allocator, .tty_fd = -1 };
 }
@@ -850,10 +623,8 @@ void tty_close(TtySession* tty) {
 [[nodiscard]] ExecStatus tty_suspend(TtySession* tty) {
     assert(tty != nullptr);
     assert(tty->is_open);
-    write_raw(tty->tty_fd, g_restore_bytes, g_restore_len);
-    static_cast(void, tcsetattr(tty->tty_fd, TCSAFLUSH, &g_saved_termios));
-    reset_handler(SIGTSTP);
-    raise(SIGTSTP);
+    tty_signal_restore_tty(tty->tty_fd);
+    tty_signal_raise_suspend();
     ExecStatus status = resume_terminal(tty);
     tty->resume_done = true;
     return status;
@@ -894,7 +665,7 @@ void tty_close(TtySession* tty) {
 
     PollEntry entries[PROC_POLL_MAX];
     entries[0] = (PollEntry){ .fd = tty->tty_fd, .events = PROC_POLL_IN };
-    entries[1] = (PollEntry){ .fd = g_sig_pipe[0], .events = PROC_POLL_IN };
+    entries[1] = (PollEntry){ .fd = tty_signal_fd(), .events = PROC_POLL_IN };
     for (u32 index = 0; index < extra_count; index += 1U) {
         entries[2U + index] = extra[index];
     }

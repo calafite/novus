@@ -335,6 +335,7 @@ novus_term = static_library(
         'src/term/src/grid.c',
         'src/term/src/layout.c',
         'src/term/src/layout_paint.c',
+        'src/term/src/tty_signal.c',
         'src/term/src/tty.c',
     ],
     include_directories: inc_term_public,
