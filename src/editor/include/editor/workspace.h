@@ -240,7 +240,6 @@ static inline bool prompt_kind_is_text(PromptKind kind) {
     case PROMPT_TREE_ADD:
     case PROMPT_TREE_RENAME:
     case PROMPT_TREE_DELETE:
-        return true;
     case PROMPT_PIPE:
     case PROMPT_INSERT_OUTPUT:
     case PROMPT_APPEND_OUTPUT:

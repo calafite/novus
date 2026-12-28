@@ -24,7 +24,6 @@ Checks: >
   readability-simplify-boolean-expr,
   -bugprone-easily-swappable-parameters,
   -bugprone-casting-through-void,
-  -bugprone-branch-clone,
   -bugprone-multi-level-implicit-pointer-conversion,
   -bugprone-implicit-widening-of-multiplication-result,
   -clang-analyzer-optin.performance.Padding,

@@ -273,9 +273,11 @@ static bool nearest_marker_dir(
     ByteSlice root = directory;
     ByteSlice found = slice_empty();
     ByteSlice git = SLICE_LIT(".git");
-    if (nearest_marker_dir(scratch, directory, config, &found)) {
-        root = found;
-    } else if (walk_for(scratch, directory, git, &found)) {
+    bool found_root = nearest_marker_dir(scratch, directory, config, &found);
+    if (!found_root) {
+        found_root = walk_for(scratch, directory, git, &found);
+    }
+    if (found_root) {
         root = found;
     }
     byte_buffer_clear(out_root);
@@ -678,9 +680,11 @@ static u32 counted_caps(yyjson_val* caps) {
     u32 bits = 0;
     for (u32 index = 0; index < sizeof(PROVIDERS) / sizeof(PROVIDERS[0]); index += 1U) {
         yyjson_val* value = lsp_json_get(caps, PROVIDERS[index].key);
-        if (yyjson_is_obj(value)) {
-            bits |= PROVIDERS[index].bit;
-        } else if (yyjson_is_bool(value) && yyjson_get_bool(value)) {
+        bool enabled = yyjson_is_obj(value);
+        if (!enabled) {
+            enabled = yyjson_is_bool(value) && yyjson_get_bool(value);
+        }
+        if (enabled) {
             bits |= PROVIDERS[index].bit;
         }
     }

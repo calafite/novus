@@ -396,6 +396,8 @@ static void gen_next(WalkState* state, const WalkCtx* context) {
         return;
     }
     u32 codepoint = cluster.first.codepoint;
+    bool is_c1 = codepoint >= 0x7FU && codepoint <= 0x9FU;
+    bool is_ctrl = codepoint < 0x20U || is_c1;
     if (codepoint == '\n') {
         set_eol(state, cluster.start, 1U);
     } else if (codepoint == '\r' && cluster.byte_len == 2U) {
@@ -413,9 +415,7 @@ static void gen_next(WalkState* state, const WalkCtx* context) {
             .glyph_len = 1U,
         };
         state->cur.glyph[0] = ' ';
-    } else if (codepoint < 0x20U) {
-        gen_control(state, context, &cluster, codepoint);
-    } else if (codepoint >= 0x7FU && codepoint <= 0x9FU) {
+    } else if (is_ctrl) {
         gen_control(state, context, &cluster, codepoint);
     } else {
         gen_glyph(state, context, &cluster);

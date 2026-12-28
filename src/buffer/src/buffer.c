@@ -1471,9 +1471,7 @@ static ExecStatus save_atomic(
         status = fs_copy_metadata(temp_fd, &target->stat, &owner_ok);
     }
     fs_close(temp_fd);
-    if (status != STATUS_OK) {
-        static_cast(void, fs_unlink(scratch, temp_slice));
-    } else if (!owner_ok) {
+    if (status != STATUS_OK || !owner_ok) {
         static_cast(void, fs_unlink(scratch, temp_slice));
     } else {
         status = fs_rename_replace(scratch, temp_slice, target->resolved_path);

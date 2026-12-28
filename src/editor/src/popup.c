@@ -1502,17 +1502,19 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
         assert(ok);
         static_cast(void, ok);
         bool is_ws_ctrl = token.codepoint == '\n' || token.codepoint == '\t';
+        bool is_escaped = is_ws_ctrl || token.codepoint == '\r';
         if (token.is_raw_byte) {
-            buf[len] = '?';
-            len += 1U;
-        } else if (is_ws_ctrl || token.codepoint == '\r') {
+            is_escaped = false;
+        }
+        bool is_ctrl = token.codepoint < 0x20U || token.codepoint == 0x7FU;
+        if (is_escaped) {
             if (len + 2U > WK_REG_PREVIEW_BYTES) {
                 break;
             }
             buf[len] = '\\';
             buf[len + 1U] = escape_letter(token.codepoint);
             len += 2U;
-        } else if (token.codepoint < 0x20U || token.codepoint == 0x7FU) {
+        } else if (token.is_raw_byte || is_ctrl) {
             buf[len] = '?';
             len += 1U;
         } else {

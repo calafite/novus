@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lex_c.h"
 
@@ -726,12 +726,11 @@ typedef struct {
         bool exponent = byte == 'e' || byte == 'E' || byte == 'p' || byte == 'P';
         bool plain_digit = is_ident_char(byte) && byte < 0x80U;
         const bool exp_next = exponent && cursor + 1U < count;
-        if (exp_next && is_sign(line.ptr[cursor + 1U])) {
+        bool exp_signed = exp_next && is_sign(line.ptr[cursor + 1U]);
+        if (exp_signed || is_digit_sep(line, cursor, count)) {
             cursor += 2U;
         } else if (plain_digit || byte == '.') {
             cursor += 1U;
-        } else if (is_digit_sep(line, cursor, count)) {
-            cursor += 2U;
         } else {
             break;
         }

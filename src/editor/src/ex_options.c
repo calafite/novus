@@ -433,19 +433,22 @@ static ExecStatus set_syntax(
     if (!grammar_id_is_null(grammar) && !grammar_lang_is_loaded(workspace->grammars, grammar)) {
         grammar = GRAMMAR_NULL;
     }
-    if (!grammar_id_is_null(grammar)) {
-        slot->syntax_overridden = true;
-    } else if (slice_eq(request->value, SLICE_LIT("auto"))) {
+    bool known = !grammar_id_is_null(grammar);
+    if (!known && slice_eq(request->value, SLICE_LIT("auto"))) {
         slot->syntax_overridden = false;
         return ws_redetect_syntax(workspace);
-    } else if (slice_eq(request->value, SLICE_LIT("off"))) {
-        slot->syntax_overridden = true;
-    } else if (lexer_from_name(request->value, &kind)) {
-        slot->syntax_overridden = true;
-    } else {
+    }
+    if (!known) {
+        known = slice_eq(request->value, SLICE_LIT("off"));
+    }
+    if (!known) {
+        known = lexer_from_name(request->value, &kind);
+    }
+    if (!known) {
         ws_set_error(workspace, "unknown syntax");
         return STATUS_ERR_INVALID;
     }
+    slot->syntax_overridden = true;
     TRY(ws_set_language(workspace, slot, grammar, kind));
     return lsp_sync_buffer(&workspace->lsp, ws_focused_view_const(workspace)->buffer.raw);
 }

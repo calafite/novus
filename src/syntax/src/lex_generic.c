@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #include "lex_generic.h"
 
@@ -973,11 +973,11 @@ typedef struct {
     bool hex = is_hex_start(scanner, offset);
     while (cursor < scanner->count) {
         u8 byte = scanner->line.ptr[cursor];
-        if (byte == '.' && has_digit_after(scanner, cursor)) {
-            cursor += 1U;
-        } else if (is_exponent_sign(scanner, cursor, hex)) {
+        bool dot_digit = byte == '.' && has_digit_after(scanner, cursor);
+        bool ident_char = lex_is_alnum(byte) || byte == '_';
+        if (is_exponent_sign(scanner, cursor, hex)) {
             cursor += 2U;
-        } else if (lex_is_alnum(byte) || byte == '_') {
+        } else if (dot_digit || ident_char) {
             cursor += 1U;
         } else {
             break;

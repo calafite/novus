@@ -742,9 +742,8 @@ void lfeat_on_signature(Lsp* lsp, u32 server_index, const LspPending* pending, y
         return;
     }
     u32 active = 0;
-    if (!lsp_json_u32(lsp_json_get(result, "activeSignature"), &active)) {
-        active = 0;
-    } else if (active >= yyjson_arr_size(sigs)) {
+    bool has_active = lsp_json_u32(lsp_json_get(result, "activeSignature"), &active);
+    if (!has_active || active >= yyjson_arr_size(sigs)) {
         active = 0;
     }
     yyjson_val* one = yyjson_arr_get(sigs, active);
