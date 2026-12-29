@@ -480,3 +480,95 @@ static const BufferObserverVtable STUB_OBSERVER_VTABLE = {
     assert(parse != nullptr);
     return (BufferObserver){ .vtable = &STUB_OBSERVER_VTABLE, .context = parse };
 }
+
+/**
+ * report no enclosing AST node when Tree-sitter is disabled.
+ *
+ * @param parse unused parse handle
+ * @param range unused byte range
+ * @param out_range non-null output cleared to zero
+ * @return false
+ */
+[[nodiscard]] bool grammar_parse_node_enclosing(
+    const GrammarParse* parse,
+    ByteRange range,
+    ByteRange* out_range
+) {
+    static_cast(void, parse);
+    static_cast(void, range);
+    assert(out_range != nullptr);
+    *out_range = (ByteRange){ 0 };
+    return false;
+}
+
+/**
+ * report no child AST node when Tree-sitter is disabled.
+ *
+ * @param parse unused parse handle
+ * @param range unused byte range
+ * @param out_range non-null output cleared to zero
+ * @return false
+ */
+[[nodiscard]] bool grammar_parse_node_child(
+    const GrammarParse* parse,
+    ByteRange range,
+    ByteRange* out_range
+) {
+    static_cast(void, parse);
+    static_cast(void, range);
+    assert(out_range != nullptr);
+    *out_range = (ByteRange){ 0 };
+    return false;
+}
+
+/**
+ * report no AST text object match when Tree-sitter is disabled.
+ *
+ * @param parse unused parse handle
+ * @param offset unused byte offset
+ * @param kind unused object kind
+ * @param around unused around flag
+ * @param out_range non-null output cleared to zero
+ * @return false
+ */
+[[nodiscard]] bool grammar_parse_textobject(
+    const GrammarParse* parse,
+    u64 offset,
+    GrammarObjKind kind,
+    bool around,
+    ByteRange* out_range
+) {
+    static_cast(void, parse);
+    static_cast(void, offset);
+    static_cast(void, kind);
+    static_cast(void, around);
+    assert(out_range != nullptr);
+    *out_range = (ByteRange){ 0 };
+    return false;
+}
+
+/**
+ * report no next or previous AST node when Tree-sitter is disabled.
+ *
+ * @param parse unused parse handle
+ * @param offset unused byte offset
+ * @param kind unused object kind
+ * @param forward unused direction flag
+ * @param out_range non-null output cleared to zero
+ * @return false
+ */
+[[nodiscard]] bool grammar_parse_next_node(
+    const GrammarParse* parse,
+    u64 offset,
+    GrammarObjKind kind,
+    bool forward,
+    ByteRange* out_range
+) {
+    static_cast(void, parse);
+    static_cast(void, offset);
+    static_cast(void, kind);
+    static_cast(void, forward);
+    assert(out_range != nullptr);
+    *out_range = (ByteRange){ 0 };
+    return false;
+}

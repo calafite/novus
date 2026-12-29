@@ -46,13 +46,13 @@ static inline void gfx_read_file(const char* path, ByteBuffer* out) {
     FILE* f = fopen(path, "rb");
     TEST_ASSERT(f != nullptr);
     uint8_t chunk[4096];
-    for (;;) {
+    while (!feof(f) && !ferror(f)) {
         size_t n = fread(chunk, 1, sizeof(chunk), f);
-        if (n == 0) {
-            break;
+        if (n > 0) {
+            TEST_ASSERT(byte_buffer_append(out, slice_from_parts(chunk, (uint64_t)n)) == STATUS_OK);
         }
-        TEST_ASSERT(byte_buffer_append(out, slice_from_parts(chunk, (uint64_t)n)) == STATUS_OK);
     }
+    TEST_ASSERT(!ferror(f));
     TEST_ASSERT(fclose(f) == 0);
 }
 

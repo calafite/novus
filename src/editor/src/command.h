@@ -9,6 +9,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
+#include "grammar/parse.h"
 #include "selection/motion.h"
 
 /**
@@ -100,6 +101,35 @@
  * @return success on completion or unknown key, or an internal selection error.
  */
 [[nodiscard]] ExecStatus cmd_textobj(EditCtx* edit, u32 key, bool around, u32 count);
+
+/**
+ * expands the primary selection to its smallest strictly enclosing AST node
+ * and records the prior selection on the per-view AST history stack.
+ *
+ * @param edit active edit context, must not be null.
+ * @return success on completion or when no tree or enclosing node exists.
+ */
+[[nodiscard]] ExecStatus cmd_ast_expand(EditCtx* edit);
+
+/**
+ * restores the prior AST selection from the per-view history stack when it
+ * matches the current selection, or shrinks to the first named child node.
+ *
+ * @param edit active edit context, must not be null.
+ * @return success on completion or when no tree or child node exists.
+ */
+[[nodiscard]] ExecStatus cmd_ast_shrink(EditCtx* edit);
+
+/**
+ * moves or extends the primary selection to the start of the next or previous
+ * AST node matching kind, quietly doing nothing when no tree is active.
+ *
+ * @param edit active edit context, must not be null.
+ * @param kind syntax node category to seek.
+ * @param forward true to search forward, false to search backward.
+ * @return success on completion or when no matching node exists.
+ */
+[[nodiscard]] ExecStatus cmd_ast_goto(EditCtx* edit, GrammarObjKind kind, bool forward);
 
 /**
  * wraps every active selection with the delimiter pair corresponding to key

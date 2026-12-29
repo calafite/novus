@@ -104,6 +104,11 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '|' }, ACT_PIPE, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, 0, '!' }, ACT_INSERT_OUTPUT, 0, 0 },
     { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, '!' }, ACT_APPEND_OUTPUT, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, 'o' }, ACT_AST_EXPAND, 0, 0 },
+    { KEYMAP_NORMAL, { KEY_CODEPOINT, KEY_MOD_ALT, 'i' }, ACT_AST_SHRINK, 0, 0 },
+
+    { KEYMAP_SELECT, { KEY_CODEPOINT, KEY_MOD_ALT, 'o' }, ACT_AST_EXPAND, 0, 0 },
+    { KEYMAP_SELECT, { KEY_CODEPOINT, KEY_MOD_ALT, 'i' }, ACT_AST_SHRINK, 0, 0 },
 
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'g' }, ACT_GOTO_LINE, 0, 0 },
     { KEYMAP_GOTO, { KEY_CODEPOINT, 0, 'e' }, ACT_GOTO_LAST_LINE, 0, 0 },
@@ -161,10 +166,14 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'b' }, ACT_BUFFER_NEXT, 0, 0 },
     { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'd' }, ACT_DIAG_NEXT, 0, 0 },
     { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'g' }, ACT_GIT_HUNK_NEXT, 0, 0 },
+    { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'f' }, ACT_NEXT_FUNC, 0, 0 },
+    { KEYMAP_NEXT, { KEY_CODEPOINT, 0, 'c' }, ACT_NEXT_CLASS, 0, 0 },
 
     { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'b' }, ACT_BUFFER_PREV, 0, 0 },
     { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'd' }, ACT_DIAG_PREV, 0, 0 },
     { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'g' }, ACT_GIT_HUNK_PREV, 0, 0 },
+    { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'f' }, ACT_PREV_FUNC, 0, 0 },
+    { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'c' }, ACT_PREV_CLASS, 0, 0 },
 
     { KEYMAP_INSERT, { KEY_ESC, 0, 0 }, ACT_ESCAPE, 0, 0 },
     { KEYMAP_INSERT, { KEY_ENTER, 0, 0 }, ACT_INSERT_NEWLINE, 0, 0 },
@@ -325,6 +334,12 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "pipe", ACT_PIPE, "Replace the selection with a shell command's output" },
     { "insert_output", ACT_INSERT_OUTPUT, "Insert a shell command's output before the selection" },
     { "append_output", ACT_APPEND_OUTPUT, "Insert a shell command's output after the selection" },
+    { "ast_expand", ACT_AST_EXPAND, "Expand selection to enclosing syntax node" },
+    { "ast_shrink", ACT_AST_SHRINK, "Shrink selection to previous or inner syntax node" },
+    { "next_func", ACT_NEXT_FUNC, "Go to the next function" },
+    { "prev_func", ACT_PREV_FUNC, "Go to the previous function" },
+    { "next_class", ACT_NEXT_CLASS, "Go to the next class or type" },
+    { "prev_class", ACT_PREV_CLASS, "Go to the previous class or type" },
 };
 
 static constexpr u64 ACTION_NAME_COUNT = sizeof(ACTION_NAME_TABLE) / sizeof(ACTION_NAME_TABLE[0]);

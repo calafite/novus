@@ -24,6 +24,18 @@ typedef struct {
 } GrammarSpanList;
 
 /**
+ * identifies a language-independent syntax node category for structural
+ * text objects and motions.
+ */
+typedef enum : u8 {
+    GRAMMAR_OBJ_FUNCTION = 0,
+    GRAMMAR_OBJ_CLASS,
+    GRAMMAR_OBJ_PARAMETER,
+    GRAMMAR_OBJ_COMMENT,
+    GRAMMAR_OBJ_BLOCK,
+} GrammarObjKind;
+
+/**
  * allocate an opaque per-buffer Tree-sitter parse state backed by allocator.
  *
  * leaves out_parse set to null on error.
@@ -202,3 +214,75 @@ void grammar_parse_reset(GrammarParse* parse);
  * @return buffer observer view bound to parse
  */
 [[nodiscard]] BufferObserver grammar_parse_as_observer(GrammarParse* parse);
+
+/**
+ * find the smallest named AST node strictly larger than range.
+ *
+ * clamps range to tree bounds and zeroes out_range when no enclosing node exists.
+ *
+ * @param parse non-null parse handle
+ * @param range byte range to expand
+ * @param out_range non-null output receiving the enclosing range
+ * @return true when a strictly larger named enclosing node was found
+ */
+[[nodiscard]] bool grammar_parse_node_enclosing(
+    const GrammarParse* parse,
+    ByteRange range,
+    ByteRange* out_range
+);
+
+/**
+ * find the first named child node strictly inside range.
+ *
+ * clamps range to tree bounds and zeroes out_range at leaf nodes or when no tree exists.
+ *
+ * @param parse non-null parse handle
+ * @param range byte range to shrink
+ * @param out_range non-null output receiving the child range
+ * @return true when a strictly smaller named child node was found
+ */
+[[nodiscard]] bool grammar_parse_node_child(
+    const GrammarParse* parse,
+    ByteRange range,
+    ByteRange* out_range
+);
+
+/**
+ * locate the nearest enclosing AST text object of kind containing offset.
+ *
+ * strips matching outer delimiter tokens or selects the body field when around is false.
+ *
+ * @param parse non-null parse handle
+ * @param offset byte offset within the parsed document
+ * @param kind structural object category to match
+ * @param around true for the full node range, false for its interior range
+ * @param out_range non-null output receiving the matched range
+ * @return true when a matching enclosing node was found
+ */
+[[nodiscard]] bool grammar_parse_textobject(
+    const GrammarParse* parse,
+    u64 offset,
+    GrammarObjKind kind,
+    bool around,
+    ByteRange* out_range
+);
+
+/**
+ * find the next or previous named AST node of kind relative to offset.
+ *
+ * traverses the syntax tree iteratively without recursion.
+ *
+ * @param parse non-null parse handle
+ * @param offset reference byte offset within the parsed document
+ * @param kind structural object category to match
+ * @param forward true to search strictly after offset, false to search strictly before
+ * @param out_range non-null output receiving the matched range
+ * @return true when a matching node was found
+ */
+[[nodiscard]] bool grammar_parse_next_node(
+    const GrammarParse* parse,
+    u64 offset,
+    GrammarObjKind kind,
+    bool forward,
+    ByteRange* out_range
+);

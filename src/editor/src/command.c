@@ -16,6 +16,7 @@
 #include "core/types.h"
 #include "edit_ops.h"
 #include "editor.h"
+#include "grammar/parse.h"
 #include "insert.h"
 #include "registers.h"
 #include "selection/edit.h"
@@ -368,6 +369,102 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 }
 
 /**
+ * map a text-object key scalar to its corresponding grammar AST object kind.
+ *
+ * @param key unicode scalar pressed after mi or ma.
+ * @param out_kind output receiving the matching grammar object kind.
+ * @return true when key names a supported AST text object.
+ */
+[[nodiscard]] static bool ast_obj_from_char(u32 key, GrammarObjKind* out_kind) {
+    assert(out_kind != nullptr);
+
+    if (key == 'f') {
+        *out_kind = GRAMMAR_OBJ_FUNCTION;
+        return true;
+    }
+    if (key == 'c') {
+        *out_kind = GRAMMAR_OBJ_CLASS;
+        return true;
+    }
+    if (key == 'a') {
+        *out_kind = GRAMMAR_OBJ_PARAMETER;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * push one AST selection expansion step onto the bounded per-view stack.
+ *
+ * @param hist per-view AST selection history stack, must not be null.
+ * @param prev selection before expansion.
+ * @param after byte range produced by expansion.
+ */
+static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
+    assert(hist != nullptr);
+
+    if (hist->len >= AST_HIST_CAP) {
+        core_memmove(
+            &hist->items[0], &hist->items[1],
+            static_cast(u64, AST_HIST_CAP - 1U) * static_cast(u64, sizeof(AstHistEntry))
+        );
+        hist->len = AST_HIST_CAP - 1U;
+    }
+    hist->items[hist->len] = (AstHistEntry){ .prev = prev, .after = after };
+    hist->len += 1U;
+}
+
+/**
+ * replace the primary selection in edit's view, normalize, and reset goals.
+ *
+ * @param edit active edit context, must not be null.
+ * @param next replacement selection for the primary slot.
+ * @return success on completion, or a normalization or goal update error.
+ */
+[[nodiscard]] static ExecStatus replace_primary(EditCtx* edit, Selection next) {
+    assert(edit != nullptr);
+
+    Selection* items = sel_set_items_mut(edit->view->sel);
+    items[sel_set_primary_index(edit->view->sel)] = next;
+    TRY(sel_set_normalize(edit->view->sel));
+    return ed_reset_goals(edit);
+}
+
+/**
+ * select the enclosing or interior AST text object of kind for each selection.
+ *
+ * @param edit active edit context, must not be null.
+ * @param kind syntax node category to select.
+ * @param around true for around selection, false for interior selection.
+ * @return success on completion or when no tree is active, or a normalize error.
+ */
+[[nodiscard]] static ExecStatus cmd_ast_textobj(EditCtx* edit, GrammarObjKind kind, bool around) {
+    assert(edit != nullptr);
+
+    if (!grammar_parse_has_tree(edit->slot->gparse)) {
+        return STATUS_OK;
+    }
+    Selection* items = sel_set_items_mut(edit->view->sel);
+    const u64 count = sel_set_count(edit->view->sel);
+    bool matched = false;
+    for (u64 index = 0U; index < count; index += 1U) {
+        ByteRange target = { 0 };
+        if (grammar_parse_textobject(
+                edit->slot->gparse, sel_start(items[index]), kind, around, &target
+            )) {
+            items[index] =
+                sel_from_range(target.start.raw, target.end.raw, sel_is_forward(items[index]));
+            matched = true;
+        }
+    }
+    if (!matched) {
+        return STATUS_OK;
+    }
+    TRY(sel_set_normalize(edit->view->sel));
+    return ed_reset_goals(edit);
+}
+
+/**
  * selects an inner or outer text object around each active cursor and resets
  * goal columns.
  *
@@ -380,6 +477,10 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 [[nodiscard]] ExecStatus cmd_textobj(EditCtx* edit, u32 key, bool around, u32 count) {
     assert(edit != nullptr);
 
+    GrammarObjKind ast_kind = GRAMMAR_OBJ_FUNCTION;
+    if (ast_obj_from_char(key, &ast_kind)) {
+        return cmd_ast_textobj(edit, ast_kind, around);
+    }
     TextObjSpec spec = { 0 };
     if (!textobj_from_char(key, &spec)) {
         ws_set_error(edit->ws, "unknown text object");
@@ -388,6 +489,95 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     spec.around = around;
     spec.count = max_u32(count, 1U);
     TRY(textobj_select(edit->buf, edit->view->sel, spec));
+    return ed_reset_goals(edit);
+}
+
+/**
+ * expands the primary selection to its smallest strictly enclosing AST node
+ * and records the prior selection on the per-view AST history stack.
+ *
+ * @param edit active edit context, must not be null.
+ * @return success on completion or when no tree or enclosing node exists.
+ */
+[[nodiscard]] ExecStatus cmd_ast_expand(EditCtx* edit) {
+    assert(edit != nullptr);
+
+    if (!grammar_parse_has_tree(edit->slot->gparse)) {
+        return STATUS_OK;
+    }
+    const Selection current = sel_set_primary(edit->view->sel);
+    const ByteRange cur_range = sel_range(current);
+    AstHist* hist = &edit->view->ast_hist;
+    if (hist->len > 0U && !byte_range_eq(cur_range, hist->items[hist->len - 1U].after)) {
+        hist->len = 0U;
+    }
+    ByteRange next_range = { 0 };
+    if (!grammar_parse_node_enclosing(edit->slot->gparse, cur_range, &next_range)) {
+        return STATUS_OK;
+    }
+    ast_hist_push(hist, current, next_range);
+    const Selection next =
+        sel_from_range(next_range.start.raw, next_range.end.raw, sel_is_forward(current));
+    return replace_primary(edit, next);
+}
+
+/**
+ * restores the prior AST selection from the per-view history stack when it
+ * matches the current selection, or shrinks to the first named child node.
+ *
+ * @param edit active edit context, must not be null.
+ * @return success on completion or when no tree or child node exists.
+ */
+[[nodiscard]] ExecStatus cmd_ast_shrink(EditCtx* edit) {
+    assert(edit != nullptr);
+
+    const Selection current = sel_set_primary(edit->view->sel);
+    const ByteRange cur_range = sel_range(current);
+    AstHist* hist = &edit->view->ast_hist;
+    if (hist->len > 0U) {
+        const AstHistEntry top = hist->items[hist->len - 1U];
+        if (byte_range_eq(cur_range, top.after)) {
+            hist->len -= 1U;
+            return replace_primary(edit, top.prev);
+        }
+        hist->len = 0U;
+    }
+    if (!grammar_parse_has_tree(edit->slot->gparse)) {
+        return STATUS_OK;
+    }
+    ByteRange child_range = { 0 };
+    if (!grammar_parse_node_child(edit->slot->gparse, cur_range, &child_range)) {
+        return STATUS_OK;
+    }
+    const Selection next =
+        sel_from_range(child_range.start.raw, child_range.end.raw, sel_is_forward(current));
+    return replace_primary(edit, next);
+}
+
+/**
+ * moves or extends the primary selection to the start of the next or previous
+ * AST node matching kind, quietly doing nothing when no tree is active.
+ *
+ * @param edit active edit context, must not be null.
+ * @param kind syntax node category to seek.
+ * @param forward true to search forward, false to search backward.
+ * @return success on completion or when no matching node exists.
+ */
+[[nodiscard]] ExecStatus cmd_ast_goto(EditCtx* edit, GrammarObjKind kind, bool forward) {
+    assert(edit != nullptr);
+
+    if (!grammar_parse_has_tree(edit->slot->gparse)) {
+        return STATUS_OK;
+    }
+    const Selection current = sel_set_primary(edit->view->sel);
+    ByteRange target = { 0 };
+    if (!grammar_parse_next_node(edit->slot->gparse, current.head, kind, forward, &target)) {
+        return STATUS_OK;
+    }
+    if (edit->ws->modal.mode == MODE_SELECT) {
+        return replace_primary(edit, sel_extend(current, target.start.raw));
+    }
+    TRY(sel_set_assign_single(edit->view->sel, sel_point(target.start.raw)));
     return ed_reset_goals(edit);
 }
 

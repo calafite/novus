@@ -675,6 +675,14 @@ const View* session_view_ref(const Session* session, ViewId id) {
  */
 void session_set_focus(Session* session, ViewId view) {
     assert(session != nullptr);
+    if (!view_id_eq(session->focus, view)) {
+        if (session_view_live(session, session->focus.raw)) {
+            session_view_mut(session, session->focus)->ast_hist.len = 0U;
+        }
+        if (session_view_live(session, view.raw)) {
+            session_view_mut(session, view)->ast_hist.len = 0U;
+        }
+    }
     session->focus = view;
 }
 

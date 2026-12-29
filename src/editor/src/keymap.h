@@ -147,6 +147,12 @@ typedef enum : u8 {
     ACT_JUMP_BACK,
     ACT_JUMP_FORWARD,
     ACT_TREE_FOCUS,
+    ACT_AST_EXPAND,
+    ACT_AST_SHRINK,
+    ACT_NEXT_FUNC,
+    ACT_PREV_FUNC,
+    ACT_NEXT_CLASS,
+    ACT_PREV_CLASS,
 } Action;
 
 /**

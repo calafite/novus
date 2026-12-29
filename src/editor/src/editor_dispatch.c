@@ -27,6 +27,7 @@
 #include "search.h"
 #include "structural.h"
 #include "tree.h"
+#include "grammar/parse.h"
 #include "lsp/feature.h"
 #include "selection/motion.h"
 #include "term/input.h"
@@ -443,6 +444,38 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
 }
 
 /**
+ * dispatch tree-sitter structural selection and AST motion actions.
+ *
+ * @param context active edit context.
+ * @param action action identifier to inspect.
+ * @param out_handled output set to true when action matched an AST handler.
+ * @return execution status of the dispatched AST action.
+ */
+[[nodiscard]] static ExecStatus run_ast_action(EditCtx* context, Action action, bool* out_handled) {
+    *out_handled = true;
+    if (action == ACT_AST_EXPAND) {
+        return cmd_ast_expand(context);
+    }
+    if (action == ACT_AST_SHRINK) {
+        return cmd_ast_shrink(context);
+    }
+    if (action == ACT_NEXT_FUNC) {
+        return cmd_ast_goto(context, GRAMMAR_OBJ_FUNCTION, true);
+    }
+    if (action == ACT_PREV_FUNC) {
+        return cmd_ast_goto(context, GRAMMAR_OBJ_FUNCTION, false);
+    }
+    if (action == ACT_NEXT_CLASS) {
+        return cmd_ast_goto(context, GRAMMAR_OBJ_CLASS, true);
+    }
+    if (action == ACT_PREV_CLASS) {
+        return cmd_ast_goto(context, GRAMMAR_OBJ_CLASS, false);
+    }
+    *out_handled = false;
+    return STATUS_OK;
+}
+
+/**
  * dispatch search, structural selection, filter, picker, ex, and completion actions.
  *
  * @param context active edit context.
@@ -581,6 +614,10 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
         return status;
     }
     status = run_window_action(context, lookup.action, dispatch, &handled);
+    if (handled) {
+        return status;
+    }
+    status = run_ast_action(context, lookup.action, &handled);
     if (handled) {
         return status;
     }

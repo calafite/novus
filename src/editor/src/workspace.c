@@ -1388,6 +1388,7 @@ ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
     target->cfg.tabstop = ws_buffer_layout(workspace, slot).tabstop;
     target->anchor = (ScrollAnchor){ 0 };
+    target->ast_hist.len = 0U;
     layout_cache_invalidate_all(target->cache);
     if (view_id_eq(view, session_focus(workspace->session))) {
         ws_reset_command(workspace);

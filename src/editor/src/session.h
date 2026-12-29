@@ -53,6 +53,24 @@ struct BufferSlot {
     bool group_open;
 };
 
+constexpr u32 AST_HIST_CAP = 32;
+
+/**
+ * records one structural AST selection expansion step for Alt-o / Alt-i undo.
+ */
+typedef struct {
+    Selection prev;
+    ByteRange after;
+} AstHistEntry;
+
+/**
+ * bounded per-view stack of prior structural AST selections.
+ */
+typedef struct {
+    AstHistEntry items[AST_HIST_CAP];
+    u32 len;
+} AstHist;
+
 /**
  * per-view selection, scroll, and layout state; rect includes the status row.
  */
@@ -65,6 +83,7 @@ struct View {
     ScrollAnchor anchor;
     ViewRect rect;
     SplitId leaf;
+    AstHist ast_hist;
 };
 
 /**

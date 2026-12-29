@@ -281,6 +281,7 @@ grammar_sources = [
 ]
 if ts_dep.found()
     grammar_sources += [
+        'src/grammar/src/ast_select.c',
         'src/grammar/src/highlight.c',
         'src/grammar/src/load.c',
         'src/grammar/src/parse.c',
@@ -1001,6 +1002,12 @@ if ts_dep.found()
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_test_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_test_dep, novus_term_dep, novus_ui_dep, ts_dep, dl_dep],
     )
 
+    test_grammar_select = executable(
+        'test_grammar_select',
+        ['tests/unit/test_grammar_select.c'],
+        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_test_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_test_dep, novus_term_dep, novus_ui_dep, ts_dep, dl_dep],
+    )
+
     test_grammar_install = executable(
         'test_grammar_install',
         ['tests/unit/test_grammar_install.c'],
@@ -1023,6 +1030,13 @@ if ts_dep.found()
         test_grammar,
         args: grammar_test_args + [abi_fixture, alias_fixture],
         depends: [json_module, abi_fixture, alias_fixture],
+        timeout: 120,
+    )
+    test(
+        'grammar_select',
+        test_grammar_select,
+        args: grammar_test_args,
+        depends: [json_module],
         timeout: 120,
     )
     test(
