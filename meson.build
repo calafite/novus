@@ -445,8 +445,25 @@ mruby_sub = subproject('mruby', required: mruby_feature)
 mruby_dep = mruby_sub.found() ? mruby_sub.get_variable('mruby_dep') : dependency('', required: false)
 
 script_sources = []
+script_includes = [inc_script_public]
 if mruby_dep.found()
+    prelude_python = find_program('python3')
+    generated_prelude = custom_target(
+        'mruby_prelude',
+        input: files('src/script/ruby/prelude.rb'),
+        output: 'mruby_prelude.h',
+        command: [
+            prelude_python,
+            files('tools/generate_prelude.py'),
+            '--output',
+            '@OUTPUT@',
+            '@INPUT@',
+        ],
+        depend_files: files('tools/generate_prelude.py'),
+    )
+    script_includes += [include_directories('.')]
     script_sources += [
+        generated_prelude,
         'src/script/src/mruby_vm.c',
         'src/script/src/mruby_api.c',
         'src/script/src/mruby_host.c',
@@ -458,7 +475,7 @@ endif
 novus_script = static_library(
     'novus_script',
     script_sources,
-    include_directories: inc_script_public,
+    include_directories: script_includes,
     dependencies: [novus_core_base_dep, mruby_dep],
 )
 
@@ -1117,6 +1134,12 @@ if mruby_dep.found()
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
     )
     test('plugins', test_plugins, priority: 60)
+    test(
+        'prelude_generator',
+        prelude_python,
+        args: [files('tests/test_generate_prelude.py')],
+        workdir: meson.project_source_root(),
+    )
 else
     test_script_off = executable(
         'test_script_off',
