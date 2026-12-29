@@ -113,16 +113,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install GCC 14
+      - name: Install GCC 14 and Ruby
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-14
+          sudo apt-get install -y --no-install-recommends gcc-14 ruby ruby-minitest
 
       - name: Run gate unit tests
-        run: >-
-          python3 -m unittest tests/test_source_headers.py
-          tests/test_conventions.py tests/test_encapsulation.py
-          tests/test_git_hooks.py
+        run: |
+          python3 -m unittest tests/test_source_headers.py tests/test_encapsulation.py tests/test_git_hooks.py
+          ruby tests/conventions/run.rb
 
       - name: Check conventions and module DAG
         run: python3 tools/check_conventions.py --all --check-dag

@@ -34,7 +34,8 @@ Run the architecture and style verification gates directly or through Meson:
 python3 tools/check_conventions.py --all --check-dag
 python3 tools/check_encapsulation.py
 meson test -C build conventions encapsulation
-python3 -m unittest tests/test_source_headers.py tests/test_conventions.py tests/test_encapsulation.py tests/test_git_hooks.py
+python3 -m unittest tests/test_source_headers.py tests/test_encapsulation.py tests/test_git_hooks.py
+ruby tests/conventions/run.rb
 ```
 
 `tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length, name, and parameter limits, line length, nesting depth, inline comments, banned constructs (including `no-ambient-heap`), and the acyclic module DAG across all 14 static libraries under `src/` (including `novus_script`). Pass `--script-paths` to validate script, git-hook, and `meson.build` headers, or `--check-emdash` to scan arbitrary files for em-dashes. `tools/check_encapsulation.py` compiles 71 probes (2 positive standalone-header probes covering 53 public headers plus `AppConfig`, 44 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
