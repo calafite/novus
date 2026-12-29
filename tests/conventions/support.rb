@@ -152,6 +152,8 @@ module Conventions
 
   # base test case providing sandbox helpers and convention assertions.
   class TestCase < Minitest::Test
+    parallelize_me!
+
     # creates a fresh sandbox and runner before each test method.
     def setup
       @sandbox = Sandbox.new

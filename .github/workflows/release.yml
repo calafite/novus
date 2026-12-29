@@ -66,7 +66,7 @@ jobs:
         run: meson compile -C build
 
       - name: Test
-        run: meson test -C build --print-errorlogs --num-processes 4
+        run: meson test -C build --print-errorlogs --num-processes "$(nproc)"
 
       - name: Package
         run: |

@@ -835,6 +835,6 @@ int main(void) {
         { "service_quiet_outside_repository", test_service_outside_repo },
         { "service_idle_when_option_off", test_service_idle_off },
     };
-    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
+    test_run_parallel(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])), 4U);
     return 0;
 }

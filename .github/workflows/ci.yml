@@ -120,7 +120,7 @@ jobs:
 
       - name: Run gate unit tests
         run: |
-          python3 -m unittest tests/test_source_headers.py tests/test_encapsulation.py tests/test_git_hooks.py
+          python3 tests/run_gate_tests.py
           ruby tests/conventions/run.rb
 
       - name: Check conventions and module DAG
@@ -210,7 +210,7 @@ jobs:
           fi
           printf 'checking:\n'
           printf '  %s\n' "${files[@]}"
-          "$clang_tidy" -p build --quiet "${files[@]}"
+          printf '%s\0' "${files[@]}" | xargs -0 -n 1 -P "$(nproc)" "$clang_tidy" -p build --quiet
 
   build:
     name: ${{ matrix.name }}
@@ -300,7 +300,7 @@ jobs:
 
       - name: Test
         run: >-
-          meson test -C build --print-errorlogs --num-processes 4
+          meson test -C build --print-errorlogs --num-processes "$(nproc)"
           --timeout-multiplier ${{ matrix.timeout_multiplier }}
 
       - name: Upload logs

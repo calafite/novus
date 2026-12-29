@@ -6,7 +6,9 @@
 
 import argparse
 import bisect
+import concurrent.futures
 import datetime
+import os
 import pathlib
 import posixpath
 import re
@@ -2140,47 +2142,76 @@ def is_private_header(include_text, resolved):
     )
 
 
+def check_dag_file(root, path):
+    """enforce module include boundaries and private header rules for one source file."""
+    origin = source_module(path)
+    if origin is None:
+        return []
+    try:
+        text = (root / path).read_bytes().decode("utf-8", errors="replace")
+    except OSError as error:
+        raise CheckError(f"cannot read {path}: {error}") from error
+    no_comments, _, _ = scan_source(text)
+    offsets = line_offsets(text)
+    issues = []
+    for match in INCLUDE_DIRECTIVE.finditer(no_comments):
+        include_text = match.group(1)
+        target, resolved = resolve_include(path, include_text)
+        if target is None or target == origin:
+            continue
+        line = line_number(offsets, match.start())
+        if is_private_header(include_text, resolved):
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "dag",
+                    f"cross-module include of private header '{include_text}'",
+                )
+            )
+        allowed = ALLOWED_INCLUDES.get(origin)
+        if allowed is not None and target in ALLOWED_INCLUDES and target not in allowed:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "dag",
+                    f"module '{origin}' may not include '{target}' ('{include_text}')",
+                )
+            )
+    return issues
+
+
+def run_file_task(task):
+    """unpack and execute a single file convention check task."""
+    return check_file(*task)
+
+
+def run_dag_task(task):
+    """unpack and execute a single file DAG check task."""
+    return check_dag_file(*task)
+
+
+def map_parallel(worker, tasks):
+    """execute worker across tasks concurrently when batch size warrants processes."""
+    if len(tasks) < 32:
+        return [worker(task) for task in tasks]
+    workers = max(1, os.cpu_count() or 4)
+    try:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as executor:
+            return list(executor.map(worker, tasks))
+    except (OSError, PermissionError):
+        return [worker(task) for task in tasks]
+
+
 def check_dag(root, excluded, filter_paths):
     """Enforce module include boundaries and block cross-module private headers."""
     sources = collect_sources(root, excluded)
+    targets = [path for path in sources if filter_paths is None or path in filter_paths]
+    dag_tasks = [(root, path) for path in targets]
     issues = []
-    for path in sources:
-        if filter_paths is not None and path not in filter_paths:
-            continue
-        origin = source_module(path)
-        if origin is None:
-            continue
-        try:
-            text = (root / path).read_bytes().decode("utf-8", errors="replace")
-        except OSError as error:
-            raise CheckError(f"cannot read {path}: {error}") from error
-        no_comments, _, _ = scan_source(text)
-        offsets = line_offsets(text)
-        for match in INCLUDE_DIRECTIVE.finditer(no_comments):
-            include_text = match.group(1)
-            target, resolved = resolve_include(path, include_text)
-            if target is None or target == origin:
-                continue
-            line = line_number(offsets, match.start())
-            if is_private_header(include_text, resolved):
-                issues.append(
-                    format_issue(
-                        path,
-                        line,
-                        "dag",
-                        f"cross-module include of private header '{include_text}'",
-                    )
-                )
-            allowed = ALLOWED_INCLUDES.get(origin)
-            if allowed is not None and target in ALLOWED_INCLUDES and target not in allowed:
-                issues.append(
-                    format_issue(
-                        path,
-                        line,
-                        "dag",
-                        f"module '{origin}' may not include '{target}' ('{include_text}')",
-                    )
-                )
+    for file_issues in map_parallel(run_dag_task, dag_tasks):
+        issues.extend(file_issues)
     return issues
 
 
@@ -2325,18 +2356,20 @@ def main(arguments):
                 checked_emdash.add(normalized)
                 selected_emdash.append(normalized)
         issues = []
-        for path in selected:
-            issues.extend(
-                check_file(
-                    root,
-                    path,
-                    strict_names,
-                    density_limits,
-                    func_name_limits,
-                    options.max_line_len,
-                    options.max_nesting,
-                )
+        file_tasks = [
+            (
+                root,
+                path,
+                strict_names,
+                density_limits,
+                func_name_limits,
+                options.max_line_len,
+                options.max_nesting,
             )
+            for path in selected
+        ]
+        for file_issues in map_parallel(run_file_task, file_tasks):
+            issues.extend(file_issues)
         for path in selected_scripts:
             issues.extend(check_script_file(root, path, func_name_limits, options.max_line_len))
         for path in selected_emdash:

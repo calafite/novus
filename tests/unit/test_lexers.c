@@ -23,6 +23,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 constexpr u32 ALL_KIND_COUNT = 16;
 
@@ -800,8 +801,11 @@ static void write_file(const char* path, const char* text) {
 static void test_open_shebang_syntax(void) {
     char sh_path[64];
     char py_path[64];
-    static_cast(void, snprintf(sh_path, sizeof(sh_path), "/tmp/novus-lexers-%d-run", 4343));
-    static_cast(void, snprintf(py_path, sizeof(py_path), "/tmp/novus-lexers-%d-py", 4343));
+    char md_buf[64];
+    i32 pid = static_cast(i32, getpid());
+    static_cast(void, snprintf(sh_path, sizeof(sh_path), "/tmp/novus-lexers-%d-run", pid));
+    static_cast(void, snprintf(py_path, sizeof(py_path), "/tmp/novus-lexers-%d-py", pid));
+    static_cast(void, snprintf(md_buf, sizeof(md_buf), "/tmp/novus-lexers-%d-x.md", pid));
     write_file(sh_path, "#!/usr/bin/env bash\necho hi\n");
     write_file(py_path, "#!/usr/bin/env python3\nprint(1)\n");
     Fx fx = { 0 };
@@ -812,7 +816,7 @@ static void test_open_shebang_syntax(void) {
     TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(py_path), &py_id) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, sh_id)->syntax) == LEXER_SHELL);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, py_id)->syntax) == LEXER_PYTHON);
-    ByteSlice md_path = slice_from_cstr("/tmp/novus-lexers-4343-x.md");
+    ByteSlice md_path = slice_from_cstr(md_buf);
     TEST_ASSERT(ws_save_buffer(fx.ws, py_id, fx.frame, md_path, true) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, py_id)->syntax) == LEXER_MARKDOWN);
     TEST_ASSERT(ws_reload_buffer(fx.ws, sh_id, fx.frame, true) == STATUS_OK);
@@ -820,7 +824,7 @@ static void test_open_shebang_syntax(void) {
     fx_destroy(&fx);
     static_cast(void, remove(sh_path));
     static_cast(void, remove(py_path));
-    static_cast(void, remove("/tmp/novus-lexers-4343-x.md"));
+    static_cast(void, remove(md_buf));
 }
 
 /**
@@ -1648,8 +1652,9 @@ static void test_gen_precedence(void) {
 static void test_gen_open_files(void) {
     char py_path[64];
     char make_path[64];
-    static_cast(void, snprintf(py_path, sizeof(py_path), "/tmp/novus-lexers-%d-gen.py", 4343));
-    static_cast(void, snprintf(make_path, sizeof(make_path), "/tmp/novus-lexers-%d-gen.mk", 4343));
+    i32 pid = static_cast(i32, getpid());
+    static_cast(void, snprintf(py_path, sizeof(py_path), "/tmp/novus-lexers-%d-gen.py", pid));
+    static_cast(void, snprintf(make_path, sizeof(make_path), "/tmp/novus-lexers-%d-gen.mk", pid));
     write_file(py_path, "x = 1\n");
     write_file(make_path, "all:\n");
     Fx fx = { 0 };

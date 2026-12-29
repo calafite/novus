@@ -859,21 +859,21 @@ fuzz_regex = executable(
 
 test('core', test_core)
 test('oom', test_oom)
-test('proc', test_proc, timeout: 60)
-test('git', test_git)
+test('proc', test_proc, timeout: 60, priority: 60)
+test('git', test_git, priority: 60)
 test('text', test_text)
 test('change', test_change)
 test('piece_tree', test_piece_tree)
 test('buffer', test_buffer)
-test('fuzz_buffer', fuzz_buffer, timeout: 300)
+test('fuzz_buffer', fuzz_buffer, timeout: 300, priority: 100)
 test('selection', test_selection)
-test('fuzz_selection', fuzz_selection, timeout: 300)
+test('fuzz_selection', fuzz_selection, timeout: 300, priority: 100)
 test('motion', test_motion)
-test('fuzz_motion', fuzz_motion, timeout: 300)
+test('fuzz_motion', fuzz_motion, timeout: 300, priority: 100)
 test('textobj', test_textobj)
 test('surround', test_surround)
 test('term', test_term)
-test('layout', test_layout, timeout: 120)
+test('layout', test_layout, timeout: 120, priority: 60)
 test('app_loop', test_app_loop)
 test('editor', test_editor)
 test('editor_insert', test_editor_insert)
@@ -889,22 +889,22 @@ test('mouse', test_mouse)
 test('keyhelp', test_keyhelp)
 test('encoding', test_encoding)
 test('ui_render', test_ui_render)
-test('file_tree', test_file_tree)
+test('file_tree', test_file_tree, priority: 60)
 test('autopairs', test_autopairs)
-test('completion', test_completion, timeout: 120)
+test('completion', test_completion, timeout: 120, priority: 60)
 test('picker', test_picker)
 test('grep', test_grep)
 test('githunk', test_githunk)
 test('search', test_search)
 test('structural', test_structural)
-test('filter', test_filter, timeout: 120)
-test('fuzz_editor', fuzz_editor, timeout: 300)
-test('fuzz_workspace', fuzz_workspace, timeout: 300)
+test('filter', test_filter, timeout: 120, priority: 60)
+test('fuzz_editor', fuzz_editor, timeout: 300, priority: 100)
+test('fuzz_workspace', fuzz_workspace, timeout: 300, priority: 100)
 test('syntax', test_syntax)
 test('lexers', test_lexers)
-test('fuzz_syntax', fuzz_syntax, timeout: 300)
+test('fuzz_syntax', fuzz_syntax, timeout: 300, priority: 100)
 test('regex', test_regex)
-test('fuzz_regex', fuzz_regex, timeout: 300)
+test('fuzz_regex', fuzz_regex, timeout: 300, priority: 100)
 
 python3 = find_program('python3')
 test(
@@ -951,7 +951,7 @@ if yy_dep.found()
         ['tests/unit/test_lsp.c'],
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_test_dep, ts_dep, yy_dep, dl_dep],
     )
-    test('lsp', test_lsp, args: [fake_lsp], depends: [fake_lsp], timeout: 180)
+    test('lsp', test_lsp, args: [fake_lsp], depends: [fake_lsp], timeout: 180, priority: 80)
 
     test_lsp_features = executable(
         'test_lsp_features',
@@ -964,6 +964,7 @@ if yy_dep.found()
         args: [fake_lsp],
         depends: [fake_lsp],
         timeout: 180,
+        priority: 80,
     )
 
     if toml_dep.found()
@@ -978,6 +979,7 @@ if yy_dep.found()
             args: [fake_lsp],
             depends: [fake_lsp],
             timeout: 180,
+            priority: 80,
         )
     endif
 else
@@ -1051,6 +1053,7 @@ if ts_dep.found()
         args: grammar_test_args + [abi_fixture, alias_fixture],
         depends: [json_module, abi_fixture, alias_fixture],
         timeout: 120,
+        priority: 80,
     )
     test(
         'grammar_select',
@@ -1058,6 +1061,7 @@ if ts_dep.found()
         args: grammar_test_args,
         depends: [json_module],
         timeout: 120,
+        priority: 80,
     )
     test(
         'grammar_install',
@@ -1069,6 +1073,7 @@ if ts_dep.found()
         ],
         depends: [go_fixture],
         timeout: 120,
+        priority: 80,
     )
     test(
         'fuzz_grammar',
@@ -1076,6 +1081,7 @@ if ts_dep.found()
         args: grammar_test_args,
         depends: [json_module],
         timeout: 300,
+        priority: 100,
     )
 else
     test_grammar_off = executable(
@@ -1101,14 +1107,14 @@ if mruby_dep.found()
         ['tests/unit/test_script.c'],
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
     )
-    test('script', test_script)
+    test('script', test_script, priority: 60)
     test_plugins = executable(
         'test_plugins',
         ['tests/unit/test_plugins.c'],
         c_args: ['-DNOVUS_SOURCE_DIR="' + meson.project_source_root() + '"'],
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
     )
-    test('plugins', test_plugins)
+    test('plugins', test_plugins, priority: 60)
 else
     test_script_off = executable(
         'test_script_off',

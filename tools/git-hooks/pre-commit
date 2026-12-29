@@ -208,7 +208,8 @@ for candidate in sys.argv[2:]:
 PYEOF
     )
     if [ "${#tidy_files[@]}" -gt 0 ]; then
-        "$clang_tidy" -p "$compdb_dir" --quiet "${tidy_files[@]}"
+        jobs="$(nproc 2>/dev/null || echo 4)"
+        printf '%s\0' "${tidy_files[@]}" | xargs -0 -n 1 -P "$jobs" "$clang_tidy" -p "$compdb_dir" --quiet
     fi
 fi
 

@@ -1,10 +1,11 @@
 # author: Walter Linhares
 # created: 2026-12-28
-# modified: 2026-12-28
+# modified: 2026-12-29
 
 """verify public header encapsulation with strict compiler probes."""
 
 import argparse
+import concurrent.futures
 import os
 import pathlib
 import shlex
@@ -251,58 +252,66 @@ def matches_any(text, markers):
     return any(marker in lowered for marker in markers)
 
 
+def build_probes():
+    """construct ordered list of encapsulation probe descriptors."""
+    probes = [
+        ("positive", "positive client probe", positive_probe_source(POSITIVE_HEADERS)),
+        ("app_config", "AppConfig probe", app_config_probe_source()),
+    ]
+    for header, type_name in OPAQUE_TYPES:
+        probes.append(
+            ("opaque", f"{type_name} ({header})", opaque_probe_source(header, type_name))
+        )
+    for header in PRIVATE_HEADERS:
+        probes.append(("private", header, private_header_probe_source(header)))
+    return probes
+
+
+def evaluate_probe(kind, label, result):
+    """validate one completed compiler probe result and return an optional error string."""
+    if kind in ("positive", "app_config"):
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"exit {result.returncode}"
+            return f"{label} failed:\n{detail}"
+        return None
+    if kind == "opaque":
+        if result.returncode == 0:
+            return f"opaque probe {label} unexpectedly compiled"
+        if not matches_any(result.stderr, INCOMPLETE_MARKERS):
+            detail = result.stderr.strip() or f"exit {result.returncode}"
+            return f"opaque probe {label} failed without incomplete-type error:\n{detail}"
+        return None
+    if result.returncode == 0:
+        return f"private header probe {label} unexpectedly compiled"
+    if not matches_any(result.stderr, MISSING_HEADER_MARKERS):
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        return f"private header probe {label} failed without missing-header error:\n{detail}"
+    return None
+
+
 def run_all_probes(root, compiler):
-    """execute positive, opaque-type, and private-header probes."""
+    """execute positive, opaque-type, and private-header probes concurrently."""
     include_flags = public_include_flags(root)
     if not include_flags:
         return [f"no public include directories found under {root / 'src'}"], 0
 
+    probes = build_probes()
+    workers = max(1, os.cpu_count() or 4)
     failures = []
-    probe_count = 0
-
-    probe_count += 1
-    positive = run_compiler(compiler, include_flags, positive_probe_source(POSITIVE_HEADERS))
-    if positive.returncode != 0:
-        detail = positive.stderr.strip() or f"exit {positive.returncode}"
-        failures.append(f"positive client probe failed:\n{detail}")
-
-    probe_count += 1
-    app_config = run_compiler(compiler, include_flags, app_config_probe_source())
-    if app_config.returncode != 0:
-        detail = app_config.stderr.strip() or f"exit {app_config.returncode}"
-        failures.append(f"AppConfig probe failed:\n{detail}")
-
-    for header, type_name in OPAQUE_TYPES:
-        probe_count += 1
-        result = run_compiler(
-            compiler,
-            include_flags,
-            opaque_probe_source(header, type_name),
-        )
-        if result.returncode == 0:
-            failures.append(f"opaque probe {type_name} ({header}) unexpectedly compiled")
-        elif not matches_any(result.stderr, INCOMPLETE_MARKERS):
-            detail = result.stderr.strip() or f"exit {result.returncode}"
-            failures.append(
-                f"opaque probe {type_name} ({header}) failed without incomplete-type error:\n{detail}"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(
+            executor.map(
+                lambda probe: run_compiler(compiler, include_flags, probe[2]),
+                probes,
             )
-
-    for header in PRIVATE_HEADERS:
-        probe_count += 1
-        result = run_compiler(
-            compiler,
-            include_flags,
-            private_header_probe_source(header),
         )
-        if result.returncode == 0:
-            failures.append(f"private header probe {header} unexpectedly compiled")
-        elif not matches_any(result.stderr, MISSING_HEADER_MARKERS):
-            detail = result.stderr.strip() or f"exit {result.returncode}"
-            failures.append(
-                f"private header probe {header} failed without missing-header error:\n{detail}"
-            )
 
-    return failures, probe_count
+    for (kind, label, _), result in zip(probes, results):
+        error = evaluate_probe(kind, label, result)
+        if error is not None:
+            failures.append(error)
+
+    return failures, len(probes)
 
 
 def parse_args(argv):

@@ -33,13 +33,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-typedef void (*GrammarTestFn)(const GrammarArgs*);
-
-typedef struct {
-    const char* name;
-    GrammarTestFn fn;
-} GrammarCase;
-
 /**
  * execute one ex command line inside the test fixture arena.
  *
@@ -955,26 +948,161 @@ static void test_provider_contract(const GrammarArgs* args) {
     gfx_destroy(&fx);
 }
 
-static const GrammarCase CASES[] = {
-    { "capture_name_mapping", test_capture_name_mapping },
-    { "highlight_spans_and_precedence", test_hl_precedence },
-    { "highlight_dotted_fallback_and_escapes", test_hl_fallback_escapes },
-    { "highlight_spans_are_flat_and_utf8_safe", test_hl_flat_utf8 },
-    { "highlight_viewport_range", test_hl_viewport },
-    { "tsinput_over_fragmented_buffer", test_tsinput_fragmented },
-    { "budgeted_parse_resumes", test_budgeted_parse_resumes },
-    { "incremental_edit_cases", test_incremental_edit_cases },
-    { "undo_chain_in_one_step_list", test_undo_chain_batch },
-    { "desync_drops_tree_and_recovers", test_desync_recovers },
-    { "registry_detection_precedence", test_detect_precedence },
-    { "generic_lexer_yields_to_grammar", test_generic_yields },
-    { "directive_errors", test_directive_errors },
-    { "query_errors_and_ignored_predicates", test_query_errors },
-    { "rendering_colors_and_stale_tree", test_render_stale_tree },
-    { "home_expansion_and_default_highlights", test_home_default_hl },
-    { "completion_lists_user_languages", test_complete_languages },
-    { "reload_resets_tree", test_reload_resets_tree },
-    { "highlight_provider_contract", test_provider_contract },
+static GrammarArgs GRAMMAR_ARGS = { 0 };
+
+/**
+ * run capture name mapping test case.
+ */
+static void run_capture_mapping(void) {
+    test_capture_name_mapping(&GRAMMAR_ARGS);
+}
+
+/**
+ * run highlight precedence test case.
+ */
+static void run_hl_precedence(void) {
+    test_hl_precedence(&GRAMMAR_ARGS);
+}
+
+/**
+ * run highlight fallback escapes test case.
+ */
+static void run_hl_fallback_escapes(void) {
+    test_hl_fallback_escapes(&GRAMMAR_ARGS);
+}
+
+/**
+ * run highlight flat utf-8 test case.
+ */
+static void run_hl_flat_utf8(void) {
+    test_hl_flat_utf8(&GRAMMAR_ARGS);
+}
+
+/**
+ * run highlight viewport test case.
+ */
+static void run_hl_viewport(void) {
+    test_hl_viewport(&GRAMMAR_ARGS);
+}
+
+/**
+ * run fragmented tree-sitter input test case.
+ */
+static void run_tsinput_fragmented(void) {
+    test_tsinput_fragmented(&GRAMMAR_ARGS);
+}
+
+/**
+ * run budgeted parse resume test case.
+ */
+static void run_budgeted_parse(void) {
+    test_budgeted_parse_resumes(&GRAMMAR_ARGS);
+}
+
+/**
+ * run incremental edit cases test.
+ */
+static void run_incremental_edits(void) {
+    test_incremental_edit_cases(&GRAMMAR_ARGS);
+}
+
+/**
+ * run undo chain batch test case.
+ */
+static void run_undo_chain_batch(void) {
+    test_undo_chain_batch(&GRAMMAR_ARGS);
+}
+
+/**
+ * run desync recovery test case.
+ */
+static void run_desync_recovers(void) {
+    test_desync_recovers(&GRAMMAR_ARGS);
+}
+
+/**
+ * run detection precedence test case.
+ */
+static void run_detect_precedence(void) {
+    test_detect_precedence(&GRAMMAR_ARGS);
+}
+
+/**
+ * run generic lexer yield test case.
+ */
+static void run_generic_yields(void) {
+    test_generic_yields(&GRAMMAR_ARGS);
+}
+
+/**
+ * run directive errors test case.
+ */
+static void run_directive_errors(void) {
+    test_directive_errors(&GRAMMAR_ARGS);
+}
+
+/**
+ * run query errors test case.
+ */
+static void run_query_errors(void) {
+    test_query_errors(&GRAMMAR_ARGS);
+}
+
+/**
+ * run stale tree rendering test case.
+ */
+static void run_render_stale_tree(void) {
+    test_render_stale_tree(&GRAMMAR_ARGS);
+}
+
+/**
+ * run default home highlights test case.
+ */
+static void run_home_default_hl(void) {
+    test_home_default_hl(&GRAMMAR_ARGS);
+}
+
+/**
+ * run language completion test case.
+ */
+static void run_complete_languages(void) {
+    test_complete_languages(&GRAMMAR_ARGS);
+}
+
+/**
+ * run reload resets tree test case.
+ */
+static void run_reload_resets_tree(void) {
+    test_reload_resets_tree(&GRAMMAR_ARGS);
+}
+
+/**
+ * run highlight provider contract test case.
+ */
+static void run_provider_contract(void) {
+    test_provider_contract(&GRAMMAR_ARGS);
+}
+
+static const TestCase CASES[] = {
+    { "capture_name_mapping", run_capture_mapping },
+    { "highlight_spans_and_precedence", run_hl_precedence },
+    { "highlight_dotted_fallback_and_escapes", run_hl_fallback_escapes },
+    { "highlight_spans_are_flat_and_utf8_safe", run_hl_flat_utf8 },
+    { "highlight_viewport_range", run_hl_viewport },
+    { "tsinput_over_fragmented_buffer", run_tsinput_fragmented },
+    { "budgeted_parse_resumes", run_budgeted_parse },
+    { "incremental_edit_cases", run_incremental_edits },
+    { "undo_chain_in_one_step_list", run_undo_chain_batch },
+    { "desync_drops_tree_and_recovers", run_desync_recovers },
+    { "registry_detection_precedence", run_detect_precedence },
+    { "generic_lexer_yields_to_grammar", run_generic_yields },
+    { "directive_errors", run_directive_errors },
+    { "query_errors_and_ignored_predicates", run_query_errors },
+    { "rendering_colors_and_stale_tree", run_render_stale_tree },
+    { "home_expansion_and_default_highlights", run_home_default_hl },
+    { "completion_lists_user_languages", run_complete_languages },
+    { "reload_resets_tree", run_reload_resets_tree },
+    { "highlight_provider_contract", run_provider_contract },
 };
 
 /**
@@ -990,17 +1118,13 @@ int main(int argc, char** argv) {
         return 2;
     }
     grammar_runtime_init();
-    GrammarArgs args = {
+    GRAMMAR_ARGS = (GrammarArgs){
         .module_path = argv[1],
         .highlights_path = argv[2],
         .abi_path = argv[3],
         .alias_path = argv[4],
     };
     u32 count = static_cast(u32, sizeof(CASES) / sizeof(CASES[0]));
-    for (u32 i = 0; i < count; i += 1U) {
-        CASES[i].fn(&args);
-        fprintf(stdout, "PASS %s\n", CASES[i].name);
-    }
-    fprintf(stdout, "Ran %u tests successfully.\n", count);
+    test_run_parallel(CASES, count, 4U);
     return 0;
 }

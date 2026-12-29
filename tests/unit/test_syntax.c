@@ -26,6 +26,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 constexpr u32 BIG_LINES = 20000;
 
@@ -1123,9 +1124,10 @@ static void test_open_save_detect(void) {
     char c_path[64];
     char txt_path[64];
     char other_path[64];
-    static_cast(void, snprintf(c_path, sizeof(c_path), "/tmp/novus-syntax-%d.c", 4242));
-    static_cast(void, snprintf(txt_path, sizeof(txt_path), "/tmp/novus-syntax-%d.txt", 4242));
-    static_cast(void, snprintf(other_path, sizeof(other_path), "/tmp/novus-syntax-%d-2.h", 4242));
+    i32 pid = static_cast(i32, getpid());
+    static_cast(void, snprintf(c_path, sizeof(c_path), "/tmp/novus-syntax-%d.c", pid));
+    static_cast(void, snprintf(txt_path, sizeof(txt_path), "/tmp/novus-syntax-%d.txt", pid));
+    static_cast(void, snprintf(other_path, sizeof(other_path), "/tmp/novus-syntax-%d-2.h", pid));
     write_file(c_path, "int x;\n");
     write_file(txt_path, "int x;\n");
     Fx fx = { 0 };
