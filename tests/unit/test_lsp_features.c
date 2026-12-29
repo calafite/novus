@@ -24,6 +24,8 @@
 #include "lsp/ui.h"
 #include "lsp_cmd.h"
 #include "lsp_test_internal.h"
+#include "complete.h"
+#include "snippet.h"
 #include "picker.h"
 #include "popup.h"
 #include "selection/selection.h"
@@ -898,6 +900,124 @@ static void test_trigger_and_signature(void) {
     fx_render(&env.fx);
     keys(&env.fx, "<Esc>");
     TEST_ASSERT(!lsp_ui_signature_open(env.fx.ws->lspui));
+    t_destroy(&env);
+}
+
+/**
+ * return an empty provider expansion for auto-off snippet delivery tests.
+ *
+ * @param context unused provider context.
+ * @param token unused provider token.
+ * @param out unused provider output.
+ * @return success without changing the output buffer.
+ */
+static ExecStatus expand_empty(void* context, u32 token, SnipExpansion* out) {
+    static_cast(void, context);
+    static_cast(void, token);
+    static_cast(void, out);
+    return STATUS_OK;
+}
+
+/**
+ * report whether the configured fake server has no outstanding request.
+ *
+ * @param env fixture owning the lsp connection.
+ * @return true after every request has received a reply.
+ */
+static bool server_idle(const T* env) {
+    LspServerInfo info = { 0 };
+    if (!lsp_server_info(env->fx.ws->lsp, 0U, &info)) {
+        return false;
+    }
+    return info.pending_count == 0U;
+}
+
+/**
+ * suppress snippet delivery after an auto-off at-sign lsp trigger reply.
+ */
+static void test_trigger_auto_off(void) {
+    T env = { 0 };
+    t_init(&env, "--enc=utf-8 --caps=all --trigger=@");
+    t_open(&env, "a.fk", "\n");
+    wait_open(&env);
+    resp(&env, "textDocument_completion", "#delay 100\n[]");
+    TEST_ASSERT(ex(&env, "set auto_completion") == STATUS_OK);
+    keys(&env.fx, "i@");
+    WAIT_UNTIL(&env, log_count(&env, "textDocument/completion") == 1U);
+    TEST_ASSERT(ex(&env, "set noauto_completion") == STATUS_OK);
+    SnipSpec spec = {
+        .name = SLICE_LIT("header"),
+        .expand = expand_empty,
+    };
+    u32 id = 0U;
+    u32 old_token = 0U;
+    TEST_ASSERT(snip_reg_put(env.fx.ws->snippets, &spec, &id, &old_token) == STATUS_OK);
+    WAIT_UNTIL(&env, server_idle(&env));
+    TEST_ASSERT(!env.fx.ws->comp.open);
+    t_destroy(&env);
+}
+
+/**
+ * keep server triggers working without auto-completion while offering no snippets.
+ */
+static void test_trigger_lsp_only(void) {
+    T env = { 0 };
+    t_init(&env, "--enc=utf-8 --caps=all --trigger=@");
+    t_open(&env, "a.fk", "\n");
+    wait_open(&env);
+    TEST_ASSERT(!env.fx.ws->options.auto_completion);
+    const SnipSpec spec = { .name = SLICE_LIT("header"), .expand = expand_empty };
+    u32 id = 0U;
+    u32 old_token = 0U;
+    TEST_ASSERT(snip_reg_put(env.fx.ws->snippets, &spec, &id, &old_token) == STATUS_OK);
+    resp(&env, "textDocument_completion", "[{\"label\":\"member\"}]");
+    keys(&env.fx, "i@");
+    WAIT_UNTIL(&env, env.fx.ws->comp.open);
+    TEST_ASSERT(comp_item_count(&env.fx.ws->comp) == 1U);
+    TEST_ASSERT(!comp_snippet_selected(env.fx.ws));
+    t_destroy(&env);
+}
+
+/**
+ * offer server items and snippets together when both use the typed trigger.
+ */
+static void test_trigger_merged(void) {
+    T env = { 0 };
+    t_init(&env, "--enc=utf-8 --caps=all --trigger=@");
+    t_open(&env, "a.fk", "\n");
+    wait_open(&env);
+    TEST_ASSERT(ex(&env, "set auto_completion") == STATUS_OK);
+    const SnipSpec spec = { .name = SLICE_LIT("header"), .expand = expand_empty };
+    u32 id = 0U;
+    u32 old_token = 0U;
+    TEST_ASSERT(snip_reg_put(env.fx.ws->snippets, &spec, &id, &old_token) == STATUS_OK);
+    resp(&env, "textDocument_completion", "[{\"label\":\"member\"}]");
+    keys(&env.fx, "i@");
+    WAIT_UNTIL(&env, comp_match_count(&env.fx.ws->comp) == 2U);
+    TEST_ASSERT(comp_snippet_selected(env.fx.ws));
+    t_destroy(&env);
+}
+
+/**
+ * ask the server after the pause when it does not declare the snippet trigger.
+ */
+static void test_trigger_server_joins(void) {
+    T env = { 0 };
+    t_init(&env, "--enc=utf-8 --caps=all");
+    t_open(&env, "a.fk", "\n");
+    wait_open(&env);
+    TEST_ASSERT(ex(&env, "set auto_completion") == STATUS_OK);
+    TEST_ASSERT(ex(&env, "set completion_min_chars 0") == STATUS_OK);
+    const SnipSpec spec = { .name = SLICE_LIT("header"), .expand = expand_empty };
+    u32 id = 0U;
+    u32 old_token = 0U;
+    TEST_ASSERT(snip_reg_put(env.fx.ws->snippets, &spec, &id, &old_token) == STATUS_OK);
+    resp(&env, "textDocument_completion", "[{\"label\":\"hello\"}]");
+    keys(&env.fx, "i@h");
+    TEST_ASSERT(comp_match_count(&env.fx.ws->comp) == 1U);
+    TEST_ASSERT(comp_tick(env.fx.ws, env.fx.now + FX_SECOND_NS) == STATUS_OK);
+    WAIT_UNTIL(&env, comp_match_count(&env.fx.ws->comp) == 2U);
+    TEST_ASSERT(comp_snippet_selected(env.fx.ws));
     t_destroy(&env);
 }
 
@@ -1826,6 +1946,10 @@ static const TestCase CASES[] = {
     { "completion_filter_snippet_incomplete", test_comp_snippet_incomplete },
     { "completion_stale_discarded", test_comp_stale_discarded },
     { "trigger_and_signature", test_trigger_and_signature },
+    { "snippet_trigger_auto_off", test_trigger_auto_off },
+    { "snippet_trigger_lsp_only", test_trigger_lsp_only },
+    { "snippet_trigger_merged", test_trigger_merged },
+    { "snippet_server_joins", test_trigger_server_joins },
     { "format", test_format },
     { "rename", test_rename },
     { "code_action_and_apply_edit", test_code_action_edit },

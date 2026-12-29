@@ -422,6 +422,8 @@ static void hover_look(
  */
 [[nodiscard]] static IconId item_icon(const CompState* comp, const CompItem* item, bool nerd) {
     switch (item->source) {
+    case COMP_SRC_SNIPPET:
+        return ICON_COMP_KEYWORD;
     case COMP_SRC_WORD:
         return ICON_COMP_TEXT;
     case COMP_SRC_PATH:

@@ -521,6 +521,9 @@ novus_editor = static_library(
         'src/editor/src/textedit.c',
         'src/editor/src/toggle_comment.c',
         'src/editor/src/comp_types.c',
+        'src/editor/src/snippet.c',
+        'src/editor/src/snippet_text.c',
+        'src/editor/src/snippet_accept.c',
         'src/editor/src/comp_paths.c',
         'src/editor/src/words.c',
         'src/editor/src/complete.c',
@@ -730,6 +733,12 @@ test_cmd_registry = executable(
     dependencies: [novus_editor_test_dep, novus_core_base_dep],
 )
 
+test_snippet = executable(
+    'test_snippet',
+    ['tests/unit/test_snippet.c'],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep],
+)
+
 test_overlay = executable(
     'test_overlay',
     ['tests/unit/test_overlay.c'],
@@ -900,6 +909,7 @@ test('workspace', test_workspace)
 test('workspace_ui', test_workspace_ui)
 test('ws_bus', test_ws_bus)
 test('cmd_registry', test_cmd_registry)
+test('snippet', test_snippet)
 test('overlay', test_overlay)
 test('inspect', test_inspect)
 test('command_lang', test_command_lang)

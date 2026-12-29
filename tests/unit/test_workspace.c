@@ -12,6 +12,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
+#include "snippet.h"
 #include "workspace_internal.h"
 #include "selection/selection.h"
 #include "term/layout.h"
@@ -1073,6 +1074,19 @@ static void test_quit_dirty(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify workspace construction owns an empty snippet registry through teardown.
+ */
+static void test_snippet_lifecycle(void) {
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "text", 8U, 40U);
+    TEST_ASSERT(fx.ws->snippets != nullptr);
+    u32 index = 0U;
+    SnipView view = { 0 };
+    TEST_ASSERT(!snip_reg_next(fx.ws->snippets, slice_empty(), &index, &view));
+    fx_destroy(&fx);
+}
+
 /** run every registered workspace test case once. */
 int main(void) {
     static const TestCase cases[] = {
@@ -1102,6 +1116,7 @@ int main(void) {
         { "views_on_different_buffers_do_not_remap", test_split_buffers },
         { "save_buffer_keeps_conflict_refusal", test_save_conflict },
         { "quit_check_counts_every_buffer", test_quit_dirty },
+        { "snippet_registry_lifecycle", test_snippet_lifecycle },
     };
     test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;

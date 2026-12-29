@@ -154,6 +154,7 @@ static bool bridge_focused_view(void* context, LspViewSnapshot* out_view) {
         .in_insert = workspace->modal.mode == MODE_INSERT,
         .in_editor_mode = in_editor,
         .comp_open = workspace->comp.open,
+        .comp_shareable = comp_snippet_selected(workspace),
         .comp_incomplete = workspace->comp.incomplete,
         .comp_path_mode = workspace->comp.path_mode,
         .show_inlay_hints = workspace->options.ui.inlay_hints,

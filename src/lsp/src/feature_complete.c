@@ -822,11 +822,12 @@ void lfeat_on_signature(Lsp* lsp, u32 server_index, const LspPending* pending, y
     const LspServer* server = &lsp->servers[static_cast(u32, document->server) - 1U];
     bool word = is_word_scalar(scalar);
     bool retrigger = view.comp_open && view.comp_incomplete;
+    const bool can_request = !view.comp_open || view.comp_shareable;
     if (retrigger && !view.comp_path_mode) {
         if (word) {
             TRY(request_completion(lsp, TRIGGER_KIND_INCOMPLETE, 0));
         }
-    } else if (!view.comp_open && is_trigger(server->completion_triggers, scalar)) {
+    } else if (can_request && is_trigger(server->completion_triggers, scalar)) {
         TRY(request_completion(lsp, TRIGGER_KIND_CHARACTER, scalar));
     }
     if (scalar == ')') {

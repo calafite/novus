@@ -6,6 +6,7 @@
 #pragma once
 
 #include "core/types.h"
+#include "comp_types.h"
 #include "editor.h"
 #include "workspace.h"
 
@@ -20,6 +21,8 @@ typedef struct {
     u32 word_back;
     u32 path_len;
     u32 path_back;
+    u32 snip_back;
+    bool snip_at;
 } CompCursor;
 
 constexpr u32 COMP_WORD_SCAN_MAX = 256;
@@ -133,3 +136,11 @@ i32 comp_timeout_ms(const Workspace* workspace, u64 now_ns);
  * @param down true to move toward later items, false toward earlier items.
  */
 void comp_move(Workspace* workspace, bool down);
+
+/**
+ * reports whether the selected completion candidate is a snippet.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return true when a snippet is selected, false for other sources or no selection.
+ */
+[[nodiscard]] bool comp_snippet_selected(const Workspace* workspace);

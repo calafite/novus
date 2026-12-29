@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "session.h"
 
@@ -17,6 +17,7 @@ static constexpr u32 SESSION_INITIAL_POOL_CAP = 8;
 
 struct Session {
     Allocator allocator;
+    u64 next_buffer_identity;
     SlabPool* buffers;
     SlabPool* views;
     SlabPool* splits;
@@ -140,6 +141,7 @@ static void destroy_pools(Session* session) {
     Session* session = nullptr;
     TRY(allocator_new(allocator, Session, &session));
     session->allocator = allocator;
+    session->next_buffer_identity = 1U;
     jumps_init(&session->jumps, allocator);
     ExecStatus status = change_set_create(allocator, &session->changes);
     if (status == STATUS_OK) {
@@ -255,6 +257,9 @@ void session_detach_obs(BufferSlot* slot) {
 [[nodiscard]] ExecStatus session_alloc_slot(Session* session, BufferId* out_id) {
     assert(session != nullptr);
     assert(out_id != nullptr);
+    if (session->next_buffer_identity == UINT64_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
     u32 slot_idx = 0;
     TRY(slab_alloc(session->buffers, &slot_idx));
     BufferSlot* slot = slab_get(session->buffers, slot_idx);
@@ -280,9 +285,30 @@ void session_detach_obs(BufferSlot* slot) {
         return status;
     }
     slot->real_path = nullptr;
+    slot->identity = session->next_buffer_identity;
+    session->next_buffer_identity += 1U;
     words_init(&slot->words, session->allocator);
     gsign_slot_init(&slot->signs);
     *out_id = (BufferId){ .raw = slot_idx };
+    return STATUS_OK;
+}
+
+/**
+ * assign a fresh identity to a live buffer slot after its buffer is replaced.
+ *
+ * @param session owner of the buffer slab.
+ * @param buffer live buffer identifier.
+ * @return success or overflow when identities are exhausted.
+ */
+[[nodiscard]] ExecStatus session_refresh_identity(Session* session, BufferId buffer) {
+    assert(session != nullptr);
+    assert(session_buffer_live(session, buffer.raw));
+    if (session->next_buffer_identity == UINT64_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    BufferSlot* slot = slab_get(session->buffers, buffer.raw);
+    slot->identity = session->next_buffer_identity;
+    session->next_buffer_identity += 1U;
     return STATUS_OK;
 }
 

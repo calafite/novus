@@ -14,6 +14,7 @@
 #include "fault_allocator.h"
 #include "grammar/grammar.h"
 #include "lsp/lsp.h"
+#include "snippet.h"
 #include "test_harness.h"
 #include "workspace.h"
 #include "workspace_internal.h"
@@ -63,6 +64,21 @@ static bool slice_has(ByteSlice haystack, const char* needle) {
 }
 
 /**
+ * return a successful empty provider for inspect registry setup.
+ *
+ * @param context unused provider context.
+ * @param token unused provider token.
+ * @param out unused expansion output.
+ * @return success status.
+ */
+static ExecStatus inspect_snippet(void* context, u32 token, SnipExpansion* out) {
+    static_cast(void, context);
+    static_cast(void, token);
+    static_cast(void, out);
+    return STATUS_OK;
+}
+
+/**
  * seed the focused scratch buffer with non-empty text so it is not auto-closed.
  *
  * @param workspace active workspace handle.
@@ -106,6 +122,7 @@ static void test_inspect_all_sections(void) {
     TEST_ASSERT(slice_has(body, "[overlays]"));
     TEST_ASSERT(slice_has(body, "[lsp]"));
     TEST_ASSERT(slice_has(body, "[grammars]"));
+    TEST_ASSERT(slice_has(body, "[snippets]"));
     if (lsp_supported()) {
         TEST_ASSERT(slice_has(body, "supported: yes"));
     } else {
@@ -187,6 +204,40 @@ static void test_inspect_sections(void) {
 }
 
 /**
+ * verify :inspect snippets lists registered definitions only.
+ */
+static void test_inspect_snippets(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &scratch) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), scratch, open, &ws) == STATUS_OK);
+    seed_focused(ws);
+    SnipSpec spec = {
+        .name = SLICE_LIT("headers"),
+        .lang = SLICE_LIT("c"),
+        .owner = 7U,
+        .expand = inspect_snippet,
+    };
+    u32 id = 0U;
+    u32 old_token = 0U;
+    TEST_ASSERT(snip_reg_put(ws->snippets, &spec, &id, &old_token) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(ws, scratch, SLICE_LIT(":inspect snippets")) == STATUS_OK);
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(fault_allocator_iface(&fault), 0U, &text) == STATUS_OK);
+    read_focused(ws, text);
+    TEST_ASSERT(slice_has(byte_buffer_slice(text), "[snippets]"));
+    TEST_ASSERT(slice_has(byte_buffer_slice(text), "headers lang=c owner=7"));
+    TEST_ASSERT(!slice_has(byte_buffer_slice(text), "[grammars]"));
+    byte_buffer_destroy(text);
+    ws_destroy(ws);
+    arena_destroy(scratch);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * verify repeated :inspect calls reuse *inspect* without growing buffer count.
  */
 static void test_inspect_reuse(void) {
@@ -254,6 +305,7 @@ int main(void) {
     const TestCase cases[] = {
         { "inspect_all_sections", test_inspect_all_sections },
         { "inspect_focused_sections", test_inspect_sections },
+        { "inspect_snippets", test_inspect_snippets },
         { "inspect_reuse_and_recreate", test_inspect_reuse },
         { "inspect_invalid_args", test_inspect_invalid_args },
     };

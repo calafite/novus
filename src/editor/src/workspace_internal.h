@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -13,6 +13,7 @@
 #include "comp_types.h"
 #include "gitsigns.h"
 #include "grammar_install.h"
+#include "snippet.h"
 #include "keymap.h"
 #include "mouse.h"
 #include "picker.h"
@@ -220,6 +221,7 @@ struct Workspace {
     Allocator allocator;
     WsBus* bus;
     CommandRegistry* commands;
+    SnipRegistry* snippets;
     OverlayStack* overlays;
     struct ScriptBridge* script;
     struct GrepJob* grep;
