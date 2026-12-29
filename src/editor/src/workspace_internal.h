@@ -217,6 +217,7 @@ struct Workspace {
     Allocator allocator;
     WsBus* bus;
     CommandRegistry* commands;
+    OverlayStack* overlays;
     WsSubs subs;
     Session* session;
     MsgLog* msg_log;
@@ -245,6 +246,7 @@ struct Workspace {
     ModalState modal;
     FrameTiming timing;
     ViewportDims view_dims;
+    RenderCursor overlay_cursor;
 };
 
 /**

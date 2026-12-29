@@ -694,6 +694,88 @@ static void hover_look(
 }
 
 /**
+ * build the default popup drawing pen for the focused view.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param grid target cell grid, must not be null.
+ * @return initialized popup drawing pen.
+ */
+[[nodiscard]] static Pen make_popup_pen(const Workspace* workspace, CellGrid* grid) {
+    const View* view = ws_focused_view_const(workspace);
+    return (Pen){
+        .grid = grid,
+        .foreground = theme_role_color(workspace->theme, THEME_ROLE_PICKER_FG),
+        .background = theme_role_color(workspace->theme, THEME_ROLE_PICKER_BG),
+        .width_mode = view->cfg.width_mode,
+    };
+}
+
+/**
+ * renders the active LSP hover popup near cursor when cursor is visible.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param grid target cell grid to draw into, must not be null.
+ * @param cursor cursor cell coordinates and visibility state.
+ * @return status ok on success, or a grid write error.
+ */
+[[nodiscard]] ExecStatus popup_render_hover(
+    const Workspace* workspace,
+    CellGrid* grid,
+    RenderCursor cursor
+) {
+    if (!cursor.visible || !lsp_ui_hover_open(workspace->lspui)) {
+        return STATUS_OK;
+    }
+    Pen pen = make_popup_pen(workspace, grid);
+    return render_hover(workspace, &pen, cursor);
+}
+
+/**
+ * renders the insert-mode completion popup near cursor when cursor is visible.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param grid target cell grid to draw into, must not be null.
+ * @param cursor cursor cell coordinates and visibility state.
+ * @param hits hit map receiving HIT_POPUP_ITEM regions.
+ * @return status ok on success, or a grid or hit-map error.
+ */
+[[nodiscard]] ExecStatus popup_render_completion(
+    const Workspace* workspace,
+    CellGrid* grid,
+    RenderCursor cursor,
+    HitMap* hits
+) {
+    if (!cursor.visible || workspace->modal.mode != MODE_INSERT) {
+        return STATUS_OK;
+    }
+    if (!workspace->comp.open) {
+        return STATUS_OK;
+    }
+    Pen pen = make_popup_pen(workspace, grid);
+    return render_completion(workspace, &pen, cursor, hits);
+}
+
+/**
+ * renders the LSP signature help popup near cursor when cursor is visible.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param grid target cell grid to draw into, must not be null.
+ * @param cursor cursor cell coordinates and visibility state.
+ * @return status ok on success, or a grid write error.
+ */
+[[nodiscard]] ExecStatus popup_render_signature(
+    const Workspace* workspace,
+    CellGrid* grid,
+    RenderCursor cursor
+) {
+    if (!cursor.visible || !lsp_ui_signature_open(workspace->lspui)) {
+        return STATUS_OK;
+    }
+    Pen pen = make_popup_pen(workspace, grid);
+    return render_signature(workspace, &pen, cursor);
+}
+
+/**
  * renders open hover, completion, and signature popups near the cursor cell.
  *
  * @param workspace active workspace, must not be null.
@@ -714,13 +796,7 @@ static void hover_look(
     if (workspace->modal.mode == MODE_COMMAND) {
         return STATUS_OK;
     }
-    const View* view = ws_focused_view_const(workspace);
-    Pen pen = {
-        .grid = grid,
-        .foreground = theme_role_color(workspace->theme, THEME_ROLE_PICKER_FG),
-        .background = theme_role_color(workspace->theme, THEME_ROLE_PICKER_BG),
-        .width_mode = view->cfg.width_mode,
-    };
+    Pen pen = make_popup_pen(workspace, grid);
     ExecStatus status = STATUS_OK;
     if (lsp_ui_signature_open(workspace->lspui)) {
         status = render_signature(workspace, &pen, cursor);

@@ -13,7 +13,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
-#include "popup.h"
+#include "overlay.h"
 #include "selection/cursor.h"
 #include "selection/selection.h"
 #include "term/grid.h"
@@ -211,13 +211,8 @@
     if (workspace->tree.focused && workspace->modal.mode != MODE_COMMAND) {
         out_cursor->visible = false;
     }
-    if (workspace->modal.mode == MODE_COMMAND) {
-        TRY(render_cmd_bar(workspace, grid, out_cursor));
-        return popup_render_prompt(workspace, grid, workspace->mouse.hits);
-    }
-    if (workspace->modal.mode == MODE_PICKER) {
-        return render_picker_box(workspace, grid, out_cursor);
-    }
-    TRY(popup_render(workspace, grid, *out_cursor, workspace->mouse.hits));
-    return popup_render_which_key(workspace, grid, frame);
+    workspace->overlay_cursor = *out_cursor;
+    TRY(overlay_stack_render(workspace->overlays, grid, frame));
+    *out_cursor = workspace->overlay_cursor;
+    return STATUS_OK;
 }

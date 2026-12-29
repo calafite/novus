@@ -4,6 +4,7 @@
  * modified: 2026-12-28
  */
 #include "workspace_internal.h"
+#include "overlay.h"
 
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -89,6 +90,28 @@ static constexpr u64 WS_MMAP_THRESHOLD = 256ULL * 1024ULL;
 [[nodiscard]] const CommandRegistry* ws_commands_const(const Workspace* workspace) {
     assert(workspace != nullptr);
     return workspace->commands;
+}
+
+/**
+ * return the mutable overlay stack owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return mutable overlay stack handle.
+ */
+[[nodiscard]] OverlayStack* ws_overlays(Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->overlays;
+}
+
+/**
+ * return the read-only overlay stack owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return read-only overlay stack handle.
+ */
+[[nodiscard]] const OverlayStack* ws_overlays_const(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->overlays;
 }
 
 /**
@@ -1725,6 +1748,8 @@ void ws_destroy(Workspace* workspace) {
     reg_destroy(&workspace->regs);
     cmd_reg_destroy(workspace->commands);
     workspace->commands = nullptr;
+    overlay_stack_destroy(workspace->overlays);
+    workspace->overlays = nullptr;
     ws_bus_destroy(workspace->bus);
     workspace->bus = nullptr;
     allocator_delete(allocator, Workspace, workspace);
@@ -1780,6 +1805,8 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(attach_bus_obs(workspace));
     TRY(cmd_reg_create(workspace->allocator, &workspace->commands));
     TRY(ex_register_builtins(workspace->commands));
+    TRY(overlay_stack_create(workspace->allocator, &workspace->overlays));
+    TRY(overlay_register_ws(workspace));
     TRY(byte_buffer_create(workspace->allocator, 0, &workspace->job.structural.text));
     TRY(sel_set_create(workspace->allocator, &workspace->prompt.orig_sel));
     TRY(sel_set_create(workspace->allocator, &workspace->job.structural.src));

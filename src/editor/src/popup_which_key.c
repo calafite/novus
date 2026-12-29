@@ -859,6 +859,31 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
 }
 
 /**
+ * report whether the which-key prefix or register preview popup is active.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return true when which-key should be rendered for the current state.
+ */
+[[nodiscard]] bool popup_which_key_active(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    if (!workspace->options.ui.which_key || workspace->tree.focused) {
+        return false;
+    }
+    if (lsp_ui_hover_open(workspace->lspui)) {
+        return false;
+    }
+    if (workspace->modal.mode != MODE_NORMAL && workspace->modal.mode != MODE_SELECT) {
+        return false;
+    }
+    if (workspace->modal.pending == PENDING_REGISTER) {
+        return true;
+    }
+    KeymapId map = KEYMAP_NORMAL;
+    ByteSlice title = slice_empty();
+    return which_key_prefix_info(workspace->modal.pending, &map, &title);
+}
+
+/**
  * renders the which-key prefix or register preview popup when pending.
  *
  * @param workspace active workspace, must not be null.
@@ -874,13 +899,7 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
     assert(workspace != nullptr);
     assert(grid != nullptr);
     assert(scratch != nullptr);
-    if (!workspace->options.ui.which_key || workspace->tree.focused) {
-        return STATUS_OK;
-    }
-    if (lsp_ui_hover_open(workspace->lspui)) {
-        return STATUS_OK;
-    }
-    if (workspace->modal.mode != MODE_NORMAL && workspace->modal.mode != MODE_SELECT) {
+    if (!popup_which_key_active(workspace)) {
         return STATUS_OK;
     }
     const View* view = ws_focused_view_const(workspace);

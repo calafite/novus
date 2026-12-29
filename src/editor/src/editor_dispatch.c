@@ -20,6 +20,7 @@
 #include "keymap.h"
 #include "lsp_cmd.h"
 #include "mouse.h"
+#include "overlay.h"
 #include "picker.h"
 #include "popup.h"
 #include "registers.h"
@@ -1007,25 +1008,15 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
     workspace->modal.save_armed = false;
     workspace->msg_log->message_len = 0U;
 
-    switch (workspace->modal.mode) {
-    case MODE_COMMAND:
-        return ex_prompt_key(workspace, frame, event);
-    case MODE_PICKER:
-        return picker_handle_key(workspace, frame, event);
-    case MODE_NORMAL:
-    case MODE_SELECT:
-    case MODE_INSERT:
-        break;
+    bool consumed = false;
+    TRY(overlay_stack_dispatch(workspace->overlays, event, frame, &consumed));
+    if (consumed) {
+        return STATUS_OK;
     }
-
     if (workspace->tree.focused) {
         return tree_handle_key(workspace, frame, event);
     }
     const KeyChord chord = keymap_chord_from_event(event);
-    ExecStatus popup_status = STATUS_OK;
-    if (popup_key(context, &chord, &popup_status)) {
-        return popup_status;
-    }
     const ExecStatus status = dispatch_key(context, &chord, &dispatch);
     if (status == STATUS_OK && workspace->modal.pending != PENDING_NONE) {
         workspace->modal.quit_armed = dispatch.quit_was;
@@ -1055,11 +1046,15 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
     assert(frame != nullptr);
 
     Workspace* workspace = context->ws;
+    bool consumed = false;
+    TRY(overlay_stack_dispatch(workspace->overlays, event, frame, &consumed));
+    if (consumed) {
+        return STATUS_OK;
+    }
     switch (workspace->modal.mode) {
     case MODE_COMMAND:
-        return ex_prompt_key(workspace, frame, event);
     case MODE_PICKER:
-        return picker_handle_key(workspace, frame, event);
+        return STATUS_OK;
     case MODE_NORMAL:
     case MODE_SELECT:
         ws_set_message(workspace, "paste ignored outside insert mode");

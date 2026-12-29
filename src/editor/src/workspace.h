@@ -36,6 +36,7 @@ constexpr u32 PROMPT_HIST_CAP = 32;
 typedef struct Workspace Workspace;
 typedef struct WsBus WsBus;
 typedef struct CommandRegistry CommandRegistry;
+typedef struct OverlayStack OverlayStack;
 typedef struct BufferSlot BufferSlot;
 typedef struct View View;
 typedef struct SplitNode SplitNode;
@@ -358,6 +359,22 @@ WsOptions ws_options_default(void);
  * @return read-only command registry handle.
  */
 [[nodiscard]] const CommandRegistry* ws_commands_const(const Workspace* workspace);
+
+/**
+ * return the mutable overlay stack owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return mutable overlay stack handle.
+ */
+[[nodiscard]] OverlayStack* ws_overlays(Workspace* workspace);
+
+/**
+ * return the read-only overlay stack owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return read-only overlay stack handle.
+ */
+[[nodiscard]] const OverlayStack* ws_overlays_const(const Workspace* workspace);
 
 /**
  * allocate and initialize a workspace opening multiple files, deduplicating identical real paths.

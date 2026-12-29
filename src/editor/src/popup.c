@@ -56,7 +56,7 @@
  * @param chord key chord to dispatch, must not be null.
  * @return true when the hover popup consumed the key.
  */
-static bool hover_key(Workspace* workspace, const KeyChord* chord) {
+bool popup_hover_key(Workspace* workspace, const KeyChord* chord) {
     LspHoverView hover = lsp_ui_hover(workspace->lspui);
     u32 lines = popup_line_count(hover.text);
     u32 page = POPUP_HOVER_ROWS_MAX / 2U;
@@ -95,15 +95,29 @@ static bool hover_key(Workspace* workspace, const KeyChord* chord) {
 }
 
 /**
+ * handles key input while signature help is open outside insert mode.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param chord key chord to dispatch, must not be null.
+ * @return true when signature help consumed the key.
+ */
+bool popup_signature_key(Workspace* workspace, const KeyChord* chord) {
+    if (workspace->modal.mode == MODE_INSERT || !lsp_ui_signature_open(workspace->lspui)) {
+        return false;
+    }
+    lsp_ui_close_signature(workspace->lspui);
+    return chord->code == KEY_ESC;
+}
+
+/**
  * handles key input while the completion popup is open in insert mode.
  *
- * @param edit active edit context, must not be null.
+ * @param workspace active workspace, must not be null.
  * @param chord key chord to dispatch, must not be null.
  * @param status output receiving acceptance status when applied, must not be null.
  * @return true when the completion popup consumed the key.
  */
-static bool completion_key(EditCtx* edit, const KeyChord* chord, ExecStatus* status) {
-    Workspace* workspace = edit->ws;
+bool popup_completion_key(Workspace* workspace, const KeyChord* chord, ExecStatus* status) {
     *status = STATUS_OK;
     if (chord->code == KEY_ESC) {
         comp_close(workspace);
@@ -139,17 +153,14 @@ static bool completion_key(EditCtx* edit, const KeyChord* chord, ExecStatus* sta
 bool popup_key(EditCtx* edit, const KeyChord* chord, ExecStatus* status) {
     Workspace* workspace = edit->ws;
     *status = STATUS_OK;
-    if (lsp_ui_hover_open(workspace->lspui) && hover_key(workspace, chord)) {
+    if (lsp_ui_hover_open(workspace->lspui) && popup_hover_key(workspace, chord)) {
         return true;
     }
-    if (workspace->modal.mode != MODE_INSERT && lsp_ui_signature_open(workspace->lspui)) {
-        lsp_ui_close_signature(workspace->lspui);
-        if (chord->code == KEY_ESC) {
-            return true;
-        }
+    if (popup_signature_key(workspace, chord)) {
+        return true;
     }
     if (workspace->modal.mode == MODE_INSERT && workspace->comp.open) {
-        return completion_key(edit, chord, status);
+        return popup_completion_key(workspace, chord, status);
     }
     return false;
 }
