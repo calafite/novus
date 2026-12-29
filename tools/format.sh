@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# author: Walter Linhares
+# created: 2026-12-10
+# modified: 2026-12-29
 # formats novus c sources with clang-format.
 #
 # usage:

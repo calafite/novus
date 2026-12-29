@@ -34,10 +34,10 @@ Run the architecture and style verification gates directly or through Meson:
 python3 tools/check_conventions.py --all --check-dag
 python3 tools/check_encapsulation.py
 meson test -C build conventions encapsulation
-python3 -m unittest tests/test_source_headers.py tests/test_conventions.py tests/test_encapsulation.py
+python3 -m unittest tests/test_source_headers.py tests/test_conventions.py tests/test_encapsulation.py tests/test_git_hooks.py
 ```
 
-`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length and parameter limits, banned constructs (including `no-ambient-heap`), and the acyclic module DAG across all 14 static libraries under `src/` (including `novus_script`). `tools/check_encapsulation.py` compiles 71 probes (2 positive standalone-header probes covering 53 public headers plus `AppConfig`, 44 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
+`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length, name, and parameter limits, line length, nesting depth, inline comments, banned constructs (including `no-ambient-heap`), and the acyclic module DAG across all 14 static libraries under `src/` (including `novus_script`). Pass `--script-paths` to validate script, git-hook, and `meson.build` headers, or `--check-emdash` to scan arbitrary files for em-dashes. `tools/check_encapsulation.py` compiles 71 probes (2 positive standalone-header probes covering 53 public headers plus `AppConfig`, 44 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
 
 Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sending code
 changes. Unit tests and the randomized fuzzers are expected to be clean:
@@ -58,8 +58,17 @@ disabling a test. New behavior needs a test, and a bug fix needs a test that fai
   lowercase module or area name such as `lsp`, `ui`, `config` or `ci` (`feat(lsp): add rename`,
   `fix: clamp empty selection`). Allowed types: `feat`, `fix`, `refactor`, `chore`, `style`,
   `test`, `ci`, `docs`, `perf`, `build`. Use lowercase, imperative mood and no trailing period.
-- The `commit-msg` hook in `tools/git-hooks/` rejects messages that do not match. It is active
-  once `core.hooksPath` is set (see Formatting below).
+- The `commit-msg` hook in `tools/git-hooks/` rejects messages that do not match Conventional
+  Commits, subjects ending in a period, em-dashes, and `Co-Authored-By:` trailers (case-insensitive).
+  It is active once `core.hooksPath` is set (see Formatting below).
+- The `pre-commit` hook in `tools/git-hooks/` is fail-closed and requires `python3`, `clang-format`,
+  and `clang-tidy` with a Clang `compile_commands.json` (`build-asan` or `build`, or
+  `NOVUS_COMPDB_DIR`). On staged files it runs em-dash checks (`--check-emdash`), script/hook/build
+  header checks (`--script-paths`), `clang-format`, conventions and DAG checks (`--check-dag`),
+  `clang-tidy` (including unused-header checks via `misc-include-cleaner`) on compiled `src/*.c`
+  files, and `tools/check_encapsulation.py` when public headers under `src/*/include/` change.
+  Generated files listed in `.clang-format-ignore` are skipped for formatting, convention, and
+  tidy checks.
 - CI runs clang-tidy (`.clang-tidy`) on the changed `src/*.c` files only, configuring its
   compile database with matching `clang-21`. `bugprone-*` and `clang-analyzer-*` findings fail the
   build, including `bugprone-branch-clone` and `bugprone-easily-swappable-parameters`

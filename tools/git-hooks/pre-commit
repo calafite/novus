@@ -1,29 +1,96 @@
 #!/usr/bin/env bash
-# pre-commit hook: formats staged c sources with clang-format before each commit.
-#
-# novus adopts clang-format gradually: a file is reformatted in full the first
-# time it is touched, so touched files converge on the house style without a
-# tree-wide reformat. generated files listed in .clang-format-ignore are skipped
-# automatically.
+# author: Walter Linhares
+# created: 2026-12-10
+# modified: 2026-12-29
+# pre-commit hook: enforce em-dash, script header, clang-format, conventions,
+# module DAG, clang-tidy, and encapsulation checks on staged files.
 #
 # install once from the repo root:
 #   git config core.hooksPath tools/git-hooks
 
 set -euo pipefail
 
-clang_format="${CLANG_FORMAT:-clang-format}"
-mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACM -- 'src/*.c' 'src/*.h' 'tests/*.c' 'tests/*.h')
-if [ "${#staged[@]}" -eq 0 ]; then
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+mapfile -t all_staged < <(git diff --cached --name-only --diff-filter=ACM)
+if [ "${#all_staged[@]}" -eq 0 ]; then
     exit 0
 fi
 
-dirty=0
-formatted=0
-if command -v "$clang_format" >/dev/null 2>&1; then
-    for file in "${staged[@]}"; do
-        [ -f "$file" ] || continue
-        # refuse to touch a file that also has unstaged changes, to avoid staging
-        # edits the author did not intend to commit.
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "pre-commit: python3 not found; cannot run required repository checks" >&2
+    exit 1
+fi
+
+declare -A ignored=()
+if [ -f .clang-format-ignore ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        if [ -n "$line" ] && [[ "$line" != \#* ]]; then
+            ignored["$line"]=1
+        fi
+    done < .clang-format-ignore
+fi
+
+declare -a emdash_staged=()
+declare -a script_staged=()
+declare -a format_staged=()
+declare -a src_staged=()
+declare -a tidy_candidates=()
+encap_changed=0
+
+for file in "${all_staged[@]}"; do
+    [ -f "$file" ] || continue
+    emdash_staged+=("$file")
+    if [ -n "${ignored["$file"]+x}" ]; then
+        continue
+    fi
+    case "$file" in
+        *.py | *.rb | *.sh | tools/git-hooks/* | meson.build | */meson.build)
+            script_staged+=("$file")
+            ;;
+    esac
+    case "$file" in
+        src/*.c | src/*.h | tests/*.c | tests/*.h)
+            format_staged+=("$file")
+            ;;
+    esac
+    case "$file" in
+        src/*.c | src/*.h)
+            src_staged+=("$file")
+            ;;
+    esac
+    case "$file" in
+        src/*.c)
+            tidy_candidates+=("$file")
+            ;;
+    esac
+    case "$file" in
+        src/*/include/*.h)
+            encap_changed=1
+            ;;
+    esac
+done
+
+if [ "${#emdash_staged[@]}" -gt 0 ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/check_conventions.py --check-emdash "${emdash_staged[@]}"
+fi
+
+if [ "${#script_staged[@]}" -gt 0 ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/check_conventions.py --script-paths "${script_staged[@]}"
+fi
+
+if [ "${#format_staged[@]}" -gt 0 ]; then
+    clang_format="${CLANG_FORMAT:-clang-format}"
+    if ! command -v "$clang_format" >/dev/null 2>&1; then
+        echo "pre-commit: $clang_format not found; install clang-format or set CLANG_FORMAT" >&2
+        exit 1
+    fi
+    dirty=0
+    formatted=0
+    for file in "${format_staged[@]}"; do
         if ! git diff --quiet -- "$file"; then
             echo "pre-commit: $file has unstaged changes; stage or stash them first" >&2
             dirty=1
@@ -38,23 +105,98 @@ if command -v "$clang_format" >/dev/null 2>&1; then
             echo "pre-commit: reformatted $file" >&2
         fi
     done
-else
-    echo "pre-commit: $clang_format not found; skipping format check" >&2
-fi
-
-if [ "$dirty" -ne 0 ]; then
-    exit 1
-fi
-if [ "$formatted" -ne 0 ]; then
-    echo "pre-commit: $formatted file(s) reformatted and re-staged" >&2
-fi
-
-mapfile -t src_staged < <(git diff --cached --name-only --diff-filter=ACM -- 'src/*.c' 'src/*.h')
-if [ "${#src_staged[@]}" -gt 0 ]; then
-    if command -v python3 >/dev/null 2>&1; then
-        python3 tools/check_conventions.py --paths "${src_staged[@]}" --check-dag
-    else
-        echo "pre-commit: python3 not found; skipping conventions check" >&2
+    if [ "$dirty" -ne 0 ]; then
+        exit 1
+    fi
+    if [ "$formatted" -ne 0 ]; then
+        echo "pre-commit: $formatted file(s) reformatted and re-staged" >&2
     fi
 fi
+
+if [ "${#src_staged[@]}" -gt 0 ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/check_conventions.py --paths "${src_staged[@]}" --check-dag
+fi
+
+if [ "${#tidy_candidates[@]}" -gt 0 ] && [ "${NOVUS_SKIP_TIDY:-0}" != "1" ]; then
+    clang_tidy="${CLANG_TIDY:-clang-tidy}"
+    if ! command -v "$clang_tidy" >/dev/null 2>&1; then
+        echo "pre-commit: $clang_tidy not found; install clang-tidy or set CLANG_TIDY" >&2
+        exit 1
+    fi
+    compdb_dir=""
+    if [ -n "${NOVUS_COMPDB_DIR:-}" ]; then
+        compdb_candidates=("$NOVUS_COMPDB_DIR")
+    else
+        compdb_candidates=("build-asan" "build")
+    fi
+    for candidate in "${compdb_candidates[@]}"; do
+        if [ ! -f "$candidate/compile_commands.json" ]; then
+            continue
+        fi
+        if PYTHONDONTWRITEBYTECODE=1 python3 - "$candidate/compile_commands.json" <<'PYEOF'
+import json
+import os
+import shlex
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    entries = json.load(handle)
+if not isinstance(entries, list) or not entries:
+    raise SystemExit(1)
+c_entries = [entry for entry in entries if entry.get("file", "").endswith(".c")]
+if not c_entries:
+    raise SystemExit(1)
+for entry in c_entries:
+    tokens = entry.get("arguments")
+    if not tokens:
+        command = entry.get("command", "")
+        if not command:
+            raise SystemExit(1)
+        tokens = shlex.split(command)
+    if not tokens:
+        raise SystemExit(1)
+    compiler = os.path.basename(tokens[0])
+    if compiler == "ccache" and len(tokens) > 1:
+        compiler = os.path.basename(tokens[1])
+    if not (compiler.startswith("clang") and not compiler.startswith("clang-tidy")):
+        raise SystemExit(1)
+raise SystemExit(0)
+PYEOF
+        then
+            compdb_dir="$candidate"
+            break
+        fi
+    done
+    if [ -z "$compdb_dir" ]; then
+        echo "pre-commit: no Clang compile_commands.json found; run CC=clang meson setup build-asan --buildtype=debug" >&2
+        exit 1
+    fi
+    mapfile -t tidy_files < <(
+        PYTHONDONTWRITEBYTECODE=1 python3 - "$compdb_dir/compile_commands.json" "${tidy_candidates[@]}" <<'PYEOF'
+import json
+import os
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    entries = json.load(handle)
+indexed = set()
+for entry in entries:
+    directory = entry.get("directory", "")
+    file_path = entry.get("file", "")
+    if directory and file_path:
+        indexed.add(os.path.realpath(os.path.join(directory, file_path)))
+for candidate in sys.argv[2:]:
+    if os.path.realpath(candidate) in indexed:
+        print(candidate)
+PYEOF
+    )
+    if [ "${#tidy_files[@]}" -gt 0 ]; then
+        "$clang_tidy" -p "$compdb_dir" --quiet "${tidy_files[@]}"
+    fi
+fi
+
+if [ "$encap_changed" -eq 1 ] && [ "${NOVUS_SKIP_ENCAP:-0}" != "1" ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/check_encapsulation.py
+fi
+
 exit 0

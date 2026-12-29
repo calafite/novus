@@ -122,6 +122,7 @@ jobs:
         run: >-
           python3 -m unittest tests/test_source_headers.py
           tests/test_conventions.py tests/test_encapsulation.py
+          tests/test_git_hooks.py
 
       - name: Check conventions and module DAG
         run: python3 tools/check_conventions.py --all --check-dag
