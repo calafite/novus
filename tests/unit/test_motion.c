@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -15,61 +15,90 @@
 #include "selection_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 
-static MotionSpec spec(MotionKind kind, uint32_t count, bool extend) {
+/**
+ * construct a motion specification with an empty target slice.
+ *
+ * @param kind motion kind to perform
+ * @param count repeat count for the motion
+ * @param extend whether to extend existing selection anchors
+ * @return initialized motion specification
+ */
+static MotionSpec spec(MotionKind kind, u32 count, bool extend) {
     return (MotionSpec){ .kind = kind, .count = count, .extend = extend, .target = slice_empty() };
 }
 
-static MotionSpec find_spec(MotionKind kind, uint32_t count, bool extend, const char* target) {
-    MotionSpec s = spec(kind, count, extend);
-    s.target = slice_from_cstr(target);
-    return s;
+/**
+ * construct a find or till motion specification targeting a C string.
+ *
+ * @param kind find or till motion kind
+ * @param count repeat count for matching target
+ * @param extend whether to extend existing selection anchors
+ * @param target null-terminated grapheme target string
+ * @return initialized motion specification
+ */
+static MotionSpec find_spec(MotionKind kind, u32 count, bool extend, const char* target) {
+    MotionSpec motion = spec(kind, count, extend);
+    motion.target = slice_from_cstr(target);
+    return motion;
 }
 
-static void motion_case_bytes(
-    uint32_t line,
-    ByteSlice text,
-    const Selection* in,
-    uint64_t in_count,
-    MotionSpec motion,
-    const Selection* out,
-    uint64_t out_count
-) {
+typedef struct {
+    ByteSlice text;
+    const Selection* input;
+    u64 input_count;
+    MotionSpec motion;
+    const Selection* output;
+    u64 output_count;
+} MotionCase;
+
+/**
+ * apply a motion to a raw-byte buffer fixture and assert the resulting selections.
+ *
+ * @param line source line number reported on failure
+ * @param item motion case inputs and expected output selections
+ */
+static void motion_case_bytes(u32 line, const MotionCase* item) {
     Buffer* buf = nullptr;
-    buf_from_bytes(&buf, text);
+    buf_from_bytes(&buf, item->text);
     SelectionSet* set = nullptr;
-    set_fill(&set, in, in_count, 0);
+    set_fill(&set, item->input, item->input_count, 0);
     MotionCtx ctx = make_ctx(buf);
-    TEST_ASSERT(motion_apply(&ctx, set, nullptr, motion) == STATUS_OK);
-    expect_set_at(line, set, out, out_count);
+    TEST_ASSERT(motion_apply(&ctx, set, nullptr, item->motion) == STATUS_OK);
+    expect_set_at(line, set, item->output, item->output_count);
     sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
-static void motion_case(
-    uint32_t line,
-    const char* text,
-    const Selection* in,
-    uint64_t in_count,
-    MotionSpec motion,
-    const Selection* out,
-    uint64_t out_count
-) {
-    motion_case_bytes(line, slice_from_cstr(text), in, in_count, motion, out, out_count);
+/**
+ * apply a motion to a C string buffer fixture and assert the resulting selections.
+ *
+ * @param line source line number reported on failure
+ * @param item motion case descriptor with text already populated
+ */
+static void motion_case(u32 line, const MotionCase* item) {
+    motion_case_bytes(line, item);
 }
 
-#define CASE(text, in, motion, out) \
+#define CASE(text_val, in, motion_val, out) \
     do { \
         const Selection in_sels[] = { in }; \
         const Selection out_sels[] = { out }; \
-        motion_case( \
-            (uint32_t)__LINE__, text, in_sels, sizeof(in_sels) / sizeof(Selection), motion, \
-            out_sels, sizeof(out_sels) / sizeof(Selection) \
-        ); \
+        const MotionCase item = { \
+            .text = slice_from_cstr(text_val), \
+            .input = in_sels, \
+            .input_count = sizeof(in_sels) / sizeof(Selection), \
+            .motion = motion_val, \
+            .output = out_sels, \
+            .output_count = sizeof(out_sels) / sizeof(Selection), \
+        }; \
+        motion_case(static_cast(u32, __LINE__), &item); \
     } while (0)
 
+/**
+ * verify horizontal character motions without extending selection anchors.
+ */
 static void test_left_right(void) {
     CASE("abcdef", fwd(0, 1), spec(MOTION_RIGHT, 1, false), fwd(1, 2));
     CASE("abcdef", fwd(0, 1), spec(MOTION_RIGHT, 3, false), fwd(3, 4));
@@ -85,6 +114,9 @@ static void test_left_right(void) {
     CASE("", pt(0), spec(MOTION_LEFT, 5, false), pt(0));
 }
 
+/**
+ * verify horizontal character motions extending across forward and backward anchors.
+ */
 static void test_left_right_extend(void) {
     CASE("abcdef", fwd(2, 3), spec(MOTION_RIGHT, 1, true), fwd(2, 4));
     CASE("abcdef", fwd(2, 3), spec(MOTION_RIGHT, 2, true), fwd(2, 5));
@@ -97,6 +129,9 @@ static void test_left_right_extend(void) {
     CASE("abcdef", fwd(4, 5), spec(MOTION_RIGHT, 5, true), fwd(4, 6));
 }
 
+/**
+ * verify horizontal motions respect ZWJ emoji, CJK, combining marks, and invalid UTF-8 bytes.
+ */
 static void test_graphemes(void) {
     const char* zwj = "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"
                       "b";
@@ -114,21 +149,45 @@ static void test_graphemes(void) {
     const char* combining = "e\xCC\x81x";
     CASE(combining, fwd(0, 3), spec(MOTION_RIGHT, 1, false), fwd(3, 4));
     CASE(combining, pt(1), spec(MOTION_RIGHT, 1, false), fwd(3, 4));
-    const uint8_t raw_bytes[] = { 0xFF, 'a', 0xC3, 0x28, 'z' };
+    const u8 raw_bytes[] = { 0xFF, 'a', 0xC3, 0x28, 'z' };
     ByteSlice raw = slice_from_parts(raw_bytes, sizeof(raw_bytes));
     const Selection raw_in[] = { fwd(0, 1) };
     const Selection raw_out1[] = { fwd(1, 2) };
-    MotionSpec right1 = spec(MOTION_RIGHT, 1, false);
-    motion_case_bytes((uint32_t)__LINE__, raw, raw_in, 1, right1, raw_out1, 1);
+    const MotionCase case_right1 = {
+        .text = raw,
+        .input = raw_in,
+        .input_count = 1,
+        .motion = spec(MOTION_RIGHT, 1, false),
+        .output = raw_out1,
+        .output_count = 1,
+    };
+    motion_case_bytes(static_cast(u32, __LINE__), &case_right1);
     const Selection raw_out3[] = { fwd(3, 4) };
-    MotionSpec right3 = spec(MOTION_RIGHT, 3, false);
-    motion_case_bytes((uint32_t)__LINE__, raw, raw_in, 1, right3, raw_out3, 1);
+    const MotionCase case_right3 = {
+        .text = raw,
+        .input = raw_in,
+        .input_count = 1,
+        .motion = spec(MOTION_RIGHT, 3, false),
+        .output = raw_out3,
+        .output_count = 1,
+    };
+    motion_case_bytes(static_cast(u32, __LINE__), &case_right3);
     const Selection raw_back_in[] = { fwd(3, 4) };
     const Selection raw_back_out[] = { fwd(2, 3) };
-    MotionSpec left1 = spec(MOTION_LEFT, 1, false);
-    motion_case_bytes((uint32_t)__LINE__, raw, raw_back_in, 1, left1, raw_back_out, 1);
+    const MotionCase case_left1 = {
+        .text = raw,
+        .input = raw_back_in,
+        .input_count = 1,
+        .motion = spec(MOTION_LEFT, 1, false),
+        .output = raw_back_out,
+        .output_count = 1,
+    };
+    motion_case_bytes(static_cast(u32, __LINE__), &case_left1);
 }
 
+/**
+ * verify overlapping selections merge after horizontal movement while tracking primary index.
+ */
 static void test_merge_after_motion(void) {
     const Selection in[] = { fwd(0, 1), fwd(1, 2), fwd(4, 5) };
     Buffer* buf = nullptr;
@@ -149,6 +208,9 @@ static void test_merge_after_motion(void) {
     buffer_destroy(buf);
 }
 
+/**
+ * verify vertical motions across short lines, empty lines, CRLF endings, and extend mode.
+ */
 static void test_vertical_basic(void) {
     const char* text = "abcdef\nab\nabcdef\n";
     CASE(text, fwd(4, 5), spec(MOTION_DOWN, 1, false), fwd(8, 9));
@@ -167,6 +229,9 @@ static void test_vertical_basic(void) {
     CASE("abcdef", fwd(2, 3), spec(MOTION_DOWN, 1, false), fwd(2, 3));
 }
 
+/**
+ * verify vertical column alignment across wide CJK glyphs, tabs, ZWJ emoji, and invalid bytes.
+ */
 static void test_vertical_columns(void) {
     CASE(
         "\xE6\x97\xA5"
@@ -190,14 +255,30 @@ static void test_vertical_columns(void) {
     );
     CASE("\tx\nabcdefghij\n", fwd(1, 2), spec(MOTION_DOWN, 1, false), fwd(7, 8));
     CASE("abcdefghij\n\tx\n", fwd(5, 6), spec(MOTION_DOWN, 1, false), fwd(12, 13));
-    const uint8_t raw_bytes[] = { 0xFF, 0xFE, 'A', '\n', 'a', 'b', 'c', 'd', 'e', 'f', 'g', '\n' };
+    const u8 raw_bytes[] = { 0xFF, 0xFE, 'A', '\n', 'a', 'b', 'c', 'd', 'e', 'f', 'g', '\n' };
     ByteSlice raw = slice_from_parts(raw_bytes, sizeof(raw_bytes));
     const Selection a_in[] = { fwd(2, 3) };
     const Selection a_out[] = { fwd(10, 11) };
-    motion_case_bytes((uint32_t)__LINE__, raw, a_in, 1, spec(MOTION_DOWN, 1, false), a_out, 1);
+    const MotionCase down_case = {
+        .text = raw,
+        .input = a_in,
+        .input_count = 1,
+        .motion = spec(MOTION_DOWN, 1, false),
+        .output = a_out,
+        .output_count = 1,
+    };
+    motion_case_bytes(static_cast(u32, __LINE__), &down_case);
     const Selection g_in[] = { fwd(8, 9) };
     const Selection g_out[] = { fwd(1, 2) };
-    motion_case_bytes((uint32_t)__LINE__, raw, g_in, 1, spec(MOTION_UP, 1, false), g_out, 1);
+    const MotionCase up_case = {
+        .text = raw,
+        .input = g_in,
+        .input_count = 1,
+        .motion = spec(MOTION_UP, 1, false),
+        .output = g_out,
+        .output_count = 1,
+    };
+    motion_case_bytes(static_cast(u32, __LINE__), &up_case);
     CASE(
         "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"
         "b\nabcdef\n",
@@ -205,6 +286,9 @@ static void test_vertical_columns(void) {
     );
 }
 
+/**
+ * verify vertical goal column persists across shorter lines and clears on horizontal motion.
+ */
 static void test_goal_column(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nab\nabcdef\n\nabcdef");
@@ -212,7 +296,7 @@ static void test_goal_column(void) {
     SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(4, 5)), 0);
     GoalCols goals = { 0 };
-    goal_cols_init(&goals, allocator_heap());
+    goal_cols_init(&goals, test_allocator());
     TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
     expect_set(set, SELS(fwd(8, 9)));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 4);
@@ -237,14 +321,17 @@ static void test_goal_column(void) {
     buffer_destroy(buf);
 }
 
-static void test_goal_column_multi_and_merge(void) {
+/**
+ * verify per-selection goal columns stay aligned when selections merge vertically.
+ */
+static void test_goal_col_merge(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcde\nab\nabcde\nabcde");
     MotionCtx ctx = make_ctx(buf);
     SelectionSet* set = nullptr;
     set_fill(&set, SELS(fwd(3, 4), fwd(9, 10), fwd(18, 19)), 2);
     GoalCols goals = { 0 };
-    goal_cols_init(&goals, allocator_heap());
+    goal_cols_init(&goals, test_allocator());
     TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
     expect_set(set, SELS(fwd(7, 8), fwd(15, 16), fwd(18, 19)));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 3);
@@ -254,7 +341,7 @@ static void test_goal_column_multi_and_merge(void) {
     expect_set(set, SELS(fwd(12, 13), fwd(15, 16), fwd(18, 19)));
     TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_DOWN, 1, false)) == STATUS_OK);
     expect_set(set, SELS(fwd(15, 16), fwd(18, 19)));
-    TEST_ASSERT(byte_buffer_length(goals.cols) == 2 * sizeof(uint32_t));
+    TEST_ASSERT(byte_buffer_length(goals.cols) == 2 * sizeof(u32));
     TEST_ASSERT(goal_cols_get(&goals, 0) == 0);
     TEST_ASSERT(goal_cols_get(&goals, 1) == 3);
     TEST_ASSERT(sel_set_primary_index(set) == 1);
@@ -263,6 +350,9 @@ static void test_goal_column_multi_and_merge(void) {
     buffer_destroy(buf);
 }
 
+/**
+ * verify goal column array remains synchronized with selection count after resorting.
+ */
 static void test_goal_column_resorts(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nabcdef\nabcdef");
@@ -270,19 +360,23 @@ static void test_goal_column_resorts(void) {
     SelectionSet* set = nullptr;
     set_fill(&set, SELS(bwd(1, 2), fwd(8, 9), fwd(18, 19)), 1);
     GoalCols goals = { 0 };
-    goal_cols_init(&goals, allocator_heap());
+    goal_cols_init(&goals, test_allocator());
     TEST_ASSERT(goal_cols_reset(&goals, 3) == STATUS_OK);
-    ((uint32_t*)byte_buffer_mutable_data(goals.cols))[0] = 10;
-    ((uint32_t*)byte_buffer_mutable_data(goals.cols))[1] = 20;
-    ((uint32_t*)byte_buffer_mutable_data(goals.cols))[2] = 30;
+    u32* col_data = reinterpret_cast(u32*, byte_buffer_mutable_data(goals.cols));
+    col_data[0] = 10;
+    col_data[1] = 20;
+    col_data[2] = 30;
     TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_UP, 1, true)) == STATUS_OK);
     TEST_ASSERT(sel_set_is_normalized(set));
-    TEST_ASSERT(byte_buffer_length(goals.cols) == sel_set_count(set) * sizeof(uint32_t));
+    TEST_ASSERT(byte_buffer_length(goals.cols) == sel_set_count(set) * sizeof(u32));
     goal_cols_destroy(&goals);
     sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
+/**
+ * verify word and big-word motions across ASCII words, punctuation, and boundaries.
+ */
 static void test_words_normal(void) {
     CASE("foo bar", fwd(0, 1), spec(MOTION_WORD_NEXT_START, 1, false), fwd(0, 4));
     CASE("foo bar", fwd(0, 4), spec(MOTION_WORD_NEXT_START, 1, false), fwd(4, 7));
@@ -306,7 +400,10 @@ static void test_words_normal(void) {
     CASE("foo.bar", fwd(0, 3), spec(MOTION_WORD_NEXT_END, 1, false), fwd(3, 4));
 }
 
-static void test_words_newlines_and_unicode(void) {
+/**
+ * verify word motions handle newlines, CRLF, unicode letters, CJK, emoji, and invalid bytes.
+ */
+static void test_words_unicode(void) {
     CASE("ab\ncd", fwd(0, 2), spec(MOTION_WORD_NEXT_START, 1, false), fwd(3, 5));
     CASE("ab\n\ncd", fwd(1, 2), spec(MOTION_WORD_NEXT_START, 1, false), fwd(4, 6));
     CASE("ab  \ncd", fwd(0, 1), spec(MOTION_WORD_NEXT_START, 1, false), fwd(0, 4));
@@ -322,13 +419,24 @@ static void test_words_newlines_and_unicode(void) {
         "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9 b", fwd(0, 1),
         spec(MOTION_WORD_NEXT_END, 1, false), fwd(1, 12)
     );
-    const uint8_t raw_bytes[] = { 'a', 0xFF, 'b', ' ', 'c' };
+    const u8 raw_bytes[] = { 'a', 0xFF, 'b', ' ', 'c' };
     ByteSlice raw = slice_from_parts(raw_bytes, sizeof(raw_bytes));
     const Selection in[] = { fwd(0, 1) };
     const Selection out[] = { fwd(1, 2) };
-    motion_case_bytes((uint32_t)__LINE__, raw, in, 1, spec(MOTION_WORD_NEXT_END, 1, false), out, 1);
+    const MotionCase word_case = {
+        .text = raw,
+        .input = in,
+        .input_count = 1,
+        .motion = spec(MOTION_WORD_NEXT_END, 1, false),
+        .output = out,
+        .output_count = 1,
+    };
+    motion_case_bytes(static_cast(u32, __LINE__), &word_case);
 }
 
+/**
+ * verify word motions extend selection anchors across forward and backward counts.
+ */
 static void test_words_extend(void) {
     CASE("foo bar baz", fwd(0, 1), spec(MOTION_WORD_NEXT_START, 1, true), fwd(0, 4));
     CASE("foo bar baz", fwd(0, 1), spec(MOTION_WORD_NEXT_START, 2, true), fwd(0, 8));
@@ -338,6 +446,9 @@ static void test_words_extend(void) {
     CASE("foo bar baz", fwd(8, 9), spec(MOTION_WORD_PREV_START, 2, true), bwd(0, 9));
 }
 
+/**
+ * verify word motions operate independently across multiple selections and merge overlaps.
+ */
 static void test_words_multi(void) {
     const Selection in[] = { fwd(0, 1), fwd(4, 5), fwd(8, 9) };
     Buffer* buf = nullptr;
@@ -357,6 +468,9 @@ static void test_words_multi(void) {
     buffer_destroy(buf);
 }
 
+/**
+ * verify find and till motions match single and multi-byte grapheme targets within lines.
+ */
 static void test_find(void) {
     const char* text = "a,b,c,d\nx,y\n";
     CASE(text, fwd(0, 1), find_spec(MOTION_FIND_NEXT, 1, false, ","), fwd(0, 2));
@@ -406,6 +520,9 @@ static void test_find(void) {
     CASE("ab", fwd(0, 1), find_spec(MOTION_FIND_NEXT, 1, false, ""), fwd(0, 1));
 }
 
+/**
+ * verify line selection extends through successive lines including CRLF and empty buffers.
+ */
 static void test_select_line(void) {
     const char* text = "one\ntwo\nthree\n";
     CASE(text, fwd(1, 2), spec(MOTION_SELECT_LINE, 1, false), fwd(0, 4));
@@ -439,6 +556,9 @@ static void test_select_line(void) {
     buffer_destroy(buf);
 }
 
+/**
+ * verify goto motions navigate to lines, line starts, ends, and first non-blank columns.
+ */
 static void test_goto(void) {
     const char* text = "a\n  foo bar\n\nlast\n";
     CASE(text, fwd(5, 6), spec(MOTION_GOTO_LINE, 1, false), fwd(0, 1));
@@ -462,6 +582,9 @@ static void test_goto(void) {
     CASE("e\xCC\x81x\n", fwd(0, 1), spec(MOTION_GOTO_LINE_END, 1, false), fwd(3, 4));
 }
 
+/**
+ * verify selection collapse, flip, keep-primary, and select-all geometry helpers.
+ */
 static void test_geometry_basic(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "abcdef\nxy\n");
@@ -487,7 +610,7 @@ static void test_geometry_basic(void) {
 
     Buffer* empty = nullptr;
     buf_from(&empty, "");
-    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(test_allocator(), &set) == STATUS_OK);
     TEST_ASSERT(sel_select_all(empty, set) == STATUS_OK);
     expect_set(set, SELS(pt(0)));
     TEST_ASSERT(sel_collapse_cursor(empty, set) == STATUS_OK);
@@ -496,35 +619,72 @@ static void test_geometry_basic(void) {
     buffer_destroy(empty);
 }
 
-static void copy_case_at(
-    uint32_t line,
-    const char* text,
-    const Selection* in,
-    uint64_t in_count,
-    uint64_t primary,
-    SelCopyDir dir,
-    uint32_t count,
-    const Selection* out,
-    uint64_t out_count,
-    uint64_t out_primary
-) {
+typedef struct {
+    const Selection* items;
+    u64 count;
+} SelSpan;
+
+/**
+ * bundle a selection array pointer and count into a single value.
+ *
+ * @param items pointer to selection array
+ * @param count number of entries in items
+ * @return selection span descriptor
+ */
+static SelSpan make_span(const Selection* items, u64 count) {
+    return (SelSpan){ .items = items, .count = count };
+}
+
+typedef struct {
+    const char* text;
+    SelSpan input;
+    u64 primary;
+    SelCopyDir direction;
+    u32 count;
+    SelSpan output;
+    u64 output_primary;
+} CopyCase;
+
+/**
+ * copy selections vertically across lines and assert resulting selections and primary index.
+ *
+ * @param line source line number reported on failure
+ * @param item copy case inputs and expected post-operation state
+ */
+static void copy_case_at(u32 line, const CopyCase* item) {
     Buffer* buf = nullptr;
-    buf_from(&buf, text);
+    buf_from(&buf, item->text);
     SelectionSet* set = nullptr;
-    set_fill(&set, in, in_count, primary);
+    set_fill(&set, item->input.items, item->input.count, item->primary);
     MotionCtx ctx = make_ctx(buf);
-    TEST_ASSERT(sel_copy_line(&ctx, set, dir, count) == STATUS_OK);
-    expect_set_at(line, set, out, out_count);
-    if (sel_set_primary_index(set) != out_primary) {
-        fprintf(stderr, "primary %llu\n", (unsigned long long)sel_set_primary_index(set));
+    TEST_ASSERT(sel_copy_line(&ctx, set, item->direction, item->count) == STATUS_OK);
+    expect_set_at(line, set, item->output.items, item->output.count);
+    if (sel_set_primary_index(set) != item->output_primary) {
+        fprintf(
+            stderr, "primary %llu\n", static_cast(unsigned long long, sel_set_primary_index(set))
+        );
         test_fail_at(__FILE__, line, "primary");
     }
     sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
-#define copy_case(...) copy_case_at((uint32_t)__LINE__, __VA_ARGS__)
+#define copy_case(text_val, in, prim, dir_val, cnt_val, out, out_prim) \
+    copy_case_at( \
+        static_cast(u32, __LINE__), &(CopyCase){ \
+                                        .text = text_val, \
+                                        .input = make_span(in), \
+                                        .primary = prim, \
+                                        .direction = dir_val, \
+                                        .count = cnt_val, \
+                                        .output = make_span(out), \
+                                        .output_primary = out_prim, \
+                                    } \
+    )
 
+/**
+ * verify copying selections to adjacent lines across ragged lengths and wide characters.
+ */
 static void test_copy_to_line(void) {
     const char* text = "abc\nde\nfghij\nk\n";
     copy_case(text, SELS(fwd(1, 2)), 0, SEL_COPY_DOWN, 1, SELS(fwd(1, 2), fwd(5, 6)), 1);
@@ -557,6 +717,11 @@ static void test_copy_to_line(void) {
     );
 }
 
+/**
+ * register and execute all motion and geometry unit tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     const TestCase cases[] = {
         { "left_right", test_left_right },
@@ -566,10 +731,10 @@ int main(void) {
         { "vertical_basic", test_vertical_basic },
         { "vertical_columns", test_vertical_columns },
         { "goal_column", test_goal_column },
-        { "goal_column_multi_and_merge", test_goal_column_multi_and_merge },
+        { "goal_column_multi_and_merge", test_goal_col_merge },
         { "goal_column_resorts", test_goal_column_resorts },
         { "words_normal", test_words_normal },
-        { "words_newlines_and_unicode", test_words_newlines_and_unicode },
+        { "words_newlines_and_unicode", test_words_unicode },
         { "words_extend", test_words_extend },
         { "words_multi", test_words_multi },
         { "find", test_find },
@@ -578,6 +743,6 @@ int main(void) {
         { "geometry_basic", test_geometry_basic },
         { "copy_to_line", test_copy_to_line },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -14,45 +14,60 @@
 #include "selection_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 
-static void obj_case_bytes(
-    uint32_t line,
-    ByteSlice text,
-    const Selection* in,
-    uint64_t in_count,
-    uint32_t key,
-    bool around,
-    uint32_t count,
-    const Selection* out,
-    uint64_t out_count
-) {
+typedef struct {
+    ByteSlice text;
+    const Selection* input;
+    u64 input_count;
+    u32 key;
+    bool around;
+    u32 count;
+    const Selection* output;
+    u64 output_count;
+} TextObjCase;
+
+/**
+ * run a single text object selection case against raw bytes and verify resulting selections.
+ *
+ * @param line source line number reported on failure
+ * @param spec text object inputs and expected output selections
+ */
+static void obj_case_bytes(u32 line, const TextObjCase* spec) {
     Buffer* buf = nullptr;
-    buf_from_bytes(&buf, text);
+    buf_from_bytes(&buf, spec->text);
     SelectionSet* set = nullptr;
-    set_fill(&set, in, in_count, 0);
-    TextObjSpec spec = { 0 };
-    TEST_ASSERT(textobj_from_char(key, &spec));
-    spec.around = around;
-    spec.count = count;
-    TEST_ASSERT(textobj_select(buf, set, spec) == STATUS_OK);
-    expect_set_at(line, set, out, out_count);
+    set_fill(&set, spec->input, spec->input_count, 0);
+    TextObjSpec obj_spec = { 0 };
+    TEST_ASSERT(textobj_from_char(spec->key, &obj_spec));
+    obj_spec.around = spec->around;
+    obj_spec.count = spec->count;
+    TEST_ASSERT(textobj_select(buf, set, obj_spec) == STATUS_OK);
+    expect_set_at(line, set, spec->output, spec->output_count);
     sel_set_destroy(set);
     buffer_destroy(buf);
 }
 
-#define OBJ(text, in, key, around, count, out) \
+#define OBJ(text_val, in, key_val, around_val, count_val, out) \
     do { \
         const Selection in_sels[] = { in }; \
         const Selection out_sels[] = { out }; \
-        obj_case_bytes( \
-            (uint32_t)__LINE__, slice_from_cstr(text), in_sels, \
-            sizeof(in_sels) / sizeof(Selection), key, around, count, out_sels, \
-            sizeof(out_sels) / sizeof(Selection) \
-        ); \
+        const TextObjCase obj_case = { \
+            .text = slice_from_cstr(text_val), \
+            .input = in_sels, \
+            .input_count = sizeof(in_sels) / sizeof(Selection), \
+            .key = key_val, \
+            .around = around_val, \
+            .count = count_val, \
+            .output = out_sels, \
+            .output_count = sizeof(out_sels) / sizeof(Selection), \
+        }; \
+        obj_case_bytes(static_cast(u32, __LINE__), &obj_case); \
     } while (0)
 
+/**
+ * verify inner word text object selection across words, whitespace, punctuation, and counts.
+ */
 static void test_word_inside(void) {
     const char* text = "foo  bar.baz\n";
     OBJ(text, fwd(1, 2), 'w', false, 1, fwd(0, 3));
@@ -71,6 +86,9 @@ static void test_word_inside(void) {
     OBJ("foo bar", fwd(0, 1), 'w', false, 1, fwd(0, 3));
 }
 
+/**
+ * verify around-word and big-word text objects including unicode and invalid UTF-8 bytes.
+ */
 static void test_word_around(void) {
     const char* text = "foo  bar.baz\n";
     OBJ(text, fwd(1, 2), 'w', true, 1, fwd(0, 5));
@@ -89,15 +107,38 @@ static void test_word_around(void) {
     OBJ("\xE6\x97\xA5\xE6\x9C\xAC bar", fwd(0, 3), 'w', false, 1, fwd(0, 6));
     OBJ("\xE6\x97\xA5\xE6\x9C\xAC bar", fwd(0, 3), 'w', true, 1, fwd(0, 7));
     OBJ("a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9 b", fwd(1, 12), 'w', false, 1, fwd(1, 12));
-    const uint8_t raw_bytes[] = { 'a', 0xFF, 'b' };
+    const u8 raw_bytes[] = { 'a', 0xFF, 'b' };
     ByteSlice raw = slice_from_parts(raw_bytes, sizeof(raw_bytes));
     const Selection in[] = { fwd(1, 2) };
     const Selection single[] = { fwd(1, 2) };
     const Selection whole[] = { fwd(0, 3) };
-    obj_case_bytes((uint32_t)__LINE__, raw, in, 1, 'w', false, 1, single, 1);
-    obj_case_bytes((uint32_t)__LINE__, raw, in, 1, 'W', false, 1, whole, 1);
+    const TextObjCase raw_word = {
+        .text = raw,
+        .input = in,
+        .input_count = 1,
+        .key = 'w',
+        .around = false,
+        .count = 1,
+        .output = single,
+        .output_count = 1,
+    };
+    const TextObjCase raw_big = {
+        .text = raw,
+        .input = in,
+        .input_count = 1,
+        .key = 'W',
+        .around = false,
+        .count = 1,
+        .output = whole,
+        .output_count = 1,
+    };
+    obj_case_bytes(static_cast(u32, __LINE__), &raw_word);
+    obj_case_bytes(static_cast(u32, __LINE__), &raw_big);
 }
 
+/**
+ * verify inner and around paragraph selection across blank lines, CRLF, and counts.
+ */
 static void test_paragraph(void) {
     const char* text = "p1a\np1b\n\n\np2\n";
     OBJ(text, fwd(1, 2), 'p', false, 1, fwd(0, 8));
@@ -121,6 +162,9 @@ static void test_paragraph(void) {
     OBJ("one line", fwd(2, 3), 'p', true, 1, fwd(0, 8));
 }
 
+/**
+ * verify nested, unmatched, and multibyte delimiter text object selection.
+ */
 static void test_brackets(void) {
     const char* text = "f(a, (b), c)";
     OBJ(text, fwd(6, 7), '(', false, 1, fwd(6, 7));
@@ -158,6 +202,9 @@ static void test_brackets(void) {
     OBJ("(ab)", bwd(1, 3), '(', false, 1, fwd(1, 3));
 }
 
+/**
+ * verify quote text object selection across single, double, backtick, and repeated pairs.
+ */
 static void test_quotes(void) {
     const char* text = "say \"hi there\" ok";
     OBJ(text, fwd(8, 9), '"', false, 1, fwd(5, 13));
@@ -180,27 +227,67 @@ static void test_quotes(void) {
     OBJ("'x'", fwd(0, 1), '"', false, 1, fwd(0, 1));
 }
 
+/**
+ * verify text object selection with multiple cursors merges overlapping outputs.
+ */
 static void test_multi_selection_objects(void) {
     const Selection two[] = { fwd(1, 2), fwd(5, 6) };
     const Selection two_out[] = { fwd(1, 2), fwd(5, 6) };
-    ByteSlice pair_text = slice_from_cstr("(a) (b)");
-    obj_case_bytes((uint32_t)__LINE__, pair_text, two, 2, '(', false, 1, two_out, 2);
+    const TextObjCase pair_case = {
+        .text = slice_from_cstr("(a) (b)"),
+        .input = two,
+        .input_count = 2,
+        .key = '(',
+        .around = false,
+        .count = 1,
+        .output = two_out,
+        .output_count = 2,
+    };
+    obj_case_bytes(static_cast(u32, __LINE__), &pair_case);
     const Selection same[] = { fwd(1, 2), fwd(2, 3) };
     const Selection same_out[] = { fwd(1, 3) };
-    ByteSlice same_text = slice_from_cstr("(ab)");
-    obj_case_bytes((uint32_t)__LINE__, same_text, same, 2, '(', false, 1, same_out, 1);
+    const TextObjCase same_case = {
+        .text = slice_from_cstr("(ab)"),
+        .input = same,
+        .input_count = 2,
+        .key = '(',
+        .around = false,
+        .count = 1,
+        .output = same_out,
+        .output_count = 1,
+    };
+    obj_case_bytes(static_cast(u32, __LINE__), &same_case);
     const Selection words[] = { fwd(0, 1), fwd(2, 3), fwd(4, 5) };
     const Selection words_out[] = { fwd(0, 3), fwd(4, 7) };
-    obj_case_bytes(
-        (uint32_t)__LINE__, slice_from_cstr("foo bar"), words, 3, 'w', false, 1, words_out, 2
-    );
+    const TextObjCase words_case = {
+        .text = slice_from_cstr("foo bar"),
+        .input = words,
+        .input_count = 3,
+        .key = 'w',
+        .around = false,
+        .count = 1,
+        .output = words_out,
+        .output_count = 2,
+    };
+    obj_case_bytes(static_cast(u32, __LINE__), &words_case);
     const Selection mixed[] = { fwd(0, 1), fwd(3, 4) };
     const Selection mixed_out[] = { fwd(0, 1), fwd(3, 4) };
-    obj_case_bytes(
-        (uint32_t)__LINE__, slice_from_cstr("x (a)"), mixed, 2, '(', false, 1, mixed_out, 2
-    );
+    const TextObjCase mixed_case = {
+        .text = slice_from_cstr("x (a)"),
+        .input = mixed,
+        .input_count = 2,
+        .key = '(',
+        .around = false,
+        .count = 1,
+        .output = mixed_out,
+        .output_count = 2,
+    };
+    obj_case_bytes(static_cast(u32, __LINE__), &mixed_case);
 }
 
+/**
+ * verify jumping to and extending across matching bracket pairs.
+ */
 static void test_match_bracket(void) {
     const char* text = "f(a(b)c)";
     Buffer* buf = nullptr;
@@ -237,21 +324,24 @@ static void test_match_bracket(void) {
 
     Buffer* other = nullptr;
     buf_from(&other, "<a> [b] {c} \"d\" (");
-    const uint64_t starts[] = { 0, 4, 8, 12, 16 };
+    const u64 starts[] = { 0, 4, 8, 12, 16 };
     const Selection expect[] = { fwd(2, 3), fwd(6, 7), fwd(10, 11), fwd(12, 13), fwd(16, 17) };
-    for (uint64_t i = 0; i < 5; i += 1) {
-        set_fill(&set, SELS(fwd(starts[i], starts[i] + 1)), 0);
+    for (u64 index = 0; index < 5; index += 1U) {
+        set_fill(&set, SELS(fwd(starts[index], starts[index] + 1)), 0);
         TEST_ASSERT(textobj_match_bracket(other, set, false) == STATUS_OK);
-        expect_set(set, &expect[i], 1);
+        expect_set(set, &expect[index], 1);
         sel_set_destroy(set);
     }
     buffer_destroy(other);
 }
 
+/**
+ * verify bracket scanning respects the configured scan limit distance.
+ */
 static void test_scan_limit(void) {
-    uint64_t body = TEXTOBJ_SCAN_LIMIT + 4096;
+    u64 body = TEXTOBJ_SCAN_LIMIT + 4096;
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
     TEST_ASSERT(byte_buffer_resize(text, body + 2) == STATUS_OK);
     u8* text_data = byte_buffer_mutable_data(text);
     core_memset(text_data, 'x', byte_buffer_length(text));
@@ -277,6 +367,11 @@ static void test_scan_limit(void) {
     byte_buffer_destroy(text);
 }
 
+/**
+ * register and execute all text object unit tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     const TestCase cases[] = {
         { "word_inside", test_word_inside },
@@ -288,6 +383,6 @@ int main(void) {
         { "match_bracket", test_match_bracket },
         { "scan_limit", test_scan_limit },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

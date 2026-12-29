@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "config/config.h"
@@ -18,42 +18,66 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+/**
+ * execute an ex command line against the fixture workspace using a reset frame arena.
+ *
+ * @param fx active editor fixture
+ * @param line null-terminated ex command string
+ * @return execution status returned by the ex parser and handler
+ */
 static ExecStatus run_ex(Fx* fx, const char* line) {
     arena_reset(fx->frame);
     return ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line));
 }
 
+/**
+ * initialize an editor fixture with auto-pairs enabled.
+ *
+ * @param fx output fixture instance
+ * @param text initial buffer text
+ */
 static void pairs_init(Fx* fx, const char* text) {
     fx_init(fx, text);
     fx->ws->options.auto_pairs = true;
 }
 
-static void put_cursor(Fx* fx, uint64_t pos) {
-    FX_SET(fx, 0, sel_point(pos));
+/**
+ * place a single point cursor at the given byte offset.
+ *
+ * @param fx active editor fixture
+ * @param offset byte offset for the cursor
+ */
+static void put_cursor(Fx* fx, u64 offset) {
+    FX_SET(fx, 0, sel_point(offset));
 }
 
-static void test_openers_pair_with_cursor_between(void) {
+/**
+ * verify opening delimiters insert matching closers with the cursor between them.
+ */
+static void test_openers_pair(void) {
     static const char* const OPEN = "([{\"'`";
     static const char* const WANT[] = { "(x)", "[x]", "{x}", "\"x\"", "'x'", "`x`" };
-    for (uint32_t i = 0; i < 6U; i += 1U) {
+    for (u32 index = 0; index < 6U; index += 1U) {
         Fx fx = { 0 };
         pairs_init(&fx, "");
-        char script[8] = { 'i', OPEN[i], 'x', 0 };
+        char script[8] = { 'i', OPEN[index], 'x', 0 };
         keys(&fx, script);
-        FX_TEXT(&fx, WANT[i]);
+        FX_TEXT(&fx, WANT[index]);
         keys(&fx, "<Esc>");
-        FX_TEXT(&fx, WANT[i]);
+        FX_TEXT(&fx, WANT[index]);
         fx_destroy(&fx);
     }
 }
 
-static void test_typing_a_closer_skips_the_same_closer(void) {
+/**
+ * verify typing a closing delimiter skips an identical closer already at the cursor.
+ */
+static void test_closer_skip(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
     keys(&fx, "i(a[b]c)");
@@ -85,7 +109,10 @@ static void test_typing_a_closer_skips_the_same_closer(void) {
     fx_destroy(&fx);
 }
 
-static void test_quotes_follow_the_prose_rule(void) {
+/**
+ * verify quote pairing suppresses pairing adjacent to word characters.
+ */
+static void test_quotes_prose(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "don");
     keys(&fx, "A't");
@@ -137,7 +164,10 @@ static void test_quotes_follow_the_prose_rule(void) {
     fx_destroy(&fx);
 }
 
-static void test_rust_lifetimes_do_not_pair_before_a_generic_closer(void) {
+/**
+ * verify single quotes do not auto-pair inside Rust-style generic angle brackets.
+ */
+static void test_rust_lifetimes(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "fn f<>(x: &str)");
     put_cursor(&fx, 5);
@@ -154,12 +184,15 @@ static void test_rust_lifetimes_do_not_pair_before_a_generic_closer(void) {
     fx_destroy(&fx);
 }
 
-static void test_backspace_between_an_empty_pair_deletes_both(void) {
+/**
+ * verify backspace between an empty matching pair deletes both delimiters.
+ */
+static void test_backspace_pair(void) {
     static const char* const OPEN = "([{\"'`";
-    for (uint32_t i = 0; i < 6U; i += 1U) {
+    for (u32 index = 0; index < 6U; index += 1U) {
         Fx fx = { 0 };
         pairs_init(&fx, "a ");
-        char script[8] = { 'A', OPEN[i], 0 };
+        char script[8] = { 'A', OPEN[index], 0 };
         keys(&fx, script);
         TEST_ASSERT(buffer_total_bytes(fx_buf_c(&fx)) == 4U);
         keys(&fx, "<BS>");
@@ -198,15 +231,18 @@ static void test_backspace_between_an_empty_pair_deletes_both(void) {
     fx_destroy(&fx);
 }
 
-static void test_enter_between_brackets_opens_an_indented_line(void) {
+/**
+ * verify enter between matching brackets opens an indented middle line.
+ */
+static void test_enter_brackets(void) {
     static const char* const OPEN = "([{";
     static const char* const WANT[] = { "(\n    x\n)", "[\n    x\n]", "{\n    x\n}" };
-    for (uint32_t i = 0; i < 3U; i += 1U) {
+    for (u32 index = 0; index < 3U; index += 1U) {
         Fx fx = { 0 };
         pairs_init(&fx, "");
-        char script[8] = { 'i', OPEN[i], '<', 'C', 'R', '>', 'x', 0 };
+        char script[8] = { 'i', OPEN[index], '<', 'C', 'R', '>', 'x', 0 };
         keys(&fx, script);
-        FX_TEXT(&fx, WANT[i]);
+        FX_TEXT(&fx, WANT[index]);
         keys(&fx, "<Esc>");
         fx_destroy(&fx);
     }
@@ -239,7 +275,10 @@ static void test_enter_between_brackets_opens_an_indented_line(void) {
     fx_destroy(&fx);
 }
 
-static void test_enter_uses_the_language_indent(void) {
+/**
+ * verify enter between brackets respects language indent strings and expandtab settings.
+ */
+static void test_enter_lang_indent(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "\tfoo");
     TEST_ASSERT(langconf_indent_make(&fx_slot(&fx)->indent, 2, slice_from_cstr("  ")));
@@ -263,7 +302,10 @@ static void test_enter_uses_the_language_indent(void) {
     fx_destroy(&fx);
 }
 
-static void test_select_mode_opener_surrounds_the_selection(void) {
+/**
+ * verify typing an opener in select mode wraps each selection in a delimiter pair.
+ */
+static void test_select_surround(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "hello world");
     keys(&fx, "vlllli(");
@@ -303,7 +345,10 @@ static void test_select_mode_opener_surrounds_the_selection(void) {
     fx_destroy(&fx);
 }
 
-static void test_multi_cursor_pairs_skips_and_mixes(void) {
+/**
+ * verify auto-pairs handles pairing, skipping, enter, and backspace across multiple cursors.
+ */
+static void test_multi_cursor(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "a\nb\nc");
     FX_SET(&fx, 1, sel_point(1), sel_point(3), sel_point(5));
@@ -354,6 +399,9 @@ static void test_multi_cursor_pairs_skips_and_mixes(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify bracketed paste inserts characters literally without auto-pairing.
+ */
 static void test_paste_never_pairs(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
@@ -379,7 +427,10 @@ static void test_paste_never_pairs(void) {
     fx_destroy(&fx);
 }
 
-static void test_whole_session_is_one_undo_group(void) {
+/**
+ * verify an entire insert session with paired edits reverts in one undo step.
+ */
+static void test_one_undo_group(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
     keys(&fx, "i(a{b<CR>c");
@@ -391,6 +442,9 @@ static void test_whole_session_is_one_undo_group(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify toggling the auto_pairs option enables, disables, and validates values.
+ */
 static void test_option_disables_pairs(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "");
@@ -416,7 +470,10 @@ static void test_option_disables_pairs(void) {
     fx_destroy(&fx);
 }
 
-static void test_defaults_are_on_and_fixture_pins_off(void) {
+/**
+ * verify default options enable auto-pairs and completion while fixtures start disabled.
+ */
+static void test_defaults_state(void) {
     Fx fx = { 0 };
     fx_init(&fx, "");
     TEST_ASSERT(!fx.ws->options.auto_pairs && !fx.ws->options.auto_completion);
@@ -426,7 +483,10 @@ static void test_defaults_are_on_and_fixture_pins_off(void) {
     TEST_ASSERT(defaults.completion_delay_ms == 150U && defaults.completion_min_chars == 2U);
 }
 
-static void test_popup_acceptance_then_pairs(void) {
+/**
+ * verify accepting a completion item allows subsequent openers to pair normally.
+ */
+static void test_popup_then_pairs(void) {
     Fx fx = { 0 };
     pairs_init(&fx, "foobar\n");
     fx.ws->options.auto_completion = true;
@@ -445,44 +505,74 @@ typedef struct {
     char rc[300];
 } Cfg;
 
+/**
+ * write null-terminated text to a file path, aborting if opening fails.
+ *
+ * @param path destination file path
+ * @param text contents to write
+ */
 static void write_file(const char* path, const char* text) {
-    FILE* f = fopen(path, "wb");
-    TEST_ASSERT(f != nullptr);
-    fwrite(text, 1, strlen(text), f);
-    fclose(f);
+    FILE* file = fopen(path, "wb");
+    TEST_ASSERT(file != nullptr);
+    fwrite(text, 1, strlen(text), file);
+    fclose(file);
 }
 
-static void cfg_init(Cfg* cfg, const char* toml) {
+/**
+ * create a temporary configuration directory populated with languages.toml and empty rc.
+ *
+ * @param config output configuration directory handles
+ * @param toml contents written to languages.toml
+ */
+static void cfg_init(Cfg* config, const char* toml) {
     char tmpl[] = "/tmp/novus_pairs_XXXXXX";
     TEST_ASSERT(mkdtemp(tmpl) != nullptr);
-    TEST_ASSERT(strlen(tmpl) < sizeof(cfg->dir));
-    strcpy(cfg->dir, tmpl);
-    test_fmt(cfg->toml, sizeof(cfg->toml), "%s/languages.toml", cfg->dir);
-    test_fmt(cfg->rc, sizeof(cfg->rc), "%s/rc", cfg->dir);
-    write_file(cfg->toml, toml);
-    write_file(cfg->rc, "");
+    TEST_ASSERT(strlen(tmpl) < sizeof(config->dir));
+    strcpy(config->dir, tmpl);
+    test_fmt(config->toml, sizeof(config->toml), "%s/languages.toml", config->dir);
+    test_fmt(config->rc, sizeof(config->rc), "%s/rc", config->dir);
+    write_file(config->toml, toml);
+    write_file(config->rc, "");
 }
 
-static void cfg_destroy(Cfg* cfg) {
+/**
+ * remove a temporary configuration directory created by cfg_init.
+ *
+ * @param config configuration directory handles to delete
+ */
+static void cfg_destroy(Cfg* config) {
     char cmd[400];
-    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", cfg->dir);
+    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", config->dir);
     TEST_ASSERT(system(cmd) == 0);
 }
 
-static void cfg_load(Fx* fx, const Cfg* cfg) {
+/**
+ * load configuration files into the fixture workspace.
+ *
+ * @param fx active editor fixture
+ * @param config configuration paths to load
+ */
+static void cfg_load(Fx* fx, const Cfg* config) {
     arena_reset(fx->frame);
     ConfigLoadSpec spec = {
-        .languages_path = slice_from_cstr(cfg->toml),
-        .rc_path = slice_from_cstr(cfg->rc),
+        .languages_path = slice_from_cstr(config->toml),
+        .rc_path = slice_from_cstr(config->rc),
         .skip_rc = false,
         .skip_languages = false,
     };
     TEST_ASSERT(config_load(config_bridge_port(fx->ws), fx->frame, &spec) == STATUS_OK);
 }
 
-static void open_in(Fx* fx, const Cfg* cfg, const char* name) {
+/**
+ * create an empty file in the config directory and open it in the fixture editor.
+ *
+ * @param fx active editor fixture
+ * @param config configuration directory owning the file
+ * @param name basename of the file to create and open
+ */
+static void open_in(Fx* fx, const Cfg* config, const char* name) {
     char path[400];
-    test_fmt(path, sizeof(path), "%s/%s", cfg->dir, name);
+    test_fmt(path, sizeof(path), "%s/%s", config->dir, name);
     write_file(path, "");
     char line[500];
     test_fmt(line, sizeof(line), "e %s", path);
@@ -492,7 +582,10 @@ static void open_in(Fx* fx, const Cfg* cfg, const char* name) {
     fx_view(fx)->cfg.wordwrap = false;
 }
 
-static void test_language_pair_list_overrides_the_defaults(void) {
+/**
+ * verify per-language auto_pairs tables override or clear the default pair list.
+ */
+static void test_lang_pair_list(void) {
     if (!toml_supported()) {
         return;
     }
@@ -512,7 +605,10 @@ static void test_language_pair_list_overrides_the_defaults(void) {
     cfg_load(&fx, &cfg);
     TEST_ASSERT(langconf_error_count(fx.ws->langconf) == 0);
     const LangEntry* zl = langconf_find(fx.ws->langconf, slice_from_cstr("zl"));
-    LangPairs zl_pairs = zl != nullptr ? langconf_entry_pairs(zl) : (LangPairs){ 0 };
+    LangPairs zl_pairs = { 0 };
+    if (zl != nullptr) {
+        zl_pairs = langconf_entry_pairs(zl);
+    }
     TEST_ASSERT(zl != nullptr && zl_pairs.set && zl_pairs.count == 2U);
     TEST_ASSERT(zl_pairs.open[0] == '<' && zl_pairs.close[0] == '>');
 
@@ -544,18 +640,28 @@ static void test_language_pair_list_overrides_the_defaults(void) {
     cfg_destroy(&cfg);
 }
 
+/**
+ * check whether the language configuration error buffer contains a substring.
+ *
+ * @param fx active editor fixture
+ * @param needle substring to search for
+ * @return true when needle appears in langconf errors
+ */
 static bool errors_have(const Fx* fx, const char* needle) {
     ByteSlice all = langconf_errors(fx->ws->langconf);
     ByteSlice want = slice_from_cstr(needle);
-    for (uint64_t i = 0; i + want.len <= all.len; i += 1U) {
-        if (slice_eq(slice_sub(all, i, i + want.len), want)) {
+    for (u64 index = 0; index + want.len <= all.len; index += 1U) {
+        if (slice_eq(slice_sub(all, index, index + want.len), want)) {
             return true;
         }
     }
     return false;
 }
 
-static void test_language_pair_list_errors_are_reported(void) {
+/**
+ * verify malformed per-language auto_pairs entries produce diagnostics without dropping valid ones.
+ */
+static void test_lang_pair_errors(void) {
     if (!toml_supported()) {
         return;
     }
@@ -588,26 +694,31 @@ static void test_language_pair_list_errors_are_reported(void) {
     cfg_destroy(&cfg);
 }
 
+/**
+ * register and execute all auto-pairs unit tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     toml_runtime_init();
     static const TestCase cases[] = {
-        { "openers_pair_with_cursor_between", test_openers_pair_with_cursor_between },
-        { "typing_a_closer_skips_the_same_closer", test_typing_a_closer_skips_the_same_closer },
-        { "quotes_follow_the_prose_rule", test_quotes_follow_the_prose_rule },
-        { "rust_lifetimes", test_rust_lifetimes_do_not_pair_before_a_generic_closer },
-        { "backspace_between_an_empty_pair", test_backspace_between_an_empty_pair_deletes_both },
-        { "enter_between_brackets", test_enter_between_brackets_opens_an_indented_line },
-        { "enter_uses_the_language_indent", test_enter_uses_the_language_indent },
-        { "select_mode_surround", test_select_mode_opener_surrounds_the_selection },
-        { "multi_cursor", test_multi_cursor_pairs_skips_and_mixes },
+        { "openers_pair_with_cursor_between", test_openers_pair },
+        { "typing_a_closer_skips_the_same_closer", test_closer_skip },
+        { "quotes_follow_the_prose_rule", test_quotes_prose },
+        { "rust_lifetimes", test_rust_lifetimes },
+        { "backspace_between_an_empty_pair", test_backspace_pair },
+        { "enter_between_brackets", test_enter_brackets },
+        { "enter_uses_the_language_indent", test_enter_lang_indent },
+        { "select_mode_surround", test_select_surround },
+        { "multi_cursor", test_multi_cursor },
         { "paste_never_pairs", test_paste_never_pairs },
-        { "one_undo_group", test_whole_session_is_one_undo_group },
+        { "one_undo_group", test_one_undo_group },
         { "option_disables_pairs", test_option_disables_pairs },
-        { "defaults", test_defaults_are_on_and_fixture_pins_off },
-        { "popup_acceptance_then_pairs", test_popup_acceptance_then_pairs },
-        { "language_pair_list", test_language_pair_list_overrides_the_defaults },
-        { "language_pair_list_errors", test_language_pair_list_errors_are_reported },
+        { "defaults", test_defaults_state },
+        { "popup_acceptance_then_pairs", test_popup_then_pairs },
+        { "language_pair_list", test_lang_pair_list },
+        { "language_pair_list_errors", test_lang_pair_errors },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

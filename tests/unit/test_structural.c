@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-13
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -19,39 +19,71 @@
 #include "selection_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <string.h>
 
-constexpr uint16_t WIDE_COLS = 80;
-constexpr uint64_t HAYSTACK_NEEDLE_POS = 300;
-constexpr uint64_t SLICE_LIMIT = 100000;
+constexpr u16 WIDE_COLS = 80;
+constexpr u64 HAYSTACK_NEEDLE_POS = 300;
+constexpr u64 SLICE_LIMIT = 100000;
 
 static const char* const WORDS = "foo bar foo baz foo";
 
-static void sfx_init_sized(Fx* fx, const char* text, uint16_t cols) {
+/**
+ * initialize an editor fixture with immediate job execution and custom column width.
+ *
+ * @param fx output fixture instance
+ * @param text initial buffer text
+ * @param cols viewport column width
+ */
+static void sfx_init_sized(Fx* fx, const char* text, u16 cols) {
     fx_init_sized(fx, text, FX_ROWS, cols);
     fx->ws->timing.job_immediate_ns = UINT64_MAX;
 }
 
+/**
+ * initialize an editor fixture with default dimensions and immediate job execution.
+ *
+ * @param fx output fixture instance
+ * @param text initial buffer text
+ */
 static void sfx_init(Fx* fx, const char* text) {
     sfx_init_sized(fx, text, FX_COLS);
 }
 
-static void make_haystack(char* out, uint64_t prefix, uint64_t suffix) {
+/**
+ * build a haystack string containing needle flanked by x and y filler bytes.
+ *
+ * @param out destination buffer with sufficient capacity
+ * @param prefix number of leading x bytes
+ * @param suffix number of trailing y bytes
+ */
+static void make_haystack(char* out, u64 prefix, u64 suffix) {
     memset(out, 'x', prefix);
     memcpy(out + prefix, "needle", 6);
     memset(out + prefix + 6U, 'y', suffix);
     out[prefix + 6U + suffix] = '\0';
 }
 
+/**
+ * check whether the latest status message begins with the given prefix.
+ *
+ * @param fx active editor fixture
+ * @param prefix expected message prefix
+ * @return true when message length covers prefix and bytes match
+ */
 static bool message_starts_with(const Fx* fx, const char* prefix) {
     ByteSlice msg = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(prefix);
     return msg.len >= want.len && slice_eq(slice_take(msg, want.len), want);
 }
 
-static uint32_t run_to_completion(Fx* fx) {
-    uint32_t slices = 0;
+/**
+ * pump background editor jobs until none remain pending, asserting slice bound.
+ *
+ * @param fx active editor fixture
+ * @return number of job slices executed
+ */
+static u32 run_to_completion(Fx* fx) {
+    u32 slices = 0;
     while (editor_has_jobs(fx->ws)) {
         TEST_ASSERT(slices < SLICE_LIMIT);
         TEST_ASSERT(editor_run_jobs(fx->ws, fx->now, UINT64_MAX) == STATUS_OK);
@@ -60,7 +92,10 @@ static uint32_t run_to_completion(Fx* fx) {
     return slices;
 }
 
-static void test_select_finds_all_matches_in_every_selection(void) {
+/**
+ * verify regex select locates all matches inside every active selection.
+ */
+static void test_select_matches(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%sfoo");
@@ -80,7 +115,10 @@ static void test_select_finds_all_matches_in_every_selection(void) {
     fx_destroy(&fx);
 }
 
-static void test_select_primary_falls_to_next_then_last(void) {
+/**
+ * verify primary index falls to the next surviving match or last match after filtering.
+ */
+static void test_select_primary(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     FX_SET(&fx, 1, fwd(0, 3), fwd(4, 7), fwd(8, 11));
@@ -93,7 +131,10 @@ static void test_select_primary_falls_to_next_then_last(void) {
     fx_destroy(&fx);
 }
 
-static void test_select_ignores_captures_and_empty_matches(void) {
+/**
+ * verify regex select ignores capture groups and skips zero-length matches.
+ */
+static void test_select_captures(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%s(o)(o)<CR>");
@@ -108,7 +149,10 @@ static void test_select_ignores_captures_and_empty_matches(void) {
     fx_destroy(&fx);
 }
 
-static void test_split_pieces_and_empty_pieces(void) {
+/**
+ * verify regex split produces expected pieces including empty boundary pieces.
+ */
+static void test_split_pieces(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "a,b,,c");
     keys(&fx, "%S,<CR>");
@@ -132,7 +176,10 @@ static void test_split_pieces_and_empty_pieces(void) {
     fx_destroy(&fx);
 }
 
-static void test_keep_and_remove_filter_selections(void) {
+/**
+ * verify keep and remove commands retain or discard selections matching the pattern.
+ */
+static void test_keep_remove(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     FX_SET(&fx, 0, fwd(0, 3), fwd(4, 7), fwd(8, 11));
@@ -157,7 +204,10 @@ static void test_keep_and_remove_filter_selections(void) {
     fx_destroy(&fx);
 }
 
-static void test_keep_remove_never_leave_empty_set(void) {
+/**
+ * verify keep and remove leave existing selections intact when no subset would remain.
+ */
+static void test_keep_nonempty(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     FX_SET(&fx, 1, fwd(0, 3), fwd(8, 11));
@@ -172,7 +222,10 @@ static void test_keep_remove_never_leave_empty_set(void) {
     fx_destroy(&fx);
 }
 
-static void test_preview_follows_keystrokes_and_cancel_restores(void) {
+/**
+ * verify incremental prompt preview updates live and cancel restores prior selections.
+ */
+static void test_preview_cancel(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     FX_SET(&fx, 0, fwd(0, 19));
@@ -211,7 +264,10 @@ static void test_preview_follows_keystrokes_and_cancel_restores(void) {
     fx_destroy(&fx);
 }
 
-static void test_prompt_labels_and_cursor(void) {
+/**
+ * verify each structural prompt displays its label and positions the cursor correctly.
+ */
+static void test_prompt_labels(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "sab");
@@ -231,7 +287,10 @@ static void test_prompt_labels_and_cursor(void) {
     fx_destroy(&fx);
 }
 
-static void test_empty_pattern_reuses_last_search(void) {
+/**
+ * verify submitting an empty select pattern reuses the last search pattern.
+ */
+static void test_empty_pattern(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%s<CR>");
@@ -246,7 +305,10 @@ static void test_empty_pattern_reuses_last_search(void) {
     fx_destroy(&fx);
 }
 
-static void test_invalid_pattern_reports_on_enter(void) {
+/**
+ * verify invalid regex patterns report an error on enter without changing selections.
+ */
+static void test_invalid_pattern(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%s(");
@@ -258,7 +320,10 @@ static void test_invalid_pattern_reports_on_enter(void) {
     fx_destroy(&fx);
 }
 
-static void test_select_mode_keeps_mode(void) {
+/**
+ * verify running select inside select mode preserves select mode afterward.
+ */
+static void test_select_mode(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%vsfoo<CR>");
@@ -270,6 +335,9 @@ static void test_select_mode_keeps_mode(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify structural select and split work across fragmented multi-piece buffers.
+ */
 static void test_fragmented_buffer(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "foo");
@@ -310,7 +378,10 @@ static void test_fragmented_buffer(void) {
     fx_destroy(&fx);
 }
 
-static void test_multibyte_and_invalid_utf8(void) {
+/**
+ * verify structural select and split handle multibyte UTF-8 and raw invalid bytes.
+ */
+static void test_utf8_bytes(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "\xC3\xA9\xE6\x97\xA5\xFF\xC3( \xC3\xA9");
     keys(&fx, "%s.<CR>");
@@ -323,7 +394,10 @@ static void test_multibyte_and_invalid_utf8(void) {
     fx_destroy(&fx);
 }
 
-static void test_tiny_budget_matches_immediate_result(void) {
+/**
+ * verify budgeted asynchronous structural jobs match immediate execution results.
+ */
+static void test_tiny_budget(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     const char* const scripts[] = {
@@ -332,18 +406,18 @@ static void test_tiny_budget_matches_immediate_result(void) {
         "%K[y]y<CR>",
         "%<A-K>[q]<CR>",
     };
-    for (uint32_t i = 0; i < 4U; i += 1U) {
+    for (u32 index = 0; index < 4U; index += 1U) {
         Fx slow = { 0 };
         sfx_init_sized(&slow, text, WIDE_COLS);
         slow.ws->timing.job_step_bytes = 16;
-        keys(&slow, scripts[i]);
+        keys(&slow, scripts[index]);
         TEST_ASSERT(editor_has_jobs(slow.ws));
-        uint32_t n_slices = run_to_completion(&slow);
+        u32 n_slices = run_to_completion(&slow);
         TEST_ASSERT(n_slices > 3U);
 
         Fx fast = { 0 };
         sfx_init_sized(&fast, text, WIDE_COLS);
-        keys(&fast, scripts[i]);
+        keys(&fast, scripts[index]);
         TEST_ASSERT(!editor_has_jobs(fast.ws));
         TEST_ASSERT(sel_set_equal(fx_view(&fast)->sel, fx_view(&slow)->sel));
         fx_destroy(&fast);
@@ -351,7 +425,10 @@ static void test_tiny_budget_matches_immediate_result(void) {
     }
 }
 
-static void test_progress_status_and_ctrl_c(void) {
+/**
+ * verify running select jobs display progress percentage and cancel on Ctrl-C.
+ */
+static void test_progress_cancel(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -360,8 +437,8 @@ static void test_progress_status_and_ctrl_c(void) {
     keys(&fx, "%s[n]eedle<CR>");
     TEST_ASSERT(editor_has_jobs(fx.ws));
     TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
-    uint32_t early = job_progress_percent(fx.ws);
-    for (uint32_t i = 0; i < 6U; i += 1U) {
+    u32 early = job_progress_percent(fx.ws);
+    for (u32 index = 0; index < 6U; index += 1U) {
         TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
     }
     TEST_ASSERT(job_progress_percent(fx.ws) > early);
@@ -375,13 +452,23 @@ static void test_progress_status_and_ctrl_c(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * split the focused view vertically and move focus to the newly created view.
+ *
+ * @param fx active editor fixture
+ * @param first output receiving original view identifier
+ * @param second output receiving newly opened view identifier
+ */
 static void split_second_view(Fx* fx, ViewId* first, ViewId* second) {
     *first = session_focus(fx->ws->session);
     TEST_ASSERT(ws_split(fx->ws, *first, SPLIT_VERTICAL, BUFFER_NULL, second) == STATUS_OK);
     ws_focus_view(fx->ws, *second);
 }
 
-static void test_job_follows_edits_from_another_view(void) {
+/**
+ * verify in-flight selection jobs remap coordinates across edits from another view.
+ */
+static void test_job_remaps(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -403,7 +490,10 @@ static void test_job_follows_edits_from_another_view(void) {
     fx_destroy(&fx);
 }
 
-static void test_closing_view_cancels_job(void) {
+/**
+ * verify closing the originating view cancels its pending structural job.
+ */
+static void test_close_cancels_job(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -420,7 +510,10 @@ static void test_closing_view_cancels_job(void) {
     fx_destroy(&fx);
 }
 
-static void test_actions_are_bindable_by_name(void) {
+/**
+ * verify structural editing actions can be resolved and bound by action name.
+ */
+static void test_bindable_actions(void) {
     Action action = ACT_NONE;
     TEST_ASSERT(keymap_action_from_name(slice_from_cstr("select_regex"), &action));
     TEST_ASSERT(action == ACT_SELECT_REGEX);
@@ -438,7 +531,10 @@ static void test_actions_are_bindable_by_name(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_first_versus_global(void) {
+/**
+ * verify substitute replaces first match by default and all matches with the g flag.
+ */
+static void test_sub_first_global(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%:s/foo/X/<CR>");
@@ -465,6 +561,9 @@ static void test_substitute_first_versus_global(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify substitute expands capture references and literal dollar escapes.
+ */
 static void test_substitute_captures(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
@@ -478,7 +577,10 @@ static void test_substitute_captures(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_delimiters_and_escapes(void) {
+/**
+ * verify substitute handles custom delimiters, escapes, omitted trailer, and invalid flags.
+ */
+static void test_sub_delims(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "a/b a/b");
     keys(&fx, "%:s#a/b#Z#g<CR>");
@@ -507,7 +609,10 @@ static void test_substitute_delimiters_and_escapes(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_is_one_undo_group(void) {
+/**
+ * verify global substitute executes as a single atomic undo and redo group.
+ */
+static void test_sub_undo_group(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%:s/foo/XYZ/g<CR>");
@@ -522,7 +627,10 @@ static void test_substitute_is_one_undo_group(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_empty_matches_and_no_match(void) {
+/**
+ * verify substitute handles zero-width matches and reports when no match occurs.
+ */
+static void test_sub_empty_match(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "ab\ncd");
     keys(&fx, "%:s/^/> /g<CR>");
@@ -541,7 +649,10 @@ static void test_substitute_empty_matches_and_no_match(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_empty_pattern_reuses_last_search(void) {
+/**
+ * verify substitute with an empty pattern reuses last search and rejects invalid regexes.
+ */
+static void test_sub_empty_pattern(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "%:s//Q/<CR>");
@@ -554,7 +665,10 @@ static void test_substitute_empty_pattern_reuses_last_search(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_remaps_other_views(void) {
+/**
+ * verify substitute remaps selections held in other views sharing the buffer.
+ */
+static void test_sub_remaps_views(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     FX_SET(&fx, 0, fwd(4, 7), fwd(12, 15));
@@ -569,7 +683,10 @@ static void test_substitute_remaps_other_views(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_budgeted_and_remapped(void) {
+/**
+ * verify budgeted substitute tracks progress, remaps concurrent edits, and undoes cleanly.
+ */
+static void test_sub_budgeted(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -602,7 +719,10 @@ static void test_substitute_budgeted_and_remapped(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_ctrl_c_cancels(void) {
+/**
+ * verify Ctrl-C cancels a pending budgeted substitute without modifying buffer text.
+ */
+static void test_sub_cancel(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -614,12 +734,15 @@ static void test_substitute_ctrl_c_cancels(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_matches_flat_reference(void) {
+/**
+ * verify budgeted substitute output matches a flat reference regex replacement loop.
+ */
+static void test_sub_reference(void) {
     char text[400];
-    uint64_t state = 12345;
-    for (uint32_t i = 0; i < sizeof(text) - 1U; i += 1U) {
+    u64 state = 12345;
+    for (u32 index = 0; index < sizeof(text) - 1U; index += 1U) {
         state = state * 6364136223846793005ULL + 1442695040888963407ULL;
-        text[i] = "abc \n"[(state >> 33U) % 5U];
+        text[index] = "abc \n"[(state >> 33U) % 5U];
     }
     text[sizeof(text) - 1U] = '\0';
     Fx fx = { 0 };
@@ -631,14 +754,14 @@ static void test_substitute_matches_flat_reference(void) {
     Regex* re = nullptr;
     RegexError err = { 0 };
     TEST_ASSERT(
-        regex_compile(allocator_heap(), slice_from_cstr("a+|(b)c"), &re, &err) == STATUS_OK
+        regex_compile(test_allocator(), slice_from_cstr("a+|(b)c"), &re, &err) == STATUS_OK
     );
     char want[1024];
-    uint64_t out = 0;
-    uint64_t pos = 0;
-    uint64_t total = sizeof(text) - 1U;
+    u64 out = 0;
+    u64 pos = 0;
+    u64 total = sizeof(text) - 1U;
     Buffer* ref = nullptr;
-    TEST_ASSERT(buffer_create_empty(allocator_heap(), &ref) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &ref) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(ref, (BufferApplySpec){ .text = slice_from_cstr(text) }, nullptr)
         == STATUS_OK
@@ -647,7 +770,7 @@ static void test_substitute_matches_flat_reference(void) {
     for (;;) {
         RegexMatch m = { 0 };
         RegexRangeSpec range = { .from_offset = pos, .bound_offset = total };
-        ExecStatus found = regex_find_next(allocator_heap(), re, rt, range, &m);
+        ExecStatus found = regex_find_next(test_allocator(), re, rt, range, &m);
         if (found == STATUS_ERR_NOT_FOUND) {
             break;
         }
@@ -677,7 +800,10 @@ static void test_substitute_matches_flat_reference(void) {
     fx_destroy(&fx);
 }
 
-static void test_substitute_completes_in_name_table(void) {
+/**
+ * verify the substitute command name completes via tab in the ex command prompt.
+ */
+static void test_sub_completion(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, ":subs<Tab>");
@@ -686,53 +812,58 @@ static void test_substitute_completes_in_name_table(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * register and execute all structural editing and substitute unit tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     static const TestCase cases[] = {
         {
             "select_finds_all_matches_in_every_selection",
-            test_select_finds_all_matches_in_every_selection,
+            test_select_matches,
         },
-        { "select_primary_falls_to_next_then_last", test_select_primary_falls_to_next_then_last },
+        { "select_primary_falls_to_next_then_last", test_select_primary },
         {
             "select_ignores_captures_and_empty_matches",
-            test_select_ignores_captures_and_empty_matches,
+            test_select_captures,
         },
-        { "split_pieces_and_empty_pieces", test_split_pieces_and_empty_pieces },
-        { "keep_and_remove_filter_selections", test_keep_and_remove_filter_selections },
-        { "keep_remove_never_leave_empty_set", test_keep_remove_never_leave_empty_set },
+        { "split_pieces_and_empty_pieces", test_split_pieces },
+        { "keep_and_remove_filter_selections", test_keep_remove },
+        { "keep_remove_never_leave_empty_set", test_keep_nonempty },
         {
             "preview_follows_keystrokes_and_cancel_restores",
-            test_preview_follows_keystrokes_and_cancel_restores,
+            test_preview_cancel,
         },
-        { "prompt_labels_and_cursor", test_prompt_labels_and_cursor },
-        { "empty_pattern_reuses_last_search", test_empty_pattern_reuses_last_search },
-        { "invalid_pattern_reports_on_enter", test_invalid_pattern_reports_on_enter },
-        { "select_mode_keeps_mode", test_select_mode_keeps_mode },
+        { "prompt_labels_and_cursor", test_prompt_labels },
+        { "empty_pattern_reuses_last_search", test_empty_pattern },
+        { "invalid_pattern_reports_on_enter", test_invalid_pattern },
+        { "select_mode_keeps_mode", test_select_mode },
         { "fragmented_buffer", test_fragmented_buffer },
-        { "multibyte_and_invalid_utf8", test_multibyte_and_invalid_utf8 },
-        { "tiny_budget_matches_immediate_result", test_tiny_budget_matches_immediate_result },
-        { "progress_status_and_ctrl_c", test_progress_status_and_ctrl_c },
-        { "job_follows_edits_from_another_view", test_job_follows_edits_from_another_view },
-        { "closing_view_cancels_job", test_closing_view_cancels_job },
-        { "actions_are_bindable_by_name", test_actions_are_bindable_by_name },
-        { "substitute_first_versus_global", test_substitute_first_versus_global },
+        { "multibyte_and_invalid_utf8", test_utf8_bytes },
+        { "tiny_budget_matches_immediate_result", test_tiny_budget },
+        { "progress_status_and_ctrl_c", test_progress_cancel },
+        { "job_follows_edits_from_another_view", test_job_remaps },
+        { "closing_view_cancels_job", test_close_cancels_job },
+        { "actions_are_bindable_by_name", test_bindable_actions },
+        { "substitute_first_versus_global", test_sub_first_global },
         { "substitute_captures", test_substitute_captures },
-        { "substitute_delimiters_and_escapes", test_substitute_delimiters_and_escapes },
-        { "substitute_is_one_undo_group", test_substitute_is_one_undo_group },
+        { "substitute_delimiters_and_escapes", test_sub_delims },
+        { "substitute_is_one_undo_group", test_sub_undo_group },
         {
             "substitute_empty_matches_and_no_match",
-            test_substitute_empty_matches_and_no_match,
+            test_sub_empty_match,
         },
         {
             "substitute_empty_pattern_reuses_last_search",
-            test_substitute_empty_pattern_reuses_last_search,
+            test_sub_empty_pattern,
         },
-        { "substitute_remaps_other_views", test_substitute_remaps_other_views },
-        { "substitute_budgeted_and_remapped", test_substitute_budgeted_and_remapped },
-        { "substitute_ctrl_c_cancels", test_substitute_ctrl_c_cancels },
-        { "substitute_matches_flat_reference", test_substitute_matches_flat_reference },
-        { "substitute_completes_in_name_table", test_substitute_completes_in_name_table },
+        { "substitute_remaps_other_views", test_sub_remaps_views },
+        { "substitute_budgeted_and_remapped", test_sub_budgeted },
+        { "substitute_ctrl_c_cancels", test_sub_cancel },
+        { "substitute_matches_flat_reference", test_sub_reference },
+        { "substitute_completes_in_name_table", test_sub_completion },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

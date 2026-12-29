@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
@@ -14,63 +14,83 @@
 #include "selection_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     OP_ADD = 0,
     OP_DELETE,
     OP_REPLACE,
 } Op;
 
-static void run_case(
-    uint32_t line,
-    const char* before,
-    const Selection* in,
-    uint64_t in_count,
-    uint64_t primary,
-    Op op,
-    uint32_t key,
-    uint32_t to_key,
-    const char* after,
-    const Selection* out,
-    uint64_t out_count
-) {
+typedef struct {
+    const Selection* items;
+    u64 count;
+} SelSpan;
+
+/**
+ * bundle a selection array pointer and count into a single value.
+ *
+ * @param items pointer to selection array
+ * @param count number of entries in items
+ * @return selection span descriptor
+ */
+static SelSpan make_span(const Selection* items, u64 count) {
+    return (SelSpan){ .items = items, .count = count };
+}
+
+typedef struct {
+    const char* before;
+    SelSpan input;
+    u64 primary;
+    Op op;
+    u32 key;
+    u32 target_key;
+    const char* after;
+    SelSpan output;
+} SurroundCase;
+
+/**
+ * execute a surround operation case and verify text, selections, undo, and redo snapshots.
+ *
+ * @param line source line number reported on assertion failure
+ * @param spec case inputs and expected post-operation state
+ */
+static void run_case(u32 line, const SurroundCase* spec) {
     Buffer* buf = nullptr;
-    buf_from(&buf, before);
+    buf_from(&buf, spec->before);
     SelectionSet* set = nullptr;
-    set_fill(&set, in, in_count, primary);
+    set_fill(&set, spec->input.items, spec->input.count, spec->primary);
     SelectionSet* pre = nullptr;
-    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &pre) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), set, &pre) == STATUS_OK);
     UndoId id = UNDO_NULL;
     ExecStatus st = STATUS_OK;
-    switch (op) {
+    switch (spec->op) {
     case OP_ADD:
-        st = surround_add(buf, set, key, &id);
+        st = surround_add(buf, set, spec->key, &id);
         break;
     case OP_DELETE:
-        st = surround_delete(buf, set, key, &id);
+        st = surround_delete(buf, set, spec->key, &id);
         break;
     case OP_REPLACE:
-        st = surround_replace(buf, set, key, to_key, &id);
+        st = surround_replace(buf, set, spec->key, spec->target_key, &id);
         break;
     }
     TEST_ASSERT(st == STATUS_OK);
-    expect_text_at(line, buf, after);
-    expect_set_at(line, set, out, out_count);
+    expect_text_at(line, buf, spec->after);
+    expect_set_at(line, set, spec->output.items, spec->output.count);
     SelectionSet* post = nullptr;
-    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), set, &post) == STATUS_OK);
 
     ByteBuffer* steps = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &steps) == STATUS_OK);
     SelectionSet* restored = nullptr;
-    TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(test_allocator(), &restored) == STATUS_OK);
     TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
-    expect_text_at(line, buf, before);
+    expect_text_at(line, buf, spec->before);
     TEST_ASSERT(restored_set(buf, steps, restored));
     TEST_ASSERT(sel_set_equal(restored, pre));
     TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
-    expect_text_at(line, buf, after);
+    expect_text_at(line, buf, spec->after);
     TEST_ASSERT(restored_set(buf, steps, restored));
     TEST_ASSERT(sel_set_equal(restored, post));
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(buf)) >= 1);
@@ -83,15 +103,51 @@ static void run_case(
     buffer_destroy(buf);
 }
 
-#define ADD(before, in, primary, key, after, out) \
-    run_case((uint32_t)__LINE__, before, in, primary, OP_ADD, key, 0, after, out)
+#define ADD(before_text, in, prim, from_key, after_text, out) \
+    run_case( \
+        static_cast(u32, __LINE__), &(SurroundCase){ \
+                                        .before = before_text, \
+                                        .input = make_span(in), \
+                                        .primary = prim, \
+                                        .op = OP_ADD, \
+                                        .key = from_key, \
+                                        .target_key = 0, \
+                                        .after = after_text, \
+                                        .output = make_span(out), \
+                                    } \
+    )
 
-#define DEL(before, in, primary, key, after, out) \
-    run_case((uint32_t)__LINE__, before, in, primary, OP_DELETE, key, 0, after, out)
+#define DEL(before_text, in, prim, from_key, after_text, out) \
+    run_case( \
+        static_cast(u32, __LINE__), &(SurroundCase){ \
+                                        .before = before_text, \
+                                        .input = make_span(in), \
+                                        .primary = prim, \
+                                        .op = OP_DELETE, \
+                                        .key = from_key, \
+                                        .target_key = 0, \
+                                        .after = after_text, \
+                                        .output = make_span(out), \
+                                    } \
+    )
 
-#define REP(before, in, primary, from, to, after, out) \
-    run_case((uint32_t)__LINE__, before, in, primary, OP_REPLACE, from, to, after, out)
+#define REP(before_text, in, prim, from_key, to_key, after_text, out) \
+    run_case( \
+        static_cast(u32, __LINE__), &(SurroundCase){ \
+                                        .before = before_text, \
+                                        .input = make_span(in), \
+                                        .primary = prim, \
+                                        .op = OP_REPLACE, \
+                                        .key = from_key, \
+                                        .target_key = to_key, \
+                                        .after = after_text, \
+                                        .output = make_span(out), \
+                                    } \
+    )
 
+/**
+ * verify surround addition across brackets, quotes, multibyte delimiters, and empty selections.
+ */
 static void test_add(void) {
     ADD("foo bar", SELS(fwd(0, 3), fwd(4, 7)), 1, '(', "(foo) (bar)", SELS(fwd(0, 5), fwd(6, 11)));
     ADD("foo bar", SELS(fwd(0, 3)), 0, ')', "(foo) bar", SELS(fwd(0, 5)));
@@ -118,7 +174,10 @@ static void test_add(void) {
     ADD("x\ny", SELS(fwd(0, 3)), 0, '(', "(x\ny)", SELS(fwd(0, 5)));
 }
 
-static void test_add_primary_and_invalid(void) {
+/**
+ * verify surround addition preserves primary index and rejects invalid code points.
+ */
+static void test_add_invalid(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "ab cd");
     SelectionSet* set = nullptr;
@@ -132,6 +191,9 @@ static void test_add_primary_and_invalid(void) {
     buffer_destroy(buf);
 }
 
+/**
+ * verify surround deletion handles nested pairs, quotes, newlines, and multibyte characters.
+ */
 static void test_delete(void) {
     DEL("(foo) (bar)", SELS(fwd(1, 2), fwd(7, 8)), 1, '(', "foo bar", SELS(fwd(0, 1), fwd(4, 5)));
     DEL("(foo)", SELS(fwd(0, 5)), 0, '(', "foo", SELS(fwd(0, 3)));
@@ -152,6 +214,9 @@ static void test_delete(void) {
     DEL("(a) (b)", SELS(fwd(1, 2), fwd(5, 6)), 1, '(', "a b", SELS(fwd(0, 1), fwd(2, 3)));
 }
 
+/**
+ * verify failed surround delete and replace leave buffer, selections, and undo tree unchanged.
+ */
 static void test_delete_not_found(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "(a) b");
@@ -173,6 +238,9 @@ static void test_delete_not_found(void) {
     buffer_destroy(buf);
 }
 
+/**
+ * verify surround replacement updates delimiters and selections across pair kinds.
+ */
 static void test_replace(void) {
     REP("(a) (b)", SELS(fwd(1, 2), fwd(5, 6)), 1, '(', '[', "[a] [b]", SELS(fwd(1, 2), fwd(5, 6)));
     REP("(a)", SELS(fwd(0, 3)), 0, '(', ']', "[a]", SELS(fwd(0, 3)));
@@ -198,7 +266,10 @@ static void test_replace(void) {
     REP("[x (a) y]", SELS(fwd(4, 5)), 0, '(', '{', "[x {a} y]", SELS(fwd(4, 5)));
 }
 
-static void test_undo_branch_after_surround(void) {
+/**
+ * verify consecutive surround operations undo cleanly in reverse order.
+ */
+static void test_undo_branch(void) {
     Buffer* buf = nullptr;
     buf_from(&buf, "foo bar");
     SelectionSet* set = nullptr;
@@ -211,7 +282,7 @@ static void test_undo_branch_after_surround(void) {
     TEST_ASSERT(surround_delete(buf, set, '[', nullptr) == STATUS_OK);
     expect_text(buf, "foo bar");
     ByteBuffer* steps = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &steps) == STATUS_OK);
     TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
     expect_text(buf, "[foo] [bar]");
     TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
@@ -223,12 +294,17 @@ static void test_undo_branch_after_surround(void) {
     buffer_destroy(buf);
 }
 
+/**
+ * register and execute all surround unit tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     const TestCase cases[] = {
-        { "add", test_add },         { "add_primary_and_invalid", test_add_primary_and_invalid },
+        { "add", test_add },         { "add_primary_and_invalid", test_add_invalid },
         { "delete", test_delete },   { "delete_not_found", test_delete_not_found },
-        { "replace", test_replace }, { "undo_branch", test_undo_branch_after_surround },
+        { "replace", test_replace }, { "undo_branch", test_undo_branch },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }
