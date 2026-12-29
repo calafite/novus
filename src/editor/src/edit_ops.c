@@ -228,9 +228,19 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (status != STATUS_OK) {
         return status;
     }
+    bool was_dirty = ws_buffer_dirty(context->ws, context->view->buffer);
     status = buffer_commit_edit(context->buf, encoded, nullptr);
     if (status == STATUS_OK) {
         context->slot->group_open = false;
+        if (ws_buffer_dirty(context->ws, context->view->buffer) != was_dirty) {
+            WsEvent dirty_evt = {
+                .kind = WS_EVT_DIRTY_CHANGED,
+                .buffer = context->view->buffer,
+                .view = context->view_id,
+                .path = slice_empty(),
+            };
+            ws_bus_emit(context->ws->bus, &dirty_evt);
+        }
     }
     return status;
 }
@@ -344,6 +354,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         done_msg = "redo";
     }
     for (u32 index = 0; index < count; index += 1U) {
+        bool was_dirty = ws_buffer_dirty(context->ws, context->view->buffer);
         ExecStatus status = STATUS_OK;
         if (redo) {
             status = buffer_redo(context->buf, session_undo_steps(context->ws->session));
@@ -356,6 +367,15 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         }
         if (status != STATUS_OK) {
             return status;
+        }
+        if (ws_buffer_dirty(context->ws, context->view->buffer) != was_dirty) {
+            WsEvent dirty_evt = {
+                .kind = WS_EVT_DIRTY_CHANGED,
+                .buffer = context->view->buffer,
+                .view = context->view_id,
+                .path = slice_empty(),
+            };
+            ws_bus_emit(context->ws->bus, &dirty_evt);
         }
         status = restore_after_step(context);
         if (status != STATUS_OK) {

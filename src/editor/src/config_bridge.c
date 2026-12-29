@@ -48,6 +48,20 @@
         view->cfg = ws_buffer_layout(workspace, ws_buffer_const(workspace, view->buffer));
         layout_cache_invalidate_all(view->cache);
     }
+    WsEvent opts_evt = {
+        .kind = WS_EVT_OPTIONS_CHANGED,
+        .buffer = BUFFER_NULL,
+        .view = VIEW_NULL,
+        .path = slice_empty(),
+    };
+    ws_bus_emit(workspace->bus, &opts_evt);
+    WsEvent theme_evt = {
+        .kind = WS_EVT_THEME_CHANGED,
+        .buffer = BUFFER_NULL,
+        .view = VIEW_NULL,
+        .path = slice_empty(),
+    };
+    ws_bus_emit(workspace->bus, &theme_evt);
     return STATUS_OK;
 }
 

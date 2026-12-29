@@ -607,6 +607,13 @@ static ExecStatus alloc_split(
         *out_view = new_id;
     }
     session_set_focus(workspace->session, new_id);
+    WsEvent focus_evt = {
+        .kind = WS_EVT_FOCUS_CHANGED,
+        .buffer = target->buffer,
+        .view = new_id,
+        .path = slice_empty(),
+    };
+    ws_bus_emit(workspace->bus, &focus_evt);
     ws_reset_command(workspace);
     ws_relayout(workspace);
     return STATUS_OK;
@@ -640,9 +647,15 @@ static ExecStatus alloc_split(
     session_free_split(workspace->session, (SplitId){ .raw = parent.raw });
     ws_drop_view(workspace, view);
     if (view_id_eq(session_focus(workspace->session), view)) {
-        session_set_focus(
-            workspace->session, ws_node_ref(workspace, first_leaf(workspace, sibling))->view
-        );
+        ViewId next_focus = ws_node_ref(workspace, first_leaf(workspace, sibling))->view;
+        session_set_focus(workspace->session, next_focus);
+        WsEvent focus_evt = {
+            .kind = WS_EVT_FOCUS_CHANGED,
+            .buffer = ws_view_const(workspace, next_focus)->buffer,
+            .view = next_focus,
+            .path = slice_empty(),
+        };
+        ws_bus_emit(workspace->bus, &focus_evt);
         ws_reset_command(workspace);
     }
     ws_relayout(workspace);
@@ -676,6 +689,13 @@ static ExecStatus alloc_split(
     session_set_root(workspace->session, keep_leaf);
     if (!view_id_eq(session_focus(workspace->session), keep)) {
         session_set_focus(workspace->session, keep);
+        WsEvent focus_evt = {
+            .kind = WS_EVT_FOCUS_CHANGED,
+            .buffer = ws_view_const(workspace, keep)->buffer,
+            .view = keep,
+            .path = slice_empty(),
+        };
+        ws_bus_emit(workspace->bus, &focus_evt);
         ws_reset_command(workspace);
     }
     ws_relayout(workspace);
@@ -693,9 +713,13 @@ void ws_focus_view(Workspace* workspace, ViewId view) {
     assert(session_view_live(workspace->session, view.raw));
     assert(!ws_slot_mut(workspace, ws_focused_view(workspace)->buffer)->group_open);
     session_set_focus(workspace->session, view);
-    BufferSlot* slot = ws_slot_mut(workspace, ws_view_const(workspace, view)->buffer);
-    slot->git_fresh = false;
-    gsign_slot_mark_stale(&slot->signs);
+    WsEvent focus_evt = {
+        .kind = WS_EVT_FOCUS_CHANGED,
+        .buffer = ws_view_const(workspace, view)->buffer,
+        .view = view,
+        .path = slice_empty(),
+    };
+    ws_bus_emit(workspace->bus, &focus_evt);
     ws_reset_command(workspace);
     ws_relayout(workspace);
 }

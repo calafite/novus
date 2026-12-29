@@ -201,9 +201,6 @@ static ExecStatus set_bool(const ExOptRequest* request, const ExOptionSpec* spec
         bool reset_scroll = (spec->flags & EX_OPT_RESET_SCROLL) != 0U;
         apply_layout(request->workspace, reset_scroll);
     }
-    if ((spec->flags & EX_OPT_STALE_TREE) != 0U) {
-        request->workspace->tree.stale = true;
-    }
     return STATUS_OK;
 }
 
@@ -782,7 +779,22 @@ static const ExOptionSpec* find_option(ByteSlice name, bool has_value, bool* out
         .has_value = has_value,
         .negated = negated,
     };
-    return spec->set(&request, spec);
+    ExecStatus status = spec->set(&request, spec);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    bool is_syntax_query = spec->set == set_syntax && !has_value;
+    if (is_syntax_query || spec->set == set_width_mode) {
+        return STATUS_OK;
+    }
+    WsEvent event = {
+        .kind = WS_EVT_OPTIONS_CHANGED,
+        .buffer = BUFFER_NULL,
+        .view = VIEW_NULL,
+        .path = slice_from_cstr(spec->name),
+    };
+    ws_bus_emit(workspace->bus, &event);
+    return STATUS_OK;
 }
 
 /**

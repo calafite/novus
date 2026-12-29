@@ -34,6 +34,7 @@ constexpr u16 WS_RATIO_HALF = 32768;
 constexpr u32 PROMPT_HIST_CAP = 32;
 
 typedef struct Workspace Workspace;
+typedef struct WsBus WsBus;
 typedef struct BufferSlot BufferSlot;
 typedef struct View View;
 typedef struct SplitNode SplitNode;
@@ -324,6 +325,22 @@ WsOptions ws_options_default(void);
  * @return allocator used for workspace-owned allocations.
  */
 [[nodiscard]] Allocator ws_allocator(const Workspace* workspace);
+
+/**
+ * return the mutable lifecycle event bus owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return mutable event bus handle.
+ */
+[[nodiscard]] WsBus* ws_bus(Workspace* workspace);
+
+/**
+ * return the read-only lifecycle event bus owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return read-only event bus handle.
+ */
+[[nodiscard]] const WsBus* ws_bus_const(const Workspace* workspace);
 
 /**
  * allocate and initialize a workspace opening multiple files, deduplicating identical real paths.

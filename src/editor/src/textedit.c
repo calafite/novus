@@ -225,7 +225,18 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (status != STATUS_OK) {
         return status;
     }
-    return buffer_commit_edit(slot->buf, byte_buffer_slice(blob), nullptr);
+    bool was_dirty = ws_buffer_dirty(workspace, buffer);
+    status = buffer_commit_edit(slot->buf, byte_buffer_slice(blob), nullptr);
+    if (status == STATUS_OK && ws_buffer_dirty(workspace, buffer) != was_dirty) {
+        WsEvent dirty_evt = {
+            .kind = WS_EVT_DIRTY_CHANGED,
+            .buffer = buffer,
+            .view = VIEW_NULL,
+            .path = slice_empty(),
+        };
+        ws_bus_emit(workspace->bus, &dirty_evt);
+    }
+    return status;
 }
 
 /**

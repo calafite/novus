@@ -914,7 +914,27 @@ void editor_act_cancel(EditCtx* context) {
     assert(event != nullptr);
     assert(frame != nullptr);
 
+    ViewId before_view = session_focus(workspace->session);
+    const View* before_ref = ws_focused_view_const(workspace);
+    BufferId before_buf = before_ref->buffer;
+    u64 before_head = sel_set_primary(before_ref->sel).head;
+
     TRY(editor_dispatch_ev(workspace, event, now_ns, frame));
+
+    ViewId after_view = session_focus(workspace->session);
+    const View* after_ref = ws_focused_view_const(workspace);
+    BufferId after_buf = after_ref->buffer;
+    u64 after_head = sel_set_primary(after_ref->sel).head;
+    bool moved = !view_id_eq(before_view, after_view) || !buffer_id_eq(before_buf, after_buf);
+    if (moved || before_head != after_head) {
+        WsEvent cursor_evt = {
+            .kind = WS_EVT_CURSOR_MOVED,
+            .buffer = after_buf,
+            .view = after_view,
+            .path = slice_empty(),
+        };
+        ws_bus_emit(workspace->bus, &cursor_evt);
+    }
     return tree_sync(workspace, frame);
 }
 

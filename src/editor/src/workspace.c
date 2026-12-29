@@ -46,6 +46,158 @@
 static constexpr u64 WS_MMAP_THRESHOLD = 256ULL * 1024ULL;
 
 /**
+ * return the mutable lifecycle event bus owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return mutable event bus handle.
+ */
+[[nodiscard]] WsBus* ws_bus(Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->bus;
+}
+
+/**
+ * return the read-only lifecycle event bus owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return read-only event bus handle.
+ */
+[[nodiscard]] const WsBus* ws_bus_const(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->bus;
+}
+
+/**
+ * handle workspace lifecycle events for git gutter sign state.
+ *
+ * @param context workspace handle borrowed during dispatch.
+ * @param event emitted lifecycle event payload.
+ */
+static void gsigns_on_event(void* context, const WsEvent* event) {
+    Workspace* workspace = static_cast(Workspace*, context);
+    if (event->kind == WS_EVT_BUF_CLOSED) {
+        gsigns_cancel_buffer(workspace, event->buffer.raw);
+        return;
+    }
+    if (!session_buffer_live(workspace->session, event->buffer.raw)) {
+        return;
+    }
+    BufferSlot* slot = ws_slot_mut(workspace, event->buffer);
+    if (event->kind == WS_EVT_BUF_SAVED || event->kind == WS_EVT_FOCUS_CHANGED) {
+        slot->git_fresh = false;
+        gsign_slot_mark_stale(&slot->signs);
+        return;
+    }
+    if (event->kind == WS_EVT_BUF_RELOADED) {
+        gsign_slot_mark_stale(&slot->signs);
+    }
+}
+
+/**
+ * handle workspace lifecycle events for file tree staleness tracking.
+ *
+ * @param context workspace handle borrowed during dispatch.
+ * @param event emitted lifecycle event payload.
+ */
+static void tree_on_event(void* context, const WsEvent* event) {
+    Workspace* workspace = static_cast(Workspace*, context);
+    if (event->kind != WS_EVT_OPTIONS_CHANGED) {
+        return;
+    }
+    if (slice_eq(event->path, SLICE_LIT("tree_hidden"))) {
+        workspace->tree.stale = true;
+    }
+}
+
+/**
+ * handle workspace lifecycle events for per-buffer word index invalidation.
+ *
+ * incremental change-set and undo-step updates remain direct calls in view
+ * remapping because they require edit deltas and return allocation status.
+ *
+ * @param context workspace handle borrowed during dispatch.
+ * @param event emitted lifecycle event payload.
+ */
+static void words_on_event(void* context, const WsEvent* event) {
+    Workspace* workspace = static_cast(Workspace*, context);
+    if (event->kind != WS_EVT_BUF_RELOADED) {
+        return;
+    }
+    if (!session_buffer_live(workspace->session, event->buffer.raw)) {
+        return;
+    }
+    words_invalidate(&ws_slot_mut(workspace, event->buffer)->words);
+}
+
+/**
+ * handle workspace lifecycle events for completion popup dismissal.
+ *
+ * @param context workspace handle borrowed during dispatch.
+ * @param event emitted lifecycle event payload.
+ */
+static void complete_on_event(void* context, const WsEvent* event) {
+    Workspace* workspace = static_cast(Workspace*, context);
+    if (event->kind == WS_EVT_BUF_CLOSED) {
+        comp_close_popups(workspace);
+        return;
+    }
+    if (event->kind == WS_EVT_BUF_RELOADED && workspace->comp.open) {
+        if (workspace->comp.buffer == event->buffer.raw) {
+            comp_close_popups(workspace);
+        }
+    }
+}
+
+/**
+ * register built-in subsystem lifecycle observers on the workspace bus.
+ *
+ * @param workspace non-null workspace handle with initialized bus.
+ * @return success status STATUS_OK, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus attach_bus_obs(Workspace* workspace) {
+    WsObserver gsigns_obs = {
+        .context = workspace,
+        .on_event = gsigns_on_event,
+        .name = "gitsigns",
+    };
+    WsObserver tree_obs = {
+        .context = workspace,
+        .on_event = tree_on_event,
+        .name = "tree",
+    };
+    WsObserver words_obs = {
+        .context = workspace,
+        .on_event = words_on_event,
+        .name = "words",
+    };
+    WsObserver comp_obs = {
+        .context = workspace,
+        .on_event = complete_on_event,
+        .name = "complete",
+    };
+    TRY(ws_bus_subscribe(workspace->bus, gsigns_obs, &workspace->subs.gsigns));
+    TRY(ws_bus_subscribe(workspace->bus, tree_obs, &workspace->subs.tree));
+    TRY(ws_bus_subscribe(workspace->bus, words_obs, &workspace->subs.words));
+    return ws_bus_subscribe(workspace->bus, comp_obs, &workspace->subs.complete);
+}
+
+/**
+ * detach all built-in subsystem lifecycle observers prior to teardown.
+ *
+ * @param workspace non-null workspace handle.
+ */
+static void detach_bus_obs(Workspace* workspace) {
+    if (workspace->bus == nullptr) {
+        return;
+    }
+    ws_bus_unsubscribe(workspace->bus, workspace->subs.complete);
+    ws_bus_unsubscribe(workspace->bus, workspace->subs.words);
+    ws_bus_unsubscribe(workspace->bus, workspace->subs.tree);
+    ws_bus_unsubscribe(workspace->bus, workspace->subs.gsigns);
+    workspace->subs = (WsSubs){ 0 };
+}
+
+/**
  * return a read-only view of the active workspace options.
  *
  * @param workspace non-null workspace handle.
@@ -380,6 +532,13 @@ void ws_set_width(Workspace* workspace, WidthMode mode) {
     assert(workspace != nullptr);
     workspace->options.layout.width_mode = mode;
     session_set_width(workspace->session, mode);
+    WsEvent event = {
+        .kind = WS_EVT_OPTIONS_CHANGED,
+        .buffer = BUFFER_NULL,
+        .view = VIEW_NULL,
+        .path = SLICE_LIT("width_mode"),
+    };
+    ws_bus_emit(workspace->bus, &event);
 }
 
 /**
@@ -634,9 +793,7 @@ static void slot_destroy(Workspace* workspace, BufferId id) {
     }
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
-    gsigns_cancel_buffer(workspace, id.raw);
     lsp_detach_buffer(workspace->lsp, id.raw);
-    comp_close_popups(workspace);
     jumps_forget(session_jumps(workspace->session), id.raw);
     session_free_slot(workspace->session, id);
 }
@@ -720,6 +877,13 @@ static ExecStatus resolve_path(
     }
     *out_id = id;
     ws_sync_tabline(workspace);
+    WsEvent opened = {
+        .kind = WS_EVT_BUF_OPENED,
+        .buffer = id,
+        .view = VIEW_NULL,
+        .path = slice_empty(),
+    };
+    ws_bus_emit(workspace->bus, &opened);
     return STATUS_OK;
 }
 
@@ -939,6 +1103,13 @@ static ExecStatus load_new_file(
     hint_missing_grammar(workspace, ws_slot_ref(workspace, id), path);
     *out_id = id;
     ws_sync_tabline(workspace);
+    WsEvent opened = {
+        .kind = WS_EVT_BUF_OPENED,
+        .buffer = id,
+        .view = VIEW_NULL,
+        .path = byte_buffer_slice(ws_slot_ref(workspace, id)->real_path),
+    };
+    ws_bus_emit(workspace->bus, &opened);
     return STATUS_OK;
 }
 
@@ -962,9 +1133,24 @@ static ExecStatus load_new_file(
 ) {
     assert(workspace != nullptr);
     BufferSlot* slot = ws_slot_mut(workspace, id);
+    bool was_dirty = ws_buffer_dirty(workspace, id);
     TRY(buffer_save(slot->buf, scratch, override_path, force));
-    slot->git_fresh = false;
-    gsign_slot_mark_stale(&slot->signs);
+    WsEvent saved = {
+        .kind = WS_EVT_BUF_SAVED,
+        .buffer = id,
+        .view = VIEW_NULL,
+        .path = buffer_file_path(slot->buf),
+    };
+    ws_bus_emit(workspace->bus, &saved);
+    if (was_dirty && !ws_buffer_dirty(workspace, id)) {
+        WsEvent dirty_evt = {
+            .kind = WS_EVT_DIRTY_CHANGED,
+            .buffer = id,
+            .view = VIEW_NULL,
+            .path = buffer_file_path(slot->buf),
+        };
+        ws_bus_emit(workspace->bus, &dirty_evt);
+    }
     if (override_path.len == 0) {
         lsp_on_saved(workspace->lsp, id.raw);
         return STATUS_OK;
@@ -1039,6 +1225,7 @@ static ExecStatus open_reload_buf(
     if (!force && ws_buffer_dirty(workspace, id)) {
         return STATUS_ERR_BUSY;
     }
+    bool was_dirty = ws_buffer_dirty(workspace, id);
     ByteSlice path_copy = slice_empty();
     TRY(arena_copy_slice(scratch, buffer_file_path(slot->buf), &path_copy));
     Buffer* next = nullptr;
@@ -1053,7 +1240,6 @@ static ExecStatus open_reload_buf(
     slot->buf = next;
     slot->real_path = real;
     syntax_cache_reset(slot->syntax);
-    gsign_slot_mark_stale(&slot->signs);
     grammar_parse_reset(slot->gparse);
     TRY(session_attach_obs(slot, workspace->grammars));
     for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
@@ -1061,6 +1247,22 @@ static ExecStatus open_reload_buf(
         if (buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {
             TRY(ws_bind_buffer(workspace, view_id, id));
         }
+    }
+    WsEvent reloaded = {
+        .kind = WS_EVT_BUF_RELOADED,
+        .buffer = id,
+        .view = VIEW_NULL,
+        .path = byte_buffer_slice(slot->real_path),
+    };
+    ws_bus_emit(workspace->bus, &reloaded);
+    if (was_dirty && !ws_buffer_dirty(workspace, id)) {
+        WsEvent dirty_evt = {
+            .kind = WS_EVT_DIRTY_CHANGED,
+            .buffer = id,
+            .view = VIEW_NULL,
+            .path = byte_buffer_slice(slot->real_path),
+        };
+        ws_bus_emit(workspace->bus, &dirty_evt);
     }
     return lsp_sync_buffer(workspace->lsp, id.raw);
 }
@@ -1134,13 +1336,21 @@ ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     target->goals = goals;
     target->buffer = buffer;
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
-    slot->git_fresh = false;
-    gsign_slot_mark_stale(&slot->signs);
     target->cfg.tabstop = ws_buffer_layout(workspace, slot).tabstop;
     target->anchor = (ScrollAnchor){ 0 };
     layout_cache_invalidate_all(target->cache);
     if (view_id_eq(view, session_focus(workspace->session))) {
         ws_reset_command(workspace);
+        WsEvent focus_evt = {
+            .kind = WS_EVT_FOCUS_CHANGED,
+            .buffer = buffer,
+            .view = view,
+            .path = slice_empty(),
+        };
+        ws_bus_emit(workspace->bus, &focus_evt);
+    } else {
+        slot->git_fresh = false;
+        gsign_slot_mark_stale(&slot->signs);
     }
     return STATUS_OK;
 }
@@ -1251,6 +1461,13 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
             TRY(ws_bind_buffer(workspace, view_id, replacement));
         }
     }
+    WsEvent closed = {
+        .kind = WS_EVT_BUF_CLOSED,
+        .buffer = id,
+        .view = VIEW_NULL,
+        .path = byte_buffer_slice(ws_slot_ref(workspace, id)->real_path),
+    };
+    ws_bus_emit(workspace->bus, &closed);
     slot_destroy(workspace, id);
     ws_sync_tabline(workspace);
     return STATUS_OK;
@@ -1454,6 +1671,7 @@ void ws_destroy(Workspace* workspace) {
         return;
     }
     Allocator allocator = workspace->allocator;
+    detach_bus_obs(workspace);
     session_destroy(workspace->session);
     workspace->session = nullptr;
     lsp_destroy(workspace->lsp);
@@ -1481,6 +1699,8 @@ void ws_destroy(Workspace* workspace) {
     workspace->msg_log = nullptr;
     keymap_destroy(&workspace->keymap);
     reg_destroy(&workspace->regs);
+    ws_bus_destroy(workspace->bus);
+    workspace->bus = nullptr;
     allocator_delete(allocator, Workspace, workspace);
 }
 
@@ -1530,6 +1750,8 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(lsp_create(workspace->allocator, &workspace->lsp));
     TRY(lsp_ui_create(workspace->allocator, &workspace->lspui));
     lsp_bridge_attach(workspace);
+    TRY(ws_bus_create(workspace->allocator, &workspace->bus));
+    TRY(attach_bus_obs(workspace));
     TRY(byte_buffer_create(workspace->allocator, 0, &workspace->job.structural.text));
     TRY(sel_set_create(workspace->allocator, &workspace->prompt.orig_sel));
     TRY(sel_set_create(workspace->allocator, &workspace->job.structural.src));

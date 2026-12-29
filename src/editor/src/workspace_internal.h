@@ -19,6 +19,7 @@
 #include "registers.h"
 #include "tree.h"
 #include "workspace.h"
+#include "ws_bus.h"
 #include "lsp/lsp.h"
 #include "lsp/ui.h"
 #include "regex/regex.h"
@@ -200,10 +201,22 @@ typedef struct {
 } ViewportDims;
 
 /**
+ * subscription identifiers for built-in workspace lifecycle observers.
+ */
+typedef struct {
+    u32 gsigns;
+    u32 tree;
+    u32 words;
+    u32 complete;
+} WsSubs;
+
+/**
  * internal workspace definition owning opaque session, message log, modal state, jobs, and UI.
  */
 struct Workspace {
     Allocator allocator;
+    WsBus* bus;
+    WsSubs subs;
     Session* session;
     MsgLog* msg_log;
     Registers regs;

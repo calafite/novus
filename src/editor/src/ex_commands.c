@@ -955,6 +955,13 @@ static ExecStatus cmd_palette(const ExCmdCtx* context) {
             ws_set_error(workspace, "unknown theme preset");
             return STATUS_ERR_INVALID;
         }
+        WsEvent theme_evt = {
+            .kind = WS_EVT_THEME_CHANGED,
+            .buffer = BUFFER_NULL,
+            .view = VIEW_NULL,
+            .path = command->args[0],
+        };
+        ws_bus_emit(workspace->bus, &theme_evt);
         return STATUS_OK;
     }
     CellColor color = color_default();
@@ -966,6 +973,13 @@ static ExecStatus cmd_palette(const ExCmdCtx* context) {
         ws_set_error(workspace, "unknown palette slot");
         return STATUS_ERR_INVALID;
     }
+    WsEvent slot_evt = {
+        .kind = WS_EVT_THEME_CHANGED,
+        .buffer = BUFFER_NULL,
+        .view = VIEW_NULL,
+        .path = command->args[0],
+    };
+    ws_bus_emit(workspace->bus, &slot_evt);
     return STATUS_OK;
 }
 
@@ -980,6 +994,13 @@ static ExecStatus cmd_theme(const ExCmdCtx* context) {
         ws_set_error(context->workspace, "unknown theme");
         return STATUS_ERR_INVALID;
     }
+    WsEvent theme_evt = {
+        .kind = WS_EVT_THEME_CHANGED,
+        .buffer = BUFFER_NULL,
+        .view = VIEW_NULL,
+        .path = context->command->args[0],
+    };
+    ws_bus_emit(context->workspace->bus, &theme_evt);
     return STATUS_OK;
 }
 
