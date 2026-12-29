@@ -19,6 +19,7 @@ typedef enum : u8 {
     EX_CMD_ALLOW_BANG = 1U << 0,
     EX_CMD_CHECK_ARGC = 1U << 1,
     EX_CMD_FILTER = 1U << 2,
+    EX_CMD_RAW_TAIL = 1U << 3,
 } ExCmdFlag;
 
 /**

@@ -102,6 +102,7 @@ inc_lsp_public = include_directories('src/lsp/include')
 inc_lsp_private = include_directories('src/lsp/src')
 inc_config_public = include_directories('src/config/include')
 inc_config_private = include_directories('src/config/src')
+inc_script_public = include_directories('src/script/include')
 inc_editor_public = include_directories('src/editor/include')
 inc_editor_private = include_directories('src/editor/src')
 
@@ -434,6 +435,30 @@ novus_config_dep = declare_dependency(
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_grammar_dep, novus_lsp_dep, novus_term_dep, novus_ui_dep, toml_dep],
 )
 
+mruby_feature = get_option('mruby')
+mruby_sub = subproject('mruby', required: mruby_feature)
+mruby_dep = mruby_sub.found() ? mruby_sub.get_variable('mruby_dep') : dependency('', required: false)
+
+script_sources = []
+if mruby_dep.found()
+    script_sources += ['src/script/src/mruby_vm.c']
+else
+    script_sources += ['src/script/src/stub.c']
+endif
+
+novus_script = static_library(
+    'novus_script',
+    script_sources,
+    include_directories: inc_script_public,
+    dependencies: [novus_core_base_dep, mruby_dep],
+)
+
+novus_script_dep = declare_dependency(
+    link_with: novus_script,
+    include_directories: inc_script_public,
+    dependencies: [novus_core_base_dep, mruby_dep],
+)
+
 novus_editor = static_library(
     'novus_editor',
     [
@@ -460,6 +485,7 @@ novus_editor = static_library(
         'src/editor/src/grammar_install.c',
         'src/editor/src/lsp_bridge.c',
         'src/editor/src/lsp_cmd.c',
+        'src/editor/src/script_bridge.c',
         'src/editor/src/gitsigns.c',
         'src/editor/src/jump.c',
         'src/editor/src/textedit.c',
@@ -497,19 +523,19 @@ novus_editor = static_library(
         'src/editor/src/app.c',
     ],
     include_directories: [inc_editor_public, inc_editor_private],
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, novus_config_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, novus_config_dep, novus_script_dep],
 )
 
 novus_editor_dep = declare_dependency(
     link_with: novus_editor,
     include_directories: inc_editor_public,
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, novus_config_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, novus_config_dep, novus_script_dep],
 )
 
 novus_editor_test_dep = declare_dependency(
     link_with: novus_editor,
     include_directories: [inc_editor_public, inc_editor_private],
-    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, novus_config_dep],
+    dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, novus_config_dep, novus_script_dep],
 )
 
 novus_exe = executable(
@@ -1024,4 +1050,20 @@ if not toml_dep.found()
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, dl_dep],
     )
     test('languages_toml_off', test_languages_toml_off)
+endif
+
+if mruby_dep.found()
+    test_script = executable(
+        'test_script',
+        ['tests/unit/test_script.c'],
+        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
+    )
+    test('script', test_script)
+else
+    test_script_off = executable(
+        'test_script_off',
+        ['tests/unit/test_script_off.c'],
+        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_script_dep],
+    )
+    test('script_off', test_script_off)
 endif

@@ -300,6 +300,7 @@ ALLOWED_INCLUDES = {
         "ui",
         "config",
     }),
+    "script": frozenset({"core", "script"}),
     "editor": frozenset({
         "core",
         "text",
@@ -313,6 +314,7 @@ ALLOWED_INCLUDES = {
         "ui",
         "lsp",
         "config",
+        "script",
         "editor",
     }),
     "main.c": frozenset({"core", "term", "config", "grammar", "editor"}),

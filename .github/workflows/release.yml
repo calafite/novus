@@ -41,7 +41,7 @@ jobs:
       - name: Install GCC 14
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-14
+          sudo apt-get install -y --no-install-recommends gcc-14 ruby bison
 
       - name: Install Meson and Ninja
         run: |

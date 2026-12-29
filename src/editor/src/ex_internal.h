@@ -273,6 +273,15 @@ void ex_sort_slices(ByteSlice* items, u32 count);
 bool ex_cmd_filter_kind(const Workspace* workspace, ByteSlice name, FilterKind* out_kind);
 
 /**
+ * report whether name identifies a command whose tail should be passed unparsed.
+ *
+ * @param workspace active editor workspace owning the command registry.
+ * @param name parsed command name slice.
+ * @return true when the command sets EX_CMD_RAW_TAIL.
+ */
+bool ex_cmd_raw_tail(const Workspace* workspace, ByteSlice name);
+
+/**
  * dispatch one parsed ex command through the declarative command registry.
  *
  * @param workspace active editor workspace.

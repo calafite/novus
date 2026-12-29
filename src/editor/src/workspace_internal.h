@@ -210,6 +210,8 @@ typedef struct {
     u32 complete;
 } WsSubs;
 
+struct ScriptBridge;
+
 /**
  * internal workspace definition owning opaque session, message log, modal state, jobs, and UI.
  */
@@ -218,6 +220,7 @@ struct Workspace {
     WsBus* bus;
     CommandRegistry* commands;
     OverlayStack* overlays;
+    struct ScriptBridge* script;
     WsSubs subs;
     Session* session;
     MsgLog* msg_log;

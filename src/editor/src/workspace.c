@@ -32,6 +32,7 @@
 #include "msgbuf.h"
 #include "picker.h"
 #include "registers.h"
+#include "script_bridge.h"
 #include "tree.h"
 #include "words.h"
 #include "grammar/catalog.h"
@@ -1720,6 +1721,7 @@ void ws_destroy(Workspace* workspace) {
     }
     Allocator allocator = workspace->allocator;
     detach_bus_obs(workspace);
+    script_bridge_destroy(workspace);
     session_destroy(workspace->session);
     workspace->session = nullptr;
     lsp_destroy(workspace->lsp);
@@ -1807,6 +1809,7 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(cmd_reg_create(workspace->allocator, &workspace->commands));
     TRY(ex_register_builtins(workspace->commands));
     TRY(inspect_register(workspace->commands, workspace));
+    TRY(script_bridge_register(workspace->commands, workspace));
     TRY(overlay_stack_create(workspace->allocator, &workspace->overlays));
     TRY(overlay_register_ws(workspace));
     TRY(byte_buffer_create(workspace->allocator, 0, &workspace->job.structural.text));

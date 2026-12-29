@@ -75,7 +75,17 @@ static ExecStatus parse_and_exec(Workspace* workspace, Arena* scratch, ByteSlice
         return filter_start(workspace, filter_kind, slice_sub(trimmed, next, end));
     }
 
-    TRY(ex_parse_args(workspace, scratch, trimmed, next, &command));
+    if (ex_cmd_raw_tail(workspace, command.name)) {
+        while (next < end && ex_is_space(trimmed.ptr[next])) {
+            next += 1U;
+        }
+        if (next < end) {
+            command.args[0] = slice_sub(trimmed, next, end);
+            command.arg_count = 1U;
+        }
+    } else {
+        TRY(ex_parse_args(workspace, scratch, trimmed, next, &command));
+    }
     workspace->msg_log->message_len = 0;
     ExecStatus status = ex_cmd_dispatch(workspace, scratch, &command);
     if (workspace->msg_log->message_len == 0) {

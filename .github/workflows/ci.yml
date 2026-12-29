@@ -155,7 +155,7 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            "clang-${CLANG_FORMAT_VERSION}" "clang-tidy-${CLANG_FORMAT_VERSION}"
+            "clang-${CLANG_FORMAT_VERSION}" "clang-tidy-${CLANG_FORMAT_VERSION}" ruby bison
 
       - name: Install Meson and Ninja
         run: |
@@ -235,7 +235,7 @@ jobs:
             cc: gcc-14
             setup_args: >-
               --buildtype=debug -Dtreesitter=disabled -Dlsp=disabled
-              -Dlanguages_toml=disabled
+              -Dlanguages_toml=disabled -Dmruby=disabled
             timeout_multiplier: 1
     env:
       CC: ${{ matrix.cc }}
@@ -263,13 +263,13 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            "clang-${LLVM_VERSION}" "libclang-rt-${LLVM_VERSION}-dev" "llvm-${LLVM_VERSION}"
+            "clang-${LLVM_VERSION}" "libclang-rt-${LLVM_VERSION}-dev" "llvm-${LLVM_VERSION}" ruby bison
 
       - name: Install GCC 14
         if: startsWith(matrix.cc, 'gcc')
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-14
+          sudo apt-get install -y --no-install-recommends gcc-14 ruby bison
 
       - name: Install Meson and Ninja
         run: |

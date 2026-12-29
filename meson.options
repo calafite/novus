@@ -16,3 +16,9 @@ option(
     value: 'enabled',
     description: 'languages.toml language configuration file',
 )
+option(
+    'mruby',
+    type: 'feature',
+    value: 'enabled',
+    description: 'Embedded mruby scripting runtime',
+)

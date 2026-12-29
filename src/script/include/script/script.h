@@ -1,0 +1,83 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-28
+ * modified: 2026-12-28
+ */
+#pragma once
+
+#include "core/allocator.h"
+#include "core/arena.h"
+#include "core/slice.h"
+#include "core/types.h"
+#include "script/script_port.h"
+
+typedef struct ScriptVm ScriptVm;
+
+/**
+ * report whether this build includes the embedded mruby scripting runtime.
+ *
+ * @return true when mruby support is compiled in, false in stub builds.
+ */
+[[nodiscard]] bool script_supported(void);
+
+/**
+ * allocate and initialize an embedded scripting runtime bound to port.
+ *
+ * leaves out_vm unchanged on failure.
+ *
+ * @param allocator allocator used for runtime and VM heap allocations.
+ * @param port complete host callback table bound for the lifetime of the VM.
+ * @param out_vm non-null output receiving the created ScriptVm handle.
+ * @return success status STATUS_OK, or an invalid-input or allocation error.
+ */
+[[nodiscard]] ExecStatus script_vm_create(Allocator allocator, ScriptPort port, ScriptVm** out_vm);
+
+/**
+ * release all callbacks, VM heap memory, and the ScriptVm handle itself.
+ *
+ * safely ignores null pointers.
+ *
+ * @param vm scripting runtime handle to tear down, or null for a no-op.
+ */
+void script_vm_destroy(ScriptVm* vm);
+
+/**
+ * evaluate Ruby source bytes inside vm, catching and reporting any exception.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param source Ruby source text to compile and execute.
+ * @return success status STATUS_OK, STATUS_ERR_INVALID on Ruby error, or STATUS_ERR_NOT_FOUND
+ * when mruby is disabled.
+ */
+[[nodiscard]] ExecStatus script_vm_eval(ScriptVm* vm, ByteSlice source);
+
+/**
+ * read a Ruby file from disk and evaluate its contents inside vm.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param scratch temporary arena used for filesystem path null-termination.
+ * @param path path to the Ruby script file.
+ * @return success status STATUS_OK, or an I/O, allocation, or script error.
+ */
+[[nodiscard]] ExecStatus script_vm_load_file(ScriptVm* vm, Arena* scratch, ByteSlice path);
+
+/**
+ * invoke a previously registered command or event block with an optional string payload.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param callback_id nonzero identifier emitted when the host registered the callback.
+ * @param payload optional argument or event payload passed as a single Ruby string.
+ * @return success status STATUS_OK, STATUS_ERR_NOT_FOUND if absent or disabled, or
+ * STATUS_ERR_INVALID on Ruby exception.
+ */
+[[nodiscard]] ExecStatus script_vm_invoke(ScriptVm* vm, u32 callback_id, ByteSlice payload);
+
+/**
+ * release the GC root associated with a registered callback identifier.
+ *
+ * safely ignores null vm, zero callback_id, or unknown identifiers.
+ *
+ * @param vm scripting runtime handle, or null for a no-op.
+ * @param callback_id identifier previously registered with the host.
+ */
+void script_vm_release_callback(ScriptVm* vm, u32 callback_id);

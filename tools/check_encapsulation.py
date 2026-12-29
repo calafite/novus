@@ -78,6 +78,8 @@ POSITIVE_HEADERS = (
     "config/toml_doc.h",
     "config/langconf.h",
     "config/format.h",
+    "script/script.h",
+    "script/script_port.h",
     "editor/app.h",
 )
 
@@ -125,6 +127,7 @@ OPAQUE_TYPES = (
     ("config/toml_doc.h", "TomlDoc"),
     ("config/langconf.h", "LangConf"),
     ("config/format.h", "FormatState"),
+    ("script/script.h", "ScriptVm"),
 )
 
 PRIVATE_HEADERS = (

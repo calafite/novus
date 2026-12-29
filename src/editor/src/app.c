@@ -25,6 +25,7 @@
 #include "job.h"
 #include "relex.h"
 #include "render.h"
+#include "script_bridge.h"
 #include "workspace.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
@@ -667,6 +668,13 @@ typedef struct {
         return status;
     }
     arena_reset(app->frame);
+    if (!config->skip_rc) {
+        status = script_bridge_load_init(app->ws, app->frame);
+        if (status == STATUS_ERR_OOM) {
+            return status;
+        }
+        arena_reset(app->frame);
+    }
 
     TRY(app->host.term.open(app->host.context, app->host.allocator));
     *stage = INIT_TTY;

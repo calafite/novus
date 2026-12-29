@@ -21,7 +21,7 @@
 
 static constexpr u64 OOM_MAX_STEPS = 4096U;
 static constexpr u64 ARENA_CAP = 64ULL * 1024ULL;
-static constexpr u32 EXPECTED_BUILTINS = 47U;
+static constexpr u32 EXPECTED_BUILTINS = 49U;
 
 typedef struct {
     u32 calls;
@@ -326,6 +326,8 @@ static void test_workspace_dispatch_and_complete(void) {
     TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("write")) != nullptr);
     TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("quit")) != nullptr);
     TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("inspect")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("eval")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("ruby-load")) != nullptr);
 
     DynState state = { 0 };
     CmdSpec dyn = {
