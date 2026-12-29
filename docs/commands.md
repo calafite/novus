@@ -2,7 +2,7 @@
 
 Ex commands are what you type at the `:` prompt and what the [`rc` file](configuration.md) is made of. The `rc` file is parsed by exactly the same code as the prompt, so every command here works in both places.
 
-Contents: [Syntax](#syntax) | [Files and quitting](#files-and-quitting) | [Buffers](#buffers) | [Windows](#windows) | [Search and filters](#search-and-filters) | [Pickers and tree](#pickers-and-the-file-tree) | [Options, keys and themes](#options-keys-and-themes) | [Languages and servers](#languages-and-servers) | [Configuration](#configuration-commands) | [Help](#help)
+Contents: [Syntax](#syntax) | [Files and quitting](#files-and-quitting) | [Buffers](#buffers) | [Windows](#windows) | [Search and filters](#search-and-filters) | [Pickers and tree](#pickers-and-the-file-tree) | [Git](#git) | [Options, keys and themes](#options-keys-and-themes) | [Languages and servers](#languages-and-servers) | [Scripting](#scripting) | [Configuration](#configuration-commands) | [Help](#help)
 
 ## Syntax
 
@@ -126,12 +126,23 @@ Details in [Languages](languages.md#formatting). `Space =` formats through the l
 | Command | Arguments | Effect |
 |---|---|---|
 | `:files` | `[dir]` | Open the file picker, optionally rooted at *dir*, respecting `.gitignore` (`directory not found` if missing). |
+| `:grep` | `[pattern]` | Open live workspace grep (`Space /`), scanning files asynchronously with a 512 KiB per-file limit and 2,000-match cap. The remainder of the line is taken verbatim as *pattern*. |
 | `:tree` | `[dir]` | Show and focus the file tree. With *dir* the tree is rooted there. |
 | `:tree-toggle` | | Show or hide the tree (`tree closed`). |
 | `:tree-focus` | | Show and focus the tree. |
 | `:tree-refresh` | | Rescan the tree (`tree refreshed`; `the file tree is not shown` when hidden). |
 
-See [File tree](file-tree.md).
+Pickers show a syntax-highlighted preview of the selected file or match (capped at 64 KiB). See [File tree](file-tree.md).
+
+## Git
+
+| Command | Effect |
+|---|---|
+| `:git-preview` | Open a floating unified diff preview popup for the git hunk under the primary cursor (`Space g p`). Press `Esc` to dismiss. |
+| `:git-stage` | Stage only the git hunk covering the primary cursor line into the index (`Space g s`). |
+| `:git-revert` | Revert only the git hunk covering the primary cursor line (`Space g r`). |
+
+These commands invoke `git` directly via `argv` without shell interpolation and refresh the buffer's gutter signs after staging or reverting.
 
 ## Options, keys and themes
 
@@ -179,6 +190,17 @@ Most people declare languages in [`languages.toml`](languages.md) instead; these
 :lsp zig zls
 ```
 
+## Scripting
+
+Available when built with `-Dmruby=enabled` (the default). The embedded mruby 4.1.1 VM initializes lazily on the first `:eval`, `:ruby-load`, or startup `init.rb` (`$XDG_CONFIG_HOME/novus/init.rb` or `~/.config/novus/init.rb`).
+
+| Command | Arguments | Effect |
+|---|---|---|
+| `:eval` | `<ruby>` | Evaluate Ruby source verbatim inside the embedded mruby VM. |
+| `:ruby-load` | `<path>` | Read and evaluate a Ruby script file from disk. |
+
+When built with `-Dmruby=disabled`, these commands remain registered and return an error indicating scripting support is not built.
+
 ## Configuration commands
 
 | Command | Effect |
@@ -194,3 +216,4 @@ Failing lines in `rc` are recorded with file and line number and loading continu
 |---|---|
 | `:?` | Open the key and command reference picker: every key binding, every ex command and the tree keys. `Enter` on a binding runs it; `Enter` on a command pre-fills the `:` prompt. |
 | `:messages` | Open a scratch buffer showing up to the last 64 status and error messages in chronological order, prefixing errors with `error: ` (`no messages` when empty). |
+| `:inspect` | Open a read-only `*inspect*` scratch buffer displaying live editor state. Optional section argument: `all` (default), `buffers`, `commands`, `bus`, `overlays`, `lsp`, or `grammars`. |

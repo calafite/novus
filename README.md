@@ -14,19 +14,22 @@ Novus is a modal terminal text editor written in C23. It follows the Helix model
 Highlights:
 
 * Selection-first editing with multiple selections, text objects, surround and register support.
-* Splits, tabs, a fuzzy file picker, a file tree, a command line with completion, and mouse support.
+* Splits, tabs, a fuzzy file picker with syntax-highlighted preview, live workspace grep (`Space /`), a file tree, a command line with completion, and mouse support.
+* Tree-sitter structural selections (`Alt-o`/`Alt-i`), AST text objects (`maf`/`mif`/`mac`/`mic`/`maa`/`mia`), and function/class motions (`]f`/`[f`/`]c`/`[c`).
+* Interactive git hunk preview, stage, and revert (`Space g p/s/r`).
 * Highlighting for C, shell, Markdown, diff, JSON, TOML, Python, Rust, Go, JavaScript, TypeScript, YAML, Lua, Makefile and SQL out of the box; `:grammar-install` for [built-in catalog grammars](docs/languages.md#built-in-catalog-grammar-install) and custom tree-sitter grammars for the rest.
 * Language servers: diagnostics, hover, go-to, completion, rename, code actions, formatting, inlay hints, semantic tokens.
 * Atomic saves, CRLF and BOM preservation, conflict detection.
-* A text configuration (`rc`, `languages.toml`) that reloads without restarting.
+* A text configuration (`rc`, `languages.toml`) that reloads without restarting, plus optional embedded `mruby 4.1.1` scripting (`:eval`, `:ruby-load`, `init.rb`) and live `:inspect` diagnostics.
 
 ## Requirements
 
 * GCC 14 or newer, or Clang 20 or newer (C23)
 * [Meson](https://mesonbuild.com) 1.1 or newer, and Ninja
+* `ruby` and `bison` (for the optional embedded `mruby` scripting runtime; not needed with `-Dmruby=disabled`)
 * A POSIX system (Linux) and a terminal with true colour. A [Nerd Font](https://www.nerdfonts.com) is optional (`set noicons` works without one).
 
-The dependencies (tomlc17, tree-sitter, yyjson) are fetched by Meson as wraps on the first configure, so it needs network access once.
+The dependencies (mruby, tomlc17, tree-sitter, yyjson) are fetched by Meson as wraps on the first configure, so it needs network access once.
 
 ## Build
 
@@ -45,9 +48,10 @@ Feature switches (all enabled by default):
 | `-Dtreesitter=disabled` | Tree-sitter grammar loading |
 | `-Dlsp=disabled` | The language server client |
 | `-Dlanguages_toml=disabled` | The `languages.toml` file |
+| `-Dmruby=disabled` | The embedded mruby scripting runtime |
 
 ```sh
-meson setup build-min -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled
+meson setup build-min -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled -Dmruby=disabled
 ```
 
 Debug and sanitizer builds:

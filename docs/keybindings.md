@@ -6,7 +6,7 @@ Inside the editor, `:?` opens the same information as a searchable list: every k
 
 Notation: `Ctrl-x` is Control plus x, `Alt-x` is Alt (Meta) plus x, `Space` is the space bar. Digits typed in Normal or Select mode are a [count](editing.md#counts) and are not bindings.
 
-Contents: [Normal](#normal-mode) | [Goto](#goto-menu-g) | [Match](#match-menu-m) | [Space](#space-menu) | [Window](#window-menu-ctrl-w) | [Next](#next-menu) | [Prev](#prev-menu) | [Insert](#insert-mode) | [Completion popup](#completion-popup) | [Hover popup](#hover-popup) | [Command line](#command-line-and-prompts) | [Picker](#picker) | [File tree](#file-tree)
+Contents: [Normal](#normal-mode) | [Goto](#goto-menu-g) | [Match](#match-menu-m) | [Space](#space-menu) | [Git](#git-menu-space-g) | [Window](#window-menu-ctrl-w) | [Next](#next-menu) | [Prev](#prev-menu) | [Insert](#insert-mode) | [Completion popup](#completion-popup) | [Hover popup](#hover-popup) | [Command line](#command-line-and-prompts) | [Picker](#picker) | [File tree](#file-tree)
 
 ## Normal mode
 
@@ -53,6 +53,8 @@ Select mode (toggled with `v`) uses the same bindings: Novus looks a key up in t
 | `S` | `split_regex` | Split the selection on a regex |
 | `K` | `keep_matching` | Keep selections that match a regex |
 | `Alt-K` | `remove_matching` | Remove selections that match a regex |
+| `Alt-o` | `ast_expand` | Expand selection to enclosing tree-sitter syntax node (also in Select mode) |
+| `Alt-i` | `ast_shrink` | Shrink selection to previous or inner tree-sitter syntax node (also in Select mode) |
 
 ### Editing
 
@@ -140,7 +142,7 @@ The `lsp_*` entries need a running language server, see [Language servers](lsp.m
 | `d` *char* | `surround_delete` | Delete the surrounding pair |
 | `r` *old* *new* | `surround_replace` | Replace the surrounding pair |
 
-Text objects and surround characters are listed in [Editing](editing.md#text-objects-and-surround).
+Text objects and surround characters are listed in [Editing](editing.md#text-objects-and-surround). With a tree-sitter grammar loaded, `maf`/`mif`, `mac`/`mic`, and `maa`/`mia` select around or inside the enclosing function, class, or parameter node.
 
 ## Space menu
 
@@ -148,14 +150,26 @@ Text objects and surround characters are listed in [Editing](editing.md#text-obj
 |---|---|---|
 | `f` | `picker_files` | Open the file picker |
 | `b` | `picker_buffers` | Open the buffer picker |
+| `/` | `picker_grep` | Open live workspace grep |
 | `d` | `picker_diagnostics` | Open the diagnostics picker |
 | `e` | `tree_focus` | Show and focus the file tree, or return focus |
+| `g` | `prefix_git` | Open the git hunk menu |
 | `w` | `prefix_window` | Open the window menu |
 | `k` | `lsp_hover` | Show hover information |
 | `K` | `lsp_signature` | Show the signature help |
 | `r` | `lsp_rename` | Rename the symbol |
 | `a` | `lsp_code_action` | List the code actions |
 | `=` | `lsp_format` | Format the buffer |
+
+## Git menu (`Space g`)
+
+Press `Space g`, then one of these keys.
+
+| Key | Action | Description |
+|---|---|---|
+| `p` | `git_preview` | Preview the git hunk at the cursor |
+| `s` | `git_stage` | Stage the git hunk at the cursor |
+| `r` | `git_revert` | Revert the git hunk at the cursor |
 
 ## Window menu (`Ctrl-w`)
 
@@ -182,6 +196,8 @@ Press `]`, then one of these keys.
 | `b` | `buffer_next` | Go to the next buffer |
 | `d` | `diag_next` | Go to the next diagnostic |
 | `g` | `git_hunk_next` | Go to the next changed hunk |
+| `f` | `next_func` | Go to the next function (tree-sitter) |
+| `c` | `next_class` | Go to the next class or type (tree-sitter) |
 
 ## Prev menu
 
@@ -192,6 +208,8 @@ Press `[`, then one of these keys.
 | `b` | `buffer_prev` | Go to the previous buffer |
 | `d` | `diag_prev` | Go to the previous diagnostic |
 | `g` | `git_hunk_prev` | Go to the previous changed hunk |
+| `f` | `prev_func` | Go to the previous function (tree-sitter) |
+| `c` | `prev_class` | Go to the previous class or type (tree-sitter) |
 
 ## Insert mode
 
@@ -313,6 +331,6 @@ See [File tree](file-tree.md) for details.
 
 Every name accepted as the right-hand side of `:map`, in table order:
 
-`move_left`, `move_right`, `move_up`, `move_down`, `page_up`, `page_down`, `word_next_start`, `word_next_end`, `word_prev_start`, `long_word_next_start`, `long_word_next_end`, `long_word_prev_start`, `find_next`, `till_next`, `find_prev`, `till_prev`, `select_line`, `goto_line`, `goto_last_line`, `goto_line_start`, `goto_line_end`, `goto_first_nonblank`, `visual_down`, `visual_up`, `select_all`, `collapse`, `keep_primary`, `flip`, `copy_down`, `copy_up`, `match_bracket`, `textobj_inside`, `textobj_around`, `surround_add`, `surround_delete`, `surround_replace`, `delete`, `change`, `yank`, `paste_after`, `paste_before`, `undo`, `redo`, `replace`, `indent`, `dedent`, `insert`, `append`, `insert_line_start`, `append_line_end`, `open_below`, `open_above`, `toggle_select`, `escape`, `prefix_goto`, `prefix_match`, `prefix_space`, `prefix_window`, `prefix_next`, `prefix_prev`, `buffer_next`, `buffer_prev`, `win_vsplit`, `win_hsplit`, `win_left`, `win_down`, `win_up`, `win_right`, `win_next`, `win_close`, `win_only`, `select_register`, `insert_newline`, `insert_tab`, `delete_backward`, `delete_forward`, `save`, `quit`, `toggle_wrap`, `enter_command`, `picker_files`, `picker_buffers`, `picker_diagnostics`, `diag_next`, `diag_prev`, `git_hunk_next`, `git_hunk_prev`, `lsp_hover`, `lsp_definition`, `lsp_declaration`, `lsp_type_definition`, `lsp_references`, `lsp_implementation`, `lsp_complete`, `lsp_signature`, `lsp_format`, `lsp_rename`, `lsp_code_action`, `jump_back`, `jump_forward`, `tree_focus`, `search_forward`, `search_backward`, `search_next`, `search_prev`, `search_selection`, `select_regex`, `split_regex`, `keep_matching`, `remove_matching`, `cancel`, `pipe`, `insert_output`, `append_output`.
+`move_left`, `move_right`, `move_up`, `move_down`, `page_up`, `page_down`, `word_next_start`, `word_next_end`, `word_prev_start`, `long_word_next_start`, `long_word_next_end`, `long_word_prev_start`, `find_next`, `till_next`, `find_prev`, `till_prev`, `select_line`, `goto_line`, `goto_last_line`, `goto_line_start`, `goto_line_end`, `goto_first_nonblank`, `visual_down`, `visual_up`, `select_all`, `collapse`, `keep_primary`, `flip`, `copy_down`, `copy_up`, `match_bracket`, `textobj_inside`, `textobj_around`, `surround_add`, `surround_delete`, `surround_replace`, `delete`, `change`, `yank`, `paste_after`, `paste_before`, `undo`, `redo`, `replace`, `indent`, `dedent`, `insert`, `append`, `insert_line_start`, `append_line_end`, `open_below`, `open_above`, `toggle_select`, `escape`, `prefix_goto`, `prefix_match`, `prefix_space`, `prefix_window`, `prefix_next`, `prefix_prev`, `prefix_git`, `buffer_next`, `buffer_prev`, `win_vsplit`, `win_hsplit`, `win_left`, `win_down`, `win_up`, `win_right`, `win_next`, `win_close`, `win_only`, `select_register`, `insert_newline`, `insert_tab`, `delete_backward`, `delete_forward`, `save`, `quit`, `toggle_wrap`, `enter_command`, `picker_files`, `picker_buffers`, `picker_grep`, `picker_diagnostics`, `diag_next`, `diag_prev`, `git_hunk_next`, `git_hunk_prev`, `git_preview`, `git_stage`, `git_revert`, `lsp_hover`, `lsp_definition`, `lsp_declaration`, `lsp_type_definition`, `lsp_references`, `lsp_implementation`, `lsp_complete`, `lsp_signature`, `lsp_format`, `lsp_rename`, `lsp_code_action`, `jump_back`, `jump_forward`, `tree_focus`, `search_forward`, `search_backward`, `search_next`, `search_prev`, `search_selection`, `select_regex`, `split_regex`, `keep_matching`, `remove_matching`, `cancel`, `pipe`, `insert_output`, `append_output`, `ast_expand`, `ast_shrink`, `next_func`, `prev_func`, `next_class`, `prev_class`.
 
 A binding can also run an ex command: `:map normal <C-d> :w` (see [Configuration](configuration.md#key-remapping)).

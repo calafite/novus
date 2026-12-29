@@ -5,8 +5,7 @@ For security problems see [SECURITY.md](SECURITY.md) instead of opening an issue
 
 ## Building
 
-You need GCC 14+ or Clang 20+ (C23), [Meson](https://mesonbuild.com) 1.1+ and Ninja. The
-dependencies (tree-sitter, yyjson, tomlc17) are fetched as Meson wraps on the first configure.
+You need GCC 14+ or Clang 20+ (C23), [Meson](https://mesonbuild.com) 1.1+ and Ninja, plus `ruby` and `bison` when building with the default `-Dmruby=enabled` option. The dependencies (tree-sitter, yyjson, tomlc17, mruby) are fetched as Meson wraps on the first configure.
 
 ```sh
 meson setup build
@@ -16,7 +15,7 @@ meson compile -C build
 Optional features can be switched off to check that every combination still builds:
 
 ```sh
-meson setup build-min -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled
+meson setup build-min -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled -Dmruby=disabled
 ```
 
 The build defaults to `buildtype=release` (`-O3`) and `b_ndebug=if-release` (`-DNDEBUG` on release
@@ -38,7 +37,7 @@ meson test -C build conventions encapsulation
 python3 -m unittest tests/test_source_headers.py tests/test_conventions.py tests/test_encapsulation.py
 ```
 
-`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length and parameter limits, banned constructs (including `no-ambient-heap`), and the acyclic module DAG across `src/`. `tools/check_encapsulation.py` compiles 70 probes (2 positive standalone-header probes, 43 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
+`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length and parameter limits, banned constructs (including `no-ambient-heap`), and the acyclic module DAG across all 14 static libraries under `src/` (including `novus_script`). `tools/check_encapsulation.py` compiles 71 probes (2 positive standalone-header probes covering 53 public headers plus `AppConfig`, 44 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
 
 Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sending code
 changes. Unit tests and the randomized fuzzers are expected to be clean:
@@ -159,6 +158,10 @@ check uses the same changed-file scope as the formatting job; to reproduce a run
   includes of `*_internal.h` or `src/` paths are rejected by `tools/check_conventions.py`.
   `novus_editor` exports only `src/editor/include/editor/app.h`; editor internals live in
   `src/editor/src/` ([ADR-0013](docs/adr/0013-session-decomposition-allocator-di-and-app-port.md)).
+  Register new editor features through `WsBus` (`ws_bus.h`), `CommandRegistry`
+  (`cmd_registry.h`), and `OverlayStack` (`overlay.h`) instead of adding hard-coded branches to
+  `workspace.c`, `editor_dispatch.c`, or `render_frame.c`
+  ([ADR-0014](docs/adr/0014-workspace-bus-registries-overlays-and-mruby.md)).
 - Expose stateful subsystems as opaque forward-declared ADTs in public headers
   ([ADR-0010](docs/adr/0010-opaque-adts-and-allocator-interface.md)). Pair constructors returning
   `ExecStatus` and an out-pointer with null-safe destroy functions.
