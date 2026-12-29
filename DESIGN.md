@@ -9,7 +9,7 @@ Novus is a selection-first modal text editor for POSIX systems written in pure C
 | Editing Model | Selection-first (`select` then `act`) with multi-selection from day one | Eliminates operator-motion combinatorics and treats single-cursor and multi-cursor edits uniformly |
 | Keybinding Ergonomics | Helix-inspired modal bindings (`v` sticky extend, `g`/`m`/`Space` prefix menus) | Preserves tactile Vi navigation while avoiding heavy reliance on terminal `Alt` chords |
 | Language & Dependencies | Pure C23 on POSIX, built and tested on Linux; first-party core logic, vetted libraries for non-core formats plus the tree-sitter runtime for user grammars | Retains full control over buffers, selections, and terminal protocols while avoiding reinventing commodity parsers like JSON or general-purpose incremental parsing |
-| Build & Verification | Meson + Ninja with unit tests and a seeded randomized property fuzzer | Built-in sanitizer support and automated invariant verification against a flat reference buffer |
+| Build & Verification | Meson + Ninja with unit tests and seeded randomized property fuzzers | Built-in sanitizer support and automated checks against simple reference models and invariants |
 | Memory Management | Arenas, paged text chunks, and typed slab pools with 32-bit indices | Halves tree link overhead compared to 64-bit pointers, improves cache locality, and enables instant bulk cleanup |
 | Text Buffer & Undo | Piece table indexed by a hybrid-persistent AVL tree with branching undo and per-revision change sets | `O(log n)` edits and line lookups, minimal node churn while typing, `O(1)` timeline switching, and change sets that remap every view, lexer checkpoint, and pending filter |
 | Text Encoding | Lossless UTF-8 with compiled-in UAX #29 grapheme and column-width tables | Accurate multi-codepoint emoji and CJK cursor movement without corrupting stray invalid bytes on save |
@@ -468,7 +468,7 @@ novus/
     ├── unit/                # Deterministic unit tests per subsystem
     ├── conventions/         # Ruby tests for the convention checker
     ├── fixtures/            # Fake language server and grammar modules used only by tests
-    └── fuzz/                # Seeded randomized property fuzzer comparing AVL piece table + undo + multi-selection against a flat byte buffer
+    └── fuzz/                # Seeded randomized fuzzers: buffer, selection, motion, regex, syntax, grammar, editor, workspace
 ```
 
 ---
