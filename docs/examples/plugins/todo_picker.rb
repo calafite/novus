@@ -2,47 +2,74 @@
 # created: 2026-12-28
 # modified: 2026-12-29
 
-Novus.plugin(
-  'todo_picker',
-  version: '1.0.0',
-  description: 'Pick TODO/FIXME comments and sort lines inside selections'
-) do |p|
-  p.map(:space, 't') do
-    buf = Novus.buffer
-    path = buf.path
+# collects marker items and sorts selected lines.
+module TodoPicker
+  # scans the buffer for TODO and FIXME lines.
+  def self.collect_items(buffer)
+    path = buffer.path
     items = []
     offset = 0
-    buf.each_line do |line, idx|
+    buffer.each_line do |line, index|
       if line.include?('TODO') || line.include?('FIXME')
-        line_no = idx + 1
+        line_number = index + 1
         items << {
-          label: "#{line_no}: #{line.strip}",
-          value: "#{offset}:#{line_no}",
+          label: "#{line_number}: #{line.strip}",
+          value: "#{offset}:#{line_number}",
           path: path,
-          line: line_no
+          line: line_number
         }
       end
       offset += line.bytesize + 1
     end
-    if items.empty?
-      Novus.message('no TODO or FIXME markers found')
+    items
+  end
+
+  # sorts lines inside text while preserving any trailing newline.
+  def self.sort_lines(text)
+    trailing_newline = text.bytesize > 0 && text[-1] == "\n"
+    if trailing_newline
+      body = text[0...-1]
     else
-      Novus.pick(items) do |chosen|
-        offset_s, line_s = chosen.split(':', 2)
-        Novus.view.cursor = offset_s.to_i
-        Novus.message("line #{line_s}") if line_s
-      end
+      body = text
+    end
+    sorted = body.split("\n", -1).sort.join("\n")
+    if trailing_newline
+      "#{sorted}\n"
+    else
+      sorted
     end
   end
 
-  p.command('sort-selections') do
-    Novus.view.replace_selections do |text, sel|
-      next nil if sel.empty?
+  # opens a picker for items or reports when none exist.
+  def self.open_picker(items)
+    if items.empty?
+      Novus.message('no TODO or FIXME markers found')
+      return
+    end
 
-      trailing_nl = text.bytesize > 0 && text[-1] == "\n"
-      body = trailing_nl ? text[0...-1] : text
-      sorted = body.split("\n", -1).sort.join("\n")
-      trailing_nl ? "#{sorted}\n" : sorted
+    Novus.pick(items) do |chosen|
+      offset_text, line_text = chosen.split(':', 2)
+      Novus.view.cursor = offset_text.to_i
+      Novus.message("line #{line_text}") if line_text
+    end
+  end
+end
+
+Novus.plugin(
+  'todo_picker',
+  version: '1.0.0',
+  description: 'Pick TODO/FIXME comments and sort lines inside selections'
+) do |plugin|
+  plugin.map(:space, 't') do
+    items = TodoPicker.collect_items(Novus.buffer)
+    TodoPicker.open_picker(items)
+  end
+
+  plugin.command('sort-selections') do
+    Novus.view.replace_selections do |text, selection|
+      next nil if selection.empty?
+
+      TodoPicker.sort_lines(text)
     end
   end
 end

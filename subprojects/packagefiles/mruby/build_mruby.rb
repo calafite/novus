@@ -2,32 +2,54 @@
 # created: 2026-12-28
 # modified: 2026-12-29
 
+# frozen_string_literal: true
+
 require 'fileutils'
+require 'rbconfig'
 
-src_dir, config_path, out_root, out_lib, out_hdr, cc_cmd, ar_cmd, yacc_cmd, cflags, ldflags, rake_cmd = ARGV
+# builds the environment mapping passed to the mruby rake invocation.
+def build_env(config_path, out_root, compiler, archiver, parser, cflags, ldflags)
+  {
+    'MRUBY_CONFIG' => config_path,
+    'MRUBY_BUILD_DIR' => out_root,
+    'MRB_CC' => compiler,
+    'MRB_AR' => archiver,
+    'MRB_YACC' => parser,
+    'MRB_CFLAGS' => cflags,
+    'MRB_LDFLAGS' => ldflags
+  }
+end
 
-env = {
-  'MRUBY_CONFIG' => config_path,
-  'MRUBY_BUILD_DIR' => out_root,
-  'MRB_CC' => cc_cmd,
-  'MRB_AR' => ar_cmd,
-  'MRB_YACC' => yacc_cmd,
-  'MRB_CFLAGS' => cflags,
-  'MRB_LDFLAGS' => ldflags,
-}
+# constructs the rake or minirake command line for the target library.
+def rake_command(rake_path, source_dir, target_lib)
+  if File.basename(rake_path) == 'minirake'
+    [RbConfig.ruby, rake_path, '-C', source_dir, target_lib]
+  else
+    [rake_path, '-C', source_dir, target_lib]
+  end
+end
 
-target_lib = File.join(out_root, 'host', 'lib', 'libmruby.a')
-target_hdr = File.join(out_root, 'host', 'include', 'mruby.h')
+# copies the built mruby archive and header to their meson output paths.
+def copy_outputs(target_lib, target_header, output_lib, output_header)
+  FileUtils.mkdir_p(File.dirname(output_lib))
+  FileUtils.cp(target_lib, output_lib)
+  FileUtils.cp(target_header, output_header)
+end
 
-cmd = if File.basename(rake_cmd) == 'minirake'
-        [RbConfig.ruby, rake_cmd, '-C', src_dir, target_lib]
-      else
-        [rake_cmd, '-C', src_dir, target_lib]
-      end
+# orchestrates the mruby build and installs the generated artifacts.
+def run(argv)
+  source_dir, config_path, out_root, output_lib, output_header,
+    compiler, archiver, parser, cflags, ldflags, rake_path = argv
 
-ok = system(env, *cmd)
-abort('mruby build failed') unless ok
+  environment = build_env(config_path, out_root, compiler, archiver, parser, cflags, ldflags)
+  target_lib = File.join(out_root, 'host', 'lib', 'libmruby.a')
+  target_header = File.join(out_root, 'host', 'include', 'mruby.h')
+  command = rake_command(rake_path, source_dir, target_lib)
 
-FileUtils.mkdir_p(File.dirname(out_lib))
-FileUtils.cp(target_lib, out_lib)
-FileUtils.cp(target_hdr, out_hdr)
+  succeeded = system(environment, *command)
+  abort('mruby build failed') unless succeeded
+
+  copy_outputs(target_lib, target_header, output_lib, output_header)
+end
+
+run(ARGV)

@@ -2,38 +2,47 @@
 # created: 2026-12-28
 # modified: 2026-12-29
 
-MRuby::Build.new('host', ENV.fetch('MRUBY_BUILD_DIR')) do |conf|
-  cc_cmd = ENV.fetch('MRB_CC', 'cc')
-  if cc_cmd.include?('clang')
-    conf.toolchain :clang
+# frozen_string_literal: true
+
+require 'shellwords'
+
+MRUBY_GEMS = %w[
+  mruby-compiler
+  mruby-eval
+  mruby-metaprog
+  mruby-string-ext
+  mruby-array-ext
+  mruby-hash-ext
+  mruby-enumerator
+  mruby-numeric-ext
+  mruby-sprintf
+  mruby-error
+  mruby-proc-ext
+  mruby-symbol-ext
+].freeze
+
+MRuby::Build.new('host', ENV.fetch('MRUBY_BUILD_DIR')) do |config|
+  compiler = ENV.fetch('MRB_CC', 'cc')
+  if compiler.include?('clang')
+    config.toolchain :clang
   else
-    conf.toolchain :gcc
+    config.toolchain :gcc
   end
 
-  conf.cc.command = cc_cmd
-  conf.linker.command = cc_cmd
-  conf.archiver.command = ENV.fetch('MRB_AR', 'ar')
-  conf.yacc.command = ENV.fetch('MRB_YACC', 'bison')
+  config.cc.command = compiler
+  config.linker.command = compiler
+  config.archiver.command = ENV.fetch('MRB_AR', 'ar')
+  config.yacc.command = ENV.fetch('MRB_YACC', 'bison')
 
-  require 'shellwords'
   cflags = Shellwords.split(ENV.fetch('MRB_CFLAGS', ''))
   ldflags = Shellwords.split(ENV.fetch('MRB_LDFLAGS', ''))
-  conf.cc.flags.concat(cflags)
-  conf.linker.flags.concat(ldflags)
-  conf.cc.flags << '-fPIC'
-  conf.cc.flags << '-w'
-  conf.cc.defines << 'MRB_NO_STDIO'
+  config.cc.flags.concat(cflags)
+  config.linker.flags.concat(ldflags)
+  config.cc.flags << '-fPIC'
+  config.cc.flags << '-w'
+  config.cc.defines << 'MRB_NO_STDIO'
 
-  conf.gem core: 'mruby-compiler'
-  conf.gem core: 'mruby-eval'
-  conf.gem core: 'mruby-metaprog'
-  conf.gem core: 'mruby-string-ext'
-  conf.gem core: 'mruby-array-ext'
-  conf.gem core: 'mruby-hash-ext'
-  conf.gem core: 'mruby-enumerator'
-  conf.gem core: 'mruby-numeric-ext'
-  conf.gem core: 'mruby-sprintf'
-  conf.gem core: 'mruby-error'
-  conf.gem core: 'mruby-proc-ext'
-  conf.gem core: 'mruby-symbol-ext'
+  MRUBY_GEMS.each do |gem_name|
+    config.gem core: gem_name
+  end
 end
