@@ -8,6 +8,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "complete.h"
+#include "comp_accept.h"
 #include "lsp/ui.h"
 #include "popup_internal.h"
 #include "term/grid.h"

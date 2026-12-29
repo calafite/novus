@@ -507,6 +507,7 @@ novus_editor = static_library(
         'src/editor/src/comp_paths.c',
         'src/editor/src/words.c',
         'src/editor/src/complete.c',
+        'src/editor/src/comp_accept.c',
         'src/editor/src/autopair.c',
         'src/editor/src/popup.c',
         'src/editor/src/popup_render.c',
