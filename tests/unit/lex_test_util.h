@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-27
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -15,6 +15,12 @@
 #include <stdio.h>
 #include <string.h>
 
+/**
+ * map a token kind to its compact single-letter test encoding.
+ *
+ * @param kind token kind to encode
+ * @return single ASCII character representing kind
+ */
 static inline char kind_letter(TokenKind kind) {
     switch (kind) {
     case TOKEN_PLAIN:
@@ -68,16 +74,34 @@ typedef struct {
     char spans[512];
 } LexFx;
 
+/**
+ * initialize a line lexer fixture for the given lexer kind.
+ *
+ * @param fx fixture to initialize
+ * @param kind lexer kind to run
+ */
 static inline void lexfx_init(LexFx* fx, LexerKind kind) {
     *fx = (LexFx){ .kind = kind };
-    TEST_ASSERT(syntax_state_table_create(allocator_heap(), &fx->table) == STATUS_OK);
+    TEST_ASSERT(syntax_state_table_create(test_allocator(), &fx->table) == STATUS_OK);
 }
 
+/**
+ * destroy resources owned by a line lexer fixture.
+ *
+ * @param fx fixture to tear down
+ */
 static inline void lexfx_destroy(LexFx* fx) {
     syntax_state_table_destroy(fx->table);
     fx->table = nullptr;
 }
 
+/**
+ * lex a byte slice line, validate span ordering, and format spans into fx->spans.
+ *
+ * @param fx lexer fixture holding state and output buffer
+ * @param line input line bytes without trailing newline
+ * @return formatted span summary string stored in fx->spans
+ */
 static inline const char* lexfx_line_bytes(LexFx* fx, ByteSlice line) {
     TokenSpan spans[LEX_SPANS_MAX];
     LexOut out = { .spans = spans, .cap = LEX_SPANS_MAX };
@@ -91,8 +115,12 @@ static inline const char* lexfx_line_bytes(LexFx* fx, ByteSlice line) {
         if (i > 0) {
             TEST_ASSERT(out.spans[i - 1U].end <= out.spans[i].start);
         }
+        const char* sep = "";
+        if (i > 0) {
+            sep = " ";
+        }
         i32 written = snprintf(
-            fx->spans + len, sizeof(fx->spans) - len, "%s%c%u-%u", i > 0 ? " " : "",
+            fx->spans + len, sizeof(fx->spans) - len, "%s%c%u-%u", sep,
             kind_letter(out.spans[i].kind), out.spans[i].start, out.spans[i].end
         );
         TEST_ASSERT(written > 0);
@@ -101,6 +129,13 @@ static inline const char* lexfx_line_bytes(LexFx* fx, ByteSlice line) {
     return fx->spans;
 }
 
+/**
+ * lex a null-terminated line and return its formatted span summary.
+ *
+ * @param fx lexer fixture holding state and output buffer
+ * @param text null-terminated input line
+ * @return formatted span summary string stored in fx->spans
+ */
 static inline const char* lexfx_line(LexFx* fx, const char* text) {
     return lexfx_line_bytes(fx, slice_from_cstr(text));
 }

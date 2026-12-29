@@ -1,23 +1,22 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
+#include "editor_test_util.h"
 #include "ex.h"
 #include "grammar/parse.h"
+#include "grammar_test_util.h"
 #include "relex.h"
 #include "selection/selection.h"
-#include "workspace_internal.h"
-#include "editor_test_util.h"
-#include "grammar_test_util.h"
 #include "test_harness.h"
+#include "workspace_internal.h"
 
-#include <stdint.h>
 #include <stdio.h>
 
 typedef void (*SelectTestFn)(const GrammarArgs*);
@@ -27,22 +26,40 @@ typedef struct {
     SelectTestFn fn;
 } SelectCase;
 
+/**
+ * assert that a byte range matches the expected start and end offsets.
+ *
+ * @param got observed byte range
+ * @param start expected inclusive start offset
+ * @param end expected exclusive end offset
+ */
 static void expect_range(ByteRange got, u64 start, u64 end) {
     TEST_ASSERT(got.start.raw == start);
     TEST_ASSERT(got.end.raw == end);
 }
 
+/**
+ * assert that a byte range is zero-initialized.
+ *
+ * @param got observed byte range
+ */
 static void expect_zero_range(ByteRange got) {
     TEST_ASSERT(got.start.raw == 0U);
     TEST_ASSERT(got.end.raw == 0U);
 }
 
+/**
+ * configure the editor fixture with the json grammar and finish parsing.
+ *
+ * @param fx editor fixture to configure
+ * @param args paths to the compiled grammar module and query
+ */
 static void load_editor_json(Fx* fx, const GrammarArgs* args) {
     arena_reset(fx->frame);
     TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, SLICE_LIT("language json ext json")) == STATUS_OK);
     char line[512];
-    int32_t written = snprintf(line, sizeof(line), "grammar json %s", args->module_path);
-    TEST_ASSERT(written > 0 && static_cast(size_t, written) < sizeof(line));
+    i32 written = snprintf(line, sizeof(line), "grammar json %s", args->module_path);
+    TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(line));
     arena_reset(fx->frame);
     TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
     arena_reset(fx->frame);
@@ -53,7 +70,12 @@ static void load_editor_json(Fx* fx, const GrammarArgs* args) {
     TEST_ASSERT(grammar_parse_has_tree(fx_slot(fx)->gparse));
 }
 
-static void test_enclosing_and_child_steps(const GrammarArgs* args) {
+/**
+ * verify enclosing and child node navigation steps.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_enclosing_child(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "{\"a\": [1, 2], \"b\": 3}");
     ByteRange out = range_new(byte_offset(99U), byte_offset(99U));
@@ -94,7 +116,12 @@ static void test_enclosing_and_child_steps(const GrammarArgs* args) {
     gfx_destroy(&fx);
 }
 
-static void test_textobject_around_and_inside(const GrammarArgs* args) {
+/**
+ * verify around and inside grammar textobject ranges.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_textobj_bounds(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "{\"a\": [1, 2], \"b\": {}}");
     gfx_finish(&fx);
@@ -126,7 +153,12 @@ static void test_textobject_around_and_inside(const GrammarArgs* args) {
     gfx_destroy(&fx);
 }
 
-static void test_next_node_forward_and_backward(const GrammarArgs* args) {
+/**
+ * verify forward and backward next-node jumps including nested blocks.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_next_node(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "{\"a\": 1, \"b\": 2, \"c\": 3}");
     gfx_finish(&fx);
@@ -167,7 +199,12 @@ static void test_next_node_forward_and_backward(const GrammarArgs* args) {
     gfx_destroy(&nested);
 }
 
-static void test_editor_no_tree_graceful_noop(const GrammarArgs* args) {
+/**
+ * verify grammar selection keys are graceful no-ops without a parse tree.
+ *
+ * @param args unused grammar fixture paths
+ */
+static void test_no_tree_noop(const GrammarArgs* args) {
     static_cast(void, args);
     Fx fx = { 0 };
     fx_init(&fx, "{\"a\": [1, 2], \"b\": 3}");
@@ -178,7 +215,12 @@ static void test_editor_no_tree_graceful_noop(const GrammarArgs* args) {
     fx_destroy(&fx);
 }
 
-static void test_editor_ast_expand_shrink_and_textobj(const GrammarArgs* args) {
+/**
+ * verify editor expand, shrink, and textobject keybindings against json ast nodes.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_editor_ast_select(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "{\"a\": [1, 2], \"b\": 3}");
     load_editor_json(&fx, args);
@@ -240,13 +282,20 @@ static void test_editor_ast_expand_shrink_and_textobj(const GrammarArgs* args) {
 }
 
 static const SelectCase CASES[] = {
-    { "enclosing_and_child_steps", test_enclosing_and_child_steps },
-    { "textobject_around_and_inside", test_textobject_around_and_inside },
-    { "next_node_forward_and_backward", test_next_node_forward_and_backward },
-    { "editor_no_tree_graceful_noop", test_editor_no_tree_graceful_noop },
-    { "editor_ast_expand_shrink_and_textobj", test_editor_ast_expand_shrink_and_textobj },
+    { "enclosing_and_child_steps", test_enclosing_child },
+    { "textobject_around_and_inside", test_textobj_bounds },
+    { "next_node_forward_and_backward", test_next_node },
+    { "editor_no_tree_graceful_noop", test_no_tree_noop },
+    { "editor_ast_expand_shrink_and_textobj", test_editor_ast_select },
 };
 
+/**
+ * run all grammar selection unit tests against the supplied fixture paths.
+ *
+ * @param argc argument count
+ * @param argv argument vector containing module and highlights query paths
+ * @return zero when all tests pass, or 2 on invalid arguments
+ */
 int main(int argc, char** argv) {
     if (argc != 3) {
         fprintf(stderr, "usage: test_grammar_select <module> <highlights.scm>\n");

@@ -4,35 +4,37 @@
  * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
+#include "contract_test_util.h"
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "ex.h"
-#include "ui/theme.h"
-#include "workspace_internal.h"
-#include "syntax/lex.h"
-#include "lex_c.h"
-#include "state_table.h"
-#include "syntax_internal.h"
-#include "contract_test_util.h"
-#include "syntax/syntax.h"
 #include "editor_test_util.h"
+#include "ex.h"
+#include "lex_c.h"
 #include "lex_test_util.h"
+#include "state_table.h"
+#include "syntax/lex.h"
+#include "syntax/syntax.h"
+#include "syntax_internal.h"
 #include "syntax_test_util.h"
 #include "test_harness.h"
+#include "ui/theme.h"
+#include "workspace_internal.h"
 
 #include <inttypes.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-constexpr uint32_t BIG_LINES = 20000;
+constexpr u32 BIG_LINES = 20000;
 
+/**
+ * verify state table deduplicates identical records and separates embedded nul bytes.
+ */
 static void test_state_table_interning(void) {
     StateTable* table = nullptr;
-    TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
+    TEST_ASSERT(syntax_state_table_create(test_allocator(), &table) == STATUS_OK);
     LineState empty = { .raw = 7 };
     TEST_ASSERT(state_table_intern(table, slice_empty(), &empty) == STATUS_OK);
     TEST_ASSERT(line_state_eq(empty, LINE_STATE_DEFAULT));
@@ -51,8 +53,8 @@ static void test_state_table_interning(void) {
     TEST_ASSERT(slice_eq(state_table_get(table, a1), slice_from_cstr("alpha")));
     TEST_ASSERT(slice_eq(state_table_get(table, b), slice_from_cstr("beta")));
 
-    uint8_t nul_a[] = { 'x', 0, 'y' };
-    uint8_t nul_b[] = { 'x', 0, 'z' };
+    u8 nul_a[] = { 'x', 0, 'y' };
+    u8 nul_b[] = { 'x', 0, 'z' };
     LineState na = LINE_STATE_DEFAULT;
     LineState nb = LINE_STATE_DEFAULT;
     TEST_ASSERT(state_table_intern(table, slice_from_parts(nul_a, 3), &na) == STATUS_OK);
@@ -61,36 +63,36 @@ static void test_state_table_interning(void) {
     syntax_state_table_destroy(table);
 }
 
-static void test_state_table_growth_and_limits(void) {
+/**
+ * verify state table growth, overflow rejection, and clear behavior.
+ */
+static void test_table_growth_limits(void) {
     StateTable* table = nullptr;
-    TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
+    TEST_ASSERT(syntax_state_table_create(test_allocator(), &table) == STATUS_OK);
     LineState first[2000];
-    for (uint32_t i = 0; i < 2000U; i += 1U) {
+    for (u32 i = 0; i < 2000U; i += 1U) {
         char text[24];
-        int32_t len = snprintf(text, sizeof(text), "record-%u", i);
+        i32 len = snprintf(text, sizeof(text), "record-%u", i);
         TEST_ASSERT(len > 0);
         TEST_ASSERT(
             state_table_intern(
-                table, slice_from_parts((const uint8_t*)text, (uint64_t)len), &first[i]
+                table, slice_from_parts(reinterpret_cast(const u8*, text), static_cast(u64, len)),
+                &first[i]
             )
             == STATUS_OK
         );
     }
     TEST_ASSERT(state_table_count(table) == 2000);
-    for (uint32_t i = 0; i < 2000U; i += 1U) {
+    for (u32 i = 0; i < 2000U; i += 1U) {
         char text[24];
-        int32_t len = snprintf(text, sizeof(text), "record-%u", i);
+        i32 len = snprintf(text, sizeof(text), "record-%u", i);
         LineState again = LINE_STATE_DEFAULT;
-        TEST_ASSERT(
-            state_table_intern(table, slice_from_parts((const uint8_t*)text, (uint64_t)len), &again)
-            == STATUS_OK
-        );
+        ByteSlice rec = slice_from_parts(reinterpret_cast(const u8*, text), static_cast(u64, len));
+        TEST_ASSERT(state_table_intern(table, rec, &again) == STATUS_OK);
         TEST_ASSERT(line_state_eq(again, first[i]));
-        TEST_ASSERT(slice_eq(
-            state_table_get(table, again), slice_from_parts((const uint8_t*)text, (uint64_t)len)
-        ));
+        TEST_ASSERT(slice_eq(state_table_get(table, again), rec));
     }
-    uint8_t too_long[STATE_RECORD_MAX + 1U];
+    u8 too_long[STATE_RECORD_MAX + 1U];
     core_memset(too_long, 'q', sizeof(too_long));
     LineState over = { .raw = 9 };
     TEST_ASSERT(
@@ -106,7 +108,10 @@ static void test_state_table_growth_and_limits(void) {
     syntax_state_table_destroy(table);
 }
 
-static void test_lexer_detection_and_names(void) {
+/**
+ * verify lexer detection by filename and lookup by syntax name.
+ */
+static void test_lexer_detect_names(void) {
     TEST_ASSERT(lexer_detect(slice_from_cstr("main.c"), slice_empty()) == LEXER_C);
     TEST_ASSERT(lexer_detect(slice_from_cstr("/a/b/x.h"), slice_empty()) == LEXER_C);
     TEST_ASSERT(lexer_detect(slice_from_cstr("x.cc"), slice_empty()) == LEXER_C);
@@ -127,6 +132,9 @@ static void test_lexer_detection_and_names(void) {
     TEST_ASSERT(!lexer_from_name(slice_from_cstr("cobol"), &kind));
 }
 
+/**
+ * verify c keyword, type, constant, and plain word classification.
+ */
 static void test_c_words(void) {
     TEST_ASSERT(lex_c_word_kind(slice_from_cstr("alignas")) == TOKEN_KEYWORD);
     TEST_ASSERT(lex_c_word_kind(slice_from_cstr("while")) == TOKEN_KEYWORD);
@@ -151,6 +159,9 @@ static void test_c_words(void) {
     TEST_ASSERT(lex_c_word_kind(slice_empty()) == TOKEN_PLAIN);
 }
 
+/**
+ * verify basic c tokens, calls, operators, and type suffixes.
+ */
 static void test_c_basic_tokens(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_C);
@@ -174,6 +185,9 @@ static void test_c_basic_tokens(void) {
     lexfx_destroy(&fx);
 }
 
+/**
+ * verify c numeric literals including hex, binary, digit separators, and exponents.
+ */
 static void test_c_numbers(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_C);
@@ -187,7 +201,10 @@ static void test_c_numbers(void) {
     lexfx_destroy(&fx);
 }
 
-static void test_c_strings_and_chars(void) {
+/**
+ * verify c string and character literals including prefixes and escapes.
+ */
+static void test_c_strings_chars(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "\"a\\\"b\" 'c' L\"w\" u8\"x\"", "S0-6 S7-10 S11-15 S16-21");
@@ -199,6 +216,9 @@ static void test_c_strings_and_chars(void) {
     lexfx_destroy(&fx);
 }
 
+/**
+ * verify single-line and inline block c comments.
+ */
 static void test_c_comments(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_C);
@@ -213,7 +233,10 @@ static void test_c_comments(void) {
     lexfx_destroy(&fx);
 }
 
-static void test_c_block_comment_spans_lines(void) {
+/**
+ * verify c block comment state carries across multiple lines.
+ */
+static void test_c_multiline_comment(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "a /* start", "C2-10");
@@ -230,6 +253,9 @@ static void test_c_block_comment_spans_lines(void) {
     lexfx_destroy(&fx);
 }
 
+/**
+ * verify c++ raw string literals, delimiter interning, and delimiter limits.
+ */
 static void test_c_raw_strings(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_C);
@@ -238,7 +264,7 @@ static void test_c_raw_strings(void) {
     EXPECT_LINE(&fx, "x = R\"x(hello", "O2-3 S4-13");
     LineState raw_x = fx.state;
     TEST_ASSERT(!line_state_eq(raw_x, LINE_STATE_DEFAULT));
-    uint32_t records = state_table_count(fx.table);
+    u32 records = state_table_count(fx.table);
     EXPECT_LINE(&fx, "stuff )y\" )x\" tail", "S0-13");
     TEST_ASSERT(line_state_eq(fx.state, LINE_STATE_DEFAULT));
 
@@ -265,7 +291,10 @@ static void test_c_raw_strings(void) {
     lexfx_destroy(&fx);
 }
 
-static void test_c_preprocessor_and_continuations(void) {
+/**
+ * verify c preprocessor directives and backslash line continuations.
+ */
+static void test_c_preprocessor(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "#include <stdio.h>", "K0-8 S9-18");
@@ -304,7 +333,10 @@ static void test_c_preprocessor_and_continuations(void) {
     lexfx_destroy(&fx);
 }
 
-static void test_c_crlf_and_binary(void) {
+/**
+ * verify c lexer handles crlf endings and arbitrary binary bytes safely.
+ */
+static void test_c_crlf_binary(void) {
     LexFx fx = { 0 };
     lexfx_init(&fx, LEXER_C);
     EXPECT_LINE(&fx, "int x; // c\r", "T0-3 C7-12");
@@ -317,37 +349,47 @@ static void test_c_crlf_and_binary(void) {
     EXPECT_LINE(&fx, "b */\r", "C0-4");
     TEST_ASSERT(line_state_eq(fx.state, LINE_STATE_DEFAULT));
 
-    const uint8_t junk[] = { 0xFF, 0xFE, ' ', 'x', ' ', '"',  0x80, '"', ' ',
-                             0xC3, 0xA9, '=', ' ', '1', 0x00, 0x01, '/', '*' };
+    const u8 junk[] = { 0xFF, 0xFE, ' ', 'x', ' ', '"',  0x80, '"', ' ',
+                        0xC3, 0xA9, '=', ' ', '1', 0x00, 0x01, '/', '*' };
     const char* got = lexfx_line_bytes(&fx, slice_from_parts(junk, sizeof(junk)));
     TEST_ASSERT(got[0] != 0);
     TEST_ASSERT(!line_state_eq(fx.state, LINE_STATE_DEFAULT));
     lexfx_destroy(&fx);
 }
 
-static void test_c_spans_never_split_multibyte(void) {
+/**
+ * verify c lexer spans never split multibyte utf-8 codepoints.
+ */
+static void test_c_utf8_boundaries(void) {
     const char* text =
         "\xC3\xA9 = \"\xC3\xBC\" /* \xC3\xB1 */ \xE5\xA4\x89\xE6\x95\xB0(1) '\xF0\x9F\x98\x80'";
     ByteSlice line = slice_from_cstr(text);
     StateTable* table = nullptr;
-    TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
+    TEST_ASSERT(syntax_state_table_create(test_allocator(), &table) == STATUS_OK);
     TokenSpan spans[64];
     LexOut out = { .spans = spans, .cap = 64 };
     TEST_ASSERT(lex_line(LEXER_C, table, LINE_STATE_DEFAULT, line, &out) == STATUS_OK);
     TEST_ASSERT(out.count > 0);
-    for (uint32_t i = 0; i < out.count; i += 1U) {
+    for (u32 i = 0; i < out.count; i += 1U) {
         TEST_ASSERT(spans[i].start == 0 || (line.ptr[spans[i].start] & 0xC0U) != 0x80U);
         TEST_ASSERT(spans[i].end >= line.len || (line.ptr[spans[i].end] & 0xC0U) != 0x80U);
     }
     syntax_state_table_destroy(table);
 }
 
-static void test_c_span_capacity_is_bounded(void) {
+/**
+ * verify c lexer stops emitting spans when output capacity is reached.
+ */
+static void test_c_span_cap(void) {
     StateTable* table = nullptr;
-    TEST_ASSERT(syntax_state_table_create(allocator_heap(), &table) == STATUS_OK);
-    uint8_t line[200];
-    for (uint32_t i = 0; i < sizeof(line); i += 1U) {
-        line[i] = i % 2U == 0 ? '1' : ' ';
+    TEST_ASSERT(syntax_state_table_create(test_allocator(), &table) == STATUS_OK);
+    u8 line[200];
+    for (u32 i = 0; i < sizeof(line); i += 1U) {
+        if (i % 2U == 0) {
+            line[i] = '1';
+        } else {
+            line[i] = ' ';
+        }
     }
     TokenSpan spans[4];
     LexOut out = { .spans = spans, .cap = 4 };
@@ -359,12 +401,20 @@ static void test_c_span_capacity_is_bounded(void) {
     syntax_state_table_destroy(table);
 }
 
-static void append_lines(ByteBuffer* text, uint32_t count, const char* format) {
-    for (uint32_t i = 0; i < count; i += 1U) {
+/**
+ * append count copies of format with each %u replaced by the line index.
+ *
+ * @param text destination byte buffer
+ * @param count number of lines to append
+ * @param format template containing optional %u placeholders
+ */
+static void append_lines(ByteBuffer* text, u32 count, const char* format) {
+    for (u32 i = 0; i < count; i += 1U) {
         char num[16];
-        int32_t num_len = snprintf(num, sizeof(num), "%u", i);
+        i32 num_len = snprintf(num, sizeof(num), "%u", i);
         TEST_ASSERT(num_len > 0);
-        ByteSlice num_slice = slice_from_parts((const u8*)num, (uint64_t)num_len);
+        ByteSlice num_slice =
+            slice_from_parts(reinterpret_cast(const u8*, num), static_cast(u64, num_len));
         const char* cur = format;
         for (;;) {
             const char* ph = strstr(cur, "%u");
@@ -372,7 +422,8 @@ static void append_lines(ByteBuffer* text, uint32_t count, const char* format) {
                 TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(cur)) == STATUS_OK);
                 break;
             }
-            ByteSlice prefix = slice_from_parts((const u8*)cur, (uint64_t)(ph - cur));
+            ByteSlice prefix =
+                slice_from_parts(reinterpret_cast(const u8*, cur), static_cast(u64, ph - cur));
             TEST_ASSERT(byte_buffer_append(text, prefix) == STATUS_OK);
             TEST_ASSERT(byte_buffer_append(text, num_slice) == STATUS_OK);
             cur = ph + 2;
@@ -380,30 +431,62 @@ static void append_lines(ByteBuffer* text, uint32_t count, const char* format) {
     }
 }
 
-static void fx_init_lines(SynFx* fx, uint32_t count, const char* format) {
+/**
+ * initialize a c syntax fixture populated with count generated lines.
+ *
+ * @param fx syntax fixture to initialize
+ * @param count number of lines to generate
+ * @param format line template passed to append_lines
+ */
+static void fx_init_lines(SynFx* fx, u32 count, const char* format) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
     append_lines(text, count, format);
-    TEST_ASSERT(byte_buffer_append(text, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
-    syn_fx_init(fx, LEXER_C, (const char*)byte_buffer_data(text));
+    TEST_ASSERT(
+        byte_buffer_append(text, slice_from_parts(reinterpret_cast(const u8*, ""), 1)) == STATUS_OK
+    );
+    syn_fx_init(fx, LEXER_C, reinterpret_cast(const char*, byte_buffer_data(text)));
     byte_buffer_destroy(text);
 }
 
-static uint64_t line_start_of(const SynFx* fx, uint64_t line) {
-    uint64_t start = 0;
+/**
+ * return the byte offset of the given zero-based line.
+ *
+ * @param fx syntax fixture
+ * @param line zero-based line number
+ * @return starting byte offset
+ */
+static u64 line_start_of(const SynFx* fx, u64 line) {
+    u64 start = 0;
     TEST_ASSERT(buffer_line_start(fx->buf, line, &start) == STATUS_OK);
     return start;
 }
 
-static uint64_t cp_total(const SynFx* fx) {
+/**
+ * return the current checkpoint count in the fixture syntax cache.
+ *
+ * @param fx syntax fixture
+ * @return checkpoint count
+ */
+static u64 cp_total(const SynFx* fx) {
     return syntax_cache_checkpoints(fx->cache);
 }
 
-static SyntaxCheckpoint cp_at(const SynFx* fx, uint64_t i) {
-    return syntax_cache_checkpoint_at(fx->cache, i);
+/**
+ * return the checkpoint stored at index.
+ *
+ * @param fx syntax fixture
+ * @param index zero-based checkpoint index
+ * @return checkpoint entry
+ */
+static SyntaxCheckpoint cp_at(const SynFx* fx, u64 index) {
+    return syntax_cache_checkpoint_at(fx->cache, index);
 }
 
-static void test_engine_matches_reference_on_mixed_text(void) {
+/**
+ * verify the incremental syntax engine matches the reference lexer on mixed c text.
+ */
+static void test_engine_mixed_text(void) {
     const char* text = "#include <stdio.h>\n"
                        "#define M(x) \\\n"
                        "    ((x) + 1)\n"
@@ -421,9 +504,12 @@ static void test_engine_matches_reference_on_mixed_text(void) {
     syn_fx_destroy(&fx);
 }
 
+/**
+ * verify the incremental syntax engine matches reference output on edge documents.
+ */
 static void test_engine_edge_texts(void) {
     const char* texts[] = { "", "int x", "int x\n", "\n\n", "\n", "/*", "/*\n", "R\"(\n" };
-    for (uint32_t i = 0; i < 8U; i += 1U) {
+    for (u32 i = 0; i < 8U; i += 1U) {
         SynFx fx = { 0 };
         syn_fx_init(&fx, LEXER_C, texts[i]);
         syn_check_clean(&fx, 1);
@@ -431,14 +517,17 @@ static void test_engine_edge_texts(void) {
     }
 }
 
-static void test_engine_plain_kind_is_inert(void) {
+/**
+ * verify LEXER_PLAIN stays clean and emits no spans across edits.
+ */
+static void test_engine_plain_inert(void) {
     SynFx fx = { 0 };
     syn_fx_init(&fx, LEXER_PLAIN, "int x; /* c */\n");
     TEST_ASSERT(syntax_is_clean(fx.cache));
     syntax_want_all(fx.cache);
     TEST_ASSERT(!syntax_has_work(fx.cache));
     const SyntaxSpan* spans = nullptr;
-    uint64_t count = 7;
+    u64 count = 7;
     TEST_ASSERT(
         syntax_collect(fx.cache, fx.buf, (SyntaxRangeSpec){ .top = 0, .bound = 10 }, &spans, &count)
         == STATUS_OK
@@ -449,13 +538,16 @@ static void test_engine_plain_kind_is_inert(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_checkpoints_every_64_lines(void) {
+/**
+ * verify checkpoints are recorded every SYNTAX_CHECKPOINT_LINES lines.
+ */
+static void test_engine_checkpoints(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 1000, "int a%u = %u;\n");
     syn_finish(&fx);
     TEST_ASSERT(syntax_cache_lines_lexed(fx.cache) == 1001);
     TEST_ASSERT(cp_total(&fx) == 15);
-    for (uint64_t i = 0; i < cp_total(&fx); i += 1U) {
+    for (u64 i = 0; i < cp_total(&fx); i += 1U) {
         TEST_ASSERT(cp_at(&fx, i).byte == line_start_of(&fx, (i + 1U) * SYNTAX_CHECKPOINT_LINES));
         TEST_ASSERT(line_state_eq(cp_at(&fx, i).state, LINE_STATE_DEFAULT));
     }
@@ -463,7 +555,10 @@ static void test_engine_checkpoints_every_64_lines(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_lazy_lex_covers_only_requested_lines(void) {
+/**
+ * verify lazy lexing stops once the requested byte offset is covered.
+ */
+static void test_engine_lazy_lex(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 1000, "int a%u = %u;\n");
     syntax_want(fx.cache, line_start_of(&fx, 200));
@@ -480,12 +575,15 @@ static void test_engine_lazy_lex_covers_only_requested_lines(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_budget_steps_make_progress(void) {
+/**
+ * verify single-line budget advances steadily until the cache is clean.
+ */
+static void test_engine_budget_steps(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 500, "int a%u = %u;\n");
     syntax_want_all(fx.cache);
     SyntaxBudget tiny = { .max_lines = 1, .deadline_ns = 0 };
-    uint32_t steps = 0;
+    u32 steps = 0;
     while (!syntax_is_clean(fx.cache)) {
         TEST_ASSERT(syntax_advance(fx.cache, fx.buf, tiny) == STATUS_OK);
         steps += 1U;
@@ -496,16 +594,19 @@ static void test_engine_budget_steps_make_progress(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_convergence_stops_at_next_checkpoint(void) {
+/**
+ * verify localized edits stop relexing within two checkpoint intervals.
+ */
+static void test_engine_convergence(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 1000, "int a%u = %u;\n");
     syn_finish(&fx);
-    uint64_t before = syntax_cache_lines_lexed(fx.cache);
-    uint64_t at = line_start_of(&fx, 300) + 4;
+    u64 before = syntax_cache_lines_lexed(fx.cache);
+    u64 at = line_start_of(&fx, 300) + 4;
     syn_apply(&fx, at, 0, "zz");
     TEST_ASSERT(syntax_has_work(fx.cache));
     syn_finish(&fx);
-    uint64_t relexed = syntax_cache_lines_lexed(fx.cache) - before;
+    u64 relexed = syntax_cache_lines_lexed(fx.cache) - before;
     TEST_ASSERT(relexed >= 1);
     TEST_ASSERT(relexed <= 2U * SYNTAX_CHECKPOINT_LINES);
     syn_check_against_reference(&fx, 29);
@@ -518,27 +619,30 @@ static void test_engine_convergence_stops_at_next_checkpoint(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_checkpoints_shift_with_line_delta(void) {
+/**
+ * verify checkpoint offsets shift on insertion and prune on multi-line deletion.
+ */
+static void test_engine_cp_shift(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 400, "int a%u = %u;\n");
     syn_finish(&fx);
-    uint64_t count = cp_total(&fx);
-    uint64_t old_bytes[8];
+    u64 count = cp_total(&fx);
+    u64 old_bytes[8];
     TEST_ASSERT(count >= 6 && count <= 8);
-    for (uint64_t i = 0; i < count; i += 1U) {
+    for (u64 i = 0; i < count; i += 1U) {
         old_bytes[i] = cp_at(&fx, i).byte;
     }
     syn_apply(&fx, 0, 0, "int p;\nint q;\nint r;\n");
     TEST_ASSERT(cp_total(&fx) == count);
-    for (uint64_t i = 0; i < count; i += 1U) {
+    for (u64 i = 0; i < count; i += 1U) {
         TEST_ASSERT(cp_at(&fx, i).byte == old_bytes[i] + 21U);
     }
     TEST_ASSERT(syntax_cache_dirty(fx.cache) == 0);
     syn_check_clean(&fx, 31);
 
-    uint64_t cut_from = line_start_of(&fx, 100);
-    uint64_t cut_to = line_start_of(&fx, 150);
-    uint64_t kept_before = cp_total(&fx);
+    u64 cut_from = line_start_of(&fx, 100);
+    u64 cut_to = line_start_of(&fx, 150);
+    u64 kept_before = cp_total(&fx);
     syn_apply(&fx, cut_from, cut_to - cut_from, "");
     TEST_ASSERT(cp_total(&fx) < kept_before);
     TEST_ASSERT(syntax_cache_dirty(fx.cache) == cut_from);
@@ -546,38 +650,44 @@ static void test_engine_checkpoints_shift_with_line_delta(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_edit_merging_lines_drops_checkpoint(void) {
+/**
+ * verify deleting a newline at a checkpoint boundary removes that checkpoint.
+ */
+static void test_engine_merge_lines(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 200, "int a%u = %u;\n");
     syn_finish(&fx);
-    uint64_t second_cp = cp_at(&fx, 1).byte;
+    u64 second_cp = cp_at(&fx, 1).byte;
     syn_apply(&fx, second_cp - 1U, 1, "");
-    for (uint64_t i = 0; i < cp_total(&fx); i += 1U) {
+    for (u64 i = 0; i < cp_total(&fx); i += 1U) {
         TEST_ASSERT(cp_at(&fx, i).byte != second_cp - 1U);
     }
     syn_check_clean(&fx, 7);
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_comment_opened_at_top_of_large_buffer(void) {
+/**
+ * verify opening a block comment at the top of a large buffer propagates cleanly.
+ */
+static void test_engine_top_comment(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, BIG_LINES, "int value%u = %u; // note\n");
     syn_finish(&fx);
     TEST_ASSERT(syntax_cache_lines_lexed(fx.cache) == BIG_LINES + 1U);
-    uint64_t checkpoints = cp_total(&fx);
+    u64 checkpoints = cp_total(&fx);
     TEST_ASSERT(checkpoints == (BIG_LINES - 1U) / SYNTAX_CHECKPOINT_LINES);
 
     syn_apply(&fx, 0, 0, "/*\n");
     TEST_ASSERT(syntax_has_work(fx.cache));
     TEST_ASSERT(!syntax_is_clean(fx.cache));
-    uint64_t before = syntax_cache_lines_lexed(fx.cache);
+    u64 before = syntax_cache_lines_lexed(fx.cache);
     SyntaxBudget step = { .max_lines = 500, .deadline_ns = 0 };
-    uint32_t steps = 0;
+    u32 steps = 0;
     while (!syntax_is_clean(fx.cache)) {
         TEST_ASSERT(syntax_advance(fx.cache, fx.buf, step) == STATUS_OK);
         steps += 1U;
         ByteBuffer* text = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
         syn_read_all(&fx, text);
         RefLex ref = { 0 };
         ref_lex(LEXER_C, byte_buffer_data(text), byte_buffer_length(text), &ref);
@@ -596,15 +706,18 @@ static void test_engine_comment_opened_at_top_of_large_buffer(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_stale_viewport_still_renders(void) {
+/**
+ * verify stale checkpoints still produce bounded spans before relexing finishes.
+ */
+static void test_engine_stale_view(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 3000, "int value%u = %u;\n");
     syn_finish(&fx);
     syn_apply(&fx, 0, 0, "/*\n");
-    uint64_t top = line_start_of(&fx, 2000);
-    uint64_t bound = line_start_of(&fx, 2030);
+    u64 top = line_start_of(&fx, 2000);
+    u64 bound = line_start_of(&fx, 2030);
     const SyntaxSpan* spans = nullptr;
-    uint64_t count = 0;
+    u64 count = 0;
     TEST_ASSERT(
         syntax_collect(
             fx.cache, fx.buf, (SyntaxRangeSpec){ .top = top, .bound = bound }, &spans, &count
@@ -612,7 +725,7 @@ static void test_engine_stale_viewport_still_renders(void) {
         == STATUS_OK
     );
     TEST_ASSERT(count > 0);
-    for (uint64_t i = 0; i < count; i += 1U) {
+    for (u64 i = 0; i < count; i += 1U) {
         TEST_ASSERT(spans[i].start >= top && spans[i].end <= bound);
         TEST_ASSERT(spans[i].start < spans[i].end);
         TEST_ASSERT(spans[i].kind != TOKEN_COMMENT);
@@ -625,17 +738,20 @@ static void test_engine_stale_viewport_still_renders(void) {
         == STATUS_OK
     );
     TEST_ASSERT(count == 30);
-    for (uint64_t i = 0; i < count; i += 1U) {
+    for (u64 i = 0; i < count; i += 1U) {
         TEST_ASSERT(spans[i].kind == TOKEN_COMMENT);
     }
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_viewport_far_from_checkpoints_is_unstyled(void) {
+/**
+ * verify a viewport beyond lexed checkpoints returns no spans.
+ */
+static void test_engine_far_viewport(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 3000, "int value%u = %u;\n");
     const SyntaxSpan* spans = nullptr;
-    uint64_t count = 1;
+    u64 count = 1;
     TEST_ASSERT(
         syntax_collect(
             fx.cache, fx.buf,
@@ -648,7 +764,10 @@ static void test_engine_viewport_far_from_checkpoints_is_unstyled(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_undo_redo_keep_states_correct(void) {
+/**
+ * verify undo and redo keep checkpoint states exact across multiline comments.
+ */
+static void test_engine_undo_redo(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 600, "int a%u = %u;\n");
     syn_finish(&fx);
@@ -657,7 +776,7 @@ static void test_engine_undo_redo_keep_states_correct(void) {
     syn_apply(&fx, line_start_of(&fx, 450), 0, "/*\n");
     syn_check_clean(&fx, 23);
 
-    for (uint32_t i = 0; i < 3U; i += 1U) {
+    for (u32 i = 0; i < 3U; i += 1U) {
         TEST_ASSERT(syn_history(&fx, false));
         syn_check_clean(&fx, 23);
     }
@@ -667,7 +786,7 @@ static void test_engine_undo_redo_keep_states_correct(void) {
     TEST_ASSERT(buffer_total_bytes(fx.buf) == 0);
     TEST_ASSERT(!syn_history(&fx, false));
 
-    for (uint32_t i = 0; i < 4U; i += 1U) {
+    for (u32 i = 0; i < 4U; i += 1U) {
         TEST_ASSERT(syn_history(&fx, true));
         syn_check_clean(&fx, 23);
     }
@@ -680,7 +799,10 @@ static void test_engine_undo_redo_keep_states_correct(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_undo_before_relex_finishes(void) {
+/**
+ * verify undoing and redoing mid-relex converges to the reference lexer.
+ */
+static void test_engine_mid_undo(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 2000, "int a%u = %u;\n");
     syn_finish(&fx);
@@ -699,7 +821,10 @@ static void test_engine_undo_before_relex_finishes(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_multi_change_sets(void) {
+/**
+ * verify multi-edit transactions match reference lexing across undo and redo.
+ */
+static void test_engine_multi_change(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 500, "int a%u = %u;\n");
     syn_finish(&fx);
@@ -717,7 +842,10 @@ static void test_engine_multi_change_sets(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_dirty_edits_accumulate(void) {
+/**
+ * verify interleaved dirty edits accumulate without losing consistency.
+ */
+static void test_engine_dirty_edits(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 1500, "int a%u = %u;\n");
     syn_finish(&fx);
@@ -733,25 +861,29 @@ static void test_engine_dirty_edits_accumulate(void) {
     syn_fx_destroy(&fx);
 }
 
+/**
+ * verify long lines truncate safely at LEX_LINE_MAX on utf-8 boundaries.
+ */
 static void test_engine_long_lines(void) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("/* open ")) == STATUS_OK);
-    for (uint32_t i = 0; i < 20000U; i += 1U) {
+    for (u32 i = 0; i < 20000U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("a ")) == STATUS_OK);
     }
     TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("*/ int x;\nint y;\n\"")) == STATUS_OK);
-    for (uint32_t i = 0; i < 9000U; i += 1U) {
+    for (u32 i = 0; i < 9000U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\xC3\xA9")) == STATUS_OK);
     }
     TEST_ASSERT(
-        byte_buffer_append(text, slice_from_parts((const u8*)"\"\nint z;", 9)) == STATUS_OK
+        byte_buffer_append(text, slice_from_parts(reinterpret_cast(const u8*, "\"\nint z;"), 9))
+        == STATUS_OK
     );
     SynFx fx = { 0 };
-    syn_fx_init(&fx, LEXER_C, (const char*)byte_buffer_data(text));
+    syn_fx_init(&fx, LEXER_C, reinterpret_cast(const char*, byte_buffer_data(text)));
     syn_check_clean(&fx, 1);
     const SyntaxSpan* spans = nullptr;
-    uint64_t count = 0;
+    u64 count = 0;
     TEST_ASSERT(
         syntax_collect(
             fx.cache, fx.buf,
@@ -761,8 +893,8 @@ static void test_engine_long_lines(void) {
     );
     TEST_ASSERT(count > 0);
     TEST_ASSERT(spans[0].kind == TOKEN_COMMENT && spans[0].end == LEX_LINE_MAX);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        uint8_t next = 0;
+    for (u64 i = 0; i < count; i += 1U) {
+        u8 next = 0;
         if (spans[i].end < buffer_total_bytes(fx.buf)) {
             TEST_ASSERT(buffer_read(fx.buf, spans[i].end, 1, &next) == STATUS_OK);
             TEST_ASSERT((next & 0xC0U) != 0x80U);
@@ -772,7 +904,10 @@ static void test_engine_long_lines(void) {
     byte_buffer_destroy(text);
 }
 
-static void test_engine_reset_and_kind_change(void) {
+/**
+ * verify cache reset and lexer kind switches reinitialize state cleanly.
+ */
+static void test_engine_reset_kind(void) {
     SynFx fx = { 0 };
     fx_init_lines(&fx, 300, "int a%u = %u;\n");
     syn_finish(&fx);
@@ -790,7 +925,10 @@ static void test_engine_reset_and_kind_change(void) {
     syn_fx_destroy(&fx);
 }
 
-static void test_engine_raw_string_states_use_the_intern_table(void) {
+/**
+ * verify repeated raw string delimiters reuse the same interned state entry.
+ */
+static void test_engine_raw_intern(void) {
     SynFx fx = { 0 };
     syn_fx_init(
         &fx, LEXER_C, "R\"a(one\ntwo)a\"\nR\"b(three\nfour)b\"\nR\"a(five\nsix)a\"\nint x;\n"
@@ -801,12 +939,21 @@ static void test_engine_raw_string_states_use_the_intern_table(void) {
     syn_fx_destroy(&fx);
 }
 
+/**
+ * initialize an editor fixture configured with the c lexer.
+ *
+ * @param fx editor fixture to initialize
+ * @param text initial null-terminated buffer content
+ */
 static void make_c_fixture(Fx* fx, const char* text) {
     fx_init_sized(fx, text, 8, 40);
     syntax_cache_set_kind(fx_slot(fx)->syntax, LEXER_C);
 }
 
-static void test_two_views_share_one_cache(void) {
+/**
+ * verify two split views of one buffer share a single syntax cache.
+ */
+static void test_shared_view_cache(void) {
     Fx fx = { 0 };
     make_c_fixture(&fx, "int a;\nint b;\nint c;\n");
     ViewId first = session_focus(fx.ws->session);
@@ -817,7 +964,7 @@ static void test_two_views_share_one_cache(void) {
     ws_focus_view(fx.ws, first);
     fx_render(&fx);
     BufferSlot* slot = fx_slot(&fx);
-    uint64_t lexed = syntax_cache_lines_lexed(slot->syntax);
+    u64 lexed = syntax_cache_lines_lexed(slot->syntax);
     TEST_ASSERT(lexed > 0);
     TEST_ASSERT(!syntax_has_work(slot->syntax));
     fx_render(&fx);
@@ -829,7 +976,7 @@ static void test_two_views_share_one_cache(void) {
     ws_focus_view(fx.ws, second);
     fx_render(&fx);
     const Theme* theme = fx.ws->theme;
-    uint16_t right = ws_view_const(fx.ws, second)->rect.x;
+    u16 right = ws_view_const(fx.ws, second)->rect.x;
     TEST_ASSERT(color_eq(
         cell_grid_at(fx.grid, 1, right)->fg, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)
     ));
@@ -842,9 +989,17 @@ static void test_two_views_share_one_cache(void) {
     fx_destroy(&fx);
 }
 
-static CellColor token_fg(const Theme* theme, const RefLex* ref, uint64_t byte) {
+/**
+ * return the theme foreground color assigned to byte in ref.
+ *
+ * @param theme active color theme
+ * @param ref reference lex snapshot
+ * @param byte target byte offset
+ * @return token foreground color or default foreground
+ */
+static CellColor token_fg(const Theme* theme, const RefLex* ref, u64 byte) {
     const SyntaxSpan* spans = ref_spans(ref);
-    for (uint64_t i = 0; i < ref_span_count(ref); i += 1U) {
+    for (u64 i = 0; i < ref_span_count(ref); i += 1U) {
         if (byte >= spans[i].start && byte < spans[i].end) {
             return theme_token_color(theme, spans[i].kind);
         }
@@ -852,7 +1007,10 @@ static CellColor token_fg(const Theme* theme, const RefLex* ref, uint64_t byte) 
     return theme_role_color(theme, THEME_ROLE_FG);
 }
 
-static void test_selection_spans_split_syntax_spans_exactly(void) {
+/**
+ * verify selection highlights split underlying syntax foreground spans exactly.
+ */
+static void test_selection_splits(void) {
     const char* text = "int a = foo(12) + \"str\"; // end";
     Fx fx = { 0 };
     make_c_fixture(&fx, text);
@@ -863,13 +1021,13 @@ static void test_selection_spans_split_syntax_spans_exactly(void) {
     ref_lex(LEXER_C, src.ptr, src.len, &ref);
     const Theme* theme = fx.ws->theme;
     const Selection* items = sel_set_items(fx_view(&fx)->sel);
-    uint64_t count = sel_set_count(fx_view(&fx)->sel);
-    for (uint64_t byte = 0; byte < src.len; byte += 1U) {
+    u64 count = sel_set_count(fx_view(&fx)->sel);
+    for (u64 byte = 0; byte < src.len; byte += 1U) {
         bool in_selection = false;
         bool is_cursor = false;
-        for (uint64_t i = 0; i < count; i += 1U) {
-            uint64_t start = sel_start(items[i]);
-            uint64_t end = sel_end(items[i]);
+        for (u64 i = 0; i < count; i += 1U) {
+            u64 start = sel_start(items[i]);
+            u64 end = sel_end(items[i]);
             if (end == start) {
                 end = start + 1U;
             }
@@ -891,7 +1049,10 @@ static void test_selection_spans_split_syntax_spans_exactly(void) {
     fx_destroy(&fx);
 }
 
-static void test_editor_undo_redo_update_highlighting(void) {
+/**
+ * verify editor undo and redo update rendered syntax highlighting colors.
+ */
+static void test_editor_undo_hl(void) {
     Fx fx = { 0 };
     make_c_fixture(&fx, "int a;\nint b;\nint c;\n");
     fx.ws->timing.syntax_render_ns = UINT64_MAX;
@@ -918,6 +1079,9 @@ static void test_editor_undo_redo_update_highlighting(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify :set syntax switches, queries, resets, and rejects unknown names.
+ */
 static void test_set_syntax_command(void) {
     Fx fx = { 0 };
     fx_init(&fx, "int x;\n");
@@ -939,20 +1103,29 @@ static void test_set_syntax_command(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * write exact text bytes to path in binary mode.
+ *
+ * @param path destination file path
+ * @param text null-terminated content to write
+ */
 static void write_file(const char* path, const char* text) {
-    FILE* f = fopen(path, "wb");
-    TEST_ASSERT(f != nullptr);
-    TEST_ASSERT(fwrite(text, 1, strlen(text), f) == strlen(text));
-    TEST_ASSERT(fclose(f) == 0);
+    FILE* file = fopen(path, "wb");
+    TEST_ASSERT(file != nullptr);
+    TEST_ASSERT(fwrite(text, 1, strlen(text), file) == strlen(text));
+    TEST_ASSERT(fclose(file) == 0);
 }
 
-static void test_open_detects_lexer_and_save_as_redetects(void) {
+/**
+ * verify opening detects the lexer, save-as redetects, and reload honors overrides.
+ */
+static void test_open_save_detect(void) {
     char c_path[64];
     char txt_path[64];
     char other_path[64];
-    (void)snprintf(c_path, sizeof(c_path), "/tmp/novus-syntax-%d.c", 4242);
-    (void)snprintf(txt_path, sizeof(txt_path), "/tmp/novus-syntax-%d.txt", 4242);
-    (void)snprintf(other_path, sizeof(other_path), "/tmp/novus-syntax-%d-2.h", 4242);
+    static_cast(void, snprintf(c_path, sizeof(c_path), "/tmp/novus-syntax-%d.c", 4242));
+    static_cast(void, snprintf(txt_path, sizeof(txt_path), "/tmp/novus-syntax-%d.txt", 4242));
+    static_cast(void, snprintf(other_path, sizeof(other_path), "/tmp/novus-syntax-%d-2.h", 4242));
     write_file(c_path, "int x;\n");
     write_file(txt_path, "int x;\n");
     Fx fx = { 0 };
@@ -972,12 +1145,15 @@ static void test_open_detects_lexer_and_save_as_redetects(void) {
     TEST_ASSERT(ws_reload_buffer(fx.ws, c_id, fx.frame, true) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, c_id)->syntax) == LEXER_PLAIN);
     fx_destroy(&fx);
-    (void)remove(c_path);
-    (void)remove(txt_path);
-    (void)remove(other_path);
+    static_cast(void, remove(c_path));
+    static_cast(void, remove(txt_path));
+    static_cast(void, remove(other_path));
 }
 
-static void test_highlight_provider_contract(void) {
+/**
+ * verify the syntax cache satisfies the shared highlight provider contract.
+ */
+static void test_provider_contract(void) {
     SynFx fx = { 0 };
     syn_fx_init(&fx, LEXER_C, "int a = 1;\n/* block\ncomment */\nconst char* s = \"hi\";\n");
     verify_highlight_contract(syntax_cache_as_provider(fx.cache), fx.buf);
@@ -985,55 +1161,53 @@ static void test_highlight_provider_contract(void) {
 }
 
 static const TestCase CASES[] = {
-    { "highlight_provider_contract", test_highlight_provider_contract },
+    { "highlight_provider_contract", test_provider_contract },
     { "state_table_interning", test_state_table_interning },
-    { "state_table_growth_and_limits", test_state_table_growth_and_limits },
-    { "lexer_detection_and_names", test_lexer_detection_and_names },
+    { "state_table_growth_and_limits", test_table_growth_limits },
+    { "lexer_detection_and_names", test_lexer_detect_names },
     { "c_words", test_c_words },
     { "c_basic_tokens", test_c_basic_tokens },
     { "c_numbers", test_c_numbers },
-    { "c_strings_and_chars", test_c_strings_and_chars },
+    { "c_strings_and_chars", test_c_strings_chars },
     { "c_comments", test_c_comments },
-    { "c_block_comment_spans_lines", test_c_block_comment_spans_lines },
+    { "c_block_comment_spans_lines", test_c_multiline_comment },
     { "c_raw_strings", test_c_raw_strings },
-    { "c_preprocessor_and_continuations", test_c_preprocessor_and_continuations },
-    { "c_crlf_and_binary", test_c_crlf_and_binary },
-    { "c_spans_never_split_multibyte", test_c_spans_never_split_multibyte },
-    { "c_span_capacity_is_bounded", test_c_span_capacity_is_bounded },
-    { "engine_matches_reference_on_mixed_text", test_engine_matches_reference_on_mixed_text },
+    { "c_preprocessor_and_continuations", test_c_preprocessor },
+    { "c_crlf_and_binary", test_c_crlf_binary },
+    { "c_spans_never_split_multibyte", test_c_utf8_boundaries },
+    { "c_span_capacity_is_bounded", test_c_span_cap },
+    { "engine_matches_reference_on_mixed_text", test_engine_mixed_text },
     { "engine_edge_texts", test_engine_edge_texts },
-    { "engine_plain_kind_is_inert", test_engine_plain_kind_is_inert },
-    { "engine_checkpoints_every_64_lines", test_engine_checkpoints_every_64_lines },
-    { "engine_lazy_lex_covers_only_requested_lines",
-      test_engine_lazy_lex_covers_only_requested_lines },
-    { "engine_budget_steps_make_progress", test_engine_budget_steps_make_progress },
-    { "engine_convergence_stops_at_next_checkpoint",
-      test_engine_convergence_stops_at_next_checkpoint },
-    { "engine_checkpoints_shift_with_line_delta", test_engine_checkpoints_shift_with_line_delta },
-    { "engine_edit_merging_lines_drops_checkpoint",
-      test_engine_edit_merging_lines_drops_checkpoint },
-    { "engine_comment_opened_at_top_of_large_buffer",
-      test_engine_comment_opened_at_top_of_large_buffer },
-    { "engine_stale_viewport_still_renders", test_engine_stale_viewport_still_renders },
-    { "engine_viewport_far_from_checkpoints_is_unstyled",
-      test_engine_viewport_far_from_checkpoints_is_unstyled },
-    { "engine_undo_redo_keep_states_correct", test_engine_undo_redo_keep_states_correct },
-    { "engine_undo_before_relex_finishes", test_engine_undo_before_relex_finishes },
-    { "engine_multi_change_sets", test_engine_multi_change_sets },
-    { "engine_dirty_edits_accumulate", test_engine_dirty_edits_accumulate },
+    { "engine_plain_kind_is_inert", test_engine_plain_inert },
+    { "engine_checkpoints_every_64_lines", test_engine_checkpoints },
+    { "engine_lazy_lex_covers_only_requested_lines", test_engine_lazy_lex },
+    { "engine_budget_steps_make_progress", test_engine_budget_steps },
+    { "engine_convergence_stops_at_next_checkpoint", test_engine_convergence },
+    { "engine_checkpoints_shift_with_line_delta", test_engine_cp_shift },
+    { "engine_edit_merging_lines_drops_checkpoint", test_engine_merge_lines },
+    { "engine_comment_opened_at_top_of_large_buffer", test_engine_top_comment },
+    { "engine_stale_viewport_still_renders", test_engine_stale_view },
+    { "engine_viewport_far_from_checkpoints_is_unstyled", test_engine_far_viewport },
+    { "engine_undo_redo_keep_states_correct", test_engine_undo_redo },
+    { "engine_undo_before_relex_finishes", test_engine_mid_undo },
+    { "engine_multi_change_sets", test_engine_multi_change },
+    { "engine_dirty_edits_accumulate", test_engine_dirty_edits },
     { "engine_long_lines", test_engine_long_lines },
-    { "engine_reset_and_kind_change", test_engine_reset_and_kind_change },
-    { "engine_raw_string_states_use_the_intern_table",
-      test_engine_raw_string_states_use_the_intern_table },
-    { "two_views_share_one_cache", test_two_views_share_one_cache },
-    { "selection_spans_split_syntax_spans_exactly",
-      test_selection_spans_split_syntax_spans_exactly },
-    { "editor_undo_redo_update_highlighting", test_editor_undo_redo_update_highlighting },
+    { "engine_reset_and_kind_change", test_engine_reset_kind },
+    { "engine_raw_string_states_use_the_intern_table", test_engine_raw_intern },
+    { "two_views_share_one_cache", test_shared_view_cache },
+    { "selection_spans_split_syntax_spans_exactly", test_selection_splits },
+    { "editor_undo_redo_update_highlighting", test_editor_undo_hl },
     { "set_syntax_command", test_set_syntax_command },
-    { "open_detects_lexer_and_save_as_redetects", test_open_detects_lexer_and_save_as_redetects },
+    { "open_detects_lexer_and_save_as_redetects", test_open_save_detect },
 };
 
+/**
+ * run all syntax engine and c lexer unit tests.
+ *
+ * @return zero when all test cases succeed
+ */
 int main(void) {
-    test_run_all(CASES, (uint32_t)(sizeof(CASES) / sizeof(CASES[0])));
+    test_run_all(CASES, static_cast(u32, sizeof(CASES) / sizeof(CASES[0])));
     return 0;
 }

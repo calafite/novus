@@ -5,6 +5,7 @@
  */
 #include "buffer/buffer.h"
 #include "buffer_test_internal.h"
+#include "contract_test_util.h"
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
@@ -12,21 +13,20 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor_test_util.h"
 #include "ex.h"
-#include "relex.h"
-#include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "grammar/highlight.h"
 #include "grammar/parse.h"
 #include "grammar_internal.h"
-#include "contract_test_util.h"
+#include "grammar_test_util.h"
+#include "relex.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
-#include "editor_test_util.h"
-#include "grammar_test_util.h"
 #include "test_harness.h"
+#include "workspace_internal.h"
 
-#include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,22 +40,44 @@ typedef struct {
     GrammarTestFn fn;
 } GrammarCase;
 
+/**
+ * execute one ex command line inside the test fixture arena.
+ *
+ * @param fx editor fixture
+ * @param line null-terminated ex command text
+ * @return execution status returned by ex_exec_line
+ */
 static ExecStatus run_line(Fx* fx, const char* line) {
     arena_reset(fx->frame);
     return ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line));
 }
 
-static ExecStatus run_line_arg(Fx* fx, const char* cmd, const char* arg) {
+/**
+ * format and execute an ex command with one path or string argument.
+ *
+ * @param fx editor fixture
+ * @param command ex command prefix
+ * @param argument single argument appended after a space
+ * @return execution status returned by ex_exec_line
+ */
+static ExecStatus run_line_arg(Fx* fx, const char* command, const char* argument) {
     char line[512];
-    int32_t n = snprintf(line, sizeof(line), "%s %s", cmd, arg);
-    TEST_ASSERT(n > 0 && (size_t)n < sizeof(line));
+    i32 written = snprintf(line, sizeof(line), "%s %s", command, argument);
+    TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(line));
     return run_line(fx, line);
 }
 
+/**
+ * return whether the workspace status message contains needle.
+ *
+ * @param fx editor fixture
+ * @param needle substring to search for
+ * @return true when needle occurs in the current message
+ */
 static bool message_has(const Fx* fx, const char* needle) {
     ByteSlice msg = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(needle);
-    for (uint64_t i = 0; i + want.len <= msg.len; i += 1U) {
+    for (u64 i = 0; i + want.len <= msg.len; i += 1U) {
         if (slice_eq(slice_sub(msg, i, i + want.len), want)) {
             return true;
         }
@@ -63,8 +85,17 @@ static bool message_has(const Fx* fx, const char* needle) {
     return false;
 }
 
-static TokenKind kind_at(const SyntaxSpan* spans, uint64_t count, uint64_t byte, bool* styled) {
-    for (uint64_t i = 0; i < count; i += 1U) {
+/**
+ * find the token kind covering byte in a flat span list.
+ *
+ * @param spans array of non-overlapping syntax spans
+ * @param count number of entries in spans
+ * @param byte target byte offset
+ * @param styled output set true when a covering span is found
+ * @return covering token kind, or TOKEN_PLAIN when unstyled
+ */
+static TokenKind kind_at(const SyntaxSpan* spans, u64 count, u64 byte, bool* styled) {
+    for (u64 i = 0; i < count; i += 1U) {
         if (byte >= spans[i].start && byte < spans[i].end) {
             *styled = true;
             return spans[i].kind;
@@ -74,9 +105,16 @@ static TokenKind kind_at(const SyntaxSpan* spans, uint64_t count, uint64_t byte,
     return TOKEN_PLAIN;
 }
 
-static void collect_all(GFx* fx, const SyntaxSpan** spans, uint64_t* count) {
+/**
+ * finish parsing and collect highlight spans across the entire fixture buffer.
+ *
+ * @param fx grammar fixture
+ * @param spans output receiving pointer to collected spans
+ * @param count output receiving span count
+ */
+static void collect_all(GFx* fx, const SyntaxSpan** spans, u64* count) {
     gfx_finish(fx);
-    uint64_t total = buffer_total_bytes(fx->buf);
+    u64 total = buffer_total_bytes(fx->buf);
     GrammarSpanList list = { 0 };
     TEST_ASSERT(
         grammar_parse_collect(
@@ -88,34 +126,53 @@ static void collect_all(GFx* fx, const SyntaxSpan** spans, uint64_t* count) {
     *count = list.count;
 }
 
-static void expect_kind_at(uint32_t line, GFx* fx, uint64_t byte, TokenKind kind) {
+/**
+ * assert that byte is styled with the expected token kind.
+ *
+ * @param line caller source line number for diagnostics
+ * @param fx grammar fixture
+ * @param byte target byte offset
+ * @param kind expected token kind
+ */
+static void expect_kind_at(u32 line, GFx* fx, u64 byte, TokenKind kind) {
     const SyntaxSpan* spans = nullptr;
-    uint64_t count = 0;
+    u64 count = 0;
     collect_all(fx, &spans, &count);
     bool styled = false;
     TokenKind got = kind_at(spans, count, byte, &styled);
     if (!(styled && got == kind)) {
         fprintf(
-            stderr, "line %u byte %lu want %d got %d styled %d\n", line, (unsigned long)byte, kind,
-            got, styled
+            stderr, "line %u byte %" PRIu64 " want %d got %d styled %d\n", line, byte, kind, got,
+            styled
         );
     }
     TEST_ASSERT(styled && got == kind);
 }
 
-#define expect_kind(fx, byte, kind) expect_kind_at((uint32_t)__LINE__, fx, byte, kind)
+#define expect_kind(fx, byte, kind) expect_kind_at(static_cast(u32, __LINE__), fx, byte, kind)
 
-static void expect_unstyled(GFx* fx, uint64_t byte) {
+/**
+ * assert that byte has no highlight span covering it.
+ *
+ * @param fx grammar fixture
+ * @param byte target byte offset
+ */
+static void expect_unstyled(GFx* fx, u64 byte) {
     const SyntaxSpan* spans = nullptr;
-    uint64_t count = 0;
+    u64 count = 0;
     collect_all(fx, &spans, &count);
     bool styled = true;
-    (void)kind_at(spans, count, byte, &styled);
+    static_cast(void, kind_at(spans, count, byte, &styled));
     TEST_ASSERT(!styled);
 }
 
+/**
+ * verify tree-sitter capture name mapping to editor token kinds.
+ *
+ * @param args unused grammar fixture paths
+ */
 static void test_capture_name_mapping(const GrammarArgs* args) {
-    (void)args;
+    static_cast(void, args);
     struct {
         const char* name;
         TokenKind kind;
@@ -139,7 +196,8 @@ static void test_capture_name_mapping(const GrammarArgs* args) {
         { "totally.unknown", TOKEN_PLAIN, false },
         { "markup", TOKEN_PLAIN, false },
     };
-    for (uint32_t i = 0; i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); i += 1U) {
+    u32 count = static_cast(u32, sizeof(cases) / sizeof(cases[0]));
+    for (u32 i = 0; i < count; i += 1U) {
         CaptureMap map = ghl_capture_map(slice_from_cstr(cases[i].name));
         TEST_ASSERT(map.active == cases[i].active);
         if (map.active) {
@@ -148,7 +206,12 @@ static void test_capture_name_mapping(const GrammarArgs* args) {
     }
 }
 
-static void test_highlight_spans_and_precedence(const GrammarArgs* args) {
+/**
+ * verify highlight span classification and capture precedence.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_hl_precedence(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(
         &fx, args,
@@ -169,7 +232,12 @@ static void test_highlight_spans_and_precedence(const GrammarArgs* args) {
     gfx_destroy(&fx);
 }
 
-static void test_highlight_dotted_fallback_and_escapes(const GrammarArgs* args) {
+/**
+ * verify dotted capture fallback and string escape highlighting.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_hl_fallback_escapes(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[\"a\\nb\", /* note */ 1]");
     expect_kind(&fx, 1, TOKEN_STRING);
@@ -180,19 +248,24 @@ static void test_highlight_dotted_fallback_and_escapes(const GrammarArgs* args) 
     gfx_destroy(&fx);
 }
 
-static void test_highlight_spans_are_flat_and_utf8_safe(const GrammarArgs* args) {
+/**
+ * verify emitted highlight spans are sorted, non-overlapping, and utf-8 aligned.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_hl_flat_utf8(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[\"\xC3\xA9\xE2\x82\xAC\", {\"k\xC3\xA9\": 1}]\n[\"A\xF0\x9F\x98\x80\"]");
     const SyntaxSpan* spans = nullptr;
-    uint64_t count = 0;
+    u64 count = 0;
     collect_all(&fx, &spans, &count);
     TEST_ASSERT(count >= 4);
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
     gfx_flat(&fx, text);
     const u8* text_data = byte_buffer_data(text);
-    uint64_t text_len = byte_buffer_length(text);
-    for (uint64_t i = 0; i < count; i += 1U) {
+    u64 text_len = byte_buffer_length(text);
+    for (u64 i = 0; i < count; i += 1U) {
         TEST_ASSERT(spans[i].start < spans[i].end);
         TEST_ASSERT(i == 0 || spans[i - 1U].end <= spans[i].start);
         TEST_ASSERT(spans[i].start == 0 || (text_data[spans[i].start] & 0xC0U) != 0x80U);
@@ -202,7 +275,12 @@ static void test_highlight_spans_are_flat_and_utf8_safe(const GrammarArgs* args)
     gfx_destroy(&fx);
 }
 
-static void test_highlight_viewport_range(const GrammarArgs* args) {
+/**
+ * verify highlight collection respects the requested viewport byte range.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_hl_viewport(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[1,\n2,\n3,\n4]");
     gfx_finish(&fx);
@@ -214,21 +292,29 @@ static void test_highlight_viewport_range(const GrammarArgs* args) {
         == STATUS_OK
     );
     const SyntaxSpan* spans = list.spans;
-    uint64_t count = list.count;
+    u64 count = list.count;
     TEST_ASSERT(count == 1);
     TEST_ASSERT(spans[0].start == 4 && spans[0].end == 5 && spans[0].kind == TOKEN_NUMBER);
     gfx_destroy(&fx);
 }
 
-static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
+/**
+ * verify tree-sitter input reading matches flat parsing across a fragmented buffer.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_tsinput_fragmented(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "");
-    uint64_t seed = 12345;
+    u64 seed = 12345;
     const char* pieces[] = { "{\"k\": ", "[1, 2, ", "\"v\"", "]", "}", ",\n", " ", "null" };
-    for (uint32_t i = 0; i < 400U; i += 1U) {
+    for (u32 i = 0; i < 400U; i += 1U) {
         seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-        uint64_t total = buffer_total_bytes(fx.buf);
-        uint64_t pos = total == 0 ? 0 : (seed >> 33) % (total + 1U);
+        u64 total = buffer_total_bytes(fx.buf);
+        u64 pos = 0;
+        if (total != 0) {
+            pos = (seed >> 33) % (total + 1U);
+        }
         TEST_ASSERT(
             buffer_apply_edit(
                 fx.buf,
@@ -245,31 +331,39 @@ static void test_tsinput_over_fragmented_buffer(const GrammarArgs* args) {
     grammar_parse_reset(fx.parse);
     gfx_finish(&fx);
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
     gfx_flat(&fx, text);
     TSTree* flat = gfx_parse_flat(&fx, text);
-    char* a = ts_node_string(ts_tree_root_node(fx.parse->tree));
-    char* b = ts_node_string(ts_tree_root_node(flat));
-    TEST_ASSERT(strcmp(a, b) == 0);
+    char* first = ts_node_string(ts_tree_root_node(fx.parse->tree));
+    char* second = ts_node_string(ts_tree_root_node(flat));
+    TEST_ASSERT(strcmp(first, second) == 0);
     TEST_ASSERT(gfx_same_nodes(fx.parse->tree, flat));
-    core_free(a);
-    core_free(b);
+    core_free(first);
+    core_free(second);
     ts_tree_delete(flat);
     byte_buffer_destroy(text);
     gfx_destroy(&fx);
 }
 
+/**
+ * verify budgeted incremental parsing pauses and resumes cleanly across edits.
+ *
+ * @param args grammar fixture paths
+ */
 static void test_budgeted_parse_resumes(const GrammarArgs* args) {
     ByteBuffer* doc = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &doc) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &doc) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(doc, SLICE_LIT("[")) == STATUS_OK);
-    for (uint32_t i = 0; i < 20000U; i += 1U) {
+    for (u32 i = 0; i < 20000U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(doc, SLICE_LIT("{\"k\": [1, true]},\n")) == STATUS_OK);
     }
-    TEST_ASSERT(byte_buffer_append(doc, slice_from_parts((const u8*)"null]\0", 6)) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(doc, slice_from_parts(reinterpret_cast(const u8*, "null]\0"), 6))
+        == STATUS_OK
+    );
     GFx fx = { 0 };
-    gfx_init(&fx, args, (const char*)byte_buffer_data(doc));
-    uint32_t steps = 0;
+    gfx_init(&fx, args, reinterpret_cast(const char*, byte_buffer_data(doc)));
+    u32 steps = 0;
     bool saw_halt = false;
     while (grammar_parse_has_work(fx.parse)) {
         TEST_ASSERT(grammar_parse_advance(fx.parse, fx.buf, 1) == STATUS_OK);
@@ -290,6 +384,11 @@ static void test_budgeted_parse_resumes(const GrammarArgs* args) {
     byte_buffer_destroy(doc);
 }
 
+/**
+ * verify single edits, multi-edits, undo, and redo preserve parse tree equality.
+ *
+ * @param args grammar fixture paths
+ */
 static void test_incremental_edit_cases(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "{\n  \"a\": [1, 2],\n  \"b\": \"text\"\n}\n");
@@ -323,7 +422,12 @@ static void test_incremental_edit_cases(const GrammarArgs* args) {
     gfx_destroy(&fx);
 }
 
-static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
+/**
+ * verify applying a multi-step undo checkout batch matches a fresh parse.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_undo_chain_batch(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[1]");
     gfx_finish(&fx);
@@ -339,8 +443,8 @@ static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
     TEST_ASSERT(byte_buffer_length(fx.steps) / sizeof(UndoStep) >= 1U);
     TEST_ASSERT(
         grammar_parse_on_undo(
-            fx.parse, fx.buf, (const UndoStep*)byte_buffer_data(fx.steps),
-            byte_buffer_length(fx.steps) / (uint64_t)sizeof(UndoStep)
+            fx.parse, fx.buf, reinterpret_cast(const UndoStep*, byte_buffer_data(fx.steps)),
+            byte_buffer_length(fx.steps) / static_cast(u64, sizeof(UndoStep))
         )
         == STATUS_OK
     );
@@ -348,7 +452,12 @@ static void test_undo_chain_in_one_step_list(const GrammarArgs* args) {
     gfx_destroy(&fx);
 }
 
-static void test_desync_drops_tree_and_recovers(const GrammarArgs* args) {
+/**
+ * verify a desynchronized buffer drops the stale tree and reparses cleanly.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_desync_recovers(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "[1, 2, 3]");
     gfx_finish(&fx);
@@ -364,24 +473,57 @@ static void test_desync_drops_tree_and_recovers(const GrammarArgs* args) {
     gfx_destroy(&fx);
 }
 
-static void test_registry_detection_precedence(const GrammarArgs* args) {
+/**
+ * verify set syntax overrides toggle cleanly between built-in and grammar modes.
+ *
+ * @param fx editor fixture
+ * @param before buffer id initially opened with a .c extension
+ */
+static void check_syntax_switches(Fx* fx, BufferId before) {
+    TEST_ASSERT(run_line(fx, "set syntax c") == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(fx->ws, session_focus(fx->ws->session), before) == STATUS_OK);
+    TEST_ASSERT(run_line(fx, "set syntax c") == STATUS_OK);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx->ws, before)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx->ws, before)->syntax) == LEXER_C);
+    TEST_ASSERT(run_line(fx, "set syntax json") == STATUS_OK);
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx->ws, before)->gparse));
+    TEST_ASSERT(run_line(fx, "set syntax") == STATUS_OK);
+    TEST_ASSERT(fx_message_is(fx, "syntax: json"));
+    TEST_ASSERT(run_line(fx, "set syntax off") == STATUS_OK);
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx->ws, before)->gparse));
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx->ws, before)->syntax) == LEXER_PLAIN);
+    TEST_ASSERT(run_line(fx, "set syntax auto") == STATUS_OK);
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx->ws, before)->gparse));
+}
+
+/**
+ * verify grammar extension, filename, and shebang detection precedence rules.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_detect_precedence(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
     char path_c[96];
     char path_sh[96];
     char path_named[96];
-    (void)snprintf(path_c, sizeof(path_c), "/tmp/novus-grammar-%d.c", (int)getpid());
-    (void)snprintf(path_sh, sizeof(path_sh), "/tmp/novus-grammar-%d.sh", (int)getpid());
-    (void)snprintf(path_named, sizeof(path_named), "/tmp/novus-grammar-%d/Jsonfile", (int)getpid());
     char dir[96];
-    (void)snprintf(dir, sizeof(dir), "/tmp/novus-grammar-%d", (int)getpid());
+    i32 pid = static_cast(i32, getpid());
+    static_cast(void, snprintf(path_c, sizeof(path_c), "/tmp/novus-grammar-%d.c", pid));
+    static_cast(void, snprintf(path_sh, sizeof(path_sh), "/tmp/novus-grammar-%d.sh", pid));
+    static_cast(
+        void, snprintf(path_named, sizeof(path_named), "/tmp/novus-grammar-%d/Jsonfile", pid)
+    );
+    static_cast(void, snprintf(dir, sizeof(dir), "/tmp/novus-grammar-%d", pid));
     TEST_ASSERT(mkdir(dir, 0700) == 0);
-    FILE* f = fopen(path_c, "wb");
-    TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
-    f = fopen(path_sh, "wb");
-    TEST_ASSERT(f != nullptr && fputs("#!/usr/bin/env jsonint\n[1]\n", f) >= 0 && fclose(f) == 0);
-    f = fopen(path_named, "wb");
-    TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
+    FILE* file = fopen(path_c, "wb");
+    TEST_ASSERT(file != nullptr && fputs("[1]\n", file) >= 0 && fclose(file) == 0);
+    file = fopen(path_sh, "wb");
+    TEST_ASSERT(
+        file != nullptr && fputs("#!/usr/bin/env jsonint\n[1]\n", file) >= 0 && fclose(file) == 0
+    );
+    file = fopen(path_named, "wb");
+    TEST_ASSERT(file != nullptr && fputs("[1]\n", file) >= 0 && fclose(file) == 0);
 
     BufferId before = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(path_c), &before) == STATUS_OK);
@@ -418,40 +560,30 @@ static void test_registry_detection_precedence(const GrammarArgs* args) {
     TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
     TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, sh)->gparse));
 
-    TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
-    TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), before) == STATUS_OK);
-    TEST_ASSERT(run_line(&fx, "set syntax c") == STATUS_OK);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_C);
-    TEST_ASSERT(run_line(&fx, "set syntax json") == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
-    TEST_ASSERT(run_line(&fx, "set syntax") == STATUS_OK);
-    TEST_ASSERT(fx_message_is(&fx, "syntax: json"));
-    TEST_ASSERT(run_line(&fx, "set syntax off") == STATUS_OK);
-    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_PLAIN);
-    TEST_ASSERT(run_line(&fx, "set syntax auto") == STATUS_OK);
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
+    check_syntax_switches(&fx, before);
 
     fx_destroy(&fx);
-    (void)remove(path_c);
-    (void)remove(path_sh);
-    (void)remove(path_named);
-    (void)rmdir(dir);
+    static_cast(void, remove(path_c));
+    static_cast(void, remove(path_sh));
+    static_cast(void, remove(path_named));
+    static_cast(void, rmdir(dir));
 }
 
-/*
- * a language that only the generic lexer covers keeps its lexer until a grammar for it is
- * loaded. the grammar then wins, and the lexer returns once the grammar no longer claims the
- * file. the same holds for a forced syntax name, so the generic lexer never outranks a grammar.
+/**
+ * verify generic lexers yield to loaded grammars and return when unclaimed.
+ *
+ * @param args grammar fixture paths
  */
-static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
+static void test_generic_yields(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
     char path[96];
-    (void)snprintf(path, sizeof(path), "/tmp/novus-grammar-generic-%d.py", (int)getpid());
-    FILE* f = fopen(path, "wb");
-    TEST_ASSERT(f != nullptr && fputs("[1]\n", f) >= 0 && fclose(f) == 0);
+    static_cast(
+        void,
+        snprintf(path, sizeof(path), "/tmp/novus-grammar-generic-%d.py", static_cast(i32, getpid()))
+    );
+    FILE* file = fopen(path, "wb");
+    TEST_ASSERT(file != nullptr && fputs("[1]\n", file) >= 0 && fclose(file) == 0);
 
     BufferId id = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(path), &id) == STATUS_OK);
@@ -477,9 +609,14 @@ static void test_generic_lexer_yields_to_grammar(const GrammarArgs* args) {
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
 
     fx_destroy(&fx);
-    (void)remove(path);
+    static_cast(void, remove(path));
 }
 
+/**
+ * verify error diagnostics for invalid language, grammar, and highlights directives.
+ *
+ * @param args grammar fixture paths including abi test libraries
+ */
 static void test_directive_errors(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
@@ -523,16 +660,30 @@ static void test_directive_errors(const GrammarArgs* args) {
     fx_destroy(&fx);
 }
 
+/**
+ * write null-terminated text to path in binary mode.
+ *
+ * @param path destination file path
+ * @param text null-terminated content to write
+ */
 static void write_text(const char* path, const char* text) {
-    FILE* f = fopen(path, "wb");
-    TEST_ASSERT(f != nullptr);
-    TEST_ASSERT(fputs(text, f) >= 0);
-    TEST_ASSERT(fclose(f) == 0);
+    FILE* file = fopen(path, "wb");
+    TEST_ASSERT(file != nullptr);
+    TEST_ASSERT(fputs(text, file) >= 0);
+    TEST_ASSERT(fclose(file) == 0);
 }
 
-static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
+/**
+ * verify highlights query error reporting and ignored unsupported predicates.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_query_errors(const GrammarArgs* args) {
     char path[96];
-    (void)snprintf(path, sizeof(path), "/tmp/novus-grammar-q-%d.scm", (int)getpid());
+    static_cast(
+        void,
+        snprintf(path, sizeof(path), "/tmp/novus-grammar-q-%d.scm", static_cast(i32, getpid()))
+    );
     Fx fx = { 0 };
     fx_init(&fx, "");
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
@@ -572,10 +723,15 @@ static void test_query_errors_and_ignored_predicates(const GrammarArgs* args) {
         color_eq(cell_grid_at(fx.grid, 0, 12)->fg, theme_role_color(theme, THEME_ROLE_SYN_KEYWORD))
     );
     fx_destroy(&fx);
-    (void)remove(path);
+    static_cast(void, remove(path));
 }
 
-static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
+/**
+ * verify rendered highlight colors and stale-tree handling across edits, undo, and redo.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_render_stale_tree(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 8, 60);
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
@@ -620,28 +776,35 @@ static void test_rendering_colors_and_stale_tree(const GrammarArgs* args) {
     fx_destroy(&fx);
 }
 
-static void test_home_expansion_and_default_highlights(const GrammarArgs* args) {
+/**
+ * verify tilde path expansion and default xdg highlights discovery.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_home_default_hl(const GrammarArgs* args) {
     char root[96];
-    (void)snprintf(root, sizeof(root), "/tmp/novus-grammar-cfg-%d", (int)getpid());
+    static_cast(
+        void, snprintf(root, sizeof(root), "/tmp/novus-grammar-cfg-%d", static_cast(i32, getpid()))
+    );
     char qdir[160];
-    (void)snprintf(qdir, sizeof(qdir), "%s/novus", root);
+    static_cast(void, snprintf(qdir, sizeof(qdir), "%s/novus", root));
     TEST_ASSERT(mkdir(root, 0700) == 0);
     TEST_ASSERT(mkdir(qdir, 0700) == 0);
-    (void)snprintf(qdir, sizeof(qdir), "%s/novus/queries", root);
+    static_cast(void, snprintf(qdir, sizeof(qdir), "%s/novus/queries", root));
     TEST_ASSERT(mkdir(qdir, 0700) == 0);
-    (void)snprintf(qdir, sizeof(qdir), "%s/novus/queries/json", root);
+    static_cast(void, snprintf(qdir, sizeof(qdir), "%s/novus/queries/json", root));
     TEST_ASSERT(mkdir(qdir, 0700) == 0);
     char scm[200];
-    (void)snprintf(scm, sizeof(scm), "%s/highlights.scm", qdir);
+    static_cast(void, snprintf(scm, sizeof(scm), "%s/highlights.scm", qdir));
     write_text(scm, "(number) @number\n");
     TEST_ASSERT(setenv("XDG_CONFIG_HOME", root, 1) == 0);
 
     char module_dir[256];
-    (void)snprintf(module_dir, sizeof(module_dir), "%s", args->module_path);
+    static_cast(void, snprintf(module_dir, sizeof(module_dir), "%s", args->module_path));
     char* slash = strrchr(module_dir, '/');
     TEST_ASSERT(slash != nullptr);
     char module_name[128];
-    (void)snprintf(module_name, sizeof(module_name), "%s", slash + 1);
+    static_cast(void, snprintf(module_name, sizeof(module_name), "%s", slash + 1));
     *slash = 0;
     TEST_ASSERT(setenv("HOME", module_dir, 1) == 0);
 
@@ -649,7 +812,7 @@ static void test_home_expansion_and_default_highlights(const GrammarArgs* args) 
     fx_init(&fx, "");
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
     char line[400];
-    (void)snprintf(line, sizeof(line), "grammar json ~/%s", module_name);
+    static_cast(void, snprintf(line, sizeof(line), "grammar json ~/%s", module_name));
     TEST_ASSERT(run_line(&fx, line) == STATUS_OK);
     GrammarId json = grammar_find(fx.ws->grammars, slice_from_cstr("json"));
     TEST_ASSERT(
@@ -658,21 +821,33 @@ static void test_home_expansion_and_default_highlights(const GrammarArgs* args) 
     );
     fx_destroy(&fx);
     TEST_ASSERT(unsetenv("XDG_CONFIG_HOME") == 0);
-    (void)remove(scm);
-    (void)snprintf(qdir, sizeof(qdir), "%s/novus/queries/json", root);
-    (void)rmdir(qdir);
-    (void)snprintf(qdir, sizeof(qdir), "%s/novus/queries", root);
-    (void)rmdir(qdir);
-    (void)snprintf(qdir, sizeof(qdir), "%s/novus", root);
-    (void)rmdir(qdir);
-    (void)rmdir(root);
+    static_cast(void, remove(scm));
+    static_cast(void, snprintf(qdir, sizeof(qdir), "%s/novus/queries/json", root));
+    static_cast(void, rmdir(qdir));
+    static_cast(void, snprintf(qdir, sizeof(qdir), "%s/novus/queries", root));
+    static_cast(void, rmdir(qdir));
+    static_cast(void, snprintf(qdir, sizeof(qdir), "%s/novus", root));
+    static_cast(void, rmdir(qdir));
+    static_cast(void, rmdir(root));
 }
 
+/**
+ * return whether the workspace prompt matches expect byte for byte.
+ *
+ * @param fx editor fixture
+ * @param expect expected null-terminated prompt text
+ * @return true when prompt contents match expect
+ */
 static bool prompt_is(const Fx* fx, const char* expect) {
     return slice_eq(byte_buffer_slice(fx->ws->prompt.text), slice_from_cstr(expect));
 }
 
-static void test_completion_lists_user_languages(const GrammarArgs* args) {
+/**
+ * verify command and syntax tab completion includes user-declared languages.
+ *
+ * @param args grammar fixture paths including alias module
+ */
+static void test_complete_languages(const GrammarArgs* args) {
     Fx fx = { 0 };
     fx_init(&fx, "");
     TEST_ASSERT(run_line(&fx, "language json ext json") == STATUS_OK);
@@ -700,19 +875,35 @@ static void test_completion_lists_user_languages(const GrammarArgs* args) {
     keys(&fx, ":set syntax js<Tab>");
     bool first_is_json = prompt_is(&fx, "set syntax json");
     TEST_ASSERT(first_is_json || prompt_is(&fx, "set syntax jsonalt"));
+    const char* second = "set syntax json";
+    const char* third = "set syntax jsonalt";
+    if (first_is_json) {
+        second = "set syntax jsonalt";
+        third = "set syntax json";
+    }
     keys(&fx, "<Tab>");
-    TEST_ASSERT(prompt_is(&fx, first_is_json ? "set syntax jsonalt" : "set syntax json"));
+    TEST_ASSERT(prompt_is(&fx, second));
     keys(&fx, "<Tab>");
-    TEST_ASSERT(prompt_is(&fx, first_is_json ? "set syntax json" : "set syntax jsonalt"));
+    TEST_ASSERT(prompt_is(&fx, third));
     keys(&fx, "<Esc>:set syntax z<Tab>");
     TEST_ASSERT(prompt_is(&fx, "set syntax z"));
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
 }
 
+/**
+ * verify reloading a buffer drops the stale parse tree and reparses the file.
+ *
+ * @param args grammar fixture paths
+ */
 static void test_reload_resets_tree(const GrammarArgs* args) {
     char path[96];
-    (void)snprintf(path, sizeof(path), "/tmp/novus-grammar-reload-%d.json", (int)getpid());
+    static_cast(
+        void,
+        snprintf(
+            path, sizeof(path), "/tmp/novus-grammar-reload-%d.json", static_cast(i32, getpid())
+        )
+    );
     write_text(path, "[1, 2]\n");
     Fx fx = { 0 };
     fx_init(&fx, "");
@@ -737,10 +928,15 @@ static void test_reload_resets_tree(const GrammarArgs* args) {
     TEST_ASSERT(strstr(shape, "(number) (number) (number) (number)") != nullptr);
     core_free(shape);
     fx_destroy(&fx);
-    (void)remove(path);
+    static_cast(void, remove(path));
 }
 
-static void test_highlight_provider_contract(const GrammarArgs* args) {
+/**
+ * verify grammar highlight provider satisfies the shared highlight contract.
+ *
+ * @param args grammar fixture paths
+ */
+static void test_provider_contract(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "{\"a\": 1, \"b\": [true, null, \"hi\"]}\n");
     grammar_parse_bind(fx.parse, fx.reg, fx.buf);
@@ -761,38 +957,47 @@ static void test_highlight_provider_contract(const GrammarArgs* args) {
 
 static const GrammarCase CASES[] = {
     { "capture_name_mapping", test_capture_name_mapping },
-    { "highlight_spans_and_precedence", test_highlight_spans_and_precedence },
-    { "highlight_dotted_fallback_and_escapes", test_highlight_dotted_fallback_and_escapes },
-    { "highlight_spans_are_flat_and_utf8_safe", test_highlight_spans_are_flat_and_utf8_safe },
-    { "highlight_viewport_range", test_highlight_viewport_range },
-    { "tsinput_over_fragmented_buffer", test_tsinput_over_fragmented_buffer },
+    { "highlight_spans_and_precedence", test_hl_precedence },
+    { "highlight_dotted_fallback_and_escapes", test_hl_fallback_escapes },
+    { "highlight_spans_are_flat_and_utf8_safe", test_hl_flat_utf8 },
+    { "highlight_viewport_range", test_hl_viewport },
+    { "tsinput_over_fragmented_buffer", test_tsinput_fragmented },
     { "budgeted_parse_resumes", test_budgeted_parse_resumes },
     { "incremental_edit_cases", test_incremental_edit_cases },
-    { "undo_chain_in_one_step_list", test_undo_chain_in_one_step_list },
-    { "desync_drops_tree_and_recovers", test_desync_drops_tree_and_recovers },
-    { "registry_detection_precedence", test_registry_detection_precedence },
-    { "generic_lexer_yields_to_grammar", test_generic_lexer_yields_to_grammar },
+    { "undo_chain_in_one_step_list", test_undo_chain_batch },
+    { "desync_drops_tree_and_recovers", test_desync_recovers },
+    { "registry_detection_precedence", test_detect_precedence },
+    { "generic_lexer_yields_to_grammar", test_generic_yields },
     { "directive_errors", test_directive_errors },
-    { "query_errors_and_ignored_predicates", test_query_errors_and_ignored_predicates },
-    { "rendering_colors_and_stale_tree", test_rendering_colors_and_stale_tree },
-    { "home_expansion_and_default_highlights", test_home_expansion_and_default_highlights },
-    { "completion_lists_user_languages", test_completion_lists_user_languages },
+    { "query_errors_and_ignored_predicates", test_query_errors },
+    { "rendering_colors_and_stale_tree", test_render_stale_tree },
+    { "home_expansion_and_default_highlights", test_home_default_hl },
+    { "completion_lists_user_languages", test_complete_languages },
     { "reload_resets_tree", test_reload_resets_tree },
-    { "highlight_provider_contract", test_highlight_provider_contract },
+    { "highlight_provider_contract", test_provider_contract },
 };
 
+/**
+ * run all grammar unit tests using the supplied fixture paths.
+ *
+ * @param argc argument count
+ * @param argv argument vector containing module, highlights, abi, and alias paths
+ * @return zero when all tests pass, or 2 on invalid arguments
+ */
 int main(int argc, char** argv) {
     if (argc != 5) {
         fprintf(stderr, "usage: test_grammar <module> <highlights.scm> <abi> <alias>\n");
         return 2;
     }
     grammar_runtime_init();
-    GrammarArgs args = { .module_path = argv[1],
-                         .highlights_path = argv[2],
-                         .abi_path = argv[3],
-                         .alias_path = argv[4] };
-    uint32_t count = (uint32_t)(sizeof(CASES) / sizeof(CASES[0]));
-    for (uint32_t i = 0; i < count; i += 1U) {
+    GrammarArgs args = {
+        .module_path = argv[1],
+        .highlights_path = argv[2],
+        .abi_path = argv[3],
+        .alias_path = argv[4],
+    };
+    u32 count = static_cast(u32, sizeof(CASES) / sizeof(CASES[0]));
+    for (u32 i = 0; i < count; i += 1U) {
         CASES[i].fn(&args);
         fprintf(stdout, "PASS %s\n", CASES[i].name);
     }
