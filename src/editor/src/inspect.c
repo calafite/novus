@@ -18,6 +18,7 @@
 #include "lsp/lsp.h"
 #include "overlay.h"
 #include "script_bridge.h"
+#include "snippet.h"
 #include "session.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
@@ -28,7 +29,7 @@
 static constexpr u32 U64_MAX_DIGITS = 20U;
 static const char INSPECT_TITLE[] = "*inspect*";
 static const char INSPECT_USAGE[] =
-    "usage: :inspect [all|buffers|commands|bus|overlays|lsp|grammars|plugins]";
+    "usage: :inspect [all|buffers|commands|bus|overlays|lsp|grammars|plugins|snippets]";
 
 typedef enum : u8 {
     INSPECT_ALL = 0,
@@ -39,6 +40,7 @@ typedef enum : u8 {
     INSPECT_LSP,
     INSPECT_GRAMMARS,
     INSPECT_PLUGINS,
+    INSPECT_SNIPPETS,
 } InspectSection;
 
 typedef struct {
@@ -178,6 +180,10 @@ static bool parse_section(const ExCommand* command, InspectSection* out_section)
     }
     if (slice_eq(arg, SLICE_LIT("plugins"))) {
         *out_section = INSPECT_PLUGINS;
+        return true;
+    }
+    if (slice_eq(arg, SLICE_LIT("snippets"))) {
+        *out_section = INSPECT_SNIPPETS;
         return true;
     }
     return false;
@@ -560,6 +566,34 @@ static const char* server_state_name(LspServerState state) {
 }
 
 /**
+ * format every active snippet definition without exposing provider internals.
+ *
+ * @param state snapshot state providing workspace and output buffer.
+ * @return success status STATUS_OK, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus format_snippets(const InspectState* state) {
+    TRY(put_cstr(state->out, "[snippets]\n"));
+    u32 index = 0U;
+    SnipView view = { 0 };
+    while (snip_reg_next_any(state->workspace->snippets, &index, &view)) {
+        TRY(put_cstr(state->out, "  "));
+        TRY(put(state->out, view.name));
+        if (view.lang.len == 0U) {
+            TRY(put_cstr(state->out, " lang=all"));
+        } else {
+            TRY(put_cstr(state->out, " lang="));
+            TRY(put(state->out, view.lang));
+        }
+        TRY(put_cstr(state->out, " owner="));
+        TRY(put_u64(state->out, view.owner));
+        TRY(put_cstr(state->out, " id="));
+        TRY(put_u64(state->out, view.id));
+        TRY(put_cstr(state->out, "\n"));
+    }
+    return STATUS_OK;
+}
+
+/**
  * render the requested section or all sections into state->out.
  *
  * @param state snapshot state providing workspace, scratch arena, and output buffer.
@@ -581,7 +615,9 @@ static const char* server_state_name(LspServerState state) {
         TRY(put_cstr(state->out, "\n"));
         TRY(format_grammars(state));
         TRY(put_cstr(state->out, "\n"));
-        return format_plugins(state);
+        TRY(format_plugins(state));
+        TRY(put_cstr(state->out, "\n"));
+        return format_snippets(state);
     case INSPECT_BUFFERS:
         return format_buffers(state);
     case INSPECT_COMMANDS:
@@ -596,6 +632,8 @@ static const char* server_state_name(LspServerState state) {
         return format_grammars(state);
     case INSPECT_PLUGINS:
         return format_plugins(state);
+    case INSPECT_SNIPPETS:
+        return format_snippets(state);
     }
     return STATUS_OK;
 }

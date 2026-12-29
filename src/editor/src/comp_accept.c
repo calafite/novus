@@ -11,6 +11,7 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "comp_types.h"
+#include "snippet_accept.h"
 #include "edit_ops.h"
 #include "editor.h"
 #include "textedit.h"
@@ -304,6 +305,9 @@ static ExecStatus prepare_accept(
     }
     const CompMatch* match = &comp_matches(comp)[min_u64(comp->selected, matches - 1U)];
     const CompItem item = comp_items(comp)[match->item];
+    if (item.source == COMP_SRC_SNIPPET) {
+        return snip_accept(workspace, &item, delta);
+    }
     AcceptEdit accept = { 0 };
     tedit_init(&accept.list, workspace->allocator);
     ExecStatus status = byte_buffer_create(workspace->allocator, 0, &accept.texts);

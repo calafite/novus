@@ -14,7 +14,8 @@ Candidates are filtered by what you have typed; accepting one replaces the typed
 
 ## Opening
 
-* Automatically (`auto_completion`, default on): after you pause for `completion_delay` milliseconds (150) with at least `completion_min_chars` (2) characters typed. A trigger character or a `/` in a path opens it at once.
+* Automatically (`auto_completion`, default on): after you pause for `completion_delay` milliseconds (150) with at least `completion_min_chars` (2) characters typed. A `/` in a path opens it at once.
+* On a trigger character: when the language server declares the character you type, the popup opens at once, even with `auto_completion` off.
 * Manually: `Ctrl-x` or `Ctrl-Space`.
 * `Esc` closes the popup without leaving Insert mode. Click an entry to select it and double-click to accept ([Mouse](mouse.md)).
 

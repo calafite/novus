@@ -10,6 +10,7 @@
 #include "core/types.h"
 #include "editor.h"
 #include "complete.h"
+#include "snippet.h"
 #include "ex.h"
 #include "ui/file_tree.h"
 #include "mouse.h"
@@ -915,6 +916,51 @@ static void test_completion_click(void) {
 }
 
 /**
+ * expand one mouse-test snippet into fixed literal text.
+ *
+ * @param context unused provider context.
+ * @param token unused provider token.
+ * @param out caller-owned expansion buffer.
+ * @return success status or an append failure.
+ */
+static ExecStatus mouse_snippet_expand(void* context, u32 token, SnipExpansion* out) {
+    static_cast(void, context);
+    static_cast(void, token);
+    out->cursor = 4U;
+    return byte_buffer_append(out->text, SLICE_LIT("done"));
+}
+
+/**
+ * verify single click selects and double click accepts a snippet candidate.
+ */
+static void test_snip_click(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@x");
+    fx.ws->options.ui.mouse = true;
+    FX_SET(&fx, 0U, sel_point(2U));
+    SnipSpec spec = {
+        .name = SLICE_LIT("x"),
+        .expand = mouse_snippet_expand,
+    };
+    u32 id = 0U;
+    u32 old_token = 0U;
+    TEST_ASSERT(snip_reg_put(fx.ws->snippets, &spec, &id, &old_token) == STATUS_OK);
+    keys(&fx, "i");
+    TEST_ASSERT(comp_open(fx.ws, true) == STATUS_OK);
+    TEST_ASSERT(fx.ws->comp.open);
+    fx_render(&fx);
+    ViewRect row = { 0 };
+    TEST_ASSERT(find_hit(&fx, HIT_POPUP_ITEM, 0U, &row));
+    click_at(&fx, 0U, row.x + 2U, row.y);
+    TEST_ASSERT(fx.ws->comp.open);
+    FX_TEXT(&fx, "@x");
+    double_click_at(&fx, row.x + 2U, row.y);
+    FX_TEXT(&fx, "done");
+    TEST_ASSERT(!fx.ws->comp.open);
+    fx_destroy(&fx);
+}
+
+/**
  * verify command prompt popup clicks select and accept candidates.
  */
 static void test_prompt_click(void) {
@@ -1481,6 +1527,7 @@ int main(void) {
         { "tabline_click", test_tabline_click },
         { "tree_click", test_tree_click },
         { "completion_popup_click", test_completion_click },
+        { "snippet_click", test_snip_click },
         { "prompt_popup_click", test_prompt_click },
         { "statusline_diag_click", test_diag_click },
         { "dirty_tab_close", test_dirty_close },

@@ -1,13 +1,15 @@
 # author: Walter Linhares
 # created: 2026-12-28
-# modified: 2026-12-28
+# modified: 2026-12-29
 
 """exercise public header encapsulation probes against real and broken fixtures."""
 
 import importlib.util
 import os
 import pathlib
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -15,12 +17,17 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOOL = REPO_ROOT / "tools" / "check_encapsulation.py"
 
 
-def load_tool():
+def load_tool(path=TOOL):
     """load check_encapsulation as a module without writing bytecode."""
-    spec = importlib.util.spec_from_file_location("check_encapsulation", TOOL)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location("check_encapsulation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.dont_write_bytecode = previous
 
 
 class EncapsulationCheckTest(unittest.TestCase):
@@ -56,6 +63,7 @@ class EncapsulationCheckTest(unittest.TestCase):
             for type_name in types_by_header.get(header, []):
                 lines.append(f"typedef struct {type_name} {type_name};")
             self.write_header(f"{module}/include/{module}/{rel}", "\n".join(lines) + "\n")
+        self.write_header("editor/src/snippet.h", "#pragma once\ntypedef struct SnipRegistry SnipRegistry;\n")
 
     def run_check(self, root=None):
         """invoke check_encapsulation.py against the given root."""
@@ -75,8 +83,16 @@ class EncapsulationCheckTest(unittest.TestCase):
         """accept the real repository headers and reject all private internals."""
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = 2 + len(self.tool.OPAQUE_TYPES) + len(self.tool.PRIVATE_HEADERS)
+        expected = 3 + len(self.tool.OPAQUE_TYPES) + len(self.tool.PRIVATE_HEADERS)
         self.assertIn(f"{expected}/{expected} probes passed", result.stdout)
+
+    def test_loader_does_not_write_bytecode(self):
+        """avoid writing pyc files when loading the check tool in process."""
+        with tempfile.TemporaryDirectory() as directory:
+            target = pathlib.Path(directory) / "check_encapsulation.py"
+            shutil.copyfile(TOOL, target)
+            load_tool(target)
+            self.assertFalse((pathlib.Path(directory) / "__pycache__").exists())
 
     def test_minimal_compliant_fixture_passes(self):
         """accept a synthetic tree where every declared type stays opaque."""
@@ -92,6 +108,17 @@ class EncapsulationCheckTest(unittest.TestCase):
         result = self.run_check(self.root)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Arena", result.stderr)
+        self.assertIn("unexpectedly compiled", result.stderr)
+
+    def test_detects_exposed_snippet_registry_representation(self):
+        """fail when the private editor header exposes the registry representation."""
+        self.write_header(
+            "editor/src/snippet.h",
+            "#pragma once\ntypedef struct SnipRegistry { int count; } SnipRegistry;\n",
+        )
+        result = self.run_check(self.root)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SnipRegistry", result.stderr)
         self.assertIn("unexpectedly compiled", result.stderr)
 
     def test_detects_leaked_private_header_in_public_include(self):

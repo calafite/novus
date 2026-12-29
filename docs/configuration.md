@@ -102,7 +102,7 @@ An invalid value leaves the option unchanged and reports why. Bad option names r
 | `undolimit` | integer or `unlimited` | `unlimited` | Maximum number of undo steps kept per buffer (`0` also means unlimited). |
 | `filter_jobs` | integer 1 to 128 | number of CPUs (at most 128) | Maximum number of shell processes a [filter](editing.md#shell-filters) runs at once. |
 | `auto_pairs` | boolean | `true` | Balance brackets and quotes in Insert mode, see [auto-pairs](editing.md#auto-pairs). |
-| `auto_completion` | boolean | `true` | Open the completion popup by itself while typing. `Ctrl-x` still opens it manually. |
+| `auto_completion` | boolean | `true` | Open the completion popup by itself while typing. When off, `Ctrl-x` still opens it manually, and so do [trigger characters](completion.md#opening) declared by a language server. |
 | `completion_delay` | integer 0 to 5000 (ms) | `150` | Idle time after typing before the popup opens by itself. |
 | `completion_min_chars` | integer 0 to 32 | `2` | Characters of a word needed before words from open buffers are offered automatically. |
 | `cursorline` | boolean | `true` | Highlight the line of the primary cursor. |

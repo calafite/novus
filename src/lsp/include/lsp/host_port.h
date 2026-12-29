@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -25,6 +25,7 @@ typedef struct {
     bool in_insert;
     bool in_editor_mode;
     bool comp_open;
+    bool comp_shareable;
     bool comp_incomplete;
     bool comp_path_mode;
     bool show_inlay_hints;

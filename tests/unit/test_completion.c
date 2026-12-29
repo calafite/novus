@@ -9,8 +9,11 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "comp_paths.h"
+#include "comp_accept.h"
 #include "comp_types.h"
 #include "complete.h"
+#include "snippet.h"
+#include "snippet_text.h"
 #include "editor.h"
 #include "ex.h"
 #include "words.h"
@@ -91,6 +94,556 @@ static void end_cursor(Fx* fx) {
     FX_SET(fx, 0, sel_point(buffer_total_bytes(fx_buf_c(fx))));
 }
 
+/**
+ * return an empty provider used to make C-owned snippet definitions.
+ *
+ * @param context unused provider context.
+ * @param token unused provider token.
+ * @param out unused expansion output.
+ * @return success status.
+ */
+static ExecStatus snippet_empty(void* context, u32 token, SnipExpansion* out) {
+    static_cast(void, context);
+    static_cast(void, token);
+    static_cast(void, out);
+    return STATUS_OK;
+}
+
+/**
+ * register one global test snippet in the fixture workspace.
+ *
+ * @param fx active editor fixture.
+ * @param name snippet label.
+ */
+static void register_snippet(Fx* fx, const char* name) {
+    SnipSpec spec = {
+        .name = slice_from_cstr(name),
+        .detail = SLICE_LIT("test snippet"),
+        .token = 3U,
+        .expand = snippet_empty,
+    };
+    u32 id = 0U;
+    u32 old_token = 0U;
+    TEST_ASSERT(snip_reg_put(fx->ws->snippets, &spec, &id, &old_token) == STATUS_OK);
+}
+
+/**
+ * compare the current workspace message with one expected string.
+ *
+ * @param workspace workspace carrying the message log.
+ * @param expected expected null-terminated message.
+ * @return true when the message bytes match.
+ */
+static bool msg_is(const Workspace* workspace, const char* expected) {
+    ByteSlice actual =
+        slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len);
+    return slice_eq(actual, slice_from_cstr(expected));
+}
+
+typedef struct {
+    Fx* fx;
+    ByteSlice text;
+    u64 cursor;
+    u32 calls;
+    bool edit_buffer;
+    bool close_buffer;
+    bool reload_buffer;
+    bool reuse_buffer;
+    ByteSlice path;
+    u64 revision;
+    bool reused_slot;
+    bool matched_revision;
+    bool matched_selection;
+    ExecStatus failure;
+} SnipTestState;
+
+/**
+ * fill provider-owned output and optionally mutate or close the focused buffer.
+ *
+ * @param context pointer to a SnipTestState.
+ * @param token unused provider token.
+ * @param out caller-owned expansion buffer and cursor destination.
+ * @return success status or the first mutation or append error.
+ */
+static ExecStatus snippet_expand(void* context, u32 token, SnipExpansion* out) {
+    static_cast(void, token);
+    SnipTestState* state = static_cast(SnipTestState*, context);
+    state->calls += 1U;
+    if (state->failure != STATUS_OK) {
+        ws_set_message(state->fx->ws, "provider: expansion rejected");
+        return state->failure;
+    }
+    if (state->edit_buffer) {
+        ExecStatus status = buffer_apply_edit(
+            fx_buf(state->fx),
+            (BufferApplySpec){ .offset = 0U, .delete_length = 0U, .text = SLICE_LIT("!") }, nullptr
+        );
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
+    if (state->close_buffer) {
+        BufferId id = session_focused_view(state->fx->ws->session)->buffer;
+        ExecStatus status = ws_close_buffer(state->fx->ws, id, true);
+        if (status != STATUS_OK) {
+            return status;
+        }
+    }
+    if (state->reload_buffer) {
+        BufferId id = session_focused_view(state->fx->ws->session)->buffer;
+        ExecStatus status = ws_reload_buffer(state->fx->ws, id, state->fx->frame, true);
+        if (status != STATUS_OK) {
+            return status;
+        }
+        FX_SET(state->fx, 0U, sel_point(2U));
+        state->matched_revision = buffer_edit_rev(fx_buf(state->fx)) == state->revision;
+        state->matched_selection = sel_set_primary(fx_view(state->fx)->sel).head == 2U;
+    }
+    if (state->reuse_buffer) {
+        BufferId previous = session_focused_view(state->fx->ws->session)->buffer;
+        ExecStatus status = ws_close_buffer(state->fx->ws, previous, true);
+        if (status != STATUS_OK) {
+            return status;
+        }
+        BufferId id = BUFFER_NULL;
+        status = ws_open_file(state->fx->ws, state->fx->frame, state->path, &id);
+        if (status != STATUS_OK) {
+            return status;
+        }
+        state->reused_slot = buffer_id_eq(id, previous);
+        status = ws_show_opened(state->fx->ws, session_focus(state->fx->ws->session), id);
+        if (status != STATUS_OK) {
+            return status;
+        }
+        FX_SET(state->fx, 0U, sel_point(2U));
+        state->matched_revision = buffer_edit_rev(fx_buf(state->fx)) == state->revision;
+        state->matched_selection = sel_set_primary(fx_view(state->fx)->sel).head == 2U;
+    }
+    out->cursor = state->cursor;
+    return byte_buffer_append(out->text, state->text);
+}
+
+/**
+ * register one stateful test provider and capture its stable definition id.
+ *
+ * @param fx active editor fixture.
+ * @param name snippet label.
+ * @param state provider state that outlives acceptance.
+ * @return stable snippet definition id.
+ */
+static u32 register_stateful_snippet(Fx* fx, const char* name, SnipTestState* state) {
+    SnipSpec spec = {
+        .name = slice_from_cstr(name),
+        .owner = 5U,
+        .token = 1U,
+        .expand = snippet_expand,
+        .context = state,
+    };
+    u32 id = 0U;
+    u32 old_token = 0U;
+    TEST_ASSERT(snip_reg_put(fx->ws->snippets, &spec, &id, &old_token) == STATUS_OK);
+    return id;
+}
+
+/**
+ * open a manually requested snippet popup in insert mode.
+ *
+ * @param fx active editor fixture with a cursor after @ and its name.
+ * @param state provider state for the registered definition.
+ * @param name snippet name.
+ */
+static void open_snippet(Fx* fx, SnipTestState* state, const char* name) {
+    fx->ws->modal.mode = MODE_INSERT;
+    register_stateful_snippet(fx, name, state);
+    TEST_ASSERT(comp_open(fx->ws, true) == STATUS_OK);
+    TEST_ASSERT(fx->ws->comp.open);
+    TEST_ASSERT(comp_snippet_selected(fx->ws));
+}
+
+/**
+ * verify the at trigger opens only outside identifier words and matches prefixes.
+ */
+static void test_snippet_trigger(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    register_snippet(&fx, "header");
+    keys(&fx, "i@");
+    TEST_ASSERT(fx.ws->comp.open);
+    TEST_ASSERT(has_label(&fx, "header"));
+    keys(&fx, "hea");
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    keys(&fx, "zzz");
+    TEST_ASSERT(!fx.ws->comp.open);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify snippet names match only a byte prefix of the typed name.
+ */
+static void test_snippet_prefix_filter(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    register_snippet(&fx, "header");
+    keys(&fx, "i@hdr");
+    TEST_ASSERT(!fx.ws->comp.open || !has_label(&fx, "header"));
+    keys(&fx, "<Esc>");
+    keys(&fx, "i@e");
+    TEST_ASSERT(!fx.ws->comp.open || !has_label(&fx, "header"));
+    fx_destroy(&fx);
+}
+
+/**
+ * verify a matching snippet outranks a word that matches the same prefix.
+ */
+static void test_snippet_ranks_first(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "header_size\n");
+    end_cursor(&fx);
+    register_snippet(&fx, "headers");
+    keys(&fx, "i@hea<C-x>");
+    TEST_ASSERT(has_label(&fx, "header_size"));
+    TEST_ASSERT(comp_snippet_selected(fx.ws));
+    fx_destroy(&fx);
+}
+
+/**
+ * verify words join a popup opened by the trigger after the usual pause.
+ */
+static void test_snippet_words_join(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "header_size\n");
+    end_cursor(&fx);
+    register_snippet(&fx, "headers");
+    keys(&fx, "i@hea");
+    TEST_ASSERT(fx.ws->comp.open && !has_label(&fx, "header_size"));
+    TEST_ASSERT(comp_tick(fx.ws, fx.now + FX_SECOND_NS) == STATUS_OK);
+    TEST_ASSERT(has_label(&fx, "header_size") && has_label(&fx, "headers"));
+    TEST_ASSERT(comp_timeout_ms(fx.ws, fx.now + FX_SECOND_NS) < 0);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify a host-like at sign does not trigger snippet completion.
+ */
+static void test_snippet_word_boundary(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "walter");
+    register_snippet(&fx, "host");
+    keys(&fx, "A@host");
+    TEST_ASSERT(!fx.ws->comp.open);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify disabled auto completion still allows a manual snippet request.
+ */
+static void test_snippet_manual(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    register_snippet(&fx, "header");
+    fx.ws->options.auto_completion = false;
+    keys(&fx, "i@");
+    TEST_ASSERT(!fx.ws->comp.open);
+    keys(&fx, "<C-x>");
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    fx_destroy(&fx);
+}
+
+/**
+ * verify snippet candidates survive deletion regather and late LSP completion.
+ */
+static void test_snippet_regather(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    SnipTestState state = { .fx = &fx, .text = SLICE_LIT("done"), .cursor = 4U };
+    register_stateful_snippet(&fx, "header", &state);
+    keys(&fx, "i@header");
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    TEST_ASSERT(comp_open(fx.ws, true) == STATUS_OK);
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    keys(&fx, "<BS>");
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    keys(&fx, "r");
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    EditCtx edit = editor_focus(fx.ws);
+    CompCursor cursor = { 0 };
+    TEST_ASSERT(comp_cursor(&edit, &cursor) == STATUS_OK);
+    TEST_ASSERT(comp_lsp_begin(fx.ws, &cursor) == STATUS_OK);
+    TEST_ASSERT(comp_lsp_finish(fx.ws, false) == STATUS_OK);
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "done");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify acceptance after shortening keeps the request replacement base.
+ */
+static void test_snip_shortened(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    SnipTestState state = { .fx = &fx, .text = SLICE_LIT("done"), .cursor = 4U };
+    register_stateful_snippet(&fx, "header", &state);
+    keys(&fx, "i@header");
+    TEST_ASSERT(comp_open(fx.ws, true) == STATUS_OK);
+    keys(&fx, "<BS>");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "done");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify enter closes a selected snippet popup and inserts a normal newline.
+ */
+static void test_snippet_enter_newline(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    register_snippet(&fx, "header");
+    keys(&fx, "i@<CR>");
+    TEST_ASSERT(!fx.ws->comp.open);
+    expect_text_at(__LINE__, fx_buf(&fx), "@\n");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify one expansion indents each cursor and preserves the marked cursor on undo.
+ */
+static void test_snippet_multi_accept(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "  @x\n\t@x");
+    FX_SET(&fx, 0U, sel_point(4U), sel_point(8U));
+    SnipTestState state = { .fx = &fx, .text = SLICE_LIT("A\nB"), .cursor = 2U };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "  A\n  B\n\tA\n\tB");
+    TEST_ASSERT(state.calls == 1U);
+    TEST_ASSERT(sel_set_count(fx_view(&fx)->sel) == 2U);
+    TEST_ASSERT(sel_set_items(fx_view(&fx)->sel)[0].head == 6U);
+    TEST_ASSERT(sel_set_items(fx_view(&fx)->sel)[1].head == 12U);
+    keys(&fx, "<Esc>u");
+    FX_TEXT(&fx, "  @x\n\t@x");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify a secondary cursor with different text cannot replace that text.
+ */
+static void test_snippet_secondary_text(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@x\nab");
+    FX_SET(&fx, 0U, sel_point(2U), sel_point(5U));
+    SnipTestState state = { .fx = &fx, .text = SLICE_LIT("done"), .cursor = 4U };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "@x\nab");
+    TEST_ASSERT(state.calls == 0U);
+    TEST_ASSERT(msg_is(fx.ws, "snippet: every cursor must follow the same trigger"));
+    fx_destroy(&fx);
+}
+
+/**
+ * verify CRLF save bytes are generated from LF-normalized buffer text.
+ */
+static void test_snippet_crlf_save(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@x");
+    FX_SET(&fx, 0U, sel_point(2U));
+    SnipTestState state = { .fx = &fx, .text = SLICE_LIT("A\nB"), .cursor = 3U };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    buffer_set_crlf(fx_buf(&fx), true);
+    char path[] = "/tmp/novus_snippet_save_XXXXXX";
+    i32 descriptor = static_cast(i32, mkstemp(path));
+    TEST_ASSERT(descriptor >= 0);
+    TEST_ASSERT(close(descriptor) == 0);
+    TEST_ASSERT(buffer_set_path(fx_buf(&fx), slice_from_cstr(path)) == STATUS_OK);
+    TEST_ASSERT(buffer_save(fx_buf(&fx), fx.frame, slice_empty(), true) == STATUS_OK);
+    FILE* file = fopen(path, "rb");
+    TEST_ASSERT(file != nullptr);
+    u8 bytes[8] = { 0U };
+    usize length = fread(bytes, 1U, sizeof(bytes), file);
+    TEST_ASSERT(fclose(file) == 0);
+    TEST_ASSERT(length == 4U);
+    TEST_ASSERT(memcmp(bytes, "A\r\nB", 4U) == 0);
+    TEST_ASSERT(unlink(path) == 0);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify Tab accepts the selected snippet through the popup key route.
+ */
+static void test_snippet_tab_accept(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@x");
+    FX_SET(&fx, 0U, sel_point(2U));
+    SnipTestState state = { .fx = &fx, .text = SLICE_LIT("done"), .cursor = 4U };
+    open_snippet(&fx, &state, "x");
+    keys(&fx, "<Tab>");
+    FX_TEXT(&fx, "done");
+    TEST_ASSERT(state.calls == 1U && !fx.ws->comp.open);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify accepted text joins the open insert undo group with its trigger.
+ */
+static void test_snippet_undo(void) {
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    SnipTestState state = { .fx = &fx, .text = SLICE_LIT("expanded"), .cursor = 8U };
+    register_stateful_snippet(&fx, "x", &state);
+    keys(&fx, "i@x<Tab>");
+    FX_TEXT(&fx, "expanded");
+    TEST_ASSERT(state.calls == 1U);
+    keys(&fx, "<Esc>u");
+    FX_TEXT(&fx, "");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify invalid provider output leaves completion text unapplied and reports an error.
+ */
+static void test_snippet_invalid_output(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@x");
+    FX_SET(&fx, 0U, sel_point(2U));
+    const u8 invalid[] = { 'a', 0U, 'b' };
+    SnipTestState state = {
+        .fx = &fx,
+        .text = slice_from_parts(invalid, sizeof(invalid)),
+        .cursor = 1U,
+    };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "@x");
+    TEST_ASSERT(msg_is(fx.ws, "snippet: expansion is invalid or too large"));
+    fx_destroy(&fx);
+}
+
+/**
+ * verify the aggregate expansion limit rejects all edits before buffer mutation.
+ */
+static void test_snippet_total_limit(void) {
+    Fx fx = { 0 };
+    ByteBuffer* large = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), SNIP_EXPANSION_MAX, &large) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(large, SNIP_EXPANSION_MAX) == STATUS_OK);
+    memset(byte_buffer_mutable_data(large), 'a', SNIP_EXPANSION_MAX);
+    char initial[52];
+    for (u32 index = 0U; index < 17U; index += 1U) {
+        initial[index * 3U] = '@';
+        initial[index * 3U + 1U] = 'x';
+        initial[index * 3U + 2U] = '\n';
+    }
+    initial[51] = '\0';
+    fx_init(&fx, initial);
+    SelectionSet* selections = fx_view(&fx)->sel;
+    sel_set_clear(selections);
+    for (u32 index = 0U; index < 17U; index += 1U) {
+        TEST_ASSERT(
+            sel_set_push(selections, sel_point(static_cast(u64, index) * 3U + 2U)) == STATUS_OK
+        );
+    }
+    TEST_ASSERT(goal_cols_reset(&fx_view(&fx)->goals, 17U) == STATUS_OK);
+    u64 revision = buffer_edit_rev(fx_buf(&fx));
+    SnipTestState state = {
+        .fx = &fx,
+        .text = byte_buffer_slice(large),
+        .cursor = SNIP_EXPANSION_MAX,
+    };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    TEST_ASSERT(buffer_edit_rev(fx_buf(&fx)) == revision);
+    TEST_ASSERT(msg_is(fx.ws, "snippet: expansion is invalid or too large"));
+    TEST_ASSERT(buffer_total_bytes(fx_buf(&fx)) == 51U);
+    TEST_ASSERT(state.calls == 1U);
+    fx_destroy(&fx);
+    byte_buffer_destroy(large);
+}
+
+/**
+ * keep the primary cursor at the mapped location when empty edits collapse.
+ */
+static void test_empty_cursor_map(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@@ @");
+    SelectionSet* selections = fx_view(&fx)->sel;
+    sel_set_clear(selections);
+    TEST_ASSERT(sel_set_push(selections, sel_point(1U)) == STATUS_OK);
+    TEST_ASSERT(sel_set_push(selections, sel_point(2U)) == STATUS_OK);
+    TEST_ASSERT(sel_set_push(selections, sel_point(4U)) == STATUS_OK);
+    sel_set_set_primary(selections, 1U);
+    SnipTestState state = { .fx = &fx, .text = slice_empty(), .cursor = 0U };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, " ");
+    TEST_ASSERT(sel_set_primary(fx_view(&fx)->sel).head == 0U);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify provider errors leave the buffer untouched and distinguish OOM propagation.
+ */
+static void test_snippet_provider_error(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@x");
+    FX_SET(&fx, 0U, sel_point(2U));
+    SnipTestState state = {
+        .fx = &fx,
+        .text = SLICE_LIT("ignored"),
+        .cursor = 0U,
+        .failure = STATUS_ERR_INVALID,
+    };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "@x");
+    TEST_ASSERT(msg_is(fx.ws, "provider: expansion rejected"));
+    state.failure = STATUS_ERR_OOM;
+    TEST_ASSERT(comp_open(fx.ws, true) == STATUS_OK);
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_ERR_OOM);
+    FX_TEXT(&fx, "@x");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify provider edits are detected and no snippet replacement follows them.
+ */
+static void test_snippet_reentrant_edit(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@x");
+    FX_SET(&fx, 0U, sel_point(2U));
+    SnipTestState state = {
+        .fx = &fx,
+        .text = SLICE_LIT("expanded"),
+        .cursor = 8U,
+        .edit_buffer = true,
+    };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "!@x");
+    TEST_ASSERT(msg_is(fx.ws, "snippet: the buffer changed during expansion"));
+    fx_destroy(&fx);
+}
+
+/**
+ * verify provider buffer closure is detected without dereferencing stale state.
+ */
+static void test_snippet_reentrant_close(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "@x");
+    FX_SET(&fx, 0U, sel_point(2U));
+    SnipTestState state = {
+        .fx = &fx,
+        .text = SLICE_LIT("expanded"),
+        .cursor = 8U,
+        .close_buffer = true,
+    };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    TEST_ASSERT(msg_is(fx.ws, "snippet: the buffer changed during expansion"));
+    fx_destroy(&fx);
+}
+
 typedef struct {
     char dir[256];
     char home[300];
@@ -160,6 +713,74 @@ static void open_file(Fx* fx, const Tmp* temp, const char* name) {
     TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
     fx_view(fx)->cfg.show_line_numbers = false;
     fx_view(fx)->cfg.wordwrap = false;
+}
+
+/**
+ * reject a provider reload even when revision and selection values match.
+ */
+static void test_snip_reload(void) {
+    Tmp temp = { 0 };
+    tmp_init(&temp);
+    char path[400];
+    test_fmt(path, sizeof(path), "%s/reload.c", temp.dir);
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    open_file(&fx, &temp, "reload.c");
+    write_file(path, "@x");
+    TEST_ASSERT(
+        ws_reload_buffer(fx.ws, session_focused_view(fx.ws->session)->buffer, fx.frame, true)
+        == STATUS_OK
+    );
+    FX_SET(&fx, 0U, sel_point(2U));
+    SnipTestState state = {
+        .fx = &fx,
+        .text = SLICE_LIT("expanded"),
+        .cursor = 8U,
+        .reload_buffer = true,
+        .revision = buffer_edit_rev(fx_buf(&fx)),
+    };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "@x");
+    TEST_ASSERT(state.matched_revision && state.matched_selection);
+    TEST_ASSERT(msg_is(fx.ws, "snippet: the buffer changed during expansion"));
+    fx_destroy(&fx);
+    tmp_destroy(&temp);
+}
+
+/**
+ * reject a closed buffer slot reused with matching revision and selections.
+ */
+static void test_snippet_reentrant_reuse(void) {
+    Tmp temp = { 0 };
+    tmp_init(&temp);
+    char path[400];
+    test_fmt(path, sizeof(path), "%s/reuse.c", temp.dir);
+    write_file(path, "@x");
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    open_file(&fx, &temp, "reuse.c");
+    write_file(path, "@x");
+    TEST_ASSERT(
+        ws_reload_buffer(fx.ws, session_focused_view(fx.ws->session)->buffer, fx.frame, true)
+        == STATUS_OK
+    );
+    FX_SET(&fx, 0U, sel_point(2U));
+    SnipTestState state = {
+        .fx = &fx,
+        .text = SLICE_LIT("expanded"),
+        .cursor = 8U,
+        .reuse_buffer = true,
+        .path = slice_from_cstr(path),
+        .revision = buffer_edit_rev(fx_buf(&fx)),
+    };
+    open_snippet(&fx, &state, "x");
+    TEST_ASSERT(comp_accept(fx.ws) == STATUS_OK);
+    FX_TEXT(&fx, "@x");
+    TEST_ASSERT(state.reused_slot && state.matched_revision && state.matched_selection);
+    TEST_ASSERT(msg_is(fx.ws, "snippet: the buffer changed during expansion"));
+    fx_destroy(&fx);
+    tmp_destroy(&temp);
 }
 
 /**
@@ -331,6 +952,44 @@ static void test_path_completion(void) {
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
     tmp_destroy(&t);
+}
+
+/**
+ * keep snippet matching available inside a path-like directory prefix.
+ */
+static void test_snippet_path_prefix(void) {
+    Tmp temp = { 0 };
+    tmp_init(&temp);
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    open_file(&fx, &temp, "main.c");
+    register_snippet(&fx, "header");
+    keys(&fx, "i./sub/@hea");
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    keys(&fx, "der");
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    fx_destroy(&fx);
+    tmp_destroy(&temp);
+}
+
+/**
+ * verify deleting the trigger inside a path leaves only path candidates.
+ */
+static void test_snippet_path_deleted(void) {
+    Tmp temp = { 0 };
+    tmp_init(&temp);
+    Fx fx = { 0 };
+    comp_fx(&fx, "");
+    open_file(&fx, &temp, "main.c");
+    register_snippet(&fx, "header");
+    keys(&fx, "i./@");
+    TEST_ASSERT(fx.ws->comp.open && has_label(&fx, "header"));
+    keys(&fx, "<BS>");
+    TEST_ASSERT(!has_label(&fx, "header"));
+    keys(&fx, "h");
+    TEST_ASSERT(!has_label(&fx, "header"));
+    fx_destroy(&fx);
+    tmp_destroy(&temp);
 }
 
 /**
@@ -669,10 +1328,34 @@ static void test_search_no_popup(void) {
 int main(void) {
     static const TestCase cases[] = {
         { "word_index_property", test_word_index_matches },
+        { "snippet_trigger", test_snippet_trigger },
+        { "snippet_prefix_filter", test_snippet_prefix_filter },
+        { "snippet_ranks_first", test_snippet_ranks_first },
+        { "snippet_words_join", test_snippet_words_join },
+        { "snippet_word_boundary", test_snippet_word_boundary },
+        { "snippet_manual", test_snippet_manual },
+        { "snippet_regather", test_snippet_regather },
+        { "snip_shortened", test_snip_shortened },
+        { "snippet_enter_newline", test_snippet_enter_newline },
+        { "snippet_multi_accept", test_snippet_multi_accept },
+        { "snippet_secondary_text", test_snippet_secondary_text },
+        { "snippet_crlf_save", test_snippet_crlf_save },
+        { "snippet_tab_accept", test_snippet_tab_accept },
+        { "snippet_undo", test_snippet_undo },
+        { "snippet_invalid_output", test_snippet_invalid_output },
+        { "snippet_total_limit", test_snippet_total_limit },
+        { "snippet_empty_cursor_map", test_empty_cursor_map },
+        { "snippet_provider_error", test_snippet_provider_error },
+        { "snippet_reentrant_edit", test_snippet_reentrant_edit },
+        { "snippet_reentrant_close", test_snippet_reentrant_close },
+        { "snippet_reentrant_reload", test_snip_reload },
+        { "snippet_reentrant_reuse", test_snippet_reentrant_reuse },
         { "word_source_buffers", test_word_sources },
         { "current_buffer_wins", test_current_wins },
         { "path_token", test_path_token },
         { "path_completion", test_path_completion },
+        { "snippet_path_prefix", test_snippet_path_prefix },
+        { "snippet_path_deleted", test_snippet_path_deleted },
         { "path_home", test_home_completion },
         { "ranking_across_sources", test_ranking_merge },
         { "auto_open_timing", test_auto_open_timing },

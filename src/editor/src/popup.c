@@ -132,6 +132,10 @@ bool popup_completion_key(Workspace* workspace, const KeyChord* chord, ExecStatu
         comp_move(workspace, false);
         return true;
     }
+    if (is_plain(chord, KEY_ENTER) && comp_snippet_selected(workspace)) {
+        comp_close(workspace);
+        return false;
+    }
     if (is_plain(chord, KEY_TAB) || is_plain(chord, KEY_ENTER)) {
         if (comp_match_count(&workspace->comp) == 0) {
             comp_close(workspace);

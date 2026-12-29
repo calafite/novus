@@ -13,6 +13,7 @@
 #include "core/types.h"
 #include "comp_paths.h"
 #include "comp_types.h"
+#include "snippet.h"
 #include "editor.h"
 #include "picker.h"
 #include "textedit.h"
@@ -27,6 +28,50 @@
 static constexpr u32 HASH_SEED = 2166136261U;
 static constexpr u32 HASH_PRIME = 16777619U;
 static constexpr u64 NS_PER_MS_U64 = 1000000ULL;
+
+typedef struct {
+    const EditCtx* edit;
+    const u8* bytes;
+    u64 head;
+    u64 take;
+    u64 column;
+    u64 back;
+} SnipBoundary;
+
+/**
+ * detect an at-sign trigger using the true preceding byte.
+ *
+ * @param boundary scan inputs for the candidate trigger.
+ * @param out_at destination for whether a trigger exists.
+ * @param out_back destination for trigger replacement width.
+ * @return success or a buffer read error.
+ */
+[[nodiscard]] static ExecStatus snip_boundary_check(
+    SnipBoundary boundary,
+    bool* out_at,
+    u32* out_back
+) {
+    *out_at = false;
+    *out_back = 0U;
+    if (boundary.back >= boundary.take) {
+        return STATUS_OK;
+    }
+    if (boundary.bytes[boundary.take - boundary.back - 1U] != '@') {
+        return STATUS_OK;
+    }
+    u64 at = boundary.take - boundary.back - 1U;
+    bool is_boundary = at == 0U || !word_is_byte(boundary.bytes[at - 1U]);
+    if (at == 0U && boundary.take < boundary.column) {
+        u8 previous = 0U;
+        TRY(buffer_read(boundary.edit->buf, boundary.head - boundary.take - 1U, 1U, &previous));
+        is_boundary = !word_is_byte(previous);
+    }
+    if (is_boundary) {
+        *out_at = true;
+        *out_back = u32_from_u64(boundary.back + 1U);
+    }
+    return STATUS_OK;
+}
 
 typedef struct {
     ByteBuffer* slots;
@@ -115,6 +160,19 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         path_len = 0;
         path_back = 0;
     }
+    bool snip_at = false;
+    u32 snip_back = 0U;
+    TRY(snip_boundary_check(
+        (SnipBoundary){
+            .edit = edit,
+            .bytes = bytes,
+            .head = head,
+            .take = take,
+            .column = column,
+            .back = back,
+        },
+        &snip_at, &snip_back
+    ));
     *out = (CompCursor){
         .head = head,
         .line_start = line_start,
@@ -123,6 +181,8 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         .word_back = u32_from_u64(back),
         .path_len = path_len,
         .path_back = path_back,
+        .snip_back = snip_back,
+        .snip_at = snip_at,
     };
     return STATUS_OK;
 }
@@ -562,6 +622,70 @@ static ExecStatus add_paths(Workspace* workspace, const EditCtx* edit, const Com
 }
 
 /**
+ * appends one snippet candidate, sharing its stored name between the label and
+ * the replacement text, which also carries the trigger.
+ *
+ * @param comp completion state receiving the candidate, must not be null.
+ * @param view snippet definition to offer, must not be null.
+ * @param back bytes replaced before the request cursor, including the trigger.
+ * @return success, overflow when a pool cap is exceeded, or out-of-memory.
+ */
+static ExecStatus add_snippet(CompState* comp, const SnipView* view, u32 back) {
+    CompItem item = {
+        .back = back,
+        .seq = comp->seq,
+        .source = COMP_SRC_SNIPPET,
+        .ref = view->id,
+    };
+    TRY(comp_store(comp, SLICE_LIT("@"), &item.text_off, &item.text_len));
+    TRY(comp_store(comp, view->name, &item.label_off, &item.label_len));
+    item.text_len += item.label_len;
+    item.filter_off = item.label_off;
+    item.filter_len = item.label_len;
+    TRY(comp_store(comp, view->detail, &item.detail_off, &item.detail_len));
+    TRY(ensure_buf(&comp->items, comp->allocator));
+    TRY(byte_buffer_append(
+        comp->items, slice_from_parts(reinterpret_cast(const u8*, &item), sizeof(item))
+    ));
+    comp->seq += 1U;
+    return STATUS_OK;
+}
+
+/**
+ * appends every snippet available in the buffer's language when the cursor
+ * follows a trigger. automatic requests offer none while auto-completion is off.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param edit focused edit context, must not be null.
+ * @param cursor current cursor snapshot, must not be null.
+ * @return success on completion or skip, or a candidate storage error.
+ */
+static ExecStatus add_snippets(
+    Workspace* workspace,
+    const EditCtx* edit,
+    const CompCursor* cursor
+) {
+    CompState* comp = &workspace->comp;
+    const bool enabled = workspace->options.auto_completion || comp->manual;
+    if (!cursor->snip_at || !enabled) {
+        return STATUS_OK;
+    }
+    const i64 moved = static_cast(i64, cursor->col) - static_cast(i64, comp->req_col);
+    const i64 back = static_cast(i64, cursor->snip_back) - moved;
+    if (back < 0 || back > static_cast(i64, UINT32_MAX)) {
+        return STATUS_OK;
+    }
+    ByteSlice language = slice_empty();
+    static_cast(void, ws_buffer_language(workspace, edit->slot, &language));
+    u32 index = 0U;
+    SnipView view = { 0 };
+    while (snip_reg_next(workspace->snippets, language, &index, &view)) {
+        TRY(add_snippet(comp, &view, static_cast(u32, back)));
+    }
+    return STATUS_OK;
+}
+
+/**
  * populates local completion items (paths or words) when enabled for the
  * active completion request.
  *
@@ -571,6 +695,7 @@ static ExecStatus add_paths(Workspace* workspace, const EditCtx* edit, const Com
  * @return success on completion, or a local gather error.
  */
 static ExecStatus add_local(Workspace* workspace, const EditCtx* edit, const CompCursor* cursor) {
+    TRY(add_snippets(workspace, edit, cursor));
     if (!workspace->comp.want_local) {
         return STATUS_OK;
     }
@@ -624,7 +749,44 @@ static ExecStatus regather_words(Workspace* workspace, const EditCtx* edit, u64 
     }
     cursor.word_back = u32_from_u64(plen);
     truncate_local(comp);
-    return add_words(workspace, edit, &cursor);
+    return add_local(workspace, edit, &cursor);
+}
+
+/**
+ * return the snippet name prefix following the nearest at sign.
+ *
+ * @param prefix current completion text, possibly containing path context.
+ * @return borrowed name prefix after the last at sign, or the full prefix.
+ */
+[[nodiscard]] static ByteSlice snippet_prefix(ByteSlice prefix) {
+    for (u64 index = prefix.len; index > 0U; index -= 1U) {
+        if (prefix.ptr[index - 1U] == '@') {
+            return slice_sub(prefix, index, prefix.len);
+        }
+    }
+    return prefix;
+}
+
+/**
+ * reports whether the typed prefix still contains a snippet trigger.
+ *
+ * only path prefixes include the trigger; other prefixes start after it, and
+ * their popup closes when it is deleted.
+ *
+ * @param comp completion state, must not be null.
+ * @param prefix current typed prefix slice.
+ * @return true when snippets may still be offered.
+ */
+static bool trigger_present(const CompState* comp, ByteSlice prefix) {
+    if (!comp->path_mode) {
+        return true;
+    }
+    for (u64 index = 0U; index < prefix.len; index += 1U) {
+        if (prefix.ptr[index] == '@') {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -638,6 +800,7 @@ static ExecStatus regather_words(Workspace* workspace, const EditCtx* edit, u64 
  */
 static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted) {
     byte_buffer_clear(comp->matches);
+    const bool triggered = trigger_present(comp, prefix);
     const CompItem* items = comp_items(comp);
     u64 count = comp_item_count(comp);
     for (u64 item_index = 0; item_index < count; item_index += 1U) {
@@ -648,12 +811,26 @@ static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted
         if (local && hidden) {
             continue;
         }
-        if (local && slice_eq(text, prefix)) {
+        const bool snippet = item->source == COMP_SRC_SNIPPET;
+        if (snippet && !triggered) {
             continue;
         }
-        i32 score = 0;
+        const bool typed = !snippet && slice_eq(text, prefix);
+        if (local && typed) {
+            continue;
+        }
         ByteSlice filter = comp_string(comp, item->filter_off, item->filter_len);
-        if (!picker_fuzzy_score(filter, prefix, &score)) {
+        i32 score = 0;
+        if (snippet) {
+            const ByteSlice name_prefix = snippet_prefix(prefix);
+            if (name_prefix.len > filter.len) {
+                continue;
+            }
+            if (!slice_eq(slice_sub(filter, 0U, name_prefix.len), name_prefix)) {
+                continue;
+            }
+            score = INT32_MAX;
+        } else if (!picker_fuzzy_score(filter, prefix, &score)) {
             continue;
         }
         i32 match_score = score;
@@ -828,8 +1005,12 @@ static bool has_lsp(Workspace* workspace) {
     } else {
         comp->word_back = cursor.word_back;
     }
-    comp->want_local =
-        manual || path || cursor.word_back >= workspace->options.completion_min_chars;
+    const bool bare_trigger = !manual && cursor.snip_at && cursor.word_back == 0U;
+    const bool enough = cursor.word_back >= workspace->options.completion_min_chars;
+    comp->want_local = manual || path;
+    if (!bare_trigger && enough) {
+        comp->want_local = true;
+    }
     status = add_local(workspace, &edit, &cursor);
     if (status != STATUS_OK) {
         comp_close(workspace);
@@ -842,7 +1023,7 @@ static bool has_lsp(Workspace* workspace) {
     if (status != STATUS_OK) {
         return status;
     }
-    bool lsp = !path && has_lsp(workspace);
+    bool lsp = !path && !bare_trigger && has_lsp(workspace);
     if (lsp) {
         status = lfeat_complete(workspace->lsp);
     } else if (manual && !comp->open) {
@@ -935,8 +1116,57 @@ static void arm_if_eligible(Workspace* workspace, const CompCursor* cursor) {
 }
 
 /**
+ * report whether the focused buffer has any snippet available by language.
+ *
+ * @param workspace active workspace.
+ * @param edit focused edit context.
+ * @return true when at least one snippet is visible.
+ */
+[[nodiscard]] static bool has_snippet(const Workspace* workspace, const EditCtx* edit) {
+    ByteSlice language = slice_empty();
+    static_cast(void, ws_buffer_language(workspace, edit->slot, &language));
+    u32 index = 0U;
+    SnipView view = { 0 };
+    return snip_reg_next(workspace->snippets, language, &index, &view);
+}
+
+/**
+ * reports whether the selected completion candidate is a snippet.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return true when a snippet is selected, false for other sources or no selection.
+ */
+[[nodiscard]] bool comp_snippet_selected(const Workspace* workspace) {
+    const CompState* comp = &workspace->comp;
+    if (comp->selected >= comp_match_count(comp)) {
+        return false;
+    }
+    const u32 item = comp_matches(comp)[comp->selected].item;
+    return comp_items(comp)[item].source == COMP_SRC_SNIPPET;
+}
+
+/**
+ * reports whether the popup was opened by a snippet trigger alone, before
+ * enough was typed to gather words and server items. a candidate the user has
+ * moved to is left alone, since gathering resets the selection.
+ *
+ * @param workspace active workspace, must not be null.
+ * @return true when the other sources are still missing from the popup.
+ */
+static bool awaits_words(const Workspace* workspace) {
+    const CompState* comp = &workspace->comp;
+    if (!comp->open || comp->want_local) {
+        return false;
+    }
+    if (comp->selected != 0U) {
+        return false;
+    }
+    return comp_snippet_selected(workspace);
+}
+
+/**
  * updates an open completion popup or arms idle auto-open after typing one
- * scalar, opening path completions immediately on a slash.
+ * scalar, opening paths immediately on a slash and snippets on their trigger.
  *
  * @param workspace active workspace, must not be null.
  * @param scalar unicode scalar value that was typed.
@@ -967,12 +1197,24 @@ static void arm_if_eligible(Workspace* workspace, const CompCursor* cursor) {
         } else {
             comp_close(workspace);
         }
-        if (status != STATUS_OK || comp->open) {
+        if (status != STATUS_OK) {
             return status;
+        }
+        if (comp->open) {
+            if (awaits_words(workspace)) {
+                arm_if_eligible(workspace, &cursor);
+            }
+            return STATUS_OK;
         }
     }
     if (scalar == '/' && cursor.path_len > 0) {
         if (workspace->options.auto_completion) {
+            return comp_open(workspace, false);
+        }
+    }
+    if (scalar == '@') {
+        const bool enabled = cursor.snip_at && workspace->options.auto_completion;
+        if (enabled && has_snippet(workspace, &edit)) {
             return comp_open(workspace, false);
         }
     }
@@ -1018,8 +1260,8 @@ static u64 delay_ns(const Workspace* workspace) {
 }
 
 /**
- * opens a pending auto-open popup once the completion delay has elapsed since
- * the last keystroke.
+ * opens a pending auto-open popup, or completes one holding only snippets, once
+ * the completion delay has elapsed since the last keystroke.
  *
  * @param workspace active workspace, must not be null.
  * @param now_ns current monotonic timestamp in nanoseconds.
@@ -1030,7 +1272,8 @@ static u64 delay_ns(const Workspace* workspace) {
     if (!comp->armed) {
         return STATUS_OK;
     }
-    if (workspace->modal.mode != MODE_INSERT || comp->open) {
+    const bool blocked = comp->open && !awaits_words(workspace);
+    if (workspace->modal.mode != MODE_INSERT || blocked) {
         comp->armed = false;
         return STATUS_OK;
     }

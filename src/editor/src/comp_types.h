@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -26,7 +26,8 @@ constexpr u8 COMP_FLAG_HIDDEN = 2;
  * so a lower source wins ties between equal scores.
  */
 typedef enum : u8 {
-    COMP_SRC_LSP = 0,
+    COMP_SRC_SNIPPET = 0,
+    COMP_SRC_LSP,
     COMP_SRC_PATH,
     COMP_SRC_WORD,
 } CompSource;
@@ -51,6 +52,7 @@ typedef struct {
     u32 extra_off;
     u32 extra_count;
     u32 seq;
+    u32 ref;
     u8 kind;
     u8 flags;
     CompSource source;

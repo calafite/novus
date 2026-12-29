@@ -262,6 +262,13 @@ def build_probes():
         probes.append(
             ("opaque", f"{type_name} ({header})", opaque_probe_source(header, type_name))
         )
+    probes.append(
+        (
+            "snip_opaque",
+            "SnipRegistry (private editor header)",
+            opaque_probe_source("snippet.h", "SnipRegistry"),
+        )
+    )
     for header in PRIVATE_HEADERS:
         probes.append(("private", header, private_header_probe_source(header)))
     return probes
@@ -274,7 +281,7 @@ def evaluate_probe(kind, label, result):
             detail = result.stderr.strip() or f"exit {result.returncode}"
             return f"{label} failed:\n{detail}"
         return None
-    if kind == "opaque":
+    if kind in ("opaque", "snip_opaque"):
         if result.returncode == 0:
             return f"opaque probe {label} unexpectedly compiled"
         if not matches_any(result.stderr, INCOMPLETE_MARKERS):
@@ -299,12 +306,15 @@ def run_all_probes(root, compiler):
     workers = max(1, os.cpu_count() or 4)
     failures = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-        results = list(
-            executor.map(
-                lambda probe: run_compiler(compiler, include_flags, probe[2]),
-                probes,
-            )
-        )
+        def run_probe(probe):
+            """run a probe with its required include boundary."""
+            kind, _label, source = probe
+            flags = include_flags
+            if kind == "snip_opaque":
+                flags = [*include_flags, f"-I{root / 'src' / 'editor' / 'src'}"]
+            return run_compiler(compiler, flags, source)
+
+        results = list(executor.map(run_probe, probes))
 
     for (kind, label, _), result in zip(probes, results):
         error = evaluate_probe(kind, label, result)

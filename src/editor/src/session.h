@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -34,6 +34,7 @@ typedef struct Session Session;
  * before destroying the buffer, syntax cache, or grammar parse state.
  */
 struct BufferSlot {
+    u64 identity;
     Buffer* buf;
     ByteBuffer* real_path;
     SyntaxCache* syntax;
@@ -153,6 +154,15 @@ void session_detach_obs(BufferSlot* slot);
  * @return success status STATUS_OK, or an allocation error.
  */
 [[nodiscard]] ExecStatus session_alloc_slot(Session* session, BufferId* out_id);
+
+/**
+ * assign a fresh identity to a live buffer slot after its buffer is replaced.
+ *
+ * @param session owner of the buffer slab.
+ * @param buffer live buffer identifier.
+ * @return success or overflow when identities are exhausted.
+ */
+[[nodiscard]] ExecStatus session_refresh_identity(Session* session, BufferId buffer);
 
 /**
  * release all fields of a buffer slot in safe observer-first teardown order.

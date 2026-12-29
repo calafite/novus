@@ -1283,6 +1283,12 @@ static ExecStatus open_reload_buf(
     Buffer* next = nullptr;
     ByteBuffer* real = nullptr;
     TRY(open_reload_buf(workspace, scratch, path_copy, &next, &real));
+    const ExecStatus identity_status = session_refresh_identity(workspace->session, id);
+    if (identity_status != STATUS_OK) {
+        buffer_destroy(next);
+        byte_buffer_destroy(real);
+        return identity_status;
+    }
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
     lsp_detach_buffer(workspace->lsp, id.raw);
@@ -1729,6 +1735,8 @@ void ws_destroy(Workspace* workspace) {
     githunk_destroy(workspace->githunk);
     workspace->githunk = nullptr;
     script_bridge_destroy(workspace);
+    snip_reg_destroy(workspace->snippets);
+    workspace->snippets = nullptr;
     session_destroy(workspace->session);
     workspace->session = nullptr;
     lsp_destroy(workspace->lsp);
@@ -1815,6 +1823,7 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(ws_bus_create(workspace->allocator, &workspace->bus));
     TRY(attach_bus_obs(workspace));
     TRY(cmd_reg_create(workspace->allocator, &workspace->commands));
+    TRY(snip_reg_create(workspace->allocator, &workspace->snippets));
     TRY(ex_register_builtins(workspace->commands));
     TRY(inspect_register(workspace->commands, workspace));
     TRY(grep_register(workspace->commands, workspace));
