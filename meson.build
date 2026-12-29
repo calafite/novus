@@ -442,7 +442,10 @@ mruby_dep = mruby_sub.found() ? mruby_sub.get_variable('mruby_dep') : dependency
 
 script_sources = []
 if mruby_dep.found()
-    script_sources += ['src/script/src/mruby_vm.c']
+    script_sources += [
+        'src/script/src/mruby_vm.c',
+        'src/script/src/mruby_api.c',
+    ]
 else
     script_sources += ['src/script/src/stub.c']
 endif

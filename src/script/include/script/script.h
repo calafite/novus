@@ -62,15 +62,30 @@ void script_vm_destroy(ScriptVm* vm);
 [[nodiscard]] ExecStatus script_vm_load_file(ScriptVm* vm, Arena* scratch, ByteSlice path);
 
 /**
- * invoke a previously registered command or event block with an optional string payload.
+ * invoke a previously registered command block with an optional string payload.
  *
  * @param vm non-null scripting runtime handle.
  * @param callback_id nonzero identifier emitted when the host registered the callback.
- * @param payload optional argument or event payload passed as a single Ruby string.
+ * @param payload optional argument payload passed as a single Ruby string.
  * @return success status STATUS_OK, STATUS_ERR_NOT_FOUND if absent or disabled, or
  * STATUS_ERR_INVALID on Ruby exception.
  */
 [[nodiscard]] ExecStatus script_vm_invoke(ScriptVm* vm, u32 callback_id, ByteSlice payload);
+
+/**
+ * invoke a previously registered event block with a Novus::Event instance.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param callback_id nonzero identifier emitted when the host registered the callback.
+ * @param event non-null event payload wrapped as a Ruby Novus::Event object.
+ * @return success status STATUS_OK, STATUS_ERR_NOT_FOUND if absent or disabled, or
+ * STATUS_ERR_INVALID on Ruby exception.
+ */
+[[nodiscard]] ExecStatus script_vm_invoke_event(
+    ScriptVm* vm,
+    u32 callback_id,
+    const ScriptEvent* event
+);
 
 /**
  * release the GC root associated with a registered callback identifier.

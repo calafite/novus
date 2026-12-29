@@ -11,16 +11,77 @@
 #include "core/types.h"
 
 /**
- * buffer inspection and editing callbacks exposed to the scripting runtime.
+ * metadata snapshot describing a live buffer exposed to scripting.
  */
 typedef struct {
-    ExecStatus (*text)(void* context, Allocator allocator, ByteBuffer* out_text);
-    ExecStatus (*path)(void* context, ByteBuffer* out_path);
-    u64 (*line_count)(void* context);
-    ExecStatus (*insert)(void* context, u64 offset, ByteSlice text);
-    ExecStatus (*remove)(void* context, u64 start, u64 length);
-    u64 (*cursor_offset)(void* context);
+    u32 id;
+    u64 bytes;
+    u64 lines;
+    bool dirty;
+} ScriptBufferInfo;
+
+/**
+ * directed byte selection range exchanged with the scripting runtime.
+ */
+typedef struct {
+    u64 anchor;
+    u64 head;
+} ScriptSelection;
+
+/**
+ * workspace lifecycle event payload delivered to Ruby event callbacks.
+ */
+typedef struct {
+    ByteSlice kind;
+    u32 buffer_id;
+    u32 view_id;
+    ByteSlice path;
+} ScriptEvent;
+
+/**
+ * single pre-edit byte replacement submitted inside a script transaction.
+ */
+typedef struct {
+    u64 start;
+    u64 end;
+    ByteSlice text;
+} ScriptTextEdit;
+
+/**
+ * buffer inspection and editing callbacks exposed to the scripting runtime.
+ *
+ * passing buffer_id zero targets the currently focused buffer.
+ */
+typedef struct {
+    ExecStatus (*info)(void* context, u32 buffer_id, ScriptBufferInfo* out_info);
+    ExecStatus (*list_ids)(void* context, ByteBuffer* out_ids);
+    ExecStatus (*text)(void* context, u32 buffer_id, Allocator allocator, ByteBuffer* out_text);
+    ExecStatus (*path)(void* context, u32 buffer_id, ByteBuffer* out_path);
+    ExecStatus (*line_text)(void* context, u32 buffer_id, u64 line_idx, ByteBuffer* out_text);
+    ExecStatus (*slice)(void* context, u32 buffer_id, ByteRange range, ByteBuffer* out_text);
+    ExecStatus (*apply_edits)(void* context, u32 buffer_id, const ScriptTextEdit* edits, u32 count);
+    ExecStatus (*save)(void* context, u32 buffer_id, bool force);
+    ExecStatus (*open_file)(void* context, ByteSlice path, u32* out_buf_id);
 } ScriptBufferPort;
+
+/**
+ * view focus, cursor, and selection callbacks exposed to the scripting runtime.
+ *
+ * passing view_id zero targets the currently focused view.
+ */
+typedef struct {
+    u32 (*focused_view_id)(void* context);
+    u32 (*view_buffer_id)(void* context, u32 view_id);
+    ExecStatus (*selections)(void* context, u32 view_id, ByteBuffer* out_sels);
+    ExecStatus (*set_selections)(
+        void* context,
+        u32 view_id,
+        const ScriptSelection* sels,
+        u32 count
+    );
+    u64 (*cursor_offset)(void* context, u32 view_id);
+    ExecStatus (*set_cursor)(void* context, u32 view_id, u64 offset);
+} ScriptViewPort;
 
 /**
  * command execution, registration, and event subscription callbacks.
@@ -37,7 +98,7 @@ typedef struct {
 typedef struct {
     void (*post_message)(void* context, ByteSlice text);
     void (*post_error)(void* context, ByteSlice text);
-    ExecStatus (*open_scratch)(void* context, ByteSlice title, ByteSlice text);
+    ExecStatus (*open_scratch)(void* context, ByteSlice title, ByteSlice text, u32* out_buf_id);
 } ScriptUiPort;
 
 /**
@@ -46,6 +107,7 @@ typedef struct {
 typedef struct {
     void* context;
     ScriptBufferPort buffer;
+    ScriptViewPort view;
     ScriptHostPort host;
     ScriptUiPort ui;
 } ScriptPort;
@@ -54,13 +116,32 @@ typedef struct {
  * return true when every callback in the buffer sub-port is populated.
  */
 [[nodiscard]] static inline bool script_buffer_valid(ScriptBufferPort port) {
+    if (port.info == nullptr || port.list_ids == nullptr) {
+        return false;
+    }
     if (port.text == nullptr || port.path == nullptr) {
         return false;
     }
-    if (port.line_count == nullptr || port.insert == nullptr) {
+    if (port.line_text == nullptr || port.slice == nullptr) {
         return false;
     }
-    return port.remove != nullptr && port.cursor_offset != nullptr;
+    if (port.apply_edits == nullptr || port.save == nullptr) {
+        return false;
+    }
+    return port.open_file != nullptr;
+}
+
+/**
+ * return true when every callback in the view sub-port is populated.
+ */
+[[nodiscard]] static inline bool script_view_valid(ScriptViewPort port) {
+    if (port.focused_view_id == nullptr || port.view_buffer_id == nullptr) {
+        return false;
+    }
+    if (port.selections == nullptr || port.set_selections == nullptr) {
+        return false;
+    }
+    return port.cursor_offset != nullptr && port.set_cursor != nullptr;
 }
 
 /**
@@ -84,10 +165,10 @@ typedef struct {
 }
 
 /**
- * return true when all three scripting sub-ports have every required callback bound.
+ * return true when all four scripting sub-ports have every required callback bound.
  */
 [[nodiscard]] static inline bool script_port_valid(ScriptPort port) {
-    if (!script_buffer_valid(port.buffer)) {
+    if (!script_buffer_valid(port.buffer) || !script_view_valid(port.view)) {
         return false;
     }
     if (!script_host_valid(port.host)) {

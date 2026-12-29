@@ -116,6 +116,25 @@ void script_vm_destroy(ScriptVm* vm) {
 }
 
 /**
+ * report disabled mruby support instead of invoking an event callback.
+ *
+ * @param vm scripting runtime handle.
+ * @param callback_id unused callback identifier.
+ * @param event unused event payload.
+ * @return status code STATUS_ERR_NOT_FOUND.
+ */
+[[nodiscard]] ExecStatus script_vm_invoke_event(
+    ScriptVm* vm,
+    u32 callback_id,
+    const ScriptEvent* event
+) {
+    static_cast(void, callback_id);
+    static_cast(void, event);
+    report_disabled(vm);
+    return STATUS_ERR_NOT_FOUND;
+}
+
+/**
  * ignore callback release requests in stub builds.
  *
  * @param vm unused scripting runtime handle.

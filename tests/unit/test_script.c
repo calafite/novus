@@ -10,14 +10,15 @@
 #include "core/fs.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor.h"
 #include "ex.h"
 #include "fault_allocator.h"
 #include "script/script.h"
 #include "script/script_port.h"
+#include "term/input.h"
 #include "test_harness.h"
 #include "workspace_internal.h"
 
-#include <stdio.h>
 #include <string.h>
 
 /**
@@ -51,6 +52,47 @@ static void read_focused_text(const Workspace* workspace, ByteBuffer* out_text) 
 }
 
 /**
+ * send a single normal-mode character key such as undo ('u').
+ *
+ * @param workspace active workspace handle.
+ * @param frame scratch arena for event dispatch.
+ * @param codepoint Unicode codepoint for the key event.
+ */
+static void send_key_char(Workspace* workspace, Arena* frame, u32 codepoint) {
+    InputEvent ev = {
+        .kind = INPUT_EVENT_KEY,
+        .as.key = {
+            .code = KEY_CODEPOINT,
+            .mods = 0U,
+            .codepoint = codepoint,
+        },
+    };
+    TEST_ASSERT(editor_handle_event(workspace, &ev, 0U, frame) == STATUS_OK);
+}
+
+/**
+ * create a temp directory and file path buffer inside it.
+ *
+ * @param frame scratch arena for temp dir lookup.
+ * @param leaf file name appended under the temp dir.
+ * @param out_dir output buffer receiving the temp directory path.
+ * @param out_path output buffer receiving the full file path.
+ */
+static void make_temp_file(
+    Arena* frame,
+    const char* leaf,
+    ByteBuffer** out_dir,
+    ByteBuffer** out_path
+) {
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, out_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, out_path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(frame, *out_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(*out_path, byte_buffer_slice(*out_dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(*out_path, SLICE_LIT("/")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(*out_path, slice_from_cstr(leaf)) == STATUS_OK);
+}
+
+/**
  * verify arithmetic and string evaluation through :eval.
  */
 static void test_eval_expressions(void) {
@@ -79,7 +121,7 @@ static void test_eval_expressions(void) {
 }
 
 /**
- * verify buffer insert, delete, text read, and line count bindings.
+ * verify legacy module-level buffer insert, delete, text read, and line count bindings.
  */
 static void test_buffer_bindings(void) {
     Arena* frame = nullptr;
@@ -125,6 +167,195 @@ static void test_buffer_bindings(void) {
 }
 
 /**
+ * verify Novus::Buffer listing, line, slice, edit, open, scratch, and save methods.
+ */
+static void test_buffer_object_model(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+
+    ByteBuffer* temp_dir = nullptr;
+    ByteBuffer* file_path = nullptr;
+    make_temp_file(frame, "obj.txt", &temp_dir, &file_path);
+    i32 fd = -1;
+    TEST_ASSERT(fs_open_inplace(frame, byte_buffer_slice(file_path), 0644U, &fd) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(fd, SLICE_LIT("alpha\nbeta\ngamma")) == STATUS_OK);
+    fs_close(fd);
+
+    ByteBuffer* cmd = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &cmd) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT("eval b = Novus.open('")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(file_path)) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(
+            cmd, SLICE_LIT(
+                     "'); "
+                     "lines = []; b.each_line { |l, i| lines << \"#{i}:#{l}\" }; "
+                     "Novus.message(\"#{b.name}|#{b.line(1)}|#{b.slice(6, "
+                     "4)}|#{lines.join(',')}|#{b.length}|#{b.dirty?}\")"
+                 )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, byte_buffer_slice(cmd)) == STATUS_OK);
+    TEST_ASSERT(message_is(workspace, "obj.txt|beta|beta|0:alpha,1:beta,2:gamma|16|false"));
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval b = Novus.buffer; b.replace(6, 10, 'BETA'); "
+                "ok = b.dirty?; b.save(true); "
+                "Novus.message(\"#{ok}|#{b.dirty?}|#{b.line(1)}\")"
+            )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "true|false|BETA"));
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval s = Novus.scratch('notes', \"one\\ntwo\"); "
+                "Novus.message(\"#{Novus.buffers.length}|#{s.name}|#{s.line(0)}|#{s.line(1)}\")"
+            )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "2|notes|one|two"));
+
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval s = Novus.buffer; s.insert(3, '!')"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.message(Novus.buffer.line(0))"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "one!"));
+
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(file_path)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(temp_dir)));
+    byte_buffer_destroy(cmd);
+    byte_buffer_destroy(file_path);
+    byte_buffer_destroy(temp_dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/**
+ * verify Novus::Buffer#transaction applies multiple edits as a single undo step.
+ */
+static void test_buffer_transaction_undo(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.buffer.insert(0, 'aaa bbb ccc')"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval Novus.buffer.transaction { |b| "
+                "b.replace(0, 3, 'AAA'); "
+                "b.delete(3, 1); "
+                "b.replace(8, 11, 'CCC') }"
+            )
+        )
+        == STATUS_OK
+    );
+
+    ByteBuffer* actual = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &actual) == STATUS_OK);
+    read_focused_text(workspace, actual);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("AAAbbb CCC")));
+
+    send_key_char(workspace, frame, 'u');
+    read_focused_text(workspace, actual);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("aaa bbb ccc")));
+
+    byte_buffer_destroy(actual);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/**
+ * verify Novus::View, Novus::Selection, and replace_selections undo as one step.
+ */
+static void test_view_selections(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.buffer.insert(0, 'foo bar baz')"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval v = Novus.view; v.cursor = 4; "
+                "Novus.message(\"#{v.cursor}|#{Novus.cursor_offset}|#{v.buffer.id == "
+                "Novus.buffer.id}\")"
+            )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "4|4|true"));
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval v = Novus.view; v.set_selections([[0, 3], [8, 11]]); "
+                "sels = v.selections; "
+                "Novus.message(\"#{sels.length}|#{sels[0].text}|#{sels[1].text}|#{sels[0].empty?}"
+                "\")"
+            )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "2|foo|baz|false"));
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT("eval Novus.view.replace_selections { |txt, _s| txt.upcase }")
+        )
+        == STATUS_OK
+    );
+    ByteBuffer* actual = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &actual) == STATUS_OK);
+    read_focused_text(workspace, actual);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("FOO bar BAZ")));
+
+    send_key_char(workspace, frame, 'u');
+    read_focused_text(workspace, actual);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("foo bar baz")));
+
+    byte_buffer_destroy(actual);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/**
  * verify Novus.command registration, invocation with args, and replacement.
  */
 static void test_custom_command(void) {
@@ -160,7 +391,7 @@ static void test_custom_command(void) {
 }
 
 /**
- * verify Novus.on(:buf_saved) fires when the focused buffer is saved.
+ * verify Novus::Event fields and string concatenation compatibility on :buf_saved.
  */
 static void test_event_buf_saved(void) {
     Arena* frame = nullptr;
@@ -173,16 +404,12 @@ static void test_event_buf_saved(void) {
 
     ByteBuffer* temp_dir = nullptr;
     ByteBuffer* file_path = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &temp_dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &file_path) == STATUS_OK);
-    TEST_ASSERT(fs_temp_dir(frame, temp_dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(file_path, byte_buffer_slice(temp_dir)) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(file_path, SLICE_LIT("/saved.txt")) == STATUS_OK);
+    make_temp_file(frame, "saved.txt", &temp_dir, &file_path);
 
     TEST_ASSERT(
         ex_exec_line(
             workspace, frame,
-            SLICE_LIT("eval Novus.on(:buf_saved) { |path| Novus.message('saved:' + path) }")
+            SLICE_LIT("eval Novus.on(:buf_saved) { |ev| Novus.message('saved:' + ev) }")
         )
         == STATUS_OK
     );
@@ -190,11 +417,25 @@ static void test_event_buf_saved(void) {
     TEST_ASSERT(
         ws_save_buffer(workspace, buffer_id, frame, byte_buffer_slice(file_path), true) == STATUS_OK
     );
+    ByteSlice msg = slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len);
+    TEST_ASSERT(slice_starts_with(msg, SLICE_LIT("saved:")));
     TEST_ASSERT(workspace->msg_log->message_len > 6U);
-    TEST_ASSERT(slice_starts_with(
-        slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len),
-        SLICE_LIT("saved:")
-    ));
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval Novus.on(:buf_saved) { |ev| "
+                "Novus.message(\"#{ev.kind}|#{ev.buffer_id > 0}|#{ev.view_id >= 0}|"
+                "#{ev.buffer.id == ev.buffer_id}|#{ev.path == ev.to_s}\") }"
+            )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ws_save_buffer(workspace, buffer_id, frame, byte_buffer_slice(file_path), true) == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "buf_saved|true|true|true|true"));
 
     static_cast(void, fs_unlink(frame, byte_buffer_slice(file_path)));
     static_cast(void, fs_remove_dir(frame, byte_buffer_slice(temp_dir)));
@@ -233,10 +474,44 @@ static void test_exception_recovery(void) {
 }
 
 /**
+ * no-op buffer info callback for the leak-check unit test.
+ */
+static ExecStatus stub_info(void* context, u32 buffer_id, ScriptBufferInfo* out_info) {
+    static_cast(void, context);
+    u32 id = buffer_id;
+    if (id == 0U) {
+        id = 1U;
+    }
+    *out_info = (ScriptBufferInfo){
+        .id = id,
+        .bytes = 0U,
+        .lines = 1U,
+        .dirty = false,
+    };
+    return STATUS_OK;
+}
+
+/**
+ * no-op buffer list callback for the leak-check unit test.
+ */
+static ExecStatus stub_list(void* context, ByteBuffer* out_ids) {
+    static_cast(void, context);
+    u32 id = 1U;
+    byte_buffer_clear(out_ids);
+    return byte_buffer_append(out_ids, slice_from_parts(reinterpret_cast(const u8*, &id), 4U));
+}
+
+/**
  * no-op buffer text callback for the leak-check unit test.
  */
-static ExecStatus stub_text(void* context, Allocator allocator, ByteBuffer* out_text) {
+static ExecStatus stub_text(
+    void* context,
+    u32 buffer_id,
+    Allocator allocator,
+    ByteBuffer* out_text
+) {
     static_cast(void, context);
+    static_cast(void, buffer_id);
     static_cast(void, allocator);
     byte_buffer_clear(out_text);
     return STATUS_OK;
@@ -245,46 +520,129 @@ static ExecStatus stub_text(void* context, Allocator allocator, ByteBuffer* out_
 /**
  * no-op buffer path callback for the leak-check unit test.
  */
-static ExecStatus stub_path(void* context, ByteBuffer* out_path) {
+static ExecStatus stub_path(void* context, u32 buffer_id, ByteBuffer* out_path) {
     static_cast(void, context);
+    static_cast(void, buffer_id);
     byte_buffer_clear(out_path);
     return STATUS_OK;
 }
 
 /**
- * no-op line count callback for the leak-check unit test.
+ * no-op buffer line callback for the leak-check unit test.
  */
-static u64 stub_lines(void* context) {
+static ExecStatus stub_line(void* context, u32 buffer_id, u64 line_idx, ByteBuffer* out_text) {
     static_cast(void, context);
-    return 0U;
-}
-
-/**
- * no-op insert callback for the leak-check unit test.
- */
-static ExecStatus stub_insert(void* context, u64 offset, ByteSlice text) {
-    static_cast(void, context);
-    static_cast(void, offset);
-    static_cast(void, text);
+    static_cast(void, buffer_id);
+    static_cast(void, line_idx);
+    byte_buffer_clear(out_text);
     return STATUS_OK;
 }
 
 /**
- * no-op remove callback for the leak-check unit test.
+ * no-op buffer slice callback for the leak-check unit test.
  */
-static ExecStatus stub_remove(void* context, u64 start, u64 length) {
+static ExecStatus stub_slice(void* context, u32 buffer_id, ByteRange range, ByteBuffer* out_text) {
     static_cast(void, context);
-    static_cast(void, start);
-    static_cast(void, length);
+    static_cast(void, buffer_id);
+    static_cast(void, range);
+    byte_buffer_clear(out_text);
+    return STATUS_OK;
+}
+
+/**
+ * no-op apply edits callback for the leak-check unit test.
+ */
+static ExecStatus stub_apply(void* context, u32 buffer_id, const ScriptTextEdit* edits, u32 count) {
+    static_cast(void, context);
+    static_cast(void, buffer_id);
+    static_cast(void, edits);
+    static_cast(void, count);
+    return STATUS_OK;
+}
+
+/**
+ * no-op save callback for the leak-check unit test.
+ */
+static ExecStatus stub_save(void* context, u32 buffer_id, bool force) {
+    static_cast(void, context);
+    static_cast(void, buffer_id);
+    static_cast(void, force);
+    return STATUS_OK;
+}
+
+/**
+ * no-op open file callback for the leak-check unit test.
+ */
+static ExecStatus stub_open(void* context, ByteSlice path, u32* out_buf_id) {
+    static_cast(void, context);
+    static_cast(void, path);
+    *out_buf_id = 1U;
+    return STATUS_OK;
+}
+
+/**
+ * no-op focused view callback for the leak-check unit test.
+ */
+static u32 stub_view_id(void* context) {
+    static_cast(void, context);
+    return 1U;
+}
+
+/**
+ * no-op view buffer callback for the leak-check unit test.
+ */
+static u32 stub_view_buf(void* context, u32 view_id) {
+    static_cast(void, context);
+    static_cast(void, view_id);
+    return 1U;
+}
+
+/**
+ * no-op view selections callback for the leak-check unit test.
+ */
+static ExecStatus stub_sels(void* context, u32 view_id, ByteBuffer* out_sels) {
+    static_cast(void, context);
+    static_cast(void, view_id);
+    ScriptSelection sel = { .anchor = 0U, .head = 0U };
+    byte_buffer_clear(out_sels);
+    return byte_buffer_append(
+        out_sels, slice_from_parts(reinterpret_cast(const u8*, &sel), sizeof(sel))
+    );
+}
+
+/**
+ * no-op set selections callback for the leak-check unit test.
+ */
+static ExecStatus stub_set_sels(
+    void* context,
+    u32 view_id,
+    const ScriptSelection* sels,
+    u32 count
+) {
+    static_cast(void, context);
+    static_cast(void, view_id);
+    static_cast(void, sels);
+    static_cast(void, count);
     return STATUS_OK;
 }
 
 /**
  * no-op cursor offset callback for the leak-check unit test.
  */
-static u64 stub_cursor(void* context) {
+static u64 stub_cursor(void* context, u32 view_id) {
     static_cast(void, context);
+    static_cast(void, view_id);
     return 0U;
+}
+
+/**
+ * no-op set cursor callback for the leak-check unit test.
+ */
+static ExecStatus stub_set_cursor(void* context, u32 view_id, u64 offset) {
+    static_cast(void, context);
+    static_cast(void, view_id);
+    static_cast(void, offset);
+    return STATUS_OK;
 }
 
 /**
@@ -307,12 +665,12 @@ static ExecStatus stub_reg_cmd(void* context, ByteSlice name, u32 callback_id) {
 }
 
 /**
- * no-op event subscription callback for the leak-check unit test.
+ * record the event callback id for leak-check event invocation.
  */
 static ExecStatus stub_sub_evt(void* context, ByteSlice event_name, u32 callback_id) {
-    static_cast(void, context);
     static_cast(void, event_name);
-    static_cast(void, callback_id);
+    u32* out_id = reinterpret_cast(u32*, context);
+    *out_id = callback_id;
     return STATUS_OK;
 }
 
@@ -327,10 +685,13 @@ static void stub_msg(void* context, ByteSlice text) {
 /**
  * no-op scratch callback for the leak-check unit test.
  */
-static ExecStatus stub_scratch(void* context, ByteSlice title, ByteSlice text) {
+static ExecStatus stub_scratch(void* context, ByteSlice title, ByteSlice text, u32* out_buf_id) {
     static_cast(void, context);
     static_cast(void, title);
     static_cast(void, text);
+    if (out_buf_id != nullptr) {
+        *out_buf_id = 1U;
+    }
     return STATUS_OK;
 }
 
@@ -340,14 +701,27 @@ static ExecStatus stub_scratch(void* context, ByteSlice title, ByteSlice text) {
 static void test_fault_allocator_clean(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
+    u32 evt_cb_id = 0U;
     ScriptPort port = {
+        .context = &evt_cb_id,
         .buffer = {
+            .info = stub_info,
+            .list_ids = stub_list,
             .text = stub_text,
             .path = stub_path,
-            .line_count = stub_lines,
-            .insert = stub_insert,
-            .remove = stub_remove,
+            .line_text = stub_line,
+            .slice = stub_slice,
+            .apply_edits = stub_apply,
+            .save = stub_save,
+            .open_file = stub_open,
+        },
+        .view = {
+            .focused_view_id = stub_view_id,
+            .view_buffer_id = stub_view_buf,
+            .selections = stub_sels,
+            .set_selections = stub_set_sels,
             .cursor_offset = stub_cursor,
+            .set_cursor = stub_set_cursor,
         },
         .host = {
             .run_ex = stub_exec,
@@ -366,6 +740,26 @@ static void test_fault_allocator_clean(void) {
         script_vm_eval(vm, SLICE_LIT("x = [1, 2, 3].map { |n| n * 2 }; Novus.message(x.to_s)"))
         == STATUS_OK
     );
+    TEST_ASSERT(
+        script_vm_eval(
+            vm, SLICE_LIT(
+                    "b = Novus.buffer; b.transaction { |x| x.insert(0, 'a'); x.delete(0, 1) }; "
+                    "Novus.buffers; v = Novus.view; v.set_selections([[0, 0]]); "
+                    "v.replace_selections { |t, _s| t }"
+                )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        script_vm_eval(vm, SLICE_LIT("Novus.on(:buf_saved) { |ev| 'saved:' + ev }")) == STATUS_OK
+    );
+    ScriptEvent event = {
+        .kind = SLICE_LIT("buf_saved"),
+        .buffer_id = 1U,
+        .view_id = 1U,
+        .path = SLICE_LIT("/tmp/a.rb"),
+    };
+    TEST_ASSERT(script_vm_invoke_event(vm, evt_cb_id, &event) == STATUS_OK);
     TEST_ASSERT(script_vm_eval(vm, SLICE_LIT("Novus.command('leak_test') { |a| a }")) == STATUS_OK);
     TEST_ASSERT(script_vm_eval(vm, SLICE_LIT("raise 'checked'")) == STATUS_ERR_INVALID);
     script_vm_destroy(vm);
@@ -381,6 +775,9 @@ int main(void) {
     const TestCase cases[] = {
         { "eval_expressions", test_eval_expressions },
         { "buffer_bindings", test_buffer_bindings },
+        { "buffer_object_model", test_buffer_object_model },
+        { "buffer_transaction_undo", test_buffer_transaction_undo },
+        { "view_selections", test_view_selections },
         { "custom_command", test_custom_command },
         { "event_buf_saved", test_event_buf_saved },
         { "exception_recovery", test_exception_recovery },
