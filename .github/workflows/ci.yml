@@ -169,6 +169,9 @@ jobs:
           CC: clang-${{ env.CLANG_FORMAT_VERSION }}
         run: meson setup build --buildtype=debug
 
+      - name: Build generated headers (mruby)
+        run: meson compile -C build mruby_lib
+
       - name: Run clang-tidy on changed sources
         env:
           EVENT_NAME: ${{ github.event_name }}
