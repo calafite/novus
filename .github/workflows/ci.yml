@@ -126,6 +126,11 @@ jobs:
       - name: Check conventions and module DAG
         run: python3 tools/check_conventions.py --all --check-dag
 
+      - name: Check Ruby style conventions
+        run: |
+          mapfile -t rb_files < <(git ls-files '*.rb')
+          python3 tools/check_conventions.py --script-paths "${rb_files[@]}"
+
       - name: Check public header encapsulation
         run: python3 tools/check_encapsulation.py
 

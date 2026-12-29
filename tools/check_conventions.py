@@ -46,6 +46,60 @@ SIG_PREFIX = re.compile(r"\ASIG(?:[A-Z0-9_]+)?(?:\b|(?=\W))")
 FN_PTR_PARAM = re.compile(r"\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
 SOURCE_SUFFIXES = (".c", ".h")
 SCRIPT_SUFFIXES = (".py", ".rb", ".sh")
+RUBY_MAX_FUNC_LINES = 40
+RUBY_HEREDOC_OPENER = re.compile(
+    r"<<([-~]?)(?:'([^']*)'|\"([^\"]*)\"|`([^`]*)`|([A-Za-z_][A-Za-z0-9_]*))"
+)
+RUBY_PERCENT_TAG = frozenset("wWiIqQrsx")
+RUBY_PERCENT_PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">"}
+RUBY_VALUE_STARTER_KEYWORDS = frozenset({
+    "if",
+    "unless",
+    "while",
+    "until",
+    "elsif",
+    "when",
+    "case",
+    "return",
+    "and",
+    "or",
+    "not",
+    "in",
+    "do",
+    "then",
+    "else",
+    "begin",
+    "rescue",
+    "ensure",
+    "yield",
+    "next",
+    "break",
+})
+RUBY_VALUE_STARTER_TOKENS = frozenset({
+    "(", "[", "{", ",", "=", "==", "!=", "=~", "!~", "<", ">", "<=", ">=",
+    "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "&&", "||",
+    "=>", "<<", ">>", ";", "\n",
+})
+RUBY_BLOCK_OPEN_ALWAYS = frozenset({"def", "class", "module", "begin", "case", "do"})
+RUBY_BLOCK_OPEN_SOL = frozenset({"if", "unless", "while", "until", "for"})
+RUBY_SOL_PRECEDERS = frozenset({
+    "then",
+    "else",
+    "elsif",
+    "when",
+    "do",
+    "begin",
+    "rescue",
+    "ensure",
+})
+RUBY_SOL_CHARS = frozenset({";", "=", "=>", "(", "[", "{", ",", ":"})
+RUBY_TOKEN = re.compile(
+    r"::|=>|&&|\|\||==|!=|<=|>=|<<|>>"
+    r"|[A-Za-z_][A-Za-z0-9_]*[?!]?"
+    r"|[0-9]+(?:\.[0-9]+)?"
+    r"|\n|[^\s]"
+)
+RUBY_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 RAW_ALLOC_ALLOWED = frozenset({
     "src/core/mem.c",
@@ -1382,8 +1436,646 @@ def check_script_header(path, raw_bytes):
     return []
 
 
-def check_script_file(root, path):
-    """validate header metadata and em-dash absence on a script, hook, or build file."""
+def check_trailing_space(path, text):
+    """Reject trailing spaces or tabs on any line."""
+    issues = []
+    for index, line in enumerate(text.splitlines(), start=1):
+        if line.endswith((" ", "\t")):
+            issues.append(
+                format_issue(
+                    path,
+                    index,
+                    "trailing-space",
+                    "line has trailing whitespace",
+                )
+            )
+    return issues
+
+
+def consume_ruby_heredocs(text, index, masked_chars, pending_heredocs):
+    """Blank queued heredoc body lines and terminator lines starting after a newline."""
+    length = len(text)
+    while pending_heredocs and index < length:
+        tag, allow_indent = pending_heredocs.pop(0)
+        while index < length:
+            line_end = text.find("\n", index)
+            if line_end == -1:
+                line = text[index:]
+                blank_span(masked_chars, index, length)
+                index = length
+                break
+            line = text[index:line_end]
+            blank_span(masked_chars, index, line_end)
+            index = line_end + 1
+            stripped = line.rstrip("\r")
+            matched = stripped.lstrip(" \t") == tag if allow_indent else stripped == tag
+            if matched:
+                break
+    return index
+
+
+def skip_ruby_single_quote(text, index, masked_chars):
+    """Blank a single-quoted Ruby string literal and return the next index."""
+    length = len(text)
+    start = index
+    index += 1
+    while index < length:
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        index += 1
+        if char == "'":
+            break
+    end = min(index, length)
+    blank_span(masked_chars, start, end)
+    return end
+
+
+def skip_ruby_double_quote(text, index, masked_chars, double_quotes, pending_heredocs):
+    """Blank a double-quoted Ruby string literal and record its interpolation/escape flags."""
+    length = len(text)
+    start = index
+    index += 1
+    has_interp = False
+    has_escape = False
+    has_single_quote = False
+    while index < length:
+        char = text[index]
+        if char == "\\":
+            has_escape = True
+            index += 2
+            continue
+        if char == "'":
+            has_single_quote = True
+            index += 1
+            continue
+        if char == "#" and index + 1 < length and text[index + 1] == "{":
+            has_interp = True
+            index = scan_ruby_segment(
+                text, index + 2, masked_chars, double_quotes, pending_heredocs, True
+            )
+            continue
+        if char == '"':
+            end = index + 1
+            blank_span(masked_chars, start, end)
+            double_quotes.append((start, has_interp, has_escape, has_single_quote))
+            return end
+        index += 1
+    blank_span(masked_chars, start, length)
+    return length
+
+
+def skip_ruby_backtick(text, index, masked_chars, double_quotes, pending_heredocs):
+    """Blank a backtick-quoted Ruby command literal and scan any interpolations."""
+    length = len(text)
+    start = index
+    index += 1
+    while index < length:
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "#" and index + 1 < length and text[index + 1] == "{":
+            index = scan_ruby_segment(
+                text, index + 2, masked_chars, double_quotes, pending_heredocs, True
+            )
+            continue
+        if char == "`":
+            end = index + 1
+            blank_span(masked_chars, start, end)
+            return end
+        index += 1
+    blank_span(masked_chars, start, length)
+    return length
+
+
+def skip_ruby_percent(text, index, masked_chars, double_quotes, pending_heredocs):
+    """Blank a Ruby percent literal when index begins one, otherwise return None."""
+    length = len(text)
+    if index + 1 >= length:
+        return None
+    nxt = text[index + 1]
+    if (
+        nxt in RUBY_PERCENT_TAG
+        and index + 2 < length
+        and not text[index + 2].isalnum()
+        and text[index + 2] != "_"
+        and not text[index + 2].isspace()
+    ):
+        interpolates = nxt in "WQrIx"
+        open_char = text[index + 2]
+        cursor = index + 3
+    elif (
+        nxt in RUBY_PERCENT_PAIRS
+        and (index == 0 or not (text[index - 1].isalnum() or text[index - 1] in "_)]}"))
+    ):
+        interpolates = True
+        open_char = nxt
+        cursor = index + 2
+    else:
+        return None
+    close_char = RUBY_PERCENT_PAIRS.get(open_char, open_char)
+    paired = open_char != close_char
+    depth = 1
+    while cursor < length:
+        char = text[cursor]
+        if char == "\\":
+            cursor += 2
+            continue
+        if interpolates and char == "#" and cursor + 1 < length and text[cursor + 1] == "{":
+            cursor = scan_ruby_segment(
+                text, cursor + 2, masked_chars, double_quotes, pending_heredocs, True
+            )
+            continue
+        if paired and char == open_char:
+            depth += 1
+        elif char == close_char:
+            depth -= 1
+            if depth == 0:
+                end = cursor + 1
+                blank_span(masked_chars, index, end)
+                return end
+        cursor += 1
+    blank_span(masked_chars, index, length)
+    return length
+
+
+def skip_ruby_regex(text, index, masked_chars, double_quotes, pending_heredocs):
+    """Blank a Ruby regex literal and trailing flags and return the next index."""
+    length = len(text)
+    start = index
+    index += 1
+    in_class = False
+    while index < length:
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            in_class = True
+            index += 1
+            continue
+        if char == "]":
+            in_class = False
+            index += 1
+            continue
+        if char == "#" and not in_class and index + 1 < length and text[index + 1] == "{":
+            index = scan_ruby_segment(
+                text, index + 2, masked_chars, double_quotes, pending_heredocs, True
+            )
+            continue
+        if char == "/" and not in_class:
+            index += 1
+            while index < length and text[index] in "imxouesn":
+                index += 1
+            blank_span(masked_chars, start, index)
+            return index
+        index += 1
+    blank_span(masked_chars, start, length)
+    return length
+
+
+def is_ruby_regex_start(text, index, expect_value):
+    """Return true when a slash at index begins a Ruby regex literal."""
+    if expect_value:
+        return True
+    if index + 1 >= len(text):
+        return False
+    prev_char = text[index - 1] if index > 0 else "\n"
+    next_char = text[index + 1]
+    return prev_char in (" ", "\t") and next_char not in (" ", "\t", "\r", "\n", "=")
+
+
+def try_ruby_heredoc(text, index, pending_heredocs):
+    """Queue a Ruby heredoc terminator if index starts a heredoc opener."""
+    if index > 0 and (text[index - 1].isalnum() or text[index - 1] in "_)]}"):
+        return None
+    match = RUBY_HEREDOC_OPENER.match(text, index)
+    if match is None:
+        return None
+    allow_indent = match.group(1) in ("-", "~")
+    tag = match.group(2) or match.group(3) or match.group(4) or match.group(5)
+    if tag is None:
+        return None
+    pending_heredocs.append((tag, allow_indent))
+    return match.end()
+
+
+def scan_ruby_segment(text, index, masked_chars, double_quotes, pending_heredocs, stop_brace):
+    """Scan Ruby source text, blanking comments and literals while collecting double quotes."""
+    length = len(text)
+    brace_depth = 0
+    expect_value = True
+    at_line_start = index == 0
+    while index < length:
+        char = text[index]
+        if at_line_start and text.startswith("=begin", index):
+            after_begin = index + 6
+            if after_begin >= length or text[after_begin] in (" ", "\t", "\r", "\n"):
+                start = index
+                while index < length:
+                    line_end = text.find("\n", index)
+                    next_pos = length if line_end == -1 else line_end + 1
+                    if text.startswith("=end", index):
+                        end_after = index + 4
+                        if end_after >= length or text[end_after] in (" ", "\t", "\r", "\n"):
+                            blank_span(masked_chars, start, next_pos)
+                            index = next_pos
+                            break
+                    index = next_pos
+                else:
+                    blank_span(masked_chars, start, length)
+                at_line_start = True
+                continue
+        if char == "\n":
+            index += 1
+            at_line_start = True
+            expect_value = True
+            if not stop_brace and pending_heredocs:
+                index = consume_ruby_heredocs(text, index, masked_chars, pending_heredocs)
+            continue
+        if char in (" ", "\t", "\r"):
+            index += 1
+            continue
+        at_line_start = False
+        if char == "#":
+            start = index
+            line_end = text.find("\n", index)
+            end = length if line_end == -1 else line_end
+            blank_span(masked_chars, start, end)
+            index = end
+            continue
+        if char == "'":
+            index = skip_ruby_single_quote(text, index, masked_chars)
+            expect_value = False
+            continue
+        if char == '"':
+            index = skip_ruby_double_quote(
+                text, index, masked_chars, double_quotes, pending_heredocs
+            )
+            expect_value = False
+            continue
+        if char == "`":
+            index = skip_ruby_backtick(
+                text, index, masked_chars, double_quotes, pending_heredocs
+            )
+            expect_value = False
+            continue
+        if char == "?" and expect_value and index + 1 < length and not text[index + 1].isspace():
+            step = 3 if text[index + 1] == "\\" else 2
+            end = min(length, index + step)
+            blank_span(masked_chars, index, end)
+            index = end
+            expect_value = False
+            continue
+        if char == "<" and index + 1 < length and text[index + 1] == "<":
+            heredoc_end = try_ruby_heredoc(text, index, pending_heredocs)
+            if heredoc_end is not None:
+                index = heredoc_end
+                expect_value = False
+                continue
+        if char == "%":
+            percent_end = skip_ruby_percent(
+                text, index, masked_chars, double_quotes, pending_heredocs
+            )
+            if percent_end is not None:
+                index = percent_end
+                expect_value = False
+                continue
+        if char == "/" and is_ruby_regex_start(text, index, expect_value):
+            index = skip_ruby_regex(
+                text, index, masked_chars, double_quotes, pending_heredocs
+            )
+            expect_value = False
+            continue
+        if char == "{":
+            if stop_brace:
+                brace_depth += 1
+            index += 1
+            expect_value = True
+            continue
+        if char == "}":
+            if stop_brace:
+                if brace_depth == 0:
+                    return index + 1
+                brace_depth -= 1
+            index += 1
+            expect_value = False
+            continue
+        if char.isalpha() or char == "_":
+            start = index
+            index += 1
+            while index < length and (text[index].isalnum() or text[index] == "_"):
+                index += 1
+            word = text[start:index]
+            if index < length and text[index] in ("?", "!"):
+                index += 1
+            expect_value = word in RUBY_VALUE_STARTER_KEYWORDS
+            continue
+        if char.isdigit():
+            index += 1
+            while index < length and (text[index].isalnum() or text[index] in "_."):
+                index += 1
+            expect_value = False
+            continue
+        two = text[index:index + 2]
+        if two in ("::", "=>", "&&", "||", "==", "!=", "<=", ">=", "=~", "!~", "<<", ">>"):
+            index += 2
+            expect_value = two in RUBY_VALUE_STARTER_TOKENS
+            continue
+        index += 1
+        expect_value = char in RUBY_VALUE_STARTER_TOKENS
+    return index
+
+
+def scan_ruby(text):
+    """Return masked Ruby code text and collected double-quoted string descriptors."""
+    masked_chars = list(text)
+    double_quotes = []
+    pending_heredocs = []
+    scan_ruby_segment(text, 0, masked_chars, double_quotes, pending_heredocs, False)
+    return "".join(masked_chars), double_quotes
+
+
+def parse_ruby_def(masked, tokens, def_index):
+    """Parse receiver, base name, offset, and optional param span for a Ruby def token."""
+    count = len(tokens)
+    cursor = def_index + 1
+    if cursor >= count:
+        return None
+    name_tok, name_start, name_end = tokens[cursor]
+    if not (name_tok[0].isalpha() or name_tok[0] == "_"):
+        return None
+    cursor += 1
+    if cursor + 1 < count and tokens[cursor][0] == ".":
+        next_tok, next_start, next_end = tokens[cursor + 1]
+        if next_tok[0].isalpha() or next_tok[0] == "_":
+            name_tok, name_start, name_end = next_tok, next_start, next_end
+            cursor += 2
+    if cursor < count and tokens[cursor][0] == "=" and tokens[cursor][1] == name_end:
+        cursor += 1
+    base_name = name_tok.rstrip("?!=")
+    params_span = None
+    if cursor < count and tokens[cursor][0] == "(":
+        open_paren = tokens[cursor][1]
+        close_paren = find_matching(masked, open_paren, "(", ")")
+        if close_paren != -1:
+            params_span = (open_paren + 1, close_paren)
+    return {
+        "name": base_name,
+        "name_offset": name_start,
+        "params_span": params_span,
+    }
+
+
+def find_ruby_methods(masked, offsets):
+    """Collect Ruby method definitions and matched end lines using block-depth tracking."""
+    tokens = [(match.group(0), match.start(), match.end()) for match in RUBY_TOKEN.finditer(masked)]
+    methods = []
+    stack = []
+    prev_tok = None
+    prev_on_line = None
+    optional_do_line = -1
+    count = len(tokens)
+    for index, (tok, start, _) in enumerate(tokens):
+        if tok == "\n":
+            prev_tok = tok
+            prev_on_line = None
+            optional_do_line = -1
+            continue
+        if tok == ";":
+            prev_tok = tok
+            prev_on_line = tok
+            optional_do_line = -1
+            continue
+        next_tok = tokens[index + 1][0] if index + 1 < count else None
+        is_member_or_key = prev_tok in (".", "::", ":") or next_tok == ":"
+        line = line_number(offsets, start)
+        if not is_member_or_key and tok == "def":
+            parsed = parse_ruby_def(masked, tokens, index)
+            if parsed is not None:
+                parsed["def_line"] = line
+                parsed["end_line"] = None
+                methods.append(parsed)
+                stack.append(("def", parsed))
+            else:
+                stack.append(("def", None))
+        elif not is_member_or_key and tok == "do":
+            if optional_do_line == line:
+                optional_do_line = -1
+            else:
+                stack.append(("do", None))
+        elif not is_member_or_key and tok in RUBY_BLOCK_OPEN_ALWAYS:
+            stack.append((tok, None))
+        elif not is_member_or_key and tok in RUBY_BLOCK_OPEN_SOL:
+            if prev_on_line is None or prev_on_line in RUBY_SOL_CHARS or prev_on_line in RUBY_SOL_PRECEDERS:
+                stack.append((tok, None))
+                if tok in ("while", "until", "for"):
+                    optional_do_line = line
+        elif not is_member_or_key and tok == "end":
+            if stack:
+                kind, method = stack.pop()
+                if kind == "def" and method is not None:
+                    method["end_line"] = line
+        prev_tok = tok
+        prev_on_line = tok
+    return methods
+
+
+def ruby_header_line_count(raw_bytes):
+    """Return the number of lines occupied by a valid script metadata header."""
+    match = SCRIPT_HEADER.match(raw_bytes)
+    if match is None:
+        return 0
+    header_text = match.group(0).decode("utf-8", errors="replace")
+    return len(header_text.splitlines())
+
+
+def check_ruby_docs(path, raw_bytes, text, methods):
+    """Require a lowercase hash comment block immediately above every Ruby def."""
+    raw_lines = text.splitlines()
+    header_lines = ruby_header_line_count(raw_bytes)
+    issues = []
+    for method in methods:
+        def_line = method["def_line"]
+        cursor = def_line - 1
+        comment_lines = []
+        while cursor > header_lines:
+            stripped = raw_lines[cursor - 1].lstrip()
+            if not stripped.startswith("#"):
+                break
+            comment_lines.append((cursor, stripped[1:].rstrip()))
+            cursor -= 1
+        if not comment_lines:
+            issues.append(
+                format_issue(
+                    path,
+                    def_line,
+                    "doc-block",
+                    f"missing '# ...' doc comment for method '{method['name']}'",
+                )
+            )
+            continue
+        comment_lines.reverse()
+        previous_blank = True
+        for comment_line, prose in comment_lines:
+            text_body = prose.strip()
+            if not text_body:
+                previous_blank = True
+                continue
+            if previous_blank:
+                offending = check_prose_start(text_body)
+                if offending is not None:
+                    issues.append(
+                        format_issue(
+                            path,
+                            comment_line,
+                            "doc-block",
+                            f"doc comment prose must start lowercase (found '{offending}')",
+                        )
+                    )
+                    break
+            previous_blank = False
+    return issues
+
+
+def check_ruby_func_names(path, methods, max_func_words, max_func_chars):
+    """Reject Ruby method names exceeding word or character limits."""
+    issues = []
+    for method in methods:
+        name = method["name"]
+        line = method["def_line"]
+        word_count = len([word for word in name.split("_") if word])
+        if word_count > max_func_words:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "func-name",
+                    f"method '{name}' has {word_count} words (max {max_func_words})",
+                )
+            )
+        if len(name) > max_func_chars:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "func-name",
+                    f"method '{name}' has {len(name)} characters (max {max_func_chars})",
+                )
+            )
+    return issues
+
+
+def check_ruby_func_length(path, methods):
+    """Reject Ruby methods whose body exceeds RUBY_MAX_FUNC_LINES lines."""
+    issues = []
+    for method in methods:
+        end_line = method["end_line"]
+        if end_line is None:
+            continue
+        body_lines = max(0, end_line - method["def_line"] - 1)
+        if body_lines > RUBY_MAX_FUNC_LINES:
+            issues.append(
+                format_issue(
+                    path,
+                    method["def_line"],
+                    "func-length",
+                    f"method '{method['name']}' has {body_lines} body lines (max {RUBY_MAX_FUNC_LINES})",
+                )
+            )
+    return issues
+
+
+def extract_ruby_param(segment, base_offset):
+    """Extract parameter identifier and offset from a single Ruby parameter segment."""
+    leading = len(segment) - len(segment.lstrip())
+    stripped = segment.strip()
+    if not stripped or stripped in ("*", "**", "..."):
+        return None
+    offset = base_offset + leading
+    if stripped.startswith("**"):
+        stripped = stripped[2:].lstrip()
+        offset = base_offset + segment.find(stripped, leading)
+    elif stripped.startswith(("*", "&")):
+        stripped = stripped[1:].lstrip()
+        offset = base_offset + segment.find(stripped, leading)
+    if not stripped:
+        return None
+    match = RUBY_IDENT.match(stripped)
+    if match is None:
+        return None
+    name = match.group(0)
+    tail = stripped[match.end():].lstrip()
+    if tail and tail[0] not in ("=", ":"):
+        return None
+    return name, offset
+
+
+def check_ruby_params(path, masked, methods, offsets):
+    """Reject banned abbreviated and single-letter Ruby method parameter names."""
+    issues = []
+    for method in methods:
+        span = method["params_span"]
+        if span is None:
+            continue
+        params_text = masked[span[0]:span[1]]
+        for segment, rel_offset in split_params(params_text):
+            extracted = extract_ruby_param(segment, span[0] + rel_offset)
+            if extracted is None:
+                continue
+            name, abs_offset = extracted
+            if banned_param(name):
+                line = line_number(offsets, abs_offset)
+                issues.append(
+                    format_issue(
+                        path,
+                        line,
+                        "param-name",
+                        f"banned parameter name '{name}' in '{method['name']}'",
+                    )
+                )
+    return issues
+
+
+def check_ruby_quotes(path, double_quotes, offsets):
+    """Reject double-quoted plain Ruby strings lacking interpolation, escapes, or single quotes."""
+    issues = []
+    for start, has_interp, has_escape, has_single_quote in double_quotes:
+        if has_interp or has_escape or has_single_quote:
+            continue
+        line = line_number(offsets, start)
+        issues.append(
+            format_issue(
+                path,
+                line,
+                "ruby-quotes",
+                "use single quotes for plain string literal without interpolation or escapes",
+            )
+        )
+    return issues
+
+
+def check_ruby_file(path, raw_bytes, text, func_name_limits, max_line_len):
+    """Run all Ruby style convention checks on one .rb file."""
+    offsets = line_offsets(text)
+    masked, double_quotes = scan_ruby(text)
+    methods = find_ruby_methods(masked, offsets)
+    max_func_words, max_func_chars = func_name_limits
+    issues = []
+    issues.extend(check_line_length(path, text, max_line_len))
+    issues.extend(check_trailing_space(path, text))
+    issues.extend(check_ruby_docs(path, raw_bytes, text, methods))
+    issues.extend(check_ruby_func_names(path, methods, max_func_words, max_func_chars))
+    issues.extend(check_ruby_func_length(path, methods))
+    issues.extend(check_ruby_params(path, masked, methods, offsets))
+    issues.extend(check_ruby_quotes(path, double_quotes, offsets))
+    return issues
+
+
+def check_script_file(root, path, func_name_limits=(4, 28), max_line_len=100):
+    """validate header metadata, em-dash absence, and Ruby rules on a script, hook, or build file."""
     full_path = root / path
     try:
         raw_bytes = full_path.read_bytes()
@@ -1393,6 +2085,8 @@ def check_script_file(root, path):
     issues = []
     issues.extend(check_script_header(path, raw_bytes))
     issues.extend(check_emdash(path, text))
+    if path.endswith(".rb"):
+        issues.extend(check_ruby_file(path, raw_bytes, text, func_name_limits, max_line_len))
     return issues
 
 
@@ -1644,7 +2338,7 @@ def main(arguments):
                 )
             )
         for path in selected_scripts:
-            issues.extend(check_script_file(root, path))
+            issues.extend(check_script_file(root, path, func_name_limits, options.max_line_len))
         for path in selected_emdash:
             issues.extend(check_emdash_file(root, path))
         if options.check_dag:

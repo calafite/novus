@@ -231,6 +231,36 @@ class GitHooksTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("header", result.stderr)
 
+    def test_pre_commit_rejects_sloppy_ruby_style(self):
+        """Reject staged Ruby files violating style rules."""
+        ruby_header = (
+            "# author: Walter Linhares\n"
+            "# created: 2026-12-29\n"
+            "# modified: 2026-12-29\n"
+        )
+        result = self.stage_and_commit(
+            "tools/sloppy.rb",
+            ruby_header + 'puts "plain"\n',
+            "chore: add ruby helper",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ruby-quotes", result.stderr)
+
+    def test_pre_commit_rejects_ruby_syntax_error(self):
+        """Reject staged Ruby files failing ruby -c syntax validation."""
+        ruby_header = (
+            "# author: Walter Linhares\n"
+            "# created: 2026-12-29\n"
+            "# modified: 2026-12-29\n"
+        )
+        result = self.stage_and_commit(
+            "tools/broken.rb",
+            ruby_header + "# breaks syntax.\ndef broken_method(\n  1\n",
+            "chore: add broken ruby helper",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("syntax error", result.stderr.lower())
+
     def test_pre_commit_fails_closed_when_clang_format_missing(self):
         """Fail when clang-format binary is missing instead of silently skipping."""
         result = self.stage_and_commit(
