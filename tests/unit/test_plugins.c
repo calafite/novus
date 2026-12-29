@@ -17,12 +17,17 @@
 #include "keymap.h"
 #include "script/script.h"
 #include "script_bridge.h"
+#include "selection/selection.h"
 #include "term/input.h"
 #include "test_harness.h"
 #include "workspace_internal.h"
 #include "ws_bus.h"
 
 #include <string.h>
+
+#ifndef NOVUS_SOURCE_DIR
+#define NOVUS_SOURCE_DIR ".."
+#endif
 
 static constexpr u64 ARENA_CAP = 64ULL * 1024ULL;
 
@@ -144,6 +149,41 @@ static void send_key(Workspace* ws, Arena* frame, u32 codepoint) {
         },
     };
     TEST_ASSERT(editor_handle_event(ws, &ev, 0U, frame) == STATUS_OK);
+}
+
+/**
+ * dispatch a special non-character key event such as KEY_ENTER or KEY_DOWN.
+ *
+ * @param ws active workspace handle.
+ * @param frame scratch arena for dispatch.
+ * @param code special key code.
+ */
+static void send_key_code(Workspace* ws, Arena* frame, KeyCode code) {
+    InputEvent ev = {
+        .kind = INPUT_EVENT_KEY,
+        .as.key = {
+            .code = code,
+            .mods = 0U,
+            .codepoint = 0U,
+        },
+    };
+    TEST_ASSERT(editor_handle_event(ws, &ev, 0U, frame) == STATUS_OK);
+}
+
+/**
+ * overwrite the focused buffer with text in a single edit.
+ *
+ * @param ws active workspace handle.
+ * @param text UTF-8 bytes replacing all existing buffer content.
+ */
+static void set_focused_text(Workspace* ws, const char* text) {
+    Buffer* buf = ws_focused_buffer(ws)->buf;
+    BufferApplySpec spec = {
+        .offset = 0U,
+        .delete_length = buffer_total_bytes(buf),
+        .text = slice_from_cstr(text),
+    };
+    TEST_ASSERT(buffer_apply_edit(buf, spec, nullptr) == STATUS_OK);
 }
 
 /**
@@ -568,6 +608,90 @@ static void test_name_conflict(void) {
 }
 
 /**
+ * verify the example word_count and todo_picker plugins load, execute, and unload cleanly.
+ */
+static void test_example_plugins(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+    u32 base_cmds = cmd_reg_count(ws_commands(ws));
+    u32 base_subs = ws_bus_count(ws_bus_const(ws));
+
+    ByteBuffer* out = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &out) == STATUS_OK);
+
+    const char* wc_path = NOVUS_SOURCE_DIR "/docs/examples/plugins/word_count.rb";
+    const char* todo_path = NOVUS_SOURCE_DIR "/docs/examples/plugins/todo_picker.rb";
+    TEST_ASSERT(exec_with_arg(ws, frame, "plugin-load ", slice_from_cstr(wc_path)) == STATUS_OK);
+    TEST_ASSERT(exec_with_arg(ws, frame, "plugin-load ", slice_from_cstr(todo_path)) == STATUS_OK);
+
+    const char* sample =
+        "intro line\ncherry\napple\nbanana\n# TODO: finish docs\n# FIXME: edge case\n";
+    set_focused_text(ws, sample);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("wc")) == STATUS_OK);
+    TEST_ASSERT(msg_is(ws, "7L 13W 70B"));
+
+    BufferId focused_id = ws_focused_view_const(ws)->buffer;
+    WsEvent saved = {
+        .kind = WS_EVT_BUF_SAVED,
+        .buffer = focused_id,
+        .view = VIEW_NULL,
+    };
+    ws_post_message(ws, SLICE_LIT("clear"));
+    ws_bus_emit(ws->bus, &saved);
+    TEST_ASSERT(msg_is(ws, "clear"));
+
+    TEST_ASSERT(
+        ex_exec_line(
+            ws, frame, SLICE_LIT("eval Novus.plugin_option('word_count', 'notify_on_save', 'true')")
+        )
+        == STATUS_OK
+    );
+    ws_bus_emit(ws->bus, &saved);
+    TEST_ASSERT(msg_is(ws, "7L 13W 70B"));
+
+    View* view = ws_focused_view(ws);
+    TEST_ASSERT(
+        sel_set_assign_single(view->sel, (Selection){ .anchor = 11U, .head = 31U }) == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("sort-selections")) == STATUS_OK);
+    read_focused(ws, out);
+    TEST_ASSERT(slice_eq(
+        byte_buffer_slice(out),
+        SLICE_LIT("intro line\napple\nbanana\ncherry\n# TODO: finish docs\n# FIXME: edge case\n")
+    ));
+    send_key(ws, frame, 'u');
+    read_focused(ws, out);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(out), slice_from_cstr(sample)));
+
+    send_key(ws, frame, ' ');
+    send_key(ws, frame, 't');
+    TEST_ASSERT(ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(picker_match_count(&ws->picker) == 2U);
+    send_key_code(ws, frame, KEY_DOWN);
+    send_key_code(ws, frame, KEY_ENTER);
+    TEST_ASSERT(ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(sel_set_primary(ws_focused_view_const(ws)->sel).head == 51U);
+    TEST_ASSERT(msg_is(ws, "line 6"));
+
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-unload todo_picker")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-unload word_count")) == STATUS_OK);
+    TEST_ASSERT(cmd_reg_count(ws_commands(ws)) == base_cmds);
+    TEST_ASSERT(ws_bus_count(ws_bus_const(ws)) == base_subs);
+    KeyChord tkey = { .code = KEY_CODEPOINT, .codepoint = 't' };
+    TEST_ASSERT(keymap_lookup_binding(&ws->keymap, KEYMAP_SPACE, tkey).action == ACT_NONE);
+
+    byte_buffer_destroy(out);
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * run all Ruby plugin lifecycle unit tests.
  *
  * @return zero on success.
@@ -580,6 +704,7 @@ int main(void) {
         { "atomic_rollback", test_atomic_rollback },
         { "discover_order_and_lazy", test_discover_order_and_lazy },
         { "name_conflict", test_name_conflict },
+        { "example_plugins", test_example_plugins },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

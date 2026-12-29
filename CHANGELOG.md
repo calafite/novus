@@ -18,20 +18,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`maf`/`mif`/`mac`/`mic`/`maa`/`mia`), and function/class motions (`]f`/`[f`/`]c`/`[c`).
 - Interactive git hunk preview, stage, and revert (`Space g p`/`s`/`r`, `:git-preview`,
   `:git-stage`, `:git-revert`) rendered as a floating diff popup at overlay priority 35.
-- Live `:inspect [all|buffers|commands|bus|overlays|lsp|grammars]` command opening a read-only
-  `*inspect*` scratch buffer with live editor state.
-- Optional embedded `mruby 4.1.1` scripting runtime (`-Dmruby=enabled`, disabled via
-  `-Dmruby=disabled`) exposing `:eval <ruby>`, `:ruby-load <path>`, lazy initialization on first
-  use or startup `init.rb`, and the `Novus` Ruby module (`message`, `error`, `exec`,
-  `buffer_text`, `buffer_path`, `buffer_line_count`, `buffer_insert`, `buffer_delete`,
-  `cursor_offset`, `command`, `on`, `open_scratch`).
+- Live `:inspect [all|buffers|commands|bus|overlays|lsp|grammars|plugins]` command opening a
+  read-only `*inspect*` scratch buffer with live editor state.
+- Full embedded `mruby 4.1.1` plugin system (`-Dmruby=enabled`, disabled via `-Dmruby=disabled`):
+  - Object model (`Novus::Buffer`, `Novus::View`, `Novus::Selection`, `Novus::Event`,
+    `Novus::Plugin`) with undo-grouped transactions and `replace_selections`.
+  - Scoped keymaps (`Novus.map`/`Novus.unmap` with prior-binding restore), fuzzy picker integration
+    (`Novus.pick`), and dynamic command removal.
+  - `PluginManager` lifecycle with lexicographic discovery (`plugins/*.rb` and
+    `plugins/<name>/init.rb` before `init.rb`), canonicalized `require_relative` confined to each
+    plugin's root directory, atomic rollback on load errors, hot-reload preserving options without
+    duplicate hooks, and `:plugins`, `:plugin-load`, `:plugin-unload`, `:plugin-reload`, `:eval`,
+    and `:ruby-load`.
+  - Authoring guide ([docs/plugins.md](docs/plugins.md)) and continuously tested example plugins
+    (`docs/examples/plugins/word_count.rb`, `docs/examples/plugins/todo_picker.rb`).
 
 #### Architecture, build, and testing
 
 - `WsBus` reentrancy-safe workspace lifecycle event bus (`src/editor/src/ws_bus.h`) with 9 typed
   events and 5 built-in subscribers (`gitsigns`, `tree`, `words`, `complete`, `githunk`).
-- Late-bound `CommandRegistry` (`src/editor/src/cmd_registry.h`) managing 53 built-in commands with
-  owned string copies, dynamic-only replacement protecting built-ins, and `EX_CMD_RAW_TAIL`.
+- Late-bound `CommandRegistry` (`src/editor/src/cmd_registry.h`) managing 57 built-in commands with
+  owned string copies, dynamic-only replacement/removal protecting built-ins, and `EX_CMD_RAW_TAIL`.
 - Unified `OverlayStack` (`src/editor/src/overlay.h`) providing priority-ordered input dispatch
   and z-order rendering across 7 overlays (`signature`, `completion`, `hover`, `githunk`,
   `which_key`, `prompt`, `picker`).
@@ -40,8 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vendored Prism), `mrb_basic_alloc_func` override backed by Novus's `Allocator` via `MrbAllocHdr`,
   and `-Dmruby=disabled` stub (`src/script/src/stub.c`).
 - Direct `argv` child spawning via `process_spawn_argv` (`src/core/include/core/proc.h`).
-- Unit tests `ws_bus`, `cmd_registry`, `overlay`, `inspect`, `script`, `script_off`, `grep`,
-  `grammar_select`, and `githunk`, plus 71st encapsulation probe covering `novus_script`.
+- Unit tests `ws_bus`, `cmd_registry`, `overlay`, `inspect`, `script`, `script_off`, `plugins`,
+  `grep`, `grammar_select`, and `githunk`, plus 71st encapsulation probe covering `novus_script`.
 - Architecture decision record [0014](docs/adr/0014-workspace-bus-registries-overlays-and-mruby.md)
   and updated C4, arc42, command, keybinding, building, testing, and contributor documentation.
 

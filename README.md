@@ -20,7 +20,7 @@ Highlights:
 * Highlighting for C, shell, Markdown, diff, JSON, TOML, Python, Rust, Go, JavaScript, TypeScript, YAML, Lua, Makefile and SQL out of the box; `:grammar-install` for [built-in catalog grammars](docs/languages.md#built-in-catalog-grammar-install) and custom tree-sitter grammars for the rest.
 * Language servers: diagnostics, hover, go-to, completion, rename, code actions, formatting, inlay hints, semantic tokens.
 * Atomic saves, CRLF and BOM preservation, conflict detection.
-* A text configuration (`rc`, `languages.toml`) that reloads without restarting, plus optional embedded `mruby 4.1.1` scripting (`:eval`, `:ruby-load`, `init.rb`) and live `:inspect` diagnostics.
+* A text configuration (`rc`, `languages.toml`) that reloads without restarting, plus an optional embedded `mruby 4.1.1` [plugin system](docs/plugins.md) (`plugins/`, `init.rb`, `:plugins`, `:eval`) and live `:inspect` diagnostics.
 
 ## Requirements
 
@@ -139,6 +139,7 @@ map normal <C-d> :w
 | [Key bindings](docs/keybindings.md) | Every default key |
 | [Commands](docs/commands.md) | Every `:` command |
 | [Configuration](docs/configuration.md) | Files, flags, options, key remapping, example `rc` |
+| [Plugins](docs/plugins.md) | Ruby plugin discovery, API reference, management commands, sandbox, examples |
 | [Languages](docs/languages.md) | `languages.toml`, detection, grammars, formatters, worked examples |
 | [Language servers](docs/lsp.md) | Features, lifecycle and keys |
 | [Completion](docs/completion.md) | Sources, popup, command-line completion |

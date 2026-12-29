@@ -1100,6 +1100,7 @@ if mruby_dep.found()
     test_plugins = executable(
         'test_plugins',
         ['tests/unit/test_plugins.c'],
+        c_args: ['-DNOVUS_SOURCE_DIR="' + meson.project_source_root() + '"'],
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
     )
     test('plugins', test_plugins)

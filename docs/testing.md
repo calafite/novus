@@ -98,7 +98,7 @@ Useful variants:
 
 The `gates` suite runs `conventions` (`tools/check_conventions.py --all --check-dag`) and `encapsulation` (`tools/check_encapsulation.py`, 71 compiler probes covering standalone public headers, opaque-type `sizeof` failures, and blocked `*_internal.h` includes).
 
-Newer unit tests cover the `0.3.0` subsystems and features: `ws_bus` (`WsBus` reentrancy and tombstoning), `cmd_registry` (53 built-in commands, dynamic replacement protection, prefix completion), `overlay` (`OverlayStack` dispatch and render z-order), `inspect` (`:inspect` sections), `script` / `script_off` (embedded `mruby` runtime vs stub build), `grep` (workspace live grep), `grammar_select` (tree-sitter AST expand/shrink, text objects, and motions when `-Dtreesitter=enabled`), and `githunk` (git hunk preview, stage, and revert via `process_spawn_argv`).
+Newer unit tests cover the `0.3.0` subsystems and features: `ws_bus` (`WsBus` reentrancy and tombstoning), `cmd_registry` (57 built-in commands, dynamic replacement protection, prefix completion), `overlay` (`OverlayStack` dispatch and render z-order), `inspect` (`:inspect` sections including `plugins`), `script` / `script_off` (embedded `mruby` runtime vs stub build), `plugins` (plugin discovery, sandboxed `require_relative`, rollback, hot-reload, and the example plugins under `docs/examples/plugins/`), `grep` (workspace live grep), `grammar_select` (tree-sitter AST expand/shrink, text objects, and motions when `-Dtreesitter=enabled`), and `githunk` (git hunk preview, stage, and revert via `process_spawn_argv`).
 
 Tests set the terminal type through the environment in CI (`TERM=xterm-256color`). Set it yourself if a render test depends on it.
 

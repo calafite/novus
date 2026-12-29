@@ -18,7 +18,7 @@ Both files live in one directory:
 | `$XDG_CONFIG_HOME` is set and not empty | `$XDG_CONFIG_HOME/novus/` |
 | otherwise | `~/.config/novus/` (from `$HOME`) |
 
-So the defaults are `~/.config/novus/rc` and `~/.config/novus/languages.toml`. Tree-sitter highlight queries are looked up in the same directory as `queries/<language>/highlights.scm` ([Languages](languages.md#tree-sitter-grammars)).
+So the defaults are `~/.config/novus/rc` and `~/.config/novus/languages.toml`. Tree-sitter highlight queries are looked up in the same directory as `queries/<language>/highlights.scm` ([Languages](languages.md#tree-sitter-grammars)). When built with `-Dmruby=enabled`, Ruby plugins under `~/.config/novus/plugins/` (`*.rb` and `<name>/init.rb`) and `~/.config/novus/init.rb` are loaded from the same directory ([Plugins](plugins.md)).
 
 Neither file is required. If neither `$XDG_CONFIG_HOME` nor `$HOME` is set, no default files are read.
 
@@ -46,6 +46,8 @@ At start-up (and on `:config-reload`) Novus:
 1. sets the built-in defaults,
 2. reads `languages.toml`,
 3. executes the `rc` file line by line.
+
+On initial start-up (unless `-u NONE` is passed), Novus then discovers and loads Ruby plugins from `plugins/` in lexicographic order and runs `init.rb` if present ([Plugins](plugins.md)). Because `init.rb` runs after `plugins/`, it can configure plugin options via `Novus.plugin_option`. `:config-reload` only reloads `languages.toml` and `rc`; use `:plugin-reload <name>` to reload a plugin.
 
 Because `rc` runs last, language commands in it (`:language`, `:grammar`, `:highlights`, `:lsp`, `:lsp_root`) override the same settings from `languages.toml`.
 

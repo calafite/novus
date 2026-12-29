@@ -192,14 +192,18 @@ Most people declare languages in [`languages.toml`](languages.md) instead; these
 
 ## Scripting
 
-Available when built with `-Dmruby=enabled` (the default). The embedded mruby 4.1.1 VM initializes lazily on the first `:eval`, `:ruby-load`, or startup `init.rb` (`$XDG_CONFIG_HOME/novus/init.rb` or `~/.config/novus/init.rb`).
+Available when built with `-Dmruby=enabled` (the default). The embedded mruby 4.1.1 VM initializes lazily on the first `:eval`, `:ruby-load`, `:plugin-load`, or discovered plugin / `init.rb` file under `$XDG_CONFIG_HOME/novus/` (or `~/.config/novus/`). See [Plugins](plugins.md) for the Ruby API reference, plugin discovery, and sandbox rules.
 
 | Command | Arguments | Effect |
 |---|---|---|
 | `:eval` | `<ruby>` | Evaluate Ruby source verbatim inside the embedded mruby VM. |
-| `:ruby-load` | `<path>` | Read and evaluate a Ruby script file from disk. |
+| `:ruby-load` | `<path>` | Read and evaluate a Ruby script file or plugin directory from disk. |
+| `:plugins` | | Open or refresh the `*plugins*` status buffer listing loaded and errored plugins. |
+| `:plugin-load` | `<path>` | Load a `.rb` plugin file or a directory containing `init.rb`. |
+| `:plugin-unload` | `<name>` | Invoke `on_unload` callbacks and remove a plugin's keymaps, hooks, and commands. |
+| `:plugin-reload` | `<name>` | Unload and reload a plugin from disk while preserving its stored options. |
 
-When built with `-Dmruby=disabled`, these commands remain registered and return an error indicating scripting support is not built.
+When built with `-Dmruby=disabled`, these commands remain registered: `:eval`, `:ruby-load`, and `:plugin-load` report `mruby support is disabled`, `:plugins` shows `count: 0`, and `:plugin-unload` and `:plugin-reload` report `unknown plugin`.
 
 ## Configuration commands
 
@@ -216,4 +220,4 @@ Failing lines in `rc` are recorded with file and line number and loading continu
 |---|---|
 | `:?` | Open the key and command reference picker: every key binding, every ex command and the tree keys. `Enter` on a binding runs it; `Enter` on a command pre-fills the `:` prompt. |
 | `:messages` | Open a scratch buffer showing up to the last 64 status and error messages in chronological order, prefixing errors with `error: ` (`no messages` when empty). |
-| `:inspect` | Open a read-only `*inspect*` scratch buffer displaying live editor state. Optional section argument: `all` (default), `buffers`, `commands`, `bus`, `overlays`, `lsp`, or `grammars`. |
+| `:inspect` | Open a read-only `*inspect*` scratch buffer displaying live editor state. Optional section argument: `all` (default), `buffers`, `commands`, `bus`, `overlays`, `lsp`, `grammars`, or `plugins`. |
