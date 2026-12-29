@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -126,7 +126,7 @@ static void test_parse_multiple_hunks_full_output(void) {
     arena_destroy(arena);
 }
 
-/* the no-newline marker lines and a missing final newline do not disturb parsing. */
+/* the no-newline marker lines record per-side flags and do not disturb parsing. */
 static void test_parse_no_newline_markers(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
@@ -139,8 +139,36 @@ static void test_parse_no_newline_markers(void) {
     );
     TEST_ASSERT(git_hunk_list_count(list) == 1);
     expect_hunk(list, 0, 1, 1, GIT_HUNK_MODIFIED);
+    GitHunk both = git_hunk_list_at(list, 0);
+    TEST_ASSERT(both.old_no_nl);
+    TEST_ASSERT(both.new_no_nl);
+
+    list = parse(
+        arena, "@@ -1 +1 @@\n"
+               "-a\n"
+               "\\ No newline at end of file\n"
+               "+a\n"
+    );
+    TEST_ASSERT(git_hunk_list_count(list) == 1);
+    GitHunk old_only = git_hunk_list_at(list, 0);
+    TEST_ASSERT(old_only.old_no_nl);
+    TEST_ASSERT(!old_only.new_no_nl);
+
+    list = parse(
+        arena, "@@ -1,0 +2 @@\n"
+               "+b\n"
+               "\\ No newline at end of file\n"
+    );
+    TEST_ASSERT(git_hunk_list_count(list) == 1);
+    GitHunk new_only = git_hunk_list_at(list, 0);
+    TEST_ASSERT(!new_only.old_no_nl);
+    TEST_ASSERT(new_only.new_no_nl);
+
     list = parse(arena, "@@ -1 +1 @@");
     TEST_ASSERT(git_hunk_list_count(list) == 1);
+    GitHunk neither = git_hunk_list_at(list, 0);
+    TEST_ASSERT(!neither.old_no_nl);
+    TEST_ASSERT(!neither.new_no_nl);
     arena_destroy(arena);
 }
 

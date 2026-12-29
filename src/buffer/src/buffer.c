@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 
@@ -39,6 +39,7 @@ struct Buffer {
     bool has_disk_stat;
     u32 next_gen;
     u32 open_gen;
+    u64 edit_rev;
     ChangeSet* open_changes;
     ByteBuffer* open_pre_sel;
     ByteBuffer* observers;
@@ -836,6 +837,17 @@ void buffer_mark_saved(Buffer* buffer) {
 }
 
 /**
+ * return the monotonic content mutation revision counter for a buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @return revision counter incremented whenever buffer content changes
+ */
+[[nodiscard]] u64 buffer_edit_rev(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->edit_rev;
+}
+
+/**
  * return a read-only pointer to the open transaction change set.
  *
  * @param buffer non-null buffer handle
@@ -1056,6 +1068,7 @@ void buffer_mark_saved(Buffer* buffer) {
     if (status != STATUS_OK) {
         return (BufferReplaceResult){ .status = status };
     }
+    buffer->edit_rev += 1U;
     return (BufferReplaceResult){
         .status = STATUS_OK,
         .actual_offset = snapped.offset,
@@ -1105,6 +1118,7 @@ void buffer_mark_saved(Buffer* buffer) {
         return status;
     }
     buffer->open_gen = 0;
+    buffer->edit_rev += 1U;
     byte_buffer_clear(buffer->open_pre_sel);
     if (buffer->undo_limit < UNDO_LIMIT_UNLIMITED) {
         undo_tree_prune(buffer->undo, buffer->undo_limit);
@@ -1251,6 +1265,7 @@ void buffer_edit_abort(BufferEdit* edit) {
     UndoId current = undo_tree_current(buffer->undo);
     buffer->active_root = undo_node_tree_root(undo_tree_get_const(buffer->undo, current));
     buffer->open_gen = 0;
+    buffer->edit_rev += 1U;
     change_set_clear(buffer->open_changes);
     byte_buffer_clear(buffer->open_pre_sel);
     *edit = (BufferEdit){ 0 };
@@ -1383,6 +1398,7 @@ void buffer_edit_abort(BufferEdit* edit) {
     }
     buffer->active_root =
         undo_node_tree_root(undo_tree_get_const(buffer->undo, undo_tree_current(buffer->undo)));
+    buffer->edit_rev += 1U;
     u64 step_count = byte_buffer_length(out_steps) / static_cast(u64, sizeof(UndoStep));
     const UndoStep* step_items = reinterpret_cast(const UndoStep*, byte_buffer_data(out_steps));
     notify_undo_steps(buffer, step_items, step_count);

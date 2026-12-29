@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -27,6 +27,8 @@ typedef struct {
     u32 new_start;
     u32 new_count;
     GitHunkKind kind;
+    bool old_no_nl;
+    bool new_no_nl;
 } GitHunk;
 
 typedef struct GitHunkList GitHunkList;

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "git/gitdiff.h"
 
@@ -359,6 +359,7 @@ static void populate_hunks(GitHunkList* list, ByteSlice text) {
     bool overflowed = false;
     u32 active_idx = 0;
     u64 active_start = 0;
+    u8 last_side = 0U;
     while (cursor.offset < text.len) {
         ByteSlice bare = slice_empty();
         ByteSlice full = slice_empty();
@@ -368,6 +369,7 @@ static void populate_hunks(GitHunkList* list, ByteSlice text) {
                 finalize_hunk_span(list, active_idx, active_start, overflowed);
                 have_active = false;
             }
+            last_side = 0U;
             if (list->count >= list->capacity) {
                 break;
             }
@@ -387,12 +389,22 @@ static void populate_hunks(GitHunkList* list, ByteSlice text) {
             continue;
         }
         if (have_active && is_hunk_body_line(bare)) {
+            if (bare.ptr[0] == '-' || bare.ptr[0] == '+') {
+                last_side = bare.ptr[0];
+            } else if (bare.ptr[0] == '\\') {
+                if (last_side == '-') {
+                    list->items[active_idx].old_no_nl = true;
+                } else if (last_side == '+') {
+                    list->items[active_idx].new_no_nl = true;
+                }
+            }
             if (!overflowed && !append_hunk_bytes(list, full)) {
                 overflowed = true;
             }
         } else if (have_active) {
             finalize_hunk_span(list, active_idx, active_start, overflowed);
             have_active = false;
+            last_side = 0U;
         }
     }
     if (have_active) {

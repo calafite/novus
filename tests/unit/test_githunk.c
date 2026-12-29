@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -419,6 +419,69 @@ static void test_fault_allocator_clean(void) {
 }
 
 /**
+ * verify :git-revert preserves exact EOF newline presence across all four edge cases.
+ */
+static void test_revert_eof_newlines(void) {
+    if (!git_available()) {
+        return;
+    }
+    typedef struct {
+        const char* head_text;
+        const char* wt_text;
+        const char* cursor_keys;
+    } EofCase;
+    const EofCase cases[] = {
+        { .head_text = "a", .wt_text = "", .cursor_keys = "1gg" },
+        { .head_text = "a", .wt_text = "a\n", .cursor_keys = "1gg" },
+        { .head_text = "a\nb\n", .wt_text = "a", .cursor_keys = "1gg" },
+        { .head_text = "a\n", .wt_text = "a\nb", .cursor_keys = "2gg" },
+    };
+    for (u32 idx = 0U; idx < static_cast(u32, sizeof(cases) / sizeof(cases[0])); idx += 1U) {
+        TmpRepo repo = { 0 };
+        repo_make(&repo);
+        const char* init_argv[] = { "git", "-C", repo.dir, "init", "-q", ".", nullptr };
+        const char* name_argv[] = {
+            "git", "-C", repo.dir, "config", "user.name", "test", nullptr,
+        };
+        const char* email_argv[] = {
+            "git", "-C", repo.dir, "config", "user.email", "test@example.com", nullptr,
+        };
+        const char* gpg_argv[] = {
+            "git", "-C", repo.dir, "config", "commit.gpgsign", "false", nullptr,
+        };
+        const char* add_argv[] = { "git", "-C", repo.dir, "add", "eof.txt", nullptr };
+        const char* commit_argv[] = {
+            "git", "-C", repo.dir, "commit", "-q", "-m", "init", nullptr,
+        };
+        TEST_ASSERT(run_argv(init_argv, nullptr) == 0);
+        TEST_ASSERT(run_argv(name_argv, nullptr) == 0);
+        TEST_ASSERT(run_argv(email_argv, nullptr) == 0);
+        TEST_ASSERT(run_argv(gpg_argv, nullptr) == 0);
+        write_file(repo.dir, "eof.txt", cases[idx].head_text);
+        TEST_ASSERT(run_argv(add_argv, nullptr) == 0);
+        TEST_ASSERT(run_argv(commit_argv, nullptr) == 0);
+        write_file(repo.dir, "eof.txt", cases[idx].wt_text);
+
+        char cmd[256];
+        Fx fx = { 0 };
+        fx_init_sized(&fx, "", 24U, 80U);
+        fx.ws->options.ui.git_sign_baseline = GIT_SIGN_BASELINE_HEAD;
+        test_fmt(cmd, sizeof(cmd), ":e %s/eof.txt<CR>", repo.dir);
+        keys(&fx, cmd);
+        keys(&fx, cases[idx].cursor_keys);
+        keys(&fx, ":git-revert<CR>");
+
+        ByteBuffer* got = nullptr;
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &got) == STATUS_OK);
+        read_focused_buf(&fx, got);
+        TEST_ASSERT(slice_eq(byte_buffer_slice(got), slice_from_cstr(cases[idx].head_text)));
+        byte_buffer_destroy(got);
+        fx_destroy(&fx);
+        repo_remove(&repo);
+    }
+}
+
+/**
  * run all githunk unit and integration tests.
  *
  * @return zero on success.
@@ -427,6 +490,7 @@ int main(void) {
     const TestCase cases[] = {
         { "parse_hunk_details", test_parse_hunk_details },
         { "interactive_repo_flow", test_interactive_repo_flow },
+        { "revert_eof_newlines", test_revert_eof_newlines },
         { "fault_allocator_clean", test_fault_allocator_clean },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));

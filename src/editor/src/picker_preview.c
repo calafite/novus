@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "picker_preview.h"
 
@@ -35,7 +35,10 @@ struct PickerPreviewCache {
     TokenSpan spans[PREVIEW_SPAN_CAP];
     u32 buf_id;
     u32 buf_gen;
+    u64 buf_rev;
     u64 buf_bytes;
+    FileStat disk_stat;
+    bool has_disk_stat;
     bool buf_dirty;
     bool is_binary;
     bool unreadable;
@@ -102,7 +105,10 @@ void picker_preview_clear(PickerPreviewCache* cache) {
     syntax_state_table_reset(cache->states);
     cache->buf_id = 0U;
     cache->buf_gen = 0U;
+    cache->buf_rev = 0U;
     cache->buf_bytes = 0U;
+    cache->disk_stat = (FileStat){ 0 };
+    cache->has_disk_stat = false;
     cache->buf_dirty = false;
     cache->is_binary = false;
     cache->unreadable = false;
@@ -256,6 +262,18 @@ void picker_preview_clear(PickerPreviewCache* cache) {
 }
 
 /**
+ * compare two file stat snapshots on modification time and byte size.
+ *
+ * @param left first stat snapshot.
+ * @param right second stat snapshot.
+ * @return true when mtime seconds, mtime nanoseconds, and size match.
+ */
+[[nodiscard]] static bool stat_matches_preview(const FileStat* left, const FileStat* right) {
+    return left->mtime_sec == right->mtime_sec && left->mtime_nsec == right->mtime_nsec
+           && left->size == right->size;
+}
+
+/**
  * report whether the cached preview matches target without requiring a reload.
  *
  * @param cache preview cache to inspect, must not be null.
@@ -281,10 +299,46 @@ void picker_preview_clear(PickerPreviewCache* cache) {
     if (cache->buf_gen != buffer_open_gen(target->open_buf)) {
         return false;
     }
+    if (cache->buf_rev != buffer_edit_rev(target->open_buf)) {
+        return false;
+    }
     if (cache->buf_bytes != buffer_total_bytes(target->open_buf)) {
         return false;
     }
     return cache->buf_dirty == buffer_is_dirty(target->open_buf);
+}
+
+/**
+ * report whether a cached closed-file preview still matches disk metadata.
+ *
+ * @param cache preview cache holding prior disk stat metadata.
+ * @param frame per-frame scratch arena for stat calls.
+ * @param path target filesystem path.
+ * @param out_fresh output set true when cached state remains valid.
+ * @return success on completion, or STATUS_ERR_OOM.
+ */
+[[nodiscard]] static ExecStatus disk_cache_fresh(
+    const PickerPreviewCache* cache,
+    Arena* frame,
+    ByteSlice path,
+    bool* out_fresh
+) {
+    *out_fresh = false;
+    FileStat cur_stat = { 0 };
+    ExecStatus stat_st = fs_stat_path(frame, path, &cur_stat);
+    if (stat_st == STATUS_ERR_OOM) {
+        return stat_st;
+    }
+    if (stat_st == STATUS_OK) {
+        if (cache->has_disk_stat) {
+            *out_fresh = stat_matches_preview(&cache->disk_stat, &cur_stat);
+        }
+        return STATUS_OK;
+    }
+    if (!cache->has_disk_stat && cache->unreadable) {
+        *out_fresh = true;
+    }
+    return STATUS_OK;
 }
 
 /**
@@ -301,7 +355,14 @@ void picker_preview_clear(PickerPreviewCache* cache) {
     const PreviewTarget* target
 ) {
     if (cache_matches(cache, target)) {
-        return STATUS_OK;
+        if (target->open_buf != nullptr) {
+            return STATUS_OK;
+        }
+        bool fresh = false;
+        TRY(disk_cache_fresh(cache, frame, target->path, &fresh));
+        if (fresh) {
+            return STATUS_OK;
+        }
     }
     picker_preview_clear(cache);
     TRY(byte_buffer_append(cache->path, target->path));
@@ -318,15 +379,24 @@ void picker_preview_clear(PickerPreviewCache* cache) {
         }
         cache->buf_id = target->buf_id;
         cache->buf_gen = buffer_open_gen(target->open_buf);
+        cache->buf_rev = buffer_edit_rev(target->open_buf);
         cache->buf_bytes = total;
         cache->buf_dirty = buffer_is_dirty(target->open_buf);
     } else {
+        FileStat loaded_stat = { 0 };
+        ExecStatus stat_st = fs_stat_path(frame, target->path, &loaded_stat);
+        if (stat_st == STATUS_ERR_OOM) {
+            return stat_st;
+        }
         ExecStatus read_st = fs_read_prefix(frame, target->path, PREVIEW_MAX_BYTES, cache->content);
         if (read_st == STATUS_ERR_OOM) {
             return read_st;
         }
         if (read_st != STATUS_OK) {
             cache->unreadable = true;
+        } else if (stat_st == STATUS_OK) {
+            cache->disk_stat = loaded_stat;
+            cache->has_disk_stat = true;
         }
     }
     if (!cache->unreadable) {
@@ -392,22 +462,53 @@ void picker_preview_clear(PickerPreviewCache* cache) {
 }
 
 /**
+ * compute the byte offset of the first grapheme cluster whose tail fits within path_budget.
+ *
+ * @param path target path slice.
+ * @param path_budget maximum display width in terminal cells.
+ * @param width_mode active terminal display width mode.
+ * @return byte offset into path aligned to a grapheme cluster boundary.
+ */
+[[nodiscard]] static u64 path_tail_start(ByteSlice path, u32 path_budget, WidthMode width_mode) {
+    u64 total_width = 0U;
+    u64 offset = 0U;
+    while (offset < path.len) {
+        u64 next = 0U;
+        ByteSlice cluster = slice_empty();
+        total_width += render_cluster_width(path, offset, width_mode, &next, &cluster);
+        offset = next;
+    }
+    u64 start = 0U;
+    u64 rem_width = total_width;
+    while (start < path.len && rem_width > path_budget) {
+        u64 next = 0U;
+        ByteSlice cluster = slice_empty();
+        u32 width = render_cluster_width(path, start, width_mode, &next, &cluster);
+        rem_width -= width;
+        start = next;
+    }
+    return start;
+}
+
+/**
  * draw the preview header line with a truncated path and optional target line number.
  *
+ * @param workspace active workspace supplying theme and width mode.
  * @param grid destination cell grid.
  * @param rect interior preview pane rectangle.
  * @param path target path slice.
  * @param target_line 1-based line number, or zero to omit.
- * @param theme active color theme.
  * @return success on completion, or a grid write error.
  */
 [[nodiscard]] static ExecStatus draw_header(
+    const Workspace* workspace,
     CellGrid* grid,
     PickerPreviewRect rect,
     ByteSlice path,
-    u32 target_line,
-    const Theme* theme
+    u32 target_line
 ) {
+    const Theme* theme = workspace->theme;
+    WidthMode width_mode = workspace->options.layout.width_mode;
     CellColor fg = theme_role_color(theme, THEME_ROLE_PICKER_SEL_FG);
     CellColor bg = theme_role_color(theme, THEME_ROLE_PICKER_BG);
     if (color_is_default(fg)) {
@@ -426,29 +527,36 @@ void picker_preview_clear(PickerPreviewCache* cache) {
     if (avail > 1U) {
         avail -= 1U;
     }
-    u32 path_budget = avail;
+    u32 path_budget = 0U;
     if (suffix_len < avail) {
         path_budget = avail - suffix_len;
-    } else {
-        path_budget = 0U;
     }
-    u64 start = 0U;
-    if (path.len > path_budget) {
-        start = path.len - path_budget;
-    }
+    u64 offset = path_tail_start(path, path_budget, width_mode);
     u16 col = rect.x;
-    for (u64 index = start; index < path.len && col < rect.x + rect.w; index += 1U) {
+    u32 end_col = static_cast(u32, rect.x) + rect.w;
+    while (offset < path.len && col < end_col) {
+        u64 next = 0U;
+        ByteSlice cluster = slice_empty();
+        u32 width = render_cluster_width(path, offset, width_mode, &next, &cluster);
+        if (width == 0U) {
+            offset = next;
+            continue;
+        }
+        if (static_cast(u32, col) + width > end_col) {
+            break;
+        }
         CellPutSpec put = {
             .row = rect.y,
             .column = col,
-            .cluster = slice_sub(path, index, index + 1U),
-            .width = 1U,
+            .cluster = cluster,
+            .width = narrow_u8(width),
             .style = style,
         };
         TRY(cell_grid_put(grid, put));
-        col = narrow_u16(static_cast(u32, col) + 1U);
+        col = narrow_u16(static_cast(u32, col) + width);
+        offset = next;
     }
-    for (u32 index = 0U; index < suffix_len && col < rect.x + rect.w; index += 1U) {
+    for (u32 index = 0U; index < suffix_len && col < end_col; index += 1U) {
         CellPutSpec put = {
             .row = rect.y,
             .column = col,
@@ -875,7 +983,7 @@ typedef struct {
     if (!cache->unreadable && !cache->is_binary) {
         target_line = resolve_target_line(&workspace->picker, byte_buffer_slice(cache->content));
     }
-    TRY(draw_header(grid, rect, target.path, target_line, theme));
+    TRY(draw_header(workspace, grid, rect, target.path, target_line));
     if (cache->unreadable) {
         return draw_placeholder(grid, rect, SLICE_LIT("(unreadable)"), msg_style);
     }

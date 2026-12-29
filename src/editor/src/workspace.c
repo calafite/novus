@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-24
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "workspace_internal.h"
 #include "ws_bus.h"
@@ -34,6 +34,7 @@
 #include "lsp_bridge.h"
 #include "msgbuf.h"
 #include "picker.h"
+#include "picker_preview.h"
 #include "registers.h"
 #include "script_bridge.h"
 #include "tree.h"
@@ -1293,6 +1294,7 @@ static ExecStatus open_reload_buf(
     slot->real_path = real;
     syntax_cache_reset(slot->syntax);
     grammar_parse_reset(slot->gparse);
+    picker_preview_clear(workspace->picker.preview);
     TRY(session_attach_obs(slot, workspace->grammars));
     for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
          view_id = ws_next_view(workspace, view_id)) {

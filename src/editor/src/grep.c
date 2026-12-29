@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "grep.h"
 
@@ -36,10 +36,18 @@ struct GrepJob {
     Allocator allocator;
     Regex* regex;
     PickerWalk* walk;
+    RegexIter* iter;
     ByteBuffer* root_buf;
+    ByteBuffer* rel_buf;
+    ByteBuffer* open_buf;
     ByteBuffer* file_buf;
     ByteBuffer* label_buf;
+    u64 prev_line_off;
+    u64 scan_off;
+    u32 cur_line;
     u32 match_count;
+    bool have_prev;
+    bool file_open;
     bool active;
 };
 
@@ -65,11 +73,30 @@ struct GrepJob {
 }
 
 /**
+ * release per-file scan cursor and buffers after finishing or aborting a file.
+ *
+ * @param job grep job whose per-file state should be cleared, must not be null.
+ */
+static void grep_finish_file(GrepJob* job) {
+    regex_iter_destroy(job->iter);
+    job->iter = nullptr;
+    byte_buffer_clear(job->rel_buf);
+    byte_buffer_clear(job->open_buf);
+    byte_buffer_clear(job->file_buf);
+    job->prev_line_off = 0U;
+    job->scan_off = 0U;
+    job->cur_line = 0U;
+    job->have_prev = false;
+    job->file_open = false;
+}
+
+/**
  * release only the active regex and walker handles while preserving reusable grep buffers.
  *
  * @param job grep job to reset, must not be null.
  */
 static void grep_stop_scan(GrepJob* job) {
+    grep_finish_file(job);
     picker_walk_destroy(job->walk);
     job->walk = nullptr;
     regex_destroy(job->regex);
@@ -94,6 +121,8 @@ void grep_cancel(Workspace* workspace) {
     grep_stop_scan(job);
     byte_buffer_destroy(job->label_buf);
     byte_buffer_destroy(job->file_buf);
+    byte_buffer_destroy(job->open_buf);
+    byte_buffer_destroy(job->rel_buf);
     byte_buffer_destroy(job->root_buf);
     allocator_delete(allocator, GrepJob, job);
 }
@@ -129,6 +158,12 @@ void grep_cancel(Workspace* workspace) {
     job->allocator = workspace->allocator;
     ExecStatus status = byte_buffer_create(workspace->allocator, 0U, &job->root_buf);
     if (status == STATUS_OK) {
+        status = byte_buffer_create(workspace->allocator, 0U, &job->rel_buf);
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_create(workspace->allocator, 0U, &job->open_buf);
+    }
+    if (status == STATUS_OK) {
         status = byte_buffer_create(workspace->allocator, 0U, &job->file_buf);
     }
     if (status == STATUS_OK) {
@@ -137,6 +172,8 @@ void grep_cancel(Workspace* workspace) {
     if (status != STATUS_OK) {
         byte_buffer_destroy(job->label_buf);
         byte_buffer_destroy(job->file_buf);
+        byte_buffer_destroy(job->open_buf);
+        byte_buffer_destroy(job->rel_buf);
         byte_buffer_destroy(job->root_buf);
         allocator_delete(workspace->allocator, GrepJob, job);
         return status;
@@ -221,6 +258,11 @@ static void report_regex_error(Workspace* workspace, RegexErrorKind kind) {
         line_end -= 1U;
     }
     u64 max_end = min_u64(line_end, line_start + GREP_SNIPPET_MAX);
+    if (max_end < line_end) {
+        while (max_end > line_start && (content.ptr[max_end] & 0xC0U) == 0x80U) {
+            max_end -= 1U;
+        }
+    }
     return slice_sub(content, line_start, max_end);
 }
 
@@ -303,68 +345,107 @@ typedef struct {
 }
 
 /**
- * scan one loaded file buffer using job->regex and append matching lines into the picker.
+ * advance the walker to the next non-empty text file and initialize job's scan cursor.
+ *
+ * @param job active grep job owning the walker and per-file buffers.
+ * @param scratch temporary arena used for directory traversal and file reads.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus open_next_grep_file(GrepJob* job, Arena* scratch) {
+    ByteSlice rel_path = slice_empty();
+    ByteSlice open_path = slice_empty();
+    bool done = false;
+    TRY(picker_walk_next_file(job->walk, scratch, &rel_path, &open_path, &done));
+    if (done) {
+        grep_stop_scan(job);
+        return STATUS_OK;
+    }
+    byte_buffer_clear(job->file_buf);
+    ExecStatus read_st = fs_read_prefix(scratch, open_path, GREP_MAX_FILE_BYTES, job->file_buf);
+    if (read_st == STATUS_ERR_OOM) {
+        return read_st;
+    }
+    if (read_st != STATUS_OK) {
+        byte_buffer_clear(job->file_buf);
+        return STATUS_OK;
+    }
+    ByteSlice content = byte_buffer_slice(job->file_buf);
+    if (content.len == 0U || is_binary_chunk(content)) {
+        byte_buffer_clear(job->file_buf);
+        return STATUS_OK;
+    }
+    byte_buffer_clear(job->rel_buf);
+    TRY(byte_buffer_append(job->rel_buf, rel_path));
+    byte_buffer_clear(job->open_buf);
+    TRY(byte_buffer_append(job->open_buf, open_path));
+    TRY(regex_iter_create(job->allocator, job->regex, 0U, content.len, &job->iter));
+    job->cur_line = 1U;
+    job->scan_off = 0U;
+    job->prev_line_off = 0U;
+    job->have_prev = false;
+    job->file_open = true;
+    return STATUS_OK;
+}
+
+/**
+ * advance scanning of the currently open file inside job until done or deadline expires.
  *
  * @param workspace active workspace owning the picker and grep state.
- * @param rel_path relative file path for display.
- * @param open_path openable file path for preview and accept.
+ * @param deadline monotonic deadline in nanoseconds, or zero for unlimited.
+ * @param out_yielded output set true when scanning paused before EOF due to deadline.
  * @return success on completion, or an allocation error.
  */
 [[nodiscard]] static ExecStatus scan_file_matches(
     Workspace* workspace,
-    ByteSlice rel_path,
-    ByteSlice open_path
+    u64 deadline,
+    bool* out_yielded
 ) {
+    *out_yielded = false;
     GrepJob* job = workspace->grep;
     ByteSlice content = byte_buffer_slice(job->file_buf);
-    if (content.len == 0U || is_binary_chunk(content)) {
-        return STATUS_OK;
-    }
+    ByteSlice rel_path = byte_buffer_slice(job->rel_buf);
+    ByteSlice open_path = byte_buffer_slice(job->open_buf);
     TextSource source = text_source_from_slice(&content);
-    RegexIter* iter = nullptr;
-    TRY(regex_iter_create(job->allocator, job->regex, 0U, content.len, &iter));
-    ExecStatus status = STATUS_OK;
-    u64 prev_line_off = 0U;
-    bool have_prev = false;
-    u32 cur_line = 1U;
-    u64 scan_off = 0U;
+    RegexBudget budget = { .max_bytes = UINT64_MAX, .deadline_ns = deadline };
     while (job->match_count < GREP_MAX_RESULTS) {
         RegexMatch match = { 0 };
-        RegexStep step = regex_iter_next(iter, source, REGEX_BUDGET_UNLIMITED, &match);
+        RegexStep step = regex_iter_next(job->iter, source, budget, &match);
+        if (step == REGEX_STEP_MORE) {
+            *out_yielded = true;
+            return STATUS_OK;
+        }
         if (step != REGEX_STEP_FOUND) {
-            break;
+            return STATUS_OK;
         }
         u64 start = match.group[0].start;
-        while (scan_off < start) {
-            if (content.ptr[scan_off] == '\n') {
-                cur_line += 1U;
+        while (job->scan_off < start) {
+            if (content.ptr[job->scan_off] == '\n') {
+                job->cur_line += 1U;
             }
-            scan_off += 1U;
+            job->scan_off += 1U;
         }
         u64 line_start = 0U;
         ByteSlice snippet = extract_snippet(content, start, &line_start);
-        if (!have_prev || line_start != prev_line_off) {
-            have_prev = true;
-            prev_line_off = line_start;
+        if (!job->have_prev || line_start != job->prev_line_off) {
+            job->have_prev = true;
+            job->prev_line_off = line_start;
             u32 col = narrow_u32(start - line_start + 1U);
-            status = format_match_label(job->label_buf, rel_path, cur_line, col, snippet);
-            if (status == STATUS_OK) {
-                GrepMatchSpec spec = {
-                    .open_path = open_path,
-                    .match_pos = start,
-                    .line = cur_line,
-                    .column = col,
-                };
-                status = push_grep_item(workspace, &spec);
-            }
-            if (status != STATUS_OK) {
-                break;
-            }
+            TRY(format_match_label(job->label_buf, rel_path, job->cur_line, col, snippet));
+            GrepMatchSpec spec = {
+                .open_path = open_path,
+                .match_pos = start,
+                .line = job->cur_line,
+                .column = col,
+            };
+            TRY(push_grep_item(workspace, &spec));
             job->match_count += 1U;
         }
+        if (deadline != 0U && fs_monotonic_ns() >= deadline) {
+            *out_yielded = true;
+            return STATUS_OK;
+        }
     }
-    regex_iter_destroy(iter);
-    return status;
+    return STATUS_OK;
 }
 
 /**
@@ -387,37 +468,39 @@ typedef struct {
         (MutByteSlice){ .ptr = scratch_mem, .len = sizeof(scratch_mem) }, &scratch
     ));
 
-    u64 deadline = UINT64_MAX;
-    if (budget_ns != UINT64_MAX && budget_ns <= UINT64_MAX - now_ns) {
-        deadline = now_ns + budget_ns;
+    u64 deadline = 0U;
+    if (budget_ns != UINT64_MAX) {
+        if (budget_ns <= UINT64_MAX - now_ns) {
+            deadline = now_ns + budget_ns;
+        } else {
+            deadline = UINT64_MAX;
+        }
+        if (deadline == 0U) {
+            deadline = 1U;
+        }
     }
     ExecStatus status = STATUS_OK;
     while (job->active && job->match_count < GREP_MAX_RESULTS) {
         arena_reset(scratch);
-        ByteSlice rel_path = slice_empty();
-        ByteSlice open_path = slice_empty();
-        bool done = false;
-        status = picker_walk_next_file(job->walk, scratch, &rel_path, &open_path, &done);
-        if (status != STATUS_OK) {
-            break;
-        }
-        if (done) {
-            grep_stop_scan(job);
-            break;
-        }
-        byte_buffer_clear(job->file_buf);
-        ExecStatus read_st = fs_read_prefix(scratch, open_path, GREP_MAX_FILE_BYTES, job->file_buf);
-        if (read_st == STATUS_ERR_OOM) {
-            status = read_st;
-            break;
-        }
-        if (read_st == STATUS_OK) {
-            status = scan_file_matches(workspace, rel_path, open_path);
-            if (status != STATUS_OK) {
+        if (!job->file_open) {
+            status = open_next_grep_file(job, scratch);
+            if (status != STATUS_OK || !job->active) {
                 break;
             }
+            if (!job->file_open) {
+                if (deadline != 0U && fs_monotonic_ns() >= deadline) {
+                    break;
+                }
+                continue;
+            }
         }
-        if (budget_ns != UINT64_MAX && fs_monotonic_ns() >= deadline) {
+        bool yielded = false;
+        status = scan_file_matches(workspace, deadline, &yielded);
+        if (status != STATUS_OK || yielded) {
+            break;
+        }
+        grep_finish_file(job);
+        if (deadline != 0U && fs_monotonic_ns() >= deadline) {
             break;
         }
     }

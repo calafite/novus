@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -269,6 +269,14 @@ void buffer_mark_saved(Buffer* buffer);
  * @return active generation identifier, or zero when no edit group is open
  */
 [[nodiscard]] u32 buffer_open_gen(const Buffer* buffer);
+
+/**
+ * return the monotonic content mutation revision counter for a buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @return revision counter incremented whenever buffer content changes
+ */
+[[nodiscard]] u64 buffer_edit_rev(const Buffer* buffer);
 
 /**
  * return a read-only pointer to the open transaction change set.

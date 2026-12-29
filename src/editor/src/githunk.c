@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "githunk.h"
 
@@ -37,6 +37,7 @@
 
 static constexpr u64 GITHUNK_TIMEOUT_NS = 5ULL * 1000000000ULL;
 static constexpr u64 GITHUNK_DRAIN_CHUNK = 4096U;
+static constexpr u32 GITHUNK_DRAIN_CHUNKS = 64U;
 static constexpr u64 GITHUNK_ERR_CAP = 4096U;
 static constexpr u32 GITHUNK_ROWS_MAX = 14U;
 static constexpr u32 GITHUNK_COLS_MAX = 96U;
@@ -171,22 +172,27 @@ static void trim_eol(ByteBuffer* buffer) {
 }
 
 /**
- * drain all immediately available bytes from a child output stream into target.
+ * drain immediately available bytes from a child output stream up to chunk and deadline bounds.
  *
  * @param state active subprocess IO state.
  * @param stream readable child stream selector.
  * @param target destination buffer, or null to discard bytes.
  * @param limit maximum retained byte count for target.
+ * @param deadline_ns monotonic deadline timestamp in nanoseconds.
  * @return execution status; STATUS_OK on completion or OOM.
  */
 [[nodiscard]] static ExecStatus drain_stream(
     GitIoState* state,
     ProcStream stream,
     ByteBuffer* target,
-    u64 limit
+    u64 limit,
+    u64 deadline_ns
 ) {
     u8 chunk[GITHUNK_DRAIN_CHUNK];
-    for (;;) {
+    for (u32 reads = 0U; reads < GITHUNK_DRAIN_CHUNKS; reads += 1U) {
+        if (state->overflow || fs_monotonic_ns() >= deadline_ns) {
+            return STATUS_OK;
+        }
         ProcIo io = process_read(state->proc, stream, chunk, sizeof(chunk));
         if (io.status == PROC_IO_AGAIN) {
             return STATUS_OK;
@@ -199,14 +205,16 @@ static void trim_eol(ByteBuffer* buffer) {
             continue;
         }
         u64 cur = byte_buffer_length(target);
-        if (cur + io.count > limit) {
+        if (cur > limit || io.count > limit - cur) {
             if (stream == PROC_STDOUT) {
                 state->overflow = true;
+                return STATUS_OK;
             }
             continue;
         }
         TRY(byte_buffer_append(target, slice_from_parts(chunk, io.count)));
     }
+    return STATUS_OK;
 }
 
 /**
@@ -271,15 +279,27 @@ static void pump_stdin(GitIoState* state) {
 [[nodiscard]] static ExecStatus drive_git_io(GitIoState* state, ProcExit* out_exit, bool* out_ok) {
     *out_ok = false;
     u64 start_ns = fs_monotonic_ns();
+    u64 deadline_ns = UINT64_MAX;
+    if (start_ns <= UINT64_MAX - GITHUNK_TIMEOUT_NS) {
+        deadline_ns = start_ns + GITHUNK_TIMEOUT_NS;
+    }
     for (;;) {
         u64 now_ns = fs_monotonic_ns();
-        if (now_ns > start_ns && now_ns - start_ns >= GITHUNK_TIMEOUT_NS) {
+        u64 elapsed = 0U;
+        if (now_ns > start_ns) {
+            elapsed = now_ns - start_ns;
+        }
+        if (elapsed >= GITHUNK_TIMEOUT_NS) {
             process_terminate(state->proc, PROC_TERM_GRACE_MS);
             return STATUS_OK;
         }
         pump_stdin(state);
-        TRY(drain_stream(state, PROC_STDOUT, state->out, state->out_cap));
-        TRY(drain_stream(state, PROC_STDERR, state->err, GITHUNK_ERR_CAP));
+        TRY(drain_stream(state, PROC_STDOUT, state->out, state->out_cap, deadline_ns));
+        TRY(drain_stream(state, PROC_STDERR, state->err, GITHUNK_ERR_CAP, deadline_ns));
+        if (state->overflow) {
+            process_terminate(state->proc, PROC_TERM_GRACE_MS);
+            return STATUS_OK;
+        }
         PollEntry entries[3];
         u32 count = build_poll_entries(state->proc, entries);
         if (count == 0U && process_poll_exit(state->proc)) {
@@ -292,7 +312,15 @@ static void pump_stdin(GitIoState* state) {
             static_cast(void, nanosleep(&nap, nullptr));
             continue;
         }
-        u64 elapsed = now_ns - start_ns;
+        now_ns = fs_monotonic_ns();
+        elapsed = 0U;
+        if (now_ns > start_ns) {
+            elapsed = now_ns - start_ns;
+        }
+        if (elapsed >= GITHUNK_TIMEOUT_NS) {
+            process_terminate(state->proc, PROC_TERM_GRACE_MS);
+            return STATUS_OK;
+        }
         u64 rem_ms = (GITHUNK_TIMEOUT_NS - elapsed) / GITHUNK_NS_PER_MS;
         i32 wait_ms = i32_from_u64(min_u64(rem_ms + 1U, GITHUNK_POLL_SLICE_MS));
         bool expired = false;
@@ -560,26 +588,38 @@ static void mark_signs_stale(Workspace* workspace) {
         if (hunk.new_start == 0U) {
             *out_start = 0U;
             *out_end = 0U;
-            return byte_buffer_append(old_text, SLICE_LIT("\n"));
+            if (!hunk.old_no_nl) {
+                return byte_buffer_append(old_text, SLICE_LIT("\n"));
+            }
+            return STATUS_OK;
         }
         u64 after = static_cast(u64, hunk.new_start) - 1U;
         if (after + 1U < lines) {
             TRY(buffer_line_start(document, after + 1U, out_start));
             *out_end = *out_start;
-            return byte_buffer_append(old_text, SLICE_LIT("\n"));
+            if (!hunk.old_no_nl) {
+                return byte_buffer_append(old_text, SLICE_LIT("\n"));
+            }
+            return STATUS_OK;
         }
         *out_start = buf_len;
         *out_end = buf_len;
         if (buf_len == 0U) {
+            if (!hunk.old_no_nl) {
+                return byte_buffer_append(old_text, SLICE_LIT("\n"));
+            }
             return STATUS_OK;
         }
         ByteBuffer* prefixed = nullptr;
         TRY(byte_buffer_create(
-            buffer_allocator(document), byte_buffer_length(old_text) + 1U, &prefixed
+            buffer_allocator(document), byte_buffer_length(old_text) + 2U, &prefixed
         ));
         ExecStatus st = byte_buffer_append(prefixed, SLICE_LIT("\n"));
         if (st == STATUS_OK) {
             st = byte_buffer_append(prefixed, byte_buffer_slice(old_text));
+        }
+        if (st == STATUS_OK && !hunk.old_no_nl) {
+            st = byte_buffer_append(prefixed, SLICE_LIT("\n"));
         }
         if (st == STATUS_OK) {
             byte_buffer_clear(old_text);
@@ -591,23 +631,14 @@ static void mark_signs_stale(Workspace* workspace) {
     u64 first = min_u64(static_cast(u64, hunk.start_line) - 1U, lines - 1U);
     u64 last = min_u64(first + static_cast(u64, hunk.line_count) - 1U, lines - 1U);
     TRY(buffer_line_start(document, first, out_start));
-    if (hunk.kind == GIT_HUNK_ADDED) {
-        if (last + 1U < lines) {
-            return buffer_line_start(document, last + 1U, out_end);
-        }
-        *out_end = buf_len;
-        if (first > 0U && *out_start > 0U) {
-            *out_start -= 1U;
-        }
-        return STATUS_OK;
-    }
     if (last + 1U < lines) {
-        u64 next_start = 0U;
-        TRY(buffer_line_start(document, last + 1U, &next_start));
-        *out_end = next_start - 1U;
-        return STATUS_OK;
+        TRY(buffer_line_start(document, last + 1U, out_end));
+    } else {
+        *out_end = buf_len;
     }
-    *out_end = buf_len;
+    if (hunk.kind == GIT_HUNK_MODIFIED && !hunk.old_no_nl) {
+        return byte_buffer_append(old_text, SLICE_LIT("\n"));
+    }
     return STATUS_OK;
 }
 

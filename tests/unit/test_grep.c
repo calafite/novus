@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "cmd_registry.h"
@@ -421,10 +421,199 @@ static void test_space_slash_and_cancel(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * return true when data is syntactically valid UTF-8 with no split codepoint at the end.
+ *
+ * @param data byte slice to validate.
+ * @return true when all UTF-8 sequences are complete and well formed.
+ */
+static bool is_valid_utf8(ByteSlice data) {
+    u64 idx = 0U;
+    while (idx < data.len) {
+        u8 b0 = data.ptr[idx];
+        u64 need = 0U;
+        if (b0 < 0x80U) {
+            need = 1U;
+        } else if ((b0 & 0xE0U) == 0xC0U) {
+            need = 2U;
+        } else if ((b0 & 0xF0U) == 0xE0U) {
+            need = 3U;
+        } else if ((b0 & 0xF8U) == 0xF0U) {
+            need = 4U;
+        } else {
+            return false;
+        }
+        if (idx + need > data.len) {
+            return false;
+        }
+        for (u64 k = 1U; k < need; k += 1U) {
+            if ((data.ptr[idx + k] & 0xC0U) != 0x80U) {
+                return false;
+            }
+        }
+        idx += need;
+    }
+    return true;
+}
+
+/**
+ * verify grep snippet truncation backs off to a UTF-8 codepoint boundary.
+ */
+static void test_grep_utf8_snippet_truncation(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(TEST_ARENA_CAP, &scratch) == STATUS_OK);
+    Allocator alloc = fault_allocator_iface(&fault);
+    ByteBuffer* dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(alloc, 0U, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
+
+    u8 line[200];
+    memset(line, 'a', 159U);
+    line[159U] = 0xC3U;
+    line[160U] = 0xA9U;
+    memset(line + 161U, 'z', 30U);
+    line[191U] = '\n';
+    char path[512];
+    join_cpath(path, sizeof(path), dir, "utf8.txt");
+    write_raw_file(path, line, 192U);
+
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 100U };
+    TEST_ASSERT(ws_create(alloc, scratch, open, &ws) == STATUS_OK);
+    TEST_ASSERT(grep_open(ws, scratch, SLICE_LIT("aaaa"), byte_buffer_slice(dir)) == STATUS_OK);
+    drain_grep(ws);
+    TEST_ASSERT(picker_match_count(&ws->picker) == 1U);
+    const PickerItem* item =
+        picker_item_at(&ws->picker, picker_match_at(&ws->picker, 0U)->item_idx);
+    ByteSlice label = picker_item_label(&ws->picker, item);
+    TEST_ASSERT(is_valid_utf8(label));
+    TEST_ASSERT(slice_has(label, "utf8.txt:1:1: "));
+
+    picker_close(ws);
+    ws_destroy(ws);
+    static_cast(void, fs_unlink(scratch, slice_from_cstr(path)));
+    static_cast(void, fs_remove_dir(scratch, byte_buffer_slice(dir)));
+    byte_buffer_destroy(dir);
+    arena_destroy(scratch);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify picker preview renders multi-byte UTF-8 headers cleanly and invalidates cache on
+ * same-length dirty buffer edits.
+ */
+static void test_picker_preview_utf8_header_and_cache_rev(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(TEST_ARENA_CAP, &scratch) == STATUS_OK);
+    Allocator alloc = fault_allocator_iface(&fault);
+    ByteBuffer* dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(alloc, 0U, &dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
+
+    const char* name = "caf\xC3\xA9.c";
+    char path[512];
+    join_cpath(path, sizeof(path), dir, name);
+    write_text_file(path, "int token_aaa = 1;\n");
+
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 100U };
+    TEST_ASSERT(ws_create(alloc, scratch, open, &ws) == STATUS_OK);
+    BufferId opened_id = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(ws, scratch, slice_from_cstr(path), &opened_id) == STATUS_OK);
+    TEST_ASSERT(grep_open(ws, scratch, SLICE_LIT("token_"), byte_buffer_slice(dir)) == STATUS_OK);
+    drain_grep(ws);
+    TEST_ASSERT(picker_match_count(&ws->picker) == 1U);
+
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(alloc, 24U, 100U, &grid) == STATUS_OK);
+    RenderCursor cursor = { 0 };
+    TEST_ASSERT(render_workspace(ws, grid, scratch, &cursor) == STATUS_OK);
+
+    const u8 e_acute[2] = { 0xC3U, 0xA9U };
+    ByteSlice want_cluster = slice_from_parts(e_acute, sizeof(e_acute));
+    bool saw_utf8_header = false;
+    bool saw_old = false;
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        GridRowSpan preview_span = { .row = row, .from_col = 50U, .to_col = 95U };
+        for (u16 col = 50U; col < 95U; col += 1U) {
+            ByteSlice got = cell_grid_cell_bytes(grid, cell_grid_at(grid, row, col));
+            if (slice_eq(got, want_cluster)) {
+                saw_utf8_header = true;
+            }
+        }
+        if (row_span_has(grid, preview_span, "token_aaa")) {
+            saw_old = true;
+        }
+    }
+    TEST_ASSERT(saw_utf8_header);
+    TEST_ASSERT(saw_old);
+
+    Buffer* buf = ws_slot_mut(ws, opened_id)->buf;
+    BufferApplySpec first_edit = {
+        .offset = 10U,
+        .delete_length = 3U,
+        .text = SLICE_LIT("bbb"),
+        .pre_selection = slice_empty(),
+        .post_selection = slice_empty(),
+    };
+    TEST_ASSERT(buffer_apply_edit(buf, first_edit, nullptr) == STATUS_OK);
+    TEST_ASSERT(buffer_is_dirty(buf));
+    TEST_ASSERT(render_workspace(ws, grid, scratch, &cursor) == STATUS_OK);
+
+    bool saw_mid = false;
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        GridRowSpan preview_span = { .row = row, .from_col = 50U, .to_col = 95U };
+        if (row_span_has(grid, preview_span, "token_bbb")) {
+            saw_mid = true;
+        }
+    }
+    TEST_ASSERT(saw_mid);
+
+    BufferApplySpec second_edit = {
+        .offset = 10U,
+        .delete_length = 3U,
+        .text = SLICE_LIT("ccc"),
+        .pre_selection = slice_empty(),
+        .post_selection = slice_empty(),
+    };
+    TEST_ASSERT(buffer_apply_edit(buf, second_edit, nullptr) == STATUS_OK);
+    TEST_ASSERT(buffer_is_dirty(buf));
+    TEST_ASSERT(render_workspace(ws, grid, scratch, &cursor) == STATUS_OK);
+
+    bool saw_new = false;
+    bool still_old = false;
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        GridRowSpan preview_span = { .row = row, .from_col = 50U, .to_col = 95U };
+        if (row_span_has(grid, preview_span, "token_ccc")) {
+            saw_new = true;
+        }
+        if (row_span_has(grid, preview_span, "token_bbb")) {
+            still_old = true;
+        }
+    }
+    TEST_ASSERT(saw_new);
+    TEST_ASSERT(!still_old);
+
+    cell_grid_destroy(grid);
+    picker_close(ws);
+    ws_destroy(ws);
+    static_cast(void, fs_unlink(scratch, slice_from_cstr(path)));
+    static_cast(void, fs_remove_dir(scratch, byte_buffer_slice(dir)));
+    byte_buffer_destroy(dir);
+    arena_destroy(scratch);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
 int main(void) {
     test_grep_filters_and_locations();
     test_grep_invalid_regex();
     test_picker_preview_wide_and_narrow();
+    test_grep_utf8_snippet_truncation();
+    test_picker_preview_utf8_header_and_cache_rev();
     test_space_slash_and_cancel();
     return 0;
 }
