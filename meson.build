@@ -511,7 +511,9 @@ novus_editor = static_library(
         'src/editor/src/editor.c',
         'src/editor/src/picker.c',
         'src/editor/src/picker_match.c',
+        'src/editor/src/picker_preview.c',
         'src/editor/src/picker_scan.c',
+        'src/editor/src/grep.c',
         'src/editor/src/keyhelp.c',
         'src/editor/src/mouse.c',
         'src/editor/src/highlight_composite.c',
@@ -782,6 +784,12 @@ test_picker = executable(
     dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
 )
 
+test_grep = executable(
+    'test_grep',
+    ['tests/unit/test_grep.c'],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
+)
+
 test_search = executable(
     'test_search',
     ['tests/unit/test_search.c'],
@@ -866,6 +874,7 @@ test('file_tree', test_file_tree)
 test('autopairs', test_autopairs)
 test('completion', test_completion, timeout: 120)
 test('picker', test_picker)
+test('grep', test_grep)
 test('search', test_search)
 test('structural', test_structural)
 test('filter', test_filter, timeout: 120)

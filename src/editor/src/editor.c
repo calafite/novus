@@ -18,6 +18,7 @@
 #include "filter.h"
 #include "gitsigns.h"
 #include "grammar_install.h"
+#include "grep.h"
 #include "insert.h"
 #include "job.h"
 #include "keymap.h"
@@ -778,6 +779,25 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
     ExecStatus status = picker_open_files(context->ws, dispatch->frame, slice_empty());
     if (status != STATUS_OK && status != STATUS_ERR_OOM) {
         ws_set_message(context->ws, "cannot open directory");
+        return STATUS_OK;
+    }
+    return status;
+}
+
+/**
+ * commit any open insert group and open the live workspace grep picker.
+ *
+ * @param context active edit context, must not be null.
+ * @param dispatch dispatch context carrying the frame arena.
+ * @return success or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus editor_open_grep(EditCtx* context, const EditorDispatch* dispatch) {
+    assert(context != nullptr);
+    assert(dispatch != nullptr);
+
+    TRY(ins_commit(context));
+    ExecStatus status = grep_open(context->ws, dispatch->frame, slice_empty(), slice_empty());
+    if (status != STATUS_OK && status != STATUS_ERR_OOM) {
         return STATUS_OK;
     }
     return status;

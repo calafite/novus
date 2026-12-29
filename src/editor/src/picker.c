@@ -12,12 +12,14 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "grammar_install.h"
+#include "grep.h"
 #include "keyhelp.h"
 #include "keymap.h"
 #include "lsp_cmd.h"
 #include "msgbuf.h"
 #include "lsp/feature.h"
 #include "picker_internal.h"
+#include "picker_preview.h"
 #include "term/input.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
@@ -92,6 +94,7 @@ static void picker_reset_contents(PickerState* picker) {
     byte_buffer_clear(picker->matches);
     picker->selected = 0;
     picker->scroll_top = 0;
+    picker_preview_clear(picker->preview);
 }
 
 /**
@@ -112,6 +115,7 @@ void picker_init(PickerState* picker, Allocator allocator) {
  */
 void picker_destroy(PickerState* picker) {
     assert(picker != nullptr);
+    picker_preview_destroy(picker->preview);
     byte_buffer_destroy(picker->matches);
     byte_buffer_destroy(picker->items);
     byte_buffer_destroy(picker->strings);
@@ -126,6 +130,9 @@ void picker_destroy(PickerState* picker) {
  */
 void picker_close(Workspace* workspace) {
     assert(workspace != nullptr);
+    grep_cancel(workspace);
+    picker_preview_destroy(workspace->picker.preview);
+    workspace->picker.preview = nullptr;
     picker_reset_contents(&workspace->picker);
     workspace->modal.mode = MODE_NORMAL;
 }
@@ -526,6 +533,85 @@ static ExecStatus accept_location(
 }
 
 /**
+ * compute the clamped buffer byte offset corresponding to a 1-based line and byte column.
+ *
+ * @param buffer open buffer containing the target document, must not be null.
+ * @param line 1-based target line number.
+ * @param column 1-based byte column within the line.
+ * @return clamped byte offset inside buffer.
+ */
+[[nodiscard]] static u64 resolve_line_col_offset(const Buffer* buffer, u32 line, u32 column) {
+    u64 line_count = buffer_line_count(buffer);
+    if (line_count == 0U) {
+        return 0U;
+    }
+    u64 line_idx = 0U;
+    if (line > 0U) {
+        line_idx = min_u64(static_cast(u64, line - 1U), line_count - 1U);
+    }
+    u64 line_start = 0U;
+    if (buffer_line_start(buffer, line_idx, &line_start) != STATUS_OK) {
+        return 0U;
+    }
+    u64 offset = line_start;
+    if (column > 1U) {
+        offset += static_cast(u64, column - 1U);
+    }
+    return min_u64(offset, buffer_total_bytes(buffer));
+}
+
+/**
+ * accept a grep picker item by opening its path (optionally split) and jumping to (line, col).
+ *
+ * @param workspace active workspace, must not be null.
+ * @param frame per-frame arena for copying the item path, must not be null.
+ * @param item selected grep item, must not be null.
+ * @param open_split true to open the target file in a split window.
+ * @param kind split orientation used when open_split is true.
+ * @return success on completion or non-fatal open failure, or an OOM or jump error.
+ */
+static ExecStatus accept_grep(
+    Workspace* workspace,
+    Arena* frame,
+    const PickerItem* item,
+    bool open_split,
+    SplitKind kind
+) {
+    ByteSlice path = picker_item_path(&workspace->picker, item);
+    u32 line = item->line;
+    u32 col = item->col;
+    ArenaMark mark = arena_mark(frame);
+    ByteSlice path_copy = slice_empty();
+    ExecStatus status = arena_copy_slice(frame, path, &path_copy);
+    picker_close(workspace);
+    if (status == STATUS_OK && path_copy.len > 0U) {
+        BufferId buffer_id = BUFFER_NULL;
+        status = ws_open_file(workspace, frame, path_copy, &buffer_id);
+        if (status != STATUS_OK) {
+            if (status != STATUS_ERR_OOM) {
+                ws_set_message(workspace, "open failed");
+                status = STATUS_OK;
+            }
+        } else {
+            const Buffer* buf = ws_buffer_const(workspace, buffer_id)->buf;
+            u64 offset = resolve_line_col_offset(buf, line, col);
+            if (open_split) {
+                status = ws_split(
+                    workspace, session_focus(workspace->session), kind, buffer_id, nullptr
+                );
+                if (status == STATUS_OK) {
+                    status = lcmd_jump_to(workspace, offset);
+                }
+            } else {
+                status = lcmd_jump_buffer(workspace, buffer_id, offset);
+            }
+        }
+    }
+    arena_rewind(frame, mark);
+    return status;
+}
+
+/**
  * accept a file picker item by opening its path in the current view or a new split.
  *
  * @param workspace active workspace, must not be null.
@@ -621,6 +707,8 @@ static ExecStatus accept_selection(
         return accept_grammar(workspace, frame, item);
     case PICKER_LOCATIONS:
         return accept_location(workspace, frame, item, open_split, kind);
+    case PICKER_GREP:
+        return accept_grep(workspace, frame, item, open_split, kind);
     case PICKER_FILES:
         return accept_file(workspace, frame, item, open_split, kind);
     }
@@ -931,8 +1019,14 @@ static ExecStatus handle_edit_key(PickerState* picker, KeyChord chord) {
     assert(workspace != nullptr);
     assert(frame != nullptr);
     assert(event != nullptr);
+    bool is_grep = workspace->picker.kind == PICKER_GREP;
     if (event->kind == INPUT_EVENT_PASTE_CHUNK) {
-        return handle_paste_chunk(&workspace->picker, frame, event->as.data.bytes);
+        u64 old_len = byte_buffer_length(workspace->picker.query);
+        TRY(handle_paste_chunk(&workspace->picker, frame, event->as.data.bytes));
+        if (is_grep && byte_buffer_length(workspace->picker.query) != old_len) {
+            return grep_restart_query(workspace, frame, byte_buffer_slice(workspace->picker.query));
+        }
+        return STATUS_OK;
     }
     if (event->kind != INPUT_EVENT_KEY) {
         return STATUS_OK;
@@ -944,5 +1038,10 @@ static ExecStatus handle_edit_key(PickerState* picker, KeyChord chord) {
     if (handled) {
         return STATUS_OK;
     }
-    return handle_edit_key(&workspace->picker, chord);
+    u64 old_len = byte_buffer_length(workspace->picker.query);
+    TRY(handle_edit_key(&workspace->picker, chord));
+    if (is_grep && byte_buffer_length(workspace->picker.query) != old_len) {
+        return grep_restart_query(workspace, frame, byte_buffer_slice(workspace->picker.query));
+    }
+    return STATUS_OK;
 }

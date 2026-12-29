@@ -211,6 +211,7 @@ typedef struct {
 } WsSubs;
 
 struct ScriptBridge;
+struct GrepJob;
 
 /**
  * internal workspace definition owning opaque session, message log, modal state, jobs, and UI.
@@ -221,6 +222,7 @@ struct Workspace {
     CommandRegistry* commands;
     OverlayStack* overlays;
     struct ScriptBridge* script;
+    struct GrepJob* grep;
     WsSubs subs;
     Session* session;
     MsgLog* msg_log;

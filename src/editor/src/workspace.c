@@ -25,6 +25,7 @@
 #include "filter.h"
 #include "gitsigns.h"
 #include "grammar_install.h"
+#include "grep.h"
 #include "inspect.h"
 #include "job.h"
 #include "keymap.h"
@@ -1736,6 +1737,7 @@ void ws_destroy(Workspace* workspace) {
     grammar_registry_destroy(workspace->grammars);
     workspace->grammars = nullptr;
     job_cancel(workspace);
+    grep_cancel(workspace);
     filter_destroy(workspace);
     ginst_destroy(&workspace->ginst);
     gsigns_destroy(&workspace->gsigns);
@@ -1809,6 +1811,7 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(cmd_reg_create(workspace->allocator, &workspace->commands));
     TRY(ex_register_builtins(workspace->commands));
     TRY(inspect_register(workspace->commands, workspace));
+    TRY(grep_register(workspace->commands, workspace));
     TRY(script_bridge_register(workspace->commands, workspace));
     TRY(overlay_stack_create(workspace->allocator, &workspace->overlays));
     TRY(overlay_register_ws(workspace));

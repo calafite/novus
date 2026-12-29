@@ -13,6 +13,7 @@
 #include "term/input.h"
 
 typedef struct Workspace Workspace;
+typedef struct PickerPreviewCache PickerPreviewCache;
 
 typedef enum : u8 {
     PICKER_FILES = 0,
@@ -22,6 +23,7 @@ typedef enum : u8 {
     PICKER_ACTIONS,
     PICKER_KEYHELP,
     PICKER_GRAMMARS,
+    PICKER_GREP,
 } PickerKind;
 
 typedef struct {
@@ -31,6 +33,8 @@ typedef struct {
     u32 path_len;
     u32 buffer_id;
     u64 pos;
+    u32 line;
+    u32 col;
 } PickerItem;
 
 typedef struct {
@@ -48,6 +52,7 @@ typedef struct {
     ByteBuffer* matches;
     u32 selected;
     u32 scroll_top;
+    PickerPreviewCache* preview;
 } PickerState;
 
 /**

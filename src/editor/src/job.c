@@ -9,6 +9,7 @@
 #include "buffer/undo.h"
 #include "core/fs.h"
 #include "core/types.h"
+#include "grep.h"
 #include "search.h"
 #include "structural.h"
 #include "workspace_internal.h"
@@ -80,7 +81,10 @@
 [[nodiscard]] bool editor_has_jobs(const Workspace* workspace) {
     assert(workspace != nullptr);
 
-    return workspace->job.kind != JOB_NONE;
+    if (workspace->job.kind != JOB_NONE) {
+        return true;
+    }
+    return grep_is_active(workspace);
 }
 
 /**
@@ -96,6 +100,9 @@
 [[nodiscard]] ExecStatus editor_run_jobs(Workspace* workspace, u64 now_ns, u64 budget_ns) {
     assert(workspace != nullptr);
 
+    if (grep_is_active(workspace)) {
+        TRY(grep_step(workspace, now_ns, budget_ns));
+    }
     const RegexBudget budget = slice_budget(workspace, now_ns, budget_ns);
     switch (workspace->job.kind) {
     case JOB_NONE:

@@ -275,12 +275,14 @@ typedef struct {
  *
  * @param workspace active workspace supplying picker state and theme.
  * @param grid destination cell grid.
+ * @param frame per-frame scratch arena used for preview reads.
  * @param out_cursor output receiving the query cursor position.
  * @return success on completion, or a grid or hit-map error.
  */
 [[nodiscard]] ExecStatus render_picker_box(
     Workspace* workspace,
     CellGrid* grid,
+    Arena* frame,
     RenderCursor* out_cursor
 );
 

@@ -294,6 +294,26 @@ void fs_close(i32 descriptor);
 [[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, ByteBuffer* out_data);
 
 /**
+ * read up to max_bytes from the start of a regular file into out_data.
+ *
+ * rewinds the scratch arena after opening the file. fails on non-regular files.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path non-empty path to the regular file
+ * @param max_bytes maximum number of bytes to read from the beginning of the file
+ * @param out_data non-null buffer cleared and populated with the file prefix
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for empty path or non-regular
+ * file, STATUS_ERR_NOT_FOUND when missing, STATUS_ERR_OOM on buffer growth failure, or
+ * STATUS_ERR_IO on open, fstat, or read failure
+ */
+[[nodiscard]] ExecStatus fs_read_prefix(
+    Arena* scratch,
+    ByteSlice path,
+    u64 max_bytes,
+    ByteBuffer* out_data
+);
+
+/**
  * compute the default rc configuration file path from XDG_CONFIG_HOME or HOME.
  *
  * @param out_path non-null buffer receiving the resolved path

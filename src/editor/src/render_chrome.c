@@ -13,6 +13,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "picker.h"
+#include "picker_preview.h"
 #include "tree.h"
 #include "term/grid.h"
 #include "text/grapheme.h"
@@ -58,12 +59,19 @@ typedef struct {
     CellColor background;
 } HlineSpec;
 
+static constexpr u16 PICKER_PREVIEW_MIN_W = 72U;
+
 typedef struct {
     u16 box_x;
     u16 box_y;
     u16 box_w;
     u16 box_h;
     u16 inner_w;
+    u16 list_w;
+    u16 sep_x;
+    u16 preview_x;
+    u16 preview_w;
+    bool split_preview;
     u32 match_count;
     u32 list_rows;
 } PickerBox;
@@ -528,6 +536,8 @@ typedef struct {
         return slice_from_cstr(" Keys (");
     case PICKER_GRAMMARS:
         return slice_from_cstr(" Grammars (");
+    case PICKER_GREP:
+        return slice_from_cstr(" Grep (");
     }
     return slice_empty();
 }
@@ -786,6 +796,7 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
     ByteSlice query = byte_buffer_slice(picker->query);
     u16 inner_x = narrow_u16(static_cast(u32, box->box_x) + 1U);
     u16 right_x = narrow_u16(static_cast(u32, box->box_x) + box->box_w - 1U);
+    u16 list_w = box->list_w;
 
     for (u32 offset = 0U; offset < box->list_rows; offset += 1U) {
         u16 row = narrow_u16(static_cast(u32, box->box_y) + 3U + offset);
@@ -800,7 +811,7 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
             ItemRowSpec item = {
                 .row = row,
                 .start_col = inner_x,
-                .width = box->inner_w,
+                .width = list_w,
                 .label = label,
                 .query = query,
                 .selected = index == picker->selected,
@@ -808,10 +819,20 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
                 .theme = theme,
             };
             TRY(draw_picker_item(grid, &item));
-            ViewRect cells = { .x = inner_x, .y = row, .w = box->inner_w, .h = 1U };
+            ViewRect cells = { .x = inner_x, .y = row, .w = list_w, .h = 1U };
             TRY(hit_map_push(workspace->mouse.hits, cells, HIT_PICKER_ITEM, index));
         } else {
-            TRY(render_fill_spaces(grid, row, inner_x, box->inner_w, picker_style));
+            TRY(render_fill_spaces(grid, row, inner_x, list_w, picker_style));
+        }
+        if (box->split_preview) {
+            CellPutSpec sep = {
+                .row = row,
+                .column = box->sep_x,
+                .cluster = vbar,
+                .width = 1U,
+                .style = border_style,
+            };
+            TRY(cell_grid_put(grid, sep));
         }
         CellPutSpec right = {
             .row = row, .column = right_x, .cluster = vbar, .width = 1U, .style = border_style
@@ -822,16 +843,101 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
 }
 
 /**
+ * draw a tee junction glyph on a horizontal picker divider row.
+ *
+ * @param grid destination cell grid.
+ * @param row row index of the horizontal border.
+ * @param column column index of the split separator.
+ * @param glyph UTF-8 box-drawing tee glyph.
+ * @param theme active color theme.
+ * @return success on completion, or a grid write error.
+ */
+[[nodiscard]] static ExecStatus draw_split_tee(
+    CellGrid* grid,
+    u16 row,
+    u16 column,
+    const char* glyph,
+    const Theme* theme
+) {
+    CellStyle style = {
+        .foreground = theme_role_color(theme, THEME_ROLE_PICKER_BORDER_FG),
+        .background = theme_role_color(theme, THEME_ROLE_PICKER_BG),
+        .attrs = 0U,
+    };
+    CellPutSpec put = {
+        .row = row,
+        .column = column,
+        .cluster = slice_from_cstr(glyph),
+        .width = 1U,
+        .style = style,
+    };
+    return cell_grid_put(grid, put);
+}
+
+/**
+ * compute framed picker box dimensions and optional split preview geometry.
+ *
+ * @param workspace active workspace supplying viewport size and picker selection.
+ * @param match_count current number of filtered matches.
+ * @param list_rows number of visible candidate rows inside the box.
+ * @return populated picker box geometry descriptor.
+ */
+[[nodiscard]] static PickerBox compute_picker_box(
+    const Workspace* workspace,
+    u32 match_count,
+    u32 list_rows
+) {
+    u16 box_w = narrow_u16(max_u32(
+        12U,
+        min_u32(workspace->view_dims.cols, (static_cast(u32, workspace->view_dims.cols) * 4U) / 5U)
+    ));
+    u16 box_h = narrow_u16(max_u32(
+        5U,
+        min_u32(workspace->view_dims.rows, (static_cast(u32, workspace->view_dims.rows) * 4U) / 5U)
+    ));
+    u16 box_x = narrow_u16((static_cast(u32, workspace->view_dims.cols) - box_w) / 2U);
+    u16 box_y = narrow_u16((static_cast(u32, workspace->view_dims.rows) - box_h) / 2U);
+    u16 inner_w = narrow_u16(static_cast(u32, box_w) - 2U);
+    bool split_preview = box_w >= PICKER_PREVIEW_MIN_W && picker_preview_has_target(workspace);
+    u16 list_w = inner_w;
+    u16 sep_x = 0U;
+    u16 preview_x = 0U;
+    u16 preview_w = 0U;
+    if (split_preview) {
+        list_w = narrow_u16(static_cast(u32, inner_w) / 2U);
+        sep_x = narrow_u16(static_cast(u32, box_x) + 1U + list_w);
+        preview_x = narrow_u16(static_cast(u32, sep_x) + 1U);
+        preview_w = narrow_u16(static_cast(u32, inner_w) - list_w - 1U);
+    }
+    return (PickerBox){
+        .box_x = box_x,
+        .box_y = box_y,
+        .box_w = box_w,
+        .box_h = box_h,
+        .inner_w = inner_w,
+        .list_w = list_w,
+        .sep_x = sep_x,
+        .preview_x = preview_x,
+        .preview_w = preview_w,
+        .split_preview = split_preview,
+        .match_count = match_count,
+        .list_rows = list_rows,
+    };
+}
+
+/**
  * render the fuzzy picker overlay centered over the workspace grid.
  *
  * @param workspace active workspace supplying picker state and theme.
  * @param grid destination cell grid.
+ * @param frame per-frame scratch arena used for preview reads.
  * @param out_cursor output receiving the query cursor position.
  * @return success on completion, or a grid or hit-map error.
  */
 [[nodiscard]] ExecStatus render_picker_box(
     Workspace* workspace,
     CellGrid* grid,
+    Arena* frame,
     RenderCursor* out_cursor
 ) {
     PickerState* picker = &workspace->picker;
@@ -841,23 +947,7 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
     if (workspace->view_dims.rows < 5U || workspace->view_dims.cols < 12U) {
         return render_picker_compact(workspace, grid, out_cursor);
     }
-    u16 box_w = narrow_u16(max_u32(
-        12U,
-        min_u32(workspace->view_dims.cols, (static_cast(u32, workspace->view_dims.cols) * 4U) / 5U)
-    ));
-    u16 box_h = narrow_u16(max_u32(
-        5U,
-        min_u32(workspace->view_dims.rows, (static_cast(u32, workspace->view_dims.rows) * 4U) / 5U)
-    ));
-    PickerBox box = {
-        .box_x = narrow_u16((static_cast(u32, workspace->view_dims.cols) - box_w) / 2U),
-        .box_y = narrow_u16((static_cast(u32, workspace->view_dims.rows) - box_h) / 2U),
-        .box_w = box_w,
-        .box_h = box_h,
-        .inner_w = narrow_u16(static_cast(u32, box_w) - 2U),
-        .match_count = match_count,
-        .list_rows = list_rows,
-    };
+    PickerBox box = compute_picker_box(workspace, match_count, list_rows);
     const Theme* theme = workspace->theme;
     TRY(draw_picker_top(grid, &box, picker, theme));
     TRY(draw_picker_query_row(workspace, &box, grid, out_cursor));
@@ -872,6 +962,16 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
     };
     TRY(draw_picker_hline(grid, &mid));
     TRY(draw_picker_rows(workspace, &box, grid));
+    if (box.split_preview) {
+        PickerPreviewRect prect = {
+            .x = box.preview_x,
+            .y = narrow_u16(static_cast(u32, box.box_y) + 3U),
+            .w = box.preview_w,
+            .h = narrow_u16(box.list_rows),
+        };
+        TRY(picker_preview_draw(workspace, grid, frame, prect));
+        TRY(draw_split_tee(grid, mid.row, box.sep_x, "\xE2\x94\xAC", theme));
+    }
     HlineSpec bottom = {
         .row = narrow_u16(static_cast(u32, box.box_y) + box.box_h - 1U),
         .box_x = box.box_x,
@@ -881,7 +981,11 @@ static void clamp_picker_scroll(PickerState* picker, u32 match_count, u32 list_r
         .foreground = theme_role_color(theme, THEME_ROLE_PICKER_BORDER_FG),
         .background = theme_role_color(theme, THEME_ROLE_PICKER_BG),
     };
-    return draw_picker_hline(grid, &bottom);
+    TRY(draw_picker_hline(grid, &bottom));
+    if (box.split_preview) {
+        return draw_split_tee(grid, bottom.row, box.sep_x, "\xE2\x94\xB4", theme);
+    }
+    return STATUS_OK;
 }
 
 /**

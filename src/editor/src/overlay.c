@@ -313,9 +313,8 @@ bool overlay_stack_dismiss_top(OverlayStack* stack) {
  * @return execution status from picker rendering.
  */
 [[nodiscard]] static ExecStatus picker_render(void* context, CellGrid* grid, Arena* frame) {
-    static_cast(void, frame);
     Workspace* workspace = static_cast(Workspace*, context);
-    return render_picker_box(workspace, grid, &workspace->overlay_cursor);
+    return render_picker_box(workspace, grid, frame, &workspace->overlay_cursor);
 }
 
 /**

@@ -652,10 +652,11 @@ static void sort_matches(const PickerItem* items, PickerMatch* matches, u32 coun
     u32 count = picker_item_count(picker);
     ByteSlice query = byte_buffer_slice(picker->query);
     const PickerItem* items = reinterpret_cast(const PickerItem*, byte_buffer_data(picker->items));
+    bool bypass_fuzzy = picker->kind == PICKER_GREP;
     for (u32 index = 0; index < count; index += 1U) {
         ByteSlice label = picker_item_label(picker, &items[index]);
         MatchOutput output = { 0 };
-        if (query.len == 0) {
+        if (bypass_fuzzy || query.len == 0) {
             TRY(picker_ensure_buf(&picker->matches, picker->allocator));
             PickerMatch rec = { .item_idx = index, .score = 0 };
             TRY(picker_append_raw(picker->matches, &rec, static_cast(u64, sizeof(rec))));
@@ -665,7 +666,7 @@ static void sort_matches(const PickerItem* items, PickerMatch* matches, u32 coun
             TRY(picker_append_raw(picker->matches, &rec, static_cast(u64, sizeof(rec))));
         }
     }
-    if (query.len > 0) {
+    if (!bypass_fuzzy && query.len > 0) {
         u32 match_count = picker_match_count(picker);
         if (match_count >= 2U) {
             sort_matches(

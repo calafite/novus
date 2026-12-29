@@ -505,6 +505,9 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
     if (action == ACT_PICKER_FILES) {
         return editor_open_files(context, dispatch);
     }
+    if (action == ACT_PICKER_GREP) {
+        return editor_open_grep(context, dispatch);
+    }
     if (action == ACT_LSP_COMPLETE) {
         return comp_open(context->ws, true);
     }

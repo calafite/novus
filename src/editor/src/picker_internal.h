@@ -48,3 +48,51 @@
  * @return success on completion, or an allocation error.
  */
 [[nodiscard]] ExecStatus picker_refilter(PickerState* picker);
+
+typedef struct PickerWalk PickerWalk;
+
+/**
+ * allocate an incremental .gitignore-aware recursive directory walker rooted at root_dir.
+ *
+ * leaves out_walk set to null on error.
+ *
+ * @param allocator allocator owning walker buffers and ignore rule sets.
+ * @param root_dir directory root to traverse; empty or "." walks the current directory.
+ * @param out_walk non-null output receiving the created walker handle.
+ * @return success on completion, or an allocation error.
+ */
+[[nodiscard]] ExecStatus picker_walk_create(
+    Allocator allocator,
+    ByteSlice root_dir,
+    PickerWalk** out_walk
+);
+
+/**
+ * release all buffers and ignore rule sets owned by walk.
+ *
+ * safely ignores a null pointer.
+ *
+ * @param walk walker handle to destroy, or null for a no-op.
+ */
+void picker_walk_destroy(PickerWalk* walk);
+
+/**
+ * advance walk until the next non-ignored regular file is found or traversal finishes.
+ *
+ * returned slices remain valid only until the next call to picker_walk_next_file or
+ * picker_walk_destroy.
+ *
+ * @param walk non-null walker handle.
+ * @param scratch non-null temporary arena for filesystem probes.
+ * @param out_rel non-null output receiving the relative path slice.
+ * @param out_path non-null output receiving the openable filesystem path slice.
+ * @param out_done non-null output set true when no more files remain.
+ * @return success on completion, or a fatal root listing, overflow, or allocation error.
+ */
+[[nodiscard]] ExecStatus picker_walk_next_file(
+    PickerWalk* walk,
+    Arena* scratch,
+    ByteSlice* out_rel,
+    ByteSlice* out_path,
+    bool* out_done
+);

@@ -29,9 +29,8 @@ typedef struct {
     u32 depth;
 } DirWorkItem;
 
-typedef struct {
-    ByteBuffer* strings;
-    ByteBuffer* items;
+struct PickerWalk {
+    ByteBuffer* root_buf;
     ByteBuffer* work_str;
     ByteBuffer* work_stack;
     ByteBuffer* pending_dirs;
@@ -46,11 +45,13 @@ typedef struct {
     IgnoreSet* level_sets[PICKER_MAX_DEPTH + 1U];
     u32 level_prefix_len[PICKER_MAX_DEPTH + 1U];
     u32 active_levels;
-    u32 file_count;
+    u32 cur_depth;
+    u64 entry_idx;
+    u64 entry_count;
+    bool in_dir;
     bool custom_root;
     Allocator allocator;
-    ByteSlice walk_root;
-} FileWalkCtx;
+};
 
 typedef struct {
     ByteBuffer* cfg_dir;
@@ -237,14 +238,56 @@ static bool is_gitignored(
 }
 
 /**
- * initialize all reusable buffers owned by a recursive file walk context.
+ * destroy stacked gitignore sets down to target_depth.
  *
- * @param walk file walk context to initialize, must not be null.
+ * @param walk walker owning the ignore set stack, must not be null.
+ * @param target_depth number of active directory levels to retain.
  */
-static ExecStatus file_walk_init(FileWalkCtx* walk, Allocator allocator) {
-    *walk = (FileWalkCtx){ .allocator = allocator };
-    TRY(byte_buffer_create(allocator, 0, &walk->strings));
-    TRY(byte_buffer_create(allocator, 0, &walk->items));
+static void walk_pop_levels(PickerWalk* walk, u32 target_depth) {
+    while (walk->active_levels > target_depth) {
+        walk->active_levels -= 1U;
+        ignore_set_destroy(walk->level_sets[walk->active_levels]);
+        walk->level_sets[walk->active_levels] = nullptr;
+    }
+}
+
+/**
+ * release all buffers and ignore rule sets owned by walk.
+ *
+ * safely ignores a null pointer.
+ *
+ * @param walk walker handle to destroy, or null for a no-op.
+ */
+void picker_walk_destroy(PickerWalk* walk) {
+    if (walk == nullptr) {
+        return;
+    }
+    Allocator allocator = walk->allocator;
+    walk_pop_levels(walk, 0U);
+    byte_buffer_destroy(walk->gi_data);
+    byte_buffer_destroy(walk->gi_path);
+    byte_buffer_destroy(walk->open_buf);
+    byte_buffer_destroy(walk->rel_buf);
+    byte_buffer_destroy(walk->cur_rel_buf);
+    byte_buffer_destroy(walk->dir_buf);
+    byte_buffer_destroy(walk->entries);
+    byte_buffer_destroy(walk->names);
+    byte_buffer_destroy(walk->pending_dirs);
+    byte_buffer_destroy(walk->work_stack);
+    byte_buffer_destroy(walk->work_str);
+    byte_buffer_destroy(walk->root_buf);
+    allocator_delete(allocator, PickerWalk, walk);
+}
+
+/**
+ * allocate buffers backing a recursive directory walker.
+ *
+ * @param walk newly allocated walker handle, must not be null.
+ * @param allocator allocator backing all owned buffers.
+ * @return success on completion, or an allocation error.
+ */
+static ExecStatus walk_alloc_bufs(PickerWalk* walk, Allocator allocator) {
+    TRY(byte_buffer_create(allocator, 0, &walk->root_buf));
     TRY(byte_buffer_create(allocator, 0, &walk->work_str));
     TRY(byte_buffer_create(allocator, 0, &walk->work_stack));
     TRY(byte_buffer_create(allocator, 0, &walk->pending_dirs));
@@ -259,77 +302,109 @@ static ExecStatus file_walk_init(FileWalkCtx* walk, Allocator allocator) {
 }
 
 /**
- * destroy stacked gitignore sets down to target_depth.
+ * allocate an incremental .gitignore-aware recursive directory walker rooted at root_dir.
  *
- * @param walk file walk context owning the ignore set stack, must not be null.
- * @param target_depth number of active directory levels to retain.
+ * leaves out_walk set to null on error.
+ *
+ * @param allocator allocator owning walker buffers and ignore rule sets.
+ * @param root_dir directory root to traverse; empty or "." walks the current directory.
+ * @param out_walk non-null output receiving the created walker handle.
+ * @return success on completion, or an allocation error.
  */
-static void file_walk_pop_levels(FileWalkCtx* walk, u32 target_depth) {
-    while (walk->active_levels > target_depth) {
-        walk->active_levels -= 1U;
-        ignore_set_destroy(walk->level_sets[walk->active_levels]);
-        walk->level_sets[walk->active_levels] = nullptr;
+[[nodiscard]] ExecStatus picker_walk_create(
+    Allocator allocator,
+    ByteSlice root_dir,
+    PickerWalk** out_walk
+) {
+    assert(out_walk != nullptr);
+    *out_walk = nullptr;
+    while (root_dir.len > 1U && root_dir.ptr[root_dir.len - 1U] == '/') {
+        root_dir = slice_take(root_dir, root_dir.len - 1U);
     }
+    bool is_default_root = root_dir.len == 0;
+    if (!is_default_root && root_dir.len == 1U) {
+        is_default_root = root_dir.ptr[0] == '.';
+    }
+    PickerWalk* walk = nullptr;
+    TRY(allocator_new(allocator, PickerWalk, &walk));
+    walk->allocator = allocator;
+    walk->custom_root = !is_default_root;
+    ExecStatus status = walk_alloc_bufs(walk, allocator);
+    ByteSlice chosen = SLICE_LIT(".");
+    if (walk->custom_root) {
+        chosen = root_dir;
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(walk->root_buf, chosen);
+    }
+    if (status == STATUS_OK) {
+        status = push_work_dir(walk->work_str, walk->work_stack, slice_empty(), 0);
+    }
+    if (status != STATUS_OK) {
+        picker_walk_destroy(walk);
+        return status;
+    }
+    *out_walk = walk;
+    return STATUS_OK;
 }
 
 /**
- * release all temporary buffers and ignore sets owned by a file walk context.
+ * push queued subdirectories onto work_stack in reverse lexicographic order.
  *
- * @param walk file walk context to tear down, must not be null.
+ * @param walk active walker handle, must not be null.
+ * @return success on completion, or an allocation error.
  */
-static void file_walk_destroy(FileWalkCtx* walk) {
-    file_walk_pop_levels(walk, 0U);
-    byte_buffer_destroy(walk->gi_data);
-    byte_buffer_destroy(walk->gi_path);
-    byte_buffer_destroy(walk->open_buf);
-    byte_buffer_destroy(walk->rel_buf);
-    byte_buffer_destroy(walk->cur_rel_buf);
-    byte_buffer_destroy(walk->dir_buf);
-    byte_buffer_destroy(walk->entries);
-    byte_buffer_destroy(walk->names);
-    byte_buffer_destroy(walk->pending_dirs);
-    byte_buffer_destroy(walk->work_stack);
-    byte_buffer_destroy(walk->work_str);
-    byte_buffer_destroy(walk->items);
-    byte_buffer_destroy(walk->strings);
+static ExecStatus walk_flush_pending_dirs(PickerWalk* walk) {
+    u64 dir_count = byte_buffer_length(walk->pending_dirs) / static_cast(u64, sizeof(DirWorkItem));
+    const DirWorkItem* pending =
+        reinterpret_cast(const DirWorkItem*, byte_buffer_data(walk->pending_dirs));
+    for (u64 index = dir_count; index > 0; index -= 1U) {
+        TRY(picker_append_raw(
+            walk->work_stack, &pending[index - 1U], static_cast(u64, sizeof(DirWorkItem))
+        ));
+    }
+    byte_buffer_clear(walk->pending_dirs);
+    walk->in_dir = false;
+    return STATUS_OK;
 }
 
 /**
- * filter and record a single directory entry discovered during recursive file traversal.
+ * filter one directory entry, queueing non-ignored subdirectories and yielding regular files.
  *
- * @param walk file walk context storing buffers, ignore rules, and results, must not be null.
+ * @param walk active walker handle, must not be null.
  * @param scratch temporary arena used for symlink and stat checks, must not be null.
  * @param entry directory entry metadata to process, must not be null.
- * @param depth recursion depth of the parent directory.
+ * @param out_yielded non-null flag set true when rel_buf/open_buf hold a regular file.
  * @return success on completion, or an OOM or buffer overflow error.
  */
-static ExecStatus file_walk_handle_entry(
-    FileWalkCtx* walk,
+static ExecStatus walk_handle_entry(
+    PickerWalk* walk,
     Arena* scratch,
     const FsDirEntry* entry,
-    u32 depth
+    bool* out_yielded
 ) {
+    *out_yielded = false;
     ByteSlice name = slice_empty();
     if (entry->name_len > 0U) {
         name = slice_from_parts(byte_buffer_data(walk->names) + entry->name_off, entry->name_len);
     }
-    ByteSlice cur_rel = byte_buffer_slice(walk->cur_rel_buf);
-    TRY(join_path_parts(walk->rel_buf, cur_rel, name));
+    TRY(join_path_parts(walk->rel_buf, byte_buffer_slice(walk->cur_rel_buf), name));
     ByteSlice rel_slice = byte_buffer_slice(walk->rel_buf);
     ByteSlice open_slice = rel_slice;
     if (walk->custom_root) {
-        TRY(join_path_parts(walk->open_buf, walk->walk_root, rel_slice));
+        TRY(join_path_parts(walk->open_buf, byte_buffer_slice(walk->root_buf), rel_slice));
         open_slice = byte_buffer_slice(walk->open_buf);
     }
-
     if (entry->is_dir) {
         if (slice_eq(name, SLICE_LIT(".git")) || slice_eq(name, SLICE_LIT(".cache"))) {
             return STATUS_OK;
         }
-        if (is_gitignored(walk->level_sets, walk->level_prefix_len, depth, rel_slice, true)) {
+        if (is_gitignored(
+                walk->level_sets, walk->level_prefix_len, walk->cur_depth, rel_slice, true
+            )) {
             return STATUS_OK;
         }
-        if (depth >= PICKER_MAX_DEPTH) {
+        if (walk->cur_depth >= PICKER_MAX_DEPTH) {
             return STATUS_OK;
         }
         ArenaMark sym_mark = arena_mark(scratch);
@@ -342,10 +417,11 @@ static ExecStatus file_walk_handle_entry(
         if (sym_status != STATUS_OK || is_link) {
             return STATUS_OK;
         }
-        return push_work_dir(walk->work_str, walk->pending_dirs, rel_slice, depth + 1U);
+        return push_work_dir(walk->work_str, walk->pending_dirs, rel_slice, walk->cur_depth + 1U);
     }
-
-    if (is_gitignored(walk->level_sets, walk->level_prefix_len, depth, rel_slice, false)) {
+    if (is_gitignored(
+            walk->level_sets, walk->level_prefix_len, walk->cur_depth, rel_slice, false
+        )) {
         return STATUS_OK;
     }
     ArenaMark stat_mark = arena_mark(scratch);
@@ -358,21 +434,25 @@ static ExecStatus file_walk_handle_entry(
     if (stat_status != STATUS_OK || !file_stat.is_reg) {
         return STATUS_OK;
     }
-    TRY(push_file_item(walk->strings, walk->items, rel_slice, open_slice, !walk->custom_root));
-    walk->file_count += 1U;
+    *out_yielded = true;
     return STATUS_OK;
 }
 
 /**
- * list one directory, load its gitignore rules, collect files, and push child dirs onto the stack.
+ * pop the next directory from work_stack, list its entries, and load its .gitignore rules.
  *
- * @param walk file walk context storing buffers, ignore rules, and results, must not be null.
- * @param scratch temporary arena used for directory listing and stat calls, must not be null.
- * @param current directory work item popped from work_stack.
+ * @param walk active walker handle, must not be null.
+ * @param scratch temporary arena used for directory listing and gitignore reads, must not be null.
  * @return success on completion or non-fatal child directory error, or a fatal walk error.
  */
-static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWorkItem current) {
-    file_walk_pop_levels(walk, current.depth);
+static ExecStatus walk_enter_next_dir(PickerWalk* walk, Arena* scratch) {
+    u64 new_len = byte_buffer_length(walk->work_stack) - static_cast(u64, sizeof(DirWorkItem));
+    u64 item_idx = new_len / static_cast(u64, sizeof(DirWorkItem));
+    DirWorkItem current =
+        reinterpret_cast(const DirWorkItem*, byte_buffer_data(walk->work_stack))[item_idx];
+    TRY(byte_buffer_resize(walk->work_stack, new_len));
+
+    walk_pop_levels(walk, current.depth);
     byte_buffer_clear(walk->cur_rel_buf);
     if (current.rel_len > 0) {
         ByteSlice rel_part =
@@ -380,16 +460,15 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
         TRY(byte_buffer_append(walk->cur_rel_buf, rel_part));
     }
     ByteSlice cur_rel = byte_buffer_slice(walk->cur_rel_buf);
-    ByteSlice dir_path = walk->walk_root;
+    ByteSlice dir_path = byte_buffer_slice(walk->root_buf);
     if (current.rel_len > 0) {
         if (!walk->custom_root) {
             dir_path = cur_rel;
         } else {
-            TRY(join_path_parts(walk->dir_buf, walk->walk_root, cur_rel));
+            TRY(join_path_parts(walk->dir_buf, byte_buffer_slice(walk->root_buf), cur_rel));
             dir_path = byte_buffer_slice(walk->dir_buf);
         }
     }
-
     ArenaMark list_mark = arena_mark(scratch);
     ExecStatus list_status = fs_list_dir(scratch, dir_path, walk->names, walk->entries);
     arena_rewind(scratch, list_mark);
@@ -399,7 +478,6 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
         }
         return STATUS_OK;
     }
-
     assert(current.depth == walk->active_levels);
     assert(current.depth <= PICKER_MAX_DEPTH);
     TRY(ignore_set_create(walk->allocator, &walk->level_sets[current.depth]));
@@ -412,26 +490,68 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
     TRY(load_level_gitignore(
         walk->level_sets[current.depth], scratch, dir_path, walk->gi_path, walk->gi_data
     ));
-
     byte_buffer_clear(walk->pending_dirs);
-    u64 count = byte_buffer_length(walk->entries) / static_cast(u64, sizeof(FsDirEntry));
-    const FsDirEntry* recs = reinterpret_cast(const FsDirEntry*, byte_buffer_data(walk->entries));
-    for (u64 index = 0; index < count; index += 1U) {
-        if (walk->file_count >= PICKER_MAX_FILES) {
-            break;
-        }
-        TRY(file_walk_handle_entry(walk, scratch, &recs[index], current.depth));
-    }
-
-    u64 dir_count = byte_buffer_length(walk->pending_dirs) / static_cast(u64, sizeof(DirWorkItem));
-    const DirWorkItem* pending =
-        reinterpret_cast(const DirWorkItem*, byte_buffer_data(walk->pending_dirs));
-    for (u64 index = dir_count; index > 0; index -= 1U) {
-        TRY(picker_append_raw(
-            walk->work_stack, &pending[index - 1U], static_cast(u64, sizeof(DirWorkItem))
-        ));
-    }
+    walk->cur_depth = current.depth;
+    walk->entry_idx = 0U;
+    walk->entry_count = byte_buffer_length(walk->entries) / static_cast(u64, sizeof(FsDirEntry));
+    walk->in_dir = true;
     return STATUS_OK;
+}
+
+/**
+ * advance walk until the next non-ignored regular file is found or traversal finishes.
+ *
+ * @param walk non-null walker handle.
+ * @param scratch non-null temporary arena for filesystem probes.
+ * @param out_rel non-null output receiving the relative path slice.
+ * @param out_path non-null output receiving the openable filesystem path slice.
+ * @param out_done non-null output set true when no more files remain.
+ * @return success on completion, or a fatal root listing, overflow, or allocation error.
+ */
+[[nodiscard]] ExecStatus picker_walk_next_file(
+    PickerWalk* walk,
+    Arena* scratch,
+    ByteSlice* out_rel,
+    ByteSlice* out_path,
+    bool* out_done
+) {
+    assert(walk != nullptr);
+    assert(scratch != nullptr);
+    assert(out_rel != nullptr);
+    assert(out_path != nullptr);
+    assert(out_done != nullptr);
+    *out_rel = slice_empty();
+    *out_path = slice_empty();
+    *out_done = false;
+    while (true) {
+        if (!walk->in_dir) {
+            if (byte_buffer_length(walk->work_stack) == 0) {
+                *out_done = true;
+                return STATUS_OK;
+            }
+            TRY(walk_enter_next_dir(walk, scratch));
+            continue;
+        }
+        if (walk->entry_idx >= walk->entry_count) {
+            TRY(walk_flush_pending_dirs(walk));
+            continue;
+        }
+        const FsDirEntry* recs =
+            reinterpret_cast(const FsDirEntry*, byte_buffer_data(walk->entries));
+        const FsDirEntry* entry = &recs[walk->entry_idx];
+        walk->entry_idx += 1U;
+        bool yielded = false;
+        TRY(walk_handle_entry(walk, scratch, entry, &yielded));
+        if (yielded) {
+            *out_rel = byte_buffer_slice(walk->rel_buf);
+            if (walk->custom_root) {
+                *out_path = byte_buffer_slice(walk->open_buf);
+            } else {
+                *out_path = *out_rel;
+            }
+            return STATUS_OK;
+        }
+    }
 }
 
 /**
@@ -449,45 +569,32 @@ static ExecStatus file_walk_visit_dir(FileWalkCtx* walk, Arena* scratch, DirWork
 ) {
     assert(workspace != nullptr);
     assert(scratch != nullptr);
-
-    while (root_dir.len > 1U && root_dir.ptr[root_dir.len - 1U] == '/') {
-        root_dir = slice_take(root_dir, root_dir.len - 1U);
-    }
-    bool is_default_root = root_dir.len == 0;
-    if (!is_default_root && root_dir.len == 1U) {
-        is_default_root = root_dir.ptr[0] == '.';
-    }
-
-    FileWalkCtx ctx = { 0 };
-    ExecStatus status = file_walk_init(&ctx, workspace->allocator);
-    ctx.custom_root = !is_default_root;
-    if (ctx.custom_root) {
-        ctx.walk_root = root_dir;
-    } else {
-        ctx.walk_root = SLICE_LIT(".");
-    }
-
+    PickerWalk* walk = nullptr;
+    TRY(picker_walk_create(workspace->allocator, root_dir, &walk));
+    ByteBuffer* strings = nullptr;
+    ByteBuffer* items = nullptr;
+    ExecStatus status = byte_buffer_create(workspace->allocator, 0, &strings);
     if (status == STATUS_OK) {
-        status = push_work_dir(ctx.work_str, ctx.work_stack, slice_empty(), 0);
+        status = byte_buffer_create(workspace->allocator, 0, &items);
     }
-    while (status == STATUS_OK && byte_buffer_length(ctx.work_stack) > 0) {
-        if (ctx.file_count >= PICKER_MAX_FILES) {
+    u32 file_count = 0U;
+    while (status == STATUS_OK && file_count < PICKER_MAX_FILES) {
+        ByteSlice rel = slice_empty();
+        ByteSlice open_path = slice_empty();
+        bool done = false;
+        status = picker_walk_next_file(walk, scratch, &rel, &open_path, &done);
+        if (status != STATUS_OK || done) {
             break;
         }
-        u64 new_len = byte_buffer_length(ctx.work_stack) - static_cast(u64, sizeof(DirWorkItem));
-        u64 item_idx = new_len / static_cast(u64, sizeof(DirWorkItem));
-        DirWorkItem current =
-            reinterpret_cast(const DirWorkItem*, byte_buffer_data(ctx.work_stack))[item_idx];
-        status = byte_buffer_resize(ctx.work_stack, new_len);
-        if (status == STATUS_OK) {
-            status = file_walk_visit_dir(&ctx, scratch, current);
-        }
+        status = push_file_item(strings, items, rel, open_path, !walk->custom_root);
+        file_count += 1U;
     }
-
+    picker_walk_destroy(walk);
     if (status == STATUS_OK) {
-        status = picker_open_list(workspace, PICKER_FILES, &ctx.strings, &ctx.items);
+        status = picker_open_list(workspace, PICKER_FILES, &strings, &items);
     }
-    file_walk_destroy(&ctx);
+    byte_buffer_destroy(items);
+    byte_buffer_destroy(strings);
     return status;
 }
 

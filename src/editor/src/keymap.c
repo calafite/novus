@@ -129,6 +129,7 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
 
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'f' }, ACT_PICKER_FILES, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'b' }, ACT_PICKER_BUFFERS, 0, 0 },
+    { KEYMAP_SPACE, { KEY_CODEPOINT, 0, '/' }, ACT_PICKER_GREP, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'd' }, ACT_PICKER_DIAGNOSTICS, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'e' }, ACT_TREE_FOCUS, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'w' }, ACT_PREFIX_WINDOW, 0, 0 },
@@ -291,6 +292,7 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "enter_command", ACT_ENTER_COMMAND, "Open the command prompt" },
     { "picker_files", ACT_PICKER_FILES, "Open the file picker" },
     { "picker_buffers", ACT_PICKER_BUFFERS, "Open the buffer picker" },
+    { "picker_grep", ACT_PICKER_GREP, "Open live workspace grep" },
     { "picker_diagnostics", ACT_PICKER_DIAGNOSTICS, "Open the diagnostics picker" },
     { "diag_next", ACT_DIAG_NEXT, "Go to the next diagnostic" },
     { "diag_prev", ACT_DIAG_PREV, "Go to the previous diagnostic" },

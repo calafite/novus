@@ -963,18 +963,54 @@ void fs_close(i32 descriptor) {
 }
 
 /**
- * read the entire contents of a regular file into out_data.
+ * read up to max_bytes from an open file descriptor into out_data.
  *
- * rewinds the scratch arena after opening the file. fails on non-regular files.
- *
- * @param scratch non-null arena used for temporary path null-termination
- * @param path non-empty path to the regular file
- * @param out_data non-null buffer cleared and populated with file contents
- * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for empty path or non-regular
- * file, STATUS_ERR_NOT_FOUND when missing, STATUS_ERR_OOM on buffer growth failure, or
- * STATUS_ERR_IO on open, fstat, or read failure
+ * @param descriptor open readable file descriptor.
+ * @param max_bytes maximum number of bytes to append into out_data.
+ * @param out_data non-null destination buffer receiving the bytes read.
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OOM, or STATUS_ERR_IO.
  */
-[[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, ByteBuffer* out_data) {
+[[nodiscard]] static ExecStatus read_fd_bounded(
+    i32 descriptor,
+    u64 max_bytes,
+    ByteBuffer* out_data
+) {
+    u8 buf[8192];
+    u64 total = 0U;
+    while (total < max_bytes) {
+        u64 chunk = min_u64(max_bytes - total, static_cast(u64, sizeof(buf)));
+        i64 got =
+            static_cast(i64, read(static_cast(int, descriptor), buf, static_cast(usize, chunk)));
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return STATUS_ERR_IO;
+        }
+        if (got == 0) {
+            break;
+        }
+        TRY(byte_buffer_append(out_data, slice_from_parts(buf, static_cast(u64, got))));
+        total += static_cast(u64, got);
+    }
+    return STATUS_OK;
+}
+
+/**
+ * open a regular file, verify its type, and read up to max_bytes into out_data.
+ *
+ * @param scratch non-null arena used for temporary path null-termination.
+ * @param path non-empty path to the regular file.
+ * @param max_bytes maximum number of bytes to read, or UINT64_MAX for the entire file.
+ * @param out_data non-null buffer cleared and populated with file contents.
+ * @return execution status; STATUS_OK on success or a path, metadata, allocation, or I/O error.
+ */
+[[nodiscard]] static ExecStatus read_file_impl(
+    Arena* scratch,
+    ByteSlice path,
+    u64 max_bytes,
+    ByteBuffer* out_data
+) {
     assert(scratch != nullptr);
     assert(out_data != nullptr);
     if (path.len == 0) {
@@ -1006,33 +1042,54 @@ void fs_close(i32 descriptor) {
     }
     byte_buffer_clear(out_data);
     if (sb.st_size > 0) {
-        st = byte_buffer_reserve(out_data, static_cast(u64, sb.st_size));
+        u64 hint = min_u64(static_cast(u64, sb.st_size), max_bytes);
+        st = byte_buffer_reserve(out_data, hint);
         if (st != STATUS_OK) {
             fs_close(fd);
             return st;
         }
     }
-    u8 buf[8192];
-    for (;;) {
-        i64 n = static_cast(i64, read(static_cast(int, fd), buf, sizeof(buf)));
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            fs_close(fd);
-            return STATUS_ERR_IO;
-        }
-        if (n == 0) {
-            break;
-        }
-        st = byte_buffer_append(out_data, slice_from_parts(buf, static_cast(u64, n)));
-        if (st != STATUS_OK) {
-            fs_close(fd);
-            return st;
-        }
-    }
+    st = read_fd_bounded(fd, max_bytes, out_data);
     fs_close(fd);
-    return STATUS_OK;
+    return st;
+}
+
+/**
+ * read the entire contents of a regular file into out_data.
+ *
+ * rewinds the scratch arena after opening the file. fails on non-regular files.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path non-empty path to the regular file
+ * @param out_data non-null buffer cleared and populated with file contents
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for empty path or non-regular
+ * file, STATUS_ERR_NOT_FOUND when missing, STATUS_ERR_OOM on buffer growth failure, or
+ * STATUS_ERR_IO on open, fstat, or read failure
+ */
+[[nodiscard]] ExecStatus fs_read_file(Arena* scratch, ByteSlice path, ByteBuffer* out_data) {
+    return read_file_impl(scratch, path, UINT64_MAX, out_data);
+}
+
+/**
+ * read up to max_bytes from the start of a regular file into out_data.
+ *
+ * rewinds the scratch arena after opening the file. fails on non-regular files.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path non-empty path to the regular file
+ * @param max_bytes maximum number of bytes to read from the beginning of the file
+ * @param out_data non-null buffer cleared and populated with the file prefix
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for empty path or non-regular
+ * file, STATUS_ERR_NOT_FOUND when missing, STATUS_ERR_OOM on buffer growth failure, or
+ * STATUS_ERR_IO on open, fstat, or read failure
+ */
+[[nodiscard]] ExecStatus fs_read_prefix(
+    Arena* scratch,
+    ByteSlice path,
+    u64 max_bytes,
+    ByteBuffer* out_data
+) {
+    return read_file_impl(scratch, path, max_bytes, out_data);
 }
 
 /**

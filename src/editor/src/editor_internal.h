@@ -200,6 +200,15 @@ void editor_toggle_wrap(EditCtx* context);
 [[nodiscard]] ExecStatus editor_open_files(EditCtx* context, const EditorDispatch* dispatch);
 
 /**
+ * commit any open insert group and open the live workspace grep picker.
+ *
+ * @param context active edit context, must not be null.
+ * @param dispatch dispatch context carrying the frame arena.
+ * @return success or an out-of-memory error.
+ */
+[[nodiscard]] ExecStatus editor_open_grep(EditCtx* context, const EditorDispatch* dispatch);
+
+/**
  * commit any open insert group and issue an LSP symbol navigation request.
  *
  * @param context active edit context, must not be null.
