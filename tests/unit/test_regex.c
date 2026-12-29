@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-08
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "regex_test_util.h"
 
@@ -13,144 +13,245 @@
 #include "regex/regex.h"
 #include "test_harness.h"
 
-#include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
-constexpr uint64_t CHUNK_SIZES[] = { 0, 1, 2, 3, 5 };
-constexpr uint32_t CHUNK_SIZE_COUNT = 5;
+constexpr u64 CHUNK_SIZES[] = { 0, 1, 2, 3, 5 };
+constexpr u32 CHUNK_SIZE_COUNT = 5;
 
-static ByteSlice str(const char* s) {
-    return slice_from_cstr(s);
+typedef struct {
+    i64 start;
+    i64 end;
+    const i64* groups;
+    u32 ngroups;
+} PrevExpect;
+
+typedef struct {
+    RegexDir direction;
+    u64 from;
+    u64 bound;
+    u64 budget_bytes;
+} StepRequest;
+
+/**
+ * wrap a null-terminated C string literal into a ByteSlice.
+ *
+ * @param text null-terminated input string
+ * @return byte slice viewing text
+ */
+static ByteSlice str(const char* text) {
+    return slice_from_cstr(text);
 }
 
-static Regex* compile_ok(ByteSlice pat) {
-    Regex* re = nullptr;
+/**
+ * compile pattern and assert compilation succeeds.
+ *
+ * @param pattern regex pattern bytes
+ * @return newly compiled regex handle owned by the caller
+ */
+static Regex* compile_ok(ByteSlice pattern) {
+    Regex* regex = nullptr;
     RegexError err = { 0 };
-    TEST_ASSERT(regex_compile(allocator_heap(), pat, &re, &err) == STATUS_OK);
-    TEST_ASSERT(re != nullptr);
-    return re;
+    TEST_ASSERT(regex_compile(test_allocator(), pattern, &regex, &err) == STATUS_OK);
+    TEST_ASSERT(regex != nullptr);
+    return regex;
 }
 
-static void expect_error(ByteSlice pat, RegexErrorKind kind, uint64_t offset) {
-    Regex* re = nullptr;
+/**
+ * assert pattern fails compilation with the expected error kind and offset.
+ *
+ * @param pattern invalid regex pattern bytes
+ * @param kind expected RegexErrorKind value
+ * @param offset expected byte offset of the syntax error
+ */
+static void expect_error(ByteSlice pattern, RegexErrorKind kind, u64 offset) {
+    Regex* regex = nullptr;
     RegexError err = { 0 };
-    TEST_ASSERT(regex_compile(allocator_heap(), pat, &re, &err) == STATUS_ERR_INVALID);
-    TEST_ASSERT(re == nullptr);
+    TEST_ASSERT(regex_compile(test_allocator(), pattern, &regex, &err) == STATUS_ERR_INVALID);
+    TEST_ASSERT(regex == nullptr);
     TEST_ASSERT(err.kind == kind);
     TEST_ASSERT(err.offset == offset);
     TEST_ASSERT(regex_error_message(kind).len > 0);
 }
 
-static void expect_ok(ByteSlice pat) {
-    Regex* re = compile_ok(pat);
-    regex_destroy(re);
+/**
+ * assert pattern compiles cleanly and immediately release it.
+ *
+ * @param pattern regex pattern bytes
+ */
+static void expect_ok(ByteSlice pattern) {
+    Regex* regex = compile_ok(pattern);
+    regex_destroy(regex);
 }
 
-static bool span_matches(RegexSpan span, int64_t start, int64_t end) {
+/**
+ * report whether span equals the expected half-open byte range or unset sentinel.
+ *
+ * @param span actual capture span from regex matching
+ * @param start expected start offset, or negative when span must be unset
+ * @param end expected end offset when start is non-negative
+ * @return true when span matches expectations
+ */
+static bool span_matches(RegexSpan span, i64 start, i64 end) {
     if (start < 0) {
         return !span.set;
     }
-    return span.set && (int64_t)span.start == start && (int64_t)span.end == end;
+    return span.set && static_cast(i64, span.start) == start && static_cast(i64, span.end) == end;
 }
 
-static void expect_span(RegexSpan span, int64_t start, int64_t end) {
+/**
+ * assert span matches the expected range or unset sentinel.
+ *
+ * @param span actual capture span
+ * @param start expected start offset, or negative for unset
+ * @param end expected end offset
+ */
+static void expect_span(RegexSpan span, i64 start, i64 end) {
     TEST_ASSERT(span_matches(span, start, end));
 }
 
-static void expect_span_in(ByteSlice pat, RegexSpan span, int64_t start, int64_t end) {
+/**
+ * assert span matches expectations, logging the failing pattern on mismatch.
+ *
+ * @param pattern pattern bytes reported on failure
+ * @param span actual capture span
+ * @param start expected start offset, or negative for unset
+ * @param end expected end offset
+ */
+static void expect_span_in(ByteSlice pattern, RegexSpan span, i64 start, i64 end) {
     if (!span_matches(span, start, end)) {
         fprintf(
-            stderr, "pattern %.*s: got %d %llu..%llu want %lld..%lld\n", (int)pat.len,
-            (const char*)pat.ptr, (int)span.set, (unsigned long long)span.start,
-            (unsigned long long)span.end, (long long)start, (long long)end
+            stderr, "pattern %.*s: got %d %" PRIu64 "..%" PRIu64 " want %" PRId64 "..%" PRId64 "\n",
+            static_cast(i32, pattern.len), reinterpret_cast(const char*, pattern.ptr),
+            static_cast(i32, span.set), span.start, span.end, start, end
         );
     }
     expect_span(span, start, end);
 }
 
-static void check_find(ByteSlice pat, ByteSlice text, int64_t start, int64_t end) {
-    Regex* re = compile_ok(pat);
-    for (uint32_t c = 0; c < CHUNK_SIZE_COUNT; c += 1) {
+/**
+ * verify forward matching across every configured piece chunking size.
+ *
+ * @param pattern regex pattern bytes
+ * @param text input text to search
+ * @param start expected match start offset, or negative when no match is expected
+ * @param end expected match end offset
+ */
+static void check_find(ByteSlice pattern, ByteSlice text, i64 start, i64 end) {
+    Regex* regex = compile_ok(pattern);
+    for (u32 chunk_idx = 0; chunk_idx < CHUNK_SIZE_COUNT; chunk_idx += 1) {
         RegexFixture fx;
-        regex_fixture_init(&fx, text, CHUNK_SIZES[c]);
-        RegexMatch m = { 0 };
-        ExecStatus st = regex_find_next(
-            allocator_heap(), re, fx.text,
-            (RegexRangeSpec){ .from_offset = 0, .bound_offset = text.len }, &m
+        regex_fixture_init(&fx, text, CHUNK_SIZES[chunk_idx]);
+        RegexMatch match = { 0 };
+        ExecStatus status = regex_find_next(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 0, .bound_offset = text.len }, &match
         );
         if (start < 0) {
-            TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
+            TEST_ASSERT(status == STATUS_ERR_NOT_FOUND);
         } else {
-            TEST_ASSERT(st == STATUS_OK);
-            expect_span_in(pat, m.group[0], start, end);
+            TEST_ASSERT(status == STATUS_OK);
+            expect_span_in(pattern, match.group[0], start, end);
         }
         regex_fixture_destroy(&fx);
     }
-    regex_destroy(re);
+    regex_destroy(regex);
 }
 
-static void find(const char* pat, const char* text, int64_t start, int64_t end) {
-    check_find(str(pat), str(text), start, end);
+/**
+ * run check_find using null-terminated pattern and text strings.
+ *
+ * @param pattern null-terminated regex pattern
+ * @param text null-terminated input text
+ * @param start expected match start offset, or negative for no match
+ * @param end expected match end offset
+ */
+static void find(const char* pattern, const char* text, i64 start, i64 end) {
+    check_find(str(pattern), str(text), start, end);
 }
 
-static void check_caps(ByteSlice pat, ByteSlice text, const int64_t* spans, uint32_t ngroups) {
-    Regex* re = compile_ok(pat);
-    for (uint32_t c = 0; c < CHUNK_SIZE_COUNT; c += 1) {
+/**
+ * verify capture group spans across every configured piece chunking size.
+ *
+ * @param pattern regex pattern bytes
+ * @param text input text to search
+ * @param spans flat array of expected start/end pairs per capture group
+ * @param ngroups number of capture groups including group zero
+ */
+static void check_caps(ByteSlice pattern, ByteSlice text, const i64* spans, u32 ngroups) {
+    Regex* regex = compile_ok(pattern);
+    for (u32 chunk_idx = 0; chunk_idx < CHUNK_SIZE_COUNT; chunk_idx += 1) {
         RegexFixture fx;
-        regex_fixture_init(&fx, text, CHUNK_SIZES[c]);
-        RegexMatch m = { 0 };
+        regex_fixture_init(&fx, text, CHUNK_SIZES[chunk_idx]);
+        RegexMatch match = { 0 };
         TEST_ASSERT(
             regex_find_next(
-                allocator_heap(), re, fx.text,
-                (RegexRangeSpec){ .from_offset = 0, .bound_offset = text.len }, &m
+                test_allocator(), regex, fx.text,
+                (RegexRangeSpec){ .from_offset = 0, .bound_offset = text.len }, &match
             )
             == STATUS_OK
         );
-        for (uint32_t g = 0; g < ngroups; g += 1) {
-            expect_span_in(pat, m.group[g], spans[2 * g], spans[2 * g + 1]);
+        for (u32 group = 0; group < ngroups; group += 1) {
+            expect_span_in(pattern, match.group[group], spans[2 * group], spans[2 * group + 1]);
         }
         regex_fixture_destroy(&fx);
     }
-    regex_destroy(re);
+    regex_destroy(regex);
 }
 
-static void check_prev(
-    const char* pat,
-    ByteSlice text,
-    uint64_t from,
-    int64_t start,
-    int64_t end,
-    const int64_t* groups,
-    uint32_t ngroups
-) {
-    Regex* re = compile_ok(str(pat));
-    for (uint32_t c = 0; c < CHUNK_SIZE_COUNT; c += 1) {
+/**
+ * verify backward matching and optional capture spans across all chunk sizes.
+ *
+ * @param pattern null-terminated regex pattern
+ * @param text input text to search backward
+ * @param from exclusive starting byte offset
+ * @param expect expected primary span and optional capture group pairs
+ */
+static void check_prev(const char* pattern, ByteSlice text, u64 from, PrevExpect expect) {
+    Regex* regex = compile_ok(str(pattern));
+    for (u32 chunk_idx = 0; chunk_idx < CHUNK_SIZE_COUNT; chunk_idx += 1) {
         RegexFixture fx;
-        regex_fixture_init(&fx, text, CHUNK_SIZES[c]);
-        RegexMatch m = { 0 };
-        ExecStatus st = regex_find_prev(
-            allocator_heap(), re, fx.text,
-            (RegexRangeSpec){ .from_offset = from, .bound_offset = 0 }, &m
+        regex_fixture_init(&fx, text, CHUNK_SIZES[chunk_idx]);
+        RegexMatch match = { 0 };
+        ExecStatus status = regex_find_prev(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = from, .bound_offset = 0 }, &match
         );
-        if (start < 0) {
-            TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
+        if (expect.start < 0) {
+            TEST_ASSERT(status == STATUS_ERR_NOT_FOUND);
         } else {
-            TEST_ASSERT(st == STATUS_OK);
-            expect_span_in(str(pat), m.group[0], start, end);
-            for (uint32_t g = 1; g < ngroups; g += 1) {
-                expect_span_in(str(pat), m.group[g], groups[2 * g], groups[2 * g + 1]);
+            TEST_ASSERT(status == STATUS_OK);
+            expect_span_in(str(pattern), match.group[0], expect.start, expect.end);
+            for (u32 group = 1; group < expect.ngroups; group += 1) {
+                expect_span_in(
+                    str(pattern), match.group[group], expect.groups[2 * group],
+                    expect.groups[2 * group + 1]
+                );
             }
         }
         regex_fixture_destroy(&fx);
     }
-    regex_destroy(re);
+    regex_destroy(regex);
 }
 
-static void prev(const char* pat, const char* text, uint64_t from, int64_t start, int64_t end) {
-    check_prev(pat, str(text), from, start, end, nullptr, 0);
+/**
+ * run check_prev for a primary match span without extra capture assertions.
+ *
+ * @param pattern null-terminated regex pattern
+ * @param text null-terminated input text
+ * @param from exclusive starting byte offset
+ * @param start expected match start offset, or negative for no match
+ * @param end expected match end offset
+ */
+static void prev(const char* pattern, const char* text, u64 from, i64 start, i64 end) {
+    PrevExpect expect = { .start = start, .end = end, .groups = nullptr, .ngroups = 0 };
+    check_prev(pattern, str(text), from, expect);
 }
 
+/**
+ * verify all syntax error kinds, offsets, and accepted edge-case patterns.
+ */
 static void test_errors(void) {
     expect_error(str("("), REGEX_ERR_UNCLOSED_GROUP, 0);
     expect_error(str("a(b"), REGEX_ERR_UNCLOSED_GROUP, 1);
@@ -181,49 +282,52 @@ static void test_errors(void) {
     expect_ok(str("]}"));
 }
 
-static void test_nesting_and_size_caps(void) {
-    ByteBuffer* pat = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pat) == STATUS_OK);
-    for (uint32_t i = 0; i < REGEX_MAX_NEST; i += 1) {
-        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("(?:")) == STATUS_OK);
+/**
+ * verify nesting depth, bytecode size, and pattern length limits.
+ */
+static void test_nesting_size_caps(void) {
+    ByteBuffer* pattern = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &pattern) == STATUS_OK);
+    for (u32 index = 0; index < REGEX_MAX_NEST; index += 1) {
+        TEST_ASSERT(byte_buffer_append(pattern, SLICE_LIT("(?:")) == STATUS_OK);
     }
-    TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("a")) == STATUS_OK);
-    for (uint32_t i = 0; i < REGEX_MAX_NEST; i += 1) {
-        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT(")")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(pattern, SLICE_LIT("a")) == STATUS_OK);
+    for (u32 index = 0; index < REGEX_MAX_NEST; index += 1) {
+        TEST_ASSERT(byte_buffer_append(pattern, SLICE_LIT(")")) == STATUS_OK);
     }
-    expect_ok(byte_buffer_slice(pat));
-    byte_buffer_destroy(pat);
+    expect_ok(byte_buffer_slice(pattern));
+    byte_buffer_destroy(pattern);
 
-    pat = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pat) == STATUS_OK);
-    for (uint32_t i = 0; i < REGEX_MAX_NEST + 1; i += 1) {
-        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("(?:")) == STATUS_OK);
+    pattern = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &pattern) == STATUS_OK);
+    for (u32 index = 0; index < REGEX_MAX_NEST + 1; index += 1) {
+        TEST_ASSERT(byte_buffer_append(pattern, SLICE_LIT("(?:")) == STATUS_OK);
     }
-    expect_error(byte_buffer_slice(pat), REGEX_ERR_NESTING, 3ULL * REGEX_MAX_NEST);
-    byte_buffer_destroy(pat);
+    expect_error(byte_buffer_slice(pattern), REGEX_ERR_NESTING, 3ULL * REGEX_MAX_NEST);
+    byte_buffer_destroy(pattern);
 
     expect_error(str("(a{1000}){1000}"), REGEX_ERR_TOO_LARGE, 0);
     expect_error(str("(?:(?:(?:(?:){1000}){1000}){1000}){1000}"), REGEX_ERR_TOO_LARGE, 0);
-    pat = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pat) == STATUS_OK);
-    for (uint32_t i = 0; i < 66; i += 1) {
-        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("a{1000}")) == STATUS_OK);
+    pattern = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &pattern) == STATUS_OK);
+    for (u32 index = 0; index < 66; index += 1) {
+        TEST_ASSERT(byte_buffer_append(pattern, SLICE_LIT("a{1000}")) == STATUS_OK);
     }
-    expect_error(byte_buffer_slice(pat), REGEX_ERR_TOO_LARGE, 0);
-    byte_buffer_destroy(pat);
+    expect_error(byte_buffer_slice(pattern), REGEX_ERR_TOO_LARGE, 0);
+    byte_buffer_destroy(pattern);
     expect_ok(str("[a-z]{1000}"));
 
-    pat = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pat) == STATUS_OK);
-    for (uint32_t i = 0; i < REGEX_MAX_PATTERN + 1; i += 1) {
-        TEST_ASSERT(byte_buffer_append(pat, SLICE_LIT("a")) == STATUS_OK);
+    pattern = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &pattern) == STATUS_OK);
+    for (u32 index = 0; index < REGEX_MAX_PATTERN + 1; index += 1) {
+        TEST_ASSERT(byte_buffer_append(pattern, SLICE_LIT("a")) == STATUS_OK);
     }
-    expect_error(byte_buffer_slice(pat), REGEX_ERR_TOO_LONG, 0);
-    byte_buffer_destroy(pat);
+    expect_error(byte_buffer_slice(pattern), REGEX_ERR_TOO_LONG, 0);
+    byte_buffer_destroy(pattern);
 
     ByteBuffer* long_alt = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &long_alt) == STATUS_OK);
-    for (uint32_t i = 0; i < 5000; i += 1) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &long_alt) == STATUS_OK);
+    for (u32 index = 0; index < 5000; index += 1) {
         TEST_ASSERT(byte_buffer_append(long_alt, SLICE_LIT("a|")) == STATUS_OK);
     }
     TEST_ASSERT(byte_buffer_append(long_alt, SLICE_LIT("b")) == STATUS_OK);
@@ -231,6 +335,9 @@ static void test_nesting_and_size_caps(void) {
     byte_buffer_destroy(long_alt);
 }
 
+/**
+ * verify literal bytes, escape sequences, dot behavior, and unclosed brace literals.
+ */
 static void test_literals_and_escapes(void) {
     find("abc", "xxabcxx", 2, 5);
     find("abc", "xxabxx", -1, -1);
@@ -250,6 +357,9 @@ static void test_literals_and_escapes(void) {
     find("x{0}y", "xy", 1, 2);
 }
 
+/**
+ * verify greedy, lazy, bounded, and nested quantifiers.
+ */
 static void test_quantifiers(void) {
     find("a*", "baa", 0, 0);
     find("a+", "baaa", 1, 4);
@@ -275,6 +385,9 @@ static void test_quantifiers(void) {
     find("(?:){3}x", "x", 0, 1);
 }
 
+/**
+ * verify leftmost-first alternation priority rules.
+ */
 static void test_alternation_priority(void) {
     find("a|ab", "ab", 0, 1);
     find("ab|a", "ab", 0, 2);
@@ -286,24 +399,30 @@ static void test_alternation_priority(void) {
     find("foo|foobar", "foobar", 0, 3);
 }
 
+/**
+ * verify capture group tracking including optional, nested, repeated, and nine groups.
+ */
 static void test_captures(void) {
-    const int64_t one[] = { 1, 6, 1, 3, 3, 6 };
+    const i64 one[] = { 1, 6, 1, 3, 3, 6 };
     check_caps(str("(a+)(b+)"), str("xaabbb"), one, 3);
-    const int64_t opt[] = { 0, 1, 0, 1, -1, -1 };
+    const i64 opt[] = { 0, 1, 0, 1, -1, -1 };
     check_caps(str("(a)(b)?"), str("ac"), opt, 3);
-    const int64_t prio[] = { 0, 4, 0, 1, 1, 4 };
+    const i64 prio[] = { 0, 4, 0, 1, 1, 4 };
     check_caps(str("(a|ab)(c|bcd)"), str("abcd"), prio, 3);
-    check_caps(str("((b)|a)*"), str("bab"), (const int64_t[]){ 0, 3, 2, 3, 2, 3 }, 3);
-    check_caps(str("(a(b))c"), str("abc"), (const int64_t[]){ 0, 3, 0, 2, 1, 2 }, 3);
-    const int64_t last[] = { 0, 3, 2, 3 };
+    check_caps(str("((b)|a)*"), str("bab"), (const i64[]){ 0, 3, 2, 3, 2, 3 }, 3);
+    check_caps(str("(a(b))c"), str("abc"), (const i64[]){ 0, 3, 0, 2, 1, 2 }, 3);
+    const i64 last[] = { 0, 3, 2, 3 };
     check_caps(str("(?:(.))+"), str("abc"), last, 2);
-    const int64_t nocap[] = { 0, 2, -1, -1 };
+    const i64 nocap[] = { 0, 2, -1, -1 };
     check_caps(str("(?:a)b|(c)"), str("ab"), nocap, 2);
-    check_caps(str("(?:(x)|(a))"), str("a"), (const int64_t[]){ 0, 1, -1, -1, 0, 1 }, 3);
-    const int64_t nine[] = { 0, 9, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9 };
+    check_caps(str("(?:(x)|(a))"), str("a"), (const i64[]){ 0, 1, -1, -1, 0, 1 }, 3);
+    const i64 nine[] = { 0, 9, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9 };
     check_caps(str("(a)(b)(c)(d)(e)(f)(g)(h)(i)"), str("abcdefghi"), nine, 10);
 }
 
+/**
+ * verify bracket character classes, negation, escapes, and shorthand classes.
+ */
 static void test_classes(void) {
     find("[a-c]+", "xxabcabd", 2, 7);
     find("[^a-c]+", "abxyc", 2, 4);
@@ -326,6 +445,9 @@ static void test_classes(void) {
     find("[\\n]", "a\nb", 1, 2);
 }
 
+/**
+ * verify line and word boundary zero-width assertions.
+ */
 static void test_anchors(void) {
     find("^b", "a\nb", 2, 3);
     find("^b", "ab", -1, -1);
@@ -353,6 +475,46 @@ static void test_anchors(void) {
     );
 }
 
+/**
+ * verify matching over invalid, truncated, overlong, and surrogate UTF-8 byte sequences.
+ */
+static void check_utf8_invalid_bytes(void) {
+    find("\\x80", "\xC3\xA9", -1, -1);
+    find("\\x80", "\xE6\x97\xA5\x80", 3, 4);
+    find("\\x80", "\x80\x80", 0, 1);
+    find("[\\w\\W]", "\x80", -1, -1);
+    find("\\W", "\xC3\xA9", 0, 2);
+    find("\\x41", "\x41", 0, 1);
+    find(
+        ".x",
+        "\xE6\x97"
+        "x",
+        1, 3
+    );
+    find(
+        "..x",
+        "\xE6\x97"
+        "x",
+        0, 3
+    );
+    find(
+        "\\xE6\\x97x",
+        "\xE6\x97"
+        "x",
+        0, 3
+    );
+    find("\\xE6", "\xE6\x97\xA5", -1, -1);
+    find(".", "\xC0\x80", 0, 1);
+    find("..", "\xC0\x80", 0, 2);
+    find(".", "\xED\xA0\x80", 0, 1);
+    find("...", "\xED\xA0\x80", 0, 3);
+    find(".+", "\xF0\x9F\x98", 0, 3);
+    find("x.", "x\xF4\x90\x80\x80", 0, 2);
+}
+
+/**
+ * verify UTF-8 codepoint matching alongside raw invalid byte escapes.
+ */
 static void test_utf8(void) {
     find(".", "\xE6\x97\xA5\xE6\x9C\xAC", 0, 3);
     find("..", "\xE6\x97\xA5\xE6\x9C\xAC", 0, 6);
@@ -409,133 +571,164 @@ static void test_utf8(void) {
         "b",
         0, 3
     );
-    find("\\x80", "\xC3\xA9", -1, -1);
-    find("\\x80", "\xE6\x97\xA5\x80", 3, 4);
-    find("\\x80", "\x80\x80", 0, 1);
-    find("[\\w\\W]", "\x80", -1, -1);
-    find("\\W", "\xC3\xA9", 0, 2);
-    find("\\x41", "\x41", 0, 1);
-    find(
-        ".x",
-        "\xE6\x97"
-        "x",
-        1, 3
-    );
-    find(
-        "..x",
-        "\xE6\x97"
-        "x",
-        0, 3
-    );
-    find(
-        "\\xE6\\x97x",
-        "\xE6\x97"
-        "x",
-        0, 3
-    );
-    find("\\xE6", "\xE6\x97\xA5", -1, -1);
-    find(".", "\xC0\x80", 0, 1);
-    find("..", "\xC0\x80", 0, 2);
-    find(".", "\xED\xA0\x80", 0, 1);
-    find("...", "\xED\xA0\x80", 0, 3);
-    find(".+", "\xF0\x9F\x98", 0, 3);
-    find("x.", "x\xF4\x90\x80\x80", 0, 2);
+    check_utf8_invalid_bytes();
 }
 
+/**
+ * verify matches remain identical when multibyte characters span piece boundaries.
+ */
 static void test_fragmented_boundaries(void) {
     ByteSlice text = str("ab\xE6\x97\xA5 foo_bar\xF0\x9F\x98\x80z \xE6\x97 end");
-    Regex* re = compile_ok(str("foo_bar.z"));
-    for (uint64_t chunk = 1; chunk < 9; chunk += 1) {
+    Regex* regex = compile_ok(str("foo_bar.z"));
+    for (u64 chunk = 1; chunk < 9; chunk += 1) {
         RegexFixture fx;
         regex_fixture_init(&fx, text, chunk);
         TEST_ASSERT(regex_fixture_chunk_count(&fx) > 1);
-        RegexMatch m = { 0 };
+        RegexMatch match = { 0 };
         TEST_ASSERT(
             regex_find_next(
-                allocator_heap(), re, fx.text,
-                (RegexRangeSpec){ .from_offset = 0, .bound_offset = text.len }, &m
+                test_allocator(), regex, fx.text,
+                (RegexRangeSpec){ .from_offset = 0, .bound_offset = text.len }, &match
             )
             == STATUS_OK
         );
-        expect_span(m.group[0], 6, 18);
+        expect_span(match.group[0], 6, 18);
         regex_fixture_destroy(&fx);
     }
-    regex_destroy(re);
+    regex_destroy(regex);
     find("\\w+\\b", "ab\xE6\x97\xA5 foo", 0, 2);
 }
 
-static void test_range_bounds(void) {
-    Regex* re = compile_ok(str("a+"));
+/**
+ * verify start-of-line anchor behavior inside non-zero forward search ranges.
+ */
+static void check_anchored_bounds(void) {
+    Regex* regex = compile_ok(str("^b"));
     RegexFixture fx;
-    regex_fixture_init(&fx, str("aaaa baaa"), 2);
-    RegexMatch m = { 0 };
-    TEST_ASSERT(
-        regex_find_next(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 2, .bound_offset = 9 },
-            &m
-        )
-        == STATUS_OK
-    );
-    expect_span(m.group[0], 2, 4);
-    TEST_ASSERT(
-        regex_find_next(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 0, .bound_offset = 3 },
-            &m
-        )
-        == STATUS_OK
-    );
-    expect_span(m.group[0], 0, 3);
-    TEST_ASSERT(
-        regex_find_next(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 4, .bound_offset = 6 },
-            &m
-        )
-        == STATUS_ERR_NOT_FOUND
-    );
-    TEST_ASSERT(
-        regex_find_next(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 5, .bound_offset = 4 },
-            &m
-        )
-        == STATUS_ERR_NOT_FOUND
-    );
-    TEST_ASSERT(
-        regex_find_next(
-            allocator_heap(), re, fx.text,
-            (RegexRangeSpec){ .from_offset = 6, .bound_offset = 100 }, &m
-        )
-        == STATUS_OK
-    );
-    expect_span(m.group[0], 6, 9);
-    regex_fixture_destroy(&fx);
-    regex_destroy(re);
-
-    re = compile_ok(str("^b"));
+    RegexMatch match = { 0 };
     regex_fixture_init(&fx, str("a\nb"), 1);
     TEST_ASSERT(
         regex_find_next(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 2, .bound_offset = 3 },
-            &m
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 2, .bound_offset = 3 }, &match
         )
         == STATUS_OK
     );
-    expect_span(m.group[0], 2, 3);
+    expect_span(match.group[0], 2, 3);
     regex_fixture_destroy(&fx);
-    regex_destroy(re);
+    regex_destroy(regex);
 
-    re = compile_ok(str("^a"));
+    regex = compile_ok(str("^a"));
     regex_fixture_init(&fx, str("xa"), 1);
     TEST_ASSERT(
         regex_find_next(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 1, .bound_offset = 2 },
-            &m
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 1, .bound_offset = 2 }, &match
         )
         == STATUS_ERR_NOT_FOUND
     );
     regex_fixture_destroy(&fx);
-    regex_destroy(re);
+    regex_destroy(regex);
 }
 
+/**
+ * verify forward search range bounds clamp, reject inverted ranges, and honor anchors.
+ */
+static void test_range_bounds(void) {
+    Regex* regex = compile_ok(str("a+"));
+    RegexFixture fx;
+    regex_fixture_init(&fx, str("aaaa baaa"), 2);
+    RegexMatch match = { 0 };
+    TEST_ASSERT(
+        regex_find_next(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 2, .bound_offset = 9 }, &match
+        )
+        == STATUS_OK
+    );
+    expect_span(match.group[0], 2, 4);
+    TEST_ASSERT(
+        regex_find_next(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 0, .bound_offset = 3 }, &match
+        )
+        == STATUS_OK
+    );
+    expect_span(match.group[0], 0, 3);
+    TEST_ASSERT(
+        regex_find_next(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 4, .bound_offset = 6 }, &match
+        )
+        == STATUS_ERR_NOT_FOUND
+    );
+    TEST_ASSERT(
+        regex_find_next(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 5, .bound_offset = 4 }, &match
+        )
+        == STATUS_ERR_NOT_FOUND
+    );
+    TEST_ASSERT(
+        regex_find_next(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 6, .bound_offset = 100 }, &match
+        )
+        == STATUS_OK
+    );
+    expect_span(match.group[0], 6, 9);
+    regex_fixture_destroy(&fx);
+    regex_destroy(regex);
+
+    check_anchored_bounds();
+}
+
+/**
+ * verify backward search honors lower bounds, inverted bounds, and clamped origins.
+ */
+static void check_backward_bounds(void) {
+    Regex* regex = compile_ok(str("a+"));
+    RegexFixture fx;
+    regex_fixture_init(&fx, str("aaaa baaa"), 2);
+    RegexMatch match = { 0 };
+    TEST_ASSERT(
+        regex_find_prev(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 9, .bound_offset = 7 }, &match
+        )
+        == STATUS_OK
+    );
+    expect_span(match.group[0], 7, 9);
+    TEST_ASSERT(
+        regex_find_prev(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 4, .bound_offset = 2 }, &match
+        )
+        == STATUS_OK
+    );
+    expect_span(match.group[0], 2, 4);
+    TEST_ASSERT(
+        regex_find_prev(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 5, .bound_offset = 4 }, &match
+        )
+        == STATUS_ERR_NOT_FOUND
+    );
+    TEST_ASSERT(
+        regex_find_prev(
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 100, .bound_offset = 0 }, &match
+        )
+        == STATUS_OK
+    );
+    expect_span(match.group[0], 6, 9);
+    regex_fixture_destroy(&fx);
+    regex_destroy(regex);
+}
+
+/**
+ * verify backward regex search semantics, captures, UTF-8 handling, and bounds.
+ */
 static void test_backward(void) {
     prev("a", "abab", 4, 2, 3);
     prev("a", "abab", 3, 2, 3);
@@ -565,124 +758,96 @@ static void test_backward(void) {
     );
     prev("", "abc", 2, 2, 2);
     prev("b*", "abb", 3, 1, 3);
-    const int64_t g1[] = { 0, 0, 5, 6, 6, 9 };
-    check_prev("(a)(b+)", str("xabb abbb"), 9, 5, 9, g1, 3);
-    const int64_t g2[] = { 0, 0, 5, 6, 6, 8 };
-    check_prev("(a)(b+)", str("xabb abbb"), 8, 5, 8, g2, 3);
-    const int64_t g3[] = { 0, 0, 1, 2, 2, 4 };
-    check_prev("(a)(b+)", str("xabb abbb"), 5, 1, 4, g3, 3);
-    const int64_t g4[] = { 0, 0, 0, 1, 1, 2 };
-    check_prev("(a|ab)(b|)", str("ab"), 2, 0, 2, g4, 3);
-    Regex* re = compile_ok(str("a+"));
-    RegexFixture fx;
-    regex_fixture_init(&fx, str("aaaa baaa"), 2);
-    RegexMatch m = { 0 };
-    TEST_ASSERT(
-        regex_find_prev(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 9, .bound_offset = 7 },
-            &m
-        )
-        == STATUS_OK
-    );
-    expect_span(m.group[0], 7, 9);
-    TEST_ASSERT(
-        regex_find_prev(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 4, .bound_offset = 2 },
-            &m
-        )
-        == STATUS_OK
-    );
-    expect_span(m.group[0], 2, 4);
-    TEST_ASSERT(
-        regex_find_prev(
-            allocator_heap(), re, fx.text, (RegexRangeSpec){ .from_offset = 5, .bound_offset = 4 },
-            &m
-        )
-        == STATUS_ERR_NOT_FOUND
-    );
-    TEST_ASSERT(
-        regex_find_prev(
-            allocator_heap(), re, fx.text,
-            (RegexRangeSpec){ .from_offset = 100, .bound_offset = 0 }, &m
-        )
-        == STATUS_OK
-    );
-    expect_span(m.group[0], 6, 9);
-    regex_fixture_destroy(&fx);
-    regex_destroy(re);
+    const i64 g1[] = { 0, 0, 5, 6, 6, 9 };
+    check_prev("(a)(b+)", str("xabb abbb"), 9, (PrevExpect){ 5, 9, g1, 3 });
+    const i64 g2[] = { 0, 0, 5, 6, 6, 8 };
+    check_prev("(a)(b+)", str("xabb abbb"), 8, (PrevExpect){ 5, 8, g2, 3 });
+    const i64 g3[] = { 0, 0, 1, 2, 2, 4 };
+    check_prev("(a)(b+)", str("xabb abbb"), 5, (PrevExpect){ 1, 4, g3, 3 });
+    const i64 g4[] = { 0, 0, 0, 1, 1, 2 };
+    check_prev("(a|ab)(b|)", str("ab"), 2, (PrevExpect){ 0, 2, g4, 3 });
+    check_backward_bounds();
 }
 
+/**
+ * drive a resumable regex search to completion under the requested byte budget.
+ *
+ * @param regex compiled regex pattern
+ * @param text text source to search
+ * @param request direction, offsets, and per-step byte budget
+ * @param out_steps output receiving the number of step calls executed
+ * @param out output receiving the final match when found
+ * @return terminal RegexStep result
+ */
 static RegexStep run_stepped(
-    const Regex* re,
-    RegexDir dir,
+    const Regex* regex,
     TextSource text,
-    uint64_t from,
-    uint64_t bound,
-    uint64_t budget_bytes,
-    uint32_t* out_steps,
+    StepRequest request,
+    u32* out_steps,
     RegexMatch* out
 ) {
-    RegexSearch* s = nullptr;
+    RegexSearch* search = nullptr;
     RegexSearchSpec spec = {
-        .direction = dir,
-        .from_offset = from,
-        .bound_offset = bound,
+        .direction = request.direction,
+        .from_offset = request.from,
+        .bound_offset = request.bound,
         .anchored = false,
     };
-    TEST_ASSERT(regex_search_create(allocator_heap(), re, spec, &s) == STATUS_OK);
-    RegexBudget budget = { .max_bytes = budget_bytes, .deadline_ns = 0 };
-    uint32_t steps = 0;
-    RegexStep r = REGEX_STEP_MORE;
-    while (r == REGEX_STEP_MORE) {
-        r = regex_search_step(s, text, budget);
+    TEST_ASSERT(regex_search_create(test_allocator(), regex, spec, &search) == STATUS_OK);
+    RegexBudget budget = { .max_bytes = request.budget_bytes, .deadline_ns = 0 };
+    u32 steps = 0;
+    RegexStep result = REGEX_STEP_MORE;
+    while (result == REGEX_STEP_MORE) {
+        result = regex_search_step(search, text, budget);
         steps += 1;
         TEST_ASSERT(steps < 100000);
     }
-    if (r == REGEX_STEP_FOUND) {
-        *out = regex_search_match(s);
+    if (result == REGEX_STEP_FOUND) {
+        *out = regex_search_match(search);
     }
-    regex_search_destroy(s);
+    regex_search_destroy(search);
     *out_steps = steps;
-    return r;
+    return result;
 }
 
+/**
+ * verify tiny-budget resumable searches produce identical forward and backward matches.
+ */
 static void test_resumable_stepping(void) {
     ByteSlice text = str("some text with \xE6\x97\xA5\xE6\x9C\xAC and the foo123bar token here");
     const char* pats[] = { "foo(\\d+)bar", "\\w+ here", "t.n", "zzz", "foo", "e$", "" };
-    for (uint32_t p = 0; p < 7; p += 1) {
-        Regex* re = nullptr;
+    for (u32 pat_idx = 0; pat_idx < 7; pat_idx += 1) {
+        Regex* regex = nullptr;
         RegexError err = { 0 };
-        if (regex_compile(allocator_heap(), str(pats[p]), &re, &err) != STATUS_OK) {
+        if (regex_compile(test_allocator(), str(pats[pat_idx]), &regex, &err) != STATUS_OK) {
             continue;
         }
-        for (uint32_t c = 0; c < CHUNK_SIZE_COUNT; c += 1) {
+        for (u32 chunk_idx = 0; chunk_idx < CHUNK_SIZE_COUNT; chunk_idx += 1) {
             RegexFixture fx;
-            regex_fixture_init(&fx, text, CHUNK_SIZES[c]);
+            regex_fixture_init(&fx, text, CHUNK_SIZES[chunk_idx]);
             RegexMatch want = { 0 };
-            uint32_t steps = 0;
-            RegexStep rw =
-                run_stepped(re, REGEX_DIR_FORWARD, fx.text, 0, text.len, UINT64_MAX, &steps, &want);
+            u32 steps = 0;
+            StepRequest fwd_full = { REGEX_DIR_FORWARD, 0, text.len, UINT64_MAX };
+            RegexStep rw = run_stepped(regex, fx.text, fwd_full, &steps, &want);
             TEST_ASSERT(steps == 1);
-            for (uint64_t budget = 1; budget <= 7; budget += 3) {
+            for (u64 budget = 1; budget <= 7; budget += 3) {
                 RegexMatch got = { 0 };
-                RegexStep rg =
-                    run_stepped(re, REGEX_DIR_FORWARD, fx.text, 0, text.len, budget, &steps, &got);
+                StepRequest fwd_part = { REGEX_DIR_FORWARD, 0, text.len, budget };
+                RegexStep rg = run_stepped(regex, fx.text, fwd_part, &steps, &got);
                 TEST_ASSERT(rg == rw);
                 if (rg == REGEX_STEP_FOUND) {
                     TEST_ASSERT(memcmp(&got, &want, sizeof(RegexMatch)) == 0);
                 }
-                if (budget == 1 && pats[p][0] != '\0') {
+                if (budget == 1 && pats[pat_idx][0] != '\0') {
                     TEST_ASSERT(steps > 1);
                 }
                 RegexMatch bw_want = { 0 };
                 RegexMatch bw_got = { 0 };
-                uint32_t bsteps = 0;
-                RegexStep bw = run_stepped(
-                    re, REGEX_DIR_BACKWARD, fx.text, text.len, 0, UINT64_MAX, &bsteps, &bw_want
-                );
-                RegexStep bg = run_stepped(
-                    re, REGEX_DIR_BACKWARD, fx.text, text.len, 0, budget, &bsteps, &bw_got
-                );
+                u32 bsteps = 0;
+                StepRequest bwd_full = { REGEX_DIR_BACKWARD, text.len, 0, UINT64_MAX };
+                StepRequest bwd_part = { REGEX_DIR_BACKWARD, text.len, 0, budget };
+                RegexStep bw = run_stepped(regex, fx.text, bwd_full, &bsteps, &bw_want);
+                RegexStep bg = run_stepped(regex, fx.text, bwd_part, &bsteps, &bw_got);
                 TEST_ASSERT(bw == bg);
                 if (bw == REGEX_STEP_FOUND) {
                     TEST_ASSERT(memcmp(&bw_got, &bw_want, sizeof(RegexMatch)) == 0);
@@ -690,175 +855,199 @@ static void test_resumable_stepping(void) {
             }
             regex_fixture_destroy(&fx);
         }
-        regex_destroy(re);
+        regex_destroy(regex);
     }
 }
 
-static void test_prefix_scan_and_deadline(void) {
+/**
+ * verify literal prefix extraction, budgeted prefix scanning, and deadline suspension.
+ */
+static void test_prefix_deadline(void) {
     ByteBuffer* hay = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &hay) == STATUS_OK);
-    for (uint32_t i = 0; i < 300; i += 1) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &hay) == STATUS_OK);
+    for (u32 index = 0; index < 300; index += 1) {
         TEST_ASSERT(byte_buffer_append(hay, SLICE_LIT("x")) == STATUS_OK);
     }
     TEST_ASSERT(byte_buffer_append(hay, SLICE_LIT("fooba")) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(hay, SLICE_LIT("foobar!")) == STATUS_OK);
     ByteSlice text = byte_buffer_slice(hay);
-    Regex* re = compile_ok(str("foobar"));
-    TEST_ASSERT(regex_prefix(re).len == 6);
-    for (uint32_t c = 0; c < CHUNK_SIZE_COUNT; c += 1) {
+    Regex* regex = compile_ok(str("foobar"));
+    TEST_ASSERT(regex_prefix(regex).len == 6);
+    for (u32 chunk_idx = 0; chunk_idx < CHUNK_SIZE_COUNT; chunk_idx += 1) {
         RegexFixture fx;
-        regex_fixture_init(&fx, text, CHUNK_SIZES[c]);
-        RegexMatch m = { 0 };
-        uint32_t steps = 0;
-        TEST_ASSERT(
-            run_stepped(re, REGEX_DIR_FORWARD, fx.text, 0, text.len, 16, &steps, &m)
-            == REGEX_STEP_FOUND
-        );
-        expect_span(m.group[0], 305, 311);
+        regex_fixture_init(&fx, text, CHUNK_SIZES[chunk_idx]);
+        RegexMatch match = { 0 };
+        u32 steps = 0;
+        StepRequest request = { REGEX_DIR_FORWARD, 0, text.len, 16 };
+        TEST_ASSERT(run_stepped(regex, fx.text, request, &steps, &match) == REGEX_STEP_FOUND);
+        expect_span(match.group[0], 305, 311);
         TEST_ASSERT(steps > 1);
 
-        RegexSearch* s = nullptr;
+        RegexSearch* search = nullptr;
         RegexSearchSpec spec = {
             .direction = REGEX_DIR_FORWARD,
             .from_offset = 0,
             .bound_offset = text.len,
             .anchored = false,
         };
-        TEST_ASSERT(regex_search_create(allocator_heap(), re, spec, &s) == STATUS_OK);
+        TEST_ASSERT(regex_search_create(test_allocator(), regex, spec, &search) == STATUS_OK);
         RegexBudget past = { .max_bytes = UINT64_MAX, .deadline_ns = 1 };
-        TEST_ASSERT(regex_search_step(s, fx.text, past) == REGEX_STEP_MORE);
-        TEST_ASSERT(regex_search_step(s, fx.text, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_FOUND);
-        expect_span(regex_search_match(s).group[0], 305, 311);
-        regex_search_destroy(s);
+        TEST_ASSERT(regex_search_step(search, fx.text, past) == REGEX_STEP_MORE);
+        TEST_ASSERT(regex_search_step(search, fx.text, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_FOUND);
+        expect_span(regex_search_match(search).group[0], 305, 311);
+        regex_search_destroy(search);
         regex_fixture_destroy(&fx);
     }
-    regex_destroy(re);
+    regex_destroy(regex);
 
-    re = compile_ok(str("a(b)c"));
-    TEST_ASSERT(regex_prefix(re).len == 3);
-    regex_destroy(re);
-    re = compile_ok(str("a|b"));
-    TEST_ASSERT(regex_prefix(re).len == 0);
-    regex_destroy(re);
-    re = compile_ok(str("\xE6\x97\xA5x*"));
-    TEST_ASSERT(regex_prefix(re).len == 3);
-    regex_destroy(re);
-    re = compile_ok(str("^abc"));
-    TEST_ASSERT(regex_prefix(re).len == 0);
-    regex_destroy(re);
+    regex = compile_ok(str("a(b)c"));
+    TEST_ASSERT(regex_prefix(regex).len == 3);
+    regex_destroy(regex);
+    regex = compile_ok(str("a|b"));
+    TEST_ASSERT(regex_prefix(regex).len == 0);
+    regex_destroy(regex);
+    regex = compile_ok(str("\xE6\x97\xA5x*"));
+    TEST_ASSERT(regex_prefix(regex).len == 3);
+    regex_destroy(regex);
+    regex = compile_ok(str("^abc"));
+    TEST_ASSERT(regex_prefix(regex).len == 0);
+    regex_destroy(regex);
     byte_buffer_destroy(hay);
 }
 
-static uint32_t collect(const char* pat, ByteSlice text, uint64_t chunk, uint64_t spans[][2]) {
-    Regex* re = compile_ok(str(pat));
+/**
+ * collect all match start/end pairs yielded by regex_iter_next under a tiny budget.
+ *
+ * @param pattern null-terminated regex pattern
+ * @param text input text to iterate
+ * @param chunk fixture piece size
+ * @param spans output array storing up to 64 match start/end pairs
+ * @return total number of collected matches
+ */
+static u32 collect(const char* pattern, ByteSlice text, u64 chunk, u64 spans[][2]) {
+    Regex* regex = compile_ok(str(pattern));
     RegexFixture fx;
     regex_fixture_init(&fx, text, chunk);
-    RegexIter* it = nullptr;
-    TEST_ASSERT(regex_iter_create(allocator_heap(), re, 0, text.len, &it) == STATUS_OK);
-    uint32_t n = 0;
-    RegexMatch m = { 0 };
+    RegexIter* iter = nullptr;
+    TEST_ASSERT(regex_iter_create(test_allocator(), regex, 0, text.len, &iter) == STATUS_OK);
+    u32 count = 0;
+    RegexMatch match = { 0 };
     RegexBudget tiny = { .max_bytes = 2, .deadline_ns = 0 };
     for (;;) {
-        RegexStep st = regex_iter_next(it, fx.text, tiny, &m);
-        if (st == REGEX_STEP_MORE) {
+        RegexStep status = regex_iter_next(iter, fx.text, tiny, &match);
+        if (status == REGEX_STEP_MORE) {
             continue;
         }
-        if (st == REGEX_STEP_NOT_FOUND) {
+        if (status == REGEX_STEP_NOT_FOUND) {
             break;
         }
-        spans[n][0] = m.group[0].start;
-        spans[n][1] = m.group[0].end;
-        n += 1;
-        TEST_ASSERT(n < 64);
+        spans[count][0] = match.group[0].start;
+        spans[count][1] = match.group[0].end;
+        count += 1;
+        TEST_ASSERT(count < 64);
     }
-    TEST_ASSERT(regex_iter_next(it, fx.text, tiny, &m) == REGEX_STEP_NOT_FOUND);
-    regex_iter_destroy(it);
+    TEST_ASSERT(regex_iter_next(iter, fx.text, tiny, &match) == REGEX_STEP_NOT_FOUND);
+    regex_iter_destroy(iter);
     regex_fixture_destroy(&fx);
-    regex_destroy(re);
-    return n;
+    regex_destroy(regex);
+    return count;
 }
 
+/**
+ * verify regex iteration advances past empty matches, UTF-8 tokens, and subranges.
+ */
 static void test_iteration(void) {
-    for (uint32_t c = 0; c < CHUNK_SIZE_COUNT; c += 1) {
-        uint64_t sp[64][2] = { 0 };
-        uint32_t n = collect("a*", str("baac"), CHUNK_SIZES[c], sp);
-        TEST_ASSERT(n == 3);
+    for (u32 chunk_idx = 0; chunk_idx < CHUNK_SIZE_COUNT; chunk_idx += 1) {
+        u64 sp[64][2] = { 0 };
+        u32 count = collect("a*", str("baac"), CHUNK_SIZES[chunk_idx], sp);
+        TEST_ASSERT(count == 3);
         TEST_ASSERT(sp[0][0] == 0 && sp[0][1] == 0);
         TEST_ASSERT(sp[1][0] == 1 && sp[1][1] == 3);
         TEST_ASSERT(sp[2][0] == 4 && sp[2][1] == 4);
 
-        n = collect("x*", str("\xE6\x97\xA5"), CHUNK_SIZES[c], sp);
-        TEST_ASSERT(n == 2);
+        count = collect("x*", str("\xE6\x97\xA5"), CHUNK_SIZES[chunk_idx], sp);
+        TEST_ASSERT(count == 2);
         TEST_ASSERT(sp[0][0] == 0 && sp[1][0] == 3);
 
-        n = collect("x*", str("\x80\x80"), CHUNK_SIZES[c], sp);
-        TEST_ASSERT(n == 3);
+        count = collect("x*", str("\x80\x80"), CHUNK_SIZES[chunk_idx], sp);
+        TEST_ASSERT(count == 3);
         TEST_ASSERT(sp[1][0] == 1 && sp[2][0] == 2);
 
-        n = collect("\\d+", str("a1b22c333"), CHUNK_SIZES[c], sp);
-        TEST_ASSERT(n == 3);
+        count = collect("\\d+", str("a1b22c333"), CHUNK_SIZES[chunk_idx], sp);
+        TEST_ASSERT(count == 3);
         TEST_ASSERT(sp[0][0] == 1 && sp[0][1] == 2);
         TEST_ASSERT(sp[1][0] == 3 && sp[1][1] == 5);
         TEST_ASSERT(sp[2][0] == 6 && sp[2][1] == 9);
 
-        n = collect("$", str("a\nb\n"), CHUNK_SIZES[c], sp);
-        TEST_ASSERT(n == 3);
+        count = collect("$", str("a\nb\n"), CHUNK_SIZES[chunk_idx], sp);
+        TEST_ASSERT(count == 3);
         TEST_ASSERT(sp[0][0] == 1 && sp[1][0] == 3 && sp[2][0] == 4);
 
-        n = collect("", str("ab"), CHUNK_SIZES[c], sp);
-        TEST_ASSERT(n == 3);
+        count = collect("", str("ab"), CHUNK_SIZES[chunk_idx], sp);
+        TEST_ASSERT(count == 3);
 
-        n = collect("a", str(""), CHUNK_SIZES[c], sp);
-        TEST_ASSERT(n == 0);
+        count = collect("a", str(""), CHUNK_SIZES[chunk_idx], sp);
+        TEST_ASSERT(count == 0);
     }
 
-    Regex* re = compile_ok(str("o"));
+    Regex* regex = compile_ok(str("o"));
     RegexFixture fx;
     regex_fixture_init(&fx, str("foo boo"), 2);
-    RegexIter* it = nullptr;
-    TEST_ASSERT(regex_iter_create(allocator_heap(), re, 2, 6, &it) == STATUS_OK);
-    RegexMatch m = { 0 };
-    TEST_ASSERT(regex_iter_next(it, fx.text, REGEX_BUDGET_UNLIMITED, &m) == REGEX_STEP_FOUND);
-    expect_span(m.group[0], 2, 3);
-    TEST_ASSERT(regex_iter_next(it, fx.text, REGEX_BUDGET_UNLIMITED, &m) == REGEX_STEP_FOUND);
-    expect_span(m.group[0], 5, 6);
-    TEST_ASSERT(regex_iter_next(it, fx.text, REGEX_BUDGET_UNLIMITED, &m) == REGEX_STEP_NOT_FOUND);
-    regex_iter_destroy(it);
+    RegexIter* iter = nullptr;
+    TEST_ASSERT(regex_iter_create(test_allocator(), regex, 2, 6, &iter) == STATUS_OK);
+    RegexMatch match = { 0 };
+    TEST_ASSERT(regex_iter_next(iter, fx.text, REGEX_BUDGET_UNLIMITED, &match) == REGEX_STEP_FOUND);
+    expect_span(match.group[0], 2, 3);
+    TEST_ASSERT(regex_iter_next(iter, fx.text, REGEX_BUDGET_UNLIMITED, &match) == REGEX_STEP_FOUND);
+    expect_span(match.group[0], 5, 6);
+    TEST_ASSERT(
+        regex_iter_next(iter, fx.text, REGEX_BUDGET_UNLIMITED, &match) == REGEX_STEP_NOT_FOUND
+    );
+    regex_iter_destroy(iter);
     regex_fixture_destroy(&fx);
-    regex_destroy(re);
+    regex_destroy(regex);
 }
 
+/**
+ * verify replacement template expansion handles groups, escapes, and trailing dollars.
+ */
 static void test_expand(void) {
-    Regex* re = compile_ok(str("(\\w+)@(\\w+)(x)?"));
+    Regex* regex = compile_ok(str("(\\w+)@(\\w+)(x)?"));
     ByteSlice text = str("mail bob@host now");
     RegexFixture fx;
     regex_fixture_init(&fx, text, 2);
-    RegexMatch m = { 0 };
+    RegexMatch match = { 0 };
     TEST_ASSERT(
         regex_find_next(
-            allocator_heap(), re, fx.text,
-            (RegexRangeSpec){ .from_offset = 0, .bound_offset = text.len }, &m
+            test_allocator(), regex, fx.text,
+            (RegexRangeSpec){ .from_offset = 0, .bound_offset = text.len }, &match
         )
         == STATUS_OK
     );
     ByteBuffer* out = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &out) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &out) == STATUS_OK);
     ByteSlice tmpl = str("[$2/$1|$0|$$|$3|$7|$x|$");
-    TEST_ASSERT(regex_expand(out, tmpl, &m, fx.text) == STATUS_OK);
+    TEST_ASSERT(regex_expand(out, tmpl, &match, fx.text) == STATUS_OK);
     ByteSlice want = str("[host/bob|bob@host|$|||$x|$");
     TEST_ASSERT(slice_eq(byte_buffer_slice(out), want));
     byte_buffer_destroy(out);
     regex_fixture_destroy(&fx);
-    regex_destroy(re);
+    regex_destroy(regex);
 }
 
+/**
+ * verify every RegexErrorKind returns a non-empty diagnostic message.
+ */
 static void test_error_message_text(void) {
-    for (uint8_t k = 0; k <= REGEX_ERR_TOO_LARGE; k += 1) {
-        TEST_ASSERT(regex_error_message((RegexErrorKind)k).len > 0);
+    for (u8 kind = 0; kind <= REGEX_ERR_TOO_LARGE; kind += 1) {
+        TEST_ASSERT(regex_error_message(static_cast(RegexErrorKind, kind)).len > 0);
     }
 }
 
-static void test_null_safety_and_anchored(void) {
+/**
+ * verify null handle safety and anchored search reset behavior.
+ */
+static void test_null_and_anchored(void) {
     regex_destroy(nullptr);
     regex_search_destroy(nullptr);
     regex_iter_destroy(nullptr);
@@ -867,23 +1056,23 @@ static void test_null_safety_and_anchored(void) {
     TEST_ASSERT(regex_search_pos(nullptr) == 0);
     TEST_ASSERT(regex_iter_pos(nullptr) == 0);
 
-    Regex* re = compile_ok(str("foo"));
+    Regex* regex = compile_ok(str("foo"));
     ByteSlice text = str("xxfooyy");
     TextSource src = text_source_from_slice(&text);
-    RegexSearch* s = nullptr;
+    RegexSearch* search = nullptr;
     RegexSearchSpec start_spec = {
         .direction = REGEX_DIR_FORWARD,
         .from_offset = 0,
         .bound_offset = text.len,
         .anchored = true,
     };
-    TEST_ASSERT(regex_search_create(allocator_heap(), re, start_spec, &s) == STATUS_OK);
-    TEST_ASSERT(regex_search_step(s, src, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_NOT_FOUND);
+    TEST_ASSERT(regex_search_create(test_allocator(), regex, start_spec, &search) == STATUS_OK);
+    TEST_ASSERT(regex_search_step(search, src, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_NOT_FOUND);
     RegexRangeSpec range = { .from_offset = 0, .bound_offset = text.len };
-    regex_search_reset(s, REGEX_DIR_FORWARD, range);
-    TEST_ASSERT(regex_search_step(s, src, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_FOUND);
-    expect_span(regex_search_match(s).group[0], 2, 5);
-    regex_search_destroy(s);
+    regex_search_reset(search, REGEX_DIR_FORWARD, range);
+    TEST_ASSERT(regex_search_step(search, src, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_FOUND);
+    expect_span(regex_search_match(search).group[0], 2, 5);
+    regex_search_destroy(search);
 
     RegexSearchSpec match_spec = {
         .direction = REGEX_DIR_FORWARD,
@@ -891,17 +1080,22 @@ static void test_null_safety_and_anchored(void) {
         .bound_offset = text.len,
         .anchored = true,
     };
-    TEST_ASSERT(regex_search_create(allocator_heap(), re, match_spec, &s) == STATUS_OK);
-    TEST_ASSERT(regex_search_step(s, src, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_FOUND);
-    expect_span(regex_search_match(s).group[0], 2, 5);
-    regex_search_destroy(s);
-    regex_destroy(re);
+    TEST_ASSERT(regex_search_create(test_allocator(), regex, match_spec, &search) == STATUS_OK);
+    TEST_ASSERT(regex_search_step(search, src, REGEX_BUDGET_UNLIMITED) == REGEX_STEP_FOUND);
+    expect_span(regex_search_match(search).group[0], 2, 5);
+    regex_search_destroy(search);
+    regex_destroy(regex);
 }
 
+/**
+ * run all regex unit tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     static const TestCase cases[] = {
         { "errors", test_errors },
-        { "nesting_and_size_caps", test_nesting_and_size_caps },
+        { "nesting_and_size_caps", test_nesting_size_caps },
         { "literals_and_escapes", test_literals_and_escapes },
         { "quantifiers", test_quantifiers },
         { "alternation_priority", test_alternation_priority },
@@ -913,12 +1107,12 @@ int main(void) {
         { "range_bounds", test_range_bounds },
         { "backward", test_backward },
         { "resumable_stepping", test_resumable_stepping },
-        { "prefix_scan_and_deadline", test_prefix_scan_and_deadline },
+        { "prefix_scan_and_deadline", test_prefix_deadline },
         { "iteration", test_iteration },
         { "expand", test_expand },
         { "error_message_text", test_error_message_text },
-        { "null_safety_and_anchored", test_null_safety_and_anchored },
+        { "null_safety_and_anchored", test_null_and_anchored },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-11
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -21,44 +21,83 @@
 #include "selection_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <string.h>
 
-constexpr uint16_t WIDE_COLS = 80;
-constexpr uint64_t HAYSTACK_NEEDLE_POS = 300;
-constexpr uint64_t SLICE_LIMIT = 100000;
+constexpr u16 WIDE_COLS = 80;
+constexpr u64 HAYSTACK_NEEDLE_POS = 300;
+constexpr u64 SLICE_LIMIT = 100000;
 
 static const char* const WORDS = "foo bar foo baz foo";
 
-static void sfx_init_sized(Fx* fx, const char* text, uint16_t cols) {
+/**
+ * initialize an editor fixture with immediate job execution enabled and custom width.
+ *
+ * @param fx output fixture instance
+ * @param text initial buffer contents
+ * @param cols terminal column count
+ */
+static void sfx_init_sized(Fx* fx, const char* text, u16 cols) {
     fx_init_sized(fx, text, FX_ROWS, cols);
     fx->ws->timing.job_immediate_ns = UINT64_MAX;
 }
 
+/**
+ * initialize an editor fixture with default dimensions and immediate jobs enabled.
+ *
+ * @param fx output fixture instance
+ * @param text initial buffer contents
+ */
 static void sfx_init(Fx* fx, const char* text) {
     sfx_init_sized(fx, text, FX_COLS);
 }
 
-static void make_haystack(char* out, uint64_t prefix, uint64_t suffix) {
+/**
+ * populate out with prefix 'x' bytes, a needle marker, and suffix 'y' bytes.
+ *
+ * @param out destination NUL-terminated buffer
+ * @param prefix number of leading filler bytes
+ * @param suffix number of trailing filler bytes
+ */
+static void make_haystack(char* out, u64 prefix, u64 suffix) {
     memset(out, 'x', prefix);
     memcpy(out + prefix, "needle", 6);
     memset(out + prefix + 6U, 'y', suffix);
     out[prefix + 6U + suffix] = '\0';
 }
 
+/**
+ * report whether the latest status message starts with prefix.
+ *
+ * @param fx initialized editor fixture
+ * @param prefix expected leading message substring
+ * @return true when the message begins with prefix
+ */
 static bool message_starts_with(const Fx* fx, const char* prefix) {
     ByteSlice msg = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(prefix);
     return msg.len >= want.len && slice_eq(slice_take(msg, want.len), want);
 }
 
+/**
+ * report whether the workspace last search pattern equals expect.
+ *
+ * @param fx initialized editor fixture
+ * @param expect expected null-terminated pattern string
+ * @return true when a pattern is recorded and matches expect
+ */
 static bool last_pattern_is(const Fx* fx, const char* expect) {
     return fx->ws->last_search.has_pattern
            && slice_eq(byte_buffer_slice(fx->ws->last_search.pattern), slice_from_cstr(expect));
 }
 
-static uint32_t run_to_completion(Fx* fx) {
-    uint32_t slices = 0;
+/**
+ * drive all active background jobs until none remain and return executed slice count.
+ *
+ * @param fx initialized editor fixture
+ * @return number of job slices executed
+ */
+static u32 run_to_completion(Fx* fx) {
+    u32 slices = 0;
     while (editor_has_jobs(fx->ws)) {
         TEST_ASSERT(slices < SLICE_LIMIT);
         TEST_ASSERT(editor_run_jobs(fx->ws, fx->now, UINT64_MAX) == STATUS_OK);
@@ -67,7 +106,10 @@ static uint32_t run_to_completion(Fx* fx) {
     return slices;
 }
 
-static void test_forward_confirm_replaces_selection(void) {
+/**
+ * verify confirming a forward search selects the match and stores the pattern.
+ */
+static void test_forward_confirm(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/foo");
@@ -84,7 +126,10 @@ static void test_forward_confirm_replaces_selection(void) {
     fx_destroy(&fx);
 }
 
-static void test_backward_confirm_yields_backward_selection(void) {
+/**
+ * verify confirming a backward search yields a backward selection and direction.
+ */
+static void test_backward_confirm(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     FX_SET(&fx, 0, fwd(16, 17));
@@ -95,7 +140,10 @@ static void test_backward_confirm_yields_backward_selection(void) {
     fx_destroy(&fx);
 }
 
-static void test_count_before_search_picks_nth_match(void) {
+/**
+ * verify a numeric count before search selects the nth matching occurrence.
+ */
+static void test_count_nth_match(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "2/foo<CR>");
@@ -103,7 +151,10 @@ static void test_count_before_search_picks_nth_match(void) {
     fx_destroy(&fx);
 }
 
-static void test_preview_follows_each_keystroke(void) {
+/**
+ * verify incremental search preview updates with typing, backspace, and escape.
+ */
+static void test_preview_keystrokes(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/b");
@@ -124,7 +175,10 @@ static void test_preview_follows_each_keystroke(void) {
     fx_destroy(&fx);
 }
 
-static void test_cancel_restores_selections_mode_and_scroll(void) {
+/**
+ * verify cancelling search restores selections, primary index, mode, and pattern state.
+ */
+static void test_cancel_restores(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     FX_SET(&fx, 1, fwd(0, 3), fwd(8, 9));
@@ -150,10 +204,13 @@ static void test_cancel_restores_selections_mode_and_scroll(void) {
     fx_destroy(&fx);
 }
 
-static void test_preview_scrolls_and_cancel_restores_anchor(void) {
+/**
+ * verify preview scrolls to reveal matches and cancellation restores scroll anchor.
+ */
+static void test_preview_scroll_anchor(void) {
     char text[1024];
-    uint64_t pos = 0;
-    for (uint32_t line = 0; line < 60; line += 1U) {
+    u64 pos = 0;
+    for (u32 line = 0; line < 60; line += 1U) {
         memcpy(text + pos, "row\n", 4);
         pos += 4U;
     }
@@ -173,7 +230,10 @@ static void test_preview_scrolls_and_cancel_restores_anchor(void) {
     fx_destroy(&fx);
 }
 
-static void test_prompt_glyph_and_cursor(void) {
+/**
+ * verify search and command prompt glyphs and cursor placement on the prompt row.
+ */
+static void test_prompt_glyph_cursor(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/ab");
@@ -191,7 +251,10 @@ static void test_prompt_glyph_and_cursor(void) {
     fx_destroy(&fx);
 }
 
-static void test_search_prompt_ignores_tab_completion(void) {
+/**
+ * verify tab completion is ignored inside search prompts.
+ */
+static void test_prompt_ignores_tab(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/q<Tab>");
@@ -201,7 +264,10 @@ static void test_search_prompt_ignores_tab_completion(void) {
     fx_destroy(&fx);
 }
 
-static void test_invalid_pattern_previews_nothing_and_reports_on_enter(void) {
+/**
+ * verify invalid regex patterns stay silent during preview and report on enter.
+ */
+static void test_invalid_pattern(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/(");
@@ -221,7 +287,10 @@ static void test_invalid_pattern_previews_nothing_and_reports_on_enter(void) {
     fx_destroy(&fx);
 }
 
-static void test_empty_pattern_reuses_last_search(void) {
+/**
+ * verify submitting an empty search pattern reuses the last search pattern.
+ */
+static void test_empty_reuses_last(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/<CR>");
@@ -240,7 +309,10 @@ static void test_empty_pattern_reuses_last_search(void) {
     fx_destroy(&fx);
 }
 
-static void test_repeat_direction_semantics(void) {
+/**
+ * verify n and N follow or invert the recorded search direction.
+ */
+static void test_repeat_direction(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/foo<CR>");
@@ -268,7 +340,10 @@ static void test_repeat_direction_semantics(void) {
     fx_destroy(&fx);
 }
 
-static void test_wrap_and_no_match_messages(void) {
+/**
+ * verify wraparound and no-match status messages are emitted as expected.
+ */
+static void test_wrap_no_match(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     FX_SET(&fx, 0, fwd(16, 19));
@@ -287,7 +362,10 @@ static void test_wrap_and_no_match_messages(void) {
     fx_destroy(&fx);
 }
 
-static void test_repeat_without_pattern_reports(void) {
+/**
+ * verify repeating search without a prior pattern reports an error message.
+ */
+static void test_repeat_no_pattern(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "n");
@@ -298,7 +376,10 @@ static void test_repeat_without_pattern_reports(void) {
     fx_destroy(&fx);
 }
 
-static void test_counts_repeat_and_wrap(void) {
+/**
+ * verify numeric counts apply to repeated forward and backward search with wrapping.
+ */
+static void test_counts_repeat_wrap(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/foo<CR>");
@@ -311,7 +392,10 @@ static void test_counts_repeat_and_wrap(void) {
     fx_destroy(&fx);
 }
 
-static void test_normal_mode_repeat_collapses_to_match(void) {
+/**
+ * verify repeating search in normal mode collapses multiple selections to the match.
+ */
+static void test_normal_repeat_collapse(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/foo<CR>");
@@ -321,7 +405,10 @@ static void test_normal_mode_repeat_collapses_to_match(void) {
     fx_destroy(&fx);
 }
 
-static void test_select_mode_adds_selections(void) {
+/**
+ * verify searching and repeating in select mode accumulates distinct match selections.
+ */
+static void test_select_adds_sels(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "v/foo<CR>");
@@ -342,7 +429,10 @@ static void test_select_mode_adds_selections(void) {
     fx_destroy(&fx);
 }
 
-static void test_select_mode_preview_keeps_other_selections(void) {
+/**
+ * verify select-mode preview preserves existing selections and cancels cleanly.
+ */
+static void test_select_preview_keeps(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "v/ba");
@@ -355,7 +445,10 @@ static void test_select_mode_preview_keeps_other_selections(void) {
     fx_destroy(&fx);
 }
 
-static void test_empty_matches_always_advance(void) {
+/**
+ * verify zero-width matches always advance across buffer boundaries and wraparound.
+ */
+static void test_empty_always_advances(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "abc");
     keys(&fx, "/x*<CR>");
@@ -379,7 +472,10 @@ static void test_empty_matches_always_advance(void) {
     fx_destroy(&fx);
 }
 
-static void test_empty_match_count_walks_forward(void) {
+/**
+ * verify counted repeats advance across mixed empty and non-empty matches.
+ */
+static void test_empty_count_forward(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "abcdef");
     keys(&fx, "/^|c<CR>");
@@ -391,7 +487,10 @@ static void test_empty_match_count_walks_forward(void) {
     fx_destroy(&fx);
 }
 
-static void test_star_escapes_metacharacters(void) {
+/**
+ * verify star search escapes all regex metacharacters from the active selection.
+ */
+static void test_star_escapes_meta(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "(x)[y]{z}|^$\\+?*. (x)[y]{z}|^$\\+?*.");
     FX_SET(&fx, 0, fwd(0, 17));
@@ -408,7 +507,10 @@ static void test_star_escapes_metacharacters(void) {
     fx_destroy(&fx);
 }
 
-static void test_star_forces_forward_and_plain_text(void) {
+/**
+ * verify star forces forward plain-text matching and rejects empty point selections.
+ */
+static void test_star_forces_forward(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "a.b a.b axb");
     keys(&fx, "?zzz<CR>");
@@ -425,7 +527,10 @@ static void test_star_forces_forward_and_plain_text(void) {
     fx_destroy(&fx);
 }
 
-static void test_star_escapes_invalid_bytes(void) {
+/**
+ * verify star escapes invalid UTF-8 bytes while preserving valid multibyte text.
+ */
+static void test_star_invalid_bytes(void) {
     Fx fx = { 0 };
     sfx_init(
         &fx, "a\xFF"
@@ -449,7 +554,10 @@ static void test_star_escapes_invalid_bytes(void) {
     fx_destroy(&fx);
 }
 
-static void test_search_register_mirrors_last_pattern(void) {
+/**
+ * verify the slash register mirrors the last recorded search pattern.
+ */
+static void test_register_mirrors(void) {
     Fx fx = { 0 };
     sfx_init(&fx, WORDS);
     keys(&fx, "/bar<CR>");
@@ -463,7 +571,10 @@ static void test_search_register_mirrors_last_pattern(void) {
     fx_destroy(&fx);
 }
 
-static void test_search_spans_fragmented_pieces(void) {
+/**
+ * verify forward and backward search match across fragmented piece tree edits.
+ */
+static void test_spans_fragmented(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "foo");
     Buffer* buf = fx_buf(&fx);
@@ -503,7 +614,10 @@ static void test_search_spans_fragmented_pieces(void) {
     fx_destroy(&fx);
 }
 
-static void test_tiny_budget_suspends_reports_progress_and_completes(void) {
+/**
+ * verify tiny job step budgets suspend, advance progress percentage, and match fast search.
+ */
+static void test_tiny_budget_job(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx slow = { 0 };
@@ -516,19 +630,19 @@ static void test_tiny_budget_suspends_reports_progress_and_completes(void) {
     TEST_ASSERT(last_pattern_is(&slow, "[n]eedle"));
 
     TEST_ASSERT(editor_run_jobs(slow.ws, slow.now, UINT64_MAX) == STATUS_OK);
-    uint32_t early = job_progress_percent(slow.ws);
+    u32 early = job_progress_percent(slow.ws);
     TEST_ASSERT(editor_has_jobs(slow.ws));
-    for (uint32_t i = 0; i < 6U; i += 1U) {
+    for (u32 index = 0; index < 6U; index += 1U) {
         TEST_ASSERT(editor_run_jobs(slow.ws, slow.now, UINT64_MAX) == STATUS_OK);
     }
-    uint32_t later = job_progress_percent(slow.ws);
+    u32 later = job_progress_percent(slow.ws);
     TEST_ASSERT(editor_has_jobs(slow.ws));
     TEST_ASSERT(later > early);
     fx_render(&slow);
     TEST_ASSERT(fx_status_contains(&slow, "searching"));
     TEST_ASSERT(fx_status_contains(&slow, "%"));
 
-    uint32_t slices = run_to_completion(&slow);
+    u32 slices = run_to_completion(&slow);
     TEST_ASSERT(slices > 3);
     FX_SELS(&slow, fwd(HAYSTACK_NEEDLE_POS, HAYSTACK_NEEDLE_POS + 6U));
     fx_render(&slow);
@@ -543,7 +657,10 @@ static void test_tiny_budget_suspends_reports_progress_and_completes(void) {
     fx_destroy(&slow);
 }
 
-static void test_suspended_backward_search_completes_with_wrap(void) {
+/**
+ * verify a suspended backward search job completes with wraparound notification.
+ */
+static void test_suspended_backward(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -558,7 +675,10 @@ static void test_suspended_backward_search_completes_with_wrap(void) {
     fx_destroy(&fx);
 }
 
-static void test_ctrl_c_cancels_running_job(void) {
+/**
+ * verify Ctrl-C cancels running search jobs in normal and select modes.
+ */
+static void test_ctrl_c_cancels(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -583,7 +703,10 @@ static void test_ctrl_c_cancels_running_job(void) {
     fx_destroy(&fx);
 }
 
-static void test_new_search_replaces_running_job(void) {
+/**
+ * verify starting a new search supersedes an in-flight search job.
+ */
+static void test_new_replaces_job(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -598,7 +721,10 @@ static void test_new_search_replaces_running_job(void) {
     fx_destroy(&fx);
 }
 
-static void test_preview_job_suspends_then_applies(void) {
+/**
+ * verify preview search jobs suspend, apply on completion, and cancel on escape.
+ */
+static void test_preview_job_applies(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -618,13 +744,23 @@ static void test_preview_job_suspends_then_applies(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * split the focused view vertically and move focus to the new sibling view.
+ *
+ * @param fx initialized editor fixture
+ * @param first output receiving the original focused view identifier
+ * @param second output receiving the newly created view identifier
+ */
 static void split_second_view(Fx* fx, ViewId* first, ViewId* second) {
     *first = session_focus(fx->ws->session);
     TEST_ASSERT(ws_split(fx->ws, *first, SPLIT_VERTICAL, BUFFER_NULL, second) == STATUS_OK);
     ws_focus_view(fx->ws, *second);
 }
 
-static void test_job_positions_follow_edits_from_another_view(void) {
+/**
+ * verify in-flight search job match offsets track edits and undos from another view.
+ */
+static void test_job_other_view(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -632,7 +768,7 @@ static void test_job_positions_follow_edits_from_another_view(void) {
     fx.ws->timing.job_step_bytes = 16;
     keys(&fx, "/[n]eedle<CR>");
     TEST_ASSERT(editor_has_jobs(fx.ws));
-    for (uint32_t i = 0; i < 3U; i += 1U) {
+    for (u32 index = 0; index < 3U; index += 1U) {
         TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
     }
     ViewId first = VIEW_NULL;
@@ -644,9 +780,9 @@ static void test_job_positions_follow_edits_from_another_view(void) {
     while (editor_has_jobs(fx.ws)) {
         TEST_ASSERT(editor_run_jobs(fx.ws, fx.now, UINT64_MAX) == STATUS_OK);
     }
-    const View* v = ws_view_const(fx.ws, first);
-    TEST_ASSERT(sel_set_count(v->sel) == 1);
-    Selection got = sel_set_items(v->sel)[0];
+    const View* view = ws_view_const(fx.ws, first);
+    TEST_ASSERT(sel_set_count(view->sel) == 1);
+    Selection got = sel_set_items(view->sel)[0];
     TEST_ASSERT(got.anchor == HAYSTACK_NEEDLE_POS + 2U && got.head == HAYSTACK_NEEDLE_POS + 8U);
 
     ws_focus_view(fx.ws, first);
@@ -663,7 +799,10 @@ static void test_job_positions_follow_edits_from_another_view(void) {
     fx_destroy(&fx);
 }
 
-static void test_job_positions_follow_edits_in_same_view(void) {
+/**
+ * verify in-flight search job match offsets track edits made in the same view.
+ */
+static void test_job_same_view(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -678,7 +817,10 @@ static void test_job_positions_follow_edits_in_same_view(void) {
     fx_destroy(&fx);
 }
 
-static void test_closing_view_or_buffer_cancels_job(void) {
+/**
+ * verify closing the owning view or rebinding its buffer cancels the active search job.
+ */
+static void test_close_cancels_job(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -702,7 +844,10 @@ static void test_closing_view_or_buffer_cancels_job(void) {
     fx_destroy(&fx);
 }
 
-static void test_job_survives_edits_that_delete_its_origin(void) {
+/**
+ * verify an in-flight search job survives edits that delete its original starting range.
+ */
+static void test_job_deleted_origin(void) {
     char text[512];
     make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
     Fx fx = { 0 };
@@ -718,7 +863,10 @@ static void test_job_survives_edits_that_delete_its_origin(void) {
     fx_destroy(&fx);
 }
 
-static void test_search_actions_are_bindable_by_name(void) {
+/**
+ * verify all search actions resolve by name and can be bound via :map.
+ */
+static void test_actions_bindable(void) {
     Action action = ACT_NONE;
     TEST_ASSERT(keymap_action_from_name(slice_from_cstr("search_forward"), &action));
     TEST_ASSERT(action == ACT_SEARCH_FORWARD);
@@ -743,7 +891,10 @@ static void test_search_actions_are_bindable_by_name(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_mode_slash_is_text(void) {
+/**
+ * verify search trigger characters insert literally while in insert mode.
+ */
+static void test_insert_slash_text(void) {
     Fx fx = { 0 };
     sfx_init(&fx, "ab");
     keys(&fx, "i/n*?<Esc>");
@@ -752,77 +903,49 @@ static void test_insert_mode_slash_is_text(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * run all interactive search and job integration tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     static const TestCase cases[] = {
-        { "forward_confirm_replaces_selection", test_forward_confirm_replaces_selection },
-        {
-            "backward_confirm_yields_backward_selection",
-            test_backward_confirm_yields_backward_selection,
-        },
-        { "count_before_search_picks_nth_match", test_count_before_search_picks_nth_match },
-        { "preview_follows_each_keystroke", test_preview_follows_each_keystroke },
-        {
-            "cancel_restores_selections_mode_and_scroll",
-            test_cancel_restores_selections_mode_and_scroll,
-        },
-        {
-            "preview_scrolls_and_cancel_restores_anchor",
-            test_preview_scrolls_and_cancel_restores_anchor,
-        },
-        { "prompt_glyph_and_cursor", test_prompt_glyph_and_cursor },
-        { "search_prompt_ignores_tab_completion", test_search_prompt_ignores_tab_completion },
-        {
-            "invalid_pattern_previews_nothing_and_reports_on_enter",
-            test_invalid_pattern_previews_nothing_and_reports_on_enter,
-        },
-        { "empty_pattern_reuses_last_search", test_empty_pattern_reuses_last_search },
-        { "repeat_direction_semantics", test_repeat_direction_semantics },
-        { "wrap_and_no_match_messages", test_wrap_and_no_match_messages },
-        { "repeat_without_pattern_reports", test_repeat_without_pattern_reports },
-        { "counts_repeat_and_wrap", test_counts_repeat_and_wrap },
-        {
-            "normal_mode_repeat_collapses_to_match",
-            test_normal_mode_repeat_collapses_to_match,
-        },
-        { "select_mode_adds_selections", test_select_mode_adds_selections },
-        {
-            "select_mode_preview_keeps_other_selections",
-            test_select_mode_preview_keeps_other_selections,
-        },
-        { "empty_matches_always_advance", test_empty_matches_always_advance },
-        { "empty_match_count_walks_forward", test_empty_match_count_walks_forward },
-        { "star_escapes_metacharacters", test_star_escapes_metacharacters },
-        { "star_forces_forward_and_plain_text", test_star_forces_forward_and_plain_text },
-        { "star_escapes_invalid_bytes", test_star_escapes_invalid_bytes },
-        { "search_register_mirrors_last_pattern", test_search_register_mirrors_last_pattern },
-        { "search_spans_fragmented_pieces", test_search_spans_fragmented_pieces },
-        {
-            "tiny_budget_suspends_reports_progress_and_completes",
-            test_tiny_budget_suspends_reports_progress_and_completes,
-        },
-        {
-            "suspended_backward_search_completes_with_wrap",
-            test_suspended_backward_search_completes_with_wrap,
-        },
-        { "ctrl_c_cancels_running_job", test_ctrl_c_cancels_running_job },
-        { "new_search_replaces_running_job", test_new_search_replaces_running_job },
-        { "preview_job_suspends_then_applies", test_preview_job_suspends_then_applies },
-        {
-            "job_positions_follow_edits_from_another_view",
-            test_job_positions_follow_edits_from_another_view,
-        },
-        {
-            "job_positions_follow_edits_in_same_view",
-            test_job_positions_follow_edits_in_same_view,
-        },
-        { "closing_view_or_buffer_cancels_job", test_closing_view_or_buffer_cancels_job },
-        {
-            "job_survives_edits_that_delete_its_origin",
-            test_job_survives_edits_that_delete_its_origin,
-        },
-        { "search_actions_are_bindable_by_name", test_search_actions_are_bindable_by_name },
-        { "insert_mode_slash_is_text", test_insert_mode_slash_is_text },
+        { "forward_confirm_replaces_selection", test_forward_confirm },
+        { "backward_confirm_yields_backward_selection", test_backward_confirm },
+        { "count_before_search_picks_nth_match", test_count_nth_match },
+        { "preview_follows_each_keystroke", test_preview_keystrokes },
+        { "cancel_restores_selections_mode_and_scroll", test_cancel_restores },
+        { "preview_scrolls_and_cancel_restores_anchor", test_preview_scroll_anchor },
+        { "prompt_glyph_and_cursor", test_prompt_glyph_cursor },
+        { "search_prompt_ignores_tab_completion", test_prompt_ignores_tab },
+        { "invalid_pattern_previews_nothing_and_reports_on_enter", test_invalid_pattern },
+        { "empty_pattern_reuses_last_search", test_empty_reuses_last },
+        { "repeat_direction_semantics", test_repeat_direction },
+        { "wrap_and_no_match_messages", test_wrap_no_match },
+        { "repeat_without_pattern_reports", test_repeat_no_pattern },
+        { "counts_repeat_and_wrap", test_counts_repeat_wrap },
+        { "normal_mode_repeat_collapses_to_match", test_normal_repeat_collapse },
+        { "select_mode_adds_selections", test_select_adds_sels },
+        { "select_mode_preview_keeps_other_selections", test_select_preview_keeps },
+        { "empty_matches_always_advance", test_empty_always_advances },
+        { "empty_match_count_walks_forward", test_empty_count_forward },
+        { "star_escapes_metacharacters", test_star_escapes_meta },
+        { "star_forces_forward_and_plain_text", test_star_forces_forward },
+        { "star_escapes_invalid_bytes", test_star_invalid_bytes },
+        { "search_register_mirrors_last_pattern", test_register_mirrors },
+        { "search_spans_fragmented_pieces", test_spans_fragmented },
+        { "tiny_budget_suspends_reports_progress_and_completes", test_tiny_budget_job },
+        { "suspended_backward_search_completes_with_wrap", test_suspended_backward },
+        { "ctrl_c_cancels_running_job", test_ctrl_c_cancels },
+        { "new_search_replaces_running_job", test_new_replaces_job },
+        { "preview_job_suspends_then_applies", test_preview_job_applies },
+        { "job_positions_follow_edits_from_another_view", test_job_other_view },
+        { "job_positions_follow_edits_in_same_view", test_job_same_view },
+        { "closing_view_or_buffer_cancels_job", test_close_cancels_job },
+        { "job_survives_edits_that_delete_its_origin", test_job_deleted_origin },
+        { "search_actions_are_bindable_by_name", test_actions_bindable },
+        { "insert_mode_slash_is_text", test_insert_slash_text },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }
