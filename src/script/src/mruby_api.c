@@ -934,5 +934,9 @@ void script_init_api(ScriptVm* vm) {
     mrb_define_method(mrb, view_cls, "selections", rb_view_sels, MRB_ARGS_NONE());
     mrb_define_method(mrb, view_cls, "set_selections", rb_view_set_sels, MRB_ARGS_REQ(1));
 
-    static_cast(void, mrb_load_nstring(mrb, NOVUS_PRELUDE, sizeof(NOVUS_PRELUDE) - 1U));
+    static_cast(
+        void, mrb_load_nstring(
+                  mrb, reinterpret_cast(const char*, NOVUS_PRELUDE), sizeof(NOVUS_PRELUDE) - 1U
+              )
+    );
 }

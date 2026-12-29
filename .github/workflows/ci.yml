@@ -182,7 +182,7 @@ jobs:
         run: meson setup build --buildtype=debug
 
       - name: Build generated headers (mruby)
-        run: meson compile -C build mruby_lib
+        run: meson compile -C build novus_script
 
       - name: Run clang-tidy on changed sources
         env:
