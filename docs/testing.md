@@ -12,7 +12,7 @@ How Novus is tested and how to run the tests. For the rules a new test must foll
 | Liskov contract suites | Shared substitutability checks for `Allocator`, `TextSource`, and `HighlightProvider` | `tests/unit/contract_test_util.h` |
 | Randomized fuzzers | Seeded property tests that compare an implementation with a simpler reference (for example the piece table with a flat byte array), or check invariants and undo round trips | `tests/fuzz/fuzz_*.c` |
 | Scripted-server tests | The LSP client against a fake language server | `tests/unit/test_lsp*.c` with `tests/fixtures/fake_lsp.c` |
-| Architecture gates | Coding conventions, acyclic module DAG, and 71 public-header encapsulation probes (`gates` suite) | `tools/check_conventions.py`, `tools/check_encapsulation.py` |
+| Architecture gates | Coding conventions, acyclic module DAG, and 72 public-header encapsulation probes (`gates` suite) | `tools/check_conventions.py`, `tools/check_encapsulation.py` |
 | Fixtures | Helpers built only for tests, such as the `abi_fixture` and JSON grammar shared modules | `tests/fixtures/` |
 | Build matrix (CI) | Sanitizers, two compilers, release mode, every optional feature switched off, gates, and `clang-tidy` | `.github/workflows/ci.yml` |
 
@@ -96,7 +96,7 @@ Useful variants:
 | See output of passing tests | `meson test -C build -v` |
 | Logs | `build/meson-logs/testlog.txt` |
 
-The `gates` suite runs `conventions` (`tools/check_conventions.py --all --check-dag`) and `encapsulation` (`tools/check_encapsulation.py`, 71 compiler probes covering standalone public headers, opaque-type `sizeof` failures, and blocked `*_internal.h` includes).
+The `gates` suite runs `conventions` (`tools/check_conventions.py --all --check-dag`) and `encapsulation` (`tools/check_encapsulation.py`, 72 compiler probes covering standalone public headers, opaque-type `sizeof` failures, and blocked `*_internal.h` includes).
 
 Newer unit tests cover the `0.3.0` subsystems and features: `ws_bus` (`WsBus` reentrancy and tombstoning), `cmd_registry` (57 built-in commands, dynamic replacement protection, prefix completion), `overlay` (`OverlayStack` dispatch and render z-order), `inspect` (`:inspect` sections including `plugins`), `script` / `script_off` (embedded `mruby` runtime vs stub build), `plugins` (plugin discovery, sandboxed `require_relative`, rollback, hot-reload, and the example plugins under `docs/examples/plugins/`), `grep` (workspace live grep), `grammar_select` (tree-sitter AST expand/shrink, text objects, and motions when `-Dtreesitter=enabled`), and `githunk` (git hunk preview, stage, and revert via `process_spawn_argv`).
 
@@ -135,7 +135,7 @@ Defined in `.github/workflows/ci.yml`. All build jobs run `meson setup`, `meson 
 Additional CI jobs run alongside the build matrix:
 
 - `clang-format (changed files)` checks formatting and source metadata headers on added or modified files under `src/` and `tests/`.
-- `conventions and encapsulation` runs the gate unit tests, `tools/check_conventions.py --all --check-dag`, and `tools/check_encapsulation.py` (71 probes).
+- `conventions and encapsulation` runs the gate unit tests, `tools/check_conventions.py --all --check-dag`, and `tools/check_encapsulation.py` (72 probes).
 - `clang-tidy (changed files)` configures its compilation database with `clang-21` (`--buildtype=debug`) and runs `clang-tidy-21` on changed `src/*.c` files.
 
 The build, `clang-tidy`, and conventions jobs run in prebuilt [toolchain images](../CONTRIBUTING.md#ci-toolchain-images), which carry `ruby` and `bison` so the optional `mruby` subproject can configure and compile. The minimal job matters because disabled features compile stub sources and swap some tests: with `-Dlsp=disabled`, `lsp_off` replaces the LSP tests; with `-Dtreesitter=disabled`, `grammar_off` replaces the grammar tests (including `grammar_select`); with `-Dlanguages_toml=disabled`, `languages_toml_off` is built; with `-Dmruby=disabled`, `script_off` replaces `script`. All stubs and their tests must keep building ([ADR-0008](adr/0008-third-party-dependency-admission.md), [ADR-0014](adr/0014-workspace-bus-registries-overlays-and-mruby.md)). Wraps are cached in CI under `subprojects/packagecache`.
