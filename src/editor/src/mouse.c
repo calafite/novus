@@ -10,6 +10,7 @@
 #include "core/arena.h"
 #include "core/types.h"
 #include "complete.h"
+#include "comp_accept.h"
 #include "edit_ops.h"
 #include "editor.h"
 #include "ex.h"

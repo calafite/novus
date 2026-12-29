@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -133,12 +133,3 @@ i32 comp_timeout_ms(const Workspace* workspace, u64 now_ns);
  * @param down true to move toward later items, false toward earlier items.
  */
 void comp_move(Workspace* workspace, bool down);
-
-/**
- * replaces the typed prefix at every cursor with the selected candidate and
- * applies its additional edits inside one undo sweep, reopening on directories.
- *
- * @param workspace active workspace, must not be null.
- * @return success on completion, or a sweep, selection, or reopen error.
- */
-[[nodiscard]] ExecStatus comp_accept(Workspace* workspace);
