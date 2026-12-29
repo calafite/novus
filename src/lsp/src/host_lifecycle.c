@@ -428,7 +428,7 @@ static ExecStatus populate_initialize_params(
     yyjson_mut_obj_add_sint(json_doc, params, "processId", static_cast(i64, getpid()));
     yyjson_mut_val* info = yyjson_mut_obj_add_obj(json_doc, params, "clientInfo");
     yyjson_mut_obj_add_str(json_doc, info, "name", "novus");
-    yyjson_mut_obj_add_str(json_doc, info, "version", "0.1.0");
+    yyjson_mut_obj_add_str(json_doc, info, "version", "0.2.0");
     TRY(lsp_json_add_text(message, params, "rootUri", root_uri));
     yyjson_mut_val* folders = yyjson_mut_obj_add_arr(json_doc, params, "workspaceFolders");
     yyjson_mut_val* folder = yyjson_mut_arr_add_obj(json_doc, folders);
