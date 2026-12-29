@@ -24,6 +24,8 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **Command line.** The `:` prompt. The same command parser reads the `rc` file. See [commands](commands.md) and [configuration](configuration.md).
 
+**CommandRegistry.** The table of ex commands, both built-in and added at run time by plugins. The `:` prompt runs and completes commands from it. See [ADR-0014](adr/0014-workspace-bus-registries-overlays-and-mruby.md).
+
 **Completion popup.** The overlay that lists candidates from LSP, buffer words and paths in Insert mode, and commands and paths on the command line. See [completion](completion.md).
 
 **Diagnostic.** An error or warning published by a language server, shown as an underline and gutter mark. See [lsp](lsp.md).
@@ -46,7 +48,7 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **Jump list.** The history of positions visited by jumps such as go-to-definition, remapped through change sets.
 
-**Lexer.** A built-in, hand-written state machine that highlights one language line by line. See [ADR-0006](adr/0006-builtin-lexers-and-treesitter-highlighting.md).
+**Lexer.** A built-in state machine that highlights a language line by line. Six languages have a dedicated lexer; nine more share a table-driven one. See [ADR-0006](adr/0006-builtin-lexers-and-treesitter-highlighting.md).
 
 **Lexer checkpoint.** A stored line state at a periodic line interval (for example every 64 lines). Re-lexing resumes from the nearest valid checkpoint and stops early when a recomputed state equals the stored one (*convergence*).
 
@@ -64,15 +66,19 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **OSC 52.** The terminal escape sequence used to write to (and try to read from) the system clipboard. See [troubleshooting](troubleshooting.md).
 
+**OverlayStack.** The prioritized set of floating layers (completion, hover, prompt, picker, ...). Input goes to the highest layer first; drawing runs from lowest to highest. See [ADR-0014](adr/0014-workspace-bus-registries-overlays-and-mruby.md).
+
 **Picker.** The fuzzy-search overlay for files, buffers and LSP results. See [files-and-buffers](files-and-buffers.md).
 
 **Piece table.** A text representation as a sequence of pieces, each a slice of the immutable original store or an add-buffer page. See [ADR-0001](adr/0001-piece-table-and-branching-undo.md).
 
 **PikeVM.** The lockstep NFA interpreter used by Novus's regex engine, with `O(m * n)` worst-case time. See [DESIGN.md](../DESIGN.md).
 
+**PluginManager.** The record of loaded Ruby plugins and of the commands, event hooks and key maps each one owns, so that unloading a plugin removes them. See [plugins](plugins.md) and [ADR-0014](adr/0014-workspace-bus-registries-overlays-and-mruby.md).
+
 **Powerline.** The status bar style made of colored, separated segments (mode, branch, diagnostics, breadcrumb, position). See [appearance](appearance.md).
 
-**Prefix menu.** A key that opens a menu of follow-up keys: `g` (goto), `m` (match), `Space` (leader), `Ctrl-w` (window).
+**Prefix menu.** A key that opens a menu of follow-up keys: `g` (goto), `m` (match), `Space` (leader), `Ctrl-w` (window), `]` (next), `[` (previous) and `Space g` (git hunks).
 
 **Primary selection.** The selection that carries the hardware cursor and that single-valued operations use.
 
@@ -84,13 +90,17 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **Revision / undo group.** The set of edits between two commit points (leaving Insert mode, or one Normal-mode command), stored as one node of the undo tree.
 
+**ScriptPort.** The set of callbacks through which `novus_script` reaches buffers, views, UI and plugins without depending on the editor. See [ADR-0014](adr/0014-workspace-bus-registries-overlays-and-mruby.md).
+
+**ScriptVm.** The opaque, lazily started mruby interpreter that runs `init.rb`, plugins and `:eval`. See [plugins](plugins.md) and [ADR-0014](adr/0014-workspace-bus-registries-overlays-and-mruby.md).
+
 **Selection.** A half-open byte range `[min(anchor, head), max(anchor, head))` on which commands act. Novus selects first and then acts. See [editing](editing.md).
 
 **Session.** The opaque record extracted from `Workspace` that owns open buffers, views, and the split tree. See [ADR-0013](adr/0013-session-decomposition-allocator-di-and-app-port.md).
 
 **Slab.** A contiguous growable array of fixed-size nodes addressed by 32-bit index, where `0` is the null sentinel. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
 
-**Text object.** A structural span chosen with `i`/`a` after `m` (word, brackets, quotes, ...). See [editing](editing.md).
+**Text object.** A structural span chosen with `i`/`a` after `m` (word, brackets, quotes, function, ...). See [editing](editing.md).
 
 **TextSource.** The polymorphic read interface letting regex, grammar, layout, and LSP mirror code read text ranges, chunks, lines, and UTF-8 boundaries without depending on `PieceTree`. See [ADR-0012](adr/0012-buffer-observer-and-polymorphic-sources.md).
 
@@ -101,6 +111,8 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 **View.** A scroll viewport plus a selection set onto a buffer. Several views can show one buffer. Views are arranged in a binary split tree. See [files-and-buffers](files-and-buffers.md).
 
 **Width mode.** How the terminal's display width of emoji and ZWJ sequences is treated (`unicode` or `legacy`), probed at startup and settable with `set width_mode`. See [troubleshooting](troubleshooting.md).
+
+**WsBus.** The synchronous bus on which the workspace announces events such as a buffer being opened or saved, or the theme changing. See [ADR-0014](adr/0014-workspace-bus-registries-overlays-and-mruby.md).
 
 **`<XX>` raw byte.** How an invalid UTF-8 byte is shown: four cells wide, one byte in the buffer, written back unchanged on save.
 

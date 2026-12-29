@@ -8,7 +8,7 @@ Novus is a selection-first modal text editor for POSIX systems written in pure C
 | :--- | :--- | :--- |
 | Editing Model | Selection-first (`select` then `act`) with multi-selection from day one | Eliminates operator-motion combinatorics and treats single-cursor and multi-cursor edits uniformly |
 | Keybinding Ergonomics | Helix-inspired modal bindings (`v` sticky extend, `g`/`m`/`Space` prefix menus) | Preserves tactile Vi navigation while avoiding heavy reliance on terminal `Alt` chords |
-| Language & Dependencies | Pure C23 on POSIX (Linux, BSD, macOS); first-party core logic, vetted libraries for non-core formats plus the tree-sitter runtime for user grammars | Retains full control over buffers, selections, and terminal protocols while avoiding reinventing commodity parsers like JSON or general-purpose incremental parsing |
+| Language & Dependencies | Pure C23 on POSIX, built and tested on Linux; first-party core logic, vetted libraries for non-core formats plus the tree-sitter runtime for user grammars | Retains full control over buffers, selections, and terminal protocols while avoiding reinventing commodity parsers like JSON or general-purpose incremental parsing |
 | Build & Verification | Meson + Ninja with unit tests and a seeded randomized property fuzzer | Built-in sanitizer support and automated invariant verification against a flat reference buffer |
 | Memory Management | Arenas, paged text chunks, and typed slab pools with 32-bit indices | Halves tree link overhead compared to 64-bit pointers, improves cache locality, and enables instant bulk cleanup |
 | Text Buffer & Undo | Piece table indexed by a hybrid-persistent AVL tree with branching undo and per-revision change sets | `O(log n)` edits and line lookups, minimal node churn while typing, `O(1)` timeline switching, and change sets that remap every view, lexer checkpoint, and pending filter |
@@ -16,7 +16,7 @@ Novus is a selection-first modal text editor for POSIX systems written in pure C
 | Terminal Stack | 2D cell-grid diffing, 24-bit RGB, synchronized output, Kitty `CSI u`, OSC 52 | Flicker-free rendering, unambiguous key chords, and zero-dependency clipboard support over SSH/tmux |
 | Workspace | Multi-buffer session, binary split tree of soft-wrapping views, built-in fuzzy picker | Self-contained multi-file workflow where multiple views can inspect independent parts of one buffer |
 | Search & Splitting | Streaming Thompson NFA / PikeVM engine with literal prefix acceleration | Guaranteed `O(m * n)` execution directly across piece spans with capture groups for `s`/`S` selection ops |
-| Syntax Highlighting | Hand-written incremental C23 state-machine lexers with line checkpoints, plus user-configured tree-sitter grammars | Microsecond re-lexing for the built-in languages (C/C++, Shell, Markdown, Diff, JSON/TOML); any other language (Rust, Go, ...) through a grammar and highlight query named in the config |
+| Syntax Highlighting | Incremental C23 lexers with line checkpoints (dedicated state machines plus one table-driven generic lexer), and user-configured tree-sitter grammars | Microsecond re-lexing for the fifteen built-in languages; more precise highlighting, or any other language, through a grammar and highlight query named in the config |
 | Config & Commands | Unified command parser shared by `.config/novus/rc` and interactive `:` prompt | One small parser handles startup options, key remaps, and 24-bit color palettes |
 | External Tooling | Asynchronous Unix shell pipes (`\|` and `!`) and a config-driven Language Server Protocol client, both over `poll` | Composable text transformations plus diagnostics, navigation, completion, and formatting from any language server, without freezing the UI |
 | File Persistence | Smart atomic rename with inode-preserving fallback, zero `.swp` files | Protects files against truncated writes on crash while respecting symlinks, hardlinks, and clean directories |
@@ -219,7 +219,7 @@ Backward search (`?`, and `N` after `/`) runs a reverse-compiled program over a 
 
 ### Checkpointed Incremental Lexers
 
-Each supported language (C/C++, POSIX Shell, Markdown, Diff, and JSON/TOML) uses a compact, hand-written state-machine lexer in C23 that takes an incoming line state and emits styled byte spans plus the outgoing line state.
+C/C++, POSIX Shell, Markdown, Diff, JSON, and TOML each have a compact, hand-written state-machine lexer in C23. Python, Rust, Go, JavaScript, TypeScript, YAML, Lua, Makefile, and SQL share one generic lexer driven by a table per language. Every lexer takes an incoming line state and emits styled byte spans plus the outgoing line state.
 
 A line state is a 32-bit handle into a per-buffer intern table of variable-length state records, so lexers can carry context that does not fit in 32 bits, such as a shell heredoc terminator or the language of a Markdown fenced block. Equal records intern to equal handles, so comparing two line states is an integer comparison.
 
@@ -277,7 +277,7 @@ Each pending target is recorded as a selection range and remapped through every 
 
 ### User-Configured Grammars (Tree-sitter)
 
-The built-in lexers cover the languages Novus ships with. Every other language is supplied by the user as a tree-sitter grammar, because a real incremental parser is more correct than a hand-maintained rule list and an established grammar ecosystem already exists. The tree-sitter runtime is the one library admitted into a core mechanic (see DEVELOPMENT.md §7).
+The built-in lexers cover the languages Novus ships with. Any other language, or more precise highlighting for a built-in one, comes from a tree-sitter grammar the user installs or declares, because a real incremental parser is more correct than a hand-maintained rule list and an established grammar ecosystem already exists. The tree-sitter runtime is the one library admitted into a core mechanic (see DEVELOPMENT.md §7).
 
 Languages are declared in the `rc` command language:
 
@@ -441,9 +441,13 @@ At startup (unless `-u NONE` is passed), Novus reads `$XDG_CONFIG_HOME/novus/rc`
 ```text
 novus/
 ├── meson.build              # C23 build definition, warning flags, sanitizer options, test targets
-├── subprojects/             # Meson wraps for tree-sitter and yyjson
+├── subprojects/             # Meson wraps for mruby, tomlc17, tree-sitter, tree-sitter-json (tests), and yyjson
 ├── tools/
-│   └── gen_ucd.py           # Offline/build-time generator for compact Unicode grapheme & width tables
+│   ├── gen_ucd.py           # Offline/build-time generator for compact Unicode grapheme & width tables
+│   ├── generate_prelude.py  # Build-time generator embedding the Ruby prelude in a C header
+│   ├── check_*.py           # Convention, module DAG, encapsulation, source header, and CI image checks
+│   ├── format.sh            # clang-format wrapper
+│   └── git-hooks/           # pre-commit and commit-msg hooks
 ├── src/
 │   ├── main.c               # CLI argument parsing and process lifecycle
 │   ├── core/                # Arena, slab pool, dynamic arrays, string slices, error types, OS wrappers
@@ -451,15 +455,19 @@ novus/
 │   ├── buffer/              # Paged stores, hybrid-persistent AVL piece table, branching undo, atomic save
 │   ├── selection/           # Multi-selection spans, merge/sort invariants, grapheme & word motions, text objects
 │   ├── regex/               # Regex parser, bytecode compiler, literal prefilter, streaming PikeVM
-│   ├── syntax/              # Checkpointed lexer interface + C/C++, Shell, Markdown, Diff, JSON/TOML lexers
+│   ├── syntax/              # Checkpointed lexer interface, six dedicated lexers, table-driven generic lexer
+│   ├── git/                 # Parser for zero-context git diffs into line hunks
 │   ├── term/                # Raw termios, CSI-u / VT input parser, 2D cell grid, diffing ANSI renderer, OSC 52
 │   ├── editor/              # Workspace, binary split tree, modal keymaps, ':' command parser, picker, async pipes
 │   ├── grammar/             # Tree-sitter grammar registry, dlopen loading, piece-table input, query highlighting
 │   ├── lsp/                 # JSON-RPC framing, server lifecycle, document sync, position encoding, features
 │   ├── config/              # languages.toml loading and merging with rc directives
+│   ├── script/              # Optional mruby VM, Ruby API bindings, and embedded prelude
 │   └── ui/                  # Tabline, statusline segments, icons, file tree, completion popup
 └── tests/
     ├── unit/                # Deterministic unit tests per subsystem
+    ├── conventions/         # Ruby tests for the convention checker
+    ├── fixtures/            # Fake language server and grammar modules used only by tests
     └── fuzz/                # Seeded randomized property fuzzer comparing AVL piece table + undo + multi-selection against a flat byte buffer
 ```
 

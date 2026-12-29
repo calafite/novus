@@ -4,7 +4,7 @@ Build options, dependencies and install layout. The shortest build instructions 
 
 ## Requirements
 
-GCC 14 or newer, or Clang 20 or newer; [Meson](https://mesonbuild.com) 1.1 or newer; Ninja; a POSIX system. When the default `-Dmruby=enabled` option is active, `ruby` and `bison` are also required to build the embedded `mruby` runtime. `meson.build` checks that the compiler supports C23 `constexpr`, fixed-width enums, `nullptr` and `[[nodiscard]]` with a probe compile and stops with a clear message if not, instead of trusting version strings.
+GCC 14 or newer, or Clang 20 or newer; [Meson](https://mesonbuild.com) 1.1 or newer; Ninja; Linux (the code targets POSIX, but no other system is built or tested). When the default `-Dmruby=enabled` option is active, `ruby` and `bison` are also required to build the embedded `mruby` runtime. `meson.build` checks that the compiler supports C23 `constexpr`, fixed-width enums, `nullptr` and `[[nodiscard]]` with a probe compile and stops with a clear message if not, instead of trusting version strings.
 
 Defaults set in `meson.build`: `c_std=c23`, `buildtype=release` (`-O3`), `b_ndebug=if-release` (`-DNDEBUG` on release builds, assertions active in debug and sanitizer builds), `warning_level=3`, `werror=true`, and `-fvisibility=hidden`, plus the strict warning flags supported by the active compiler:
 
@@ -60,7 +60,7 @@ meson test -C build --suite gates --print-errorlogs
 meson test -C build conventions encapsulation
 ```
 
-The `conventions` gate runs `tools/check_conventions.py --all --check-dag` (including the `no-ambient-heap` rule restricting `allocator_heap()` to `src/core/src/allocator.c` and `src/editor/src/app.c`). The `encapsulation` gate runs `tools/check_encapsulation.py` against the configured compiler to verify 71 probes: every public header compiles standalone (53 headers plus `AppConfig`), `sizeof` on 44 opaque types fails as incomplete, and 25 private `*_internal.h` headers are inaccessible through public include directories.
+The `conventions` gate runs `tools/check_conventions.py --all --check-dag` (including the `no-ambient-heap` rule restricting `allocator_heap()` to its declaration in `src/core/include/core/allocator.h`, its implementation in `src/core/src/allocator.c`, the composition root `src/editor/src/app.c`, and the `test_allocator()` wrapper in `tests/unit/test_harness.h`). The `encapsulation` gate runs `tools/check_encapsulation.py` against the configured compiler to verify 71 probes: every public header compiles standalone (53 headers plus `AppConfig`), `sizeof` on 44 opaque types fails as incomplete, and 25 private `*_internal.h` headers are inaccessible through public include directories.
 
 Targeted unit suites cover allocator failure injection and headless event-loop execution:
 
