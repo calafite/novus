@@ -18,6 +18,8 @@
 #include <mruby/string.h>
 #include <mruby/variable.h>
 
+static constexpr u32 SCRIPT_MAX_PICK_ITEMS = 65536U;
+
 /**
  * extract a byte slice from a Ruby Symbol or String value.
  *
@@ -169,7 +171,7 @@ static const char* unpack_pick_list(
     if (len_i == 0) {
         return nullptr;
     }
-    if (len_i > static_cast(mrb_int, UINT32_MAX)) {
+    if (len_i > static_cast(mrb_int, SCRIPT_MAX_PICK_ITEMS)) {
         return "too many picker items";
     }
     u32 count = static_cast(u32, len_i);
@@ -180,7 +182,10 @@ static const char* unpack_pick_list(
     }
     ScriptPickItem* items = reinterpret_cast(ScriptPickItem*, raw);
     for (u32 index = 0U; index < count; index += 1U) {
-        if (!unpack_pick_item(mrb, RARRAY_PTR(arr)[index], &items[index])) {
+        int ai = mrb_gc_arena_save(mrb);
+        bool ok = unpack_pick_item(mrb, RARRAY_PTR(arr)[index], &items[index]);
+        mrb_gc_arena_restore(mrb, ai);
+        if (!ok) {
             allocator_free(vm->allocator, raw, bytes);
             return "invalid picker item";
         }
@@ -370,9 +375,16 @@ static mrb_value rb_pick(mrb_state* mrb, mrb_value self) {
 }
 
 typedef struct {
+    ScriptVm* vm;
+    u32 plugin_id;
+    const ScriptPluginMeta* meta;
     mrb_value block;
     mrb_value plugin_obj;
 } PluginBodyCtx;
+
+typedef struct {
+    mrb_value exc_val;
+} FormatExcCtx;
 
 /**
  * read the non-negative @id integer instance variable from a plugin wrapper.
@@ -436,14 +448,33 @@ static mrb_value format_exc_str(mrb_state* mrb, mrb_value exc_val) {
 }
 
 /**
- * invoke a Novus.plugin definition block under mrb_protect_error.
+ * format an exception object under mrb_protect_error.
  *
  * @param mrb active mruby interpreter state.
- * @param user_data pointer to PluginBodyCtx carrying block and plugin object.
+ * @param user_data pointer to FormatExcCtx carrying the exception value.
+ * @return formatted string value describing the exception.
+ */
+static mrb_value format_exc_body(mrb_state* mrb, void* user_data) {
+    FormatExcCtx* ctx = reinterpret_cast(FormatExcCtx*, user_data);
+    return format_exc_str(mrb, ctx->exc_val);
+}
+
+/**
+ * allocate a Novus::Plugin object and invoke its definition block under mrb_protect_error.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to PluginBodyCtx carrying metadata, block, and output object.
  * @return block return value.
  */
 static mrb_value plugin_call_body(mrb_state* mrb, void* user_data) {
     PluginBodyCtx* ctx = reinterpret_cast(PluginBodyCtx*, user_data);
+    mrb_value args[4] = {
+        mrb_int_value(mrb, static_cast(mrb_int, ctx->plugin_id)),
+        str_from_slice(mrb, ctx->meta->name),
+        str_from_slice(mrb, ctx->meta->version),
+        str_from_slice(mrb, ctx->meta->description),
+    };
+    ctx->plugin_obj = mrb_obj_new(mrb, ctx->vm->plugin_cls, 4, args);
     return mrb_yield_argv(mrb, ctx->block, 1, &ctx->plugin_obj);
 }
 
@@ -532,14 +563,13 @@ static mrb_value rb_plugin(mrb_state* mrb, mrb_value self) {
     if (status != STATUS_OK) {
         return raise_host_error(mrb, "failed to begin plugin");
     }
-    mrb_value args[4] = {
-        mrb_int_value(mrb, static_cast(mrb_int, plugin_id)),
-        str_from_slice(mrb, meta.name),
-        str_from_slice(mrb, meta.version),
-        str_from_slice(mrb, meta.description),
+    PluginBodyCtx body_ctx = {
+        .vm = vm,
+        .plugin_id = plugin_id,
+        .meta = &meta,
+        .block = block,
+        .plugin_obj = mrb_nil_value(),
     };
-    mrb_value plugin_obj = mrb_obj_new(mrb, vm->plugin_cls, 4, args);
-    PluginBodyCtx body_ctx = { .block = block, .plugin_obj = plugin_obj };
     mrb_bool failed = false;
     mrb_value outcome = mrb_protect_error(mrb, plugin_call_body, &body_ctx, &failed);
     if (!failed && mrb->exc != nullptr) {
@@ -548,14 +578,22 @@ static mrb_value rb_plugin(mrb_state* mrb, mrb_value self) {
         failed = true;
     }
     if (failed) {
-        mrb_value err_str = format_exc_str(mrb, outcome);
-        ByteSlice err_slice = slice_from_mrb(RSTRING_PTR(err_str), RSTRING_LEN(err_str));
+        FormatExcCtx fmt_ctx = { .exc_val = outcome };
+        mrb_bool fmt_failed = false;
+        mrb_value err_str = mrb_protect_error(mrb, format_exc_body, &fmt_ctx, &fmt_failed);
+        ByteSlice err_slice = SLICE_LIT("plugin error");
+        bool fmt_ok = !fmt_failed && mrb->exc == nullptr;
+        if (fmt_ok && mrb_string_p(err_str)) {
+            err_slice = slice_from_mrb(RSTRING_PTR(err_str), RSTRING_LEN(err_str));
+        } else {
+            mrb->exc = nullptr;
+        }
         vm->port.plugin.end(vm->port.context, plugin_id, false, err_slice);
         mrb_exc_raise(mrb, outcome);
         return mrb_nil_value();
     }
     vm->port.plugin.end(vm->port.context, plugin_id, true, slice_empty());
-    return plugin_obj;
+    return body_ctx.plugin_obj;
 }
 
 /**
@@ -674,16 +712,17 @@ static mrb_value rb_plug_opt(mrb_state* mrb, mrb_value self) {
     ExecStatus status = vm->port.plugin.get_option(vm->port.context, plugin_id, key, temp);
     if (status == STATUS_OK) {
         ByteSlice found = byte_buffer_slice(temp);
-        mrb_value result = str_from_slice(mrb, found);
         if (mrb_true_p(def_val) || mrb_false_p(def_val)) {
             if (slice_eq(found, SLICE_LIT("true"))) {
-                result = mrb_true_value();
-            } else if (slice_eq(found, SLICE_LIT("false"))) {
-                result = mrb_false_value();
+                byte_buffer_destroy(temp);
+                return mrb_true_value();
+            }
+            if (slice_eq(found, SLICE_LIT("false"))) {
+                byte_buffer_destroy(temp);
+                return mrb_false_value();
             }
         }
-        byte_buffer_destroy(temp);
-        return result;
+        return script_str_from_buf(mrb, temp);
     }
     byte_buffer_destroy(temp);
     if (status != STATUS_ERR_NOT_FOUND) {
@@ -728,9 +767,7 @@ static mrb_value rb_plug_cfg(mrb_state* mrb, mrb_value self) {
         byte_buffer_destroy(temp);
         return raise_host_error(mrb, "failed to read plugin option");
     }
-    mrb_value result = str_from_slice(mrb, byte_buffer_slice(temp));
-    byte_buffer_destroy(temp);
-    return result;
+    return script_str_from_buf(mrb, temp);
 }
 
 /**

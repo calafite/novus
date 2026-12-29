@@ -68,6 +68,7 @@ struct PluginManager {
     Allocator allocator;
     PluginRec* plugins;
     ScopeFrame* scope;
+    StrNode* unloading;
     ByteBuffer* pending_name;
     OptNode* pending_opts;
     u32 next_id;
@@ -235,6 +236,38 @@ static StrNode* find_str(StrNode* head, ByteSlice text) {
 }
 
 /**
+ * unlink and free the first StrNode matching target.
+ *
+ * @param allocator owning allocator.
+ * @param head pointer to list head pointer.
+ * @param target byte slice to remove.
+ */
+static void remove_str(Allocator allocator, StrNode** head, ByteSlice target) {
+    StrNode** link = head;
+    while (*link != nullptr) {
+        if (slice_eq(byte_buffer_slice((*link)->text), target)) {
+            StrNode* doomed = *link;
+            *link = doomed->next;
+            byte_buffer_destroy(doomed->text);
+            allocator_delete(allocator, StrNode, doomed);
+            return;
+        }
+        link = &(*link)->next;
+    }
+}
+
+/**
+ * return true when a plugin with name is currently running its unload sequence.
+ *
+ * @param mgr plugin manager handle.
+ * @param name plugin name slice to check.
+ * @return true when name is recorded in mgr->unloading.
+ */
+static bool is_unloading(const PluginManager* mgr, ByteSlice name) {
+    return find_str(mgr->unloading, name) != nullptr;
+}
+
+/**
  * look up an option entry matching key inside head.
  *
  * @param head option list head.
@@ -347,6 +380,55 @@ static PluginRec* find_by_id(PluginManager* mgr, u32 plugin_id) {
 }
 
 /**
+ * allocate a ScopeFrame without linking it onto mgr->scope.
+ *
+ * @param allocator owning allocator.
+ * @param plugin_id owning plugin id, or zero for a bare file scope.
+ * @param source canonical source file path, or empty.
+ * @param root_dir canonical parent directory path, or empty.
+ * @param out_frame non-null output receiving the created frame.
+ * @return success status STATUS_OK, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus alloc_scope(
+    Allocator allocator,
+    u32 plugin_id,
+    ByteSlice source,
+    ByteSlice root_dir,
+    ScopeFrame** out_frame
+) {
+    ScopeFrame* frame = nullptr;
+    TRY(allocator_new(allocator, ScopeFrame, &frame));
+    ExecStatus status = copy_slice(allocator, source, &frame->source);
+    if (status == STATUS_OK) {
+        status = copy_slice(allocator, root_dir, &frame->root_dir);
+    }
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(frame->source);
+        byte_buffer_destroy(frame->root_dir);
+        allocator_delete(allocator, ScopeFrame, frame);
+        return status;
+    }
+    frame->plugin_id = plugin_id;
+    *out_frame = frame;
+    return STATUS_OK;
+}
+
+/**
+ * release a ScopeFrame and its owned path buffers.
+ *
+ * @param allocator owning allocator.
+ * @param frame scope frame to free, or null for a no-op.
+ */
+static void free_scope(Allocator allocator, ScopeFrame* frame) {
+    if (frame == nullptr) {
+        return;
+    }
+    byte_buffer_destroy(frame->source);
+    byte_buffer_destroy(frame->root_dir);
+    allocator_delete(allocator, ScopeFrame, frame);
+}
+
+/**
  * push a file or plugin scope frame onto mgr->scope.
  *
  * @param mgr non-null plugin manager handle.
@@ -362,18 +444,7 @@ static PluginRec* find_by_id(PluginManager* mgr, u32 plugin_id) {
     ByteSlice root_dir
 ) {
     ScopeFrame* frame = nullptr;
-    TRY(allocator_new(mgr->allocator, ScopeFrame, &frame));
-    ExecStatus status = copy_slice(mgr->allocator, source, &frame->source);
-    if (status == STATUS_OK) {
-        status = copy_slice(mgr->allocator, root_dir, &frame->root_dir);
-    }
-    if (status != STATUS_OK) {
-        byte_buffer_destroy(frame->source);
-        byte_buffer_destroy(frame->root_dir);
-        allocator_delete(mgr->allocator, ScopeFrame, frame);
-        return status;
-    }
-    frame->plugin_id = plugin_id;
+    TRY(alloc_scope(mgr->allocator, plugin_id, source, root_dir, &frame));
     frame->prev = mgr->scope;
     mgr->scope = frame;
     return STATUS_OK;
@@ -390,9 +461,7 @@ static void pop_scope(PluginManager* mgr) {
         return;
     }
     mgr->scope = frame->prev;
-    byte_buffer_destroy(frame->source);
-    byte_buffer_destroy(frame->root_dir);
-    allocator_delete(mgr->allocator, ScopeFrame, frame);
+    free_scope(mgr->allocator, frame);
 }
 
 /**
@@ -543,6 +612,8 @@ void plugin_mgr_destroy(PluginManager* mgr) {
         rec = next;
     }
     mgr->plugins = nullptr;
+    free_strs(mgr->allocator, mgr->unloading);
+    mgr->unloading = nullptr;
     free_opts(mgr->allocator, mgr->pending_opts);
     mgr->pending_opts = nullptr;
     byte_buffer_destroy(mgr->pending_name);
@@ -691,6 +762,25 @@ static PluginManager* mgr_of(Workspace* workspace) {
 }
 
 /**
+ * steal pending reload options if they belong to name.
+ *
+ * @param mgr non-null plugin manager handle.
+ * @param name plugin name slice being begun.
+ * @return stolen option list, or null when absent or mismatched.
+ */
+static OptNode* take_pending_opts(PluginManager* mgr, ByteSlice name) {
+    if (mgr->pending_opts == nullptr || mgr->pending_name == nullptr) {
+        return nullptr;
+    }
+    if (!slice_eq(byte_buffer_slice(mgr->pending_name), name)) {
+        return nullptr;
+    }
+    OptNode* taken = mgr->pending_opts;
+    mgr->pending_opts = nullptr;
+    return taken;
+}
+
+/**
  * begin loading a plugin declared via Novus.plugin and push its active scope.
  *
  * @param context workspace handle.
@@ -711,13 +801,15 @@ static PluginManager* mgr_of(Workspace* workspace) {
     if (out_id == nullptr || meta->name.len == 0U) {
         return STATUS_ERR_INVALID;
     }
+    if (is_unloading(mgr, meta->name)) {
+        return STATUS_ERR_CONFLICT;
+    }
     ByteSlice source = slice_empty();
     ByteSlice root_dir = slice_empty();
     if (mgr->scope != nullptr) {
         source = byte_buffer_slice(mgr->scope->source);
         root_dir = byte_buffer_slice(mgr->scope->root_dir);
     }
-    OptNode* saved_opts = nullptr;
     PluginRec* existing = find_plugin(mgr, meta->name);
     if (existing != nullptr) {
         if (existing->state == PLUGIN_LOADING) {
@@ -726,31 +818,42 @@ static PluginManager* mgr_of(Workspace* workspace) {
         if (!slice_eq(byte_buffer_slice(existing->source), source)) {
             return STATUS_ERR_CONFLICT;
         }
-        saved_opts = existing->opts;
-        existing->opts = nullptr;
-        unlink_plugin(mgr, existing);
-        unload_detached(workspace, existing);
-    } else if (mgr->pending_opts != nullptr && mgr->pending_name != nullptr) {
-        if (slice_eq(byte_buffer_slice(mgr->pending_name), meta->name)) {
-            saved_opts = mgr->pending_opts;
-            mgr->pending_opts = nullptr;
-        }
     }
     PluginRec* rec = nullptr;
+    ScopeFrame* frame = nullptr;
     ExecStatus status = alloc_plugin(mgr, meta, source, root_dir, &rec);
     if (status == STATUS_OK) {
-        status = push_scope(mgr, rec->id, source, root_dir);
+        status = alloc_scope(mgr->allocator, rec->id, source, root_dir, &frame);
     }
     if (status != STATUS_OK) {
         if (rec != nullptr) {
             free_plugin(mgr->allocator, rec);
         }
-        free_opts(mgr->allocator, saved_opts);
+        free_scope(mgr->allocator, frame);
         return status;
+    }
+    OptNode* saved_opts = nullptr;
+    if (existing != nullptr) {
+        ByteSlice rec_name = byte_buffer_slice(rec->name);
+        status = push_str(mgr->allocator, &mgr->unloading, rec_name);
+        if (status != STATUS_OK) {
+            free_scope(mgr->allocator, frame);
+            free_plugin(mgr->allocator, rec);
+            return status;
+        }
+        saved_opts = existing->opts;
+        existing->opts = nullptr;
+        unlink_plugin(mgr, existing);
+        unload_detached(workspace, existing);
+        remove_str(mgr->allocator, &mgr->unloading, rec_name);
+    } else {
+        saved_opts = take_pending_opts(mgr, meta->name);
     }
     rec->opts = saved_opts;
     rec->next = mgr->plugins;
     mgr->plugins = rec;
+    frame->prev = mgr->scope;
+    mgr->scope = frame;
     *out_id = rec->id;
     return STATUS_OK;
 }
@@ -789,6 +892,54 @@ void plugin_mgr_end(void* context, u32 plugin_id, bool ok, ByteSlice error) {
 }
 
 /**
+ * resolve rel_path beneath root_dir, enforcing containment and regular file kind.
+ *
+ * @param allocator owning allocator for the temporary candidate path buffer.
+ * @param scratch temporary arena for filesystem calls.
+ * @param root_dir canonical plugin root directory.
+ * @param rel_path relative path with optional .rb suffix.
+ * @param resolved destination buffer receiving the canonicalized file path.
+ * @return success status STATUS_OK, or an invalid, not-found, or allocation error.
+ */
+[[nodiscard]] static ExecStatus resolve_req_rel(
+    Allocator allocator,
+    Arena* scratch,
+    ByteSlice root_dir,
+    ByteSlice rel_path,
+    ByteBuffer* resolved
+) {
+    ByteBuffer* candidate = nullptr;
+    TRY(byte_buffer_create(allocator, 0U, &candidate));
+    ExecStatus status = byte_buffer_append(candidate, root_dir);
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(candidate, SLICE_LIT("/"));
+    }
+    if (status == STATUS_OK) {
+        status = byte_buffer_append(candidate, rel_path);
+    }
+    if (status == STATUS_OK && !has_rb_suffix(rel_path)) {
+        status = byte_buffer_append(candidate, SLICE_LIT(".rb"));
+    }
+    if (status == STATUS_OK) {
+        status = fs_resolve_path(scratch, byte_buffer_slice(candidate), resolved);
+    }
+    byte_buffer_destroy(candidate);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    ByteSlice res_slice = byte_buffer_slice(resolved);
+    if (!is_under_root(root_dir, res_slice)) {
+        return STATUS_ERR_INVALID;
+    }
+    FsKind kind = FS_KIND_NONE;
+    TRY(fs_path_kind(scratch, res_slice, &kind));
+    if (kind != FS_KIND_FILE) {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    return STATUS_OK;
+}
+
+/**
  * load a Ruby file relative to the active plugin or script root directory.
  *
  * @param context workspace handle.
@@ -809,55 +960,39 @@ void plugin_mgr_end(void* context, u32 plugin_id, bool ok, ByteSlice error) {
         return STATUS_ERR_INVALID;
     }
     ByteSlice root_dir = byte_buffer_slice(mgr->scope->root_dir);
-    ByteBuffer* candidate = nullptr;
     ByteBuffer* resolved = nullptr;
     Arena* scratch = nullptr;
-    TRY(byte_buffer_create(mgr->allocator, 0U, &candidate));
-    ExecStatus status = byte_buffer_create(mgr->allocator, 0U, &resolved);
+    TRY(byte_buffer_create(mgr->allocator, 0U, &resolved));
+    ExecStatus status = arena_create(PLUGIN_SCRATCH_BLOCK, &scratch);
     if (status == STATUS_OK) {
-        status = arena_create(PLUGIN_SCRATCH_BLOCK, &scratch);
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(candidate, root_dir);
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(candidate, SLICE_LIT("/"));
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(candidate, rel_path);
-    }
-    if (status == STATUS_OK && !has_rb_suffix(rel_path)) {
-        status = byte_buffer_append(candidate, SLICE_LIT(".rb"));
-    }
-    if (status == STATUS_OK) {
-        status = fs_resolve_path(scratch, byte_buffer_slice(candidate), resolved);
+        status = resolve_req_rel(mgr->allocator, scratch, root_dir, rel_path, resolved);
     }
     ByteSlice res_slice = byte_buffer_slice(resolved);
-    if (status == STATUS_OK && !is_under_root(root_dir, res_slice)) {
-        status = STATUS_ERR_INVALID;
-    }
-    FsKind kind = FS_KIND_NONE;
-    if (status == STATUS_OK) {
-        status = fs_path_kind(scratch, res_slice, &kind);
-        if (status == STATUS_OK && kind != FS_KIND_FILE) {
-            status = STATUS_ERR_NOT_FOUND;
-        }
-    }
     bool already_loaded = false;
-    if (status == STATUS_OK && mgr->scope->plugin_id != 0U) {
-        PluginRec* rec = find_by_id(mgr, mgr->scope->plugin_id);
+    bool pushed_file = false;
+    u32 owner_id = mgr->scope->plugin_id;
+    if (status == STATUS_OK && owner_id != 0U) {
+        PluginRec* rec = find_by_id(mgr, owner_id);
         if (rec != nullptr && find_str(rec->files, res_slice) != nullptr) {
             already_loaded = true;
         } else if (rec != nullptr) {
             status = push_str(mgr->allocator, &rec->files, res_slice);
+            if (status == STATUS_OK) {
+                pushed_file = true;
+            }
         }
     }
     if (status == STATUS_OK && !already_loaded) {
         status = script_vm_load_file(bridge->vm, scratch, res_slice);
+        if (status != STATUS_OK && pushed_file) {
+            PluginRec* rec = find_by_id(mgr, owner_id);
+            if (rec != nullptr) {
+                remove_str(mgr->allocator, &rec->files, res_slice);
+            }
+        }
     }
     arena_destroy(scratch);
     byte_buffer_destroy(resolved);
-    byte_buffer_destroy(candidate);
     return status;
 }
 
@@ -1031,6 +1166,9 @@ void plugin_mgr_pop_scope(PluginManager* mgr) {
         return STATUS_ERR_NOT_FOUND;
     }
     PluginManager* mgr = bridge->plugins;
+    if (is_unloading(mgr, name)) {
+        return STATUS_ERR_CONFLICT;
+    }
     PluginRec* rec = find_plugin(mgr, name);
     if (rec == nullptr) {
         return STATUS_ERR_NOT_FOUND;
@@ -1046,22 +1184,28 @@ void plugin_mgr_pop_scope(PluginManager* mgr) {
     TRY(copy_slice(mgr->allocator, source_slice, &source_copy));
     ByteBuffer* name_copy = nullptr;
     ExecStatus status = copy_slice(mgr->allocator, name, &name_copy);
+    if (status == STATUS_OK) {
+        status = push_str(mgr->allocator, &mgr->unloading, byte_buffer_slice(name_copy));
+    }
     if (status != STATUS_OK) {
+        byte_buffer_destroy(name_copy);
         byte_buffer_destroy(source_copy);
         return status;
     }
-    free_opts(mgr->allocator, mgr->pending_opts);
-    byte_buffer_destroy(mgr->pending_name);
-    mgr->pending_opts = rec->opts;
+    OptNode* saved_opts = rec->opts;
     rec->opts = nullptr;
-    mgr->pending_name = name_copy;
     unlink_plugin(mgr, rec);
     unload_detached(workspace, rec);
+    remove_str(mgr->allocator, &mgr->unloading, byte_buffer_slice(name_copy));
+    OptNode* prev_opts = mgr->pending_opts;
+    ByteBuffer* prev_name = mgr->pending_name;
+    mgr->pending_opts = saved_opts;
+    mgr->pending_name = name_copy;
     status = plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(source_copy));
     free_opts(mgr->allocator, mgr->pending_opts);
-    mgr->pending_opts = nullptr;
     byte_buffer_destroy(mgr->pending_name);
-    mgr->pending_name = nullptr;
+    mgr->pending_opts = prev_opts;
+    mgr->pending_name = prev_name;
     byte_buffer_destroy(source_copy);
     return status;
 }

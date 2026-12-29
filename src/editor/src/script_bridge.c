@@ -607,10 +607,8 @@ static ExecStatus bridge_reg_cmd(void* context, ByteSlice name, u32 callback_id)
     }
     u32 active_id = plugin_mgr_active_id(bridge->plugins);
     ScriptCmdNode* existing = find_cmd_node(bridge, name);
-    if (existing != nullptr && existing->owner_id != 0U) {
-        if (existing->owner_id != active_id) {
-            return STATUS_ERR_CONFLICT;
-        }
+    if (existing != nullptr && existing->owner_id != active_id) {
+        return STATUS_ERR_CONFLICT;
     }
     CmdSpec spec = {
         .name = name,

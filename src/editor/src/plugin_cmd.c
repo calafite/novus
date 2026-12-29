@@ -339,6 +339,10 @@ static ExecStatus cmd_plugin_reload(void* user_data, const ExCmdCtx* context) {
         if (status == STATUS_OK) {
             status = fs_path_kind(scratch, byte_buffer_slice(path), &kind);
         }
+        if (status == STATUS_ERR_NOT_FOUND) {
+            byte_buffer_destroy(path);
+            return STATUS_OK;
+        }
         if (status == STATUS_OK && kind != FS_KIND_FILE) {
             byte_buffer_destroy(path);
             return STATUS_OK;
@@ -414,7 +418,8 @@ static ExecStatus cmd_plugin_reload(void* user_data, const ExCmdCtx* context) {
  *
  * @param workspace non-null workspace handle.
  * @param scratch temporary arena used for path resolution and file reads.
- * @return success status STATUS_OK, STATUS_ERR_OOM on OOM, or init.rb error status.
+ * @return success status STATUS_OK, STATUS_ERR_OOM on OOM, or the first discovery or init.rb
+ * error.
  */
 [[nodiscard]] ExecStatus script_bridge_load_startup(Workspace* workspace, Arena* scratch) {
     assert(workspace != nullptr);
@@ -439,26 +444,36 @@ static ExecStatus cmd_plugin_reload(void* user_data, const ExCmdCtx* context) {
     if (status == STATUS_OK) {
         status = byte_buffer_append(path, SLICE_LIT("plugins"));
     }
-    if (status == STATUS_OK) {
-        status = script_bridge_discover_dir(workspace, scratch, byte_buffer_slice(path));
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(path);
+        byte_buffer_destroy(cfg_dir);
+        return status;
     }
-    if (status != STATUS_ERR_OOM) {
+    ExecStatus first_err = script_bridge_discover_dir(workspace, scratch, byte_buffer_slice(path));
+    ExecStatus init_st = STATUS_OK;
+    if (first_err != STATUS_ERR_OOM) {
         byte_buffer_clear(path);
-        status = byte_buffer_append(path, byte_buffer_slice(cfg_dir));
-        if (status == STATUS_OK) {
-            status = byte_buffer_append(path, SLICE_LIT("init.rb"));
+        init_st = byte_buffer_append(path, byte_buffer_slice(cfg_dir));
+        if (init_st == STATUS_OK) {
+            init_st = byte_buffer_append(path, SLICE_LIT("init.rb"));
         }
         FsKind kind = FS_KIND_NONE;
-        if (status == STATUS_OK) {
-            status = fs_path_kind(scratch, byte_buffer_slice(path), &kind);
+        if (init_st == STATUS_OK) {
+            init_st = fs_path_kind(scratch, byte_buffer_slice(path), &kind);
         }
-        if (status == STATUS_OK && kind == FS_KIND_FILE) {
-            status = plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(path));
+        if (init_st == STATUS_OK && kind == FS_KIND_FILE) {
+            init_st = plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(path));
         }
     }
     byte_buffer_destroy(path);
     byte_buffer_destroy(cfg_dir);
-    return status;
+    if (init_st == STATUS_ERR_OOM) {
+        return STATUS_ERR_OOM;
+    }
+    if (first_err != STATUS_OK) {
+        return first_err;
+    }
+    return init_st;
 }
 
 /**

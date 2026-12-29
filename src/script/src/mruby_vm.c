@@ -22,6 +22,7 @@
 #include <stddef.h>
 
 static constexpr u32 INITIAL_CALLBACK_CAP = 8U;
+static constexpr u64 SCRIPT_MAX_FILE_BYTES = 4ULL * 1024ULL * 1024ULL;
 
 static thread_local Allocator active_allocator = { 0 };
 
@@ -42,6 +43,10 @@ typedef struct {
     mrb_value block;
     const ScriptEvent* event;
 } EventCtx;
+
+typedef struct {
+    ByteSlice slice;
+} StrBufCtx;
 
 /**
  * allocate, resize, or free mruby heap blocks strictly through Novus Allocator.
@@ -105,23 +110,27 @@ void* mrb_basic_alloc_func(void* memory, usize size) {
 }
 
 /**
- * convert an mruby exception pointer into an error message on the host UI port.
+ * convert an mruby exception value or pending exception into a host UI error.
  *
- * clears vm->mrb->exc before returning.
+ * clears vm->mrb->exc before returning. prefers exc_val when non-nil.
  *
- * @param vm active scripting runtime with a pending exception.
+ * @param vm active scripting runtime.
+ * @param exc_val exception object from mrb_protect_error, or nil to read vm->mrb->exc.
  * @return status code STATUS_ERR_INVALID.
  */
-static ExecStatus report_exc(ScriptVm* vm) {
+static ExecStatus report_exc(ScriptVm* vm, mrb_value exc_val) {
     mrb_state* mrb = vm->mrb;
     struct RObject* exc_obj = mrb->exc;
     mrb->exc = nullptr;
-    if (exc_obj == nullptr) {
-        vm->port.ui.post_error(vm->port.context, SLICE_LIT("ruby error"));
-        return STATUS_ERR_INVALID;
+    mrb_value exc_value = exc_val;
+    if (mrb_nil_p(exc_value)) {
+        if (exc_obj == nullptr) {
+            vm->port.ui.post_error(vm->port.context, SLICE_LIT("ruby error"));
+            return STATUS_ERR_INVALID;
+        }
+        exc_value = mrb_obj_value(exc_obj);
     }
     int arena_idx = mrb_gc_arena_save(mrb);
-    mrb_value exc_value = mrb_obj_value(exc_obj);
     mrb_value text_value = mrb_funcall(mrb, exc_value, "to_s", 0);
     if (mrb->exc != nullptr) {
         mrb->exc = nullptr;
@@ -140,6 +149,39 @@ static ExecStatus report_exc(ScriptVm* vm) {
     vm->port.ui.post_error(vm->port.context, text);
     mrb_gc_arena_restore(mrb, arena_idx);
     return STATUS_ERR_INVALID;
+}
+
+/**
+ * allocate an mruby String from a ByteSlice inside mrb_protect_error.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to StrBufCtx carrying the source byte slice.
+ * @return newly allocated mruby String.
+ */
+static mrb_value str_from_buf_body(mrb_state* mrb, void* user_data) {
+    StrBufCtx* ctx = reinterpret_cast(StrBufCtx*, user_data);
+    return str_from_slice(mrb, ctx->slice);
+}
+
+/**
+ * copy a temporary ByteBuffer into an mruby String and always destroy temp.
+ *
+ * destroys temp even if mruby raises while allocating the String, then re-raises.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param temp temporary byte buffer to consume and destroy.
+ * @return string value containing a copy of temp's bytes.
+ */
+mrb_value script_str_from_buf(mrb_state* mrb, ByteBuffer* temp) {
+    StrBufCtx ctx = { .slice = byte_buffer_slice(temp) };
+    mrb_bool failed = false;
+    mrb_value outcome = mrb_protect_error(mrb, str_from_buf_body, &ctx, &failed);
+    byte_buffer_destroy(temp);
+    if (failed) {
+        mrb_exc_raise(mrb, outcome);
+        return mrb_nil_value();
+    }
+    return outcome;
 }
 
 /**
@@ -303,7 +345,7 @@ static mrb_value invoke_event_body(mrb_state* mrb, void* user_data) {
     script_init_api(vm);
     ExecStatus status = STATUS_OK;
     if (vm->mrb->exc != nullptr) {
-        status = report_exc(vm);
+        status = report_exc(vm, mrb_nil_value());
     }
     mrb_gc_arena_restore(vm->mrb, arena_idx);
     active_allocator = previous;
@@ -349,10 +391,10 @@ void script_vm_destroy(ScriptVm* vm) {
  *
  * @param vm non-null scripting runtime handle.
  * @param source source bytes to compile and execute.
- * @param filename optional source label for stack traces.
+ * @param filename_cstr optional null-terminated source label for stack traces.
  * @return success status STATUS_OK, or STATUS_ERR_INVALID when Ruby raises.
  */
-static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, ByteSlice filename) {
+static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, const char* filename_cstr) {
     if (vm == nullptr || vm->mrb == nullptr) {
         return STATUS_ERR_INVALID;
     }
@@ -369,8 +411,8 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, ByteSlice filen
         active_allocator = previous;
         return STATUS_ERR_OOM;
     }
-    if (filename.len > 0U) {
-        mrb_ccontext_filename(mrb, cxt, reinterpret_cast(const char*, filename.ptr));
+    if (filename_cstr != nullptr && filename_cstr[0] != '\0') {
+        mrb_ccontext_filename(mrb, cxt, filename_cstr);
     }
     static_cast(
         void, mrb_load_nstring_cxt(mrb, reinterpret_cast(const char*, source.ptr), source.len, cxt)
@@ -378,7 +420,7 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, ByteSlice filen
     mrb_ccontext_free(mrb, cxt);
     ExecStatus status = STATUS_OK;
     if (mrb->exc != nullptr) {
-        status = report_exc(vm);
+        status = report_exc(vm, mrb_nil_value());
     }
     mrb_gc_arena_restore(mrb, arena_idx);
     active_allocator = previous;
@@ -393,7 +435,7 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, ByteSlice filen
  * @return success status STATUS_OK, or STATUS_ERR_INVALID on Ruby error.
  */
 [[nodiscard]] ExecStatus script_vm_eval(ScriptVm* vm, ByteSlice source) {
-    return eval_with_name(vm, source, slice_empty());
+    return eval_with_name(vm, source, nullptr);
 }
 
 /**
@@ -402,7 +444,7 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, ByteSlice filen
  * @param vm non-null scripting runtime handle.
  * @param scratch temporary arena used for filesystem path null-termination.
  * @param path path to the Ruby script file.
- * @return success status STATUS_OK, or an I/O, allocation, or script error.
+ * @return success status STATUS_OK, or an I/O, overflow, allocation, or script error.
  */
 [[nodiscard]] ExecStatus script_vm_load_file(ScriptVm* vm, Arena* scratch, ByteSlice path) {
     if (vm == nullptr || scratch == nullptr) {
@@ -413,13 +455,16 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, ByteSlice filen
     }
     ByteBuffer* data = nullptr;
     TRY(byte_buffer_create(vm->allocator, 0U, &data));
-    ExecStatus status = fs_read_file(scratch, path, data);
+    ExecStatus status = fs_read_prefix(scratch, path, SCRIPT_MAX_FILE_BYTES + 1U, data);
+    if (status == STATUS_OK && byte_buffer_length(data) > SCRIPT_MAX_FILE_BYTES) {
+        status = STATUS_ERR_OVERFLOW;
+    }
     if (status == STATUS_OK) {
         const char* name_cstr = nullptr;
         ArenaMark mark = arena_mark(scratch);
         status = arena_push_cstr(scratch, path, &name_cstr);
         if (status == STATUS_OK) {
-            status = eval_with_name(vm, byte_buffer_slice(data), slice_from_cstr(name_cstr));
+            status = eval_with_name(vm, byte_buffer_slice(data), name_cstr);
         }
         arena_rewind(scratch, mark);
     }
@@ -456,10 +501,14 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, ByteSlice filen
         .payload = payload,
     };
     mrb_bool failed = false;
-    static_cast(void, mrb_protect_error(mrb, invoke_body, &invoke, &failed));
+    mrb_value outcome = mrb_protect_error(mrb, invoke_body, &invoke, &failed);
     ExecStatus status = STATUS_OK;
     if (failed || mrb->exc != nullptr) {
-        status = report_exc(vm);
+        mrb_value exc_val = mrb_nil_value();
+        if (failed) {
+            exc_val = outcome;
+        }
+        status = report_exc(vm, exc_val);
     }
     mrb_gc_arena_restore(mrb, arena_idx);
     active_allocator = previous;
@@ -499,10 +548,14 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, ByteSlice filen
         .event = event,
     };
     mrb_bool failed = false;
-    static_cast(void, mrb_protect_error(mrb, invoke_event_body, &ctx, &failed));
+    mrb_value outcome = mrb_protect_error(mrb, invoke_event_body, &ctx, &failed);
     ExecStatus status = STATUS_OK;
     if (failed || mrb->exc != nullptr) {
-        status = report_exc(vm);
+        mrb_value exc_val = mrb_nil_value();
+        if (failed) {
+            exc_val = outcome;
+        }
+        status = report_exc(vm, exc_val);
     }
     mrb_gc_arena_restore(mrb, arena_idx);
     active_allocator = previous;
@@ -524,7 +577,10 @@ void script_vm_release_callback(ScriptVm* vm, u32 callback_id) {
         return;
     }
     if (vm->mrb != nullptr) {
+        Allocator previous = active_allocator;
+        active_allocator = vm->allocator;
         mrb_gc_unregister(vm->mrb, vm->callbacks[slot].block);
+        active_allocator = previous;
     }
     u32 last = vm->cb_count - 1U;
     if (slot != last) {

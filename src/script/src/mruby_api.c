@@ -17,10 +17,25 @@
 #include <mruby/array.h>
 #include <mruby/class.h>
 #include <mruby/compile.h>
+#include <mruby/error.h>
 #include <mruby/string.h>
 #include <mruby/variable.h>
 
 #include <string.h>
+
+static constexpr u32 SCRIPT_MAX_EDITS = 65536U;
+static constexpr u32 SCRIPT_MAX_SELECTIONS = 65536U;
+
+typedef struct {
+    ScriptVm* vm;
+    ByteSlice bytes;
+} BufListCtx;
+
+typedef struct {
+    ScriptVm* vm;
+    u32 buf_id;
+    ByteSlice bytes;
+} SelListCtx;
 
 /**
  * read the non-negative @id integer instance variable from a wrapper object.
@@ -73,9 +88,7 @@ static mrb_value finish_str_buf(
         byte_buffer_destroy(temp);
         return raise_host_error(mrb, err_msg);
     }
-    mrb_value result = str_from_slice(mrb, byte_buffer_slice(temp));
-    byte_buffer_destroy(temp);
-    return result;
+    return script_str_from_buf(mrb, temp);
 }
 
 /**
@@ -171,6 +184,27 @@ static mrb_value rb_novus_buffer(mrb_state* mrb, mrb_value self) {
 }
 
 /**
+ * populate a Ruby Array of Novus::Buffer wrappers inside mrb_protect_error.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to BufListCtx holding VM and raw u32 buffer ids.
+ * @return populated Ruby Array.
+ */
+static mrb_value build_buf_list_body(mrb_state* mrb, void* user_data) {
+    BufListCtx* ctx = reinterpret_cast(BufListCtx*, user_data);
+    u64 count = ctx->bytes.len / sizeof(u32);
+    mrb_value list = mrb_ary_new_capa(mrb, static_cast(mrb_int, count));
+    for (u64 index = 0U; index < count; index += 1U) {
+        u32 id = 0U;
+        memcpy(&id, ctx->bytes.ptr + index * sizeof(u32), sizeof(u32));
+        int ai = mrb_gc_arena_save(mrb);
+        mrb_ary_push(mrb, list, wrap_id(mrb, ctx->vm->buffer_cls, id));
+        mrb_gc_arena_restore(mrb, ai);
+    }
+    return list;
+}
+
+/**
  * implement Novus.buffers returning an Array of all live Novus::Buffer objects.
  *
  * @param mrb active mruby interpreter state.
@@ -188,16 +222,15 @@ static mrb_value rb_novus_buffers(mrb_state* mrb, mrb_value self) {
         byte_buffer_destroy(raw_ids);
         return raise_host_error(mrb, "failed to list buffers");
     }
-    ByteSlice bytes = byte_buffer_slice(raw_ids);
-    u64 count = bytes.len / sizeof(u32);
-    mrb_value list = mrb_ary_new_capa(mrb, static_cast(mrb_int, count));
-    for (u64 index = 0U; index < count; index += 1U) {
-        u32 id = 0U;
-        memcpy(&id, bytes.ptr + index * sizeof(u32), sizeof(u32));
-        mrb_ary_push(mrb, list, wrap_id(mrb, vm->buffer_cls, id));
-    }
+    BufListCtx ctx = { .vm = vm, .bytes = byte_buffer_slice(raw_ids) };
+    mrb_bool failed = false;
+    mrb_value outcome = mrb_protect_error(mrb, build_buf_list_body, &ctx, &failed);
     byte_buffer_destroy(raw_ids);
-    return list;
+    if (failed) {
+        mrb_exc_raise(mrb, outcome);
+        return mrb_nil_value();
+    }
+    return outcome;
 }
 
 /**
@@ -603,7 +636,7 @@ static mrb_value rb_buf_apply(mrb_state* mrb, mrb_value self) {
     if (count_i == 0) {
         return mrb_nil_value();
     }
-    if (count_i > static_cast(mrb_int, UINT32_MAX)) {
+    if (count_i > static_cast(mrb_int, SCRIPT_MAX_EDITS)) {
         return raise_host_error(mrb, "too many edits");
     }
     u32 count = static_cast(u32, count_i);
@@ -700,6 +733,32 @@ static mrb_value rb_view_set_cursor(mrb_state* mrb, mrb_value self) {
 }
 
 /**
+ * populate a Ruby Array of Novus::Selection objects inside mrb_protect_error.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to SelListCtx holding VM, buffer id, and raw selections.
+ * @return populated Ruby Array.
+ */
+static mrb_value build_sel_list_body(mrb_state* mrb, void* user_data) {
+    SelListCtx* ctx = reinterpret_cast(SelListCtx*, user_data);
+    u64 count = ctx->bytes.len / sizeof(ScriptSelection);
+    mrb_value list = mrb_ary_new_capa(mrb, static_cast(mrb_int, count));
+    for (u64 index = 0U; index < count; index += 1U) {
+        ScriptSelection sel = { 0 };
+        memcpy(&sel, ctx->bytes.ptr + index * sizeof(ScriptSelection), sizeof(ScriptSelection));
+        int ai = mrb_gc_arena_save(mrb);
+        mrb_value args[3] = {
+            mrb_int_value(mrb, static_cast(mrb_int, ctx->buf_id)),
+            mrb_int_value(mrb, static_cast(mrb_int, sel.anchor)),
+            mrb_int_value(mrb, static_cast(mrb_int, sel.head)),
+        };
+        mrb_ary_push(mrb, list, mrb_obj_new(mrb, ctx->vm->sel_cls, 3, args));
+        mrb_gc_arena_restore(mrb, ai);
+    }
+    return list;
+}
+
+/**
  * implement Novus::View#selections returning Array<Novus::Selection>.
  *
  * @param mrb active mruby interpreter state.
@@ -721,21 +780,15 @@ static mrb_value rb_view_sels(mrb_state* mrb, mrb_value self) {
         byte_buffer_destroy(temp);
         return raise_host_error(mrb, "failed to read selections");
     }
-    ByteSlice bytes = byte_buffer_slice(temp);
-    u64 count = bytes.len / sizeof(ScriptSelection);
-    mrb_value list = mrb_ary_new_capa(mrb, static_cast(mrb_int, count));
-    for (u64 index = 0U; index < count; index += 1U) {
-        ScriptSelection sel = { 0 };
-        memcpy(&sel, bytes.ptr + index * sizeof(ScriptSelection), sizeof(ScriptSelection));
-        mrb_value args[3] = {
-            mrb_int_value(mrb, static_cast(mrb_int, buf_id)),
-            mrb_int_value(mrb, static_cast(mrb_int, sel.anchor)),
-            mrb_int_value(mrb, static_cast(mrb_int, sel.head)),
-        };
-        mrb_ary_push(mrb, list, mrb_obj_new(mrb, vm->sel_cls, 3, args));
-    }
+    SelListCtx ctx = { .vm = vm, .buf_id = buf_id, .bytes = byte_buffer_slice(temp) };
+    mrb_bool failed = false;
+    mrb_value outcome = mrb_protect_error(mrb, build_sel_list_body, &ctx, &failed);
     byte_buffer_destroy(temp);
-    return list;
+    if (failed) {
+        mrb_exc_raise(mrb, outcome);
+        return mrb_nil_value();
+    }
+    return outcome;
 }
 
 /**
@@ -788,8 +841,11 @@ static mrb_value rb_view_set_sels(mrb_state* mrb, mrb_value self) {
     mrb_value arr = mrb_nil_value();
     mrb_get_args(mrb, "A", &arr);
     mrb_int count_i = RARRAY_LEN(arr);
-    if (count_i <= 0 || count_i > static_cast(mrb_int, UINT32_MAX)) {
+    if (count_i <= 0) {
         return raise_host_error(mrb, "selections must be non-empty");
+    }
+    if (count_i > static_cast(mrb_int, SCRIPT_MAX_SELECTIONS)) {
+        return raise_host_error(mrb, "too many selections");
     }
     u32 count = static_cast(u32, count_i);
     ScriptVm* vm = vm_from_mrb(mrb);

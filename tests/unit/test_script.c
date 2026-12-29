@@ -18,6 +18,7 @@
 #include "render.h"
 #include "script/script.h"
 #include "script/script_port.h"
+#include "script_internal.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "test_harness.h"
@@ -533,6 +534,107 @@ static void test_exception_recovery(void) {
     );
     TEST_ASSERT(!workspace->msg_log->message_is_error);
     TEST_ASSERT(message_is(workspace, "recovered"));
+
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/**
+ * verify command callbacks raising an error report the real exception message.
+ */
+static void test_command_exception_message(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame, SLICE_LIT("eval Novus.command('boomcmd') { raise 'custom boom' }")
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("boomcmd")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(workspace->msg_log->message_is_error);
+    TEST_ASSERT(message_is(workspace, "custom boom"));
+
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/**
+ * verify script_vm_load_file rejects files exceeding the 4 MiB limit with STATUS_ERR_OVERFLOW.
+ */
+static void test_load_file_size_cap(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("eval 1")) == STATUS_OK);
+
+    ByteBuffer* temp_dir = nullptr;
+    ByteBuffer* big_path = nullptr;
+    make_temp_file(frame, "oversized.rb", &temp_dir, &big_path);
+    constexpr u64 BIG_SIZE = (4ULL * 1024ULL * 1024ULL) + 16ULL;
+    i32 fd = -1;
+    TEST_ASSERT(fs_open_inplace(frame, byte_buffer_slice(big_path), 0644U, &fd) == STATUS_OK);
+    TEST_ASSERT(fs_truncate(fd, BIG_SIZE) == STATUS_OK);
+    fs_close(fd);
+
+    TEST_ASSERT(
+        script_vm_load_file(workspace->script->vm, frame, byte_buffer_slice(big_path))
+        == STATUS_ERR_OVERFLOW
+    );
+
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(big_path)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(temp_dir)));
+    byte_buffer_destroy(big_path);
+    byte_buffer_destroy(temp_dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/**
+ * verify pick, apply_edits, and set_selections reject arrays exceeding 65536 items.
+ */
+static void test_collection_caps(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.pick(Array.new(65537, 'x')) { |_v| }"))
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(workspace->msg_log->message_is_error);
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT("eval Novus.buffer.apply_edits(Array.new(65537) { [0, 0, ''] })")
+        )
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(workspace->msg_log->message_is_error);
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT("eval Novus.view.set_selections(Array.new(65537) { [0, 0] })")
+        )
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(workspace->msg_log->message_is_error);
 
     ws_destroy(workspace);
     arena_destroy(frame);
@@ -1224,6 +1326,9 @@ int main(void) {
         { "pick_cancel_clean", test_pick_cancel_clean },
         { "pick_preview_pane", test_pick_preview_pane },
         { "exception_recovery", test_exception_recovery },
+        { "command_exception_message", test_command_exception_message },
+        { "load_file_size_cap", test_load_file_size_cap },
+        { "collection_caps", test_collection_caps },
         { "fault_allocator_clean", test_fault_allocator_clean },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));

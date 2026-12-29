@@ -15,14 +15,17 @@
 #include "ex.h"
 #include "fault_allocator.h"
 #include "keymap.h"
+#include "plugin_mgr.h"
 #include "script/script.h"
 #include "script_bridge.h"
+#include "script_internal.h"
 #include "selection/selection.h"
 #include "term/input.h"
 #include "test_harness.h"
 #include "workspace_internal.h"
 #include "ws_bus.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef NOVUS_SOURCE_DIR
@@ -692,6 +695,387 @@ static void test_example_plugins(void) {
 }
 
 /**
+ * verify raising inside Novus::Plugin#initialize rolls back without wedging PLUGIN_LOADING.
+ */
+static void test_plugin_initialize_raise_rollback(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+
+    TEST_ASSERT(
+        ex_exec_line(
+            ws, frame,
+            SLICE_LIT(
+                "eval class Novus::Plugin; alias _orig_init initialize; "
+                "def initialize(*a); raise 'init boom' if $fail_init; _orig_init(*a); end; end"
+            )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            ws, frame,
+            SLICE_LIT("eval $fail_init = true; Novus.plugin('init_test', '1.0') { |_p| }")
+        )
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            ws, frame,
+            SLICE_LIT(
+                "eval $fail_init = false; "
+                "Novus.plugin('init_test', '1.0') { |p| p.command('init-ok') { Novus.message('ok') "
+                "} }"
+            )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("init-ok")) == STATUS_OK);
+    TEST_ASSERT(msg_is(ws, "ok"));
+    TEST_ASSERT(plugin_mgr_active_id(ws->script->plugins) == 0U);
+
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify reentrant on_unload calling Novus.plugin with the same name is rejected cleanly.
+ */
+static void test_reentrant_unload_register_rejected(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+
+    ByteBuffer* root = nullptr;
+    ByteBuffer* pfile = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pfile) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
+    join_path(root, "reent.rb", pfile);
+    write_file(
+        frame, byte_buffer_slice(pfile),
+        "Novus.plugin('reent', '1.0') do |p|\n"
+        "  p.command('reent-cmd') { Novus.message('v1') }\n"
+        "  p.on_unload do\n"
+        "    begin\n"
+        "      Novus.plugin('reent', '9.9') { |_q| }\n"
+        "    rescue => e\n"
+        "      $reent_err = e.message\n"
+        "    end\n"
+        "  end\n"
+        "end\n"
+    );
+
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("eval $reent_err = nil")) == STATUS_OK);
+    TEST_ASSERT(exec_with_arg(ws, frame, "plugin-load ", byte_buffer_slice(pfile)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-reload reent")) == STATUS_OK);
+    TEST_ASSERT(plugin_mgr_count(ws->script->plugins) == 1U);
+    TEST_ASSERT(
+        ex_exec_line(ws, frame, SLICE_LIT("eval Novus.message($reent_err.to_s)")) == STATUS_OK
+    );
+    TEST_ASSERT(msg_is(ws, "plugin name conflict"));
+
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(pfile)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(root)));
+    byte_buffer_destroy(pfile);
+    byte_buffer_destroy(root);
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify reentrant on_unload triggering :plugin-reload of another plugin preserves both options.
+ */
+static void test_reentrant_reload_preserves_opts(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+
+    ByteBuffer* root = nullptr;
+    ByteBuffer* file_a = nullptr;
+    ByteBuffer* file_b = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &file_a) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &file_b) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
+    join_path(root, "pa.rb", file_a);
+    join_path(root, "pb.rb", file_b);
+
+    write_file(
+        frame, byte_buffer_slice(file_b),
+        "Novus.plugin('pb', '1.0') do |p|\n"
+        "  val = p.option(:k, 'defB')\n"
+        "  p.command('pb-opt') { Novus.message(p.config(:k) || val) }\n"
+        "end\n"
+    );
+    write_file(
+        frame, byte_buffer_slice(file_a),
+        "Novus.plugin('pa', '1.0') do |p|\n"
+        "  val = p.option(:k, 'defA')\n"
+        "  p.command('pa-opt') { Novus.message(p.config(:k) || val) }\n"
+        "  p.on_unload { Novus.exec('plugin-reload pb') }\n"
+        "end\n"
+    );
+
+    TEST_ASSERT(exec_with_arg(ws, frame, "plugin-load ", byte_buffer_slice(file_b)) == STATUS_OK);
+    TEST_ASSERT(exec_with_arg(ws, frame, "plugin-load ", byte_buffer_slice(file_a)) == STATUS_OK);
+    TEST_ASSERT(
+        ex_exec_line(ws, frame, SLICE_LIT("eval Novus.plugin_option('pa', :k, 'valA')"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(ws, frame, SLICE_LIT("eval Novus.plugin_option('pb', :k, 'valB')"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-reload pa")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("pa-opt")) == STATUS_OK);
+    TEST_ASSERT(msg_is(ws, "valA"));
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("pb-opt")) == STATUS_OK);
+    TEST_ASSERT(msg_is(ws, "valB"));
+
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(file_b)));
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(file_a)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(root)));
+    byte_buffer_destroy(file_b);
+    byte_buffer_destroy(file_a);
+    byte_buffer_destroy(root);
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify failed require_relative rolls back dedup tracking so fixing and retrying succeeds.
+ */
+static void test_require_relative_retry_after_error(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+
+    ByteBuffer* root = nullptr;
+    ByteBuffer* pdir = nullptr;
+    ByteBuffer* helper = nullptr;
+    ByteBuffer* init_rb = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pdir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &helper) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &init_rb) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
+    join_path(root, "retry", pdir);
+    TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(pdir), 0755U) == STATUS_OK);
+    join_path(pdir, "helper.rb", helper);
+    join_path(pdir, "init.rb", init_rb);
+
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("eval 1")) == STATUS_OK);
+    write_file(frame, byte_buffer_slice(helper), "def broken(\n");
+    write_file(frame, byte_buffer_slice(init_rb), "\n");
+
+    PluginManager* mgr = ws->script->plugins;
+    ScriptPluginMeta meta = {
+        .name = SLICE_LIT("retry"),
+        .version = SLICE_LIT("1.0"),
+        .description = slice_empty(),
+    };
+    TEST_ASSERT(
+        plugin_mgr_push_scope(mgr, byte_buffer_slice(init_rb), byte_buffer_slice(pdir)) == STATUS_OK
+    );
+    u32 plugin_id = 0U;
+    TEST_ASSERT(plugin_mgr_begin(ws, &meta, &plugin_id) == STATUS_OK);
+    TEST_ASSERT(plugin_mgr_req_rel(ws, SLICE_LIT("helper")) == STATUS_ERR_INVALID);
+
+    write_file(frame, byte_buffer_slice(helper), "$fixed = 'loaded_ok'\n");
+    TEST_ASSERT(plugin_mgr_req_rel(ws, SLICE_LIT("helper")) == STATUS_OK);
+    plugin_mgr_end(ws, plugin_id, true, slice_empty());
+    plugin_mgr_pop_scope(mgr);
+
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("eval Novus.message($fixed.to_s)")) == STATUS_OK);
+    TEST_ASSERT(msg_is(ws, "loaded_ok"));
+
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(init_rb)));
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(helper)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(pdir)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(root)));
+    byte_buffer_destroy(init_rb);
+    byte_buffer_destroy(helper);
+    byte_buffer_destroy(pdir);
+    byte_buffer_destroy(root);
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify plugins cannot overwrite commands registered by :eval.
+ */
+static void test_plugin_cannot_hijack_eval_cmd(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+
+    TEST_ASSERT(
+        ex_exec_line(
+            ws, frame, SLICE_LIT("eval Novus.command('mine') { Novus.message('eval_owner') }")
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            ws, frame,
+            SLICE_LIT(
+                "eval Novus.plugin('hijack', '1.0') do |p| "
+                "p.command('mine') { Novus.message('stolen') }; end"
+            )
+        )
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("mine")) == STATUS_OK);
+    TEST_ASSERT(msg_is(ws, "eval_owner"));
+
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify broken <subdir>/init.rb symlinks are skipped without failing discovery.
+ */
+static void test_discover_skips_broken_init_symlink(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+
+    ByteBuffer* pdir = nullptr;
+    ByteBuffer* broken_dir = nullptr;
+    ByteBuffer* broken_init = nullptr;
+    ByteBuffer* good = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pdir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &broken_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &broken_init) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &good) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(frame, pdir) == STATUS_OK);
+    join_path(pdir, "bad_sub", broken_dir);
+    TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(broken_dir), 0755U) == STATUS_OK);
+    join_path(broken_dir, "init.rb", broken_init);
+    TEST_ASSERT(
+        fs_create_symlink(
+            frame, SLICE_LIT("/nonexistent/target.rb"), byte_buffer_slice(broken_init)
+        )
+        == STATUS_OK
+    );
+    join_path(pdir, "good.rb", good);
+    write_file(
+        frame, byte_buffer_slice(good),
+        "Novus.plugin('good', '1.0') { |p| p.command('good-ok') { Novus.message('ok') } }\n"
+    );
+
+    TEST_ASSERT(script_bridge_discover_dir(ws, frame, byte_buffer_slice(pdir)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("good-ok")) == STATUS_OK);
+    TEST_ASSERT(msg_is(ws, "ok"));
+
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(good)));
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(broken_init)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(broken_dir)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(pdir)));
+    byte_buffer_destroy(good);
+    byte_buffer_destroy(broken_init);
+    byte_buffer_destroy(broken_dir);
+    byte_buffer_destroy(pdir);
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify startup preserves plugin discovery errors even when init.rb is absent.
+ */
+static void test_startup_preserves_discover_error(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+
+    ByteBuffer* xdg = nullptr;
+    ByteBuffer* novus_dir = nullptr;
+    ByteBuffer* plugins_dir = nullptr;
+    ByteBuffer* bad_file = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &xdg) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &novus_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &plugins_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &bad_file) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(frame, xdg) == STATUS_OK);
+    join_path(xdg, "novus", novus_dir);
+    TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(novus_dir), 0755U) == STATUS_OK);
+    join_path(novus_dir, "plugins", plugins_dir);
+    TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(plugins_dir), 0755U) == STATUS_OK);
+    join_path(plugins_dir, "bad.rb", bad_file);
+    write_file(frame, byte_buffer_slice(bad_file), "raise 'startup_disc_fail'\n");
+
+    const char* prev_xdg = getenv("XDG_CONFIG_HOME");
+    ByteBuffer* saved_xdg = nullptr;
+    if (prev_xdg != nullptr) {
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &saved_xdg) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_append(saved_xdg, slice_from_cstr(prev_xdg)) == STATUS_OK);
+    }
+    const char* xdg_cstr = nullptr;
+    TEST_ASSERT(arena_push_cstr(frame, byte_buffer_slice(xdg), &xdg_cstr) == STATUS_OK);
+    TEST_ASSERT(setenv("XDG_CONFIG_HOME", xdg_cstr, 1) == 0);
+
+    ExecStatus status = script_bridge_load_startup(ws, frame);
+
+    if (saved_xdg != nullptr) {
+        const char* saved_cstr = nullptr;
+        TEST_ASSERT(arena_push_cstr(frame, byte_buffer_slice(saved_xdg), &saved_cstr) == STATUS_OK);
+        TEST_ASSERT(setenv("XDG_CONFIG_HOME", saved_cstr, 1) == 0);
+        byte_buffer_destroy(saved_xdg);
+    } else {
+        TEST_ASSERT(unsetenv("XDG_CONFIG_HOME") == 0);
+    }
+
+    TEST_ASSERT(status == STATUS_ERR_INVALID);
+
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(bad_file)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(plugins_dir)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(novus_dir)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(xdg)));
+    byte_buffer_destroy(bad_file);
+    byte_buffer_destroy(plugins_dir);
+    byte_buffer_destroy(novus_dir);
+    byte_buffer_destroy(xdg);
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * run all Ruby plugin lifecycle unit tests.
  *
  * @return zero on success.
@@ -704,6 +1088,13 @@ int main(void) {
         { "atomic_rollback", test_atomic_rollback },
         { "discover_order_and_lazy", test_discover_order_and_lazy },
         { "name_conflict", test_name_conflict },
+        { "plugin_initialize_raise_rollback", test_plugin_initialize_raise_rollback },
+        { "reentrant_unload_register_rejected", test_reentrant_unload_register_rejected },
+        { "reentrant_reload_preserves_opts", test_reentrant_reload_preserves_opts },
+        { "require_relative_retry_after_error", test_require_relative_retry_after_error },
+        { "plugin_cannot_hijack_eval_cmd", test_plugin_cannot_hijack_eval_cmd },
+        { "discover_skips_broken_init_symlink", test_discover_skips_broken_init_symlink },
+        { "startup_preserves_discover_error", test_startup_preserves_discover_error },
         { "example_plugins", test_example_plugins },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));

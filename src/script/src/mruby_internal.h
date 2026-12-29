@@ -6,6 +6,7 @@
 #pragma once
 
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "script/script.h"
@@ -86,6 +87,17 @@ static inline mrb_value raise_host_error(mrb_state* mrb, const char* message) {
     mrb_raise(mrb, E_RUNTIME_ERROR, message);
     return mrb_nil_value();
 }
+
+/**
+ * copy a temporary ByteBuffer into an mruby String and always destroy temp.
+ *
+ * destroys temp even if mruby raises while allocating the String, then re-raises.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param temp temporary byte buffer to consume and destroy.
+ * @return string value containing a copy of temp's bytes.
+ */
+mrb_value script_str_from_buf(mrb_state* mrb, ByteBuffer* temp);
 
 /**
  * pin a Ruby block as a GC root and assign it a unique nonzero callback id.
