@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "script_bridge.h"
 #include "script_internal.h"
@@ -11,7 +11,6 @@
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
-#include "core/fs.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "ex.h"

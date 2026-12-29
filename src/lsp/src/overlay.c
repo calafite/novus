@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lsp/overlay.h"
 
@@ -14,7 +14,6 @@
 #include "lsp_test_internal.h"
 #include "overlay_internal.h"
 #include "syntax/lex.h"
-#include "syntax/syntax.h"
 #include "term/layout.h"
 
 #include <assert.h>

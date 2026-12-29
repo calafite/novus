@@ -10,7 +10,6 @@
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "render_internal.h"
@@ -18,7 +17,6 @@
 #include "syntax/lex.h"
 #include "term/grid.h"
 #include "ui/theme.h"
-#include "workspace_internal.h"
 
 #include <assert.h>
 

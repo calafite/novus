@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "popup_internal.h"
 
@@ -10,7 +10,6 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "comp_types.h"
-#include "complete.h"
 #include "ex.h"
 #include "lsp/markup.h"
 #include "lsp/ui.h"

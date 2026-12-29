@@ -1,11 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lsp/host.h"
 
-#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
 #include "core/proc.h"

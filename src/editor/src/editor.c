@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "editor.h"
 #include "editor_internal.h"
@@ -24,7 +24,6 @@
 #include "keymap.h"
 #include "lsp_cmd.h"
 #include "picker.h"
-#include "popup.h"
 #include "search.h"
 #include "structural.h"
 #include "tree.h"

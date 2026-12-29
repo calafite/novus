@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "render_internal.h"
 
@@ -10,7 +10,6 @@
 #include "core/types.h"
 #include "editor.h"
 #include "gitsigns.h"
-#include "workspace_internal.h"
 #include "lsp/diag.h"
 #include "term/grid.h"
 #include "term/layout.h"

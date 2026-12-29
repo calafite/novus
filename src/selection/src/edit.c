@@ -1,14 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "selection/edit.h"
 
 #include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
-#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"

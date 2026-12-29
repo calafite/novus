@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "tree_internal.h"
 
@@ -18,7 +18,6 @@
 #include "msgbuf.h"
 #include "term/input.h"
 #include "ui/file_tree.h"
-#include "workspace_internal.h"
 
 #include <assert.h>
 

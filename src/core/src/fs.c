@@ -1,14 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/fs.h"
 
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
-#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 

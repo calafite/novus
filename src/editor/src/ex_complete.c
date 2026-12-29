@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "ex.h"
 #include "ex_internal.h"
@@ -14,7 +14,6 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "grammar/grammar.h"
-#include "lsp/feature.h"
 #include "workspace_internal.h"
 
 #include <assert.h>

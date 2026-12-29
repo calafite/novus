@@ -1,14 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "mouse.h"
 
 #include "buffer/buffer.h"
 #include "core/allocator.h"
 #include "core/arena.h"
-#include "core/slab.h"
 #include "core/types.h"
 #include "complete.h"
 #include "edit_ops.h"

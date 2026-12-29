@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "filter.h"
 #include "filter_internal.h"
@@ -14,8 +14,6 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "config_bridge.h"
-#include "editor.h"
-#include "job.h"
 #include "msgbuf.h"
 #include "workspace_internal.h"
 

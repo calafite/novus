@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "gitsigns.h"
 
@@ -10,7 +10,6 @@
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/proc.h"
-#include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "lsp_cmd.h"

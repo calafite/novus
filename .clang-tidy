@@ -31,12 +31,17 @@ Checks: >
   -clang-analyzer-security.ArrayBound,
   -clang-analyzer-unix.StdCLibraryFunctions,
   -cert-err33-c,
-  -misc-include-cleaner,
   -misc-redundant-expression,
   -performance-no-int-to-ptr
-WarningsAsErrors: 'bugprone-*,clang-analyzer-*'
+WarningsAsErrors: 'bugprone-*,clang-analyzer-*,misc-include-cleaner'
 CheckOptions:
   - key: bugprone-easily-swappable-parameters.MinimumLength
     value: 3
+  - key: misc-include-cleaner.MissingIncludes
+    value: false
+  - key: misc-include-cleaner.UnusedIncludes
+    value: true
+  - key: misc-include-cleaner.IgnoreHeaders
+    value: '(workspace|toml|grammar|lsp)_internal\.h$'
 HeaderFilterRegex: '.*/src/.*'
 FormatStyle: none

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "editor.h"
 #include "editor_internal.h"
@@ -12,21 +12,15 @@
 #include "autopair.h"
 #include "command.h"
 #include "complete.h"
-#include "edit_ops.h"
-#include "ex.h"
-#include "filter.h"
 #include "githunk.h"
 #include "gitsigns.h"
 #include "insert.h"
 #include "keymap.h"
-#include "lsp_cmd.h"
 #include "mouse.h"
 #include "overlay.h"
 #include "picker.h"
-#include "popup.h"
 #include "registers.h"
 #include "search.h"
-#include "structural.h"
 #include "tree.h"
 #include "grammar/parse.h"
 #include "lsp/feature.h"

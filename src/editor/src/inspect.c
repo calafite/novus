@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "inspect.h"
 
@@ -21,7 +21,6 @@
 #include "session.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
-#include "workspace_internal.h"
 #include "ws_bus.h"
 
 #include <assert.h>

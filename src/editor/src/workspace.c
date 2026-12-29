@@ -41,7 +41,6 @@
 #include "words.h"
 #include "grammar/catalog.h"
 #include "lsp/host.h"
-#include "selection/geometry.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
 #include "syntax/lex.h"

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "ex_internal.h"
 
@@ -13,12 +13,10 @@
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
-#include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "config_bridge.h"
 #include "feedback.h"
-#include "filter.h"
 #include "grammar_cmd.h"
 #include "grammar_install.h"
 #include "keyhelp.h"

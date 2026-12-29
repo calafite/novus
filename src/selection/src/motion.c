@@ -1,11 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-08
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "selection/motion.h"
 
-#include "buffer/buffer.h"
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/mem.h"
