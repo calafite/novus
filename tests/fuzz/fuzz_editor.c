@@ -258,7 +258,7 @@ static void read_all(const Buffer* buffer, ByteBuffer* out) {
  */
 static bool text_equals(const Buffer* buffer, const ByteBuffer* want) {
     ByteBuffer* got = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &got) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &got) == STATUS_OK);
     read_all(buffer, got);
     u64 got_len = byte_buffer_length(got);
     u64 want_len = byte_buffer_length(want);
@@ -346,14 +346,14 @@ static bool can_arm_snapshot(const Workspace* workspace) {
  */
 static void snapshot_take(Snapshot* snap, const Fx* fx) {
     snap->text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &snap->text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &snap->text) == STATUS_OK);
     snap->sel = nullptr;
     snap->armed = false;
     if (!can_arm_snapshot(fx->ws)) {
         return;
     }
     read_all(fx_buf_c(fx), snap->text);
-    TEST_ASSERT(sel_set_clone(allocator_heap(), fx_view_c(fx)->sel, &snap->sel) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), fx_view_c(fx)->sel, &snap->sel) == STATUS_OK);
     snap->groups = undo_tree_group_count(buffer_undo_tree(fx_buf_c(fx)));
     snap->armed = true;
 }
@@ -379,8 +379,8 @@ static void snapshot_release(Snapshot* snap) {
 static void roundtrip_check(Fx* fx, const Snapshot* before) {
     ByteBuffer* after_text = nullptr;
     SelectionSet* after_sel = nullptr;
-    TEST_ASSERT(sel_set_clone(allocator_heap(), fx_view(fx)->sel, &after_sel) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &after_text) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), fx_view(fx)->sel, &after_sel) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &after_text) == STATUS_OK);
     read_all(fx_buf(fx), after_text);
 
     keys(fx, "u");
@@ -427,7 +427,7 @@ static void drain_filter(Fx* fx) {
 static void send_random_key(Fx* fx, u64* rng) {
     if (rng_range(rng, 40U) == 0U) {
         ByteBuffer* pasted = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pasted) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &pasted) == STATUS_OK);
         random_text(rng, pasted);
         fx_paste(fx, reinterpret_cast(const char*, byte_buffer_data(pasted)));
         byte_buffer_destroy(pasted);
@@ -463,12 +463,12 @@ static void open_fixture(Fx* fx, const ByteBuffer* text, const ByteBuffer* path,
     ByteSlice path_slice = slice_from_parts(path_data, path_len - 1U);
     TEST_ASSERT(
         ws_create(
-            allocator_heap(), fx->frame,
+            test_allocator(), fx->frame,
             (WsOpenSpec){ .paths = &path_slice, .count = 1U, .rows = 6U, .cols = cols }, &fx->ws
         )
         == STATUS_OK
     );
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 6U, cols, &fx->grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 6U, cols, &fx->grid) == STATUS_OK);
 }
 
 /**
@@ -523,7 +523,7 @@ static void run_step(Fx* fx, u64* rng, u32 step) {
 static void run_seed(u64 seed, const ByteBuffer* path) {
     u64 rng = seed * 0x2545F4914F6CDD1DULL + 1U;
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
     random_text(&rng, text);
     Fx fx = { 0 };
     open_fixture(&fx, text, path, u16_from_u64(8ULL + rng_range(&rng, 30U)));
@@ -540,7 +540,7 @@ static void run_seed(u64 seed, const ByteBuffer* path) {
     UndoId base = undo_tree_current(buffer_undo_tree(fx_buf(&fx)));
     TEST_ASSERT(undo_id_eq(base, undo_tree_root(buffer_undo_tree(fx_buf(&fx)))));
     ByteBuffer* base_text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &base_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &base_text) == STATUS_OK);
     read_all(fx_buf(&fx), base_text);
 
     for (u32 step = 0U; step < FUZZ_KEYS_PER_SEED; step += 1U) {
@@ -596,8 +596,8 @@ int main(void) {
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* temp_dir = nullptr;
     ByteBuffer* path = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &temp_dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &temp_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &path) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(scratch, temp_dir) == STATUS_OK);
     TEST_ASSERT(make_path(path, temp_dir) == STATUS_OK);
     for (u32 seed = 1U; seed <= FUZZ_SEEDS; seed += 1U) {

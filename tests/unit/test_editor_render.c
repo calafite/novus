@@ -26,23 +26,25 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-constexpr uint16_t ROWS = 6;
-constexpr uint16_t COLS = 64;
-constexpr uint16_t WIDE_COLS = 40;
+constexpr u16 ROWS = 6;
+constexpr u16 COLS = 64;
+constexpr u16 WIDE_COLS = 40;
 
-static bool bg_is(const Fx* fx, uint16_t row, uint16_t col, CellColor bg) {
-    return color_eq(cell_grid_at(fx->grid, row, col)->bg, bg);
+/** compare a rendered cell background with the expected theme color. */
+static bool bg_is(const Fx* fx, u16 row, u16 column, CellColor color) {
+    return color_eq(cell_grid_at(fx->grid, row, column)->bg, color);
 }
 
-static bool fg_is(const Fx* fx, uint16_t row, uint16_t col, CellColor fg) {
-    return color_eq(cell_grid_at(fx->grid, row, col)->fg, fg);
+/** compare a rendered cell foreground with the expected theme color. */
+static bool fg_is(const Fx* fx, u16 row, u16 column, CellColor color) {
+    return color_eq(cell_grid_at(fx->grid, row, column)->fg, color);
 }
 
-static void test_text_status_and_hardware_cursor(void) {
+/** verify text cells, status content, and hardware cursor placement. */
+static void test_text_status_cursor(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\nw\xEF\xBC\xA1z", ROWS, WIDE_COLS);
     keys(&fx, "jl");
@@ -65,7 +67,8 @@ static void test_text_status_and_hardware_cursor(void) {
     fx_destroy(&fx);
 }
 
-static void test_cursor_shape_follows_mode(void) {
+/** verify cursor shape follows normal, selection, and insert modes. */
+static void test_cursor_mode(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     TEST_ASSERT(render_cursor_shape(fx.ws) == CURSOR_BLOCK_STEADY);
@@ -82,7 +85,8 @@ static void test_cursor_shape_follows_mode(void) {
     fx_destroy(&fx);
 }
 
-static void test_primary_and_secondary_selections_are_distinct(void) {
+/** verify primary and secondary selections use their distinct theme roles. */
+static void test_selection_roles(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
     FX_SET(&fx, 0, fwd(0, 3), fwd(6, 8));
@@ -118,7 +122,8 @@ static void test_primary_and_secondary_selections_are_distinct(void) {
     fx_destroy(&fx);
 }
 
-static void test_backward_selection_cursor_and_wide_cell(void) {
+/** verify backward selections and wide cells place the cursor correctly. */
+static void test_reverse_wide(void) {
     Fx fx = { 0 };
     fx_init(
         &fx, "ab\xE6\x97\xA5"
@@ -142,7 +147,8 @@ static void test_backward_selection_cursor_and_wide_cell(void) {
     fx_destroy(&fx);
 }
 
-static void test_newline_and_eof_cells_are_drawn(void) {
+/** verify newline and end-of-file positions render cursor cells. */
+static void test_newline_eof(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\n\ncd");
     const Theme* theme = fx.ws->theme;
@@ -155,7 +161,8 @@ static void test_newline_and_eof_cells_are_drawn(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_mode_draws_secondary_cursors_and_primary_range(void) {
+/** verify insert mode renders secondary cursors and the primary range. */
+static void test_insert_cursors(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc\ndef");
     const Theme* theme = fx.ws->theme;
@@ -175,11 +182,16 @@ static void test_insert_mode_draws_secondary_cursors_and_primary_range(void) {
     fx_destroy(&fx);
 }
 
-static void test_selection_spans_scroll_and_wrap(void) {
+/** verify selections remain visible after scrolling and wrapping. */
+static void test_selection_scroll(void) {
     Fx fx = { 0 };
     char text[400];
-    for (uint32_t i = 0; i < sizeof(text) - 1U; i += 1U) {
-        text[i] = (i % 20U) == 19U ? '\n' : (char)('a' + (i % 26U));
+    for (u32 index = 0; index < sizeof(text) - 1U; index += 1U) {
+        if ((index % 20U) == 19U) {
+            text[index] = '\n';
+        } else {
+            text[index] = static_cast(char, 'a' + (index % 26U));
+        }
     }
     text[sizeof(text) - 1U] = 0;
     fx_init_sized(&fx, text, 6, 10);
@@ -189,11 +201,12 @@ static void test_selection_spans_scroll_and_wrap(void) {
     TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0 || fx_view(&fx)->anchor.top_visual_row > 0);
     TEST_ASSERT(fx.cursor.visible);
     bool saw_selection = false;
-    for (uint16_t r = 0; r < 5U; r += 1U) {
-        for (uint16_t c = 0; c < 10U; c += 1U) {
-            saw_selection = saw_selection
-                            || bg_is(&fx, r, c, theme_role_color(theme, THEME_ROLE_SELECTION_BG))
-                            || bg_is(&fx, r, c, theme_role_color(theme, THEME_ROLE_CURSOR_BG));
+    for (u16 row = 0; row < 5U; row += 1U) {
+        for (u16 column = 0; column < 10U; column += 1U) {
+            saw_selection =
+                saw_selection
+                || bg_is(&fx, row, column, theme_role_color(theme, THEME_ROLE_SELECTION_BG))
+                || bg_is(&fx, row, column, theme_role_color(theme, THEME_ROLE_CURSOR_BG));
         }
     }
     TEST_ASSERT(saw_selection);
@@ -201,7 +214,8 @@ static void test_selection_spans_scroll_and_wrap(void) {
     fx_destroy(&fx);
 }
 
-static void test_status_row_reports_pending_state(void) {
+/** verify pending commands and selection counts appear in the status row. */
+static void test_status_pending(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "abc", ROWS, COLS);
     keys(&fx, "2\"a");
@@ -234,7 +248,8 @@ static void test_status_row_reports_pending_state(void) {
     fx_destroy(&fx);
 }
 
-static void test_dirty_flag_tracks_open_insert_group(void) {
+/** verify an open insert group becomes dirty after a text edit. */
+static void test_insert_dirty(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     keys(&fx, "i");
@@ -246,7 +261,8 @@ static void test_dirty_flag_tracks_open_insert_group(void) {
     fx_destroy(&fx);
 }
 
-static void test_status_column_counts_display_columns(void) {
+/** verify status columns count displayed tab stops. */
+static void test_status_columns(void) {
     Fx fx = { 0 };
     fx_init(&fx, "\tab");
     keys(&fx, "l");
@@ -255,10 +271,11 @@ static void test_status_column_counts_display_columns(void) {
     fx_destroy(&fx);
 }
 
+/** verify invalid UTF-8 bytes render as visible hexadecimal cells. */
 static void test_raw_bytes_render(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "a", ROWS, COLS);
-    uint8_t raw[] = { 0xFF, 'b' };
+    u8 raw[] = { 0xFF, 'b' };
     TEST_ASSERT(
         buffer_apply_edit(
             fx_buf(&fx), (BufferApplySpec){ .offset = 1, .text = slice_from_parts(raw, 2) }, nullptr
@@ -270,12 +287,13 @@ static void test_raw_bytes_render(void) {
     fx_destroy(&fx);
 }
 
-static void test_wrap_toggle_and_long_line(void) {
+/** verify wrapping and horizontal scrolling for a long line. */
+static void test_wrap_long_line(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", ROWS, WIDE_COLS);
     char text[3001];
-    for (uint32_t i = 0; i < 3000; i += 1U) {
-        text[i] = (char)('a' + (i % 26U));
+    for (u32 index = 0; index < 3000; index += 1U) {
+        text[index] = static_cast(char, 'a' + (index % 26U));
     }
     text[3000] = 0;
     keys(&fx, "i");
@@ -298,7 +316,8 @@ static void test_wrap_toggle_and_long_line(void) {
     fx_destroy(&fx);
 }
 
-static void test_status_reports_nowrap_and_long_column(void) {
+/** verify nowrap status reports a column beyond the viewport. */
+static void test_nowrap_column(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", ROWS, COLS);
     keys(&fx, "i");
@@ -313,11 +332,16 @@ static void test_status_reports_nowrap_and_long_column(void) {
     fx_destroy(&fx);
 }
 
-static void test_resize_and_edit_consistency(void) {
+/** verify resized rendering matches a reference workspace across dimensions. */
+static void test_resize_consistency(void) {
     Fx fx = { 0 };
     char text[400];
-    for (uint32_t i = 0; i < sizeof(text) - 1U; i += 1U) {
-        text[i] = (i % 40U) == 39U ? '\n' : (char)('a' + (i % 26U));
+    for (u32 index = 0; index < sizeof(text) - 1U; index += 1U) {
+        if ((index % 40U) == 39U) {
+            text[index] = '\n';
+        } else {
+            text[index] = static_cast(char, 'a' + (index % 26U));
+        }
     }
     text[sizeof(text) - 1U] = 0;
     fx_init_sized(&fx, text, ROWS, COLS);
@@ -328,7 +352,7 @@ static void test_resize_and_edit_consistency(void) {
 
     cell_grid_destroy(fx.grid);
     ws_resize(fx.ws, 9, 33);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 9, 33, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 9, 33, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     RenderCursor rc = fx.cursor;
     TEST_ASSERT(rc.visible && rc.row < 8 && rc.col < 33);
@@ -336,8 +360,8 @@ static void test_resize_and_edit_consistency(void) {
 
     Fx ref = { 0 };
     fx_init_sized(&ref, "", 9, 33);
-    uint8_t all[512];
-    uint64_t total = buffer_total_bytes(fx_buf(&fx));
+    u8 all[512];
+    u64 total = buffer_total_bytes(fx_buf(&fx));
     TEST_ASSERT(buffer_read(fx_buf(&fx), 0, total, all) == STATUS_OK);
     TEST_ASSERT(
         buffer_apply_edit(
@@ -350,10 +374,10 @@ static void test_resize_and_edit_consistency(void) {
     fx_view(&ref)->anchor = fx_view(&fx)->anchor;
     fx_render(&ref);
     TEST_ASSERT(ref.cursor.row == rc.row && ref.cursor.col == rc.col);
-    for (uint16_t r = 0; r < 8U; r += 1U) {
-        for (uint16_t c = 0; c < 33U; c += 1U) {
-            ByteSlice a = cell_grid_cell_bytes(fx.grid, cell_grid_at(fx.grid, r, c));
-            ByteSlice b = cell_grid_cell_bytes(ref.grid, cell_grid_at(ref.grid, r, c));
+    for (u16 row = 0; row < 8U; row += 1U) {
+        for (u16 column = 0; column < 33U; column += 1U) {
+            ByteSlice a = cell_grid_cell_bytes(fx.grid, cell_grid_at(fx.grid, row, column));
+            ByteSlice b = cell_grid_cell_bytes(ref.grid, cell_grid_at(ref.grid, row, column));
             TEST_ASSERT(slice_eq(a, b));
         }
     }
@@ -361,13 +385,14 @@ static void test_resize_and_edit_consistency(void) {
 
     cell_grid_destroy(fx.grid);
     ws_resize(fx.ws, 1, 10);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 10, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 1, 10, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(!fx.cursor.visible);
     fx_destroy(&fx);
 }
 
-static void test_quit_requires_confirmation_when_dirty(void) {
+/** verify dirty buffers require confirmation before quitting. */
+static void test_quit_dirty(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", ROWS, COLS);
     keys(&fx, "<C-q>");
@@ -394,9 +419,10 @@ static void test_quit_requires_confirmation_when_dirty(void) {
     fx_destroy(&fx);
 }
 
-static ExecStatus join_cstr_path(ByteBuffer* out, ByteSlice dir, const char* name) {
+/** append a directory, file name, and terminating nul to a path buffer. */
+static ExecStatus join_cstr_path(ByteBuffer* out, ByteSlice directory, const char* name) {
     byte_buffer_clear(out);
-    ExecStatus st = byte_buffer_append(out, dir);
+    ExecStatus st = byte_buffer_append(out, directory);
     if (st != STATUS_OK) {
         return st;
     }
@@ -409,35 +435,38 @@ static ExecStatus join_cstr_path(ByteBuffer* out, ByteSlice dir, const char* nam
     if (st != STATUS_OK) {
         return st;
     }
-    uint8_t nul = 0;
+    u8 nul = 0;
     return byte_buffer_append(out, slice_from_parts(&nul, 1));
 }
 
+/** write a nul-terminated fixture string to a terminated path. */
 static void write_file(const ByteBuffer* path, const char* text) {
-    FILE* f = fopen((const char*)byte_buffer_data(path), "wb");
+    FILE* f = fopen(reinterpret_cast(const char*, byte_buffer_data(path)), "wb");
     TEST_ASSERT(f != nullptr);
     TEST_ASSERT(fputs(text, f) >= 0);
     TEST_ASSERT(fclose(f) == 0);
 }
 
+/** compare file contents with an expected nul-terminated fixture string. */
 static bool file_is(const ByteBuffer* path, const char* expect) {
-    uint8_t got[128];
-    FILE* f = fopen((const char*)byte_buffer_data(path), "rb");
+    u8 got[128];
+    FILE* f = fopen(reinterpret_cast(const char*, byte_buffer_data(path)), "rb");
     TEST_ASSERT(f != nullptr);
-    uint64_t n = (uint64_t)fread(got, 1, sizeof(got), f);
+    u64 n = static_cast(u64, fread(got, 1, sizeof(got), f));
     TEST_ASSERT(fclose(f) == 0);
     return slice_eq(slice_from_parts(got, n), slice_from_cstr(expect));
 }
 
-static void test_save_conflict_and_force(void) {
+/** verify saving, detecting disk conflicts, and forcing an overwrite. */
+static void test_save_conflict(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
-    ByteBuffer* dir = nullptr;
+    ByteBuffer* directory = nullptr;
     ByteBuffer* path = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &path) == STATUS_OK);
-    TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
-    TEST_ASSERT(join_cstr_path(path, byte_buffer_slice(dir), "doc.txt") == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_cstr_path(path, byte_buffer_slice(directory), "doc.txt") == STATUS_OK);
     write_file(path, "base\n");
 
     Fx fx = { 0 };
@@ -445,12 +474,12 @@ static void test_save_conflict_and_force(void) {
     ByteSlice path_s = slice_from_parts(byte_buffer_data(path), byte_buffer_length(path) - 1U);
     TEST_ASSERT(
         ws_create(
-            allocator_heap(), fx.frame,
+            test_allocator(), fx.frame,
             (WsOpenSpec){ .paths = &path_s, .count = 1, .rows = ROWS, .cols = 200 }, &fx.ws
         )
         == STATUS_OK
     );
-    TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, 200, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), ROWS, 200, &fx.grid) == STATUS_OK);
     fx_expect_text_at(__LINE__, &fx, "base\n");
 
     keys(&fx, "iA");
@@ -474,13 +503,14 @@ static void test_save_conflict_and_force(void) {
 
     fx_destroy(&fx);
     TEST_ASSERT(fs_unlink(scratch, path_s) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
     byte_buffer_destroy(path);
-    byte_buffer_destroy(dir);
+    byte_buffer_destroy(directory);
     arena_destroy(scratch);
 }
 
-static void test_save_without_name_reports_error(void) {
+/** verify saving a dirty unnamed buffer reports a visible failure. */
+static void test_save_unnamed(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "", ROWS, COLS);
     keys(&fx, "ix<C-s>");
@@ -490,7 +520,8 @@ static void test_save_without_name_reports_error(void) {
     fx_destroy(&fx);
 }
 
-static void test_status_truncates_long_path_keeping_message(void) {
+/** verify long paths are truncated while the status message remains visible. */
+static void test_status_long_path(void) {
     char path[120] = "/nonexistent-dir-novus/";
     memset(path + 23, 'p', 90);
     path[113] = 0;
@@ -499,13 +530,13 @@ static void test_status_truncates_long_path_keeping_message(void) {
     ByteSlice missing_path = slice_from_cstr(path);
     TEST_ASSERT(
         ws_create(
-            allocator_heap(), fx.frame,
+            test_allocator(), fx.frame,
             (WsOpenSpec){ .paths = &missing_path, .count = 1, .rows = ROWS, .cols = COLS }, &fx.ws
         )
         == STATUS_OK
     );
     fx_pin_classic_look(fx.ws);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, COLS, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), ROWS, COLS, &fx.grid) == STATUS_OK);
     keys(&fx, "ix");
     keys(&fx, "<C-q>");
     fx_render(&fx);
@@ -515,14 +546,15 @@ static void test_status_truncates_long_path_keeping_message(void) {
     fx_destroy(&fx);
 }
 
-static void test_missing_file_opens_as_new_buffer(void) {
+/** verify a missing file opens as a clean empty buffer. */
+static void test_missing_file(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     Workspace* ws = nullptr;
     ByteSlice missing_path = slice_from_cstr("/nonexistent-dir-novus/x.txt");
     TEST_ASSERT(
         ws_create(
-            allocator_heap(), scratch,
+            test_allocator(), scratch,
             (WsOpenSpec){ .paths = &missing_path, .count = 1, .rows = ROWS, .cols = COLS }, &ws
         )
         == STATUS_OK
@@ -534,12 +566,14 @@ static void test_missing_file_opens_as_new_buffer(void) {
     arena_destroy(scratch);
 }
 
-static void fx_init_c(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
+/** initialize a fixture and select the C lexer for its buffer. */
+static void fx_init_c(Fx* fx, const char* text, u16 rows, u16 cols) {
     fx_init_sized(fx, text, rows, cols);
     syntax_cache_set_kind(fx_slot(fx)->syntax, LEXER_C);
 }
 
-static void test_c_snippet_gets_theme_colors(void) {
+/** verify C syntax tokens render with their configured theme colors. */
+static void test_c_theme(void) {
     Fx fx = { 0 };
     fx_init_c(&fx, "int x = 42; // hi\nif (f(1)) \"s\";\n#include <a.h>\nNULL", ROWS, WIDE_COLS);
     fx_render(&fx);
@@ -566,12 +600,14 @@ static void test_c_snippet_gets_theme_colors(void) {
     fx_destroy(&fx);
 }
 
+/** initialize a fixture and select the requested lexer for its buffer. */
 static void fx_init_kind(Fx* fx, const char* text, LexerKind kind) {
     fx_init_sized(fx, text, ROWS, WIDE_COLS);
     syntax_cache_set_kind(fx_slot(fx)->syntax, kind);
 }
 
-static void test_diff_gets_theme_colors(void) {
+/** verify diff tokens render with distinct theme colors and palette updates. */
+static void test_diff_theme(void) {
     Fx fx = { 0 };
     fx_init_kind(&fx, "@@ -1 +1 @@ fn\n-old\n+new\n ctx\n\\ none", LEXER_DIFF);
     fx_render(&fx);
@@ -597,7 +633,8 @@ static void test_diff_gets_theme_colors(void) {
     fx_destroy(&fx);
 }
 
-static void test_markdown_with_embedded_fence_gets_theme_colors(void) {
+/** verify markdown and embedded code use their syntax theme colors. */
+static void test_markdown_theme(void) {
     Fx fx = { 0 };
     fx_init_kind(&fx, "# Head\n```c\nint x;\n```\n`c` **b** *e* [l](u)", LEXER_MARKDOWN);
     fx_render(&fx);
@@ -615,7 +652,8 @@ static void test_markdown_with_embedded_fence_gets_theme_colors(void) {
     fx_destroy(&fx);
 }
 
-static void test_shell_and_data_lexers_get_theme_colors(void) {
+/** verify shell and JSON tokens render with their syntax theme colors. */
+static void test_shell_json_theme(void) {
     Fx fx = { 0 };
     fx_init_kind(&fx, "echo $HOME <<EOF\nraw\nEOF", LEXER_SHELL);
     fx_render(&fx);
@@ -635,7 +673,8 @@ static void test_shell_and_data_lexers_get_theme_colors(void) {
     fx_destroy(&fx);
 }
 
-static void test_palette_changes_syntax_colors(void) {
+/** verify palette commands update syntax colors and disabling syntax clears them. */
+static void test_palette_colors(void) {
     Fx fx = { 0 };
     fx_init_c(&fx, "return 1;\n", ROWS, WIDE_COLS);
     TEST_ASSERT(
@@ -654,16 +693,18 @@ static void test_palette_changes_syntax_colors(void) {
     fx_destroy(&fx);
 }
 
-static void test_selection_overrides_syntax_but_keeps_its_color(void) {
+/** verify selection backgrounds override syntax while foreground colors remain. */
+static void test_selection_syntax_color(void) {
     Fx fx = { 0 };
     fx_init_c(&fx, "int value = 1;", ROWS, WIDE_COLS);
     FX_SET(&fx, 0, fwd(2, 8));
     fx_render(&fx);
     const Theme* theme = fx.ws->theme;
     TEST_ASSERT(bg_is(&fx, 0, 3, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
-    CellColor under_selection = color_is_default(theme_role_color(theme, THEME_ROLE_SELECTION_FG))
-                                    ? theme_role_color(theme, THEME_ROLE_FG)
-                                    : theme_role_color(theme, THEME_ROLE_SELECTION_FG);
+    CellColor under_selection = theme_role_color(theme, THEME_ROLE_SELECTION_FG);
+    if (color_is_default(under_selection)) {
+        under_selection = theme_role_color(theme, THEME_ROLE_FG);
+    }
     TEST_ASSERT(fg_is(&fx, 0, 3, under_selection));
     TEST_ASSERT(bg_is(&fx, 0, 6, theme_role_color(theme, THEME_ROLE_SELECTION_BG)));
     TEST_ASSERT(bg_is(&fx, 0, 7, theme_role_color(theme, THEME_ROLE_CURSOR_BG)));
@@ -675,28 +716,31 @@ static void test_selection_overrides_syntax_but_keeps_its_color(void) {
     fx_destroy(&fx);
 }
 
-static void test_viewport_inside_block_comment_is_colored(void) {
+/** verify a viewport inside a block comment retains comment state and colors. */
+static void test_viewport_comment(void) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("/* start\n")) == STATUS_OK);
-    for (uint32_t i = 0; i < 40U; i += 1U) {
+    for (u32 index = 0; index < 40U; index += 1U) {
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("int inside;\n")) == STATUS_OK);
     }
     TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("*/ int out;\n")) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(text, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(text, slice_from_parts(reinterpret_cast(const u8*, ""), 1)) == STATUS_OK
+    );
     Fx fx = { 0 };
-    fx_init_c(&fx, (const char*)byte_buffer_data(text), ROWS, WIDE_COLS);
+    fx_init_c(&fx, reinterpret_cast(const char*, byte_buffer_data(text)), ROWS, WIDE_COLS);
     keys(&fx, "30j");
     fx_render(&fx);
     const Theme* theme = fx.ws->theme;
     TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0);
-    for (uint16_t row = 0; row < ROWS - 2U; row += 1U) {
+    for (u16 row = 0; row < ROWS - 2U; row += 1U) {
         TEST_ASSERT(fg_is(&fx, row, 5, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
     }
     keys(&fx, "12j");
     fx_render(&fx);
     bool found_close = false;
-    for (uint16_t row = 0; row < ROWS - 1U; row += 1U) {
+    for (u16 row = 0; row < ROWS - 1U; row += 1U) {
         if (fx_cell_is(&fx, row, 0, "*") && fx_cell_is(&fx, row, 1, "/")) {
             found_close = true;
             TEST_ASSERT(fg_is(&fx, row, 1, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
@@ -708,15 +752,18 @@ static void test_viewport_inside_block_comment_is_colored(void) {
     byte_buffer_destroy(text);
 }
 
-static void test_stale_states_render_while_relex_catches_up(void) {
+/** verify stale syntax renders while incremental relex work catches up. */
+static void test_stale_relex(void) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-    for (uint32_t i = 0; i < 400U; i += 1U) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    for (u32 index = 0; index < 400U; index += 1U) {
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("int a;\n")) == STATUS_OK);
     }
-    TEST_ASSERT(byte_buffer_append(text, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(text, slice_from_parts(reinterpret_cast(const u8*, ""), 1)) == STATUS_OK
+    );
     Fx fx = { 0 };
-    fx_init_c(&fx, (const char*)byte_buffer_data(text), ROWS, WIDE_COLS);
+    fx_init_c(&fx, reinterpret_cast(const char*, byte_buffer_data(text)), ROWS, WIDE_COLS);
     fx.ws->timing.syntax_step_lines = 50;
     fx.ws->timing.syntax_render_ns = UINT64_MAX;
     syntax_want_all(fx_slot(&fx)->syntax);
@@ -732,7 +779,7 @@ static void test_stale_states_render_while_relex_catches_up(void) {
     TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte > 0);
     TEST_ASSERT(editor_has_syntax_work(fx.ws));
     TEST_ASSERT(fg_is(&fx, 1, 1, theme_role_color(theme, THEME_ROLE_SYN_TYPE)));
-    uint32_t steps = 0;
+    u32 steps = 0;
     while (editor_has_syntax_work(fx.ws)) {
         TEST_ASSERT(editor_run_syntax(fx.ws, 0, UINT64_MAX) == STATUS_OK);
         steps += 1U;
@@ -740,7 +787,7 @@ static void test_stale_states_render_while_relex_catches_up(void) {
     }
     TEST_ASSERT(steps >= 4);
     fx_render(&fx);
-    for (uint16_t row = 0; row < ROWS - 1U; row += 1U) {
+    for (u16 row = 0; row < ROWS - 1U; row += 1U) {
         TEST_ASSERT(fg_is(&fx, row, 1, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
     }
     TEST_ASSERT(fg_is(&fx, 1, 1, theme_role_color(theme, THEME_ROLE_SYN_COMMENT)));
@@ -748,36 +795,33 @@ static void test_stale_states_render_while_relex_catches_up(void) {
     byte_buffer_destroy(text);
 }
 
-/**
- * verify HighlightComposite through the shared HighlightProvider contract for
- * both primary-active and fallback delegation paths.
- */
-static void test_highlight_composite_contract(void) {
+/** verify composite highlight behavior through the shared provider contract. */
+static void test_highlight_contract(void) {
     Fx fx = { 0 };
     fx_init_c(&fx, "int main(void) {\n    /* comment */\n    return 0;\n}\n", ROWS, WIDE_COLS);
     const Buffer* buffer = fx_slot(&fx)->buf;
 
     SyntaxCache* primary_cache = nullptr;
     SyntaxCache* fallback_cache = nullptr;
-    TEST_ASSERT(syntax_cache_create(allocator_heap(), LEXER_C, &primary_cache) == STATUS_OK);
-    TEST_ASSERT(syntax_cache_create(allocator_heap(), LEXER_PLAIN, &fallback_cache) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_create(test_allocator(), LEXER_C, &primary_cache) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_create(test_allocator(), LEXER_PLAIN, &fallback_cache) == STATUS_OK);
 
     HighlightProvider invalid = { 0 };
     HighlightComposite* composite = nullptr;
     TEST_ASSERT(
-        highlight_composite_create(allocator_heap(), invalid, invalid, &composite)
+        highlight_composite_create(test_allocator(), invalid, invalid, &composite)
         == STATUS_ERR_INVALID
     );
     TEST_ASSERT(
         highlight_composite_create(
-            allocator_heap(), syntax_cache_as_provider(primary_cache),
+            test_allocator(), syntax_cache_as_provider(primary_cache),
             syntax_cache_as_provider(fallback_cache), nullptr
         )
         == STATUS_ERR_INVALID
     );
     TEST_ASSERT(
         highlight_composite_create(
-            allocator_heap(), syntax_cache_as_provider(primary_cache),
+            test_allocator(), syntax_cache_as_provider(primary_cache),
             syntax_cache_as_provider(fallback_cache), &composite
         )
         == STATUS_OK
@@ -802,22 +846,19 @@ static void test_highlight_composite_contract(void) {
     fx_destroy(&fx);
 }
 
-/**
- * verify HighlightComposite falls back to a valid secondary provider when
- * created with an invalid primary handle.
- */
-static void test_highlight_composite_fallback_spans(void) {
+/** verify an invalid primary delegates highlight spans to the fallback provider. */
+static void test_fallback_spans(void) {
     Fx fx = { 0 };
     fx_init_c(&fx, "int value = 42;\n", ROWS, WIDE_COLS);
     const Buffer* buffer = fx_slot(&fx)->buf;
 
     SyntaxCache* fallback_cache = nullptr;
-    TEST_ASSERT(syntax_cache_create(allocator_heap(), LEXER_C, &fallback_cache) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_create(test_allocator(), LEXER_C, &fallback_cache) == STATUS_OK);
 
     HighlightComposite* composite = nullptr;
     TEST_ASSERT(
         highlight_composite_create(
-            allocator_heap(), (HighlightProvider){ 0 }, syntax_cache_as_provider(fallback_cache),
+            test_allocator(), (HighlightProvider){ 0 }, syntax_cache_as_provider(fallback_cache),
             &composite
         )
         == STATUS_OK
@@ -835,47 +876,42 @@ static void test_highlight_composite_fallback_spans(void) {
     fx_destroy(&fx);
 }
 
+/** run every editor rendering conformance case. */
 int main(void) {
     static const TestCase cases[] = {
-        { "text_status_and_hardware_cursor", test_text_status_and_hardware_cursor },
-        { "cursor_shape_follows_mode", test_cursor_shape_follows_mode },
-        { "primary_and_secondary_selections_are_distinct",
-          test_primary_and_secondary_selections_are_distinct },
-        { "backward_selection_cursor_and_wide_cell", test_backward_selection_cursor_and_wide_cell },
-        { "newline_and_eof_cells_are_drawn", test_newline_and_eof_cells_are_drawn },
-        { "insert_mode_draws_secondary_cursors_and_primary_range",
-          test_insert_mode_draws_secondary_cursors_and_primary_range },
-        { "selection_spans_scroll_and_wrap", test_selection_spans_scroll_and_wrap },
-        { "status_row_reports_pending_state", test_status_row_reports_pending_state },
-        { "dirty_flag_tracks_open_insert_group", test_dirty_flag_tracks_open_insert_group },
-        { "c_snippet_gets_theme_colors", test_c_snippet_gets_theme_colors },
-        { "diff_gets_theme_colors", test_diff_gets_theme_colors },
-        { "markdown_with_embedded_fence_gets_theme_colors",
-          test_markdown_with_embedded_fence_gets_theme_colors },
-        { "shell_and_data_lexers_get_theme_colors", test_shell_and_data_lexers_get_theme_colors },
-        { "palette_changes_syntax_colors", test_palette_changes_syntax_colors },
-        { "selection_overrides_syntax_but_keeps_its_color",
-          test_selection_overrides_syntax_but_keeps_its_color },
-        { "viewport_inside_block_comment_is_colored",
-          test_viewport_inside_block_comment_is_colored },
-        { "stale_states_render_while_relex_catches_up",
-          test_stale_states_render_while_relex_catches_up },
-        { "status_column_counts_display_columns", test_status_column_counts_display_columns },
+        { "text_status_and_hardware_cursor", test_text_status_cursor },
+        { "cursor_shape_follows_mode", test_cursor_mode },
+        { "primary_and_secondary_selections_are_distinct", test_selection_roles },
+        { "backward_selection_cursor_and_wide_cell", test_reverse_wide },
+        { "newline_and_eof_cells_are_drawn", test_newline_eof },
+        { "insert_mode_draws_secondary_cursors_and_primary_range", test_insert_cursors },
+        { "selection_spans_scroll_and_wrap", test_selection_scroll },
+        { "status_row_reports_pending_state", test_status_pending },
+        { "dirty_flag_tracks_open_insert_group", test_insert_dirty },
+        { "c_snippet_gets_theme_colors", test_c_theme },
+        { "diff_gets_theme_colors", test_diff_theme },
+        { "markdown_with_embedded_fence_gets_theme_colors", test_markdown_theme },
+        { "shell_and_data_lexers_get_theme_colors", test_shell_json_theme },
+        { "palette_changes_syntax_colors", test_palette_colors },
+        { "selection_overrides_syntax_but_keeps_its_color", test_selection_syntax_color },
+        { "viewport_inside_block_comment_is_colored", test_viewport_comment },
+        { "stale_states_render_while_relex_catches_up", test_stale_relex },
+        { "status_column_counts_display_columns", test_status_columns },
         { "raw_bytes_render", test_raw_bytes_render },
-        { "wrap_toggle_and_long_line", test_wrap_toggle_and_long_line },
-        { "status_reports_nowrap_and_long_column", test_status_reports_nowrap_and_long_column },
-        { "resize_and_edit_consistency", test_resize_and_edit_consistency },
-        { "quit_requires_confirmation_when_dirty", test_quit_requires_confirmation_when_dirty },
-        { "save_conflict_and_force", test_save_conflict_and_force },
-        { "save_without_name_reports_error", test_save_without_name_reports_error },
+        { "wrap_toggle_and_long_line", test_wrap_long_line },
+        { "status_reports_nowrap_and_long_column", test_nowrap_column },
+        { "resize_and_edit_consistency", test_resize_consistency },
+        { "quit_requires_confirmation_when_dirty", test_quit_dirty },
+        { "save_conflict_and_force", test_save_conflict },
+        { "save_without_name_reports_error", test_save_unnamed },
         {
             "status_truncates_long_path_keeping_message",
-            test_status_truncates_long_path_keeping_message,
+            test_status_long_path,
         },
-        { "missing_file_opens_as_new_buffer", test_missing_file_opens_as_new_buffer },
-        { "highlight_composite_contract", test_highlight_composite_contract },
-        { "highlight_composite_fallback_spans", test_highlight_composite_fallback_spans },
+        { "missing_file_opens_as_new_buffer", test_missing_file },
+        { "highlight_composite_contract", test_highlight_contract },
+        { "highlight_composite_fallback_spans", test_fallback_spans },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

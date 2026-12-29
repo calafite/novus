@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-18
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -29,53 +29,95 @@
 #include <stdio.h>
 #include <string.h>
 
-constexpr uint16_t FX_ROWS = 8;
-constexpr uint16_t FX_COLS = 40;
-constexpr uint64_t FX_SECOND_NS = 1000000000ULL;
+constexpr u16 FX_ROWS = 8;
+constexpr u16 FX_COLS = 40;
+constexpr u64 FX_SECOND_NS = 1000000000ULL;
 
 typedef struct {
     Workspace* ws;
     Arena* frame;
     CellGrid* grid;
-    uint64_t now;
+    u64 now;
     RenderCursor cursor;
 } Fx;
 
+/**
+ * return the focused view borrowed from the fixture workspace.
+ *
+ * @param fx initialized editor fixture
+ * @return mutable focused view owned by the workspace
+ */
 static inline View* fx_view(Fx* fx) {
     return ws_focused_view(fx->ws);
 }
 
+/**
+ * return the focused view as a read-only workspace borrow.
+ *
+ * @param fx initialized editor fixture
+ * @return const focused view owned by the workspace
+ */
 static inline const View* fx_view_c(const Fx* fx) {
     return ws_focused_view_const(fx->ws);
 }
 
+/**
+ * return the focused buffer slot borrowed from the fixture workspace.
+ *
+ * @param fx initialized editor fixture
+ * @return mutable focused buffer slot owned by the workspace
+ */
 static inline BufferSlot* fx_slot(Fx* fx) {
     return ws_focused_buffer(fx->ws);
 }
 
+/**
+ * return the focused buffer borrowed from the fixture workspace.
+ *
+ * @param fx initialized editor fixture
+ * @return mutable focused buffer owned by its slot
+ */
 static inline Buffer* fx_buf(Fx* fx) {
     return ws_focused_buffer(fx->ws)->buf;
 }
 
+/**
+ * return the focused buffer as a read-only workspace borrow.
+ *
+ * @param fx initialized editor fixture
+ * @return const focused buffer owned by its slot
+ */
 static inline const Buffer* fx_buf_c(const Fx* fx) {
     return ws_focused_buffer_const(fx->ws)->buf;
 }
 
-/* The plain look the editor had before the modern presentation, which most tests pin. */
-static inline void fx_pin_classic_look(Workspace* ws) {
-    ws->options.ui = ui_options_classic();
-    ws->options.layout.relative_line_numbers = false;
-    theme_reset_terminal(ws->theme);
-    ws->options.auto_pairs = false;
-    ws->options.auto_completion = false;
-    ws_relayout(ws);
+/**
+ * select the classic presentation and deterministic editing defaults for tests.
+ *
+ * @param workspace mutable workspace whose options and layout are updated
+ */
+static inline void fx_pin_classic_look(Workspace* workspace) {
+    workspace->options.ui = ui_options_classic();
+    workspace->options.layout.relative_line_numbers = false;
+    theme_reset_terminal(workspace->theme);
+    workspace->options.auto_pairs = false;
+    workspace->options.auto_completion = false;
+    ws_relayout(workspace);
 }
 
-static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
+/**
+ * initialize an editor fixture with a sized grid and optional starting text.
+ *
+ * @param fx destination fixture receiving owned workspace, arena, and grid
+ * @param text null-terminated initial text borrowed for this call
+ * @param rows requested grid row count
+ * @param cols requested grid column count
+ */
+static inline void fx_init_sized(Fx* fx, const char* text, u16 rows, u16 cols) {
     *fx = (Fx){ .now = FX_SECOND_NS };
     TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
     TEST_ASSERT(
-        ws_create(allocator_heap(), fx->frame, (WsOpenSpec){ .rows = rows, .cols = cols }, &fx->ws)
+        ws_create(test_allocator(), fx->frame, (WsOpenSpec){ .rows = rows, .cols = cols }, &fx->ws)
         == STATUS_OK
     );
     fx_pin_classic_look(fx->ws);
@@ -86,18 +128,29 @@ static inline void fx_init_sized(Fx* fx, const char* text, uint16_t rows, uint16
         TEST_ASSERT(
             buffer_apply_edit(fx_buf(fx), (BufferApplySpec){ .text = src }, nullptr) == STATUS_OK
         );
-        uint64_t first = grapheme_next_break(src, 0);
+        u64 first = grapheme_next_break(src, 0);
         TEST_ASSERT(sel_set_assign_single(fx_view(fx)->sel, fwd(0, first)) == STATUS_OK);
         buffer_mark_saved(fx_buf(fx));
     }
     TEST_ASSERT(goal_cols_reset(&fx_view(fx)->goals, 1) == STATUS_OK);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), rows, cols, &fx->grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), rows, cols, &fx->grid) == STATUS_OK);
 }
 
+/**
+ * initialize a fixture using the shared default grid dimensions.
+ *
+ * @param fx destination fixture receiving initialized resources
+ * @param text null-terminated initial text borrowed for this call
+ */
 static inline void fx_init(Fx* fx, const char* text) {
     fx_init_sized(fx, text, FX_ROWS, FX_COLS);
 }
 
+/**
+ * destroy fixture-owned grid, workspace, and frame arena in dependency order.
+ *
+ * @param fx initialized fixture whose owned resources are released
+ */
 static inline void fx_destroy(Fx* fx) {
     cell_grid_destroy(fx->grid);
     fx->grid = nullptr;
@@ -107,19 +160,33 @@ static inline void fx_destroy(Fx* fx) {
     fx->frame = nullptr;
 }
 
+/**
+ * deliver one event to the editor and abort the test when handling fails.
+ *
+ * @param fx initialized fixture receiving the event
+ * @param ev event value copied into the editor handler
+ */
 static inline void fx_send(Fx* fx, InputEvent ev) {
     arena_reset(fx->frame);
     ExecStatus st = editor_handle_event(fx->ws, &ev, fx->now, fx->frame);
     if (st != STATUS_OK) {
         fprintf(
             stderr, "editor_handle_event status %" PRIu32 " (event kind %" PRIu32 ")\n",
-            (uint32_t)st, (uint32_t)ev.kind
+            static_cast(u32, st), static_cast(u32, ev.kind)
         );
     }
     TEST_ASSERT(st == STATUS_OK);
 }
 
-static inline void fx_key(Fx* fx, KeyCode code, uint8_t mods, uint32_t codepoint) {
+/**
+ * send one key event with the supplied code, modifiers, and codepoint.
+ *
+ * @param fx initialized fixture receiving the key
+ * @param code key identity
+ * @param mods modifier bitset
+ * @param codepoint associated Unicode codepoint
+ */
+static inline void fx_key(Fx* fx, KeyCode code, u8 mods, u32 codepoint) {
     fx_send(
         fx, (InputEvent){
                 .kind = INPUT_EVENT_KEY,
@@ -135,11 +202,19 @@ static inline void fx_key(Fx* fx, KeyCode code, uint8_t mods, uint32_t codepoint
 typedef struct {
     const char* name;
     KeyCode code;
-    uint8_t mods;
-    uint32_t codepoint;
+    u8 mods;
+    u32 codepoint;
 } NamedKey;
 
-static inline bool fx_named_key(const char* name, uint64_t len, NamedKey* out) {
+/**
+ * resolve a named test key without changing the caller's output on a miss.
+ *
+ * @param name borrowed key-name bytes
+ * @param name_len exact byte count of the name
+ * @param out destination updated on a match
+ * @return true when the complete name is recognized
+ */
+static inline bool fx_named_key(const char* name, u64 name_len, NamedKey* out) {
     static const NamedKey TABLE[] = {
         { "Esc", KEY_ESC, 0, 0 },
         { "CR", KEY_ENTER, 0, 0 },
@@ -171,27 +246,36 @@ static inline bool fx_named_key(const char* name, uint64_t len, NamedKey* out) {
         { "A-o", KEY_CODEPOINT, KEY_MOD_ALT, 'o' },
         { "A-i", KEY_CODEPOINT, KEY_MOD_ALT, 'i' },
     };
-    for (uint64_t i = 0; i < sizeof(TABLE) / sizeof(TABLE[0]); i += 1U) {
-        if (strlen(TABLE[i].name) == len && memcmp(TABLE[i].name, name, len) == 0) {
-            *out = TABLE[i];
-            return true;
+    for (u64 index = 0; index < sizeof(TABLE) / sizeof(TABLE[0]); index += 1U) {
+        if (strlen(TABLE[index].name) != name_len) {
+            continue;
         }
+        if (memcmp(TABLE[index].name, name, name_len) != 0) {
+            continue;
+        }
+        *out = TABLE[index];
+        return true;
     }
     return false;
 }
 
-/* Sends keys written as text; `<Name>` spells special keys (see fx_named_key). */
+/**
+ * send keys encoded as UTF-8 text, with angle-bracket names for special keys.
+ *
+ * @param fx initialized fixture receiving decoded key events
+ * @param script borrowed UTF-8 key sequence
+ */
 static inline void keys(Fx* fx, const char* script) {
     ByteSlice src = slice_from_cstr(script);
-    uint64_t pos = 0;
+    u64 pos = 0;
     while (pos < src.len) {
         if (src.ptr[pos] == '<' && pos + 1 < src.len) {
-            uint64_t close = pos + 1;
+            u64 close = pos + 1;
             while (close < src.len && src.ptr[close] != '>') {
                 close += 1;
             }
             NamedKey named = { 0 };
-            const char* name = (const char*)src.ptr + pos + 1;
+            const char* name = reinterpret_cast(const char*, src.ptr) + pos + 1;
             if (close < src.len && fx_named_key(name, close - pos - 1U, &named)) {
                 fx_key(fx, named.code, named.mods, named.codepoint);
                 pos = close + 1U;
@@ -205,6 +289,12 @@ static inline void keys(Fx* fx, const char* script) {
     }
 }
 
+/**
+ * send a complete paste sequence containing the supplied null-terminated text.
+ *
+ * @param fx initialized fixture receiving paste events
+ * @param text borrowed paste contents
+ */
 static inline void fx_paste(Fx* fx, const char* text) {
     fx_send(fx, (InputEvent){ .kind = INPUT_EVENT_PASTE_START });
     fx_send(
@@ -216,10 +306,18 @@ static inline void fx_paste(Fx* fx, const char* text) {
     fx_send(fx, (InputEvent){ .kind = INPUT_EVENT_PASTE_END });
 }
 
-static inline void fx_set(Fx* fx, const Selection* sels, uint64_t count, uint64_t primary) {
+/**
+ * replace fixture selections, normalize them, and reset vertical goals.
+ *
+ * @param fx initialized fixture whose selection set is updated
+ * @param sels borrowed array of selection values
+ * @param count number of entries in sels
+ * @param primary index selected as primary when count is nonzero
+ */
+static inline void fx_set(Fx* fx, const Selection* sels, u64 count, u64 primary) {
     sel_set_clear(fx_view(fx)->sel);
-    for (uint64_t i = 0; i < count; i += 1U) {
-        TEST_ASSERT(sel_set_push(fx_view(fx)->sel, sels[i]) == STATUS_OK);
+    for (u64 index = 0; index < count; index += 1U) {
+        TEST_ASSERT(sel_set_push(fx_view(fx)->sel, sels[index]) == STATUS_OK);
     }
     if (count > 0U) {
         sel_set_set_primary(fx_view(fx)->sel, primary);
@@ -234,75 +332,134 @@ static inline void fx_set(Fx* fx, const Selection* sels, uint64_t count, uint64_
         fx_set(fx, fx_sels_, sizeof(fx_sels_) / sizeof(Selection), primary); \
     } while (0)
 
-static inline void fx_expect_text_at(uint32_t line, const Fx* fx, const char* expected) {
+/**
+ * compare fixture text at the supplied source line for assertion reporting.
+ *
+ * @param line source line used to identify an assertion failure
+ * @param fx initialized fixture whose buffer is inspected
+ * @param expected null-terminated expected text
+ */
+static inline void fx_expect_text_at(u32 line, const Fx* fx, const char* expected) {
     expect_text_at(line, fx_buf_c(fx), expected);
 }
 
-#define FX_TEXT(fx, expected) fx_expect_text_at((uint32_t)__LINE__, fx, expected)
+#define FX_TEXT(fx, expected) fx_expect_text_at(static_cast(u32, __LINE__), fx, expected)
 
 #define FX_SELS(fx, ...) \
     do { \
         const Selection fx_want_[] = { __VA_ARGS__ }; \
         expect_set_at( \
-            (uint32_t)__LINE__, fx_view_c(fx)->sel, fx_want_, sizeof(fx_want_) / sizeof(Selection) \
+            static_cast(u32, __LINE__), fx_view_c(fx)->sel, fx_want_, \
+            sizeof(fx_want_) / sizeof(Selection) \
         ); \
     } while (0)
 
+/**
+ * render the fixture workspace into its owned cell grid.
+ *
+ * @param fx initialized fixture whose grid is replaced with current output
+ */
 static inline void fx_render(Fx* fx) {
     arena_reset(fx->frame);
     TEST_ASSERT(render_workspace(fx->ws, fx->grid, fx->frame, &fx->cursor) == STATUS_OK);
 }
 
-static inline bool fx_cell_is(const Fx* fx, uint16_t row, uint16_t col, const char* expect) {
-    const Cell* cell = cell_grid_at(fx->grid, row, col);
+/**
+ * compare one rendered cell with the supplied null-terminated text.
+ *
+ * @param fx rendered fixture whose grid is inspected
+ * @param row zero-based grid row
+ * @param column zero-based grid column
+ * @param expect expected cell bytes
+ * @return true when the cell bytes exactly match expect
+ */
+static inline bool fx_cell_is(const Fx* fx, u16 row, u16 column, const char* expect) {
+    const Cell* cell = cell_grid_at(fx->grid, row, column);
     return slice_eq(cell_grid_cell_bytes(fx->grid, cell), slice_from_cstr(expect));
 }
 
-static inline bool fx_row_starts_with(const Fx* fx, uint16_t row, const char* expect) {
+/**
+ * check whether consecutive rendered cells begin with the expected bytes.
+ *
+ * @param fx rendered fixture whose grid is inspected
+ * @param row zero-based grid row
+ * @param expect null-terminated expected prefix
+ * @return true when every expected byte occupies its matching cell
+ */
+static inline bool fx_row_starts_with(const Fx* fx, u16 row, const char* expect) {
     ByteSlice want = slice_from_cstr(expect);
-    for (uint64_t i = 0; i < want.len; i += 1U) {
-        char one[2] = { (char)want.ptr[i], 0 };
-        if (!fx_cell_is(fx, row, u16_from_u64(i), one)) {
+    for (u64 index = 0; index < want.len; index += 1U) {
+        char one[2] = { static_cast(char, want.ptr[index]), 0 };
+        if (!fx_cell_is(fx, row, u16_from_u64(index), one)) {
             return false;
         }
     }
     return true;
 }
 
+/**
+ * search the rendered final row for an exact byte substring.
+ *
+ * @param fx rendered fixture whose status row is inspected
+ * @param needle null-terminated substring to find
+ * @return true when all needle bytes occur contiguously in the row
+ */
 static inline bool fx_status_contains(const Fx* fx, const char* needle) {
-    uint8_t row[512];
-    uint64_t len = 0;
-    uint16_t last = u16_from_u32((uint32_t)fx->ws->view_dims.rows - 1U);
-    for (uint16_t c = 0; c < fx->ws->view_dims.cols; c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, last, c));
-        if (b.len == 1 && len < sizeof(row)) {
-            row[len] = b.ptr[0];
-            len += 1U;
+    u8 row[512];
+    u64 row_len = 0;
+    u16 last = u16_from_u32(narrow_u32(fx->ws->view_dims.rows - 1U));
+    for (u16 column = 0; column < fx->ws->view_dims.cols; column += 1U) {
+        ByteSlice cell_bytes = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, last, column));
+        if (cell_bytes.len == 1 && row_len < sizeof(row)) {
+            row[row_len] = cell_bytes.ptr[0];
+            row_len += 1U;
         }
     }
-    ByteSlice hay = slice_from_parts(row, len);
+    ByteSlice hay = slice_from_parts(row, row_len);
     ByteSlice want = slice_from_cstr(needle);
-    for (uint64_t i = 0; i + want.len <= hay.len; i += 1U) {
-        if (slice_eq(slice_sub(hay, i, i + want.len), want)) {
+    for (u64 index = 0; index + want.len <= hay.len; index += 1U) {
+        if (slice_eq(slice_sub(hay, index, index + want.len), want)) {
             return true;
         }
     }
     return false;
 }
 
-static inline bool fx_reg_is(const Fx* fx, RegId id, uint64_t index, const char* expect) {
+/**
+ * compare a register value when the requested index is present.
+ *
+ * @param fx initialized fixture whose register bank is inspected
+ * @param id register identity
+ * @param index zero-based register value index
+ * @param expect null-terminated expected value
+ * @return true when the indexed value exactly matches expect
+ */
+static inline bool fx_reg_is(const Fx* fx, RegId id, u64 index, const char* expect) {
     if (index >= reg_count(&fx->ws->regs, id)) {
         return false;
     }
     return slice_eq(reg_value(&fx->ws->regs, id, index), slice_from_cstr(expect));
 }
 
+/**
+ * resolve a register name and assert that it is valid.
+ *
+ * @param name single-byte register name
+ * @return corresponding register identity
+ */
 static inline RegId fx_reg(char name) {
     RegId id = REG_DEFAULT;
-    TEST_ASSERT(reg_from_char((uint32_t)name, &id));
+    TEST_ASSERT(reg_from_char(static_cast(u32, name), &id));
     return id;
 }
 
+/**
+ * compare the workspace message log with an expected string.
+ *
+ * @param fx initialized fixture whose message log is inspected
+ * @param expect null-terminated expected message
+ * @return true when the logged message exactly matches expect
+ */
 static inline bool fx_message_is(const Fx* fx, const char* expect) {
     return slice_eq(
         slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len),

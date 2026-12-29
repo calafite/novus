@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "cmd_registry.h"
@@ -88,15 +88,15 @@ static void read_focused(const Workspace* workspace, ByteBuffer* out) {
 }
 
 /**
- * join dir and leaf with a single slash into out.
+ * join base_dir and leaf with a single slash into out.
  *
- * @param dir directory path buffer.
+ * @param base_dir directory path buffer.
  * @param leaf child filename slice.
  * @param out output buffer receiving the joined path.
  */
-static void join_path(const ByteBuffer* dir, const char* leaf, ByteBuffer* out) {
+static void join_path(const ByteBuffer* base_dir, const char* leaf, ByteBuffer* out) {
     byte_buffer_clear(out);
-    TEST_ASSERT(byte_buffer_append(out, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, byte_buffer_slice(base_dir)) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(out, SLICE_LIT("/")) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(leaf)) == STATUS_OK);
 }
@@ -117,20 +117,25 @@ static void write_file(Arena* frame, ByteSlice path, const char* text) {
 }
 
 /**
- * execute an ex command formed from prefix concatenated with arg.
+ * execute an ex command formed from prefix concatenated with argument.
  *
- * @param ws active workspace handle.
+ * @param workspace active workspace handle.
  * @param frame scratch arena for dispatch.
  * @param prefix command prefix such as "plugin-load ".
- * @param arg path or name argument.
+ * @param argument path or name argument.
  * @return execution status returned by ex_exec_line.
  */
-static ExecStatus exec_with_arg(Workspace* ws, Arena* frame, const char* prefix, ByteSlice arg) {
+static ExecStatus exec_with_arg(
+    Workspace* workspace,
+    Arena* frame,
+    const char* prefix,
+    ByteSlice argument
+) {
     ByteBuffer* line = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &line) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &line) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(line, slice_from_cstr(prefix)) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(line, arg) == STATUS_OK);
-    ExecStatus status = ex_exec_line(ws, frame, byte_buffer_slice(line));
+    TEST_ASSERT(byte_buffer_append(line, argument) == STATUS_OK);
+    ExecStatus status = ex_exec_line(workspace, frame, byte_buffer_slice(line));
     byte_buffer_destroy(line);
     return status;
 }
@@ -138,11 +143,11 @@ static ExecStatus exec_with_arg(Workspace* ws, Arena* frame, const char* prefix,
 /**
  * dispatch a single normal-mode character key event.
  *
- * @param ws active workspace handle.
+ * @param workspace active workspace handle.
  * @param frame scratch arena for dispatch.
- * @param codepoint Unicode key codepoint.
+ * @param codepoint unicode key codepoint.
  */
-static void send_key(Workspace* ws, Arena* frame, u32 codepoint) {
+static void send_key(Workspace* workspace, Arena* frame, u32 codepoint) {
     InputEvent ev = {
         .kind = INPUT_EVENT_KEY,
         .as.key = {
@@ -151,17 +156,17 @@ static void send_key(Workspace* ws, Arena* frame, u32 codepoint) {
             .codepoint = codepoint,
         },
     };
-    TEST_ASSERT(editor_handle_event(ws, &ev, 0U, frame) == STATUS_OK);
+    TEST_ASSERT(editor_handle_event(workspace, &ev, 0U, frame) == STATUS_OK);
 }
 
 /**
  * dispatch a special non-character key event such as KEY_ENTER or KEY_DOWN.
  *
- * @param ws active workspace handle.
+ * @param workspace active workspace handle.
  * @param frame scratch arena for dispatch.
  * @param code special key code.
  */
-static void send_key_code(Workspace* ws, Arena* frame, KeyCode code) {
+static void send_key_code(Workspace* workspace, Arena* frame, KeyCode code) {
     InputEvent ev = {
         .kind = INPUT_EVENT_KEY,
         .as.key = {
@@ -170,17 +175,17 @@ static void send_key_code(Workspace* ws, Arena* frame, KeyCode code) {
             .codepoint = 0U,
         },
     };
-    TEST_ASSERT(editor_handle_event(ws, &ev, 0U, frame) == STATUS_OK);
+    TEST_ASSERT(editor_handle_event(workspace, &ev, 0U, frame) == STATUS_OK);
 }
 
 /**
  * overwrite the focused buffer with text in a single edit.
  *
- * @param ws active workspace handle.
+ * @param workspace active workspace handle.
  * @param text UTF-8 bytes replacing all existing buffer content.
  */
-static void set_focused_text(Workspace* ws, const char* text) {
-    Buffer* buf = ws_focused_buffer(ws)->buf;
+static void set_focused_text(Workspace* workspace, const char* text) {
+    Buffer* buf = ws_focused_buffer(workspace)->buf;
     BufferApplySpec spec = {
         .offset = 0U,
         .delete_length = buffer_total_bytes(buf),
@@ -206,10 +211,10 @@ static void test_multifile_and_options(void) {
     ByteBuffer* pdir = nullptr;
     ByteBuffer* helper = nullptr;
     ByteBuffer* init_rb = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pdir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &helper) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &init_rb) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &pdir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &helper) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &init_rb) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
     join_path(root, "multi", pdir);
     TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(pdir), 0755U) == STATUS_OK);
@@ -256,6 +261,58 @@ static void test_multifile_and_options(void) {
     TEST_ASSERT(fault_allocator_is_clean(&fault));
 }
 
+typedef struct {
+    ByteBuffer* root;
+    ByteBuffer* pdir;
+    ByteBuffer* outside;
+    ByteBuffer* sym;
+    ByteBuffer* init_rb;
+} SandboxFiles;
+
+/**
+ * create temp directory, outside script, and escaping symlink for sandbox tests.
+ *
+ * @param frame scratch arena for filesystem calls.
+ * @param files output struct receiving allocated path buffers.
+ */
+static void sandbox_files_init(Arena* frame, SandboxFiles* files) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &files->root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &files->pdir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &files->outside) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &files->sym) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &files->init_rb) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(frame, files->root) == STATUS_OK);
+    join_path(files->root, "sandboxed", files->pdir);
+    TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(files->pdir), 0755U) == STATUS_OK);
+    join_path(files->root, "outside.rb", files->outside);
+    join_path(files->pdir, "escape_sym.rb", files->sym);
+    join_path(files->pdir, "init.rb", files->init_rb);
+    write_file(frame, byte_buffer_slice(files->outside), "$escaped = true\n");
+    TEST_ASSERT(
+        fs_create_symlink(frame, byte_buffer_slice(files->outside), byte_buffer_slice(files->sym))
+        == STATUS_OK
+    );
+}
+
+/**
+ * remove sandbox temp files and destroy path buffers.
+ *
+ * @param frame scratch arena for filesystem calls.
+ * @param files sandbox path buffers to clean up.
+ */
+static void sandbox_files_free(Arena* frame, SandboxFiles* files) {
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(files->init_rb)));
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(files->sym)));
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(files->outside)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(files->pdir)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(files->root)));
+    byte_buffer_destroy(files->init_rb);
+    byte_buffer_destroy(files->sym);
+    byte_buffer_destroy(files->outside);
+    byte_buffer_destroy(files->pdir);
+    byte_buffer_destroy(files->root);
+}
+
 /**
  * verify sandbox rejects .. traversal and symlink escapes outside plugin root.
  */
@@ -270,44 +327,26 @@ static void test_sandbox_escapes(void) {
     u32 base_cmds = cmd_reg_count(ws_commands(ws));
     u32 base_subs = ws_bus_count(ws_bus_const(ws));
 
-    ByteBuffer* root = nullptr;
-    ByteBuffer* pdir = nullptr;
-    ByteBuffer* outside = nullptr;
-    ByteBuffer* sym = nullptr;
-    ByteBuffer* init_rb = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pdir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &outside) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &sym) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &init_rb) == STATUS_OK);
-    TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
-    join_path(root, "sandboxed", pdir);
-    TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(pdir), 0755U) == STATUS_OK);
-    join_path(root, "outside.rb", outside);
-    join_path(pdir, "escape_sym.rb", sym);
-    join_path(pdir, "init.rb", init_rb);
-
-    write_file(frame, byte_buffer_slice(outside), "$escaped = true\n");
-    TEST_ASSERT(
-        fs_create_symlink(frame, byte_buffer_slice(outside), byte_buffer_slice(sym)) == STATUS_OK
-    );
+    SandboxFiles files = { 0 };
+    sandbox_files_init(frame, &files);
 
     write_file(
-        frame, byte_buffer_slice(init_rb),
+        frame, byte_buffer_slice(files.init_rb),
         "Novus.plugin('esc1', '0.1.0') do |p|\n"
         "  p.command('esc1-cmd') { Novus.message('bad') }\n"
         "  p.require_relative('../outside.rb')\n"
         "end\n"
     );
     TEST_ASSERT(
-        exec_with_arg(ws, frame, "plugin-load ", byte_buffer_slice(pdir)) == STATUS_ERR_INVALID
+        exec_with_arg(ws, frame, "plugin-load ", byte_buffer_slice(files.pdir))
+        == STATUS_ERR_INVALID
     );
     TEST_ASSERT(cmd_reg_find(ws_commands(ws), SLICE_LIT("esc1-cmd")) == nullptr);
     TEST_ASSERT(cmd_reg_count(ws_commands(ws)) == base_cmds);
     TEST_ASSERT(ws_bus_count(ws_bus_const(ws)) == base_subs);
 
     write_file(
-        frame, byte_buffer_slice(init_rb),
+        frame, byte_buffer_slice(files.init_rb),
         "Novus.plugin('esc2', '0.1.0') do |p|\n"
         "  p.command('esc2-cmd') { Novus.message('bad') }\n"
         "  p.on(:buf_saved) { |_e| }\n"
@@ -315,7 +354,8 @@ static void test_sandbox_escapes(void) {
         "end\n"
     );
     TEST_ASSERT(
-        exec_with_arg(ws, frame, "plugin-load ", byte_buffer_slice(pdir)) == STATUS_ERR_INVALID
+        exec_with_arg(ws, frame, "plugin-load ", byte_buffer_slice(files.pdir))
+        == STATUS_ERR_INVALID
     );
     TEST_ASSERT(cmd_reg_find(ws_commands(ws), SLICE_LIT("esc2-cmd")) == nullptr);
     TEST_ASSERT(cmd_reg_count(ws_commands(ws)) == base_cmds);
@@ -327,19 +367,91 @@ static void test_sandbox_escapes(void) {
     );
     TEST_ASSERT(msg_is(ws, "false"));
 
-    static_cast(void, fs_unlink(frame, byte_buffer_slice(init_rb)));
-    static_cast(void, fs_unlink(frame, byte_buffer_slice(sym)));
-    static_cast(void, fs_unlink(frame, byte_buffer_slice(outside)));
-    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(pdir)));
-    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(root)));
-    byte_buffer_destroy(init_rb);
-    byte_buffer_destroy(sym);
-    byte_buffer_destroy(outside);
-    byte_buffer_destroy(pdir);
-    byte_buffer_destroy(root);
+    sandbox_files_free(frame, &files);
     ws_destroy(ws);
     arena_destroy(frame);
     TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * overwrite and reload the life plugin, verifying updated command and event hook behavior.
+ *
+ * @param workspace active workspace handle.
+ * @param frame scratch arena for command dispatch.
+ * @param plugin_path path to life.rb.
+ * @param base_subs baseline event bus subscriber count.
+ */
+static void assert_life_reload(
+    Workspace* workspace,
+    Arena* frame,
+    ByteSlice plugin_path,
+    u32 base_subs
+) {
+    write_file(
+        frame, plugin_path,
+        "Novus.plugin('life', '2.0.0', 'reloaded') do |p|\n"
+        "  p.command('life-say') { Novus.message('v2') }\n"
+        "  p.map(:normal, '<Space>z', 'life-say')\n"
+        "  p.on(:buf_saved) { |_e| $saves += 10 }\n"
+        "  p.on_unload { $unloaded += 1 }\n"
+        "end\n"
+    );
+    WsEvent saved = { .kind = WS_EVT_BUF_SAVED, .buffer = BUFFER_NULL, .view = VIEW_NULL };
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("plugin-reload life")) == STATUS_OK);
+    TEST_ASSERT(ws_bus_count(ws_bus_const(workspace)) == base_subs + 1U);
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("life-say")) == STATUS_OK);
+    TEST_ASSERT(msg_is(workspace, "v2"));
+    ws_bus_emit(workspace->bus, &saved);
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.message(\"#{$saves}:#{$unloaded}\")"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(msg_is(workspace, "11:1"));
+}
+
+/**
+ * unload the life plugin and confirm commands, hooks, and keymaps are removed.
+ *
+ * @param workspace active workspace handle.
+ * @param frame scratch arena for command dispatch.
+ * @param base_cmds baseline command registry count.
+ * @param base_subs baseline event bus subscriber count.
+ */
+static void assert_life_unload(Workspace* workspace, Arena* frame, u32 base_cmds, u32 base_subs) {
+    KeyChord zkey = { .code = KEY_CODEPOINT, .codepoint = 'z' };
+    WsEvent saved = { .kind = WS_EVT_BUF_SAVED, .buffer = BUFFER_NULL, .view = VIEW_NULL };
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("plugin-unload life")) == STATUS_OK);
+    TEST_ASSERT(cmd_reg_find(ws_commands(workspace), SLICE_LIT("life-say")) == nullptr);
+    TEST_ASSERT(cmd_reg_count(ws_commands(workspace)) == base_cmds);
+    TEST_ASSERT(ws_bus_count(ws_bus_const(workspace)) == base_subs);
+    TEST_ASSERT(keymap_lookup_binding(&workspace->keymap, KEYMAP_SPACE, zkey).action == ACT_NONE);
+    ws_bus_emit(workspace->bus, &saved);
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.message(\"#{$saves}:#{$unloaded}\")"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(msg_is(workspace, "11:2"));
+}
+
+/**
+ * assert plugin listing and inspect output describe the loaded plugin.
+ *
+ * @param workspace workspace under test.
+ * @param frame scratch arena for command dispatch.
+ * @param output destination for focused buffer contents.
+ */
+static void assert_lifecycle_views(Workspace* workspace, Arena* frame, ByteBuffer* output) {
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("plugins")) == STATUS_OK);
+    TEST_ASSERT(
+        slice_eq(buffer_file_path(ws_focused_buffer_const(workspace)->buf), SLICE_LIT("*plugins*"))
+    );
+    read_focused(workspace, output);
+    TEST_ASSERT(slice_has(byte_buffer_slice(output), "life v1.0.0 [LOADED] cmds=1 hooks=1 maps=1"));
+
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("inspect plugins")) == STATUS_OK);
+    read_focused(workspace, output);
+    TEST_ASSERT(slice_has(byte_buffer_slice(output), "[plugins]"));
+    TEST_ASSERT(slice_has(byte_buffer_slice(output), "life v1.0.0 [LOADED]"));
 }
 
 /**
@@ -359,9 +471,9 @@ static void test_lifecycle_reload_unload(void) {
     ByteBuffer* root = nullptr;
     ByteBuffer* pfile = nullptr;
     ByteBuffer* out = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pfile) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &out) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &pfile) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &out) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
     join_path(root, "life.rb", pfile);
 
@@ -392,49 +504,10 @@ static void test_lifecycle_reload_unload(void) {
     TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("eval Novus.message($saves.to_s)")) == STATUS_OK);
     TEST_ASSERT(msg_is(ws, "1"));
 
-    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugins")) == STATUS_OK);
-    TEST_ASSERT(
-        slice_eq(buffer_file_path(ws_focused_buffer_const(ws)->buf), SLICE_LIT("*plugins*"))
-    );
-    read_focused(ws, out);
-    TEST_ASSERT(slice_has(byte_buffer_slice(out), "life v1.0.0 [LOADED] cmds=1 hooks=1 maps=1"));
+    assert_lifecycle_views(ws, frame, out);
 
-    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("inspect plugins")) == STATUS_OK);
-    read_focused(ws, out);
-    TEST_ASSERT(slice_has(byte_buffer_slice(out), "[plugins]"));
-    TEST_ASSERT(slice_has(byte_buffer_slice(out), "life v1.0.0 [LOADED]"));
-
-    write_file(
-        frame, byte_buffer_slice(pfile),
-        "Novus.plugin('life', '2.0.0', 'reloaded') do |p|\n"
-        "  p.command('life-say') { Novus.message('v2') }\n"
-        "  p.map(:normal, '<Space>z', 'life-say')\n"
-        "  p.on(:buf_saved) { |_e| $saves += 10 }\n"
-        "  p.on_unload { $unloaded += 1 }\n"
-        "end\n"
-    );
-    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-reload life")) == STATUS_OK);
-    TEST_ASSERT(ws_bus_count(ws_bus_const(ws)) == base_subs + 1U);
-    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("life-say")) == STATUS_OK);
-    TEST_ASSERT(msg_is(ws, "v2"));
-    ws_bus_emit(ws->bus, &saved);
-    TEST_ASSERT(
-        ex_exec_line(ws, frame, SLICE_LIT("eval Novus.message(\"#{$saves}:#{$unloaded}\")"))
-        == STATUS_OK
-    );
-    TEST_ASSERT(msg_is(ws, "11:1"));
-
-    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-unload life")) == STATUS_OK);
-    TEST_ASSERT(cmd_reg_find(ws_commands(ws), SLICE_LIT("life-say")) == nullptr);
-    TEST_ASSERT(cmd_reg_count(ws_commands(ws)) == base_cmds);
-    TEST_ASSERT(ws_bus_count(ws_bus_const(ws)) == base_subs);
-    TEST_ASSERT(keymap_lookup_binding(&ws->keymap, KEYMAP_SPACE, zkey).action == ACT_NONE);
-    ws_bus_emit(ws->bus, &saved);
-    TEST_ASSERT(
-        ex_exec_line(ws, frame, SLICE_LIT("eval Novus.message(\"#{$saves}:#{$unloaded}\")"))
-        == STATUS_OK
-    );
-    TEST_ASSERT(msg_is(ws, "11:2"));
+    assert_life_reload(ws, frame, byte_buffer_slice(pfile), base_subs);
+    assert_life_unload(ws, frame, base_cmds, base_subs);
 
     static_cast(void, fs_unlink(frame, byte_buffer_slice(pfile)));
     static_cast(void, fs_remove_dir(frame, byte_buffer_slice(root)));
@@ -463,9 +536,9 @@ static void test_atomic_rollback(void) {
     ByteBuffer* root = nullptr;
     ByteBuffer* bad = nullptr;
     ByteBuffer* out = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &bad) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &out) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &bad) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &out) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
     join_path(root, "broken.rb", bad);
     write_file(
@@ -506,7 +579,7 @@ static void test_atomic_rollback(void) {
 /**
  * verify lexicographic auto-discovery and lazy VM creation on empty directories.
  */
-static void test_discover_order_and_lazy(void) {
+static void test_discover_order(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -519,10 +592,10 @@ static void test_discover_order_and_lazy(void) {
     ByteBuffer* beta = nullptr;
     ByteBuffer* alpha = nullptr;
     ByteBuffer* beta_init = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pdir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &beta) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &alpha) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &beta_init) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &pdir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &beta) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &alpha) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &beta_init) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, pdir) == STATUS_OK);
 
     TEST_ASSERT(script_bridge_discover_dir(ws, frame, byte_buffer_slice(pdir)) == STATUS_OK);
@@ -577,9 +650,9 @@ static void test_name_conflict(void) {
     ByteBuffer* root = nullptr;
     ByteBuffer* first = nullptr;
     ByteBuffer* second = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &first) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &second) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &first) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &second) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
     join_path(root, "first.rb", first);
     join_path(root, "second.rb", second);
@@ -611,6 +684,45 @@ static void test_name_conflict(void) {
 }
 
 /**
+ * verify the todo_picker example plugin sorts selections and jumps via picker.
+ *
+ * @param workspace active workspace handle.
+ * @param frame scratch arena for event dispatch.
+ * @param sample original buffer text for undo verification.
+ * @param out scratch byte buffer for reading buffer contents.
+ */
+static void assert_todo_picker(
+    Workspace* workspace,
+    Arena* frame,
+    const char* sample,
+    ByteBuffer* out
+) {
+    View* view = ws_focused_view(workspace);
+    TEST_ASSERT(
+        sel_set_assign_single(view->sel, (Selection){ .anchor = 11U, .head = 31U }) == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("sort-selections")) == STATUS_OK);
+    read_focused(workspace, out);
+    TEST_ASSERT(slice_eq(
+        byte_buffer_slice(out),
+        SLICE_LIT("intro line\napple\nbanana\ncherry\n# TODO: finish docs\n# FIXME: edge case\n")
+    ));
+    send_key(workspace, frame, 'u');
+    read_focused(workspace, out);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(out), slice_from_cstr(sample)));
+
+    send_key(workspace, frame, ' ');
+    send_key(workspace, frame, 't');
+    TEST_ASSERT(workspace->modal.mode == MODE_PICKER);
+    TEST_ASSERT(picker_match_count(&workspace->picker) == 2U);
+    send_key_code(workspace, frame, KEY_DOWN);
+    send_key_code(workspace, frame, KEY_ENTER);
+    TEST_ASSERT(workspace->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(sel_set_primary(ws_focused_view_const(workspace)->sel).head == 51U);
+    TEST_ASSERT(msg_is(workspace, "line 6"));
+}
+
+/**
  * verify the example word_count and todo_picker plugins load, execute, and unload cleanly.
  */
 static void test_example_plugins(void) {
@@ -625,7 +737,7 @@ static void test_example_plugins(void) {
     u32 base_subs = ws_bus_count(ws_bus_const(ws));
 
     ByteBuffer* out = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &out) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &out) == STATUS_OK);
 
     const char* wc_path = NOVUS_SOURCE_DIR "/docs/examples/plugins/word_count.rb";
     const char* todo_path = NOVUS_SOURCE_DIR "/docs/examples/plugins/todo_picker.rb";
@@ -657,29 +769,7 @@ static void test_example_plugins(void) {
     ws_bus_emit(ws->bus, &saved);
     TEST_ASSERT(msg_is(ws, "7L 13W 70B"));
 
-    View* view = ws_focused_view(ws);
-    TEST_ASSERT(
-        sel_set_assign_single(view->sel, (Selection){ .anchor = 11U, .head = 31U }) == STATUS_OK
-    );
-    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("sort-selections")) == STATUS_OK);
-    read_focused(ws, out);
-    TEST_ASSERT(slice_eq(
-        byte_buffer_slice(out),
-        SLICE_LIT("intro line\napple\nbanana\ncherry\n# TODO: finish docs\n# FIXME: edge case\n")
-    ));
-    send_key(ws, frame, 'u');
-    read_focused(ws, out);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(out), slice_from_cstr(sample)));
-
-    send_key(ws, frame, ' ');
-    send_key(ws, frame, 't');
-    TEST_ASSERT(ws->modal.mode == MODE_PICKER);
-    TEST_ASSERT(picker_match_count(&ws->picker) == 2U);
-    send_key_code(ws, frame, KEY_DOWN);
-    send_key_code(ws, frame, KEY_ENTER);
-    TEST_ASSERT(ws->modal.mode == MODE_NORMAL);
-    TEST_ASSERT(sel_set_primary(ws_focused_view_const(ws)->sel).head == 51U);
-    TEST_ASSERT(msg_is(ws, "line 6"));
+    assert_todo_picker(ws, frame, sample, out);
 
     TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-unload todo_picker")) == STATUS_OK);
     TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-unload word_count")) == STATUS_OK);
@@ -697,7 +787,7 @@ static void test_example_plugins(void) {
 /**
  * verify raising inside Novus::Plugin#initialize rolls back without wedging PLUGIN_LOADING.
  */
-static void test_plugin_initialize_raise_rollback(void) {
+static void test_init_raise_rollback(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -746,7 +836,7 @@ static void test_plugin_initialize_raise_rollback(void) {
 /**
  * verify reentrant on_unload calling Novus.plugin with the same name is rejected cleanly.
  */
-static void test_reentrant_unload_register_rejected(void) {
+static void test_reentrant_register(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -757,8 +847,8 @@ static void test_reentrant_unload_register_rejected(void) {
 
     ByteBuffer* root = nullptr;
     ByteBuffer* pfile = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pfile) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &pfile) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
     join_path(root, "reent.rb", pfile);
     write_file(
@@ -796,7 +886,7 @@ static void test_reentrant_unload_register_rejected(void) {
 /**
  * verify reentrant on_unload triggering :plugin-reload of another plugin preserves both options.
  */
-static void test_reentrant_reload_preserves_opts(void) {
+static void test_reentrant_reload(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -808,9 +898,9 @@ static void test_reentrant_reload_preserves_opts(void) {
     ByteBuffer* root = nullptr;
     ByteBuffer* file_a = nullptr;
     ByteBuffer* file_b = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &file_a) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &file_b) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &file_a) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &file_b) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
     join_path(root, "pa.rb", file_a);
     join_path(root, "pb.rb", file_b);
@@ -861,7 +951,7 @@ static void test_reentrant_reload_preserves_opts(void) {
 /**
  * verify failed require_relative rolls back dedup tracking so fixing and retrying succeeds.
  */
-static void test_require_relative_retry_after_error(void) {
+static void test_require_retry(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -874,10 +964,10 @@ static void test_require_relative_retry_after_error(void) {
     ByteBuffer* pdir = nullptr;
     ByteBuffer* helper = nullptr;
     ByteBuffer* init_rb = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &root) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pdir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &helper) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &init_rb) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &pdir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &helper) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &init_rb) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, root) == STATUS_OK);
     join_path(root, "retry", pdir);
     TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(pdir), 0755U) == STATUS_OK);
@@ -925,7 +1015,7 @@ static void test_require_relative_retry_after_error(void) {
 /**
  * verify plugins cannot overwrite commands registered by :eval.
  */
-static void test_plugin_cannot_hijack_eval_cmd(void) {
+static void test_no_eval_hijack(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -961,7 +1051,7 @@ static void test_plugin_cannot_hijack_eval_cmd(void) {
 /**
  * verify broken <subdir>/init.rb symlinks are skipped without failing discovery.
  */
-static void test_discover_skips_broken_init_symlink(void) {
+static void test_broken_symlink(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -974,10 +1064,10 @@ static void test_discover_skips_broken_init_symlink(void) {
     ByteBuffer* broken_dir = nullptr;
     ByteBuffer* broken_init = nullptr;
     ByteBuffer* good = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pdir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &broken_dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &broken_init) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &good) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &pdir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &broken_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &broken_init) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &good) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, pdir) == STATUS_OK);
     join_path(pdir, "bad_sub", broken_dir);
     TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(broken_dir), 0755U) == STATUS_OK);
@@ -1014,7 +1104,7 @@ static void test_discover_skips_broken_init_symlink(void) {
 /**
  * verify startup preserves plugin discovery errors even when init.rb is absent.
  */
-static void test_startup_preserves_discover_error(void) {
+static void test_startup_disc_err(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -1027,10 +1117,10 @@ static void test_startup_preserves_discover_error(void) {
     ByteBuffer* novus_dir = nullptr;
     ByteBuffer* plugins_dir = nullptr;
     ByteBuffer* bad_file = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &xdg) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &novus_dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &plugins_dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &bad_file) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &xdg) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &novus_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &plugins_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &bad_file) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, xdg) == STATUS_OK);
     join_path(xdg, "novus", novus_dir);
     TEST_ASSERT(fs_mkdir(frame, byte_buffer_slice(novus_dir), 0755U) == STATUS_OK);
@@ -1042,7 +1132,7 @@ static void test_startup_preserves_discover_error(void) {
     const char* prev_xdg = getenv("XDG_CONFIG_HOME");
     ByteBuffer* saved_xdg = nullptr;
     if (prev_xdg != nullptr) {
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &saved_xdg) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &saved_xdg) == STATUS_OK);
         TEST_ASSERT(byte_buffer_append(saved_xdg, slice_from_cstr(prev_xdg)) == STATUS_OK);
     }
     const char* xdg_cstr = nullptr;
@@ -1086,15 +1176,15 @@ int main(void) {
         { "sandbox_escapes", test_sandbox_escapes },
         { "lifecycle_reload_unload", test_lifecycle_reload_unload },
         { "atomic_rollback", test_atomic_rollback },
-        { "discover_order_and_lazy", test_discover_order_and_lazy },
+        { "discover_order_and_lazy", test_discover_order },
         { "name_conflict", test_name_conflict },
-        { "plugin_initialize_raise_rollback", test_plugin_initialize_raise_rollback },
-        { "reentrant_unload_register_rejected", test_reentrant_unload_register_rejected },
-        { "reentrant_reload_preserves_opts", test_reentrant_reload_preserves_opts },
-        { "require_relative_retry_after_error", test_require_relative_retry_after_error },
-        { "plugin_cannot_hijack_eval_cmd", test_plugin_cannot_hijack_eval_cmd },
-        { "discover_skips_broken_init_symlink", test_discover_skips_broken_init_symlink },
-        { "startup_preserves_discover_error", test_startup_preserves_discover_error },
+        { "plugin_initialize_raise_rollback", test_init_raise_rollback },
+        { "reentrant_unload_register_rejected", test_reentrant_register },
+        { "reentrant_reload_preserves_opts", test_reentrant_reload },
+        { "require_relative_retry_after_error", test_require_retry },
+        { "plugin_cannot_hijack_eval_cmd", test_no_eval_hijack },
+        { "discover_skips_broken_init_symlink", test_broken_symlink },
+        { "startup_preserves_discover_error", test_startup_disc_err },
         { "example_plugins", test_example_plugins },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));

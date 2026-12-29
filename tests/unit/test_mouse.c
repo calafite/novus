@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -42,47 +42,77 @@
 #include <time.h>
 #include <unistd.h>
 
-constexpr uint16_t TALL = 12;
-constexpr uint32_t WIDTHS[] = { 40, 80, 140 };
-constexpr uint32_t WIDTH_COUNT = 3;
-constexpr uint64_t CLICK_GAP_NS = 1000000000ULL;
+constexpr u16 TALL = 12;
+constexpr u32 WIDTHS[] = { 40, 80, 140 };
+constexpr u32 WIDTH_COUNT = 3;
+constexpr u64 CLICK_GAP_NS = 1000000000ULL;
+
+typedef struct {
+    u16 column;
+    u16 row;
+} MousePoint;
+
+/**
+ * construct a mouse position from its grid coordinates.
+ */
+static MousePoint mouse_point(u16 column, u16 row) {
+    return (MousePoint){ .column = column, .row = row };
+}
 
 typedef struct {
     char dir[128];
 } TmpDir;
 
-static void tmp_make(TmpDir* t) {
-    test_fmt(t->dir, sizeof(t->dir), "/tmp/novus-mouse-XXXXXX");
-    TEST_ASSERT(mkdtemp(t->dir) != nullptr);
+/**
+ * create an isolated temporary directory for fixture files.
+ */
+static void tmp_make(TmpDir* directory) {
+    test_fmt(directory->dir, sizeof(directory->dir), "/tmp/novus-mouse-XXXXXX");
+    TEST_ASSERT(mkdtemp(directory->dir) != nullptr);
 }
 
-static void tmp_remove(const TmpDir* t) {
+/**
+ * remove the temporary directory created by a fixture.
+ */
+static void tmp_remove(const TmpDir* directory) {
     char cmd[300];
-    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
+    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", directory->dir);
     TEST_ASSERT(system(cmd) == 0);
 }
 
-static void tmp_write(const TmpDir* t, const char* name, const char* text) {
+/**
+ * write fixture text to a file in the temporary directory.
+ */
+static void tmp_write(const TmpDir* directory, const char* name, const char* text) {
     char path[300];
-    test_fmt(path, sizeof(path), "%s/%s", t->dir, name);
+    test_fmt(path, sizeof(path), "%s/%s", directory->dir, name);
     FILE* f = fopen(path, "wb");
     TEST_ASSERT(f != nullptr);
     fwrite(text, 1, strlen(text), f);
     fclose(f);
 }
 
-static void tmp_mkdir(const TmpDir* t, const char* name) {
+/**
+ * create a child directory inside the temporary directory.
+ */
+static void tmp_mkdir(const TmpDir* directory, const char* name) {
     char path[300];
-    test_fmt(path, sizeof(path), "%s/%s", t->dir, name);
+    test_fmt(path, sizeof(path), "%s/%s", directory->dir, name);
     TEST_ASSERT(mkdir(path, 0755) == 0);
 }
 
-static void open_in(Fx* fx, const TmpDir* t, const char* name) {
+/**
+ * open a named fixture file through the editor command line.
+ */
+static void open_in(Fx* fx, const TmpDir* directory, const char* name) {
     char cmd[400];
-    test_fmt(cmd, sizeof(cmd), ":e %s/%s<CR>", t->dir, name);
+    test_fmt(cmd, sizeof(cmd), ":e %s/%s<CR>", directory->dir, name);
     keys(fx, cmd);
 }
 
+/**
+ * reset fixture display options and apply the requested icon setting.
+ */
 static void modern_look(Fx* fx, bool icons) {
     fx->ws->options.ui = ui_options_default();
     fx->ws->options.ui.icons = icons;
@@ -93,20 +123,19 @@ static void modern_look(Fx* fx, bool icons) {
     ws_relayout(fx->ws);
 }
 
-static void mouse_fixture(Fx* fx, const char* text, uint16_t rows, uint16_t cols) {
-    fx_init_sized(fx, text, rows, cols);
+/**
+ * initialize and render a fixture with mouse input enabled.
+ */
+static void mouse_fixture(Fx* fx, const char* text, u16 rows, u16 columns) {
+    fx_init_sized(fx, text, rows, columns);
     fx->ws->options.ui.mouse = true;
     fx_render(fx);
 }
 
-static void ev(
-    Fx* fx,
-    MouseAction action,
-    MouseButton button,
-    uint8_t mods,
-    uint16_t col,
-    uint16_t row
-) {
+/**
+ * deliver one mouse event at the supplied grid coordinates.
+ */
+static void ev(Fx* fx, MouseAction action, MouseButton button, u8 mods, MousePoint point) {
     fx_send(
         fx, (InputEvent){
                 .kind = INPUT_EVENT_MOUSE,
@@ -114,53 +143,78 @@ static void ev(
                     .action = action,
                     .button = button,
                     .mods = mods,
-                    .column = col,
-                    .row = row,
+                    .column = point.column,
+                    .row = point.row,
                 },
             }
     );
 }
 
-static void press_at(Fx* fx, uint8_t mods, uint16_t col, uint16_t row) {
-    ev(fx, MOUSE_PRESS, MOUSE_BUTTON_LEFT, mods, col, row);
+/**
+ * send a left-button press with the requested modifiers.
+ */
+static void press_at(Fx* fx, u8 mods, u16 column, u16 row) {
+    ev(fx, MOUSE_PRESS, MOUSE_BUTTON_LEFT, mods, mouse_point(column, row));
 }
 
-static void drag_to(Fx* fx, uint16_t col, uint16_t row) {
-    ev(fx, MOUSE_DRAG, MOUSE_BUTTON_LEFT, 0, col, row);
+/**
+ * send a left-button drag to the target grid cell.
+ */
+static void drag_to(Fx* fx, u16 column, u16 row) {
+    ev(fx, MOUSE_DRAG, MOUSE_BUTTON_LEFT, 0, mouse_point(column, row));
 }
 
-static void release_at(Fx* fx, uint16_t col, uint16_t row) {
-    ev(fx, MOUSE_RELEASE, MOUSE_BUTTON_LEFT, 0, col, row);
+/**
+ * send a left-button release at the target grid cell.
+ */
+static void release_at(Fx* fx, u16 column, u16 row) {
+    ev(fx, MOUSE_RELEASE, MOUSE_BUTTON_LEFT, 0, mouse_point(column, row));
 }
 
-static void click_at(Fx* fx, uint8_t mods, uint16_t col, uint16_t row) {
+/**
+ * send and render one click at the target grid cell.
+ */
+static void click_at(Fx* fx, u8 mods, u16 column, u16 row) {
     fx->now += CLICK_GAP_NS;
-    press_at(fx, mods, col, row);
-    release_at(fx, col, row);
+    press_at(fx, mods, column, row);
+    release_at(fx, column, row);
     fx_render(fx);
 }
 
-static void double_click_at(Fx* fx, uint16_t col, uint16_t row) {
+/**
+ * send and render a double click at the target grid cell.
+ */
+static void double_click_at(Fx* fx, u16 column, u16 row) {
     fx->now += CLICK_GAP_NS;
-    press_at(fx, 0, col, row);
-    release_at(fx, col, row);
+    press_at(fx, 0, column, row);
+    release_at(fx, column, row);
     fx->now += CLICK_GAP_NS / 10U;
-    press_at(fx, 0, col, row);
-    release_at(fx, col, row);
+    press_at(fx, 0, column, row);
+    release_at(fx, column, row);
     fx_render(fx);
 }
 
-static void wheel_at(Fx* fx, bool down, uint16_t col, uint16_t row) {
-    ev(fx, down ? MOUSE_WHEEL_DOWN : MOUSE_WHEEL_UP, MOUSE_BUTTON_NONE, 0, col, row);
+/**
+ * send and render one vertical wheel event at the target cell.
+ */
+static void wheel_at(Fx* fx, bool down, u16 column, u16 row) {
+    MouseAction action = MOUSE_WHEEL_UP;
+    if (down) {
+        action = MOUSE_WHEEL_DOWN;
+    }
+    ev(fx, action, MOUSE_BUTTON_NONE, 0, mouse_point(column, row));
     fx_render(fx);
 }
 
-static uint64_t row_text(const Fx* fx, uint16_t row, char* out, uint64_t cap) {
-    uint64_t len = 0;
-    for (uint16_t c = 0; c < cell_grid_cols(fx->grid); c += 1U) {
+/**
+ * copy rendered cell bytes from one row into a terminated buffer.
+ */
+static u64 row_text(const Fx* fx, u16 row, char* out, u64 capacity) {
+    u64 len = 0;
+    for (u16 c = 0; c < cell_grid_cols(fx->grid); c += 1U) {
         ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
-        for (uint64_t i = 0; i < b.len && len + 1U < cap; i += 1U) {
-            out[len] = (char)b.ptr[i];
+        for (u64 i = 0; i < b.len && len + 1U < capacity; i += 1U) {
+            out[len] = static_cast(char, b.ptr[i]);
             len += 1U;
         }
     }
@@ -168,47 +222,66 @@ static uint64_t row_text(const Fx* fx, uint16_t row, char* out, uint64_t cap) {
     return len;
 }
 
-static bool row_has(const Fx* fx, uint16_t row, const char* needle) {
+/**
+ * check whether rendered row text contains the requested string.
+ */
+static bool row_has(const Fx* fx, u16 row, const char* needle) {
     char buf[1024];
-    (void)row_text(fx, row, buf, sizeof(buf));
+    row_text(fx, row, buf, sizeof(buf));
     return strstr(buf, needle) != nullptr;
 }
 
-static int32_t find_col(const Fx* fx, uint16_t row, const char* needle) {
+/**
+ * return the first rendered column containing the requested string.
+ */
+static i32 find_column(const Fx* fx, u16 row, const char* needle) {
     char buf[1024];
-    (void)row_text(fx, row, buf, sizeof(buf));
+    row_text(fx, row, buf, sizeof(buf));
     const char* at = strstr(buf, needle);
-    return at == nullptr ? -1 : (int32_t)(at - buf);
+    if (at == nullptr) {
+        return -1;
+    }
+    return i32_from_i64(static_cast(i64, at - buf));
 }
 
+/**
+ * check the active buffer path suffix.
+ */
 static bool file_path_ends_with(Fx* fx, const char* suffix) {
     ByteSlice path = buffer_file_path(fx_buf(fx));
     return slice_ends_with(path, slice_from_cstr(suffix));
 }
 
+/**
+ * return the primary selection from the fixture view.
+ */
 static Selection primary_sel(const Fx* fx) {
     return sel_set_primary(fx_view_c(fx)->sel);
 }
 
-static InputEvent parse_one(const char* bytes, uint64_t len, bool* got) {
+/**
+ * parse one input event from a byte sequence using the test allocator.
+ */
+static InputEvent parse_one(const char* bytes, u64 input_len, bool* got) {
     InputParser* parser = nullptr;
-    TEST_ASSERT(input_parser_create(allocator_heap(), &parser) == STATUS_OK);
-    TEST_ASSERT(
-        input_parser_push(parser, slice_from_parts((const uint8_t*)bytes, len)) == STATUS_OK
-    );
+    TEST_ASSERT(input_parser_create(test_allocator(), &parser) == STATUS_OK);
+    ByteSlice input = slice_from_parts(reinterpret_cast(const u8*, bytes), input_len);
+    TEST_ASSERT(input_parser_push(parser, input) == STATUS_OK);
     InputEvent out = { 0 };
     TEST_ASSERT(input_parser_next(parser, &out, got) == STATUS_OK);
     input_parser_destroy(parser);
     return out;
 }
 
+/**
+ * assert that one parsed event matches the requested mouse fields.
+ */
 static void expect_mouse(
     const char* seq,
     MouseAction action,
     MouseButton button,
-    uint8_t mods,
-    uint32_t col,
-    uint32_t row
+    u8 mods,
+    MousePoint point
 ) {
     bool got = false;
     InputEvent e = parse_one(seq, strlen(seq), &got);
@@ -216,39 +289,52 @@ static void expect_mouse(
     TEST_ASSERT(
         e.as.mouse.action == action && e.as.mouse.button == button && e.as.mouse.mods == mods
     );
-    TEST_ASSERT(e.as.mouse.column == col && e.as.mouse.row == row);
+    TEST_ASSERT(e.as.mouse.column == point.column && e.as.mouse.row == point.row);
 }
 
+/**
+ * assert that parsing does not produce a mouse event.
+ */
 static void expect_dropped(const char* seq) {
     bool got = false;
     InputEvent e = parse_one(seq, strlen(seq), &got);
     TEST_ASSERT(!got || e.kind != INPUT_EVENT_MOUSE);
 }
 
-static void test_parser_decodes_sgr_mouse(void) {
-    expect_mouse("\x1b[<0;1;1M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, 0, 0, 0);
-    expect_mouse("\x1b[<0;12;7m", MOUSE_RELEASE, MOUSE_BUTTON_LEFT, 0, 11, 6);
-    expect_mouse("\x1b[<1;3;4M", MOUSE_PRESS, MOUSE_BUTTON_MIDDLE, 0, 2, 3);
-    expect_mouse("\x1b[<2;3;4M", MOUSE_PRESS, MOUSE_BUTTON_RIGHT, 0, 2, 3);
-    expect_mouse("\x1b[<32;9;9M", MOUSE_DRAG, MOUSE_BUTTON_LEFT, 0, 8, 8);
-    expect_mouse("\x1b[<34;9;9M", MOUSE_DRAG, MOUSE_BUTTON_RIGHT, 0, 8, 8);
-    expect_mouse("\x1b[<35;9;9M", MOUSE_MOVE, MOUSE_BUTTON_NONE, 0, 8, 8);
-    expect_mouse("\x1b[<64;5;5M", MOUSE_WHEEL_UP, MOUSE_BUTTON_NONE, 0, 4, 4);
-    expect_mouse("\x1b[<65;5;5M", MOUSE_WHEEL_DOWN, MOUSE_BUTTON_NONE, 0, 4, 4);
-    expect_mouse("\x1b[<66;5;5M", MOUSE_WHEEL_LEFT, MOUSE_BUTTON_NONE, 0, 4, 4);
-    expect_mouse("\x1b[<67;5;5M", MOUSE_WHEEL_RIGHT, MOUSE_BUTTON_NONE, 0, 4, 4);
-    expect_mouse("\x1b[<4;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_SHIFT, 1, 1);
-    expect_mouse("\x1b[<8;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_ALT, 1, 1);
-    expect_mouse("\x1b[<16;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_CTRL, 1, 1);
+/**
+ * verify SGR mouse actions, buttons, modifiers, and coordinates decode.
+ */
+static void test_sgr_decode(void) {
+    expect_mouse("\x1b[<0;1;1M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, 0, mouse_point(0, 0));
+    expect_mouse("\x1b[<0;12;7m", MOUSE_RELEASE, MOUSE_BUTTON_LEFT, 0, mouse_point(11, 6));
+    expect_mouse("\x1b[<1;3;4M", MOUSE_PRESS, MOUSE_BUTTON_MIDDLE, 0, mouse_point(2, 3));
+    expect_mouse("\x1b[<2;3;4M", MOUSE_PRESS, MOUSE_BUTTON_RIGHT, 0, mouse_point(2, 3));
+    expect_mouse("\x1b[<32;9;9M", MOUSE_DRAG, MOUSE_BUTTON_LEFT, 0, mouse_point(8, 8));
+    expect_mouse("\x1b[<34;9;9M", MOUSE_DRAG, MOUSE_BUTTON_RIGHT, 0, mouse_point(8, 8));
+    expect_mouse("\x1b[<35;9;9M", MOUSE_MOVE, MOUSE_BUTTON_NONE, 0, mouse_point(8, 8));
+    expect_mouse("\x1b[<64;5;5M", MOUSE_WHEEL_UP, MOUSE_BUTTON_NONE, 0, mouse_point(4, 4));
+    expect_mouse("\x1b[<65;5;5M", MOUSE_WHEEL_DOWN, MOUSE_BUTTON_NONE, 0, mouse_point(4, 4));
+    expect_mouse("\x1b[<66;5;5M", MOUSE_WHEEL_LEFT, MOUSE_BUTTON_NONE, 0, mouse_point(4, 4));
+    expect_mouse("\x1b[<67;5;5M", MOUSE_WHEEL_RIGHT, MOUSE_BUTTON_NONE, 0, mouse_point(4, 4));
+    expect_mouse("\x1b[<4;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_SHIFT, mouse_point(1, 1));
+    expect_mouse("\x1b[<8;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_ALT, mouse_point(1, 1));
+    expect_mouse("\x1b[<16;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_CTRL, mouse_point(1, 1));
     expect_mouse(
         "\x1b[<28;2;2M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, KEY_MOD_SHIFT | KEY_MOD_ALT | KEY_MOD_CTRL,
-        1, 1
+        mouse_point(1, 1)
     );
-    expect_mouse("\x1b[<72;2;2M", MOUSE_WHEEL_UP, MOUSE_BUTTON_NONE, KEY_MOD_ALT, 1, 1);
-    expect_mouse("\x1b[<0;65536;65536M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, 0, 65535, 65535);
+    expect_mouse(
+        "\x1b[<72;2;2M", MOUSE_WHEEL_UP, MOUSE_BUTTON_NONE, KEY_MOD_ALT, mouse_point(1, 1)
+    );
+    expect_mouse(
+        "\x1b[<0;65536;65536M", MOUSE_PRESS, MOUSE_BUTTON_LEFT, 0, mouse_point(65535, 65535)
+    );
 }
 
-static void test_parser_drops_malformed_mouse(void) {
+/**
+ * verify malformed mouse sequences are rejected without losing later input.
+ */
+static void test_bad_mouse(void) {
     expect_dropped("\x1b[<0;0;1M");
     expect_dropped("\x1b[<0;1;0M");
     expect_dropped("\x1b[<0;65537;1M");
@@ -272,7 +358,7 @@ static void test_parser_drops_malformed_mouse(void) {
     TEST_ASSERT(got && e.kind == INPUT_EVENT_KEY && e.as.key.codepoint == 'x');
 
     InputParser* parser = nullptr;
-    TEST_ASSERT(input_parser_create(allocator_heap(), &parser) == STATUS_OK);
+    TEST_ASSERT(input_parser_create(test_allocator(), &parser) == STATUS_OK);
     TEST_ASSERT(input_parser_push(parser, slice_from_cstr("\x1b[<0;5")) == STATUS_OK);
     InputEvent out = { 0 };
     TEST_ASSERT(input_parser_next(parser, &out, &got) == STATUS_OK && !got);
@@ -285,32 +371,38 @@ static void test_parser_drops_malformed_mouse(void) {
     input_parser_destroy(parser);
 }
 
-static uint32_t next_rand(uint32_t* state) {
+/**
+ * advance the deterministic fuzz generator and return its next value.
+ */
+static u32 next_rand(u32* state) {
     *state = *state * 1664525U + 1013904223U;
     return *state >> 8;
 }
 
+/**
+ * exercise parser bounds with deterministic fragmented mouse input.
+ */
 static void test_parser_mouse_fuzz(void) {
     static const char SEEDS[][24] = {
         "\x1b[<0;10;5M",  "\x1b[<35;1;1M",    "\x1b[<64;99;99M", "\x1b[<0;0;0M",
         "\x1b[<999;1;1M", "\x1b[<0;70000;1M", "\x1b[<;;M",       "\x1b[<0;1;1;1;1;1;1;1;1;1M",
         "\x1b[<",         "\x1b[<0;",
     };
-    uint32_t state = 12345U;
+    u32 state = 12345U;
     InputParser* parser = nullptr;
-    TEST_ASSERT(input_parser_create(allocator_heap(), &parser) == STATUS_OK);
-    uint64_t events = 0;
-    for (uint32_t round = 0; round < 4000U; round += 1U) {
-        uint8_t chunk[64];
-        uint32_t len = 0;
-        uint32_t pieces = 1U + next_rand(&state) % 3U;
-        for (uint32_t p = 0; p < pieces && len + 24U < sizeof(chunk); p += 1U) {
+    TEST_ASSERT(input_parser_create(test_allocator(), &parser) == STATUS_OK);
+    u64 events = 0;
+    for (u32 round = 0; round < 4000U; round += 1U) {
+        u8 chunk[64];
+        u32 len = 0;
+        u32 pieces = 1U + next_rand(&state) % 3U;
+        for (u32 p = 0; p < pieces && len + 24U < sizeof(chunk); p += 1U) {
             const char* seed = SEEDS[next_rand(&state) % (sizeof(SEEDS) / sizeof(SEEDS[0]))];
-            uint32_t seed_len = (uint32_t)strlen(seed);
-            for (uint32_t i = 0; i < seed_len; i += 1U) {
-                uint8_t b = (uint8_t)seed[i];
+            u32 seed_len = u32_from_u64(strlen(seed));
+            for (u32 i = 0; i < seed_len; i += 1U) {
+                u8 b = static_cast(u8, seed[i]);
                 if (next_rand(&state) % 11U == 0U) {
-                    b = (uint8_t)next_rand(&state);
+                    b = static_cast(u8, next_rand(&state));
                 }
                 chunk[len] = b;
                 len += 1U;
@@ -338,7 +430,10 @@ static void test_parser_mouse_fuzz(void) {
     input_parser_destroy(parser);
 }
 
-static void test_mouse_events_are_ignored_out_of_grid_or_disabled(void) {
+/**
+ * verify out-of-grid and disabled mouse events leave selection unchanged.
+ */
+static void test_mouse_ignored(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "hello world\n", TALL, 40);
     FX_SELS(&fx, fwd(0, 1));
@@ -346,7 +441,7 @@ static void test_mouse_events_are_ignored_out_of_grid_or_disabled(void) {
     press_at(&fx, 0, 3, 5000);
     press_at(&fx, 0, 40, 0);
     press_at(&fx, 0, 0, TALL);
-    ev(&fx, MOUSE_WHEEL_DOWN, MOUSE_BUTTON_NONE, 0, 65535, 65535);
+    ev(&fx, MOUSE_WHEEL_DOWN, MOUSE_BUTTON_NONE, 0, mouse_point(65535, 65535));
     FX_SELS(&fx, fwd(0, 1));
     fx.ws->options.ui.mouse = false;
     click_at(&fx, 0, 6, 0);
@@ -362,8 +457,11 @@ static void test_mouse_events_are_ignored_out_of_grid_or_disabled(void) {
     fx_destroy(&fx);
 }
 
-static void test_click_places_cursor_at_every_width(void) {
-    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
+/**
+ * verify clicks place the cursor at each supported grid width.
+ */
+static void test_click_cursor(void) {
+    for (u32 w = 0; w < WIDTH_COUNT; w += 1U) {
         Fx fx = { 0 };
         mouse_fixture(&fx, "hello world\nsecond line\n\nlast\n", TALL, u16_from_u32(WIDTHS[w]));
         click_at(&fx, 0, 6, 0);
@@ -380,7 +478,10 @@ static void test_click_places_cursor_at_every_width(void) {
     }
 }
 
-static void test_click_with_line_numbers_and_wide_chars(void) {
+/**
+ * verify clicks account for line-number gutters and wide characters.
+ */
+static void test_click_gutter(void) {
     Fx fx = { 0 };
     mouse_fixture(
         &fx,
@@ -390,7 +491,7 @@ static void test_click_with_line_numbers_and_wide_chars(void) {
     );
     fx_view(&fx)->cfg.show_line_numbers = true;
     fx_render(&fx);
-    uint16_t gutter = layout_gutter_width(fx_buf(&fx), &fx_view(&fx)->cfg, 40);
+    u16 gutter = layout_gutter_width(fx_buf(&fx), &fx_view(&fx)->cfg, 40);
     TEST_ASSERT(gutter > 0);
     click_at(&fx, 0, gutter, 0);
     FX_SELS(&fx, fwd(0, 1));
@@ -405,7 +506,10 @@ static void test_click_with_line_numbers_and_wide_chars(void) {
     fx_destroy(&fx);
 }
 
-static void test_drag_extends_selection_both_directions(void) {
+/**
+ * verify dragging extends selections in both directions.
+ */
+static void test_drag_select(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "hello world\nsecond line\n", TALL, 40);
     fx.now += CLICK_GAP_NS;
@@ -422,7 +526,10 @@ static void test_drag_extends_selection_both_directions(void) {
     fx_destroy(&fx);
 }
 
-static void test_double_click_selects_word_and_alt_click_adds_cursor(void) {
+/**
+ * verify word selection and alternate-click cursor addition.
+ */
+static void test_double_alt(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "foo_bar baz  qux\nzed\n", TALL, 40);
     double_click_at(&fx, 2, 0);
@@ -443,7 +550,10 @@ static void test_double_click_selects_word_and_alt_click_adds_cursor(void) {
     fx_destroy(&fx);
 }
 
-static void test_click_in_insert_mode_commits_and_moves(void) {
+/**
+ * verify an insert-mode click commits pending edits and moves the cursor.
+ */
+static void test_insert_click(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "hello\nworld\n", TALL, 40);
     keys(&fx, "ia");
@@ -460,10 +570,13 @@ static void test_click_in_insert_mode_commits_and_moves(void) {
     fx_destroy(&fx);
 }
 
-static void test_wheel_scrolls_without_losing_the_cursor(void) {
+/**
+ * verify wheel scrolling preserves cursor position and reaches both ends.
+ */
+static void test_wheel_cursor(void) {
     Fx fx = { 0 };
     char text[600] = { 0 };
-    for (uint32_t i = 0; i < 40U; i += 1U) {
+    for (u32 i = 0; i < 40U; i += 1U) {
         char line[16];
         test_fmt(line, sizeof(line), "line%02u\n", i);
         strcat(text, line);
@@ -480,30 +593,36 @@ static void test_wheel_scrolls_without_losing_the_cursor(void) {
     TEST_ASSERT(row_has(&fx, 0, "line00"));
     wheel_at(&fx, false, 5, 2);
     TEST_ASSERT(row_has(&fx, 0, "line00"));
-    for (uint32_t i = 0; i < 40U; i += 1U) {
+    for (u32 i = 0; i < 40U; i += 1U) {
         wheel_at(&fx, true, 5, 2);
     }
     TEST_ASSERT(fx_view(&fx)->anchor.top_line_byte == buffer_total_bytes(fx_buf(&fx)));
     fx_destroy(&fx);
 }
 
-static void test_wheel_scrolls_wrapped_lines_in_rows(void) {
+/**
+ * verify wheel input scrolls wrapped text by visual rows.
+ */
+static void test_wheel_wrapped(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH\nnext\n", 6, 8);
     TEST_ASSERT(row_has(&fx, 0, "abcdefgh"));
     wheel_at(&fx, true, 1, 1);
     TEST_ASSERT(row_has(&fx, 0, "yz012345"));
-    uint64_t before = fx_view(&fx)->anchor.top_visual_row;
+    u64 before = fx_view(&fx)->anchor.top_visual_row;
     TEST_ASSERT(before == 3U);
     wheel_at(&fx, false, 1, 1);
     TEST_ASSERT(fx_view(&fx)->anchor.top_visual_row == 0U);
     fx_destroy(&fx);
 }
 
-static void test_wheel_targets_the_view_under_the_pointer(void) {
+/**
+ * verify wheel input scrolls the view under the pointer without focusing it.
+ */
+static void test_wheel_target(void) {
     Fx fx = { 0 };
     char text[600] = { 0 };
-    for (uint32_t i = 0; i < 40U; i += 1U) {
+    for (u32 i = 0; i < 40U; i += 1U) {
         char line[16];
         test_fmt(line, sizeof(line), "line%02u\n", i);
         strcat(text, line);
@@ -515,15 +634,18 @@ static void test_wheel_targets_the_view_under_the_pointer(void) {
     ViewId other = ws_view_cycle(fx.ws, focused, true);
     TEST_ASSERT(!view_id_eq(focused, other));
     const View* ov = ws_view_const(fx.ws, other);
-    uint16_t col = u16_from_u32((uint32_t)ov->rect.x + 2U);
-    wheel_at(&fx, true, col, 1);
+    u16 column = u16_from_u32(static_cast(u32, ov->rect.x) + 2U);
+    wheel_at(&fx, true, column, 1);
     TEST_ASSERT(ws_view_const(fx.ws, other)->anchor.top_line_byte > 0);
     TEST_ASSERT(ws_view_const(fx.ws, focused)->anchor.top_line_byte == 0);
     TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), focused));
     fx_destroy(&fx);
 }
 
-static void test_click_focuses_the_view_under_the_pointer(void) {
+/**
+ * verify clicking a split view transfers focus and places its cursor.
+ */
+static void test_click_focus(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "one two\nthree\n", TALL, 41);
     keys(&fx, ":vs<CR>");
@@ -531,17 +653,20 @@ static void test_click_focuses_the_view_under_the_pointer(void) {
     ViewId first = session_focus(fx.ws->session);
     ViewId second = ws_view_cycle(fx.ws, first, true);
     const View* sv = ws_view_const(fx.ws, second);
-    click_at(&fx, 0, u16_from_u32((uint32_t)sv->rect.x + 4U), 0);
+    click_at(&fx, 0, u16_from_u32(static_cast(u32, sv->rect.x) + 4U), 0);
     TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), second));
     FX_SELS(&fx, fwd(4, 5));
     const View* fv = ws_view_const(fx.ws, first);
-    click_at(&fx, 0, u16_from_u32((uint32_t)fv->rect.x + 1U), 1);
+    click_at(&fx, 0, u16_from_u32(static_cast(u32, fv->rect.x) + 1U), 1);
     TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), first));
     FX_SELS(&fx, fwd(9, 10));
     fx_destroy(&fx);
 }
 
-static void test_split_border_drag_resizes(void) {
+/**
+ * verify dragging a vertical split border resizes both views.
+ */
+static void test_border_drag(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "one\n", TALL, 41);
     keys(&fx, ":vs<CR>");
@@ -549,7 +674,7 @@ static void test_split_border_drag_resizes(void) {
     SplitId root = session_root(fx.ws->session);
     const SplitNode* node = ws_split_node_const(fx.ws, root);
     TEST_ASSERT(node->kind == SPLIT_VERTICAL && node->has_border);
-    uint16_t border = node->border_x;
+    u16 border = node->border_x;
     TEST_ASSERT(border == 20U);
     fx.now += CLICK_GAP_NS;
     press_at(&fx, 0, border, 3);
@@ -570,7 +695,10 @@ static void test_split_border_drag_resizes(void) {
     fx_destroy(&fx);
 }
 
-static void test_horizontal_split_edge_drag_resizes(void) {
+/**
+ * verify dragging a horizontal split edge resizes its views.
+ */
+static void test_edge_drag(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "one\n", 20, 40);
     keys(&fx, ":sp<CR>");
@@ -579,7 +707,7 @@ static void test_horizontal_split_edge_drag_resizes(void) {
     const SplitNode* node = ws_split_node_const(fx.ws, root);
     TEST_ASSERT(node->kind == SPLIT_HORIZONTAL);
     const SplitNode* first = ws_split_node_const(fx.ws, node->first);
-    uint16_t status_row = u16_from_u32((uint32_t)first->rect.y + first->rect.h - 1U);
+    u16 status_row = u16_from_u32(static_cast(u32, first->rect.y) + first->rect.h - 1U);
     fx.now += CLICK_GAP_NS;
     press_at(&fx, 0, 10, status_row);
     drag_to(&fx, 10, 5);
@@ -589,38 +717,41 @@ static void test_horizontal_split_edge_drag_resizes(void) {
     fx_destroy(&fx);
 }
 
-static void test_picker_click_selects_and_double_click_accepts(void) {
+/**
+ * verify picker clicks select an item and double-click accepts it.
+ */
+static void test_picker_click(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
     tmp_write(&t, "alpha.txt", "a\n");
     tmp_write(&t, "beta.txt", "b\n");
     tmp_write(&t, "gamma.txt", "g\n");
-    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
+    for (u32 w = 0; w < WIDTH_COUNT; w += 1U) {
         Fx fx = { 0 };
         mouse_fixture(&fx, "", 24, u16_from_u32(WIDTHS[w]));
         TEST_ASSERT(picker_open_files(fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
         TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
         fx_render(&fx);
-        uint32_t matches = picker_match_count(&fx.ws->picker);
+        u32 matches = picker_match_count(&fx.ws->picker);
         TEST_ASSERT(matches == 3U);
-        int32_t at = -1;
-        uint16_t target_row = 0;
-        for (uint16_t r = 0; r < 24U && at < 0; r += 1U) {
-            if (find_col(&fx, r, "beta.txt") >= 0) {
-                at = find_col(&fx, r, "beta.txt");
+        i32 at = -1;
+        u16 target_row = 0;
+        for (u16 r = 0; r < 24U && at < 0; r += 1U) {
+            if (find_column(&fx, r, "beta.txt") >= 0) {
+                at = find_column(&fx, r, "beta.txt");
                 target_row = r;
             }
         }
         TEST_ASSERT(at >= 0);
         fx.now += CLICK_GAP_NS;
-        press_at(&fx, 0, u16_from_u32((uint32_t)at + 2U), target_row);
+        press_at(&fx, 0, u16_from_u32(static_cast(u32, at) + 2U), target_row);
         release_at(&fx, 0, target_row);
         fx_render(&fx);
         TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
         TEST_ASSERT(fx.ws->picker.selected == 1U);
         press_at(&fx, 0, 0, 0);
         TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER && fx.ws->picker.selected == 1U);
-        double_click_at(&fx, u16_from_u32((uint32_t)at + 2U), target_row);
+        double_click_at(&fx, u16_from_u32(static_cast(u32, at) + 2U), target_row);
         TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
         TEST_ASSERT(file_path_ends_with(&fx, "beta.txt"));
         fx_destroy(&fx);
@@ -628,14 +759,17 @@ static void test_picker_click_selects_and_double_click_accepts(void) {
     tmp_remove(&t);
 }
 
-static void test_tabline_click_focus_and_close(void) {
+/**
+ * verify tabline clicks focus tabs and close the targeted buffer.
+ */
+static void test_tabline_click(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
     tmp_write(&t, "one.rs", "1\n");
     tmp_write(&t, "two.rs", "2\n");
     tmp_write(&t, "three.rs", "3\n");
-    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
-        for (uint32_t icons = 0; icons < 2U; icons += 1U) {
+    for (u32 w = 0; w < WIDTH_COUNT; w += 1U) {
+        for (u32 icons = 0; icons < 2U; icons += 1U) {
             Fx fx = { 0 };
             mouse_fixture(&fx, "", TALL, u16_from_u32(WIDTHS[w]));
             modern_look(&fx, icons != 0);
@@ -645,21 +779,24 @@ static void test_tabline_click_focus_and_close(void) {
             fx_render(&fx);
             TEST_ASSERT(fx.ws->view_dims.top_rows == 1U);
             if (WIDTHS[w] >= 80U) {
-                int32_t col = find_col(&fx, 0, "one.rs");
-                TEST_ASSERT(col >= 0);
-                click_at(&fx, 0, u16_from_u32((uint32_t)col + 1U), 0);
+                i32 column = find_column(&fx, 0, "one.rs");
+                TEST_ASSERT(column >= 0);
+                click_at(&fx, 0, u16_from_u32(static_cast(u32, column) + 1U), 0);
                 TEST_ASSERT(file_path_ends_with(&fx, "one.rs"));
-                col = find_col(&fx, 0, "two.rs");
-                click_at(&fx, 0, u16_from_u32((uint32_t)col + 1U), 0);
+                column = find_column(&fx, 0, "two.rs");
+                TEST_ASSERT(column >= 0);
+                click_at(&fx, 0, u16_from_u32(static_cast(u32, column) + 1U), 0);
                 TEST_ASSERT(file_path_ends_with(&fx, "two.rs"));
             }
-            uint32_t before = ws_buffer_count(fx.ws);
+            u32 before = ws_buffer_count(fx.ws);
             u64 count = hit_map_count(fx.ws->mouse.hits);
             u32 closes = 0;
             for (u64 i = 0; i < count; i += 1U) {
                 HitRegion region = { 0 };
                 TEST_ASSERT(hit_map_at(fx.ws->mouse.hits, i, &region));
-                closes += region.kind == HIT_TAB_CLOSE ? 1U : 0U;
+                if (region.kind == HIT_TAB_CLOSE) {
+                    closes += 1U;
+                }
             }
             TEST_ASSERT(closes >= 1U);
             ViewRect close = { 0 };
@@ -681,7 +818,10 @@ static void test_tabline_click_focus_and_close(void) {
     tmp_remove(&t);
 }
 
-static void test_tree_click_selects_and_opens(void) {
+/**
+ * verify tree clicks expand directories and open files.
+ */
+static void test_tree_click(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
     tmp_mkdir(&t, "sub");
@@ -695,11 +835,11 @@ static void test_tree_click_selects_and_opens(void) {
     TEST_ASSERT(tree_set_root(fx.ws, fx.frame, slice_from_cstr(t.dir)) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(fx.ws->view_dims.tree_cols > 0);
-    int32_t sub_row = -1;
-    int32_t top_row = -1;
-    for (uint16_t r = 0; r < 20U; r += 1U) {
+    i32 sub_row = -1;
+    i32 top_row = -1;
+    for (u16 r = 0; r < 20U; r += 1U) {
         char buf[256];
-        (void)row_text(&fx, r, buf, sizeof(buf));
+        row_text(&fx, r, buf, sizeof(buf));
         if (strstr(buf, "sub") != nullptr && sub_row < 0) {
             sub_row = r;
         }
@@ -708,18 +848,18 @@ static void test_tree_click_selects_and_opens(void) {
         }
     }
     TEST_ASSERT(sub_row >= 0 && top_row >= 0);
-    click_at(&fx, 0, 4, u16_from_u32((uint32_t)sub_row));
+    click_at(&fx, 0, 4, u16_from_u32(static_cast(u32, sub_row)));
     TEST_ASSERT(fx.ws->tree.focused);
     TEST_ASSERT(ftree_count(fx.ws->tree.model) == 3U);
     fx_render(&fx);
-    int32_t inner_row = -1;
-    for (uint16_t r = 0; r < 20U; r += 1U) {
+    i32 inner_row = -1;
+    for (u16 r = 0; r < 20U; r += 1U) {
         if (row_has(&fx, r, "inner.txt")) {
             inner_row = r;
         }
     }
     TEST_ASSERT(inner_row == sub_row + 1);
-    click_at(&fx, 0, 4, u16_from_u32((uint32_t)inner_row));
+    click_at(&fx, 0, 4, u16_from_u32(static_cast(u32, inner_row)));
     TEST_ASSERT(file_path_ends_with(&fx, "inner.txt"));
     TEST_ASSERT(!fx.ws->tree.focused);
     wheel_at(&fx, true, 3, 5);
@@ -729,7 +869,10 @@ static void test_tree_click_selects_and_opens(void) {
     tmp_remove(&t);
 }
 
-static bool find_hit(const Fx* fx, HitKind kind, uint32_t index, ViewRect* out) {
+/**
+ * find the rectangle for a hit region matching its kind and index.
+ */
+static bool find_hit(const Fx* fx, HitKind kind, u32 index, ViewRect* out) {
     u64 count = hit_map_count(fx->ws->mouse.hits);
     for (u64 i = 0; i < count; i += 1U) {
         HitRegion region = { 0 };
@@ -744,7 +887,10 @@ static bool find_hit(const Fx* fx, HitKind kind, uint32_t index, ViewRect* out) 
     return false;
 }
 
-static void test_completion_popup_click_selects_and_double_click_accepts(void) {
+/**
+ * verify completion popup clicks select and accept candidates.
+ */
+static void test_completion_click(void) {
     Fx fx = { 0 };
     fx_init(&fx, "foobar\nfoobaz\n");
     fx.ws->options.ui.mouse = true;
@@ -768,7 +914,10 @@ static void test_completion_popup_click_selects_and_double_click_accepts(void) {
     fx_destroy(&fx);
 }
 
-static void test_command_prompt_popup_click(void) {
+/**
+ * verify command prompt popup clicks select and accept candidates.
+ */
+static void test_prompt_click(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello\n");
     fx.ws->options.ui.mouse = true;
@@ -782,7 +931,7 @@ static void test_command_prompt_popup_click(void) {
     click_at(&fx, 0, second.x + 2U, second.y);
     TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND && fx.ws->prompt.completing);
     TEST_ASSERT(fx.ws->prompt.match_idx == 1U);
-    uint64_t typed = byte_buffer_length(fx.ws->prompt.text);
+    u64 typed = byte_buffer_length(fx.ws->prompt.text);
     press_at(&fx, 0, 2, 0);
     TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND && fx.ws->prompt.match_idx == 1U);
     FX_SELS(&fx, fwd(0, 1));
@@ -793,8 +942,11 @@ static void test_command_prompt_popup_click(void) {
     fx_destroy(&fx);
 }
 
-static void test_statusline_diag_click_opens_diagnostics(void) {
-    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
+/**
+ * verify statusline diagnostic clicks open the diagnostic picker.
+ */
+static void test_diag_click(void) {
+    for (u32 w = 0; w < WIDTH_COUNT; w += 1U) {
         Fx fx = { 0 };
         mouse_fixture(&fx, "let x = 1;\nlet y = 2;\n", TALL, u16_from_u32(WIDTHS[w]));
         modern_look(&fx, false);
@@ -812,7 +964,7 @@ static void test_statusline_diag_click_opens_diagnostics(void) {
             fx_destroy(&fx);
             continue;
         }
-        uint16_t status_row = u16_from_u32((uint32_t)TALL - 1U);
+        u16 status_row = u16_from_u32(static_cast(u32, TALL) - 1U);
         TEST_ASSERT(diag.y == status_row);
         click_at(&fx, 0, 1, status_row);
         TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
@@ -825,7 +977,10 @@ static void test_statusline_diag_click_opens_diagnostics(void) {
     }
 }
 
-static void test_dirty_tab_close_needs_a_second_click(void) {
+/**
+ * verify dirty tab close protection and the second-click behavior.
+ */
+static void test_dirty_close(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
     tmp_write(&t, "one.rs", "1\n");
@@ -837,7 +992,7 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
     open_in(&fx, &t, "two.rs");
     keys(&fx, "ix<Esc>");
     fx_render(&fx);
-    uint32_t before = ws_buffer_count(fx.ws);
+    u32 before = ws_buffer_count(fx.ws);
     BufferId dirty = ws_focused_view_const(fx.ws)->buffer;
     ViewRect close = { 0 };
     TEST_ASSERT(find_hit(&fx, HIT_TAB_CLOSE, dirty.raw, &close));
@@ -876,34 +1031,39 @@ static void test_dirty_tab_close_needs_a_second_click(void) {
     tmp_remove(&t);
 }
 
-static bool is_hint_cell(const Fx* fx, uint16_t row, uint16_t col) {
-    const Cell* cell = cell_grid_at(fx->grid, row, col);
+/**
+ * identify rendered inlay-hint cells that should not receive clicks.
+ */
+static bool is_hint_cell(const Fx* fx, u16 row, u16 column) {
+    const Cell* cell = cell_grid_at(fx->grid, row, column);
     return (cell->attrs & CELL_ATTR_ITALIC) != 0
            && color_eq(cell->fg, theme_role_color(fx->ws->theme, THEME_ROLE_INLAY_HINT_FG));
 }
 
+/**
+ * assert that mouse hit-testing matches visible rendered glyphs.
+ */
 static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {
-    uint32_t checked = 0;
+    u32 checked = 0;
     const View* v = ws_view_const(fx->ws, id);
-    uint16_t gutter =
-        layout_gutter_width(ws_buffer_const(fx->ws, v->buffer)->buf, &v->cfg, text_area.w);
-    for (uint16_t row = text_area.y; row < text_area.y + text_area.h; row += 1U) {
-        for (uint16_t col = u16_from_u32((uint32_t)text_area.x + gutter);
-             col < text_area.x + text_area.w; col += 1U) {
+    u16 gutter = layout_gutter_width(ws_buffer_const(fx->ws, v->buffer)->buf, &v->cfg, text_area.w);
+    for (u16 row = text_area.y; row < text_area.y + text_area.h; row += 1U) {
+        for (u16 column = u16_from_u32(static_cast(u32, text_area.x) + gutter);
+             column < text_area.x + text_area.w; column += 1U) {
             fx_render(fx);
-            const Cell* cell = cell_grid_at(fx->grid, row, col);
+            const Cell* cell = cell_grid_at(fx->grid, row, column);
             ByteSlice glyph = cell_grid_cell_bytes(fx->grid, cell);
             bool real_glyph = glyph.len > 0 && !slice_eq(glyph, slice_from_cstr(" "))
-                              && !is_hint_cell(fx, row, col);
+                              && !is_hint_cell(fx, row, column);
             if (!real_glyph) {
                 continue;
             }
-            click_at(fx, 0, col, row);
+            click_at(fx, 0, column, row);
             TEST_ASSERT(fx->cursor.visible);
-            bool same_cell = fx->cursor.row == row && fx->cursor.col == col;
+            bool same_cell = fx->cursor.row == row && fx->cursor.col == column;
             bool wide_second =
-                col > text_area.x && fx->cursor.row == row && fx->cursor.col + 1U == col
-                && cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, col)).len == 0;
+                column > text_area.x && fx->cursor.row == row && fx->cursor.col + 1U == column
+                && cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, column)).len == 0;
             TEST_ASSERT(same_cell || wide_second);
             checked += 1U;
         }
@@ -911,14 +1071,20 @@ static void expect_clicks_match_render(Fx* fx, ViewId id, ViewRect text_area) {
     TEST_ASSERT(checked > 0);
 }
 
-static void add_hint(Fx* fx, uint64_t byte, const char* text) {
+/**
+ * append one inlay hint to the fixture document.
+ */
+static void add_hint(Fx* fx, u64 byte, const char* text) {
     LspHints* h = lsp_doc_hints_mut(fx_slot(fx)->lsp);
     TEST_ASSERT(lsp_hints_push(h, byte, slice_from_cstr(text)) == STATUS_OK);
 }
 
-static void test_clicks_agree_with_render_on_wrapped_hinted_wide_text(void) {
-    static const uint32_t SIZES[] = { 8, 13, 24, 40 };
-    for (uint32_t w = 0; w < sizeof(SIZES) / sizeof(SIZES[0]); w += 1U) {
+/**
+ * verify click hit-testing across wrapped, hinted, and wide rendered text.
+ */
+static void test_wrapped_render(void) {
+    static const u32 SIZES[] = { 8, 13, 24, 40 };
+    for (u32 w = 0; w < sizeof(SIZES) / sizeof(SIZES[0]); w += 1U) {
         Fx fx = { 0 };
         mouse_fixture(
             &fx,
@@ -936,13 +1102,16 @@ static void test_clicks_agree_with_render_on_wrapped_hinted_wide_text(void) {
         add_hint(&fx, 26, "[w]");
         lsp_ui_stamp_hints(fx.ws->lspui, lsp_doc_hints_mut(fx_slot(&fx)->lsp));
         fx_render(&fx);
-        ViewRect area = { 0, 0, u16_from_u32(SIZES[w]), u16_from_u32((uint32_t)TALL - 2U) };
+        ViewRect area = { 0, 0, u16_from_u32(SIZES[w]), u16_from_u32(static_cast(u32, TALL) - 2U) };
         expect_clicks_match_render(&fx, session_focus(fx.ws->session), area);
         fx_destroy(&fx);
     }
 }
 
-static void test_clicks_agree_with_render_with_tree_and_splits(void) {
+/**
+ * verify rendered click targets with a tree and split views.
+ */
+static void test_split_render(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
     tmp_write(&t, "a.txt", "a\n");
@@ -962,9 +1131,10 @@ static void test_clicks_agree_with_render_with_tree_and_splits(void) {
     ViewId a = session_focus(fx.ws->session);
     ViewId b = ws_view_cycle(fx.ws, a, true);
     ViewId order[2] = { a, b };
-    for (uint32_t i = 0; i < 2U; i += 1U) {
+    for (u32 i = 0; i < 2U; i += 1U) {
         const View* v = ws_view_const(fx.ws, order[i]);
-        ViewRect area = { v->rect.x, v->rect.y, v->rect.w, u16_from_u32((uint32_t)v->rect.h - 1U) };
+        u16 height = u16_from_u32(static_cast(u32, v->rect.h) - 1U);
+        ViewRect area = { v->rect.x, v->rect.y, v->rect.w, height };
         expect_clicks_match_render(&fx, order[i], area);
         TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), order[i]));
     }
@@ -972,10 +1142,13 @@ static void test_clicks_agree_with_render_with_tree_and_splits(void) {
     tmp_remove(&t);
 }
 
-static void test_drag_past_the_edge_autoscrolls(void) {
+/**
+ * verify dragging past the view edge auto-scrolls the selection.
+ */
+static void test_drag_scroll(void) {
     Fx fx = { 0 };
     char text[600] = { 0 };
-    for (uint32_t i = 0; i < 40U; i += 1U) {
+    for (u32 i = 0; i < 40U; i += 1U) {
         char line[16];
         test_fmt(line, sizeof(line), "line%02u\n", i);
         strcat(text, line);
@@ -983,7 +1156,7 @@ static void test_drag_past_the_edge_autoscrolls(void) {
     mouse_fixture(&fx, text, 10, 40);
     fx.now += CLICK_GAP_NS;
     press_at(&fx, 0, 2, 3);
-    uint64_t before = fx_view(&fx)->anchor.top_line_byte;
+    u64 before = fx_view(&fx)->anchor.top_line_byte;
     drag_to(&fx, 2, 9);
     fx_render(&fx);
     drag_to(&fx, 2, 9);
@@ -995,7 +1168,10 @@ static void test_drag_past_the_edge_autoscrolls(void) {
     fx_destroy(&fx);
 }
 
-static void test_wheel_in_picker_and_prompt_modes(void) {
+/**
+ * verify wheel input selects picker items and is ignored by the prompt.
+ */
+static void test_modal_wheel(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
     tmp_write(&t, "a.txt", "a\n");
@@ -1022,7 +1198,10 @@ static void test_wheel_in_picker_and_prompt_modes(void) {
     tmp_remove(&t);
 }
 
-static void test_mouse_keeps_only_the_focused_view_selection_in_normal_mode(void) {
+/**
+ * verify mouse focus changes leave only the focused view selection.
+ */
+static void test_focus_insert(void) {
     Fx fx = { 0 };
     mouse_fixture(&fx, "alpha beta\ngamma\n", TALL, 41);
     keys(&fx, ":vs<CR>");
@@ -1034,7 +1213,7 @@ static void test_mouse_keeps_only_the_focused_view_selection_in_normal_mode(void
     keys(&fx, "i");
     TEST_ASSERT(fx.ws->modal.mode == MODE_INSERT);
     const View* sv = ws_view_const(fx.ws, second);
-    click_at(&fx, 0, u16_from_u32((uint32_t)sv->rect.x + 2U), 0);
+    click_at(&fx, 0, u16_from_u32(static_cast(u32, sv->rect.x) + 2U), 0);
     TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), second));
     TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
     TEST_ASSERT(!fx_slot(&fx)->group_open);
@@ -1042,40 +1221,62 @@ static void test_mouse_keeps_only_the_focused_view_selection_in_normal_mode(void
 }
 
 typedef struct {
-    int32_t master;
+    i32 master;
 } Pty;
 
-static bool pty_open(Pty* pty, char* slave_name, uint64_t cap) {
+typedef struct {
+    u64 length;
+    i32 status;
+    bool skipped;
+} PtyResult;
+
+/**
+ * open a pseudo-terminal pair and return its slave path.
+ */
+static bool pty_open(Pty* pty, char* slave_name, u64 capacity) {
     pty->master = open("/dev/ptmx", O_RDWR | O_NOCTTY);
     if (pty->master < 0) {
         return false;
     }
-    int32_t unlock = 0;
-    uint32_t number = 0;
-    if (ioctl(pty->master, TIOCSPTLCK, &unlock) != 0
-        || ioctl(pty->master, TIOCGPTN, &number) != 0) {
+    i32 unlock = 0;
+    u32 number = 0;
+    if (ioctl(pty->master, TIOCSPTLCK, &unlock) != 0) {
         close(pty->master);
         return false;
     }
-    test_fmt(slave_name, cap, "/dev/pts/%u", number);
+    if (ioctl(pty->master, TIOCGPTN, &number) != 0) {
+        close(pty->master);
+        return false;
+    }
+    test_fmt(slave_name, capacity, "/dev/pts/%u", number);
     return true;
 }
 
-typedef enum : uint8_t {
+typedef enum : u8 {
     PTY_SCENARIO_EXIT = 0,
     PTY_SCENARIO_SUSPEND,
     PTY_SCENARIO_CRASH,
     PTY_SCENARIO_TOGGLE,
 } PtyScenario;
 
+/**
+ * run one terminal mouse-mode lifecycle in the child process.
+ */
 static void pty_child(const char* slave_name, PtyScenario scenario) {
     TEST_ASSERT(setsid() > 0);
-    int32_t slave = open(slave_name, O_RDWR);
+    i32 slave = open(slave_name, O_RDWR);
     TEST_ASSERT(slave >= 0);
     TEST_ASSERT(ioctl(slave, TIOCSCTTY, 0) == 0);
     TtySession* tty = nullptr;
-    if (tty_create(allocator_heap(), &tty) != STATUS_OK || tty_open(tty) != STATUS_OK
-        || tty_set_mouse(tty, true) != STATUS_OK) {
+    if (tty_create(test_allocator(), &tty) != STATUS_OK) {
+        tty_destroy(tty);
+        _exit(10);
+    }
+    if (tty_open(tty) != STATUS_OK) {
+        tty_destroy(tty);
+        _exit(10);
+    }
+    if (tty_set_mouse(tty, true) != STATUS_OK) {
         tty_destroy(tty);
         _exit(10);
     }
@@ -1094,8 +1295,15 @@ static void pty_child(const char* slave_name, PtyScenario scenario) {
         raise(SIGSEGV);
         _exit(12);
     case PTY_SCENARIO_TOGGLE:
-        if (tty_set_mouse(tty, false) != STATUS_OK || tty_set_mouse(tty, false) != STATUS_OK
-            || tty_set_mouse(tty, true) != STATUS_OK) {
+        if (tty_set_mouse(tty, false) != STATUS_OK) {
+            tty_destroy(tty);
+            _exit(13);
+        }
+        if (tty_set_mouse(tty, false) != STATUS_OK) {
+            tty_destroy(tty);
+            _exit(13);
+        }
+        if (tty_set_mouse(tty, true) != STATUS_OK) {
             tty_destroy(tty);
             _exit(13);
         }
@@ -1105,22 +1313,25 @@ static void pty_child(const char* slave_name, PtyScenario scenario) {
     _exit(14);
 }
 
-static uint64_t pty_collect(const Pty* pty, pid_t child, char* out, uint64_t cap) {
-    uint64_t len = 0;
-    int32_t status = 0;
+/**
+ * collect terminal output while observing child completion.
+ */
+static u64 pty_collect(const Pty* pty, pid_t child, char* out, u64 capacity) {
+    u64 len = 0;
+    i32 status = 0;
     bool done = false;
-    for (uint32_t spin = 0; spin < 400U && !done; spin += 1U) {
+    for (u32 spin = 0; spin < 400U && !done; spin += 1U) {
         pid_t waited = waitpid(child, &status, WNOHANG | WUNTRACED);
         if (waited == child && WIFSTOPPED(status)) {
             kill(child, SIGCONT);
         } else if (waited == child) {
             done = true;
         }
-        int64_t n = 0;
-        int32_t flags = fcntl(pty->master, F_GETFL, 0);
+        i64 n = 0;
+        i32 flags = fcntl(pty->master, F_GETFL, 0);
         fcntl(pty->master, F_SETFL, flags | O_NONBLOCK);
-        while ((n = read(pty->master, out + len, cap - len - 1U)) > 0) {
-            len += (uint64_t)n;
+        while ((n = read(pty->master, out + len, capacity - len - 1U)) > 0) {
+            len += static_cast(u64, n);
         }
         if (!done) {
             struct timespec nap = { .tv_sec = 0, .tv_nsec = 5000000 };
@@ -1132,10 +1343,13 @@ static uint64_t pty_collect(const Pty* pty, pid_t child, char* out, uint64_t cap
     return len;
 }
 
-static const char* find_seq(const char* hay, uint64_t len, const char* needle, uint32_t nth) {
-    uint64_t n = strlen(needle);
-    uint32_t seen = 0;
-    for (uint64_t i = 0; i + n <= len; i += 1U) {
+/**
+ * find the requested occurrence of a byte sequence in captured output.
+ */
+static const char* find_seq(const char* hay, u64 length, const char* needle, u32 nth) {
+    u64 n = strlen(needle);
+    u32 seen = 0;
+    for (u64 i = 0; i + n <= length; i += 1U) {
         if (memcmp(hay + i, needle, n) == 0) {
             if (seen == nth) {
                 return hay + i;
@@ -1146,18 +1360,14 @@ static const char* find_seq(const char* hay, uint64_t len, const char* needle, u
     return nullptr;
 }
 
-static void run_pty_scenario(
-    PtyScenario scenario,
-    char* out,
-    uint64_t cap,
-    uint64_t* out_len,
-    int32_t* out_status,
-    bool* out_skipped
-) {
+/**
+ * run one isolated terminal lifecycle and collect its output.
+ */
+static void run_pty_scenario(PtyScenario scenario, char* out, u64 capacity, PtyResult* result) {
     Pty pty = { 0 };
     char slave_name[64];
-    *out_skipped = !pty_open(&pty, slave_name, sizeof(slave_name));
-    if (*out_skipped) {
+    result->skipped = !pty_open(&pty, slave_name, sizeof(slave_name));
+    if (result->skipped) {
         return;
     }
     pid_t child = fork();
@@ -1165,82 +1375,125 @@ static void run_pty_scenario(
     if (child == 0) {
         pty_child(slave_name, scenario);
     }
-    *out_len = pty_collect(&pty, child, out, cap);
-    int32_t status = 0;
-    (void)waitpid(child, &status, WNOHANG);
-    *out_status = status;
+    result->length = pty_collect(&pty, child, out, capacity);
+    i32 status = 0;
+    waitpid(child, &status, WNOHANG);
+    result->status = status;
     close(pty.master);
 }
 
-static void test_terminal_mode_sequences_on_start_exit_suspend_crash(void) {
-    char out[4096];
-    uint64_t len = 0;
-    int32_t status = 0;
-    bool skipped = false;
-    run_pty_scenario(PTY_SCENARIO_EXIT, out, sizeof(out), &len, &status, &skipped);
-    if (skipped) {
+/**
+ * capture terminal output for one scenario or report that no pseudo-terminal exists.
+ */
+static bool pty_capture(PtyScenario scenario, char* out, u64 capacity, PtyResult* result) {
+    run_pty_scenario(scenario, out, capacity, result);
+    if (result->skipped) {
         fprintf(stderr, "SKIP: no pseudo-terminal available\n");
-        return;
+        return false;
     }
-    const char* on = find_seq(out, len, "\x1b[?1000h\x1b[?1002h\x1b[?1006h", 0);
-    const char* off = find_seq(out, len, "\x1b[?1006l\x1b[?1002l\x1b[?1000l", 0);
-    TEST_ASSERT(on != nullptr && off != nullptr && on < off);
-    const char* leave = find_seq(out, len, "\x1b[?1049l", 0);
-    TEST_ASSERT(leave != nullptr && off < leave);
-
-    run_pty_scenario(PTY_SCENARIO_SUSPEND, out, sizeof(out), &len, &status, &skipped);
-    on = find_seq(out, len, "\x1b[?1006h", 0);
-    const char* suspend_off = find_seq(out, len, "\x1b[?1006l", 0);
-    const char* resume_on = find_seq(out, len, "\x1b[?1006h", 1);
-    const char* final_off = find_seq(out, len, "\x1b[?1006l", 1);
-    TEST_ASSERT(on != nullptr && suspend_off != nullptr && resume_on != nullptr);
-    TEST_ASSERT(on < suspend_off && suspend_off < resume_on && resume_on < final_off);
-
-    run_pty_scenario(PTY_SCENARIO_CRASH, out, sizeof(out), &len, &status, &skipped);
-    on = find_seq(out, len, "\x1b[?1006h", 0);
-    off = find_seq(out, len, "\x1b[?1006l\x1b[?1002l\x1b[?1000l", 0);
-    TEST_ASSERT(on != nullptr && off != nullptr && on < off);
-
-    run_pty_scenario(PTY_SCENARIO_TOGGLE, out, sizeof(out), &len, &status, &skipped);
-    TEST_ASSERT(find_seq(out, len, "\x1b[?1000h", 0) != nullptr);
-    TEST_ASSERT(find_seq(out, len, "\x1b[?1000l", 0) != nullptr);
-    TEST_ASSERT(find_seq(out, len, "\x1b[?1000h", 1) != nullptr);
-    TEST_ASSERT(find_seq(out, len, "\x1b[?1000l", 1) != nullptr);
-    TEST_ASSERT(find_seq(out, len, "\x1b[?1000h", 2) == nullptr);
+    return true;
 }
 
+/**
+ * verify terminal mouse modes are disabled before leaving the alternate screen.
+ */
+static void test_terminal_exit(void) {
+    char out[4096];
+    PtyResult result = { 0 };
+    if (!pty_capture(PTY_SCENARIO_EXIT, out, sizeof(out), &result)) {
+        return;
+    }
+    const char* on = find_seq(out, result.length, "\x1b[?1000h\x1b[?1002h\x1b[?1006h", 0);
+    const char* off = find_seq(out, result.length, "\x1b[?1006l\x1b[?1002l\x1b[?1000l", 0);
+    TEST_ASSERT(on != nullptr && off != nullptr && on < off);
+    const char* leave = find_seq(out, result.length, "\x1b[?1049l", 0);
+    TEST_ASSERT(leave != nullptr && off < leave);
+}
+
+/**
+ * verify suspend and resume restore terminal mouse modes in order.
+ */
+static void test_terminal_suspend(void) {
+    char out[4096];
+    PtyResult result = { 0 };
+    if (!pty_capture(PTY_SCENARIO_SUSPEND, out, sizeof(out), &result)) {
+        return;
+    }
+    const char* on = find_seq(out, result.length, "\x1b[?1006h", 0);
+    const char* suspend_off = find_seq(out, result.length, "\x1b[?1006l", 0);
+    const char* resume_on = find_seq(out, result.length, "\x1b[?1006h", 1);
+    const char* final_off = find_seq(out, result.length, "\x1b[?1006l", 1);
+    TEST_ASSERT(on != nullptr && suspend_off != nullptr && resume_on != nullptr);
+    TEST_ASSERT(on < suspend_off && suspend_off < resume_on && resume_on < final_off);
+}
+
+/**
+ * verify a crash restores terminal mouse modes.
+ */
+static void test_terminal_crash(void) {
+    char out[4096];
+    PtyResult result = { 0 };
+    if (!pty_capture(PTY_SCENARIO_CRASH, out, sizeof(out), &result)) {
+        return;
+    }
+    const char* on = find_seq(out, result.length, "\x1b[?1006h", 0);
+    const char* off = find_seq(out, result.length, "\x1b[?1006l\x1b[?1002l\x1b[?1000l", 0);
+    TEST_ASSERT(on != nullptr && off != nullptr && on < off);
+}
+
+/**
+ * verify toggling terminal mouse modes emits each enable and disable once.
+ */
+static void test_terminal_toggle(void) {
+    char out[4096];
+    PtyResult result = { 0 };
+    if (!pty_capture(PTY_SCENARIO_TOGGLE, out, sizeof(out), &result)) {
+        return;
+    }
+    TEST_ASSERT(find_seq(out, result.length, "\x1b[?1000h", 0) != nullptr);
+    TEST_ASSERT(find_seq(out, result.length, "\x1b[?1000l", 0) != nullptr);
+    TEST_ASSERT(find_seq(out, result.length, "\x1b[?1000h", 1) != nullptr);
+    TEST_ASSERT(find_seq(out, result.length, "\x1b[?1000l", 1) != nullptr);
+    TEST_ASSERT(find_seq(out, result.length, "\x1b[?1000h", 2) == nullptr);
+}
+
+/**
+ * register and run the mouse conformance cases.
+ */
 int main(void) {
     const TestCase cases[] = {
-        { "parser_decodes_sgr_mouse", test_parser_decodes_sgr_mouse },
-        { "parser_drops_malformed_mouse", test_parser_drops_malformed_mouse },
+        { "parser_decodes_sgr_mouse", test_sgr_decode },
+        { "parser_drops_malformed_mouse", test_bad_mouse },
         { "parser_mouse_fuzz", test_parser_mouse_fuzz },
-        { "ignored_out_of_grid_or_disabled",
-          test_mouse_events_are_ignored_out_of_grid_or_disabled },
-        { "click_places_cursor", test_click_places_cursor_at_every_width },
-        { "click_gutter_wide", test_click_with_line_numbers_and_wide_chars },
-        { "drag_extends", test_drag_extends_selection_both_directions },
-        { "double_click_and_alt_click", test_double_click_selects_word_and_alt_click_adds_cursor },
-        { "click_in_insert", test_click_in_insert_mode_commits_and_moves },
-        { "wheel_scrolls", test_wheel_scrolls_without_losing_the_cursor },
-        { "wheel_wrapped", test_wheel_scrolls_wrapped_lines_in_rows },
-        { "wheel_other_view", test_wheel_targets_the_view_under_the_pointer },
-        { "click_focuses_view", test_click_focuses_the_view_under_the_pointer },
-        { "border_drag", test_split_border_drag_resizes },
-        { "edge_drag", test_horizontal_split_edge_drag_resizes },
-        { "picker_click", test_picker_click_selects_and_double_click_accepts },
-        { "tabline_click", test_tabline_click_focus_and_close },
-        { "tree_click", test_tree_click_selects_and_opens },
-        { "completion_popup_click", test_completion_popup_click_selects_and_double_click_accepts },
-        { "prompt_popup_click", test_command_prompt_popup_click },
-        { "statusline_diag_click", test_statusline_diag_click_opens_diagnostics },
-        { "dirty_tab_close", test_dirty_tab_close_needs_a_second_click },
-        { "clicks_agree_with_render", test_clicks_agree_with_render_on_wrapped_hinted_wide_text },
-        { "clicks_with_tree_and_splits", test_clicks_agree_with_render_with_tree_and_splits },
-        { "drag_autoscroll", test_drag_past_the_edge_autoscrolls },
-        { "wheel_picker_prompt", test_wheel_in_picker_and_prompt_modes },
-        { "click_leaves_insert", test_mouse_keeps_only_the_focused_view_selection_in_normal_mode },
-        { "terminal_mode_sequences", test_terminal_mode_sequences_on_start_exit_suspend_crash },
+        { "ignored_out_of_grid_or_disabled", test_mouse_ignored },
+        { "click_places_cursor", test_click_cursor },
+        { "click_gutter_wide", test_click_gutter },
+        { "drag_extends", test_drag_select },
+        { "double_click_and_alt_click", test_double_alt },
+        { "click_in_insert", test_insert_click },
+        { "wheel_scrolls", test_wheel_cursor },
+        { "wheel_wrapped", test_wheel_wrapped },
+        { "wheel_other_view", test_wheel_target },
+        { "click_focuses_view", test_click_focus },
+        { "border_drag", test_border_drag },
+        { "edge_drag", test_edge_drag },
+        { "picker_click", test_picker_click },
+        { "tabline_click", test_tabline_click },
+        { "tree_click", test_tree_click },
+        { "completion_popup_click", test_completion_click },
+        { "prompt_popup_click", test_prompt_click },
+        { "statusline_diag_click", test_diag_click },
+        { "dirty_tab_close", test_dirty_close },
+        { "clicks_agree_with_render", test_wrapped_render },
+        { "clicks_with_tree_and_splits", test_split_render },
+        { "drag_autoscroll", test_drag_scroll },
+        { "wheel_picker_prompt", test_modal_wheel },
+        { "click_leaves_insert", test_focus_insert },
+        { "terminal_exit", test_terminal_exit },
+        { "terminal_suspend", test_terminal_suspend },
+        { "terminal_crash", test_terminal_crash },
+        { "terminal_toggle", test_terminal_toggle },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

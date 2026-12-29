@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -238,7 +238,7 @@ static void test_consumption_and_errors(void) {
 /**
  * verify inactive overlays are skipped and dismiss_top targets only highest active dismissible.
  */
-static void test_active_filter_and_dismiss(void) {
+static void test_active_dismiss(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* frame = nullptr;
@@ -283,7 +283,7 @@ static void test_active_filter_and_dismiss(void) {
 /**
  * verify invalid registration rejections and count/info_at introspection.
  */
-static void test_introspection_and_validation(void) {
+static void test_overlay_introspect(void) {
     TEST_ASSERT(overlay_stack_count(nullptr) == 0U);
     OverlayInfo empty = overlay_stack_info_at(nullptr, 0U);
     TEST_ASSERT(empty.name == nullptr && empty.priority == 0 && !empty.active);
@@ -420,8 +420,8 @@ int main(void) {
     const TestCase cases[] = {
         { "priority_order", test_priority_order },
         { "consumption_and_errors", test_consumption_and_errors },
-        { "active_filter_and_dismiss", test_active_filter_and_dismiss },
-        { "introspection_and_validation", test_introspection_and_validation },
+        { "active_filter_and_dismiss", test_active_dismiss },
+        { "introspection_and_validation", test_overlay_introspect },
         { "oom_sweep", test_oom_sweep },
         { "workspace_integration", test_workspace_integration },
     };

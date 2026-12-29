@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-07
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/arena.h"
 #include "core/byte_buffer.h"
@@ -18,46 +18,53 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-static void write_file_bytes(const char* path, const char* data) {
+/** write text bytes to a fixture path and fail the test on I/O errors. */
+static void write_bytes(const char* path, const char* data) {
     FILE* f = fopen(path, "wb");
     TEST_ASSERT(f != nullptr);
-    size_t len = strlen(data);
+    usize len = strlen(data);
     TEST_ASSERT(len == 0 || fwrite(data, 1, len, f) == len);
     TEST_ASSERT(fclose(f) == 0);
 }
 
+/** create an empty buffer owned by the test allocator. */
 static ByteBuffer* make_buf(void) {
     ByteBuffer* buf = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &buf) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &buf) == STATUS_OK);
     return buf;
 }
 
-static const char* cstr_of(const ByteBuffer* buf) {
-    return (const char*)byte_buffer_data(buf);
+/** expose a nul-terminated buffer as a C string. */
+static const char* cstr_of(const ByteBuffer* buffer) {
+    return static_cast(const char*, byte_buffer_data(buffer));
 }
 
-static void append_nul(ByteBuffer* buf) {
-    TEST_ASSERT(byte_buffer_append(buf, slice_from_parts((const uint8_t*)"", 1)) == STATUS_OK);
+/** append a nul byte to a caller-owned buffer. */
+static void append_nul(ByteBuffer* buffer) {
+    ByteSlice nul = slice_from_parts(static_cast(const u8*, ""), 1U);
+    TEST_ASSERT(byte_buffer_append(buffer, nul) == STATUS_OK);
 }
 
-static void join_cstr(ByteBuffer* out, const ByteBuffer* dir, const char* rel) {
+/** build a nul-terminated path from a directory and relative name. */
+static void join_cstr(ByteBuffer* out, const ByteBuffer* directory, const char* rel) {
     byte_buffer_clear(out);
-    TEST_ASSERT(byte_buffer_append(out, byte_buffer_slice(dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, byte_buffer_slice(directory)) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(out, SLICE_LIT("/")) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(rel)) == STATUS_OK);
     append_nul(out);
     TEST_ASSERT(byte_buffer_resize(out, byte_buffer_length(out) - 1U) == STATUS_OK);
 }
 
-static void make_temp_dir_heap(Arena* scratch, ByteBuffer* out) {
+/** populate out with a fresh temporary directory path. */
+static void make_temp_dir(Arena* scratch, ByteBuffer* out) {
     byte_buffer_clear(out);
     TEST_ASSERT(fs_temp_dir(scratch, out) == STATUS_OK);
 }
 
+/** create a temporary directory at parent/name. */
 static void make_subdir(
     Arena* scratch,
     const ByteBuffer* parent,
@@ -66,55 +73,141 @@ static void make_subdir(
 ) {
     join_cstr(out, parent, name);
     ByteBuffer* tmp = make_buf();
-    make_temp_dir_heap(scratch, tmp);
+    make_temp_dir(scratch, tmp);
     TEST_ASSERT(
         fs_rename_replace(scratch, byte_buffer_slice(tmp), byte_buffer_slice(out)) == STATUS_OK
     );
     byte_buffer_destroy(tmp);
 }
 
-static bool picker_has_label(const PickerState* p, const char* want) {
+/** unlink and destroy every file path in fixture order. */
+static void clean_files(Arena* scratch, ByteBuffer* const files[], u32 count) {
+    for (u32 index = 0; index < count; index += 1U) {
+        TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(files[index])) == STATUS_OK);
+        byte_buffer_destroy(files[index]);
+    }
+}
+
+/** remove and destroy every directory path in fixture order. */
+static void clean_dirs(Arena* scratch, ByteBuffer* const dirs[], u32 count) {
+    for (u32 index = 0; index < count; index += 1U) {
+        TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dirs[index])) == STATUS_OK);
+        byte_buffer_destroy(dirs[index]);
+    }
+}
+
+/** destroy owned buffers without filesystem operations. */
+static void destroy_buffers(ByteBuffer* const buffers[], u32 count) {
+    for (u32 index = 0; index < count; index += 1U) {
+        byte_buffer_destroy(buffers[index]);
+    }
+}
+
+/** write identical fixture text to each path in order. */
+static void write_files(ByteBuffer* const files[], u32 count, const char* text) {
+    for (u32 index = 0; index < count; index += 1U) {
+        write_bytes(cstr_of(files[index]), text);
+    }
+}
+
+/** report whether picker contains the requested label. */
+static bool picker_has_label(const PickerState* picker, const char* want) {
     ByteSlice target = slice_from_cstr(want);
-    uint32_t count = picker_item_count(p);
-    for (uint32_t i = 0; i < count; i += 1U) {
-        if (slice_eq(picker_item_label(p, picker_item_at(p, i)), target)) {
+    u32 count = picker_item_count(picker);
+    for (u32 index = 0; index < count; index += 1U) {
+        if (slice_eq(picker_item_label(picker, picker_item_at(picker, index)), target)) {
             return true;
         }
     }
     return false;
 }
 
-static int32_t match_rank_of(const PickerState* p, const char* want) {
+/** return the match rank for a label, or -1 when it is absent. */
+static i32 match_rank_of(const PickerState* picker, const char* want) {
     ByteSlice target = slice_from_cstr(want);
-    uint32_t count = picker_match_count(p);
-    for (uint32_t i = 0; i < count; i += 1U) {
-        const PickerMatch* m = picker_match_at(p, i);
-        if (slice_eq(picker_item_label(p, picker_item_at(p, m->item_idx)), target)) {
-            return i32_from_u64(i);
+    u32 count = picker_match_count(picker);
+    for (u32 index = 0; index < count; index += 1U) {
+        const PickerMatch* match = picker_match_at(picker, index);
+        if (slice_eq(picker_item_label(picker, picker_item_at(picker, match->item_idx)), target)) {
+            return i32_from_u32(index);
         }
     }
     return -1;
 }
 
-static bool row_contains(const Fx* fx, uint16_t row, const char* needle) {
-    uint8_t text[256];
-    uint64_t len = 0;
-    for (uint16_t c = 0; c < fx->ws->view_dims.cols && len < sizeof(text); c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
-        text[len] = b.len == 1U ? b.ptr[0] : '?';
+/** report whether a rendered row contains an ASCII substring. */
+static bool row_contains(const Fx* fx, u16 row, const char* needle) {
+    u8 text[256];
+    u64 len = 0;
+    for (u16 col = 0; col < fx->ws->view_dims.cols && len < sizeof(text); col += 1U) {
+        ByteSlice bytes = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, col));
+        if (bytes.len == 1U) {
+            text[len] = bytes.ptr[0];
+        } else {
+            text[len] = '?';
+        }
         len += 1U;
     }
     ByteSlice hay = slice_from_parts(text, len);
     ByteSlice want = slice_from_cstr(needle);
-    for (uint64_t i = 0; i + want.len <= hay.len; i += 1U) {
-        if (slice_eq(slice_sub(hay, i, i + want.len), want)) {
+    for (u64 index = 0; index + want.len <= hay.len; index += 1U) {
+        if (slice_eq(slice_sub(hay, index, index + want.len), want)) {
             return true;
         }
     }
     return false;
 }
 
-static void test_file_discovery_skips_git_cache_and_symlink_cycles(void) {
+/** check discovery contents, labels, paths, and invalid roots. */
+static void check_discovery(Fx* fx, const ByteBuffer* root, const ByteBuffer* alpha) {
+    TEST_ASSERT(picker_open_files(fx->ws, fx->frame, byte_buffer_slice(root)) == STATUS_OK);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fx->ws->picker.kind == PICKER_FILES);
+    TEST_ASSERT(picker_item_count(&fx->ws->picker) == 4U);
+    TEST_ASSERT(picker_has_label(&fx->ws->picker, "alpha.c"));
+    TEST_ASSERT(picker_has_label(&fx->ws->picker, "link_file"));
+    TEST_ASSERT(picker_has_label(&fx->ws->picker, "sub/beta.c"));
+    TEST_ASSERT(picker_has_label(&fx->ws->picker, "sub/deep/gamma.txt"));
+    TEST_ASSERT(!picker_has_label(&fx->ws->picker, ".git/HEAD"));
+    TEST_ASSERT(!picker_has_label(&fx->ws->picker, ".cache/index"));
+    TEST_ASSERT(!picker_has_label(&fx->ws->picker, "loop/alpha.c"));
+    TEST_ASSERT(!picker_has_label(&fx->ws->picker, "link_sub/beta.c"));
+    TEST_ASSERT(!picker_has_label(&fx->ws->picker, "broken"));
+
+    const PickerItem* first = picker_item_at(&fx->ws->picker, 0U);
+    TEST_ASSERT(slice_eq(picker_item_label(&fx->ws->picker, first), slice_from_cstr("alpha.c")));
+    TEST_ASSERT(slice_eq(picker_item_path(&fx->ws->picker, first), byte_buffer_slice(alpha)));
+
+    keys(fx, "<Esc>");
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(
+        picker_open_files(fx->ws, fx->frame, slice_from_cstr("/tmp/novus-no-such-dir-9999"))
+        == STATUS_ERR_NOT_FOUND
+    );
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(
+        picker_open_files(fx->ws, fx->frame, byte_buffer_slice(alpha)) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL);
+}
+
+/** verify fuzzy-match byte positions across separators and utf-8 text. */
+static void check_match_positions(void) {
+    u32 positions[8] = { 0 };
+    u32 count = picker_match_positions(
+        slice_from_cstr("src/editor/picker.c"), slice_from_cstr("pic"), positions, 8U
+    );
+    TEST_ASSERT(count == 3U && positions[0] == 11U && positions[1] == 12U && positions[2] == 13U);
+    count = picker_match_positions(slice_from_cstr("a_b.c"), slice_from_cstr("ab"), positions, 8U);
+    TEST_ASSERT(count == 2U && positions[0] == 0U && positions[1] == 2U);
+    count = picker_match_positions(
+        slice_from_cstr("a/\xC3\xA9.c"), slice_from_cstr("\xC3\xA9"), positions, 8U
+    );
+    TEST_ASSERT(count == 1U && positions[0] == 2U);
+}
+
+/** verify discovery filters metadata directories and cyclic or broken links. */
+static void test_file_discovery(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* dir = make_buf();
@@ -132,7 +225,7 @@ static void test_file_discovery_skips_git_cache_and_symlink_cycles(void) {
     ByteBuffer* ln_file = make_buf();
     ByteBuffer* ln_broken = make_buf();
 
-    make_temp_dir_heap(scratch, dir);
+    make_temp_dir(scratch, dir);
     make_subdir(scratch, dir, "sub", sub);
     make_subdir(scratch, sub, "deep", deep);
     make_subdir(scratch, dir, ".git", git_dir);
@@ -148,11 +241,11 @@ static void test_file_discovery_skips_git_cache_and_symlink_cycles(void) {
     join_cstr(ln_file, dir, "link_file");
     join_cstr(ln_broken, dir, "broken");
 
-    write_file_bytes(cstr_of(f_alpha), "alpha\n");
-    write_file_bytes(cstr_of(f_beta), "beta\n");
-    write_file_bytes(cstr_of(f_gamma), "gamma\n");
-    write_file_bytes(cstr_of(f_git), "ref: refs/heads/main\n");
-    write_file_bytes(cstr_of(f_cache), "cached\n");
+    write_bytes(cstr_of(f_alpha), "alpha\n");
+    write_bytes(cstr_of(f_beta), "beta\n");
+    write_bytes(cstr_of(f_gamma), "gamma\n");
+    write_bytes(cstr_of(f_git), "ref: refs/heads/main\n");
+    write_bytes(cstr_of(f_cache), "cached\n");
 
     TEST_ASSERT(
         fs_create_symlink(scratch, SLICE_LIT("."), byte_buffer_slice(ln_loop)) == STATUS_OK
@@ -170,72 +263,20 @@ static void test_file_discovery_skips_git_cache_and_symlink_cycles(void) {
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 16, 60);
-    TEST_ASSERT(picker_open_files(fx.ws, fx.frame, byte_buffer_slice(dir)) == STATUS_OK);
-    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws->picker.kind == PICKER_FILES);
-    TEST_ASSERT(picker_item_count(&fx.ws->picker) == 4U);
-    TEST_ASSERT(picker_has_label(&fx.ws->picker, "alpha.c"));
-    TEST_ASSERT(picker_has_label(&fx.ws->picker, "link_file"));
-    TEST_ASSERT(picker_has_label(&fx.ws->picker, "sub/beta.c"));
-    TEST_ASSERT(picker_has_label(&fx.ws->picker, "sub/deep/gamma.txt"));
-    TEST_ASSERT(!picker_has_label(&fx.ws->picker, ".git/HEAD"));
-    TEST_ASSERT(!picker_has_label(&fx.ws->picker, ".cache/index"));
-    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "loop/alpha.c"));
-    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "link_sub/beta.c"));
-    TEST_ASSERT(!picker_has_label(&fx.ws->picker, "broken"));
-
-    const PickerItem* first = picker_item_at(&fx.ws->picker, 0U);
-    TEST_ASSERT(slice_eq(picker_item_label(&fx.ws->picker, first), slice_from_cstr("alpha.c")));
-    TEST_ASSERT(slice_eq(picker_item_path(&fx.ws->picker, first), byte_buffer_slice(f_alpha)));
-
-    keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
-
-    TEST_ASSERT(
-        picker_open_files(fx.ws, fx.frame, slice_from_cstr("/tmp/novus-no-such-dir-9999"))
-        == STATUS_ERR_NOT_FOUND
-    );
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
-
-    TEST_ASSERT(
-        picker_open_files(fx.ws, fx.frame, byte_buffer_slice(f_alpha)) == STATUS_ERR_INVALID
-    );
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    check_discovery(&fx, dir, f_alpha);
 
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(ln_broken)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(ln_file)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(ln_sub)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(ln_loop)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f_cache)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f_git)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f_gamma)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f_beta)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f_alpha)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(cache_dir)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(git_dir)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(deep)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
-
-    byte_buffer_destroy(ln_broken);
-    byte_buffer_destroy(ln_file);
-    byte_buffer_destroy(ln_sub);
-    byte_buffer_destroy(ln_loop);
-    byte_buffer_destroy(f_cache);
-    byte_buffer_destroy(f_git);
-    byte_buffer_destroy(f_gamma);
-    byte_buffer_destroy(f_beta);
-    byte_buffer_destroy(f_alpha);
-    byte_buffer_destroy(cache_dir);
-    byte_buffer_destroy(git_dir);
-    byte_buffer_destroy(deep);
-    byte_buffer_destroy(sub);
-    byte_buffer_destroy(dir);
+    ByteBuffer* links[] = { ln_broken, ln_file, ln_sub, ln_loop };
+    ByteBuffer* files[] = { f_cache, f_git, f_gamma, f_beta, f_alpha };
+    ByteBuffer* dirs[] = { cache_dir, git_dir, deep, sub, dir };
+    clean_files(scratch, links, u32_from_u64(sizeof(links) / sizeof(links[0])));
+    clean_files(scratch, files, u32_from_u64(sizeof(files) / sizeof(files[0])));
+    clean_dirs(scratch, dirs, u32_from_u64(sizeof(dirs) / sizeof(dirs[0])));
     arena_destroy(scratch);
 }
 
-static void test_file_discovery_respects_gitignore(void) {
+/** verify discovery applies nested gitignore rules and exceptions. */
+static void test_file_gitignore(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* dir = make_buf();
@@ -243,11 +284,11 @@ static void test_file_discovery_respects_gitignore(void) {
     ByteBuffer* sub = make_buf();
     ByteBuffer* git_dir = make_buf();
     ByteBuffer* files[10];
-    for (uint32_t i = 0; i < 10U; i += 1U) {
+    for (u32 i = 0; i < 10U; i += 1U) {
         files[i] = make_buf();
     }
 
-    make_temp_dir_heap(scratch, dir);
+    make_temp_dir(scratch, dir);
     make_subdir(scratch, dir, "build", build_dir);
     make_subdir(scratch, dir, "sub", sub);
     make_subdir(scratch, dir, ".git", git_dir);
@@ -263,16 +304,16 @@ static void test_file_discovery_respects_gitignore(void) {
     join_cstr(files[8], sub, "subkeep.log");
     join_cstr(files[9], git_dir, "HEAD");
 
-    write_file_bytes(cstr_of(files[0]), "*.log\nbuild/\n!keep.log\n");
-    write_file_bytes(cstr_of(files[1]), "int main(void) { return 0; }\n");
-    write_file_bytes(cstr_of(files[2]), "ignored\n");
-    write_file_bytes(cstr_of(files[3]), "kept\n");
-    write_file_bytes(cstr_of(files[4]), "ignored build\n");
-    write_file_bytes(cstr_of(files[5]), "secret.txt\n!subkeep.log\n");
-    write_file_bytes(cstr_of(files[6]), "int app(void) { return 1; }\n");
-    write_file_bytes(cstr_of(files[7]), "secret\n");
-    write_file_bytes(cstr_of(files[8]), "subkept\n");
-    write_file_bytes(cstr_of(files[9]), "ref: refs/heads/main\n");
+    write_bytes(cstr_of(files[0]), "*.log\nbuild/\n!keep.log\n");
+    write_bytes(cstr_of(files[1]), "int main(void) { return 0; }\n");
+    write_bytes(cstr_of(files[2]), "ignored\n");
+    write_bytes(cstr_of(files[3]), "kept\n");
+    write_bytes(cstr_of(files[4]), "ignored build\n");
+    write_bytes(cstr_of(files[5]), "secret.txt\n!subkeep.log\n");
+    write_bytes(cstr_of(files[6]), "int app(void) { return 1; }\n");
+    write_bytes(cstr_of(files[7]), "secret\n");
+    write_bytes(cstr_of(files[8]), "subkept\n");
+    write_bytes(cstr_of(files[9]), "ref: refs/heads/main\n");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 16, 60);
@@ -291,33 +332,32 @@ static void test_file_discovery_respects_gitignore(void) {
 
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
-    for (uint32_t i = 0; i < 10U; i += 1U) {
-        TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(files[i])) == STATUS_OK);
-        byte_buffer_destroy(files[i]);
-    }
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(git_dir)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(build_dir)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
-    byte_buffer_destroy(git_dir);
-    byte_buffer_destroy(sub);
-    byte_buffer_destroy(build_dir);
-    byte_buffer_destroy(dir);
+    clean_files(scratch, files, 10U);
+    ByteBuffer* dirs[] = { git_dir, sub, build_dir, dir };
+    clean_dirs(scratch, dirs, u32_from_u64(sizeof(dirs) / sizeof(dirs[0])));
     arena_destroy(scratch);
 }
 
-static void test_fuzzy_matching_and_ranking(void) {
+/** check case-sensitive exact and absent picker matches. */
+static void check_rank_case(Fx* fx) {
+    TEST_ASSERT(match_rank_of(&fx->ws->picker, "Foo.c") >= 0);
+    TEST_ASSERT(match_rank_of(&fx->ws->picker, "foo.c") == -1);
+    TEST_ASSERT(match_rank_of(&fx->ws->picker, "foobar.c") == -1);
+}
+
+/** verify fuzzy matches, ranking, and byte positions. */
+static void test_fuzzy_ranking(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* dir = make_buf();
     ByteBuffer* sub_foo = make_buf();
     ByteBuffer* sub_src = make_buf();
     ByteBuffer* files[8];
-    for (uint32_t i = 0; i < 8U; i += 1U) {
+    for (u32 i = 0; i < 8U; i += 1U) {
         files[i] = make_buf();
     }
 
-    make_temp_dir_heap(scratch, dir);
+    make_temp_dir(scratch, dir);
     make_subdir(scratch, dir, "foo", sub_foo);
     make_subdir(scratch, dir, "src", sub_src);
 
@@ -330,9 +370,7 @@ static void test_fuzzy_matching_and_ranking(void) {
     join_cstr(files[6], dir, "fooBar.c");
     join_cstr(files[7], dir, "Foo.c");
 
-    for (uint32_t i = 0; i < 8U; i += 1U) {
-        write_file_bytes(cstr_of(files[i]), "x\n");
-    }
+    write_files(files, 8U, "x\n");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 16, 60);
@@ -363,40 +401,47 @@ static void test_fuzzy_matching_and_ranking(void) {
 
     fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'u');
     keys(&fx, "Foo");
-    TEST_ASSERT(match_rank_of(&fx.ws->picker, "Foo.c") >= 0);
-    TEST_ASSERT(match_rank_of(&fx.ws->picker, "foo.c") == -1);
-    TEST_ASSERT(match_rank_of(&fx.ws->picker, "foobar.c") == -1);
+    check_rank_case(&fx);
     keys(&fx, "<Esc>");
 
-    uint32_t pos[8] = { 0 };
-    uint32_t n = picker_match_positions(
-        slice_from_cstr("src/editor/picker.c"), slice_from_cstr("pic"), pos, 8U
-    );
-    TEST_ASSERT(n == 3U && pos[0] == 11U && pos[1] == 12U && pos[2] == 13U);
-
-    n = picker_match_positions(slice_from_cstr("a_b.c"), slice_from_cstr("ab"), pos, 8U);
-    TEST_ASSERT(n == 2U && pos[0] == 0U && pos[1] == 2U);
-
-    n = picker_match_positions(
-        slice_from_cstr("a/\xC3\xA9.c"), slice_from_cstr("\xC3\xA9"), pos, 8U
-    );
-    TEST_ASSERT(n == 1U && pos[0] == 2U);
+    check_match_positions();
 
     fx_destroy(&fx);
-    for (uint32_t i = 0; i < 8U; i += 1U) {
-        TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(files[i])) == STATUS_OK);
-        byte_buffer_destroy(files[i]);
-    }
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub_src)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub_foo)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
-    byte_buffer_destroy(sub_src);
-    byte_buffer_destroy(sub_foo);
-    byte_buffer_destroy(dir);
+    clean_files(scratch, files, 8U);
+    ByteBuffer* dirs[] = { sub_src, sub_foo, dir };
+    clean_dirs(scratch, dirs, u32_from_u64(sizeof(dirs) / sizeof(dirs[0])));
     arena_destroy(scratch);
 }
 
-static void test_file_picker_interactive_open_split_and_cancel(void) {
+/** build a nul-terminated file-picker command for the given root. */
+static ByteBuffer* file_command(const ByteBuffer* root) {
+    ByteBuffer* command = make_buf();
+    TEST_ASSERT(byte_buffer_append(command, SLICE_LIT(":files ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, byte_buffer_slice(root)) == STATUS_OK);
+    append_nul(command);
+    return command;
+}
+
+/** query the file picker, edit its input, and cancel. */
+static void check_file_query(Fx* fx) {
+    keys(fx, " f");
+    TEST_ASSERT(fx->ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fx->ws->picker.kind == PICKER_FILES);
+    keys(fx, "abc<Left><BS>z<Home>q<End>");
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws->picker.query), slice_from_cstr("qazc")));
+    keys(fx, "<Left><Del>");
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws->picker.query), slice_from_cstr("qaz")));
+    fx_key(fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'w');
+    TEST_ASSERT(byte_buffer_length(fx->ws->picker.query) == 0U);
+    fx_paste(fx, "hello\nworld");
+    TEST_ASSERT(slice_eq(byte_buffer_slice(fx->ws->picker.query), slice_from_cstr("helloworld")));
+    fx_key(fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'c');
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL);
+    FX_TEXT(fx, "first\n");
+}
+
+/** verify file opening, splits, query editing, and cancellation. */
+static void test_file_picker(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* dir = make_buf();
@@ -404,22 +449,19 @@ static void test_file_picker_interactive_open_split_and_cancel(void) {
     ByteBuffer* f1 = make_buf();
     ByteBuffer* f2 = make_buf();
     ByteBuffer* f3 = make_buf();
-    make_temp_dir_heap(scratch, dir);
+    make_temp_dir(scratch, dir);
     make_subdir(scratch, dir, "sub", sub);
     join_cstr(f1, dir, "one.txt");
     join_cstr(f2, sub, "two.txt");
     join_cstr(f3, sub, "three.txt");
-    write_file_bytes(cstr_of(f1), "first\n");
-    write_file_bytes(cstr_of(f2), "second\n");
-    write_file_bytes(cstr_of(f3), "third\n");
+    write_bytes(cstr_of(f1), "first\n");
+    write_bytes(cstr_of(f2), "second\n");
+    write_bytes(cstr_of(f3), "third\n");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "orig\n", 14, 60);
 
-    ByteBuffer* cmd = make_buf();
-    TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT(":files ")) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(dir)) == STATUS_OK);
-    append_nul(cmd);
+    ByteBuffer* cmd = file_command(dir);
 
     keys(&fx, cstr_of(cmd));
     keys(&fx, "<CR>");
@@ -445,66 +487,54 @@ static void test_file_picker_interactive_open_split_and_cancel(void) {
     TEST_ASSERT(ws_view_count(fx.ws) == 3U);
     FX_TEXT(&fx, "first\n");
 
-    keys(&fx, " f");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws->picker.kind == PICKER_FILES);
-    keys(&fx, "abc<Left><BS>z<Home>q<End>");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->picker.query), slice_from_cstr("qazc")));
-    keys(&fx, "<Left><Del>");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->picker.query), slice_from_cstr("qaz")));
-    fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'w');
-    TEST_ASSERT(byte_buffer_length(fx.ws->picker.query) == 0U);
-    fx_paste(&fx, "hello\nworld");
-    TEST_ASSERT(slice_eq(byte_buffer_slice(fx.ws->picker.query), slice_from_cstr("helloworld")));
-    fx_key(&fx, KEY_CODEPOINT, KEY_MOD_CTRL, 'c');
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
-    FX_TEXT(&fx, "first\n");
+    check_file_query(&fx);
 
     byte_buffer_destroy(cmd);
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f3)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f2)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f1)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(sub)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
-    byte_buffer_destroy(f3);
-    byte_buffer_destroy(f2);
-    byte_buffer_destroy(f1);
-    byte_buffer_destroy(sub);
-    byte_buffer_destroy(dir);
+    ByteBuffer* files[] = { f3, f2, f1 };
+    ByteBuffer* dirs[] = { sub, dir };
+    clean_files(scratch, files, 3U);
+    clean_dirs(scratch, dirs, 2U);
     arena_destroy(scratch);
 }
 
-static void test_buffer_picker_dirty_and_unnamed(void) {
+/** open two edited files and dirty both buffers. */
+static void open_dirty_pair(Fx* fx, const ByteBuffer* first, const ByteBuffer* second) {
+    ByteBuffer* first_cmd = make_buf();
+    ByteBuffer* second_cmd = make_buf();
+    TEST_ASSERT(byte_buffer_append(first_cmd, SLICE_LIT(":e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(first_cmd, byte_buffer_slice(first)) == STATUS_OK);
+    append_nul(first_cmd);
+    TEST_ASSERT(byte_buffer_append(second_cmd, SLICE_LIT(":e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(second_cmd, byte_buffer_slice(second)) == STATUS_OK);
+    append_nul(second_cmd);
+    keys(fx, cstr_of(first_cmd));
+    keys(fx, "<CR>");
+    keys(fx, cstr_of(second_cmd));
+    keys(fx, "<CR>");
+    keys(fx, "i*<Esc>");
+    ByteBuffer* commands[] = { second_cmd, first_cmd };
+    destroy_buffers(commands, 2U);
+}
+
+/** verify buffer labels, navigation, opening, and unnamed buffers. */
+static void test_buffer_picker(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* dir = make_buf();
     ByteBuffer* f1 = make_buf();
     ByteBuffer* f2 = make_buf();
-    make_temp_dir_heap(scratch, dir);
+    make_temp_dir(scratch, dir);
     join_cstr(f1, dir, "alpha.txt");
     join_cstr(f2, dir, "beta.txt");
-    write_file_bytes(cstr_of(f1), "alpha\n");
-    write_file_bytes(cstr_of(f2), "beta\n");
+    write_bytes(cstr_of(f1), "alpha\n");
+    write_bytes(cstr_of(f2), "beta\n");
 
     Fx fx = { 0 };
     fx_init_sized(&fx, "scratch\n", 14, 70);
     keys(&fx, "i!<Esc>");
 
-    ByteBuffer* e1 = make_buf();
-    ByteBuffer* e2 = make_buf();
-    TEST_ASSERT(byte_buffer_append(e1, SLICE_LIT(":e ")) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(e1, byte_buffer_slice(f1)) == STATUS_OK);
-    append_nul(e1);
-    TEST_ASSERT(byte_buffer_append(e2, SLICE_LIT(":e ")) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(e2, byte_buffer_slice(f2)) == STATUS_OK);
-    append_nul(e2);
-
-    keys(&fx, cstr_of(e1));
-    keys(&fx, "<CR>");
-    keys(&fx, cstr_of(e2));
-    keys(&fx, "<CR>");
-    keys(&fx, "i*<Esc>");
+    open_dirty_pair(&fx, f1, f2);
 
     keys(&fx, " b");
     TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
@@ -542,32 +572,51 @@ static void test_buffer_picker_dirty_and_unnamed(void) {
     TEST_ASSERT(ws_view_count(fx.ws) == 2U);
     FX_TEXT(&fx, "*beta\n");
 
-    byte_buffer_destroy(e2);
-    byte_buffer_destroy(e1);
     fx_destroy(&fx);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f2)) == STATUS_OK);
-    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(f1)) == STATUS_OK);
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
-    byte_buffer_destroy(f2);
-    byte_buffer_destroy(f1);
-    byte_buffer_destroy(dir);
+    ByteBuffer* files[] = { f2, f1 };
+    clean_files(scratch, files, 2U);
+    ByteBuffer* dirs[] = { dir };
+    clean_dirs(scratch, dirs, 1U);
     arena_destroy(scratch);
 }
 
-static void test_picker_rendering_and_tiny_terminals(void) {
+/** verify that resizing to tiny dimensions keeps the visible cursor in bounds. */
+static void check_tiny_sizes(Fx* fx) {
+    const u16 sizes[][2] = {
+        { 4, 10 },
+        { 2, 7 },
+        { 1, 1 },
+        { 0, 0 },
+    };
+    for (u32 index = 0; index < 4U; index += 1U) {
+        u16 rows = sizes[index][0];
+        u16 cols = sizes[index][1];
+        cell_grid_destroy(fx->grid);
+        ws_resize(fx->ws, rows, cols);
+        TEST_ASSERT(cell_grid_create(test_allocator(), rows, cols, &fx->grid) == STATUS_OK);
+        fx_render(fx);
+        if (rows > 0U && cols > 0U) {
+            TEST_ASSERT(fx->cursor.visible);
+            TEST_ASSERT(fx->cursor.row < rows && fx->cursor.col < cols);
+        }
+    }
+}
+
+/** verify picker rendering, highlighting, scrolling, and tiny terminals. */
+static void test_picker_render(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* dir = make_buf();
     ByteBuffer* files[12];
-    for (uint32_t i = 0; i < 12U; i += 1U) {
+    for (u32 i = 0; i < 12U; i += 1U) {
         files[i] = make_buf();
     }
-    make_temp_dir_heap(scratch, dir);
-    for (uint32_t i = 0; i < 12U; i += 1U) {
+    make_temp_dir(scratch, dir);
+    for (u32 i = 0; i < 12U; i += 1U) {
         char name[32];
         snprintf(name, sizeof(name), "item_%02u.txt", i);
         join_cstr(files[i], dir, name);
-        write_file_bytes(cstr_of(files[i]), "body\n");
+        write_bytes(cstr_of(files[i]), "body\n");
     }
 
     Fx fx = { 0 };
@@ -579,10 +628,10 @@ static void test_picker_rendering_and_tiny_terminals(void) {
     fx_render(&fx);
     const Theme* theme = fx.ws->theme;
 
-    uint16_t box_w = 40U;
-    uint16_t box_h = 12U;
-    uint16_t box_x = 5U;
-    uint16_t box_y = 1U;
+    u16 box_w = 40U;
+    u16 box_h = 12U;
+    u16 box_x = 5U;
+    u16 box_y = 1U;
     TEST_ASSERT(fx_cell_is(&fx, box_y, box_x, "\xE2\x94\x8C"));
     TEST_ASSERT(fx_cell_is(&fx, box_y, u16_from_u32(box_x + box_w - 1U), "\xE2\x94\x90"));
     TEST_ASSERT(fx_cell_is(&fx, u16_from_u32(box_y + 2U), box_x, "\xE2\x94\x9C"));
@@ -593,8 +642,8 @@ static void test_picker_rendering_and_tiny_terminals(void) {
     TEST_ASSERT(fx.cursor.row == box_y + 1U);
     TEST_ASSERT(fx.cursor.col == box_x + 3U + 4U);
 
-    uint16_t first_row = u16_from_u32(box_y + 3U);
-    uint16_t second_row = u16_from_u32(box_y + 4U);
+    u16 first_row = u16_from_u32(box_y + 3U);
+    u16 second_row = u16_from_u32(box_y + 4U);
     const Cell* sel_cell = cell_grid_at(fx.grid, first_row, u16_from_u32(box_x + 2U));
     const Cell* unsel_cell = cell_grid_at(fx.grid, second_row, u16_from_u32(box_x + 2U));
     const Cell* match_cell = cell_grid_at(fx.grid, first_row, u16_from_u32(box_x + 3U));
@@ -609,47 +658,26 @@ static void test_picker_rendering_and_tiny_terminals(void) {
     TEST_ASSERT(fx.ws->picker.selected == 11U);
     TEST_ASSERT(fx.ws->picker.scroll_top > 0U);
 
-    const uint16_t tiny_sizes[][2] = {
-        { 4, 10 },
-        { 2, 7 },
-        { 1, 1 },
-        { 0, 0 },
-    };
-    for (uint32_t i = 0; i < 4U; i += 1U) {
-        uint16_t r = tiny_sizes[i][0];
-        uint16_t c = tiny_sizes[i][1];
-        cell_grid_destroy(fx.grid);
-        ws_resize(fx.ws, r, c);
-        TEST_ASSERT(cell_grid_create(allocator_heap(), r, c, &fx.grid) == STATUS_OK);
-        fx_render(&fx);
-        if (r > 0U && c > 0U) {
-            TEST_ASSERT(fx.cursor.visible);
-            TEST_ASSERT(fx.cursor.row < r && fx.cursor.col < c);
-        }
-    }
+    check_tiny_sizes(&fx);
 
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
-    for (uint32_t i = 0; i < 12U; i += 1U) {
-        TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(files[i])) == STATUS_OK);
-        byte_buffer_destroy(files[i]);
-    }
-    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(dir)) == STATUS_OK);
-    byte_buffer_destroy(dir);
+    clean_files(scratch, files, 12U);
+    ByteBuffer* dirs[] = { dir };
+    clean_dirs(scratch, dirs, 1U);
     arena_destroy(scratch);
 }
 
+/** register and run picker behavior tests. */
 int main(void) {
     static const TestCase cases[] = {
-        { "file_discovery_skips_git_cache_and_symlink_cycles",
-          test_file_discovery_skips_git_cache_and_symlink_cycles },
-        { "file_discovery_respects_gitignore", test_file_discovery_respects_gitignore },
-        { "fuzzy_matching_and_ranking", test_fuzzy_matching_and_ranking },
-        { "file_picker_interactive_open_split_and_cancel",
-          test_file_picker_interactive_open_split_and_cancel },
-        { "buffer_picker_dirty_and_unnamed", test_buffer_picker_dirty_and_unnamed },
-        { "picker_rendering_and_tiny_terminals", test_picker_rendering_and_tiny_terminals },
+        { "file_discovery_skips_git_cache_and_symlink_cycles", test_file_discovery },
+        { "file_discovery_respects_gitignore", test_file_gitignore },
+        { "fuzzy_matching_and_ranking", test_fuzzy_ranking },
+        { "file_picker_interactive_open_split_and_cancel", test_file_picker },
+        { "buffer_picker_dirty_and_unnamed", test_buffer_picker },
+        { "picker_rendering_and_tiny_terminals", test_picker_render },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

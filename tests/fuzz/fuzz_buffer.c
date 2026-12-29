@@ -154,7 +154,7 @@ static u64 flat_map_changes_forward(const ChangeSet* changes, u64 target, PosAss
  */
 static u64 flat_map_changes_inverse(const ChangeSet* changes, u64 target, PosAssoc assoc) {
     ChangeSet* inverted = nullptr;
-    TEST_ASSERT(change_set_invert(allocator_heap(), changes, &inverted) == STATUS_OK);
+    TEST_ASSERT(change_set_invert(test_allocator(), changes, &inverted) == STATUS_OK);
     u64 direct = change_map_pos(inverted, target, assoc);
     change_set_destroy(inverted);
     return direct;
@@ -202,7 +202,7 @@ static void verify_chunk_reassembly(const Buffer* buffer, ByteSlice ref) {
     u64 total = buffer_total_bytes(buffer);
     TEST_ASSERT(total == ref.len);
     ByteBuffer* read_buf = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &read_buf) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &read_buf) == STATUS_OK);
     TextSource source = buffer_text_source(buffer);
     u64 walk = 0U;
     while (walk < total) {
@@ -334,7 +334,7 @@ static void add_snapshot(ByteBuffer* snaps_buf, UndoId id, const ByteBuffer* tex
             snaps[index].id = id;
             snaps[index].alive = true;
             snaps[index].text = nullptr;
-            TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &snaps[index].text) == STATUS_OK);
+            TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &snaps[index].text) == STATUS_OK);
             TEST_ASSERT(
                 byte_buffer_append(snaps[index].text, byte_buffer_slice(text)) == STATUS_OK
             );
@@ -342,7 +342,7 @@ static void add_snapshot(ByteBuffer* snaps_buf, UndoId id, const ByteBuffer* tex
         }
     }
     RefSnapshot snap = { .id = id, .alive = true };
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &snap.text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &snap.text) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(snap.text, byte_buffer_slice(text)) == STATUS_OK);
     ByteSlice raw =
         slice_from_parts(reinterpret_cast(const u8*, &snap), static_cast(u64, sizeof(RefSnapshot)));
@@ -537,11 +537,11 @@ static void step_checkout(FuzzState* state) {
 static void run_seed(u64 seed) {
     u64 rng = seed;
     FuzzState state = { .rng = &rng };
-    TEST_ASSERT(buffer_create_empty(allocator_heap(), &state.buffer) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &state.ref_text) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &state.payload) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &state.snaps) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &state.steps) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &state.buffer) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &state.ref_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &state.payload) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &state.snaps) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &state.steps) == STATUS_OK);
     add_snapshot(state.snaps, undo_tree_current(buffer_undo_tree(state.buffer)), state.ref_text);
 
     for (u32 op = 0U; op < FUZZ_OPS_PER_SEED; op += 1U) {

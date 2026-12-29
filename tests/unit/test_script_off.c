@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/arena.h"
 #include "core/slice.h"
@@ -35,7 +35,7 @@ static void test_script_disabled(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-18
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/slice.h"
@@ -14,10 +14,8 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
-#include <string.h>
-
-static void test_hjkl_and_arrows(void) {
+/** checks directional motions and arrow aliases in normal mode. */
+static void test_hjkl_arrows(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc\ndef\nghi");
     FX_SELS(&fx, fwd(0, 1));
@@ -35,7 +33,8 @@ static void test_hjkl_and_arrows(void) {
     fx_destroy(&fx);
 }
 
-static void test_goal_column_survives_vertical_runs(void) {
+/** checks the preferred column across short and long lines. */
+static void test_goal_column(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abcdef\nx\nabcdef");
     keys(&fx, "lllljj");
@@ -45,6 +44,7 @@ static void test_goal_column_survives_vertical_runs(void) {
     fx_destroy(&fx);
 }
 
+/** checks word motions for small and big word classes. */
 static void test_word_motions(void) {
     Fx fx = { 0 };
     fx_init(&fx, "foo bar.baz qux");
@@ -63,7 +63,8 @@ static void test_word_motions(void) {
     fx_destroy(&fx);
 }
 
-static void test_find_and_till(void) {
+/** checks counted, forward, backward, find, and till motions. */
+static void test_find_till(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a,b,c,d");
     keys(&fx, "f,");
@@ -85,7 +86,8 @@ static void test_find_and_till(void) {
     fx_destroy(&fx);
 }
 
-static void test_find_pending_state_and_escape(void) {
+/** checks pending find state and cancellation by escape or motion. */
+static void test_find_pending(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a,b,c");
     keys(&fx, "f");
@@ -100,6 +102,7 @@ static void test_find_pending_state_and_escape(void) {
     fx_destroy(&fx);
 }
 
+/** checks motion counts, reset behavior, and overflow handling. */
 static void test_counts(void) {
     Fx fx = { 0 };
     fx_init(&fx, "0123456789abcdef\nline two\nline three\nline four");
@@ -125,6 +128,7 @@ static void test_counts(void) {
     fx_destroy(&fx);
 }
 
+/** checks goto prefixes, destinations, and invalid commands. */
 static void test_goto_prefix(void) {
     Fx fx = { 0 };
     fx_init(&fx, "  one\ntwo three\nfour");
@@ -153,7 +157,8 @@ static void test_goto_prefix(void) {
     fx_destroy(&fx);
 }
 
-static void test_goto_visual_rows(void) {
+/** checks visual row movement with wrapping and selection mode. */
+static void test_goto_rows(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "aaaaaaaaaabbbbbbbbbbcc\nxyz", 6, 10);
     keys(&fx, "lllgj");
@@ -171,7 +176,8 @@ static void test_goto_visual_rows(void) {
     fx_destroy(&fx);
 }
 
-static void test_select_mode_extends_and_escapes(void) {
+/** checks selection extension, escape, and delete behavior. */
+static void test_select_extend(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
     keys(&fx, "v");
@@ -195,7 +201,8 @@ static void test_select_mode_extends_and_escapes(void) {
     fx_destroy(&fx);
 }
 
-static void test_select_mode_prefixes_extend(void) {
+/** checks selection extension through pending command prefixes. */
+static void test_select_prefix(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\ncd\nef");
     keys(&fx, "vge");
@@ -206,6 +213,7 @@ static void test_select_mode_prefixes_extend(void) {
     fx_destroy(&fx);
 }
 
+/** checks line selection, repeated selection, and counted selection. */
 static void test_select_line(void) {
     Fx fx = { 0 };
     fx_init(&fx, "one\ntwo\nthree\nfour");
@@ -221,6 +229,7 @@ static void test_select_line(void) {
     fx_destroy(&fx);
 }
 
+/** checks selection commands and primary selection changes. */
 static void test_selection_commands(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab cd\nef gh");
@@ -254,7 +263,8 @@ static void test_selection_commands(void) {
     fx_destroy(&fx);
 }
 
-static void test_multi_selection_motion(void) {
+/** checks motion and collapse behavior across multiple selections. */
+static void test_multi_motion(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\ncd\nef");
     keys(&fx, "CCl");
@@ -266,7 +276,8 @@ static void test_multi_selection_motion(void) {
     fx_destroy(&fx);
 }
 
-static void test_delete_yank_paste(void) {
+/** checks delete, yank, paste, and register contents. */
+static void test_delete_yank(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
     keys(&fx, "wd");
@@ -284,7 +295,8 @@ static void test_delete_yank_paste(void) {
     fx_destroy(&fx);
 }
 
-static void test_delete_at_end_and_empty_buffer(void) {
+/** checks deletion at buffer end and pasting back into the emptied buffer. */
+static void test_delete_edges(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab");
     keys(&fx, "l");
@@ -301,6 +313,7 @@ static void test_delete_at_end_and_empty_buffer(void) {
     fx_destroy(&fx);
 }
 
+/** checks named register selection, reads, and writes. */
 static void test_named_registers(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab cd ef");
@@ -324,7 +337,8 @@ static void test_named_registers(void) {
     fx_destroy(&fx);
 }
 
-static void test_register_prefix_state_and_errors(void) {
+/** checks register prefix state and invalid register handling. */
+static void test_register_prefix(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     keys(&fx, "\"");
@@ -347,7 +361,8 @@ static void test_register_prefix_state_and_errors(void) {
     fx_destroy(&fx);
 }
 
-static void test_clipboard_register_and_fallback(void) {
+/** checks clipboard output, fallback, and newline-separated selections. */
+static void test_clipboard(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello");
     keys(&fx, "\"+y");
@@ -372,7 +387,8 @@ static void test_clipboard_register_and_fallback(void) {
     fx_destroy(&fx);
 }
 
-static void test_multi_selection_paste_distribution(void) {
+/** checks register distribution across multiple selections. */
+static void test_multi_paste(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a\nb\nc");
     keys(&fx, "CCy");
@@ -404,6 +420,7 @@ static void test_multi_selection_paste_distribution(void) {
     fx_destroy(&fx);
 }
 
+/** checks linewise paste before and after the current line. */
 static void test_linewise_paste(void) {
     Fx fx = { 0 };
     fx_init(&fx, "one\ntwo\nthree");
@@ -427,11 +444,8 @@ static void test_linewise_paste(void) {
     fx_destroy(&fx);
 }
 
-/*
- * verifies the ex command toggles a line comment on the selected source line.
- * the fixture begins with an unconfigured c language and expects its stock prefix.
- */
-static void test_toggle_comment_adds_prefix(void) {
+/** checks the default C comment prefix without a custom prefix. */
+static void test_comment_prefix(void) {
     Fx fx = { 0 };
     fx_init(&fx, "alpha");
     keys(&fx, ":set syntax c<CR>:toggle-comment<CR>");
@@ -439,11 +453,8 @@ static void test_toggle_comment_adds_prefix(void) {
     fx_destroy(&fx);
 }
 
-/*
- * keeps a blank CRLF line unchanged when toggling its comment state.
- * the raw fixture verifies that buffer line ranges preserve carriage returns.
- */
-static void test_toggle_comment_blank_crlf_line(void) {
+/** checks blank CRLF lines remain unchanged during comment toggling. */
+static void test_comment_blank_crlf(void) {
     Fx fx = { 0 };
     fx_init(&fx, "alpha\r\n\r\n    \r\nbeta");
     keys(&fx, ":set syntax c<CR>");
@@ -453,11 +464,8 @@ static void test_toggle_comment_blank_crlf_line(void) {
     fx_destroy(&fx);
 }
 
-/*
- * excludes a line when the selection ends at its first byte.
- * the endpoint is the start of the next logical line.
- */
-static void test_toggle_comment_exclusive_next_line(void) {
+/** checks an exclusive endpoint does not include the next line. */
+static void test_comment_endpoint(void) {
     Fx fx = { 0 };
     fx_init(&fx, "alpha\nbeta\ngamma");
     keys(&fx, ":set syntax c<CR>");
@@ -467,11 +475,8 @@ static void test_toggle_comment_exclusive_next_line(void) {
     fx_destroy(&fx);
 }
 
-/*
- * preserves a bare carriage return as content rather than treating it as a line ending.
- * only a carriage return immediately before line feed is excluded from comment handling.
- */
-static void test_toggle_comment_preserves_bare_cr(void) {
+/** checks a bare carriage return remains line content. */
+static void test_comment_bare_cr(void) {
     Fx fx = { 0 };
     fx_init(&fx, "alpha\rbeta");
     keys(&fx, ":set syntax c<CR>:toggle-comment<CR>");
@@ -479,16 +484,13 @@ static void test_toggle_comment_preserves_bare_cr(void) {
     fx_destroy(&fx);
 }
 
-/*
- * checks overlapping selections, backwards ranges, blank-line skipping, and one-step undo.
- * the two selections touch the same content line but it is edited only once.
- */
-static void test_toggle_comment_multiselect_undo(void) {
+/** checks overlapping selections, blank lines, and one-step undo. */
+static void test_comment_multi_undo(void) {
     Fx fx = { 0 };
     fx_init(&fx, "alpha\n\n beta\ngamma");
     keys(&fx, ":set syntax c<CR>");
     FX_SET(&fx, 0, fwd(0, 13), bwd(12, 7));
-    const uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
+    const u32 groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, ":toggle-comment<CR>");
     FX_TEXT(&fx, "// alpha\n\n // beta\ngamma");
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == groups + 1U);
@@ -499,10 +501,8 @@ static void test_toggle_comment_multiselect_undo(void) {
     fx_destroy(&fx);
 }
 
-/*
- * checks that custom prefixes override stock syntax and explicit empty prefixes disable it.
- */
-static void test_toggle_comment_custom_and_disabled_prefix(void) {
+/** checks custom comment prefixes and explicit prefix disabling. */
+static void test_comment_custom(void) {
     Fx fx = { 0 };
     fx_init(&fx, "alpha");
     keys(&fx, ":set syntax c<CR>");
@@ -517,10 +517,8 @@ static void test_toggle_comment_custom_and_disabled_prefix(void) {
     fx_destroy(&fx);
 }
 
-/*
- * verifies unsupported formats remain unchanged and report the missing prefix.
- */
-static void test_toggle_comment_without_prefix(void) {
+/** checks unsupported formats remain unchanged and report the missing prefix. */
+static void test_comment_missing(void) {
     Fx fx = { 0 };
     fx_init(&fx, "{\"key\": true}");
     keys(&fx, ":set syntax json<CR>:toggle-comment<CR>");
@@ -532,10 +530,11 @@ static void test_toggle_comment_without_prefix(void) {
     fx_destroy(&fx);
 }
 
-static void test_change_enters_insert_in_one_group(void) {
+/** checks change enters insert mode and commits as one undo group. */
+static void test_change_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
-    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
+    u32 groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "wc");
     TEST_ASSERT(fx.ws->modal.mode == MODE_INSERT);
     FX_TEXT(&fx, "world");
@@ -556,7 +555,8 @@ static void test_change_enters_insert_in_one_group(void) {
     fx_destroy(&fx);
 }
 
-static void test_replace_keeps_line_endings(void) {
+/** checks replacement preserves line endings and grapheme boundaries. */
+static void test_replace_lines(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\ncd");
     keys(&fx, "r");
@@ -584,7 +584,8 @@ static void test_replace_keeps_line_endings(void) {
     fx_destroy(&fx);
 }
 
-static void test_indent_and_dedent(void) {
+/** checks indent and dedent across blank, selected, and tabbed lines. */
+static void test_indent(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a\n\nb");
     keys(&fx, "%>");
@@ -630,7 +631,8 @@ static void test_indent_and_dedent(void) {
     fx_destroy(&fx);
 }
 
-static void test_undo_redo_restore_selection_sets(void) {
+/** checks undo and redo restore selection direction and primary index. */
+static void test_undo_selections(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abcdef ghijkl");
     FX_SET(&fx, 1, fwd(0, 2), bwd(3, 5), fwd(7, 9));
@@ -652,7 +654,8 @@ static void test_undo_redo_restore_selection_sets(void) {
     fx_destroy(&fx);
 }
 
-static void test_undo_counts_and_branches(void) {
+/** checks counted undo, redo, and edits on a changed branch. */
+static void test_undo_branches(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abcdef");
     keys(&fx, "ddd");
@@ -674,10 +677,11 @@ static void test_undo_counts_and_branches(void) {
     fx_destroy(&fx);
 }
 
-static void test_each_normal_command_is_its_own_group(void) {
+/** checks normal commands create groups only when they edit. */
+static void test_command_groups(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abcdef");
-    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
+    u32 groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "d");
     keys(&fx, "d");
     keys(&fx, "rx");
@@ -688,7 +692,8 @@ static void test_each_normal_command_is_its_own_group(void) {
     fx_destroy(&fx);
 }
 
-static void test_match_bracket_and_text_objects(void) {
+/** checks bracket matching and inside or around text objects. */
+static void test_match_objects(void) {
     Fx fx = { 0 };
     fx_init(&fx, "f(a, [b c]) \"q\"");
     keys(&fx, "l");
@@ -724,7 +729,8 @@ static void test_match_bracket_and_text_objects(void) {
     fx_destroy(&fx);
 }
 
-static void test_text_object_count_nests(void) {
+/** checks counted text objects through nested delimiters. */
+static void test_nested_objects(void) {
     Fx fx = { 0 };
     fx_init(&fx, "((a) b)");
     keys(&fx, "ll");
@@ -740,7 +746,8 @@ static void test_text_object_count_nests(void) {
     fx_destroy(&fx);
 }
 
-static void test_surround_commands_and_undo(void) {
+/** checks surround add, delete, replace, and undo commands. */
+static void test_surround_commands(void) {
     Fx fx = { 0 };
     fx_init(&fx, "f(a, [b c]) \"q\"");
     keys(&fx, "f[ma[");
@@ -765,7 +772,8 @@ static void test_surround_commands_and_undo(void) {
     fx_destroy(&fx);
 }
 
-static void test_surround_pending_states(void) {
+/** checks surround pending states and cancellation. */
+static void test_surround_pending(void) {
     Fx fx = { 0 };
     fx_init(&fx, "(ab)");
     keys(&fx, "mr");
@@ -783,7 +791,8 @@ static void test_surround_pending_states(void) {
     fx_destroy(&fx);
 }
 
-static void test_paste_event_ignored_outside_insert(void) {
+/** checks paste events outside insert mode leave the buffer unchanged. */
+static void test_paste_outside(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     fx_paste(&fx, "xyz");
@@ -792,7 +801,8 @@ static void test_paste_event_ignored_outside_insert(void) {
     fx_destroy(&fx);
 }
 
-static void test_unbound_key_clears_pending_count(void) {
+/** checks unbound keys clear pending register and count state. */
+static void test_unbound_pending(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     keys(&fx, "3Z");
@@ -803,11 +813,12 @@ static void test_unbound_key_clears_pending_count(void) {
     fx_destroy(&fx);
 }
 
-static void test_keymap_is_rebindable(void) {
+/** checks keymap bindings can be added, replaced, and removed. */
+static void test_keymap_binding(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     KeyChord z = { .code = KEY_CODEPOINT, .mods = 0, .codepoint = 'z' };
-    uint64_t before = keymap_count(&fx.ws->keymap);
+    u64 before = keymap_count(&fx.ws->keymap);
     TEST_ASSERT(keymap_lookup(&fx.ws->keymap, KEYMAP_NORMAL, z) == ACT_NONE);
     TEST_ASSERT(keymap_bind(&fx.ws->keymap, KEYMAP_NORMAL, z, ACT_MOVE_RIGHT) == STATUS_OK);
     TEST_ASSERT(keymap_count(&fx.ws->keymap) == before + 1U);
@@ -825,7 +836,8 @@ static void test_keymap_is_rebindable(void) {
     fx_destroy(&fx);
 }
 
-static void test_keymap_chord_normalization(void) {
+/** checks shifted, control, and non-character chord normalization. */
+static void test_keymap_chords(void) {
     InputEvent shifted = {
         .kind = INPUT_EVENT_KEY,
         .as.key = {
@@ -854,9 +866,11 @@ static void test_keymap_chord_normalization(void) {
     TEST_ASSERT(chord.codepoint == 0);
 }
 
-static void test_register_store_and_resolution(void) {
+/** checks register ids, slot transfer, and clipboard resolution. */
+static void test_register_store(void) {
     Registers regs = { 0 };
-    reg_init(&regs, allocator_heap());
+    Allocator allocator = test_allocator();
+    reg_init(&regs, allocator);
     RegId id = REG_DEFAULT;
     TEST_ASSERT(reg_from_char('a', &id) && id.raw == 1);
     TEST_ASSERT(reg_from_char('z', &id) && id.raw == 26);
@@ -868,7 +882,7 @@ static void test_register_store_and_resolution(void) {
     TEST_ASSERT(!reg_from_char(0x1F600, &id));
 
     RegSlot slot = { 0 };
-    reg_slot_init(&slot, allocator_heap());
+    reg_slot_init(&slot, allocator);
     TEST_ASSERT(reg_slot_push(&slot, slice_from_cstr("x")) == STATUS_OK);
     TEST_ASSERT(reg_slot_push(&slot, slice_empty()) == STATUS_OK);
     TEST_ASSERT(reg_slot_push(&slot, slice_from_cstr("yz")) == STATUS_OK);
@@ -882,11 +896,11 @@ static void test_register_store_and_resolution(void) {
     TEST_ASSERT(reg_count(&regs, REG_DEFAULT) == 0);
     TEST_ASSERT(reg_count(&regs, REG_CLIPBOARD) == 3);
 
-    reg_slot_init(&slot, allocator_heap());
+    reg_slot_init(&slot, allocator);
     TEST_ASSERT(reg_slot_push(&slot, slice_from_cstr("clip")) == STATUS_OK);
     reg_commit(&regs, REG_CLIPBOARD, &slot);
     reg_slot_destroy(&slot);
-    reg_slot_init(&slot, allocator_heap());
+    reg_slot_init(&slot, allocator);
     TEST_ASSERT(reg_slot_push(&slot, slice_from_cstr("d")) == STATUS_OK);
     reg_commit(&regs, REG_DEFAULT, &slot);
     reg_slot_destroy(&slot);
@@ -896,9 +910,7 @@ static void test_register_store_and_resolution(void) {
     reg_destroy(&regs);
 }
 
-/**
- * verify allowed and rejected EditorMode FSM transitions preserve state on rejection.
- */
+/** checks valid and rejected mode transitions preserve state on rejection. */
 static void test_editor_mode_fsm(void) {
     TEST_ASSERT(editor_mode_transition(nullptr, MODE_EVENT_ESCAPE) == STATUS_ERR_INVALID);
 
@@ -940,9 +952,7 @@ static void test_editor_mode_fsm(void) {
     TEST_ASSERT(mode == MODE_NORMAL);
 }
 
-/**
- * verify allowed and rejected PendingKind FSM transitions preserve state on rejection.
- */
+/** checks valid and rejected pending transitions preserve state on rejection. */
 static void test_editor_pending_fsm(void) {
     TEST_ASSERT(editor_pending_transition(nullptr, PENDING_EVENT_CLEAR) == STATUS_ERR_INVALID);
 
@@ -973,54 +983,54 @@ static void test_editor_pending_fsm(void) {
     TEST_ASSERT(pending == PENDING_NONE);
 }
 
+/** runs every registered editor conformance case. */
 int main(void) {
     static const TestCase cases[] = {
-        { "hjkl_and_arrows", test_hjkl_and_arrows },
-        { "goal_column_survives_vertical_runs", test_goal_column_survives_vertical_runs },
+        { "hjkl_and_arrows", test_hjkl_arrows },
+        { "goal_column_survives_vertical_runs", test_goal_column },
         { "word_motions", test_word_motions },
-        { "find_and_till", test_find_and_till },
-        { "find_pending_state_and_escape", test_find_pending_state_and_escape },
+        { "find_and_till", test_find_till },
+        { "find_pending_state_and_escape", test_find_pending },
         { "counts", test_counts },
         { "goto_prefix", test_goto_prefix },
-        { "goto_visual_rows", test_goto_visual_rows },
-        { "select_mode_extends_and_escapes", test_select_mode_extends_and_escapes },
-        { "select_mode_prefixes_extend", test_select_mode_prefixes_extend },
+        { "goto_visual_rows", test_goto_rows },
+        { "select_mode_extends_and_escapes", test_select_extend },
+        { "select_mode_prefixes_extend", test_select_prefix },
         { "select_line", test_select_line },
         { "selection_commands", test_selection_commands },
-        { "multi_selection_motion", test_multi_selection_motion },
-        { "delete_yank_paste", test_delete_yank_paste },
-        { "toggle_comment_adds_prefix", test_toggle_comment_adds_prefix },
-        { "toggle_comment_blank_crlf_line", test_toggle_comment_blank_crlf_line },
-        { "toggle_comment_exclusive_next_line", test_toggle_comment_exclusive_next_line },
-        { "toggle_comment_preserves_bare_cr", test_toggle_comment_preserves_bare_cr },
-        { "toggle_comment_multiselect_undo", test_toggle_comment_multiselect_undo },
-        { "toggle_comment_custom_and_disabled_prefix",
-          test_toggle_comment_custom_and_disabled_prefix },
-        { "toggle_comment_without_prefix", test_toggle_comment_without_prefix },
-        { "delete_at_end_and_empty_buffer", test_delete_at_end_and_empty_buffer },
+        { "multi_selection_motion", test_multi_motion },
+        { "delete_yank_paste", test_delete_yank },
+        { "toggle_comment_adds_prefix", test_comment_prefix },
+        { "toggle_comment_blank_crlf_line", test_comment_blank_crlf },
+        { "toggle_comment_exclusive_next_line", test_comment_endpoint },
+        { "toggle_comment_preserves_bare_cr", test_comment_bare_cr },
+        { "toggle_comment_multiselect_undo", test_comment_multi_undo },
+        { "toggle_comment_custom_and_disabled_prefix", test_comment_custom },
+        { "toggle_comment_without_prefix", test_comment_missing },
+        { "delete_at_end_and_empty_buffer", test_delete_edges },
         { "named_registers", test_named_registers },
-        { "register_prefix_state_and_errors", test_register_prefix_state_and_errors },
-        { "clipboard_register_and_fallback", test_clipboard_register_and_fallback },
-        { "multi_selection_paste_distribution", test_multi_selection_paste_distribution },
+        { "register_prefix_state_and_errors", test_register_prefix },
+        { "clipboard_register_and_fallback", test_clipboard },
+        { "multi_selection_paste_distribution", test_multi_paste },
         { "linewise_paste", test_linewise_paste },
-        { "change_enters_insert_in_one_group", test_change_enters_insert_in_one_group },
-        { "replace_keeps_line_endings", test_replace_keeps_line_endings },
-        { "indent_and_dedent", test_indent_and_dedent },
-        { "undo_redo_restore_selection_sets", test_undo_redo_restore_selection_sets },
-        { "undo_counts_and_branches", test_undo_counts_and_branches },
-        { "each_normal_command_is_its_own_group", test_each_normal_command_is_its_own_group },
-        { "match_bracket_and_text_objects", test_match_bracket_and_text_objects },
-        { "text_object_count_nests", test_text_object_count_nests },
-        { "surround_commands_and_undo", test_surround_commands_and_undo },
-        { "surround_pending_states", test_surround_pending_states },
-        { "paste_event_ignored_outside_insert", test_paste_event_ignored_outside_insert },
-        { "unbound_key_clears_pending_count", test_unbound_key_clears_pending_count },
-        { "keymap_is_rebindable", test_keymap_is_rebindable },
-        { "keymap_chord_normalization", test_keymap_chord_normalization },
-        { "register_store_and_resolution", test_register_store_and_resolution },
+        { "change_enters_insert_in_one_group", test_change_group },
+        { "replace_keeps_line_endings", test_replace_lines },
+        { "indent_and_dedent", test_indent },
+        { "undo_redo_restore_selection_sets", test_undo_selections },
+        { "undo_counts_and_branches", test_undo_branches },
+        { "each_normal_command_is_its_own_group", test_command_groups },
+        { "match_bracket_and_text_objects", test_match_objects },
+        { "text_object_count_nests", test_nested_objects },
+        { "surround_commands_and_undo", test_surround_commands },
+        { "surround_pending_states", test_surround_pending },
+        { "paste_event_ignored_outside_insert", test_paste_outside },
+        { "unbound_key_clears_pending_count", test_unbound_pending },
+        { "keymap_is_rebindable", test_keymap_binding },
+        { "keymap_chord_normalization", test_keymap_chords },
+        { "register_store_and_resolution", test_register_store },
         { "editor_mode_fsm", test_editor_mode_fsm },
         { "editor_pending_fsm", test_editor_pending_fsm },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

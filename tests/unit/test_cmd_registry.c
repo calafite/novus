@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "cmd_registry.h"
 #include "core/allocator.h"
@@ -175,6 +175,33 @@ static void test_conflicts_and_invalid(void) {
 }
 
 /**
+ * assert that replacing builtins or targeting an alias fails with conflict.
+ *
+ * @param registry command registry under test.
+ */
+static void assert_replace_conflicts(CommandRegistry* registry) {
+    CmdSpec clobber_name = {
+        .name = SLICE_LIT("w"),
+        .run = noop_cmd,
+        .is_dynamic = true,
+    };
+    CmdSpec clobber_alias = {
+        .name = SLICE_LIT("write"),
+        .run = noop_cmd,
+        .is_dynamic = true,
+    };
+    TEST_ASSERT(cmd_reg_replace(registry, &clobber_name) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(cmd_reg_replace(registry, &clobber_alias) == STATUS_ERR_CONFLICT);
+
+    CmdSpec replace_via_alias = {
+        .name = SLICE_LIT("pr"),
+        .run = noop_cmd,
+        .is_dynamic = true,
+    };
+    TEST_ASSERT(cmd_reg_replace(registry, &replace_via_alias) == STATUS_ERR_CONFLICT);
+}
+
+/**
  * verify replace updates dynamic commands, adds missing ones, and protects builtins.
  */
 static void test_replace_rules(void) {
@@ -197,26 +224,7 @@ static void test_replace_rules(void) {
     };
     TEST_ASSERT(cmd_reg_add(reg, &builtin) == STATUS_OK);
     TEST_ASSERT(cmd_reg_add(reg, &other) == STATUS_OK);
-
-    CmdSpec clobber_name = {
-        .name = SLICE_LIT("w"),
-        .run = noop_cmd,
-        .is_dynamic = true,
-    };
-    CmdSpec clobber_alias = {
-        .name = SLICE_LIT("write"),
-        .run = noop_cmd,
-        .is_dynamic = true,
-    };
-    TEST_ASSERT(cmd_reg_replace(reg, &clobber_name) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(cmd_reg_replace(reg, &clobber_alias) == STATUS_ERR_CONFLICT);
-
-    CmdSpec replace_via_alias = {
-        .name = SLICE_LIT("pr"),
-        .run = noop_cmd,
-        .is_dynamic = true,
-    };
-    TEST_ASSERT(cmd_reg_replace(reg, &replace_via_alias) == STATUS_ERR_CONFLICT);
+    assert_replace_conflicts(reg);
 
     u32 marker_a = 1U;
     u32 marker_b = 2U;
@@ -364,9 +372,28 @@ static void test_match_prefix(void) {
 }
 
 /**
+ * assert that the workspace registry contains the expected builtin commands.
+ *
+ * @param registry workspace command registry.
+ */
+static void assert_builtin_commands(CommandRegistry* registry) {
+    TEST_ASSERT(registry != nullptr);
+    TEST_ASSERT(cmd_reg_count(registry) == EXPECTED_BUILTINS);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("write")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("quit")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("inspect")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("grep")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("eval")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("ruby-load")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("git-preview")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("git-stage")) != nullptr);
+    TEST_ASSERT(cmd_reg_find(registry, SLICE_LIT("git-revert")) != nullptr);
+}
+
+/**
  * verify workspace registers builtins and dispatches dynamic commands with context.
  */
-static void test_workspace_dispatch_and_complete(void) {
+static void test_workspace_dispatch(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* scratch = nullptr;
@@ -376,17 +403,7 @@ static void test_workspace_dispatch_and_complete(void) {
     WsOpenSpec open = { .rows = 24U, .cols = 80U };
     TEST_ASSERT(ws_create(fault_allocator_iface(&fault), scratch, open, &ws) == STATUS_OK);
     CommandRegistry* reg = ws_commands(ws);
-    TEST_ASSERT(reg != nullptr);
-    TEST_ASSERT(cmd_reg_count(reg) == EXPECTED_BUILTINS);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("write")) != nullptr);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("quit")) != nullptr);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("inspect")) != nullptr);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("grep")) != nullptr);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("eval")) != nullptr);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("ruby-load")) != nullptr);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("git-preview")) != nullptr);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("git-stage")) != nullptr);
-    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("git-revert")) != nullptr);
+    assert_builtin_commands(reg);
 
     DynState state = { 0 };
     CmdSpec dyn = {
@@ -546,7 +563,7 @@ int main(void) {
         { "replace_rules", test_replace_rules },
         { "remove_rules", test_remove_rules },
         { "match_prefix", test_match_prefix },
-        { "workspace_dispatch_and_complete", test_workspace_dispatch_and_complete },
+        { "workspace_dispatch_and_complete", test_workspace_dispatch },
         { "oom_sweeps", test_oom_sweeps },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));

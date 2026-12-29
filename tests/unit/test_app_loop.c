@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "app_port.h"
 #include "core/slice.h"
@@ -204,7 +204,7 @@ static void fake_sigbus(void* context, ByteSlice path) {
  *
  * @param context pointer to FakeHost.
  * @param enabled requested mouse reporting mode.
- * @return STATUS_OK.
+ * @return success when the mouse tracking request is recorded.
  */
 [[nodiscard]] static ExecStatus fake_mouse(void* context, bool enabled) {
     FakeHost* host = static_cast(FakeHost*, context);
@@ -217,7 +217,7 @@ static void fake_sigbus(void* context, ByteSlice path) {
  *
  * @param context pointer to FakeHost.
  * @param bytes bytes written by the editor.
- * @return STATUS_OK.
+ * @return success after capture, including empty input or flagged overflow.
  */
 [[nodiscard]] static ExecStatus fake_write(void* context, ByteSlice bytes) {
     FakeHost* host = static_cast(FakeHost*, context);
@@ -238,7 +238,7 @@ static void fake_sigbus(void* context, ByteSlice path) {
  *
  * @param context pointer to FakeHost.
  * @param parser input parser owned by the editor loop.
- * @return STATUS_OK or the parser push error.
+ * @return success when no input remains or the parser accepts the queued bytes.
  */
 [[nodiscard]] static ExecStatus fake_read(void* context, InputParser* parser) {
     FakeHost* host = static_cast(FakeHost*, context);
@@ -361,7 +361,7 @@ static void fake_init(FakeHost* host, FakePollFn on_poll) {
  * @param host fake host state.
  * @param timeout_ms unused requested timeout.
  * @param out_flags output readiness bitmask.
- * @return STATUS_OK.
+ * @return success when the scenario callback completes.
  */
 [[nodiscard]] static ExecStatus poll_quit_now(FakeHost* host, i32 timeout_ms, u32* out_flags) {
     static_cast(void, timeout_ms);
@@ -438,7 +438,7 @@ static void test_init_rollback(void) {
  * @param host fake host state.
  * @param timeout_ms unused requested timeout.
  * @param out_flags output readiness bitmask.
- * @return STATUS_OK.
+ * @return success when the scenario callback completes.
  */
 [[nodiscard]] static ExecStatus poll_resize(FakeHost* host, i32 timeout_ms, u32* out_flags) {
     static_cast(void, timeout_ms);
@@ -478,7 +478,7 @@ static void test_resize_winch(void) {
  * @param host fake host state.
  * @param timeout_ms timeout requested by the editor loop.
  * @param out_flags output readiness bitmask.
- * @return STATUS_OK.
+ * @return success when the scenario callback completes.
  */
 [[nodiscard]] static ExecStatus poll_escape_timeout(
     FakeHost* host,
@@ -532,7 +532,7 @@ static void test_escape_timeout(void) {
  * @param host fake host state.
  * @param timeout_ms timeout requested by the editor loop.
  * @param out_flags output readiness bitmask.
- * @return STATUS_OK.
+ * @return success when the scenario callback completes.
  */
 [[nodiscard]] static ExecStatus poll_insert_quit(FakeHost* host, i32 timeout_ms, u32* out_flags) {
     if (host->poll_step == 0U) {
@@ -578,7 +578,7 @@ static void test_insert_and_quit(void) {
  * @param host fake host state.
  * @param timeout_ms timeout requested by the editor loop.
  * @param out_flags output readiness bitmask.
- * @return STATUS_OK.
+ * @return success when the scenario callback completes.
  */
 [[nodiscard]] static ExecStatus poll_dirty_quit(FakeHost* host, i32 timeout_ms, u32* out_flags) {
     if (host->poll_step == 0U) {

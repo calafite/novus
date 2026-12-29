@@ -35,13 +35,13 @@ static constexpr u64 UNLIMITED_BUDGET = UINT64_MAX;
  *
  * @param path nul-terminated filesystem path to create or truncate.
  * @param data raw byte pointer to write.
- * @param len byte count to write.
+ * @param length byte count to write.
  */
-static void write_raw_file(const char* path, const void* data, size_t len) {
+static void write_raw_file(const char* path, const void* data, usize length) {
     FILE* file = fopen(path, "wb");
     TEST_ASSERT(file != nullptr);
-    if (len > 0U) {
-        TEST_ASSERT(fwrite(data, 1U, len, file) == len);
+    if (length > 0U) {
+        TEST_ASSERT(fwrite(data, 1U, length, file) == length);
     }
     TEST_ASSERT(fclose(file) == 0);
 }
@@ -60,14 +60,14 @@ static void write_text_file(const char* path, const char* text) {
  * format dir/name into a caller-owned fixed path buffer.
  *
  * @param out destination buffer receiving the nul-terminated path.
- * @param cap byte capacity of out.
- * @param dir directory path buffer without trailing slash.
+ * @param capacity byte capacity of out.
+ * @param directory directory path buffer without trailing slash.
  * @param name relative filename.
  */
-static void join_cpath(char* out, size_t cap, const ByteBuffer* dir, const char* name) {
-    ByteSlice dir_slice = byte_buffer_slice(dir);
+static void join_cpath(char* out, usize capacity, const ByteBuffer* directory, const char* name) {
+    ByteSlice dir_slice = byte_buffer_slice(directory);
     u64 name_len = strlen(name);
-    TEST_ASSERT(dir_slice.len + 1U + name_len + 1U <= cap);
+    TEST_ASSERT(dir_slice.len + 1U + name_len + 1U <= capacity);
     memcpy(out, dir_slice.ptr, dir_slice.len);
     out[dir_slice.len] = '/';
     memcpy(out + dir_slice.len + 1U, name, name_len);
@@ -150,12 +150,12 @@ static bool row_span_has(const CellGrid* grid, GridRowSpan span, const char* nee
 /**
  * run grep_step until the active grep scan completes.
  *
- * @param ws workspace owning the active grep job.
+ * @param workspace owner of the active grep job.
  */
-static void drain_grep(Workspace* ws) {
+static void drain_grep(Workspace* workspace) {
     u32 guard = 0U;
-    while (grep_is_active(ws)) {
-        TEST_ASSERT(grep_step(ws, fs_monotonic_ns(), UNLIMITED_BUDGET) == STATUS_OK);
+    while (grep_is_active(workspace)) {
+        TEST_ASSERT(grep_step(workspace, fs_monotonic_ns(), UNLIMITED_BUDGET) == STATUS_OK);
         guard += 1U;
         TEST_ASSERT(guard < 1000U);
     }
@@ -196,17 +196,17 @@ static ByteBuffer* make_fixture_dir(Arena* scratch, Allocator allocator) {
  * remove fixture files and the temporary directory.
  *
  * @param scratch arena used for unlink calls.
- * @param dir fixture directory path buffer.
+ * @param directory fixture directory path buffer.
  */
-static void cleanup_fixture_dir(Arena* scratch, ByteBuffer* dir) {
+static void cleanup_fixture_dir(Arena* scratch, ByteBuffer* directory) {
     const char* names[] = { ".gitignore", "alpha.c", "beta.c", "ignored.c", "blob.bin" };
     char path[512];
     for (u64 index = 0U; index < sizeof(names) / sizeof(names[0]); index += 1U) {
-        join_cpath(path, sizeof(path), dir, names[index]);
+        join_cpath(path, sizeof(path), directory, names[index]);
         static_cast(void, fs_unlink(scratch, slice_from_cstr(path)));
     }
-    static_cast(void, fs_remove_dir(scratch, byte_buffer_slice(dir)));
-    byte_buffer_destroy(dir);
+    static_cast(void, fs_remove_dir(scratch, byte_buffer_slice(directory)));
+    byte_buffer_destroy(directory);
 }
 
 /**
@@ -230,7 +230,7 @@ static u32 find_match_containing(const PickerState* picker, const char* needle) 
 /**
  * verify multi-file regex grep, exact line/col, trimmed snippet, .gitignore, and binary skipping.
  */
-static void test_grep_filters_and_locations(void) {
+static void test_grep_filters(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* scratch = nullptr;
@@ -320,11 +320,56 @@ static void test_grep_invalid_regex(void) {
     TEST_ASSERT(fault_allocator_is_clean(&fault));
 }
 
+/** verify the wide preview divider, header, code, and selected highlight. */
+static void check_wide_preview(const Workspace* workspace, const CellGrid* grid) {
+    bool saw_sep = false;
+    bool saw_header = false;
+    bool saw_code = false;
+    bool saw_highlight = false;
+    CellColor cursor_bg = theme_role_color(workspace->theme, THEME_ROLE_CURSORLINE_BG);
+    if (color_is_default(cursor_bg)) {
+        cursor_bg = theme_role_color(workspace->theme, THEME_ROLE_PICKER_SEL_BG);
+    }
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        GridRowSpan sep_span = { .row = row, .from_col = 45U, .to_col = 55U };
+        GridRowSpan preview_span = { .row = row, .from_col = 50U, .to_col = 90U };
+        if (row_has_vbar(grid, sep_span)) {
+            saw_sep = true;
+        }
+        if (row_span_has(grid, preview_span, "alpha.c:2")) {
+            saw_header = true;
+        }
+        if (row_span_has(grid, preview_span, "return needle_one();")) {
+            saw_code = true;
+            const Cell* cell = cell_grid_at(grid, row, 55U);
+            if (color_eq(cell->bg, cursor_bg)) {
+                saw_highlight = true;
+            }
+        }
+    }
+    TEST_ASSERT(saw_sep);
+    TEST_ASSERT(saw_header);
+    TEST_ASSERT(saw_code);
+    TEST_ASSERT(saw_highlight);
+}
+
+/** verify narrow layout keeps preview out of the picker pane. */
+static void check_narrow_preview(const CellGrid* grid) {
+    bool narrow_split = false;
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        GridRowSpan sep_span = { .row = row, .from_col = 25U, .to_col = 35U };
+        if (row_has_vbar(grid, sep_span)) {
+            narrow_split = true;
+        }
+    }
+    TEST_ASSERT(!narrow_split);
+}
+
 /**
  * verify wide picker renders a split syntax-highlighted preview pane and narrow picker stays
  * single-column.
  */
-static void test_picker_preview_wide_and_narrow(void) {
+static void test_picker_preview(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* scratch = nullptr;
@@ -346,49 +391,14 @@ static void test_picker_preview_wide_and_narrow(void) {
     RenderCursor cursor = { 0 };
     TEST_ASSERT(render_workspace(ws, wide_grid, scratch, &cursor) == STATUS_OK);
 
-    bool saw_sep = false;
-    bool saw_header = false;
-    bool saw_code = false;
-    bool saw_highlight = false;
-    CellColor cur_bg = theme_role_color(ws->theme, THEME_ROLE_CURSORLINE_BG);
-    if (color_is_default(cur_bg)) {
-        cur_bg = theme_role_color(ws->theme, THEME_ROLE_PICKER_SEL_BG);
-    }
-    for (u16 row = 5U; row < 20U; row += 1U) {
-        GridRowSpan sep_span = { .row = row, .from_col = 45U, .to_col = 55U };
-        GridRowSpan preview_span = { .row = row, .from_col = 50U, .to_col = 90U };
-        if (row_has_vbar(wide_grid, sep_span)) {
-            saw_sep = true;
-        }
-        if (row_span_has(wide_grid, preview_span, "alpha.c:2")) {
-            saw_header = true;
-        }
-        if (row_span_has(wide_grid, preview_span, "return needle_one();")) {
-            saw_code = true;
-            const Cell* cell = cell_grid_at(wide_grid, row, 55U);
-            if (color_eq(cell->bg, cur_bg)) {
-                saw_highlight = true;
-            }
-        }
-    }
-    TEST_ASSERT(saw_sep);
-    TEST_ASSERT(saw_header);
-    TEST_ASSERT(saw_code);
-    TEST_ASSERT(saw_highlight);
+    check_wide_preview(ws, wide_grid);
     cell_grid_destroy(wide_grid);
 
     ws_resize(ws, 24U, 60U);
     CellGrid* narrow_grid = nullptr;
     TEST_ASSERT(cell_grid_create(alloc, 24U, 60U, &narrow_grid) == STATUS_OK);
     TEST_ASSERT(render_workspace(ws, narrow_grid, scratch, &cursor) == STATUS_OK);
-    bool narrow_split = false;
-    for (u16 row = 5U; row < 20U; row += 1U) {
-        GridRowSpan sep_span = { .row = row, .from_col = 25U, .to_col = 35U };
-        if (row_has_vbar(narrow_grid, sep_span)) {
-            narrow_split = true;
-        }
-    }
-    TEST_ASSERT(!narrow_split);
+    check_narrow_preview(narrow_grid);
     cell_grid_destroy(narrow_grid);
 
     picker_close(ws);
@@ -402,7 +412,7 @@ static void test_picker_preview_wide_and_narrow(void) {
 /**
  * verify Space / opens the live grep picker and Escape cancels cleanly with zero leaks.
  */
-static void test_space_slash_and_cancel(void) {
+static void test_grep_cancel(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello world\n", 24U, 80U);
     fx_send(
@@ -459,7 +469,7 @@ static bool is_valid_utf8(ByteSlice data) {
 /**
  * verify grep snippet truncation backs off to a UTF-8 codepoint boundary.
  */
-static void test_grep_utf8_snippet_truncation(void) {
+static void test_grep_utf8(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* scratch = nullptr;
@@ -500,11 +510,84 @@ static void test_grep_utf8_snippet_truncation(void) {
     TEST_ASSERT(fault_allocator_is_clean(&fault));
 }
 
+/** verify the rendered filename cluster and original preview text. */
+static void check_utf8_preview(const CellGrid* grid, ByteSlice cluster) {
+    bool saw_header = false;
+    bool saw_old = false;
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        GridRowSpan preview = { .row = row, .from_col = 50U, .to_col = 95U };
+        for (u16 col = preview.from_col; col < preview.to_col; col += 1U) {
+            ByteSlice got = cell_grid_cell_bytes(grid, cell_grid_at(grid, row, col));
+            if (slice_eq(got, cluster)) {
+                saw_header = true;
+            }
+        }
+        if (row_span_has(grid, preview, "token_aaa")) {
+            saw_old = true;
+        }
+    }
+    TEST_ASSERT(saw_header);
+    TEST_ASSERT(saw_old);
+}
+
+/** apply equal-length edits and verify each preview cache revision. */
+static void check_cache_edits(
+    Workspace* workspace,
+    CellGrid* grid,
+    Arena* scratch,
+    RenderCursor* cursor,
+    BufferId opened_id
+) {
+    Buffer* buffer = ws_slot_mut(workspace, opened_id)->buf;
+    BufferApplySpec first_edit = {
+        .offset = 10U,
+        .delete_length = 3U,
+        .text = SLICE_LIT("bbb"),
+        .pre_selection = slice_empty(),
+        .post_selection = slice_empty(),
+    };
+    TEST_ASSERT(buffer_apply_edit(buffer, first_edit, nullptr) == STATUS_OK);
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    TEST_ASSERT(render_workspace(workspace, grid, scratch, cursor) == STATUS_OK);
+    bool saw_mid = false;
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        GridRowSpan preview = { .row = row, .from_col = 50U, .to_col = 95U };
+        if (row_span_has(grid, preview, "token_bbb")) {
+            saw_mid = true;
+        }
+    }
+    TEST_ASSERT(saw_mid);
+
+    BufferApplySpec second_edit = {
+        .offset = 10U,
+        .delete_length = 3U,
+        .text = SLICE_LIT("ccc"),
+        .pre_selection = slice_empty(),
+        .post_selection = slice_empty(),
+    };
+    TEST_ASSERT(buffer_apply_edit(buffer, second_edit, nullptr) == STATUS_OK);
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    TEST_ASSERT(render_workspace(workspace, grid, scratch, cursor) == STATUS_OK);
+    bool saw_new = false;
+    bool still_old = false;
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        GridRowSpan preview = { .row = row, .from_col = 50U, .to_col = 95U };
+        if (row_span_has(grid, preview, "token_ccc")) {
+            saw_new = true;
+        }
+        if (row_span_has(grid, preview, "token_bbb")) {
+            still_old = true;
+        }
+    }
+    TEST_ASSERT(saw_new);
+    TEST_ASSERT(!still_old);
+}
+
 /**
  * verify picker preview renders multi-byte UTF-8 headers cleanly and invalidates cache on
  * same-length dirty buffer edits.
  */
-static void test_picker_preview_utf8_header_and_cache_rev(void) {
+static void test_preview_utf8(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* scratch = nullptr;
@@ -535,68 +618,8 @@ static void test_picker_preview_utf8_header_and_cache_rev(void) {
 
     const u8 e_acute[2] = { 0xC3U, 0xA9U };
     ByteSlice want_cluster = slice_from_parts(e_acute, sizeof(e_acute));
-    bool saw_utf8_header = false;
-    bool saw_old = false;
-    for (u16 row = 5U; row < 20U; row += 1U) {
-        GridRowSpan preview_span = { .row = row, .from_col = 50U, .to_col = 95U };
-        for (u16 col = 50U; col < 95U; col += 1U) {
-            ByteSlice got = cell_grid_cell_bytes(grid, cell_grid_at(grid, row, col));
-            if (slice_eq(got, want_cluster)) {
-                saw_utf8_header = true;
-            }
-        }
-        if (row_span_has(grid, preview_span, "token_aaa")) {
-            saw_old = true;
-        }
-    }
-    TEST_ASSERT(saw_utf8_header);
-    TEST_ASSERT(saw_old);
-
-    Buffer* buf = ws_slot_mut(ws, opened_id)->buf;
-    BufferApplySpec first_edit = {
-        .offset = 10U,
-        .delete_length = 3U,
-        .text = SLICE_LIT("bbb"),
-        .pre_selection = slice_empty(),
-        .post_selection = slice_empty(),
-    };
-    TEST_ASSERT(buffer_apply_edit(buf, first_edit, nullptr) == STATUS_OK);
-    TEST_ASSERT(buffer_is_dirty(buf));
-    TEST_ASSERT(render_workspace(ws, grid, scratch, &cursor) == STATUS_OK);
-
-    bool saw_mid = false;
-    for (u16 row = 5U; row < 20U; row += 1U) {
-        GridRowSpan preview_span = { .row = row, .from_col = 50U, .to_col = 95U };
-        if (row_span_has(grid, preview_span, "token_bbb")) {
-            saw_mid = true;
-        }
-    }
-    TEST_ASSERT(saw_mid);
-
-    BufferApplySpec second_edit = {
-        .offset = 10U,
-        .delete_length = 3U,
-        .text = SLICE_LIT("ccc"),
-        .pre_selection = slice_empty(),
-        .post_selection = slice_empty(),
-    };
-    TEST_ASSERT(buffer_apply_edit(buf, second_edit, nullptr) == STATUS_OK);
-    TEST_ASSERT(buffer_is_dirty(buf));
-    TEST_ASSERT(render_workspace(ws, grid, scratch, &cursor) == STATUS_OK);
-
-    bool saw_new = false;
-    bool still_old = false;
-    for (u16 row = 5U; row < 20U; row += 1U) {
-        GridRowSpan preview_span = { .row = row, .from_col = 50U, .to_col = 95U };
-        if (row_span_has(grid, preview_span, "token_ccc")) {
-            saw_new = true;
-        }
-        if (row_span_has(grid, preview_span, "token_bbb")) {
-            still_old = true;
-        }
-    }
-    TEST_ASSERT(saw_new);
-    TEST_ASSERT(!still_old);
+    check_utf8_preview(grid, want_cluster);
+    check_cache_edits(ws, grid, scratch, &cursor, opened_id);
 
     cell_grid_destroy(grid);
     picker_close(ws);
@@ -608,12 +631,13 @@ static void test_picker_preview_utf8_header_and_cache_rev(void) {
     TEST_ASSERT(fault_allocator_is_clean(&fault));
 }
 
+/** register and run grep and preview behavior tests. */
 int main(void) {
-    test_grep_filters_and_locations();
+    test_grep_filters();
     test_grep_invalid_regex();
-    test_picker_preview_wide_and_narrow();
-    test_grep_utf8_snippet_truncation();
-    test_picker_preview_utf8_header_and_cache_rev();
-    test_space_slash_and_cancel();
+    test_picker_preview();
+    test_grep_utf8();
+    test_preview_utf8();
+    test_grep_cancel();
     return 0;
 }

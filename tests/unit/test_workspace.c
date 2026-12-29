@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-25
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -18,7 +18,6 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -28,143 +27,208 @@ typedef struct {
     ByteBuffer* path;
 } Tmp;
 
-static void tmp_init(Tmp* tmp) {
-    *tmp = (Tmp){ 0 };
-    TEST_ASSERT(arena_create(1U << 16, &tmp->scratch) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp->dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &tmp->path) == STATUS_OK);
-    TEST_ASSERT(fs_temp_dir(tmp->scratch, tmp->dir) == STATUS_OK);
+/** prepare a unique temporary directory and owned path buffers. */
+static void temp_init(Tmp* fixture) {
+    *fixture = (Tmp){ 0 };
+    TEST_ASSERT(arena_create(1U << 16, &fixture->scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &fixture->dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &fixture->path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(fixture->scratch, fixture->dir) == STATUS_OK);
 }
 
-static ByteSlice tmp_path(Tmp* tmp, const char* name) {
-    byte_buffer_clear(tmp->path);
-    TEST_ASSERT(byte_buffer_append(tmp->path, byte_buffer_slice(tmp->dir)) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(tmp->path, SLICE_LIT("/")) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(tmp->path, slice_from_cstr(name)) == STATUS_OK);
-    return byte_buffer_slice(tmp->path);
+/** build a borrowed path slice that is not null-terminated.
+ *
+ * the slice remains valid until the fixture path buffer is changed.
+ *
+ * @param fixture owner of the path storage
+ * @param name relative file name to append
+ * @return borrowed path bytes without a trailing null byte
+ */
+static ByteSlice temp_path(Tmp* fixture, const char* name) {
+    byte_buffer_clear(fixture->path);
+    TEST_ASSERT(byte_buffer_append(fixture->path, byte_buffer_slice(fixture->dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(fixture->path, SLICE_LIT("/")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(fixture->path, slice_from_cstr(name)) == STATUS_OK);
+    return byte_buffer_slice(fixture->path);
 }
 
-static void tmp_write(Tmp* tmp, const char* name, const char* text) {
-    ByteSlice path = tmp_path(tmp, name);
-    TEST_ASSERT(byte_buffer_append(tmp->path, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
-    FILE* f = fopen((const char*)path.ptr, "wb");
+/** replace path storage with the exact capacity needed for one path.
+ *
+ * @param fixture owner of the replaceable path buffer
+ * @param name relative file name to size
+ * @return exact capacity required for path bytes without a terminator
+ */
+static u64 temp_set_exact(Tmp* fixture, const char* name) {
+    u64 needed = byte_buffer_length(fixture->dir) + 1U + slice_from_cstr(name).len;
+    byte_buffer_destroy(fixture->path);
+    fixture->path = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), needed, &fixture->path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_capacity(fixture->path) == needed);
+    return needed;
+}
+
+/** add a terminator before borrowing the current path storage.
+ *
+ * appending may relocate the buffer, so the returned pointer is acquired only after growth.
+ * it remains valid until the fixture path buffer is changed.
+ *
+ * @param fixture owner of the path storage
+ * @param name relative file name to append
+ * @return borrowed null-terminated path pointer
+ */
+static const char* temp_path_cstr(Tmp* fixture, const char* name) {
+    temp_path(fixture, name);
+    TEST_ASSERT(byte_buffer_append(fixture->path, SLICE_LIT("\0")) == STATUS_OK);
+    return reinterpret_cast(const char*, byte_buffer_data(fixture->path));
+}
+
+/** write fixture text to one file in the temporary directory. */
+static void temp_write(Tmp* fixture, const char* name, const char* text) {
+    const char* path = temp_path_cstr(fixture, name);
+    FILE* f = fopen(path, "wb");
     TEST_ASSERT(f != nullptr);
     TEST_ASSERT(fputs(text, f) >= 0);
     TEST_ASSERT(fclose(f) == 0);
 }
 
-static bool tmp_file_is(Tmp* tmp, const char* name, const char* expect) {
-    ByteSlice path = tmp_path(tmp, name);
-    TEST_ASSERT(byte_buffer_append(tmp->path, slice_from_parts((const u8*)"", 1)) == STATUS_OK);
-    uint8_t got[256];
-    FILE* f = fopen((const char*)path.ptr, "rb");
+/** compare one file with its expected byte contents. */
+static bool temp_matches(Tmp* fixture, const char* name, const char* expect) {
+    const char* path = temp_path_cstr(fixture, name);
+    u8 got[256];
+    FILE* f = fopen(path, "rb");
     TEST_ASSERT(f != nullptr);
-    uint64_t n = (uint64_t)fread(got, 1, sizeof(got), f);
+    u64 n = static_cast(u64, fread(got, 1, sizeof(got), f));
     TEST_ASSERT(fclose(f) == 0);
     return slice_eq(slice_from_parts(got, n), slice_from_cstr(expect));
 }
 
-static void tmp_cleanup(Tmp* tmp, const char* const* names, uint32_t count) {
-    for (uint32_t i = 0; i < count; i += 1U) {
-        TEST_ASSERT(fs_unlink(tmp->scratch, tmp_path(tmp, names[i])) == STATUS_OK);
+/** remove fixture files and release all temporary resources. */
+static void temp_cleanup(Tmp* fixture, const char* const* names, u32 count) {
+    for (u32 i = 0; i < count; i += 1U) {
+        TEST_ASSERT(fs_unlink(fixture->scratch, temp_path(fixture, names[i])) == STATUS_OK);
     }
-    TEST_ASSERT(fs_remove_dir(tmp->scratch, byte_buffer_slice(tmp->dir)) == STATUS_OK);
-    byte_buffer_destroy(tmp->path);
-    byte_buffer_destroy(tmp->dir);
-    arena_destroy(tmp->scratch);
+    TEST_ASSERT(fs_remove_dir(fixture->scratch, byte_buffer_slice(fixture->dir)) == STATUS_OK);
+    byte_buffer_destroy(fixture->path);
+    byte_buffer_destroy(fixture->dir);
+    arena_destroy(fixture->scratch);
 }
 
-static ViewId split(Fx* fx, ViewId from, SplitKind kind) {
+/** split one workspace view and return the created view identifier. */
+static ViewId split_view(Fx* fx, ViewId from, SplitKind kind) {
     ViewId out = VIEW_NULL;
     TEST_ASSERT(ws_split(fx->ws, from, kind, BUFFER_NULL, &out) == STATUS_OK);
     TEST_ASSERT(!view_id_is_null(out));
     return out;
 }
 
-static ViewRect rect_of(const Fx* fx, ViewId id) {
+/** return the current rectangle for one workspace view. */
+static ViewRect view_rect(const Fx* fx, ViewId id) {
     return ws_view_const(fx->ws, id)->rect;
 }
 
-static bool rect_is(ViewRect r, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
-    return r.x == x && r.y == y && r.w == w && r.h == h;
+/** compare a rectangle with expected coordinates and dimensions. */
+static bool rect_matches(ViewRect rect, u16 left, u16 top, u16 width, u16 height) {
+    return rect.x == left && rect.y == top && rect.w == width && rect.h == height;
 }
 
-static bool rects_overlap(ViewRect a, ViewRect b) {
-    return (uint32_t)a.x < (uint32_t)b.x + b.w && (uint32_t)b.x < (uint32_t)a.x + a.w
-           && (uint32_t)a.y < (uint32_t)b.y + b.h && (uint32_t)b.y < (uint32_t)a.y + a.h;
+/** report whether two rectangles share any screen cells. */
+static bool rect_overlap(ViewRect left, ViewRect right) {
+    return static_cast(u32, left.x) < static_cast(u32, right.x) + right.w
+           && static_cast(u32, right.x) < static_cast(u32, left.x) + left.w
+           && static_cast(u32, left.y) < static_cast(u32, right.y) + right.h
+           && static_cast(u32, right.y) < static_cast(u32, left.y) + left.h;
 }
 
-static void check_workspace(const Workspace* ws) {
-    uint32_t views = ws_view_count(ws);
-    TEST_ASSERT(views >= 1);
-    TEST_ASSERT(session_split_count(ws->session) == 2U * views - 1U);
-    TEST_ASSERT(session_view_live(ws->session, session_focus(ws->session).raw));
-    uint32_t leaves = 0;
-    uint32_t split_limit = session_split_cap(ws->session);
-    for (uint32_t i = 1; i < split_limit; i += 1U) {
-        if (!session_split_live(ws->session, i)) {
-            continue;
-        }
-        const SplitNode* node = ws_split_node_const(ws, (SplitId){ .raw = i });
-        if (node->kind == SPLIT_LEAF) {
-            leaves += 1U;
-            TEST_ASSERT(ws_view_const(ws, node->view)->leaf.raw == i);
-            TEST_ASSERT(split_id_is_null(node->first) && split_id_is_null(node->second));
-        } else {
-            TEST_ASSERT(split_id_eq(ws_split_node_const(ws, node->first)->parent, (SplitId){ i }));
-            TEST_ASSERT(split_id_eq(ws_split_node_const(ws, node->second)->parent, (SplitId){ i }));
-        }
-        if (split_id_eq((SplitId){ i }, session_root(ws->session))) {
-            TEST_ASSERT(split_id_is_null(node->parent));
-        }
-    }
-    TEST_ASSERT(leaves == views);
-    uint16_t area_h = ws->view_dims.rows > ws->view_dims.reserved_rows
-                          ? u16_from_u32((uint32_t)ws->view_dims.rows - ws->view_dims.reserved_rows)
-                          : 0;
-    for (ViewId a = ws_next_view(ws, VIEW_NULL); !view_id_is_null(a); a = ws_next_view(ws, a)) {
-        const View* va = ws_view_const(ws, a);
-        TEST_ASSERT((uint32_t)va->rect.x + va->rect.w <= ws->view_dims.cols);
-        TEST_ASSERT((uint32_t)va->rect.y + va->rect.h <= area_h);
-        TEST_ASSERT(sel_set_count(va->sel) >= 1 && sel_set_is_normalized(va->sel));
+/** check each view rectangle, selection, and border invariant. */
+static void check_view_layout(const Workspace* workspace, u16 area_h, u32 split_limit) {
+    for (ViewId current = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(current);
+         current = ws_next_view(workspace, current)) {
+        const View* view = ws_view_const(workspace, current);
+        TEST_ASSERT(static_cast(u32, view->rect.x) + view->rect.w <= workspace->view_dims.cols);
+        TEST_ASSERT(static_cast(u32, view->rect.y) + view->rect.h <= area_h);
+        TEST_ASSERT(sel_set_count(view->sel) >= 1 && sel_set_is_normalized(view->sel));
         TEST_ASSERT(
-            byte_buffer_length(va->goals.cols)
-            == sel_set_count(va->sel) * (uint64_t)sizeof(uint32_t)
+            byte_buffer_length(view->goals.cols)
+            == sel_set_count(view->sel) * static_cast(u64, sizeof(u32))
         );
         TEST_ASSERT(
-            sel_end(sel_set_items(va->sel)[sel_set_count(va->sel) - 1U])
-            <= buffer_total_bytes(ws_buffer_const(ws, va->buffer)->buf)
+            sel_end(sel_set_items(view->sel)[sel_set_count(view->sel) - 1U])
+            <= buffer_total_bytes(ws_buffer_const(workspace, view->buffer)->buf)
         );
-        for (ViewId b = ws_next_view(ws, a); !view_id_is_null(b); b = ws_next_view(ws, b)) {
-            const View* vb = ws_view_const(ws, b);
-            TEST_ASSERT(!rects_overlap(va->rect, vb->rect));
+        for (ViewId other = ws_next_view(workspace, current); !view_id_is_null(other);
+             other = ws_next_view(workspace, other)) {
+            TEST_ASSERT(!rect_overlap(view->rect, ws_view_const(workspace, other)->rect));
         }
-        for (uint32_t i = 1; i < split_limit; i += 1U) {
-            if (!session_split_live(ws->session, i)) {
+        for (u32 index = 1; index < split_limit; index += 1U) {
+            if (!session_split_live(workspace->session, index)) {
                 continue;
             }
-            const SplitNode* node = ws_split_node_const(ws, (SplitId){ .raw = i });
+            const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = index });
             if (node->kind == SPLIT_VERTICAL && node->has_border) {
                 ViewRect bar = {
                     .x = node->border_x, .y = node->rect.y, .w = 1, .h = node->rect.h
                 };
-                TEST_ASSERT(!rects_overlap(va->rect, bar));
+                TEST_ASSERT(!rect_overlap(view->rect, bar));
             }
         }
     }
-    const View* focus = ws_focused_view_const(ws);
-    if (ws->view_dims.cols > 0 && ws->view_dims.rows > ws->view_dims.reserved_rows) {
-        TEST_ASSERT(ws_view_visible(focus));
-    }
 }
 
+/** assert split-tree, selection, and visible-layout invariants. */
+static void check_workspace(const Workspace* workspace) {
+    u32 views = ws_view_count(workspace);
+    TEST_ASSERT(views >= 1);
+    TEST_ASSERT(session_split_count(workspace->session) == 2U * views - 1U);
+    TEST_ASSERT(session_view_live(workspace->session, session_focus(workspace->session).raw));
+    u32 leaves = 0;
+    u32 split_limit = session_split_cap(workspace->session);
+    for (u32 i = 1; i < split_limit; i += 1U) {
+        if (!session_split_live(workspace->session, i)) {
+            continue;
+        }
+        const SplitNode* node = ws_split_node_const(workspace, (SplitId){ .raw = i });
+        if (node->kind == SPLIT_LEAF) {
+            leaves += 1U;
+            TEST_ASSERT(ws_view_const(workspace, node->view)->leaf.raw == i);
+            TEST_ASSERT(split_id_is_null(node->first) && split_id_is_null(node->second));
+        } else {
+            TEST_ASSERT(
+                split_id_eq(ws_split_node_const(workspace, node->first)->parent, (SplitId){ i })
+            );
+            TEST_ASSERT(
+                split_id_eq(ws_split_node_const(workspace, node->second)->parent, (SplitId){ i })
+            );
+        }
+        if (split_id_eq((SplitId){ i }, session_root(workspace->session))) {
+            TEST_ASSERT(split_id_is_null(node->parent));
+        }
+    }
+    TEST_ASSERT(leaves == views);
+    u16 area_h = 0;
+    if (workspace->view_dims.rows > workspace->view_dims.reserved_rows) {
+        area_h = u16_from_u32(
+            static_cast(u32, workspace->view_dims.rows) - workspace->view_dims.reserved_rows
+        );
+    }
+    check_view_layout(workspace, area_h, split_limit);
+    const View* focus = ws_focused_view_const(workspace);
+    if (workspace->view_dims.cols == 0) {
+        return;
+    }
+    if (workspace->view_dims.rows <= workspace->view_dims.reserved_rows) {
+        return;
+    }
+    TEST_ASSERT(ws_view_visible(focus));
+}
+
+/** verify scratch-buffer creation, cycling, and close lifecycle. */
 static void test_open_lifecycle(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "abc", 10, 30);
     Workspace* ws = fx.ws;
     check_workspace(ws);
     TEST_ASSERT(ws_buffer_count(ws) == 1 && ws_view_count(ws) == 1);
-    TEST_ASSERT(rect_is(rect_of(&fx, session_focus(ws->session)), 0, 0, 30, 10));
+    TEST_ASSERT(rect_matches(view_rect(&fx, session_focus(ws->session)), 0, 0, 30, 10));
     TEST_ASSERT(ws_split_node_const(ws, session_root(ws->session))->kind == SPLIT_LEAF);
 
     BufferId first = ws_next_buffer(ws, BUFFER_NULL);
@@ -186,89 +250,160 @@ static void test_open_lifecycle(void) {
     fx_destroy(&fx);
 }
 
-static void test_open_file_reuses_buffer_for_same_real_path(void) {
-    Tmp tmp = { 0 };
-    tmp_init(&tmp);
-    tmp_write(&tmp, "a.txt", "alpha\n");
-    tmp_write(&tmp, "b.txt", "beta\n");
-    ByteBuffer* link = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &link) == STATUS_OK);
-    ByteSlice real = tmp_path(&tmp, "a.txt");
-    ByteBuffer* real_copy = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &real_copy) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(real_copy, real) == STATUS_OK);
-    ByteSlice link_path = tmp_path(&tmp, "link.txt");
+/** verify writing and matching paths when their terminator forces buffer growth. */
+static void test_path_growth(void) {
+    Tmp fixture = { 0 };
+    temp_init(&fixture);
+    TEST_ASSERT(byte_buffer_reserve(fixture.path, 1) == STATUS_OK);
+    u64 needed = byte_buffer_capacity(fixture.path) + 1U;
+    u64 prefix = byte_buffer_length(fixture.dir) + 1U;
+    if (needed <= prefix) {
+        needed = prefix + 1U;
+    }
+    u64 name_len = needed - prefix;
+    char name[128];
+    TEST_ASSERT(name_len < sizeof(name));
+    for (u64 index = 0; index < name_len; index += 1U) {
+        name[index] = 'x';
+    }
+    name[name_len] = '\0';
+
+    TEST_ASSERT(temp_set_exact(&fixture, name) == needed);
+    temp_write(&fixture, name, "capacity edge\n");
+    TEST_ASSERT(byte_buffer_capacity(fixture.path) > needed);
+
+    TEST_ASSERT(temp_set_exact(&fixture, name) == needed);
+    TEST_ASSERT(temp_matches(&fixture, name, "capacity edge\n"));
+    TEST_ASSERT(byte_buffer_capacity(fixture.path) > needed);
+    const char* names[] = { name };
+    temp_cleanup(&fixture, names, 1);
+}
+
+/** verify real, symlink, and dotted paths reuse one opened buffer. */
+static BufferId check_path_reuse(Workspace* workspace, Tmp* fixture, ByteBuffer* real_copy) {
+    BufferId first = ws_focused_view(workspace)->buffer;
+    BufferId again = BUFFER_NULL;
     TEST_ASSERT(
-        fs_create_symlink(tmp.scratch, byte_buffer_slice(real_copy), link_path) == STATUS_OK
+        ws_open_file(workspace, fixture->scratch, byte_buffer_slice(real_copy), &again) == STATUS_OK
+    );
+    TEST_ASSERT(buffer_id_eq(first, again));
+    TEST_ASSERT(
+        ws_open_file(workspace, fixture->scratch, temp_path(fixture, "link.txt"), &again)
+        == STATUS_OK
+    );
+    TEST_ASSERT(buffer_id_eq(first, again));
+    ByteBuffer* dotted = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &dotted) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(dotted, byte_buffer_slice(fixture->dir)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(dotted, SLICE_LIT("/./a.txt")) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_file(workspace, fixture->scratch, byte_buffer_slice(dotted), &again) == STATUS_OK
+    );
+    TEST_ASSERT(buffer_id_eq(first, again));
+    TEST_ASSERT(ws_buffer_count(workspace) == 1);
+    byte_buffer_destroy(dotted);
+    return first;
+}
+
+/** verify canonical paths reuse buffers and distinct paths open separately. */
+static void test_open_reuse(void) {
+    Tmp fixture = { 0 };
+    temp_init(&fixture);
+    temp_write(&fixture, "a.txt", "alpha\n");
+    temp_write(&fixture, "b.txt", "beta\n");
+    ByteBuffer* link = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &link) == STATUS_OK);
+    ByteSlice real = temp_path(&fixture, "a.txt");
+    ByteBuffer* real_copy = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &real_copy) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(real_copy, real) == STATUS_OK);
+    ByteSlice link_path = temp_path(&fixture, "link.txt");
+    TEST_ASSERT(
+        fs_create_symlink(fixture.scratch, byte_buffer_slice(real_copy), link_path) == STATUS_OK
     );
 
     Fx fx = { 0 };
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 40, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 8, 40, &fx.grid) == STATUS_OK);
     ByteSlice real_path = byte_buffer_slice(real_copy);
     TEST_ASSERT(
         ws_create(
-            allocator_heap(), fx.frame,
+            test_allocator(), fx.frame,
             (WsOpenSpec){ .paths = &real_path, .count = 1, .rows = 8, .cols = 40 }, &fx.ws
         )
         == STATUS_OK
     );
     Workspace* ws = fx.ws;
-    BufferId a = ws_focused_view(ws)->buffer;
-    BufferId again = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, byte_buffer_slice(real_copy), &again) == STATUS_OK);
-    TEST_ASSERT(buffer_id_eq(a, again));
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "link.txt"), &again) == STATUS_OK);
-    TEST_ASSERT(buffer_id_eq(a, again));
-    ByteBuffer* dotted = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dotted) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(dotted, byte_buffer_slice(tmp.dir)) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(dotted, SLICE_LIT("/./a.txt")) == STATUS_OK);
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, byte_buffer_slice(dotted), &again) == STATUS_OK);
-    TEST_ASSERT(buffer_id_eq(a, again));
-    TEST_ASSERT(ws_buffer_count(ws) == 1);
+    BufferId a = check_path_reuse(ws, &fixture, real_copy);
 
+    BufferId again = BUFFER_NULL;
     BufferId b = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "b.txt"), &b) == STATUS_OK);
+    TEST_ASSERT(ws_open_file(ws, fixture.scratch, temp_path(&fixture, "b.txt"), &b) == STATUS_OK);
     TEST_ASSERT(!buffer_id_eq(a, b) && ws_buffer_count(ws) == 2);
     expect_text_at(__LINE__, ws_buffer(ws, b)->buf, "beta\n");
 
     BufferId missing = BUFFER_NULL;
     BufferId missing_again = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "new.txt"), &missing) == STATUS_OK);
-    ByteSlice new_path = tmp_path(&tmp, "new.txt");
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, new_path, &missing_again) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_file(ws, fixture.scratch, temp_path(&fixture, "new.txt"), &missing) == STATUS_OK
+    );
+    ByteSlice new_path = temp_path(&fixture, "new.txt");
+    TEST_ASSERT(ws_open_file(ws, fixture.scratch, new_path, &missing_again) == STATUS_OK);
     TEST_ASSERT(buffer_id_eq(missing, missing_again) && ws_buffer_count(ws) == 3);
     TEST_ASSERT(buffer_total_bytes(ws_buffer(ws, missing)->buf) == 0);
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, slice_empty(), &again) == STATUS_ERR_INVALID);
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, slice_from_cstr("/"), &again) == STATUS_ERR_INVALID);
+    TEST_ASSERT(ws_open_file(ws, fixture.scratch, slice_empty(), &again) == STATUS_ERR_INVALID);
+    TEST_ASSERT(
+        ws_open_file(ws, fixture.scratch, slice_from_cstr("/"), &again) == STATUS_ERR_INVALID
+    );
     TEST_ASSERT(ws_buffer_count(ws) == 3);
 
     fx_destroy(&fx);
-    byte_buffer_destroy(dotted);
     byte_buffer_destroy(real_copy);
     byte_buffer_destroy(link);
     const char* names[] = { "a.txt", "b.txt", "link.txt" };
-    tmp_cleanup(&tmp, names, 3);
+    temp_cleanup(&fixture, names, 3);
 }
 
-static void test_open_all_shows_first_and_keeps_the_rest(void) {
-    Tmp tmp = { 0 };
-    tmp_init(&tmp);
-    tmp_write(&tmp, "a.txt", "alpha\n");
-    tmp_write(&tmp, "b.txt", "beta\n");
-    tmp_write(&tmp, "c.txt", "gamma\n");
+/** verify workspace creation rejects invalid paths and accepts no paths. */
+static void check_open_errors(Arena* scratch, ByteSlice path) {
+    Workspace* workspace = nullptr;
+    ByteSlice bad[] = { path, slice_from_cstr("/") };
+    TEST_ASSERT(
+        ws_create(
+            test_allocator(), scratch,
+            (WsOpenSpec){ .paths = bad, .count = 2, .rows = 8, .cols = 40 }, &workspace
+        )
+        != STATUS_OK
+    );
+    TEST_ASSERT(
+        ws_create(
+            test_allocator(), scratch,
+            (WsOpenSpec){ .paths = nullptr, .count = 0, .rows = 8, .cols = 40 }, &workspace
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(ws_buffer_count(workspace) == 1);
+    ws_destroy(workspace);
+}
+
+/** verify multi-file opening order and invalid-path handling. */
+static void test_open_many(void) {
+    Tmp fixture = { 0 };
+    temp_init(&fixture);
+    temp_write(&fixture, "a.txt", "alpha\n");
+    temp_write(&fixture, "b.txt", "beta\n");
+    temp_write(&fixture, "c.txt", "gamma\n");
     ByteBuffer* p0 = nullptr;
     ByteBuffer* p1 = nullptr;
     ByteBuffer* p2 = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p0) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p1) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &p2) == STATUS_OK);
-    ByteSlice s = tmp_path(&tmp, "a.txt");
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &p0) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &p1) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &p2) == STATUS_OK);
+    ByteSlice s = temp_path(&fixture, "a.txt");
     TEST_ASSERT(byte_buffer_append(p0, s) == STATUS_OK);
-    s = tmp_path(&tmp, "b.txt");
+    s = temp_path(&fixture, "b.txt");
     TEST_ASSERT(byte_buffer_append(p1, s) == STATUS_OK);
-    s = tmp_path(&tmp, "c.txt");
+    s = temp_path(&fixture, "c.txt");
     TEST_ASSERT(byte_buffer_append(p2, s) == STATUS_OK);
     ByteSlice paths[] = {
         byte_buffer_slice(p0),
@@ -280,7 +415,7 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     Workspace* ws = nullptr;
     TEST_ASSERT(
         ws_create(
-            allocator_heap(), tmp.scratch,
+            test_allocator(), fixture.scratch,
             (WsOpenSpec){ .paths = paths, .count = 4, .rows = 8, .cols = 40 }, &ws
         )
         == STATUS_OK
@@ -295,42 +430,28 @@ static void test_open_all_shows_first_and_keeps_the_rest(void) {
     TEST_ASSERT(buffer_id_eq(ws_focused_view(ws)->buffer, second));
     check_workspace(ws);
     ws_destroy(ws);
-    ws = nullptr;
-
-    ByteSlice bad[] = { paths[0], slice_from_cstr("/") };
-    TEST_ASSERT(
-        ws_create(
-            allocator_heap(), tmp.scratch,
-            (WsOpenSpec){ .paths = bad, .count = 2, .rows = 8, .cols = 40 }, &ws
-        )
-        != STATUS_OK
-    );
-    TEST_ASSERT(
-        ws_create(
-            allocator_heap(), tmp.scratch,
-            (WsOpenSpec){ .paths = nullptr, .count = 0, .rows = 8, .cols = 40 }, &ws
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(ws_buffer_count(ws) == 1);
-    ws_destroy(ws);
+    check_open_errors(fixture.scratch, paths[0]);
 
     byte_buffer_destroy(p0);
     byte_buffer_destroy(p1);
     byte_buffer_destroy(p2);
     const char* names[] = { "a.txt", "b.txt", "c.txt" };
-    tmp_cleanup(&tmp, names, 3);
+    temp_cleanup(&fixture, names, 3);
 }
 
+/** verify dirty buffers reject unsafe close and force-close safely. */
 static void test_close_buffer_rules(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "one two\n", 10, 30);
     Workspace* ws = fx.ws;
-    BufferId a = session_focus(ws->session).raw != 0 ? ws_focused_view(ws)->buffer : BUFFER_NULL;
+    BufferId a = BUFFER_NULL;
+    if (session_focus(ws->session).raw != 0) {
+        a = ws_focused_view(ws)->buffer;
+    }
     BufferId b = BUFFER_NULL;
     TEST_ASSERT(ws_new_scratch(ws, &b) == STATUS_OK);
     ViewId v1 = session_focus(ws->session);
-    ViewId v2 = split(&fx, v1, SPLIT_VERTICAL);
+    ViewId v2 = split_view(&fx, v1, SPLIT_VERTICAL);
     TEST_ASSERT(ws_bind_buffer(ws, v2, b) == STATUS_OK);
 
     keys(&fx, "ix<Esc>");
@@ -359,16 +480,17 @@ static void test_close_buffer_rules(void) {
     fx_destroy(&fx);
 }
 
-static void test_split_shares_buffer_with_independent_selections(void) {
+/** verify split views share a buffer but keep independent selections. */
+static void test_split_selection(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "alpha beta\ngamma\n", 10, 41);
     Workspace* ws = fx.ws;
     ViewId a = session_focus(ws->session);
     keys(&fx, "w");
     SelectionSet* before = nullptr;
-    TEST_ASSERT(sel_set_clone(allocator_heap(), ws_view(ws, a)->sel, &before) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), ws_view(ws, a)->sel, &before) == STATUS_OK);
 
-    ViewId b = split(&fx, a, SPLIT_VERTICAL);
+    ViewId b = split_view(&fx, a, SPLIT_VERTICAL);
     check_workspace(ws);
     TEST_ASSERT(view_id_eq(session_focus(ws->session), b));
     TEST_ASSERT(buffer_id_eq(ws_view(ws, a)->buffer, ws_view(ws, b)->buffer));
@@ -397,95 +519,102 @@ static void test_split_shares_buffer_with_independent_selections(void) {
     fx_destroy(&fx);
 }
 
+/** verify vertical split borders and resize geometry. */
 static void test_vertical_split_rects(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 10, 41);
     ViewId a = session_focus(fx.ws->session);
-    ViewId b = split(&fx, a, SPLIT_VERTICAL);
-    TEST_ASSERT(rect_is(rect_of(&fx, a), 0, 0, 20, 10));
-    TEST_ASSERT(rect_is(rect_of(&fx, b), 21, 0, 20, 10));
+    ViewId b = split_view(&fx, a, SPLIT_VERTICAL);
+    TEST_ASSERT(rect_matches(view_rect(&fx, a), 0, 0, 20, 10));
+    TEST_ASSERT(rect_matches(view_rect(&fx, b), 21, 0, 20, 10));
     const SplitNode* root = ws_split_node_const(fx.ws, session_root(fx.ws->session));
     TEST_ASSERT(root->has_border && root->border_x == 20);
     ViewRect text = ws_view_rect(ws_view_const(fx.ws, b));
-    TEST_ASSERT(rect_is(text, 21, 0, 20, 9));
+    TEST_ASSERT(rect_matches(text, 21, 0, 20, 9));
 
     ws_resize(fx.ws, 10, 40);
-    TEST_ASSERT(rect_is(rect_of(&fx, a), 0, 0, 19, 10));
-    TEST_ASSERT(rect_is(rect_of(&fx, b), 20, 0, 20, 10));
+    TEST_ASSERT(rect_matches(view_rect(&fx, a), 0, 0, 19, 10));
+    TEST_ASSERT(rect_matches(view_rect(&fx, b), 20, 0, 20, 10));
     check_workspace(fx.ws);
     fx_destroy(&fx);
 }
 
-static void test_horizontal_split_rects_have_no_border_row(void) {
+/** verify horizontal split geometry without a border row. */
+static void test_horizontal_rects(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 11, 20);
     ViewId a = session_focus(fx.ws->session);
-    ViewId b = split(&fx, a, SPLIT_HORIZONTAL);
-    TEST_ASSERT(rect_is(rect_of(&fx, a), 0, 0, 20, 5));
-    TEST_ASSERT(rect_is(rect_of(&fx, b), 0, 5, 20, 6));
+    ViewId b = split_view(&fx, a, SPLIT_HORIZONTAL);
+    TEST_ASSERT(rect_matches(view_rect(&fx, a), 0, 0, 20, 5));
+    TEST_ASSERT(rect_matches(view_rect(&fx, b), 0, 5, 20, 6));
     TEST_ASSERT(!ws_split_node_const(fx.ws, session_root(fx.ws->session))->has_border);
-    TEST_ASSERT(rect_is(ws_view_rect(ws_view_const(fx.ws, a)), 0, 0, 20, 4));
+    TEST_ASSERT(rect_matches(ws_view_rect(ws_view_const(fx.ws, a)), 0, 0, 20, 4));
     check_workspace(fx.ws);
     fx_destroy(&fx);
 }
 
-static void test_nested_rects_cover_the_area(void) {
+/** verify nested rectangles cover the available workspace area. */
+static void test_nested_rects(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 12, 41);
     ViewId a = session_focus(fx.ws->session);
-    ViewId b = split(&fx, a, SPLIT_VERTICAL);
-    ViewId c = split(&fx, b, SPLIT_HORIZONTAL);
-    ViewId d = split(&fx, c, SPLIT_VERTICAL);
-    TEST_ASSERT(rect_is(rect_of(&fx, a), 0, 0, 20, 12));
-    TEST_ASSERT(rect_is(rect_of(&fx, b), 21, 0, 20, 6));
-    TEST_ASSERT(rect_is(rect_of(&fx, c), 21, 6, 9, 6));
-    TEST_ASSERT(rect_is(rect_of(&fx, d), 31, 6, 10, 6));
-    uint32_t cells = 0;
+    ViewId b = split_view(&fx, a, SPLIT_VERTICAL);
+    ViewId c = split_view(&fx, b, SPLIT_HORIZONTAL);
+    ViewId d = split_view(&fx, c, SPLIT_VERTICAL);
+    TEST_ASSERT(rect_matches(view_rect(&fx, a), 0, 0, 20, 12));
+    TEST_ASSERT(rect_matches(view_rect(&fx, b), 21, 0, 20, 6));
+    TEST_ASSERT(rect_matches(view_rect(&fx, c), 21, 6, 9, 6));
+    TEST_ASSERT(rect_matches(view_rect(&fx, d), 31, 6, 10, 6));
+    u32 cells = 0;
     ViewId ids[] = { a, b, c, d };
-    for (uint32_t i = 0; i < 4; i += 1U) {
-        cells += (uint32_t)rect_of(&fx, ids[i]).w * rect_of(&fx, ids[i]).h;
+    for (u32 i = 0; i < 4; i += 1U) {
+        cells += static_cast(u32, view_rect(&fx, ids[i]).w) * view_rect(&fx, ids[i]).h;
     }
     TEST_ASSERT(cells + 12U + 6U == 41U * 12U);
     check_workspace(fx.ws);
     fx_destroy(&fx);
 }
 
+/** create four views using a stable split arrangement. */
 static void build_four_views(Fx* fx) {
     ViewId a = session_focus(fx->ws->session);
-    ViewId b = split(fx, a, SPLIT_VERTICAL);
-    ViewId c = split(fx, b, SPLIT_HORIZONTAL);
-    (void)c;
+    ViewId b = split_view(fx, a, SPLIT_VERTICAL);
+    split_view(fx, b, SPLIT_HORIZONTAL);
     ws_focus_view(fx->ws, a);
-    (void)split(fx, a, SPLIT_HORIZONTAL);
+    split_view(fx, a, SPLIT_HORIZONTAL);
 }
 
-static void test_layout_invariants_at_many_sizes(void) {
+/** check minimum dimensions for each visible view. */
+static void check_view_sizes(const Fx* fx, const ViewId* ids, u32 count) {
+    for (u32 index = 0; index < count; index += 1U) {
+        const View* view = ws_view_const(fx->ws, ids[index]);
+        TEST_ASSERT(view->rect.h >= WS_MIN_VIEW_ROWS || !ws_view_visible(view));
+        TEST_ASSERT(view->rect.w >= WS_MIN_VIEW_COLS || !ws_view_visible(view));
+    }
+}
+
+/** verify layout invariants over varied terminal dimensions. */
+static void test_resize_invariants(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "some text\nmore\n", 20, 60);
     build_four_views(&fx);
     ViewId all[4];
-    uint32_t n = 0;
+    u32 n = 0;
     for (ViewId id = ws_next_view(fx.ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_next_view(fx.ws, id)) {
         all[n] = id;
         n += 1U;
     }
     TEST_ASSERT(n == 4);
-    for (uint32_t pass = 0; pass < 4; pass += 1U) {
+    for (u32 pass = 0; pass < 4; pass += 1U) {
         ws_focus_view(fx.ws, all[pass]);
-        for (uint16_t rows = 0; rows <= 24; rows += 1U) {
-            for (uint16_t cols = 0; cols <= 50; cols += 1U) {
+        for (u16 rows = 0; rows <= 24; rows += 1U) {
+            for (u16 cols = 0; cols <= 50; cols += 1U) {
                 ws_resize(fx.ws, rows, cols);
                 if (rows >= 4 && cols >= 9) {
                     check_workspace(fx.ws);
                     TEST_ASSERT(ws_view_visible(ws_focused_view_const(fx.ws)));
-                }
-                if (rows >= 4 && cols >= 9) {
-                    for (uint32_t i = 0; i < n; i += 1U) {
-                        const View* v = ws_view_const(fx.ws, all[i]);
-                        TEST_ASSERT(v->rect.h >= WS_MIN_VIEW_ROWS || !ws_view_visible(v));
-                        TEST_ASSERT(v->rect.w >= WS_MIN_VIEW_COLS || !ws_view_visible(v));
-                    }
+                    check_view_sizes(&fx, all, n);
                 }
             }
         }
@@ -494,12 +623,13 @@ static void test_layout_invariants_at_many_sizes(void) {
     fx_destroy(&fx);
 }
 
-static void test_ample_terminal_shows_every_view(void) {
+/** verify every view is visible when the terminal is large enough. */
+static void test_ample_layout(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "t", 20, 60);
     build_four_views(&fx);
     ws_resize(fx.ws, 4, 9);
-    uint32_t visible = 0;
+    u32 visible = 0;
     for (ViewId id = ws_next_view(fx.ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_next_view(fx.ws, id)) {
         if (ws_view_visible(ws_view_const(fx.ws, id))) {
@@ -512,13 +642,14 @@ static void test_ample_terminal_shows_every_view(void) {
     fx_destroy(&fx);
 }
 
-static void test_tiny_terminal_keeps_focused_view_visible(void) {
+/** verify the focused view remains visible on tiny terminals. */
+static void test_tiny_focus(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "t", 20, 60);
     build_four_views(&fx);
     ws_resize(fx.ws, 3, 5);
     check_workspace(fx.ws);
-    uint32_t visible = 0;
+    u32 visible = 0;
     for (ViewId id = ws_next_view(fx.ws, VIEW_NULL); !view_id_is_null(id);
          id = ws_next_view(fx.ws, id)) {
         if (ws_view_visible(ws_view_const(fx.ws, id))) {
@@ -540,27 +671,28 @@ static void test_tiny_terminal_keeps_focused_view_visible(void) {
 
     ws_resize(fx.ws, 1, 1);
     TEST_ASSERT(ws_view_visible(ws_focused_view_const(fx.ws)));
-    TEST_ASSERT(rect_is(rect_of(&fx, session_focus(fx.ws->session)), 0, 0, 1, 1));
+    TEST_ASSERT(rect_matches(view_rect(&fx, session_focus(fx.ws->session)), 0, 0, 1, 1));
     ws_resize(fx.ws, 0, 0);
     TEST_ASSERT(!ws_view_visible(ws_focused_view_const(fx.ws)));
     ws_reserve_rows(fx.ws, 2);
     ws_resize(fx.ws, 10, 30);
     check_workspace(fx.ws);
     TEST_ASSERT(
-        (uint32_t)rect_of(&fx, session_focus(fx.ws->session)).y
-            + rect_of(&fx, session_focus(fx.ws->session)).h
+        static_cast(u32, view_rect(&fx, session_focus(fx.ws->session)).y)
+            + view_rect(&fx, session_focus(fx.ws->session)).h
         <= 8U
     );
     fx_destroy(&fx);
 }
 
-static void test_focus_by_direction(void) {
+/** verify focus movement follows spatial direction. */
+static void test_focus_direction(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 20, 41);
     Workspace* ws = fx.ws;
     ViewId a = session_focus(ws->session);
-    ViewId b = split(&fx, a, SPLIT_VERTICAL);
-    ViewId c = split(&fx, b, SPLIT_HORIZONTAL);
+    ViewId b = split_view(&fx, a, SPLIT_VERTICAL);
+    ViewId c = split_view(&fx, b, SPLIT_HORIZONTAL);
     ws_focus_view(ws, a);
 
     TEST_ASSERT(!ws_focus_direction(ws, FOCUS_LEFT));
@@ -583,12 +715,13 @@ static void test_focus_by_direction(void) {
     fx_destroy(&fx);
 }
 
-static void test_directional_focus_skips_hidden_views(void) {
+/** verify directional focus ignores views hidden by size constraints. */
+static void test_focus_hidden(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 6, 9);
     Workspace* ws = fx.ws;
     ViewId a = session_focus(ws->session);
-    ViewId b = split(&fx, a, SPLIT_VERTICAL);
+    ViewId b = split_view(&fx, a, SPLIT_VERTICAL);
     ws_focus_view(ws, a);
     ws_resize(ws, 6, 8);
     TEST_ASSERT(!ws_view_visible(ws_view_const(ws, b)));
@@ -601,14 +734,15 @@ static void test_directional_focus_skips_hidden_views(void) {
     fx_destroy(&fx);
 }
 
-static void test_focus_cycle_follows_tree_order(void) {
+/** verify view cycling follows split-tree order. */
+static void test_focus_cycle(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 20, 41);
     Workspace* ws = fx.ws;
     ViewId a = session_focus(ws->session);
-    ViewId b = split(&fx, a, SPLIT_VERTICAL);
+    ViewId b = split_view(&fx, a, SPLIT_VERTICAL);
     ws_focus_view(ws, a);
-    ViewId d = split(&fx, a, SPLIT_HORIZONTAL);
+    ViewId d = split_view(&fx, a, SPLIT_HORIZONTAL);
     TEST_ASSERT(view_id_eq(ws_view_cycle(ws, a, true), d));
     TEST_ASSERT(view_id_eq(ws_view_cycle(ws, d, true), b));
     TEST_ASSERT(view_id_eq(ws_view_cycle(ws, b, true), a));
@@ -635,49 +769,52 @@ static void test_focus_cycle_follows_tree_order(void) {
     fx_destroy(&fx);
 }
 
-static void test_close_view_promotes_sibling(void) {
+/** verify closing a view promotes its sibling and repairs layout. */
+static void test_close_promote(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 12, 41);
     Workspace* ws = fx.ws;
     ViewId a = session_focus(ws->session);
-    ViewId b = split(&fx, a, SPLIT_VERTICAL);
-    ViewId c = split(&fx, b, SPLIT_HORIZONTAL);
+    ViewId b = split_view(&fx, a, SPLIT_VERTICAL);
+    ViewId c = split_view(&fx, b, SPLIT_HORIZONTAL);
     TEST_ASSERT(view_id_eq(session_focus(ws->session), c));
 
     TEST_ASSERT(ws_close_view(ws, c) == STATUS_OK);
     check_workspace(ws);
     TEST_ASSERT(ws_view_count(ws) == 2);
     TEST_ASSERT(view_id_eq(session_focus(ws->session), b));
-    TEST_ASSERT(rect_is(rect_of(&fx, b), 21, 0, 20, 12));
+    TEST_ASSERT(rect_matches(view_rect(&fx, b), 21, 0, 20, 12));
     TEST_ASSERT(ws_split_node_const(ws, session_root(ws->session))->kind == SPLIT_VERTICAL);
 
     TEST_ASSERT(ws_close_view(ws, a) == STATUS_OK);
     check_workspace(ws);
     TEST_ASSERT(ws_view_count(ws) == 1 && view_id_eq(session_focus(ws->session), b));
-    TEST_ASSERT(rect_is(rect_of(&fx, b), 0, 0, 41, 12));
+    TEST_ASSERT(rect_matches(view_rect(&fx, b), 0, 0, 41, 12));
     TEST_ASSERT(ws_split_node_const(ws, session_root(ws->session))->kind == SPLIT_LEAF);
     TEST_ASSERT(ws_close_view(ws, b) == STATUS_ERR_BUSY);
     TEST_ASSERT(ws_view_count(ws) == 1);
     fx_destroy(&fx);
 }
 
-static void test_close_unfocused_view_keeps_focus(void) {
+/** verify closing unfocused views leaves focus unchanged. */
+static void test_close_unfocused(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 12, 41);
     Workspace* ws = fx.ws;
     ViewId a = session_focus(ws->session);
-    ViewId b = split(&fx, a, SPLIT_VERTICAL);
-    ViewId c = split(&fx, b, SPLIT_VERTICAL);
+    ViewId b = split_view(&fx, a, SPLIT_VERTICAL);
+    ViewId c = split_view(&fx, b, SPLIT_VERTICAL);
     TEST_ASSERT(ws_close_view(ws, a) == STATUS_OK);
     TEST_ASSERT(view_id_eq(session_focus(ws->session), c));
     check_workspace(ws);
     TEST_ASSERT(ws_close_view(ws, b) == STATUS_OK);
     TEST_ASSERT(view_id_eq(session_focus(ws->session), c) && ws_view_count(ws) == 1);
-    TEST_ASSERT(rect_is(rect_of(&fx, c), 0, 0, 41, 12));
+    TEST_ASSERT(rect_matches(view_rect(&fx, c), 0, 0, 41, 12));
     fx_destroy(&fx);
 }
 
-static void test_only_closes_every_other_view(void) {
+/** verify only keeps the requested view and closes its siblings. */
+static void test_only_view(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x", 12, 41);
     Workspace* ws = fx.ws;
@@ -687,7 +824,7 @@ static void test_only_closes_every_other_view(void) {
     TEST_ASSERT(ws_only(ws, other) == STATUS_OK);
     TEST_ASSERT(ws_view_count(ws) == 1 && view_id_eq(session_focus(ws->session), other));
     TEST_ASSERT(session_split_count(ws->session) == 1);
-    TEST_ASSERT(rect_is(rect_of(&fx, other), 0, 0, 41, 12));
+    TEST_ASSERT(rect_matches(view_rect(&fx, other), 0, 0, 41, 12));
     check_workspace(ws);
     TEST_ASSERT(ws_only(ws, other) == STATUS_OK);
     TEST_ASSERT(ws_view_count(ws) == 1);
@@ -695,21 +832,26 @@ static void test_only_closes_every_other_view(void) {
     fx_destroy(&fx);
 }
 
-static void test_many_views_survive_pool_growth(void) {
+/** verify views survive pool growth and closure. */
+static void test_pool_growth(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "grow me\n", 60, 200);
     Workspace* ws = fx.ws;
     ViewId ids[40];
     ids[0] = session_focus(ws->session);
-    for (uint32_t i = 1; i < 40; i += 1U) {
-        ids[i] = split(&fx, ids[i - 1U], (i % 2U) == 0 ? SPLIT_HORIZONTAL : SPLIT_VERTICAL);
+    for (u32 i = 1; i < 40; i += 1U) {
+        SplitKind kind = SPLIT_HORIZONTAL;
+        if ((i % 2U) != 0) {
+            kind = SPLIT_VERTICAL;
+        }
+        ids[i] = split_view(&fx, ids[i - 1U], kind);
         check_workspace(ws);
     }
     TEST_ASSERT(ws_view_count(ws) == 40);
-    for (uint32_t i = 0; i < 40; i += 1U) {
+    for (u32 i = 0; i < 40; i += 1U) {
         TEST_ASSERT(session_view_live(ws->session, ids[i].raw));
     }
-    for (uint32_t i = 0; i < 39; i += 1U) {
+    for (u32 i = 0; i < 39; i += 1U) {
         TEST_ASSERT(ws_close_view(ws, ids[i]) == STATUS_OK);
         check_workspace(ws);
     }
@@ -717,18 +859,20 @@ static void test_many_views_survive_pool_growth(void) {
     fx_destroy(&fx);
 }
 
-static void begin_split_edit_fixture(Fx* fx, ViewId* a, ViewId* b) {
+/** create two views sharing an editable buffer and focus the first. */
+static void begin_edit_fixture(Fx* fx, ViewId* first, ViewId* second) {
     fx_init_sized(fx, "0123456789\nabcdefghij\nsecond line\nthird line\n", 8, 41);
-    *a = session_focus(fx->ws->session);
-    *b = split(fx, *a, SPLIT_VERTICAL);
-    ws_focus_view(fx->ws, *a);
+    *first = session_focus(fx->ws->session);
+    *second = split_view(fx, *first, SPLIT_VERTICAL);
+    ws_focus_view(fx->ws, *first);
 }
 
-static void test_edit_in_one_view_moves_selections_in_the_other(void) {
+/** verify edits remap selections in other views sharing a buffer. */
+static void test_edit_selections(void) {
     Fx fx = { 0 };
     ViewId a = VIEW_NULL;
     ViewId b = VIEW_NULL;
-    begin_split_edit_fixture(&fx, &a, &b);
+    begin_edit_fixture(&fx, &a, &b);
     Workspace* ws = fx.ws;
     sel_set_clear(ws_view(ws, b)->sel);
     TEST_ASSERT(sel_set_push(ws_view(ws, b)->sel, fwd(5, 7)) == STATUS_OK);
@@ -750,11 +894,12 @@ static void test_edit_in_one_view_moves_selections_in_the_other(void) {
     fx_destroy(&fx);
 }
 
-static void test_edit_shifts_scroll_anchor_and_deletion_clamps_it(void) {
+/** verify edits shift and clamp the peer view scroll anchor. */
+static void test_edit_anchor(void) {
     Fx fx = { 0 };
     ViewId a = VIEW_NULL;
     ViewId b = VIEW_NULL;
-    begin_split_edit_fixture(&fx, &a, &b);
+    begin_edit_fixture(&fx, &a, &b);
     Workspace* ws = fx.ws;
     ws_view(ws, b)->anchor.top_line_byte = 22;
     keys(&fx, "o<Esc>");
@@ -768,11 +913,12 @@ static void test_edit_shifts_scroll_anchor_and_deletion_clamps_it(void) {
     fx_destroy(&fx);
 }
 
-static void test_undo_restores_issuer_selection_and_inverse_maps_the_other(void) {
+/** verify undo and redo restore issuer and peer view state. */
+static void test_undo_restore(void) {
     Fx fx = { 0 };
     ViewId a = VIEW_NULL;
     ViewId b = VIEW_NULL;
-    begin_split_edit_fixture(&fx, &a, &b);
+    begin_edit_fixture(&fx, &a, &b);
     Workspace* ws = fx.ws;
     sel_set_clear(ws_view(ws, b)->sel);
     TEST_ASSERT(sel_set_push(ws_view(ws, b)->sel, fwd(12, 14)) == STATUS_OK);
@@ -784,7 +930,7 @@ static void test_undo_restores_issuer_selection_and_inverse_maps_the_other(void)
     TEST_ASSERT(ws_view(ws, b)->anchor.top_line_byte == 25);
     keys(&fx, "ll");
     SelectionSet* moved = nullptr;
-    TEST_ASSERT(sel_set_clone(allocator_heap(), ws_view(ws, a)->sel, &moved) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), ws_view(ws, a)->sel, &moved) == STATUS_OK);
 
     keys(&fx, "u");
     expect_text_at(__LINE__, fx_buf(&fx), "0123456789\nabcdefghij\nsecond line\nthird line\n");
@@ -805,11 +951,12 @@ static void test_undo_restores_issuer_selection_and_inverse_maps_the_other(void)
     fx_destroy(&fx);
 }
 
-static void test_undo_issued_from_the_other_view(void) {
+/** verify undo and redo work when issued from another view. */
+static void test_undo_other(void) {
     Fx fx = { 0 };
     ViewId a = VIEW_NULL;
     ViewId b = VIEW_NULL;
-    begin_split_edit_fixture(&fx, &a, &b);
+    begin_edit_fixture(&fx, &a, &b);
     Workspace* ws = fx.ws;
     keys(&fx, "iXYZ<Esc>");
     ws_focus_view(ws, b);
@@ -827,7 +974,8 @@ static void test_undo_issued_from_the_other_view(void) {
     fx_destroy(&fx);
 }
 
-static void test_views_on_different_buffers_do_not_remap(void) {
+/** verify edits do not remap views attached to another buffer. */
+static void test_split_buffers(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "0123456789\n", 8, 41);
     Workspace* ws = fx.ws;
@@ -846,15 +994,16 @@ static void test_views_on_different_buffers_do_not_remap(void) {
     fx_destroy(&fx);
 }
 
-static void test_save_buffer_keeps_conflict_refusal(void) {
-    Tmp tmp = { 0 };
-    tmp_init(&tmp);
-    tmp_write(&tmp, "doc.txt", "base\n");
+/** verify save refusal preserves externally changed file contents. */
+static void test_save_conflict(void) {
+    Tmp fixture = { 0 };
+    temp_init(&fixture);
+    temp_write(&fixture, "doc.txt", "base\n");
     Workspace* ws = nullptr;
-    ByteSlice doc_path = tmp_path(&tmp, "doc.txt");
+    ByteSlice doc_path = temp_path(&fixture, "doc.txt");
     TEST_ASSERT(
         ws_create(
-            allocator_heap(), tmp.scratch,
+            test_allocator(), fixture.scratch,
             (WsOpenSpec){ .paths = &doc_path, .count = 1, .rows = 8, .cols = 40 }, &ws
         )
         == STATUS_OK
@@ -867,35 +1016,40 @@ static void test_save_buffer_keeps_conflict_refusal(void) {
         == STATUS_OK
     );
     TEST_ASSERT(ws_buffer_dirty(ws, id));
-    TEST_ASSERT(ws_save_buffer(ws, id, tmp.scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(ws_save_buffer(ws, id, fixture.scratch, slice_empty(), false) == STATUS_OK);
     TEST_ASSERT(!ws_buffer_dirty(ws, id));
-    TEST_ASSERT(tmp_file_is(&tmp, "doc.txt", "Abase\n"));
+    TEST_ASSERT(temp_matches(&fixture, "doc.txt", "Abase\n"));
 
-    tmp_write(&tmp, "doc.txt", "external change\n");
+    temp_write(&fixture, "doc.txt", "external change\n");
     TEST_ASSERT(
         buffer_apply_edit(
             ws_buffer(ws, id)->buf, (BufferApplySpec){ .text = slice_from_cstr("B") }, nullptr
         )
         == STATUS_OK
     );
-    TEST_ASSERT(ws_save_buffer(ws, id, tmp.scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
-    TEST_ASSERT(tmp_file_is(&tmp, "doc.txt", "external change\n"));
+    TEST_ASSERT(
+        ws_save_buffer(ws, id, fixture.scratch, slice_empty(), false) == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(temp_matches(&fixture, "doc.txt", "external change\n"));
     TEST_ASSERT(ws_buffer_dirty(ws, id));
-    TEST_ASSERT(ws_save_buffer(ws, id, tmp.scratch, slice_empty(), true) == STATUS_OK);
-    TEST_ASSERT(tmp_file_is(&tmp, "doc.txt", "BAbase\n"));
+    TEST_ASSERT(ws_save_buffer(ws, id, fixture.scratch, slice_empty(), true) == STATUS_OK);
+    TEST_ASSERT(temp_matches(&fixture, "doc.txt", "BAbase\n"));
 
     TEST_ASSERT(
-        ws_save_buffer(ws, id, tmp.scratch, tmp_path(&tmp, "copy.txt"), false) == STATUS_OK
+        ws_save_buffer(ws, id, fixture.scratch, temp_path(&fixture, "copy.txt"), false) == STATUS_OK
     );
     BufferId again = BUFFER_NULL;
-    TEST_ASSERT(ws_open_file(ws, tmp.scratch, tmp_path(&tmp, "copy.txt"), &again) == STATUS_OK);
+    TEST_ASSERT(
+        ws_open_file(ws, fixture.scratch, temp_path(&fixture, "copy.txt"), &again) == STATUS_OK
+    );
     TEST_ASSERT(buffer_id_eq(again, id));
     ws_destroy(ws);
     const char* names[] = { "doc.txt", "copy.txt" };
-    tmp_cleanup(&tmp, names, 2);
+    temp_cleanup(&fixture, names, 2);
 }
 
-static void test_quit_check_counts_every_buffer(void) {
+/** verify quit confirmation counts every dirty buffer. */
+static void test_quit_dirty(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "text", 8, 40);
     Workspace* ws = fx.ws;
@@ -919,40 +1073,35 @@ static void test_quit_check_counts_every_buffer(void) {
     fx_destroy(&fx);
 }
 
+/** run every registered workspace test case once. */
 int main(void) {
     static const TestCase cases[] = {
         { "open_lifecycle", test_open_lifecycle },
-        { "open_file_reuses_buffer_for_same_real_path",
-          test_open_file_reuses_buffer_for_same_real_path },
-        { "open_all_shows_first_and_keeps_the_rest", test_open_all_shows_first_and_keeps_the_rest },
+        { "temp_path_growth", test_path_growth },
+        { "open_file_reuses_buffer_for_same_real_path", test_open_reuse },
+        { "open_all_shows_first_and_keeps_the_rest", test_open_many },
         { "close_buffer_rules", test_close_buffer_rules },
-        { "split_shares_buffer_with_independent_selections",
-          test_split_shares_buffer_with_independent_selections },
+        { "split_shares_buffer_with_independent_selections", test_split_selection },
         { "vertical_split_rects", test_vertical_split_rects },
-        { "horizontal_split_rects_have_no_border_row",
-          test_horizontal_split_rects_have_no_border_row },
-        { "nested_rects_cover_the_area", test_nested_rects_cover_the_area },
-        { "layout_invariants_at_many_sizes", test_layout_invariants_at_many_sizes },
-        { "ample_terminal_shows_every_view", test_ample_terminal_shows_every_view },
-        { "tiny_terminal_keeps_focused_view_visible",
-          test_tiny_terminal_keeps_focused_view_visible },
-        { "focus_by_direction", test_focus_by_direction },
-        { "directional_focus_skips_hidden_views", test_directional_focus_skips_hidden_views },
-        { "focus_cycle_follows_tree_order", test_focus_cycle_follows_tree_order },
-        { "close_view_promotes_sibling", test_close_view_promotes_sibling },
-        { "close_unfocused_view_keeps_focus", test_close_unfocused_view_keeps_focus },
-        { "only_closes_every_other_view", test_only_closes_every_other_view },
-        { "many_views_survive_pool_growth", test_many_views_survive_pool_growth },
-        { "edit_in_one_view_moves_selections_in_the_other",
-          test_edit_in_one_view_moves_selections_in_the_other },
-        { "edit_shifts_scroll_anchor_and_deletion_clamps_it",
-          test_edit_shifts_scroll_anchor_and_deletion_clamps_it },
-        { "undo_restores_issuer_selection_and_inverse_maps_the_other",
-          test_undo_restores_issuer_selection_and_inverse_maps_the_other },
-        { "undo_issued_from_the_other_view", test_undo_issued_from_the_other_view },
-        { "views_on_different_buffers_do_not_remap", test_views_on_different_buffers_do_not_remap },
-        { "save_buffer_keeps_conflict_refusal", test_save_buffer_keeps_conflict_refusal },
-        { "quit_check_counts_every_buffer", test_quit_check_counts_every_buffer },
+        { "horizontal_split_rects_have_no_border_row", test_horizontal_rects },
+        { "nested_rects_cover_the_area", test_nested_rects },
+        { "layout_invariants_at_many_sizes", test_resize_invariants },
+        { "ample_terminal_shows_every_view", test_ample_layout },
+        { "tiny_terminal_keeps_focused_view_visible", test_tiny_focus },
+        { "focus_by_direction", test_focus_direction },
+        { "directional_focus_skips_hidden_views", test_focus_hidden },
+        { "focus_cycle_follows_tree_order", test_focus_cycle },
+        { "close_view_promotes_sibling", test_close_promote },
+        { "close_unfocused_view_keeps_focus", test_close_unfocused },
+        { "only_closes_every_other_view", test_only_view },
+        { "many_views_survive_pool_growth", test_pool_growth },
+        { "edit_in_one_view_moves_selections_in_the_other", test_edit_selections },
+        { "edit_shifts_scroll_anchor_and_deletion_clamps_it", test_edit_anchor },
+        { "undo_restores_issuer_selection_and_inverse_maps_the_other", test_undo_restore },
+        { "undo_issued_from_the_other_view", test_undo_other },
+        { "views_on_different_buffers_do_not_remap", test_split_buffers },
+        { "save_buffer_keeps_conflict_refusal", test_save_conflict },
+        { "quit_check_counts_every_buffer", test_quit_dirty },
     };
     test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;

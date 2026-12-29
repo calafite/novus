@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-25
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -20,42 +20,55 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
-#include <string.h>
 
-constexpr uint16_t ROWS = 8;
-constexpr uint16_t COLS = 41;
+constexpr u16 ROWS = 8;
+constexpr u16 COLS = 41;
 
-static bool region_contains(
-    const Fx* fx,
-    uint16_t row,
-    uint16_t x0,
-    uint16_t x1,
-    const char* needle
-) {
-    uint8_t text[256];
-    uint64_t len = 0;
-    for (uint16_t c = x0; c < x1 && len < sizeof(text); c += 1U) {
-        ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
-        text[len] = b.len == 1 ? b.ptr[0] : '?';
-        len += 1U;
+/**
+ * find a text slice inside one rendered row region.
+ *
+ * @param fx workspace fixture containing the rendered grid
+ * @param row rendered row to inspect
+ * @param x0 first included column
+ * @param x1 excluded end column
+ * @param needle text to find
+ * @return whether the rendered region contains the requested text
+ */
+static bool region_contains(const Fx* fx, u16 row, u16 x0, u16 x1, const char* needle) {
+    u8 text[256];
+    u64 used = 0;
+    for (u16 col = x0; col < x1 && used < sizeof(text); col += 1U) {
+        ByteSlice cell = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, col));
+        if (cell.len == 1) {
+            text[used] = cell.ptr[0];
+        } else {
+            text[used] = '?';
+        }
+        used += 1U;
     }
-    ByteSlice hay = slice_from_parts(text, len);
+    ByteSlice hay = slice_from_parts(text, used);
     ByteSlice want = slice_from_cstr(needle);
-    for (uint64_t i = 0; i + want.len <= hay.len; i += 1U) {
-        if (slice_eq(slice_sub(hay, i, i + want.len), want)) {
+    for (u64 offset = 0; offset + want.len <= hay.len; offset += 1U) {
+        if (slice_eq(slice_sub(hay, offset, offset + want.len), want)) {
             return true;
         }
     }
     return false;
 }
 
-static uint32_t view_count(const Fx* fx) {
+/**
+ * return the number of views in a workspace fixture.
+ *
+ * @param fx fixture whose workspace is counted
+ * @return live workspace view count
+ */
+static u32 view_count(const Fx* fx) {
     return ws_view_count(fx->ws);
 }
 
-static void test_default_bindings_reserve_picker_keys(void) {
+/** verify default prefixes reserve the picker and window key bindings. */
+static void test_bindings(void) {
     Fx fx = { 0 };
     fx_init(&fx, "x");
     const Keymap* km = &fx.ws->keymap;
@@ -73,7 +86,8 @@ static void test_default_bindings_reserve_picker_keys(void) {
     fx_destroy(&fx);
 }
 
-static void test_window_split_commands(void) {
+/** verify window prefixes create vertical and horizontal splits. */
+static void test_split_keys(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\nworld\n", ROWS, COLS);
     ViewId first = session_focus(fx.ws->session);
@@ -94,7 +108,8 @@ static void test_window_split_commands(void) {
     fx_destroy(&fx);
 }
 
-static void test_window_focus_commands(void) {
+/** verify directional and cyclic window focus commands. */
+static void test_focus_keys(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\nworld\n", ROWS, COLS);
     ViewId a = session_focus(fx.ws->session);
@@ -123,7 +138,8 @@ static void test_window_focus_commands(void) {
     fx_destroy(&fx);
 }
 
-static void test_window_close_and_only(void) {
+/** verify close and only commands preserve the focused view. */
+static void test_close_keys(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, COLS);
     keys(&fx, "<C-w>v<C-w>s<C-w>v");
@@ -142,7 +158,8 @@ static void test_window_close_and_only(void) {
     fx_destroy(&fx);
 }
 
-static void test_closing_a_view_of_a_dirty_buffer_does_not_quit(void) {
+/** verify closing a dirty buffer view does not quit the workspace. */
+static void test_dirty_close(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, COLS);
     keys(&fx, "<C-w>vix<Esc><C-w>q");
@@ -151,7 +168,8 @@ static void test_closing_a_view_of_a_dirty_buffer_does_not_quit(void) {
     fx_destroy(&fx);
 }
 
-static void test_closing_last_view_uses_dirty_confirmation(void) {
+/** verify closing the final dirty view requires confirmation. */
+static void test_last_close(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, 80);
     keys(&fx, "ix<Esc><C-w>q");
@@ -181,7 +199,8 @@ static void test_closing_last_view_uses_dirty_confirmation(void) {
     fx_destroy(&fx);
 }
 
-static void test_unbound_and_cancelled_prefixes_leave_no_state(void) {
+/** verify unbound and cancelled prefixes clear pending command state. */
+static void test_cancel_prefix(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, COLS);
     keys(&fx, " z");
@@ -201,7 +220,8 @@ static void test_unbound_and_cancelled_prefixes_leave_no_state(void) {
     fx_destroy(&fx);
 }
 
-static void test_window_commands_are_ignored_in_insert_mode(void) {
+/** verify window key commands do not act during insert mode. */
+static void test_insert_keys(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, COLS);
     keys(&fx, "i<C-w>v");
@@ -212,7 +232,8 @@ static void test_window_commands_are_ignored_in_insert_mode(void) {
     fx_destroy(&fx);
 }
 
-static void test_focus_change_clears_pending_state(void) {
+/** verify changing focus clears pending count and register state. */
+static void test_focus_pending(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, COLS);
     keys(&fx, "<C-w>v");
@@ -226,7 +247,8 @@ static void test_focus_change_clears_pending_state(void) {
     fx_destroy(&fx);
 }
 
-static void test_selection_state_is_per_view(void) {
+/** verify each split view retains an independent selection. */
+static void test_view_selection(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "one two three\nfour\n", ROWS, COLS);
     keys(&fx, "<C-w>v");
@@ -241,13 +263,14 @@ static void test_selection_state_is_per_view(void) {
     fx_destroy(&fx);
 }
 
-static void test_vertical_split_renders_border_and_status_rows(void) {
+/** verify vertical split borders and status rows render in both views. */
+static void test_vertical_render(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\nworld\n", ROWS, COLS);
     keys(&fx, "<C-w>v");
     fx_render(&fx);
     const Theme* theme = fx.ws->theme;
-    for (uint16_t r = 0; r < ROWS; r += 1U) {
+    for (u16 r = 0; r < ROWS; r += 1U) {
         TEST_ASSERT(fx_cell_is(&fx, r, 20, "\xE2\x94\x82"));
         TEST_ASSERT(color_eq(
             cell_grid_at(fx.grid, r, 20)->fg, theme_role_color(theme, THEME_ROLE_BORDER_FG)
@@ -257,7 +280,7 @@ static void test_vertical_split_renders_border_and_status_rows(void) {
     TEST_ASSERT(fx_cell_is(&fx, 0, 21, "h") && fx_cell_is(&fx, 0, 22, "e"));
     TEST_ASSERT(fx_cell_is(&fx, 1, 21, "w"));
 
-    uint16_t status = ROWS - 1U;
+    u16 status = ROWS - 1U;
     TEST_ASSERT(region_contains(&fx, status, 0, 20, "[No Name]"));
     TEST_ASSERT(region_contains(&fx, status, 21, 41, "[No Name]"));
     TEST_ASSERT(region_contains(&fx, status, 21, 41, "NOR"));
@@ -281,7 +304,8 @@ static void test_vertical_split_renders_border_and_status_rows(void) {
     fx_destroy(&fx);
 }
 
-static void test_horizontal_split_renders_status_row_between_views(void) {
+/** verify horizontal splits render independent status rows. */
+static void test_horizontal_render(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "alpha\nbeta\n", 11, 20);
     keys(&fx, "<C-w>s");
@@ -302,7 +326,8 @@ static void test_horizontal_split_renders_status_row_between_views(void) {
     fx_destroy(&fx);
 }
 
-static void test_unfocused_view_draws_selections_in_secondary_colors(void) {
+/** verify unfocused selections use the secondary cursor color. */
+static void test_secondary_colors(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\nworld\n", ROWS, COLS);
     keys(&fx, "<C-w>v");
@@ -317,7 +342,8 @@ static void test_unfocused_view_draws_selections_in_secondary_colors(void) {
     fx_destroy(&fx);
 }
 
-static void test_edit_in_one_view_shows_in_the_other(void) {
+/** verify edits appear in both views with matching dirty status. */
+static void test_edit_render(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\nworld\n", ROWS, COLS);
     keys(&fx, "<C-w>v<C-w>h");
@@ -334,14 +360,17 @@ static void test_edit_in_one_view_shows_in_the_other(void) {
     fx_destroy(&fx);
 }
 
-static void test_each_view_scrolls_to_its_own_cursor(void) {
+/** verify split views scroll independently to their own cursors. */
+static void test_cursor_scroll(void) {
     char text[200];
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < 30; i += 1U) {
-        text[n++] = (char)('a' + (i % 26U));
-        text[n++] = '\n';
+    u32 used = 0;
+    for (u32 line = 0; line < 30; line += 1U) {
+        text[used] = static_cast(char, 'a' + (line % 26U));
+        used += 1U;
+        text[used] = '\n';
+        used += 1U;
     }
-    text[n] = 0;
+    text[used] = 0;
     Fx fx = { 0 };
     fx_init_sized(&fx, text, 6, 21);
     keys(&fx, "<C-w>v");
@@ -355,46 +384,51 @@ static void test_each_view_scrolls_to_its_own_cursor(void) {
     fx_destroy(&fx);
 }
 
-static void test_resize_relayouts_and_renders(void) {
+/** verify rendering remains valid across terminal resize boundaries. */
+static void test_resize_render(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", ROWS, COLS);
     keys(&fx, "<C-w>v<C-w>s");
     cell_grid_destroy(fx.grid);
     ws_resize(fx.ws, 12, 61);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 12, 61, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 12, 61, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(fx_cell_is(&fx, 0, 30, "\xE2\x94\x82"));
     TEST_ASSERT(fx_cell_is(&fx, 11, 30, "\xE2\x94\x82"));
     cell_grid_destroy(fx.grid);
     ws_resize(fx.ws, 2, 7);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 2, 7, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 2, 7, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     cell_grid_destroy(fx.grid);
     ws_resize(fx.ws, 1, 1);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 1, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 1, 1, &fx.grid) == STATUS_OK);
     fx_render(&fx);
     TEST_ASSERT(!fx.cursor.visible);
     fx_destroy(&fx);
 }
 
-static void test_multiple_files_open_as_buffers(void) {
+/** verify opening multiple files creates named buffers with independent edits. */
+static void test_file_buffers(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     ByteBuffer* dir = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &dir) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(scratch, dir) == STATUS_OK);
     const char* names[] = { "one.txt", "two.txt" };
     const char* bodies[] = { "first file\n", "second file\n" };
     ByteBuffer* paths[2] = { nullptr, nullptr };
     ByteSlice slices[2];
-    for (uint32_t i = 0; i < 2; i += 1U) {
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &paths[i]) == STATUS_OK);
+    for (u32 i = 0; i < 2; i += 1U) {
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &paths[i]) == STATUS_OK);
         TEST_ASSERT(byte_buffer_append(paths[i], byte_buffer_slice(dir)) == STATUS_OK);
         TEST_ASSERT(byte_buffer_append(paths[i], SLICE_LIT("/")) == STATUS_OK);
         TEST_ASSERT(byte_buffer_append(paths[i], slice_from_cstr(names[i])) == STATUS_OK);
         slices[i] = byte_buffer_slice(paths[i]);
-        TEST_ASSERT(byte_buffer_append(paths[i], slice_from_parts((const u8*)"", 1)) == STATUS_OK);
-        FILE* f = fopen((const char*)byte_buffer_data(paths[i]), "wb");
+        TEST_ASSERT(
+            byte_buffer_append(paths[i], slice_from_parts(reinterpret_cast(const u8*, ""), 1))
+            == STATUS_OK
+        );
+        FILE* f = fopen(reinterpret_cast(const char*, byte_buffer_data(paths[i])), "wb");
         TEST_ASSERT(f != nullptr && fputs(bodies[i], f) >= 0 && fclose(f) == 0);
     }
 
@@ -402,13 +436,13 @@ static void test_multiple_files_open_as_buffers(void) {
     TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
     TEST_ASSERT(
         ws_create(
-            allocator_heap(), scratch,
+            test_allocator(), scratch,
             (WsOpenSpec){ .paths = slices, .count = 2, .rows = ROWS, .cols = 60 }, &fx.ws
         )
         == STATUS_OK
     );
     fx_pin_classic_look(fx.ws);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), ROWS, 60, &fx.grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), ROWS, 60, &fx.grid) == STATUS_OK);
     fx.ws->options.layout.show_line_numbers = false;
     fx_view(&fx)->cfg.show_line_numbers = false;
     TEST_ASSERT(ws_buffer_count(fx.ws) == 2 && view_count(&fx) == 1);
@@ -433,7 +467,7 @@ static void test_multiple_files_open_as_buffers(void) {
     TEST_ASSERT(ws_dirty_count(fx.ws) == 0);
     TEST_ASSERT(!ws_buffer_dirty(fx.ws, second));
     fx_destroy(&fx);
-    for (uint32_t i = 0; i < 2; i += 1U) {
+    for (u32 i = 0; i < 2; i += 1U) {
         TEST_ASSERT(fs_unlink(scratch, slices[i]) == STATUS_OK);
         byte_buffer_destroy(paths[i]);
     }
@@ -442,33 +476,27 @@ static void test_multiple_files_open_as_buffers(void) {
     arena_destroy(scratch);
 }
 
+/** run each registered workspace ui case once. */
 int main(void) {
     static const TestCase cases[] = {
-        { "default_bindings_reserve_picker_keys", test_default_bindings_reserve_picker_keys },
-        { "window_split_commands", test_window_split_commands },
-        { "window_focus_commands", test_window_focus_commands },
-        { "window_close_and_only", test_window_close_and_only },
-        { "closing_a_view_of_a_dirty_buffer_does_not_quit",
-          test_closing_a_view_of_a_dirty_buffer_does_not_quit },
-        { "closing_last_view_uses_dirty_confirmation",
-          test_closing_last_view_uses_dirty_confirmation },
-        { "unbound_and_cancelled_prefixes_leave_no_state",
-          test_unbound_and_cancelled_prefixes_leave_no_state },
-        { "window_commands_are_ignored_in_insert_mode",
-          test_window_commands_are_ignored_in_insert_mode },
-        { "focus_change_clears_pending_state", test_focus_change_clears_pending_state },
-        { "selection_state_is_per_view", test_selection_state_is_per_view },
-        { "vertical_split_renders_border_and_status_rows",
-          test_vertical_split_renders_border_and_status_rows },
-        { "horizontal_split_renders_status_row_between_views",
-          test_horizontal_split_renders_status_row_between_views },
-        { "unfocused_view_draws_selections_in_secondary_colors",
-          test_unfocused_view_draws_selections_in_secondary_colors },
-        { "edit_in_one_view_shows_in_the_other", test_edit_in_one_view_shows_in_the_other },
-        { "each_view_scrolls_to_its_own_cursor", test_each_view_scrolls_to_its_own_cursor },
-        { "resize_relayouts_and_renders", test_resize_relayouts_and_renders },
-        { "multiple_files_open_as_buffers", test_multiple_files_open_as_buffers },
+        { "default_bindings_reserve_picker_keys", test_bindings },
+        { "window_split_commands", test_split_keys },
+        { "window_focus_commands", test_focus_keys },
+        { "window_close_and_only", test_close_keys },
+        { "closing_a_view_of_a_dirty_buffer_does_not_quit", test_dirty_close },
+        { "closing_last_view_uses_dirty_confirmation", test_last_close },
+        { "unbound_and_cancelled_prefixes_leave_no_state", test_cancel_prefix },
+        { "window_commands_are_ignored_in_insert_mode", test_insert_keys },
+        { "focus_change_clears_pending_state", test_focus_pending },
+        { "selection_state_is_per_view", test_view_selection },
+        { "vertical_split_renders_border_and_status_rows", test_vertical_render },
+        { "horizontal_split_renders_status_row_between_views", test_horizontal_render },
+        { "unfocused_view_draws_selections_in_secondary_colors", test_secondary_colors },
+        { "edit_in_one_view_shows_in_the_other", test_edit_render },
+        { "each_view_scrolls_to_its_own_cursor", test_cursor_scroll },
+        { "resize_relayouts_and_renders", test_resize_render },
+        { "multiple_files_open_as_buffers", test_file_buffers },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

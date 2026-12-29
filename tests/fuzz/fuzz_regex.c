@@ -131,7 +131,7 @@ static u32 rng_below(u64* rng, u32 bound) {
  */
 static void* zeroed_alloc(ByteBuffer** mem, u64 size) {
     *mem = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, mem) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, mem) == STATUS_OK);
     TEST_ASSERT(byte_buffer_resize(*mem, size) == STATUS_OK);
     return byte_buffer_mutable_data(*mem);
 }
@@ -1033,7 +1033,7 @@ static u32 gen_text(u8* out, u64* rng) {
  * @param rng non-null generator state
  */
 static void build_fragmented(RegexFixture* fx, const u8* bytes, u32 length, u64* rng) {
-    TEST_ASSERT(buffer_create_empty(allocator_heap(), &fx->buf) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &fx->buf) == STATUS_OK);
     u32 starts[TEXT_MAX + 2];
     u32 count = 0U;
     u32 offset = 0U;
@@ -1191,7 +1191,7 @@ static void check_forward(const CheckCtx* context, u64* rng, bool* ok) {
         .anchored = false,
     };
     TEST_ASSERT(
-        regex_search_create(allocator_heap(), context->compiled, spec, &search) == STATUS_OK
+        regex_search_create(test_allocator(), context->compiled, spec, &search) == STATUS_OK
     );
     RegexMatch match = { 0 };
     RegexStep step = drive(search, context->source, 1U + rng_below(rng, 9U), &match);
@@ -1234,7 +1234,7 @@ static void check_backward(const CheckCtx* context, u64* rng, bool* ok) {
         .anchored = false,
     };
     TEST_ASSERT(
-        regex_search_create(allocator_heap(), context->compiled, spec, &search) == STATUS_OK
+        regex_search_create(test_allocator(), context->compiled, spec, &search) == STATUS_OK
     );
     RegexMatch match = { 0 };
     RegexStep step = drive(search, context->source, 1U + rng_below(rng, 9U), &match);
@@ -1320,7 +1320,7 @@ static void check_iteration(const CheckCtx* context, u64* rng, bool* ok) {
     }
     RegexIter* iter = nullptr;
     TEST_ASSERT(
-        regex_iter_create(allocator_heap(), context->compiled, from, end, &iter) == STATUS_OK
+        regex_iter_create(test_allocator(), context->compiled, from, end, &iter) == STATUS_OK
     );
     RegexBudget budget = { .max_bytes = 1U + rng_below(rng, 9U), .deadline_ns = 0U };
     RefIterState state = { .next_from = from, .end = end };
@@ -1421,7 +1421,7 @@ static void run_case(u64 seed, u32 case_idx) {
     Regex* compiled = nullptr;
     RegexError error = { 0 };
     ByteSlice pattern = slice_from_parts(gen->frags[0].pat, gen->frags[0].pat_len);
-    ExecStatus status = regex_compile(allocator_heap(), pattern, &compiled, &error);
+    ExecStatus status = regex_compile(test_allocator(), pattern, &compiled, &error);
     if (status != STATUS_OK) {
         fprintf(
             stderr, "compile failed kind=%d off=%llu pattern: %.*s\n", static_cast(int, error.kind),
@@ -1433,8 +1433,8 @@ static void run_case(u64 seed, u32 case_idx) {
     TEST_ASSERT(regex_group_count(compiled) == prog->groups + 1U);
 
     RefScratch scratch = { 0 };
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &scratch.visited) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &scratch.stack) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &scratch.visited) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &scratch.stack) == STATUS_OK);
     for (u32 round = 0U; round < 3U; round += 1U) {
         run_text_round(&gen->frags[0], compiled, prog, &scratch, &rng);
     }

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-18
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/slice.h"
@@ -12,9 +12,7 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
-#include <string.h>
-
+/** checks insert entry points, mode changes, and cursor placement. */
 static void test_insert_entry_points(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello world");
@@ -66,7 +64,8 @@ static void test_insert_entry_points(void) {
     fx_destroy(&fx);
 }
 
-static void test_open_line_edge_cases(void) {
+/** checks open-line behavior at boundaries and with multiple cursors. */
+static void test_open_lines(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\ncd");
     keys(&fx, "jo");
@@ -108,7 +107,8 @@ static void test_open_line_edge_cases(void) {
     fx_destroy(&fx);
 }
 
-static void test_multi_cursor_insert(void) {
+/** checks insert, append, open, change, and undo across cursors. */
+static void test_multi_insert(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a\nb\nc");
     keys(&fx, "CCiX");
@@ -141,6 +141,7 @@ static void test_multi_cursor_insert(void) {
     fx_destroy(&fx);
 }
 
+/** checks enter, tab, backspace, delete, and grapheme editing. */
 static void test_editing_keys(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab");
@@ -174,7 +175,8 @@ static void test_editing_keys(void) {
     fx_destroy(&fx);
 }
 
-static void test_multi_cursor_backspace_and_delete(void) {
+/** checks backspace and delete behavior across multiple cursors. */
+static void test_multi_delete(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc\ndef\nghi");
     keys(&fx, "llCCa");
@@ -195,7 +197,8 @@ static void test_multi_cursor_backspace_and_delete(void) {
     fx_destroy(&fx);
 }
 
-static void test_tab_aligns_each_cursor(void) {
+/** checks tab alignment uses each cursor's visual column. */
+static void test_tab_alignment(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a\nabc\nabcde");
     keys(&fx, "CCA<Tab>");
@@ -203,13 +206,14 @@ static void test_tab_aligns_each_cursor(void) {
     fx_destroy(&fx);
 }
 
-static void test_bracketed_paste_at_every_cursor(void) {
+/** checks bracketed paste at each cursor and its undo group. */
+static void test_multi_paste(void) {
     Fx fx = { 0 };
     fx_init(&fx, "a\nb\nc");
     keys(&fx, "CCi");
     fx_paste(&fx, "xy\nz");
     FX_TEXT(&fx, "xy\nza\nxy\nzb\nxy\nzc");
-    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
+    u32 groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "<Esc>");
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == groups + 1U);
     keys(&fx, "u");
@@ -223,10 +227,11 @@ static void test_bracketed_paste_at_every_cursor(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_session_is_one_undo_group(void) {
+/** checks an insert session commits as one undo group. */
+static void test_insert_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "base");
-    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
+    u32 groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "ihello");
     TEST_ASSERT(fx_slot(&fx)->group_open);
     TEST_ASSERT(ws_focused_dirty(fx.ws));
@@ -244,10 +249,11 @@ static void test_insert_session_is_one_undo_group(void) {
     fx_destroy(&fx);
 }
 
-static void test_empty_insert_session_leaves_no_group(void) {
+/** checks empty insert and append sessions leave no undo group. */
+static void test_empty_group(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
-    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
+    u32 groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "l");
     keys(&fx, "i<Esc>");
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == groups);
@@ -258,10 +264,11 @@ static void test_empty_insert_session_leaves_no_group(void) {
     fx_destroy(&fx);
 }
 
-static void test_idle_timeout_commits_and_restarts_group(void) {
+/** checks idle timeout commits a group and later edits restart it. */
+static void test_idle_groups(void) {
     Fx fx = { 0 };
     fx_init(&fx, "x");
-    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
+    u32 groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     TEST_ASSERT(editor_idle_timeout_ms(fx.ws, fx.now) == -1);
     keys(&fx, "iab");
     TEST_ASSERT(editor_idle_timeout_ms(fx.ws, fx.now) == 1000);
@@ -288,7 +295,8 @@ static void test_idle_timeout_commits_and_restarts_group(void) {
     fx_destroy(&fx);
 }
 
-static void test_tick_ignores_normal_mode(void) {
+/** checks ticks in normal mode do not create insert state. */
+static void test_normal_tick(void) {
     Fx fx = { 0 };
     fx_init(&fx, "x");
     TEST_ASSERT(editor_tick(fx.ws, fx.now + 10U * FX_SECOND_NS) == STATUS_OK);
@@ -296,10 +304,11 @@ static void test_tick_ignores_normal_mode(void) {
     fx_destroy(&fx);
 }
 
-static void test_cursor_movement_splits_groups(void) {
+/** checks cursor movement splits insert undo groups. */
+static void test_cursor_groups(void) {
     Fx fx = { 0 };
     fx_init(&fx, "base");
-    uint32_t groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
+    u32 groups = undo_tree_group_count(buffer_undo_tree(fx_buf(&fx)));
     keys(&fx, "iab<Right>cd<Esc>");
     FX_TEXT(&fx, "abbcdase");
     TEST_ASSERT(undo_tree_group_count(buffer_undo_tree(fx_buf(&fx))) == groups + 2U);
@@ -310,7 +319,8 @@ static void test_cursor_movement_splits_groups(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_vertical_and_line_keys(void) {
+/** checks vertical, home, and end keys while inserting. */
+static void test_insert_motion(void) {
     Fx fx = { 0 };
     fx_init(&fx, "ab\ncd");
     keys(&fx, "AX<Down>Y");
@@ -328,7 +338,8 @@ static void test_insert_vertical_and_line_keys(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_ignores_control_and_alt_chords(void) {
+/** checks control, alt, invalid, and special input is ignored. */
+static void test_insert_chords(void) {
     Fx fx = { 0 };
     fx_init(&fx, "abc");
     keys(&fx, "i");
@@ -346,7 +357,8 @@ static void test_insert_ignores_control_and_alt_chords(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_from_select_returns_to_normal(void) {
+/** checks insert from selection mode returns to normal mode. */
+static void test_select_insert(void) {
     Fx fx = { 0 };
     fx_init(&fx, "hello");
     keys(&fx, "vlliX<Esc>");
@@ -355,7 +367,8 @@ static void test_insert_from_select_returns_to_normal(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_undo_restores_multi_selections(void) {
+/** checks undo and redo restore multiple selection ranges. */
+static void test_insert_undo(void) {
     Fx fx = { 0 };
     fx_init(&fx, "one two three");
     FX_SET(&fx, 1, fwd(0, 3), bwd(4, 7), fwd(8, 13));
@@ -372,25 +385,26 @@ static void test_insert_undo_restores_multi_selections(void) {
     fx_destroy(&fx);
 }
 
+/** runs every registered insert conformance case. */
 int main(void) {
     static const TestCase cases[] = {
         { "insert_entry_points", test_insert_entry_points },
-        { "open_line_edge_cases", test_open_line_edge_cases },
-        { "multi_cursor_insert", test_multi_cursor_insert },
+        { "open_line_edge_cases", test_open_lines },
+        { "multi_cursor_insert", test_multi_insert },
         { "editing_keys", test_editing_keys },
-        { "multi_cursor_backspace_and_delete", test_multi_cursor_backspace_and_delete },
-        { "tab_aligns_each_cursor", test_tab_aligns_each_cursor },
-        { "bracketed_paste_at_every_cursor", test_bracketed_paste_at_every_cursor },
-        { "insert_session_is_one_undo_group", test_insert_session_is_one_undo_group },
-        { "empty_insert_session_leaves_no_group", test_empty_insert_session_leaves_no_group },
-        { "idle_timeout_commits_and_restarts_group", test_idle_timeout_commits_and_restarts_group },
-        { "tick_ignores_normal_mode", test_tick_ignores_normal_mode },
-        { "cursor_movement_splits_groups", test_cursor_movement_splits_groups },
-        { "insert_vertical_and_line_keys", test_insert_vertical_and_line_keys },
-        { "insert_ignores_control_and_alt_chords", test_insert_ignores_control_and_alt_chords },
-        { "insert_from_select_returns_to_normal", test_insert_from_select_returns_to_normal },
-        { "insert_undo_restores_multi_selections", test_insert_undo_restores_multi_selections },
+        { "multi_cursor_backspace_and_delete", test_multi_delete },
+        { "tab_aligns_each_cursor", test_tab_alignment },
+        { "bracketed_paste_at_every_cursor", test_multi_paste },
+        { "insert_session_is_one_undo_group", test_insert_group },
+        { "empty_insert_session_leaves_no_group", test_empty_group },
+        { "idle_timeout_commits_and_restarts_group", test_idle_groups },
+        { "tick_ignores_normal_mode", test_normal_tick },
+        { "cursor_movement_splits_groups", test_cursor_groups },
+        { "insert_vertical_and_line_keys", test_insert_motion },
+        { "insert_ignores_control_and_alt_chords", test_insert_chords },
+        { "insert_from_select_returns_to_normal", test_select_insert },
+        { "insert_undo_restores_multi_selections", test_insert_undo },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

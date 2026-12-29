@@ -76,7 +76,7 @@ static u64 rng_range(u64* rng, u64 bound) {
  */
 static void ref_to_set(const RefSet* ref, SelectionSet** out_set) {
     SelectionSet* set = nullptr;
-    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(test_allocator(), &set) == STATUS_OK);
     for (u64 index = 0U; index < ref->count; index += 1U) {
         TEST_ASSERT(sel_set_push(set, ref->items[index]) == STATUS_OK);
     }
@@ -228,7 +228,7 @@ static void gen_set(u64* rng, const ByteBuffer* text, SelectionSet** out_set) {
     }
     sort_u64(bounds, 2U * count);
     SelectionSet* out = nullptr;
-    TEST_ASSERT(sel_set_create(allocator_heap(), &out) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(test_allocator(), &out) == STATUS_OK);
     for (u64 index = 0U; index < count; index += 1U) {
         u64 start = bounds[2U * index];
         u64 end = bounds[2U * index + 1U];
@@ -405,7 +405,7 @@ static void verify_text(const Buffer* buffer, const ByteBuffer* ref) {
     u64 ref_len = byte_buffer_length(ref);
     TEST_ASSERT(buffer_total_bytes(buffer) == ref_len);
     ByteBuffer* got = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &got) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &got) == STATUS_OK);
     TEST_ASSERT(byte_buffer_resize(got, ref_len) == STATUS_OK);
     if (ref_len > 0U) {
         TEST_ASSERT(buffer_read(buffer, 0U, ref_len, byte_buffer_mutable_data(got)) == STATUS_OK);
@@ -569,7 +569,7 @@ static void snapshot_add(
     const RefSet* post
 ) {
     Snapshot snap = { .id = id, .pre = *pre, .post = *post };
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &snap.text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &snap.text) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(snap.text, byte_buffer_slice(text)) == STATUS_OK);
     ByteSlice raw =
         slice_from_parts(reinterpret_cast(const u8*, &snap), static_cast(u64, sizeof(Snapshot)));
@@ -637,7 +637,7 @@ static void verify_navigation(
         want = &node_snap->pre;
     }
     SelectionSet* restored = nullptr;
-    TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(test_allocator(), &restored) == STATUS_OK);
     TEST_ASSERT(sel_set_decode(restored, blob) == STATUS_OK);
     TEST_ASSERT(set_matches_ref(restored, want));
     set_to_ref(restored, live);
@@ -678,8 +678,8 @@ static void apply_fuzz_edit(SelFuzzCtx* context, FuzzEditCall* call) {
     }
     ByteBuffer* pre_blob = nullptr;
     ByteBuffer* post_blob = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pre_blob) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &post_blob) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &pre_blob) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &post_blob) == STATUS_OK);
     TEST_ASSERT(sel_set_encode(call->set, pre_blob) == STATUS_OK);
     TEST_ASSERT(buffer_begin_edit(context->buffer, byte_buffer_slice(pre_blob)) == STATUS_OK);
     TEST_ASSERT(
@@ -746,7 +746,7 @@ static void run_edit(SelFuzzCtx* context) {
     ByteSlice texts[MAX_SELS];
     u64 text_count = pick_edit_texts(context, &spec, &pre, texts);
     ByteBuffer* text_before = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text_before) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text_before) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(text_before, byte_buffer_slice(context->ref_text)) == STATUS_OK);
     RefSet expected = { 0 };
     expected_edit(&pre, spec, texts, text_count, &expected);
@@ -755,7 +755,7 @@ static void run_edit(SelFuzzCtx* context) {
     UndoId before_id = undo_tree_current(buffer_undo_tree(context->buffer));
     UndoId id = UNDO_NULL;
     ChangeSet* sweep_changes = nullptr;
-    TEST_ASSERT(change_set_create(allocator_heap(), &sweep_changes) == STATUS_OK);
+    TEST_ASSERT(change_set_create(test_allocator(), &sweep_changes) == STATUS_OK);
     bool manual = rng_range(context->rng, 2U) == 0U;
     FuzzEditCall call = {
         .set = set,
@@ -855,15 +855,15 @@ static void run_seed_step(SelFuzzCtx* context, ByteBuffer* steps) {
 static void run_seed(u64 seed) {
     u64 rng = seed;
     Buffer* buffer = nullptr;
-    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buffer) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1ULL << 16, &arena) == STATUS_OK);
     ByteBuffer* ref_text = nullptr;
     ByteBuffer* snaps = nullptr;
     ByteBuffer* steps = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &ref_text) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &snaps) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &steps) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &ref_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &snaps) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &steps) == STATUS_OK);
     RefSet live = { .count = 1U, .primary = 0U };
     live.items[0] = sel_point(0U);
     SelFuzzCtx context = {
@@ -910,7 +910,7 @@ static void test_selection_edits(void) {
 static void gen_raw_set(u64* rng, SelectionSet** out_set) {
     u64 count = 1U + rng_range(rng, MAX_SELS);
     SelectionSet* set = nullptr;
-    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(test_allocator(), &set) == STATUS_OK);
     for (u64 index = 0U; index < count; index += 1U) {
         u64 anchor = rng_range(rng, UNIVERSE);
         u64 head = anchor;
@@ -950,7 +950,7 @@ static void test_fuzz_normalize(void) {
         SelectionSet* set = nullptr;
         gen_raw_set(&rng, &set);
         SelectionSet* original = nullptr;
-        TEST_ASSERT(sel_set_clone(allocator_heap(), set, &original) == STATUS_OK);
+        TEST_ASSERT(sel_set_clone(test_allocator(), set, &original) == STATUS_OK);
         Selection primary_before = sel_set_primary(set);
 
         TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
@@ -986,17 +986,17 @@ static void test_fuzz_normalize(void) {
         }
         if (sel_set_count(set) == sel_set_count(original)) {
             SelectionSet* again = nullptr;
-            TEST_ASSERT(sel_set_clone(allocator_heap(), set, &again) == STATUS_OK);
+            TEST_ASSERT(sel_set_clone(test_allocator(), set, &again) == STATUS_OK);
             TEST_ASSERT(sel_set_normalize(again) == STATUS_OK);
             TEST_ASSERT(sel_set_equal(set, again));
             sel_set_destroy(again);
         }
 
         ByteBuffer* blob = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &blob) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &blob) == STATUS_OK);
         TEST_ASSERT(sel_set_encode(set, blob) == STATUS_OK);
         SelectionSet* back = nullptr;
-        TEST_ASSERT(sel_set_create(allocator_heap(), &back) == STATUS_OK);
+        TEST_ASSERT(sel_set_create(test_allocator(), &back) == STATUS_OK);
         TEST_ASSERT(sel_set_decode(back, byte_buffer_slice(blob)) == STATUS_OK);
         TEST_ASSERT(sel_set_equal(set, back));
         byte_buffer_destroy(blob);
@@ -1013,7 +1013,7 @@ static void test_map_change_sets(void) {
     u64 rng = 0xBEEF5ULL;
     for (u32 round = 0U; round < MAP_ROUNDS; round += 1U) {
         ChangeSet* changes = nullptr;
-        TEST_ASSERT(change_set_create(allocator_heap(), &changes) == STATUS_OK);
+        TEST_ASSERT(change_set_create(test_allocator(), &changes) == STATUS_OK);
         u64 length = UNIVERSE;
         u64 edits = 1U + rng_range(&rng, 5U);
         for (u64 edit_idx = 0U; edit_idx < edits; edit_idx += 1U) {
@@ -1063,7 +1063,7 @@ static void test_fuzz_decode_garbage(void) {
         gen_raw_set(&rng, &set);
         TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
         ByteBuffer* blob = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &blob) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &blob) == STATUS_OK);
         TEST_ASSERT(sel_set_encode(set, blob) == STATUS_OK);
         u64 blob_len = byte_buffer_length(blob);
         u8* blob_data = byte_buffer_mutable_data(blob);
@@ -1075,7 +1075,7 @@ static void test_fuzz_decode_garbage(void) {
             blob_len = rng_range(&rng, blob_len + 1U);
         }
         SelectionSet* out = nullptr;
-        TEST_ASSERT(sel_set_create(allocator_heap(), &out) == STATUS_OK);
+        TEST_ASSERT(sel_set_create(test_allocator(), &out) == STATUS_OK);
         ExecStatus status = sel_set_decode(out, slice_from_parts(blob_data, blob_len));
         if (status == STATUS_OK) {
             TEST_ASSERT(sel_set_is_normalized(out));

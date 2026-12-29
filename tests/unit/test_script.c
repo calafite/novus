@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -62,7 +62,7 @@ static void read_focused_text(const Workspace* workspace, ByteBuffer* out_text) 
  *
  * @param workspace active workspace handle.
  * @param frame scratch arena for event dispatch.
- * @param codepoint Unicode codepoint for the key event.
+ * @param codepoint unicode codepoint for the key event.
  */
 static void send_key_char(Workspace* workspace, Arena* frame, u32 codepoint) {
     InputEvent ev = {
@@ -150,8 +150,8 @@ static void make_temp_file(
     ByteBuffer** out_dir,
     ByteBuffer** out_path
 ) {
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, out_dir) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, out_path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, out_dir) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, out_path) == STATUS_OK);
     TEST_ASSERT(fs_temp_dir(frame, *out_dir) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(*out_path, byte_buffer_slice(*out_dir)) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(*out_path, SLICE_LIT("/")) == STATUS_OK);
@@ -167,7 +167,7 @@ static void test_eval_expressions(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -194,7 +194,7 @@ static void test_buffer_bindings(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -203,7 +203,7 @@ static void test_buffer_bindings(void) {
         == STATUS_OK
     );
     ByteBuffer* actual = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &actual) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &actual) == STATUS_OK);
     read_focused_text(workspace, actual);
     TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("hello\nworld")));
 
@@ -233,6 +233,51 @@ static void test_buffer_bindings(void) {
 }
 
 /**
+ * create a temp file seeded with sample three-line text for buffer model tests.
+ *
+ * @param frame scratch arena for temp dir lookup.
+ * @param out_dir output buffer receiving the temp directory path.
+ * @param out_path output buffer receiving the full file path.
+ */
+static void seed_obj_file(Arena* frame, ByteBuffer** out_dir, ByteBuffer** out_path) {
+    make_temp_file(frame, "obj.txt", out_dir, out_path);
+    i32 fd = -1;
+    TEST_ASSERT(fs_open_inplace(frame, byte_buffer_slice(*out_path), 0644U, &fd) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(fd, SLICE_LIT("alpha\nbeta\ngamma")) == STATUS_OK);
+    fs_close(fd);
+}
+
+/**
+ * assert Novus.scratch creates a named buffer and supports in-place edits.
+ *
+ * @param workspace active workspace handle.
+ * @param frame scratch arena for command dispatch.
+ */
+static void assert_buffer_scratch(Workspace* workspace, Arena* frame) {
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval s = Novus.scratch('notes', \"one\\ntwo\"); "
+                "Novus.message(\"#{Novus.buffers.length}|#{s.name}|#{s.line(0)}|#{s.line(1)}\")"
+            )
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "2|notes|one|two"));
+
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval s = Novus.buffer; s.insert(3, '!')"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.message(Novus.buffer.line(0))"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "one!"));
+}
+
+/**
  * verify Novus::Buffer listing, line, slice, edit, open, scratch, and save methods.
  */
 static void test_buffer_object_model(void) {
@@ -240,20 +285,16 @@ static void test_buffer_object_model(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
     ByteBuffer* temp_dir = nullptr;
     ByteBuffer* file_path = nullptr;
-    make_temp_file(frame, "obj.txt", &temp_dir, &file_path);
-    i32 fd = -1;
-    TEST_ASSERT(fs_open_inplace(frame, byte_buffer_slice(file_path), 0644U, &fd) == STATUS_OK);
-    TEST_ASSERT(fs_write_all(fd, SLICE_LIT("alpha\nbeta\ngamma")) == STATUS_OK);
-    fs_close(fd);
+    seed_obj_file(frame, &temp_dir, &file_path);
 
     ByteBuffer* cmd = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &cmd) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &cmd) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(cmd, SLICE_LIT("eval b = Novus.open('")) == STATUS_OK);
     TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(file_path)) == STATUS_OK);
     TEST_ASSERT(
@@ -283,27 +324,7 @@ static void test_buffer_object_model(void) {
     );
     TEST_ASSERT(message_is(workspace, "true|false|BETA"));
 
-    TEST_ASSERT(
-        ex_exec_line(
-            workspace, frame,
-            SLICE_LIT(
-                "eval s = Novus.scratch('notes', \"one\\ntwo\"); "
-                "Novus.message(\"#{Novus.buffers.length}|#{s.name}|#{s.line(0)}|#{s.line(1)}\")"
-            )
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(message_is(workspace, "2|notes|one|two"));
-
-    TEST_ASSERT(
-        ex_exec_line(workspace, frame, SLICE_LIT("eval s = Novus.buffer; s.insert(3, '!')"))
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.message(Novus.buffer.line(0))"))
-        == STATUS_OK
-    );
-    TEST_ASSERT(message_is(workspace, "one!"));
+    assert_buffer_scratch(workspace, frame);
 
     static_cast(void, fs_unlink(frame, byte_buffer_slice(file_path)));
     static_cast(void, fs_remove_dir(frame, byte_buffer_slice(temp_dir)));
@@ -322,7 +343,7 @@ static void test_buffer_transaction_undo(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -344,7 +365,7 @@ static void test_buffer_transaction_undo(void) {
     );
 
     ByteBuffer* actual = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &actual) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &actual) == STATUS_OK);
     read_focused_text(workspace, actual);
     TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("AAAbbb CCC")));
 
@@ -365,7 +386,7 @@ static void test_view_selections(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -408,7 +429,7 @@ static void test_view_selections(void) {
         == STATUS_OK
     );
     ByteBuffer* actual = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &actual) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &actual) == STATUS_OK);
     read_focused_text(workspace, actual);
     TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("FOO bar BAZ")));
 
@@ -429,7 +450,7 @@ static void test_custom_command(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -464,7 +485,7 @@ static void test_event_buf_saved(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -519,7 +540,7 @@ static void test_exception_recovery(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -542,12 +563,12 @@ static void test_exception_recovery(void) {
 /**
  * verify command callbacks raising an error report the real exception message.
  */
-static void test_command_exception_message(void) {
+static void test_cmd_exception_msg(void) {
     Arena* frame = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -568,12 +589,12 @@ static void test_command_exception_message(void) {
 /**
  * verify script_vm_load_file rejects files exceeding the 4 MiB limit with STATUS_ERR_OVERFLOW.
  */
-static void test_load_file_size_cap(void) {
+static void test_load_size_cap(void) {
     Arena* frame = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
     TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("eval 1")) == STATUS_OK);
@@ -608,7 +629,7 @@ static void test_collection_caps(void) {
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -1063,12 +1084,12 @@ static void test_keymap_map_unmap(void) {
 /**
  * verify Novus.pick filters, selects, closes before callback, and supports nested pickers.
  */
-static void test_pick_filter_and_select(void) {
+static void test_pick_filter_select(void) {
     Arena* frame = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* workspace = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
         == STATUS_OK
     );
 
@@ -1147,6 +1168,37 @@ static void test_pick_cancel_clean(void) {
 }
 
 /**
+ * assert that the rendered grid contains the preview header, target line, and highlight.
+ *
+ * @param workspace active workspace handle with theme colors.
+ * @param grid rendered terminal cell grid.
+ */
+static void assert_preview_rendered(const Workspace* workspace, const CellGrid* grid) {
+    bool saw_header = false;
+    bool saw_code = false;
+    bool saw_highlight = false;
+    CellColor cur_bg = theme_role_color(workspace->theme, THEME_ROLE_CURSORLINE_BG);
+    if (color_is_default(cur_bg)) {
+        cur_bg = theme_role_color(workspace->theme, THEME_ROLE_PICKER_SEL_BG);
+    }
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        if (row_span_has(grid, row, 50U, 90U, "pick_prev.c:2")) {
+            saw_header = true;
+        }
+        if (row_span_has(grid, row, 50U, 90U, "int target = 42;")) {
+            saw_code = true;
+            const Cell* cell = cell_grid_at(grid, row, 55U);
+            if (color_eq(cell->bg, cur_bg)) {
+                saw_highlight = true;
+            }
+        }
+    }
+    TEST_ASSERT(saw_header);
+    TEST_ASSERT(saw_code);
+    TEST_ASSERT(saw_highlight);
+}
+
+/**
  * verify Novus.pick items with path and line render a highlighted preview pane on wide grids.
  */
 static void test_pick_preview_pane(void) {
@@ -1172,7 +1224,7 @@ static void test_pick_preview_pane(void) {
     fs_close(fd);
 
     ByteBuffer* cmd = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &cmd) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &cmd) == STATUS_OK);
     TEST_ASSERT(
         byte_buffer_append(cmd, SLICE_LIT("eval Novus.pick([{ label: 'hit', value: 'v1', path: '"))
         == STATUS_OK
@@ -1188,29 +1240,7 @@ static void test_pick_preview_pane(void) {
     TEST_ASSERT(cell_grid_create(alloc, 24U, 100U, &grid) == STATUS_OK);
     RenderCursor cursor = { 0 };
     TEST_ASSERT(render_workspace(workspace, grid, frame, &cursor) == STATUS_OK);
-
-    bool saw_header = false;
-    bool saw_code = false;
-    bool saw_highlight = false;
-    CellColor cur_bg = theme_role_color(workspace->theme, THEME_ROLE_CURSORLINE_BG);
-    if (color_is_default(cur_bg)) {
-        cur_bg = theme_role_color(workspace->theme, THEME_ROLE_PICKER_SEL_BG);
-    }
-    for (u16 row = 5U; row < 20U; row += 1U) {
-        if (row_span_has(grid, row, 50U, 90U, "pick_prev.c:2")) {
-            saw_header = true;
-        }
-        if (row_span_has(grid, row, 50U, 90U, "int target = 42;")) {
-            saw_code = true;
-            const Cell* cell = cell_grid_at(grid, row, 55U);
-            if (color_eq(cell->bg, cur_bg)) {
-                saw_highlight = true;
-            }
-        }
-    }
-    TEST_ASSERT(saw_header);
-    TEST_ASSERT(saw_code);
-    TEST_ASSERT(saw_highlight);
+    assert_preview_rendered(workspace, grid);
 
     send_key_code(workspace, frame, KEY_ESC);
     cell_grid_destroy(grid);
@@ -1225,14 +1255,14 @@ static void test_pick_preview_pane(void) {
 }
 
 /**
- * verify FaultAllocator observes zero live allocations after create, eval, and destroy.
+ * build a stubbed ScriptPort wired to evt_cb_id for fault-allocator leak testing.
+ *
+ * @param evt_cb_id destination storing the subscribed event callback id.
+ * @return initialized stub ScriptPort value.
  */
-static void test_fault_allocator_clean(void) {
-    FaultAllocator fault;
-    fault_allocator_init(&fault, nullptr);
-    u32 evt_cb_id = 0U;
-    ScriptPort port = {
-        .context = &evt_cb_id,
+static ScriptPort make_stub_port(u32* evt_cb_id) {
+    return (ScriptPort){
+        .context = evt_cb_id,
         .buffer = {
             .info = stub_info,
             .list_ids = stub_list,
@@ -1275,6 +1305,16 @@ static void test_fault_allocator_clean(void) {
             .set_named_opt = stub_plug_named,
         },
     };
+}
+
+/**
+ * verify FaultAllocator observes zero live allocations after create, eval, and destroy.
+ */
+static void test_fault_allocator_clean(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    u32 evt_cb_id = 0U;
+    ScriptPort port = make_stub_port(&evt_cb_id);
     ScriptVm* vm = nullptr;
     TEST_ASSERT(script_vm_create(fault_allocator_iface(&fault), port, &vm) == STATUS_OK);
     TEST_ASSERT(
@@ -1322,12 +1362,12 @@ int main(void) {
         { "custom_command", test_custom_command },
         { "event_buf_saved", test_event_buf_saved },
         { "keymap_map_unmap", test_keymap_map_unmap },
-        { "pick_filter_and_select", test_pick_filter_and_select },
+        { "pick_filter_and_select", test_pick_filter_select },
         { "pick_cancel_clean", test_pick_cancel_clean },
         { "pick_preview_pane", test_pick_preview_pane },
         { "exception_recovery", test_exception_recovery },
-        { "command_exception_message", test_command_exception_message },
-        { "load_file_size_cap", test_load_file_size_cap },
+        { "command_exception_message", test_cmd_exception_msg },
+        { "load_file_size_cap", test_load_size_cap },
         { "collection_caps", test_collection_caps },
         { "fault_allocator_clean", test_fault_allocator_clean },
     };

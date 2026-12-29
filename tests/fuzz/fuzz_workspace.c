@@ -232,7 +232,7 @@ static void read_all(const Buffer* buffer, ByteBuffer* out) {
  */
 static bool text_equals(const Buffer* buffer, const ByteBuffer* want) {
     ByteBuffer* got = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &got) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &got) == STATUS_OK);
     read_all(buffer, got);
     u64 got_len = byte_buffer_length(got);
     u64 want_len = byte_buffer_length(want);
@@ -339,7 +339,7 @@ static void check_workspace(const Workspace* workspace) {
 static void resize_grid(Fx* fx, u16 rows, u16 cols) {
     cell_grid_destroy(fx->grid);
     ws_resize(fx->ws, rows, cols);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), rows, cols, &fx->grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), rows, cols, &fx->grid) == STATUS_OK);
 }
 
 /**
@@ -501,7 +501,7 @@ static void init_ws_seed(Fx* fx, u64* rng, ByteBuffer* text, BaseState* bases) {
     fx->ws->timing.job_step_bytes = step_bytes;
     bases[0].id = fx_view(fx)->buffer;
     bases[0].base = undo_tree_root(buffer_undo_tree(fx_buf(fx)));
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &bases[0].text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &bases[0].text) == STATUS_OK);
 }
 
 /**
@@ -512,7 +512,7 @@ static void init_ws_seed(Fx* fx, u64* rng, ByteBuffer* text, BaseState* bases) {
 static void run_seed(u64 seed) {
     u64 rng = seed * 0x2545F4914F6CDD1DULL + 7U;
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
     Fx fx = { 0 };
     BaseState bases[MAX_BUFFERS] = { 0 };
     u32 base_count = 1U;
@@ -527,7 +527,7 @@ static void run_seed(u64 seed) {
             bases[base_count].id = added;
             bases[base_count].base = undo_tree_root(buffer_undo_tree(ws_buffer(fx.ws, added)->buf));
             TEST_ASSERT(
-                byte_buffer_create(allocator_heap(), 0U, &bases[base_count].text) == STATUS_OK
+                byte_buffer_create(test_allocator(), 0U, &bases[base_count].text) == STATUS_OK
             );
             base_count += 1U;
         }

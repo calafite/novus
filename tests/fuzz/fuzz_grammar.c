@@ -175,7 +175,7 @@ typedef struct {
  */
 static void scan_layout(const GFx* fx, Layout* out) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
     gfx_flat(fx, text);
     const u8* data = byte_buffer_data(text);
     u64 length = byte_buffer_length(text);
@@ -304,7 +304,7 @@ static void valid_op(Rng* rng, GFx* fx) {
     Layout layout = { 0 };
     scan_layout(fx, &layout);
     ByteBuffer* store = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &store) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &store) == STATUS_OK);
     PendingEdit pending[4];
     u32 picked[4];
     u64 made = 0U;
@@ -423,7 +423,7 @@ static void spans_equal(GFx* fx, GrammarParse* other, u64 top, u64 bound) {
  */
 static void check_spans(GFx* fx, Rng* rng) {
     GrammarParse* other = nullptr;
-    TEST_ASSERT(grammar_parse_create(allocator_heap(), &other) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_create(test_allocator(), &other) == STATUS_OK);
     TEST_ASSERT(grammar_parse_attach(other, fx->reg, fx->lang) == STATUS_OK);
     while (grammar_parse_has_work(other)) {
         TEST_ASSERT(grammar_parse_advance(other, fx->buf, 0U) == STATUS_OK);

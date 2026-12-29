@@ -445,7 +445,7 @@ static void check_window_sane(SynFx* fx, const RefLex* ref, u64* rng) {
 static void run_seed(const FuzzTarget* target, u64 seed, u32 pieces) {
     u64 rng = seed * 0x1234567ULL + 99U + static_cast(u64, target->kind) * 0x9E3779B1ULL;
     ByteBuffer* initial = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &initial) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &initial) == STATUS_OK);
     random_text(target, &rng, pieces, initial);
     SynFx fx = { 0 };
     syn_fx_init(&fx, target->kind, reinterpret_cast(const char*, byte_buffer_data(initial)));
@@ -493,7 +493,7 @@ static void run_seed(const FuzzTarget* target, u64 seed, u32 pieces) {
             continue;
         }
         ByteBuffer* text = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
         syn_read_all(&fx, text);
         RefLex ref = { 0 };
         ref_lex(target->kind, byte_buffer_data(text), byte_buffer_length(text), &ref);

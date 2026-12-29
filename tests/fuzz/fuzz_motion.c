@@ -111,7 +111,7 @@ static void random_text(u64* rng, ByteBuffer* out) {
  */
 static void random_set(u64* rng, u64 total, SelectionSet** out_set) {
     SelectionSet* set = nullptr;
-    TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(test_allocator(), &set) == STATUS_OK);
     u64 count = 1U + rng_range(rng, 4U);
     for (u64 index = 0U; index < count; index += 1U) {
         u64 anchor = rng_range(rng, total + 1U);
@@ -183,7 +183,7 @@ static void differential_horizontal(
     Selection after
 ) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
     read_all(buffer, text);
     ByteSlice all = byte_buffer_slice(text);
     u64 anchor = grapheme_snap_floor(all, before.anchor);
@@ -265,7 +265,7 @@ static void do_motion(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* goa
     MotionCtx context = make_ctx(buffer);
     MotionSpec spec = random_motion(rng);
     SelectionSet* before = nullptr;
-    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &before) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), set, &before) == STATUS_OK);
     TEST_ASSERT(motion_apply(&context, set, goals, spec) == STATUS_OK);
     check_set(buffer, set, true);
     TEST_ASSERT(byte_buffer_length(goals->cols) == sel_set_count(set) * sizeof(u32));
@@ -360,7 +360,7 @@ static void do_textobj(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* go
  */
 static void assert_text_match(const Buffer* buffer, const ByteBuffer* expected) {
     ByteBuffer* now = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &now) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &now) == STATUS_OK);
     read_all(buffer, now);
     TEST_ASSERT(byte_buffer_length(now) == byte_buffer_length(expected));
     TEST_ASSERT(
@@ -386,14 +386,14 @@ static void verify_surround_undo(
 ) {
     check_set(buffer, set, false);
     SelectionSet* post = nullptr;
-    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), set, &post) == STATUS_OK);
     ByteBuffer* text_after = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text_after) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text_after) == STATUS_OK);
     read_all(buffer, text_after);
     ByteBuffer* steps = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &steps) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &steps) == STATUS_OK);
     SelectionSet* restored = nullptr;
-    TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(test_allocator(), &restored) == STATUS_OK);
 
     TEST_ASSERT(buffer_undo(buffer, steps) == STATUS_OK);
     assert_text_match(buffer, text_before);
@@ -425,10 +425,10 @@ static void do_surround(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* g
     u32 to_key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
     u64 op = rng_range(rng, 3U);
     ByteBuffer* text_before = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text_before) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text_before) == STATUS_OK);
     read_all(buffer, text_before);
     SelectionSet* pre = nullptr;
-    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &pre) == STATUS_OK);
+    TEST_ASSERT(sel_set_clone(test_allocator(), set, &pre) == STATUS_OK);
     UndoId undo_before = undo_tree_current(buffer_undo_tree(buffer));
     UndoId id = UNDO_NULL;
     ExecStatus status = STATUS_OK;
@@ -493,7 +493,7 @@ static void do_edit(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* goals
 static void run_seed(u64 seed) {
     u64 rng = seed * 0x1234567ULL + 99U;
     ByteBuffer* initial = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &initial) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &initial) == STATUS_OK);
     random_text(&rng, initial);
     Buffer* buffer = nullptr;
     buf_from_bytes(&buffer, byte_buffer_slice(initial));
@@ -501,7 +501,7 @@ static void run_seed(u64 seed) {
     SelectionSet* set = nullptr;
     random_set(&rng, buffer_total_bytes(buffer), &set);
     GoalCols goals = { 0 };
-    goal_cols_init(&goals, allocator_heap());
+    goal_cols_init(&goals, test_allocator());
     TEST_ASSERT(goal_cols_reset(&goals, sel_set_count(set)) == STATUS_OK);
 
     for (u32 op = 0U; op < FUZZ_OPS_PER_SEED; op += 1U) {

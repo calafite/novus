@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "cmd_registry.h"
@@ -126,7 +126,7 @@ static void test_inspect_all_sections(void) {
 /**
  * verify focused section selectors emit only their requested runtime section.
  */
-static void test_inspect_focused_sections(void) {
+static void test_inspect_sections(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* scratch = nullptr;
@@ -189,7 +189,7 @@ static void test_inspect_focused_sections(void) {
 /**
  * verify repeated :inspect calls reuse *inspect* without growing buffer count.
  */
-static void test_inspect_reuse_and_recreate(void) {
+static void test_inspect_reuse(void) {
     FaultAllocator fault;
     fault_allocator_init(&fault, nullptr);
     Arena* scratch = nullptr;
@@ -253,8 +253,8 @@ static void test_inspect_invalid_args(void) {
 int main(void) {
     const TestCase cases[] = {
         { "inspect_all_sections", test_inspect_all_sections },
-        { "inspect_focused_sections", test_inspect_focused_sections },
-        { "inspect_reuse_and_recreate", test_inspect_reuse_and_recreate },
+        { "inspect_focused_sections", test_inspect_sections },
+        { "inspect_reuse_and_recreate", test_inspect_reuse },
         { "inspect_invalid_args", test_inspect_invalid_args },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
