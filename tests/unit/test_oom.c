@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -86,7 +86,7 @@ static void test_oom_change_set(void) {
  */
 static void make_sample_changes(ChangeSet** out_changes) {
     ChangeSet* changes = nullptr;
-    TEST_ASSERT(change_set_create(allocator_heap(), &changes) == STATUS_OK);
+    TEST_ASSERT(change_set_create(test_allocator(), &changes) == STATUS_OK);
     TEST_ASSERT(change_set_record_open(changes, 2U, 1U, 4U) == STATUS_OK);
     TEST_ASSERT(change_set_record_open(changes, 10U, 0U, 3U) == STATUS_OK);
     *out_changes = changes;
@@ -398,10 +398,10 @@ static void test_oom_regex_search(void) {
     ByteSlice pattern = SLICE_LIT("ab([a-z0-9_]{2,5})+(foo|bar|baz)[0-9]*");
     Regex* compiled = nullptr;
     RegexError error = { 0 };
-    TEST_ASSERT(regex_compile(allocator_heap(), pattern, &compiled, &error) == STATUS_OK);
+    TEST_ASSERT(regex_compile(test_allocator(), pattern, &compiled, &error) == STATUS_OK);
 
     Buffer* text_buffer = nullptr;
-    TEST_ASSERT(buffer_create_empty(allocator_heap(), &text_buffer) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &text_buffer) == STATUS_OK);
     ByteSlice text = SLICE_LIT("xx abhello_12foo99 yy abworldbar12 zz ab_testbaz");
     TEST_ASSERT(
         buffer_apply_edit(text_buffer, (BufferApplySpec){ .text = text }, nullptr) == STATUS_OK

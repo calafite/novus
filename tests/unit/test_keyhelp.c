@@ -1,173 +1,217 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/byte_buffer.h"
 #include "core/slice.h"
+#include "core/types.h"
 #include "editor.h"
+#include "editor_test_util.h"
 #include "keyhelp.h"
 #include "keymap.h"
 #include "picker.h"
-#include "workspace_internal.h"
-#include "editor_test_util.h"
 #include "test_harness.h"
+#include "workspace_internal.h"
 
-#include <stdint.h>
 #include <string.h>
 
-static bool label_has(const Fx* fx, uint32_t match, const char* needle) {
-    const PickerState* p = &fx->ws->picker;
-    const PickerItem* item = picker_item_at(p, picker_match_at(p, match)->item_idx);
+/**
+ * check whether a picker match label contains needle as a contiguous substring.
+ *
+ * @param fixture active editor test fixture
+ * @param match match index in the active picker
+ * @param needle null-terminated substring to locate
+ * @return true when needle appears inside the match label
+ */
+static bool label_has(const Fx* fixture, u32 match, const char* needle) {
+    const PickerState* picker = &fixture->ws->picker;
+    const PickerItem* item = picker_item_at(picker, picker_match_at(picker, match)->item_idx);
     ByteSlice label =
-        slice_from_parts(byte_buffer_data(p->strings) + item->label_off, item->label_len);
-    for (uint64_t i = 0; i + strlen(needle) <= label.len; i += 1U) {
-        if (memcmp(label.ptr + i, needle, strlen(needle)) == 0) {
+        slice_from_parts(byte_buffer_data(picker->strings) + item->label_off, item->label_len);
+    for (u64 index = 0; index + strlen(needle) <= label.len; index += 1U) {
+        if (memcmp(label.ptr + index, needle, strlen(needle)) == 0) {
             return true;
         }
     }
     return false;
 }
 
-static bool any_label_has(const Fx* fx, const char* needle) {
-    for (uint32_t i = 0; i < picker_match_count(&fx->ws->picker); i += 1U) {
-        if (label_has(fx, i, needle)) {
+/**
+ * check whether any current picker match label contains needle.
+ *
+ * @param fixture active editor test fixture
+ * @param needle null-terminated substring to locate
+ * @return true when at least one match label contains needle
+ */
+static bool any_label_has(const Fx* fixture, const char* needle) {
+    for (u32 index = 0; index < picker_match_count(&fixture->ws->picker); index += 1U) {
+        if (label_has(fixture, index, needle)) {
             return true;
         }
     }
     return false;
 }
 
-static void test_every_action_has_a_description(void) {
-    for (uint32_t i = 0; i < keymap_table_count(); i += 1U) {
-        Action a = keymap_table_at(i);
-        TEST_ASSERT(keymap_action_name(a).len > 0);
-        TEST_ASSERT(keymap_action_desc(a).len >= 8);
+/**
+ * verify that every registered keymap action has a name and non-trivial description.
+ */
+static void test_action_descriptions(void) {
+    for (u32 index = 0; index < keymap_table_count(); index += 1U) {
+        Action action = keymap_table_at(index);
+        TEST_ASSERT(keymap_action_name(action).len > 0);
+        TEST_ASSERT(keymap_action_desc(action).len >= 8);
     }
 }
 
-static void test_screen_lists_groups_and_ex_commands(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, "hello\n");
-    keys(&fx, ":?<CR>");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_PICKER);
-    TEST_ASSERT(fx.ws->picker.kind == PICKER_KEYHELP);
-    TEST_ASSERT(any_label_has(&fx, "Normal"));
-    TEST_ASSERT(any_label_has(&fx, "Insert"));
-    TEST_ASSERT(any_label_has(&fx, "Goto"));
-    TEST_ASSERT(any_label_has(&fx, "Match"));
-    TEST_ASSERT(any_label_has(&fx, "Space"));
-    TEST_ASSERT(any_label_has(&fx, "Window"));
-    TEST_ASSERT(any_label_has(&fx, "Next"));
-    TEST_ASSERT(any_label_has(&fx, "Prev"));
-    TEST_ASSERT(any_label_has(&fx, "Tree"));
-    TEST_ASSERT(any_label_has(&fx, "move_left"));
-    TEST_ASSERT(any_label_has(&fx, "alias :bdelete"));
-    TEST_ASSERT(any_label_has(&fx, ":wq"));
-    TEST_ASSERT(any_label_has(&fx, "Format the buffer"));
-    TEST_ASSERT(any_label_has(&fx, "Ctrl-k"));
-    TEST_ASSERT(any_label_has(&fx, "Space K"));
-    TEST_ASSERT(any_label_has(&fx, "] b"));
-    TEST_ASSERT(any_label_has(&fx, "[ b"));
-    fx_render(&fx);
-    keys(&fx, "<Esc>");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
-    fx_destroy(&fx);
+/**
+ * verify that the keyhelp picker lists all groups, actions, aliases, and ex commands.
+ */
+static void test_screen_groups(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, "hello\n");
+    keys(&fixture, ":?<CR>");
+    TEST_ASSERT(fixture.ws->modal.mode == MODE_PICKER);
+    TEST_ASSERT(fixture.ws->picker.kind == PICKER_KEYHELP);
+    TEST_ASSERT(any_label_has(&fixture, "Normal"));
+    TEST_ASSERT(any_label_has(&fixture, "Insert"));
+    TEST_ASSERT(any_label_has(&fixture, "Goto"));
+    TEST_ASSERT(any_label_has(&fixture, "Match"));
+    TEST_ASSERT(any_label_has(&fixture, "Space"));
+    TEST_ASSERT(any_label_has(&fixture, "Window"));
+    TEST_ASSERT(any_label_has(&fixture, "Next"));
+    TEST_ASSERT(any_label_has(&fixture, "Prev"));
+    TEST_ASSERT(any_label_has(&fixture, "Tree"));
+    TEST_ASSERT(any_label_has(&fixture, "move_left"));
+    TEST_ASSERT(any_label_has(&fixture, "alias :bdelete"));
+    TEST_ASSERT(any_label_has(&fixture, ":wq"));
+    TEST_ASSERT(any_label_has(&fixture, "Format the buffer"));
+    TEST_ASSERT(any_label_has(&fixture, "Ctrl-k"));
+    TEST_ASSERT(any_label_has(&fixture, "Space K"));
+    TEST_ASSERT(any_label_has(&fixture, "] b"));
+    TEST_ASSERT(any_label_has(&fixture, "[ b"));
+    fx_render(&fixture);
+    keys(&fixture, "<Esc>");
+    TEST_ASSERT(fixture.ws->modal.mode == MODE_NORMAL);
+    fx_destroy(&fixture);
 }
 
-static void test_user_remaps_show_up(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, "hello\n");
-    keys(&fx, ":map normal Q move_down<CR>");
-    keys(&fx, ":map normal W :set nowrap<CR>");
-    keys(&fx, ":?<CR>");
-    keys(&fx, "Q  move_down");
-    TEST_ASSERT(picker_match_count(&fx.ws->picker) >= 1U);
-    TEST_ASSERT(label_has(&fx, 0, "Normal"));
-    TEST_ASSERT(label_has(&fx, 0, "Q"));
-    keys(&fx, "<Esc>:?<CR>");
-    keys(&fx, ":set nowrap");
-    TEST_ASSERT(any_label_has(&fx, ":set nowrap"));
-    keys(&fx, "<Esc>");
-    fx_destroy(&fx);
+/**
+ * verify that user-defined action and command remaps appear in the keyhelp picker.
+ */
+static void test_user_remaps(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, "hello\n");
+    keys(&fixture, ":map normal Q move_down<CR>");
+    keys(&fixture, ":map normal W :set nowrap<CR>");
+    keys(&fixture, ":?<CR>");
+    keys(&fixture, "Q  move_down");
+    TEST_ASSERT(picker_match_count(&fixture.ws->picker) >= 1U);
+    TEST_ASSERT(label_has(&fixture, 0, "Normal"));
+    TEST_ASSERT(label_has(&fixture, 0, "Q"));
+    keys(&fixture, "<Esc>:?<CR>");
+    keys(&fixture, ":set nowrap");
+    TEST_ASSERT(any_label_has(&fixture, ":set nowrap"));
+    keys(&fixture, "<Esc>");
+    fx_destroy(&fixture);
 }
 
-static void test_filter_narrows_and_enter_runs_action(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, "one two\nthree\n");
-    FX_SET(&fx, 0, sel_point(0));
-    keys(&fx, ":?<CR>");
-    uint32_t all = picker_match_count(&fx.ws->picker);
-    keys(&fx, "select_all");
-    TEST_ASSERT(picker_match_count(&fx.ws->picker) < all);
-    TEST_ASSERT(label_has(&fx, 0, "select_all"));
-    keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
-    FX_SELS(&fx, fwd(0, 14));
-    fx_destroy(&fx);
+/**
+ * verify that typing filters keyhelp matches and enter executes the selected action.
+ */
+static void test_filter_and_run(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, "one two\nthree\n");
+    FX_SET(&fixture, 0, sel_point(0));
+    keys(&fixture, ":?<CR>");
+    u32 all = picker_match_count(&fixture.ws->picker);
+    keys(&fixture, "select_all");
+    TEST_ASSERT(picker_match_count(&fixture.ws->picker) < all);
+    TEST_ASSERT(label_has(&fixture, 0, "select_all"));
+    keys(&fixture, "<CR>");
+    TEST_ASSERT(fixture.ws->modal.mode == MODE_NORMAL);
+    FX_SELS(&fixture, fwd(0, 14));
+    fx_destroy(&fixture);
 }
 
-static void test_enter_on_ex_command_prefills_the_prompt(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, "x\n");
-    keys(&fx, ":?<CR>");
-    keys(&fx, "Ex  :theme");
-    TEST_ASSERT(picker_match_count(&fx.ws->picker) >= 1U);
-    keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_COMMAND);
-    TEST_ASSERT(byte_buffer_length(fx.ws->prompt.text) == strlen("theme"));
-    TEST_ASSERT(memcmp(byte_buffer_data(fx.ws->prompt.text), "theme", 5) == 0);
-    keys(&fx, "<Esc><Esc>");
-    fx_destroy(&fx);
+/**
+ * verify that selecting an ex command entry prefills the command prompt.
+ */
+static void test_ex_prefill(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, "x\n");
+    keys(&fixture, ":?<CR>");
+    keys(&fixture, "Ex  :theme");
+    TEST_ASSERT(picker_match_count(&fixture.ws->picker) >= 1U);
+    keys(&fixture, "<CR>");
+    TEST_ASSERT(fixture.ws->modal.mode == MODE_COMMAND);
+    TEST_ASSERT(byte_buffer_length(fixture.ws->prompt.text) == strlen("theme"));
+    TEST_ASSERT(memcmp(byte_buffer_data(fixture.ws->prompt.text), "theme", 5) == 0);
+    keys(&fixture, "<Esc><Esc>");
+    fx_destroy(&fixture);
 }
 
-static void test_enter_on_command_binding_runs_it(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, "x\n");
-    keys(&fx, ":map normal W :set nowrap<CR>");
-    keys(&fx, ":?<CR>");
-    keys(&fx, "Normal  W");
-    keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
-    TEST_ASSERT(!fx.ws->options.layout.wrap);
-    fx_destroy(&fx);
+/**
+ * verify that selecting a command binding entry executes the bound ex command.
+ */
+static void test_command_binding(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, "x\n");
+    keys(&fixture, ":map normal W :set nowrap<CR>");
+    keys(&fixture, ":?<CR>");
+    keys(&fixture, "Normal  W");
+    keys(&fixture, "<CR>");
+    TEST_ASSERT(fixture.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(!fixture.ws->options.layout.wrap);
+    fx_destroy(&fixture);
 }
 
-static void test_tree_rows_only_close_the_screen(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, "x\n");
-    keys(&fx, ":?<CR>");
-    keys(&fx, "Tree  Rescan");
-    TEST_ASSERT(picker_match_count(&fx.ws->picker) == 1U);
-    keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
-    fx_destroy(&fx);
+/**
+ * verify that selecting a tree help row closes the keyhelp picker cleanly.
+ */
+static void test_tree_rows(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, "x\n");
+    keys(&fixture, ":?<CR>");
+    keys(&fixture, "Tree  Rescan");
+    TEST_ASSERT(picker_match_count(&fixture.ws->picker) == 1U);
+    keys(&fixture, "<CR>");
+    TEST_ASSERT(fixture.ws->modal.mode == MODE_NORMAL);
+    fx_destroy(&fixture);
 }
 
-static void test_pending_action_waits_for_its_key(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, "abc abc\n");
-    keys(&fx, ":?<CR>");
-    keys(&fx, "find_next");
-    keys(&fx, "<CR>");
-    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
-    TEST_ASSERT(fx.ws->modal.pending != PENDING_NONE);
-    keys(&fx, "c");
-    FX_SELS(&fx, fwd(0, 3));
-    fx_destroy(&fx);
+/**
+ * verify that selecting a pending action waits for its follow-up key input.
+ */
+static void test_pending_action(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, "abc abc\n");
+    keys(&fixture, ":?<CR>");
+    keys(&fixture, "find_next");
+    keys(&fixture, "<CR>");
+    TEST_ASSERT(fixture.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(fixture.ws->modal.pending != PENDING_NONE);
+    keys(&fixture, "c");
+    FX_SELS(&fixture, fwd(0, 3));
+    fx_destroy(&fixture);
 }
 
+/**
+ * run all keyhelp unit tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     const TestCase cases[] = {
-        { "action_descriptions", test_every_action_has_a_description },
-        { "screen_groups", test_screen_lists_groups_and_ex_commands },
-        { "user_remaps", test_user_remaps_show_up },
-        { "filter_and_run", test_filter_narrows_and_enter_runs_action },
-        { "ex_prefill", test_enter_on_ex_command_prefills_the_prompt },
-        { "command_binding", test_enter_on_command_binding_runs_it },
-        { "tree_rows", test_tree_rows_only_close_the_screen },
-        { "pending_action", test_pending_action_waits_for_its_key },
+        { "action_descriptions", test_action_descriptions },
+        { "screen_groups", test_screen_groups },
+        { "user_remaps", test_user_remaps },
+        { "filter_and_run", test_filter_and_run },
+        { "ex_prefill", test_ex_prefill },
+        { "command_binding", test_command_binding },
+        { "tree_rows", test_tree_rows },
+        { "pending_action", test_pending_action },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

@@ -10,28 +10,33 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
-#include "gitsigns.h"
-#include "ui/theme.h"
-#include "workspace_internal.h"
+#include "editor_test_util.h"
 #include "git/gitdiff.h"
+#include "gitsigns.h"
 #include "lsp/diag.h"
 #include "lsp_test_internal.h"
 #include "term/layout.h"
-#include "ui/ui_options.h"
-#include "editor_test_util.h"
 #include "test_harness.h"
+#include "ui/theme.h"
+#include "ui/ui_options.h"
+#include "workspace_internal.h"
 
 #include <inttypes.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-constexpr uint64_t PARSE_ARENA = 1U << 20;
-constexpr uint64_t SERVICE_GUARD_NS = 10ULL * 1000000000ULL;
+constexpr u64 PARSE_ARENA = 1U << 20;
+constexpr u64 SERVICE_GUARD_NS = 10ULL * 1000000000ULL;
 
-/* parses diff text and fails the test on any error. */
+/**
+ * parse diff text into an arena-backed hunk list and fail the test on any error.
+ *
+ * @param arena arena allocator backing the returned hunk list
+ * @param text null-terminated unified diff text
+ * @return parsed hunk list
+ */
 static GitHunkList* parse(Arena* arena, const char* text) {
     GitHunkList* list = nullptr;
     TEST_ASSERT(
@@ -40,22 +45,32 @@ static GitHunkList* parse(Arena* arena, const char* text) {
     return list;
 }
 
-/* checks one parsed region against its expected start, line count and kind. */
+/**
+ * assert that one parsed hunk matches its expected start line, count, and kind.
+ *
+ * @param list parsed hunk list
+ * @param hunk_index zero-based index into list
+ * @param start expected one-based start line
+ * @param count expected line count
+ * @param kind expected hunk kind
+ */
 static void expect_hunk(
     const GitHunkList* list,
-    uint32_t idx,
-    uint32_t start,
-    uint32_t count,
+    u32 hunk_index,
+    u32 start,
+    u32 count,
     GitHunkKind kind
 ) {
-    TEST_ASSERT(idx < git_hunk_list_count(list));
-    GitHunk hunk = git_hunk_list_at(list, idx);
+    TEST_ASSERT(hunk_index < git_hunk_list_count(list));
+    GitHunk hunk = git_hunk_list_at(list, hunk_index);
     TEST_ASSERT(hunk.start_line == start);
     TEST_ASSERT(hunk.line_count == count);
     TEST_ASSERT(hunk.kind == kind);
 }
 
-/* pure insertions are reported as added regions at the new line numbers. */
+/**
+ * verify that pure insertions are reported as added regions at the new line numbers.
+ */
 static void test_parse_added(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
@@ -70,7 +85,9 @@ static void test_parse_added(void) {
     arena_destroy(arena);
 }
 
-/* pure deletions are reported with a zero count and the line they sit on. */
+/**
+ * verify that pure deletions are reported with a zero count and the line they sit on.
+ */
 static void test_parse_removed(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
@@ -86,7 +103,9 @@ static void test_parse_removed(void) {
     arena_destroy(arena);
 }
 
-/* replaced lines are reported as modified regions, with or without explicit counts. */
+/**
+ * verify that replaced lines are reported as modified regions with or without counts.
+ */
 static void test_parse_modified(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
@@ -99,8 +118,10 @@ static void test_parse_modified(void) {
     arena_destroy(arena);
 }
 
-/* a realistic diff with file headers and several regions yields them all in order. */
-static void test_parse_multiple_hunks_full_output(void) {
+/**
+ * verify that a realistic diff with file headers and several regions yields them in order.
+ */
+static void test_parse_full_output(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
     GitHunkList* list = parse(
@@ -126,8 +147,10 @@ static void test_parse_multiple_hunks_full_output(void) {
     arena_destroy(arena);
 }
 
-/* the no-newline marker lines record per-side flags and do not disturb parsing. */
-static void test_parse_no_newline_markers(void) {
+/**
+ * verify that no-newline marker lines record per-side flags without disturbing parsing.
+ */
+static void test_parse_no_newline(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
     GitHunkList* list = parse(
@@ -172,11 +195,13 @@ static void test_parse_no_newline_markers(void) {
     arena_destroy(arena);
 }
 
-/* malformed, empty, overflowing and binary input all give an empty list without failing. */
+/**
+ * verify that malformed, empty, overflowing, and binary input yield an empty hunk list.
+ */
 static void test_parse_garbage(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
-    const char* const BAD[] = {
+    const char* const bad_inputs[] = {
         "",
         "\n\n\n",
         "fatal: not a git repository (or any of the parent directories): .git\n",
@@ -192,13 +217,13 @@ static void test_parse_garbage(void) {
         " @@ -1 +1 @@\n",
         "@@ -1 +1\n",
     };
-    for (uint32_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i += 1U) {
-        GitHunkList* list = parse(arena, BAD[i]);
+    for (u32 index = 0; index < sizeof(bad_inputs) / sizeof(bad_inputs[0]); index += 1U) {
+        GitHunkList* list = parse(arena, bad_inputs[index]);
         TEST_ASSERT(git_hunk_list_count(list) == 0);
     }
-    uint8_t noise[512];
-    for (uint32_t i = 0; i < sizeof(noise); i += 1U) {
-        noise[i] = (uint8_t)((i * 131U + 17U) % 251U);
+    u8 noise[512];
+    for (u32 index = 0; index < sizeof(noise); index += 1U) {
+        noise[index] = static_cast(u8, (index * 131U + 17U) % 251U);
     }
     GitHunkList* list = nullptr;
     TEST_ASSERT(
@@ -209,8 +234,10 @@ static void test_parse_garbage(void) {
     arena_destroy(arena);
 }
 
-/* out-of-order headers are dropped and the list never grows past the fixed maximum. */
-static void test_parse_keeps_order_and_bounds(void) {
+/**
+ * verify that out-of-order headers are dropped and the list stops at GIT_HUNK_MAX.
+ */
+static void test_parse_order_bounds(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
     GitHunkList* list = parse(arena, "@@ -9 +9 @@\n@@ -2 +2 @@\n@@ -20 +20 @@\n");
@@ -218,15 +245,15 @@ static void test_parse_keeps_order_and_bounds(void) {
     expect_hunk(list, 0, 9, 1, GIT_HUNK_MODIFIED);
     expect_hunk(list, 1, 20, 1, GIT_HUNK_MODIFIED);
 
-    uint64_t headers = (uint64_t)GIT_HUNK_MAX + 100U;
+    u64 headers = static_cast(u64, GIT_HUNK_MAX) + 100U;
     ByteBuffer* big = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &big) == STATUS_OK);
-    for (uint64_t i = 0; i < headers; i += 1U) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &big) == STATUS_OK);
+    for (u64 index = 0; index < headers; index += 1U) {
         char line[64];
-        test_fmt(line, sizeof(line), "@@ -%" PRIu64 " +%" PRIu64 " @@\n", i + 1U, i + 1U);
+        test_fmt(line, sizeof(line), "@@ -%" PRIu64 " +%" PRIu64 " @@\n", index + 1U, index + 1U);
         TEST_ASSERT(byte_buffer_append(big, slice_from_cstr(line)) == STATUS_OK);
     }
-    TEST_ASSERT(git_diff_parse(allocator_heap(), byte_buffer_slice(big), &list) == STATUS_OK);
+    TEST_ASSERT(git_diff_parse(test_allocator(), byte_buffer_slice(big), &list) == STATUS_OK);
     TEST_ASSERT(git_hunk_list_count(list) == GIT_HUNK_MAX);
     expect_hunk(list, GIT_HUNK_MAX - 1U, GIT_HUNK_MAX, 1, GIT_HUNK_MODIFIED);
     git_hunk_list_destroy(list);
@@ -234,12 +261,14 @@ static void test_parse_keeps_order_and_bounds(void) {
     arena_destroy(arena);
 }
 
-/* the neighbor lookups find the right region on either side of a line, and none at the ends. */
+/**
+ * verify next and previous hunk lookups and null safety at list boundaries.
+ */
 static void test_hunk_neighbors(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(PARSE_ARENA, &arena) == STATUS_OK);
     GitHunkList* list = parse(arena, "@@ -2 +2 @@\n@@ -5 +5,0 @@\n@@ -9,0 +10 @@\n");
-    uint32_t count = git_hunk_list_count(list);
+    u32 count = git_hunk_list_count(list);
     TEST_ASSERT(count == 3);
     TEST_ASSERT(git_hunk_next(list, 1) == 0);
     TEST_ASSERT(git_hunk_next(list, 2) == 1);
@@ -256,185 +285,244 @@ static void test_hunk_neighbors(void) {
     arena_destroy(arena);
 }
 
-/* installs regions straight into the focused buffer, as a finished refresh would. */
-static void set_hunks(Fx* fx, const char* diff) {
-    GitSignSlot* signs = &fx_slot(fx)->signs;
+/**
+ * install parsed hunks directly into the focused buffer slot.
+ *
+ * @param fixture active editor test fixture
+ * @param diff null-terminated unified diff text
+ */
+static void set_hunks(Fx* fixture, const char* diff) {
+    GitSignSlot* signs = &fx_slot(fixture)->signs;
     git_hunk_list_destroy(signs->hunks);
     signs->hunks = nullptr;
     TEST_ASSERT(
-        git_diff_parse(allocator_heap(), slice_from_cstr(diff), &signs->hunks) == STATUS_OK
+        git_diff_parse(test_allocator(), slice_from_cstr(diff), &signs->hunks) == STATUS_OK
     );
     signs->count = git_hunk_list_count(signs->hunks);
 }
 
-/* switches the fixture to the modern look with line numbers and no status furniture. */
-static void sign_look(Fx* fx) {
-    fx->ws->options.ui = ui_options_default();
-    fx->ws->options.ui.powerline = false;
-    fx->ws->options.ui.tabline = TABLINE_NEVER;
-    theme_reset_default(fx->ws->theme);
-    ws_relayout(fx->ws);
-    fx_view(fx)->cfg.show_line_numbers = true;
+/**
+ * configure the fixture with line numbers enabled and no extra tabline chrome.
+ *
+ * @param fixture active editor test fixture
+ */
+static void sign_look(Fx* fixture) {
+    fixture->ws->options.ui = ui_options_default();
+    fixture->ws->options.ui.powerline = false;
+    fixture->ws->options.ui.tabline = TABLINE_NEVER;
+    theme_reset_default(fixture->ws->theme);
+    ws_relayout(fixture->ws);
+    fx_view(fixture)->cfg.show_line_numbers = true;
 }
 
-/* returns the screen column where gutter marks are drawn. */
-static uint16_t sign_col(const Fx* fx) {
-    uint16_t gutter = layout_gutter_width(fx_buf_c(fx), &fx_view_c(fx)->cfg, fx_view_c(fx)->rect.w);
+/**
+ * return the screen column where gutter git signs are drawn.
+ *
+ * @param fixture active editor test fixture
+ * @return zero-based screen column index
+ */
+static u16 sign_col(const Fx* fixture) {
+    u16 gutter = layout_gutter_width(
+        fx_buf_c(fixture), &fx_view_c(fixture)->cfg, fx_view_c(fixture)->rect.w
+    );
     TEST_ASSERT(gutter > 0);
-    return (uint16_t)(fx_view_c(fx)->rect.x + gutter - 1U);
+    return static_cast(u16, fx_view_c(fixture)->rect.x + gutter - 1U);
 }
 
-/* returns the screen row of a zero-based buffer line when nothing is scrolled. */
-static uint16_t text_row(const Fx* fx, uint16_t line) {
-    return (uint16_t)(fx_view_c(fx)->rect.y + line);
+/**
+ * return the screen row corresponding to a zero-based buffer line when unscrolled.
+ *
+ * @param fixture active editor test fixture
+ * @param line zero-based buffer line number
+ * @return zero-based screen row index
+ */
+static u16 text_row(const Fx* fixture, u16 line) {
+    return static_cast(u16, fx_view_c(fixture)->rect.y + line);
 }
 
-/* tells whether a cell is drawn in the given foreground color. */
-static bool sign_fg_is(const Fx* fx, uint16_t row, uint16_t col, CellColor fg) {
-    return color_eq(cell_grid_at(fx->grid, row, col)->fg, fg);
+/**
+ * report whether the cell at row and column uses expected_fg as its foreground color.
+ *
+ * @param fixture active editor test fixture
+ * @param row zero-based screen row
+ * @param column zero-based screen column
+ * @param expected_fg expected foreground color
+ * @return true when colors match
+ */
+static bool sign_fg_is(const Fx* fixture, u16 row, u16 column, CellColor expected_fg) {
+    return color_eq(cell_grid_at(fixture->grid, row, column)->fg, expected_fg);
 }
 
 static const char* const SIX_LINES = "a\nb\nc\nd\ne\nf";
 static const char* const SAMPLE_HUNKS = "@@ -0,0 +1,1 @@\n@@ -3,2 +3,2 @@\n@@ -6,1 +6,0 @@\n";
 
-/* each kind of region draws its own glyph in its own theme color on the right lines. */
-static void test_render_signs_and_colors(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, SIX_LINES);
-    sign_look(&fx);
-    set_hunks(&fx, SAMPLE_HUNKS);
-    fx_render(&fx);
-    uint16_t col = sign_col(&fx);
-    const Theme* theme = fx.ws->theme;
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, "+"));
-    TEST_ASSERT(
-        sign_fg_is(&fx, text_row(&fx, 0), col, theme_role_color(theme, THEME_ROLE_GIT_ADD))
-    );
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 1), col, " "));
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 2), col, "~"));
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 3), col, "~"));
-    TEST_ASSERT(
-        sign_fg_is(&fx, text_row(&fx, 3), col, theme_role_color(theme, THEME_ROLE_GIT_CHANGE))
-    );
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 4), col, " "));
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 5), col, "_"));
-    TEST_ASSERT(
-        sign_fg_is(&fx, text_row(&fx, 5), col, theme_role_color(theme, THEME_ROLE_GIT_DELETE))
-    );
-    fx_destroy(&fx);
+/**
+ * verify that each hunk kind draws its glyph in its theme color on the expected lines.
+ */
+static void test_render_signs_colors(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, SIX_LINES);
+    sign_look(&fixture);
+    set_hunks(&fixture, SAMPLE_HUNKS);
+    fx_render(&fixture);
+    u16 column = sign_col(&fixture);
+    const Theme* theme = fixture.ws->theme;
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 0), column, "+"));
+    TEST_ASSERT(sign_fg_is(
+        &fixture, text_row(&fixture, 0), column, theme_role_color(theme, THEME_ROLE_GIT_ADD)
+    ));
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 1), column, " "));
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 2), column, "~"));
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 3), column, "~"));
+    TEST_ASSERT(sign_fg_is(
+        &fixture, text_row(&fixture, 3), column, theme_role_color(theme, THEME_ROLE_GIT_CHANGE)
+    ));
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 4), column, " "));
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 5), column, "_"));
+    TEST_ASSERT(sign_fg_is(
+        &fixture, text_row(&fixture, 5), column, theme_role_color(theme, THEME_ROLE_GIT_DELETE)
+    ));
+    fx_destroy(&fixture);
 }
 
-/* turning the option off hides the signs and turning it on brings them back. */
-static void test_render_option_off_hides_signs(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, SIX_LINES);
-    sign_look(&fx);
-    set_hunks(&fx, SAMPLE_HUNKS);
-    keys(&fx, ":set nogit_signs<CR>");
-    TEST_ASSERT(!fx.ws->options.ui.git_signs);
-    fx_render(&fx);
-    uint16_t col = sign_col(&fx);
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, " "));
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 2), col, " "));
-    keys(&fx, ":set git_signs<CR>");
-    TEST_ASSERT(fx.ws->options.ui.git_signs);
-    fx_render(&fx);
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, "+"));
-    fx_destroy(&fx);
+/**
+ * verify that toggling git_signs off hides gutter marks and toggling it on restores them.
+ */
+static void test_render_signs_hidden(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, SIX_LINES);
+    sign_look(&fixture);
+    set_hunks(&fixture, SAMPLE_HUNKS);
+    keys(&fixture, ":set nogit_signs<CR>");
+    TEST_ASSERT(!fixture.ws->options.ui.git_signs);
+    fx_render(&fixture);
+    u16 column = sign_col(&fixture);
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 0), column, " "));
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 2), column, " "));
+    keys(&fixture, ":set git_signs<CR>");
+    TEST_ASSERT(fixture.ws->options.ui.git_signs);
+    fx_render(&fixture);
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 0), column, "+"));
+    fx_destroy(&fixture);
 }
 
-/* a diagnostic on a line wins the gutter over a git sign, and git signs fill the other lines. */
+/**
+ * verify that diagnostics override git signs on shared lines while other signs remain visible.
+ */
 static void test_render_diagnostics_win(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, SIX_LINES);
-    sign_look(&fx);
-    set_hunks(&fx, SAMPLE_HUNKS);
-    LspDiagSet* diags = lsp_doc_diags_mut(fx_slot(&fx)->lsp);
+    Fx fixture = { 0 };
+    fx_init(&fixture, SIX_LINES);
+    sign_look(&fixture);
+    set_hunks(&fixture, SAMPLE_HUNKS);
+    LspDiagSet* diags = lsp_doc_diags_mut(fx_slot(&fixture)->lsp);
     ByteSlice msg = slice_from_cstr("careful");
     TEST_ASSERT(lsp_diags_push(diags, 4, 5, LSP_SEV_WARNING, msg) == STATUS_OK);
     TEST_ASSERT(lsp_diags_push(diags, 10, 11, LSP_SEV_ERROR, msg) == STATUS_OK);
     TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
-    fx_render(&fx);
-    uint16_t col = sign_col(&fx);
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 0), col, "+"));
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 2), col, "W"));
+    fx_render(&fixture);
+    u16 column = sign_col(&fixture);
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 0), column, "+"));
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 2), column, "W"));
     TEST_ASSERT(sign_fg_is(
-        &fx, text_row(&fx, 2), col, theme_role_color(fx.ws->theme, THEME_ROLE_DIAG_WARNING)
+        &fixture, text_row(&fixture, 2), column,
+        theme_role_color(fixture.ws->theme, THEME_ROLE_DIAG_WARNING)
     ));
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 3), col, "~"));
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 5), col, "E"));
-    fx_destroy(&fx);
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 3), column, "~"));
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 5), column, "E"));
+    fx_destroy(&fixture);
 }
 
-/* returns the 1-based line of the primary cursor. */
-static uint64_t cursor_line(const Fx* fx) {
-    uint64_t line = 0;
-    uint64_t start = 0;
-    uint64_t head = sel_set_primary(fx_view_c(fx)->sel).head;
-    TEST_ASSERT(buffer_line_at(fx_buf_c(fx), head, &line, &start) == STATUS_OK);
+/**
+ * return the one-based line number of the primary cursor.
+ *
+ * @param fixture active editor test fixture
+ * @return one-based line index
+ */
+static u64 cursor_line(const Fx* fixture) {
+    u64 line = 0;
+    u64 start = 0;
+    u64 head = sel_set_primary(fx_view_c(fixture)->sel).head;
+    TEST_ASSERT(buffer_line_at(fx_buf_c(fixture), head, &line, &start) == STATUS_OK);
     return line + 1U;
 }
 
-/* the next and previous region keys move between region starts, stop at the ends and use the jump
- * list. */
+/**
+ * verify next and previous hunk navigation keys clamp at ends and record jump-list entries.
+ */
 static void test_hunk_navigation(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, SIX_LINES);
-    sign_look(&fx);
-    keys(&fx, "]g");
-    TEST_ASSERT(cursor_line(&fx) == 1);
-    set_hunks(&fx, SAMPLE_HUNKS);
-    keys(&fx, "]g");
-    TEST_ASSERT(cursor_line(&fx) == 3);
-    keys(&fx, "]g");
-    TEST_ASSERT(cursor_line(&fx) == 6);
-    keys(&fx, "]g");
-    TEST_ASSERT(cursor_line(&fx) == 6);
-    keys(&fx, "[g");
-    TEST_ASSERT(cursor_line(&fx) == 3);
-    keys(&fx, "j[g");
-    TEST_ASSERT(cursor_line(&fx) == 3);
-    keys(&fx, "[g");
-    TEST_ASSERT(cursor_line(&fx) == 1);
-    keys(&fx, "[g");
-    TEST_ASSERT(cursor_line(&fx) == 1);
-    keys(&fx, "<C-o>");
-    TEST_ASSERT(cursor_line(&fx) == 3);
-    fx_destroy(&fx);
+    Fx fixture = { 0 };
+    fx_init(&fixture, SIX_LINES);
+    sign_look(&fixture);
+    keys(&fixture, "]g");
+    TEST_ASSERT(cursor_line(&fixture) == 1);
+    set_hunks(&fixture, SAMPLE_HUNKS);
+    keys(&fixture, "]g");
+    TEST_ASSERT(cursor_line(&fixture) == 3);
+    keys(&fixture, "]g");
+    TEST_ASSERT(cursor_line(&fixture) == 6);
+    keys(&fixture, "]g");
+    TEST_ASSERT(cursor_line(&fixture) == 6);
+    keys(&fixture, "[g");
+    TEST_ASSERT(cursor_line(&fixture) == 3);
+    keys(&fixture, "j[g");
+    TEST_ASSERT(cursor_line(&fixture) == 3);
+    keys(&fixture, "[g");
+    TEST_ASSERT(cursor_line(&fixture) == 1);
+    keys(&fixture, "[g");
+    TEST_ASSERT(cursor_line(&fixture) == 1);
+    keys(&fixture, "<C-o>");
+    TEST_ASSERT(cursor_line(&fixture) == 3);
+    fx_destroy(&fixture);
 }
 
 typedef struct {
     char dir[128];
 } TmpDir;
 
-/* creates a fresh temporary directory. */
-static void tmp_make(TmpDir* t) {
-    test_fmt(t->dir, sizeof(t->dir), "/tmp/novus-git-XXXXXX");
-    TEST_ASSERT(mkdtemp(t->dir) != nullptr);
+/**
+ * create a fresh temporary directory for git service tests.
+ *
+ * @param temp output struct receiving the created directory path
+ */
+static void tmp_make(TmpDir* temp) {
+    test_fmt(temp->dir, sizeof(temp->dir), "/tmp/novus-git-XXXXXX");
+    TEST_ASSERT(mkdtemp(temp->dir) != nullptr);
 }
 
-/* removes a temporary directory and everything in it. */
-static void tmp_remove(const TmpDir* t) {
-    char cmd[300];
-    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
-    TEST_ASSERT(system(cmd) == 0);
+/**
+ * remove a temporary directory and everything inside it.
+ *
+ * @param temp temporary directory handle to delete
+ */
+static void tmp_remove(const TmpDir* temp) {
+    char command[300];
+    test_fmt(command, sizeof(command), "rm -rf '%s'", temp->dir);
+    TEST_ASSERT(system(command) == 0);
 }
 
-/* tells whether a git program is installed, so repository tests can skip cleanly. */
+/**
+ * report whether git is installed so repository integration tests can skip cleanly.
+ *
+ * @return true when git --version exits zero
+ */
 static bool git_available(void) {
     return system("git --version >/dev/null 2>&1") == 0;
 }
 
-/* runs the service until the refresh of the focused buffer has settled, with a time guard. */
-static void settle(Fx* fx) {
-    uint64_t begin = fs_monotonic_ns();
+/**
+ * poll gsigns_service until the focused buffer refresh settles within the timeout guard.
+ *
+ * @param fixture active editor test fixture
+ */
+static void settle(Fx* fixture) {
+    u64 begin = fs_monotonic_ns();
     for (;;) {
-        uint64_t now = fs_monotonic_ns();
+        u64 now = fs_monotonic_ns();
         TEST_ASSERT(now - begin < SERVICE_GUARD_NS);
         bool changed = false;
-        arena_reset(fx->frame);
-        TEST_ASSERT(gsigns_service(fx->ws, fx->frame, now, &changed) == STATUS_OK);
-        if (!gsigns_has_active(fx->ws) && !fx_slot(fx)->signs.stale) {
+        arena_reset(fixture->frame);
+        TEST_ASSERT(gsigns_service(fixture->ws, fixture->frame, now, &changed) == STATUS_OK);
+        if (!gsigns_has_active(fixture->ws) && !fx_slot(fixture)->signs.stale) {
             return;
         }
         struct timespec nap = { .tv_sec = 0, .tv_nsec = 5L * 1000000L };
@@ -442,60 +530,65 @@ static void settle(Fx* fx) {
     }
 }
 
-/* a real repository gives the expected regions, a save asks for a refresh and an untracked file has
- * none. */
-static void test_service_reads_real_repository(void) {
+/**
+ * verify that a real repository produces expected hunks, save marks stale, and untracked files stay
+ * empty.
+ */
+static void test_service_real_repo(void) {
     if (!git_available()) {
         return;
     }
-    TmpDir t = { 0 };
-    tmp_make(&t);
-    char cmd[1024];
+    TmpDir temp = { 0 };
+    tmp_make(&temp);
+    char command[1024];
     test_fmt(
-        cmd, sizeof(cmd),
+        command, sizeof(command),
         "cd '%s' && git init -q . && printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f.txt && "
         "git add f.txt && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "
         "commit -q -m init && printf 'one\\nTWO\\nthree\\nfive\\nsix\\n' > f.txt && "
         "printf 'x\\n' > loose.txt",
-        t.dir
+        temp.dir
     );
-    TEST_ASSERT(system(cmd) == 0);
+    TEST_ASSERT(system(command) == 0);
 
-    Fx fx = { 0 };
-    fx_init(&fx, "");
-    sign_look(&fx);
-    test_fmt(cmd, sizeof(cmd), ":e %s/f.txt<CR>", t.dir);
-    keys(&fx, cmd);
-    TEST_ASSERT(fx_slot(&fx)->signs.stale);
-    settle(&fx);
-    const GitHunkList* list = gsign_slot_list(&fx_slot(&fx)->signs);
+    Fx fixture = { 0 };
+    fx_init(&fixture, "");
+    sign_look(&fixture);
+    test_fmt(command, sizeof(command), ":e %s/f.txt<CR>", temp.dir);
+    keys(&fixture, command);
+    TEST_ASSERT(fx_slot(&fixture)->signs.stale);
+    settle(&fixture);
+    const GitHunkList* list = gsign_slot_list(&fx_slot(&fixture)->signs);
     TEST_ASSERT(git_hunk_list_count(list) == 3);
     expect_hunk(list, 0, 2, 1, GIT_HUNK_MODIFIED);
     expect_hunk(list, 1, 3, 0, GIT_HUNK_REMOVED);
     GitHunkKind last_kind = git_hunk_list_at(list, 2).kind;
     TEST_ASSERT(last_kind == GIT_HUNK_ADDED || last_kind == GIT_HUNK_MODIFIED);
 
-    fx_render(&fx);
-    uint16_t col = sign_col(&fx);
-    TEST_ASSERT(fx_cell_is(&fx, text_row(&fx, 1), col, "~"));
+    fx_render(&fixture);
+    u16 column = sign_col(&fixture);
+    TEST_ASSERT(fx_cell_is(&fixture, text_row(&fixture, 1), column, "~"));
 
-    keys(&fx, "ix<Esc>:w<CR>");
-    TEST_ASSERT(fx_slot(&fx)->signs.stale);
-    settle(&fx);
+    keys(&fixture, "ix<Esc>:w<CR>");
+    TEST_ASSERT(fx_slot(&fixture)->signs.stale);
+    settle(&fixture);
 
-    test_fmt(cmd, sizeof(cmd), ":e %s/loose.txt<CR>", t.dir);
-    keys(&fx, cmd);
-    settle(&fx);
-    TEST_ASSERT(fx_slot(&fx)->signs.count == 0);
-    fx_destroy(&fx);
-    tmp_remove(&t);
+    test_fmt(command, sizeof(command), ":e %s/loose.txt<CR>", temp.dir);
+    keys(&fixture, command);
+    settle(&fixture);
+    TEST_ASSERT(fx_slot(&fixture)->signs.count == 0);
+    fx_destroy(&fixture);
+    tmp_remove(&temp);
 }
 
-/*
- * creates a temporary repository with a committed five-line file. callers remove the directory
- * after destroying any editor fixture that uses it.
+/**
+ * create a temporary repository with a committed five-line file.
+ *
+ * @param temp output struct receiving the created directory path
+ * @param command scratch command buffer formatted and executed
+ * @param capacity capacity of command in bytes
  */
-static void git_repo_make(TmpDir* temp, char* command, size_t capacity) {
+static void git_repo_make(TmpDir* temp, char* command, usize capacity) {
     tmp_make(temp);
     test_fmt(
         command, capacity,
@@ -507,14 +600,28 @@ static void git_repo_make(TmpDir* temp, char* command, size_t capacity) {
     TEST_ASSERT(system(command) == 0);
 }
 
-/* runs a fixed git command in the temporary repository and fails on process errors. */
-static void git_repo_run(TmpDir* temp, char* command, size_t capacity, const char* operation) {
+/**
+ * execute a shell operation inside the temporary repository and assert zero exit status.
+ *
+ * @param temp temporary repository handle
+ * @param command scratch command buffer
+ * @param capacity capacity of command in bytes
+ * @param operation shell command fragment to run inside temp
+ */
+static void git_repo_run(TmpDir* temp, char* command, usize capacity, const char* operation) {
     test_fmt(command, capacity, "cd '%s' && %s", temp->dir, operation);
     TEST_ASSERT(system(command) == 0);
 }
 
-/* opens the fixture file in a fresh editor workspace and waits for its first sign refresh. */
-static void git_file_open(Fx* editor, const TmpDir* temp, char* command, size_t capacity) {
+/**
+ * open f.txt from temp in a fresh editor fixture and wait for its first sign refresh.
+ *
+ * @param editor fixture initialized by this call
+ * @param temp temporary repository handle
+ * @param command scratch command buffer
+ * @param capacity capacity of command in bytes
+ */
+static void git_file_open(Fx* editor, const TmpDir* temp, char* command, usize capacity) {
     fx_init(editor, "");
     sign_look(editor);
     test_fmt(command, capacity, ":e %s/f.txt<CR>", temp->dir);
@@ -522,8 +629,10 @@ static void git_file_open(Fx* editor, const TmpDir* temp, char* command, size_t 
     settle(editor);
 }
 
-/* rejects invalid baseline settings without changing the default index baseline. */
-static void test_service_baseline_invalid_options(void) {
+/**
+ * verify that invalid git_sign_baseline option values report an error and preserve the default.
+ */
+static void test_baseline_invalid(void) {
     Fx editor = { 0 };
     fx_init(&editor, "");
     sign_look(&editor);
@@ -537,8 +646,10 @@ static void test_service_baseline_invalid_options(void) {
     fx_destroy(&editor);
 }
 
-/* verifies default, staged, unstaged and mixed comparisons against index and head. */
-static void test_service_baseline_comparisons(void) {
+/**
+ * verify default, staged, unstaged, and mixed comparisons against index and head baselines.
+ */
+static void test_baseline_compare(void) {
     if (!git_available()) {
         return;
     }
@@ -588,8 +699,10 @@ static void test_service_baseline_comparisons(void) {
     tmp_remove(&temp);
 }
 
-/* cancels an in-flight refresh after a baseline change and confirms repeated refreshes. */
-static void test_service_baseline_refresh(void) {
+/**
+ * verify that changing baseline cancels an in-flight refresh and subsequent refreshes settle.
+ */
+static void test_baseline_refresh(void) {
     if (!git_available()) {
         return;
     }
@@ -602,7 +715,7 @@ static void test_service_baseline_refresh(void) {
         &temp, command, sizeof(command), "printf 'one\\nTWO\\nTHREE\\nfour\\nfive\\n' > f.txt"
     );
     gsign_slot_mark_stale(&fx_slot(&editor)->signs);
-    uint64_t service_ns = fs_monotonic_ns();
+    u64 service_ns = fs_monotonic_ns();
     bool changed = false;
     TEST_ASSERT(gsigns_service(editor.ws, editor.frame, service_ns, &changed) == STATUS_OK);
     struct timespec debounce = { .tv_sec = 0, .tv_nsec = 200L * 1000000L };
@@ -629,8 +742,10 @@ static void test_service_baseline_refresh(void) {
     tmp_remove(&temp);
 }
 
-/* shows no head-baseline signs or errors for a repository without a commit. */
-static void test_service_baseline_without_head(void) {
+/**
+ * verify that head baseline shows no signs or errors for a repository without any commit.
+ */
+static void test_baseline_no_head(void) {
     if (!git_available()) {
         return;
     }
@@ -655,63 +770,71 @@ static void test_service_baseline_without_head(void) {
     tmp_remove(&temp);
 }
 
-/* a file outside any repository ends up with no signs and no error message. */
-static void test_service_quiet_outside_repository(void) {
-    TmpDir t = { 0 };
-    tmp_make(&t);
-    char cmd[512];
-    test_fmt(cmd, sizeof(cmd), "printf 'a\\nb\\n' > '%s/plain.txt'", t.dir);
-    TEST_ASSERT(system(cmd) == 0);
-    Fx fx = { 0 };
-    fx_init(&fx, "");
-    sign_look(&fx);
-    test_fmt(cmd, sizeof(cmd), ":e %s/plain.txt<CR>", t.dir);
-    keys(&fx, cmd);
-    settle(&fx);
-    TEST_ASSERT(fx_slot(&fx)->signs.count == 0);
-    TEST_ASSERT(!fx.ws->msg_log->message_is_error);
-    fx_render(&fx);
-    fx_destroy(&fx);
-    tmp_remove(&t);
+/**
+ * verify that a file outside any repository yields no signs and no error message.
+ */
+static void test_service_outside_repo(void) {
+    TmpDir temp = { 0 };
+    tmp_make(&temp);
+    char command[512];
+    test_fmt(command, sizeof(command), "printf 'a\\nb\\n' > '%s/plain.txt'", temp.dir);
+    TEST_ASSERT(system(command) == 0);
+    Fx fixture = { 0 };
+    fx_init(&fixture, "");
+    sign_look(&fixture);
+    test_fmt(command, sizeof(command), ":e %s/plain.txt<CR>", temp.dir);
+    keys(&fixture, command);
+    settle(&fixture);
+    TEST_ASSERT(fx_slot(&fixture)->signs.count == 0);
+    TEST_ASSERT(!fixture.ws->msg_log->message_is_error);
+    fx_render(&fixture);
+    fx_destroy(&fixture);
+    tmp_remove(&temp);
 }
 
-/* with the option off the service wants no wakeups and starts nothing. */
-static void test_service_idle_when_option_off(void) {
-    Fx fx = { 0 };
-    fx_init(&fx, "a\n");
-    fx.ws->options.ui.git_signs = false;
+/**
+ * verify that disabling git_signs requests no wakeups and starts no background refresh.
+ */
+static void test_service_idle_off(void) {
+    Fx fixture = { 0 };
+    fx_init(&fixture, "a\n");
+    fixture.ws->options.ui.git_signs = false;
     bool changed = false;
-    TEST_ASSERT(gsigns_poll_timeout_ms(fx.ws, FX_SECOND_NS) == -1);
-    TEST_ASSERT(gsigns_service(fx.ws, fx.frame, FX_SECOND_NS, &changed) == STATUS_OK);
-    TEST_ASSERT(!changed && !gsigns_has_active(fx.ws));
-    fx.ws->options.ui.git_signs = true;
-    TEST_ASSERT(gsigns_poll_timeout_ms(fx.ws, FX_SECOND_NS) == 0);
-    fx_destroy(&fx);
+    TEST_ASSERT(gsigns_poll_timeout_ms(fixture.ws, FX_SECOND_NS) == -1);
+    TEST_ASSERT(gsigns_service(fixture.ws, fixture.frame, FX_SECOND_NS, &changed) == STATUS_OK);
+    TEST_ASSERT(!changed && !gsigns_has_active(fixture.ws));
+    fixture.ws->options.ui.git_signs = true;
+    TEST_ASSERT(gsigns_poll_timeout_ms(fixture.ws, FX_SECOND_NS) == 0);
+    fx_destroy(&fixture);
 }
 
-/* runs every git sign test. */
+/**
+ * run all git diff and git sign unit and integration tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     const TestCase cases[] = {
         { "parse_added", test_parse_added },
         { "parse_removed", test_parse_removed },
         { "parse_modified", test_parse_modified },
-        { "parse_multiple_hunks_full_output", test_parse_multiple_hunks_full_output },
-        { "parse_no_newline_markers", test_parse_no_newline_markers },
+        { "parse_multiple_hunks_full_output", test_parse_full_output },
+        { "parse_no_newline_markers", test_parse_no_newline },
         { "parse_garbage", test_parse_garbage },
-        { "parse_keeps_order_and_bounds", test_parse_keeps_order_and_bounds },
+        { "parse_keeps_order_and_bounds", test_parse_order_bounds },
         { "hunk_neighbors", test_hunk_neighbors },
-        { "render_signs_and_colors", test_render_signs_and_colors },
-        { "render_option_off_hides_signs", test_render_option_off_hides_signs },
+        { "render_signs_and_colors", test_render_signs_colors },
+        { "render_option_off_hides_signs", test_render_signs_hidden },
         { "render_diagnostics_win", test_render_diagnostics_win },
         { "hunk_navigation", test_hunk_navigation },
-        { "service_reads_real_repository", test_service_reads_real_repository },
-        { "service_baseline_invalid_options", test_service_baseline_invalid_options },
-        { "service_baseline_comparisons", test_service_baseline_comparisons },
-        { "service_baseline_refresh", test_service_baseline_refresh },
-        { "service_baseline_without_head", test_service_baseline_without_head },
-        { "service_quiet_outside_repository", test_service_quiet_outside_repository },
-        { "service_idle_when_option_off", test_service_idle_when_option_off },
+        { "service_reads_real_repository", test_service_real_repo },
+        { "service_baseline_invalid_options", test_baseline_invalid },
+        { "service_baseline_comparisons", test_baseline_compare },
+        { "service_baseline_refresh", test_baseline_refresh },
+        { "service_baseline_without_head", test_baseline_no_head },
+        { "service_quiet_outside_repository", test_service_outside_repo },
+        { "service_idle_when_option_off", test_service_idle_off },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

@@ -50,7 +50,7 @@ static void repo_make(TmpRepo* repo) {
  */
 static i32 run_argv(const char* const* argv, ByteBuffer* out) {
     ChildProcess* proc = nullptr;
-    if (process_spawn_argv(allocator_heap(), argv[0], argv, &proc) != STATUS_OK) {
+    if (process_spawn_argv(test_allocator(), argv[0], argv, &proc) != STATUS_OK) {
         return -1;
     }
     process_close_stream(proc, PROC_STDIN);
@@ -94,16 +94,16 @@ static i32 run_argv(const char* const* argv, ByteBuffer* out) {
 /**
  * write bytes directly to a file path, overwriting any previous content.
  *
- * @param dir directory containing the file.
- * @param name file name inside dir.
+ * @param repo_dir directory containing the file.
+ * @param name file name inside repo_dir.
  * @param text null-terminated text to write.
  */
-static void write_file(const char* dir, const char* name, const char* text) {
+static void write_file(const char* repo_dir, const char* name, const char* text) {
     char path[256];
-    test_fmt(path, sizeof(path), "%s/%s", dir, name);
+    test_fmt(path, sizeof(path), "%s/%s", repo_dir, name);
     FILE* file = fopen(path, "wb");
     TEST_ASSERT(file != nullptr);
-    size_t len = strlen(text);
+    usize len = strlen(text);
     TEST_ASSERT(fwrite(text, 1U, len, file) == len);
     TEST_ASSERT(fclose(file) == 0);
 }
@@ -186,8 +186,11 @@ static bool grid_contains(const CellGrid* grid, const char* needle) {
             bool match = true;
             for (u64 idx = 0U; idx < nlen; idx += 1U) {
                 const Cell* cell = cell_grid_at(grid, row, narrow_u16(col + idx));
-                if (cell->len_tag != 1U
-                    || cell->cluster.inline_bytes[0] != static_cast(u8, needle[idx])) {
+                if (cell->len_tag != 1U) {
+                    match = false;
+                    break;
+                }
+                if (cell->cluster.inline_bytes[0] != static_cast(u8, needle[idx])) {
                     match = false;
                     break;
                 }
@@ -201,14 +204,61 @@ static bool grid_contains(const CellGrid* grid, const char* needle) {
 }
 
 /**
- * capture stdout of git diff --cached run inside dir into a heap ByteBuffer.
+ * capture stdout of git diff --cached run inside repo_dir into a heap ByteBuffer.
  *
- * @param dir repository directory path.
+ * @param repo_dir repository directory path.
  * @param out destination byte buffer overwritten with stdout bytes.
  */
-static void capture_staged(const char* dir, ByteBuffer* out) {
-    const char* argv[] = { "git", "-C", dir, "diff", "--cached", nullptr };
+static void capture_staged(const char* repo_dir, ByteBuffer* out) {
+    const char* argv[] = { "git", "-C", repo_dir, "diff", "--cached", nullptr };
     TEST_ASSERT(run_argv(argv, out) == 0);
+}
+
+/**
+ * verify old_text extraction, apply-patch generation, and path validation for parsed hunks.
+ *
+ * @param list parsed hunk list produced by test_parse_hunk_details.
+ */
+static void check_hunk_apply_patch(const GitHunkList* list) {
+    ByteBuffer* old_buf = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &old_buf) == STATUS_OK);
+    TEST_ASSERT(git_hunk_old_text(list, 0U, old_buf) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_length(old_buf) == 0U);
+    TEST_ASSERT(git_hunk_old_text(list, 1U, old_buf) == STATUS_OK);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(old_buf), SLICE_LIT("old_one\nold_two")));
+    TEST_ASSERT(git_hunk_old_text(list, 2U, old_buf) == STATUS_OK);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(old_buf), SLICE_LIT("gone_one\ngone_two")));
+    TEST_ASSERT(git_hunk_old_text(list, 99U, old_buf) == STATUS_ERR_INVALID);
+    byte_buffer_destroy(old_buf);
+
+    ByteBuffer* patch_buf = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &patch_buf) == STATUS_OK);
+    ExecStatus st =
+        git_hunk_apply_patch(test_allocator(), SLICE_LIT("src/a.c"), list, 1U, patch_buf);
+    TEST_ASSERT(st == STATUS_OK);
+    ByteSlice expected = SLICE_LIT(
+        "diff --git a/src/a.c b/src/a.c\n"
+        "--- a/src/a.c\n"
+        "+++ b/src/a.c\n"
+        "@@ -10,2 +12,2 @@\n"
+        "-old_one\n"
+        "-old_two\n"
+        "+new_one\n"
+        "+new_two\n"
+    );
+    TEST_ASSERT(slice_eq(byte_buffer_slice(patch_buf), expected));
+
+    const ByteSlice bad_paths[] = {
+        slice_empty(),
+        SLICE_LIT("a\nb.c"),
+        SLICE_LIT("a\rb.c"),
+        slice_from_parts(reinterpret_cast(const u8*, "a\0b.c"), 5U),
+    };
+    for (u32 idx = 0U; idx < 4U; idx += 1U) {
+        st = git_hunk_apply_patch(test_allocator(), bad_paths[idx], list, 0U, patch_buf);
+        TEST_ASSERT(st == STATUS_ERR_INVALID);
+    }
+    byte_buffer_destroy(patch_buf);
 }
 
 /**
@@ -231,7 +281,7 @@ static void test_parse_hunk_details(void) {
                       "-gone_one\n"
                       "-gone_two\n";
     GitHunkList* list = nullptr;
-    TEST_ASSERT(git_diff_parse(allocator_heap(), slice_from_cstr(raw), &list) == STATUS_OK);
+    TEST_ASSERT(git_diff_parse(test_allocator(), slice_from_cstr(raw), &list) == STATUS_OK);
     TEST_ASSERT(git_hunk_list_count(list) == 3U);
 
     GitHunk h0 = git_hunk_list_at(list, 0U);
@@ -265,47 +315,37 @@ static void test_parse_hunk_details(void) {
     );
     TEST_ASSERT(git_hunk_patch(list, 99U).len == 0U);
     TEST_ASSERT(git_hunk_patch(nullptr, 0U).len == 0U);
-
-    ByteBuffer* old_buf = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &old_buf) == STATUS_OK);
-    TEST_ASSERT(git_hunk_old_text(list, 0U, old_buf) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_length(old_buf) == 0U);
-    TEST_ASSERT(git_hunk_old_text(list, 1U, old_buf) == STATUS_OK);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(old_buf), SLICE_LIT("old_one\nold_two")));
-    TEST_ASSERT(git_hunk_old_text(list, 2U, old_buf) == STATUS_OK);
-    TEST_ASSERT(slice_eq(byte_buffer_slice(old_buf), SLICE_LIT("gone_one\ngone_two")));
-    TEST_ASSERT(git_hunk_old_text(list, 99U, old_buf) == STATUS_ERR_INVALID);
-    byte_buffer_destroy(old_buf);
-
-    ByteBuffer* patch_buf = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &patch_buf) == STATUS_OK);
-    ExecStatus st =
-        git_hunk_apply_patch(allocator_heap(), SLICE_LIT("src/a.c"), list, 1U, patch_buf);
-    TEST_ASSERT(st == STATUS_OK);
-    ByteSlice expected = SLICE_LIT(
-        "diff --git a/src/a.c b/src/a.c\n"
-        "--- a/src/a.c\n"
-        "+++ b/src/a.c\n"
-        "@@ -10,2 +12,2 @@\n"
-        "-old_one\n"
-        "-old_two\n"
-        "+new_one\n"
-        "+new_two\n"
-    );
-    TEST_ASSERT(slice_eq(byte_buffer_slice(patch_buf), expected));
-
-    const ByteSlice bad_paths[] = {
-        slice_empty(),
-        SLICE_LIT("a\nb.c"),
-        SLICE_LIT("a\rb.c"),
-        slice_from_parts(reinterpret_cast(const u8*, "a\0b.c"), 5U),
-    };
-    for (u32 idx = 0U; idx < 4U; idx += 1U) {
-        st = git_hunk_apply_patch(allocator_heap(), bad_paths[idx], list, 0U, patch_buf);
-        TEST_ASSERT(st == STATUS_ERR_INVALID);
-    }
-    byte_buffer_destroy(patch_buf);
+    check_hunk_apply_patch(list);
     git_hunk_list_destroy(list);
+}
+
+/**
+ * initialize a temporary git repo with two modified hunks in sample.txt.
+ *
+ * @param repo temporary repository handle populated with the created directory.
+ */
+static void setup_sample_repo(TmpRepo* repo) {
+    repo_make(repo);
+    const char* init_argv[] = { "git", "-C", repo->dir, "init", "-q", ".", nullptr };
+    const char* name_argv[] = {
+        "git", "-C", repo->dir, "config", "user.name", "test", nullptr,
+    };
+    const char* email_argv[] = {
+        "git", "-C", repo->dir, "config", "user.email", "test@example.com", nullptr,
+    };
+    const char* gpg_argv[] = {
+        "git", "-C", repo->dir, "config", "commit.gpgsign", "false", nullptr,
+    };
+    const char* add_argv[] = { "git", "-C", repo->dir, "add", "sample.txt", nullptr };
+    const char* commit_argv[] = { "git", "-C", repo->dir, "commit", "-q", "-m", "init", nullptr };
+    TEST_ASSERT(run_argv(init_argv, nullptr) == 0);
+    TEST_ASSERT(run_argv(name_argv, nullptr) == 0);
+    TEST_ASSERT(run_argv(email_argv, nullptr) == 0);
+    TEST_ASSERT(run_argv(gpg_argv, nullptr) == 0);
+    write_file(repo->dir, "sample.txt", "s1\nalpha_old\ns2\ns3\ns4\ns5\ns6\nbeta_old\ns7\n");
+    TEST_ASSERT(run_argv(add_argv, nullptr) == 0);
+    TEST_ASSERT(run_argv(commit_argv, nullptr) == 0);
+    write_file(repo->dir, "sample.txt", "s1\nalpha_new\ns2\ns3\ns4\ns5\ns6\nbeta_new\ns7\n");
 }
 
 /**
@@ -316,27 +356,7 @@ static void test_interactive_repo_flow(void) {
         return;
     }
     TmpRepo repo = { 0 };
-    repo_make(&repo);
-    const char* init_argv[] = { "git", "-C", repo.dir, "init", "-q", ".", nullptr };
-    const char* name_argv[] = {
-        "git", "-C", repo.dir, "config", "user.name", "test", nullptr,
-    };
-    const char* email_argv[] = {
-        "git", "-C", repo.dir, "config", "user.email", "test@example.com", nullptr,
-    };
-    const char* gpg_argv[] = {
-        "git", "-C", repo.dir, "config", "commit.gpgsign", "false", nullptr,
-    };
-    const char* add_argv[] = { "git", "-C", repo.dir, "add", "sample.txt", nullptr };
-    const char* commit_argv[] = { "git", "-C", repo.dir, "commit", "-q", "-m", "init", nullptr };
-    TEST_ASSERT(run_argv(init_argv, nullptr) == 0);
-    TEST_ASSERT(run_argv(name_argv, nullptr) == 0);
-    TEST_ASSERT(run_argv(email_argv, nullptr) == 0);
-    TEST_ASSERT(run_argv(gpg_argv, nullptr) == 0);
-    write_file(repo.dir, "sample.txt", "s1\nalpha_old\ns2\ns3\ns4\ns5\ns6\nbeta_old\ns7\n");
-    TEST_ASSERT(run_argv(add_argv, nullptr) == 0);
-    TEST_ASSERT(run_argv(commit_argv, nullptr) == 0);
-    write_file(repo.dir, "sample.txt", "s1\nalpha_new\ns2\ns3\ns4\ns5\ns6\nbeta_new\ns7\n");
+    setup_sample_repo(&repo);
     char cmd[256];
 
     Fx fx = { 0 };
@@ -371,7 +391,7 @@ static void test_interactive_repo_flow(void) {
     keys(&fx, "2gg");
     keys(&fx, ":git-stage<CR>");
     ByteBuffer* staged = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &staged) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &staged) == STATUS_OK);
     capture_staged(repo.dir, staged);
     ByteSlice cached = byte_buffer_slice(staged);
     TEST_ASSERT(has_substr(cached, SLICE_LIT("alpha_new")));
@@ -381,7 +401,7 @@ static void test_interactive_repo_flow(void) {
     keys(&fx, "8gg");
     keys(&fx, ":git-revert<CR>");
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
     read_focused_buf(&fx, text);
     TEST_ASSERT(has_substr(byte_buffer_slice(text), SLICE_LIT("beta_old")));
     TEST_ASSERT(!has_substr(byte_buffer_slice(text), SLICE_LIT("beta_new")));
@@ -472,7 +492,7 @@ static void test_revert_eof_newlines(void) {
         keys(&fx, ":git-revert<CR>");
 
         ByteBuffer* got = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &got) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &got) == STATUS_OK);
         read_focused_buf(&fx, got);
         TEST_ASSERT(slice_eq(byte_buffer_slice(got), slice_from_cstr(cases[idx].head_text)));
         byte_buffer_destroy(got);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "contract_test_util.h"
 #include "core/allocator.h"
@@ -22,16 +22,16 @@
 #include <stdio.h>
 
 typedef struct {
-    uint64_t src_offset;
-    uint64_t subtree_bytes;
-    uint64_t subtree_lines;
+    u64 src_offset;
+    u64 subtree_bytes;
+    u64 subtree_lines;
     NodeId left;
     NodeId right;
-    uint32_t piece_len;
-    uint32_t piece_lines;
-    uint32_t gen_stamp;
-    uint8_t height;
-    uint8_t source_kind;
+    u32 piece_len;
+    u32 piece_lines;
+    u32 gen_stamp;
+    u8 height;
+    u8 source_kind;
 } TestPieceNode;
 
 static_assert(sizeof(TestPieceNode) == 48);
@@ -45,12 +45,15 @@ static_assert(sizeof(u16) == 2 && static_cast(u16, -1) > 0);
 static_assert(sizeof(u32) == 4 && static_cast(u32, -1) > 0);
 static_assert(sizeof(u64) == 8 && static_cast(u64, -1) > 0);
 static_assert(sizeof(usize) == sizeof(void*) && static_cast(usize, -1) > 0);
-static_assert(sizeof(isize) == sizeof(ptrdiff_t) && static_cast(isize, -1) < 0);
+static_assert(sizeof(isize) == sizeof(void*) && static_cast(isize, -1) < 0);
 static_assert(sizeof(uptr) == sizeof(void*) && static_cast(uptr, -1) > 0);
 static_assert(sizeof(iptr) == sizeof(void*) && static_cast(iptr, -1) < 0);
 static_assert(sizeof(f32) == 4);
 static_assert(sizeof(f64) == 8);
 
+/**
+ * verify primitive cast macros, NodeId helpers, narrowing helpers, and bit math utilities.
+ */
 static void test_types_and_helpers(void) {
     u64 wide_value = 42;
     u32 narrowed_value = static_cast(u32, wide_value);
@@ -95,7 +98,7 @@ static void test_types_and_helpers(void) {
     TEST_ASSERT(is_pow2_u64(4));
     TEST_ASSERT(!is_pow2_u64(6));
     TEST_ASSERT(is_pow2_u64(64));
-    TEST_ASSERT(is_pow2_u64((uint64_t)1 << 31));
+    TEST_ASSERT(is_pow2_u64(static_cast(u64, 1) << 31));
 
     TEST_ASSERT(min_u32(3, 9) == 3);
     TEST_ASSERT(max_u32(3, 9) == 9);
@@ -103,6 +106,9 @@ static void test_types_and_helpers(void) {
     TEST_ASSERT(max_u64(100, 50) == 100);
 }
 
+/**
+ * verify ByteSlice comparison, prefix/suffix, slicing, and byte-search operations.
+ */
 static void test_slice_operations(void) {
     ByteSlice empty = slice_empty();
     TEST_ASSERT(empty.ptr == nullptr);
@@ -118,7 +124,7 @@ static void test_slice_operations(void) {
     TEST_ASSERT(sub_empty.ptr == nullptr);
     TEST_ASSERT(sub_empty.len == 0);
 
-    uint64_t idx = 99;
+    u64 idx = 99;
     TEST_ASSERT(!slice_find_byte(empty, 'a', &idx));
     TEST_ASSERT(idx == 99);
 
@@ -151,7 +157,7 @@ static void test_slice_operations(void) {
     TEST_ASSERT(idx == 2);
     TEST_ASSERT(!slice_find_byte(hello, 'z', &idx));
 
-    uint8_t raw_buf[4] = { 'a', 0, 'b', 'c' };
+    u8 raw_buf[4] = { 'a', 0, 'b', 'c' };
     MutByteSlice mut_slice = { .ptr = raw_buf, .len = 4 };
     ByteSlice bin_slice = slice_from_mut(mut_slice);
     TEST_ASSERT(bin_slice.len == 4);
@@ -161,8 +167,55 @@ static void test_slice_operations(void) {
     TEST_ASSERT(idx == 3);
 }
 
-static void test_arena_growable_and_marks(void) {
-    Arena* arena = (Arena*)0x1;
+/**
+ * exercise arena growth across chunks, mark/rewind restoration, reuse, and reset.
+ *
+ * @param arena growable arena already populated with initial allocations
+ * @param initial first allocation pointer whose bytes must remain intact after rewind
+ */
+static void check_arena_rewind(Arena* arena, const void* initial) {
+    ArenaMark mark = arena_mark(arena);
+    u64 used_at_mark = arena_bytes_used(arena);
+    TEST_ASSERT(used_at_mark > 0);
+
+    void* block64 = nullptr;
+    TEST_ASSERT(arena_alloc(arena, 100, 64, &block64) == STATUS_OK);
+    TEST_ASSERT((reinterpret_cast(uptr, block64) & 63U) == 0);
+    core_memset(block64, 0xCC, 100);
+
+    void* extra = nullptr;
+    TEST_ASSERT(arena_alloc(arena, 80, 16, &extra) == STATUS_OK);
+    TEST_ASSERT((reinterpret_cast(uptr, extra) & 15U) == 0);
+    core_memset(extra, 0xDD, 80);
+    TEST_ASSERT(arena_bytes_used(arena) > used_at_mark);
+
+    arena_rewind(arena, mark);
+    TEST_ASSERT(arena_bytes_used(arena) == used_at_mark);
+
+    const u8* check_bytes = static_cast(const u8*, initial);
+    for (u32 index = 0; index < 5; index += 1) {
+        TEST_ASSERT(check_bytes[index] == 0xAA);
+    }
+
+    void* reused_big = nullptr;
+    TEST_ASSERT(arena_alloc(arena, 96, 64, &reused_big) == STATUS_OK);
+    TEST_ASSERT((reinterpret_cast(uptr, reused_big) & 63U) == 0);
+    core_memset(reused_big, 0xEE, 96);
+
+    arena_reset(arena);
+    TEST_ASSERT(arena_bytes_used(arena) == 0);
+
+    void* after_reset = nullptr;
+    TEST_ASSERT(arena_alloc(arena, 48, 8, &after_reset) == STATUS_OK);
+    TEST_ASSERT((reinterpret_cast(uptr, after_reset) & 7U) == 0);
+    core_memset(after_reset, 0x55, 48);
+}
+
+/**
+ * verify growable arena validation, alignment, zeroing, mark/rewind, and reset.
+ */
+static void test_arena_growable(void) {
+    Arena* arena = reinterpret_cast(Arena*, static_cast(uptr, 1));
     TEST_ASSERT(arena_create(0, &arena) == STATUS_ERR_INVALID);
     TEST_ASSERT(arena == nullptr);
     TEST_ASSERT(arena_create(64, nullptr) == STATUS_ERR_INVALID);
@@ -171,84 +224,92 @@ static void test_arena_growable_and_marks(void) {
     TEST_ASSERT(arena != nullptr);
     TEST_ASSERT(arena_bytes_used(arena) == 0);
 
-    void* zero_ptr = (void*)0x1;
+    void* zero_ptr = reinterpret_cast(void*, static_cast(uptr, 1));
     TEST_ASSERT(arena_alloc(arena, 0, 16, &zero_ptr) == STATUS_OK);
     TEST_ASSERT(zero_ptr == nullptr);
 
-    void* p1 = nullptr;
-    TEST_ASSERT(arena_alloc(arena, 5, 1, &p1) == STATUS_OK);
-    TEST_ASSERT(p1 != nullptr);
-    core_memset(p1, 0xAA, 5);
+    void* block1 = nullptr;
+    TEST_ASSERT(arena_alloc(arena, 5, 1, &block1) == STATUS_OK);
+    TEST_ASSERT(block1 != nullptr);
+    core_memset(block1, 0xAA, 5);
 
-    void* p8 = nullptr;
-    TEST_ASSERT(arena_alloc(arena, 12, 8, &p8) == STATUS_OK);
-    TEST_ASSERT(((uintptr_t)p8 & 7U) == 0);
-    core_memset(p8, 0xBB, 12);
+    void* block8 = nullptr;
+    TEST_ASSERT(arena_alloc(arena, 12, 8, &block8) == STATUS_OK);
+    TEST_ASSERT((reinterpret_cast(uptr, block8) & 7U) == 0);
+    core_memset(block8, 0xBB, 12);
 
-    void* p16 = nullptr;
-    TEST_ASSERT(arena_alloc_zero(arena, 16, 16, &p16) == STATUS_OK);
-    TEST_ASSERT(((uintptr_t)p16 & 15U) == 0);
-    const uint8_t* p16_bytes = (const uint8_t*)p16;
-    for (uint32_t i = 0; i < 16; i += 1) {
-        TEST_ASSERT(p16_bytes[i] == 0);
+    void* block16 = nullptr;
+    TEST_ASSERT(arena_alloc_zero(arena, 16, 16, &block16) == STATUS_OK);
+    TEST_ASSERT((reinterpret_cast(uptr, block16) & 15U) == 0);
+    const u8* bytes16 = static_cast(const u8*, block16);
+    for (u32 index = 0; index < 16; index += 1) {
+        TEST_ASSERT(bytes16[index] == 0);
     }
 
-    ArenaMark mark = arena_mark(arena);
-    uint64_t used_at_mark = arena_bytes_used(arena);
-    TEST_ASSERT(used_at_mark > 0);
-
-    void* p64 = nullptr;
-    TEST_ASSERT(arena_alloc(arena, 100, 64, &p64) == STATUS_OK);
-    TEST_ASSERT(((uintptr_t)p64 & 63U) == 0);
-    core_memset(p64, 0xCC, 100);
-
-    void* p_extra = nullptr;
-    TEST_ASSERT(arena_alloc(arena, 80, 16, &p_extra) == STATUS_OK);
-    TEST_ASSERT(((uintptr_t)p_extra & 15U) == 0);
-    core_memset(p_extra, 0xDD, 80);
-    TEST_ASSERT(arena_bytes_used(arena) > used_at_mark);
-
-    arena_rewind(arena, mark);
-    TEST_ASSERT(arena_bytes_used(arena) == used_at_mark);
-
-    const uint8_t* p1_check = (const uint8_t*)p1;
-    for (uint32_t i = 0; i < 5; i += 1) {
-        TEST_ASSERT(p1_check[i] == 0xAA);
-    }
-
-    void* reused_big = nullptr;
-    TEST_ASSERT(arena_alloc(arena, 96, 64, &reused_big) == STATUS_OK);
-    TEST_ASSERT(((uintptr_t)reused_big & 63U) == 0);
-    core_memset(reused_big, 0xEE, 96);
-
-    arena_reset(arena);
-    TEST_ASSERT(arena_bytes_used(arena) == 0);
-
-    void* after_reset = nullptr;
-    TEST_ASSERT(arena_alloc(arena, 48, 8, &after_reset) == STATUS_OK);
-    TEST_ASSERT(((uintptr_t)after_reset & 7U) == 0);
-    core_memset(after_reset, 0x55, 48);
-
+    check_arena_rewind(arena, block1);
     arena_destroy(arena);
 }
 
-static void test_arena_fixed_buffer_and_cstr(void) {
-    Arena* invalid_arena = (Arena*)0x1;
+/**
+ * verify fixed-buffer arena slice copying, c-string pushing, embedded-NUL rejection, and rewind.
+ *
+ * @param arena fixed-buffer arena under test
+ * @param backing backing byte buffer used for sentinel slice checks
+ */
+static void check_arena_fixed_cstr(Arena* arena, u8* backing) {
+    ArenaMark mark = arena_mark(arena);
+    ByteSlice copied = slice_empty();
+    TEST_ASSERT(arena_copy_slice(arena, slice_from_cstr("hi"), &copied) == STATUS_OK);
+    TEST_ASSERT(slice_eq(copied, slice_from_cstr("hi")));
+
+    ByteSlice empty_copied = { .ptr = backing, .len = 1 };
+    TEST_ASSERT(arena_copy_slice(arena, slice_empty(), &empty_copied) == STATUS_OK);
+    TEST_ASSERT(empty_copied.ptr == nullptr);
+    TEST_ASSERT(empty_copied.len == 0);
+
+    const char* cstr = nullptr;
+    TEST_ASSERT(arena_push_cstr(arena, slice_from_cstr("abc"), &cstr) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_cstr(cstr), slice_from_cstr("abc")));
+
+    const char* empty_cstr = nullptr;
+    TEST_ASSERT(arena_push_cstr(arena, slice_empty(), &empty_cstr) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_cstr(empty_cstr), slice_from_cstr("")));
+
+    u8 bad_bytes[3] = { 'x', 0, 'y' };
+    u64 used_before = arena_bytes_used(arena);
+    const char* sentinel = reinterpret_cast(const char*, static_cast(uptr, 1));
+    const char* bad_cstr = sentinel;
+    TEST_ASSERT(
+        arena_push_cstr(arena, slice_from_parts(bad_bytes, 3), &bad_cstr) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(bad_cstr == sentinel);
+    TEST_ASSERT(arena_bytes_used(arena) == used_before);
+
+    void* out = nullptr;
+    arena_rewind(arena, mark);
+    TEST_ASSERT(arena_alloc(arena, 16, 1, &out) == STATUS_OK);
+}
+
+/**
+ * verify fixed-buffer arena validation, unaligned backing handling, OOM, and c-string helpers.
+ */
+static void test_arena_fixed_cstr(void) {
+    Arena* invalid_arena = reinterpret_cast(Arena*, static_cast(uptr, 1));
     TEST_ASSERT(
         arena_create_fixed((MutByteSlice){ .ptr = nullptr, .len = 0 }, &invalid_arena)
         == STATUS_ERR_INVALID
     );
     TEST_ASSERT(invalid_arena == nullptr);
 
-    invalid_arena = (Arena*)0x1;
+    invalid_arena = reinterpret_cast(Arena*, static_cast(uptr, 1));
     TEST_ASSERT(
         arena_create_fixed((MutByteSlice){ .ptr = nullptr, .len = 128 }, &invalid_arena)
         == STATUS_ERR_INVALID
     );
     TEST_ASSERT(invalid_arena == nullptr);
 
-    uint8_t tiny[16] = { 0 };
-    invalid_arena = (Arena*)0x1;
+    u8 tiny[16] = { 0 };
+    invalid_arena = reinterpret_cast(Arena*, static_cast(uptr, 1));
     TEST_ASSERT(
         arena_create_fixed((MutByteSlice){ .ptr = tiny, .len = sizeof(tiny) }, &invalid_arena)
         == STATUS_ERR_INVALID
@@ -260,7 +321,7 @@ static void test_arena_fixed_buffer_and_cstr(void) {
         == STATUS_ERR_INVALID
     );
 
-    alignas(64) uint8_t raw[144] = { 0 };
+    alignas(64) u8 raw[144] = { 0 };
     Arena* buf_arena = nullptr;
     TEST_ASSERT(
         arena_create_fixed((MutByteSlice){ .ptr = raw + 3, .len = sizeof(raw) - 3 }, &buf_arena)
@@ -268,57 +329,76 @@ static void test_arena_fixed_buffer_and_cstr(void) {
     );
     TEST_ASSERT(buf_arena != nullptr);
 
-    void* zero_out = (void*)0x1;
+    void* zero_out = reinterpret_cast(void*, static_cast(uptr, 1));
     TEST_ASSERT(arena_alloc(buf_arena, 0, 8, &zero_out) == STATUS_OK);
     TEST_ASSERT(zero_out == nullptr);
 
     void* aligned = nullptr;
     TEST_ASSERT(arena_alloc(buf_arena, 16, 16, &aligned) == STATUS_OK);
-    TEST_ASSERT(((uintptr_t)aligned & 15U) == 0);
-    TEST_ASSERT((uint8_t*)aligned >= raw + 3);
+    TEST_ASSERT((reinterpret_cast(uptr, aligned) & 15U) == 0);
+    TEST_ASSERT(static_cast(u8*, aligned) >= raw + 3);
     core_memset(aligned, 0x11, 16);
 
     void* out = nullptr;
     TEST_ASSERT(arena_alloc(buf_arena, 128, 1, &out) == STATUS_ERR_OOM);
-
-    ArenaMark m = arena_mark(buf_arena);
-    ByteSlice copied = slice_empty();
-    TEST_ASSERT(arena_copy_slice(buf_arena, slice_from_cstr("hi"), &copied) == STATUS_OK);
-    TEST_ASSERT(slice_eq(copied, slice_from_cstr("hi")));
-
-    ByteSlice empty_copied = { .ptr = raw, .len = 1 };
-    TEST_ASSERT(arena_copy_slice(buf_arena, slice_empty(), &empty_copied) == STATUS_OK);
-    TEST_ASSERT(empty_copied.ptr == nullptr);
-    TEST_ASSERT(empty_copied.len == 0);
-
-    const char* cstr = nullptr;
-    TEST_ASSERT(arena_push_cstr(buf_arena, slice_from_cstr("abc"), &cstr) == STATUS_OK);
-    TEST_ASSERT(slice_eq(slice_from_cstr(cstr), slice_from_cstr("abc")));
-
-    const char* empty_cstr = nullptr;
-    TEST_ASSERT(arena_push_cstr(buf_arena, slice_empty(), &empty_cstr) == STATUS_OK);
-    TEST_ASSERT(slice_eq(slice_from_cstr(empty_cstr), slice_from_cstr("")));
-
-    uint8_t bad_bytes[3] = { 'x', 0, 'y' };
-    uint64_t used_before = arena_bytes_used(buf_arena);
-    const char* bad_cstr = (const char*)0x1;
-    TEST_ASSERT(
-        arena_push_cstr(buf_arena, slice_from_parts(bad_bytes, 3), &bad_cstr) == STATUS_ERR_INVALID
-    );
-    TEST_ASSERT(bad_cstr == (const char*)0x1);
-    TEST_ASSERT(arena_bytes_used(buf_arena) == used_before);
-
-    arena_rewind(buf_arena, m);
-    TEST_ASSERT(arena_alloc(buf_arena, 16, 1, &out) == STATUS_OK);
-
+    check_arena_fixed_cstr(buf_arena, raw);
     arena_reset(buf_arena);
     TEST_ASSERT(arena_bytes_used(buf_arena) == 0);
     arena_destroy(buf_arena);
 }
 
+/**
+ * exercise SlabPool free-list LIFO reuse, zero-initialization on reuse, and reset.
+ *
+ * @param pool live slab pool populated with count elements
+ * @param count number of elements allocated prior to calling this helper
+ */
+static void check_slab_reuse(SlabPool* pool, u32 count) {
+    slab_free(pool, 5);
+    slab_free(pool, 12);
+    slab_free(pool, 27);
+    TEST_ASSERT(slab_live_count(pool) == count - 3);
+    TEST_ASSERT(!slab_is_live(pool, 5));
+    TEST_ASSERT(!slab_is_live(pool, 12));
+    TEST_ASSERT(!slab_is_live(pool, 27));
+    TEST_ASSERT(slab_is_live(pool, 6));
+
+    u32 slot1 = 0;
+    u32 slot2 = 0;
+    u32 slot3 = 0;
+    TEST_ASSERT(slab_alloc(pool, &slot1) == STATUS_OK);
+    TEST_ASSERT(slab_alloc(pool, &slot2) == STATUS_OK);
+    TEST_ASSERT(slab_alloc(pool, &slot3) == STATUS_OK);
+    TEST_ASSERT(slot1 == 27);
+    TEST_ASSERT(slot2 == 12);
+    TEST_ASSERT(slot3 == 5);
+    TEST_ASSERT(slab_live_count(pool) == count);
+    TEST_ASSERT(slab_is_live(pool, 27));
+    TEST_ASSERT(slab_is_live(pool, 12));
+    TEST_ASSERT(slab_is_live(pool, 5));
+
+    const TestPieceNode* zeroed = static_cast(const TestPieceNode*, slab_get_const(pool, slot1));
+    TEST_ASSERT(zeroed->src_offset == 0);
+    TEST_ASSERT(zeroed->piece_len == 0);
+    TEST_ASSERT(zeroed->gen_stamp == 0);
+
+    slab_reset(pool);
+    TEST_ASSERT(slab_live_count(pool) == 0);
+    TEST_ASSERT(!slab_is_live(pool, 1));
+    TEST_ASSERT(!slab_is_live(pool, 27));
+
+    u32 first_after_reset = 0;
+    TEST_ASSERT(slab_alloc(pool, &first_after_reset) == STATUS_OK);
+    TEST_ASSERT(first_after_reset == 1);
+    TEST_ASSERT(slab_live_count(pool) == 1);
+}
+
+/**
+ * verify SlabPool creation validation, growth, alignment, free-list reuse, and reset.
+ */
 static void test_slab_pool(void) {
-    Allocator heap = allocator_heap();
-    SlabPool* invalid_pool = (SlabPool*)0x1;
+    Allocator heap = test_allocator();
+    SlabPool* invalid_pool = reinterpret_cast(SlabPool*, static_cast(uptr, 1));
     SlabSpec base = { .elem_size = 8, .elem_align = 8, .initial_cap = 4 };
     TEST_ASSERT(slab_create((Allocator){ 0 }, base, &invalid_pool) == STATUS_ERR_INVALID);
     TEST_ASSERT(invalid_pool == nullptr);
@@ -328,7 +408,7 @@ static void test_slab_pool(void) {
     TEST_ASSERT(slab_create(heap, odd_align, &invalid_pool) == STATUS_ERR_INVALID);
     SlabSpec over_align = {
         .elem_size = 8,
-        .elem_align = (uint32_t)alignof(max_align_t) * 2U,
+        .elem_align = static_cast(u32, alignof(max_align_t)) * 2U,
         .initial_cap = 4,
     };
     TEST_ASSERT(slab_create(heap, over_align, &invalid_pool) == STATUS_ERR_INVALID);
@@ -341,8 +421,8 @@ static void test_slab_pool(void) {
 
     SlabPool* pool = nullptr;
     SlabSpec node_spec = {
-        .elem_size = (uint32_t)sizeof(TestPieceNode),
-        .elem_align = (uint32_t)alignof(TestPieceNode),
+        .elem_size = static_cast(u32, sizeof(TestPieceNode)),
+        .elem_align = static_cast(u32, alignof(TestPieceNode)),
         .initial_cap = 4,
     };
     TEST_ASSERT(slab_create(heap, node_spec, &pool) == STATUS_OK);
@@ -353,74 +433,41 @@ static void test_slab_pool(void) {
     TEST_ASSERT(!slab_is_live(pool, 1));
     TEST_ASSERT(slab_alloc(nullptr, nullptr) == STATUS_ERR_INVALID);
 
-    constexpr uint32_t COUNT = 40;
-    uint32_t ids[COUNT] = { 0 };
-    for (uint32_t i = 0; i < COUNT; i += 1) {
-        TEST_ASSERT(slab_alloc(pool, &ids[i]) == STATUS_OK);
-        TEST_ASSERT(ids[i] == i + 1);
-        TEST_ASSERT(slab_is_live(pool, ids[i]));
-        TestPieceNode* node = (TestPieceNode*)slab_get(pool, ids[i]);
-        TEST_ASSERT(((uintptr_t)node % alignof(TestPieceNode)) == 0);
+    constexpr u32 count = 40;
+    u32 ids[count] = { 0 };
+    for (u32 index = 0; index < count; index += 1) {
+        TEST_ASSERT(slab_alloc(pool, &ids[index]) == STATUS_OK);
+        TEST_ASSERT(ids[index] == index + 1);
+        TEST_ASSERT(slab_is_live(pool, ids[index]));
+        TestPieceNode* node = static_cast(TestPieceNode*, slab_get(pool, ids[index]));
+        TEST_ASSERT((reinterpret_cast(uptr, node) % alignof(TestPieceNode)) == 0);
         TEST_ASSERT(node->src_offset == 0);
         TEST_ASSERT(node->piece_len == 0);
-        node->src_offset = 1000 + (uint64_t)i;
-        node->piece_len = i * 7 + 1;
-        node->gen_stamp = i;
+        node->src_offset = 1000 + static_cast(u64, index);
+        node->piece_len = index * 7 + 1;
+        node->gen_stamp = index;
     }
-    TEST_ASSERT(slab_live_count(pool) == COUNT);
+    TEST_ASSERT(slab_live_count(pool) == count);
     TEST_ASSERT(slab_capacity(pool) >= 64);
 
-    for (uint32_t i = 0; i < COUNT; i += 1) {
-        const TestPieceNode* node = (const TestPieceNode*)slab_get_const(pool, ids[i]);
-        TEST_ASSERT(node->src_offset == 1000 + (uint64_t)i);
-        TEST_ASSERT(node->piece_len == i * 7 + 1);
-        TEST_ASSERT(node->gen_stamp == i);
+    for (u32 index = 0; index < count; index += 1) {
+        const TestPieceNode* node =
+            static_cast(const TestPieceNode*, slab_get_const(pool, ids[index]));
+        TEST_ASSERT(node->src_offset == 1000 + static_cast(u64, index));
+        TEST_ASSERT(node->piece_len == index * 7 + 1);
+        TEST_ASSERT(node->gen_stamp == index);
     }
 
-    slab_free(pool, 5);
-    slab_free(pool, 12);
-    slab_free(pool, 27);
-    TEST_ASSERT(slab_live_count(pool) == COUNT - 3);
-    TEST_ASSERT(!slab_is_live(pool, 5));
-    TEST_ASSERT(!slab_is_live(pool, 12));
-    TEST_ASSERT(!slab_is_live(pool, 27));
-    TEST_ASSERT(slab_is_live(pool, 6));
-
-    uint32_t r1 = 0;
-    uint32_t r2 = 0;
-    uint32_t r3 = 0;
-    TEST_ASSERT(slab_alloc(pool, &r1) == STATUS_OK);
-    TEST_ASSERT(slab_alloc(pool, &r2) == STATUS_OK);
-    TEST_ASSERT(slab_alloc(pool, &r3) == STATUS_OK);
-    TEST_ASSERT(r1 == 27);
-    TEST_ASSERT(r2 == 12);
-    TEST_ASSERT(r3 == 5);
-    TEST_ASSERT(slab_live_count(pool) == COUNT);
-    TEST_ASSERT(slab_is_live(pool, 27));
-    TEST_ASSERT(slab_is_live(pool, 12));
-    TEST_ASSERT(slab_is_live(pool, 5));
-
-    const TestPieceNode* zeroed = (const TestPieceNode*)slab_get_const(pool, r1);
-    TEST_ASSERT(zeroed->src_offset == 0);
-    TEST_ASSERT(zeroed->piece_len == 0);
-    TEST_ASSERT(zeroed->gen_stamp == 0);
-
-    slab_reset(pool);
-    TEST_ASSERT(slab_live_count(pool) == 0);
-    TEST_ASSERT(!slab_is_live(pool, 1));
-    TEST_ASSERT(!slab_is_live(pool, 27));
-
-    uint32_t first_after_reset = 0;
-    TEST_ASSERT(slab_alloc(pool, &first_after_reset) == STATUS_OK);
-    TEST_ASSERT(first_after_reset == 1);
-    TEST_ASSERT(slab_live_count(pool) == 1);
-
+    check_slab_reuse(pool, count);
     slab_destroy(pool);
 }
 
+/**
+ * verify ByteBuffer validation, append, resize zero-fill, mutation, clear, and reservation.
+ */
 static void test_byte_buffer(void) {
-    Allocator heap = allocator_heap();
-    ByteBuffer* invalid_buffer = (ByteBuffer*)0x1;
+    Allocator heap = test_allocator();
+    ByteBuffer* invalid_buffer = reinterpret_cast(ByteBuffer*, static_cast(uptr, 1));
     TEST_ASSERT(byte_buffer_create((Allocator){ 0 }, 16, &invalid_buffer) == STATUS_ERR_INVALID);
     TEST_ASSERT(invalid_buffer == nullptr);
     TEST_ASSERT(byte_buffer_create(heap, 16, nullptr) == STATUS_ERR_INVALID);
@@ -450,14 +497,14 @@ static void test_byte_buffer(void) {
     TEST_ASSERT(byte_buffer_capacity(buffer) >= 7);
     TEST_ASSERT(slice_eq(byte_buffer_slice(buffer), slice_from_cstr("abcdefg")));
     TEST_ASSERT(byte_buffer_resize(buffer, 12) == STATUS_OK);
-    const uint8_t* bytes = byte_buffer_data(buffer);
-    for (uint32_t i = 7; i < 12; i += 1) {
-        TEST_ASSERT(bytes[i] == 0);
+    const u8* bytes = byte_buffer_data(buffer);
+    for (u32 index = 7; index < 12; index += 1) {
+        TEST_ASSERT(bytes[index] == 0);
     }
-    uint8_t* mutable_bytes = byte_buffer_mutable_data(buffer);
+    u8* mutable_bytes = byte_buffer_mutable_data(buffer);
     mutable_bytes[0] = 'A';
     TEST_ASSERT(byte_buffer_slice(buffer).ptr[0] == 'A');
-    uint64_t saved_capacity = byte_buffer_capacity(buffer);
+    u64 saved_capacity = byte_buffer_capacity(buffer);
     byte_buffer_clear(buffer);
     TEST_ASSERT(byte_buffer_length(buffer) == 0);
     TEST_ASSERT(byte_buffer_capacity(buffer) == saved_capacity);
@@ -470,14 +517,17 @@ static void test_byte_buffer(void) {
     byte_buffer_destroy(reserved);
 }
 
+/**
+ * verify MappedBuffer creation, mmap threshold loading, promotion, empty files, and null safety.
+ */
 static void test_mapped_buf(void) {
-    Allocator heap = allocator_heap();
+    Allocator heap = test_allocator();
     mapped_buffer_destroy(nullptr);
     TEST_ASSERT(!mapped_buffer_is_mapped(nullptr));
     TEST_ASSERT(slice_eq(mapped_buffer_slice(nullptr), slice_empty()));
     TEST_ASSERT(mapped_buffer_promote(nullptr) == STATUS_ERR_INVALID);
 
-    MappedBuffer* invalid_mb = (MappedBuffer*)0x1;
+    MappedBuffer* invalid_mb = reinterpret_cast(MappedBuffer*, static_cast(uptr, 1));
     TEST_ASSERT(mapped_buffer_create((Allocator){ 0 }, &invalid_mb) == STATUS_ERR_INVALID);
     TEST_ASSERT(invalid_mb == nullptr);
     TEST_ASSERT(mapped_buffer_load(heap, -1, 16, 4096, &invalid_mb) == STATUS_ERR_INVALID);
@@ -498,55 +548,59 @@ static void test_mapped_buf(void) {
     TEST_ASSERT(slice_eq(mapped_buffer_slice(slice_mb), slice_from_cstr("hello")));
     mapped_buffer_destroy(slice_mb);
 
-    FILE* fp = tmpfile();
-    TEST_ASSERT(fp != nullptr);
-    uint8_t data[8192] = { 0 };
-    for (uint32_t i = 0; i < 8192; i += 1) {
-        data[i] = (uint8_t)((i * 13U + 7U) & 0xFFU);
+    FILE* file = tmpfile();
+    TEST_ASSERT(file != nullptr);
+    u8 data[8192] = { 0 };
+    for (u32 index = 0; index < 8192; index += 1) {
+        data[index] = static_cast(u8, (index * 13U + 7U) & 0xFFU);
     }
-    TEST_ASSERT(fwrite(data, 1, 8192, fp) == 8192);
-    TEST_ASSERT(fflush(fp) == 0);
-    int32_t fd = (int32_t)fileno(fp);
+    TEST_ASSERT(fwrite(data, 1, 8192, file) == 8192);
+    TEST_ASSERT(fflush(file) == 0);
+    i32 fd = static_cast(i32, fileno(file));
 
-    MappedBuffer* mb = nullptr;
-    TEST_ASSERT(mapped_buffer_load(heap, fd, 8192, 4096, &mb) == STATUS_OK);
-    TEST_ASSERT(mapped_buffer_is_mapped(mb));
-    TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 8192)));
+    MappedBuffer* mapped = nullptr;
+    TEST_ASSERT(mapped_buffer_load(heap, fd, 8192, 4096, &mapped) == STATUS_OK);
+    TEST_ASSERT(mapped_buffer_is_mapped(mapped));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(mapped), slice_from_parts(data, 8192)));
 
-    TEST_ASSERT(mapped_buffer_promote(mb) == STATUS_OK);
-    TEST_ASSERT(!mapped_buffer_is_mapped(mb));
-    TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 8192)));
-    mapped_buffer_destroy(mb);
+    TEST_ASSERT(mapped_buffer_promote(mapped) == STATUS_OK);
+    TEST_ASSERT(!mapped_buffer_is_mapped(mapped));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(mapped), slice_from_parts(data, 8192)));
+    mapped_buffer_destroy(mapped);
 
-    TEST_ASSERT(mapped_buffer_load(heap, fd, 64, 4096, &mb) == STATUS_OK);
-    TEST_ASSERT(!mapped_buffer_is_mapped(mb));
-    TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_from_parts(data, 64)));
-    mapped_buffer_destroy(mb);
+    TEST_ASSERT(mapped_buffer_load(heap, fd, 64, 4096, &mapped) == STATUS_OK);
+    TEST_ASSERT(!mapped_buffer_is_mapped(mapped));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(mapped), slice_from_parts(data, 64)));
+    mapped_buffer_destroy(mapped);
 
-    TEST_ASSERT(mapped_buffer_load(heap, fd, 0, 4096, &mb) == STATUS_OK);
-    TEST_ASSERT(!mapped_buffer_is_mapped(mb));
-    TEST_ASSERT(slice_eq(mapped_buffer_slice(mb), slice_empty()));
-    mapped_buffer_destroy(mb);
-    fclose(fp);
+    TEST_ASSERT(mapped_buffer_load(heap, fd, 0, 4096, &mapped) == STATUS_OK);
+    TEST_ASSERT(!mapped_buffer_is_mapped(mapped));
+    TEST_ASSERT(slice_eq(mapped_buffer_slice(mapped), slice_empty()));
+    mapped_buffer_destroy(mapped);
+    fclose(file);
 }
 
 typedef struct {
-    uint64_t remaining;
-    uint64_t total;
-    uint32_t destroyed;
+    u64 remaining;
+    u64 total;
+    u32 destroyed;
 } CoreCounterTask;
 
 /**
  * decrement a counter task by one tick and return completion status.
  *
  * @param context pointer to CoreCounterTask state
- * @return TASK_STEP_DONE when remaining reaches zero, otherwise TASK_STEP_PENDING
+ * @return completion status (TASK_STEP_DONE when remaining reaches zero, otherwise
+ * TASK_STEP_PENDING)
  */
 static TaskStepStatus core_counter_step(void* context) {
-    CoreCounterTask* task = (CoreCounterTask*)context;
+    CoreCounterTask* task = static_cast(CoreCounterTask*, context);
     task->remaining -= 1ULL;
     task->total += 1ULL;
-    return task->remaining == 0 ? TASK_STEP_DONE : TASK_STEP_PENDING;
+    if (task->remaining == 0) {
+        return TASK_STEP_DONE;
+    }
+    return TASK_STEP_PENDING;
 }
 
 /**
@@ -555,7 +609,7 @@ static TaskStepStatus core_counter_step(void* context) {
  * @param context pointer to CoreCounterTask state
  */
 static void core_counter_destroy(void* context) {
-    CoreCounterTask* task = (CoreCounterTask*)context;
+    CoreCounterTask* task = static_cast(CoreCounterTask*, context);
     task->destroyed += 1U;
 }
 
@@ -568,8 +622,8 @@ static const TaskVtable CORE_COUNTER_VTABLE = {
  * verify TaskScheduler creation, vtable dispatch, teardown callbacks, and null safety.
  */
 static void test_task_scheduler_core(void) {
-    Allocator heap = allocator_heap();
-    TaskScheduler* invalid_scheduler = (TaskScheduler*)0x1;
+    Allocator heap = test_allocator();
+    TaskScheduler* invalid_scheduler = reinterpret_cast(TaskScheduler*, static_cast(uptr, 1));
     TEST_ASSERT(scheduler_create((Allocator){ 0 }, &invalid_scheduler) == STATUS_ERR_INVALID);
     TEST_ASSERT(invalid_scheduler == nullptr);
     TEST_ASSERT(scheduler_create(heap, nullptr) == STATUS_ERR_INVALID);
@@ -589,14 +643,14 @@ static void test_task_scheduler_core(void) {
 
     CoreCounterTask task_a = { .remaining = 3ULL };
     CoreCounterTask task_b = { .remaining = 5ULL };
-    uint64_t id_a = 0;
-    uint64_t id_b = 0;
+    u64 id_a = 0;
+    u64 id_b = 0;
     TEST_ASSERT(scheduler_submit(scheduler, &CORE_COUNTER_VTABLE, &task_a, &id_a) == STATUS_OK);
     TEST_ASSERT(scheduler_submit(scheduler, &CORE_COUNTER_VTABLE, &task_b, &id_b) == STATUS_OK);
     TEST_ASSERT(id_a != 0 && id_b != 0 && id_a != id_b);
     TEST_ASSERT(scheduler_has_active(scheduler));
 
-    uint64_t steps = scheduler_run_tick(scheduler, DEFAULT_STEP_BUDGET_NS);
+    u64 steps = scheduler_run_tick(scheduler, DEFAULT_STEP_BUDGET_NS);
     TEST_ASSERT(steps == 8ULL);
     TEST_ASSERT(task_a.total == 3ULL && task_a.destroyed == 1U);
     TEST_ASSERT(task_b.total == 5ULL && task_b.destroyed == 1U);
@@ -660,65 +714,29 @@ static void test_domain_newtypes(void) {
 }
 
 /**
- * verify heap-backed allocator validation, allocation, zeroing, realloc, and free paths.
+ * exercise heap allocator grow, shrink, zero-size free, and realloc-from-null paths.
+ *
+ * @param heap heap allocator under test
+ * @param memory initial 24-byte allocation holding 1..24
+ * @param sentinel sentinel pointer value checked after freeing via realloc
  */
-static void test_allocator_heap(void) {
-    Allocator invalid = { 0 };
-    TEST_ASSERT(!allocator_is_valid(invalid));
-    void* sentinel = (void*)0x1;
-    void* memory = sentinel;
-    TEST_ASSERT(allocator_alloc(invalid, 16, 8, &memory) == STATUS_ERR_INVALID);
-    TEST_ASSERT(memory == sentinel);
-    TEST_ASSERT(allocator_alloc_zero(invalid, 16, 8, &memory) == STATUS_ERR_INVALID);
-    TEST_ASSERT(memory == sentinel);
-    ReallocSpec bad_spec = { .memory = nullptr, .old_size = 0, .new_size = 16, .alignment = 8 };
-    TEST_ASSERT(allocator_realloc(invalid, bad_spec, &memory) == STATUS_ERR_INVALID);
-    TEST_ASSERT(memory == sentinel);
-    allocator_free(invalid, nullptr, 0);
-
-    Allocator heap = allocator_heap();
-    TEST_ASSERT(allocator_is_valid(heap));
-
-    TEST_ASSERT(allocator_alloc(heap, 16, 0, &memory) == STATUS_ERR_INVALID);
-    TEST_ASSERT(memory == sentinel);
-    TEST_ASSERT(allocator_alloc(heap, 16, 3, &memory) == STATUS_ERR_INVALID);
-    TEST_ASSERT(memory == sentinel);
-    TEST_ASSERT(
-        allocator_alloc(heap, 16, (uint64_t)alignof(max_align_t) * 2, &memory) == STATUS_ERR_OOM
-    );
-    TEST_ASSERT(memory == sentinel);
-
-    TEST_ASSERT(allocator_alloc(heap, 0, 8, &memory) == STATUS_OK);
-    TEST_ASSERT(memory == nullptr);
-
-    TEST_ASSERT(allocator_alloc_zero(heap, 0, 8, &memory) == STATUS_OK);
-    TEST_ASSERT(memory == nullptr);
-
-    TEST_ASSERT(allocator_alloc_zero(heap, 24, 8, &memory) == STATUS_OK);
-    TEST_ASSERT(memory != nullptr);
-    TEST_ASSERT(((uintptr_t)memory & 7U) == 0);
-    uint8_t* bytes = (uint8_t*)memory;
-    for (uint32_t index = 0; index < 24; index += 1) {
-        TEST_ASSERT(bytes[index] == 0);
-        bytes[index] = (uint8_t)(index + 1);
-    }
-
+static void check_heap_realloc(Allocator heap, void* memory, void* sentinel) {
     void* grown = nullptr;
     ReallocSpec grow_spec = { .memory = memory, .old_size = 24, .new_size = 64, .alignment = 8 };
     TEST_ASSERT(allocator_realloc(heap, grow_spec, &grown) == STATUS_OK);
     TEST_ASSERT(grown != nullptr);
-    bytes = (uint8_t*)grown;
-    for (uint32_t index = 0; index < 24; index += 1) {
-        TEST_ASSERT(bytes[index] == (uint8_t)(index + 1));
+    u8* bytes = static_cast(u8*, grown);
+    for (u32 index = 0; index < 24; index += 1) {
+        TEST_ASSERT(bytes[index] == static_cast(u8, index + 1));
     }
 
     void* shrunk = nullptr;
     ReallocSpec shrink_spec = { .memory = grown, .old_size = 64, .new_size = 12, .alignment = 8 };
     TEST_ASSERT(allocator_realloc(heap, shrink_spec, &shrunk) == STATUS_OK);
     TEST_ASSERT(shrunk != nullptr);
-    bytes = (uint8_t*)shrunk;
-    for (uint32_t index = 0; index < 12; index += 1) {
-        TEST_ASSERT(bytes[index] == (uint8_t)(index + 1));
+    bytes = static_cast(u8*, shrunk);
+    for (u32 index = 0; index < 12; index += 1) {
+        TEST_ASSERT(bytes[index] == static_cast(u8, index + 1));
     }
 
     void* freed_slot = sentinel;
@@ -735,12 +753,60 @@ static void test_allocator_heap(void) {
 }
 
 /**
+ * verify heap-backed allocator validation, allocation, zeroing, realloc, and free paths.
+ */
+static void test_allocator_heap(void) {
+    Allocator invalid = { 0 };
+    TEST_ASSERT(!allocator_is_valid(invalid));
+    void* sentinel = reinterpret_cast(void*, static_cast(uptr, 1));
+    void* memory = sentinel;
+    TEST_ASSERT(allocator_alloc(invalid, 16, 8, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    TEST_ASSERT(allocator_alloc_zero(invalid, 16, 8, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    ReallocSpec bad_spec = { .memory = nullptr, .old_size = 0, .new_size = 16, .alignment = 8 };
+    TEST_ASSERT(allocator_realloc(invalid, bad_spec, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    allocator_free(invalid, nullptr, 0);
+
+    Allocator heap = test_allocator();
+    TEST_ASSERT(allocator_is_valid(heap));
+
+    TEST_ASSERT(allocator_alloc(heap, 16, 0, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    TEST_ASSERT(allocator_alloc(heap, 16, 3, &memory) == STATUS_ERR_INVALID);
+    TEST_ASSERT(memory == sentinel);
+    TEST_ASSERT(
+        allocator_alloc(heap, 16, static_cast(u64, alignof(max_align_t)) * 2, &memory)
+        == STATUS_ERR_OOM
+    );
+    TEST_ASSERT(memory == sentinel);
+
+    TEST_ASSERT(allocator_alloc(heap, 0, 8, &memory) == STATUS_OK);
+    TEST_ASSERT(memory == nullptr);
+
+    TEST_ASSERT(allocator_alloc_zero(heap, 0, 8, &memory) == STATUS_OK);
+    TEST_ASSERT(memory == nullptr);
+
+    TEST_ASSERT(allocator_alloc_zero(heap, 24, 8, &memory) == STATUS_OK);
+    TEST_ASSERT(memory != nullptr);
+    TEST_ASSERT((reinterpret_cast(uptr, memory) & 7U) == 0);
+    u8* bytes = static_cast(u8*, memory);
+    for (u32 index = 0; index < 24; index += 1) {
+        TEST_ASSERT(bytes[index] == 0);
+        bytes[index] = static_cast(u8, index + 1);
+    }
+
+    check_heap_realloc(heap, memory, sentinel);
+}
+
+/**
  * verify arena-backed allocator alignment, copy-on-realloc, no-op free, and OOM handling.
  */
 static void test_allocator_arena(void) {
     TEST_ASSERT(!allocator_is_valid(allocator_from_arena(nullptr)));
 
-    alignas(64) uint8_t backing[320] = { 0 };
+    alignas(64) u8 backing[320] = { 0 };
     Arena* arena = nullptr;
     TEST_ASSERT(
         arena_create_fixed((MutByteSlice){ .ptr = backing, .len = sizeof(backing) }, &arena)
@@ -753,14 +819,14 @@ static void test_allocator_arena(void) {
     void* memory = nullptr;
     TEST_ASSERT(allocator_alloc_zero(alloc, 16, 64, &memory) == STATUS_OK);
     TEST_ASSERT(memory != nullptr);
-    TEST_ASSERT(((uintptr_t)memory & 63U) == 0);
-    uint8_t* bytes = (uint8_t*)memory;
-    for (uint32_t index = 0; index < 16; index += 1) {
+    TEST_ASSERT((reinterpret_cast(uptr, memory) & 63U) == 0);
+    u8* bytes = static_cast(u8*, memory);
+    for (u32 index = 0; index < 16; index += 1) {
         TEST_ASSERT(bytes[index] == 0);
-        bytes[index] = (uint8_t)(0xA0U + index);
+        bytes[index] = static_cast(u8, 0xA0U + index);
     }
 
-    uint64_t used_before_free = arena_bytes_used(arena);
+    u64 used_before_free = arena_bytes_used(arena);
     allocator_free(alloc, memory, 16);
     TEST_ASSERT(arena_bytes_used(arena) == used_before_free);
 
@@ -768,22 +834,22 @@ static void test_allocator_arena(void) {
     ReallocSpec grow_spec = { .memory = memory, .old_size = 16, .new_size = 32, .alignment = 16 };
     TEST_ASSERT(allocator_realloc(alloc, grow_spec, &grown) == STATUS_OK);
     TEST_ASSERT(grown != nullptr && grown != memory);
-    TEST_ASSERT(((uintptr_t)grown & 15U) == 0);
-    bytes = (uint8_t*)grown;
-    for (uint32_t index = 0; index < 16; index += 1) {
-        TEST_ASSERT(bytes[index] == (uint8_t)(0xA0U + index));
+    TEST_ASSERT((reinterpret_cast(uptr, grown) & 15U) == 0);
+    bytes = static_cast(u8*, grown);
+    for (u32 index = 0; index < 16; index += 1) {
+        TEST_ASSERT(bytes[index] == static_cast(u8, 0xA0U + index));
     }
 
     void* shrunk = nullptr;
     ReallocSpec shrink_spec = { .memory = grown, .old_size = 32, .new_size = 8, .alignment = 8 };
     TEST_ASSERT(allocator_realloc(alloc, shrink_spec, &shrunk) == STATUS_OK);
     TEST_ASSERT(shrunk != nullptr);
-    bytes = (uint8_t*)shrunk;
-    for (uint32_t index = 0; index < 8; index += 1) {
-        TEST_ASSERT(bytes[index] == (uint8_t)(0xA0U + index));
+    bytes = static_cast(u8*, shrunk);
+    for (u32 index = 0; index < 8; index += 1) {
+        TEST_ASSERT(bytes[index] == static_cast(u8, 0xA0U + index));
     }
 
-    void* sentinel = (void*)0x1;
+    void* sentinel = reinterpret_cast(void*, static_cast(uptr, 1));
     void* oom_out = sentinel;
     ReallocSpec oom_spec = { .memory = shrunk, .old_size = 8, .new_size = 1024, .alignment = 8 };
     TEST_ASSERT(allocator_realloc(alloc, oom_spec, &oom_out) == STATUS_ERR_OOM);
@@ -829,9 +895,9 @@ cleanup:
 }
 
 /**
- * verify _Generic narrowing, TRY macros, value algebra, slice helpers, arena macros, and contracts.
+ * verify _Generic narrowing, TRY macros, value algebra, and range helpers.
  */
-static void test_value_algebra_and_try(void) {
+static void test_value_algebra(void) {
     u8 narrow_from_u8 = 7U;
     u16 narrow_from_u16 = 200U;
     u32 narrow_from_u32 = 300U;
@@ -900,7 +966,7 @@ static void test_value_algebra_and_try(void) {
 /**
  * verify SLICE_LIT, slice predicates, ASCII trimming, and typed arena allocation macros.
  */
-static void test_slice_lit_and_arena_typed(void) {
+static void test_slice_arena_typed(void) {
     ByteSlice literal = SLICE_LIT("hello");
     TEST_ASSERT(literal.len == 5U);
     TEST_ASSERT(slice_eq(literal, slice_from_cstr("hello")));
@@ -933,7 +999,7 @@ static void test_slice_lit_and_arena_typed(void) {
  * run the shared Allocator Liskov contract suite against heap and arena allocators.
  */
 static void test_allocator_contracts(void) {
-    verify_allocator_contract(allocator_heap());
+    verify_allocator_contract(test_allocator());
 
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(4096U, &arena) == STATUS_OK);
@@ -1153,6 +1219,11 @@ static void test_oom_page_list(void) {
     TEST_ASSERT(false);
 }
 
+/**
+ * run all core library unit tests.
+ *
+ * @return zero on success
+ */
 int main(void) {
     const TestCase cases[] = {
         { "types_and_helpers", test_types_and_helpers },
@@ -1165,15 +1236,15 @@ int main(void) {
         { "oom_byte_buffer", test_oom_byte_buffer },
         { "oom_slab_pool", test_oom_slab_pool },
         { "oom_page_list", test_oom_page_list },
-        { "value_algebra_and_try", test_value_algebra_and_try },
-        { "slice_lit_and_arena_typed", test_slice_lit_and_arena_typed },
-        { "arena_growable_and_marks", test_arena_growable_and_marks },
-        { "arena_fixed_buffer_and_cstr", test_arena_fixed_buffer_and_cstr },
+        { "value_algebra_and_try", test_value_algebra },
+        { "slice_lit_and_arena_typed", test_slice_arena_typed },
+        { "arena_growable_and_marks", test_arena_growable },
+        { "arena_fixed_buffer_and_cstr", test_arena_fixed_cstr },
         { "slab_pool", test_slab_pool },
         { "byte_buffer", test_byte_buffer },
         { "mapped_buf", test_mapped_buf },
         { "task_scheduler_core", test_task_scheduler_core },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }
