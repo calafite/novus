@@ -1,3 +1,7 @@
+# author: Walter Linhares
+# created: 2026-12-06
+# modified: 2026-12-29
+
 name: CI
 
 on:
@@ -14,9 +18,6 @@ permissions:
   contents: read
 
 env:
-  MESON_VERSION: "1.9.2"
-  NINJA_VERSION: "1.13.0"
-  LLVM_VERSION: "20"
   CLANG_FORMAT_VERSION: "21"
   TERM: xterm-256color
 
@@ -31,6 +32,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Check CI image tags
+        run: python3 tools/check_ci_image.py
 
       - name: Install clang-format ${{ env.CLANG_FORMAT_VERSION }}
         run: |
@@ -105,6 +109,17 @@ jobs:
     name: conventions and encapsulation
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/calafite/novus-ci:lint-795c86947810
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
     env:
       CC: gcc-14
     steps:
@@ -113,24 +128,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install GCC 14 and Ruby
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-14 ruby ruby-minitest
-
-      - name: Install clang-format ${{ env.CLANG_FORMAT_VERSION }}
-        run: |
-          sudo install -d -m 0755 /etc/apt/keyrings
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
-          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-${CLANG_FORMAT_VERSION} main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "clang-format-${CLANG_FORMAT_VERSION}"
-
       - name: Run gate unit tests
         env:
           CLANG_FORMAT: clang-format-${{ env.CLANG_FORMAT_VERSION }}
+          CLANG_TIDY: clang-tidy-${{ env.CLANG_FORMAT_VERSION }}
         run: |
           "$CLANG_FORMAT" --version
           python3 tests/run_gate_tests.py
@@ -151,6 +152,17 @@ jobs:
     name: clang-tidy (changed files)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/calafite/novus-ci:lint-795c86947810
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,24 +175,6 @@ jobs:
         with:
           path: subprojects/packagecache
           key: packagecache-${{ hashFiles('subprojects/*.wrap') }}
-
-      - name: Install clang-tidy ${{ env.CLANG_FORMAT_VERSION }}
-        run: |
-          sudo install -d -m 0755 /etc/apt/keyrings
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
-          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-${CLANG_FORMAT_VERSION} main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            "clang-${CLANG_FORMAT_VERSION}" "clang-tidy-${CLANG_FORMAT_VERSION}" ruby bison
-
-      - name: Install Meson and Ninja
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check \
-            "meson==${MESON_VERSION}" "ninja==${NINJA_VERSION}"
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Configure (compile_commands.json)
         env:
@@ -235,29 +229,43 @@ jobs:
         include:
           - name: gcc-14 debug
             cc: gcc-14
+            image: ghcr.io/calafite/novus-ci:gcc-795c86947810
             setup_args: --buildtype=debug
             timeout_multiplier: 1
           - name: clang-20 debug
             cc: clang-20
-            llvm: true
+            image: ghcr.io/calafite/novus-ci:clang-795c86947810
             setup_args: --buildtype=debug
             timeout_multiplier: 1
           - name: clang-20 asan+ubsan
             cc: clang-20
-            llvm: true
+            image: ghcr.io/calafite/novus-ci:clang-795c86947810
             setup_args: >-
               --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false
             timeout_multiplier: 4
           - name: gcc-14 release
             cc: gcc-14
+            image: ghcr.io/calafite/novus-ci:gcc-795c86947810
             setup_args: --buildtype=release -Db_ndebug=true
             timeout_multiplier: 1
           - name: gcc-14 minimal (no optional features)
             cc: gcc-14
+            image: ghcr.io/calafite/novus-ci:gcc-795c86947810
             setup_args: >-
               --buildtype=debug -Dtreesitter=disabled -Dlsp=disabled
               -Dlanguages_toml=disabled -Dmruby=disabled
             timeout_multiplier: 1
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ${{ matrix.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
     env:
       CC: ${{ matrix.cc }}
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=0:strict_string_checks=1
@@ -273,31 +281,6 @@ jobs:
         with:
           path: subprojects/packagecache
           key: packagecache-${{ hashFiles('subprojects/*.wrap') }}
-
-      - name: Install LLVM ${{ env.LLVM_VERSION }}
-        if: matrix.llvm
-        run: |
-          sudo install -d -m 0755 /etc/apt/keyrings
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
-          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-${LLVM_VERSION} main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            "clang-${LLVM_VERSION}" "libclang-rt-${LLVM_VERSION}-dev" "llvm-${LLVM_VERSION}" ruby bison
-
-      - name: Install GCC 14
-        if: startsWith(matrix.cc, 'gcc')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-14 ruby bison
-
-      - name: Install Meson and Ninja
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check \
-            "meson==${MESON_VERSION}" "ninja==${NINJA_VERSION}"
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Show toolchain
         run: |

@@ -51,6 +51,18 @@ meson test -C build-asan --print-errorlogs --timeout-multiplier 4
 The heavy fuzzers can time out on a loaded machine; raise `--timeout-multiplier` rather than
 disabling a test. New behavior needs a test, and a bug fix needs a test that fails without it.
 
+## CI toolchain images
+
+The CI build, `clang-tidy`, and conventions jobs run in prebuilt images defined by
+`.github/ci/Dockerfile` and tagged with a hash of that file. To change the toolchain:
+
+1. Edit the Dockerfile.
+2. Run `python3 tools/check_ci_image.py`; each stale tag is reported with the new one.
+3. Update the tags in `.github/workflows/ci.yml` and push to a branch of this repository (forks
+   cannot publish images).
+4. The first CI run can start before the `CI images` workflow has published. If it fails to
+   pull an image, rerun it once publishing has finished.
+
 ## Commits and pull requests
 
 - One logical change per commit, and every commit must build and pass the tests.

@@ -15,6 +15,7 @@ DEFAULT_MODULES = (
     "tests/test_source_headers.py",
     "tests/test_encapsulation.py",
     "tests/test_git_hooks.py",
+    "tests/test_ci_image.py",
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
