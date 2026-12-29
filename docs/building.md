@@ -60,7 +60,7 @@ meson test -C build --suite gates --print-errorlogs
 meson test -C build conventions encapsulation
 ```
 
-The `conventions` gate runs `tools/check_conventions.py --all --check-dag` (including the `no-ambient-heap` rule restricting `allocator_heap()` to its declaration in `src/core/include/core/allocator.h`, its implementation in `src/core/src/allocator.c`, the composition root `src/editor/src/app.c`, and the `test_allocator()` wrapper in `tests/unit/test_harness.h`). The `encapsulation` gate runs `tools/check_encapsulation.py` against the configured compiler to verify 71 probes: every public header compiles standalone (53 headers plus `AppConfig`), `sizeof` on 44 opaque types fails as incomplete, and 25 private `*_internal.h` headers are inaccessible through public include directories.
+The `conventions` gate runs `tools/check_conventions.py --all --check-dag` (including the `no-ambient-heap` rule restricting `allocator_heap()` to its declaration in `src/core/include/core/allocator.h`, its implementation in `src/core/src/allocator.c`, the composition root `src/editor/src/app.c`, and the `test_allocator()` wrapper in `tests/unit/test_harness.h`). The `encapsulation` gate runs `tools/check_encapsulation.py` against the configured compiler to verify 72 probes: every public header compiles standalone (53 headers plus `AppConfig`), `sizeof` on 45 opaque types fails as incomplete, and 25 private `*_internal.h` headers are inaccessible through public include directories.
 
 Targeted unit suites cover allocator failure injection and headless event-loop execution:
 
