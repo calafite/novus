@@ -379,6 +379,58 @@ static void test_buffer_transaction_undo(void) {
 }
 
 /**
+ * verify nested transactions join the outer one and a raising block drops its edits.
+ */
+static void test_buffer_tx_nesting(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.buffer.insert(0, 'abc')")) == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval b = Novus.buffer; b.transaction { b.insert(0, 'x'); "
+                "b.transaction { b.insert(1, 'y') }; b.insert(2, 'z') }"
+            )
+        )
+        == STATUS_OK
+    );
+
+    ByteBuffer* actual = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &actual) == STATUS_OK);
+    read_focused_text(workspace, actual);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("xaybzc")));
+    send_key_char(workspace, frame, 'u');
+    read_focused_text(workspace, actual);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("abc")));
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval b = Novus.buffer; "
+                "begin; b.transaction { b.insert(0, 'lost'); raise 'stop' }; "
+                "rescue RuntimeError; b.insert(3, '!'); end"
+            )
+        )
+        == STATUS_OK
+    );
+    read_focused_text(workspace, actual);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(actual), SLICE_LIT("abc!")));
+
+    byte_buffer_destroy(actual);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/**
  * verify Novus::View, Novus::Selection, and replace_selections undo as one step.
  */
 static void test_view_selections(void) {
@@ -1358,6 +1410,7 @@ int main(void) {
         { "buffer_bindings", test_buffer_bindings },
         { "buffer_object_model", test_buffer_object_model },
         { "buffer_transaction_undo", test_buffer_transaction_undo },
+        { "buffer_tx_nesting", test_buffer_tx_nesting },
         { "view_selections", test_view_selections },
         { "custom_command", test_custom_command },
         { "event_buf_saved", test_event_buf_saved },
