@@ -163,6 +163,10 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
         *out_map = KEYMAP_PREV;
         *out_title = SLICE_LIT("prev");
         return true;
+    case PENDING_GIT:
+        *out_map = KEYMAP_GIT;
+        *out_title = SLICE_LIT("git");
+        return true;
     case PENDING_NONE:
     case PENDING_FIND_NEXT:
     case PENDING_TILL_NEXT:

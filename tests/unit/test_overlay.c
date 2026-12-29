@@ -392,15 +392,15 @@ static void test_workspace_integration(void) {
 
     const OverlayStack* stack = ws_overlays_const(ws);
     TEST_ASSERT(stack != nullptr && ws_overlays(ws) == stack);
-    TEST_ASSERT(overlay_stack_count(stack) == 6U);
-    static const char* const NAMES[6] = {
-        "signature", "completion", "hover", "which_key", "prompt", "picker",
+    TEST_ASSERT(overlay_stack_count(stack) == 7U);
+    static const char* const NAMES[7] = {
+        "signature", "completion", "hover", "githunk", "which_key", "prompt", "picker",
     };
-    static constexpr i32 PRIOS[6] = {
-        OVERLAY_PRIO_SIGNATURE, OVERLAY_PRIO_COMPLETION, OVERLAY_PRIO_HOVER,
+    static constexpr i32 PRIOS[7] = {
+        OVERLAY_PRIO_SIGNATURE, OVERLAY_PRIO_COMPLETION, OVERLAY_PRIO_HOVER,  OVERLAY_PRIO_GITHUNK,
         OVERLAY_PRIO_WHICH_KEY, OVERLAY_PRIO_PROMPT,     OVERLAY_PRIO_PICKER,
     };
-    for (u32 idx = 0U; idx < 6U; idx += 1U) {
+    for (u32 idx = 0U; idx < 7U; idx += 1U) {
         OverlayInfo info = overlay_stack_info_at(stack, idx);
         TEST_ASSERT(info.name != nullptr && strcmp(info.name, NAMES[idx]) == 0);
         TEST_ASSERT(info.priority == PRIOS[idx] && !info.active);

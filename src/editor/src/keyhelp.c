@@ -102,10 +102,10 @@ static const TreeHelp TREE_HELP[] = {
     { "Esc", "Return focus to the editor" },
 };
 
-static constexpr u32 GROUP_COUNT = 9;
+static constexpr u32 GROUP_COUNT = 10;
 static const KeymapId RANK_TO_MAP[GROUP_COUNT] = {
     KEYMAP_NORMAL, KEYMAP_SELECT, KEYMAP_INSERT, KEYMAP_GOTO, KEYMAP_MATCH,
-    KEYMAP_SPACE,  KEYMAP_WINDOW, KEYMAP_NEXT,   KEYMAP_PREV,
+    KEYMAP_SPACE,  KEYMAP_GIT,    KEYMAP_WINDOW, KEYMAP_NEXT, KEYMAP_PREV,
 };
 
 typedef struct {
@@ -183,6 +183,8 @@ static void row_pad(Row* row, u32 width) {
         return "Next";
     case KEYMAP_PREV:
         return "Prev";
+    case KEYMAP_GIT:
+        return "Git";
     case KEYMAP_INSERT:
         return "Insert";
     }
@@ -210,6 +212,8 @@ static void row_pad(Row* row, u32 width) {
         return "] ";
     case KEYMAP_PREV:
         return "[ ";
+    case KEYMAP_GIT:
+        return "Space g ";
     case KEYMAP_NORMAL:
     case KEYMAP_SELECT:
     case KEYMAP_INSERT:

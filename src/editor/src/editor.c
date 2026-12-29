@@ -226,6 +226,9 @@ static constexpr u32 EDITOR_GUIDE_WIDTH_MAX = 32U;
     case PENDING_EVENT_PREV:
         *out_target = PENDING_PREV;
         return true;
+    case PENDING_EVENT_GIT:
+        *out_target = PENDING_GIT;
+        return true;
     case PENDING_EVENT_FIND_NEXT:
         *out_target = PENDING_FIND_NEXT;
         return true;
@@ -302,6 +305,7 @@ static constexpr u32 EDITOR_GUIDE_WIDTH_MAX = 32U;
     case PENDING_WINDOW:
     case PENDING_NEXT:
     case PENDING_PREV:
+    case PENDING_GIT:
     case PENDING_FIND_NEXT:
     case PENDING_TILL_NEXT:
     case PENDING_FIND_PREV:

@@ -1,15 +1,17 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
 #include "core/allocator.h"
+#include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
 
 constexpr u32 GIT_HUNK_MAX = 16384;
+constexpr u64 GIT_HUNK_TEXT_CAP = 1ULL << 20;
 
 typedef enum : u8 {
     GIT_HUNK_ADDED = 0,
@@ -20,6 +22,10 @@ typedef enum : u8 {
 typedef struct {
     u32 start_line;
     u32 line_count;
+    u32 old_start;
+    u32 old_count;
+    u32 new_start;
+    u32 new_count;
     GitHunkKind kind;
 } GitHunk;
 
@@ -94,3 +100,68 @@ void git_hunk_list_destroy(GitHunkList* list);
  * @return zero-based index of the previous region, or the list count when none exists
  */
 [[nodiscard]] u32 git_hunk_prev(const GitHunkList* list, u32 line);
+
+/**
+ * return the raw unified diff text of the hunk at index, including its header line.
+ *
+ * returns an empty slice when list is null, index is out of range, or the hunk body was omitted
+ * because stored diff text reached GIT_HUNK_TEXT_CAP.
+ *
+ * @param list hunk list handle, or null
+ * @param index zero-based region index
+ * @return borrowed byte slice viewing the hunk's raw diff text
+ */
+[[nodiscard]] ByteSlice git_hunk_patch(const GitHunkList* list, u32 index);
+
+/**
+ * return the index of the hunk covering the given one-based line.
+ *
+ * removed hunks cover their clamped start line; added and modified hunks cover
+ * [start_line, start_line + line_count - 1]. returns git_hunk_list_count(list) when no hunk
+ * covers line, or zero when list is null.
+ *
+ * @param list hunk list handle, or null
+ * @param line one-based cursor line number
+ * @return zero-based hunk index, or the list count when none covers line
+ */
+[[nodiscard]] u32 git_hunk_at_line(const GitHunkList* list, u32 line);
+
+/**
+ * build a single-hunk unified patch suitable for git apply --cached --unidiff-zero -.
+ *
+ * validates that rel_path is non-empty and free of CR, LF, and NUL bytes, and leaves out_patch
+ * unchanged when an error is returned.
+ *
+ * @param allocator valid allocator used for staging the formatted patch
+ * @param rel_path repository-relative file path
+ * @param list non-null hunk list owning the target hunk
+ * @param index zero-based hunk index strictly below git_hunk_list_count(list)
+ * @param out_patch non-null destination byte buffer overwritten on success
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments, or
+ * STATUS_ERR_OOM / STATUS_ERR_OVERFLOW on allocation failure
+ */
+[[nodiscard]] ExecStatus git_hunk_build_apply_patch(
+    Allocator allocator,
+    ByteSlice rel_path,
+    const GitHunkList* list,
+    u32 index,
+    ByteBuffer* out_patch
+);
+
+/**
+ * extract the original removed lines of a hunk joined with LF for in-buffer revert.
+ *
+ * skips added lines and no-newline markers, yielding empty output for pure additions. leaves
+ * out_text unchanged on error.
+ *
+ * @param list non-null hunk list owning the target hunk
+ * @param index zero-based hunk index strictly below git_hunk_list_count(list)
+ * @param out_text non-null destination byte buffer overwritten on success
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments or empty
+ * hunk text, or STATUS_ERR_OOM / STATUS_ERR_OVERFLOW on allocation failure
+ */
+[[nodiscard]] ExecStatus git_hunk_old_text(
+    const GitHunkList* list,
+    u32 index,
+    ByteBuffer* out_text
+);

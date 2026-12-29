@@ -487,6 +487,7 @@ novus_editor = static_library(
         'src/editor/src/lsp_bridge.c',
         'src/editor/src/lsp_cmd.c',
         'src/editor/src/script_bridge.c',
+        'src/editor/src/githunk.c',
         'src/editor/src/gitsigns.c',
         'src/editor/src/jump.c',
         'src/editor/src/textedit.c',
@@ -791,6 +792,12 @@ test_grep = executable(
     dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
 )
 
+test_githunk = executable(
+    'test_githunk',
+    ['tests/unit/test_githunk.c'],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
+)
+
 test_search = executable(
     'test_search',
     ['tests/unit/test_search.c'],
@@ -876,6 +883,7 @@ test('autopairs', test_autopairs)
 test('completion', test_completion, timeout: 120)
 test('picker', test_picker)
 test('grep', test_grep)
+test('githunk', test_githunk)
 test('search', test_search)
 test('structural', test_structural)
 test('filter', test_filter, timeout: 120)

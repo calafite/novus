@@ -15,6 +15,7 @@
 #include "edit_ops.h"
 #include "ex.h"
 #include "filter.h"
+#include "githunk.h"
 #include "gitsigns.h"
 #include "insert.h"
 #include "keymap.h"
@@ -67,6 +68,7 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
         { ACT_PREFIX_WINDOW, PENDING_EVENT_WINDOW },
         { ACT_PREFIX_NEXT, PENDING_EVENT_NEXT },
         { ACT_PREFIX_PREV, PENDING_EVENT_PREV },
+        { ACT_PREFIX_GIT, PENDING_EVENT_GIT },
         { ACT_SELECT_REGISTER, PENDING_EVENT_REGISTER },
     };
     constexpr u64 ENTRY_COUNT = sizeof(TABLE) / sizeof(TABLE[0]);
@@ -110,8 +112,9 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
         [PENDING_WINDOW - PENDING_GOTO] = KEYMAP_WINDOW,
         [PENDING_NEXT - PENDING_GOTO] = KEYMAP_NEXT,
         [PENDING_PREV - PENDING_GOTO] = KEYMAP_PREV,
+        [PENDING_GIT - PENDING_GOTO] = KEYMAP_GIT,
     };
-    assert(kind >= PENDING_GOTO && kind <= PENDING_PREV);
+    assert(kind >= PENDING_GOTO && kind <= PENDING_GIT);
     return TABLE[kind - PENDING_GOTO];
 }
 
@@ -476,6 +479,38 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
 }
 
 /**
+ * dispatch interactive git hunk preview, stage, and revert actions.
+ *
+ * @param context active edit context.
+ * @param action action identifier to inspect.
+ * @param dispatch dispatch context carrying the frame arena.
+ * @param out_handled output set to true when action matched a git hunk handler.
+ * @return execution status of the dispatched git hunk action.
+ */
+[[nodiscard]] static ExecStatus run_git_action(
+    EditCtx* context,
+    Action action,
+    const EditorDispatch* dispatch,
+    bool* out_handled
+) {
+    *out_handled = true;
+    if (action == ACT_GIT_PREVIEW) {
+        TRY(ins_commit(context));
+        return githunk_preview(context->ws, dispatch->frame);
+    }
+    if (action == ACT_GIT_STAGE) {
+        TRY(ins_commit(context));
+        return githunk_stage(context->ws, dispatch->frame);
+    }
+    if (action == ACT_GIT_REVERT) {
+        TRY(ins_commit(context));
+        return githunk_revert(context->ws, dispatch->frame);
+    }
+    *out_handled = false;
+    return STATUS_OK;
+}
+
+/**
  * dispatch search, structural selection, filter, picker, ex, and completion actions.
  *
  * @param context active edit context.
@@ -555,11 +590,11 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
  */
 [[nodiscard]] static bool is_pending_action(Action action) {
     constexpr Action TABLE[] = {
-        ACT_FIND_NEXT,        ACT_TILL_NEXT,      ACT_FIND_PREV,    ACT_TILL_PREV,
-        ACT_TEXTOBJ_INSIDE,   ACT_TEXTOBJ_AROUND, ACT_SURROUND_ADD, ACT_SURROUND_DELETE,
-        ACT_SURROUND_REPLACE, ACT_REPLACE,        ACT_PREFIX_GOTO,  ACT_PREFIX_MATCH,
-        ACT_PREFIX_SPACE,     ACT_PREFIX_WINDOW,  ACT_PREFIX_NEXT,  ACT_PREFIX_PREV,
-        ACT_SELECT_REGISTER,
+        ACT_FIND_NEXT,        ACT_TILL_NEXT,       ACT_FIND_PREV,    ACT_TILL_PREV,
+        ACT_TEXTOBJ_INSIDE,   ACT_TEXTOBJ_AROUND,  ACT_SURROUND_ADD, ACT_SURROUND_DELETE,
+        ACT_SURROUND_REPLACE, ACT_REPLACE,         ACT_PREFIX_GOTO,  ACT_PREFIX_MATCH,
+        ACT_PREFIX_SPACE,     ACT_PREFIX_WINDOW,   ACT_PREFIX_NEXT,  ACT_PREFIX_PREV,
+        ACT_PREFIX_GIT,       ACT_SELECT_REGISTER,
     };
     constexpr u64 ENTRY_COUNT = sizeof(TABLE) / sizeof(TABLE[0]);
     for (u64 index = 0U; index < ENTRY_COUNT; index += 1U) {
@@ -618,6 +653,10 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
         return status;
     }
     status = run_ast_action(context, lookup.action, &handled);
+    if (handled) {
+        return status;
+    }
+    status = run_git_action(context, lookup.action, dispatch, &handled);
     if (handled) {
         return status;
     }
@@ -935,6 +974,7 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
     case PENDING_WINDOW:
     case PENDING_NEXT:
     case PENDING_PREV:
+    case PENDING_GIT:
     case PENDING_REGISTER:
     case PENDING_SURROUND_REPLACE_FROM:
         break;
@@ -974,6 +1014,7 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
     case PENDING_WINDOW:
     case PENDING_NEXT:
     case PENDING_PREV:
+    case PENDING_GIT:
         return prefix_key(context, keymap_for_pending(context->ws->modal.pending), chord, dispatch);
     case PENDING_REGISTER:
         return register_key(context, chord);

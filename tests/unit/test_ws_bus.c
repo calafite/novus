@@ -424,11 +424,12 @@ static void test_workspace_integration(void) {
 
     const WsBus* bus = ws_bus_const(ws);
     TEST_ASSERT(bus != nullptr);
-    TEST_ASSERT(ws_bus_count(bus) == 4U);
+    TEST_ASSERT(ws_bus_count(bus) == 5U);
     TEST_ASSERT(strcmp(ws_bus_name_at(bus, 0U), "gitsigns") == 0);
     TEST_ASSERT(strcmp(ws_bus_name_at(bus, 1U), "tree") == 0);
     TEST_ASSERT(strcmp(ws_bus_name_at(bus, 2U), "words") == 0);
     TEST_ASSERT(strcmp(ws_bus_name_at(bus, 3U), "complete") == 0);
+    TEST_ASSERT(strcmp(ws_bus_name_at(bus, 4U), "githunk") == 0);
 
     Recorder rec = { 0 };
     TaggedRec probe = { .rec = &rec, .tag = 1U };

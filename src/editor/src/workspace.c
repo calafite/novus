@@ -23,6 +23,7 @@
 #include "complete.h"
 #include "ex_internal.h"
 #include "filter.h"
+#include "githunk.h"
 #include "gitsigns.h"
 #include "grammar_install.h"
 #include "grep.h"
@@ -1723,6 +1724,8 @@ void ws_destroy(Workspace* workspace) {
     }
     Allocator allocator = workspace->allocator;
     detach_bus_obs(workspace);
+    githunk_destroy(workspace->githunk);
+    workspace->githunk = nullptr;
     script_bridge_destroy(workspace);
     session_destroy(workspace->session);
     workspace->session = nullptr;
@@ -1816,6 +1819,7 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(script_bridge_register(workspace->commands, workspace));
     TRY(overlay_stack_create(workspace->allocator, &workspace->overlays));
     TRY(overlay_register_ws(workspace));
+    TRY(githunk_create(workspace, &workspace->githunk));
     TRY(byte_buffer_create(workspace->allocator, 0, &workspace->job.structural.text));
     TRY(sel_set_create(workspace->allocator, &workspace->prompt.orig_sel));
     TRY(sel_set_create(workspace->allocator, &workspace->job.structural.src));

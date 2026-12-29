@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-18
- * modified: 2026-12-27
+ * modified: 2026-12-28
  */
 #pragma once
 
@@ -96,6 +96,28 @@ typedef struct ChildProcess ChildProcess;
 [[nodiscard]] ExecStatus process_spawn(
     Allocator allocator,
     ByteSlice command,
+    ChildProcess** out_process
+);
+
+/**
+ * spawn a child executing program directly from argv without invoking a shell.
+ *
+ * resolves program via PATH when it contains no slash, resets child signal dispositions and mask,
+ * places the child in its own process group, and opens non-blocking parent pipes. leaves
+ * out_process set to null on failure.
+ *
+ * @param allocator valid allocator owning the returned ChildProcess handle
+ * @param program executable name or path to launch
+ * @param argv null-terminated argument vector
+ * @param out_process non-null output receiving the spawned process handle
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_BUSY on descriptor or process exhaustion, STATUS_ERR_OOM on allocation failure, or
+ * STATUS_ERR_IO on spawn failure
+ */
+[[nodiscard]] ExecStatus process_spawn_argv(
+    Allocator allocator,
+    const char* program,
+    const char* const* argv,
     ChildProcess** out_process
 );
 

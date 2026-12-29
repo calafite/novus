@@ -21,6 +21,7 @@ typedef struct OverlayStack OverlayStack;
 constexpr i32 OVERLAY_PRIO_SIGNATURE = 10;
 constexpr i32 OVERLAY_PRIO_COMPLETION = 20;
 constexpr i32 OVERLAY_PRIO_HOVER = 30;
+constexpr i32 OVERLAY_PRIO_GITHUNK = 35;
 constexpr i32 OVERLAY_PRIO_WHICH_KEY = 40;
 constexpr i32 OVERLAY_PRIO_PROMPT = 90;
 constexpr i32 OVERLAY_PRIO_PICKER = 100;

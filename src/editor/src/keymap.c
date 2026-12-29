@@ -137,6 +137,7 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, '/' }, ACT_PICKER_GREP, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'd' }, ACT_PICKER_DIAGNOSTICS, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'e' }, ACT_TREE_FOCUS, 0, 0 },
+    { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'g' }, ACT_PREFIX_GIT, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'w' }, ACT_PREFIX_WINDOW, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'k' }, ACT_LSP_HOVER, 0, 0 },
     { KEYMAP_SPACE, { KEY_CODEPOINT, 0, 'K' }, ACT_LSP_SIGNATURE, 0, 0 },
@@ -175,6 +176,10 @@ static const KeyBinding DEFAULT_BINDINGS[] = {
     { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'f' }, ACT_PREV_FUNC, 0, 0 },
     { KEYMAP_PREV, { KEY_CODEPOINT, 0, 'c' }, ACT_PREV_CLASS, 0, 0 },
 
+    { KEYMAP_GIT, { KEY_CODEPOINT, 0, 'p' }, ACT_GIT_PREVIEW, 0, 0 },
+    { KEYMAP_GIT, { KEY_CODEPOINT, 0, 's' }, ACT_GIT_STAGE, 0, 0 },
+    { KEYMAP_GIT, { KEY_CODEPOINT, 0, 'r' }, ACT_GIT_REVERT, 0, 0 },
+
     { KEYMAP_INSERT, { KEY_ESC, 0, 0 }, ACT_ESCAPE, 0, 0 },
     { KEYMAP_INSERT, { KEY_ENTER, 0, 0 }, ACT_INSERT_NEWLINE, 0, 0 },
     { KEYMAP_INSERT, { KEY_TAB, 0, 0 }, ACT_INSERT_TAB, 0, 0 },
@@ -202,9 +207,10 @@ typedef struct {
 } KeymapIdEntry;
 
 static const KeymapIdEntry KEYMAP_ID_TABLE[] = {
-    { "goto", KEYMAP_GOTO },     { "insert", KEYMAP_INSERT }, { "match", KEYMAP_MATCH },
-    { "next", KEYMAP_NEXT },     { "normal", KEYMAP_NORMAL }, { "prev", KEYMAP_PREV },
-    { "select", KEYMAP_SELECT }, { "space", KEYMAP_SPACE },   { "window", KEYMAP_WINDOW },
+    { "git", KEYMAP_GIT },       { "goto", KEYMAP_GOTO },     { "insert", KEYMAP_INSERT },
+    { "match", KEYMAP_MATCH },   { "next", KEYMAP_NEXT },     { "normal", KEYMAP_NORMAL },
+    { "prev", KEYMAP_PREV },     { "select", KEYMAP_SELECT }, { "space", KEYMAP_SPACE },
+    { "window", KEYMAP_WINDOW },
 };
 
 static constexpr u32 KEYMAP_ID_COUNT =
@@ -279,6 +285,7 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "prefix_window", ACT_PREFIX_WINDOW, "Open the window menu" },
     { "prefix_next", ACT_PREFIX_NEXT, "Open the next menu" },
     { "prefix_prev", ACT_PREFIX_PREV, "Open the previous menu" },
+    { "prefix_git", ACT_PREFIX_GIT, "Open the git hunk menu" },
     { "buffer_next", ACT_BUFFER_NEXT, "Go to the next buffer" },
     { "buffer_prev", ACT_BUFFER_PREV, "Go to the previous buffer" },
     { "win_vsplit", ACT_WIN_VSPLIT, "Split the window vertically" },
@@ -307,6 +314,9 @@ static const ActionNameEntry ACTION_NAME_TABLE[] = {
     { "diag_prev", ACT_DIAG_PREV, "Go to the previous diagnostic" },
     { "git_hunk_next", ACT_GIT_HUNK_NEXT, "Go to the next changed hunk" },
     { "git_hunk_prev", ACT_GIT_HUNK_PREV, "Go to the previous changed hunk" },
+    { "git_preview", ACT_GIT_PREVIEW, "Preview the git hunk at the cursor" },
+    { "git_stage", ACT_GIT_STAGE, "Stage the git hunk at the cursor" },
+    { "git_revert", ACT_GIT_REVERT, "Revert the git hunk at the cursor" },
     { "lsp_hover", ACT_LSP_HOVER, "Show hover information" },
     { "lsp_definition", ACT_LSP_DEFINITION, "Go to the definition" },
     { "lsp_declaration", ACT_LSP_DECLARATION, "Go to the declaration" },

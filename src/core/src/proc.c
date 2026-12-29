@@ -204,15 +204,21 @@ static void ignore_sigpipe(void) {
     static_cast(void, sigaction(SIGPIPE, &action, nullptr));
 }
 
+typedef struct {
+    const char* program;
+    char* const* argv;
+    bool use_path;
+} SpawnSpec;
+
 /**
- * spawn the child shell process in its own process group with reset signals and redirected stdio.
+ * spawn the child process in its own process group with reset signals and redirected stdio.
  *
  * @param child_ends three open pipe descriptors mapped to stdin, stdout, and stderr
- * @param argv null-terminated argument vector passed to the system shell
+ * @param spec executable path, argument vector, and PATH lookup flag
  * @param out_id non-null output receiving the spawned child PID
  * @return zero on success, or a POSIX error code returned by posix_spawn helpers
  */
-static i32 run_spawn(const i32 child_ends[3], char* argv[], i32* out_id) {
+static i32 run_spawn(const i32 child_ends[3], const SpawnSpec* spec, i32* out_id) {
     constexpr i32 RESET_SIGNALS[] = {
         SIGPIPE, SIGINT,  SIGQUIT, SIGTERM, SIGHUP, SIGCHLD, SIGWINCH,
         SIGTSTP, SIGCONT, SIGABRT, SIGSEGV, SIGBUS, SIGFPE,
@@ -254,7 +260,14 @@ static i32 run_spawn(const i32 child_ends[3], char* argv[], i32* out_id) {
     }
     if (error_code == 0) {
         pid_t spawned_id = 0;
-        error_code = posix_spawn(&spawned_id, "/bin/sh", &actions, &attributes, argv, environ);
+        if (spec->use_path) {
+            error_code = posix_spawnp(
+                &spawned_id, spec->program, &actions, &attributes, spec->argv, environ
+            );
+        } else {
+            error_code =
+                posix_spawn(&spawned_id, spec->program, &actions, &attributes, spec->argv, environ);
+        }
         *out_id = static_cast(i32, spawned_id);
     }
     posix_spawnattr_destroy(&attributes);
@@ -338,6 +351,35 @@ static void cleanup_spawn_resources(
 }
 
 /**
+ * spawn the process described by spec connected to pipes and transfer parent descriptors.
+ *
+ * @param process non-null initialized process handle receiving the PID and parent pipe ends
+ * @param pipes three initialized pipe pairs
+ * @param spec executable path, argument vector, and PATH lookup flag
+ * @return execution status; STATUS_OK on success or mapped spawn error
+ */
+static ExecStatus launch_spawn(
+    ChildProcess* process,
+    i32 pipes[PROC_STREAM_COUNT][2],
+    const SpawnSpec* spec
+) {
+    i32 child_ends[3] = { pipes[PROC_STDIN][0], pipes[PROC_STDOUT][1], pipes[PROC_STDERR][1] };
+    i32 spawned_id = -1;
+    i32 error_code = run_spawn(child_ends, spec, &spawned_id);
+    if (error_code != 0) {
+        return status_from_errno(error_code);
+    }
+    process->process_id = spawned_id;
+    process->descriptors[PROC_STDIN] = pipes[PROC_STDIN][1];
+    process->descriptors[PROC_STDOUT] = pipes[PROC_STDOUT][0];
+    process->descriptors[PROC_STDERR] = pipes[PROC_STDERR][0];
+    pipes[PROC_STDIN][1] = -1;
+    pipes[PROC_STDOUT][0] = -1;
+    pipes[PROC_STDERR][0] = -1;
+    return STATUS_OK;
+}
+
+/**
  * spawn the shell process connected to pipes and transfer the parent descriptors into process.
  *
  * @param process non-null initialized process handle receiving the PID and parent pipe ends
@@ -353,19 +395,63 @@ static ExecStatus launch_child_pipes(
     char shell_name[] = "sh";
     char shell_flag[] = "-c";
     char* argv[] = { shell_name, shell_flag, command_cstr, nullptr };
-    i32 child_ends[3] = { pipes[PROC_STDIN][0], pipes[PROC_STDOUT][1], pipes[PROC_STDERR][1] };
-    i32 spawned_id = -1;
-    i32 error_code = run_spawn(child_ends, argv, &spawned_id);
-    if (error_code != 0) {
-        return status_from_errno(error_code);
+    SpawnSpec spec = { .program = "/bin/sh", .argv = argv, .use_path = false };
+    return launch_spawn(process, pipes, &spec);
+}
+
+/**
+ * spawn a child executing program directly from argv without invoking a shell.
+ *
+ * @param allocator valid allocator owning the returned ChildProcess handle
+ * @param program executable name or path to launch
+ * @param argv null-terminated argument vector
+ * @param out_process non-null output receiving the spawned process handle
+ * @return execution status; STATUS_OK on success, or an invalid, busy, OOM, or IO error
+ */
+[[nodiscard]] ExecStatus process_spawn_argv(
+    Allocator allocator,
+    const char* program,
+    const char* const* argv,
+    ChildProcess** out_process
+) {
+    if (out_process == nullptr) {
+        return STATUS_ERR_INVALID;
     }
-    process->process_id = spawned_id;
-    process->descriptors[PROC_STDIN] = pipes[PROC_STDIN][1];
-    process->descriptors[PROC_STDOUT] = pipes[PROC_STDOUT][0];
-    process->descriptors[PROC_STDERR] = pipes[PROC_STDERR][0];
-    pipes[PROC_STDIN][1] = -1;
-    pipes[PROC_STDOUT][0] = -1;
-    pipes[PROC_STDERR][0] = -1;
+    *out_process = nullptr;
+    if (!allocator_is_valid(allocator) || program == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (argv == nullptr || program[0] == '\0') {
+        return STATUS_ERR_INVALID;
+    }
+    if (argv[0] == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    ignore_sigpipe();
+
+    ChildProcess* process = nullptr;
+    ExecStatus status = alloc_process_shell(allocator, &process);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    i32 pipes[PROC_STREAM_COUNT][2] = { { -1, -1 }, { -1, -1 }, { -1, -1 } };
+    for (u32 index = 0; status == STATUS_OK && index < PROC_STREAM_COUNT; index += 1U) {
+        status = make_pipe(pipes[index], index != static_cast(u32, PROC_STDIN));
+    }
+    if (status == STATUS_OK) {
+        SpawnSpec spec = {
+            .program = program,
+            .argv = const_cast(char* const*, argv),
+            .use_path = true,
+        };
+        status = launch_spawn(process, pipes, &spec);
+    }
+    cleanup_spawn_resources(allocator, pipes, nullptr, 0U);
+    if (status != STATUS_OK) {
+        allocator_free(allocator, process, static_cast(u64, sizeof(ChildProcess)));
+        return status;
+    }
+    *out_process = process;
     return STATUS_OK;
 }
 

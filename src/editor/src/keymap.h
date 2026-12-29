@@ -23,6 +23,7 @@ typedef enum : u8 {
     KEYMAP_WINDOW,
     KEYMAP_NEXT,
     KEYMAP_PREV,
+    KEYMAP_GIT,
     KEYMAP_INSERT,
 } KeymapId;
 
@@ -91,6 +92,7 @@ typedef enum : u8 {
     ACT_PREFIX_WINDOW,
     ACT_PREFIX_NEXT,
     ACT_PREFIX_PREV,
+    ACT_PREFIX_GIT,
     ACT_BUFFER_NEXT,
     ACT_BUFFER_PREV,
     ACT_WIN_VSPLIT,
@@ -132,6 +134,9 @@ typedef enum : u8 {
     ACT_DIAG_PREV,
     ACT_GIT_HUNK_NEXT,
     ACT_GIT_HUNK_PREV,
+    ACT_GIT_PREVIEW,
+    ACT_GIT_STAGE,
+    ACT_GIT_REVERT,
     ACT_PICKER_DIAGNOSTICS,
     ACT_LSP_HOVER,
     ACT_LSP_DEFINITION,

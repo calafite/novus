@@ -212,6 +212,7 @@ typedef struct {
 
 struct ScriptBridge;
 struct GrepJob;
+struct GitHunkUi;
 
 /**
  * internal workspace definition owning opaque session, message log, modal state, jobs, and UI.
@@ -223,6 +224,7 @@ struct Workspace {
     OverlayStack* overlays;
     struct ScriptBridge* script;
     struct GrepJob* grep;
+    struct GitHunkUi* githunk;
     WsSubs subs;
     Session* session;
     MsgLog* msg_log;
