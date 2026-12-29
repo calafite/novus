@@ -476,6 +476,7 @@ novus_editor = static_library(
         'src/editor/src/ex_complete.c',
         'src/editor/src/ex_parse.c',
         'src/editor/src/ex_options.c',
+        'src/editor/src/cmd_registry.c',
         'src/editor/src/ex_commands.c',
         'src/editor/src/ex_rc.c',
         'src/editor/src/editor_dispatch.c',
@@ -662,6 +663,12 @@ test_ws_bus = executable(
     dependencies: [novus_editor_test_dep, novus_core_base_dep],
 )
 
+test_cmd_registry = executable(
+    'test_cmd_registry',
+    ['tests/unit/test_cmd_registry.c'],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep],
+)
+
 fuzz_editor = executable(
     'fuzz_editor',
     ['tests/fuzz/fuzz_editor.c'],
@@ -807,6 +814,7 @@ test('editor_render', test_editor_render)
 test('workspace', test_workspace)
 test('workspace_ui', test_workspace_ui)
 test('ws_bus', test_ws_bus)
+test('cmd_registry', test_cmd_registry)
 test('command_lang', test_command_lang)
 test('mouse', test_mouse)
 test('keyhelp', test_keyhelp)

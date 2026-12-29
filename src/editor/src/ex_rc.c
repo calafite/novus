@@ -68,7 +68,7 @@ static ExecStatus parse_and_exec(Workspace* workspace, Arena* scratch, ByteSlice
     TRY(ex_read_head(workspace, trimmed, start, &command, &next));
 
     FilterKind filter_kind = FILTER_PIPE;
-    if (ex_cmd_filter_kind(command.name, &filter_kind)) {
+    if (ex_cmd_filter_kind(workspace, command.name, &filter_kind)) {
         while (next < end && ex_is_space(trimmed.ptr[next])) {
             next += 1U;
         }

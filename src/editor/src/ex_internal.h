@@ -42,7 +42,7 @@ typedef struct {
     ByteSlice prefix;
 } ExCompleteCtx;
 
-typedef struct {
+typedef struct ExCmdCtx {
     Workspace* workspace;
     Arena* scratch;
     const ExCommand* command;
@@ -255,13 +255,22 @@ void ex_sort_slices(ByteSlice* items, u32 count);
 [[nodiscard]] ExecStatus ex_option_complete_value(const ExCompleteCtx* context, ByteSlice option);
 
 /**
+ * register all built-in ex commands in the supplied command registry.
+ *
+ * @param registry non-null command registry handle.
+ * @return success status STATUS_OK, or a conflict, overflow, or allocation error.
+ */
+[[nodiscard]] ExecStatus ex_register_builtins(CommandRegistry* registry);
+
+/**
  * report whether name identifies a shell filter ex command.
  *
+ * @param workspace active editor workspace owning the command registry.
  * @param name parsed command name slice.
  * @param out_kind destination receiving the matching filter kind.
  * @return true when name maps to pipe, insert-output, or append-output.
  */
-bool ex_cmd_filter_kind(ByteSlice name, FilterKind* out_kind);
+bool ex_cmd_filter_kind(const Workspace* workspace, ByteSlice name, FilterKind* out_kind);
 
 /**
  * dispatch one parsed ex command through the declarative command registry.

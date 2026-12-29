@@ -216,6 +216,7 @@ typedef struct {
 struct Workspace {
     Allocator allocator;
     WsBus* bus;
+    CommandRegistry* commands;
     WsSubs subs;
     Session* session;
     MsgLog* msg_log;

@@ -18,7 +18,9 @@
 #include "core/scheduler.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "cmd_registry.h"
 #include "complete.h"
+#include "ex_internal.h"
 #include "filter.h"
 #include "gitsigns.h"
 #include "grammar_install.h"
@@ -65,6 +67,28 @@ static constexpr u64 WS_MMAP_THRESHOLD = 256ULL * 1024ULL;
 [[nodiscard]] const WsBus* ws_bus_const(const Workspace* workspace) {
     assert(workspace != nullptr);
     return workspace->bus;
+}
+
+/**
+ * return the mutable command registry owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return mutable command registry handle.
+ */
+[[nodiscard]] CommandRegistry* ws_commands(Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->commands;
+}
+
+/**
+ * return the read-only command registry owned by workspace.
+ *
+ * @param workspace non-null workspace handle.
+ * @return read-only command registry handle.
+ */
+[[nodiscard]] const CommandRegistry* ws_commands_const(const Workspace* workspace) {
+    assert(workspace != nullptr);
+    return workspace->commands;
 }
 
 /**
@@ -1699,6 +1723,8 @@ void ws_destroy(Workspace* workspace) {
     workspace->msg_log = nullptr;
     keymap_destroy(&workspace->keymap);
     reg_destroy(&workspace->regs);
+    cmd_reg_destroy(workspace->commands);
+    workspace->commands = nullptr;
     ws_bus_destroy(workspace->bus);
     workspace->bus = nullptr;
     allocator_delete(allocator, Workspace, workspace);
@@ -1752,6 +1778,8 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     lsp_bridge_attach(workspace);
     TRY(ws_bus_create(workspace->allocator, &workspace->bus));
     TRY(attach_bus_obs(workspace));
+    TRY(cmd_reg_create(workspace->allocator, &workspace->commands));
+    TRY(ex_register_builtins(workspace->commands));
     TRY(byte_buffer_create(workspace->allocator, 0, &workspace->job.structural.text));
     TRY(sel_set_create(workspace->allocator, &workspace->prompt.orig_sel));
     TRY(sel_set_create(workspace->allocator, &workspace->job.structural.src));

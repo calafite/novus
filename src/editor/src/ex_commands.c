@@ -5,6 +5,8 @@
  */
 #include "ex_internal.h"
 
+#include "cmd_registry.h"
+
 #include "buffer/buffer.h"
 #include "config/config.h"
 #include "core/allocator.h"
@@ -30,28 +32,6 @@
 #include "grammar/catalog.h"
 #include "ui/theme.h"
 
-typedef enum : u8 {
-    EX_CMD_ALLOW_BANG = 1U << 0,
-    EX_CMD_CHECK_ARGC = 1U << 1,
-    EX_CMD_FILTER = 1U << 2,
-} ExCmdFlag;
-
-typedef enum : u8 {
-    EX_ARG_NONE = 0,
-    EX_ARG_PATH,
-    EX_ARG_BUFFER,
-    EX_ARG_LANG,
-    EX_ARG_GRAMMAR_CAT,
-    EX_ARG_LANG_SUB,
-    EX_ARG_SET,
-    EX_ARG_MAP,
-    EX_ARG_UNMAP,
-    EX_ARG_PALETTE,
-    EX_ARG_THEME,
-} ExArgKind;
-
-typedef ExecStatus (*ExCmdHandler)(const ExCmdCtx* context);
-
 typedef struct {
     const char* name;
     const char* alias;
@@ -60,7 +40,7 @@ typedef struct {
     u8 flags;
     FilterKind filter_kind;
     const char* usage;
-    ExCmdHandler run;
+    CmdHandler run;
     ExArgKind complete;
 } ExCommandSpec;
 
@@ -394,10 +374,12 @@ static ExecStatus resolve_buffer(
 /**
  * handle :e and :edit by reloading the focused buffer or opening a file path.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or a reload or open error.
  */
-static ExecStatus cmd_edit(const ExCmdCtx* context) {
+static ExecStatus cmd_edit(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     Workspace* workspace = context->workspace;
     const ExCommand* command = context->command;
     if (command->arg_count == 0) {
@@ -463,10 +445,12 @@ static ExecStatus format_messages(const Workspace* workspace, ByteBuffer* text) 
 /**
  * open or refresh the scratch buffer showing recent workspace messages.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or an allocation or buffer edit error.
  */
-static ExecStatus cmd_messages(const ExCmdCtx* context) {
+static ExecStatus cmd_messages(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     Workspace* workspace = context->workspace;
     if (workspace->msg_log->history_count == 0) {
         ws_set_message(workspace, "no messages");
@@ -512,40 +496,48 @@ static ExecStatus cmd_messages(const ExCmdCtx* context) {
 /**
  * open the interactive keybinding help overlay.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from keyhelp_open.
  */
-static ExecStatus cmd_keyhelp(const ExCmdCtx* context) {
+static ExecStatus cmd_keyhelp(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return keyhelp_open(context->workspace);
 }
 
 /**
  * configure language matching rules via the grammar command module.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from gcmd_language.
  */
-static ExecStatus cmd_language(const ExCmdCtx* context) {
+static ExecStatus cmd_language(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return gcmd_language(context->workspace, context->command->args, context->command->arg_count);
 }
 
 /**
  * list all registered languages in the workspace.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from gcmd_languages.
  */
-static ExecStatus cmd_languages(const ExCmdCtx* context) {
+static ExecStatus cmd_languages(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return gcmd_languages(context->workspace);
 }
 
 /**
  * manage tree-sitter grammars via the grammar command module.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from gcmd_grammar.
  */
-static ExecStatus cmd_grammar(const ExCmdCtx* context) {
+static ExecStatus cmd_grammar(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return gcmd_grammar(
         context->workspace, context->scratch, context->command->args, context->command->arg_count
     );
@@ -554,10 +546,12 @@ static ExecStatus cmd_grammar(const ExCmdCtx* context) {
 /**
  * install tree-sitter grammars from the builtin catalog.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from ginst_command.
  */
-static ExecStatus cmd_grammar_install(const ExCmdCtx* context) {
+static ExecStatus cmd_grammar_install(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return ginst_command(
         context->workspace, context->scratch, context->command->args, context->command->arg_count
     );
@@ -566,10 +560,12 @@ static ExecStatus cmd_grammar_install(const ExCmdCtx* context) {
 /**
  * inspect or reload tree-sitter highlight queries.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from gcmd_highlights.
  */
-static ExecStatus cmd_highlights(const ExCmdCtx* context) {
+static ExecStatus cmd_highlights(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return gcmd_highlights(
         context->workspace, context->scratch, context->command->args, context->command->arg_count
     );
@@ -578,100 +574,120 @@ static ExecStatus cmd_highlights(const ExCmdCtx* context) {
 /**
  * configure or inspect LSP server definitions.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from lcmd_lsp.
  */
-static ExecStatus cmd_lsp(const ExCmdCtx* context) {
+static ExecStatus cmd_lsp(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return lcmd_lsp(context->workspace, context->command->args, context->command->arg_count);
 }
 
 /**
  * configure root markers for an LSP server.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from lcmd_lsp_root.
  */
-static ExecStatus cmd_lsp_root(const ExCmdCtx* context) {
+static ExecStatus cmd_lsp_root(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return lcmd_lsp_root(context->workspace, context->command->args, context->command->arg_count);
 }
 
 /**
  * restart one or all active LSP servers.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from lcmd_restart.
  */
-static ExecStatus cmd_lsp_restart(const ExCmdCtx* context) {
+static ExecStatus cmd_lsp_restart(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return lcmd_restart(context->workspace, context->command->args, context->command->arg_count);
 }
 
 /**
  * stop one or all active LSP servers.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from lcmd_stop.
  */
-static ExecStatus cmd_lsp_stop(const ExCmdCtx* context) {
+static ExecStatus cmd_lsp_stop(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return lcmd_stop(context->workspace, context->command->args, context->command->arg_count);
 }
 
 /**
  * display status information for active LSP servers.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from lcmd_info.
  */
-static ExecStatus cmd_lsp_info(const ExCmdCtx* context) {
+static ExecStatus cmd_lsp_info(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return lcmd_info(context->workspace, context->command->args, context->command->arg_count);
 }
 
 /**
  * toggle line comments across the active selection.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from toggle_comment.
  */
-static ExecStatus cmd_toggle_comment(const ExCmdCtx* context) {
+static ExecStatus cmd_toggle_comment(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return toggle_comment(context->workspace);
 }
 
 /**
  * format the focused buffer using the configured formatter.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from config_format.
  */
-static ExecStatus cmd_format(const ExCmdCtx* context) {
+static ExecStatus cmd_format(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return config_format(config_bridge_port(context->workspace));
 }
 
 /**
  * reload user configuration files into the workspace.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from config_reload.
  */
-static ExecStatus cmd_config_reload(const ExCmdCtx* context) {
+static ExecStatus cmd_config_reload(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return config_reload(config_bridge_port(context->workspace), context->scratch);
 }
 
 /**
  * open the recorded configuration error diagnostics view.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from config_show_errors.
  */
-static ExecStatus cmd_config_errors(const ExCmdCtx* context) {
+static ExecStatus cmd_config_errors(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return config_show_errors(config_bridge_port(context->workspace), context->scratch);
 }
 
 /**
  * create a new unnamed scratch buffer and focus it in the active view.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or an allocation error.
  */
-static ExecStatus cmd_enew(const ExCmdCtx* context) {
+static ExecStatus cmd_enew(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     BufferId id = BUFFER_NULL;
     TRY(ws_new_scratch(context->workspace, &id));
     return ws_bind_buffer(context->workspace, session_focus(context->workspace->session), id);
@@ -680,10 +696,12 @@ static ExecStatus cmd_enew(const ExCmdCtx* context) {
 /**
  * handle :w and :write for the focused buffer.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from write_focused.
  */
-static ExecStatus cmd_write(const ExCmdCtx* context) {
+static ExecStatus cmd_write(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     bool deferred = false;
     return write_focused(context, false, &deferred);
 }
@@ -691,30 +709,36 @@ static ExecStatus cmd_write(const ExCmdCtx* context) {
 /**
  * handle :wa and :wall by saving all dirty named buffers.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from write_all.
  */
-static ExecStatus cmd_write_all(const ExCmdCtx* context) {
+static ExecStatus cmd_write_all(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return write_all(context->workspace, context->scratch, context->command->bang);
 }
 
 /**
  * handle :q and :quit for the focused view or workspace.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from quit_one.
  */
-static ExecStatus cmd_quit(const ExCmdCtx* context) {
+static ExecStatus cmd_quit(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return quit_one(context->workspace, context->command->bang);
 }
 
 /**
  * handle :qa and :qall by requesting full workspace exit.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on exit, or STATUS_ERR_BUSY when unsaved changes exist.
  */
-static ExecStatus cmd_quit_all(const ExCmdCtx* context) {
+static ExecStatus cmd_quit_all(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     if (!ws_try_quit(context->workspace, context->command->bang)) {
         ws_set_error(context->workspace, "unsaved changes: use :qa! to quit");
         return STATUS_ERR_BUSY;
@@ -725,10 +749,12 @@ static ExecStatus cmd_quit_all(const ExCmdCtx* context) {
 /**
  * handle :wq and :x by writing the focused buffer then quitting unless deferred.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from write or quit.
  */
-static ExecStatus cmd_write_quit(const ExCmdCtx* context) {
+static ExecStatus cmd_write_quit(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     bool deferred = false;
     ExecStatus status = write_focused(context, true, &deferred);
     if (status != STATUS_OK || deferred) {
@@ -740,10 +766,12 @@ static ExecStatus cmd_write_quit(const ExCmdCtx* context) {
 /**
  * handle :wqa and :xa by saving all named dirty buffers then quitting.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on exit, or a save or unsaved-changes error.
  */
-static ExecStatus cmd_write_quit_all(const ExCmdCtx* context) {
+static ExecStatus cmd_write_quit_all(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     TRY(write_all(context->workspace, context->scratch, context->command->bang));
     if (!ws_try_quit(context->workspace, context->command->bang)) {
         ws_set_error(context->workspace, "unsaved changes: use :wqa! to quit");
@@ -755,10 +783,12 @@ static ExecStatus cmd_write_quit_all(const ExCmdCtx* context) {
 /**
  * handle :b and :buffer by switching the focused view to the resolved buffer.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or a buffer lookup error.
  */
-static ExecStatus cmd_buffer(const ExCmdCtx* context) {
+static ExecStatus cmd_buffer(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     if (context->command->arg_count == 0) {
         return STATUS_OK;
     }
@@ -770,10 +800,12 @@ static ExecStatus cmd_buffer(const ExCmdCtx* context) {
 /**
  * handle :bn and :bnext by cycling forward through open buffers.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from ws_bind_buffer.
  */
-static ExecStatus cmd_bnext(const ExCmdCtx* context) {
+static ExecStatus cmd_bnext(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     BufferId current = ws_focused_view_const(context->workspace)->buffer;
     BufferId next = ws_buffer_cycle(context->workspace, current, true);
     return ws_bind_buffer(context->workspace, session_focus(context->workspace->session), next);
@@ -782,10 +814,12 @@ static ExecStatus cmd_bnext(const ExCmdCtx* context) {
 /**
  * handle :bp and :bprev by cycling backward through open buffers.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from ws_bind_buffer.
  */
-static ExecStatus cmd_bprev(const ExCmdCtx* context) {
+static ExecStatus cmd_bprev(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     BufferId current = ws_focused_view_const(context->workspace)->buffer;
     BufferId prev = ws_buffer_cycle(context->workspace, current, false);
     return ws_bind_buffer(context->workspace, session_focus(context->workspace->session), prev);
@@ -794,10 +828,12 @@ static ExecStatus cmd_bprev(const ExCmdCtx* context) {
 /**
  * handle :bd and :bdelete by closing the focused or targeted buffer.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or a lookup or dirty-buffer error.
  */
-static ExecStatus cmd_bdelete(const ExCmdCtx* context) {
+static ExecStatus cmd_bdelete(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     Workspace* workspace = context->workspace;
     BufferId target = ws_focused_view_const(workspace)->buffer;
     if (context->command->arg_count == 1U) {
@@ -846,50 +882,60 @@ static ExecStatus open_split(const ExCmdCtx* context, bool vertical) {
 /**
  * handle :vs and :vsplit commands.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from open_split.
  */
-static ExecStatus cmd_vsplit(const ExCmdCtx* context) {
+static ExecStatus cmd_vsplit(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return open_split(context, true);
 }
 
 /**
  * handle :sp and :split commands.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from open_split.
  */
-static ExecStatus cmd_split(const ExCmdCtx* context) {
+static ExecStatus cmd_split(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return open_split(context, false);
 }
 
 /**
  * close every split except the currently focused view.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from ws_only.
  */
-static ExecStatus cmd_only(const ExCmdCtx* context) {
+static ExecStatus cmd_only(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return ws_only(context->workspace, session_focus(context->workspace->session));
 }
 
 /**
  * delegate :set option updates to the declarative option module.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from ex_option_set.
  */
-static ExecStatus cmd_set(const ExCmdCtx* context) {
+static ExecStatus cmd_set(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return ex_option_set(context->workspace, context->command->args, context->command->arg_count);
 }
 
 /**
  * bind a key sequence to an action or ex command string.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or a parse or lookup error.
  */
-static ExecStatus cmd_map(const ExCmdCtx* context) {
+static ExecStatus cmd_map(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     Workspace* workspace = context->workspace;
     const ByteSlice* args = context->command->args;
     KeymapId base_map = KEYMAP_NORMAL;
@@ -917,10 +963,12 @@ static ExecStatus cmd_map(const ExCmdCtx* context) {
 /**
  * remove an existing key binding from the specified keymap mode.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or an invalid or not-found error.
  */
-static ExecStatus cmd_unmap(const ExCmdCtx* context) {
+static ExecStatus cmd_unmap(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     Workspace* workspace = context->workspace;
     const ByteSlice* args = context->command->args;
     KeymapId base_map = KEYMAP_NORMAL;
@@ -944,10 +992,12 @@ static ExecStatus cmd_unmap(const ExCmdCtx* context) {
 /**
  * load a theme preset or override a single palette slot color.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or STATUS_ERR_INVALID on unknown preset, slot, or color.
  */
-static ExecStatus cmd_palette(const ExCmdCtx* context) {
+static ExecStatus cmd_palette(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     Workspace* workspace = context->workspace;
     const ExCommand* command = context->command;
     if (command->arg_count == 1U) {
@@ -986,10 +1036,12 @@ static ExecStatus cmd_palette(const ExCmdCtx* context) {
 /**
  * load a named color theme preset into the workspace.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or STATUS_ERR_INVALID for an unknown preset.
  */
-static ExecStatus cmd_theme(const ExCmdCtx* context) {
+static ExecStatus cmd_theme(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     if (!theme_load_preset(context->workspace->theme, context->command->args[0])) {
         ws_set_error(context->workspace, "unknown theme");
         return STATUS_ERR_INVALID;
@@ -1007,10 +1059,12 @@ static ExecStatus cmd_theme(const ExCmdCtx* context) {
 /**
  * dispatch file-tree ex commands to the tree module.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from tree_command.
  */
-static ExecStatus cmd_tree(const ExCmdCtx* context) {
+static ExecStatus cmd_tree(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return tree_command(
         context->workspace, context->scratch, context->command->name, context->command->args,
         context->command->arg_count
@@ -1020,10 +1074,12 @@ static ExecStatus cmd_tree(const ExCmdCtx* context) {
 /**
  * open the fuzzy file picker rooted at the workspace or supplied directory.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return success on success, or a directory open error.
  */
-static ExecStatus cmd_files(const ExCmdCtx* context) {
+static ExecStatus cmd_files(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     Workspace* workspace = context->workspace;
     ByteSlice root = slice_empty();
     if (context->command->arg_count == 1U) {
@@ -1047,10 +1103,12 @@ static ExecStatus cmd_files(const ExCmdCtx* context) {
 /**
  * open the interactive buffer list picker.
  *
+ * @param user_data unused callback context for built-in commands.
  * @param context active command context.
  * @return status from picker_open_buffers.
  */
-static ExecStatus cmd_buffers(const ExCmdCtx* context) {
+static ExecStatus cmd_buffers(void* user_data, const ExCmdCtx* context) {
+    static_cast(void, user_data);
     return picker_open_buffers(context->workspace);
 }
 
@@ -1310,34 +1368,69 @@ static constexpr u32 COMMAND_SPEC_COUNT =
     static_cast(u32, sizeof(COMMAND_SPECS) / sizeof(COMMAND_SPECS[0]));
 
 /**
- * find a command registry entry by primary name or alias.
+ * convert an optional C string literal into a byte slice.
  *
- * @param name command token slice.
- * @return matching spec pointer, or nullptr when unregistered.
+ * @param text zero-terminated string pointer, or null.
+ * @return byte slice viewing text, or an empty slice when null.
  */
-static const ExCommandSpec* find_command(ByteSlice name) {
-    for (u32 index = 0; index < COMMAND_SPEC_COUNT; index += 1U) {
-        const ExCommandSpec* spec = &COMMAND_SPECS[index];
-        if (slice_eq(name, slice_from_cstr(spec->name))) {
-            return spec;
-        }
-        bool has_alias = spec->alias != nullptr;
-        if (has_alias && slice_eq(name, slice_from_cstr(spec->alias))) {
-            return spec;
-        }
+static ByteSlice opt_slice(const char* text) {
+    if (text == nullptr) {
+        return slice_empty();
     }
-    return nullptr;
+    return slice_from_cstr(text);
+}
+
+/**
+ * publish a command usage string or a generic fallback when usage is empty.
+ *
+ * @param workspace active editor workspace.
+ * @param spec command snapshot whose usage string is reported.
+ */
+static void report_cmd_usage(Workspace* workspace, const CmdView* spec) {
+    if (spec->usage.len > 0U) {
+        ws_post_error(workspace, spec->usage);
+        return;
+    }
+    ws_set_error(workspace, "invalid command arguments");
+}
+
+/**
+ * register all built-in ex commands in the supplied command registry.
+ *
+ * @param registry non-null command registry handle.
+ * @return success status STATUS_OK, or a conflict, overflow, or allocation error.
+ */
+[[nodiscard]] ExecStatus ex_register_builtins(CommandRegistry* registry) {
+    for (u32 index = 0U; index < COMMAND_SPEC_COUNT; index += 1U) {
+        const ExCommandSpec* item = &COMMAND_SPECS[index];
+        CmdSpec spec = {
+            .name = opt_slice(item->name),
+            .alias = opt_slice(item->alias),
+            .min_args = item->min_args,
+            .max_args = item->max_args,
+            .flags = item->flags,
+            .filter_kind = item->filter_kind,
+            .usage = opt_slice(item->usage),
+            .complete_kind = item->complete,
+            .run = item->run,
+            .context = nullptr,
+            .is_dynamic = false,
+        };
+        TRY(cmd_reg_add(registry, &spec));
+    }
+    return STATUS_OK;
 }
 
 /**
  * report whether name identifies a shell filter ex command.
  *
+ * @param workspace active editor workspace owning the command registry.
  * @param name parsed command name slice.
  * @param out_kind destination receiving the matching filter kind.
  * @return true when name maps to pipe, insert-output, or append-output.
  */
-bool ex_cmd_filter_kind(ByteSlice name, FilterKind* out_kind) {
-    const ExCommandSpec* spec = find_command(name);
+bool ex_cmd_filter_kind(const Workspace* workspace, ByteSlice name, FilterKind* out_kind) {
+    const CmdView* spec = cmd_reg_find(ws_commands_const(workspace), name);
     if (spec == nullptr || (spec->flags & EX_CMD_FILTER) == 0U) {
         return false;
     }
@@ -1358,19 +1451,19 @@ bool ex_cmd_filter_kind(ByteSlice name, FilterKind* out_kind) {
     Arena* scratch,
     const ExCommand* command
 ) {
-    const ExCommandSpec* spec = find_command(command->name);
+    const CmdView* spec = cmd_reg_find(ws_commands_const(workspace), command->name);
     if (spec == nullptr || spec->run == nullptr) {
         ws_set_error(workspace, "unknown command");
         return STATUS_ERR_INVALID;
     }
     bool allow_bang = (spec->flags & EX_CMD_ALLOW_BANG) != 0U;
     if (command->bang && !allow_bang) {
-        ws_set_error(workspace, spec->usage);
+        report_cmd_usage(workspace, spec);
         return STATUS_ERR_INVALID;
     }
     if ((spec->flags & EX_CMD_CHECK_ARGC) != 0U) {
         if (command->arg_count < spec->min_args || command->arg_count > spec->max_args) {
-            ws_set_error(workspace, spec->usage);
+            report_cmd_usage(workspace, spec);
             return STATUS_ERR_INVALID;
         }
     }
@@ -1379,7 +1472,7 @@ bool ex_cmd_filter_kind(ByteSlice name, FilterKind* out_kind) {
         .scratch = scratch,
         .command = command,
     };
-    return spec->run(&context);
+    return spec->run(spec->context, &context);
 }
 
 /**
@@ -1389,20 +1482,20 @@ bool ex_cmd_filter_kind(ByteSlice name, FilterKind* out_kind) {
  * @return success on success, or an OOM error.
  */
 [[nodiscard]] ExecStatus ex_cmd_complete_name(const ExCompleteCtx* context) {
-    for (u32 index = 0; index < COMMAND_SPEC_COUNT; index += 1U) {
-        const ExCommandSpec* spec = &COMMAND_SPECS[index];
-        ByteSlice name = slice_from_cstr(spec->name);
-        if (slice_starts_with(name, context->prefix)) {
-            TRY(ex_cand_push(context->list, context->frame, name));
-        }
-        if (spec->alias != nullptr) {
-            ByteSlice alias = slice_from_cstr(spec->alias);
-            if (slice_starts_with(alias, context->prefix)) {
-                TRY(ex_cand_push(context->list, context->frame, alias));
-            }
-        }
+    const CommandRegistry* reg = ws_commands_const(context->workspace);
+    u32 room = context->list->capacity - context->list->count;
+    if (room == 0U) {
+        return STATUS_OK;
     }
-    ex_sort_slices(context->list->items, context->list->count);
+    u64 bytes = static_cast(u64, room) * static_cast(u64, sizeof(ByteSlice));
+    void* raw = nullptr;
+    TRY(arena_alloc(context->frame, bytes, 8U, &raw));
+    ByteSlice* matches = static_cast(ByteSlice*, raw);
+    u32 count = 0U;
+    TRY(cmd_reg_match_prefix(reg, context->prefix, matches, room, &count));
+    for (u32 index = 0U; index < count; index += 1U) {
+        TRY(ex_cand_push(context->list, context->frame, matches[index]));
+    }
     return STATUS_OK;
 }
 
@@ -1623,11 +1716,11 @@ static ExecStatus complete_lang_arg(const ExCompleteCtx* context, ByteSlice name
     if (name.len > 0 && name.ptr[name.len - 1U] == '!') {
         name = slice_take(name, name.len - 1U);
     }
-    const ExCommandSpec* spec = find_command(name);
+    const CmdView* spec = cmd_reg_find(ws_commands_const(context->workspace), name);
     if (spec == nullptr) {
         return STATUS_OK;
     }
-    switch (spec->complete) {
+    switch (spec->complete_kind) {
     case EX_ARG_NONE:
         return STATUS_OK;
     case EX_ARG_PATH:
