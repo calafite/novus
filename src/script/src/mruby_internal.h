@@ -28,6 +28,7 @@ struct ScriptVm {
     struct RClass* view_cls;
     struct RClass* sel_cls;
     struct RClass* event_cls;
+    struct RClass* plugin_cls;
     ScriptCallback* callbacks;
     u32 cb_count;
     u32 cb_cap;

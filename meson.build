@@ -490,6 +490,8 @@ novus_editor = static_library(
         'src/editor/src/grammar_install.c',
         'src/editor/src/lsp_bridge.c',
         'src/editor/src/lsp_cmd.c',
+        'src/editor/src/plugin_cmd.c',
+        'src/editor/src/plugin_mgr.c',
         'src/editor/src/script_bridge.c',
         'src/editor/src/script_hooks.c',
         'src/editor/src/githunk.c',
@@ -1095,6 +1097,12 @@ if mruby_dep.found()
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
     )
     test('script', test_script)
+    test_plugins = executable(
+        'test_plugins',
+        ['tests/unit/test_plugins.c'],
+        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
+    )
+    test('plugins', test_plugins)
 else
     test_script_off = executable(
         'test_script_off',

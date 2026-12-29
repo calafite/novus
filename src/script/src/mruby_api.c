@@ -850,12 +850,14 @@ void script_init_api(ScriptVm* vm) {
     struct RClass* sel_cls = mrb_define_class_under(mrb, mod, "Selection", mrb->object_class);
     struct RClass* view_cls = mrb_define_class_under(mrb, mod, "View", mrb->object_class);
     struct RClass* event_cls = mrb_define_class_under(mrb, mod, "Event", mrb->object_class);
+    struct RClass* plugin_cls = mrb_define_class_under(mrb, mod, "Plugin", mrb->object_class);
 
     vm->novus_mod = mod;
     vm->buffer_cls = buf_cls;
     vm->sel_cls = sel_cls;
     vm->view_cls = view_cls;
     vm->event_cls = event_cls;
+    vm->plugin_cls = plugin_cls;
 
     define_mod_fns(mrb, mod);
     script_init_host_api(vm);

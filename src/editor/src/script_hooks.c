@@ -14,6 +14,7 @@
 #include "ex_internal.h"
 #include "keymap.h"
 #include "picker.h"
+#include "plugin_mgr.h"
 #include "script/script.h"
 #include "script/script_port.h"
 #include "workspace_internal.h"
@@ -198,6 +199,15 @@ static void free_map_node(Allocator allocator, ScriptMapNode* node) {
     bridge->next_map_id += 1U;
     node->next = bridge->maps;
     bridge->maps = node;
+    u32 active_id = plugin_mgr_active_id(bridge->plugins);
+    if (active_id != 0U) {
+        ExecStatus track_st = plugin_mgr_track_map(bridge->plugins, active_id, node->id);
+        if (track_st != STATUS_OK) {
+            node->callback_id = 0U;
+            script_bridge_unmap_key(context, node->id);
+            return track_st;
+        }
+    }
     *out_map_id = node->id;
     return STATUS_OK;
 }

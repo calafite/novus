@@ -16,6 +16,7 @@
 #include "core/types.h"
 #include "ex.h"
 #include "ex_internal.h"
+#include "plugin_mgr.h"
 #include "script/script.h"
 #include "script/script_port.h"
 #include "selection/selection.h"
@@ -604,6 +605,13 @@ static ExecStatus bridge_reg_cmd(void* context, ByteSlice name, u32 callback_id)
     if (bridge == nullptr || name.len == 0U) {
         return STATUS_ERR_INVALID;
     }
+    u32 active_id = plugin_mgr_active_id(bridge->plugins);
+    ScriptCmdNode* existing = find_cmd_node(bridge, name);
+    if (existing != nullptr && existing->owner_id != 0U) {
+        if (existing->owner_id != active_id) {
+            return STATUS_ERR_CONFLICT;
+        }
+    }
     CmdSpec spec = {
         .name = name,
         .flags = EX_CMD_RAW_TAIL,
@@ -612,7 +620,6 @@ static ExecStatus bridge_reg_cmd(void* context, ByteSlice name, u32 callback_id)
         .is_dynamic = true,
     };
     TRY(cmd_reg_replace(workspace->commands, &spec));
-    ScriptCmdNode* existing = find_cmd_node(bridge, name);
     if (existing != nullptr) {
         u32 old_id = existing->callback_id;
         existing->callback_id = callback_id;
@@ -625,12 +632,17 @@ static ExecStatus bridge_reg_cmd(void* context, ByteSlice name, u32 callback_id)
     if (status == STATUS_OK) {
         status = byte_buffer_append(node->name, name);
     }
+    if (status == STATUS_OK && active_id != 0U) {
+        status = plugin_mgr_track_cmd(bridge->plugins, active_id, name);
+    }
     if (status != STATUS_OK) {
+        static_cast(void, cmd_reg_remove(workspace->commands, name));
         byte_buffer_destroy(node->name);
         allocator_delete(bridge->allocator, ScriptCmdNode, node);
         return status;
     }
     node->callback_id = callback_id;
+    node->owner_id = active_id;
     node->next = bridge->cmds;
     bridge->cmds = node;
     return STATUS_OK;
@@ -666,6 +678,13 @@ static ExecStatus bridge_sub_event(void* context, ByteSlice event_name, u32 call
         .name = "script",
     };
     ExecStatus status = ws_bus_subscribe(workspace->bus, observer, &node->sub_id);
+    u32 active_id = plugin_mgr_active_id(bridge->plugins);
+    if (status == STATUS_OK && active_id != 0U) {
+        status = plugin_mgr_track_evt(bridge->plugins, active_id, node->sub_id);
+        if (status != STATUS_OK) {
+            ws_bus_unsubscribe(workspace->bus, node->sub_id);
+        }
+    }
     if (status != STATUS_OK) {
         allocator_delete(bridge->allocator, ScriptEvtNode, node);
         return status;
@@ -779,16 +798,25 @@ static ScriptPort build_script_port(Workspace* workspace) {
             .open_scratch = bridge_open_scratch,
             .open_picker = script_bridge_open_picker,
         },
+        .plugin = {
+            .begin = plugin_mgr_begin,
+            .end = plugin_mgr_end,
+            .require_rel = plugin_mgr_req_rel,
+            .add_unload = plugin_mgr_add_unload,
+            .set_option = plugin_mgr_set_opt,
+            .get_option = plugin_mgr_get_opt,
+            .set_named_opt = plugin_mgr_set_named,
+        },
     };
 }
 
 /**
- * lazily allocate workspace->script and its embedded ScriptVm on first use.
+ * lazily allocate workspace->script, its PluginManager, and its embedded ScriptVm.
  *
  * @param workspace non-null workspace handle.
  * @return success status STATUS_OK, or an allocation error.
  */
-static ExecStatus ensure_bridge(Workspace* workspace) {
+[[nodiscard]] ExecStatus script_ensure_bridge(Workspace* workspace) {
     if (workspace->script != nullptr) {
         return STATUS_OK;
     }
@@ -796,14 +824,72 @@ static ExecStatus ensure_bridge(Workspace* workspace) {
     TRY(allocator_new(workspace->allocator, ScriptBridge, &bridge));
     bridge->allocator = workspace->allocator;
     bridge->next_map_id = 1U;
-    workspace->script = bridge;
-    ExecStatus status =
-        script_vm_create(workspace->allocator, build_script_port(workspace), &bridge->vm);
+    ExecStatus status = plugin_mgr_create(workspace->allocator, &bridge->plugins);
     if (status != STATUS_OK) {
+        allocator_delete(workspace->allocator, ScriptBridge, bridge);
+        return status;
+    }
+    workspace->script = bridge;
+    status = script_vm_create(workspace->allocator, build_script_port(workspace), &bridge->vm);
+    if (status != STATUS_OK) {
+        plugin_mgr_destroy(bridge->plugins);
         allocator_delete(workspace->allocator, ScriptBridge, bridge);
         workspace->script = nullptr;
     }
     return status;
+}
+
+/**
+ * remove a dynamic script command, unlink its node, and release its VM callback root.
+ *
+ * @param workspace non-null workspace handle.
+ * @param name primary command name slice to remove.
+ */
+void script_cmd_remove(Workspace* workspace, ByteSlice name) {
+    ScriptBridge* bridge = workspace->script;
+    if (bridge == nullptr) {
+        return;
+    }
+    ScriptCmdNode** link = &bridge->cmds;
+    while (*link != nullptr && !slice_eq(byte_buffer_slice((*link)->name), name)) {
+        link = &(*link)->next;
+    }
+    ScriptCmdNode* node = *link;
+    if (node == nullptr) {
+        return;
+    }
+    *link = node->next;
+    static_cast(void, cmd_reg_remove(workspace->commands, name));
+    script_vm_release_callback(bridge->vm, node->callback_id);
+    byte_buffer_destroy(node->name);
+    allocator_delete(bridge->allocator, ScriptCmdNode, node);
+}
+
+/**
+ * unsubscribe a script event hook, unlink its node, and release its VM callback root.
+ *
+ * @param workspace non-null workspace handle.
+ * @param sub_id workspace bus subscription identifier to remove.
+ */
+void script_event_remove(Workspace* workspace, u32 sub_id) {
+    ScriptBridge* bridge = workspace->script;
+    if (bridge == nullptr || sub_id == 0U) {
+        return;
+    }
+    ScriptEvtNode** link = &bridge->events;
+    while (*link != nullptr && (*link)->sub_id != sub_id) {
+        link = &(*link)->next;
+    }
+    ScriptEvtNode* node = *link;
+    if (node == nullptr) {
+        return;
+    }
+    *link = node->next;
+    if (workspace->bus != nullptr) {
+        ws_bus_unsubscribe(workspace->bus, node->sub_id);
+    }
+    script_vm_release_callback(bridge->vm, node->callback_id);
+    allocator_delete(bridge->allocator, ScriptEvtNode, node);
 }
 
 /**
@@ -819,7 +905,7 @@ static ExecStatus cmd_eval(void* user_data, const ExCmdCtx* context) {
         ws_set_error(workspace, "usage: :eval <ruby>");
         return STATUS_ERR_INVALID;
     }
-    TRY(ensure_bridge(workspace));
+    TRY(script_ensure_bridge(workspace));
     return script_vm_eval(workspace->script->vm, context->command->args[0]);
 }
 
@@ -832,12 +918,11 @@ static ExecStatus cmd_eval(void* user_data, const ExCmdCtx* context) {
  */
 static ExecStatus cmd_ruby_load(void* user_data, const ExCmdCtx* context) {
     Workspace* workspace = static_cast(Workspace*, user_data);
-    TRY(ensure_bridge(workspace));
-    return script_vm_load_file(workspace->script->vm, context->scratch, context->command->args[0]);
+    return plugin_mgr_load_path(workspace, context->scratch, context->command->args[0]);
 }
 
 /**
- * register :eval and :ruby-load commands on registry bound to workspace.
+ * register :eval, :ruby-load, and plugin management commands on registry.
  *
  * @param registry non-null command registry handle.
  * @param workspace non-null workspace handle bound to the script commands.
@@ -867,7 +952,8 @@ static ExecStatus cmd_ruby_load(void* user_data, const ExCmdCtx* context) {
         .context = workspace,
         .is_dynamic = false,
     };
-    return cmd_reg_add(registry, &load_spec);
+    TRY(cmd_reg_add(registry, &load_spec));
+    return plugin_cmds_register(registry, workspace);
 }
 
 /**
@@ -901,45 +987,10 @@ void script_bridge_destroy(Workspace* workspace) {
         cmd_node = next;
     }
 
+    plugin_mgr_destroy(bridge->plugins);
+    bridge->plugins = nullptr;
     script_maps_destroy(bridge);
     script_vm_destroy(bridge->vm);
     bridge->vm = nullptr;
     allocator_delete(bridge->allocator, ScriptBridge, bridge);
-}
-
-/**
- * load $XDG_CONFIG_HOME/novus/init.rb or ~/.config/novus/init.rb when present.
- *
- * @param workspace non-null workspace handle.
- * @param scratch temporary arena used for path resolution and file reads.
- * @return success status STATUS_OK, or an allocation or script error.
- */
-[[nodiscard]] ExecStatus script_bridge_load_init(Workspace* workspace, Arena* scratch) {
-    assert(workspace != nullptr);
-    assert(scratch != nullptr);
-    if (!script_supported()) {
-        return STATUS_OK;
-    }
-    ByteBuffer* path = nullptr;
-    TRY(byte_buffer_create(workspace->allocator, 0U, &path));
-    ExecStatus status = fs_config_dir(path);
-    if (status == STATUS_ERR_NOT_FOUND) {
-        byte_buffer_destroy(path);
-        return STATUS_OK;
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(path, SLICE_LIT("init.rb"));
-    }
-    FsKind kind = FS_KIND_NONE;
-    if (status == STATUS_OK) {
-        status = fs_path_kind(scratch, byte_buffer_slice(path), &kind);
-    }
-    if (status == STATUS_OK && kind == FS_KIND_FILE) {
-        status = ensure_bridge(workspace);
-        if (status == STATUS_OK) {
-            status = script_vm_load_file(workspace->script->vm, scratch, byte_buffer_slice(path));
-        }
-    }
-    byte_buffer_destroy(path);
-    return status;
 }

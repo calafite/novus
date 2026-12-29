@@ -17,6 +17,7 @@
 #include "lsp/host.h"
 #include "lsp/lsp.h"
 #include "overlay.h"
+#include "script_bridge.h"
 #include "session.h"
 #include "syntax/lex.h"
 #include "syntax/syntax.h"
@@ -28,7 +29,7 @@
 static constexpr u32 U64_MAX_DIGITS = 20U;
 static const char INSPECT_TITLE[] = "*inspect*";
 static const char INSPECT_USAGE[] =
-    "usage: :inspect [all|buffers|commands|bus|overlays|lsp|grammars]";
+    "usage: :inspect [all|buffers|commands|bus|overlays|lsp|grammars|plugins]";
 
 typedef enum : u8 {
     INSPECT_ALL = 0,
@@ -38,6 +39,7 @@ typedef enum : u8 {
     INSPECT_OVERLAYS,
     INSPECT_LSP,
     INSPECT_GRAMMARS,
+    INSPECT_PLUGINS,
 } InspectSection;
 
 typedef struct {
@@ -173,6 +175,10 @@ static bool parse_section(const ExCommand* command, InspectSection* out_section)
     }
     if (slice_eq(arg, SLICE_LIT("grammars"))) {
         *out_section = INSPECT_GRAMMARS;
+        return true;
+    }
+    if (slice_eq(arg, SLICE_LIT("plugins"))) {
+        *out_section = INSPECT_PLUGINS;
         return true;
     }
     return false;
@@ -545,6 +551,16 @@ static const char* server_state_name(LspServerState state) {
 }
 
 /**
+ * format the Ruby plugins section into the report buffer.
+ *
+ * @param state snapshot state providing workspace and output buffer.
+ * @return success status STATUS_OK, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus format_plugins(const InspectState* state) {
+    return script_bridge_format_plugins(state->workspace, state->out);
+}
+
+/**
  * render the requested section or all sections into state->out.
  *
  * @param state snapshot state providing workspace, scratch arena, and output buffer.
@@ -564,7 +580,9 @@ static const char* server_state_name(LspServerState state) {
         TRY(put_cstr(state->out, "\n"));
         TRY(format_lsp(state));
         TRY(put_cstr(state->out, "\n"));
-        return format_grammars(state);
+        TRY(format_grammars(state));
+        TRY(put_cstr(state->out, "\n"));
+        return format_plugins(state);
     case INSPECT_BUFFERS:
         return format_buffers(state);
     case INSPECT_COMMANDS:
@@ -577,6 +595,8 @@ static const char* server_state_name(LspServerState state) {
         return format_lsp(state);
     case INSPECT_GRAMMARS:
         return format_grammars(state);
+    case INSPECT_PLUGINS:
+        return format_plugins(state);
     }
     return STATUS_OK;
 }

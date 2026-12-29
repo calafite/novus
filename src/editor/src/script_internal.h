@@ -9,6 +9,7 @@
 #include "core/byte_buffer.h"
 #include "core/types.h"
 #include "keymap.h"
+#include "plugin_mgr.h"
 #include "script/script.h"
 #include "script/script_port.h"
 #include "workspace.h"
@@ -18,6 +19,7 @@ typedef struct ScriptCmdNode {
     struct ScriptCmdNode* next;
     ByteBuffer* name;
     u32 callback_id;
+    u32 owner_id;
 } ScriptCmdNode;
 
 typedef struct ScriptEvtNode {
@@ -43,11 +45,36 @@ typedef struct ScriptMapNode {
 typedef struct ScriptBridge {
     Allocator allocator;
     ScriptVm* vm;
+    PluginManager* plugins;
     ScriptCmdNode* cmds;
     ScriptEvtNode* events;
     ScriptMapNode* maps;
     u32 next_map_id;
 } ScriptBridge;
+
+/**
+ * lazily allocate workspace->script, its PluginManager, and its embedded ScriptVm.
+ *
+ * @param workspace non-null workspace handle.
+ * @return success status STATUS_OK, or an allocation error.
+ */
+[[nodiscard]] ExecStatus script_ensure_bridge(Workspace* workspace);
+
+/**
+ * remove a dynamic script command, unlink its node, and release its VM callback root.
+ *
+ * @param workspace non-null workspace handle.
+ * @param name primary command name slice to remove.
+ */
+void script_cmd_remove(Workspace* workspace, ByteSlice name);
+
+/**
+ * unsubscribe a script event hook, unlink its node, and release its VM callback root.
+ *
+ * @param workspace non-null workspace handle.
+ * @param sub_id workspace bus subscription identifier to remove.
+ */
+void script_event_remove(Workspace* workspace, u32 sub_id);
 
 /**
  * bind a mode and key chord to an ex command or Ruby callback, saving prior state.

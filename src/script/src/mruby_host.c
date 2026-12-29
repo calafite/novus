@@ -13,8 +13,10 @@
 
 #include <mruby.h>
 #include <mruby/array.h>
+#include <mruby/error.h>
 #include <mruby/hash.h>
 #include <mruby/string.h>
+#include <mruby/variable.h>
 
 /**
  * extract a byte slice from a Ruby Symbol or String value.
@@ -367,17 +369,419 @@ static mrb_value rb_pick(mrb_state* mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
+typedef struct {
+    mrb_value block;
+    mrb_value plugin_obj;
+} PluginBodyCtx;
+
 /**
- * register command, event, keymap, and picker host methods on the Novus module.
+ * read the non-negative @id integer instance variable from a plugin wrapper.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param self plugin wrapper object owning @id.
+ * @return extracted u32 plugin identifier, or zero when invalid.
+ */
+static u32 plugin_id_of(mrb_state* mrb, mrb_value self) {
+    mrb_value id_val = mrb_iv_get(mrb, self, mrb_intern_lit(mrb, "@id"));
+    if (!mrb_integer_p(id_val)) {
+        return 0U;
+    }
+    mrb_int raw = mrb_integer(id_val);
+    if (raw <= 0 || raw > static_cast(mrb_int, UINT32_MAX)) {
+        return 0U;
+    }
+    return static_cast(u32, raw);
+}
+
+/**
+ * encode a Ruby option value into a borrowed byte slice, pinning any new String.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param value boolean, string, or stringifiable Ruby value.
+ * @param out_slice non-null output receiving the encoded bytes.
+ * @return value holding the backing storage for out_slice.
+ */
+static mrb_value encode_opt_val(mrb_state* mrb, mrb_value value, ByteSlice* out_slice) {
+    if (mrb_true_p(value)) {
+        *out_slice = SLICE_LIT("true");
+        return value;
+    }
+    if (mrb_false_p(value)) {
+        *out_slice = SLICE_LIT("false");
+        return value;
+    }
+    mrb_value str_val = mrb_obj_as_string(mrb, value);
+    *out_slice = slice_from_mrb(RSTRING_PTR(str_val), RSTRING_LEN(str_val));
+    return str_val;
+}
+
+/**
+ * format an exception object into a Ruby String without leaving mrb->exc set.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param exc_val exception object to render.
+ * @return formatted string value describing the exception.
+ */
+static mrb_value format_exc_str(mrb_state* mrb, mrb_value exc_val) {
+    mrb_value text = mrb_funcall(mrb, exc_val, "to_s", 0);
+    if (mrb->exc != nullptr) {
+        mrb->exc = nullptr;
+        text = mrb_inspect(mrb, exc_val);
+    }
+    if (mrb->exc != nullptr || !mrb_string_p(text)) {
+        mrb->exc = nullptr;
+        return mrb_str_new_cstr(mrb, "ruby error");
+    }
+    return text;
+}
+
+/**
+ * invoke a Novus.plugin definition block under mrb_protect_error.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to PluginBodyCtx carrying block and plugin object.
+ * @return block return value.
+ */
+static mrb_value plugin_call_body(mrb_state* mrb, void* user_data) {
+    PluginBodyCtx* ctx = reinterpret_cast(PluginBodyCtx*, user_data);
+    return mrb_yield_argv(mrb, ctx->block, 1, &ctx->plugin_obj);
+}
+
+/**
+ * parse optional version and description from positional args or a metadata hash.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param arg1 optional version String or Hash containing version/description.
+ * @param arg2 optional description String.
+ * @param out_ver non-null output receiving the borrowed version slice.
+ * @param out_desc non-null output receiving the borrowed description slice.
+ * @return true when arguments conform to a supported Novus.plugin signature.
+ */
+static bool parse_plugin_meta(
+    mrb_state* mrb,
+    mrb_value arg1,
+    mrb_value arg2,
+    ByteSlice* out_ver,
+    ByteSlice* out_desc
+) {
+    *out_ver = SLICE_LIT("0.0.0");
+    *out_desc = slice_empty();
+    if (mrb_hash_p(arg1)) {
+        if (!hash_read_str(mrb, arg1, "version", false, out_ver)) {
+            return false;
+        }
+        if (out_ver->len == 0U) {
+            *out_ver = SLICE_LIT("0.0.0");
+        }
+        return hash_read_str(mrb, arg1, "description", false, out_desc);
+    }
+    if (!mrb_nil_p(arg1)) {
+        if (!mrb_string_p(arg1)) {
+            return false;
+        }
+        *out_ver = slice_from_mrb(RSTRING_PTR(arg1), RSTRING_LEN(arg1));
+    }
+    if (!mrb_nil_p(arg2)) {
+        if (!mrb_string_p(arg2)) {
+            return false;
+        }
+        *out_desc = slice_from_mrb(RSTRING_PTR(arg2), RSTRING_LEN(arg2));
+    }
+    return true;
+}
+
+/**
+ * implement Novus.plugin(name, version = '0.0.0', description = '') { |p| ... }.
+ *
+ * rolls back every command, event hook, and keymap registered inside the block
+ * if the block raises any Ruby exception.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param self receiver module object.
+ * @return initialized Novus::Plugin object on success.
+ */
+static mrb_value rb_plugin(mrb_state* mrb, mrb_value self) {
+    static_cast(void, self);
+    const char* name_raw = nullptr;
+    mrb_int name_len = 0;
+    mrb_value arg1 = mrb_nil_value();
+    mrb_value arg2 = mrb_nil_value();
+    mrb_value block = mrb_nil_value();
+    mrb_get_args(mrb, "s|oo&", &name_raw, &name_len, &arg1, &arg2, &block);
+    if (mrb_nil_p(block)) {
+        mrb_raise(mrb, E_ARGUMENT_ERROR, "Novus.plugin requires a block");
+        return mrb_nil_value();
+    }
+    ByteSlice ver = slice_empty();
+    ByteSlice desc = slice_empty();
+    if (!parse_plugin_meta(mrb, arg1, arg2, &ver, &desc)) {
+        mrb_raise(mrb, E_ARGUMENT_ERROR, "invalid plugin metadata");
+        return mrb_nil_value();
+    }
+    ScriptPluginMeta meta = {
+        .name = slice_from_mrb(name_raw, name_len),
+        .version = ver,
+        .description = desc,
+    };
+    ScriptVm* vm = vm_from_mrb(mrb);
+    u32 plugin_id = 0U;
+    ExecStatus status = vm->port.plugin.begin(vm->port.context, &meta, &plugin_id);
+    if (status == STATUS_ERR_CONFLICT) {
+        return raise_host_error(mrb, "plugin name conflict");
+    }
+    if (status != STATUS_OK) {
+        return raise_host_error(mrb, "failed to begin plugin");
+    }
+    mrb_value args[4] = {
+        mrb_int_value(mrb, static_cast(mrb_int, plugin_id)),
+        str_from_slice(mrb, meta.name),
+        str_from_slice(mrb, meta.version),
+        str_from_slice(mrb, meta.description),
+    };
+    mrb_value plugin_obj = mrb_obj_new(mrb, vm->plugin_cls, 4, args);
+    PluginBodyCtx body_ctx = { .block = block, .plugin_obj = plugin_obj };
+    mrb_bool failed = false;
+    mrb_value outcome = mrb_protect_error(mrb, plugin_call_body, &body_ctx, &failed);
+    if (!failed && mrb->exc != nullptr) {
+        outcome = mrb_obj_value(mrb->exc);
+        mrb->exc = nullptr;
+        failed = true;
+    }
+    if (failed) {
+        mrb_value err_str = format_exc_str(mrb, outcome);
+        ByteSlice err_slice = slice_from_mrb(RSTRING_PTR(err_str), RSTRING_LEN(err_str));
+        vm->port.plugin.end(vm->port.context, plugin_id, false, err_slice);
+        mrb_exc_raise(mrb, outcome);
+        return mrb_nil_value();
+    }
+    vm->port.plugin.end(vm->port.context, plugin_id, true, slice_empty());
+    return plugin_obj;
+}
+
+/**
+ * implement Novus.plugin_option(plugin_name, key, value) for post-load configuration.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param self receiver module object.
+ * @return assigned value.
+ */
+static mrb_value rb_plugin_option(mrb_state* mrb, mrb_value self) {
+    static_cast(void, self);
+    mrb_value name_val = mrb_nil_value();
+    mrb_value key_val = mrb_nil_value();
+    mrb_value val_obj = mrb_nil_value();
+    mrb_get_args(mrb, "ooo", &name_val, &key_val, &val_obj);
+    ByteSlice name = slice_empty();
+    ByteSlice key = slice_empty();
+    if (!sym_or_str_slice(mrb, name_val, &name) || !sym_or_str_slice(mrb, key_val, &key)) {
+        mrb_raise(mrb, E_ARGUMENT_ERROR, "plugin name and option key must be strings or symbols");
+        return mrb_nil_value();
+    }
+    ByteSlice val_slice = slice_empty();
+    mrb_value pinned = encode_opt_val(mrb, val_obj, &val_slice);
+    static_cast(void, pinned);
+    ScriptVm* vm = vm_from_mrb(mrb);
+    ScriptPluginOpt opt = {
+        .name = name,
+        .key = key,
+        .value = val_slice,
+    };
+    ExecStatus status = vm->port.plugin.set_named_opt(vm->port.context, &opt);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        return raise_host_error(mrb, "unknown plugin");
+    }
+    if (status != STATUS_OK) {
+        return raise_host_error(mrb, "failed to set plugin option");
+    }
+    return val_obj;
+}
+
+/**
+ * implement require_relative(rel_path) for both Novus and Novus::Plugin.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param self receiver object.
+ * @return true on success.
+ */
+static mrb_value rb_require_rel(mrb_state* mrb, mrb_value self) {
+    static_cast(void, self);
+    const char* raw = nullptr;
+    mrb_int length = 0;
+    mrb_get_args(mrb, "s", &raw, &length);
+    ScriptVm* vm = vm_from_mrb(mrb);
+    ExecStatus status = vm->port.plugin.require_rel(vm->port.context, slice_from_mrb(raw, length));
+    if (status == STATUS_ERR_INVALID) {
+        return raise_host_error(mrb, "require_relative path invalid or escapes plugin root");
+    }
+    if (status == STATUS_ERR_NOT_FOUND) {
+        return raise_host_error(mrb, "require_relative file not found");
+    }
+    if (status != STATUS_OK) {
+        return raise_host_error(mrb, "require_relative failed");
+    }
+    return mrb_true_value();
+}
+
+/**
+ * implement Novus::Plugin#on_unload(&block).
+ *
+ * @param mrb active mruby interpreter state.
+ * @param self receiver Plugin object.
+ * @return nil.
+ */
+static mrb_value rb_plug_unload(mrb_state* mrb, mrb_value self) {
+    mrb_value block = mrb_nil_value();
+    mrb_get_args(mrb, "&", &block);
+    if (mrb_nil_p(block)) {
+        mrb_raise(mrb, E_ARGUMENT_ERROR, "on_unload requires a block");
+        return mrb_nil_value();
+    }
+    ScriptVm* vm = vm_from_mrb(mrb);
+    u32 plugin_id = plugin_id_of(mrb, self);
+    u32 callback_id = 0U;
+    if (script_store_cb(vm, block, &callback_id) != STATUS_OK) {
+        return raise_host_error(mrb, "failed to store unload callback");
+    }
+    if (vm->port.plugin.add_unload(vm->port.context, plugin_id, callback_id) != STATUS_OK) {
+        script_vm_release_callback(vm, callback_id);
+        return raise_host_error(mrb, "failed to register unload callback");
+    }
+    return mrb_nil_value();
+}
+
+/**
+ * implement Novus::Plugin#option(key, default_value).
+ *
+ * @param mrb active mruby interpreter state.
+ * @param self receiver Plugin object.
+ * @return existing option value or the newly stored default.
+ */
+static mrb_value rb_plug_opt(mrb_state* mrb, mrb_value self) {
+    mrb_value key_val = mrb_nil_value();
+    mrb_value def_val = mrb_nil_value();
+    mrb_get_args(mrb, "oo", &key_val, &def_val);
+    ByteSlice key = slice_empty();
+    if (!sym_or_str_slice(mrb, key_val, &key)) {
+        mrb_raise(mrb, E_ARGUMENT_ERROR, "option key must be a string or symbol");
+        return mrb_nil_value();
+    }
+    ScriptVm* vm = vm_from_mrb(mrb);
+    u32 plugin_id = plugin_id_of(mrb, self);
+    ByteBuffer* temp = nullptr;
+    if (byte_buffer_create(vm->allocator, 0U, &temp) != STATUS_OK) {
+        return raise_host_error(mrb, "out of memory");
+    }
+    ExecStatus status = vm->port.plugin.get_option(vm->port.context, plugin_id, key, temp);
+    if (status == STATUS_OK) {
+        ByteSlice found = byte_buffer_slice(temp);
+        mrb_value result = str_from_slice(mrb, found);
+        if (mrb_true_p(def_val) || mrb_false_p(def_val)) {
+            if (slice_eq(found, SLICE_LIT("true"))) {
+                result = mrb_true_value();
+            } else if (slice_eq(found, SLICE_LIT("false"))) {
+                result = mrb_false_value();
+            }
+        }
+        byte_buffer_destroy(temp);
+        return result;
+    }
+    byte_buffer_destroy(temp);
+    if (status != STATUS_ERR_NOT_FOUND) {
+        return raise_host_error(mrb, "failed to read plugin option");
+    }
+    ByteSlice val_slice = slice_empty();
+    mrb_value pinned = encode_opt_val(mrb, def_val, &val_slice);
+    static_cast(void, pinned);
+    if (vm->port.plugin.set_option(vm->port.context, plugin_id, key, val_slice) != STATUS_OK) {
+        return raise_host_error(mrb, "failed to set plugin option");
+    }
+    return def_val;
+}
+
+/**
+ * implement Novus::Plugin#config(key).
+ *
+ * @param mrb active mruby interpreter state.
+ * @param self receiver Plugin object.
+ * @return stored string option value, or nil when unset.
+ */
+static mrb_value rb_plug_cfg(mrb_state* mrb, mrb_value self) {
+    mrb_value key_val = mrb_nil_value();
+    mrb_get_args(mrb, "o", &key_val);
+    ByteSlice key = slice_empty();
+    if (!sym_or_str_slice(mrb, key_val, &key)) {
+        mrb_raise(mrb, E_ARGUMENT_ERROR, "option key must be a string or symbol");
+        return mrb_nil_value();
+    }
+    ScriptVm* vm = vm_from_mrb(mrb);
+    u32 plugin_id = plugin_id_of(mrb, self);
+    ByteBuffer* temp = nullptr;
+    if (byte_buffer_create(vm->allocator, 0U, &temp) != STATUS_OK) {
+        return raise_host_error(mrb, "out of memory");
+    }
+    ExecStatus status = vm->port.plugin.get_option(vm->port.context, plugin_id, key, temp);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        byte_buffer_destroy(temp);
+        return mrb_nil_value();
+    }
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(temp);
+        return raise_host_error(mrb, "failed to read plugin option");
+    }
+    mrb_value result = str_from_slice(mrb, byte_buffer_slice(temp));
+    byte_buffer_destroy(temp);
+    return result;
+}
+
+/**
+ * implement Novus::Plugin#set_option(key, value).
+ *
+ * @param mrb active mruby interpreter state.
+ * @param self receiver Plugin object.
+ * @return assigned value.
+ */
+static mrb_value rb_plug_set_opt(mrb_state* mrb, mrb_value self) {
+    mrb_value key_val = mrb_nil_value();
+    mrb_value val_obj = mrb_nil_value();
+    mrb_get_args(mrb, "oo", &key_val, &val_obj);
+    ByteSlice key = slice_empty();
+    if (!sym_or_str_slice(mrb, key_val, &key)) {
+        mrb_raise(mrb, E_ARGUMENT_ERROR, "option key must be a string or symbol");
+        return mrb_nil_value();
+    }
+    ByteSlice val_slice = slice_empty();
+    mrb_value pinned = encode_opt_val(mrb, val_obj, &val_slice);
+    static_cast(void, pinned);
+    ScriptVm* vm = vm_from_mrb(mrb);
+    u32 plugin_id = plugin_id_of(mrb, self);
+    if (vm->port.plugin.set_option(vm->port.context, plugin_id, key, val_slice) != STATUS_OK) {
+        return raise_host_error(mrb, "failed to set plugin option");
+    }
+    return val_obj;
+}
+
+/**
+ * register command, event, keymap, picker, and plugin methods on Novus.
  *
  * @param vm active scripting runtime under initialization.
  */
 void script_init_host_api(ScriptVm* vm) {
     mrb_state* mrb = vm->mrb;
     struct RClass* mod = vm->novus_mod;
+    struct RClass* pcls = vm->plugin_cls;
     mrb_define_module_function(mrb, mod, "command", rb_command, MRB_ARGS_REQ(1) | MRB_ARGS_BLOCK());
     mrb_define_module_function(mrb, mod, "on", rb_on, MRB_ARGS_REQ(1) | MRB_ARGS_BLOCK());
     mrb_define_module_function(mrb, mod, "map", rb_map, MRB_ARGS_ARG(2, 1) | MRB_ARGS_BLOCK());
     mrb_define_module_function(mrb, mod, "unmap", rb_unmap, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, mod, "pick", rb_pick, MRB_ARGS_REQ(1) | MRB_ARGS_BLOCK());
+    mrb_define_module_function(
+        mrb, mod, "plugin", rb_plugin, MRB_ARGS_ARG(1, 2) | MRB_ARGS_BLOCK()
+    );
+    mrb_define_module_function(mrb, mod, "plugin_option", rb_plugin_option, MRB_ARGS_REQ(3));
+    mrb_define_module_function(mrb, mod, "require_relative", rb_require_rel, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, pcls, "on_unload", rb_plug_unload, MRB_ARGS_BLOCK());
+    mrb_define_method(mrb, pcls, "option", rb_plug_opt, MRB_ARGS_REQ(2));
+    mrb_define_method(mrb, pcls, "config", rb_plug_cfg, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, pcls, "set_option", rb_plug_set_opt, MRB_ARGS_REQ(2));
+    mrb_define_method(mrb, pcls, "require_relative", rb_require_rel, MRB_ARGS_REQ(1));
 }

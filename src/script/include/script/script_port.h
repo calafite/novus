@@ -58,6 +58,15 @@ typedef struct {
 } ScriptKeySpec;
 
 /**
+ * metadata identifying a Ruby plugin declared with Novus.plugin.
+ */
+typedef struct {
+    ByteSlice name;
+    ByteSlice version;
+    ByteSlice description;
+} ScriptPluginMeta;
+
+/**
  * single candidate item passed from Ruby into the host fuzzy picker.
  */
 typedef struct {
@@ -130,6 +139,28 @@ typedef struct {
 } ScriptUiPort;
 
 /**
+ * named plugin option assignment passed from Ruby into the host.
+ */
+typedef struct {
+    ByteSlice name;
+    ByteSlice key;
+    ByteSlice value;
+} ScriptPluginOpt;
+
+/**
+ * plugin lifecycle, sandboxed loading, and option callbacks exposed to scripting.
+ */
+typedef struct {
+    ExecStatus (*begin)(void* context, const ScriptPluginMeta* meta, u32* out_plugin_id);
+    void (*end)(void* context, u32 plugin_id, bool ok, ByteSlice error);
+    ExecStatus (*require_rel)(void* context, ByteSlice rel_path);
+    ExecStatus (*add_unload)(void* context, u32 plugin_id, u32 callback_id);
+    ExecStatus (*set_option)(void* context, u32 plugin_id, ByteSlice key, ByteSlice value);
+    ExecStatus (*get_option)(void* context, u32 plugin_id, ByteSlice key, ByteBuffer* out_value);
+    ExecStatus (*set_named_opt)(void* context, const ScriptPluginOpt* opt);
+} ScriptPluginPort;
+
+/**
  * hexagonal adapter connecting a ScriptVm to its embedding host.
  */
 typedef struct {
@@ -138,6 +169,7 @@ typedef struct {
     ScriptViewPort view;
     ScriptHostPort host;
     ScriptUiPort ui;
+    ScriptPluginPort plugin;
 } ScriptPort;
 
 /**
@@ -196,14 +228,30 @@ typedef struct {
 }
 
 /**
- * return true when all four scripting sub-ports have every required callback bound.
+ * return true when every callback in the plugin sub-port is populated.
+ */
+[[nodiscard]] static inline bool script_plugin_valid(ScriptPluginPort port) {
+    if (port.begin == nullptr || port.end == nullptr) {
+        return false;
+    }
+    if (port.require_rel == nullptr || port.add_unload == nullptr) {
+        return false;
+    }
+    if (port.set_option == nullptr || port.get_option == nullptr) {
+        return false;
+    }
+    return port.set_named_opt != nullptr;
+}
+
+/**
+ * return true when all five scripting sub-ports have every required callback bound.
  */
 [[nodiscard]] static inline bool script_port_valid(ScriptPort port) {
     if (!script_buffer_valid(port.buffer) || !script_view_valid(port.view)) {
         return false;
     }
-    if (!script_host_valid(port.host)) {
+    if (!script_host_valid(port.host) || !script_ui_valid(port.ui)) {
         return false;
     }
-    return script_ui_valid(port.ui);
+    return script_plugin_valid(port.plugin);
 }

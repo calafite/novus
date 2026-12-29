@@ -781,6 +781,116 @@ static void stub_unmap_key(void* context, u32 map_id) {
 }
 
 /**
+ * stub plugin begin callback used in fault-allocator VM unit tests.
+ *
+ * @param context unused caller context.
+ * @param meta unused plugin metadata.
+ * @param out_id non-null output receiving dummy plugin id.
+ * @return success status STATUS_OK.
+ */
+static ExecStatus stub_plug_begin(void* context, const ScriptPluginMeta* meta, u32* out_id) {
+    static_cast(void, context);
+    static_cast(void, meta);
+    *out_id = 1U;
+    return STATUS_OK;
+}
+
+/**
+ * stub plugin end callback used in fault-allocator VM unit tests.
+ *
+ * @param context unused caller context.
+ * @param plugin_id unused plugin id.
+ * @param ok unused completion flag.
+ * @param error unused error slice.
+ */
+static void stub_plug_end(void* context, u32 plugin_id, bool ok, ByteSlice error) {
+    static_cast(void, context);
+    static_cast(void, plugin_id);
+    static_cast(void, ok);
+    static_cast(void, error);
+}
+
+/**
+ * stub relative require callback used in fault-allocator VM unit tests.
+ *
+ * @param context unused caller context.
+ * @param rel_path unused relative path.
+ * @return success status STATUS_OK.
+ */
+static ExecStatus stub_plug_req(void* context, ByteSlice rel_path) {
+    static_cast(void, context);
+    static_cast(void, rel_path);
+    return STATUS_OK;
+}
+
+/**
+ * stub unload registration callback used in fault-allocator VM unit tests.
+ *
+ * @param context unused caller context.
+ * @param plugin_id unused plugin id.
+ * @param callback_id unused callback id.
+ * @return success status STATUS_OK.
+ */
+static ExecStatus stub_plug_unload(void* context, u32 plugin_id, u32 callback_id) {
+    static_cast(void, context);
+    static_cast(void, plugin_id);
+    static_cast(void, callback_id);
+    return STATUS_OK;
+}
+
+/**
+ * stub plugin option setter used in fault-allocator VM unit tests.
+ *
+ * @param context unused caller context.
+ * @param plugin_id unused plugin id.
+ * @param key unused option key.
+ * @param value unused option value.
+ * @return success status STATUS_OK.
+ */
+static ExecStatus stub_plug_set(void* context, u32 plugin_id, ByteSlice key, ByteSlice value) {
+    static_cast(void, context);
+    static_cast(void, plugin_id);
+    static_cast(void, key);
+    static_cast(void, value);
+    return STATUS_OK;
+}
+
+/**
+ * stub plugin option getter used in fault-allocator VM unit tests.
+ *
+ * @param context unused caller context.
+ * @param plugin_id unused plugin id.
+ * @param key unused option key.
+ * @param out_value unused output buffer.
+ * @return status code STATUS_ERR_NOT_FOUND.
+ */
+static ExecStatus stub_plug_get(
+    void* context,
+    u32 plugin_id,
+    ByteSlice key,
+    ByteBuffer* out_value
+) {
+    static_cast(void, context);
+    static_cast(void, plugin_id);
+    static_cast(void, key);
+    static_cast(void, out_value);
+    return STATUS_ERR_NOT_FOUND;
+}
+
+/**
+ * stub named plugin option setter used in fault-allocator VM unit tests.
+ *
+ * @param context unused caller context.
+ * @param opt unused plugin option descriptor.
+ * @return success status STATUS_OK.
+ */
+static ExecStatus stub_plug_named(void* context, const ScriptPluginOpt* opt) {
+    static_cast(void, context);
+    static_cast(void, opt);
+    return STATUS_OK;
+}
+
+/**
  * no-op picker callback for the leak-check unit test.
  */
 static ExecStatus stub_open_picker(
@@ -1052,6 +1162,15 @@ static void test_fault_allocator_clean(void) {
             .post_error = stub_msg,
             .open_scratch = stub_scratch,
             .open_picker = stub_open_picker,
+        },
+        .plugin = {
+            .begin = stub_plug_begin,
+            .end = stub_plug_end,
+            .require_rel = stub_plug_req,
+            .add_unload = stub_plug_unload,
+            .set_option = stub_plug_set,
+            .get_option = stub_plug_get,
+            .set_named_opt = stub_plug_named,
         },
     };
     ScriptVm* vm = nullptr;

@@ -21,7 +21,7 @@
 
 static constexpr u64 OOM_MAX_STEPS = 4096U;
 static constexpr u64 ARENA_CAP = 64ULL * 1024ULL;
-static constexpr u32 EXPECTED_BUILTINS = 53U;
+static constexpr u32 EXPECTED_BUILTINS = 57U;
 
 typedef struct {
     u32 calls;

@@ -669,7 +669,7 @@ typedef struct {
     }
     arena_reset(app->frame);
     if (!config->skip_rc) {
-        status = script_bridge_load_init(app->ws, app->frame);
+        status = script_bridge_load_startup(app->ws, app->frame);
         if (status == STATUS_ERR_OOM) {
             return status;
         }
