@@ -446,16 +446,18 @@ static ExecStatus words_nearest_first(
     u64 count = words_count(index);
     u64 split = first_at_or_after(occ, count, pass->head);
     ExecStatus status = STATUS_OK;
-    for (u64 i = split; status == STATUS_OK && i > 0 && pass->added < COMP_WORD_ITEMS_MAX;
-         i -= 1U) {
-        if (!is_being_typed(&occ[i - 1U], pass->head)) {
-            status = take_word(comp, buffer, &occ[i - 1U], pass);
+    for (u64 occurrence_index = split;
+         status == STATUS_OK && occurrence_index > 0 && pass->added < COMP_WORD_ITEMS_MAX;
+         occurrence_index -= 1U) {
+        if (!is_being_typed(&occ[occurrence_index - 1U], pass->head)) {
+            status = take_word(comp, buffer, &occ[occurrence_index - 1U], pass);
         }
     }
-    for (u64 i = split; status == STATUS_OK && i < count && pass->added < COMP_WORD_ITEMS_MAX;
-         i += 1U) {
-        if (!is_being_typed(&occ[i], pass->head)) {
-            status = take_word(comp, buffer, &occ[i], pass);
+    for (u64 occurrence_index = split;
+         status == STATUS_OK && occurrence_index < count && pass->added < COMP_WORD_ITEMS_MAX;
+         occurrence_index += 1U) {
+        if (!is_being_typed(&occ[occurrence_index], pass->head)) {
+            status = take_word(comp, buffer, &occ[occurrence_index], pass);
         }
     }
     return status;
@@ -479,9 +481,10 @@ static ExecStatus words_in_order(
     const WordOcc* occ = words_items(index);
     u64 count = words_count(index);
     ExecStatus status = STATUS_OK;
-    for (u64 i = 0; status == STATUS_OK && i < count && pass->added < COMP_WORD_ITEMS_MAX;
-         i += 1U) {
-        status = take_word(comp, buffer, &occ[i], pass);
+    for (u64 occurrence_index = 0;
+         status == STATUS_OK && occurrence_index < count && pass->added < COMP_WORD_ITEMS_MAX;
+         occurrence_index += 1U) {
+        status = take_word(comp, buffer, &occ[occurrence_index], pass);
     }
     return status;
 }
@@ -509,8 +512,9 @@ static ExecStatus add_words(Workspace* workspace, const EditCtx* edit, const Com
         .back = comp->word_back,
     };
     status = set_init(&pass.set, workspace->allocator, comp_item_count(comp) + COMP_WORD_ITEMS_MAX);
-    for (u64 i = 0; status == STATUS_OK && i < comp_item_count(comp); i += 1U) {
-        set_add(&pass.set, comp, i);
+    for (u64 item_index = 0; status == STATUS_OK && item_index < comp_item_count(comp);
+         item_index += 1U) {
+        set_add(&pass.set, comp, item_index);
     }
     BufferSlot* focus = edit->slot;
     if (status == STATUS_OK) {
@@ -641,8 +645,8 @@ static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted
     byte_buffer_clear(comp->matches);
     const CompItem* items = comp_items(comp);
     u64 count = comp_item_count(comp);
-    for (u64 i = 0; i < count; i += 1U) {
-        const CompItem* item = &items[i];
+    for (u64 item_index = 0; item_index < count; item_index += 1U) {
+        const CompItem* item = &items[item_index];
         ByteSlice text = comp_string(comp, item->text_off, item->text_len);
         bool local = item->source != COMP_SRC_LSP;
         bool hidden = (item->flags & COMP_FLAG_HIDDEN) != 0 && !dotted;
@@ -661,7 +665,7 @@ static ExecStatus collect_matches(CompState* comp, ByteSlice prefix, bool dotted
         if (prefix.len == 0) {
             match_score = 0;
         }
-        CompMatch match = { .item = u32_from_u64(i), .score = match_score };
+        CompMatch match = { .item = u32_from_u64(item_index), .score = match_score };
         TRY(ensure_buf(&comp->matches, comp->allocator));
         ExecStatus status = byte_buffer_append(
             comp->matches, slice_from_parts(reinterpret_cast(const u8*, &match), sizeof(match))
