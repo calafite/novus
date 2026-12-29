@@ -27,7 +27,7 @@ Highlights:
 * GCC 14 or newer, or Clang 20 or newer (C23)
 * [Meson](https://mesonbuild.com) 1.1 or newer, and Ninja
 * `ruby` and `bison` (for the optional embedded `mruby` scripting runtime; not needed with `-Dmruby=disabled`)
-* A POSIX system (Linux) and a terminal with true colour. A [Nerd Font](https://www.nerdfonts.com) is optional (`set noicons` works without one).
+* Linux, and a terminal with true colour. A [Nerd Font](https://www.nerdfonts.com) is optional (`set noicons` works without one).
 
 The dependencies (mruby, tomlc17, tree-sitter, yyjson) are fetched by Meson as wraps on the first configure, so it needs network access once.
 

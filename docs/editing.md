@@ -62,6 +62,8 @@ Digits typed in Normal or Select mode set a count for the next command. `0` is o
 | `PageUp` `PageDown` | Up and down by a page. |
 | `mm` | Jump to the matching bracket. |
 | `n` `N` `*` | Next search match, previous, search for the selection. |
+| `]f` `[f` | Next and previous function ([tree-sitter](#syntax-tree-selections)). |
+| `]c` `[c` | Next and previous class or type (tree-sitter). |
 | `Ctrl-o` `Ctrl-i` | Back and forward in the [jump list](#jump-list). |
 
 Typing `f` or `t` waits for one more key; `Enter` and `Tab` can be given as the target character.
@@ -91,10 +93,27 @@ Text object characters:
 | `{` `}` or `B` | braces |
 | `<` `>` | angle brackets |
 | `"` `'` `` ` `` | quotes (same character opens and closes) |
+| `f` | function ([tree-sitter](#syntax-tree-selections)) |
+| `c` | class or type (tree-sitter) |
+| `a` | parameter (tree-sitter) |
 
 A count selects that many levels out: `2mi(` selects inside the second enclosing pair. The search for a pair looks at most 1 MiB away. Surround accepts the same bracket and quote characters (ASCII only); anything else reports `surround needs an ASCII bracket or quote`. Failures report `unknown text object` or `no surrounding pair`.
 
 Example: with the cursor on `two` in `f(one, two)`, `mi(` selects `one, two`; `ma(` selects `(one, two)`; `ms"` wraps the current selection in double quotes.
+
+### Syntax tree selections
+
+With a [tree-sitter grammar](languages.md) loaded for the buffer, selections can follow the structure of the code:
+
+| Keys | Effect |
+|---|---|
+| `Alt-o` | Grow the primary selection to the enclosing syntax node. Repeat to keep growing. |
+| `Alt-i` | Shrink back to the previous selection, or to the first inner node when there is none. |
+| `mif` `mic` `mia` | Select inside the function, class or type, or parameter. |
+| `maf` `mac` `maa` | Select all of it. |
+| `]f` `[f` `]c` `[c` | Go to the next or previous function, or class or type. |
+
+These need a grammar: with only a built-in lexer they do nothing and show no message. Counts do not apply to the `f`, `c` and `a` objects.
 
 ## Multiple selections
 

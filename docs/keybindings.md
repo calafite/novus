@@ -1,6 +1,6 @@
 # Key bindings
 
-Every default binding of Novus, grouped by mode or menu. The tables are taken from the keymap table in `src/editor/keymap.c`; the **action** column is the name you use with `:map` (see [Configuration](configuration.md#key-remapping)).
+Every default binding of Novus, grouped by mode or menu. The tables are taken from the keymap table in `src/editor/src/keymap.c`; the **action** column is the name you use with `:map` (see [Configuration](configuration.md#key-remapping)).
 
 Inside the editor, `:?` opens the same information as a searchable list: every key binding with its action and a one-line description, every ex command, and the file tree keys. Typing narrows the list and `Enter` runs the selected action or command (commands that need arguments are placed in the `:` prompt instead).
 

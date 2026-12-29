@@ -109,6 +109,8 @@ An invalid value leaves the option unchanged and reports why. Bad option names r
 | `indent_guides` | boolean | `true` | Draw vertical guides in leading whitespace. |
 | `inlay_hints` | boolean | `true` | Show type and parameter hints from the language server. |
 | `semantic_tokens` | boolean | `true` | Highlight tokens using semantic tokens from the language server. |
+| `git_signs` | boolean | `true` | Mark added, modified and removed lines in the gutter, see [Git signs](appearance.md#git-signs). |
+| `git_sign_baseline` | `index` or `head` | `index` | What the git marks compare the saved file with: the git index or the `HEAD` commit. |
 | `icons` | boolean | `true` | Use Nerd Font glyphs. `false` switches every glyph to an ASCII stand-in. |
 | `clock` | boolean | `true` | Show the time in the status line. |
 | `tabline` | `always`, `multiple`, `never` | `multiple` | When the tab bar is shown: always, only with two or more buffers, or never. |
@@ -123,7 +125,7 @@ Notes:
 
 * `fileformat` and `bom` describe the buffer, not a global preference; set them after opening the file.
 * The `no` prefix form takes no value: `set nowrap false` is an error.
-* The presentation options (`cursorline`, `indent_guides`, `inlay_hints`, `semantic_tokens`, `icons`, `clock`, `tabline`, `statusline`, `tree_*`, `mouse`, `which_key`) are described in [Appearance](appearance.md).
+* The presentation options (`cursorline`, `indent_guides`, `inlay_hints`, `semantic_tokens`, `git_signs`, `git_sign_baseline`, `icons`, `clock`, `tabline`, `statusline`, `tree_*`, `mouse`, `which_key`) are described in [Appearance](appearance.md).
 
 ## Key remapping
 
@@ -132,10 +134,11 @@ Notes:
 :unmap <mode> <lhs>
 ```
 
-**Modes** (the name of a key map): `normal`, `select`, `insert`, `goto`, `match`, `space`, `window`, `next`, `prev`.
+**Modes** (the name of a key map): `normal`, `select`, `insert`, `goto`, `match`, `space`, `window`, `git`, `next`, `prev`.
 
 * `normal` bindings apply in Normal mode and, because Select mode falls back to them, in Select mode too. A `select` binding wins over a `normal` one while in Select mode.
 * `goto`, `match`, `space`, `window`, `next` and `prev` are the menus opened by `g`, `m`, `Space`, `Ctrl-w`, `]` and `[`. Their *lhs* is the single key pressed after the prefix.
+* `git` is the menu opened by `Space g`. Its *lhs* is also a single key, so `map git x :w` binds `Space g x`.
 * `insert` bindings apply in Insert mode.
 
 **Left-hand side** (*lhs*):

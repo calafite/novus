@@ -16,7 +16,7 @@ How Novus is tested and how to run the tests. For the rules a new test must foll
 | Fixtures | Helpers built only for tests, such as the `abi_fixture` and JSON grammar shared modules | `tests/fixtures/` |
 | Build matrix (CI) | Sanitizers, two compilers, release mode, every optional feature switched off, gates, and `clang-tidy` | `.github/workflows/ci.yml` |
 
-The design reasoning behind property-testing against a flat reference is in the milestone descriptions of [DESIGN.md](../DESIGN.md).
+The fuzzers compare against a flat reference because it is simple enough to be obviously correct, so any difference points to a bug in the optimized structure. The invariants they protect are described in [DESIGN.md](../DESIGN.md).
 
 ## The unit harness
 
