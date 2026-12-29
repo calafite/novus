@@ -219,6 +219,7 @@ BANNED_PARAMS = frozenset({
     "pat",
     "lit",
     "reg",
+    "cb",
 })
 
 PROPER_WORDS = frozenset({
@@ -833,9 +834,11 @@ def preceding_doc(text, doc_blocks, head_start):
     """Return the doc block text immediately above head_start, or None."""
     best = None
     for start, (end, block_text) in doc_blocks.items():
-        if end <= head_start and not text[end:head_start].strip():
-            if best is None or end > best[0]:
-                best = (end, start, block_text)
+        if end <= head_start:
+            gap = text[end:head_start]
+            if not gap.strip() and gap.count("\n") <= 1:
+                if best is None or end > best[0]:
+                    best = (end, start, block_text)
     if best is None:
         return None
     return best[1], best[2]
@@ -1201,7 +1204,6 @@ def check_file(root, path, strict_names, density_limits, func_name_limits, max_l
     issues.extend(check_emdash(path, text))
     issues.extend(check_inline_comments(path, raw_bytes, inline_comments, offsets))
     issues.extend(check_line_length(path, text, max_line_len))
-    issues.extend(check_nesting_depth(path, body_code, functions, offsets, max_nesting))
     issues.extend(check_allocs(path, masked, offsets))
     issues.extend(check_ambient_heap(path, masked, offsets))
     issues.extend(check_numeric_types(path, masked, offsets))
@@ -1214,6 +1216,7 @@ def check_file(root, path, strict_names, density_limits, func_name_limits, max_l
     if density_limits is not None:
         max_func_lines, max_params = density_limits
         issues.extend(check_density(path, body_code, functions, offsets, max_func_lines, max_params))
+        issues.extend(check_nesting_depth(path, body_code, functions, offsets, max_nesting))
         issues.extend(check_no_ternary(path, masked, offsets))
         issues.extend(check_complex_conditions(path, body_code, offsets))
     return issues
@@ -1222,9 +1225,16 @@ def check_file(root, path, strict_names, density_limits, func_name_limits, max_l
 def header_span_end(raw_bytes):
     """return the decoded character end offset of a byte-0 header comment."""
     match = HEADER.match(raw_bytes)
-    if match is None:
-        return 0
-    return len(match.group(0).decode("utf-8", errors="replace"))
+    if match is not None:
+        return len(match.group(0).decode("utf-8", errors="replace"))
+    is_doc_start = raw_bytes.startswith(b"/**") and (
+        len(raw_bytes) < 4 or raw_bytes[3:4] != b"/"
+    )
+    if raw_bytes.startswith(b"/*") and not is_doc_start:
+        close = raw_bytes.find(b"*/", 2)
+        if close != -1:
+            return len(raw_bytes[: close + 2].decode("utf-8", errors="replace"))
+    return 0
 
 
 def check_inline_comments(path, raw_bytes, inline_comments, offsets):
@@ -1547,7 +1557,7 @@ def build_parser():
     parser.add_argument(
         "--no-density",
         action="store_true",
-        help="disable function length, parameter count, ternary, and complex condition checks",
+        help="disable function length, parameter count, nesting depth, ternary, and complex condition checks",
     )
     return parser
 
