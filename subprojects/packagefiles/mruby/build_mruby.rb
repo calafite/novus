@@ -1,3 +1,7 @@
+# author: Walter Linhares
+# created: 2026-12-28
+# modified: 2026-12-29
+
 require 'fileutils'
 
 src_dir, config_path, out_root, out_lib, out_hdr, cc_cmd, ar_cmd, yacc_cmd, cflags, ldflags, rake_cmd = ARGV

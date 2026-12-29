@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-18
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -16,7 +16,9 @@ constexpr u16 PROC_POLL_HUP = 1U << 2;
 constexpr u32 PROC_POLL_MAX = 512;
 constexpr u32 PROC_TERM_GRACE_MS = 100;
 
-/* tag is opaque to the poller; owners use it to route a ready descriptor back to its state. */
+/**
+ * tag is opaque to the poller; owners use it to route a ready descriptor back to its state.
+ */
 typedef struct {
     i32 fd;
     u16 events;
@@ -38,7 +40,9 @@ typedef enum : u8 {
     PROC_EXIT_LOST,
 } ProcExitKind;
 
-/* value is the exit code for PROC_EXIT_NORMAL and the signal number for PROC_EXIT_SIGNALED. */
+/**
+ * value is the exit code for PROC_EXIT_NORMAL and the signal number for PROC_EXIT_SIGNALED.
+ */
 typedef struct {
     ProcExitKind kind;
     u8 value;
@@ -51,7 +55,9 @@ typedef enum : u8 {
     PROC_IO_ERROR,
 } ProcIoStatus;
 
-/* PROC_IO_CLOSED is EOF on a read and a vanished reader (EPIPE) on a write. */
+/**
+ * PROC_IO_CLOSED is EOF on a read and a vanished reader (EPIPE) on a write.
+ */
 typedef struct {
     u64 count;
     ProcIoStatus status;

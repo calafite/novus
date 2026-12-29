@@ -1,3 +1,7 @@
+# author: Walter Linhares
+# created: 2026-12-28
+# modified: 2026-12-29
+
 MRuby::Build.new('host', ENV.fetch('MRUBY_BUILD_DIR')) do |conf|
   cc_cmd = ENV.fetch('MRB_CC', 'cc')
   if cc_cmd.include?('clang')

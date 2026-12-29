@@ -1,3 +1,7 @@
+# author: Walter Linhares
+# created: 2026-12-28
+# modified: 2026-12-29
+
 Novus.plugin(
   'todo_picker',
   version: '1.0.0',
