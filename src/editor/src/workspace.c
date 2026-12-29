@@ -25,6 +25,7 @@
 #include "filter.h"
 #include "gitsigns.h"
 #include "grammar_install.h"
+#include "inspect.h"
 #include "job.h"
 #include "keymap.h"
 #include "lsp_bridge.h"
@@ -1805,6 +1806,7 @@ static ExecStatus init_subsystems(Workspace* workspace) {
     TRY(attach_bus_obs(workspace));
     TRY(cmd_reg_create(workspace->allocator, &workspace->commands));
     TRY(ex_register_builtins(workspace->commands));
+    TRY(inspect_register(workspace->commands, workspace));
     TRY(overlay_stack_create(workspace->allocator, &workspace->overlays));
     TRY(overlay_register_ws(workspace));
     TRY(byte_buffer_create(workspace->allocator, 0, &workspace->job.structural.text));

@@ -479,6 +479,7 @@ novus_editor = static_library(
         'src/editor/src/ex_options.c',
         'src/editor/src/cmd_registry.c',
         'src/editor/src/ex_commands.c',
+        'src/editor/src/inspect.c',
         'src/editor/src/ex_rc.c',
         'src/editor/src/editor_dispatch.c',
         'src/editor/src/editor.c',
@@ -676,6 +677,12 @@ test_overlay = executable(
     dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_term_dep],
 )
 
+test_inspect = executable(
+    'test_inspect',
+    ['tests/unit/test_inspect.c'],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep],
+)
+
 fuzz_editor = executable(
     'fuzz_editor',
     ['tests/fuzz/fuzz_editor.c'],
@@ -823,6 +830,7 @@ test('workspace_ui', test_workspace_ui)
 test('ws_bus', test_ws_bus)
 test('cmd_registry', test_cmd_registry)
 test('overlay', test_overlay)
+test('inspect', test_inspect)
 test('command_lang', test_command_lang)
 test('mouse', test_mouse)
 test('keyhelp', test_keyhelp)
