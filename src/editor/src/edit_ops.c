@@ -14,6 +14,7 @@
 #include "core/types.h"
 #include "editor.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 #include "selection/edit.h"
 #include "selection/motion.h"
 #include "selection/selection.h"

@@ -20,6 +20,7 @@
 #include "keymap.h"
 #include "picker.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
 #include "lsp/feature.h"

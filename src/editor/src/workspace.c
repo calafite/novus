@@ -4,6 +4,7 @@
  * modified: 2026-12-28
  */
 #include "workspace_internal.h"
+#include "ws_bus.h"
 #include "overlay.h"
 
 #include "buffer/buffer.h"

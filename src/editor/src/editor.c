@@ -34,6 +34,7 @@
 #include "term/layout.h"
 #include "ui/theme.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 
 #include <assert.h>
 

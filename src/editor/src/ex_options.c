@@ -12,6 +12,7 @@
 #include "core/types.h"
 #include "filter.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "syntax/lex.h"

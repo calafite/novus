@@ -8,7 +8,6 @@
 
 #include "buffer/buffer.h"
 #include "config/langconf.h"
-#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"

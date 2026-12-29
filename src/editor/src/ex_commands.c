@@ -29,6 +29,7 @@
 #include "toggle_comment.h"
 #include "tree.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 #include "grammar/catalog.h"
 #include "ui/theme.h"
 

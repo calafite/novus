@@ -3,12 +3,10 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "render.h"
 #include "render_internal.h"
 
 #include "buffer/buffer.h"
 #include "core/arena.h"
-#include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"

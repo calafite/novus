@@ -8,8 +8,6 @@
 
 #include "buffer/buffer.h"
 #include "core/arena.h"
-#include "core/mem.h"
-#include "core/slab.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"

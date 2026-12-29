@@ -17,7 +17,6 @@
 #include "plugin_mgr.h"
 #include "script/script.h"
 #include "script/script_port.h"
-#include "workspace_internal.h"
 
 #include <stdio.h>
 

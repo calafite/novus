@@ -5,7 +5,6 @@
  */
 #pragma once
 
-#include "buffer/buffer.h"
 #include "buffer/change.h"
 #include "buffer/undo.h"
 #include "core/allocator.h"

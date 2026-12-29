@@ -19,7 +19,6 @@
 #include "registers.h"
 #include "tree.h"
 #include "workspace.h"
-#include "ws_bus.h"
 #include "lsp/lsp.h"
 #include "lsp/ui.h"
 #include "regex/regex.h"

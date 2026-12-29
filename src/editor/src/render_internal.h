@@ -12,7 +12,6 @@
 #include "selection/cursor.h"
 #include "term/grid.h"
 #include "term/layout.h"
-#include "render.h"
 #include "text/width.h"
 
 typedef struct {

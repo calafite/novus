@@ -11,6 +11,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 #include "lsp/ui.h"
 #include "selection/edit.h"
 #include "selection/selection.h"

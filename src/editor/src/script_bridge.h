@@ -5,7 +5,6 @@
  */
 #pragma once
 
-#include "cmd_registry.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"

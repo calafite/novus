@@ -3,7 +3,6 @@
  * created: 2026-12-28
  * modified: 2026-12-28
  */
-#include "render.h"
 #include "render_internal.h"
 
 #include "buffer/buffer.h"
@@ -16,10 +15,7 @@
 #include "picker_preview.h"
 #include "tree.h"
 #include "term/grid.h"
-#include "text/grapheme.h"
-#include "text/utf8.h"
 #include "ui/icons.h"
-#include "ui/paint.h"
 #include "ui/tabline.h"
 #include "ui/tree_view.h"
 #include "workspace_internal.h"
