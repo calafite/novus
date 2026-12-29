@@ -1,45 +1,53 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "config/config.h"
 #include "config/langconf.h"
 #include "config/toml_doc.h"
+#include "config_bridge.h"
 #include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
-#include "config_bridge.h"
-#include "workspace_internal.h"
 #include "test_harness.h"
+#include "workspace_internal.h"
 
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
+/**
+ * write null-terminated text to a file path.
+ *
+ * @param path destination file path
+ * @param text null-terminated contents to write
+ */
 static void write_file(const char* path, const char* text) {
-    FILE* f = fopen(path, "wb");
-    TEST_ASSERT(f != nullptr);
-    fputs(text, f);
-    fclose(f);
+    FILE* file = fopen(path, "wb");
+    TEST_ASSERT(file != nullptr);
+    static_cast(void, fputs(text, file));
+    static_cast(void, fclose(file));
 }
 
-static void test_languages_file_reports_missing_support(void) {
+/**
+ * verify loading languages.toml reports missing toml support while rc still applies.
+ */
+static void test_off_languages_toml(void) {
     TEST_ASSERT(!toml_supported());
     char dir[] = "/tmp/novus_toml_off_XXXXXX";
     TEST_ASSERT(mkdtemp(dir) != nullptr);
     char toml[300];
     char rc[300];
-    snprintf(toml, sizeof(toml), "%s/languages.toml", dir);
-    snprintf(rc, sizeof(rc), "%s/rc", dir);
+    test_fmt(toml, sizeof(toml), "%s/languages.toml", dir);
+    test_fmt(rc, sizeof(rc), "%s/rc", dir);
     write_file(toml, "[[language]]\nname = \"zlang\"\n");
     write_file(rc, "set tabstop 6\n");
     Arena* frame = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
     Workspace* ws = nullptr;
     TEST_ASSERT(
-        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 }, &ws) == STATUS_OK
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 8, .cols = 40 }, &ws) == STATUS_OK
     );
     ConfigLoadSpec spec = {
         .languages_path = slice_from_cstr(toml),
@@ -54,8 +62,8 @@ static void test_languages_file_reports_missing_support(void) {
     ByteSlice errors = langconf_errors(ws->langconf);
     bool found = false;
     ByteSlice want = slice_from_cstr("toml support not built");
-    for (uint64_t i = 0; i + want.len <= errors.len; i += 1U) {
-        found = found || slice_eq(slice_sub(errors, i, i + want.len), want);
+    for (u64 index = 0; index + want.len <= errors.len; index += 1U) {
+        found = found || slice_eq(slice_sub(errors, index, index + want.len), want);
     }
     TEST_ASSERT(found);
     ws_destroy(ws);
@@ -63,8 +71,13 @@ static void test_languages_file_reports_missing_support(void) {
     TEST_ASSERT(unlink(toml) == 0 && unlink(rc) == 0 && rmdir(dir) == 0);
 }
 
+/**
+ * run the toml-disabled config loading test.
+ *
+ * @return zero when the test succeeds
+ */
 int main(void) {
-    test_languages_file_reports_missing_support();
+    test_off_languages_toml();
     fprintf(stdout, "PASS languages_file_reports_missing_support\n");
     return 0;
 }

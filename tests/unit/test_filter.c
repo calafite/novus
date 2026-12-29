@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -12,72 +12,119 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
+#include "editor_test_util.h"
 #include "filter.h"
 #include "keymap.h"
-#include "workspace_internal.h"
 #include "selection/selection.h"
-#include "editor_test_util.h"
 #include "selection_test_util.h"
 #include "test_harness.h"
+#include "workspace_internal.h"
 
 #include <errno.h>
 #include <signal.h>
-#include <stdint.h>
 #include <string.h>
 
-constexpr uint64_t FILTER_TEST_GUARD_NS = 10ULL * 1000000000ULL;
-constexpr int32_t FILTER_TEST_POLL_MS = 20;
-constexpr uint16_t FILTER_TEST_COLS = 120;
-constexpr uint32_t FILTER_TEST_POLL_CAP = 3U * FILTER_JOBS_MAX;
+constexpr u64 FILTER_TEST_GUARD_NS = 10ULL * 1000000000ULL;
+constexpr i32 FILTER_TEST_POLL_MS = 20;
+constexpr u16 FILTER_TEST_COLS = 120;
+constexpr u32 FILTER_TEST_POLL_CAP = 3U * FILTER_JOBS_MAX;
 
+/**
+ * initialize a filter test fixture with four parallel jobs enabled.
+ *
+ * @param fx fixture to initialize
+ * @param text initial buffer text
+ */
 static void ffx_init(Fx* fx, const char* text) {
     fx_init_sized(fx, text, FX_ROWS, FILTER_TEST_COLS);
     fx->ws->options.filter_jobs = 4;
 }
 
-static FilterTarget* ffx_target(Fx* fx, uint64_t index) {
-    return &((FilterTarget*)byte_buffer_mutable_data(fx->ws->filter.targets))[index];
+/**
+ * return a mutable pointer to a filter target by index.
+ *
+ * @param fx fixture owning the active filter state
+ * @param index target index within the current filter batch
+ * @return mutable target pointer
+ */
+static FilterTarget* ffx_target(Fx* fx, u64 index) {
+    return &reinterpret_cast(
+        FilterTarget*, byte_buffer_mutable_data(fx->ws->filter.targets)
+    )[index];
 }
 
+/**
+ * wait once for editor filter fds and dispatch ready events.
+ *
+ * @param fx fixture owning the workspace to poll
+ */
 static void pump(Fx* fx) {
     PollEntry fds[FILTER_TEST_POLL_CAP];
-    uint32_t count = editor_poll_fds(fx->ws, fds, FILTER_TEST_POLL_CAP);
-    int32_t timeout = editor_poll_timeout_ms(fx->ws);
+    u32 count = editor_poll_fds(fx->ws, fds, FILTER_TEST_POLL_CAP);
+    i32 timeout = editor_poll_timeout_ms(fx->ws);
+    if (timeout < 0) {
+        timeout = FILTER_TEST_POLL_MS;
+    }
     bool expired = false;
-    TEST_ASSERT(
-        poll_wait(fds, count, timeout < 0 ? FILTER_TEST_POLL_MS : timeout, &expired) == STATUS_OK
-    );
+    TEST_ASSERT(poll_wait(fds, count, timeout, &expired) == STATUS_OK);
     bool changed = false;
     TEST_ASSERT(editor_handle_poll(fx->ws, fds, count, &changed) == STATUS_OK);
 }
 
+/**
+ * pump editor events until the active filter completes or times out.
+ *
+ * @param fx fixture owning the workspace to poll
+ */
 static void drain(Fx* fx) {
-    uint64_t start = fs_monotonic_ns();
+    u64 start = fs_monotonic_ns();
     while (editor_has_filter(fx->ws)) {
         TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
         pump(fx);
     }
 }
 
+/**
+ * pump editor events until the active filter reaches the given phase.
+ *
+ * @param fx fixture owning the workspace to poll
+ * @param phase target filter phase
+ */
 static void pump_until_phase(Fx* fx, FilterPhase phase) {
-    uint64_t start = fs_monotonic_ns();
+    u64 start = fs_monotonic_ns();
     while (fx->ws->filter.phase != phase) {
         TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
         pump(fx);
     }
 }
 
-static bool process_gone(int32_t pid) {
-    return kill((pid_t)pid, 0) != 0 && errno == ESRCH;
+/**
+ * check whether a child process id no longer exists.
+ *
+ * @param pid process id to probe
+ * @return true when kill reports ESRCH
+ */
+static bool process_gone(i32 pid) {
+    return kill(static_cast(pid_t, pid), 0) != 0 && errno == ESRCH;
 }
 
+/**
+ * check whether the status message starts with the given prefix.
+ *
+ * @param fx fixture supplying the message log
+ * @param prefix null-terminated prefix to match
+ * @return true when the message begins with prefix
+ */
 static bool message_has(const Fx* fx, const char* prefix) {
     ByteSlice msg = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(prefix);
     return msg.len >= want.len && slice_eq(slice_take(msg, want.len), want);
 }
 
-static void test_pipe_uppercases_every_selection_in_one_undo(void) {
+/**
+ * verify piping uppercases all selections in a single undo step.
+ */
+static void test_pipe_multi_undo(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\ndef\nghi\n");
     FX_SET(&fx, 1, fwd(0, 3), fwd(4, 7), fwd(8, 11));
@@ -100,7 +147,10 @@ static void test_pipe_uppercases_every_selection_in_one_undo(void) {
     fx_destroy(&fx);
 }
 
-static void test_pipe_sort_whole_buffer(void) {
+/**
+ * verify piping the whole buffer through sort replaces its contents.
+ */
+static void test_pipe_sort_buffer(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "pear\napple\nfig\n");
     keys(&fx, "%|sort<CR>");
@@ -110,7 +160,10 @@ static void test_pipe_sort_whole_buffer(void) {
     fx_destroy(&fx);
 }
 
-static void test_pipe_works_from_select_mode_and_returns_to_it(void) {
+/**
+ * verify piping from select mode preserves select mode afterward.
+ */
+static void test_pipe_select_mode(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc def\n");
     FX_SET(&fx, 0, fwd(0, 3));
@@ -121,7 +174,10 @@ static void test_pipe_works_from_select_mode_and_returns_to_it(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_and_append_output(void) {
+/**
+ * verify insert-output and append-output around multiple selections.
+ */
+static void test_insert_append_out(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "ab\ncd\n");
     FX_SET(&fx, 0, fwd(0, 2), fwd(3, 5));
@@ -142,7 +198,10 @@ static void test_insert_and_append_output(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_output_uses_empty_stdin(void) {
+/**
+ * verify insert-output provides an empty stdin stream to the child.
+ */
+static void test_insert_empty_stdin(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "ab\n");
     FX_SET(&fx, 0, fwd(0, 2));
@@ -152,6 +211,9 @@ static void test_insert_output_uses_empty_stdin(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify pipe, insert-output, and append-output ex commands.
+ */
 static void test_ex_commands(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "ab\n");
@@ -170,6 +232,9 @@ static void test_ex_commands(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify validation of the filter_jobs option.
+ */
 static void test_set_filter_jobs(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "x\n");
@@ -185,13 +250,16 @@ static void test_set_filter_jobs(void) {
     fx_destroy(&fx);
 }
 
-static void test_filter_jobs_one_serializes_children(void) {
+/**
+ * verify filter_jobs set to one runs children sequentially.
+ */
+static void test_jobs_one_serial(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "a\nb\nc\nd\ne\nf\n");
     fx.ws->options.filter_jobs = 1;
     FX_SET(&fx, 0, fwd(0, 1), fwd(2, 3), fwd(4, 5), fwd(6, 7), fwd(8, 9), fwd(10, 11));
     keys(&fx, "|sleep 0.02; tr a-z A-Z<CR>");
-    uint64_t start = fs_monotonic_ns();
+    u64 start = fs_monotonic_ns();
     while (editor_has_filter(fx.ws)) {
         TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
         TEST_ASSERT(fx.ws->filter.live <= 1U);
@@ -201,7 +269,10 @@ static void test_filter_jobs_one_serializes_children(void) {
     fx_destroy(&fx);
 }
 
-static void test_filter_jobs_cap_allows_parallelism(void) {
+/**
+ * verify filter_jobs caps concurrent live children at the configured limit.
+ */
+static void test_jobs_cap_parallel(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "a\nb\nc\nd\n");
     fx.ws->options.filter_jobs = 3;
@@ -213,7 +284,10 @@ static void test_filter_jobs_cap_allows_parallelism(void) {
     fx_destroy(&fx);
 }
 
-static void test_failure_discards_batch_and_shows_stderr(void) {
+/**
+ * verify a failing child discards the batch and reports stderr.
+ */
+static void test_failure_stderr(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\ndef\n");
     FX_SET(&fx, 0, fwd(0, 3), fwd(4, 7));
@@ -227,7 +301,10 @@ static void test_failure_discards_batch_and_shows_stderr(void) {
     fx_destroy(&fx);
 }
 
-static void test_one_failing_child_discards_successful_outputs(void) {
+/**
+ * verify one failing child discards outputs from sibling children.
+ */
+static void test_partial_fail_drops(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "ok\nbad\nok\n");
     FX_SET(&fx, 0, fwd(0, 2), fwd(3, 6), fwd(7, 9));
@@ -238,7 +315,10 @@ static void test_one_failing_child_discards_successful_outputs(void) {
     fx_destroy(&fx);
 }
 
-static void test_signal_and_spawn_style_failures(void) {
+/**
+ * verify signal death and missing command failures are reported.
+ */
+static void test_signal_spawn_fail(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     FX_SET(&fx, 0, fwd(0, 3));
@@ -253,29 +333,35 @@ static void test_signal_and_spawn_style_failures(void) {
     fx_destroy(&fx);
 }
 
-static void test_ctrl_c_cancels_whole_batch(void) {
+/**
+ * verify ctrl-c cancels all running filter children promptly.
+ */
+static void test_ctrl_c_cancels(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "a\nb\nc\n");
     FX_SET(&fx, 0, fwd(0, 1), fwd(2, 3), fwd(4, 5));
     keys(&fx, "|sleep 10; cat<CR>");
     TEST_ASSERT(fx.ws->filter.live == 3U);
-    int32_t pids[3];
-    for (uint64_t i = 0; i < 3U; i += 1U) {
-        pids[i] = process_pid(ffx_target(&fx, i)->proc);
+    i32 pids[3];
+    for (u64 index = 0; index < 3U; index += 1U) {
+        pids[index] = process_pid(ffx_target(&fx, index)->proc);
     }
-    uint64_t start = fs_monotonic_ns();
+    u64 start = fs_monotonic_ns();
     keys(&fx, "<C-c>");
     TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
     TEST_ASSERT(!editor_has_filter(fx.ws));
     TEST_ASSERT(fx_message_is(&fx, "cancelled"));
-    for (uint64_t i = 0; i < 3U; i += 1U) {
-        TEST_ASSERT(process_gone(pids[i]));
+    for (u64 index = 0; index < 3U; index += 1U) {
+        TEST_ASSERT(process_gone(pids[index]));
     }
     FX_TEXT(&fx, "a\nb\nc\n");
     fx_destroy(&fx);
 }
 
-static void test_second_filter_is_rejected_while_running(void) {
+/**
+ * verify starting a second filter while one runs is rejected.
+ */
+static void test_reject_second_run(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     FX_SET(&fx, 0, fwd(0, 3));
@@ -290,7 +376,10 @@ static void test_second_filter_is_rejected_while_running(void) {
     fx_destroy(&fx);
 }
 
-static void test_prompt_cancel_and_empty_command(void) {
+/**
+ * verify canceling the prompt or submitting an empty command does not spawn.
+ */
+static void test_prompt_cancel_empty(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     FX_SET(&fx, 0, fwd(0, 3));
@@ -308,7 +397,10 @@ static void test_prompt_cancel_and_empty_command(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_before_target_in_same_view_remaps(void) {
+/**
+ * verify inserting before a running target in the same view remaps it.
+ */
+static void test_same_view_remap(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "one two three\n");
     FX_SET(&fx, 0, fwd(4, 7));
@@ -321,7 +413,10 @@ static void test_insert_before_target_in_same_view_remaps(void) {
     fx_destroy(&fx);
 }
 
-static void test_edit_in_another_view_remaps(void) {
+/**
+ * verify editing in a split view remaps the issuing view target.
+ */
+static void test_other_view_remap(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "one two three\n");
     FX_SET(&fx, 0, fwd(4, 7));
@@ -341,7 +436,10 @@ static void test_edit_in_another_view_remaps(void) {
     fx_destroy(&fx);
 }
 
-static void test_undo_before_target_remaps_through_steps(void) {
+/**
+ * verify undoing an edit before a running target remaps across undo steps.
+ */
+static void test_undo_before_remap(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "one two\n");
     FX_SET(&fx, 0, fwd(0, 0));
@@ -356,12 +454,15 @@ static void test_undo_before_target_remaps_through_steps(void) {
     fx_destroy(&fx);
 }
 
-static void test_deleted_target_is_dropped_and_reported(void) {
+/**
+ * verify deleting one target drops it, kills its child, and reports the drop.
+ */
+static void test_deleted_target_drop(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "aa\nbb\ncc\n");
     FX_SET(&fx, 0, fwd(0, 2), fwd(3, 5), fwd(6, 8));
     keys(&fx, "|sleep 0.2; tr a-z A-Z<CR>");
-    int32_t middle = process_pid(ffx_target(&fx, 1)->proc);
+    i32 middle = process_pid(ffx_target(&fx, 1)->proc);
     FX_SET(&fx, 0, fwd(3, 5));
     keys(&fx, "d");
     FX_TEXT(&fx, "aa\n\ncc\n");
@@ -372,6 +473,9 @@ static void test_deleted_target_is_dropped_and_reported(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * verify deleting every target reports all targets dropped.
+ */
 static void test_all_targets_deleted(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "aa\n");
@@ -385,7 +489,10 @@ static void test_all_targets_deleted(void) {
     fx_destroy(&fx);
 }
 
-static void test_insert_group_defers_application(void) {
+/**
+ * verify an open insert group defers filter application until closed.
+ */
+static void test_insert_defers_apply(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "one two\n");
     FX_SET(&fx, 0, fwd(4, 7));
@@ -394,7 +501,7 @@ static void test_insert_group_defers_application(void) {
     keys(&fx, "ab");
     TEST_ASSERT(fx_slot(&fx)->group_open);
     pump_until_phase(&fx, FILTER_READY);
-    for (uint32_t i = 0; i < 3U; i += 1U) {
+    for (u32 index = 0; index < 3U; index += 1U) {
         pump(&fx);
     }
     TEST_ASSERT(editor_has_filter(fx.ws));
@@ -414,13 +521,16 @@ static void test_insert_group_defers_application(void) {
     fx_destroy(&fx);
 }
 
-static void test_closing_buffer_cancels_batch(void) {
+/**
+ * verify closing the filtered buffer cancels the active batch and kills its child.
+ */
+static void test_close_buf_cancels(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     FX_SET(&fx, 0, fwd(0, 3));
     BufferId doomed = fx_view(&fx)->buffer;
     keys(&fx, "|sleep 10; cat<CR>");
-    int32_t pid = process_pid(ffx_target(&fx, 0)->proc);
+    i32 pid = process_pid(ffx_target(&fx, 0)->proc);
     BufferId other = BUFFER_NULL;
     TEST_ASSERT(ws_new_scratch(fx.ws, &other) == STATUS_OK);
     TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), other) == STATUS_OK);
@@ -432,7 +542,10 @@ static void test_closing_buffer_cancels_batch(void) {
     fx_destroy(&fx);
 }
 
-static void test_buffer_without_view_discards_result(void) {
+/**
+ * verify results for a buffer no longer displayed are discarded.
+ */
+static void test_hidden_buf_discards(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     FX_SET(&fx, 0, fwd(0, 3));
@@ -443,11 +556,14 @@ static void test_buffer_without_view_discards_result(void) {
     TEST_ASSERT(ws_bind_buffer(fx.ws, session_focus(fx.ws->session), other) == STATUS_OK);
     drain(&fx);
     TEST_ASSERT(fx_message_is(&fx, "filter discarded: buffer is not shown"));
-    expect_text_at((uint32_t)__LINE__, ws_buffer_const(fx.ws, first)->buf, "abc\n");
+    expect_text_at(static_cast(u32, __LINE__), ws_buffer_const(fx.ws, first)->buf, "abc\n");
     fx_destroy(&fx);
 }
 
-static void test_issuing_view_closed_still_applies(void) {
+/**
+ * verify closing only the issuing view still applies results to the buffer.
+ */
+static void test_closed_view_applies(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     FX_SET(&fx, 0, fwd(0, 3));
@@ -464,7 +580,10 @@ static void test_issuing_view_closed_still_applies(void) {
     fx_destroy(&fx);
 }
 
-static void test_large_output_and_input(void) {
+/**
+ * verify large child outputs and inputs round-trip and undo cleanly.
+ */
+static void test_large_io(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "seed\n");
     FX_SET(&fx, 0, fwd(0, 4));
@@ -482,13 +601,16 @@ static void test_large_output_and_input(void) {
     fx_destroy(&fx);
 }
 
-static void test_child_that_ignores_stdin_with_large_selection(void) {
+/**
+ * verify a child ignoring stdin finishes cleanly with a large selection.
+ */
+static void test_ignore_stdin_large(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "");
     ByteBuffer* big = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &big) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &big) == STATUS_OK);
     TEST_ASSERT(byte_buffer_resize(big, 2U * 1024U * 1024U) == STATUS_OK);
-    memset(byte_buffer_mutable_data(big), 'q', (size_t)byte_buffer_length(big));
+    memset(byte_buffer_mutable_data(big), 'q', static_cast(usize, byte_buffer_length(big)));
     TEST_ASSERT(
         buffer_apply_edit(fx_buf(&fx), (BufferApplySpec){ .text = byte_buffer_slice(big) }, nullptr)
         == STATUS_OK
@@ -501,7 +623,10 @@ static void test_child_that_ignores_stdin_with_large_selection(void) {
     fx_destroy(&fx);
 }
 
-static void test_snapshot_is_unaffected_by_later_edits(void) {
+/**
+ * verify later edits do not affect the stdin snapshot sent to a child.
+ */
+static void test_snapshot_isolated(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc def\n");
     FX_SET(&fx, 0, fwd(0, 3));
@@ -514,18 +639,24 @@ static void test_snapshot_is_unaffected_by_later_edits(void) {
     fx_destroy(&fx);
 }
 
-static void test_destroy_with_running_children(void) {
+/**
+ * verify destroying the fixture kills running filter children promptly.
+ */
+static void test_destroy_kills_kids(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "a\nb\n");
     FX_SET(&fx, 0, fwd(0, 1), fwd(2, 3));
     keys(&fx, "|sleep 10<CR>");
-    int32_t pid = process_pid(ffx_target(&fx, 0)->proc);
-    uint64_t start = fs_monotonic_ns();
+    i32 pid = process_pid(ffx_target(&fx, 0)->proc);
+    u64 start = fs_monotonic_ns();
     fx_destroy(&fx);
     TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
     TEST_ASSERT(process_gone(pid));
 }
 
+/**
+ * verify keymap action names bind filter prompts and ex commands.
+ */
 static void test_map_action_names(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
@@ -543,7 +674,10 @@ static void test_map_action_names(void) {
     fx_destroy(&fx);
 }
 
-static void test_completion_lists_new_commands(void) {
+/**
+ * verify command-line completion discovers the filter commands and option.
+ */
+static void test_completion_commands(void) {
     Fx fx = { 0 };
     ffx_init(&fx, "abc\n");
     keys(&fx, ":pi<Tab>");
@@ -559,44 +693,44 @@ static void test_completion_lists_new_commands(void) {
     fx_destroy(&fx);
 }
 
+/**
+ * run all filter unit tests.
+ *
+ * @return zero when all test cases succeed
+ */
 int main(void) {
     const TestCase cases[] = {
-        { "pipe_uppercases_every_selection_in_one_undo",
-          test_pipe_uppercases_every_selection_in_one_undo },
-        { "pipe_sort_whole_buffer", test_pipe_sort_whole_buffer },
-        { "pipe_works_from_select_mode_and_returns_to_it",
-          test_pipe_works_from_select_mode_and_returns_to_it },
-        { "insert_and_append_output", test_insert_and_append_output },
-        { "insert_output_uses_empty_stdin", test_insert_output_uses_empty_stdin },
+        { "pipe_uppercases_every_selection_in_one_undo", test_pipe_multi_undo },
+        { "pipe_sort_whole_buffer", test_pipe_sort_buffer },
+        { "pipe_works_from_select_mode_and_returns_to_it", test_pipe_select_mode },
+        { "insert_and_append_output", test_insert_append_out },
+        { "insert_output_uses_empty_stdin", test_insert_empty_stdin },
         { "ex_commands", test_ex_commands },
         { "set_filter_jobs", test_set_filter_jobs },
-        { "filter_jobs_one_serializes_children", test_filter_jobs_one_serializes_children },
-        { "filter_jobs_cap_allows_parallelism", test_filter_jobs_cap_allows_parallelism },
-        { "failure_discards_batch_and_shows_stderr", test_failure_discards_batch_and_shows_stderr },
-        { "one_failing_child_discards_successful_outputs",
-          test_one_failing_child_discards_successful_outputs },
-        { "signal_and_spawn_style_failures", test_signal_and_spawn_style_failures },
-        { "ctrl_c_cancels_whole_batch", test_ctrl_c_cancels_whole_batch },
-        { "second_filter_is_rejected_while_running", test_second_filter_is_rejected_while_running },
-        { "prompt_cancel_and_empty_command", test_prompt_cancel_and_empty_command },
-        { "insert_before_target_in_same_view_remaps",
-          test_insert_before_target_in_same_view_remaps },
-        { "edit_in_another_view_remaps", test_edit_in_another_view_remaps },
-        { "undo_before_target_remaps_through_steps", test_undo_before_target_remaps_through_steps },
-        { "deleted_target_is_dropped_and_reported", test_deleted_target_is_dropped_and_reported },
+        { "filter_jobs_one_serializes_children", test_jobs_one_serial },
+        { "filter_jobs_cap_allows_parallelism", test_jobs_cap_parallel },
+        { "failure_discards_batch_and_shows_stderr", test_failure_stderr },
+        { "one_failing_child_discards_successful_outputs", test_partial_fail_drops },
+        { "signal_and_spawn_style_failures", test_signal_spawn_fail },
+        { "ctrl_c_cancels_whole_batch", test_ctrl_c_cancels },
+        { "second_filter_is_rejected_while_running", test_reject_second_run },
+        { "prompt_cancel_and_empty_command", test_prompt_cancel_empty },
+        { "insert_before_target_in_same_view_remaps", test_same_view_remap },
+        { "edit_in_another_view_remaps", test_other_view_remap },
+        { "undo_before_target_remaps_through_steps", test_undo_before_remap },
+        { "deleted_target_is_dropped_and_reported", test_deleted_target_drop },
         { "all_targets_deleted", test_all_targets_deleted },
-        { "insert_group_defers_application", test_insert_group_defers_application },
-        { "closing_buffer_cancels_batch", test_closing_buffer_cancels_batch },
-        { "buffer_without_view_discards_result", test_buffer_without_view_discards_result },
-        { "issuing_view_closed_still_applies", test_issuing_view_closed_still_applies },
-        { "large_output_and_input", test_large_output_and_input },
-        { "child_that_ignores_stdin_with_large_selection",
-          test_child_that_ignores_stdin_with_large_selection },
-        { "snapshot_is_unaffected_by_later_edits", test_snapshot_is_unaffected_by_later_edits },
-        { "destroy_with_running_children", test_destroy_with_running_children },
+        { "insert_group_defers_application", test_insert_defers_apply },
+        { "closing_buffer_cancels_batch", test_close_buf_cancels },
+        { "buffer_without_view_discards_result", test_hidden_buf_discards },
+        { "issuing_view_closed_still_applies", test_closed_view_applies },
+        { "large_output_and_input", test_large_io },
+        { "child_that_ignores_stdin_with_large_selection", test_ignore_stdin_large },
+        { "snapshot_is_unaffected_by_later_edits", test_snapshot_isolated },
+        { "destroy_with_running_children", test_destroy_kills_kids },
         { "map_action_names", test_map_action_names },
-        { "completion_lists_new_commands", test_completion_lists_new_commands },
+        { "completion_lists_new_commands", test_completion_commands },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }
