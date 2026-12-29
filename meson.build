@@ -450,7 +450,7 @@ if mruby_dep.found()
     prelude_python = find_program('python3')
     generated_prelude = custom_target(
         'mruby_prelude',
-        input: files('src/script/ruby/prelude.rb'),
+        input: files('src/script/ruby/prelude.rb', 'src/script/ruby/string.rb'),
         output: 'mruby_prelude.h',
         command: [
             prelude_python,
