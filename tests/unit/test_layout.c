@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-23
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -14,7 +14,6 @@
 #include "layout_test_support.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <string.h>
 
 #define FAMILY \
@@ -24,7 +23,7 @@
     "\xE2\x80\x8D" \
     "\xF0\x9F\x91\xA7"
 
-constexpr uint64_t FAMILY_LEN = 18;
+constexpr u64 FAMILY_LEN = 18;
 
 typedef struct {
     Buffer* buf;
@@ -32,42 +31,49 @@ typedef struct {
     LayoutConfig cfg;
 } Fixture;
 
+/** initialize a layout fixture with buffer text and default test config. */
 static void fixture_init(Fixture* fx, ByteSlice text) {
-    TEST_ASSERT(buffer_create_empty(allocator_heap(), &fx->buf) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &fx->buf) == STATUS_OK);
     if (text.len > 0) {
         TEST_ASSERT(
             buffer_apply_edit(fx->buf, (BufferApplySpec){ .text = text }, nullptr) == STATUS_OK
         );
     }
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fx->cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fx->cache) == STATUS_OK);
     fx->cfg = layout_config_default();
     fx->cfg.show_line_numbers = false;
     fx->cfg.wordwrap = false;
 }
 
+/** initialize a layout fixture from a null-terminated string. */
 static void fixture_init_cstr(Fixture* fx, const char* text) {
     fixture_init(fx, slice_from_cstr(text));
 }
 
+/** destroy the layout cache and buffer owned by fx. */
 static void fixture_destroy(Fixture* fx) {
     layout_cache_destroy(fx->cache);
     buffer_destroy(fx->buf);
 }
 
-static LayoutEnv env_for(Fixture* fx, uint16_t cols) {
+/** construct a layout environment for fx spanning cols by 10 rows. */
+static LayoutEnv env_for(Fixture* fx, u16 cols) {
     ViewRect rect = { .x = 0, .y = 0, .w = cols, .h = 10 };
     return layout_env_make(fx->cache, fx->buf, &fx->cfg, rect);
 }
 
-static bool cell_is(const CellGrid* grid, uint16_t row, uint16_t col, ByteSlice expect) {
-    const Cell* cell = cell_grid_at(grid, row, col);
+/** return true when the grid cell at row and column equals expect. */
+static bool cell_is(const CellGrid* grid, u16 row, u16 column, ByteSlice expect) {
+    const Cell* cell = cell_grid_at(grid, row, column);
     return slice_eq(cell_grid_cell_bytes(grid, cell), expect);
 }
 
-static bool cell_is_str(const CellGrid* grid, uint16_t row, uint16_t col, const char* expect) {
-    return cell_is(grid, row, col, slice_from_cstr(expect));
+/** return true when the grid cell at row and column equals c-string expect. */
+static bool cell_is_str(const CellGrid* grid, u16 row, u16 column, const char* expect) {
+    return cell_is(grid, row, column, slice_from_cstr(expect));
 }
 
+/** verify tab stop expansion, reverse mapping, and rendering. */
 static void test_tab_expansion(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "ab\tc\t\td");
@@ -92,7 +98,7 @@ static void test_tab_expansion(void) {
     TEST_ASSERT(p.col == 8);
 
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 2, 20, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 2, 20, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 20, .h = 2 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
@@ -116,6 +122,7 @@ static void test_tab_expansion(void) {
     fixture_destroy(&fx);
 }
 
+/** verify wrapping and rendering for wide cjk characters and zwj emoji. */
 static void test_wide_and_zwj(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E");
@@ -152,7 +159,7 @@ static void test_wide_and_zwj(void) {
     TEST_ASSERT(p.row == 2 && p.col == 0);
 
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 3, 2, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 3, 2, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 2, .h = 3 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
@@ -163,16 +170,19 @@ static void test_wide_and_zwj(void) {
         )
         == STATUS_OK
     );
-    TEST_ASSERT(cell_is(grid, 1, 0, slice_from_parts((const uint8_t*)FAMILY, FAMILY_LEN)));
+    TEST_ASSERT(
+        cell_is(grid, 1, 0, slice_from_parts(reinterpret_cast(const u8*, FAMILY), FAMILY_LEN))
+    );
     TEST_ASSERT(cell_grid_at(grid, 1, 0)->width == 2);
     TEST_ASSERT(cell_is_str(grid, 2, 0, "c"));
     cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
+/** verify invalid utf-8 byte placeholder width and rendering. */
 static void test_invalid_bytes(void) {
     Fixture fx = { 0 };
-    uint8_t raw[] = { 'a', 0xFF, 'b', 0xC3 };
+    u8 raw[] = { 'a', 0xFF, 'b', 0xC3 };
     fixture_init(&fx, slice_from_parts(raw, 4));
     LayoutEnv env = env_for(&fx, 20);
     VisualPos p = layout_to_visual(&env, 0, 1);
@@ -185,7 +195,7 @@ static void test_invalid_bytes(void) {
     TEST_ASSERT(p.col == 10);
 
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 20, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 1, 20, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 20, .h = 1 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
@@ -197,7 +207,7 @@ static void test_invalid_bytes(void) {
         == STATUS_OK
     );
     const char* expect = "a<FF>b<C3>";
-    for (uint16_t i = 0; i < 10U; i += 1U) {
+    for (u16 i = 0; i < 10U; i += 1U) {
         char one[2] = { expect[i], 0 };
         TEST_ASSERT(cell_is_str(grid, 0, i, one));
     }
@@ -212,27 +222,30 @@ static void test_invalid_bytes(void) {
     fixture_destroy(&fx);
 }
 
-static void check_cells(const CellGrid* grid, uint16_t row, const char* expect) {
-    for (uint16_t i = 0; expect[i] != 0; i += 1U) {
+/** assert consecutive grid cells on row match each character in expect. */
+static void check_cells(const CellGrid* grid, u16 row, const char* expect) {
+    for (u16 i = 0; expect[i] != 0; i += 1U) {
         char one[2] = { expect[i], 0 };
         TEST_ASSERT(cell_is_str(grid, row, i, one));
     }
 }
 
-static void check_raw_dim(const CellGrid* grid, uint16_t row, uint16_t first) {
-    for (uint16_t i = 0; i < 4U; i += 1U) {
+/** assert four consecutive cells starting at first carry CELL_ATTR_DIM. */
+static void check_raw_dim(const CellGrid* grid, u16 row, u16 first) {
+    for (u16 i = 0; i < 4U; i += 1U) {
         TEST_ASSERT(cell_grid_at(grid, row, first + i)->attrs == CELL_ATTR_DIM);
     }
 }
 
-static void check_raw_case(uint16_t cols, uint64_t rows, const VisualPos* expect, bool wordwrap) {
-    uint8_t raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
+/** verify layout positions for invalid-byte raw token wrapping at cols. */
+static void check_raw_case(u16 cols, u64 rows, const VisualPos* expect, bool wordwrap) {
+    u8 raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
     Fixture fx = { 0 };
     fixture_init(&fx, slice_from_parts(raw, 5));
     fx.cfg.wordwrap = wordwrap;
     LayoutEnv env = env_for(&fx, cols);
     TEST_ASSERT(layout_visual_rows(&env, 0) == rows);
-    for (uint64_t b = 0; b <= 5U; b += 1U) {
+    for (u64 b = 0; b <= 5U; b += 1U) {
         VisualPos p = layout_to_visual(&env, 0, b);
         TEST_ASSERT(p.row == expect[b].row && p.col == expect[b].col);
         TEST_ASSERT(layout_to_byte(&env, 0, p.row, p.col) == b);
@@ -240,7 +253,8 @@ static void check_raw_case(uint16_t cols, uint64_t rows, const VisualPos* expect
     fixture_destroy(&fx);
 }
 
-static void test_raw_token_wrap_atomic(void) {
+/** verify raw invalid-byte tokens wrap atomically at narrow widths. */
+static void test_raw_wrap_atomic(void) {
     const VisualPos w7[] = {
         { 0, 0, 1 }, { 0, 1, 1 }, { 0, 2, 4 }, { 0, 6, 1 }, { 1, 0, 1 }, { 1, 1, 0 },
     };
@@ -253,14 +267,14 @@ static void test_raw_token_wrap_atomic(void) {
     const VisualPos w3[] = {
         { 0, 0, 1 }, { 0, 1, 1 }, { 0, 2, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 1, 2, 0 },
     };
-    for (uint32_t ww = 0; ww < 2U; ww += 1U) {
+    for (u32 ww = 0; ww < 2U; ww += 1U) {
         check_raw_case(7, 2, w7, ww == 1U);
         check_raw_case(5, 3, w5, ww == 1U);
         check_raw_case(4, 3, w4, ww == 1U);
         check_raw_case(3, 2, w3, ww == 1U);
     }
 
-    uint8_t raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
+    u8 raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
     Fixture fx = { 0 };
     fixture_init(&fx, slice_from_parts(raw, 5));
     LayoutEnv env = env_for(&fx, 5);
@@ -272,24 +286,45 @@ static void test_raw_token_wrap_atomic(void) {
     fixture_destroy(&fx);
 }
 
-static void test_raw_token_render(void) {
-    uint8_t raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
-    CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 4, 7, &grid) == STATUS_OK);
+/** render fixture into grid at width cols with cursor at cursor_byte. */
+static RenderCursor render_at(Fixture* fx, CellGrid* grid, u16 cols, u64 cursor_byte) {
+    ViewRect rect = { .x = 0, .y = 0, .w = cols, .h = cell_grid_rows(grid) };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
-    Fixture fx = { 0 };
-    fixture_init(&fx, slice_from_parts(raw, 5));
-
-    ViewRect rect = { .x = 0, .y = 0, .w = 7, .h = 4 };
-    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    LayoutEnv env = layout_env_make(fx->cache, fx->buf, &fx->cfg, rect);
     TEST_ASSERT(
         layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 2 },
-            &rc
+            &env, grid,
+            &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = cursor_byte }, &rc
         )
         == STATUS_OK
     );
+    return rc;
+}
+
+/** verify rendering of two adjacent invalid utf-8 bytes. */
+static void check_raw_twin_render(CellGrid* grid) {
+    u8 twin[] = { 0xC3, 0xC3 };
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(twin, 2));
+    ViewRect rect = { .x = 0, .y = 0, .w = 7, .h = 4 };
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    TEST_ASSERT(layout_visual_rows(&env, 0) == 2);
+    static_cast(void, render_at(&fx, grid, 7, 0));
+    check_cells(grid, 0, "<C3>   ");
+    check_cells(grid, 1, "<C3>");
+    fixture_destroy(&fx);
+}
+
+/** verify raw invalid-byte token rendering and dim attributes across widths. */
+static void test_raw_token_render(void) {
+    u8 raw[] = { 'a', 'b', 0xFF, 'c', 'd' };
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(test_allocator(), 4, 7, &grid) == STATUS_OK);
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(raw, 5));
+
+    RenderCursor rc = render_at(&fx, grid, 7, 2);
     check_cells(grid, 0, "ab<FF>c");
     check_raw_dim(grid, 0, 2);
     TEST_ASSERT(cell_grid_at(grid, 0, 0)->attrs == 0);
@@ -297,75 +332,38 @@ static void test_raw_token_render(void) {
     check_cells(grid, 1, "d");
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 2);
 
-    rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 4 };
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 2 },
-            &rc
-        )
-        == STATUS_OK
-    );
+    rc = render_at(&fx, grid, 5, 2);
     check_cells(grid, 0, "ab   ");
     check_cells(grid, 1, "<FF>c");
     check_raw_dim(grid, 1, 0);
     check_cells(grid, 2, "d");
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
 
-    rect = (ViewRect){ .x = 0, .y = 0, .w = 4, .h = 4 };
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
-            &rc
-        )
-        == STATUS_OK
-    );
+    rc = render_at(&fx, grid, 4, 3);
     check_cells(grid, 0, "ab  ");
     check_cells(grid, 1, "<FF>");
     check_cells(grid, 2, "cd  ");
     TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 0);
 
-    rect = (ViewRect){ .x = 0, .y = 0, .w = 3, .h = 4 };
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
-            &rc
-        )
-        == STATUS_OK
-    );
+    rc = render_at(&fx, grid, 3, 3);
     check_cells(grid, 0, "ab ");
     TEST_ASSERT(cell_grid_at(grid, 0, 2)->attrs == 0);
     check_cells(grid, 1, "cd ");
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
     fixture_destroy(&fx);
 
-    uint8_t twin[] = { 0xC3, 0xC3 };
-    fixture_init(&fx, slice_from_parts(twin, 2));
-    rect = (ViewRect){ .x = 0, .y = 0, .w = 7, .h = 4 };
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(layout_visual_rows(&env, 0) == 2);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 0 },
-            &rc
-        )
-        == STATUS_OK
-    );
-    check_cells(grid, 0, "<C3>   ");
-    check_cells(grid, 1, "<C3>");
-    fixture_destroy(&fx);
+    check_raw_twin_render(grid);
     cell_grid_destroy(grid);
 }
 
-static void test_raw_token_nowrap_clip(void) {
-    uint8_t raw[] = { 'a', 0xFF, 'b' };
+/** verify horizontal clipping of raw invalid-byte tokens when wrap is off. */
+static void test_raw_nowrap_clip(void) {
+    u8 raw[] = { 'a', 0xFF, 'b' };
     Fixture fx = { 0 };
     fixture_init(&fx, slice_from_parts(raw, 3));
     fx.cfg.wrap = false;
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 1, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 1 };
     LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { .horiz_col = 3 };
@@ -382,13 +380,18 @@ static void test_raw_token_nowrap_clip(void) {
     fixture_destroy(&fx);
 }
 
+typedef struct {
+    const u64* bounds;
+    const VisualPos* expect;
+    u32 count;
+} CtlCheck;
+
+/** verify layout positions for control-byte token wrapping cases. */
 static void check_ctl_case(
     ByteSlice text,
-    uint16_t cols,
-    uint64_t rows,
-    const uint64_t* bounds,
-    const VisualPos* expect,
-    uint32_t n,
+    u16 cols,
+    u64 rows,
+    const CtlCheck* check,
     bool wordwrap
 ) {
     Fixture fx = { 0 };
@@ -396,18 +399,19 @@ static void check_ctl_case(
     fx.cfg.wordwrap = wordwrap;
     LayoutEnv env = env_for(&fx, cols);
     TEST_ASSERT(layout_visual_rows(&env, 0) == rows);
-    for (uint32_t i = 0; i < n; i += 1U) {
-        VisualPos p = layout_to_visual(&env, 0, bounds[i]);
-        TEST_ASSERT(p.row == expect[i].row && p.col == expect[i].col);
-        TEST_ASSERT(p.width == expect[i].width);
-        TEST_ASSERT(layout_to_byte(&env, 0, p.row, p.col) == bounds[i]);
+    for (u32 i = 0; i < check->count; i += 1U) {
+        VisualPos p = layout_to_visual(&env, 0, check->bounds[i]);
+        TEST_ASSERT(p.row == check->expect[i].row && p.col == check->expect[i].col);
+        TEST_ASSERT(p.width == check->expect[i].width);
+        TEST_ASSERT(layout_to_byte(&env, 0, p.row, p.col) == check->bounds[i]);
     }
     fixture_destroy(&fx);
 }
 
-static void test_control_token_wrap_atomic(void) {
-    const uint8_t caret[] = { 'a', 'b', 0x01, 'c', 'd' };
-    const uint64_t cb[] = { 0, 1, 2, 3, 4, 5 };
+/** verify c0 and c1 control tokens wrap atomically across widths. */
+static void test_ctl_wrap_atomic(void) {
+    const u8 caret[] = { 'a', 'b', 0x01, 'c', 'd' };
+    const u64 cb[] = { 0, 1, 2, 3, 4, 5 };
     const VisualPos c7[] = {
         { 0, 0, 1 }, { 0, 1, 1 }, { 0, 2, 2 }, { 0, 4, 1 }, { 0, 5, 1 }, { 0, 6, 0 },
     };
@@ -420,24 +424,24 @@ static void test_control_token_wrap_atomic(void) {
     const VisualPos c1[] = {
         { 0, 0, 1 }, { 1, 0, 1 }, { 2, 0, 1 }, { 3, 0, 1 }, { 4, 0, 1 }, { 4, 1, 0 },
     };
-    const uint8_t c1text[] = { 'a', 0xC2, 0x85, 'b' };
-    const uint64_t c1b[] = { 0, 1, 3, 4 };
+    const u8 c1text[] = { 'a', 0xC2, 0x85, 'b' };
+    const u64 c1b[] = { 0, 1, 3, 4 };
     const VisualPos k6[] = { { 0, 0, 1 }, { 0, 1, 4 }, { 0, 5, 1 }, { 0, 6, 0 } };
     const VisualPos k5[] = { { 0, 0, 1 }, { 0, 1, 4 }, { 1, 0, 1 }, { 1, 1, 0 } };
     const VisualPos k4[] = { { 0, 0, 1 }, { 1, 0, 4 }, { 2, 0, 1 }, { 2, 1, 0 } };
     const VisualPos k3[] = { { 0, 0, 1 }, { 0, 1, 1 }, { 0, 2, 1 }, { 0, 3, 0 } };
     ByteSlice ctext = slice_from_parts(caret, 5);
     ByteSlice ktext = slice_from_parts(c1text, 4);
-    for (uint32_t ww = 0; ww < 2U; ww += 1U) {
+    for (u32 ww = 0; ww < 2U; ww += 1U) {
         bool wordwrap = ww == 1U;
-        check_ctl_case(ctext, 7, 1, cb, c7, 6, wordwrap);
-        check_ctl_case(ctext, 3, 3, cb, c3, 6, wordwrap);
-        check_ctl_case(ctext, 2, 3, cb, c2, 6, wordwrap);
-        check_ctl_case(ctext, 1, 5, cb, c1, 6, wordwrap);
-        check_ctl_case(ktext, 6, 1, c1b, k6, 4, wordwrap);
-        check_ctl_case(ktext, 5, 2, c1b, k5, 4, wordwrap);
-        check_ctl_case(ktext, 4, 3, c1b, k4, 4, wordwrap);
-        check_ctl_case(ktext, 3, 1, c1b, k3, 4, wordwrap);
+        check_ctl_case(ctext, 7, 1, &(CtlCheck){ cb, c7, 6 }, wordwrap);
+        check_ctl_case(ctext, 3, 3, &(CtlCheck){ cb, c3, 6 }, wordwrap);
+        check_ctl_case(ctext, 2, 3, &(CtlCheck){ cb, c2, 6 }, wordwrap);
+        check_ctl_case(ctext, 1, 5, &(CtlCheck){ cb, c1, 6 }, wordwrap);
+        check_ctl_case(ktext, 6, 1, &(CtlCheck){ c1b, k6, 4 }, wordwrap);
+        check_ctl_case(ktext, 5, 2, &(CtlCheck){ c1b, k5, 4 }, wordwrap);
+        check_ctl_case(ktext, 4, 3, &(CtlCheck){ c1b, k4, 4 }, wordwrap);
+        check_ctl_case(ktext, 3, 1, &(CtlCheck){ c1b, k3, 4 }, wordwrap);
     }
 
     Fixture fx = { 0 };
@@ -456,30 +460,35 @@ static void test_control_token_wrap_atomic(void) {
     fixture_destroy(&fx);
 }
 
-static void check_dim_span(const CellGrid* grid, uint16_t row, uint16_t first, uint16_t count) {
-    for (uint16_t i = 0; i < count; i += 1U) {
+/** assert count consecutive cells starting at first carry CELL_ATTR_DIM. */
+static void check_dim_span(const CellGrid* grid, u16 row, u16 first, u16 count) {
+    for (u16 i = 0; i < count; i += 1U) {
         TEST_ASSERT(cell_grid_at(grid, row, first + i)->attrs == CELL_ATTR_DIM);
     }
 }
 
+/** verify rendering of a c1 control character token and dim span. */
+static void check_ctl_c1_render(CellGrid* grid) {
+    const u8 c1[] = { 'a', 0xC2, 0x9F, 'b' };
+    Fixture fx = { 0 };
+    fixture_init(&fx, slice_from_parts(c1, 4));
+    RenderCursor rc = render_at(&fx, grid, 5, 1);
+    check_cells(grid, 0, "a[9F]");
+    check_cells(grid, 1, "b");
+    check_dim_span(grid, 0, 1, 4);
+    TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 1);
+    fixture_destroy(&fx);
+}
+
+/** verify rendering and dim attributes for c0 and c1 control tokens. */
 static void test_control_token_render(void) {
-    const uint8_t text[] = { 'a', 0x01, 'b', 0x7F, 'c', '\r', 'd' };
+    const u8 text[] = { 'a', 0x01, 'b', 0x7F, 'c', '\r', 'd' };
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 9, &grid) == STATUS_OK);
-    ScrollAnchor anchor = { 0 };
-    RenderCursor rc = { 0 };
+    TEST_ASSERT(cell_grid_create(test_allocator(), 8, 9, &grid) == STATUS_OK);
     Fixture fx = { 0 };
     fixture_init(&fx, slice_from_parts(text, 7));
 
-    ViewRect rect = { .x = 0, .y = 0, .w = 9, .h = 8 };
-    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
-            &rc
-        )
-        == STATUS_OK
-    );
+    RenderCursor rc = render_at(&fx, grid, 9, 3);
     check_cells(grid, 0, "a^Ab^?c^M");
     check_cells(grid, 1, "d");
     TEST_ASSERT(cell_grid_at(grid, 1, 0)->attrs == 0);
@@ -490,15 +499,7 @@ static void test_control_token_render(void) {
     TEST_ASSERT(cell_grid_at(grid, 0, 6)->attrs == 0);
     TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 4);
 
-    rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 8 };
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
-            &rc
-        )
-        == STATUS_OK
-    );
+    rc = render_at(&fx, grid, 5, 3);
     check_cells(grid, 0, "a^Ab ");
     check_cells(grid, 1, "^?c^M");
     check_cells(grid, 2, "d");
@@ -507,16 +508,10 @@ static void test_control_token_render(void) {
     check_dim_span(grid, 1, 3, 2);
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
 
-    rect = (ViewRect){ .x = 0, .y = 0, .w = 1, .h = 8 };
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
+    ViewRect rect = { .x = 0, .y = 0, .w = 1, .h = 8 };
+    LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(layout_visual_rows(&env, 0) == 7);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 1 },
-            &rc
-        )
-        == STATUS_OK
-    );
+    rc = render_at(&fx, grid, 1, 1);
     check_cells(grid, 0, "a");
     check_cells(grid, 1, " ");
     check_cells(grid, 2, "b");
@@ -525,33 +520,19 @@ static void test_control_token_render(void) {
     TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 0);
     fixture_destroy(&fx);
 
-    const uint8_t c1[] = { 'a', 0xC2, 0x9F, 'b' };
-    fixture_init(&fx, slice_from_parts(c1, 4));
-    rect = (ViewRect){ .x = 0, .y = 0, .w = 5, .h = 8 };
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 1 },
-            &rc
-        )
-        == STATUS_OK
-    );
-    check_cells(grid, 0, "a[9F]");
-    check_cells(grid, 1, "b");
-    check_dim_span(grid, 0, 1, 4);
-    TEST_ASSERT(rc.visible && rc.row == 0 && rc.col == 1);
-    fixture_destroy(&fx);
+    check_ctl_c1_render(grid);
     cell_grid_destroy(grid);
 }
 
-static void test_control_token_nowrap_clip(void) {
-    const uint8_t caret[] = { 'a', 0x01, 'b' };
-    const uint8_t c1[] = { 'a', 0xC2, 0x85, 'b' };
+/** verify horizontal clipping of c0 and c1 control tokens without wrapping. */
+static void test_ctl_nowrap_clip(void) {
+    const u8 caret[] = { 'a', 0x01, 'b' };
+    const u8 c1[] = { 'a', 0xC2, 0x85, 'b' };
     Fixture fx = { 0 };
     fixture_init(&fx, slice_from_parts(caret, 3));
     fx.cfg.wrap = false;
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 1, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 1 };
     LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { .horiz_col = 2 };
@@ -604,7 +585,8 @@ static void test_control_token_nowrap_clip(void) {
     fixture_destroy(&fx);
 }
 
-static void test_wrap_rows_and_wordwrap(void) {
+/** verify soft wrap row counts and wordwrap break boundaries. */
+static void test_wrap_wordwrap(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "xxxxxxxxxxxxxxxxxxxxxxxxx\nshort\n\n");
     LayoutEnv env = env_for(&fx, 10);
@@ -647,6 +629,36 @@ static void test_wrap_rows_and_wordwrap(void) {
     fixture_destroy(&fx);
 }
 
+/** verify horizontal scrolling clips wide glyphs cleanly on the left edge. */
+static void check_nowrap_wide_clip(void) {
+    Fixture fx = { 0 };
+    fixture_init_cstr(
+        &fx, "a\xE6\x97\xA5"
+             "b\xE6\x97\xA5"
+             "c"
+    );
+    fx.cfg.wrap = false;
+    LayoutEnv env = env_for(&fx, 4);
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(test_allocator(), 1, 4, &grid) == STATUS_OK);
+    ViewRect narrow = { .x = 0, .y = 0, .w = 4, .h = 1 };
+    ScrollAnchor anchor = { .horiz_col = 2 };
+    RenderCursor rc = { 0 };
+    TEST_ASSERT(
+        layout_render_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = narrow, .anchor = &anchor, .cursor_byte = 0 },
+            &rc
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(cell_is_str(grid, 0, 0, " "));
+    TEST_ASSERT(cell_is_str(grid, 0, 1, "b"));
+    TEST_ASSERT(cell_is_str(grid, 0, 2, "\xE6\x97\xA5"));
+    cell_grid_destroy(grid);
+    fixture_destroy(&fx);
+}
+
+/** verify horizontal scrolling, reveal, and rendering when wrap is disabled. */
 static void test_nowrap_horizontal(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "0123456789012345678901234567890123456789\nab\n");
@@ -671,7 +683,7 @@ static void test_nowrap_horizontal(void) {
     TEST_ASSERT(anchor.horiz_col == 4);
 
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 3, 10, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 3, 10, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 10, .h = 3 };
     anchor.horiz_col = 15;
     RenderCursor rc = { 0 };
@@ -697,38 +709,19 @@ static void test_nowrap_horizontal(void) {
     cell_grid_destroy(grid);
     fixture_destroy(&fx);
 
-    fixture_init_cstr(
-        &fx, "a\xE6\x97\xA5"
-             "b\xE6\x97\xA5"
-             "c"
-    );
-    fx.cfg.wrap = false;
-    env = env_for(&fx, 4);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 4, &grid) == STATUS_OK);
-    ViewRect narrow = { .x = 0, .y = 0, .w = 4, .h = 1 };
-    anchor = (ScrollAnchor){ .horiz_col = 2 };
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = narrow, .anchor = &anchor, .cursor_byte = 0 },
-            &rc
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(cell_is_str(grid, 0, 0, " "));
-    TEST_ASSERT(cell_is_str(grid, 0, 1, "b"));
-    TEST_ASSERT(cell_is_str(grid, 0, 2, "\xE6\x97\xA5"));
-    cell_grid_destroy(grid);
-    fixture_destroy(&fx);
+    check_nowrap_wide_clip();
 }
 
-static void check_roundtrip(const LayoutEnv* env, const uint64_t* bounds, uint32_t n) {
-    for (uint32_t i = 0; i < n; i += 1U) {
+/** verify byte-to-visual and visual-to-byte roundtrip for each boundary. */
+static void check_roundtrip(const LayoutEnv* env, const u64* bounds, u32 count) {
+    for (u32 i = 0; i < count; i += 1U) {
         VisualPos p = layout_to_visual(env, 0, bounds[i]);
-        uint64_t back = layout_to_byte(env, 0, p.row, p.col);
+        u64 back = layout_to_byte(env, 0, p.row, p.col);
         TEST_ASSERT(back == bounds[i]);
     }
 }
 
+/** verify roundtrip mapping across mixed tabs, wide chars, zwj, and wrap modes. */
 static void test_roundtrip(void) {
     Fixture fx = { 0 };
     fixture_init(
@@ -739,25 +732,25 @@ static void test_roundtrip(void) {
                  "end"
              )
     );
-    const uint64_t bounds[] = { 0,
-                                1,
-                                2,
-                                5,
-                                8,
-                                8 + FAMILY_LEN,
-                                9 + FAMILY_LEN,
-                                10 + FAMILY_LEN,
-                                11 + FAMILY_LEN,
-                                12 + FAMILY_LEN,
-                                13 + FAMILY_LEN,
-                                16 + FAMILY_LEN,
-                                17 + FAMILY_LEN,
-                                18 + FAMILY_LEN,
-                                19 + FAMILY_LEN };
-    uint32_t n = (uint32_t)(sizeof(bounds) / sizeof(bounds[0]));
-    uint16_t widths[] = { 80, 12, 7, 5, 3, 2 };
-    for (uint32_t w = 0; w < 6U; w += 1U) {
-        for (uint32_t ww = 0; ww < 2U; ww += 1U) {
+    const u64 bounds[] = { 0,
+                           1,
+                           2,
+                           5,
+                           8,
+                           8 + FAMILY_LEN,
+                           9 + FAMILY_LEN,
+                           10 + FAMILY_LEN,
+                           11 + FAMILY_LEN,
+                           12 + FAMILY_LEN,
+                           13 + FAMILY_LEN,
+                           16 + FAMILY_LEN,
+                           17 + FAMILY_LEN,
+                           18 + FAMILY_LEN,
+                           19 + FAMILY_LEN };
+    u32 n = static_cast(u32, sizeof(bounds) / sizeof(bounds[0]));
+    u16 widths[] = { 80, 12, 7, 5, 3, 2 };
+    for (u32 w = 0; w < 6U; w += 1U) {
+        for (u32 ww = 0; ww < 2U; ww += 1U) {
             fx.cfg.wordwrap = ww == 1U;
             LayoutEnv env = env_for(&fx, widths[w]);
             check_roundtrip(&env, bounds, n);
@@ -769,11 +762,12 @@ static void test_roundtrip(void) {
     fixture_destroy(&fx);
 }
 
-static uint64_t next_ascii(const Buffer* buf, uint64_t from) {
-    uint64_t total = buffer_total_bytes(buf);
-    for (uint64_t b = from; b < total; b += 1U) {
-        uint8_t c = 0;
-        TEST_ASSERT(buffer_read(buf, b, 1, &c) == STATUS_OK);
+/** return the first ascii byte offset at or after from in buffer. */
+static u64 next_ascii(const Buffer* buffer, u64 from) {
+    u64 total = buffer_total_bytes(buffer);
+    for (u64 b = from; b < total; b += 1U) {
+        u8 c = 0;
+        TEST_ASSERT(buffer_read(buffer, b, 1, &c) == STATUS_OK);
         if (c < 0x80U) {
             return b;
         }
@@ -781,52 +775,73 @@ static uint64_t next_ascii(const Buffer* buf, uint64_t from) {
     return total;
 }
 
-static void compare_envs(const LayoutEnv* a, const LayoutEnv* b, uint64_t line_len) {
-    TEST_ASSERT(layout_visual_rows(a, 0) == layout_visual_rows(b, 0));
-    uint64_t rows = layout_visual_rows(b, 0);
-    for (uint64_t k = 0; k < 8U; k += 1U) {
-        uint64_t cand = next_ascii(a->buf, (line_len * k) / 8U);
+/** assert two layout environments agree across sampled line positions. */
+static void compare_envs(const LayoutEnv* first, const LayoutEnv* second, u64 line_len) {
+    TEST_ASSERT(layout_visual_rows(first, 0) == layout_visual_rows(second, 0));
+    u64 rows = layout_visual_rows(second, 0);
+    for (u64 k = 0; k < 8U; k += 1U) {
+        u64 cand = next_ascii(first->buf, (line_len * k) / 8U);
         if (cand >= line_len) {
             continue;
         }
-        VisualPos pa = layout_to_visual(a, 0, cand);
-        VisualPos pb = layout_to_visual(b, 0, cand);
+        VisualPos pa = layout_to_visual(first, 0, cand);
+        VisualPos pb = layout_to_visual(second, 0, cand);
         TEST_ASSERT(pa.row == pb.row && pa.col == pb.col && pa.width == pb.width);
-        TEST_ASSERT(layout_to_byte(a, 0, pa.row, pa.col) == cand);
-        uint64_t row = (rows * k) / 8U;
-        TEST_ASSERT(layout_to_byte(a, 0, row, 3) == layout_to_byte(b, 0, row, 3));
+        TEST_ASSERT(layout_to_byte(first, 0, pa.row, pa.col) == cand);
+        u64 row = (rows * k) / 8U;
+        TEST_ASSERT(layout_to_byte(first, 0, row, 3) == layout_to_byte(second, 0, row, 3));
     }
-    VisualPos ea = layout_to_visual(a, 0, line_len);
-    VisualPos eb = layout_to_visual(b, 0, line_len);
+    VisualPos ea = layout_to_visual(first, 0, line_len);
+    VisualPos eb = layout_to_visual(second, 0, line_len);
     TEST_ASSERT(ea.row == eb.row && ea.col == eb.col);
     TEST_ASSERT(ea.row + 1U == rows);
 }
 
-static void run_long_line_case(uint32_t wmode, uint32_t which) {
+/** build a repeated multibyte long line followed by a short second line. */
+static ByteBuffer* make_long_line(u64* out_line_len) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-    const char* unit = "word \xE6\x97\xA5\t";
-    ByteSlice unit_s = slice_from_cstr(unit);
-    for (uint32_t i = 0; i < 7500U; i += 1U) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    ByteSlice unit_s = slice_from_cstr("word \xE6\x97\xA5\t");
+    for (u32 i = 0; i < 7500U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(text, unit_s) == STATUS_OK);
     }
-    uint64_t line_len = byte_buffer_length(text);
-    TEST_ASSERT(line_len > 65536U);
+    *out_line_len = byte_buffer_length(text);
+    TEST_ASSERT(*out_line_len > 65536U);
     TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\nsecond\n")) == STATUS_OK);
+    return text;
+}
+
+/** verify long-line checkpoint invalidation and equivalence after an edit. */
+static void run_long_line_case(u32 wmode, u32 which) {
+    u64 line_len = 0;
+    ByteBuffer* text = make_long_line(&line_len);
 
     Fixture fx = { 0 };
     fixture_init(&fx, byte_buffer_slice(text));
     byte_buffer_destroy(text);
     fx.cfg.wrap = wmode != 2U;
     fx.cfg.wordwrap = wmode == 1U;
-    LayoutEnv env = env_for(&fx, u16_from_u32(wmode == 1U ? 73U : 40U));
+    u16 cols = 40U;
+    if (wmode == 1U) {
+        cols = 73U;
+    }
+    LayoutEnv env = env_for(&fx, cols);
     compare_envs(&env, &env, line_len);
     TEST_ASSERT(layout_test_checkpoint_count(fx.cache) >= 3U);
-    uint64_t before_len = layout_test_checkpoint_count(fx.cache);
+    u64 before_len = layout_test_checkpoint_count(fx.cache);
 
-    uint64_t pos = which == 0 ? 9U * 3U : (which == 1 ? 9U * 3500U + 5U : 9U * 7000U);
-    uint64_t del = which == 1 ? 7U : 0U;
-    ByteSlice ins = which == 1 ? slice_from_cstr("q\t") : slice_from_cstr("zz ");
+    u64 pos = 9U * 7000U;
+    if (which == 0U) {
+        pos = 9U * 3U;
+    } else if (which == 1U) {
+        pos = 9U * 3500U + 5U;
+    }
+    u64 del = 0U;
+    ByteSlice ins = slice_from_cstr("zz ");
+    if (which == 1U) {
+        del = 7U;
+        ins = slice_from_cstr("q\t");
+    }
     TEST_ASSERT(buffer_begin_edit(fx.buf, slice_empty()) == STATUS_OK);
     TEST_ASSERT(
         buffer_edit_replace(
@@ -836,7 +851,7 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
         == STATUS_OK
     );
     ChangeSet* cs = nullptr;
-    TEST_ASSERT(change_set_clone(allocator_heap(), buffer_open_changes(fx.buf), &cs) == STATUS_OK);
+    TEST_ASSERT(change_set_clone(test_allocator(), buffer_open_changes(fx.buf), &cs) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(fx.buf, slice_empty(), nullptr) == STATUS_OK);
     layout_cache_on_changes(fx.cache, fx.buf, cs);
     change_set_destroy(cs);
@@ -849,32 +864,33 @@ static void run_long_line_case(uint32_t wmode, uint32_t which) {
     }
 
     LayoutCache* fresh_cache = nullptr;
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
     fresh.cache = fresh_cache;
-    uint64_t new_len = line_len + ins.len - del;
+    u64 new_len = line_len + ins.len - del;
     compare_envs(&env, &fresh, new_len);
     layout_cache_destroy(fresh_cache);
     fixture_destroy(&fx);
 }
 
-static void run_hinted_long_line_case(uint32_t wmode) {
+/** verify a long line with virtual text hints populates and reuses checkpoints. */
+static void run_hinted_long_line(u32 wmode) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
     const char* unit = "word \xE6\x97\xA5\t";
     ByteSlice unit_s = slice_from_cstr(unit);
-    for (uint32_t i = 0; i < 7500U; i += 1U) {
+    for (u32 i = 0; i < 7500U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(text, unit_s) == STATUS_OK);
     }
-    uint64_t line_len = byte_buffer_length(text);
+    u64 line_len = byte_buffer_length(text);
     TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\nsecond\n")) == STATUS_OK);
 
-    constexpr uint32_t HINTS = 60;
+    constexpr u32 HINTS = 60;
     LayoutVirtual virt[HINTS];
-    uint8_t virt_text[HINTS * 4U];
-    for (uint32_t i = 0; i < HINTS; i += 1U) {
+    u8 virt_text[HINTS * 4U];
+    for (u32 i = 0; i < HINTS; i += 1U) {
         virt[i] = (LayoutVirtual){
-            .byte = (uint64_t)i * 9U * 120U,
+            .byte = static_cast(u64, i) * 9U * 120U,
             .text_off = i * 4U,
             .text_len = 4U,
         };
@@ -886,29 +902,33 @@ static void run_hinted_long_line_case(uint32_t wmode) {
     byte_buffer_destroy(text);
     fx.cfg.wrap = wmode != 2U;
     fx.cfg.wordwrap = wmode == 1U;
-    LayoutEnv env = env_for(&fx, u16_from_u32(wmode == 1U ? 73U : 40U));
+    u16 cols = 40U;
+    if (wmode == 1U) {
+        cols = 73U;
+    }
+    LayoutEnv env = env_for(&fx, cols);
     env.virt.items = virt;
     env.virt.text = virt_text;
     env.virt.count = HINTS;
     env.virt.epoch = 7;
 
     LayoutCache* fresh_cache = nullptr;
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
     fresh.cache = fresh_cache;
     compare_envs(&env, &env, line_len);
     TEST_ASSERT(layout_test_checkpoint_count(fx.cache) >= 3U);
 
-    uint64_t count = layout_test_checkpoint_count(fx.cache);
+    u64 count = layout_test_checkpoint_count(fx.cache);
     bool past_hints = false;
-    for (uint64_t i = 0; i < count; i += 1U) {
+    for (u64 i = 0; i < count; i += 1U) {
         LayoutTestCheckpoint item = layout_test_checkpoint_at(fx.cache, i);
-        past_hints = past_hints || item.byte_in_line > (uint64_t)HINTS * 9U * 120U / 2U;
+        past_hints = past_hints || item.byte_in_line > static_cast(u64, HINTS) * 9U * 120U / 2U;
     }
     TEST_ASSERT(past_hints);
 
     compare_envs(&env, &fresh, line_len);
-    uint64_t late = 9U * 7400U;
+    u64 late = 9U * 7400U;
     VisualPos cached = layout_to_visual(&env, 0, late);
     VisualPos plain = layout_to_visual(&fresh, 0, late);
     TEST_ASSERT(cached.row == plain.row && cached.col == plain.col);
@@ -916,16 +936,18 @@ static void run_hinted_long_line_case(uint32_t wmode) {
     fixture_destroy(&fx);
 }
 
-static void test_hinted_long_line_uses_checkpoints(void) {
-    run_hinted_long_line_case(0);
-    run_hinted_long_line_case(1);
-    run_hinted_long_line_case(2);
+/** verify hinted long lines record and match checkpoints across wrap modes. */
+static void test_hinted_checkpoints(void) {
+    run_hinted_long_line(0);
+    run_hinted_long_line(1);
+    run_hinted_long_line(2);
 }
 
-static void test_hinted_line_seek_is_bounded_by_the_checkpoint_gap(void) {
+/** verify seeking in a hinted long line creates checkpoints near the target. */
+static void test_hinted_seek_bound(void) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-    for (uint32_t i = 0; i < 20000U; i += 1U) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    for (u32 i = 0; i < 20000U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("abcdefgh")) == STATUS_OK);
     }
     TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\n")) == STATUS_OK);
@@ -938,14 +960,14 @@ static void test_hinted_line_seek_is_bounded_by_the_checkpoint_gap(void) {
     byte_buffer_destroy(text);
     LayoutEnv env = env_for(&fx, 50);
     env.virt.items = virt;
-    env.virt.text = (const uint8_t*)": x: y";
+    env.virt.text = reinterpret_cast(const u8*, ": x: y");
     env.virt.count = 2;
     env.virt.epoch = 3;
-    (void)layout_to_visual(&env, 0, 159000);
-    uint64_t count = layout_test_checkpoint_count(fx.cache);
+    static_cast(void, layout_to_visual(&env, 0, 159000));
+    u64 count = layout_test_checkpoint_count(fx.cache);
     TEST_ASSERT(count >= 30U);
-    uint64_t newest = 0;
-    for (uint64_t i = 0; i < count; i += 1U) {
+    u64 newest = 0;
+    for (u64 i = 0; i < count; i += 1U) {
         LayoutTestCheckpoint item = layout_test_checkpoint_at(fx.cache, i);
         newest = max_u64(newest, item.byte_in_line);
     }
@@ -953,48 +975,59 @@ static void test_hinted_line_seek_is_bounded_by_the_checkpoint_gap(void) {
     fixture_destroy(&fx);
 }
 
-static void test_long_line_wrap_before(void) {
+/** verify long-line wrap cache invalidation for edits before checkpoints. */
+static void test_long_wrap_before(void) {
     run_long_line_case(0, 0);
 }
 
-static void test_long_line_wrap_inside(void) {
+/** verify long-line wrap cache invalidation for edits inside checkpoints. */
+static void test_long_wrap_inside(void) {
     run_long_line_case(0, 1);
 }
 
-static void test_long_line_wrap_after(void) {
+/** verify long-line wrap cache retention for edits after checkpoints. */
+static void test_long_wrap_after(void) {
     run_long_line_case(0, 2);
 }
 
-static void test_long_line_word_before(void) {
+/** verify long-line wordwrap cache invalidation for edits before checkpoints. */
+static void test_long_word_before(void) {
     run_long_line_case(1, 0);
 }
 
-static void test_long_line_word_inside(void) {
+/** verify long-line wordwrap cache invalidation for edits inside checkpoints. */
+static void test_long_word_inside(void) {
     run_long_line_case(1, 1);
 }
 
-static void test_long_line_word_after(void) {
+/** verify long-line wordwrap cache retention for edits after checkpoints. */
+static void test_long_word_after(void) {
     run_long_line_case(1, 2);
 }
 
-static void test_long_line_nowrap_before(void) {
+/** verify long-line nowrap cache invalidation for edits before checkpoints. */
+static void test_long_nowrap_before(void) {
     run_long_line_case(2, 0);
 }
 
-static void test_long_line_nowrap_inside(void) {
+/** verify long-line nowrap cache invalidation for edits inside checkpoints. */
+static void test_long_nowrap_inside(void) {
     run_long_line_case(2, 1);
 }
 
-static void test_long_line_nowrap_after(void) {
+/** verify long-line nowrap cache retention for edits after checkpoints. */
+static void test_long_nowrap_after(void) {
     run_long_line_case(2, 2);
 }
 
-static uint32_t rng_next(uint32_t* state) {
+/** advance the deterministic lcg test generator and return high bits. */
+static u32 rng_next(u32* state) {
     *state = *state * 1664525U + 1013904223U;
     return *state >> 8;
 }
 
-static void append_random_piece(ByteBuffer* out, uint32_t* rng) {
+/** append one randomly chosen text fragment including multibyte and invalid bytes. */
+static void append_random_piece(ByteBuffer* out, u32* rng) {
     static const char* const pieces[] = {
         "w",
         "o",
@@ -1011,16 +1044,17 @@ static void append_random_piece(ByteBuffer* out, uint32_t* rng) {
         "-",
         "\xC3",
     };
-    uint32_t count = (uint32_t)(sizeof(pieces) / sizeof(pieces[0]));
+    u32 count = static_cast(u32, sizeof(pieces) / sizeof(pieces[0]));
     const char* piece = pieces[rng_next(rng) % count];
     TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(piece)) == STATUS_OK);
 }
 
-static void check_line_consistency(const LayoutEnv* env, uint64_t line_len) {
-    uint64_t rows = layout_visual_rows(env, 0);
-    uint64_t step = max_u64(line_len / 16U, 1U);
-    for (uint64_t from = 0; from < line_len; from += step) {
-        uint64_t b = next_ascii(env->buf, from);
+/** verify sampled ascii byte offsets roundtrip through layout queries. */
+static void check_line_consistency(const LayoutEnv* env, u64 line_len) {
+    u64 rows = layout_visual_rows(env, 0);
+    u64 step = max_u64(line_len / 16U, 1U);
+    for (u64 from = 0; from < line_len; from += step) {
+        u64 b = next_ascii(env->buf, from);
         if (b >= line_len) {
             break;
         }
@@ -1030,20 +1064,54 @@ static void check_line_consistency(const LayoutEnv* env, uint64_t line_len) {
     }
 }
 
-static void run_random_remap(uint32_t seed, uint32_t first_iter) {
-    static const uint16_t cols_list[8] = { 17, 80, 300, 23, 17, 700, 80, 40 };
+/** apply one random replace edit and remap fx->cache in place. */
+static void apply_random_edit(Fixture* fx, u32* rng, u64* line_len) {
+    ByteBuffer* ins = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &ins) == STATUS_OK);
+    u32 pieces = 1U + rng_next(rng) % 40U;
+    for (u32 k = 0; k < pieces; k += 1U) {
+        append_random_piece(ins, rng);
+    }
+    u64 pos = rng_next(rng) % (*line_len + 1U);
+    u64 del = 0U;
+    if (rng_next(rng) % 3U == 0U) {
+        del = rng_next(rng) % 400U;
+    }
+    del = min_u64(del, *line_len - pos);
+    TEST_ASSERT(buffer_begin_edit(fx->buf, slice_empty()) == STATUS_OK);
+    BufferReplaceResult replaced = buffer_edit_replace(
+        fx->buf, (BufferReplaceSpec){
+                     .offset = pos,
+                     .delete_length = del,
+                     .text = byte_buffer_slice(ins),
+                 }
+    );
+    TEST_ASSERT(replaced.status == STATUS_OK);
+    u64 actual_del = replaced.actual_delete;
+    ChangeSet* cs = nullptr;
+    TEST_ASSERT(change_set_clone(test_allocator(), buffer_open_changes(fx->buf), &cs) == STATUS_OK);
+    TEST_ASSERT(buffer_commit_edit(fx->buf, slice_empty(), nullptr) == STATUS_OK);
+    layout_cache_on_changes(fx->cache, fx->buf, cs);
+    change_set_destroy(cs);
+    *line_len = *line_len - actual_del + byte_buffer_length(ins);
+    byte_buffer_destroy(ins);
+}
+
+/** run randomized edit and cache-remap equivalence checks across two configs. */
+static void run_random_remap(u32 seed, u32 first_iter) {
+    static const u16 cols_list[8] = { 17, 80, 300, 23, 17, 700, 80, 40 };
     static const bool wrap_list[8] = { true, true, true, false, true, true, false, true };
     static const bool word_list[8] = { true, false, true, true, false, true, false, true };
-    static const uint8_t tab_list[8] = { 8, 4, 4, 8, 4, 8, 4, 4 };
-    uint32_t rng = seed;
-    for (uint32_t iter = first_iter; iter < first_iter + 2U; iter += 1U) {
+    static const u8 tab_list[8] = { 8, 4, 4, 8, 4, 8, 4, 4 };
+    u32 rng = seed;
+    for (u32 iter = first_iter; iter < first_iter + 2U; iter += 1U) {
         ByteBuffer* text = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-        uint32_t target = 4500U + rng_next(&rng) % 2000U;
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+        u32 target = 4500U + rng_next(&rng) % 2000U;
         while (byte_buffer_length(text) < target) {
             append_random_piece(text, &rng);
         }
-        uint64_t line_len = byte_buffer_length(text);
+        u64 line_len = byte_buffer_length(text);
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\ntail\n")) == STATUS_OK);
         Fixture fx = { 0 };
         fixture_init(&fx, byte_buffer_slice(text));
@@ -1054,38 +1122,10 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
         LayoutEnv env = env_for(&fx, cols_list[iter]);
         check_line_consistency(&env, line_len);
 
-        for (uint32_t round = 0; round < 2U; round += 1U) {
-            ByteBuffer* ins = nullptr;
-            TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &ins) == STATUS_OK);
-            uint32_t pieces = 1U + rng_next(&rng) % 40U;
-            for (uint32_t k = 0; k < pieces; k += 1U) {
-                append_random_piece(ins, &rng);
-            }
-            uint64_t pos = rng_next(&rng) % (line_len + 1U);
-            uint64_t del = rng_next(&rng) % 3U == 0U ? rng_next(&rng) % 400U : 0U;
-            del = min_u64(del, line_len - pos);
-            TEST_ASSERT(buffer_begin_edit(fx.buf, slice_empty()) == STATUS_OK);
-            BufferReplaceResult replaced = buffer_edit_replace(
-                fx.buf, (BufferReplaceSpec){
-                            .offset = pos,
-                            .delete_length = del,
-                            .text = byte_buffer_slice(ins),
-                        }
-            );
-            TEST_ASSERT(replaced.status == STATUS_OK);
-            uint64_t actual_del = replaced.actual_delete;
-            ChangeSet* cs = nullptr;
-            TEST_ASSERT(
-                change_set_clone(allocator_heap(), buffer_open_changes(fx.buf), &cs) == STATUS_OK
-            );
-            TEST_ASSERT(buffer_commit_edit(fx.buf, slice_empty(), nullptr) == STATUS_OK);
-            layout_cache_on_changes(fx.cache, fx.buf, cs);
-            change_set_destroy(cs);
-            line_len = line_len - actual_del + byte_buffer_length(ins);
-            byte_buffer_destroy(ins);
-
+        for (u32 round = 0; round < 2U; round += 1U) {
+            apply_random_edit(&fx, &rng, &line_len);
             LayoutCache* fresh_cache = nullptr;
-            TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+            TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
             LayoutEnv fresh = env;
             fresh.cache = fresh_cache;
             compare_envs(&env, &fresh, line_len);
@@ -1096,31 +1136,36 @@ static void run_random_remap(uint32_t seed, uint32_t first_iter) {
     }
 }
 
+/** run randomized remap suite a. */
 static void test_randomized_remap_a(void) {
     run_random_remap(12345U, 0);
 }
 
+/** run randomized remap suite b. */
 static void test_randomized_remap_b(void) {
     run_random_remap(777U, 2);
 }
 
+/** run randomized remap suite c. */
 static void test_randomized_remap_c(void) {
     run_random_remap(31337U, 4);
 }
 
+/** run randomized remap suite d. */
 static void test_randomized_remap_d(void) {
     run_random_remap(99U, 6);
 }
 
 typedef struct {
-    uint64_t pos;
-    uint64_t del;
+    u64 pos;
+    u64 del;
     const char* ins;
 } EditSpec;
 
-static void apply_edits_collect(Fixture* fx, const EditSpec* edits, uint32_t n, ChangeSet** out) {
+/** apply edits in reverse order, clone the changeset into out, and remap cache. */
+static void apply_edits_collect(Fixture* fx, const EditSpec* edits, u32 count, ChangeSet** out) {
     TEST_ASSERT(buffer_begin_edit(fx->buf, slice_empty()) == STATUS_OK);
-    for (uint32_t i = n; i > 0; i -= 1U) {
+    for (u32 i = count; i > 0; i -= 1U) {
         const EditSpec* e = &edits[i - 1U];
         TEST_ASSERT(
             buffer_edit_replace(
@@ -1135,74 +1180,85 @@ static void apply_edits_collect(Fixture* fx, const EditSpec* edits, uint32_t n, 
             == STATUS_OK
         );
     }
-    TEST_ASSERT(change_set_clone(allocator_heap(), buffer_open_changes(fx->buf), out) == STATUS_OK);
+    TEST_ASSERT(change_set_clone(test_allocator(), buffer_open_changes(fx->buf), out) == STATUS_OK);
     TEST_ASSERT(buffer_commit_edit(fx->buf, slice_empty(), nullptr) == STATUS_OK);
     layout_cache_on_changes(fx->cache, fx->buf, *out);
 }
 
-static void apply_edits_and_remap(Fixture* fx, const EditSpec* edits, uint32_t n) {
+/** apply count edits, verify changeset size, and remap the layout cache. */
+static void apply_edits_and_remap(Fixture* fx, const EditSpec* edits, u32 count) {
     ChangeSet* cs = nullptr;
-    apply_edits_collect(fx, edits, n, &cs);
-    TEST_ASSERT(change_set_count(cs) == n);
+    apply_edits_collect(fx, edits, count, &cs);
+    TEST_ASSERT(change_set_count(cs) == count);
     change_set_destroy(cs);
 }
 
-static void compare_line_at(const LayoutEnv* a, const LayoutEnv* b, uint64_t start, uint64_t len) {
-    TEST_ASSERT(layout_visual_rows(a, start) == layout_visual_rows(b, start));
-    uint64_t rows = layout_visual_rows(b, start);
-    for (uint64_t k = 0; k < 12U; k += 1U) {
-        uint64_t cand = next_ascii(a->buf, start + (len * k) / 12U);
-        if (cand >= start + len) {
+/** assert two layout environments match on sampled positions of one line. */
+static void compare_line_at(
+    const LayoutEnv* first,
+    const LayoutEnv* second,
+    u64 start,
+    u64 length
+) {
+    TEST_ASSERT(layout_visual_rows(first, start) == layout_visual_rows(second, start));
+    u64 rows = layout_visual_rows(second, start);
+    for (u64 k = 0; k < 12U; k += 1U) {
+        u64 cand = next_ascii(first->buf, start + (length * k) / 12U);
+        if (cand >= start + length) {
             continue;
         }
-        VisualPos pa = layout_to_visual(a, start, cand);
-        VisualPos pb = layout_to_visual(b, start, cand);
+        VisualPos pa = layout_to_visual(first, start, cand);
+        VisualPos pb = layout_to_visual(second, start, cand);
         TEST_ASSERT(pa.row == pb.row && pa.col == pb.col && pa.width == pb.width);
-        TEST_ASSERT(layout_to_byte(a, start, pa.row, pa.col) == cand);
-        uint64_t row = (rows * k) / 12U;
-        TEST_ASSERT(layout_to_byte(a, start, row, 3) == layout_to_byte(b, start, row, 3));
+        TEST_ASSERT(layout_to_byte(first, start, pa.row, pa.col) == cand);
+        u64 row = (rows * k) / 12U;
+        TEST_ASSERT(layout_to_byte(first, start, row, 3) == layout_to_byte(second, start, row, 3));
     }
-    VisualPos ea = layout_to_visual(a, start, start + len);
-    VisualPos eb = layout_to_visual(b, start, start + len);
+    VisualPos ea = layout_to_visual(first, start, start + length);
+    VisualPos eb = layout_to_visual(second, start, start + length);
     TEST_ASSERT(ea.row == eb.row && ea.col == eb.col);
     TEST_ASSERT(ea.row + 1U == rows);
 }
 
-static void compare_all_lines(const LayoutEnv* a, const LayoutEnv* b) {
-    uint64_t lines = buffer_line_count(a->buf);
-    uint64_t total = buffer_total_bytes(a->buf);
-    for (uint64_t idx = 0; idx < lines; idx += 1U) {
-        uint64_t start = 0;
-        TEST_ASSERT(buffer_line_start(a->buf, idx, &start) == STATUS_OK);
-        uint64_t end = total;
+/** assert two layout environments agree on every line in the buffer. */
+static void compare_all_lines(const LayoutEnv* first, const LayoutEnv* second) {
+    u64 lines = buffer_line_count(first->buf);
+    u64 total = buffer_total_bytes(first->buf);
+    for (u64 idx = 0; idx < lines; idx += 1U) {
+        u64 start = 0;
+        TEST_ASSERT(buffer_line_start(first->buf, idx, &start) == STATUS_OK);
+        u64 end = total;
         if (idx + 1U < lines) {
-            TEST_ASSERT(buffer_line_start(a->buf, idx + 1U, &end) == STATUS_OK);
+            TEST_ASSERT(buffer_line_start(first->buf, idx + 1U, &end) == STATUS_OK);
             end -= 1U;
         }
-        compare_line_at(a, b, start, end - start);
+        compare_line_at(first, second, start, end - start);
     }
 }
 
+/** populate layout cache entries for every line in env->buf. */
 static void warm_all_lines(const LayoutEnv* env) {
-    uint64_t lines = buffer_line_count(env->buf);
-    for (uint64_t idx = 0; idx < lines; idx += 1U) {
-        uint64_t start = 0;
+    u64 lines = buffer_line_count(env->buf);
+    for (u64 idx = 0; idx < lines; idx += 1U) {
+        u64 start = 0;
         TEST_ASSERT(buffer_line_start(env->buf, idx, &start) == STATUS_OK);
-        (void)layout_visual_rows(env, start);
+        static_cast(void, layout_visual_rows(env, start));
     }
 }
 
-static void append_repeated(ByteBuffer* out, const char* unit, uint32_t reps) {
+/** append reps copies of unit to out. */
+static void append_repeated(ByteBuffer* out, const char* unit, u32 reps) {
     ByteSlice slice = slice_from_cstr(unit);
-    for (uint32_t i = 0; i < reps; i += 1U) {
+    for (u32 i = 0; i < reps; i += 1U) {
         TEST_ASSERT(byte_buffer_append(out, slice) == STATUS_OK);
     }
 }
 
-constexpr uint64_t LONG_UNIT_BYTES = 9;
-constexpr uint32_t LONG_UNIT_REPS = 1500;
-constexpr uint64_t LONG_LINE_BYTES = LONG_UNIT_BYTES * LONG_UNIT_REPS;
+constexpr u64 LONG_UNIT_BYTES = 9;
+constexpr u32 LONG_UNIT_REPS = 1500;
+constexpr u64 LONG_LINE_BYTES = LONG_UNIT_BYTES * LONG_UNIT_REPS;
 
+/** initialize a fixture containing two long lines framed by head, mid, and tail. */
 static void fixture_init_long_lines(
     Fixture* fx,
     const char* head,
@@ -1210,7 +1266,7 @@ static void fixture_init_long_lines(
     const char* tail
 ) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
     const char* unit = "word \xE6\x97\xA5\t";
     TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(head)) == STATUS_OK);
     append_repeated(text, unit, LONG_UNIT_REPS);
@@ -1221,16 +1277,17 @@ static void fixture_init_long_lines(
     byte_buffer_destroy(text);
 }
 
-static void run_multi_change_case(bool wordwrap, uint32_t scenario) {
+/** verify cache remapping across multi-edit line merges and splits. */
+static void run_multi_change_case(bool wordwrap, u32 scenario) {
     Fixture fx = { 0 };
     fixture_init_long_lines(&fx, "head line zero\n", "\nmiddle\n", "\ntail end\n");
     fx.cfg.wordwrap = wordwrap;
     LayoutEnv env = env_for(&fx, 37);
     warm_all_lines(&env);
-    uint64_t long1 = 15;
-    uint64_t mid = long1 + LONG_LINE_BYTES + 1U;
-    uint64_t long2 = mid + 7U;
-    uint64_t tail = long2 + LONG_LINE_BYTES + 1U;
+    u64 long1 = 15;
+    u64 mid = long1 + LONG_LINE_BYTES + 1U;
+    u64 long2 = mid + 7U;
+    u64 tail = long2 + LONG_LINE_BYTES + 1U;
     TEST_ASSERT(layout_test_checkpoint_count(fx.cache) >= 4U);
 
     if (scenario == 0U) {
@@ -1247,9 +1304,9 @@ static void run_multi_change_case(bool wordwrap, uint32_t scenario) {
             { tail + 8U, 1, "" },
         };
         apply_edits_and_remap(&fx, edits, 3);
-        uint64_t count = layout_test_checkpoint_count(fx.cache);
+        u64 count = layout_test_checkpoint_count(fx.cache);
         bool saw_long1 = false;
-        for (uint64_t i = 0; i < count; i += 1U) {
+        for (u64 i = 0; i < count; i += 1U) {
             LayoutTestCheckpoint item = layout_test_checkpoint_at(fx.cache, i);
             saw_long1 = saw_long1 || item.line_start == long1 + 1U;
         }
@@ -1257,7 +1314,7 @@ static void run_multi_change_case(bool wordwrap, uint32_t scenario) {
     }
 
     LayoutCache* fresh_cache = nullptr;
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
     fresh.cache = fresh_cache;
     compare_all_lines(&env, &fresh);
@@ -1265,28 +1322,33 @@ static void run_multi_change_case(bool wordwrap, uint32_t scenario) {
     fixture_destroy(&fx);
 }
 
-static void test_multi_change_set_merge_split_plain(void) {
+/** verify multi-edit merge and split remapping without wordwrap. */
+static void test_multi_merge_plain(void) {
     run_multi_change_case(false, 0);
 }
 
-static void test_multi_change_set_merge_split_word(void) {
+/** verify multi-edit merge and split remapping with wordwrap. */
+static void test_multi_merge_word(void) {
     run_multi_change_case(true, 0);
 }
 
-static void test_multi_change_set_retains_earlier_line_plain(void) {
+/** verify multi-edit remapping retains earlier long-line checkpoints without wordwrap. */
+static void test_multi_retain_plain(void) {
     run_multi_change_case(false, 1);
 }
 
-static void test_multi_change_set_retains_earlier_line_word(void) {
+/** verify multi-edit remapping retains earlier long-line checkpoints with wordwrap. */
+static void test_multi_retain_word(void) {
     run_multi_change_case(true, 1);
 }
 
-static void test_cache_checkpoints_shifted(void) {
+/** verify cached checkpoints shift accurately after edits before cached lines. */
+static void test_cache_ckpt_shifted(void) {
     Fixture fx = { 0 };
     fixture_init_long_lines(&fx, "head\n", "\n", "\ntail\n");
     LayoutEnv env = env_for(&fx, 40);
     warm_all_lines(&env);
-    uint64_t before_count = layout_test_checkpoint_count(fx.cache);
+    u64 before_count = layout_test_checkpoint_count(fx.cache);
     TEST_ASSERT(before_count >= 6U && before_count <= 64U);
     LayoutTestCheckpoint before[64] = { 0 };
     TEST_ASSERT(layout_test_checkpoints_copy(fx.cache, before, 64U) == before_count);
@@ -1295,7 +1357,7 @@ static void test_cache_checkpoints_shifted(void) {
     const EditSpec head_edit[] = { { 2, 0, "XYZ" } };
     apply_edits_and_remap(&fx, head_edit, 1);
     TEST_ASSERT(layout_test_checkpoint_count(fx.cache) == before_count);
-    for (uint64_t i = 0; i < before_count; i += 1U) {
+    for (u64 i = 0; i < before_count; i += 1U) {
         LayoutTestCheckpoint after = layout_test_checkpoint_at(fx.cache, i);
         TEST_ASSERT(after.line_start == before[i].line_start + 3U);
         TEST_ASSERT(after.byte_in_line == before[i].byte_in_line);
@@ -1304,25 +1366,25 @@ static void test_cache_checkpoints_shifted(void) {
     }
 
     LayoutCache* fresh_cache = nullptr;
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
     fresh.cache = fresh_cache;
-    uint64_t kept_len = layout_test_checkpoint_count(fx.cache);
+    u64 kept_len = layout_test_checkpoint_count(fx.cache);
     compare_all_lines(&env, &fresh);
     TEST_ASSERT(layout_test_checkpoint_count(fx.cache) >= kept_len);
     layout_cache_destroy(fresh_cache);
 
-    uint64_t long2 = 8U + LONG_LINE_BYTES + 1U;
-    uint64_t pivot = 6000;
+    u64 long2 = 8U + LONG_LINE_BYTES + 1U;
+    u64 pivot = 6000;
     const EditSpec second_edit[] = { { long2 + pivot, 1, "" } };
     before_count = layout_test_checkpoint_count(fx.cache);
     TEST_ASSERT(layout_test_checkpoints_copy(fx.cache, before, 64U) == before_count);
     apply_edits_and_remap(&fx, second_edit, 1);
-    uint64_t after_count = layout_test_checkpoint_count(fx.cache);
+    u64 after_count = layout_test_checkpoint_count(fx.cache);
     TEST_ASSERT(after_count < before_count);
-    uint64_t long1_kept = 0;
-    uint64_t long2_kept = 0;
-    for (uint64_t i = 0; i < after_count; i += 1U) {
+    u64 long1_kept = 0;
+    u64 long2_kept = 0;
+    for (u64 i = 0; i < after_count; i += 1U) {
         LayoutTestCheckpoint after = layout_test_checkpoint_at(fx.cache, i);
         TEST_ASSERT(after.line_start == before[i].line_start);
         TEST_ASSERT(after.byte_in_line == before[i].byte_in_line);
@@ -1338,19 +1400,21 @@ static void test_cache_checkpoints_shifted(void) {
     fixture_destroy(&fx);
 }
 
-constexpr uint64_t RETAIN_REPS = 480;
-constexpr uint64_t RETAIN_LINE = LONG_UNIT_BYTES * RETAIN_REPS;
-constexpr uint64_t RETAIN_COLS = 40;
-constexpr uint64_t SNAP_CAP = 256;
+constexpr u64 RETAIN_REPS = 480;
+constexpr u64 RETAIN_LINE = LONG_UNIT_BYTES * RETAIN_REPS;
+constexpr u64 RETAIN_COLS = 40;
+constexpr u64 SNAP_CAP = 256;
 
+/** append one retained-line pattern block to out. */
 static void append_retain_line(ByteBuffer* out) {
-    append_repeated(out, "word \xE6\x97\xA5\t", (uint32_t)RETAIN_REPS);
+    append_repeated(out, "word \xE6\x97\xA5\t", static_cast(u32, RETAIN_REPS));
 }
 
-static void retain_fixture(Fixture* fx, const char* const* parts, uint32_t n) {
+/** initialize a fixture built from count parts, expanding "@" to a retain line. */
+static void retain_fixture(Fixture* fx, const char* const* parts, u32 count) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-    for (uint32_t i = 0; i < n; i += 1U) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    for (u32 i = 0; i < count; i += 1U) {
         if (parts[i][0] == 0) {
             continue;
         }
@@ -1366,44 +1430,63 @@ static void retain_fixture(Fixture* fx, const char* const* parts, uint32_t n) {
     warm_all_lines(&env);
 }
 
-static uint64_t snapshot_cache(const Fixture* fx, LayoutTestCheckpoint* out) {
-    uint64_t count = layout_test_checkpoint_count(fx->cache);
+/** copy all checkpoints from fx->cache into out and return the count. */
+static u64 snapshot_cache(const Fixture* fx, LayoutTestCheckpoint* out) {
+    u64 count = layout_test_checkpoint_count(fx->cache);
     TEST_ASSERT(count <= SNAP_CAP);
     return layout_test_checkpoints_copy(fx->cache, out, SNAP_CAP);
 }
 
-static uint64_t count_for_line(const Fixture* fx, uint64_t line_start) {
-    uint64_t count = layout_test_checkpoint_count(fx->cache);
-    uint64_t found = 0;
-    for (uint64_t i = 0; i < count; i += 1U) {
+/** count how many cached checkpoints belong to line_start. */
+static u64 count_for_line(const Fixture* fx, u64 line_start) {
+    u64 count = layout_test_checkpoint_count(fx->cache);
+    u64 found = 0;
+    for (u64 i = 0; i < count; i += 1U) {
         LayoutTestCheckpoint item = layout_test_checkpoint_at(fx->cache, i);
-        found += item.line_start == line_start ? 1U : 0U;
+        if (item.line_start == line_start) {
+            found += 1U;
+        }
     }
     return found;
 }
 
+/** return true when two checkpoint structs hold identical coordinates. */
+static bool checkpoint_eq(LayoutTestCheckpoint first, LayoutTestCheckpoint second) {
+    if (first.line_start != second.line_start) {
+        return false;
+    }
+    if (first.byte_in_line != second.byte_in_line) {
+        return false;
+    }
+    if (first.visual_row != second.visual_row) {
+        return false;
+    }
+    return first.visual_col == second.visual_col;
+}
+
+/** return true when fx->cache contains an entry matching want. */
 static bool has_checkpoint(const Fixture* fx, LayoutTestCheckpoint want) {
-    uint64_t count = layout_test_checkpoint_count(fx->cache);
-    for (uint64_t i = 0; i < count; i += 1U) {
+    u64 count = layout_test_checkpoint_count(fx->cache);
+    for (u64 i = 0; i < count; i += 1U) {
         LayoutTestCheckpoint item = layout_test_checkpoint_at(fx->cache, i);
-        if (item.line_start == want.line_start && item.byte_in_line == want.byte_in_line
-            && item.visual_row == want.visual_row && item.visual_col == want.visual_col) {
+        if (checkpoint_eq(item, want)) {
             return true;
         }
     }
     return false;
 }
 
-static void check_cache_sound(Fixture* fx, uint16_t cols) {
+/** verify every cached checkpoint matches a fresh uncached layout computation. */
+static void check_cache_sound(Fixture* fx, u16 cols) {
     LayoutCache* fresh_cache = nullptr;
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env_for(fx, cols);
     fresh.cache = fresh_cache;
-    uint64_t count = layout_test_checkpoint_count(fx->cache);
-    for (uint64_t i = 0; i < count; i += 1U) {
+    u64 count = layout_test_checkpoint_count(fx->cache);
+    for (u64 i = 0; i < count; i += 1U) {
         LayoutTestCheckpoint item = layout_test_checkpoint_at(fx->cache, i);
-        uint64_t idx = 0;
-        uint64_t begin = 0;
+        u64 idx = 0;
+        u64 begin = 0;
         TEST_ASSERT(buffer_line_at(fx->buf, item.line_start, &idx, &begin) == STATUS_OK);
         TEST_ASSERT(begin == item.line_start);
         VisualPos p =
@@ -1413,32 +1496,34 @@ static void check_cache_sound(Fixture* fx, uint16_t cols) {
     layout_cache_destroy(fresh_cache);
 }
 
-static void compare_lines_quick(Fixture* fx, uint16_t cols) {
+/** compare row counts, line ends, and mid-row lookups against a fresh cache. */
+static void compare_lines_quick(Fixture* fx, u16 cols) {
     LayoutCache* fresh_cache = nullptr;
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
     LayoutEnv env = env_for(fx, cols);
     LayoutEnv fresh = env;
     fresh.cache = fresh_cache;
-    uint64_t lines = buffer_line_count(fx->buf);
-    for (uint64_t idx = 0; idx < lines; idx += 1U) {
-        uint64_t start = 0;
-        uint64_t end = 0;
+    u64 lines = buffer_line_count(fx->buf);
+    for (u64 idx = 0; idx < lines; idx += 1U) {
+        u64 start = 0;
+        u64 end = 0;
         TEST_ASSERT(buffer_line_range(fx->buf, idx, &start, &end) == STATUS_OK);
-        uint64_t rows = layout_visual_rows(&env, start);
+        u64 rows = layout_visual_rows(&env, start);
         TEST_ASSERT(rows == layout_visual_rows(&fresh, start));
         VisualPos a = layout_to_visual(&env, start, end);
         VisualPos b = layout_to_visual(&fresh, start, end);
         TEST_ASSERT(a.row == b.row && a.col == b.col);
-        uint64_t mid = layout_to_byte(&env, start, a.row / 2U, 3);
+        u64 mid = layout_to_byte(&env, start, a.row / 2U, 3);
         TEST_ASSERT(mid == layout_to_byte(&fresh, start, a.row / 2U, 3));
     }
     layout_cache_destroy(fresh_cache);
 }
 
+/** verify cached layout matches a fresh cache across all buffer lines. */
 static void check_equals_fresh(Fixture* fx) {
     check_cache_sound(fx, u16_from_u64(RETAIN_COLS));
     LayoutCache* fresh_cache = nullptr;
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
     LayoutEnv env = env_for(fx, u16_from_u64(RETAIN_COLS));
     LayoutEnv fresh = env;
     fresh.cache = fresh_cache;
@@ -1446,22 +1531,23 @@ static void check_equals_fresh(Fixture* fx) {
     layout_cache_destroy(fresh_cache);
 }
 
-static void test_cache_retains_lines_between_edits(void) {
+/** verify edits outside two cached lines retain and shift both entries. */
+static void test_cache_retain_mid(void) {
     const char* parts[] = { "a\n", "@", "\nmid\n", "@", "\nend\n" };
     Fixture fx = { 0 };
     retain_fixture(&fx, parts, 5);
     LayoutTestCheckpoint before[SNAP_CAP] = { 0 };
-    uint64_t n = snapshot_cache(&fx, before);
-    uint64_t first = 2;
-    uint64_t second = first + RETAIN_LINE + 5U;
-    uint64_t end = second + RETAIN_LINE + 1U;
+    u64 n = snapshot_cache(&fx, before);
+    u64 first = 2;
+    u64 second = first + RETAIN_LINE + 5U;
+    u64 end = second + RETAIN_LINE + 1U;
     TEST_ASSERT(n == 2U);
     TEST_ASSERT(before[0].line_start == first && before[1].line_start == second);
 
     const EditSpec edits[] = { { 1, 0, "XY" }, { end + 1U, 1, "" } };
     apply_edits_and_remap(&fx, edits, 2);
     TEST_ASSERT(layout_test_checkpoint_count(fx.cache) == 2U);
-    for (uint64_t i = 0; i < n; i += 1U) {
+    for (u64 i = 0; i < n; i += 1U) {
         LayoutTestCheckpoint want = before[i];
         want.line_start += 2U;
         TEST_ASSERT(has_checkpoint(&fx, want));
@@ -1470,12 +1556,13 @@ static void test_cache_retains_lines_between_edits(void) {
     fixture_destroy(&fx);
 }
 
-static void test_cache_lf_at_line_end_retains_line(void) {
+/** verify inserting a newline at line end retains adjacent cached lines. */
+static void test_cache_retain_lf(void) {
     const char* parts[] = { "@", "\n", "@", "\n" };
     Fixture fx = { 0 };
     retain_fixture(&fx, parts, 4);
     LayoutTestCheckpoint before[SNAP_CAP] = { 0 };
-    uint64_t n = snapshot_cache(&fx, before);
+    u64 n = snapshot_cache(&fx, before);
     TEST_ASSERT(n == 2U);
     TEST_ASSERT(before[0].byte_in_line + 4U * RETAIN_COLS + 256U > RETAIN_LINE);
 
@@ -1492,30 +1579,38 @@ static void test_cache_lf_at_line_end_retains_line(void) {
 
 typedef struct {
     const char* name;
-    uint64_t pos;
-    uint64_t del;
+    u64 pos;
+    u64 del;
     const char* ins;
     bool keep[3];
 } BoundaryCase;
 
-constexpr uint64_t LINE_B = RETAIN_LINE + 1U;
-constexpr uint64_t LINE_B_END = LINE_B + RETAIN_LINE;
-constexpr uint64_t LINE_C = LINE_B_END + 1U;
+constexpr u64 LINE_B = RETAIN_LINE + 1U;
+constexpr u64 LINE_B_END = LINE_B + RETAIN_LINE;
+constexpr u64 LINE_C = LINE_B_END + 1U;
 
+/** execute one boundary edit retention test case. */
 static void run_boundary_case(const BoundaryCase* bc, bool trailing_lf) {
-    const char* parts[] = { "@", "\n", "@", "\n", "@", trailing_lf ? "\n" : "" };
+    const char* tail = "";
+    if (trailing_lf) {
+        tail = "\n";
+    }
+    const char* parts[] = { "@", "\n", "@", "\n", "@", tail };
     Fixture fx = { 0 };
     retain_fixture(&fx, parts, 6);
     LayoutTestCheckpoint before[SNAP_CAP] = { 0 };
-    uint64_t n = snapshot_cache(&fx, before);
+    u64 n = snapshot_cache(&fx, before);
     TEST_ASSERT(n == 3U);
-    const uint64_t starts[3] = { 0, LINE_B, LINE_C };
+    const u64 starts[3] = { 0, LINE_B, LINE_C };
     EditSpec edit = { bc->pos, bc->del, bc->ins };
     apply_edits_and_remap(&fx, &edit, 1);
-    uint64_t ins_len = (uint64_t)strlen(bc->ins);
-    for (uint32_t i = 0; i < 3U; i += 1U) {
+    u64 ins_len = static_cast(u64, strlen(bc->ins));
+    for (u32 i = 0; i < 3U; i += 1U) {
         bool before_edit = bc->pos + bc->del <= starts[i];
-        uint64_t shifted = before_edit ? starts[i] + ins_len - bc->del : starts[i];
+        u64 shifted = starts[i];
+        if (before_edit) {
+            shifted = starts[i] + ins_len - bc->del;
+        }
         if (bc->keep[i]) {
             LayoutTestCheckpoint want = before[i];
             want.line_start = shifted;
@@ -1529,6 +1624,7 @@ static void run_boundary_case(const BoundaryCase* bc, bool trailing_lf) {
     fixture_destroy(&fx);
 }
 
+/** verify cache retention across inserts at line start and before newline. */
 static void test_cache_boundary_inserts(void) {
     const BoundaryCase cases[] = {
         { "insert at line start", LINE_B, 0, "x", { true, false, true } },
@@ -1539,12 +1635,13 @@ static void test_cache_boundary_inserts(void) {
         { "insert LF before LF", LINE_B_END, 0, "\n", { true, true, true } },
         { "insert LF then text before LF", LINE_B_END, 0, "\nx", { true, true, true } },
     };
-    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
+    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
         run_boundary_case(&cases[i], true);
     }
 }
 
-static void test_cache_boundary_after_lf_and_deletes(void) {
+/** verify cache retention for inserts after newline and boundary deletes. */
+static void test_cache_boundary_del(void) {
     const BoundaryCase cases[] = {
         { "insert right after LF", LINE_C, 0, "x", { true, true, false } },
         { "insert right after LF ending in LF", LINE_C, 0, "x\n", { true, true, true } },
@@ -1555,81 +1652,96 @@ static void test_cache_boundary_after_lf_and_deletes(void) {
         { "split line with LF", LINE_B + 2000U, 0, "\n", { true, false, true } },
         { "replace own LF by text", LINE_B_END, 1, "x", { true, false, false } },
     };
-    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
+    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
         run_boundary_case(&cases[i], true);
     }
 }
 
-static void test_cache_last_line_without_lf(void) {
+/** verify cache retention for appends at the end of a file without trailing lf. */
+static void test_cache_last_line(void) {
     const BoundaryCase cases[] = {
         { "append LF at end", LINE_C + RETAIN_LINE, 0, "\n", { true, true, true } },
         { "append text at end", LINE_C + RETAIN_LINE, 0, "x", { true, true, false } },
         { "append LF then text at end", LINE_C + RETAIN_LINE, 0, "\nx", { true, true, true } },
         { "append text then LF at end", LINE_C + RETAIN_LINE, 0, "x\n", { true, true, false } },
     };
-    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
+    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1U) {
         run_boundary_case(&cases[i], false);
     }
 }
 
-static uint64_t text_line_end(const ByteBuffer* text, uint64_t start) {
-    const uint8_t* bytes = byte_buffer_data(text);
-    uint64_t len = byte_buffer_length(text);
-    uint64_t end = start;
+/** return the byte offset of the newline terminating the line at start. */
+static u64 text_line_end(const ByteBuffer* text, u64 start) {
+    const u8* bytes = byte_buffer_data(text);
+    u64 len = byte_buffer_length(text);
+    u64 end = start;
     while (end < len && bytes[end] != '\n') {
         end += 1U;
     }
     return end;
 }
 
+/** determine whether the line beginning at start was untouched by count edits. */
 static bool oracle_untouched(
     const ByteBuffer* old_text,
     const ByteBuffer* new_text,
     const Change* edits,
-    uint64_t n,
-    uint64_t start
+    u64 count,
+    u64 start
 ) {
-    uint64_t old_len = byte_buffer_length(old_text);
-    uint64_t new_len = byte_buffer_length(new_text);
-    uint64_t end = text_line_end(old_text, start);
-    uint64_t extent_end = end < old_len ? end + 1U : end;
-    uint64_t shifted = start;
-    for (uint64_t i = 0; i < n; i += 1U) {
+    u64 old_len = byte_buffer_length(old_text);
+    u64 new_len = byte_buffer_length(new_text);
+    u64 end = text_line_end(old_text, start);
+    u64 extent_end = end;
+    if (end < old_len) {
+        extent_end = end + 1U;
+    }
+    u64 shifted = start;
+    for (u64 i = 0; i < count; i += 1U) {
         const Change* e = &edits[i];
-        if (e->deleted_len > 0 && e->pos < extent_end && e->pos + e->deleted_len > start) {
-            return false;
+        if (e->deleted_len > 0) {
+            if (e->pos < extent_end && e->pos + e->deleted_len > start) {
+                return false;
+            }
         }
-        if (e->deleted_len == 0 && e->pos > start && e->pos < end) {
-            return false;
+        if (e->deleted_len == 0) {
+            if (e->pos > start && e->pos < end) {
+                return false;
+            }
         }
         if (e->pos + e->deleted_len <= start) {
             shifted = shifted + e->inserted_len - e->deleted_len;
         }
     }
-    const uint8_t* bytes = byte_buffer_data(new_text);
+    const u8* bytes = byte_buffer_data(new_text);
     if (shifted > 0 && bytes[shifted - 1U] != '\n') {
         return false;
     }
-    uint64_t new_end = shifted + (end - start);
-    return new_end == new_len || (new_end < new_len && bytes[new_end] == '\n');
+    u64 new_end = shifted + (end - start);
+    if (new_end == new_len) {
+        return true;
+    }
+    return new_end < new_len && bytes[new_end] == '\n';
 }
 
-static void read_all(const Buffer* buf, ByteBuffer* out) {
-    uint64_t total = buffer_total_bytes(buf);
+/** read the entire contents of buffer into out. */
+static void read_all(const Buffer* buffer, ByteBuffer* out) {
+    u64 total = buffer_total_bytes(buffer);
     TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
     if (total > 0) {
-        TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
+        TEST_ASSERT(buffer_read(buffer, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
     }
 }
 
-static void build_random_lines(ByteBuffer* text, uint32_t* rng) {
-    uint32_t lines = 5U + rng_next(rng) % 4U;
-    for (uint32_t i = 0; i < lines; i += 1U) {
+/** build a mix of long repeatable lines and short random lines in text. */
+static void build_random_lines(ByteBuffer* text, u32* rng) {
+    u32 lines = 5U + rng_next(rng) % 4U;
+    for (u32 i = 0; i < lines; i += 1U) {
         if (rng_next(rng) % 2U == 0U) {
             append_repeated(text, "word \xE6\x97\xA5\t", 470U + rng_next(rng) % 20U);
         } else {
-            uint32_t len = rng_next(rng) % 12U;
-            for (uint32_t k = 0; k < len; k += 1U) {
+            u32 len = rng_next(rng) % 12U;
+            for (u32 k = 0; k < len; k += 1U) {
                 append_random_piece(text, rng);
             }
         }
@@ -1639,45 +1751,50 @@ static void build_random_lines(ByteBuffer* text, uint32_t* rng) {
     }
 }
 
-static uint32_t build_random_edits(
-    const ByteBuffer* text,
-    uint32_t* rng,
-    EditSpec* edits,
-    uint32_t cap
-) {
+/** pick a sorted, non-overlapping batch of random edits within text. */
+static u32 build_random_edits(const ByteBuffer* text, u32* rng, EditSpec* edits, u32 capacity) {
     static const char* const inserts[] = { "", "x", "\n", "x\n", "\n\n", "\nx", "ab" };
-    const uint8_t* bytes = byte_buffer_data(text);
-    uint64_t text_len = byte_buffer_length(text);
-    uint64_t picks[4] = { 0 };
-    uint32_t want = 1U + rng_next(rng) % cap;
-    for (uint32_t i = 0; i < want; i += 1U) {
-        uint64_t anchor = rng_next(rng) % (text_len + 1U);
-        uint64_t line_end = text_line_end(text, anchor);
-        uint32_t mode = rng_next(rng) % 5U;
-        uint64_t line_start = anchor;
+    const u8* bytes = byte_buffer_data(text);
+    u64 text_len = byte_buffer_length(text);
+    u64 picks[4] = { 0 };
+    u32 want = 1U + rng_next(rng) % capacity;
+    for (u32 i = 0; i < want; i += 1U) {
+        u64 anchor = rng_next(rng) % (text_len + 1U);
+        u64 line_end = text_line_end(text, anchor);
+        u32 mode = rng_next(rng) % 5U;
+        u64 line_start = anchor;
         while (line_start > 0 && bytes[line_start - 1U] != '\n') {
             line_start -= 1U;
         }
-        picks[i] = mode == 0U
-                       ? line_start
-                       : (mode == 1U ? line_end
-                                     : (mode == 2U ? min_u64(line_end + 1U, text_len) : anchor));
+        if (mode == 0U) {
+            picks[i] = line_start;
+        } else if (mode == 1U) {
+            picks[i] = line_end;
+        } else if (mode == 2U) {
+            picks[i] = min_u64(line_end + 1U, text_len);
+        } else {
+            picks[i] = anchor;
+        }
     }
-    for (uint32_t i = 1; i < want; i += 1U) {
-        for (uint32_t j = i; j > 0 && picks[j - 1U] > picks[j]; j -= 1U) {
-            uint64_t tmp = picks[j];
+    for (u32 i = 1; i < want; i += 1U) {
+        for (u32 j = i; j > 0 && picks[j - 1U] > picks[j]; j -= 1U) {
+            u64 tmp = picks[j];
             picks[j] = picks[j - 1U];
             picks[j - 1U] = tmp;
         }
     }
-    uint32_t count = 0;
-    uint64_t floor = 0;
-    for (uint32_t i = 0; i < want; i += 1U) {
-        uint64_t del = rng_next(rng) % 3U == 0U ? 1U + rng_next(rng) % 3U : 0U;
+    u32 count = 0;
+    u64 floor = 0;
+    for (u32 i = 0; i < want; i += 1U) {
+        u64 del = 0U;
+        if (rng_next(rng) % 3U == 0U) {
+            del = 1U + rng_next(rng) % 3U;
+        }
         del = min_u64(del, text_len - picks[i]);
         const char* ins = inserts[rng_next(rng) % (sizeof(inserts) / sizeof(inserts[0]))];
         bool fresh = count == 0 || picks[i] > floor;
-        if (fresh && (del > 0 || ins[0] != 0)) {
+        bool non_empty = del > 0 || ins[0] != 0;
+        if (fresh && non_empty) {
             edits[count] = (EditSpec){ picks[i], del, ins };
             floor = picks[i] + del;
             count += 1U;
@@ -1686,13 +1803,14 @@ static uint32_t build_random_edits(
     return count;
 }
 
-static void run_random_retention(uint32_t seed, uint32_t iterations) {
-    static const uint16_t cols_list[4] = { 40, 23, 40, 40 };
-    uint32_t rng = seed;
-    uint32_t retained_checks = 0;
-    for (uint32_t iter = 0; iter < iterations; iter += 1U) {
+/** run randomized multi-edit checkpoint retention checks against the oracle. */
+static void run_random_retention(u32 seed, u32 iterations) {
+    static const u16 cols_list[4] = { 40, 23, 40, 40 };
+    u32 rng = seed;
+    u32 retained_checks = 0;
+    for (u32 iter = 0; iter < iterations; iter += 1U) {
         ByteBuffer* text = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
         build_random_lines(text, &rng);
         Fixture fx = { 0 };
         fixture_init(&fx, byte_buffer_slice(text));
@@ -1701,30 +1819,32 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
         LayoutEnv env = env_for(&fx, cols_list[iter % 4U]);
         warm_all_lines(&env);
         LayoutTestCheckpoint before[SNAP_CAP] = { 0 };
-        uint64_t n = snapshot_cache(&fx, before);
+        u64 n = snapshot_cache(&fx, before);
 
         EditSpec edits[4] = { 0 };
-        uint32_t count = build_random_edits(text, &rng, edits, 4);
+        u32 count = build_random_edits(text, &rng, edits, 4);
         ChangeSet* cs = nullptr;
         if (count > 0) {
             apply_edits_collect(&fx, edits, count, &cs);
         } else {
-            TEST_ASSERT(change_set_create(allocator_heap(), &cs) == STATUS_OK);
+            TEST_ASSERT(change_set_create(test_allocator(), &cs) == STATUS_OK);
         }
         const Change* actual = change_set_items(cs);
-        uint64_t actual_count = change_set_count(cs);
+        u64 actual_count = change_set_count(cs);
         ByteBuffer* after_text = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &after_text) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &after_text) == STATUS_OK);
         read_all(fx.buf, after_text);
 
-        for (uint64_t i = 0; i < n; i += 1U) {
-            uint64_t at = before[i].line_start;
-            if (actual_count == 0
-                || !oracle_untouched(text, after_text, actual, actual_count, at)) {
+        for (u64 i = 0; i < n; i += 1U) {
+            u64 at = before[i].line_start;
+            if (actual_count == 0) {
+                continue;
+            }
+            if (!oracle_untouched(text, after_text, actual, actual_count, at)) {
                 continue;
             }
             LayoutTestCheckpoint want = before[i];
-            for (uint64_t k = 0; k < actual_count; k += 1U) {
+            for (u64 k = 0; k < actual_count; k += 1U) {
                 if (actual[k].pos + actual[k].deleted_len <= at) {
                     want.line_start += actual[k].inserted_len - actual[k].deleted_len;
                 }
@@ -1742,22 +1862,26 @@ static void run_random_retention(uint32_t seed, uint32_t iterations) {
     TEST_ASSERT(retained_checks >= 5U);
 }
 
-static void test_cache_random_retention_a(void) {
+/** run randomized retention suite a. */
+static void test_cache_rand_a(void) {
     run_random_retention(4242U, 8);
 }
 
-static void test_cache_random_retention_b(void) {
+/** run randomized retention suite b. */
+static void test_cache_rand_b(void) {
     run_random_retention(8675309U, 8);
 }
 
-static void test_cache_random_retention_c(void) {
+/** run randomized retention suite c. */
+static void test_cache_rand_c(void) {
     run_random_retention(271828U, 8);
 }
 
-static void test_cache_key_change_and_nowrap_cache(void) {
+/** verify cache invalidation on config key changes and nowrap caching. */
+static void test_cache_key_nowrap(void) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-    for (uint32_t i = 0; i < 10000U; i += 1U) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    for (u32 i = 0; i < 10000U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("ab\t")) == STATUS_OK);
     }
     Fixture fx = { 0 };
@@ -1775,9 +1899,9 @@ static void test_cache_key_change_and_nowrap_cache(void) {
     fx.cfg.wrap = true;
     env = env_for(&fx, 20);
     p = layout_to_visual(&env, 0, 30000);
-    uint64_t rows = layout_visual_rows(&env, 0);
+    u64 rows = layout_visual_rows(&env, 0);
     LayoutCache* fresh_cache = nullptr;
-    TEST_ASSERT(layout_cache_create(allocator_heap(), &fresh_cache) == STATUS_OK);
+    TEST_ASSERT(layout_cache_create(test_allocator(), &fresh_cache) == STATUS_OK);
     LayoutEnv fresh = env;
     fresh.cache = fresh_cache;
     VisualPos q = layout_to_visual(&fresh, 0, 30000);
@@ -1792,10 +1916,11 @@ static void test_cache_key_change_and_nowrap_cache(void) {
     byte_buffer_destroy(text);
 }
 
+/** verify vertical cursor reveal across short single-row lines. */
 static void test_ensure_visible_lines(void) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-    for (uint32_t i = 0; i < 100U; i += 1U) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    for (u32 i = 0; i < 100U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("line\n")) == STATUS_OK);
     }
     Fixture fx = { 0 };
@@ -1820,10 +1945,11 @@ static void test_ensure_visible_lines(void) {
     byte_buffer_destroy(text);
 }
 
-static void test_ensure_visible_within_wrapped_line(void) {
+/** verify vertical cursor reveal and rendering within a long wrapped line. */
+static void test_reveal_wrapped_line(void) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-    for (uint32_t i = 0; i < 1000U; i += 1U) {
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    for (u32 i = 0; i < 1000U; i += 1U) {
         TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("x")) == STATUS_OK);
     }
     TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\nnext\n")) == STATUS_OK);
@@ -1844,7 +1970,7 @@ static void test_ensure_visible_within_wrapped_line(void) {
     TEST_ASSERT(anchor.top_line_byte == 0 && anchor.top_visual_row == 96);
 
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 5, 10, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 5, 10, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 10, .h = 5 };
     RenderCursor rc = { 0 };
     anchor = (ScrollAnchor){ .top_line_byte = 0, .top_visual_row = 46 };
@@ -1863,7 +1989,8 @@ static void test_ensure_visible_within_wrapped_line(void) {
     byte_buffer_destroy(text);
 }
 
-static void test_wordwrap_wide_and_tabs(void) {
+/** verify wordwrap roundtrip mapping with wide glyphs, zwj emoji, and tabs. */
+static void test_wordwrap_wide_tabs(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "ab " FAMILY "\xE6\x97\xA5 x\ty");
     fx.cfg.wordwrap = true;
@@ -1874,10 +2001,10 @@ static void test_wordwrap_wide_and_tabs(void) {
     TEST_ASSERT(p.row == 1 && p.col == 2 && p.width == 2);
     p = layout_to_visual(&env, 0, 6 + FAMILY_LEN);
     TEST_ASSERT(p.row == 2 && p.col == 0);
-    uint64_t total = buffer_total_bytes(fx.buf);
-    uint64_t rows = layout_visual_rows(&env, 0);
-    for (uint64_t b = 0; b <= total; b += 1U) {
-        uint8_t c = 0;
+    u64 total = buffer_total_bytes(fx.buf);
+    u64 rows = layout_visual_rows(&env, 0);
+    for (u64 b = 0; b <= total; b += 1U) {
+        u8 c = 0;
         if (b < total) {
             TEST_ASSERT(buffer_read(fx.buf, b, 1, &c) == STATUS_OK);
         }
@@ -1891,13 +2018,14 @@ static void test_wordwrap_wide_and_tabs(void) {
     fixture_destroy(&fx);
 }
 
-static void test_render_nowrap_right_clip(void) {
+/** verify right-edge wide-glyph clipping when horizontal wrap is off. */
+static void test_render_right_clip(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "ab\xE6\x97\xA5z");
     fx.cfg.wrap = false;
     LayoutEnv env = env_for(&fx, 3);
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 1, 3, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 1, 3, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 3, .h = 1 };
     ScrollAnchor anchor = { 0 };
     RenderCursor rc = { 0 };
@@ -1916,7 +2044,51 @@ static void test_render_nowrap_right_clip(void) {
     fixture_destroy(&fx);
 }
 
-static void test_render_gutter_and_cursor(void) {
+/** verify relative line numbers and disabled gutter rendering. */
+static void check_relative_gutter(Fixture* fx, CellGrid* grid, ViewRect rect) {
+    ScrollAnchor anchor = { 0 };
+    RenderCursor rc = { 0 };
+    fx->cfg.relative_line_numbers = true;
+    LayoutEnv env = layout_env_make(fx->cache, fx->buf, &fx->cfg, rect);
+    TEST_ASSERT(
+        layout_render_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 4 },
+            &rc
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(cell_is_str(grid, 1, 5, "1"));
+    TEST_ASSERT(cell_is_str(grid, 2, 5, "2"));
+    TEST_ASSERT(cell_is_str(grid, 3, 5, "1"));
+    TEST_ASSERT(cell_is_str(grid, 4, 5, "2"));
+
+    anchor = (ScrollAnchor){ .top_line_byte = 4U };
+    TEST_ASSERT(
+        layout_render_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 4 },
+            &rc
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(cell_is_str(grid, 1, 7, "t"));
+    TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 7);
+
+    fx->cfg.show_line_numbers = false;
+    env = layout_env_make(fx->cache, fx->buf, &fx->cfg, rect);
+    anchor = (ScrollAnchor){ 0 };
+    TEST_ASSERT(
+        layout_render_view(
+            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
+            &rc
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(cell_is_str(grid, 1, 3, "o"));
+    TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 6);
+}
+
+/** verify absolute and relative line-number gutter rendering and cursor placement. */
+static void test_render_gutter(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(
         &fx, "one\ntwo\tx\n\xE6\x97\xA5"
@@ -1924,7 +2096,7 @@ static void test_render_gutter_and_cursor(void) {
     );
     fx.cfg.show_line_numbers = true;
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 8, 30, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 8, 30, &grid) == STATUS_OK);
     ViewRect rect = { .x = 3, .y = 1, .w = 20, .h = 6 };
     LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     TEST_ASSERT(layout_gutter_width(fx.buf, &fx.cfg, 20) == 4);
@@ -1951,60 +2123,25 @@ static void test_render_gutter_and_cursor(void) {
     TEST_ASSERT(cell_is_str(grid, 5, 7, " "));
     TEST_ASSERT(cell_is_str(grid, 0, 7, " "));
     TEST_ASSERT(rc.visible && rc.row == 2 && rc.col == 11);
-
     TEST_ASSERT(cell_grid_at(grid, 1, 5)->attrs == CELL_ATTR_DIM);
     TEST_ASSERT(cell_grid_at(grid, 2, 5)->attrs == 0);
 
-    fx.cfg.relative_line_numbers = true;
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 4 },
-            &rc
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(cell_is_str(grid, 1, 5, "1"));
-    TEST_ASSERT(cell_is_str(grid, 2, 5, "2"));
-    TEST_ASSERT(cell_is_str(grid, 3, 5, "1"));
-    TEST_ASSERT(cell_is_str(grid, 4, 5, "2"));
-
-    anchor = (ScrollAnchor){ .top_line_byte = 4U };
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 4 },
-            &rc
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(cell_is_str(grid, 1, 7, "t"));
-    TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 7);
-
-    fx.cfg.show_line_numbers = false;
-    env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
-    anchor = (ScrollAnchor){ 0 };
-    TEST_ASSERT(
-        layout_render_view(
-            &env, grid, &(LayoutRenderSpec){ .rect = rect, .anchor = &anchor, .cursor_byte = 3 },
-            &rc
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(cell_is_str(grid, 1, 3, "o"));
-    TEST_ASSERT(rc.visible && rc.row == 1 && rc.col == 6);
+    check_relative_gutter(&fx, grid, rect);
     cell_grid_destroy(grid);
     fixture_destroy(&fx);
 }
 
-static bool cell_bg_is(const CellGrid* grid, uint16_t row, uint16_t col, CellColor bg) {
-    return color_eq(cell_grid_at(grid, row, col)->bg, bg);
+/** return true when the cell background at row and column matches background. */
+static bool cell_bg_is(const CellGrid* grid, u16 row, u16 column, CellColor background) {
+    return color_eq(cell_grid_at(grid, row, column)->bg, background);
 }
 
+/** verify rendering of styled byte spans including empty lines and trailing edges. */
 static void test_render_styled_spans(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "ab\tc\n\nz");
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 4, 12, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 4, 12, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 12, .h = 4 };
     LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { 0 };
@@ -2063,11 +2200,12 @@ static void test_render_styled_spans(void) {
     fixture_destroy(&fx);
 }
 
-static void test_render_wrapped_cursor_and_end(void) {
+/** verify cursor placement on wrapped line tails and end of buffer. */
+static void test_render_wrapped_end(void) {
     Fixture fx = { 0 };
     fixture_init_cstr(&fx, "abcdefghij\nz");
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 4, 4, &grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 4, 4, &grid) == STATUS_OK);
     ViewRect rect = { .x = 0, .y = 0, .w = 4, .h = 4 };
     LayoutEnv env = layout_env_make(fx.cache, fx.buf, &fx.cfg, rect);
     ScrollAnchor anchor = { 0 };
@@ -2094,59 +2232,58 @@ static void test_render_wrapped_cursor_and_end(void) {
     fixture_destroy(&fx);
 }
 
+/** run all terminal layout engine unit tests. */
 int main(void) {
     const TestCase cases[] = {
         { "tab_expansion", test_tab_expansion },
         { "wide_and_zwj", test_wide_and_zwj },
         { "invalid_bytes", test_invalid_bytes },
-        { "raw_token_wrap_atomic", test_raw_token_wrap_atomic },
+        { "raw_token_wrap_atomic", test_raw_wrap_atomic },
         { "raw_token_render", test_raw_token_render },
-        { "raw_token_nowrap_clip", test_raw_token_nowrap_clip },
-        { "control_token_wrap_atomic", test_control_token_wrap_atomic },
+        { "raw_token_nowrap_clip", test_raw_nowrap_clip },
+        { "control_token_wrap_atomic", test_ctl_wrap_atomic },
         { "control_token_render", test_control_token_render },
-        { "control_token_nowrap_clip", test_control_token_nowrap_clip },
-        { "wrap_rows_and_wordwrap", test_wrap_rows_and_wordwrap },
+        { "control_token_nowrap_clip", test_ctl_nowrap_clip },
+        { "wrap_rows_and_wordwrap", test_wrap_wordwrap },
         { "nowrap_horizontal", test_nowrap_horizontal },
         { "roundtrip", test_roundtrip },
-        { "hinted_long_line_checkpoints", test_hinted_long_line_uses_checkpoints },
-        { "hinted_seek_bounded", test_hinted_line_seek_is_bounded_by_the_checkpoint_gap },
-        { "long_line_wrap_before", test_long_line_wrap_before },
-        { "long_line_wrap_inside", test_long_line_wrap_inside },
-        { "long_line_wrap_after", test_long_line_wrap_after },
-        { "long_line_word_before", test_long_line_word_before },
-        { "long_line_word_inside", test_long_line_word_inside },
-        { "long_line_word_after", test_long_line_word_after },
-        { "long_line_nowrap_before", test_long_line_nowrap_before },
-        { "long_line_nowrap_inside", test_long_line_nowrap_inside },
-        { "long_line_nowrap_after", test_long_line_nowrap_after },
+        { "hinted_long_line_checkpoints", test_hinted_checkpoints },
+        { "hinted_seek_bounded", test_hinted_seek_bound },
+        { "long_line_wrap_before", test_long_wrap_before },
+        { "long_line_wrap_inside", test_long_wrap_inside },
+        { "long_line_wrap_after", test_long_wrap_after },
+        { "long_line_word_before", test_long_word_before },
+        { "long_line_word_inside", test_long_word_inside },
+        { "long_line_word_after", test_long_word_after },
+        { "long_line_nowrap_before", test_long_nowrap_before },
+        { "long_line_nowrap_inside", test_long_nowrap_inside },
+        { "long_line_nowrap_after", test_long_nowrap_after },
         { "randomized_remap_a", test_randomized_remap_a },
         { "randomized_remap_b", test_randomized_remap_b },
         { "randomized_remap_c", test_randomized_remap_c },
         { "randomized_remap_d", test_randomized_remap_d },
-        { "multi_change_set_merge_split_plain", test_multi_change_set_merge_split_plain },
-        { "multi_change_set_merge_split_word", test_multi_change_set_merge_split_word },
-        { "multi_change_set_retains_earlier_line_plain",
-          test_multi_change_set_retains_earlier_line_plain },
-        { "multi_change_set_retains_earlier_line_word",
-          test_multi_change_set_retains_earlier_line_word },
-        { "cache_checkpoints_shifted", test_cache_checkpoints_shifted },
-        { "cache_retains_lines_between_edits", test_cache_retains_lines_between_edits },
-        { "cache_lf_at_line_end_retains_line", test_cache_lf_at_line_end_retains_line },
+        { "multi_change_set_merge_split_plain", test_multi_merge_plain },
+        { "multi_change_set_merge_split_word", test_multi_merge_word },
+        { "multi_change_set_retains_earlier_line_plain", test_multi_retain_plain },
+        { "multi_change_set_retains_earlier_line_word", test_multi_retain_word },
+        { "cache_checkpoints_shifted", test_cache_ckpt_shifted },
+        { "cache_retains_lines_between_edits", test_cache_retain_mid },
+        { "cache_lf_at_line_end_retains_line", test_cache_retain_lf },
         { "cache_boundary_inserts", test_cache_boundary_inserts },
-        { "cache_boundary_after_lf_and_deletes", test_cache_boundary_after_lf_and_deletes },
-        { "cache_last_line_without_lf", test_cache_last_line_without_lf },
-        { "cache_random_retention_a", test_cache_random_retention_a },
-        { "cache_random_retention_b", test_cache_random_retention_b },
-        { "cache_random_retention_c", test_cache_random_retention_c },
-        { "cache_key_change_and_nowrap_cache", test_cache_key_change_and_nowrap_cache },
+        { "cache_boundary_after_lf_and_deletes", test_cache_boundary_del },
+        { "cache_last_line_without_lf", test_cache_last_line },
+        { "cache_random_retention_a", test_cache_rand_a },
+        { "cache_random_retention_b", test_cache_rand_b },
+        { "cache_random_retention_c", test_cache_rand_c },
+        { "cache_key_change_and_nowrap_cache", test_cache_key_nowrap },
         { "ensure_visible_lines", test_ensure_visible_lines },
-        { "ensure_visible_within_wrapped_line", test_ensure_visible_within_wrapped_line },
-        { "wordwrap_wide_and_tabs", test_wordwrap_wide_and_tabs },
-        { "render_nowrap_right_clip", test_render_nowrap_right_clip },
-        { "render_gutter_and_cursor", test_render_gutter_and_cursor },
+        { "ensure_visible_within_wrapped_line", test_reveal_wrapped_line },
+        { "wordwrap_wide_and_tabs", test_wordwrap_wide_tabs },
+        { "render_nowrap_right_clip", test_render_right_clip },
+        { "render_gutter_and_cursor", test_render_gutter },
         { "render_styled_spans", test_render_styled_spans },
-        { "render_wrapped_cursor_and_end", test_render_wrapped_cursor_and_end },
+        { "render_wrapped_cursor_and_end", test_render_wrapped_end },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

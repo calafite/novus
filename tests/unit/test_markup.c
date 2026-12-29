@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 
 #include "core/allocator.h"
@@ -12,35 +12,34 @@
 #include "syntax/lex.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <string.h>
 
-constexpr uint32_t WIDE = 80;
+constexpr u32 WIDE = 80;
 
-/* renders markdown with the given width into a fresh arena and checks that every line has one style
- * byte per text byte. */
-static MarkupDoc render(Arena** arena, const char* md, uint32_t width) {
+/** renders markdown with the given width into a fresh arena and checks that every line has one
+ * style byte per text byte. */
+static MarkupDoc render(Arena** arena, const char* md, u32 width) {
     TEST_ASSERT(arena_create(1U << 16, arena) == STATUS_OK);
     MarkupOptions options = { .width = width, .max_lines = 64, .max_bytes = 4096 };
     MarkupDoc doc = { 0 };
     TEST_ASSERT(
-        markup_render(allocator_heap(), *arena, slice_from_cstr(md), options, &doc) == STATUS_OK
+        markup_render(test_allocator(), *arena, slice_from_cstr(md), options, &doc) == STATUS_OK
     );
-    for (uint32_t i = 0; i < doc.count; i += 1U) {
+    for (u32 i = 0; i < doc.count; i += 1U) {
         TEST_ASSERT(doc.lines[i].text.len == doc.lines[i].styles.len);
     }
     return doc;
 }
 
-/* true when line index exists and its text equals want. */
-static bool line_is(const MarkupDoc* doc, uint32_t index, const char* want) {
-    return index < doc->count && slice_eq(doc->lines[index].text, slice_from_cstr(want));
+/** true when line index exists and its text equals want. */
+static bool line_is(const MarkupDoc* document, u32 index, const char* want) {
+    return index < document->count && slice_eq(document->lines[index].text, slice_from_cstr(want));
 }
 
-/* true when every byte of line index carries exactly style. */
-static bool all_style(const MarkupDoc* doc, uint32_t index, uint8_t style) {
-    const MarkupLine* line = &doc->lines[index];
-    for (uint64_t i = 0; i < line->styles.len; i += 1U) {
+/** true when every byte of line index carries exactly style. */
+static bool all_style(const MarkupDoc* document, u32 index, u8 style) {
+    const MarkupLine* line = &document->lines[index];
+    for (u64 i = 0; i < line->styles.len; i += 1U) {
         if (line->styles.ptr[i] != style) {
             return false;
         }
@@ -48,15 +47,15 @@ static bool all_style(const MarkupDoc* doc, uint32_t index, uint8_t style) {
     return true;
 }
 
-/* true when the bytes of want inside line index carry exactly style. */
-static bool span_style(const MarkupDoc* doc, uint32_t index, const char* want, uint8_t style) {
-    const MarkupLine* line = &doc->lines[index];
-    uint64_t n = strlen(want);
-    for (uint64_t at = 0; at + n <= line->text.len; at += 1U) {
+/** true when the bytes of want inside line index carry exactly style. */
+static bool span_style(const MarkupDoc* document, u32 index, const char* want, u8 style) {
+    const MarkupLine* line = &document->lines[index];
+    u64 n = strlen(want);
+    for (u64 at = 0; at + n <= line->text.len; at += 1U) {
         if (memcmp(line->text.ptr + at, want, n) != 0) {
             continue;
         }
-        for (uint64_t i = 0; i < n; i += 1U) {
+        for (u64 i = 0; i < n; i += 1U) {
             if (line->styles.ptr[at + i] != style) {
                 return false;
             }
@@ -66,15 +65,15 @@ static bool span_style(const MarkupDoc* doc, uint32_t index, const char* want, u
     return false;
 }
 
-/* true when every byte of a matching span decodes to the requested syntax token. */
-static bool span_token(const MarkupDoc* doc, uint32_t index, const char* want, TokenKind kind) {
-    const MarkupLine* line = &doc->lines[index];
-    uint64_t n = strlen(want);
-    for (uint64_t at = 0; at + n <= line->text.len; at += 1U) {
+/** true when every byte of a matching span decodes to the requested syntax token. */
+static bool span_token(const MarkupDoc* document, u32 index, const char* want, TokenKind kind) {
+    const MarkupLine* line = &document->lines[index];
+    u64 n = strlen(want);
+    for (u64 at = 0; at + n <= line->text.len; at += 1U) {
         if (memcmp(line->text.ptr + at, want, n) != 0) {
             continue;
         }
-        for (uint64_t byte = 0; byte < n; byte += 1U) {
+        for (u64 byte = 0; byte < n; byte += 1U) {
             if (markup_token_kind(line->styles.ptr[at + byte]) != kind) {
                 return false;
             }
@@ -84,22 +83,36 @@ static bool span_token(const MarkupDoc* doc, uint32_t index, const char* want, T
     return false;
 }
 
-/* true when every line of the document is well formed UTF-8 and holds at most width code points. */
-static bool lines_valid(const MarkupDoc* doc, uint32_t width) {
-    for (uint32_t i = 0; i < doc->count; i += 1U) {
-        const ByteSlice text = doc->lines[i].text;
-        uint32_t points = 0;
-        uint64_t at = 0;
+/** return the expected utf-8 sequence length from a lead byte. */
+static u64 utf8_seq_len(u8 lead) {
+    if (lead >= 0xF0U) {
+        return 4U;
+    }
+    if (lead >= 0xE0U) {
+        return 3U;
+    }
+    if (lead >= 0xC0U) {
+        return 2U;
+    }
+    return 1U;
+}
+
+/** true when every line is well formed UTF-8 and holds at most width code points. */
+static bool lines_valid(const MarkupDoc* document, u32 width) {
+    for (u32 i = 0; i < document->count; i += 1U) {
+        const ByteSlice text = document->lines[i].text;
+        u32 points = 0;
+        u64 at = 0;
         while (at < text.len) {
-            uint8_t lead = text.ptr[at];
-            uint64_t n = lead >= 0xF0U ? 4U : lead >= 0xE0U ? 3U : lead >= 0xC0U ? 2U : 1U;
+            u8 lead = text.ptr[at];
+            u64 n = utf8_seq_len(lead);
             if (lead >= 0x80U && lead < 0xC0U) {
                 return false;
             }
             if (at + n > text.len) {
                 return false;
             }
-            for (uint64_t k = 1; k < n; k += 1U) {
+            for (u64 k = 1; k < n; k += 1U) {
                 if ((text.ptr[at + k] & 0xC0U) != 0x80U) {
                     return false;
                 }
@@ -114,7 +127,7 @@ static bool lines_valid(const MarkupDoc* doc, uint32_t width) {
     return true;
 }
 
-/* regression test for plain text. */
+/** regression test for plain text. */
 static void test_plain_text(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "first\r\nsecond\n\n\n\nthird\n\n", WIDE);
@@ -125,7 +138,7 @@ static void test_plain_text(void) {
     arena_destroy(arena);
 }
 
-/* regression test for empty input. */
+/** regression test for empty input. */
 static void test_empty_input(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "", WIDE);
@@ -136,7 +149,7 @@ static void test_empty_input(void) {
     arena_destroy(arena);
 }
 
-/* regression test for fenced code. */
+/** regression test for fenced code. */
 static void test_fenced_code(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```\nint x;\n\n\tif (x) {}\n```\nafter", WIDE);
@@ -148,7 +161,7 @@ static void test_fenced_code(void) {
     arena_destroy(arena);
 }
 
-/* syntax tags language-aware fenced code while retaining the code marker. */
+/** syntax tags language-aware fenced code while retaining the code marker. */
 static void test_fenced_syntax_tokens(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```c\nconst int answer = 42; // note\n```\n", WIDE);
@@ -160,23 +173,23 @@ static void test_fenced_syntax_tokens(void) {
 
     doc = render(&arena, "```c\n/* \xe4\xb8\xad\xe6\x96\x87 */\n```", 5);
     TEST_ASSERT(doc.count > 1U && lines_valid(&doc, 5));
-    for (uint32_t line = 0; line < doc.count; line += 1U) {
+    for (u32 line = 0; line < doc.count; line += 1U) {
         TEST_ASSERT(doc.lines[line].text.len == doc.lines[line].styles.len);
-        for (uint64_t byte = 0; byte < doc.lines[line].styles.len; byte += 1U) {
+        for (u64 byte = 0; byte < doc.lines[line].styles.len; byte += 1U) {
             TEST_ASSERT(markup_token_kind(doc.lines[line].styles.ptr[byte]) == TOKEN_COMMENT);
         }
     }
     arena_destroy(arena);
 }
 
-/* verifies lexer state recovers when tab expansion exceeds the lexer line bound. */
-static void test_fenced_tabs_over_lexer_limit(void) {
-    uint8_t input[20000];
+/** verifies lexer state recovers when tab expansion exceeds the lexer line bound. */
+static void test_fenced_tabs_limit(void) {
+    u8 input[20000];
     const char* const prefix = "```c\n/* open\n*/";
     const char* const suffix = "\nint value;\n```";
-    uint64_t len = strlen(prefix);
+    u64 len = strlen(prefix);
     memcpy(input, prefix, len);
-    for (uint32_t index = 0; index < 4096U; index += 1U) {
+    for (u32 index = 0; index < 4096U; index += 1U) {
         input[len] = '\t';
         len += 1U;
     }
@@ -189,11 +202,11 @@ static void test_fenced_tabs_over_lexer_limit(void) {
     MarkupOptions options = { .width = WIDE, .max_lines = 512, .max_bytes = 1U << 18 };
     MarkupDoc doc = { 0 };
     TEST_ASSERT(
-        markup_render(allocator_heap(), arena, slice_from_parts(input, len), options, &doc)
+        markup_render(test_allocator(), arena, slice_from_parts(input, len), options, &doc)
         == STATUS_OK
     );
     bool found_type = false;
-    for (uint32_t line = 0; line < doc.count; line += 1U) {
+    for (u32 line = 0; line < doc.count; line += 1U) {
         if (span_token(&doc, line, "int", TOKEN_TYPE)) {
             found_type = true;
         }
@@ -203,7 +216,7 @@ static void test_fenced_tabs_over_lexer_limit(void) {
 
     len = strlen(prefix);
     memcpy(input, prefix, len);
-    for (uint32_t index = 0; index < 16500U; index += 1U) {
+    for (u32 index = 0; index < 16500U; index += 1U) {
         input[len] = '\t';
         len += 1U;
     }
@@ -214,11 +227,11 @@ static void test_fenced_tabs_over_lexer_limit(void) {
     options.max_lines = 1024;
     options.max_bytes = 1U << 20;
     TEST_ASSERT(
-        markup_render(allocator_heap(), arena, slice_from_parts(input, len), options, &doc)
+        markup_render(test_allocator(), arena, slice_from_parts(input, len), options, &doc)
         == STATUS_OK
     );
     found_type = false;
-    for (uint32_t line = 0; line < doc.count; line += 1U) {
+    for (u32 line = 0; line < doc.count; line += 1U) {
         if (span_token(&doc, line, "int", TOKEN_TYPE)) {
             found_type = true;
         }
@@ -227,8 +240,8 @@ static void test_fenced_tabs_over_lexer_limit(void) {
     arena_destroy(arena);
 }
 
-/* lexer state crosses lines and resets for a later fence. */
-static void test_fenced_syntax_state_and_fallback(void) {
+/** lexer state crosses lines and resets for a later fence. */
+static void test_fenced_syntax_state(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```c\n/* open\ninside */\n```\n```c\nint value;\n```\n", WIDE);
     TEST_ASSERT(doc.count == 3U);
@@ -247,7 +260,7 @@ static void test_fenced_syntax_state_and_fallback(void) {
     MarkupOptions options = { .width = WIDE, .max_lines = 64, .max_bytes = 4096, .literal = true };
     TEST_ASSERT(
         markup_render(
-            allocator_heap(), arena, slice_from_cstr("```c\nconst x = 1;\n```"), options, &doc
+            test_allocator(), arena, slice_from_cstr("```c\nconst x = 1;\n```"), options, &doc
         )
         == STATUS_OK
     );
@@ -255,7 +268,7 @@ static void test_fenced_syntax_state_and_fallback(void) {
     arena_destroy(arena);
 }
 
-/* regression test for fence ignores markdown. */
+/** regression test for fence ignores markdown. */
 static void test_fence_ignores_markdown(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "~~~\n# not heading\n**x** `y`\n```\n~~~\n- item", WIDE);
@@ -267,7 +280,7 @@ static void test_fence_ignores_markdown(void) {
     arena_destroy(arena);
 }
 
-/* regression test for unterminated fence. */
+/** regression test for unterminated fence. */
 static void test_unterminated_fence(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```\nopen\nstill", WIDE);
@@ -275,7 +288,7 @@ static void test_unterminated_fence(void) {
     arena_destroy(arena);
 }
 
-/* regression test for code hard wrap. */
+/** regression test for code hard wrap. */
 static void test_code_hard_wrap(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```\nabcdefghij klmno\n```", 8);
@@ -284,7 +297,7 @@ static void test_code_hard_wrap(void) {
     arena_destroy(arena);
 }
 
-/* regression test for inline code. */
+/** regression test for inline code. */
 static void test_inline_code(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "call `foo(1)` now, ``a ` b`` ok", WIDE);
@@ -296,7 +309,7 @@ static void test_inline_code(void) {
     arena_destroy(arena);
 }
 
-/* regression test for inline code unbalanced. */
+/** regression test for inline code unbalanced. */
 static void test_inline_code_unbalanced(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "tick ` alone and *star", WIDE);
@@ -305,7 +318,7 @@ static void test_inline_code_unbalanced(void) {
     arena_destroy(arena);
 }
 
-/* regression test for bold italic. */
+/** regression test for bold italic. */
 static void test_bold_italic(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "a **bold** b *it* c ***both*** d **x *y* z**", WIDE);
@@ -319,7 +332,7 @@ static void test_bold_italic(void) {
     arena_destroy(arena);
 }
 
-/* regression test for code beats emphasis. */
+/** regression test for code beats emphasis. */
 static void test_code_beats_emphasis(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "**`a*b`** and 2 * 3 * 4 and \\*lit\\*", WIDE);
@@ -329,7 +342,7 @@ static void test_code_beats_emphasis(void) {
     arena_destroy(arena);
 }
 
-/* regression test for headings. */
+/** regression test for headings. */
 static void test_headings(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "# Title\n\n### Sub *x* ###\n####### seven\n#nospace", WIDE);
@@ -342,7 +355,7 @@ static void test_headings(void) {
     arena_destroy(arena);
 }
 
-/* regression test for bullets. */
+/** regression test for bullets. */
 static void test_bullets(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "- one\n* two\n  + nested\n1. first\n10) tenth\n-dash", WIDE);
@@ -355,7 +368,7 @@ static void test_bullets(void) {
     arena_destroy(arena);
 }
 
-/* regression test for bullet wrap indent. */
+/** regression test for bullet wrap indent. */
 static void test_bullet_wrap_indent(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "- alpha beta gamma delta", 14);
@@ -365,7 +378,7 @@ static void test_bullet_wrap_indent(void) {
     arena_destroy(arena);
 }
 
-/* regression test for prose wrap. */
+/** regression test for prose wrap. */
 static void test_prose_wrap(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "the quick brown fox jumps over the lazy dog", 16);
@@ -376,7 +389,7 @@ static void test_prose_wrap(void) {
     arena_destroy(arena);
 }
 
-/* regression test for wrap keeps styles. */
+/** regression test for wrap keeps styles. */
 static void test_wrap_keeps_styles(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "plain **bold words here** tail", 12);
@@ -387,8 +400,8 @@ static void test_wrap_keeps_styles(void) {
     arena_destroy(arena);
 }
 
-/* regression test for long word and utf8. */
-static void test_long_word_and_utf8(void) {
+/** regression test for long word and utf8. */
+static void test_long_word_utf8(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "abcdefghijkl", 5);
     TEST_ASSERT(doc.count == 3U);
@@ -401,33 +414,33 @@ static void test_long_word_and_utf8(void) {
     arena_destroy(arena);
 }
 
-/* regression test for width one. */
+/** regression test for width one. */
 static void test_width_one(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "ab cd\n- ef", 1);
     TEST_ASSERT(doc.count >= 4U);
-    for (uint32_t i = 0; i < doc.count; i += 1U) {
+    for (u32 i = 0; i < doc.count; i += 1U) {
         TEST_ASSERT(doc.lines[i].text.len <= 8U);
     }
     arena_destroy(arena);
 }
 
-/* regression test for limits. */
+/** regression test for limits. */
 static void test_limits(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &arena) == STATUS_OK);
     MarkupOptions lines = { .width = 20, .max_lines = 3, .max_bytes = 4096 };
     MarkupDoc doc = { 0 };
     ByteSlice md = slice_from_cstr("a\nb\nc\nd\ne\nf");
-    TEST_ASSERT(markup_render(allocator_heap(), arena, md, lines, &doc) == STATUS_OK);
+    TEST_ASSERT(markup_render(test_allocator(), arena, md, lines, &doc) == STATUS_OK);
     TEST_ASSERT(doc.count == 3U);
     MarkupOptions bytes = { .width = 20, .max_lines = 64, .max_bytes = 5 };
-    TEST_ASSERT(markup_render(allocator_heap(), arena, md, bytes, &doc) == STATUS_OK);
+    TEST_ASSERT(markup_render(test_allocator(), arena, md, bytes, &doc) == STATUS_OK);
     TEST_ASSERT(doc.count == 5U);
     arena_destroy(arena);
 }
 
-/* regression test for mixed document. */
+/** regression test for mixed document. */
 static void test_mixed_document(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(
@@ -443,8 +456,8 @@ static void test_mixed_document(void) {
     arena_destroy(arena);
 }
 
-/* regression test for fence info with backtick. */
-static void test_fence_info_with_backtick(void) {
+/** regression test for fence info with backtick. */
+static void test_fence_info_backtick(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```code```\nnext **b**", WIDE);
     TEST_ASSERT(doc.count == 2U);
@@ -460,8 +473,8 @@ static void test_fence_info_with_backtick(void) {
     arena_destroy(arena);
 }
 
-/* regression test for fence close trailing space. */
-static void test_fence_close_trailing_space(void) {
+/** regression test for fence close trailing space. */
+static void test_fence_close_space(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```\ncode\n``` \nafter", WIDE);
     TEST_ASSERT(doc.count == 2U && line_is(&doc, 0, "code") && line_is(&doc, 1, "after"));
@@ -475,7 +488,7 @@ static void test_fence_close_trailing_space(void) {
     arena_destroy(arena);
 }
 
-/* regression test for fence close rules. */
+/** regression test for fence close rules. */
 static void test_fence_close_rules(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```\ncode\n    ```\nstill", WIDE);
@@ -492,8 +505,8 @@ static void test_fence_close_rules(void) {
     arena_destroy(arena);
 }
 
-/* regression test for fence empty and unterminated. */
-static void test_fence_empty_and_unterminated(void) {
+/** regression test for fence empty and unterminated. */
+static void test_fence_empty_open(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```", WIDE);
     TEST_ASSERT(doc.count == 0U);
@@ -506,15 +519,15 @@ static void test_fence_empty_and_unterminated(void) {
     arena_destroy(arena);
 }
 
-/* regression test for utf8 hard wrap. */
+/** regression test for utf8 hard wrap. */
 static void test_utf8_hard_wrap(void) {
     const char* const SAMPLES[] = {
         "```\n\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xc3\xa9\xf0\x9f\x98\x80\xf0\x9f\x98\x80x\n```",
         "\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xc3\xa9\xc3\xa9",
         "`\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac` \xc3\xa9\xc3\xa9 \xc3\xa9",
     };
-    for (uint32_t width = 1; width <= 7U; width += 1U) {
-        for (uint32_t i = 0; i < sizeof(SAMPLES) / sizeof(SAMPLES[0]); i += 1U) {
+    for (u32 width = 1; width <= 7U; width += 1U) {
+        for (u32 i = 0; i < sizeof(SAMPLES) / sizeof(SAMPLES[0]); i += 1U) {
             Arena* arena = nullptr;
             MarkupDoc doc = render(&arena, SAMPLES[i], width);
             TEST_ASSERT(doc.count > 0U);
@@ -524,8 +537,8 @@ static void test_utf8_hard_wrap(void) {
     }
 }
 
-/* regression test for malformed utf8 keeps space. */
-static void test_malformed_utf8_keeps_space(void) {
+/** regression test for malformed utf8 keeps space. */
+static void test_malformed_utf8_space(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "\xe2\x82 ab", 8);
     TEST_ASSERT(doc.count == 2U);
@@ -536,16 +549,16 @@ static void test_malformed_utf8_keeps_space(void) {
     arena_destroy(arena);
 }
 
-/* regression test for input cut on char boundary. */
-static void test_input_cut_on_char_boundary(void) {
-    constexpr uint64_t CUT = 1U << 20;
+/** regression test for input cut on char boundary. */
+static void test_input_char_cut(void) {
+    constexpr u64 CUT = 1U << 20;
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1U << 25, &arena) == STATUS_OK);
     void* mem = nullptr;
     TEST_ASSERT(arena_alloc(arena, CUT + 2U, 1, &mem) == STATUS_OK);
-    uint8_t* input = mem;
+    u8* input = mem;
     memset(input, 'a', CUT + 2U);
-    for (uint64_t i = 99; i < CUT - 1U; i += 100U) {
+    for (u64 i = 99; i < CUT - 1U; i += 100U) {
         input[i] = '\n';
     }
     input[CUT - 1U] = 0xE2U;
@@ -554,21 +567,21 @@ static void test_input_cut_on_char_boundary(void) {
     MarkupOptions options = { .width = 80, .max_lines = 20000, .max_bytes = 1U << 21 };
     MarkupDoc doc = { 0 };
     TEST_ASSERT(
-        markup_render(allocator_heap(), arena, slice_from_parts(input, CUT + 2U), options, &doc)
+        markup_render(test_allocator(), arena, slice_from_parts(input, CUT + 2U), options, &doc)
         == STATUS_OK
     );
     TEST_ASSERT(doc.count > 0U && lines_valid(&doc, 80) && doc.truncated);
     arena_destroy(arena);
 }
 
-/* regression test for long line cut. */
+/** regression test for long line cut. */
 static void test_long_line_cut(void) {
-    constexpr uint64_t CUT = 1U << 14;
+    constexpr u64 CUT = 1U << 14;
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1U << 21, &arena) == STATUS_OK);
     void* mem = nullptr;
     TEST_ASSERT(arena_alloc(arena, CUT + 8U, 1, &mem) == STATUS_OK);
-    uint8_t* input = mem;
+    u8* input = mem;
     memset(input, 'a', CUT - 1U);
     input[CUT - 1U] = 0xE2U;
     input[CUT] = 0x82U;
@@ -578,7 +591,7 @@ static void test_long_line_cut(void) {
     MarkupOptions options = { .width = 80, .max_lines = 400, .max_bytes = 1U << 16 };
     MarkupDoc doc = { 0 };
     TEST_ASSERT(
-        markup_render(allocator_heap(), arena, slice_from_parts(input, CUT + 4U), options, &doc)
+        markup_render(test_allocator(), arena, slice_from_parts(input, CUT + 4U), options, &doc)
         == STATUS_OK
     );
     TEST_ASSERT(doc.truncated && lines_valid(&doc, 80));
@@ -586,14 +599,14 @@ static void test_long_line_cut(void) {
     arena_destroy(arena);
 }
 
-/* regression test for truncated flag. */
+/** regression test for truncated flag. */
 static void test_truncated_flag(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &arena) == STATUS_OK);
     MarkupOptions options = { .width = 10, .max_lines = 2, .max_bytes = 4096 };
     MarkupDoc doc = { 0 };
     ByteSlice input = slice_from_cstr("one\n\ntwo\n\nthree");
-    TEST_ASSERT(markup_render(allocator_heap(), arena, input, options, &doc) == STATUS_OK);
+    TEST_ASSERT(markup_render(test_allocator(), arena, input, options, &doc) == STATUS_OK);
     TEST_ASSERT(doc.truncated && doc.count == 1U);
     arena_destroy(arena);
     doc = render(&arena, "one\n\ntwo", WIDE);
@@ -601,7 +614,7 @@ static void test_truncated_flag(void) {
     arena_destroy(arena);
 }
 
-/* regression test for tabs. */
+/** regression test for tabs. */
 static void test_tabs(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "a\tb `c\td`", WIDE);
@@ -617,7 +630,7 @@ static void test_tabs(void) {
     arena_destroy(arena);
 }
 
-/* regression test for wrap keeps clusters. */
+/** regression test for wrap keeps clusters. */
 static void test_wrap_keeps_clusters(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(
@@ -649,24 +662,24 @@ static void test_wrap_keeps_clusters(void) {
     arena_destroy(arena);
 }
 
-/* regression test for literal wrap. */
+/** regression test for literal wrap. */
 static void test_literal_wrap(void) {
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &arena) == STATUS_OK);
     MarkupOptions options = { .width = 6, .max_lines = 16, .max_bytes = 1024, .literal = true };
     MarkupDoc doc = { 0 };
     ByteSlice input = slice_from_cstr("  *a* `b`\tc  \n\n\n  d eeeeeeee");
-    TEST_ASSERT(markup_render(allocator_heap(), arena, input, options, &doc) == STATUS_OK);
+    TEST_ASSERT(markup_render(test_allocator(), arena, input, options, &doc) == STATUS_OK);
     TEST_ASSERT(doc.count == 6U);
     TEST_ASSERT(line_is(&doc, 0, "*a*") && line_is(&doc, 1, "`b` c") && line_is(&doc, 2, ""));
     TEST_ASSERT(line_is(&doc, 3, "d") && line_is(&doc, 4, "eeeeee") && line_is(&doc, 5, "ee"));
-    for (uint32_t i = 0; i < doc.count; i += 1U) {
+    for (u32 i = 0; i < doc.count; i += 1U) {
         TEST_ASSERT(all_style(&doc, i, 0));
     }
     arena_destroy(arena);
 }
 
-/* regression test for fence trailing spaces. */
+/** regression test for fence trailing spaces. */
 static void test_fence_trailing_spaces(void) {
     Arena* arena = nullptr;
     MarkupDoc doc = render(&arena, "```  \nabc   \n", WIDE);
@@ -682,8 +695,8 @@ static const TestCase CASES[] = {
     { "empty_input", test_empty_input },
     { "fenced_code", test_fenced_code },
     { "fenced_syntax_tokens", test_fenced_syntax_tokens },
-    { "fenced_tabs_over_lexer_limit", test_fenced_tabs_over_lexer_limit },
-    { "fenced_syntax_state_fallback", test_fenced_syntax_state_and_fallback },
+    { "fenced_tabs_over_lexer_limit", test_fenced_tabs_limit },
+    { "fenced_syntax_state_fallback", test_fenced_syntax_state },
     { "fence_ignores_markdown", test_fence_ignores_markdown },
     { "unterminated_fence", test_unterminated_fence },
     { "code_hard_wrap", test_code_hard_wrap },
@@ -696,17 +709,17 @@ static const TestCase CASES[] = {
     { "bullet_wrap_indent", test_bullet_wrap_indent },
     { "prose_wrap", test_prose_wrap },
     { "wrap_keeps_styles", test_wrap_keeps_styles },
-    { "long_word_and_utf8", test_long_word_and_utf8 },
+    { "long_word_and_utf8", test_long_word_utf8 },
     { "width_one", test_width_one },
     { "limits", test_limits },
     { "mixed_document", test_mixed_document },
-    { "fence_info_with_backtick", test_fence_info_with_backtick },
-    { "fence_close_trailing_space", test_fence_close_trailing_space },
+    { "fence_info_with_backtick", test_fence_info_backtick },
+    { "fence_close_trailing_space", test_fence_close_space },
     { "fence_close_rules", test_fence_close_rules },
-    { "fence_empty_and_unterminated", test_fence_empty_and_unterminated },
+    { "fence_empty_and_unterminated", test_fence_empty_open },
     { "utf8_hard_wrap", test_utf8_hard_wrap },
-    { "malformed_utf8_keeps_space", test_malformed_utf8_keeps_space },
-    { "input_cut_on_char_boundary", test_input_cut_on_char_boundary },
+    { "malformed_utf8_keeps_space", test_malformed_utf8_space },
+    { "input_cut_on_char_boundary", test_input_char_cut },
     { "tabs", test_tabs },
     { "long_line_cut", test_long_line_cut },
     { "truncated_flag", test_truncated_flag },
@@ -715,7 +728,8 @@ static const TestCase CASES[] = {
     { "fence_trailing_spaces", test_fence_trailing_spaces },
 };
 
+/** run all markdown markup rendering unit tests. */
 int main(void) {
-    test_run_all(CASES, (uint32_t)(sizeof(CASES) / sizeof(CASES[0])));
+    test_run_all(CASES, static_cast(u32, sizeof(CASES) / sizeof(CASES[0])));
     return 0;
 }

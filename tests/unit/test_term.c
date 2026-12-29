@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
@@ -13,8 +13,7 @@
 #include "term/osc52.h"
 #include "test_harness.h"
 
-#include <stdint.h>
-
+/** check whether haystack contains needle as a contiguous byte slice. */
 static bool slice_contains(ByteSlice haystack, ByteSlice needle) {
     if (needle.len == 0) {
         return true;
@@ -22,8 +21,8 @@ static bool slice_contains(ByteSlice haystack, ByteSlice needle) {
     if (needle.len > haystack.len) {
         return false;
     }
-    uint64_t limit = haystack.len - needle.len;
-    for (uint64_t i = 0; i <= limit; i += 1ULL) {
+    u64 limit = haystack.len - needle.len;
+    for (u64 i = 0; i <= limit; i += 1ULL) {
         if (slice_eq(slice_sub(haystack, i, i + needle.len), needle)) {
             return true;
         }
@@ -31,15 +30,16 @@ static bool slice_contains(ByteSlice haystack, ByteSlice needle) {
     return false;
 }
 
+/** test base64 encoding, decoding, and osc 52 sequence generation. */
 static void test_osc52_and_base64(void) {
     ByteBuffer* enc = nullptr;
     ByteBuffer* dec = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &enc) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &dec) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &enc) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &dec) == STATUS_OK);
 
     const char* inputs[] = { "", "f", "fo", "foo", "foob", "fooba", "foobar" };
     const char* expected[] = { "", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy" };
-    for (uint32_t i = 0; i < 7U; i += 1U) {
+    for (u32 i = 0; i < 7U; i += 1U) {
         ByteSlice in_s = slice_from_cstr(inputs[i]);
         TEST_ASSERT(base64_encode(in_s, enc) == STATUS_OK);
         TEST_ASSERT(slice_eq(byte_buffer_slice(enc), slice_from_cstr(expected[i])));
@@ -47,9 +47,9 @@ static void test_osc52_and_base64(void) {
         TEST_ASSERT(slice_eq(byte_buffer_slice(dec), in_s));
     }
 
-    uint8_t all_bytes[256] = { 0 };
-    for (uint32_t i = 0; i < 256U; i += 1U) {
-        all_bytes[i] = (uint8_t)i;
+    u8 all_bytes[256] = { 0 };
+    for (u32 i = 0; i < 256U; i += 1U) {
+        all_bytes[i] = static_cast(u8, i);
     }
     ByteSlice bin = slice_from_parts(all_bytes, 256ULL);
     TEST_ASSERT(base64_encode(bin, enc) == STATUS_OK);
@@ -74,10 +74,8 @@ static void test_osc52_and_base64(void) {
     byte_buffer_destroy(enc);
 }
 
-static void test_input_parser_kitty_legacy_paste_and_replies(void) {
-    InputParser* parser = nullptr;
-    TEST_ASSERT(input_parser_create(allocator_heap(), &parser) == STATUS_OK);
-
+/** verify kitty keyboard protocol sequence decoding. */
+static void check_input_kitty(InputParser* parser) {
     InputEvent ev = { 0 };
     bool has_ev = false;
 
@@ -114,8 +112,14 @@ static void test_input_parser_kitty_legacy_paste_and_replies(void) {
     TEST_ASSERT(input_parser_next(parser, &ev, &has_ev) == STATUS_OK && has_ev);
     TEST_ASSERT(ev.kind == INPUT_EVENT_KEY && ev.as.key.code == KEY_F1);
     TEST_ASSERT(input_parser_next(parser, &ev, &has_ev) == STATUS_OK && !has_ev);
+}
 
-    const uint8_t legacy_bytes[] = {
+/** verify legacy escape sequence and utf-8 input decoding. */
+static void check_input_legacy(InputParser* parser) {
+    InputEvent ev = { 0 };
+    bool has_ev = false;
+
+    const u8 legacy_bytes[] = {
         0x1BU, 'O',   'A', 0x1BU, 'O',   'R',   0x1BU, '[',   '1',   ';',   '5',   'C', 0x1BU,
         '[',   '3',   ';', '2',   '~',   0x1BU, '[',   '5',   '~',   0x1BU, '[',   '1', '5',
         '~',   0x1BU, '[', 'Z',   0x1BU, 'x',   0x00U, 0x03U, 0xE4U, 0xB8U, 0xADU,
@@ -158,8 +162,14 @@ static void test_input_parser_kitty_legacy_paste_and_replies(void) {
         ev.as.key.code == KEY_CODEPOINT && ev.as.key.codepoint == 0x4E2DU && ev.as.key.mods == 0
     );
     TEST_ASSERT(input_parser_next(parser, &ev, &has_ev) == STATUS_OK && !has_ev);
+}
 
-    const uint8_t lone_esc[1] = { 0x1BU };
+/** verify pending escape flush and bracketed paste input parsing. */
+static void check_input_paste(InputParser* parser) {
+    InputEvent ev = { 0 };
+    bool has_ev = false;
+
+    const u8 lone_esc[1] = { 0x1BU };
     TEST_ASSERT(input_parser_push(parser, slice_from_parts(lone_esc, 1)) == STATUS_OK);
     TEST_ASSERT(input_parser_next(parser, &ev, &has_ev) == STATUS_OK && !has_ev);
     TEST_ASSERT(input_parser_pending_esc(parser));
@@ -180,6 +190,12 @@ static void test_input_parser_kitty_legacy_paste_and_replies(void) {
     TEST_ASSERT(ev.kind == INPUT_EVENT_PASTE_END);
     TEST_ASSERT(input_parser_next(parser, &ev, &has_ev) == STATUS_OK && has_ev);
     TEST_ASSERT(ev.kind == INPUT_EVENT_KEY && ev.as.key.codepoint == 'a');
+}
+
+/** verify terminal capability, mode, cursor, and osc 52 reply parsing. */
+static void check_input_replies(InputParser* parser) {
+    InputEvent ev = { 0 };
+    bool has_ev = false;
 
     TEST_ASSERT(
         input_parser_push(
@@ -211,23 +227,21 @@ static void test_input_parser_kitty_legacy_paste_and_replies(void) {
     TEST_ASSERT(input_parser_next(parser, &ev, &has_ev) == STATUS_OK && has_ev);
     TEST_ASSERT(ev.kind == INPUT_EVENT_OSC52_CLIPBOARD);
     TEST_ASSERT(slice_eq(ev.as.data.bytes, slice_from_cstr("yo")));
+}
 
+/** test input parser across kitty, legacy, paste, and terminal reply sequences. */
+static void test_input_parser(void) {
+    InputParser* parser = nullptr;
+    TEST_ASSERT(input_parser_create(test_allocator(), &parser) == STATUS_OK);
+    check_input_kitty(parser);
+    check_input_legacy(parser);
+    check_input_paste(parser);
+    check_input_replies(parser);
     input_parser_destroy(parser);
 }
 
-static void test_composer_and_cell_grid(void) {
-    ScreenComposer* comp = nullptr;
-    TEST_ASSERT(composer_create(allocator_heap(), 2U, 6U, &comp) == STATUS_OK);
-
-    ByteSlice family = slice_from_cstr(
-        "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D"
-        "\xF0\x9F\x91\xA7\xE2\x80\x8D\xF0\x9F\x91\xA6"
-    );
-    TEST_ASSERT(family.len == 25ULL);
-
-    ByteBuffer* ansi = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &ansi) == STATUS_OK);
-
+/** populate one test frame with styled ascii, wide cjk, and zwj emoji clusters. */
+static void put_sample_frame(ScreenComposer* comp, ByteSlice family, const char* second) {
     CellStyle plain = { .foreground = color_default(), .background = color_default(), .attrs = 0U };
     CellStyle red = { .foreground = color_rgb(255, 0, 0),
                       .background = color_default(),
@@ -237,7 +251,6 @@ static void test_composer_and_cell_grid(void) {
         .background = color_default(),
         .attrs = CELL_ATTR_BOLD,
     };
-
     composer_begin_frame(comp);
     CellGrid* back = composer_back(comp);
     TEST_ASSERT(
@@ -259,7 +272,7 @@ static void test_composer_and_cell_grid(void) {
             (CellPutSpec){
                 .row = 0,
                 .column = 1,
-                .cluster = slice_from_cstr("b"),
+                .cluster = slice_from_cstr(second),
                 .width = 1,
                 .style = plain,
             }
@@ -286,15 +299,23 @@ static void test_composer_and_cell_grid(void) {
         )
         == STATUS_OK
     );
-    TEST_ASSERT(
-        composer_flush(
-            comp,
-            (CursorSpec){ .row = 0, .column = 1, .shape = CURSOR_BLOCK_STEADY, .visible = true },
-            ansi
-        )
-        == STATUS_OK
-    );
+}
 
+/** verify screen composer full draw, noop diff, and single-cell update output. */
+static void check_composer_frames(void) {
+    ScreenComposer* comp = nullptr;
+    TEST_ASSERT(composer_create(test_allocator(), 2U, 6U, &comp) == STATUS_OK);
+    ByteSlice family = slice_from_cstr(
+        "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D"
+        "\xF0\x9F\x91\xA7\xE2\x80\x8D\xF0\x9F\x91\xA6"
+    );
+    TEST_ASSERT(family.len == 25ULL);
+    ByteBuffer* ansi = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &ansi) == STATUS_OK);
+
+    CursorSpec block = { .row = 0, .column = 1, .shape = CURSOR_BLOCK_STEADY, .visible = true };
+    put_sample_frame(comp, family, "b");
+    TEST_ASSERT(composer_flush(comp, block, ansi) == STATUS_OK);
     ByteSlice f1 = byte_buffer_slice(ansi);
     TEST_ASSERT(slice_starts_with(f1, slice_from_cstr("\x1b[?2026h")));
     TEST_ASSERT(slice_ends_with(f1, slice_from_cstr("\x1b[?2026l")));
@@ -302,157 +323,44 @@ static void test_composer_and_cell_grid(void) {
     TEST_ASSERT(slice_contains(f1, slice_from_cstr("\xE4\xB8\xAD")));
     TEST_ASSERT(slice_contains(f1, family));
 
-    composer_begin_frame(comp);
-    back = composer_back(comp);
-    TEST_ASSERT(
-        cell_grid_put(
-            back,
-            (CellPutSpec){
-                .row = 0,
-                .column = 0,
-                .cluster = slice_from_cstr("a"),
-                .width = 1,
-                .style = red,
-            }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        cell_grid_put(
-            back,
-            (CellPutSpec){
-                .row = 0,
-                .column = 1,
-                .cluster = slice_from_cstr("b"),
-                .width = 1,
-                .style = plain,
-            }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        cell_grid_put(
-            back,
-            (CellPutSpec){
-                .row = 0,
-                .column = 2,
-                .cluster = slice_from_cstr("\xE4\xB8\xAD"),
-                .width = 2,
-                .style = bold,
-            }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        cell_grid_put(
-            back,
-            (CellPutSpec){ .row = 1, .column = 0, .cluster = family, .width = 2, .style = plain }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        composer_flush(
-            comp,
-            (CursorSpec){ .row = 0, .column = 1, .shape = CURSOR_BLOCK_STEADY, .visible = true },
-            ansi
-        )
-        == STATUS_OK
-    );
+    put_sample_frame(comp, family, "b");
+    TEST_ASSERT(composer_flush(comp, block, ansi) == STATUS_OK);
     ByteSlice f2 = byte_buffer_slice(ansi);
     TEST_ASSERT(!slice_contains(f2, family));
     TEST_ASSERT(!slice_contains(f2, slice_from_cstr("\xE4\xB8\xAD")));
 
-    composer_begin_frame(comp);
-    back = composer_back(comp);
-    TEST_ASSERT(
-        cell_grid_put(
-            back,
-            (CellPutSpec){
-                .row = 0,
-                .column = 0,
-                .cluster = slice_from_cstr("a"),
-                .width = 1,
-                .style = red,
-            }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        cell_grid_put(
-            back,
-            (CellPutSpec){
-                .row = 0,
-                .column = 1,
-                .cluster = slice_from_cstr("Z"),
-                .width = 1,
-                .style = plain,
-            }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        cell_grid_put(
-            back,
-            (CellPutSpec){
-                .row = 0,
-                .column = 2,
-                .cluster = slice_from_cstr("\xE4\xB8\xAD"),
-                .width = 2,
-                .style = bold,
-            }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        cell_grid_put(
-            back,
-            (CellPutSpec){ .row = 1, .column = 0, .cluster = family, .width = 2, .style = plain }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        composer_flush(
-            comp,
-            (CursorSpec){ .row = 0, .column = 1, .shape = CURSOR_BAR_STEADY, .visible = true }, ansi
-        )
-        == STATUS_OK
-    );
+    CursorSpec bar = { .row = 0, .column = 1, .shape = CURSOR_BAR_STEADY, .visible = true };
+    put_sample_frame(comp, family, "Z");
+    TEST_ASSERT(composer_flush(comp, bar, ansi) == STATUS_OK);
     ByteSlice f3 = byte_buffer_slice(ansi);
     TEST_ASSERT(slice_contains(f3, slice_from_cstr("\x1b[1;2H")));
     TEST_ASSERT(slice_contains(f3, slice_from_cstr("Z")));
     TEST_ASSERT(!slice_contains(f3, family));
     TEST_ASSERT(!slice_contains(f3, slice_from_cstr("\xE4\xB8\xAD")));
 
+    byte_buffer_destroy(ansi);
+    composer_destroy(comp);
+}
+
+/** verify cell grid wide-glyph overwrite and right-edge clipping rules. */
+static void check_cell_grid_overwrite(void) {
+    CellStyle plain = { .foreground = color_default(), .background = color_default(), .attrs = 0U };
     CellGrid* grid = nullptr;
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 1U, 6U, &grid) == STATUS_OK);
-    TEST_ASSERT(
-        cell_grid_put(
-            grid,
-            (CellPutSpec){
-                .row = 0,
-                .column = 1,
-                .cluster = slice_from_cstr("\xE4\xB8\xAD"),
-                .width = 2,
-                .style = plain,
-            }
-        )
-        == STATUS_OK
-    );
+    TEST_ASSERT(cell_grid_create(test_allocator(), 1U, 6U, &grid) == STATUS_OK);
+    CellPutSpec wide = {
+        .row = 0,
+        .column = 1,
+        .cluster = slice_from_cstr("\xE4\xB8\xAD"),
+        .width = 2,
+        .style = plain,
+    };
+    TEST_ASSERT(cell_grid_put(grid, wide) == STATUS_OK);
     TEST_ASSERT(cell_grid_at(grid, 0, 1)->width == 2U);
     TEST_ASSERT(cell_grid_at(grid, 0, 2)->width == 0U);
-    TEST_ASSERT(
-        cell_grid_put(
-            grid,
-            (CellPutSpec){
-                .row = 0,
-                .column = 2,
-                .cluster = slice_from_cstr("x"),
-                .width = 1,
-                .style = plain,
-            }
-        )
-        == STATUS_OK
-    );
+    CellPutSpec right = {
+        .row = 0, .column = 2, .cluster = slice_from_cstr("x"), .width = 1, .style = plain
+    };
+    TEST_ASSERT(cell_grid_put(grid, right) == STATUS_OK);
     TEST_ASSERT(cell_grid_at(grid, 0, 1)->width == 1U);
     TEST_ASSERT(
         slice_eq(cell_grid_cell_bytes(grid, cell_grid_at(grid, 0, 1)), slice_from_cstr(" "))
@@ -462,32 +370,11 @@ static void test_composer_and_cell_grid(void) {
         slice_eq(cell_grid_cell_bytes(grid, cell_grid_at(grid, 0, 2)), slice_from_cstr("x"))
     );
 
-    TEST_ASSERT(
-        cell_grid_put(
-            grid,
-            (CellPutSpec){
-                .row = 0,
-                .column = 1,
-                .cluster = slice_from_cstr("\xE4\xB8\xAD"),
-                .width = 2,
-                .style = plain,
-            }
-        )
-        == STATUS_OK
-    );
-    TEST_ASSERT(
-        cell_grid_put(
-            grid,
-            (CellPutSpec){
-                .row = 0,
-                .column = 1,
-                .cluster = slice_from_cstr("y"),
-                .width = 1,
-                .style = plain,
-            }
-        )
-        == STATUS_OK
-    );
+    TEST_ASSERT(cell_grid_put(grid, wide) == STATUS_OK);
+    CellPutSpec left = {
+        .row = 0, .column = 1, .cluster = slice_from_cstr("y"), .width = 1, .style = plain
+    };
+    TEST_ASSERT(cell_grid_put(grid, left) == STATUS_OK);
     TEST_ASSERT(cell_grid_at(grid, 0, 1)->width == 1U);
     TEST_ASSERT(
         slice_eq(cell_grid_cell_bytes(grid, cell_grid_at(grid, 0, 1)), slice_from_cstr("y"))
@@ -497,50 +384,51 @@ static void test_composer_and_cell_grid(void) {
         slice_eq(cell_grid_cell_bytes(grid, cell_grid_at(grid, 0, 2)), slice_from_cstr(" "))
     );
 
-    TEST_ASSERT(
-        cell_grid_put(
-            grid,
-            (CellPutSpec){
-                .row = 0,
-                .column = 5,
-                .cluster = slice_from_cstr("\xE4\xB8\xAD"),
-                .width = 2,
-                .style = plain,
-            }
-        )
-        == STATUS_OK
-    );
+    CellPutSpec edge = {
+        .row = 0,
+        .column = 5,
+        .cluster = slice_from_cstr("\xE4\xB8\xAD"),
+        .width = 2,
+        .style = plain,
+    };
+    TEST_ASSERT(cell_grid_put(grid, edge) == STATUS_OK);
     TEST_ASSERT(cell_grid_at(grid, 0, 5)->width == 1U);
     TEST_ASSERT(
         slice_eq(cell_grid_cell_bytes(grid, cell_grid_at(grid, 0, 5)), slice_from_cstr(" "))
     );
-
     cell_grid_destroy(grid);
-    byte_buffer_destroy(ansi);
-    composer_destroy(comp);
+}
+
+/** test screen composer diffing and cell grid wide-character handling. */
+static void test_composer_grid(void) {
+    check_composer_frames();
+    check_cell_grid_overwrite();
 }
 
 typedef struct {
-    uint64_t remaining;
-    uint64_t step_size;
-    uint64_t* output;
-    uint32_t destroyed;
+    u64 remaining;
+    u64 step_size;
+    u64* output;
+    u32 destroyed;
 } CounterTask;
 
 /**
  * advance a counter test task by one step and report whether it finished.
  *
  * @param context pointer to CounterTask state
- * @return TASK_STEP_DONE when remaining hits zero, otherwise TASK_STEP_PENDING
+ * @return done status when remaining hits zero, otherwise pending status
  */
 static TaskStepStatus counter_task_step(void* context) {
-    CounterTask* task = (CounterTask*)context;
-    uint64_t chunk = min_u64(task->remaining, task->step_size);
+    CounterTask* task = static_cast(CounterTask*, context);
+    u64 chunk = min_u64(task->remaining, task->step_size);
     task->remaining -= chunk;
     if (task->output != nullptr) {
         *task->output += chunk;
     }
-    return task->remaining == 0 ? TASK_STEP_DONE : TASK_STEP_PENDING;
+    if (task->remaining == 0) {
+        return TASK_STEP_DONE;
+    }
+    return TASK_STEP_PENDING;
 }
 
 /**
@@ -549,7 +437,7 @@ static TaskStepStatus counter_task_step(void* context) {
  * @param context pointer to CounterTask state
  */
 static void counter_task_destroy(void* context) {
-    CounterTask* task = (CounterTask*)context;
+    CounterTask* task = static_cast(CounterTask*, context);
     task->destroyed += 1U;
 }
 
@@ -558,23 +446,24 @@ static const TaskVtable COUNTER_VTABLE = {
     .destroy = counter_task_destroy,
 };
 
+/** test cooperative task scheduler ticking and cancellation. */
 static void test_task_scheduler(void) {
     TaskScheduler* sched = nullptr;
-    TEST_ASSERT(scheduler_create(allocator_heap(), &sched) == STATUS_OK);
+    TEST_ASSERT(scheduler_create(test_allocator(), &sched) == STATUS_OK);
     TEST_ASSERT(sched != nullptr);
     TEST_ASSERT(!scheduler_has_active(sched));
 
-    uint64_t accum_a = 0;
-    uint64_t accum_b = 0;
+    u64 accum_a = 0;
+    u64 accum_b = 0;
     CounterTask task_a = { .remaining = 100ULL, .step_size = 10ULL, .output = &accum_a };
     CounterTask task_b = { .remaining = 50ULL, .step_size = 10ULL, .output = &accum_b };
     TEST_ASSERT(scheduler_submit(sched, &COUNTER_VTABLE, &task_a, nullptr) == STATUS_OK);
     TEST_ASSERT(scheduler_submit(sched, &COUNTER_VTABLE, &task_b, nullptr) == STATUS_OK);
     TEST_ASSERT(scheduler_has_active(sched));
 
-    uint64_t ticks = 0;
+    u64 ticks = 0;
     while (scheduler_has_active(sched)) {
-        uint64_t steps = scheduler_run_tick(sched, 0ULL);
+        u64 steps = scheduler_run_tick(sched, 0ULL);
         TEST_ASSERT(steps == 1ULL);
         ticks += 1ULL;
     }
@@ -584,7 +473,7 @@ static void test_task_scheduler(void) {
     TEST_ASSERT(task_a.destroyed == 1U);
     TEST_ASSERT(task_b.destroyed == 1U);
 
-    uint64_t accum_c = 0;
+    u64 accum_c = 0;
     CounterTask task_c = { .remaining = 500ULL, .step_size = 10ULL, .output = &accum_c };
     TEST_ASSERT(scheduler_submit(sched, &COUNTER_VTABLE, &task_c, nullptr) == STATUS_OK);
     TEST_ASSERT(scheduler_run_tick(sched, 0ULL) == 1ULL);
@@ -598,13 +487,14 @@ static void test_task_scheduler(void) {
     scheduler_destroy(sched);
 }
 
+/** run all terminal, composer, grid, and scheduler unit tests. */
 int main(void) {
     const TestCase cases[] = {
         { "osc52_and_base64", test_osc52_and_base64 },
-        { "input_parser_kitty_legacy", test_input_parser_kitty_legacy_paste_and_replies },
-        { "composer_and_cell_grid", test_composer_and_cell_grid },
+        { "input_parser_kitty_legacy", test_input_parser },
+        { "composer_and_cell_grid", test_composer_grid },
         { "task_scheduler", test_task_scheduler },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

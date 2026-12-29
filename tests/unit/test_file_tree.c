@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -24,103 +24,113 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-constexpr uint16_t TREE_FX_ROWS = 24;
-constexpr uint16_t TREE_FX_COLS = 100;
-constexpr uint32_t LIST_CAP = 4096;
+constexpr u16 TREE_FX_ROWS = 24;
+constexpr u16 TREE_FX_COLS = 100;
+constexpr u32 LIST_CAP = 4096;
 
 typedef struct {
     char dir[128];
 } TmpDir;
 
-static void tmp_make(TmpDir* t) {
-    test_fmt(t->dir, sizeof(t->dir), "/tmp/novus-tree-XXXXXX");
-    TEST_ASSERT(mkdtemp(t->dir) != nullptr);
+/** create a unique temporary directory for file tree tests. */
+static void tmp_make(TmpDir* temp) {
+    test_fmt(temp->dir, sizeof(temp->dir), "/tmp/novus-tree-XXXXXX");
+    TEST_ASSERT(mkdtemp(temp->dir) != nullptr);
 }
 
-static void tmp_remove(const TmpDir* t) {
+/** recursively remove a temporary directory created by tmp_make. */
+static void tmp_remove(const TmpDir* temp) {
     char cmd[300];
-    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
+    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", temp->dir);
     TEST_ASSERT(system(cmd) == 0);
 }
 
-static void tmp_path(const TmpDir* t, const char* rel, char* out, uint64_t cap) {
-    test_fmt(out, cap, "%s/%s", t->dir, rel);
+/** join temp directory root with a relative path into out. */
+static void tmp_path(const TmpDir* temp, const char* rel, char* out, u64 capacity) {
+    test_fmt(out, capacity, "%s/%s", temp->dir, rel);
 }
 
-static void tmp_write(const TmpDir* t, const char* rel, const char* text) {
+/** write text to a file path relative to temp. */
+static void tmp_write(const TmpDir* temp, const char* rel, const char* text) {
     char path[400];
-    tmp_path(t, rel, path, sizeof(path));
+    tmp_path(temp, rel, path, sizeof(path));
     FILE* f = fopen(path, "wb");
     TEST_ASSERT(f != nullptr);
     TEST_ASSERT(fwrite(text, 1, strlen(text), f) == strlen(text));
     TEST_ASSERT(fclose(f) == 0);
 }
 
-static void tmp_mkdir(const TmpDir* t, const char* rel) {
+/** create a subdirectory relative to temp. */
+static void tmp_mkdir(const TmpDir* temp, const char* rel) {
     char path[400];
-    tmp_path(t, rel, path, sizeof(path));
+    tmp_path(temp, rel, path, sizeof(path));
     TEST_ASSERT(mkdir(path, 0755) == 0);
 }
 
-static bool tmp_exists(const TmpDir* t, const char* rel) {
+/** return true when rel exists in temp according to lstat. */
+static bool tmp_exists(const TmpDir* temp, const char* rel) {
     char path[400];
-    tmp_path(t, rel, path, sizeof(path));
+    tmp_path(temp, rel, path, sizeof(path));
     struct stat sb;
     return lstat(path, &sb) == 0;
 }
 
-static bool tmp_has_text(const TmpDir* t, const char* rel, const char* want) {
+/** return true when file rel in temp has exact contents want. */
+static bool tmp_has_text(const TmpDir* temp, const char* rel, const char* want) {
     char path[400];
-    tmp_path(t, rel, path, sizeof(path));
+    tmp_path(temp, rel, path, sizeof(path));
     FILE* f = fopen(path, "rb");
     if (f == nullptr) {
         return false;
     }
     char buf[256] = { 0 };
-    size_t n = fread(buf, 1, sizeof(buf) - 1U, f);
+    usize n = fread(buf, 1, sizeof(buf) - 1U, f);
     fclose(f);
     return n == strlen(want) && memcmp(buf, want, n) == 0;
 }
 
-static void make_project(const TmpDir* t) {
-    tmp_write(t, ".gitignore", "# build output\nbuild/\n*.log\n!keep.log\n");
-    tmp_write(t, ".hidden", "h\n");
-    tmp_mkdir(t, ".git");
-    tmp_write(t, ".git/HEAD", "ref: refs/heads/main\n");
-    tmp_mkdir(t, "alpha");
-    tmp_write(t, "alpha/inner.txt", "inner\n");
-    tmp_mkdir(t, "alpha/deep");
-    tmp_write(t, "alpha/deep/leaf.c", "int leaf;\n");
-    tmp_write(t, "Beta.md", "# beta\n");
-    tmp_mkdir(t, "build");
-    tmp_write(t, "build/out.o", "obj\n");
-    tmp_write(t, "file10.txt", "ten\n");
-    tmp_write(t, "file2.txt", "two\n");
-    tmp_write(t, "keep.log", "keep\n");
-    tmp_write(t, "noise.log", "noise\n");
-    tmp_write(t, "zeta.c", "int zeta;\n");
+/** populate temp with a sample project hierarchy and gitignore rules. */
+static void make_project(const TmpDir* temp) {
+    tmp_write(temp, ".gitignore", "# build output\nbuild/\n*.log\n!keep.log\n");
+    tmp_write(temp, ".hidden", "h\n");
+    tmp_mkdir(temp, ".git");
+    tmp_write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+    tmp_mkdir(temp, "alpha");
+    tmp_write(temp, "alpha/inner.txt", "inner\n");
+    tmp_mkdir(temp, "alpha/deep");
+    tmp_write(temp, "alpha/deep/leaf.c", "int leaf;\n");
+    tmp_write(temp, "Beta.md", "# beta\n");
+    tmp_mkdir(temp, "build");
+    tmp_write(temp, "build/out.o", "obj\n");
+    tmp_write(temp, "file10.txt", "ten\n");
+    tmp_write(temp, "file2.txt", "two\n");
+    tmp_write(temp, "keep.log", "keep\n");
+    tmp_write(temp, "noise.log", "noise\n");
+    tmp_write(temp, "zeta.c", "int zeta;\n");
 }
 
+/** evaluate gitignore rules against path and return the match verdict. */
 static IgnoreVerdict verdict(const char* rules, const char* path, bool is_dir) {
     IgnoreSet* set = nullptr;
-    TEST_ASSERT(ignore_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(ignore_set_create(test_allocator(), &set) == STATUS_OK);
     TEST_ASSERT(ignore_set_parse(set, slice_from_cstr(rules)) == STATUS_OK);
     IgnoreVerdict got = ignore_set_match(set, slice_from_cstr(path), is_dir);
     ignore_set_destroy(set);
     return got;
 }
 
+/** return true when gitignore rules exclude path. */
 static bool excluded(const char* rules, const char* path, bool is_dir) {
     return verdict(rules, path, is_dir) == IGNORE_EXCLUDED;
 }
 
+/** verify basic gitignore glob, escape, and character class matching. */
 static void test_gitignore_basics(void) {
     TEST_ASSERT(verdict("", "a", false) == IGNORE_UNSET);
     TEST_ASSERT(verdict("# comment\n\n   \n", "comment", false) == IGNORE_UNSET);
@@ -156,7 +166,8 @@ static void test_gitignore_basics(void) {
     TEST_ASSERT(!excluded("\\*star\n", "xstar", false));
 }
 
-static void test_gitignore_anchoring_and_dir_only(void) {
+/** verify gitignore path anchoring and directory-only rules. */
+static void test_gitignore_anchor_dir(void) {
     TEST_ASSERT(excluded("/top\n", "top", false));
     TEST_ASSERT(!excluded("/top\n", "sub/top", false));
     TEST_ASSERT(excluded("sub/file\n", "sub/file", false));
@@ -174,6 +185,7 @@ static void test_gitignore_anchoring_and_dir_only(void) {
     TEST_ASSERT(!excluded("docs/*/img/\n", "docs/en/img", false));
 }
 
+/** verify gitignore negation ordering and re-inclusion semantics. */
 static void test_gitignore_negation(void) {
     TEST_ASSERT(verdict("*.log\n!keep.log\n", "keep.log", false) == IGNORE_INCLUDED);
     TEST_ASSERT(excluded("*.log\n!keep.log\n", "noise.log", false));
@@ -186,6 +198,7 @@ static void test_gitignore_negation(void) {
     TEST_ASSERT(excluded("a\n!a\na\n", "a", false));
 }
 
+/** verify gitignore double-star glob matching across path segments. */
 static void test_gitignore_double_star(void) {
     TEST_ASSERT(excluded("**/foo\n", "foo", false));
     TEST_ASSERT(excluded("**/foo\n", "a/b/foo", false));
@@ -206,7 +219,8 @@ static void test_gitignore_double_star(void) {
     TEST_ASSERT(excluded("**/build/\n", "p/q/build", true));
 }
 
-static void test_gitignore_ancestors_and_caps(void) {
+/** verify gitignore ancestor exclusion and pattern length/depth caps. */
+static void test_gitignore_caps(void) {
     TEST_ASSERT(excluded("dir/\n", "dir/sub/file", false));
     TEST_ASSERT(excluded("dir/\n!dir/sub/file\n", "dir/sub/file", false));
     TEST_ASSERT(verdict("x\n", "", false) == IGNORE_UNSET);
@@ -216,7 +230,7 @@ static void test_gitignore_ancestors_and_caps(void) {
     long_rule[sizeof(long_rule) - 2U] = '\n';
     long_rule[sizeof(long_rule) - 1U] = '\0';
     IgnoreSet* set = nullptr;
-    TEST_ASSERT(ignore_set_create(allocator_heap(), &set) == STATUS_OK);
+    TEST_ASSERT(ignore_set_create(test_allocator(), &set) == STATUS_OK);
     TEST_ASSERT(ignore_set_parse(set, slice_from_cstr(long_rule)) == STATUS_OK);
     TEST_ASSERT(ignore_set_count(set) == 0);
     TEST_ASSERT(ignore_set_parse(set, slice_from_cstr("ok\n")) == STATUS_OK);
@@ -224,8 +238,8 @@ static void test_gitignore_ancestors_and_caps(void) {
     ignore_set_destroy(set);
 
     char deep[800];
-    uint64_t at = 0;
-    for (uint32_t i = 0; i < IGNORE_SEGS_MAX + 4U && at + 3U < sizeof(deep); i += 1U) {
+    u64 at = 0;
+    for (u32 i = 0; i < IGNORE_SEGS_MAX + 4U && at + 3U < sizeof(deep); i += 1U) {
         deep[at] = 'd';
         deep[at + 1U] = '/';
         at += 2U;
@@ -235,7 +249,8 @@ static void test_gitignore_ancestors_and_caps(void) {
     TEST_ASSERT(verdict("f\n", deep, false) == IGNORE_UNSET);
 }
 
-static void test_name_order_and_plainness(void) {
+/** verify natural file name sorting and plainness validation. */
+static void test_name_order_plain(void) {
     ByteSlice a = slice_from_cstr("file2.txt");
     ByteSlice b = slice_from_cstr("file10.txt");
     TEST_ASSERT(ftree_name_compare(a, b) < 0);
@@ -263,6 +278,7 @@ static void test_name_order_and_plainness(void) {
     TEST_ASSERT(!ftree_name_plain(slice_from_cstr("c1\xC2\x85")));
 }
 
+/** verify filesystem wrapper operations and conflict/not-found errors. */
 static void test_fs_wrappers(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
@@ -302,7 +318,7 @@ static void test_fs_wrappers(void) {
     TEST_ASSERT(fs_rmdir(scratch, dir_s) == STATUS_OK);
 
     ByteBuffer* cwd = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &cwd) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &cwd) == STATUS_OK);
     TEST_ASSERT(fs_getcwd(cwd) == STATUS_OK);
     ByteSlice cwd_sl = byte_buffer_slice(cwd);
     TEST_ASSERT(cwd_sl.len > 0 && cwd_sl.ptr[0] == '/');
@@ -311,13 +327,14 @@ static void test_fs_wrappers(void) {
     arena_destroy(scratch);
 }
 
-static void list_all(const FileTree* tree, Arena* scratch, char* out, uint64_t cap) {
-    uint64_t at = 0;
-    uint32_t count = ftree_count(tree);
-    for (uint32_t i = 0; i < count; i += 1U) {
+/** format all visible tree relative paths separated by newlines into out. */
+static void list_all(const FileTree* tree, Arena* scratch, char* out, u64 capacity) {
+    u64 at = 0;
+    u32 count = ftree_count(tree);
+    for (u32 i = 0; i < count; i += 1U) {
         ByteSlice rel = slice_empty();
         TEST_ASSERT(ftree_rel_path(tree, i, scratch, &rel) == STATUS_OK);
-        TEST_ASSERT(at + rel.len + 2U < cap);
+        TEST_ASSERT(at + rel.len + 2U < capacity);
         memcpy(out + at, rel.ptr, rel.len);
         at += rel.len;
         out[at] = '\n';
@@ -326,9 +343,10 @@ static void list_all(const FileTree* tree, Arena* scratch, char* out, uint64_t c
     out[at] = '\0';
 }
 
-static uint32_t index_of(const FileTree* tree, Arena* scratch, const char* rel_path) {
-    uint32_t count = ftree_count(tree);
-    for (uint32_t i = 0; i < count; i += 1U) {
+/** find the visible row index matching rel_path, or FTREE_NONE if absent. */
+static u32 index_of(const FileTree* tree, Arena* scratch, const char* rel_path) {
+    u32 count = ftree_count(tree);
+    for (u32 i = 0; i < count; i += 1U) {
         ByteSlice rel = slice_empty();
         TEST_ASSERT(ftree_rel_path(tree, i, scratch, &rel) == STATUS_OK);
         if (slice_eq(rel, slice_from_cstr(rel_path))) {
@@ -338,14 +356,15 @@ static uint32_t index_of(const FileTree* tree, Arena* scratch, const char* rel_p
     return FTREE_NONE;
 }
 
-static void test_listing_order_hidden_and_ignore(void) {
+/** verify tree listing order, hidden file toggle, and nested gitignore rules. */
+static void test_listing_order_ignore(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     TmpDir t;
     tmp_make(&t);
     make_project(&t);
     FileTree* tree = nullptr;
-    TEST_ASSERT(ftree_create(allocator_heap(), &tree) == STATUS_OK);
+    TEST_ASSERT(ftree_create(test_allocator(), &tree) == STATUS_OK);
     char text[LIST_CAP];
 
     TEST_ASSERT(ftree_set_root(tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
@@ -400,6 +419,7 @@ static void test_listing_order_hidden_and_ignore(void) {
     arena_destroy(scratch);
 }
 
+/** verify tree refresh preservation and path reveal behavior. */
 static void test_refresh_and_reveal(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
@@ -407,11 +427,11 @@ static void test_refresh_and_reveal(void) {
     tmp_make(&t);
     make_project(&t);
     FileTree* tree = nullptr;
-    TEST_ASSERT(ftree_create(allocator_heap(), &tree) == STATUS_OK);
+    TEST_ASSERT(ftree_create(test_allocator(), &tree) == STATUS_OK);
     TEST_ASSERT(ftree_set_root(tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
     char abs[400];
     tmp_path(&t, "alpha/deep/leaf.c", abs, sizeof(abs));
-    uint32_t idx = FTREE_NONE;
+    u32 idx = FTREE_NONE;
     TEST_ASSERT(ftree_reveal(tree, scratch, slice_from_cstr(abs), false, &idx) == STATUS_OK);
     ByteSlice rel = slice_empty();
     TEST_ASSERT(ftree_rel_path(tree, idx, scratch, &rel) == STATUS_OK);
@@ -462,7 +482,8 @@ static void test_refresh_and_reveal(void) {
     arena_destroy(scratch);
 }
 
-static void test_odd_names_and_depth_cap(void) {
+/** verify handling of non-plain file names and maximum directory depth. */
+static void test_odd_names_depth(void) {
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     TmpDir t;
@@ -471,10 +492,10 @@ static void test_odd_names_and_depth_cap(void) {
     tmp_write(&t, "bad\xFF\xFEname", "x");
     tmp_write(&t, "esc\x1b[31mred", "x");
     FileTree* tree = nullptr;
-    TEST_ASSERT(ftree_create(allocator_heap(), &tree) == STATUS_OK);
+    TEST_ASSERT(ftree_create(test_allocator(), &tree) == STATUS_OK);
     TEST_ASSERT(ftree_set_root(tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
     TEST_ASSERT(ftree_count(tree) == 3U);
-    for (uint32_t i = 0; i < 3U; i += 1U) {
+    for (u32 i = 0; i < 3U; i += 1U) {
         TEST_ASSERT(!ftree_name_plain(ftree_name(tree, ftree_entry(tree, i))));
     }
     ftree_destroy(tree);
@@ -482,14 +503,14 @@ static void test_odd_names_and_depth_cap(void) {
 
     tmp_make(&t);
     char path[2048];
-    uint64_t at = (uint64_t)snprintf(path, sizeof(path), "%s", t.dir);
-    for (uint32_t i = 0; i < FTREE_MAX_DEPTH + 6U; i += 1U) {
-        at += (uint64_t)snprintf(path + at, sizeof(path) - at, "/d");
+    u64 at = static_cast(u64, snprintf(path, sizeof(path), "%s", t.dir));
+    for (u32 i = 0; i < FTREE_MAX_DEPTH + 6U; i += 1U) {
+        at += static_cast(u64, snprintf(path + at, sizeof(path) - at, "/d"));
         TEST_ASSERT(mkdir(path, 0755) == 0);
     }
-    TEST_ASSERT(ftree_create(allocator_heap(), &tree) == STATUS_OK);
+    TEST_ASSERT(ftree_create(test_allocator(), &tree) == STATUS_OK);
     TEST_ASSERT(ftree_set_root(tree, scratch, slice_from_cstr(t.dir), false) == STATUS_OK);
-    uint32_t levels = 1;
+    u32 levels = 1;
     ExecStatus st = STATUS_OK;
     while (levels < FTREE_MAX_DEPTH + 6U) {
         st = ftree_expand(tree, scratch, ftree_count(tree) - 1U, false);
@@ -512,26 +533,30 @@ typedef struct {
     TmpDir tmp;
 } TreeFx;
 
+/** execute an ex command line and assert STATUS_OK. */
 static void ex(Fx* fx, const char* line) {
     arena_reset(fx->frame);
     TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line)) == STATUS_OK);
 }
 
+/** execute an ex command line and return its execution status. */
 static ExecStatus ex_status(Fx* fx, const char* line) {
     arena_reset(fx->frame);
     return ex_exec_line(fx->ws, fx->frame, slice_from_cstr(line));
 }
 
+/** type an ex command through the interactive command prompt. */
 static void cmdline(Fx* fx, const char* line) {
     keys(fx, ":");
     keys(fx, line);
     keys(fx, "<CR>");
 }
 
+/** return true when the workspace status message contains needle. */
 static bool message_has(const Fx* fx, const char* needle) {
     ByteSlice hay = slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
     ByteSlice want = slice_from_cstr(needle);
-    for (uint64_t i = 0; i + want.len <= hay.len; i += 1U) {
+    for (u64 i = 0; i + want.len <= hay.len; i += 1U) {
         if (slice_eq(slice_sub(hay, i, i + want.len), want)) {
             return true;
         }
@@ -539,7 +564,8 @@ static bool message_has(const Fx* fx, const char* needle) {
     return false;
 }
 
-static void tree_fx_init_sized(TreeFx* tf, uint16_t rows, uint16_t cols) {
+/** initialize a sized file tree test fixture with a populated temp directory. */
+static void tree_fx_init_sized(TreeFx* tf, u16 rows, u16 cols) {
     *tf = (TreeFx){ 0 };
     tmp_make(&tf->tmp);
     make_project(&tf->tmp);
@@ -550,23 +576,28 @@ static void tree_fx_init_sized(TreeFx* tf, uint16_t rows, uint16_t cols) {
     TEST_ASSERT(tf->fx.ws->tree.visible && tf->fx.ws->tree.focused);
 }
 
+/** initialize a default-sized file tree test fixture. */
 static void tree_fx_init(TreeFx* tf) {
     tree_fx_init_sized(tf, TREE_FX_ROWS, TREE_FX_COLS);
 }
 
+/** destroy a file tree fixture and delete its temporary directory. */
 static void tree_fx_destroy(TreeFx* tf) {
     fx_destroy(&tf->fx);
     tmp_remove(&tf->tmp);
 }
 
+/** return the read-only file tree model owned by tf. */
 static const FileTree* model(const TreeFx* tf) {
     return tf->fx.ws->tree.model;
 }
 
-static uint32_t selected(const TreeFx* tf) {
+/** return the currently selected row index in tf. */
+static u32 selected(const TreeFx* tf) {
     return ftree_selected(model(tf));
 }
 
+/** return true when the selected tree entry matches relative path rel. */
 static bool selected_is(TreeFx* tf, const char* rel) {
     ByteSlice got = slice_empty();
     arena_reset(tf->fx.frame);
@@ -574,13 +605,15 @@ static bool selected_is(TreeFx* tf, const char* rel) {
     return slice_eq(got, slice_from_cstr(rel));
 }
 
+/** move tree selection to the visible entry matching relative path rel. */
 static void select_rel(TreeFx* tf, const char* rel) {
     arena_reset(tf->fx.frame);
-    uint32_t idx = index_of(model(tf), tf->fx.frame, rel);
+    u32 idx = index_of(model(tf), tf->fx.frame, rel);
     TEST_ASSERT(idx != FTREE_NONE);
     ftree_set_selected(tf->fx.ws->tree.model, idx);
 }
 
+/** return true when the focused buffer path equals temp root plus rel. */
 static bool focused_path_is(const TreeFx* tf, const char* rel) {
     const BufferSlot* slot = ws_focused_buffer_const(tf->fx.ws);
     char want[400];
@@ -588,6 +621,53 @@ static bool focused_path_is(const TreeFx* tf, const char* rel) {
     return slice_eq(byte_buffer_slice(slot->real_path), slice_from_cstr(want));
 }
 
+/** exercise directory expansion, collapse, and focus toggle keys. */
+static void check_tree_expand_keys(TreeFx* tf) {
+    Fx* fx = &tf->fx;
+    keys(fx, "gg");
+    keys(fx, "l");
+    TEST_ASSERT(ftree_entry(model(tf), 0)->expanded);
+    TEST_ASSERT(selected(tf) == 0U);
+    keys(fx, "l");
+    TEST_ASSERT(selected_is(tf, "alpha/deep"));
+    keys(fx, "<Right>");
+    TEST_ASSERT(ftree_entry(model(tf), 1)->expanded && selected_is(tf, "alpha/deep"));
+    keys(fx, "<Right>");
+    TEST_ASSERT(selected_is(tf, "alpha/deep/leaf.c"));
+    keys(fx, "h");
+    TEST_ASSERT(selected_is(tf, "alpha/deep"));
+    keys(fx, "h");
+    TEST_ASSERT(!ftree_entry(model(tf), 1)->expanded);
+    keys(fx, "h");
+    TEST_ASSERT(selected_is(tf, "alpha"));
+    keys(fx, "h");
+    TEST_ASSERT(!ftree_entry(model(tf), 0)->expanded);
+    keys(fx, "h");
+    TEST_ASSERT(selected_is(tf, "alpha"));
+    keys(fx, "<CR>");
+    TEST_ASSERT(ftree_entry(model(tf), 0)->expanded);
+    keys(fx, "<CR>");
+    TEST_ASSERT(!ftree_entry(model(tf), 0)->expanded);
+    keys(fx, "<Right><Left>");
+    TEST_ASSERT(!ftree_entry(model(tf), 0)->expanded);
+
+    keys(fx, "<Esc>");
+    TEST_ASSERT(!fx->ws->tree.focused && fx->ws->tree.visible);
+    keys(fx, "j");
+    TEST_ASSERT(selected(tf) == 0U);
+    keys(fx, " e");
+    TEST_ASSERT(fx->ws->tree.focused);
+    keys(fx, " e");
+    TEST_ASSERT(!fx->ws->tree.focused && fx->ws->tree.visible);
+    keys(fx, " e");
+    TEST_ASSERT(fx->ws->tree.focused);
+    keys(fx, " x");
+    TEST_ASSERT(fx->ws->tree.focused && fx->ws->modal.mode == MODE_NORMAL);
+    keys(fx, "<Esc>");
+    TEST_ASSERT(!fx->ws->tree.focused);
+}
+
+/** verify tree vertical movement, expansion, collapse, and focus keys. */
 static void test_navigation_keys(void) {
     TreeFx tf;
     tree_fx_init(&tf);
@@ -620,61 +700,22 @@ static void test_navigation_keys(void) {
     keys(fx, "gx");
     TEST_ASSERT(selected_is(&tf, "keep.log"));
 
-    keys(fx, "gg");
-    keys(fx, "l");
-    TEST_ASSERT(ftree_entry(model(&tf), 0)->expanded);
-    TEST_ASSERT(selected(&tf) == 0U);
-    keys(fx, "l");
-    TEST_ASSERT(selected_is(&tf, "alpha/deep"));
-    keys(fx, "<Right>");
-    TEST_ASSERT(ftree_entry(model(&tf), 1)->expanded && selected_is(&tf, "alpha/deep"));
-    keys(fx, "<Right>");
-    TEST_ASSERT(selected_is(&tf, "alpha/deep/leaf.c"));
-    keys(fx, "h");
-    TEST_ASSERT(selected_is(&tf, "alpha/deep"));
-    keys(fx, "h");
-    TEST_ASSERT(!ftree_entry(model(&tf), 1)->expanded);
-    keys(fx, "h");
-    TEST_ASSERT(selected_is(&tf, "alpha"));
-    keys(fx, "h");
-    TEST_ASSERT(!ftree_entry(model(&tf), 0)->expanded);
-    keys(fx, "h");
-    TEST_ASSERT(selected_is(&tf, "alpha"));
-    keys(fx, "<CR>");
-    TEST_ASSERT(ftree_entry(model(&tf), 0)->expanded);
-    keys(fx, "<CR>");
-    TEST_ASSERT(!ftree_entry(model(&tf), 0)->expanded);
-    keys(fx, "<Right><Left>");
-    TEST_ASSERT(!ftree_entry(model(&tf), 0)->expanded);
-
-    keys(fx, "<Esc>");
-    TEST_ASSERT(!fx->ws->tree.focused && fx->ws->tree.visible);
-    keys(fx, "j");
-    TEST_ASSERT(selected(&tf) == 0U);
-    keys(fx, " e");
-    TEST_ASSERT(fx->ws->tree.focused);
-    keys(fx, " e");
-    TEST_ASSERT(!fx->ws->tree.focused && fx->ws->tree.visible);
-    keys(fx, " e");
-    TEST_ASSERT(fx->ws->tree.focused);
-    keys(fx, " x");
-    TEST_ASSERT(fx->ws->tree.focused && fx->ws->modal.mode == MODE_NORMAL);
-    keys(fx, "<Esc>");
-    TEST_ASSERT(!fx->ws->tree.focused);
+    check_tree_expand_keys(&tf);
     tree_fx_destroy(&tf);
 }
 
-static void test_scroll_keeps_selection_visible(void) {
+/** verify tree scrolling keeps the selected entry within the viewport. */
+static void test_scroll_selection(void) {
     TreeFx tf;
     tree_fx_init_sized(&tf, 12, TREE_FX_COLS);
     Fx* fx = &tf.fx;
-    for (uint32_t i = 0; i < 30U; i += 1U) {
+    for (u32 i = 0; i < 30U; i += 1U) {
         char name[32];
         test_fmt(name, sizeof(name), "many%02u.txt", i);
         tmp_write(&tf.tmp, name, "x");
     }
     keys(fx, "R");
-    uint32_t rows = tree_list_rows(fx->ws);
+    u32 rows = tree_list_rows(fx->ws);
     TEST_ASSERT(rows + 2U + fx->ws->view_dims.reserved_rows + fx->ws->view_dims.top_rows == 12U);
     keys(fx, "G");
     TEST_ASSERT(selected(&tf) + 1U == ftree_count(model(&tf)));
@@ -685,7 +726,7 @@ static void test_scroll_keeps_selection_visible(void) {
     TEST_ASSERT(selected(&tf) == rows / 2U);
     keys(fx, "<PgUp>");
     TEST_ASSERT(selected(&tf) == 0U);
-    for (uint32_t i = 0; i < rows + 3U; i += 1U) {
+    for (u32 i = 0; i < rows + 3U; i += 1U) {
         keys(fx, "j");
     }
     TEST_ASSERT(selected(&tf) >= ftree_scroll(model(&tf)));
@@ -694,7 +735,8 @@ static void test_scroll_keeps_selection_visible(void) {
     tree_fx_destroy(&tf);
 }
 
-static void test_open_file_into_last_view(void) {
+/** verify opening files from the tree targets the last focused view. */
+static void test_open_last_view(void) {
     TreeFx tf;
     tree_fx_init(&tf);
     Fx* fx = &tf.fx;
@@ -739,6 +781,7 @@ static void test_open_file_into_last_view(void) {
     tree_fx_destroy(&tf);
 }
 
+/** verify opening a file replaces only an unmodified single scratch buffer. */
 static void test_scratch_replacement(void) {
     TreeFx tf;
     tree_fx_init(&tf);
@@ -800,13 +843,15 @@ static void test_scratch_replacement(void) {
     tmp_remove(&tmp);
 }
 
+/** erase all characters currently in the interactive prompt buffer. */
 static void clear_prompt(Fx* fx) {
     while (byte_buffer_length(fx->ws->prompt.text) > 0) {
         keys(fx, "<BS>");
     }
 }
 
-static void test_add_file_and_directory(void) {
+/** verify adding files, directories, and rejecting invalid names in the tree. */
+static void test_add_file_dir(void) {
     TreeFx tf;
     tree_fx_init(&tf);
     Fx* fx = &tf.fx;
@@ -870,6 +915,7 @@ static void test_add_file_and_directory(void) {
     tree_fx_destroy(&tf);
 }
 
+/** verify renaming files and directories and rejecting invalid targets. */
 static void test_rename(void) {
     TreeFx tf;
     tree_fx_init(&tf);
@@ -918,7 +964,8 @@ static void test_rename(void) {
     tree_fx_destroy(&tf);
 }
 
-static void test_rename_updates_open_buffers(void) {
+/** verify renaming files and parent directories updates open buffer paths. */
+static void test_rename_open_buffers(void) {
     TreeFx tf;
     tree_fx_init(&tf);
     Fx* fx = &tf.fx;
@@ -968,7 +1015,8 @@ static void test_rename_updates_open_buffers(void) {
     tree_fx_destroy(&tf);
 }
 
-static void test_dirty_buffers_block_operations(void) {
+/** verify unsaved buffers block rename and delete operations. */
+static void test_dirty_blocks_ops(void) {
     TreeFx tf;
     tree_fx_init(&tf);
     Fx* fx = &tf.fx;
@@ -1013,6 +1061,28 @@ static void test_dirty_buffers_block_operations(void) {
     tree_fx_destroy(&tf);
 }
 
+/** create a nested directory tree containing file and directory symlinks. */
+static void setup_delete_victim(const TmpDir* temp) {
+    char outside[400];
+    char link[400];
+    char dirlink[400];
+    test_fmt(outside, sizeof(outside), "%s/outside.txt", temp->dir);
+    tmp_write(temp, "outside.txt", "keep me\n");
+    tmp_mkdir(temp, "victim");
+    tmp_mkdir(temp, "victim/a");
+    tmp_mkdir(temp, "victim/a/b");
+    tmp_write(temp, "victim/a/b/f1", "1");
+    tmp_write(temp, "victim/a/f2", "2");
+    tmp_write(temp, "victim/f3", "3");
+    tmp_write(temp, "victim/.hidden", "4");
+    tmp_mkdir(temp, "victim/empty");
+    test_fmt(link, sizeof(link), "%s/victim/a/link", temp->dir);
+    TEST_ASSERT(symlink(outside, link) == 0);
+    test_fmt(dirlink, sizeof(dirlink), "%s/victim/dirlink", temp->dir);
+    TEST_ASSERT(symlink(temp->dir, dirlink) == 0);
+}
+
+/** verify deleting files, recursive directories, symlinks, and open buffers. */
 static void test_delete(void) {
     TreeFx tf;
     tree_fx_init(&tf);
@@ -1034,23 +1104,7 @@ static void test_delete(void) {
     TEST_ASSERT(message_has(fx, "deleted file10.txt") && !fx->ws->msg_log->message_is_error);
     TEST_ASSERT(index_of(model(&tf), fx->frame, "file10.txt") == FTREE_NONE);
 
-    char outside[400];
-    char link[400];
-    test_fmt(outside, sizeof(outside), "%s/outside.txt", tf.tmp.dir);
-    tmp_write(&tf.tmp, "outside.txt", "keep me\n");
-    tmp_mkdir(&tf.tmp, "victim");
-    tmp_mkdir(&tf.tmp, "victim/a");
-    tmp_mkdir(&tf.tmp, "victim/a/b");
-    tmp_write(&tf.tmp, "victim/a/b/f1", "1");
-    tmp_write(&tf.tmp, "victim/a/f2", "2");
-    tmp_write(&tf.tmp, "victim/f3", "3");
-    tmp_write(&tf.tmp, "victim/.hidden", "4");
-    tmp_mkdir(&tf.tmp, "victim/empty");
-    test_fmt(link, sizeof(link), "%s/victim/a/link", tf.tmp.dir);
-    TEST_ASSERT(symlink(outside, link) == 0);
-    char dirlink[400];
-    test_fmt(dirlink, sizeof(dirlink), "%s/victim/dirlink", tf.tmp.dir);
-    TEST_ASSERT(symlink(tf.tmp.dir, dirlink) == 0);
+    setup_delete_victim(&tf.tmp);
     keys(fx, "R");
     select_rel(&tf, "victim");
     keys(fx, "d");
@@ -1089,6 +1143,7 @@ static void test_delete(void) {
     tree_fx_destroy(&tf);
 }
 
+/** verify tree selection follows buffer focus when tree_follow is enabled. */
 static void test_reveal_on_focus(void) {
     TreeFx tf;
     tree_fx_init(&tf);
@@ -1140,19 +1195,20 @@ static void test_reveal_on_focus(void) {
     tree_fx_destroy(&tf);
 }
 
-static bool row_has_in(const Fx* fx, uint16_t row, uint16_t cols, const char* needle) {
-    uint8_t text[1024];
-    uint64_t len = 0;
-    for (uint16_t c = 0; c < cols; c += 1U) {
+/** return true when the first cols cells of row contain needle. */
+static bool row_has_in(const Fx* fx, u16 row, u16 cols, const char* needle) {
+    u8 text[1024];
+    u64 len = 0;
+    for (u16 c = 0; c < cols; c += 1U) {
         ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
-        for (uint64_t i = 0; i < b.len && len + 1U < sizeof(text); i += 1U) {
+        for (u64 i = 0; i < b.len && len + 1U < sizeof(text); i += 1U) {
             text[len] = b.ptr[i];
             len += 1U;
         }
     }
     ByteSlice hay = slice_from_parts(text, len);
     ByteSlice want = slice_from_cstr(needle);
-    for (uint64_t i = 0; i + want.len <= hay.len; i += 1U) {
+    for (u64 i = 0; i + want.len <= hay.len; i += 1U) {
         if (slice_eq(slice_sub(hay, i, i + want.len), want)) {
             return true;
         }
@@ -1160,30 +1216,34 @@ static bool row_has_in(const Fx* fx, uint16_t row, uint16_t cols, const char* ne
     return false;
 }
 
-static bool row_has(const Fx* fx, uint16_t row, const char* needle) {
+/** return true when rendered row contains needle across the full width. */
+static bool row_has(const Fx* fx, u16 row, const char* needle) {
     return row_has_in(fx, row, fx->ws->view_dims.cols, needle);
 }
 
-static bool tree_row_has(const Fx* fx, uint16_t row, const char* needle) {
+/** return true when rendered row contains needle within the tree column. */
+static bool tree_row_has(const Fx* fx, u16 row, const char* needle) {
     return row_has_in(fx, row, fx->ws->view_dims.tree_cols, needle);
 }
 
-static int32_t find_row(const Fx* fx, const char* needle) {
-    for (uint16_t r = fx->ws->view_dims.top_rows; r < fx->ws->view_dims.rows; r += 1U) {
+/** find the first tree row containing needle, or -1 if absent. */
+static i32 find_row(const Fx* fx, const char* needle) {
+    for (u16 r = fx->ws->view_dims.top_rows; r < fx->ws->view_dims.rows; r += 1U) {
         if (tree_row_has(fx, r, needle)) {
-            return (int32_t)r;
+            return static_cast(i32, r);
         }
     }
     return -1;
 }
 
-static const Cell* cell_after(const Fx* fx, uint16_t row, const char* name) {
+/** return the cell at the start of name within the tree area of row. */
+static const Cell* cell_after(const Fx* fx, u16 row, const char* name) {
     ByteSlice want = slice_from_cstr(name);
-    for (uint16_t c = 0; c + want.len <= fx->ws->view_dims.tree_cols; c += 1U) {
+    for (u16 c = 0; c + want.len <= fx->ws->view_dims.tree_cols; c += 1U) {
         bool same = true;
-        for (uint64_t i = 0; i < want.len && same; i += 1U) {
+        for (u64 i = 0; i < want.len && same; i += 1U) {
             ByteSlice b = cell_grid_cell_bytes(
-                fx->grid, cell_grid_at(fx->grid, row, u16_from_u64((uint64_t)c + i))
+                fx->grid, cell_grid_at(fx->grid, row, u16_from_u64(static_cast(u64, c) + i))
             );
             same = b.len == 1U && b.ptr[0] == want.ptr[i];
         }
@@ -1194,6 +1254,7 @@ static const Cell* cell_after(const Fx* fx, uint16_t row, const char* name) {
     return nullptr;
 }
 
+/** apply default ui options with the requested icon setting and re-layout. */
 static void use_look(Fx* fx, bool icons) {
     fx->ws->options.ui = ui_options_default();
     fx->ws->options.ui.icons = icons;
@@ -1202,10 +1263,11 @@ static void use_look(Fx* fx, bool icons) {
     ws_resize(fx->ws, fx->ws->view_dims.rows, fx->ws->view_dims.cols);
 }
 
-static void test_render_ascii_and_nerd(void) {
-    static const uint16_t WIDTHS_UNDER_TEST[] = { 60, 100, 140 };
-    for (uint32_t w = 0; w < 3U; w += 1U) {
-        for (uint32_t pass = 0; pass < 2U; pass += 1U) {
+/** verify tree rendering in both ascii fallback and nerd font icon modes. */
+static void test_render_ascii_nerd(void) {
+    static const u16 WIDTHS_UNDER_TEST[] = { 60, 100, 140 };
+    for (u32 w = 0; w < 3U; w += 1U) {
+        for (u32 pass = 0; pass < 2U; pass += 1U) {
             bool icons = pass == 1U;
             TreeFx tf;
             tree_fx_init_sized(&tf, 20, WIDTHS_UNDER_TEST[w]);
@@ -1214,14 +1276,17 @@ static void test_render_ascii_and_nerd(void) {
             keys(fx, "l");
             keys(fx, "l");
             fx_render(fx);
-            uint16_t cols = fx->ws->view_dims.tree_cols;
-            uint16_t want_cols = WIDTHS_UNDER_TEST[w] / 2U < 30U ? WIDTHS_UNDER_TEST[w] / 2U : 30U;
+            u16 cols = fx->ws->view_dims.tree_cols;
+            u16 want_cols = WIDTHS_UNDER_TEST[w] / 2U;
+            if (want_cols > 30U) {
+                want_cols = 30U;
+            }
             TEST_ASSERT(cols == want_cols);
             TEST_ASSERT(row_has(fx, 0, "novus-tree-"));
-            int32_t alpha = find_row(fx, "alpha");
-            int32_t deep = find_row(fx, "deep");
-            int32_t inner = find_row(fx, "inner.txt");
-            int32_t zeta = find_row(fx, "zeta.c");
+            i32 alpha = find_row(fx, "alpha");
+            i32 deep = find_row(fx, "deep");
+            i32 inner = find_row(fx, "inner.txt");
+            i32 zeta = find_row(fx, "zeta.c");
             TEST_ASSERT(alpha == 1 && deep == 2 && inner == 3 && zeta == 8);
             TEST_ASSERT(find_row(fx, "noise.log") < 0 && find_row(fx, "build") < 0);
             TEST_ASSERT(find_row(fx, ".hidden") < 0);
@@ -1229,25 +1294,25 @@ static void test_render_ascii_and_nerd(void) {
             TEST_ASSERT(fx_cell_is(fx, 5, cols, "\xE2\x94\x82"));
             TEST_ASSERT(fx_cell_is(fx, 12, cols, "\xE2\x94\x82"));
             if (icons) {
-                TEST_ASSERT(row_has(fx, (uint16_t)deep, "\xE2\x94\x9C"));
-                TEST_ASSERT(row_has(fx, (uint16_t)inner, "\xE2\x94\x94"));
-                TEST_ASSERT(row_has(fx, (uint16_t)alpha, "\xEF\x81\xBC"));
-                TEST_ASSERT(row_has(fx, (uint16_t)deep, "\xEF\x81\xBB"));
-                TEST_ASSERT(row_has(fx, (uint16_t)zeta, "\xEE\x98\x9E"));
+                TEST_ASSERT(row_has(fx, static_cast(u16, deep), "\xE2\x94\x9C"));
+                TEST_ASSERT(row_has(fx, static_cast(u16, inner), "\xE2\x94\x94"));
+                TEST_ASSERT(row_has(fx, static_cast(u16, alpha), "\xEF\x81\xBC"));
+                TEST_ASSERT(row_has(fx, static_cast(u16, deep), "\xEF\x81\xBB"));
+                TEST_ASSERT(row_has(fx, static_cast(u16, zeta), "\xEE\x98\x9E"));
             } else {
-                TEST_ASSERT(row_has(fx, (uint16_t)deep, "+ >"));
-                TEST_ASSERT(row_has(fx, (uint16_t)inner, "` "));
-                TEST_ASSERT(row_has(fx, (uint16_t)alpha, "v alpha"));
+                TEST_ASSERT(row_has(fx, static_cast(u16, deep), "+ >"));
+                TEST_ASSERT(row_has(fx, static_cast(u16, inner), "` "));
+                TEST_ASSERT(row_has(fx, static_cast(u16, alpha), "v alpha"));
             }
             const ViewRect rect = ws_focused_view_const(fx->ws)->rect;
             TEST_ASSERT(rect.x == cols + 1U);
-            TEST_ASSERT((uint32_t)rect.x + rect.w == WIDTHS_UNDER_TEST[w]);
-            const Cell* selected_cell = cell_after(fx, (uint16_t)deep, "deep");
+            TEST_ASSERT(static_cast(u32, rect.x) + rect.w == WIDTHS_UNDER_TEST[w]);
+            const Cell* selected_cell = cell_after(fx, static_cast(u16, deep), "deep");
             TEST_ASSERT(selected_cell != nullptr);
             TEST_ASSERT(color_eq(
                 selected_cell->bg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_SELECTED_BG)
             ));
-            const Cell* plain_cell = cell_after(fx, (uint16_t)zeta, "zeta.c");
+            const Cell* plain_cell = cell_after(fx, static_cast(u16, zeta), "zeta.c");
             TEST_ASSERT(plain_cell != nullptr);
             TEST_ASSERT(
                 color_eq(plain_cell->bg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_BG))
@@ -1255,7 +1320,7 @@ static void test_render_ascii_and_nerd(void) {
             TEST_ASSERT(
                 color_eq(plain_cell->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_FILE_FG))
             );
-            const Cell* dir_cell = cell_after(fx, (uint16_t)alpha, "alpha");
+            const Cell* dir_cell = cell_after(fx, static_cast(u16, alpha), "alpha");
             TEST_ASSERT(
                 dir_cell != nullptr
                 && color_eq(dir_cell->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_DIR_FG))
@@ -1266,7 +1331,8 @@ static void test_render_ascii_and_nerd(void) {
     }
 }
 
-static void test_render_long_names_and_odd_bytes(void) {
+/** verify rendering sanitizes long, wide, control, and invalid byte file names. */
+static void test_render_long_odd(void) {
     TreeFx tf;
     tree_fx_init_sized(&tf, 16, TREE_FX_COLS);
     Fx* fx = &tf.fx;
@@ -1287,10 +1353,10 @@ static void test_render_long_names_and_odd_bytes(void) {
     TEST_ASSERT(find_row(fx, "~") > 0);
     TEST_ASSERT(find_row(fx, "ctl?name") > 0);
     TEST_ASSERT(find_row(fx, "bad") > 0);
-    for (uint16_t r = 0; r < fx->ws->view_dims.rows; r += 1U) {
-        for (uint16_t c = 0; c <= fx->ws->view_dims.tree_cols; c += 1U) {
+    for (u16 r = 0; r < fx->ws->view_dims.rows; r += 1U) {
+        for (u16 c = 0; c <= fx->ws->view_dims.tree_cols; c += 1U) {
             ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, r, c));
-            for (uint64_t i = 0; i < b.len; i += 1U) {
+            for (u64 i = 0; i < b.len; i += 1U) {
                 TEST_ASSERT(b.ptr[i] >= 0x20U && b.ptr[i] != 0x7FU);
             }
         }
@@ -1301,7 +1367,48 @@ static void test_render_long_names_and_odd_bytes(void) {
     tree_fx_destroy(&tf);
 }
 
-static void test_highlighting_open_modified_diagnostics(void) {
+/** verify warning and error diagnostic propagation up the directory tree. */
+static void check_diag_highlights(Fx* fx, BufferSlot* slot) {
+    ByteSlice msg = slice_from_cstr("bad");
+    LspDiagSet* diags = lsp_doc_diags_mut(slot->lsp);
+    TEST_ASSERT(lsp_diags_push(diags, 0, 2, LSP_SEV_WARNING, msg) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
+    fx_render(fx);
+    i32 leaf_row = find_row(fx, "leaf.c");
+    const Cell* c_leaf = cell_after(fx, static_cast(u16, leaf_row), "leaf.c");
+    TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)));
+    TEST_ASSERT(row_has(fx, static_cast(u16, leaf_row), "W "));
+    i32 deep_row = find_row(fx, "deep");
+    i32 alpha_row = find_row(fx, "alpha");
+    TEST_ASSERT(color_eq(
+        cell_after(fx, static_cast(u16, deep_row), "deep")->fg,
+        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)
+    ));
+    TEST_ASSERT(color_eq(
+        cell_after(fx, static_cast(u16, alpha_row), "alpha")->fg,
+        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)
+    ));
+    TEST_ASSERT(row_has(fx, static_cast(u16, alpha_row), "W "));
+    TEST_ASSERT(!row_has(fx, static_cast(u16, find_row(fx, "Beta.md")), "W "));
+
+    TEST_ASSERT(lsp_diags_push(diags, 3, 4, LSP_SEV_ERROR, msg) == STATUS_OK);
+    TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
+    fx_render(fx);
+    leaf_row = find_row(fx, "leaf.c");
+    TEST_ASSERT(color_eq(
+        cell_after(fx, static_cast(u16, leaf_row), "leaf.c")->fg,
+        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_ERROR_FG)
+    ));
+    alpha_row = find_row(fx, "alpha");
+    TEST_ASSERT(color_eq(
+        cell_after(fx, static_cast(u16, alpha_row), "alpha")->fg,
+        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_ERROR_FG)
+    ));
+    TEST_ASSERT(row_has(fx, static_cast(u16, alpha_row), "E "));
+}
+
+/** verify highlighting for open, current, modified, and diagnostic entries. */
+static void test_highlight_diagnostics(void) {
     TreeFx tf;
     tree_fx_init(&tf);
     Fx* fx = &tf.fx;
@@ -1322,56 +1429,20 @@ static void test_highlighting_open_modified_diagnostics(void) {
     keys(fx, " e");
     fx_render(fx);
 
-    int32_t leaf_row = find_row(fx, "leaf.c");
-    int32_t zeta_row = find_row(fx, "zeta.c");
-    int32_t beta_row = find_row(fx, "Beta.md");
+    i32 leaf_row = find_row(fx, "leaf.c");
+    i32 zeta_row = find_row(fx, "zeta.c");
+    i32 beta_row = find_row(fx, "Beta.md");
     TEST_ASSERT(leaf_row > 0 && zeta_row > 0 && beta_row > 0);
-    const Cell* c_zeta = cell_after(fx, (uint16_t)zeta_row, "zeta.c");
-    const Cell* c_leaf = cell_after(fx, (uint16_t)leaf_row, "leaf.c");
-    const Cell* c_beta = cell_after(fx, (uint16_t)beta_row, "Beta.md");
+    const Cell* c_zeta = cell_after(fx, static_cast(u16, zeta_row), "zeta.c");
+    const Cell* c_leaf = cell_after(fx, static_cast(u16, leaf_row), "leaf.c");
+    const Cell* c_beta = cell_after(fx, static_cast(u16, beta_row), "Beta.md");
     TEST_ASSERT(c_zeta != nullptr && c_leaf != nullptr && c_beta != nullptr);
     TEST_ASSERT(color_eq(c_zeta->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_CURRENT_FG)));
     TEST_ASSERT((c_zeta->attrs & CELL_ATTR_BOLD) != 0);
     TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_OPEN_FG)));
     TEST_ASSERT(color_eq(c_beta->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_FILE_FG)));
 
-    BufferSlot* slot = ws_buffer(fx->ws, leaf);
-    ByteSlice msg = slice_from_cstr("bad");
-    LspDiagSet* diags = lsp_doc_diags_mut(slot->lsp);
-    TEST_ASSERT(lsp_diags_push(diags, 0, 2, LSP_SEV_WARNING, msg) == STATUS_OK);
-    TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
-    fx_render(fx);
-    leaf_row = find_row(fx, "leaf.c");
-    c_leaf = cell_after(fx, (uint16_t)leaf_row, "leaf.c");
-    TEST_ASSERT(color_eq(c_leaf->fg, theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)));
-    TEST_ASSERT(row_has(fx, (uint16_t)leaf_row, "W "));
-    int32_t deep_row = find_row(fx, "deep");
-    int32_t alpha_row = find_row(fx, "alpha");
-    TEST_ASSERT(color_eq(
-        cell_after(fx, (uint16_t)deep_row, "deep")->fg,
-        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)
-    ));
-    TEST_ASSERT(color_eq(
-        cell_after(fx, (uint16_t)alpha_row, "alpha")->fg,
-        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_WARNING_FG)
-    ));
-    TEST_ASSERT(row_has(fx, (uint16_t)alpha_row, "W "));
-    TEST_ASSERT(!row_has(fx, (uint16_t)find_row(fx, "Beta.md"), "W "));
-
-    TEST_ASSERT(lsp_diags_push(diags, 3, 4, LSP_SEV_ERROR, msg) == STATUS_OK);
-    TEST_ASSERT(lsp_diags_finish(diags) == STATUS_OK);
-    fx_render(fx);
-    leaf_row = find_row(fx, "leaf.c");
-    TEST_ASSERT(color_eq(
-        cell_after(fx, (uint16_t)leaf_row, "leaf.c")->fg,
-        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_ERROR_FG)
-    ));
-    alpha_row = find_row(fx, "alpha");
-    TEST_ASSERT(color_eq(
-        cell_after(fx, (uint16_t)alpha_row, "alpha")->fg,
-        theme_role_color(fx->ws->theme, THEME_ROLE_TREE_ERROR_FG)
-    ));
-    TEST_ASSERT(row_has(fx, (uint16_t)alpha_row, "E "));
+    check_diag_highlights(fx, ws_buffer(fx->ws, leaf));
 
     ws_focus_view(fx->ws, session_focus(fx->ws->session));
     TEST_ASSERT(buffer_id_eq(ws_focused_view_const(fx->ws)->buffer, zeta));
@@ -1381,18 +1452,21 @@ static void test_highlighting_open_modified_diagnostics(void) {
     TEST_ASSERT(ws_buffer_dirty(fx->ws, zeta));
     fx_render(fx);
     zeta_row = find_row(fx, "zeta.c");
-    TEST_ASSERT(row_has(fx, (uint16_t)zeta_row, "+"));
-    TEST_ASSERT(!row_has(fx, (uint16_t)beta_row, "+ "));
+    TEST_ASSERT(row_has(fx, static_cast(u16, zeta_row), "+"));
+    TEST_ASSERT(!row_has(fx, static_cast(u16, beta_row), "+ "));
     TEST_ASSERT(!ws_buffer_dirty(fx->ws, leaf));
 
     ex(fx, "palette tree_error_fg #010203");
     fx_render(fx);
     leaf_row = find_row(fx, "leaf.c");
-    TEST_ASSERT(color_eq(cell_after(fx, (uint16_t)leaf_row, "leaf.c")->fg, color_rgb(1, 2, 3)));
+    TEST_ASSERT(
+        color_eq(cell_after(fx, static_cast(u16, leaf_row), "leaf.c")->fg, color_rgb(1, 2, 3))
+    );
     tree_fx_destroy(&tf);
 }
 
-static void test_narrow_terminal_autohide(void) {
+/** verify automatic tree hiding on narrow terminals and tree_width limits. */
+static void test_narrow_autohide(void) {
     TreeFx tf;
     tree_fx_init_sized(&tf, 20, 100);
     Fx* fx = &tf.fx;
@@ -1403,7 +1477,7 @@ static void test_narrow_terminal_autohide(void) {
     TEST_ASSERT(ws_focused_view_const(fx->ws)->rect.x == 0U);
     TEST_ASSERT(ws_focused_view_const(fx->ws)->rect.w == 59U);
     cell_grid_destroy(fx->grid);
-    TEST_ASSERT(cell_grid_create(allocator_heap(), 20, 59, &fx->grid) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), 20, 59, &fx->grid) == STATUS_OK);
     fx_render(fx);
     TEST_ASSERT(find_row(fx, "Beta.md") < 0);
     keys(fx, " e");
@@ -1435,6 +1509,29 @@ static void test_narrow_terminal_autohide(void) {
     tree_fx_destroy(&tf);
 }
 
+/** verify tree_hidden option toggling and refresh behavior. */
+static void check_tree_hidden_opts(Fx* fx, const TmpDir* temp) {
+    char extra[400];
+    test_fmt(extra, sizeof(extra), "%s/.dot.txt", temp->dir);
+    tmp_write(temp, ".dot.txt", "x");
+    ex(fx, "tree-refresh");
+    TEST_ASSERT(message_has(fx, "refreshed"));
+    TEST_ASSERT(index_of(fx->ws->tree.model, fx->frame, ".dot.txt") == FTREE_NONE);
+    cmdline(fx, "set tree_hidden");
+    TEST_ASSERT(fx->ws->options.ui.tree_hidden);
+    TEST_ASSERT(index_of(fx->ws->tree.model, fx->frame, ".dot.txt") != FTREE_NONE);
+    TEST_ASSERT(index_of(fx->ws->tree.model, fx->frame, "noise.log") != FTREE_NONE);
+    TEST_ASSERT(index_of(fx->ws->tree.model, fx->frame, ".git") == FTREE_NONE);
+    cmdline(fx, "set notree_hidden");
+    TEST_ASSERT(index_of(fx->ws->tree.model, fx->frame, ".dot.txt") == FTREE_NONE);
+    cmdline(fx, "set tree_hidden true");
+    TEST_ASSERT(fx->ws->options.ui.tree_hidden);
+    cmdline(fx, "set tree_hidden false");
+    TEST_ASSERT(!fx->ws->options.ui.tree_hidden);
+    TEST_ASSERT(ex_status(fx, "set tree_hidden maybe") == STATUS_ERR_INVALID);
+}
+
+/** verify tree ex commands, options, key mappings, and palette slot updates. */
 static void test_commands_and_options(void) {
     Fx fx;
     fx_init_sized(&fx, "", TREE_FX_ROWS, TREE_FX_COLS);
@@ -1478,24 +1575,7 @@ static void test_commands_and_options(void) {
     TEST_ASSERT(ex_status(&fx, "tree! x") == STATUS_ERR_INVALID);
     TEST_ASSERT(ex_status(&fx, "tree \"\"") == STATUS_ERR_INVALID);
 
-    char extra[400];
-    test_fmt(extra, sizeof(extra), "%s/.dot.txt", tmp.dir);
-    tmp_write(&tmp, ".dot.txt", "x");
-    ex(&fx, "tree-refresh");
-    TEST_ASSERT(message_has(&fx, "refreshed"));
-    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, ".dot.txt") == FTREE_NONE);
-    cmdline(&fx, "set tree_hidden");
-    TEST_ASSERT(fx.ws->options.ui.tree_hidden);
-    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, ".dot.txt") != FTREE_NONE);
-    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, "noise.log") != FTREE_NONE);
-    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, ".git") == FTREE_NONE);
-    cmdline(&fx, "set notree_hidden");
-    TEST_ASSERT(index_of(fx.ws->tree.model, fx.frame, ".dot.txt") == FTREE_NONE);
-    cmdline(&fx, "set tree_hidden true");
-    TEST_ASSERT(fx.ws->options.ui.tree_hidden);
-    cmdline(&fx, "set tree_hidden false");
-    TEST_ASSERT(!fx.ws->options.ui.tree_hidden);
-    TEST_ASSERT(ex_status(&fx, "set tree_hidden maybe") == STATUS_ERR_INVALID);
+    check_tree_hidden_opts(&fx, &tmp);
 
     ex(&fx, "map normal <space>t tree_focus");
     ex(&fx, "map normal <space>y :tree-toggle");
@@ -1514,25 +1594,28 @@ static void test_commands_and_options(void) {
     tmp_remove(&tmp);
 }
 
-static void test_palette_slots_in_every_preset(void) {
+/** verify all file tree theme palette slots exist and work in every preset. */
+static void test_palette_slots_presets(void) {
     static const char* const SLOTS[] = {
         "tree_bg",          "tree_fg",          "tree_dir_fg",     "tree_file_fg",
         "tree_selected_bg", "tree_selected_fg", "tree_open_fg",    "tree_current_fg",
         "tree_modified_fg", "tree_error_fg",    "tree_warning_fg", "tree_guide_fg",
     };
-    uint32_t found = 0;
-    for (uint32_t i = 0; i < theme_slot_count(); i += 1U) {
+    u32 found = 0;
+    for (u32 i = 0; i < theme_slot_count(); i += 1U) {
         ByteSlice name = theme_slot_name(i);
-        for (uint32_t s = 0; s < sizeof(SLOTS) / sizeof(SLOTS[0]); s += 1U) {
-            found += slice_eq(name, slice_from_cstr(SLOTS[s])) ? 1U : 0U;
+        for (u32 s = 0; s < sizeof(SLOTS) / sizeof(SLOTS[0]); s += 1U) {
+            if (slice_eq(name, slice_from_cstr(SLOTS[s]))) {
+                found += 1U;
+            }
         }
     }
     TEST_ASSERT(found == 12U);
     Theme* theme = nullptr;
-    TEST_ASSERT(theme_create(allocator_heap(), &theme) == STATUS_OK);
+    TEST_ASSERT(theme_create(test_allocator(), &theme) == STATUS_OK);
     Theme* copy = nullptr;
-    TEST_ASSERT(theme_create(allocator_heap(), &copy) == STATUS_OK);
-    for (uint32_t p = 0; p < theme_preset_count(); p += 1U) {
+    TEST_ASSERT(theme_create(test_allocator(), &copy) == STATUS_OK);
+    for (u32 p = 0; p < theme_preset_count(); p += 1U) {
         TEST_ASSERT(theme_load_preset(theme, theme_preset_name(p)));
         TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_DIR_FG)));
         TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_ERROR_FG)));
@@ -1542,7 +1625,7 @@ static void test_palette_slots_in_every_preset(void) {
         TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_OPEN_FG)));
         TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_CURRENT_FG)));
         TEST_ASSERT(!color_is_default(theme_role_color(theme, THEME_ROLE_TREE_MODIFIED_FG)));
-        for (uint32_t s = 0; s < sizeof(SLOTS) / sizeof(SLOTS[0]); s += 1U) {
+        for (u32 s = 0; s < sizeof(SLOTS) / sizeof(SLOTS[0]); s += 1U) {
             theme_copy(copy, theme);
             TEST_ASSERT(theme_set_slot(copy, slice_from_cstr(SLOTS[s]), color_rgb(9, 8, 7)));
         }
@@ -1554,32 +1637,38 @@ static void test_palette_slots_in_every_preset(void) {
     theme_destroy(theme);
 }
 
-static void test_prompt_rendering_and_label(void) {
+/** verify prompt labels for delete, add, and rename operations in the tree. */
+static void test_prompt_rendering(void) {
     TreeFx tf;
     tree_fx_init(&tf);
     Fx* fx = &tf.fx;
     select_rel(&tf, "Beta.md");
     keys(fx, "d");
     fx_render(fx);
-    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws->view_dims.rows - 1U), "delete Beta.md? [y/N]:"));
+    TEST_ASSERT(
+        row_has(fx, static_cast(u16, fx->ws->view_dims.rows - 1U), "delete Beta.md? [y/N]:")
+    );
     keys(fx, "n");
     select_rel(&tf, "alpha");
     keys(fx, "d");
     fx_render(fx);
-    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws->view_dims.rows - 1U), "delete dir alpha? [y/N]:"));
+    TEST_ASSERT(
+        row_has(fx, static_cast(u16, fx->ws->view_dims.rows - 1U), "delete dir alpha? [y/N]:")
+    );
     keys(fx, "n");
     keys(fx, "a");
     fx_render(fx);
-    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws->view_dims.rows - 1U), "add:alpha/"));
+    TEST_ASSERT(row_has(fx, static_cast(u16, fx->ws->view_dims.rows - 1U), "add:alpha/"));
     keys(fx, "<Esc>");
     keys(fx, "r");
     fx_render(fx);
-    TEST_ASSERT(row_has(fx, (uint16_t)(fx->ws->view_dims.rows - 1U), "rename to:alpha"));
+    TEST_ASSERT(row_has(fx, static_cast(u16, fx->ws->view_dims.rows - 1U), "rename to:alpha"));
     keys(fx, "<Esc>");
     tree_fx_destroy(&tf);
 }
 
-static void test_tree_with_other_modes_and_empty_dir(void) {
+/** verify tree key handling and add flow inside an empty root directory. */
+static void test_tree_empty_dir(void) {
     Fx fx;
     fx_init_sized(&fx, "", TREE_FX_ROWS, TREE_FX_COLS);
     TmpDir tmp;
@@ -1604,37 +1693,38 @@ static void test_tree_with_other_modes_and_empty_dir(void) {
     tmp_remove(&tmp);
 }
 
+/** run all file tree and gitignore unit tests. */
 int main(void) {
     static const TestCase cases[] = {
         { "gitignore_basics", test_gitignore_basics },
-        { "gitignore_anchoring_and_dir_only", test_gitignore_anchoring_and_dir_only },
+        { "gitignore_anchoring_and_dir_only", test_gitignore_anchor_dir },
         { "gitignore_negation", test_gitignore_negation },
         { "gitignore_double_star", test_gitignore_double_star },
-        { "gitignore_ancestors_and_caps", test_gitignore_ancestors_and_caps },
-        { "name_order_and_plainness", test_name_order_and_plainness },
+        { "gitignore_ancestors_and_caps", test_gitignore_caps },
+        { "name_order_and_plainness", test_name_order_plain },
         { "fs_wrappers", test_fs_wrappers },
-        { "listing_order_hidden_and_ignore", test_listing_order_hidden_and_ignore },
+        { "listing_order_hidden_and_ignore", test_listing_order_ignore },
         { "refresh_and_reveal", test_refresh_and_reveal },
-        { "odd_names_and_depth_cap", test_odd_names_and_depth_cap },
+        { "odd_names_and_depth_cap", test_odd_names_depth },
         { "navigation_keys", test_navigation_keys },
-        { "scroll_keeps_selection_visible", test_scroll_keeps_selection_visible },
-        { "open_file_into_last_view", test_open_file_into_last_view },
+        { "scroll_keeps_selection_visible", test_scroll_selection },
+        { "open_file_into_last_view", test_open_last_view },
         { "scratch_replacement", test_scratch_replacement },
-        { "add_file_and_directory", test_add_file_and_directory },
+        { "add_file_and_directory", test_add_file_dir },
         { "rename", test_rename },
-        { "rename_updates_open_buffers", test_rename_updates_open_buffers },
-        { "dirty_buffers_block_operations", test_dirty_buffers_block_operations },
+        { "rename_updates_open_buffers", test_rename_open_buffers },
+        { "dirty_buffers_block_operations", test_dirty_blocks_ops },
         { "delete", test_delete },
         { "reveal_on_focus", test_reveal_on_focus },
-        { "render_ascii_and_nerd", test_render_ascii_and_nerd },
-        { "render_long_names_and_odd_bytes", test_render_long_names_and_odd_bytes },
-        { "highlighting_open_modified_diagnostics", test_highlighting_open_modified_diagnostics },
-        { "narrow_terminal_autohide", test_narrow_terminal_autohide },
+        { "render_ascii_and_nerd", test_render_ascii_nerd },
+        { "render_long_names_and_odd_bytes", test_render_long_odd },
+        { "highlighting_open_modified_diagnostics", test_highlight_diagnostics },
+        { "narrow_terminal_autohide", test_narrow_autohide },
         { "commands_and_options", test_commands_and_options },
-        { "palette_slots_in_every_preset", test_palette_slots_in_every_preset },
-        { "prompt_rendering_and_label", test_prompt_rendering_and_label },
-        { "tree_with_other_modes_and_empty_dir", test_tree_with_other_modes_and_empty_dir },
+        { "palette_slots_in_every_preset", test_palette_slots_presets },
+        { "prompt_rendering_and_label", test_prompt_rendering },
+        { "tree_with_other_modes_and_empty_dir", test_tree_empty_dir },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

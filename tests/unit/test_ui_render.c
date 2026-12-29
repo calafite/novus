@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-02
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 
 #include "buffer/buffer.h"
@@ -27,39 +27,42 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-constexpr uint16_t TALL = 12;
-constexpr uint32_t WIDTHS[] = { 40, 80, 140 };
-constexpr uint32_t WIDTH_COUNT = 3;
+constexpr u16 TALL = 12;
+constexpr u32 WIDTHS[] = { 40, 80, 140 };
+constexpr u32 WIDTH_COUNT = 3;
 
 typedef struct {
     char dir[128];
 } TmpDir;
 
-static void tmp_make(TmpDir* t) {
-    test_fmt(t->dir, sizeof(t->dir), "/tmp/novus-ui-XXXXXX");
-    TEST_ASSERT(mkdtemp(t->dir) != nullptr);
+/** create a unique temporary directory for ui rendering tests. */
+static void tmp_make(TmpDir* temp) {
+    test_fmt(temp->dir, sizeof(temp->dir), "/tmp/novus-ui-XXXXXX");
+    TEST_ASSERT(mkdtemp(temp->dir) != nullptr);
 }
 
-static void tmp_remove(const TmpDir* t) {
+/** recursively remove a temporary directory created by tmp_make. */
+static void tmp_remove(const TmpDir* temp) {
     char cmd[300];
-    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", t->dir);
+    test_fmt(cmd, sizeof(cmd), "rm -rf '%s'", temp->dir);
     TEST_ASSERT(system(cmd) == 0);
 }
 
-static void tmp_write(const TmpDir* t, const char* name, const char* text) {
+/** write text to a file path inside temp. */
+static void tmp_write(const TmpDir* temp, const char* name, const char* text) {
     char path[300];
-    test_fmt(path, sizeof(path), "%s/%s", t->dir, name);
+    test_fmt(path, sizeof(path), "%s/%s", temp->dir, name);
     FILE* f = fopen(path, "wb");
     TEST_ASSERT(f != nullptr);
     fwrite(text, 1, strlen(text), f);
     fclose(f);
 }
 
+/** configure the fixture with default modern ui options and clock value. */
 static void modern_look(Fx* fx, bool icons) {
     fx->ws->options.ui = ui_options_default();
     fx->ws->options.ui.icons = icons;
@@ -71,12 +74,13 @@ static void modern_look(Fx* fx, bool icons) {
     fx_view(fx)->cfg.show_line_numbers = true;
 }
 
-static uint64_t row_text(const Fx* fx, uint16_t row, char* out, uint64_t cap) {
-    uint64_t len = 0;
-    for (uint16_t c = 0; c < cell_grid_cols(fx->grid); c += 1U) {
+/** flatten a rendered grid row into a null-terminated string buffer. */
+static u64 row_text(const Fx* fx, u16 row, char* out, u64 capacity) {
+    u64 len = 0;
+    for (u16 c = 0; c < cell_grid_cols(fx->grid); c += 1U) {
         ByteSlice b = cell_grid_cell_bytes(fx->grid, cell_grid_at(fx->grid, row, c));
-        for (uint64_t i = 0; i < b.len && len + 1U < cap; i += 1U) {
-            out[len] = (char)b.ptr[i];
+        for (u64 i = 0; i < b.len && len + 1U < capacity; i += 1U) {
+            out[len] = static_cast(char, b.ptr[i]);
             len += 1U;
         }
     }
@@ -84,66 +88,71 @@ static uint64_t row_text(const Fx* fx, uint16_t row, char* out, uint64_t cap) {
     return len;
 }
 
-static bool row_has(const Fx* fx, uint16_t row, const char* needle) {
+/** return true when rendered row contains needle as a substring. */
+static bool row_has(const Fx* fx, u16 row, const char* needle) {
     char buf[1024];
-    (void)row_text(fx, row, buf, sizeof(buf));
+    static_cast(void, row_text(fx, row, buf, sizeof(buf)));
     return strstr(buf, needle) != nullptr;
 }
 
-static int32_t find_col(const Fx* fx, uint16_t row, const char* needle) {
-    uint64_t n = strlen(needle);
-    for (uint16_t c = 0; (uint32_t)c + n <= cell_grid_cols(fx->grid); c += 1U) {
+/** find the starting column of needle in row, or -1 if absent. */
+static i32 find_col(const Fx* fx, u16 row, const char* needle) {
+    u64 n = strlen(needle);
+    for (u16 c = 0; static_cast(u32, c) + n <= cell_grid_cols(fx->grid); c += 1U) {
         bool hit = true;
-        for (uint64_t i = 0; i < n && hit; i += 1U) {
+        for (u64 i = 0; i < n && hit; i += 1U) {
             char one[2] = { needle[i], 0 };
             hit = fx_cell_is(fx, row, u16_from_u64(c + i), one);
         }
         if (hit) {
-            return (int32_t)c;
+            return static_cast(i32, c);
         }
     }
     return -1;
 }
 
-static void open_in(Fx* fx, const TmpDir* t, const char* name) {
+/** open a file inside temp using the ex edit command. */
+static void open_in(Fx* fx, const TmpDir* temp, const char* name) {
     char cmd[400];
-    test_fmt(cmd, sizeof(cmd), ":e %s/%s<CR>", t->dir, name);
+    test_fmt(cmd, sizeof(cmd), ":e %s/%s<CR>", temp->dir, name);
     keys(fx, cmd);
 }
 
-static void tabs_fixture(Fx* fx, TmpDir* t, uint32_t cols, bool icons) {
-    tmp_make(t);
-    tmp_write(t, "main.rs", "fn main() {}\n");
-    tmp_write(t, "lib.rs", "pub fn x() {}\n");
-    tmp_write(t, "notes.md", "# notes\n");
+/** create a fixture with three open files for tabline tests. */
+static void tabs_fixture(Fx* fx, TmpDir* temp, u32 cols, bool icons) {
+    tmp_make(temp);
+    tmp_write(temp, "main.rs", "fn main() {}\n");
+    tmp_write(temp, "lib.rs", "pub fn x() {}\n");
+    tmp_write(temp, "notes.md", "# notes\n");
     fx_init_sized(fx, "", TALL, u16_from_u32(cols));
     modern_look(fx, icons);
-    open_in(fx, t, "main.rs");
-    open_in(fx, t, "lib.rs");
-    open_in(fx, t, "notes.md");
-    open_in(fx, t, "main.rs");
+    open_in(fx, temp, "main.rs");
+    open_in(fx, temp, "lib.rs");
+    open_in(fx, temp, "notes.md");
+    open_in(fx, temp, "main.rs");
     fx_render(fx);
 }
 
-static void test_tabline_active_inactive_and_modified(void) {
-    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
-        for (uint32_t icons = 0; icons < 2U; icons += 1U) {
+/** verify tabline active, inactive, and modified buffer indicators. */
+static void test_tabline_states(void) {
+    for (u32 w = 0; w < WIDTH_COUNT; w += 1U) {
+        for (u32 icons = 0; icons < 2U; icons += 1U) {
             Fx fx = { 0 };
             TmpDir t = { 0 };
             tabs_fixture(&fx, &t, WIDTHS[w], icons != 0);
             TEST_ASSERT(fx.ws->view_dims.top_rows == 1U);
             char row[1024];
-            (void)row_text(&fx, 0, row, sizeof(row));
+            static_cast(void, row_text(&fx, 0, row, sizeof(row)));
             TEST_ASSERT(strstr(row, "main.rs") != nullptr);
-            int32_t col = find_col(&fx, 0, "main.rs");
+            i32 col = find_col(&fx, 0, "main.rs");
             TEST_ASSERT(col >= 0);
-            const Cell* a = cell_grid_at(fx.grid, 0, u16_from_u32((uint32_t)col));
+            const Cell* a = cell_grid_at(fx.grid, 0, u16_from_u32(static_cast(u32, col)));
             TEST_ASSERT((a->attrs & CELL_ATTR_BOLD) != 0 && (a->attrs & CELL_ATTR_ITALIC) != 0);
             TEST_ASSERT(color_eq(a->fg, theme_role_color(fx.ws->theme, THEME_ROLE_TAB_ACTIVE_FG)));
             if (WIDTHS[w] >= 80U) {
-                int32_t icol = find_col(&fx, 0, "lib.rs");
+                i32 icol = find_col(&fx, 0, "lib.rs");
                 TEST_ASSERT(icol >= 0 && find_col(&fx, 0, "notes.md") >= 0);
-                const Cell* ic = cell_grid_at(fx.grid, 0, u16_from_u32((uint32_t)icol));
+                const Cell* ic = cell_grid_at(fx.grid, 0, u16_from_u32(static_cast(u32, icol)));
                 TEST_ASSERT((ic->attrs & CELL_ATTR_BOLD) == 0);
                 TEST_ASSERT(
                     color_eq(ic->fg, theme_role_color(fx.ws->theme, THEME_ROLE_TAB_INACTIVE_FG))
@@ -152,14 +161,19 @@ static void test_tabline_active_inactive_and_modified(void) {
             TEST_ASSERT(!row_has(&fx, 0, "\xE2\x97\x8F") && !row_has(&fx, 0, " + "));
             keys(&fx, "ix<Esc>");
             fx_render(&fx);
-            TEST_ASSERT(row_has(&fx, 0, icons != 0 ? "\xE2\x97\x8F" : "+"));
+            const char* marker = "+";
+            if (icons != 0) {
+                marker = "\xE2\x97\x8F";
+            }
+            TEST_ASSERT(row_has(&fx, 0, marker));
             fx_destroy(&fx);
             tmp_remove(&t);
         }
     }
 }
 
-static void test_tabline_modes_and_diagnostics(void) {
+/** verify tabline display modes and diagnostic warning counts. */
+static void test_tabline_modes_diag(void) {
     Fx fx = { 0 };
     TmpDir t = { 0 };
     tabs_fixture(&fx, &t, 80, false);
@@ -194,14 +208,15 @@ static void test_tabline_modes_and_diagnostics(void) {
     fx_destroy(&single);
 }
 
-static void test_tabline_overflow_keeps_active_visible(void) {
+/** verify overflowing tabline scrolls to keep the active tab visible. */
+static void test_tabline_overflow(void) {
     Fx fx = { 0 };
     TmpDir t = { 0 };
     tmp_make(&t);
     char name[64];
     fx_init_sized(&fx, "", TALL, 40);
     modern_look(&fx, false);
-    for (uint32_t i = 0; i < 8U; i += 1U) {
+    for (u32 i = 0; i < 8U; i += 1U) {
         test_fmt(name, sizeof(name), "module_number_%u.rs", i);
         tmp_write(&t, name, "x\n");
         open_in(&fx, &t, name);
@@ -219,8 +234,9 @@ static void test_tabline_overflow_keeps_active_visible(void) {
     tmp_remove(&t);
 }
 
-static void test_gutter_relative_numbers_and_cursorline(void) {
-    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
+/** verify relative line numbers and cursorline highlighting. */
+static void test_gutter_cursorline(void) {
+    for (u32 w = 0; w < WIDTH_COUNT; w += 1U) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "a\nb\nc\nd\ne\n", TALL, u16_from_u32(WIDTHS[w]));
         modern_look(&fx, true);
@@ -229,16 +245,16 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
         keys(&fx, "jj");
         fx_render(&fx);
         char r2[256];
-        (void)row_text(&fx, 2, r2, sizeof(r2));
+        static_cast(void, row_text(&fx, 2, r2, sizeof(r2)));
         TEST_ASSERT(strstr(r2, "3") != nullptr);
         char r0[256];
-        (void)row_text(&fx, 0, r0, sizeof(r0));
+        static_cast(void, row_text(&fx, 0, r0, sizeof(r0)));
         TEST_ASSERT(strstr(r0, "2") != nullptr && strstr(r0, "1") == nullptr);
         char r4[256];
-        (void)row_text(&fx, 4, r4, sizeof(r4));
+        static_cast(void, row_text(&fx, 4, r4, sizeof(r4)));
         TEST_ASSERT(strstr(r4, "2") != nullptr);
         const Cell* cur = nullptr;
-        for (uint16_t c = 0; c < 6U; c += 1U) {
+        for (u16 c = 0; c < 6U; c += 1U) {
             const Cell* cell = cell_grid_at(fx.grid, 2, c);
             ByteSlice b = cell_grid_cell_bytes(fx.grid, cell);
             if (b.len == 1 && b.ptr[0] == '3') {
@@ -248,7 +264,7 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
         TEST_ASSERT(cur != nullptr);
         TEST_ASSERT((cur->attrs & CELL_ATTR_BOLD) != 0 && (cur->attrs & CELL_ATTR_DIM) == 0);
         const Cell* other = nullptr;
-        for (uint16_t c = 0; c < 6U; c += 1U) {
+        for (u16 c = 0; c < 6U; c += 1U) {
             const Cell* cell = cell_grid_at(fx.grid, 0, c);
             ByteSlice b = cell_grid_cell_bytes(fx.grid, cell);
             if (b.len == 1 && b.ptr[0] == '2') {
@@ -256,7 +272,7 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
             }
         }
         TEST_ASSERT(other != nullptr && (other->attrs & CELL_ATTR_DIM) != 0);
-        uint16_t last = u16_from_u32(WIDTHS[w] - 1U);
+        u16 last = u16_from_u32(WIDTHS[w] - 1U);
         TEST_ASSERT(color_eq(
             cell_grid_at(fx.grid, 2, last)->bg,
             theme_role_color(fx.ws->theme, THEME_ROLE_CURSORLINE_BG)
@@ -275,12 +291,14 @@ static void test_gutter_relative_numbers_and_cursorline(void) {
     }
 }
 
-static bool cell_text_is(const Fx* fx, uint16_t row, uint16_t col, const char* text) {
-    return fx_cell_is(fx, row, col, text);
+/** check whether the grid cell at row and column matches text. */
+static bool cell_text_is(const Fx* fx, u16 row, u16 column, const char* text) {
+    return fx_cell_is(fx, row, column, text);
 }
 
+/** verify indent guide rendering with icon and ascii fallback glyphs. */
 static void test_indent_guides(void) {
-    for (uint32_t icons = 0; icons < 2U; icons += 1U) {
+    for (u32 icons = 0; icons < 2U; icons += 1U) {
         Fx fx = { 0 };
         fx_init_sized(&fx, "fn f() {\n        x\n\ty\n  \t z\n\n   w\n}\n", TALL, 40);
         modern_look(&fx, icons != 0);
@@ -291,7 +309,10 @@ static void test_indent_guides(void) {
         fx_view(&fx)->cfg.tabstop = 4;
         keys(&fx, "gg");
         fx_render(&fx);
-        const char* bar = icons != 0 ? "\xE2\x94\x82" : "|";
+        const char* bar = "|";
+        if (icons != 0) {
+            bar = "\xE2\x94\x82";
+        }
         TEST_ASSERT(cell_text_is(&fx, 1, 0, bar));
         TEST_ASSERT(cell_text_is(&fx, 1, 4, bar));
         TEST_ASSERT(cell_text_is(&fx, 1, 1, " "));
@@ -324,7 +345,8 @@ static void test_indent_guides(void) {
     }
 }
 
-static void test_statusline_segment_drop_order(void) {
+/** verify statusline segments drop in priority order as width shrinks. */
+static void test_statusline_drops(void) {
     StatusInfo info = {
         .meta = {
             .mode = STATUS_MODE_NORMAL,
@@ -351,14 +373,14 @@ static void test_statusline_segment_drop_order(void) {
             .warnings = 2,
         },
     };
-    uint32_t all = (1U << STATUS_SEG_COUNT) - 1U;
+    u32 all = (1U << STATUS_SEG_COUNT) - 1U;
     TEST_ASSERT(statusline_plan(&info, 200, false, WIDTH_MODE_UNICODE) == all);
-    uint32_t prev = all;
-    uint32_t order_seen = 0;
-    for (uint32_t cols = 200; cols > 10U; cols -= 1U) {
-        uint32_t plan = statusline_plan(&info, cols, false, WIDTH_MODE_UNICODE);
+    u32 prev = all;
+    u32 order_seen = 0;
+    for (u32 cols = 200; cols > 10U; cols -= 1U) {
+        u32 plan = statusline_plan(&info, cols, false, WIDTH_MODE_UNICODE);
         TEST_ASSERT((plan & ~prev) == 0);
-        uint32_t dropped = prev & ~plan;
+        u32 dropped = prev & ~plan;
         if (dropped != 0) {
             TEST_ASSERT((dropped & (dropped - 1U)) == 0);
             TEST_ASSERT(dropped == (1U << order_seen));
@@ -367,26 +389,27 @@ static void test_statusline_segment_drop_order(void) {
         prev = plan;
     }
     TEST_ASSERT(order_seen == STATUS_SEG_COUNT);
-    uint32_t plan40 = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
+    u32 plan40 = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
     TEST_ASSERT(plan40 != all);
     TEST_ASSERT((plan40 & STATUS_SEG_PATH) != 0);
     TEST_ASSERT((plan40 & STATUS_SEG_CLOCK) == 0);
     info.doc.encoding = slice_empty();
-    uint32_t plan40_plain = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
+    u32 plan40_plain = statusline_plan(&info, 40, false, WIDTH_MODE_UNICODE);
     TEST_ASSERT(
         (plan40_plain & (STATUS_SEG_PATH | STATUS_SEG_DIAG)) == (STATUS_SEG_PATH | STATUS_SEG_DIAG)
     );
     TEST_ASSERT((plan40_plain & STATUS_SEG_CLOCK) == 0);
 }
 
-static void test_statusline_render_all_widths(void) {
-    for (uint32_t w = 0; w < WIDTH_COUNT; w += 1U) {
-        for (uint32_t icons = 0; icons < 2U; icons += 1U) {
+/** verify statusline rendering across widths, modes, and style options. */
+static void test_statusline_widths(void) {
+    for (u32 w = 0; w < WIDTH_COUNT; w += 1U) {
+        for (u32 icons = 0; icons < 2U; icons += 1U) {
             Fx fx = { 0 };
             fx_init_sized(&fx, "hello\nworld\n", TALL, u16_from_u32(WIDTHS[w]));
             modern_look(&fx, icons != 0);
             fx_render(&fx);
-            uint16_t last = TALL - 1U;
+            u16 last = TALL - 1U;
             TEST_ASSERT(row_has(&fx, last, "NORMAL"));
             TEST_ASSERT(row_has(&fx, last, "1:1"));
             TEST_ASSERT(row_has(&fx, last, "[No Name]"));
@@ -422,6 +445,7 @@ static void test_statusline_render_all_widths(void) {
     }
 }
 
+/** verify the statusline clock uses the injected minute value. */
 static void test_clock_is_injected(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x\n", TALL, 80);
@@ -438,9 +462,8 @@ static void test_clock_is_injected(void) {
     fx_destroy(&fx);
 }
 
-static void test_git_head_variants(void) {
-    TmpDir t = { 0 };
-    tmp_make(&t);
+/** create git branch, worktree, and detached head fixture directories. */
+static void setup_git_fixture(const TmpDir* temp) {
     char cmd[600];
     test_fmt(
         cmd, sizeof(cmd),
@@ -450,12 +473,20 @@ static void test_git_head_variants(void) {
         "printf 'ref: refs/heads/wt-branch\\n' > '%s/real.git/HEAD' && "
         "printf 'gitdir: %s/real.git\\n' > '%s/b/.git' && "
         "mkdir -p '%s/c/.git' && cp '%s/c/HEAD' '%s/c/.git/HEAD'",
-        t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir, t.dir
+        temp->dir, temp->dir, temp->dir, temp->dir, temp->dir, temp->dir, temp->dir, temp->dir,
+        temp->dir, temp->dir, temp->dir, temp->dir, temp->dir
     );
     TEST_ASSERT(system(cmd) == 0);
-    tmp_write(&t, "a/src/deep/f.c", "x\n");
-    tmp_write(&t, "b/src/g.c", "x\n");
-    tmp_write(&t, "c/h.c", "x\n");
+    tmp_write(temp, "a/src/deep/f.c", "x\n");
+    tmp_write(temp, "b/src/g.c", "x\n");
+    tmp_write(temp, "c/h.c", "x\n");
+}
+
+/** verify git head discovery for branches, worktrees, and detached commits. */
+static void test_git_head_variants(void) {
+    TmpDir t = { 0 };
+    tmp_make(&t);
+    setup_git_fixture(&t);
     Arena* scratch = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
     char path[400];
@@ -463,29 +494,29 @@ static void test_git_head_variants(void) {
 
     test_fmt(path, sizeof(path), "%s/a/src/deep/f.c", t.dir);
     TEST_ASSERT(
-        git_head_read(allocator_heap(), scratch, slice_from_cstr(path), &head) == STATUS_OK
+        git_head_read(test_allocator(), scratch, slice_from_cstr(path), &head) == STATUS_OK
     );
     TEST_ASSERT(head.kind == GIT_HEAD_BRANCH);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("main")));
 
     test_fmt(path, sizeof(path), "%s/b/src/g.c", t.dir);
     TEST_ASSERT(
-        git_head_read(allocator_heap(), scratch, slice_from_cstr(path), &head) == STATUS_OK
+        git_head_read(test_allocator(), scratch, slice_from_cstr(path), &head) == STATUS_OK
     );
     TEST_ASSERT(head.kind == GIT_HEAD_BRANCH);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("wt-branch")));
 
     test_fmt(path, sizeof(path), "%s/c/h.c", t.dir);
     TEST_ASSERT(
-        git_head_read(allocator_heap(), scratch, slice_from_cstr(path), &head) == STATUS_OK
+        git_head_read(test_allocator(), scratch, slice_from_cstr(path), &head) == STATUS_OK
     );
     TEST_ASSERT(head.kind == GIT_HEAD_DETACHED);
     TEST_ASSERT(slice_eq(git_head_name(&head), slice_from_cstr("0123456")));
 
     ByteSlice nowhere = slice_from_cstr("/nonexistent-novus/x.c");
-    TEST_ASSERT(git_head_read(allocator_heap(), scratch, nowhere, &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(test_allocator(), scratch, nowhere, &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_NONE);
-    TEST_ASSERT(git_head_read(allocator_heap(), scratch, slice_empty(), &head) == STATUS_OK);
+    TEST_ASSERT(git_head_read(test_allocator(), scratch, slice_empty(), &head) == STATUS_OK);
     TEST_ASSERT(head.kind == GIT_HEAD_NONE);
     TEST_ASSERT(git_head_parse(slice_from_cstr("garbage")).kind == GIT_HEAD_NONE);
     arena_destroy(scratch);
@@ -510,6 +541,7 @@ static void test_git_head_variants(void) {
     tmp_remove(&t);
 }
 
+/** verify ex and normal command status feedback messages and error styling. */
 static void test_command_feedback(void) {
     TmpDir t = { 0 };
     tmp_make(&t);
@@ -543,7 +575,7 @@ static void test_command_feedback(void) {
     TEST_ASSERT(fx_message_is(&fx, "unknown option") && fx.ws->msg_log->message_is_error);
     fx_render(&fx);
     bool found_error_face = false;
-    for (uint16_t c = 0; c < cell_grid_cols(fx.grid); c += 1U) {
+    for (u16 c = 0; c < cell_grid_cols(fx.grid); c += 1U) {
         if (color_eq(
                 cell_grid_at(fx.grid, TALL - 1U, c)->fg,
                 theme_role_color(fx.ws->theme, THEME_ROLE_MESSAGE_ERROR_FG)
@@ -567,26 +599,29 @@ static void test_command_feedback(void) {
     tmp_remove(&t);
 }
 
-static void add_hint(Fx* fx, uint64_t byte, const char* text) {
+/** append an unstyled inlay hint at byte for rendering coverage. */
+static void add_hint(Fx* fx, u64 byte, const char* text) {
     LspHints* h = lsp_doc_hints_mut(fx_slot(fx)->lsp);
     TEST_ASSERT(lsp_hints_push(h, byte, slice_from_cstr(text)) == STATUS_OK);
 }
 
-/*
+/**
  * adds a hint with an explicit display role for rendering coverage.
  *
  * the role is layout metadata and does not change the label or anchor.
  */
-static void add_styled_hint(Fx* fx, uint64_t byte, const char* text, LayoutVirtualStyle style) {
+static void add_styled_hint(Fx* fx, u64 byte, const char* text, LayoutVirtualStyle style) {
     LspHints* hints = lsp_doc_hints_mut(fx_slot(fx)->lsp);
     TEST_ASSERT(lsp_hints_push_kind(hints, byte, slice_from_cstr(text), style) == STATUS_OK);
 }
 
+/** stamp active inlay hints into the workspace layout metadata. */
 static void finish_hints(Fx* fx) {
     lsp_ui_stamp_hints(fx->ws->lspui, lsp_doc_hints_mut(fx_slot(fx)->lsp));
 }
 
-static void hints_fixture(Fx* fx, const char* text, uint32_t cols) {
+/** initialize a minimal fixture configured for inlay hint rendering tests. */
+static void hints_fixture(Fx* fx, const char* text, u32 cols) {
     fx_init_sized(fx, text, TALL, u16_from_u32(cols));
     modern_look(fx, true);
     fx->ws->options.ui.tabline = TABLINE_NEVER;
@@ -596,7 +631,8 @@ static void hints_fixture(Fx* fx, const char* text, uint32_t cols) {
     fx_view(fx)->cfg.show_line_numbers = false;
 }
 
-static void test_inlay_hint_layout_and_cursor(void) {
+/** verify inlay hint layout placement, styling, and cursor movement. */
+static void test_inlay_layout_cursor(void) {
     Fx fx = { 0 };
     hints_fixture(&fx, "let x = 1;\n", 40);
     add_hint(&fx, 5, ": i32");
@@ -627,7 +663,8 @@ static void test_inlay_hint_layout_and_cursor(void) {
     fx_destroy(&fx);
 }
 
-static void test_inlay_hint_wrap_and_insert_cursor(void) {
+/** verify inlay hint wrapping and insert-mode cursor positioning. */
+static void test_inlay_wrap_insert(void) {
     Fx fx = { 0 };
     hints_fixture(&fx, "abcdefgh\n", 8);
     fx_view(&fx)->cfg.wrap = true;
@@ -649,12 +686,12 @@ static void test_inlay_hint_wrap_and_insert_cursor(void) {
     fx_destroy(&fx);
 }
 
-/*
+/**
  * renders type and parameter hints with semantic colors and preserves ordinary fallback.
  *
  * adjacent labels exercise mixed roles in one virtual-text run without changing placement.
  */
-static void test_inlay_hint_kind_colors_and_fallback(void) {
+static void test_inlay_kind_colors(void) {
     Fx fx = { 0 };
     hints_fixture(&fx, "ab = 1;\n", 40);
     theme_set_role(fx.ws->theme, THEME_ROLE_INLAY_HINT_FG, color_rgb(180, 180, 180));
@@ -692,14 +729,15 @@ static void test_inlay_hint_kind_colors_and_fallback(void) {
     fx_destroy(&fx);
 }
 
-static void test_inlay_hint_remap_and_refresh(void) {
+/** verify inlay hint byte remapping across edits, undo, and disabling. */
+static void test_inlay_remap_refresh(void) {
     Fx fx = { 0 };
     hints_fixture(&fx, "ab = 1;\n", 40);
     add_hint(&fx, 2, ": T");
     finish_hints(&fx);
     LspHints* h = lsp_doc_hints_mut(fx_slot(&fx)->lsp);
     lsp_hints_set_stale(h, false);
-    uint64_t epoch = lsp_hints_epoch(h);
+    u64 epoch = lsp_hints_epoch(h);
     fx_render(&fx);
     TEST_ASSERT(fx_row_starts_with(&fx, 0, "ab: T = 1;"));
     FX_SET(&fx, 0, fwd(0, 1));
@@ -726,6 +764,7 @@ static void test_inlay_hint_remap_and_refresh(void) {
     fx_destroy(&fx);
 }
 
+/** verify ui option parsing and state updates via set commands. */
 static void test_ui_options_roundtrip(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "x\n", TALL, 60);
@@ -757,19 +796,24 @@ static void test_ui_options_roundtrip(void) {
     fx_destroy(&fx);
 }
 
-static void test_icons_are_one_cell(void) {
-    for (uint32_t id = 0; id <= (uint32_t)ICON_FOLDER_OPEN; id += 1U) {
-        TEST_ASSERT(icon_cells((IconId)id, true) == 1U);
-        TEST_ASSERT(icon_slot_cells((IconId)id, true) == 2U);
-        TEST_ASSERT(icon_text((IconId)id, false).len == icon_cells((IconId)id, false));
+/** verify every icon occupies one cell and maps known paths and languages. */
+static void test_icons_one_cell(void) {
+    for (u32 id = 0; id <= static_cast(u32, ICON_FOLDER_OPEN); id += 1U) {
+        TEST_ASSERT(icon_cells(static_cast(IconId, id), true) == 1U);
+        TEST_ASSERT(icon_slot_cells(static_cast(IconId, id), true) == 2U);
+        TEST_ASSERT(
+            icon_text(static_cast(IconId, id), false).len
+            == icon_cells(static_cast(IconId, id), false)
+        );
     }
     TEST_ASSERT(icon_for_path(slice_from_cstr("a/b.rs")) == ICON_FILE_RUST);
     TEST_ASSERT(icon_for_path(slice_from_cstr("Makefile")) == ICON_FILE_GENERIC);
     TEST_ASSERT(icon_for_language(slice_from_cstr("python")) == ICON_FILE_PYTHON);
 }
 
+/** return true when any rendered row in the grid contains needle. */
 static bool grid_has(const Fx* fx, const char* needle) {
-    for (uint16_t r = 0; r < cell_grid_rows(fx->grid); r += 1U) {
+    for (u16 r = 0; r < cell_grid_rows(fx->grid); r += 1U) {
         if (row_has(fx, r, needle)) {
             return true;
         }
@@ -777,7 +821,8 @@ static bool grid_has(const Fx* fx, const char* needle) {
     return false;
 }
 
-static void test_which_key_prefix_menus_and_remap(void) {
+/** verify which-key prefix popups for goto, space, window, and remaps. */
+static void test_which_key_menus(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "hello\n", TALL, 80);
     modern_look(&fx, true);
@@ -825,7 +870,8 @@ static void test_which_key_prefix_menus_and_remap(void) {
     fx_destroy(&narrow);
 }
 
-static void test_which_key_registers_and_suppression(void) {
+/** verify which-key register preview and option suppression. */
+static void test_which_key_registers(void) {
     Fx fx = { 0 };
     fx_init_sized(&fx, "alpha\nbeta\n", TALL, 80);
     modern_look(&fx, true);
@@ -868,27 +914,28 @@ static void test_which_key_registers_and_suppression(void) {
     fx_destroy(&fx);
 }
 
+/** run all ui rendering unit tests. */
 int main(void) {
     static const TestCase CASES[] = {
-        { "tabline_active_inactive_modified", test_tabline_active_inactive_and_modified },
-        { "tabline_modes_diagnostics", test_tabline_modes_and_diagnostics },
-        { "tabline_overflow", test_tabline_overflow_keeps_active_visible },
-        { "gutter_relative_cursorline", test_gutter_relative_numbers_and_cursorline },
+        { "tabline_active_inactive_modified", test_tabline_states },
+        { "tabline_modes_diagnostics", test_tabline_modes_diag },
+        { "tabline_overflow", test_tabline_overflow },
+        { "gutter_relative_cursorline", test_gutter_cursorline },
         { "indent_guides", test_indent_guides },
-        { "statusline_drop_order", test_statusline_segment_drop_order },
-        { "statusline_render", test_statusline_render_all_widths },
+        { "statusline_drop_order", test_statusline_drops },
+        { "statusline_render", test_statusline_widths },
         { "clock_injected", test_clock_is_injected },
         { "git_head", test_git_head_variants },
         { "command_feedback", test_command_feedback },
-        { "inlay_layout_cursor", test_inlay_hint_layout_and_cursor },
-        { "inlay_wrap_insert", test_inlay_hint_wrap_and_insert_cursor },
-        { "inlay_kind_colors_fallback", test_inlay_hint_kind_colors_and_fallback },
-        { "inlay_remap_refresh", test_inlay_hint_remap_and_refresh },
+        { "inlay_layout_cursor", test_inlay_layout_cursor },
+        { "inlay_wrap_insert", test_inlay_wrap_insert },
+        { "inlay_kind_colors_fallback", test_inlay_kind_colors },
+        { "inlay_remap_refresh", test_inlay_remap_refresh },
         { "ui_options", test_ui_options_roundtrip },
-        { "icons_one_cell", test_icons_are_one_cell },
-        { "which_key_prefix_menus", test_which_key_prefix_menus_and_remap },
-        { "which_key_registers", test_which_key_registers_and_suppression },
+        { "icons_one_cell", test_icons_one_cell },
+        { "which_key_prefix_menus", test_which_key_menus },
+        { "which_key_registers", test_which_key_registers },
     };
-    test_run_all(CASES, sizeof(CASES) / sizeof(CASES[0]));
+    test_run_all(CASES, static_cast(u32, sizeof(CASES) / sizeof(CASES[0])));
     return 0;
 }
